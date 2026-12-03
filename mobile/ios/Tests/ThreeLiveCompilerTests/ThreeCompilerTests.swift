@@ -25,6 +25,17 @@ import XCTest
 
 final class ThreeCompilerTests: XCTestCase {
 
+  /// RealityKit mesh/material generation aborts the test process when there is
+  /// no GPU (e.g. a standalone `simctl spawn` simulator host), so tests that
+  /// build RealityKit entities skip instead of crashing the whole bundle.
+  private func requireMetalDevice() throws {
+    #if canImport(RealityKit) && (!os(tvOS) || compiler(>=6.2))
+      guard MTLCreateSystemDefaultDevice() != nil else {
+        throw XCTSkip("RealityKit meshes need a Metal device")
+      }
+    #endif
+  }
+
   /// A known-good procedural scene, matching the "Torus Knot" preset shipped in the demo.
   private static let validScript = """
     const geometry = new THREE.TorusKnotGeometry(1.0, 0.35, 100, 16);
@@ -328,6 +339,7 @@ final class ThreeCompilerTests: XCTestCase {
           throw XCTSkip(
             "Outline shells need front-face culling (iOS 18, macOS 15, tvOS 26, visionOS 2)")
         }
+        try requireMetalDevice()
         let model = ModelEntity(
           mesh: .generateBox(size: 0.5), materials: [SimpleMaterial()])
         RealityKitHelper.applyOutline(XRLiveOutline(color: "#ff0000"), to: model)
@@ -408,6 +420,7 @@ final class ThreeCompilerTests: XCTestCase {
       guard #available(tvOS 26.0, *) else {
         throw XCTSkip("RealityKit requires tvOS 26")
       }
+      try requireMetalDevice()
       let workbenchScript = """
         const base = new THREE.Mesh(
           new THREE.CylinderGeometry(0.9, 1.0, 0.08, 36),
@@ -526,6 +539,7 @@ final class ThreeCompilerTests: XCTestCase {
       #else
         throw XCTSkip("Outline shells need front-face culling")
       #endif
+      try requireMetalDevice()
       let script = """
         const orb = new THREE.Mesh(
           new THREE.SphereGeometry(0.1, 16, 16),

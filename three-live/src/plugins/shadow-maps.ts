@@ -31,11 +31,18 @@
 
 import {
   mat4Create,
+  mat4Invert,
   mat4LookAt,
   mat4Multiply,
   mat4Ortho,
   mat4Perspective,
 } from '../math';
+import {
+  isIdentityMat4,
+  resolveWorldLights,
+  rotateDir,
+  transformPoint,
+} from '../model-lights';
 import {
   getSharedRegistry,
   type ShadowMapShaderChunk,
@@ -106,6 +113,7 @@ interface ShadowLightLike {
   readonly type?: string;
   readonly position?: readonly number[];
   readonly direction?: readonly number[];
+  readonly worldSpace?: boolean;
   readonly range?: number;
   readonly outerConeAngle?: number;
   readonly shadow?: {
@@ -226,6 +234,9 @@ const _lookView = mat4Create();
 const _projMat = mat4Create();
 const _modelScratch = mat4Create();
 const _instScratch = mat4Create();
+const _invRootScratch = mat4Create();
+const _fitScratch = mat4Create();
+
 const _f32HashBuf = new Float32Array(1);
 const _u32HashView = new Uint32Array(_f32HashBuf.buffer);
 
@@ -299,7 +310,36 @@ function expandWorldAabbByMatrix(
  */
 export function computeWorldSceneBounds(viewerObj: unknown): WorldSceneBounds {
   const viewer = (viewerObj || {}) as ShadowViewerLike;
-  const rm = viewer.modelRootMatrix ?? IDENTITY_MAT4;
+  return computeSceneBoundsInSpace(
+    viewer,
+    viewer.modelRootMatrix ?? IDENTITY_MAT4,
+    null,
+  );
+}
+
+/**
+ * Computes scene bounds in model-root space (before `modelRootMatrix`), so the
+ * result does not change while the turntable turns the model. World-space
+ * meshes are brought into root space through `invRoot`.
+ */
+export function computeModelSceneBounds(
+  viewerObj: unknown,
+  invRoot: ArrayLike<number>,
+): WorldSceneBounds {
+  const viewer = (viewerObj || {}) as ShadowViewerLike;
+  return computeSceneBoundsInSpace(viewer, null, invRoot);
+}
+
+/**
+ * Bounds of all shadow-eligible meshes in a target space: model meshes are
+ * mapped by `modelToSpace` (null = identity) and `worldSpace` meshes by
+ * `worldToSpace` (null = identity).
+ */
+function computeSceneBoundsInSpace(
+  viewer: ShadowViewerLike,
+  modelToSpace: ArrayLike<number> | null,
+  worldToSpace: ArrayLike<number> | null,
+): WorldSceneBounds {
   const wMin: [number, number, number] = [Infinity, Infinity, Infinity];
   const wMax: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   const allMin: [number, number, number] = [Infinity, Infinity, Infinity];
@@ -314,10 +354,11 @@ export function computeWorldSceneBounds(viewerObj: unknown): WorldSceneBounds {
         mesh.userData?.['boundsIgnore'] === true ||
         mesh.userData?.xr?.['boundsIgnore'] === true,
     );
-    if (mesh.worldSpace === true) {
-      _modelScratch.set(mesh.transform);
+    const toSpace = mesh.worldSpace === true ? worldToSpace : modelToSpace;
+    if (toSpace) {
+      mat4Multiply(_modelScratch, toSpace as Float32Array, mesh.transform);
     } else {
-      mat4Multiply(_modelScratch, rm, mesh.transform);
+      _modelScratch.set(mesh.transform);
     }
     const instMats = mesh.instanceMatrices;
     for (const prim of mesh.primitives ?? []) {
@@ -366,7 +407,7 @@ export function computeWorldSceneBounds(viewerObj: unknown): WorldSceneBounds {
     if (b && Array.isArray(b.min) && Array.isArray(b.max)) {
       expandWorldAabbByMatrix(
         [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]],
-        rm,
+        modelToSpace ?? IDENTITY_MAT4,
         wMin,
         wMax,
       );
@@ -753,7 +794,10 @@ export function resolveActiveShadowLights(
   let dirIdx = 0;
   let ptIdx = 0;
 
-  for (const l of viewer.lights ?? []) {
+  const rm = viewer.modelRootMatrix ?? IDENTITY_MAT4;
+  // Same world-space light list (and slot order) as `ThreeView.bindLights` and
+  // `writeSceneUniforms`: scene lights follow the model root.
+  for (const l of resolveWorldLights(viewer.lights, rm)) {
     if (l.type === 'hemisphere') {
       hasHemi = true;
     } else if (l.type === 'directional' && dirIdx < 2) {
@@ -778,7 +822,11 @@ export function resolveActiveShadowLights(
       pending.push({
         kind: 'directional',
         subIdx: 0,
-        light: {type: 'directional', direction: [0.5, 1.0, 0.8]},
+        light: {
+          type: 'directional',
+          direction: [0.5, 1.0, 0.8],
+          worldSpace: true,
+        },
       });
     } else if (firstPt) {
       pending.push({kind: firstPt.kind, subIdx: 0, light: firstPt.light});
@@ -802,7 +850,6 @@ export function resolveActiveShadowLights(
   const promoteAllCasters = mode === 'pcf' || !hasExplicitMeshShadow;
   const promoteAllReceivers = promoteAllCasters;
 
-  const rm = viewer.modelRootMatrix ?? IDENTITY_MAT4;
   const resolvedEye = resolveViewerEye(viewer, eyePos);
 
   // Verify at least one eligible opaque caster exists before allocating VRAM.
@@ -836,8 +883,21 @@ export function resolveActiveShadowLights(
     mapSize = Math.max(256, mapSize >> 1);
   }
 
-  const worldBounds = computeWorldSceneBounds(viewer);
-  const texelWorld = (worldBounds.radius * 2.2) / mapSize;
+  // Fit light frustums in model-root space when a turntable / placement
+  // transform is active. An axis-aligned *world* AABB of a rotating model
+  // grows by up to ~40% at oblique angles, which coarsened the shadow texel,
+  // normal bias, and PCF radius frame by frame (deep, swimming shadow bands
+  // only while auto-rotating). Root-space bounds are rotation invariant.
+  const invRoot = isIdentityMat4(rm)
+    ? null
+    : mat4Invert(_invRootScratch, rm as Float32Array);
+  const fitBounds = invRoot
+    ? computeModelSceneBounds(viewer, invRoot)
+    : computeWorldSceneBounds(viewer);
+  // Uniform turntable / AR placement scale (column length of the root).
+  const rootScale = invRoot ? Math.hypot(rm[0], rm[1], rm[2]) || 1 : 1;
+  const fitDir = (v: readonly number[]) => (invRoot ? rotateDir(invRoot, v) : v);
+  const texelWorld = (fitBounds.radius * rootScale * 2.2) / mapSize;
   const slices: ResolvedShadowSlice[] = [];
 
   for (let slot = 0; slot < pending.length; slot++) {
@@ -845,6 +905,8 @@ export function resolveActiveShadowLights(
     const l = item.light;
     const sh = l.shadow;
     const vp = mat4Create();
+    // Fit into `vpFit` (root space when `invRoot`), then map world -> root.
+    const vpFit = invRoot ? _fitScratch : vp;
     let rayDir: [number, number, number];
 
     if (item.kind === 'directional') {
@@ -852,10 +914,15 @@ export function resolveActiveShadowLights(
       const d = l.direction ?? [0.5, 1.0, 0.8];
       const dl = Math.hypot(d[0] ?? 0.5, d[1] ?? 1, d[2] ?? 0.8) || 1;
       rayDir = [-(d[0] ?? 0.5) / dl, -(d[1] ?? 1) / dl, -(d[2] ?? 0.8) / dl];
-      fitDirectionalShadowMatrix(vp, d, worldBounds);
+      fitDirectionalShadowMatrix(
+        vpFit,
+        fitDir(d),
+        fitBounds,
+      );
     } else {
       ptSlots[item.subIdx] = slot;
       const pos = l.position ?? [0, 2, 0];
+      const fitPos = invRoot ? transformPoint(invRoot, pos) : pos;
       if (item.kind === 'spot') {
         const sd = l.direction ?? [0, -1, 0];
         const sl = Math.hypot(sd[0] ?? 0, sd[1] ?? -1, sd[2] ?? 0) || 1;
@@ -864,16 +931,32 @@ export function resolveActiveShadowLights(
           0.02,
           Math.min(Math.PI / 2, l.outerConeAngle ?? Math.PI / 3),
         );
-        fitSpotShadowMatrix(vp, pos, rayDir, outer, l.range, worldBounds);
+        fitSpotShadowMatrix(
+          vpFit,
+          fitPos,
+          fitDir(rayDir),
+          outer,
+          l.range,
+          fitBounds,
+        );
       } else {
-        const dx = worldBounds.center[0] - (pos[0] ?? 0);
-        const dy = worldBounds.center[1] - (pos[1] ?? 0);
-        const dz = worldBounds.center[2] - (pos[2] ?? 0);
+        const c = invRoot ? transformPoint(rm, fitBounds.center) : fitBounds.center;
+        const dx = c[0] - (pos[0] ?? 0);
+        const dy = c[1] - (pos[1] ?? 0);
+        const dz = c[2] - (pos[2] ?? 0);
         const dl = Math.hypot(dx, dy, dz);
         rayDir = dl > 1e-6 ? [dx / dl, dy / dl, dz / dl] : [0, -1, 0];
-        fitSpotShadowMatrix(vp, pos, rayDir, Math.PI / 3, l.range, worldBounds);
+        fitSpotShadowMatrix(
+          vpFit,
+          fitPos,
+          fitDir(rayDir),
+          Math.PI / 3,
+          l.range,
+          fitBounds,
+        );
       }
     }
+    if (invRoot) mat4Multiply(vp, vpFit, invRoot);
 
     const rawBias = clampShd(sh?.bias, -0.05, 0.05, -0.0005);
     const rawNormalBias = clampShd(sh?.normalBias, 0, 0.5, 0.015);

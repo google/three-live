@@ -228,6 +228,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+-   **Initial `camera-orbit` distance set before the model loads:** a
+    `camera-orbit="… 23.47m"` (or zoom) applied while the viewer still had its
+    placeholder `radius = 1` bounds was clamped to `8 × 1 = 8 m` and never
+    re-resolved, so large models (e.g. houses) opened zoomed far in, and small
+    models were clamped *up* to `0.5 m`. `ThreeView` now keeps the raw request
+    and resolves it against the real bounds in `loadGLBData` (unless the user
+    or API has since changed the distance). `min/max-camera-orbit` still apply.
+-   **`auto-rotate` now matches orbiting the camera (scene lights follow the
+    model):** the turntable rotates `modelRootMatrix`, but scene-authored
+    lights (glTF `KHR_lights_punctual`, scene-script `THREE.*Light`) stayed
+    fixed in world space, so auto-rotating swept facades through sun angles
+    the scene never authored (and silently broke solar studies). Authored
+    lights now inherit the model root transform — turntable and AR placement —
+    on the WebGL2 path, the WebGPU path, and in shadow-map planning
+    (`resolveWorldLights`, `src/model-lights.ts`). The viewer's default studio
+    lights and WebXR light estimates are tagged `worldSpace: true` and stay
+    fixed, as does the environment/IBL (model-viewer turntable semantics).
+-   **Rotation-invariant shadow maps and contact shadows:** shadow frustums
+    are now fit to model-root-space bounds while a turntable or placement
+    transform is active, so the shadow texel size, normal bias, and PCF radius
+    no longer change by up to ~30% as the model turns. The WebGL2
+    `contact-shadow` plugin now classifies casters/supports in root space and
+    rotates its quads with the model; previously thin walls became "casters"
+    at oblique angles and stamped a dark drop-shadow quad at upper-floor slab
+    height (a deep false shadow at the floor joint that only appeared while
+    auto-rotating).
 -   **WebGL2 glTF skeletal skinning, bind-pose bounds, and `node.matrix` animation
     transforms (#125):** `skinningPlugin` now decodes `skin.inverseBindMatrices`
     while `bin` is available, uploads `inverse(world(meshNode)) * world(joint) *

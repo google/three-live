@@ -88,6 +88,9 @@ export const webxrPlugin: ThreeLivePlugin = {
             view.lights.push(dirLight);
           }
           dirLight.direction = [dir.x, dir.y, dir.z];
+          // The real-world light estimate is in world space; never rotate it
+          // with the placed model (`modelRootMatrix`).
+          dirLight.worldSpace = true;
           const maxChannel = Math.max(
             intensity.x,
             intensity.y,
