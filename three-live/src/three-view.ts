@@ -213,6 +213,12 @@ export interface LightGpu {
   outerConeAngle?: number;
   nodeIndex?: number;
   shadow?: LightShadowGpu;
+  /**
+   * Light is already in world space and ignores `modelRootMatrix` (turntable /
+   * AR placement): the viewer's default studio lights and WebXR light
+   * estimates. Scene-authored lights leave this unset and follow the model.
+   */
+  worldSpace?: boolean;
 }
 
 export interface GLBData {
@@ -251,6 +257,7 @@ import {
   resolveSectionCapMode,
   resolveSectionPlane,
 } from './section-plane';
+import {resolveWorldLights} from './model-lights';
 ensureCapabilityChecker();
 export {getRegisteredPlugins, registerPlugin, type ThreeLivePlugin};
 
@@ -1405,14 +1412,22 @@ function buildGpuSceneUnchecked(
     lights.push(...extractKhrLights(gltf, nodeWorldMatrices));
   }
 
-  // Default illumination if no lights specified
+  // Default illumination if no lights specified. These are viewer studio
+  // lights (not part of the model), so they stay fixed while the turntable
+  // turns the model, like a product on a turntable in a photo studio.
   if (lights.length === 0) {
-    lights.push({type: 'ambient', color: [1, 1, 1], intensity: 0.35});
+    lights.push({
+      type: 'ambient',
+      color: [1, 1, 1],
+      intensity: 0.35,
+      worldSpace: true,
+    });
     lights.push({
       type: 'directional',
       color: [1, 1, 1],
       intensity: 0.85,
       direction: [0.5, 1.0, 0.8],
+      worldSpace: true,
     });
   }
 
@@ -2126,6 +2141,8 @@ export class ThreeView {
     max: [1, 1, 1] as [number, number, number],
   };
   public lights: LightGpu[] = [];
+  /** World-space `lights` for the WebGL2 frame being drawn (`render`). */
+  private frameLights: readonly LightGpu[] | null = null;
   public modelRootMatrix = mat4Create();
   private clearColor: [number, number, number, number] = [0, 0, 0, 0];
   private envIntensity = 1.0;
@@ -2171,6 +2188,14 @@ export class ThreeView {
   private initialDistance: number | null = null;
   private customDistance = false;
   private userAdjustedDistance = false;
+  /**
+   * Unclamped `setInitialCamera` distance/zoom request. Clamping depends on the
+   * model's bounds, so a request made before a model loads (e.g. a
+   * `camera-orbit` attribute) is re-resolved against the real bounds in
+   * `loadGLBData` instead of staying clamped to the placeholder bounds.
+   */
+  private requestedInitialDistance: {distance?: number; zoom?: number} | null =
+    null;
   private cameraFitFill: number | null = null;
   private distanceMode: 'auto' | 'relative' | 'absolute' = 'auto';
   private initialCustomTarget: [number, number, number] | null = null;
@@ -2608,6 +2633,17 @@ export class ThreeView {
         this.targetDistance = this.initialDistance;
         this.currDistance = this.initialDistance;
       }
+    } else if (this.requestedInitialDistance && !this.userAdjustedDistance) {
+      // An explicit initial distance (e.g. `camera-orbit="... 23m"` applied
+      // before the model existed) was clamped against the previous bounds;
+      // resolve the raw request against this model's bounds.
+      this.initialDistance = this.resolveRequestedInitialDistance(
+        this.requestedInitialDistance,
+      );
+      if (!this.followActive) {
+        this.targetDistance = this.initialDistance;
+        this.currDistance = this.initialDistance;
+      }
     }
 
     const glbExposure =
@@ -2786,7 +2822,8 @@ export class ThreeView {
     const ptSpotDirs: number[] = [];
     const ptSpotCones: number[] = [];
 
-    for (const l of this.lights) {
+    for (const l of this.frameLights ??
+      resolveWorldLights(this.lights, this.modelRootMatrix)) {
       const col = l.color || [1, 1, 1];
       const intensity = l.intensity !== undefined ? l.intensity : 1.0;
       if (l.type === 'ambient') {
@@ -3534,6 +3571,19 @@ export class ThreeView {
     }
   }
 
+  /** Clamps a raw `setInitialCamera` distance/zoom against current bounds. */
+  private resolveRequestedInitialDistance(req: {
+    distance?: number;
+    zoom?: number;
+  }): number {
+    // Mirrors `setCamera`: zoom (when given) wins over distance.
+    const raw =
+      req.zoom !== undefined
+        ? (this.bounds.radius * 2.5) / req.zoom
+        : (req.distance ?? this.bounds.radius * 2.5);
+    return this.clampDistance(raw);
+  }
+
   public setInitialCamera(
     thetaDeg?: number,
     phiDeg?: number,
@@ -3550,6 +3600,12 @@ export class ThreeView {
     const hasDist = Boolean((distance && distance > 0) || (zoom && zoom > 0));
     this.customDistance = hasDist;
     this.userAdjustedDistance = false;
+    this.requestedInitialDistance = hasDist
+      ? {
+          distance: distance && distance > 0 ? distance : undefined,
+          zoom: zoom && zoom > 0 ? zoom : undefined,
+        }
+      : null;
     const autoDist = this.defaultAutoDistance(
       this.initialTheta,
       this.initialPhi,
@@ -4703,6 +4759,9 @@ export class ThreeView {
     let hasTransmissive = false;
     let hasRefraction = false;
     const sectionPlane = resolveSectionPlane(this);
+    // Scene lights follow the model root (turntable / AR placement); resolve
+    // once per frame instead of once per primitive in `bindLights`.
+    this.frameLights = resolveWorldLights(this.lights, this.modelRootMatrix);
     const sectionCapColor = resolveSectionCapColor(this);
     const hasCutaway =
       this.cutawayEnabled && this.meshes.some((m) => resolveCutawayCached(m));

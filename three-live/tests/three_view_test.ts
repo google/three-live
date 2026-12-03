@@ -4089,6 +4089,168 @@ async function runThreeViewTests() {
     gView.destroy?.();
   }
 
+  // Initial camera-orbit distance requested before a model loads must be
+  // resolved against the real model bounds, not the placeholder radius=1
+  // bounds (which clamp to 8 * 1 = 8 m and used to stick permanently).
+  {
+    const makeBoxGlb = (w: number, h: number, d: number) => {
+      const sc = new THREE.Scene();
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        new THREE.MeshStandardMaterial({color: 0x999999}),
+      );
+      box.position.set(0, h / 2, 0);
+      sc.add(box);
+      return parseGLB(sc.toGLB());
+    };
+    const houseGlb = makeBoxGlb(11.5, 9, 10.75);
+
+    const preView = new ThreeView(mockCanvas, mockCanvas, {
+      autoRotate: false,
+      autoStart: false,
+    });
+    preView.setInitialCamera(28, 19, 23.47);
+    const preLoadDist = (preView as any).currDistance;
+    preView.loadGLBData(houseGlb);
+    assert(
+      Math.abs((preView as any).currDistance - 23.47) < 1e-6 &&
+        Math.abs((preView as any).targetDistance - 23.47) < 1e-6 &&
+        Math.abs((preView as any).initialDistance - 23.47) < 1e-6,
+      `camera-orbit distance set before load resolves against real bounds (pre-load ${preLoadDist}, after load ${(preView as any).currDistance}, want 23.47)`,
+    );
+    preView.resetCamera();
+    assert(
+      Math.abs((preView as any).targetDistance - 23.47) < 1e-6,
+      'resetCamera returns to the requested 23.47 m after a pre-load camera-orbit',
+    );
+
+    // A user/API zoom after load survives a model reload.
+    preView.setCamera(undefined, undefined, 30);
+    preView.loadGLBData(houseGlb);
+    assert(
+      Math.abs((preView as any).targetDistance - 30) < 1e-6,
+      'explicit setCamera distance is not overridden by a later model reload',
+    );
+    preView.destroy?.();
+
+    // Small models are not clamped *up* by the placeholder bounds either
+    // (placeholder baseMin = 0.5 * 1 = 0.5 m; a 0.5 m box allows ~0.22 m).
+    const tinyView = new ThreeView(mockCanvas, mockCanvas, {
+      autoRotate: false,
+      autoStart: false,
+    });
+    tinyView.setInitialCamera(0, 0, 0.3);
+    tinyView.loadGLBData(makeBoxGlb(0.5, 0.5, 0.5));
+    assert(
+      Math.abs((tinyView as any).currDistance - 0.3) < 1e-6,
+      `0.3 m camera-orbit on a 0.5 m part stays 0.3 m instead of the placeholder 0.5 m floor (got ${(tinyView as any).currDistance})`,
+    );
+    tinyView.destroy?.();
+
+    // Explicit max-camera-orbit still clamps the requested distance.
+    const capView = new ThreeView(mockCanvas, mockCanvas, {
+      autoRotate: false,
+      autoStart: false,
+      maxCameraOrbit: {distance: 10},
+    } as any);
+    capView.setInitialCamera(28, 19, 23.47);
+    capView.loadGLBData(houseGlb);
+    assert(
+      Math.abs((capView as any).currDistance - 10) < 1e-6,
+      `max-camera-orbit distance 10 m still clamps a 23.47 m request (got ${(capView as any).currDistance})`,
+    );
+    // Viewer default lights are studio lights fixed in world space.
+    assert(
+      capView.lights.length > 0 &&
+        capView.lights.every((l) => l.worldSpace === true),
+      'default lights for a light-less model are worldSpace studio lights (stay fixed while the turntable turns)',
+    );
+    capView.destroy?.();
+  }
+
+  // Contact shadows classify casters in model-root space: turning the
+  // turntable must not reclassify thin walls (whose *world* AABB inflates at
+  // oblique angles) into casters that stamp a dark quad at upper-floor slab
+  // height, and the drawn quads must simply rotate with the model.
+  {
+    const quads: number[][] = [];
+    const csGl: any = new Proxy(
+      {
+        bufferSubData: (_t: number, _o: number, data: Float32Array) => {
+          quads.push(Array.from(data));
+        },
+        getUniformLocation: () => ({}),
+      },
+      {
+        get(target: any, prop: string) {
+          if (prop in target) return target[prop];
+          return () => ({});
+        },
+      },
+    );
+    const box = (name: string, c: number[], h: number[]) => ({
+      name,
+      visible: true,
+      transform: mat4Create(),
+      primitives: [
+        {
+          positions: new Float32Array([
+            c[0] - h[0], c[1] - h[1], c[2] - h[2],
+            c[0] + h[0], c[1] + h[1], c[2] + h[2],
+          ]),
+        },
+      ],
+    });
+    const meshes = [
+      box('slab-level-1', [0, 2.9, 0], [5.8, 0.1, 5.4]),
+      box('w-north', [0, 4.4, -5.3], [5.8, 1.4, 0.1]),
+      box('w-east', [5.7, 4.4, 0], [0.1, 1.4, 5.4]),
+      box('Chair', [1, 3.4, 1], [0.3, 0.45, 0.3]),
+    ];
+    const rotY = (deg: number) => {
+      const a = (deg * Math.PI) / 180;
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]);
+    };
+    const drawAt = (deg: number) => {
+      quads.length = 0;
+      contactShadowPlugin.onAfterRender!(
+        csGl,
+        {
+          shadowIntensity: 0.65,
+          shadowSoftness: 0.5,
+          meshes,
+          backdropMeshes: [],
+          bounds: {center: [0, 4.4, 0], radius: 8, min: [-5.8, 2.8, -5.4]},
+          modelRootMatrix: rotY(deg),
+        } as any,
+        mat4Create(),
+      );
+      return quads.map((q) => q.slice());
+    };
+    const q0 = drawAt(0);
+    const q60 = drawAt(60);
+    const r60 = rotY(60);
+    let same = q0.length === q60.length && q0.length > 0;
+    for (let i = 0; same && i < q0.length; i++) {
+      for (let k = 0; k < 4; k++) {
+        const [x, y, z] = q0[i].slice(k * 5, k * 5 + 3);
+        const want = [
+          r60[0] * x + r60[4] * y + r60[8] * z,
+          r60[1] * x + r60[5] * y + r60[9] * z,
+          r60[2] * x + r60[6] * y + r60[10] * z,
+        ];
+        const got = q60[i].slice(k * 5, k * 5 + 3);
+        if (want.some((v, j) => Math.abs(v - got[j]) > 1e-4)) same = false;
+      }
+    }
+    assert(
+      same,
+      `contact-shadow quads rotate rigidly with the turntable (0deg: ${q0.length} quads, 60deg: ${q60.length} quads); thin walls are never reclassified as casters mid-rotation`,
+    );
+  }
+
   console.log(
     `\n🏆 three-view Test Results: ${passed} Passed, ${failed} Failed.`,
   );

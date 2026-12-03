@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import {mat4Create} from '../src/math';
+import {resolveWorldLights} from '../src/model-lights';
 import {getSharedRegistry} from '../src/plugin';
 import {
   applyShadowCasterNormalBias,
@@ -1311,6 +1312,148 @@ async function runShadowMapsTests() {
         drawsCached === 1 &&
         drawsRestored === 3,
       `cutaway.castShadow=false suppresses shadows while cut away, caches static cutaway sets, and restores on orbit or cutaway=off (draws: ${drawsSuppressed}->${drawsCached}->${drawsRestored})`,
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Turntable / AR placement: scene lights follow `modelRootMatrix`, and the
+  // shadow frustum fit is rotation invariant.
+  // ---------------------------------------------------------------------------
+  {
+    const rotY = (deg: number, cx = 0, cz = 0): Float32Array => {
+      const a = (deg * Math.PI) / 180;
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      // Same layout as ThreeView.updateTurntableMatrix (pivot at cx, cz).
+      return new Float32Array([
+        c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0,
+        cx - (c * cx + s * cz), 0, cz - (-s * cx + c * cz), 1,
+      ]);
+    };
+    const mulPt = (m: ArrayLike<number>, p: number[]): number[] => {
+      const x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
+      const y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
+      const z = m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14];
+      const w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+      return [x / w, y / w, z / w];
+    };
+    const rot = (m: ArrayLike<number>, v: readonly number[]): number[] => [
+      m[0] * v[0] + m[4] * v[1] + m[8] * v[2],
+      m[1] * v[0] + m[5] * v[1] + m[9] * v[2],
+      m[2] * v[0] + m[6] * v[1] + m[10] * v[2],
+    ];
+    const near = (a: readonly number[], b: readonly number[], eps: number) =>
+      a.every((v, i) => Math.abs(v - b[i]) <= eps);
+
+    // resolveWorldLights unit semantics.
+    const authored = [
+      {type: 'ambient', color: [1, 1, 1], intensity: 0.3},
+      {type: 'hemisphere', position: [1, 0, 0]},
+      {type: 'directional', direction: [1, 0, 0], shadow: {cast: true}},
+      {type: 'spot', position: [2, 3, 0], direction: [1, 0, 0]},
+      {type: 'directional', direction: [1, 0, 0], worldSpace: true},
+    ];
+    assert(
+      resolveWorldLights(authored, makeIdentityMat4()) === authored &&
+        resolveWorldLights(authored, undefined) === authored,
+      'resolveWorldLights returns the authored array unchanged (no allocation) for an identity root',
+    );
+    const r90 = rotY(90);
+    const wl = resolveWorldLights(authored, r90);
+    assert(
+      wl[0] === authored[0] &&
+        wl[4] === authored[4] &&
+        near(wl[1].position!, rot(r90, [1, 0, 0]), 1e-6) &&
+        near(wl[2].direction!, rot(r90, [1, 0, 0]), 1e-6) &&
+        wl[2].shadow === authored[2].shadow &&
+        near(wl[3].position!, mulPt(r90, [2, 3, 0]), 1e-6) &&
+        near(wl[3].direction!, rot(r90, [1, 0, 0]), 1e-6) &&
+        authored[2].direction![0] === 1,
+      'resolveWorldLights rotates model lights (dir, spot pos+dir, hemisphere axis) with the root, keeps ambient/worldSpace lights fixed, and never mutates inputs',
+    );
+
+    // Rectangular footprint (11.5 x 10.75 m, like a house) whose world AABB
+    // inflates by ~30% at oblique turntable angles.
+    const house = makeViewerMesh('House', {castShadow: true, receiveShadow: true});
+    (house.primitives[0] as {positions: Float32Array}).positions =
+      new Float32Array([-5.75, 0, -4.75, 5.75, 9, 6.0]);
+    const sun = {
+      type: 'directional',
+      direction: [0.1376, 0.9224, 0.3609],
+      shadow: {cast: true, mapSize: 1024},
+    };
+    const planAt = (deg: number, lights: object[] = [sun]) =>
+      resolveActiveShadowLights({
+        shadowMaps: 'auto',
+        modelRootMatrix: rotY(deg, 0, 0.625),
+        meshes: [house],
+        lights,
+      });
+    const base = planAt(0);
+    const probeModel = [
+      [5.75, 3.0, 6.0],
+      [-5.75, 0.1, -4.75],
+      [0, 9, 0.6],
+      [3.1, 6.2, -2.0],
+    ];
+    let biasInvariant = true;
+    let mapInvariant = true;
+    let lightFollows = true;
+    let maxErr = 0;
+    for (const deg of [30, 45, 60, 135, 270]) {
+      const p = planAt(deg);
+      const s = p.slices[0];
+      const s0 = base.slices[0];
+      if (
+        Math.abs(s.normalBiasWorld - s0.normalBiasWorld) > 1e-9 ||
+        Math.abs(s.uvRadius - s0.uvRadius) > 1e-12
+      ) {
+        biasInvariant = false;
+      }
+      const rm = rotY(deg, 0, 0.625);
+      if (!near(s.rayDir, rot(rm, s0.rayDir), 1e-5)) lightFollows = false;
+      // The same model point must land on the same shadow-map texel/depth.
+      for (const pm of probeModel) {
+        const a = mulPt(s0.viewProj, pm);
+        const b = mulPt(s.viewProj, mulPt(rm, pm));
+        for (let k = 0; k < 3; k++) maxErr = Math.max(maxErr, Math.abs(a[k] - b[k]));
+      }
+    }
+    if (maxErr > 1e-4) mapInvariant = false;
+    assert(
+      biasInvariant,
+      'turntable rotation keeps shadow normalBiasWorld and PCF uvRadius constant (rotation-invariant frustum fit)',
+    );
+    assert(
+      lightFollows,
+      'turntable rotation rotates the scene sun with the model (auto-rotate == camera orbit)',
+    );
+    assert(
+      mapInvariant,
+      `turntable rotation renders an identical shadow map in model space (max clip error ${maxErr.toExponential(2)})`,
+    );
+
+    const worldSun = {...sun, worldSpace: true};
+    const w0 = planAt(0, [worldSun]).slices[0];
+    const w60 = planAt(60, [worldSun]).slices[0];
+    assert(
+      near(w0.rayDir, w60.rayDir, 1e-9) &&
+        Math.abs(w0.normalBiasWorld - w60.normalBiasWorld) < 1e-9,
+      'worldSpace (studio / AR-estimated) lights stay fixed under turntable rotation with constant shadow resolution',
+    );
+
+    // Uniformly scaled AR placement scales texelWorld (world-unit biases).
+    const scaled = rotY(30, 0, 0.625);
+    for (const i of [0, 1, 2, 4, 5, 6, 8, 9, 10]) scaled[i] *= 0.1;
+    const sp = resolveActiveShadowLights({
+      shadowMaps: 'auto',
+      modelRootMatrix: scaled,
+      meshes: [house],
+      lights: [sun],
+    }).slices[0];
+    assert(
+      Math.abs(sp.normalBiasWorld - base.slices[0].normalBiasWorld * 0.1) < 1e-9,
+      `scaled AR placement scales world-space normal bias with the model (got ${sp.normalBiasWorld}, want ${base.slices[0].normalBiasWorld * 0.1})`,
     );
   }
 

@@ -35,6 +35,7 @@ import {
   type ThreeLivePlugin,
 } from '../plugin';
 import {resolveSectionCapColor} from '../section-plane';
+import {resolveWorldLights} from '../model-lights';
 import {
   doesMeshCastShadow,
   doesMeshReceiveShadow,
@@ -2813,7 +2814,7 @@ export class WebGPUSceneAccelerator implements GPUSceneAccelerator {
       exposure: viewer.exposure ?? 1.0,
       envIntensity: viewer.envIntensity ?? 1.0,
       toneMappingIndex: params.toneMappingIndex,
-      lights: viewer.lights ?? [],
+      lights: resolveWorldLights(viewer.lights ?? [], viewer.modelRootMatrix),
       hasEnvMap: scene.envSourceRef !== null,
       isRightEye: params.eye === 'right',
       sectionPlane,

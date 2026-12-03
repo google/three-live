@@ -158,6 +158,14 @@ export const contactShadowPlugin: ThreeLivePlugin = {
     const casters: number[][] = [];
     const supports: number[][] = [];
 
+    // Classify casters / supports and cluster them in model-root space (before
+    // `modelRootMatrix`), then map the finished quads through the root. World
+    // AABBs of a turning model inflate at oblique angles, which used to turn
+    // thin walls into "casters" mid-rotation and stamp a dark drop-shadow quad
+    // at upper-floor slab height (a fake band at the floor joint that only
+    // appeared while auto-rotating). Root space keeps auto-rotate identical to
+    // orbiting the camera.
+    const rm = viewer.modelRootMatrix ?? null;
     for (const mesh of viewer.meshes || []) {
       if (
         !mesh ||
@@ -171,7 +179,6 @@ export const contactShadowPlugin: ThreeLivePlugin = {
       let b = getLocalBounds(mesh);
       if (!b) continue;
       if (mesh.transform) b = xform(mesh.transform, b);
-      if (viewer.modelRootMatrix) b = xform(viewer.modelRootMatrix, b);
       const [wx, wy, wz, whx, why, whz] = b;
       const mName = mesh.name || '';
       if (
@@ -197,7 +204,8 @@ export const contactShadowPlugin: ThreeLivePlugin = {
     const bCenter = viewer.bounds.center || [0, 0, 0];
     const bRadius = Math.max(0.05, Number(viewer.bounds.radius) || 0.5);
     const bMin = viewer.bounds.min;
-    let rawBoundsBox: [number, number, number, number, number, number] = bMin
+    // `viewer.bounds` is already in model-root space.
+    const rawBoundsBox: [number, number, number, number, number, number] = bMin
       ? [
           bCenter[0],
           bCenter[1],
@@ -207,19 +215,14 @@ export const contactShadowPlugin: ThreeLivePlugin = {
           bRadius,
         ]
       : [bCenter[0], bCenter[1], bCenter[2], bRadius, bRadius, bRadius];
-    if (viewer.modelRootMatrix) {
-      rawBoundsBox = xform(viewer.modelRootMatrix, rawBoundsBox);
-    }
     const isXRLiveAR =
       viewer.xrSessionActive &&
       supports.length === 0 &&
       String((viewer as any).container?.tagName || '').toLowerCase() ===
         'xr-live';
+    // Root-space support height (the AR surface sits at root y = SURFACE_Y).
     const defaultMinY = isXRLiveAR
-      ? (viewer.modelRootMatrix
-          ? viewer.modelRootMatrix[5] * XR_LIVE_AR_SURFACE_Y +
-            viewer.modelRootMatrix[13]
-          : XR_LIVE_AR_SURFACE_Y) + 0.002
+      ? XR_LIVE_AR_SURFACE_Y + 0.002
       : rawBoundsBox[1] - rawBoundsBox[4] + 0.002;
 
     for (const [wx, wz, whx, whz, minY] of casters) {
@@ -235,11 +238,15 @@ export const contactShadowPlugin: ThreeLivePlugin = {
         }
       }
       if (hasBackdrop) {
+        // Backdrop pedestal heights are world-space; the turntable rotates
+        // about +Y without vertical offset, so only x/z need mapping.
+        const px = rm ? rm[0] * wx + rm[8] * wz + rm[12] : wx;
+        const pz = rm ? rm[2] * wx + rm[10] * wz + rm[14] : wz;
         surfaceY = Math.max(
           surfaceY,
-          wx >= 0.04 && wx <= 0.36 && wz >= -0.34 && wz <= -0.04 && minY >= 0.01
+          px >= 0.04 && px <= 0.36 && pz >= -0.34 && pz <= -0.04 && minY >= 0.01
             ? 0.036
-            : Math.hypot(wx, wz) <= 0.66 && minY >= -0.06
+            : Math.hypot(px, pz) <= 0.66 && minY >= -0.06
               ? 0.003
               : -0.477,
         );
@@ -293,28 +300,29 @@ export const contactShadowPlugin: ThreeLivePlugin = {
       const spread = 1.0 + Math.min(0.75, h * 0.85);
       const sx = Math.max(0.045, whx * 1.45 * spread);
       const sz = Math.max(0.045, whz * 1.45 * spread);
-      _quadVerts.set([
-        wx - sx,
-        surfaceY,
-        wz - sz,
-        0,
-        0,
-        wx + sx,
-        surfaceY,
-        wz - sz,
-        1,
-        0,
-        wx + sx,
-        surfaceY,
-        wz + sz,
-        1,
-        1,
-        wx - sx,
-        surfaceY,
-        wz + sz,
-        0,
-        1,
-      ]);
+      const corners = [
+        [wx - sx, wz - sz, 0, 0],
+        [wx + sx, wz - sz, 1, 0],
+        [wx + sx, wz + sz, 1, 1],
+        [wx - sx, wz + sz, 0, 1],
+      ];
+      for (let k = 0; k < 4; k++) {
+        const [cx, cz, u, v] = corners[k];
+        const o = k * 5;
+        if (rm) {
+          _quadVerts[o] = rm[0] * cx + rm[4] * surfaceY + rm[8] * cz + rm[12];
+          _quadVerts[o + 1] =
+            rm[1] * cx + rm[5] * surfaceY + rm[9] * cz + rm[13];
+          _quadVerts[o + 2] =
+            rm[2] * cx + rm[6] * surfaceY + rm[10] * cz + rm[14];
+        } else {
+          _quadVerts[o] = cx;
+          _quadVerts[o + 1] = surfaceY;
+          _quadVerts[o + 2] = cz;
+        }
+        _quadVerts[o + 3] = u;
+        _quadVerts[o + 4] = v;
+      }
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, _quadVerts);
       gl.uniform1f(ctx.uIntensity, itemIntensity);
       gl.uniform1f(
