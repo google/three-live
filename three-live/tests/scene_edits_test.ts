@@ -1014,14 +1014,27 @@ async function runTests() {
 
   // 16. Package exports & standalone TypeScript declaration check (`three-live/edits`)
   {
-    const rootCandidates = [
+    // Walk up from the test entry point, cwd, and __dirname so the check also
+    // works when the bundled test runs from a symlinked runfiles tree.
+    const startDirs = [
+      path.dirname(process.argv[1] || ''),
       process.cwd(),
-      path.resolve(__dirname, '../..'),
-      path.resolve(__dirname, '../../..'),
-    ];
-    const repoRoot = rootCandidates.find((p) =>
-      fs.existsSync(path.join(p, 'three-live/package.json')),
-    );
+      __dirname,
+    ].filter(Boolean);
+    let repoRoot: string | undefined;
+    for (const start of startDirs) {
+      let dir = path.resolve(start);
+      for (let depth = 0; depth < 5; depth++) {
+        if (fs.existsSync(path.join(dir, 'three-live/package.json'))) {
+          repoRoot = dir;
+          break;
+        }
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+      if (repoRoot) break;
+    }
     assert.ok(repoRoot, 'Located monorepo root');
     const rootPkg = JSON.parse(
       fs.readFileSync(path.join(repoRoot!, 'package.json'), 'utf8'),

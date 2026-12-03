@@ -51,10 +51,11 @@ export function isIdentityMat4(m: ArrayLike<number> | null | undefined): boolean
   return true;
 }
 
-function rotateDir(
+/** Rotates (and optionally normalizes) direction `d` by the 3x3 part of `m`. */
+export function rotateDir(
   m: ArrayLike<number>,
   d: readonly number[],
-  normalize: boolean,
+  normalize = false,
 ): [number, number, number] {
   const x = d[0] ?? 0;
   const y = d[1] ?? 0;
@@ -73,7 +74,8 @@ function rotateDir(
   return [ox, oy, oz];
 }
 
-function transformPoint(
+/** Transforms point `p` by the affine 4x4 matrix `m`. */
+export function transformPoint(
   m: ArrayLike<number>,
   p: readonly number[],
 ): [number, number, number] {
@@ -90,7 +92,8 @@ function transformPoint(
 /**
  * Returns `lights` with every model-space light's `position` / `direction`
  * transformed by `modelRoot`. Returns the input array unchanged (no
- * allocation) when `modelRoot` is identity. Order and all other fields
+ * allocation) when `modelRoot` is identity; otherwise ambient and
+ * `worldSpace` light objects are passed through as-is. Order and all other fields
  * (`shadow`, `color`, cone angles, ...) are preserved, so light slot indices
  * stay aligned across the WebGL2, WebGPU, and shadow-map paths.
  */
@@ -101,21 +104,17 @@ export function resolveWorldLights<T extends ModelLightLike>(
   const src = lights ?? [];
   if (src.length === 0 || isIdentityMat4(modelRoot)) return src;
   const m = modelRoot!;
-  let changed = false;
-  const out = src.map((l) => {
+  return src.map((l) => {
     if (!l || l.worldSpace === true || l.type === 'ambient') return l;
-    if (l.type === 'hemisphere') {
-      // Hemisphere `position` is a sky axis (direction), not a location.
-      if (!l.position) return l;
-      changed = true;
-      return {...l, position: rotateDir(m, l.position, true)};
+    const o: {position?: number[]; direction?: number[]} = {};
+    if (l.position) {
+      // A hemisphere light's `position` is its sky axis (a direction).
+      o.position =
+        l.type === 'hemisphere'
+          ? rotateDir(m, l.position, true)
+          : transformPoint(m, l.position);
     }
-    const next: {position?: number[]; direction?: number[]} = {};
-    if (l.position) next.position = transformPoint(m, l.position);
-    if (l.direction) next.direction = rotateDir(m, l.direction, true);
-    if (!next.position && !next.direction) return l;
-    changed = true;
-    return {...l, ...next};
+    if (l.direction) o.direction = rotateDir(m, l.direction, true);
+    return {...l, ...o};
   });
-  return changed ? out : src;
 }

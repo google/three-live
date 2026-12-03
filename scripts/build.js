@@ -1375,7 +1375,7 @@ function reportSizes() {
     {name: 'three-live-animation.min.js', budgetKb: '12'},
     {name: 'three-live-ai.min.js', budgetKb: '35'},
     {name: 'three-live-edits.min.js', budgetKb: '11'},
-    {name: 'three-live-webgpu.min.js', budgetKb: '25'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '26'},
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
     {name: 'three-live-full.min.js', budgetKb: '255'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '271'},

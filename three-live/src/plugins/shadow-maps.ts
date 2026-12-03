@@ -37,7 +37,12 @@ import {
   mat4Ortho,
   mat4Perspective,
 } from '../math';
-import {isIdentityMat4, resolveWorldLights} from '../model-lights';
+import {
+  isIdentityMat4,
+  resolveWorldLights,
+  rotateDir,
+  transformPoint,
+} from '../model-lights';
 import {
   getSharedRegistry,
   type ShadowMapShaderChunk,
@@ -232,35 +237,6 @@ const _instScratch = mat4Create();
 const _invRootScratch = mat4Create();
 const _fitScratch = mat4Create();
 
-function det3(m: ArrayLike<number>): number {
-  return (
-    m[0] * (m[5] * m[10] - m[6] * m[9]) -
-    m[4] * (m[1] * m[10] - m[2] * m[9]) +
-    m[8] * (m[1] * m[6] - m[2] * m[5])
-  );
-}
-
-function rotateVec(
-  m: ArrayLike<number>,
-  v: readonly number[],
-): [number, number, number] {
-  const x = v[0] ?? 0;
-  const y = v[1] ?? 0;
-  const z = v[2] ?? 0;
-  return [
-    m[0] * x + m[4] * y + m[8] * z,
-    m[1] * x + m[5] * y + m[9] * z,
-    m[2] * x + m[6] * y + m[10] * z,
-  ];
-}
-
-function transformVec(
-  m: ArrayLike<number>,
-  v: readonly number[],
-): [number, number, number] {
-  const r = rotateVec(m, v);
-  return [r[0] + m[12], r[1] + m[13], r[2] + m[14]];
-}
 const _f32HashBuf = new Float32Array(1);
 const _u32HashView = new Uint32Array(_f32HashBuf.buffer);
 
@@ -918,7 +894,9 @@ export function resolveActiveShadowLights(
   const fitBounds = invRoot
     ? computeModelSceneBounds(viewer, invRoot)
     : computeWorldSceneBounds(viewer);
-  const rootScale = invRoot ? Math.cbrt(Math.abs(det3(rm))) || 1 : 1;
+  // Uniform turntable / AR placement scale (column length of the root).
+  const rootScale = invRoot ? Math.hypot(rm[0], rm[1], rm[2]) || 1 : 1;
+  const fitDir = (v: readonly number[]) => (invRoot ? rotateDir(invRoot, v) : v);
   const texelWorld = (fitBounds.radius * rootScale * 2.2) / mapSize;
   const slices: ResolvedShadowSlice[] = [];
 
@@ -938,13 +916,13 @@ export function resolveActiveShadowLights(
       rayDir = [-(d[0] ?? 0.5) / dl, -(d[1] ?? 1) / dl, -(d[2] ?? 0.8) / dl];
       fitDirectionalShadowMatrix(
         vpFit,
-        invRoot ? rotateVec(invRoot, d) : d,
+        fitDir(d),
         fitBounds,
       );
     } else {
       ptSlots[item.subIdx] = slot;
       const pos = l.position ?? [0, 2, 0];
-      const fitPos = invRoot ? transformVec(invRoot, pos) : pos;
+      const fitPos = invRoot ? transformPoint(invRoot, pos) : pos;
       if (item.kind === 'spot') {
         const sd = l.direction ?? [0, -1, 0];
         const sl = Math.hypot(sd[0] ?? 0, sd[1] ?? -1, sd[2] ?? 0) || 1;
@@ -956,13 +934,13 @@ export function resolveActiveShadowLights(
         fitSpotShadowMatrix(
           vpFit,
           fitPos,
-          invRoot ? rotateVec(invRoot, rayDir) : rayDir,
+          fitDir(rayDir),
           outer,
           l.range,
           fitBounds,
         );
       } else {
-        const c = invRoot ? transformVec(rm, fitBounds.center) : fitBounds.center;
+        const c = invRoot ? transformPoint(rm, fitBounds.center) : fitBounds.center;
         const dx = c[0] - (pos[0] ?? 0);
         const dy = c[1] - (pos[1] ?? 0);
         const dz = c[2] - (pos[2] ?? 0);
@@ -971,7 +949,7 @@ export function resolveActiveShadowLights(
         fitSpotShadowMatrix(
           vpFit,
           fitPos,
-          invRoot ? rotateVec(invRoot, rayDir) : rayDir,
+          fitDir(rayDir),
           Math.PI / 3,
           l.range,
           fitBounds,
