@@ -14,8 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-> **Disclaimer:** This is not an officially supported Google product.
-
 <div align="center">
 
 # Three-Live
@@ -51,7 +49,7 @@ compiles standard Three.js (`THREE.Mesh`, `THREE.CSG`, `userData.xr`,
 Quick Look on iOS and visionOS**, **headless 4-up PNG contact sheets
 (`three-live-cli`)** for AI coding agents, and **WebGL2 / WebXR** on the Web.
 
---------------------------------------------------------------------------------
+---
 
 ## Quickstarts
 
@@ -149,9 +147,10 @@ $ claude mcp add three-live -- npx -y -p three-live three-live-cli mcp
 
 ### 4. Run on the Web (`<three-live>` and `<xr-live>`)
 
-On the web, `<three-live>` (`< 35 KB gz` viewer, `< 88 KB gz` with the live
-Three.js compiler) and `<xr-live>` (`< 100 KB gz`) render the same Three.js
-scenes in WebGL2 and 6DoF WebXR with 1-tap mobile AR handoff:
+On the web, `<three-live>` and `<xr-live>` ship as compact modular bundles (see
+[enforced size budgets](#javascript-bundles-and-enforced-size-budgets-web)) that
+render the same Three.js scenes in WebGL2 and 6DoF WebXR with 1-tap mobile AR
+handoff:
 
 ```js
 // Standard Three.js scene (runs identically in Android, iOS, CLI, and Web)
@@ -163,10 +162,10 @@ mesh.userData.xr = { grab: '1-hand', billboard: 'capsule' };
 scene.add(mesh);
 ```
 
-Add `three-live-ai.min.js` (`< 35 KB gz`; built into the full bundles) to let
-users reshape a scene with **any LLM**: every edit is compiled in the sandbox
-first, auto-repaired once on failure, and only then hot-swapped, so a bad
-generation never breaks the live scene.
+Add `three-live-ai.min.js` (also built into the full bundles) to let users
+reshape a scene with **any LLM**: every edit is compiled in the sandbox first,
+auto-repaired once on failure, and only then hot-swapped, so a bad generation
+never breaks the live scene.
 
 ```html
 <three-live capabilities="scripts ai network:https@https://your-backend.example"
@@ -290,7 +289,7 @@ the same way without a network:
     works like the Web once a provider is set (`sceneLoaded`, or
     `editor.textures`).
 
---------------------------------------------------------------------------------
+---
 
 ## Install packages and bundles
 
@@ -304,7 +303,7 @@ the same way without a network:
 
         ```kotlin
         dependencies {
-          implementation("com.github.google.three-live:compiler:v1.5.0")
+          implementation("com.github.google.three-live:compiler:v1.5.1")
           // Host-JS-engine apps (zero bundled Boa): use :runtime + :kernels instead of :compiler
           // Optional adapters: :filament, :firebase-ai, :detect-mlkit, :hands-androidxr, :hands-mediapipe
         }
@@ -409,10 +408,10 @@ The following table compares the two runtime tiers across Android, iOS, and Web:
 | Capability | `three-live` (Core 3D, CAD & Animation) | `xr-live` (Spatial Computing & Simulation) |
 | :---------------------- | :---------------------- | :----------------------- |
 | **Primary use case** | 3D product viewers, parametric CAD/CSG, skeletal animation, and 1-tap AR handoff | Interactive 6DoF XR, native mobile AR/XR, spatial UI cards, depth physics, hand tracking, and 60 Hz simulations |
-| **Three.js JIT compiler** | Yes (sandboxed Rust `Boa`/QuickJS VM on Android/iOS/CLI, Web Worker on Web) | Yes (inherits `three-author` JIT compiler plus `userData.xr` spatial traits) |
+| **Three.js JIT compiler** | Yes (sandboxed Rust `Boa` VM—or host JS engine + native kernels—on Android/iOS/CLI; Web Worker on Web) | Yes (inherits `three-author` JIT compiler plus `userData.xr` spatial traits) |
 | **Android & iOS runtime** | Google Filament (`FilamentHelper`), Apple RealityKit (`RealityKitHelper`), and `.glb`/`.usdz` export | Native Android (`Filament` + Jetpack XR `SceneCore` + `XRLiveRuntimeSession`) and native iOS/visionOS (`RealityKit` + `XRLiveRealityKitSession`) |
 | **Spatial interaction** | Orbit controls, mesh picking, 3D surface hotspots, `KHR_interactivity` | Declarative `userData.xr` traits (`grab`, `scale`, `billboard`, `anchor`, `handles`, `snapTo`, `gaze`, `explode`, `navigable`, `sync`, `audioEmitter`), 15 spatial plugins, 6 `xr-live-sim` simulation plugins, 25-joint hands, and `KHR_interactivity` |
-| **Web bundle budget** | **`< 35 KB gz`** (viewer), **`< 88 KB gz`** (`three-live.min.js`), **`< 244 KB gz`** (`three-live-full.min.js`) | **`< 62 KB gz`** (viewer), **`< 100 KB gz`** (`xr-live.min.js`), **`< 354 KB gz`** (`xr-live-full.min.js`) |
+| **Web bundles** | Compact `three-live-viewer.min.js`, standard `three-live.min.js`, opt-in add-ons/kits, and `three-live-full.min.js` ([size budgets](#javascript-bundles-and-enforced-size-budgets-web)) | Compact `xr-live-viewer.min.js`, standard `xr-live.min.js`, opt-in sensor/spatial/sim/WebGPU add-ons, and `xr-live-full.min.js` ([size budgets](#javascript-bundles-and-enforced-size-budgets-web)) |
 <!-- mdformat on -->
 
 ### HTML attribute compatibility with `<model-viewer>`
@@ -442,28 +441,27 @@ custom element name when `@google/model-viewer` is not loaded.
 | **Target platforms** | Web Custom Element (`<model-viewer>`). | Native **Android** SDK (`ThreeCompiler` JNI + Google Filament / Jetpack XR), native **iOS / visionOS** SDK (`ThreeCompiler` XCFramework + RealityKit), **Rust CLI / MCP server** (`three-live-cli`), and **Web** Custom Elements (`<three-live>`, `<xr-live>`). |
 | **Post-processing & effects** | Provided via the companion `@google/model-viewer-effects` package (`<effect-composer>`, `<bloom-effect>`, `<outline-effect>`). | Built-in HTML attributes (`bloom`, `bloom-threshold`, `bloom-radius`, `outline`, `outline-selected`, `outline-color`, `tone-mapping`, `shadow-maps`) with no external effect dependencies. |
 | **Interactivity & simulation** | Camera orbit/pan/zoom, animation playback, material variants, hotspots, and scene-graph material API. | Includes the above plus glTF `KHR_interactivity` behavior graphs, declarative `userData.xr` spatial traits (`grab`, `scale`, `anchor`, `snapTo`), and 60 Hz deterministic simulation plugins (`rigid-body`, `character-controller`, `navigation`, `objectives`). |
-| **Web bundle size (gzipped)** | Full Three.js renderer + glTF pipeline (~250 KB gz). | Modular tiers: `< 35 KB gz` (`three-live-viewer`), `< 88 KB gz` (`three-live`), `< 244 KB gz` (`three-live-full`), `< 354 KB gz` (`xr-live-full`). |
+| **Web bundle footprint** | Full Three.js renderer + glTF pipeline (~250 KB gz). | Modular tiers (`three-live-viewer`, `three-live`, opt-in feature and domain-kit add-ons, and `*-full`; see [enforced size budgets](#javascript-bundles-and-enforced-size-budgets-web)). |
 <!-- mdformat on -->
 
 ### Modular plugins across Android, iOS, and Web
 
 Every capability works on both prebuilt `.glb`, `.usdz`, and `.spz` assets and
-live Three.js scenes:
+live Three.js scenes (see
+[JavaScript bundles and enforced size budgets](#javascript-bundles-and-enforced-size-budgets-web)
+for per-bundle gzip ceilings):
 
-*   **Compact core (`< 36 KB` to `< 101 KB gz` on Web):** The 3D viewer
-    (`three-live-viewer.min.js`) is `< 36 KB gz` (`< 89 KB gz` with the live
-    Three.js compiler in `three-live.min.js`), and the WebXR viewer
-    (`xr-live-viewer.min.js`) is `< 63 KB gz` (`< 101 KB gz` with the live
-    Three.js compiler in `xr-live.min.js`).
+*   **Compact core:** Start with the lean 3D viewer (`three-live-viewer.min.js`)
+    or WebXR viewer (`xr-live-viewer.min.js`), or include the live Three.js
+    compiler in `three-live.min.js` and `xr-live.min.js`.
 *   **Core 3D, CAD, procedural, animation, and WebGPU plugins (`three-live`, 20
-    plugins):** Optional domain bundles (`three-live-studio.min.js` at
-    `< 36 KB gz`, `three-live-cad.min.js` at `< 20 KB gz`,
-    `three-live-procedural.min.js` at `< 30 KB gz`,
-    `three-live-animation.min.js` at `< 12 KB gz`, `three-live-ai.min.js` at
-    `< 35 KB gz`, `three-live-webgpu.min.js` at `< 26 KB gz`, and
-    `three-live-tsl.min.js` at `< 19 KB gz`, or `< 244 KB gz` combined in
-    `three-live-full.min.js`) add `KHR_interactivity` behavior graphs, PBR Next
-    materials, `KHR_materials_variants`, `EXT_meshopt_compression`, HDRI and
+    engine plugins + 5 domain kits):** Optional feature bundles
+    (`three-live-studio.min.js`, `three-live-cad.min.js`,
+    `three-live-procedural.min.js`, `three-live-animation.min.js`,
+    `three-live-ai.min.js`, `three-live-webgpu.min.js`, and
+    `three-live-tsl.min.js`, or combined in `three-live-full.min.js`) add
+    `KHR_interactivity` behavior graphs, PBR Next materials,
+    `KHR_materials_variants`, `EXT_meshopt_compression`, HDRI and
     spherical-harmonics lighting, contact shadows, multi-light depth shadow maps
     (`shadow-maps` / `shadowMapsPlugin`), 3D hotspots, post-processing (`bloom`
     and `outline`), automatic multi-tier Level-of-Detail (`lod` / `THREE.LOD` /
@@ -477,35 +475,34 @@ live Three.js scenes:
     (`renderer="auto | webgpu | webgl2"`). Five optional a la carte **domain
     kits**
     (`three-live-kit-{mechanical,architecture,industrial,science,electronics}.min.js`,
-    `12–30 KB gz` each, or the all-in-one `three-live-kits.min.js`,
-    `< 82 KB gz`, intentionally excluded from `three-live-full.min.js`) add 57
-    watertight 2-manifold parametric parts across `THREE.Mechanical`,
-    `THREE.Architecture`, `THREE.Industrial`, `THREE.Science`, and
-    `THREE.Electronics` (see [`docs/kits-gallery.md`](docs/kits-gallery.md)).
-*   **Hardware XR sensors (`xr-live-sensors.min.js`, `< 10 KB gz`):** Adds
-    hardware XR depth occlusion (`XRDepthManager`), analytical heightfield
-    physics (`XRHeightfieldPhysics`), 25-joint hand gesture classification
+    or the all-in-one `three-live-kits.min.js`, intentionally excluded from
+    `three-live-full.min.js`) add 57 watertight 2-manifold parametric parts
+    across `THREE.Mechanical`, `THREE.Architecture`, `THREE.Industrial`,
+    `THREE.Science`, and `THREE.Electronics` (see
+    [`docs/kits-gallery.md`](docs/kits-gallery.md)).
+*   **Hardware XR sensors (`xr-live-sensors.min.js`):** Adds hardware XR depth
+    occlusion (`XRDepthManager`), analytical heightfield physics
+    (`XRHeightfieldPhysics`), 25-joint hand gesture classification
     (`XRHandGestureClassifier`), the desktop 6DoF keyboard/mouse simulator
     (`XRDesktopSimulator`), HRTF spatial audio earcons, and WebMCP agent tools.
-*   **Spatial computing plugins (`xr-live-spatial.min.js`, 15 plugins,
-    `< 65 KB gz`):** Each advanced spatial capability in
-    `xr-live-spatial.min.js` is a standalone, zero-dependency plugin
-    (`~2 to 5 KB gz` each) with a matching native implementation in the Android
+*   **Spatial computing plugins (`xr-live-spatial.min.js`, 15 plugins):** Each
+    advanced spatial capability in `xr-live-spatial.min.js` is a compact,
+    zero-dependency plugin with a matching native implementation in the Android
     and iOS SDKs.
-*   **Simulation and scenario plugins (`xr-live-sim.min.js`, 6 plugins,
-    `< 30 KB gz`):** Six plugins for games, training drills, and safety
-    walkthroughs add a controllable character, autonomous steering agents,
-    deterministic 60 Hz rigid-body physics and mechanical joints (`rigid-body` /
-    `joint`: `hinge`, `slider`, `spring`, `ball`), integrity and trigger zones,
-    checklist objectives with scoring and timers, and procedural audio cues
-    across Android, iOS, and Web.
-*   **Opt-in WebGPU Gaussian Splatting accelerator (`xr-live-webgpu.min.js`,
-    `< 13 KB gz`):** Offloads `.splat` / `.spz` depth sorting (deterministic
-    2-pass 8-bit tiled radix sort) and Degree 1–3 fp16 Spherical Harmonics to
-    WGSL `@compute` shaders, rendering oriented anisotropic eigenvector quads
-    via `drawIndirect` (`splat-renderer="auto | webgpu | hybrid | webgl2"`) and
-    automatically switching to a double-buffered `mapAsync` WebGL2 coprocessor
-    during WebXR stereo sessions or mixed glTF + splat Z-occluded scenes.
+*   **Simulation and scenario plugins (`xr-live-sim.min.js`, 6 plugins):** Six
+    plugins for games, training drills, and safety walkthroughs add a
+    controllable character, autonomous steering agents, deterministic 60 Hz
+    rigid-body physics and mechanical joints (`rigid-body` / `joint`: `hinge`,
+    `slider`, `spring`, `ball`), integrity and trigger zones, checklist
+    objectives with scoring and timers, and procedural audio cues across
+    Android, iOS, and Web.
+*   **Opt-in WebGPU Gaussian Splatting accelerator (`xr-live-webgpu.min.js`):**
+    Offloads `.splat` / `.spz` depth sorting (deterministic 2-pass 8-bit tiled
+    radix sort) and Degree 1–3 fp16 Spherical Harmonics to WGSL `@compute`
+    shaders, rendering oriented anisotropic eigenvector quads via `drawIndirect`
+    (`splat-renderer="auto | webgpu | hybrid | webgl2"`) and automatically
+    switching to a double-buffered `mapAsync` WebGL2 coprocessor during WebXR
+    stereo sessions or mixed glTF + splat Z-occluded scenes.
 
 #### Core 3D, CAD, TSL, and animation plugins (`three-live`)
 
@@ -633,10 +630,11 @@ Every web bundle targets `es2020`, strips full license blocks
 Because LLMs already know Three.js, an agent or backend can generate a complete
 interactive 3D or XR scene in 15 to 30 lines of JavaScript without external
 binary assets. Three-Live executes Three.js scripts inside a sandboxed Rust
-`Boa`/QuickJS VM on Android and iOS, and inside a dedicated Web Worker or
-opaque-origin `<iframe sandbox="allow-scripts">` (`connect-src 'none'`) on the
-web—with network and storage globals removed, `Object.prototype` frozen, CPU
-instruction fuel limits, and scene geometry memory quotas.
+`Boa` VM (or an optional host JS engine paired with Three-Live's native kernels)
+on Android and iOS, and inside a dedicated Web Worker or opaque-origin
+`<iframe sandbox="allow-scripts">` (`connect-src 'none'`) on the web—with
+network and storage globals removed, `Object.prototype` frozen, CPU instruction
+fuel limits, and scene geometry memory quotas.
 
 In addition, **all sensitive host capabilities default to off**: embedders opt
 in explicitly via `capabilities="..."` on `<three-live>` / `<xr-live>` and
@@ -672,7 +670,7 @@ Web are feature-complete and ready for integration and evaluation.
 *   **Release notes:** See [`CHANGELOG.md`](CHANGELOG.md) for release history
     and architectural notes.
 
---------------------------------------------------------------------------------
+---
 
 ## Documentation guide
 
@@ -714,11 +712,11 @@ $ make web-demo      # Launch web playgrounds at http://localhost:8888/three/ an
 ## Security
 
 Untrusted client Three.js script execution is disabled by default on the web
-(`allow-client-scripts` required) and always runs inside an isolated QuickJS/Boa
-VM on Android and iOS or a sandboxed Worker / opaque-origin `<iframe>`
-(`connect-src 'none'`) on Web—with network and storage globals stripped,
-`Object.prototype` frozen, CPU instruction fuel limits, and geometry memory
-quotas.
+(`capabilities="scripts"` required) and always runs inside an isolated Rust
+`Boa` VM (or a host JS engine with native kernels) on Android and iOS, or a
+sandboxed Worker / opaque-origin `<iframe>` (`connect-src 'none'`) on the
+web—with network and storage globals stripped, `Object.prototype` frozen, CPU
+instruction fuel limits, and geometry memory quotas.
 
 To report a vulnerability, please follow the instructions in
 [`SECURITY.md`](SECURITY.md).

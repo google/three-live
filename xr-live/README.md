@@ -56,4 +56,4 @@ See the [project README](https://github.com/google/three-live#readme) and
 
 ## License
 
-Apache 2.0. This is not an officially supported Google product.
+Apache 2.0.
