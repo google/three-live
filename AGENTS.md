@@ -429,3 +429,14 @@ three-live-cli mcp
     `MAX_HASH_BYTES = 8192`, `MAX_PEERS = 16`, `MAX_PAYLOAD_BYTES = 16384`,
     `MAX_REMOTE_STROKES = 64`).
 - **WebMCP Privacy:** `inspect_xr_scene` quantizes `headPosition` to `0.1m` (and omits it when `webmcp-omit-pose` is set); `capture_xr_view` only includes the 8×8 depth grid when `webmcp-allow-depth` is explicitly enabled.
+
+---
+
+## 6. Cross-Platform Parity Policy (Web, iOS, Android)
+
+`three-live` targets **web, iOS / visionOS, and Android** at parity. The machine-readable contract lives in [`docs/parity.json`](docs/parity.json), rendered into [`docs/parity.md`](docs/parity.md) by `node scripts/sync_parity_doc.mjs` and enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+
+- **All platforms in the same PR:** Every new `<three-live>` attribute, public element method, optional bundle/plugin, `userData.xr.*` trait, or domain kit feature must land on **web, iOS, and Android** in the same PR, with an entry in `docs/parity.json` naming a real test file on each platform.
+- **No new parity debt:** Never add a `kind: "debt"` entry to `docs/parity.json` to get a PR through CI — the parity test ratchets debt downward and fails if any `debt` entry is added relative to `main`.
+- **Permanent exceptions require maintainer approval:** A new `kind: "permanent"` exception is only allowed when a mobile version may never exist (for example, browser-only Pointer Lock or CLI flags), must state the reason in `docs/parity.json`, and must be explicitly called out in the PR description for maintainer approval.
+- **Closing a gap:** When closing an existing parity gap, flip its platform status from `"gap"` to `"supported"` with the new native test path, delete its `"debt"` entry from `docs/parity.json`, and run `node scripts/sync_parity_doc.mjs` in the same PR.
