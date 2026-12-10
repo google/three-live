@@ -96,6 +96,14 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   var toneMappingMode: String = "neutral"
     private set
 
+  /** Active depth shadow-map mode (`"auto"`, `"pcf"`, `"pcss"`, or `"off"`). */
+  var shadowMapsMode: String = "auto"
+    private set
+
+  /** Active ambient-occlusion mode (`"off"`, `"gtao"`, `"bake"`, or `"auto"`). */
+  var ambientOcclusionMode: String = "off"
+    private set
+
   /** Last host clear color (sRGB), re-applied when the tone mapper changes. */
   private var lastClearSrgb: FloatArray? = null
 
@@ -365,6 +373,80 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         this.enabled = enabled && strength > 0f
         this.strength = strength.coerceIn(0f, 1f)
       }
+  }
+
+  /**
+   * Configures Filament's depth shadow-map mode (`"auto"`, `"pcf"`, `"pcss"`, or `"off"`).
+   * `"pcss"` switches Filament's view shadow type to `ShadowType.PCSS` so each shadow-casting
+   * light's `shadowBulbRadius` (derived from `extras.shadow.lightSize`) produces contact-hardening
+   * soft penumbrae.
+   */
+  override fun setShadowMaps(mode: String) {
+    if (disposed) return
+    val normalized = normalizeShadowMapsMode(mode)
+    shadowMapsMode = normalized
+    filamentView.setShadowingEnabled(normalized != "off")
+    filamentView.setShadowType(
+      if (normalized == "pcss") {
+        com.google.android.filament.View.ShadowType.PCSS
+      } else {
+        com.google.android.filament.View.ShadowType.PCF
+      }
+    )
+    applyShadowLightState()
+  }
+
+  /**
+   * Configures Filament's native screen-space ambient occlusion pass (`"off"`, `"gtao"`, `"bake"`,
+   * or `"auto"`). Modes `"gtao"` and `"auto"` enable Filament's SSAO/GTAO pass; `"off"` and
+   * `"bake"` disable screen-space AO (baked vertex AO is rendered directly via `COLOR_0`).
+   */
+  override fun setAmbientOcclusion(
+    mode: String,
+    intensity: Float,
+    radius: Float,
+    quality: String,
+  ) {
+    if (disposed) return
+    val normalizedMode = normalizeAmbientOcclusionMode(mode)
+    val normalizedQuality = normalizeAmbientOcclusionQuality(quality)
+    ambientOcclusionMode = normalizedMode
+    val clampedIntensity = (if (intensity.isFinite()) intensity else 1.0f).coerceIn(0f, 2f)
+    val clampedRadius = (if (radius.isFinite()) radius else 0.3f).coerceIn(0.05f, 1.5f)
+    val enabled = (normalizedMode == "gtao" || normalizedMode == "auto") && clampedIntensity > 0f
+    val aoQuality =
+      when (normalizedQuality) {
+        "low" -> com.google.android.filament.View.QualityLevel.LOW
+        "high" -> com.google.android.filament.View.QualityLevel.HIGH
+        else -> com.google.android.filament.View.QualityLevel.MEDIUM
+      }
+    val aoUpsampling =
+      if (normalizedQuality == "high") {
+        com.google.android.filament.View.QualityLevel.HIGH
+      } else {
+        com.google.android.filament.View.QualityLevel.LOW
+      }
+    val opts =
+      com.google.android.filament.View.AmbientOcclusionOptions().apply {
+        this.enabled = enabled
+        this.radius = clampedRadius
+        this.intensity = clampedIntensity
+        this.quality = aoQuality
+        this.lowPassFilter = com.google.android.filament.View.QualityLevel.HIGH
+        this.upsampling = aoUpsampling
+        this.resolution = if (normalizedQuality == "high") 1.0f else 0.5f
+        this.bentNormals = enabled
+      }
+    // Filament >= 1.59 exposes `aoType = AmbientOcclusionType.GTAO`; apply reflectively so
+    // Filament 1.56.0 continues compiling cleanly with SAO.
+    if (enabled) {
+      runCatching {
+        val field = opts.javaClass.getField("aoType")
+        val gtao = field.type.enumConstants?.firstOrNull { (it as? Enum<*>)?.name == "GTAO" }
+        if (gtao != null) field.set(opts, gtao)
+      }
+    }
+    filamentView.ambientOcclusionOptions = opts
   }
 
   private fun applyPostprocessingTraits(glb: ByteBuffer) {
@@ -1219,36 +1301,79 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     }
 
+    applyShadowLightState()
+  }
+
+  private fun applyLightShadowOptions(
+    lm: LightManager,
+    lightInstance: Int,
+    mapSize: Int,
+    constantBias: Float,
+    normalBias: Float,
+    lightSize: Float,
+  ) {
+    val opts =
+      LightManager.ShadowOptions().apply {
+        this.mapSize = mapSize.coerceIn(256, 2048)
+        this.constantBias = kotlin.math.abs(constantBias).coerceIn(0.0001f, 0.05f)
+        this.normalBias = normalBias.coerceIn(0f, 2f)
+        this.shadowBulbRadius = shadowBulbRadiusFor(lightSize)
+      }
+    runCatching {
+      lm.javaClass
+        .getMethod(
+          "setShadowOptions",
+          Int::class.javaPrimitiveType,
+          LightManager.ShadowOptions::class.java,
+        )
+        .invoke(lm, lightInstance, opts)
+    }
+  }
+
+  private fun applyShadowLightState() {
     val lm = engine.lightManager
-    val shadowLights = index.punctualLights.filter { it.shadow?.cast == true }.take(4)
+    val shadowsDisabled = shadowMapsMode == "off"
+    val index = sceneIndex
+    val shadowLights =
+      if (shadowsDisabled || index == null) {
+        emptyList()
+      } else {
+        index.punctualLights.filter { it.shadow?.cast == true }.take(4)
+      }
     val sunInstance = lm.getInstance(sunEntity)
     if (sunInstance != 0) {
-      lm.setShadowCaster(sunInstance, shadowLights.isEmpty())
+      val sunCasts = !shadowsDisabled && shadowLights.isEmpty()
+      lm.setShadowCaster(sunInstance, sunCasts)
+      if (sunCasts) {
+        applyLightShadowOptions(
+          lm = lm,
+          lightInstance = sunInstance,
+          mapSize = 1024,
+          constantBias = 0.001f,
+          normalBias = 1.0f,
+          lightSize = 0.15f,
+        )
+      }
     }
+    if (index == null) return
     for (pl in index.punctualLights) {
       val entity = nodeEntities.getOrElse(pl.nodeIndex) { 0 }
       if (entity == 0) continue
       val li = lm.getInstance(entity)
       if (li == 0) continue
       val sh = pl.shadow
-      val isCaster = sh?.cast == true && shadowLights.any { it.nodeIndex == pl.nodeIndex }
+      val isCaster =
+        !shadowsDisabled && sh?.cast == true && shadowLights.any { it.nodeIndex == pl.nodeIndex }
       lm.setShadowCaster(li, isCaster)
       if (isCaster && sh != null) {
-        val opts =
-          LightManager.ShadowOptions().apply {
-            mapSize = sh.mapSize.coerceIn(256, 2048)
-            constantBias = kotlin.math.abs(sh.bias).coerceIn(0.0001f, 0.05f)
-            normalBias = sh.normalBias.coerceIn(0f, 2f)
-          }
-        runCatching {
-          lm.javaClass
-            .getMethod(
-              "setShadowOptions",
-              Int::class.javaPrimitiveType,
-              LightManager.ShadowOptions::class.java,
-            )
-            .invoke(lm, li, opts)
-        }
+        applyLightShadowOptions(
+          lm = lm,
+          lightInstance = li,
+          mapSize = sh.mapSize,
+          constantBias = sh.bias,
+          normalBias = sh.normalBias,
+          lightSize = sh.lightSize,
+        )
       }
     }
   }
@@ -1646,7 +1771,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     tslUsesFilamat = BooleanArray(0)
     val sunInstance = engine.lightManager.getInstance(sunEntity)
     if (sunInstance != 0) {
-      engine.lightManager.setShadowCaster(sunInstance, true)
+      engine.lightManager.setShadowCaster(sunInstance, shadowMapsMode != "off")
     }
     asset = null
     sceneIndex = null
@@ -1893,6 +2018,37 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
 
     private val TONE_MAPPING_MODES = setOf("neutral", "aces", "agx", "reinhard", "none")
+    private val SHADOW_MAPS_MODES = setOf("auto", "pcf", "pcss", "off")
+    private val AMBIENT_OCCLUSION_MODES = setOf("off", "gtao", "bake", "auto")
+    private val AMBIENT_OCCLUSION_QUALITIES = setOf("low", "medium", "high")
+
+    /** Lowercases and trims [mode]; unknown values fall back to `"auto"` (matches web). */
+    internal fun normalizeShadowMapsMode(mode: String): String {
+      val m = mode.trim().lowercase()
+      return if (m in SHADOW_MAPS_MODES) m else "auto"
+    }
+
+    /** Lowercases and trims [mode]; unknown values fall back to `"off"` (matches web). */
+    internal fun normalizeAmbientOcclusionMode(mode: String): String {
+      val m = mode.trim().lowercase()
+      return if (m in AMBIENT_OCCLUSION_MODES) m else "off"
+    }
+
+    /** Lowercases and trims [quality]; unknown values fall back to `"medium"`. */
+    internal fun normalizeAmbientOcclusionQuality(quality: String): String {
+      val q = quality.trim().lowercase()
+      return if (q in AMBIENT_OCCLUSION_QUALITIES) q else "medium"
+    }
+
+    /**
+     * Converts schema `shadow.lightSize` (`[0.01, 5.0]`, default `0.15`) to Filament's
+     * `LightManager.ShadowOptions.shadowBulbRadius` in meters (`[0.005, 2.5]`, default `0.075`),
+     * matching the USDZ `inputs:radius = clamp(lightSize * 0.5, 0.005, 2.5)` convention.
+     */
+    internal fun shadowBulbRadiusFor(lightSize: Float): Float {
+      val ls = if (lightSize.isFinite()) lightSize.coerceIn(0.01f, 5f) else 0.15f
+      return (ls * 0.5f).coerceIn(0.005f, 2.5f)
+    }
 
     /**
      * `ToneMapper.Generic(contrast, midGrayIn, midGrayOut, hdrMax)` parameters approximating

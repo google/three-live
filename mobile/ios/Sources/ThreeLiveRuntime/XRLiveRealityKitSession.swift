@@ -118,6 +118,36 @@
     public var capabilities: ThreeLiveCapabilities? {
       didSet { capabilityGuard.reset() }
     }
+    /// Active depth shadow-map mode (`"auto"`, `"pcf"`, `"pcss"`, or `"off"`).
+    public var shadowMapsMode: XRShadowMapsMode = .auto {
+      didSet {
+        guard shadowMapsMode != oldValue else { return }
+        #if os(visionOS)
+          if #available(visionOS 2.0, *) {
+            let shadowsEnabled = shadowMapsMode != .off
+            let hasShadowCasters =
+              shadowsEnabled && session.punctualLights.contains { $0.shadow?.cast == true }
+            let promote = shadowMapsMode == .pcf || shadowMapsMode == .pcss
+            for (nodeIndex, entity) in entitiesByNode where session.hasMesh(at: nodeIndex) {
+              if shadowsEnabled && (hasShadowCasters || promote) {
+                let casts =
+                  session.hasExplicitShadow(at: nodeIndex) || hasShadowCasters
+                  ? session.castsShadow(at: nodeIndex) : promote
+                entity.components.set(GroundingShadowComponent(castsShadow: casts))
+              } else {
+                entity.components.remove(GroundingShadowComponent.self)
+              }
+            }
+          }
+        #else
+          if let exposure = lastStudioExposure {
+            installStudioLights(exposure: exposure)
+          }
+        #endif
+      }
+    }
+    /// Active ambient occlusion mode (`"off"`, `"gtao"`, `"bake"`, or `"auto"`).
+    public var ambientOcclusionMode: XRAmbientOcclusionMode = .off
     /// Called whenever a sensitive operation on this session is refused by capability policy.
     public var onCapabilityDenied: ((CapabilityDeniedEvent) -> Void)?
 
@@ -150,6 +180,7 @@
     /// session world space is this entity's world transform times scene space.
     public var sceneSpaceEntity: Entity { referenceEntity ?? root }
     private var arSurfacePreviewContainer: Entity?
+    private var lastStudioExposure: Float?
     private let collector = XRLiveChangeCollector()
     private var gestureTracker = XRHandGestureTracker()
     private var updateSubscription: Combine.Cancellable?
@@ -367,6 +398,7 @@
     /// retain subtle studio shading.
     public func installStudioLights(exposure: Float = 1.0) {
       #if !os(visionOS)
+        lastStudioExposure = exposure
         root.findEntity(named: "ThreeLiveStudioLights")?.removeFromParent()
         let scale = max(0.0, exposure.isFinite ? exposure : 1.0)
         let container = Entity()
@@ -375,15 +407,24 @@
         let keyLight = DirectionalLight()
         keyLight.light.intensity = 1500 * scale
         keyLight.light.color = XRPlatformColor(red: 1.0, green: 0.99, blue: 0.97, alpha: 1.0)
-        let shadowLights = session.punctualLights.filter { $0.shadow?.cast == true }.prefix(4)
+        let shadowsDisabled = shadowMapsMode == .off
+        let promoteShadows = shadowMapsMode == .pcf || shadowMapsMode == .pcss
+        let shadowLights =
+          shadowsDisabled
+          ? []
+          : Array(session.punctualLights.filter { $0.shadow?.cast == true }.prefix(4))
         if let dirLight = shadowLights.first(where: { $0.type == "directional" }) {
-          keyLight.shadow = DirectionalLightComponent.Shadow()
+          var shadow = DirectionalLightComponent.Shadow()
+          if let spec = dirLight.shadow {
+            shadow.depthBias = max(0.05, min(10.0, spec.normalBias * 60.0))
+          }
+          keyLight.shadow = shadow
           let fromPos =
             simd_length_squared(dirLight.position) > 1e-4
             ? dirLight.position : SIMD3<Float>(1.8, 4.5, 2.2)
           keyLight.look(at: [0, 0, 0], from: fromPos, relativeTo: container)
         } else {
-          if !shadowLights.isEmpty {
+          if !shadowsDisabled && (promoteShadows || !shadowLights.isEmpty) {
             keyLight.shadow = DirectionalLightComponent.Shadow()
           }
           keyLight.look(at: [0, 0, 0], from: [1.8, 4.5, 2.2], relativeTo: container)
@@ -403,7 +444,9 @@
           if spotDef.range > 0 {
             spot.light.attenuationRadius = spotDef.range
           }
-          spot.shadow = SpotLightComponent.Shadow()
+          if !shadowsDisabled {
+            spot.shadow = SpotLightComponent.Shadow()
+          }
           let target = spotDef.position + spotDef.direction
           spot.look(at: target, from: spotDef.position, relativeTo: container)
           container.addChild(spot)

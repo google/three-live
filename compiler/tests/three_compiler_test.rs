@@ -4899,6 +4899,7 @@ fn test_multi_light_shadow_maps_glb_and_usdz_parity() {
         key.shadow.bias = -0.0007;
         key.shadow.normalBias = 0.018;
         key.shadow.radius = 2.0;
+        key.shadow.lightSize = 0.45;
         scene.add(key);
 
         const spot = new THREE.SpotLight(0x88ccff, 1.5, 12, Math.PI / 4, 0.25);
@@ -4906,6 +4907,7 @@ fn test_multi_light_shadow_maps_glb_and_usdz_parity() {
         spot.castShadow = true;
         spot.shadow.mapSize.width = 1024;
         spot.shadow.mapSize.height = 1024;
+        spot.shadow.lightSize = 0.3;
         scene.add(spot);
 
         const fill = new THREE.PointLight(0xffaa44, 0.8, 10);
@@ -4943,8 +4945,14 @@ fn test_multi_light_shadow_maps_glb_and_usdz_parity() {
 
     let sg = validate_three_script(script).expect("Shadow scene should validate");
     assert_eq!(sg.lights.len(), 3, "Should extract all 3 punctual lights");
-    assert!(sg.lights[0].shadow.as_ref().is_some_and(|s| s.cast && s.map_size == 2048));
-    assert!(sg.lights[1].shadow.as_ref().is_some_and(|s| s.cast && s.map_size == 1024));
+    assert!(sg.lights[0]
+        .shadow
+        .as_ref()
+        .is_some_and(|s| s.cast && s.map_size == 2048 && (s.light_size - 0.45).abs() < 1e-4));
+    assert!(sg.lights[1]
+        .shadow
+        .as_ref()
+        .is_some_and(|s| s.cast && s.map_size == 1024 && (s.light_size - 0.3).abs() < 1e-4));
     assert!(sg.lights[2].shadow.is_none(), "Non-shadow fill light should omit shadow config");
 
     let glb = transcode_three_to_glb(script).expect("Shadow GLB should compile");
@@ -4962,9 +4970,27 @@ fn test_multi_light_shadow_maps_glb_and_usdz_parity() {
     );
     assert_eq!(khr_lights[0]["extras"]["shadow"]["cast"], true);
     assert_eq!(khr_lights[0]["extras"]["shadow"]["mapSize"], 2048);
+    assert!(
+        (khr_lights[0]["extras"]["shadow"]["lightSize"].as_f64().unwrap_or(0.0) - 0.45).abs()
+            < 1e-4
+    );
     assert_eq!(khr_lights[1]["extras"]["shadow"]["cast"], true);
     assert_eq!(khr_lights[1]["extras"]["shadow"]["mapSize"], 1024);
+    assert!(
+        (khr_lights[1]["extras"]["shadow"]["lightSize"].as_f64().unwrap_or(0.0) - 0.3).abs() < 1e-4
+    );
     assert!(khr_lights[2].get("extras").is_none());
+
+    // Round-trip the compiled GLB back through `read_glb` to verify serde deserialization.
+    let parsed_sg = three_live_compiler::glb::read_glb(&glb).expect("Shadow GLB should parse back");
+    assert!(parsed_sg.lights[0]
+        .shadow
+        .as_ref()
+        .is_some_and(|s| s.cast && (s.light_size - 0.45).abs() < 1e-4));
+    assert!(parsed_sg.lights[1]
+        .shadow
+        .as_ref()
+        .is_some_and(|s| s.cast && (s.light_size - 0.3).abs() < 1e-4));
 
     let nodes = gltf["nodes"].as_array().expect("nodes array");
     let tower_node = nodes.iter().find(|n| n["name"] == "Tower").expect("Tower node");
@@ -4989,6 +5015,8 @@ fn test_multi_light_shadow_maps_glb_and_usdz_parity() {
     assert!(usda.contains("def DiskLight \"Light_1\""));
     assert!(usda.contains("prepend apiSchemas = [\"ShadowAPI\"]"));
     assert!(usda.contains("bool inputs:shadow:enable = 1"));
+    assert!(usda.contains("float inputs:angle = 4.5"));
+    assert!(usda.contains("float inputs:radius = 0.15"));
     assert!(usda.contains("bool primvars:doNotCastShadows = 1"));
 }
 

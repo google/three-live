@@ -67,6 +67,23 @@ interface ThreeLiveSceneRenderer {
    */
   fun setToneMapping(mode: String) {}
 
+  /**
+   * Selects the depth shadow-map mode (`"auto"`, `"pcf"`, `"pcss"`, or `"off"`, matching the web
+   * `shadow-maps` attribute). Renderers without depth shadow maps ignore it.
+   */
+  fun setShadowMaps(mode: String) {}
+
+  /**
+   * Configures screen-space ambient occlusion (`"off"`, `"gtao"`, `"bake"`, or `"auto"`, matching
+   * the web `ambient-occlusion` attribute). Renderers without screen-space AO ignore it.
+   */
+  fun setAmbientOcclusion(
+    mode: String,
+    intensity: Float = 1.0f,
+    radius: Float = 0.3f,
+    quality: String = "medium",
+  ) {}
+
   /** Sets a node's local transform (translation xyz, rotation quaternion xyzw, scale xyz). */
   fun setNodeTransform(
     nodeIndex: Int,

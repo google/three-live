@@ -293,6 +293,8 @@ pub struct LightShadowConfig {
     pub normal_bias: f32,
     #[serde(default = "default_shadow_radius")]
     pub radius: f32,
+    #[serde(default = "default_shadow_light_size", rename = "lightSize", alias = "light_size")]
+    pub light_size: f32,
 }
 
 fn default_shadow_map_size() -> u32 {
@@ -311,6 +313,10 @@ fn default_shadow_radius() -> f32 {
     1.5
 }
 
+fn default_shadow_light_size() -> f32 {
+    0.15
+}
+
 impl Default for LightShadowConfig {
     fn default() -> Self {
         Self {
@@ -319,6 +325,7 @@ impl Default for LightShadowConfig {
             bias: default_shadow_bias(),
             normal_bias: default_shadow_normal_bias(),
             radius: default_shadow_radius(),
+            light_size: default_shadow_light_size(),
         }
     }
 }

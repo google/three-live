@@ -97,6 +97,40 @@ public struct XRMaterialState: Sendable, Equatable {
   public var alphaCutoff: Float
 }
 
+/// Host depth shadow-map mode (`"auto"`, `"pcf"`, `"pcss"`, or `"off"`).
+public enum XRShadowMapsMode: String, Sendable, Equatable {
+  case auto
+  case pcf
+  case pcss
+  case off
+
+  public init(parsing raw: String?) {
+    switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "pcf": self = .pcf
+    case "pcss": self = .pcss
+    case "off": self = .off
+    default: self = .auto
+    }
+  }
+}
+
+/// Host ambient occlusion mode (`"off"`, `"gtao"`, `"bake"`, or `"auto"`).
+public enum XRAmbientOcclusionMode: String, Sendable, Equatable {
+  case off
+  case gtao
+  case bake
+  case auto
+
+  public init(parsing raw: String?) {
+    switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "gtao": self = .gtao
+    case "bake": self = .bake
+    case "auto": self = .auto
+    default: self = .off
+    }
+  }
+}
+
 /// Shadow map configuration parsed from `KHR_lights_punctual` `extras.shadow`.
 public struct XRShadowSpec: Sendable, Equatable {
   public var cast: Bool
@@ -104,19 +138,22 @@ public struct XRShadowSpec: Sendable, Equatable {
   public var bias: Float
   public var normalBias: Float
   public var radius: Float
+  public var lightSize: Float
 
   public init(
     cast: Bool = true,
     mapSize: Int = 1024,
     bias: Float = -0.0005,
     normalBias: Float = 0.015,
-    radius: Float = 1.5
+    radius: Float = 1.5,
+    lightSize: Float = 0.15
   ) {
     self.cast = cast
     self.mapSize = mapSize
     self.bias = bias
     self.normalBias = normalBias
     self.radius = radius
+    self.lightSize = lightSize
   }
 }
 
@@ -869,8 +906,12 @@ public final class XRLiveRuntimeSession {
     let normalBias = Float(
       min(0.2, max(0, XRJSON.number(shObj["normalBias"] ?? shObj["normal_bias"]) ?? 0.015)))
     let radius = Float(min(8, max(0, XRJSON.number(shObj["radius"]) ?? 1.5)))
+    let rawLightSize = XRJSON.number(shObj["lightSize"] ?? shObj["light_size"])
+    let lightSize = Float(
+      min(5.0, max(0.01, (rawLightSize?.isFinite == true ? rawLightSize! : 0.15))))
     return XRShadowSpec(
-      cast: true, mapSize: mapSize, bias: bias, normalBias: normalBias, radius: radius)
+      cast: true, mapSize: mapSize, bias: bias, normalBias: normalBias, radius: radius,
+      lightSize: lightSize)
   }
 
   /// Material index per primitive of node `index`'s mesh (`-1` for the default material).
