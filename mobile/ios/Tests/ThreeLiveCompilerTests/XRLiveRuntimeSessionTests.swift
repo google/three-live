@@ -2854,6 +2854,48 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     XCTAssertEqual(Double(s.tslUniformBuffer(at: 0)?[64] ?? 0), 0.1, accuracy: 1e-4)
     XCTAssertNotNil(rec.materials[0])
   }
+
+  func testShadowMapsModesAndLightSizeParity() throws {
+    XCTAssertEqual(XRShadowMapsMode(parsing: "auto"), .auto)
+    XCTAssertEqual(XRShadowMapsMode(parsing: " PCF "), .pcf)
+    XCTAssertEqual(XRShadowMapsMode(parsing: "pcss"), .pcss)
+    XCTAssertEqual(XRShadowMapsMode(parsing: "OFF"), .off)
+    XCTAssertEqual(XRShadowMapsMode(parsing: "bogus"), .auto)
+
+    XCTAssertEqual(XRAmbientOcclusionMode(parsing: "off"), .off)
+    XCTAssertEqual(XRAmbientOcclusionMode(parsing: " GTAO "), .gtao)
+    XCTAssertEqual(XRAmbientOcclusionMode(parsing: "bake"), .bake)
+    XCTAssertEqual(XRAmbientOcclusionMode(parsing: "auto"), .auto)
+    XCTAssertEqual(XRAmbientOcclusionMode(parsing: "bogus"), .off)
+
+    let gltfJSON = """
+      {
+        "asset": {"version": "2.0"},
+        "extensions": {
+          "KHR_lights_punctual": {
+            "lights": [
+              {"type": "directional", "intensity": 2.0, "extras": {"shadow": {"cast": true, "lightSize": 0.45}}},
+              {"type": "spot", "intensity": 1.5, "extras": {"shadow": {"cast": true, "light_size": 12.0}}},
+              {"type": "directional", "intensity": 1.0, "extras": {"shadow": {"cast": true, "lightSize": 0.0}}},
+              {"type": "spot", "intensity": 1.0, "extras": {"shadow": {"cast": true}}}
+            ]
+          }
+        },
+        "nodes": [
+          {"name": "L0", "extensions": {"KHR_lights_punctual": {"light": 0}}},
+          {"name": "L1", "extensions": {"KHR_lights_punctual": {"light": 1}}},
+          {"name": "L2", "extensions": {"KHR_lights_punctual": {"light": 2}}},
+          {"name": "L3", "extensions": {"KHR_lights_punctual": {"light": 3}}}
+        ]
+      }
+      """
+    let s = try XCTUnwrap(XRLiveRuntimeSession(gltfJSONData: Data(gltfJSON.utf8)))
+    XCTAssertEqual(s.punctualLights.count, 4)
+    XCTAssertEqual(Double(s.punctualLights[0].shadow?.lightSize ?? 0), 0.45, accuracy: 1e-6)
+    XCTAssertEqual(Double(s.punctualLights[1].shadow?.lightSize ?? 0), 5.0, accuracy: 1e-6)
+    XCTAssertEqual(Double(s.punctualLights[2].shadow?.lightSize ?? 0), 0.01, accuracy: 1e-6)
+    XCTAssertEqual(Double(s.punctualLights[3].shadow?.lightSize ?? 0), 0.15, accuracy: 1e-6)
+  }
 }
 
 /// `URLProtocol` stub serving canned responses (keyed by path) for `SplatParser.loadURL` tests.

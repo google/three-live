@@ -25,6 +25,7 @@ data class GltfShadowSpec(
   val bias: Float,
   val normalBias: Float,
   val radius: Float,
+  val lightSize: Float = 0.15f,
 )
 
 /** Punctual light parsed from `KHR_lights_punctual` (or `asset.extras.lights`). */
@@ -580,12 +581,15 @@ class GltfSceneIndex(gltfJson: String) {
       val normalBias =
         finiteFloat(shObj["normalBias"] ?: shObj["normal_bias"], 0.015f).coerceIn(0f, 0.2f)
       val radius = finiteFloat(shObj["radius"], 1.5f).coerceIn(0f, 8f)
+      val lightSize =
+        finiteFloat(shObj["lightSize"] ?: shObj["light_size"], 0.15f).coerceIn(0.01f, 5f)
       return GltfShadowSpec(
         cast = true,
         mapSize = mapSize,
         bias = bias,
         normalBias = normalBias,
         radius = radius,
+        lightSize = lightSize,
       )
     }
   }

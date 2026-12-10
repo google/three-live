@@ -846,6 +846,12 @@ limitations under the License.
               <option value="reinhard">Tone: Reinhard</option>
               <option value="none">Tone: Linear (None)</option>
             </select>
+            <select id="select-shadows" aria-label="Shadow Maps Mode" style="background: rgba(255,255,255,0.06); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 8px; padding: 7px 10px; font-size: 12px; font-weight: 600;">
+              <option value="auto" selected>Shadows: Auto</option>
+              <option value="pcf">Shadows: PCF</option>
+              <option value="pcss">Shadows: PCSS Soft</option>
+              <option value="off">Shadows: Off</option>
+            </select>
           </div>
           <div class="slider-group" style="margin-top: 6px;">
             <div class="slider-label">
@@ -2176,6 +2182,7 @@ for (let t = 0; t < 5; t++) {
   const btnBloom = document.getElementById("btn-bloom");
   const btnOutline = document.getElementById("btn-outline");
   const selectTonemap = document.getElementById("select-tonemap");
+  const selectShadows = document.getElementById("select-shadows");
 
   btnBloom.addEventListener("click", () => {
     if (el.hasAttribute("bloom")) {
@@ -2199,6 +2206,10 @@ for (let t = 0; t < 5; t++) {
 
   selectTonemap.addEventListener("change", (e) => {
     el.setAttribute("tone-mapping", e.target.value);
+  });
+
+  selectShadows.addEventListener("change", (e) => {
+    el.setAttribute("shadow-maps", e.target.value);
   });
 
   document.getElementById("btn-reset").addEventListener("click", () => el.resetCamera());

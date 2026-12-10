@@ -269,4 +269,62 @@ class ThreeLiveFilamentTest {
       assertEquals(srgb[i], ThreeLiveFilamentRenderer.linearToSrgb(y), 1e-3f)
     }
   }
+
+  @Test
+  fun shadowMapsAndAmbientOcclusionHelpersMatchWebModes() {
+    assertEquals("auto", ThreeLiveFilamentRenderer.normalizeShadowMapsMode("auto"))
+    assertEquals("pcf", ThreeLiveFilamentRenderer.normalizeShadowMapsMode(" PCF "))
+    assertEquals("pcss", ThreeLiveFilamentRenderer.normalizeShadowMapsMode("PCSS"))
+    assertEquals("off", ThreeLiveFilamentRenderer.normalizeShadowMapsMode("off"))
+    assertEquals("auto", ThreeLiveFilamentRenderer.normalizeShadowMapsMode("unknown"))
+
+    assertEquals("off", ThreeLiveFilamentRenderer.normalizeAmbientOcclusionMode("off"))
+    assertEquals("gtao", ThreeLiveFilamentRenderer.normalizeAmbientOcclusionMode(" GTAO "))
+    assertEquals("bake", ThreeLiveFilamentRenderer.normalizeAmbientOcclusionMode("bake"))
+    assertEquals("auto", ThreeLiveFilamentRenderer.normalizeAmbientOcclusionMode("auto"))
+    assertEquals("off", ThreeLiveFilamentRenderer.normalizeAmbientOcclusionMode("bogus"))
+
+    assertEquals("low", ThreeLiveFilamentRenderer.normalizeAmbientOcclusionQuality("LOW"))
+    assertEquals("medium", ThreeLiveFilamentRenderer.normalizeAmbientOcclusionQuality("medium"))
+    assertEquals("high", ThreeLiveFilamentRenderer.normalizeAmbientOcclusionQuality(" high "))
+    assertEquals("medium", ThreeLiveFilamentRenderer.normalizeAmbientOcclusionQuality("bogus"))
+
+    // lightSize -> Filament shadowBulbRadius (meters), matching USDZ inputs:radius = lightSize * 0.5.
+    assertEquals(0.075f, ThreeLiveFilamentRenderer.shadowBulbRadiusFor(0.15f), 1e-6f)
+    assertEquals(0.225f, ThreeLiveFilamentRenderer.shadowBulbRadiusFor(0.45f), 1e-6f)
+    assertEquals(0.005f, ThreeLiveFilamentRenderer.shadowBulbRadiusFor(0f), 1e-6f)
+    assertEquals(2.5f, ThreeLiveFilamentRenderer.shadowBulbRadiusFor(99f), 1e-6f)
+    assertEquals(0.075f, ThreeLiveFilamentRenderer.shadowBulbRadiusFor(Float.NaN), 1e-6f)
+
+    // GltfSceneIndex parses camelCase lightSize, snake_case light_size, clamping, and default 0.15.
+    val index =
+      GltfSceneIndex(
+        """
+        {
+          "extensions": {
+            "KHR_lights_punctual": {
+              "lights": [
+                {"type": "directional", "intensity": 2.0, "extras": {"shadow": {"cast": true, "lightSize": 0.45}}},
+                {"type": "spot", "intensity": 1.5, "extras": {"shadow": {"cast": true, "light_size": 10.0}}},
+                {"type": "directional", "intensity": 1.0, "extras": {"shadow": {"cast": true, "lightSize": 0.0001}}},
+                {"type": "spot", "intensity": 1.0, "extras": {"shadow": {"cast": true}}}
+              ]
+            }
+          },
+          "nodes": [
+            {"name": "L0", "extensions": {"KHR_lights_punctual": {"light": 0}}},
+            {"name": "L1", "extensions": {"KHR_lights_punctual": {"light": 1}}},
+            {"name": "L2", "extensions": {"KHR_lights_punctual": {"light": 2}}},
+            {"name": "L3", "extensions": {"KHR_lights_punctual": {"light": 3}}}
+          ]
+        }
+        """
+          .trimIndent()
+      )
+    assertEquals(4, index.punctualLights.size)
+    assertEquals(0.45f, index.punctualLights[0].shadow!!.lightSize, 1e-6f)
+    assertEquals(5.0f, index.punctualLights[1].shadow!!.lightSize, 1e-6f)
+    assertEquals(0.01f, index.punctualLights[2].shadow!!.lightSize, 1e-6f)
+    assertEquals(0.15f, index.punctualLights[3].shadow!!.lightSize, 1e-6f)
+  }
 }

@@ -26,6 +26,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+-   **Contact-hardening PCSS soft shadows (`shadow-maps="pcss"`, `light.shadow.lightSize`) and mobile/compiler parity:**
+    -   Added `shadow-maps="pcss"` across `<three-live>` / `<xr-live>` (`ShadowMapsMode`) and `light.shadow.lightSize` (default `0.15`, clamped `[0.01, 5.0]`) serialized to glTF `KHR_lights_punctual` `extras.shadow.lightSize` and USDZ `UsdLux` `inputs:angle` (`DistantLight`) / `inputs:radius` (`DiskLight` / `SphereLight`).
+    -   WebGL2 (`shadowMapsPlugin`) and WebGPU (`gpuSceneAccelerator`) implement 3-stage Percentage-Closer Soft Shadows (blocker search, distance-proportional penumbra, 16-tap golden-angle Vogel-disk PCF) with zero extra shadow depth textures or uniform-buffer growth (`WebGLSampler` non-compare binding on WebGL2; `textureLoad` on WebGPU).
+    -   Android (`ThreeLiveFilamentRenderer` / `GltfSceneIndex`) adds `setShadowMaps("auto" | "pcf" | "pcss" | "off")` (`View.ShadowType.PCSS` + `shadowBulbRadius = clamp(lightSize * 0.5, 0.005, 2.5)`), `setAmbientOcclusion("off" | "gtao" | "bake" | "auto", intensity, radius, quality)` for native Filament SSAO/GTAO, and `GltfShadowSpec.lightSize`.
+    -   iOS / visionOS (`XRLiveRuntimeSession` / `XRLiveRealityKitSession`) adds `XRShadowMapsMode`, `XRAmbientOcclusionMode`, and `XRShadowSpec.lightSize`.
+    -   Rust compiler (`LightShadowConfig` in `scene.rs` / `engine.rs`) round-trips `lightSize` / `light_size` across GLB and USDZ outputs; added `Shadows` selector to `examples/three/index.html`.
 -   **Architectural authoring ergonomics, cutaway shadow opt-out, and
     perspective viewport-fill auto-framing:**
     -   `THREE.ProceduralTexture.shiplap` adds `buttJoints` (`0..16`, default

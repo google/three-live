@@ -654,6 +654,11 @@ embedded spatial trait metadata (`extras.xr`, `ANDROID_xr_scenecore`, and USDZ
     when it returns `false`: another peer holds the node. Near-simultaneous
     grabs resolve like the web (lowest peer ID wins) and report
     `Listener.onPeerGrabConflict`.
+*   **[`ThreeLiveFilamentRenderer.kt`](../mobile/android-filament/src/main/java/com/google/threelive/filament/ThreeLiveFilamentRenderer.kt):**
+    Google Filament renderer with `setShadowMaps("auto" | "pcf" | "pcss" | "off")`
+    (switching `View.ShadowType.PCF` / `PCSS` and mapping `extras.shadow.lightSize`
+    to `shadowBulbRadius`) and `setAmbientOcclusion("off" | "gtao" | "bake" | "auto", intensity, radius, quality)`
+    for native Filament SSAO/GTAO.
 *   **[`XRLiveSceneCoreHelper.kt`](../mobile/android-runtime/src/main/java/com/google/threelive/XRLiveSceneCoreHelper.kt):**
     Jetpack XR SceneCore integration for Android XR headsets and phones,
     attaching `MovableComponent`, `ResizableComponent`, `Anchor`, and billboard
@@ -676,6 +681,9 @@ embedded spatial trait metadata (`extras.xr`, `ANDROID_xr_scenecore`, and USDZ
     start host grabs with `XRSpatialRealityKitFeatures.requestGrab(_:)` and
     cancel the gesture when it returns `false` (another peer holds the node);
     near-simultaneous grabs resolve like the web and call `onPeerGrabConflict`.
+    `XRLiveRealityKitSession` also exposes `shadowMapsMode` (`XRShadowMapsMode`),
+    `ambientOcclusionMode` (`XRAmbientOcclusionMode`), and `XRShadowSpec.lightSize`
+    for lighting parity across iOS, macOS, and visionOS.
 
 ### Gemini Live session ownership
 

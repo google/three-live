@@ -1153,12 +1153,26 @@ impl ThreeEngine {
                                         .filter(|v| v.is_finite())
                                         .map(|v| v.clamp(0.0, 16.0) as f32)
                                         .unwrap_or(1.5);
+                                    let light_size = sh_obj
+                                        .get(js_string!("light_size"), &mut self.context)
+                                        .ok()
+                                        .and_then(|v| v.as_number())
+                                        .or_else(|| {
+                                            sh_obj
+                                                .get(js_string!("lightSize"), &mut self.context)
+                                                .ok()
+                                                .and_then(|v| v.as_number())
+                                        })
+                                        .filter(|v| v.is_finite())
+                                        .map(|v| v.clamp(0.01, 5.0) as f32)
+                                        .unwrap_or(0.15);
                                     Some(crate::scene::LightShadowConfig {
                                         cast: true,
                                         map_size,
                                         bias,
                                         normal_bias,
                                         radius,
+                                        light_size,
                                     })
                                 });
 
