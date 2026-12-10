@@ -10,21 +10,32 @@
  * shared `ThreeLivePlugin` contract (`three-live/src/plugin.ts`) with 0 B added
  * to core `<three-live>` bundles.
  *
- * Provides Matterport-style hybrid flat-screen walkthrough navigation:
+ * Provides hybrid flat-screen walkthrough navigation & scene interaction:
  * - Click-drag look (desktop & touch) + optional Pointer Lock (`P`)
- * - WASD / Arrow keys walking (`Shift` sprint, `C` collision toggle, `Q`/`E` lift when noclip)
+ * - WASD / Arrow keys walking (`Shift` sprint), gravity & jumping (`Space`),
+ *   crouching (`C` toggle or `Ctrl` hold with ceiling headroom check), and
+ *   free-flight (`F` toggle or `navigation="fly"`, `Space`/`E` up, `Ctrl`/`Q` down)
  * - Click / tap on walkable surfaces to smoothly glide to that location
- * - Lightweight raycast floor/stair grounding (0.30m step height) & horizontal
- *   wall-sliding collision with zero physics-engine dependency
+ * - Integrated `KHR_interactivity` interaction (`E` key, click on interactive
+ *   doors/drawers/windows/elevators, Pointer Lock reticle, and optional
+ *   `auto-open-doors` proximity triggers)
+ * - Dynamic live-transform raycast collision (opened doors stop blocking) &
+ *   moving-platform riding (elevators carry the walker smoothly between floors)
  * - Yields automatically to `<xr-live>` `spatial-locomotion` during WebXR sessions
  */
 
-import {type ThreeLivePlugin} from '../plugin';
+import {getRegisteredPlugins, type ThreeLivePlugin} from '../plugin';
 
 // tslint:disable:no-any Viewer/DOM interop types.
 
-export type WalkthroughNavigationMode = 'orbit' | 'walkthrough';
+export type WalkthroughNavigationMode = 'orbit' | 'walkthrough' | 'fly';
 export type WalkthroughCollisionMode = 'auto' | 'none';
+export type WalkthroughInteractKind =
+  | 'door'
+  | 'window'
+  | 'drawer'
+  | 'elevator'
+  | 'interactive';
 
 export interface WalkthroughPose {
   /** Foot position `[x, y, z]` in meters (camera eye is at `y + eyeHeight`). */
@@ -33,8 +44,16 @@ export interface WalkthroughPose {
   yawDeg: number;
   /** Vertical pitch in degrees (`[-85, +85]`, positive looks up). */
   pitchDeg: number;
-  /** Eye height above feet in meters. */
+  /** Live eye height above feet in meters (interpolates between standing & crouching). */
   eyeHeight: number;
+  /** True when standing on a walkable floor or moving platform. */
+  grounded: boolean;
+  /** True while crouched (or held crouched under a low overhang). */
+  crouching: boolean;
+  /** True when free-flight mode (`F` / `navigation="fly"`) is active. */
+  flying: boolean;
+  /** Current vertical velocity in m/s. */
+  vy: number;
 }
 
 export interface WalkthroughRayHit {
@@ -42,7 +61,17 @@ export interface WalkthroughRayHit {
   point: [number, number, number];
   normal: [number, number, number];
   meshName: string;
+  meshIndex: number;
+  nodeIndex: number;
   walkable: boolean;
+  mesh?: any;
+}
+
+export interface WalkthroughInteractTarget {
+  kind: WalkthroughInteractKind;
+  label: string;
+  targetNodeIndex: number;
+  hit: WalkthroughRayHit;
 }
 
 export interface WalkthroughHostElement extends HTMLElement {
@@ -50,6 +79,10 @@ export interface WalkthroughHostElement extends HTMLElement {
   walkthroughController?: WalkthroughController;
   setNavigationMode?: (mode: WalkthroughNavigationMode) => void;
   getNavigationMode?: () => WalkthroughNavigationMode;
+  setFlightMode?: (enabled: boolean) => void;
+  setCrouching?: (enabled: boolean) => void;
+  jump?: () => boolean;
+  interact?: () => WalkthroughInteractTarget | null;
   teleportTo?: (
     x: number,
     y: number,
@@ -63,19 +96,26 @@ export interface WalkthroughHostElement extends HTMLElement {
 const OBSERVED_ATTRS = [
   'navigation',
   'eye-height',
+  'crouch-height',
   'camera-start',
   'walk-speed',
+  'jump-speed',
+  'gravity',
   'collision',
+  'interact-distance',
+  'auto-open-doors',
 ];
 
 const WALKABLE_NY = 0.65;
 const STEP_HEIGHT = 0.3;
 const STEP_DROP = 0.6;
 const PLAYER_RADIUS = 0.28;
+const HEAD_CLEARANCE = 0.12;
 const GLIDE_DURATION = 0.35;
 const MAX_PITCH_DEG = 85;
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
+const IDENTITY_MAT = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
 /** Parses a length string (`"1.65m"`, `"165cm"`, `"1.65"`) into meters. */
 export function parseLengthMeters(
@@ -192,6 +232,69 @@ function getLocalBox(pos: ArrayLike<number> & object): number[] {
   return b;
 }
 
+function getMeshWorldMatrix(mesh: any, viewer?: any): ArrayLike<number> {
+  if (
+    viewer &&
+    Array.isArray(viewer.worldMatrices) &&
+    typeof mesh?.nodeIndex === 'number' &&
+    mesh.nodeIndex >= 0 &&
+    mesh.nodeIndex < viewer.worldMatrices.length &&
+    viewer.worldMatrices[mesh.nodeIndex]
+  ) {
+    return viewer.worldMatrices[mesh.nodeIndex];
+  }
+  return mesh?.transform ?? mesh?.worldMatrix ?? IDENTITY_MAT;
+}
+
+function transformPointMat4(
+  m: ArrayLike<number>,
+  p: readonly [number, number, number],
+): [number, number, number] {
+  const x = p[0],
+    y = p[1],
+    z = p[2];
+  return [
+    m[0] * x + m[4] * y + m[8] * z + m[12],
+    m[1] * x + m[5] * y + m[9] * z + m[13],
+    m[2] * x + m[6] * y + m[10] * z + m[14],
+  ];
+}
+
+function invertAffineMat4Point(
+  m: ArrayLike<number>,
+  p: readonly [number, number, number],
+): [number, number, number] | null {
+  const tx = p[0] - m[12],
+    ty = p[1] - m[13],
+    tz = p[2] - m[14];
+  const a00 = m[0],
+    a01 = m[4],
+    a02 = m[8];
+  const a10 = m[1],
+    a11 = m[5],
+    a12 = m[9];
+  const a20 = m[2],
+    a21 = m[6],
+    a22 = m[10];
+  const c00 = a11 * a22 - a12 * a21;
+  const c01 = a12 * a20 - a10 * a22;
+  const c02 = a10 * a21 - a11 * a20;
+  const det = a00 * c00 + a01 * c01 + a02 * c02;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-9) return null;
+  const inv = 1 / det;
+  const c10 = a02 * a21 - a01 * a22;
+  const c11 = a00 * a22 - a02 * a20;
+  const c12 = a01 * a20 - a00 * a21;
+  const c20 = a01 * a12 - a02 * a11;
+  const c21 = a02 * a10 - a00 * a12;
+  const c22 = a00 * a11 - a01 * a10;
+  return [
+    (c00 * tx + c10 * ty + c20 * tz) * inv,
+    (c01 * tx + c11 * ty + c21 * tz) * inv,
+    (c02 * tx + c12 * ty + c22 * tz) * inv,
+  ];
+}
+
 function rayHitsWorldAabb(
   ox: number,
   oy: number,
@@ -203,12 +306,12 @@ function rayHitsWorldAabb(
   b: readonly number[],
   m: ArrayLike<number>,
 ): boolean {
-  let minX = Infinity;
-  let minY = Infinity;
-  let minZ = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  let maxZ = -Infinity;
+  let minX = Infinity,
+    minY = Infinity,
+    minZ = Infinity;
+  let maxX = -Infinity,
+    maxY = -Infinity,
+    maxZ = -Infinity;
   for (let c = 0; c < 8; c++) {
     const x = b[c & 1 ? 3 : 0];
     const y = b[c & 2 ? 4 : 1];
@@ -245,11 +348,10 @@ function rayHitsWorldAabb(
   );
 }
 
-const IDENTITY_MAT = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-
 /**
  * Pure-math Möller–Trumbore raycast against `ThreeView` `meshes` (respecting
- * `visible`, `isPluginMesh`, `collider: false`, and `userData.xr.navigable`).
+ * live animated transforms, `visible`, `isPluginMesh`, `collider: false`, and
+ * `userData.xr.navigable`).
  */
 export function raycastWalkthroughScene(
   meshes: ReadonlyArray<any>,
@@ -257,6 +359,7 @@ export function raycastWalkthroughScene(
   dir: readonly [number, number, number],
   maxDist: number,
   filter?: 'walkable' | 'wall' | 'all',
+  viewer?: any,
 ): WalkthroughRayHit | null {
   const dLen = Math.hypot(dir[0], dir[1], dir[2]);
   if (dLen < 1e-9 || !Array.isArray(meshes) || meshes.length === 0) return null;
@@ -270,20 +373,22 @@ export function raycastWalkthroughScene(
   let best: WalkthroughRayHit | null = null;
   let bestT = maxDist;
 
-  for (const mesh of meshes) {
+  for (let mIdx = 0; mIdx < meshes.length; mIdx++) {
+    const mesh = meshes[mIdx];
     if (!mesh || mesh.visible === false || mesh.isPluginMesh) continue;
     const name = String(mesh.name ?? '');
     if (name.startsWith('__')) continue;
     const meta = mesh.extras ?? mesh.userData ?? {};
     const xr = meta.xr ?? {};
-    if (meta.collider === false || xr.collider === false) continue;
+    if (filter !== 'all' && (meta.collider === false || xr.collider === false)) {
+      continue;
+    }
     const navHint = meta.walkable ?? xr.navigable;
     if (filter === 'walkable' && (navHint === false || navHint === 'blocked')) {
       continue;
     }
 
-    const wm: ArrayLike<number> =
-      mesh.worldMatrix ?? mesh.transform ?? IDENTITY_MAT;
+    const wm = getMeshWorldMatrix(mesh, viewer);
     const prims = mesh.primitives;
     if (!Array.isArray(prims)) continue;
 
@@ -301,15 +406,15 @@ export function raycastWalkthroughScene(
         const i0 = (idx ? idx[t * 3] : t * 3) * 3;
         const i1 = (idx ? idx[t * 3 + 1] : t * 3 + 1) * 3;
         const i2 = (idx ? idx[t * 3 + 2] : t * 3 + 2) * 3;
-        const a0 = pos[i0];
-        const a1 = pos[i0 + 1];
-        const a2 = pos[i0 + 2];
-        const b0 = pos[i1];
-        const b1 = pos[i1 + 1];
-        const b2 = pos[i1 + 2];
-        const c0 = pos[i2];
-        const c1 = pos[i2 + 1];
-        const c2 = pos[i2 + 2];
+        const a0 = pos[i0],
+          a1 = pos[i0 + 1],
+          a2 = pos[i0 + 2];
+        const b0 = pos[i1],
+          b1 = pos[i1 + 1],
+          b2 = pos[i1 + 2];
+        const c0 = pos[i2],
+          c1 = pos[i2 + 1],
+          c2 = pos[i2 + 2];
 
         const ax = wm[0] * a0 + wm[4] * a1 + wm[8] * a2 + wm[12];
         const ay = wm[1] * a0 + wm[5] * a1 + wm[9] * a2 + wm[13];
@@ -321,21 +426,21 @@ export function raycastWalkthroughScene(
         const cy = wm[1] * c0 + wm[5] * c1 + wm[9] * c2 + wm[13];
         const cz = wm[2] * c0 + wm[6] * c1 + wm[10] * c2 + wm[14];
 
-        const e1x = bx - ax;
-        const e1y = by - ay;
-        const e1z = bz - az;
-        const e2x = cx - ax;
-        const e2y = cy - ay;
-        const e2z = cz - az;
+        const e1x = bx - ax,
+          e1y = by - ay,
+          e1z = bz - az;
+        const e2x = cx - ax,
+          e2y = cy - ay,
+          e2z = cz - az;
         const px = dy * e2z - dz * e2y;
         const py = dz * e2x - dx * e2z;
         const pz = dx * e2y - dy * e2x;
         const det = e1x * px + e1y * py + e1z * pz;
         if (Math.abs(det) < 1e-8) continue;
         const invDet = 1 / det;
-        const sx = ox - ax;
-        const sy = oy - ay;
-        const sz = oz - az;
+        const sx = ox - ax,
+          sy = oy - ay,
+          sz = oz - az;
         const u = (sx * px + sy * py + sz * pz) * invDet;
         if (u < 0 || u > 1) continue;
         const qx = sy * e1z - sz * e1y;
@@ -353,7 +458,6 @@ export function raycastWalkthroughScene(
         nx /= nl;
         ny /= nl;
         nz /= nl;
-        // Orient normal to face incoming ray so double-sided slabs/walls classify cleanly.
         if (nx * dx + ny * dy + nz * dz > 0) {
           nx = -nx;
           ny = -ny;
@@ -374,7 +478,10 @@ export function raycastWalkthroughScene(
           point: [ox + dx * dist, oy + dy * dist, oz + dz * dist],
           normal: [nx, ny, nz],
           meshName: name,
+          meshIndex: mIdx,
+          nodeIndex: typeof mesh.nodeIndex === 'number' ? mesh.nodeIndex : -1,
           walkable: isWalkable,
+          mesh,
         };
       }
     }
@@ -383,20 +490,193 @@ export function raycastWalkthroughScene(
   return best;
 }
 
+interface InteractivityIndex {
+  parentMap: Int32Array;
+  onSelectNodes: Set<number>;
+  onSelectMeshNames: Set<string>;
+}
+
+const interactivityCache = new WeakMap<object, InteractivityIndex>();
+
+function getInteractivityIndex(gltf: any): InteractivityIndex {
+  if (!gltf || typeof gltf !== 'object') {
+    return {
+      parentMap: new Int32Array(0),
+      onSelectNodes: new Set(),
+      onSelectMeshNames: new Set(),
+    };
+  }
+  let cached = interactivityCache.get(gltf);
+  if (cached) return cached;
+  const nodes: any[] = Array.isArray(gltf.nodes) ? gltf.nodes : [];
+  const parentMap = new Int32Array(nodes.length).fill(-1);
+  for (let i = 0; i < nodes.length; i++) {
+    const ch = nodes[i]?.children;
+    if (!Array.isArray(ch)) continue;
+    for (const c of ch) {
+      if (typeof c === 'number' && c >= 0 && c < nodes.length) {
+        parentMap[c] = i;
+      }
+    }
+  }
+  const onSelectNodes = new Set<number>();
+  const onSelectMeshNames = new Set<string>();
+  const ext = gltf.extensions?.KHR_interactivity;
+  const graph = Array.isArray(ext?.graphs) ? ext.graphs[ext.graph ?? 0] : ext;
+  const decls: any[] = Array.isArray(graph?.declarations)
+    ? graph.declarations
+    : [];
+  for (const gNode of graph?.nodes ?? []) {
+    const op =
+      gNode?.op ??
+      (typeof gNode?.declaration === 'number'
+        ? decls[gNode.declaration]?.op
+        : '');
+    if (!/^(pointer|event|scene)\/onSelect$/.test(String(op))) continue;
+    const cfg = gNode.configuration ?? {};
+    const readCfg = (k: string) => {
+      const v = cfg[k];
+      return v && typeof v === 'object' && 'value' in v ? v.value : v;
+    };
+    const tMesh = readCfg('meshName');
+    if (typeof tMesh === 'string' && tMesh) onSelectMeshNames.add(tMesh);
+    const tNode = readCfg('nodeIndex') ?? readCfg('node');
+    const nNum = Number(tNode);
+    if (tNode !== undefined && tNode !== null && Number.isFinite(nNum) && nNum >= 0) {
+      onSelectNodes.add(Math.trunc(nNum));
+    }
+  }
+  cached = {parentMap, onSelectNodes, onSelectMeshNames};
+  interactivityCache.set(gltf, cached);
+  return cached;
+}
+
+function classifyInteractKind(
+  name: string,
+  meta: any,
+): WalkthroughInteractKind {
+  const hint = String(meta?.xr?.interact ?? meta?.interact ?? '').toLowerCase();
+  if (hint === 'door' || meta?.door) return 'door';
+  if (hint === 'window' || meta?.window) return 'window';
+  if (hint === 'drawer' || meta?.drawer) return 'drawer';
+  if (hint === 'elevator' || meta?.elevator) return 'elevator';
+  const low = name.toLowerCase();
+  if (low.includes('door')) return 'door';
+  if (low.includes('window') || low.includes('sash')) return 'window';
+  if (low.includes('drawer')) return 'drawer';
+  if (low.includes('elevator') || low.includes('lift')) return 'elevator';
+  return 'interactive';
+}
+
+/**
+ * Checks whether a raycast `hit` belongs to a `KHR_interactivity` `onSelect`
+ * target (door, window, drawer, elevator, or generic interactive node).
+ */
+export function findInteractiveTarget(
+  hit: WalkthroughRayHit | null,
+  gltf: any,
+): WalkthroughInteractTarget | null {
+  if (!hit) return null;
+  const idx = getInteractivityIndex(gltf);
+  const mesh = hit.mesh;
+  const mMeta = mesh?.extras ?? mesh?.userData ?? {};
+  if (
+    idx.onSelectMeshNames.has(hit.meshName) ||
+    mMeta.interactivity?.onSelect ||
+    mMeta.xr?.interact
+  ) {
+    const kind = classifyInteractKind(hit.meshName, mMeta);
+    return {
+      kind,
+      label: hit.meshName || kind,
+      targetNodeIndex: hit.nodeIndex,
+      hit,
+    };
+  }
+  const nodes: any[] = Array.isArray(gltf?.nodes) ? gltf.nodes : [];
+  let cur = hit.nodeIndex;
+  let guard = 0;
+  let matchedNode = -1;
+  let matchedMeta: any = null;
+  let matchedName = hit.meshName;
+  while (cur >= 0 && cur < nodes.length && guard++ < 64) {
+    const nd = nodes[cur];
+    const nMeta = nd?.extras ?? {};
+    if (
+      idx.onSelectNodes.has(cur) ||
+      nMeta.interactivity?.onSelect ||
+      nMeta.xr?.interact
+    ) {
+      matchedNode = cur;
+      matchedMeta = nMeta;
+      if (nd?.name) matchedName = nd.name;
+      break;
+    }
+    cur = idx.parentMap[cur];
+  }
+  if (matchedNode < 0) return null;
+  // Walk up one more level to pick up parent rig classification (e.g. `Door1` -> `door`).
+  let kind = classifyInteractKind(matchedName, matchedMeta);
+  if (kind === 'interactive') {
+    let anc = idx.parentMap[matchedNode];
+    let g2 = 0;
+    while (anc >= 0 && anc < nodes.length && g2++ < 8) {
+      const aNode = nodes[anc];
+      const ak = classifyInteractKind(aNode?.name ?? '', aNode?.extras ?? {});
+      if (ak !== 'interactive') {
+        kind = ak;
+        break;
+      }
+      anc = idx.parentMap[anc];
+    }
+  }
+  return {
+    kind,
+    label: matchedName || kind,
+    targetNodeIndex: matchedNode,
+    hit,
+  };
+}
+
 /**
  * Per-element walkthrough state machine & input controller.
  */
 export class WalkthroughController {
   private mode: WalkthroughNavigationMode = 'orbit';
   private collision: WalkthroughCollisionMode = 'auto';
-  private eyeHeight = 1.65;
+  private standEyeHeight = 1.65;
+  private crouchEyeHeight = 1.05;
+  private currentEyeHeight = 1.65;
   private walkSpeed = 1.8;
+  private jumpSpeed = 4.6;
+  private gravity = 9.81;
+  private interactDistance = 2.8;
+  private autoOpenRadius = 0;
+
   private footPos: [number, number, number] = [0, 0, 2];
+  private vy = 0;
+  private grounded = true;
+  private crouchToggle = false;
+  private crouching = false;
+  private flying = false;
   private yawDeg = 0;
   private pitchDeg = 0;
   private initializedPose = false;
   private savedInteractive: boolean | null = null;
+  private distanceCalibrated = false;
   private actualDistance = 1.0;
+
+  // Moving platform tracking (for elevators & lifts)
+  private standingMesh: any = null;
+  private standingLocalFoot: [number, number, number] | null = null;
+
+  // Proximity auto-open door state (key -> original target for faithful close dispatch)
+  private autoOpenAccum = 0;
+  private readonly autoOpenedDoors = new Map<string, WalkthroughInteractTarget>();
+
+  // Optional HUD reticle / interact prompt
+  private hudEl: HTMLElement | null = null;
+  private lastHudText = '';
 
   private readonly keys = new Set<string>();
   private dragging = false;
@@ -417,6 +697,7 @@ export class WalkthroughController {
   } | null = null;
 
   private observer: MutationObserver | null = null;
+  private pointerTarget: EventTarget | null = null;
   private listenersAttached = false;
   private disposed = false;
 
@@ -444,20 +725,36 @@ export class WalkthroughController {
       position: [this.footPos[0], this.footPos[1], this.footPos[2]],
       yawDeg: this.yawDeg,
       pitchDeg: this.pitchDeg,
-      eyeHeight: this.eyeHeight,
+      eyeHeight: this.currentEyeHeight,
+      grounded: this.grounded,
+      crouching: this.crouching,
+      flying: this.flying,
+      vy: this.vy,
     };
   }
 
   public setNavigationMode(mode: WalkthroughNavigationMode): void {
     const next: WalkthroughNavigationMode =
-      mode === 'walkthrough' ? 'walkthrough' : 'orbit';
-    if (next === this.mode) {
-      if (next === 'walkthrough') this.activateWalkthrough();
+      mode === 'fly' ? 'fly' : mode === 'walkthrough' ? 'walkthrough' : 'orbit';
+    const wasActive = this.mode !== 'orbit';
+    const wantFly = next === 'fly';
+    if (next === this.mode && this.flying === wantFly) {
+      if (next !== 'orbit') this.activateWalkthrough();
       return;
     }
     this.mode = next;
-    if (next === 'walkthrough') {
-      this.activateWalkthrough();
+    this.flying = wantFly;
+    if (wantFly) {
+      this.vy = 0;
+      this.grounded = false;
+      this.crouching = false;
+      this.crouchToggle = false;
+      this.standingMesh = null;
+      this.standingLocalFoot = null;
+    }
+    if (next !== 'orbit') {
+      if (!wasActive) this.activateWalkthrough();
+      else this.applyPoseToViewer(this.host.viewer);
     } else {
       this.deactivateWalkthrough();
     }
@@ -466,10 +763,103 @@ export class WalkthroughController {
         new CustomEvent('navigation-change', {
           bubbles: true,
           composed: true,
-          detail: {mode: this.mode},
+          detail: {mode: this.mode, flying: this.flying},
         }),
       );
     }
+  }
+
+  public setFlightMode(enabled: boolean): void {
+    const want = Boolean(enabled);
+    if (this.mode === 'orbit') {
+      if (want) this.setNavigationMode('fly');
+      return;
+    }
+    if (this.flying === want) return;
+    this.flying = want;
+    this.mode = want ? 'fly' : 'walkthrough';
+    if (want) {
+      this.vy = 0;
+      this.grounded = false;
+      this.crouching = false;
+      this.crouchToggle = false;
+      this.standingMesh = null;
+      this.standingLocalFoot = null;
+      this.glide = null;
+    }
+    if (typeof CustomEvent !== 'undefined') {
+      this.host.dispatchEvent?.(
+        new CustomEvent('flight-change', {
+          bubbles: true,
+          composed: true,
+          detail: {flying: this.flying},
+        }),
+      );
+    }
+  }
+
+  public setCrouching(enabled: boolean): void {
+    if (this.flying) return;
+    this.crouchToggle = Boolean(enabled);
+    if (this.crouchToggle) {
+      this.crouching = true;
+    } else if (this.canStandUp(this.host.viewer)) {
+      this.crouching = false;
+    }
+  }
+
+  /** Launches an upward jump when grounded & not flying. Returns true if jumped. */
+  public jump(): boolean {
+    if (
+      this.mode === 'orbit' ||
+      this.flying ||
+      this.collision === 'none' ||
+      !this.grounded ||
+      this.jumpSpeed <= 0
+    ) {
+      return false;
+    }
+    const v = this.host.viewer;
+    if (v?.meshes?.length) {
+      const ceil = raycastWalkthroughScene(
+        v.meshes,
+        [this.footPos[0], this.footPos[1] + this.currentEyeHeight * 0.5, this.footPos[2]],
+        [0, 1, 0],
+        this.currentEyeHeight * 0.5 + HEAD_CLEARANCE + 0.08,
+        'all',
+        v,
+      );
+      if (ceil) return false;
+    }
+    this.glide = null;
+    this.vy = this.jumpSpeed;
+    this.grounded = false;
+    this.standingMesh = null;
+    this.standingLocalFoot = null;
+    return true;
+  }
+
+  /**
+   * Interacts with the interactive door/drawer/window/elevator currently aimed
+   * at along the center eye ray (within `interactDistance`).
+   */
+  public interact(viewerOverride?: any): WalkthroughInteractTarget | null {
+    const v = viewerOverride ?? this.host.viewer;
+    if (!v || !Array.isArray(v.meshes)) return null;
+    const eye = this.getEyePoint();
+    const dir = this.getLookDirection();
+    const hit = raycastWalkthroughScene(
+      v.meshes,
+      eye,
+      dir,
+      this.interactDistance,
+      'all',
+      v,
+    );
+    const target = findInteractiveTarget(hit, v.gltf);
+    if (!target) return null;
+    this.dispatchInteract(v, target);
+    return target;
   }
 
   public teleportTo(
@@ -483,13 +873,16 @@ export class WalkthroughController {
       return;
     }
     this.glide = null;
+    this.vy = 0;
+    this.standingMesh = null;
+    this.standingLocalFoot = null;
     this.footPos = [x, y, z];
     if (yawDeg !== undefined && Number.isFinite(yawDeg)) this.yawDeg = yawDeg;
     if (pitchDeg !== undefined && Number.isFinite(pitchDeg)) {
       this.pitchDeg = Math.max(-MAX_PITCH_DEG, Math.min(MAX_PITCH_DEG, pitchDeg));
     }
     this.initializedPose = true;
-    if (this.mode === 'walkthrough') {
+    if (this.mode !== 'orbit') {
       this.applyPoseToViewer(this.host.viewer);
     }
   }
@@ -498,7 +891,10 @@ export class WalkthroughController {
   public onModelLoaded(viewer: any): void {
     if (this.disposed) return;
     this.distanceCalibrated = false;
-    if (this.mode === 'walkthrough') {
+    this.standingMesh = null;
+    this.standingLocalFoot = null;
+    this.autoOpenedDoors.clear();
+    if (this.mode !== 'orbit') {
       this.initStartPose(viewer, false);
       this.activateWalkthrough(viewer);
     }
@@ -506,7 +902,7 @@ export class WalkthroughController {
 
   /** Per-frame update hook invoked from `ThreeLivePlugin.onUpdate`. */
   public step(viewer: any, dtSeconds: number): void {
-    if (this.disposed || this.mode !== 'walkthrough' || !viewer) return;
+    if (this.disposed || this.mode === 'orbit' || !viewer) return;
     // Yield cleanly to <xr-live> spatial-locomotion during immersive WebXR sessions.
     if (viewer.xrSessionActive) return;
     const dt = Math.max(0, Math.min(0.1, Number(dtSeconds) || 0));
@@ -517,7 +913,54 @@ export class WalkthroughController {
       dirty = true;
     }
 
-    // 1. Active click/tap-to-glide transition
+    // 1. Moving-platform carry (e.g. riding an elevator cab vertically/horizontally)
+    if (
+      !this.flying &&
+      this.collision !== 'none' &&
+      !this.glide &&
+      this.grounded &&
+      this.standingMesh &&
+      this.standingMesh.visible !== false &&
+      this.standingLocalFoot
+    ) {
+      const wm = getMeshWorldMatrix(this.standingMesh, viewer);
+      const carried = transformPointMat4(wm, this.standingLocalFoot);
+      const cdx = carried[0] - this.footPos[0];
+      const cdy = carried[1] - this.footPos[1];
+      const cdz = carried[2] - this.footPos[2];
+      if (Math.abs(cdx) + Math.abs(cdy) + Math.abs(cdz) > 1e-6) {
+        this.footPos[0] = carried[0];
+        this.footPos[1] = carried[1];
+        this.footPos[2] = carried[2];
+        dirty = true;
+      }
+    }
+
+    // 2. Smooth crouch eye-height transition with ceiling headroom safety
+    if (!this.flying && dt > 0) {
+      const holdCrouch =
+        this.collision !== 'none' &&
+        (this.keys.has('ControlLeft') || this.keys.has('ControlRight'));
+      const wantCrouch = this.crouchToggle || holdCrouch;
+      if (wantCrouch) {
+        this.crouching = true;
+      } else if (this.crouching && this.canStandUp(viewer)) {
+        this.crouching = false;
+      }
+      const targetEye = this.crouching
+        ? this.crouchEyeHeight
+        : this.standEyeHeight;
+      if (Math.abs(this.currentEyeHeight - targetEye) > 1e-4) {
+        const alpha = Math.min(1, dt * 14);
+        this.currentEyeHeight += (targetEye - this.currentEyeHeight) * alpha;
+        if (Math.abs(this.currentEyeHeight - targetEye) <= 1e-4) {
+          this.currentEyeHeight = targetEye;
+        }
+        dirty = true;
+      }
+    }
+
+    // 3. Active click/tap-to-glide transition
     if (this.glide && dt > 0) {
       this.glide.elapsed += dt;
       const rawT = Math.min(1, this.glide.elapsed / this.glide.duration);
@@ -527,11 +970,16 @@ export class WalkthroughController {
         this.glide.from[1] + (this.glide.to[1] - this.glide.from[1]) * t,
         this.glide.from[2] + (this.glide.to[2] - this.glide.from[2]) * t,
       ];
-      if (rawT >= 1) this.glide = null;
+      if (rawT >= 1) {
+        this.glide = null;
+        this.grounded = true;
+        this.vy = 0;
+        this.refreshStandingPlatform(viewer);
+      }
       dirty = true;
     }
 
-    // 2. Keyboard WASD / arrow movement
+    // 4. Keyboard movement (WASD / arrows / flight vertical)
     if (this.keys.size > 0 && dt > 0) {
       const fwd =
         (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
@@ -540,28 +988,62 @@ export class WalkthroughController {
         (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
         (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
       const lift =
-        this.collision === 'none'
-          ? (this.keys.has('KeyE') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0)
+        this.flying || this.collision === 'none'
+          ? (this.keys.has('Space') || this.keys.has('KeyE') ? 1 : 0) -
+            (this.keys.has('ControlLeft') ||
+            this.keys.has('ControlRight') ||
+            this.keys.has('KeyQ')
+              ? 1
+              : 0)
           : 0;
       if (fwd !== 0 || strafe !== 0 || lift !== 0) {
         this.glide = null;
-        const speed =
+        let speed =
           this.walkSpeed *
           (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 2 : 1);
+        if (this.crouching && !this.flying) speed *= 0.6;
         const hLen = Math.hypot(fwd, strafe) || 1;
         const nFwd = fwd / hLen;
         const nStrafe = strafe / hLen;
         const yaw = this.yawDeg * DEG2RAD;
         const sinY = Math.sin(yaw);
         const cosY = Math.cos(yaw);
-        // Forward = (-sinY, -cosY), Right = (cosY, -sinY)
-        const moveX = (-sinY * nFwd + cosY * nStrafe) * speed * dt;
-        const moveZ = (-cosY * nFwd - sinY * nStrafe) * speed * dt;
-        const moveY = lift * speed * dt;
-        this.moveBy(viewer, moveX, moveY, moveZ, dt);
+        if (this.flying) {
+          const pitch = this.pitchDeg * DEG2RAD;
+          const cosP = Math.cos(pitch);
+          const sinP = Math.sin(pitch);
+          const moveX = (-sinY * cosP * nFwd + cosY * nStrafe) * speed * dt;
+          const moveY = (sinP * nFwd + lift) * speed * dt;
+          const moveZ = (-cosY * cosP * nFwd - sinY * nStrafe) * speed * dt;
+          this.footPos[0] += moveX;
+          this.footPos[1] += moveY;
+          this.footPos[2] += moveZ;
+        } else {
+          const moveX = (-sinY * nFwd + cosY * nStrafe) * speed * dt;
+          const moveZ = (-cosY * nFwd - sinY * nStrafe) * speed * dt;
+          const moveY = lift * speed * dt;
+          this.moveBy(viewer, moveX, moveY, moveZ, dt);
+        }
         dirty = true;
       }
     }
+
+    // 5. Continuous vertical gravity & grounding when walking
+    if (!this.flying && this.collision !== 'none' && !this.glide && dt > 0) {
+      if (this.stepVerticalPhysics(viewer, dt)) dirty = true;
+    }
+
+    // 6. Optional proximity auto-open doors
+    if (this.autoOpenRadius > 0 && dt > 0) {
+      this.autoOpenAccum += dt;
+      if (this.autoOpenAccum >= 0.12) {
+        this.autoOpenAccum = 0;
+        this.stepAutoOpenDoors(viewer);
+      }
+    }
+
+    // 7. Pointer Lock / interact HUD hint (browser DOM only)
+    this.updateInteractHud(viewer);
 
     if (dirty) {
       this.applyPoseToViewer(viewer);
@@ -577,7 +1059,7 @@ export class WalkthroughController {
     dt = 1 / 60,
   ): void {
     const meshes: ReadonlyArray<any> = viewer?.meshes ?? [];
-    if (this.collision === 'none' || meshes.length === 0) {
+    if (this.flying || this.collision === 'none' || meshes.length === 0) {
       this.footPos[0] += dx;
       this.footPos[1] += dy;
       this.footPos[2] += dz;
@@ -586,7 +1068,9 @@ export class WalkthroughController {
 
     let remX = dx;
     let remZ = dz;
-    // Two-pass wall-sliding projection so corner wedges never tunnel or snag.
+    // Scale wall probe heights to current crouch/standing eye height.
+    const lowProbe = Math.min(0.5, this.currentEyeHeight * 0.45);
+    const highProbe = Math.max(lowProbe + 0.15, this.currentEyeHeight - 0.12);
     for (let pass = 0; pass < 2; pass++) {
       const stepLen = Math.hypot(remX, remZ);
       if (stepLen < 1e-6) break;
@@ -594,8 +1078,8 @@ export class WalkthroughController {
       const dirZ = remZ / stepLen;
       const probeDist = PLAYER_RADIUS + stepLen;
       let hit: WalkthroughRayHit | null = null;
-      for (const hOff of [0.55, 1.35]) {
-        const yProbe = this.footPos[1] + Math.min(hOff, this.eyeHeight);
+      for (const hOff of [lowProbe, highProbe]) {
+        const yProbe = this.footPos[1] + hOff;
         for (const ang of [0, -0.45, 0.45]) {
           const ca = Math.cos(ang);
           const sa = Math.sin(ang);
@@ -607,6 +1091,7 @@ export class WalkthroughController {
             [rx, 0, rz],
             probeDist,
             'wall',
+            viewer,
           );
           if (h && (!hit || h.distance < hit.distance)) hit = h;
         }
@@ -635,23 +1120,31 @@ export class WalkthroughController {
       }
     }
 
-    // Downward raycast grounding + IBC stair-climbing (up to STEP_HEIGHT = 0.30m).
-    const gHit = raycastWalkthroughScene(
-      meshes,
-      [this.footPos[0], this.footPos[1] + STEP_HEIGHT, this.footPos[2]],
-      [0, -1, 0],
-      STEP_HEIGHT + STEP_DROP,
-      'walkable',
-    );
-    if (gHit) {
-      const targetY = gHit.point[1];
-      const alpha = Math.min(1, Math.max(0.25, dt * 16));
-      this.footPos[1] += (targetY - this.footPos[1]) * alpha;
+    if (this.grounded) {
+      // Downward raycast grounding + IBC stair-climbing (up to STEP_HEIGHT = 0.30m).
+      const gHit = raycastWalkthroughScene(
+        meshes,
+        [this.footPos[0], this.footPos[1] + STEP_HEIGHT, this.footPos[2]],
+        [0, -1, 0],
+        STEP_HEIGHT + STEP_DROP,
+        'walkable',
+        viewer,
+      );
+      if (gHit) {
+        const targetY = gHit.point[1];
+        const alpha = Math.min(1, Math.max(0.25, dt * 16));
+        this.footPos[1] += (targetY - this.footPos[1]) * alpha;
+        this.recordStandingPlatform(gHit, viewer);
+      } else if (this.gravity > 0) {
+        this.grounded = false;
+        this.standingMesh = null;
+        this.standingLocalFoot = null;
+      }
     }
   }
 
   public onXRSessionEnd(viewer: any): void {
-    if (this.mode === 'walkthrough' && viewer) {
+    if (this.mode !== 'orbit' && viewer) {
       this.applyPoseToViewer(viewer);
     }
   }
@@ -663,14 +1156,342 @@ export class WalkthroughController {
     this.deactivateWalkthrough();
     this.keys.clear();
     this.activeTouches.clear();
+    this.autoOpenedDoors.clear();
+  }
+
+  private getEyePoint(): [number, number, number] {
+    return [
+      this.footPos[0],
+      this.footPos[1] + this.currentEyeHeight,
+      this.footPos[2],
+    ];
+  }
+
+  private getLookDirection(): [number, number, number] {
+    const yaw = this.yawDeg * DEG2RAD;
+    const pitch = this.pitchDeg * DEG2RAD;
+    const cp = Math.cos(pitch);
+    return [-Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp];
+  }
+
+  private canStandUp(viewer: any): boolean {
+    const meshes: ReadonlyArray<any> = viewer?.meshes ?? [];
+    if (this.collision === 'none' || meshes.length === 0) return true;
+    const needed =
+      this.standEyeHeight - this.currentEyeHeight + HEAD_CLEARANCE;
+    if (needed <= 1e-4) return true;
+    const ceil = raycastWalkthroughScene(
+      meshes,
+      [this.footPos[0], this.footPos[1] + this.currentEyeHeight, this.footPos[2]],
+      [0, 1, 0],
+      needed,
+      'all',
+      viewer,
+    );
+    return ceil === null;
+  }
+
+  private recordStandingPlatform(hit: WalkthroughRayHit, viewer: any): void {
+    this.standingMesh = hit.mesh ?? null;
+    if (this.standingMesh) {
+      const wm = getMeshWorldMatrix(this.standingMesh, viewer);
+      this.standingLocalFoot = invertAffineMat4Point(wm, this.footPos);
+    } else {
+      this.standingLocalFoot = null;
+    }
+  }
+
+  private refreshStandingPlatform(viewer: any): void {
+    const meshes: ReadonlyArray<any> = viewer?.meshes ?? [];
+    if (!meshes.length) return;
+    const gHit = raycastWalkthroughScene(
+      meshes,
+      [this.footPos[0], this.footPos[1] + STEP_HEIGHT, this.footPos[2]],
+      [0, -1, 0],
+      STEP_HEIGHT + STEP_DROP,
+      'walkable',
+      viewer,
+    );
+    if (gHit) this.recordStandingPlatform(gHit, viewer);
+  }
+
+  private stepVerticalPhysics(viewer: any, dt: number): boolean {
+    const meshes: ReadonlyArray<any> = viewer?.meshes ?? [];
+    if (meshes.length === 0) return false;
+
+    if (this.grounded) {
+      const gHit = raycastWalkthroughScene(
+        meshes,
+        [this.footPos[0], this.footPos[1] + STEP_HEIGHT, this.footPos[2]],
+        [0, -1, 0],
+        STEP_HEIGHT + STEP_DROP,
+        'walkable',
+        viewer,
+      );
+      if (gHit) {
+        const diff = gHit.point[1] - this.footPos[1];
+        if (Math.abs(diff) > 1e-4) {
+          this.footPos[1] += diff * Math.min(1, Math.max(0.35, dt * 16));
+          this.recordStandingPlatform(gHit, viewer);
+          return true;
+        }
+        this.recordStandingPlatform(gHit, viewer);
+        return false;
+      }
+      if (this.gravity <= 0) return false;
+      this.grounded = false;
+      this.standingMesh = null;
+      this.standingLocalFoot = null;
+    }
+
+    // Airborne integration with gravity, ceiling bonk, and ground landing
+    if (this.gravity > 0) {
+      this.vy = Math.max(-25, this.vy - this.gravity * dt);
+    }
+    const dy = this.vy * dt;
+    if (dy > 0) {
+      const startY = this.footPos[1] + this.currentEyeHeight * 0.5;
+      const probe = this.currentEyeHeight * 0.5 + HEAD_CLEARANCE + dy;
+      const ceil = raycastWalkthroughScene(
+        meshes,
+        [this.footPos[0], startY, this.footPos[2]],
+        [0, 1, 0],
+        probe,
+        'all',
+        viewer,
+      );
+      if (ceil) {
+        const maxFootY =
+          ceil.point[1] - this.currentEyeHeight - HEAD_CLEARANCE;
+        this.footPos[1] = Math.min(this.footPos[1] + dy, Math.max(this.footPos[1], maxFootY));
+        this.vy = 0;
+      } else {
+        this.footPos[1] += dy;
+      }
+      return true;
+    }
+
+    const dropDist = Math.max(0.05, -dy) + 0.1;
+    const gHit = raycastWalkthroughScene(
+      meshes,
+      [this.footPos[0], this.footPos[1] + 0.08, this.footPos[2]],
+      [0, -1, 0],
+      dropDist + 0.08,
+      'walkable',
+      viewer,
+    );
+    const nextY = this.footPos[1] + dy;
+    if (gHit && nextY <= gHit.point[1] + 0.015) {
+      this.footPos[1] = gHit.point[1];
+      this.vy = 0;
+      this.grounded = true;
+      this.recordStandingPlatform(gHit, viewer);
+      return true;
+    }
+    // Clamp safety floor below scene bounds so open edges never drop to -Infinity
+    const minFloorY = (viewer?.bounds?.min?.[1] ?? 0) - 10;
+    if (nextY <= minFloorY) {
+      this.footPos[1] = minFloorY;
+      this.vy = 0;
+      this.grounded = true;
+      return true;
+    }
+    this.footPos[1] = nextY;
+    return true;
+  }
+
+  private static doorKey(target: WalkthroughInteractTarget): string {
+    return target.targetNodeIndex >= 0
+      ? `n:${target.targetNodeIndex}`
+      : `m:${target.hit.meshName || target.hit.meshIndex}`;
+  }
+
+  private dispatchInteract(
+    viewer: any,
+    target: WalkthroughInteractTarget,
+    fromAutoOpen = false,
+  ): void {
+    if (
+      !fromAutoOpen &&
+      this.autoOpenRadius > 0 &&
+      target.kind === 'door' &&
+      target.hit.distance <= this.autoOpenRadius * 1.5
+    ) {
+      const k = WalkthroughController.doorKey(target);
+      if (this.autoOpenedDoors.has(k)) this.autoOpenedDoors.delete(k);
+      else this.autoOpenedDoors.set(k, target);
+    }
+    const detail = {
+      meshName: target.hit.meshName,
+      meshIndex: target.hit.meshIndex,
+      nodeIndex: target.hit.nodeIndex,
+      hitPoint: target.hit.point,
+      normal: target.hit.normal,
+      distance: target.hit.distance,
+      kind: target.kind,
+      label: target.label,
+      targetNodeIndex: target.targetNodeIndex,
+    };
+    for (const plugin of getRegisteredPlugins()) {
+      plugin.onMeshSelect?.(viewer, detail);
+    }
+    if (typeof CustomEvent !== 'undefined') {
+      this.host.dispatchEvent?.(
+        new CustomEvent('meshclick', {
+          bubbles: true,
+          composed: true,
+          detail,
+        }),
+      );
+      this.host.dispatchEvent?.(
+        new CustomEvent('walkthrough-interact', {
+          bubbles: true,
+          composed: true,
+          detail,
+        }),
+      );
+    }
+  }
+
+  private stepAutoOpenDoors(viewer: any): void {
+    const meshes: ReadonlyArray<any> = viewer?.meshes ?? [];
+    if (!meshes.length) return;
+    const eye = this.getEyePoint();
+    const seenTargets = new Map<
+      string,
+      {dist: number; target: WalkthroughInteractTarget}
+    >();
+    for (let mIdx = 0; mIdx < meshes.length; mIdx++) {
+      const mesh = meshes[mIdx];
+      if (!mesh || mesh.visible === false || mesh.isPluginMesh) continue;
+      const prims = mesh.primitives;
+      if (!Array.isArray(prims) || !prims[0]?.positions?.length) continue;
+      const b = getLocalBox(prims[0].positions);
+      const cx = (b[0] + b[3]) * 0.5;
+      const cy = (b[1] + b[4]) * 0.5;
+      const cz = (b[2] + b[5]) * 0.5;
+      const wm = getMeshWorldMatrix(mesh, viewer);
+      const wp = transformPointMat4(wm, [cx, cy, cz]);
+      const dist = Math.hypot(wp[0] - eye[0], wp[1] - eye[1], wp[2] - eye[2]);
+      if (dist > this.autoOpenRadius * 1.65) continue;
+      const fakeHit: WalkthroughRayHit = {
+        distance: dist,
+        point: wp,
+        normal: [0, 0, 1],
+        meshName: String(mesh.name ?? ''),
+        meshIndex: mIdx,
+        nodeIndex: typeof mesh.nodeIndex === 'number' ? mesh.nodeIndex : -1,
+        walkable: false,
+        mesh,
+      };
+      const target = findInteractiveTarget(fakeHit, viewer.gltf);
+      if (!target || target.kind !== 'door') continue;
+      const key = WalkthroughController.doorKey(target);
+      const prev = seenTargets.get(key);
+      if (!prev || dist < prev.dist) {
+        seenTargets.set(key, {dist, target});
+      }
+    }
+    // Open doors entered within radius
+    for (const [key, entry] of seenTargets) {
+      if (
+        entry.dist <= this.autoOpenRadius &&
+        !this.autoOpenedDoors.has(key)
+      ) {
+        this.autoOpenedDoors.set(key, entry.target);
+        this.dispatchInteract(viewer, entry.target, true);
+      }
+    }
+    // Close previously auto-opened doors once walker moves clear (> 1.5x radius)
+    for (const [key, savedTarget] of Array.from(this.autoOpenedDoors)) {
+      const entry = seenTargets.get(key);
+      if (!entry || entry.dist > this.autoOpenRadius * 1.5) {
+        this.autoOpenedDoors.delete(key);
+        this.dispatchInteract(viewer, entry?.target ?? savedTarget, true);
+      }
+    }
+  }
+
+  private updateInteractHud(viewer: any): void {
+    if (typeof document === 'undefined' || !this.host.appendChild) return;
+    const locked =
+      Boolean(document.pointerLockElement) &&
+      this.host.contains?.(document.pointerLockElement);
+    let promptText = '';
+    if (locked && Array.isArray(viewer?.meshes)) {
+      const hit = raycastWalkthroughScene(
+        viewer.meshes,
+        this.getEyePoint(),
+        this.getLookDirection(),
+        this.interactDistance,
+        'all',
+        viewer,
+      );
+      const target = findInteractiveTarget(hit, viewer.gltf);
+      promptText = target ? `[E] ${target.label}` : '+';
+    }
+    if (!promptText) {
+      this.removeHud();
+      return;
+    }
+    if (!this.hudEl) {
+      const el = document.createElement('div');
+      el.setAttribute('data-tl-walkthrough-hud', '');
+      el.style.cssText =
+        'position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:25;pointer-events:none;color:#f8fafc;font:600 12px/1.3 system-ui,sans-serif;text-shadow:0 1px 3px rgba(0,0,0,.85)';
+      this.host.appendChild(el);
+      this.hudEl = el;
+    }
+    if (this.lastHudText !== promptText) {
+      this.lastHudText = promptText;
+      this.hudEl.textContent = promptText;
+    }
+  }
+
+  private removeHud(): void {
+    this.hudEl?.remove?.();
+    this.hudEl = null;
+    this.lastHudText = '';
   }
 
   private syncFromAttributes(applyNow: boolean): void {
     const getA = (k: string) => this.host.getAttribute?.(k);
-    this.eyeHeight = parseLengthMeters(getA('eye-height'), 1.65, 0.4, 4.0);
+    this.standEyeHeight = parseLengthMeters(getA('eye-height'), 1.65, 0.4, 4.0);
+    this.crouchEyeHeight = parseLengthMeters(
+      getA('crouch-height'),
+      Math.min(1.05, Math.max(0.4, this.standEyeHeight * 0.64)),
+      0.35,
+      Math.max(0.4, this.standEyeHeight - 0.1),
+    );
+    if (!this.crouching) this.currentEyeHeight = this.standEyeHeight;
     const speedRaw = Number(getA('walk-speed'));
     if (Number.isFinite(speedRaw) && speedRaw > 0) {
       this.walkSpeed = Math.max(0.2, Math.min(20, speedRaw));
+    }
+    const jumpRaw = getA('jump-speed');
+    if (jumpRaw !== null && jumpRaw !== undefined && jumpRaw !== '') {
+      const jn = Number(jumpRaw);
+      if (Number.isFinite(jn)) this.jumpSpeed = Math.max(0, Math.min(15, jn));
+    }
+    const gravRaw = getA('gravity');
+    if (gravRaw !== null && gravRaw !== undefined && gravRaw !== '') {
+      const gn = Number(gravRaw);
+      if (Number.isFinite(gn)) this.gravity = Math.max(0, Math.min(30, gn));
+    }
+    this.interactDistance = parseLengthMeters(
+      getA('interact-distance'),
+      2.8,
+      0.5,
+      12,
+    );
+    if (this.host.hasAttribute?.('auto-open-doors')) {
+      const rawAuto = getA('auto-open-doors')?.trim().toLowerCase() ?? '';
+      this.autoOpenRadius =
+        rawAuto === 'false' || rawAuto === 'off' || rawAuto === '0'
+          ? 0
+          : parseLengthMeters(rawAuto, 1.6, 0.5, 6);
+    } else {
+      this.autoOpenRadius = 0;
     }
     this.collision =
       getA('collision')?.trim().toLowerCase() === 'none' ? 'none' : 'auto';
@@ -683,14 +1504,19 @@ export class WalkthroughController {
     }
     const navAttr = getA('navigation')?.trim().toLowerCase();
     const wantMode: WalkthroughNavigationMode =
-      navAttr === 'walkthrough' ? 'walkthrough' : 'orbit';
+      navAttr === 'fly'
+        ? 'fly'
+        : navAttr === 'walkthrough'
+          ? 'walkthrough'
+          : 'orbit';
     if (applyNow) {
       this.setNavigationMode(wantMode);
-      if (this.mode === 'walkthrough' && this.host.viewer) {
+      if (this.mode !== 'orbit' && this.host.viewer) {
         this.applyPoseToViewer(this.host.viewer);
       }
-    } else if (wantMode === 'walkthrough') {
-      this.mode = 'walkthrough';
+    } else if (wantMode !== 'orbit') {
+      this.mode = wantMode;
+      this.flying = wantMode === 'fly';
       if (this.host.viewer) this.activateWalkthrough(this.host.viewer);
     }
   }
@@ -702,19 +1528,23 @@ export class WalkthroughController {
       this.footPos = [...start.position];
       if (start.yawDeg !== undefined) this.yawDeg = start.yawDeg;
       if (start.pitchDeg !== undefined) this.pitchDeg = start.pitchDeg;
+      this.refreshStandingPlatform(viewer);
     } else if (viewer?.bounds?.center) {
       const c = viewer.bounds.center;
       const minY = viewer.bounds.min ? viewer.bounds.min[1] : 0;
       this.footPos = [c[0], minY, c[2]];
-      // Snap to walkable floor right below center if available.
       const hit = raycastWalkthroughScene(
         viewer.meshes ?? [],
         [c[0], minY + 1.5, c[2]],
         [0, -1, 0],
         3.0,
         'walkable',
+        viewer,
       );
-      if (hit) this.footPos[1] = hit.point[1];
+      if (hit) {
+        this.footPos[1] = hit.point[1];
+        this.recordStandingPlatform(hit, viewer);
+      }
     }
     this.initializedPose = true;
   }
@@ -734,8 +1564,15 @@ export class WalkthroughController {
 
   private deactivateWalkthrough(): void {
     this.detachInputListeners();
+    this.removeHud();
     this.keys.clear();
     this.glide = null;
+    this.vy = 0;
+    this.crouching = false;
+    this.crouchToggle = false;
+    this.currentEyeHeight = this.standEyeHeight;
+    this.standingMesh = null;
+    this.standingLocalFoot = null;
     const v = this.host.viewer;
     if (v && this.savedInteractive !== null) {
       v.setInteractive?.(this.savedInteractive);
@@ -745,11 +1582,7 @@ export class WalkthroughController {
 
   private applyPoseToViewer(viewer: any): void {
     if (!viewer || typeof viewer.setCamera !== 'function') return;
-    const eye: [number, number, number] = [
-      this.footPos[0],
-      this.footPos[1] + this.eyeHeight,
-      this.footPos[2],
-    ];
+    const eye = this.getEyePoint();
     if (!this.distanceCalibrated) {
       const probeD = Math.max(0.5, (viewer.bounds?.radius || 2) * 0.5);
       viewer.setCamera(this.yawDeg, -this.pitchDeg, probeD);
@@ -777,7 +1610,7 @@ export class WalkthroughController {
   }
 
   private readonly onPointerDown = (e: PointerEvent): void => {
-    if (this.mode !== 'walkthrough') return;
+    if (this.mode === 'orbit') return;
     if (e.pointerType === 'touch') {
       this.activeTouches.set(e.pointerId, {x: e.clientX, y: e.clientY});
       if (this.activeTouches.size === 2) {
@@ -800,7 +1633,7 @@ export class WalkthroughController {
   };
 
   private readonly onPointerMove = (e: PointerEvent): void => {
-    if (this.mode !== 'walkthrough') return;
+    if (this.mode === 'orbit') return;
     if (e.pointerType === 'touch' && this.activeTouches.has(e.pointerId)) {
       this.activeTouches.set(e.pointerId, {x: e.clientX, y: e.clientY});
       if (this.activeTouches.size === 2) {
@@ -823,7 +1656,7 @@ export class WalkthroughController {
     const locked =
       typeof document !== 'undefined' &&
       document.pointerLockElement &&
-      this.host.contains(document.pointerLockElement);
+      this.host.contains?.(document.pointerLockElement);
     if (!this.dragging && !locked) return;
     if (!locked && e.pointerId !== this.dragPointerId) return;
 
@@ -846,17 +1679,70 @@ export class WalkthroughController {
     this.applyPoseToViewer(this.host.viewer);
   };
 
+  private readonly onHostPointerUpCapture = (e: PointerEvent): void => {
+    if (this.mode === 'orbit') return;
+    const canvas = this.host.viewer?.canvas;
+    if (canvas && e.target === canvas) {
+      // Prevent ThreeView's bubble-phase pointerup from firing duplicate/stale
+      // performMeshPick() clicks after mouse-look drags or walkthrough clicks.
+      e.stopPropagation?.();
+      this.onPointerUp(e);
+    }
+  };
+
   private readonly onPointerUp = (e: PointerEvent): void => {
     if (e.pointerType === 'touch') this.activeTouches.delete(e.pointerId);
     if (!this.dragging || e.pointerId !== this.dragPointerId) return;
     this.dragging = false;
     this.dragPointerId = -1;
-    if (this.mode !== 'walkthrough' || this.dragMoved) return;
-    // Click / tap on a walkable surface -> smooth Matterport-style glide.
+    if (this.mode === 'orbit' || this.dragMoved) return;
+
     const v = this.host.viewer;
+    const locked =
+      typeof document !== 'undefined' &&
+      document.pointerLockElement &&
+      this.host.contains?.(document.pointerLockElement);
+    if (locked) {
+      this.interact(v);
+      return;
+    }
+
+    // 1. Prioritize interactive nodes (doors, drawers, windows, elevators) within reach.
     const hit = v?.raycastFromScreenPoint?.(e.clientX, e.clientY);
-    if (hit && Array.isArray(hit.hitPoint) && Array.isArray(hit.normal)) {
-      if (hit.normal[1] > WALKABLE_NY) {
+    if (hit && Array.isArray(hit.hitPoint)) {
+      const eye = this.getEyePoint();
+      const dist = Math.hypot(
+        hit.hitPoint[0] - eye[0],
+        hit.hitPoint[1] - eye[1],
+        hit.hitPoint[2] - eye[2],
+      );
+      const mIdx = typeof hit.meshIndex === 'number' ? hit.meshIndex : -1;
+      const meshObj = mIdx >= 0 ? v.meshes?.[mIdx] : undefined;
+      const nIdx =
+        typeof hit.nodeIndex === 'number'
+          ? hit.nodeIndex
+          : (meshObj?.nodeIndex ?? -1);
+      const rayHit: WalkthroughRayHit = {
+        distance: dist,
+        point: [hit.hitPoint[0], hit.hitPoint[1], hit.hitPoint[2]],
+        normal: Array.isArray(hit.normal)
+          ? [hit.normal[0], hit.normal[1], hit.normal[2]]
+          : [0, 1, 0],
+        meshName: String(hit.meshName ?? meshObj?.name ?? ''),
+        meshIndex: mIdx,
+        nodeIndex: nIdx,
+        walkable: Array.isArray(hit.normal) && hit.normal[1] > WALKABLE_NY,
+        mesh: meshObj,
+      };
+      if (dist <= this.interactDistance) {
+        const target = findInteractiveTarget(rayHit, v.gltf);
+        if (target) {
+          this.dispatchInteract(v, target);
+          return;
+        }
+      }
+      // 2. Otherwise, click / tap on a walkable surface -> smooth Matterport-style glide.
+      if (!this.flying && rayHit.walkable) {
         this.glide = {
           from: [this.footPos[0], this.footPos[1], this.footPos[2]],
           to: [hit.hitPoint[0], hit.hitPoint[1], hit.hitPoint[2]],
@@ -868,7 +1754,7 @@ export class WalkthroughController {
   };
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
-    if (this.mode !== 'walkthrough') return;
+    if (this.mode === 'orbit') return;
     const tgt = e.target as HTMLElement | null;
     if (
       tgt &&
@@ -878,8 +1764,20 @@ export class WalkthroughController {
     ) {
       return;
     }
-    if (e.code === 'KeyC') {
-      this.collision = this.collision === 'auto' ? 'none' : 'auto';
+    if (e.code === 'KeyF') {
+      this.setFlightMode(!this.flying);
+      return;
+    }
+    if (e.code === 'KeyC' && !this.flying) {
+      this.setCrouching(!this.crouchToggle);
+      return;
+    }
+    if (e.code === 'KeyE' && !this.flying && this.collision !== 'none') {
+      this.interact();
+      return;
+    }
+    if (e.code === 'Space' && !this.flying && this.collision !== 'none') {
+      if (this.jump()) e.preventDefault?.();
       return;
     }
     if (e.code === 'KeyP' && typeof document !== 'undefined') {
@@ -892,10 +1790,14 @@ export class WalkthroughController {
       return;
     }
     if (
-      /^(Key[WASDQE]|Arrow(Up|Down|Left|Right)|Shift(Left|Right))$/.test(e.code)
+      /^(Key[WASDQE]|Space|Arrow(Up|Down|Left|Right)|Shift(Left|Right)|Control(Left|Right))$/.test(
+        e.code,
+      )
     ) {
       this.keys.add(e.code);
-      if (e.code.startsWith('Arrow')) e.preventDefault?.();
+      if (e.code.startsWith('Arrow') || e.code === 'Space') {
+        e.preventDefault?.();
+      }
     }
   };
 
@@ -931,6 +1833,11 @@ export class WalkthroughController {
       'pointerdown',
       this.onPointerDown as EventListener,
     );
+    this.host.addEventListener?.(
+      'pointerup',
+      this.onHostPointerUpCapture as EventListener,
+      true,
+    );
     if (typeof window !== 'undefined') {
       window.addEventListener('pointermove', this.onPointerMove);
       window.addEventListener('pointerup', this.onPointerUp);
@@ -947,6 +1854,11 @@ export class WalkthroughController {
     this.pointerTarget?.removeEventListener?.(
       'pointerdown',
       this.onPointerDown as EventListener,
+    );
+    this.host.removeEventListener?.(
+      'pointerup',
+      this.onHostPointerUpCapture as EventListener,
+      true,
     );
     this.pointerTarget = null;
     if (typeof window !== 'undefined') {
@@ -1011,6 +1923,12 @@ export const walkthroughPlugin: ThreeLivePlugin = {
     el.setNavigationMode = (mode: WalkthroughNavigationMode) =>
       ensureController(el).setNavigationMode(mode);
     el.getNavigationMode = () => ensureController(el).getMode();
+    el.setFlightMode = (enabled: boolean) =>
+      ensureController(el).setFlightMode(enabled);
+    el.setCrouching = (enabled: boolean) =>
+      ensureController(el).setCrouching(enabled);
+    el.jump = () => ensureController(el).jump();
+    el.interact = () => ensureController(el).interact();
     el.teleportTo = (
       x: number,
       y: number,
@@ -1018,8 +1936,7 @@ export const walkthroughPlugin: ThreeLivePlugin = {
       yawDeg?: number,
       pitchDeg?: number,
     ) => ensureController(el).teleportTo(x, y, z, yawDeg, pitchDeg);
-    // Ensure initial attribute activation if viewer is already ready.
-    if (el.viewer && ctrl.getMode() === 'walkthrough') {
+    if (el.viewer && ctrl.getMode() !== 'orbit') {
       ctrl.onModelLoaded(el.viewer);
     }
   },

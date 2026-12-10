@@ -1471,7 +1471,7 @@ function reportSizes() {
     {name: 'three-live-animation.min.js', budgetKb: '12'},
     {name: 'three-live-ai.min.js', budgetKb: '35'},
     {name: 'three-live-edits.min.js', budgetKb: '11'},
-    {name: 'three-live-walkthrough.min.js', budgetKb: '7'},
+    {name: 'three-live-walkthrough.min.js', budgetKb: '11'},
     {name: 'three-live-lighting.min.js', budgetKb: '18'},
     {name: 'three-live-layers.min.js', budgetKb: '4'},
     {name: 'three-live-section.min.js', budgetKb: '4'},
