@@ -41,6 +41,16 @@ class CompiledFeaturesParityTest {
     return stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
   }
 
+  private fun advance(session: XRLiveRuntimeSession, seconds: Double) {
+    // XRLiveRuntimeSession clamps each VM tick to 0.25 s, so step in 0.1 s frames.
+    var remaining = seconds
+    while (remaining > 1e-6) {
+      val dt = minOf(0.1, remaining)
+      session.step(dt, XRPose())
+      remaining -= dt
+    }
+  }
+
   @Test
   fun wallNetworkMiterSweepInteriorAndInteractiveRigs() {
     val session = XRLiveRuntimeSession(loadCompiledParityGltf())
@@ -57,7 +67,7 @@ class CompiledFeaturesParityTest {
     assertTrue(doorLeaf >= 0)
     val doorBeforeY = session.nodeTransform(doorLeaf)!!.rotation[1]
     session.dispatchSelect(doorLeaf)
-    session.step(0.7, XRPose())
+    advance(session, 0.7)
     val doorAfterY = session.nodeTransform(doorLeaf)!!.rotation[1]
     assertTrue(
       "Selecting TestDoor_leaf0 should rotate door leaf open",
@@ -69,7 +79,7 @@ class CompiledFeaturesParityTest {
     assertTrue(winSash >= 0)
     val winBeforeY = session.nodeTransform(winSash)!!.translation[1]
     session.dispatchSelect(winSash)
-    session.step(0.6, XRPose())
+    advance(session, 0.6)
     val winAfterY = session.nodeTransform(winSash)!!.translation[1]
     assertTrue(
       "Selecting TestWindow_sash0 should slide window sash vertically",
@@ -81,7 +91,7 @@ class CompiledFeaturesParityTest {
     assertTrue(drawer >= 0)
     val drawerBeforeZ = session.nodeTransform(drawer)!!.translation[2]
     session.dispatchSelect(drawer)
-    session.step(0.5, XRPose())
+    advance(session, 0.5)
     val drawerAfterZ = session.nodeTransform(drawer)!!.translation[2]
     assertTrue(
       "Selecting TestCabinet_drawer0 should slide drawer outward",
@@ -92,7 +102,7 @@ class CompiledFeaturesParityTest {
     assertTrue(cabDoor >= 0)
     val cabDoorBeforeY = session.nodeTransform(cabDoor)!!.rotation[1]
     session.dispatchSelect(cabDoor)
-    session.step(0.5, XRPose())
+    advance(session, 0.5)
     val cabDoorAfterY = session.nodeTransform(cabDoor)!!.rotation[1]
     assertTrue(
       "Selecting TestCabinet_door0 should swing cabinet door open",
@@ -107,7 +117,7 @@ class CompiledFeaturesParityTest {
     assertNotNull(cabBefore)
     val cabBeforeY = cabBefore!!.translation[1]
     session.dispatchSelect(elevBtn)
-    session.step(2.1, XRPose())
+    advance(session, 2.2)
     val cabAfterY = session.nodeTransform(elevCab)!!.translation[1]
     assertEquals(
       "Selecting TestElevator_btn_1 should move elevator cab to floor 1",

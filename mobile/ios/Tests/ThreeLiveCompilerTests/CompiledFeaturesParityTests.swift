@@ -73,6 +73,16 @@ final class CompiledFeaturesParityTests: XCTestCase {
     scene.add(elev);
     """
 
+  private func advance(_ session: XRLiveRuntimeSession, seconds: Double) {
+    // XRLiveRuntimeSession clamps each VM tick to 0.25 s, so step in 0.1 s frames.
+    var remaining = seconds
+    while remaining > 1e-6 {
+      let dt = min(0.1, remaining)
+      session.step(dt: dt)
+      remaining -= dt
+    }
+  }
+
   func testWallNetworkMiterSweepInteriorAndInteractiveRigs() async throws {
     let glb = try await ThreeCompiler.compile(Self.parityScript)
     XCTAssertGreaterThan(glb.count, 1000, "Compiled parity scene GLB should be non-trivial")
@@ -93,7 +103,7 @@ final class CompiledFeaturesParityTests: XCTestCase {
     let doorLeaf = try XCTUnwrap(session.nodeIndex(named: "TestDoor_leaf0"))
     let doorBefore = try XCTUnwrap(session.nodeTransform(at: doorLeaf)).rotation
     session.dispatchSelect(nodeIndex: doorLeaf)
-    session.step(dt: 0.7)
+    advance(session, seconds: 0.7)
     let doorAfter = try XCTUnwrap(session.nodeTransform(at: doorLeaf)).rotation
     XCTAssertGreaterThan(
       abs(doorAfter.imag.y - doorBefore.imag.y), 0.3,
@@ -104,7 +114,7 @@ final class CompiledFeaturesParityTests: XCTestCase {
     let winSash = try XCTUnwrap(session.nodeIndex(named: "TestWindow_sash0"))
     let winBefore = try XCTUnwrap(session.nodeTransform(at: winSash)).translation
     session.dispatchSelect(nodeIndex: winSash)
-    session.step(dt: 0.6)
+    advance(session, seconds: 0.6)
     let winAfter = try XCTUnwrap(session.nodeTransform(at: winSash)).translation
     XCTAssertGreaterThan(
       abs(winAfter.y - winBefore.y), 0.3,
@@ -115,7 +125,7 @@ final class CompiledFeaturesParityTests: XCTestCase {
     let drawer = try XCTUnwrap(session.nodeIndex(named: "TestCabinet_drawer0"))
     let drawerBefore = try XCTUnwrap(session.nodeTransform(at: drawer)).translation
     session.dispatchSelect(nodeIndex: drawer)
-    session.step(dt: 0.5)
+    advance(session, seconds: 0.5)
     let drawerAfter = try XCTUnwrap(session.nodeTransform(at: drawer)).translation
     XCTAssertGreaterThan(
       drawerAfter.z - drawerBefore.z, 0.2,
@@ -125,7 +135,7 @@ final class CompiledFeaturesParityTests: XCTestCase {
     let cabDoor = try XCTUnwrap(session.nodeIndex(named: "TestCabinet_door0"))
     let cabDoorBefore = try XCTUnwrap(session.nodeTransform(at: cabDoor)).rotation
     session.dispatchSelect(nodeIndex: cabDoor)
-    session.step(dt: 0.5)
+    advance(session, seconds: 0.5)
     let cabDoorAfter = try XCTUnwrap(session.nodeTransform(at: cabDoor)).rotation
     XCTAssertGreaterThan(
       abs(cabDoorAfter.imag.y - cabDoorBefore.imag.y), 0.3,
@@ -137,7 +147,7 @@ final class CompiledFeaturesParityTests: XCTestCase {
     let elevCab = try XCTUnwrap(session.nodeIndex(named: "TestElevator_cab"))
     let cabBefore = try XCTUnwrap(session.nodeTransform(at: elevCab)).translation
     session.dispatchSelect(nodeIndex: elevBtn)
-    session.step(dt: 2.1)
+    advance(session, seconds: 2.2)
     let cabAfter = try XCTUnwrap(session.nodeTransform(at: elevCab)).translation
     XCTAssertEqual(
       cabAfter.y, cabBefore.y + 3.0, accuracy: 0.05,
