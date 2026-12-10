@@ -20,14 +20,18 @@ import {
   MAX_INT_MODULES,
   MAX_INT_SEGMENTS,
 } from '../src/kit-interior';
+import {mat3NormalFromMat4, mat4Create, resolveNodeWorldMatrices} from '../src/math';
+import {InteractivityVM} from '../src/plugins/interactivity';
 import {
   BufferAttribute,
   BufferGeometry,
+  Group,
   Mesh,
   MeshStandardMaterial,
   Scene,
   THREE,
 } from '../src/three-author';
+import {sceneToGLB} from '../src/three-convert';
 import {getSharedRegistry} from '../src/plugin';
 import {parseGLB} from '../src/three-view';
 
@@ -440,19 +444,169 @@ auditGeometry(
   'Adversarial fuzz: FinishZoneGeometry NaN & overlapping cutouts',
 );
 
-// 5. Isolated Worker serialization check (zero outer closure dependencies)
+// 5. Interactive Cabinet Rig (createCabinetGroup): watertightness + KHR_interactivity VM + USDZ
+{
+  const auditGroup = (grp: any, prefix: string) => {
+    const visit = (n: any) => {
+      if (n?.geometry) auditGeometry(n.geometry, `${prefix}/${n.name}`);
+      for (const ch of n?.children ?? []) visit(ch);
+    };
+    visit(grp);
+  };
+
+  const baseCab = Interior.createCabinetGroup(
+    {
+      name: 'KitchenBase',
+      width: 0.9,
+      countertop: {backsplashHeight: 0.1},
+      duration: 0.2,
+      linkedDoors: true,
+    },
+    cabMats,
+  );
+  auditGroup(baseCab, 'createCabinetGroup(base + drawer + linked 2-doors + countertop)');
+  const carcassMesh = baseCab.children.find((c: any) => c.name === 'KitchenBase_carcass');
+  const drawerMesh = baseCab.children
+    .find((c: any) => c.name === 'KitchenBase_drawer0')
+    ?.children?.[0];
+  assert(
+    Array.isArray(carcassMesh?.material) &&
+      carcassMesh.material[0] === cabMats[0] &&
+      carcassMesh.material[1] === cabMats[2] &&
+      Array.isArray(drawerMesh?.material) &&
+      drawerMesh.material[0] === cabMats[1] &&
+      drawerMesh.material[1] === cabMats[3],
+    'createCabinetGroup maps 4-slot material array accurately per sub-mesh semantic slots',
+  );
+
+  const drawerStack = Interior.createCabinetGroup({
+    name: 'DrawerBank',
+    width: 0.6,
+    doorStyle: 'slab',
+    hardware: 'edge',
+    fronts: [{type: 'drawer', height: 0.15}, {type: 'drawer', height: 0.25}, {type: 'drawer'}],
+  });
+  auditGroup(drawerStack, 'createCabinetGroup(3-drawer bank)');
+
+  const singleDoor = Interior.createCabinetGroup({
+    name: 'UpperRight',
+    type: 'upper',
+    width: 0.45,
+    hinge: 'right',
+    doorStyle: 'recessed',
+    hardware: 'knob',
+    duration: 0.2,
+  });
+  auditGroup(singleDoor, 'createCabinetGroup(upper right-hinged recessed)');
+
+  const rigScene = new Scene();
+  rigScene.add(baseCab, singleDoor);
+  const rigGlb = sceneToGLB(rigScene);
+  const rigGltf = parseGLB(rigGlb).gltf;
+  const ext = rigGltf.extensions?.KHR_interactivity;
+  const graph = Array.isArray(ext?.graphs) ? ext.graphs[ext.graph ?? 0] : ext;
+  const wm = resolveNodeWorldMatrices(rigGltf);
+  const vMeshes: any[] = [];
+  for (let i = 0; i < (rigGltf.nodes?.length ?? 0); i++) {
+    const nd = rigGltf.nodes[i];
+    if (typeof nd.mesh === 'number') {
+      const transform = mat4Create();
+      transform.set(wm[i]);
+      const normalMatrix = new Float32Array(9);
+      mat3NormalFromMat4(normalMatrix, transform);
+      vMeshes.push({
+        name: nd.name || `Mesh_${i}`,
+        nodeIndex: i,
+        transform,
+        normalMatrix,
+        visible: true,
+        primitives: [],
+      });
+    }
+  }
+  const rigViewer: any = {
+    gltf: rigGltf,
+    meshes: vMeshes,
+    worldMatrices: wm,
+    initialNodeTransforms: rigGltf.nodes.map((n: any) => ({
+      t: n.translation ? [...n.translation] : [0, 0, 0],
+      r: n.rotation ? [...n.rotation] : [0, 0, 0, 1],
+      s: n.scale ? [...n.scale] : [1, 1, 1],
+    })),
+    render: () => {},
+    container: {dispatchEvent: () => true},
+  };
+  const vm = new InteractivityVM(rigViewer, rigGltf, graph);
+  const select = (nm: string) => {
+    const m = vMeshes.find((x) => x.name === nm);
+    assert(Boolean(m), `Found mesh ${nm} in cabinet GLB`);
+    vm.fireOnSelect({meshName: m.name, nodeIndex: m.nodeIndex});
+    for (let i = 0; i < 6; i++) vm.tick(0.05);
+  };
+
+  // Pull out drawer along +Z and push back closed
+  const drawerNode = rigGltf.nodes.find((n: any) => n.name === 'KitchenBase_drawer0');
+  select('KitchenBase_drawer0_mesh');
+  assert(
+    (drawerNode.translation?.[2] ?? 0) > 0.3,
+    `createCabinetGroup drawer slides out along +Z on select (z=${drawerNode.translation?.[2]?.toFixed(3)}m)`,
+  );
+  select('KitchenBase_drawer0_mesh');
+  assert(
+    Math.abs(drawerNode.translation?.[2] ?? 99) < 1e-3,
+    'createCabinetGroup drawer slides back closed on second select',
+  );
+
+  // Linked 2-door cabinet swings left door -95deg and right door +95deg outward
+  const d0 = rigGltf.nodes.find((n: any) => n.name === 'KitchenBase_door0');
+  const d1 = rigGltf.nodes.find((n: any) => n.name === 'KitchenBase_door1');
+  select('KitchenBase_door0_mesh');
+  assert(
+    d0.rotation[1] < -0.6 && d1.rotation[1] > 0.6,
+    `createCabinetGroup linked 2-door base swings both leaves outward (q0.y=${d0.rotation[1].toFixed(2)}, q1.y=${d1.rotation[1].toFixed(2)})`,
+  );
+
+  // Single right-hinged upper door swings +95deg outward
+  const uDoor = rigGltf.nodes.find((n: any) => n.name === 'UpperRight_door0');
+  select('UpperRight_door0_mesh');
+  assert(
+    uDoor.rotation[1] > 0.6,
+    `createCabinetGroup right-hinged single door swings outward +Y (q.y=${uDoor.rotation[1].toFixed(2)})`,
+  );
+  vm.dispose();
+
+  const rigUsdz = rigScene.toUSDZ();
+  assert(
+    rigUsdz[0] === 0x50 && rigUsdz[1] === 0x4b && rigUsdz.byteLength > 1000,
+    `Interactive cabinet rig exports valid Apple USDZ (${rigUsdz.byteLength} bytes)`,
+  );
+}
+
+// 6. Isolated Worker serialization check (zero outer closure dependencies)
 const serialized = new Function('return (' + installInteriorKit.toString() + ');')();
 const mockNs: Record<string, unknown> = {
   BufferGeometry,
   BufferAttribute,
+  Group,
+  Mesh,
 };
 serialized(mockNs);
 const wInt = mockNs['Interior'] as any;
 assert(
-  Boolean(wInt && typeof wInt.CabinetGeometry === 'function' && typeof wInt.ShowerEnclosureGeometry === 'function'),
+  Boolean(
+    wInt &&
+      typeof wInt.CabinetGeometry === 'function' &&
+      typeof wInt.createCabinetGroup === 'function' &&
+      typeof wInt.ShowerEnclosureGeometry === 'function',
+  ),
   'installInteriorKit.toString() executes cleanly in isolated Worker realm with zero outer closures',
 );
 auditGeometry(new wInt.VanityGeometry({basins: 2, mirror: true}), 'Worker-realm VanityGeometry');
+const wCab = wInt.createCabinetGroup({name: 'WorkerCab'});
+assert(
+  wCab && wCab.children.length >= 3,
+  'Worker-realm createCabinetGroup builds interactive rig cleanly',
+);
 
 console.log(`\n🏆 kit-interior Audit Results: ${passed} Passed, ${failed} Failed.`);
 if (failed > 0) process.exit(1);

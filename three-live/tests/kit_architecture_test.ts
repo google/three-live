@@ -21,6 +21,8 @@ import {
   MAX_ARCH_STEPS,
 } from '../src/kit-architecture';
 import {getSharedRegistry} from '../src/plugin';
+import {mat3NormalFromMat4, mat4Create, resolveNodeWorldMatrices} from '../src/math';
+import {InteractivityVM} from '../src/plugins/interactivity';
 import {
   BufferAttribute,
   BufferGeometry,
@@ -2210,6 +2212,214 @@ for (const [name, fn] of [
       emptyNet.getAttribute('position').array.length === 0 &&
         emptyNet.index.array.length === 0,
       'WallNetworkGeometry handles empty wall list safely',
+    );
+  }
+
+  // --- Interactive Window & Elevator Rigs (createWindowGroup & createElevatorGroup) ---
+  {
+    const auditGroupMeshes = (grp: any, prefix: string) => {
+      const visit = (n: any) => {
+        if (n?.geometry) {
+          auditGeometry(n.geometry, `${prefix}/${n.name}`, {
+            expectWatertight: true,
+          });
+        }
+        for (const ch of n?.children ?? []) visit(ch);
+      };
+      visit(grp);
+    };
+
+    const makeVmForScene = (sc: Scene) => {
+      const glb = sceneToGLB(sc);
+      const gltf = parseGLB(glb).gltf;
+      const ext = gltf.extensions?.KHR_interactivity;
+      const graph = Array.isArray(ext?.graphs) ? ext.graphs[ext.graph ?? 0] : ext;
+      const wm = resolveNodeWorldMatrices(gltf);
+      const meshes: any[] = [];
+      for (let i = 0; i < (gltf.nodes?.length ?? 0); i++) {
+        const nd = gltf.nodes[i];
+        if (typeof nd.mesh === 'number') {
+          const transform = mat4Create();
+          transform.set(wm[i]);
+          const normalMatrix = new Float32Array(9);
+          mat3NormalFromMat4(normalMatrix, transform);
+          meshes.push({
+            name: nd.name || `Mesh_${i}`,
+            nodeIndex: i,
+            transform,
+            normalMatrix,
+            visible: true,
+            primitives: [],
+          });
+        }
+      }
+      const viewer: any = {
+        gltf,
+        meshes,
+        worldMatrices: wm,
+        initialNodeTransforms: gltf.nodes.map((n: any) => ({
+          t: n.translation ? [...n.translation] : [0, 0, 0],
+          r: n.rotation ? [...n.rotation] : [0, 0, 0, 1],
+          s: n.scale ? [...n.scale] : [1, 1, 1],
+        })),
+        render: () => {},
+        container: {dispatchEvent: () => true},
+      };
+      const vm = new InteractivityVM(viewer, gltf, graph);
+      return {glb, gltf, viewer, vm};
+    };
+
+    // 1. createWindowGroup across all operable & fixed styles
+    for (const [label, wOpts] of [
+      ['casement 1-leaf', {style: 'casement', name: 'WinCas1', width: 0.9, height: 1.3, casing: true}],
+      ['casement 2-leaf linked', {style: 'casement', leaves: 2, linkedSashes: true, name: 'WinCas2', width: 1.5, height: 1.4}],
+      ['single-hung', {style: 'single-hung', name: 'WinSH', width: 1.0, height: 1.5}],
+      ['double-hung', {style: 'double-hung', name: 'WinDH', width: 1.0, height: 1.5, origin: 'center'}],
+      ['slider XO', {style: 'slider', trackPattern: 'XO', name: 'WinSlXO', width: 1.8, height: 1.2}],
+      ['slider OXXO linked', {style: 'slider', trackPattern: 'OXXO', linkedSashes: true, name: 'WinSlOXXO', width: 2.8, height: 1.2}],
+      ['awning', {style: 'awning', name: 'WinAwn', width: 1.1, height: 0.7}],
+      ['hopper', {style: 'hopper', name: 'WinHop', width: 1.1, height: 0.7}],
+      ['fixed fallback', {style: 'fixed', name: 'WinFix', width: 1.2, height: 1.4}],
+    ] as const) {
+      const wg = Arch.createWindowGroup(wOpts);
+      auditGroupMeshes(wg, `createWindowGroup(${label})`);
+    }
+
+    // Execute KHR_interactivity on casement, double-hung, slider, awning windows
+    const winScene = new Scene();
+    const wCas = Arch.createWindowGroup({style: 'casement', leaves: 2, linkedSashes: true, name: 'CasWin', duration: 0.2});
+    const wDH = Arch.createWindowGroup({style: 'double-hung', name: 'DHWin', duration: 0.2});
+    const wAwn = Arch.createWindowGroup({style: 'awning', name: 'AwnWin', duration: 0.2});
+    const wSl = Arch.createWindowGroup({style: 'slider', trackPattern: 'XO', name: 'SlWin', duration: 0.2});
+    winScene.add(wCas, wDH, wAwn, wSl);
+
+    const {gltf: wGltf, viewer: wViewer, vm: wVm} = makeVmForScene(winScene);
+    const selectByMesh = (vm: InteractivityVM, viewer: any, name: string) => {
+      const m = viewer.meshes.find((x: any) => x.name === name);
+      assert(Boolean(m), `Found mesh ${name} in compiled GLB`);
+      vm.fireOnSelect({meshName: m.name, nodeIndex: m.nodeIndex});
+      for (let i = 0; i < 6; i++) vm.tick(0.05);
+    };
+
+    // Linked 2-leaf casement opens both sashes outward around Y
+    selectByMesh(wVm, wViewer, 'CasWin_sash0_mesh');
+    const cas0 = wGltf.nodes.find((n: any) => n.name === 'CasWin_sash0');
+    const cas1 = wGltf.nodes.find((n: any) => n.name === 'CasWin_sash1');
+    assert(
+      cas0.rotation[1] < -0.5 && cas1.rotation[1] > 0.5,
+      `createWindowGroup linked casement rotates both sashes outward (q0.y=${cas0.rotation[1].toFixed(2)}, q1.y=${cas1.rotation[1].toFixed(2)})`,
+    );
+    // Second click closes both back to identity
+    selectByMesh(wVm, wViewer, 'CasWin_sash1_mesh');
+    assert(
+      Math.abs(cas0.rotation[1]) < 1e-3 && Math.abs(cas1.rotation[1]) < 1e-3,
+      'createWindowGroup linked casement toggles cleanly back to closed',
+    );
+
+    // Double-hung lower sash slides +Y, upper sash slides -Y
+    const dhLowNode = wGltf.nodes.find((n: any) => n.name === 'DHWin_sash0');
+    const dhUpNode = wGltf.nodes.find((n: any) => n.name === 'DHWin_sash1');
+    const dhLowStart = dhLowNode.translation[1];
+    const dhUpStart = dhUpNode.translation[1];
+    selectByMesh(wVm, wViewer, 'DHWin_sash0_mesh');
+    selectByMesh(wVm, wViewer, 'DHWin_sash1_mesh');
+    assert(
+      dhLowNode.translation[1] > dhLowStart + 0.3 &&
+        dhUpNode.translation[1] < dhUpStart - 0.3,
+      `createWindowGroup double-hung slides lower sash +Y and upper sash -Y`,
+    );
+
+    // Awning tilts outward around X axis
+    selectByMesh(wVm, wViewer, 'AwnWin_sash0_mesh');
+    const awnNode = wGltf.nodes.find((n: any) => n.name === 'AwnWin_sash0');
+    assert(
+      awnNode.rotation[0] < -0.3,
+      `createWindowGroup awning tilts around X axis (q.x=${awnNode.rotation[0].toFixed(2)})`,
+    );
+
+    // Slider XO moves operable sash along X
+    const sl0 = wGltf.nodes.find((n: any) => n.name === 'SlWin_sash0');
+    const sl1 = wGltf.nodes.find((n: any) => n.name === 'SlWin_sash1');
+    const sl0Start = sl0.translation[0];
+    const sl1Start = sl1.translation[0];
+    selectByMesh(wVm, wViewer, 'SlWin_sash0_mesh');
+    selectByMesh(wVm, wViewer, 'SlWin_sash1_mesh');
+    assert(
+      Math.abs(sl0.translation[0] - sl0Start) + Math.abs(sl1.translation[0] - sl1Start) > 0.3,
+      'createWindowGroup slider translates operable sash horizontally along X',
+    );
+    wVm.dispose();
+
+    // 2. createElevatorGroup (3 floors, bi-parting + single-slide doors, shaft rails, hall & cab buttons)
+    const elevScene = new Scene();
+    const elev = Arch.createElevatorGroup({
+      name: 'MainLift',
+      width: 1.6,
+      depth: 1.7,
+      height: 2.4,
+      floors: [0, 3.0, 6.0],
+      initialFloor: 0,
+      duration: 0.25,
+      doorDuration: 0.2,
+    });
+    auditGroupMeshes(elev, 'createElevatorGroup(3-floor bi-parting)');
+    const singleElev = Arch.createElevatorGroup({
+      name: 'ServiceLift',
+      doorType: 'single-slide',
+      shaft: false,
+      handrail: false,
+    });
+    auditGroupMeshes(singleElev, 'createElevatorGroup(single-slide minimal)');
+
+    const cabGroup = elev.children.find((c: any) => c.name === 'MainLift_cab');
+    const cabFloor = cabGroup?.children.find((c: any) => c.name === 'MainLift_cab_floor');
+    assert(
+      cabFloor?.userData?.xr?.navigable === true,
+      'createElevatorGroup marks cab floor userData.xr.navigable = true for walkthrough riding',
+    );
+
+    elevScene.add(elev);
+    const {gltf: eGltf, viewer: eViewer, vm: eVm} = makeVmForScene(elevScene);
+    const cabNode = eGltf.nodes.find((n: any) => n.name === 'MainLift_cab');
+    const door0Node = eGltf.nodes.find((n: any) => n.name === 'MainLift_door0');
+    const door1Node = eGltf.nodes.find((n: any) => n.name === 'MainLift_door1');
+    const d0Start = door0Node.translation[0];
+    const d1Start = door1Node.translation[0];
+
+    // Click door leaf -> both bi-parting doors slide open in sync
+    selectByMesh(eVm, eViewer, 'MainLift_door0_mesh');
+    assert(
+      door0Node.translation[0] < d0Start - 0.3 &&
+        door1Node.translation[0] > d1Start + 0.3,
+      `createElevatorGroup bi-parting doors slide open in sync (dx0=${(door0Node.translation[0] - d0Start).toFixed(2)}, dx1=${(door1Node.translation[0] - d1Start).toFixed(2)})`,
+    );
+
+    // Click Floor 2 interior button -> cab rides to y = 3.0m
+    selectByMesh(eVm, eViewer, 'MainLift_btn_1');
+    assert(
+      Math.abs((cabNode.translation?.[1] ?? 0) - 3.0) < 0.02,
+      `createElevatorGroup Floor 2 button moves cab to y=3.0m (got ${cabNode.translation?.[1]?.toFixed(3)})`,
+    );
+
+    // Click Floor 3 interior button -> cab rides to y = 6.0m
+    selectByMesh(eVm, eViewer, 'MainLift_btn_2');
+    assert(
+      Math.abs((cabNode.translation?.[1] ?? 0) - 6.0) < 0.02,
+      `createElevatorGroup Floor 3 button moves cab to y=6.0m (got ${cabNode.translation?.[1]?.toFixed(3)})`,
+    );
+
+    // Click Ground floor exterior hall call button -> cab returns to y = 0.0m
+    selectByMesh(eVm, eViewer, 'MainLift_call_0');
+    assert(
+      Math.abs(cabNode.translation?.[1] ?? 99) < 0.02,
+      `createElevatorGroup Ground hall call button returns cab to y=0.0m (got ${cabNode.translation?.[1]?.toFixed(3)})`,
+    );
+    eVm.dispose();
+
+    const elevUsdz = elevScene.toUSDZ();
+    assert(
+      elevUsdz[0] === 0x50 && elevUsdz[1] === 0x4b && elevUsdz.byteLength > 1000,
+      `createElevatorGroup exports valid Apple USDZ (${elevUsdz.byteLength} bytes)`,
     );
   }
 }

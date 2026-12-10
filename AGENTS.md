@@ -33,7 +33,7 @@ This file provides high-signal context, architectural invariants, and authoring 
 | Add-on: PBR Next, HDRI/SH, multi-light `shadow-maps`, `bloom`/`outline`, `KHR_materials_variants`, `meshopt`, `lod`, hotspots | `<three-live>` | `three-live-studio.min.js` | `< 42 KB gz` |
 | Add-on: 2D `Shape`/`ExtrudeGeometry`, 3D `SweepGeometry` (`join: 'miter'\|'bevel'`, `uvGenerator: 'world'`)/`HelixGeometry`/`LoftGeometry`, `PatternInstancer` arrays, 3D `CSG` BSP Booleans, 3D stroke-font `TextGeometry` | `<three-live>` | `three-live-cad.min.js` | `< 22 KB gz` |
 | Domain Kit (a la carte): Parametric `THREE.Mechanical` gears, bevel gears, ISO bolts/nuts/washers, bearings, pillow blocks, couplers, springs | `<three-live>` | `three-live-kit-mechanical.min.js` | `< 18 KB gz` |
-| Domain Kit (a la carte): Parametric `THREE.Architecture` walls, wall networks (`WallNetworkGeometry`), slabs, stairs, roofs, 10-style doors & windows, railings, columns, archways | `<three-live>` | `three-live-kit-architecture.min.js` | `< 24 KB gz` |
+| Domain Kit (a la carte): Parametric `THREE.Architecture` walls, wall networks (`WallNetworkGeometry`), slabs, stairs, roofs, 10-style doors & windows, interactive door/window/elevator rigs, railings, columns, archways | `<three-live>` | `three-live-kit-architecture.min.js` | `< 27 KB gz` |
 | Domain Kit (a la carte): Parametric `THREE.Industrial` process pipes, valves, pumps, pallet racks, conveyors, ladders, catwalks, tanks | `<three-live>` | `three-live-kit-industrial.min.js` | `< 14 KB gz` |
 | Domain Kit (a la carte): Parametric `THREE.Science` molecules, protein ribbons, crystal lattices, isosurfaces, streamlines, callouts | `<three-live>` | `three-live-kit-science.min.js` | `< 31 KB gz` |
 | Domain Kit (a la carte): Parametric `THREE.Electronics` PCBs, flanged/cutout enclosures, heatsinks, DIN rails, ICs, connectors, discretes | `<three-live>` | `three-live-kit-electronics.min.js` | `< 14 KB gz` |
@@ -49,7 +49,7 @@ This file provides high-signal context, architectural invariants, and authoring 
 | Add-on (a la carte): domain-agnostic named layer visibility & soloing (`layers-ui`, `hidden-layers`, `solo-layer`) | `<three-live>` | `three-live-layers.min.js` | `< 4 KB gz` |
 | Add-on (a la carte): ergonomic section-plane controller & UI (`section-axis`, `section-offset`, `section-ui`) | `<three-live>` | `three-live-section.min.js` | `< 4 KB gz` |
 | Full 3D viewer + studio + CAD/CSG/Text + procedural + animation + IK + AI + WebGPU + TSL (domain kits, edits, walkthrough, lighting, layers & section excluded) | `<three-live>` | `three-live-full.min.js` | `< 259 KB gz` |
-| Self-contained host-JS compiler bundle (`ThreeEngine.{compileToGLB, compileToUSDZ, glbToUSDZ, aiCall}` + `THREE.AOBaker` + optional `__three_live_host__` v1 native kernels) | Host JS VM | `three-live-compiler-bundle.min.js` | `< 296 KB gz` |
+| Self-contained host-JS compiler bundle (`ThreeEngine.{compileToGLB, compileToUSDZ, glbToUSDZ, aiCall}` + `THREE.AOBaker` + optional `__three_live_host__` v1 native kernels) | Host JS VM | `three-live-compiler-bundle.min.js` | `< 300 KB gz` |
 | `.glb` / `.usdz` WebXR viewer + spatial traits (`grab`, `scale`, `billboard`, `anchor`) + `<div slot="spatial">` (no scripting) | `<xr-live>` | `xr-live-viewer.min.js` | `< 67 KB gz` |
 | 6DoF WebXR + `<script type="text/three">` + spatial traits (`grab`, `scale`, `billboard`, `anchor`) + `<div slot="spatial">` | `<xr-live>` | `xr-live.min.js` | `< 106 KB gz` |
 | Add-on: hardware XR depth occlusion, heightfield physics, 25-joint hands, simulator, WebMCP | `<xr-live>` | `xr-live-sensors.min.js` | `< 10 KB gz` |
@@ -171,6 +171,11 @@ This file provides high-signal context, architectural invariants, and authoring 
             or `{ frame, leaf }` materials, `linkedLeaves`, initial `openFraction`),
             `WindowGeometry` (10 styles incl. `single-hung`, `double-hung`,
             `slider` `OX`/`XO`/`XOX`/`OXXO`, `casement`, `awning`, `hopper`),
+            `createWindowGroup(options, materials)` (frame mesh + `KHR_interactivity`
+            sash pivots for casement, single/double-hung, slider, awning & hopper),
+            `createElevatorGroup(options, materials)` (optional shaft rails & hall
+            call buttons + walkable moving cab `<name>_cab` + linked sliding doors +
+            multi-floor `floors: [...]` buttons wired to `KHR_interactivity`),
             `RailingGeometry`, `ColumnGeometry`, `ArchwayGeometry`,
             `codeStairSpec(rise)`.
         -   `THREE.Industrial` (10): `PipeRunGeometry` (3D `waypoints` + bent
@@ -214,7 +219,9 @@ This file provides high-signal context, architectural invariants, and authoring 
             `jedecPackageSpec('TQFP-32')`.
         -   `THREE.Interior` (9): `CabinetGeometry` (`base`, `upper`, `tall`,
             `island`; `slab`, `shaker`, `recessed`; explicit `fronts` + rect/oval
-            countertop cutouts), `CabinetRunGeometry`, `VanityGeometry` (`floor`,
+            countertop cutouts), `createCabinetGroup(options, materials)` (open-front
+            carcass + `KHR_interactivity` pull-out 3D drawers & hinged cabinet doors),
+            `CabinetRunGeometry`, `VanityGeometry` (`floor`,
             `floating`; single/double `undermount`/`vessel` + optional `mirror`),
             `ShowerEnclosureGeometry` (`alcove`, `corner`, `walkin`; curbed or
             curbless + recessed `niche`), `TubGeometry` (`alcove`,

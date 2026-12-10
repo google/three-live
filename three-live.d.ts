@@ -82,7 +82,11 @@ export {
   type WallOpeningSpec,
   type WallOptions,
   type WallSegmentSpec,
+  type DoorGroupOptions,
+  type ElevatorGroupOptions,
+  type WindowGroupOptions,
   type WindowOptions,
+  type WindowSashInfo,
   type WindowStyle,
 } from './three-live/src/kits/architecture';
 export {
@@ -113,6 +117,8 @@ export {
   MAX_INT_MODULES,
   MAX_INT_SEGMENTS,
   type CabinetFrontSpec,
+  type CabinetGroupOptions,
+  type CabinetInteractiveFrontInfo,
   type CabinetOptions,
   type CabinetRunOptions,
   type CountertopCutoutSpec,

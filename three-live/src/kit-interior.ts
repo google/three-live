@@ -13,6 +13,8 @@
 import {registerPlugin} from './plugin';
 import {
   type CabinetFrontSpec,
+  type CabinetGroupOptions,
+  type CabinetInteractiveFrontInfo,
   type CabinetOptions,
   type CabinetRunOptions,
   type CountertopCutoutSpec,
@@ -46,6 +48,8 @@ export {
   MAX_INT_MODULES,
   MAX_INT_SEGMENTS,
   type CabinetFrontSpec,
+  type CabinetGroupOptions,
+  type CabinetInteractiveFrontInfo,
   type CabinetOptions,
   type CabinetRunOptions,
   type CountertopCutoutSpec,
