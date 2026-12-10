@@ -266,8 +266,8 @@ jobs:
           guard ThreeCompiler.backend == nil else {
             fatalError("Expected ThreeCompiler.backend == nil without ThreeLiveCompiler")
           }
-          guard ThreeLiveKernels.abiVersion == 1, ThreeLiveKernels.kernelCount == 24 else {
-            fatalError("Expected ThreeLiveKernels ABI v1 with 24 kernels")
+          guard ThreeLiveKernels.abiVersion == 1, ThreeLiveKernels.kernelCount == 25 else {
+            fatalError("Expected ThreeLiveKernels ABI v1 with 25 kernels")
           }
           print("Standalone ThreeLiveRuntime + ThreeLiveKernels consumer verified")
           SWIFT
