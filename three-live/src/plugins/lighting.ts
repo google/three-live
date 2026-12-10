@@ -107,16 +107,30 @@ export function resolveAmbientOcclusionRadius(
   return Number.isFinite(n) && n > 0 ? Math.max(0.05, Math.min(10.0, n)) : autoR;
 }
 
-/** Maps quality preset (with stereo XR downgrade) to GTAO tap/resolution settings. */
+/**
+ * Pixel-count threshold (`2560 × 1440 = 3,686,400` px) above which GTAO
+ * automatically switches to half-resolution even at `quality="high"` (keeping
+ * full 4-direction × 6-step horizon sampling) to prevent a 4× fill-rate cliff
+ * on 4K and HiDPI displays.
+ */
+export const HIGH_RES_GTAO_PIXEL_THRESHOLD = 2560 * 1440;
+
+/**
+ * Maps quality preset (with stereo XR and >1440p high-res safeguards) to GTAO
+ * tap/resolution settings.
+ */
 export function resolveGTAOQualityConfig(
   quality: AmbientOcclusionQuality,
   isStereo = false,
+  pixelCount = 0,
 ): GTAOQualityConfig {
   if (isStereo || quality === 'low') {
     return {dirs: 2, steps: 3, halfRes: true};
   }
   if (quality === 'high') {
-    return {dirs: 4, steps: 6, halfRes: false};
+    const highRes =
+      Number.isFinite(pixelCount) && pixelCount > HIGH_RES_GTAO_PIXEL_THRESHOLD;
+    return {dirs: 4, steps: 6, halfRes: highRes};
   }
   return {dirs: 3, steps: 4, halfRes: true};
 }
@@ -886,9 +900,13 @@ export const webgpuSsaoProvider: WebGPUScreenSpaceAOProvider = {
     const v = viewerObj as any;
     const mode = normalizeAmbientOcclusionMode(v?.ambientOcclusion);
     const intensity = resolveAmbientOcclusionIntensity(v?.ambientOcclusionIntensity);
+    const pixelCount =
+      Math.max(0, Number(v?.canvas?.width) || 0) *
+      Math.max(0, Number(v?.canvas?.height) || 0);
     const qCfg = resolveGTAOQualityConfig(
       normalizeAmbientOcclusionQuality(v?.ambientOcclusionQuality),
       false,
+      pixelCount,
     );
     return {
       enabled: (mode === 'gtao' || mode === 'auto') && intensity > 0,
@@ -1211,12 +1229,6 @@ export const lightingPlugin: ThreeLivePlugin = {
       return;
     }
 
-    const isStereo = Boolean(viewer.xrSessionActive || viewer.stereoSBS);
-    const qCfg = resolveGTAOQualityConfig(
-      normalizeAmbientOcclusionQuality(viewer.ambientOcclusionQuality),
-      isStereo,
-    );
-
     const activeVp = (viewer.activeViewport as [number, number, number, number] | undefined) ?? [
       0,
       0,
@@ -1225,6 +1237,12 @@ export const lightingPlugin: ThreeLivePlugin = {
     ];
     const vpW = Math.max(1, activeVp[2]);
     const vpH = Math.max(1, activeVp[3]);
+    const isStereo = Boolean(viewer.xrSessionActive || viewer.stereoSBS);
+    const qCfg = resolveGTAOQualityConfig(
+      normalizeAmbientOcclusionQuality(viewer.ambientOcclusionQuality),
+      isStereo,
+      vpW * vpH,
+    );
     const aoW = Math.max(1, qCfg.halfRes ? Math.floor(vpW * 0.5) : vpW);
     const aoH = Math.max(1, qCfg.halfRes ? Math.floor(vpH * 0.5) : vpH);
 

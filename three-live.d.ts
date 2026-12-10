@@ -578,6 +578,8 @@ export interface ThreeLiveAttributes {
   'selected-mesh'?: string;
   /** Exposure / lighting multiplier for studio IBL lighting (default: 1.0). */
   'exposure'?: number | string;
+  /** Maximum devicePixelRatio cap for the backing canvas (0.25 to 4.0, default: 2.0). */
+  'max-dpr'?: number | string;
   /** Equirectangular HDR/LDR environment map URL. */
   'environment-image'?: string;
   /** Visible background equirectangular skybox image URL. */

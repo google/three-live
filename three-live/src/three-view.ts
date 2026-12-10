@@ -119,6 +119,8 @@ export interface ViewOptions {
   autoRotateSpeed?: number;
   autoRotateDelay?: number;
   autoStart?: boolean;
+  /** Maximum devicePixelRatio cap for the backing canvas (0.25..4, default 2). */
+  maxDpr?: number;
   exposure?: number;
   shadowIntensity?: number;
   shadowSoftness?: number;
@@ -1017,6 +1019,12 @@ function bindBufferAttribute(
 function sanitizeExposure(v: unknown): number {
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(0, n) : 1.0;
+}
+
+/** Clamps a finite positive number to `[lo, hi]`, returning `fb` otherwise (defaults to max-dpr `[0.25, 4]`, fallback `2`). */
+function clampPos(v: unknown, lo = 0.25, hi = 4, fb = 2): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.max(lo, Math.min(hi, n)) : fb;
 }
 
 interface ResolvedProgram {
@@ -2329,9 +2337,13 @@ export class ThreeView {
 
     this.canvas = canvas;
     const o = (this.opts = opts || {});
-    if (o.clearColor) {
-      this.clearColor = o.clearColor;
+    for (const k of 'clearColor autoRotateSpeed shadowMaps autoplay animationName distanceMode maxDpr ambientOcclusion ambientOcclusionIntensity ambientOcclusionRadius ambientOcclusionQuality'.split(
+      ' ',
+    )) {
+      const val = (o as Record<string, unknown>)[k];
+      if (val !== undefined) (this as Record<string, unknown>)[k] = val;
     }
+    this.maxDpr = clampPos(this.maxDpr);
 
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
@@ -2343,9 +2355,6 @@ export class ThreeView {
     } else if (prefersReducedMotion) {
       this.autoRotate = false;
     }
-    if (o.autoRotateSpeed !== undefined) {
-      this.autoRotateSpeed = o.autoRotateSpeed;
-    }
     if (o.autoRotateDelay !== undefined) {
       this.autoRotateDelay = Math.max(0, Number(o.autoRotateDelay) || 0);
     }
@@ -2355,22 +2364,8 @@ export class ThreeView {
     if (o.shadowIntensity !== undefined || o.shadowSoftness !== undefined) {
       this.setShadow(o.shadowIntensity ?? 0, o.shadowSoftness);
     }
-    if (o.shadowMaps !== undefined) {
-      this.shadowMaps = o.shadowMaps;
-    }
-    for (const s of ['', 'Intensity', 'Radius', 'Quality']) {
-      const k = 'ambientOcclusion' + s;
-      const val = (o as Record<string, unknown>)[k];
-      if (val !== undefined) (this as Record<string, unknown>)[k] = val;
-    }
     if (o.toneMapping !== undefined) {
       this.toneMapping = normalizeToneMapping(o.toneMapping);
-    }
-    if (o.autoplay !== undefined) {
-      this.autoplay = o.autoplay;
-    }
-    if (o.animationName !== undefined) {
-      this.animationName = o.animationName;
     }
     if (o.variantName !== undefined) {
       this.activeVariantName = o.variantName || null;
@@ -2378,14 +2373,9 @@ export class ThreeView {
     if (o.fieldOfView !== undefined) {
       this.fov = (Math.max(10, Math.min(90, o.fieldOfView)) * Math.PI) / 180;
     }
-    if (o.distanceMode !== undefined) {
-      this.distanceMode = o.distanceMode;
-    }
     if (o.cameraFitFill !== undefined) {
-      const f = Number(o.cameraFitFill);
-      if (Number.isFinite(f) && f > 0) {
-        this.cameraFitFill = Math.max(0.1, Math.min(0.98, f));
-      }
+      const f = clampPos(o.cameraFitFill, 0.1, 0.98, 0);
+      if (f) this.cameraFitFill = f;
     }
     if (o.cameraTarget !== undefined) {
       this.setTarget(o.cameraTarget[0], o.cameraTarget[1], o.cameraTarget[2]);
@@ -2399,14 +2389,16 @@ export class ThreeView {
         o.camera.zoom,
       );
     }
-    if (o.minCameraOrbit || o.maxCameraOrbit) {
+    const mn = o.minCameraOrbit;
+    const mx = o.maxCameraOrbit;
+    if (mn || mx) {
       this.setOrbitLimits({
-        minTheta: o.minCameraOrbit?.theta,
-        maxTheta: o.maxCameraOrbit?.theta,
-        minPhi: o.minCameraOrbit?.phi,
-        maxPhi: o.maxCameraOrbit?.phi,
-        minDistance: o.minCameraOrbit?.distance,
-        maxDistance: o.maxCameraOrbit?.distance,
+        minTheta: mn?.theta,
+        maxTheta: mx?.theta,
+        minPhi: mn?.phi,
+        maxPhi: mx?.phi,
+        minDistance: mn?.distance,
+        maxDistance: mx?.distance,
       });
     }
 
@@ -2936,6 +2928,13 @@ export class ThreeView {
     return this.exposure;
   }
 
+  public maxDpr = 2;
+
+  public setMaxDpr(maxDpr: number): void {
+    this.maxDpr = clampPos(maxDpr);
+    this.resize();
+  }
+
   public setShadow(intensity: number, softness?: number): void {
     this.shadowIntensity = Math.max(0, Math.min(1, Number(intensity) || 0));
     if (softness !== undefined) {
@@ -3437,10 +3436,7 @@ export class ThreeView {
    * framing for scenes without an explicit `camera-orbit` radius.
    */
   setCameraFitFill(fill: number | null): void {
-    const next =
-      fill == null || !Number.isFinite(fill) || fill <= 0
-        ? null
-        : Math.max(0.1, Math.min(0.98, fill));
+    const next = clampPos(fill, 0.1, 0.98, 0) || null;
     this.cameraFitFill = next;
     if (!this.customDistance && this.distanceMode !== 'absolute') {
       const d =
@@ -4314,7 +4310,7 @@ export class ThreeView {
   public resize(): void {
     const dpr = Math.min(
       (typeof window !== 'undefined' ? window.devicePixelRatio : 1) || 1,
-      2,
+      clampPos(this.maxDpr),
     );
     const rect = this.canvas.getBoundingClientRect();
     const w = Math.max(1, Math.floor(rect.width * dpr));
