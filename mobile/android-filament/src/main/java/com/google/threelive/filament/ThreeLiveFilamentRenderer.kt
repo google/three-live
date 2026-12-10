@@ -385,13 +385,14 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     if (disposed) return
     val normalized = normalizeShadowMapsMode(mode)
     shadowMapsMode = normalized
-    filamentView.isShadowingEnabled = normalized != "off"
-    filamentView.shadowType =
+    filamentView.setShadowingEnabled(normalized != "off")
+    filamentView.setShadowType(
       if (normalized == "pcss") {
         com.google.android.filament.View.ShadowType.PCSS
       } else {
         com.google.android.filament.View.ShadowType.PCF
       }
+    )
     applyShadowLightState()
   }
 
