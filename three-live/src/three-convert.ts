@@ -2053,9 +2053,17 @@ function serializeScene(
       },
     },
     scenes: [
-      rootNodeIndices.length > 0
-        ? {name: 'Scene', nodes: rootNodeIndices}
-        : {name: 'Scene'},
+      {
+        name: 'Scene',
+        ...(rootNodeIndices.length > 0 ? {nodes: rootNodeIndices} : {}),
+        ...(Array.isArray((scene as {userData?: {bookmarks?: unknown[]}}).userData?.bookmarks)
+          ? {
+              extras: {
+                bookmarks: (scene as {userData?: {bookmarks?: unknown[]}}).userData!.bookmarks,
+              },
+            }
+          : {}),
+      },
     ],
     scene: 0,
     ...(nodes.length > 0 ? {nodes} : {}),

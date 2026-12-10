@@ -74,6 +74,19 @@ export interface WalkthroughInteractTarget {
   hit: WalkthroughRayHit;
 }
 
+export interface WalkthroughBookmark {
+  name: string;
+  /** Foot position `[x, y, z]` in meters. */
+  position: [number, number, number];
+  /** Horizontal yaw in degrees (`0` faces `-Z`). */
+  yawDeg?: number;
+  /** Vertical pitch in degrees (`[-85, +85]`). */
+  pitchDeg?: number;
+  /** Optional shorthand aliases accepted in `scene.userData.bookmarks`. */
+  yaw?: number;
+  pitch?: number;
+}
+
 export interface WalkthroughHostElement extends HTMLElement {
   viewer?: any;
   walkthroughController?: WalkthroughController;
@@ -83,6 +96,12 @@ export interface WalkthroughHostElement extends HTMLElement {
   setCrouching?: (enabled: boolean) => void;
   jump?: () => boolean;
   interact?: () => WalkthroughInteractTarget | null;
+  getBookmarks?: () => WalkthroughBookmark[];
+  setBookmarks?: (bookmarks: readonly WalkthroughBookmark[]) => void;
+  goToBookmark?: (
+    nameOrIndex: string | number,
+    options?: {instant?: boolean; duration?: number},
+  ) => boolean;
   teleportTo?: (
     x: number,
     y: number,
@@ -99,11 +118,13 @@ const OBSERVED_ATTRS = [
   'crouch-height',
   'camera-start',
   'walk-speed',
+  'walk-fov',
   'jump-speed',
   'gravity',
   'collision',
   'interact-distance',
   'auto-open-doors',
+  'bookmarks-ui',
 ];
 
 const WALKABLE_NY = 0.65;
@@ -112,10 +133,110 @@ const STEP_DROP = 0.6;
 const PLAYER_RADIUS = 0.28;
 const HEAD_CLEARANCE = 0.12;
 const GLIDE_DURATION = 0.35;
+const BOOKMARK_DURATION = 0.65;
+const DEFAULT_WALK_SPEED = 1.2;
+const DEFAULT_WALK_FOV = 52;
+const ACCEL_RATE = 10;
+const DECEL_RATE = 13;
 const MAX_PITCH_DEG = 85;
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
 const IDENTITY_MAT = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+/** Parses a walk speed string (`"1.2"`, `"1.2m/s"`, `"3ft/s"`, `"3fps"`) into m/s. */
+export function parseSpeedMps(
+  raw: string | null | undefined,
+  fallback = DEFAULT_WALK_SPEED,
+): number {
+  if (!raw) return fallback;
+  const s = raw.trim().toLowerCase().replace(/\s+/g, '');
+  const m = /^([+-]?(?:\d+\.?\d*|\.\d+))(m\/s|mps|ft\/s|fps|km\/h|kph)?$/.exec(s);
+  if (!m) return fallback;
+  let val = Number(m[1]);
+  if (!Number.isFinite(val) || val <= 0) return fallback;
+  const unit = m[2];
+  if (unit === 'ft/s' || unit === 'fps') val *= 0.3048;
+  else if (unit === 'km/h' || unit === 'kph') val /= 3.6;
+  return Math.max(0.2, Math.min(20, val));
+}
+
+function normalizeBookmark(raw: any, fallbackPos?: [number, number, number], fallbackName?: string): WalkthroughBookmark | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = String(raw.name ?? fallbackName ?? '').trim();
+  if (!name) return null;
+  const p = Array.isArray(raw.position) && raw.position.length >= 3
+    ? [Number(raw.position[0]), Number(raw.position[1]), Number(raw.position[2])]
+    : fallbackPos;
+  if (!p || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
+    return null;
+  }
+  const yawRaw = raw.yawDeg ?? raw.yaw;
+  const pitchRaw = raw.pitchDeg ?? raw.pitch;
+  const bm: WalkthroughBookmark = {
+    name,
+    position: [p[0], p[1], p[2]],
+  };
+  if (yawRaw !== undefined && Number.isFinite(Number(yawRaw))) {
+    bm.yawDeg = Number(yawRaw);
+  }
+  if (pitchRaw !== undefined && Number.isFinite(Number(pitchRaw))) {
+    bm.pitchDeg = Math.max(-MAX_PITCH_DEG, Math.min(MAX_PITCH_DEG, Number(pitchRaw)));
+  }
+  return bm;
+}
+
+/**
+ * Extracts named walkthrough camera bookmarks from glTF scene/asset `extras.bookmarks`
+ * or node-level `extras.bookmark` markers.
+ */
+export function extractWalkthroughBookmarks(
+  gltf: any,
+  worldMatrices?: ReadonlyArray<ArrayLike<number>>,
+): WalkthroughBookmark[] {
+  const out: WalkthroughBookmark[] = [];
+  const seen = new Set<string>();
+  const push = (bm: WalkthroughBookmark | null) => {
+    if (!bm) return;
+    const key = bm.name.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(bm);
+  };
+  if (!gltf || typeof gltf !== 'object') return out;
+  const activeScene = Array.isArray(gltf.scenes)
+    ? gltf.scenes[gltf.scene ?? 0]
+    : undefined;
+  const lists = [activeScene?.extras?.bookmarks, gltf.asset?.extras?.bookmarks];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) push(normalizeBookmark(item));
+  }
+  const nodes: any[] = Array.isArray(gltf.nodes) ? gltf.nodes : [];
+  for (let i = 0; i < nodes.length; i++) {
+    const nd = nodes[i];
+    const bMeta = nd?.extras?.bookmark;
+    if (!bMeta) continue;
+    const wm = worldMatrices?.[i];
+    const pos: [number, number, number] = wm
+      ? [wm[12], wm[13], wm[14]]
+      : Array.isArray(nd.translation) && nd.translation.length >= 3
+        ? [Number(nd.translation[0]), Number(nd.translation[1]), Number(nd.translation[2])]
+        : [0, 0, 0];
+    push(
+      normalizeBookmark(
+        typeof bMeta === 'object' ? bMeta : {name: nd.name || `View ${out.length + 1}`},
+        pos,
+        nd.name || `View ${out.length + 1}`,
+      ),
+    );
+  }
+  return out;
+}
+
+function shortestAngleDeltaDeg(fromDeg: number, toDeg: number): number {
+  let d = ((toDeg - fromDeg + 180) % 360 + 360) % 360 - 180;
+  return d;
+}
 
 /** Parses a length string (`"1.65m"`, `"165cm"`, `"1.65"`) into meters. */
 export function parseLengthMeters(
@@ -647,13 +768,19 @@ export class WalkthroughController {
   private standEyeHeight = 1.65;
   private crouchEyeHeight = 1.05;
   private currentEyeHeight = 1.65;
-  private walkSpeed = 1.8;
+  private walkSpeed = DEFAULT_WALK_SPEED;
+  private walkFov: number | null = DEFAULT_WALK_FOV;
+  private savedFov: number | null = null;
   private jumpSpeed = 4.6;
   private gravity = 9.81;
   private interactDistance = 2.8;
   private autoOpenRadius = 0;
+  private showBookmarksUi = false;
 
   private footPos: [number, number, number] = [0, 0, 2];
+  private velX = 0;
+  private velY = 0;
+  private velZ = 0;
   private vy = 0;
   private grounded = true;
   private crouchToggle = false;
@@ -665,6 +792,22 @@ export class WalkthroughController {
   private savedInteractive: boolean | null = null;
   private distanceCalibrated = false;
   private actualDistance = 1.0;
+
+  // Named camera bookmarks
+  private bookmarks: WalkthroughBookmark[] = [];
+  private customBookmarks = false;
+  private activeBookmarkIndex = -1;
+  private bookmarksEl: HTMLElement | null = null;
+  private bookmarkTransition: {
+    fromPos: [number, number, number];
+    toPos: [number, number, number];
+    fromYaw: number;
+    deltaYaw: number;
+    fromPitch: number;
+    toPitch: number;
+    elapsed: number;
+    duration: number;
+  } | null = null;
 
   // Moving platform tracking (for elevators & lifts)
   private standingMesh: any = null;
@@ -868,6 +1011,92 @@ export class WalkthroughController {
     return target;
   }
 
+  public getBookmarks(): WalkthroughBookmark[] {
+    return this.bookmarks.map((b) => ({
+      ...b,
+      position: [b.position[0], b.position[1], b.position[2]],
+    }));
+  }
+
+  public setBookmarks(bookmarks: readonly WalkthroughBookmark[]): void {
+    this.customBookmarks = true;
+    this.bookmarks = [];
+    for (const b of bookmarks ?? []) {
+      const nb = normalizeBookmark(b);
+      if (nb) this.bookmarks.push(nb);
+    }
+    this.activeBookmarkIndex = -1;
+    this.renderBookmarksUi();
+  }
+
+  public goToBookmark(
+    nameOrIndex: string | number,
+    options?: {instant?: boolean; duration?: number},
+  ): boolean {
+    let idx = -1;
+    if (typeof nameOrIndex === 'number') {
+      if (Number.isInteger(nameOrIndex) && nameOrIndex >= 0 && nameOrIndex < this.bookmarks.length) {
+        idx = nameOrIndex;
+      }
+    } else if (typeof nameOrIndex === 'string') {
+      const q = nameOrIndex.trim().toLowerCase();
+      idx = this.bookmarks.findIndex((b) => b.name.toLowerCase() === q);
+    }
+    if (idx < 0) return false;
+    const bm = this.bookmarks[idx];
+    this.activeBookmarkIndex = idx;
+    if (this.mode === 'orbit') {
+      this.setNavigationMode('walkthrough');
+    }
+    this.glide = null;
+    this.glideRing = null;
+    this.removeGlideRing();
+    this.velX = this.velY = this.velZ = 0;
+    this.vy = 0;
+    this.standingMesh = null;
+    this.standingLocalFoot = null;
+    const targetYaw = bm.yawDeg ?? this.yawDeg;
+    const targetPitch = bm.pitchDeg ?? this.pitchDeg;
+    const dur = options?.instant
+      ? 0
+      : Math.max(0.05, Math.min(4, Number(options?.duration) || BOOKMARK_DURATION));
+    if (dur <= 0 || !this.initializedPose) {
+      this.bookmarkTransition = null;
+      this.footPos = [bm.position[0], bm.position[1], bm.position[2]];
+      this.yawDeg = targetYaw;
+      this.pitchDeg = targetPitch;
+      this.initializedPose = true;
+      this.grounded = !this.flying;
+      this.refreshStandingPlatform(this.host.viewer);
+      this.applyPoseToViewer(this.host.viewer);
+    } else {
+      this.bookmarkTransition = {
+        fromPos: [this.footPos[0], this.footPos[1], this.footPos[2]],
+        toPos: [bm.position[0], bm.position[1], bm.position[2]],
+        fromYaw: this.yawDeg,
+        deltaYaw: shortestAngleDeltaDeg(this.yawDeg, targetYaw),
+        fromPitch: this.pitchDeg,
+        toPitch: targetPitch,
+        elapsed: 0,
+        duration: dur,
+      };
+    }
+    this.renderBookmarksUi();
+    if (typeof CustomEvent !== 'undefined') {
+      this.host.dispatchEvent?.(
+        new CustomEvent('bookmark-change', {
+          bubbles: true,
+          composed: true,
+          detail: {
+            index: idx,
+            bookmark: {...bm, position: [...bm.position]},
+          },
+        }),
+      );
+    }
+    return true;
+  }
+
   public teleportTo(
     x: number,
     y: number,
@@ -879,8 +1108,10 @@ export class WalkthroughController {
       return;
     }
     this.glide = null;
+    this.bookmarkTransition = null;
     this.glideRing = null;
     this.removeGlideRing();
+    this.velX = this.velY = this.velZ = 0;
     this.vy = 0;
     this.standingMesh = null;
     this.standingLocalFoot = null;
@@ -902,10 +1133,18 @@ export class WalkthroughController {
     this.standingMesh = null;
     this.standingLocalFoot = null;
     this.autoOpenedDoors.clear();
+    if (!this.customBookmarks) {
+      this.bookmarks = extractWalkthroughBookmarks(
+        viewer?.gltf,
+        viewer?.worldMatrices,
+      );
+      this.activeBookmarkIndex = -1;
+    }
     if (this.mode !== 'orbit') {
       this.initStartPose(viewer, false);
       this.activateWalkthrough(viewer);
     }
+    this.renderBookmarksUi();
   }
 
   /** Per-frame update hook invoked from `ThreeLivePlugin.onUpdate`. */
@@ -968,7 +1207,32 @@ export class WalkthroughController {
       }
     }
 
-    // 3. Active click/tap-to-glide transition
+    // 3a. Active named camera bookmark transition (position + yaw/pitch ease-out)
+    if (this.bookmarkTransition && dt > 0) {
+      this.bookmarkTransition.elapsed += dt;
+      const rawT = Math.min(
+        1,
+        this.bookmarkTransition.elapsed / this.bookmarkTransition.duration,
+      );
+      const t = 1 - (1 - rawT) ** 3;
+      const bt = this.bookmarkTransition;
+      this.footPos = [
+        bt.fromPos[0] + (bt.toPos[0] - bt.fromPos[0]) * t,
+        bt.fromPos[1] + (bt.toPos[1] - bt.fromPos[1]) * t,
+        bt.fromPos[2] + (bt.toPos[2] - bt.fromPos[2]) * t,
+      ];
+      this.yawDeg = bt.fromYaw + bt.deltaYaw * t;
+      this.pitchDeg = bt.fromPitch + (bt.toPitch - bt.fromPitch) * t;
+      if (rawT >= 1) {
+        this.bookmarkTransition = null;
+        this.grounded = !this.flying;
+        this.vy = 0;
+        this.refreshStandingPlatform(viewer);
+      }
+      dirty = true;
+    }
+
+    // 3b. Active click/tap-to-glide transition
     if (this.glide && dt > 0) {
       this.glide.elapsed += dt;
       const rawT = Math.min(1, this.glide.elapsed / this.glide.duration);
@@ -987,8 +1251,8 @@ export class WalkthroughController {
       dirty = true;
     }
 
-    // 4. Keyboard movement (WASD / arrows / flight vertical)
-    if (this.keys.size > 0 && dt > 0) {
+    // 4. Keyboard movement with smooth exponential acceleration & deceleration
+    if (dt > 0 && !this.bookmarkTransition) {
       const fwd =
         (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
         (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
@@ -1004,7 +1268,11 @@ export class WalkthroughController {
               ? 1
               : 0)
           : 0;
-      if (fwd !== 0 || strafe !== 0 || lift !== 0) {
+      const hasInput = fwd !== 0 || strafe !== 0 || lift !== 0;
+      let targetVx = 0;
+      let targetVy = 0;
+      let targetVz = 0;
+      if (hasInput) {
         this.glide = null;
         let speed =
           this.walkSpeed *
@@ -1020,24 +1288,53 @@ export class WalkthroughController {
           const pitch = this.pitchDeg * DEG2RAD;
           const cosP = Math.cos(pitch);
           const sinP = Math.sin(pitch);
-          const moveX = (-sinY * cosP * nFwd + cosY * nStrafe) * speed * dt;
-          const moveY = (sinP * nFwd + lift) * speed * dt;
-          const moveZ = (-cosY * cosP * nFwd - sinY * nStrafe) * speed * dt;
-          this.footPos[0] += moveX;
-          this.footPos[1] += moveY;
-          this.footPos[2] += moveZ;
+          targetVx = (-sinY * cosP * nFwd + cosY * nStrafe) * speed;
+          targetVy = (sinP * nFwd + lift) * speed;
+          targetVz = (-cosY * cosP * nFwd - sinY * nStrafe) * speed;
         } else {
-          const moveX = (-sinY * nFwd + cosY * nStrafe) * speed * dt;
-          const moveZ = (-cosY * nFwd - sinY * nStrafe) * speed * dt;
-          const moveY = lift * speed * dt;
-          this.moveBy(viewer, moveX, moveY, moveZ, dt);
+          targetVx = (-sinY * nFwd + cosY * nStrafe) * speed;
+          targetVz = (-cosY * nFwd - sinY * nStrafe) * speed;
+          targetVy = lift * speed;
+        }
+      }
+      const rate = hasInput ? ACCEL_RATE : DECEL_RATE;
+      const alpha = 1 - Math.exp(-rate * dt);
+      this.velX += (targetVx - this.velX) * alpha;
+      this.velY += (targetVy - this.velY) * alpha;
+      this.velZ += (targetVz - this.velZ) * alpha;
+      if (!hasInput && Math.hypot(this.velX, this.velY, this.velZ) < 0.01) {
+        this.velX = this.velY = this.velZ = 0;
+      }
+      if (Math.hypot(this.velX, this.velY, this.velZ) > 1e-4) {
+        if (this.flying) {
+          this.footPos[0] += this.velX * dt;
+          this.footPos[1] += this.velY * dt;
+          this.footPos[2] += this.velZ * dt;
+        } else {
+          const prevX = this.footPos[0];
+          const prevZ = this.footPos[2];
+          this.moveBy(viewer, this.velX * dt, this.velY * dt, this.velZ * dt, dt);
+          // Project stored horizontal momentum onto actual post-collision displacement
+          // so pressing against a solid wall does not accumulate phantom velocity.
+          if (Math.abs(this.velX * dt) > 1e-5 && Math.abs(this.footPos[0] - prevX) < Math.abs(this.velX * dt) * 0.25) {
+            this.velX = (this.footPos[0] - prevX) / dt;
+          }
+          if (Math.abs(this.velZ * dt) > 1e-5 && Math.abs(this.footPos[2] - prevZ) < Math.abs(this.velZ * dt) * 0.25) {
+            this.velZ = (this.footPos[2] - prevZ) / dt;
+          }
         }
         dirty = true;
       }
     }
 
     // 5. Continuous vertical gravity & grounding when walking
-    if (!this.flying && this.collision !== 'none' && !this.glide && dt > 0) {
+    if (
+      !this.flying &&
+      this.collision !== 'none' &&
+      !this.glide &&
+      !this.bookmarkTransition &&
+      dt > 0
+    ) {
       if (this.stepVerticalPhysics(viewer, dt)) dirty = true;
     }
 
@@ -1502,6 +1799,49 @@ export class WalkthroughController {
     this.ringEl = null;
   }
 
+  private renderBookmarksUi(): void {
+    if (
+      !this.showBookmarksUi ||
+      this.mode === 'orbit' ||
+      this.bookmarks.length === 0 ||
+      typeof document === 'undefined' ||
+      !this.host.appendChild
+    ) {
+      this.removeBookmarksUi();
+      return;
+    }
+    if (!this.bookmarksEl) {
+      const bar = document.createElement('div');
+      bar.setAttribute('data-tl-walkthrough-bookmarks', '');
+      bar.style.cssText =
+        'position:absolute;left:50%;bottom:12px;transform:translateX(-50%);z-index:26;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;max-width:92%;padding:6px 8px;border-radius:999px;background:rgba(15,23,42,.72);backdrop-filter:blur(8px);border:1px solid rgba(148,163,184,.28)';
+      this.host.appendChild(bar);
+      this.bookmarksEl = bar;
+    }
+    while (this.bookmarksEl.firstChild) {
+      this.bookmarksEl.removeChild(this.bookmarksEl.firstChild);
+    }
+    for (let i = 0; i < this.bookmarks.length; i++) {
+      const bm = this.bookmarks[i];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = bm.name;
+      btn.setAttribute('data-bookmark-index', String(i));
+      const active = i === this.activeBookmarkIndex;
+      btn.style.cssText = `cursor:pointer;border:1px solid ${active ? 'rgba(56,189,248,.9)' : 'rgba(148,163,184,.3)'};background:${active ? 'rgba(56,189,248,.22)' : 'rgba(30,41,59,.65)'};color:#f8fafc;border-radius:999px;padding:4px 10px;font:500 12px/1.2 system-ui,sans-serif;white-space:nowrap`;
+      btn.addEventListener?.('click', (ev: Event) => {
+        ev.stopPropagation?.();
+        this.goToBookmark(i);
+      });
+      this.bookmarksEl.appendChild(btn);
+    }
+  }
+
+  private removeBookmarksUi(): void {
+    this.bookmarksEl?.remove?.();
+    this.bookmarksEl = null;
+  }
+
   private syncFromAttributes(applyNow: boolean): void {
     const getA = (k: string) => this.host.getAttribute?.(k);
     this.standEyeHeight = parseLengthMeters(getA('eye-height'), 1.65, 0.4, 4.0);
@@ -1512,9 +1852,27 @@ export class WalkthroughController {
       Math.max(0.4, this.standEyeHeight - 0.1),
     );
     if (!this.crouching) this.currentEyeHeight = this.standEyeHeight;
-    const speedRaw = Number(getA('walk-speed'));
-    if (Number.isFinite(speedRaw) && speedRaw > 0) {
-      this.walkSpeed = Math.max(0.2, Math.min(20, speedRaw));
+    this.walkSpeed = parseSpeedMps(getA('walk-speed'), DEFAULT_WALK_SPEED);
+    const fovRaw = getA('walk-fov')?.trim().toLowerCase();
+    if (fovRaw === 'inherit' || fovRaw === 'none' || fovRaw === 'off') {
+      this.walkFov = null;
+    } else if (fovRaw) {
+      const fn = Number(fovRaw.replace(/deg$/i, ''));
+      this.walkFov =
+        Number.isFinite(fn) && fn > 0
+          ? Math.max(25, Math.min(85, fn))
+          : DEFAULT_WALK_FOV;
+    } else {
+      // Respect an explicit host `field-of-view` if no explicit `walk-fov` was requested.
+      this.walkFov = this.host.hasAttribute?.('field-of-view')
+        ? null
+        : DEFAULT_WALK_FOV;
+    }
+    if (this.host.hasAttribute?.('bookmarks-ui')) {
+      const rawBmUi = getA('bookmarks-ui')?.trim().toLowerCase() ?? '';
+      this.showBookmarksUi = rawBmUi !== 'false' && rawBmUi !== 'off' && rawBmUi !== '0';
+    } else {
+      this.showBookmarksUi = false;
     }
     const jumpRaw = getA('jump-speed');
     if (jumpRaw !== null && jumpRaw !== undefined && jumpRaw !== '') {
@@ -1560,8 +1918,15 @@ export class WalkthroughController {
     if (applyNow) {
       this.setNavigationMode(wantMode);
       if (this.mode !== 'orbit' && this.host.viewer) {
+        if (this.walkFov !== null) {
+          this.host.viewer.setFieldOfView?.(this.walkFov);
+        } else if (this.savedFov !== null) {
+          this.host.viewer.setFieldOfView?.(this.savedFov);
+          this.savedFov = null;
+        }
         this.applyPoseToViewer(this.host.viewer);
       }
+      this.renderBookmarksUi();
     } else if (wantMode !== 'orbit') {
       this.mode = wantMode;
       this.flying = wantMode === 'fly';
@@ -1604,19 +1969,29 @@ export class WalkthroughController {
         this.savedInteractive = v.isInteractive();
       }
       v.setInteractive?.(false);
+      if (this.walkFov !== null && typeof v.setFieldOfView === 'function') {
+        if (this.savedFov === null && typeof v.getFieldOfView === 'function') {
+          this.savedFov = v.getFieldOfView();
+        }
+        v.setFieldOfView(this.walkFov);
+      }
       this.initStartPose(v, false);
       this.applyPoseToViewer(v);
     }
     this.attachInputListeners();
+    this.renderBookmarksUi();
   }
 
   private deactivateWalkthrough(): void {
     this.detachInputListeners();
     this.removeHud();
+    this.removeBookmarksUi();
     this.keys.clear();
     this.glide = null;
+    this.bookmarkTransition = null;
     this.glideRing = null;
     this.removeGlideRing();
+    this.velX = this.velY = this.velZ = 0;
     this.vy = 0;
     this.crouching = false;
     this.crouchToggle = false;
@@ -1624,9 +1999,15 @@ export class WalkthroughController {
     this.standingMesh = null;
     this.standingLocalFoot = null;
     const v = this.host.viewer;
-    if (v && this.savedInteractive !== null) {
-      v.setInteractive?.(this.savedInteractive);
-      this.savedInteractive = null;
+    if (v) {
+      if (this.savedFov !== null && typeof v.setFieldOfView === 'function') {
+        v.setFieldOfView(this.savedFov);
+        this.savedFov = null;
+      }
+      if (this.savedInteractive !== null) {
+        v.setInteractive?.(this.savedInteractive);
+        this.savedInteractive = null;
+      }
     }
   }
 
@@ -1721,6 +2102,7 @@ export class WalkthroughController {
       this.dragMoved = true;
     }
     const sens = locked ? 0.16 : 0.24;
+    if (this.dragMoved) this.bookmarkTransition = null;
     this.yawDeg -= dx * sens;
     this.pitchDeg = Math.max(
       -MAX_PITCH_DEG,
@@ -1793,6 +2175,8 @@ export class WalkthroughController {
       }
       // 2. Otherwise, click / tap on a walkable surface -> smooth Matterport-style glide + subtle floor ring.
       if (!this.flying && rayHit.walkable) {
+        this.bookmarkTransition = null;
+        this.velX = this.velY = this.velZ = 0;
         const dest: [number, number, number] = [
           hit.hitPoint[0],
           hit.hitPoint[1],
@@ -1855,6 +2239,9 @@ export class WalkthroughController {
         e.code,
       )
     ) {
+      if (!e.code.startsWith('Shift') && !e.code.startsWith('Control')) {
+        this.bookmarkTransition = null;
+      }
       this.keys.add(e.code);
       if (e.code.startsWith('Arrow') || e.code === 'Space') {
         e.preventDefault?.();
@@ -1868,6 +2255,7 @@ export class WalkthroughController {
 
   private readonly onBlur = (): void => {
     this.keys.clear();
+    this.velX = this.velY = this.velZ = 0;
     this.dragging = false;
     this.activeTouches.clear();
   };
@@ -1990,6 +2378,13 @@ export const walkthroughPlugin: ThreeLivePlugin = {
       ensureController(el).setCrouching(enabled);
     el.jump = () => ensureController(el).jump();
     el.interact = () => ensureController(el).interact();
+    el.getBookmarks = () => ensureController(el).getBookmarks();
+    el.setBookmarks = (bookmarks: readonly WalkthroughBookmark[]) =>
+      ensureController(el).setBookmarks(bookmarks);
+    el.goToBookmark = (
+      nameOrIndex: string | number,
+      options?: {instant?: boolean; duration?: number},
+    ) => ensureController(el).goToBookmark(nameOrIndex, options);
     el.teleportTo = (
       x: number,
       y: number,

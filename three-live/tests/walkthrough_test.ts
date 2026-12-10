@@ -15,9 +15,11 @@ import {sceneToGLB} from '../src/three-convert';
 import {parseGLB} from '../src/three-view';
 import {
   computeCameraPoseFromEye,
+  extractWalkthroughBookmarks,
   findInteractiveTarget,
   parseCameraStart,
   parseLengthMeters,
+  parseSpeedMps,
   raycastWalkthroughScene,
   WalkthroughController,
   type WalkthroughHostElement,
@@ -87,6 +89,7 @@ function makeMockHost(
   const events: Array<{type: string; detail: any}> = [];
   const listeners = new Map<string, Set<Function>>();
   let interactive = true;
+  let fovDeg = 45;
   let target: [number, number, number] = [0, 0, 0];
   let theta = 0;
   let phi = 0;
@@ -118,6 +121,10 @@ function makeMockHost(
     isInteractive: () => interactive,
     setInteractive: (v: boolean) => {
       interactive = Boolean(v);
+    },
+    getFieldOfView: () => fovDeg,
+    setFieldOfView: (deg: number) => {
+      fovDeg = deg;
     },
     setTarget: (x: number, y: number, z: number) => {
       target = [x, y, z];
@@ -620,7 +627,7 @@ check(
 
   // Simulate holding W while pitched +45deg: should fly UP (+Y) and THROUGH NorthWall at z=-1.9!
   (ctrl as any).keys.add('KeyW');
-  for (let i = 0; i < 45; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 20);
+  for (let i = 0; i < 70; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 20);
   (ctrl as any).keys.delete('KeyW');
   const flown = ctrl.getPose().position;
   check(
@@ -973,6 +980,200 @@ check(
       'Click-to-glide floor ring fades out and removes DOM overlay after duration',
     );
     walkthroughPlugin.onElementDisconnected!(host);
+  } finally {
+    if (origDoc === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = origDoc;
+  }
+}
+
+// 15. Smooth WASD acceleration/deceleration, parseSpeedMps, and walk-fov save/restore
+{
+  check(
+    Math.abs(parseSpeedMps('3ft/s') - 0.9144) < 1e-4 &&
+      Math.abs(parseSpeedMps('3fps') - 0.9144) < 1e-4 &&
+      Math.abs(parseSpeedMps('1.5m/s') - 1.5) < 1e-6 &&
+      parseSpeedMps('bad', 1.2) === 1.2,
+    'parseSpeedMps parses m/s, ft/s, fps and falls back safely',
+  );
+
+  const floor = makeGpuMesh('Floor', new THREE.BoxGeometry(20, 0.2, 20), {ty: -0.1});
+  const {host, viewer} = makeMockHost(
+    {navigation: 'walkthrough', 'camera-start': '0 0 0'},
+    [floor],
+    10,
+  );
+  walkthroughPlugin.onElementConnected!(host);
+  walkthroughPlugin.onLoadModel!(viewer);
+  const ctrl = host.walkthroughController!;
+
+  // Entering walkthrough widens default FOV 45 -> 52deg; orbit restores 45deg
+  check(
+    viewer.getFieldOfView() === 52,
+    `Entering walkthrough widens default FOV to 52deg (~80deg H-FOV @ 16:9), got ${viewer.getFieldOfView()}`,
+  );
+
+  // Smooth acceleration on KeyW: 1st frame speed < 35% of walkSpeed, ramps smoothly up to ~1.2m/s
+  (ctrl as any).keys.add('KeyW');
+  walkthroughPlugin.onUpdate!(viewer, 1 / 60);
+  const vFirst = Math.abs((ctrl as any).velZ);
+  for (let i = 0; i < 30; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 60);
+  const vCruise = Math.abs((ctrl as any).velZ);
+  check(
+    vFirst > 0.05 && vFirst < 0.4 && vCruise > 1.1 && vCruise <= 1.21,
+    `WASD accelerates smoothly from rest (v1=${vFirst.toFixed(2)} -> cruise=${vCruise.toFixed(2)} m/s)`,
+  );
+
+  // Smooth deceleration on key release: decays gracefully then snaps cleanly to 0
+  (ctrl as any).keys.delete('KeyW');
+  walkthroughPlugin.onUpdate!(viewer, 1 / 60);
+  const vDecel1 = Math.abs((ctrl as any).velZ);
+  for (let i = 0; i < 40; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 60);
+  const vSettled = Math.abs((ctrl as any).velZ);
+  check(
+    vDecel1 < vCruise && vDecel1 > 0.5 && vSettled === 0,
+    `WASD decelerates smoothly on release and settles cleanly to 0 (vDecel1=${vDecel1.toFixed(2)}, vSettled=${vSettled})`,
+  );
+
+  host.setNavigationMode!('orbit');
+  check(
+    viewer.getFieldOfView() === 45,
+    'Returning to orbit restores previous FOV (45deg)',
+  );
+  walkthroughPlugin.onElementDisconnected!(host);
+
+  // Explicit field-of-view attribute is respected when walk-fov is not set
+  const fovHost = makeMockHost(
+    {navigation: 'walkthrough', 'field-of-view': '60deg'},
+    [floor],
+    6,
+  );
+  fovHost.viewer.setFieldOfView(60);
+  walkthroughPlugin.onElementConnected!(fovHost.host);
+  walkthroughPlugin.onLoadModel!(fovHost.viewer);
+  check(
+    fovHost.viewer.getFieldOfView() === 60,
+    'Walkthrough respects explicit host field-of-view when walk-fov is omitted',
+  );
+  walkthroughPlugin.onElementDisconnected!(fovHost.host);
+}
+
+// 16. Named camera bookmarks (scene.userData.bookmarks + node marker -> GLB -> goToBookmark + bookmarks-ui)
+{
+  const scene = new THREE.Scene();
+  const floor = new THREE.Mesh(
+    new THREE.BoxGeometry(20, 0.2, 20),
+    new THREE.MeshStandardMaterial({color: 0x999999}),
+  );
+  floor.position.set(0, -0.1, 0);
+  scene.add(floor);
+  (scene.userData as any).bookmarks = [
+    {name: 'Front Approach', position: [0, 0, 8], yaw: 350, pitch: 5},
+    {name: 'Kitchen', position: [3, 0, -2], yaw: 10, pitch: -4},
+  ];
+  const suiteMarker = new THREE.Object3D();
+  suiteMarker.name = 'PrimarySuiteMarker';
+  suiteMarker.position.set(-2, 3, 1);
+  (suiteMarker.userData as any).bookmark = {name: 'Primary Suite', yaw: 90};
+  scene.add(suiteMarker);
+
+  const glb = sceneToGLB(scene);
+  const parsed = parseGLB(glb);
+  const wm = resolveNodeWorldMatrices(parsed.gltf);
+  const extracted = extractWalkthroughBookmarks(parsed.gltf, wm);
+  check(
+    extracted.length === 3 &&
+      extracted[0].name === 'Front Approach' &&
+      extracted[1].name === 'Kitchen' &&
+      extracted[2].name === 'Primary Suite' &&
+      Math.abs(extracted[2].position[0] + 2) < 1e-4 &&
+      Math.abs(extracted[2].position[1] - 3) < 1e-4,
+    `scene.userData.bookmarks & node bookmark markers round-trip through GLB (${extracted.map((b) => b.name).join(', ')})`,
+  );
+
+  const floorGpu = makeGpuMesh('Floor', new THREE.BoxGeometry(20, 0.2, 20), {ty: -0.1});
+  const {host, viewer, events} = makeMockHost(
+    {navigation: 'walkthrough', 'bookmarks-ui': ''},
+    [floorGpu],
+    10,
+  );
+  viewer.gltf = parsed.gltf;
+  viewer.worldMatrices = wm;
+
+  let barEl: any = null;
+  let barRemoved = false;
+  (host as any).appendChild = (el: any) => {
+    if (el.getAttribute?.('data-tl-walkthrough-bookmarks') === '') barEl = el;
+    return el;
+  };
+  const origDoc = (globalThis as any).document;
+  (globalThis as any).document = {
+    pointerLockElement: null,
+    createElement: (tag: string) => {
+      const attrs = new Map<string, string>();
+      const children: any[] = [];
+      return {
+        tagName: tag.toUpperCase(),
+        style: {} as Record<string, string>,
+        children,
+        get firstChild() {
+          return children[0] ?? null;
+        },
+        appendChild: (c: any) => {
+          children.push(c);
+          return c;
+        },
+        removeChild: (c: any) => {
+          const i = children.indexOf(c);
+          if (i >= 0) children.splice(i, 1);
+          return c;
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        addEventListener: () => {},
+        remove: () => {
+          barRemoved = true;
+        },
+      };
+    },
+  };
+  try {
+    walkthroughPlugin.onElementConnected!(host);
+    walkthroughPlugin.onLoadModel!(viewer);
+    const ctrl = host.walkthroughController!;
+    check(
+      host.getBookmarks!().length === 3 && barEl !== null && barEl.children.length === 3,
+      'bookmarks-ui renders clickable pills for all 3 discovered scene bookmarks',
+    );
+
+    // Jump instantaneously to Front Approach (yaw=350)
+    check(
+      host.goToBookmark!('Front Approach', {instant: true}) === true &&
+        Math.abs(ctrl.getPose().position[2] - 8) < 1e-4 &&
+        ctrl.getPose().yawDeg === 350 &&
+        events.some((e) => e.type === 'bookmark-change' && e.detail.bookmark.name === 'Front Approach'),
+      'goToBookmark(name, {instant: true}) moves pose and emits bookmark-change',
+    );
+
+    // Smoothly transition to Kitchen (yaw=10): shortest-arc yaw goes 350 -> 360 -> 370 (NOT backward through 180!)
+    check(
+      host.goToBookmark!('Kitchen', {duration: 0.4}) === true,
+      'goToBookmark starts smooth transition to Kitchen',
+    );
+    walkthroughPlugin.onUpdate!(viewer, 0.2);
+    const midYaw = ctrl.getPose().yawDeg;
+    for (let i = 0; i < 6; i++) walkthroughPlugin.onUpdate!(viewer, 0.05);
+    const endPose = ctrl.getPose();
+    check(
+      midYaw > 355 &&
+        midYaw < 375 &&
+        Math.abs(endPose.position[0] - 3) < 1e-3 &&
+        Math.abs(endPose.position[2] + 2) < 1e-3 &&
+        Math.abs(endPose.pitchDeg + 4) < 1e-3,
+      `goToBookmark interpolates shortest yaw arc (350->370, mid=${midYaw.toFixed(1)}deg) and lands cleanly at Kitchen`,
+    );
+
+    walkthroughPlugin.onElementDisconnected!(host);
+    check(barRemoved, 'bookmarks-ui pill bar removes itself cleanly on disconnect');
   } finally {
     if (origDoc === undefined) delete (globalThis as any).document;
     else (globalThis as any).document = origDoc;
