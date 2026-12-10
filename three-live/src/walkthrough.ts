@@ -12,15 +12,18 @@
 import {registerPlugin} from './plugin';
 import {
   computeCameraPoseFromEye,
+  extractWalkthroughBookmarks,
   findInteractiveTarget,
   parseCameraStart,
   parseLengthMeters,
+  parseSpeedMps,
   raycastWalkthroughScene,
   WalkthroughController,
   walkthroughPlugin,
 } from './plugins/walkthrough';
 
 export type {
+  WalkthroughBookmark,
   WalkthroughCollisionMode,
   WalkthroughHostElement,
   WalkthroughInteractKind,
@@ -34,9 +37,11 @@ registerPlugin(walkthroughPlugin);
 
 export {
   computeCameraPoseFromEye,
+  extractWalkthroughBookmarks,
   findInteractiveTarget,
   parseCameraStart,
   parseLengthMeters,
+  parseSpeedMps,
   raycastWalkthroughScene,
   WalkthroughController,
   walkthroughPlugin,
