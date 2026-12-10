@@ -336,6 +336,62 @@ export interface WindowOptions {
   origin?: 'center' | 'sill';
 }
 
+/** Per-sash metadata emitted on `createWindowGroup(...).userData.window.sashes`. */
+export interface WindowSashInfo {
+  index: number;
+  motion: 'rotate' | 'slide' | 'fixed';
+  pivot: [number, number, number];
+  axis: [number, number, number];
+  openAngleDeg?: number;
+  travel?: number;
+}
+
+/** Options for `THREE.Architecture.createWindowGroup`. */
+export interface WindowGroupOptions extends WindowOptions {
+  /** Unique node-name prefix (default `Window1`, `Window2`, ...); sashes are `<name>_sash<i>`. */
+  name?: string;
+  /** Toggle animation length in seconds (default `0.5`). */
+  duration?: number;
+  /** Override swing/tilt angle in degrees (defaults: casement `72`, awning `45`, hopper `35`). */
+  openAngleDeg?: number;
+  /** Optional material (or `[frame, glass]` array) applied only to `<name>_frame`. */
+  frameMaterial?: unknown;
+  /** When `true` on multi-sash windows, clicking any operable sash toggles all operable sashes in sync. */
+  linkedSashes?: boolean;
+}
+
+/** Options for `THREE.Architecture.createElevatorGroup`. */
+export interface ElevatorGroupOptions {
+  /** Unique node-name prefix (default `Elevator1`, `Elevator2`, ...); cab node is `<name>_cab`. */
+  name?: string;
+  /** Clear interior cab width in meters (default `1.5`, clamped `0.9..4.0`). */
+  width?: number;
+  /** Clear interior cab depth in meters (default `1.6`, clamped `0.9..4.0`). */
+  depth?: number;
+  /** Clear interior cab height in meters (default `2.35`, clamped `1.9..3.5`). */
+  height?: number;
+  /** Floor stop elevations in meters (default `[0, 3.0]`, 2..16 stops). */
+  floors?: readonly number[];
+  /** 0-based initial floor index (default `0`). */
+  initialFloor?: number;
+  /** Cab travel speed in m/s used to size floor-button interpolation duration (default `1.5`). */
+  speed?: number;
+  /** Explicit cab travel duration in seconds (overrides `speed` calculation). */
+  duration?: number;
+  /** Clear front doorway width in meters (default `min(0.95, width * 0.65)`). */
+  doorWidth?: number;
+  /** Clear front doorway height in meters (default `min(2.1, height - 0.15)`). */
+  doorHeight?: number;
+  /** Sliding cab door style (default `'bi-parting'`). */
+  doorType?: 'bi-parting' | 'single-slide' | 'none';
+  /** Door slide animation duration in seconds (default `0.7`). */
+  doorDuration?: number;
+  /** Include rear steel guide rails & exterior hall call buttons on each floor (default `true`). */
+  shaft?: boolean;
+  /** Include interior rear safety handrail (default `true`). */
+  handrail?: boolean;
+}
+
 /** Options for `THREE.Architecture.RailingGeometry`. */
 export interface RailingOptions {
   style?: 'baluster' | 'horizontal-bar' | 'panel';
@@ -5258,10 +5314,783 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     };
     for (const lf of leads) {
       const groupTargets = linked && leads.length > 1 ? leads : [lf];
+      pivots[lf.index].userData.xr = {interact: 'door'};
       pivots[lf.index].userData.interactivity = {
         onSelect: buildLeadActs(lf, groupTargets),
       };
     }
+    return root;
+  }
+
+  // --- 11. Window rigs (frame + pivoting / sliding operable sash groups) ---
+  let windowSeq = 0;
+  function createWindowGroup(
+    options: WindowGroupOptions = {},
+    materials?: unknown,
+    // tslint:disable-next-line:no-any THREE.Group from the host namespace.
+  ): any {
+    const Group = threeNs.Group;
+    const Mesh = threeNs.Mesh;
+    if (typeof Group !== 'function' || typeof Mesh !== 'function') {
+      throw new TypeError(
+        'THREE.Architecture.createWindowGroup needs THREE.Group and THREE.Mesh',
+      );
+    }
+    const opts: WindowGroupOptions =
+      options && typeof options === 'object' ? options : {};
+    const name =
+      typeof opts.name === 'string' && opts.name.trim()
+        ? opts.name.trim().slice(0, 64)
+        : `Window${++windowSeq}`;
+    const style: WindowStyle = opts.style ?? 'casement';
+    const w = clamp(num(opts.width, 1.2), 0.3, 12);
+    const h = clamp(num(opts.height, 1.4), 0.3, 12);
+    const fw = clamp(num(opts.frameWidth, 0.065), 0.02, Math.min(w, h) * 0.25);
+    const fd = clamp(num(opts.frameDepth, 0.14), 0.03, 1.0);
+    const initFrac = clamp(num(opts.openFraction, 0), 0, 1);
+    const topInitFrac = clamp(num(opts.topOpenFraction, 0), 0, 1);
+    const duration = clamp(num(opts.duration, 0.5), 0, 10);
+    const linked = opts.linkedSashes === true;
+    const hingeSide = opts.hinge === 'right' ? 'right' : 'left';
+    const hasSill = opts.sill !== false;
+    const hasCasing = Boolean(opts.casing);
+    const hasGlazing = opts.glazing !== false;
+    const origin = opts.origin ?? 'sill';
+    const yOff = origin === 'center' ? -h * 0.5 : 0;
+    const cols = clampInt(opts.mullionsX ?? opts.cols, 1, 16, 1);
+    const rows = clampInt(opts.mullionsY ?? opts.rows, 1, 16, 1);
+
+    const isPartMap =
+      Boolean(materials) &&
+      typeof materials === 'object' &&
+      !Array.isArray(materials) &&
+      !(materials as {isMaterial?: boolean}).isMaterial &&
+      typeof (materials as {type?: unknown}).type !== 'string' &&
+      ('frame' in (materials as object) || 'sash' in (materials as object));
+    const sashMaterials = isPartMap
+      ? ((materials as {sash?: unknown; frame?: unknown}).sash ??
+        (materials as {frame?: unknown}).frame)
+      : materials;
+    const frameMaterials =
+      opts.frameMaterial !== undefined
+        ? opts.frameMaterial
+        : isPartMap
+          ? ((materials as {frame?: unknown; sash?: unknown}).frame ??
+            (materials as {sash?: unknown}).sash)
+          : materials;
+
+    const toGeo = (
+      parts: RawBufs[],
+      label: string,
+      meta: Record<string, unknown>,
+    ) => {
+      const g = new BufferGeometry();
+      const {buf, groups} = mergeGrouped(parts);
+      applyBuffers(g, buf, label, meta, groups);
+      return g;
+    };
+    const mk = (
+      geo: unknown,
+      nm: string,
+      x: number,
+      y: number,
+      z: number,
+      mat: unknown,
+    ) => {
+      const m = new Mesh(geo, mat);
+      m.name = nm;
+      m.position.set(x, y, z);
+      return m;
+    };
+    const quatAxis = (
+      axis: readonly [number, number, number],
+      degs: number,
+    ): number[] => {
+      const half = (degs * Math.PI) / 360;
+      const s = Math.sin(half);
+      return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(half)];
+    };
+
+    const isOperable =
+      style === 'single-hung' ||
+      style === 'double-hung' ||
+      style === 'slider' ||
+      style === 'casement' ||
+      style === 'awning' ||
+      style === 'hopper';
+
+    const root = new Group();
+    root.name = name;
+    root.userData.xr = {interact: 'window'};
+
+    if (!isOperable) {
+      const geo = new WindowGeometry(opts);
+      root.userData.window = {style, sashes: []};
+      root.add(mk(geo, `${name}_frame`, 0, 0, 0, frameMaterials));
+      return root;
+    }
+
+    const hW = w * 0.5;
+    const clearW = Math.max(0.08, w - 2 * fw);
+    const clearH = Math.max(0.08, h - 2 * fw);
+    const frameParts: RawBufs[] = [
+      extrudeProfile(
+        [
+          [-hW, 0],
+          [hW, 0],
+          [hW, h],
+          [-hW, h],
+        ],
+        [makeOpeningHoleCW(0, fw, clearW, clearH, false)],
+        -fd * 0.5,
+        fd * 0.5,
+        'z',
+      ),
+    ];
+    if (hasCasing) {
+      const cw = fw * 0.85;
+      const ct = 0.016;
+      const cBot = 2e-4;
+      const cf = hasSill
+        ? extrudeProfile(
+            [
+              [-hW - cw, cBot],
+              [-hW, cBot],
+              [-hW, h],
+              [hW, h],
+              [hW, cBot],
+              [hW + cw, cBot],
+              [hW + cw, h + cw],
+              [-hW - cw, h + cw],
+            ],
+            [],
+            fd * 0.5 + 2e-4,
+            fd * 0.5 + 2e-4 + ct,
+            'z',
+          )
+        : extrudeProfile(
+            [
+              [-hW - cw, -cw],
+              [hW + cw, -cw],
+              [hW + cw, h + cw],
+              [-hW - cw, h + cw],
+            ],
+            [makeOpeningHoleCW(0, 0, w, h, false)],
+            fd * 0.5 + 2e-4,
+            fd * 0.5 + 2e-4 + ct,
+            'z',
+          );
+      const cb = cloneRaw(cf);
+      xformRaw(cb, 0, 0, -(fd + 4e-4 + ct));
+      frameParts.push(cf, cb);
+    }
+    if (hasSill) {
+      const sD = clamp(num(opts.sillDepth, fd + 0.07), fd + 0.02, 0.8);
+      const sT = clamp(num(opts.sillThickness, 0.04), 0.015, 0.2);
+      frameParts.push(
+        buildBox(0, -sT * 0.5 - 1e-4, (sD - fd) * 0.35, w + fw * 1.6, sT, sD),
+      );
+    }
+    if (yOff !== 0) xformList(frameParts, 0, yOff, 0);
+    root.add(
+      mk(
+        toGeo(frameParts, 'WindowFrameGeometry', {style, width: w, height: h}),
+        `${name}_frame`,
+        0,
+        0,
+        0,
+        frameMaterials,
+      ),
+    );
+
+    const sw = Math.max(0.018, fw * 0.62);
+    const sd = fd * 0.32;
+    const clr = 0.0025;
+    const sashes: WindowSashInfo[] = [];
+    // tslint:disable-next-line:no-any Sash pivot groups.
+    const sashPivots: any[] = [];
+    const sashInitFracs: number[] = [];
+
+    const addSash = (
+      sashParts: RawBufs[],
+      info: Omit<WindowSashInfo, 'index'>,
+      sInitFrac: number,
+    ) => {
+      const idx = sashes.length;
+      const fullInfo: WindowSashInfo = {index: idx, ...info};
+      sashes.push(fullInfo);
+      sashInitFracs.push(sInitFrac);
+      const [px, py, pz] = info.pivot;
+      xformList(sashParts, -px, -py + yOff, -pz);
+      const pivot = new Group();
+      pivot.name = `${name}_sash${idx}`;
+      const slideOff =
+        info.motion === 'slide' && sInitFrac > 0
+          ? (info.travel ?? 0) * sInitFrac
+          : 0;
+      pivot.position.set(
+        r6(px + info.axis[0] * slideOff),
+        r6(py + info.axis[1] * slideOff),
+        r6(pz + info.axis[2] * slideOff),
+      );
+      if (info.motion === 'rotate' && sInitFrac > 0) {
+        const q = quatAxis(info.axis, (info.openAngleDeg ?? 0) * sInitFrac);
+        if (typeof pivot.quaternion?.set === 'function') {
+          pivot.quaternion.set(q[0], q[1], q[2], q[3]);
+        }
+      }
+      pivot.add(
+        mk(
+          toGeo(sashParts, 'WindowSashGeometry', {style, sashIndex: idx}),
+          `${name}_sash${idx}_mesh`,
+          0,
+          0,
+          0,
+          sashMaterials,
+        ),
+      );
+      root.add(pivot);
+      sashPivots.push(pivot);
+    };
+
+    if (style === 'single-hung' || style === 'double-hung') {
+      const sashW = clearW - 2 * clr;
+      const sashH = clearH * 0.5 + sw * 0.45;
+      const maxTravel = Math.max(0, clearH - sashH - 2 * clr);
+      const yUpper = fw + clearH - clr - sashH;
+      const yLower = fw + clr;
+      // Lower sash (interior -Z track, slides +Y)
+      addSash(
+        buildFramedLitePanel(
+          sashW,
+          sashH,
+          yLower,
+          sw,
+          -0.003 - sd,
+          -0.003,
+          cols,
+          rows,
+          hasGlazing,
+        ),
+        {
+          motion: 'slide',
+          pivot: [0, r6(yLower + yOff), 0],
+          axis: [0, 1, 0],
+          travel: r6(maxTravel),
+        },
+        initFrac,
+      );
+      // Upper sash (exterior +Z track, fixed on single-hung or slides -Y on double-hung)
+      addSash(
+        buildFramedLitePanel(
+          sashW,
+          sashH,
+          yUpper,
+          sw,
+          0.003,
+          0.003 + sd,
+          cols,
+          rows,
+          hasGlazing,
+        ),
+        {
+          motion: style === 'double-hung' ? 'slide' : 'fixed',
+          pivot: [0, r6(yUpper + yOff), 0],
+          axis: [0, -1, 0],
+          travel: style === 'double-hung' ? r6(maxTravel) : 0,
+        },
+        style === 'double-hung' ? topInitFrac : 0,
+      );
+    } else if (style === 'slider') {
+      const closedSol = resolveSliderPanels(
+        opts.trackPattern ?? 'XO',
+        clearW,
+        clr,
+        sw * 0.85,
+        0,
+      );
+      const openSol = resolveSliderPanels(
+        opts.trackPattern ?? 'XO',
+        clearW,
+        clr,
+        sw * 0.85,
+        1,
+      );
+      const pThick = Math.min(
+        sd,
+        (fd * 0.8) / Math.max(2, closedSol.trackCount),
+      );
+      const zSpan = (closedSol.trackCount - 1) * (pThick + 0.005);
+      for (let i = 0; i < closedSol.panels.length; i++) {
+        const pan = closedSol.panels[i];
+        const oPan = openSol.panels[i];
+        const zMid = zSpan * 0.5 - pan.track * (pThick + 0.005);
+        const sash = buildFramedLitePanel(
+          pan.w,
+          clearH - 2 * clr,
+          fw + clr,
+          sw,
+          zMid - pThick * 0.5,
+          zMid + pThick * 0.5,
+          cols,
+          rows,
+          hasGlazing,
+        );
+        xformList(sash, pan.cx, 0, 0);
+        const travel = (oPan ? oPan.cx : pan.cx) - pan.cx;
+        addSash(
+          sash,
+          {
+            motion: Math.abs(travel) > 1e-4 ? 'slide' : 'fixed',
+            pivot: [r6(pan.cx), r6(yOff), 0],
+            axis: [1, 0, 0],
+            travel: r6(travel),
+          },
+          Math.abs(travel) > 1e-4 ? initFrac : 0,
+        );
+      }
+    } else if (style === 'casement') {
+      const nLeaves = opts.leaves === 2 ? 2 : 1;
+      const sashW =
+        nLeaves === 2 ? (clearW - 3 * clr) * 0.5 : clearW - 2 * clr;
+      const sashH = clearH - 2 * clr;
+      const deg = clamp(num(opts.openAngleDeg, 72), 10, 140);
+      for (let k = 0; k < nLeaves; k++) {
+        const rightHinged = nLeaves === 2 ? k === 1 : hingeSide === 'right';
+        const sash = buildFramedLitePanel(
+          sashW,
+          sashH,
+          fw + clr,
+          sw,
+          -sd * 0.5,
+          sd * 0.5,
+          cols,
+          rows,
+          hasGlazing,
+        );
+        const cx =
+          nLeaves === 2
+            ? (k === 0 ? -1 : 1) * (sashW * 0.5 + clr * 0.5)
+            : 0;
+        xformList(sash, cx, 0, 0);
+        const pivotX = cx + (rightHinged ? sashW * 0.5 : -sashW * 0.5);
+        addSash(
+          sash,
+          {
+            motion: 'rotate',
+            pivot: [r6(pivotX), r6(yOff), r6(sd * 0.5)],
+            axis: [0, 1, 0],
+            openAngleDeg: rightHinged ? deg : -deg,
+          },
+          initFrac,
+        );
+      }
+    } else {
+      // 'awning' (top-hinged outward +Z) or 'hopper' (bottom-hinged inward -Z)
+      const isAwning = style === 'awning';
+      const sashW = clearW - 2 * clr;
+      const sashH = clearH - 2 * clr;
+      const deg = clamp(num(opts.openAngleDeg, isAwning ? 45 : 35), 10, 85);
+      const sash = buildFramedLitePanel(
+        sashW,
+        sashH,
+        fw + clr,
+        sw,
+        -sd * 0.5,
+        sd * 0.5,
+        cols,
+        rows,
+        hasGlazing,
+      );
+      const pivotY = (isAwning ? fw + clr + sashH : fw + clr) + yOff;
+      const pivotZ = isAwning ? sd * 0.5 : -sd * 0.5;
+      addSash(
+        sash,
+        {
+          motion: 'rotate',
+          pivot: [0, r6(pivotY), r6(pivotZ)],
+          axis: [1, 0, 0],
+          openAngleDeg: -deg,
+        },
+        initFrac,
+      );
+    }
+
+    const sashAction = (
+      s: WindowSashInfo,
+      sInit: number,
+      targetName?: string,
+    ): Record<string, unknown> => {
+      const startsOpen = sInit >= 0.5;
+      const baseAct: Record<string, unknown> = {
+        action: 'toggleTransform',
+        duration,
+        ...(targetName ? {target: targetName} : {}),
+      };
+      if (s.motion === 'rotate') {
+        const closedQ = [0, 0, 0, 1];
+        const openQ = quatAxis(s.axis, s.openAngleDeg ?? 0);
+        return {
+          ...baseAct,
+          property: 'rotation',
+          to: startsOpen ? closedQ : openQ,
+          ...(sInit > 0 ? {from: startsOpen ? openQ : closedQ} : {}),
+        };
+      }
+      const tr = s.travel ?? 0;
+      const closedP = s.pivot.slice();
+      const openP = s.pivot.map((v, k) => r6(v + s.axis[k] * tr));
+      return {
+        ...baseAct,
+        property: 'translation',
+        to: startsOpen ? closedP : openP,
+        ...(sInit > 0 ? {from: startsOpen ? openP : closedP} : {}),
+      };
+    };
+
+    const operables = sashes.filter((s) => s.motion !== 'fixed');
+    for (const s of operables) {
+      const groupTargets = linked && operables.length > 1 ? operables : [s];
+      sashPivots[s.index].userData.xr = {interact: 'window'};
+      sashPivots[s.index].userData.interactivity = {
+        onSelect: groupTargets.map((t) =>
+          sashAction(
+            t,
+            sashInitFracs[t.index],
+            t.index === s.index ? undefined : `${name}_sash${t.index}`,
+          ),
+        ),
+      };
+    }
+    root.userData.window = {style, sashes};
+    return root;
+  }
+
+  // --- 12. Elevator rigs (shaft rails + walkable moving cab + floor buttons + sliding doors) ---
+  let elevatorSeq = 0;
+  function createElevatorGroup(
+    options: ElevatorGroupOptions = {},
+    materials?: unknown,
+    // tslint:disable-next-line:no-any THREE.Group from the host namespace.
+  ): any {
+    const Group = threeNs.Group;
+    const Mesh = threeNs.Mesh;
+    if (typeof Group !== 'function' || typeof Mesh !== 'function') {
+      throw new TypeError(
+        'THREE.Architecture.createElevatorGroup needs THREE.Group and THREE.Mesh',
+      );
+    }
+    const opts: ElevatorGroupOptions =
+      options && typeof options === 'object' ? options : {};
+    const name =
+      typeof opts.name === 'string' && opts.name.trim()
+        ? opts.name.trim().slice(0, 64)
+        : `Elevator${++elevatorSeq}`;
+    const w = clamp(num(opts.width, 1.5), 0.9, 4.0);
+    const d = clamp(num(opts.depth, 1.6), 0.9, 4.0);
+    const h = clamp(num(opts.height, 2.35), 1.9, 3.5);
+    const rawFloors =
+      Array.isArray(opts.floors) && opts.floors.length >= 2
+        ? opts.floors
+            .slice(0, 16)
+            .map((f) => Number(f))
+            .filter((f) => Number.isFinite(f))
+        : [0, 3.0];
+    const floors = rawFloors.length >= 2 ? rawFloors : [0, 3.0];
+    const initFloor = clampInt(opts.initialFloor, 0, floors.length - 1, 0);
+    const speed = clamp(num(opts.speed, 1.5), 0.3, 10);
+    const span = Math.max(
+      1.0,
+      Math.max(...floors) - Math.min(...floors),
+    );
+    const travelDur = clamp(
+      num(opts.duration, Math.max(0.8, Math.min(8, (span / (floors.length - 1)) / speed))),
+      0.2,
+      20,
+    );
+    const doorType = opts.doorType ?? 'bi-parting';
+    const doorW = clamp(num(opts.doorWidth, Math.min(0.95, w * 0.65)), 0.6, w - 0.16);
+    const doorH = clamp(num(opts.doorHeight, Math.min(2.1, h - 0.15)), 1.7, h - 0.08);
+    const doorDur = clamp(num(opts.doorDuration, 0.7), 0.1, 10);
+    const hasShaft = opts.shaft !== false;
+    const hasRail = opts.handrail !== false;
+
+    const isPartMap =
+      Boolean(materials) &&
+      typeof materials === 'object' &&
+      !Array.isArray(materials) &&
+      !(materials as {isMaterial?: boolean}).isMaterial &&
+      typeof (materials as {type?: unknown}).type !== 'string' &&
+      ('cab' in (materials as object) ||
+        'doors' in (materials as object) ||
+        'shaft' in (materials as object) ||
+        'button' in (materials as object));
+    const matMap = isPartMap
+      ? (materials as {
+          cab?: unknown;
+          doors?: unknown;
+          shaft?: unknown;
+          button?: unknown;
+        })
+      : {};
+    const cabMat = isPartMap ? (matMap.cab ?? materials) : materials;
+    const doorMat = isPartMap ? (matMap.doors ?? matMap.cab) : materials;
+    const shaftMat = isPartMap ? (matMap.shaft ?? matMap.cab) : materials;
+    const btnMat = isPartMap ? (matMap.button ?? matMap.doors ?? matMap.cab) : materials;
+
+    const toGeo = (parts: RawBufs[], label: string) => {
+      const g = new BufferGeometry();
+      const {buf, groups} = mergeGrouped(parts);
+      applyBuffers(g, buf, label, {width: w, depth: d, height: h}, groups);
+      return g;
+    };
+    const mk = (
+      geo: unknown,
+      nm: string,
+      x: number,
+      y: number,
+      z: number,
+      mat: unknown,
+    ) => {
+      const m = new Mesh(geo, mat);
+      m.name = nm;
+      m.position.set(x, y, z);
+      return m;
+    };
+
+    const root = new Group();
+    root.name = name;
+    root.userData.elevator = {
+      floors: floors.slice(),
+      width: w,
+      depth: d,
+      height: h,
+      initialFloor: initFloor,
+    };
+
+    const wallT = 0.06;
+    const slabT = 0.08;
+    const hw = w * 0.5;
+    const hd = d * 0.5;
+    const sep = 0.0008;
+
+    // Optional shaft rear guide rails + hall call buttons on each floor
+    if (hasShaft) {
+      const minY = Math.min(...floors) - slabT - 0.1;
+      const maxY = Math.max(...floors) + h + slabT + 0.2;
+      const railH = Math.max(0.5, maxY - minY);
+      const railCy = (minY + maxY) * 0.5;
+      const railZ = -hd - wallT - 0.04;
+      const railParts: RawBufs[] = [
+        tagRaw(buildBox(-hw + 0.08, railCy, railZ, 0.05, railH, 0.05), 2),
+        tagRaw(buildBox(hw - 0.08, railCy, railZ, 0.05, railH, 0.05), 2),
+      ];
+      root.add(
+        mk(toGeo(railParts, 'ElevatorShaftGeometry'), `${name}_shaft`, 0, 0, 0, shaftMat),
+      );
+      const callX = hw + wallT + 0.1;
+      const callZ = hd + wallT + 0.02;
+      for (let fi = 0; fi < floors.length; fi++) {
+        const fy = floors[fi];
+        const callBtn = mk(
+          toGeo(
+            [tagRaw(buildBox(0, 0, 0, 0.08, 0.12, 0.03), 2)],
+            'ElevatorCallButtonGeometry',
+          ),
+          `${name}_call_${fi}`,
+          callX,
+          fy + 1.1,
+          callZ,
+          btnMat,
+        );
+        callBtn.userData.xr = {interact: 'elevator'};
+        callBtn.userData.interactivity = {
+          onSelect: [
+            {
+              action: 'interpolate',
+              target: `${name}_cab`,
+              property: 'translation',
+              to: [0, r6(fy), 0],
+              duration: travelDur,
+            },
+          ],
+        };
+        root.add(callBtn);
+      }
+    }
+
+    // Moving cab group
+    const cab = new Group();
+    cab.name = `${name}_cab`;
+    cab.position.set(0, r6(floors[initFloor]), 0);
+    root.add(cab);
+
+    // 1. Walkable cab floor slab (y in [-slabT, 0], top surface at y=0)
+    const floorMesh = mk(
+      toGeo(
+        [buildBox(0, -slabT * 0.5, 0, w + wallT * 2, slabT, d + wallT * 2)],
+        'ElevatorFloorGeometry',
+      ),
+      `${name}_cab_floor`,
+      0,
+      0,
+      0,
+      cabMat,
+    );
+    floorMesh.userData.xr = {navigable: true};
+    cab.add(floorMesh);
+
+    // 2. Cab walls, ceiling, front jamb returns, transom header & optional handrail
+    const shellParts: RawBufs[] = [
+      // Ceiling slab (above y=h)
+      buildBox(0, h + slabT * 0.5 + sep, 0, w + wallT * 2, slabT, d + wallT * 2),
+      // Back wall
+      buildBox(0, h * 0.5, -hd - wallT * 0.5, w + wallT * 2, h - sep * 2, wallT),
+      // Left & right side walls (inset from back/front)
+      buildBox(-hw - wallT * 0.5, h * 0.5, 0, wallT, h - sep * 2, d - sep * 2),
+      buildBox(hw + wallT * 0.5, h * 0.5, 0, wallT, h - sep * 2, d - sep * 2),
+    ];
+    const sideRetW = Math.max(0.04, (w - doorW) * 0.5);
+    const frontZ = hd + wallT * 0.5;
+    shellParts.push(
+      // Front left & right jamb returns
+      buildBox(-hw + sideRetW * 0.5 - wallT * 0.5, h * 0.5, frontZ, sideRetW + wallT, h - sep * 2, wallT),
+      buildBox(hw - sideRetW * 0.5 + wallT * 0.5, h * 0.5, frontZ, sideRetW + wallT, h - sep * 2, wallT),
+    );
+    const transomH = h - doorH;
+    if (transomH > 0.02) {
+      shellParts.push(
+        buildBox(0, doorH + transomH * 0.5, frontZ, doorW - sep * 2, transomH - sep * 2, wallT),
+      );
+    }
+    if (hasRail) {
+      const railY = 0.92;
+      const railLen = Math.max(0.4, w - 0.16);
+      shellParts.push(
+        tagRaw(buildBox(0, railY, -hd + 0.055, railLen, 0.032, 0.032), 2),
+        tagRaw(buildBox(-railLen * 0.35, railY, -hd + 0.02, 0.022, 0.022, 0.036), 2),
+        tagRaw(buildBox(railLen * 0.35, railY, -hd + 0.02, 0.022, 0.022, 0.036), 2),
+      );
+    }
+    cab.add(
+      mk(toGeo(shellParts, 'ElevatorShellGeometry'), `${name}_cab_shell`, 0, 0, 0, cabMat),
+    );
+
+    // 3. Sliding cab doors (linked bi-parting or single-slide)
+    if (doorType !== 'none') {
+      const dThick = 0.035;
+      const doorZ = hd + wallT * 0.5;
+      if (doorType === 'bi-parting') {
+        const leafW = doorW * 0.5 - 0.002;
+        const travel = doorW * 0.48;
+        const doors: Array<{nm: string; x0: number; x1: number}> = [
+          {nm: `${name}_door0`, x0: -leafW * 0.5 - 0.001, x1: -leafW * 0.5 - 0.001 - travel},
+          {nm: `${name}_door1`, x0: leafW * 0.5 + 0.001, x1: leafW * 0.5 + 0.001 + travel},
+        ];
+        const doorNodes = doors.map((dd) => {
+          const g = new Group();
+          g.name = dd.nm;
+          g.position.set(r6(dd.x0), 0, r6(doorZ));
+          g.add(
+            mk(
+              toGeo(
+                [tagRaw(buildBox(0, doorH * 0.5, 0, leafW, doorH - 0.006, dThick), 1)],
+                'ElevatorDoorLeafGeometry',
+              ),
+              `${dd.nm}_mesh`,
+              0,
+              0,
+              0,
+              doorMat,
+            ),
+          );
+          cab.add(g);
+          return g;
+        });
+        for (let i = 0; i < doors.length; i++) {
+          doorNodes[i].userData.xr = {interact: 'door'};
+          doorNodes[i].userData.interactivity = {
+            onSelect: doors.map((dd, j) => ({
+              action: 'toggleTransform',
+              property: 'translation',
+              to: [r6(dd.x1), 0, r6(doorZ)],
+              duration: doorDur,
+              ...(j === i ? {} : {target: dd.nm}),
+            })),
+          };
+        }
+      } else {
+        const leafW = doorW - 0.004;
+        const travel = doorW * 0.92;
+        const dg = new Group();
+        dg.name = `${name}_door0`;
+        dg.position.set(0, 0, r6(doorZ));
+        dg.add(
+          mk(
+            toGeo(
+              [tagRaw(buildBox(0, doorH * 0.5, 0, leafW, doorH - 0.006, dThick), 1)],
+              'ElevatorDoorLeafGeometry',
+            ),
+            `${name}_door0_mesh`,
+            0,
+            0,
+            0,
+            doorMat,
+          ),
+        );
+        dg.userData.xr = {interact: 'door'};
+        dg.userData.interactivity = {
+          onSelect: [
+            {
+              action: 'toggleTransform',
+              property: 'translation',
+              to: [r6(-travel), 0, r6(doorZ)],
+              duration: doorDur,
+            },
+          ],
+        };
+        cab.add(dg);
+      }
+    }
+
+    // 4. Interior floor selector buttons on right interior wall (near front entry; 2-col for >8 floors)
+    const btnX = hw - 0.025;
+    const btnZ0 = hd - 0.16;
+    const perCol = floors.length > 8 ? Math.ceil(floors.length / 2) : floors.length;
+    const maxBtnH = Math.max(0.2, Math.min(0.75, h - 1.2));
+    const stepY = perCol > 1 ? Math.min(0.085, maxBtnH / (perCol - 1)) : 0.085;
+    for (let fi = 0; fi < floors.length; fi++) {
+      const fy = floors[fi];
+      const col = Math.floor(fi / perCol);
+      const row = fi % perCol;
+      const by = 0.98 + row * stepY;
+      const bz = btnZ0 - col * 0.085;
+      const btn = mk(
+        toGeo(
+          [tagRaw(buildBox(0, 0, 0, 0.03, 0.055, 0.055), 2)],
+          'ElevatorFloorButtonGeometry',
+        ),
+        `${name}_btn_${fi}`,
+        btnX,
+        r6(by),
+        r6(bz),
+        btnMat,
+      );
+      btn.userData.xr = {interact: 'elevator'};
+      btn.userData.interactivity = {
+        onSelect: [
+          {
+            action: 'interpolate',
+            target: `${name}_cab`,
+            property: 'translation',
+            to: [0, r6(fy), 0],
+            duration: travelDur,
+          },
+        ],
+      };
+      cab.add(btn);
+    }
+
     return root;
   }
 
@@ -5273,6 +6102,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     MAX_ARCH_WALLS: MAX_WALLS,
     codeStairSpec,
     createDoorGroup,
+    createWindowGroup,
+    createElevatorGroup,
     buildWallNetwork,
     WallGeometry,
     WallNetworkGeometry,

@@ -6738,3 +6738,49 @@ fn test_interior_kit_kitchen_and_bath_compile_export_and_render() {
     assert_eq!((w, h), (256, 256));
     assert_eq!(rgba.len(), 256 * 256 * 4);
 }
+
+#[test]
+fn test_interactive_kit_rigs_compile_glb_with_khr_interactivity() {
+    let script = r#"
+        const mat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5 });
+        const win = THREE.Architecture.createWindowGroup({
+            name: 'CasementWin',
+            style: 'casement',
+            leaves: 2,
+            linkedSashes: true,
+        }, mat);
+        win.position.set(-2, 1, 0);
+        scene.add(win);
+
+        const elev = THREE.Architecture.createElevatorGroup({
+            name: 'LobbyLift',
+            floors: [0, 3.0, 6.0],
+        }, mat);
+        elev.position.set(2, 0, 0);
+        scene.add(elev);
+
+        const cab = THREE.Interior.createCabinetGroup({
+            name: 'BaseCab',
+            width: 0.9,
+            countertop: true,
+            linkedDoors: true,
+        }, mat);
+        cab.position.set(0, 0, -2);
+        scene.add(cab);
+    "#;
+
+    let glb = transcode_three_to_glb(script)
+        .expect("interactive window/elevator/cabinet rigs should compile to GLB");
+    assert!(glb.len() > 2000 && &glb[0..4] == b"glTF");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let json_str = std::str::from_utf8(&glb[20..20 + json_len]).expect("valid glTF JSON");
+    assert!(
+        json_str.contains("KHR_interactivity"),
+        "compiled GLB must include KHR_interactivity behavior graph"
+    );
+    assert!(json_str.contains("CasementWin_sash0"));
+    assert!(json_str.contains("LobbyLift_cab"));
+    assert!(json_str.contains("LobbyLift_btn_1"));
+    assert!(json_str.contains("BaseCab_drawer0"));
+    assert!(json_str.contains("BaseCab_door0"));
+}

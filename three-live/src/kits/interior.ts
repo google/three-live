@@ -116,6 +116,34 @@ export interface CabinetOptions {
   countertop?: boolean | CountertopOptions;
 }
 
+/** Per-front metadata emitted on `createCabinetGroup(...).userData.cabinet.fronts`. */
+export interface CabinetInteractiveFrontInfo {
+  name: string;
+  kind: 'drawer' | 'door';
+  pivot: [number, number, number];
+  openAngleDeg?: number;
+  pullDistance?: number;
+}
+
+/** Options for `THREE.Interior.createCabinetGroup`. */
+export interface CabinetGroupOptions extends CabinetOptions {
+  /** Unique node-name prefix (default `Cabinet1`, `Cabinet2`, ...). */
+  name?: string;
+  /** Toggle animation duration in seconds (default `0.45`). */
+  duration?: number;
+  /** Fraction of cabinet depth drawers slide outward along `+Z` (default `0.72`, clamped `0.2..0.95`). */
+  drawerExtension?: number;
+  /** Opening swing angle in degrees for hinged cabinet doors (default `95`, clamped `30..135`). */
+  doorOpenAngleDeg?: number;
+  /** Hinge side for single-door rows (default `'left'`). */
+  hinge?: 'left' | 'right';
+  /** When `true`, clicking any door in a multi-door row toggles all doors in that row together. */
+  linkedDoors?: boolean;
+  /** Optional material overrides per sub-part. */
+  carcassMaterial?: unknown;
+  frontMaterial?: unknown;
+}
+
 /** Options for `THREE.Interior.CabinetRunGeometry`. */
 export interface CabinetRunOptions {
   modules?: readonly CabinetOptions[];
@@ -2026,6 +2054,301 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     'metal',
   ]);
 
+  // --- 10. Interactive Cabinet Rig (open-front carcass + sliding drawers + hinged doors) ---
+  let cabinetSeq = 0;
+  function createCabinetGroup(
+    options: CabinetGroupOptions = {},
+    materials?: unknown,
+    // tslint:disable-next-line:no-any THREE.Group from the host namespace.
+  ): any {
+    const Group = threeNs.Group;
+    const Mesh = threeNs.Mesh;
+    if (typeof Group !== 'function' || typeof Mesh !== 'function') {
+      throw new TypeError(
+        'THREE.Interior.createCabinetGroup needs THREE.Group and THREE.Mesh',
+      );
+    }
+    const opts: CabinetGroupOptions =
+      options && typeof options === 'object' ? options : {};
+    const name =
+      typeof opts.name === 'string' && opts.name.trim()
+        ? opts.name.trim().slice(0, 64)
+        : `Cabinet${++cabinetSeq}`;
+    const type = (opts.type ?? 'base') as 'base' | 'upper' | 'tall' | 'island';
+    const w = num(opts.width, 0.60, 0.15, 2.4);
+    const defH = type === 'upper' ? 0.76 : type === 'tall' ? 2.13 : 0.876;
+    const defD = type === 'upper' ? 0.33 : type === 'island' ? 0.91 : 0.61;
+    const h = num(opts.height, defH, 0.2, 3.0);
+    const d = num(opts.depth, defD, 0.18, 1.8);
+    const defKickH = type === 'upper' ? 0 : 0.102;
+    const kickH = num(opts.toeKickHeight, defKickH, 0, h * 0.4);
+    const kickD = num(opts.toeKickDepth, 0.076, 0, d * 0.45);
+    const doorStyle = (opts.doorStyle ?? 'shaker') as 'slab' | 'shaker' | 'recessed';
+    const stilesW = num(opts.stilesWidth, 0.055, 0.025, 0.12);
+    const hardware = (opts.hardware ?? 'bar') as 'none' | 'bar' | 'knob' | 'edge';
+    const duration = num(opts.duration, 0.45, 0.05, 10);
+    const drawerExt = num(opts.drawerExtension, 0.72, 0.2, 0.95);
+    const doorOpenDeg = num(opts.doorOpenAngleDeg, 95, 30, 135);
+    const singleHinge = opts.hinge === 'right' ? 'right' : 'left';
+    const linkedDoors = opts.linkedDoors === true;
+
+    const isPartMap =
+      Boolean(materials) &&
+      typeof materials === 'object' &&
+      !Array.isArray(materials) &&
+      !(materials as {isMaterial?: boolean}).isMaterial &&
+      typeof (materials as {type?: unknown}).type !== 'string' &&
+      ('carcass' in (materials as object) ||
+        'front' in (materials as object) ||
+        'drawer' in (materials as object) ||
+        'door' in (materials as object));
+    const matMap = isPartMap
+      ? (materials as {
+          carcass?: unknown;
+          front?: unknown;
+          drawer?: unknown;
+          door?: unknown;
+        })
+      : {};
+    const carcassMat =
+      opts.carcassMaterial !== undefined
+        ? opts.carcassMaterial
+        : isPartMap
+          ? (matMap.carcass ?? matMap.front)
+          : materials;
+    const drawerMat =
+      opts.frontMaterial !== undefined
+        ? opts.frontMaterial
+        : isPartMap
+          ? (matMap.drawer ?? matMap.front ?? matMap.carcass)
+          : materials;
+    const doorMat =
+      opts.frontMaterial !== undefined
+        ? opts.frontMaterial
+        : isPartMap
+          ? (matMap.door ?? matMap.front ?? matMap.carcass)
+          : materials;
+
+    const r6 = (v: number): number => Math.round(v * 1e6) / 1e6;
+    const quatY = (degs: number): number[] => {
+      const half = (degs * PI) / 360;
+      return [0, Math.sin(half), 0, Math.cos(half)];
+    };
+    const shiftParts = (parts: readonly TaggedPart[], dx: number, dy: number, dz: number): void => {
+      for (const p of parts) {
+        const pos = p.buf.pos;
+        for (let i = 0; i < pos.length; i += 3) {
+          pos[i] += dx;
+          pos[i + 1] += dy;
+          pos[i + 2] += dz;
+        }
+      }
+    };
+    const resolveMat = (g: any, rawMat: unknown): unknown => {
+      if (!Array.isArray(rawMat) || rawMat.length === 0) return rawMat;
+      const slots: string[] = g.userData?.materialSlots ?? [];
+      if (slots.length === 0) return rawMat;
+      const stdIdx: Record<string, number> = {
+        cabinet_box: 0,
+        cabinet_front: 1,
+        countertop: 2,
+        hardware: 3,
+      };
+      return slots.map((slot, si) => {
+        const byName = rawMat.find(
+          (m: any) => m && typeof m.name === 'string' && m.name === slot,
+        );
+        if (byName) return byName;
+        if (rawMat.length >= 4 && slot in stdIdx) return rawMat[stdIdx[slot]];
+        return rawMat[Math.min(si, rawMat.length - 1)];
+      });
+    };
+    const partsToMesh = (parts: readonly TaggedPart[], nm: string, mat: unknown) => {
+      const g = new BufferGeometryBase();
+      finishGeom(g, parts);
+      const m = new Mesh(g, resolveMat(g, mat));
+      m.name = nm;
+      return m;
+    };
+
+    const x0 = -w * 0.5;
+    const x1 = w * 0.5;
+    const z0 = -d * 0.5;
+    const z1 = d * 0.5;
+    const yBody0 = kickH;
+    const yBody1 = h;
+    const pt = clamp(Math.min(w * 0.08, 0.018), 0.01, 0.025);
+    const sep = 0.0005;
+
+    // 1. Watertight open-front carcass box (sides, back, bottom, top, toe-kick, dividers & optional countertop)
+    const carcassParts: TaggedPart[] = [];
+    if (kickH > 0.005) {
+      const kZ1 = z1 - kickD;
+      const kZ0 = type === 'island' ? z0 + kickD : z0;
+      if (kZ1 - kZ0 > 0.02) {
+        carcassParts.push({
+          buf: rawBox(x0 + 0.001, x1 - 0.001, 0, yBody0 - sep, kZ0, kZ1),
+          slot: 'cabinet_box',
+        });
+      }
+    }
+    carcassParts.push({buf: rawBox(x0, x0 + pt, yBody0, yBody1, z0, z1), slot: 'cabinet_box'});
+    carcassParts.push({buf: rawBox(x1 - pt, x1, yBody0, yBody1, z0, z1), slot: 'cabinet_box'});
+    const ix0 = x0 + pt + sep;
+    const ix1 = x1 - pt - sep;
+    if (ix1 - ix0 > 0.02) {
+      carcassParts.push({buf: rawBox(ix0, ix1, yBody0, yBody0 + pt, z0, z1), slot: 'cabinet_box'});
+      carcassParts.push({buf: rawBox(ix0, ix1, yBody1 - pt, yBody1, z0, z1), slot: 'cabinet_box'});
+      if (yBody1 - yBody0 > pt * 2 + 0.01) {
+        carcassParts.push({
+          buf: rawBox(ix0, ix1, yBody0 + pt + sep, yBody1 - pt - sep, z0, z0 + pt),
+          slot: 'cabinet_box',
+        });
+      }
+    }
+
+    const bodyH = yBody1 - yBody0;
+    const rawFronts: readonly CabinetFrontSpec[] =
+      Array.isArray(opts.fronts) && opts.fronts.length > 0
+        ? opts.fronts.slice(0, MAX_FRONTS)
+        : type === 'upper'
+          ? [{type: 'doors', count: w >= 0.55 ? 2 : 1}]
+          : type === 'tall'
+            ? [
+                {type: 'doors', height: bodyH * 0.55, count: w >= 0.55 ? 2 : 1},
+                {type: 'doors', count: w >= 0.55 ? 2 : 1},
+              ]
+            : [
+                {type: 'drawer', height: Math.min(0.16, bodyH * 0.24)},
+                {type: 'doors', count: w >= 0.55 ? 2 : 1},
+              ];
+
+    let fixedSum = 0;
+    let flexCount = 0;
+    for (const f of rawFronts) {
+      if (f.height !== undefined && Number(f.height) > 0) fixedSum += Number(f.height);
+      else flexCount++;
+    }
+    const scale = fixedSum > bodyH * 0.98 && fixedSum > 0 ? (bodyH * 0.98) / fixedSum : 1;
+    const remH = Math.max(0.02, bodyH - fixedSum * scale);
+    const flexH = flexCount > 0 ? remH / flexCount : 0;
+
+    const root = new Group();
+    root.name = name;
+    const frontMeta: CabinetInteractiveFrontInfo[] = [];
+    let drawerCount = 0;
+    let doorCount = 0;
+    let curY = yBody1;
+
+    for (let fi = 0; fi < rawFronts.length; fi++) {
+      const f = rawFronts[fi];
+      const fh =
+        f.height !== undefined && Number(f.height) > 0
+          ? Number(f.height) * scale
+          : flexH;
+      const rowY0 = Math.max(yBody0, curY - fh);
+      const rowY1 = curY;
+      curY = rowY0;
+
+      if (fi < rawFronts.length - 1 && ix1 - ix0 > 0.02 && rowY0 > yBody0 + pt + 0.02) {
+        carcassParts.push({
+          buf: rawBox(ix0, ix1, rowY0 - 0.007, rowY0 + 0.007, z0 + pt + sep, z1 - 0.004),
+          slot: 'cabinet_box',
+        });
+      }
+
+      if (f.type === 'open' || rowY1 - rowY0 < 0.02) continue;
+
+      if (f.type === 'drawer') {
+        const dName = `${name}_drawer${drawerCount++}`;
+        const dParts: TaggedPart[] = [];
+        emitFrontPanel(dParts, x0, x1, rowY0, rowY1, z1, doorStyle, stilesW, hardware, 'center', true);
+        const bx0 = x0 + pt + 0.01;
+        const bx1 = x1 - pt - 0.01;
+        const by0 = rowY0 + 0.012;
+        const by1 = Math.max(by0 + 0.028, rowY1 - 0.02);
+        const bz0 = z0 + pt + 0.02;
+        const bz1 = z1 - 0.002;
+        const bt = 0.012;
+        if (bx1 - bx0 > bt * 2 + 0.02 && bz1 - bz0 > bt * 2 + 0.02 && by1 - by0 > bt + 0.01) {
+          dParts.push({buf: rawBox(bx0, bx0 + bt, by0, by1, bz0, bz1), slot: 'cabinet_box'});
+          dParts.push({buf: rawBox(bx1 - bt, bx1, by0, by1, bz0, bz1), slot: 'cabinet_box'});
+          dParts.push({buf: rawBox(bx0 + bt + sep, bx1 - bt - sep, by0, by0 + bt, bz0, bz1), slot: 'cabinet_box'});
+          dParts.push({buf: rawBox(bx0 + bt + sep, bx1 - bt - sep, by0 + bt + sep, by1, bz0, bz0 + bt), slot: 'cabinet_box'});
+        }
+        const pullDist = r6(Math.max(0.08, (d - pt - 0.04) * drawerExt));
+        const dGroup = new Group();
+        dGroup.name = dName;
+        dGroup.userData.xr = {interact: 'drawer'};
+        dGroup.userData.interactivity = {
+          onSelect: [
+            {
+              action: 'toggleTransform',
+              property: 'translation',
+              to: [0, 0, pullDist],
+              duration,
+            },
+          ],
+        };
+        dGroup.add(partsToMesh(dParts, `${dName}_mesh`, drawerMat));
+        root.add(dGroup);
+        frontMeta.push({name: dName, kind: 'drawer', pivot: [0, 0, 0], pullDistance: pullDist});
+      } else {
+        const count = intNum(f.count, w >= 0.55 ? 2 : 1, 1, 4);
+        const leafW = w / count;
+        // tslint:disable-next-line:no-any
+        const rowDoorEntries: Array<{group: any; nm: string; openDeg: number}> = [];
+        for (let li = 0; li < count; li++) {
+          const lx0 = x0 + li * leafW;
+          const lx1 = lx0 + leafW;
+          const rightHinged = count === 1 ? singleHinge === 'right' : li >= count / 2;
+          const hwSide: 'left' | 'right' = rightHinged ? 'left' : 'right';
+          const hingeX = r6(rightHinged ? lx1 - 0.002 : lx0 + 0.002);
+          const hingeZ = r6(z1 + 0.002);
+          const lParts: TaggedPart[] = [];
+          emitFrontPanel(lParts, lx0, lx1, rowY0, rowY1, z1, doorStyle, stilesW, hardware, hwSide, false);
+          shiftParts(lParts, -hingeX, 0, -hingeZ);
+          const leafName = `${name}_door${doorCount++}`;
+          const openDeg = rightHinged ? doorOpenDeg : -doorOpenDeg;
+          const pGroup = new Group();
+          pGroup.name = leafName;
+          pGroup.position.set(hingeX, 0, hingeZ);
+          pGroup.add(partsToMesh(lParts, `${leafName}_mesh`, doorMat));
+          root.add(pGroup);
+          rowDoorEntries.push({group: pGroup, nm: leafName, openDeg});
+          frontMeta.push({
+            name: leafName,
+            kind: 'door',
+            pivot: [hingeX, 0, hingeZ],
+            openAngleDeg: openDeg,
+          });
+        }
+        for (const entry of rowDoorEntries) {
+          const targets = linkedDoors && rowDoorEntries.length > 1 ? rowDoorEntries : [entry];
+          entry.group.userData.xr = {interact: 'door'};
+          entry.group.userData.interactivity = {
+            onSelect: targets.map((t) => ({
+              action: 'toggleTransform',
+              property: 'rotation',
+              to: quatY(t.openDeg),
+              duration,
+              ...(t.nm === entry.nm ? {} : {target: t.nm}),
+            })),
+          };
+        }
+      }
+    }
+
+    if (opts.countertop) {
+      const ct: CountertopOptions = typeof opts.countertop === 'object' ? opts.countertop : {};
+      emitCountertop(carcassParts, x0, x1, yBody1, z0, z1, ct, type === 'island');
+    }
+
+    root.add(partsToMesh(carcassParts, `${name}_carcass`, carcassMat));
+    root.userData.cabinet = {fronts: frontMeta, width: w, height: h, depth: d};
+    return root;
+  }
+
   const Interior = {
     MAX_INT_MODULES: MAX_MODS,
     MAX_INT_FRONTS: MAX_FRONTS,
@@ -2033,6 +2356,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     MAX_INT_SEGMENTS: MAX_SEGS,
     MATERIAL_SLOTS,
     standardClearances,
+    createCabinetGroup,
     CabinetGeometry,
     CabinetRunGeometry,
     VanityGeometry,
