@@ -92,7 +92,7 @@ jobs:
                 RUST=true; ANDROID=true; SWIFT=true
                 ;;
               # Rust compiler & Cargo config affect Rust + Apple XCFramework.
-              Cargo.toml|Cargo.lock|compiler/*)
+              Cargo.toml|Cargo.lock|.cargo/*|compiler/*)
                 RUST=true; SWIFT=true
                 ;;
               # Android library, Gradle config, and Compose example app.
@@ -103,8 +103,11 @@ jobs:
               mobile/ios/*|mobile/examples/ios*|Package.swift|scripts/*ios*|scripts/*xcframework*|scripts/sync_c_header.sh)
                 SWIFT=true
                 ;;
-              # Node CLI launcher: JS + Rust suites.
-              bin/*)
+              # Node CLI launcher & web AI plugins/fixtures verified by Rust parity `include_str!` tests.
+              bin/*|three-live/tests/fixtures/*)
+                JS=true; RUST=true
+                ;;
+              three-live/src/plugins/ai.ts|three-live/src/plugins/ai-select.ts|three-live/src/plugins/ai-image.ts|three-live/src/plugins/ai-voice.ts|three-live/src/plugins/ai-texture.ts)
                 JS=true; RUST=true
                 ;;
               # Browser-only viewer, plugins, tests, examples, evals, and xr-live: JS suite only.
@@ -126,7 +129,7 @@ jobs:
               three-live/src/ai.ts|three-live/src/capabilities.ts|three-live/src/messages.ts)
                 JS=true
                 ;;
-              three-live/src/plugins/ai-image.ts|three-live/src/plugins/ai-select.ts|three-live/src/plugins/ai-select-chips.ts|three-live/src/plugins/ai-texture.ts|three-live/src/plugins/ai-voice.ts|three-live/src/plugins/ai.ts)
+              three-live/src/plugins/ai-select-chips.ts)
                 JS=true
                 ;;
               three-live/src/plugins/edits.ts|three-live/src/plugins/envmap.ts|three-live/src/plugins/hotspots.ts|three-live/src/plugins/interactivity.ts|three-live/src/plugins/keyframes.ts|three-live/src/plugins/layers.ts)
