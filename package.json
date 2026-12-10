@@ -162,6 +162,16 @@
       "import": "./three-live/dist/three-live-lighting.js",
       "require": "./three-live/dist/three-live-lighting.cjs"
     },
+    "./layers": {
+      "types": "./three-live/dist/three-live-layers.d.ts",
+      "import": "./three-live/dist/three-live-layers.js",
+      "require": "./three-live/dist/three-live-layers.cjs"
+    },
+    "./section": {
+      "types": "./three-live/dist/three-live-section.d.ts",
+      "import": "./three-live/dist/three-live-section.js",
+      "require": "./three-live/dist/three-live-section.cjs"
+    },
     "./element": {
       "types": "./three-live/dist/three-live-element.d.ts",
       "import": "./three-live/dist/three-live-element.js",

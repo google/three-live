@@ -23,13 +23,14 @@ use three_live_compiler::gym::{
     GymEpisodeFile, GymObserveOptions, GymRecordedStep, GymSession, GymStepOutput,
 };
 use three_live_compiler::{
-    build_validation_report, compute_node_world_aabbs, compute_node_world_matrices,
-    encode_gif_frames, encode_png_rgba, evaluate_temporal_keyframes, extract_and_lint_html,
-    is_html_source, read_glb, render_scene_rgba, render_viewport_rgba,
-    render_viewport_rgba_at_time, run_mcp_stdio_server, simulate_scenario_from_source,
-    stitch_filmstrip_horizontal, transcode_glb_to_usdz, transcode_three_to_glb,
-    transcode_three_to_usdz, validate_scene_source, CameraConfig, RenderOptions, RenderViewMode,
-    SimAction, WorldAABB, SIM_DT_SEC,
+    apply_layer_filter, build_validation_report, compute_node_world_aabbs,
+    compute_node_world_matrices, encode_gif_frames, encode_png_rgba, evaluate_temporal_keyframes,
+    extract_and_lint_html, is_html_source, node_matches_layers, read_glb, render_scene_rgba,
+    render_scene_rgba_filtered, render_viewport_rgba, render_viewport_rgba_filtered,
+    run_mcp_stdio_server, simulate_scenario_from_source, stitch_filmstrip_horizontal,
+    transcode_glb_to_usdz, transcode_three_to_glb, transcode_three_to_usdz, validate_scene_source,
+    CameraConfig, RenderOptions, RenderSliceFilter, RenderViewMode, SimAction, WorldAABB,
+    SIM_DT_SEC,
 };
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
@@ -167,6 +168,22 @@ enum Commands {
         /// as JSON. `--view quad` is treated as `camera`; `--height` sets the panel height.
         #[arg(long)]
         reference: Option<String>,
+
+        /// Clip world geometry with X > meters (architectural/CAD cutaway)
+        #[arg(long, allow_hyphen_values = true)]
+        clip_x: Option<f32>,
+
+        /// Clip world geometry with Y > meters (e.g., `--view top --clip-y 1.2` for a plan cut)
+        #[arg(long, allow_hyphen_values = true)]
+        clip_y: Option<f32>,
+
+        /// Clip world geometry with Z > meters (architectural/CAD cutaway)
+        #[arg(long, allow_hyphen_values = true)]
+        clip_z: Option<f32>,
+
+        /// Comma-separated named groups/layers to render (e.g., `"Floor 1,Kitchen"`)
+        #[arg(long)]
+        layers: Option<String>,
     },
 
     /// Simulate interactive KHR_interactivity, orbit/explode, and xr-live-sim scenarios at 60 Hz
@@ -1073,7 +1090,25 @@ fn run(command: Commands) {
             duration,
             trigger_select,
             reference,
+            clip_x,
+            clip_y,
+            clip_z,
+            layers,
         } => {
+            let slice_filter = RenderSliceFilter {
+                clip_x,
+                clip_y,
+                clip_z,
+                layers: layers
+                    .as_deref()
+                    .map(|s| {
+                        s.split(',')
+                            .map(|p| p.trim().to_string())
+                            .filter(|p| !p.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            };
             let input_bytes = match fs::read(&input) {
                 Ok(b) => b,
                 Err(e) => {
@@ -1129,8 +1164,12 @@ fn run(command: Commands) {
                         std::process::exit(1);
                     }
                 };
+                let mut ref_scene = scene.clone();
+                if !slice_filter.layers.is_empty() {
+                    apply_layer_filter(&mut ref_scene, &slice_filter.layers);
+                }
                 let cmp = three_live_compiler::compare_scene_to_reference(
-                    &scene,
+                    &ref_scene,
                     &reference_img,
                     reference_size,
                     render_view,
@@ -1203,8 +1242,19 @@ fn run(command: Commands) {
                 let world_matrices = compute_node_world_matrices(&scene);
                 let node_aabbs = compute_node_world_aabbs(&scene, &world_matrices);
                 let mut bounds = WorldAABB::empty();
-                for aabb in node_aabbs.iter().flatten() {
-                    bounds.union(aabb);
+                for (idx, aabb_opt) in node_aabbs.iter().enumerate() {
+                    if slice_filter.layers.is_empty()
+                        || node_matches_layers(&scene, idx, &slice_filter.layers)
+                    {
+                        if let Some(aabb) = aabb_opt {
+                            bounds.union(aabb);
+                        }
+                    }
+                }
+                if !bounds.is_valid() {
+                    for aabb in node_aabbs.iter().flatten() {
+                        bounds.union(aabb);
+                    }
                 }
                 if !bounds.is_valid() {
                     bounds.min = [-1.0, 0.0, -1.0];
@@ -1260,7 +1310,7 @@ fn run(command: Commands) {
                     } else {
                         format!("T={:.2}S", t_sec)
                     };
-                    let rgba = render_viewport_rgba_at_time(
+                    let rgba = render_viewport_rgba_filtered(
                         &frame_scene,
                         w,
                         h,
@@ -1269,6 +1319,7 @@ fn run(command: Commands) {
                         annotations,
                         Some(&label),
                         t_sec as f32,
+                        &slice_filter,
                     );
                     captured.push(rgba);
                 }
@@ -1312,7 +1363,7 @@ fn run(command: Commands) {
                     show_annotations: annotations,
                     label_override: None,
                 };
-                let (out_w, out_h, rgba) = render_scene_rgba(&scene, &opts);
+                let (out_w, out_h, rgba) = render_scene_rgba_filtered(&scene, &opts, &slice_filter);
                 let png = match encode_png_rgba(out_w, out_h, &rgba) {
                     Ok(b) => b,
                     Err(e) => {

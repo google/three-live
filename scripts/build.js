@@ -703,6 +703,31 @@ function buildThreeLive() {
     });
   }
 
+  // 10f. three-live-layers & three-live-section (ESM, CJS, IIFE min): a la
+  // carte domain-agnostic layer visibility & section-plane UI add-ons (NOT
+  // included in core or full bundles).
+  for (const [entry, outBase, iifeGlobal] of [
+    ['src/layers.ts', 'three-live-layers', 'ThreeLiveLayers'],
+    ['src/section.ts', 'three-live-section', 'ThreeLiveSection'],
+  ]) {
+    for (const [format, ext, globalName] of [
+      ['esm', 'js', undefined],
+      ['cjs', 'cjs', undefined],
+      ['iife', 'min.js', iifeGlobal],
+    ]) {
+      buildTarget({
+        entryPoints: [path.join(THREE_LIVE_DIR, entry)],
+        bundle: true,
+        format,
+        globalName,
+        minify: true,
+        target: 'es2020',
+        define: {'IS_DEV': 'false'},
+        outfile: path.join(tlDist, `${outBase}.${ext}`),
+      });
+    }
+  }
+
   // 10g. three-live-lighting (ESM, CJS, IIFE min): a la carte studio lighting
   // (WebGL2/WebGPU GTAO + cross-platform BVH vertex AO baker)
   for (const [format, ext, globalName] of [
@@ -962,6 +987,8 @@ function buildThreeLive() {
         '',
       ].join('\n'));
   fs.writeFileSync(path.join(tlDist, 'three-live-walkthrough.d.ts'), rootDts);
+  fs.writeFileSync(path.join(tlDist, 'three-live-layers.d.ts'), rootDts);
+  fs.writeFileSync(path.join(tlDist, 'three-live-section.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-webgpu.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-tsl.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-lighting.d.ts'), rootDts);
@@ -1027,6 +1054,12 @@ function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-lighting.min.js'),
       path.join(DIST_DIR, 'three-live-lighting.min.js'));
+  fs.copyFileSync(
+      path.join(tlDist, 'three-live-layers.min.js'),
+      path.join(DIST_DIR, 'three-live-layers.min.js'));
+  fs.copyFileSync(
+      path.join(tlDist, 'three-live-section.min.js'),
+      path.join(DIST_DIR, 'three-live-section.min.js'));
   fs.copyFileSync(
       path.join(tlDist, 'three-live-webgpu.min.js'),
       path.join(DIST_DIR, 'three-live-webgpu.min.js'));
@@ -1440,6 +1473,8 @@ function reportSizes() {
     {name: 'three-live-edits.min.js', budgetKb: '11'},
     {name: 'three-live-walkthrough.min.js', budgetKb: '7'},
     {name: 'three-live-lighting.min.js', budgetKb: '18'},
+    {name: 'three-live-layers.min.js', budgetKb: '4'},
+    {name: 'three-live-section.min.js', budgetKb: '4'},
     {name: 'three-live-webgpu.min.js', budgetKb: '27'},
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
     {name: 'three-live-full.min.js', budgetKb: '259'},
@@ -1564,6 +1599,14 @@ function reportSizes() {
     if (text.includes('__tlLightingInstalled')) {
       failures.push(
           `dist/${name} unexpectedly bundles three-live-lighting (__tlLightingInstalled)`);
+    }
+    if (text.includes('__tlLayersInstalled')) {
+      failures.push(
+          `dist/${name} unexpectedly bundles three-live-layers (__tlLayersInstalled)`);
+    }
+    if (text.includes('__tlSectionInstalled')) {
+      failures.push(
+          `dist/${name} unexpectedly bundles three-live-section (__tlSectionInstalled)`);
     }
   }
   if (failures.length > 0) {
