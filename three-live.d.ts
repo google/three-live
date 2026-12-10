@@ -238,6 +238,7 @@ export {
 } from './three-live/src/plugins/cad';
 export {
   computeCameraPoseFromEye,
+  findInteractiveTarget,
   parseCameraStart,
   parseLengthMeters,
   raycastWalkthroughScene,
@@ -245,6 +246,8 @@ export {
   walkthroughPlugin,
   type WalkthroughCollisionMode,
   type WalkthroughHostElement,
+  type WalkthroughInteractKind,
+  type WalkthroughInteractTarget,
   type WalkthroughNavigationMode,
   type WalkthroughPose,
   type WalkthroughRayHit,

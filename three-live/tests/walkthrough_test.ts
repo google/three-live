@@ -5,11 +5,17 @@
  */
 
 import * as assert from 'assert';
+import {readAccessorAsFloat32} from '../src/accessor';
 import {installArchitectureKit} from '../src/kit-architecture';
-import {getRegisteredPlugins} from '../src/plugin';
+import {mat3NormalFromMat4, mat4Create, resolveNodeWorldMatrices} from '../src/math';
+import {getRegisteredPlugins, registerPlugin} from '../src/plugin';
+import {interactivityPlugin} from '../src/plugins/interactivity';
 import {THREE} from '../src/three-author';
+import {sceneToGLB} from '../src/three-convert';
+import {parseGLB} from '../src/three-view';
 import {
   computeCameraPoseFromEye,
+  findInteractiveTarget,
   parseCameraStart,
   parseLengthMeters,
   raycastWalkthroughScene,
@@ -19,6 +25,7 @@ import {
 } from '../src/walkthrough';
 
 installArchitectureKit(THREE);
+registerPlugin(interactivityPlugin);
 
 let passed = 0;
 function check(cond: unknown, msg: string): void {
@@ -141,6 +148,7 @@ function makeMockHost(
   const host: any = {
     viewer,
     getAttribute: (k: string) => attrMap.get(k) ?? null,
+    hasAttribute: (k: string) => attrMap.has(k),
     setAttribute: (k: string, v: string) => attrMap.set(k, v),
     addEventListener: canvas.addEventListener,
     removeEventListener: canvas.removeEventListener,
@@ -428,6 +436,467 @@ check(
     'collision="none" permits unobstructed noclip & vertical movement',
   );
   ctrl.dispose();
+}
+
+// 8. Gravity, falling off a ledge, and safety floor clamp
+{
+  const upperDeck = makeGpuMesh('UpperDeck', new THREE.BoxGeometry(4, 0.2, 4), {
+    tx: 0,
+    ty: 1.9,
+    tz: 0,
+  });
+  const lowerFloor = makeGpuMesh(
+    'LowerFloor',
+    new THREE.BoxGeometry(10, 0.2, 10),
+    {tx: 0, ty: -0.1, tz: -6},
+  );
+  const {host, viewer} = makeMockHost(
+    {navigation: 'walkthrough', 'camera-start': '0 2.0 0'},
+    [upperDeck, lowerFloor],
+    10,
+  );
+  walkthroughPlugin.onElementConnected!(host);
+  walkthroughPlugin.onLoadModel!(viewer);
+  const ctrl = host.walkthroughController!;
+
+  // Step off the upper deck at z = -2 into open air above lowerFloor (y = 0)
+  ctrl.moveBy(viewer, 0, 0, -2.5, 1 / 60);
+  check(
+    !ctrl.getPose().grounded,
+    'Walking off a 2m ledge detaches from ground (grounded=false)',
+  );
+  for (let i = 0; i < 60; i++) {
+    walkthroughPlugin.onUpdate!(viewer, 1 / 60);
+  }
+  const landed = ctrl.getPose();
+  check(
+    landed.grounded && Math.abs(landed.position[1] - 0) < 0.02 && landed.vy === 0,
+    `Gravity lands walker cleanly on lower floor (y=${landed.position[1].toFixed(3)}m, grounded=${landed.grounded})`,
+  );
+
+  // Falling off into open void clamps at safety floor (bounds.min[1] - 10)
+  host.teleportTo!(0, 0, -20);
+  for (let i = 0; i < 180; i++) {
+    walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  }
+  const safety = ctrl.getPose();
+  check(
+    safety.grounded && safety.position[1] >= -10.01 && safety.position[1] <= -9.99,
+    `Open void drop clamps safely at bounds.min.y - 10 (y=${safety.position[1].toFixed(2)}m)`,
+  );
+  walkthroughPlugin.onElementDisconnected!(host);
+}
+
+// 9. Jumping arc, no double-jump, and ceiling bonk headroom clamp
+{
+  const floor = makeGpuMesh('Floor', new THREE.BoxGeometry(10, 0.2, 10), {
+    ty: -0.1,
+  });
+  const lowCeil = makeGpuMesh('LowCeil', new THREE.BoxGeometry(4, 0.2, 4), {
+    tx: 3,
+    ty: 2.1, // underside at y=2.0m (eye=1.65m + head=0.12m => 0.23m headroom)
+    tz: 0,
+  });
+  const {host, viewer} = makeMockHost(
+    {navigation: 'walkthrough', 'camera-start': '0 0 0'},
+    [floor, lowCeil],
+    6,
+  );
+  walkthroughPlugin.onElementConnected!(host);
+  walkthroughPlugin.onLoadModel!(viewer);
+  const ctrl = host.walkthroughController!;
+  walkthroughPlugin.onUpdate!(viewer, 1 / 60);
+
+  check(host.jump!() === true, 'el.jump() launches jump when grounded');
+  check(host.jump!() === false, 'el.jump() refuses double-jump while airborne');
+
+  let peakY = 0;
+  for (let i = 0; i < 90; i++) {
+    walkthroughPlugin.onUpdate!(viewer, 1 / 60);
+    peakY = Math.max(peakY, ctrl.getPose().position[1]);
+  }
+  check(
+    peakY > 0.8 && peakY < 1.3 && ctrl.getPose().grounded && Math.abs(ctrl.getPose().position[1]) < 0.01,
+    `Parabolic jump peaks at ~1.05m and lands cleanly (peakY=${peakY.toFixed(2)}m)`,
+  );
+
+  // Move under 2.0m ceiling and jump: head must bonk cleanly without clipping through y=2.0m
+  host.teleportTo!(3, 0, 0);
+  walkthroughPlugin.onUpdate!(viewer, 1 / 60);
+  check(host.jump!() === true, 'Jump launches under 2.0m ceiling with >0.08m clearance');
+  let maxHeadY = 0;
+  for (let i = 0; i < 60; i++) {
+    walkthroughPlugin.onUpdate!(viewer, 1 / 60);
+    const p = ctrl.getPose();
+    maxHeadY = Math.max(maxHeadY, p.position[1] + p.eyeHeight);
+  }
+  check(
+    maxHeadY <= 2.0 - 0.11,
+    `Ceiling bonk clamps upward jump below ceiling underside (maxHeadY=${maxHeadY.toFixed(2)}m < 1.89m)`,
+  );
+  walkthroughPlugin.onElementDisconnected!(host);
+}
+
+// 10. Crouching under a low lintel + ceiling headroom prevents premature standing
+{
+  const floor = makeGpuMesh('Floor', new THREE.BoxGeometry(10, 0.2, 10), {
+    ty: -0.1,
+  });
+  // Low duct / lintel from y=1.35m to y=2.4m at z=-1.5 (thickness 1.0m: z=-2.0..-1.0)
+  const lowLintel = makeGpuMesh('LowLintel', new THREE.BoxGeometry(6, 1.05, 1.0), {
+    ty: 1.875,
+    tz: -1.5,
+  });
+  const {host, viewer} = makeMockHost(
+    {
+      navigation: 'walkthrough',
+      'eye-height': '1.65m',
+      'crouch-height': '1.00m',
+      'camera-start': '0 0 0',
+    },
+    [floor, lowLintel],
+    6,
+  );
+  walkthroughPlugin.onElementConnected!(host);
+  walkthroughPlugin.onLoadModel!(viewer);
+  const ctrl = host.walkthroughController!;
+
+  // Standing (highProbe ~ 1.53m) hits the low lintel front face at z = -1.0
+  for (let i = 0; i < 20; i++) ctrl.moveBy(viewer, 0, 0, -0.1, 1 / 60);
+  check(
+    ctrl.getPose().position[2] > -0.8,
+    `Standing walker is blocked by 1.35m low lintel (z=${ctrl.getPose().position[2].toFixed(2)}m)`,
+  );
+
+  // Crouch: eyeHeight smoothly lerps to 1.00m -> highProbe drops to 0.88m -> passes under!
+  host.setCrouching!(true);
+  for (let i = 0; i < 30; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  check(
+    ctrl.getPose().crouching && Math.abs(ctrl.getPose().eyeHeight - 1.0) < 0.02,
+    `Crouching lowers eyeHeight smoothly to 1.00m (got ${ctrl.getPose().eyeHeight.toFixed(2)}m)`,
+  );
+  for (let i = 0; i < 10; i++) ctrl.moveBy(viewer, 0, 0, -0.08, 1 / 60);
+  check(
+    ctrl.getPose().position[2] < -1.1 && ctrl.getPose().position[2] > -1.9,
+    `Crouched walker moves directly under 1.35m lintel (z=${ctrl.getPose().position[2].toFixed(2)}m)`,
+  );
+
+  // Attempt to stand up while still under lintel: headroom check keeps walker crouched!
+  host.setCrouching!(false);
+  for (let i = 0; i < 15; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  check(
+    ctrl.getPose().crouching && ctrl.getPose().eyeHeight < 1.1,
+    'Headroom check keeps walker crouched while low lintel is overhead',
+  );
+
+  // Move clear past lintel (z < -2.4): automatically stands back up!
+  for (let i = 0; i < 20; i++) ctrl.moveBy(viewer, 0, 0, -0.08, 1 / 60);
+  for (let i = 0; i < 30; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  check(
+    !ctrl.getPose().crouching && Math.abs(ctrl.getPose().eyeHeight - 1.65) < 0.02,
+    `Walker stands back up cleanly once clear of overhang (eyeHeight=${ctrl.getPose().eyeHeight.toFixed(2)}m)`,
+  );
+  walkthroughPlugin.onElementDisconnected!(host);
+}
+
+// 11. Free-flight mode (navigation="fly" / setFlightMode) 3D pitch movement & wall pass-through
+{
+  const {host, viewer, events} = makeMockHost(
+    {navigation: 'walkthrough', 'camera-start': '0 0 0 0 45'},
+    sceneMeshes,
+    6,
+  );
+  walkthroughPlugin.onElementConnected!(host);
+  walkthroughPlugin.onLoadModel!(viewer);
+  const ctrl = host.walkthroughController!;
+
+  host.setFlightMode!(true);
+  check(
+    ctrl.getPose().flying &&
+      ctrl.getMode() === 'fly' &&
+      events.some((e) => e.type === 'flight-change' && e.detail.flying === true),
+    'setFlightMode(true) enables flight mode and emits flight-change',
+  );
+
+  // Simulate holding W while pitched +45deg: should fly UP (+Y) and THROUGH NorthWall at z=-1.9!
+  (ctrl as any).keys.add('KeyW');
+  for (let i = 0; i < 45; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 20);
+  (ctrl as any).keys.delete('KeyW');
+  const flown = ctrl.getPose().position;
+  check(
+    flown[1] > 2.0 && flown[2] < -2.2,
+    `Free-flight moves along 3D pitch look vector and flies unobstructed through walls (pos=${flown.map((n) => n.toFixed(2)).join(',')})`,
+  );
+
+  // Direct navigation="fly" attribute works on mount
+  const flyHost = makeMockHost(
+    {navigation: 'fly', 'camera-start': '0 1 0'},
+    sceneMeshes,
+    6,
+  );
+  walkthroughPlugin.onElementConnected!(flyHost.host);
+  walkthroughPlugin.onLoadModel!(flyHost.viewer);
+  check(
+    flyHost.host.walkthroughController!.getPose().flying &&
+      flyHost.host.getNavigationMode!() === 'fly',
+    'navigation="fly" attribute initializes directly in free-flight mode',
+  );
+  walkthroughPlugin.onElementDisconnected!(flyHost.host);
+  walkthroughPlugin.onElementDisconnected!(host);
+}
+
+// 12. Moving-platform riding (elevator cab ascending & descending)
+{
+  const cab = makeGpuMesh('ElevatorCab', new THREE.BoxGeometry(2, 0.2, 2), {
+    ty: -0.1,
+  });
+  const {host, viewer} = makeMockHost(
+    {navigation: 'walkthrough', 'camera-start': '0 0 0'},
+    [cab],
+    6,
+  );
+  walkthroughPlugin.onElementConnected!(host);
+  walkthroughPlugin.onLoadModel!(viewer);
+  const ctrl = host.walkthroughController!;
+  walkthroughPlugin.onUpdate!(viewer, 1 / 60);
+
+  // Translate elevator cab smoothly up to y = 3.0m
+  for (let i = 1; i <= 30; i++) {
+    cab.worldMatrix[13] = -0.1 + (3.0 * i) / 30;
+    walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  }
+  const topPose = ctrl.getPose();
+  check(
+    topPose.grounded && Math.abs(topPose.position[1] - 3.0) < 0.02,
+    `Standing on rising elevator carries walker smoothly to Floor 2 (y=${topPose.position[1].toFixed(3)}m)`,
+  );
+
+  // Ride back down to y = 0.0m
+  for (let i = 29; i >= 0; i--) {
+    cab.worldMatrix[13] = -0.1 + (3.0 * i) / 30;
+    walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  }
+  const botPose = ctrl.getPose();
+  check(
+    botPose.grounded && Math.abs(botPose.position[1] - 0.0) < 0.02,
+    `Standing on descending elevator returns walker smoothly to Floor 1 (y=${botPose.position[1].toFixed(3)}m)`,
+  );
+  walkthroughPlugin.onElementDisconnected!(host);
+}
+
+// 13. End-to-end KHR_interactivity + createDoorGroup: interact -> door swings open -> walk through!
+{
+  const scene = new THREE.Scene();
+  const floor = new THREE.Mesh(
+    new THREE.BoxGeometry(10, 0.2, 10),
+    new THREE.MeshStandardMaterial({color: 0x888888}),
+  );
+  floor.name = 'HallFloor';
+  floor.position.set(0, -0.1, 0);
+  scene.add(floor);
+
+  const doorGroup = Arch.createDoorGroup({
+    name: 'FrontDoor',
+    width: 1.0,
+    height: 2.1,
+    thickness: 0.05,
+    openAngleDeg: 90,
+    duration: 0.3,
+  });
+  doorGroup.position.set(0, 0, 0);
+  scene.add(doorGroup);
+
+  const glb = sceneToGLB(scene);
+  const parsed = parseGLB(glb);
+  const gltf = parsed.gltf;
+  const bin = parsed.bin;
+  const worldMatrices = resolveNodeWorldMatrices(gltf);
+
+  // Build ThreeView-compatible meshes with decoded geometry + live transforms
+  const glbMeshes: any[] = [];
+  for (let ni = 0; ni < (gltf.nodes?.length ?? 0); ni++) {
+    const nd = gltf.nodes[ni];
+    if (typeof nd.mesh !== 'number') continue;
+    const mDef = gltf.meshes[nd.mesh];
+    const primitives: any[] = [];
+    for (const p of mDef.primitives ?? []) {
+      const posAcc = gltf.accessors[p.attributes.POSITION];
+      const pos = readAccessorAsFloat32(gltf, bin, posAcc, 3);
+      const idx =
+        typeof p.indices === 'number'
+          ? Uint32Array.from(
+              readAccessorAsFloat32(gltf, bin, gltf.accessors[p.indices], 1) ?? [],
+            )
+          : null;
+      primitives.push({positions: pos, indices: idx});
+    }
+    const transform = mat4Create();
+    transform.set(worldMatrices[ni]);
+    const normalMatrix = new Float32Array(9);
+    mat3NormalFromMat4(normalMatrix, transform);
+    glbMeshes.push({
+      name: nd.name || mDef.name || `Mesh_${glbMeshes.length}`,
+      nodeIndex: ni,
+      transform,
+      worldMatrix: transform,
+      normalMatrix,
+      visible: true,
+      extras: nd.extras ?? {},
+      primitives,
+    });
+  }
+
+  const {host, viewer, events} = makeMockHost(
+    {navigation: 'walkthrough', 'camera-start': '0 0 1.2'},
+    glbMeshes,
+    6,
+  );
+  viewer.gltf = gltf;
+  viewer.worldMatrices = worldMatrices;
+  viewer.initialNodeTransforms = gltf.nodes.map((n: any) => ({
+    t: n.translation ? [...n.translation] : [0, 0, 0],
+    r: n.rotation ? [...n.rotation] : [0, 0, 0, 1],
+    s: n.scale ? [...n.scale] : [1, 1, 1],
+  }));
+  viewer.render = () => {};
+
+  interactivityPlugin.onLoadModel!(viewer, gltf);
+  walkthroughPlugin.onElementConnected!(host);
+  walkthroughPlugin.onLoadModel!(viewer);
+  const ctrl = host.walkthroughController!;
+
+  // Closed door blocks walking along -Z from z=1.2
+  for (let i = 0; i < 20; i++) ctrl.moveBy(viewer, 0, 0, -0.08, 1 / 60);
+  check(
+    ctrl.getPose().position[2] > 0.2,
+    `Closed createDoorGroup blocks walkthrough collision (z=${ctrl.getPose().position[2].toFixed(2)}m)`,
+  );
+
+  // Aim at FrontDoor and interact ([E] / host.interact())
+  const interacted = host.interact!();
+  check(
+    interacted !== null &&
+      interacted.kind === 'door' &&
+      events.some((e) => e.type === 'walkthrough-interact' && e.detail.kind === 'door'),
+    `el.interact() detects and triggers KHR_interactivity FrontDoor (${interacted?.label})`,
+  );
+
+  // Advance interactivity animation so door swings 90deg open
+  for (let i = 0; i < 12; i++) {
+    interactivityPlugin.onUpdate!(viewer, 0.05);
+    walkthroughPlugin.onUpdate!(viewer, 0.05);
+  }
+
+  // Now walk straight through the open doorway!
+  for (let i = 0; i < 25; i++) ctrl.moveBy(viewer, 0, 0, -0.08, 1 / 60);
+  check(
+    ctrl.getPose().position[2] < -0.6,
+    `After KHR_interactivity opens FrontDoor, dynamic live-transform collision lets walker pass right through (z=${ctrl.getPose().position[2].toFixed(2)}m)`,
+  );
+
+  // Test auto-open-doors proximity trigger (open on approach <= 1.6m, close on retreat > 2.4m)
+  const autoHost = makeMockHost(
+    {
+      navigation: 'walkthrough',
+      'camera-start': '0 0 3.2',
+      'auto-open-doors': '1.6m',
+    },
+    glbMeshes,
+    6,
+  );
+  autoHost.viewer.gltf = gltf;
+  autoHost.viewer.worldMatrices = worldMatrices;
+  walkthroughPlugin.onElementConnected!(autoHost.host);
+  walkthroughPlugin.onLoadModel!(autoHost.viewer);
+  // Far away (3.2m): should not trigger
+  walkthroughPlugin.onUpdate!(autoHost.viewer, 0.15);
+  check(
+    autoHost.events.filter((e) => e.type === 'walkthrough-interact').length === 0,
+    'auto-open-doors stays quiet when walker is outside radius (3.2m > 1.6m)',
+  );
+  // Approach to 1.0m: triggers open ONCE
+  autoHost.host.teleportTo!(0, 0, 1.0);
+  walkthroughPlugin.onUpdate!(autoHost.viewer, 0.15);
+  walkthroughPlugin.onUpdate!(autoHost.viewer, 0.15);
+  check(
+    autoHost.events.filter((e) => e.type === 'walkthrough-interact').length === 1,
+    'auto-open-doors fires open exactly once when entering radius (1.0m <= 1.6m)',
+  );
+  // Retreat to 3.2m (> 1.5 * 1.6 = 2.4m): triggers close ONCE with original target metadata
+  autoHost.host.teleportTo!(0, 0, 3.2);
+  walkthroughPlugin.onUpdate!(autoHost.viewer, 0.15);
+  const autoEvents = autoHost.events.filter((e) => e.type === 'walkthrough-interact');
+  check(
+    autoEvents.length === 2 && Boolean(autoEvents[1].detail.meshName),
+    `auto-open-doors fires close once past 1.5x radius with preserved meshName (${autoEvents[1]?.detail?.meshName})`,
+  );
+
+  // Verify findInteractiveTarget returns null for non-interactive floor mesh
+  const nonInterHit = raycastWalkthroughScene(
+    glbMeshes,
+    [0, 1, 2],
+    [0, -1, 0],
+    3,
+    'all',
+    viewer,
+  );
+  check(
+    findInteractiveTarget(nonInterHit, gltf) === null,
+    'findInteractiveTarget returns null for plain floor mesh',
+  );
+
+  // Verify click-prioritized-over-glide on interactive door leaf & capture-phase dedup
+  const doorMeshIdx = glbMeshes.findIndex((m) =>
+    String(m.name).toLowerCase().includes('leaf'),
+  );
+  check(doorMeshIdx >= 0, 'GLB contains interactive door leaf mesh');
+  {
+    const dm = glbMeshes[doorMeshIdx];
+    const beforeCount = events.filter((e) => e.type === 'walkthrough-interact').length;
+    viewer.setPickHit({
+      meshIndex: doorMeshIdx,
+      meshName: dm.name,
+      nodeIndex: dm.nodeIndex,
+      hitPoint: [0, 1.0, 0],
+      normal: [0, 1, 0], // even if normal points up, interactive door wins over floor glide!
+    });
+    host.teleportTo!(0, 0, 1.2);
+    let stopped = false;
+    (ctrl as any).onPointerDown({
+      pointerType: 'mouse',
+      pointerId: 1,
+      clientX: 100,
+      clientY: 100,
+      target: viewer.canvas,
+    });
+    (ctrl as any).onHostPointerUpCapture({
+      pointerType: 'mouse',
+      pointerId: 1,
+      clientX: 100,
+      clientY: 100,
+      target: viewer.canvas,
+      stopPropagation: () => {
+        stopped = true;
+      },
+    });
+    // Subsequent window bubble call must be a no-op (no double toggle!)
+    (ctrl as any).onPointerUp({
+      pointerType: 'mouse',
+      pointerId: 1,
+      clientX: 100,
+      clientY: 100,
+      target: viewer.canvas,
+    });
+    const afterCount = events.filter((e) => e.type === 'walkthrough-interact').length;
+    check(
+      stopped && afterCount === beforeCount + 1 && (ctrl as any).glide === null,
+      'Clicking interactive door stops propagation, fires interact exactly once, and suppresses floor glide',
+    );
+  }
+
+  walkthroughPlugin.onElementDisconnected!(autoHost.host);
+  walkthroughPlugin.onElementDisconnected!(host);
+  interactivityPlugin.onDestroy!(null as any, viewer);
 }
 
 console.log(`\n🏆 walkthrough_test: ${passed} assertions passed.`);
