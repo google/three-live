@@ -684,6 +684,25 @@ function buildThreeLive() {
     });
   }
 
+  // 10e. three-live-walkthrough (ESM, CJS, IIFE min): a la carte first-person
+  // walkthrough navigation plugin (NOT included in core or full bundles).
+  for (const [format, ext, globalName] of [
+    ['esm', 'js', undefined],
+    ['cjs', 'cjs', undefined],
+    ['iife', 'min.js', 'ThreeLiveWalkthrough'],
+  ]) {
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, 'src/walkthrough.ts')],
+      bundle: true,
+      format,
+      globalName,
+      minify: true,
+      target: 'es2020',
+      define: {'IS_DEV': 'false'},
+      outfile: path.join(tlDist, `three-live-walkthrough.${ext}`),
+    });
+  }
+
   // 11. three-live-animation (ESM, CJS, IIFE min)
   buildTarget({
     entryPoints: [path.join(THREE_LIVE_DIR, 'src/animation.ts')],
@@ -919,6 +938,7 @@ function buildThreeLive() {
         'export declare const sceneEditsPlugin: ThreeLivePlugin;',
         '',
       ].join('\n'));
+  fs.writeFileSync(path.join(tlDist, 'three-live-walkthrough.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-webgpu.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-tsl.d.ts'), rootDts);
   fs.writeFileSync(
@@ -977,6 +997,9 @@ function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-edits.min.js'),
       path.join(DIST_DIR, 'three-live-edits.min.js'));
+  fs.copyFileSync(
+      path.join(tlDist, 'three-live-walkthrough.min.js'),
+      path.join(DIST_DIR, 'three-live-walkthrough.min.js'));
   fs.copyFileSync(
       path.join(tlDist, 'three-live-webgpu.min.js'),
       path.join(DIST_DIR, 'three-live-webgpu.min.js'));
@@ -1375,6 +1398,7 @@ function reportSizes() {
     {name: 'three-live-animation.min.js', budgetKb: '12'},
     {name: 'three-live-ai.min.js', budgetKb: '35'},
     {name: 'three-live-edits.min.js', budgetKb: '11'},
+    {name: 'three-live-walkthrough.min.js', budgetKb: '7'},
     {name: 'three-live-webgpu.min.js', budgetKb: '26'},
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
     {name: 'three-live-full.min.js', budgetKb: '257'},
@@ -1490,6 +1514,10 @@ function reportSizes() {
     if (text.includes('__tlEditsInstalled')) {
       failures.push(
           `dist/${name} unexpectedly bundles three-live-edits (__tlEditsInstalled)`);
+    }
+    if (text.includes('__tlWalkthroughInstalled')) {
+      failures.push(
+          `dist/${name} unexpectedly bundles three-live-walkthrough (__tlWalkthroughInstalled)`);
     }
   }
   if (failures.length > 0) {
