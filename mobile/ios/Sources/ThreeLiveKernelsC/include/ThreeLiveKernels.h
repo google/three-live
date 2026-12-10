@@ -193,6 +193,10 @@ ThreeLiveKernelBuffer three_live_kernel_utf8_encode(
     ThreeLiveKernelSlice utf8_bytes);
 ThreeLiveKernelBuffer three_live_kernel_utf8_decode(
     ThreeLiveKernelSlice raw_bytes);
+ThreeLiveKernelBuffer three_live_kernel_ao_bake(
+    ThreeLiveKernelSlice occ_pos_f32, ThreeLiveKernelSlice occ_idx_u32,
+    ThreeLiveKernelSlice query_pos_f32, ThreeLiveKernelSlice query_norm_f32,
+    uint32_t samples, float radius, float bias);
 
 #ifdef __cplusplus
 }

@@ -435,7 +435,7 @@ fn build_external_boa_host(bind_native_kernels: bool) -> Context {
 
     if bind_native_kernels {
         let bound = bind_all_kernels_from_c_abi_table(&mut ctx);
-        assert_eq!(bound, 24);
+        assert_eq!(bound, 25);
     }
 
     ctx.eval(Source::from_bytes(HOSTED_BUNDLE_JS.as_bytes()))
@@ -648,6 +648,23 @@ fn native_kernels_match_pure_js_fallbacks() {
             scene.add(mesh);
             const usdz = scene.toUSDZ();
 
+            // Verify native C-ABI ao_bake kernel #25 parity with pure-JS fallback
+            ThreeEngine.resetScene();
+            const aoFloor = new THREE.Mesh(
+                new THREE.BoxGeometry(4, 0.2, 4),
+                new THREE.MeshStandardMaterial({ color: 0xffffff })
+            );
+            aoFloor.position.set(0, -0.1, 0);
+            const aoWall = new THREE.Mesh(
+                new THREE.BoxGeometry(4, 2, 0.2),
+                new THREE.MeshStandardMaterial({ color: 0xffffff })
+            );
+            aoWall.position.set(0, 1.0, -1.9);
+            scene.add(aoFloor);
+            scene.add(aoWall);
+            const aoRes = THREE.AOBaker.bake(scene, { samples: 16, radius: 0.8, maxEdgeLength: 1.0 });
+            const aoColors = Array.from(aoFloor.geometry.attributes.color.array);
+
             return JSON.stringify({
                 boxPos: Array.from(box.attributes.position.array),
                 boxIdx: Array.from(box.index.array),
@@ -666,6 +683,9 @@ fn native_kernels_match_pure_js_fallbacks() {
                 presetHashes,
                 utf8,
                 decoded,
+                aoUsedNative: aoRes.usedNativeKernel,
+                aoAvg: aoRes.averageAO,
+                aoColors,
                 usdzMagic: [usdz[0], usdz[1], usdz[2], usdz[3]],
                 usdzAligned: ((30 + (usdz[26] | (usdz[27] << 8)) + (usdz[28] | (usdz[29] << 8))) % 64) === 0
             });
@@ -732,6 +752,28 @@ fn native_kernels_match_pure_js_fallbacks() {
             );
         }
     }
+
+    // C-ABI ao_bake kernel #25 must execute natively when bound and match pure-JS SAH BVH fallback
+    assert_eq!(nat["aoUsedNative"], serde_json::json!(true));
+    assert_eq!(fb["aoUsedNative"], serde_json::json!(false));
+    let ao_nat = nat["aoColors"].as_array().unwrap();
+    let ao_fb = fb["aoColors"].as_array().unwrap();
+    assert_eq!(ao_nat.len(), ao_fb.len());
+    assert!(!ao_nat.is_empty());
+    let mut ao_max_diff = 0.0f64;
+    for (va, vb) in ao_nat.iter().zip(ao_fb.iter()) {
+        let d = (va.as_f64().unwrap() - vb.as_f64().unwrap()).abs();
+        if d > ao_max_diff {
+            ao_max_diff = d;
+        }
+    }
+    assert!(
+        ao_max_diff < 0.02,
+        "C-ABI ao_bake diverged from pure-JS fallback: max diff = {}",
+        ao_max_diff
+    );
+    let ao_avg = nat["aoAvg"].as_f64().unwrap();
+    assert!(ao_avg > 0.2 && ao_avg < 0.99, "expected visible corner AO, got avg={}", ao_avg);
 
     // TorusKnot uses Frenet framing in Rust vs shared `buildSweptTube` framing in JS:
     // verify identical vertex buffer length and matching 3D bounding box.

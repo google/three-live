@@ -149,7 +149,10 @@ import ThreeLiveCompiler
 
 @MainActor
 func run(glb: Data) async throws -> XRLiveRealityKitSession? {
-    let entity = try await RealityKitHelper.loadEntity(fromGLB: glb)
+    let entity = try await RealityKitHelper.loadEntity(
+        fromGLB: glb,
+        ambientOcclusion: .auto                      // auto-bakes static vertex AO into USDZ
+    )
     guard let live = XRLiveRealityKitSession(glbData: glb, root: entity) else { return nil }
     live.installInputTargets()                       // collision + input targets for taps
     live.headPoseProvider = { /* world head pose */ nil }

@@ -1043,14 +1043,24 @@ export declare function compileToGLB(
   script: string,
   options?: ConvertAnimOptions,
 ): Uint8Array;
+/** Options for USDZ compilation and GLB-to-USDZ transcoding. */
+export interface USDZOptions extends ConvertAnimOptions {
+  /** Optional ambient occlusion mode (`'off' | 'auto' | 'bake' | 'gtao'`). */
+  ambientOcclusion?: 'off' | 'auto' | 'bake' | 'gtao';
+  /** Strength multiplier applied to baked AO (`0..2`, default `1.0`). */
+  ambientOcclusionIntensity?: number;
+  /** World-space AO radius in meters (`0.05..10`), or `'auto'` for `0.08 * sceneRadius`. */
+  ambientOcclusionRadius?: number | 'auto';
+}
 /** Compiles a Three-Live JS script into an Apple 64-byte aligned `.usdz` `Uint8Array`. */
 export declare function compileToUSDZ(
   script: string,
-  options?: ConvertAnimOptions,
+  options?: USDZOptions,
 ): Uint8Array;
 /** Transcodes a binary `.glb` buffer into an Apple 64-byte aligned `.usdz` `Uint8Array`. */
 export declare function glbToUSDZ(
   glbBytes: Uint8Array | ArrayBuffer,
+  options?: USDZOptions,
 ): Uint8Array;
 /** Executes one synchronous JSON AI scene-editing / selection / texture / voice op. */
 export declare function aiCall(requestJson: string): string;
@@ -1064,7 +1074,7 @@ export declare function serializeCurrentSceneToGLB(
 ): Uint8Array;
 /** Serializes the currently populated `globalThis.scene` to a 64-byte aligned USDZ `Uint8Array`. */
 export declare function serializeCurrentSceneToUSDZ(
-  options?: ConvertAnimOptions,
+  options?: USDZOptions,
 ): Uint8Array;
 /** Locks down dynamic code evaluation, freezes prototypes/registry, and hides `__three_live_host__`. */
 export declare function installSandboxHardening(

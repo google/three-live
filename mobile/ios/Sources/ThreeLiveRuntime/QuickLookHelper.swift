@@ -101,7 +101,8 @@
       from viewController: UIViewController,
       script: String,
       capabilities: ThreeLiveCapabilities? = nil,
-      onCapabilityDenied: (@Sendable (CapabilityDeniedEvent) -> Void)? = nil
+      onCapabilityDenied: (@Sendable (CapabilityDeniedEvent) -> Void)? = nil,
+      ambientOcclusion: XRAmbientOcclusionOptions = .off
     ) async throws {
       let policy = capabilities ?? ThreeLiveCapabilities.defaultPolicy
       guard policy.check(.externalHandoff, feature: "quickLook", onDenied: onCapabilityDenied)
@@ -110,7 +111,11 @@
           "Capability 'external_handoff' is disabled in ThreeLiveCapabilities.")
       }
       let usdzData = try await ThreeCompiler.compileUSDZ(
-        script, capabilities: policy, onCapabilityDenied: onCapabilityDenied)
+        script,
+        capabilities: policy,
+        onCapabilityDenied: onCapabilityDenied,
+        ambientOcclusion: ambientOcclusion
+      )
       try await presentAR(
         from: viewController,
         usdzData: usdzData,

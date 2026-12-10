@@ -56,6 +56,25 @@ ThreeLiveGlbBuffer three_live_compile(const char* script);
  */
 ThreeLiveBuffer three_live_compile_usdz(const char* script);
 
+/** Ambient occlusion mode values for `three_live_*_usdz_with_ao`. */
+#define THREE_LIVE_AO_OFF 0u
+#define THREE_LIVE_AO_GTAO 1u
+#define THREE_LIVE_AO_BAKE 2u
+#define THREE_LIVE_AO_AUTO 3u
+
+/**
+ * Compiles a procedural Three.js scene script directly into a binary USDZ wire buffer,
+ * optionally auto-baking static vertex AO into `primvars:displayColor` for RealityKit.
+ *
+ * @param script Null-terminated UTF-8 string containing the Three.js code.
+ * @param ao_mode One of `THREE_LIVE_AO_OFF` (0), `GTAO` (1), `BAKE` (2), or `AUTO` (3).
+ * @param intensity Baked AO intensity multiplier (`0..2`, default `1.0`).
+ * @param radius World-space AO radius in meters (`<= 0.0` selects automatic scene-scaled radius).
+ * @return A `ThreeLiveBuffer` struct containing either the USDZ data pointer or error string.
+ */
+ThreeLiveBuffer three_live_compile_usdz_with_ao(
+    const char* script, uint32_t ao_mode, float intensity, float radius);
+
 /**
  * Transcodes a binary GLB model directly into a binary USDZ wire buffer.
  *
@@ -64,6 +83,20 @@ ThreeLiveBuffer three_live_compile_usdz(const char* script);
  * @return A `ThreeLiveBuffer` struct containing either the USDZ data pointer or error string.
  */
 ThreeLiveBuffer three_live_glb_to_usdz(const uint8_t* data, size_t len);
+
+/**
+ * Transcodes a binary GLB model into a binary USDZ wire buffer, optionally auto-baking static
+ * vertex AO into `primvars:displayColor` (skipping GLBs already marked `threeLiveAOBaked`).
+ *
+ * @param data Pointer to the GLB binary buffer.
+ * @param len Byte length of the GLB binary buffer.
+ * @param ao_mode One of `THREE_LIVE_AO_OFF` (0), `GTAO` (1), `BAKE` (2), or `AUTO` (3).
+ * @param intensity Baked AO intensity multiplier (`0..2`, default `1.0`).
+ * @param radius World-space AO radius in meters (`<= 0.0` selects automatic scene-scaled radius).
+ * @return A `ThreeLiveBuffer` struct containing either the USDZ data pointer or error string.
+ */
+ThreeLiveBuffer three_live_glb_to_usdz_with_ao(
+    const uint8_t* data, size_t len, uint32_t ao_mode, float intensity, float radius);
 
 /**
  * Frees a wire buffer previously allocated by `three_live_compile`, `three_live_compile_usdz`, or `three_live_glb_to_usdz`.

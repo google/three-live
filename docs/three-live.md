@@ -272,13 +272,20 @@ position, normal })`.
         awareness, and WebXR stereo UV clamping) and WebGPU (`depth24plus`
         prepass -> `r8unorm` GTAO + 2-pass blur at `@group(0) @binding(6)` with
         zero `SceneUniforms` growth), modulating indirect IBL/hemisphere light
-        only. For static cross-platform parity across Web, Android Filament, and
-        iOS/visionOS Quick Look USDZ, call `THREE.AOBaker.bake(scene, options)`
-        inside `<script type="text/three">` (or set `ambient-occlusion="bake"`):
+        only. On iOS/visionOS RealityKit and AR Quick Look, pass
+        `ambientOcclusion: .auto` to `RealityKitHelper.loadEntity(fromGLB:ambientOcclusion:)`,
+        `RealityKitHelper.loadEntity(from:ambientOcclusion:)`,
+        `ThreeCompiler.glbToUSDZ(_:ambientOcclusion:)`, or
+        `ThreeCompiler.compileUSDZ(_:ambientOcclusion:)` to automatically bake
+        static vertex AO into `primvars:displayColor` at load/transcode time
+        with zero scene-script boilerplate (skipping animated/dynamic meshes and
+        scenes already baked). You can also invoke `THREE.AOBaker.bake(scene, options)`
+        explicitly inside `<script type="text/three">` (or set `ambient-occlusion="bake"`):
         adaptive watertight edge-midpoint subdivision + 8-bin SAH BVH
         cosine-weighted hemisphere raycasting writes standard glTF `COLOR_0`,
-        accelerated natively in Rust (`__three_live_native_ao_bake__`) on
-        Android, iOS, and CLI.
+        accelerated natively in Rust (`__three_live_native_ao_bake__`, exposed
+        in both Boa and `ThreeLiveKernels` C-ABI v1 kernel #25) on Android,
+        iOS/visionOS, and CLI.
 
 ### Animations: Rigid-Body TRS, Skeletal/Morph & Inverse Kinematics (IK)
 

@@ -74,6 +74,7 @@ _three_live_kernel_format_usda_points
 _three_live_kernel_format_usda_uvs
 _three_live_kernel_format_usda_ints
 _three_live_kernel_build_usdz_zip
+_three_live_kernel_ao_bake
 "
     ALLOWED_PREFIX="^_three_live_kernel"
     MIN_LIB_BYTES=$((32 * 1024))
@@ -83,13 +84,15 @@ else
     REQUIRED_SYMBOLS="
 _three_live_compile
 _three_live_compile_usdz
+_three_live_compile_usdz_with_ao
 _three_live_glb_to_usdz
+_three_live_glb_to_usdz_with_ao
 _three_live_free_buffer
 _three_live_free_error
 _three_live_ai_call
 _three_live_free_string
 "
-    ALLOWED_PREFIX="^(_three_live_compile|_three_live_compile_usdz|_three_live_glb_to_usdz|_three_live_free_buffer|_three_live_free_error|_three_live_ai_call|_three_live_free_string)$"
+    ALLOWED_PREFIX="^(_three_live_compile|_three_live_compile_usdz|_three_live_compile_usdz_with_ao|_three_live_glb_to_usdz|_three_live_glb_to_usdz_with_ao|_three_live_free_buffer|_three_live_free_error|_three_live_ai_call|_three_live_free_string)$"
     # A slice that is only a few KB means the Rust build silently produced a stub.
     MIN_LIB_BYTES=$((256 * 1024))
 fi

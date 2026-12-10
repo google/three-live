@@ -2039,6 +2039,9 @@ function serializeScene(
   }
 
   const envIntensity = finUsd(scene.environmentIntensity, 1);
+  const aoBaked = Boolean(
+    (scene as {userData?: {__tlAOBaked?: boolean}}).userData?.__tlAOBaked,
+  );
   const gltf: any = {
     asset: {
       version: '2.0',
@@ -2046,6 +2049,7 @@ function serializeScene(
       extras: {
         environmentIntensity: envIntensity,
         ...(lights.length > 0 ? {lights} : {}),
+        ...(aoBaked ? {threeLiveAOBaked: true} : {}),
       },
     },
     scenes: [
@@ -3876,11 +3880,45 @@ function packMeshesToUSDZ(meshes: USDAMeshData[]): Uint8Array {
   return buildUSDZZip(entries);
 }
 
+/** Options for USDZ export (`sceneToUSDZ`, `glbToUSDZ`, `generateUSDZ`). */
+export interface USDZOptions extends ConvertAnimOptions {
+  /**
+   * Optional ambient occlusion mode (`'off' | 'auto' | 'bake' | 'gtao'`).
+   * Because RealityKit / AR Quick Look has no real-time GTAO pass, `'auto'`,
+   * `'bake'`, and `'gtao'` automatically bake static vertex AO into
+   * `primvars:displayColor` via `AOBaker` when the scene/GLB was not already
+   * baked.
+   */
+  ambientOcclusion?: 'off' | 'auto' | 'bake' | 'gtao';
+  /** Strength multiplier for baked AO (`0..2`, default `1.0`). */
+  ambientOcclusionIntensity?: number;
+  /** World-space AO radius in meters (`0.05..10`), or `'auto'` for `0.08 * sceneRadius`. */
+  ambientOcclusionRadius?: number | 'auto';
+}
+
+function shouldAutoBakeUSDZ(options?: USDZOptions): boolean {
+  const m =
+    typeof options?.ambientOcclusion === 'string'
+      ? options.ambientOcclusion.trim().toLowerCase()
+      : '';
+  return m === 'auto' || m === 'bake' || m === 'gtao';
+}
+
 /**
  * Directly compiles a Three.js Scene into Apple USDZ format with 64-byte alignment.
  */
-export function sceneToUSDZ(scene: Scene): Uint8Array {
-  return packMeshesToUSDZ(extractMeshesFromScene(scene));
+export function sceneToUSDZ(scene: Scene, options?: USDZOptions): Uint8Array {
+  const meshes = extractMeshesFromScene(scene, options);
+  const alreadyBaked = Boolean(
+    (scene as {userData?: {__tlAOBaked?: boolean}}).userData?.__tlAOBaked,
+  );
+  if (shouldAutoBakeUSDZ(options) && !alreadyBaked) {
+    getSharedRegistry().bakeUsdzMeshesAO?.(meshes, {
+      intensity: options?.ambientOcclusionIntensity,
+      radius: options?.ambientOcclusionRadius,
+    });
+  }
+  return packMeshesToUSDZ(meshes);
 }
 
 /**
@@ -3888,18 +3926,31 @@ export function sceneToUSDZ(scene: Scene): Uint8Array {
  */
 export function glbToUSDZ(
   glbOrBuffer: GLBData | ArrayBuffer | ArrayBufferView,
+  options?: USDZOptions,
 ): Uint8Array {
-  return packMeshesToUSDZ(extractMeshesFromGLB(toGLBData(glbOrBuffer)));
+  const glbData = toGLBData(glbOrBuffer);
+  const meshes = extractMeshesFromGLB(glbData);
+  const alreadyBaked = Boolean(glbData.gltf?.asset?.extras?.threeLiveAOBaked);
+  if (shouldAutoBakeUSDZ(options) && !alreadyBaked) {
+    getSharedRegistry().bakeUsdzMeshesAO?.(meshes, {
+      intensity: options?.ambientOcclusionIntensity,
+      radius: options?.ambientOcclusionRadius,
+    });
+  }
+  return packMeshesToUSDZ(meshes);
 }
 
 /**
  * Universal USDZ generator accepting either Scene, GLBData, or binary buffer.
  */
-export function generateUSDZ(source: SceneOrGLBSource): Uint8Array {
+export function generateUSDZ(
+  source: SceneOrGLBSource,
+  options?: USDZOptions,
+): Uint8Array {
   if (source && typeof (source as any).toUSDZ === 'function') {
-    return (source as any).toUSDZ();
+    return (source as any).toUSDZ(options);
   }
-  return glbToUSDZ(source as GLBData | ArrayBuffer | ArrayBufferView);
+  return glbToUSDZ(source as GLBData | ArrayBuffer | ArrayBufferView, options);
 }
 
 /**

@@ -17,7 +17,9 @@
 # ThreeLiveKernels.xcframework).
 _three_live_compile
 _three_live_compile_usdz
+_three_live_compile_usdz_with_ao
 _three_live_glb_to_usdz
+_three_live_glb_to_usdz_with_ao
 _three_live_free_buffer
 _three_live_free_error
 _three_live_ai_call

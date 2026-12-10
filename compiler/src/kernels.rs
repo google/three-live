@@ -1534,6 +1534,77 @@ pub unsafe extern "C" fn three_live_kernel_utf8_decode(
     })
 }
 
+/// Computes deterministic per-vertex ambient occlusion in `[0.0, 1.0]` for
+/// `query_pos_f32` / `query_norm_f32` against world-space occluders
+/// `(occ_pos_f32, occ_idx_u32)` via the shared flat-array 8-bin SAH BVH.
+///
+/// # Safety
+/// All non-empty `ThreeLiveKernelSlice` arguments must point to valid memory.
+#[cfg_attr(not(feature = "boa"), no_mangle)]
+pub unsafe extern "C" fn three_live_kernel_ao_bake(
+    occ_pos_f32: ThreeLiveKernelSlice,
+    occ_idx_u32: ThreeLiveKernelSlice,
+    query_pos_f32: ThreeLiveKernelSlice,
+    query_norm_f32: ThreeLiveKernelSlice,
+    samples: u32,
+    radius: f32,
+    bias: f32,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        let occ_pos_bytes = match occ_pos_f32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        let occ_idx_bytes = match occ_idx_u32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        let query_pos_bytes = match query_pos_f32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+        let query_norm_bytes = match query_norm_f32.as_bytes_capped(SECURITY_3D_MAX_HEAP_BYTES) {
+            Ok(b) => b,
+            Err(status) => return ThreeLiveKernelBuffer::err(status),
+        };
+
+        let occ_pos = bytes_to_f32_vec(occ_pos_bytes);
+        let occ_idx = bytes_to_u32_vec(occ_idx_bytes);
+        let query_pos = bytes_to_f32_vec(query_pos_bytes);
+        let query_norm = bytes_to_f32_vec(query_norm_bytes);
+
+        let q_verts = (query_pos.len() / 3).min(query_norm.len() / 3);
+        if q_verts == 0 {
+            return ThreeLiveKernelBuffer::empty_ok();
+        }
+        if q_verts > SECURITY_3D_MAX_VERTICES
+            || occ_pos.len() / 3 > SECURITY_3D_MAX_VERTICES
+            || occ_idx.len() > SECURITY_3D_MAX_INDICES
+        {
+            return ThreeLiveKernelBuffer::err(THREE_LIVE_KERNEL_ERR_QUOTA_EXCEEDED);
+        }
+
+        let eff_samples = samples.clamp(4, 128);
+        let eff_radius = if radius.is_finite() { radius.clamp(0.05, 10.0) } else { 0.6 };
+        let eff_bias = if bias.is_finite() { bias } else { (eff_radius * 0.01).max(0.002) };
+
+        let ao = crate::ao_bake::compute_vertex_ao_native(
+            &occ_pos,
+            &occ_idx,
+            &query_pos,
+            &query_norm,
+            eff_samples,
+            eff_radius,
+            eff_bias,
+        );
+        let mut out = Vec::with_capacity(ao.len() * 4);
+        for &v in &ao {
+            out.extend_from_slice(&v.to_ne_bytes());
+        }
+        ThreeLiveKernelBuffer::from_vec(out)
+    })
+}
+
 // =============================================================================================
 // Uniform C-ABI Dispatcher Trampolines & Descriptor Table
 // =============================================================================================
@@ -1887,13 +1958,40 @@ unsafe extern "C" fn invoke_utf8_decode(
     catch_kernel(|| three_live_kernel_utf8_decode(slice_at_raw(slices, slice_count, 0)))
 }
 
+unsafe extern "C" fn invoke_ao_bake(
+    scalars: *const f64,
+    scalar_count: usize,
+    slices: *const ThreeLiveKernelSlice,
+    slice_count: usize,
+) -> ThreeLiveKernelBuffer {
+    catch_kernel(|| {
+        let raw_samples = scalar_at_raw(scalars, scalar_count, 0, 32.0);
+        let samples =
+            if raw_samples.is_finite() { raw_samples.clamp(4.0, 128.0) as u32 } else { 32 };
+        let raw_radius = scalar_at_raw(scalars, scalar_count, 1, 0.6);
+        let radius = if raw_radius.is_finite() { raw_radius.clamp(0.05, 10.0) as f32 } else { 0.6 };
+        let default_bias = (radius as f64 * 0.01).max(0.002);
+        let raw_bias = scalar_at_raw(scalars, scalar_count, 2, default_bias);
+        let bias = if raw_bias.is_finite() { raw_bias as f32 } else { default_bias as f32 };
+        three_live_kernel_ao_bake(
+            slice_at_raw(slices, slice_count, 0),
+            slice_at_raw(slices, slice_count, 1),
+            slice_at_raw(slices, slice_count, 2),
+            slice_at_raw(slices, slice_count, 3),
+            samples,
+            radius,
+            bias,
+        )
+    })
+}
+
 macro_rules! cstr {
     ($s:literal) => {
         concat!($s, "\0").as_ptr() as *const c_char
     };
 }
 
-static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 24] = [
+static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 25] = [
     ThreeLiveKernelDescriptor {
         kernel_id: 1,
         name: cstr!("box"),
@@ -2086,6 +2184,14 @@ static KERNEL_DESCRIPTORS: [ThreeLiveKernelDescriptor; 24] = [
         fn_ptr: three_live_kernel_utf8_decode as *const c_void,
         invoke: invoke_utf8_decode,
     },
+    ThreeLiveKernelDescriptor {
+        kernel_id: 25,
+        name: cstr!("ao_bake"),
+        js_global_name: cstr!("__three_live_native_ao_bake__"),
+        signature: cstr!("(b,u32s,b,b,f,f,f)->f32"),
+        fn_ptr: three_live_kernel_ao_bake as *const c_void,
+        invoke: invoke_ao_bake,
+    },
 ];
 
 /// Returns a pointer to the static [`ThreeLiveKernelDescriptor`] table and writes its length to
@@ -2109,11 +2215,11 @@ mod tests {
     use std::ffi::CStr;
 
     #[test]
-    fn table_has_24_valid_descriptors_and_safe_deallocation() {
+    fn table_has_25_valid_descriptors_and_safe_deallocation() {
         assert_eq!(three_live_kernels_abi_version(), THREE_LIVE_KERNELS_ABI_VERSION);
         let mut count = 0usize;
         let ptr = unsafe { three_live_kernels_table(&mut count) };
-        assert_eq!(count, 24);
+        assert_eq!(count, 25);
         assert!(!ptr.is_null());
 
         let slice = unsafe { std::slice::from_raw_parts(ptr, count) };
@@ -2150,5 +2256,43 @@ mod tests {
         let err_buf = unsafe { three_live_kernel_utf8_encode(bogus) };
         assert_eq!(err_buf.status, THREE_LIVE_KERNEL_ERR_QUOTA_EXCEEDED);
         assert!(err_buf.data.is_null());
+
+        // C-ABI ao_bake darkens wall-floor crease relative to open floor
+        let pos: Vec<f32> = vec![
+            -1.0, 0.0, -1.0, 1.0, 0.0, -1.0, 1.0, 0.0, 1.0, -1.0, 0.0, 1.0, -1.0, 0.0, -1.0, 1.0,
+            0.0, -1.0, 1.0, 2.0, -1.0, -1.0, 2.0, -1.0,
+        ];
+        let idx: Vec<u32> = vec![0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7];
+        let q_pos: Vec<f32> = vec![0.0, 0.0, -0.95, 0.0, 0.0, 0.95];
+        let q_norm: Vec<f32> = vec![0.0, 1.0, 0.0, 0.0, 1.0, 0.0];
+        let to_bytes_f32 =
+            |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_ne_bytes()).collect() };
+        let to_bytes_u32 =
+            |v: &[u32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_ne_bytes()).collect() };
+        let pos_b = to_bytes_f32(&pos);
+        let idx_b = to_bytes_u32(&idx);
+        let qp_b = to_bytes_f32(&q_pos);
+        let qn_b = to_bytes_f32(&q_norm);
+        let ao_buf = unsafe {
+            three_live_kernel_ao_bake(
+                ThreeLiveKernelSlice { data: pos_b.as_ptr(), len: pos_b.len() },
+                ThreeLiveKernelSlice { data: idx_b.as_ptr(), len: idx_b.len() },
+                ThreeLiveKernelSlice { data: qp_b.as_ptr(), len: qp_b.len() },
+                ThreeLiveKernelSlice { data: qn_b.as_ptr(), len: qn_b.len() },
+                64,
+                0.8,
+                0.005,
+            )
+        };
+        assert_eq!(ao_buf.status, THREE_LIVE_KERNEL_OK);
+        assert_eq!(ao_buf.len, 8);
+        let ao_out = unsafe {
+            let bytes = std::slice::from_raw_parts(ao_buf.data, ao_buf.len);
+            let a0 = f32::from_ne_bytes(bytes[0..4].try_into().unwrap());
+            let a1 = f32::from_ne_bytes(bytes[4..8].try_into().unwrap());
+            three_live_kernel_free(ao_buf.data, ao_buf.capacity);
+            (a0, a1)
+        };
+        assert!(ao_out.0 < 0.75 && ao_out.1 > 0.95 && ao_out.0 < ao_out.1, "got {:?}", ao_out);
     }
 }

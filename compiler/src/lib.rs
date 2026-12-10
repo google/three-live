@@ -76,7 +76,7 @@ pub use usdz::*;
 mod boa_api {
     use std::cell::RefCell;
 
-    pub use crate::engine::{classify_script_error, ThreeEngine};
+    pub use crate::engine::{classify_script_error, ThreeEngine, UsdzAoMode, UsdzAoOptions};
     pub use crate::glb::read_glb;
     pub use crate::mcp::*;
     pub use crate::reference::{
@@ -269,10 +269,24 @@ pub fn transcode_three_to_usdz(script: &str) -> Result<Vec<u8>, String> {
     with_three_engine(|engine| engine.compile_usdz(script))
 }
 
+/// Transcodes a Three.js scene-building script into an Apple 64-byte aligned binary USDZ archive,
+/// optionally baking static vertex ambient occlusion into `primvars:displayColor`.
+#[cfg(feature = "boa")]
+pub fn transcode_three_to_usdz_with_ao(script: &str, ao: UsdzAoOptions) -> Result<Vec<u8>, String> {
+    with_three_engine(|engine| engine.compile_usdz_with_ao(script, ao))
+}
+
 /// Transcodes a binary glTF 2.0 (GLB) buffer into an Apple 64-byte aligned binary USDZ archive.
 #[cfg(feature = "boa")]
 pub fn transcode_glb_to_usdz(glb: &[u8]) -> Result<Vec<u8>, String> {
     with_three_engine(|engine| engine.glb_to_usdz(glb))
+}
+
+/// Transcodes a binary glTF 2.0 (GLB) buffer into an Apple 64-byte aligned binary USDZ archive,
+/// optionally baking static vertex ambient occlusion into `primvars:displayColor`.
+#[cfg(feature = "boa")]
+pub fn transcode_glb_to_usdz_with_ao(glb: &[u8], ao: UsdzAoOptions) -> Result<Vec<u8>, String> {
+    with_three_engine(|engine| engine.glb_to_usdz_with_ao(glb, ao))
 }
 
 /// Returns `true` when `source` or `filename` looks like an HTML document containing

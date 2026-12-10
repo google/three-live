@@ -180,6 +180,39 @@ final class ThreeCompilerTests: XCTestCase {
     XCTAssertEqual(Array(usdz.prefix(4)), Self.zipMagic)
   }
 
+  func testAutomaticUSDZAmbientOcclusionBaking() async throws {
+    let cornerScript = """
+      const floor = new THREE.Mesh(
+        new THREE.BoxGeometry(4, 0.2, 4),
+        new THREE.MeshStandardMaterial({ color: 0xffffff })
+      );
+      floor.position.set(0, -0.1, 0);
+      const wall = new THREE.Mesh(
+        new THREE.BoxGeometry(4, 2, 0.2),
+        new THREE.MeshStandardMaterial({ color: 0xffffff })
+      );
+      wall.position.set(0, 1.0, -1.9);
+      scene.add(floor, wall);
+      """
+
+    let usdzOff = try await ThreeCompiler.compileUSDZ(cornerScript, ambientOcclusion: .off)
+    let offStr = String(decoding: usdzOff, as: UTF8.self)
+    XCTAssertFalse(offStr.contains("primvars:displayColor"))
+
+    let usdzAuto = try await ThreeCompiler.compileUSDZ(cornerScript, ambientOcclusion: .auto)
+    XCTAssertEqual(Array(usdzAuto.prefix(4)), Self.zipMagic)
+    let autoStr = String(decoding: usdzAuto, as: UTF8.self)
+    XCTAssertTrue(autoStr.contains("primvars:displayColor"))
+    XCTAssertTrue(autoStr.contains("DisplayColorReader"))
+
+    let glb = try await ThreeCompiler.compile(cornerScript)
+    let glbUsdzAuto = try await ThreeCompiler.glbToUSDZ(glb, ambientOcclusion: .auto)
+    XCTAssertEqual(Array(glbUsdzAuto.prefix(4)), Self.zipMagic)
+    let glbAutoStr = String(decoding: glbUsdzAuto, as: UTF8.self)
+    XCTAssertTrue(glbAutoStr.contains("primvars:displayColor"))
+    XCTAssertTrue(glbAutoStr.contains("DisplayColorReader"))
+  }
+
   // MARK: - Failure paths
 
   func testCompileRejectsMalformedScript() async throws {

@@ -19,6 +19,12 @@
  */
 
 /** Options for `AOBaker.bake(scene, options)`. */
+import {
+  mat4Create,
+  mat4FromRotationTranslationScale,
+  mat4Multiply,
+} from './math';
+
 export interface AOBakeOptions {
   /** Cosine-weighted hemisphere ray samples per vertex (`4..128`, default `32`). */
   samples?: number;
@@ -1129,6 +1135,19 @@ export function installAOBakerExtension(threeNs?: any, reg?: any) {
       }
     }
 
+    if (scene && typeof scene === 'object') {
+      if (!scene.userData || typeof scene.userData !== 'object') {
+        try {
+          scene.userData = {};
+        } catch {}
+      }
+      try {
+        if (scene.userData && typeof scene.userData === 'object') {
+          scene.userData.__tlAOBaked = true;
+        }
+      } catch {}
+    }
+
     return {
       meshCount: extracted.length,
       vertexCount: flatVertCount,
@@ -1156,7 +1175,13 @@ export function installAOBakerExtension(threeNs?: any, reg?: any) {
       // THREE proxy delegates reads to reg.authorNamespace.
     }
   }
-  return {AOBaker, bakeSceneAO, computeVertexAO, subdivideGeometryAdaptive};
+  return {
+    AOBaker,
+    bakeSceneAO,
+    computeVertexAO,
+    subdivideGeometryAdaptive,
+    extractWorldMeshData,
+  };
 }
 
 const defaultExports = installAOBakerExtension();
@@ -1167,3 +1192,209 @@ export const bakeSceneAO = defaultExports.bakeSceneAO;
 export const computeVertexAO = defaultExports.computeVertexAO;
 export const subdivideGeometryAdaptive =
   defaultExports.subdivideGeometryAdaptive;
+
+function localUsdaMat4(
+  // tslint:disable-next-line:no-any
+  node: any,
+): Float32Array {
+  const q = node.rotation as ArrayLike<number> | undefined;
+  let qx = q ? Number(q[0]) || 0 : 0;
+  let qy = q ? Number(q[1]) || 0 : 0;
+  let qz = q ? Number(q[2]) || 0 : 0;
+  let qw = q ? (Number.isFinite(Number(q[3])) ? Number(q[3]) : 1) : 1;
+  const qLen = Math.hypot(qx, qy, qz, qw);
+  if (qLen > 1e-8) {
+    qx /= qLen;
+    qy /= qLen;
+    qz /= qLen;
+    qw /= qLen;
+  } else {
+    qx = qy = qz = 0;
+    qw = 1;
+  }
+  const t = node.translation as ArrayLike<number> | undefined;
+  const s = node.scale as ArrayLike<number> | undefined;
+  return mat4FromRotationTranslationScale(
+    mat4Create(),
+    [qx, qy, qz, qw],
+    [t ? Number(t[0]) || 0 : 0, t ? Number(t[1]) || 0 : 0, t ? Number(t[2]) || 0 : 0],
+    [
+      s && Number.isFinite(Number(s[0])) ? Number(s[0]) : 1,
+      s && Number.isFinite(Number(s[1])) ? Number(s[1]) : 1,
+      s && Number.isFinite(Number(s[2])) ? Number(s[2]) : 1,
+    ],
+  );
+}
+
+// tslint:disable-next-line:no-any Dynamic XR traits inspection.
+function isDynamicUsdaNode(node: any): boolean {
+  if (node.timeSamples?.times?.length > 0) return true;
+  const xr = node.xrTraits;
+  if (!xr || typeof xr !== 'object') return false;
+  if (xr.grabbable === true) return true;
+  if (typeof xr.grab === 'string' && xr.grab && xr.grab !== 'none') return true;
+  if (xr.grab && typeof xr.grab === 'object' && xr.grab.enabled !== false) return true;
+  if (xr.follow && xr.follow !== 'none') return true;
+  if (xr.orbit && xr.orbit !== 'none') return true;
+  const rb = xr.rigidBody ?? xr.physics;
+  if (rb === 'dynamic') return true;
+  return Boolean(
+    rb && typeof rb === 'object' && rb.enabled !== false && (rb.body ?? rb.mode) === 'dynamic',
+  );
+}
+
+// tslint:disable-next-line:no-any Dynamic USDAMeshData node.
+function wrapUsdaGeo(mesh: any) {
+  const mk = (arr: Float32Array | undefined, itemSize: number) =>
+    arr && arr.length > 0
+      ? {array: arr, itemSize, count: Math.floor(arr.length / itemSize)}
+      : undefined;
+  return {
+    get index() {
+      return mesh.indices
+        ? {array: mesh.indices, itemSize: 1, count: mesh.indices.length}
+        : undefined;
+    },
+    setIndex(arr: Uint16Array | Uint32Array) {
+      mesh.indices = arr;
+    },
+    getAttribute(name: string) {
+      if (name === 'position') return mk(mesh.positions, 3);
+      if (name === 'normal') return mk(mesh.normals, 3);
+      if (name === 'uv') return mk(mesh.uvs, 2);
+      if (name === 'color') return mk(mesh.colors, 3);
+      return undefined;
+    },
+    // tslint:disable-next-line:no-any
+    setAttribute(name: string, attr: any) {
+      const arr = attr?.array;
+      if (!arr) return;
+      if (name === 'position') mesh.positions = arr;
+      else if (name === 'normal') mesh.normals = arr;
+      else if (name === 'uv') mesh.uvs = arr;
+      else if (name === 'color') mesh.colors = arr;
+    },
+  };
+}
+
+/**
+ * Automatically bakes static vertex AO into `USDAMeshData` `colors`
+ * (`primvars:displayColor`) during iOS/visionOS USDZ export/transcoding.
+ * Tree-shaken out of `three-live-lighting.min.js`; registered by
+ * `three-live-compiler-bundle` so native iOS/visionOS & CLI get automatic AO.
+ */
+export function bakeUsdzMeshesAO(
+  // tslint:disable-next-line:no-any Dynamic USDAMeshData hierarchy.
+  meshes: any[],
+  options?: {intensity?: number; radius?: number | 'auto'},
+): void {
+  if (!Array.isArray(meshes) || meshes.length === 0) return;
+  const rawInt = Number(options?.intensity);
+  const intensity = Number.isFinite(rawInt) ? Math.max(0, Math.min(2, rawInt)) : 1.0;
+  if (intensity <= 0) return;
+
+  const ident = mat4Create();
+  // tslint:disable-next-line:no-any
+  const collected: Array<{mesh: any; matrix: Float32Array; geo: any}> = [];
+  // tslint:disable-next-line:no-any
+  const walk = (node: any, parentMat: Float32Array) => {
+    if (!node || node.invisible === true || isDynamicUsdaNode(node)) return;
+    const worldMat =
+      node.translation || node.rotation || node.scale
+        ? mat4Multiply(mat4Create(), parentMat, localUsdaMat4(node))
+        : parentMat;
+    if (
+      !node.isXform &&
+      node.positions?.length >= 9 &&
+      node.indices?.length >= 3 &&
+      (node.opacity === undefined || node.opacity >= 0.99)
+    ) {
+      collected.push({mesh: node, matrix: worldMat, geo: wrapUsdaGeo(node)});
+    }
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) walk(child, worldMat);
+    }
+  };
+  for (const root of meshes) walk(root, ident);
+  if (collected.length === 0) return;
+
+  let totalVerts = 0;
+  for (const item of collected) totalVerts += Math.floor(item.mesh.positions.length / 3);
+  for (const item of collected) {
+    if (totalVerts >= 100000) break;
+    const before = Math.floor(item.mesh.positions.length / 3);
+    if (subdivideGeometryAdaptive(item.geo, item.matrix, 0.35, 3, before + Math.max(0, 100000 - totalVerts))) {
+      totalVerts += Math.max(0, Math.floor(item.mesh.positions.length / 3) - before);
+    }
+  }
+
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const extracted: Array<{
+    // tslint:disable-next-line:no-any
+    mesh: any;
+    wPos: Float32Array;
+    wNorm: Float32Array;
+    idx: Uint32Array;
+    vCount: number;
+    vertOffset: number;
+  }> = [];
+  let flatVertCount = 0;
+  let flatIdxCount = 0;
+  for (const item of collected) {
+    const data = defaultExports.extractWorldMeshData(item.geo, item.matrix);
+    if (!data) continue;
+    for (let i = 0; i < data.wPos.length; i += 3) {
+      const wx = data.wPos[i], wy = data.wPos[i + 1], wz = data.wPos[i + 2];
+      if (wx < minX) minX = wx;
+      if (wx > maxX) maxX = wx;
+      if (wy < minY) minY = wy;
+      if (wy > maxY) maxY = wy;
+      if (wz < minZ) minZ = wz;
+      if (wz > maxZ) maxZ = wz;
+    }
+    extracted.push({mesh: item.mesh, ...data, vertOffset: flatVertCount});
+    flatVertCount += data.vCount;
+    flatIdxCount += data.idx.length;
+  }
+  if (flatVertCount === 0 || flatIdxCount < 3) return;
+
+  const sceneRadius = Number.isFinite(minX)
+    ? Math.max(0.1, 0.5 * Math.hypot(maxX - minX, maxY - minY, maxZ - minZ))
+    : 1.0;
+  const rawRad = options?.radius;
+  const radius =
+    typeof rawRad === 'number' && Number.isFinite(rawRad) && rawRad > 0
+      ? Math.max(0.05, Math.min(10, rawRad))
+      : Math.max(0.05, Math.min(1.5, sceneRadius * 0.08));
+
+  const allPos = new Float32Array(flatVertCount * 3);
+  const allNorm = new Float32Array(flatVertCount * 3);
+  const allIdx = new Uint32Array(flatIdxCount);
+  let iOff = 0;
+  for (const e of extracted) {
+    allPos.set(e.wPos, e.vertOffset * 3);
+    allNorm.set(e.wNorm, e.vertOffset * 3);
+    for (let k = 0; k < e.idx.length; k++) allIdx[iOff++] = e.idx[k] + e.vertOffset;
+  }
+
+  const {ao} = computeVertexAO(allPos, allIdx, allPos, allNorm, 32, radius);
+  for (const e of extracted) {
+    const m = e.mesh;
+    const vc = e.vCount;
+    const existingCol = m.colors?.length === vc * 3 ? (m.colors as Float32Array) : null;
+    const baseCol = Array.isArray(m.color) && m.color.length >= 3 ? m.color : [1, 1, 1];
+    const baked = new Float32Array(vc * 3);
+    for (let i = 0; i < vc; i++) {
+      const f = Math.max(0, Math.min(1, 1 - intensity * (1 - ao[e.vertOffset + i])));
+      baked[i * 3] = (existingCol ? existingCol[i * 3] : baseCol[0]) * f;
+      baked[i * 3 + 1] = (existingCol ? existingCol[i * 3 + 1] : baseCol[1]) * f;
+      baked[i * 3 + 2] = (existingCol ? existingCol[i * 3 + 2] : baseCol[2]) * f;
+    }
+    m.colors = baked;
+    if (!m.textures?.[0]) {
+      const curMat = typeof m.materialName === 'string' && m.materialName ? m.materialName : 'DefaultMaterial';
+      if (!curMat.endsWith('_vc')) m.materialName = `${curMat}_vc`;
+    }
+  }
+}

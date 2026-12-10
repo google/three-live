@@ -83,9 +83,15 @@ final class ThreeLiveKernelsTests: XCTestCase {
 
   func testKernelsCAbiTableAndUniformBoxInvocation() throws {
     XCTAssertEqual(ThreeLiveKernels.abiVersion, UInt32(THREE_LIVE_KERNELS_ABI_VERSION))
-    XCTAssertEqual(ThreeLiveKernels.kernelCount, 24)
+    XCTAssertEqual(ThreeLiveKernels.kernelCount, 25)
 
     let boxDesc = try XCTUnwrap(ThreeLiveKernels.descriptor(named: "box"))
+    let aoDesc = try XCTUnwrap(ThreeLiveKernels.descriptor(named: "ao_bake"))
+    XCTAssertEqual(aoDesc.kernel_id, 25)
+    let aoGlobalName = try XCTUnwrap(aoDesc.js_global_name)
+    let aoSig = try XCTUnwrap(aoDesc.signature)
+    XCTAssertEqual(String(cString: aoGlobalName), "__three_live_native_ao_bake__")
+    XCTAssertEqual(String(cString: aoSig), "(b,u32s,b,b,f,f,f)->f32")
     let invokeFn = try XCTUnwrap(boxDesc.invoke)
 
     let scalars: [Double] = [2.0, 3.0, 4.0]

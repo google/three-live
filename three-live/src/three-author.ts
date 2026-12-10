@@ -2935,9 +2935,9 @@ export class Scene extends Object3D {
     return sceneToGLB(this);
   }
 
-  public toUSDZ(): Uint8Array {
+  public toUSDZ(options?: import('./three-convert').USDZOptions): Uint8Array {
     SceneQuotaValidator.validate(this);
-    return sceneToUSDZ(this);
+    return sceneToUSDZ(this, options);
   }
 
   public getMeshTransforms(): Map<string | number, Float32Array> {

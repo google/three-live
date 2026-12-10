@@ -59,14 +59,42 @@ public protocol ThreeCompilerBackend: Sendable {
   /// Synchronously compiles a Three.js scene script into 64-byte aligned binary USDZ `Data`.
   func compileToUSDZSync(_ script: String) throws -> Data
 
+  /// Synchronously compiles a Three.js scene script into 64-byte aligned binary USDZ `Data`,
+  /// optionally auto-baking static vertex AO into `primvars:displayColor`.
+  func compileToUSDZSync(
+    _ script: String,
+    ambientOcclusion: XRAmbientOcclusionOptions
+  ) throws -> Data
+
   /// Asynchronously compiles a Three.js scene script into 64-byte aligned binary USDZ `Data`.
   func compileToUSDZ(_ script: String) async throws -> Data
+
+  /// Asynchronously compiles a Three.js scene script into 64-byte aligned binary USDZ `Data`,
+  /// optionally auto-baking static vertex AO into `primvars:displayColor`.
+  func compileToUSDZ(
+    _ script: String,
+    ambientOcclusion: XRAmbientOcclusionOptions
+  ) async throws -> Data
 
   /// Synchronously transcodes binary GLB `Data` into 64-byte aligned binary USDZ `Data`.
   func glbToUSDZSync(_ glbData: Data) throws -> Data
 
+  /// Synchronously transcodes binary GLB `Data` into 64-byte aligned binary USDZ `Data`,
+  /// optionally auto-baking static vertex AO into `primvars:displayColor`.
+  func glbToUSDZSync(
+    _ glbData: Data,
+    ambientOcclusion: XRAmbientOcclusionOptions
+  ) throws -> Data
+
   /// Asynchronously transcodes binary GLB `Data` into 64-byte aligned binary USDZ `Data`.
   func glbToUSDZ(_ glbData: Data) async throws -> Data
+
+  /// Asynchronously transcodes binary GLB `Data` into 64-byte aligned binary USDZ `Data`,
+  /// optionally auto-baking static vertex AO into `primvars:displayColor`.
+  func glbToUSDZ(
+    _ glbData: Data,
+    ambientOcclusion: XRAmbientOcclusionOptions
+  ) async throws -> Data
 
   /// Executes one AI scene-editing / selection / texture / voice JSON protocol request.
   ///
@@ -81,15 +109,47 @@ extension ThreeCompilerBackend {
     }
   }
 
+  public func compileToUSDZSync(
+    _ script: String,
+    ambientOcclusion: XRAmbientOcclusionOptions
+  ) throws -> Data {
+    try compileToUSDZSync(script)
+  }
+
   public func compileToUSDZ(_ script: String) async throws -> Data {
     try await ThreeCompiler.offloadToCompilerThread {
       try compileToUSDZSync(script)
     }
   }
 
+  public func compileToUSDZ(
+    _ script: String,
+    ambientOcclusion: XRAmbientOcclusionOptions
+  ) async throws -> Data {
+    try await ThreeCompiler.offloadToCompilerThread {
+      try compileToUSDZSync(script, ambientOcclusion: ambientOcclusion)
+    }
+  }
+
+  public func glbToUSDZSync(
+    _ glbData: Data,
+    ambientOcclusion: XRAmbientOcclusionOptions
+  ) throws -> Data {
+    try glbToUSDZSync(glbData)
+  }
+
   public func glbToUSDZ(_ glbData: Data) async throws -> Data {
     try await ThreeCompiler.offloadToCompilerThread {
       try glbToUSDZSync(glbData)
+    }
+  }
+
+  public func glbToUSDZ(
+    _ glbData: Data,
+    ambientOcclusion: XRAmbientOcclusionOptions
+  ) async throws -> Data {
+    try await ThreeCompiler.offloadToCompilerThread {
+      try glbToUSDZSync(glbData, ambientOcclusion: ambientOcclusion)
     }
   }
 }
@@ -330,17 +390,27 @@ public enum ThreeCompiler {
   public static func compileUSDZ(
     _ script: String,
     capabilities: ThreeLiveCapabilities? = nil,
-    onCapabilityDenied: (@Sendable (CapabilityDeniedEvent) -> Void)? = nil
+    onCapabilityDenied: (@Sendable (CapabilityDeniedEvent) -> Void)? = nil,
+    ambientOcclusion: XRAmbientOcclusionOptions = .off
   ) async throws -> Data {
     try requireScriptsCapability(capabilities, onCapabilityDenied: onCapabilityDenied)
     _ = try validateNullFreeUTF8(script)
+    if ambientOcclusion.mode.shouldBakeForUSDZ {
+      return try await requireBackend().compileToUSDZ(script, ambientOcclusion: ambientOcclusion)
+    }
     return try await requireBackend().compileToUSDZ(script)
   }
 
   /// Transcodes binary GLB `Data` directly into 64-byte aligned binary USDZ `Data`.
-  public static func glbToUSDZ(_ glbData: Data) async throws -> Data {
+  public static func glbToUSDZ(
+    _ glbData: Data,
+    ambientOcclusion: XRAmbientOcclusionOptions = .off
+  ) async throws -> Data {
     guard !glbData.isEmpty else {
       throw ThreeCompilerError.compilationFailed("Null or empty GLB data provided")
+    }
+    if ambientOcclusion.mode.shouldBakeForUSDZ {
+      return try await requireBackend().glbToUSDZ(glbData, ambientOcclusion: ambientOcclusion)
     }
     return try await requireBackend().glbToUSDZ(glbData)
   }
@@ -371,17 +441,27 @@ public enum ThreeCompiler {
   public static func compileUSDZSync(
     _ script: String,
     capabilities: ThreeLiveCapabilities? = nil,
-    onCapabilityDenied: ((CapabilityDeniedEvent) -> Void)? = nil
+    onCapabilityDenied: ((CapabilityDeniedEvent) -> Void)? = nil,
+    ambientOcclusion: XRAmbientOcclusionOptions = .off
   ) throws -> Data {
     try requireScriptsCapability(capabilities, onCapabilityDenied: onCapabilityDenied)
     _ = try validateNullFreeUTF8(script)
+    if ambientOcclusion.mode.shouldBakeForUSDZ {
+      return try requireBackend().compileToUSDZSync(script, ambientOcclusion: ambientOcclusion)
+    }
     return try requireBackend().compileToUSDZSync(script)
   }
 
   /// Synchronous GLB to USDZ transcoding entry point. Safe to call from background threads.
-  public static func glbToUSDZSync(_ glbData: Data) throws -> Data {
+  public static func glbToUSDZSync(
+    _ glbData: Data,
+    ambientOcclusion: XRAmbientOcclusionOptions = .off
+  ) throws -> Data {
     guard !glbData.isEmpty else {
       throw ThreeCompilerError.compilationFailed("Null or empty GLB data provided")
+    }
+    if ambientOcclusion.mode.shouldBakeForUSDZ {
+      return try requireBackend().glbToUSDZSync(glbData, ambientOcclusion: ambientOcclusion)
     }
     return try requireBackend().glbToUSDZSync(glbData)
   }
