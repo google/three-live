@@ -899,4 +899,84 @@ check(
   interactivityPlugin.onDestroy!(null as any, viewer);
 }
 
+// 14. Click-to-glide brief subtle floor ring overlay lifecycle
+{
+  const floor = makeGpuMesh('Floor', new THREE.BoxGeometry(10, 0.2, 10), {ty: -0.1});
+  const {host, viewer} = makeMockHost(
+    {navigation: 'walkthrough', 'camera-start': '0 0 2'},
+    [floor],
+    6,
+  );
+  let appendedRing: any = null;
+  let removedRing = false;
+  let projCalls = 0;
+  viewer.projectPointToScreen = (pt: [number, number, number]) => {
+    projCalls++;
+    return {x: 320 + pt[0] * 40, y: 240 + pt[2] * 20, z: 0.5, visible: true};
+  };
+  (host as any).appendChild = (el: any) => {
+    appendedRing = el;
+    return el;
+  };
+  const origDoc = (globalThis as any).document;
+  (globalThis as any).document = {
+    pointerLockElement: null,
+    createElement: (tag: string) => {
+      const attrs = new Map<string, string>();
+      return {
+        tagName: tag.toUpperCase(),
+        style: {} as Record<string, string>,
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        remove: () => {
+          removedRing = true;
+        },
+      };
+    },
+  };
+  try {
+    walkthroughPlugin.onElementConnected!(host);
+    walkthroughPlugin.onLoadModel!(viewer);
+    const ctrl = host.walkthroughController!;
+    viewer.setPickHit({
+      meshIndex: 0,
+      meshName: 'Floor',
+      nodeIndex: -1,
+      hitPoint: [1.5, 0, -1.0],
+      normal: [0, 1, 0],
+    });
+    (ctrl as any).onPointerDown({
+      pointerType: 'mouse',
+      pointerId: 7,
+      clientX: 200,
+      clientY: 200,
+      target: viewer.canvas,
+    });
+    (ctrl as any).onPointerUp({
+      pointerType: 'mouse',
+      pointerId: 7,
+      clientX: 200,
+      clientY: 200,
+      target: viewer.canvas,
+    });
+    check(
+      appendedRing !== null &&
+        appendedRing.getAttribute('data-tl-walkthrough-ring') === '' &&
+        projCalls >= 1 &&
+        String(appendedRing.style.transform).includes('380.0px'),
+      'Click-to-glide spawns projected subtle floor ring overlay on walkable floor click',
+    );
+    // Advance frames past 0.45s duration -> ring fades out and removes itself cleanly
+    for (let i = 0; i < 6; i++) walkthroughPlugin.onUpdate!(viewer, 0.1);
+    check(
+      removedRing && (ctrl as any).ringEl === null && (ctrl as any).glideRing === null,
+      'Click-to-glide floor ring fades out and removes DOM overlay after duration',
+    );
+    walkthroughPlugin.onElementDisconnected!(host);
+  } finally {
+    if (origDoc === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = origDoc;
+  }
+}
+
 console.log(`\n🏆 walkthrough_test: ${passed} assertions passed.`);
