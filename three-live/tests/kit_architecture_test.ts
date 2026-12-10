@@ -2056,6 +2056,162 @@ for (const [name, fn] of [
       `createDoorGroup linkedLeaves shares toggle state across sibling leaves, isolates same-named rigs, and skips fixed slider panels (vars=${toggleVars.length})`,
     );
   }
+
+  // --- WallNetworkGeometry & buildWallNetwork ---
+  {
+    const lNet = new Arch.WallNetworkGeometry({
+      walls: [
+        {start: [0, 0], end: [4, 0]},
+        {start: [4, 0], end: [4, 3]},
+      ],
+    });
+    auditGeometry(lNet, 'WallNetworkGeometry 90-deg L-corner', {
+      expectWatertight: true,
+    });
+
+    const roomNet = new Arch.WallNetworkGeometry({
+      defaultHeight: 2.8,
+      defaultThickness: 0.2,
+      baseboardHeight: 0.12,
+      walls: [
+        {
+          id: 'south',
+          start: [0, 0],
+          end: [5, 0],
+          openings: [{x: 0, y: 0, width: 0.95, height: 2.1}],
+        },
+        {
+          id: 'east',
+          start: [5, 0],
+          end: [5, 4],
+          openings: [{x: 0, y: 0.9, width: 1.2, height: 1.2, arch: 'semicircular'}],
+        },
+        {id: 'north', start: [5, 4], end: [0, 4]},
+        {id: 'west', start: [0, 4], end: [0, 0]},
+      ],
+    });
+    auditGeometry(roomNet, 'WallNetworkGeometry closed room + openings + baseboards', {
+      expectWatertight: true,
+    });
+
+    // T-junction with mixed thicknesses AND mixed heights (2.8m main wall + 1.1m shower pony wall)
+    const tNet = new Arch.WallNetworkGeometry({
+      walls: [
+        {id: 'main', start: [0, 0], end: [6, 0], thickness: 0.24, height: 2.8},
+        {id: 'pony', start: [3, 0], end: [3, 2.5], thickness: 0.12, height: 1.1},
+      ],
+    });
+    auditGeometry(tNet, 'WallNetworkGeometry mixed-thickness mixed-height T-junction', {
+      expectWatertight: true,
+    });
+
+    // X-intersection (4-way crossing) + opening on split wall
+    const xNet = new Arch.WallNetworkGeometry({
+      walls: [
+        {
+          id: 'ew',
+          start: [0, 2],
+          end: [6, 2],
+          openings: [{x: -1.5, y: 0, width: 0.9, height: 2.1}],
+        },
+        {id: 'ns', start: [3, 0], end: [3, 4], thickness: 0.16},
+      ],
+    });
+    auditGeometry(xNet, 'WallNetworkGeometry X-intersection + split opening', {
+      expectWatertight: true,
+    });
+
+    // Acute 35-deg corner hitting miterLimit bevel fallback
+    const acuteNet = new Arch.WallNetworkGeometry({
+      miterLimit: 1.8,
+      walls: [
+        {start: [0, 0], end: [3, 0], thickness: 0.2},
+        {start: [0, 0], end: [2.5, 1.75], thickness: 0.2},
+      ],
+    });
+    auditGeometry(acuteNet, 'WallNetworkGeometry acute corner miterLimit bevel', {
+      expectWatertight: true,
+    });
+
+    // Opening colliding with a junction emits structured warning without breaking watertightness
+    const warnNet = new Arch.WallNetworkGeometry({
+      walls: [
+        {
+          id: 'short_wing',
+          start: [0, 0],
+          end: [2, 0],
+          openings: [{x: -0.95, y: 0, width: 0.9, height: 2.1}],
+        },
+        {id: 'cross', start: [0, 0], end: [0, 2]},
+      ],
+    });
+    auditGeometry(warnNet, 'WallNetworkGeometry colliding opening safely skipped', {
+      expectWatertight: true,
+    });
+    assert(
+      Array.isArray(warnNet.userData?.warnings) &&
+        warnNet.userData.warnings.length >= 1,
+      'WallNetworkGeometry records warning when an opening overlaps a junction trim',
+    );
+
+    // buildWallNetwork returns a Group with 3-slot materials and exports cleanly to GLB
+    const netScene = new Scene();
+    const netGroup = Arch.buildWallNetwork(
+      {
+        levelY: 3.0,
+        walls: [
+          {start: [0, 0], end: [4, 0]},
+          {start: [4, 0], end: [4, 3]},
+          {start: [2, 0], end: [2, 3]},
+        ],
+      },
+      [
+        new MeshStandardMaterial({color: 0xe2e8f0}),
+        new MeshStandardMaterial({color: 0xf8fafc}),
+        new MeshStandardMaterial({color: 0x94a3b8}),
+      ],
+    );
+    netScene.add(netGroup);
+    const netGlb = sceneToGLB(netScene);
+    assert(
+      netGlb instanceof Uint8Array &&
+        netGlb.byteLength > 200 &&
+        Math.abs(netGroup.children[0].geometry.boundingBox.min.y - 3.0) < 1e-4,
+      'buildWallNetwork honors levelY, 3-entry materials, and exports to GLB',
+    );
+
+    // Additional edge cases: collinear mixed-thickness transition, 3-way 120-deg Y-junction,
+    // cornices + baseboards together, and empty/degenerate walls safety.
+    const colNet = new Arch.WallNetworkGeometry({
+      walls: [
+        {start: [0, 0], end: [3, 0], thickness: 0.3, height: 2.8},
+        {start: [3, 0], end: [6, 0], thickness: 0.14, height: 2.4},
+      ],
+    });
+    auditGeometry(colNet, 'WallNetworkGeometry collinear mixed-thickness mixed-height', {
+      expectWatertight: true,
+    });
+
+    const yNet = new Arch.WallNetworkGeometry({
+      baseboardHeight: 0.1,
+      corniceHeight: 0.12,
+      walls: [
+        {start: [0, 0], end: [2, 0]},
+        {start: [0, 0], end: [-1, 1.732]},
+        {start: [0, 0], end: [-1, -1.732]},
+      ],
+    });
+    auditGeometry(yNet, 'WallNetworkGeometry 3-way 120-deg Y-junction + baseboards & cornices', {
+      expectWatertight: true,
+    });
+
+    const emptyNet = new Arch.WallNetworkGeometry({walls: []});
+    assert(
+      emptyNet.getAttribute('position').array.length === 0 &&
+        emptyNet.index.array.length === 0,
+      'WallNetworkGeometry handles empty wall list safely',
+    );
+  }
 }
 
 console.log(

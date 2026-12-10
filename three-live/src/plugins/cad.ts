@@ -112,6 +112,21 @@ export interface SweepGeometryOptions {
   taper?: number | [number, number];
   /** Optional initial reference up vector `[x, y, z]` or `Vector3` for the Bishop frame. */
   up?: {x: number; y: number; z: number} | [number, number, number];
+  /**
+   * Corner join style along polyline/curve paths:
+   * - `'smooth'` (default): smooth Catmull-Rom / Bishop sweep
+   * - `'miter'`: sharp exact planar/3D bisector miter joints (falls back to bevel above `miterLimit`)
+   * - `'bevel'`: flat chamfered corner joins with inner-edge pullback
+   */
+  join?: 'smooth' | 'miter' | 'bevel';
+  /** Maximum miter stretch ratio `1 / cos(turn/2)` before falling back to bevel (default `4`). */
+  miterLimit?: number;
+  /**
+   * UV parameterization: `'bbox'` (default, normalized `[0..1]`) or `'world'`
+   * (1:1 world-meter perimeter × spine arc length, matching `ExtrudeGeometry`
+   * and `WallGeometry`).
+   */
+  uvGenerator?: 'bbox' | 'world';
 }
 
 /**
@@ -1286,6 +1301,94 @@ export function installCadExtension(threeNs: any, reg?: any): any {
     return sh;
   }
 
+  // Parallel-transports `(N, B)` along a sequence of unit tangents aligned with
+  // `upInput`, untwisting closed-loop holonomy when `closed` is true.
+  // When `wrapLastToFirst` is true, `tangents` has one tangent per segment
+  // (length N, no duplicate end entry) and closes from `N-1` back to `0`.
+  function transportBishopSeries(
+    // tslint:disable-next-line:no-any Dynamic Vector3 list.
+    tangents: any[],
+    closed: boolean,
+    upInput?: unknown,
+    wrapLastToFirst = false,
+  ): {
+    // tslint:disable-next-line:no-any Dynamic Vector3 list.
+    normals: any[];
+    // tslint:disable-next-line:no-any Dynamic Vector3 list.
+    binormals: any[];
+  } {
+    const t0 = tangents[0];
+    const up = new Vector3(0, 1, 0);
+    if (Array.isArray(upInput) && upInput.length >= 3) {
+      up.set(num(upInput[0], 0), num(upInput[1], 1), num(upInput[2], 0));
+    } else if (upInput && typeof upInput === 'object') {
+      const uo = upInput as {x?: unknown; y?: unknown; z?: unknown};
+      up.set(num(uo.x, 0), num(uo.y, 1), num(uo.z, 0));
+    }
+    if (up.length() < 1e-6) up.set(0, 1, 0);
+    else up.normalize();
+    if (Math.abs(up.dot(t0)) > 0.95) {
+      if (Math.abs(t0.y) < 0.9) up.set(0, 1, 0);
+      else if (Math.abs(t0.z) < 0.9) up.set(0, 0, 1);
+      else up.set(1, 0, 0);
+    }
+    const b0 = up.clone().addScaledVector(t0, -up.dot(t0)).normalize();
+    const n0 = new Vector3().crossVectors(b0, t0).normalize();
+    // tslint:disable-next-line:no-any
+    const normals: any[] = [n0];
+    // tslint:disable-next-line:no-any
+    const binormals: any[] = [b0];
+    const axis = new Vector3();
+    const cross = new Vector3();
+    // tslint:disable-next-line:no-any
+    const step = (prevT: any, currT: any, prevB: any) => {
+      axis.crossVectors(prevT, currT);
+      const s = axis.length();
+      const c = Math.max(-1, Math.min(1, prevT.dot(currT)));
+      const b = prevB.clone();
+      if (s > 1e-7) {
+        axis.multiplyScalar(1 / s);
+        cross.crossVectors(axis, prevB);
+        b.multiplyScalar(c)
+          .addScaledVector(cross, s)
+          .addScaledVector(axis, axis.dot(prevB) * (1 - c));
+      } else if (c < 0) {
+        b.multiplyScalar(-1);
+      }
+      b.addScaledVector(currT, -b.dot(currT)).normalize();
+      return {n: new Vector3().crossVectors(b, currT).normalize(), b};
+    };
+    for (let i = 1; i < tangents.length; i++) {
+      const tr = step(tangents[i - 1], tangents[i], binormals[i - 1]);
+      normals.push(tr.n);
+      binormals.push(tr.b);
+    }
+    const count = tangents.length;
+    if (closed && count > 1) {
+      const endB = wrapLastToFirst
+        ? step(tangents[count - 1], tangents[0], binormals[count - 1]).b
+        : binormals[count - 1];
+      const denom = wrapLastToFirst ? count : count - 1;
+      const holonomy = Math.atan2(endB.dot(normals[0]), endB.dot(binormals[0]));
+      if (Math.abs(holonomy) > 1e-6) {
+        for (let i = 1; i < count; i++) {
+          const phi = -holonomy * (i / denom);
+          const cp = Math.cos(phi);
+          const sp = Math.sin(phi);
+          const ni = normals[i].clone();
+          const bi = binormals[i].clone();
+          normals[i].copy(ni).multiplyScalar(cp).addScaledVector(bi, -sp);
+          binormals[i].copy(ni).multiplyScalar(sp).addScaledVector(bi, cp);
+        }
+      }
+      if (!wrapLastToFirst) {
+        normals[count - 1].copy(normals[0]);
+        binormals[count - 1].copy(binormals[0]);
+      }
+    }
+    return {normals, binormals};
+  }
+
   // Rotation-minimizing Bishop (parallel transport) frames along a 3D curve or
   // point list, with automatic holonomy untwisting when `closed` is true.
   function computeBishopFrames(
@@ -1382,75 +1485,12 @@ export function installCadExtension(threeNs: any, reg?: any): any {
       );
     }
     if (isClosed) tangents[nSegs].copy(tangents[0]);
-
-    // Initial Bishop frame (N0, B0) at i = 0 such that N0 x B0 = T0 and B0
-    // aligns with the projected reference `up` vector (+Y by default).
-    const t0 = tangents[0];
-    const up = new Vector3(0, 1, 0);
-    if (Array.isArray(upInput) && upInput.length >= 3) {
-      up.set(num(upInput[0], 0), num(upInput[1], 1), num(upInput[2], 0));
-    } else if (upInput && typeof upInput === 'object') {
-      const uo = upInput as {x?: unknown; y?: unknown; z?: unknown};
-      up.set(num(uo.x, 0), num(uo.y, 1), num(uo.z, 0));
-    }
-    if (up.length() < 1e-6) up.set(0, 1, 0);
-    else up.normalize();
-    if (Math.abs(up.dot(t0)) > 0.95) {
-      if (Math.abs(t0.y) < 0.9) up.set(0, 1, 0);
-      else if (Math.abs(t0.z) < 0.9) up.set(0, 0, 1);
-      else up.set(1, 0, 0);
-    }
-    const b0 = up.clone().addScaledVector(t0, -up.dot(t0)).normalize();
-    const n0 = new Vector3().crossVectors(b0, t0).normalize();
-    // tslint:disable-next-line:no-any Dynamic Vector3.
-    const normals: any[] = [n0];
-    // tslint:disable-next-line:no-any Dynamic Vector3.
-    const binormals: any[] = [b0];
-    const axis = new Vector3();
-    const cross = new Vector3();
-
-    for (let i = 1; i <= nSegs; i++) {
-      const prevT = tangents[i - 1];
-      const currT = tangents[i];
-      const prevB = binormals[i - 1];
-      axis.crossVectors(prevT, currT);
-      const s = axis.length();
-      const c = Math.max(-1, Math.min(1, prevT.dot(currT)));
-      const b = prevB.clone();
-      if (s > 1e-7) {
-        axis.multiplyScalar(1 / s);
-        cross.crossVectors(axis, prevB);
-        b.multiplyScalar(c)
-          .addScaledVector(cross, s)
-          .addScaledVector(axis, axis.dot(prevB) * (1 - c));
-      } else if (c < 0) {
-        b.multiplyScalar(-1);
-      }
-      b.addScaledVector(currT, -b.dot(currT)).normalize();
-      normals.push(new Vector3().crossVectors(b, currT).normalize());
-      binormals.push(b);
-    }
-
-    if (isClosed && nSegs > 0) {
-      const holonomy = Math.atan2(
-        binormals[nSegs].dot(normals[0]),
-        binormals[nSegs].dot(binormals[0]),
-      );
-      if (Math.abs(holonomy) > 1e-6) {
-        for (let i = 1; i <= nSegs; i++) {
-          const phi = -holonomy * (i / nSegs);
-          const cp = Math.cos(phi);
-          const sp = Math.sin(phi);
-          const ni = normals[i].clone();
-          const bi = binormals[i].clone();
-          normals[i].copy(ni).multiplyScalar(cp).addScaledVector(bi, -sp);
-          binormals[i].copy(ni).multiplyScalar(sp).addScaledVector(bi, cp);
-        }
-      }
-      normals[nSegs].copy(normals[0]);
-      binormals[nSegs].copy(binormals[0]);
-    }
-
+    const {normals, binormals} = transportBishopSeries(
+      tangents,
+      isClosed,
+      upInput,
+      false,
+    );
     return {pts, tangents, normals, binormals, closed: isClosed};
   }
 
@@ -1464,6 +1504,7 @@ export function installCadExtension(threeNs: any, reg?: any): any {
     // tslint:disable-next-line:no-any Dynamic Vector3.
     ry: any;
     u: number;
+    arc?: number;
     sx?: number;
     sy?: number;
   }
@@ -1507,12 +1548,26 @@ export function installCadExtension(threeNs: any, reg?: any): any {
     uvs: number[],
     indices: number[],
     wrap = false,
+    uvWorld = false,
   ): void {
     const flip = inward ? -1 : 1;
     const nStrips = fList.length - 1;
     if (nStrips < 1) return;
     const ringAt = (g: number) => rList[Math.min(g, rList.length - 1)];
     const rLen = ringAt(0).length;
+    const ringArc: number[] = [0];
+    if (uvWorld) {
+      const r0 = ringAt(0);
+      const sx0 = fList[0].sx ?? 1;
+      const sy0 = fList[0].sy ?? 1;
+      for (let i = 0; i < rLen; i++) {
+        const a = r0[i];
+        const b = r0[(i + 1) % rLen];
+        ringArc.push(
+          ringArc[i] + Math.hypot((b.x - a.x) * sx0, (b.y - a.y) * sy0),
+        );
+      }
+    }
     const pts: Array<Array<[number, number, number]>> = [];
     const point: boolean[] = [];
     for (let g = 0; g <= nStrips; g++) {
@@ -1558,6 +1613,23 @@ export function installCadExtension(threeNs: any, reg?: any): any {
     }
     const dot = (a: number[], b: number[]) =>
       a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const triArea2 = (
+      a: [number, number, number],
+      b: [number, number, number],
+      c: [number, number, number],
+    ) => {
+      const abx = b[0] - a[0];
+      const aby = b[1] - a[1];
+      const abz = b[2] - a[2];
+      const acx = c[0] - a[0];
+      const acy = c[1] - a[1];
+      const acz = c[2] - a[2];
+      return Math.hypot(
+        aby * acz - abz * acy,
+        abz * acx - abx * acz,
+        abx * acy - aby * acx,
+      );
+    };
     // Smoothed normal for corner (ring row `r`, column `col`) of quad (g, q).
     const cornerN = (g: number, q: number, r: number, col: number) => {
       const own = faceN[g][q];
@@ -1588,19 +1660,36 @@ export function installCadExtension(threeNs: any, reg?: any): any {
       const c0 = point[g];
       const c1 = point[g + 1];
       if (c0 && c1) continue;
-      const v0 = fList[g].u;
-      const v1 = fList[g + 1].u;
+      const v0 = uvWorld ? (fList[g].arc ?? fList[g].u) : fList[g].u;
+      const v1 = uvWorld ? (fList[g + 1].arc ?? fList[g + 1].u) : fList[g + 1].u;
       for (let i = 0; i < rLen; i++) {
         const j = (i + 1) % rLen;
-        const u0 = i / rLen;
-        const u1 = (i + 1) / rLen;
-        const qb = positions.length / 3;
+        const u0 = uvWorld ? ringArc[i] : i / rLen;
+        const u1 = uvWorld ? ringArc[i + 1] : (i + 1) / rLen;
         // [ring row, column, u, v] for the corners actually emitted.
         const corners: Array<[number, number, number, number]> = c1
           ? [[g, i, u0, v0], [g, j, u1, v0], [g + 1, j, (u0 + u1) / 2, v1]]
           : c0
             ? [[g, i, (u0 + u1) / 2, v0], [g + 1, j, u1, v1], [g + 1, i, u0, v1]]
             : [[g, i, u0, v0], [g, j, u1, v0], [g + 1, j, u1, v1], [g + 1, i, u0, v1]];
+        const cPts = corners.map(([r, col]) => pts[r][col]);
+        const tris: Array<[number, number, number]> =
+          corners.length === 3
+            ? [[0, inward ? 2 : 1, inward ? 1 : 2]]
+            : inward
+              ? [
+                  [0, 2, 1],
+                  [0, 3, 2],
+                ]
+              : [
+                  [0, 1, 2],
+                  [0, 2, 3],
+                ];
+        const validTris = tris.filter(
+          ([a, b, c]) => triArea2(cPts[a], cPts[b], cPts[c]) > 1e-12,
+        );
+        if (validTris.length === 0) continue;
+        const qb = positions.length / 3;
         for (const [r, col, uu, vv] of corners) {
           const p = pts[r][col];
           positions.push(p[0], p[1], p[2]);
@@ -1608,12 +1697,8 @@ export function installCadExtension(threeNs: any, reg?: any): any {
           normals.push(n[0], n[1], n[2]);
           uvs.push(uu, vv);
         }
-        if (corners.length === 3) {
-          indices.push(qb, qb + (inward ? 2 : 1), qb + (inward ? 1 : 2));
-        } else if (inward) {
-          indices.push(qb, qb + 2, qb + 1, qb, qb + 3, qb + 2);
-        } else {
-          indices.push(qb, qb + 1, qb + 2, qb, qb + 2, qb + 3);
+        for (const [a, b, c] of validTris) {
+          indices.push(qb + a, qb + b, qb + c);
         }
       }
     }
@@ -1628,6 +1713,7 @@ export function installCadExtension(threeNs: any, reg?: any): any {
     normals: number[],
     uvs: number[],
     indices: number[],
+    uvWorld = false,
   ): void {
     if (
       capTris.length === 0 ||
@@ -1637,12 +1723,17 @@ export function installCadExtension(threeNs: any, reg?: any): any {
       return;
     }
     const [minX, minY, spanX, spanY] = bounds2D(allVertices);
+    const sx = fr.sx ?? 1;
+    const sy = fr.sy ?? 1;
     const base = positions.length / 3;
     for (const v of allVertices) {
       const pt = evalFrame3D(fr, v.x, v.y);
       positions.push(pt[0], pt[1], pt[2]);
       normals.push(fr.t.x * sgn, fr.t.y * sgn, fr.t.z * sgn);
-      uvs.push((v.x - minX) / spanX, (v.y - minY) / spanY);
+      uvs.push(
+        uvWorld ? v.x * sx : (v.x - minX) / spanX,
+        uvWorld ? v.y * sy : (v.y - minY) / spanY,
+      );
     }
     for (const [a, b, c] of capTris) {
       indices.push(
@@ -1691,69 +1782,28 @@ export function installCadExtension(threeNs: any, reg?: any): any {
       ),
     );
     const wantCaps = options.caps !== false;
+    const joinMode =
+      options.join === 'miter' || options.join === 'bevel'
+        ? options.join
+        : 'smooth';
+    const miterLimit = Math.max(1, Math.min(20, num(options.miterLimit, 4)));
+    const uvWorld = options.uvGenerator === 'world';
+    const rawPath = pathInput ?? options.path ?? options.curve;
 
-    const frames = computeBishopFrames(
-      pathInput ?? options.path ?? options.curve,
-      steps,
-      options.closed,
-      options.up,
-    );
-    const nSegs = frames.pts.length - 1;
-    const isClosed = frames.closed;
-    // A closed tube can only join seamlessly after whole turns of twist.
-    const twistTotal = isClosed
-      ? Math.round(num(options.twist, 0) / (Math.PI * 2)) * Math.PI * 2
-      : num(options.twist, 0);
-
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-
-    const stationData: SpineFrame3D[] = [];
-    for (let l = 0; l <= nSegs; l++) {
-      const u = l / nSegs;
-      const phi = twistTotal * u;
-      const cp = Math.cos(phi);
-      const sp = Math.sin(phi);
-      const [sx, sy] = evalSweepScale(options.scale, options.taper, u);
-      const n = frames.normals[l];
-      const b = frames.binormals[l];
-      stationData.push({
-        p: frames.pts[l].clone(),
-        t: frames.tangents[l],
-        rx: n.clone().multiplyScalar(cp).addScaledVector(b, -sp),
-        ry: n.clone().multiplyScalar(sp).addScaledVector(b, cp),
-        sx,
-        sy,
-        u,
-      });
-    }
-    if (isClosed && nSegs > 0) {
-      // Weld the seam: the end station must coincide with the start station
-      // (scale tapers on closed loops snap back to the start scale).
-      const s0 = stationData[0];
-      const sEnd = stationData[nSegs];
-      sEnd.p.copy(s0.p);
-      sEnd.rx.copy(s0.rx);
-      sEnd.ry.copy(s0.ry);
-      sEnd.sx = s0.sx;
-      sEnd.sy = s0.sy;
-    }
-
-    let vertexBudget = 0;
+    // Pre-extract shapes once so miter/bevel pullback can inspect profile extents
+    // and we don't duplicate shape sampling.
+    const preparedShapes: Array<{
+      outer: Vec2Like[];
+      holes: Vec2Like[][];
+      allVertices: Vec2Like[];
+      capTris: Array<[number, number, number]>;
+      ringTotal: number;
+    }> = [];
     for (const shape of shapeList.slice(0, 64)) {
       const extracted = extractShapePoints(shape, curveSegments);
       if (extracted.shape.length < 3) continue;
       let ringTotal = extracted.shape.length;
       for (const h of extracted.holes) ringTotal += h.length;
-      vertexBudget += ringTotal * (nSegs * 4 + 2);
-      if (vertexBudget > maxGeneratedVertices) {
-        throw new RangeError(
-          `SecurityError: SweepGeometry would emit ~${vertexBudget} vertices (max ${maxGeneratedVertices}); reduce steps, curveSegments, or shape detail`,
-        );
-      }
-
       const outer = extracted.shape.slice();
       if (signedArea2D(outer) < 0) outer.reverse();
       const holes: Vec2Like[][] = [];
@@ -1763,34 +1813,361 @@ export function installCadExtension(threeNs: any, reg?: any): any {
         if (signedArea2D(hc) > 0) hc.reverse();
         holes.push(hc);
       }
-
       const {mergedIndices, allVertices} = mergeHolesIntoContour(outer, holes);
       const capTris = triangulatePolygonIndices(mergedIndices, allVertices);
+      preparedShapes.push({outer, holes, allVertices, capTris, ringTotal});
+    }
 
-      if (!isClosed && wantCaps && capTris.length > 0) {
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    const stationData: SpineFrame3D[] = [];
+    let isClosed = false;
+
+    if (joinMode === 'miter' || joinMode === 'bevel') {
+      // Exact polyline / sampled-curve vertices without Catmull-Rom rounding.
+      // tslint:disable-next-line:no-any Dynamic Vector3 list.
+      const rawVerts: any[] = [];
+      if (Array.isArray(rawPath)) {
+        for (const item of rawPath) {
+          if (Array.isArray(item) && item.length >= 2) {
+            rawVerts.push(
+              new Vector3(num(item[0], 0), num(item[1], 0), num(item[2], 0)),
+            );
+          } else if (item && typeof item === 'object') {
+            rawVerts.push(
+              new Vector3(num(item.x, 0), num(item.y, 0), num(item.z, 0)),
+            );
+          }
+        }
+      } else if (
+        rawPath &&
+        (typeof rawPath.getPointAt === 'function' ||
+          typeof rawPath.getPoint === 'function')
+      ) {
+        const sampleFn = rawPath.getPointAt ?? rawPath.getPoint;
+        for (let i = 0; i <= steps; i++) {
+          const p = new Vector3();
+          const res = sampleFn.call(rawPath, i / steps, p);
+          const src = res && res !== p ? res : p;
+          rawVerts.push(new Vector3(num(src.x, 0), num(src.y, 0), num(src.z, 0)));
+        }
+      }
+      isClosed = Boolean(
+        options.closed !== undefined ? options.closed : rawPath?.closed,
+      );
+      // Deduplicate consecutive near-identical vertices.
+      // tslint:disable-next-line:no-any Dynamic Vector3 list.
+      const verts: any[] = [];
+      for (const v of rawVerts) {
+        if (verts.length === 0 || v.distanceTo(verts[verts.length - 1]) > 1e-6) {
+          verts.push(v);
+        }
+      }
+      if (isClosed && verts.length > 1 && verts[verts.length - 1].distanceTo(verts[0]) <= 1e-6) {
+        verts.pop();
+      }
+      if (verts.length < 2) {
+        verts.length = 0;
+        verts.push(new Vector3(0, 0, 0), new Vector3(0, 0, 1));
+        isClosed = false;
+      }
+      if (isClosed && verts.length < 3) isClosed = false;
+
+      const m = verts.length;
+      const numSegs = isClosed ? m : m - 1;
+      // tslint:disable-next-line:no-any Dynamic Vector3 list.
+      const segDirs: any[] = [];
+      const segLens: number[] = [];
+      const cumArc: number[] = [0];
+      for (let s = 0; s < numSegs; s++) {
+        const a = verts[s];
+        const b = verts[(s + 1) % m];
+        const d = new Vector3().subVectors(b, a);
+        const l = d.length();
+        segLens.push(l > 1e-9 ? l : 1e-9);
+        segDirs.push(l > 1e-9 ? d.multiplyScalar(1 / l) : new Vector3(0, 0, 1));
+        cumArc.push(cumArc[s] + segLens[s]);
+      }
+      const totalArc = cumArc[numSegs] || 1;
+
+      const {normals: segN, binormals: segB} = transportBishopSeries(
+        segDirs,
+        isClosed,
+        options.up,
+        true,
+      );
+
+      const twistTotal = isClosed
+        ? Math.round(num(options.twist, 0) / (Math.PI * 2)) * Math.PI * 2
+        : num(options.twist, 0);
+
+      const applyTwist = (
+        // tslint:disable-next-line:no-any
+        nVec: any,
+        // tslint:disable-next-line:no-any
+        bVec: any,
+        u: number,
+      ) => {
+        const phi = twistTotal * u;
+        if (Math.abs(phi) < 1e-9) {
+          return {rx: nVec.clone(), ry: bVec.clone()};
+        }
+        const cp = Math.cos(phi);
+        const sp = Math.sin(phi);
+        return {
+          rx: nVec.clone().multiplyScalar(cp).addScaledVector(bVec, -sp),
+          ry: nVec.clone().multiplyScalar(sp).addScaledVector(bVec, cp),
+        };
+      };
+
+      // Computes 1 miter station OR 2 bevel stations at vertex `vi` joining `segIn` -> `segOut`.
+      const buildCornerStations = (
+        vi: number,
+        segIn: number,
+        segOut: number,
+        arcPos: number,
+        uParam: number,
+      ): SpineFrame3D[] => {
+        const tIn = segDirs[segIn];
+        const tOut = segDirs[segOut];
+        const [sx, sy] = evalSweepScale(options.scale, options.taper, uParam);
+        const {rx: rxIn, ry: ryIn} = applyTwist(segN[segIn], segB[segIn], uParam);
+        const {rx: rxOut, ry: ryOut} = applyTwist(segN[segOut], segB[segOut], uParam);
+
+        const dotT = Math.max(-1, Math.min(1, tIn.dot(tOut)));
+        if (dotT > 1 - 1e-7) {
+          // Collinear vertex: single perpendicular frame.
+          return [{
+            p: verts[vi].clone(),
+            t: tOut.clone(),
+            rx: rxOut,
+            ry: ryOut,
+            sx,
+            sy,
+            u: uParam,
+            arc: arcPos,
+          }];
+        }
+
+        const mVec = new Vector3().addVectors(tIn, tOut);
+        const mLen = mVec.length();
+        const cosHalf = mLen > 1e-6 ? Math.max(1e-4, Math.min(1, tIn.dot(mVec) / mLen)) : 0;
+        const miterRatio = cosHalf > 1e-4 ? 1 / cosHalf : Infinity;
+
+        if (joinMode === 'miter' && mLen > 1e-6 && miterRatio <= miterLimit) {
+          const M = mVec.multiplyScalar(1 / mLen);
+          const kx = rxIn.dot(M) / cosHalf;
+          const ky = ryIn.dot(M) / cosHalf;
+          return [{
+            p: verts[vi].clone(),
+            t: M,
+            rx: rxIn.clone().addScaledVector(tIn, -kx),
+            ry: ryIn.clone().addScaledVector(tIn, -ky),
+            sx,
+            sy,
+            u: uParam,
+            arc: arcPos,
+          }];
+        }
+
+        // Bevel join (or miterLimit fallback): pull back along -tIn and +tOut
+        // so the inner profile extent meets cleanly without crossing.
+        const sinHalf = Math.sqrt(Math.max(0, 1 - cosHalf * cosHalf));
+        const tanHalf = cosHalf > 1e-4 ? sinHalf / cosHalf : 10;
+        const turnIn = tOut.clone().addScaledVector(tIn, -dotT);
+        const turnInLen = turnIn.length();
+        let innerR = 0;
+        if (turnInLen > 1e-6) {
+          turnIn.multiplyScalar(1 / turnInLen);
+          const nxProj = rxIn.dot(turnIn);
+          const nyProj = ryIn.dot(turnIn);
+          for (const ps of preparedShapes) {
+            for (const v of ps.outer) {
+              const proj = v.x * sx * nxProj + v.y * sy * nyProj;
+              if (proj > innerR) innerR = proj;
+            }
+          }
+        }
+        const maxPull = 0.45 * Math.min(segLens[segIn], segLens[segOut]);
+        const pull = Math.min(innerR * tanHalf, maxPull);
+        const pA = verts[vi].clone().addScaledVector(tIn, -pull);
+        const pB = verts[vi].clone().addScaledVector(tOut, pull);
+        return [
+          {
+            p: pA,
+            t: tIn.clone(),
+            rx: rxIn,
+            ry: ryIn,
+            sx,
+            sy,
+            u: Math.max(0, (arcPos - pull) / totalArc),
+            arc: Math.max(0, arcPos - pull),
+          },
+          {
+            p: pB,
+            t: tOut.clone(),
+            rx: rxOut,
+            ry: ryOut,
+            sx,
+            sy,
+            u: Math.min(1, (arcPos + pull) / totalArc),
+            arc: arcPos + pull,
+          },
+        ];
+      };
+
+      if (!isClosed) {
+        const [sx0, sy0] = evalSweepScale(options.scale, options.taper, 0);
+        const f0 = applyTwist(segN[0], segB[0], 0);
+        stationData.push({
+          p: verts[0].clone(),
+          t: segDirs[0].clone(),
+          rx: f0.rx,
+          ry: f0.ry,
+          sx: sx0,
+          sy: sy0,
+          u: 0,
+          arc: 0,
+        });
+        for (let i = 1; i < m - 1; i++) {
+          stationData.push(
+            ...buildCornerStations(i, i - 1, i, cumArc[i], cumArc[i] / totalArc),
+          );
+        }
+        const [sx1, sy1] = evalSweepScale(options.scale, options.taper, 1);
+        const f1 = applyTwist(segN[numSegs - 1], segB[numSegs - 1], 1);
+        stationData.push({
+          p: verts[m - 1].clone(),
+          t: segDirs[numSegs - 1].clone(),
+          rx: f1.rx,
+          ry: f1.ry,
+          sx: sx1,
+          sy: sy1,
+          u: 1,
+          arc: totalArc,
+        });
+      } else {
+        // Closed loop: corner 0 may emit 1 (miter) or 2 (bevel [in, out]) stations.
+        const c0 = buildCornerStations(0, numSegs - 1, 0, 0, 0);
+        const startSt = c0[c0.length - 1];
+        stationData.push(startSt);
+        for (let i = 1; i < m; i++) {
+          stationData.push(
+            ...buildCornerStations(i, i - 1, i, cumArc[i], cumArc[i] / totalArc),
+          );
+        }
+        if (c0.length === 2) {
+          // Connect last segment into corner 0's incoming bevel station first.
+          const c0In = c0[0];
+          stationData.push({
+            ...c0In,
+            p: c0In.p.clone(),
+            t: c0In.t.clone(),
+            rx: c0In.rx.clone(),
+            ry: c0In.ry.clone(),
+            u: Math.max(0, (totalArc - (startSt.arc ?? 0)) / totalArc),
+            arc: totalArc - (startSt.arc ?? 0),
+          });
+        }
+        // Weld seam back to exact start station.
+        stationData.push({
+          p: startSt.p.clone(),
+          t: startSt.t.clone(),
+          rx: startSt.rx.clone(),
+          ry: startSt.ry.clone(),
+          sx: startSt.sx,
+          sy: startSt.sy,
+          u: 1,
+          arc: totalArc + (startSt.arc ?? 0),
+        });
+      }
+    } else {
+      const frames = computeBishopFrames(
+        rawPath,
+        steps,
+        options.closed,
+        options.up,
+      );
+      const nSegs = frames.pts.length - 1;
+      isClosed = frames.closed;
+      // A closed tube can only join seamlessly after whole turns of twist.
+      const twistTotal = isClosed
+        ? Math.round(num(options.twist, 0) / (Math.PI * 2)) * Math.PI * 2
+        : num(options.twist, 0);
+
+      let arcAcc = 0;
+      for (let l = 0; l <= nSegs; l++) {
+        if (l > 0) arcAcc += frames.pts[l].distanceTo(frames.pts[l - 1]);
+        const u = l / nSegs;
+        const phi = twistTotal * u;
+        const cp = Math.cos(phi);
+        const sp = Math.sin(phi);
+        const [sx, sy] = evalSweepScale(options.scale, options.taper, u);
+        const n = frames.normals[l];
+        const b = frames.binormals[l];
+        stationData.push({
+          p: frames.pts[l].clone(),
+          t: frames.tangents[l],
+          rx: n.clone().multiplyScalar(cp).addScaledVector(b, -sp),
+          ry: n.clone().multiplyScalar(sp).addScaledVector(b, cp),
+          sx,
+          sy,
+          u,
+          arc: arcAcc,
+        });
+      }
+      if (isClosed && nSegs > 0) {
+        // Weld the seam: the end station must coincide with the start station
+        // (scale tapers on closed loops snap back to the start scale).
+        const s0 = stationData[0];
+        const sEnd = stationData[nSegs];
+        sEnd.p.copy(s0.p);
+        sEnd.rx.copy(s0.rx);
+        sEnd.ry.copy(s0.ry);
+        sEnd.sx = s0.sx;
+        sEnd.sy = s0.sy;
+      }
+    }
+
+    const nSegs = stationData.length - 1;
+    let vertexBudget = 0;
+    for (const ps of preparedShapes) {
+      vertexBudget += ps.ringTotal * (nSegs * 4 + 2);
+      if (vertexBudget > maxGeneratedVertices) {
+        throw new RangeError(
+          `SecurityError: SweepGeometry would emit ~${vertexBudget} vertices (max ${maxGeneratedVertices}); reduce steps, curveSegments, or shape detail`,
+        );
+      }
+
+      if (!isClosed && wantCaps && ps.capTris.length > 0) {
         emitFramedCap(
-          allVertices,
-          capTris,
+          ps.allVertices,
+          ps.capTris,
           stationData[0],
           -1,
           positions,
           normals,
           uvs,
           indices,
+          uvWorld,
         );
         emitFramedCap(
-          allVertices,
-          capTris,
+          ps.allVertices,
+          ps.capTris,
           stationData[nSegs],
           1,
           positions,
           normals,
           uvs,
           indices,
+          uvWorld,
         );
       }
 
-      for (const ring of [outer, ...holes]) {
+      for (const ring of [ps.outer, ...ps.holes]) {
         emitFramedWallStrip(
           [ring],
           stationData,
@@ -1800,6 +2177,7 @@ export function installCadExtension(threeNs: any, reg?: any): any {
           uvs,
           indices,
           isClosed,
+          uvWorld,
         );
       }
     }

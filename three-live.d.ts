@@ -60,6 +60,7 @@ export {
   MAX_ARCH_PICKETS,
   MAX_ARCH_SEGMENTS,
   MAX_ARCH_STEPS,
+  MAX_ARCH_WALLS,
   type ArchwayOptions,
   type ColumnOptions,
   type DoorGroupOptions,
@@ -75,8 +76,10 @@ export {
   type SlabOptions,
   type StaircaseOptions,
   type StairCodeSpec,
+  type WallNetworkOptions,
   type WallOpeningSpec,
   type WallOptions,
+  type WallSegmentSpec,
   type WindowOptions,
   type WindowStyle,
 } from './three-live/src/kits/architecture';
