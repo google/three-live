@@ -71,6 +71,7 @@ import {
   sectionCapsPlugin,
 } from './plugins/section-caps';
 import {
+  computePcssPenumbraUv,
   computeWorldSceneBounds,
   doesMeshCastShadow,
   doesMeshReceiveShadow,
@@ -80,6 +81,7 @@ import {
   MAX_SHADOW_LIGHTS,
   normalizeShadowMapsMode,
   resolveActiveShadowLights,
+  SHADOW_DEPTH_TEXTURE_UNIT,
   SHADOW_MAP_TEXTURE_UNIT,
   shadowMapsPlugin,
   type ResolvedShadowPlan,
@@ -114,6 +116,7 @@ registerPlugin(sectionCapsPlugin);
 export {
   applyMeshoptFilter,
   computeOutlineClipOffset,
+  computePcssPenumbraUv,
   computeWorldSceneBounds,
   contactShadowPlugin,
   decimateGeometry,
@@ -159,6 +162,7 @@ export {
   selectMaterialVariant,
   sendInteractivityEvent,
   setEnvironmentSH,
+  SHADOW_DEPTH_TEXTURE_UNIT,
   SHADOW_MAP_TEXTURE_UNIT,
   shadowMapsPlugin,
   variantsPlugin,

@@ -57,6 +57,9 @@ export const MAX_SHADOW_LIGHTS = 4;
 /** Texture unit reserved for `sampler2DArrayShadow uShadowMap`. */
 export const SHADOW_MAP_TEXTURE_UNIT = 9;
 
+/** Texture unit reserved for non-compare `sampler2DArray uShadowDepth` (PCSS). */
+export const SHADOW_DEPTH_TEXTURE_UNIT = 10;
+
 const MAX_ARRAY_VRAM_BYTES = 32 * 1024 * 1024;
 const IDENTITY_MAT4 = mat4Create();
 const INACTIVE_SLOTS = new Int32Array([-1, -1]);
@@ -82,6 +85,18 @@ export interface ResolvedShadowSlice {
   readonly depthBias: number;
   readonly normalBiasWorld: number;
   readonly uvRadius: number;
+  /** Physical emitter diameter (meters) used for PCSS penumbra widening. */
+  readonly lightSize: number;
+  /**
+   * Signed PCSS penumbra scale in shadow-map UV units packed into `.w` of
+   * `uShadowParams[slot]` / `sc.shdParams[slot]`:
+   * - `0`: fixed 8-tap rotated Vogel-disk PCF (`auto` / `pcf`)
+   * - `> 0`: orthographic (directional) PCSS scale
+   * - `< 0`: perspective (spot / point) PCSS scale (magnitude = `-pcssScale`)
+   */
+  readonly pcssScale: number;
+  /** True when `shadow-maps="pcss"` is active on this slice. */
+  readonly pcss: boolean;
 }
 
 /** Complete per-frame shadow plan shared between WebGL2 and WebGPU. */
@@ -122,6 +137,7 @@ interface ShadowLightLike {
     readonly bias?: number;
     readonly normalBias?: number;
     readonly radius?: number;
+    readonly lightSize?: number;
   };
 }
 
@@ -218,6 +234,7 @@ interface ContextShadowShared {
   uSecPlane: WebGLUniformLocation | null;
   uSecOn: WebGLUniformLocation | null;
   dummyArrayTex: WebGLTexture | null;
+  rawDepthSampler: WebGLSampler | null;
 }
 
 const localPrimBoundsCache = new WeakMap<
@@ -244,7 +261,32 @@ const _u32HashView = new Uint32Array(_f32HashBuf.buffer);
 export function normalizeShadowMapsMode(raw: unknown): ShadowMapsMode {
   if (typeof raw !== 'string') return 'auto';
   const s = raw.trim().toLowerCase();
-  return s === 'pcf' || s === 'off' ? s : 'auto';
+  return s === 'pcf' || s === 'pcss' || s === 'off' ? s : 'auto';
+}
+
+/**
+ * Computes the PCSS variable PCF filter radius in shadow-map UV space from the
+ * receiver depth (`refZ`), average blocker depth (`avgBlocker`), signed
+ * `pcssScale` (`> 0` ortho directional, `< 0` perspective spot/point), baseline
+ * `uvRadius`, and `mapSize`. Mirrors GLSL (`shdEval`) and WGSL (`evalShadow`).
+ */
+export function computePcssPenumbraUv(
+  refZ: number,
+  avgBlocker: number,
+  pcssScale: number,
+  uvRadius: number,
+  mapSize: number,
+): number {
+  const scale = Math.abs(pcssScale);
+  const dz = Math.max(refZ - avgBlocker, 0);
+  const rawPen =
+    pcssScale < 0 ? (dz / Math.max(avgBlocker, 0.08)) * scale : dz * scale;
+  const maxPen = Math.min(0.055, Math.max(uvRadius * 4, scale));
+  const minPen = Math.min(
+    maxPen,
+    Math.max(0.75 / Math.max(mapSize, 1), uvRadius * 0.35),
+  );
+  return Math.max(minPen, Math.min(maxPen, rawPen));
 }
 
 function getLocalPositionsBox(
@@ -815,7 +857,8 @@ export function resolveActiveShadowLights(
     }
   }
 
-  if (mode === 'pcf' && pending.length === 0) {
+  const forceShadows = mode === 'pcf' || mode === 'pcss';
+  if (forceShadows && pending.length === 0) {
     if (firstDir) {
       pending.push({kind: 'directional', subIdx: 0, light: firstDir});
     } else if (!hasHemi) {
@@ -847,7 +890,7 @@ export function resolveActiveShadowLights(
       break;
     }
   }
-  const promoteAllCasters = mode === 'pcf' || !hasExplicitMeshShadow;
+  const promoteAllCasters = forceShadows || !hasExplicitMeshShadow;
   const promoteAllReceivers = promoteAllCasters;
 
   const resolvedEye = resolveViewerEye(viewer, eyePos);
@@ -961,6 +1004,14 @@ export function resolveActiveShadowLights(
     const rawBias = clampShd(sh?.bias, -0.05, 0.05, -0.0005);
     const rawNormalBias = clampShd(sh?.normalBias, 0, 0.5, 0.015);
     const rawRadius = clampShd(sh?.radius, 0, 16, 1.5);
+    const rawLightSize = clampShd(sh?.lightSize, 0.01, 5.0, 0.15);
+    const sceneWidth = Math.max(0.1, fitBounds.radius * rootScale * 2.2);
+    const pcssEnabled = mode === 'pcss';
+    const pcssScale = pcssEnabled
+      ? item.kind === 'directional'
+        ? Math.max(0.004, Math.min(0.18, (rawLightSize / sceneWidth) * 2.0))
+        : -Math.max(0.004, Math.min(0.12, (rawLightSize / sceneWidth) * 0.8))
+      : 0;
 
     slices.push({
       slot,
@@ -969,18 +1020,23 @@ export function resolveActiveShadowLights(
       depthBias: rawBias,
       normalBiasWorld: (rawNormalBias / 0.015) * 1.75 * texelWorld,
       uvRadius: (rawRadius * 1.35) / mapSize,
+      lightSize: rawLightSize,
+      pcssScale,
+      pcss: pcssEnabled,
     });
   }
 
   const sectionPlane = resolveShadowSectionPlane(viewer);
   let h = 2166136261;
-  h = hashU32(h, mode === 'pcf' ? 2 : 1);
+  h = hashU32(h, mode === 'pcss' ? 3 : mode === 'pcf' ? 2 : 1);
   h = hashU32(h, mapSize);
   h = hashU32(h, slices.length);
   for (const s of slices) {
     h = hashF32Array(h, s.viewProj, 16);
     h = hashF32(h, s.depthBias);
     h = hashF32(h, s.normalBiasWorld);
+    h = hashF32(h, s.uvRadius);
+    h = hashF32(h, s.pcssScale);
   }
   if (sectionPlane?.enabled) {
     h = hashU32(h, 1);
@@ -1124,6 +1180,7 @@ if(uSecOn==1&&dot(vWorldPos,uSecPlane.xyz)>uSecPlane.w)discard;
 
 const SHD_UNIFORMS_GLSL = `
 uniform highp sampler2DArrayShadow uShadowMap;
+uniform highp sampler2DArray uShadowDepth;
 uniform mat4 uShadowVP[4];
 uniform vec4 uShadowParams[4];
 uniform int uDirShdSlot[2],uPtShdSlot[2],uReceiveShadow;
@@ -1141,16 +1198,36 @@ if(sc.w<=1e-6)return 1.0;
 vec3 u=sc.xyz/sc.w*0.5+0.5;
 if(u.x<=0.002||u.x>=0.998||u.y<=0.002||u.y>=0.998||u.z>1.0||u.z<0.0)return 1.0;
 float rz=clamp(u.z+p.x,0.0,1.0);
-if(p.z<=1e-6)return texture(uShadowMap,vec4(u.xy,float(s),rz));
 float a=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))))*6.2831853;
 float ca=cos(a),sa=sin(a),sum=0.0;
 mat2 rot=mat2(ca,sa,-sa,ca);
+if(p.w!=0.0){
+float ps=abs(p.w),sr=clamp(max(ps*0.35,p.z),0.002,0.045),bSum=0.0,bCnt=0.0;
+for(int k=0;k<8;k++){
+float bd=texture(uShadowDepth,vec3(clamp(u.xy+rot*_VD[k]*sr,vec2(0.002),vec2(0.998)),float(s))).r;
+if(bd<rz-1e-4){bSum+=bd;bCnt+=1.0;}
+}
+if(bCnt<0.5)return 1.0;
+float avgB=bSum/bCnt,dz=max(rz-avgB,0.0);
+float rawPen=p.w<0.0?(dz/max(avgB,0.08))*ps:dz*ps;
+float mapW=max(float(textureSize(uShadowDepth,0).x),1.0);
+float maxPen=min(0.055,max(p.z*4.0,ps));
+float minPen=min(maxPen,max(0.75/mapW,p.z*0.35));
+float pen=clamp(rawPen,minPen,maxPen);
+for(int k=0;k<16;k++){
+float fk=float(k),r=sqrt((fk+0.5)*0.0625)*pen,th=a+fk*2.3999632;
+sum+=texture(uShadowMap,vec4(u.xy+vec2(cos(th),sin(th))*r,float(s),rz));
+}
+return sum*0.0625;
+}
+if(p.z<=1e-6)return texture(uShadowMap,vec4(u.xy,float(s),rz));
 for(int k=0;k<8;k++)sum+=texture(uShadowMap,vec4(u.xy+rot*_VD[k]*p.z,float(s),rz));
 return sum*0.125;
 }`;
 
 const SHADOW_UNIFORM_NAMES = [
   'uShadowMap',
+  'uShadowDepth',
   'uShadowVP',
   'uShadowParams',
   'uDirShdSlot',
@@ -1263,6 +1340,26 @@ function ensureContextShared(gl: WebGL2RenderingContext): ContextShadowShared {
     gl.deleteShader(fs);
   }
 
+  let rawDepthSampler: WebGLSampler | null = null;
+  if (
+    typeof gl.createSampler === 'function' &&
+    typeof gl.samplerParameteri === 'function'
+  ) {
+    const smp = gl.createSampler();
+    if (smp) {
+      gl.samplerParameteri(smp, gl.TEXTURE_MIN_FILTER, gl.NEAREST || 9728);
+      gl.samplerParameteri(smp, gl.TEXTURE_MAG_FILTER, gl.NEAREST || 9728);
+      gl.samplerParameteri(smp, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.samplerParameteri(smp, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.samplerParameteri(
+        smp,
+        gl.TEXTURE_COMPARE_MODE || 34892,
+        gl.NONE || 0,
+      );
+      rawDepthSampler = smp;
+    }
+  }
+
   shared = {
     prog,
     uLightVP: prog ? gl.getUniformLocation(prog, 'uLightVP') : null,
@@ -1272,6 +1369,7 @@ function ensureContextShared(gl: WebGL2RenderingContext): ContextShadowShared {
     uSecPlane: prog ? gl.getUniformLocation(prog, 'uSecPlane') : null,
     uSecOn: prog ? gl.getUniformLocation(prog, 'uSecOn') : null,
     dummyArrayTex: allocDepthCompareArray(gl, 1, 1),
+    rawDepthSampler,
   };
   contextShared.set(gl, shared);
   return shared;
@@ -1301,8 +1399,20 @@ const shadowShaderChunk: ShadowMapShaderChunk = {
     if (tex) {
       gl.activeTexture(gl.TEXTURE9 || 33993);
       gl.bindTexture(gl.TEXTURE_2D_ARRAY || 35866, tex);
+      gl.bindSampler?.(SHADOW_MAP_TEXTURE_UNIT, null);
     }
     if (uMap) gl.uniform1i(uMap, SHADOW_MAP_TEXTURE_UNIT);
+    const uDepth = u['uShadowDepth'];
+    if (uDepth !== undefined) {
+      if (tex) {
+        gl.activeTexture(gl.TEXTURE10 || 33994);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY || 35866, tex);
+        if (shared.rawDepthSampler) {
+          gl.bindSampler?.(SHADOW_DEPTH_TEXTURE_UNIT, shared.rawDepthSampler);
+        }
+      }
+      if (uDepth) gl.uniform1i(uDepth, SHADOW_DEPTH_TEXTURE_UNIT);
+    }
     const uDir = u['uDirShdSlot'];
     const uPt = u['uPtShdSlot'];
     const uRecv = u['uReceiveShadow'];
@@ -1393,6 +1503,7 @@ export const shadowMapsPlugin: ThreeLivePlugin = {
       if (shared) {
         if (shared.prog) gl.deleteProgram?.(shared.prog);
         if (shared.dummyArrayTex) gl.deleteTexture?.(shared.dummyArrayTex);
+        if (shared.rawDepthSampler) gl.deleteSampler?.(shared.rawDepthSampler);
         contextShared.delete(gl);
       }
     }
@@ -1471,6 +1582,7 @@ export const shadowMapsPlugin: ThreeLivePlugin = {
       st.paramsFlat[b + 1] =
         s.normalBiasWorld * SHADOW_RECEIVER_NORMAL_BIAS_SCALE;
       st.paramsFlat[b + 2] = s.uvRadius;
+      st.paramsFlat[b + 3] = shared.rawDepthSampler ? s.pcssScale : 0;
     }
 
     if (st.lastDigest === plan.digest) {

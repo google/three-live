@@ -117,7 +117,7 @@ export interface ThreeLivePlugin {
 export const XR_LIVE_AR_SURFACE_Y = -0.25;
 
 /** Host `<three-live>` / `<xr-live>` `shadow-maps` attribute mode. */
-export type ShadowMapsMode = 'auto' | 'pcf' | 'off';
+export type ShadowMapsMode = 'auto' | 'pcf' | 'pcss' | 'off';
 
 /** Multi-light shadow-map chunk spliced into `ThreeView`'s render shader. */
 export interface ShadowMapShaderChunk {

@@ -2808,6 +2808,7 @@ export class LightShadow {
   bias = -0.0005;
   normalBias = 0.015;
   radius = 1.5;
+  lightSize = 0.15;
   camera: {
     near: number;
     far: number;
@@ -2833,6 +2834,8 @@ export class LightShadow {
     this.bias = Number(source.bias);
     this.normalBias = Number(source.normalBias);
     this.radius = Number(source.radius);
+    const ls = Number(source.lightSize);
+    this.lightSize = Number.isFinite(ls) ? ls : 0.15;
     return this;
   }
 
@@ -6622,6 +6625,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
             bias: Math.max(-0.05, Math.min(0.05, fin(sh?.bias, -0.0005))),
             normal_bias: Math.max(0, Math.min(0.2, fin(sh?.normalBias, 0.015))),
             radius: Math.max(0, Math.min(8, fin(sh?.radius, 1.5))),
+            light_size: Math.max(0.01, Math.min(5, fin(sh?.lightSize, 0.15))),
           };
         }
         lights.push(lightEntry);

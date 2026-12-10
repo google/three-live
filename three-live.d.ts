@@ -272,6 +272,7 @@ export {
   proceduralPlugin,
 } from './three-live/src/plugins/procedural';
 export {
+  computePcssPenumbraUv,
   computeWorldSceneBounds,
   doesMeshCastShadow,
   doesMeshReceiveShadow,
@@ -281,6 +282,7 @@ export {
   MAX_SHADOW_LIGHTS,
   normalizeShadowMapsMode,
   resolveActiveShadowLights,
+  SHADOW_DEPTH_TEXTURE_UNIT,
   SHADOW_MAP_TEXTURE_UNIT,
   shadowMapsPlugin,
   type ResolvedShadowPlan,
@@ -579,7 +581,7 @@ export interface ThreeLiveAttributes {
   'texture-pack'?: string;
   /** `three-live-webgpu`: scene rendering backend (`'auto'`, `'webgpu'`, or `'webgl2'`). */
   renderer?: 'auto' | 'webgpu' | 'webgl2' | string;
-  /** `three-live-studio` / `shadowMapsPlugin`: multi-light depth shadow maps (`'auto'`, `'pcf'`, or `'off'`). */
+  /** `three-live-studio` / `shadowMapsPlugin`: multi-light depth shadow maps (`'auto'`, `'pcf'`, `'pcss'`, or `'off'`). */
   'shadow-maps'?: ShadowMapsMode | string;
   /** `xr-live-webgpu`: Gaussian splatting backend (`'auto'`, `'webgpu'`, `'hybrid'`, or `'webgl2'`). */
   'splat-renderer'?: 'auto' | 'webgpu' | 'hybrid' | 'webgl2' | string;

@@ -198,6 +198,7 @@ export interface LightShadowGpu {
   bias?: number;
   normalBias?: number;
   radius?: number;
+  lightSize?: number;
 }
 
 export interface LightGpu {

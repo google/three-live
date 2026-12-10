@@ -1630,6 +1630,65 @@ async function runTests(): Promise<void> {
     );
   });
 
+  await test('writeSceneUniforms packs PCSS pcssScale into shdParams.w and SCENE_PBR_WGSL includes PCSS blocker search', async () => {
+    const buf = new ArrayBuffer(800);
+    const id = new Float32Array(16);
+    id[0] = id[5] = id[10] = id[15] = 1;
+    writeSceneUniforms(buf, {
+      vp: id,
+      modelRoot: id,
+      eyePos: [0, 1, 3],
+      exposure: 1,
+      envIntensity: 1,
+      toneMappingIndex: 0,
+      lights: [],
+      hasEnvMap: false,
+      shadowMap: {
+        slices: [
+          {
+            slot: 0,
+            viewProj: id,
+            depthBias: -0.0005,
+            normalBiasWorld: 0.01,
+            uvRadius: 0.002,
+            pcssScale: 0.068,
+          },
+          {
+            slot: 1,
+            viewProj: id,
+            depthBias: -0.0005,
+            normalBiasWorld: 0.01,
+            uvRadius: 0.002,
+            pcssScale: -0.032,
+          },
+          {
+            slot: 2,
+            viewProj: id,
+            depthBias: -0.0005,
+            normalBiasWorld: 0.01,
+            uvRadius: 0.002,
+          },
+        ],
+        dirSlots: [0, -1],
+        ptSlots: [1, 2],
+      },
+    });
+    const f32 = new Float32Array(buf);
+    assert.ok(
+      Math.abs(f32[180 + 3] - 0.068) < 1e-6 &&
+        Math.abs(f32[184 + 3] - -0.032) < 1e-6 &&
+        f32[188 + 3] === 0,
+      'writeSceneUniforms packs ortho (>0), perspective (<0), and PCF (0) pcssScale into shdParams.w',
+    );
+    assert.ok(
+      SCENE_PBR_WGSL.includes('2.3999632') &&
+        SCENE_PBR_WGSL.includes('textureDimensions(shadowTex)') &&
+        SCENE_PBR_WGSL.includes('textureLoad(shadowTex, tc, slot, 0)') &&
+        SCENE_PBR_WGSL.includes('sp.w != 0.0'),
+      'SCENE_PBR_WGSL implements PCSS blocker search via textureLoad and 16-tap Vogel-disk PCF',
+    );
+  });
+
   console.log(`All ${passed} three-live-webgpu test suites passed!`);
 }
 
