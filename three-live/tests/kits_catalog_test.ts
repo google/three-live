@@ -122,8 +122,8 @@ async function runTests() {
     `Unknown constructors in examples/kits/catalog-data.js: ${extra.join(', ')}`,
   );
   check(
-    exportedCtors.length === 57,
-    `Expected at least 57 domain kit constructors, got ${exportedCtors.length}`,
+    exportedCtors.length === 58,
+    `Expected at least 58 domain kit constructors, got ${exportedCtors.length}`,
   );
 
   // Compile all default snippets + at least every variant across all 57 items

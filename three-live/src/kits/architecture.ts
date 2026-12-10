@@ -40,6 +40,8 @@ export const MAX_ARCH_OPENINGS = 64;
 export const MAX_ARCH_PICKETS = 256;
 /** Maximum radial/arc segments on columns and arches. */
 export const MAX_ARCH_SEGMENTS = 128;
+/** Maximum wall segments per `WallNetworkGeometry` / `buildWallNetwork`. */
+export const MAX_ARCH_WALLS = 256;
 
 /** Computed IBC stair layout returned by `THREE.Architecture.codeStairSpec`. */
 export interface StairCodeSpec {
@@ -113,6 +115,46 @@ export interface WallOptions {
   /** Closed floor-plan curb height in meters when `cutaway` is set (default `0.22`). */
   curbHeight?: number;
   origin?: 'floor' | 'center';
+}
+
+/** One centerline wall segment inside `WallNetworkGeometry` / `buildWallNetwork`. */
+export interface WallSegmentSpec {
+  id?: string;
+  /** Plan start point `[x, z]` in meters. */
+  start: readonly [number, number];
+  /** Plan end point `[x, z]` in meters. */
+  end: readonly [number, number];
+  /** Wall thickness in meters (defaults to `WallNetworkOptions.defaultThickness ?? 0.2`). */
+  thickness?: number;
+  /** Wall height in meters (defaults to `WallNetworkOptions.defaultHeight ?? 2.8`). */
+  height?: number;
+  openings?: readonly WallOpeningSpec[];
+  baseboardHeight?: number;
+  baseboardProjection?: number;
+  baseboardSide?: 'both' | 'front' | 'back';
+  corniceHeight?: number;
+  corniceProjection?: number;
+  corniceSide?: 'both' | 'front' | 'back';
+  materialKey?: string;
+}
+
+/** Options for `THREE.Architecture.WallNetworkGeometry` and `buildWallNetwork`. */
+export interface WallNetworkOptions {
+  walls: readonly WallSegmentSpec[];
+  defaultHeight?: number;
+  defaultThickness?: number;
+  baseboardHeight?: number;
+  baseboardProjection?: number;
+  baseboardSide?: 'both' | 'front' | 'back';
+  corniceHeight?: number;
+  corniceProjection?: number;
+  corniceSide?: 'both' | 'front' | 'back';
+  /** Endpoint and T-junction snapping tolerance in meters (default `0.002`). */
+  snapTolerance?: number;
+  /** Maximum miter projection ratio before bevel fallback on acute corners (default `4`). */
+  miterLimit?: number;
+  /** Floor elevation Y in meters (default `0`). */
+  levelY?: number;
 }
 
 /** Options for `THREE.Architecture.StaircaseGeometry`. */
@@ -361,6 +403,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   const MAX_OPENINGS = 64;
   const MAX_PICKETS = 256;
   const MAX_SEGS = 128;
+  const MAX_WALLS = 256;
 
   const num = (v: unknown, fb: number): number => {
     const n = v == null ? NaN : Number(v);
@@ -1660,6 +1703,883 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         groups,
       );
     }
+  }
+
+  // --- 1a2. WallNetworkGeometry & buildWallNetwork ---
+  function buildWallNetworkData(options: WallNetworkOptions): {
+    merged: RawBufs;
+    groups: RawGroup[];
+    warnings: string[];
+    wallCount: number;
+    junctionCount: number;
+  } {
+    const rawWalls = Array.isArray(options?.walls)
+      ? options.walls.slice(0, MAX_WALLS)
+      : [];
+    const defH = clamp(num(options?.defaultHeight, 2.8), 0.2, 30);
+    const defT = clamp(num(options?.defaultThickness, 0.2), 0.02, 4);
+    const defBbH = clamp(num(options?.baseboardHeight, 0), 0, defH * 0.25);
+    const defBbP = clamp(num(options?.baseboardProjection, 0.015), 0.002, 0.2);
+    const defBbSide = options?.baseboardSide;
+    const defCrH = clamp(num(options?.corniceHeight, 0), 0, defH * 0.25);
+    const defCrP = clamp(num(options?.corniceProjection, 0.03), 0.002, 0.3);
+    const defCrSide = options?.corniceSide;
+    const snapTol = clamp(num(options?.snapTolerance, 0.002), 1e-5, 0.05);
+    const miterLimit = clamp(num(options?.miterLimit, 4), 1, 20);
+    const levelY = num(options?.levelY, 0);
+    const warnings: string[] = [];
+
+    // Work in 2D CCW plan coords `(u, v) = (x, -z)` (determinant +1 with +Y up).
+    interface CleanWall {
+      id: string;
+      au: number;
+      av: number;
+      bu: number;
+      bv: number;
+      len: number;
+      t: number;
+      h: number;
+      openings: WallOpeningSpec[];
+      bbH: number;
+      bbP: number;
+      bbSide: 'both' | 'front' | 'back';
+      crH: number;
+      crP: number;
+      crSide: 'both' | 'front' | 'back';
+    }
+    const cleanWalls: CleanWall[] = [];
+    for (let i = 0; i < rawWalls.length; i++) {
+      const w = rawWalls[i];
+      if (!w?.start || !w?.end) continue;
+      const au = num(w.start[0], 0);
+      const av = -num(w.start[1], 0);
+      const bu = num(w.end[0], 0);
+      const bv = -num(w.end[1], 0);
+      const len = Math.hypot(bu - au, bv - av);
+      if (len < 0.02) continue;
+      const h = clamp(num(w.height, defH), 0.2, 30);
+      const t = clamp(num(w.thickness, defT), 0.02, 4);
+      const bbSide =
+        (w.baseboardSide ?? defBbSide) === 'front'
+          ? 'front'
+          : (w.baseboardSide ?? defBbSide) === 'back'
+            ? 'back'
+            : 'both';
+      const crSide =
+        (w.corniceSide ?? defCrSide) === 'front'
+          ? 'front'
+          : (w.corniceSide ?? defCrSide) === 'back'
+            ? 'back'
+            : 'both';
+      cleanWalls.push({
+        id: w.id || `wall_${i}`,
+        au,
+        av,
+        bu,
+        bv,
+        len,
+        t,
+        h,
+        openings: Array.isArray(w.openings) ? w.openings.slice(0, MAX_OPENINGS) : [],
+        bbH: clamp(num(w.baseboardHeight, defBbH), 0, h * 0.25),
+        bbP: clamp(num(w.baseboardProjection, defBbP), 0.002, 0.2),
+        bbSide,
+        crH: clamp(num(w.corniceHeight, defCrH), 0, h * 0.25),
+        crP: clamp(num(w.corniceProjection, defCrP), 0.002, 0.3),
+        crSide,
+      });
+    }
+
+    if (cleanWalls.length === 0) {
+      return {
+        merged: {pos: [], nrm: [], uv: [], idx: []},
+        groups: [],
+        warnings,
+        wallCount: 0,
+        junctionCount: 0,
+      };
+    }
+
+    // 1. Detect T-junctions and X-intersections to split walls at crossings.
+    const splits: number[][] = cleanWalls.map(() => [0, 1]);
+    for (let i = 0; i < cleanWalls.length; i++) {
+      const wi = cleanWalls[i];
+      const dux = wi.bu - wi.au;
+      const duy = wi.bv - wi.av;
+      const lenSq = dux * dux + duy * duy;
+      const endEps = Math.max(snapTol / wi.len, 1e-4);
+      for (let j = 0; j < cleanWalls.length; j++) {
+        if (i === j) continue;
+        const wj = cleanWalls[j];
+        // T-junction: endpoint of wj lands on interior of wi.
+        for (const [pu, pv] of [
+          [wj.au, wj.av],
+          [wj.bu, wj.bv],
+        ]) {
+          const t = ((pu - wi.au) * dux + (pv - wi.av) * duy) / lenSq;
+          if (t > endEps && t < 1 - endEps) {
+            const px = wi.au + t * dux;
+            const py = wi.av + t * duy;
+            if (Math.hypot(pu - px, pv - py) <= snapTol) {
+              splits[i].push(t);
+            }
+          }
+        }
+        // X-intersection: proper crossing between wi and wj (check once for j > i).
+        if (j > i) {
+          const dvx = wj.bu - wj.au;
+          const dvy = wj.bv - wj.av;
+          const det = dux * dvy - duy * dvx;
+          if (Math.abs(det) > 1e-8) {
+            const rx = wj.au - wi.au;
+            const ry = wj.av - wi.av;
+            const ti = (rx * dvy - ry * dvx) / det;
+            const tj = (rx * duy - ry * dux) / det;
+            const endEpsJ = Math.max(snapTol / wj.len, 1e-4);
+            if (ti > endEps && ti < 1 - endEps && tj > endEpsJ && tj < 1 - endEpsJ) {
+              splits[i].push(ti);
+              splits[j].push(tj);
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Build canonical snapped graph nodes and sub-segments.
+    const nodes: Array<{u: number; v: number}> = [];
+    const getOrAddNode = (u: number, v: number): number => {
+      for (let i = 0; i < nodes.length; i++) {
+        if (Math.hypot(nodes[i].u - u, nodes[i].v - v) <= snapTol) return i;
+      }
+      nodes.push({u, v});
+      return nodes.length - 1;
+    };
+
+    interface SubSeg {
+      id: string;
+      nA: number;
+      nB: number;
+      du: number;
+      dv: number;
+      len: number;
+      t: number;
+      h: number;
+      openings: WallOpeningSpec[];
+      bbH: number;
+      bbP: number;
+      bbSide: 'both' | 'front' | 'back';
+      crH: number;
+      crP: number;
+      crSide: 'both' | 'front' | 'back';
+      cutA: number;
+      cutB: number;
+    }
+    const subSegs: SubSeg[] = [];
+    const seenEdge = new Set<string>();
+
+    for (let i = 0; i < cleanWalls.length; i++) {
+      const w = cleanWalls[i];
+      const ts = splits[i].sort((a, b) => a - b);
+      const uniq: number[] = [];
+      for (const tv of ts) {
+        if (uniq.length === 0 || (tv - uniq[uniq.length - 1]) * w.len > snapTol) {
+          uniq.push(tv);
+        }
+      }
+      uniq[0] = 0;
+      uniq[uniq.length - 1] = 1;
+      for (let k = 0; k < uniq.length - 1; k++) {
+        const t0 = uniq[k];
+        const t1 = uniq[k + 1];
+        const au = w.au + t0 * (w.bu - w.au);
+        const av = w.av + t0 * (w.bv - w.av);
+        const bu = w.au + t1 * (w.bu - w.au);
+        const bv = w.av + t1 * (w.bv - w.av);
+        const nA = getOrAddNode(au, av);
+        const nB = getOrAddNode(bu, bv);
+        if (nA === nB) continue;
+        const edgeKey = nA < nB ? `${nA}:${nB}` : `${nB}:${nA}`;
+        if (seenEdge.has(edgeKey)) continue;
+        seenEdge.add(edgeKey);
+        const pA = nodes[nA];
+        const pB = nodes[nB];
+        const sLen = Math.hypot(pB.u - pA.u, pB.v - pA.v);
+        if (sLen < 0.01) continue;
+        const d0 = t0 * w.len;
+        const d1 = t1 * w.len;
+        const subMid = (d0 + d1) * 0.5;
+        const subOps: WallOpeningSpec[] = [];
+        for (const op of w.openings) {
+          if (!op) continue;
+          const opCenter = num(op.x, 0) + w.len * 0.5;
+          if (opCenter >= d0 - 1e-4 && opCenter <= d1 + 1e-4) {
+            subOps.push({...op, x: opCenter - subMid});
+          }
+        }
+        subSegs.push({
+          id: uniq.length > 2 ? `${w.id}_${k}` : w.id,
+          nA,
+          nB,
+          du: (pB.u - pA.u) / sLen,
+          dv: (pB.v - pA.v) / sLen,
+          len: sLen,
+          t: w.t,
+          h: w.h,
+          openings: subOps,
+          bbH: w.bbH,
+          bbP: w.bbP,
+          bbSide: w.bbSide,
+          crH: w.crH,
+          crP: w.crP,
+          crSide: w.crSide,
+          cutA: 0,
+          cutB: 0,
+        });
+      }
+    }
+
+    // 3. Build per-node adjacency sorted CCW around each node in `(u, v)`.
+    interface HalfEdge {
+      segIdx: number;
+      atStart: boolean;
+      du: number;
+      dv: number;
+      ang: number;
+      hT: number;
+      h: number;
+      len: number;
+      cut: number;
+    }
+    const adj: HalfEdge[][] = nodes.map(() => []);
+    for (let s = 0; s < subSegs.length; s++) {
+      const seg = subSegs[s];
+      adj[seg.nA].push({
+        segIdx: s,
+        atStart: true,
+        du: seg.du,
+        dv: seg.dv,
+        ang: Math.atan2(seg.dv, seg.du),
+        hT: seg.t * 0.5,
+        h: seg.h,
+        len: seg.len,
+        cut: 0,
+      });
+      adj[seg.nB].push({
+        segIdx: s,
+        atStart: false,
+        du: -seg.du,
+        dv: -seg.dv,
+        ang: Math.atan2(-seg.dv, -seg.du),
+        hT: seg.t * 0.5,
+        h: seg.h,
+        len: seg.len,
+        cut: 0,
+      });
+    }
+
+    interface CornerJoin {
+      pts: Pt2[]; // 0 (collinear), 1 (miter), or 2 (bevel)
+      sLeft: number;
+      sRight: number;
+    }
+
+    // Solve corner joints for every junction of degree >= 2.
+    const nodeJoins: Array<CornerJoin[] | null> = nodes.map(() => null);
+    const nodeHeights: number[][] = nodes.map(() => []);
+    let junctionCount = 0;
+
+    for (let ni = 0; ni < nodes.length; ni++) {
+      const inc = adj[ni];
+      if (inc.length < 2) continue;
+      junctionCount++;
+      inc.sort((a, b) => a.ang - b.ang);
+      const deg = inc.length;
+      const J = nodes[ni];
+      const joins: CornerJoin[] = [];
+
+      for (let k = 0; k < deg; k++) {
+        const a = inc[k];
+        const b = inc[(k + 1) % deg];
+        // Left offset line of `a`: P_a(s) = J + hT_a * (-a.dv, a.du) + s * (a.du, a.dv)
+        // Right offset line of `b`: P_b(t) = J + hT_b * (b.dv, -b.du) + t * (b.du, b.dv)
+        const pax = J.u - a.hT * a.dv;
+        const pay = J.v + a.hT * a.du;
+        const pbx = J.u + b.hT * b.dv;
+        const pby = J.v - b.hT * b.du;
+        const det = a.du * b.dv - a.dv * b.du;
+
+        if (Math.abs(det) <= 1e-5) {
+          joins.push({pts: [], sLeft: 0, sRight: 0});
+          continue;
+        }
+        const rx = pbx - pax;
+        const ry = pby - pay;
+        // a.du*s - b.du*t = rx; a.dv*s - b.dv*t = ry
+        // det2 = -a.du*b.dv + a.dv*b.du = -det
+        const s = (rx * -b.dv + ry * b.du) / -det;
+        const t = (a.du * ry - a.dv * rx) / -det;
+        const cx = pax + s * a.du;
+        const cy = pay + s * a.dv;
+        const dist = Math.hypot(cx - J.u, cy - J.v);
+        const maxDist = miterLimit * Math.max(a.hT, b.hT);
+
+        if (dist <= maxDist || det > 0) {
+          // Inner concave intersections (det > 0) always meet at the exact inner crease;
+          // miterLimit only bevels outer reflex spikes (det < 0), matching SVG/CAD semantics.
+          const sSafe = det > 0 ? Math.min(s, a.len * 0.46) : s;
+          const tSafe = det > 0 ? Math.min(t, b.len * 0.46) : t;
+          joins.push({
+            pts:
+              det > 0 && (sSafe < s - 1e-6 || tSafe < t - 1e-6)
+                ? [
+                    [pax + sSafe * a.du, pay + sSafe * a.dv],
+                    [pbx + tSafe * b.du, pby + tSafe * b.dv],
+                  ]
+                : [[cx, cy]],
+            sLeft: sSafe,
+            sRight: tSafe,
+          });
+        } else {
+          // Reflex outer spike (det < 0) exceeds miterLimit -> symmetric bevel cut at maxDist.
+          const ux = (cx - J.u) / dist;
+          const uy = (cy - J.v) / dist;
+          const denomA = a.du * ux + a.dv * uy;
+          const denomB = b.du * ux + b.dv * uy;
+          const sBevel =
+            Math.abs(denomA) > 1e-5
+              ? (maxDist - ((pax - J.u) * ux + (pay - J.v) * uy)) / denomA
+              : -maxDist;
+          const tBevel =
+            Math.abs(denomB) > 1e-5
+              ? (maxDist - ((pbx - J.u) * ux + (pby - J.v) * uy)) / denomB
+              : -maxDist;
+          joins.push({
+            pts: [
+              [pax + sBevel * a.du, pay + sBevel * a.dv],
+              [pbx + tBevel * b.du, pby + tBevel * b.dv],
+            ],
+            sLeft: sBevel,
+            sRight: tBevel,
+          });
+        }
+      }
+
+      // Set per-half-edge perpendicular cut distance >= max(0, sLeft, sRight).
+      for (let k = 0; k < deg; k++) {
+        const prevJoin = joins[(k + deg - 1) % deg];
+        const nextJoin = joins[k];
+        const rawCut = Math.max(0, prevJoin.sRight, nextJoin.sLeft);
+        inc[k].cut = clamp(rawCut, 0, inc[k].len * 0.44);
+      }
+      // Guarantee non-zero hub area on collinear degree-2 transitions.
+      if (deg === 2 && inc[0].cut < 1e-4 && inc[1].cut < 1e-4) {
+        const epsCut = Math.min(0.01, inc[0].len * 0.25, inc[1].len * 0.25);
+        inc[0].cut = epsCut;
+        inc[1].cut = epsCut;
+      }
+
+      for (const he of inc) {
+        if (he.atStart) subSegs[he.segIdx].cutA = he.cut;
+        else subSegs[he.segIdx].cutB = he.cut;
+      }
+      nodeJoins[ni] = joins;
+    }
+
+    const bodyParts: RawBufs[] = [];
+    const trimParts: RawBufs[] = [];
+
+    const emitHubQuad = (
+      a: Pt2,
+      b: Pt2,
+      y0: number,
+      y1: number,
+      mat: number,
+    ): RawBufs => {
+      const du = b[0] - a[0];
+      const dv = b[1] - a[1];
+      const el = Math.hypot(du, dv);
+      if (el <= 1e-7 || y1 <= y0 + 1e-7) return {pos: [], nrm: [], uv: [], idx: []};
+      // Outward normal for CCW edge a->b in (u, v): (dv/el, -du/el) in (u, v) => (dv/el, 0, du/el) in world (x, y, z).
+      const nx = dv / el;
+      const nz = du / el;
+      const ax = a[0];
+      const az = -a[1];
+      const bx = b[0];
+      const bz = -b[1];
+      return tagRaw(
+        {
+          pos: [ax, y0, az, bx, y0, bz, bx, y1, bz, ax, y1, az],
+          nrm: [nx, 0, nz, nx, 0, nz, nx, 0, nz, nx, 0, nz],
+          uv: [0, y0 - levelY, el, y0 - levelY, el, y1 - levelY, 0, y1 - levelY],
+          idx: [0, 1, 2, 0, 2, 3],
+        },
+        mat,
+      );
+    };
+
+    // 4. Emit every junction hub polygon (strictly watertight with height bands).
+    for (let ni = 0; ni < nodes.length; ni++) {
+      const inc = adj[ni];
+      const joins = nodeJoins[ni];
+      if (!joins || inc.length < 2) continue;
+      const J = nodes[ni];
+      const deg = inc.length;
+
+      interface HubEdge {
+        a: Pt2;
+        b: Pt2;
+        portalWallHeight?: number;
+        bbH: number;
+        bbP: number;
+        crH: number;
+        crP: number;
+        crTopH: number;
+      }
+
+      const rawPoly: Pt2[] = [];
+      const hubEdges: HubEdge[] = [];
+      const pushVert = (p: Pt2): Pt2 => {
+        const last = rawPoly[rawPoly.length - 1];
+        if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) > 1e-6) {
+          rawPoly.push([p[0], p[1]]);
+        }
+        return rawPoly[rawPoly.length - 1];
+      };
+
+      // Build ordered boundary edges around the hub: portal(k) followed by exposed join(k).
+      const portalR: Pt2[] = [];
+      const portalL: Pt2[] = [];
+      for (let k = 0; k < deg; k++) {
+        const he = inc[k];
+        portalR.push([
+          J.u + he.cut * he.du + he.hT * he.dv,
+          J.v + he.cut * he.dv - he.hT * he.du,
+        ]);
+        portalL.push([
+          J.u + he.cut * he.du - he.hT * he.dv,
+          J.v + he.cut * he.dv + he.hT * he.du,
+        ]);
+      }
+
+      for (let k = 0; k < deg; k++) {
+        const he = inc[k];
+        const nextHe = inc[(k + 1) % deg];
+        const seg = subSegs[he.segIdx];
+        const nextSeg = subSegs[nextHe.segIdx];
+        const Rk = pushVert(portalR[k]);
+        const Lk = pushVert(portalL[k]);
+        hubEdges.push({
+          a: Rk,
+          b: Lk,
+          portalWallHeight: he.h,
+          bbH: 0,
+          bbP: 0,
+          crH: 0,
+          crP: 0,
+          crTopH: he.h,
+        });
+
+        // Exposed exterior/interior corner path from Lk -> join[k].pts -> portalR[k+1].
+        const chain: Pt2[] = [Lk];
+        for (const jp of joins[k].pts) {
+          const prev = chain[chain.length - 1];
+          if (Math.hypot(jp[0] - prev[0], jp[1] - prev[1]) > 1e-5) {
+            chain.push(pushVert(jp));
+          }
+        }
+        const Rnext = portalR[(k + 1) % deg];
+        const lastC = chain[chain.length - 1];
+        if (Math.hypot(Rnext[0] - lastC[0], Rnext[1] - lastC[1]) > 1e-5) {
+          chain.push(Rnext);
+        }
+        // Check baseboard/cornice continuity on exposed side of wall k / next.
+        const bbOnA =
+          seg.bbH > 1e-4 &&
+          (seg.bbSide === 'both' ||
+            (he.atStart ? seg.bbSide === 'back' : seg.bbSide === 'front'));
+        const bbOnB =
+          nextSeg.bbH > 1e-4 &&
+          (nextSeg.bbSide === 'both' ||
+            (nextHe.atStart ? nextSeg.bbSide === 'front' : nextSeg.bbSide === 'back'));
+        const edgeBbH = bbOnA || bbOnB ? Math.max(bbOnA ? seg.bbH : 0, bbOnB ? nextSeg.bbH : 0) : 0;
+        const edgeBbP = bbOnA ? seg.bbP : nextSeg.bbP;
+        const crOnA =
+          seg.crH > 1e-4 &&
+          (seg.crSide === 'both' ||
+            (he.atStart ? seg.crSide === 'back' : seg.crSide === 'front'));
+        const crOnB =
+          nextSeg.crH > 1e-4 &&
+          (nextSeg.crSide === 'both' ||
+            (nextHe.atStart ? nextSeg.crSide === 'front' : nextSeg.crSide === 'back'));
+        const edgeCrH = crOnA || crOnB ? Math.max(crOnA ? seg.crH : 0, crOnB ? nextSeg.crH : 0) : 0;
+        const edgeCrP = crOnA ? seg.crP : nextSeg.crP;
+        const edgeCrTopH = Math.max(seg.h, nextSeg.h);
+
+        for (let ci = 0; ci < chain.length - 1; ci++) {
+          if (Math.hypot(chain[ci + 1][0] - chain[ci][0], chain[ci + 1][1] - chain[ci][1]) > 1e-6) {
+            hubEdges.push({
+              a: chain[ci],
+              b: chain[ci + 1],
+              bbH: edgeBbH,
+              bbP: edgeBbP,
+              crH: edgeCrH,
+              crP: edgeCrP,
+              crTopH: edgeCrTopH,
+            });
+          }
+        }
+      }
+
+      // Close loop dedup for cap triangulation.
+      if (
+        rawPoly.length > 1 &&
+        Math.hypot(
+          rawPoly[0][0] - rawPoly[rawPoly.length - 1][0],
+          rawPoly[0][1] - rawPoly[rawPoly.length - 1][1],
+        ) <= 1e-6
+      ) {
+        rawPoly.pop();
+      }
+      if (rawPoly.length < 3 || signedArea2D(rawPoly) <= 1e-8) continue;
+
+      // Distinct wall heights at this hub for T-vertex-free vertical bands.
+      let hHub = 0;
+      const hSet: number[] = [0];
+      for (const he of inc) {
+        if (he.h > hHub) hHub = he.h;
+        if (!hSet.some((v) => Math.abs(v - he.h) < 1e-5)) hSet.push(he.h);
+      }
+      hSet.sort((a, b) => a - b);
+      nodeHeights[ni] = hSet;
+
+      // Top & bottom hub caps.
+      const {verts: capV, tris: capT} = triangulatePolygonWithHoles(rawPoly, []);
+      const emitHubCap = (yVal: number, up: boolean): RawBufs => {
+        const pos: number[] = [];
+        const nrm: number[] = [];
+        const uv: number[] = [];
+        const idx: number[] = [];
+        const ny = up ? 1 : -1;
+        for (const [pu, pv] of capV) {
+          pos.push(pu, yVal, -pv);
+          nrm.push(0, ny, 0);
+          uv.push(pu, pv);
+        }
+        for (let ti = 0; ti + 2 < capT.length; ti += 3) {
+          if (up) idx.push(capT[ti], capT[ti + 1], capT[ti + 2]);
+          else idx.push(capT[ti], capT[ti + 2], capT[ti + 1]);
+        }
+        return tagRaw({pos, nrm, uv, idx}, 2);
+      };
+      bodyParts.push(emitHubCap(levelY + hHub, true));
+      bodyParts.push(emitHubCap(levelY, false));
+
+      for (const edge of hubEdges) {
+        for (let bi = 0; bi < hSet.length - 1; bi++) {
+          const y0 = hSet[bi];
+          const y1 = hSet[bi + 1];
+          if (edge.portalWallHeight !== undefined && y1 <= edge.portalWallHeight + 1e-5) {
+            continue; // Open portal welding 1-to-1 with incident wall segment.
+          }
+          bodyParts.push(emitHubQuad(edge.a, edge.b, levelY + y0, levelY + y1, 0));
+        }
+        // Exposed hub trim strips (baseboard / cornice) offset proud to avoid coincident edges.
+        if (edge.portalWallHeight === undefined) {
+          const el = Math.hypot(edge.b[0] - edge.a[0], edge.b[1] - edge.a[1]);
+          if (el > 0.01) {
+            const mx = (edge.a[0] + edge.b[0]) * 0.5;
+            const mz = -(edge.a[1] + edge.b[1]) * 0.5;
+            const angY = Math.atan2(-(edge.b[1] - edge.a[1]), edge.b[0] - edge.a[0]);
+            const nx = (edge.b[1] - edge.a[1]) / el;
+            const nz = (edge.b[0] - edge.a[0]) / el;
+            if (edge.bbH > 1e-4) {
+              const off = edge.bbP * 0.5 + 2e-4;
+              trimParts.push(
+                tagRaw(
+                  xformRaw(
+                    buildBox(0, 0, 0, Math.max(0.004, el - 4e-4), edge.bbH, edge.bbP),
+                    mx + nx * off,
+                    levelY + edge.bbH * 0.5,
+                    mz + nz * off,
+                    -angY,
+                  ),
+                  2,
+                ),
+              );
+            }
+            if (edge.crH > 1e-4) {
+              const off = edge.crP * 0.5 + 2e-4;
+              trimParts.push(
+                tagRaw(
+                  xformRaw(
+                    buildBox(0, 0, 0, Math.max(0.004, el - 4e-4), edge.crH, edge.crP),
+                    mx + nx * off,
+                    levelY + edge.crTopH - edge.crH * 0.5,
+                    mz + nz * off,
+                    -angY,
+                  ),
+                  2,
+                ),
+              );
+            }
+          }
+        }
+      }
+    }
+
+    // 5. Emit each trimmed wall segment (with openings, baseboards, and open portals).
+    for (const seg of subSegs) {
+      const openStart = adj[seg.nA].length >= 2;
+      const openEnd = adj[seg.nB].length >= 2;
+      const xMin = seg.cutA;
+      const xMax = seg.len - seg.cutB;
+      const spanLen = xMax - xMin;
+      if (spanLen <= 1e-4) {
+        warnings.push(`Wall "${seg.id}" collapsed after junction trim`);
+        continue;
+      }
+      const h = seg.h;
+      const hT = seg.t * 0.5;
+      const margin = Math.min(0.04, spanLen * 0.08, h * 0.05);
+      const midX = seg.len * 0.5;
+
+      interface PlacedOp {
+        cx: number;
+        x0: number;
+        x1: number;
+        y0: number;
+        y1: number;
+        w: number;
+        h: number;
+        arch?: boolean | 'semicircular' | 'segmental' | 'pointed' | 'none';
+      }
+      const placed: PlacedOp[] = [];
+      for (const op of seg.openings) {
+        if (!op) continue;
+        const w = clamp(num(op.width, 0.9), 0.08, seg.len);
+        const yRaw = Math.max(0, num(op.y ?? op.sillHeight, 0));
+        const isDoor = yRaw <= 0.02;
+        const y0 = isDoor ? 0 : clamp(yRaw, margin, h - margin * 2 - 0.08);
+        const oh = clamp(num(op.height, isDoor ? 2.1 : 1.2), 0.08, h - y0 - margin);
+        const cx = num(op.x, 0) + midX;
+        const x0 = cx - w * 0.5;
+        const x1 = cx + w * 0.5;
+        if (x0 < xMin + margin || x1 > xMax - margin) {
+          warnings.push(
+            `Wall "${seg.id}" opening at x=${r6(num(op.x, 0))} overlaps junction trim; skipped`,
+          );
+          continue;
+        }
+        const y1 = y0 + oh;
+        if (
+          placed.some(
+            (p) =>
+              x0 < p.x1 + margin * 0.5 &&
+              x1 > p.x0 - margin * 0.5 &&
+              y0 < p.y1 + margin * 0.5 &&
+              y1 > p.y0 - margin * 0.5,
+          )
+        ) {
+          continue;
+        }
+        placed.push({cx, x0, x1, y0, y1, w, h: oh, arch: op.arch});
+      }
+      placed.sort((a, b) => a.cx - b.cx);
+
+      // Build 2D elevation profile over [xMin, xMax] x [0, h] with door notches,
+      // window holes, and intermediate portal height splits to match mixed-height hubs.
+      const tol = Math.min(0.004, margin * 0.4);
+      const bOuter: Pt2[] = [[xMin, 0]];
+      const bHoles: Pt2[][] = [];
+      for (const op of placed) {
+        const cw = makeOpeningHoleCW(op.cx, op.y0, op.w, op.h, op.arch);
+        if (op.y0 <= tol) {
+          for (let i = 0; i < cw.length - 1; i++) {
+            bOuter.push([cw[i][0], Math.max(0, cw[i][1])]);
+          }
+          bOuter.push([cw[cw.length - 1][0], 0]);
+        } else {
+          bHoles.push(cw);
+        }
+      }
+      bOuter.push([xMax, 0]);
+      if (openEnd) {
+        for (const ym of nodeHeights[seg.nB]) {
+          if (ym > 1e-4 && ym < h - 1e-4) bOuter.push([xMax, ym]);
+        }
+      }
+      bOuter.push([xMax, h], [xMin, h]);
+      if (openStart) {
+        const hsA = nodeHeights[seg.nA];
+        for (let hi = hsA.length - 1; hi >= 0; hi--) {
+          const ym = hsA[hi];
+          if (ym > 1e-4 && ym < h - 1e-4) bOuter.push([xMin, ym]);
+        }
+      }
+      const rawWall = extrudeProfile(bOuter, bHoles, -hT, hT, 'z');
+
+      // Filter out portal end-cap triangles at openStart / openEnd and split into material groups.
+      const pA = nodes[seg.nA];
+      const frontBuf: RawBufs = tagRaw({pos: [], nrm: [], uv: [], idx: []}, 0);
+      const backBuf: RawBufs = tagRaw({pos: [], nrm: [], uv: [], idx: []}, 1);
+      const revealBuf: RawBufs = tagRaw({pos: [], nrm: [], uv: [], idx: []}, 2);
+      const pushTri = (dst: RawBufs, i0: number, i1: number, i2: number) => {
+        const base = (dst.pos.length / 3) | 0;
+        for (const vi of [i0, i1, i2]) {
+          const lx = rawWall.pos[vi * 3];
+          const ly = rawWall.pos[vi * 3 + 1];
+          const lz = rawWall.pos[vi * 3 + 2];
+          const wu = pA.u + lx * seg.du + lz * seg.dv;
+          const wv = pA.v + lx * seg.dv - lz * seg.du;
+          const lnx = rawWall.nrm[vi * 3];
+          const lny = rawWall.nrm[vi * 3 + 1];
+          const lnz = rawWall.nrm[vi * 3 + 2];
+          const wnx = lnx * seg.du + lnz * seg.dv;
+          const wnz = -(lnx * seg.dv - lnz * seg.du);
+          dst.pos.push(wu, levelY + ly, -wv);
+          dst.nrm.push(wnx, lny, wnz);
+          dst.uv.push(rawWall.uv[vi * 2], rawWall.uv[vi * 2 + 1]);
+        }
+        dst.idx.push(base, base + 1, base + 2);
+      };
+
+      for (let ti = 0; ti + 2 < rawWall.idx.length; ti += 3) {
+        const i0 = rawWall.idx[ti];
+        const i1 = rawWall.idx[ti + 1];
+        const i2 = rawWall.idx[ti + 2];
+        const nx = rawWall.nrm[i0 * 3];
+        const nz = rawWall.nrm[i0 * 3 + 2];
+        const cx =
+          (rawWall.pos[i0 * 3] + rawWall.pos[i1 * 3] + rawWall.pos[i2 * 3]) / 3;
+        const cz =
+          (rawWall.pos[i0 * 3 + 2] +
+            rawWall.pos[i1 * 3 + 2] +
+            rawWall.pos[i2 * 3 + 2]) /
+          3;
+        if (openStart && nx < -0.99 && Math.abs(cx - xMin) < 1e-5) continue;
+        if (openEnd && nx > 0.99 && Math.abs(cx - xMax) < 1e-5) continue;
+        if (nz > 0.99 && Math.abs(cz - hT) < 1e-5) pushTri(frontBuf, i0, i1, i2);
+        else if (nz < -0.99 && Math.abs(cz + hT) < 1e-5) pushTri(backBuf, i0, i1, i2);
+        else pushTri(revealBuf, i0, i1, i2);
+      }
+      bodyParts.push(frontBuf, backBuf, revealBuf);
+
+      // Wall baseboards & cornices along [xMin, xMax].
+      const emitSegTrim = (
+        m0: number,
+        m1: number,
+        proj: number,
+        sidePref: 'both' | 'front' | 'back',
+        cutsOp: (op: PlacedOp) => boolean,
+      ) => {
+        if (m1 - m0 <= 1e-3) return;
+        const sides =
+          sidePref === 'front' ? [1] : sidePref === 'back' ? [-1] : [-1, 1];
+        const addRun = (rx0: number, rx1: number) => {
+          const inset = Math.max(0.001, proj * 0.05);
+          const rLen = rx1 - rx0 - 2 * inset;
+          if (rLen <= 0.04) return;
+          for (const sgn of sides) {
+            const box = buildBox(
+              (rx0 + rx1) * 0.5,
+              (m0 + m1) * 0.5,
+              sgn * (hT + proj * 0.5 + 2e-4),
+              rLen,
+              m1 - m0,
+              proj,
+            );
+            // Transform box from wall-local to world space.
+            for (let vi = 0; vi < box.pos.length; vi += 3) {
+              const lx = box.pos[vi];
+              const ly = box.pos[vi + 1];
+              const lz = box.pos[vi + 2];
+              const wu = pA.u + lx * seg.du + lz * seg.dv;
+              const wv = pA.v + lx * seg.dv - lz * seg.du;
+              box.pos[vi] = wu;
+              box.pos[vi + 1] = levelY + ly;
+              box.pos[vi + 2] = -wv;
+              const lnx = box.nrm[vi];
+              const lnz = box.nrm[vi + 2];
+              box.nrm[vi] = lnx * seg.du + lnz * seg.dv;
+              box.nrm[vi + 2] = -(lnx * seg.dv - lnz * seg.du);
+            }
+            trimParts.push(tagRaw(box, 2));
+          }
+        };
+        let rx = xMin;
+        for (const op of placed) {
+          if (cutsOp(op)) {
+            addRun(rx, op.x0 - 0.006);
+            rx = op.x1 + 0.006;
+          }
+        }
+        addRun(rx, xMax);
+      };
+      if (seg.bbH > 1e-4) {
+        emitSegTrim(0, seg.bbH, seg.bbP, seg.bbSide, (op) => op.y0 <= 0.02);
+      }
+      if (seg.crH > 1e-4) {
+        const c0 = h - seg.crH;
+        emitSegTrim(c0, h, seg.crP, seg.crSide, (op) => op.y1 >= c0 - 0.006);
+      }
+    }
+
+    const {buf, groups} = mergeGrouped([...bodyParts, ...trimParts]);
+    return {
+      merged: buf,
+      groups,
+      warnings,
+      wallCount: subSegs.length,
+      junctionCount,
+    };
+  }
+
+  class WallNetworkGeometry extends BufferGeometry {
+    constructor(options: WallNetworkOptions = {walls: []}) {
+      super();
+      const res = buildWallNetworkData(options);
+      applyBuffers(
+        this,
+        res.merged,
+        'WallNetworkGeometry',
+        {
+          wallCount: res.wallCount,
+          junctionCount: res.junctionCount,
+          levelY: num(options?.levelY, 0),
+        },
+        res.groups,
+      );
+      if (res.warnings.length > 0) {
+        this.userData.warnings = res.warnings;
+      }
+    }
+  }
+
+  /**
+   * Builds a `THREE.Group` containing a mitered, T/X-resolved wall network
+   * (`WallNetworkGeometry`). Accepts either a single material or a 3-entry
+   * `[front/exterior, back/interior, trim]` material array matching
+   * `WallGeometry`.
+   */
+  function buildWallNetwork(
+    options: WallNetworkOptions,
+    // tslint:disable-next-line:no-any Optional Material or Material[].
+    materials?: any,
+  ): any {
+    const GroupCtor = threeNs.Group;
+    const MeshCtor = threeNs.Mesh;
+    const geom = new WallNetworkGeometry(options);
+    const mesh = MeshCtor ? new MeshCtor(geom, materials) : {geometry: geom};
+    mesh.name = 'WallNetwork';
+    if (!GroupCtor) return mesh;
+    const group = new GroupCtor();
+    group.name = 'WallNetworkGroup';
+    group.add(mesh);
+    if (geom.userData?.warnings) {
+      group.userData = group.userData || {};
+      group.userData.warnings = geom.userData.warnings;
+    }
+    return group;
   }
 
   // --- 1b. SlabGeometry ---
@@ -4350,9 +5270,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     MAX_ARCH_OPENINGS: MAX_OPENINGS,
     MAX_ARCH_PICKETS: MAX_PICKETS,
     MAX_ARCH_SEGMENTS: MAX_SEGS,
+    MAX_ARCH_WALLS: MAX_WALLS,
     codeStairSpec,
     createDoorGroup,
+    buildWallNetwork,
     WallGeometry,
+    WallNetworkGeometry,
     SlabGeometry,
     StaircaseGeometry,
     RoofGeometry,
@@ -4365,6 +5288,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
 
   for (const Ctor of [
     WallGeometry,
+    WallNetworkGeometry,
     SlabGeometry,
     StaircaseGeometry,
     RoofGeometry,

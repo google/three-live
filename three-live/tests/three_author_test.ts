@@ -1687,6 +1687,95 @@ function runCadRegressionTests(
       'SweepGeometry constructor overloads and ExtrudeGeometry.extrudePath produce watertight meshes',
     );
 
+    // Mitered and beveled planar/3D polyline sweeps + world-space UVs
+    const lPath = [
+      [0, 0, 0],
+      [2, 0, 0],
+      [2, 0, 1.5],
+    ];
+    const miterOpen = new SweepGeometry(rect, lPath, {
+      join: 'miter',
+      uvGenerator: 'world',
+    });
+    const rectLoop = [
+      [0, 0, 0],
+      [3, 0, 0],
+      [3, 0, 2],
+      [0, 0, 2],
+    ];
+    const miterClosed = new SweepGeometry(rect, rectLoop, {
+      join: 'miter',
+      closed: true,
+      uvGenerator: 'world',
+    });
+    const bevelOpen = new SweepGeometry(rect, lPath, {join: 'bevel'});
+    const bevelClosed = new SweepGeometry(rect, rectLoop, {
+      join: 'bevel',
+      closed: true,
+    });
+    const acutePath = [
+      [0, 0, 0],
+      [2, 0, 0],
+      [0.3, 0, 0.45],
+    ];
+    const miterClamped = new SweepGeometry(rect, acutePath, {
+      join: 'miter',
+      miterLimit: 2.0,
+    });
+    const miterDuctClosed = new SweepGeometry(duct, rectLoop, {
+      join: 'miter',
+      closed: true,
+    });
+    // Check world UVs exceed normalized [0..1] along the 3.5m open L-path.
+    const miterUvArr = miterOpen.getAttribute('uv').array as Float32Array;
+    let maxWorldV = 0;
+    for (let i = 1; i < miterUvArr.length; i += 2) {
+      if (miterUvArr[i] > maxWorldV) maxWorldV = miterUvArr[i];
+    }
+    assert(
+      allFinite(miterOpen) &&
+        countBoundaryEdges(miterOpen) === 0 &&
+        countNormalWindingMismatches(miterOpen) === 0 &&
+        meshVolume(miterOpen) > 0 &&
+        allFinite(miterClosed) &&
+        countBoundaryEdges(miterClosed) === 0 &&
+        countNormalWindingMismatches(miterClosed) === 0 &&
+        meshVolume(miterClosed) > 0 &&
+        allFinite(bevelOpen) &&
+        countBoundaryEdges(bevelOpen) === 0 &&
+        countNormalWindingMismatches(bevelOpen) === 0 &&
+        allFinite(bevelClosed) &&
+        countBoundaryEdges(bevelClosed) === 0 &&
+        countNormalWindingMismatches(bevelClosed) === 0 &&
+        allFinite(miterClamped) &&
+        countBoundaryEdges(miterClamped) === 0 &&
+        allFinite(miterDuctClosed) &&
+        countBoundaryEdges(miterDuctClosed) === 0 &&
+        maxWorldV > 3.0,
+      `SweepGeometry miter/bevel joins (open, closed, acute miterLimit, holed, uvGenerator='world' maxV=${maxWorldV.toFixed(2)}) are watertight 2-manifolds`,
+    );
+
+    // 3D non-planar stair-rail miter + duplicate/collinear vertex resilience
+    const stairRail3D = [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 0, 0], // duplicate
+      [2, 0, 0], // collinear
+      [3, 1.2, 0], // pitch up
+      [4, 1.2, 0], // top landing
+    ];
+    const miter3D = new SweepGeometry(rect, stairRail3D, {
+      join: 'miter',
+      uvGenerator: 'world',
+    });
+    assert(
+      allFinite(miter3D) &&
+        countBoundaryEdges(miter3D) === 0 &&
+        countNormalWindingMismatches(miter3D) === 0 &&
+        meshVolume(miter3D) > 0,
+      'SweepGeometry miter handles 3D non-planar turns, duplicate vertices, and collinear points watertightly',
+    );
+
     // HelixCurve3 and HelixGeometry (cylindrical, conical, left-handed, custom Shape, positional args)
     const hCurveR = new HelixCurve3({
       radius: 0.4,

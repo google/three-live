@@ -808,7 +808,7 @@ const
           },
 
           // =========================================================================
-          // 2. ARCHITECTURE & AEC (9)
+          // 2. ARCHITECTURE & AEC (10)
           // =========================================================================
           {
             slug: 'architecture-wall',
@@ -853,6 +853,58 @@ const
                   '  mat',
                   ');',
                   'scene.add(wall);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'architecture-wall-network',
+            domain: 'architecture',
+            ctor: 'WallNetworkGeometry',
+            summary:
+                'Connected multi-wall floor plans with automatic L-corner miters, T/X-junction trims, mixed heights & openings.',
+            tags: ['wall', 'floorplan', 'miter', 'junction', 'room', 'network'],
+            orbit: {theta: 35, phi: 32, zoom: 1.3},
+            variants: [
+              {
+                label: 'Two-Room Plan + T-Junction',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.78 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.82 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.7 }),',
+                  '];',
+                  'const walls = new THREE.Mesh(',
+                  '  new THREE.Architecture.WallNetworkGeometry({',
+                  '    defaultHeight: 2.8, defaultThickness: 0.2, baseboardHeight: 0.12,',
+                  '    walls: [',
+                  '      { start: [-3, -2], end: [3, -2], openings: [{ x: -1.4, y: 0, width: 0.95, height: 2.1 }, { x: 1.5, y: 0.9, width: 1.2, height: 1.2 }] },',
+                  '      { start: [3, -2], end: [3, 2] },',
+                  '      { start: [3, 2], end: [-3, 2] },',
+                  '      { start: [-3, 2], end: [-3, -2] },',
+                  '      { start: [0, -2], end: [0, 2], thickness: 0.14, openings: [{ x: 0.2, y: 0, width: 0.9, height: 2.1 }] }',
+                  '    ]',
+                  '  }),',
+                  '  mats',
+                  ');',
+                  'scene.add(walls);',
+                ]),
+              },
+              {
+                label: 'Mixed-Height Shower Pony Wall',
+                code: wrapScene([
+                  'const mat = new THREE.MeshStandardMaterial({ color: 0xdbeafe, roughness: 0.75 });',
+                  'const walls = new THREE.Mesh(',
+                  '  new THREE.Architecture.WallNetworkGeometry({',
+                  '    walls: [',
+                  '      { start: [-2.5, 0], end: [2.5, 0], thickness: 0.22, height: 2.8 },',
+                  '      { start: [0, 0], end: [0, 2.0], thickness: 0.14, height: 1.15 },',
+                  '      { start: [2.5, 0], end: [2.5, 2.2], thickness: 0.22, height: 2.8 }',
+                  '    ]',
+                  '  }),',
+                  '  mat',
+                  ');',
+                  'scene.add(walls);',
                 ]),
               },
             ],
