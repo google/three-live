@@ -75,7 +75,7 @@ function generateMarkdownDoc() {
             .length} watertight 2-manifold parametric geometry constructors** in the **${
         catalog.DOMAINS.length} \`three-live\` Domain Kits**.`,
     '',
-    '> **Interactive 3D Inspector:** Open the [**Live Domain Kits Catalog (`examples/kits/`)**](https://google.github.io/three-live/kits/) to toggle between **All Styles** and **Constructors (57)**, search across all kits, orbit/zoom every primitive at 60 fps in `<three-live>` Studio PBR, edit `<script type="text/three">` live, and export `.glb` / `.usdz` assets.',
+    `> **Interactive 3D Inspector:** Open the [**Live Domain Kits Catalog (\`examples/kits/\`)**](https://google.github.io/three-live/kits/) to toggle between **All Styles** and **Constructors (${catalog.ITEMS.length})**, search across all kits, orbit/zoom every primitive at 60 fps in \`<three-live>\` Studio PBR, edit \`<script type="text/three">\` live, and export \`.glb\` / \`.usdz\` assets.`,
     '',
     '## Quick Jump',
     '',
@@ -99,7 +99,7 @@ function generateMarkdownDoc() {
 
   lines.push(
       '',
-      '> Load all 5 domain kits together via `three-live-kits.min.js` (`< 82 KB gz`), or load individual `three-live-kit-<domain>.min.js` bundles a la carte.',
+      `> Load all ${catalog.DOMAINS.length} domain kits together via \`three-live-kits.min.js\` (\`< 104 KB gz\`), or load individual \`three-live-kit-<domain>.min.js\` bundles a la carte.`,
   );
 
   for (const dom of catalog.DOMAINS) {
@@ -158,7 +158,11 @@ function generateMarkdownDoc() {
     }
   }
 
-  lines.push('');
+  lines.push(
+      '',
+      '> **Multi-Floor & Layer Naming Convention:** When assembling multi-story houses with `THREE.Architecture` and `THREE.Interior`, organize objects under named top-level groups (`Floor 1`, `Floor 2`, `Roof`, `Interiors`) or tag meshes with `userData.layer` so `three-live-layers.min.js` and `three-live-cli render --layers` enable floor-by-floor switching automatically.',
+      '',
+  );
   fs.mkdirSync(path.dirname(DOCS_MD_PATH), {recursive: true});
   fs.writeFileSync(DOCS_MD_PATH, lines.join('\n'), 'utf8');
   console.log(
@@ -407,7 +411,9 @@ async function renderThumbnails() {
   kits.installIndustrialKit(author.THREE);
   kits.installScienceKit(author.THREE);
   kits.installElectronicsKit(author.THREE);
+  kits.installInteriorKit(author.THREE);
 
+  const onlyMissing = process.argv.includes('--only-missing');
   const domainAccents = Object.fromEntries(
       catalog.DOMAINS.map((d) => [d.id, d.accent]),
   );
@@ -415,6 +421,10 @@ async function renderThumbnails() {
   const renderSpecs = [];
   for (const item of catalog.ITEMS) {
     for (let vIdx = 0; vIdx < item.variants.length; vIdx++) {
+      const file = thumbFileFor(item.slug, vIdx);
+      if (onlyMissing && fs.existsSync(path.join(THUMBS_DIR, file))) {
+        continue;
+      }
       const variant = item.variants[vIdx];
       const scene = new author.THREE.Scene();
       const runner = new Function('THREE', 'scene', variant.code);
@@ -428,7 +438,7 @@ async function renderThumbnails() {
                              )
                          .toString('base64');
       renderSpecs.push({
-        file: thumbFileFor(item.slug, vIdx),
+        file,
         slug: item.slug,
         vIdx,
         label: variant.label,
@@ -437,6 +447,10 @@ async function renderThumbnails() {
         glbB64,
       });
     }
+  }
+  if (renderSpecs.length === 0) {
+    console.log('--> All gallery thumbnails already exist.');
+    return;
   }
 
   console.log(

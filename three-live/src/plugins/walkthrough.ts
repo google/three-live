@@ -674,9 +674,15 @@ export class WalkthroughController {
   private autoOpenAccum = 0;
   private readonly autoOpenedDoors = new Map<string, WalkthroughInteractTarget>();
 
-  // Optional HUD reticle / interact prompt
+  // Optional HUD reticle / interact prompt & click-to-glide floor ring
   private hudEl: HTMLElement | null = null;
   private lastHudText = '';
+  private ringEl: HTMLElement | null = null;
+  private glideRing: {
+    point: [number, number, number];
+    elapsed: number;
+    duration: number;
+  } | null = null;
 
   private readonly keys = new Set<string>();
   private dragging = false;
@@ -873,6 +879,8 @@ export class WalkthroughController {
       return;
     }
     this.glide = null;
+    this.glideRing = null;
+    this.removeGlideRing();
     this.vy = 0;
     this.standingMesh = null;
     this.standingLocalFoot = null;
@@ -1047,6 +1055,11 @@ export class WalkthroughController {
 
     if (dirty) {
       this.applyPoseToViewer(viewer);
+    }
+
+    // 8. Click-to-glide floor ring (projected after camera pose update for 0-frame lag)
+    if (this.glideRing) {
+      this.updateGlideRing(viewer, dt);
     }
   }
 
@@ -1454,6 +1467,41 @@ export class WalkthroughController {
     this.lastHudText = '';
   }
 
+  private updateGlideRing(viewer: any, dt: number): void {
+    if (!this.glideRing) return;
+    this.glideRing.elapsed += Math.max(0, dt);
+    const t = this.glideRing.elapsed / this.glideRing.duration;
+    if (t >= 1) {
+      this.glideRing = null;
+      this.removeGlideRing();
+      return;
+    }
+    if (typeof document === 'undefined' || !this.host.appendChild) return;
+    const proj = viewer?.projectPointToScreen?.(this.glideRing.point);
+    if (!proj || !proj.visible) {
+      if (this.ringEl) this.ringEl.style.display = 'none';
+      return;
+    }
+    if (!this.ringEl) {
+      const el = document.createElement('div');
+      el.setAttribute('data-tl-walkthrough-ring', '');
+      el.style.cssText =
+        'position:absolute;left:0;top:0;width:44px;height:44px;border-radius:50%;border:2px solid rgba(56,189,248,0.92);box-shadow:0 0 10px rgba(56,189,248,0.45),inset 0 0 6px rgba(56,189,248,0.25);pointer-events:none;z-index:24;box-sizing:border-box';
+      this.host.appendChild(el);
+      this.ringEl = el;
+    }
+    const scale = 0.65 + 0.55 * (1 - (1 - t) ** 2);
+    const opacity = Math.max(0, 1 - t ** 1.6);
+    this.ringEl.style.display = '';
+    this.ringEl.style.transform = `translate(${proj.x.toFixed(1)}px,${proj.y.toFixed(1)}px) translate(-50%,-50%) scale(${scale.toFixed(3)},${(scale * 0.55).toFixed(3)})`;
+    this.ringEl.style.opacity = opacity.toFixed(3);
+  }
+
+  private removeGlideRing(): void {
+    this.ringEl?.remove?.();
+    this.ringEl = null;
+  }
+
   private syncFromAttributes(applyNow: boolean): void {
     const getA = (k: string) => this.host.getAttribute?.(k);
     this.standEyeHeight = parseLengthMeters(getA('eye-height'), 1.65, 0.4, 4.0);
@@ -1567,6 +1615,8 @@ export class WalkthroughController {
     this.removeHud();
     this.keys.clear();
     this.glide = null;
+    this.glideRing = null;
+    this.removeGlideRing();
     this.vy = 0;
     this.crouching = false;
     this.crouchToggle = false;
@@ -1741,14 +1791,25 @@ export class WalkthroughController {
           return;
         }
       }
-      // 2. Otherwise, click / tap on a walkable surface -> smooth Matterport-style glide.
+      // 2. Otherwise, click / tap on a walkable surface -> smooth Matterport-style glide + subtle floor ring.
       if (!this.flying && rayHit.walkable) {
+        const dest: [number, number, number] = [
+          hit.hitPoint[0],
+          hit.hitPoint[1],
+          hit.hitPoint[2],
+        ];
         this.glide = {
           from: [this.footPos[0], this.footPos[1], this.footPos[2]],
-          to: [hit.hitPoint[0], hit.hitPoint[1], hit.hitPoint[2]],
+          to: dest,
           elapsed: 0,
           duration: GLIDE_DURATION,
         };
+        this.glideRing = {
+          point: [dest[0], dest[1] + 0.01, dest[2]],
+          elapsed: 0,
+          duration: 0.45,
+        };
+        this.updateGlideRing(v, 0);
       }
     }
   };
