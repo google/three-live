@@ -684,7 +684,7 @@ function buildThreeLive() {
     });
   }
 
-  // 10e. three-live-walkthrough (ESM, CJS, IIFE min): a la carte first-person
+  // 10f. three-live-walkthrough (ESM, CJS, IIFE min): a la carte first-person
   // walkthrough navigation plugin (NOT included in core or full bundles).
   for (const [format, ext, globalName] of [
     ['esm', 'js', undefined],
@@ -700,6 +700,25 @@ function buildThreeLive() {
       target: 'es2020',
       define: {'IS_DEV': 'false'},
       outfile: path.join(tlDist, `three-live-walkthrough.${ext}`),
+    });
+  }
+
+  // 10g. three-live-lighting (ESM, CJS, IIFE min): a la carte studio lighting
+  // (WebGL2/WebGPU GTAO + cross-platform BVH vertex AO baker)
+  for (const [format, ext, globalName] of [
+    ['esm', 'js', undefined],
+    ['cjs', 'cjs', undefined],
+    ['iife', 'min.js', 'ThreeLiveLighting'],
+  ]) {
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, 'src/lighting.ts')],
+      bundle: true,
+      format,
+      globalName,
+      minify: true,
+      target: 'es2020',
+      define: {'IS_DEV': 'false'},
+      outfile: path.join(tlDist, `three-live-lighting.${ext}`),
     });
   }
 
@@ -941,6 +960,7 @@ function buildThreeLive() {
   fs.writeFileSync(path.join(tlDist, 'three-live-walkthrough.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-webgpu.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-tsl.d.ts'), rootDts);
+  fs.writeFileSync(path.join(tlDist, 'three-live-lighting.d.ts'), rootDts);
   fs.writeFileSync(
       path.join(tlDist, 'three-live-compiler-bundle.d.ts'), rootDts);
 
@@ -1001,6 +1021,9 @@ function buildThreeLive() {
       path.join(tlDist, 'three-live-walkthrough.min.js'),
       path.join(DIST_DIR, 'three-live-walkthrough.min.js'));
   fs.copyFileSync(
+      path.join(tlDist, 'three-live-lighting.min.js'),
+      path.join(DIST_DIR, 'three-live-lighting.min.js'));
+  fs.copyFileSync(
       path.join(tlDist, 'three-live-webgpu.min.js'),
       path.join(DIST_DIR, 'three-live-webgpu.min.js'));
   fs.copyFileSync(
@@ -1015,6 +1038,9 @@ function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-studio.min.js'),
       path.join(THREE_LIVE_DIR, 'examples/three-live-studio.min.js'));
+  fs.copyFileSync(
+      path.join(tlDist, 'three-live-lighting.min.js'),
+      path.join(THREE_LIVE_DIR, 'examples/three-live-lighting.min.js'));
   fs.copyFileSync(
       path.join(tlDist, 'three-live-cad.min.js'),
       path.join(THREE_LIVE_DIR, 'examples/three-live-cad.min.js'));
@@ -1044,6 +1070,9 @@ function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-studio.min.js'),
       path.join(ROOT_DIR, 'examples/three/three-live-studio.min.js'));
+  fs.copyFileSync(
+      path.join(tlDist, 'three-live-lighting.min.js'),
+      path.join(ROOT_DIR, 'examples/three/three-live-lighting.min.js'));
   fs.copyFileSync(
       path.join(tlDist, 'three-live-cad.min.js'),
       path.join(ROOT_DIR, 'examples/three/three-live-cad.min.js'));
@@ -1314,6 +1343,9 @@ function buildXRLive() {
         path.join(DIST_DIR, 'three-live-studio.min.js'),
         path.join(xrExampleDir, 'three-live-studio.min.js'));
     fs.copyFileSync(
+        path.join(DIST_DIR, 'three-live-lighting.min.js'),
+        path.join(xrExampleDir, 'three-live-lighting.min.js'));
+    fs.copyFileSync(
         path.join(DIST_DIR, 'three-live-cad.min.js'),
         path.join(xrExampleDir, 'three-live-cad.min.js'));
     for (const kitBundle
@@ -1384,7 +1416,7 @@ function reportSizes() {
   console.log('Asset                                      Raw Size     Gzip Size     Budget');
   console.log('------------------------------------------------------------------------------');
   const files = [
-    {name: 'three-live-viewer.min.js', budgetKb: '39'},
+    {name: 'three-live-viewer.min.js', budgetKb: '40'},
     {name: 'three-live.min.js', budgetKb: '93'},
     {name: 'three-live-studio.min.js', budgetKb: '42'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
@@ -1399,10 +1431,11 @@ function reportSizes() {
     {name: 'three-live-ai.min.js', budgetKb: '35'},
     {name: 'three-live-edits.min.js', budgetKb: '11'},
     {name: 'three-live-walkthrough.min.js', budgetKb: '7'},
-    {name: 'three-live-webgpu.min.js', budgetKb: '26'},
+    {name: 'three-live-lighting.min.js', budgetKb: '18'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '27'},
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
     {name: 'three-live-full.min.js', budgetKb: '259'},
-    {name: 'three-live-compiler-bundle.min.js', budgetKb: '278'},
+    {name: 'three-live-compiler-bundle.min.js', budgetKb: '284'},
     {name: 'xr-live-viewer.min.js', budgetKb: '67'},
     {name: 'xr-live.min.js', budgetKb: '106'},
     {name: 'xr-live-sensors.min.js', budgetKb: '10'},
@@ -1518,6 +1551,10 @@ function reportSizes() {
     if (text.includes('__tlWalkthroughInstalled')) {
       failures.push(
           `dist/${name} unexpectedly bundles three-live-walkthrough (__tlWalkthroughInstalled)`);
+    }
+    if (text.includes('__tlLightingInstalled')) {
+      failures.push(
+          `dist/${name} unexpectedly bundles three-live-lighting (__tlLightingInstalled)`);
     }
   }
   if (failures.length > 0) {

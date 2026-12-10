@@ -118,6 +118,10 @@ impl ThreeEngine {
         crate::ai_texture::register_native_texture_callables(&mut context)
             .map_err(|e| format!("Failed to register native texture callables: {}", e))?;
 
+        // 2.1d. Register native BVH ambient occlusion baker (`THREE.AOBaker`)
+        crate::ao_bake::register_native_ao_callables(&mut context)
+            .map_err(|e| format!("Failed to register native AO callables: {}", e))?;
+
         // 3. Pre-warm context with Three.js shim + hosted compiler bundle (`ThreeEngine`)
         context
             .eval(Source::from_bytes(EMBEDDED_THREE_AUTHOR_ENGINE_JS.as_bytes()))

@@ -23,6 +23,8 @@ import type {
   ThreeLiveCapabilitiesInput,
 } from './three-live/src/capabilities';
 import type {
+  AmbientOcclusionMode,
+  AmbientOcclusionQuality,
   CameraState,
   ShadowMapsMode,
   ThreeLiveElement,
@@ -475,6 +477,15 @@ export * from './three-live/src/webgpu';
 export * from './three-live/src/tsl';
 /** Optional targeted glTF sub-node scene editing & constraint add-on (`three-live/edits`, `three-live-edits.min.js`). */
 export * from './three-live/src/edits';
+/** Optional studio lighting add-on (`three-live/lighting`, `three-live-lighting.min.js`): WebGL2/WebGPU GTAO & cross-platform BVH vertex AO baker. */
+export * from './three-live/src/lighting';
+export {
+  buildFlatBVH,
+  type BVHRayHit,
+  FlatBVH,
+  MAX_BVH_DEPTH,
+  MAX_BVH_TRIANGLES,
+} from './three-live/src/bvh';
 
 /**
  * Declarative JSX / HTML attributes supported by the <three-live> custom element.
@@ -599,6 +610,14 @@ export interface ThreeLiveAttributes {
   renderer?: 'auto' | 'webgpu' | 'webgl2' | string;
   /** `three-live-studio` / `shadowMapsPlugin`: multi-light depth shadow maps (`'auto'`, `'pcf'`, `'pcss'`, or `'off'`). */
   'shadow-maps'?: ShadowMapsMode | string;
+  /** `three-live-lighting` / `lightingPlugin`: ambient occlusion mode (`'off'`, `'gtao'`, `'bake'`, or `'auto'`). */
+  'ambient-occlusion'?: AmbientOcclusionMode | string;
+  /** `three-live-lighting`: ambient occlusion strength (`0.0` to `2.0`, default `1.0`). */
+  'ambient-occlusion-intensity'?: number | string;
+  /** `three-live-lighting`: world-space AO sampling radius in meters or `'auto'` (default `'auto'`). */
+  'ambient-occlusion-radius'?: number | 'auto' | string;
+  /** `three-live-lighting`: GTAO quality preset (`'low'`, `'medium'`, or `'high'`, default `'medium'`). */
+  'ambient-occlusion-quality'?: AmbientOcclusionQuality | string;
   /** `xr-live-webgpu`: Gaussian splatting backend (`'auto'`, `'webgpu'`, `'hybrid'`, or `'webgl2'`). */
   'splat-renderer'?: 'auto' | 'webgpu' | 'hybrid' | 'webgl2' | string;
   /** `xr-live-spatial` / `xr-live-webgpu`: Spherical Harmonics view-dependent color quality (`'normal'` or `'high'`). */

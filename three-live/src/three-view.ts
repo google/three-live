@@ -123,6 +123,10 @@ export interface ViewOptions {
   shadowIntensity?: number;
   shadowSoftness?: number;
   shadowMaps?: ShadowMapsMode;
+  ambientOcclusion?: AmbientOcclusionMode;
+  ambientOcclusionIntensity?: number;
+  ambientOcclusionRadius?: number | 'auto';
+  ambientOcclusionQuality?: AmbientOcclusionQuality;
   toneMapping?: ToneMappingMode;
   environmentImage?: string | HTMLImageElement | ImageBitmap | null;
   autoplay?: boolean;
@@ -247,6 +251,8 @@ import {ensureCapabilityChecker} from './capabilities';
 import {
   checkPluginCapability,
   getRegisteredPlugins,
+  type AmbientOcclusionMode,
+  type AmbientOcclusionQuality,
   getSharedRegistry,
   registerPlugin,
   registeredPlugins,
@@ -523,7 +529,7 @@ uniform mat3 uHemi;
 uniform sampler2D uBaseColorTexture,uMetallicRoughnessTexture,uNormalTexture,uOcclusionTexture,uEnvironmentMap,uEmissiveTexture;
 uniform int uHasTexture,uHasMetallicRoughnessTexture,uHasNormalTexture,uHasOcclusionTexture,uHasEnvironmentMap,uHasEmissiveTexture;
 uniform float uNormalScale,uOcclusionStrength;
-/*XRD_U*//*SHD_U*/
+/*XRD_U*//*SHD_U*//*SSAO_U*/
 uniform vec2 uViewportSize;
 uniform vec4 uSectionPlane,uSectionCapColor;
 uniform int uToneMapping,uNumDirLights,uNumPointLights,uSectionEnabled;
@@ -618,6 +624,7 @@ float occ=1.0;
 if(uHasOcclusionTexture==1){
 occ=mix(1.0,texture(uOcclusionTexture,vUV).r,uOcclusionStrength);
 }
+/*SSAO_A*/
 
 float gloss=1.0-roughness;
 float specExp=mix(16.0,256.0,gloss*gloss);
@@ -779,16 +786,20 @@ function renderShaderSpec(): {fs: string; uniforms: readonly string[]} {
   const r = getSharedRegistry();
   const x = r.xrDepthShader;
   const s = r.shadowMapShader;
+  const a = r.screenSpaceAOShader;
   return {
     fs: FS_RENDER.replace('/*XRD_U*/', x?.uniformsGLSL || '')
       .replace(/\/\*XRD_O\*\//g, x?.occlusionGLSL || '')
       .replace('/*SHD_U*/', s?.uniformsGLSL || '')
       .replace('/*SHD_D*/', s?.dirGLSL || '')
-      .replace('/*SHD_P*/', s?.ptGLSL || ''),
+      .replace('/*SHD_P*/', s?.ptGLSL || '')
+      .replace('/*SSAO_U*/', a?.uniformsGLSL || '')
+      .replace('/*SSAO_A*/', a?.applyGLSL || ''),
     uniforms: [
       ...RENDER_UNIFORMS,
       ...(x?.uniformNames || []),
       ...(s?.uniformNames || []),
+      ...(a?.uniformNames || []),
     ],
   };
 }
@@ -2152,6 +2163,12 @@ export class ThreeView {
   public shadowIntensity = 0.0;
   public shadowSoftness = 0.5;
   shadowMaps?: ShadowMapsMode;
+  ambientOcclusion?: AmbientOcclusionMode;
+  ambientOcclusionIntensity?: number;
+  ambientOcclusionRadius?: number | 'auto';
+  ambientOcclusionQuality?: AmbientOcclusionQuality;
+  activeProjMatrix?: Float32Array;
+  activeViewport?: [number, number, number, number];
   private toneMapping: ToneMappingMode = 'neutral';
   public environmentTexture: WebGLTexture | null = null;
   environmentSource: string | HTMLImageElement | ImageBitmap | null = null;
@@ -2340,6 +2357,11 @@ export class ThreeView {
     }
     if (o.shadowMaps !== undefined) {
       this.shadowMaps = o.shadowMaps;
+    }
+    for (const s of ['', 'Intensity', 'Radius', 'Quality']) {
+      const k = 'ambientOcclusion' + s;
+      const val = (o as Record<string, unknown>)[k];
+      if (val !== undefined) (this as Record<string, unknown>)[k] = val;
     }
     if (o.toneMapping !== undefined) {
       this.toneMapping = normalizeToneMapping(o.toneMapping);
@@ -4680,6 +4702,8 @@ export class ThreeView {
     const activeView = xrOverride?.viewMatrix ?? this.viewMatrix;
     this.activeViewMatrix = activeView;
     const activeProj = xrOverride?.projMatrix ?? this.projMatrix;
+    this.activeProjMatrix = activeProj;
+    this.activeViewport = [vpX, vpY, Math.max(1, vpW), Math.max(1, vpH)];
     mat4Multiply(vp, activeProj, activeView);
     const reg = getSharedRegistry();
     const xrDepth = reg.xrDepthShader;
@@ -4923,13 +4947,9 @@ export class ThreeView {
           if (u.uViewportSize) {
             gl.uniform2f(u.uViewportSize, Math.max(1, vpW), Math.max(1, vpH));
           }
-          xrDepth?.bind(gl, u, this.xrDepthState, activeView, [
-            vpX,
-            vpY,
-            Math.max(1, vpW),
-            Math.max(1, vpH),
-          ]);
+          xrDepth?.bind(gl, u, this.xrDepthState, activeView, this.activeViewport!);
           reg.shadowMapShader?.bind(gl, u, this, mesh);
+          reg.screenSpaceAOShader?.bind(gl, u, this, this.activeViewport!);
 
           bindTex2D(
             4,

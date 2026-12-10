@@ -38,6 +38,7 @@ import {
   DEFAULT_SELECT_CAMERA,
   type SelectRawEntry,
 } from './plugins/ai-select-match';
+import {installAOBakerExtension} from './ao-baker';
 import {installCadExtension} from './plugins/cad';
 import {installIKExtension} from './plugins/ik';
 import {installLodExtension} from './plugins/lod';
@@ -131,6 +132,8 @@ function ensureHostedAuthorGlobals(): void {
       metalness: number,
     ) => readonly [Uint8Array, Uint8Array];
   };
+
+  installAOBakerExtension(THREE, getSharedRegistry());
 
   if (typeof g['__three_live_reset_scene__'] !== 'function') {
     const sharedReg = getSharedRegistry();

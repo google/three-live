@@ -23,6 +23,7 @@ limitations under the License.
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📦</text></svg>">
   <script src="./three-live.js?v=20261111e"></script>
   <script src="./three-live-studio.min.js?v=20261111e"></script>
+  <script src="./three-live-lighting.min.js?v=20261111e"></script>
   <script src="./three-live-cad.min.js?v=20261111e"></script>
   <script src="./three-live-kits.min.js?v=20261111e"></script>
   <script src="./three-live-procedural.min.js?v=20261111e"></script>
@@ -744,7 +745,7 @@ limitations under the License.
       </div>
     </div>
     <div class="pills">
-      <span class="pill green" data-bundle-size="three-live.min.js">89.3 KB gz</span>
+      <span class="pill green" data-bundle-size="three-live.min.js">92.8 KB gz</span>
       <span class="pill">Zero Dependencies</span>
       <span class="pill">WebGL2 PBR</span>
       <span class="pill">Apple USDZ + WebXR</span>
@@ -851,6 +852,11 @@ limitations under the License.
               <option value="pcf">Shadows: PCF</option>
               <option value="pcss">Shadows: PCSS Soft</option>
               <option value="off">Shadows: Off</option>
+            </select>
+            <select id="select-ao" aria-label="Ambient Occlusion Mode" style="background: rgba(255,255,255,0.06); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 8px; padding: 7px 10px; font-size: 12px; font-weight: 600;">
+              <option value="off" selected>AO: Off</option>
+              <option value="gtao">AO: GTAO</option>
+              <option value="bake">AO: Bake</option>
             </select>
           </div>
           <div class="slider-group" style="margin-top: 6px;">
@@ -2183,6 +2189,7 @@ for (let t = 0; t < 5; t++) {
   const btnOutline = document.getElementById("btn-outline");
   const selectTonemap = document.getElementById("select-tonemap");
   const selectShadows = document.getElementById("select-shadows");
+  const selectAo = document.getElementById("select-ao");
 
   btnBloom.addEventListener("click", () => {
     if (el.hasAttribute("bloom")) {
@@ -2210,6 +2217,10 @@ for (let t = 0; t < 5; t++) {
 
   selectShadows.addEventListener("change", (e) => {
     el.setAttribute("shadow-maps", e.target.value);
+  });
+
+  selectAo.addEventListener("change", (e) => {
+    el.setAttribute("ambient-occlusion", e.target.value);
   });
 
   document.getElementById("btn-reset").addEventListener("click", () => el.resetCamera());

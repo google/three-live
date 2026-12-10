@@ -1262,7 +1262,7 @@ pub fn compute_vertex_normals_slice(positions: &[f32], indices: Option<&[u32]>) 
 }
 
 #[cfg(feature = "boa")]
-fn extract_f32_slice(val: &JsValue, context: &mut Context) -> Option<Vec<f32>> {
+pub(crate) fn extract_f32_slice(val: &JsValue, context: &mut Context) -> Option<Vec<f32>> {
     let obj = val.as_object()?;
     if let Ok(typed_arr) = JsTypedArray::from_object(obj.clone()) {
         if typed_arr.kind() != Some(boa_engine::builtins::typed_array::TypedArrayKind::Float32) {
@@ -1289,7 +1289,7 @@ fn extract_f32_slice(val: &JsValue, context: &mut Context) -> Option<Vec<f32>> {
 }
 
 #[cfg(feature = "boa")]
-fn extract_u32_slice(val: &JsValue, context: &mut Context) -> Option<Vec<u32>> {
+pub(crate) fn extract_u32_slice(val: &JsValue, context: &mut Context) -> Option<Vec<u32>> {
     let obj = val.as_object()?;
     if let Ok(typed_arr) = JsTypedArray::from_object(obj.clone()) {
         let buf_val = typed_arr.buffer(context).ok()?;

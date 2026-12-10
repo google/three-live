@@ -442,12 +442,16 @@ interface CompiledScene {
   envSourceRef: unknown;
   envView: unknown;
   shadowViewRef: unknown;
+  ssaoViewRef: unknown;
   sceneBg: unknown;
   tslSlots: Map<number, CompiledTslUniformSlot>;
   tslVertexDirty: boolean;
   shadowSliceBufs: Array<GPUSceneBufferLike | null>;
   shadowSliceBgs: unknown[];
   shadowBundles: Array<GPUSceneRenderBundleLike | null>;
+  aoDepthBuf: GPUSceneBufferLike | null;
+  aoDepthBg: unknown;
+  aoDepthBundle: GPUSceneRenderBundleLike | null;
   opaqueBundle: GPUSceneRenderBundleLike | null;
   blendBundle: GPUSceneRenderBundleLike | null;
   pickBundle: GPUSceneRenderBundleLike | null;
@@ -469,6 +473,10 @@ interface ViewerGPUState {
   msaaView: unknown;
   depthTex: GPUSceneTextureLike | null;
   depthView: unknown;
+  aoDepthTex: GPUSceneTextureLike | null;
+  aoDepthView: unknown;
+  aoDepthWidth: number;
+  aoDepthHeight: number;
   shadowTex: GPUSceneTextureLike | null;
   shadowArrayView: unknown;
   shadowLayerViews: unknown[];
@@ -819,6 +827,11 @@ function getDevicePipelines(dev: GPUSceneDeviceLike): DevicePipelines {
         binding: 5,
         visibility: STAGE_FRAGMENT,
         texture: {sampleType: 'depth', viewDimension: '2d-array'},
+      },
+      {
+        binding: 6,
+        visibility: STAGE_FRAGMENT,
+        texture: {sampleType: 'float'},
       },
     ],
   });
@@ -1585,6 +1598,7 @@ function destroyCompiledScene(scene: CompiledScene | null): void {
   for (const b of scene.shadowSliceBufs) {
     safe(() => b?.destroy());
   }
+  safe(() => scene.aoDepthBuf?.destroy());
   for (const tsl of scene.tslSlots.values()) {
     safe(() => tsl.buf.destroy());
   }
@@ -1651,10 +1665,15 @@ function destroyShadowTargets(st: ViewerGPUState): void {
 function destroyAttachments(st: ViewerGPUState): void {
   safe(() => st.msaaTex?.destroy());
   safe(() => st.depthTex?.destroy());
+  safe(() => st.aoDepthTex?.destroy());
   st.msaaTex = null;
   st.msaaView = null;
   st.depthTex = null;
   st.depthView = null;
+  st.aoDepthTex = null;
+  st.aoDepthView = null;
+  st.aoDepthWidth = 0;
+  st.aoDepthHeight = 0;
   st.width = 0;
   st.height = 0;
 }
@@ -1875,17 +1894,15 @@ function compileScene(
 
   const envHandle = resolveEnvHandle(viewer);
   const envInfo = resolveGPUTextureView(dev, pipes, envHandle);
-  const sceneBg = dev.createBindGroup({
-    layout: pipes.sceneBgl,
-    entries: [
-      {binding: 0, resource: {buffer: uniformBuf}},
-      {binding: 1, resource: {buffer: partBuf}},
-      {binding: 2, resource: pipes.sampler},
-      {binding: 3, resource: envInfo.view},
-      {binding: 4, resource: pipes.shadowSampler},
-      {binding: 5, resource: pipes.dummyShadowView},
-    ],
-  });
+  const sceneBg = makeSceneBindGroup(
+    dev,
+    pipes,
+    uniformBuf,
+    partBuf,
+    envInfo.view,
+    pipes.dummyShadowView,
+    pipes.whiteView,
+  );
 
   const cpuPartBuf = new ArrayBuffer(partBytes);
   return {
@@ -1909,12 +1926,16 @@ function compileScene(
     envSourceRef: extractImageSource(envHandle),
     envView: envInfo.view,
     shadowViewRef: pipes.dummyShadowView,
+    ssaoViewRef: pipes.whiteView,
     sceneBg,
     tslSlots,
     tslVertexDirty: false,
     shadowSliceBufs: [null, null, null, null],
     shadowSliceBgs: [null, null, null, null],
     shadowBundles: [null, null, null, null],
+    aoDepthBuf: null,
+    aoDepthBg: null,
+    aoDepthBundle: null,
     opaqueBundle: null,
     blendBundle: null,
     pickBundle: null,
@@ -2015,6 +2036,29 @@ function recordSceneBundles(
   scene.bundlesDirty = false;
 }
 
+function makeSceneBindGroup(
+  dev: GPUSceneDeviceLike,
+  pipes: DevicePipelines,
+  uniformBuf: GPUSceneBufferLike,
+  partBuf: GPUSceneBufferLike,
+  envView: unknown,
+  shadowView: unknown,
+  ssaoView: unknown,
+): unknown {
+  return dev.createBindGroup({
+    layout: pipes.sceneBgl,
+    entries: [
+      {binding: 0, resource: {buffer: uniformBuf}},
+      {binding: 1, resource: {buffer: partBuf}},
+      {binding: 2, resource: pipes.sampler},
+      {binding: 3, resource: envView},
+      {binding: 4, resource: pipes.shadowSampler},
+      {binding: 5, resource: shadowView},
+      {binding: 6, resource: ssaoView},
+    ],
+  });
+}
+
 function ensurePickBundle(
   dev: GPUSceneDeviceLike,
   pipes: DevicePipelines,
@@ -2027,17 +2071,15 @@ function ensurePickBundle(
     });
   }
   if (!scene.pickSceneBg) {
-    scene.pickSceneBg = dev.createBindGroup({
-      layout: pipes.sceneBgl,
-      entries: [
-        {binding: 0, resource: {buffer: scene.pickUniformBuf}},
-        {binding: 1, resource: {buffer: scene.partBuf}},
-        {binding: 2, resource: pipes.sampler},
-        {binding: 3, resource: pipes.whiteView},
-        {binding: 4, resource: pipes.shadowSampler},
-        {binding: 5, resource: pipes.dummyShadowView},
-      ],
-    });
+    scene.pickSceneBg = makeSceneBindGroup(
+      dev,
+      pipes,
+      scene.pickUniformBuf,
+      scene.partBuf,
+      pipes.whiteView,
+      pipes.dummyShadowView,
+      pipes.whiteView,
+    );
   }
   if (scene.pickBundle) return scene.pickBundle;
   const enc = dev.createRenderBundleEncoder({
@@ -2069,36 +2111,19 @@ function ensurePickBundle(
   return scene.pickBundle;
 }
 
-function ensureShadowSliceBundle(
+function recordDepthBundle(
   dev: GPUSceneDeviceLike,
   pipes: DevicePipelines,
   scene: CompiledScene,
-  slot: number,
-): GPUSceneRenderBundleLike | null {
-  if (slot < 0 || slot >= MAX_SHADOW_LIGHTS) return null;
-  if (!scene.shadowSliceBufs[slot]) {
-    scene.shadowSliceBufs[slot] = dev.createBuffer({
-      size: SHADOW_SLICE_UNIFORM_BYTES,
-      usage: BUF_UNIFORM | BUF_COPY_DST,
-    });
-  }
-  if (!scene.shadowSliceBgs[slot]) {
-    scene.shadowSliceBgs[slot] = dev.createBindGroup({
-      layout: pipes.shadowSliceBgl,
-      entries: [
-        {binding: 0, resource: {buffer: scene.shadowSliceBufs[slot]!}},
-        {binding: 1, resource: {buffer: scene.partBuf}},
-      ],
-    });
-  }
-  if (scene.shadowBundles[slot]) return scene.shadowBundles[slot];
+  sliceBg: unknown,
+): GPUSceneRenderBundleLike {
   const enc = dev.createRenderBundleEncoder({
     colorFormats: [],
     depthStencilFormat: 'depth24plus',
     sampleCount: 1,
   });
   enc.setPipeline(pipes.shadowDepthPipeline);
-  enc.setBindGroup(0, scene.shadowSliceBgs[slot]);
+  enc.setBindGroup(0, sliceBg);
   enc.setVertexBuffer(0, scene.vertexBuf);
   if (scene.indexBuf) {
     enc.setIndexBuffer(scene.indexBuf, 'uint32');
@@ -2128,13 +2153,64 @@ function ensureShadowSliceBundle(
       enc.draw(g.indexCount, g.instanceCount, g.firstVertex, g.firstInstance);
     }
   }
-  const bundle = enc.finish();
+  return enc.finish();
+}
+
+function ensureShadowSliceBundle(
+  dev: GPUSceneDeviceLike,
+  pipes: DevicePipelines,
+  scene: CompiledScene,
+  slot: number,
+): GPUSceneRenderBundleLike | null {
+  if (slot < 0 || slot >= MAX_SHADOW_LIGHTS) return null;
+  if (!scene.shadowSliceBufs[slot]) {
+    scene.shadowSliceBufs[slot] = dev.createBuffer({
+      size: SHADOW_SLICE_UNIFORM_BYTES,
+      usage: BUF_UNIFORM | BUF_COPY_DST,
+    });
+  }
+  if (!scene.shadowSliceBgs[slot]) {
+    scene.shadowSliceBgs[slot] = dev.createBindGroup({
+      layout: pipes.shadowSliceBgl,
+      entries: [
+        {binding: 0, resource: {buffer: scene.shadowSliceBufs[slot]!}},
+        {binding: 1, resource: {buffer: scene.partBuf}},
+      ],
+    });
+  }
+  if (scene.shadowBundles[slot]) return scene.shadowBundles[slot];
+  const bundle = recordDepthBundle(dev, pipes, scene, scene.shadowSliceBgs[slot]);
   scene.shadowBundles[slot] = bundle;
   return bundle;
 }
 
 const _tmpMatA = mat4Create();
 const _tmpMatB = mat4Create();
+
+function ensureAoDepthBundle(
+  dev: GPUSceneDeviceLike,
+  pipes: DevicePipelines,
+  scene: CompiledScene,
+): GPUSceneRenderBundleLike | null {
+  if (scene.aoDepthBundle) return scene.aoDepthBundle;
+  if (!scene.aoDepthBuf || !scene.aoDepthBg) {
+    const buf = dev.createBuffer({
+      size: SHADOW_SLICE_UNIFORM_BYTES,
+      usage: BUF_UNIFORM | BUF_COPY_DST,
+    });
+    scene.aoDepthBuf = buf;
+    scene.aoDepthBg = dev.createBindGroup({
+      layout: pipes.shadowSliceBgl,
+      entries: [
+        {binding: 0, resource: {buffer: buf}},
+        {binding: 1, resource: {buffer: scene.partBuf}},
+      ],
+    });
+  }
+  const bundle = recordDepthBundle(dev, pipes, scene, scene.aoDepthBg);
+  scene.aoDepthBundle = bundle;
+  return bundle;
+}
 
 function syncSceneResources(
   dev: GPUSceneDeviceLike,
@@ -2144,8 +2220,9 @@ function syncSceneResources(
   params: GPUSceneRenderParams,
   shadowPlan?: ResolvedShadowPlan | null,
   desiredShadowView?: unknown,
+  desiredSsaoView?: unknown,
 ): void {
-  // 1. Refresh environment IBL or shadow depth array bind group when changed.
+  // 1. Refresh environment IBL, shadow depth array, or SSAO bind group when changed.
   const envHandle = resolveEnvHandle(viewer);
   const envSrc = extractImageSource(envHandle);
   let nextEnvView = scene.envView;
@@ -2155,20 +2232,24 @@ function syncSceneResources(
     nextEnvView = envInfo.view;
   }
   const nextShadowView = desiredShadowView ?? scene.shadowViewRef;
-  if (nextEnvView !== scene.envView || nextShadowView !== scene.shadowViewRef) {
+  const nextSsaoView = desiredSsaoView ?? scene.ssaoViewRef;
+  if (
+    nextEnvView !== scene.envView ||
+    nextShadowView !== scene.shadowViewRef ||
+    nextSsaoView !== scene.ssaoViewRef
+  ) {
     scene.envView = nextEnvView;
     scene.shadowViewRef = nextShadowView;
-    scene.sceneBg = dev.createBindGroup({
-      layout: pipes.sceneBgl,
-      entries: [
-        {binding: 0, resource: {buffer: scene.uniformBuf}},
-        {binding: 1, resource: {buffer: scene.partBuf}},
-        {binding: 2, resource: pipes.sampler},
-        {binding: 3, resource: nextEnvView},
-        {binding: 4, resource: pipes.shadowSampler},
-        {binding: 5, resource: nextShadowView},
-      ],
-    });
+    scene.ssaoViewRef = nextSsaoView;
+    scene.sceneBg = makeSceneBindGroup(
+      dev,
+      pipes,
+      scene.uniformBuf,
+      scene.partBuf,
+      nextEnvView,
+      nextShadowView,
+      nextSsaoView,
+    );
     scene.bundlesDirty = true;
   }
 
@@ -2268,6 +2349,7 @@ function syncSceneResources(
       g.isBlend = nowBlend;
       scene.bundlesDirty = true;
       scene.shadowBundles = [null, null, null, null];
+      scene.aoDepthBundle = null;
     }
 
     let flags = 0;
@@ -2544,6 +2626,10 @@ export class WebGPUSceneAccelerator implements GPUSceneAccelerator {
         msaaView: null,
         depthTex: null,
         depthView: null,
+        aoDepthTex: null,
+        aoDepthView: null,
+        aoDepthWidth: 0,
+        aoDepthHeight: 0,
         shadowTex: null,
         shadowArrayView: null,
         shadowLayerViews: [],
@@ -2788,6 +2874,103 @@ export class WebGPUSceneAccelerator implements GPUSceneAccelerator {
       desiredShadowView,
     );
 
+    const sectionPlane =
+      shadowPlan.sectionPlane ?? parseViewerSectionPlane(viewer);
+    const sectionCapColor = resolveSectionCapColor(viewer);
+    const contactShadow = computeContactShadowInput(viewer, params.isAR);
+
+    const ssaoProvider = getSharedRegistry().webgpuSsaoProvider;
+    const ssaoCfg =
+      ssaoProvider && params.eye === 'none' && !viewer.stereoSBS
+        ? ssaoProvider.isEnabled(viewer)
+        : null;
+    let desiredSsaoView: unknown = pipes.whiteView;
+    let activeSsaoIntensity = 0;
+
+    const encoder = dev.createCommandEncoder();
+    if (ssaoProvider && ssaoCfg?.enabled && ssaoCfg.intensity > 0) {
+      const aoW = Math.max(
+        1,
+        ssaoCfg.halfRes ? Math.floor(st.width * 0.5) : st.width,
+      );
+      const aoH = Math.max(
+        1,
+        ssaoCfg.halfRes ? Math.floor(st.height * 0.5) : st.height,
+      );
+      if (
+        !st.aoDepthTex ||
+        st.aoDepthWidth !== aoW ||
+        st.aoDepthHeight !== aoH
+      ) {
+        safe(() => st.aoDepthTex?.destroy());
+        const dTex = dev.createTexture({
+          size: {width: aoW, height: aoH, depthOrArrayLayers: 1},
+          format: 'depth24plus',
+          sampleCount: 1,
+          usage: TEX_RENDER_ATTACHMENT | TEX_BINDING,
+        });
+        st.aoDepthTex = dTex;
+        st.aoDepthView = dTex.createView();
+        st.aoDepthWidth = aoW;
+        st.aoDepthHeight = aoH;
+      }
+      const aoBundle = ensureAoDepthBundle(dev, pipes, scene);
+      if (aoBundle && scene.aoDepthBuf && st.aoDepthView) {
+        const rootMat = viewer.modelRootMatrix ?? IDENTITY_MAT4;
+        writeShadowSliceUniforms(
+          st.shadowSliceScratch,
+          params.vp,
+          rootMat,
+          [0, 1, 0],
+          0,
+          sectionPlane,
+          true,
+        );
+        dev.queue.writeBuffer(scene.aoDepthBuf, 0, st.shadowSliceScratch);
+        const aoDepthPass = encoder.beginRenderPass({
+          colorAttachments: [],
+          depthStencilAttachment: {
+            view: st.aoDepthView,
+            depthClearValue: 1.0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        });
+        aoDepthPass.executeBundles([aoBundle]);
+        aoDepthPass.end();
+
+        const aoView = ssaoProvider.render({
+          device: dev,
+          encoder,
+          viewer,
+          depthView: st.aoDepthView,
+          depthWidth: aoW,
+          depthHeight: aoH,
+          projMatrix: params.proj,
+          viewport: params.viewport,
+          sceneRadius: viewer.bounds?.radius ?? 1,
+        });
+        if (aoView) {
+          desiredSsaoView = aoView;
+          activeSsaoIntensity = ssaoCfg.intensity;
+        }
+      }
+    }
+
+    if (desiredSsaoView !== scene.ssaoViewRef) {
+      scene.ssaoViewRef = desiredSsaoView;
+      scene.sceneBg = makeSceneBindGroup(
+        dev,
+        pipes,
+        scene.uniformBuf,
+        scene.partBuf,
+        scene.envView,
+        scene.shadowViewRef,
+        desiredSsaoView,
+      );
+      scene.bundlesDirty = true;
+    }
+
     if (
       scene.bundlesDirty ||
       scene.bundleFormat !== preferredCanvasFormat ||
@@ -2803,10 +2986,6 @@ export class WebGPUSceneAccelerator implements GPUSceneAccelerator {
       this.bundleRecordCount++;
     }
 
-    const sectionPlane =
-      shadowPlan.sectionPlane ?? parseViewerSectionPlane(viewer);
-    const sectionCapColor = resolveSectionCapColor(viewer);
-    const contactShadow = computeContactShadowInput(viewer, params.isAR);
     writeSceneUniforms(st.uniformScratch, {
       vp: params.vp,
       modelRoot: viewer.modelRootMatrix ?? IDENTITY_MAT4,
@@ -2828,6 +3007,14 @@ export class WebGPUSceneAccelerator implements GPUSceneAccelerator {
               ptSlots: shadowPlan.ptSlots,
             }
           : null,
+      ssao:
+        activeSsaoIntensity > 0
+          ? {
+              intensity: activeSsaoIntensity,
+              invWidth: 1 / Math.max(1, st.width),
+              invHeight: 1 / Math.max(1, st.height),
+            }
+          : null,
     });
     dev.queue.writeBuffer(scene.uniformBuf, 0, st.uniformScratch);
 
@@ -2842,8 +3029,6 @@ export class WebGPUSceneAccelerator implements GPUSceneAccelerator {
     };
     const keepAttachment = Boolean(viewer.stereoSBS);
     const useMsaa = st.sampleCount > 1 && Boolean(st.msaaView);
-
-    const encoder = dev.createCommandEncoder();
     if (neededSlices > 0 && st.shadowTex) {
       if (!scene.tslVertexDirty && st.lastShadowDigest === shadowPlan.digest) {
         this.shadowCacheHits++;
@@ -3158,6 +3343,7 @@ export class WebGPUSceneAccelerator implements GPUSceneAccelerator {
     if (!st) return;
     st.gen++;
     this.trackedViewers.delete(viewer);
+    getSharedRegistry().webgpuSsaoProvider?.dispose?.(viewer);
     this.states.delete(viewer);
     st.unhookSnapshot?.();
     st.unhookSnapshot = null;

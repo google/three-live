@@ -56,6 +56,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../three-live/src/plugins/cad.ts");
     println!("cargo:rerun-if-changed=../three-live/src/plugins/ik.ts");
     println!("cargo:rerun-if-changed=../three-live/src/plugins/lod.ts");
+    println!("cargo:rerun-if-changed=../three-live/src/ao-baker.ts");
     println!("cargo:rerun-if-changed=assets/three-author-engine.min.js");
 
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR must be set by Cargo");
