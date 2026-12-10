@@ -37,7 +37,8 @@ This file provides high-signal context, architectural invariants, and authoring 
 | Domain Kit (a la carte): Parametric `THREE.Industrial` process pipes, valves, pumps, pallet racks, conveyors, ladders, catwalks, tanks | `<three-live>` | `three-live-kit-industrial.min.js` | `< 14 KB gz` |
 | Domain Kit (a la carte): Parametric `THREE.Science` molecules, protein ribbons, crystal lattices, isosurfaces, streamlines, callouts | `<three-live>` | `three-live-kit-science.min.js` | `< 31 KB gz` |
 | Domain Kit (a la carte): Parametric `THREE.Electronics` PCBs, flanged/cutout enclosures, heatsinks, DIN rails, ICs, connectors, discretes | `<three-live>` | `three-live-kit-electronics.min.js` | `< 14 KB gz` |
-| Domain Kits Roll-Up (a la carte): All 5 domain kits (`Mechanical`, `Architecture`, `Industrial`, `Science`, `Electronics`; 58 geometries) | `<three-live>` | `three-live-kits.min.js` | `< 91 KB gz` |
+| Domain Kit (a la carte): Parametric `THREE.Interior` cabinets, cabinet runs, vanities, showers, tubs, toilets, sinks, faucets, finish zones | `<three-live>` | `three-live-kit-interior.min.js` | `< 18 KB gz` |
+| Domain Kits Roll-Up (a la carte): All 6 domain kits (`Mechanical`, `Architecture`, `Industrial`, `Science`, `Electronics`, `Interior`; 67 geometries) | `<three-live>` | `three-live-kits.min.js` | `< 104 KB gz` |
 | Add-on: `Box3`/`Sphere`, `CanvasTexture`, `Noise`, `Sprite`, 2D Curves (`SplineCurve`), Scene Helpers | `<three-live>` | `three-live-procedural.min.js` | `< 30 KB gz` |
 | Add-on: 64-joint skinning, morph targets, keyframe cross-fading, 2-bone/FABRIK `IKSolver` | `<three-live>` | `three-live-animation.min.js` | `< 12 KB gz` |
 | Add-on: bring-your-own-LLM scene editing (`editScene()`, `undoEdit()`), Tap & Speak & Talk-to-Select | `<three-live>` | `three-live-ai.min.js` | `< 35 KB gz` |
@@ -46,7 +47,7 @@ This file provides high-signal context, architectural invariants, and authoring 
 | Add-on: opt-in WebGPU `GPURenderBundle` scene accelerator (`renderer="auto\|webgpu\|webgl2"`) | `<three-live>` | `three-live-webgpu.min.js` | `< 27 KB gz` |
 | Add-on: opt-in Loop-Free `THREE.TSL` & `MeshStandardNodeMaterial` compiler (`extras.tsl` -> GLSL/WGSL/USDZ) | `<three-live>` | `three-live-tsl.min.js` | `< 19 KB gz` |
 | Full 3D viewer + studio + CAD/CSG/Text + procedural + animation + IK + AI + WebGPU + TSL (domain kits, edits, walkthrough & lighting excluded) | `<three-live>` | `three-live-full.min.js` | `< 259 KB gz` |
-| Self-contained host-JS compiler bundle (`ThreeEngine.{compileToGLB, compileToUSDZ, glbToUSDZ, aiCall}` + `THREE.AOBaker` + optional `__three_live_host__` v1 native kernels) | Host JS VM | `three-live-compiler-bundle.min.js` | `< 284 KB gz` |
+| Self-contained host-JS compiler bundle (`ThreeEngine.{compileToGLB, compileToUSDZ, glbToUSDZ, aiCall}` + `THREE.AOBaker` + optional `__three_live_host__` v1 native kernels) | Host JS VM | `three-live-compiler-bundle.min.js` | `< 296 KB gz` |
 | `.glb` / `.usdz` WebXR viewer + spatial traits (`grab`, `scale`, `billboard`, `anchor`) + `<div slot="spatial">` (no scripting) | `<xr-live>` | `xr-live-viewer.min.js` | `< 67 KB gz` |
 | 6DoF WebXR + `<script type="text/three">` + spatial traits (`grab`, `scale`, `billboard`, `anchor`) + `<div slot="spatial">` | `<xr-live>` | `xr-live.min.js` | `< 106 KB gz` |
 | Add-on: hardware XR depth occlusion, heightfield physics, 25-joint hands, simulator, WebMCP | `<xr-live>` | `xr-live-sensors.min.js` | `< 10 KB gz` |
@@ -209,6 +210,15 @@ This file provides high-signal context, architectural invariants, and authoring 
             `DiscreteComponentGeometry` (`smd-chip` `0402`..`2512`,
             `electrolytic-cap`, `tactile-switch`, `led-domed`, `crystal-hc49`),
             `jedecPackageSpec('TQFP-32')`.
+        -   `THREE.Interior` (9): `CabinetGeometry` (`base`, `upper`, `tall`,
+            `island`; `slab`, `shaker`, `recessed`; explicit `fronts` + rect/oval
+            countertop cutouts), `CabinetRunGeometry`, `VanityGeometry` (`floor`,
+            `floating`; single/double `undermount`/`vessel` + optional `mirror`),
+            `ShowerEnclosureGeometry` (`alcove`, `corner`, `walkin`; curbed or
+            curbless + recessed `niche`), `TubGeometry` (`alcove`,
+            `freestanding`), `ToiletGeometry` (`standard`, `skirted`),
+            `SinkGeometry`, `FaucetGeometry`, `FinishZoneGeometry` (wall-offset
+            tile/backsplash panels with cutouts & tile UVs), `standardClearances()`.
     -   **Pattern Arrays (no manual trig/matrix loops):**
         `THREE.PatternInstancer.linear(geo, mat, { count, step | span,
         direction, centered, rotationStep, scaleRange, colors })`,

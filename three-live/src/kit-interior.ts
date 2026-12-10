@@ -1,0 +1,64 @@
+/**
+ * @license
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * @fileoverview Parametric Interior, Millwork & Wet-Room Fixtures domain kit
+ * bundle for `<three-live>` and `<xr-live>`
+ * (`three-live-kit-interior.min.js` / `three-live/kits/interior`).
+ */
+
+import {registerPlugin} from './plugin';
+import {
+  type CabinetFrontSpec,
+  type CabinetOptions,
+  type CabinetRunOptions,
+  type CountertopCutoutSpec,
+  type CountertopOptions,
+  type FaucetOptions,
+  type FinishZoneCutoutSpec,
+  type FinishZoneOptions,
+  installInteriorKit,
+  type InteriorClearanceSpec,
+  interiorKitPlugin,
+  type InteriorMaterialSlot,
+  MAX_INT_CUTOUTS,
+  MAX_INT_FRONTS,
+  MAX_INT_MODULES,
+  MAX_INT_SEGMENTS,
+  type ShowerEnclosureOptions,
+  type ShowerNicheSpec,
+  type SinkOptions,
+  type ToiletOptions,
+  type TubOptions,
+  type VanityOptions,
+} from './kits/interior';
+
+registerPlugin(interiorKitPlugin);
+
+export {
+  installInteriorKit,
+  interiorKitPlugin,
+  MAX_INT_CUTOUTS,
+  MAX_INT_FRONTS,
+  MAX_INT_MODULES,
+  MAX_INT_SEGMENTS,
+  type CabinetFrontSpec,
+  type CabinetOptions,
+  type CabinetRunOptions,
+  type CountertopCutoutSpec,
+  type CountertopOptions,
+  type FaucetOptions,
+  type FinishZoneCutoutSpec,
+  type FinishZoneOptions,
+  type InteriorClearanceSpec,
+  type InteriorMaterialSlot,
+  type ShowerEnclosureOptions,
+  type ShowerNicheSpec,
+  type SinkOptions,
+  type ToiletOptions,
+  type TubOptions,
+  type VanityOptions,
+};

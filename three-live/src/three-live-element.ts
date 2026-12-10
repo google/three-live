@@ -161,7 +161,7 @@ export interface ScriptExecutionOptions {
   > | null;
   /**
    * A-la-carte domain kits (`mechanical`, `architecture`, `industrial`,
-   * `science`, `electronics`, or `all`) loaded inside the sandbox before the
+   * `science`, `electronics`, `interior`, or `all`) loaded inside the sandbox before the
    * scene script runs. Mirrors the `kits` attribute.
    */
   readonly kits?: readonly string[];

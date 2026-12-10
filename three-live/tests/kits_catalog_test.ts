@@ -19,6 +19,7 @@ import {
   installArchitectureKit,
   installElectronicsKit,
   installIndustrialKit,
+  installInteriorKit,
   installMechanicalKit,
   installScienceKit,
 } from '../src/kits';
@@ -34,6 +35,7 @@ installArchitectureKit(THREE);
 installIndustrialKit(THREE);
 installScienceKit(THREE);
 installElectronicsKit(THREE);
+installInteriorKit(THREE);
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const catalog = require('../../examples/kits/catalog-data.js') as {
@@ -66,6 +68,7 @@ async function runTests() {
     'Industrial',
     'Science',
     'Electronics',
+    'Interior',
   ] as const;
 
   check(
@@ -122,8 +125,8 @@ async function runTests() {
     `Unknown constructors in examples/kits/catalog-data.js: ${extra.join(', ')}`,
   );
   check(
-    exportedCtors.length === 58,
-    `Expected at least 58 domain kit constructors, got ${exportedCtors.length}`,
+    exportedCtors.length === 67,
+    `Expected at least 67 domain kit constructors, got ${exportedCtors.length}`,
   );
 
   // Compile all default snippets + at least every variant across all 57 items
