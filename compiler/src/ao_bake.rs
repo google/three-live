@@ -30,6 +30,8 @@ use boa_engine::{js_string, Context, JsResult, JsValue, NativeFunction};
 use crate::geometry::{extract_f32_slice, extract_u32_slice, js_float32_array_from_slice};
 
 const MAX_BVH_TRIANGLES: usize = SECURITY_3D_MAX_INDICES / 3;
+/// Ceiling for trusted external `.glb` assets baked outside the untrusted JS sandbox.
+pub const MAX_TRUSTED_BVH_TRIANGLES: usize = 2_000_000;
 const MAX_BVH_DEPTH: usize = 32;
 const LEAF_MAX_TRIS: usize = 4;
 const SAH_BINS: usize = 8;
@@ -106,7 +108,9 @@ fn ray_aabb_dist(
 }
 
 /// Computes deterministic per-vertex ambient occlusion in `[0.0, 1.0]` for
-/// `query_pos` / `query_norm` against world-space occluders `(occ_pos, occ_idx)`.
+/// `query_pos` / `query_norm` against world-space occluders `(occ_pos, occ_idx)`,
+/// enforcing the untrusted sandbox caps (`SECURITY_3D_MAX_INDICES / 3` triangles,
+/// `SECURITY_3D_MAX_VERTICES` query vertices).
 pub fn compute_vertex_ao_native(
     occ_pos: &[f32],
     occ_idx: &[u32],
@@ -116,7 +120,37 @@ pub fn compute_vertex_ao_native(
     radius: f32,
     bias: f32,
 ) -> Vec<f32> {
-    let q_count = (query_pos.len() / 3).min(query_norm.len() / 3).min(SECURITY_3D_MAX_VERTICES);
+    compute_vertex_ao_native_with_limits(
+        occ_pos,
+        occ_idx,
+        query_pos,
+        query_norm,
+        samples,
+        radius,
+        bias,
+        MAX_BVH_TRIANGLES,
+        SECURITY_3D_MAX_VERTICES,
+    )
+}
+
+/// Computes deterministic per-vertex ambient occlusion with caller-configured
+/// triangle and query-vertex caps (clamped to `[1, MAX_TRUSTED_BVH_TRIANGLES]`),
+/// intended for trusted host `.glb` loaders (whole-house scenes, foliage, CAD).
+#[allow(clippy::too_many_arguments)]
+pub fn compute_vertex_ao_native_with_limits(
+    occ_pos: &[f32],
+    occ_idx: &[u32],
+    query_pos: &[f32],
+    query_norm: &[f32],
+    samples: u32,
+    radius: f32,
+    bias: f32,
+    max_triangles: usize,
+    max_query_vertices: usize,
+) -> Vec<f32> {
+    let tri_cap = max_triangles.clamp(1, MAX_TRUSTED_BVH_TRIANGLES);
+    let q_cap = max_query_vertices.clamp(1, MAX_TRUSTED_BVH_TRIANGLES);
+    let q_count = (query_pos.len() / 3).min(query_norm.len() / 3).min(q_cap);
     let mut out = vec![1.0f32; q_count];
     if q_count == 0 || occ_pos.len() < 9 || occ_idx.len() < 3 {
         return out;
@@ -128,7 +162,7 @@ pub fn compute_vertex_ao_native(
         if bias.is_finite() { bias.clamp(1e-5, rad * 0.25) } else { (rad * 0.01).max(0.002) };
 
     let v_count = occ_pos.len() / 3;
-    let raw_tris = (occ_idx.len() / 3).min(MAX_BVH_TRIANGLES);
+    let raw_tris = (occ_idx.len() / 3).min(tri_cap);
     let mut tris = Vec::with_capacity(raw_tris);
 
     for t in 0..raw_tris {
@@ -675,5 +709,51 @@ mod tests {
         let q_norm = vec![0.0, 0.0, 0.0];
         let ao = compute_vertex_ao_native(&pos, &idx, &q_pos, &q_norm, 16, 0.5, 0.005);
         assert_eq!(ao, vec![1.0]);
+    }
+
+    #[test]
+    fn trusted_triangle_cap_supports_above_300k_while_default_stays_capped() {
+        // 300,000 far-away filler triangles (at x=100..101) plus 2 ceiling occluder
+        // triangles placed *after* the 300,000 sandbox boundary directly above (0, 0, 0).
+        let pos: Vec<f32> = vec![
+            // Far filler triangle (vertices 0..2)
+            100.0, 0.0, 0.0, 101.0, 0.0, 0.0, 100.0, 1.0, 0.0,
+            // Overhead ceiling quad at y=0.25 spanning [-2..2] x [-2..2] (vertices 3..6)
+            -2.0, 0.25, -2.0, 2.0, 0.25, -2.0, 2.0, 0.25, 2.0, -2.0, 0.25, 2.0,
+        ];
+        let filler_tris = MAX_BVH_TRIANGLES + 10_000;
+        let mut idx = Vec::with_capacity((filler_tris + 2) * 3);
+        for _ in 0..filler_tris {
+            idx.extend_from_slice(&[0u32, 1, 2]);
+        }
+        // Occluder quad sits past MAX_BVH_TRIANGLES (300,000).
+        idx.extend_from_slice(&[3, 4, 5, 3, 5, 6]);
+
+        let q_pos = vec![0.0f32, 0.0, 0.0];
+        let q_norm = vec![0.0f32, 1.0, 0.0];
+
+        let default_ao = compute_vertex_ao_native(&pos, &idx, &q_pos, &q_norm, 32, 1.0, 0.005);
+        assert!(
+            default_ao[0] > 0.99,
+            "Default sandboxed cap must ignore triangles past 300k, got {}",
+            default_ao[0]
+        );
+
+        let trusted_ao = compute_vertex_ao_native_with_limits(
+            &pos,
+            &idx,
+            &q_pos,
+            &q_norm,
+            32,
+            1.0,
+            0.005,
+            500_000,
+            SECURITY_3D_MAX_VERTICES,
+        );
+        assert!(
+            trusted_ao[0] < 0.35,
+            "Trusted 500k cap should index occluder past 300k, got {}",
+            trusted_ao[0]
+        );
     }
 }

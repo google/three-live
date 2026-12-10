@@ -12,6 +12,7 @@
 import {registerPlugin} from './plugin';
 import {
   computeCameraPoseFromEye,
+  DEFAULT_COLLISION_MAX_MESH_TRIS,
   extractWalkthroughBookmarks,
   findInteractiveTarget,
   parseCameraStart,
@@ -37,6 +38,7 @@ registerPlugin(walkthroughPlugin);
 
 export {
   computeCameraPoseFromEye,
+  DEFAULT_COLLISION_MAX_MESH_TRIS,
   extractWalkthroughBookmarks,
   findInteractiveTarget,
   parseCameraStart,

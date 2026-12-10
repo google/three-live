@@ -47,6 +47,12 @@ export interface AOBakeOptions {
    * matching `SECURITY_3D_MAX_VERTICES`).
    */
   maxTotalVertices?: number;
+  /**
+   * Maximum occluder triangles indexed by the BVH (default `300_000`, matching
+   * `SECURITY_3D_MAX_INDICES / 3`). Trusted host `.glb` callers may raise this
+   * up to `2_000_000`.
+   */
+  maxTriangles?: number;
   /** Output target (`'vertex'` writes standard glTF `COLOR_0`). */
   target?: 'vertex';
 }
@@ -68,13 +74,20 @@ export interface AOBakeResult {
  * it must not reference outer module-scoped imports or variables.
  */
 // tslint:disable-next-line:no-any Heterogeneous host/worker THREE and registry objects.
-export function installAOBakerExtension(threeNs?: any, reg?: any) {
+export function installAOBakerExtension(
+  threeNs?: any,
+  reg?: any,
+  allowTrustedLimits = false,
+) {
   const MAX_TRIS = 300000;
+  const MAX_TRUSTED_TRIS = 2000000;
   const MAX_DEPTH = 32;
   const LEAF_TRIS = 4;
   const BINS = 8;
   const EPS = 1e-8;
   const TWO_PI = Math.PI * 2;
+  const isColliderOnly = (raw: unknown): boolean =>
+    typeof raw === 'string' && /^(only|proxy|invisible)$/i.test(raw.trim());
 
   function clampNum(v: unknown, lo: number, hi: number, fb: number): number {
     const n = Number(v);
@@ -145,6 +158,7 @@ export function installAOBakerExtension(threeNs?: any, reg?: any) {
     samples = 32,
     radius = 0.6,
     bias?: number,
+    maxTriangles?: number,
   ): {ao: Float32Array; usedNative: boolean} {
     const qCount = Math.floor(queryPos.length / 3);
     const out = new Float32Array(qCount);
@@ -161,12 +175,24 @@ export function installAOBakerExtension(threeNs?: any, reg?: any) {
       rad * 0.25,
       Math.max(0.002, rad * 0.01),
     );
+    const maxAllowedTris = allowTrustedLimits ? MAX_TRUSTED_TRIS : MAX_TRIS;
+    const triLimit =
+      typeof maxTriangles === 'number' &&
+      Number.isFinite(maxTriangles) &&
+      maxTriangles >= 1
+        ? Math.min(maxAllowedTris, Math.floor(maxTriangles))
+        : MAX_TRIS;
 
-    // Native Rust fast path (Boa / Android / iOS / CLI).
+    // Native Rust fast path (Boa / Android / iOS / CLI) enforces the 300K sandbox cap.
+    // Skip it only when a trusted caller explicitly requests >300K triangles on a mesh >300K tris.
     // tslint:disable-next-line:no-any Native hook injected on globalThis.
     const g = globalThis as Record<string, any>;
     const nativeFn = g['__three_live_native_ao_bake__'];
-    if (typeof nativeFn === 'function') {
+    const inputTris = Math.floor(occIdx.length / 3);
+    if (
+      typeof nativeFn === 'function' &&
+      (triLimit <= MAX_TRIS || inputTris <= MAX_TRIS)
+    ) {
       try {
         const res = nativeFn(
           occPos,
@@ -194,7 +220,7 @@ export function installAOBakerExtension(threeNs?: any, reg?: any) {
     }
 
     const vCount = Math.floor(occPos.length / 3);
-    const rawTris = Math.min(Math.floor(occIdx.length / 3), MAX_TRIS);
+    const rawTris = Math.min(inputTris, triLimit);
     const triV0 = new Float32Array(rawTris * 3);
     const triE1 = new Float32Array(rawTris * 3);
     const triE2 = new Float32Array(rawTris * 3);
@@ -945,7 +971,13 @@ export function installAOBakerExtension(threeNs?: any, reg?: any) {
     const meshes: Array<{mesh: any; matrix: ArrayLike<number>}> = [];
     const seenGeos = new Set<unknown>();
     const visit = (node: any) => {
-      if (!node || node.visible === false) return;
+      if (
+        !node ||
+        node.visible === false ||
+        isColliderOnly(node.userData?.xr?.collider ?? node.userData?.collider)
+      ) {
+        return;
+      }
       if (
         node.geometry &&
         node.material &&
@@ -1073,6 +1105,7 @@ export function installAOBakerExtension(threeNs?: any, reg?: any) {
       samples,
       radius,
       options.bias,
+      options.maxTriangles,
     );
 
     const BA = threeNs?.BufferAttribute;
@@ -1184,7 +1217,7 @@ export function installAOBakerExtension(threeNs?: any, reg?: any) {
   };
 }
 
-const defaultExports = installAOBakerExtension();
+const defaultExports = installAOBakerExtension(undefined, undefined, true);
 
 /** Public `AOBaker` helper (`AOBaker.bake(scene, options)`). */
 export const AOBaker = defaultExports.AOBaker;
@@ -1298,7 +1331,15 @@ export function bakeUsdzMeshesAO(
   const collected: Array<{mesh: any; matrix: Float32Array; geo: any}> = [];
   // tslint:disable-next-line:no-any
   const walk = (node: any, parentMat: Float32Array) => {
-    if (!node || node.invisible === true || isDynamicUsdaNode(node)) return;
+    if (
+      !node ||
+      node.invisible === true ||
+      (typeof node.xrTraits?.collider === 'string' &&
+        /^(only|proxy|invisible)$/i.test(node.xrTraits.collider.trim())) ||
+      isDynamicUsdaNode(node)
+    ) {
+      return;
+    }
     const worldMat =
       node.translation || node.rotation || node.scale
         ? mat4Multiply(mat4Create(), parentMat, localUsdaMat4(node))

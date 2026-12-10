@@ -1238,6 +1238,14 @@ export interface NormalizedXRTraits {
   cutaway?: CutawayOptions;
   /** Excludes this node from auto-framing, shadow frustum, AR scale, & explode radius. */
   boundsIgnore?: boolean;
+  /**
+   * Collision proxy mode for walkthrough, ray queries, and mobile physics:
+   * - `true` (default): exact triangle mesh collision
+   * - `false`: decorative mesh ignored by collision (leaves, faucets, curtains)
+   * - `'box'` / `'capsule'`: collide against simplified local OBB or capsule proxy
+   * - `'only'`: invisible collision proxy (excluded from rendering & shadows)
+   */
+  collider?: ColliderMode;
   navigable?: NavigableMode;
   text?: TextTraitOptions;
   bloom?: BloomTraitOptions;
@@ -1258,6 +1266,22 @@ export interface NormalizedXRTraits {
   joint?: JointOptions;
   /** Static obstacle for `character-controller` and `steering-agents`. */
   collidable?: true;
+}
+
+/** Canonical `userData.xr.collider` proxy modes. */
+export type ColliderMode = boolean | 'box' | 'capsule' | 'only';
+
+/** Normalizes `userData.xr.collider` into a canonical `ColliderMode`. */
+export function parseColliderMode(raw: unknown): ColliderMode | undefined {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw !== 'string') return undefined;
+  const s = raw.trim().toLowerCase();
+  if (s === 'false' || s === 'none' || s === 'off') return false;
+  if (s === 'true' || s === 'mesh') return true;
+  if (s === 'box' || s === 'obb') return 'box';
+  if (s === 'capsule') return 'capsule';
+  if (s === 'only' || s === 'proxy' || s === 'invisible') return 'only';
+  return undefined;
 }
 
 const ANCHORS = new Set([
@@ -1475,6 +1499,8 @@ export function normalizeXRTraits(raw: unknown): NormalizedXRTraits | null {
   const cutaway = parseCutaway(r['cutaway']);
   if (cutaway) out.cutaway = cutaway;
   if (r['boundsIgnore'] === true) out.boundsIgnore = true;
+  const collider = parseColliderMode(r['collider']);
+  if (collider !== undefined) out.collider = collider;
   const navigable = parseNavigable(
     r['navigable'] ??
       (r['walkable'] !== undefined
@@ -1601,6 +1627,7 @@ export function buildXRSceneCoreExtension(
     };
   }
   if (n.boundsIgnore) comp['boundsIgnore'] = true;
+  if (n.collider !== undefined) comp['collider'] = n.collider;
   if (n.navigable) comp['navigable'] = {mode: n.navigable};
   if (n.text) comp['text3d'] = {...n.text};
   if (n.bloom) comp['bloom'] = {...n.bloom};
@@ -1701,6 +1728,7 @@ export function flattenXRTraitsForUsd(
     });
   }
   if (n.boundsIgnore) out['boundsIgnore'] = true;
+  if (n.collider !== undefined) out['collider'] = n.collider;
   if (n.navigable) out['navigable'] = n.navigable;
   if (n.text) put('text', n.text);
   if (n.bloom) put('bloom', n.bloom);
@@ -1864,6 +1892,8 @@ const CANONICAL_XR_KEYS: ReadonlySet<string> = new Set([
   'gaze',
   'explode',
   'cutaway',
+  'boundsIgnore',
+  'collider',
   'navigable',
   'text',
   'bloom',
@@ -1965,10 +1995,6 @@ const XR_KEY_SYNONYMS: Readonly<
   collides: {
     target: 'collidable',
     hint: "Use 'collidable: true' or 'physics: \"static\" | \"dynamic\"' instead of 'collides'.",
-  },
-  collider: {
-    target: 'collidable',
-    hint: "Use 'collidable: true' or 'physics: \"static\" | \"dynamic\"' instead of 'collider'.",
   },
   solid: {
     target: 'collidable',

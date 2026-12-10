@@ -196,6 +196,12 @@ export interface XRMeshTraits {
       };
   /** Excludes this node from auto-framing, shadow frustum, AR scale, & explode radius. */
   boundsIgnore?: boolean;
+  /**
+   * Collision proxy mode for walkthrough, ray queries, and mobile physics:
+   * `true` (default triangle mesh), `false` (decorative, ignored), `'box'` /
+   * `'capsule'` (simplified proxy), or `'only'` (invisible collision proxy).
+   */
+  collider?: boolean | 'box' | 'capsule' | 'only';
   /** Marks a mesh as walkable or blocked for parabolic teleportation (`spatial-locomotion`). */
   navigable?: boolean | 'walkable' | 'blocked';
   /** Syncs node transform & ownership lease across `shared-room` peers (default `true` for grabbable nodes). */
@@ -3381,6 +3387,9 @@ def Scope "Meshes"
     const hasPhysics = Boolean(
       (xr?.physics && xr.physics !== 'none') || hasRigidBody,
     );
+    const isColliderOnly =
+      typeof xr?.collider === 'string' &&
+      /^(only|proxy|invisible)$/i.test(xr.collider.trim());
     if (hasPhysics) {
       schemas.push(
         ...(hasRigidBody
@@ -3392,6 +3401,8 @@ def Scope "Meshes"
             ]
           : ['"PhysicsBodyAPI"', '"PhysicsCollisionAPI"']),
       );
+    } else if (isColliderOnly) {
+      schemas.push('"PhysicsCollisionAPI"');
     }
     const metaLines: string[] = [];
     if (schemas.length > 0) {
@@ -3402,22 +3413,20 @@ def Scope "Meshes"
       const xrDictLines: string[] =
         ser?.usdLines(xr, sanitizeUsdStringLiteral) ?? [];
       if (!xrDictLines.length) {
-        for (const k of [
-          'grab',
-          'billboard',
-          'follow',
-          'anchor',
-          'physics',
-        ] as const) {
+        for (const k of 'grab billboard follow anchor physics collider boundsIgnore'.split(
+          ' ',
+        )) {
           const v: unknown =
             k === 'follow' && typeof xr.follow === 'object'
               ? (xr.follow.mode ?? 'head')
-              : xr[k];
-          if (v !== undefined)
-            xrDictLines.push(`string ${k} = "${sanitizeUsdStringLiteral(v)}"`);
-        }
-        if (xr.boundsIgnore === true) {
-          xrDictLines.push('bool boundsIgnore = 1');
+              : (xr as Record<string, unknown>)[k];
+          if (v !== undefined && (k !== 'boundsIgnore' || v === true)) {
+            xrDictLines.push(
+              typeof v === 'boolean'
+                ? `bool ${k} = ${v ? 1 : 0}`
+                : `string ${k} = "${sanitizeUsdStringLiteral(v)}"`,
+            );
+          }
         }
       }
       if (xrDictLines.length > 0) {
@@ -3427,15 +3436,21 @@ def Scope "Meshes"
       }
     }
     const header = metaLines.length > 0 ? ` (\n${metaLines.join('\n')}\n)` : '';
-    let body = invisible ? 'uniform token visibility = "invisible"\n' : '';
+    let body =
+      invisible || isColliderOnly
+        ? 'uniform token visibility = "invisible"\n'
+        : '';
     if (hasPhysics) {
       // tslint:disable-next-line:no-any Compact physics trait inspection.
       const rb: any = xr?.rigidBody ?? xr?.physics;
       const mode = rb?.body ?? rb?.mode ?? rb;
-      body += `bool physics:rigidBodyEnabled = true\nbool physics:kinematicEnabled = ${mode === 'static' || mode === 'kinematic'}\nbool physics:collisionEnabled = true\n`;
+      body += `bool physics:rigidBodyEnabled = true\nbool physics:kinematicEnabled = ${mode === 'static' || mode === 'kinematic'}\n`;
       if (rb?.mass > 0 && Number.isFinite(rb.mass)) {
         body += `float physics:mass = ${formatNum(rb.mass)}\n`;
       }
+    }
+    if (hasPhysics || isColliderOnly) {
+      body += 'bool physics:collisionEnabled = true\n';
     }
     const parsedAe = readAudioEmitter(xr);
     const tail =

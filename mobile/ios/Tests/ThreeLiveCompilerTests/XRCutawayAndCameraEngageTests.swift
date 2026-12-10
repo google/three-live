@@ -225,4 +225,80 @@ final class XRCutawayAndCameraEngageTests: XCTestCase {
       bSession.nodeTransform(at: 3)?.translation.y ?? -10, -0.1,
       "boundsIgnore floor remains a static physics collider on iOS")
   }
+
+  func testCollisionProxiesAndInvisibleOnlyColliders() {
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "nodes": [
+        [
+          "name": "DecorativeLeaves",
+          "mesh": 1,
+          "translation": [0.0, 0.5, 0.0],
+          "extras": ["xr": ["collider": false]],
+        ],
+        [
+          "name": "InvisibleFloorProxy",
+          "mesh": 1,
+          "translation": [0.0, 0.0, 0.0],
+          "extras": ["xr": ["collider": "only"]],
+        ],
+        [
+          "name": "BoxProxy",
+          "mesh": 0,
+          "translation": [5.0, 0.0, 0.0],
+          "extras": ["xr": ["collider": "box"]],
+        ],
+        [
+          "name": "CapsuleProxy",
+          "mesh": 0,
+          "translation": [8.0, 0.0, 0.0],
+          "extras": ["collider": "capsule"],
+        ],
+        [
+          "name": "FallingBall",
+          "mesh": 0,
+          "translation": [0.0, 1.2, 0.0],
+          "extras": ["xr": ["physics": "dynamic"]],
+        ],
+      ],
+      "meshes": [
+        ["primitives": [["attributes": ["POSITION": 0]]]],
+        ["primitives": [["attributes": ["POSITION": 1]]]],
+      ],
+      "accessors": [
+        [
+          "componentType": 5126,
+          "count": 8,
+          "type": "VEC3",
+          "min": [-0.15, -0.15, -0.15],
+          "max": [0.15, 0.15, 0.15],
+        ],
+        [
+          "componentType": 5126,
+          "count": 8,
+          "type": "VEC3",
+          "min": [-3.0, -0.1, -3.0],
+          "max": [3.0, 0.1, 3.0],
+        ],
+      ],
+    ]
+
+    let traitsByNode = XRLiveTraitParser.traits(fromGLTF: gltf)
+    XCTAssertEqual(traitsByNode[0]?.collider, "false")
+    XCTAssertEqual(traitsByNode[1]?.collider, "only")
+    XCTAssertEqual(traitsByNode[2]?.collider, "box")
+    XCTAssertEqual(traitsByNode[3]?.collider, "capsule")
+
+    let usdNorm = XRLiveTraitParser.normalize(usdCustomData: ["collider": "only"])
+    XCTAssertEqual(usdNorm?.collider, "only")
+
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    XCTAssertTrue(session.isVisible(0), "collider:false decorative mesh stays visible")
+    XCTAssertFalse(session.isVisible(1), "collider:only proxy is hidden from rendering")
+
+    for _ in 0..<120 { session.step(dt: 1.0 / 60.0) }
+    let ballY = session.nodeTransform(at: 4)?.translation.y ?? -10
+    XCTAssertGreaterThan(ballY, 0.05, "ball should rest on collider:only floor")
+    XCTAssertLessThan(ballY, 0.45, "ball should pass through collider:false leaves")
+  }
 }
