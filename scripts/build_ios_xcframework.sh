@@ -19,6 +19,11 @@
 # Flags:
 #   --kernels-only   Build only ThreeLiveKernels.xcframework (zero Boa dependencies).
 #   --compiler-only  Build only ThreeLiveCompiler.xcframework.
+#   --ci-fast        PR CI fast mode (also enabled by THREE_LIVE_CI_FAST=1): uses Cargo's
+#                    `ci-release` profile (thin LTO) and builds only the single-arch slices
+#                    needed by PR verification (ios-arm64, host macOS arch, plus xros-arm64
+#                    and tvos-arm64 when SDKs are installed), skipping simulator & x86_64
+#                    fat slices. Push-to-main and release builds keep the full build.
 #   (default)        Build both ThreeLiveKernels.xcframework and ThreeLiveCompiler.xcframework.
 #
 # By default, visionOS and tvOS slices are skipped with a warning if the corresponding SDK is
@@ -30,13 +35,41 @@ set -euo pipefail
 
 BUILD_KERNELS=1
 BUILD_COMPILER=1
-if [[ "${1:-}" == "--kernels-only" ]]; then
-    BUILD_COMPILER=0
-elif [[ "${1:-}" == "--compiler-only" ]]; then
-    BUILD_KERNELS=0
-elif [[ -n "${1:-}" ]]; then
-    echo "Error: unknown argument '$1' (expected --kernels-only or --compiler-only)." >&2
+CI_FAST="${THREE_LIVE_CI_FAST:-0}"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --kernels-only)
+            BUILD_COMPILER=0
+            ;;
+        --compiler-only)
+            BUILD_KERNELS=0
+            ;;
+        --ci-fast)
+            CI_FAST=1
+            ;;
+        *)
+            echo "Error: unknown argument '$1' (expected --kernels-only, --compiler-only, or --ci-fast)." >&2
+            exit 1
+            ;;
+    esac
+    shift
+done
+
+if [[ "${BUILD_KERNELS}" == "0" && "${BUILD_COMPILER}" == "0" ]]; then
+    echo "Error: --kernels-only and --compiler-only cannot be combined." >&2
     exit 1
+fi
+
+CARGO_PROFILE="release"
+if [[ "${CI_FAST}" == "1" ]]; then
+    CARGO_PROFILE="ci-release"
+fi
+
+HOST_ARCH="$(uname -m)"
+if [[ "${HOST_ARCH}" == "arm64" ]]; then
+    HOST_MACOS_TARGET="aarch64-apple-darwin"
+else
+    HOST_MACOS_TARGET="x86_64-apple-darwin"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -54,7 +87,11 @@ EXPORTED_SYMBOLS="${IOS_DIR}/exported_symbols.txt"
 EXPORTED_SYMBOLS_KERNELS="${IOS_DIR}/exported_symbols_kernels.txt"
 REQUIRE_ALL="${THREE_LIVE_REQUIRE_ALL_PLATFORMS:-0}"
 
-echo "=== Three-Live: Building Apple XCFramework(s) ==="
+if [[ "${CI_FAST}" == "1" ]]; then
+    echo "=== Three-Live: Building Apple XCFramework(s) [CI fast mode: profile=${CARGO_PROFILE}, host=${HOST_MACOS_TARGET}] ==="
+else
+    echo "=== Three-Live: Building Apple XCFramework(s) ==="
+fi
 
 if ! command -v cargo &> /dev/null; then
     echo "Error: cargo is required but not installed." >&2
@@ -140,8 +177,15 @@ hide_internal_symbols() {
 }
 
 # Detect optional Apple platforms once up front.
+VISIONOS_TARGETS=(aarch64-apple-visionos aarch64-apple-visionos-sim)
+TVOS_TARGETS=(aarch64-apple-tvos aarch64-apple-tvos-sim)
+if [[ "${CI_FAST}" == "1" ]]; then
+    VISIONOS_TARGETS=(aarch64-apple-visionos)
+    TVOS_TARGETS=(aarch64-apple-tvos)
+fi
+
 BUILD_VISIONOS=0
-if has_sdk xros && rustup target add aarch64-apple-visionos aarch64-apple-visionos-sim 2>/dev/null; then
+if has_sdk xros && rustup target add "${VISIONOS_TARGETS[@]}" 2>/dev/null; then
     BUILD_VISIONOS=1
 elif [[ "${REQUIRE_ALL}" == "1" ]]; then
     echo "Error: visionOS SDK/target not installed, but THREE_LIVE_REQUIRE_ALL_PLATFORMS=1." >&2
@@ -151,7 +195,7 @@ else
 fi
 
 BUILD_TVOS=0
-if has_sdk appletvos && rustup target add aarch64-apple-tvos aarch64-apple-tvos-sim 2>/dev/null; then
+if has_sdk appletvos && rustup target add "${TVOS_TARGETS[@]}" 2>/dev/null; then
     BUILD_TVOS=1
 elif [[ "${REQUIRE_ALL}" == "1" ]]; then
     echo "Error: tvOS SDK/target not installed, but THREE_LIVE_REQUIRE_ALL_PLATFORMS=1." >&2
@@ -159,6 +203,11 @@ elif [[ "${REQUIRE_ALL}" == "1" ]]; then
 else
     echo "  ! tvOS SDK or Rust std target not found; skipping tvOS slices." >&2
 fi
+
+# staged_lib_path <rust-target> <out-lib-name>
+staged_lib_path() {
+    echo "${TARGET_ROOT}/$1/${CARGO_PROFILE}/staged/$2"
+}
 
 # build_slice <features> <out-lib-name> <symbols-file> <obj-stem> <rust-target> <xcode-sdk>
 build_slice() {
@@ -170,18 +219,18 @@ build_slice() {
     local sdk="$6"
     local sdk_path
     sdk_path="$(xcrun --sdk "${sdk}" --show-sdk-path)"
-    echo "  - [${features}] ${target} (SDK: ${sdk_path})"
+    echo "  - [${features}/${CARGO_PROFILE}] ${target} (SDK: ${sdk_path})"
     rustup target add "${target}"
     IPHONEOS_DEPLOYMENT_TARGET=15.0 \
     MACOSX_DEPLOYMENT_TARGET=12.0 \
     XROS_DEPLOYMENT_TARGET=1.0 \
     TVOS_DEPLOYMENT_TARGET=15.0 \
-    SDKROOT="${sdk_path}" cargo build --release --no-default-features --features "${features}" --lib --target "${target}"
-    local built_lib="${TARGET_ROOT}/${target}/release/${CARGO_LIB_NAME}"
-    local dest_lib="${TARGET_ROOT}/${target}/release/${out_lib_name}"
-    if [[ "${built_lib}" != "${dest_lib}" ]]; then
-        cp -f "${built_lib}" "${dest_lib}"
-    fi
+    SDKROOT="${sdk_path}" cargo build --profile "${CARGO_PROFILE}" --no-default-features --features "${features}" --lib --target "${target}"
+    local built_lib="${TARGET_ROOT}/${target}/${CARGO_PROFILE}/${CARGO_LIB_NAME}"
+    local dest_lib
+    dest_lib="$(staged_lib_path "${target}" "${out_lib_name}")"
+    mkdir -p "$(dirname "${dest_lib}")"
+    cp -f "${built_lib}" "${dest_lib}"
     hide_internal_symbols "${dest_lib}" "${target}" "${sdk}" "${symbols_file}" "${obj_stem}"
 }
 
@@ -193,7 +242,7 @@ fat_slice() {
     local inputs=()
     local target
     for target in "$@"; do
-        inputs+=("${TARGET_ROOT}/${target}/release/${out_lib_name}")
+        inputs+=("$(staged_lib_path "${target}" "${out_lib_name}")")
     done
     mkdir -p "${out_dir}"
     lipo -create "${inputs[@]}" -output "${out_dir}/${out_lib_name}"
@@ -210,43 +259,61 @@ build_variant() {
     local output_xcf="$6"
     local verify_flag="$7"
 
-    echo "--> Compiling Rust static libraries (${features})..."
-    build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-ios iphoneos
-    build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-ios-sim iphonesimulator
-    build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" x86_64-apple-ios iphonesimulator
-    build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-darwin macosx
-    build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" x86_64-apple-darwin macosx
-
-    if [[ "${BUILD_VISIONOS}" == "1" ]]; then
-        build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-visionos xros
-        build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-visionos-sim xrsimulator
-    fi
-    if [[ "${BUILD_TVOS}" == "1" ]]; then
-        build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-tvos appletvos
-        build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-tvos-sim appletvsimulator
-    fi
-
-    echo "--> Combining architecture slices (${features})..."
-    local ios_sim_lib macos_lib
-    ios_sim_lib="$(fat_slice "${out_lib_name}" "${lipo_prefix}-ios-sim-lipo" aarch64-apple-ios-sim x86_64-apple-ios)"
-    macos_lib="$(fat_slice "${out_lib_name}" "${lipo_prefix}-macos-lipo" aarch64-apple-darwin x86_64-apple-darwin)"
-
-    local xcf_args=(
-        -library "${TARGET_ROOT}/aarch64-apple-ios/release/${out_lib_name}"
-        -library "${ios_sim_lib}"
-        -library "${macos_lib}"
-    )
-    if [[ "${BUILD_VISIONOS}" == "1" ]]; then
-        xcf_args+=(
-            -library "${TARGET_ROOT}/aarch64-apple-visionos/release/${out_lib_name}"
-            -library "${TARGET_ROOT}/aarch64-apple-visionos-sim/release/${out_lib_name}"
+    echo "--> Compiling Rust static libraries (${features}, profile=${CARGO_PROFILE})..."
+    local xcf_args=()
+    if [[ "${CI_FAST}" == "1" ]]; then
+        build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-ios iphoneos
+        build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" "${HOST_MACOS_TARGET}" macosx
+        xcf_args=(
+            -library "$(staged_lib_path aarch64-apple-ios "${out_lib_name}")"
+            -library "$(staged_lib_path "${HOST_MACOS_TARGET}" "${out_lib_name}")"
         )
-    fi
-    if [[ "${BUILD_TVOS}" == "1" ]]; then
-        xcf_args+=(
-            -library "${TARGET_ROOT}/aarch64-apple-tvos/release/${out_lib_name}"
-            -library "${TARGET_ROOT}/aarch64-apple-tvos-sim/release/${out_lib_name}"
+        if [[ "${BUILD_VISIONOS}" == "1" ]]; then
+            build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-visionos xros
+            xcf_args+=(-library "$(staged_lib_path aarch64-apple-visionos "${out_lib_name}")")
+        fi
+        if [[ "${BUILD_TVOS}" == "1" ]]; then
+            build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-tvos appletvos
+            xcf_args+=(-library "$(staged_lib_path aarch64-apple-tvos "${out_lib_name}")")
+        fi
+    else
+        build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-ios iphoneos
+        build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-ios-sim iphonesimulator
+        build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" x86_64-apple-ios iphonesimulator
+        build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-darwin macosx
+        build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" x86_64-apple-darwin macosx
+
+        if [[ "${BUILD_VISIONOS}" == "1" ]]; then
+            build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-visionos xros
+            build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-visionos-sim xrsimulator
+        fi
+        if [[ "${BUILD_TVOS}" == "1" ]]; then
+            build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-tvos appletvos
+            build_slice "${features}" "${out_lib_name}" "${symbols_file}" "${obj_stem}" aarch64-apple-tvos-sim appletvsimulator
+        fi
+
+        echo "--> Combining architecture slices (${features})..."
+        local ios_sim_lib macos_lib
+        ios_sim_lib="$(fat_slice "${out_lib_name}" "${lipo_prefix}-ios-sim-lipo" aarch64-apple-ios-sim x86_64-apple-ios)"
+        macos_lib="$(fat_slice "${out_lib_name}" "${lipo_prefix}-macos-lipo" aarch64-apple-darwin x86_64-apple-darwin)"
+
+        xcf_args=(
+            -library "$(staged_lib_path aarch64-apple-ios "${out_lib_name}")"
+            -library "${ios_sim_lib}"
+            -library "${macos_lib}"
         )
+        if [[ "${BUILD_VISIONOS}" == "1" ]]; then
+            xcf_args+=(
+                -library "$(staged_lib_path aarch64-apple-visionos "${out_lib_name}")"
+                -library "$(staged_lib_path aarch64-apple-visionos-sim "${out_lib_name}")"
+            )
+        fi
+        if [[ "${BUILD_TVOS}" == "1" ]]; then
+            xcf_args+=(
+                -library "$(staged_lib_path aarch64-apple-tvos "${out_lib_name}")"
+                -library "$(staged_lib_path aarch64-apple-tvos-sim "${out_lib_name}")"
+            )
+        fi
     fi
 
     echo "--> Packaging $(basename "${output_xcf}")..."

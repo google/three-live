@@ -30,3 +30,20 @@ opt-level = 3
 lto = true
 codegen-units = 1
 
+# Optimize external dependencies (notably `boa_engine`) in debug builds while keeping
+# workspace crates (`three-live-compiler`) at `opt-level = 0` with `overflow-checks = true`
+# and `debug_assert!` active. Cuts debug unit-test wall time by ~15-20x without weakening
+# any safety assertions in our own code.
+[profile.dev.package."*"]
+opt-level = 2
+
+# Faster release-grade profile used by pull-request CI: inherits `panic = "unwind"` and
+# `opt-level = 3` from `[profile.release]` so `catch_unwind` FFI firewalls and
+# `SECURITY_3D_*_CEILING_MS` tripwires behave identically to shipping builds, while
+# replacing fat LTO / single codegen unit with thin LTO / 16 codegen units. Push-to-main
+# and release workflows still build with `[profile.release]`.
+[profile.ci-release]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+

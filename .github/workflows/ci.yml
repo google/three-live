@@ -29,8 +29,141 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-latest
+    outputs:
+      js: ${{ steps.filter.outputs.js }}
+      rust: ${{ steps.filter.outputs.rust }}
+      android: ${{ steps.filter.outputs.android }}
+      swift: ${{ steps.filter.outputs.swift }}
+    steps:
+      - name: Checkout repository
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Classify changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
+            {
+              echo "js=true"
+              echo "rust=true"
+              echo "android=true"
+              echo "swift=true"
+            } >> "${GITHUB_OUTPUT}"
+            echo "Non-PR event (${EVENT_NAME}): running all suites."
+            exit 0
+          fi
+
+          CHANGED="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" 2>/dev/null || git diff --name-only "${BASE_SHA}" "${HEAD_SHA}")"
+          echo "Changed files:"
+          echo "${CHANGED}"
+
+          JS=false
+          RUST=false
+          ANDROID=false
+          SWIFT=false
+
+          while IFS= read -r f; do
+            [[ -z "${f}" ]] && continue
+            case "${f}" in
+              # Workflow changes validate every suite.
+              .github/workflows/ci.yml)
+                JS=true; RUST=true; ANDROID=true; SWIFT=true
+                ;;
+              # CHANGELOG.md is parsed by three-live/tests/release_notes_test.ts.
+              CHANGELOG.md)
+                JS=true
+                ;;
+              # Pure documentation / repo metadata: no build suites needed.
+              *.md|docs/*|LICENSE|.gitignore|.gitattributes|.github/*)
+                ;;
+              # Rust JNI / C header files also affect Android + Swift wrappers.
+              compiler/src/jni.rs|compiler/include/*)
+                RUST=true; ANDROID=true; SWIFT=true
+                ;;
+              # Rust compiler & Cargo config affect Rust + Apple XCFramework.
+              Cargo.toml|Cargo.lock|.cargo/*|compiler/*)
+                RUST=true; SWIFT=true
+                ;;
+              # Android library, Gradle config, and Compose example app.
+              mobile/android*|mobile/examples/android*|build.gradle.kts|settings.gradle.kts|gradle/*|gradle.properties|gradlew|gradlew.bat)
+                ANDROID=true
+                ;;
+              # Apple / SwiftPM / iOS / visionOS / tvOS.
+              mobile/ios/*|mobile/examples/ios*|Package.swift|scripts/*ios*|scripts/*xcframework*|scripts/sync_c_header.sh)
+                SWIFT=true
+                ;;
+              # Node CLI launcher & web AI plugins/fixtures verified by Rust parity `include_str!` tests.
+              bin/*|three-live/tests/fixtures/*)
+                JS=true; RUST=true
+                ;;
+              three-live/src/plugins/ai.ts|three-live/src/plugins/ai-select.ts|three-live/src/plugins/ai-image.ts|three-live/src/plugins/ai-voice.ts|three-live/src/plugins/ai-texture.ts)
+                JS=true; RUST=true
+                ;;
+              # Browser-only viewer, plugins, tests, examples, evals, and xr-live: JS suite only.
+              xr-live/*|examples/*|evals/*|Dockerfile|three-live.d.ts|three-live/tests/*)
+                JS=true
+                ;;
+              three-live/src/three-live-element.ts|three-live/src/three-live-sandbox.html|three-live/src/three-xr.ts|three-live/src/xr-depth-shader.ts)
+                JS=true
+                ;;
+              three-live/src/viewer.ts|three-live/src/full.ts|three-live/src/index.ts|three-live/src/core.ts|three-live/src/studio.ts|three-live/src/edits.ts)
+                JS=true
+                ;;
+              three-live/src/animation.ts|three-live/src/lighting.ts|three-live/src/layers.ts|three-live/src/section.ts|three-live/src/section-plane.ts|three-live/src/section-cap.ts)
+                JS=true
+                ;;
+              three-live/src/walkthrough.ts|three-live/src/model-lights.ts|three-live/src/gl-program.ts|three-live/src/webgpu.ts|three-live/src/webgpu/*)
+                JS=true
+                ;;
+              three-live/src/ai.ts|three-live/src/capabilities.ts|three-live/src/messages.ts)
+                JS=true
+                ;;
+              three-live/src/plugins/ai-select-chips.ts)
+                JS=true
+                ;;
+              three-live/src/plugins/edits.ts|three-live/src/plugins/envmap.ts|three-live/src/plugins/hotspots.ts|three-live/src/plugins/interactivity.ts|three-live/src/plugins/keyframes.ts|three-live/src/plugins/layers.ts)
+                JS=true
+                ;;
+              three-live/src/plugins/lighting.ts|three-live/src/plugins/materials.ts|three-live/src/plugins/meshopt.ts|three-live/src/plugins/morph.ts|three-live/src/plugins/postprocessing.ts|three-live/src/plugins/section.ts)
+                JS=true
+                ;;
+              three-live/src/plugins/section-caps.ts|three-live/src/plugins/shadow-maps.ts|three-live/src/plugins/shadows.ts|three-live/src/plugins/skinning.ts|three-live/src/plugins/tsl.ts|three-live/src/plugins/variants.ts|three-live/src/plugins/walkthrough.ts|three-live/src/plugins/webxr.ts)
+                JS=true
+                ;;
+              # Build scripts & shared compiler-bundle TS sources feed Rust + Apple XCFramework too.
+              package.json|three-live/package.json|scripts/build.js|three-live/src/*)
+                JS=true; RUST=true; SWIFT=true
+                ;;
+              # Unknown / root files: fail-safe by running JS + Rust.
+              *)
+                JS=true; RUST=true
+                ;;
+            esac
+          done <<< "${CHANGED}"
+
+          {
+            echo "js=${JS}"
+            echo "rust=${RUST}"
+            echo "android=${ANDROID}"
+            echo "swift=${SWIFT}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Selected suites: js=${JS} rust=${RUST} android=${ANDROID} swift=${SWIFT}"
+
   test-js:
     name: JavaScript & TypeScript Suite (Node ${{ matrix.node-version }})
+    needs: changes
+    if: needs.changes.outputs.js == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -77,6 +210,8 @@ jobs:
 
   test-rust:
     name: Rust Compiler Suite (Ubuntu)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -101,6 +236,18 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
 
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-${{ runner.os }}-${{ github.event_name == 'pull_request' && 'pr' || 'full' }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ github.event_name == 'pull_request' && 'pr' || 'full' }}-
+
       - name: Rustfmt check
         run: cargo fmt --manifest-path compiler/Cargo.toml -- --check
 
@@ -116,6 +263,7 @@ jobs:
             echo "::error::Boa-free kernels dependency graph includes boa_engine!"
             exit 1
           fi
+          rm -f target/debug/libthree_live_compiler.so
           cargo build --manifest-path compiler/Cargo.toml --no-default-features --features kernels,jni --lib
           cargo test --manifest-path compiler/Cargo.toml --no-default-features --features kernels,jni --lib -- --test-threads=1
           if nm target/debug/libthree_live_compiler.so | grep -i "boa_engine"; then
@@ -128,33 +276,44 @@ jobs:
           fi
 
       # The debug profile is the primary gate: it is the only one where `overflow-checks`
-      # and `debug_assert!` are live, which matters for a crate doing offset and size
-      # arithmetic over untrusted input.
+      # and `debug_assert!` are live on `three-live-compiler`, while external dependencies
+      # (notably `boa_engine`) compile at `opt-level = 2` via `[profile.dev.package."*"]`.
       - name: Run compiler unit tests (debug, with JNI)
         run: cargo test --manifest-path compiler/Cargo.toml --features jni -- --test-threads=1
 
       # Release must also be tested, because several behaviours exist *only* in this profile:
-      #   * `panic = "unwind"` is set in `[profile.release]` alone, so every `catch_unwind`
-      #     FFI/JNI firewall in lib.rs, ffi.rs and jni.rs is exercised by nothing otherwise.
-      #   * `lto`, `codegen-units = 1` and `opt-level = 3` are release-only, and this crate
-      #     has `unsafe` FFI, so optimizer-sensitive bugs surface nowhere else.
+      #   * `panic = "unwind"` is set in `[profile.release]` (and inherited by `ci-release`),
+      #     so every `catch_unwind` FFI/JNI firewall in lib.rs, ffi.rs and jni.rs is exercised.
+      #   * `lto` and `opt-level = 3` are release-only, and this crate has `unsafe` FFI, so
+      #     optimizer-sensitive bugs surface nowhere else.
       #   * The SECURITY_3D_*_CEILING_MS release values are the real product constraints;
       #     their debug counterparts are far too loose to act as regression tripwires.
-      #   * It is what actually ships in the AAR, the xcframework and the wasm bundle.
-      # Runtime is ~2s; the cost is the LTO build, and the release CLI build below reuses it.
-      - name: Run compiler unit tests (release, with JNI)
-        run: cargo test --manifest-path compiler/Cargo.toml --features jni --release -- --test-threads=1
+      # PRs use `ci-release` (thin LTO, 16 codegen units); pushes to `main` and manual runs
+      # use full `[profile.release]` (fat LTO, codegen-units = 1).
+      - name: Run compiler unit tests (release profile, with JNI)
+        env:
+          CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'ci-release' || 'release' }}
+        run: cargo test --manifest-path compiler/Cargo.toml --features jni --profile "${CARGO_PROFILE}" -- --test-threads=1
 
       - name: Build release CLI binary
-        run: cargo build --manifest-path compiler/Cargo.toml --release --bin three-live-cli
+        env:
+          CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'ci-release' || 'release' }}
+        run: cargo build --manifest-path compiler/Cargo.toml --features jni --profile "${CARGO_PROFILE}" --bin three-live-cli
 
       - name: Verify npx three-live-cli (local release binary discovery)
+        env:
+          CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'ci-release' || 'release' }}
         run: |
+          if [[ "${CARGO_PROFILE}" == "ci-release" ]]; then
+            export THREE_LIVE_CLI_BIN="${PWD}/target/${CARGO_PROFILE}/three-live-cli"
+          fi
           npx --no-install three-live-cli --locate-only
           npx --no-install three-live-cli --help
 
   test-android:
     name: Android Library Suite (Ubuntu, Java 17)
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -177,20 +336,35 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Run Android unit tests
-        run: gradle :mobile:android-runtime:testReleaseUnitTest :mobile:android-kernels:testReleaseUnitTest :mobile:android:testReleaseUnitTest :mobile:android-filament:testReleaseUnitTest :mobile:android-firebase-ai:testReleaseUnitTest :mobile:android-detect-mlkit:testReleaseUnitTest :mobile:android-hands-androidxr:testReleaseUnitTest :mobile:android-hands-mediapipe:testReleaseUnitTest --stacktrace
-
-      - name: Assemble Android release AARs (runtime, kernels, compiler + optional adapter modules)
-        run: gradle :mobile:android-runtime:assembleRelease :mobile:android-kernels:assembleRelease :mobile:android:assembleRelease :mobile:android-filament:assembleRelease :mobile:android-firebase-ai:assembleRelease :mobile:android-detect-mlkit:assembleRelease :mobile:android-hands-androidxr:assembleRelease :mobile:android-hands-mediapipe:assembleRelease --stacktrace
-
-      # The example app is not shipped, but it is the first thing a new user runs, and it is the
-      # only consumer of the library's public API. Compiling it here is what catches breakage in
-      # the Filament integration (and in our own API surface) before it reaches HEAD.
-      - name: Assemble Compose example app
-        run: gradle :mobile:examples:android_compose:assembleRelease --stacktrace
+      # Single Gradle invocation pays configuration/daemon startup once while running unit tests,
+      # assembling all release AARs, and compiling the Compose example app (which catches Filament
+      # and public API surface regressions before they reach HEAD).
+      - name: Run Android unit tests, assemble release AARs, and build Compose example app
+        run: >
+          gradle
+          :mobile:android-runtime:testReleaseUnitTest
+          :mobile:android-kernels:testReleaseUnitTest
+          :mobile:android:testReleaseUnitTest
+          :mobile:android-filament:testReleaseUnitTest
+          :mobile:android-firebase-ai:testReleaseUnitTest
+          :mobile:android-detect-mlkit:testReleaseUnitTest
+          :mobile:android-hands-androidxr:testReleaseUnitTest
+          :mobile:android-hands-mediapipe:testReleaseUnitTest
+          :mobile:android-runtime:assembleRelease
+          :mobile:android-kernels:assembleRelease
+          :mobile:android:assembleRelease
+          :mobile:android-filament:assembleRelease
+          :mobile:android-firebase-ai:assembleRelease
+          :mobile:android-detect-mlkit:assembleRelease
+          :mobile:android-hands-androidxr:assembleRelease
+          :mobile:android-hands-mediapipe:assembleRelease
+          :mobile:examples:android_compose:assembleRelease
+          --stacktrace
 
   test-swift:
     name: Swift Package & iOS Example Suite (macOS)
+    needs: changes
+    if: needs.changes.outputs.swift == 'true'
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -217,9 +391,23 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master; stable toolchain below
         with:
           toolchain: stable
-          targets: aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios, aarch64-apple-darwin, x86_64-apple-darwin
+          targets: ${{ github.event_name == 'pull_request' && 'aarch64-apple-ios, aarch64-apple-darwin' || 'aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios, aarch64-apple-darwin, x86_64-apple-darwin' }}
+
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-${{ runner.os }}-${{ github.event_name == 'pull_request' && 'pr' || 'full' }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ github.event_name == 'pull_request' && 'pr' || 'full' }}-
 
       - name: Build XCFramework
+        env:
+          THREE_LIVE_CI_FAST: ${{ github.event_name == 'pull_request' && '1' || '0' }}
         run: bash scripts/build_ios_xcframework.sh
 
       # Deliberately uses the root manifest with no --package-path. This is the manifest
@@ -281,16 +469,17 @@ jobs:
 
       # `swift build` only covers the macOS host, where `canImport(UIKit)` is false and the
       # whole of QuickLookHelper.swift is preprocessed away. These steps are what actually
-      # type-check the iOS-only and visionOS-only code paths.
+      # type-check the iOS-only and visionOS-only code paths. Sharing one derivedDataPath
+      # across the three iOS schemes lets ThreeLiveCompiler reuse ThreeLiveRuntime's build.
       - name: Compile for iOS (ThreeLiveRuntime, ThreeLiveKernels, ThreeLiveCompiler)
         run: |
           xcodebuild -scheme ThreeLiveRuntime \
             -destination 'generic/platform=iOS' \
-            -derivedDataPath .build/xcodebuild-ios-runtime \
+            -derivedDataPath .build/xcodebuild-ios \
             build
           xcodebuild -scheme ThreeLiveKernels \
             -destination 'generic/platform=iOS' \
-            -derivedDataPath .build/xcodebuild-ios-kernels \
+            -derivedDataPath .build/xcodebuild-ios \
             build
           xcodebuild -scheme ThreeLiveCompiler \
             -destination 'generic/platform=iOS' \
@@ -357,7 +546,3 @@ jobs:
           else
             echo "Release checksum is pinned."
           fi
-
-
-
-
