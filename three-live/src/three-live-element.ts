@@ -227,6 +227,7 @@ export interface ThreeLiveElement {
   poster: string | null;
   selectedMesh: string | null;
   exposure: number;
+  maxDpr: number;
   autoRotate: boolean;
   autoRotateDelay: number;
   rotationPerSecond: string;
@@ -260,7 +261,7 @@ export interface ThreeLiveElement {
 /** Custom `<three-live>` Web Component for declarative 3D/XR rendering. */
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster camera-controls camera-orbit camera-target min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure shadow-intensity shadow-softness tone-mapping bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality section-plane section-gizmo section-cap section-cap-color cutaway'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster camera-controls camera-orbit camera-target min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure max-dpr shadow-intensity shadow-softness tone-mapping bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality section-plane section-gizmo section-cap section-cap-color cutaway'.split(
       ' ',
     );
 
@@ -655,6 +656,13 @@ export class ThreeLiveElement extends BaseElement {
         if (v && newVal !== null) {
           const val = parseFloat(newVal);
           if (!isNaN(val)) v.setExposure(val);
+        }
+        break;
+
+      case 'max-dpr':
+        if (v) {
+          v.setMaxDpr(this.maxDpr);
+          v.render();
         }
         break;
 
@@ -1556,6 +1564,7 @@ export class ThreeLiveElement extends BaseElement {
         this.getAttr('rotation-per-second'),
       ),
       exposure: this.exposure,
+      maxDpr: this.maxDpr,
       shadowIntensity: this.shadowIntensity,
       shadowSoftness: this.shadowSoftness,
       shadowMaps: this.hasAttribute('shadow-maps')
@@ -2072,6 +2081,7 @@ export class ThreeLiveElement extends BaseElement {
   }
   for (const [p, fb] of [
     ['exposure', 1],
+    ['maxDpr', 2],
     ['autoRotateDelay', 3000],
     ['shadowIntensity', 0],
     ['shadowSoftness', 0.5],
