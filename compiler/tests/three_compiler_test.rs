@@ -6652,3 +6652,89 @@ fn ao_baker_native_rust_kernel_bakes_corner_occlusion_into_glb_and_usdz() {
         "USDZ must include primvars:displayColor for RealityKit/Quick Look parity"
     );
 }
+
+#[test]
+fn test_interior_kit_kitchen_and_bath_compile_export_and_render() {
+    let script = r#"
+        const cabMats = [
+            new THREE.MeshStandardMaterial({ name: 'cabinet_box', color: 0x334155, roughness: 0.65 }),
+            new THREE.MeshStandardMaterial({ name: 'cabinet_front', color: 0xf1f5f9, roughness: 0.5 }),
+            new THREE.MeshStandardMaterial({ name: 'countertop', color: 0xe2e8f0, roughness: 0.25 }),
+            new THREE.MeshStandardMaterial({ name: 'hardware', color: 0xd4af37, metalness: 0.85, roughness: 0.25 }),
+        ];
+        const run = new THREE.Mesh(
+            new THREE.Interior.CabinetRunGeometry({
+                doorStyle: 'shaker',
+                hardware: 'bar',
+                modules: [
+                    { width: 0.6, fronts: [{ type: 'drawer', height: 0.16 }, { type: 'doors', count: 1 }] },
+                    { width: 0.9, fronts: [{ type: 'drawer', height: 0.16 }, { type: 'doors', count: 2 }] },
+                ],
+                countertop: {
+                    backsplashHeight: 0.10,
+                    cutouts: [{ x: 0.15, z: 0.02, width: 0.54, depth: 0.38, shape: 'rect' }],
+                },
+            }),
+            cabMats,
+        );
+        run.name = 'KitchenRun';
+        scene.add(run);
+
+        const shower = new THREE.Mesh(
+            new THREE.Interior.ShowerEnclosureGeometry({
+                layout: 'alcove',
+                doorType: 'hinged',
+                niche: { wall: 'back', width: 0.45, height: 0.35 },
+            }),
+            [
+                new THREE.MeshStandardMaterial({ name: 'tile', color: 0xe2e8f0 }),
+                new THREE.MeshPhysicalMaterial({ name: 'glass', color: 0xcffafe, transparent: true, opacity: 0.35 }),
+                new THREE.MeshStandardMaterial({ name: 'metal', color: 0x1e293b, metalness: 0.9 }),
+            ],
+        );
+        shower.name = 'ShowerEnclosure';
+        shower.position.set(2.2, 0, 0);
+        scene.add(shower);
+
+        const finish = new THREE.Mesh(
+            new THREE.Interior.FinishZoneGeometry({
+                width: 1.5,
+                height: 0.5,
+                capTrim: true,
+                cutouts: [{ x: 0, y: 0.25, width: 0.3, height: 0.2 }],
+            }),
+            [
+                new THREE.MeshStandardMaterial({ name: 'tile', color: 0xf8fafc }),
+                new THREE.MeshStandardMaterial({ name: 'metal', color: 0x94a3b8, metalness: 0.9 }),
+            ],
+        );
+        finish.name = 'Backsplash';
+        finish.position.set(0, 0.95, -0.3);
+        scene.add(finish);
+    "#;
+
+    let (scene_opt, diags) = three_live_compiler::validate_scene_source(script, "interior.js");
+    let errors: Vec<_> = diags.iter().filter(|d| d.severity == "error").collect();
+    assert!(errors.is_empty(), "unexpected compiler errors: {:?}", errors);
+    let scene = scene_opt.expect("THREE.Interior scene should compile");
+    assert_eq!(scene.meshes.len(), 3);
+    assert_eq!(scene.meshes[0].groups.len(), 4);
+
+    let glb = transcode_three_to_glb(script).expect("GLB export should succeed");
+    assert!(glb.len() > 2000 && &glb[0..4] == b"glTF");
+    let usdz =
+        three_live_compiler::transcode_three_to_usdz(script).expect("USDZ export should succeed");
+    assert!(usdz.len() > 2000 && &usdz[0..2] == b"PK");
+
+    let opts = three_live_compiler::RenderOptions {
+        width: 256,
+        height: 256,
+        view: three_live_compiler::RenderViewMode::Front,
+        show_grid: false,
+        show_annotations: false,
+        label_override: None,
+    };
+    let (w, h, rgba) = three_live_compiler::render_scene_rgba(&scene, &opts);
+    assert_eq!((w, h), (256, 256));
+    assert_eq!(rgba.len(), 256 * 256 * 4);
+}

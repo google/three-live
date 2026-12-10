@@ -32,6 +32,7 @@ import {compileInteractivityGraph} from './interactivity-compiler';
 import {installArchitectureKit} from './kits/architecture';
 import {installElectronicsKit} from './kits/electronics';
 import {installIndustrialKit} from './kits/industrial';
+import {installInteriorKit} from './kits/interior';
 import {installMechanicalKit} from './kits/mechanical';
 import {installScienceKit} from './kits/science';
 import {
@@ -3611,6 +3612,7 @@ const SANDBOX_KIT_NAMES: readonly string[] = [
   'industrial',
   'science',
   'electronics',
+  'interior',
 ];
 
 /**
@@ -5839,6 +5841,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
   installIndustrialKit(THREE, getSharedRegistry());
   installScienceKit(THREE, getSharedRegistry());
   installElectronicsKit(THREE, getSharedRegistry());
+  installInteriorKit(THREE, getSharedRegistry());
   installIKExtension(THREE, getSharedRegistry());
   installLodExtension(THREE, getSharedRegistry());
   installProceduralExtension(THREE, getSharedRegistry());

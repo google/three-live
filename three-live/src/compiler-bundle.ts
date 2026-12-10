@@ -31,6 +31,7 @@ import {
 import {installArchitectureKit} from './kits/architecture';
 import {installElectronicsKit} from './kits/electronics';
 import {installIndustrialKit} from './kits/industrial';
+import {installInteriorKit} from './kits/interior';
 import {installMechanicalKit} from './kits/mechanical';
 import {installScienceKit} from './kits/science';
 import {getSharedRegistry} from './plugin';
@@ -145,6 +146,7 @@ function ensureHostedAuthorGlobals(): void {
     installIndustrialKit(THREE, sharedReg);
     installScienceKit(THREE, sharedReg);
     installElectronicsKit(THREE, sharedReg);
+    installInteriorKit(THREE, sharedReg);
     installIKExtension(THREE, sharedReg);
     installLodExtension(THREE, sharedReg);
     installProceduralExtension(THREE, sharedReg);

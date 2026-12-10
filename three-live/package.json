@@ -130,6 +130,11 @@
       "import": "./dist/three-live-kit-electronics.js",
       "require": "./dist/three-live-kit-electronics.cjs"
     },
+    "./kits/interior": {
+      "types": "./dist/three-live-kit-interior.d.ts",
+      "import": "./dist/three-live-kit-interior.js",
+      "require": "./dist/three-live-kit-interior.cjs"
+    },
     "./ai": {
       "types": "./dist/three-live-ai.d.ts",
       "import": "./dist/three-live-ai.js",

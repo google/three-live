@@ -227,3 +227,44 @@ connectors, standoffs, and discrete passives.
 : mm Tactile Push Switch</sub>                                                                                                                                                                                : Electrolytic Capacitor</sub>                                                                                                                                                                                         : mm Domed Indicator LED</sub>                                                                                                                                                                               : Quartz Crystal</sub>                                                                                                                                                                                         :
 | <img src="../examples/kits/thumbs/electronics-discrete-component-v4.webp" alt="Electronics.DiscreteComponentGeometry — 0805 SMD Chip Passive" width="210"><br>**`DiscreteComponentGeometry`**<br><sub>0805  |                                                                                                                                                                                                                      |                                                                                                                                                                                                            |                                                                                                                                                                                                              |
 : SMD Chip Passive</sub>                                                                                                                                                                                      :                                                                                                                                                                                                                      :                                                                                                                                                                                                            :                                                                                                                                                                                                              :
+
+--------------------------------------------------------------------------------
+
+## Interior & Millwork
+
+**Namespace:** `THREE.Interior` · **Bundle:**
+`three-live-kit-interior.min.js` (`< 18 KB gz`) · **Constructors:** 9
+
+9 watertight 2-manifold kitchen, millwork & wet-room elevation primitives with
+named semantic material slots (`cabinet_box`, `cabinet_front`, `countertop`,
+`hardware`, `glass`, `ceramic`, `tile`, `metal` recorded in
+`geometry.userData.materialSlots`):
+
+-   `CabinetGeometry` — `base`, `upper`, `tall`, and `island` cabinets with
+    `slab`/`shaker`/`recessed` fronts, explicit drawer/door `fronts`, hardware,
+    and optional countertops with rectangular or oval cutouts.
+-   `CabinetRunGeometry` — continuous multi-module elevation runs sharing a
+    single-piece countertop, cutouts, and backsplash.
+-   `VanityGeometry` — `floor` or `floating` single/double bathroom vanities
+    with `undermount`/`vessel` basins, faucets, and optional aligned mirror.
+-   `ShowerEnclosureGeometry` — `alcove`, `corner`, and `walkin` glass shower
+    enclosures (`curbHeight: 0` for curbless) with hinged/sliding doors,
+    recessed tiled wall niches, drain, and valve/showerhead stand-ins.
+-   `TubGeometry` — `alcove` skirted and `freestanding` soaking tubs with hollow
+    basin cavities.
+-   `ToiletGeometry` — `standard` and `skirted` elongated/round toilets.
+-   `SinkGeometry` & `FaucetGeometry` — `undermount`/`drop-in`/`apron-front`/`vessel`
+    basins and `gooseneck`/`low-arc`/`wall-mount` faucets.
+-   `FinishZoneGeometry` — wall-offset tile, wainscoting, and backsplash panels
+    with rectangular cutouts, world-space tile UVs, and optional edge trim.
+
+**Domain Helpers:**
+
+-   `THREE.Interior.standardClearances()` — NKBA residential cabinet, vanity,
+    toilet rough-in, shower, and aisle clearances (meters).
+
+> **Multi-Floor & Layer Naming Convention:** When assembling multi-story houses
+> with `THREE.Architecture` and `THREE.Interior`, organize objects under named
+> top-level groups (`Floor 1`, `Floor 2`, `Roof`, `Interiors`) or tag meshes
+> with `userData.layer` so `three-live-layers.min.js` and
+> `three-live-cli render --layers` enable floor-by-floor switching automatically.

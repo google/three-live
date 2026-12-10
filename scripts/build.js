@@ -807,6 +807,10 @@ function buildThreeLive() {
       'src/kit-electronics.ts', 'three-live-kit-electronics',
       'ThreeLiveKitElectronics'
     ],
+    [
+      'src/kit-interior.ts', 'three-live-kit-interior',
+      'ThreeLiveKitInterior'
+    ],
     ['src/kits.ts', 'three-live-kits', 'ThreeLiveKits'],
   ];
   for (const [entry, outBase, globalName] of kitTargets) {
@@ -1354,6 +1358,7 @@ function buildXRLive() {
                  'three-live-kit-industrial.min.js',
                  'three-live-kit-science.min.js',
                  'three-live-kit-electronics.min.js',
+                 'three-live-kit-interior.min.js',
                  'three-live-kits.min.js',
     ]) {
       fs.copyFileSync(
@@ -1393,6 +1398,8 @@ function stampDemoSizes() {
             path.join(DIST_DIR, 'three-live-kit-science.min.js'),
         'three-live-kit-electronics.min.js':
             path.join(DIST_DIR, 'three-live-kit-electronics.min.js'),
+        'three-live-kit-interior.min.js':
+            path.join(DIST_DIR, 'three-live-kit-interior.min.js'),
         'xr-live.min.js': path.join(DIST_DIR, 'xr-live.min.js'),
       },
       [
@@ -1425,7 +1432,8 @@ function reportSizes() {
     {name: 'three-live-kit-industrial.min.js', budgetKb: '14'},
     {name: 'three-live-kit-science.min.js', budgetKb: '31'},
     {name: 'three-live-kit-electronics.min.js', budgetKb: '14'},
-    {name: 'three-live-kits.min.js', budgetKb: '91'},
+    {name: 'three-live-kit-interior.min.js', budgetKb: '18'},
+    {name: 'three-live-kits.min.js', budgetKb: '104'},
     {name: 'three-live-procedural.min.js', budgetKb: '30'},
     {name: 'three-live-animation.min.js', budgetKb: '12'},
     {name: 'three-live-ai.min.js', budgetKb: '35'},
@@ -1435,7 +1443,7 @@ function reportSizes() {
     {name: 'three-live-webgpu.min.js', budgetKb: '27'},
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
     {name: 'three-live-full.min.js', budgetKb: '259'},
-    {name: 'three-live-compiler-bundle.min.js', budgetKb: '284'},
+    {name: 'three-live-compiler-bundle.min.js', budgetKb: '296'},
     {name: 'xr-live-viewer.min.js', budgetKb: '67'},
     {name: 'xr-live.min.js', budgetKb: '106'},
     {name: 'xr-live-sensors.min.js', budgetKb: '10'},
@@ -1537,6 +1545,7 @@ function reportSizes() {
                    'MAX_IND_WAYPOINTS',
                    'MAX_SCI_ATOMS',
                    'MAX_ECAD_PINS',
+                   'MAX_INT_MODULES',
       ]) {
         if (text.includes(sentinel)) {
           failures.push(`dist/${name} unexpectedly bundles domain kit classes (${

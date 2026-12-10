@@ -142,6 +142,24 @@ const DOMAINS = [
       },
     ],
   },
+  {
+    id: 'interior',
+    namespace: 'Interior',
+    title: 'Interior & Millwork',
+    icon: '🛁',
+    accent: '#14b8a6',
+    bundle: 'three-live-kit-interior.min.js',
+    budgetLabel: '< 18 KB gz',
+    description:
+        '9 watertight 2-manifold kitchen, millwork & wet-room elevation primitives: modular cabinets & continuous runs with rect/oval countertop cutouts, floor & floating bathroom vanities, curbed/curbless glass shower enclosures with niches, alcove & freestanding tubs, skirted/standard toilets, sinks, faucets, and cutout tile/backsplash finish zones.',
+    helpers: [
+      {
+        call: 'THREE.Interior.standardClearances()',
+        summary:
+            'NKBA residential base/upper cabinet, vanity, toilet rough-in, shower & aisle clearances (m)',
+      },
+    ],
+  },
 ];
 
 const
@@ -2895,6 +2913,279 @@ const
                   ');',
                   'part.scale.setScalar(2.2);',
                   'scene.add(part);',
+                ]),
+              },
+            ],
+          },
+          // =========================================================================
+          // 6. INTERIOR & MILLWORK (9)
+          // =========================================================================
+          {
+            slug: 'interior-cabinet',
+            domain: 'interior',
+            ctor: 'CabinetGeometry',
+            summary:
+                'Parametric base, upper, tall & island cabinets with slab/shaker/recessed fronts, hardware & countertops.',
+            tags: ['cabinet', 'kitchen', 'millwork', 'shaker', 'drawer', 'countertop'],
+            orbit: {theta: 32, phi: 70, zoom: 1.55},
+            variants: [
+              {
+                label: 'Shaker Base Cabinet with Countertop',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.55 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.25 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.85, roughness: 0.25 }),',
+                  '];',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.CabinetGeometry({ width: 0.9, doorStyle: "shaker", hardware: "bar", countertop: { backsplashHeight: 0.1 } }), mats));',
+                ]),
+              },
+              {
+                label: 'Tall Pantry Cabinet',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.65 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.5 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.8, roughness: 0.25 }),',
+                  '];',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.CabinetGeometry({ type: "tall", width: 0.76, doorStyle: "recessed", hardware: "knob" }), mats));',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'interior-cabinet-run',
+            domain: 'interior',
+            ctor: 'CabinetRunGeometry',
+            summary:
+                'Continuous multi-module kitchen cabinet run with seamless countertop, sink cutouts & backsplash.',
+            tags: ['kitchen', 'elevation', 'millwork', 'countertop', 'run'],
+            orbit: {theta: 24, phi: 72, zoom: 1.45},
+            variants: [
+              {
+                label: 'Kitchen Sink Elevation Run',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0x3b6e5c, roughness: 0.5 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.22 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.88, roughness: 0.24 }),',
+                  '];',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.CabinetRunGeometry({',
+                  '  doorStyle: "shaker", hardware: "bar",',
+                  '  modules: [',
+                  '    { width: 0.6, fronts: [{ type: "drawer", height: 0.16 }, { type: "drawer", height: 0.28 }, { type: "drawer" }] },',
+                  '    { width: 0.9, fronts: [{ type: "drawer", height: 0.16 }, { type: "doors", count: 2 }] },',
+                  '    { width: 0.6, fronts: [{ type: "drawer", height: 0.16 }, { type: "doors", count: 1 }] },',
+                  '  ],',
+                  '  countertop: { backsplashHeight: 0.12, cutouts: [{ x: 0, z: 0.02, width: 0.66, depth: 0.42, shape: "rect" }] },',
+                  '}), mats));',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'interior-vanity',
+            domain: 'interior',
+            ctor: 'VanityGeometry',
+            summary:
+                'Floor-standing & floating bathroom vanities with single/double basins, faucets & optional mirror.',
+            tags: ['bathroom', 'vanity', 'sink', 'mirror', 'floating'],
+            orbit: {theta: 28, phi: 72, zoom: 1.5},
+            variants: [
+              {
+                label: 'Double Floating Vanity with Mirror',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0x7c5c3e, roughness: 0.62 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0x9c7450, roughness: 0.55 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.2 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.85, roughness: 0.3 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.12 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.9, roughness: 0.22 }),',
+                  '  new THREE.MeshPhysicalMaterial({ color: 0xdbeafe, metalness: 0.9, roughness: 0.05 }),',
+                  '];',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.VanityGeometry({ width: 1.52, basins: 2, mounting: "floating", doorStyle: "slab", hardware: "edge", mirror: true }), mats));',
+                ]),
+              },
+              {
+                label: 'Single Vessel Basin Vanity',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.22 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.85, roughness: 0.25 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.1 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.9, roughness: 0.2 }),',
+                  '];',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.VanityGeometry({ width: 0.91, basins: 1, basinStyle: "vessel", doorStyle: "shaker" }), mats));',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'interior-shower',
+            domain: 'interior',
+            ctor: 'ShowerEnclosureGeometry',
+            summary:
+                'Alcove, corner & curbless walk-in glass shower enclosures with recessed niches & fixtures.',
+            tags: ['shower', 'bathroom', 'glass', 'niche', 'curbless'],
+            orbit: {theta: 32, phi: 72, zoom: 1.45},
+            variants: [
+              {
+                label: 'Alcove Hinged Shower with Niche',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.45 }),',
+                  '  new THREE.MeshPhysicalMaterial({ color: 0xcffafe, roughness: 0.06, transparent: true, opacity: 0.35 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.88, roughness: 0.25 }),',
+                  '];',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.ShowerEnclosureGeometry({ layout: "alcove", doorType: "hinged", niche: { wall: "back", width: 0.5, height: 0.35 } }), mats));',
+                ]),
+              },
+              {
+                label: 'Curbless Corner Walk-In',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.5 }),',
+                  '  new THREE.MeshPhysicalMaterial({ color: 0xe0f2fe, roughness: 0.06, transparent: true, opacity: 0.35 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.2 }),',
+                  '];',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.ShowerEnclosureGeometry({ layout: "corner", curbHeight: 0, doorType: "sliding" }), mats));',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'interior-tub',
+            domain: 'interior',
+            ctor: 'TubGeometry',
+            summary:
+                'Alcove skirted & freestanding soaking tubs with hollow basin cavities and drain hardware.',
+            tags: ['tub', 'bathtub', 'bathroom', 'freestanding', 'alcove'],
+            orbit: {theta: 35, phi: 65, zoom: 1.45},
+            variants: [
+              {
+                label: 'Freestanding Soaking Tub',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.14 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.2 }),',
+                  '];',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.TubGeometry({ style: "freestanding" }), mats));',
+                ]),
+              },
+              {
+                label: 'Alcove Skirted Tub',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.16 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.2 }),',
+                  '];',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.TubGeometry({ style: "alcove", drainEnd: "right" }), mats));',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'interior-toilet',
+            domain: 'interior',
+            ctor: 'ToiletGeometry',
+            summary:
+                'Dimensionally accurate skirted & standard toilets with elongated/round bowls, tank & flush lever.',
+            tags: ['toilet', 'bathroom', 'plumbing', 'fixture'],
+            orbit: {theta: 40, phi: 68, zoom: 1.55},
+            variants: [
+              {
+                label: 'Skirted Elongated Toilet',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.12 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.92, roughness: 0.18 }),',
+                  '];',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.ToiletGeometry({ style: "skirted", bowlShape: "elongated" }), mats));',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'interior-sink',
+            domain: 'interior',
+            ctor: 'SinkGeometry',
+            summary:
+                'Undermount, drop-in, apron-front & vessel kitchen and bath basins in single or double bowl.',
+            tags: ['sink', 'basin', 'kitchen', 'bathroom', 'apron'],
+            orbit: {theta: 32, phi: 62, zoom: 1.5},
+            variants: [
+              {
+                label: 'Double-Bowl Apron-Front Kitchen Sink',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.14 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.2 }),',
+                  '];',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.SinkGeometry({ style: "apron-front", width: 0.84, depth: 0.50, bowls: 2 }), mats));',
+                ]),
+              },
+              {
+                label: 'Oval Vessel Basin',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.12 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.9, roughness: 0.22 }),',
+                  '];',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.SinkGeometry({ style: "vessel", shape: "oval" }), mats));',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'interior-faucet',
+            domain: 'interior',
+            ctor: 'FaucetGeometry',
+            summary:
+                'Deck- and wall-mounted gooseneck and low-arc kitchen & bath faucets with 1 or 2 handles.',
+            tags: ['faucet', 'kitchen', 'bathroom', 'plumbing', 'fixture'],
+            orbit: {theta: 38, phi: 68, zoom: 1.55},
+            variants: [
+              {
+                label: 'Gooseneck Kitchen Faucet',
+                code: wrapScene([
+                  'const mat = new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.9, roughness: 0.22 });',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.FaucetGeometry({ style: "gooseneck", handles: 1 }), mat));',
+                ]),
+              },
+              {
+                label: 'Wall-Mount Dual-Handle Faucet',
+                code: wrapScene([
+                  'const mat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.85, roughness: 0.28 });',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.FaucetGeometry({ style: "wall-mount", handles: 2 }), mat));',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'interior-finish-zone',
+            domain: 'interior',
+            ctor: 'FinishZoneGeometry',
+            summary:
+                'Wall-offset tile, wainscoting & backsplash panels with rectangular cutouts, tile UVs & edge trim.',
+            tags: ['tile', 'backsplash', 'wainscoting', 'finish', 'elevation'],
+            orbit: {theta: 20, phi: 76, zoom: 1.5},
+            variants: [
+              {
+                label: 'Kitchen Backsplash with Window Cutout',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.3 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.22 }),',
+                  '];',
+                  'scene.add(new THREE.Mesh(new THREE.Interior.FinishZoneGeometry({',
+                  '  width: 2.4, height: 0.60, tileWidth: 0.30, tileHeight: 0.10, capTrim: true,',
+                  '  cutouts: [{ x: 0, y: 0.34, width: 0.9, height: 0.36 }, { x: -0.85, y: 0.22, width: 0.12, height: 0.08 }],',
+                  '}), mats));',
                 ]),
               },
             ],

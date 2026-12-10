@@ -1,0 +1,458 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import {
+  installInteriorKit,
+  interiorKitPlugin,
+  MAX_INT_CUTOUTS,
+  MAX_INT_FRONTS,
+  MAX_INT_MODULES,
+  MAX_INT_SEGMENTS,
+} from '../src/kit-interior';
+import {
+  BufferAttribute,
+  BufferGeometry,
+  Mesh,
+  MeshStandardMaterial,
+  Scene,
+  THREE,
+} from '../src/three-author';
+import {getSharedRegistry} from '../src/plugin';
+import {parseGLB} from '../src/three-view';
+
+let passed = 0;
+let failed = 0;
+
+function assert(cond: boolean, name: string, detail = ''): void {
+  if (cond) {
+    console.log(`   ✅ [PASS] ${name}`);
+    passed++;
+  } else {
+    console.error(`   ❌ [FAIL] ${name}${detail ? ` — ${detail}` : ''}`);
+    failed++;
+  }
+}
+
+function auditGeometry(geom: any, label: string): void {
+  const posAttr = geom?.getAttribute?.('position');
+  const nrmAttr = geom?.getAttribute?.('normal');
+  const uvAttr = geom?.getAttribute?.('uv');
+  const idxAttr = geom?.index;
+
+  if (!posAttr || !nrmAttr || !uvAttr || !idxAttr) {
+    assert(false, `${label}: missing position/normal/uv/index attribute`);
+    return;
+  }
+
+  const pos = posAttr.array as Float32Array;
+  const nrm = nrmAttr.array as Float32Array;
+  const uv = uvAttr.array as Float32Array;
+  const idx = idxAttr.array as Uint16Array | Uint32Array;
+
+  const vCount = pos.length / 3;
+  const triCount = idx.length / 3;
+
+  let allFinite = vCount > 0 && triCount > 0 && idx.length % 3 === 0;
+  for (let i = 0; i < pos.length && allFinite; i++) {
+    if (!Number.isFinite(pos[i])) allFinite = false;
+  }
+  for (let i = 0; i < uv.length && allFinite; i++) {
+    if (!Number.isFinite(uv[i])) allFinite = false;
+  }
+
+  let badNormals = 0;
+  for (let i = 0; i < vCount; i++) {
+    const len = Math.hypot(nrm[i * 3], nrm[i * 3 + 1], nrm[i * 3 + 2]);
+    if (!Number.isFinite(len) || Math.abs(len - 1) > 2e-2) badNormals++;
+  }
+
+  let outOfBoundsIdx = 0;
+  let zeroAreaTris = 0;
+  let flippedNormalTris = 0;
+  let signedVol6 = 0;
+
+  // 0.1 mm quantization (`1e4`) catches coincident edges across adjacent panels.
+  const keyOf = (vi: number): string => {
+    const q = 1e4;
+    return `${Math.round(pos[vi * 3] * q)},${Math.round(pos[vi * 3 + 1] * q)},${Math.round(pos[vi * 3 + 2] * q)}`;
+  };
+  const halfEdges = new Map<string, number>();
+
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = idx[t],
+      b = idx[t + 1],
+      c = idx[t + 2];
+    if (a >= vCount || b >= vCount || c >= vCount) {
+      outOfBoundsIdx++;
+      continue;
+    }
+    const ax = pos[a * 3],
+      ay = pos[a * 3 + 1],
+      az = pos[a * 3 + 2];
+    const bx = pos[b * 3],
+      by = pos[b * 3 + 1],
+      bz = pos[b * 3 + 2];
+    const cx = pos[c * 3],
+      cy = pos[c * 3 + 1],
+      cz = pos[c * 3 + 2];
+
+    const ux = bx - ax,
+      uy = by - ay,
+      uz = bz - az;
+    const vx = cx - ax,
+      vy = cy - ay,
+      vz = cz - az;
+    const fx = uy * vz - uz * vy;
+    const fy = uz * vx - ux * vz;
+    const fz = ux * vy - uy * vx;
+    const area2 = Math.hypot(fx, fy, fz);
+    if (area2 < 1e-12) {
+      zeroAreaTris++;
+      continue;
+    }
+
+    const avgNx = (nrm[a * 3] + nrm[b * 3] + nrm[c * 3]) / 3;
+    const avgNy = (nrm[a * 3 + 1] + nrm[b * 3 + 1] + nrm[c * 3 + 1]) / 3;
+    const avgNz = (nrm[a * 3 + 2] + nrm[b * 3 + 2] + nrm[c * 3 + 2]) / 3;
+    if (fx * avgNx + fy * avgNy + fz * avgNz <= 0) flippedNormalTris++;
+
+    signedVol6 +=
+      ax * (by * cz - bz * cy) +
+      ay * (bz * cx - bx * cz) +
+      az * (bx * cy - by * cx);
+
+    const ka = keyOf(a),
+      kb = keyOf(b),
+      kc = keyOf(c);
+    for (const [k0, k1] of [
+      [ka, kb],
+      [kb, kc],
+      [kc, ka],
+    ]) {
+      const ek = `${k0}->${k1}`;
+      halfEdges.set(ek, (halfEdges.get(ek) ?? 0) + 1);
+    }
+  }
+
+  let unmatchedHalfEdges = 0;
+  let duplicateHalfEdges = 0;
+  for (const [ek, count] of halfEdges) {
+    if (count > 1) duplicateHalfEdges += count - 1;
+    const [k0, k1] = ek.split('->');
+    if (halfEdges.get(`${k1}->${k0}`) !== count) unmatchedHalfEdges++;
+  }
+  const vol = signedVol6 / 6;
+
+  const ok =
+    allFinite &&
+    badNormals === 0 &&
+    outOfBoundsIdx === 0 &&
+    zeroAreaTris === 0 &&
+    unmatchedHalfEdges === 0 &&
+    duplicateHalfEdges === 0 &&
+    flippedNormalTris === 0 &&
+    vol > 1e-8;
+  assert(
+    ok,
+    `${label} (${vCount}v, ${triCount}t, vol=${vol.toExponential(2)})`,
+    `finite=${allFinite} badN=${badNormals} oob=${outOfBoundsIdx} zeroA=${zeroAreaTris} openHE=${unmatchedHalfEdges} dupHE=${duplicateHalfEdges} flipNrm=${flippedNormalTris} vol=${vol}`,
+  );
+}
+
+console.log('🛁 Running THREE.Interior Domain Kit Audit...');
+
+// 1. Plugin registration & strict scoping
+const reg = getSharedRegistry();
+installInteriorKit(THREE, reg);
+const Interior = (reg.authorNamespace as any)?.Interior ?? (THREE as any).Interior;
+
+assert(
+  interiorKitPlugin.name === 'kit-interior' && Boolean(Interior),
+  'interiorKitPlugin registers strictly scoped THREE.Interior namespace',
+);
+assert(
+  Interior.MAX_INT_MODULES === MAX_INT_MODULES &&
+    Interior.MAX_INT_FRONTS === MAX_INT_FRONTS &&
+    Interior.MAX_INT_CUTOUTS === MAX_INT_CUTOUTS &&
+    Interior.MAX_INT_SEGMENTS === MAX_INT_SEGMENTS,
+  'exported quota constants match THREE.Interior limits',
+);
+assert(
+  Object.isFrozen(Interior) && Object.isFrozen(Interior.CabinetGeometry),
+  'THREE.Interior and geometry prototypes are frozen against sandbox mutation',
+);
+
+const clearances = Interior.standardClearances();
+assert(
+  Math.abs(clearances.toiletRoughIn - 0.305) < 1e-6 &&
+    Math.abs(clearances.kitchenBaseHeight - 0.914) < 1e-6,
+  'standardClearances() returns NKBA metric reference specs',
+);
+
+// 2. Watertight 2-manifold audit across ALL 9 constructors & variants
+const cabShaker = new Interior.CabinetGeometry({
+  type: 'base',
+  width: 0.9,
+  doorStyle: 'shaker',
+  hardware: 'bar',
+  countertop: {
+    backsplashHeight: 0.1,
+    cutouts: [{x: 0, z: 0.02, width: 0.45, depth: 0.34, shape: 'rect'}],
+  },
+});
+auditGeometry(cabShaker, 'CabinetGeometry (base shaker + rect countertop cutout)');
+assert(
+  Array.isArray(cabShaker.userData?.materialSlots) &&
+    cabShaker.userData.materialSlots.includes('cabinet_box') &&
+    cabShaker.userData.materialSlots.includes('cabinet_front') &&
+    cabShaker.userData.materialSlots.includes('countertop') &&
+    cabShaker.userData.materialSlots.includes('hardware'),
+  'CabinetGeometry emits semantic material slots (cabinet_box/front/countertop/hardware)',
+);
+
+auditGeometry(
+  new Interior.CabinetGeometry({
+    type: 'upper',
+    width: 0.76,
+    doorStyle: 'slab',
+    hardware: 'edge',
+  }),
+  'CabinetGeometry (upper slab + edge pull)',
+);
+auditGeometry(
+  new Interior.CabinetGeometry({
+    type: 'tall',
+    width: 0.76,
+    doorStyle: 'recessed',
+    hardware: 'knob',
+  }),
+  'CabinetGeometry (tall recessed + knobs)',
+);
+auditGeometry(
+  new Interior.CabinetGeometry({
+    type: 'island',
+    width: 1.5,
+    countertop: {
+      cutouts: [{x: 0, z: 0, width: 0.46, depth: 0.36, shape: 'oval'}],
+    },
+  }),
+  'CabinetGeometry (island + oval countertop cutout)',
+);
+
+auditGeometry(
+  new Interior.CabinetRunGeometry({
+    doorStyle: 'shaker',
+    hardware: 'bar',
+    modules: [
+      {width: 0.6, fronts: [{type: 'drawer', height: 0.16}, {type: 'drawer', height: 0.28}, {type: 'drawer'}]},
+      {width: 0.9, fronts: [{type: 'drawer', height: 0.16}, {type: 'doors', count: 2}]},
+      {width: 0.6, fronts: [{type: 'open'}]},
+    ],
+    countertop: {
+      backsplashHeight: 0.12,
+      cutouts: [
+        {x: 0, z: 0.02, width: 0.62, depth: 0.40, shape: 'rect'},
+        {x: -0.75, z: 0.02, width: 0.28, depth: 0.24, shape: 'oval'},
+      ],
+    },
+  }),
+  'CabinetRunGeometry (3-module kitchen run + rect & oval cutouts)',
+);
+
+const vanityDouble = new Interior.VanityGeometry({
+  width: 1.52,
+  basins: 2,
+  mounting: 'floating',
+  basinStyle: 'undermount',
+  mirror: true,
+});
+auditGeometry(vanityDouble, 'VanityGeometry (double floating undermount + mirror)');
+assert(
+  vanityDouble.userData?.materialSlots?.includes('ceramic') &&
+    vanityDouble.userData?.materialSlots?.includes('glass') &&
+    vanityDouble.userData?.materialSlots?.includes('metal'),
+  'VanityGeometry exposes ceramic, metal, and glass semantic slots',
+);
+
+auditGeometry(
+  new Interior.VanityGeometry({
+    width: 0.91,
+    basins: 1,
+    mounting: 'floor',
+    basinStyle: 'vessel',
+    mirror: false,
+  }),
+  'VanityGeometry (single floor vessel)',
+);
+
+auditGeometry(
+  new Interior.ShowerEnclosureGeometry({
+    layout: 'alcove',
+    doorType: 'hinged',
+    doorOpenAngle: 0.35,
+    niche: {wall: 'back', width: 0.5, height: 0.35},
+  }),
+  'ShowerEnclosureGeometry (alcove hinged + open angle + back niche)',
+);
+auditGeometry(
+  new Interior.ShowerEnclosureGeometry({
+    layout: 'corner',
+    curbHeight: 0,
+    doorType: 'sliding',
+    fixtureWall: 'right',
+    niche: {wall: 'left'},
+  }),
+  'ShowerEnclosureGeometry (curbless corner sliding + left niche)',
+);
+auditGeometry(
+  new Interior.ShowerEnclosureGeometry({
+    layout: 'walkin',
+    curbHeight: 0,
+    doorType: 'none',
+    fixtureWall: 'back',
+  }),
+  'ShowerEnclosureGeometry (curbless walkin)',
+);
+
+auditGeometry(
+  new Interior.TubGeometry({style: 'alcove', drainEnd: 'left'}),
+  'TubGeometry (alcove skirted)',
+);
+auditGeometry(
+  new Interior.TubGeometry({style: 'freestanding', drainEnd: 'right'}),
+  'TubGeometry (freestanding soaking)',
+);
+
+auditGeometry(
+  new Interior.ToiletGeometry({style: 'standard', bowlShape: 'round'}),
+  'ToiletGeometry (standard round)',
+);
+auditGeometry(
+  new Interior.ToiletGeometry({style: 'skirted', bowlShape: 'elongated'}),
+  'ToiletGeometry (skirted elongated)',
+);
+
+auditGeometry(
+  new Interior.SinkGeometry({style: 'undermount', shape: 'rect', bowls: 1}),
+  'SinkGeometry (single rect undermount)',
+);
+auditGeometry(
+  new Interior.SinkGeometry({style: 'apron-front', shape: 'rect', width: 0.84, bowls: 2}),
+  'SinkGeometry (double apron-front)',
+);
+auditGeometry(
+  new Interior.SinkGeometry({style: 'drop-in', shape: 'oval'}),
+  'SinkGeometry (oval drop-in)',
+);
+auditGeometry(
+  new Interior.SinkGeometry({style: 'vessel', shape: 'oval'}),
+  'SinkGeometry (oval vessel)',
+);
+
+auditGeometry(
+  new Interior.FaucetGeometry({style: 'gooseneck', handles: 1}),
+  'FaucetGeometry (gooseneck 1-handle)',
+);
+auditGeometry(
+  new Interior.FaucetGeometry({style: 'low-arc', handles: 2}),
+  'FaucetGeometry (low-arc 2-handle)',
+);
+auditGeometry(
+  new Interior.FaucetGeometry({style: 'wall-mount', handles: 2}),
+  'FaucetGeometry (wall-mount 2-handle)',
+);
+
+const fz = new Interior.FinishZoneGeometry({
+  width: 2.4,
+  height: 0.6,
+  tileWidth: 0.3,
+  tileHeight: 0.1,
+  capTrim: true,
+  cutouts: [
+    {x: 0, y: 0.34, width: 0.8, height: 0.32},
+    {x: -0.9, y: 0.2, width: 0.12, height: 0.08},
+  ],
+});
+auditGeometry(fz, 'FinishZoneGeometry (backsplash + 2 cutouts + capTrim)');
+assert(
+  fz.boundingBox.min.z >= 0.0019 && fz.boundingBox.max.z <= 0.01,
+  'FinishZoneGeometry offsets proud of wall plane to avoid Z-fighting',
+);
+
+// 3. GLB round-trip with multi-material semantic groups
+const scene = new Scene();
+const cabMats = [
+  new MeshStandardMaterial({name: 'cabinet_box', color: 0x334155}),
+  new MeshStandardMaterial({name: 'cabinet_front', color: 0xf8fafc}),
+  new MeshStandardMaterial({name: 'countertop', color: 0xe2e8f0}),
+  new MeshStandardMaterial({name: 'hardware', color: 0xd4af37, metalness: 0.9}),
+];
+const cabMesh = new Mesh(cabShaker, cabMats);
+cabMesh.name = 'KitchenBaseCabinet';
+scene.add(cabMesh);
+const glbBytes = scene.toGLB();
+const parsed = parseGLB(glbBytes);
+assert(
+  parsed.gltf.meshes.length === 1 &&
+    parsed.gltf.meshes[0].primitives.length === 4 &&
+    parsed.gltf.materials.length === 4,
+  'GLB export preserves all 4 semantic material primitives on multi-material CabinetGeometry',
+  `prims=${parsed.gltf.meshes[0]?.primitives?.length}, mats=${parsed.gltf.materials?.length}`,
+);
+
+const usdzBytes = scene.toUSDZ();
+assert(
+  usdzBytes[0] === 0x50 && usdzBytes[1] === 0x4b && usdzBytes.byteLength > 1000,
+  `Interior assembly exports valid Apple USDZ (${usdzBytes.byteLength} bytes)`,
+);
+
+// 4. Adversarial fuzz: extreme counts, NaN/negative inputs, overlapping cutouts stay watertight & bounded
+auditGeometry(
+  new Interior.CabinetRunGeometry({
+    modules: Array.from({length: 50}, () => ({width: 0.4, fronts: Array.from({length: 30}, () => ({type: 'drawer', height: 0.1}))})),
+    countertop: {
+      cutouts: Array.from({length: 50}, (_, i) => ({x: -2 + i * 0.1, z: 0, width: 0.5, depth: 0.4, shape: i % 2 === 0 ? 'oval' : 'rect'})),
+    },
+  }),
+  'Adversarial fuzz: 50-module run + 50 overlapping cutouts clamped safely',
+);
+auditGeometry(
+  new Interior.FinishZoneGeometry({
+    width: 3,
+    height: 1.5,
+    cutouts: [
+      {x: NaN, y: NaN, width: -1, height: 999},
+      {x: 0, y: 0.5, width: 0.4, height: 0.4},
+      {x: 0.1, y: 0.5, width: 0.4, height: 0.4},
+    ],
+  }),
+  'Adversarial fuzz: FinishZoneGeometry NaN & overlapping cutouts',
+);
+
+// 5. Isolated Worker serialization check (zero outer closure dependencies)
+const serialized = new Function('return (' + installInteriorKit.toString() + ');')();
+const mockNs: Record<string, unknown> = {
+  BufferGeometry,
+  BufferAttribute,
+};
+serialized(mockNs);
+const wInt = mockNs['Interior'] as any;
+assert(
+  Boolean(wInt && typeof wInt.CabinetGeometry === 'function' && typeof wInt.ShowerEnclosureGeometry === 'function'),
+  'installInteriorKit.toString() executes cleanly in isolated Worker realm with zero outer closures',
+);
+auditGeometry(new wInt.VanityGeometry({basins: 2, mirror: true}), 'Worker-realm VanityGeometry');
+
+console.log(`\n🏆 kit-interior Audit Results: ${passed} Passed, ${failed} Failed.`);
+if (failed > 0) process.exit(1);
