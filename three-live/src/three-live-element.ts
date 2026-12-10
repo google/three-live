@@ -945,7 +945,7 @@ export class ThreeLiveElement extends BaseElement {
 
   get shadowMaps(): ShadowMapsMode {
     const r = this.getAttr('shadow-maps')?.trim().toLowerCase();
-    return r === 'pcf' || r === 'off' ? r : 'auto';
+    return r === 'pcf' || r === 'pcss' || r === 'off' ? r : 'auto';
   }
   set shadowMaps(val: ShadowMapsMode | null) {
     this.setAttr('shadow-maps', val);

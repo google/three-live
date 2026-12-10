@@ -17,6 +17,7 @@ import {resolveWorldLights} from '../src/model-lights';
 import {getSharedRegistry} from '../src/plugin';
 import {
   applyShadowCasterNormalBias,
+  computePcssPenumbraUv,
   computeWorldSceneBounds,
   doesMeshCastShadow,
   doesMeshReceiveShadow,
@@ -27,6 +28,7 @@ import {
   normalizeShadowMapsMode,
   resolveActiveShadowLights,
   resolveShadowSectionPlane,
+  SHADOW_DEPTH_TEXTURE_UNIT,
   SHADOW_MAP_TEXTURE_UNIT,
   SHADOW_RECEIVER_NORMAL_BIAS_SCALE,
   shadowMapsPlugin,
@@ -1455,6 +1457,281 @@ async function runShadowMapsTests() {
       Math.abs(sp.normalBiasWorld - base.slices[0].normalBiasWorld * 0.1) < 1e-9,
       `scaled AR placement scales world-space normal bias with the model (got ${sp.normalBiasWorld}, want ${base.slices[0].normalBiasWorld * 0.1})`,
     );
+  }
+
+  // =========================================================================
+  // 14. PCSS Contact-Hardening Soft Shadows (Mode, Serialization, Penumbra, GL)
+  // =========================================================================
+  console.log('\n📋 Test 14: PCSS contact-hardening soft shadows...');
+  {
+    assert(
+      normalizeShadowMapsMode('pcss') === 'pcss' &&
+        normalizeShadowMapsMode('  PCSS  ') === 'pcss' &&
+        normalizeShadowMapsMode('pcf') === 'pcf' &&
+        normalizeShadowMapsMode('off') === 'off' &&
+        normalizeShadowMapsMode('unknown') === 'auto',
+      'normalizeShadowMapsMode handles pcss, pcf, off, and auto',
+    );
+
+    // LightShadow.lightSize default, copy/clone, GLB round-trip, and USDZ emission
+    const pcssScene = new THREE.Scene();
+    const floor = new THREE.Mesh(
+      new THREE.BoxGeometry(6, 0.2, 6),
+      new THREE.MeshStandardMaterial({color: 0xd1d5db}),
+    );
+    floor.receiveShadow = true;
+    const post = new THREE.Mesh(
+      new THREE.BoxGeometry(0.3, 2, 0.3),
+      new THREE.MeshStandardMaterial({color: 0x334155}),
+    );
+    post.position.set(0, 1.1, 0);
+    post.castShadow = true;
+    pcssScene.add(floor, post);
+
+    const sun = new THREE.DirectionalLight(0xffffff, 2.0);
+    sun.position.set(4, 8, 3);
+    sun.castShadow = true;
+    assert(
+      Math.abs(sun.shadow.lightSize - 0.15) < 1e-6,
+      'LightShadow.lightSize defaults to 0.15 m',
+    );
+    sun.shadow.lightSize = 0.45;
+    const clonedShadow = sun.shadow.clone();
+    assert(
+      Math.abs(clonedShadow.lightSize - 0.45) < 1e-6,
+      'LightShadow.clone/copy preserves lightSize',
+    );
+
+    const spot = new THREE.SpotLight(0xffe4b5, 3.0);
+    spot.position.set(-2, 5, 2);
+    spot.castShadow = true;
+    spot.shadow.lightSize = 0.3;
+    pcssScene.add(sun, spot);
+
+    const glb = sceneToGLB(pcssScene);
+    const parsed = parseGLB(glb);
+    const khrLights = extractKhrLights(parsed.gltf);
+    const dirExtracted = khrLights.find((l) => l.type === 'directional');
+    const spotExtracted = khrLights.find((l) => l.type === 'spot');
+    assert(
+      dirExtracted?.shadow?.lightSize !== undefined &&
+        Math.abs(dirExtracted.shadow.lightSize - 0.45) < 1e-5 &&
+        spotExtracted?.shadow?.lightSize !== undefined &&
+        Math.abs(spotExtracted.shadow.lightSize - 0.3) < 1e-5,
+      'sceneToGLB + extractKhrLights round-trips extras.shadow.lightSize',
+    );
+
+    const usdz = glbToUSDZ(glb);
+    const usdaText = new TextDecoder().decode(usdz);
+    assert(
+      usdaText.includes('float inputs:angle = 4.5') &&
+        usdaText.includes('float inputs:radius = 0.15'),
+      'glbToUSDZ emits UsdLux inputs:angle (DistantLight) and inputs:radius (DiskLight) from lightSize',
+    );
+
+    // resolveActiveShadowLights in pcss vs pcf mode
+    const boxPos = new Float32Array([
+      -1, 0, -1, 1, 0, -1, 1, 2, 1,
+    ]);
+    const mesh = {
+      name: 'Post',
+      transform: makeIdentityMat4(),
+      primitives: [
+        {
+          vao: {} as WebGLVertexArrayObject,
+          indexCount: 3,
+          indexType: 5123,
+          positions: boxPos,
+        },
+      ],
+    };
+    const pcssDirLight = {
+      type: 'directional',
+      direction: [0.5, 1, 0.5],
+      shadow: {cast: true, lightSize: 0.45},
+    };
+    const pcssSpotLight = {
+      type: 'spot',
+      position: [-2, 4, 2],
+      direction: [0.3, -1, -0.3],
+      outerConeAngle: Math.PI / 4,
+      shadow: {cast: true, lightSize: 0.3},
+    };
+
+    const pcssPlan = resolveActiveShadowLights({
+      shadowMaps: 'pcss',
+      meshes: [mesh],
+      lights: [pcssDirLight, pcssSpotLight],
+    });
+    const pcfPlan = resolveActiveShadowLights({
+      shadowMaps: 'pcf',
+      meshes: [mesh],
+      lights: [pcssDirLight, pcssSpotLight],
+    });
+    assert(
+      pcssPlan.mode === 'pcss' &&
+        pcssPlan.slices.length === 2 &&
+        pcssPlan.slices[0].pcss === true &&
+        pcssPlan.slices[0].pcssScale > 0 &&
+        pcssPlan.slices[1].pcss === true &&
+        pcssPlan.slices[1].pcssScale < 0 &&
+        pcfPlan.slices[0].pcss === false &&
+        pcfPlan.slices[0].pcssScale === 0 &&
+        pcfPlan.slices[1].pcssScale === 0,
+      'pcss mode emits positive pcssScale for directional (ortho), negative for spot (perspective), and 0 for pcf',
+    );
+    assert(
+      pcssPlan.digest !== pcfPlan.digest,
+      'switching shadow-maps between pcf and pcss changes the plan digest',
+    );
+
+    // Larger lightSize produces wider pcssScale and updates digest
+    const bigLightPlan = resolveActiveShadowLights({
+      shadowMaps: 'pcss',
+      meshes: [mesh],
+      lights: [
+        {...pcssDirLight, shadow: {cast: true, lightSize: 0.9}},
+      ],
+    });
+    const smallLightPlan = resolveActiveShadowLights({
+      shadowMaps: 'pcss',
+      meshes: [mesh],
+      lights: [
+        {...pcssDirLight, shadow: {cast: true, lightSize: 0.1}},
+      ],
+    });
+    assert(
+      bigLightPlan.slices[0].pcssScale > smallLightPlan.slices[0].pcssScale &&
+        bigLightPlan.digest !== smallLightPlan.digest,
+      'larger lightSize produces larger pcssScale and invalidates plan digest',
+    );
+
+    // shadow-maps="pcss" promotes default light & casters even without castShadow=true
+    const promotedPcss = resolveActiveShadowLights({
+      shadowMaps: 'pcss',
+      meshes: [mesh],
+      lights: [{type: 'directional', direction: [0.5, 1, 0.5]}],
+    });
+    assert(
+      promotedPcss.promoteAllCasters &&
+        promotedPcss.promoteAllReceivers &&
+        promotedPcss.slices.length === 1 &&
+        promotedPcss.slices[0].pcss === true,
+      'shadow-maps="pcss" promotes default light and mesh casters/receivers',
+    );
+
+    // Contact-hardening penumbra math (ortho and perspective)
+    const contactOrtho = computePcssPenumbraUv(0.501, 0.5, 0.08, 0.002, 1024);
+    const farOrtho = computePcssPenumbraUv(0.75, 0.5, 0.08, 0.002, 1024);
+    const contactPersp = computePcssPenumbraUv(0.501, 0.5, -0.05, 0.002, 1024);
+    const farPersp = computePcssPenumbraUv(0.75, 0.5, -0.05, 0.002, 1024);
+    const nearZeroBlocker = computePcssPenumbraUv(0.3, 0.0, -0.05, 0.002, 1024);
+    const largeRadiusSmallMap = computePcssPenumbraUv(0.6, 0.5, 0.05, 0.2, 256);
+    assert(
+      farOrtho > contactOrtho * 5 &&
+        farPersp > contactPersp * 5 &&
+        Number.isFinite(nearZeroBlocker) &&
+        nearZeroBlocker <= 0.055 &&
+        Number.isFinite(largeRadiusSmallMap) &&
+        largeRadiusSmallMap <= 0.055,
+      'computePcssPenumbraUv tightens near contact, widens with blocker distance, and clamps safely near z=0 or large uvRadius',
+    );
+
+    // WebGL2 WebGLSampler lifecycle + Unit 10 binding + fallback when createSampler absent
+    let createdSamplers = 0;
+    let deletedSamplers = 0;
+    const boundSamplers: Array<[number, unknown]> = [];
+    const samplerParams: Array<[number, number]> = [];
+    let lastParamsFlat: number[] = [];
+    const {gl: pcssGl, rec: pcssRec} = makeMockShadowGl({
+      TEXTURE10: 33994,
+      NEAREST: 9728,
+      createSampler: () => (createdSamplers++, {id: `smp-${createdSamplers}`}),
+      deleteSampler: () => void deletedSamplers++,
+      samplerParameteri: (_s: unknown, p: number, v: number) => {
+        samplerParams.push([p, v]);
+      },
+      bindSampler: (unit: number, s: unknown) => {
+        boundSamplers.push([unit, s]);
+      },
+      uniform4fv: (_loc: unknown, v: ArrayLike<number>) => {
+        lastParamsFlat = Array.from(v);
+      },
+    });
+    const pcssViewer = {
+      shadowMaps: 'pcss',
+      canvas: {width: 800, height: 600},
+      meshes: [mesh],
+      lights: [pcssDirLight],
+      uRender: {uShadowMap: {}},
+      recompileRenderProgram: () => {},
+    };
+    shadowMapsPlugin.onBeforeDrawScene!(
+      pcssViewer,
+      pcssGl,
+      mat4Create(),
+      [0, 2, 5],
+      0,
+    );
+    const pcssUniforms: Record<string, WebGLUniformLocation | null> = {
+      uShadowMap: {name: 'uShadowMap'} as unknown as WebGLUniformLocation,
+      uShadowDepth: {name: 'uShadowDepth'} as unknown as WebGLUniformLocation,
+      uShadowVP: {name: 'uShadowVP'} as unknown as WebGLUniformLocation,
+      uShadowParams: {name: 'uShadowParams'} as unknown as WebGLUniformLocation,
+      uDirShdSlot: {name: 'uDirShdSlot'} as unknown as WebGLUniformLocation,
+      uPtShdSlot: {name: 'uPtShdSlot'} as unknown as WebGLUniformLocation,
+      uReceiveShadow: {name: 'uReceiveShadow'} as unknown as WebGLUniformLocation,
+    };
+    const reg = getSharedRegistry();
+    reg.shadowMapShader!.bind(pcssGl, pcssUniforms, pcssViewer, mesh);
+    assert(
+      createdSamplers === 1 &&
+        samplerParams.some(([p, v]) => p === 34892 && v === 0) &&
+        pcssRec.activeTextureUnits.includes(33984 + SHADOW_DEPTH_TEXTURE_UNIT) &&
+        pcssRec.uniform1i.some(
+          ([k, v]) => k === 'uShadowDepth' && v === SHADOW_DEPTH_TEXTURE_UNIT,
+        ) &&
+        boundSamplers.some(([u, s]) => u === SHADOW_MAP_TEXTURE_UNIT && s === null) &&
+        boundSamplers.some(([u, s]) => u === SHADOW_DEPTH_TEXTURE_UNIT && s !== null) &&
+        lastParamsFlat[3] > 0,
+      'WebGL2 PCSS creates non-compare WebGLSampler on Unit 10, clears Unit 9 sampler, and packs pcssScale into uShadowParams.w',
+    );
+    shadowMapsPlugin.onDestroy!(pcssGl, pcssViewer);
+    shadowMapsPlugin.onDestroy!(pcssGl, undefined);
+    assert(
+      deletedSamplers === 1,
+      'shadowMapsPlugin.onDestroy cleans up rawDepthSampler without leaking WebGLSampler',
+    );
+
+    // Graceful fallback when mock GL lacks createSampler: paramsFlat[3] becomes 0 (standard PCF)
+    let fallbackParams: number[] = [];
+    const {gl: bareGl} = makeMockShadowGl({
+      uniform4fv: (_loc: unknown, v: ArrayLike<number>) => {
+        fallbackParams = Array.from(v);
+      },
+    });
+    const bareViewer = {
+      shadowMaps: 'pcss',
+      canvas: {width: 800, height: 600},
+      meshes: [mesh],
+      lights: [pcssDirLight],
+      uRender: {uShadowMap: {}},
+      recompileRenderProgram: () => {},
+    };
+    shadowMapsPlugin.onBeforeDrawScene!(
+      bareViewer,
+      bareGl,
+      mat4Create(),
+      [0, 2, 5],
+      0,
+    );
+    reg.shadowMapShader!.bind(bareGl, pcssUniforms, bareViewer, mesh);
+    assert(
+      fallbackParams[3] === 0,
+      'WebGL2 PCSS gracefully falls back to 8-tap PCF (params.w = 0) when createSampler is unavailable',
+    );
+    shadowMapsPlugin.onDestroy!(bareGl, bareViewer);
+    shadowMapsPlugin.onDestroy!(bareGl, undefined);
   }
 
   console.log(

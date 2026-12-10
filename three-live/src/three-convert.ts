@@ -1283,6 +1283,7 @@ function serializeScene(
           bias: clampUsd(sh?.bias, -0.05, 0.05, -0.0005),
           normalBias: clampUsd(sh?.normalBias, 0, 0.2, 0.015),
           radius: clampUsd(sh?.radius, 0, 8, 1.5),
+          lightSize: clampUsd(sh?.lightSize, 0.01, 5, 0.15),
         };
         hasAnyShadowLight = true;
       }
@@ -3669,6 +3670,16 @@ interpolation = "vertex"
             ? Math.max(0, Math.min(1, 1 - innerDeg / outerDeg))
             : 0;
         shapingLines = `float inputs:shaping:cone:angle = ${formatNum(outerDeg)}\nfloat inputs:shaping:cone:softness = ${formatNum(softness)}\n`;
+      }
+      const rawLs = l.shadow?.lightSize;
+      if (typeof rawLs === 'number' && Number.isFinite(rawLs) && rawLs > 0) {
+        if (l.type === 'directional') {
+          const angleDeg = Math.max(0.5, Math.min(25, rawLs * 10));
+          shapingLines += `float inputs:angle = ${formatNum(angleDeg)}\n`;
+        } else {
+          const rad = Math.max(0.005, Math.min(2.5, rawLs * 0.5));
+          shapingLines += `float inputs:radius = ${formatNum(rad)}\n`;
+        }
       }
       usda += `def ${primType} "${lName}" (\nprepend apiSchemas = ${schemas}\n)\n{\ncolor3f inputs:color = ${f3(cr, cg, cb)}\nfloat inputs:intensity = ${formatNum(l.intensity ?? 1)}\nbool inputs:shadow:enable = 1\n${shapingLines}${xformLines}}\n`;
     }

@@ -101,6 +101,7 @@ export interface SceneShadowSliceInput {
   readonly depthBias: number;
   readonly normalBiasWorld: number;
   readonly uvRadius: number;
+  readonly pcssScale?: number;
 }
 
 /** Input parameters for packing the per-frame `SceneUniforms` buffer. */
@@ -330,6 +331,7 @@ export function writeSceneUniforms(
       // Full receiver normal bias (SHADOW_RECEIVER_NORMAL_BIAS_SCALE).
       f32[pb + 1] = s.normalBiasWorld;
       f32[pb + 2] = s.uvRadius;
+      f32[pb + 3] = s.pcssScale ?? 0;
     }
     i32[196] = input.shadowMap.dirSlots[0] | 0;
     i32[197] = input.shadowMap.dirSlots[1] | 0;
@@ -640,13 +642,48 @@ fn evalShadow(slot: i32, recv: bool, wp: vec3<f32>, nDir: vec3<f32>, lDir: vec3<
     return 1.0;
   }
   let refZ = clamp(ndc.z + sp.x, 0.0, 1.0);
-  if (sp.z <= 1e-6) {
-    return textureSampleCompareLevel(shadowTex, shadowSampler, suv, slot, refZ);
-  }
   let ang = fract(52.9829189 * fract(dot(fragXY, vec2<f32>(0.06711056, 0.00583715)))) * 6.2831853;
   let ca = cos(ang);
   let sa = sin(ang);
   var sum = 0.0;
+  if (sp.w != 0.0) {
+    let ps = abs(sp.w);
+    let sr = clamp(max(ps * 0.35, sp.z), 0.002, 0.045);
+    let dim = vec2<f32>(textureDimensions(shadowTex));
+    let maxCoord = vec2<i32>(dim) - vec2<i32>(1);
+    var bSum = 0.0;
+    var bCnt = 0.0;
+    for (var k = 0; k < 8; k = k + 1) {
+      let t = VOGEL_DISK[k];
+      let rot = vec2<f32>(ca * t.x - sa * t.y, sa * t.x + ca * t.y) * sr;
+      let buv = clamp(suv + rot, vec2<f32>(0.002), vec2<f32>(0.998));
+      let tc = clamp(vec2<i32>(buv * dim), vec2<i32>(0), maxCoord);
+      let bd = textureLoad(shadowTex, tc, slot, 0);
+      if (bd < refZ - 1e-4) {
+        bSum += bd;
+        bCnt += 1.0;
+      }
+    }
+    if (bCnt < 0.5) {
+      return 1.0;
+    }
+    let avgB = bSum / bCnt;
+    let dz = max(refZ - avgB, 0.0);
+    let rawPen = select(dz * ps, (dz / max(avgB, 0.08)) * ps, sp.w < 0.0);
+    let maxPen = min(0.055, max(sp.z * 4.0, ps));
+    let minPen = min(maxPen, max(0.75 / max(dim.x, 1.0), sp.z * 0.35));
+    let pen = clamp(rawPen, minPen, maxPen);
+    for (var k = 0; k < 16; k = k + 1) {
+      let fk = f32(k);
+      let r = sqrt((fk + 0.5) * 0.0625) * pen;
+      let th = ang + fk * 2.3999632;
+      sum += textureSampleCompareLevel(shadowTex, shadowSampler, suv + vec2<f32>(cos(th), sin(th)) * r, slot, refZ);
+    }
+    return sum * 0.0625;
+  }
+  if (sp.z <= 1e-6) {
+    return textureSampleCompareLevel(shadowTex, shadowSampler, suv, slot, refZ);
+  }
   for (var k = 0; k < 8; k = k + 1) {
     let t = VOGEL_DISK[k];
     let rot = vec2<f32>(ca * t.x - sa * t.y, sa * t.x + ca * t.y) * sp.z;
