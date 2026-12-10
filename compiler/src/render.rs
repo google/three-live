@@ -57,6 +57,75 @@ impl Default for RenderOptions {
     }
 }
 
+/// Optional world-space section clip planes (`x <= clip_x`, `y <= clip_y`, `z <= clip_z`)
+/// and named layer/group filter applied during headless rendering (`--clip-x/y/z`, `--layers`).
+#[derive(Debug, Clone, Default)]
+pub struct RenderSliceFilter {
+    pub clip_x: Option<f32>,
+    pub clip_y: Option<f32>,
+    pub clip_z: Option<f32>,
+    pub layers: Vec<String>,
+}
+
+impl RenderSliceFilter {
+    pub fn has_clips(&self) -> bool {
+        self.clip_x.is_some() || self.clip_y.is_some() || self.clip_z.is_some()
+    }
+}
+
+/// Returns true if node `node_idx` belongs to one of the requested `layers`
+/// (case-insensitive match against `node.name`, `node.xr_traits["layer"]`, or
+/// any ancestor node's name/layer). Returns `true` when `layers` is empty.
+pub fn node_matches_layers(scene: &SceneGraph, node_idx: usize, layers: &[String]) -> bool {
+    if layers.is_empty() {
+        return true;
+    }
+    let matches_str = |s: &str| {
+        let t = s.trim();
+        !t.is_empty() && layers.iter().any(|l| l.trim().eq_ignore_ascii_case(t))
+    };
+    if scene.nodes.is_empty() {
+        return scene.meshes.get(node_idx).is_some_and(|m| matches_str(&m.name));
+    }
+    let mut cur = Some(node_idx);
+    let mut guard = 0;
+    while let Some(idx) = cur {
+        if guard > 64 {
+            break;
+        }
+        guard += 1;
+        let Some(node) = scene.nodes.get(idx) else {
+            break;
+        };
+        if matches_str(&node.name) {
+            return true;
+        }
+        if let Some(layer_val) =
+            node.xr_traits.as_ref().and_then(|v| v.get("layer")).and_then(serde_json::Value::as_str)
+        {
+            if matches_str(layer_val) {
+                return true;
+            }
+        }
+        cur = node.parent;
+    }
+    false
+}
+
+/// Hides mesh-bearing nodes in `scene` that do not match `layers` (no-op if empty).
+pub fn apply_layer_filter(scene: &mut SceneGraph, layers: &[String]) {
+    if layers.is_empty() || scene.nodes.is_empty() {
+        return;
+    }
+    let keep: Vec<bool> =
+        (0..scene.nodes.len()).map(|i| node_matches_layers(scene, i, layers)).collect();
+    for (i, node) in scene.nodes.iter_mut().enumerate() {
+        if node.mesh.is_some() && !keep[i] {
+            node.visible = false;
+        }
+    }
+}
+
 /// Builds a right-handed orthographic projection matrix (`NDC x,y,z in [-1, 1]`).
 pub fn mat4_ortho(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> [f32; 16] {
     let rl = (right - left).max(1e-5);
@@ -502,6 +571,44 @@ impl ClipVertex {
     }
 }
 
+/// Clips a triangle against a world-space plane `world_pos[axis] <= limit`.
+fn clip_triangle_world_plane(
+    tri: [ClipVertex; 3],
+    axis: usize,
+    limit: f32,
+    out: &mut Vec<[ClipVertex; 3]>,
+) {
+    let dist = |v: &ClipVertex| limit - v.world_pos[axis];
+    let mut inside = Vec::with_capacity(4);
+    let mut prev = tri[2];
+    let mut prev_d = dist(&prev);
+
+    for &curr in &tri {
+        let curr_d = dist(&curr);
+        if curr_d >= 0.0 {
+            if prev_d < 0.0 {
+                let denom = prev_d - curr_d;
+                let t = if denom.abs() > 1e-6 { (prev_d / denom).clamp(0.0, 1.0) } else { 0.5 };
+                inside.push(ClipVertex::lerp(&prev, &curr, t));
+            }
+            inside.push(curr);
+        } else if prev_d >= 0.0 {
+            let denom = prev_d - curr_d;
+            let t = if denom.abs() > 1e-6 { (prev_d / denom).clamp(0.0, 1.0) } else { 0.5 };
+            inside.push(ClipVertex::lerp(&prev, &curr, t));
+        }
+        prev = curr;
+        prev_d = curr_d;
+    }
+
+    if inside.len() >= 3 {
+        out.push([inside[0], inside[1], inside[2]]);
+        if inside.len() == 4 {
+            out.push([inside[0], inside[2], inside[3]]);
+        }
+    }
+}
+
 /// Clips a triangle against the near plane `clip.z + clip.w >= 0` (`ndc_z >= -1`).
 fn clip_triangle_near(tri: [ClipVertex; 3], out: &mut Vec<[ClipVertex; 3]>) {
     let dist = |v: &ClipVertex| v.clip[2] + v.clip[3];
@@ -812,6 +919,35 @@ pub fn render_viewport_rgba(
         header_label,
         false,
         0.0,
+        None,
+    )
+    .0
+}
+
+/// Renders a single viewport with an explicit [`RenderSliceFilter`] (`--clip-x/y/z`, `--layers`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_viewport_rgba_filtered(
+    scene: &SceneGraph,
+    width: u32,
+    height: u32,
+    mode: RenderViewMode,
+    show_grid: bool,
+    show_annotations: bool,
+    header_label: Option<&str>,
+    time_sec: f32,
+    filter: &RenderSliceFilter,
+) -> Vec<u8> {
+    render_viewport_impl(
+        scene,
+        width,
+        height,
+        mode,
+        show_grid,
+        show_annotations,
+        header_label,
+        false,
+        time_sec,
+        Some(filter),
     )
     .0
 }
@@ -838,6 +974,7 @@ pub fn render_viewport_rgba_at_time(
         header_label,
         false,
         time_sec,
+        None,
     )
     .0
 }
@@ -866,6 +1003,7 @@ pub fn render_viewport_rgba_with_mask(
         header_label,
         true,
         0.0,
+        None,
     );
     (rgba, mask.unwrap_or_default())
 }
@@ -881,6 +1019,7 @@ fn render_viewport_impl(
     header_label: Option<&str>,
     want_mask: bool,
     time_sec: f32,
+    filter: Option<&RenderSliceFilter>,
 ) -> (Vec<u8>, Option<Vec<u8>>) {
     let w = width.clamp(32, 2048) as usize;
     let h = height.clamp(32, 2048) as usize;
@@ -897,7 +1036,9 @@ fn render_viewport_impl(
     let mut scene_aabb = WorldAABB::empty();
     for (idx, aabb_opt) in node_aabbs.iter().enumerate() {
         let init_vis = scene.nodes.get(idx).map(|n| n.visible).unwrap_or(true);
-        if init_vis {
+        let layer_ok = filter
+            .is_none_or(|f| f.layers.is_empty() || node_matches_layers(scene, idx, &f.layers));
+        if init_vis && layer_ok {
             if let Some(aabb) = aabb_opt {
                 scene_aabb.union(aabb);
             }
@@ -1004,13 +1145,24 @@ fn render_viewport_impl(
             tsl: m.tsl.as_ref().and_then(|v| crate::tsl::validate_tsl_graph(v, &m.name).ok()),
         })
         .collect();
-    let mut clipped_tris = Vec::with_capacity(2);
+    let mut clipped_tris = Vec::with_capacity(4);
+    let mut world_clip_a = Vec::with_capacity(4);
+    let mut world_clip_b = Vec::with_capacity(4);
+    let clip_planes: [(usize, Option<f32>); 3] = match filter {
+        Some(f) => [(0, f.clip_x), (1, f.clip_y), (2, f.clip_z)],
+        None => [(0, None), (1, None), (2, None)],
+    };
 
     let node_count = if !scene.nodes.is_empty() { scene.nodes.len() } else { scene.meshes.len() };
 
     for node_idx in 0..node_count {
         if !effective_vis.get(node_idx).copied().unwrap_or(true) {
             continue;
+        }
+        if let Some(f) = filter {
+            if !f.layers.is_empty() && !node_matches_layers(scene, node_idx, &f.layers) {
+                continue;
+            }
         }
         let (mesh_idx_opt, mut base_world, inst_matrices, inst_colors) = if !scene.nodes.is_empty()
         {
@@ -1278,7 +1430,27 @@ fn render_viewport_impl(
                 };
 
                 clipped_tris.clear();
-                clip_triangle_near([v0, v1, v2], &mut clipped_tris);
+                if filter.is_some_and(RenderSliceFilter::has_clips) {
+                    world_clip_a.clear();
+                    world_clip_a.push([v0, v1, v2]);
+                    for &(axis, lim_opt) in &clip_planes {
+                        if let Some(limit) = lim_opt {
+                            world_clip_b.clear();
+                            for &tri in &world_clip_a {
+                                clip_triangle_world_plane(tri, axis, limit, &mut world_clip_b);
+                            }
+                            std::mem::swap(&mut world_clip_a, &mut world_clip_b);
+                            if world_clip_a.is_empty() {
+                                break;
+                            }
+                        }
+                    }
+                    for &wtri in &world_clip_a {
+                        clip_triangle_near(wtri, &mut clipped_tris);
+                    }
+                } else {
+                    clip_triangle_near([v0, v1, v2], &mut clipped_tris);
+                }
 
                 for ctri in &clipped_tris {
                     let inv_w0 = 1.0 / ctri[0].clip[3].abs().max(1e-5);
@@ -1667,7 +1839,9 @@ fn render_viewport_impl(
     let mut ranked_aabbs: Vec<(usize, &WorldAABB, f32)> = Vec::new();
     if show_annotations {
         for (idx, aabb_opt) in node_aabbs.iter().enumerate() {
-            if effective_vis.get(idx).copied().unwrap_or(true) {
+            let layer_ok = filter
+                .is_none_or(|f| f.layers.is_empty() || node_matches_layers(scene, idx, &f.layers));
+            if effective_vis.get(idx).copied().unwrap_or(true) && layer_ok {
                 if let Some(aabb) = aabb_opt {
                     let diag = aabb.diagonal();
                     if diag > 1e-4 && diag.is_finite() {
@@ -1794,13 +1968,23 @@ fn render_viewport_impl(
 /// Renders the scene according to [`RenderOptions`] (Single View or 4-Up Quad Contact Sheet)
 /// and returns `(final_width, final_height, rgba_bytes)`.
 pub fn render_scene_rgba(scene: &SceneGraph, opts: &RenderOptions) -> (u32, u32, Vec<u8>) {
+    render_scene_rgba_filtered(scene, opts, &RenderSliceFilter::default())
+}
+
+/// Renders the scene according to [`RenderOptions`] with optional world-space clip planes
+/// and layer filtering ([`RenderSliceFilter`]).
+pub fn render_scene_rgba_filtered(
+    scene: &SceneGraph,
+    opts: &RenderOptions,
+    filter: &RenderSliceFilter,
+) -> (u32, u32, Vec<u8>) {
     if opts.view == RenderViewMode::Quad {
         let cell_w = (opts.width / 2).max(128);
         let cell_h = (opts.height / 2).max(128);
         let full_w = (cell_w * 2) as usize;
         let full_h = (cell_h * 2) as usize;
 
-        let q_cam = render_viewport_rgba(
+        let q_cam = render_viewport_rgba_filtered(
             scene,
             cell_w,
             cell_h,
@@ -1808,8 +1992,10 @@ pub fn render_scene_rgba(scene: &SceneGraph, opts: &RenderOptions) -> (u32, u32,
             opts.show_grid,
             opts.show_annotations,
             Some("CAMERA"),
+            0.0,
+            filter,
         );
-        let q_front = render_viewport_rgba(
+        let q_front = render_viewport_rgba_filtered(
             scene,
             cell_w,
             cell_h,
@@ -1817,8 +2003,10 @@ pub fn render_scene_rgba(scene: &SceneGraph, opts: &RenderOptions) -> (u32, u32,
             opts.show_grid,
             opts.show_annotations,
             Some("FRONT +Z (Y=0 FLOOR)"),
+            0.0,
+            filter,
         );
-        let q_top = render_viewport_rgba(
+        let q_top = render_viewport_rgba_filtered(
             scene,
             cell_w,
             cell_h,
@@ -1826,8 +2014,10 @@ pub fn render_scene_rgba(scene: &SceneGraph, opts: &RenderOptions) -> (u32, u32,
             true,
             opts.show_annotations,
             Some("TOP +Y (FRUSTUM)"),
+            0.0,
+            filter,
         );
-        let q_iso = render_viewport_rgba(
+        let q_iso = render_viewport_rgba_filtered(
             scene,
             cell_w,
             cell_h,
@@ -1835,6 +2025,8 @@ pub fn render_scene_rgba(scene: &SceneGraph, opts: &RenderOptions) -> (u32, u32,
             true,
             opts.show_annotations,
             Some("ISO 45 DEG"),
+            0.0,
+            filter,
         );
 
         let mut canvas = vec![0u8; full_w * full_h * 4];
@@ -1878,7 +2070,7 @@ pub fn render_scene_rgba(scene: &SceneGraph, opts: &RenderOptions) -> (u32, u32,
             RenderViewMode::Quad => "QUAD",
         };
         let hdr = opts.label_override.as_deref().unwrap_or(default_hdr);
-        let rgba = render_viewport_rgba(
+        let rgba = render_viewport_rgba_filtered(
             scene,
             opts.width,
             opts.height,
@@ -1886,6 +2078,8 @@ pub fn render_scene_rgba(scene: &SceneGraph, opts: &RenderOptions) -> (u32, u32,
             opts.show_grid,
             opts.show_annotations,
             Some(hdr),
+            0.0,
+            filter,
         );
         (opts.width, opts.height, rgba)
     }
@@ -2314,4 +2508,247 @@ fn gif_lzw_encode_8bit(indices: &[u8]) -> Vec<u8> {
         out.push((bit_buf & 0xFF) as u8);
     }
     out
+}
+
+#[cfg(test)]
+mod slice_filter_tests {
+    use super::*;
+    use crate::scene::{Mesh3D, SceneNode};
+
+    fn make_unit_box_mesh(name: &str, mat_idx: usize) -> Mesh3D {
+        let mut positions = Vec::new();
+        let mut normals = Vec::new();
+        let mut indices = Vec::new();
+        let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
+            (
+                [0.0, 0.0, 1.0],
+                [[-0.5, 0.0, 0.5], [0.5, 0.0, 0.5], [0.5, 1.0, 0.5], [-0.5, 1.0, 0.5]],
+            ),
+            (
+                [0.0, 0.0, -1.0],
+                [[0.5, 0.0, -0.5], [-0.5, 0.0, -0.5], [-0.5, 1.0, -0.5], [0.5, 1.0, -0.5]],
+            ),
+            (
+                [1.0, 0.0, 0.0],
+                [[0.5, 0.0, 0.5], [0.5, 0.0, -0.5], [0.5, 1.0, -0.5], [0.5, 1.0, 0.5]],
+            ),
+            (
+                [-1.0, 0.0, 0.0],
+                [[-0.5, 0.0, -0.5], [-0.5, 0.0, 0.5], [-0.5, 1.0, 0.5], [-0.5, 1.0, -0.5]],
+            ),
+            (
+                [0.0, 1.0, 0.0],
+                [[-0.5, 1.0, 0.5], [0.5, 1.0, 0.5], [0.5, 1.0, -0.5], [-0.5, 1.0, -0.5]],
+            ),
+            (
+                [0.0, -1.0, 0.0],
+                [[-0.5, 0.0, -0.5], [0.5, 0.0, -0.5], [0.5, 0.0, 0.5], [-0.5, 0.0, 0.5]],
+            ),
+        ];
+        for (n, verts) in faces {
+            let base = positions.len() as u32;
+            for v in verts {
+                positions.push(v);
+                normals.push(n);
+            }
+            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        Mesh3D {
+            name: name.to_string(),
+            positions,
+            normals,
+            uvs: Vec::new(),
+            colors: Vec::new(),
+            indices,
+            material_index: Some(mat_idx),
+            groups: Vec::new(),
+            variant_mappings: None,
+            xr_traits: None,
+            xr_normalized: None,
+            xr_scenecore: None,
+            xr_hubs: None,
+            translation: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+        }
+    }
+
+    fn build_two_story_test_scene() -> SceneGraph {
+        let mut scene = SceneGraph::default();
+        scene.materials.push(Material3D {
+            name: "red".to_string(),
+            base_color: [0.95, 0.1, 0.1, 1.0],
+            roughness: 0.6,
+            metallic: 0.0,
+            ..Default::default()
+        });
+        scene.materials.push(Material3D {
+            name: "blue".to_string(),
+            base_color: [0.1, 0.2, 0.95, 1.0],
+            roughness: 0.6,
+            metallic: 0.0,
+            ..Default::default()
+        });
+        scene.meshes.push(make_unit_box_mesh("LowerBox", 0));
+        scene.meshes.push(make_unit_box_mesh("UpperBox", 1));
+
+        // Node 0: group "level_1"
+        scene.nodes.push(SceneNode { name: "level_1".to_string(), ..Default::default() });
+        // Node 1: lower red box y in [0, 1]
+        scene.nodes.push(SceneNode {
+            name: "ground_wall".to_string(),
+            mesh: Some(0),
+            parent: Some(0),
+            ..Default::default()
+        });
+        // Node 2: upper blue box y in [1, 2], tagged via xr_traits.layer
+        scene.nodes.push(SceneNode {
+            name: "roof_cap".to_string(),
+            mesh: Some(1),
+            translation: [0.0, 1.0, 0.0],
+            xr_traits: Some(serde_json::json!({ "layer": "roof" })),
+            ..Default::default()
+        });
+        scene.camera =
+            Some(CameraConfig { fov: 45.0, position: [0.0, 1.0, 4.0], target: [0.0, 1.0, 0.0] });
+        scene
+    }
+
+    fn count_dominant_channel(rgba: &[u8], channel: usize) -> usize {
+        let mut count = 0usize;
+        for px in rgba.chunks_exact(4) {
+            let r = px[0] as i32;
+            let g = px[1] as i32;
+            let b = px[2] as i32;
+            let hit = match channel {
+                0 => r > b + 40 && r > g + 30,
+                2 => b > r + 40 && b > g + 20,
+                _ => false,
+            };
+            if hit {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn test_clip_y_removes_upper_box_while_keeping_lower_box() {
+        let scene = build_two_story_test_scene();
+        let full =
+            render_viewport_rgba(&scene, 128, 128, RenderViewMode::Front, false, false, None);
+        let full_red = count_dominant_channel(&full, 0);
+        let full_blue = count_dominant_channel(&full, 2);
+        assert!(full_red > 100, "expected red pixels in full render, got {}", full_red);
+        assert!(full_blue > 100, "expected blue pixels in full render, got {}", full_blue);
+
+        let filter = RenderSliceFilter { clip_y: Some(0.95), ..Default::default() };
+        let cut = render_viewport_rgba_filtered(
+            &scene,
+            128,
+            128,
+            RenderViewMode::Front,
+            false,
+            false,
+            None,
+            0.0,
+            &filter,
+        );
+        let cut_red = count_dominant_channel(&cut, 0);
+        let cut_blue = count_dominant_channel(&cut, 2);
+        assert!(cut_red > 100, "lower red box should remain after clip_y=0.95, got {}", cut_red);
+        assert_eq!(cut_blue, 0, "upper blue box should be clipped out at clip_y=0.95");
+    }
+
+    #[test]
+    fn test_clip_x_and_clip_z_reduce_visible_geometry() {
+        let scene = build_two_story_test_scene();
+        let full =
+            render_viewport_rgba(&scene, 128, 128, RenderViewMode::Front, false, false, None);
+        let full_red = count_dominant_channel(&full, 0);
+
+        let filter_x = RenderSliceFilter { clip_x: Some(0.0), ..Default::default() };
+        let cut_x = render_viewport_rgba_filtered(
+            &scene,
+            128,
+            128,
+            RenderViewMode::Front,
+            false,
+            false,
+            None,
+            0.0,
+            &filter_x,
+        );
+        let cut_x_red = count_dominant_channel(&cut_x, 0);
+        assert!(
+            cut_x_red > 20 && cut_x_red < (full_red * 3) / 4,
+            "clip_x=0.0 should roughly halve red box width (full={}, cut={})",
+            full_red,
+            cut_x_red
+        );
+
+        let filter_z = RenderSliceFilter { clip_z: Some(-0.6), ..Default::default() };
+        let cut_z = render_viewport_rgba_filtered(
+            &scene,
+            128,
+            128,
+            RenderViewMode::Front,
+            false,
+            false,
+            None,
+            0.0,
+            &filter_z,
+        );
+        assert_eq!(
+            count_dominant_channel(&cut_z, 0),
+            0,
+            "clip_z=-0.6 should clip away box spanning z in [-0.5, 0.5]"
+        );
+    }
+
+    #[test]
+    fn test_layer_filter_matches_ancestor_group_and_xr_traits() {
+        let mut scene = build_two_story_test_scene();
+        assert!(node_matches_layers(&scene, 1, &["LEVEL_1".to_string()]));
+        assert!(!node_matches_layers(&scene, 2, &["LEVEL_1".to_string()]));
+        assert!(node_matches_layers(&scene, 2, &["roof".to_string()]));
+        assert!(!node_matches_layers(&scene, 1, &["roof".to_string()]));
+
+        let filter_l1 =
+            RenderSliceFilter { layers: vec!["level_1".to_string()], ..Default::default() };
+        let rgba_l1 = render_viewport_rgba_filtered(
+            &scene,
+            128,
+            128,
+            RenderViewMode::Front,
+            false,
+            false,
+            None,
+            0.0,
+            &filter_l1,
+        );
+        assert!(count_dominant_channel(&rgba_l1, 0) > 100);
+        assert_eq!(count_dominant_channel(&rgba_l1, 2), 0);
+
+        let opts = RenderOptions {
+            width: 256,
+            height: 256,
+            view: RenderViewMode::Quad,
+            show_grid: false,
+            show_annotations: false,
+            label_override: None,
+        };
+        let filter_roof =
+            RenderSliceFilter { layers: vec!["roof".to_string()], ..Default::default() };
+        let (qw, qh, qrgba) = render_scene_rgba_filtered(&scene, &opts, &filter_roof);
+        assert_eq!((qw, qh), (256, 256));
+        assert!(count_dominant_channel(&qrgba, 2) > 100);
+
+        apply_layer_filter(&mut scene, &["roof".to_string()]);
+        assert!(!scene.nodes[1].visible);
+        assert!(scene.nodes[2].visible);
+
+        // Filtered Quad render must match rendering the explicitly layer-pruned scene byte-for-byte.
+        let (_, _, expected_qrgba) = render_scene_rgba(&scene, &opts);
+        assert_eq!(qrgba, expected_qrgba);
+    }
 }

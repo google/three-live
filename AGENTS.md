@@ -46,7 +46,9 @@ This file provides high-signal context, architectural invariants, and authoring 
 | Add-on (a la carte): WebGL2/WebGPU GTAO (`ambient-occlusion="gtao\|bake\|auto"`) + cross-platform `THREE.AOBaker` | `<three-live>` | `three-live-lighting.min.js` | `< 18 KB gz` |
 | Add-on: opt-in WebGPU `GPURenderBundle` scene accelerator (`renderer="auto\|webgpu\|webgl2"`) | `<three-live>` | `three-live-webgpu.min.js` | `< 27 KB gz` |
 | Add-on: opt-in Loop-Free `THREE.TSL` & `MeshStandardNodeMaterial` compiler (`extras.tsl` -> GLSL/WGSL/USDZ) | `<three-live>` | `three-live-tsl.min.js` | `< 19 KB gz` |
-| Full 3D viewer + studio + CAD/CSG/Text + procedural + animation + IK + AI + WebGPU + TSL (domain kits, edits, walkthrough & lighting excluded) | `<three-live>` | `three-live-full.min.js` | `< 259 KB gz` |
+| Add-on (a la carte): domain-agnostic named layer visibility & soloing (`layers-ui`, `hidden-layers`, `solo-layer`) | `<three-live>` | `three-live-layers.min.js` | `< 4 KB gz` |
+| Add-on (a la carte): ergonomic section-plane controller & UI (`section-axis`, `section-offset`, `section-ui`) | `<three-live>` | `three-live-section.min.js` | `< 4 KB gz` |
+| Full 3D viewer + studio + CAD/CSG/Text + procedural + animation + IK + AI + WebGPU + TSL (domain kits, edits, walkthrough, lighting, layers & section excluded) | `<three-live>` | `three-live-full.min.js` | `< 259 KB gz` |
 | Self-contained host-JS compiler bundle (`ThreeEngine.{compileToGLB, compileToUSDZ, glbToUSDZ, aiCall}` + `THREE.AOBaker` + optional `__three_live_host__` v1 native kernels) | Host JS VM | `three-live-compiler-bundle.min.js` | `< 296 KB gz` |
 | `.glb` / `.usdz` WebXR viewer + spatial traits (`grab`, `scale`, `billboard`, `anchor`) + `<div slot="spatial">` (no scripting) | `<xr-live>` | `xr-live-viewer.min.js` | `< 67 KB gz` |
 | 6DoF WebXR + `<script type="text/three">` + spatial traits (`grab`, `scale`, `billboard`, `anchor`) + `<div slot="spatial">` | `<xr-live>` | `xr-live.min.js` | `< 106 KB gz` |

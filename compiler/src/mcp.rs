@@ -23,8 +23,9 @@ use crate::glb::read_glb;
 use crate::gym::{GymObserveOptions, GymSession, GymStepOutput};
 use crate::reference::{compare_scene_to_reference, decode_reference_image, load_reference_bytes};
 use crate::render::{
-    encode_gif_frames, encode_png_rgba, encode_png_rgba_compressed, render_scene_rgba,
-    render_viewport_rgba, render_viewport_rgba_at_time, stitch_filmstrip_horizontal, RenderOptions,
+    encode_gif_frames, encode_png_rgba, encode_png_rgba_compressed, node_matches_layers,
+    render_scene_rgba, render_scene_rgba_filtered, render_viewport_rgba,
+    render_viewport_rgba_filtered, stitch_filmstrip_horizontal, RenderOptions, RenderSliceFilter,
     RenderViewMode,
 };
 use crate::scene::{CameraConfig, Diagnostic, SceneGraph};
@@ -686,6 +687,25 @@ fn mcp_tool_definitions_base() -> Value {
                     "outputPath": {
                         "type": "string",
                         "description": "Optional file path (.png or .gif) to also save the rendered image on disk."
+                    },
+                    "clipX": {
+                        "type": "number",
+                        "description": "Optional world-space X section plane in meters (clips geometry with X > clipX)."
+                    },
+                    "clipY": {
+                        "type": "number",
+                        "description": "Optional world-space Y section plane in meters (e.g. `view: \"top\", clipY: 1.2` for a floor-plan cut)."
+                    },
+                    "clipZ": {
+                        "type": "number",
+                        "description": "Optional world-space Z section plane in meters (clips geometry with Z > clipZ)."
+                    },
+                    "layers": {
+                        "description": "Optional named groups/layers to render (array of strings or comma-separated string, e.g. `[\"Floor 1\", \"Kitchen\"]`).",
+                        "oneOf": [
+                            {"type": "string"},
+                            {"type": "array", "items": {"type": "string"}}
+                        ]
                     }
                 }
             },
@@ -1468,6 +1488,23 @@ fn call_tool_render(args: &Value) -> Value {
     let duration = args.get("duration").and_then(Value::as_f64).unwrap_or(2.0).clamp(0.1, 60.0);
     let trigger_select = args.get("triggerSelect").and_then(Value::as_str).map(str::to_string);
     let out_path_opt = args.get("outputPath").and_then(Value::as_str).map(str::to_string);
+    let slice_filter = RenderSliceFilter {
+        clip_x: args.get("clipX").and_then(Value::as_f64).map(|v| v as f32),
+        clip_y: args.get("clipY").and_then(Value::as_f64).map(|v| v as f32),
+        clip_z: args.get("clipZ").and_then(Value::as_f64).map(|v| v as f32),
+        layers: match args.get("layers") {
+            Some(Value::String(s)) => {
+                s.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
+            }
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        },
+    };
 
     let is_gif = out_path_opt
         .as_deref()
@@ -1496,8 +1533,19 @@ fn call_tool_render(args: &Value) -> Value {
         let world_matrices = compute_node_world_matrices(&scene);
         let node_aabbs = compute_node_world_aabbs(&scene, &world_matrices);
         let mut bounds = WorldAABB::empty();
-        for aabb in node_aabbs.iter().flatten() {
-            bounds.union(aabb);
+        for (idx, aabb_opt) in node_aabbs.iter().enumerate() {
+            if slice_filter.layers.is_empty()
+                || node_matches_layers(&scene, idx, &slice_filter.layers)
+            {
+                if let Some(aabb) = aabb_opt {
+                    bounds.union(aabb);
+                }
+            }
+        }
+        if !bounds.is_valid() {
+            for aabb in node_aabbs.iter().flatten() {
+                bounds.union(aabb);
+            }
         }
         if !bounds.is_valid() {
             bounds.min = [-1.0, 0.0, -1.0];
@@ -1550,7 +1598,7 @@ fn call_tool_render(args: &Value) -> Value {
             } else {
                 format!("T={:.2}S", t_sec)
             };
-            let rgba = render_viewport_rgba_at_time(
+            let rgba = render_viewport_rgba_filtered(
                 &frame_scene,
                 w,
                 h,
@@ -1559,6 +1607,7 @@ fn call_tool_render(args: &Value) -> Value {
                 annotations,
                 Some(&label),
                 t_sec as f32,
+                &slice_filter,
             );
             captured.push(rgba);
         }
@@ -1585,7 +1634,7 @@ fn call_tool_render(args: &Value) -> Value {
             show_annotations: annotations,
             label_override: None,
         };
-        let (out_w, out_h, rgba) = render_scene_rgba(&scene, &opts);
+        let (out_w, out_h, rgba) = render_scene_rgba_filtered(&scene, &opts, &slice_filter);
         match encode_png_rgba(out_w, out_h, &rgba) {
             Ok(bytes) => (bytes, "image/png", out_w, out_h),
             Err(e) => return tool_error_result(format!("PNG encoding error: {}", e)),

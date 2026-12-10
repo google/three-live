@@ -250,6 +250,21 @@ export {
   type WalkthroughRayHit,
 } from './three-live/src/plugins/walkthrough';
 export {
+  LayersController,
+  layersPlugin,
+  resolveMeshLayerName,
+  type LayerInfo,
+  type LayersHostElement,
+} from './three-live/src/plugins/layers';
+export {
+  resolveSectionOffset,
+  SectionController,
+  sectionPlugin,
+  type SectionAxis,
+  type SectionHostElement,
+  type SectionState,
+} from './three-live/src/plugins/section';
+export {
   ikPlugin,
   IKSolver,
   quatFromUnitVectors,
