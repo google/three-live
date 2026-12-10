@@ -1005,6 +1005,52 @@ class XRSpatialFeaturesTest {
     assertFalse(session.isVisible(2))
   }
 
+  @Test
+  fun collisionProxiesAndInvisibleOnlyColliders() {
+    val gltfJson =
+      """{
+        "asset":{"version":"2.0"},
+        "nodes":[
+          {"name":"DecorativeLeaves","mesh":1,"translation":[0,0.5,0],"extras":{"xr":{"collider":false}}},
+          {"name":"InvisibleFloorProxy","mesh":1,"translation":[0,0.0,0],"extras":{"xr":{"collider":"only"}}},
+          {"name":"BoxProxy","mesh":0,"translation":[5,0,0],"extras":{"xr":{"collider":"box"}}},
+          {"name":"CapsuleProxy","mesh":0,"translation":[8,0,0],"extras":{"collider":"capsule"}},
+          {"name":"FallingBall","mesh":0,"translation":[0,1.2,0],"extras":{"xr":{"physics":"dynamic"}}}
+        ],
+        "meshes":[
+          {"primitives":[{"attributes":{"POSITION":0}}]},
+          {"primitives":[{"attributes":{"POSITION":1}}]}
+        ],
+        "accessors":[
+          {"componentType":5126,"count":8,"type":"VEC3","min":[-0.15,-0.15,-0.15],"max":[0.15,0.15,0.15]},
+          {"componentType":5126,"count":8,"type":"VEC3","min":[-3.0,-0.1,-3.0],"max":[3.0,0.1,3.0]}
+        ]
+      }"""
+
+    val parsed = XRLiveSceneCoreHelper.parseNodeTraitsFromGltfJson(gltfJson)
+    val byName = parsed.associateBy { it.name }
+    assertEquals("false", byName["DecorativeLeaves"]?.collider)
+    assertEquals("only", byName["InvisibleFloorProxy"]?.collider)
+    assertEquals("box", byName["BoxProxy"]?.collider)
+    assertEquals("capsule", byName["CapsuleProxy"]?.collider)
+
+    val session = XRLiveRuntimeSession(gltfJson)
+    assertTrue("decorative collider=false remains visible", session.isVisible(0))
+    assertFalse("collider=only proxy is hidden from rendering", session.isVisible(1))
+
+    // Falling ball drops straight through DecorativeLeaves (y=0.5, collider=false) and rests on
+    // InvisibleFloorProxy (y=0.1 top surface, collider="only") instead of falling to default -0.85!
+    val head = XRPose(floatArrayOf(0f, 1.5f, 3f), floatArrayOf(0f, 0f, 0f, 1f))
+    for (i in 0 until 120) {
+      session.step(1.0 / 60.0, head)
+    }
+    val ballY = session.nodeTransform(4)?.translation?.get(1)?.toDouble() ?: -10.0
+    assertTrue(
+      "ball should pass through collider=false leaves (y=0.5) and rest on collider=only floor (y~0.25), got $ballY",
+      ballY > 0.05 && ballY < 0.45,
+    )
+  }
+
   private companion object {
     val IDENTITY =
       FloatArray(16).also {

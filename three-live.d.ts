@@ -671,6 +671,8 @@ export interface ThreeLiveAttributes {
   'ambient-occlusion-radius'?: number | 'auto' | string;
   /** `three-live-lighting`: GTAO quality preset (`'low'`, `'medium'`, or `'high'`, default `'medium'`). */
   'ambient-occlusion-quality'?: AmbientOcclusionQuality | string;
+  /** `three-live-walkthrough`: triangle count threshold above which untagged meshes auto-degrade to OBB collision (`10000` default; `0` disables). */
+  'collision-max-mesh-tris'?: number | string;
   /** `xr-live-webgpu`: Gaussian splatting backend (`'auto'`, `'webgpu'`, `'hybrid'`, or `'webgl2'`). */
   'splat-renderer'?: 'auto' | 'webgpu' | 'hybrid' | 'webgl2' | string;
   /** `xr-live-spatial` / `xr-live-webgpu`: Spherical Harmonics view-dependent color quality (`'normal'` or `'high'`). */

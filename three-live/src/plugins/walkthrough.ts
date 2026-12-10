@@ -470,9 +470,266 @@ function rayHitsWorldAabb(
 }
 
 /**
- * Pure-math Möller–Trumbore raycast against `ThreeView` `meshes` (respecting
- * live animated transforms, `visible`, `isPluginMesh`, `collider: false`, and
- * `userData.xr.navigable`).
+ * Default per-primitive triangle threshold above which untagged meshes
+ * automatically collide against their oriented bounding box (OBB) instead of
+ * scanning tens of thousands of triangles per step. Explicit `collider: true`
+ * always forces exact triangle collision.
+ */
+export const DEFAULT_COLLISION_MAX_MESH_TRIS = 10_000;
+
+function normalizeColliderMode(
+  raw: unknown,
+): boolean | 'box' | 'capsule' | 'only' | undefined {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw !== 'string') return undefined;
+  const s = raw.trim().toLowerCase();
+  if (s === 'false' || s === 'none' || s === 'off') return false;
+  if (s === 'true' || s === 'mesh') return true;
+  if (s === 'box' || s === 'obb') return 'box';
+  if (s === 'capsule') return 'capsule';
+  if (s === 'only' || s === 'proxy' || s === 'invisible') return 'only';
+  return undefined;
+}
+
+/**
+ * Computes the inverse-transpose normal transform (cofactor 3x3) and
+ * transforms a world ray `(origin, dir)` into a mesh's local space.
+ * Because `m` is affine, parametric `t` along `(lo, ld)` equals world distance.
+ */
+function worldRayToLocal(
+  m: ArrayLike<number>,
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+): {
+  lo: [number, number, number];
+  ld: [number, number, number];
+  cof: [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+} | null {
+  const a00 = m[0],
+    a01 = m[4],
+    a02 = m[8];
+  const a10 = m[1],
+    a11 = m[5],
+    a12 = m[9];
+  const a20 = m[2],
+    a21 = m[6],
+    a22 = m[10];
+  const c00 = a11 * a22 - a12 * a21;
+  const c01 = a12 * a20 - a10 * a22;
+  const c02 = a10 * a21 - a11 * a20;
+  const det = a00 * c00 + a01 * c01 + a02 * c02;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-9) return null;
+  const inv = 1 / det;
+  const c10 = a02 * a21 - a01 * a22;
+  const c11 = a00 * a22 - a02 * a20;
+  const c12 = a01 * a20 - a00 * a21;
+  const c20 = a01 * a12 - a02 * a11;
+  const c21 = a02 * a10 - a00 * a12;
+  const c22 = a00 * a11 - a01 * a10;
+
+  const tx = ox - m[12],
+    ty = oy - m[13],
+    tz = oz - m[14];
+  return {
+    lo: [
+      (c00 * tx + c10 * ty + c20 * tz) * inv,
+      (c01 * tx + c11 * ty + c21 * tz) * inv,
+      (c02 * tx + c12 * ty + c22 * tz) * inv,
+    ],
+    ld: [
+      (c00 * dx + c10 * dy + c20 * dz) * inv,
+      (c01 * dx + c11 * dy + c21 * dz) * inv,
+      (c02 * dx + c12 * dy + c22 * dz) * inv,
+    ],
+    // Cofactor matrix (column-major of M^-T up to sign of det) transforms local normals -> world normals.
+    cof: [c00, c01, c02, c10, c11, c12, c20, c21, c22],
+  };
+}
+
+function localNormalToWorld(
+  cof: readonly number[],
+  lnx: number,
+  lny: number,
+  lnz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+): [number, number, number] {
+  let nx = cof[0] * lnx + cof[1] * lny + cof[2] * lnz;
+  let ny = cof[3] * lnx + cof[4] * lny + cof[5] * lnz;
+  let nz = cof[6] * lnx + cof[7] * lny + cof[8] * lnz;
+  const nl = Math.hypot(nx, ny, nz) || 1;
+  nx /= nl;
+  ny /= nl;
+  nz /= nl;
+  if (nx * dx + ny * dy + nz * dz > 0) {
+    nx = -nx;
+    ny = -ny;
+    nz = -nz;
+  }
+  return [nx, ny, nz];
+}
+
+function intersectLocalBox(
+  lo: readonly [number, number, number],
+  ld: readonly [number, number, number],
+  b: readonly number[],
+  maxT: number,
+): {t: number; normal: [number, number, number]} | null {
+  let tMin = -Infinity;
+  let tMax = maxT;
+  let hitAxis = -1;
+  let hitSign = 1;
+  let exitAxis = -1;
+  let exitSign = 1;
+
+  for (let axis = 0; axis < 3; axis++) {
+    const o = lo[axis];
+    const d = ld[axis];
+    const mn = b[axis];
+    const mx = b[axis + 3];
+    if (Math.abs(d) < 1e-12) {
+      if (o < mn - 1e-5 || o > mx + 1e-5) return null;
+      continue;
+    }
+    let t0 = (mn - o) / d;
+    let t1 = (mx - o) / d;
+    let s0 = -1;
+    let s1 = 1;
+    if (t0 > t1) {
+      const tmp = t0;
+      t0 = t1;
+      t1 = tmp;
+      s0 = 1;
+      s1 = -1;
+    }
+    if (t0 > tMin) {
+      tMin = t0;
+      hitAxis = axis;
+      hitSign = s0;
+    }
+    if (t1 < tMax) {
+      tMax = t1;
+      exitAxis = axis;
+      exitSign = s1;
+    }
+    if (tMin > tMax) return null;
+  }
+
+  let t = tMin;
+  let ax = hitAxis;
+  let sg = hitSign;
+  if (t <= 1e-5) {
+    t = tMax;
+    ax = exitAxis;
+    sg = exitSign;
+  }
+  if (t <= 1e-5 || t >= maxT || ax < 0) return null;
+  const n: [number, number, number] = [0, 0, 0];
+  n[ax] = sg;
+  return {t, normal: n};
+}
+
+function intersectLocalCapsule(
+  lo: readonly [number, number, number],
+  ld: readonly [number, number, number],
+  b: readonly number[],
+  maxT: number,
+): {t: number; normal: [number, number, number]} | null {
+  const cx = (b[0] + b[3]) * 0.5;
+  const cz = (b[2] + b[5]) * 0.5;
+  const r = Math.max(1e-4, 0.5 * Math.max(b[3] - b[0], b[5] - b[2]));
+  const spanY = b[4] - b[1];
+  const y0 = spanY <= 2 * r ? (b[1] + b[4]) * 0.5 : b[1] + r;
+  const y1 = spanY <= 2 * r ? y0 : b[4] - r;
+
+  let bestT = maxT;
+  let bestN: [number, number, number] | null = null;
+
+  const testSphere = (cy: number) => {
+    const ox = lo[0] - cx;
+    const oy = lo[1] - cy;
+    const oz = lo[2] - cz;
+    const a = ld[0] * ld[0] + ld[1] * ld[1] + ld[2] * ld[2];
+    if (a < 1e-12) return;
+    const halfB = ox * ld[0] + oy * ld[1] + oz * ld[2];
+    const c = ox * ox + oy * oy + oz * oz - r * r;
+    const disc = halfB * halfB - a * c;
+    if (disc < 0) return;
+    const sd = Math.sqrt(disc);
+    let t = (-halfB - sd) / a;
+    if (t <= 1e-5) t = (-halfB + sd) / a;
+    if (t <= 1e-5 || t >= bestT) return;
+    bestT = t;
+    bestN = [ox + ld[0] * t, oy + ld[1] * t, oz + ld[2] * t];
+  };
+
+  if (y1 > y0 + 1e-5) {
+    // Finite vertical cylinder along Y in [y0, y1]
+    const ox = lo[0] - cx;
+    const oz = lo[2] - cz;
+    const a = ld[0] * ld[0] + ld[2] * ld[2];
+    if (a > 1e-12) {
+      const halfB = ox * ld[0] + oz * ld[2];
+      const c = ox * ox + oz * oz - r * r;
+      const disc = halfB * halfB - a * c;
+      if (disc >= 0) {
+        const sd = Math.sqrt(disc);
+        for (const cand of [(-halfB - sd) / a, (-halfB + sd) / a]) {
+          if (cand <= 1e-5 || cand >= bestT) continue;
+          const hy = lo[1] + ld[1] * cand;
+          if (hy >= y0 && hy <= y1) {
+            bestT = cand;
+            bestN = [ox + ld[0] * cand, 0, oz + ld[2] * cand];
+            break;
+          }
+        }
+      }
+    }
+    testSphere(y0);
+    testSphere(y1);
+  } else {
+    testSphere(y0);
+  }
+
+  return bestN ? {t: bestT, normal: bestN} : null;
+}
+
+function resolveCollisionMaxMeshTris(viewer?: any): number {
+  const direct = viewer?.collisionMaxMeshTris;
+  if (typeof direct === 'number' && Number.isFinite(direct)) {
+    return direct <= 0 ? Infinity : direct;
+  }
+  const host = viewer
+    ? (viewerToHost.get(viewer) ?? viewer.container)
+    : undefined;
+  const rawAttr = host?.getAttribute?.('collision-max-mesh-tris');
+  if (rawAttr != null && rawAttr.trim() !== '') {
+    const n = Number(rawAttr);
+    if (Number.isFinite(n)) return n <= 0 ? Infinity : n;
+  }
+  return DEFAULT_COLLISION_MAX_MESH_TRIS;
+}
+
+/**
+ * Pure-math raycast against `ThreeView` `meshes` (respecting live animated
+ * transforms, `visible`, `isPluginMesh`, `userData.xr.collider` proxy modes
+ * (`false`, `'box'`, `'capsule'`, `'only'`, `true`), auto-OBB safeguard for
+ * dense untagged meshes, and `userData.xr.navigable`).
  */
 export function raycastWalkthroughScene(
   meshes: ReadonlyArray<any>,
@@ -490,18 +747,53 @@ export function raycastWalkthroughScene(
   const dx = dir[0] / dLen;
   const dy = dir[1] / dLen;
   const dz = dir[2] / dLen;
+  const maxMeshTris = resolveCollisionMaxMeshTris(viewer);
 
   let best: WalkthroughRayHit | null = null;
   let bestT = maxDist;
 
+  const considerHit = (
+    dist: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    navHint: unknown,
+    name: string,
+    mIdx: number,
+    mesh: any,
+  ) => {
+    const isWalkable =
+      navHint === true || navHint === 'walkable'
+        ? ny > 0.25
+        : navHint === false || navHint === 'blocked'
+          ? false
+          : ny > WALKABLE_NY;
+    if (filter === 'walkable' && !isWalkable) return;
+    if (filter === 'wall' && Math.abs(ny) > WALKABLE_NY) return;
+    bestT = dist;
+    best = {
+      distance: dist,
+      point: [ox + dx * dist, oy + dy * dist, oz + dz * dist],
+      normal: [nx, ny, nz],
+      meshName: name,
+      meshIndex: mIdx,
+      nodeIndex: typeof mesh.nodeIndex === 'number' ? mesh.nodeIndex : -1,
+      walkable: isWalkable,
+      mesh,
+    };
+  };
+
   for (let mIdx = 0; mIdx < meshes.length; mIdx++) {
     const mesh = meshes[mIdx];
-    if (!mesh || mesh.visible === false || mesh.isPluginMesh) continue;
+    if (!mesh || mesh.isPluginMesh) continue;
     const name = String(mesh.name ?? '');
     if (name.startsWith('__')) continue;
     const meta = mesh.extras ?? mesh.userData ?? {};
     const xr = meta.xr ?? {};
-    if (filter !== 'all' && (meta.collider === false || xr.collider === false)) {
+    const collider = normalizeColliderMode(xr.collider ?? meta.collider);
+    const isColliderOnly = collider === 'only';
+    if (mesh.visible === false && !isColliderOnly) continue;
+    if (filter !== 'all' && collider === false) {
       continue;
     }
     const navHint = meta.walkable ?? xr.navigable;
@@ -516,13 +808,38 @@ export function raycastWalkthroughScene(
     for (const prim of prims) {
       const pos: ArrayLike<number> | undefined = prim?.positions;
       if (!pos || pos.length < 9) continue;
-      if (
-        !rayHitsWorldAabb(ox, oy, oz, dx, dy, dz, bestT, getLocalBox(pos), wm)
-      ) {
+      const localBox = getLocalBox(pos);
+      if (!rayHitsWorldAabb(ox, oy, oz, dx, dy, dz, bestT, localBox, wm)) {
         continue;
       }
       const idx: ArrayLike<number> | null = prim.indices ?? null;
       const triCount = idx ? (idx.length / 3) | 0 : (pos.length / 9) | 0;
+      const useBoxProxy =
+        collider === 'box' || (collider === undefined && triCount > maxMeshTris);
+      const useCapsuleProxy = collider === 'capsule';
+
+      if (useBoxProxy || useCapsuleProxy) {
+        const localRay = worldRayToLocal(wm, ox, oy, oz, dx, dy, dz);
+        if (localRay) {
+          const hit = useCapsuleProxy
+            ? intersectLocalCapsule(localRay.lo, localRay.ld, localBox, bestT)
+            : intersectLocalBox(localRay.lo, localRay.ld, localBox, bestT);
+          if (hit) {
+            const [nx, ny, nz] = localNormalToWorld(
+              localRay.cof,
+              hit.normal[0],
+              hit.normal[1],
+              hit.normal[2],
+              dx,
+              dy,
+              dz,
+            );
+            considerHit(hit.t, nx, ny, nz, navHint, name, mIdx, mesh);
+          }
+        }
+        continue;
+      }
+
       for (let t = 0; t < triCount; t++) {
         const i0 = (idx ? idx[t * 3] : t * 3) * 3;
         const i1 = (idx ? idx[t * 3 + 1] : t * 3 + 1) * 3;
@@ -584,26 +901,7 @@ export function raycastWalkthroughScene(
           ny = -ny;
           nz = -nz;
         }
-        const isWalkable =
-          navHint === true || navHint === 'walkable'
-            ? ny > 0.25
-            : navHint === false || navHint === 'blocked'
-              ? false
-              : ny > WALKABLE_NY;
-        if (filter === 'walkable' && !isWalkable) continue;
-        if (filter === 'wall' && Math.abs(ny) > WALKABLE_NY) continue;
-
-        bestT = dist;
-        best = {
-          distance: dist,
-          point: [ox + dx * dist, oy + dy * dist, oz + dz * dist],
-          normal: [nx, ny, nz],
-          meshName: name,
-          meshIndex: mIdx,
-          nodeIndex: typeof mesh.nodeIndex === 'number' ? mesh.nodeIndex : -1,
-          walkable: isWalkable,
-          mesh,
-        };
+        considerHit(dist, nx, ny, nz, navHint, name, mIdx, mesh);
       }
     }
   }

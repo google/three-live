@@ -764,6 +764,9 @@ public struct XRLiveNodeTraits: Codable, Sendable, Equatable {
   public var cutaway: XRLiveCutaway?
   /// Excludes this node from auto-framing, AR scale, and explode radius (`boundsIgnore: true`).
   public var boundsIgnore: Bool = false
+  /// Collision proxy mode (`"false"`, `"true"`, `"box"`, `"capsule"`, or `"only"` for an
+  /// invisible collision proxy excluded from rendering).
+  public var collider: String?
   public var anchorPersist: XRLiveAnchorPersist?
   public var bloom: XRLiveBloom?
   public var outline: XRLiveOutline?
@@ -789,7 +792,8 @@ public struct XRLiveNodeTraits: Codable, Sendable, Equatable {
       && holdToAsk == nil && worldUnderstanding == nil && splatUrl == nil && spatialSlot == nil
       && audio == nil && audioEmitter == nil && dimensions == nil && snapTo == nil
       && snapSocket == nil
-      && gaze == nil && explode == nil && cutaway == nil && !boundsIgnore && anchorPersist == nil && bloom == nil
+      && gaze == nil && explode == nil && cutaway == nil && !boundsIgnore && collider == nil
+      && anchorPersist == nil && bloom == nil
       && outline == nil
       && ik == nil && lod == nil && navigable == nil && sync == nil && !pointerEventsNone
   }
@@ -805,6 +809,23 @@ public enum XRLiveTraitParser {
   ]
   private static let forbiddenAnchorIds: Set<String> = ["__proto__", "constructor", "prototype"]
   private static let billboards: Set<String> = ["capsule", "cylindrical", "spherical"]
+
+  /// Normalizes `userData.xr.collider` into `"false"`, `"true"`, `"box"`, `"capsule"`, or `"only"`.
+  public static func parseCollider(_ raw: Any?) -> String? {
+    if let b = XRJSON.bool(raw) {
+      return b ? "true" : "false"
+    }
+    guard let s = XRJSON.string(raw)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    else { return nil }
+    switch s {
+    case "false", "none", "off": return "false"
+    case "true", "mesh": return "true"
+    case "box", "obb": return "box"
+    case "capsule": return "capsule"
+    case "only", "proxy", "invisible": return "only"
+    default: return nil
+    }
+  }
 
   /// Parses an object-valued `follow` trait. Returns `nil` for strings, missing values and
   /// objects with `lazy: false`.
@@ -1518,6 +1539,7 @@ public enum XRLiveTraitParser {
     out.explode = parseExplode(r["explode"])
     out.cutaway = parseCutaway(r["cutaway"])
     out.boundsIgnore = XRJSON.bool(r["boundsIgnore"]) == true
+    out.collider = parseCollider(r["collider"])
     out.bloom = parseBloom(r["bloom"])
     out.outline = parseOutline(r["outline"])
     out.ik = parseIK(r["ik"])
@@ -1550,7 +1572,7 @@ public enum XRLiveTraitParser {
     var r: [String: Any] = [:]
     for key in [
       "grab", "billboard", "anchor", "physics", "splatUrl", "spatialSlot", "navigable",
-      "boundsIgnore", "sync", "pointerEvents", "schemaVersion",
+      "boundsIgnore", "collider", "sync", "pointerEvents", "schemaVersion",
     ] {
       if let v = d[key] { r[key] = v }
     }
@@ -1635,11 +1657,13 @@ public enum XRLiveTraitParser {
       guard let node = XRJSON.object(rawNode) else { continue }
       let extras = XRJSON.object(node["extras"])
       let topBoundsIgnore = XRJSON.bool(extras?["boundsIgnore"]) == true
+      let topCollider = extras?["collider"]
       let rawXr = XRJSON.object(extras?["xr"])
       let extMap = XRJSON.object(node["extensions"])
       let msftLod = XRJSON.object(extMap?["MSFT_lod"])
       let khrAudioMap = extractKhrAudioEmitterMap(khrAudioRoot: khrAudioRoot, node: node)
-      guard rawXr != nil || khrAudioMap != nil || msftLod != nil || topBoundsIgnore else { continue }
+      guard rawXr != nil || khrAudioMap != nil || msftLod != nil || topBoundsIgnore || topCollider != nil
+      else { continue }
       var xrDict = rawXr ?? [:]
       if let khrAudioMap = khrAudioMap, xrDict["audioEmitter"] == nil {
         xrDict["audioEmitter"] = khrAudioMap
@@ -1649,6 +1673,9 @@ public enum XRLiveTraitParser {
       }
       if topBoundsIgnore && xrDict["boundsIgnore"] == nil {
         xrDict["boundsIgnore"] = true
+      }
+      if let topCollider = topCollider, xrDict["collider"] == nil {
+        xrDict["collider"] = topCollider
       }
       if let traits = normalize(xrDict) {
         result[idx] = traits

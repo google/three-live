@@ -578,6 +578,20 @@ public final class XRLiveRuntimeSession {
         if state.traits == nil { state.traits = XRLiveNodeTraits() }
         state.traits?.boundsIgnore = true
       }
+      if state.traits?.collider == nil {
+        let rawCollider =
+          nodeExtras?["collider"]
+          ?? XRJSON.object(ext?["ANDROID_xr_scenecore"])?["collider"]
+          ?? meshExtras?["collider"]
+          ?? XRJSON.object(meshExtras?["xr"])?["collider"]
+        if let parsed = XRLiveTraitParser.parseCollider(rawCollider) {
+          if state.traits == nil { state.traits = XRLiveNodeTraits() }
+          state.traits?.collider = parsed
+        }
+      }
+      if state.traits?.collider == "only" {
+        state.visible = false
+      }
       if state.traits?.lod == nil, XRJSON.object(ext?["MSFT_lod"]) != nil {
         if state.traits == nil { state.traits = XRLiveNodeTraits() }
         state.traits?.lod = XRLiveLod()
@@ -2735,8 +2749,9 @@ public final class XRLiveRuntimeSession {
     var floorY: Float = -0.85
     var foundWideFloor = false
     for i in 0..<nodes.count {
-      guard nodes[i].visible else { continue }
       let t = nodes[i].traits
+      let isColliderOnly = t?.collider == "only"
+      guard (nodes[i].visible || isColliderOnly), t?.collider != "false" else { continue }
       let isDynamic = t?.physics?.caseInsensitiveCompare("dynamic") == .orderedSame
       if isDynamic || t?.lazyFollow != nil || t?.orbit != nil
         || !(t?.billboard ?? "").isEmpty || t?.grabbable == true
@@ -2747,11 +2762,15 @@ public final class XRLiveRuntimeSession {
         guard nodes[i].mesh != nil else { return false }
         guard var rest = t else { return true }
         rest.boundsIgnore = false
+        rest.collider = nil
         return rest.isEmpty
       }()
+      let hasExplicitCollider =
+        t?.collider == "true" || t?.collider == "box" || t?.collider == "capsule" || isColliderOnly
       let isStaticCollider =
         t?.physics?.caseInsensitiveCompare("static") == .orderedSame
         || t?.anchor != nil
+        || hasExplicitCollider
         || untraitedMesh
       guard isStaticCollider,
         let meshIdx = nodes[i].mesh,

@@ -12,8 +12,25 @@
  * Shared by Phase 2 (`AOBaker`) and future WebGPU/CPU ray-tracing add-ons.
  */
 
-/** Maximum triangles accepted by `buildFlatBVH` (matches index/3 sandbox cap). */
+/** Default maximum triangles accepted by `buildFlatBVH` (matches index/3 sandbox cap). */
 export const MAX_BVH_TRIANGLES = 300_000;
+
+/**
+ * Hard ceiling when a host caller opts into a higher triangle cap for trusted
+ * external `.glb` assets (e.g., whole-house scenes, foliage, CAD assemblies).
+ */
+export const MAX_TRUSTED_BVH_TRIANGLES = 2_000_000;
+
+/** Options for `buildFlatBVH`. */
+export interface BuildBVHOptions {
+  /**
+   * Maximum triangles to index (default `MAX_BVH_TRIANGLES = 300_000`,
+   * clamped to `[1, MAX_TRUSTED_BVH_TRIANGLES]`). Untrusted procedural scripts
+   * must keep the default 300K sandbox limit; trusted host `.glb` loaders may
+   * raise this up to 2M triangles.
+   */
+  maxTriangles?: number;
+}
 
 /** Maximum tree depth (prevents pathological splits on coincident geometry). */
 export const MAX_BVH_DEPTH = 32;
@@ -528,12 +545,18 @@ export function rayAabbDistance(
 export function buildFlatBVH(
   positions: Float32Array,
   indices?: Uint16Array | Uint32Array | null,
+  options?: BuildBVHOptions,
 ): FlatBVH {
   const vCount = Math.floor(positions.length / 3);
   const rawTriCount = indices
     ? Math.floor(indices.length / 3)
     : Math.floor(vCount / 3);
-  const cappedTris = Math.min(rawTriCount, MAX_BVH_TRIANGLES);
+  const reqMax = options?.maxTriangles;
+  const maxTris =
+    typeof reqMax === 'number' && Number.isFinite(reqMax) && reqMax >= 1
+      ? Math.min(MAX_TRUSTED_BVH_TRIANGLES, Math.floor(reqMax))
+      : MAX_BVH_TRIANGLES;
+  const cappedTris = Math.min(rawTriCount, maxTris);
   if (cappedTris <= 0) {
     return new FlatBVH(
       0,

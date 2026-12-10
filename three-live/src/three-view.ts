@@ -1665,8 +1665,13 @@ function buildGpuSceneUnchecked(
     mat3NormalFromMat4(normMat, trans);
     const sh = item.node?.extras?.shadow;
     const ex = item.node?.extras || m.extras;
+    const colliderRaw = ex?.xr?.collider ?? ex?.collider;
+    const isColliderOnly =
+      typeof colliderRaw === 'string' &&
+      /^(only|proxy|invisible)$/i.test(colliderRaw.trim());
     const boundsIgnore = Boolean(
-      ex?.boundsIgnore === true ||
+      isColliderOnly ||
+        ex?.boundsIgnore === true ||
         ex?.xr?.boundsIgnore === true ||
         hasAncestorBoundsIgnore(item.nodeIdx),
     );
@@ -1678,7 +1683,8 @@ function buildGpuSceneUnchecked(
       primitives: [],
       extras: ex,
       ...(item.node?.visible === false ||
-      item.node?.extensions?.KHR_node_visibility?.visible === false
+      item.node?.extensions?.KHR_node_visibility?.visible === false ||
+      isColliderOnly
         ? {visible: false}
         : {}),
       ...(typeof sh?.cast === 'boolean' ? {castShadow: sh.cast} : {}),

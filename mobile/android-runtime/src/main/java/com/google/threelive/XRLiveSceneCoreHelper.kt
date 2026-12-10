@@ -263,6 +263,11 @@ data class XRLiveNodeTraits(
   val cutaway: XRCutawayTrait? = null,
   /** Excludes this node from auto-framing, AR scale, and explode radius. */
   val boundsIgnore: Boolean = false,
+  /**
+   * Collision proxy mode (`"false"`, `"true"`, `"box"`, `"capsule"`, or `"only"` for an
+   * invisible collision proxy excluded from rendering).
+   */
+  val collider: String? = null,
   val anchorPersist: XRAnchorPersistTrait? = null,
   val bloom: XRBloomTrait? = null,
   val outline: XROutlineTrait? = null,
@@ -468,18 +473,27 @@ object XRLiveSceneCoreHelper {
       val node = MiniJson.asMap(raw) ?: continue
       val extras = MiniJson.asMap(node["extras"])
       val topBoundsIgnore = extras?.get("boundsIgnore") == true
+      val topCollider = extras?.get("collider")
       val rawXr = MiniJson.asMap(extras?.get("xr"))
       val extMap = MiniJson.asMap(node["extensions"])
       val sc = MiniJson.asMap(extMap?.get("ANDROID_xr_scenecore"))
       val msftLod = MiniJson.asMap(extMap?.get("MSFT_lod"))
       val khrAudioMap = extractKhrAudioEmitterMap(khrAudioRoot, node)
-      if (rawXr == null && sc == null && khrAudioMap == null && msftLod == null && !topBoundsIgnore)
+      if (
+        rawXr == null &&
+          sc == null &&
+          khrAudioMap == null &&
+          msftLod == null &&
+          !topBoundsIgnore &&
+          topCollider == null
+      )
         continue
       val xr =
         if (
           (khrAudioMap != null && rawXr?.get("audioEmitter") == null) ||
             (msftLod != null && rawXr?.get("lod") == null) ||
-            (topBoundsIgnore && rawXr?.get("boundsIgnore") == null)
+            (topBoundsIgnore && rawXr?.get("boundsIgnore") == null) ||
+            (topCollider != null && rawXr?.get("collider") == null)
         ) {
           val merged = LinkedHashMap<String, Any?>()
           if (rawXr != null) merged.putAll(rawXr)
@@ -491,6 +505,9 @@ object XRLiveSceneCoreHelper {
           }
           if (topBoundsIgnore && merged["boundsIgnore"] == null) {
             merged["boundsIgnore"] = true
+          }
+          if (topCollider != null && merged["collider"] == null) {
+            merged["collider"] = topCollider
           }
           merged
         } else {
@@ -1515,6 +1532,7 @@ object XRLiveSceneCoreHelper {
       explode = parseExplode(xr["explode"] ?: sc["explode"]),
       cutaway = parseCutaway(xr["cutaway"] ?: sc["cutaway"]),
       boundsIgnore = xr["boundsIgnore"] == true || sc["boundsIgnore"] == true,
+      collider = parseCollider(xr["collider"] ?: sc["collider"]),
       anchorPersist = anchorPersist,
       bloom = parseBloom(xr["bloom"] ?: sc["bloom"]),
       outline = parseOutline(xr["outline"] ?: sc["outline"]),
@@ -1526,6 +1544,22 @@ object XRLiveSceneCoreHelper {
       schemaVersion =
         ((sc["schemaVersion"] ?: xr["schemaVersion"]) as? Number)?.toInt()?.takeIf { it >= 1 } ?: 1,
     )
+  }
+
+  private fun parseCollider(raw: Any?): String? {
+    return when (raw) {
+      is Boolean -> if (raw) "true" else "false"
+      is String ->
+        when (raw.trim().lowercase()) {
+          "false", "none", "off" -> "false"
+          "true", "mesh" -> "true"
+          "box", "obb" -> "box"
+          "capsule" -> "capsule"
+          "only", "proxy", "invisible" -> "only"
+          else -> null
+        }
+      else -> null
+    }
   }
 
   // ---------------------------------------------------------------------------------------------

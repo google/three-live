@@ -425,6 +425,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
       if (t.ik != null) {
         ikList.add(t.nodeIndex)
       }
+      if (t.collider == "only") {
+        visible[t.nodeIndex] = false
+      }
       if (t.lod != null) {
         val nodeMap = MiniJson.asMap(nodes.getOrNull(t.nodeIndex))
         val msftIds =
@@ -528,8 +531,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
       val colliders = ArrayList<DoubleArray>()
       var floorY = -0.85
       for (ni in 0 until n) {
-        if (ni in dynSet || !visible[ni]) continue
         val t = traitByNode[ni]
+        val isColliderOnly = t?.collider == "only"
+        if (ni in dynSet || (!visible[ni] && !isColliderOnly) || t?.collider == "false") continue
         if (
           t?.orbit != null ||
             t?.lazyFollow != null ||
