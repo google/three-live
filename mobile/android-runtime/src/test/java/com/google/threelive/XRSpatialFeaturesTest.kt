@@ -1027,7 +1027,7 @@ class XRSpatialFeaturesTest {
         ]
       }"""
 
-    val parsed = XRLiveSceneCoreHelper.parseNodeTraits(gltfJson)
+    val parsed = XRLiveSceneCoreHelper.parseNodeTraitsFromGltfJson(gltfJson)
     val byName = parsed.associateBy { it.name }
     assertEquals("false", byName["DecorativeLeaves"]?.collider)
     assertEquals("only", byName["InvisibleFloorProxy"]?.collider)
@@ -1040,8 +1040,9 @@ class XRSpatialFeaturesTest {
 
     // Falling ball drops straight through DecorativeLeaves (y=0.5, collider=false) and rests on
     // InvisibleFloorProxy (y=0.1 top surface, collider="only") instead of falling to default -0.85!
+    val head = XRPose(floatArrayOf(0f, 1.5f, 3f), floatArrayOf(0f, 0f, 0f, 1f))
     for (i in 0 until 120) {
-      session.step(1.0 / 60.0)
+      session.step(1.0 / 60.0, head)
     }
     val ballY = session.nodeTransform(4)?.translation?.get(1)?.toDouble() ?: -10.0
     assertTrue(
