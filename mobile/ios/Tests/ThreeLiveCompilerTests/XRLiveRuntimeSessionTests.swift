@@ -2868,6 +2868,23 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     XCTAssertEqual(XRAmbientOcclusionMode(parsing: "auto"), .auto)
     XCTAssertEqual(XRAmbientOcclusionMode(parsing: "bogus"), .off)
 
+    XCTAssertFalse(XRAmbientOcclusionMode.off.shouldBakeForUSDZ)
+    XCTAssertTrue(XRAmbientOcclusionMode.auto.shouldBakeForUSDZ)
+    XCTAssertTrue(XRAmbientOcclusionMode.bake.shouldBakeForUSDZ)
+    XCTAssertTrue(XRAmbientOcclusionMode.gtao.shouldBakeForUSDZ)
+    XCTAssertEqual(XRAmbientOcclusionMode.off.ffiCode, 0)
+    XCTAssertEqual(XRAmbientOcclusionMode.gtao.ffiCode, 1)
+    XCTAssertEqual(XRAmbientOcclusionMode.bake.ffiCode, 2)
+    XCTAssertEqual(XRAmbientOcclusionMode.auto.ffiCode, 3)
+
+    let autoOpts = XRAmbientOcclusionOptions.auto
+    XCTAssertEqual(autoOpts.mode, .auto)
+    XCTAssertEqual(autoOpts.clampedIntensity, 1.0)
+    XCTAssertEqual(autoOpts.ffiRadius, 0.0)
+    let clampedOpts = XRAmbientOcclusionOptions(mode: .bake, intensity: 9.0, radius: 25.0)
+    XCTAssertEqual(clampedOpts.clampedIntensity, 2.0)
+    XCTAssertEqual(clampedOpts.ffiRadius, 10.0)
+
     let gltfJSON = """
       {
         "asset": {"version": "2.0"},

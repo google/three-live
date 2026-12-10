@@ -237,6 +237,16 @@ export interface SharedThreeLiveRegistry {
    */
   webgpuSsaoProvider?: WebGPUScreenSpaceAOProvider;
   /**
+   * Optional USDZ baked-AO helper installed by `ao-baker.ts` (`three-live-lighting`
+   * and `three-live-compiler-bundle`) so `sceneToUSDZ` / `glbToUSDZ` can auto-bake
+   * static vertex AO into `primvars:displayColor` with zero core bundle overhead.
+   */
+  bakeUsdzMeshesAO?: (
+    // tslint:disable-next-line:no-any Heterogeneous USDAMeshData tree.
+    meshes: any[],
+    options?: {intensity?: number; radius?: number | 'auto'},
+  ) => void;
+  /**
    * Canonical `userData.xr` serializer (`xr-trait-schema.ts`). When present,
    * GLB/USDZ exports emit fully normalized spatial traits.
    */

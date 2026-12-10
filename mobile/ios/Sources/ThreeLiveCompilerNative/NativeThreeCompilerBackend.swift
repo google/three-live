@@ -47,6 +47,25 @@ public final class NativeThreeCompilerBackend: ThreeCompilerBackend, @unchecked 
     }
   }
 
+  public func compileToUSDZSync(
+    _ script: String,
+    ambientOcclusion: XRAmbientOcclusionOptions
+  ) throws -> Data {
+    guard ambientOcclusion.mode.shouldBakeForUSDZ else {
+      return try compileToUSDZSync(script)
+    }
+    let cScript = try ThreeCompiler.validateNullFreeUTF8(script)
+    let mode = ambientOcclusion.mode.ffiCode
+    let intensity = ambientOcclusion.clampedIntensity
+    let radius = ambientOcclusion.ffiRadius
+    return try ThreeCompiler.performOnCompilerThread {
+      let result = cScript.withUnsafeBufferPointer { ptr in
+        three_live_compile_usdz_with_ao(ptr.baseAddress, mode, intensity, radius)
+      }
+      return try Self.takeOwnership(of: result, operation: "compileUSDZWithAO")
+    }
+  }
+
   public func glbToUSDZSync(_ glbData: Data) throws -> Data {
     guard !glbData.isEmpty else {
       throw ThreeCompilerError.compilationFailed("Null or empty GLB data provided")
@@ -59,6 +78,30 @@ public final class NativeThreeCompilerBackend: ThreeCompilerBackend, @unchecked 
         return three_live_glb_to_usdz(baseAddr, rawBuffer.count)
       }
       return try Self.takeOwnership(of: result, operation: "glbToUSDZ")
+    }
+  }
+
+  public func glbToUSDZSync(
+    _ glbData: Data,
+    ambientOcclusion: XRAmbientOcclusionOptions
+  ) throws -> Data {
+    guard ambientOcclusion.mode.shouldBakeForUSDZ else {
+      return try glbToUSDZSync(glbData)
+    }
+    guard !glbData.isEmpty else {
+      throw ThreeCompilerError.compilationFailed("Null or empty GLB data provided")
+    }
+    let mode = ambientOcclusion.mode.ffiCode
+    let intensity = ambientOcclusion.clampedIntensity
+    let radius = ambientOcclusion.ffiRadius
+    return try ThreeCompiler.performOnCompilerThread {
+      let result = glbData.withUnsafeBytes { rawBuffer -> ThreeLiveBuffer in
+        guard let baseAddr = rawBuffer.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+          return ThreeLiveBuffer(data: nil, len: 0, capacity: 0, error_msg: nil)
+        }
+        return three_live_glb_to_usdz_with_ao(baseAddr, rawBuffer.count, mode, intensity, radius)
+      }
+      return try Self.takeOwnership(of: result, operation: "glbToUSDZWithAO")
     }
   }
 

@@ -129,6 +129,62 @@ public enum XRAmbientOcclusionMode: String, Sendable, Equatable {
     default: self = .off
     }
   }
+
+  /// Whether USDZ export / RealityKit loading should automatically bake static vertex AO into
+  /// `primvars:displayColor` (since RealityKit and AR Quick Look have no real-time GTAO toggle).
+  public var shouldBakeForUSDZ: Bool {
+    self != .off
+  }
+
+  /// Numeric code matching `THREE_LIVE_AO_*` in `ThreeLiveCompiler.h`.
+  public var ffiCode: UInt32 {
+    switch self {
+    case .off: return 0
+    case .gtao: return 1
+    case .bake: return 2
+    case .auto: return 3
+    }
+  }
+}
+
+/// Configuration for automatic static vertex AO baking on iOS/visionOS USDZ export and
+/// RealityKit loading (`ThreeCompiler` / `RealityKitHelper` / `QuickLookHelper`).
+public struct XRAmbientOcclusionOptions: Sendable, Equatable {
+  /// Ambient occlusion mode (`.auto`, `.bake`, and `.gtao` all bake static vertex AO into USDZ).
+  public var mode: XRAmbientOcclusionMode
+  /// Strength multiplier applied to baked occlusion (`0...2`, default `1.0`).
+  public var intensity: Float
+  /// World-space AO radius in meters (`0.05...10`), or `nil` for automatic scene-scaled radius
+  /// (`0.08 * sceneRadius` clamped to `0.05...1.5` m).
+  public var radius: Float?
+
+  public init(
+    mode: XRAmbientOcclusionMode = .off,
+    intensity: Float = 1.0,
+    radius: Float? = nil
+  ) {
+    self.mode = mode
+    self.intensity = intensity
+    self.radius = radius
+  }
+
+  /// Convenience preset matching `<three-live ambient-occlusion="auto">`.
+  public static let auto = XRAmbientOcclusionOptions(mode: .auto)
+
+  /// Convenience preset matching `<three-live ambient-occlusion="off">`.
+  public static let off = XRAmbientOcclusionOptions(mode: .off)
+
+  /// Normalized FFI radius (`0.0` signals automatic scene-scaled radius).
+  public var ffiRadius: Float {
+    guard let r = radius, r.isFinite, r > 0 else { return 0 }
+    return min(10.0, max(0.05, r))
+  }
+
+  /// Clamped FFI intensity in `0...2`.
+  public var clampedIntensity: Float {
+    guard intensity.isFinite else { return 1.0 }
+    return min(2.0, max(0.0, intensity))
+  }
 }
 
 /// Shadow map configuration parsed from `KHR_lights_punctual` `extras.shadow`.

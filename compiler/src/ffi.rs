@@ -16,7 +16,9 @@
 
 use crate::constants::SECURITY_3D_MAX_SCRIPT_BYTES;
 use crate::{
-    transcode_glb_to_usdz, transcode_three_to_glb, transcode_three_to_usdz, ConversionResult,
+    transcode_glb_to_usdz, transcode_glb_to_usdz_with_ao, transcode_three_to_glb,
+    transcode_three_to_usdz, transcode_three_to_usdz_with_ao, ConversionResult, UsdzAoMode,
+    UsdzAoOptions,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
@@ -161,6 +163,40 @@ pub unsafe extern "C" fn three_live_compile_usdz(script: *const c_char) -> Three
     })
 }
 
+/// Compiles a procedural Three.js scene script directly into a binary USDZ wire buffer,
+/// optionally auto-baking static vertex ambient occlusion into `primvars:displayColor`.
+///
+/// `ao_mode`: `0 = off`, `1 = gtao`, `2 = bake`, `3 = auto`.
+/// `radius <= 0.0` (or non-finite) selects automatic scene-scaled radius.
+///
+/// # Safety
+/// `script` must be a valid, null-terminated C string or null.
+#[no_mangle]
+pub unsafe extern "C" fn three_live_compile_usdz_with_ao(
+    script: *const c_char,
+    ao_mode: u32,
+    intensity: f32,
+    radius: f32,
+) -> ThreeLiveBuffer {
+    std::panic::catch_unwind(|| {
+        if script.is_null() {
+            return ThreeLiveBuffer::with_error("Null script pointer provided");
+        }
+        let script_str = match borrow_script(script) {
+            Ok(s) => s,
+            Err(buf) => return buf,
+        };
+        let ao = UsdzAoOptions { mode: UsdzAoMode::from_u32(ao_mode), intensity, radius };
+        match transcode_three_to_usdz_with_ao(script_str, ao) {
+            Ok(bytes) => ThreeLiveBuffer::from_vec(bytes),
+            Err(err) => ThreeLiveBuffer::with_error(&err),
+        }
+    })
+    .unwrap_or_else(|_| {
+        ThreeLiveBuffer::with_error("Internal compiler panic caught safely at FFI boundary")
+    })
+}
+
 /// Transcodes a binary GLB model into a binary USDZ wire buffer.
 ///
 /// # Safety
@@ -176,6 +212,42 @@ pub unsafe extern "C" fn three_live_glb_to_usdz(data: *const u8, len: usize) -> 
         }
         let glb_slice = std::slice::from_raw_parts(data, len);
         match transcode_glb_to_usdz(glb_slice) {
+            Ok(bytes) => ThreeLiveBuffer::from_vec(bytes),
+            Err(err) => ThreeLiveBuffer::with_error(&err),
+        }
+    })
+    .unwrap_or_else(|_| {
+        ThreeLiveBuffer::with_error("Internal compiler panic caught safely at FFI boundary")
+    })
+}
+
+/// Transcodes a binary GLB model into a binary USDZ wire buffer, optionally auto-baking static
+/// vertex ambient occlusion into `primvars:displayColor` (skipping GLBs already marked
+/// `threeLiveAOBaked`).
+///
+/// `ao_mode`: `0 = off`, `1 = gtao`, `2 = bake`, `3 = auto`.
+/// `radius <= 0.0` (or non-finite) selects automatic scene-scaled radius.
+///
+/// # Safety
+/// `data` must point to a valid buffer of `len` bytes, or `data` must be null with `len == 0`.
+#[no_mangle]
+pub unsafe extern "C" fn three_live_glb_to_usdz_with_ao(
+    data: *const u8,
+    len: usize,
+    ao_mode: u32,
+    intensity: f32,
+    radius: f32,
+) -> ThreeLiveBuffer {
+    std::panic::catch_unwind(|| {
+        if data.is_null() || len == 0 {
+            return ThreeLiveBuffer::with_error("Null or empty GLB data provided");
+        }
+        if len > 16 * 1024 * 1024 {
+            return ThreeLiveBuffer::with_error("GLB input exceeds maximum allowed size (16 MB)");
+        }
+        let glb_slice = std::slice::from_raw_parts(data, len);
+        let ao = UsdzAoOptions { mode: UsdzAoMode::from_u32(ao_mode), intensity, radius };
+        match transcode_glb_to_usdz_with_ao(glb_slice, ao) {
             Ok(bytes) => ThreeLiveBuffer::from_vec(bytes),
             Err(err) => ThreeLiveBuffer::with_error(&err),
         }
@@ -500,6 +572,91 @@ mod tests {
             three_live_free_error(err_buf.error_msg);
             three_live_free_error(err_buf.error_msg);
             three_live_free_error(0xDEADBEEF as *mut c_char);
+        }
+    }
+
+    #[test]
+    fn test_c_abi_usdz_auto_ao_baking_and_no_double_bake() {
+        let plain_script = CString::new(
+            r#"
+            const floor = new THREE.Mesh(
+                new THREE.BoxGeometry(4, 0.2, 4),
+                new THREE.MeshStandardMaterial({ color: 0xffffff })
+            );
+            floor.position.set(0, -0.1, 0);
+            const wall = new THREE.Mesh(
+                new THREE.BoxGeometry(4, 2, 0.2),
+                new THREE.MeshStandardMaterial({ color: 0xffffff })
+            );
+            wall.position.set(0, 1.0, -1.9);
+            scene.add(floor, wall);
+            "#,
+        )
+        .unwrap();
+
+        let prebaked_script = CString::new(
+            r#"
+            const floor = new THREE.Mesh(
+                new THREE.BoxGeometry(4, 0.2, 4),
+                new THREE.MeshStandardMaterial({ color: 0xffffff })
+            );
+            floor.position.set(0, -0.1, 0);
+            const wall = new THREE.Mesh(
+                new THREE.BoxGeometry(4, 2, 0.2),
+                new THREE.MeshStandardMaterial({ color: 0xffffff })
+            );
+            wall.position.set(0, 1.0, -1.9);
+            scene.add(floor, wall);
+            THREE.AOBaker.bake(scene, { samples: 16, radius: 0.8, maxEdgeLength: 1.0 });
+            "#,
+        )
+        .unwrap();
+
+        unsafe {
+            // 1. Plain script: ao_mode=0 (OFF) has no displayColor; ao_mode=3 (AUTO) bakes it
+            let usdz_off = three_live_compile_usdz_with_ao(plain_script.as_ptr(), 0, 1.0, 0.0);
+            assert!(usdz_off.error_msg.is_null());
+            let off_text =
+                String::from_utf8_lossy(slice::from_raw_parts(usdz_off.data, usdz_off.len))
+                    .into_owned();
+            assert!(!off_text.contains("primvars:displayColor"));
+            three_live_free_buffer(usdz_off.data, usdz_off.capacity);
+
+            let usdz_auto = three_live_compile_usdz_with_ao(plain_script.as_ptr(), 3, 1.0, 0.0);
+            assert!(usdz_auto.error_msg.is_null());
+            let auto_bytes = slice::from_raw_parts(usdz_auto.data, usdz_auto.len);
+            assert_eq!(&auto_bytes[0..4], b"PK\x03\x04");
+            let auto_text = String::from_utf8_lossy(auto_bytes).into_owned();
+            assert!(auto_text.contains("primvars:displayColor"));
+            assert!(auto_text.contains("DisplayColorReader"));
+            three_live_free_buffer(usdz_auto.data, usdz_auto.capacity);
+
+            // 2. Plain GLB transcoded with ao_mode=3 (AUTO) automatically bakes vertex AO
+            let glb_buf = three_live_compile(plain_script.as_ptr());
+            assert!(glb_buf.error_msg.is_null());
+            let glb_usdz_auto =
+                three_live_glb_to_usdz_with_ao(glb_buf.data, glb_buf.len, 3, 1.0, 0.0);
+            assert!(glb_usdz_auto.error_msg.is_null());
+            let glb_auto_text = String::from_utf8_lossy(slice::from_raw_parts(
+                glb_usdz_auto.data,
+                glb_usdz_auto.len,
+            ))
+            .into_owned();
+            assert!(glb_auto_text.contains("primvars:displayColor"));
+            assert!(glb_auto_text.contains("DisplayColorReader"));
+            three_live_free_buffer(glb_buf.data, glb_buf.capacity);
+            three_live_free_buffer(glb_usdz_auto.data, glb_usdz_auto.capacity);
+
+            // 3. Pre-baked GLB is NOT double-baked when transcoded with ao_mode=3 (AUTO)
+            let pre_glb = three_live_compile(prebaked_script.as_ptr());
+            assert!(pre_glb.error_msg.is_null());
+            let pre_off = three_live_glb_to_usdz_with_ao(pre_glb.data, pre_glb.len, 0, 1.0, 0.0);
+            let pre_auto = three_live_glb_to_usdz_with_ao(pre_glb.data, pre_glb.len, 3, 1.0, 0.0);
+            assert!(pre_off.error_msg.is_null() && pre_auto.error_msg.is_null());
+            assert_eq!(pre_off.len, pre_auto.len);
+            three_live_free_buffer(pre_glb.data, pre_glb.capacity);
+            three_live_free_buffer(pre_off.data, pre_off.capacity);
+            three_live_free_buffer(pre_auto.data, pre_auto.capacity);
         }
     }
 }

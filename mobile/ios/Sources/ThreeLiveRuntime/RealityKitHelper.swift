@@ -49,11 +49,19 @@
     /// Compiles a Three.js script on a background thread and streams it into a RealityKit
     /// `Entity` via native USDZ.
     ///
-    /// - Parameter script: The procedural Three.js JavaScript code.
+    /// - Parameters:
+    ///   - script: The procedural Three.js JavaScript code.
+    ///   - ambientOcclusion: Optional ambient occlusion settings. When `.auto`, `.bake`, or
+    ///     `.gtao` is passed, static meshes automatically receive native Rust baked vertex AO
+    ///     in `primvars:displayColor` (skipping scenes that already called `AOBaker.bake`).
     /// - Returns: A RealityKit `Entity` loaded from the compiled USDZ bytes.
     @MainActor
-    public static func loadEntity(from script: String) async throws -> Entity {
-      let usdzData = try await ThreeCompiler.compileUSDZ(script)
+    public static func loadEntity(
+      from script: String,
+      ambientOcclusion: XRAmbientOcclusionOptions = .off
+    ) async throws -> Entity {
+      let usdzData = try await ThreeCompiler.compileUSDZ(
+        script, ambientOcclusion: ambientOcclusion)
       return try await loadEntity(fromUSDZ: usdzData)
     }
 
@@ -81,11 +89,19 @@
 
     /// Loads a RealityKit `Entity` from binary GLB Data by transcoding directly to USDZ.
     ///
-    /// - Parameter glbData: The binary GLB data.
+    /// - Parameters:
+    ///   - glbData: The binary GLB data.
+    ///   - ambientOcclusion: Optional ambient occlusion settings. When `.auto`, `.bake`, or
+    ///     `.gtao` is passed, static meshes automatically receive native Rust baked vertex AO
+    ///     in `primvars:displayColor` (skipping GLBs already marked `threeLiveAOBaked`).
     /// - Returns: A RealityKit `Entity`.
     @MainActor
-    public static func loadEntity(fromGLB glbData: Data) async throws -> Entity {
-      let usdzData = try await ThreeCompiler.glbToUSDZ(glbData)
+    public static func loadEntity(
+      fromGLB glbData: Data,
+      ambientOcclusion: XRAmbientOcclusionOptions = .off
+    ) async throws -> Entity {
+      let usdzData = try await ThreeCompiler.glbToUSDZ(
+        glbData, ambientOcclusion: ambientOcclusion)
       return try await loadEntity(fromUSDZ: usdzData)
     }
 

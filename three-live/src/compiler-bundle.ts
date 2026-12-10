@@ -38,7 +38,7 @@ import {
   DEFAULT_SELECT_CAMERA,
   type SelectRawEntry,
 } from './plugins/ai-select-match';
-import {installAOBakerExtension} from './ao-baker';
+import {bakeUsdzMeshesAO, installAOBakerExtension} from './ao-baker';
 import {installCadExtension} from './plugins/cad';
 import {installIKExtension} from './plugins/ik';
 import {installLodExtension} from './plugins/lod';
@@ -51,6 +51,7 @@ import THREE, {
 } from './three-author';
 import {
   type ConvertAnimOptions,
+  type USDZOptions,
   sceneToCanvas3D,
   sceneToGLB,
   sceneToUSDZ,
@@ -134,6 +135,7 @@ function ensureHostedAuthorGlobals(): void {
   };
 
   installAOBakerExtension(THREE, getSharedRegistry());
+  getSharedRegistry().bakeUsdzMeshesAO = bakeUsdzMeshesAO;
 
   if (typeof g['__three_live_reset_scene__'] !== 'function') {
     const sharedReg = getSharedRegistry();
@@ -520,7 +522,7 @@ function serializeSceneToGLBInternal(options?: ConvertAnimOptions): Uint8Array {
 }
 
 function serializeSceneToUSDZInternal(
-  options?: ConvertAnimOptions,
+  options?: USDZOptions,
 ): Uint8Array {
   const activeScene: Scene =
     g['scene'] && Array.isArray(g['scene'].children)
@@ -544,7 +546,7 @@ export function serializeCurrentSceneToGLB(
 
 /** Serializes the currently populated `globalThis.scene` to a 64-byte aligned USDZ `Uint8Array`. */
 export function serializeCurrentSceneToUSDZ(
-  options?: ConvertAnimOptions,
+  options?: USDZOptions,
 ): Uint8Array {
   assertNotInUserScript('ThreeEngine.serializeCurrentSceneToUSDZ');
   inUserScriptExecution = true;
@@ -607,7 +609,7 @@ export function compileToGLB(
 /** Compiles a Three-Live JS script into an Apple 64-byte aligned `.usdz` `Uint8Array`. */
 export function compileToUSDZ(
   script: string,
-  options?: ConvertAnimOptions,
+  options?: USDZOptions,
 ): Uint8Array {
   assertNotInUserScript('ThreeEngine.compileToUSDZ');
   resetSceneInternal();
@@ -633,6 +635,7 @@ export function compileToUSDZ(
 /** Transcodes a binary `.glb` buffer into an Apple 64-byte aligned `.usdz` `Uint8Array`. */
 export function compileGlbToUSDZ(
   glbBytes: Uint8Array | ArrayBuffer,
+  options?: USDZOptions,
 ): Uint8Array {
   assertNotInUserScript('ThreeEngine.glbToUSDZ');
   const len = glbBytes.byteLength;
@@ -643,7 +646,7 @@ export function compileGlbToUSDZ(
   }
   const u8 =
     glbBytes instanceof Uint8Array ? glbBytes : new Uint8Array(glbBytes);
-  return rawGlbToUSDZ(u8);
+  return rawGlbToUSDZ(u8, options);
 }
 
 function runHostedSceneEval(
@@ -1300,6 +1303,7 @@ export function installSandboxHardening(
     '__three_live_native_f32_array__',
     '__three_live_native_index_array__',
     '__three_live_native_compute_vertex_normals__',
+    '__three_live_native_ao_bake__',
     '__three_live_native_material_preset__',
     '__three_live_native_derive_texture_maps__',
     '__three_live_native_seam_blend__',

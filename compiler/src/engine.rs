@@ -65,6 +65,72 @@ const TIME_VARYING_PROBE_JS: &str = "(function () {\
     return found;\
 })()";
 
+/// Ambient occlusion mode passed into USDZ compilation / GLB-to-USDZ transcoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UsdzAoMode {
+    #[default]
+    Off = 0,
+    Gtao = 1,
+    Bake = 2,
+    Auto = 3,
+}
+
+impl UsdzAoMode {
+    pub fn from_u32(code: u32) -> Self {
+        match code {
+            1 => Self::Gtao,
+            2 => Self::Bake,
+            3 => Self::Auto,
+            _ => Self::Off,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Gtao => "gtao",
+            Self::Bake => "bake",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+/// Optional automatic baked-AO configuration for USDZ export (`compile_usdz_with_ao` /
+/// `glb_to_usdz_with_ao`). `radius <= 0.0` (or non-finite) selects automatic scene-scaled radius.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UsdzAoOptions {
+    pub mode: UsdzAoMode,
+    pub intensity: f32,
+    pub radius: f32,
+}
+
+impl Default for UsdzAoOptions {
+    fn default() -> Self {
+        Self { mode: UsdzAoMode::Off, intensity: 1.0, radius: 0.0 }
+    }
+}
+
+impl UsdzAoOptions {
+    fn to_js_literal(self) -> Option<String> {
+        if self.mode == UsdzAoMode::Off {
+            return None;
+        }
+        let intensity =
+            if self.intensity.is_finite() { self.intensity.clamp(0.0, 2.0) } else { 1.0 };
+        let radius_js = if self.radius.is_finite() && self.radius > 0.0 {
+            format!("{:.6}", self.radius.clamp(0.05, 10.0))
+        } else {
+            "\"auto\"".to_string()
+        };
+        Some(format!(
+            "{{ambientOcclusion:\"{}\",ambientOcclusionIntensity:{:.6},ambientOcclusionRadius:{}}}",
+            self.mode.as_str(),
+            intensity,
+            radius_js,
+        ))
+    }
+}
+
 pub struct ThreeEngine {
     context: Context,
     /// Set when the execution deadline forced us to abandon a running future, which
@@ -473,6 +539,17 @@ impl ThreeEngine {
 
     /// Directly compiles a Three.js scene script into an Apple 64-byte aligned USDZ archive.
     pub fn compile_usdz(&mut self, script: &str) -> Result<Vec<u8>, String> {
+        self.compile_usdz_with_ao(script, UsdzAoOptions::default())
+    }
+
+    /// Directly compiles a Three.js scene script into an Apple 64-byte aligned USDZ archive,
+    /// optionally auto-baking static vertex AO into `primvars:displayColor` for RealityKit /
+    /// AR Quick Look when `ao.mode` is enabled.
+    pub fn compile_usdz_with_ao(
+        &mut self,
+        script: &str,
+        ao: UsdzAoOptions,
+    ) -> Result<Vec<u8>, String> {
         if self.poisoned {
             return Err("SecurityError: JS engine is poisoned after a prior timeout".to_string());
         }
@@ -494,10 +571,13 @@ impl ThreeEngine {
 
         // 3. Serialize via ThreeEngine.serializeCurrentSceneToUSDZ() (never user-mutable
         //    `scene.toUSDZ()`) with direct zero-copy native capture and preemptive deadline.
-        let usdz_call = "ThreeEngine.serializeCurrentSceneToUSDZ();";
+        let usdz_call = match ao.to_js_literal() {
+            Some(opts) => format!("ThreeEngine.serializeCurrentSceneToUSDZ({});", opts),
+            None => "ThreeEngine.serializeCurrentSceneToUSDZ();".to_string(),
+        };
         let (eval_res, stashed_usdz) = crate::usdz::with_direct_usdz_capture(|| {
             self.eval_with_deadline(
-                usdz_call,
+                &usdz_call,
                 &clock,
                 SECURITY_3D_TRANSCODE_CEILING_MS,
                 "SECURITY_3D_TRANSCODE_CEILING_MS",
@@ -540,6 +620,17 @@ impl ThreeEngine {
 
     /// Transcodes a binary glTF 2.0 (GLB) buffer into an Apple 64-byte aligned USDZ archive.
     pub fn glb_to_usdz(&mut self, glb: &[u8]) -> Result<Vec<u8>, String> {
+        self.glb_to_usdz_with_ao(glb, UsdzAoOptions::default())
+    }
+
+    /// Transcodes a binary glTF 2.0 (GLB) buffer into an Apple 64-byte aligned USDZ archive,
+    /// optionally auto-baking static vertex AO into `primvars:displayColor` for RealityKit /
+    /// AR Quick Look when `ao.mode` is enabled (skipping GLBs already marked `threeLiveAOBaked`).
+    pub fn glb_to_usdz_with_ao(
+        &mut self,
+        glb: &[u8],
+        ao: UsdzAoOptions,
+    ) -> Result<Vec<u8>, String> {
         if self.poisoned {
             return Err("SecurityError: JS engine is poisoned after a prior timeout".to_string());
         }
@@ -561,10 +652,16 @@ impl ThreeEngine {
             .set(js_string!("__three_live_temp_glb__"), uint8_arr, false, &mut self.context)
             .map_err(|e| format!("Failed to set temp GLB: {}", e))?;
 
-        let convert_call = "(() => { try { return THREE.glbToUSDZ(__three_live_temp_glb__); } finally { delete globalThis.__three_live_temp_glb__; } })();";
+        let convert_call = match ao.to_js_literal() {
+            Some(opts) => format!(
+                "(() => {{ try {{ return ThreeEngine.glbToUSDZ(__three_live_temp_glb__, {}); }} finally {{ delete globalThis.__three_live_temp_glb__; }} }})();",
+                opts
+            ),
+            None => "(() => { try { return ThreeEngine.glbToUSDZ(__three_live_temp_glb__); } finally { delete globalThis.__three_live_temp_glb__; } })();".to_string(),
+        };
         let (eval_res, stashed_usdz) = crate::usdz::with_direct_usdz_capture(|| {
             self.eval_with_deadline(
-                convert_call,
+                &convert_call,
                 &clock,
                 SECURITY_3D_TRANSCODE_CEILING_MS,
                 "SECURITY_3D_TRANSCODE_CEILING_MS",

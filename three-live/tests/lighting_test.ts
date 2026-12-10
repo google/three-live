@@ -15,6 +15,7 @@
 import {
   AOBaker,
   bakeSceneAO,
+  bakeUsdzMeshesAO,
   computeVertexAO,
   installAOBakerExtension,
   subdivideGeometryAdaptive,
@@ -42,7 +43,7 @@ import {
   SHADOW_MAP_TEXTURE_UNIT,
 } from '../src/plugins/shadow-maps';
 import THREE from '../src/three-author';
-import {glbToUSDZ, sceneToGLB} from '../src/three-convert';
+import {glbToUSDZ, sceneToGLB, sceneToUSDZ} from '../src/three-convert';
 import {ThreeLiveElement} from '../src/three-live-element';
 import {parseGLB, registerPlugin} from '../src/three-view';
 import {
@@ -1033,6 +1034,85 @@ console.log('=== Testing three-live-lighting (SAH BVH, AOBaker, WebGL2 & WebGPU 
     v.ambientOcclusion === 'bake' && renderCalls >= 1,
     'Updating el.ambientOcclusion updates viewer and schedules re-render',
   );
+}
+
+// ---------------------------------------------------------------------------
+// 7. Automatic USDZ AO baking (iOS/visionOS glbToUSDZ & sceneToUSDZ)
+// ---------------------------------------------------------------------------
+{
+  const reg = getSharedRegistry();
+  const prevBaker = reg.bakeUsdzMeshesAO;
+  reg.bakeUsdzMeshesAO = bakeUsdzMeshesAO;
+  try {
+    const cornerScene = new THREE.Scene();
+    const floor = new THREE.Mesh(
+      new THREE.BoxGeometry(4, 0.2, 4),
+      new THREE.MeshStandardMaterial({color: 0xcc8844}),
+    );
+    floor.name = 'Floor';
+    floor.position.set(0, -0.1, 0);
+    const wall = new THREE.Mesh(
+      new THREE.BoxGeometry(4, 2, 0.2),
+      new THREE.MeshStandardMaterial({color: 0xffffff}),
+    );
+    wall.name = 'BackWall';
+    wall.position.set(0, 1.0, -1.9);
+    const dynBall = new THREE.Mesh(
+      new THREE.BoxGeometry(0.4, 0.4, 0.4),
+      new THREE.MeshStandardMaterial({color: 0x3366ff}),
+    );
+    dynBall.name = 'DynamicBall';
+    dynBall.position.set(0, 0.5, 0.5);
+    dynBall.userData = {xr: {grabbable: true}};
+    cornerScene.add(floor, wall, dynBall);
+
+    const glbBytes = sceneToGLB(cornerScene);
+    const usdzOffText = new TextDecoder().decode(glbToUSDZ(glbBytes));
+    assert(
+      !usdzOffText.includes('primvars:displayColor'),
+      'glbToUSDZ with default ambientOcclusion="off" omits primvars:displayColor',
+    );
+
+    const usdzAutoText = new TextDecoder().decode(
+      glbToUSDZ(glbBytes, {ambientOcclusion: 'auto'}),
+    );
+    assert(
+      usdzAutoText.includes('primvars:displayColor') &&
+        usdzAutoText.includes('DisplayColorReader'),
+      'glbToUSDZ with ambientOcclusion="auto" automatically bakes vertex AO into primvars:displayColor',
+    );
+
+    // Dynamic grabbable mesh must not be baked (keeps plain material without _vc)
+    const dynIdx = usdzAutoText.indexOf('def Mesh "DynamicBall"');
+    const dynEnd = dynIdx >= 0 ? usdzAutoText.indexOf('\n}', dynIdx) : -1;
+    const dynBlock = dynIdx >= 0 && dynEnd > dynIdx ? usdzAutoText.slice(dynIdx, dynEnd) : '';
+    assert(
+      dynBlock.length > 0 && !dynBlock.includes('primvars:displayColor'),
+      'glbToUSDZ auto-bake skips dynamic grabbable XR meshes',
+    );
+
+    // Direct sceneToUSDZ with ambientOcclusion="auto" also bakes without script AOBaker call
+    const sceneUsdzAutoText = new TextDecoder().decode(
+      sceneToUSDZ(cornerScene, {ambientOcclusion: 'auto'}),
+    );
+    assert(
+      sceneUsdzAutoText.includes('primvars:displayColor') &&
+        sceneUsdzAutoText.includes('DisplayColorReader'),
+      'sceneToUSDZ with ambientOcclusion="auto" automatically bakes static vertex AO',
+    );
+
+    // Explicit THREE.AOBaker.bake(scene) stamps threeLiveAOBaked so glbToUSDZ(auto) never double-bakes
+    bakeSceneAO(cornerScene, {samples: 16, radius: 0.8, maxEdgeLength: 1.0});
+    const preBakedGlb = sceneToGLB(cornerScene);
+    const preBakedUsdzOff = glbToUSDZ(preBakedGlb);
+    const preBakedUsdzAuto = glbToUSDZ(preBakedGlb, {ambientOcclusion: 'auto'});
+    assert(
+      preBakedUsdzOff.byteLength === preBakedUsdzAuto.byteLength,
+      'glbToUSDZ(auto) skips double-baking GLBs already marked threeLiveAOBaked',
+    );
+  } finally {
+    reg.bakeUsdzMeshesAO = prevBaker;
+  }
 }
 
 console.log(`\nLighting tests: ${passed} passed, ${failed} failed`);
