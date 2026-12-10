@@ -1,0 +1,3386 @@
+{
+  "schemaVersion": 1,
+  "features": [
+    {
+      "id": "attr:src",
+      "category": "attribute",
+      "name": "<three-live src>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:ios-src",
+      "category": "attribute",
+      "name": "<three-live ios-src>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:script-src",
+      "category": "attribute",
+      "name": "<three-live script-src>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:sandbox",
+      "category": "attribute",
+      "name": "<three-live sandbox>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:capabilities",
+      "category": "attribute",
+      "name": "<three-live capabilities>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/capabilities_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeLiveCapabilitiesTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveCapabilitiesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:allow-client-scripts",
+      "category": "attribute",
+      "name": "<three-live allow-client-scripts>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:poster",
+      "category": "attribute",
+      "name": "<three-live poster>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:camera-controls",
+      "category": "attribute",
+      "name": "<three-live camera-controls>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:camera-orbit",
+      "category": "attribute",
+      "name": "<three-live camera-orbit>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:camera-target",
+      "category": "attribute",
+      "name": "<three-live camera-target>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:min-camera-orbit",
+      "category": "attribute",
+      "name": "<three-live min-camera-orbit>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:max-camera-orbit",
+      "category": "attribute",
+      "name": "<three-live max-camera-orbit>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:field-of-view",
+      "category": "attribute",
+      "name": "<three-live field-of-view>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:camera-fit-fill",
+      "category": "attribute",
+      "name": "<three-live camera-fit-fill>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:selected-mesh",
+      "category": "attribute",
+      "name": "<three-live selected-mesh>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:ar",
+      "category": "attribute",
+      "name": "<three-live ar>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:ar-modes",
+      "category": "attribute",
+      "name": "<three-live ar-modes>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:ar-scale",
+      "category": "attribute",
+      "name": "<three-live ar-scale>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:ar-placement",
+      "category": "attribute",
+      "name": "<three-live ar-placement>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:exposure",
+      "category": "attribute",
+      "name": "<three-live exposure>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-filament/src/test/java/com/google/threelive/filament/ThreeLiveFilamentTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:max-dpr",
+      "category": "attribute",
+      "name": "<three-live max-dpr>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/high_res_tuning_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:shadow-intensity",
+      "category": "attribute",
+      "name": "<three-live shadow-intensity>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-filament/src/test/java/com/google/threelive/filament/ThreeLiveFilamentTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:shadow-softness",
+      "category": "attribute",
+      "name": "<three-live shadow-softness>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-filament/src/test/java/com/google/threelive/filament/ThreeLiveFilamentTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:tone-mapping",
+      "category": "attribute",
+      "name": "<three-live tone-mapping>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-filament/src/test/java/com/google/threelive/filament/ThreeLiveFilamentTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:bloom",
+      "category": "attribute",
+      "name": "<three-live bloom>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:bloom-threshold",
+      "category": "attribute",
+      "name": "<three-live bloom-threshold>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:bloom-radius",
+      "category": "attribute",
+      "name": "<three-live bloom-radius>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:outline",
+      "category": "attribute",
+      "name": "<three-live outline>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:outline-selected",
+      "category": "attribute",
+      "name": "<three-live outline-selected>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:outline-color",
+      "category": "attribute",
+      "name": "<three-live outline-color>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:environment-image",
+      "category": "attribute",
+      "name": "<three-live environment-image>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:skybox-image",
+      "category": "attribute",
+      "name": "<three-live skybox-image>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:autoplay",
+      "category": "attribute",
+      "name": "<three-live autoplay>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:animation-name",
+      "category": "attribute",
+      "name": "<three-live animation-name>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:variant-name",
+      "category": "attribute",
+      "name": "<three-live variant-name>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:auto-rotate",
+      "category": "attribute",
+      "name": "<three-live auto-rotate>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:auto-rotate-delay",
+      "category": "attribute",
+      "name": "<three-live auto-rotate-delay>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:rotation-per-second",
+      "category": "attribute",
+      "name": "<three-live rotation-per-second>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:renderer",
+      "category": "attribute",
+      "name": "<three-live renderer>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:shadow-maps",
+      "category": "attribute",
+      "name": "<three-live shadow-maps>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/shadow_maps_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:ambient-occlusion",
+      "category": "attribute",
+      "name": "<three-live ambient-occlusion>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/lighting_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:ambient-occlusion-intensity",
+      "category": "attribute",
+      "name": "<three-live ambient-occlusion-intensity>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/lighting_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:ambient-occlusion-radius",
+      "category": "attribute",
+      "name": "<three-live ambient-occlusion-radius>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/lighting_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:ambient-occlusion-quality",
+      "category": "attribute",
+      "name": "<three-live ambient-occlusion-quality>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/lighting_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:section-plane",
+      "category": "attribute",
+      "name": "<three-live section-plane>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:section-gizmo",
+      "category": "attribute",
+      "name": "<three-live section-gizmo>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:section-cap",
+      "category": "attribute",
+      "name": "<three-live section-cap>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:section-cap-color",
+      "category": "attribute",
+      "name": "<three-live section-cap-color>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:cutaway",
+      "category": "attribute",
+      "name": "<three-live cutaway>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_view_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRCutawayAndCameraEngageTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRCutawayAndCameraEngageTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-viewer.min.js",
+      "category": "bundle",
+      "name": "three-live-viewer.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/compiler_bundle_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live.min.js",
+      "category": "bundle",
+      "name": "three-live.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/compiler_bundle_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-studio.min.js",
+      "category": "bundle",
+      "name": "three-live-studio.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/compiler_bundle_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-cad.min.js",
+      "category": "bundle",
+      "name": "three-live-cad.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/compiler_bundle_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-kit-mechanical.min.js",
+      "category": "bundle",
+      "name": "three-live-kit-mechanical.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_mechanical_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-kit-architecture.min.js",
+      "category": "bundle",
+      "name": "three-live-kit-architecture.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_architecture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-kit-industrial.min.js",
+      "category": "bundle",
+      "name": "three-live-kit-industrial.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_industrial_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-kit-science.min.js",
+      "category": "bundle",
+      "name": "three-live-kit-science.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_science_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-kit-electronics.min.js",
+      "category": "bundle",
+      "name": "three-live-kit-electronics.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_electronics_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-kit-interior.min.js",
+      "category": "bundle",
+      "name": "three-live-kit-interior.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_interior_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-kits.min.js",
+      "category": "bundle",
+      "name": "three-live-kits.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kits_catalog_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-procedural.min.js",
+      "category": "bundle",
+      "name": "three-live-procedural.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/compiler_bundle_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-animation.min.js",
+      "category": "bundle",
+      "name": "three-live-animation.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/animation_parsing_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-ai.min.js",
+      "category": "bundle",
+      "name": "three-live-ai.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_ai_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/AIEditorTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-edits.min.js",
+      "category": "bundle",
+      "name": "three-live-edits.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/scene_edits_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-walkthrough.min.js",
+      "category": "bundle",
+      "name": "three-live-walkthrough.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/walkthrough_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-lighting.min.js",
+      "category": "bundle",
+      "name": "three-live-lighting.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/lighting_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-layers.min.js",
+      "category": "bundle",
+      "name": "three-live-layers.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/layers_section_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-section.min.js",
+      "category": "bundle",
+      "name": "three-live-section.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/layers_section_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-webgpu.min.js",
+      "category": "bundle",
+      "name": "three-live-webgpu.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_webgpu_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-tsl.min.js",
+      "category": "bundle",
+      "name": "three-live-tsl.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/tsl_codegen_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-full.min.js",
+      "category": "bundle",
+      "name": "three-live-full.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/compiler_bundle_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-compiler-bundle.min.js",
+      "category": "bundle",
+      "name": "three-live-compiler-bundle.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/compiler_bundle_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:xr-live-viewer.min.js",
+      "category": "bundle",
+      "name": "xr-live-viewer.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:xr-live.min.js",
+      "category": "bundle",
+      "name": "xr-live.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/compiler_bundle_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:xr-live-sensors.min.js",
+      "category": "bundle",
+      "name": "xr-live-sensors.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:xr-live-spatial.min.js",
+      "category": "bundle",
+      "name": "xr-live-spatial.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:xr-live-sim.min.js",
+      "category": "bundle",
+      "name": "xr-live-sim.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRSimWorldTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSimWorldTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:xr-live-webgpu.min.js",
+      "category": "bundle",
+      "name": "xr-live-webgpu.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_webgpu_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "bundle:xr-live-full.min.js",
+      "category": "bundle",
+      "name": "xr-live-full.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:getLoadedModel",
+      "category": "method",
+      "name": "ThreeLiveElement.getLoadedModel()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:hasCapability",
+      "category": "method",
+      "name": "ThreeLiveElement.hasCapability()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/capabilities_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeLiveCapabilitiesTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveCapabilitiesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:checkCapability",
+      "category": "method",
+      "name": "ThreeLiveElement.checkCapability()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/capabilities_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeLiveCapabilitiesTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveCapabilitiesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:selectVariant",
+      "category": "method",
+      "name": "ThreeLiveElement.selectVariant()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:play",
+      "category": "method",
+      "name": "ThreeLiveElement.play()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:pause",
+      "category": "method",
+      "name": "ThreeLiveElement.pause()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:resetCamera",
+      "category": "method",
+      "name": "ThreeLiveElement.resetCamera()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:resetTurntableRotation",
+      "category": "method",
+      "name": "ThreeLiveElement.resetTurntableRotation()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:setCamera",
+      "category": "method",
+      "name": "ThreeLiveElement.setCamera()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:fitCameraToBounds",
+      "category": "method",
+      "name": "ThreeLiveElement.fitCameraToBounds()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:getCameraOrbit",
+      "category": "method",
+      "name": "ThreeLiveElement.getCameraOrbit()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:getCameraTarget",
+      "category": "method",
+      "name": "ThreeLiveElement.getCameraTarget()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:getFieldOfView",
+      "category": "method",
+      "name": "ThreeLiveElement.getFieldOfView()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:jumpCameraToGoal",
+      "category": "method",
+      "name": "ThreeLiveElement.jumpCameraToGoal()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:toDataURL",
+      "category": "method",
+      "name": "ThreeLiveElement.toDataURL()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:toBlob",
+      "category": "method",
+      "name": "ThreeLiveElement.toBlob()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:positionAndNormalFromPoint",
+      "category": "method",
+      "name": "ThreeLiveElement.positionAndNormalFromPoint()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:loadModel",
+      "category": "method",
+      "name": "ThreeLiveElement.loadModel()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:whenReady",
+      "category": "method",
+      "name": "ThreeLiveElement.whenReady()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:stepFrame",
+      "category": "method",
+      "name": "ThreeLiveElement.stepFrame()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:showToast",
+      "category": "method",
+      "name": "ThreeLiveElement.showToast()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:activateAR",
+      "category": "method",
+      "name": "ThreeLiveElement.activateAR()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:updateARButtonVisibility",
+      "category": "method",
+      "name": "ThreeLiveElement.updateARButtonVisibility()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:updateHotspot",
+      "category": "method",
+      "name": "ThreeLiveElement.updateHotspot()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:updateHotspots",
+      "category": "method",
+      "name": "ThreeLiveElement.updateHotspots()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:loadScriptFromSrc",
+      "category": "method",
+      "name": "ThreeLiveElement.loadScriptFromSrc()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:executeScript",
+      "category": "method",
+      "name": "ThreeLiveElement.executeScript()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:for",
+      "category": "method",
+      "name": "ThreeLiveElement.for()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:grab",
+      "category": "trait",
+      "name": "userData.xr.grab",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:grabbable",
+      "category": "trait",
+      "name": "userData.xr.grabbable",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:scale",
+      "category": "trait",
+      "name": "userData.xr.scale",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:scalable",
+      "category": "trait",
+      "name": "userData.xr.scalable",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:billboard",
+      "category": "trait",
+      "name": "userData.xr.billboard",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:follow",
+      "category": "trait",
+      "name": "userData.xr.follow",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:anchor",
+      "category": "trait",
+      "name": "userData.xr.anchor",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:anchorPersist",
+      "category": "trait",
+      "name": "userData.xr.anchorPersist",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:physics",
+      "category": "trait",
+      "name": "userData.xr.physics",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:orbit",
+      "category": "trait",
+      "name": "userData.xr.orbit",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:handles",
+      "category": "trait",
+      "name": "userData.xr.handles",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:particles",
+      "category": "trait",
+      "name": "userData.xr.particles",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:holdToAsk",
+      "category": "trait",
+      "name": "userData.xr.holdToAsk",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:worldUnderstanding",
+      "category": "trait",
+      "name": "userData.xr.worldUnderstanding",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:splatUrl",
+      "category": "trait",
+      "name": "userData.xr.splatUrl",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "trait:splatQuality",
+      "category": "trait",
+      "name": "userData.xr.splatQuality",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "trait:spatialSlot",
+      "category": "trait",
+      "name": "userData.xr.spatialSlot",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:audio",
+      "category": "trait",
+      "name": "userData.xr.audio",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:dimensions",
+      "category": "trait",
+      "name": "userData.xr.dimensions",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:snapTo",
+      "category": "trait",
+      "name": "userData.xr.snapTo",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:snapSocket",
+      "category": "trait",
+      "name": "userData.xr.snapSocket",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:gaze",
+      "category": "trait",
+      "name": "userData.xr.gaze",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:explode",
+      "category": "trait",
+      "name": "userData.xr.explode",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:cutaway",
+      "category": "trait",
+      "name": "userData.xr.cutaway",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_view_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRCutawayAndCameraEngageTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRCutawayAndCameraEngageTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:boundsIgnore",
+      "category": "trait",
+      "name": "userData.xr.boundsIgnore",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_view_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRCutawayAndCameraEngageTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRCutawayAndCameraEngageTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:collider",
+      "category": "trait",
+      "name": "userData.xr.collider",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/collision_proxy_and_bvh_cap_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRCutawayAndCameraEngageTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:navigable",
+      "category": "trait",
+      "name": "userData.xr.navigable",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:text",
+      "category": "trait",
+      "name": "userData.xr.text",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:bloom",
+      "category": "trait",
+      "name": "userData.xr.bloom",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:outline",
+      "category": "trait",
+      "name": "userData.xr.outline",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:ik",
+      "category": "trait",
+      "name": "userData.xr.ik",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:lod",
+      "category": "trait",
+      "name": "userData.xr.lod",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:sync",
+      "category": "trait",
+      "name": "userData.xr.sync",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:pointerEvents",
+      "category": "trait",
+      "name": "userData.xr.pointerEvents",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:character",
+      "category": "trait",
+      "name": "userData.xr.character",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_sim_schema_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRSimWorldTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSimWorldTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:agent",
+      "category": "trait",
+      "name": "userData.xr.agent",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_sim_schema_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRSimWorldTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSimWorldTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:integrity",
+      "category": "trait",
+      "name": "userData.xr.integrity",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_sim_schema_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRSimWorldTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSimWorldTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:zone",
+      "category": "trait",
+      "name": "userData.xr.zone",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_sim_schema_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRSimWorldTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSimWorldTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:spawner",
+      "category": "trait",
+      "name": "userData.xr.spawner",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_sim_schema_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRSimWorldTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSimWorldTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:objective",
+      "category": "trait",
+      "name": "userData.xr.objective",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_sim_schema_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRSimWorldTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSimWorldTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:audioCues",
+      "category": "trait",
+      "name": "userData.xr.audioCues",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_sim_schema_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRSimWorldTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSimWorldTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:audioEmitter",
+      "category": "trait",
+      "name": "userData.xr.audioEmitter",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_sim_schema_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRSimWorldTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSimWorldTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:rigidBody",
+      "category": "trait",
+      "name": "userData.xr.rigidBody",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_sim_schema_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRSimWorldTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSimWorldTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:joint",
+      "category": "trait",
+      "name": "userData.xr.joint",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_sim_schema_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRSimWorldTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSimWorldTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:collidable",
+      "category": "trait",
+      "name": "userData.xr.collidable",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_sim_schema_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRSimWorldTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSimWorldTest.kt"
+        }
+      }
+    },
+    {
+      "id": "kit:mechanical",
+      "category": "kit",
+      "name": "THREE.Mechanical",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_mechanical_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "kit:architecture",
+      "category": "kit",
+      "name": "THREE.Architecture",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_architecture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "kit:industrial",
+      "category": "kit",
+      "name": "THREE.Industrial",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_industrial_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "kit:science",
+      "category": "kit",
+      "name": "THREE.Science",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_science_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "kit:electronics",
+      "category": "kit",
+      "name": "THREE.Electronics",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_electronics_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
+    },
+    {
+      "id": "kit:interior",
+      "category": "kit",
+      "name": "THREE.Interior",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_interior_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:compiled-wall-networks-and-sweeps",
+      "category": "runtime",
+      "name": "Mitered sweeps & WallNetworkGeometry",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_architecture_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:compiled-interactive-rigs",
+      "category": "runtime",
+      "name": "Interactive door, window, elevator & cabinet rigs",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_architecture_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:camera-bookmarks",
+      "category": "runtime",
+      "name": "Camera bookmarks (scene.extras.bookmarks, goToBookmark, UI)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/walkthrough_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:gaussian-splats",
+      "category": "runtime",
+      "name": "Gaussian splat rendering (.splat / .spz)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_xr_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:walkthrough-pointer-lock",
+      "category": "runtime",
+      "name": "Walkthrough Pointer Lock mouse capture",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/walkthrough_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:cli-flags",
+      "category": "runtime",
+      "name": "CLI flags (--clip-x/y/z, --layers, render/validate/sim)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/layers_section_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:web-bvh",
+      "category": "runtime",
+      "name": "Web FlatBVH internal raycast/collision acceleration",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/collision_proxy_and_bvh_cap_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    }
+  ],
+  "exceptions": {
+    "attr:ios-src.ios": {
+      "kind": "permanent",
+      "reason": "HTML attribute for Safari AR Quick Look handoff URL; native iOS loads models directly."
+    },
+    "attr:ios-src.android": {
+      "kind": "permanent",
+      "reason": "HTML attribute for Safari AR Quick Look handoff URL; native iOS loads models directly."
+    },
+    "attr:script-src.ios": {
+      "kind": "permanent",
+      "reason": "HTML attribute for browser script URL fetching; native apps pass script strings directly to the compiler."
+    },
+    "attr:script-src.android": {
+      "kind": "permanent",
+      "reason": "HTML attribute for browser script URL fetching; native apps pass script strings directly to the compiler."
+    },
+    "attr:sandbox.ios": {
+      "kind": "permanent",
+      "reason": "Browser iframe/worker sandbox mode attribute; native runs inside embedded Boa VM."
+    },
+    "attr:sandbox.android": {
+      "kind": "permanent",
+      "reason": "Browser iframe/worker sandbox mode attribute; native runs inside embedded Boa VM."
+    },
+    "attr:allow-client-scripts.ios": {
+      "kind": "permanent",
+      "reason": "Legacy HTML alias for capabilities=\"scripts\"; native uses ThreeLiveCapabilities."
+    },
+    "attr:allow-client-scripts.android": {
+      "kind": "permanent",
+      "reason": "Legacy HTML alias for capabilities=\"scripts\"; native uses ThreeLiveCapabilities."
+    },
+    "attr:poster.ios": {
+      "kind": "permanent",
+      "reason": "HTML element placeholder image while browser downloads model; native UI handles placeholders."
+    },
+    "attr:poster.android": {
+      "kind": "permanent",
+      "reason": "HTML element placeholder image while browser downloads model; native UI handles placeholders."
+    },
+    "attr:ar-modes.ios": {
+      "kind": "permanent",
+      "reason": "Web AR handoff mode list (webxr/scene-viewer/quick-look); native uses platform AR directly."
+    },
+    "attr:ar-modes.android": {
+      "kind": "permanent",
+      "reason": "Web AR handoff mode list (webxr/scene-viewer/quick-look); native uses platform AR directly."
+    },
+    "attr:ar-scale.ios": {
+      "kind": "permanent",
+      "reason": "Web AR handoff attribute; native AR sessions control scale directly."
+    },
+    "attr:ar-scale.android": {
+      "kind": "permanent",
+      "reason": "Web AR handoff attribute; native AR sessions control scale directly."
+    },
+    "attr:ar-placement.ios": {
+      "kind": "permanent",
+      "reason": "Web AR handoff attribute; native AR sessions control placement directly."
+    },
+    "attr:ar-placement.android": {
+      "kind": "permanent",
+      "reason": "Web AR handoff attribute; native AR sessions control placement directly."
+    },
+    "attr:max-dpr.ios": {
+      "kind": "debt",
+      "closingStep": "P5",
+      "reason": "Needs a native render-scale equivalent on iOS and Android (or verified permanent exception)."
+    },
+    "attr:max-dpr.android": {
+      "kind": "debt",
+      "closingStep": "P5",
+      "reason": "Needs a native render-scale equivalent on iOS and Android (or verified permanent exception)."
+    },
+    "attr:renderer.ios": {
+      "kind": "permanent",
+      "reason": "Web-only WebGL2 vs WebGPU backend selector; native uses RealityKit (iOS) and Filament (Android)."
+    },
+    "attr:renderer.android": {
+      "kind": "permanent",
+      "reason": "Web-only WebGL2 vs WebGPU backend selector; native uses RealityKit (iOS) and Filament (Android)."
+    },
+    "attr:shadow-maps.ios": {
+      "kind": "debt",
+      "closingStep": "P5",
+      "reason": "Confirm and test PCSS soft shadows on RealityKit and Filament."
+    },
+    "attr:shadow-maps.android": {
+      "kind": "debt",
+      "closingStep": "P5",
+      "reason": "Confirm and test PCSS soft shadows on RealityKit and Filament."
+    },
+    "attr:ambient-occlusion.ios": {
+      "kind": "debt",
+      "closingStep": "P5",
+      "reason": "Confirm and test ambient-occlusion=\"gtao\" runtime behavior on RealityKit and Filament."
+    },
+    "attr:ambient-occlusion.android": {
+      "kind": "debt",
+      "closingStep": "P5",
+      "reason": "Confirm and test ambient-occlusion=\"gtao\" runtime behavior on RealityKit and Filament."
+    },
+    "attr:section-cap-color.ios": {
+      "kind": "permanent",
+      "reason": "Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md)."
+    },
+    "attr:section-cap-color.android": {
+      "kind": "permanent",
+      "reason": "Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md)."
+    },
+    "bundle:three-live-edits.min.js.ios": {
+      "kind": "debt",
+      "closingStep": "P6",
+      "reason": "three-live/edits subtree replacement (preview, accept, reject, undo, constraints) is web-only today; port to iOS and Android in P6."
+    },
+    "bundle:three-live-edits.min.js.android": {
+      "kind": "debt",
+      "closingStep": "P6",
+      "reason": "three-live/edits subtree replacement (preview, accept, reject, undo, constraints) is web-only today; port to iOS and Android in P6."
+    },
+    "bundle:three-live-walkthrough.min.js.ios": {
+      "kind": "debt",
+      "closingStep": "P3",
+      "reason": "Full walkthrough navigation plugin (stairs, gravity, jump, crouch, fly, tap-to-glide, drag look, damped movement, walk-fov, KHR_interactivity, auto-open doors, moving platforms, attached keyboard, XR handoff) is web-only today; port to iOS and Android in P3."
+    },
+    "bundle:three-live-walkthrough.min.js.android": {
+      "kind": "debt",
+      "closingStep": "P3",
+      "reason": "Full walkthrough navigation plugin (stairs, gravity, jump, crouch, fly, tap-to-glide, drag look, damped movement, walk-fov, KHR_interactivity, auto-open doors, moving platforms, attached keyboard, XR handoff) is web-only today; port to iOS and Android in P3."
+    },
+    "bundle:three-live-layers.min.js.ios": {
+      "kind": "debt",
+      "closingStep": "P2",
+      "reason": "three-live/layers (list, hide, solo, optional UI) is web-only today; port to iOS and Android in P2."
+    },
+    "bundle:three-live-layers.min.js.android": {
+      "kind": "debt",
+      "closingStep": "P2",
+      "reason": "three-live/layers (list, hide, solo, optional UI) is web-only today; port to iOS and Android in P2."
+    },
+    "bundle:three-live-section.min.js.ios": {
+      "kind": "debt",
+      "closingStep": "P2",
+      "reason": "three-live/section offset forms (metres/fraction) and slider UI are web-only today; port to iOS and Android in P2."
+    },
+    "bundle:three-live-section.min.js.android": {
+      "kind": "debt",
+      "closingStep": "P2",
+      "reason": "three-live/section offset forms (metres/fraction) and slider UI are web-only today; port to iOS and Android in P2."
+    },
+    "bundle:three-live-webgpu.min.js.ios": {
+      "kind": "permanent",
+      "reason": "WebGPU browser render accelerator; native platforms use RealityKit (iOS) and Filament (Android)."
+    },
+    "bundle:three-live-webgpu.min.js.android": {
+      "kind": "permanent",
+      "reason": "WebGPU browser render accelerator; native platforms use RealityKit (iOS) and Filament (Android)."
+    },
+    "bundle:xr-live-webgpu.min.js.ios": {
+      "kind": "permanent",
+      "reason": "WebGPU browser Gaussian splat accelerator; native platforms use RealityKit (iOS) and Filament (Android)."
+    },
+    "bundle:xr-live-webgpu.min.js.android": {
+      "kind": "permanent",
+      "reason": "WebGPU browser Gaussian splat accelerator; native platforms use RealityKit (iOS) and Filament (Android)."
+    },
+    "method:toDataURL.ios": {
+      "kind": "permanent",
+      "reason": "HTMLCanvasElement snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS)."
+    },
+    "method:toDataURL.android": {
+      "kind": "permanent",
+      "reason": "HTMLCanvasElement snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS)."
+    },
+    "method:toBlob.ios": {
+      "kind": "permanent",
+      "reason": "HTMLCanvasElement Blob snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS)."
+    },
+    "method:toBlob.android": {
+      "kind": "permanent",
+      "reason": "HTMLCanvasElement Blob snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS)."
+    },
+    "method:showToast.ios": {
+      "kind": "permanent",
+      "reason": "DOM toast overlay helper; native apps use platform UI notifications."
+    },
+    "method:showToast.android": {
+      "kind": "permanent",
+      "reason": "DOM toast overlay helper; native apps use platform UI notifications."
+    },
+    "method:updateARButtonVisibility.ios": {
+      "kind": "permanent",
+      "reason": "DOM AR button visibility helper; native apps control native AR UI."
+    },
+    "method:updateARButtonVisibility.android": {
+      "kind": "permanent",
+      "reason": "DOM AR button visibility helper; native apps control native AR UI."
+    },
+    "method:updateHotspot.ios": {
+      "kind": "permanent",
+      "reason": "DOM projected HTML hotspot element helper; native apps place SwiftUI/Compose overlays."
+    },
+    "method:updateHotspot.android": {
+      "kind": "permanent",
+      "reason": "DOM projected HTML hotspot element helper; native apps place SwiftUI/Compose overlays."
+    },
+    "method:updateHotspots.ios": {
+      "kind": "permanent",
+      "reason": "DOM projected HTML hotspot refresh helper; native apps place SwiftUI/Compose overlays."
+    },
+    "method:updateHotspots.android": {
+      "kind": "permanent",
+      "reason": "DOM projected HTML hotspot refresh helper; native apps place SwiftUI/Compose overlays."
+    },
+    "method:loadScriptFromSrc.ios": {
+      "kind": "permanent",
+      "reason": "Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler."
+    },
+    "method:loadScriptFromSrc.android": {
+      "kind": "permanent",
+      "reason": "Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler."
+    },
+    "trait:splatUrl.ios": {
+      "kind": "debt",
+      "closingStep": "P7",
+      "reason": "SplatParser parses .splat/.spz natively, but native Gaussian splat rendering is not yet implemented on RealityKit."
+    },
+    "trait:splatUrl.android": {
+      "kind": "debt",
+      "closingStep": "P7",
+      "reason": "SplatParser parses .splat/.spz natively, but native Gaussian splat rendering is not yet implemented on Filament."
+    },
+    "trait:splatQuality.ios": {
+      "kind": "debt",
+      "closingStep": "P7",
+      "reason": "SplatParser parses .splat/.spz natively, but native Gaussian splat rendering is not yet implemented on RealityKit."
+    },
+    "trait:splatQuality.android": {
+      "kind": "debt",
+      "closingStep": "P7",
+      "reason": "SplatParser parses .splat/.spz natively, but native Gaussian splat rendering is not yet implemented on Filament."
+    },
+    "kit:interior.ios": {
+      "kind": "debt",
+      "closingStep": "P1",
+      "reason": "THREE.Interior compiles via shared compiler; needs dedicated iOS compile-and-load parity test in P1."
+    },
+    "kit:interior.android": {
+      "kind": "debt",
+      "closingStep": "P1",
+      "reason": "THREE.Interior compiles via shared compiler; needs dedicated Android compile-and-load parity test in P1."
+    },
+    "runtime:compiled-wall-networks-and-sweeps.ios": {
+      "kind": "debt",
+      "closingStep": "P1",
+      "reason": "Compiles via shared compiler; needs dedicated iOS compile-and-load parity test in P1."
+    },
+    "runtime:compiled-wall-networks-and-sweeps.android": {
+      "kind": "debt",
+      "closingStep": "P1",
+      "reason": "Compiles via shared compiler; needs dedicated Android compile-and-load parity test in P1."
+    },
+    "runtime:compiled-interactive-rigs.ios": {
+      "kind": "debt",
+      "closingStep": "P1",
+      "reason": "KHR_interactivity VM has every op; needs dedicated iOS tests selecting door, drawer, window sash and elevator button in P1."
+    },
+    "runtime:compiled-interactive-rigs.android": {
+      "kind": "debt",
+      "closingStep": "P1",
+      "reason": "KHR_interactivity VM has every op; needs dedicated Android tests selecting door, drawer, window sash and elevator button in P1."
+    },
+    "runtime:camera-bookmarks.ios": {
+      "kind": "debt",
+      "closingStep": "P4",
+      "reason": "Exported to GLB scene.extras.bookmarks; no native iOS reader, goToBookmark, or bookmark bar yet."
+    },
+    "runtime:camera-bookmarks.android": {
+      "kind": "debt",
+      "closingStep": "P4",
+      "reason": "Exported to GLB scene.extras.bookmarks; no native Android reader, goToBookmark, or bookmark bar yet."
+    },
+    "runtime:gaussian-splats.ios": {
+      "kind": "debt",
+      "closingStep": "P7",
+      "reason": "SplatParser parses .splat/.spz on iOS, but RealityKit splat rendering is not yet implemented."
+    },
+    "runtime:gaussian-splats.android": {
+      "kind": "debt",
+      "closingStep": "P7",
+      "reason": "SplatParser parses .splat/.spz on Android, but Filament splat rendering is not yet implemented."
+    },
+    "runtime:walkthrough-pointer-lock.ios": {
+      "kind": "permanent",
+      "reason": "Pointer Lock is a desktop web browser API; iOS uses touch drag look and attached-keyboard controls."
+    },
+    "runtime:walkthrough-pointer-lock.android": {
+      "kind": "permanent",
+      "reason": "Pointer Lock is a desktop web browser API; Android uses touch drag look and attached-keyboard controls."
+    },
+    "runtime:cli-flags.ios": {
+      "kind": "permanent",
+      "reason": "Desktop/headless CLI flags have no mobile counterpart."
+    },
+    "runtime:cli-flags.android": {
+      "kind": "permanent",
+      "reason": "Desktop/headless CLI flags have no mobile counterpart."
+    },
+    "runtime:web-bvh.ios": {
+      "kind": "permanent",
+      "reason": "Internal web raycast performance optimization with no user-facing functional difference."
+    },
+    "runtime:web-bvh.android": {
+      "kind": "permanent",
+      "reason": "Internal web raycast performance optimization with no user-facing functional difference."
+    }
+  }
+}
