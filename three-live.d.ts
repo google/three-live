@@ -211,6 +211,19 @@ export {
   type TextGeometryOptions,
 } from './three-live/src/plugins/cad';
 export {
+  computeCameraPoseFromEye,
+  parseCameraStart,
+  parseLengthMeters,
+  raycastWalkthroughScene,
+  WalkthroughController,
+  walkthroughPlugin,
+  type WalkthroughCollisionMode,
+  type WalkthroughHostElement,
+  type WalkthroughNavigationMode,
+  type WalkthroughPose,
+  type WalkthroughRayHit,
+} from './three-live/src/plugins/walkthrough';
+export {
   ikPlugin,
   IKSolver,
   quatFromUnitVectors,

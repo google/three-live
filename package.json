@@ -152,6 +152,11 @@
       "import": "./three-live/dist/three-live-edits.js",
       "require": "./three-live/dist/three-live-edits.cjs"
     },
+    "./walkthrough": {
+      "types": "./three-live/dist/three-live-walkthrough.d.ts",
+      "import": "./three-live/dist/three-live-walkthrough.js",
+      "require": "./three-live/dist/three-live-walkthrough.cjs"
+    },
     "./element": {
       "types": "./three-live/dist/three-live-element.d.ts",
       "import": "./three-live/dist/three-live-element.js",
