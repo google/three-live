@@ -136,6 +136,12 @@ export interface SceneUniformInput {
     readonly dirSlots: readonly [number, number];
     readonly ptSlots: readonly [number, number];
   } | null;
+  /** Optional screen-space GTAO overlay parameters packed into free `.w` slots. */
+  readonly ssao?: {
+    readonly intensity: number;
+    readonly invWidth: number;
+    readonly invHeight: number;
+  } | null;
 }
 
 /**
@@ -278,6 +284,15 @@ export function writeSceneUniforms(
   f32[48] = hemiAxisX;
   f32[49] = hemiAxisY;
   f32[50] = hemiAxisZ;
+  if (input.ssao && input.ssao.intensity > 0) {
+    f32[43] = input.ssao.invWidth;
+    f32[47] = input.ssao.invHeight;
+    f32[51] = Math.max(0, Math.min(2, input.ssao.intensity));
+  } else {
+    f32[43] = 0;
+    f32[47] = 0;
+    f32[51] = 0;
+  }
 
   let sceneBits = 0;
   if (input.hasEnvMap) {
@@ -352,6 +367,7 @@ export function writeShadowSliceUniforms(
     readonly normal: readonly [number, number, number];
     readonly constant: number;
   } | null,
+  allOpaque = false,
 ): void {
   const f32 = new Float32Array(buf, 0, 44);
   const u32 = new Uint32Array(buf, 0, 44);
@@ -370,6 +386,9 @@ export function writeShadowSliceUniforms(
     f32[38] = sectionPlane.normal[2];
     f32[39] = sectionPlane.constant;
     u32[40] = 1;
+  }
+  if (allOpaque) {
+    u32[41] = 1;
   }
 }
 
@@ -425,6 +444,7 @@ struct PartInstance {
 @group(0) @binding(3) var envTex: texture_2d<f32>;
 @group(0) @binding(4) var shadowSampler: sampler_comparison;
 @group(0) @binding(5) var shadowTex: texture_depth_2d_array;
+@group(0) @binding(6) var ssaoTex: texture_2d<f32>;
 `;
 
 /**
@@ -703,6 +723,8 @@ fn fsMain(in: VsOut, @builtin(front_facing) frontFacing: bool) -> @location(0) v
   let normTexel = textureSample(normTex, linSampler, in.uv);
   let occTexel = textureSample(occTex, linSampler, in.uv);
   let emTexel = textureSample(emTex, linSampler, in.uv);
+  let ssaoUV = clamp(in.clipPos.xy * vec2<f32>(sc.hemiSky.w, sc.hemiGround.w), vec2<f32>(0.0), vec2<f32>(1.0));
+  let ssaoTexel = textureSampleLevel(ssaoTex, linSampler, ssaoUV, 0.0).r;
 
   let p = parts[in.instIdx];
   let pFlags = p.flags;
@@ -777,6 +799,9 @@ fn fsMain(in: VsOut, @builtin(front_facing) frontFacing: bool) -> @location(0) v
   var occ = 1.0;
   if ((pFlags & 16u) != 0u) {
     occ = mix(1.0, occTexel.r, p.aux.y);
+  }
+  if (sc.hemiAxis.w > 0.0) {
+    occ *= clamp(1.0 - sc.hemiAxis.w * (1.0 - ssaoTexel), 0.0, 1.0);
   }
 
   let gloss = 1.0 - roughness;
@@ -984,7 +1009,7 @@ fn vsShadowDepth(
 ) -> ShadowDepthOut {
   let p = parts[instIdx];
   var out: ShadowDepthOut;
-  if ((p.flags & 128u) != 0u || (p.flags & 1024u) == 0u) {
+  if ((p.flags & 128u) != 0u || ((shd.flags.y == 0u) && (p.flags & 1024u) == 0u)) {
     out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.worldPos = vec3<f32>(0.0);
     out.instIdx = instIdx;

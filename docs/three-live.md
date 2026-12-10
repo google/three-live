@@ -91,6 +91,10 @@ bundles and entry points.
 | `shadow-intensity` | `number` | `three-live`+ | Ground contact shadow opacity from `0.0` (off) to `1.0` (default: `0.7`). |
 | `shadow-softness` | `number` | `three-live`+ | Radial Gaussian blur falloff of contact shadow from `0.0` (hard) to `1.0` (soft). |
 | `shadow-maps` | `"auto" \| "pcf" \| "pcss" \| "off"` | `three-live-studio` | Multi-light depth shadow maps (`"auto"` default activates when any light sets `castShadow = true`; `"pcf"` auto-promotes key lights and opaque meshes with fixed-radius Vogel-disk PCF; `"pcss"` enables Percentage-Closer Soft Shadows with contact-hardening penumbrae driven by `light.shadow.lightSize`; `"off"` disables depth shadow passes). |
+| `ambient-occlusion` | `"off" \| "gtao" \| "bake" \| "auto"` | `three-live-lighting` | A la carte ambient occlusion mode (`"off"` default; `"gtao"` runs real-time WebGL2/WebGPU Jimenez GTAO + 2-pass separable bilateral blur; `"bake"` bakes cross-platform vertex AO into `COLOR_0`; `"auto"` runs GTAO with graceful fallback to vertex bake). |
+| `ambient-occlusion-intensity` | `number` | `three-live-lighting` | Ambient occlusion strength multiplier (`0.0` to `2.0`, default `1.0`). Modulates indirect IBL/hemisphere ambient light only. |
+| `ambient-occlusion-radius` | `number \| "auto"` | `three-live-lighting` | World-space AO sampling radius in meters (`0.05..10.0`), or `"auto"` (default: `clamp(0.08 * sceneRadius, 0.05, 1.5)`). |
+| `ambient-occlusion-quality` | `"low" \| "medium" \| "high"` | `three-live-lighting` | GTAO quality preset (`"low"`: half-res 2×3 taps, `"medium"` default: half-res 3×4 taps, `"high"`: full-res 4×6 taps; WebXR stereo automatically downgrades to `"low"`). |
 | `tone-mapping` | `string` | `three-live-viewer`+ | Tone mapping mode: `"neutral"` (default, Khronos PBR Neutral), `"aces"` (ACES Filmic), `"agx"` (AgX Filmic), `"reinhard"`, or `"none"`. |
 | `variant-name` | `string` | `three-live-studio` | Active `KHR_materials_variants` product material variant name (e.g. `"Midnight Black"`). Also readable/writable via `viewer.variantName` and `viewer.availableVariants`. |
 | `bloom` | `boolean \| string` | `three-live-studio` | Enables HDR emissive bloom (`bloom`, `bloom="1.4"`, or `bloom="strength:1.2 threshold:0.75 radius:0.5"`). |
@@ -259,6 +263,22 @@ position, normal })`.
         and `.usdz` (`UsdLuxShadowAPI` + `inputs:angle` / `inputs:radius`).
         Static camera orbits reuse the cached depth array with zero shadow pass
         draw calls.
+    -   **Studio Ambient Occlusion (`three-live/lighting` / `three-live-lighting.min.js`, a la carte):**
+        Load `three-live-lighting.min.js` (excluded from `three-live-full.min.js`
+        and `xr-live-full.min.js`) to enable real-time Ground-Truth Ambient
+        Occlusion (`ambient-occlusion="gtao"`) across WebGL2 (`DEPTH_COMPONENT24`
+        prepass -> `R8` Jimenez GTAO -> 2-pass depth-aware bilateral blur on
+        texture unit 11, with static-orbit digest caching, cutaway/section-plane
+        awareness, and WebXR stereo UV clamping) and WebGPU (`depth24plus`
+        prepass -> `r8unorm` GTAO + 2-pass blur at `@group(0) @binding(6)` with
+        zero `SceneUniforms` growth), modulating indirect IBL/hemisphere light
+        only. For static cross-platform parity across Web, Android Filament, and
+        iOS/visionOS Quick Look USDZ, call `THREE.AOBaker.bake(scene, options)`
+        inside `<script type="text/three">` (or set `ambient-occlusion="bake"`):
+        adaptive watertight edge-midpoint subdivision + 8-bin SAH BVH
+        cosine-weighted hemisphere raycasting writes standard glTF `COLOR_0`,
+        accelerated natively in Rust (`__three_live_native_ao_bake__`) on
+        Android, iOS, and CLI.
 
 ### Animations: Rigid-Body TRS, Skeletal/Morph & Inverse Kinematics (IK)
 

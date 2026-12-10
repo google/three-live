@@ -6560,3 +6560,95 @@ fn test_material_visibility_constructor_and_single_vs_multi_parity() {
     assert_eq!(raw_cyl.meshes[0].groups[2].start, 2048 * 9);
     assert_eq!(raw_cyl.meshes[0].groups[2].count, 2048 * 3);
 }
+
+#[test]
+fn ao_baker_native_rust_kernel_bakes_corner_occlusion_into_glb_and_usdz() {
+    use three_live_compiler::{read_glb, ThreeEngine};
+    let mut engine = ThreeEngine::new().expect("ThreeEngine::new");
+    let script = r#"
+        const floor = new THREE.Mesh(
+            new THREE.BoxGeometry(4, 0.2, 4),
+            new THREE.MeshStandardMaterial({ color: 0xffffff })
+        );
+        floor.name = 'Floor';
+        floor.position.set(0, -0.1, 0);
+
+        const wallA = new THREE.Mesh(
+            new THREE.BoxGeometry(4, 3, 0.2),
+            new THREE.MeshStandardMaterial({ color: 0xffffff })
+        );
+        wallA.name = 'WallA';
+        wallA.position.set(0, 1.5, -1.9);
+
+        const wallB = new THREE.Mesh(
+            new THREE.BoxGeometry(0.2, 3, 4),
+            new THREE.MeshStandardMaterial({ color: 0xffffff })
+        );
+        wallB.name = 'WallB';
+        wallB.position.set(-1.9, 1.5, 0);
+
+        const cornerCube = new THREE.Mesh(
+            new THREE.BoxGeometry(0.4, 0.4, 0.4),
+            new THREE.MeshStandardMaterial({ color: 0xffffff })
+        );
+        cornerCube.name = 'CornerCube';
+        cornerCube.position.set(-1.55, 0.2, -1.55);
+
+        const openCube = new THREE.Mesh(
+            new THREE.BoxGeometry(0.4, 0.4, 0.4),
+            new THREE.MeshStandardMaterial({ color: 0xffffff })
+        );
+        openCube.name = 'OpenCube';
+        openCube.position.set(1.5, 0.2, 1.5);
+
+        scene.add(floor, wallA, wallB, cornerCube, openCube);
+        const receipt = THREE.AOBaker.bake(scene, {
+            samples: 24,
+            radius: 1.0,
+            maxEdgeLength: 0.8,
+            maxSubdivisionLevels: 2,
+        });
+        if (receipt.usedNativeKernel !== true || receipt.meshCount !== 5) {
+            throw new Error('Unexpected AOBaker receipt: ' + JSON.stringify(receipt) + ' hasAOBaker=' + ('AOBaker' in THREE));
+        }
+    "#;
+
+    let raw = engine.execute(script).expect("execute AOBaker script");
+    let corner = raw.meshes.iter().find(|m| m.name == "CornerCube").expect("CornerCube mesh");
+    let open = raw.meshes.iter().find(|m| m.name == "OpenCube").expect("OpenCube mesh");
+    assert!(
+        !corner.colors.is_empty() && !open.colors.is_empty(),
+        "CornerCube ({} pos, {} col) and OpenCube ({} pos, {} col) must carry baked vertex colors; all={:?}",
+        corner.positions.len(),
+        corner.colors.len(),
+        open.positions.len(),
+        open.colors.len(),
+        raw.meshes.iter().map(|m| (&m.name, m.positions.len(), m.colors.len())).collect::<Vec<_>>()
+    );
+
+    let avg_r = |cols: &[[f32; 3]]| -> f32 {
+        let sum: f32 = cols.iter().map(|c| c[0]).sum();
+        sum / (cols.len().max(1) as f32)
+    };
+    let corner_avg = avg_r(&corner.colors);
+    let open_avg = avg_r(&open.colors);
+    assert!(
+        corner_avg < open_avg - 0.1,
+        "CornerCube ({corner_avg:.3}) should be strictly darker than OpenCube ({open_avg:.3})"
+    );
+
+    // Verify GLB round-trips COLOR_0
+    let glb = engine.compile_glb(script).expect("compile_glb AOBaker");
+    let parsed = read_glb(&glb).expect("read_glb AOBaker");
+    let parsed_corner =
+        parsed.meshes.iter().find(|m| m.name == "CornerCube").expect("GLB CornerCube");
+    assert!(!parsed_corner.colors.is_empty(), "GLB must preserve baked COLOR_0 vertex colors");
+
+    // Verify USDZ emits primvars:displayColor
+    let usdz = engine.compile_usdz(script).expect("compile_usdz AOBaker");
+    let usda = String::from_utf8_lossy(&usdz);
+    assert!(
+        usda.contains("primvars:displayColor"),
+        "USDZ must include primvars:displayColor for RealityKit/Quick Look parity"
+    );
+}

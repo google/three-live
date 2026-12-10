@@ -51,6 +51,8 @@ import {
 } from './messages';
 import {
   getSharedRegistry,
+  type AmbientOcclusionMode,
+  type AmbientOcclusionQuality,
   type RendererPreference,
   type ShadowMapsMode,
 } from './plugin';
@@ -92,6 +94,8 @@ export {
   type ThreeLiveNetworkPolicy,
 };
 export type {
+  AmbientOcclusionMode,
+  AmbientOcclusionQuality,
   DecoderType,
   MeshDecoder,
   OrbitLimits,
@@ -237,6 +241,11 @@ export interface ThreeLiveElement {
   skyboxImage: string | null;
   autoplay: boolean;
   animationName: string | null;
+  /** Optional `three-live-lighting` (`lightingPlugin`) ambient occlusion properties. */
+  ambientOcclusion?: AmbientOcclusionMode;
+  ambientOcclusionIntensity?: number;
+  ambientOcclusionRadius?: number | 'auto';
+  ambientOcclusionQuality?: AmbientOcclusionQuality;
   /**
    * Optional `three-live-tsl` (`tslPlugin`) method updating a named
    * `TSL.uniform(initialValue, name)` at 60–120 Hz without recompiling shaders.
@@ -251,7 +260,7 @@ export interface ThreeLiveElement {
 /** Custom `<three-live>` Web Component for declarative 3D/XR rendering. */
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster camera-controls camera-orbit camera-target min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure shadow-intensity shadow-softness tone-mapping bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps section-plane section-gizmo section-cap section-cap-color cutaway'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster camera-controls camera-orbit camera-target min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure shadow-intensity shadow-softness tone-mapping bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality section-plane section-gizmo section-cap section-cap-color cutaway'.split(
       ' ',
     );
 

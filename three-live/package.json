@@ -160,6 +160,11 @@
       "import": "./dist/three-live-edits.js",
       "require": "./dist/three-live-edits.cjs"
     },
+    "./lighting": {
+      "types": "./dist/three-live-lighting.d.ts",
+      "import": "./dist/three-live-lighting.js",
+      "require": "./dist/three-live-lighting.cjs"
+    },
     "./element": {
       "types": "./dist/three-live-element.d.ts",
       "import": "./dist/three-live-element.js",
