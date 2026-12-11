@@ -2633,6 +2633,25 @@
       }
     },
     {
+      "id": "trait:mobility",
+      "category": "trait",
+      "name": "userData.xr.mobility",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/mobility_and_spatial_accel_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/MobilityTraitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/MobilityTraitTest.kt"
+        }
+      }
+    },
+    {
       "id": "trait:navigable",
       "category": "trait",
       "name": "userData.xr.navigable",

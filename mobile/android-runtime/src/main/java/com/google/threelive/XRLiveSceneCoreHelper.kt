@@ -268,6 +268,8 @@ data class XRLiveNodeTraits(
    * invisible collision proxy excluded from rendering).
    */
   val collider: String? = null,
+  /** Static/dynamic mobility classification (`"static"` or `"dynamic"`). */
+  val mobility: String? = null,
   val anchorPersist: XRAnchorPersistTrait? = null,
   val bloom: XRBloomTrait? = null,
   val outline: XROutlineTrait? = null,
@@ -1533,6 +1535,7 @@ object XRLiveSceneCoreHelper {
       cutaway = parseCutaway(xr["cutaway"] ?: sc["cutaway"]),
       boundsIgnore = xr["boundsIgnore"] == true || sc["boundsIgnore"] == true,
       collider = parseCollider(xr["collider"] ?: sc["collider"]),
+      mobility = parseMobility(xr["mobility"] ?: sc["mobility"]),
       anchorPersist = anchorPersist,
       bloom = parseBloom(xr["bloom"] ?: sc["bloom"]),
       outline = parseOutline(xr["outline"] ?: sc["outline"]),
@@ -1560,6 +1563,35 @@ object XRLiveSceneCoreHelper {
         }
       else -> null
     }
+  }
+
+  private fun parseMobility(raw: Any?): String? {
+    val s = (raw as? String)?.trim()?.lowercase() ?: return null
+    return if (s == "static" || s == "dynamic") s else null
+  }
+
+  /**
+   * Resolves effective node mobility (`"static"` or `"dynamic"`), honoring explicit
+   * `traits.mobility` and otherwise inferring `"dynamic"` from interactive/physics traits.
+   */
+  @JvmStatic
+  fun inferMobility(
+    traits: XRLiveNodeTraits?,
+    hasAnimation: Boolean = false,
+    hasSkin: Boolean = false,
+  ): String {
+    if (traits?.mobility != null) return traits.mobility
+    if (hasAnimation || hasSkin) return "dynamic"
+    if (
+      traits != null &&
+        (traits.grabbable ||
+          traits.follow != null ||
+          traits.orbit != null ||
+          traits.physics == "dynamic")
+    ) {
+      return "dynamic"
+    }
+    return "static"
   }
 
   // ---------------------------------------------------------------------------------------------

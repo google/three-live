@@ -767,6 +767,8 @@ public struct XRLiveNodeTraits: Codable, Sendable, Equatable {
   /// Collision proxy mode (`"false"`, `"true"`, `"box"`, `"capsule"`, or `"only"` for an
   /// invisible collision proxy excluded from rendering).
   public var collider: String?
+  /// Static/dynamic mobility classification (`"static"` or `"dynamic"`).
+  public var mobility: String?
   public var anchorPersist: XRLiveAnchorPersist?
   public var bloom: XRLiveBloom?
   public var outline: XRLiveOutline?
@@ -793,6 +795,7 @@ public struct XRLiveNodeTraits: Codable, Sendable, Equatable {
       && audio == nil && audioEmitter == nil && dimensions == nil && snapTo == nil
       && snapSocket == nil
       && gaze == nil && explode == nil && cutaway == nil && !boundsIgnore && collider == nil
+      && mobility == nil
       && anchorPersist == nil && bloom == nil
       && outline == nil
       && ik == nil && lod == nil && navigable == nil && sync == nil && !pointerEventsNone
@@ -809,6 +812,31 @@ public enum XRLiveTraitParser {
   ]
   private static let forbiddenAnchorIds: Set<String> = ["__proto__", "constructor", "prototype"]
   private static let billboards: Set<String> = ["capsule", "cylindrical", "spherical"]
+
+  /// Normalizes `userData.xr.mobility` into `"static"` or `"dynamic"`.
+  public static func parseMobility(_ raw: Any?) -> String? {
+    guard let s = XRJSON.string(raw)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    else { return nil }
+    return (s == "static" || s == "dynamic") ? s : nil
+  }
+
+  /// Resolves effective node mobility (`"static"` or `"dynamic"`), honoring explicit
+  /// `traits.mobility` and otherwise inferring `"dynamic"` from interactive/physics traits.
+  public static func inferMobility(
+    _ traits: XRLiveNodeTraits?,
+    hasAnimation: Bool = false,
+    hasSkin: Bool = false
+  ) -> String {
+    if let explicit = traits?.mobility { return explicit }
+    if hasAnimation || hasSkin { return "dynamic" }
+    if let t = traits,
+      t.grabbable || t.follow != nil || t.lazyFollow != nil || t.orbit != nil
+        || t.physics == "dynamic"
+    {
+      return "dynamic"
+    }
+    return "static"
+  }
 
   /// Normalizes `userData.xr.collider` into `"false"`, `"true"`, `"box"`, `"capsule"`, or `"only"`.
   public static func parseCollider(_ raw: Any?) -> String? {
@@ -1540,6 +1568,7 @@ public enum XRLiveTraitParser {
     out.cutaway = parseCutaway(r["cutaway"])
     out.boundsIgnore = XRJSON.bool(r["boundsIgnore"]) == true
     out.collider = parseCollider(r["collider"])
+    out.mobility = parseMobility(r["mobility"])
     out.bloom = parseBloom(r["bloom"])
     out.outline = parseOutline(r["outline"])
     out.ik = parseIK(r["ik"])
@@ -1572,7 +1601,7 @@ public enum XRLiveTraitParser {
     var r: [String: Any] = [:]
     for key in [
       "grab", "billboard", "anchor", "physics", "splatUrl", "spatialSlot", "navigable",
-      "boundsIgnore", "collider", "sync", "pointerEvents", "schemaVersion",
+      "boundsIgnore", "collider", "mobility", "sync", "pointerEvents", "schemaVersion",
     ] {
       if let v = d[key] { r[key] = v }
     }

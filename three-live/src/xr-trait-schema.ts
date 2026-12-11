@@ -1246,6 +1246,11 @@ export interface NormalizedXRTraits {
    * - `'only'`: invisible collision proxy (excluded from rendering & shadows)
    */
   collider?: ColliderMode;
+  /**
+   * Static/dynamic mobility classification for shadow-map caching, AO baking,
+   * and spatial acceleration (`'static'` or `'dynamic'`).
+   */
+  mobility?: MobilityMode;
   navigable?: NavigableMode;
   text?: TextTraitOptions;
   bloom?: BloomTraitOptions;
@@ -1270,6 +1275,44 @@ export interface NormalizedXRTraits {
 
 /** Canonical `userData.xr.collider` proxy modes. */
 export type ColliderMode = boolean | 'box' | 'capsule' | 'only';
+
+/** Canonical `userData.xr.mobility` classification. */
+export type MobilityMode = 'static' | 'dynamic';
+
+/** Normalizes `userData.xr.mobility` into `'static'` or `'dynamic'`. */
+export function parseMobilityMode(raw: unknown): MobilityMode | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const s = raw.trim().toLowerCase();
+  if (s === 'static' || s === 'dynamic') return s;
+  return undefined;
+}
+
+/**
+ * Resolves a node's effective mobility, honoring an explicit `traits.mobility`
+ * override and otherwise inferring `'dynamic'` when animation, skinning, or
+ * interactive/physics motion traits are present.
+ */
+export function inferMobility(
+  traits?: NormalizedXRTraits | null,
+  hints?: {hasAnimation?: boolean; hasSkin?: boolean},
+): MobilityMode {
+  if (traits?.mobility) return traits.mobility;
+  if (hints?.hasAnimation || hints?.hasSkin) return 'dynamic';
+  if (
+    traits?.grab ||
+    traits?.follow ||
+    traits?.lazyFollow ||
+    traits?.orbit ||
+    traits?.physics === 'dynamic' ||
+    traits?.rigidBody?.body === 'dynamic' ||
+    traits?.rigidBody?.body === 'kinematic' ||
+    traits?.character ||
+    traits?.agent
+  ) {
+    return 'dynamic';
+  }
+  return 'static';
+}
 
 /** Normalizes `userData.xr.collider` into a canonical `ColliderMode`. */
 export function parseColliderMode(raw: unknown): ColliderMode | undefined {
@@ -1501,6 +1544,8 @@ export function normalizeXRTraits(raw: unknown): NormalizedXRTraits | null {
   if (r['boundsIgnore'] === true) out.boundsIgnore = true;
   const collider = parseColliderMode(r['collider']);
   if (collider !== undefined) out.collider = collider;
+  const mobility = parseMobilityMode(r['mobility']);
+  if (mobility) out.mobility = mobility;
   const navigable = parseNavigable(
     r['navigable'] ??
       (r['walkable'] !== undefined
@@ -1628,6 +1673,7 @@ export function buildXRSceneCoreExtension(
   }
   if (n.boundsIgnore) comp['boundsIgnore'] = true;
   if (n.collider !== undefined) comp['collider'] = n.collider;
+  if (n.mobility) comp['mobility'] = n.mobility;
   if (n.navigable) comp['navigable'] = {mode: n.navigable};
   if (n.text) comp['text3d'] = {...n.text};
   if (n.bloom) comp['bloom'] = {...n.bloom};
@@ -1729,6 +1775,7 @@ export function flattenXRTraitsForUsd(
   }
   if (n.boundsIgnore) out['boundsIgnore'] = true;
   if (n.collider !== undefined) out['collider'] = n.collider;
+  if (n.mobility) out['mobility'] = n.mobility;
   if (n.navigable) out['navigable'] = n.navigable;
   if (n.text) put('text', n.text);
   if (n.bloom) put('bloom', n.bloom);
