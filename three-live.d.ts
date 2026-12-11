@@ -78,6 +78,8 @@ export {
   type SlabOptions,
   type StaircaseOptions,
   type StairCodeSpec,
+  type StairFlightSpec,
+  type StairFrame,
   type WallNetworkOptions,
   type WallOpeningSpec,
   type WallOptions,

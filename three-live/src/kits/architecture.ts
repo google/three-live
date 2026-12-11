@@ -157,9 +157,42 @@ export interface WallNetworkOptions {
   levelY?: number;
 }
 
+/** One flight segment in a multi-flight staircase (`THREE.Architecture.StaircaseGeometry`). */
+export interface StairFlightSpec {
+  /** Number of steps (risers) in this flight. */
+  steps: number;
+  /** Turn direction at the top of this flight (omitted on the final flight). */
+  turn?: 'left' | 'right' | 'straight';
+  /**
+   * Corner geometry at the top of this flight (ignored on the final flight):
+   * - `'landing'` (default): rectangular flat landing slab.
+   * - `'winder'`: 90° diagonal kite-tread winder corner.
+   * - `'winder-180'`: 180° double-corner diagonal kite-tread winder turn.
+   */
+  corner?: 'landing' | 'winder' | 'winder-180';
+  /** Landing depth along the incoming flight direction in meters (default `width`). */
+  landingDepth?: number;
+  /** Number of diagonal kite treads inside a winder corner (default `3` for 90°, `6` for 180°). */
+  winderSteps?: number;
+}
+
+/** Author-time attachment frame exposed on `StaircaseGeometry.userData.frames`. */
+export interface StairFrame {
+  position: [number, number, number];
+  normal: [number, number, number];
+  up: [number, number, number];
+}
+
 /** Options for `THREE.Architecture.StaircaseGeometry`. */
 export interface StaircaseOptions {
-  mode?: 'straight' | 'l-shape' | 'u-shape' | 'spiral';
+  mode?:
+    | 'straight'
+    | 'l-shape'
+    | 'u-shape'
+    | 'spiral'
+    | 'multi-flight'
+    | 'winder-l'
+    | 'winder-u';
   turn?: 'left' | 'right';
   rise?: number;
   height?: number;
@@ -173,6 +206,16 @@ export interface StaircaseOptions {
   flightGap?: number;
   turns?: number;
   innerRadius?: number;
+  /** Arbitrary N-flight layout (used when `mode === 'multi-flight'` or provided directly). */
+  flights?: readonly StairFlightSpec[];
+  /** Default number of diagonal kite treads per winder corner (default `3` for 90°, `6` for 180°). */
+  winderSteps?: number;
+  /** Add a top landing slab (meters, or `true` for default `width`). Supported on `spiral` and linear/multi-flight modes. */
+  topLanding?: boolean | number;
+  /** Add watertight guard/handrails along flights, landings, winders, and spiral treads (default `false`). */
+  railings?: boolean;
+  /** Guardrail height above tread nosing / landing in meters (default `0.95`). */
+  railingHeight?: number;
   origin?: 'floor' | 'center';
 }
 
@@ -2829,11 +2872,111 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     return mergeRaw(parts);
   }
 
+  // Helper: build a watertight 90° diagonal kite-tread winder corner in local space
+  // Entry edge at z = 0, x ∈ [-w/2, +w/2]; turns toward `turnDir * (+X)` exiting at x = turnDir * w/2, z ∈ [0, w].
+  function buildWinder90(
+    steps: number,
+    y0: number,
+    riserH: number,
+    width: number,
+    treadT: number,
+    solid: boolean,
+    turnDir: number,
+  ): RawBufs[] {
+    const hW = width * 0.5;
+    const px = turnDir * hW;
+    const ox = -turnDir * hW;
+    const oz = width;
+    const angEps = 0.002;
+    const rIn = Math.min(0.02, width * 0.03);
+    const waist = solid ? Math.max(riserH * 1.35, treadT * 2.5) : treadT;
+    const parts: RawBufs[] = [];
+    for (let i = 0; i < steps; i++) {
+      const a0 = (i / steps) * (Math.PI * 0.5) + angEps;
+      const a1 = ((i + 1) / steps) * (Math.PI * 0.5) - angEps;
+      const d0 = width / Math.max(Math.cos(a0), Math.sin(a0));
+      const d1 = width / Math.max(Math.cos(a1), Math.sin(a1));
+      const pIn0: Pt2 = [px - turnDir * rIn * Math.cos(a0), -(rIn * Math.sin(a0))];
+      const pOut0: Pt2 = [px - turnDir * d0 * Math.cos(a0), -(d0 * Math.sin(a0))];
+      const pOut1: Pt2 = [px - turnDir * d1 * Math.cos(a1), -(d1 * Math.sin(a1))];
+      const pIn1: Pt2 = [px - turnDir * rIn * Math.cos(a1), -(rIn * Math.sin(a1))];
+      const poly: Pt2[] = [pIn0, pOut0];
+      if (a0 < Math.PI * 0.25 - 1e-4 && a1 > Math.PI * 0.25 + 1e-4) {
+        poly.push([ox, -oz]);
+      }
+      poly.push(pOut1, pIn1);
+      const yTop = y0 + (i + 1) * riserH;
+      const yBot = Math.min(yTop - 0.01, Math.max(0, yTop - waist));
+      parts.push(extrudeProfile(poly, [], yBot, yTop, 'y'));
+    }
+    return parts;
+  }
+
+  // Helper: build watertight guardrail posts + sloped/level top handrail between two 3D points
+  function buildRailingRun(
+    p0: [number, number, number],
+    p1: [number, number, number],
+    railH: number,
+    parts: RawBufs[],
+  ): void {
+    const dx = p1[0] - p0[0];
+    const dy = p1[1] - p0[1];
+    const dz = p1[2] - p0[2];
+    const L = Math.hypot(dx, dz);
+    if (L < 0.04) return;
+    const barW = 0.04;
+    const barH = 0.04;
+    const postW = 0.032;
+    const postInset = Math.min(0.18, 0.028 / L);
+    const nSegs = Math.max(1, Math.min(32, Math.ceil(L / 1.0)));
+    const ph = Math.max(0.1, railH - barH * 0.5 - 0.002);
+    for (let k = 0; k <= nSegs; k++) {
+      const t = postInset + (k / nSegs) * (1 - 2 * postInset);
+      parts.push(
+        buildBox(
+          p0[0] + dx * t,
+          p0[1] + dy * t + 0.001 + ph * 0.5,
+          p0[2] + dz * t,
+          postW,
+          ph,
+          postW,
+        ),
+      );
+    }
+    const barInset = Math.min(0.12, 0.006 / L);
+    const ax = p0[0] + dx * barInset;
+    const ay = p0[1] + dy * barInset;
+    const az = p0[2] + dz * barInset;
+    const bx = p0[0] + dx * (1 - barInset);
+    const by = p0[1] + dy * (1 - barInset);
+    const bz = p0[2] + dz * (1 - barInset);
+    const bL = Math.hypot(bx - ax, bz - az);
+    if (bL < 0.01) return;
+    const rotY = Math.atan2(bx - ax, bz - az);
+    const barPts: Pt2[] = [
+      [0, ay + railH - barH * 0.5],
+      [0, ay + railH + barH * 0.5],
+      [-bL, by + railH + barH * 0.5],
+      [-bL, by + railH - barH * 0.5],
+    ];
+    parts.push(
+      xformRaw(
+        extrudeProfile(barPts, [], -barW * 0.5, barW * 0.5, 'x'),
+        ax,
+        0,
+        az,
+        rotY,
+      ),
+    );
+  }
+
   // --- 2. StaircaseGeometry ---
   class StaircaseGeometry extends BufferGeometry {
     constructor(options: StaircaseOptions = {}) {
       super();
-      const mode = options.mode ?? 'straight';
+      const hasFlights =
+        Array.isArray(options.flights) && options.flights.length > 0;
+      const mode = options.mode ?? (hasFlights ? 'multi-flight' : 'straight');
       const turnDir = options.turn === 'left' ? -1 : 1;
       const rise = clamp(num(options.rise ?? options.height, 2.8), 0.2, 30);
       const width = clamp(num(options.width, 1.0), 0.3, 8);
@@ -2853,8 +2996,50 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       );
       const solid = options.solid !== false;
       const origin = options.origin ?? 'floor';
+      const addRailings = options.railings === true;
+      const railH = clamp(num(options.railingHeight, 0.95), 0.4, 1.5);
+      const topLandD =
+        options.topLanding === true
+          ? width
+          : typeof options.topLanding === 'number' && options.topLanding > 0
+            ? clamp(options.topLanding, 0.4, 6)
+            : 0;
+      const railOff = Math.max(0.05, width * 0.5 - 0.04);
 
+      const frames: Record<string, StairFrame> = {};
+      const mkFrame = (
+        px: number,
+        py: number,
+        pz: number,
+        nx: number,
+        nz: number,
+      ): StairFrame => {
+        const nl = Math.hypot(nx, nz) || 1;
+        return {
+          position: [px, py, pz],
+          normal: [nx / nl, 0, nz / nl],
+          up: [0, 1, 0],
+        };
+      };
+      const posePt = (
+        cx: number,
+        y: number,
+        cz: number,
+        h: number,
+        lx: number,
+        ly: number,
+        lz: number,
+      ): [number, number, number] => {
+        const c = Math.cos(h);
+        const s = Math.sin(h);
+        return [cx + lx * c + lz * s, y + ly, cz - lx * s + lz * c];
+      };
+
+      let totalSteps = spec.steps;
+      let riserHeight = spec.riserHeight;
+      let ibcCompliant = spec.ibcCompliant;
       let raw: RawBufs;
+
       if (mode === 'spiral') {
         const rIn = clamp(num(options.innerRadius, 0.1), 0.04, 4);
         const rOut = rIn + width;
@@ -2875,6 +3060,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         const rStepIn = rIn + 0.002;
         const sweep = stepAng * 1.08;
         const arcSegs = 6;
+        const railPts: Array<[number, number, number]> = [];
+        const rRail = rOut - 0.04;
         for (let i = 0; i < spec.steps; i++) {
           const a0 = turnDir > 0 ? i * stepAng : -(i * stepAng + sweep);
           const a1 = a0 + sweep;
@@ -2889,6 +3076,430 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           }
           const yTop = (i + 1) * spec.riserHeight;
           parts.push(extrudeProfile(sector, [], yTop - treadT, yTop, 'y'));
+          if (addRailings) {
+            const aMid = turnDir > 0 ? (i + 0.5) * stepAng : -(i + 0.5) * stepAng;
+            railPts.push([
+              rRail * Math.cos(aMid),
+              yTop,
+              -rRail * Math.sin(aMid),
+            ]);
+          }
+        }
+        const rMid = rIn + width * 0.5;
+        // Entry at a = 0: pos = (rMid, 0, 0), tangent in (x, -z) = (0, 0, -turnDir)
+        frames.bottom = mkFrame(rMid, 0, 0, 0, -turnDir);
+        const aEnd = turnDir > 0 ? spec.steps * stepAng : -spec.steps * stepAng;
+        const urX = Math.cos(aEnd);
+        const urV = Math.sin(aEnd);
+        const utX = -turnDir * urV;
+        const utV = turnDir * urX;
+        if (topLandD > 0) {
+          const landT = Math.min(rise, Math.max(treadT * 2, 0.12));
+          const off = 0.002;
+          const poly: Pt2[] = [
+            [rStepIn * urX + off * utX, rStepIn * urV + off * utV],
+            [rOut * urX + off * utX, rOut * urV + off * utV],
+            [
+              rOut * urX + (off + topLandD) * utX,
+              rOut * urV + (off + topLandD) * utV,
+            ],
+            [
+              rStepIn * urX + (off + topLandD) * utX,
+              rStepIn * urV + (off + topLandD) * utV,
+            ],
+          ];
+          parts.push(extrudeProfile(poly, [], rise - landT, rise, 'y'));
+          const topU = rMid * urX + (off + topLandD * 0.5) * utX;
+          const topV = rMid * urV + (off + topLandD * 0.5) * utV;
+          frames.top = mkFrame(topU, rise, -topV, utX, -utV);
+          if (addRailings) {
+            railPts.push([
+              rRail * urX + off * utX,
+              rise,
+              -(rRail * urV + off * utV),
+            ]);
+            railPts.push([
+              rRail * urX + (off + topLandD) * utX,
+              rise,
+              -(rRail * urV + (off + topLandD) * utV),
+            ]);
+          }
+        } else {
+          frames.top = mkFrame(
+            rMid * urX,
+            rise,
+            -rMid * urV,
+            utX,
+            -utV,
+          );
+        }
+        if (addRailings) {
+          for (let i = 0; i + 1 < railPts.length; i++) {
+            buildRailingRun(railPts[i], railPts[i + 1], railH, parts);
+          }
+        }
+        raw = mergeRaw(parts);
+      } else if (
+        mode === 'multi-flight' ||
+        mode === 'winder-l' ||
+        mode === 'winder-u'
+      ) {
+        // Resolve flight plan
+        let plan: StairFlightSpec[];
+        if (hasFlights) {
+          plan = options.flights!.slice(0, 16).map((f) => ({
+            steps: clamp(Math.round(num(f.steps, 4)), 1, MAX_ARCH_STEPS),
+            turn: f.turn,
+            corner: f.corner,
+            landingDepth: f.landingDepth,
+            winderSteps: f.winderSteps,
+          }));
+        } else if (mode === 'winder-l') {
+          const k = clamp(Math.round(num(options.winderSteps, 3)), 2, 8);
+          const rem = Math.max(2, spec.steps - k);
+          const s1 = Math.max(1, Math.floor(rem / 2));
+          const s2 = Math.max(1, rem - s1);
+          plan = [
+            {
+              steps: s1,
+              turn: turnDir < 0 ? 'left' : 'right',
+              corner: 'winder',
+              winderSteps: k,
+            },
+            {steps: s2},
+          ];
+        } else if (mode === 'winder-u') {
+          const k = clamp(Math.round(num(options.winderSteps, 6)), 4, 12);
+          const rem = Math.max(2, spec.steps - k);
+          const s1 = Math.max(1, Math.floor(rem / 2));
+          const s2 = Math.max(1, rem - s1);
+          plan = [
+            {
+              steps: s1,
+              turn: turnDir < 0 ? 'left' : 'right',
+              corner: 'winder-180',
+              winderSteps: k,
+            },
+            {steps: s2},
+          ];
+        } else {
+          // Default 3-flight multi-flight staircase with two 90° landings
+          const s1 = Math.max(1, Math.floor(spec.steps / 3));
+          const s2 = Math.max(1, Math.floor((spec.steps - s1) / 2));
+          const s3 = Math.max(1, spec.steps - s1 - s2);
+          const tName = turnDir < 0 ? 'left' : 'right';
+          plan = [
+            {steps: s1, turn: tName, corner: 'landing'},
+            {steps: s2, turn: tName, corner: 'landing'},
+            {steps: s3},
+          ];
+        }
+
+        // Count total steps across flights + winders
+        totalSteps = 0;
+        for (let fi = 0; fi < plan.length; fi++) {
+          totalSteps += plan[fi].steps;
+          if (fi + 1 < plan.length) {
+            const c = plan[fi].corner ?? 'landing';
+            if (c === 'winder') {
+              totalSteps += clamp(
+                Math.round(num(plan[fi].winderSteps ?? options.winderSteps, 3)),
+                2,
+                8,
+              );
+            } else if (c === 'winder-180') {
+              totalSteps += clamp(
+                Math.round(num(plan[fi].winderSteps ?? options.winderSteps, 6)),
+                4,
+                12,
+              );
+            }
+          }
+        }
+        totalSteps = Math.max(1, totalSteps);
+        riserHeight = rise / totalSteps;
+        const maxRiser = clamp(num(options.maxRiserHeight, 0.197), 0.1, 0.25);
+        ibcCompliant = riserHeight <= maxRiser + 1e-6 && spec.treadDepth >= 0.254 - 1e-6;
+        const effTreadT = clamp(treadT, 0.015, riserHeight * 0.8);
+
+        const parts: RawBufs[] = [];
+        let cx = 0;
+        let cy = 0;
+        let cz = 0;
+        let h = 0;
+        let landingIdx = 0;
+        frames.bottom = mkFrame(0, 0, 0, 0, 1);
+
+        for (let fi = 0; fi < plan.length; fi++) {
+          const fl = plan[fi];
+          const fSteps = fl.steps;
+          const run = fSteps * spec.treadDepth;
+          const fRise = fSteps * riserHeight;
+          const flightBuf = buildFlight(
+            fSteps,
+            riserHeight,
+            spec.treadDepth,
+            width,
+            effTreadT,
+            nosing,
+            solid,
+          );
+          parts.push(xformRaw(flightBuf, cx, cy, cz, h));
+          if (addRailings) {
+            for (const side of [-1, 1]) {
+              const p0 = posePt(cx, cy, cz, h, side * railOff, 0, 0);
+              const p1 = posePt(cx, cy, cz, h, side * railOff, fRise, run);
+              buildRailingRun(p0, p1, railH, parts);
+            }
+          }
+          // Advance turtle to end of flight
+          const endPt = posePt(cx, cy, cz, h, 0, fRise, run);
+          cx = endPt[0];
+          cy = endPt[1];
+          cz = endPt[2];
+
+          if (fi + 1 < plan.length) {
+            const corner = fl.corner ?? 'landing';
+            const fTurn = fl.turn ?? (turnDir < 0 ? 'left' : 'right');
+            const td = fTurn === 'left' ? -1 : fTurn === 'straight' ? 0 : 1;
+
+            if (corner === 'winder' && td !== 0) {
+              const k = clamp(
+                Math.round(num(fl.winderSteps ?? options.winderSteps, 3)),
+                2,
+                8,
+              );
+              const wParts = buildWinder90(
+                k,
+                cy,
+                riserHeight,
+                width,
+                effTreadT,
+                solid,
+                td,
+              );
+              for (const wp of wParts) parts.push(xformRaw(wp, cx, 0, cz, h));
+              const wRise = k * riserHeight;
+              if (addRailings) {
+                const oSide = -td;
+                const c0 = posePt(cx, cy, cz, h, oSide * railOff, 0, 0);
+                const cMid = posePt(
+                  cx,
+                  cy,
+                  cz,
+                  h,
+                  oSide * railOff,
+                  wRise * 0.5,
+                  width - 0.04,
+                );
+                const c1 = posePt(
+                  cx,
+                  cy,
+                  cz,
+                  h,
+                  td * railOff,
+                  wRise,
+                  width - 0.04,
+                );
+                buildRailingRun(c0, cMid, railH, parts);
+                buildRailingRun(cMid, c1, railH, parts);
+              }
+              const midPt = posePt(cx, cy, cz, h, 0, wRise * 0.5, width * 0.5);
+              h += td * Math.PI * 0.5;
+              frames[`landing_${landingIdx++}`] = mkFrame(
+                midPt[0],
+                midPt[1],
+                midPt[2],
+                Math.sin(h),
+                Math.cos(h),
+              );
+              const exitPt = posePt(
+                cx,
+                cy,
+                cz,
+                h - td * Math.PI * 0.5,
+                td * (width * 0.5 + 0.002),
+                wRise,
+                width * 0.5,
+              );
+              cx = exitPt[0];
+              cy = exitPt[1];
+              cz = exitPt[2];
+            } else if (corner === 'winder-180') {
+              const td180 = td === 0 ? turnDir : td;
+              const kTot = clamp(
+                Math.round(num(fl.winderSteps ?? options.winderSteps, 6)),
+                4,
+                12,
+              );
+              const k1 = Math.floor(kTot / 2);
+              const k2 = kTot - k1;
+              for (const kSub of [k1, k2]) {
+                const wParts = buildWinder90(
+                  kSub,
+                  cy,
+                  riserHeight,
+                  width,
+                  effTreadT,
+                  solid,
+                  td180,
+                );
+                for (const wp of wParts) parts.push(xformRaw(wp, cx, 0, cz, h));
+                const wRise = kSub * riserHeight;
+                if (addRailings) {
+                  const oSide = -td180;
+                  const c0 = posePt(cx, cy, cz, h, oSide * railOff, 0, 0);
+                  const cMid = posePt(
+                    cx,
+                    cy,
+                    cz,
+                    h,
+                    oSide * railOff,
+                    wRise * 0.5,
+                    width - 0.04,
+                  );
+                  const c1 = posePt(
+                    cx,
+                    cy,
+                    cz,
+                    h,
+                    td180 * railOff,
+                    wRise,
+                    width - 0.04,
+                  );
+                  buildRailingRun(c0, cMid, railH, parts);
+                  buildRailingRun(cMid, c1, railH, parts);
+                }
+                const exitPt = posePt(
+                  cx,
+                  cy,
+                  cz,
+                  h,
+                  td180 * (width * 0.5 + 0.002),
+                  wRise,
+                  width * 0.5,
+                );
+                cx = exitPt[0];
+                cy = exitPt[1];
+                cz = exitPt[2];
+                h += td180 * Math.PI * 0.5;
+              }
+              frames[`landing_${landingIdx++}`] = mkFrame(
+                cx,
+                cy - k2 * riserHeight * 0.5,
+                cz,
+                Math.sin(h),
+                Math.cos(h),
+              );
+            } else {
+              // Flat rectangular landing
+              const landD = Math.max(
+                width,
+                num(fl.landingDepth ?? options.landingDepth, width),
+              );
+              const landT = Math.min(cy, Math.max(effTreadT * 3, 0.16));
+              const landBuf = buildBox(
+                0,
+                cy - landT * 0.5,
+                0.001 + landD * 0.5,
+                width,
+                landT,
+                landD,
+              );
+              parts.push(xformRaw(landBuf, cx, 0, cz, h));
+              const lMid = posePt(cx, cy, cz, h, 0, 0, 0.001 + landD * 0.5);
+              if (addRailings) {
+                const z0 = 0.001;
+                const z1 = 0.001 + landD - 0.04;
+                if (td === 0) {
+                  for (const side of [-1, 1]) {
+                    buildRailingRun(
+                      posePt(cx, cy, cz, h, side * railOff, 0, z0),
+                      posePt(cx, cy, cz, h, side * railOff, 0, z1),
+                      railH,
+                      parts,
+                    );
+                  }
+                } else {
+                  const oSide = -td;
+                  buildRailingRun(
+                    posePt(cx, cy, cz, h, oSide * railOff, 0, z0),
+                    posePt(cx, cy, cz, h, oSide * railOff, 0, z1),
+                    railH,
+                    parts,
+                  );
+                  buildRailingRun(
+                    posePt(cx, cy, cz, h, oSide * railOff, 0, z1),
+                    posePt(cx, cy, cz, h, td * railOff, 0, z1),
+                    railH,
+                    parts,
+                  );
+                }
+              }
+              if (td === 0) {
+                frames[`landing_${landingIdx++}`] = mkFrame(
+                  lMid[0],
+                  lMid[1],
+                  lMid[2],
+                  Math.sin(h),
+                  Math.cos(h),
+                );
+                const exitPt = posePt(cx, cy, cz, h, 0, 0, 0.002 + landD);
+                cx = exitPt[0];
+                cy = exitPt[1];
+                cz = exitPt[2];
+              } else {
+                const nextH = h + td * Math.PI * 0.5;
+                frames[`landing_${landingIdx++}`] = mkFrame(
+                  lMid[0],
+                  lMid[1],
+                  lMid[2],
+                  Math.sin(nextH),
+                  Math.cos(nextH),
+                );
+                const exitPt = posePt(
+                  cx,
+                  cy,
+                  cz,
+                  h,
+                  td * (width * 0.5 + 0.002),
+                  0,
+                  0.001 + landD * 0.5,
+                );
+                cx = exitPt[0];
+                cy = exitPt[1];
+                cz = exitPt[2];
+                h = nextH;
+              }
+            }
+          }
+        }
+
+        if (topLandD > 0) {
+          const landT = Math.min(cy, Math.max(effTreadT * 3, 0.16));
+          const topBuf = buildBox(
+            0,
+            cy - landT * 0.5,
+            0.001 + topLandD * 0.5,
+            width,
+            landT,
+            topLandD,
+          );
+          parts.push(xformRaw(topBuf, cx, 0, cz, h));
+          if (addRailings) {
+            for (const side of [-1, 1]) {
+              buildRailingRun(
+                posePt(cx, cy, cz, h, side * railOff, 0, 0.001),
+                posePt(cx, cy, cz, h, side * railOff, 0, 0.001 + topLandD - 0.04),
+                railH,
+                parts,
+              );
+            }
+          }
+          const tMid = posePt(cx, cy, cz, h, 0, 0, 0.001 + topLandD * 0.5);
+          frames.top = mkFrame(tMid[0], tMid[1], tMid[2], Math.sin(h), Math.cos(h));
+        } else {
+          frames.top = mkFrame(cx, cy, cz, Math.sin(h), Math.cos(h));
         }
         raw = mergeRaw(parts);
       } else if (mode === 'l-shape' || mode === 'u-shape') {
@@ -2898,6 +3509,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         const landY = s1 * spec.riserHeight;
         const landT = Math.min(landY, Math.max(treadT * 3, 0.16));
         const run1 = s1 * spec.treadDepth;
+        const run2 = s2 * spec.treadDepth;
         const f1 = buildFlight(
           s1,
           spec.riserHeight,
@@ -2916,6 +3528,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           nosing,
           solid,
         );
+        const parts: RawBufs[] = [];
         if (mode === 'l-shape') {
           const landing = buildBox(
             0,
@@ -2925,18 +3538,64 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
             landT,
             landD,
           );
-          xformRaw(
-            f2,
-            turnDir * (width * 0.5 + 0.002),
-            landY,
-            run1 + 0.001 + landD * 0.5,
-            turnDir * Math.PI * 0.5,
-          );
-          raw = mergeRaw([f1, landing, f2]);
+          const f2X = turnDir * (width * 0.5 + 0.002);
+          const f2Z = run1 + 0.001 + landD * 0.5;
+          const h2 = turnDir * Math.PI * 0.5;
+          xformRaw(f2, f2X, landY, f2Z, h2);
+          parts.push(f1, landing, f2);
+          frames.bottom = mkFrame(0, 0, 0, 0, 1);
+          frames.landing_0 = mkFrame(0, landY, f2Z, turnDir, 0);
+          const topX = f2X + turnDir * run2;
+          if (topLandD > 0) {
+            const topBuf = buildBox(
+              0,
+              rise - landT * 0.5,
+              0.001 + topLandD * 0.5,
+              width,
+              landT,
+              topLandD,
+            );
+            parts.push(xformRaw(topBuf, topX, 0, f2Z, h2));
+            frames.top = mkFrame(
+              topX + turnDir * (0.001 + topLandD * 0.5),
+              rise,
+              f2Z,
+              turnDir,
+              0,
+            );
+          } else {
+            frames.top = mkFrame(topX, rise, f2Z, turnDir, 0);
+          }
+          if (addRailings) {
+            for (const side of [-1, 1]) {
+              buildRailingRun([side * railOff, 0, 0], [side * railOff, landY, run1], railH, parts);
+              buildRailingRun(
+                posePt(f2X, landY, f2Z, h2, side * railOff, 0, 0),
+                posePt(f2X, landY, f2Z, h2, side * railOff, rise - landY, run2),
+                railH,
+                parts,
+              );
+            }
+            const oSide = -turnDir;
+            buildRailingRun(
+              [oSide * railOff, landY, run1 + 0.001],
+              [oSide * railOff, landY, run1 + landD - 0.04],
+              railH,
+              parts,
+            );
+            buildRailingRun(
+              [oSide * railOff, landY, run1 + landD - 0.04],
+              [turnDir * railOff, landY, run1 + landD - 0.04],
+              railH,
+              parts,
+            );
+          }
         } else {
           const gap = clamp(num(options.flightGap, 0.12), 0.02, 2);
           const spanX = width * 2 + gap;
-          xformRaw(f1, -turnDir * (width + gap) * 0.5, 0, 0);
+          const x1 = -turnDir * (width + gap) * 0.5;
+          const x2 = turnDir * (width + gap) * 0.5;
+          xformRaw(f1, x1, 0, 0);
           const landing = buildBox(
             0,
             landY - landT * 0.5,
@@ -2945,19 +3604,103 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
             landT,
             landD,
           );
-          xformRaw(f2, turnDir * (width + gap) * 0.5, landY, run1, Math.PI);
-          raw = mergeRaw([f1, landing, f2]);
+          xformRaw(f2, x2, landY, run1, Math.PI);
+          parts.push(f1, landing, f2);
+          frames.bottom = mkFrame(x1, 0, 0, 0, 1);
+          frames.landing_0 = mkFrame(0, landY, run1 + 0.001 + landD * 0.5, 0, -1);
+          const topZ = run1 - run2;
+          if (topLandD > 0) {
+            const topBuf = buildBox(
+              x2,
+              rise - landT * 0.5,
+              topZ - 0.001 - topLandD * 0.5,
+              width,
+              landT,
+              topLandD,
+            );
+            parts.push(topBuf);
+            frames.top = mkFrame(x2, rise, topZ - 0.001 - topLandD * 0.5, 0, -1);
+          } else {
+            frames.top = mkFrame(x2, rise, topZ, 0, -1);
+          }
+          if (addRailings) {
+            for (const side of [-1, 1]) {
+              buildRailingRun(
+                [x1 + side * railOff, 0, 0],
+                [x1 + side * railOff, landY, run1],
+                railH,
+                parts,
+              );
+              buildRailingRun(
+                [x2 + side * railOff, landY, run1],
+                [x2 + side * railOff, rise, topZ],
+                railH,
+                parts,
+              );
+            }
+            const oX = spanX * 0.5 - 0.04;
+            const lZ1 = run1 + landD - 0.04;
+            buildRailingRun([-oX, landY, run1 + 0.001], [-oX, landY, lZ1], railH, parts);
+            buildRailingRun([-oX, landY, lZ1], [oX, landY, lZ1], railH, parts);
+            buildRailingRun([oX, landY, lZ1], [oX, landY, run1 + 0.001], railH, parts);
+          }
         }
+        raw = mergeRaw(parts);
       } else {
-        raw = buildFlight(
-          spec.steps,
-          spec.riserHeight,
-          spec.treadDepth,
-          width,
-          treadT,
-          nosing,
-          solid,
-        );
+        const parts: RawBufs[] = [
+          buildFlight(
+            spec.steps,
+            spec.riserHeight,
+            spec.treadDepth,
+            width,
+            treadT,
+            nosing,
+            solid,
+          ),
+        ];
+        const totalRun = spec.steps * spec.treadDepth;
+        frames.bottom = mkFrame(0, 0, 0, 0, 1);
+        if (topLandD > 0) {
+          const landT = Math.min(rise, Math.max(treadT * 3, 0.16));
+          parts.push(
+            buildBox(
+              0,
+              rise - landT * 0.5,
+              totalRun + 0.001 + topLandD * 0.5,
+              width,
+              landT,
+              topLandD,
+            ),
+          );
+          frames.top = mkFrame(
+            0,
+            rise,
+            totalRun + 0.001 + topLandD * 0.5,
+            0,
+            1,
+          );
+        } else {
+          frames.top = mkFrame(0, rise, totalRun, 0, 1);
+        }
+        if (addRailings) {
+          for (const side of [-1, 1]) {
+            buildRailingRun(
+              [side * railOff, 0, 0],
+              [side * railOff, rise, totalRun],
+              railH,
+              parts,
+            );
+            if (topLandD > 0) {
+              buildRailingRun(
+                [side * railOff, rise, totalRun + 0.001],
+                [side * railOff, rise, totalRun + topLandD - 0.04],
+                railH,
+                parts,
+              );
+            }
+          }
+        }
+        raw = mergeRaw(parts);
       }
 
       if (origin === 'center' && raw.pos.length >= 3) {
@@ -2978,24 +3721,28 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           if (z < minZ) minZ = z;
           if (z > maxZ) maxZ = z;
         }
-        xformRaw(
-          raw,
-          -(minX + maxX) * 0.5,
-          -(minY + maxY) * 0.5,
-          -(minZ + maxZ) * 0.5,
-        );
+        const offX = -(minX + maxX) * 0.5;
+        const offY = -(minY + maxY) * 0.5;
+        const offZ = -(minZ + maxZ) * 0.5;
+        xformRaw(raw, offX, offY, offZ);
+        for (const k of Object.keys(frames)) {
+          frames[k].position[0] += offX;
+          frames[k].position[1] += offY;
+          frames[k].position[2] += offZ;
+        }
       }
 
       applyBuffers(this, raw, 'StaircaseGeometry', {
         mode,
         turn: turnDir < 0 ? 'left' : 'right',
-        steps: spec.steps,
-        riserHeight: spec.riserHeight,
+        steps: totalSteps,
+        riserHeight,
         treadDepth: spec.treadDepth,
         rise,
         width,
-        ibcCompliant: spec.ibcCompliant,
+        ibcCompliant,
       });
+      this.userData.frames = frames;
     }
   }
 
