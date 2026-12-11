@@ -39,6 +39,10 @@ import {activateAR, launchQuickLook, launchSceneViewer} from '../src/three-xr';
 ensureCapabilityChecker();
 ThreeView.registerPlugin(environmentMapPlugin);
 ThreeView.registerPlugin(aiPlugin);
+ThreeLiveElement.registerRenderer(
+  'auto',
+  (container, canvas, opts) => new ThreeView(container, canvas, opts) as any,
+);
 
 /** Headless canvas with a no-op WebGL2 context (mirrors three_view_test.ts). */
 function makeMockCanvas(): HTMLCanvasElement {

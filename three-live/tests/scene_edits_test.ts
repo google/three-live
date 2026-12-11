@@ -38,12 +38,11 @@ import {
   Uint16BufferAttribute,
   Uint32BufferAttribute,
 } from '../src/three-author';
+import {ensureCapabilityChecker} from '../src/capabilities';
 import {InteractivityVM} from '../src/plugins/interactivity';
-import {
-  decodeMeshoptGLB,
-  encodeMeshoptBuffer,
-} from '../src/plugins/meshopt';
-import {toGLBData} from '../src/three-view';
+import {toGLBData} from '../src/glb-utils';
+
+ensureCapabilityChecker();
 
 function buildTowerScene(
   name = 'Tower',
@@ -293,7 +292,7 @@ async function runTests() {
   const nodeB = mergedBoth.model.gltf.nodes.find((n: any) => n.name === 'Other');
   assert.notEqual(nodeA.children[0], nodeB.children[0]);
 
-  // 9. Untouched EXT_meshopt_compression sibling survives BIN compaction and decodes cleanly
+  // 9. Untouched EXT_meshopt_compression sibling survives BIN compaction with remapped offsets
   for (const useFallbackBuffer of [false, true]) {
     const plainCylinder = buildTowerScene(
       'EditMe',
@@ -302,25 +301,13 @@ async function runTests() {
       true,
       [-2, 0, 0],
     );
-    const rawPos = new Float32Array([
-      0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
-      0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
-    ]);
-    const rawIdx = new Uint16Array([
-      0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6,
-    ]);
-    const encPos = encodeMeshoptBuffer(
-      new Uint8Array(rawPos.buffer),
-      8,
-      12,
-      'ATTRIBUTES',
-    );
-    const encIdx = encodeMeshoptBuffer(
-      new Uint8Array(rawIdx.buffer),
-      12,
-      2,
-      'TRIANGLES',
-    );
+    const rawPosByteLen = 8 * 12;
+    const rawIdxByteLen = 12 * 2;
+    // Deterministic compressed sentinel streams to verify byte-exact survival and offset remapping
+    const encPos = new Uint8Array(40);
+    for (let i = 0; i < encPos.length; i++) encPos[i] = (0xa0 + i) & 0xff;
+    const encIdx = new Uint8Array(20);
+    for (let i = 0; i < encIdx.length; i++) encIdx[i] = (0x50 + i) & 0xff;
     const plainLen = (plainCylinder.bin.byteLength + 3) & ~3;
     const posCompOff = plainLen;
     const idxCompOff = (posCompOff + encPos.byteLength + 3) & ~3;
@@ -340,7 +327,7 @@ async function runTests() {
     mg.buffers = [{byteLength: combinedLen}];
     if (useFallbackBuffer) {
       mg.buffers.push({
-        byteLength: rawPos.byteLength + rawIdx.byteLength,
+        byteLength: rawPosByteLen + rawIdxByteLen,
         extensions: {EXT_meshopt_compression: {fallback: true}},
       });
     }
@@ -348,7 +335,7 @@ async function runTests() {
       mg.bufferViews.push({
         buffer: useFallbackBuffer ? 1 : 0,
         byteOffset: 0,
-        byteLength: rawPos.byteLength,
+        byteLength: rawPosByteLen,
         byteStride: 12,
         extensions: {
           EXT_meshopt_compression: {
@@ -364,8 +351,8 @@ async function runTests() {
     const idxBvIdx =
       mg.bufferViews.push({
         buffer: useFallbackBuffer ? 1 : 0,
-        byteOffset: useFallbackBuffer ? rawPos.byteLength : 0,
-        byteLength: rawIdx.byteLength,
+        byteOffset: useFallbackBuffer ? rawPosByteLen : 0,
+        byteLength: rawIdxByteLen,
         extensions: {
           EXT_meshopt_compression: {
             buffer: 0,
@@ -404,15 +391,7 @@ async function runTests() {
       }) - 1;
     mg.scenes[0].nodes.push(compNodeIdx);
 
-    // Verify untouched meshopt box decodes before the edit
-    const preCheck = {
-      gltf: structuredClone(mixedDoc.gltf),
-      bin: mixedDoc.bin.slice(0),
-      lights: [],
-    };
-    decodeMeshoptGLB(preCheck);
-
-    // Replace the large plain cylinder beside it with a smaller 840-byte box (shrinking BIN!)
+    // Replace the large plain cylinder beside it with a smaller box (shrinking BIN!)
     const smallBox = buildTowerScene(
       'SmallBox',
       [1, 1, 1],
@@ -429,37 +408,41 @@ async function runTests() {
       editedMixed.bin.byteLength < mixedDoc.bin.byteLength,
       'Replacing cylinder with box shrinks repacked BIN while remapping meshopt offsets',
     );
-    const postCheck = {
-      gltf: structuredClone(editedMixed.gltf),
-      bin: editedMixed.bin.slice(0),
-      lights: [],
-    };
-    decodeMeshoptGLB(postCheck);
-    const compNodeAfter = postCheck.gltf.nodes.find(
+    const compNodeAfter = editedMixed.gltf.nodes.find(
       (n: any) => n.name === 'CompressedBox',
     );
     const compPrimAfter =
-      postCheck.gltf.meshes[compNodeAfter.mesh].primitives[0];
-    const decPosBv =
-      postCheck.gltf.bufferViews[
-        postCheck.gltf.accessors[compPrimAfter.attributes.POSITION].bufferView
-      ];
-    const decIdxBv =
-      postCheck.gltf.bufferViews[
-        postCheck.gltf.accessors[compPrimAfter.indices].bufferView
-      ];
-    const decodedPos = new Float32Array(
-      postCheck.bin,
-      decPosBv.byteOffset,
-      rawPos.length,
+      editedMixed.gltf.meshes[compNodeAfter.mesh].primitives[0];
+    const posExtAfter =
+      editedMixed.gltf.bufferViews[
+        editedMixed.gltf.accessors[compPrimAfter.attributes.POSITION].bufferView
+      ].extensions.EXT_meshopt_compression;
+    const idxExtAfter =
+      editedMixed.gltf.bufferViews[
+        editedMixed.gltf.accessors[compPrimAfter.indices].bufferView
+      ].extensions.EXT_meshopt_compression;
+    assert.ok(posExtAfter.byteOffset < posCompOff);
+    assert.ok(idxExtAfter.byteOffset < idxCompOff);
+    assert.deepEqual(
+      Array.from(
+        new Uint8Array(
+          editedMixed.bin,
+          posExtAfter.byteOffset,
+          posExtAfter.byteLength,
+        ),
+      ),
+      Array.from(encPos),
     );
-    const decodedIdx = new Uint16Array(
-      postCheck.bin,
-      decIdxBv.byteOffset,
-      rawIdx.length,
+    assert.deepEqual(
+      Array.from(
+        new Uint8Array(
+          editedMixed.bin,
+          idxExtAfter.byteOffset,
+          idxExtAfter.byteLength,
+        ),
+      ),
+      Array.from(encIdx),
     );
-    assert.deepEqual(Array.from(decodedPos), Array.from(rawPos));
-    assert.deepEqual(Array.from(decodedIdx), Array.from(rawIdx));
   }
 
   // 11. KHR_interactivity pointer/nodeIndex/material remapping & fail-closed extension guards

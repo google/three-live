@@ -22,7 +22,7 @@ import THREE, {
   getAuthorWarnings,
 } from '../src/three-author';
 import {sceneToGLB} from '../src/three-convert';
-import {parseGLB} from '../src/three-view';
+import {parseGLB} from '../src/glb-utils';
 import {installTslExtension} from '../src/tsl/author';
 import {
   evaluateTslGraphCpu,

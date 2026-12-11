@@ -27,6 +27,10 @@ import {ThreeView} from '../src/three-view';
 
 ThreeView.registerPlugin(hotspotPlugin);
 ThreeView.registerPlugin(environmentMapPlugin);
+ThreeLiveElement.registerRenderer(
+  'auto',
+  (container, canvas, opts) => new ThreeView(container, canvas, opts) as any,
+);
 
 let passed = 0;
 let failed = 0;

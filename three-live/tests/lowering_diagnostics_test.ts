@@ -21,7 +21,7 @@ import {
   sceneToUSDZ,
 } from '../src/three-convert';
 import {createHeadlessThreeNamespace} from '../src/three-sandbox-wrappers';
-import {parseGLB} from '../src/three-view';
+import {parseGLB} from '../src/glb-utils';
 
 let passed = 0;
 let failed = 0;

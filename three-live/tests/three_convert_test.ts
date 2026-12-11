@@ -31,7 +31,7 @@ import THREE, {
 } from '../src/three-author';
 import {registerPlugin} from '../src/plugin';
 import {cadPlugin} from '../src/plugins/cad';
-import {parseGLB} from '../src/three-view';
+import {parseGLB} from '../src/glb-utils';
 import {
   buildUSDZZip,
   calculateCRC32,

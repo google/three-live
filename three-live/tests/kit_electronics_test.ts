@@ -32,7 +32,7 @@ import {
   Vector3,
 } from '../src/three-author';
 import {getSharedRegistry} from '../src/plugin';
-import {parseGLB} from '../src/three-view';
+import {parseGLB} from '../src/glb-utils';
 
 let passed = 0;
 let failed = 0;

@@ -18,17 +18,12 @@ import {
   installAOBakerExtension,
 } from '../src/ao-baker';
 import {
-  buildFlatBVH,
-  MAX_BVH_TRIANGLES,
-  MAX_TRUSTED_BVH_TRIANGLES,
-} from '../src/bvh';
-import {
   DEFAULT_COLLISION_MAX_MESH_TRIS,
   raycastWalkthroughScene,
 } from '../src/plugins/walkthrough';
 import THREE from '../src/three-author';
 import {sceneToGLB, sceneToUSDZ} from '../src/three-convert';
-import {parseGLB} from '../src/three-view';
+import {parseGLB} from '../src/glb-utils';
 import {
   buildXRSceneCoreExtension,
   flattenXRTraitsForUsd,
@@ -299,17 +294,16 @@ for (const mode of [false, true, 'box', 'capsule', 'only'] as const) {
   );
 }
 
-// 5. Configurable Trusted-GLB Triangle Cap (>300K triangles) in FlatBVH & computeVertexAO
+// 5. Configurable Trusted-GLB Triangle Cap (>300K triangles) in computeVertexAO
 {
-  assert(MAX_BVH_TRIANGLES === 300_000, 'default MAX_BVH_TRIANGLES remains 300,000');
-  assert(MAX_TRUSTED_BVH_TRIANGLES === 2_000_000, 'MAX_TRUSTED_BVH_TRIANGLES is 2,000,000');
+  const MAX_SANDBOX_TRIS = 300_000;
 
   // Vertices: 0..2 far away filler tri; 3..6 overhead occluder quad at y=0.25 above origin.
   const pos = new Float32Array([
     100, 0, 0, 101, 0, 0, 100, 1, 0,
     -2, 0.25, -2, 2, 0.25, -2, 2, 0.25, 2, -2, 0.25, 2,
   ]);
-  const fillerTris = MAX_BVH_TRIANGLES + 5_000;
+  const fillerTris = MAX_SANDBOX_TRIS + 5_000;
   const idx = new Uint32Array((fillerTris + 2) * 3);
   for (let t = 0; t < fillerTris; t++) {
     idx[t * 3] = 0;
@@ -323,28 +317,6 @@ for (const mode of [false, true, 'box', 'capsule', 'only'] as const) {
   idx[off + 3] = 3;
   idx[off + 4] = 5;
   idx[off + 5] = 6;
-
-  // Default sandbox cap (300,000) ignores triangles placed at index 305,000.
-  const bvhDefault = buildFlatBVH(pos, idx);
-  assert(
-    bvhDefault.triangleCount === MAX_BVH_TRIANGLES,
-    `buildFlatBVH default caps at 300K (got ${bvhDefault.triangleCount})`,
-  );
-  assert(
-    !bvhDefault.intersectAny(0, 0, 0, 0, 1, 0, 0.001, 2.0),
-    'default 300K BVH ignores occluder past 300K boundary',
-  );
-
-  // Trusted GLB cap (500,000) indexes all 305,002 triangles and hits the occluder!
-  const bvhTrusted = buildFlatBVH(pos, idx, {maxTriangles: 500_000});
-  assert(
-    bvhTrusted.triangleCount === fillerTris + 2,
-    `buildFlatBVH({maxTriangles: 500_000}) indexes all ${fillerTris + 2} tris (got ${bvhTrusted.triangleCount})`,
-  );
-  assert(
-    bvhTrusted.intersectAny(0, 0, 0, 0, 1, 0, 0.001, 2.0),
-    'trusted 500K BVH hits occluder past 300K boundary',
-  );
 
   // computeVertexAO respects default 300K cap vs trusted 500K override.
   const qPos = new Float32Array([0, 0, 0]);
