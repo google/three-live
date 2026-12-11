@@ -125,28 +125,82 @@ web, and CLI targets:
     `three-live/sandbox` and `three-live/r3f` (`useSandboxedScene`,
     `<SandboxedScene>`) to execute untrusted or AI-generated scripts inside your
     own Three.js or R3F `<Canvas>` alongside Drei and custom post-processing, or
-    drop in the `<three-live>` / `<xr-live>` web components with opt-in plugins
-    for CAD CSG, domain kits, lighting, animation, TSL shaders, AI editing, and
-    WebXR.
+    drop in the `<three-live>` / `<xr-live>` web components (powered by official
+    Three.js `r171` via `ThreeJsView`, with opt-in plugins for CAD CSG, domain
+    kits, physical daylight, `three-gpu-pathtracer`, animation, TSL shaders, AI
+    editing, and WebXR).
+
+---
+
+## When to use Three-Live vs. other tools {#when-to-use}
+
+Developers evaluating Three-Live usually ask two sharp questions first:
+
+1.  **"Why sandbox and compile Three.js client-side instead of compiling on a
+    server and sending a static `.glb`?"**
+    For **static assets** or one-shot generation where a user is already waiting
+    for an LLM, compiling ahead of time and serving static `.glb` / `.usdz`
+    files is simpler—and `three-live-cli` supports that server/CI workflow
+    directly (no headless Chrome or GPU needed). Client-side sandboxing and
+    on-device compilation pay off when:
+    *   **Users or an LLM generate and edit 3D live inside a production web / R3F
+        app** ("Claude Artifacts / Canvas for 3D" or UGC widgets): running
+        untrusted code in the main thread is an XSS/DoS risk; running it on a
+        server means operating an untrusted-code sandbox fleet and shipping
+        multi-MB GLBs on every edit; an opaque `<iframe>` breaks host
+        `THREE.Scene` / React state / raycasting integration.
+        `three-live/sandbox` hydrates validated scenes straight into your host
+        `THREE` with zero server compute.
+    *   **Users drag interactive parametric controls** (dimensions, gear teeth,
+        cabinet runs, finish presets): client-side recompilation takes tens of
+        milliseconds, works offline, and avoids per-drag server round-trips.
+    *   **You target native iOS, visionOS, or Android apps:** Mobile apps can't
+        drop a browser `<iframe>` into RealityKit or Filament, and server-side
+        `.usdz` pipelines are heavy. Shipping a ~3 KB script update to the
+        device and compiling natively in-process beats transferring 5–15 MB
+        `.glb`/`.usdz` blobs on every turn.
+2.  **"LLMs already write good Three.js—why do MCP tools and Domain Kits
+    matter?"**
+    Frontier models know Three.js *syntax*, not spatial geometry. Left alone,
+    they routinely produce valid code with floating parts, clipping doors,
+    wrong scale, crude primitive approximations for real-world parts, and no
+    `.usdz` export. `three-live-cli mcp` closes that gap without requiring a
+    browser or GPU—giving agents headless multi-angle renders, reference-image
+    silhouette diffs, geometric overlap/bounds checks, verified `.glb`/`.usdz`
+    export, and watertight parametric domain kits (`THREE.Mechanical`,
+    `THREE.Architecture`, `THREE.Industrial`, `THREE.Science`,
+    `THREE.Electronics`, `THREE.Interior`) so 500 lines of hallucinated trig
+    become 20 lines of accurate geometry.
+
+### Quick decision guide {#decision-guide}
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| Your scenario | Recommended approach |
+| :--- | :--- |
+| **Static, artist-authored `.glb` / `.usdz` on the web** | Use [`<model-viewer>`](https://github.com/google/model-viewer) or vanilla Three.js `GLTFLoader`. |
+| **Coding agent or server pipeline producing static `.glb` / `.usdz`** | Use **`three-live-cli` (CLI / MCP)** + **Domain Kits** at build/server time (no Chrome/GPU), then serve static `.glb` / `.usdz` files from a CDN. |
+| **Live AI-generated / UGC Three.js or interactive configurators in a web / R3F app** | Use **`three-live/sandbox`** / **`three-live/r3f`** (or `<three-live>`) for isolated Worker/iframe execution hydrated into your host `THREE.Scene`. |
+| **Live, parametric, or AI-edited 3D / XR in a native Android, iOS, or visionOS app** | Use **Three-Live's native SDKs** (`ThreeCompiler` → Filament / Jetpack XR / RealityKit / `.usdz`) with no WebView and no server-side USDZ farm. |
+| **Large-scale game (GB streamed worlds, custom compute loops, consoles)** | Use a full game engine (Unity, Unreal, or Godot). |
+<!-- mdformat on -->
 
 ---
 
 ## Architectural comparison {#comparison}
 
-The following table compares four approaches to delivering 3D and XR content
+The following table compares five approaches to delivering 3D and XR content
 across Android, iOS, visionOS, and web platforms:
 
 <!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
-| Dimension | Imperative browser scene graphs (for example, raw Three.js) | Static 3D asset viewers (for example, `<model-viewer>` or Quick Look) | Compiled game engine toolchains (C# or C++ IDE pipelines) | Three-Live |
-| :--- | :--- | :--- | :--- | :--- |
-| **Primary input** | Imperative JS coupled to the browser DOM and WebGL | Pre-baked static `.glb` and `.usdz` files | Engine project files, C# or C++ scripts, and binary assets | Declarative HTML and sandboxed Three.js scripts (plus `.glb`) |
-| **LLM and agent workflow** | Familiar syntax, but no built-in spatial linter, headless diff, or sandbox | LLMs can't directly emit binary `.glb` buffers | Requires editor socket plugins and multi-step compilation | Standard Three.js syntax with an MCP server, spatial linter, silhouette diff, and automated repair |
-| **Untrusted script safety** | Runs on the main thread with full DOM and network access | Safe (parses static asset data only) | Not designed to evaluate untrusted runtime scripts | Isolated Rust Boa or Web Worker sandbox with resource caps, explicit capability gating, and compile-before-swap |
-| **Native Android, iOS, and visionOS** | Browser or WebView only (unless you build custom native bridges) | Web viewer with mobile AR handoff | Native binaries built offline through an editor toolchain | No WebView required: on-device Rust compiler and kernels targeting Filament, Jetpack XR, RealityKit, and `.usdz` |
-| **Parametric parts & domain kits** | Basic primitives only; domain geometry built ad hoc | Pre-authored static meshes only | Asset-store meshes or custom editor plugins | Watertight 2-manifold domain kits (mechanical, architecture, industrial, science, electronics, interior) usable in vanilla Three.js or sandbox |
-| **Spatial XR, physics, and interactivity** | Manual WebXR, physics, and interaction wiring; no native mobile XR parity | Mobile AR placement only; no runtime physics or spatial scripting | Full native XR and physics via platform-specific engine builds | Declarative `userData.xr` traits, `KHR_interactivity`, and rigid-body physics shared across WebXR, Jetpack XR, and RealityKit |
-| **Procedural shaders** | Browser-only GLSL, WGSL, or TSL | Static textures and standard PBR scalar parameters | Engine-specific shader graphs compiled offline | Loop-free `THREE.TSL` graph lowered to Filament, `.usdz` MaterialX, WebGL2, WebGPU, and CPU |
-| **Runtime AI editing** | Requires custom prompt, validation, and undo pipelines | Not supported for static assets | Requires a custom runtime scripting and validation layer | Built-in `editScene` (with undo), `compileFromImage` (with ARCore and RoomPlan priors), and `selectByVoice` |
+| Dimension | Raw browser Three.js | Server-compiled static `.glb` / `.usdz` | Static asset viewers (`<model-viewer>` / Quick Look) | Compiled game engines (Unity / Unreal) | Three-Live |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Primary input** | Imperative JS coupled to browser DOM & WebGL | Server-baked `.glb` / `.usdz` blobs | Pre-authored static `.glb` and `.usdz` files | Engine project files, C#/C++, binary assets | Sandboxed Three.js scripts (plus `.glb`, `.usdz`, `.spz`) |
+| **LLM & coding-agent loop** | Familiar syntax, but spatially blind (no linter, headless render, or sandbox) | Works for one-shot generation; requires running headless Chrome/GPU or USD servers | LLMs can't emit binary `.glb` buffers directly | Requires editor socket plugins and heavy builds | Standard Three.js + single-binary MCP server (CPU quad-render, silhouette diff, spatial linter, no GPU) |
+| **Untrusted script safety** | Main thread with full DOM & network access | Safe on client (you operate server sandboxes instead) | Safe (static asset data only) | Not built for untrusted runtime scripts | Isolated Rust `Boa` or Web Worker/iframe sandbox with resource caps, capability gating, and compile-before-swap |
+| **Live parametric edits & payload size** | Fast in-browser, unsafe for untrusted scripts | Server round-trip + multi-MB `.glb`/`.usdz` transfer per edit | Static only | Requires recompilation or custom runtime scripting | Instant on-device recompile; ~3 KB script diffs instead of multi-MB binary transfers |
+| **Native Android, iOS, and visionOS** | Browser or WebView only | Requires maintaining both `.glb` and `.usdz` server pipelines; static playback | Web viewer + static OS AR handoff | Full native binaries via platform-specific IDE builds | No WebView: on-device Rust compiler targeting Filament, Jetpack XR, RealityKit, and `.usdz` |
+| **Parametric parts & domain kits** | Basic primitives only | Whatever your server generator builds | Pre-authored meshes only | Asset-store meshes or editor plugins | 6 watertight 2-manifold domain kits usable in vanilla Three.js, CLI, or sandbox |
+| **Spatial XR, physics, and interactivity** | Manual WebXR wiring; no native mobile XR parity | Static meshes unless wired separately per platform | Mobile AR placement only | Full native XR & physics per engine | Declarative `userData.xr`, `KHR_interactivity`, and 60 Hz physics shared across WebXR, Jetpack XR, and RealityKit |
 <!-- mdformat on -->
 
 ---
@@ -155,10 +209,12 @@ across Android, iOS, visionOS, and web platforms:
 
 Another tool may be a better fit in the following situations:
 
-*   **You only display static, artist-authored 3D models on the web.** If you
-    don't need procedural generation, runtime AI editing, CAD CSG, spatial
-    physics, or native Android and iOS SDK parity, a static `.glb` viewer (or
-    Three-Live's `three-live-viewer.min.js`) is sufficient.
+*   **You only display static, pre-baked 3D models on the web.** If you don't
+    need live script execution, runtime AI editing, parametric domain kits, or
+    native Android/iOS SDK parity, a static `.glb` viewer such as
+    `<model-viewer>` or vanilla Three.js `GLTFLoader` is simpler. (You can still
+    use `three-live-cli` in CI or on a server to verify and bake those `.glb` /
+    `.usdz` assets without Chrome or a GPU.)
 *   **You're building a large-scale game.** If your project requires gigabytes
     of streamed world assets, custom multi-pass compute shaders with arbitrary
     loops, navmesh pathfinding, or console build pipelines, we recommend a full
