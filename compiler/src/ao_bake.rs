@@ -651,13 +651,564 @@ fn native_ao_bake(_this: &JsValue, args: &[JsValue], context: &mut Context) -> J
     Ok(JsValue::from(typed))
 }
 
-/// Registers `__three_live_native_ao_bake__` on the Boa global object.
+/// Computes deterministic per-vertex AO + 1-bounce diffuse & emissive irradiance
+/// (packed as `[ao, irr_r, irr_g, irr_b]` per query vertex) against world-space
+/// occluders `(occ_pos, occ_idx)` with per-triangle `tri_albedo` and `tri_emissive`.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_vertex_irradiance_native(
+    occ_pos: &[f32],
+    occ_idx: &[u32],
+    tri_albedo: &[f32],
+    tri_emissive: &[f32],
+    query_pos: &[f32],
+    query_norm: &[f32],
+    samples: u32,
+    radius: f32,
+    bias: f32,
+    sun_dir: [f32; 3],
+    sun_color: [f32; 3],
+    sky_color: [f32; 3],
+    bounce_intensity: f32,
+    emissive_boost: f32,
+) -> Vec<f32> {
+    compute_vertex_irradiance_native_with_limits(
+        occ_pos,
+        occ_idx,
+        tri_albedo,
+        tri_emissive,
+        query_pos,
+        query_norm,
+        samples,
+        radius,
+        bias,
+        sun_dir,
+        sun_color,
+        sky_color,
+        bounce_intensity,
+        emissive_boost,
+        MAX_BVH_TRIANGLES,
+        SECURITY_3D_MAX_VERTICES,
+    )
+}
+
+/// Computes deterministic per-vertex AO + 1-bounce diffuse & emissive irradiance
+/// with caller-configured triangle and query-vertex caps.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_vertex_irradiance_native_with_limits(
+    occ_pos: &[f32],
+    occ_idx: &[u32],
+    tri_albedo: &[f32],
+    tri_emissive: &[f32],
+    query_pos: &[f32],
+    query_norm: &[f32],
+    samples: u32,
+    radius: f32,
+    bias: f32,
+    sun_dir: [f32; 3],
+    sun_color: [f32; 3],
+    sky_color: [f32; 3],
+    bounce_intensity: f32,
+    emissive_boost: f32,
+    max_triangles: usize,
+    max_query_vertices: usize,
+) -> Vec<f32> {
+    let tri_cap = max_triangles.clamp(1, MAX_TRUSTED_BVH_TRIANGLES);
+    let q_cap = max_query_vertices.clamp(1, MAX_TRUSTED_BVH_TRIANGLES);
+    let q_count = (query_pos.len() / 3).min(query_norm.len() / 3).min(q_cap);
+    let mut out = vec![0.0f32; q_count * 4];
+    for q in 0..q_count {
+        out[q * 4] = 1.0;
+        out[q * 4 + 1] = sky_color[0].max(0.0);
+        out[q * 4 + 2] = sky_color[1].max(0.0);
+        out[q * 4 + 3] = sky_color[2].max(0.0);
+    }
+    if q_count == 0 || occ_pos.len() < 9 || occ_idx.len() < 3 {
+        return out;
+    }
+
+    let s_count = samples.clamp(4, 128) as usize;
+    let rad = if radius.is_finite() { radius.clamp(0.05, 10.0) } else { 0.6 };
+    let ray_bias =
+        if bias.is_finite() { bias.clamp(1e-5, rad * 0.25) } else { (rad * 0.01).max(0.002) };
+    let b_int = if bounce_intensity.is_finite() { bounce_intensity.clamp(0.0, 2.0) } else { 0.75 };
+    let e_boost = if emissive_boost.is_finite() { emissive_boost.clamp(0.0, 4.0) } else { 1.0 };
+
+    let s_len =
+        (sun_dir[0] * sun_dir[0] + sun_dir[1] * sun_dir[1] + sun_dir[2] * sun_dir[2]).sqrt();
+    let sdir = if s_len > 1e-6 && s_len.is_finite() {
+        [sun_dir[0] / s_len, sun_dir[1] / s_len, sun_dir[2] / s_len]
+    } else {
+        [0.45, 0.82, 0.35]
+    };
+    let scol = [sun_color[0].max(0.0), sun_color[1].max(0.0), sun_color[2].max(0.0)];
+    let sky = [sky_color[0].max(0.0), sky_color[1].max(0.0), sky_color[2].max(0.0)];
+
+    let v_count = occ_pos.len() / 3;
+    let raw_tris = (occ_idx.len() / 3).min(tri_cap);
+    let mut tris = Vec::with_capacity(raw_tris);
+    let mut tri_rad: Vec<[f32; 3]> = Vec::with_capacity(raw_tris);
+
+    for t in 0..raw_tris {
+        let i0 = occ_idx[t * 3] as usize;
+        let i1 = occ_idx[t * 3 + 1] as usize;
+        let i2 = occ_idx[t * 3 + 2] as usize;
+        if i0 >= v_count || i1 >= v_count || i2 >= v_count {
+            continue;
+        }
+        let x0 = occ_pos[i0 * 3];
+        let y0 = occ_pos[i0 * 3 + 1];
+        let z0 = occ_pos[i0 * 3 + 2];
+        let x1 = occ_pos[i1 * 3];
+        let y1 = occ_pos[i1 * 3 + 1];
+        let z1 = occ_pos[i1 * 3 + 2];
+        let x2 = occ_pos[i2 * 3];
+        let y2 = occ_pos[i2 * 3 + 1];
+        let z2 = occ_pos[i2 * 3 + 2];
+        if !(x0.is_finite()
+            && y0.is_finite()
+            && z0.is_finite()
+            && x1.is_finite()
+            && y1.is_finite()
+            && z1.is_finite()
+            && x2.is_finite()
+            && y2.is_finite()
+            && z2.is_finite())
+        {
+            continue;
+        }
+        let e1 = [x1 - x0, y1 - y0, z1 - z0];
+        let e2 = [x2 - x0, y2 - y0, z2 - z0];
+        let nx = e1[1] * e2[2] - e1[2] * e2[1];
+        let ny = e1[2] * e2[0] - e1[0] * e2[2];
+        let nz = e1[0] * e2[1] - e1[1] * e2[0];
+        let nlen = (nx * nx + ny * ny + nz * nz).sqrt();
+        if nlen <= 1e-10 {
+            continue;
+        }
+        let tnorm = [nx / nlen, ny / nlen, nz / nlen];
+        let alb = if t * 3 + 2 < tri_albedo.len() {
+            [
+                tri_albedo[t * 3].clamp(0.0, 1.0),
+                tri_albedo[t * 3 + 1].clamp(0.0, 1.0),
+                tri_albedo[t * 3 + 2].clamp(0.0, 1.0),
+            ]
+        } else {
+            [0.8, 0.8, 0.8]
+        };
+        let em = if t * 3 + 2 < tri_emissive.len() {
+            [
+                tri_emissive[t * 3].max(0.0),
+                tri_emissive[t * 3 + 1].max(0.0),
+                tri_emissive[t * 3 + 2].max(0.0),
+            ]
+        } else {
+            [0.0, 0.0, 0.0]
+        };
+        let ndotl = (tnorm[0] * sdir[0] + tnorm[1] * sdir[1] + tnorm[2] * sdir[2]).abs().min(1.0);
+        let bounce_r = em[0] * e_boost + alb[0] * scol[0] * ndotl;
+        let bounce_g = em[1] * e_boost + alb[1] * scol[1] * ndotl;
+        let bounce_b = em[2] * e_boost + alb[2] * scol[2] * ndotl;
+
+        tris.push(TriPrecomp {
+            v0: [x0, y0, z0],
+            e1,
+            e2,
+            bmin: [x0.min(x1).min(x2), y0.min(y1).min(y2), z0.min(z1).min(z2)],
+            bmax: [x0.max(x1).max(x2), y0.max(y1).max(y2), z0.max(z1).max(z2)],
+            centroid: [
+                (x0 + x1 + x2) * (1.0 / 3.0),
+                (y0 + y1 + y2) * (1.0 / 3.0),
+                (z0 + z1 + z2) * (1.0 / 3.0),
+            ],
+        });
+        tri_rad.push([bounce_r, bounce_g, bounce_b]);
+    }
+
+    let tri_count = tris.len();
+    if tri_count == 0 {
+        return out;
+    }
+
+    // Build flat SAH BVH identically to compute_vertex_ao_native_with_limits.
+    let mut order: Vec<usize> = (0..tri_count).collect();
+    let mut nodes: Vec<BvhNode> = Vec::with_capacity(tri_count * 2);
+    nodes.push(BvhNode {
+        bmin: [0.0; 3],
+        bmax: [0.0; 3],
+        left_first: 0,
+        tri_count: tri_count as u32,
+    });
+
+    let mut build_stack: Vec<(usize, usize, usize, usize)> = vec![(0, 0, tri_count, 0)];
+    while let Some((node_idx, start, count, depth)) = build_stack.pop() {
+        let mut bmin = [f32::INFINITY; 3];
+        let mut bmax = [f32::NEG_INFINITY; 3];
+        let mut cmin = [f32::INFINITY; 3];
+        let mut cmax = [f32::NEG_INFINITY; 3];
+        for &ti in &order[start..start + count] {
+            let tr = &tris[ti];
+            for a in 0..3 {
+                bmin[a] = bmin[a].min(tr.bmin[a]);
+                bmax[a] = bmax[a].max(tr.bmax[a]);
+                cmin[a] = cmin[a].min(tr.centroid[a]);
+                cmax[a] = cmax[a].max(tr.centroid[a]);
+            }
+        }
+        nodes[node_idx].bmin = bmin;
+        nodes[node_idx].bmax = bmax;
+        if count <= LEAF_MAX_TRIS || depth >= MAX_BVH_DEPTH {
+            nodes[node_idx].left_first = start as u32;
+            nodes[node_idx].tri_count = count as u32;
+            continue;
+        }
+        let mut best_axis = 0usize;
+        let mut best_split = 0.0f32;
+        let mut best_cost = f32::INFINITY;
+        for axis in 0..3 {
+            let ext = cmax[axis] - cmin[axis];
+            if ext < 1e-6 {
+                continue;
+            }
+            let inv_ext = (SAH_BINS as f32) / ext;
+            let mut bin_counts = [0usize; SAH_BINS];
+            let mut bin_min = [[f32::INFINITY; 3]; SAH_BINS];
+            let mut bin_max = [[f32::NEG_INFINITY; 3]; SAH_BINS];
+            for &ti in &order[start..start + count] {
+                let tr = &tris[ti];
+                let b = (((tr.centroid[axis] - cmin[axis]) * inv_ext) as usize).min(SAH_BINS - 1);
+                bin_counts[b] += 1;
+                for a in 0..3 {
+                    bin_min[b][a] = bin_min[b][a].min(tr.bmin[a]);
+                    bin_max[b][a] = bin_max[b][a].max(tr.bmax[a]);
+                }
+            }
+            for s in 1..SAH_BINS {
+                let mut lc = 0usize;
+                let mut lmin = [f32::INFINITY; 3];
+                let mut lmax = [f32::NEG_INFINITY; 3];
+                for b in 0..s {
+                    lc += bin_counts[b];
+                    for a in 0..3 {
+                        lmin[a] = lmin[a].min(bin_min[b][a]);
+                        lmax[a] = lmax[a].max(bin_max[b][a]);
+                    }
+                }
+                let rc = count - lc;
+                if lc == 0 || rc == 0 {
+                    continue;
+                }
+                let mut rmin = [f32::INFINITY; 3];
+                let mut rmax = [f32::NEG_INFINITY; 3];
+                for b in s..SAH_BINS {
+                    for a in 0..3 {
+                        rmin[a] = rmin[a].min(bin_min[b][a]);
+                        rmax[a] = rmax[a].max(bin_max[b][a]);
+                    }
+                }
+                let area = |mn: [f32; 3], mx: [f32; 3]| -> f32 {
+                    let dx = (mx[0] - mn[0]).max(0.0);
+                    let dy = (mx[1] - mn[1]).max(0.0);
+                    let dz = (mx[2] - mn[2]).max(0.0);
+                    dx * dy + dy * dz + dz * dx
+                };
+                let cost = (lc as f32) * area(lmin, lmax) + (rc as f32) * area(rmin, rmax);
+                if cost < best_cost {
+                    best_cost = cost;
+                    best_axis = axis;
+                    best_split = cmin[axis] + (s as f32) * (ext / SAH_BINS as f32);
+                }
+            }
+        }
+        let mut mid = start;
+        let mut right = start + count;
+        while mid < right {
+            if tris[order[mid]].centroid[best_axis] < best_split {
+                mid += 1;
+            } else {
+                right -= 1;
+                order.swap(mid, right);
+            }
+        }
+        let left_count = mid - start;
+        if left_count == 0 || left_count == count {
+            mid = start + count / 2;
+        }
+        let left_idx = nodes.len();
+        nodes.push(BvhNode { bmin: [0.0; 3], bmax: [0.0; 3], left_first: 0, tri_count: 0 });
+        nodes.push(BvhNode { bmin: [0.0; 3], bmax: [0.0; 3], left_first: 0, tri_count: 0 });
+        nodes[node_idx].left_first = left_idx as u32;
+        nodes[node_idx].tri_count = 0;
+        build_stack.push((left_idx + 1, mid, start + count - mid, depth + 1));
+        build_stack.push((left_idx, start, mid - start, depth + 1));
+    }
+
+    let ordered_tris: Vec<TriPrecomp> = order.iter().map(|&ti| tris[ti]).collect();
+    let ordered_rad: Vec<[f32; 3]> = order.iter().map(|&ti| tri_rad[ti]).collect();
+
+    let mut hemi_u = Vec::with_capacity(s_count);
+    let mut hemi_v = Vec::with_capacity(s_count);
+    for s in 0..s_count {
+        hemi_u.push(halton((s + 1) as u32, 2));
+        hemi_v.push(halton((s + 1) as u32, 3));
+    }
+
+    let inv_rad = 1.0 / rad;
+    let inv_s = 1.0 / (s_count as f32);
+    let mut trav_stack = [0usize; 64];
+
+    for q in 0..q_count {
+        let px = query_pos[q * 3];
+        let py = query_pos[q * 3 + 1];
+        let pz = query_pos[q * 3 + 2];
+        let mut nx = query_norm[q * 3];
+        let mut ny = query_norm[q * 3 + 1];
+        let mut nz = query_norm[q * 3 + 2];
+        let nlen = (nx * nx + ny * ny + nz * nz).sqrt();
+        if !px.is_finite() || !py.is_finite() || !pz.is_finite() || !nlen.is_finite() || nlen < 1e-6
+        {
+            continue;
+        }
+        nx /= nlen;
+        ny /= nlen;
+        nz /= nlen;
+
+        // Duff et al. 2017 branchless ONB
+        let sign = if nz >= 0.0 { 1.0f32 } else { -1.0f32 };
+        let a = -1.0 / (sign + nz);
+        let b = nx * ny * a;
+        let b1 = [1.0 + sign * nx * nx * a, sign * b, -sign * nx];
+        let b2 = [b, sign + ny * ny * a, -ny];
+
+        let ox = px + nx * ray_bias;
+        let oy = py + ny * ray_bias;
+        let oz = pz + nz * ray_bias;
+
+        let ju = ((q as f32) * 0.754877666).fract();
+        let jv = ((q as f32) * 0.569840291).fract();
+
+        let mut occ_sum = 0.0f32;
+        let mut irr = [0.0f32; 3];
+
+        for s in 0..s_count {
+            let u1 = (hemi_u[s] + ju).fract();
+            let u2 = (hemi_v[s] + jv).fract();
+            let r = u1.sqrt();
+            let phi = std::f32::consts::TAU * u2;
+            let lx = r * phi.cos();
+            let ly = r * phi.sin();
+            let lz = (1.0 - u1).max(0.0).sqrt();
+
+            let dx = b1[0] * lx + b2[0] * ly + nx * lz;
+            let dy = b1[1] * lx + b2[1] * ly + ny * lz;
+            let dz = b1[2] * lx + b2[2] * ly + nz * lz;
+
+            let inv_x = if dx.abs() > 1e-12 { 1.0 / dx } else { 1e12 };
+            let inv_y = if dy.abs() > 1e-12 { 1.0 / dy } else { 1e12 };
+            let inv_z = if dz.abs() > 1e-12 { 1.0 / dz } else { 1e12 };
+
+            let mut best_t = rad;
+            let mut best_tri: Option<usize> = None;
+
+            if ray_aabb_dist(
+                &nodes[0].bmin,
+                &nodes[0].bmax,
+                ox,
+                oy,
+                oz,
+                inv_x,
+                inv_y,
+                inv_z,
+                1e-5,
+                best_t,
+            ) < best_t
+            {
+                let mut sp = 0usize;
+                trav_stack[0] = 0;
+                sp += 1;
+                while sp > 0 {
+                    sp -= 1;
+                    let ni = trav_stack[sp];
+                    let node = &nodes[ni];
+                    if node.tri_count > 0 {
+                        let first = node.left_first as usize;
+                        let end = first + node.tri_count as usize;
+                        for ti in first..end {
+                            let tr = &ordered_tris[ti];
+                            let px_t = dy * tr.e2[2] - dz * tr.e2[1];
+                            let py_t = dz * tr.e2[0] - dx * tr.e2[2];
+                            let pz_t = dx * tr.e2[1] - dy * tr.e2[0];
+                            let det = tr.e1[0] * px_t + tr.e1[1] * py_t + tr.e1[2] * pz_t;
+                            if det.abs() < EPS_DET {
+                                continue;
+                            }
+                            let inv_det = 1.0 / det;
+                            let tx = ox - tr.v0[0];
+                            let ty = oy - tr.v0[1];
+                            let tz = oz - tr.v0[2];
+                            let u = (tx * px_t + ty * py_t + tz * pz_t) * inv_det;
+                            if !(0.0..=1.0).contains(&u) {
+                                continue;
+                            }
+                            let qx = ty * tr.e1[2] - tz * tr.e1[1];
+                            let qy = tz * tr.e1[0] - tx * tr.e1[2];
+                            let qz = tx * tr.e1[1] - ty * tr.e1[0];
+                            let v = (dx * qx + dy * qy + dz * qz) * inv_det;
+                            if v < 0.0 || u + v > 1.0 {
+                                continue;
+                            }
+                            let t = (tr.e2[0] * qx + tr.e2[1] * qy + tr.e2[2] * qz) * inv_det;
+                            if t > 1e-5 && t < best_t {
+                                best_t = t;
+                                best_tri = Some(ti);
+                            }
+                        }
+                    } else {
+                        let li = node.left_first as usize;
+                        let ri = li + 1;
+                        let dl = ray_aabb_dist(
+                            &nodes[li].bmin,
+                            &nodes[li].bmax,
+                            ox,
+                            oy,
+                            oz,
+                            inv_x,
+                            inv_y,
+                            inv_z,
+                            1e-5,
+                            best_t,
+                        );
+                        let dr = ray_aabb_dist(
+                            &nodes[ri].bmin,
+                            &nodes[ri].bmax,
+                            ox,
+                            oy,
+                            oz,
+                            inv_x,
+                            inv_y,
+                            inv_z,
+                            1e-5,
+                            best_t,
+                        );
+                        if dl < best_t && dr < best_t {
+                            if dl < dr {
+                                if sp + 2 <= trav_stack.len() {
+                                    trav_stack[sp] = ri;
+                                    trav_stack[sp + 1] = li;
+                                    sp += 2;
+                                }
+                            } else if sp + 2 <= trav_stack.len() {
+                                trav_stack[sp] = li;
+                                trav_stack[sp + 1] = ri;
+                                sp += 2;
+                            }
+                        } else if dl < best_t && sp < trav_stack.len() {
+                            trav_stack[sp] = li;
+                            sp += 1;
+                        } else if dr < best_t && sp < trav_stack.len() {
+                            trav_stack[sp] = ri;
+                            sp += 1;
+                        }
+                    }
+                }
+            }
+
+            if let Some(hit_ti) = best_tri {
+                let ratio = best_t * inv_rad;
+                let weight = 1.0 - ratio * ratio;
+                occ_sum += weight;
+                let hr = ordered_rad[hit_ti];
+                irr[0] += hr[0] * weight * b_int;
+                irr[1] += hr[1] * weight * b_int;
+                irr[2] += hr[2] * weight * b_int;
+            } else {
+                irr[0] += sky[0];
+                irr[1] += sky[1];
+                irr[2] += sky[2];
+            }
+        }
+
+        out[q * 4] = (1.0 - occ_sum * inv_s).clamp(0.0, 1.0);
+        out[q * 4 + 1] = (irr[0] * inv_s).max(0.0);
+        out[q * 4 + 2] = (irr[1] * inv_s).max(0.0);
+        out[q * 4 + 3] = (irr[2] * inv_s).max(0.0);
+    }
+
+    out
+}
+
+#[cfg(feature = "boa")]
+fn native_irradiance_bake(
+    _this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let occ_pos = args.first().and_then(|v| extract_f32_slice(v, context)).unwrap_or_default();
+    let occ_idx = args.get(1).and_then(|v| extract_u32_slice(v, context)).unwrap_or_default();
+    let tri_albedo = args.get(2).and_then(|v| extract_f32_slice(v, context)).unwrap_or_default();
+    let tri_emissive = args.get(3).and_then(|v| extract_f32_slice(v, context)).unwrap_or_default();
+    let query_pos = args.get(4).and_then(|v| extract_f32_slice(v, context)).unwrap_or_default();
+    let query_norm = args.get(5).and_then(|v| extract_f32_slice(v, context)).unwrap_or_default();
+    let samples = args
+        .get(6)
+        .and_then(|v| v.to_number(context).ok())
+        .filter(|n| n.is_finite())
+        .map(|n| n.clamp(4.0, 128.0) as u32)
+        .unwrap_or(32);
+    let radius = args
+        .get(7)
+        .and_then(|v| v.to_number(context).ok())
+        .filter(|n| n.is_finite())
+        .map(|n| n.clamp(0.05, 10.0) as f32)
+        .unwrap_or(0.6);
+    let bias = args
+        .get(8)
+        .and_then(|v| v.to_number(context).ok())
+        .filter(|n| n.is_finite())
+        .map(|n| n as f32)
+        .unwrap_or((radius * 0.01).max(0.002));
+    let params = args.get(9).and_then(|v| extract_f32_slice(v, context)).unwrap_or_default();
+    let sun_dir =
+        if params.len() >= 3 { [params[0], params[1], params[2]] } else { [0.45, 0.82, 0.35] };
+    let sun_color =
+        if params.len() >= 6 { [params[3], params[4], params[5]] } else { [1.0, 0.96, 0.88] };
+    let sky_color =
+        if params.len() >= 9 { [params[6], params[7], params[8]] } else { [0.45, 0.62, 0.85] };
+    let bounce_intensity = params.get(9).copied().unwrap_or(0.75);
+    let emissive_boost = params.get(10).copied().unwrap_or(1.0);
+
+    let packed = compute_vertex_irradiance_native(
+        &occ_pos,
+        &occ_idx,
+        &tri_albedo,
+        &tri_emissive,
+        &query_pos,
+        &query_norm,
+        samples,
+        radius,
+        bias,
+        sun_dir,
+        sun_color,
+        sky_color,
+        bounce_intensity,
+        emissive_boost,
+    );
+    let typed = js_float32_array_from_slice(&packed, context)?;
+    Ok(JsValue::from(typed))
+}
+
+/// Registers `__three_live_native_ao_bake__` and `__three_live_native_irradiance_bake__`
+/// on the Boa global object.
 #[cfg(feature = "boa")]
 pub fn register_native_ao_callables(context: &mut Context) -> JsResult<()> {
     context.register_global_builtin_callable(
         js_string!("__three_live_native_ao_bake__"),
         7,
         NativeFunction::from_fn_ptr(native_ao_bake),
+    )?;
+    context.register_global_builtin_callable(
+        js_string!("__three_live_native_irradiance_bake__"),
+        10,
+        NativeFunction::from_fn_ptr(native_irradiance_bake),
     )?;
     Ok(())
 }
@@ -755,5 +1306,76 @@ mod tests {
             "Trusted 500k cap should index occluder past 300k, got {}",
             trusted_ao[0]
         );
+    }
+
+    #[test]
+    fn cove_emissive_lights_dark_room_and_sunlit_floor_bounces_fill() {
+        // Overhead emissive strip at y=0.4 directly above query vertex at (0, 0, 0) facing +Y.
+        let pos: Vec<f32> = vec![-1.0, 0.4, -1.0, 1.0, 0.4, -1.0, 1.0, 0.4, 1.0, -1.0, 0.4, 1.0];
+        let idx: Vec<u32> = vec![0, 1, 2, 0, 2, 3];
+        let q_pos: Vec<f32> = vec![0.0, 0.0, 0.0];
+        let q_norm: Vec<f32> = vec![0.0, 1.0, 0.0];
+
+        // 1. Cove-only night room (sun=0, sky=0, warm emissive strip)
+        let alb = vec![0.2f32; 6];
+        let em = vec![2.0, 1.4, 0.6, 2.0, 1.4, 0.6];
+        let night_lit = compute_vertex_irradiance_native(
+            &pos,
+            &idx,
+            &alb,
+            &em,
+            &q_pos,
+            &q_norm,
+            64,
+            2.0,
+            0.005,
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            1.0,
+            1.0,
+        );
+        assert!(night_lit[1] > 0.4, "Emissive cove should light dark room R, got {}", night_lit[1]);
+        assert!(night_lit[1] > night_lit[3], "Warm cove should have R > B");
+
+        // 2. Unlit night room (emissive=0, sun=0, sky=0) -> 0 irradiance
+        let zero_em = vec![0.0f32; 6];
+        let night_dark = compute_vertex_irradiance_native(
+            &pos,
+            &idx,
+            &alb,
+            &zero_em,
+            &q_pos,
+            &q_norm,
+            64,
+            2.0,
+            0.005,
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            1.0,
+            1.0,
+        );
+        assert!(night_dark[1] < 1e-4 && night_dark[2] < 1e-4 && night_dark[3] < 1e-4);
+
+        // 3. Daylight bounce: red-tinted sunlit surface bounces warm red fill onto query vertex
+        let red_alb = vec![0.9, 0.1, 0.1, 0.9, 0.1, 0.1];
+        let daylight = compute_vertex_irradiance_native(
+            &pos,
+            &idx,
+            &red_alb,
+            &zero_em,
+            &q_pos,
+            &q_norm,
+            64,
+            2.0,
+            0.005,
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 0.0, 0.0],
+            1.0,
+            1.0,
+        );
+        assert!(daylight[1] > daylight[2] * 3.0, "Sunlit red bounce should tint indirect fill red");
     }
 }

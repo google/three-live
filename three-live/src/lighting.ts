@@ -27,6 +27,42 @@ if (typeof globalThis !== 'undefined') {
   (globalThis as Record<string, unknown>)['__tlLightingInstalled'] = true;
 }
 
+/** Named 1-bounce irradiance bake presets for `THREE.AOBaker.bake(scene, { ... })`. */
+export const LIGHTING_BAKE_PRESETS = {
+  daylight: {
+    bounce: true,
+    bounceIntensity: 0.75,
+    sunDirection: [0.45, 0.82, 0.35] as readonly [number, number, number],
+    sunColor: [1.0, 0.96, 0.88] as readonly [number, number, number],
+    skyColor: [0.45, 0.62, 0.85] as readonly [number, number, number],
+    emissiveBoost: 1.0,
+  },
+  'golden-hour': {
+    bounce: true,
+    bounceIntensity: 0.85,
+    sunDirection: [0.85, 0.28, 0.44] as readonly [number, number, number],
+    sunColor: [1.0, 0.68, 0.36] as readonly [number, number, number],
+    skyColor: [0.35, 0.42, 0.68] as readonly [number, number, number],
+    emissiveBoost: 1.2,
+  },
+  'night-cove': {
+    bounce: true,
+    bounceIntensity: 1.0,
+    sunDirection: [0, -1, 0] as readonly [number, number, number],
+    sunColor: [0, 0, 0] as readonly [number, number, number],
+    skyColor: [0, 0, 0] as readonly [number, number, number],
+    emissiveBoost: 1.5,
+  },
+  studio: {
+    bounce: true,
+    bounceIntensity: 0.65,
+    sunDirection: [0.35, 0.85, 0.4] as readonly [number, number, number],
+    sunColor: [0.95, 0.96, 1.0] as readonly [number, number, number],
+    skyColor: [0.55, 0.58, 0.62] as readonly [number, number, number],
+    emissiveBoost: 1.0,
+  },
+} as const;
+
 export {
   AOBaker,
   bakeUsdzMeshesAO,
