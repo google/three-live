@@ -113,6 +113,25 @@ one. It also drives the behavior graph from `useFrame` and routes `onClick` to
 `interactivity.select`. Use `useSandboxedScene(code, options)` when you want
 `status`, `error`, `compileMs`, `stats`, or `editNode` yourself.
 
+## `<model-viewer>` and `XR Blocks`
+
+Because `ThreeLiveSandbox` is renderer-independent, it also plugs into sibling
+Google web libraries:
+
+```ts
+// Feed a stock <model-viewer> element from a sandboxed script:
+const sandbox = new ThreeLiveSandbox({engineSrc, transfer: 'glb'});
+const {glbBuffer} = await sandbox.compile(llmCode);
+if (glbBuffer) {
+  const url = URL.createObjectURL(new Blob([glbBuffer], {type: 'model/gltf-binary'}));
+  modelViewer.src = url; // revoke previous Blob URL when swapping scenes
+}
+```
+
+In an [`XR Blocks`](https://github.com/google/xrblocks) `xb.Script` scene, call
+`await sandbox.compileToThree(llmCode, THREE)` and `this.add(generated.scene)`
+just like plain Three.js (and use `three-live/kits/*` directly on `THREE`).
+
 ## Editing one part of a scene
 
 Node editing is a separate, opt-in import (`three-live/sandbox/edits`) so apps

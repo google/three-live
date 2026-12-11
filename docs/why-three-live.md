@@ -180,6 +180,7 @@ Developers evaluating Three-Live usually ask two sharp questions first:
 | **Static, artist-authored `.glb` / `.usdz` on the web** | Use [`<model-viewer>`](https://github.com/google/model-viewer) or vanilla Three.js `GLTFLoader`. |
 | **Coding agent or server pipeline producing static `.glb` / `.usdz`** | Use **`three-live-cli` (CLI / MCP)** + **Domain Kits** at build/server time (no Chrome/GPU), then serve static `.glb` / `.usdz` files from a CDN. |
 | **Live AI-generated / UGC Three.js or interactive configurators in a web / R3F app** | Use **`three-live/sandbox`** / **`three-live/r3f`** (or `<three-live>`) for isolated Worker/iframe execution hydrated into your host `THREE.Scene`. |
+| **Rapid WebXR + multimodal AI browser prototyping** | Pair [`XR Blocks`](https://github.com/google/xrblocks) with **`three-live/kits/*`** and **`three-live/sandbox`** inside your `xb.Script` scene; graduate to Three-Live's native SDKs when shipping outside the browser without a WebView. |
 | **Live, parametric, or AI-edited 3D / XR in a native Android, iOS, or visionOS app** | Use **Three-Live's native SDKs** (`ThreeCompiler` → Filament / Jetpack XR / RealityKit / `.usdz`) with no WebView and no server-side USDZ farm. |
 | **Large-scale game (GB streamed worlds, custom compute loops, consoles)** | Use a full game engine (Unity, Unreal, or Godot). |
 <!-- mdformat on -->
