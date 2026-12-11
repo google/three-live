@@ -46,6 +46,36 @@ import {getRegisteredPlugins} from './plugin';
 import type {RendererBounds, WebSceneRenderer} from './renderer-adapter';
 import {resolveSectionPlane} from './section-plane';
 import {createThreeRendererBackend} from './three-renderer-backend';
+import type {MobilityMode} from './xr-trait-schema';
+
+function inferRawNodeMobility(
+  // tslint:disable-next-line:no-any
+  rawXr: any,
+  hasAnimation: boolean,
+  hasSkin: boolean,
+): MobilityMode {
+  const explicit =
+    typeof rawXr?.mobility === 'string'
+      ? rawXr.mobility.trim().toLowerCase()
+      : '';
+  if (explicit === 'static' || explicit === 'dynamic') return explicit;
+  if (hasAnimation || hasSkin) return 'dynamic';
+  if (
+    rawXr &&
+    typeof rawXr === 'object' &&
+    (rawXr.grab ||
+      rawXr.follow ||
+      rawXr.orbit ||
+      rawXr.character ||
+      rawXr.agent ||
+      rawXr.physics === 'dynamic' ||
+      rawXr.rigidBody?.body === 'dynamic' ||
+      rawXr.rigidBody?.body === 'kinematic')
+  ) {
+    return 'dynamic';
+  }
+  return 'static';
+}
 
 export {packGLBDataToArrayBuffer};
 
@@ -195,6 +225,13 @@ export class ThreeJsView implements WebSceneRenderer {
   private pendingLoadPromise: Promise<void> = Promise.resolve();
   private meshObjects: THREE.Mesh[] = [];
   private originalEmissives = new Map<THREE.Material, THREE.Color>();
+  private meshMobilities = new Map<THREE.Mesh, MobilityMode>();
+  public hasDynamicMeshes = false;
+  // Optional upstream `three-mesh-bvh` constructor supplied via `enableMeshBVH()`
+  // or auto-detected via `BufferGeometry.prototype.computeBoundsTree`.
+  // tslint:disable-next-line:no-any
+  private meshBVHConstructor: (new (geometry: THREE.BufferGeometry) => any) | null = null;
+  private bvhGeometries = new Set<THREE.BufferGeometry>();
 
   // Bound event listeners
   private onPointerDownBound: (e: PointerEvent) => void;
@@ -257,6 +294,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.renderer.shadowMap.enabled =
       opts.shadowMaps !== 'off' && (opts.shadowMaps === 'pcf' || opts.shadowMaps === 'pcss' || this.shadowIntensity > 0);
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.localClippingEnabled = true;
     this.renderer.setClearColor(
       new THREE.Color(this.clearColor[0], this.clearColor[1], this.clearColor[2]),
@@ -426,6 +465,19 @@ export class ThreeJsView implements WebSceneRenderer {
           // Collect meshes & bounds
           this.meshObjects = [];
           this.meshes = [];
+          this.meshMobilities.clear();
+          this.hasDynamicMeshes = false;
+          const animatedNodeNames = new Set<string>();
+          for (const anim of this.gltf?.animations ?? []) {
+            for (const ch of anim?.channels ?? []) {
+              const idx = ch?.target?.node;
+              const nodeName =
+                typeof idx === 'number' ? this.gltf?.nodes?.[idx]?.name : undefined;
+              if (typeof nodeName === 'string' && nodeName.length > 0) {
+                animatedNodeNames.add(nodeName);
+              }
+            }
+          }
           const box = new THREE.Box3();
           let meshIdx = 0;
 
@@ -435,17 +487,27 @@ export class ThreeJsView implements WebSceneRenderer {
               m.castShadow = this.renderer.shadowMap.enabled;
               m.receiveShadow = this.renderer.shadowMap.enabled;
               m.userData.__tlMeshIndex = meshIdx;
+              const mob = inferRawNodeMobility(
+                m.userData?.xr,
+                Boolean(m.name && animatedNodeNames.has(m.name)),
+                Boolean((m as unknown as {isSkinnedMesh?: boolean}).isSkinnedMesh),
+              );
+              this.meshMobilities.set(m, mob);
+              if (mob === 'dynamic') this.hasDynamicMeshes = true;
               this.meshObjects.push(m);
               this.meshes.push({
                 name: m.name || `mesh_${meshIdx}`,
                 nodeIndex: meshIdx,
                 visible: m.visible,
+                mobility: mob,
                 object3d: m,
               });
               box.expandByObject(m);
               meshIdx++;
             }
           });
+          this.buildMeshBVHs();
+          this.invalidateShadowMap();
 
           if (!box.isEmpty()) {
             const center = new THREE.Vector3();
@@ -545,6 +607,9 @@ export class ThreeJsView implements WebSceneRenderer {
     this.worldMatrices = [];
     this.initialNodeTransforms = [];
     this.originalEmissives.clear();
+    this.meshMobilities.clear();
+    this.hasDynamicMeshes = false;
+    this.clearMeshBVHs();
     this.selectedMeshNames.clear();
 
     while (this.modelRoot.children.length > 0) {
@@ -624,6 +689,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.mixer && this.playingAnimation) {
       this.mixer.update(dt);
       this.syncWorldMatrices();
+      this.invalidateShadowMap();
     }
 
     for (const plugin of getRegisteredPlugins()) {
@@ -1167,6 +1233,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     this.mixer.setTime(timeSec);
     this.syncWorldMatrices();
+    this.invalidateShadowMap();
   }
 
   public getAvailableVariants(): string[] {
@@ -1253,6 +1320,87 @@ export class ThreeJsView implements WebSceneRenderer {
       }
     }
     this.syncWorldMatrices();
+    this.invalidateShadowMap();
+  }
+
+  // ---- Mobility, Shadow-Map Caching & Optional three-mesh-bvh ----
+
+  /** Marks cached static shadow maps dirty so the next render refreshes them. */
+  public invalidateShadowMap(): void {
+    if (this.renderer?.shadowMap) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
+  /** Returns the resolved `'static' | 'dynamic'` mobility for a loaded mesh. */
+  public getNodeMobility(meshOrName: THREE.Mesh | string): MobilityMode {
+    const mesh =
+      typeof meshOrName === 'string'
+        ? this.meshObjects.find((m) => m.name === meshOrName)
+        : meshOrName;
+    if (!mesh) return 'static';
+    return this.meshMobilities.get(mesh) ?? 'static';
+  }
+
+  /**
+   * Wires an upstream `three-mesh-bvh` `MeshBVH` constructor onto this view so
+   * every unique loaded `BufferGeometry` builds a shared local-space `boundsTree`
+   * (automatically shared across `InstancedMesh` instances) and `raycaster.firstHitOnly`
+   * accelerates picking and walkthrough queries.
+   */
+  // tslint:disable-next-line:no-any
+  public enableMeshBVH(MeshBVHClass: new (geometry: THREE.BufferGeometry) => any): void {
+    this.meshBVHConstructor = MeshBVHClass;
+    (this.raycaster as unknown as {firstHitOnly?: boolean}).firstHitOnly = true;
+    this.buildMeshBVHs();
+  }
+
+  private buildMeshBVHs(): void {
+    const seen = new Set<THREE.BufferGeometry>();
+    for (const m of this.meshObjects) {
+      const geo = m.geometry;
+      if (!geo || seen.has(geo)) continue;
+      seen.add(geo);
+      // tslint:disable-next-line:no-any
+      const geoAny = geo as any;
+      if (geoAny.boundsTree) {
+        this.bvhGeometries.add(geo);
+        continue;
+      }
+      if (typeof geoAny.computeBoundsTree === 'function') {
+        try {
+          geoAny.computeBoundsTree();
+          this.bvhGeometries.add(geo);
+          (this.raycaster as unknown as {firstHitOnly?: boolean}).firstHitOnly = true;
+        } catch {
+          // Ignore malformed/empty geometries.
+        }
+      } else if (this.meshBVHConstructor) {
+        try {
+          geoAny.boundsTree = new this.meshBVHConstructor(geo);
+          this.bvhGeometries.add(geo);
+        } catch {
+          // Ignore malformed/empty geometries.
+        }
+      }
+    }
+  }
+
+  private clearMeshBVHs(): void {
+    for (const geo of this.bvhGeometries) {
+      // tslint:disable-next-line:no-any
+      const geoAny = geo as any;
+      if (typeof geoAny.disposeBoundsTree === 'function') {
+        try {
+          geoAny.disposeBoundsTree();
+        } catch {
+          // Ignore disposal errors.
+        }
+      } else if (geoAny.boundsTree) {
+        geoAny.boundsTree = null;
+      }
+    }
+    this.bvhGeometries.clear();
   }
 
   // ---- Appearance & Lighting ----
@@ -1337,6 +1485,7 @@ export class ThreeJsView implements WebSceneRenderer {
       m.castShadow = enabled;
       m.receiveShadow = enabled;
     }
+    this.invalidateShadowMap();
   }
 
   public getShadowIntensity(): number {

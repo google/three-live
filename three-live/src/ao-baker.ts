@@ -53,6 +53,8 @@ export interface AOBakeOptions {
    * up to `2_000_000`.
    */
   maxTriangles?: number;
+  /** When true, also bakes AO for dynamic-mobility nodes (default false: skips dynamic nodes). */
+  includeDynamic?: boolean;
   /** Output target (`'vertex'` writes standard glTF `COLOR_0`). */
   target?: 'vertex';
 }
@@ -88,6 +90,29 @@ export function installAOBakerExtension(
   const TWO_PI = Math.PI * 2;
   const isColliderOnly = (raw: unknown): boolean =>
     typeof raw === 'string' && /^(only|proxy|invisible)$/i.test(raw.trim());
+  const isDynamicMobilityNode = (node: any): boolean => {
+    const xr = node?.userData?.xr;
+    const rawMob =
+      typeof xr?.mobility === 'string'
+        ? xr.mobility.trim().toLowerCase()
+        : typeof node?.userData?.mobility === 'string'
+          ? node.userData.mobility.trim().toLowerCase()
+          : '';
+    if (rawMob === 'static') return false;
+    if (rawMob === 'dynamic') return true;
+    if (node?.isSkinnedMesh) return true;
+    if (!xr || typeof xr !== 'object') return false;
+    return Boolean(
+      xr.grab ||
+        xr.follow ||
+        xr.orbit ||
+        xr.character ||
+        xr.agent ||
+        xr.physics === 'dynamic' ||
+        xr.rigidBody?.body === 'dynamic' ||
+        xr.rigidBody?.body === 'kinematic',
+    );
+  };
 
   function clampNum(v: unknown, lo: number, hi: number, fb: number): number {
     const n = Number(v);
@@ -968,13 +993,15 @@ export function installAOBakerExtension(
 
     // Collect visible static mesh nodes.
     // tslint:disable-next-line:no-any Dynamic mesh nodes.
+    const includeDynamic = Boolean(options?.includeDynamic);
     const meshes: Array<{mesh: any; matrix: ArrayLike<number>}> = [];
     const seenGeos = new Set<unknown>();
     const visit = (node: any) => {
       if (
         !node ||
         node.visible === false ||
-        isColliderOnly(node.userData?.xr?.collider ?? node.userData?.collider)
+        isColliderOnly(node.userData?.xr?.collider ?? node.userData?.collider) ||
+        (!includeDynamic && isDynamicMobilityNode(node))
       ) {
         return;
       }
