@@ -102,7 +102,7 @@ class DaylightControllerTest {
         ]
       }
       """.trimIndent()
-    val traits = XRLiveSceneCoreHelper.extractTraitsFromGltf(gltfJson)
+    val traits = XRLiveSceneCoreHelper.parseNodeTraits(gltfJson)
     assertEquals(1, traits.size)
     val lighting = traits[0].lighting
     assertNotNull(lighting)
