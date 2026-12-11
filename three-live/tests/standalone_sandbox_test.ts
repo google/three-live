@@ -19,6 +19,7 @@ import vm from 'node:vm';
 import * as THREE from 'three';
 
 import {createR3FAdapter} from '../src/r3f';
+import {editSandboxedNode} from '../src/sandbox-edits';
 import {
   buildSandboxWorkerSource,
   getSandboxEngineSrc,
@@ -295,7 +296,8 @@ async function run() {
     // -----------------------------------------------------------------------
     // 3. Semantic node editing (`editNode` + constraint grading)
     // -----------------------------------------------------------------------
-    const editRes = await sandbox.editNode(
+    const editRes = await editSandboxedNode(
+      sandbox,
       hydratedStructured,
       {
         target: 'TableTop',
@@ -316,7 +318,8 @@ async function run() {
     assert.equal(editRes.receipt.applied, true);
     assert.deepEqual(editRes.receipt.targets, ['TableTop']);
     assert.equal(editRes.receipt.constraints[0]?.passed, true);
-    const editedTable = editRes.scene.nodesByName.get('TableTop');
+    assert.ok(editRes.scene);
+    const editedTable = editRes.scene!.nodesByName.get('TableTop');
     assert.ok(editedTable instanceof THREE.Object3D);
     const editedTableMesh =
       editedTable instanceof THREE.Mesh
@@ -325,7 +328,28 @@ async function run() {
     assert.ok(editedTableMesh instanceof THREE.Mesh);
     assert.equal(editedTableMesh.material.name, 'WalnutTop');
     // Unedited sibling remains intact
-    assert.ok(editRes.scene.nodesByName.get('DeskLamp') instanceof THREE.Mesh);
+    assert.ok(editRes.scene!.nodesByName.get('DeskLamp') instanceof THREE.Mesh);
+
+    // A failed constraint rejects the edit and returns no scene.
+    const rejected = await editSandboxedNode(
+      sandbox,
+      hydratedStructured,
+      {
+        target: 'TableTop',
+        replacementScript: `
+          const tall = new THREE.Mesh(new THREE.BoxGeometry(2, 3, 1), new THREE.MeshStandardMaterial());
+          tall.name = 'TableTop';
+          scene.add(tall);
+        `,
+        preserveTransform: true,
+        constraints: {preserveHeight: {tolerance: 0.05}},
+      },
+      THREE,
+    );
+    assert.equal(rejected.receipt.applied, false);
+    assert.equal(rejected.receipt.status, 'rejected');
+    assert.equal(rejected.scene, null);
+    assert.ok(rejected.receipt.errors[0].includes('preserveHeight'));
 
     // -----------------------------------------------------------------------
     // 4. Deterministic GPU resource disposal (zero leaks)
@@ -359,7 +383,7 @@ async function run() {
     assert.equal(hydratedGlb.scene.children.length, 0);
 
     hydratedStructured.dispose();
-    editRes.scene.dispose();
+    editRes.scene!.dispose();
   }
 
   // -------------------------------------------------------------------------

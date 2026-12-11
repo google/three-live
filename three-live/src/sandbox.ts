@@ -18,13 +18,6 @@
 
 import {type GLBData, toGLBData} from './glb-utils';
 import {
-  prepareSceneEdit,
-  SceneEditor,
-  type SceneEditConstraints,
-  type SceneEditOptions,
-  type SceneEditReceipt,
-} from './plugins/edits';
-import {
   authorScriptRunner,
   buildSandboxWorkerSource,
   getAllowClientScripts,
@@ -107,11 +100,6 @@ export interface SandboxCompileResult {
   toThree(THREE: any, options?: HydrateOptions): HydratedThreeScene;
 }
 
-export interface SandboxNodeEditResult {
-  readonly scene: HydratedThreeScene;
-  readonly receipt: SceneEditReceipt;
-}
-
 /**
  * Reusable, framework-independent controller for executing untrusted 3D code
  * in Three-Live's sandbox and hydrating results into standard Three.js scenes.
@@ -167,54 +155,16 @@ export class ThreeLiveSandbox {
   }
 
   /**
-   * Compiles a replacement script in the sandbox, applies a constraint-graded
-   * semantic node edit (`prepareSceneEdit`) onto `current.glbData`, and
-   * hydrates the updated scene into standard Three.js objects.
-   *
-   * Note: the caller owns calling `current.dispose()` once the new scene is
-   * swapped into the host renderer.
+   * Hydrates already-validated scene data (`GLBData` or `.glb` bytes, e.g.
+   * from `compile()` or an edit) into the host's `THREE`.
    */
-  public async editNode(
-    current: HydratedThreeScene,
-    edit: Omit<SceneEditOptions, 'replacement'> & {
-      readonly replacementScript?: string;
-      readonly replacement?: SceneEditOptions['replacement'];
-    },
+  public hydrate(
+    data: GLBData | ArrayBuffer | ArrayBufferView,
     // tslint:disable-next-line:no-any
     THREE: any,
-    options?: Partial<SandboxOptions> & HydrateOptions,
-  ): Promise<SandboxNodeEditResult> {
-    let replacementPayload = edit.replacement;
-    if (typeof edit.replacementScript === 'string') {
-      const compiled = await this.compile(edit.replacementScript, options);
-      replacementPayload = compiled.glbData;
-    }
-    if (!replacementPayload) {
-      throw new Error(
-        'editNode requires either `replacementScript` or `replacement`.',
-      );
-    }
-    const prepared = prepareSceneEdit(
-      current.glbData,
-      toGLBData(replacementPayload as GLBData | ArrayBuffer | ArrayBufferView),
-      {
-        ...edit,
-        replacement: replacementPayload,
-      },
-    );
-    const hydrated = hydrateGLBDataToThree(prepared.model, THREE, options);
-    const receipt: SceneEditReceipt = {
-      editId: 1,
-      revision: 1,
-      status: 'accepted',
-      applied: true,
-      targets: Array.isArray(edit.target) ? [...edit.target] : [edit.target],
-      constraints: prepared.constraints,
-      errors: [],
-      warnings: [...(edit.warnings ?? [])],
-      undoDepth: 0,
-    };
-    return {scene: hydrated, receipt};
+    options?: HydrateOptions,
+  ): HydratedThreeScene {
+    return hydrateGLBDataToThree(data, THREE, options);
   }
 
   /** Terminates any in-flight sandbox workers started by this instance. */
@@ -395,9 +345,7 @@ export {
   getSandboxKitSrc,
   hydrateGLBDataToThree,
   parseSandboxKits,
-  prepareSceneEdit,
   sanitizeSandboxJson,
-  SceneEditor,
   setAllowClientScripts,
   setSandboxEngineSource,
   setSandboxEngineSrc,
@@ -414,9 +362,6 @@ export type {
   SandboxMode,
   SandboxTexturePack,
   SandboxTransferMode,
-  SceneEditConstraints,
-  SceneEditOptions,
-  SceneEditReceipt,
   ScriptExecutionCallbacks,
   ScriptExecutionHandle,
   ScriptExecutionOptions,

@@ -22,13 +22,16 @@ import {
   type HydratedSceneStats,
   type HydratedThreeScene,
   type HydrateOptions,
-  type SandboxNodeEditResult,
   type SandboxOptions,
-  type SceneEditOptions,
   type ThreeInteractivityEvent,
   type ThreeInteractivityRuntime,
   ThreeLiveSandbox,
 } from './sandbox';
+import type {
+  EditSandboxedNode,
+  SandboxNodeEdit,
+  SandboxNodeEditResult,
+} from './sandbox-edits';
 
 export type SandboxedSceneStatus = 'idle' | 'compiling' | 'ready' | 'error';
 
@@ -50,12 +53,12 @@ export interface UseSandboxedSceneResult {
   readonly interactivity: ThreeInteractivityRuntime | null;
   readonly compileMs: number | null;
   readonly stats: HydratedSceneStats | null;
-  readonly editNode: (
-    edit: Omit<SceneEditOptions, 'replacement'> & {
-      readonly replacementScript?: string;
-      readonly replacement?: SceneEditOptions['replacement'];
-    },
-  ) => Promise<SandboxNodeEditResult>;
+  /**
+   * Replaces one node with a sandbox-compiled script (see
+   * `three-live/sandbox/edits`). Swaps the scene in only when every
+   * constraint passes. Requires `edits` in `createR3FAdapter`.
+   */
+  readonly editNode: (edit: SandboxNodeEdit) => Promise<SandboxNodeEditResult>;
 }
 
 /** Minimal React hooks surface required by the R3F adapter. */
@@ -101,8 +104,13 @@ export function createR3FAdapter(deps: {
   // tslint:disable-next-line:no-any
   readonly THREE: any;
   readonly r3f: R3FAdapterDeps;
+  /**
+   * Optional `editSandboxedNode` from `three-live/sandbox/edits`. Pass it to
+   * enable `editNode`; leaving it out keeps the edit splicer out of your bundle.
+   */
+  readonly edits?: EditSandboxedNode;
 }) {
-  const {React, THREE, r3f} = deps;
+  const {React, THREE, r3f, edits} = deps;
 
   function useSandboxedScene(
     code: string | null | undefined,
@@ -237,12 +245,12 @@ export function createR3FAdapter(deps: {
     });
 
     const editNode = React.useCallback(
-      async (
-        edit: Omit<SceneEditOptions, 'replacement'> & {
-          readonly replacementScript?: string;
-          readonly replacement?: SceneEditOptions['replacement'];
-        },
-      ): Promise<SandboxNodeEditResult> => {
+      async (edit: SandboxNodeEdit): Promise<SandboxNodeEditResult> => {
+        if (!edits) {
+          throw new Error(
+            'editNode needs `edits: editSandboxedNode` (from three-live/sandbox/edits) in createR3FAdapter.',
+          );
+        }
         const current = sceneRef.current;
         if (!current) {
           throw new Error('Cannot editNode before a sandboxed scene is ready.');
@@ -250,10 +258,15 @@ export function createR3FAdapter(deps: {
         const sandbox =
           sandboxRef.current ??
           (sandboxRef.current = new ThreeLiveSandbox(options));
-        const res = await sandbox.editNode(current, edit, THREE, options);
-        sceneRef.current = res.scene;
-        current.dispose();
-        setScene(res.scene);
+        const res = await edits(sandbox, current, edit, THREE, options);
+        // A rejected edit (failed constraint) leaves the current scene in place.
+        if (res.scene && sceneRef.current === current) {
+          sceneRef.current = res.scene;
+          current.dispose();
+          setScene(res.scene);
+        } else if (res.scene) {
+          res.scene.dispose();
+        }
         return res;
       },
       [options.mode, options.transfer, kitsKey],

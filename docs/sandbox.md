@@ -13,8 +13,9 @@ graph you can add to any `THREE.Scene` or R3F `<Canvas>`.
 
 | Package | Runs on | Gzip |
 | :--- | :--- | ---: |
-| `three-live/sandbox` (`three-live-sandbox.min.js`) | Main thread. Bundles no `three`, `ThreeJsView`, or `<three-live>`. | `< 34 KB` |
-| `three-live/r3f` (`three-live-r3f.min.js`) | Main thread, React. Peer deps: `react`, `three`, `@react-three/fiber`. | `< 33 KB` |
+| `three-live/sandbox` (`three-live-sandbox.min.js`) | Main thread. Bundles no `three`, `ThreeJsView`, or `<three-live>`. | `< 25 KB` |
+| `three-live/sandbox/edits` (`three-live-sandbox-edits.min.js`) | Main thread, opt-in node editing. | `< 11 KB` |
+| `three-live/r3f` (`three-live-r3f.min.js`) | Main thread, React. Peer deps: `react`, `three`, `@react-three/fiber`. | `< 26 KB` |
 | `three-live/sandbox-engine.min.js` | Inside the sandbox Worker only (headless Three.js r171 + exporters). | `< 140 KB` |
 | `three-live/three-live-sandbox.html` | Only for `mode: 'iframe'`. | — |
 
@@ -86,6 +87,8 @@ import {createR3FAdapter} from 'three-live/r3f';
 
 const {SandboxedScene, useSandboxedScene} =
     createR3FAdapter({React, THREE, r3f: {useFrame}});
+// Add `edits: editSandboxedNode` (from 'three-live/sandbox/edits') to enable
+// `useSandboxedScene(...).editNode`.
 
 export function Preview({code}: {code: string}) {
   return (
@@ -111,22 +114,31 @@ one. It also drives the behavior graph from `useFrame` and routes `onClick` to
 
 ## Editing one part of a scene
 
-`editNode` compiles a replacement in the sandbox, splices it into the current
-scene with the same constraint grading as `three-live/edits`, and returns a new
-hydrated scene:
+Node editing is a separate, opt-in import (`three-live/sandbox/edits`) so apps
+that only display scenes don't ship the splicer. `editSandboxedNode` compiles a
+replacement in the sandbox, splices it into the current scene with the same
+constraint grading as `three-live/edits`, and returns a new hydrated scene:
 
 ```ts
-const {scene: next, receipt} = await sandbox.editNode(generated, {
+import {editSandboxedNode} from 'three-live/sandbox/edits';
+
+const {scene: next, receipt} = await editSandboxedNode(sandbox, generated, {
   target: 'TableTop',
   replacementScript: newTableCode,
   preserveTransform: true,
   constraints: {preserveHeight: {tolerance: 0.05}},
 }, THREE);
-// receipt.constraints -> [{name: 'preserveHeight', passed: true}]
-scene.remove(generated.scene);
-generated.dispose();
-scene.add(next.scene);
+if (next) {
+  scene.remove(generated.scene);
+  generated.dispose();
+  scene.add(next.scene);
+} else {
+  console.warn(receipt.errors); // e.g. ['Constraint failed: preserveHeight']
+}
 ```
+
+If any constraint fails, `scene` is `null`, `receipt.status` is `'rejected'`,
+and the current scene is left as it was.
 
 ## Transfer formats
 
