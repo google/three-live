@@ -26,6 +26,7 @@ import {
 import {compileInteractivityGraph} from './interactivity-compiler';
 import {mat4DecomposeTRS as decomposeMat4ToTRS} from './math';
 import {getSharedRegistry} from './plugin';
+import {encodeRgbaToPngDataUri} from './png-encode';
 import type {
   InstancedMesh,
   Material,
@@ -403,12 +404,197 @@ function buildSceneCoreExtension(xr: XRMeshTraits): Record<string, any> {
 export {compileInteractivityGraph};
 
 /** Options controlling animation baking during GLB / USDZ serialization. */
+export interface LoweringDiagnostic {
+  readonly code: 'TL112' | 'TL113' | 'TL114';
+  readonly severity: 'warning';
+  readonly message: string;
+  readonly hint?: string;
+  readonly symbol?: string;
+  readonly nodeName?: string;
+}
+
 export interface ConvertAnimOptions {
   animateFn?: (time: number) => void;
   animateCallback?: (time: number) => void;
   duration?: number;
   fps?: number;
   bakeAnimations?: boolean;
+  /** Optional declarative `THREE.AnimationClip[]` to export alongside `scene.animations`. */
+  animations?: ReadonlyArray<unknown>;
+  /** Optional sink populated with `TL112`–`TL114` lowering diagnostics from the scene audit. */
+  diagnosticsOut?: LoweringDiagnostic[];
+}
+
+let lastConversionDiagnostics: LoweringDiagnostic[] = [];
+
+/** Returns `TL112`–`TL114` lowering diagnostics emitted by the most recent scene conversion. */
+export function getLastConversionDiagnostics(): LoweringDiagnostic[] {
+  return lastConversionDiagnostics.slice();
+}
+
+const NON_PBR_MATERIAL_TYPES = new Set([
+  'MeshToonMaterial',
+  'MeshMatcapMaterial',
+  'MeshNormalMaterial',
+  'MeshDepthMaterial',
+  'MeshDistanceMaterial',
+]);
+
+const UNSUPPORTED_TEXTURE_FLAGS: ReadonlyArray<[string, string]> = [
+  ['isData3DTexture', 'Data3DTexture'],
+  ['isDataArrayTexture', 'DataArrayTexture'],
+  ['isCompressedTexture', 'CompressedTexture'],
+  ['isCubeTexture', 'CubeTexture'],
+  ['isDepthTexture', 'DepthTexture'],
+  ['isVideoTexture', 'VideoTexture'],
+];
+
+const TEXTURE_SLOTS = [
+  'map',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'emissiveMap',
+  'aoMap',
+  'bumpMap',
+];
+
+/**
+ * Walks a Three.js `Scene` and emits structured `TL112`–`TL114` diagnostics for
+ * real Three.js classes/properties that cannot be lowered 1:1 to glTF/USDZ/
+ * Filament/RealityKit (custom GLSL shaders, non-PBR materials, `RectAreaLight`,
+ * 3D/cube/video textures, empty `CanvasTexture`, `SkinnedMesh` weights).
+ */
+// tslint:disable-next-line:no-any Dynamic Three.js scene graph across realms.
+export function auditSceneForLowering(scene: any): LoweringDiagnostic[] {
+  const out: LoweringDiagnostic[] = [];
+  if (!scene || typeof scene !== 'object') return out;
+  const seenKeys = new Set<string>();
+  const push = (d: LoweringDiagnostic) => {
+    const k = `${d.code}|${d.symbol ?? ''}|${d.nodeName ?? ''}`;
+    if (seenKeys.has(k) || out.length >= 64) return;
+    seenKeys.add(k);
+    out.push(d);
+  };
+
+  const visited = new Set<object>();
+  const stack: any[] = [scene];
+  while (stack.length > 0) {
+    const obj = stack.pop();
+    if (!obj || typeof obj !== 'object' || visited.has(obj)) continue;
+    visited.add(obj);
+    const nodeName = typeof obj.name === 'string' && obj.name ? obj.name : undefined;
+
+    if (obj.isRectAreaLight || obj.type === 'RectAreaLight') {
+      push({
+        code: 'TL114',
+        severity: 'warning',
+        symbol: 'RectAreaLight',
+        nodeName,
+        message: `RectAreaLight${nodeName ? ` '${nodeName}'` : ''} has no glTF KHR_lights_punctual or USDZ equivalent.`,
+        hint: 'Use PointLight or SpotLight paired with an emissive MeshStandardMaterial panel.',
+      });
+    }
+    if (obj.isSkinnedMesh || obj.type === 'SkinnedMesh') {
+      push({
+        code: 'TL114',
+        severity: 'warning',
+        symbol: 'SkinnedMesh',
+        nodeName,
+        message: `SkinnedMesh${nodeName ? ` '${nodeName}'` : ''} vertex skin weights are lowered as rigid geometry.`,
+        hint: 'Animate hierarchical child meshes/groups with AnimationClip or animate(t) for cross-platform articulation.',
+      });
+    }
+
+    const mats: any[] = Array.isArray(obj.material)
+      ? obj.material
+      : obj.material
+        ? [obj.material]
+        : [];
+    for (const m of mats) {
+      if (!m || typeof m !== 'object') continue;
+      const mType = String(m.type ?? '');
+      if (
+        m.isShaderMaterial ||
+        m.isRawShaderMaterial ||
+        mType === 'ShaderMaterial' ||
+        mType === 'RawShaderMaterial'
+      ) {
+        const sym = m.isRawShaderMaterial || mType === 'RawShaderMaterial'
+          ? 'RawShaderMaterial'
+          : 'ShaderMaterial';
+        push({
+          code: 'TL112',
+          severity: 'warning',
+          symbol: sym,
+          nodeName,
+          message: `${sym}${nodeName ? ` on '${nodeName}'` : ''} cannot compile custom GLSL to Filament or RealityKit (degraded to PBR).`,
+          hint: 'Use THREE.TSL loop-free node materials for cross-platform procedural shaders.',
+        });
+      } else if (
+        Object.prototype.hasOwnProperty.call(m, 'onBeforeCompile') &&
+        typeof m.onBeforeCompile === 'function'
+      ) {
+        push({
+          code: 'TL112',
+          severity: 'warning',
+          symbol: 'Material.onBeforeCompile',
+          nodeName,
+          message: `Custom material.onBeforeCompile hook${nodeName ? ` on '${nodeName}'` : ''} is WebGL-only and ignored during glTF/USDZ export.`,
+          hint: 'Use THREE.TSL node materials instead of patching WebGL shader chunks.',
+        });
+      } else if (NON_PBR_MATERIAL_TYPES.has(mType)) {
+        push({
+          code: 'TL113',
+          severity: 'warning',
+          symbol: mType,
+          nodeName,
+          message: `${mType}${nodeName ? ` on '${nodeName}'` : ''} has no glTF/USDZ PBR equivalent; lowered to MeshStandardMaterial.`,
+          hint: 'Use MeshStandardMaterial, MeshPhysicalMaterial, or MeshBasicMaterial for consistent cross-platform shading.',
+        });
+      }
+
+      for (const slot of TEXTURE_SLOTS) {
+        const tex = m[slot];
+        if (!tex || typeof tex !== 'object') continue;
+        for (const [flag, sym] of UNSUPPORTED_TEXTURE_FLAGS) {
+          if (tex[flag] || tex.type === sym) {
+            push({
+              code: 'TL114',
+              severity: 'warning',
+              symbol: sym,
+              nodeName,
+              message: `${sym} on '${slot}'${nodeName ? ` of '${nodeName}'` : ''} cannot be embedded in standard glTF/USDZ.`,
+              hint: 'Use 2D THREE.DataTexture, THREE.CanvasTexture, or THREE.ProceduralTextures.',
+            });
+          }
+        }
+        if (
+          tex.isCanvasTexture &&
+          typeof tex.source !== 'string' &&
+          typeof tex.userData?.sourceUri !== 'string' &&
+          !(tex.image && typeof tex.image === 'object' && tex.image.data) &&
+          typeof tex.image?.toDataURL !== 'function'
+        ) {
+          push({
+            code: 'TL114',
+            severity: 'warning',
+            symbol: 'CanvasTexture',
+            nodeName,
+            message: `CanvasTexture on '${slot}'${nodeName ? ` of '${nodeName}'` : ''} has no rasterized pixel buffer or data URI in headless mode.`,
+            hint: 'Use THREE.DataTexture or THREE.ProceduralTextures for deterministic headless textures.',
+          });
+        }
+      }
+    }
+
+    if (Array.isArray(obj.children)) {
+      for (let i = obj.children.length - 1; i >= 0; i--) {
+        stack.push(obj.children[i]);
+      }
+    }
+  }
+  return out;
 }
 
 function srgbCh(c: number): number {
@@ -616,6 +802,11 @@ function serializeScene(
   scene: Scene,
   options?: ConvertAnimOptions,
 ): [GLBData, Object3D[]] {
+  const loweringDiags = auditSceneForLowering(scene);
+  lastConversionDiagnostics = loweringDiags;
+  if (options?.diagnosticsOut) {
+    options.diagnosticsOut.push(...loweringDiags);
+  }
   // Pre-scan node hierarchy iteratively so oversized hierarchies fail fast
   // before `updateMatrixWorld`, and skip matrix math when no lights/helpers exist.
   let needsMatrixWorld = false;
@@ -731,14 +922,95 @@ function serializeScene(
       xf: unknown = t,
     ): Record<string, unknown> | undefined => {
       if (!t) return undefined;
-      const raw =
+      let raw =
         typeof t === 'string'
           ? t
           : typeof t.source === 'string'
             ? t.source
-            : typeof t.image === 'string'
-              ? t.image
-              : '';
+            : typeof t.userData?.sourceUri === 'string'
+              ? t.userData.sourceUri
+              : typeof t.image === 'string'
+                ? t.image
+                : '';
+      if (!raw && typeof t === 'object' && t.image && typeof t.image === 'object') {
+        const img = t.image;
+        if (typeof img.toDataURL === 'function') {
+          const w = Number(img.width ?? 0);
+          const h = Number(img.height ?? 0);
+          if (w > 2048 || h > 2048) {
+            throw new Error(
+              'Texture dimensions exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (2048)',
+            );
+          }
+          try {
+            raw = String(img.toDataURL('image/png') || '');
+          } catch {
+            raw = '';
+          }
+        } else if (
+          img.data &&
+          typeof img.data.length === 'number' &&
+          img.data.length > 0 &&
+          !t.isData3DTexture &&
+          !t.isDataArrayTexture &&
+          !t.isCompressedTexture
+        ) {
+          const w = Math.floor(Number(img.width ?? 0));
+          const h = Math.floor(Number(img.height ?? 0));
+          if (w > 2048 || h > 2048) {
+            throw new Error(
+              'Texture dimensions exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (2048)',
+            );
+          }
+          if (w > 0 && h > 0) {
+            const buf = img.data as ArrayLike<number>;
+            const nPx = w * h;
+            const f = Number(t.format) || 1023;
+            const ch =
+              f === 1021 || f === 1024 || f === 1028 || buf.length === nPx
+                ? 1
+                : f === 1025 || f === 1030 || buf.length === nPx * 2
+                  ? 2
+                  : f === 1022 || buf.length === nPx * 3
+                    ? 3
+                    : 4;
+            const isFloat =
+              t.type === 1015 ||
+              t.type === 1016 ||
+              buf instanceof Float32Array ||
+              buf instanceof Float64Array;
+            const toByte = (v: number): number => {
+              if (!Number.isFinite(v)) return 0;
+              const x = isFloat && v <= 1 ? v * 255 : v;
+              return x > 0 ? (x < 255 ? (x + 0.5) | 0 : 255) : 0;
+            };
+            const rgba = new Uint8Array(nPx * 4);
+            for (let px = 0, o = 0; px < nPx; px++, o += 4) {
+              const i = px * ch;
+              const r = f === 1021 ? 255 : toByte(buf[i] ?? 0);
+              rgba[o] = r;
+              rgba[o + 1] = ch >= 3 || f === 1030 ? toByte(buf[i + 1] ?? 0) : r;
+              rgba[o + 2] = ch >= 3 ? toByte(buf[i + 2] ?? 0) : f === 1030 ? 0 : r;
+              rgba[o + 3] =
+                ch === 4
+                  ? toByte(buf[i + 3] ?? 255)
+                  : f === 1021
+                    ? toByte(buf[i] ?? 255)
+                    : f === 1025
+                      ? toByte(buf[i + 1] ?? 255)
+                      : 255;
+            }
+            raw = encodeRgbaToPngDataUri(
+              rgba,
+              w,
+              h,
+              Boolean(t.flipY),
+              t.colorSpace === 'srgb-linear',
+              2048,
+            ).uri;
+          }
+        }
+      }
       if (!raw) return undefined;
       if (raw.length > 6 * 1024 * 1024) {
         throw new Error(
@@ -1106,6 +1378,7 @@ function serializeScene(
     // tslint:disable-next-line:no-any
     node: Record<string, any>;
     obj: Object3D;
+    lightType: string;
     px: number;
     py: number;
     pz: number;
@@ -1121,6 +1394,38 @@ function serializeScene(
     range: number;
     shadowSpec?: LightShadowGpu;
   }> = [];
+
+  // Normalize both real Three.js r161 PascalCase light types ('DirectionalLight')
+  // and legacy three-live lowercase light types ('directional').
+  // tslint:disable-next-line:no-any
+  const normalizeLightType = (lightObj: any): string => {
+    if (lightObj.isDirectionalLight) return 'directional';
+    if (lightObj.isSpotLight) return 'spot';
+    if (lightObj.isPointLight) return 'point';
+    if (lightObj.isHemisphereLight) return 'hemisphere';
+    if (lightObj.isAmbientLight || lightObj.isRectAreaLight) return 'ambient';
+    const raw = typeof lightObj.type === 'string' ? lightObj.type : '';
+    switch (raw) {
+      case 'DirectionalLight':
+      case 'directional':
+        return 'directional';
+      case 'SpotLight':
+      case 'spot':
+        return 'spot';
+      case 'PointLight':
+      case 'point':
+        return 'point';
+      case 'HemisphereLight':
+      case 'hemisphere':
+        return 'hemisphere';
+      case 'AmbientLight':
+      case 'ambient':
+      case 'RectAreaLight':
+        return 'ambient';
+      default:
+        return raw || 'ambient';
+    }
+  };
 
   const rootNodeIndices: number[] = [];
   const seenObjs = new Set<Object3D>([scene]);
@@ -1269,10 +1574,11 @@ function serializeScene(
       const pen = Math.max(0, Math.min(1, finUsd(anyObj.penumbra, 0)));
       const innerAngle = Math.max(0, outerAngle * (1 - pen));
       const range = Math.max(0, finUsd(anyObj.distance, 0));
+      const lightType = normalizeLightType(anyObj);
       const isPunctual =
-        obj.type === 'directional' ||
-        obj.type === 'spot' ||
-        obj.type === 'point';
+        lightType === 'directional' ||
+        lightType === 'spot' ||
+        lightType === 'point';
       let shadowSpec: LightShadowGpu | undefined;
       if (Boolean(obj.castShadow) && isPunctual) {
         const sh = anyObj.shadow;
@@ -1298,25 +1604,25 @@ function serializeScene(
       const dirDz = wpz - tz;
       const dirLen = Math.hypot(dirDx, dirDy, dirDz);
       const lightColor: [number, number, number] = [
-        finUsd(obj.color?.r, 1),
-        finUsd(obj.color?.g, 1),
-        finUsd(obj.color?.b, 1),
+        finUsd(anyObj.color?.r, 1),
+        finUsd(anyObj.color?.g, 1),
+        finUsd(anyObj.color?.b, 1),
       ];
-      const lightIntensity = finUsd(obj.intensity, 1);
+      const lightIntensity = finUsd(anyObj.intensity, 1);
       lights.push({
-        type: obj.type,
+        type: lightType,
         color: lightColor,
         intensity: lightIntensity,
         position:
-          obj.type === 'directional' ? [dirDx, dirDy, dirDz] : [wpx, wpy, wpz],
-        ...(obj.type === 'directional'
+          lightType === 'directional' ? [dirDx, dirDy, dirDz] : [wpx, wpy, wpz],
+        ...(lightType === 'directional'
           ? {
               direction:
                 dirLen > 1e-6
                   ? [dirDx / dirLen, dirDy / dirLen, dirDz / dirLen]
                   : [0, 1, 0],
             }
-          : obj.type === 'spot'
+          : lightType === 'spot'
             ? {
                 direction:
                   dLen > 1e-6 ? [dx / dLen, dy / dLen, dz / dLen] : [0, -1, 0],
@@ -1324,9 +1630,9 @@ function serializeScene(
                 innerConeAngle: innerAngle,
                 range,
               }
-            : obj.type === 'point'
+            : lightType === 'point'
               ? {range}
-              : obj.type === 'hemisphere' && anyObj.groundColor
+              : lightType === 'hemisphere' && anyObj.groundColor
                 ? {
                     groundColor: [
                       finUsd(anyObj.groundColor.r, 0),
@@ -1341,6 +1647,7 @@ function serializeScene(
         pendingKhrLights.push({
           node,
           obj,
+          lightType,
           px: wpx,
           py: wpy,
           pz: wpz,
@@ -1400,8 +1707,20 @@ function serializeScene(
           attributes: Record<string, number>;
           indices?: number;
           material?: number;
+          mode?: number;
           extensions?: Record<string, unknown>;
         };
+        const primMode: number | undefined = (geo as any).__baked
+          ? undefined
+          : (obj as any).isPoints
+            ? 0
+            : (obj as any).isLineSegments
+              ? 1
+              : (obj as any).isLineLoop
+                ? 2
+                : (obj as any).isLine
+                  ? 3
+                  : undefined;
         if (geo.attributes.normal?.array !== undefined) {
           assertFloatAttr(geo.attributes.normal.array);
         }
@@ -1618,6 +1937,7 @@ function serializeScene(
             attributes: buildPrimAttributes(m),
             material: m ? serializeMaterial(m) : ensureDefaultMaterial(),
             ...(indices !== undefined ? {indices} : {}),
+            ...(primMode !== undefined ? {mode: primMode} : {}),
             ...(variantExtension
               ? {extensions: {KHR_materials_variants: variantExtension}}
               : {}),
@@ -1770,19 +2090,20 @@ function serializeScene(
   if (hasAnyShadowLight) {
     for (const p of pendingKhrLights) {
       const khrIdx = khrLights.length;
+      const pAny = p.obj as any;
       khrLights.push({
         name: p.obj.name || `Light_${khrIdx}`,
-        type: p.obj.type,
+        type: p.lightType,
         color: [
-          finUsd(p.obj.color?.r, 1),
-          finUsd(p.obj.color?.g, 1),
-          finUsd(p.obj.color?.b, 1),
+          finUsd(pAny.color?.r, 1),
+          finUsd(pAny.color?.g, 1),
+          finUsd(pAny.color?.b, 1),
         ],
-        intensity: finUsd(p.obj.intensity, 1),
-        ...(p.range > 0 && (p.obj.type === 'point' || p.obj.type === 'spot')
+        intensity: finUsd(pAny.intensity, 1),
+        ...(p.range > 0 && (p.lightType === 'point' || p.lightType === 'spot')
           ? {range: p.range}
           : {}),
-        ...(p.obj.type === 'spot'
+        ...(p.lightType === 'spot'
           ? {
               spot: {
                 innerConeAngle: p.innerAngle,
@@ -1797,12 +2118,12 @@ function serializeScene(
         KHR_lights_punctual: {light: khrIdx},
       };
       nodeExtensionsUsed.add('KHR_lights_punctual');
-      if (p.obj.type === 'directional' || p.obj.type === 'spot') {
+      if (p.lightType === 'directional' || p.lightType === 'spot') {
         const rvx = p.dLen > 1e-6 ? p.dx / p.dLen : 0;
         const rvy = p.dLen > 1e-6 ? p.dy / p.dLen : -1;
         const rvz = p.dLen > 1e-6 ? p.dz / p.dLen : 0;
         p.node.rotation = quatFromMinusZ(rvx, rvy, rvz);
-        if (p.obj.type === 'directional' && (p.tx || p.ty || p.tz)) {
+        if (p.lightType === 'directional' && (p.tx || p.ty || p.tz)) {
           p.node.translation = [p.px - p.tx, p.py - p.ty, p.pz - p.tz];
         }
       }
@@ -1970,6 +2291,116 @@ function serializeScene(
         samplers,
         channels,
       });
+    }
+  }
+
+  // Lower declarative THREE.AnimationClip / KeyframeTrack clips (scene.animations + options.animations).
+  {
+    const rawClips: any[] = [];
+    const seenClips = new Set<unknown>();
+    const collectClips = (list: unknown) => {
+      if (!Array.isArray(list)) return;
+      for (const c of list) {
+        if (c && typeof c === 'object' && !seenClips.has(c)) {
+          seenClips.add(c);
+          rawClips.push(c);
+        }
+      }
+    };
+    collectClips((scene as any).animations);
+    collectClips(options?.animations);
+
+    if (rawClips.length > 0 && nodeObjects.length > 0) {
+      const nodeByName = new Map<string, number>();
+      for (let i = 0; i < nodes.length; i++) {
+        const nm = nodes[i]?.name;
+        if (nm && !nodeByName.has(nm)) nodeByName.set(nm, i);
+      }
+      for (let ci = 0; ci < rawClips.length; ci++) {
+        const clip = rawClips[ci];
+        if (!Array.isArray(clip.tracks) || clip.tracks.length === 0) continue;
+        const samplers: any[] = [];
+        const channels: any[] = [];
+        for (const tr of clip.tracks) {
+          if (!tr || typeof tr.name !== 'string') continue;
+          const dotIdx = tr.name.lastIndexOf('.');
+          if (dotIdx <= 0) continue;
+          const prop = tr.name.slice(dotIdx + 1);
+          const path =
+            prop === 'position'
+              ? 'translation'
+              : prop === 'quaternion'
+                ? 'rotation'
+                : prop === 'scale'
+                  ? 'scale'
+                  : null;
+          if (!path) continue;
+          const rawTarget = tr.name.slice(0, dotIdx);
+          const targetName = rawTarget.includes('/')
+            ? rawTarget.slice(rawTarget.lastIndexOf('/') + 1)
+            : rawTarget.startsWith('.')
+              ? rawTarget.slice(1)
+              : rawTarget;
+          const nodeIdx = nodeByName.get(targetName);
+          if (nodeIdx === undefined) continue;
+          const timesRaw = tr.times as ArrayLike<number> | undefined;
+          const valsRaw = tr.values as ArrayLike<number> | undefined;
+          const comps = path === 'rotation' ? 4 : 3;
+          const nKeys = timesRaw ? Math.floor(timesRaw.length) : 0;
+          if (nKeys < 2 || !valsRaw || valsRaw.length < nKeys * comps) continue;
+          const timesArr = new Float32Array(nKeys);
+          let tMin = Infinity;
+          let tMax = -Infinity;
+          for (let k = 0; k < nKeys; k++) {
+            const tv = Math.max(0, finUsd(timesRaw![k], 0));
+            timesArr[k] = tv;
+            if (tv < tMin) tMin = tv;
+            if (tv > tMax) tMax = tv;
+          }
+          const valsArr = new Float32Array(nKeys * comps);
+          for (let k = 0; k < nKeys; k++) {
+            if (comps === 4) {
+              let qx = finUsd(valsRaw[k * 4], 0);
+              let qy = finUsd(valsRaw[k * 4 + 1], 0);
+              let qz = finUsd(valsRaw[k * 4 + 2], 0);
+              let qw = finUsd(valsRaw[k * 4 + 3], 1);
+              const qLen = Math.hypot(qx, qy, qz, qw) || 1;
+              valsArr[k * 4] = qx / qLen;
+              valsArr[k * 4 + 1] = qy / qLen;
+              valsArr[k * 4 + 2] = qz / qLen;
+              valsArr[k * 4 + 3] = qw / qLen;
+            } else {
+              valsArr[k * 3] = finUsd(valsRaw[k * 3], path === 'scale' ? 1 : 0);
+              valsArr[k * 3 + 1] = finUsd(valsRaw[k * 3 + 1], path === 'scale' ? 1 : 0);
+              valsArr[k * 3 + 2] = finUsd(valsRaw[k * 3 + 2], path === 'scale' ? 1 : 0);
+            }
+          }
+          const interpMode =
+            typeof tr.getInterpolation === 'function'
+              ? tr.getInterpolation()
+              : tr.interpolation;
+          const interpolation = interpMode === 2300 ? 'STEP' : 'LINEAR';
+          const input = addAccessor(timesArr, 'SCALAR', 0, 5126, nKeys, [tMin], [tMax]);
+          const output = addAccessor(
+            valsArr,
+            comps === 4 ? 'VEC4' : 'VEC3',
+            0,
+            5126,
+            nKeys,
+          );
+          channels.push({
+            sampler: samplers.push({input, interpolation, output}) - 1,
+            target: {node: nodeIdx, path},
+          });
+        }
+        if (channels.length > 0) {
+          gltfAnimations.push({
+            name: typeof clip.name === 'string' && clip.name ? clip.name : `Clip_${ci}`,
+            samplers,
+            channels,
+          });
+        }
+      }
     }
   }
 
@@ -2153,13 +2584,7 @@ export function encodeUtf8(str: string): Uint8Array {
  */
 export function sceneToGLB(
   scene: Scene,
-  options?: {
-    animateFn?: (time: number) => void;
-    animateCallback?: (time: number) => void;
-    duration?: number;
-    fps?: number;
-    bakeAnimations?: boolean;
-  },
+  options?: ConvertAnimOptions,
 ): Uint8Array {
   const {gltf, bin} = sceneToCanvas3D(scene, options);
   const jsonStr = JSON.stringify(gltf);
