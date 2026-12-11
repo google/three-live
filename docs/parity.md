@@ -13,15 +13,13 @@ Source of truth: [`docs/parity.json`](parity.json) (165 tracked features across 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
 | Web | 165 | 0 | 0 |
-| iOS / visionOS | 134 | 9 | 22 |
-| Android | 134 | 9 | 22 |
+| iOS / visionOS | 135 | 8 | 22 |
+| Android | 135 | 8 | 22 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
 | Key (`feature.platform`) | Closing Step | Reason |
 | :--- | :---: | :--- |
-| `bundle:three-live-walkthrough.min.js.android` | P3 | Full walkthrough navigation plugin (stairs, gravity, jump, crouch, fly, tap-to-glide, drag look, damped movement, walk-fov, KHR_interactivity, auto-open doors, moving platforms, attached keyboard, XR handoff) is web-only today; port to iOS and Android in P3. |
-| `bundle:three-live-walkthrough.min.js.ios` | P3 | Full walkthrough navigation plugin (stairs, gravity, jump, crouch, fly, tap-to-glide, drag look, damped movement, walk-fov, KHR_interactivity, auto-open doors, moving platforms, attached keyboard, XR handoff) is web-only today; port to iOS and Android in P3. |
 | `runtime:camera-bookmarks.android` | P4 | Exported to GLB scene.extras.bookmarks; no native Android reader, goToBookmark, or bookmark bar yet. |
 | `runtime:camera-bookmarks.ios` | P4 | Exported to GLB scene.extras.bookmarks; no native iOS reader, goToBookmark, or bookmark bar yet. |
 | `attr:ambient-occlusion.android` | P5 | Confirm and test ambient-occlusion="gtao" runtime behavior on RealityKit and Filament. |

@@ -1,0 +1,614 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import Foundation
+import simd
+
+/// Navigation mode for `WalkthroughController` (mirrors `three-live/src/plugins/walkthrough.ts`).
+public enum WalkthroughNavigationMode: String, Sendable, Equatable {
+  case orbit
+  case walkthrough
+  case fly
+}
+
+/// Collision mode for `WalkthroughController`.
+public enum WalkthroughCollisionMode: String, Sendable, Equatable {
+  case auto
+  case none
+}
+
+/// Live first-person walker pose.
+public struct WalkthroughPose: Sendable, Equatable {
+  public var position: SIMD3<Double>
+  public var yawDeg: Double
+  public var pitchDeg: Double
+  public var eyeHeight: Double
+  public var grounded: Bool
+  public var crouching: Bool
+  public var flying: Bool
+  public var vy: Double
+
+  public init(
+    position: SIMD3<Double> = .zero,
+    yawDeg: Double = 0,
+    pitchDeg: Double = 0,
+    eyeHeight: Double = 1.68,
+    grounded: Bool = true,
+    crouching: Bool = false,
+    flying: Bool = false,
+    vy: Double = 0
+  ) {
+    self.position = position
+    self.yawDeg = yawDeg
+    self.pitchDeg = pitchDeg
+    self.eyeHeight = eyeHeight
+    self.grounded = grounded
+    self.crouching = crouching
+    self.flying = flying
+    self.vy = vy
+  }
+
+  public var eyePosition: SIMD3<Double> {
+    SIMD3<Double>(position.x, position.y + eyeHeight, position.z)
+  }
+
+  public var forwardVector: SIMD3<Double> {
+    let yaw = yawDeg * .pi / 180.0
+    let pitch = pitchDeg * .pi / 180.0
+    let cp = cos(pitch)
+    return SIMD3<Double>(-sin(yaw) * cp, sin(pitch), -cos(yaw) * cp)
+  }
+}
+
+/// Animated click/tap-to-glide floor ring state.
+public struct WalkthroughFloorRingState: Sendable, Equatable {
+  public var active: Bool
+  public var position: SIMD3<Double>
+  public var normal: SIMD3<Double>
+  public var progress: Double
+  public var radius: Double
+
+  public init(
+    active: Bool = false,
+    position: SIMD3<Double> = .zero,
+    normal: SIMD3<Double> = SIMD3<Double>(0, 1, 0),
+    progress: Double = 0,
+    radius: Double = 0.28
+  ) {
+    self.active = active
+    self.position = position
+    self.normal = normal
+    self.progress = progress
+    self.radius = radius
+  }
+}
+
+/// Axis-aligned local-space box collider attached to an optional glTF node.
+public struct WalkthroughBoxCollider: Sendable, Equatable {
+  public var name: String
+  public var nodeIndex: Int
+  public var min: SIMD3<Double>
+  public var max: SIMD3<Double>
+  public var walkable: Bool
+  public var interactive: Bool
+  public var isDoor: Bool
+
+  public init(
+    name: String,
+    nodeIndex: Int = -1,
+    min: SIMD3<Double>,
+    max: SIMD3<Double>,
+    walkable: Bool = true,
+    interactive: Bool = false,
+    isDoor: Bool = false
+  ) {
+    self.name = name
+    self.nodeIndex = nodeIndex
+    self.min = min
+    self.max = max
+    self.walkable = walkable
+    self.interactive = interactive
+    self.isDoor = isDoor
+  }
+}
+
+/// Configuration for `WalkthroughController` (matches web defaults).
+public struct WalkthroughConfig: Sendable, Equatable {
+  public var eyeHeight: Double = 1.68
+  public var crouchHeight: Double = 1.05
+  public var walkSpeed: Double = 1.4
+  public var sprintMultiplier: Double = 2.0
+  public var walkDamping: Double = 10.0
+  public var walkFov: Double = 75.0
+  public var gravity: Double = 9.81
+  public var jumpVelocity: Double = 4.2
+  public var stepHeight: Double = 0.42
+  public var capsuleRadius: Double = 0.30
+  public var collisionMode: WalkthroughCollisionMode = .auto
+  public var autoOpenDoors: Bool = false
+  public var doorOpenRadius: Double = 1.6
+  public var interactRange: Double = 2.5
+
+  public init() {}
+}
+
+/// Native first-person walkthrough controller for iOS / visionOS
+/// (cross-platform parity with `three-live/walkthrough`, excluding desktop-only Pointer Lock).
+public final class WalkthroughController {
+  public var config: WalkthroughConfig
+  public private(set) var mode: WalkthroughNavigationMode = .walkthrough
+  public private(set) var pose: WalkthroughPose
+  public private(set) var floorRing = WalkthroughFloorRingState()
+  /// When `true`, an immersive XR session owns locomotion and walkthrough yields cleanly.
+  public var xrActive: Bool = false
+
+  private weak var session: XRLiveRuntimeSession?
+  private var colliders: [WalkthroughBoxCollider] = []
+  private var keysDown: Set<String> = []
+  private var moveForward: Double = 0
+  private var moveRight: Double = 0
+  private var moveUp: Double = 0
+  private var sprintInput: Bool = false
+  private var crouchToggle: Bool = false
+  private var velocityXZ = SIMD2<Double>(0, 0)
+
+  // Glide animation state
+  private var glideActive = false
+  private var glideStart = SIMD3<Double>.zero
+  private var glideTarget = SIMD3<Double>.zero
+  private var glideElapsed: Double = 0
+  private var glideDuration: Double = 0.6
+
+  // Moving-platform riding state
+  private var supportingNodeIndex: Int = -1
+  private var supportingNodePrevPos: SIMD3<Double>?
+
+  // Auto-open doors state
+  private var openedDoors: Set<Int> = []
+
+  public init(session: XRLiveRuntimeSession? = nil, config: WalkthroughConfig = WalkthroughConfig()) {
+    self.session = session
+    self.config = config
+    self.pose = WalkthroughPose(eyeHeight: config.eyeHeight)
+  }
+
+  public var walkFov: Double {
+    get { config.walkFov }
+    set { config.walkFov = max(35.0, min(110.0, newValue.isFinite ? newValue : 75.0)) }
+  }
+
+  public func setNavigationMode(_ newMode: WalkthroughNavigationMode) {
+    mode = newMode
+    pose.flying = (newMode == .fly)
+    if pose.flying {
+      pose.grounded = false
+      pose.vy = 0
+    }
+  }
+
+  public func getNavigationMode() -> WalkthroughNavigationMode { mode }
+
+  public func setFlightMode(_ enabled: Bool) {
+    pose.flying = enabled
+    if enabled {
+      mode = .fly
+      pose.grounded = false
+      pose.vy = 0
+    } else if mode == .fly {
+      mode = .walkthrough
+    }
+  }
+
+  public func setCrouching(_ enabled: Bool) {
+    if !enabled && !hasStandingHeadroom() {
+      crouchToggle = true
+      pose.crouching = true
+      return
+    }
+    crouchToggle = enabled
+    pose.crouching = enabled
+  }
+
+  @discardableResult
+  public func jump() -> Bool {
+    guard !xrActive, mode == .walkthrough, !pose.flying, pose.grounded else { return false }
+    pose.vy = config.jumpVelocity
+    pose.grounded = false
+    supportingNodeIndex = -1
+    supportingNodePrevPos = nil
+    return true
+  }
+
+  public func teleportTo(
+    x: Double, y: Double, z: Double, yawDeg: Double? = nil, pitchDeg: Double? = nil
+  ) {
+    pose.position = SIMD3<Double>(x, y, z)
+    if let yaw = yawDeg, yaw.isFinite { pose.yawDeg = yaw }
+    if let pitch = pitchDeg, pitch.isFinite { pose.pitchDeg = max(-85.0, min(85.0, pitch)) }
+    pose.vy = 0
+    velocityXZ = .zero
+    glideActive = false
+    floorRing.active = false
+    supportingNodeIndex = -1
+    supportingNodePrevPos = nil
+  }
+
+  /// Parses `"x y z"` or `"x,y,z"` (with optional 4th/5th yaw/pitch degrees).
+  @discardableResult
+  public func applyCameraStart(_ raw: String) -> Bool {
+    let tokens = raw
+      .replacingOccurrences(of: ",", with: " ")
+      .split(whereSeparator: { $0.isWhitespace })
+      .compactMap { Double($0) }
+      .filter { $0.isFinite }
+    guard tokens.count >= 3 else { return false }
+    teleportTo(
+      x: tokens[0],
+      y: tokens[1],
+      z: tokens[2],
+      yawDeg: tokens.count >= 4 ? tokens[3] : nil,
+      pitchDeg: tokens.count >= 5 ? tokens[4] : nil
+    )
+    return true
+  }
+
+  /// Applies drag-look delta in degrees (pitch clamped to `[-85, +85]`).
+  public func applyLookDelta(dxDeg: Double, dyDeg: Double) {
+    guard !xrActive else { return }
+    if dxDeg.isFinite { pose.yawDeg += dxDeg }
+    if dyDeg.isFinite { pose.pitchDeg = max(-85.0, min(85.0, pose.pitchDeg + dyDeg)) }
+  }
+
+  /// Registers a box collider (floor, stair tread, wall, door, or moving elevator platform).
+  public func addBoxCollider(_ collider: WalkthroughBoxCollider) {
+    colliders.append(collider)
+  }
+
+  public func clearColliders() {
+    colliders.removeAll()
+  }
+
+  /// Sets continuous joystick / touch movement input (`[-1..1]`).
+  public func setMoveInput(forward: Double, right: Double, up: Double = 0, sprint: Bool = false) {
+    moveForward = max(-1.0, min(1.0, forward.isFinite ? forward : 0))
+    moveRight = max(-1.0, min(1.0, right.isFinite ? right : 0))
+    moveUp = max(-1.0, min(1.0, up.isFinite ? up : 0))
+    sprintInput = sprint
+    if abs(moveForward) > 1e-3 || abs(moveRight) > 1e-3 {
+      glideActive = false
+    }
+  }
+
+  /// Handles attached-keyboard key press/release (WASD, Arrows, Shift, Space, C, Control, F, E, Q).
+  public func setKeyDown(_ key: String, _ down: Bool) {
+    let k = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !k.isEmpty else { return }
+    if down {
+      let wasDown = keysDown.contains(k)
+      keysDown.insert(k)
+      if !wasDown {
+        if k == "f" { setFlightMode(!pose.flying) }
+        else if k == "c" { setCrouching(!crouchToggle) }
+        else if k == " " || k == "space" {
+          if !pose.flying { _ = jump() }
+        } else if k == "e" && !pose.flying {
+          _ = interact()
+        }
+      }
+      if ["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].contains(k) {
+        glideActive = false
+      }
+    } else {
+      keysDown.remove(k)
+    }
+  }
+
+  /// Starts a smooth tap-to-glide transition to `(x, y, z)` and activates the floor ring indicator.
+  public func glideTo(x: Double, y: Double, z: Double, duration: Double = 0.6) {
+    guard !xrActive else { return }
+    glideStart = pose.position
+    glideTarget = SIMD3<Double>(x, y, z)
+    glideElapsed = 0
+    glideDuration = max(0.05, duration.isFinite ? duration : 0.6)
+    glideActive = true
+    floorRing = WalkthroughFloorRingState(
+      active: true,
+      position: glideTarget,
+      normal: SIMD3<Double>(0, 1, 0),
+      progress: 0,
+      radius: 0.28
+    )
+  }
+
+  /// Raycasts from the walker's eye along the look vector and dispatches `select` on an interactive target.
+  @discardableResult
+  public func interact() -> Int? {
+    guard !xrActive else { return nil }
+    let origin = pose.eyePosition
+    let dir = simd_normalize(pose.forwardVector)
+    var bestDist = config.interactRange
+    var bestNode: Int? = nil
+
+    for c in colliders where c.interactive && c.nodeIndex >= 0 {
+      let (bmin, bmax) = worldBounds(of: c)
+      if let t = rayAABB(origin: origin, dir: dir, bmin: bmin, bmax: bmax), t >= 0, t <= bestDist {
+        bestDist = t
+        bestNode = c.nodeIndex
+      }
+    }
+    if let hitNode = bestNode {
+      session?.dispatchSelect(nodeIndex: hitNode)
+    }
+    return bestNode
+  }
+
+  /// Advances walkthrough physics, damping, stairs, moving-platform riding, glide, and auto-open doors.
+  public func step(dt: Double) {
+    guard !xrActive, mode != .orbit, dt.isFinite, dt > 0 else { return }
+    let clampedDt = min(dt, 0.1)
+
+    // 1. Carry walker along supporting moving platform (e.g. elevator cab).
+    if supportingNodeIndex >= 0, let curPos = nodeWorldTranslation(supportingNodeIndex) {
+      if let prev = supportingNodePrevPos {
+        pose.position += (curPos - prev)
+      }
+      supportingNodePrevPos = curPos
+    }
+
+    // 2. Smooth eye-height interpolation for crouch / stand.
+    let wantCrouch = crouchToggle || keysDown.contains("control") || keysDown.contains("ctrl")
+    if !wantCrouch && pose.crouching && !hasStandingHeadroom() {
+      pose.crouching = true
+    } else {
+      pose.crouching = wantCrouch
+    }
+    let targetEye = pose.crouching ? config.crouchHeight : config.eyeHeight
+    let eyeAlpha = 1.0 - exp(-12.0 * clampedDt)
+    pose.eyeHeight += (targetEye - pose.eyeHeight) * eyeAlpha
+
+    // 3. Tap-to-glide interpolation.
+    if glideActive {
+      glideElapsed += clampedDt
+      let t = min(1.0, glideElapsed / glideDuration)
+      let ease = 1.0 - pow(1.0 - t, 3.0)
+      pose.position = glideStart + (glideTarget - glideStart) * ease
+      floorRing.progress = t
+      if t >= 1.0 {
+        glideActive = false
+        floorRing.active = false
+      }
+      checkAutoOpenDoors()
+      return
+    }
+
+    // 4. Combine keyboard + touch/joystick axes.
+    var fwd = moveForward
+    var rgt = moveRight
+    var up = moveUp
+    if keysDown.contains("w") || keysDown.contains("arrowup") { fwd += 1 }
+    if keysDown.contains("s") || keysDown.contains("arrowdown") { fwd -= 1 }
+    if keysDown.contains("d") || keysDown.contains("arrowright") { rgt += 1 }
+    if keysDown.contains("a") || keysDown.contains("arrowleft") { rgt -= 1 }
+    if pose.flying {
+      if keysDown.contains(" ") || keysDown.contains("space") || keysDown.contains("e") { up += 1 }
+      if keysDown.contains("control") || keysDown.contains("ctrl") || keysDown.contains("q") { up -= 1 }
+    }
+    fwd = max(-1.0, min(1.0, fwd))
+    rgt = max(-1.0, min(1.0, rgt))
+    up = max(-1.0, min(1.0, up))
+
+    let sprinting = sprintInput || keysDown.contains("shift")
+    let maxSpeed = config.walkSpeed * (sprinting ? config.sprintMultiplier : 1.0)
+    let yaw = pose.yawDeg * .pi / 180.0
+    let forwardXZ = SIMD2<Double>(-sin(yaw), -cos(yaw))
+    let rightXZ = SIMD2<Double>(cos(yaw), -sin(yaw))
+    var wish = forwardXZ * fwd + rightXZ * rgt
+    let wishLen = simd_length(wish)
+    if wishLen > 1.0 { wish /= wishLen }
+    let targetVel = wish * maxSpeed
+
+    // Exponential damping for smooth start & stop.
+    let damp = 1.0 - exp(-max(0.5, config.walkDamping) * clampedDt)
+    velocityXZ += (targetVel - velocityXZ) * damp
+    if simd_length(velocityXZ) < 1e-4 && wishLen < 1e-4 {
+      velocityXZ = .zero
+    }
+
+    if pose.flying {
+      pose.position.x += velocityXZ.x * clampedDt
+      pose.position.z += velocityXZ.y * clampedDt
+      pose.position.y += up * maxSpeed * clampedDt
+      pose.grounded = false
+      pose.vy = 0
+      checkAutoOpenDoors()
+      return
+    }
+
+    // 5. Horizontal movement with wall collision, sliding, and stair step-up.
+    let dx = velocityXZ.x * clampedDt
+    let dz = velocityXZ.y * clampedDt
+    if abs(dx) > 1e-7 || abs(dz) > 1e-7 {
+      let nextX = pose.position.x + dx
+      let nextZ = pose.position.z + dz
+      if config.collisionMode == .none || !isBlockedHorizontally(x: nextX, y: pose.position.y, z: nextZ) {
+        pose.position.x = nextX
+        pose.position.z = nextZ
+      } else if let stepY = findStepUpFloorY(x: nextX, z: nextZ, currentY: pose.position.y) {
+        pose.position.x = nextX
+        pose.position.z = nextZ
+        pose.position.y = stepY
+        pose.grounded = true
+        pose.vy = 0
+      } else {
+        // Slide along X or Z independently.
+        if !isBlockedHorizontally(x: nextX, y: pose.position.y, z: pose.position.z) {
+          pose.position.x = nextX
+        } else {
+          velocityXZ.x = 0
+        }
+        if !isBlockedHorizontally(x: pose.position.x, y: pose.position.y, z: nextZ) {
+          pose.position.z = nextZ
+        } else {
+          velocityXZ.y = 0
+        }
+      }
+    }
+
+    // 6. Gravity & ground/stair/platform support check.
+    pose.vy -= config.gravity * clampedDt
+    let proposedY = pose.position.y + pose.vy * clampedDt
+    if config.collisionMode == .auto,
+      let support = findSupportFloor(x: pose.position.x, z: pose.position.z, maxY: pose.position.y + config.stepHeight)
+    {
+      if proposedY <= support.y + 0.02 && pose.vy <= 0 {
+        pose.position.y = support.y
+        pose.vy = 0
+        pose.grounded = true
+        if support.nodeIndex != supportingNodeIndex {
+          supportingNodeIndex = support.nodeIndex
+          supportingNodePrevPos = support.nodeIndex >= 0 ? nodeWorldTranslation(support.nodeIndex) : nil
+        }
+      } else {
+        pose.position.y = proposedY
+        pose.grounded = false
+        supportingNodeIndex = -1
+        supportingNodePrevPos = nil
+      }
+    } else {
+      pose.position.y = proposedY
+      pose.grounded = false
+      supportingNodeIndex = -1
+      supportingNodePrevPos = nil
+    }
+
+    checkAutoOpenDoors()
+  }
+
+  private func nodeWorldTranslation(_ nodeIndex: Int) -> SIMD3<Double>? {
+    guard let s = session, nodeIndex >= 0, let tr = s.nodeTransform(at: nodeIndex) else { return nil }
+    return SIMD3<Double>(Double(tr.translation.x), Double(tr.translation.y), Double(tr.translation.z))
+  }
+
+  private func worldBounds(of c: WalkthroughBoxCollider) -> (SIMD3<Double>, SIMD3<Double>) {
+    if c.nodeIndex >= 0, let tr = nodeWorldTranslation(c.nodeIndex) {
+      return (c.min + tr, c.max + tr)
+    }
+    return (c.min, c.max)
+  }
+
+  private func isBlockedHorizontally(x: Double, y: Double, z: Double) -> Bool {
+    let r = config.capsuleRadius
+    let footClear = y + config.stepHeight + 0.02
+    let headY = y + pose.eyeHeight + 0.12
+    for c in colliders {
+      // Opened doors (rotated away) stop blocking.
+      if c.isDoor, c.nodeIndex >= 0, let s = session, let tr = s.nodeTransform(at: c.nodeIndex),
+        abs(tr.rotation.imag.y) > 0.25
+      {
+        continue
+      }
+      let (bmin, bmax) = worldBounds(of: c)
+      if bmax.y <= footClear || bmin.y >= headY { continue }
+      if x + r > bmin.x && x - r < bmax.x && z + r > bmin.z && z - r < bmax.z {
+        return true
+      }
+    }
+    return false
+  }
+
+  private func findStepUpFloorY(x: Double, z: Double, currentY: Double) -> Double? {
+    let maxStepY = currentY + config.stepHeight
+    var bestY: Double? = nil
+    for c in colliders where c.walkable {
+      let (bmin, bmax) = worldBounds(of: c)
+      if x >= bmin.x && x <= bmax.x && z >= bmin.z && z <= bmax.z {
+        if bmax.y > currentY && bmax.y <= maxStepY {
+          if bestY == nil || bmax.y > bestY! { bestY = bmax.y }
+        }
+      }
+    }
+    guard let stepY = bestY else { return nil }
+    return isBlockedHorizontally(x: x, y: stepY, z: z) ? nil : stepY
+  }
+
+  private func findSupportFloor(x: Double, z: Double, maxY: Double) -> (y: Double, nodeIndex: Int)? {
+    var best: (y: Double, nodeIndex: Int)? = nil
+    for c in colliders where c.walkable {
+      let (bmin, bmax) = worldBounds(of: c)
+      if x >= bmin.x && x <= bmax.x && z >= bmin.z && z <= bmax.z && bmax.y <= maxY {
+        if best == nil || bmax.y > best!.y {
+          best = (bmax.y, c.nodeIndex)
+        }
+      }
+    }
+    return best
+  }
+
+  private func hasStandingHeadroom() -> Bool {
+    guard config.collisionMode == .auto else { return true }
+    let r = config.capsuleRadius * 0.8
+    let lowY = pose.position.y + config.crouchHeight
+    let highY = pose.position.y + config.eyeHeight + 0.12
+    for c in colliders {
+      let (bmin, bmax) = worldBounds(of: c)
+      if bmax.y <= lowY || bmin.y >= highY { continue }
+      if pose.position.x + r > bmin.x && pose.position.x - r < bmax.x
+        && pose.position.z + r > bmin.z && pose.position.z - r < bmax.z
+      {
+        return false
+      }
+    }
+    return true
+  }
+
+  private func checkAutoOpenDoors() {
+    guard config.autoOpenDoors, let s = session else { return }
+    let r2 = config.doorOpenRadius * config.doorOpenRadius
+    for c in colliders where c.isDoor && c.nodeIndex >= 0 {
+      if openedDoors.contains(c.nodeIndex) { continue }
+      let (bmin, bmax) = worldBounds(of: c)
+      let center = (bmin + bmax) * 0.5
+      let dx = pose.position.x - center.x
+      let dz = pose.position.z - center.z
+      if dx * dx + dz * dz <= r2 {
+        openedDoors.insert(c.nodeIndex)
+        s.dispatchSelect(nodeIndex: c.nodeIndex)
+      }
+    }
+  }
+
+  private func rayAABB(
+    origin: SIMD3<Double>, dir: SIMD3<Double>, bmin: SIMD3<Double>, bmax: SIMD3<Double>
+  ) -> Double? {
+    var tmin = 0.0
+    var tmax = Double.infinity
+    for i in 0..<3 {
+      let d = dir[i]
+      if abs(d) < 1e-9 {
+        if origin[i] < bmin[i] || origin[i] > bmax[i] { return nil }
+      } else {
+        let inv = 1.0 / d
+        var t1 = (bmin[i] - origin[i]) * inv
+        var t2 = (bmax[i] - origin[i]) * inv
+        if t1 > t2 { swap(&t1, &t2) }
+        tmin = max(tmin, t1)
+        tmax = min(tmax, t2)
+        if tmin > tmax { return nil }
+      }
+    }
+    return tmin
+  }
+}
