@@ -38,6 +38,8 @@ class LayersController(private val session: XRLiveRuntimeSession) {
   private val layerVisible = HashMap<String, Boolean>()
   private val initialNodeVisibility = HashMap<Int, Boolean>()
   private var soloed: String? = null
+  private val hiddenParts = HashSet<Int>()
+  private var isolatedParts: MutableSet<Int>? = null
 
   /** Optional callback invoked whenever layer visibility changes. */
   var onChange: ((List<LayerInfo>) -> Unit)? = null
@@ -141,14 +143,132 @@ class LayersController(private val session: XRLiveRuntimeSession) {
     layerNodes.clear()
     layerVisible.clear()
     soloed = null
+    hiddenParts.clear()
+    isolatedParts = null
+  }
+
+  private fun matchingNodesByName(name: String): List<Int> {
+    val trimmed = name.trim()
+    if (trimmed.isEmpty()) return emptyList()
+    val out = ArrayList<Int>()
+    for (nodes in layerNodes.values) {
+      for (idx in nodes) {
+        if (session.nodeName(idx)?.trim() == trimmed) out.add(idx)
+      }
+    }
+    return out
+  }
+
+  private fun matchingNodesByIndex(index: Int): List<Int> {
+    for (nodes in layerNodes.values) {
+      if (index in nodes) return listOf(index)
+    }
+    return emptyList()
+  }
+
+  /** Hides an individual part by node name without affecting siblings or layer state. */
+  fun hidePart(name: String): Boolean {
+    val matches = matchingNodesByName(name)
+    if (matches.isEmpty()) return false
+    hiddenParts.addAll(matches)
+    applyVisibility()
+    onChange?.invoke(getLayers())
+    return true
+  }
+
+  /** Hides an individual part by glTF node index without affecting siblings or layer state. */
+  fun hidePart(nodeIndex: Int): Boolean {
+    val matches = matchingNodesByIndex(nodeIndex)
+    if (matches.isEmpty()) return false
+    hiddenParts.addAll(matches)
+    applyVisibility()
+    onChange?.invoke(getLayers())
+    return true
+  }
+
+  /** Restores visibility of a previously hidden part by node name. */
+  fun showPart(name: String): Boolean {
+    val matches = matchingNodesByName(name)
+    if (matches.isEmpty()) return false
+    for (idx in matches) {
+      hiddenParts.remove(idx)
+      isolatedParts?.add(idx)
+    }
+    applyVisibility()
+    onChange?.invoke(getLayers())
+    return true
+  }
+
+  /** Restores visibility of a previously hidden part by glTF node index. */
+  fun showPart(nodeIndex: Int): Boolean {
+    val matches = matchingNodesByIndex(nodeIndex)
+    if (matches.isEmpty()) return false
+    for (idx in matches) {
+      hiddenParts.remove(idx)
+      isolatedParts?.add(idx)
+    }
+    applyVisibility()
+    onChange?.invoke(getLayers())
+    return true
+  }
+
+  /** Isolates a single part by node name (or restores all parts when `null`/empty). */
+  fun isolatePart(name: String?): Boolean {
+    if (name.isNullOrEmpty()) {
+      restoreParts()
+      return true
+    }
+    return isolateParts(listOf(name))
+  }
+
+  /** Isolates one or more parts by node name (or restores all parts when empty). */
+  fun isolateParts(names: List<String>): Boolean {
+    if (names.isEmpty()) {
+      restoreParts()
+      return true
+    }
+    val matched = HashSet<Int>()
+    for (name in names) matched.addAll(matchingNodesByName(name))
+    if (matched.isEmpty()) return false
+    isolatedParts = matched
+    hiddenParts.removeAll(matched)
+    applyVisibility()
+    onChange?.invoke(getLayers())
+    return true
+  }
+
+  /** Isolates one or more parts by glTF node index (or restores all parts when empty). */
+  fun isolatePartIndices(nodeIndices: List<Int>): Boolean {
+    if (nodeIndices.isEmpty()) {
+      restoreParts()
+      return true
+    }
+    val matched = HashSet<Int>()
+    for (idx in nodeIndices) matched.addAll(matchingNodesByIndex(idx))
+    if (matched.isEmpty()) return false
+    isolatedParts = matched
+    hiddenParts.removeAll(matched)
+    applyVisibility()
+    onChange?.invoke(getLayers())
+    return true
+  }
+
+  /** Clears all part-level hides and isolation, restoring exact layer + initial visibility. */
+  fun restoreParts() {
+    hiddenParts.clear()
+    isolatedParts = null
+    applyVisibility()
+    onChange?.invoke(getLayers())
   }
 
   private fun applyVisibility() {
     for ((name, nodes) in layerNodes) {
-      val show = if (soloed != null) soloed == name else (layerVisible[name] != false)
+      val showLayer = if (soloed != null) soloed == name else (layerVisible[name] != false)
       for (idx in nodes) {
         val baseVis = initialNodeVisibility[idx] ?: true
-        session.setNodeVisible(idx, show && baseVis)
+        val partAllowed =
+          !hiddenParts.contains(idx) && (isolatedParts == null || isolatedParts!!.contains(idx))
+        session.setNodeVisible(idx, showLayer && partAllowed && baseVis)
       }
     }
   }

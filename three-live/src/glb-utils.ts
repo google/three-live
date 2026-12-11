@@ -40,6 +40,81 @@ export interface HitDetail {
   normal: [number, number, number];
   screenX: number;
   screenY: number;
+  /** Bounded, sanitized copy of the picked node's glTF `extras` / `userData` (treated as untrusted). */
+  extras?: Record<string, unknown>;
+}
+
+const FORBIDDEN_EXTRA_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+/**
+ * Sanitizes and bounds untrusted node `extras` / `userData` for inclusion in
+ * selection events: strips prototype-pollution and internal `__tl*` keys,
+ * limits recursion depth (`6`), total values (`64`), string length (`512`),
+ * and serialized JSON byte budget (`4096`).
+ */
+export function sanitizeSelectionExtras(
+  raw: unknown,
+): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  let budget = 64;
+  const clone = (val: unknown, depth: number): unknown => {
+    if (budget <= 0 || depth > 6) return undefined;
+    if (val === null || typeof val === 'boolean') {
+      budget--;
+      return val;
+    }
+    if (typeof val === 'number') {
+      budget--;
+      return Number.isFinite(val) ? val : null;
+    }
+    if (typeof val === 'string') {
+      budget--;
+      return val.length > 512 ? val.slice(0, 512) : val;
+    }
+    if (Array.isArray(val)) {
+      budget--;
+      const arr: unknown[] = [];
+      for (const item of val) {
+        if (budget <= 0 || arr.length >= 32) break;
+        const c = clone(item, depth + 1);
+        if (c !== undefined) arr.push(c);
+      }
+      return arr;
+    }
+    if (typeof val === 'object') {
+      budget--;
+      const out: Record<string, unknown> = Object.create(null);
+      for (const key of Object.keys(val as Record<string, unknown>)) {
+        if (budget <= 0) break;
+        if (
+          FORBIDDEN_EXTRA_KEYS.has(key) ||
+          key.startsWith('__tl') ||
+          key.length > 128
+        ) {
+          continue;
+        }
+        const c = clone((val as Record<string, unknown>)[key], depth + 1);
+        if (c !== undefined) out[key] = c;
+      }
+      return Object.keys(out).length > 0 ? out : undefined;
+    }
+    return undefined;
+  };
+  const result = clone(raw, 0) as Record<string, unknown> | undefined;
+  if (!result || Object.keys(result).length === 0) return undefined;
+  try {
+    const json = JSON.stringify(result);
+    if (json.length > 4096) {
+      return {_truncated: true, _bytes: json.length};
+    }
+    return JSON.parse(json) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
 }
 
 export interface CameraDetail {

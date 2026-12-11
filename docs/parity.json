@@ -3618,6 +3618,44 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/SemanticSceneDocumentTest.kt"
         }
       }
+    },
+    {
+      "id": "feature:part-isolate",
+      "category": "runtime",
+      "name": "Part-level hide/isolate/restore by node name or index (LayersController)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/selection_and_part_isolate_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SelectionAndPartIsolateTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/SelectionAndPartIsolateTest.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:selection-extras",
+      "category": "runtime",
+      "name": "Bounded, sanitized picked-node extras in selection detail",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/selection_and_part_isolate_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SelectionAndPartIsolateTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/SelectionAndPartIsolateTest.kt"
+        }
+      }
     }
   ],
   "exceptions": {
