@@ -18,7 +18,7 @@
 import {strict as assert} from 'node:assert';
 import {mat4Create, mat4Multiply} from '../../three-live/src/math';
 import {registerPlugin, registeredPlugins} from '../../three-live/src/plugin';
-import {ThreeView} from '../../three-live/src/three-view';
+import {ThreeJsView} from '../../three-live/src/three-js-view';
 import {
   getSplatLoader,
   computeSplatViewColors,
@@ -167,7 +167,7 @@ test('mono, WebXR, and side-by-side render hooks forward the active eye to the l
     clearColor: [0, 0, 0], backdropMeshes: [], meshes: [{visible: false}],
     viewMatrix: mat4Create(), projMatrix: mat4Create(), modelRootMatrix: mat4Create(),
     currDistance: 3, currPhi: 0, currTheta: 0, fov: Math.PI / 3,
-    stereoSBS: false, render: ThreeView.prototype.render,
+    stereoSBS: false, render: ThreeJsView.prototype.render,
   };
   const eyes: Array<string | undefined> = [];
   const viewports: Array<readonly number[] | undefined> = [];
@@ -180,7 +180,7 @@ test('mono, WebXR, and side-by-side render hooks forward the active eye to the l
   try {
     viewer.render();
     for (const eye of ['left', 'right']) {
-      ThreeView.prototype.renderXRView.call(viewer as unknown as ThreeView, {
+      ThreeJsView.prototype.renderXRView.call(viewer as unknown as ThreeJsView, {
         eye, projectionMatrix: mat4Create(),
         transform: {inverse: {matrix: mat4Create()}},
       });

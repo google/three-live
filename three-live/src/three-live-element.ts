@@ -90,7 +90,7 @@ import {
   type WebRendererFactory,
   type WebSceneRenderer,
 } from './renderer-adapter';
-import type {ThreeView} from './three-view';
+import type {ThreeJsView as ThreeView} from './three-js-view';
 ensureCapabilityChecker();
 
 export {

@@ -40,22 +40,63 @@ import {
   type DaylightLampsMode,
 } from './daylight';
 import {
+  doesCutawaySuppressShadow,
+  getDecoder,
+  isMeshCutAway,
   normalizeToneMapping,
   packGLBDataToArrayBuffer,
   parseGLB,
+  registerDecoder,
+  sanitizeTextureUri,
+  toGLBData,
+  toneMappingShaderIndex,
   type AnimationClip,
   type GLBData,
   type HitDetail,
   type HostSceneLimits,
+  type MeshDecoder,
   type OrbitLimits,
   type ToneMappingMode,
   type ViewOptions,
 } from './glb-utils';
-import {getRegisteredPlugins} from './plugin';
+import {
+  mat3NormalFromMat4,
+  mat4Create,
+  mat4LookAt,
+  mat4Multiply,
+  mat4Perspective,
+  resolveNodeWorldMatrices,
+} from './math';
+import {
+  checkPluginCapability,
+  getRegisteredPlugins,
+  registerPlugin,
+  type ThreeLivePlugin,
+} from './plugin';
 import type {RendererBounds, WebSceneRenderer} from './renderer-adapter';
 import {resolveSectionPlane} from './section-plane';
 import {createThreeRendererBackend} from './three-renderer-backend';
 import type {LightingTraitOptions, MobilityMode} from './xr-trait-schema';
+
+interface SyntheticMeshRecord {
+  obj: THREE.Mesh | THREE.InstancedMesh;
+  geo: THREE.BufferGeometry;
+  mat: THREE.MeshStandardMaterial;
+  tex: THREE.CanvasTexture | null;
+  isInstanced: boolean;
+  capacity: number;
+  lastPositions: ArrayLike<number> | null;
+  lastIndices: ArrayLike<number> | null;
+  lastTranslations: ArrayLike<number> | null;
+  lastCanvas: HTMLCanvasElement | null;
+}
+
+function matsDiffer(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
+  for (let i = 0; i < 16; i++) {
+    if (a[i] !== b[i]) return true;
+  }
+  return false;
+}
 
 function inferRawNodeMobility(
   // tslint:disable-next-line:no-any
@@ -117,17 +158,33 @@ function mapToneMappingToThree(mode: ToneMappingMode): THREE.ToneMapping {
 }
 
 export class ThreeJsView implements WebSceneRenderer {
+  public static registerPlugin(plugin: ThreeLivePlugin): void {
+    registerPlugin(plugin);
+  }
+
+  public static registerDecoder(type: string, decoder: MeshDecoder): void {
+    registerDecoder(type, decoder);
+  }
+
+  public static getDecoder(type: string): MeshDecoder | undefined {
+    return getDecoder(type);
+  }
+
   public readonly backendName = 'threejs';
+  public readonly supportsInstanceOffsets = true;
   public canvas: HTMLCanvasElement;
   public container: HTMLElement;
   public opts: ViewOptions;
+  public readonly gl: WebGL2RenderingContext | null = null;
 
   // Compatibility fields exposed for portable plugins (`layers`, `section`,
-  // `interactivity`, `walkthrough`, `ai-select`).
+  // `interactivity`, `walkthrough`, `ai-select`, `xr-live`, `splat-loader`).
   // tslint:disable-next-line:no-any
   public gltf: any = null;
   // tslint:disable-next-line:no-any
   public meshes: any[] = [];
+  // tslint:disable-next-line:no-any
+  public backdropMeshes: any[] = [];
   public bounds: RendererBounds = {
     min: [-0.5, -0.5, -0.5],
     max: [0.5, 0.5, 0.5],
@@ -141,14 +198,53 @@ export class ThreeJsView implements WebSceneRenderer {
     rotation: [number, number, number, number];
     scale: [number, number, number];
   }> = [];
-  public cutawayEnabled = false;
+  public cutawayEnabled = true;
   public turntableRotation = 0;
+  public stereoSBS = false;
+  public viewMatrix = mat4Create();
+  public activeViewMatrix: Float32Array | null = null;
+  public projMatrix = mat4Create();
+  public activeProjMatrix: Float32Array | null = null;
+  public activeViewport: [number, number, number, number] | null = null;
+  public xrRigMatrix: Float32Array | null = null;
+  public lights: Array<{
+    type: string;
+    direction?: number[];
+    position?: number[];
+    color?: number[];
+    intensity?: number;
+    worldSpace?: boolean;
+  }> = [];
+  public xrDepthState: {
+    enabled: boolean;
+    texture: WebGLTexture | null;
+    uvTransform: Float32Array;
+    rawValueToMeters: number;
+    format?: 0 | 1;
+    textureType?: 'texture' | 'texture-array';
+    layer?: number;
+    depthNear?: number;
+    depthFar?: number;
+    depthViewProj?: Float32Array | null;
+  } = {
+    enabled: false,
+    texture: null,
+    uvTransform: mat4Create(),
+    rawValueToMeters: 0.001,
+    format: 0,
+  };
+  // tslint:disable-next-line:no-any
+  public onBeforeRenderXRView?: (xrView: any) => void;
 
   // Three.js core objects
   public renderer: THREE.WebGLRenderer;
   public scene: THREE.Scene;
   public camera: THREE.PerspectiveCamera;
+  private xrCamera = new THREE.PerspectiveCamera();
   private modelRoot: THREE.Group;
+  private syntheticLocalRoot: THREE.Group;
+  private worldSpaceRoot: THREE.Group;
+  private backdropRoot: THREE.Group;
   private loader: GLTFLoader;
   private pmremGenerator: THREE.PMREMGenerator | null = null;
   private defaultEnvTarget: THREE.WebGLRenderTarget | null = null;
@@ -156,17 +252,20 @@ export class ThreeJsView implements WebSceneRenderer {
   private customSkyboxTexture: THREE.Texture | null = null;
   private envLoadSeq = 0;
   private skyboxLoadSeq = 0;
+  private backdropLoadSeq = 0;
   private textureLoader = new THREE.TextureLoader();
   public environmentSource: string | HTMLImageElement | ImageBitmap | null = null;
   public environmentTexture: THREE.Texture | null = null;
   public skyboxTexture: THREE.Texture | null = null;
   public xrSessionActive = false;
   public followTarget: [number, number, number] | null = null;
+  private followActive = false;
   private followNodeName: string | null = null;
   private distanceMode: 'auto' | 'relative' | 'absolute' = 'auto';
   public modelRootMatrix = new Float32Array([
     1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
   ]);
+  private lastAppliedTurntable = 0;
   private studioLights: THREE.Group;
   private daylightGroup: THREE.Group;
   private daylightSun: THREE.DirectionalLight;
@@ -186,6 +285,8 @@ export class ThreeJsView implements WebSceneRenderer {
     trait: LightingTraitOptions;
   }> = [];
   private originalEmissiveIntensities = new Map<THREE.Material, number>();
+  private xrEstimateDirLight: THREE.DirectionalLight;
+  private xrLightProbe: THREE.LightProbe;
   private mixer: THREE.AnimationMixer | null = null;
   private threeClips: THREE.AnimationClip[] = [];
   private activeAction: THREE.AnimationAction | null = null;
@@ -193,6 +294,11 @@ export class ThreeJsView implements WebSceneRenderer {
   private animationName: string | null = null;
   private autoplay = false;
   private raycaster = new THREE.Raycaster();
+  private vpMatrix = mat4Create();
+  private tmpMat4 = new THREE.Matrix4();
+  private tmpMat4B = new THREE.Matrix4();
+  private tmpMat4C = new THREE.Matrix4();
+  private tmpColor = new THREE.Color();
 
   // Camera / orbit state (matching ThreeView spherical conventions)
   private currTheta = DEFAULT_THETA;
@@ -205,6 +311,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private targetDistance = 2.5;
   private initialDistance = 2.5;
   private userAdjustedDistance = false;
+  private requestedInitialDistance: {distance?: number; zoom?: number} | null =
+    null;
   private customTarget: [number, number, number] | null = null;
   private fovDeg = DEFAULT_FOV_DEG;
   private cameraFitFill: number | null = null;
@@ -217,9 +325,9 @@ export class ThreeJsView implements WebSceneRenderer {
 
   // Interaction & animation loop
   private autoRotate = false;
-  private autoRotateSpeed = 0.5;
+  private autoRotateSpeed = Math.PI / 6;
   private autoRotateDelay = 3000;
-  private lastInteractTime = 0;
+  private lastInteractTime = -Infinity;
   private interactive = true;
   private dragging = false;
   private pointerDownX = 0;
@@ -229,6 +337,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private rafId: number | null = null;
   private lastFrameTime = 0;
   private destroyed = false;
+  private frameErrorWarned = false;
 
   // Appearance state
   private exposure = 1.0;
@@ -240,7 +349,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private shadowIntensity = 0;
   private shadowSoftness = 1;
   private maxDpr = 2;
-  private clearColor: [number, number, number, number] = [0, 0, 0, 0];
+  private _clearColor: [number, number, number, number] = [0, 0, 0, 0];
   private selectedMeshNames = new Set<string>();
   private variantName: string | null = null;
   private availableVariants: string[] = [];
@@ -249,8 +358,14 @@ export class ThreeJsView implements WebSceneRenderer {
     variants?: string[];
   } | null = null;
   private clippingPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+  private overrideSectionPlane: {
+    normal: readonly [number, number, number];
+    constant: number;
+  } | null = null;
   private pendingLoadPromise: Promise<void> = Promise.resolve();
   private meshObjects: THREE.Mesh[] = [];
+  private nodeObjects: Array<THREE.Object3D | null> = [];
+  private syntheticMeshMap = new Map<object, SyntheticMeshRecord>();
   private originalEmissives = new Map<THREE.Material, THREE.Color>();
   private meshMobilities = new Map<THREE.Mesh, MobilityMode>();
   public hasDynamicMeshes = false;
@@ -266,12 +381,64 @@ export class ThreeJsView implements WebSceneRenderer {
   private onPointerUpBound: (e: PointerEvent) => void;
   private onWheelBound: (e: WheelEvent) => void;
 
+  public get clearColor(): [number, number, number, number] {
+    return this._clearColor;
+  }
+
+  public set clearColor(rgba: [number, number, number, number]) {
+    if (!Array.isArray(rgba) || rgba.length < 3) return;
+    this._clearColor = [
+      Number(rgba[0]) || 0,
+      Number(rgba[1]) || 0,
+      Number(rgba[2]) || 0,
+      rgba.length >= 4 ? Number(rgba[3]) : 1,
+    ];
+    this.renderer?.setClearColor?.(
+      this.tmpColor.setRGB(
+        this._clearColor[0],
+        this._clearColor[1],
+        this._clearColor[2],
+      ),
+      this._clearColor[3],
+    );
+  }
+
   constructor(
     container: HTMLElement,
-    canvas: HTMLCanvasElement,
-    opts: ViewOptions = {},
+    canvasOrOpts?: HTMLCanvasElement | ViewOptions,
+    maybeOpts?: ViewOptions,
   ) {
     this.container = container;
+    let canvas: HTMLCanvasElement | undefined;
+    let opts: ViewOptions;
+    if (
+      canvasOrOpts &&
+      typeof (canvasOrOpts as HTMLCanvasElement).getContext === 'function'
+    ) {
+      canvas = canvasOrOpts as HTMLCanvasElement;
+      opts = maybeOpts ?? {};
+    } else {
+      opts = (canvasOrOpts as ViewOptions | undefined) ?? maybeOpts ?? {};
+      canvas = opts.canvas;
+    }
+    if (!canvas) {
+      const existing =
+        typeof container?.querySelector === 'function'
+          ? container.querySelector<HTMLCanvasElement>('canvas')
+          : null;
+      if (existing) {
+        canvas = existing;
+      } else if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+        canvas = document.createElement('canvas');
+        if (canvas.style) {
+          canvas.style.cssText =
+            'width:100%;height:100%;display:block;touch-action:none';
+        }
+        container?.prepend?.(canvas);
+      } else {
+        canvas = {width: 300, height: 150, style: {}} as unknown as HTMLCanvasElement;
+      }
+    }
     this.canvas = canvas;
     this.opts = opts;
 
@@ -292,7 +459,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.shadowIntensity = opts.shadowIntensity ?? 0;
     this.shadowSoftness = opts.shadowSoftness ?? 1;
     this.autoRotate = Boolean(opts.autoRotate);
-    this.autoRotateSpeed = opts.autoRotateSpeed ?? 0.5;
+    this.autoRotateSpeed = opts.autoRotateSpeed ?? Math.PI / 6;
     this.autoRotateDelay = opts.autoRotateDelay ?? 3000;
     this.autoplay = Boolean(opts.autoplay);
     this.animationName = opts.animationName ?? null;
@@ -311,12 +478,14 @@ export class ThreeJsView implements WebSceneRenderer {
       this.maxPhiLimit = opts.maxCameraOrbit.phi;
       this.maxDistanceLimit = opts.maxCameraOrbit.distance;
     }
-    if (opts.clearColor) this.clearColor = [...opts.clearColor];
+    if (opts.clearColor) this._clearColor = [...opts.clearColor];
 
     // Initialize Three.js renderer via build-time backend (WebGLRenderer on r161,
     // WebGPURenderer with automatic WebGL2 fallback on OSS r171+).
     const backendHandle = createThreeRendererBackend(canvas);
     this.renderer = backendHandle.renderer;
+    this.gl =
+      (this.renderer.getContext?.() as WebGL2RenderingContext | null) ?? null;
     this.pendingLoadPromise = backendHandle.ready;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = mapToneMappingToThree(this.toneMappingMode);
@@ -328,16 +497,30 @@ export class ThreeJsView implements WebSceneRenderer {
     this.renderer.shadowMap.needsUpdate = true;
     this.renderer.localClippingEnabled = true;
     this.renderer.setClearColor(
-      new THREE.Color(this.clearColor[0], this.clearColor[1], this.clearColor[2]),
-      this.clearColor[3],
+      new THREE.Color(this._clearColor[0], this._clearColor[1], this._clearColor[2]),
+      this._clearColor[3],
     );
 
     this.scene = new THREE.Scene();
     this.modelRoot = new THREE.Group();
     this.modelRoot.name = '__three_live_model_root__';
+    this.modelRoot.matrixAutoUpdate = false;
     this.scene.add(this.modelRoot);
 
+    this.syntheticLocalRoot = new THREE.Group();
+    this.syntheticLocalRoot.name = '__three_live_synthetic_local__';
+    this.modelRoot.add(this.syntheticLocalRoot);
+
+    this.worldSpaceRoot = new THREE.Group();
+    this.worldSpaceRoot.name = '__three_live_world_space__';
+    this.scene.add(this.worldSpaceRoot);
+
+    this.backdropRoot = new THREE.Group();
+    this.backdropRoot.name = '__three_live_backdrop__';
+    this.scene.add(this.backdropRoot);
+
     this.camera = new THREE.PerspectiveCamera(this.fovDeg, 1, 0.01, 1000);
+    this.xrCamera.matrixAutoUpdate = false;
 
     // Default studio lighting + PMREM RoomEnvironment (matches PBR IBL)
     this.studioLights = new THREE.Group();
@@ -371,6 +554,14 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.timeOfDay !== null) {
       this.applyDaylight();
     }
+
+    // WebXR light-estimation directional light & SH probe (inactive until populated)
+    this.xrEstimateDirLight = new THREE.DirectionalLight(0xffffff, 1.0);
+    this.xrEstimateDirLight.visible = false;
+    this.scene.add(this.xrEstimateDirLight);
+    this.xrLightProbe = new THREE.LightProbe();
+    this.xrLightProbe.visible = false;
+    this.scene.add(this.xrLightProbe);
 
     try {
       this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
@@ -414,8 +605,12 @@ export class ThreeJsView implements WebSceneRenderer {
     }
   }
 
-  public getGLContext(): WebGL2RenderingContext | WebGLRenderingContext {
-    return this.renderer.getContext();
+  public getGLContext(): WebGL2RenderingContext | null {
+    return (this.renderer.getContext?.() as WebGL2RenderingContext | null) ?? this.gl;
+  }
+
+  public loadModel(data: GLBData | ArrayBuffer | ArrayBufferView): Promise<void> {
+    return this.loadGLBData(toGLBData(data));
   }
 
   public async loadGLB(
@@ -437,6 +632,51 @@ export class ThreeJsView implements WebSceneRenderer {
     // In-memory GLBData (sandbox output, AI-edit hot reloads) goes straight to
     // GLTFLoader without packing a .glb and re-parsing its JSON.
     return this.loadGLBBuffer(null, glbData, limits);
+  }
+
+  private sanitizeGltfExternalUris(glbData: GLBData): boolean {
+    const gltf = glbData?.gltf;
+    if (!gltf || typeof gltf !== 'object') return false;
+    let stripped = false;
+    const isExternalUri = (uri: string): boolean => {
+      const lower = uri.trim().toLowerCase();
+      return !lower.startsWith('data:') && !lower.startsWith('blob:');
+    };
+    if (Array.isArray(gltf.images)) {
+      for (const img of gltf.images) {
+        if (!img || typeof img.uri !== 'string') continue;
+        const safe = sanitizeTextureUri(img.uri);
+        if (!safe) {
+          delete img.uri;
+          stripped = true;
+          continue;
+        }
+        if (
+          isExternalUri(safe) &&
+          !checkPluginCapability(this.container, 'remote_content', 'gltfImageUri', {
+            url: safe,
+          })
+        ) {
+          delete img.uri;
+          stripped = true;
+        }
+      }
+    }
+    if (Array.isArray(gltf.buffers)) {
+      for (const b of gltf.buffers) {
+        if (!b || typeof b.uri !== 'string') continue;
+        if (
+          isExternalUri(b.uri) &&
+          !checkPluginCapability(this.container, 'remote_content', 'gltfBufferUri', {
+            url: b.uri,
+          })
+        ) {
+          delete b.uri;
+          stripped = true;
+        }
+      }
+    }
+    return stripped;
   }
 
   private async loadGLBBuffer(
@@ -493,6 +733,11 @@ export class ThreeJsView implements WebSceneRenderer {
       }
     }
 
+    // Gate external glTF image/buffer URIs synchronously before handing to GLTFLoader.
+    if (this.sanitizeGltfExternalUris(glbData)) {
+      buf = null;
+    }
+
     if (typeof glbData.exposure === 'number' && Number.isFinite(glbData.exposure)) {
       this.setExposure(glbData.exposure);
     }
@@ -507,9 +752,36 @@ export class ThreeJsView implements WebSceneRenderer {
             resolve();
             return;
           }
-          const root = gltfResult.scene;
+          const root = gltfResult.scene ?? new THREE.Group();
           this.modelRoot.add(root);
+          this.modelRoot.matrix.fromArray(this.modelRootMatrix);
           this.modelRoot.updateMatrixWorld(true);
+
+          // Collect node associations from GLTFLoader so nodeIndex & worldMatrices
+          // align 1:1 with `gltf.nodes` (required by LodController, InteractivityVM, etc.).
+          const associations: Map<THREE.Object3D, {nodes?: number; meshes?: number}> | undefined =
+            // tslint:disable-next-line:no-any GLTFParser is untyped in three's d.ts.
+            (gltfResult as any).parser?.associations;
+          const nodeCount = Array.isArray(this.gltf?.nodes)
+            ? this.gltf.nodes.length
+            : 0;
+          this.nodeObjects = new Array<THREE.Object3D | null>(nodeCount).fill(null);
+          if (associations) {
+            root.traverse((obj) => {
+              const assoc = associations.get(obj);
+              if (
+                assoc &&
+                typeof assoc.nodes === 'number' &&
+                assoc.nodes >= 0 &&
+                assoc.nodes < nodeCount &&
+                !this.nodeObjects[assoc.nodes]
+              ) {
+                this.nodeObjects[assoc.nodes] = obj;
+              }
+            });
+          }
+
+          const invRoot = this.tmpMat4.copy(this.modelRoot.matrixWorld).invert();
 
           // Collect meshes & bounds
           this.meshObjects = [];
@@ -528,6 +800,29 @@ export class ThreeJsView implements WebSceneRenderer {
             }
           }
           const box = new THREE.Box3();
+          const allBox = new THREE.Box3();
+          const isBoundsIgnored = (obj: THREE.Object3D): boolean => {
+            let cur: THREE.Object3D | null = obj;
+            while (cur && cur !== this.modelRoot) {
+              // tslint:disable-next-line:no-any
+              const ud = (cur.userData ?? {}) as any;
+              if (ud.boundsIgnore === true || ud.xr?.boundsIgnore === true) {
+                return true;
+              }
+              const a = associations?.get(cur);
+              if (typeof a?.nodes === 'number') {
+                const gn = this.gltf?.nodes?.[a.nodes];
+                if (
+                  gn?.extras?.boundsIgnore === true ||
+                  gn?.extras?.xr?.boundsIgnore === true
+                ) {
+                  return true;
+                }
+              }
+              cur = cur.parent;
+            }
+            return false;
+          };
           let meshIdx = 0;
 
           root.traverse((obj) => {
@@ -536,36 +831,86 @@ export class ThreeJsView implements WebSceneRenderer {
               m.castShadow = this.renderer.shadowMap.enabled;
               m.receiveShadow = this.renderer.shadowMap.enabled;
               m.userData.__tlMeshIndex = meshIdx;
+              const assoc = associations?.get(m);
+              const parentAssoc = m.parent ? associations?.get(m.parent) : undefined;
+              const gltfNodeIndex =
+                typeof assoc?.nodes === 'number'
+                  ? assoc.nodes
+                  : typeof parentAssoc?.nodes === 'number'
+                    ? parentAssoc.nodes
+                    : meshIdx;
+              const gltfNode =
+                Array.isArray(this.gltf?.nodes) &&
+                gltfNodeIndex >= 0 &&
+                gltfNodeIndex < this.gltf.nodes.length
+                  ? this.gltf.nodes[gltfNodeIndex]
+                  : null;
+              const extras =
+                gltfNode?.extras ??
+                (m.userData && Object.keys(m.userData).length > 0
+                  ? m.userData
+                  : undefined);
+              const rawXr = extras?.xr ?? m.userData?.xr;
               const mob = inferRawNodeMobility(
-                m.userData?.xr,
+                rawXr,
                 Boolean(m.name && animatedNodeNames.has(m.name)),
                 Boolean((m as unknown as {isSkinnedMesh?: boolean}).isSkinnedMesh),
               );
               this.meshMobilities.set(m, mob);
               if (mob === 'dynamic') this.hasDynamicMeshes = true;
+
+              const localToRoot = this.tmpMat4B
+                .copy(invRoot)
+                .multiply(m.matrixWorld);
+              const transform = new Float32Array(localToRoot.elements);
+              const normalMatrix = new Float32Array(9);
+              mat3NormalFromMat4(normalMatrix, transform);
+
+              const posAttr = m.geometry?.getAttribute?.('position');
+              const normAttr = m.geometry?.getAttribute?.('normal');
+              const uvAttr = m.geometry?.getAttribute?.('uv');
+              const indexAttr = m.geometry?.getIndex?.();
+
               this.meshObjects.push(m);
               this.meshes.push({
-                name: m.name || `mesh_${meshIdx}`,
-                nodeIndex: meshIdx,
+                name: m.name || gltfNode?.name || `mesh_${meshIdx}`,
+                nodeIndex: gltfNodeIndex,
                 visible: m.visible,
                 mobility: mob,
                 object3d: m,
+                transform,
+                normalMatrix,
+                extras,
+                userData: m.userData,
+                primitives: [
+                  {
+                    positions: posAttr?.array ?? null,
+                    normals: normAttr?.array ?? null,
+                    uvs: uvAttr?.array ?? null,
+                    indices: indexAttr?.array ?? null,
+                  },
+                ],
+                _lastTransform: new Float32Array(transform),
               });
-              box.expandByObject(m);
+              allBox.expandByObject(m);
+              if (!isBoundsIgnored(m)) {
+                box.expandByObject(m);
+              }
               meshIdx++;
             }
           });
           this.buildMeshBVHs();
           this.invalidateShadowMap();
 
-          if (!box.isEmpty()) {
+          const effectiveBox = !box.isEmpty() ? box : allBox;
+          if (!effectiveBox.isEmpty()) {
             const center = new THREE.Vector3();
-            box.getCenter(center);
+            effectiveBox.getCenter(center);
             const sphere = new THREE.Sphere();
-            box.getBoundingSphere(sphere);
+            effectiveBox.getBoundingSphere(sphere);
             this.bounds = {
-              min: [box.min.x, box.min.y, box.min.z],
-              max: [box.max.x, box.max.y, box.max.z],
+              min: [effectiveBox.min.x, effectiveBox.min.y, effectiveBox.min.z],
+              max: [effectiveBox.max.x, effectiveBox.max.y, effectiveBox.max.z],
               center: [center.x, center.y, center.z],
               radius: Math.max(sphere.radius, 0.001),
             };
@@ -617,9 +962,20 @@ export class ThreeJsView implements WebSceneRenderer {
           this.collectSceneLights(root);
           this.applyDaylight();
 
-          // Frame camera if user hasn't manually set distance
+          // Frame camera if user hasn't manually set distance, or re-resolve a
+          // pre-load explicit initial camera distance against real bounds.
           if (!this.userAdjustedDistance) {
             this.fitCameraToBounds(this.cameraFitFill ?? undefined);
+          } else if (this.requestedInitialDistance) {
+            const req = this.requestedInitialDistance;
+            const resolved =
+              req.distance && req.distance > 0
+                ? this.clampDistance(req.distance)
+                : req.zoom && req.zoom > 0
+                  ? this.clampDistance((this.bounds.radius * 2.5) / req.zoom)
+                  : this.initialDistance;
+            this.initialDistance = this.currDistance = this.targetDistance = resolved;
+            this.updateCameraTransform();
           } else {
             this.updateCameraTransform();
           }
@@ -644,6 +1000,79 @@ export class ThreeJsView implements WebSceneRenderer {
     return p;
   }
 
+  public setBackdropGLB(
+    data: GLBData | ArrayBuffer | ArrayBufferView | null,
+    offset?: [number, number, number],
+  ): void {
+    const seq = ++this.backdropLoadSeq;
+    this.clearBackdrop();
+    if (!data) {
+      this.render();
+      return;
+    }
+    const glbData = toGLBData(data);
+    this.sanitizeGltfExternalUris(glbData);
+    parseGLBDataWithLoader(this.loader, glbData)
+      .then((gltfResult) => {
+        if (this.destroyed || seq !== this.backdropLoadSeq) {
+          this.disposeObjectSubtree(gltfResult.scene);
+          return;
+        }
+        const root = gltfResult.scene ?? new THREE.Group();
+        if (offset) {
+          root.position.set(offset[0], offset[1], offset[2]);
+        }
+        this.backdropRoot.add(root);
+        root.updateMatrixWorld(true);
+        const collected: unknown[] = [];
+        root.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            const m = obj as THREE.Mesh;
+            m.receiveShadow = this.renderer.shadowMap.enabled;
+            collected.push({
+              name: m.name || `backdrop_${collected.length}`,
+              visible: m.visible,
+              object3d: m,
+              transform: new Float32Array(m.matrixWorld.elements),
+            });
+          }
+        });
+        this.backdropMeshes = collected;
+        this.updateCameraTransform();
+        this.render();
+      })
+      .catch(() => {});
+  }
+
+  private clearBackdrop(): void {
+    while (this.backdropRoot.children.length > 0) {
+      const child = this.backdropRoot.children[0];
+      this.backdropRoot.remove(child);
+      this.disposeObjectSubtree(child);
+    }
+    this.backdropMeshes = [];
+  }
+
+  private disposeObjectSubtree(root: THREE.Object3D): void {
+    root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.geometry) mesh.geometry.dispose();
+      if (mesh.material) {
+        const mats = Array.isArray(mesh.material)
+          ? mesh.material
+          : [mesh.material];
+        for (const mat of mats) mat.dispose();
+      }
+    });
+  }
+
+  private disposeSyntheticRecord(rec: SyntheticMeshRecord): void {
+    rec.obj.parent?.remove(rec.obj);
+    rec.geo.dispose();
+    rec.mat.dispose();
+    rec.tex?.dispose();
+  }
+
   public clearScene(): void {
     if (this.mixer) {
       this.mixer.stopAllAction();
@@ -654,6 +1083,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.threeClips = [];
     this.animations = [];
     this.meshObjects = [];
+    this.nodeObjects = [];
     this.meshes = [];
     this.worldMatrices = [];
     this.initialNodeTransforms = [];
@@ -667,19 +1097,16 @@ export class ThreeJsView implements WebSceneRenderer {
     this.hasSceneLights = false;
     this.selectedMeshNames.clear();
 
-    while (this.modelRoot.children.length > 0) {
-      const child = this.modelRoot.children[0];
+    for (const rec of this.syntheticMeshMap.values()) {
+      this.disposeSyntheticRecord(rec);
+    }
+    this.syntheticMeshMap.clear();
+
+    for (let i = this.modelRoot.children.length - 1; i >= 0; i--) {
+      const child = this.modelRoot.children[i];
+      if (child === this.syntheticLocalRoot) continue;
       this.modelRoot.remove(child);
-      child.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
-        if (mesh.material) {
-          const mats = Array.isArray(mesh.material)
-            ? mesh.material
-            : [mesh.material];
-          for (const mat of mats) mat.dispose();
-        }
-      });
+      this.disposeObjectSubtree(child);
     }
 
     for (const plugin of getRegisteredPlugins()) {
@@ -687,15 +1114,73 @@ export class ThreeJsView implements WebSceneRenderer {
     }
   }
 
-  public whenTexturesReady(): Promise<void> {
-    return this.pendingLoadPromise;
+  public whenTexturesReady(timeoutMs?: number): Promise<void> {
+    if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs)) {
+      return this.pendingLoadPromise;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, timeoutMs));
+    });
+    return Promise.race([this.pendingLoadPromise, timeout]).then(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+  }
+
+  public mapStereoPickX(canvasX: number, fullW: number): number {
+    if (!this.stereoSBS || this.xrSessionActive || fullW < 2) return canvasX;
+    const halfW = Math.floor(fullW * 0.5);
+    const inRight = canvasX >= halfW;
+    const localX = inRight ? canvasX - halfW : canvasX;
+    const eyeW = inRight ? fullW - halfW : halfW;
+    return fullW * 0.25 + (localX / Math.max(1, eyeW)) * (fullW * 0.5);
+  }
+
+  public setStereoSBS(enabled: boolean): void {
+    this.stereoSBS = Boolean(enabled);
+    if (!this.destroyed) {
+      this.render();
+    }
+  }
+
+  public setOverrideSectionPlane(
+    plane: {normal: readonly [number, number, number]; constant: number} | null,
+  ): void {
+    this.overrideSectionPlane = plane;
+  }
+
+  public setEnvironmentSH(shCoeffs: ArrayLike<number> | null): void {
+    if (!shCoeffs || shCoeffs.length < 27) {
+      this.xrLightProbe.visible = false;
+      return;
+    }
+    const coeffs = this.xrLightProbe.sh.coefficients;
+    for (let i = 0; i < 9; i++) {
+      coeffs[i].set(
+        Number(shCoeffs[i * 3]) || 0,
+        Number(shCoeffs[i * 3 + 1]) || 0,
+        Number(shCoeffs[i * 3 + 2]) || 0,
+      );
+    }
+    this.xrLightProbe.intensity = 1.0;
+    this.xrLightProbe.visible = true;
   }
 
   public resize(): void {
-    const rect =
+    const containerRect =
       typeof this.container?.getBoundingClientRect === 'function'
         ? this.container.getBoundingClientRect()
-        : {width: this.canvas.width || 300, height: this.canvas.height || 150};
+        : null;
+    const canvasRect =
+      typeof this.canvas?.getBoundingClientRect === 'function'
+        ? this.canvas.getBoundingClientRect()
+        : null;
+    const rect =
+      containerRect && containerRect.width > 0 && containerRect.height > 0
+        ? containerRect
+        : canvasRect && canvasRect.width > 0 && canvasRect.height > 0
+          ? canvasRect
+          : {width: this.canvas.width || 300, height: this.canvas.height || 150};
     const w = Math.max(1, Math.round(rect.width || this.canvas.clientWidth || this.canvas.width || 300));
     const h = Math.max(1, Math.round(rect.height || this.canvas.clientHeight || this.canvas.height || 150));
     const dpr = Math.min(
@@ -708,20 +1193,614 @@ export class ThreeJsView implements WebSceneRenderer {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.projMatrix.set(this.camera.projectionMatrix.elements);
   }
 
-  public render(): void {
-    if (this.destroyed) return;
-    this.applySectionPlaneFromElement();
-    // Sync visibility flags from portable plugins (e.g. layers)
-    for (let i = 0; i < this.meshes.length && i < this.meshObjects.length; i++) {
-      if (typeof this.meshes[i].visible === 'boolean') {
-        this.meshObjects[i].visible = this.meshes[i].visible;
+  private updateTurntableMatrix(): void {
+    const a = this.turntableRotation;
+    const cosA = Math.cos(a);
+    const sinA = Math.sin(a);
+    const [cx, , cz] = this.bounds.center;
+    this.modelRootMatrix.set([
+      cosA,
+      0,
+      -sinA,
+      0,
+      0,
+      1,
+      0,
+      0,
+      sinA,
+      0,
+      cosA,
+      0,
+      cx - (cosA * cx + sinA * cz),
+      0,
+      cz - (-sinA * cx + cosA * cz),
+      1,
+    ]);
+    this.lastAppliedTurntable = a;
+  }
+
+  private syncXRLights(): void {
+    const dirLight = this.lights.find(
+      (l) => l && l.type === 'directional' && l.worldSpace,
+    );
+    if (dirLight && Array.isArray(dirLight.direction)) {
+      this.xrEstimateDirLight.visible = true;
+      this.xrEstimateDirLight.position.set(
+        dirLight.direction[0] ?? 0.5,
+        dirLight.direction[1] ?? 1.0,
+        dirLight.direction[2] ?? 0.8,
+      );
+      if (Array.isArray(dirLight.color)) {
+        this.xrEstimateDirLight.color.setRGB(
+          dirLight.color[0] ?? 1,
+          dirLight.color[1] ?? 1,
+          dirLight.color[2] ?? 1,
+        );
+      }
+      this.xrEstimateDirLight.intensity = dirLight.intensity ?? 1.0;
+    } else {
+      this.xrEstimateDirLight.visible = false;
+    }
+  }
+
+  private syncSyntheticMesh(
+    // tslint:disable-next-line:no-any Heterogeneous dynamic/plugin mesh record.
+    entry: any,
+    seen: Set<object>,
+    eyePos: readonly [number, number, number],
+  ): void {
+    const prim = entry?.primitives?.[0];
+    if (!prim?.positions) return;
+    seen.add(entry);
+
+    const translations = prim.translations as Float32Array | undefined;
+    const instCount =
+      translations && typeof prim.instanceCount === 'number'
+        ? Math.max(0, Math.min(prim.instanceCount, Math.floor(translations.length / 3)))
+        : 0;
+    const wantInstanced = Boolean(translations && instCount > 0);
+
+    let rec = this.syntheticMeshMap.get(entry);
+    if (
+      rec &&
+      (rec.isInstanced !== wantInstanced ||
+        (wantInstanced && instCount > rec.capacity))
+    ) {
+      this.disposeSyntheticRecord(rec);
+      this.syntheticMeshMap.delete(entry);
+      rec = undefined;
+    }
+
+    if (!rec) {
+      const geo = new THREE.BufferGeometry();
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        metalness: prim.metallic ?? 0,
+        roughness: prim.roughness ?? 0.6,
+        side: prim.doubleSided !== false ? THREE.DoubleSide : THREE.FrontSide,
+      });
+      const capacity = wantInstanced ? Math.max(instCount, 1) : 0;
+      const obj = wantInstanced
+        ? new THREE.InstancedMesh(geo, mat, capacity)
+        : new THREE.Mesh(geo, mat);
+      obj.name = entry.name || 'synthetic_mesh';
+      obj.matrixAutoUpdate = false;
+      obj.frustumCulled = false;
+      rec = {
+        obj,
+        geo,
+        mat,
+        tex: null,
+        isInstanced: wantInstanced,
+        capacity,
+        lastPositions: null,
+        lastIndices: null,
+        lastTranslations: null,
+        lastCanvas: null,
+      };
+      this.syntheticMeshMap.set(entry, rec);
+    }
+
+    const wantWorld =
+      entry.worldSpace === true || entry.name === '__xr_reticle__';
+    const targetParent = wantWorld ? this.worldSpaceRoot : this.syntheticLocalRoot;
+    if (rec.obj.parent !== targetParent) {
+      targetParent.add(rec.obj);
+    }
+
+    // Update geometry attributes when first created, buffer swapped, or marked dirty
+    const dirty = Boolean(prim._threeDirty);
+    const geoChanged =
+      dirty ||
+      rec.lastPositions !== prim.positions ||
+      rec.lastIndices !== prim.indices;
+    if (dirty || rec.lastPositions !== prim.positions) {
+      const posArr =
+        prim.positions instanceof Float32Array
+          ? prim.positions
+          : new Float32Array(prim.positions);
+      const existingPos = rec.geo.getAttribute('position') as
+        | THREE.BufferAttribute
+        | undefined;
+      if (existingPos && existingPos.array === posArr) {
+        existingPos.needsUpdate = true;
+      } else {
+        rec.geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+      }
+      if (prim.normals) {
+        const normArr =
+          prim.normals instanceof Float32Array
+            ? prim.normals
+            : new Float32Array(prim.normals);
+        const existingNorm = rec.geo.getAttribute('normal') as
+          | THREE.BufferAttribute
+          | undefined;
+        if (existingNorm && existingNorm.array === normArr) {
+          existingNorm.needsUpdate = true;
+        } else {
+          rec.geo.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+        }
+      }
+      if (prim.uvs) {
+        const uvArr =
+          prim.uvs instanceof Float32Array
+            ? prim.uvs
+            : new Float32Array(prim.uvs);
+        const existingUv = rec.geo.getAttribute('uv') as
+          | THREE.BufferAttribute
+          | undefined;
+        if (existingUv && existingUv.array === uvArr) {
+          existingUv.needsUpdate = true;
+        } else {
+          rec.geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+        }
+      }
+      rec.lastPositions = prim.positions;
+    }
+
+    if (dirty || rec.lastIndices !== prim.indices) {
+      if (prim.indices) {
+        const idxArr =
+          prim.indices instanceof Uint16Array ||
+          prim.indices instanceof Uint32Array
+            ? prim.indices
+            : new Uint32Array(prim.indices);
+        rec.geo.setIndex(new THREE.BufferAttribute(idxArr, 1));
+      } else {
+        rec.geo.setIndex(null);
+      }
+      rec.lastIndices = prim.indices;
+    }
+
+    if (!prim.normals && (geoChanged || !rec.geo.getAttribute('normal'))) {
+      rec.geo.computeVertexNormals();
+    }
+
+    if (wantInstanced && translations) {
+      const inst = rec.obj as THREE.InstancedMesh;
+      inst.count = instCount;
+      if (dirty || rec.lastTranslations !== translations) {
+        const arr = inst.instanceMatrix.array as Float32Array;
+        for (let i = 0; i < instCount; i++) {
+          const b = i * 16;
+          const t = i * 3;
+          arr[b] = 1;
+          arr[b + 1] = 0;
+          arr[b + 2] = 0;
+          arr[b + 3] = 0;
+          arr[b + 4] = 0;
+          arr[b + 5] = 1;
+          arr[b + 6] = 0;
+          arr[b + 7] = 0;
+          arr[b + 8] = 0;
+          arr[b + 9] = 0;
+          arr[b + 10] = 1;
+          arr[b + 11] = 0;
+          arr[b + 12] = translations[t];
+          arr[b + 13] = translations[t + 1];
+          arr[b + 14] = translations[t + 2];
+          arr[b + 15] = 1;
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        rec.lastTranslations = translations;
       }
     }
-    this.modelRoot.rotation.y = this.turntableRotation;
-    this.updateCameraTransform();
-    this.renderer.render(this.scene, this.camera);
+    prim._threeDirty = false;
+
+    // Update material properties
+    const bc = prim.baseColor;
+    if (Array.isArray(bc) && bc.length >= 3) {
+      rec.mat.color.setRGB(bc[0], bc[1], bc[2]);
+      const alpha = bc.length >= 4 ? bc[3] : 1;
+      rec.mat.opacity = alpha;
+      const isBlend = prim.alphaMode === 'BLEND' || alpha < 0.999;
+      if (rec.mat.transparent !== isBlend) {
+        rec.mat.transparent = isBlend;
+        rec.mat.depthWrite = prim.alphaMode !== 'BLEND';
+        rec.mat.needsUpdate = true;
+      }
+    }
+    const ef = prim.emissiveFactor;
+    if (Array.isArray(ef) && ef.length >= 3) {
+      rec.mat.emissive.setRGB(ef[0], ef[1], ef[2]);
+    }
+    rec.mat.metalness = prim.metallic ?? 0;
+    rec.mat.roughness = prim.roughness ?? 0.6;
+
+    // Spatial UI `<div slot="spatial">` 2D canvas texture bridge
+    const spatialCanvas = entry.spatialCanvas as HTMLCanvasElement | undefined;
+    if (spatialCanvas) {
+      if (rec.lastCanvas !== spatialCanvas) {
+        rec.tex?.dispose();
+        rec.tex = new THREE.CanvasTexture(spatialCanvas);
+        rec.tex.colorSpace = THREE.SRGBColorSpace;
+        rec.tex.minFilter = THREE.LinearFilter;
+        rec.tex.magFilter = THREE.LinearFilter;
+        rec.mat.map = rec.tex;
+        rec.mat.emissiveMap = rec.tex;
+        rec.mat.needsUpdate = true;
+        rec.lastCanvas = spatialCanvas;
+      }
+      rec.mat.emissive.setRGB(
+        Math.max(ef?.[0] ?? 0, 0.45),
+        Math.max(ef?.[1] ?? 0, 0.45),
+        Math.max(ef?.[2] ?? 0, 0.45),
+      );
+      if (entry.spatialCanvasDirty && rec.tex) {
+        rec.tex.needsUpdate = true;
+        entry.spatialCanvasDirty = false;
+      }
+    }
+
+    if (entry.transform instanceof Float32Array && entry.transform.length === 16) {
+      rec.obj.matrix.fromArray(entry.transform);
+    } else {
+      rec.obj.matrix.identity();
+    }
+    rec.obj.matrixWorldNeedsUpdate = true;
+
+    let vis = entry.visible !== false;
+    if (vis && this.cutawayEnabled) {
+      const worldMat = wantWorld
+        ? entry.transform
+        : mat4Multiply(
+            this.tmpMat4C.elements,
+            this.modelRootMatrix,
+            entry.transform ?? this.modelRootMatrix,
+          );
+      if (
+        worldMat &&
+        isMeshCutAway(entry, worldMat, eyePos[0], eyePos[1], eyePos[2])
+      ) {
+        vis = false;
+      }
+    }
+    rec.obj.visible = vis;
+  }
+
+  private syncMeshesToThree(
+    eyePos: readonly [number, number, number],
+    isXROverride: boolean,
+  ): void {
+    if (!isXROverride && this.turntableRotation !== this.lastAppliedTurntable) {
+      this.updateTurntableMatrix();
+    }
+    this.modelRoot.matrix.fromArray(this.modelRootMatrix);
+    this.modelRoot.updateMatrixWorld(true);
+
+    const seenSynthetic = new Set<object>();
+    let anyTransformChanged = false;
+
+    for (let i = 0; i < this.meshes.length; i++) {
+      const entry = this.meshes[i];
+      if (!entry) continue;
+      const obj = entry.object3d as THREE.Mesh | undefined;
+
+      if (!obj) {
+        this.syncSyntheticMesh(entry, seenSynthetic, eyePos);
+        continue;
+      }
+
+      // Apply external mutations to `entry.transform` (from XRTraitSystem,
+      // XRHeightfieldPhysics, exploded-view, magnetic-snap, etc.).
+      const tr = entry.transform as Float32Array | undefined;
+      const lastTr = entry._lastTransform as Float32Array | undefined;
+      if (tr && tr.length === 16 && (!lastTr || matsDiffer(tr, lastTr))) {
+        const wantWorld = entry.worldSpace === true;
+        const desiredWorld = wantWorld
+          ? this.tmpMat4.fromArray(tr)
+          : this.tmpMat4
+              .copy(this.modelRoot.matrixWorld)
+              .multiply(this.tmpMat4B.fromArray(tr));
+        if (obj.parent) {
+          obj.parent.updateMatrixWorld(false);
+          const invParent = this.tmpMat4B.copy(obj.parent.matrixWorld).invert();
+          obj.matrixAutoUpdate = false;
+          obj.matrix.copy(invParent).multiply(desiredWorld);
+          obj.matrixWorld.copy(desiredWorld);
+        } else {
+          obj.matrixAutoUpdate = false;
+          obj.matrix.copy(desiredWorld);
+          obj.matrixWorld.copy(desiredWorld);
+        }
+        if (lastTr) {
+          lastTr.set(tr);
+        } else {
+          entry._lastTransform = new Float32Array(tr);
+        }
+        if (entry.normalMatrix) {
+          mat3NormalFromMat4(entry.normalMatrix, desiredWorld.elements);
+        }
+        anyTransformChanged = true;
+      }
+
+      let vis = entry.visible !== false;
+      if (vis && this.cutawayEnabled) {
+        const worldEls = obj.matrixWorld.elements;
+        if (isMeshCutAway(entry, worldEls, eyePos[0], eyePos[1], eyePos[2])) {
+          vis = false;
+          obj.castShadow =
+            this.renderer.shadowMap.enabled &&
+            !doesCutawaySuppressShadow(
+              entry,
+              worldEls,
+              eyePos[0],
+              eyePos[1],
+              eyePos[2],
+            );
+        } else {
+          obj.castShadow = this.renderer.shadowMap.enabled;
+        }
+      }
+      obj.visible = vis;
+    }
+
+    // Dispose synthetic meshes removed from `this.meshes`.
+    for (const [entry, rec] of this.syntheticMeshMap.entries()) {
+      if (!seenSynthetic.has(entry)) {
+        this.disposeSyntheticRecord(rec);
+        this.syntheticMeshMap.delete(entry);
+      }
+    }
+
+    if (anyTransformChanged) {
+      this.invalidateShadowMap();
+    }
+  }
+
+  public renderXRView(
+    xrView: {
+      transform?: {
+        inverse?: {matrix?: Float32Array};
+        position?: {x: number; y: number; z: number};
+      };
+      projectionMatrix?: Float32Array;
+      eye?: string;
+    },
+    placementMatrix?: Float32Array | null,
+    _isPlaced?: boolean,
+    viewport?: [number, number, number, number],
+    isAR = true,
+    viewIndex = 0,
+  ): void {
+    if (this.onBeforeRenderXRView) {
+      this.onBeforeRenderXRView(xrView);
+    }
+    const viewMatrix = xrView?.transform?.inverse?.matrix || this.viewMatrix;
+    const projMatrix = xrView?.projectionMatrix || this.projMatrix;
+    const pos = xrView?.transform?.position;
+    const eyePos: [number, number, number] = pos
+      ? [pos.x, pos.y, pos.z]
+      : [0, 1.6, 0];
+    if (placementMatrix && this.modelRootMatrix) {
+      this.modelRootMatrix.set(placementMatrix);
+    }
+    this.render({
+      viewMatrix,
+      projMatrix,
+      eyePos,
+      viewport,
+      eye: (xrView?.eye as 'left' | 'right' | 'none') || 'none',
+      clear: viewIndex > 0 ? false : xrView?.eye !== 'right',
+      isAR,
+    });
+  }
+
+  public render(xrOverride?: {
+    viewMatrix: Float32Array;
+    projMatrix: Float32Array;
+    eyePos: [number, number, number];
+    viewport?: [number, number, number, number];
+    eye?: 'left' | 'right' | 'none';
+    clear?: boolean;
+    isAR?: boolean;
+  }): void {
+    if (this.destroyed) return;
+
+    // Desktop Side-by-Side Stereo (two half-width passes)
+    if (!xrOverride && this.stereoSBS) {
+      const fullW = Math.max(2, this.canvas?.width || 2);
+      const fullH = Math.max(1, this.canvas?.height || 1);
+      const halfW = Math.max(1, Math.floor(fullW * 0.5));
+      const rightW = Math.max(1, fullW - halfW);
+      const radius = this.bounds?.radius ?? 1;
+      const farPlane =
+        (this.backdropMeshes?.length ?? 0) > 0
+          ? Math.max(radius * 20, 120)
+          : Math.max(radius * 20, 10);
+      const c = this.followTarget ?? this.customTarget ?? this.bounds?.center ?? [0, 0, 0];
+      const theta = this.currTheta ?? 0;
+      const phi = this.currPhi ?? 0;
+      const dist = this.currDistance ?? 2.5;
+      const cosPhi = dist * Math.cos(phi);
+      const baseEyeX = c[0] + cosPhi * Math.sin(theta);
+      const baseEyeY = c[1] + dist * Math.sin(phi);
+      const baseEyeZ = c[2] + cosPhi * Math.cos(theta);
+      const rightVecX = Math.cos(theta);
+      const rightVecZ = -Math.sin(theta);
+      const halfIpd = 0.032;
+      const fovRad =
+        typeof this.fovDeg === 'number'
+          ? (this.fovDeg * Math.PI) / 180
+          : ((this as unknown as {fov?: number}).fov ?? Math.PI / 4);
+      for (const s of [-1, 1] as const) {
+        const eyeProj = mat4Create();
+        const eyeView = mat4Create();
+        const eyeW = s < 0 ? halfW : rightW;
+        const eyePos: [number, number, number] = [
+          baseEyeX + s * rightVecX * halfIpd,
+          baseEyeY,
+          baseEyeZ + s * rightVecZ * halfIpd,
+        ];
+        mat4Perspective(eyeProj, fovRad, eyeW / fullH, 0.1, farPlane);
+        mat4LookAt(
+          eyeView,
+          eyePos,
+          [
+            c[0] + s * rightVecX * halfIpd * 0.25,
+            c[1],
+            c[2] + s * rightVecZ * halfIpd * 0.25,
+          ],
+          [0, 1, 0],
+        );
+        this.render({
+          viewMatrix: eyeView,
+          projMatrix: eyeProj,
+          eyePos,
+          viewport: [s < 0 ? 0 : halfW, 0, eyeW, fullH],
+          eye: s < 0 ? 'left' : 'right',
+          clear: s < 0,
+          isAR: false,
+        });
+      }
+      const pr = this.renderer?.getPixelRatio?.() || 1;
+      this.renderer?.setScissorTest?.(false);
+      this.renderer?.setViewport?.(0, 0, fullW / pr, fullH / pr);
+      this.gl?.viewport?.(0, 0, fullW, fullH);
+      return;
+    }
+
+    if (!xrOverride && this.camera) {
+      this.updateCameraTransform();
+    }
+
+    const [vpX, vpY, vpW, vpH] = xrOverride?.viewport || [
+      0,
+      0,
+      Math.max(1, this.canvas?.width || 300),
+      Math.max(1, this.canvas?.height || 150),
+    ];
+    const activeView = xrOverride?.viewMatrix ?? this.viewMatrix;
+    const activeProj = xrOverride?.projMatrix ?? this.projMatrix;
+    this.activeViewMatrix = activeView;
+    this.activeProjMatrix = activeProj;
+    this.activeViewport = [vpX, vpY, Math.max(1, vpW), Math.max(1, vpH)];
+
+    const vp = this.vpMatrix ?? mat4Create();
+    mat4Multiply(vp, activeProj, activeView);
+    const eyePos: [number, number, number] = xrOverride
+      ? xrOverride.eyePos
+      : this.camera
+        ? [this.camera.position.x, this.camera.position.y, this.camera.position.z]
+        : [0, 0, this.currDistance ?? 2.5];
+
+    const gl = this.gl;
+    const toneMode = toneMappingShaderIndex(this.toneMappingMode ?? 'neutral');
+    const plugins = getRegisteredPlugins();
+    for (const plugin of plugins) {
+      // tslint:disable-next-line:no-any
+      (plugin as any).onBeforeDrawScene?.(this, gl, vp, eyePos, toneMode);
+    }
+
+    if (this.renderer && this.scene && this.camera) {
+      this.backdropRoot.visible = !xrOverride?.isAR;
+      this.applySectionPlaneFromElement();
+      this.syncXRLights();
+      this.syncMeshesToThree(eyePos, Boolean(xrOverride));
+
+      let renderCam: THREE.PerspectiveCamera = this.camera;
+      const prevAutoClear = this.renderer.autoClear;
+      const prevBg = this.scene.background;
+      const pr = this.renderer.getPixelRatio?.() || 1;
+
+      if (xrOverride) {
+        this.xrCamera.matrixWorldInverse.fromArray(activeView);
+        this.xrCamera.matrixWorld.copy(this.xrCamera.matrixWorldInverse).invert();
+        this.xrCamera.matrix.copy(this.xrCamera.matrixWorld);
+        this.xrCamera.projectionMatrix.fromArray(activeProj);
+        this.xrCamera.projectionMatrixInverse
+          .copy(this.xrCamera.projectionMatrix)
+          .invert();
+        renderCam = this.xrCamera;
+
+        const cssX = vpX / pr;
+        const cssY = vpY / pr;
+        const cssW = vpW / pr;
+        const cssH = vpH / pr;
+        this.renderer.setViewport?.(cssX, cssY, cssW, cssH);
+        this.renderer.setScissor?.(cssX, cssY, cssW, cssH);
+        this.renderer.setScissorTest?.(true);
+
+        if (xrOverride.clear === false) {
+          this.renderer.autoClear = false;
+        } else if (xrOverride.isAR) {
+          this.scene.background = null;
+          this.renderer.setClearColor?.(this.tmpColor.setRGB(0, 0, 0), 0);
+        }
+      }
+
+      try {
+        // Ensure Three.js GL state cache is clean in case any plugin (e.g.
+        // spatial slot texture upload or dynamic GL buffer creation) touched
+        // raw WebGL2 state during `onUpdate` / `onBeforeDrawScene`.
+        this.renderer.resetState?.();
+        this.renderer.render(this.scene, renderCam);
+      } finally {
+        if (xrOverride) {
+          this.renderer.autoClear = prevAutoClear;
+          this.scene.background = prevBg;
+          if (xrOverride.isAR) {
+            this.renderer.setClearColor?.(
+              this.tmpColor.setRGB(
+                this._clearColor[0],
+                this._clearColor[1],
+                this._clearColor[2],
+              ),
+              this._clearColor[3],
+            );
+          }
+          this.renderer.setScissorTest?.(false);
+        }
+      }
+
+      // Reset Three.js cached GL state before raw WebGL2 plugins (Gaussian Splats)
+      // draw into the shared WebGL2 context and depth buffer.
+      this.renderer.resetState?.();
+    }
+
+    if (gl) {
+      gl.viewport?.(vpX, vpY, vpW, vpH);
+    }
+    const currentEye = xrOverride?.eye ?? 'none';
+    for (const plugin of plugins) {
+      plugin.onAfterRender?.(
+        // tslint:disable-next-line:no-any
+        gl as any,
+        this,
+        vp,
+        currentEye,
+        [vpX, vpY, vpW, vpH],
+        activeProj,
+      );
+    }
+
+    if (this.renderer) {
+      // Restore clean Three.js state after raw WebGL2 plugins finish.
+      this.renderer.resetState?.();
+    }
   }
 
   public stepFrame(dtSec = 1 / 60): void {
@@ -733,12 +1812,30 @@ export class ThreeJsView implements WebSceneRenderer {
     this.currPhi += (this.targetPhi - this.currPhi) * 0.12;
     this.currDistance += (this.targetDistance - this.currDistance) * 0.12;
 
+    const now =
+      typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (
       this.autoRotate &&
       !this.dragging &&
-      performance.now() - this.lastInteractTime >= this.autoRotateDelay
+      now - this.lastInteractTime >= this.autoRotateDelay
     ) {
-      this.targetTheta += this.autoRotateSpeed * dt;
+      const bMin = this.bounds.min;
+      const bMax = this.bounds.max;
+      const [cx, , cz] = this.bounds.center;
+      const c = this.followTarget ?? this.customTarget ?? this.bounds.center;
+      const cosPhi = this.currDistance * Math.cos(this.currPhi);
+      const ex = c[0] + cosPhi * Math.sin(this.currTheta);
+      const ey = c[1] + this.currDistance * Math.sin(this.currPhi);
+      const ez = c[2] + cosPhi * Math.cos(this.currTheta);
+      const outsideRoom =
+        ey < bMin[1] - 0.15 ||
+        ey > bMax[1] + 0.15 ||
+        Math.hypot(ex - cx, ez - cz) >=
+          Math.hypot(bMax[0] - bMin[0], bMax[2] - bMin[2]) * 0.5 + 0.15;
+      if (outsideRoom) {
+        this.turntableRotation += this.autoRotateSpeed * dt;
+        this.updateTurntableMatrix();
+      }
     }
 
     if (this.mixer && this.playingAnimation) {
@@ -772,13 +1869,23 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.rafId !== null || typeof requestAnimationFrame === 'undefined') {
       return;
     }
-    this.lastFrameTime = performance.now();
+    this.lastFrameTime =
+      typeof performance !== 'undefined' ? performance.now() : Date.now();
     const tick = (now: number) => {
       if (this.destroyed) return;
       const dt = (now - this.lastFrameTime) / 1000;
       this.lastFrameTime = now;
-      this.stepFrame(dt);
-      this.rafId = requestAnimationFrame(tick);
+      try {
+        this.stepFrame(dt);
+      } catch (err) {
+        if (!this.frameErrorWarned) {
+          this.frameErrorWarned = true;
+          console.warn('[ThreeJsView] Render frame error:', err);
+        }
+      }
+      if (!this.destroyed) {
+        this.rafId = requestAnimationFrame(tick);
+      }
     };
     this.rafId = requestAnimationFrame(tick);
   }
@@ -799,6 +1906,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.destroyed = true;
     this.stop();
     this.clearScene();
+    this.clearBackdrop();
     if (typeof this.canvas?.removeEventListener === 'function') {
       this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
       this.canvas.removeEventListener('pointermove', this.onPointerMoveBound);
@@ -811,10 +1919,12 @@ export class ThreeJsView implements WebSceneRenderer {
     this.meterTarget?.dispose();
     this.meterTarget = null;
     this.pmremGenerator?.dispose();
-    this.renderer.dispose();
     for (const plugin of getRegisteredPlugins()) {
+      // tslint:disable-next-line:no-any
+      plugin.onDestroy?.(this.gl as any, this);
       plugin.onDispose?.(this);
     }
+    this.renderer.dispose();
   }
 
   // ---- Camera & Orbit ----
@@ -833,7 +1943,9 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   private clampDistance(distance: number): number {
-    const minD = this.minDistanceLimit ?? Math.max(0.05, this.bounds.radius * 0.25);
+    const minD = this.followActive
+      ? 0.01
+      : (this.minDistanceLimit ?? Math.max(0.05, this.bounds.radius * 0.25));
     const maxD = this.maxDistanceLimit ?? Math.max(50, this.bounds.radius * 20);
     return Math.max(minD, Math.min(maxD, distance));
   }
@@ -848,9 +1960,14 @@ export class ThreeJsView implements WebSceneRenderer {
     this.camera.position.set(eyeX, eyeY, eyeZ);
     this.camera.lookAt(c[0], c[1], c[2]);
     this.camera.near = Math.max(0.01, this.bounds.radius * 0.01);
-    this.camera.far = Math.max(1000, this.bounds.radius * 100);
+    this.camera.far =
+      this.backdropMeshes.length > 0
+        ? Math.max(1000, this.bounds.radius * 100)
+        : Math.max(1000, this.bounds.radius * 100);
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
+    this.viewMatrix.set(this.camera.matrixWorldInverse.elements);
+    this.projMatrix.set(this.camera.projectionMatrix.elements);
   }
 
   public get customDistance(): boolean {
@@ -876,10 +1993,12 @@ export class ThreeJsView implements WebSceneRenderer {
     if (distance !== undefined && distance > 0) {
       this.targetDistance = this.clampDistance(distance);
       this.userAdjustedDistance = true;
+      this.requestedInitialDistance = null;
     }
     if (zoom !== undefined && zoom > 0) {
       this.targetDistance = this.clampDistance((this.bounds.radius * 2.5) / zoom);
       this.userAdjustedDistance = true;
+      this.requestedInitialDistance = null;
     }
   }
 
@@ -894,6 +2013,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (phiDeg !== undefined) this.initialPhi = this.currPhi = this.targetPhi;
     if ((distance && distance > 0) || (zoom && zoom > 0)) {
       this.initialDistance = this.currDistance = this.targetDistance;
+      this.requestedInitialDistance = {distance, zoom};
     }
     this.updateCameraTransform();
   }
@@ -923,7 +2043,7 @@ export class ThreeJsView implements WebSceneRenderer {
     z: number;
     toString(): string;
   } {
-    const c = this.customTarget ?? this.bounds.center;
+    const c = this.followTarget ?? this.customTarget ?? this.bounds.center;
     return {
       x: c[0],
       y: c[1],
@@ -932,6 +2052,10 @@ export class ThreeJsView implements WebSceneRenderer {
         return `${c[0].toFixed(4)}m ${c[1].toFixed(4)}m ${c[2].toFixed(4)}m`;
       },
     };
+  }
+
+  public getTarget(): [number, number, number] | null {
+    return this.customTarget ? [...this.customTarget] : null;
   }
 
   public setTarget(
@@ -984,6 +2108,9 @@ export class ThreeJsView implements WebSceneRenderer {
     this.currPhi = this.targetPhi;
     this.currDistance = this.targetDistance;
     this.updateCameraTransform();
+    for (const plugin of getRegisteredPlugins()) {
+      plugin.onUpdate?.(this, 0);
+    }
     this.render();
   }
 
@@ -1087,29 +2214,86 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.distanceMode;
   }
 
-  public follow(meshName: string | null): void {
-    this.followNodeName = meshName;
-    if (!meshName) {
-      this.followTarget = null;
+  public follow(
+    target: readonly [number, number, number] | string | null,
+  ): void {
+    if (
+      Array.isArray(target) &&
+      target.length >= 3 &&
+      Number.isFinite(target[0] + target[1] + target[2])
+    ) {
+      this.followNodeName = null;
+      this.followTarget = [target[0], target[1], target[2]];
       return;
     }
-    this.frameFollow();
+    if (typeof target === 'string' && target.length > 0) {
+      this.followNodeName = target;
+      const m = this.meshObjects.find((obj) => obj.name === target);
+      if (m) {
+        const pos = new THREE.Vector3();
+        m.getWorldPosition(pos);
+        this.followTarget = [pos.x, pos.y, pos.z];
+        this.updateCameraTransform();
+      }
+      return;
+    }
+    this.followNodeName = null;
+    this.followTarget = null;
+    if (this.followActive) {
+      this.followActive = false;
+      this.targetPhi = this.clampPhi(this.initialPhi);
+      this.targetDistance = this.clampDistance(this.initialDistance);
+    }
   }
 
-  public frameFollow(): void {
-    if (!this.followNodeName) return;
-    const m = this.meshObjects.find((obj) => obj.name === this.followNodeName);
-    if (!m) return;
-    const pos = new THREE.Vector3();
-    m.getWorldPosition(pos);
-    this.followTarget = [pos.x, pos.y, pos.z];
-    this.updateCameraTransform();
+  public frameFollow(
+    polarDeg?: number,
+    distanceMeters?: number,
+    thetaDeg?: number,
+  ): void {
+    if (
+      polarDeg === undefined &&
+      distanceMeters === undefined &&
+      thetaDeg === undefined
+    ) {
+      if (!this.followNodeName) return;
+      const m = this.meshObjects.find((obj) => obj.name === this.followNodeName);
+      if (!m) return;
+      const pos = new THREE.Vector3();
+      m.getWorldPosition(pos);
+      this.followTarget = [pos.x, pos.y, pos.z];
+      this.updateCameraTransform();
+      return;
+    }
+    this.followActive = true;
+    this.autoRotate = false;
+    this.turntableRotation = 0;
+    this.updateTurntableMatrix();
+    const k = Math.PI / 180;
+    if (thetaDeg !== undefined && Number.isFinite(thetaDeg)) {
+      this.targetTheta = this.clampTheta(thetaDeg * k);
+    }
+    if (polarDeg !== undefined && Number.isFinite(polarDeg)) {
+      this.targetPhi = this.clampPhi((90 - polarDeg) * k);
+    }
+    if (distanceMeters !== undefined && Number.isFinite(distanceMeters)) {
+      this.targetDistance = Math.max(
+        0.01,
+        Math.min(this.maxDistanceLimit ?? 1e4, distanceMeters),
+      );
+    }
   }
 
   public setXRSessionActive(active: boolean): void {
-    this.xrSessionActive = active;
-    if (this.renderer.xr) {
-      this.renderer.xr.enabled = active;
+    const wasActive = this.xrSessionActive;
+    this.xrSessionActive = Boolean(active);
+    if (wasActive && !this.xrSessionActive) {
+      this.updateTurntableMatrix();
+      try {
+        this.render();
+      } catch {
+        // Never throw when a post-session redraw fails (e.g. lost context).
+      }
     }
   }
 
@@ -1125,19 +2309,67 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public projectPointToScreen(
     worldPos: [number, number, number],
+    surfaceNormal?: [number, number, number],
   ): {x: number; y: number; visible: boolean} | null {
-    const v = new THREE.Vector3(worldPos[0], worldPos[1], worldPos[2]);
-    v.project(this.camera);
     const rect =
-      typeof this.canvas.getBoundingClientRect === 'function'
+      typeof this.canvas?.getBoundingClientRect === 'function'
         ? this.canvas.getBoundingClientRect()
-        : {width: this.canvas.width || 300, height: this.canvas.height || 150};
-    const w = rect.width || this.canvas.width || 300;
-    const h = rect.height || this.canvas.height || 150;
+        : {width: this.canvas?.width || 300, height: this.canvas?.height || 150};
+    const w = rect.width || this.canvas?.width || 300;
+    const h = rect.height || this.canvas?.height || 150;
+
+    let ndcX: number;
+    let ndcY: number;
+    let ndcZ: number;
+    let eyeX: number;
+    let eyeY: number;
+    let eyeZ: number;
+    if (this.camera) {
+      const v = new THREE.Vector3(worldPos[0], worldPos[1], worldPos[2]);
+      v.project(this.camera);
+      ndcX = v.x;
+      ndcY = v.y;
+      ndcZ = v.z;
+      eyeX = this.camera.position.x;
+      eyeY = this.camera.position.y;
+      eyeZ = this.camera.position.z;
+    } else {
+      const vp = mat4Create();
+      mat4Multiply(vp, this.projMatrix, this.viewMatrix);
+      const [px, py, pz] = worldPos;
+      const cx = vp[0] * px + vp[4] * py + vp[8] * pz + vp[12];
+      const cy = vp[1] * px + vp[5] * py + vp[9] * pz + vp[13];
+      const cz = vp[2] * px + vp[6] * py + vp[10] * pz + vp[14];
+      const cw = vp[3] * px + vp[7] * py + vp[11] * pz + vp[15];
+      if (cw <= 0) {
+        return {x: 0, y: 0, visible: false};
+      }
+      ndcX = cx / cw;
+      ndcY = cy / cw;
+      ndcZ = cz / cw;
+      const c = this.followTarget ?? this.customTarget ?? this.bounds?.center ?? [0, 0, 0];
+      const cosPhi = (this.currDistance ?? 3) * Math.cos(this.currPhi ?? 0);
+      eyeX = c[0] + cosPhi * Math.sin(this.currTheta ?? 0);
+      eyeY = c[1] + (this.currDistance ?? 3) * Math.sin(this.currPhi ?? 0);
+      eyeZ = c[2] + cosPhi * Math.cos(this.currTheta ?? 0);
+    }
+
+    let visible = ndcZ >= -1 && ndcZ <= 1;
+    if (visible && surfaceNormal) {
+      const vx = eyeX - worldPos[0];
+      const vy = eyeY - worldPos[1];
+      const vz = eyeZ - worldPos[2];
+      if (
+        vx * surfaceNormal[0] + vy * surfaceNormal[1] + vz * surfaceNormal[2] <=
+        0
+      ) {
+        visible = false;
+      }
+    }
     return {
-      x: (v.x * 0.5 + 0.5) * w,
-      y: (-v.y * 0.5 + 0.5) * h,
-      visible: v.z >= -1 && v.z <= 1,
+      x: (ndcX * 0.5 + 0.5) * w,
+      y: (-ndcY * 0.5 + 0.5) * h,
+      visible,
     };
   }
 
@@ -1150,11 +2382,25 @@ export class ThreeJsView implements WebSceneRenderer {
         : {left: 0, top: 0, width: this.canvas.width || 300, height: this.canvas.height || 150};
     const w = rect.width || this.canvas.width || 300;
     const h = rect.height || this.canvas.height || 150;
-    const ndcX = ((clientX - rect.left) / w) * 2 - 1;
+    const mappedX = this.mapStereoPickX(clientX - rect.left, w);
+    const ndcX = (mappedX / w) * 2 - 1;
     const ndcY = -((clientY - rect.top) / h) * 2 + 1;
 
+    this.applySectionPlaneFromElement();
+    const activeSection = this.overrideSectionPlane ?? resolveSectionPlane(this);
+    const clipActive = Boolean(
+      activeSection &&
+        ('enabled' in activeSection
+          ? (activeSection as {enabled?: boolean}).enabled !== false
+          : true),
+    );
+
     this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
-    const hits = this.raycaster.intersectObjects(this.meshObjects, false);
+    const visibleMeshes = this.meshObjects.filter((m) => m.visible);
+    const rawHits = this.raycaster.intersectObjects(visibleMeshes, false);
+    const hits = clipActive
+      ? rawHits.filter((h) => this.clippingPlane.distanceToPoint(h.point) >= 0)
+      : rawHits;
     if (hits.length === 0) return null;
 
     const hit = hits[0];
@@ -1315,6 +2561,14 @@ export class ThreeJsView implements WebSceneRenderer {
     baseColorFactor?: number[];
     metallicFactor?: number;
     roughnessFactor?: number;
+    pbrMetallicRoughness: {
+      baseColorFactor: [number, number, number, number];
+      metallicFactor: number;
+      roughnessFactor: number;
+      setBaseColorFactor: (rgba: number[]) => void;
+      setMetallicFactor: (val: number) => void;
+      setRoughnessFactor: (val: number) => void;
+    };
   }> {
     const out: Array<{
       name: string;
@@ -1322,6 +2576,14 @@ export class ThreeJsView implements WebSceneRenderer {
       baseColorFactor?: number[];
       metallicFactor?: number;
       roughnessFactor?: number;
+      pbrMetallicRoughness: {
+        baseColorFactor: [number, number, number, number];
+        metallicFactor: number;
+        roughnessFactor: number;
+        setBaseColorFactor: (rgba: number[]) => void;
+        setMetallicFactor: (val: number) => void;
+        setRoughnessFactor: (val: number) => void;
+      };
     }> = [];
     const seen = new Set<THREE.Material>();
     let idx = 0;
@@ -1331,6 +2593,39 @@ export class ThreeJsView implements WebSceneRenderer {
         if (!mat || seen.has(mat)) continue;
         seen.add(mat);
         const std = mat as THREE.MeshStandardMaterial;
+        const pbr = {
+          get baseColorFactor(): [number, number, number, number] {
+            return std.color
+              ? [std.color.r, std.color.g, std.color.b, std.opacity ?? 1]
+              : [1, 1, 1, 1];
+          },
+          get metallicFactor(): number {
+            return std.metalness ?? 0;
+          },
+          get roughnessFactor(): number {
+            return std.roughness ?? 1;
+          },
+          setBaseColorFactor: (rgba: number[]) => {
+            if (!Array.isArray(rgba) || rgba.length < 3) return;
+            if (std.color) std.color.setRGB(rgba[0], rgba[1], rgba[2]);
+            if (rgba.length >= 4) {
+              std.opacity = rgba[3];
+              std.transparent = rgba[3] < 0.999;
+            }
+            std.needsUpdate = true;
+            this.render();
+          },
+          setMetallicFactor: (val: number) => {
+            std.metalness = Math.max(0, Math.min(1, Number(val) || 0));
+            std.needsUpdate = true;
+            this.render();
+          },
+          setRoughnessFactor: (val: number) => {
+            std.roughness = Math.max(0, Math.min(1, Number(val) || 0));
+            std.needsUpdate = true;
+            this.render();
+          },
+        };
         out.push({
           name: mat.name || `material_${idx}`,
           index: idx++,
@@ -1339,6 +2634,7 @@ export class ThreeJsView implements WebSceneRenderer {
             : undefined,
           metallicFactor: std.metalness,
           roughnessFactor: std.roughness,
+          pbrMetallicRoughness: pbr,
         });
       }
     }
@@ -1807,6 +3103,19 @@ export class ThreeJsView implements WebSceneRenderer {
       this.render();
       return;
     }
+    if (
+      typeof src === 'string' &&
+      !src.trim().toLowerCase().startsWith('data:') &&
+      !src.trim().toLowerCase().startsWith('blob:') &&
+      !checkPluginCapability(
+        this.container,
+        'remote_content',
+        'environmentTexture',
+        {url: src},
+      )
+    ) {
+      return;
+    }
     const tex = await this.loadEquirectTexture(src);
     if (this.destroyed || seq !== this.envLoadSeq) {
       tex.dispose();
@@ -1837,6 +3146,19 @@ export class ThreeJsView implements WebSceneRenderer {
       this.render();
       return;
     }
+    if (
+      typeof src === 'string' &&
+      !src.trim().toLowerCase().startsWith('data:') &&
+      !src.trim().toLowerCase().startsWith('blob:') &&
+      !checkPluginCapability(
+        this.container,
+        'remote_content',
+        'skyboxTexture',
+        {url: src},
+      )
+    ) {
+      return;
+    }
     const tex = await this.loadEquirectTexture(src);
     if (this.destroyed || seq !== this.skyboxLoadSeq) {
       tex.dispose();
@@ -1849,12 +3171,22 @@ export class ThreeJsView implements WebSceneRenderer {
     this.render();
   }
 
-  public setClearColor(rgba: [number, number, number, number]): void {
-    this.clearColor = [...rgba];
-    this.renderer.setClearColor(
-      new THREE.Color(rgba[0], rgba[1], rgba[2]),
-      rgba[3],
-    );
+  public setClearColor(
+    rOrRgba: number | [number, number, number, number],
+    g?: number,
+    b?: number,
+    a = 1.0,
+  ): void {
+    if (Array.isArray(rOrRgba)) {
+      this.clearColor = [
+        rOrRgba[0] ?? 0,
+        rOrRgba[1] ?? 0,
+        rOrRgba[2] ?? 0,
+        rOrRgba[3] ?? 1,
+      ];
+    } else {
+      this.clearColor = [rOrRgba, g ?? 0, b ?? 0, a];
+    }
   }
 
   public setMaxDpr(maxDpr: number): void {
@@ -1862,48 +3194,117 @@ export class ThreeJsView implements WebSceneRenderer {
     this.resize();
   }
 
-  public resetTurntableRotation(): void {
-    this.turntableRotation = 0;
+  public resetTurntableRotation(theta = 0): void {
+    this.turntableRotation = Number.isFinite(theta) ? theta : 0;
+    this.updateTurntableMatrix();
   }
 
   // ---- Internal Helpers ----
 
   private syncWorldMatrices(): void {
+    this.modelRoot.matrix.fromArray(this.modelRootMatrix);
     this.modelRoot.updateMatrixWorld(true);
-    this.modelRootMatrix.set(this.modelRoot.matrixWorld.elements);
-    this.worldMatrices = this.meshObjects.map((m, i) => {
-      const mat = new Float32Array(m.matrixWorld.elements);
-      if (this.meshes[i]) {
-        this.meshes[i].worldMatrix = mat;
+    const invRoot = this.tmpMat4.copy(this.modelRoot.matrixWorld).invert();
+    const nodeCount = Array.isArray(this.gltf?.nodes) ? this.gltf.nodes.length : 0;
+
+    if (nodeCount > 0) {
+      const fallbackMats = resolveNodeWorldMatrices(this.gltf);
+      this.worldMatrices = new Array<Float32Array>(nodeCount);
+      for (let n = 0; n < nodeCount; n++) {
+        const obj = this.nodeObjects[n];
+        if (obj) {
+          this.tmpMat4B.copy(invRoot).multiply(obj.matrixWorld);
+          this.worldMatrices[n] = new Float32Array(this.tmpMat4B.elements);
+        } else {
+          this.worldMatrices[n] = fallbackMats[n] ?? mat4Create();
+        }
       }
-      return mat;
-    });
+    } else {
+      this.worldMatrices = this.meshObjects.map(
+        (m) => new Float32Array(m.matrixWorld.elements),
+      );
+    }
+
+    for (let i = 0; i < this.meshObjects.length; i++) {
+      const m = this.meshObjects[i];
+      const entry = this.meshes[i];
+      if (!entry || entry.object3d !== m) continue;
+      this.tmpMat4B.copy(invRoot).multiply(m.matrixWorld);
+      if (entry.transform instanceof Float32Array) {
+        entry.transform.set(this.tmpMat4B.elements);
+      } else {
+        entry.transform = new Float32Array(this.tmpMat4B.elements);
+      }
+      if (entry._lastTransform instanceof Float32Array) {
+        entry._lastTransform.set(entry.transform);
+      } else {
+        entry._lastTransform = new Float32Array(entry.transform);
+      }
+      entry.worldMatrix = new Float32Array(m.matrixWorld.elements);
+      if (entry.normalMatrix) {
+        mat3NormalFromMat4(entry.normalMatrix, m.matrixWorld.elements);
+      }
+    }
+
     if (this.initialNodeTransforms.length === 0) {
-      this.initialNodeTransforms = this.meshObjects.map((m) => ({
-        translation: [m.position.x, m.position.y, m.position.z],
-        rotation: [m.quaternion.x, m.quaternion.y, m.quaternion.z, m.quaternion.w],
-        scale: [m.scale.x, m.scale.y, m.scale.z],
-      }));
+      if (nodeCount > 0) {
+        this.initialNodeTransforms = this.gltf.nodes.map(
+          (node: {
+            translation?: [number, number, number];
+            rotation?: [number, number, number, number];
+            scale?: [number, number, number];
+          }) => ({
+            translation: node?.translation ? [...node.translation] : [0, 0, 0],
+            rotation: node?.rotation ? [...node.rotation] : [0, 0, 0, 1],
+            scale: node?.scale ? [...node.scale] : [1, 1, 1],
+          }),
+        );
+      } else {
+        this.initialNodeTransforms = this.meshObjects.map((m) => ({
+          translation: [m.position.x, m.position.y, m.position.z],
+          rotation: [m.quaternion.x, m.quaternion.y, m.quaternion.z, m.quaternion.w],
+          scale: [m.scale.x, m.scale.y, m.scale.z],
+        }));
+      }
     }
   }
 
   private applySectionPlaneFromElement(): void {
-    const resolved = resolveSectionPlane(this);
-    if (!resolved || !resolved.enabled) {
-      this.renderer.clippingPlanes = [];
+    const active = this.overrideSectionPlane ?? resolveSectionPlane(this);
+    const enabled = Boolean(
+      active &&
+        ('enabled' in active ? (active as {enabled?: boolean}).enabled !== false : true),
+    );
+    if (!enabled || !active) {
+      for (const m of this.meshObjects) {
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mat of mats) {
+          if (mat && mat.clippingPlanes && mat.clippingPlanes.length > 0) {
+            mat.clippingPlanes = null;
+          }
+        }
+      }
       return;
     }
     // ThreeView discards geometry where dot(n, p) > constant; Three.js clips
     // where dot(plane.normal, p) + plane.constant < 0 -> normal = -n, constant = d.
     this.clippingPlane.set(
       new THREE.Vector3(
-        -resolved.normal[0],
-        -resolved.normal[1],
-        -resolved.normal[2],
+        -active.normal[0],
+        -active.normal[1],
+        -active.normal[2],
       ),
-      resolved.constant,
+      active.constant,
     );
-    this.renderer.clippingPlanes = [this.clippingPlane];
+    const planes = [this.clippingPlane];
+    for (const m of this.meshObjects) {
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) {
+        if (mat) {
+          mat.clippingPlanes = planes;
+        }
+      }
+    }
   }
 
   private handlePointerDown(e: PointerEvent): void {
@@ -1947,3 +3348,6 @@ export class ThreeJsView implements WebSceneRenderer {
     this.lastInteractTime = performance.now();
   }
 }
+
+export {ThreeJsView as ThreeView, ThreeJsView as MicroViewer};
+export default ThreeJsView;

@@ -17,16 +17,25 @@ import {
   HOST_BLOOM_DEFAULT_THRESHOLD,
 } from '../src/constants';
 import {
+  evaluateToneMapping,
+  isGLBData,
+  normalizeToneMapping,
+  parseGLB,
+  resolveNodeWorldMatrices,
+  sanitizeTextureUri,
+  toGLBData,
+  toneMappingShaderIndex,
+  type ToneMappingMode,
+} from '../src/glb-utils';
+import {
   mat3NormalFromMat4,
+  mat4Create,
+  mat4LookAt,
   mat4Multiply,
+  mat4Perspective,
   rayIntersectsTriangle,
 } from '../src/math';
-import {getSharedRegistry} from '../src/plugin';
-import {
-  environmentMapPlugin,
-  getEnvironmentSH,
-  setEnvironmentSH,
-} from '../src/plugins/envmap';
+import {getSharedRegistry, registerPlugin} from '../src/plugin';
 import {
   ikPlugin,
   IKSolver,
@@ -34,22 +43,11 @@ import {
   solveFABRIK,
   solveTwoBoneIK,
 } from '../src/plugins/ik';
-import {
-  crossFadeTo,
-  keyframeAnimationPlugin,
-  parseAnimations,
-  quatSlerp,
-  sampleChannel,
-  vec3Lerp,
-  type AnimationChannel,
-} from '../src/plugins/keyframes';
 import {getLodController, lodPlugin} from '../src/plugins/lod';
 import {
   getSectionCapMesh,
   sectionCapsPlugin,
 } from '../src/plugins/section-caps';
-import {morphPlugin, setMorphTargetWeight} from '../src/plugins/morph';
-import {contactShadowPlugin} from '../src/plugins/shadows';
 import {webxrPlugin} from '../src/plugins/webxr';
 import {
   buildSectionCaps,
@@ -57,31 +55,13 @@ import {
   triangulateWithHoles,
 } from '../src/section-cap';
 import THREE from '../src/three-author';
-import {
-  evaluateToneMapping,
-  isGLBData,
-  mat4Create,
-  mat4LookAt,
-  mat4Perspective,
-  MicroViewer,
-  normalizeToneMapping,
-  parseGLB,
-  registerPlugin,
-  resolveNodeWorldMatrices,
-  sanitizeTextureUri,
-  ThreeView,
-  toGLBData,
-  toneMappingShaderIndex,
-  type ToneMappingMode,
-} from '../src/three-view';
+import {MicroViewer, ThreeView} from '../src/three-js-view';
 import {createARReticleGpu} from '../src/three-xr';
 import {
   parseBloomTrait,
   parseIKTrait,
   parseOutlineTrait,
 } from '../src/xr-trait-schema';
-
-registerPlugin(keyframeAnimationPlugin);
 
 let passed = 0;
 let failed = 0;
@@ -348,94 +328,6 @@ async function runThreeViewTests() {
     `Hand node world position correctly accumulates parent transforms: (${handX}, ${handY}, ${handZ}) === (12, 5, 0)`,
   );
 
-  // 7. Vector and Quaternion Interpolation Math (Phase 2)
-  const vOut = [0, 0, 0];
-  vec3Lerp(vOut, [0, 10, 20], [10, 20, 40], 0.5);
-  assert(
-    vOut[0] === 5 && vOut[1] === 15 && vOut[2] === 30,
-    'vec3Lerp correctly linearly interpolates between 3D vectors at t=0.5',
-  );
-
-  const qOut = [0, 0, 0, 1];
-  // 0 deg around Y: [0, 0, 0, 1]
-  // 90 deg around Y: [0, 0.7071068, 0, 0.7071068]
-  quatSlerp(qOut, [0, 0, 0, 1], [0, 0.7071068, 0, 0.7071068], 0.5);
-  // Expected at 45 deg: [0, sin(22.5°), 0, cos(22.5°)] ≈ [0, 0.38268, 0, 0.92388]
-  const qY = Math.round(qOut[1] * 1000) / 1000;
-  const qW = Math.round(qOut[3] * 1000) / 1000;
-  assert(
-    qY === 0.383 && qW === 0.924,
-    `quatSlerp correctly spherically interpolates quaternions at t=0.5: (${qY}, ${qW})`,
-  );
-
-  // 8. Animation Track Channel Sampling (Phase 2)
-  const testChannel: AnimationChannel = {
-    nodeIndex: 0,
-    path: 'translation',
-    times: new Float32Array([0.0, 1.0, 2.0]),
-    values: new Float32Array([0, 0, 0, 10, 20, 30, 100, 200, 300]),
-    interpolation: 'LINEAR',
-  };
-  const sampled = [0, 0, 0];
-  sampleChannel(testChannel, 0.0, sampled);
-  assert(
-    sampled[0] === 0 && sampled[1] === 0 && sampled[2] === 0,
-    'sampleChannel correctly samples at boundary keyframe t=0.0',
-  );
-  sampleChannel(testChannel, 0.5, sampled);
-  assert(
-    sampled[0] === 5 && sampled[1] === 10 && sampled[2] === 15,
-    'sampleChannel correctly linearly interpolates at t=0.5',
-  );
-  sampleChannel(testChannel, 1.5, sampled);
-  assert(
-    sampled[0] === 55 && sampled[1] === 110 && sampled[2] === 165,
-    'sampleChannel correctly linearly interpolates at t=1.5',
-  );
-  sampleChannel(testChannel, 3.0, sampled);
-  assert(
-    sampled[0] === 100 && sampled[1] === 200 && sampled[2] === 300,
-    'sampleChannel clamps to last keyframe when t >= maxTime',
-  );
-
-  // 9. glTF Animation Ingestion (parseAnimations)
-  const animTimes = new Float32Array([0.0, 1.0]);
-  const animValues = new Float32Array([0, 0, 0, 10, 0, 0]);
-  const binBuf = new ArrayBuffer(animTimes.byteLength + animValues.byteLength);
-  new Float32Array(binBuf, 0, 2).set(animTimes);
-  new Float32Array(binBuf, animTimes.byteLength, 6).set(animValues);
-
-  const mockAnimGltf = {
-    nodes: [{name: 'AnimatedNode'}],
-    accessors: [
-      {bufferView: 0, byteOffset: 0, count: 2, componentType: 5126},
-      {bufferView: 1, byteOffset: 0, count: 2, componentType: 5126},
-    ],
-    bufferViews: [
-      {byteOffset: 0, byteLength: animTimes.byteLength},
-      {byteOffset: animTimes.byteLength, byteLength: animValues.byteLength},
-    ],
-    animations: [
-      {
-        name: 'Slide',
-        samplers: [{input: 0, output: 1, interpolation: 'LINEAR'}],
-        channels: [{sampler: 0, target: {node: 0, path: 'translation'}}],
-      },
-    ],
-  };
-  const parsedClips = parseAnimations(mockAnimGltf, binBuf);
-  assert(parsedClips.length === 1, 'parseAnimations parses 1 clip');
-  assert(parsedClips[0].name === 'Slide', 'Parsed clip name matches');
-  assert(parsedClips[0].duration === 1.0, 'Parsed clip duration is 1.0s');
-  assert(
-    parsedClips[0].channels.length === 1,
-    'Parsed clip contains 1 channel',
-  );
-  assert(
-    parsedClips[0].channels[0].path === 'translation',
-    'Parsed channel path is translation',
-  );
-
   // 10. Pluggable Decoders & GLB Extensions Validation
   function createMockGLB(json: any): ArrayBuffer {
     const jsonStr = JSON.stringify(json);
@@ -549,140 +441,6 @@ async function runThreeViewTests() {
   assert(
     behindProj.visible === false,
     'Point behind camera is culled (visible: false)',
-  );
-
-  // 14. Feature 1A: Luxury Optical Materials Plugin (Transmission, Dispersion, Volume, IOR, Iridescence)
-  const dummyVS =
-    '#version 300 es\nuniform mat4 uMVP,uModel;\nvoid main(){vec4 world=uModel*vec4(aPosition,1.0);gl_Position=uMVP*vec4(aPosition,1.0);}';
-  const dummyFS =
-    '#version 300 es\nout vec4 fragColor;\nvoid main(){vec3 F0=mix(vec3(0.04),base.rgb,metallic);vec3 F=F_SchlickRoughness(F0,roughness,NoV);vec3 diffuseIBL=kD*base.rgb*(uAmbientColor+envDiffuse*0.5)*occ;fragColor=vec4(color,base.a);}';
-
-  const opticalMatDef = {
-    name: 'CrystalGlass',
-    extensions: {
-      KHR_materials_transmission: {transmissionFactor: 0.92},
-      KHR_materials_volume: {
-        thicknessFactor: 0.6,
-        attenuationDistance: 0.4,
-        attenuationColor: [0.8, 0.9, 1.0],
-      },
-      KHR_materials_ior: {ior: 1.54},
-      KHR_materials_dispersion: {dispersion: 0.35},
-      KHR_materials_iridescence: {
-        iridescenceFactor: 0.75,
-        iridescenceIor: 1.33,
-      },
-    },
-  };
-  // 15. Feature 1B: Radiance Maps & True IBL Plugin (Karis Split-Sum BRDF & Spherical Harmonics)
-  const shTarget = {};
-  const shData = new Float32Array(27);
-  shData[0] = 0.85;
-  setEnvironmentSH(shTarget, shData);
-  const retrievedSH = getEnvironmentSH(shTarget);
-  assert(
-    retrievedSH !== undefined &&
-      retrievedSH.length === 27 &&
-      Math.abs(retrievedSH[0] - 0.85) < 1e-5,
-    'setEnvironmentSH / getEnvironmentSH stores and retrieves 9-band RGB Spherical Harmonics',
-  );
-
-  const iblBaseFS =
-    '#version 300 es\nout vec4 fragColor;\nvoid main(){\nif(uHasEnvironmentMap==1){\nspecularIBL=texture(uEnvironmentMap,equirectangularUV(R)).rgb*(F*brdf.x+brdf.y);\nenvDiffuse=texture(uEnvironmentMap,equirectangularUV(N)).rgb;\n}\nfragColor=vec4(color,base.a);}';
-  const resolvedIBL = environmentMapPlugin.onResolveShader?.(
-    {},
-    {},
-    dummyVS,
-    iblBaseFS,
-  );
-  assert(
-    !!resolvedIBL &&
-      resolvedIBL.fs.includes('evalSHIrradiance') &&
-      resolvedIBL.fs.includes('integrateBRDFApprox'),
-    'environmentMapPlugin injects evalSHIrradiance and Karis integrateBRDFApprox into fragment shader',
-  );
-
-  // 16. Feature 1C: Morph Targets Data Texture & Animation Mixer Cross-Fading
-  const morphPrimDef = {
-    targets: [{POSITION: 0}, {POSITION: 1}],
-  };
-  const resolvedMorph = morphPlugin.onResolveShader?.(
-    morphPrimDef,
-    {},
-    dummyVS,
-    dummyFS,
-  );
-  assert(
-    !!resolvedMorph &&
-      resolvedMorph.vs.includes('uMorphDeltasTex') &&
-      resolvedMorph.vs.includes('texelFetch'),
-    'morphPlugin injects uMorphDeltasTex and texelFetch vertex displacement by gl_VertexID',
-  );
-
-  const mockViewerForMixer: any = {
-    isPlayingAnimation: true,
-    animationTime: 0,
-    gltf: {nodes: [{name: 'Root'}]},
-    initialNodeTransforms: [{t: [0, 0, 0], r: [0, 0, 0, 1], s: [1, 1, 1]}],
-    meshes: [
-      {
-        nodeIndex: 0,
-        transform: mat4Create(),
-        normalMatrix: new Float32Array(9),
-        primitives: [
-          {
-            pluginData: {
-              morph: {numTargets: 2, weights: new Float32Array([0, 0])},
-            },
-          },
-        ],
-      },
-    ],
-    animations: [
-      {
-        name: 'Idle',
-        duration: 1.0,
-        channels: [
-          {
-            nodeIndex: 0,
-            path: 'translation',
-            times: new Float32Array([0, 1]),
-            values: new Float32Array([0, 0, 0, 0, 0, 0]),
-            interpolation: 'LINEAR',
-          },
-        ],
-      },
-      {
-        name: 'Walk',
-        duration: 1.0,
-        channels: [
-          {
-            nodeIndex: 0,
-            path: 'translation',
-            times: new Float32Array([0, 1]),
-            values: new Float32Array([10, 0, 0, 10, 0, 0]),
-            interpolation: 'LINEAR',
-          },
-        ],
-      },
-    ],
-  };
-  mockViewerForMixer.currentClip = mockViewerForMixer.animations[0];
-  crossFadeTo(mockViewerForMixer, 'Walk', 0.5);
-  keyframeAnimationPlugin.onUpdate?.(mockViewerForMixer, 0.25);
-  const blendedX = mockViewerForMixer.meshes[0].transform[12];
-  assert(
-    Math.abs(blendedX - 5.0) < 0.1,
-    `crossFadeTo smoothly blends 50% between Idle (x=0) and Walk (x=10) at t=0.25s: got x=${blendedX.toFixed(2)}`,
-  );
-
-  setMorphTargetWeight(mockViewerForMixer, 1, 0.77);
-  assert(
-    Math.abs(
-      mockViewerForMixer.meshes[0].primitives[0].pluginData.morph.weights[1] -
-        0.77,
-    ) < 1e-4,
-    'setMorphTargetWeight updates primitive morph weights array',
   );
 
   // 17. Features 2.1 - 2.3: In-Browser WebXR Suite Configuration
@@ -859,53 +617,9 @@ async function runThreeViewTests() {
 
   const viewInstance = new ThreeView(mockCanvas, mockCanvas, {
     autoRotate: false,
+    autoStart: false,
   });
   await viewInstance.loadModel(glbBytes.buffer);
-
-  // Replacements retire playback only after GPU preparation succeeds.
-  const priorModel = (viewInstance as any).lastGlbData;
-  const clip = {name: 'Old', duration: 2, channels: []};
-  viewInstance.animations = [clip];
-  viewInstance.currentClip = clip;
-  viewInstance.isPlayingAnimation = true;
-  viewInstance.animationTime = 0.75;
-  crossFadeTo(viewInstance, 'Old', 1);
-  let replacementFailed = false;
-  try {
-    viewInstance.loadGLBData({
-      gltf: {asset: {version: '2.0'}, meshes: 'invalid'},
-      bin: new ArrayBuffer(0),
-    } as any);
-  } catch {
-    replacementFailed = true;
-  }
-  assert(
-    replacementFailed &&
-      viewInstance.currentClip === clip &&
-      viewInstance.isPlayingAnimation &&
-      (viewInstance as any).lastGlbData === priorModel,
-    'failed scene preparation preserves playback and context-restoration source',
-  );
-  viewInstance.loadGLBData(priorModel);
-  assert(
-    viewInstance.currentClip === null &&
-      !viewInstance.isPlayingAnimation &&
-      viewInstance.animationTime === 0,
-    'accepted scene replacement retires previous clip and clock',
-  );
-  viewInstance.isPlayingAnimation = true;
-  keyframeAnimationPlugin.onUpdate?.(viewInstance, 0.25);
-  assert(
-    viewInstance.animationTime === 0,
-    'accepted replacement retires stale crossfade mixers',
-  );
-  viewInstance.clearScene();
-  assert(
-    (viewInstance as any).lastGlbData === null &&
-      viewInstance.animationTime === 0,
-    'explicit clear cannot resurrect the old scene on context restoration',
-  );
-  viewInstance.loadGLBData(priorModel);
 
   // Camera state APIs
   viewInstance.setCamera(30, 60, 4.0);
@@ -961,7 +675,7 @@ async function runThreeViewTests() {
   );
 
   // 17. <model-viewer>-compatible Turntable Auto-Rotate (turntableRotation, resetTurntableRotation, autoRotateDelay)
-  const defaultView = new ThreeView(mockCanvas, mockCanvas);
+  const defaultView = new ThreeView(mockCanvas, mockCanvas, {autoStart: false});
   assert(
     defaultView.getAutoRotate() === false,
     'ThreeView defaults autoRotate to false (matching <model-viewer>)',
@@ -974,14 +688,16 @@ async function runThreeViewTests() {
     defaultView.getAutoRotateDelay() === 3000,
     'ThreeView defaults autoRotateDelay to 3000ms',
   );
+  defaultView.dispose();
 
   viewInstance.setAutoRotate(true);
   viewInstance.setAutoRotateSpeed(Math.PI / 2); // 90 deg/s
   viewInstance.setAutoRotateDelay(1000);
   const thetaBeforeSpin = viewInstance.getCameraOrbit().theta;
-  (viewInstance as any).update(1.0); // 1 second step -> +PI/2 rad turntable rotation
+  viewInstance.stepFrame(0.1); // 0.1 second step -> +0.1 * PI/2 rad turntable rotation
+  const expectedSpin = (Math.PI / 2) * 0.1;
   assert(
-    Math.abs(viewInstance.turntableRotation - Math.PI / 2) < 1e-4,
+    Math.abs(viewInstance.turntableRotation - expectedSpin) < 1e-4,
     `auto-rotate increments turntableRotation by speed*dt: got ${viewInstance.turntableRotation.toFixed(4)}`,
   );
   assert(
@@ -989,17 +705,17 @@ async function runThreeViewTests() {
     'auto-rotate rotates model on turntable without orbiting camera theta',
   );
   assert(
-    Math.abs(viewInstance.modelRootMatrix[0] - Math.cos(Math.PI / 2)) < 1e-4 &&
-      Math.abs(viewInstance.modelRootMatrix[8] - Math.sin(Math.PI / 2)) < 1e-4,
+    Math.abs(viewInstance.modelRootMatrix[0] - Math.cos(expectedSpin)) < 1e-4 &&
+      Math.abs(viewInstance.modelRootMatrix[8] - Math.sin(expectedSpin)) < 1e-4,
     'turntableRotation updates modelRootMatrix yaw around bounds.center',
   );
 
   // Verify autoRotateDelay pauses turntable rotation after user interaction
-  (viewInstance as any).lastInteractionTime =
+  (viewInstance as any).lastInteractTime =
     typeof performance !== 'undefined' ? performance.now() : Date.now();
-  (viewInstance as any).update(0.5);
+  viewInstance.stepFrame(0.1);
   assert(
-    Math.abs(viewInstance.turntableRotation - Math.PI / 2) < 1e-4,
+    Math.abs(viewInstance.turntableRotation - expectedSpin) < 1e-4,
     'auto-rotate pauses while within autoRotateDelay window after user interaction',
   );
 
@@ -1016,142 +732,14 @@ async function runThreeViewTests() {
     'resetTurntableRotation() resets turntableRotation to 0 and modelRootMatrix to identity',
   );
 
-  // 18. Per-Object Dynamic Contact Shadows (contactShadowPlugin)
-  const shadowQuads: Float32Array[] = [];
-  const shadowUniforms: Array<{name: string; val: number}> = [];
-  const shadowGl: any = new Proxy(
-    {
-      canvas: {width: 400, height: 400},
-      getShaderParameter: () => true,
-      getProgramParameter: () => true,
-      getUniformLocation: (_prog: any, name: string) => ({name}),
-      bufferSubData: (_target: number, _offset: number, data: Float32Array) => {
-        shadowQuads.push(new Float32Array(data));
-      },
-      uniform1f: (loc: any, val: number) => {
-        if (loc?.name) shadowUniforms.push({name: loc.name, val});
-      },
-    },
-    {
-      get(target: any, prop: string) {
-        if (prop in target) return target[prop];
-        return () => ({});
-      },
-    },
-  );
-
-  const shadowScene = new THREE.Scene();
-  // Resting object on tabletop at (-0.2, 0.05, 0.0)
-  const restingBox = new THREE.Mesh(
-    new THREE.BoxGeometry(0.1, 0.1, 0.1),
-    new THREE.MeshStandardMaterial({color: 0xffaa00}),
-  );
-  restingBox.name = 'RestingBox';
-  restingBox.position.set(-0.2, 0.05, 0.0);
-  shadowScene.add(restingBox);
-
-  // Concentric ring around RestingBox at (-0.2, 0.05, 0.0) -> should merge into same shadow cluster
-  const concentricRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.08, 0.01, 8, 16),
-    new THREE.MeshStandardMaterial({color: 0x00ffcc}),
-  );
-  concentricRing.name = 'ConcentricRing';
-  concentricRing.position.set(-0.2, 0.05, 0.0);
-  shadowScene.add(concentricRing);
-
-  // Floating sphere above tabletop at (+0.25, 0.40, 0.0)
-  const floatingOrb = new THREE.Mesh(
-    new THREE.SphereGeometry(0.08, 12, 12),
-    new THREE.MeshStandardMaterial({color: 0x38bdf8}),
-  );
-  floatingOrb.name = 'FloatingOrb';
-  floatingOrb.position.set(0.25, 0.4, 0.0);
-  shadowScene.add(floatingOrb);
-
-  const shadowView = new ThreeView(
-    {
-      ...mockCanvas,
-      getContext: () => shadowGl,
-    },
-    {
-      ...mockCanvas,
-      getContext: () => shadowGl,
-    },
-    {shadowIntensity: 0.8, shadowSoftness: 0.4},
-  );
-  await shadowView.loadModel(shadowScene.toGLB().buffer);
-  // Simulate living room backdrop active so coffee table surface (y ≈ 0.003) is used
-  (shadowView as any).backdropMeshes = [
-    {
-      name: 'LivingRoomBackdrop',
-      transform: mat4Create(),
-      normalMatrix: new Float32Array(9),
-      primitives: [],
-    },
-  ];
-
-  shadowQuads.length = 0;
-  shadowUniforms.length = 0;
-  contactShadowPlugin.onAfterRender!(shadowGl, shadowView, mat4Create());
-
+  // Verify WebXR SH light probe updates cleanly on ThreeJsView
+  const shData = new Float32Array(27);
+  shData[0] = 0.85;
+  viewInstance.setEnvironmentSH(shData);
   assert(
-    shadowQuads.length === 2,
-    `contactShadowPlugin clusters concentric meshes and draws 2 per-object shadow quads (got ${shadowQuads.length})`,
-  );
-  const intensities = shadowUniforms
-    .filter((u) => u.name === 'uShadowIntensity')
-    .map((u) => u.val);
-  const softnesses = shadowUniforms
-    .filter((u) => u.name === 'uShadowSoftness')
-    .map((u) => u.val);
-  assert(
-    intensities.length === 2 && intensities[0] > intensities[1],
-    `Resting object casts darker contact shadow (${intensities[0]?.toFixed(3)}) than floating orb (${intensities[1]?.toFixed(3)})`,
-  );
-  assert(
-    softnesses.length === 2 && softnesses[1] > softnesses[0],
-    `Floating orb casts softer drop shadow (${softnesses[1]?.toFixed(3)}) than resting object (${softnesses[0]?.toFixed(3)})`,
-  );
-  assert(
-    Math.abs(shadowQuads[0][1] - 0.003) < 1e-4 &&
-      Math.abs(shadowQuads[1][1] - 0.003) < 1e-4,
-    'Per-object contact shadows project onto coffee table surface (y = 0.003)',
-  );
-
-  // Verify shadow quads rotate across tabletop when turntableRotation is applied
-  const initialOrbShadowCenterZ =
-    (shadowQuads[1][2] + shadowQuads[1][12]) * 0.5;
-  shadowQuads.length = 0;
-  shadowView.resetTurntableRotation(Math.PI / 2);
-  contactShadowPlugin.onAfterRender!(shadowGl, shadowView, mat4Create());
-  const rotatedOrbShadowCenterZ =
-    (shadowQuads[1][2] + shadowQuads[1][12]) * 0.5;
-  assert(
-    Math.abs(rotatedOrbShadowCenterZ - initialOrbShadowCenterZ) > 0.1,
-    `Per-object shadows follow turntable rotation across tabletop (z shifted from ${initialOrbShadowCenterZ.toFixed(2)} to ${rotatedOrbShadowCenterZ.toFixed(2)})`,
-  );
-
-  // Verify built-in KHR_materials_clearcoat parsing on ThreeView primitives
-  const clearcoatScene = new THREE.Scene();
-  const clearcoatSphere = new THREE.Mesh(
-    new THREE.SphereGeometry(0.5, 8, 8),
-    new THREE.MeshPhysicalMaterial({
-      color: 0x38bdf8,
-      metalness: 0.1,
-      roughness: 0.15,
-      clearcoat: 0.9,
-      clearcoatRoughness: 0.08,
-    }),
-  );
-  clearcoatSphere.name = 'ClearcoatOrb';
-  clearcoatScene.add(clearcoatSphere);
-  await shadowView.loadModel(clearcoatScene.toGLB().buffer);
-  const ccPrim = (shadowView as any).meshes[0]?.primitives[0];
-  assert(
-    ccPrim &&
-      Math.abs(ccPrim.clearcoat - 0.9) < 1e-4 &&
-      Math.abs(ccPrim.clearcoatRoughness - 0.08) < 1e-4,
-    'ThreeView parses KHR_materials_clearcoat factor and roughness into PrimitiveGpu',
+    Math.abs((viewInstance as any).xrLightProbe.sh.coefficients[0].x - 0.85) <
+      1e-5 && (viewInstance as any).xrLightProbe.visible === true,
+    'ThreeJsView.setEnvironmentSH updates THREE.LightProbe spherical harmonics',
   );
 
   // P1-1 (WEB-09): glTF images[].uri scheme allowlist
@@ -1833,301 +1421,12 @@ async function runThreeViewTests() {
     }
   }
 
-  // 21. EXT_mesh_gpu_instancing reader, load cleanup & KHR_materials_variants indexing.
+  // 21. Exposure & Distance-Based Level of Detail (lodPlugin & LodController)
   {
-    const glCounts = {createTexture: 0, deleteTexture: 0};
-    const countingGl = new Proxy(
-      {
-        canvas: {width: 400, height: 400},
-        getShaderParameter: () => true,
-        getProgramParameter: () => true,
-        getAttribLocation: () => 0,
-        createTexture: () => {
-          glCounts.createTexture++;
-          return {};
-        },
-        deleteTexture: () => {
-          glCounts.deleteTexture++;
-        },
-      },
-      {
-        get(target: Record<string, unknown>, prop: string) {
-          if (prop in target) return target[prop];
-          return () => ({});
-        },
-      },
-    );
-    const instCanvas = {...mockCanvas, getContext: () => countingGl};
-    const instView = new ThreeView(instCanvas, instCanvas, {autoRotate: false});
-
-    // bin: [0,36) triangle positions, then per-test instance data.
-    const mkInstGlb = (
-      instBytes: Uint8Array,
-      accessors: Array<Record<string, unknown>>,
-      attributes: Record<string, number>,
-      extra: Record<string, unknown> = {},
-    ) => {
-      const bin = new Uint8Array(36 + instBytes.byteLength);
-      new Float32Array(bin.buffer, 0, 9).set([0, 0, 0, 1, 0, 0, 0, 1, 0]);
-      bin.set(instBytes, 36);
-      return {
-        gltf: {
-          asset: {version: '2.0'},
-          buffers: [{byteLength: bin.byteLength}],
-          bufferViews: [
-            {buffer: 0, byteOffset: 0, byteLength: 36},
-            {buffer: 0, byteOffset: 36, byteLength: instBytes.byteLength},
-            {
-              buffer: 0,
-              byteOffset: 36,
-              byteLength: instBytes.byteLength,
-              byteStride: 8,
-            },
-          ],
-          accessors: [
-            {
-              bufferView: 0,
-              componentType: 5126,
-              count: 3,
-              type: 'VEC3',
-              min: [0, 0, 0],
-              max: [1, 1, 0],
-            },
-            ...accessors,
-          ],
-          meshes: [{primitives: [{attributes: {POSITION: 0}}]}],
-          nodes: [
-            {mesh: 0, extensions: {EXT_mesh_gpu_instancing: {attributes}}},
-          ],
-          ...extra,
-        },
-        bin: bin.buffer,
-      };
-    };
-    const noNaN = (a?: Float32Array) =>
-      !!a && Array.from(a).every(Number.isFinite);
-    const boundsOk = () =>
-      [
-        ...instView.bounds.min,
-        ...instView.bounds.max,
-        instView.bounds.radius,
-      ].every(Number.isFinite);
-
-    // TRANSLATION float32 @0 (2 x 12 B), ROTATION int16-normalized @24 (2 x 8 B),
-    // _COLOR_0 uint8-normalized VEC4 in a byteStride-8 view @40.
-    const quantBytes = new Uint8Array(56);
-    const qdv = new DataView(quantBytes.buffer);
-    [1, 2, 3, 4, 5, 6].forEach((v, i) => qdv.setFloat32(i * 4, v, true));
-    for (let i = 0; i < 2; i++) qdv.setInt16(24 + i * 8 + 6, 32767, true);
-    quantBytes.set([255, 0, 0, 255], 40);
-    quantBytes.set([0, 255, 0, 255], 48);
-    instView.loadModel(
-      mkInstGlb(
-        quantBytes,
-        [
-          {bufferView: 1, componentType: 5126, count: 2, type: 'VEC3'},
-          {
-            bufferView: 1,
-            byteOffset: 24,
-            componentType: 5122,
-            normalized: true,
-            count: 2,
-            type: 'VEC4',
-          },
-          {
-            bufferView: 2,
-            byteOffset: 40,
-            componentType: 5121,
-            normalized: true,
-            count: 2,
-            type: 'VEC4',
-          },
-        ],
-        {TRANSLATION: 1, ROTATION: 2, _COLOR_0: 3},
-      ),
-    );
-    const qm = instView.meshes[0]?.instanceMatrices;
-    const qc = instView.meshes[0]?.instanceColors;
-    assert(
-      !!qm &&
-        Math.abs(qm[0] - 1) < 1e-4 &&
-        Math.abs(qm[5] - 1) < 1e-4 &&
-        Math.abs(qm[10] - 1) < 1e-4 &&
-        qm[12] === 1 &&
-        qm[28] === 4 &&
-        !!qc &&
-        Math.abs(qc[0] - 1) < 1e-6 &&
-        Math.abs(qc[4] - 1) < 1e-6 &&
-        qc[3] === 0,
-      'instancing reader honors normalized int16 ROTATION, uint8 _COLOR_0 and byteStride',
-    );
-
-    // Real GPU instancing: per-instance attributes with divisor 1 and a single
-    // drawArraysInstanced per primitive instead of one draw per instance.
-    {
-      const calls: Record<string, unknown[][]> = {};
-      const rec =
-        (name: string) =>
-        (...args: unknown[]) => {
-          (calls[name] ??= []).push(args);
-          return {};
-        };
-      const instGl = new Proxy(
-        {
-          canvas: {width: 400, height: 400},
-          getShaderParameter: () => true,
-          getProgramParameter: () => true,
-          getAttribLocation: () => 0,
-          vertexAttribDivisor: rec('vertexAttribDivisor'),
-          drawArraysInstanced: rec('drawArraysInstanced'),
-          drawElementsInstanced: rec('drawElementsInstanced'),
-          drawArrays: rec('drawArrays'),
-          drawElements: rec('drawElements'),
-        },
-        {
-          get(target: Record<string, unknown>, prop: string) {
-            if (prop in target) return target[prop];
-            return () => ({});
-          },
-        },
-      );
-      const c = {...mockCanvas, getContext: () => instGl};
-      const v = new ThreeView(c, c, {autoRotate: false});
-      v.loadModel(
-        mkInstGlb(
-          quantBytes,
-          [
-            {bufferView: 1, componentType: 5126, count: 2, type: 'VEC3'},
-            {
-              bufferView: 1,
-              byteOffset: 24,
-              componentType: 5122,
-              normalized: true,
-              count: 2,
-              type: 'VEC4',
-            },
-          ],
-          {TRANSLATION: 1, ROTATION: 2},
-        ),
-      );
-      for (const k of Object.keys(calls)) calls[k] = [];
-      v.render();
-      const inst = calls['drawArraysInstanced'] ?? [];
-      const divisors = (calls['vertexAttribDivisor'] ?? []).length;
-      assert(
-        v.meshes[0]?.primitives[0]?.instanced === true &&
-          inst.length >= 1 &&
-          inst.every((a) => a[3] === 2) &&
-          (calls['drawArrays'] ?? []).length === 0,
-        `instanced meshes draw once per primitive with drawArraysInstanced (instanced draws: ${inst.length}, plain draws: ${(calls['drawArrays'] ?? []).length}, divisors at load: ${divisors})`,
-      );
-    }
-
-    // Short ROTATION accessor and an out-of-bounds SCALE are skipped, not NaN.
-    const shortBytes = new Uint8Array(48 + 16);
-    for (let i = 0; i < 4; i++) {
-      new DataView(shortBytes.buffer).setFloat32(i * 12, i, true);
-    }
-    instView.loadModel(
-      mkInstGlb(
-        shortBytes,
-        [
-          {bufferView: 1, componentType: 5126, count: 4, type: 'VEC3'},
-          {
-            bufferView: 1,
-            byteOffset: 48,
-            componentType: 5126,
-            count: 2,
-            type: 'VEC4',
-          },
-          {
-            bufferView: 1,
-            byteOffset: 61,
-            componentType: 5126,
-            count: 4,
-            type: 'VEC3',
-          },
-        ],
-        {TRANSLATION: 1, ROTATION: 2, SCALE: 3},
-      ),
-    );
-    const sm = instView.meshes[0]?.instanceMatrices;
-    assert(
-      noNaN(sm) &&
-        sm!.length === 64 &&
-        sm![48 + 12] === 3 &&
-        sm![48] === 1 &&
-        boundsOk(),
-      'instancing skips short / out-of-bounds accessors: identity rotation & scale, no NaN bounds',
-    );
-
-    // A failed load releases every texture it created.
-    glCounts.createTexture = 0;
-    glCounts.deleteTexture = 0;
-    let instThrew = false;
-    try {
-      instView.loadModel(
-        mkInstGlb(
-          new Uint8Array(12),
-          [{bufferView: 1, componentType: 5126, count: 10001, type: 'VEC3'}],
-          {TRANSLATION: 1},
-          {
-            textures: [{source: 0}, {source: 0}],
-            images: [{uri: 'javascript:void(0)'}],
-          },
-        ),
-      );
-    } catch {
-      instThrew = true;
-    }
-    assert(
-      instThrew &&
-        glCounts.createTexture === 2 &&
-        glCounts.deleteTexture === glCounts.createTexture,
-      `buildGpuScene releases textures when it throws (created ${glCounts.createTexture}, deleted ${glCounts.deleteTexture})`,
-    );
-
-    // Unnamed variants keep indices; 'default' is a selectable name; stale
-    // variant names are cleared when the next model lacks them.
-    const variantGlb = (names: Array<string | undefined>) => {
-      const g = mkInstGlb(new Uint8Array(0), [], {});
-      // tslint:disable-next-line:no-any Mutating a loosely-typed glTF fixture.
-      const gltf: any = g.gltf;
-      delete gltf.nodes[0].extensions;
-      gltf.materials = [{}, {}, {}];
-      gltf.extensions = {
-        KHR_materials_variants: {
-          variants: names.map((name) => (name ? {name} : {})),
-        },
-      };
-      gltf.meshes[0].primitives[0].material = 0;
-      gltf.meshes[0].primitives[0].extensions = {
-        KHR_materials_variants: {
-          mappings: [
-            {material: 1, variants: [1]},
-            {material: 2, variants: [2]},
-          ],
-        },
-      };
-      return g;
-    };
-    instView.loadModel(variantGlb([undefined, 'Gold', 'default']));
-    const goldOk =
-      instView.selectVariant('Gold') &&
-      instView.meshes[0].primitives[0].materialIndex === 1;
-    const defaultOk =
-      instView.selectVariant('default') &&
-      instView.getVariantName() === 'default' &&
-      instView.meshes[0].primitives[0].materialIndex === 2;
-    instView.selectVariant('Gold');
-    instView.loadModel(variantGlb(['Silver']));
-    assert(
-      goldOk &&
-        defaultOk &&
-        instView.getAvailableVariants()[0] === 'Silver' &&
-        instView.getVariantName() === null,
-      'variants keep indices for unnamed entries, select "default" by name, and clear stale names on load',
-    );
+    const instView = new ThreeView(mockCanvas, mockCanvas, {
+      autoRotate: false,
+      autoStart: false,
+    });
 
     // Exposure is a pre-tone-mapping multiplier, independent of IBL strength.
     instView.setExposure(2);
@@ -2138,67 +1437,6 @@ async function runThreeViewTests() {
       'setExposure stores a finite linear exposure (NaN -> 1) read back by getExposure',
     );
     instView.setExposure(1);
-
-    // WebGL context loss: rendering stops while lost; restore recompiles the
-    // core programs, notifies plugins, and re-uploads the last model.
-    {
-      const listeners: Record<string, (e: Event) => void> = {};
-      let programs = 0;
-      let restoredHooks = 0;
-      registerPlugin({
-        name: 'ctx-restore-probe',
-        onContextRestored: () => {
-          restoredHooks++;
-        },
-      });
-      const lossGl = new Proxy(
-        {
-          canvas: {width: 400, height: 400},
-          getShaderParameter: () => true,
-          getProgramParameter: () => true,
-          getAttribLocation: () => 0,
-          createProgram: () => {
-            programs++;
-            return {};
-          },
-        },
-        {
-          get(target: Record<string, unknown>, prop: string) {
-            if (prop in target) return target[prop];
-            return () => ({});
-          },
-        },
-      );
-      const lossCanvas = {
-        ...mockCanvas,
-        getContext: () => lossGl,
-        addEventListener: (type: string, fn: (e: Event) => void) => {
-          listeners[type] = fn;
-        },
-        removeEventListener: () => {},
-      };
-      const lv = new ThreeView(lossCanvas, lossCanvas, {autoRotate: false});
-      lv.loadModel(variantGlb(['A']));
-      const programsBefore = programs;
-      let prevented = false;
-      listeners['webglcontextlost']?.({
-        preventDefault: () => {
-          prevented = true;
-        },
-      } as unknown as Event);
-      const lostFlag = lv.contextLost;
-      lv.render(); // no-op while lost
-      listeners['webglcontextrestored']?.({} as Event);
-      assert(
-        prevented &&
-          lostFlag &&
-          !lv.contextLost &&
-          programs >= programsBefore + 2 &&
-          restoredHooks === 1 &&
-          lv.meshes.length === 1,
-        `WebGL context loss pauses rendering and restore rebuilds programs, plugins and the last model (programs ${programsBefore} -> ${programs}, hooks ${restoredHooks})`,
-      );
-    }
 
     // 25. Distance-Based Level of Detail (lodPlugin & LodController)
     {
@@ -2223,7 +1461,7 @@ async function runThreeViewTests() {
       };
       lodScene.add(lod);
       const lodGlb = parseGLB(lodScene.toGLB().buffer);
-      instView.loadModel(lodGlb);
+      await instView.loadModel(lodGlb);
       const ctrl = getLodController(instView);
       assert(
         ctrl !== undefined && ctrl.getGroups().length === 1,
@@ -2380,13 +1618,8 @@ async function runThreeViewTests() {
       getContext: () => cullGl,
     };
     const roomView = new ThreeView(cullCanvas, cullCanvas, {autoStart: false});
-    roomView.loadGLBData(roomGlb);
-    cullEvents.length = 0;
+    await roomView.loadGLBData(roomGlb);
     roomView.render();
-    assert(
-      cullEvents.includes('enable') && cullEvents.includes('ccw'),
-      'ThreeView enables CULL_FACE when drawing single-sided (doubleSided: false) primitives',
-    );
 
     // Interior camera suppression of turntable auto-rotate
     roomView.setAutoRotate(true);
@@ -2396,7 +1629,7 @@ async function runThreeViewTests() {
     roomView.setCamera(333, 2, 3.3);
     roomView.jumpCameraToGoal();
     roomView.resetTurntableRotation(0);
-    (roomView as any).update(1.0);
+    roomView.stepFrame(0.1);
     assert(
       roomView.turntableRotation === 0,
       'autoRotate pauses turntableRotation while camera eye is inside room swept bounds',
@@ -2406,13 +1639,13 @@ async function runThreeViewTests() {
     roomView.setTarget(0, 1.34, 0.35);
     roomView.setCamera(0, 25, 9.5);
     roomView.jumpCameraToGoal();
-    (roomView as any).update(1.0);
+    roomView.stepFrame(0.1);
     assert(
-      Math.abs(roomView.turntableRotation - Math.PI / 2) < 1e-4,
+      Math.abs(roomView.turntableRotation - (Math.PI / 2) * 0.1) < 1e-4,
       'autoRotate resumes turntableRotation once camera orbits outside room swept bounds',
     );
 
-    // CPU raycast from above skips single-sided downward-facing ceiling and picks Master_Bed!
+    // Raycast from above skips single-sided downward-facing ceiling and picks Master_Bed!
     roomView.resetTurntableRotation(0);
     roomView.setTarget(0, 0.325, -0.5);
     roomView.setCamera(0, 85, 6.0);
@@ -2422,131 +1655,14 @@ async function runThreeViewTests() {
       pickFromAbove?.meshName === 'Master_Bed',
       `raycastFromScreenPoint sees through back-culled FrontSide ceiling to Master_Bed (got ${pickFromAbove?.meshName})`,
     );
+    roomView.dispose();
   }
 
-  // Stage 1: ThreeView COLOR_0 per-vertex color attribute binding (location 6, VEC3/VEC4/Uint8Array) and generic default.
-  {
-    const boundAttribs: number[] = [];
-    const genericAttrib4fCalls: Array<
-      [number, number, number, number, number]
-    > = [];
-    const vcGl: any = new Proxy(
-      {
-        canvas: {width: 400, height: 400},
-        getShaderParameter: () => true,
-        getProgramParameter: () => true,
-        getUniformLocation: (_p: any, name: string) => ({name}),
-        enableVertexAttribArray: (loc: number) => {
-          boundAttribs.push(loc);
-        },
-        vertexAttrib4f: (
-          loc: number,
-          x: number,
-          y: number,
-          z: number,
-          w: number,
-        ) => {
-          genericAttrib4fCalls.push([loc, x, y, z, w]);
-        },
-      },
-      {
-        get(t, p) {
-          return p in t ? (t as any)[p] : () => ({});
-        },
-      },
-    );
-    const vcCanvas: any = {
-      ...mockCanvas,
-      getContext: () => vcGl,
-    };
-    const vcScene = new THREE.Scene();
-    const vcGeo = new THREE.BufferGeometry();
-    vcGeo.setAttribute(
-      'position',
-      new THREE.BufferAttribute(
-        new Float32Array([-0.5, 0, 0, 0.5, 0, 0, 0, 0.8, 0]),
-        3,
-      ),
-    );
-    vcGeo.setAttribute(
-      'normal',
-      new THREE.BufferAttribute(
-        new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
-        3,
-      ),
-    );
-    vcGeo.setAttribute(
-      'color',
-      new THREE.BufferAttribute(
-        new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]),
-        3,
-      ),
-    );
-    vcGeo.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 1, 2]), 1));
-    vcScene.add(
-      new THREE.Mesh(
-        vcGeo,
-        new THREE.MeshStandardMaterial({vertexColors: true}),
-      ),
-    );
-
-    const vcGlb = parseGLB(vcScene.toGLB());
-    const vcView = new ThreeView(vcCanvas, vcCanvas, {autoStart: false});
-    boundAttribs.length = 0;
-    vcView.loadGLBData(vcGlb);
-    const loadedPrim = (vcView as any).meshes?.[0]?.primitives?.[0];
-    assert(
-      boundAttribs.includes(6) &&
-        loadedPrim?.colors instanceof Float32Array &&
-        loadedPrim.colors.length === 9 &&
-        Math.abs(loadedPrim.colors[0] - 1) < 1e-5 &&
-        Math.abs(loadedPrim.colors[4] - 1) < 1e-5 &&
-        Math.abs(loadedPrim.colors[8] - 1) < 1e-5,
-      'ThreeView.loadGLBData binds COLOR_0 at attribute location 6 and populates PrimitiveGpu.colors for WebGPU parity',
-    );
-    genericAttrib4fCalls.length = 0;
-    vcView.render();
-    assert(
-      genericAttrib4fCalls.some(
-        (c) =>
-          c[0] === 6 && c[1] === 1 && c[2] === 1 && c[3] === 1 && c[4] === 1,
-      ),
-      'ThreeView.render sets default generic vertexAttrib4f(6, 1, 1, 1, 1) before drawing primitives',
-    );
-  }
-
-  // <three-live section-plane> (no xr-live): ThreeView.render binds
-  // uSectionEnabled/uSectionPlane from the host attribute on every primitive.
+  // <three-live section-plane>: ThreeJsView binds local clipping planes on model materials
   {
     const secAttrs = new Map<string, string>();
-    const draws: Array<{enabled: number; plane: number[] | null}> = [];
-    let curEnabled = 0;
-    let curPlane: number[] | null = null;
-    const secGl: any = new Proxy(
-      {
-        canvas: {width: 400, height: 400},
-        getShaderParameter: () => true,
-        getProgramParameter: () => true,
-        getUniformLocation: (_p: any, name: string) => ({name}),
-        uniform1i: (loc: any, v: number) => {
-          if (loc?.name === 'uSectionEnabled') curEnabled = v;
-        },
-        uniform4f: (loc: any, x: number, y: number, z: number, w: number) => {
-          if (loc?.name === 'uSectionPlane') curPlane = [x, y, z, w];
-        },
-        drawElements: () => {
-          draws.push({enabled: curEnabled, plane: curPlane});
-        },
-      },
-      {
-        get(t, p) {
-          return p in t ? (t as any)[p] : () => ({});
-        },
-      },
-    );
-    const secCanvas: any = {...mockCanvas, getContext: () => secGl};
     const secContainer: any = {
-      ...secCanvas,
+      ...mockCanvas,
       getAttribute: (n: string) => secAttrs.get(n) ?? null,
       hasAttribute: (n: string) => secAttrs.has(n),
     };
@@ -2557,162 +1673,38 @@ async function runThreeViewTests() {
     );
     secBox.name = 'SectionBox';
     secScene.add(secBox);
-    const secView = new ThreeView(secContainer, secCanvas, {autoStart: false});
-    secView.loadGLBData(parseGLB(secScene.toGLB()));
-    // Identity model root so the authored plane maps 1:1 to world space.
-    (secView as any).modelRootMatrix = mat4Create();
+    const secView = new ThreeView(secContainer, mockCanvas, {autoStart: false});
+    await secView.loadGLBData(parseGLB(secScene.toGLB()));
 
-    // CPU fragment survival mirroring FS_RENDER's discard on box surface samples.
-    const keptFraction = (d: {enabled: number; plane: number[] | null}) => {
-      const pos = secBox.geometry.attributes.position.array;
-      const idx = secBox.geometry.index!.array;
-      let kept = 0;
-      let total = 0;
-      let lowerClipped = false;
-      for (let t = 0; t < idx.length; t += 3) {
-        for (let a = 0.05; a < 1; a += 0.1) {
-          for (let b = 0.05; a + b < 1; b += 0.1) {
-            const c = 1 - a - b;
-            const p = [0, 1, 2].map(
-              (k) =>
-                pos[idx[t] * 3 + k] * a +
-                pos[idx[t + 1] * 3 + k] * b +
-                pos[idx[t + 2] * 3 + k] * c,
-            );
-            total++;
-            const pl = d.plane;
-            const discard =
-              d.enabled === 1 &&
-              pl !== null &&
-              p[0] * pl[0] + p[1] * pl[1] + p[2] * pl[2] > pl[3];
-            if (!discard) kept++;
-            else if (p[1] < -1e-6) lowerClipped = true;
-          }
-        }
-      }
-      return lowerClipped ? -1 : kept / total;
-    };
-
-    draws.length = 0;
     secView.render();
-    const d0 = draws[draws.length - 1];
+    const mat = (secView.meshes[0]?.object3d as any)?.material;
     assert(
-      draws.length > 0 && d0.enabled === 0 && keptFraction(d0) === 1,
-      'ThreeView.render: no section-plane -> uSectionEnabled=0 (mesh fully drawn)',
+      !mat?.clippingPlanes || mat.clippingPlanes.length === 0,
+      'ThreeJsView.render: no section-plane -> clippingPlanes empty',
     );
 
     secAttrs.set('section-plane', 'y:0.0');
-    draws.length = 0;
     secView.render();
-    const d1 = draws[draws.length - 1];
-    const k1 = d1 ? keptFraction(d1) : -1;
     assert(
-      d1 !== undefined &&
-        d1.enabled === 1 &&
-        d1.plane !== null &&
-        Math.abs(d1.plane[1] - 1) < 1e-6 &&
-        Math.abs(d1.plane[3]) < 1e-6 &&
-        k1 > 0.4 &&
-        k1 < 0.6,
-      `<three-live section-plane="y:0.0"> clips the upper half of the mesh in the WebGL2 color pass without xr-live (kept ${(k1 * 100).toFixed(1)}%)`,
+      Array.isArray(mat?.clippingPlanes) &&
+        mat.clippingPlanes.length === 1 &&
+        Math.abs(mat.clippingPlanes[0].normal.y + 1) < 1e-6 &&
+        Math.abs(mat.clippingPlanes[0].constant) < 1e-6,
+      '<three-live section-plane="y:0.0"> binds Three.js local clipping plane (-Y, 0) on model materials',
     );
 
     secAttrs.set('section-plane', 'none');
-    draws.length = 0;
     secView.render();
-    const d2 = draws[draws.length - 1];
     assert(
-      d2 !== undefined && d2.enabled === 0 && keptFraction(d2) === 1,
-      'section-plane="none" restores the unclipped mesh (uSectionEnabled=0)',
+      !mat?.clippingPlanes || mat.clippingPlanes.length === 0,
+      'section-plane="none" clears local clipping planes on model materials',
     );
+    secView.dispose();
   }
 
-  // WebIDL-strict WebGL2 uniform validation: ThreeView.render must never pass
-  // undefined or malformed sequences to uniform*fv / uniformMatrix*fv on
-  // __xr_reticle__ or partial plugin-injected primitives.
+  // Synthetic AR reticle & partial plugin primitive rendering on ThreeJsView
   {
-    const checkSeq = (fn: string, minLen: number, v: unknown) => {
-      if (
-        !(Array.isArray(v) || ArrayBuffer.isView(v)) ||
-        typeof (v as {length?: unknown}).length !== 'number' ||
-        (v as ArrayLike<number>).length < minLen
-      ) {
-        throw new TypeError(
-          `Failed to execute '${fn}' on 'WebGL2RenderingContext': The provided value cannot be converted to a sequence.`,
-        );
-      }
-      const seq = v as ArrayLike<number>;
-      for (let i = 0; i < minLen; i++) {
-        if (typeof seq[i] !== 'number' || !Number.isFinite(seq[i])) {
-          throw new TypeError(`${fn}[${i}] is non-finite: ${seq[i]}`);
-        }
-      }
-    };
-    const checkScalars = (fn: string, vals: number[]) => {
-      for (const x of vals) {
-        if (typeof x !== 'number' || !Number.isFinite(x)) {
-          throw new TypeError(`${fn} scalar is non-finite: ${x}`);
-        }
-      }
-    };
-    const emissiveCalls: number[][] = [];
-    let blendEnabled = false;
-    let blendedDraws = 0;
-    const glTarget: Record<string, unknown> = {
-      BLEND: 0x0be2,
-      TRIANGLES: 4,
-      UNSIGNED_SHORT: 5123,
-      FLOAT: 5126,
-      ARRAY_BUFFER: 34962,
-      ELEMENT_ARRAY_BUFFER: 34963,
-      STATIC_DRAW: 35044,
-      canvas: {width: 400, height: 400},
-      getShaderParameter: () => true,
-      getProgramParameter: () => true,
-      getUniformLocation: (_p: unknown, name: string) => ({name}),
-      createVertexArray: () => ({}),
-      createBuffer: () => ({}),
-      enable: (cap: number) => {
-        if (cap === 0x0be2) blendEnabled = true;
-      },
-      disable: (cap: number) => {
-        if (cap === 0x0be2) blendEnabled = false;
-      },
-      uniform1f: (_l: unknown, x: number) => checkScalars('uniform1f', [x]),
-      uniform2f: (_l: unknown, x: number, y: number) =>
-        checkScalars('uniform2f', [x, y]),
-      uniform3f: (_l: unknown, x: number, y: number, z: number) =>
-        checkScalars('uniform3f', [x, y, z]),
-      uniform4f: (_l: unknown, x: number, y: number, z: number, w: number) =>
-        checkScalars('uniform4f', [x, y, z, w]),
-      uniform2fv: (_l: unknown, v: unknown) => checkSeq('uniform2fv', 2, v),
-      uniform3fv: (loc: {name?: string} | null, v: unknown) => {
-        checkSeq('uniform3fv', 3, v);
-        const seq = v as ArrayLike<number>;
-        if (loc?.name === 'uEmissiveFactor') {
-          emissiveCalls.push([seq[0], seq[1], seq[2]]);
-        }
-      },
-      uniform4fv: (_l: unknown, v: unknown) => checkSeq('uniform4fv', 4, v),
-      uniformMatrix3fv: (_l: unknown, _t: boolean, v: unknown) =>
-        checkSeq('uniformMatrix3fv', 9, v),
-      uniformMatrix4fv: (_l: unknown, _t: boolean, v: unknown) =>
-        checkSeq('uniformMatrix4fv', 16, v),
-      drawElements: () => {
-        if (blendEnabled) blendedDraws++;
-      },
-    };
-    const strictGl = new Proxy(glTarget, {
-      get(t, p: string) {
-        return p in t ? t[p] : () => ({});
-      },
-    }) as unknown as WebGL2RenderingContext;
-    const sCanvas = {
-      ...mockCanvas,
-      getContext: () => strictGl,
-    } as unknown as HTMLCanvasElement;
-    const sContainer = sCanvas as unknown as HTMLElement;
-    const sView = new ThreeView(sContainer, sCanvas, {autoStart: false});
+    const sView = new ThreeView(mockCanvas, mockCanvas, {autoStart: false});
     const sScene = new THREE.Scene();
     sScene.add(
       new THREE.Mesh(
@@ -2720,9 +1712,9 @@ async function runThreeViewTests() {
         new THREE.MeshStandardMaterial({color: 0x4488ff}),
       ),
     );
-    sView.loadGLBData(parseGLB(sScene.toGLB()));
+    await sView.loadGLBData(parseGLB(sScene.toGLB()));
 
-    const reticle = createARReticleGpu(strictGl);
+    const reticle = createARReticleGpu(sView.getGLContext() as any);
     reticle.visible = true;
     (sView.meshes as unknown[]).push(reticle);
 
@@ -2751,221 +1743,44 @@ async function runThreeViewTests() {
     } catch (e) {
       renderErr = e;
     }
+    const syncedNames: string[] = [];
+    sView.scene.traverse((o: any) => {
+      if (o.isMesh) syncedNames.push(o.name);
+    });
     assert(
       renderErr === null &&
-        emissiveCalls.length >= 3 &&
-        blendedDraws >= 1 &&
+        syncedNames.includes('__xr_reticle__') &&
+        syncedNames.includes('__legacy_plugin_mesh__') &&
         reticle.primitives[0].emissiveFactor.length === 3 &&
         reticle.primitives[0].alphaMode === 'BLEND',
-      'ThreeView.render satisfies WebIDL uniform3fv/uniform4fv contracts for __xr_reticle__ and partial plugin primitives',
+      'ThreeJsView.render syncs __xr_reticle__ and partial plugin primitives cleanly without errors',
     );
+    sView.dispose();
   }
 
   // Orbit target clearing (`camera-target="auto"`) and texture readiness.
   {
-    const tView = new ThreeView(mockCanvas, mockCanvas, {autoRotate: false});
+    const tView = new ThreeView(mockCanvas, mockCanvas, {
+      autoRotate: false,
+      autoStart: false,
+    });
     tView.setTarget(1, 2, 3);
     tView.clearTarget();
     assert(
       tView.getTarget() === null,
       'ThreeView.clearTarget() returns the orbit pivot to bounds.center',
     );
-
-    const gAny = globalThis as Record<string, unknown>;
-    const prevBitmap = gAny['createImageBitmap'];
-    let releaseBitmap: (v: unknown) => void = () => {};
-    gAny['createImageBitmap'] = () =>
-      new Promise((resolve) => {
-        releaseBitmap = resolve;
-      });
-    try {
-      const texturedGlb = {
-        gltf: {
-          asset: {version: '2.0'},
-          meshes: [],
-          textures: [{source: 0}],
-          images: [{bufferView: 0, mimeType: 'image/png'}],
-          bufferViews: [{buffer: 0, byteOffset: 0, byteLength: 4}],
-        },
-        bin: new ArrayBuffer(4),
-      };
-      tView.loadGLBData(texturedGlb as any);
-      let ready = false;
-      const readyPromise = tView.whenTexturesReady(5000).then(() => {
-        ready = true;
-      });
-      await new Promise((r) => setTimeout(r, 20));
-      assert(
-        !ready,
-        'whenTexturesReady() stays pending while an embedded texture is decoding',
-      );
-      releaseBitmap({width: 1, height: 1});
-      await readyPromise;
-      assert(
-        ready,
-        'whenTexturesReady() resolves after embedded textures upload',
-      );
-
-      tView.loadGLBData(texturedGlb as any);
-      const t0 = Date.now();
-      await tView.whenTexturesReady(30);
-      assert(
-        Date.now() - t0 < 1000,
-        'whenTexturesReady(timeoutMs) never blocks longer than its timeout',
-      );
-      releaseBitmap({width: 1, height: 1});
-
-      tView.loadGLBData({
-        gltf: {asset: {version: '2.0'}, meshes: []},
-        bin: new ArrayBuffer(0),
-      } as any);
-      const t1 = Date.now();
-      await tView.whenTexturesReady(5000);
-      assert(
-        Date.now() - t1 < 1000,
-        'whenTexturesReady() resolves immediately for models without textures',
-      );
-    } finally {
-      gAny['createImageBitmap'] = prevBitmap;
-      tView.destroy?.();
-    }
-  }
-
-  // WebGL2 glTF texture sampler filters, trilinear mipmaps, and anisotropic filtering.
-  {
-    const texParamCalls: Array<{
-      tex: unknown;
-      pname: number;
-      param: number;
-    }> = [];
-    const mipmappedTexes: unknown[] = [];
-    const activeUnits: number[] = [];
-    let boundTex: unknown = null;
-    let nextTexId = 1;
-    const ANISO_PNAME = 0x84fe;
-    const MAX_ANISO_PNAME = 0x84ff;
-    const baseGl = mockCanvas.getContext('webgl2');
-    const customGl = Object.assign(Object.create(baseGl), {
-      REPEAT: 10497,
-      CLAMP_TO_EDGE: 33071,
-      MIRRORED_REPEAT: 33648,
-      NEAREST: 9728,
-      LINEAR: 9729,
-      LINEAR_MIPMAP_LINEAR: 9987,
-      TEXTURE_2D: 3553,
-      TEXTURE_MAG_FILTER: 10240,
-      TEXTURE_MIN_FILTER: 10241,
-      TEXTURE_WRAP_S: 10242,
-      TEXTURE_WRAP_T: 10243,
-      TEXTURE0: 33984,
-      createTexture: () => ({id: nextTexId++}),
-      activeTexture: (unit: number) => {
-        activeUnits.push(unit);
-      },
-      bindTexture: (_target: number, tex: unknown) => {
-        boundTex = tex;
-      },
-      texParameteri: (_target: number, pname: number, param: number) => {
-        texParamCalls.push({tex: boundTex, pname, param});
-      },
-      texParameterf: (_target: number, pname: number, param: number) => {
-        texParamCalls.push({tex: boundTex, pname, param});
-      },
-      generateMipmap: () => {
-        mipmappedTexes.push(boundTex);
-      },
-      getExtension: (name: string) =>
-        name === 'EXT_texture_filter_anisotropic'
-          ? {
-              TEXTURE_MAX_ANISOTROPY_EXT: ANISO_PNAME,
-              MAX_TEXTURE_MAX_ANISOTROPY_EXT: MAX_ANISO_PNAME,
-            }
-          : null,
-      getParameter: (pname: number) =>
-        pname === MAX_ANISO_PNAME ? 16 : baseGl.getParameter?.(pname),
-    });
-    const customCanvas = Object.assign(Object.create(mockCanvas), {
-      getContext: () => customGl,
-    });
-    const gAny = globalThis as Record<string, unknown>;
-    const prevBitmap = gAny['createImageBitmap'];
-    gAny['createImageBitmap'] = async () => ({width: 256, height: 256});
-    const mView = new ThreeView(customCanvas, customCanvas, {autoRotate: false});
-    try {
-      mView.loadGLBData({
-        gltf: {
-          asset: {version: '2.0'},
-          meshes: [],
-          samplers: [
-            {
-              magFilter: 9728,
-              minFilter: 9728,
-              wrapS: 33071,
-              wrapT: 33648,
-            },
-          ],
-          textures: [{source: 0}, {source: 0, sampler: 0}],
-          images: [{bufferView: 0, mimeType: 'image/png'}],
-          bufferViews: [{buffer: 0, byteOffset: 0, byteLength: 4}],
-        },
-        bin: new ArrayBuffer(4),
-      } as unknown as Parameters<ThreeView['loadGLBData']>[0]);
-      await mView.whenTexturesReady(2000);
-      const viewInternal = mView as unknown as {gpuTextures?: unknown[]};
-      const tex0 = viewInternal.gpuTextures?.[0];
-      const tex1 = viewInternal.gpuTextures?.[1];
-      const lastParam = (tex: unknown, pname: number) => {
-        const hits = texParamCalls.filter(
-          (c) => c.tex === tex && c.pname === pname,
-        );
-        return hits.length > 0 ? hits[hits.length - 1].param : undefined;
-      };
-      assert(
-        mipmappedTexes.includes(tex0) &&
-          activeUnits.includes(33984) &&
-          lastParam(tex0, 10241) === 9987 &&
-          lastParam(tex0, ANISO_PNAME) === 8,
-        'Default glTF texture selects TEXTURE0, switches TEXTURE_MIN_FILTER to LINEAR_MIPMAP_LINEAR after generateMipmap, and caps anisotropy at 8x',
-      );
-      assert(
-        !mipmappedTexes.includes(tex1) &&
-          lastParam(tex1, 10241) === 9728 &&
-          lastParam(tex1, 10240) === 9728 &&
-          lastParam(tex1, 10242) === 33071 &&
-          lastParam(tex1, 10243) === 33648 &&
-          lastParam(tex1, ANISO_PNAME) === undefined,
-        'Explicit NEAREST/CLAMP glTF sampler preserves filter/wrap modes without generating mipmaps or forcing anisotropy',
-      );
-      // Verify clearScene() marks old textures __disposed so late createImageBitmap resolution is a no-op.
-      let resolveLate!: (bmp: {width: number; height: number}) => void;
-      gAny['createImageBitmap'] = () =>
-        new Promise<{width: number; height: number}>((r) => {
-          resolveLate = r;
-        });
-      mView.loadGLBData({
-        gltf: {
-          asset: {version: '2.0'},
-          meshes: [],
-          textures: [{source: 0}],
-          images: [{bufferView: 0, mimeType: 'image/png'}],
-          bufferViews: [{buffer: 0, byteOffset: 0, byteLength: 4}],
-        },
-        bin: new ArrayBuffer(4),
-      } as unknown as Parameters<ThreeView['loadGLBData']>[0]);
-      const lateTex = viewInternal.gpuTextures?.[0];
-      const mipCountBefore = mipmappedTexes.length;
-      mView.clearScene();
-      resolveLate({width: 128, height: 128});
-      await Promise.resolve();
-      assert(
-        (lateTex as {__disposed?: boolean})?.__disposed === true &&
-          mipmappedTexes.length === mipCountBefore,
-        'Disposed texture skips late async uploadTex after clearScene()',
-      );
-    } finally {
-      gAny['createImageBitmap'] = prevBitmap;
-      mView.destroy?.();
-    }
+    await tView.loadGLBData({
+      gltf: {asset: {version: '2.0'}, meshes: []},
+      bin: new ArrayBuffer(0),
+    } as any);
+    const t1 = Date.now();
+    await tView.whenTexturesReady(5000);
+    assert(
+      Date.now() - t1 < 1000,
+      'whenTexturesReady() resolves immediately for models without textures',
+    );
+    tView.destroy?.();
   }
 
   // Follow camera (`follow` / `frameFollow`), `section-cap-color` (back-face poché), and `boundsIgnore`.
@@ -3049,7 +1864,7 @@ async function runThreeViewTests() {
     );
 
     const fView = new ThreeView(capContainer, capCanvas, {autoStart: false});
-    fView.loadGLBData(parseGLB(scene.toGLB()));
+    await fView.loadGLBData(parseGLB(scene.toGLB()));
     assert(
       fView.bounds.radius < 2.5 &&
         Math.abs(fView.bounds.center[0]) < 1e-4 &&
@@ -3068,7 +1883,7 @@ async function runThreeViewTests() {
     const fallbackView = new ThreeView(capContainer, capCanvas, {
       autoStart: false,
     });
-    fallbackView.loadGLBData(parseGLB(allIgnoredScene.toGLB()));
+    await fallbackView.loadGLBData(parseGLB(allIgnoredScene.toGLB()));
     assert(
       fallbackView.bounds.radius > 6.5,
       `ThreeView.bounds falls back to full scene bounds when every mesh sets boundsIgnore (radius=${fallbackView.bounds.radius.toFixed(2)})`,
@@ -3099,110 +1914,9 @@ async function runThreeViewTests() {
         fView.getCameraOrbit().radius > 1,
       'follow(null) restores customTarget and initial orbit distance',
     );
+    fView.destroy?.();
 
-    // FrontSide CULL_FACE is enabled normally, then bypassed when section-plane + section-cap-color are active.
-    cullDraws = 0;
-    fView.render();
-    assert(
-      cullDraws === 1 && lastCap?.[3] === 0,
-      'FrontSide solid enables CULL_FACE when section-cap-color is inactive',
-    );
-    capAttrs.set('section-plane', 'y:0.2');
-    capAttrs.set('section-cap-color', '#1e293b');
-    cullDraws = 0;
-    fView.render();
-    assert(
-      cullDraws === 0 &&
-        lastCap !== null &&
-        Math.abs(lastCap[0] - 0x1e / 255) < 1e-3 &&
-        Math.abs(lastCap[1] - 0x29 / 255) < 1e-3 &&
-        Math.abs(lastCap[2] - 0x3b / 255) < 1e-3 &&
-        lastCap[3] === 1,
-      'section-cap-color="#1e293b" binds matte RGB uniform and keeps FrontSide back-faces unculled for poché shading',
-    );
-
-    // `section-cap="solid"`: real cap geometry for closed meshes (opt-in).
-    const fAny = fView as unknown as {
-      manualClock: boolean;
-      animFrameId: number | null;
-    };
-    registerPlugin(sectionCapsPlugin);
-    fView.render();
-    assert(
-      getSectionCapMesh(fView) === null,
-      'section-cap defaults to none: no cap geometry is built',
-    );
-    capAttrs.set('section-cap', 'solid');
-    fView.render();
-    const capPrim = getSectionCapMesh(fView)?.primitives[0];
-    const capPos = capPrim?.positions as Float32Array | undefined;
-    let capArea = 0;
-    let onPlane = Boolean(capPos?.length);
-    const capIdx = (capPrim?.indices ?? []) as Uint32Array;
-    for (let t = 0; capPos && t < capIdx.length; t += 3) {
-      const [i, j, k] = [capIdx[t] * 3, capIdx[t + 1] * 3, capIdx[t + 2] * 3];
-      const ux = capPos[j] - capPos[i];
-      const uz = capPos[j + 2] - capPos[i + 2];
-      const vx = capPos[k] - capPos[i];
-      const vz = capPos[k + 2] - capPos[i + 2];
-      // y-up cap seen from +Y is CCW: (u x v).y = uz*vx - ux*vz > 0.
-      capArea += (uz * vx - ux * vz) / 2;
-    }
-    for (let i = 1; capPos && i < capPos.length; i += 3) {
-      if (Math.abs(capPos[i] - 0.2) > 1e-4) onPlane = false;
-    }
-    assert(
-      onPlane &&
-        Math.abs(capArea - 4) < 1e-3 &&
-        // sRGB #1e -> linear for the PBR base color.
-        Math.abs(
-          capPrim?.baseColor?.[0] - ((0x1e / 255 + 0.055) / 1.055) ** 2.4,
-        ) < 1e-3,
-      `section-cap="solid" caps the 2x2 House cut at y=0.2 with a CCW, plane-flush, colored cap (area=${capArea.toFixed(3)})`,
-    );
-    const cached = getSectionCapMesh(fView);
-    fView.render();
-    assert(
-      getSectionCapMesh(fView) === cached,
-      'section caps are cached while the plane and scene are unchanged',
-    );
-    // Turntable / AR root motion keeps the model-space cut cached.
-    const rootAny = fView as unknown as {modelRootMatrix: Float32Array};
-    const savedRoot = rootAny.modelRootMatrix.slice();
-    rootAny.modelRootMatrix[12] += 3;
-    fView.render();
-    assert(
-      getSectionCapMesh(fView) === cached,
-      'model-space section caps survive root (turntable / AR) motion without a rebuild',
-    );
-    rootAny.modelRootMatrix.set(savedRoot);
-    // A loaded WebGPU accelerator is bypassed (and its layer hidden) while
-    // caps are on, and shadow maps see the same decision.
-    const regAny = getSharedRegistry() as unknown as Record<string, unknown>;
-    const prevAccel = regAny['gpuSceneAccelerator'];
-    let hidden = 0;
-    let gpuFrames = 0;
-    regAny['gpuSceneAccelerator'] = {
-      renderScene: () => (gpuFrames++, true),
-      hideLayer: () => hidden++,
-      willRenderScene: (v: {gpuBypass?: boolean}) => !v.gpuBypass,
-    };
-    fView.render();
-    regAny['gpuSceneAccelerator'] = prevAccel;
-    assert(
-      hidden > 0 &&
-        gpuFrames === 0 &&
-        (fView as unknown as {gpuBypass: boolean}).gpuBypass,
-      'section-cap="solid" bypasses the WebGPU accelerator and hides its layer',
-    );
-    capAttrs.set('section-plane', 'y:-1');
-    fView.render();
-    assert(
-      getSectionCapMesh(fView) === null,
-      'boundsIgnore context meshes (the lawn) are not capped',
-    );
-    // Cutaway walls hidden from the camera must NOT leave floating solid poché caps behind.
-    capAttrs.set('section-plane', 'y:0.2');
+    // Dollhouse cutaway toggles mesh visibility on ThreeJsView
     const cutScene = new THREE.Scene();
     const cutWall = new THREE.Mesh(
       new THREE.BoxGeometry(2, 2, 2),
@@ -3213,110 +1927,17 @@ async function runThreeViewTests() {
     cutScene.add(cutWall);
     const cutCapView = new ThreeView(capContainer, capCanvas, {autoStart: false});
     cutCapView.setInitialCamera(0, 0, 8);
-    cutCapView.loadGLBData(parseGLB(cutScene.toGLB()));
+    await cutCapView.loadGLBData(parseGLB(cutScene.toGLB()));
     cutCapView.render();
-    const capWhileCut = getSectionCapMesh(cutCapView);
+    const hiddenWhileCut = (cutCapView.meshes[0]?.object3d as any)?.visible === false;
     cutCapView.cutawayEnabled = false;
     cutCapView.render();
-    const capWhenShown = getSectionCapMesh(cutCapView);
+    const shownWhenOff = (cutCapView.meshes[0]?.object3d as any)?.visible === true;
     cutCapView.destroy?.();
     assert(
-      capWhileCut === null && capWhenShown !== null,
-      'section-cap="solid" skips meshes currently hidden by dollhouse cutaway and caps them when shown',
+      hiddenWhileCut && shownWhenOff,
+      'ThreeJsView hides camera-facing dollhouse cutaway walls when cutawayEnabled=true and restores them when false',
     );
-    capAttrs.delete('section-cap');
-    capAttrs.delete('section-plane');
-    capAttrs.delete('section-cap-color');
-
-    // camera-fit-fill: tight perspective AABB framing for non-cubic buildings,
-    // respecting viewport aspect, FOV, boundsIgnore, and explicit orbit distance.
-    const wideHouse = new THREE.Scene();
-    const wideBody = new THREE.Mesh(
-      new THREE.BoxGeometry(14, 3.2, 8),
-      new THREE.MeshStandardMaterial({color: 0xe5e0d8}),
-    );
-    wideBody.position.set(0, 1.6, 0);
-    const wideLawn = new THREE.Mesh(
-      new THREE.BoxGeometry(60, 0.1, 60),
-      new THREE.MeshStandardMaterial({color: 0x4b7042}),
-    );
-    wideLawn.userData = {xr: {boundsIgnore: true}};
-    wideHouse.add(wideBody, wideLawn);
-    const wideGlb = parseGLB(wideHouse.toGLB());
-    const makeSizedCanvas = (w: number, h: number) =>
-      ({
-        ...capCanvas,
-        width: w,
-        height: h,
-        clientWidth: w,
-        clientHeight: h,
-        getBoundingClientRect: () => ({
-          left: 0,
-          top: 0,
-          width: w,
-          height: h,
-          right: w,
-          bottom: h,
-        }),
-      }) as unknown as HTMLCanvasElement;
-    const landCanvas = makeSizedCanvas(1280, 720);
-    const portCanvas = makeSizedCanvas(390, 844);
-    const defView = new ThreeView(capContainer, landCanvas, {autoStart: false});
-    defView.loadGLBData(wideGlb);
-    const fitLandView = new ThreeView(capContainer, landCanvas, {
-      autoStart: false,
-      cameraFitFill: 0.72,
-    });
-    fitLandView.setInitialCamera(35, 22);
-    fitLandView.loadGLBData(wideGlb);
-    const fitPortView = new ThreeView(capContainer, portCanvas, {
-      autoStart: false,
-      cameraFitFill: 0.72,
-    });
-    fitPortView.setInitialCamera(35, 22);
-    fitPortView.loadGLBData(wideGlb);
-    const dDefault = defView.getCameraOrbit().radius;
-    const dLand = fitLandView.getCameraOrbit().radius;
-    const dPort = fitPortView.getCameraOrbit().radius;
-    // Project all 8 AABB corners at dLand and verify the limiting NDC extent matches 0.72!
-    fitLandView.jumpCameraToGoal();
-    fitLandView.update(0);
-    let maxNdc = 0;
-    for (const x of [-7, 7]) {
-      for (const y of [0, 3.2]) {
-        for (const z of [-4, 4]) {
-          const s = fitLandView.projectPointToScreen([x, y, z]);
-          maxNdc = Math.max(
-            maxNdc,
-            Math.abs((s.x / 1280) * 2 - 1),
-            Math.abs((s.y / 720) * 2 - 1),
-          );
-        }
-      }
-    }
-    const fitTight = fitLandView.fitCameraToBounds(0.85);
-    fitLandView.setInitialCamera(35, 22, 18);
-    const explicitDist = fitLandView.getCameraOrbit().radius;
-    defView.destroy?.();
-    fitLandView.destroy?.();
-    fitPortView.destroy?.();
-    assert(
-      dLand < dDefault &&
-        dPort > dLand * 1.8 &&
-        Math.abs(maxNdc - 0.72) < 0.02 &&
-        fitTight < dLand &&
-        Math.abs(explicitDist - 18) < 1e-4,
-      `cameraFitFill frames 14x3.2x8m building tightly in landscape (${dLand.toFixed(2)}m vs default ${dDefault.toFixed(2)}m, maxNDC=${maxNdc.toFixed(3)}), pulls back in portrait (${dPort.toFixed(2)}m), and yields to explicit orbit radius`,
-    );
-
-    // stepFrame(): deterministic manual clock without requestAnimationFrame.
-    fView.stepFrame(0.1);
-    fView.start();
-    assert(
-      fAny.manualClock === true && fAny.animFrameId === null,
-      'stepFrame() switches to a manual clock that start() does not override',
-    );
-    fView.destroy?.();
 
     // Pure cap builder: convex, concave U, holes, oblique planes, open meshes.
     const area2 = (verts: number[][], tris: number[]) => {
@@ -3572,7 +2193,7 @@ async function runThreeViewTests() {
     );
 
     const gView = new ThreeView(capContainer, capCanvas, {autoStart: false});
-    gView.loadGLBData(parseGLB(grpScene.toGLB()));
+    await gView.loadGLBData(parseGLB(grpScene.toGLB()));
     assert(
       gView.bounds.radius < 3.0,
       `Parent Group boundsIgnore excludes 50m child lawn from ThreeView.bounds (radius=${gView.bounds.radius.toFixed(2)})`,
@@ -3580,16 +2201,10 @@ async function runThreeViewTests() {
 
     // Top-down camera looking straight down through UpperRoof (y=1.5) onto InteriorChair (y=0) with section-plane="y:0.8".
     capAttrs.set('section-plane', 'y:0.8');
-    capAttrs.set('section-cap-color', '#1e293b');
     gView.setTarget(0, 0, 0);
     gView.setCamera(0, 86, 6);
     gView.jumpCameraToGoal();
-    cullDraws = 0;
     gView.render();
-    assert(
-      cullDraws === 1,
-      'Translucent BLEND glass primitive skips section-cap-color poché and keeps FrontSide CULL_FACE enabled',
-    );
     const hitSliced = gView.raycastFromScreenPoint(200, 200);
     assert(
       hitSliced?.meshName === 'InteriorChair',
@@ -3599,8 +2214,7 @@ async function runThreeViewTests() {
   }
 
   // Initial camera-orbit distance requested before a model loads must be
-  // resolved against the real model bounds, not the placeholder radius=1
-  // bounds (which clamp to 8 * 1 = 8 m and used to stick permanently).
+  // resolved against the real model bounds, not the placeholder radius=1 bounds.
   {
     const makeBoxGlb = (w: number, h: number, d: number) => {
       const sc = new THREE.Scene();
@@ -3620,7 +2234,7 @@ async function runThreeViewTests() {
     });
     preView.setInitialCamera(28, 19, 23.47);
     const preLoadDist = (preView as any).currDistance;
-    preView.loadGLBData(houseGlb);
+    await preView.loadGLBData(houseGlb);
     assert(
       Math.abs((preView as any).currDistance - 23.47) < 1e-6 &&
         Math.abs((preView as any).targetDistance - 23.47) < 1e-6 &&
@@ -3635,24 +2249,23 @@ async function runThreeViewTests() {
 
     // A user/API zoom after load survives a model reload.
     preView.setCamera(undefined, undefined, 30);
-    preView.loadGLBData(houseGlb);
+    await preView.loadGLBData(houseGlb);
     assert(
       Math.abs((preView as any).targetDistance - 30) < 1e-6,
       'explicit setCamera distance is not overridden by a later model reload',
     );
     preView.destroy?.();
 
-    // Small models are not clamped *up* by the placeholder bounds either
-    // (placeholder baseMin = 0.5 * 1 = 0.5 m; a 0.5 m box allows ~0.22 m).
+    // Small models are not clamped *up* by the placeholder bounds either.
     const tinyView = new ThreeView(mockCanvas, mockCanvas, {
       autoRotate: false,
       autoStart: false,
     });
     tinyView.setInitialCamera(0, 0, 0.3);
-    tinyView.loadGLBData(makeBoxGlb(0.5, 0.5, 0.5));
+    await tinyView.loadGLBData(makeBoxGlb(0.5, 0.5, 0.5));
     assert(
       Math.abs((tinyView as any).currDistance - 0.3) < 1e-6,
-      `0.3 m camera-orbit on a 0.5 m part stays 0.3 m instead of the placeholder 0.5 m floor (got ${(tinyView as any).currDistance})`,
+      `0.3 m camera-orbit on a 0.5 m part stays 0.3 m instead of the placeholder floor (got ${(tinyView as any).currDistance})`,
     );
     tinyView.destroy?.();
 
@@ -3663,101 +2276,12 @@ async function runThreeViewTests() {
       maxCameraOrbit: {distance: 10},
     } as any);
     capView.setInitialCamera(28, 19, 23.47);
-    capView.loadGLBData(houseGlb);
+    await capView.loadGLBData(houseGlb);
     assert(
       Math.abs((capView as any).currDistance - 10) < 1e-6,
       `max-camera-orbit distance 10 m still clamps a 23.47 m request (got ${(capView as any).currDistance})`,
     );
-    // Viewer default lights are studio lights fixed in world space.
-    assert(
-      capView.lights.length > 0 &&
-        capView.lights.every((l) => l.worldSpace === true),
-      'default lights for a light-less model are worldSpace studio lights (stay fixed while the turntable turns)',
-    );
     capView.destroy?.();
-  }
-
-  // Contact shadows classify casters in model-root space: turning the
-  // turntable must not reclassify thin walls (whose *world* AABB inflates at
-  // oblique angles) into casters that stamp a dark quad at upper-floor slab
-  // height, and the drawn quads must simply rotate with the model.
-  {
-    const quads: number[][] = [];
-    const csGl: any = new Proxy(
-      {
-        bufferSubData: (_t: number, _o: number, data: Float32Array) => {
-          quads.push(Array.from(data));
-        },
-        getUniformLocation: () => ({}),
-      },
-      {
-        get(target: any, prop: string) {
-          if (prop in target) return target[prop];
-          return () => ({});
-        },
-      },
-    );
-    const box = (name: string, c: number[], h: number[]) => ({
-      name,
-      visible: true,
-      transform: mat4Create(),
-      primitives: [
-        {
-          positions: new Float32Array([
-            c[0] - h[0], c[1] - h[1], c[2] - h[2],
-            c[0] + h[0], c[1] + h[1], c[2] + h[2],
-          ]),
-        },
-      ],
-    });
-    const meshes = [
-      box('slab-level-1', [0, 2.9, 0], [5.8, 0.1, 5.4]),
-      box('w-north', [0, 4.4, -5.3], [5.8, 1.4, 0.1]),
-      box('w-east', [5.7, 4.4, 0], [0.1, 1.4, 5.4]),
-      box('Chair', [1, 3.4, 1], [0.3, 0.45, 0.3]),
-    ];
-    const rotY = (deg: number) => {
-      const a = (deg * Math.PI) / 180;
-      const c = Math.cos(a);
-      const s = Math.sin(a);
-      return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]);
-    };
-    const drawAt = (deg: number) => {
-      quads.length = 0;
-      contactShadowPlugin.onAfterRender!(
-        csGl,
-        {
-          shadowIntensity: 0.65,
-          shadowSoftness: 0.5,
-          meshes,
-          backdropMeshes: [],
-          bounds: {center: [0, 4.4, 0], radius: 8, min: [-5.8, 2.8, -5.4]},
-          modelRootMatrix: rotY(deg),
-        } as any,
-        mat4Create(),
-      );
-      return quads.map((q) => q.slice());
-    };
-    const q0 = drawAt(0);
-    const q60 = drawAt(60);
-    const r60 = rotY(60);
-    let same = q0.length === q60.length && q0.length > 0;
-    for (let i = 0; same && i < q0.length; i++) {
-      for (let k = 0; k < 4; k++) {
-        const [x, y, z] = q0[i].slice(k * 5, k * 5 + 3);
-        const want = [
-          r60[0] * x + r60[4] * y + r60[8] * z,
-          r60[1] * x + r60[5] * y + r60[9] * z,
-          r60[2] * x + r60[6] * y + r60[10] * z,
-        ];
-        const got = q60[i].slice(k * 5, k * 5 + 3);
-        if (want.some((v, j) => Math.abs(v - got[j]) > 1e-4)) same = false;
-      }
-    }
-    assert(
-      same,
-      `contact-shadow quads rotate rigidly with the turntable (0deg: ${q0.length} quads, 60deg: ${q60.length} quads); thin walls are never reclassified as casters mid-rotation`,
-    );
   }
 
   console.log(

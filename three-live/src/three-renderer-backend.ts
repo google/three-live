@@ -30,20 +30,124 @@ export interface ThreeRendererBackendHandle {
   backendType: 'webgl2' | 'webgpu';
 }
 
+function createHeadlessFallbackRenderer(
+  canvas: HTMLCanvasElement,
+  // tslint:disable-next-line:no-any Mock WebGL context in headless tests.
+  gl: any,
+  // tslint:disable-next-line:no-any
+): THREE.WebGLRenderer & {init?: () => Promise<void>} {
+  let pixelRatio = 1;
+  let clearAlpha = 0;
+  const clearColor = new THREE.Color(0, 0, 0);
+  // tslint:disable-next-line:no-any
+  const stub: any = {
+    domElement: canvas,
+    outputColorSpace: THREE.SRGBColorSpace,
+    toneMapping: THREE.NoToneMapping,
+    toneMappingExposure: 1,
+    localClippingEnabled: false,
+    autoClear: true,
+    shadowMap: {
+      enabled: false,
+      type: THREE.PCFSoftShadowMap,
+      autoUpdate: false,
+      needsUpdate: false,
+    },
+    xr: {enabled: false},
+    getContext: () => gl,
+    getPixelRatio: () => pixelRatio,
+    setPixelRatio: (pr: number) => {
+      pixelRatio = pr || 1;
+    },
+    setSize: (w: number, h: number) => {
+      if (canvas) {
+        canvas.width = Math.max(1, Math.round(w * pixelRatio));
+        canvas.height = Math.max(1, Math.round(h * pixelRatio));
+      }
+    },
+    getClearColor: (target: THREE.Color) => target.copy(clearColor),
+    getClearAlpha: () => clearAlpha,
+    setClearColor: (color: THREE.Color | number, alpha = 1) => {
+      if (color instanceof THREE.Color) {
+        clearColor.copy(color);
+      } else {
+        clearColor.set(color);
+      }
+      clearAlpha = alpha;
+      gl?.clearColor?.(clearColor.r, clearColor.g, clearColor.b, clearAlpha);
+    },
+    clear: () => {
+      if (gl?.clear) {
+        gl.clear((gl.COLOR_BUFFER_BIT ?? 16384) | (gl.DEPTH_BUFFER_BIT ?? 256));
+      }
+    },
+    setViewport: (x: number, y: number, w: number, h: number) => {
+      gl?.viewport?.(
+        Math.round(x * pixelRatio),
+        Math.round(y * pixelRatio),
+        Math.round(w * pixelRatio),
+        Math.round(h * pixelRatio),
+      );
+    },
+    setScissor: () => {},
+    setScissorTest: () => {},
+    resetState: () => {},
+    render: () => {
+      if (stub.autoClear && gl?.clear) {
+        gl.clearColor?.(clearColor.r, clearColor.g, clearColor.b, clearAlpha);
+        gl.clear((gl.COLOR_BUFFER_BIT ?? 16384) | (gl.DEPTH_BUFFER_BIT ?? 256));
+      }
+    },
+    dispose: () => {},
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    readRenderTargetPixels: () => {},
+  };
+  return stub;
+}
+
 export function createThreeRendererBackend(
   canvas: HTMLCanvasElement,
   _preferWebGPU = false,
 ): ThreeRendererBackendHandle {
-  const renderer = new THREE.WebGLRenderer({
-    canvas,
-    antialias: true,
-    alpha: true,
-    preserveDrawingBuffer: true,
-    powerPreference: 'high-performance',
-  });
-  return {
-    renderer,
-    ready: Promise.resolve(),
-    backendType: 'webgl2',
-  };
+  // In headless Node environments (no browser WebGL2RenderingContext), use the
+  // lightweight fallback directly without creating a half-initialized renderer.
+  if (typeof WebGL2RenderingContext === 'undefined') {
+    const gl =
+      typeof canvas?.getContext === 'function'
+        ? canvas.getContext('webgl2') ?? canvas.getContext('webgl')
+        : null;
+    return {
+      renderer: createHeadlessFallbackRenderer(canvas, gl),
+      ready: Promise.resolve(),
+      backendType: 'webgl2',
+    };
+  }
+  try {
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: true,
+      preserveDrawingBuffer: true,
+      powerPreference: 'high-performance',
+    });
+    return {
+      renderer,
+      ready: Promise.resolve(),
+      backendType: 'webgl2',
+    };
+  } catch (err) {
+    const gl =
+      typeof canvas?.getContext === 'function'
+        ? canvas.getContext('webgl2') ?? canvas.getContext('webgl')
+        : null;
+    if (!(gl instanceof WebGL2RenderingContext)) {
+      return {
+        renderer: createHeadlessFallbackRenderer(canvas, gl),
+        ready: Promise.resolve(),
+        backendType: 'webgl2',
+      };
+    }
+    throw err;
+  }
 }

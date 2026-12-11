@@ -1095,10 +1095,11 @@ export const explodedViewPlugin: ThreeLivePlugin = {
   onBeforeDrawScene(viewer: any, gl: WebGL2RenderingContext): void {
     const host = viewer?.container;
     const ctrl = controllers.get(host ?? viewer);
-    activeSectionByGl.set(
-      gl,
-      ctrl?.sectionPlane.enabled ? ctrl.sectionPlane : null,
-    );
+    const active = ctrl?.sectionPlane.enabled ? ctrl.sectionPlane : null;
+    if (gl) {
+      activeSectionByGl.set(gl, active);
+    }
+    viewer?.setOverrideSectionPlane?.(active);
   },
   onBeforeDrawPrimitive(
     gl: WebGL2RenderingContext,

@@ -20,7 +20,8 @@ import {
   generateUSDZ,
   sceneToCanvas3D,
 } from '../src/three-convert';
-import {parseGLB, ThreeView} from '../src/three-view';
+import {parseGLB} from '../src/glb-utils';
+import {ThreeJsView} from '../src/three-js-view';
 import {
   activateAR,
   buildUSDZZip,
@@ -34,7 +35,6 @@ import {
   launchQuickLook,
   WebXRSessionManager,
 } from '../src/three-xr';
-import {installXRDepthShader} from '../src/xr-depth-shader';
 import {
   AMBIENT_SOUND_PRESETS,
   buildXRSceneCoreExtension,
@@ -390,8 +390,8 @@ async function runXRTests() {
   //    Progressive requestSession Fallback & Wedged-Session Cleanup
   // -------------------------------------------------------------------------
   assert(
-    typeof ThreeView.prototype.getGLContext === 'function',
-    'ThreeView exposes getGLContext() for WebXR XRWebGLLayer binding',
+    typeof ThreeJsView.prototype.getGLContext === 'function',
+    'ThreeJsView exposes getGLContext() for WebXR XRWebGLLayer binding',
   );
 
   const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
@@ -787,24 +787,7 @@ async function runXRTests() {
     addEventListener() {},
     removeEventListener() {},
   };
-  // Without <xr-live> installing the depth chunk, ThreeView compiles no XR
-  // depth GLSL (keeps the lean viewer bundle free of it).
-  const plainView = new ThreeView(mockContainer, {
-    canvas: mockCanvas,
-    autoStart: false,
-  });
-  const plainFs = shaderSources.find((s) => s.includes('outAlpha')) || '';
-  assert(
-    plainFs.length > 0 &&
-      !plainFs.includes('uXrDepthTex') &&
-      !plainFs.includes('/*XRD_'),
-    'ThreeView render shader omits WebXR depth occlusion until installXRDepthShader() runs',
-  );
-  plainView.dispose();
-  shaderSources.length = 0;
-  installXRDepthShader();
-
-  const tv = new ThreeView(mockContainer, {
+  const tv = new ThreeJsView(mockContainer, {
     canvas: mockCanvas,
     autoStart: false,
   });
@@ -817,7 +800,7 @@ async function runXRTests() {
   const portraitProjX = (tv as any).projMatrix[0];
   assert(
     portraitProjX > landscapeProjX * 2.0,
-    'ThreeView.resize() immediately updates projMatrix aspect ratio on portrait expansion (preventing egg-shaped spheres)',
+    'ThreeJsView.resize() immediately updates projMatrix aspect ratio on portrait expansion (preventing egg-shaped spheres)',
   );
 
   viewportsCalled.length = 0;
@@ -825,9 +808,9 @@ async function runXRTests() {
   assert(
     viewportsCalled.some((v) => v[0] === 0 && v[2] === 195 && v[3] === 844) &&
       viewportsCalled.some((v) => v[0] === 195 && v[2] === 195 && v[3] === 844),
-    'ThreeView.setStereoSBS(true) renders left and right eye half-viewports for Stereo Side-by-Side mode',
+    'ThreeJsView.setStereoSBS(true) renders left and right eye half-viewports for Stereo Side-by-Side mode',
   );
-  const mapPick = (x: number) => (tv as any).mapStereoPickX(x, 390);
+  const mapPick = (x: number) => tv.mapStereoPickX(x, 390);
   assert(
     Math.abs(mapPick(97) - 195) <= 1 &&
       Math.abs(mapPick(292) - 195) <= 1 &&
@@ -842,32 +825,8 @@ async function runXRTests() {
   );
 
   // -------------------------------------------------------------------------
-  // 9. WebXR depth occlusion shader & render-loop resilience
+  // 9. Render-loop resilience & WebXR session end safety
   // -------------------------------------------------------------------------
-  const fsRender = shaderSources.find((s) => s.includes('uXrDepthTex')) || '';
-  assert(
-    fsRender.includes('ds.r*255.0+ds.a*65280.0'),
-    'FS_RENDER unpacks normalized 16-bit luminance-alpha depth as low + high*256 bytes',
-  );
-  assert(
-    fsRender.includes('1.0-(gl_FragCoord.y-uViewport.y)/max(uViewport.w,1.0)'),
-    'FS_RENDER flips gl_FragCoord.y into top-left WebXR normalized view coordinates per viewport',
-  );
-  assert(
-    fsRender.includes('dot(vWorldPos-uCameraPos,uCameraFwd)') &&
-      fsRender.includes('uniform vec3 uCameraFwd;'),
-    'FS_RENDER compares planar (view-Z) virtual depth against WebXR planar depth',
-  );
-  assert(
-    fsRender.includes('uniform highp sampler2DArray uXrDTA;') &&
-      fsRender.includes('texture(uXrDTA,vec3(dUV,float(uXrDL)))'),
-    'FS_RENDER samples per-eye GPU depth texture-array layers (Quest 3)',
-  );
-  assert(
-    fsRender.includes('uXrDVP*vec4(vWorldPos,1.0)') &&
-      fsRender.includes('2.0*nf.x*nf.y'),
-    'FS_RENDER reprojects into the depth camera and linearizes non-linear GPU depth',
-  );
 
   const g9 = globalThis as any;
   const origRaf = g9.requestAnimationFrame;

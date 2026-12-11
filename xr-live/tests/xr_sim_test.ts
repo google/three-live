@@ -24,7 +24,7 @@ import {
   mat4Invert,
   resolveNodeWorldMatrices,
 } from '../../three-live/src/math';
-import {ThreeView} from '../../three-live/src/three-view';
+import {ThreeJsView} from '../../three-live/src/three-js-view';
 import {AUDIO_CUES} from '../../three-live/src/xr-sim-schema';
 import {buildBoxGeometry} from '../src/plugins/common';
 import {
@@ -412,7 +412,7 @@ function testCharacter() {
   assert(characterClipState(3.5, 4, false) === 'jump', 'clip jump');
 }
 
-function testCharacterCameraEngage() {
+async function testCharacterCameraEngage() {
   console.log('\n🎥 character camera engage');
   const nodes = (engage?: string) => [
     {
@@ -572,9 +572,9 @@ function testCharacterCameraEngage() {
     },
     bin: posFloats.buffer,
   };
-  const realView = new ThreeView(containerStub, canvasStub, {autoStart: false});
+  const realView = new ThreeJsView(containerStub, canvasStub, {autoStart: false});
   realView.setTarget(1, 2, 3);
-  realView.loadGLBData(glbData);
+  await realView.loadGLBData(glbData);
   const realWorld = getSimWorld(realView);
   stepSimWorld(realWorld, 1 / 60);
   stepSimWorld(realWorld, 1 / 60);
@@ -1929,12 +1929,12 @@ function testGoldenParity() {
   }
 }
 
-function run() {
+async function run() {
   console.log('🎮 Running xr-live-sim plugin tests...');
   testHelpers();
   testWorldBuild();
   testCharacter();
-  testCharacterCameraEngage();
+  await testCharacterCameraEngage();
   testPlatforms();
   testAgents();
   testHitZones();
@@ -1951,9 +1951,7 @@ function run() {
   if (failed > 0) process.exit(1);
 }
 
-try {
-  run();
-} catch (err) {
+run().catch((err) => {
   console.error('Test execution failed:', err);
   process.exit(1);
-}
+});
