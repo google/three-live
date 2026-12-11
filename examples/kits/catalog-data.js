@@ -44,7 +44,7 @@ const DOMAINS = [
     icon: '⚙️',
     accent: '#38bdf8',
     bundle: 'three-live-kit-mechanical.min.js',
-    budgetLabel: '< 18 KB gz',
+    importPath: 'three-live/kits/mechanical',
     description:
         '15 watertight 2-manifold machine elements: involute spur, bevel & internal ring gears, racks, belt/timing pulleys, ISO metric bolts/nuts/washers, stepped shafts, couplers, ball & pillow-block bearings, helical springs, weld-neck flanges, and structural extrusions.',
     helpers: [
@@ -67,7 +67,7 @@ const DOMAINS = [
     icon: '🏛️',
     accent: '#a78bfa',
     bundle: 'three-live-kit-architecture.min.js',
-    budgetLabel: '< 27 KB gz',
+    importPath: 'three-live/kits/architecture',
     description:
         '10 watertight 2-manifold building, BIM & interior elements: walls with Roman/segmental/Gothic openings & moldings, auto-mitered wall networks (L/T/X junctions), floor slabs with stairwell/skylight cutouts, IBC stairs, 6 roof styles, 10-style doors across 5 operations, 10-style windows, guardrails, classical columns, and masonry archways.',
     helpers: [
@@ -105,7 +105,7 @@ const DOMAINS = [
     icon: '🏭',
     accent: '#f59e0b',
     bundle: 'three-live-kit-industrial.min.js',
-    budgetLabel: '< 14 KB gz',
+    importPath: 'three-live/kits/industrial',
     description:
         '10 watertight 2-manifold process piping, factory & warehouse digital-twin assets: 3D Bishop-frame flanged pipe runs, fittings, manual & pneumatic valves, ANSI centrifugal pump skids, selective pallet racks, conveyors, OSHA catwalks, caged ladders, safety barriers, and vessels.',
     helpers: [
@@ -123,7 +123,7 @@ const DOMAINS = [
     icon: '🧬',
     accent: '#34d399',
     bundle: 'three-live-kit-science.min.js',
-    budgetLabel: '< 31 KB gz',
+    importPath: 'three-live/kits/science',
     description:
         '14 watertight 2-manifold chemistry, structural biology, crystallography, optics & field-visualization primitives with end-to-end COLOR_0 & USDZ displayColor scientific colormaps (viridis, plasma, turbo, coolwarm, inferno).',
     helpers: [
@@ -151,7 +151,7 @@ const DOMAINS = [
     icon: '🔌',
     accent: '#f43f5e',
     bundle: 'three-live-kit-electronics.min.js',
-    budgetLabel: '< 14 KB gz',
+    importPath: 'three-live/kits/electronics',
     description:
         '9 watertight 2-manifold PCB & hardware enclosure primitives: rounded FR4 boards with mounting holes, flanged/vented enclosures with I/O cutouts, tapered-fin heatsinks, IEC DIN rails, JEDEC IC packages, pin headers, USB-C/RJ45/HDMI/SMA connectors, standoffs, and discrete passives.',
     helpers: [
@@ -169,7 +169,7 @@ const DOMAINS = [
     icon: '🛁',
     accent: '#14b8a6',
     bundle: 'three-live-kit-interior.min.js',
-    budgetLabel: '< 18 KB gz',
+    importPath: 'three-live/kits/interior',
     description:
         '9 watertight 2-manifold kitchen, millwork & wet-room elevation primitives: modular cabinets & continuous runs with rect/oval countertop cutouts, floor & floating bathroom vanities, curbed/curbless glass shower enclosures with niches, alcove & freestanding tubs, skirted/standard toilets, sinks, faucets, and cutout tile/backsplash finish zones.',
     helpers: [

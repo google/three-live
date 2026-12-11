@@ -32,4 +32,5 @@ registerPlugin(contactShadowPlugin);
 
 export * from '../../three-live/src/three-author';
 export * from '../../three-live/src/three-convert';
+export {packGLBDataToArrayBuffer} from '../../three-live/src/glb-utils';
 export * from './viewer';

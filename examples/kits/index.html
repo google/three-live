@@ -862,7 +862,7 @@ limitations under the License.
         Every geometry below is <strong>watertight 2-manifold</strong>, indexed, UV-mapped, and compiles identically to WebGL2/WebGPU, Android Filament (<code>.glb</code>), and Apple RealityKit (<code>.usdz</code>). Click any card to orbit in live 3D, edit parameters, or export.
       </div>
       <div class="all-kits-badge">
-        All 6 Kits: <code>three-live-kits.min.js</code> (<span data-bundle-size="three-live-kits.min.js">106.2 KB gz</span>)
+        All 6 Kits: <code>three-live/kits</code> · <code>three-live-kits.min.js</code>
       </div>
     </div>
 
@@ -927,17 +927,6 @@ limitations under the License.
 
   <div class="toast-msg" id="toast"></div>
 
-  <!-- Hidden spans stamped by scripts/stamp_bundle_sizes.js so section headers read exact gzip sizes -->
-  <div hidden aria-hidden="true">
-    <span data-bundle-size="three-live.min.js" id="sz-core">291.6 KB gz</span>
-    <span data-bundle-size="three-live-kit-mechanical.min.js" id="sz-mechanical">16.4 KB gz</span>
-    <span data-bundle-size="three-live-kit-architecture.min.js" id="sz-architecture">28.1 KB gz</span>
-    <span data-bundle-size="three-live-kit-industrial.min.js" id="sz-industrial">12.1 KB gz</span>
-    <span data-bundle-size="three-live-kit-science.min.js" id="sz-science">30.2 KB gz</span>
-    <span data-bundle-size="three-live-kit-electronics.min.js" id="sz-electronics">12.6 KB gz</span>
-    <span data-bundle-size="three-live-kit-interior.min.js" id="sz-interior">12.7 KB gz</span>
-  </div>
-
   <script>
     (() => {
       const catalog = window.THREE_LIVE_KITS_CATALOG;
@@ -999,11 +988,6 @@ limitations under the License.
         }
       }
 
-      function getStampedSize(domainId, fallback) {
-        const el = document.getElementById('sz-' + domainId);
-        return el && el.textContent ? el.textContent.trim() : fallback;
-      }
-
       function renderFilterPills() {
         filterPillsEl.textContent = '';
         const isStyles = viewMode === 'styles';
@@ -1047,7 +1031,7 @@ limitations under the License.
 
           const domItems = catalog.ITEMS.filter((it) => it.domain === dom.id);
           const domStyleCount = domItems.reduce((s, it) => s + it.variants.length, 0);
-          const sizeText = getStampedSize(dom.id, dom.budgetLabel);
+          const importPath = dom.importPath || `three-live/kits/${dom.id}`;
 
           const titleRow = document.createElement('div');
           titleRow.className = 'domain-title-row';
@@ -1058,7 +1042,7 @@ limitations under the License.
               <span class="ns-badge" style="border-color:${dom.accent}55;color:${dom.accent}">THREE.${dom.namespace}</span>
               <span class="ns-badge" style="color:#94a3b8">${domItems.length} ctors · ${domStyleCount} styles</span>
             </div>
-            <span class="bundle-badge">${dom.bundle} · ${sizeText}</span>
+            <span class="bundle-badge">${importPath} · ${dom.bundle}</span>
           `;
 
           const desc = document.createElement('p');
@@ -1360,6 +1344,7 @@ limitations under the License.
           }
           viewerEl.viewer?.render?.();
 
+          const packGlb = window.ThreeLive?.packGLBDataToArrayBuffer;
           const glbBuf =
             res instanceof Uint8Array
               ? res
@@ -1367,7 +1352,9 @@ limitations under the License.
                 ? new Uint8Array(res)
                 : res && res.glb
                   ? new Uint8Array(res.glb)
-                  : null;
+                  : res && res.gltf && typeof packGlb === 'function'
+                    ? new Uint8Array(packGlb(res))
+                    : null;
           currentGlbBytes = glbBuf;
 
           statMeshes.textContent = viewerEl.viewer?.meshes
@@ -1428,10 +1415,9 @@ limitations under the License.
         modalCtor.textContent = item.ctor;
         modalSummary.textContent = item.summary;
 
-        const coreSz = getStampedSize('core', '77.7 KB gz');
-        const kitSz = getStampedSize(dom.id, dom.budgetLabel);
+        const importPath = dom.importPath || `three-live/kits/${dom.id}`;
         modalBundleHint.textContent =
-          `<script src="three-live.min.js"><\/script> (${coreSz}) + <script src="${dom.bundle}"><\/script> (${kitSz})`;
+          `import { install${dom.namespace}Kit } from '${importPath}';  // or <script src="${dom.bundle}"><\/script>`;
 
         renderVariantButtons();
         const chosen = item.variants[currentVariantIdx];

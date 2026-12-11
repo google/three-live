@@ -79,27 +79,28 @@ function generateMarkdownDoc() {
     '',
     '## Quick Jump',
     '',
-    '| Domain Kit | Namespace | Bundle | Gzip Budget | Constructors | Visual Styles |',
-    '| :--- | :--- | :--- | :---: | :---: | :---: |',
+    '| Domain Kit | Namespace | npm Import | Script Bundle | Constructors | Visual Styles |',
+    '| :--- | :--- | :--- | :--- | :---: | :---: |',
   ];
 
   for (const dom of catalog.DOMAINS) {
     const domItems = catalog.ITEMS.filter((it) => it.domain === dom.id);
     const styleCount = domItems.reduce((s, it) => s + it.variants.length, 0);
+    const importPath = dom.importPath || `three-live/kits/${dom.id}`;
     const anchor = `${
         dom.title.toLowerCase()
             .replace(/[^a-z0-9]+/g, '-')
             .replace(/^-|-$/g, '')}`;
     lines.push(
         `| [**${dom.title}**](#${anchor}) | \`THREE.${dom.namespace}\` | \`${
-            dom.bundle}\` | \`${dom.budgetLabel}\` | **${
+            importPath}\` | \`${dom.bundle}\` | **${
             domItems.length}** | **${styleCount}** |`,
     );
   }
 
   lines.push(
       '',
-      `> Load all ${catalog.DOMAINS.length} domain kits together via \`three-live-kits.min.js\` (\`< 104 KB gz\`), or load individual \`three-live-kit-<domain>.min.js\` bundles a la carte.`,
+      `> Import all ${catalog.DOMAINS.length} domain kits together via \`three-live/kits\` (\`three-live-kits.min.js\`), or import individual \`three-live/kits/<domain>\` packages a la carte.`,
   );
 
   for (const dom of catalog.DOMAINS) {
@@ -111,14 +112,15 @@ function generateMarkdownDoc() {
       });
     }
 
+    const importPath = dom.importPath || `three-live/kits/${dom.id}`;
     lines.push(
         '',
         '---',
         '',
         `## ${dom.title}`,
         '',
-        `**Namespace:** \`THREE.${dom.namespace}\` · **Bundle:** \`${
-            dom.bundle}\` (\`${dom.budgetLabel}\`) · **Constructors:** ${
+        `**Namespace:** \`THREE.${dom.namespace}\` · **npm Import:** \`${
+            importPath}\` · **Script:** \`${dom.bundle}\` · **Constructors:** ${
             domItems.length} · **Styles:** ${flatStyles.length}`,
         '',
         dom.description,

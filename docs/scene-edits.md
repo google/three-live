@@ -17,10 +17,9 @@ limitations under the License.
 # Targeted Sub-Node Scene Editing (`three-live/edits`)
 
 `three-live/edits` (`dist/three-live-edits.min.js`) is an optional, a la carte
-host add-on (`< 11 KB gz`) for targeted glTF subtree replacement, geometric and
-material constraint grading, preview/accept/reject staging, and bounded undo.
-Core viewer, author, full, and XR bundles never import it (`0 B` core bundle
-overhead).
+host add-on for targeted glTF subtree replacement, geometric and material
+constraint grading, preview/accept/reject staging, and bounded undo. Core
+viewer, author, full, and XR bundles do not include it unless loaded explicitly.
 
 ## Usage
 

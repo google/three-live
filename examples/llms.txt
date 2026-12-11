@@ -1,6 +1,6 @@
 # Three-Live & XR-Live (`<three-live>` / `<xr-live>`)
 
-> On-device JIT compiler and Web Components turning declarative HTML and AI-generated Three.js (`<script type="text/three">`) into WebGL2 & WebXR on the Web, Google Filament & Jetpack XR SceneCore on Android, and Apple RealityKit & Quick Look on iOS/visionOS.
+> Sandboxed Three.js runtime and on-device compiler for AI, mobile, and CAD: MCP tools, parametric domain kits, and native compilation to Android (Filament & Jetpack XR), iOS/visionOS (RealityKit & USDZ), and Web (WebGL2/WebGPU/WebXR).
 
 ## Golden Rules for LLMs & Coding Agents
 
