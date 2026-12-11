@@ -181,6 +181,12 @@ export interface ScriptExecutionOptions {
    * scene script runs. Mirrors the `kits` attribute.
    */
   readonly kits?: readonly string[];
+  /**
+   * Scene transfer format from the sandbox (`'glb'` or `'structured'`).
+   * `<three-live>` requests `'structured'`: the viewer loads `GLBData`
+   * directly, so packing and re-parsing a `.glb` would be wasted work.
+   */
+  readonly transferMode?: 'glb' | 'structured';
 }
 
 export interface ScriptRunner {
@@ -2077,7 +2083,9 @@ export class ThreeLiveElement extends BaseElement {
         src,
         this.sandbox,
         callbacks,
-        kits.length > 0 ? {kits} : undefined,
+        kits.length > 0
+          ? {kits, transferMode: 'structured'}
+          : {transferMode: 'structured'},
       );
     });
   }
@@ -2101,6 +2109,7 @@ export class ThreeLiveElement extends BaseElement {
       runner.execute(script, this.sandbox, callbacks, {
         allowClientScripts: true,
         kits: this.scriptKits,
+        transferMode: 'structured',
       }),
     );
   }
