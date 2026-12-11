@@ -183,6 +183,30 @@ function readTypedAccessor(
   return {array, itemSize, normalized: Boolean(acc.normalized)};
 }
 
+function applySampler(
+  // tslint:disable-next-line:no-any
+  gltf: any,
+  // tslint:disable-next-line:no-any
+  texDef: any,
+  // tslint:disable-next-line:no-any
+  texture: any,
+  // tslint:disable-next-line:no-any
+  THREE: any,
+): void {
+  const sampler =
+    typeof texDef.sampler === 'number' ? gltf?.samplers?.[texDef.sampler] : null;
+  if (sampler && THREE.RepeatWrapping !== undefined) {
+    const mapWrap = (w?: number) =>
+      w === 33071
+        ? THREE.ClampToEdgeWrapping
+        : w === 33648
+          ? THREE.MirroredRepeatWrapping
+          : THREE.RepeatWrapping;
+    texture.wrapS = mapWrap(sampler.wrapS);
+    texture.wrapT = mapWrap(sampler.wrapT);
+  }
+}
+
 function createTextureFromGltfImage(
   // tslint:disable-next-line:no-any
   gltf: any,
@@ -191,12 +215,32 @@ function createTextureFromGltfImage(
   // tslint:disable-next-line:no-any
   THREE: any,
   options?: HydrateOptions,
+  rawImages?: GLBData['rawImages'],
   // tslint:disable-next-line:no-any
 ): any {
   const texDef = gltf?.textures?.[textureIndex];
   if (!texDef || typeof texDef.source !== 'number') return null;
   const imgDef = gltf?.images?.[texDef.source];
   if (!imgDef) return null;
+
+  // Raw RGBA8 from a structured sandbox payload: upload synchronously.
+  const raw = rawImages?.[texDef.source];
+  if (raw && typeof THREE.DataTexture === 'function') {
+    const texture = new THREE.DataTexture(
+      raw.data,
+      raw.width,
+      raw.height,
+      THREE.RGBAFormat,
+      THREE.UnsignedByteType,
+    );
+    texture.flipY = false;
+    texture.magFilter = THREE.LinearFilter;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.generateMipmaps = true;
+    texture.needsUpdate = true;
+    applySampler(gltf, texDef, texture, THREE);
+    return texture;
+  }
 
   let uri: string | undefined;
   let bytes: Uint8Array | undefined;
@@ -249,18 +293,7 @@ function createTextureFromGltfImage(
     texture.userData = {mimeType, byteLength: bytes?.byteLength ?? uri?.length ?? 0};
   }
 
-  const sampler =
-    typeof texDef.sampler === 'number' ? gltf?.samplers?.[texDef.sampler] : null;
-  if (sampler && THREE.RepeatWrapping !== undefined) {
-    const mapWrap = (w?: number) =>
-      w === 33071
-        ? THREE.ClampToEdgeWrapping
-        : w === 33648
-          ? THREE.MirroredRepeatWrapping
-          : THREE.RepeatWrapping;
-    texture.wrapS = mapWrap(sampler.wrapS);
-    texture.wrapT = mapWrap(sampler.wrapT);
-  }
+  applySampler(gltf, texDef, texture, THREE);
   return texture;
 }
 
@@ -294,7 +327,14 @@ export function hydrateGLBDataToThree(
     if (!texInfo || typeof texInfo.index !== 'number') return null;
     let tex = textureCache.get(texInfo.index);
     if (!tex) {
-      tex = createTextureFromGltfImage(gltf, bin, texInfo.index, THREE, options);
+      tex = createTextureFromGltfImage(
+        gltf,
+        bin,
+        texInfo.index,
+        THREE,
+        options,
+        glbData.rawImages,
+      );
       if (tex) {
         if (isColor && THREE.SRGBColorSpace && 'colorSpace' in tex) {
           tex.colorSpace = THREE.SRGBColorSpace;

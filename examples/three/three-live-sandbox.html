@@ -134,12 +134,17 @@
         return;
       }
       ensureLockedDown();
-      var transfer =
-        msg.glbBuffer instanceof ArrayBuffer
-          ? [msg.glbBuffer]
-          : msg.bin instanceof ArrayBuffer
-            ? [msg.bin]
-            : [];
+      var transfer = [];
+      if (msg.glbBuffer instanceof ArrayBuffer) transfer.push(msg.glbBuffer);
+      if (msg.bin instanceof ArrayBuffer) transfer.push(msg.bin);
+      if (Array.isArray(msg.rawImages)) {
+        for (var ri = 0; ri < msg.rawImages.length; ri++) {
+          var px = msg.rawImages[ri] && msg.rawImages[ri].data;
+          if (px instanceof ArrayBuffer && transfer.indexOf(px) < 0) {
+            transfer.push(px);
+          }
+        }
+      }
       window.parent.postMessage(msg, '*', transfer);
       if (msg.type === 'DONE' || msg.type === 'ERROR') {
         worker.terminate();
