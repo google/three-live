@@ -13,7 +13,7 @@
 import {readAccessorAsFloat32} from '../accessor';
 import {resolveNodeWorldMatrices} from '../math';
 import {checkPluginCapability, type ThreeLivePlugin} from '../plugin';
-import type {GLBData} from '../three-view';
+import type {GLBData} from '../glb-utils';
 
 export type SceneEditPayload =
   | GLBData

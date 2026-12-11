@@ -160,6 +160,18 @@
       "import": "./dist/three-live-tsl.js",
       "require": "./dist/three-live-tsl.cjs"
     },
+    "./sandbox": {
+      "types": "./dist/three-live-sandbox.d.ts",
+      "import": "./dist/three-live-sandbox.js",
+      "require": "./dist/three-live-sandbox.cjs"
+    },
+    "./r3f": {
+      "types": "./dist/three-live-r3f.d.ts",
+      "import": "./dist/three-live-r3f.js",
+      "require": "./dist/three-live-r3f.cjs"
+    },
+    "./sandbox-engine.min.js": "./dist/three-live-sandbox-engine.min.js",
+    "./three-live-sandbox.html": "./dist/three-live-sandbox.html",
     "./edits": {
       "types": "./dist/three-live-edits.d.ts",
       "import": "./dist/three-live-edits.js",

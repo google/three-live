@@ -1,0 +1,887 @@
+/**
+ * @license
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * @fileoverview Zero-dependency hydrator that reconstructs validated `GLBData`
+ * (or binary `.glb`) into standard upstream Three.js objects (`Group`, `Mesh`,
+ * `InstancedMesh`, `Line`, `Points`, `BufferGeometry`, `MeshStandardMaterial`,
+ * `MeshPhysicalMaterial`, `Light`, `PerspectiveCamera`, `AnimationClip`),
+ * preserving semantic identities, `userData.xr`, `KHR_interactivity`, and
+ * deterministic GPU resource disposal.
+ */
+
+import {materialTextureTransform} from './accessor';
+import {extractKhrLights, type GLBData, toGLBData} from './glb-utils';
+import {
+  createThreeInteractivityRuntime,
+  type ThreeInteractivityRuntime,
+} from './three-interactivity';
+
+export interface HydrateOptions {
+  /** Automatically call `interactivity.start()` after hydration (default `true`). */
+  readonly autoStartInteractivity?: boolean;
+  /** Optional custom texture decoder for embedded image bytes / data URIs. */
+  readonly decodeTexture?: (
+    source: {readonly uri?: string; readonly bytes?: Uint8Array; readonly mimeType?: string},
+    // tslint:disable-next-line:no-any
+    THREE: any,
+    // tslint:disable-next-line:no-any
+  ) => any;
+}
+
+export interface HydratedSceneStats {
+  readonly nodeCount: number;
+  readonly meshCount: number;
+  readonly geometryCount: number;
+  readonly materialCount: number;
+  readonly textureCount: number;
+  readonly lightCount: number;
+  readonly animationCount: number;
+  readonly vertexCount: number;
+  readonly triangleCount: number;
+  readonly hasInteractivity: boolean;
+}
+
+export interface HydratedThreeScene {
+  /** Root `THREE.Group` ready to add to any `THREE.Scene` or R3F `<primitive>`. */
+  // tslint:disable-next-line:no-any
+  readonly scene: any;
+  /** Indexed 1:1 with `glbData.gltf.nodes`. */
+  // tslint:disable-next-line:no-any
+  readonly nodes: readonly any[];
+  /** Lookup map of named nodes (`obj.name` -> `THREE.Object3D`). */
+  // tslint:disable-next-line:no-any
+  readonly nodesByName: ReadonlyMap<string, any>;
+  /** Indexed 1:1 with `glbData.gltf.materials`. */
+  // tslint:disable-next-line:no-any
+  readonly materials: readonly any[];
+  /** Reconstructed `KHR_lights_punctual` lights (already attached to `scene`). */
+  // tslint:disable-next-line:no-any
+  readonly lights: readonly any[];
+  /** Reconstructed cameras from `gltf.cameras` / nodes. */
+  // tslint:disable-next-line:no-any
+  readonly cameras: readonly any[];
+  /** Reconstructed `THREE.AnimationClip` instances. */
+  // tslint:disable-next-line:no-any
+  readonly animations: readonly any[];
+  /** Active `KHR_interactivity` runtime bound to this scene, if present. */
+  readonly interactivity: ThreeInteractivityRuntime | null;
+  /** Underlying validated `GLBData` (for `SceneEditor` / `prepareSceneEdit` / GLB export). */
+  readonly glbData: GLBData;
+  /** Summary statistics for observability and telemetry. */
+  readonly stats: HydratedSceneStats;
+  /** Disposes every geometry, material, texture, instanced mesh, and VM created here. */
+  dispose(): void;
+}
+
+const TYPE_COMPONENTS: Record<string, number> = {
+  SCALAR: 1,
+  VEC2: 2,
+  VEC3: 3,
+  VEC4: 4,
+  MAT2: 4,
+  MAT3: 9,
+  MAT4: 16,
+};
+
+function readTypedAccessor(
+  // tslint:disable-next-line:no-any
+  gltf: any,
+  bin: ArrayBuffer,
+  accessorIndex: number,
+): {array: ArrayBufferView & {length: number}; itemSize: number; normalized: boolean} | null {
+  const acc = gltf?.accessors?.[accessorIndex];
+  if (!acc || typeof acc.count !== 'number' || acc.count < 0) return null;
+  const itemSize = TYPE_COMPONENTS[acc.type] ?? 0;
+  if (itemSize === 0) return null;
+  const bv = gltf?.bufferViews?.[acc.bufferView];
+  if (!bv) return null;
+
+  const byteOffset = (bv.byteOffset || 0) + (acc.byteOffset || 0);
+  const totalComponents = acc.count * itemSize;
+
+  let bpe = 4;
+  // tslint:disable-next-line:no-any
+  let Ctor: any = Float32Array;
+  switch (acc.componentType) {
+    case 5120:
+      bpe = 1;
+      Ctor = Int8Array;
+      break;
+    case 5121:
+      bpe = 1;
+      Ctor = Uint8Array;
+      break;
+    case 5122:
+      bpe = 2;
+      Ctor = Int16Array;
+      break;
+    case 5123:
+      bpe = 2;
+      Ctor = Uint16Array;
+      break;
+    case 5125:
+      bpe = 4;
+      Ctor = Uint32Array;
+      break;
+    case 5126:
+      bpe = 4;
+      Ctor = Float32Array;
+      break;
+    default:
+      return null;
+  }
+
+  const byteLength = totalComponents * bpe;
+  if (byteOffset < 0 || byteOffset + byteLength > bin.byteLength) {
+    return null;
+  }
+
+  // Copy into a tightly-packed typed array when interleaved or unaligned;
+  // otherwise create a zero-copy view directly over `bin`.
+  const byteStride = bv.byteStride || 0;
+  let array: ArrayBufferView & {length: number};
+  if (byteStride > 0 && byteStride !== itemSize * bpe) {
+    const out = new Ctor(totalComponents);
+    const dv = new DataView(bin);
+    for (let i = 0; i < acc.count; i++) {
+      const elemBase = byteOffset + i * byteStride;
+      for (let c = 0; c < itemSize; c++) {
+        const off = elemBase + c * bpe;
+        switch (acc.componentType) {
+          case 5120:
+            out[i * itemSize + c] = dv.getInt8(off);
+            break;
+          case 5121:
+            out[i * itemSize + c] = dv.getUint8(off);
+            break;
+          case 5122:
+            out[i * itemSize + c] = dv.getInt16(off, true);
+            break;
+          case 5123:
+            out[i * itemSize + c] = dv.getUint16(off, true);
+            break;
+          case 5125:
+            out[i * itemSize + c] = dv.getUint32(off, true);
+            break;
+          default:
+            out[i * itemSize + c] = dv.getFloat32(off, true);
+            break;
+        }
+      }
+    }
+    array = out;
+  } else if (byteOffset % bpe === 0) {
+    array = new Ctor(bin, byteOffset, totalComponents);
+  } else {
+    array = new Ctor(bin.slice(byteOffset, byteOffset + byteLength));
+  }
+
+  return {array, itemSize, normalized: Boolean(acc.normalized)};
+}
+
+function createTextureFromGltfImage(
+  // tslint:disable-next-line:no-any
+  gltf: any,
+  bin: ArrayBuffer,
+  textureIndex: number,
+  // tslint:disable-next-line:no-any
+  THREE: any,
+  options?: HydrateOptions,
+  // tslint:disable-next-line:no-any
+): any {
+  const texDef = gltf?.textures?.[textureIndex];
+  if (!texDef || typeof texDef.source !== 'number') return null;
+  const imgDef = gltf?.images?.[texDef.source];
+  if (!imgDef) return null;
+
+  let uri: string | undefined;
+  let bytes: Uint8Array | undefined;
+  const mimeType: string = imgDef.mimeType || 'image/png';
+
+  if (typeof imgDef.uri === 'string' && imgDef.uri.startsWith('data:image/')) {
+    uri = imgDef.uri;
+  } else if (typeof imgDef.bufferView === 'number') {
+    const bv = gltf?.bufferViews?.[imgDef.bufferView];
+    if (bv) {
+      const off = bv.byteOffset || 0;
+      const len = bv.byteLength || 0;
+      if (off >= 0 && off + len <= bin.byteLength) {
+        bytes = new Uint8Array(bin, off, len);
+      }
+    }
+  } else {
+    // Reject non-data external image URIs to preserve sandbox network isolation.
+    return null;
+  }
+
+  if (options?.decodeTexture) {
+    return options.decodeTexture({uri, bytes, mimeType}, THREE);
+  }
+
+  // Browser path: decode via Image or Blob URL into standard `THREE.Texture`.
+  const texture = new THREE.Texture();
+  texture.flipY = false;
+  if (typeof Image !== 'undefined') {
+    const img = new Image();
+    let blobUrl: string | null = null;
+    img.onload = () => {
+      texture.image = img;
+      texture.needsUpdate = true;
+      if (blobUrl && typeof URL !== 'undefined') {
+        URL.revokeObjectURL(blobUrl);
+        blobUrl = null;
+      }
+    };
+    if (uri) {
+      img.src = uri;
+    } else if (bytes && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      blobUrl = URL.createObjectURL(new Blob([copy], {type: mimeType}));
+      img.src = blobUrl;
+    }
+  } else {
+    // Headless Node path: retain raw metadata on `userData` for inspection/testing.
+    texture.userData = {mimeType, byteLength: bytes?.byteLength ?? uri?.length ?? 0};
+  }
+
+  const sampler =
+    typeof texDef.sampler === 'number' ? gltf?.samplers?.[texDef.sampler] : null;
+  if (sampler && THREE.RepeatWrapping !== undefined) {
+    const mapWrap = (w?: number) =>
+      w === 33071
+        ? THREE.ClampToEdgeWrapping
+        : w === 33648
+          ? THREE.MirroredRepeatWrapping
+          : THREE.RepeatWrapping;
+    texture.wrapS = mapWrap(sampler.wrapS);
+    texture.wrapT = mapWrap(sampler.wrapT);
+  }
+  return texture;
+}
+
+/**
+ * Reconstructs validated `GLBData` (or binary `.glb` bytes) into standard
+ * upstream Three.js scene objects with deterministic `dispose()`.
+ */
+export function hydrateGLBDataToThree(
+  input: GLBData | ArrayBuffer | ArrayBufferView,
+  // tslint:disable-next-line:no-any
+  THREE: any,
+  options?: HydrateOptions,
+): HydratedThreeScene {
+  const glbData = toGLBData(input);
+  const {gltf, bin} = glbData;
+
+  // Track every GPU resource we allocate so `dispose()` is 100% leak-free.
+  // tslint:disable-next-line:no-any
+  const ownedGeometries: any[] = [];
+  // tslint:disable-next-line:no-any
+  const ownedMaterials: any[] = [];
+  // tslint:disable-next-line:no-any
+  const ownedTextures: any[] = [];
+  // tslint:disable-next-line:no-any
+  const ownedInstancedMeshes: any[] = [];
+
+  // 1. Textures (cached by glTF texture index)
+  // tslint:disable-next-line:no-any
+  const textureCache = new Map<number, any>();
+  const getTexture = (texInfo: {index?: number} | undefined, isColor: boolean) => {
+    if (!texInfo || typeof texInfo.index !== 'number') return null;
+    let tex = textureCache.get(texInfo.index);
+    if (!tex) {
+      tex = createTextureFromGltfImage(gltf, bin, texInfo.index, THREE, options);
+      if (tex) {
+        if (isColor && THREE.SRGBColorSpace && 'colorSpace' in tex) {
+          tex.colorSpace = THREE.SRGBColorSpace;
+        }
+        textureCache.set(texInfo.index, tex);
+        ownedTextures.push(tex);
+      }
+    }
+    if (tex) {
+      const xform = materialTextureTransform(texInfo);
+      if (xform) {
+        tex.offset?.set?.(xform.offset[0], xform.offset[1]);
+        tex.repeat?.set?.(xform.scale[0], xform.scale[1]);
+        if (typeof xform.rotation === 'number') tex.rotation = xform.rotation;
+      }
+    }
+    return tex;
+  };
+
+  // 2. Materials (1:1 with `gltf.materials`)
+  // tslint:disable-next-line:no-any
+  const materials: any[] = [];
+  const rawMaterials = Array.isArray(gltf?.materials) ? gltf.materials : [];
+  for (let i = 0; i < rawMaterials.length; i++) {
+    const gm = rawMaterials[i] || {};
+    const pbr = gm.pbrMetallicRoughness || {};
+    const ext = gm.extensions || {};
+    const usePhysical = Boolean(
+      THREE.MeshPhysicalMaterial &&
+        (ext.KHR_materials_clearcoat ||
+          ext.KHR_materials_transmission ||
+          ext.KHR_materials_ior ||
+          ext.KHR_materials_sheen ||
+          ext.KHR_materials_iridescence),
+    );
+    const MatCtor = usePhysical
+      ? THREE.MeshPhysicalMaterial
+      : THREE.MeshStandardMaterial;
+
+    // tslint:disable-next-line:no-any
+    const params: Record<string, any> = {
+      name: gm.name || '',
+      metalness: typeof pbr.metallicFactor === 'number' ? pbr.metallicFactor : 1,
+      roughness: typeof pbr.roughnessFactor === 'number' ? pbr.roughnessFactor : 1,
+      side: gm.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+    };
+
+    if (Array.isArray(pbr.baseColorFactor) && pbr.baseColorFactor.length >= 3) {
+      params.color = new THREE.Color().setRGB(
+        pbr.baseColorFactor[0],
+        pbr.baseColorFactor[1],
+        pbr.baseColorFactor[2],
+      );
+      if (pbr.baseColorFactor.length >= 4 && pbr.baseColorFactor[3] < 1) {
+        params.opacity = pbr.baseColorFactor[3];
+      }
+    }
+    if (gm.alphaMode === 'BLEND') {
+      params.transparent = true;
+    } else if (gm.alphaMode === 'MASK') {
+      params.alphaTest = typeof gm.alphaCutoff === 'number' ? gm.alphaCutoff : 0.5;
+    }
+    if (Array.isArray(gm.emissiveFactor) && gm.emissiveFactor.length >= 3) {
+      params.emissive = new THREE.Color().setRGB(
+        gm.emissiveFactor[0],
+        gm.emissiveFactor[1],
+        gm.emissiveFactor[2],
+      );
+      if (typeof ext.KHR_materials_emissive_strength?.emissiveStrength === 'number') {
+        params.emissiveIntensity =
+          ext.KHR_materials_emissive_strength.emissiveStrength;
+      }
+    }
+
+    const baseMap = getTexture(pbr.baseColorTexture, true);
+    if (baseMap) params.map = baseMap;
+    const mrMap = getTexture(pbr.metallicRoughnessTexture, false);
+    if (mrMap) {
+      params.metalnessMap = mrMap;
+      params.roughnessMap = mrMap;
+    }
+    const normalMap = getTexture(gm.normalTexture, false);
+    if (normalMap) params.normalMap = normalMap;
+    const emissiveMap = getTexture(gm.emissiveTexture, true);
+    if (emissiveMap) params.emissiveMap = emissiveMap;
+
+    if (usePhysical) {
+      if (ext.KHR_materials_clearcoat) {
+        params.clearcoat = ext.KHR_materials_clearcoat.clearcoatFactor ?? 0;
+        params.clearcoatRoughness =
+          ext.KHR_materials_clearcoat.clearcoatRoughnessFactor ?? 0;
+      }
+      if (ext.KHR_materials_transmission) {
+        params.transmission =
+          ext.KHR_materials_transmission.transmissionFactor ?? 0;
+      }
+      if (ext.KHR_materials_ior && typeof ext.KHR_materials_ior.ior === 'number') {
+        params.ior = ext.KHR_materials_ior.ior;
+      }
+      if (ext.KHR_materials_sheen) {
+        params.sheen = 1;
+        params.sheenRoughness = ext.KHR_materials_sheen.sheenRoughnessFactor ?? 0;
+      }
+      if (ext.KHR_materials_iridescence) {
+        params.iridescence =
+          ext.KHR_materials_iridescence.iridescenceFactor ?? 0;
+      }
+    }
+
+    const mat = new MatCtor(params);
+    if (gm.extras && typeof gm.extras === 'object') {
+      mat.userData = {...gm.extras};
+    }
+    materials.push(mat);
+    ownedMaterials.push(mat);
+  }
+
+  let defaultMaterial: unknown = null;
+  const getDefaultMaterial = () => {
+    if (!defaultMaterial) {
+      defaultMaterial = new THREE.MeshStandardMaterial({
+        name: 'DefaultMaterial',
+        color: 0xcccccc,
+        metalness: 0.1,
+        roughness: 0.5,
+      });
+      ownedMaterials.push(defaultMaterial);
+    }
+    return defaultMaterial;
+  };
+
+  // 3. Primitive -> BufferGeometry builder
+  let totalVertices = 0;
+  let totalTriangles = 0;
+  // tslint:disable-next-line:no-any
+  const buildPrimitiveGeometry = (prim: any) => {
+    const geom = new THREE.BufferGeometry();
+    const attrs = prim?.attributes || {};
+    const attrMap: ReadonlyArray<[string, string]> = [
+      ['POSITION', 'position'],
+      ['NORMAL', 'normal'],
+      ['TEXCOORD_0', 'uv'],
+      ['TEXCOORD_1', 'uv1'],
+      ['COLOR_0', 'color'],
+      ['TANGENT', 'tangent'],
+    ];
+    let hasVertexColors = false;
+    let hasNormals = false;
+    for (const [gltfAttr, threeAttr] of attrMap) {
+      if (typeof attrs[gltfAttr] !== 'number') continue;
+      const data = readTypedAccessor(gltf, bin, attrs[gltfAttr]);
+      if (!data) continue;
+      geom.setAttribute(
+        threeAttr,
+        new THREE.BufferAttribute(data.array, data.itemSize, data.normalized),
+      );
+      if (gltfAttr === 'POSITION') {
+        totalVertices += Math.floor(data.array.length / data.itemSize);
+      } else if (gltfAttr === 'NORMAL') {
+        hasNormals = true;
+      } else if (gltfAttr === 'COLOR_0') {
+        hasVertexColors = true;
+      }
+    }
+    if (typeof prim?.indices === 'number') {
+      const idxData = readTypedAccessor(gltf, bin, prim.indices);
+      if (idxData) {
+        geom.setIndex(new THREE.BufferAttribute(idxData.array, 1));
+        if ((prim.mode ?? 4) === 4) {
+          totalTriangles += Math.floor(idxData.array.length / 3);
+        }
+      }
+    } else if ((prim?.mode ?? 4) === 4) {
+      const pos = geom.getAttribute('position');
+      if (pos) totalTriangles += Math.floor(pos.count / 3);
+    }
+    if (!hasNormals && (prim?.mode ?? 4) === 4 && typeof geom.computeVertexNormals === 'function') {
+      geom.computeVertexNormals();
+    }
+    ownedGeometries.push(geom);
+    return {geom, hasVertexColors};
+  };
+
+  // 4. Nodes (1:1 with `gltf.nodes`)
+  // tslint:disable-next-line:no-any
+  const nodes: any[] = [];
+  // tslint:disable-next-line:no-any
+  const nodesByName = new Map<string, any>();
+  // tslint:disable-next-line:no-any
+  const cameras: any[] = [];
+  const rawNodes = Array.isArray(gltf?.nodes) ? gltf.nodes : [];
+  const rawMeshes = Array.isArray(gltf?.meshes) ? gltf.meshes : [];
+  let meshObjectCount = 0;
+
+  for (let i = 0; i < rawNodes.length; i++) {
+    const gn = rawNodes[i] || {};
+    // tslint:disable-next-line:no-any
+    let obj: any;
+
+    const instExt = gn.extensions?.EXT_mesh_gpu_instancing;
+    if (typeof gn.mesh === 'number' && rawMeshes[gn.mesh]) {
+      const gMesh = rawMeshes[gn.mesh];
+      const prims = Array.isArray(gMesh.primitives) ? gMesh.primitives : [];
+
+      const createPrimObj = (
+        // tslint:disable-next-line:no-any
+        prim: any,
+      ) => {
+        const {geom, hasVertexColors} = buildPrimitiveGeometry(prim);
+        let mat =
+          typeof prim.material === 'number' && materials[prim.material]
+            ? materials[prim.material]
+            : getDefaultMaterial();
+        if (hasVertexColors && !mat.vertexColors) {
+          mat = mat.clone();
+          mat.vertexColors = true;
+          ownedMaterials.push(mat);
+        }
+        const mode = prim.mode ?? 4;
+
+        if (instExt?.attributes && typeof THREE.InstancedMesh === 'function' && mode === 4) {
+          const tAcc =
+            typeof instExt.attributes.TRANSLATION === 'number'
+              ? readTypedAccessor(gltf, bin, instExt.attributes.TRANSLATION)
+              : null;
+          const rAcc =
+            typeof instExt.attributes.ROTATION === 'number'
+              ? readTypedAccessor(gltf, bin, instExt.attributes.ROTATION)
+              : null;
+          const sAcc =
+            typeof instExt.attributes.SCALE === 'number'
+              ? readTypedAccessor(gltf, bin, instExt.attributes.SCALE)
+              : null;
+          const cAcc =
+            typeof instExt.attributes._COLOR_0 === 'number'
+              ? readTypedAccessor(gltf, bin, instExt.attributes._COLOR_0)
+              : null;
+          const count = tAcc
+            ? Math.floor(tAcc.array.length / 3)
+            : rAcc
+              ? Math.floor(rAcc.array.length / 4)
+              : sAcc
+                ? Math.floor(sAcc.array.length / 3)
+                : 0;
+          const inst = new THREE.InstancedMesh(geom, mat, count);
+          const pos = new THREE.Vector3();
+          const quat = new THREE.Quaternion();
+          const scl = new THREE.Vector3(1, 1, 1);
+          const m4 = new THREE.Matrix4();
+          const col = new THREE.Color();
+          for (let k = 0; k < count; k++) {
+            if (tAcc) {
+              const a = tAcc.array as Float32Array;
+              pos.set(a[k * 3], a[k * 3 + 1], a[k * 3 + 2]);
+            } else {
+              pos.set(0, 0, 0);
+            }
+            if (rAcc) {
+              const a = rAcc.array as Float32Array;
+              quat.set(a[k * 4], a[k * 4 + 1], a[k * 4 + 2], a[k * 4 + 3]);
+            } else {
+              quat.identity();
+            }
+            if (sAcc) {
+              const a = sAcc.array as Float32Array;
+              scl.set(a[k * 3], a[k * 3 + 1], a[k * 3 + 2]);
+            } else {
+              scl.set(1, 1, 1);
+            }
+            m4.compose(pos, quat, scl);
+            inst.setMatrixAt(k, m4);
+            if (cAcc && typeof inst.setColorAt === 'function') {
+              const a = cAcc.array as Float32Array;
+              const stride = cAcc.itemSize;
+              col.setRGB(a[k * stride], a[k * stride + 1], a[k * stride + 2]);
+              inst.setColorAt(k, col);
+            }
+          }
+          if (inst.instanceMatrix) inst.instanceMatrix.needsUpdate = true;
+          if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+          ownedInstancedMeshes.push(inst);
+          meshObjectCount++;
+          return inst;
+        }
+
+        meshObjectCount++;
+        if (mode === 0 && THREE.Points) {
+          const ptsMat = new THREE.PointsMaterial({
+            color: mat.color ? mat.color.clone() : 0xffffff,
+            size: 0.05,
+          });
+          ownedMaterials.push(ptsMat);
+          return new THREE.Points(geom, ptsMat);
+        }
+        if ((mode === 1 || mode === 3) && THREE.Line && THREE.LineSegments) {
+          const lineMat = new THREE.LineBasicMaterial({
+            color: mat.color ? mat.color.clone() : 0xffffff,
+          });
+          ownedMaterials.push(lineMat);
+          return mode === 1
+            ? new THREE.LineSegments(geom, lineMat)
+            : new THREE.Line(geom, lineMat);
+        }
+        return new THREE.Mesh(geom, mat);
+      };
+
+      if (prims.length === 1) {
+        obj = createPrimObj(prims[0]);
+      } else {
+        obj = new THREE.Group();
+        for (const p of prims) {
+          obj.add(createPrimObj(p));
+        }
+      }
+    } else if (typeof gn.camera === 'number' && gltf?.cameras?.[gn.camera]) {
+      const camDef = gltf.cameras[gn.camera];
+      if (camDef.type === 'perspective' && camDef.perspective && THREE.PerspectiveCamera) {
+        const p = camDef.perspective;
+        obj = new THREE.PerspectiveCamera(
+          ((p.yfov || Math.PI / 3) * 180) / Math.PI,
+          p.aspectRatio || 1,
+          p.znear || 0.1,
+          p.zfar || 1000,
+        );
+        cameras.push(obj);
+      } else {
+        obj = new THREE.Group();
+      }
+    } else {
+      obj = new THREE.Group();
+    }
+
+    obj.name = gn.name || '';
+    if (Array.isArray(gn.matrix) && gn.matrix.length === 16) {
+      const m4 = new THREE.Matrix4().fromArray(gn.matrix);
+      m4.decompose(obj.position, obj.quaternion, obj.scale);
+    } else {
+      if (Array.isArray(gn.translation) && gn.translation.length >= 3) {
+        obj.position.set(gn.translation[0], gn.translation[1], gn.translation[2]);
+      }
+      if (Array.isArray(gn.rotation) && gn.rotation.length >= 4) {
+        obj.quaternion.set(
+          gn.rotation[0],
+          gn.rotation[1],
+          gn.rotation[2],
+          gn.rotation[3],
+        );
+      }
+      if (Array.isArray(gn.scale) && gn.scale.length >= 3) {
+        obj.scale.set(gn.scale[0], gn.scale[1], gn.scale[2]);
+      }
+    }
+
+    const vis =
+      gn.extensions?.KHR_node_visibility?.visible ?? gn.visible ?? true;
+    obj.visible = Boolean(vis);
+
+    // Preserve semantic identities and safe structured metadata.
+    obj.userData = {
+      ...(gn.extras && typeof gn.extras === 'object' ? gn.extras : {}),
+      gltfNodeIndex: i,
+      ...(obj.name ? {semanticId: obj.name} : {}),
+    };
+
+    nodes.push(obj);
+    if (obj.name && !nodesByName.has(obj.name)) {
+      nodesByName.set(obj.name, obj);
+    }
+  }
+
+  // Wire parent-child hierarchy.
+  const hasParent = new Uint8Array(nodes.length);
+  for (let i = 0; i < rawNodes.length; i++) {
+    const children = rawNodes[i]?.children;
+    if (!Array.isArray(children)) continue;
+    for (const cIdx of children) {
+      if (
+        typeof cIdx === 'number' &&
+        cIdx >= 0 &&
+        cIdx < nodes.length &&
+        cIdx !== i &&
+        !hasParent[cIdx]
+      ) {
+        hasParent[cIdx] = 1;
+        nodes[i].add(nodes[cIdx]);
+      }
+    }
+  }
+
+  const root = new THREE.Group();
+  root.name = gltf?.scenes?.[gltf?.scene ?? 0]?.name || 'SandboxedScene';
+
+  const sceneRoots: number[] = Array.isArray(
+    gltf?.scenes?.[gltf?.scene ?? 0]?.nodes,
+  )
+    ? gltf.scenes[gltf.scene ?? 0].nodes
+    : [];
+  if (sceneRoots.length > 0) {
+    for (const rIdx of sceneRoots) {
+      if (typeof rIdx === 'number' && nodes[rIdx]) {
+        root.add(nodes[rIdx]);
+      }
+    }
+  } else {
+    for (let i = 0; i < nodes.length; i++) {
+      if (!hasParent[i]) root.add(nodes[i]);
+    }
+  }
+
+  // 5. Lights (`KHR_lights_punctual` or pre-extracted `glbData.lights`)
+  // tslint:disable-next-line:no-any
+  const lights: any[] = [];
+  const lightDefs =
+    glbData.lights && glbData.lights.length > 0
+      ? glbData.lights
+      : extractKhrLights(gltf);
+  for (const ld of lightDefs) {
+    const color = new THREE.Color().setRGB(
+      ld.color[0] ?? 1,
+      ld.color[1] ?? 1,
+      ld.color[2] ?? 1,
+    );
+    // tslint:disable-next-line:no-any
+    let light: any = null;
+    if (ld.type === 'ambient' && THREE.AmbientLight) {
+      light = new THREE.AmbientLight(color, ld.intensity);
+    } else if (ld.type === 'directional' && THREE.DirectionalLight) {
+      light = new THREE.DirectionalLight(color, ld.intensity);
+      if (ld.position) {
+        light.position.set(ld.position[0], ld.position[1], ld.position[2]);
+      } else if (ld.direction) {
+        light.position.set(-ld.direction[0] * 10, -ld.direction[1] * 10, -ld.direction[2] * 10);
+      }
+    } else if (ld.type === 'point' && THREE.PointLight) {
+      light = new THREE.PointLight(color, ld.intensity, ld.range ?? 0);
+      if (ld.position) {
+        light.position.set(ld.position[0], ld.position[1], ld.position[2]);
+      }
+    } else if (ld.type === 'spot' && THREE.SpotLight) {
+      light = new THREE.SpotLight(
+        color,
+        ld.intensity,
+        ld.range ?? 0,
+        ld.outerConeAngle ?? Math.PI / 4,
+      );
+      if (ld.position) {
+        light.position.set(ld.position[0], ld.position[1], ld.position[2]);
+      }
+    }
+    if (light) {
+      if (ld.name) light.name = ld.name;
+      if (ld.shadow?.cast) light.castShadow = true;
+      root.add(light);
+      lights.push(light);
+    }
+  }
+
+  // 6. Animations (`gltf.animations` -> `THREE.AnimationClip`)
+  // tslint:disable-next-line:no-any
+  const animations: any[] = [];
+  if (Array.isArray(gltf?.animations) && THREE.AnimationClip) {
+    for (let aIdx = 0; aIdx < gltf.animations.length; aIdx++) {
+      const ga = gltf.animations[aIdx];
+      // tslint:disable-next-line:no-any
+      const tracks: any[] = [];
+      for (const ch of ga?.channels || []) {
+        const sampler = ga?.samplers?.[ch?.sampler];
+        const targetNodeIdx = ch?.target?.node;
+        const path = ch?.target?.path;
+        if (
+          !sampler ||
+          typeof targetNodeIdx !== 'number' ||
+          !nodes[targetNodeIdx]
+        ) {
+          continue;
+        }
+        const timesAcc = readTypedAccessor(gltf, bin, sampler.input);
+        const valsAcc = readTypedAccessor(gltf, bin, sampler.output);
+        if (!timesAcc || !valsAcc) continue;
+
+        // Ensure target node has a deterministic name so PropertyBinding resolves.
+        const targetObj = nodes[targetNodeIdx];
+        if (!targetObj.name) {
+          targetObj.name = `__tl_node_${targetNodeIdx}`;
+        }
+        const times =
+          timesAcc.array instanceof Float32Array
+            ? timesAcc.array
+            : Float32Array.from(timesAcc.array as unknown as ArrayLike<number>);
+        const vals =
+          valsAcc.array instanceof Float32Array
+            ? valsAcc.array
+            : Float32Array.from(valsAcc.array as unknown as ArrayLike<number>);
+
+        if (path === 'translation' && THREE.VectorKeyframeTrack) {
+          tracks.push(
+            new THREE.VectorKeyframeTrack(
+              `${targetObj.name}.position`,
+              times,
+              vals,
+            ),
+          );
+        } else if (path === 'scale' && THREE.VectorKeyframeTrack) {
+          tracks.push(
+            new THREE.VectorKeyframeTrack(
+              `${targetObj.name}.scale`,
+              times,
+              vals,
+            ),
+          );
+        } else if (path === 'rotation' && THREE.QuaternionKeyframeTrack) {
+          tracks.push(
+            new THREE.QuaternionKeyframeTrack(
+              `${targetObj.name}.quaternion`,
+              times,
+              vals,
+            ),
+          );
+        }
+      }
+      if (tracks.length > 0) {
+        animations.push(
+          new THREE.AnimationClip(ga.name || `Clip_${aIdx}`, -1, tracks),
+        );
+      }
+    }
+  }
+
+  // 7. Interactive behavior graph (`KHR_interactivity`)
+  const interactivity = createThreeInteractivityRuntime({
+    gltf,
+    nodes,
+    materials,
+    root,
+    animations,
+    THREE,
+  });
+  if (interactivity && options?.autoStartInteractivity !== false) {
+    interactivity.start();
+  }
+
+  let disposed = false;
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    interactivity?.dispose();
+    for (const inst of ownedInstancedMeshes) {
+      inst.dispose?.();
+    }
+    for (const geom of ownedGeometries) {
+      geom.dispose?.();
+    }
+    for (const mat of ownedMaterials) {
+      mat.dispose?.();
+    }
+    for (const tex of ownedTextures) {
+      tex.dispose?.();
+    }
+    ownedInstancedMeshes.length = 0;
+    ownedGeometries.length = 0;
+    ownedMaterials.length = 0;
+    ownedTextures.length = 0;
+    root.clear?.();
+  };
+
+  return {
+    scene: root,
+    nodes,
+    nodesByName,
+    materials,
+    lights,
+    cameras,
+    animations,
+    interactivity,
+    glbData,
+    stats: {
+      nodeCount: nodes.length,
+      meshCount: meshObjectCount,
+      geometryCount: ownedGeometries.length,
+      materialCount: ownedMaterials.length,
+      textureCount: ownedTextures.length,
+      lightCount: lights.length,
+      animationCount: animations.length,
+      vertexCount: totalVertices,
+      triangleCount: totalTriangles,
+      hasInteractivity: interactivity !== null,
+    },
+    dispose,
+  };
+}

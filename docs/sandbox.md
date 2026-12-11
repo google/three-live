@@ -1,0 +1,165 @@
+# Sandboxing untrusted Three.js in your own app (`three-live/sandbox`, `three-live/r3f`)
+
+Three-Live's sandbox, behavior runtime, and semantic editing work without
+`<three-live>`. Use them when you already render with Three.js, React Three
+Fiber, Drei, or your own engine, and you need to run code you don't trust:
+scenes written by an LLM, by your users, or fetched from somewhere else.
+
+The untrusted script runs in a locked-down Web Worker (or an opaque-origin
+iframe plus Worker). What comes back is plain, validated data (a glTF
+descriptor and a binary buffer). Your page rebuilds that into ordinary
+`THREE.Object3D`s with *your* copy of `three`, so the result is a normal scene
+graph you can add to any `THREE.Scene` or R3F `<Canvas>`.
+
+| Package | Runs on | Gzip |
+| :--- | :--- | ---: |
+| `three-live/sandbox` (`three-live-sandbox.min.js`) | Main thread. Bundles no `three`, `ThreeJsView`, or `<three-live>`. | `< 34 KB` |
+| `three-live/r3f` (`three-live-r3f.min.js`) | Main thread, React. Peer deps: `react`, `three`, `@react-three/fiber`. | `< 33 KB` |
+| `three-live/sandbox-engine.min.js` | Inside the sandbox Worker only (headless Three.js r171 + exporters). | `< 140 KB` |
+| `three-live/three-live-sandbox.html` | Only for `mode: 'iframe'`. | — |
+
+## Serve the engine
+
+The Worker loads the authoring engine from a URL. Serve
+`three-live-sandbox-engine.min.js` (and `three-live-sandbox.html` if you use
+iframe mode) from your origin and point the sandbox at them:
+
+```ts
+import engineUrl from 'three-live/sandbox-engine.min.js?url'; // Vite
+const sandbox = new ThreeLiveSandbox({engineSrc: engineUrl});
+```
+
+Without a bundler, `new URL('./three-live-sandbox-engine.min.js', import.meta.url).href`
+works too. Inline-engine hosts (opaque origins, strict CSP without
+`worker-src https:`) can call `setSandboxEngineSource(text)` instead.
+
+## Plain Three.js
+
+```ts
+import * as THREE from 'three';
+import {ThreeLiveSandbox} from 'three-live/sandbox';
+
+const sandbox = new ThreeLiveSandbox({engineSrc, mode: 'worker'});
+const generated = await sandbox.compileToThree(llmCode, THREE);
+scene.add(generated.scene);
+
+// Clicks drive KHR_interactivity (`userData.interactivity` in the script).
+const [hit] = raycaster.intersectObject(generated.scene, true);
+if (hit) generated.interactivity?.select(hit);
+
+renderer.setAnimationLoop(() => {
+  generated.interactivity?.tick(clock.getDelta());
+  renderer.render(scene, camera);
+});
+
+// Later: replace it, and free every GPU resource it created.
+scene.remove(generated.scene);
+generated.dispose();
+```
+
+`compileToThree` returns:
+
+- `scene`: a `THREE.Group`.
+- `nodes` / `nodesByName`: one `Object3D` per glTF node. Each one has
+  `userData.gltfNodeIndex` and `userData.semanticId` (the node name), plus the
+  script's `userData` (for example `userData.xr`).
+- `materials`, `lights`, `cameras`, `animations` (`THREE.AnimationClip`).
+- `interactivity`: a `ThreeInteractivityRuntime`, or `null` if the scene has no
+  behavior graph.
+- `glbData`: the validated data, for export or further edits.
+- `stats` and `dispose()`.
+
+## React Three Fiber
+
+```tsx
+import * as React from 'react';
+import * as THREE from 'three';
+import {Canvas, useFrame} from '@react-three/fiber';
+import {Environment, OrbitControls} from '@react-three/drei';
+import {createR3FAdapter} from 'three-live/r3f';
+
+const {SandboxedScene, useSandboxedScene} =
+    createR3FAdapter({React, THREE, r3f: {useFrame}});
+
+export function Preview({code}: {code: string}) {
+  return (
+    <Canvas camera={{position: [3, 2, 4]}}>
+      <Environment preset="studio" />
+      <OrbitControls makeDefault />
+      <SandboxedScene
+        code={code}
+        engineSrc={engineUrl}
+        onError={(e) => console.warn('Rejected:', e.message)}
+      />
+    </Canvas>
+  );
+}
+```
+
+You pass in `React`, `THREE`, and `useFrame` so the adapter always uses your
+app's copies (no duplicate React or Three.js). When `code` changes, the adapter
+cancels any compile still running, swaps in the new scene, and disposes the old
+one. It also drives the behavior graph from `useFrame` and routes `onClick` to
+`interactivity.select`. Use `useSandboxedScene(code, options)` when you want
+`status`, `error`, `compileMs`, `stats`, or `editNode` yourself.
+
+## Editing one part of a scene
+
+`editNode` compiles a replacement in the sandbox, splices it into the current
+scene with the same constraint grading as `three-live/edits`, and returns a new
+hydrated scene:
+
+```ts
+const {scene: next, receipt} = await sandbox.editNode(generated, {
+  target: 'TableTop',
+  replacementScript: newTableCode,
+  preserveTransform: true,
+  constraints: {preserveHeight: {tolerance: 0.05}},
+}, THREE);
+// receipt.constraints -> [{name: 'preserveHeight', passed: true}]
+scene.remove(generated.scene);
+generated.dispose();
+scene.add(next.scene);
+```
+
+## Transfer formats
+
+| `transfer` | Worker sends | Host does | Use when |
+| :--- | :--- | :--- | :--- |
+| `'structured'` (default here) | glTF JSON + transferred `bin` `ArrayBuffer` | sanitize JSON, view `bin` directly | You hydrate into your own scene graph. |
+| `'glb'` | one `.glb` `ArrayBuffer` | parse GLB | You also want the `.glb` (download, cache, `GLTFLoader`). |
+
+Measured with real Three.js (serialize + transfer prep + hydrate, Node 24):
+0.5 ms vs 0.9 ms for a 5-mesh scene, and 2.9 ms vs 7.2 ms for 100 meshes.
+
+> [!NOTE]
+> The GLB exporter only writes `KHR_lights_punctual` when at least one light
+> casts shadows (otherwise `<three-live>` keeps its studio lighting).
+> `'structured'` always carries the script's lights, so `lights` can differ
+> between the two modes.
+
+## Security model
+
+The boundary doesn't depend on the renderer:
+
+- Scripts run only in a dedicated Worker, or a Worker inside a
+  `sandbox="allow-scripts"` iframe with `connect-src 'none'`. Network, storage,
+  workers, WebAssembly, and timers with fine resolution are revoked on `self`
+  and up its prototype chain. Script size, wall-clock time, and concurrent
+  sandboxes are capped.
+- Messages are accepted only with the per-run nonce. `'structured'` payloads
+  are deep-copied by `sanitizeSandboxJson` into null-prototype objects, dropping
+  `__proto__` / `constructor` / `prototype` keys and anything that isn't plain
+  data, with depth and size limits. The binary buffer, node count, and mesh
+  count are capped.
+- Nothing executable crosses back: no functions, no `ShaderMaterial` GLSL, no
+  prototypes. Images are accepted only as embedded buffers or `data:image/`
+  URIs; external image URLs are dropped.
+- Behaviors run in `InteractivityVM`, which isn't Turing-complete, has step,
+  tween, and delay budgets, and only writes allowlisted glTF pointers.
+
+## Multiple scenes
+
+Each compile gets a fresh Worker and nonce, and each hydrated scene owns its own
+resources and behavior VM. You can mount several sandboxed scenes in one
+`THREE.Scene`, and select, tick, or dispose each one independently.

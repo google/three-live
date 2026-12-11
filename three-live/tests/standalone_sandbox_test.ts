@@ -1,0 +1,586 @@
+/**
+ * @license
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * @fileoverview End-to-end verification of the standalone renderer-independent
+ * sandbox (`three-live/sandbox`), Three.js hydrator (`three-hydrate.ts`),
+ * `KHR_interactivity` Three.js bridge (`three-interactivity.ts`), semantic
+ * node editing (`editNode`), security boundaries, resource disposal, multi-scene
+ * isolation, and React Three Fiber adapter (`three-live/r3f`).
+ */
+
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+
+// Real upstream Three.js (aliased by scripts/build.js to three@0.171.0).
+import * as THREE from 'three';
+
+import {createR3FAdapter} from '../src/r3f';
+import {
+  buildSandboxWorkerSource,
+  hydrateGLBDataToThree,
+  sanitizeSandboxJson,
+  type ScriptExecutionCallbacks,
+  type ScriptExecutionOptions,
+  type ScriptRunner,
+  ThreeLiveSandbox,
+  validateSandboxWorkerMessage,
+} from '../src/sandbox';
+import THREE_AUTHOR, {setSandboxEngineSource} from '../src/three-author';
+
+/**
+ * Creates a real isolated-realm `ScriptRunner` that evaluates
+ * `buildSandboxWorkerSource(...)` inside a Node `vm.Context` with `THREE`
+ * pre-installed (mirroring `three-live`'s real Worker bootstrap and
+ * `validateSandboxWorkerMessage` boundary).
+ */
+function createVmSandboxRunner(): ScriptRunner {
+  return {
+    async execute(
+      script: string,
+      _sandbox: string,
+      callbacks: ScriptExecutionCallbacks,
+      options?: ScriptExecutionOptions,
+    ) {
+      const nonce = 'test-nonce-' + Math.random().toString(16).slice(2);
+      const workerSource = buildSandboxWorkerSource(
+        'inline:three-live-bundle',
+        nonce,
+        {
+          allowClientScripts: options?.allowClientScripts ?? true,
+          inlineEngineSource: '/* inline engine provided via context */',
+          transferMode: options?.transferMode,
+        },
+      );
+
+      let onMessageHandler: ((e: {data: unknown}) => void) | null = null;
+      let terminated = false;
+
+      const hostReceive = (rawMsg: unknown) => {
+        if (terminated) return;
+        const validated = validateSandboxWorkerMessage(rawMsg, nonce);
+        if (!validated) return;
+        if (validated.type === 'READY') {
+          onMessageHandler?.({
+            data: {
+              type: 'EXECUTE',
+              nonce,
+              script,
+              texturePack: options?.texturePack ?? null,
+            },
+          });
+        } else if (validated.type === '3D_MODEL_READY') {
+          callbacks.onModelReady(validated.payload);
+        } else if (validated.type === 'ERROR') {
+          terminated = true;
+          callbacks.onError?.(new Error(validated.message));
+        } else if (validated.type === 'DONE') {
+          terminated = true;
+        }
+      };
+
+      // Simulate DedicatedWorkerGlobalScope prototype chain to verify lockProto.
+      const workerProto = {
+        fetch: () => {
+          throw new Error('SHOULD_BE_REVOKED');
+        },
+        WebSocket: function () {},
+        importScripts: () => {},
+        postMessage: (msg: unknown) => hostReceive(msg),
+      };
+      const workerGlobal = Object.create(workerProto);
+      workerGlobal.self = workerGlobal;
+      workerGlobal.THREE = THREE_AUTHOR;
+      workerGlobal.postMessage = (msg: unknown) => hostReceive(msg);
+      Object.defineProperty(workerGlobal, 'onmessage', {
+        configurable: true,
+        set(fn) {
+          onMessageHandler = fn;
+        },
+        get() {
+          return onMessageHandler;
+        },
+      });
+      // Expose standard JS builtins needed by author code.
+      workerGlobal.Uint8Array = Uint8Array;
+      workerGlobal.Float32Array = Float32Array;
+      workerGlobal.Uint16Array = Uint16Array;
+      workerGlobal.Uint32Array = Uint32Array;
+      workerGlobal.Int32Array = Int32Array;
+      workerGlobal.ArrayBuffer = ArrayBuffer;
+      workerGlobal.DataView = DataView;
+      workerGlobal.Math = Math;
+      workerGlobal.Date = Date;
+      workerGlobal.JSON = JSON;
+      workerGlobal.Object = Object;
+      workerGlobal.Array = Array;
+      workerGlobal.Map = Map;
+      workerGlobal.Set = Set;
+      workerGlobal.Promise = Promise;
+      workerGlobal.Error = Error;
+      workerGlobal.TypeError = TypeError;
+      workerGlobal.Number = Number;
+      workerGlobal.String = String;
+      workerGlobal.Boolean = Boolean;
+      workerGlobal.RegExp = RegExp;
+      workerGlobal.console = console;
+
+      const ctx = vm.createContext(workerGlobal);
+      vm.runInContext(workerSource, ctx, {timeout: 3000});
+
+      return {
+        terminate() {
+          terminated = true;
+        },
+      };
+    },
+  };
+}
+
+const INTERACTIVE_SCENE_SCRIPT = `
+  const root = new THREE.Group();
+  root.name = 'DeskAssembly';
+
+  const base = new THREE.Mesh(
+    new THREE.BoxGeometry(2, 0.2, 1),
+    new THREE.MeshStandardMaterial({
+      name: 'OakTop',
+      color: 0x8b5a2b,
+      roughness: 0.6,
+      metalness: 0.1,
+    }),
+  );
+  base.name = 'TableTop';
+  base.position.set(0, 0.75, 0);
+  base.userData.xr = { anchor: 'floor' };
+  root.add(base);
+
+  const lamp = new THREE.Mesh(
+    new THREE.SphereGeometry(0.18, 12, 8),
+    new THREE.MeshPhysicalMaterial({
+      name: 'LampShade',
+      color: 0x3366ff,
+      roughness: 0.2,
+      metalness: 0.0,
+      clearcoat: 0.8,
+    }),
+  );
+  lamp.name = 'DeskLamp';
+  lamp.position.set(0.6, 1.05, 0);
+  lamp.userData.interactivity = {
+    onSelect: [
+      { action: 'toggleTransform', property: 'translation', to: [0.6, 1.35, 0], duration: 0.2 },
+      { action: 'cycleMaterialColor', colors: [[0.2, 0.4, 1, 1], [1, 0.3, 0.2, 1]], duration: 0.1 },
+    ],
+  };
+  root.add(lamp);
+
+  // GPU instanced pins
+  const pinGeo = new THREE.CylinderGeometry(0.02, 0.02, 0.1, 6);
+  const pinMat = new THREE.MeshStandardMaterial({ name: 'BrassPin', color: 0xd4af37, metalness: 0.9, roughness: 0.2 });
+  const pins = new THREE.InstancedMesh(pinGeo, pinMat, 4);
+  pins.name = 'CornerPins';
+  const m = new THREE.Matrix4();
+  for (let i = 0; i < 4; i++) {
+    m.makeTranslation(i * 0.2 - 0.3, 0.9, 0.3);
+    pins.setMatrixAt(i, m);
+  }
+  root.add(pins);
+
+  const sun = new THREE.DirectionalLight(0xffffff, 2.0);
+  sun.name = 'KeySun';
+  sun.position.set(4, 8, 5);
+  scene.add(sun);
+
+  scene.add(root);
+`;
+
+async function run() {
+  setSandboxEngineSource('/* test */');
+  const runner = createVmSandboxRunner();
+  const sandbox = new ThreeLiveSandbox({runner, mode: 'worker'});
+
+  // -------------------------------------------------------------------------
+  // 1. Structured vs GLB transfer parity into real upstream Three.js
+  // -------------------------------------------------------------------------
+  {
+    const structuredRes = await sandbox.compile(INTERACTIVE_SCENE_SCRIPT, {
+      transfer: 'structured',
+    });
+    assert.equal(structuredRes.transfer, 'structured');
+    assert.equal(structuredRes.glbBuffer, null);
+    assert.ok(structuredRes.glbData.bin instanceof ArrayBuffer);
+    assert.ok(structuredRes.glbData.bin.byteLength > 0);
+
+    const glbRes = await sandbox.compile(INTERACTIVE_SCENE_SCRIPT, {
+      transfer: 'glb',
+    });
+    assert.equal(glbRes.transfer, 'glb');
+    assert.ok(glbRes.glbBuffer instanceof ArrayBuffer);
+    assert.ok(glbRes.glbBuffer.byteLength > 0);
+
+    const hydratedStructured = structuredRes.toThree(THREE);
+    const hydratedGlb = glbRes.toThree(THREE);
+
+    assert.ok(hydratedStructured.scene instanceof THREE.Group);
+    assert.equal(
+      hydratedStructured.stats.nodeCount,
+      hydratedGlb.stats.nodeCount,
+    );
+    assert.equal(
+      hydratedStructured.stats.vertexCount,
+      hydratedGlb.stats.vertexCount,
+    );
+    assert.equal(
+      hydratedStructured.stats.triangleCount,
+      hydratedGlb.stats.triangleCount,
+    );
+
+    // Semantic identities & real upstream Three.js classes preserved
+    const tableTop = hydratedStructured.nodesByName.get('TableTop');
+    const deskLamp = hydratedStructured.nodesByName.get('DeskLamp');
+    const cornerPins = hydratedStructured.nodesByName.get('CornerPins');
+    assert.ok(tableTop instanceof THREE.Mesh);
+    assert.ok(deskLamp instanceof THREE.Mesh);
+    assert.ok(cornerPins instanceof THREE.InstancedMesh);
+    assert.equal(cornerPins.count, 4);
+    assert.equal(tableTop.userData.semanticId, 'TableTop');
+    assert.equal(tableTop.userData.xr.anchor, 'floor');
+    assert.equal(Object.getPrototypeOf(tableTop.userData.xr), null);
+    assert.ok(deskLamp.material instanceof THREE.MeshPhysicalMaterial);
+    assert.ok(hydratedStructured.lights.length >= 1);
+    assert.ok(hydratedStructured.lights[0] instanceof THREE.DirectionalLight);
+
+    // -----------------------------------------------------------------------
+    // 2. KHR_interactivity behavior runtime on standard Three.js objects
+    // -----------------------------------------------------------------------
+    assert.ok(hydratedStructured.interactivity !== null);
+    const initialY = deskLamp.position.y;
+    assert.ok(Math.abs(initialY - 1.05) < 1e-4);
+
+    // Simulate a Three.js Raycaster click on DeskLamp
+    hydratedStructured.interactivity.select({
+      object: deskLamp,
+      point: new THREE.Vector3(0.6, 1.05, 0),
+      distance: 2.5,
+    });
+    // Advance 0.25s (> 0.2s tween duration)
+    hydratedStructured.interactivity.tick(0.25);
+    assert.ok(
+      Math.abs(deskLamp.position.y - 1.35) < 1e-3,
+      `Expected DeskLamp y=1.35 after toggleTransform, got ${deskLamp.position.y}`,
+    );
+    // Color should have cycled to [1, 0.3, 0.2]
+    assert.ok(
+      Math.abs(deskLamp.material.color.r - 1.0) < 0.02 &&
+        Math.abs(deskLamp.material.color.g - 0.3) < 0.02,
+      `Expected DeskLamp color cycled to red-orange, got (${deskLamp.material.color.r}, ${deskLamp.material.color.g}, ${deskLamp.material.color.b})`,
+    );
+
+    // Second click toggles back to 1.05
+    hydratedStructured.interactivity.select(deskLamp);
+    hydratedStructured.interactivity.tick(0.25);
+    assert.ok(Math.abs(deskLamp.position.y - 1.05) < 1e-3);
+
+    // -----------------------------------------------------------------------
+    // 3. Semantic node editing (`editNode` + constraint grading)
+    // -----------------------------------------------------------------------
+    const editRes = await sandbox.editNode(
+      hydratedStructured,
+      {
+        target: 'TableTop',
+        replacementScript: `
+          const replacement = new THREE.Mesh(
+            new THREE.BoxGeometry(2.0, 0.2, 1.0),
+            new THREE.MeshStandardMaterial({ name: 'WalnutTop', color: 0x3b2314, roughness: 0.4 }),
+          );
+          replacement.name = 'TableTop';
+          scene.add(replacement);
+        `,
+        preserveTransform: true,
+        preserveTargetName: true,
+        constraints: {preserveHeight: {tolerance: 0.05}},
+      },
+      THREE,
+    );
+    assert.equal(editRes.receipt.applied, true);
+    assert.deepEqual(editRes.receipt.targets, ['TableTop']);
+    assert.equal(editRes.receipt.constraints[0]?.passed, true);
+    const editedTable = editRes.scene.nodesByName.get('TableTop');
+    assert.ok(editedTable instanceof THREE.Object3D);
+    const editedTableMesh =
+      editedTable instanceof THREE.Mesh
+        ? editedTable
+        : editedTable.children.find((c: any) => c instanceof THREE.Mesh);
+    assert.ok(editedTableMesh instanceof THREE.Mesh);
+    assert.equal(editedTableMesh.material.name, 'WalnutTop');
+    // Unedited sibling remains intact
+    assert.ok(editRes.scene.nodesByName.get('DeskLamp') instanceof THREE.Mesh);
+
+    // -----------------------------------------------------------------------
+    // 4. Deterministic GPU resource disposal (zero leaks)
+    // -----------------------------------------------------------------------
+    let geoDisposed = 0;
+    let matDisposed = 0;
+    hydratedGlb.scene.traverse((obj: any) => {
+      if (obj.geometry) {
+        const orig = obj.geometry.dispose.bind(obj.geometry);
+        obj.geometry.dispose = () => {
+          geoDisposed++;
+          orig();
+        };
+      }
+      if (obj.material) {
+        const orig = obj.material.dispose.bind(obj.material);
+        obj.material.dispose = () => {
+          matDisposed++;
+          orig();
+        };
+      }
+    });
+    const expectedGeos = hydratedGlb.stats.geometryCount;
+    hydratedGlb.dispose();
+    assert.equal(
+      geoDisposed,
+      expectedGeos,
+      `Expected all ${expectedGeos} geometries disposed, got ${geoDisposed}`,
+    );
+    assert.ok(matDisposed >= 1, 'Expected materials disposed');
+    assert.equal(hydratedGlb.scene.children.length, 0);
+
+    hydratedStructured.dispose();
+    editRes.scene.dispose();
+  }
+
+  // -------------------------------------------------------------------------
+  // 5. Security boundary verification
+  // -------------------------------------------------------------------------
+  {
+    // 5a. Revoked worker globals (direct and prototype-chain escape)
+    await assert.rejects(
+      sandbox.compile(`
+        const f = self.fetch || Object.getPrototypeOf(self).fetch;
+        if (typeof f === 'function') throw new Error('ESCAPE_SUCCEEDED');
+        throw new Error('REVOKED_AS_EXPECTED');
+      `),
+      /REVOKED_AS_EXPECTED/,
+    );
+
+    // 5b. Prototype pollution & function stripping in structured transfer
+    const hostilePayload = {
+      type: '3D_SCENE_DATA_READY',
+      nonce: 'n1',
+      bin: new ArrayBuffer(16),
+      gltf: {
+        asset: {version: '2.0'},
+        nodes: [
+          {
+            name: 'SafeNode',
+            ['__proto__']: {polluted: true},
+            extras: {
+              evilFn: () => 'pwned',
+              nested: {constructor: {prototype: {pwned: true}}, ok: 42},
+            },
+          },
+        ],
+      },
+    };
+    const validated = validateSandboxWorkerMessage(hostilePayload, 'n1');
+    assert.ok(validated && validated.type === '3D_MODEL_READY');
+    const cleanGltf = (validated.payload as {gltf: any}).gltf;
+    assert.equal(({} as any).polluted, undefined);
+    assert.equal(cleanGltf.nodes[0].extras.evilFn, undefined);
+    assert.equal(cleanGltf.nodes[0].extras.nested.ok, 42);
+    assert.equal(cleanGltf.nodes[0].extras.nested.constructor, undefined);
+
+    // 5c. Wrong nonce rejected
+    assert.equal(validateSandboxWorkerMessage(hostilePayload, 'wrong'), null);
+
+    // 5d. Oversized binary buffer rejected
+    assert.equal(
+      validateSandboxWorkerMessage(
+        {
+          type: '3D_SCENE_DATA_READY',
+          nonce: 'n1',
+          bin: new ArrayBuffer(32 * 1024 * 1024),
+          gltf: {nodes: []},
+        },
+        'n1',
+      ),
+      null,
+    );
+
+    // 5e. Deeply nested JSON rejected by sanitizeSandboxJson
+    let deep: any = {a: 1};
+    for (let i = 0; i < 40; i++) deep = {child: deep};
+    assert.throws(() => sanitizeSandboxJson(deep), /exceeds max depth/);
+
+    // 5f. External image URLs rejected by hydrator (network isolation)
+    const externalTexScene = hydrateGLBDataToThree(
+      {
+        gltf: {
+          asset: {version: '2.0'},
+          images: [{uri: 'https://evil.example/exfil.png'}],
+          textures: [{source: 0}],
+          materials: [
+            {
+              name: 'HostileMat',
+              pbrMetallicRoughness: {baseColorTexture: {index: 0}},
+            },
+          ],
+          nodes: [],
+        },
+        bin: new ArrayBuffer(0),
+      },
+      THREE,
+    );
+    assert.equal(externalTexScene.materials[0].map, null);
+    assert.equal(externalTexScene.stats.textureCount, 0);
+    externalTexScene.dispose();
+  }
+
+  // -------------------------------------------------------------------------
+  // 6. Multiple independent scenes concurrently in one host THREE.Scene
+  // -------------------------------------------------------------------------
+  {
+    const hostScene = new THREE.Scene();
+    const [sceneA, sceneB, sceneC] = await Promise.all([
+      sandbox.compileToThree(INTERACTIVE_SCENE_SCRIPT, THREE),
+      sandbox.compileToThree(INTERACTIVE_SCENE_SCRIPT, THREE),
+      sandbox.compileToThree(INTERACTIVE_SCENE_SCRIPT, THREE),
+    ]);
+    sceneA.scene.position.set(-3, 0, 0);
+    sceneB.scene.position.set(0, 0, 0);
+    sceneC.scene.position.set(3, 0, 0);
+    hostScene.add(sceneA.scene, sceneB.scene, sceneC.scene);
+
+    // Trigger interactivity ONLY on sceneA
+    sceneA.interactivity!.select('DeskLamp');
+    sceneA.interactivity!.tick(0.25);
+    sceneB.interactivity!.tick(0.25);
+    sceneC.interactivity!.tick(0.25);
+
+    assert.ok(Math.abs(sceneA.nodesByName.get('DeskLamp').position.y - 1.35) < 1e-3);
+    assert.ok(Math.abs(sceneB.nodesByName.get('DeskLamp').position.y - 1.05) < 1e-3);
+    assert.ok(Math.abs(sceneC.nodesByName.get('DeskLamp').position.y - 1.05) < 1e-3);
+
+    // Dispose sceneB while A and C continue working cleanly
+    hostScene.remove(sceneB.scene);
+    sceneB.dispose();
+    sceneC.interactivity!.select('DeskLamp');
+    sceneC.interactivity!.tick(0.25);
+    assert.ok(Math.abs(sceneC.nodesByName.get('DeskLamp').position.y - 1.35) < 1e-3);
+
+    sceneA.dispose();
+    sceneC.dispose();
+  }
+
+  // -------------------------------------------------------------------------
+  // 7. React Three Fiber adapter lifecycle (`useSandboxedScene` + `SandboxedScene`)
+  // -------------------------------------------------------------------------
+  {
+    // Minimal deterministic React + R3F test harness
+    let frameCallback: ((state: unknown, delta: number) => void) | null = null;
+    const states: unknown[] = [];
+    const refs: Array<{current: unknown}> = [];
+    const cleanups: Array<() => void> = [];
+    let stateIdx = 0;
+    let refIdx = 0;
+    let mounted = false;
+
+    const mockReact = {
+      useState<T>(initial: T | (() => T)) {
+        const idx = stateIdx++;
+        if (states.length <= idx) {
+          states.push(typeof initial === 'function' ? (initial as () => T)() : initial);
+        }
+        const set = (next: T | ((prev: T) => T)) => {
+          states[idx] =
+            typeof next === 'function'
+              ? (next as (prev: T) => T)(states[idx] as T)
+              : next;
+        };
+        return [states[idx] as T, set] as [T, typeof set];
+      },
+      useEffect(effect: () => void | (() => void), _deps?: readonly unknown[]) {
+        if (!mounted) {
+          const cleanup = effect();
+          if (typeof cleanup === 'function') cleanups.push(cleanup);
+        }
+      },
+      useRef<T>(initial: T) {
+        const idx = refIdx++;
+        if (refs.length <= idx) refs.push({current: initial});
+        return refs[idx] as {current: T};
+      },
+      useCallback<T extends (...args: never[]) => unknown>(fn: T) {
+        return fn;
+      },
+      createElement(type: unknown, props?: Record<string, unknown> | null) {
+        return {type, props};
+      },
+    };
+
+    const {SandboxedScene} = createR3FAdapter({
+      React: mockReact,
+      THREE,
+      r3f: {
+        useFrame(cb) {
+          frameCallback = cb;
+        },
+      },
+    });
+
+    let readyScene: any = null;
+    const render = () => {
+      stateIdx = 0;
+      refIdx = 0;
+      return SandboxedScene({
+        code: INTERACTIVE_SCENE_SCRIPT,
+        runner,
+        onReady: (s) => {
+          readyScene = s;
+        },
+      });
+    };
+
+    // Initial mount triggers sandbox compile
+    const firstRender = render();
+    mounted = true;
+    assert.equal(firstRender, null); // compiling
+
+    // Wait for async sandbox compile to settle
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(readyScene !== null, 'Expected R3F onReady to fire');
+
+    // Re-render returns <primitive object={...} onClick={...} />
+    const secondRender = render();
+    assert.equal(secondRender.type, 'primitive');
+    assert.ok(secondRender.props.object instanceof THREE.Group);
+
+    // Click through R3F primitive onClick + tick via useFrame
+    const lampObj = readyScene.nodesByName.get('DeskLamp');
+    secondRender.props.onClick({
+      object: lampObj,
+      stopPropagation() {},
+    });
+    assert.ok(frameCallback !== null);
+    frameCallback!({}, 0.25);
+    assert.ok(Math.abs(lampObj.position.y - 1.35) < 1e-3);
+
+    // Unmount runs cleanups and disposes the scene cleanly
+    for (const c of cleanups) c();
+    assert.equal(readyScene.scene.children.length, 0);
+  }
+
+  sandbox.dispose();
+  console.log('ALL STANDALONE SANDBOX + R3F TESTS PASSED');
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

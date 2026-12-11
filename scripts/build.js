@@ -233,6 +233,40 @@ function buildTarget(options) {
   }
 }
 
+/**
+ * Emits real declarations for the standalone `three-live/sandbox` and
+ * `three-live/r3f` entry points (their closure is small and type-clean), so
+ * Three.js / R3F users get accurate types. Falls back to the shared root
+ * declarations if `tsc` is unavailable.
+ */
+function writeSandboxDeclarations(tlDist, fallbackDts) {
+  const typesDir = path.join(tlDist, 'types-sandbox');
+  try {
+    const tsc = require.resolve('typescript/bin/tsc', {paths: [ROOT_DIR]});
+    execFileSync(process.execPath, [
+      tsc,
+      path.join(THREE_LIVE_DIR, 'src/sandbox.ts'),
+      path.join(THREE_LIVE_DIR, 'src/r3f.ts'),
+      '--declaration', '--emitDeclarationOnly', '--skipLibCheck',
+      '--target', 'es2020', '--module', 'esnext',
+      '--moduleResolution', 'bundler', '--lib', 'es2022,dom',
+      '--outDir', typesDir,
+    ], {stdio: 'pipe'});
+  } catch (e) {
+    // tsc exits non-zero on unrelated type errors but still emits.
+  }
+  for (const [name, mod] of [
+    ['three-live-sandbox.d.ts', 'sandbox'],
+    ['three-live-r3f.d.ts', 'r3f'],
+  ]) {
+    const emitted = path.join(typesDir, `${mod}.d.ts`);
+    fs.writeFileSync(
+        path.join(tlDist, name),
+        fs.existsSync(emitted) ? `export * from './types-sandbox/${mod}';\n` :
+                                 fallbackDts);
+  }
+}
+
 function buildThreeLive() {
   console.log('--> Building three-live...');
   const tlDist = path.join(THREE_LIVE_DIR, 'dist');
@@ -691,6 +725,43 @@ function buildThreeLive() {
     outfile: path.join(tlDist, 'three-live-ai.min.js'),
   });
 
+  // 10d. Renderer-independent sandbox for any Three.js / React Three Fiber
+  // app. `three-live-sandbox` and `three-live-r3f` run on the main thread and
+  // never bundle `three`, `ThreeJsView`, or `<three-live>` (the host passes its
+  // own `THREE`). `three-live-sandbox-engine.min.js` is the headless authoring
+  // engine the sandbox Worker loads (`sandboxEngineSrc`).
+  for (const [entry, outBase, globalName] of [
+    ['src/sandbox.ts', 'three-live-sandbox', 'ThreeLiveSandbox'],
+    ['src/r3f.ts', 'three-live-r3f', 'ThreeLiveR3F'],
+  ]) {
+    for (const [format, ext] of [['esm', 'js'], ['cjs', 'cjs'], ['iife', 'min.js']]) {
+      buildTarget({
+        entryPoints: [path.join(THREE_LIVE_DIR, entry)],
+        bundle: true,
+        format,
+        ...(format === 'iife' ? {globalName} : {}),
+        minify: true,
+        target: 'es2020',
+        define: {'IS_DEV': 'false'},
+        outfile: path.join(tlDist, `${outBase}.${ext}`),
+      });
+    }
+  }
+  buildTarget({
+    entryPoints: [path.join(THREE_LIVE_DIR, 'src/three-author.ts')],
+    bundle: true,
+    format: 'iife',
+    globalName: 'ThreeLiveSandboxEngine',
+    minify: true,
+    target: 'es2020',
+    define: {
+      'IS_DEV': 'false',
+      'ENABLE_NATIVE_HOOKS': 'false',
+      'ENABLE_SERVER_EXTRACT': 'false',
+    },
+    outfile: path.join(tlDist, 'three-live-sandbox-engine.min.js'),
+  });
+
   // 10e. three-live-edits (ESM, CJS, IIFE min): a la carte sub-node editing & constraint receipts
   for (const [format, ext, globalName] of [
     ['esm', 'js', undefined],
@@ -996,6 +1067,7 @@ function buildThreeLive() {
         '',
       ].join('\n'));
   fs.writeFileSync(path.join(tlDist, 'three-live-walkthrough.d.ts'), rootDts);
+  writeSandboxDeclarations(tlDist, rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-layers.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-section.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-webgpu.d.ts'), rootDts);
@@ -1057,6 +1129,13 @@ function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-edits.min.js'),
       path.join(DIST_DIR, 'three-live-edits.min.js'));
+  for (const name of [
+    'three-live-sandbox.min.js',
+    'three-live-r3f.min.js',
+    'three-live-sandbox-engine.min.js',
+  ]) {
+    fs.copyFileSync(path.join(tlDist, name), path.join(DIST_DIR, name));
+  }
   fs.copyFileSync(
       path.join(tlDist, 'three-live-walkthrough.min.js'),
       path.join(DIST_DIR, 'three-live-walkthrough.min.js'));
@@ -1468,6 +1547,9 @@ function reportSizes() {
     {name: 'three-live-animation.min.js', budgetKb: '12'},
     {name: 'three-live-ai.min.js', budgetKb: '35'},
     {name: 'three-live-edits.min.js', budgetKb: '11'},
+    {name: 'three-live-sandbox.min.js', budgetKb: '34'},
+    {name: 'three-live-r3f.min.js', budgetKb: '33'},
+    {name: 'three-live-sandbox-engine.min.js', budgetKb: '140'},
     {name: 'three-live-walkthrough.min.js', budgetKb: '14'},
     {name: 'three-live-lighting.min.js', budgetKb: '18'},
     {name: 'three-live-layers.min.js', budgetKb: '4'},
