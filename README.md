@@ -503,35 +503,41 @@ The following table compares the two runtime tiers across Android, iOS, and Web:
 | **Web packages** | `three-live`, `three-live/sandbox`, `three-live/r3f`, `three-live/kits/*`, opt-in add-ons, and `three-live/full` ([entry points](#modular-packages-and-entry-points-web)) | `xr-live`, `xr-live/viewer`, opt-in sensor/spatial/sim/WebGPU add-ons, and `xr-live/full` ([entry points](#modular-packages-and-entry-points-web)) |
 <!-- mdformat on -->
 
-### HTML attribute compatibility with `<model-viewer>`
+### Working with `<model-viewer>` and `XR Blocks`
 
-On the web, `<three-live>` supports the core HTML attributes used by
-[`<model-viewer>`](https://github.com/google/model-viewer) (`src`, `poster`,
-`camera-controls`, `camera-orbit`, `camera-target`, `min-camera-orbit`,
-`max-camera-orbit`, `field-of-view`, `auto-rotate`, `auto-rotate-delay`,
-`rotation-per-second`, `ar`, `ar-modes`, `ar-scale`, `ar-placement`, `exposure`,
-`shadow-intensity`, `shadow-softness`, `shadow-maps`, `tone-mapping`,
-`environment-image`, `skybox-image`, `autoplay`, `animation-name`,
-`variant-name`, and `slot="hotspot-*"`). It also accepts a CAD `section-plane`
-cut (`"y:2.8"`, `"-z:0.5"`, `"none"`) that clips the color and shadow passes on
-WebGL2 and WebGPU without requiring `<xr-live>`.
+Three-Live is designed to complement sibling Google Three.js / WebXR libraries
+rather than lock you into a single viewer:
 
-If you have existing `<model-viewer>` HTML markup and want to add procedural
-Three.js scripts, native Android/iOS runtime targets, or CLI/MCP scene
-validation without renaming tags, call `ThreeLiveElement.defineModelViewer()`
-(or `defineModelViewer()`) to register `<three-live>` under the `<model-viewer>`
-custom element name when `@google/model-viewer` is not loaded.
-
-<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
-| Dimension | [`<model-viewer>`](https://github.com/google/model-viewer) | `<three-live>` / `<xr-live>` |
-| :--- | :--- | :--- |
-| **Primary focus** | Displaying pre-authored `.glb` and `.gltf` 3D assets on the web and launching mobile AR (`Scene Viewer`, `WebXR`, `Quick Look`). | Compiling and running procedural Three.js scripts, parametric CAD/CSG, and `.glb` / `.usdz` / `.spz` scenes across **Android, iOS/visionOS, and Web**. |
-| **Scene inputs** | Static `.glb` and `.gltf` files. | Static `.glb`, `.usdz`, and `.spz` files, plus inline or external `THREE.Scene` scripts (`type="text/three"` or `.js`) compiled in a worker/iframe sandbox or Rust VM. |
-| **Target platforms** | Web Custom Element (`<model-viewer>`). | Native **Android** SDK (`ThreeCompiler` JNI + Google Filament / Jetpack XR), native **iOS / visionOS** SDK (`ThreeCompiler` XCFramework + RealityKit), **Rust CLI / MCP server** (`three-live-cli`), and **Web** Custom Elements (`<three-live>`, `<xr-live>`). |
-| **Post-processing & lighting** | Provided via the companion `@google/model-viewer-effects` package (`<effect-composer>`, `<bloom-effect>`, `<outline-effect>`). | Built-in HTML attributes (`bloom`, `bloom-threshold`, `bloom-radius`, `outline`, `outline-selected`, `outline-color`, `tone-mapping`, `shadow-maps`, `time-of-day`, `daylight-lamps`, adaptive `exposure`) plus opt-in GPU path tracing (`three-live/pathtracer`). |
-| **Interactivity & simulation** | Camera orbit/pan/zoom, animation playback, material variants, hotspots, and scene-graph material API. | Includes the above plus glTF `KHR_interactivity` behavior graphs, declarative `userData.xr` spatial traits (`grab`, `scale`, `anchor`, `snapTo`), and 60 Hz deterministic simulation plugins (`rigid-body`, `character-controller`, `navigation`, `objectives`). |
-| **Sandboxing, MCP & Domain Kits** | Static asset display only. | Worker/iframe sandbox (also usable in vanilla Three.js & R3F via `three-live/sandbox` and `three-live/r3f`), single-binary MCP server (`three-live-cli mcp`, no GPU required), and watertight parametric domain kits (`three-live/kits/*`). |
-<!-- mdformat on -->
+*   **[`<model-viewer>`](https://github.com/google/model-viewer):** If you
+    already use `<model-viewer>` for static `.glb` display on the web, you can
+    keep using it—and feed it verified `.glb`/`.usdz` assets from
+    `three-live-cli` (CLI/MCP + Domain Kits) or live sandboxed output via
+    `ThreeLiveSandbox` (`transfer: 'glb'` → `Blob` URL, see
+    [`docs/sandbox.md`](docs/sandbox.md)). When you want to upgrade existing
+    `<model-viewer>` HTML markup to live Three.js scripts, CAD tools
+    (`section-plane`, `explode`, `spatial-measure`), lighting (`time-of-day`,
+    `bloom`, `outline`, `pathtrace`), AI editing, or native Android/iOS parity,
+    `<three-live>` supports the core `<model-viewer>` attributes (`src`,
+    `poster`, `camera-controls`, `camera-orbit`, `camera-target`,
+    `min-camera-orbit`, `max-camera-orbit`, `field-of-view`, `auto-rotate`,
+    `auto-rotate-delay`, `rotation-per-second`, `ar`, `ar-modes`, `ar-scale`,
+    `ar-placement`, `exposure`, `shadow-intensity`, `shadow-softness`,
+    `shadow-maps`, `tone-mapping`, `environment-image`, `skybox-image`,
+    `autoplay`, `animation-name`, `variant-name`, and `slot="hotspot-*"`) and
+    provides `ThreeLiveElement.defineModelViewer()` (or `defineModelViewer()`)
+    as a drop-in migration path when `@google/model-viewer` is not loaded.
+*   **[`XR Blocks`](https://github.com/google/xrblocks):** XR Blocks is a
+    Three.js-based SDK for rapid WebXR and multimodal AI prototyping (unified
+    hand/gaze/controller input, world-understanding depth/segmentation,
+    flexbox spatial UI, and Gemini Live demos). Because XR Blocks runs on
+    Three.js, you can drop **`three-live/kits/*`** (watertight parametric
+    domain parts) and **`three-live/sandbox`**
+    (`sandbox.compileToThree(llmCode, THREE)`) straight into an `xb.Script`
+    scene to safely render live LLM-generated geometry. When a prototype needs
+    to ship as a **native Android (Filament / Jetpack XR) or iOS / visionOS
+    (RealityKit / `.usdz`) app without a WebView**—or needs strict production
+    sandboxing and headless MCP verification—Three-Live provides that native
+    compilation and safety layer.
 
 ### Modular plugins across Android, iOS, and Web
 
