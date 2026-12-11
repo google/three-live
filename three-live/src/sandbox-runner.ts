@@ -72,7 +72,23 @@ export type SandboxTexturePack = Readonly<
  */
 export type SandboxTransferMode = 'glb' | 'structured';
 
-export interface ScriptExecutionOptions {
+/**
+ * Per-run sandbox asset locations. Each one overrides the matching shared
+ * setting (`setSandboxEngineSrc`, `setSandboxEngineSource`,
+ * `setSandboxIframeSrc`) for this run only, so independent sandboxes on one
+ * page (or a sandbox next to `<three-live>`) never change each other's
+ * configuration.
+ */
+export interface SandboxEngineOverrides {
+  /** Worker engine bundle URL (`http:`, `https:`, or `blob:`). */
+  readonly engineSrc?: string | null;
+  /** Inline worker engine source; takes precedence over `engineSrc`. */
+  readonly engineSource?: string | null;
+  /** `three-live-sandbox.html` URL for `sandbox="iframe"`. */
+  readonly iframeSrc?: string | null;
+}
+
+export interface ScriptExecutionOptions extends SandboxEngineOverrides {
   readonly allowClientScripts?: boolean;
   /** Scene transfer format (default `'glb'`). */
   readonly transferMode?: SandboxTransferMode;
@@ -320,8 +336,32 @@ function resolveAllowedUrl(url: string, label: string): string {
   return new URL(url, getBaseHref()).href;
 }
 
-function resolveSandboxEngineSrc(): string {
-  const src = getSandboxEngineSrc();
+/**
+ * Inline engine source for one run: a per-run `engineSource` wins; a per-run
+ * `engineSrc` URL opts out of any shared inline source; otherwise the shared
+ * `setSandboxEngineSource` value applies.
+ */
+function resolveInlineEngineSource(
+  override?: SandboxEngineOverrides,
+): string | null {
+  if (override?.engineSource) return override.engineSource;
+  if (override?.engineSrc) return null;
+  return getSandboxEngineSource();
+}
+
+function pickEngineOverrides(
+  options?: SandboxEngineOverrides,
+): SandboxEngineOverrides | undefined {
+  if (!options) return undefined;
+  const {engineSrc, engineSource, iframeSrc} = options;
+  return engineSrc || engineSource || iframeSrc
+    ? {engineSrc, engineSource, iframeSrc}
+    : undefined;
+}
+
+function resolveSandboxEngineSrc(override?: SandboxEngineOverrides): string {
+  if (override?.engineSource) return 'inline:three-live-bundle';
+  const src = override?.engineSrc || getSandboxEngineSrc();
   if (!src) {
     if (getSandboxEngineSource()) {
       return 'inline:three-live-bundle';
@@ -375,12 +415,15 @@ export function setSandboxKitSrc(name: string, src: string | null): void {
 }
 
 /** Returns the bundle URL the sandbox would load for kit `name`, or `null`. */
-export function getSandboxKitSrc(name: string): string | null {
+export function getSandboxKitSrc(
+  name: string,
+  engineSrcOverride?: string | null,
+): string | null {
   const key = name.trim().toLowerCase();
   if (key !== 'all' && SANDBOX_KIT_NAMES.indexOf(key) < 0) return null;
   const configured = getSharedRegistry().sandboxKitSrcs?.[key];
   if (configured) return configured;
-  const engineSrc = getSandboxEngineSrc();
+  const engineSrc = engineSrcOverride || getSandboxEngineSrc();
   if (!engineSrc || !isAllowedSandboxEngineUrl(engineSrc)) return null;
   const engineUrl = new URL(engineSrc, getBaseHref());
   if (engineUrl.protocol === 'blob:') return null;
@@ -395,7 +438,10 @@ export function getSandboxKitSrc(name: string): string | null {
  * namespaces the host page already installed are skipped, because their
  * self-contained installers are serialized into the worker anyway.
  */
-function resolveSandboxKitSrcs(kits: readonly string[] | undefined): string[] {
+function resolveSandboxKitSrcs(
+  kits: readonly string[] | undefined,
+  engineSrcOverride?: string | null,
+): string[] {
   const hostNs = getSharedRegistry().authorNamespace || {};
   const srcs: string[] = [];
   for (const name of parseSandboxKits(kits)) {
@@ -411,7 +457,7 @@ function resolveSandboxKitSrcs(kits: readonly string[] | undefined): string[] {
     ) {
       continue;
     }
-    const src = getSandboxKitSrc(name);
+    const src = getSandboxKitSrc(name, engineSrcOverride);
     if (!src) {
       throw new Error(
         `SecurityError: Could not locate domain kit "${name}"; call setSandboxKitSrc() explicitly.`,
@@ -426,18 +472,20 @@ export function setSandboxIframeSrc(src: string | null): void {
   getSharedRegistry().sandboxIframeSrc = src;
 }
 
-export function getSandboxIframeSrc(): string | null {
+export function getSandboxIframeSrc(
+  engineSrcOverride?: string | null,
+): string | null {
   const configured = getSharedRegistry().sandboxIframeSrc;
   if (configured) return configured;
-  const engineSrc = getSandboxEngineSrc();
+  const engineSrc = engineSrcOverride || getSandboxEngineSrc();
   if (!engineSrc || !isAllowedSandboxEngineUrl(engineSrc)) return null;
   const engineUrl = new URL(engineSrc, getBaseHref());
   if (engineUrl.protocol === 'blob:') return null;
   return new URL('three-live-sandbox.html', engineUrl).href;
 }
 
-function resolveSandboxIframeSrc(): string {
-  const src = getSandboxIframeSrc();
+function resolveSandboxIframeSrc(override?: SandboxEngineOverrides): string {
+  const src = override?.iframeSrc || getSandboxIframeSrc(override?.engineSrc);
   if (!src) {
     throw new Error(
       'SecurityError: Could not locate three-live-sandbox.html; set ThreeLiveElement.sandboxIframeSrc explicitly.',
@@ -1249,6 +1297,7 @@ type SandboxExecutionJob = (
   readonly texturePack?: SandboxTexturePack | null;
   readonly kits?: readonly string[];
   readonly transferMode?: SandboxTransferMode;
+  readonly engine?: SandboxEngineOverrides;
 };
 
 function executeInSandboxIframe(
@@ -1259,7 +1308,7 @@ function executeInSandboxIframe(
   kitSrcs: readonly string[] = [],
 ): ScriptExecutionHandle {
   const nonce = newSandboxNonce();
-  const inlineEngineSource = getSandboxEngineSource();
+  const inlineEngineSource = resolveInlineEngineSource(job.engine);
   const workerSource = buildSandboxWorkerSource(
     engineSrc,
     nonce,
@@ -1434,7 +1483,7 @@ function runSandboxedJob(
 
   let engineSrc: string;
   try {
-    engineSrc = resolveSandboxEngineSrc();
+    engineSrc = resolveSandboxEngineSrc(job.engine);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     return reject(
@@ -1445,7 +1494,7 @@ function runSandboxedJob(
 
   let kitSrcs: string[];
   try {
-    kitSrcs = resolveSandboxKitSrcs(job.kits);
+    kitSrcs = resolveSandboxKitSrcs(job.kits, job.engine?.engineSrc);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     return reject(message, 'Security Error: domain kit could not be loaded.');
@@ -1454,7 +1503,7 @@ function runSandboxedJob(
   if (sandbox === 'iframe') {
     let iframeSrc: string;
     try {
-      iframeSrc = resolveSandboxIframeSrc();
+      iframeSrc = resolveSandboxIframeSrc(job.engine);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       return reject(
@@ -1472,7 +1521,7 @@ function runSandboxedJob(
   }
 
   const nonce = newSandboxNonce();
-  const inlineEngineSource = getSandboxEngineSource();
+  const inlineEngineSource = resolveInlineEngineSource(job.engine);
   const workerSource = buildSandboxWorkerSource(
     engineSrc,
     nonce,
@@ -1634,6 +1683,7 @@ export const authorScriptRunner: ScriptRunner = {
         texturePack: options?.texturePack,
         kits: options?.kits,
         transferMode: options?.transferMode,
+        engine: pickEngineOverrides(options),
       },
       sandbox,
       callbacks,
@@ -1667,6 +1717,7 @@ export const authorScriptRunner: ScriptRunner = {
         texturePack: options?.texturePack,
         kits: options?.kits,
         transferMode: options?.transferMode,
+        engine: pickEngineOverrides(options),
       },
       sandbox,
       callbacks,

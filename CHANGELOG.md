@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+-   **Per-instance sandbox engine URLs:** `ThreeLiveSandbox({engineSrc, engineSource, iframeSrc})` (and the same `useSandboxedScene` / `<SandboxedScene>` options) now apply to that sandbox only instead of overwriting the page-wide `setSandboxEngineSrc` / `setSandboxIframeSrc` registry values. The runner accepts the same fields per run (`ScriptExecutionOptions`, `SandboxEngineOverrides`); domain kits and `three-live-sandbox.html` resolve next to the per-run engine, and `getSandboxKitSrc` / `getSandboxIframeSrc` take an optional engine URL.
+
 -   **Renderer-independent sandbox for any Three.js / React Three Fiber app (`three-live/sandbox`, `three-live/r3f`):**
     -   Added `ThreeLiveSandbox` (`three-live-sandbox.min.js`, `< 34 KB gz`): compiles untrusted or AI-generated scene scripts in the existing Worker / opaque-origin iframe sandbox and hydrates the validated result into the host's own `THREE` (`compileToThree`, `hydrateGLBDataToThree`), preserving node names (`userData.semanticId`), `userData.xr`, PBR / physical materials, `EXT_mesh_gpu_instancing`, lights, cameras, and animation clips, with one `dispose()` that frees every geometry, material, texture, and VM it created. Bundles no `three`, `ThreeJsView`, or `<three-live>` code.
     -   Added `ThreeInteractivityRuntime`, which drives standard `Object3D` / `Material` instances from the existing `KHR_interactivity` `InteractivityVM` (`select(raycastHit)`, `tick(dt)`, `sendEvent`, `onEvent`), and `ThreeLiveSandbox.editNode()`, which reuses `prepareSceneEdit` constraint grading for semantic node replacement.

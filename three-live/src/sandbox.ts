@@ -77,9 +77,15 @@ export interface SandboxOptions {
   readonly allowClientScripts?: boolean;
   /** Optional pre-generated AI texture pack. */
   readonly texturePack?: SandboxTexturePack | null;
-  /** Optional override for the sandbox worker engine bundle URL. */
+  /**
+   * Worker engine bundle URL (`three-live-sandbox-engine.min.js`) for this
+   * sandbox only. Does not change the shared `setSandboxEngineSrc` value, so
+   * other sandboxes and `<three-live>` elements on the page are unaffected.
+   */
   readonly engineSrc?: string;
-  /** Optional override for the opaque-origin sandbox iframe HTML URL. */
+  /** Inline worker engine source for this sandbox only (opaque-origin hosts). */
+  readonly engineSource?: string;
+  /** `three-live-sandbox.html` URL for `mode: 'iframe'`, for this sandbox only. */
   readonly iframeSrc?: string;
   /** Optional custom `ScriptRunner` (defaults to `authorScriptRunner`). */
   readonly runner?: ScriptRunner;
@@ -121,8 +127,6 @@ export class ThreeLiveSandbox {
 
   constructor(options: SandboxOptions = {}) {
     this.defaults = options;
-    if (options.engineSrc) setSandboxEngineSrc(options.engineSrc);
-    if (options.iframeSrc) setSandboxIframeSrc(options.iframeSrc);
   }
 
   /**
@@ -316,6 +320,9 @@ export class ThreeLiveSandbox {
         kits: opts.kits,
         texturePack: opts.texturePack,
         transferMode: transfer,
+        engineSrc: opts.engineSrc,
+        engineSource: opts.engineSource,
+        iframeSrc: opts.iframeSrc,
       };
 
       const promise =
