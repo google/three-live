@@ -348,6 +348,7 @@ public final class XRLiveRuntimeSession {
     var scale = SIMD3<Double>(1, 1, 1)
     var visible = true
     var mesh: Int?
+    var explicitLayer: String?
     var traits: XRLiveNodeTraits?
     var rawCastShadow: Bool?
     var rawReceiveShadow: Bool?
@@ -577,6 +578,15 @@ public final class XRLiveRuntimeSession {
       {
         if state.traits == nil { state.traits = XRLiveNodeTraits() }
         state.traits?.boundsIgnore = true
+      }
+      if let rawLayer =
+        (nodeExtras?["layer"] as? String)
+        ?? (XRJSON.object(nodeExtras?["xr"])?["layer"] as? String)
+        ?? (meshExtras?["layer"] as? String)
+        ?? (XRJSON.object(meshExtras?["xr"])?["layer"] as? String)
+      {
+        let trimmed = rawLayer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { state.explicitLayer = trimmed }
       }
       if state.traits?.collider == nil {
         let rawCollider =
@@ -937,6 +947,16 @@ public final class XRLiveRuntimeSession {
 
   /// The parent node index of `index`, if any.
   public func parentIndex(of index: Int) -> Int? { parentOf[index] }
+
+  /// Explicit `extras.layer` (or `extras.xr.layer`) declared on node `index` or its mesh, if any.
+  public func explicitLayer(at index: Int) -> String? {
+    index >= 0 && index < nodes.count ? nodes[index].explicitLayer : nil
+  }
+
+  /// Local visibility flag of node `index`.
+  public func isNodeVisible(at index: Int) -> Bool {
+    index >= 0 && index < nodes.count ? nodes[index].visible : false
+  }
 
   /// Canonical XR traits of node `index`, if any.
   public func traits(at index: Int) -> XRLiveNodeTraits? {
