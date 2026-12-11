@@ -1,0 +1,865 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * @fileoverview Native `ThreeJsView` Post-Processing Controller (`bloom` & `outline`).
+ *
+ * Provides full cross-platform parity with Android Filament & iOS RealityKit:
+ * - **Silhouette Selection & Trait Outlines:** Inverted-hull clip-space
+ *   normal-extruded `THREE.ShaderMaterial` rendered in an isolated `THREE.Scene`
+ *   (so `three-gpu-pathtracer`, raycasting, and bounds traversal never see
+ *   outline shells). Supports single- and multi-selection (`selected-mesh` /
+ *   `setSelectedMeshes` + `outline-selected`), host `outline` / `outline-color`
+ *   attributes, node `userData.xr.outline` / `extras.xr.outline` traits,
+ *   `pulse`, `InstancedMesh`, `SkinnedMesh`, `section-plane` clipping, mono,
+ *   `stereoSBS`, and WebXR per-eye rendering.
+ * - **Dual-Kawase 3-Mip Bloom:** Pure Three.js `FramebufferTexture` +
+ *   `WebGLRenderTarget` pyramid with soft-knee luminance prefilter and
+ *   transparent-canvas-safe premultiplied additive compositing (automatically
+ *   bypassed in WebXR stereo / `stereoSBS` and lazily allocated with zero cost
+ *   when disabled).
+ */
+
+import * as THREE from 'three';
+import {
+  HOST_BLOOM_DEFAULT_RADIUS,
+  HOST_BLOOM_DEFAULT_THRESHOLD,
+  parseNumericAttr,
+} from './constants';
+import {
+  type BloomTraitOptions,
+  type OutlineTraitOptions,
+  parseBloomTrait,
+  parseOutlineTrait,
+  safeHexColor,
+} from './xr-trait-schema';
+
+/** Minimal viewer shape consumed by bloom & outline resolution helpers. */
+export interface PostProcessingViewerLike {
+  container?: HTMLElement | null;
+  // tslint:disable-next-line:no-any
+  meshes?: Array<any>;
+  getSelectedMesh?: () => string;
+  getSelectedMeshes?: () => string[];
+}
+
+/**
+ * Parses a `#rgb` or `#rrggbb` hex string into normalized `[r, g, b]` in `[0, 1]`.
+ */
+export function parseHexRgb(
+  hex: string,
+  fallback: readonly [number, number, number] = [0.22, 0.74, 0.97],
+): [number, number, number] {
+  const clean = safeHexColor(hex, '');
+  if (!clean.startsWith('#')) {
+    return [fallback[0], fallback[1], fallback[2]];
+  }
+  const body = clean.slice(1);
+  if (body.length === 3) {
+    const r = Number('0x' + body[0] + body[0]) / 255;
+    const g = Number('0x' + body[1] + body[1]) / 255;
+    const b = Number('0x' + body[2] + body[2]) / 255;
+    return [r, g, b];
+  }
+  if (body.length === 6) {
+    const r = Number('0x' + body.slice(0, 2)) / 255;
+    const g = Number('0x' + body.slice(2, 4)) / 255;
+    const b = Number('0x' + body.slice(4, 6)) / 255;
+    return [r, g, b];
+  }
+  return [fallback[0], fallback[1], fallback[2]];
+}
+
+/**
+ * Evaluates the soft-knee threshold bloom contribution for a linear RGB sample,
+ * matching the Dual-Kawase prefilter shader.
+ */
+export function evaluateKawaseBloom(
+  rgb: readonly [number, number, number],
+  strength: number,
+  threshold = 0.8,
+  softKnee = 0.5,
+): [number, number, number] {
+  const s = Number.isFinite(strength) ? Math.max(0, strength) : 0;
+  if (s <= 0) return [0, 0, 0];
+  const r = Math.max(0, Number(rgb[0]) || 0);
+  const g = Math.max(0, Number(rgb[1]) || 0);
+  const b = Math.max(0, Number(rgb[2]) || 0);
+  const br = Math.max(r, g, b);
+  if (br <= 1e-6) return [0, 0, 0];
+  const th = Number.isFinite(threshold) ? Math.max(0, threshold) : 0.8;
+  const knee = Math.max(th * Math.max(0, softKnee), 1e-4);
+  const soft = Math.max(0, Math.min(2 * knee, br - th + knee));
+  const softSq = (soft * soft) / (4 * knee + 1e-4);
+  const contrib = Math.min(
+    1,
+    Math.max(0, Math.max(softSq, br - th) / Math.max(br, 1e-4)),
+  );
+  const factor = contrib * s;
+  return [r * factor, g * factor, b * factor];
+}
+
+/**
+ * Computes the clip-space XY offset `(dx, dy)` for a silhouette outline vertex
+ * extruded by `thicknessPx` screen pixels at perspective depth `clipW`.
+ */
+export function computeOutlineClipOffset(
+  clipNormalXY: readonly [number, number],
+  clipW: number,
+  thicknessPx: number,
+  viewportSize: readonly [number, number],
+): [number, number] {
+  const nx = Number(clipNormalXY[0]) || 0;
+  const ny = Number(clipNormalXY[1]) || 0;
+  const len = Math.hypot(nx, ny);
+  if (len <= 1e-5 || clipW <= 0 || thicknessPx <= 0) {
+    return [0, 0];
+  }
+  const vw = Math.max(1, Number(viewportSize[0]) || 1);
+  const vh = Math.max(1, Number(viewportSize[1]) || 1);
+  const scale = Math.max(0, thicknessPx) * 2.0 * clipW;
+  return [(nx / len) * (scale / vw), (ny / len) * (scale / vh)];
+}
+
+/**
+ * Resolves the effective bloom configuration for `viewer`:
+ * host `bloom` / `bloom-threshold` / `bloom-radius` attributes take precedence
+ * (including `bloom="false" | "0" | "none"` to disable bloom globally),
+ * otherwise the highest-strength visible mesh `userData.xr.bloom` trait wins.
+ */
+export function resolveViewerBloom(
+  viewer: PostProcessingViewerLike,
+): BloomTraitOptions | null {
+  const el = viewer.container;
+  if (el && typeof el.getAttribute === 'function') {
+    const rawBloom = el.getAttribute('bloom');
+    if (rawBloom !== null) {
+      const trimmed = rawBloom.trim().toLowerCase();
+      if (trimmed === 'false' || trimmed === '0' || trimmed === 'none') {
+        return null;
+      }
+      const parsedVal =
+        trimmed === '' || trimmed === 'true' ? 0.35 : Number(trimmed);
+      if (!Number.isFinite(parsedVal) || parsedVal <= 0) {
+        return null;
+      }
+      const trait = parseBloomTrait({
+        strength: parsedVal,
+        threshold: parseNumericAttr(
+          el.getAttribute('bloom-threshold'),
+          HOST_BLOOM_DEFAULT_THRESHOLD,
+        ),
+        radius: parseNumericAttr(
+          el.getAttribute('bloom-radius'),
+          HOST_BLOOM_DEFAULT_RADIUS,
+        ),
+      });
+      if (trait) return trait;
+    }
+  }
+  let bestTrait: BloomTraitOptions | null = null;
+  for (const mesh of viewer.meshes || []) {
+    if ((mesh as {visible?: boolean}).visible === false) continue;
+    const raw =
+      mesh?.extras?.xr?.bloom ??
+      (mesh as {userData?: {xr?: {bloom?: unknown}}})?.userData?.xr?.bloom;
+    const trait = parseBloomTrait(raw);
+    if (trait && (!bestTrait || trait.strength > bestTrait.strength)) {
+      bestTrait = trait;
+    }
+  }
+  return bestTrait;
+}
+
+/**
+ * Parses the host `<three-live outline="...">` attribute (e.g. `""`, `"true"`,
+ * `"#ff3366"`, `"#38bdf8 4 pulse"`, `"5"`).
+ */
+export function parseHostOutlineAttribute(
+  rawOutline: string | null,
+  fallbackColor: string,
+): OutlineTraitOptions | null {
+  if (rawOutline == null) return null;
+  const trimmed = rawOutline.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === 'false' || lower === '0' || lower === 'none') {
+    return null;
+  }
+  let color = fallbackColor;
+  let thickness = 3.5;
+  let pulse = false;
+  if (trimmed && lower !== 'true') {
+    const tokens = trimmed.split(/\s+/);
+    for (const token of tokens) {
+      if (token.startsWith('#')) {
+        color = token;
+      } else if (token.toLowerCase() === 'pulse') {
+        pulse = true;
+      } else {
+        const num = Number(token);
+        if (Number.isFinite(num) && num > 0) {
+          // Metre-sized values (< 0.25) are converted by `parseOutlineTrait`.
+          thickness = num;
+        }
+      }
+    }
+  }
+  return parseOutlineTrait({color, thickness, pulse});
+}
+
+/**
+ * Mesh name tokens skipped by the host `outline` attribute when no mesh is
+ * selected (staging geometry such as floors and pedestals). Names are split
+ * into whole tokens on separators, digits, and camelCase boundaries, so
+ * `"floor_01"` and `"GroundPlane"` are skipped but `"Tablet"` or `"Keypad"`
+ * are outlined.
+ */
+const HOST_OUTLINE_SKIP_TOKENS = new Set([
+  'floor',
+  'pedestal',
+  'ground',
+  'table',
+  'grid',
+  'pad',
+]);
+
+export function isHostOutlineStagingMesh(name: string): boolean {
+  return name
+    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .some((t) => HOST_OUTLINE_SKIP_TOKENS.has(t));
+}
+
+/**
+ * Resolves the silhouette outline for `mesh`:
+ * host `outline="false" | "0" | "none"` wins, then the node's `outline` trait,
+ * then active selection (`selected-mesh` / `setSelectedMeshes`) with host
+ * `outline` / `outline-selected`, then the host `outline` attribute (skipping
+ * staging meshes).
+ */
+export function resolveMeshOutline(
+  viewer: PostProcessingViewerLike,
+  // tslint:disable-next-line:no-any
+  mesh: any,
+): OutlineTraitOptions | null {
+  const el = viewer.container;
+  const rawHostOutline =
+    typeof el?.getAttribute === 'function' ? el.getAttribute('outline') : null;
+  if (rawHostOutline != null) {
+    const lower = rawHostOutline.trim().toLowerCase();
+    if (lower === 'false' || lower === '0' || lower === 'none') {
+      return null;
+    }
+  }
+
+  const raw =
+    mesh?.extras?.xr?.outline ??
+    (mesh as {userData?: {xr?: {outline?: unknown}}})?.userData?.xr?.outline;
+  const nodeTrait = parseOutlineTrait(raw);
+  if (nodeTrait) return nodeTrait;
+
+  const attrColor =
+    (typeof el?.getAttribute === 'function' &&
+      el.getAttribute('outline-color')) ||
+    '#38bdf8';
+  const hostTrait = parseHostOutlineAttribute(rawHostOutline, attrColor);
+  const outlineSelected =
+    el != null &&
+    typeof el.hasAttribute === 'function' &&
+    el.hasAttribute('outline-selected') &&
+    el.getAttribute('outline-selected') !== 'false';
+
+  const selectedNames =
+    typeof viewer.getSelectedMeshes === 'function'
+      ? viewer.getSelectedMeshes()
+      : viewer.getSelectedMesh?.()
+        ? [viewer.getSelectedMesh()]
+        : [];
+  if (selectedNames.length > 0) {
+    if (!selectedNames.includes(mesh?.name)) return null;
+    if (hostTrait) return hostTrait;
+    if (outlineSelected) {
+      return parseOutlineTrait({color: attrColor, thickness: 3, pulse: false});
+    }
+    return null;
+  }
+
+  if (hostTrait) {
+    const meshName = String(mesh?.name || '');
+    if (isHostOutlineStagingMesh(meshName)) {
+      return null;
+    }
+    return hostTrait;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Three.js Shaders (Inverted-Hull Silhouette Outline & Dual-Kawase Bloom)
+// ---------------------------------------------------------------------------
+
+const VS_OUTLINE = /* glsl */ `
+uniform vec2 uViewportSize;
+uniform float uOutlineThickness;
+#include <common>
+#include <skinning_pars_vertex>
+#include <clipping_planes_pars_vertex>
+void main() {
+  vec3 transformed = position;
+  vec3 objectNormal = normal;
+  #include <skinbase_vertex>
+  #include <skinnormal_vertex>
+  #include <skinning_vertex>
+
+  vec3 nPart = length(objectNormal) > 1e-5 ? normalize(objectNormal) : vec3(0.0);
+  vec3 pPart = length(transformed) > 1e-5 ? normalize(transformed) * 0.65 : vec3(0.0);
+  vec3 rawN = nPart + pPart;
+  vec3 localN = length(rawN) > 1e-5 ? normalize(rawN) : vec3(0.0, 1.0, 0.0);
+
+  #ifdef USE_INSTANCING
+    mat4 mvMat = modelViewMatrix * instanceMatrix;
+    vec4 mvPosition = mvMat * vec4(transformed, 1.0);
+    vec3 viewN = mat3(mvMat) * localN;
+  #else
+    vec4 mvPosition = modelViewMatrix * vec4(transformed, 1.0);
+    vec3 viewN = normalMatrix * localN;
+  #endif
+
+  vec4 clipPos = projectionMatrix * mvPosition;
+  float vnLen = length(viewN);
+  vec3 n = vnLen > 1e-5 ? (viewN / vnLen) : vec3(0.0, 1.0, 0.0);
+  vec4 clipN = projectionMatrix * vec4(n, 0.0);
+  vec2 dir = length(clipN.xy) > 1e-5 ? normalize(clipN.xy) : vec2(0.0);
+  vec2 pxOffset = dir * (uOutlineThickness * 2.0 / max(uViewportSize, vec2(1.0))) * clipPos.w;
+  clipPos.xy += pxOffset;
+  clipPos.z += 1e-4 * clipPos.w;
+  gl_Position = clipPos;
+  #include <clipping_planes_vertex>
+}
+`;
+
+const FS_OUTLINE = /* glsl */ `
+uniform vec4 uOutlineColor;
+#include <clipping_planes_pars_fragment>
+void main() {
+  #include <clipping_planes_fragment>
+  gl_FragColor = uOutlineColor;
+}
+`;
+
+const VS_FULLSCREEN_QUAD = /* glsl */ `
+varying vec2 vUV;
+void main() {
+  vUV = uv;
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}
+`;
+
+const FS_KAWASE_DOWN = /* glsl */ `
+precision highp float;
+varying vec2 vUV;
+uniform sampler2D uSourceTex;
+uniform vec2 uTexelSize;
+uniform float uThreshold;
+vec3 prefilter(vec3 c) {
+  float br = max(c.r, max(c.g, c.b));
+  float knee = max(uThreshold * 0.5, 1e-4);
+  float soft = clamp(br - uThreshold + knee, 0.0, 2.0 * knee);
+  soft = (soft * soft) / (4.0 * knee + 1e-4);
+  float contrib = max(soft, br - uThreshold) / max(br, 1e-4);
+  return c * clamp(contrib, 0.0, 1.0);
+}
+void main() {
+  vec2 h = uTexelSize * 0.5;
+  vec3 c = prefilter(texture2D(uSourceTex, vUV).rgb) * 0.5;
+  c += prefilter(texture2D(uSourceTex, vUV + vec2(-h.x, -h.y)).rgb) * 0.125;
+  c += prefilter(texture2D(uSourceTex, vUV + vec2(h.x, -h.y)).rgb) * 0.125;
+  c += prefilter(texture2D(uSourceTex, vUV + vec2(-h.x, h.y)).rgb) * 0.125;
+  c += prefilter(texture2D(uSourceTex, vUV + vec2(h.x, h.y)).rgb) * 0.125;
+  gl_FragColor = vec4(c, 1.0);
+}
+`;
+
+// Writes `alpha = min(r, g, b)` with `CustomBlending` (RGB: ONE + ONE, Alpha:
+// ONE + ONE_MINUS_SRC_ALPHA) so colored glow stays additive over transparent
+// `<three-live>` canvases without darkening/tinting the CSS page backdrop.
+const FS_KAWASE_UP = /* glsl */ `
+precision highp float;
+varying vec2 vUV;
+uniform sampler2D uBloomTex;
+uniform vec2 uTexelSize;
+uniform float uRadius;
+uniform float uStrength;
+void main() {
+  vec2 d = uTexelSize * max(0.25, uRadius * 2.5);
+  vec3 sum = vec3(0.0);
+  sum += texture2D(uBloomTex, vUV + vec2(-d.x * 2.0, 0.0)).rgb;
+  sum += texture2D(uBloomTex, vUV + vec2(-d.x, d.y)).rgb * 2.0;
+  sum += texture2D(uBloomTex, vUV + vec2(0.0, d.y * 2.0)).rgb;
+  sum += texture2D(uBloomTex, vUV + vec2(d.x, d.y)).rgb * 2.0;
+  sum += texture2D(uBloomTex, vUV + vec2(d.x * 2.0, 0.0)).rgb;
+  sum += texture2D(uBloomTex, vUV + vec2(d.x, -d.y)).rgb * 2.0;
+  sum += texture2D(uBloomTex, vUV + vec2(0.0, -d.y * 2.0)).rgb;
+  sum += texture2D(uBloomTex, vUV + vec2(-d.x, -d.y)).rgb * 2.0;
+  vec3 bloom = (sum / 12.0) * uStrength;
+  float a = clamp(min(bloom.r, min(bloom.g, bloom.b)), 0.0, 1.0);
+  gl_FragColor = vec4(bloom, a);
+}
+`;
+
+const BLOOM_MIP_COUNT = 3;
+
+interface OutlineRecord {
+  obj: THREE.Mesh;
+  mat: THREE.ShaderMaterial;
+  geometry: THREE.BufferGeometry;
+  isInstanced: boolean;
+  isSkinned: boolean;
+}
+
+/**
+ * Manages isolated silhouette outlines and lazy Dual-Kawase bloom targets for a
+ * `ThreeJsView` instance. Allocates zero GPU resources until an outline or
+ * bloom effect is actually active.
+ */
+export class ThreePostProcessingController {
+  private readonly outlineScene = new THREE.Scene();
+  private readonly outlinePool = new Map<THREE.Object3D, OutlineRecord>();
+  private lastActiveOutlineCount = 0;
+  private lastActiveBloom: BloomTraitOptions | null = null;
+
+  // Lazy Dual-Kawase bloom resources
+  private quadScene: THREE.Scene | null = null;
+  private quadCamera: THREE.OrthographicCamera | null = null;
+  private quadGeo: THREE.PlaneGeometry | null = null;
+  private quadMesh: THREE.Mesh | null = null;
+  private downMat: THREE.ShaderMaterial | null = null;
+  private upMat: THREE.ShaderMaterial | null = null;
+  private sceneTex: THREE.FramebufferTexture | null = null;
+  private bloomTargets: THREE.WebGLRenderTarget[] = [];
+  private bloomWidth = 0;
+  private bloomHeight = 0;
+
+  /** Number of outline shells rendered in the most recent frame. */
+  public get activeOutlineCount(): number {
+    return this.lastActiveOutlineCount;
+  }
+
+  /** Effective bloom parameters applied in the most recent mono frame (or `null`). */
+  public get activeBloom(): BloomTraitOptions | null {
+    return this.lastActiveBloom;
+  }
+
+  /**
+   * Syncs and renders inverted-hull silhouette outlines for all active meshes
+   * into the currently bound framebuffer/viewport without touching `viewer.scene`.
+   */
+  public renderOutlines(
+    viewer: PostProcessingViewerLike,
+    renderer: THREE.WebGLRenderer,
+    camera: THREE.Camera,
+    vpWidth: number,
+    vpHeight: number,
+    resolveSourceObject: (
+      // tslint:disable-next-line:no-any
+      entry: any,
+    ) => THREE.Mesh | undefined,
+    clippingPlanes: THREE.Plane[] | null,
+  ): number {
+    const meshes = viewer.meshes;
+    if (!meshes || meshes.length === 0) {
+      this.pruneOutlines(null);
+      this.lastActiveOutlineCount = 0;
+      return 0;
+    }
+
+    const nowSec =
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) *
+      0.001;
+    const ow = Math.max(1, vpWidth);
+    const oh = Math.max(1, vpHeight);
+    let seen: Set<THREE.Object3D> | null = null;
+    let activeCount = 0;
+
+    for (let i = 0; i < meshes.length; i++) {
+      const entry = meshes[i];
+      if (!entry || entry.visible === false) continue;
+      const trait = resolveMeshOutline(viewer, entry);
+      if (!trait) continue;
+      const srcObj = resolveSourceObject(entry);
+      if (!srcObj || !srcObj.visible || !srcObj.geometry) continue;
+
+      if (!seen) seen = new Set<THREE.Object3D>();
+      seen.add(srcObj);
+      activeCount++;
+
+      const isInstanced = Boolean(
+        (srcObj as THREE.InstancedMesh).isInstancedMesh,
+      );
+      const isSkinned = Boolean((srcObj as THREE.SkinnedMesh).isSkinnedMesh);
+
+      let rec = this.outlinePool.get(srcObj);
+      if (
+        rec &&
+        (rec.geometry !== srcObj.geometry ||
+          rec.isInstanced !== isInstanced ||
+          rec.isSkinned !== isSkinned)
+      ) {
+        this.disposeOutlineRecord(rec);
+        this.outlinePool.delete(srcObj);
+        rec = undefined;
+      }
+
+      if (!rec) {
+        const mat = new THREE.ShaderMaterial({
+          vertexShader: VS_OUTLINE,
+          fragmentShader: FS_OUTLINE,
+          uniforms: {
+            uViewportSize: {value: new THREE.Vector2(ow, oh)},
+            uOutlineThickness: {value: trait.thickness},
+            uOutlineColor: {value: new THREE.Vector4(0.22, 0.74, 0.97, 1)},
+          },
+          side: THREE.BackSide,
+          depthTest: true,
+          depthWrite: false,
+          depthFunc: THREE.LessEqualDepth,
+          transparent: false,
+          clipping: true,
+        });
+
+        let obj: THREE.Mesh;
+        if (isInstanced) {
+          const srcInst = srcObj as THREE.InstancedMesh;
+          const inst = new THREE.InstancedMesh(
+            srcObj.geometry,
+            mat,
+            Math.max(1, srcInst.count),
+          );
+          inst.instanceMatrix = srcInst.instanceMatrix;
+          inst.count = srcInst.count;
+          obj = inst;
+        } else if (isSkinned) {
+          const srcSkinned = srcObj as THREE.SkinnedMesh;
+          const skinned = new THREE.SkinnedMesh(srcObj.geometry, mat);
+          if (srcSkinned.skeleton) {
+            skinned.bind(srcSkinned.skeleton, srcSkinned.bindMatrix);
+          }
+          obj = skinned;
+        } else {
+          obj = new THREE.Mesh(srcObj.geometry, mat);
+        }
+        obj.matrixAutoUpdate = false;
+        obj.frustumCulled = false;
+        this.outlineScene.add(obj);
+        rec = {
+          obj,
+          mat,
+          geometry: srcObj.geometry,
+          isInstanced,
+          isSkinned,
+        };
+        this.outlinePool.set(srcObj, rec);
+      }
+
+      if (isInstanced) {
+        const srcInst = srcObj as THREE.InstancedMesh;
+        const dstInst = rec.obj as THREE.InstancedMesh;
+        dstInst.instanceMatrix = srcInst.instanceMatrix;
+        dstInst.count = srcInst.count;
+      } else if (isSkinned) {
+        const srcSkinned = srcObj as THREE.SkinnedMesh;
+        const dstSkinned = rec.obj as THREE.SkinnedMesh;
+        if (srcSkinned.skeleton && dstSkinned.skeleton !== srcSkinned.skeleton) {
+          dstSkinned.bind(srcSkinned.skeleton, srcSkinned.bindMatrix);
+        }
+      }
+
+      const [r, g, b] = parseHexRgb(trait.color);
+      const pulseScale = trait.pulse
+        ? 0.8 + 0.25 * Math.sin(nowSec * 4.0)
+        : 1.0;
+      (rec.mat.uniforms['uViewportSize'].value as THREE.Vector2).set(ow, oh);
+      rec.mat.uniforms['uOutlineThickness'].value =
+        trait.thickness * pulseScale;
+      (rec.mat.uniforms['uOutlineColor'].value as THREE.Vector4).set(
+        r,
+        g,
+        b,
+        1.0,
+      );
+      rec.mat.clippingPlanes = clippingPlanes;
+
+      rec.obj.matrix.copy(srcObj.matrixWorld);
+      rec.obj.matrixWorld.copy(srcObj.matrixWorld);
+      rec.obj.visible = true;
+    }
+
+    this.pruneOutlines(seen);
+    this.lastActiveOutlineCount = activeCount;
+    if (activeCount === 0) return 0;
+
+    const prevAutoClear = renderer.autoClear;
+    renderer.autoClear = false;
+    try {
+      renderer.render(this.outlineScene, camera);
+    } finally {
+      renderer.autoClear = prevAutoClear;
+    }
+    return activeCount;
+  }
+
+  /**
+   * Executes the Dual-Kawase 3-mip bloom post-pass onto the default
+   * framebuffer when active in mono non-XR mode.
+   */
+  public renderBloom(
+    viewer: PostProcessingViewerLike,
+    renderer: THREE.WebGLRenderer,
+    width: number,
+    height: number,
+    bypass: boolean,
+  ): BloomTraitOptions | null {
+    if (bypass) {
+      this.lastActiveBloom = null;
+      return null;
+    }
+    const bloom = resolveViewerBloom(viewer);
+    if (!bloom || bloom.strength <= 0) {
+      this.lastActiveBloom = null;
+      return null;
+    }
+    this.lastActiveBloom = bloom;
+
+    if (
+      typeof renderer.copyFramebufferToTexture !== 'function' ||
+      typeof renderer.setRenderTarget !== 'function'
+    ) {
+      return bloom;
+    }
+
+    const w = Math.floor(width);
+    const h = Math.floor(height);
+    if (w < 2 || h < 2) return bloom;
+
+    this.ensureBloomResources(w, h);
+    if (
+      !this.quadScene ||
+      !this.quadCamera ||
+      !this.quadMesh ||
+      !this.downMat ||
+      !this.upMat ||
+      !this.sceneTex ||
+      this.bloomTargets.length !== BLOOM_MIP_COUNT
+    ) {
+      return bloom;
+    }
+
+    const prevTarget = renderer.getRenderTarget?.() ?? null;
+    const prevAutoClear = renderer.autoClear;
+
+    try {
+      renderer.setRenderTarget(null);
+      renderer.setScissorTest?.(false);
+      // Copy current default framebuffer (PBR + outlines + splats) into sceneTex
+      renderer.copyFramebufferToTexture(this.sceneTex);
+
+      // Downsample pyramid: sceneTex -> mip0 (soft-knee threshold) -> mip1 -> mip2
+      this.quadMesh.material = this.downMat;
+      renderer.autoClear = false;
+
+      let srcTex: THREE.Texture = this.sceneTex;
+      let srcW = w;
+      let srcH = h;
+      for (let i = 0; i < BLOOM_MIP_COUNT; i++) {
+        const dst = this.bloomTargets[i];
+        this.downMat.uniforms['uSourceTex'].value = srcTex;
+        (this.downMat.uniforms['uTexelSize'].value as THREE.Vector2).set(
+          1.0 / srcW,
+          1.0 / srcH,
+        );
+        this.downMat.uniforms['uThreshold'].value =
+          i === 0 ? bloom.threshold : 0.0;
+        renderer.setRenderTarget(dst);
+        renderer.render(this.quadScene, this.quadCamera);
+        srcTex = dst.texture;
+        srcW = dst.width;
+        srcH = dst.height;
+      }
+
+      // Upsample pyramid: mip2 -> mip1 -> mip0 (additive into higher-res mips)
+      this.quadMesh.material = this.upMat;
+      this.upMat.uniforms['uRadius'].value = bloom.radius;
+
+      for (let i = BLOOM_MIP_COUNT - 1; i >= 1; i--) {
+        const src = this.bloomTargets[i];
+        const dst = this.bloomTargets[i - 1];
+        this.upMat.uniforms['uBloomTex'].value = src.texture;
+        (this.upMat.uniforms['uTexelSize'].value as THREE.Vector2).set(
+          1.0 / src.width,
+          1.0 / src.height,
+        );
+        this.upMat.uniforms['uStrength'].value = 0.85;
+        renderer.setRenderTarget(dst);
+        renderer.render(this.quadScene, this.quadCamera);
+      }
+
+      // Final upsample + transparent-safe premultiplied additive composite onto screen
+      const topMip = this.bloomTargets[0];
+      this.upMat.uniforms['uBloomTex'].value = topMip.texture;
+      (this.upMat.uniforms['uTexelSize'].value as THREE.Vector2).set(
+        1.0 / topMip.width,
+        1.0 / topMip.height,
+      );
+      this.upMat.uniforms['uStrength'].value = bloom.strength;
+      renderer.setRenderTarget(null);
+      renderer.render(this.quadScene, this.quadCamera);
+    } finally {
+      renderer.setRenderTarget(prevTarget);
+      renderer.autoClear = prevAutoClear;
+    }
+
+    return bloom;
+  }
+
+  /** Releases scene-bound outline shells (called from `ThreeJsView.clearScene`). */
+  public clearScene(): void {
+    this.pruneOutlines(null);
+    this.lastActiveOutlineCount = 0;
+  }
+
+  /** Disposes all GPU targets, textures, geometries, and shader materials. */
+  public dispose(): void {
+    this.clearScene();
+    this.lastActiveBloom = null;
+    this.disposeBloomTargets();
+    this.quadGeo?.dispose();
+    this.quadGeo = null;
+    this.downMat?.dispose();
+    this.downMat = null;
+    this.upMat?.dispose();
+    this.upMat = null;
+    this.quadMesh = null;
+    this.quadScene = null;
+    this.quadCamera = null;
+  }
+
+  private pruneOutlines(seen: Set<THREE.Object3D> | null): void {
+    for (const [srcObj, rec] of this.outlinePool.entries()) {
+      if (!seen || !seen.has(srcObj)) {
+        this.disposeOutlineRecord(rec);
+        this.outlinePool.delete(srcObj);
+      }
+    }
+  }
+
+  private disposeOutlineRecord(rec: OutlineRecord): void {
+    this.outlineScene.remove(rec.obj);
+    rec.mat.dispose();
+    // Geometry is owned by the source mesh; do not dispose it here.
+  }
+
+  private disposeBloomTargets(): void {
+    this.sceneTex?.dispose();
+    this.sceneTex = null;
+    for (const rt of this.bloomTargets) {
+      rt.dispose();
+    }
+    this.bloomTargets = [];
+    this.bloomWidth = 0;
+    this.bloomHeight = 0;
+  }
+
+  private ensureBloomResources(w: number, h: number): void {
+    if (!this.quadScene) {
+      this.quadScene = new THREE.Scene();
+      this.quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      this.quadGeo = new THREE.PlaneGeometry(2, 2);
+      this.downMat = new THREE.ShaderMaterial({
+        vertexShader: VS_FULLSCREEN_QUAD,
+        fragmentShader: FS_KAWASE_DOWN,
+        uniforms: {
+          uSourceTex: {value: null},
+          uTexelSize: {value: new THREE.Vector2(1 / w, 1 / h)},
+          uThreshold: {value: HOST_BLOOM_DEFAULT_THRESHOLD},
+        },
+        depthTest: false,
+        depthWrite: false,
+        blending: THREE.NoBlending,
+      });
+      this.upMat = new THREE.ShaderMaterial({
+        vertexShader: VS_FULLSCREEN_QUAD,
+        fragmentShader: FS_KAWASE_UP,
+        uniforms: {
+          uBloomTex: {value: null},
+          uTexelSize: {value: new THREE.Vector2(1 / w, 1 / h)},
+          uRadius: {value: HOST_BLOOM_DEFAULT_RADIUS},
+          uStrength: {value: 0.35},
+        },
+        depthTest: false,
+        depthWrite: false,
+        transparent: true,
+        blending: THREE.CustomBlending,
+        blendEquation: THREE.AddEquation,
+        blendSrc: THREE.OneFactor,
+        blendDst: THREE.OneFactor,
+        blendEquationAlpha: THREE.AddEquation,
+        blendSrcAlpha: THREE.OneFactor,
+        blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+      });
+      this.quadMesh = new THREE.Mesh(this.quadGeo, this.downMat);
+      this.quadMesh.frustumCulled = false;
+      this.quadScene.add(this.quadMesh);
+    }
+
+    if (
+      this.sceneTex &&
+      this.bloomTargets.length === BLOOM_MIP_COUNT &&
+      this.bloomWidth === w &&
+      this.bloomHeight === h
+    ) {
+      return;
+    }
+
+    this.disposeBloomTargets();
+
+    const sceneTex = new THREE.FramebufferTexture(w, h);
+    sceneTex.minFilter = THREE.LinearFilter;
+    sceneTex.magFilter = THREE.LinearFilter;
+    sceneTex.wrapS = THREE.ClampToEdgeWrapping;
+    sceneTex.wrapT = THREE.ClampToEdgeWrapping;
+    sceneTex.colorSpace = THREE.NoColorSpace;
+    this.sceneTex = sceneTex;
+
+    let mipW = w;
+    let mipH = h;
+    for (let i = 0; i < BLOOM_MIP_COUNT; i++) {
+      mipW = Math.max(1, mipW >> 1);
+      mipH = Math.max(1, mipH >> 1);
+      const rt = new THREE.WebGLRenderTarget(mipW, mipH, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        wrapS: THREE.ClampToEdgeWrapping,
+        wrapT: THREE.ClampToEdgeWrapping,
+        depthBuffer: false,
+        stencilBuffer: false,
+      });
+      rt.texture.colorSpace = THREE.NoColorSpace;
+      this.bloomTargets.push(rt);
+    }
+
+    this.bloomWidth = w;
+    this.bloomHeight = h;
+  }
+}

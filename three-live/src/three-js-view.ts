@@ -74,10 +74,15 @@ import {
   registerPlugin,
   type ThreeLivePlugin,
 } from './plugin';
+import {ThreePostProcessingController} from './postprocessing';
 import type {RendererBounds, WebSceneRenderer} from './renderer-adapter';
 import {resolveSectionPlane} from './section-plane';
 import {createThreeRendererBackend} from './three-renderer-backend';
-import type {LightingTraitOptions, MobilityMode} from './xr-trait-schema';
+import type {
+  BloomTraitOptions,
+  LightingTraitOptions,
+  MobilityMode,
+} from './xr-trait-schema';
 
 interface SyntheticMeshRecord {
   obj: THREE.Mesh | THREE.InstancedMesh;
@@ -366,6 +371,8 @@ export class ThreeJsView implements WebSceneRenderer {
     variants?: string[];
   } | null = null;
   private clippingPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+  private clippingActive = false;
+  private readonly postProcessing = new ThreePostProcessingController();
   private overrideSectionPlane: {
     normal: readonly [number, number, number];
     constant: number;
@@ -1104,6 +1111,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.selfTaggedFixtureEntries = [];
     this.hasSceneLights = false;
     this.selectedMeshNames.clear();
+    this.postProcessing.clearScene();
 
     for (const rec of this.syntheticMeshMap.values()) {
       this.disposeSyntheticRecord(rec);
@@ -1769,6 +1777,17 @@ export class ThreeJsView implements WebSceneRenderer {
           this.daylightSkyDome.position.copy(renderCam.position);
         }
         this.renderer.render(this.scene, renderCam);
+        this.postProcessing.renderOutlines(
+          this,
+          this.renderer,
+          renderCam,
+          vpW,
+          vpH,
+          (entry) =>
+            (entry.object3d ??
+              this.syntheticMeshMap.get(entry)?.obj) as THREE.Mesh | undefined,
+          this.clippingActive ? [this.clippingPlane] : null,
+        );
       } finally {
         if (xrOverride) {
           this.renderer.autoClear = prevAutoClear;
@@ -1811,6 +1830,21 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.renderer) {
       // Restore clean Three.js state after raw WebGL2 plugins finish.
       this.renderer.resetState?.();
+      const bloomW =
+        (this.gl as WebGL2RenderingContext | null)?.drawingBufferWidth ||
+        this.canvas?.width ||
+        vpW;
+      const bloomH =
+        (this.gl as WebGL2RenderingContext | null)?.drawingBufferHeight ||
+        this.canvas?.height ||
+        vpH;
+      this.postProcessing.renderBloom(
+        this,
+        this.renderer,
+        bloomW,
+        bloomH,
+        Boolean(xrOverride || this.xrSessionActive || this.stereoSBS),
+      );
     }
   }
 
@@ -1943,6 +1977,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.disposeMeterPbos();
     this.meterTarget?.dispose();
     this.meterTarget = null;
+    this.postProcessing.dispose();
     this.pmremGenerator?.dispose();
     for (const plugin of getRegisteredPlugins()) {
       // tslint:disable-next-line:no-any
@@ -2585,6 +2620,18 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public getSelectedMesh(): string {
     return [...this.selectedMeshNames][0] || '';
+  }
+
+  public getSelectedMeshes(): string[] {
+    return [...this.selectedMeshNames];
+  }
+
+  public getActiveOutlineCount(): number {
+    return this.postProcessing.activeOutlineCount;
+  }
+
+  public getActiveBloom(): BloomTraitOptions | null {
+    return this.postProcessing.activeBloom;
   }
 
   // ---- Animations, Variants & Transforms ----
@@ -3672,6 +3719,7 @@ export class ThreeJsView implements WebSceneRenderer {
         ('enabled' in active ? (active as {enabled?: boolean}).enabled !== false : true),
     );
     if (!enabled || !active) {
+      this.clippingActive = false;
       for (const m of this.meshObjects) {
         const mats = Array.isArray(m.material) ? m.material : [m.material];
         for (const mat of mats) {
@@ -3682,6 +3730,7 @@ export class ThreeJsView implements WebSceneRenderer {
       }
       return;
     }
+    this.clippingActive = true;
     // ThreeView discards geometry where dot(n, p) > constant; Three.js clips
     // where dot(plane.normal, p) + plane.constant < 0 -> normal = -n, constant = d.
     this.clippingPlane.set(
