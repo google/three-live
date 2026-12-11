@@ -1289,6 +1289,23 @@
       }
     },
     {
+      "id": "bundle:three-live-sandbox-edits.min.js",
+      "category": "bundle",
+      "name": "three-live-sandbox-edits.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/standalone_sandbox_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
       "id": "bundle:three-live-sandbox-engine.min.js",
       "category": "bundle",
       "name": "three-live-sandbox-engine.min.js",
@@ -3401,6 +3418,14 @@
     "bundle:three-live-sandbox-engine.min.js.android": {
       "kind": "permanent",
       "reason": "Web Worker build of the headless authoring engine; native platforms embed the same engine in the Boa compiler (three-live-compiler-bundle)."
+    },
+    "bundle:three-live-sandbox-edits.min.js.ios": {
+      "kind": "permanent",
+      "reason": "Web-only opt-in node editing for three-live/sandbox hosts; native platforms edit scenes with the native SceneEditor (subtree GLB splicing)."
+    },
+    "bundle:three-live-sandbox-edits.min.js.android": {
+      "kind": "permanent",
+      "reason": "Web-only opt-in node editing for three-live/sandbox hosts; native platforms edit scenes with the native SceneEditor (subtree GLB splicing)."
     }
   }
 }
