@@ -6906,6 +6906,78 @@ fn test_interior_named_materials_presets_and_foundations() {
 }
 
 #[test]
+fn test_interior_pr2_modern_cabinetry_runs_and_waterfall_countertops() {
+    let script = r#"
+        const islandGeom = new THREE.Interior.CabinetGeometry({
+            type: 'island',
+            width: 2.2,
+            doorStyle: 'fluted',
+            hardware: 'edge',
+            backPanelStyle: 'fluted',
+            fronts: [
+                { type: 'split', height: 0.16, columns: [{ type: 'drawer' }, { type: 'drawer' }] },
+                { type: 'doors', count: 4 },
+            ],
+            countertop: { waterfall: 'both', edgeProfile: 'mitered-apron', thickness: 0.045 },
+        });
+        const island = new THREE.Mesh(
+            islandGeom,
+            THREE.Interior.materials(islandGeom, {
+                cabinet_box: 'white-oak',
+                cabinet_front: 'white-oak',
+                hardware: 'matte-black',
+                countertop: 'honed-marble',
+            }),
+        );
+        island.name = 'WaterfallIsland';
+        scene.add(island);
+
+        const cornerGeom = new THREE.Interior.CabinetGeometry({
+            type: 'corner-l',
+            armWidthX: 0.91,
+            doorStyle: 'slim-shaker',
+            hardware: 'knob',
+            knobShape: 't-knob',
+            countertop: true,
+        });
+        const corner = new THREE.Mesh(cornerGeom, THREE.Interior.materials(cornerGeom, { cabinet_front: 'matte-white', hardware: 'brushed-brass' }));
+        corner.name = 'CornerBase';
+        corner.position.set(-2.0, 0, -1.5);
+        scene.add(corner);
+
+        const runRig = THREE.Interior.createCabinetRunGroup({
+            name: 'InteractiveRun',
+            doorStyle: 'j-pull',
+            hardware: 'none',
+            modules: [
+                { width: 0.6, fronts: [{ type: 'drawer', height: 0.16 }, { type: 'drawer' }] },
+                { kind: 'gap', width: 0.61 },
+                { type: 'sink-base', width: 0.91, apronCutoutHeight: 0.22 },
+            ],
+            countertop: { backsplashHeight: 0.12 },
+        }, { cabinet_box: 'white-oak', cabinet_front: 'charcoal', countertop: 'white-quartz' });
+        runRig.position.set(0, 0, -2.0);
+        scene.add(runRig);
+
+        const ctGeom = new THREE.Interior.CountertopGeometry({
+            width: 1.8,
+            depth: 0.7,
+            edgeProfile: 'bullnose',
+            cutouts: [{ x: 0, z: 0, width: 0.6, depth: 0.4, shape: 'rounded-rect' }],
+        });
+        const ct = new THREE.Mesh(ctGeom, THREE.Interior.materials(ctGeom, { countertop: 'soapstone' }));
+        ct.name = 'StandaloneTop';
+        ct.position.set(2.5, 0.9, 0);
+        scene.add(ct);
+    "#;
+    let glb = transcode_three_to_glb(script).expect("Interior PR2 cabinetry should compile to GLB");
+    assert!(glb.len() > 4000 && &glb[0..4] == b"glTF");
+    let usdz = three_live_compiler::transcode_three_to_usdz(script)
+        .expect("Interior PR2 USDZ should succeed");
+    assert!(usdz.len() > 4000 && &usdz[0..2] == b"PK");
+}
+
+#[test]
 fn test_n2_domain_fixtures_compile_and_render() {
     let fixtures: [(&str, &str, three_live_compiler::RenderViewMode, &[&str]); 3] = [
         (

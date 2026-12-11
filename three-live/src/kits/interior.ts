@@ -149,16 +149,79 @@ export interface InteriorClearanceSpec {
   readonly moduleGrid?: number;
 }
 
-/** Cutout descriptor for countertops (`CabinetGeometry` / `CabinetRunGeometry`). */
+/** Cabinet format / category. */
+export type CabinetType =
+  | 'base'
+  | 'upper'
+  | 'tall'
+  | 'island'
+  | 'bridge'
+  | 'sink-base'
+  | 'appliance-tall'
+  | 'corner-blind'
+  | 'corner-diagonal'
+  | 'corner-l'
+  | 'floating'
+  | 'open-shelf';
+
+/** Cabinet door and drawer front architectural style. */
+export type CabinetDoorStyle =
+  | 'slab'
+  | 'shaker'
+  | 'slim-shaker'
+  | 'recessed'
+  | 'raised-panel'
+  | 'beveled'
+  | 'beadboard'
+  | 'fluted'
+  | 'louvered'
+  | 'glass'
+  | 'j-pull'
+  | 'gola';
+
+/** Cabinet hardware / pull style. */
+export type CabinetHardwareStyle =
+  | 'none'
+  | 'push-to-open'
+  | 'integrated-j'
+  | 'gola-channel'
+  | 'knob'
+  | 'bar'
+  | 'edge'
+  | 'cup'
+  | 'recessed'
+  | 'ring';
+
+/** Cabinet box construction method. */
+export type CabinetConstruction = 'frameless' | 'face-frame';
+
+/** Cabinet front overlay style. */
+export type CabinetOverlay = 'full' | 'partial' | 'inset' | 'beaded-inset';
+
+/** Cabinet base/footing style. */
+export type CabinetBaseStyle = 'toe-kick' | 'none' | 'plinth' | 'legs' | 'tapered-legs';
+
+/** Countertop front/side edge profile. */
+export type CountertopEdgeProfile =
+  | 'square'
+  | 'eased'
+  | 'beveled'
+  | 'bullnose'
+  | 'half-bullnose'
+  | 'ogee'
+  | 'mitered-apron';
+
+/** Cutout descriptor for countertops (`CabinetGeometry` / `CabinetRunGeometry` / `CountertopGeometry`). */
 export interface CountertopCutoutSpec {
   x?: number;
   z?: number;
   width: number;
   depth: number;
-  shape?: 'rect' | 'oval';
+  shape?: 'rect' | 'oval' | 'rounded-rect';
+  cornerRadius?: number;
 }
 
-/** Countertop configuration on a cabinet or cabinet run. */
+/** Countertop configuration on a cabinet, cabinet run, or standalone `CountertopGeometry`. */
 export interface CountertopOptions {
   thickness?: number;
   frontOverhang?: number;
@@ -166,39 +229,113 @@ export interface CountertopOptions {
   backOverhang?: number;
   backsplashHeight?: number;
   backsplashThickness?: number;
+  sideSplash?: 'none' | 'left' | 'right' | 'both';
+  /** When `true`, backsplash/side-splash emit on `'backsplash'` slot instead of `'countertop'`. */
+  separateBacksplash?: boolean;
+  edgeProfile?: CountertopEdgeProfile;
+  waterfall?: 'none' | 'left' | 'right' | 'both';
+  waterfallHeight?: number;
   cutouts?: readonly CountertopCutoutSpec[];
 }
 
-/** Front row specification (drawer, door pair, or open shelf) on a cabinet. */
+/** Options for standalone `THREE.Interior.CountertopGeometry`. */
+export interface CountertopGeometryOptions extends CountertopOptions {
+  width?: number;
+  depth?: number;
+  /** Floor-to-countertop-bottom base height for waterfall drops (default `0.876`). */
+  baseHeight?: number;
+}
+
+/** Front row specification on a cabinet (`drawer`, `doors`, `open`, `split`, etc.). */
 export interface CabinetFrontSpec {
-  type: 'drawer' | 'doors' | 'open';
+  type:
+    | 'drawer'
+    | 'doors'
+    | 'false-drawer'
+    | 'open'
+    | 'appliance-cutout'
+    | 'pull-out'
+    | 'split';
   height?: number;
   count?: number;
   /** Number of horizontal interior shelves inside an `'open'` bay (default auto by height). */
   shelves?: number;
+  /** Vertical dividers inside an `'open'` bay (0–4). */
+  dividers?: number;
+  hinge?: 'left' | 'right';
+  /** Horizontal top-hinged flip-up door (modern upper cabinet). */
+  liftUp?: boolean;
+  doorStyle?: CabinetDoorStyle;
+  hardware?: CabinetHardwareStyle;
+  mullions?: {cols?: number; rows?: number};
+  insetDepth?: number;
+  /** Horizontal side-by-side sub-columns when `type === 'split'`. */
+  columns?: readonly (CabinetFrontSpec & {widthFraction?: number})[];
 }
 
 /** Options for `THREE.Interior.CabinetGeometry`. */
 export interface CabinetOptions {
-  type?: 'base' | 'upper' | 'tall' | 'island';
+  type?: CabinetType;
   width?: number;
   height?: number;
   depth?: number;
   toeKickHeight?: number;
   toeKickDepth?: number;
-  doorStyle?: 'slab' | 'shaker' | 'recessed';
+  mountClearance?: number;
+  construction?: CabinetConstruction;
+  overlay?: CabinetOverlay;
+  reveal?: number;
+  baseStyle?: CabinetBaseStyle;
+  legHeight?: number;
+  legInset?: number;
+  doorStyle?: CabinetDoorStyle;
   stilesWidth?: number;
+  recessDepth?: number;
+  fluteWidth?: number;
+  fluteDepth?: number;
+  mullions?: {cols?: number; rows?: number};
   fronts?: readonly CabinetFrontSpec[];
-  hardware?: 'none' | 'bar' | 'knob' | 'edge';
+  /** Shorthand drawer count when `fronts` is omitted. */
+  drawers?: number;
+  /** Shorthand door count when `fronts` is omitted. */
+  doors?: number;
+  hardware?: CabinetHardwareStyle;
+  doorHardware?: CabinetHardwareStyle;
+  drawerHardware?: CabinetHardwareStyle;
+  knobShape?: 'round' | 'square' | 't-knob';
+  barProfile?: 'round' | 'square';
+  hardwareLength?: number;
   /** Vertical placement of door handles (`'auto'` places bottom on uppers, top on bases). */
   hardwarePosition?: 'auto' | 'top' | 'middle' | 'bottom';
+  /** Front top notch height for apron-front/farmhouse sinks on `sink-base`. */
+  apronCutoutHeight?: number;
+  /** Blind corner side & width (`corner-blind`). */
+  blindSide?: 'left' | 'right';
+  blindWidth?: number;
+  /** L-corner / diagonal arm widths (`corner-l` / `corner-diagonal`). */
+  armWidthX?: number;
+  armWidthZ?: number;
+  /** Applied decorative exterior side panels matching `doorStyle`. */
+  endPanels?: 'none' | 'left' | 'right' | 'both';
+  /** Top crown / architectural header molding. */
+  crownMolding?:
+    | boolean
+    | {height?: number; projection?: number; profile?: 'flat-modern' | 'stepped' | 'cove'};
+  /** Under-cabinet LED valence / light rail trim. */
+  lightRail?: boolean | {height?: number};
+  /** Rear-facing fronts on double-sided islands (`type: 'island'`). */
+  backFronts?: readonly CabinetFrontSpec[];
+  /** Decorative rear panel style on islands (`type: 'island'`). */
+  backPanelStyle?: 'plain' | 'shaker' | 'fluted' | 'beadboard';
+  /** Interior adjustable shelves inside closed door bays (`createCabinetGroup`). */
+  interiorShelves?: number;
   countertop?: boolean | CountertopOptions;
 }
 
 /** Per-front metadata emitted on `createCabinetGroup(...).userData.cabinet.fronts`. */
 export interface CabinetInteractiveFrontInfo {
   name: string;
-  kind: 'drawer' | 'door';
+  kind: 'drawer' | 'door' | 'lift-door';
   pivot: [number, number, number];
   openAngleDeg?: number;
   pullDistance?: number;
@@ -223,20 +360,51 @@ export interface CabinetGroupOptions extends CabinetOptions {
   frontMaterial?: unknown;
 }
 
-/** Options for `THREE.Interior.CabinetRunGeometry`. */
+/** Non-cabinet or cabinet module entry inside `CabinetRunGeometry` / `createCabinetRunGroup`. */
+export type CabinetRunModuleSpec =
+  | (CabinetOptions & {kind?: 'cabinet'})
+  | {kind: 'gap'; width: number; height?: number; splitCountertop?: boolean}
+  | {kind: 'filler'; width: number; height?: number}
+  | {kind: 'end-panel'; width?: number; height?: number};
+
+/** Additional angled leg for L-shape or U-shape `CabinetRunGeometry`. */
+export interface CabinetRunLegSpec {
+  turn?: 'left' | 'right';
+  modules: readonly CabinetRunModuleSpec[];
+}
+
+/** Options for `THREE.Interior.CabinetRunGeometry` and `createCabinetRunGroup`. */
 export interface CabinetRunOptions {
-  modules?: readonly CabinetOptions[];
-  type?: 'base' | 'upper' | 'tall' | 'island';
+  name?: string;
+  modules?: readonly CabinetRunModuleSpec[];
+  /** Optional 90° L-shape or U-shape continuation legs. */
+  legs?: readonly CabinetRunLegSpec[];
+  type?: CabinetType;
   height?: number;
   depth?: number;
   toeKickHeight?: number;
   toeKickDepth?: number;
-  doorStyle?: 'slab' | 'shaker' | 'recessed';
+  construction?: CabinetConstruction;
+  overlay?: CabinetOverlay;
+  baseStyle?: CabinetBaseStyle;
+  doorStyle?: CabinetDoorStyle;
   stilesWidth?: number;
-  hardware?: 'none' | 'bar' | 'knob' | 'edge';
+  hardware?: CabinetHardwareStyle;
+  doorHardware?: CabinetHardwareStyle;
+  drawerHardware?: CabinetHardwareStyle;
+  knobShape?: 'round' | 'square' | 't-knob';
+  barProfile?: 'round' | 'square';
+  hardwareLength?: number;
   hardwarePosition?: 'auto' | 'top' | 'middle' | 'bottom';
+  endPanels?: 'none' | 'left' | 'right' | 'both';
+  crownMolding?:
+    | boolean
+    | {height?: number; projection?: number; profile?: 'flat-modern' | 'stepped' | 'cove'};
+  lightRail?: boolean | {height?: number};
   countertop?: boolean | CountertopOptions;
   align?: 'center' | 'left';
+  duration?: number;
+  linkedDoors?: boolean;
 }
 
 /** Options for `THREE.Interior.VanityGeometry`. */
@@ -248,8 +416,8 @@ export interface VanityOptions {
   mountClearance?: number;
   basins?: 1 | 2;
   basinStyle?: 'undermount' | 'vessel';
-  doorStyle?: 'slab' | 'shaker' | 'recessed';
-  hardware?: 'none' | 'bar' | 'knob' | 'edge';
+  doorStyle?: CabinetDoorStyle;
+  hardware?: CabinetHardwareStyle;
   backsplashHeight?: number;
   faucet?: boolean;
   mirror?: boolean | {height?: number; depth?: number; gap?: number};
@@ -567,6 +735,154 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     return b;
   }
 
+  /** Rotates a RawBuf around the X axis about pivot `(py, pz)`. */
+  function rotateBufX(b: RawBuf, angle: number, py: number, pz: number): RawBuf {
+    if (Math.abs(angle) < 1e-6) return b;
+    const ca = Math.cos(angle),
+      sa = Math.sin(angle);
+    for (let i = 0; i < b.pos.length; i += 3) {
+      const dy = b.pos[i + 1] - py;
+      const dz = b.pos[i + 2] - pz;
+      b.pos[i + 1] = py + dy * ca - dz * sa;
+      b.pos[i + 2] = pz + dy * sa + dz * ca;
+      const ny = b.nrm[i + 1],
+        nz = b.nrm[i + 2];
+      b.nrm[i + 1] = ny * ca - nz * sa;
+      b.nrm[i + 2] = ny * sa + nz * ca;
+    }
+    return b;
+  }
+
+  /** Watertight frustum box tapering by `(bx, by)` from `z0` (base) to `z1` (front crown). */
+  function rawBeveledPanelXY(
+    x0: number,
+    x1: number,
+    y0: number,
+    y1: number,
+    z0: number,
+    z1: number,
+    bevelX: number,
+    bevelY = bevelX,
+  ): RawBuf {
+    const b = newBuf();
+    const w = x1 - x0,
+      h = y1 - y0,
+      d = z1 - z0;
+    if (w < 1e-4 || h < 1e-4 || d < 1e-4) return b;
+    const bx = clamp(bevelX, 0, w * 0.42);
+    const by = clamp(bevelY, 0, h * 0.42);
+    const fx0 = x0 + bx,
+      fx1 = x1 - bx,
+      fy0 = y0 + by,
+      fy1 = y1 - by;
+    // +Z front face
+    pushQuad(b, fx0, fy0, z1, fx1, fy0, z1, fx1, fy1, z1, fx0, fy1, z1, 0, 0, fx1 - fx0, 0, fx1 - fx0, fy1 - fy0, 0, fy1 - fy0, 0, 0, 1);
+    // -Z back face
+    pushQuad(b, x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, 0, 0, w, 0, w, h, 0, h, 0, 0, -1);
+    // +X right bevel
+    pushQuad(b, fx1, fy0, z1, x1, y0, z0, x1, y1, z0, fx1, fy1, z1, 0, 0, d, 0, d, h, 0, h);
+    // -X left bevel
+    pushQuad(b, x0, y0, z0, fx0, fy0, z1, fx0, fy1, z1, x0, y1, z0, 0, 0, d, 0, d, h, 0, h);
+    // +Y top bevel
+    pushQuad(b, fx0, fy1, z1, fx1, fy1, z1, x1, y1, z0, x0, y1, z0, 0, 0, w, 0, w, d, 0, d);
+    // -Y bottom bevel
+    pushQuad(b, x0, y0, z0, x1, y0, z0, fx1, fy0, z1, fx0, fy0, z1, 0, 0, w, 0, w, d, 0, d);
+    return b;
+  }
+
+  /**
+   * Watertight vertical extrusion of a simple 2D polygon on XZ (`pts` ordered CCW
+   * looking down from +Y, i.e. positive `sum((x1-x0)*(-(z1+z0)))` -> signed area > 0
+   * in `(x, -z)` plane) using ear-clipping triangulation.
+   */
+  function rawExtrudedPolyXZ(
+    rawPts: readonly [number, number][],
+    y0: number,
+    y1: number,
+  ): RawBuf {
+    const b = newBuf();
+    if (rawPts.length < 3 || y1 - y0 < 1e-5) return b;
+    // Normalize winding so polygon is CCW looking from +Y (in (x, -z) coordinates area > 0)
+    const pts = rawPts.slice();
+    let area2 = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const p0 = pts[i],
+        p1 = pts[(i + 1) % pts.length];
+      area2 += p0[0] * -p1[1] - p1[0] * -p0[1];
+    }
+    if (Math.abs(area2) < 1e-10) return b;
+    if (area2 < 0) pts.reverse();
+
+    // Ear-clipping triangulation in (x, -z)
+    const polyIdx = pts.map((_, i) => i);
+    const tris: [number, number, number][] = [];
+    const cross2 = (a: [number, number], bPt: [number, number], c: [number, number]) =>
+      (bPt[0] - a[0]) * -(c[1] - a[1]) - -(bPt[1] - a[1]) * (c[0] - a[0]);
+    const ptInTri = (p: [number, number], a: [number, number], bPt: [number, number], c: [number, number]) => {
+      const c1 = cross2(a, bPt, p);
+      const c2 = cross2(bPt, c, p);
+      const c3 = cross2(c, a, p);
+      return c1 >= -1e-9 && c2 >= -1e-9 && c3 >= -1e-9;
+    };
+    let guard = polyIdx.length * polyIdx.length + 10;
+    while (polyIdx.length > 3 && guard-- > 0) {
+      let clipped = false;
+      const m = polyIdx.length;
+      for (let i = 0; i < m; i++) {
+        const ia = polyIdx[(i + m - 1) % m];
+        const ib = polyIdx[i];
+        const ic = polyIdx[(i + 1) % m];
+        const pa = pts[ia],
+          pb = pts[ib],
+          pc = pts[ic];
+        if (cross2(pa, pb, pc) <= 1e-10) continue;
+        let hasInside = false;
+        for (let k = 0; k < m; k++) {
+          const ik = polyIdx[k];
+          if (ik === ia || ik === ib || ik === ic) continue;
+          if (ptInTri(pts[ik], pa, pb, pc)) {
+            hasInside = true;
+            break;
+          }
+        }
+        if (!hasInside) {
+          tris.push([ia, ib, ic]);
+          polyIdx.splice(i, 1);
+          clipped = true;
+          break;
+        }
+      }
+      if (!clipped) break;
+    }
+    if (polyIdx.length === 3) tris.push([polyIdx[0], polyIdx[1], polyIdx[2]]);
+
+    // Top (+Y) & bottom (-Y) caps
+    for (const [ia, ib, ic] of tris) {
+      const pa = pts[ia],
+        pb = pts[ib],
+        pc = pts[ic];
+      pushTri(b, pa[0], y1, pa[1], pb[0], y1, pb[1], pc[0], y1, pc[1], pa[0], pa[1], pb[0], pb[1], pc[0], pc[1], 0, 1, 0);
+      pushTri(b, pa[0], y0, pa[1], pc[0], y0, pc[1], pb[0], y0, pb[1], pa[0], pa[1], pc[0], pc[1], pb[0], pb[1], 0, -1, 0);
+    }
+    // Side walls (outward normals)
+    const h = y1 - y0;
+    for (let i = 0; i < pts.length; i++) {
+      const p0 = pts[i],
+        p1 = pts[(i + 1) % pts.length];
+      const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+      if (len < 1e-6) continue;
+      pushQuad(
+        b,
+        p0[0], y0, p0[1],
+        p1[0], y0, p1[1],
+        p1[0], y1, p1[1],
+        p0[0], y1, p0[1],
+        0, 0, len, 0, len, h, 0, h,
+      );
+    }
+    return b;
+  }
+
   /** Translates a RawBuf in place. */
   function translateBuf(b: RawBuf, tx: number, ty: number, tz: number): RawBuf {
     for (let i = 0; i < b.pos.length; i += 3) {
@@ -802,7 +1118,9 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       x1: number;
       z0: number;
       z1: number;
-      oval: boolean;
+      curved: boolean;
+      roundedRect: boolean;
+      cornerRadius: number;
     }
     const cuts: NormCut[] = [];
     for (let i = 0; i < Math.min(cutouts.length, MAX_CUTS); i++) {
@@ -812,7 +1130,8 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const cd = num(c.depth, 0.35, 0.05, z1 - z0 - minM * 2);
       const cx = num(c.x, (x0 + x1) * 0.5, x0 + minM + cw * 0.5, x1 - minM - cw * 0.5);
       const cz = num(c.z, (z0 + z1) * 0.5, z0 + minM + cd * 0.5, z1 - minM - cd * 0.5);
-      const pad = c.shape === 'oval' ? 0.008 : 0;
+      const isCurved = c.shape === 'oval' || c.shape === 'rounded-rect';
+      const pad = isCurved ? 0.008 : 0;
       const nx0 = clamp(cx - cw * 0.5 - pad, x0 + 0.005, x1 - 0.02);
       const nx1 = clamp(cx + cw * 0.5 + pad, nx0 + 0.02, x1 - 0.005);
       const nz0 = clamp(cz - cd * 0.5 - pad, z0 + 0.005, z1 - 0.02);
@@ -825,7 +1144,17 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           break;
         }
       }
-      if (!overlaps) cuts.push({x0: nx0, x1: nx1, z0: nz0, z1: nz1, oval: c.shape === 'oval'});
+      if (!overlaps) {
+        cuts.push({
+          x0: nx0,
+          x1: nx1,
+          z0: nz0,
+          z1: nz1,
+          curved: isCurved,
+          roundedRect: c.shape === 'rounded-rect',
+          cornerRadius: num(c.cornerRadius, 0.03, 0.006, Math.min(cw, cd) * 0.45),
+        });
+      }
     }
     if (cuts.length === 0) return rawBox(x0, x1, y0, y1, z0, z1);
 
@@ -856,7 +1185,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         for (let ci = 0; ci < cuts.length; ci++) {
           const c = cuts[ci];
           if (mx > c.x0 && mx < c.x1 && mz > c.z0 && mz < c.z1) {
-            grid[ix * nz + iz] = c.oval ? ci + 1 : -1;
+            grid[ix * nz + iz] = c.curved ? ci + 1 : -1;
             break;
           }
         }
@@ -881,7 +1210,8 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           // -Y bottom
           pushQuad(b, xa, y0, za, xb, y0, za, xb, y0, zb, xa, y0, zb, xa, za, xb, za, xb, zb, xa, zb, 0, -1, 0);
         } else {
-          // Oval cell: exact watertight bridge from 4 cell corners to inscribed 24-gon ellipse
+          // Curved cell (oval or rounded-rect): exact watertight bridge from 4 cell corners to inscribed 24-gon
+          const cutSpec = cuts[kind - 1];
           const q = 6;
           const nPts = q * 4;
           const ecx = (xa + xb) * 0.5;
@@ -889,9 +1219,28 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           const rx = Math.max(0.01, (xb - xa) * 0.5 - 0.008);
           const rz = Math.max(0.01, (zb - za) * 0.5 - 0.008);
           const ep: [number, number][] = [];
-          for (let k = 0; k < nPts; k++) {
-            const th = (k / nPts) * TAU;
-            ep.push([ecx + Math.cos(th) * rx, ecz + Math.sin(th) * rz]);
+          if (cutSpec && cutSpec.roundedRect) {
+            const cr = clamp(cutSpec.cornerRadius, 0.004, Math.min(rx, rz) * 0.85);
+            const ixR = Math.max(0.001, rx - cr);
+            const izR = Math.max(0.001, rz - cr);
+            // 4 corner arcs starting at +X midpoint -> (+X,+Z) -> (-X,+Z) -> (-X,-Z) -> (+X,-Z)
+            const quadCenters: Array<[number, number, number]> = [
+              [ecx + ixR, ecz + izR, 0],
+              [ecx - ixR, ecz + izR, PI * 0.5],
+              [ecx - ixR, ecz - izR, PI],
+              [ecx + ixR, ecz - izR, PI * 1.5],
+            ];
+            for (const [qx, qz, a0] of quadCenters) {
+              for (let k = 0; k < q; k++) {
+                const th = a0 + ((k + 0.5) / q) * (PI * 0.5);
+                ep.push([qx + Math.cos(th) * cr, qz + Math.sin(th) * cr]);
+              }
+            }
+          } else {
+            for (let k = 0; k < nPts; k++) {
+              const th = (k / nPts) * TAU;
+              ep.push([ecx + Math.cos(th) * rx, ecz + Math.sin(th) * rz]);
+            }
           }
           // 4 corners in CCW order on XZ (looking from +Y: +X is right, +Z is down so CCW in +Y means +X -> -Z -> -X -> +Z)
           // Wait: let's keep explicit coordinates and verify normal = +Y for top, -Y for bottom!
@@ -1264,10 +1613,22 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     return inst;
   }
 
+  interface FrontExtraOpts {
+    reveal?: number;
+    recessDepth?: number;
+    fluteWidth?: number;
+    fluteDepth?: number;
+    mullions?: {cols?: number; rows?: number};
+    knobShape?: 'round' | 'square' | 't-knob';
+    barProfile?: 'round' | 'square';
+    hardwareLength?: number;
+    isLiftUp?: boolean;
+    insetZ?: number;
+  }
+
   /**
-   * Emits a watertight cabinet door or drawer front (`slab`, `shaker`, or
-   * `recessed`) centered in `[x0, x1] × [y0, y1]` with back face at `zFront`.
-   * Leaves a 2mm reveal gap from carcass to avoid coplanar duplicate edges.
+   * Emits a watertight cabinet door or drawer front across all 11 door styles
+   * and 10 hardware types centered in `[x0, x1] × [y0, y1]` with back face at `zFace`.
    */
   function emitFrontPanel(
     parts: TaggedPart[],
@@ -1276,85 +1637,309 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     y0: number,
     y1: number,
     zFace: number,
-    style: 'slab' | 'shaker' | 'recessed',
+    style: CabinetDoorStyle,
     stilesW: number,
-    hardware: 'none' | 'bar' | 'knob' | 'edge',
+    hardware: CabinetHardwareStyle,
     hwSide: 'center' | 'left' | 'right',
     isDrawer: boolean,
     hwPos: 'top' | 'middle' | 'bottom' = 'top',
+    extra: FrontExtraOpts = {},
   ): void {
-    const gap = 0.002;
+    const gap = num(extra.reveal, 0.002, 0.001, 0.015);
     const thick = 0.019;
     const fx0 = x0 + gap,
       fx1 = x1 - gap;
-    const fy0 = y0 + gap,
+    let fy0 = y0 + gap,
       fy1 = y1 - gap;
     if (fx1 - fx0 < 0.02 || fy1 - fy0 < 0.02) return;
-    const z0 = zFace + 0.002;
+    const z0 = extra.insetZ !== undefined ? extra.insetZ : zFace + 0.002;
     const z1 = z0 + thick;
+    const sep = 0.0005;
+
+    // Gola handleless style leaves an 18mm recessed shadow channel at the pull edge
+    const pullAtBottom = !isDrawer && hwPos === 'bottom';
+    if (style === 'gola' && fy1 - fy0 > 0.08) {
+      const chH = 0.018;
+      if (pullAtBottom) {
+        parts.push({buf: rawBox(fx0, fx1, fy0, fy0 + chH - sep, z0 - 0.016, z0 - sep), slot: 'hardware'});
+        fy0 += chH;
+      } else {
+        parts.push({buf: rawBox(fx0, fx1, fy1 - chH + sep, fy1, z0 - 0.016, z0 - sep), slot: 'hardware'});
+        fy1 -= chH;
+      }
+    }
+
     const fw = fx1 - fx0,
       fh = fy1 - fy0;
+    const effStileW =
+      style === 'slim-shaker'
+        ? clamp(stilesW < 0.04 ? stilesW : 0.022, 0.014, Math.min(fw, fh) * 0.25)
+        : clamp(stilesW, 0.024, Math.min(fw, fh) * 0.32);
+    const canFrame = fw >= effStileW * 2.35 && fh >= effStileW * 2.35;
 
-    if (style === 'slab' || fw < stilesW * 2.4 || fh < stilesW * 2.4) {
+    if (style === 'slab' || style === 'gola') {
+      parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, z1), slot: 'cabinet_front'});
+    } else if (style === 'j-pull') {
+      const grooveH = Math.min(0.028, fh * 0.32);
+      if (fh <= grooveH + 0.025) {
+        parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, z1), slot: 'cabinet_front'});
+      } else if (pullAtBottom) {
+        parts.push({buf: rawBox(fx0, fx1, fy0 + grooveH, fy1, z0, z1), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(fx0, fx1, fy0, fy0 + grooveH - sep, z0, z0 + thick * 0.45), slot: 'cabinet_front'});
+        parts.push({
+          buf: rawBeveledPanelXY(fx0, fx1, fy0 + grooveH - 0.006, fy0 + grooveH - sep, z0 + thick * 0.45 + sep, z1, 0, 0.002),
+          slot: 'cabinet_front',
+        });
+      } else {
+        parts.push({buf: rawBox(fx0, fx1, fy0, fy1 - grooveH, z0, z1), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(fx0, fx1, fy1 - grooveH + sep, fy1, z0, z0 + thick * 0.45), slot: 'cabinet_front'});
+        parts.push({
+          buf: rawBeveledPanelXY(fx0, fx1, fy1 - grooveH + sep, fy1 - grooveH + 0.006, z0 + thick * 0.45 + sep, z1, 0, 0.002),
+          slot: 'cabinet_front',
+        });
+      }
+    } else if (style === 'fluted') {
+      const fDepth = num(extra.fluteDepth, 0.007, 0.003, 0.014);
+      const fWidth = num(extra.fluteWidth, 0.022, 0.01, 0.06);
+      const zBack1 = z1 - fDepth;
+      parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, zBack1), slot: 'cabinet_front'});
+      const nFlutes = clamp(Math.floor(fw / fWidth), 2, 28);
+      const step = fw / nFlutes;
+      const ribGap = Math.min(0.0018, step * 0.12);
+      for (let i = 0; i < nFlutes; i++) {
+        const rx0 = fx0 + i * step + ribGap * 0.5;
+        const rx1 = fx0 + (i + 1) * step - ribGap * 0.5;
+        parts.push({
+          buf: rawBeveledPanelXY(rx0, rx1, fy0, fy1, zBack1 + sep, z1, (rx1 - rx0) * 0.22, 0.001),
+          slot: 'cabinet_front',
+        });
+      }
+    } else if (style === 'glass' && canFrame) {
+      const sw = effStileW;
+      // 4 perimeter stiles & rails with true open glass aperture
+      parts.push({buf: rawBox(fx0, fx0 + sw, fy0, fy1, z0, z1), slot: 'cabinet_front'});
+      parts.push({buf: rawBox(fx1 - sw, fx1, fy0, fy1, z0, z1), slot: 'cabinet_front'});
+      const rx0 = fx0 + sw + sep;
+      const rx1 = fx1 - sw - sep;
+      if (rx1 - rx0 > 0.01) {
+        parts.push({buf: rawBox(rx0, rx1, fy1 - sw, fy1, z0, z1), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(rx0, rx1, fy0, fy0 + sw, z0, z1), slot: 'cabinet_front'});
+        const gy0 = fy0 + sw + sep;
+        const gy1 = fy1 - sw - sep;
+        if (gy1 - gy0 > 0.01) {
+          const gz0 = z0 + thick * 0.35;
+          const gz1 = gz0 + 0.005;
+          parts.push({buf: rawBox(rx0, rx1, gy0, gy1, gz0, gz1), slot: 'glass'});
+          // Optional mullion grid bars proud of glass pane
+          const cols = intNum(extra.mullions?.cols, 1, 1, 4);
+          const rows = intNum(extra.mullions?.rows, 1, 1, 6);
+          const mw = 0.014;
+          for (let ci = 1; ci < cols; ci++) {
+            const mx = rx0 + ((rx1 - rx0) * ci) / cols;
+            parts.push({buf: rawBox(mx - mw * 0.5, mx + mw * 0.5, gy0, gy1, gz1 + sep, z1), slot: 'cabinet_front'});
+          }
+          for (let ri = 1; ri < rows; ri++) {
+            const my = gy0 + ((gy1 - gy0) * ri) / rows;
+            const segW = (rx1 - rx0) / cols;
+            for (let ci = 0; ci < cols; ci++) {
+              const sx0 = rx0 + ci * segW + (ci > 0 ? mw * 0.5 + sep : 0);
+              const sx1 = rx0 + (ci + 1) * segW - (ci < cols - 1 ? mw * 0.5 + sep : 0);
+              if (sx1 - sx0 > 0.006) {
+                parts.push({buf: rawBox(sx0, sx1, my - mw * 0.5, my + mw * 0.5, gz1 + sep, z1), slot: 'cabinet_front'});
+              }
+            }
+          }
+        }
+      }
+    } else if (style === 'louvered' && canFrame) {
+      const sw = effStileW;
+      parts.push({buf: rawBox(fx0, fx0 + sw, fy0, fy1, z0, z1), slot: 'cabinet_front'});
+      parts.push({buf: rawBox(fx1 - sw, fx1, fy0, fy1, z0, z1), slot: 'cabinet_front'});
+      const rx0 = fx0 + sw + sep;
+      const rx1 = fx1 - sw - sep;
+      const gy0 = fy0 + sw + sep;
+      const gy1 = fy1 - sw - sep;
+      if (rx1 - rx0 > 0.01) {
+        parts.push({buf: rawBox(rx0, rx1, fy1 - sw, fy1, z0, z1), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(rx0, rx1, fy0, fy0 + sw, z0, z1), slot: 'cabinet_front'});
+        if (gy1 - gy0 > 0.04) {
+          const nSlats = clamp(Math.floor((gy1 - gy0) / 0.032), 2, 20);
+          const pitch = (gy1 - gy0) / nSlats;
+          const slatD = Math.min(thick * 0.72, pitch * 0.75);
+          const slatT = 0.005;
+          const cz = (z0 + z1) * 0.5;
+          for (let si = 0; si < nSlats; si++) {
+            const sy = gy0 + (si + 0.5) * pitch;
+            const slat = rotateBufX(
+              rawBox(rx0 + 0.001, rx1 - 0.001, sy - slatT * 0.5, sy + slatT * 0.5, cz - slatD * 0.5, cz + slatD * 0.5),
+              0.45,
+              sy,
+              cz,
+            );
+            parts.push({buf: slat, slot: 'cabinet_front'});
+          }
+        }
+      }
+    } else if (!canFrame) {
       parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, z1), slot: 'cabinet_front'});
     } else {
-      // Watertight 3D shaker / recessed frame: recessed back plate + 4 proud stiles/rails
-      // Separate inner frame pieces by 0.2mm from backing so zero coplanar faces/edges exist!
-      const sw = clamp(stilesW, 0.025, Math.min(fw, fh) * 0.32);
-      const recess = style === 'recessed' ? 0.008 : 0.006;
+      // Framed panel styles: shaker, slim-shaker, recessed, raised-panel, beveled, beadboard
+      const sw = effStileW;
+      const defRecess = style === 'recessed' ? 0.008 : style === 'slim-shaker' ? 0.005 : 0.006;
+      const recess = num(extra.recessDepth, defRecess, 0.003, 0.012);
       const zMid = z1 - recess;
       // Full solid backing panel
       parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, zMid), slot: 'cabinet_front'});
-      const zFrame0 = zMid + 0.0005;
+      const zFrame0 = zMid + sep;
       // Left & right full-height stiles
       parts.push({buf: rawBox(fx0, fx0 + sw, fy0, fy1, zFrame0, z1), slot: 'cabinet_front'});
       parts.push({buf: rawBox(fx1 - sw, fx1, fy0, fy1, zFrame0, z1), slot: 'cabinet_front'});
-      // Top & bottom rails (inset 0.5mm from stiles for clean manifold separation)
-      const rx0 = fx0 + sw + 0.0005;
-      const rx1 = fx1 - sw - 0.0005;
+      // Top & bottom rails
+      const rx0 = fx0 + sw + sep;
+      const rx1 = fx1 - sw - sep;
       if (rx1 - rx0 > 0.004) {
         parts.push({buf: rawBox(rx0, rx1, fy1 - sw, fy1, zFrame0, z1), slot: 'cabinet_front'});
         parts.push({buf: rawBox(rx0, rx1, fy0, fy0 + sw, zFrame0, z1), slot: 'cabinet_front'});
       }
+      const py0 = fy0 + sw + sep;
+      const py1 = fy1 - sw - sep;
+      if (rx1 - rx0 > 0.025 && py1 - py0 > 0.025) {
+        if (style === 'raised-panel') {
+          const inset = 0.004;
+          const bevel = Math.min((rx1 - rx0) * 0.22, (py1 - py0) * 0.22, 0.024);
+          parts.push({
+            buf: rawBeveledPanelXY(rx0 + inset, rx1 - inset, py0 + inset, py1 - inset, zFrame0, z1 + 0.001, bevel),
+            slot: 'cabinet_front',
+          });
+        } else if (style === 'beveled') {
+          const stepW = Math.min(0.012, (rx1 - rx0) * 0.14, (py1 - py0) * 0.14);
+          const zStep = zFrame0 + (z1 - zFrame0) * 0.55;
+          parts.push({buf: rawBox(rx0, rx0 + stepW, py0, py1, zFrame0, zStep), slot: 'cabinet_front'});
+          parts.push({buf: rawBox(rx1 - stepW, rx1, py0, py1, zFrame0, zStep), slot: 'cabinet_front'});
+          const ix0 = rx0 + stepW + sep,
+            ix1 = rx1 - stepW - sep;
+          if (ix1 - ix0 > 0.006) {
+            parts.push({buf: rawBox(ix0, ix1, py1 - stepW, py1, zFrame0, zStep), slot: 'cabinet_front'});
+            parts.push({buf: rawBox(ix0, ix1, py0, py0 + stepW, zFrame0, zStep), slot: 'cabinet_front'});
+          }
+        } else if (style === 'beadboard') {
+          const innerW = rx1 - rx0;
+          const nPlanks = clamp(Math.floor(innerW / 0.048), 2, 18);
+          const pStep = innerW / nPlanks;
+          const groove = 0.002;
+          const zPlank1 = zFrame0 + Math.max(0.002, (z1 - zFrame0) * 0.45);
+          for (let pi = 0; pi < nPlanks; pi++) {
+            const px0 = rx0 + pi * pStep + groove * 0.5;
+            const px1 = rx0 + (pi + 1) * pStep - groove * 0.5;
+            if (px1 - px0 > 0.004) {
+              parts.push({buf: rawBox(px0, px1, py0, py1, zFrame0, zPlank1), slot: 'cabinet_front'});
+            }
+          }
+        }
+      }
     }
 
-    if (hardware === 'none') return;
+    // Hardware emission
+    if (hardware === 'none' || hardware === 'push-to-open') return;
     const hwZ = z1 + 0.0008;
     const cx = (fx0 + fx1) * 0.5;
     const cy = (fy0 + fy1) * 0.5;
-    if (hardware === 'edge') {
-      const ew = Math.min(fw * 0.45, 0.16);
-      const ex = hwSide === 'left' ? fx0 + ew * 0.5 + 0.02 : hwSide === 'right' ? fx1 - ew * 0.5 - 0.02 : cx;
+    const isHoriz = isDrawer || extra.isLiftUp === true;
+
+    if (hardware === 'integrated-j' || hardware === 'gola-channel') {
+      const stripH = 0.008;
+      const sy = pullAtBottom ? fy0 + stripH * 0.5 : fy1 - stripH * 0.5;
+      parts.push({
+        buf: rawBox(fx0 + 0.002, fx1 - 0.002, sy - stripH * 0.5, sy + stripH * 0.5, hwZ, hwZ + 0.006),
+        slot: 'hardware',
+      });
+    } else if (hardware === 'edge') {
+      const ew = num(extra.hardwareLength, Math.min(fw * 0.45, 0.16), 0.04, Math.max(0.05, fw * 0.9));
+      const ex = isHoriz
+        ? cx
+        : hwSide === 'left'
+          ? fx0 + ew * 0.5 + 0.016
+          : hwSide === 'right'
+            ? fx1 - ew * 0.5 - 0.016
+            : cx;
       const ey = isDrawer
-        ? fy1 - 0.006
-        : hwPos === 'bottom'
-          ? fy0 + 0.006
+        ? fy1 - 0.004
+        : extra.isLiftUp || hwPos === 'bottom'
+          ? fy0 + 0.004
           : hwPos === 'middle'
             ? cy
-            : fy1 - 0.03;
-      parts.push({buf: rawBox(ex - ew * 0.5, ex + ew * 0.5, ey - 0.004, ey + 0.004, hwZ, hwZ + 0.024), slot: 'hardware'});
+            : fy1 - 0.025;
+      parts.push({buf: rawBox(ex - ew * 0.5, ex + ew * 0.5, ey - 0.003, ey + 0.003, hwZ, hwZ + 0.024), slot: 'hardware'});
     } else if (hardware === 'knob') {
-      const kx = hwSide === 'left' ? fx0 + 0.032 : hwSide === 'right' ? fx1 - 0.032 : cx;
+      const kx = isHoriz ? cx : hwSide === 'left' ? fx0 + 0.032 : hwSide === 'right' ? fx1 - 0.032 : cx;
       const ky = isDrawer
         ? cy
-        : hwPos === 'bottom'
-          ? clamp(fy0 + 0.06, fy0 + 0.025, fy1 - 0.025)
+        : extra.isLiftUp || hwPos === 'bottom'
+          ? clamp(fy0 + 0.055, fy0 + 0.022, fy1 - 0.022)
           : hwPos === 'middle'
             ? cy
-            : clamp(fy1 - 0.06, fy0 + 0.025, fy1 - 0.025);
-      parts.push({buf: rawCylinder(kx, ky, hwZ, 0.006, 0.006, 0.016, 8, 'z'), slot: 'hardware'});
-      parts.push({buf: rawCylinder(kx, ky, hwZ + 0.017, 0.014, 0.013, 0.009, 10, 'z'), slot: 'hardware'});
-    } else {
-      // Sleek architectural bar pull (horizontal on drawers, vertical on doors)
-      if (isDrawer) {
-        const bl = Math.min(fw * 0.42, 0.18);
-        const px0 = cx - bl * 0.5 + 0.012,
-          px1 = cx + bl * 0.5 - 0.012;
-        parts.push({buf: rawBox(px0 - 0.005, px0 + 0.005, cy - 0.005, cy + 0.005, hwZ, hwZ + 0.022), slot: 'hardware'});
-        parts.push({buf: rawBox(px1 - 0.005, px1 + 0.005, cy - 0.005, cy + 0.005, hwZ, hwZ + 0.022), slot: 'hardware'});
-        parts.push({buf: rawBox(cx - bl * 0.5, cx + bl * 0.5, cy - 0.006, cy + 0.006, hwZ + 0.023, hwZ + 0.034), slot: 'hardware'});
+            : clamp(fy1 - 0.055, fy0 + 0.022, fy1 - 0.022);
+      const ks = extra.knobShape ?? 'round';
+      if (ks === 'square') {
+        parts.push({buf: rawBox(kx - 0.006, kx + 0.006, ky - 0.006, ky + 0.006, hwZ, hwZ + 0.016), slot: 'hardware'});
+        parts.push({buf: rawBox(kx - 0.014, kx + 0.014, ky - 0.014, ky + 0.014, hwZ + 0.017, hwZ + 0.026), slot: 'hardware'});
+      } else if (ks === 't-knob') {
+        parts.push({buf: rawCylinder(kx, ky, hwZ, 0.0055, 0.0055, 0.020, 8, 'z'), slot: 'hardware'});
+        parts.push({buf: rawCylinder(kx - 0.026, ky, hwZ + 0.024, 0.006, 0.006, 0.052, 10, 'x'), slot: 'hardware'});
       } else {
-        const bl = Math.min(fh * 0.3, 0.16);
+        parts.push({buf: rawCylinder(kx, ky, hwZ, 0.006, 0.006, 0.016, 8, 'z'), slot: 'hardware'});
+        parts.push({buf: rawCylinder(kx, ky, hwZ + 0.017, 0.014, 0.013, 0.009, 10, 'z'), slot: 'hardware'});
+      }
+    } else if (hardware === 'cup') {
+      const cw = num(extra.hardwareLength, Math.min(fw * 0.32, 0.095), 0.045, Math.max(0.05, fw * 0.6));
+      const ch = 0.032;
+      const hx = isHoriz ? cx : hwSide === 'left' ? fx0 + cw * 0.5 + 0.02 : hwSide === 'right' ? fx1 - cw * 0.5 - 0.02 : cx;
+      const hy = isDrawer ? cy : hwPos === 'bottom' ? fy0 + 0.06 : fy1 - 0.06;
+      parts.push({buf: rawBox(hx - cw * 0.5, hx + cw * 0.5, hy + ch * 0.15, hy + ch * 0.5, hwZ, hwZ + 0.004), slot: 'hardware'});
+      parts.push({buf: rawBeveledPanelXY(hx - cw * 0.44, hx + cw * 0.44, hy - ch * 0.45, hy + ch * 0.14, hwZ, hwZ + 0.024, cw * 0.12, ch * 0.15), slot: 'hardware'});
+    } else if (hardware === 'recessed') {
+      const rw = isHoriz ? Math.min(fw * 0.32, 0.11) : 0.032;
+      const rh = isHoriz ? 0.032 : Math.min(fh * 0.25, 0.11);
+      const hx = isHoriz ? cx : hwSide === 'left' ? fx0 + 0.032 : hwSide === 'right' ? fx1 - 0.032 : cx;
+      const hy = isDrawer ? cy : hwPos === 'bottom' ? fy0 + rh * 0.5 + 0.04 : fy1 - rh * 0.5 - 0.04;
+      const bt = 0.006;
+      parts.push({buf: rawBox(hx - rw * 0.5, hx - rw * 0.5 + bt, hy - rh * 0.5, hy + rh * 0.5, hwZ, hwZ + 0.004), slot: 'hardware'});
+      parts.push({buf: rawBox(hx + rw * 0.5 - bt, hx + rw * 0.5, hy - rh * 0.5, hy + rh * 0.5, hwZ, hwZ + 0.004), slot: 'hardware'});
+      parts.push({buf: rawBox(hx - rw * 0.5 + bt + sep, hx + rw * 0.5 - bt - sep, hy + rh * 0.5 - bt, hy + rh * 0.5, hwZ, hwZ + 0.004), slot: 'hardware'});
+      parts.push({buf: rawBox(hx - rw * 0.5 + bt + sep, hx + rw * 0.5 - bt - sep, hy - rh * 0.5, hy - rh * 0.5 + bt, hwZ, hwZ + 0.004), slot: 'hardware'});
+    } else if (hardware === 'ring') {
+      const kx = isHoriz ? cx : hwSide === 'left' ? fx0 + 0.035 : hwSide === 'right' ? fx1 - 0.035 : cx;
+      const ky = isDrawer ? cy : hwPos === 'bottom' ? fy0 + 0.075 : fy1 - 0.075;
+      parts.push({buf: rawCylinder(kx, ky, hwZ, 0.014, 0.012, 0.008, 12, 'z'), slot: 'hardware'});
+      const ringR = 0.018;
+      const ringPts: [number, number, number][] = [];
+      // Open C-loop tucked into top rosette so start/end caps never coincide
+      const aStart = PI * 0.5 + 0.22;
+      const aSpan = TAU - 0.44;
+      for (let i = 0; i <= 10; i++) {
+        const a = aStart + (i / 10) * aSpan;
+        ringPts.push([kx + Math.cos(a) * ringR, ky - ringR + Math.sin(a) * ringR, hwZ + 0.012]);
+      }
+      parts.push({buf: rawTube(ringPts, 0.0035, 8), slot: 'hardware'});
+    } else {
+      // Bar pull (`bar`): round or square architectural posts & handle
+      const isRound = extra.barProfile === 'round';
+      if (isHoriz) {
+        const bl = num(extra.hardwareLength, Math.min(fw * 0.42, 0.18), 0.05, Math.max(0.06, fw * 0.85));
+        const hy = extra.isLiftUp ? fy0 + 0.045 : cy;
+        const px0 = cx - bl * 0.5 + 0.014,
+          px1 = cx + bl * 0.5 - 0.014;
+        if (isRound) {
+          parts.push({buf: rawCylinder(px0, hy, hwZ, 0.005, 0.005, 0.022, 8, 'z'), slot: 'hardware'});
+          parts.push({buf: rawCylinder(px1, hy, hwZ, 0.005, 0.005, 0.022, 8, 'z'), slot: 'hardware'});
+          parts.push({buf: rawCylinder(cx - bl * 0.5, hy, hwZ + 0.028, 0.006, 0.006, bl, 10, 'x'), slot: 'hardware'});
+        } else {
+          parts.push({buf: rawBox(px0 - 0.005, px0 + 0.005, hy - 0.005, hy + 0.005, hwZ, hwZ + 0.022), slot: 'hardware'});
+          parts.push({buf: rawBox(px1 - 0.005, px1 + 0.005, hy - 0.005, hy + 0.005, hwZ, hwZ + 0.022), slot: 'hardware'});
+          parts.push({buf: rawBox(cx - bl * 0.5, cx + bl * 0.5, hy - 0.006, hy + 0.006, hwZ + 0.023, hwZ + 0.034), slot: 'hardware'});
+        }
+      } else {
+        const bl = num(extra.hardwareLength, Math.min(fh * 0.3, 0.16), 0.05, Math.max(0.06, fh * 0.82));
         const hx = hwSide === 'left' ? fx0 + 0.032 : hwSide === 'right' ? fx1 - 0.032 : cx;
         const targetHy =
           hwPos === 'bottom'
@@ -1363,16 +1948,22 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
               ? cy
               : fy1 - bl * 0.5 - 0.045;
         const hy = clamp(targetHy, fy0 + bl * 0.5 + 0.02, fy1 - bl * 0.5 - 0.02);
-        const py0 = hy - bl * 0.5 + 0.012,
-          py1 = hy + bl * 0.5 - 0.012;
-        parts.push({buf: rawBox(hx - 0.005, hx + 0.005, py0 - 0.005, py0 + 0.005, hwZ, hwZ + 0.022), slot: 'hardware'});
-        parts.push({buf: rawBox(hx - 0.005, hx + 0.005, py1 - 0.005, py1 + 0.005, hwZ, hwZ + 0.022), slot: 'hardware'});
-        parts.push({buf: rawBox(hx - 0.006, hx + 0.006, hy - bl * 0.5, hy + bl * 0.5, hwZ + 0.023, hwZ + 0.034), slot: 'hardware'});
+        const py0 = hy - bl * 0.5 + 0.014,
+          py1 = hy + bl * 0.5 - 0.014;
+        if (isRound) {
+          parts.push({buf: rawCylinder(hx, py0, hwZ, 0.005, 0.005, 0.022, 8, 'z'), slot: 'hardware'});
+          parts.push({buf: rawCylinder(hx, py1, hwZ, 0.005, 0.005, 0.022, 8, 'z'), slot: 'hardware'});
+          parts.push({buf: rawCylinder(hx, hy - bl * 0.5, hwZ + 0.028, 0.006, 0.006, bl, 10, 'y'), slot: 'hardware'});
+        } else {
+          parts.push({buf: rawBox(hx - 0.005, hx + 0.005, py0 - 0.005, py0 + 0.005, hwZ, hwZ + 0.022), slot: 'hardware'});
+          parts.push({buf: rawBox(hx - 0.005, hx + 0.005, py1 - 0.005, py1 + 0.005, hwZ, hwZ + 0.022), slot: 'hardware'});
+          parts.push({buf: rawBox(hx - 0.006, hx + 0.006, hy - bl * 0.5, hy + bl * 0.5, hwZ + 0.023, hwZ + 0.034), slot: 'hardware'});
+        }
       }
     }
   }
 
-  /** Resolves ergonomic vertical door handle position (`'bottom'` for uppers and upper tall doors). */
+  /** Resolves ergonomic vertical door handle position (`'bottom'` for uppers/bridge and upper tall doors). */
   function resolveDoorHwPos(
     type: string,
     hwPosOpt: 'auto' | 'top' | 'middle' | 'bottom' | undefined,
@@ -1382,12 +1973,12 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     if (hwPosOpt === 'top' || hwPosOpt === 'middle' || hwPosOpt === 'bottom') {
       return hwPosOpt;
     }
-    if (type === 'upper') return 'bottom';
-    if (type === 'tall' && rowY0 > yBase + 1.05) return 'bottom';
+    if (type === 'upper' || type === 'bridge') return 'bottom';
+    if ((type === 'tall' || type === 'appliance-tall') && rowY0 > yBase + 1.05) return 'bottom';
     return 'top';
   }
 
-  /** Emits a watertight hollow recessed open-shelf bay (`x0..x1`, `y0..y1`, `z0..z1`) with optional shelves. */
+  /** Emits a watertight hollow recessed open-shelf or appliance bay with optional shelves & vertical dividers. */
   function emitOpenBayBox(
     parts: TaggedPart[],
     x0: number,
@@ -1397,6 +1988,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     z0: number,
     z1: number,
     shelvesCount: number,
+    dividersCount = 0,
   ): void {
     const w = x1 - x0;
     const h = y1 - y0;
@@ -1407,24 +1999,23 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       parts.push({buf: rawBox(x0, x1, y0, y1, z0, z1), slot: 'cabinet_box'});
       return;
     }
-    // Left & right full-height side walls
     parts.push({buf: rawBox(x0, x0 + pt, y0, y1, z0, z1), slot: 'cabinet_box'});
     parts.push({buf: rawBox(x1 - pt, x1, y0, y1, z0, z1), slot: 'cabinet_box'});
     const ix0 = x0 + pt + sep;
     const ix1 = x1 - pt - sep;
-    // Bottom & top panels
     parts.push({buf: rawBox(ix0, ix1, y0, y0 + pt, z0, z1), slot: 'cabinet_box'});
     parts.push({buf: rawBox(ix0, ix1, y1 - pt, y1, z0, z1), slot: 'cabinet_box'});
-    // Back panel
     parts.push({
       buf: rawBox(ix0, ix1, y0 + pt + sep, y1 - pt - sep, z0, z0 + pt),
       slot: 'cabinet_box',
     });
-    // Interior horizontal shelves
     const innerH = y1 - y0 - pt * 2;
+    const innerW = ix1 - ix0;
     const nShelves = clamp(Math.round(shelvesCount), 0, 6);
+    const nDiv = clamp(Math.round(dividersCount), 0, 4);
+    const shT = Math.min(pt, 0.016);
+    const shelfYs: number[] = [y0 + pt];
     if (nShelves > 0 && innerH > 0.14) {
-      const shT = Math.min(pt, 0.018);
       for (let si = 1; si <= nShelves; si++) {
         const sy = y0 + pt + (innerH * si) / (nShelves + 1);
         if (sy - shT * 0.5 > y0 + pt + 0.01 && sy + shT * 0.5 < y1 - pt - 0.01) {
@@ -1432,8 +2023,154 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             buf: rawBox(ix0, ix1, sy - shT * 0.5, sy + shT * 0.5, z0 + pt + sep, z1 - 0.008),
             slot: 'cabinet_box',
           });
+          shelfYs.push(sy);
         }
       }
+    }
+    shelfYs.push(y1 - pt);
+    if (nDiv > 0 && innerW > 0.16) {
+      for (let di = 1; di <= nDiv; di++) {
+        const dx = ix0 + (innerW * di) / (nDiv + 1);
+        for (let si = 0; si < shelfYs.length - 1; si++) {
+          const sy0 = shelfYs[si] + (si === 0 ? sep : shT * 0.5 + sep);
+          const sy1 = shelfYs[si + 1] - (si === shelfYs.length - 2 ? sep : shT * 0.5 + sep);
+          if (sy1 - sy0 > 0.03) {
+            parts.push({
+              buf: rawBox(dx - shT * 0.5, dx + shT * 0.5, sy0, sy1, z0 + pt + sep, z1 - 0.008),
+              slot: 'cabinet_box',
+            });
+          }
+        }
+      }
+    }
+  }
+
+  /** Resolves a cabinet's front stack from `opts.fronts`, shorthand `drawers`/`doors`, or type defaults. */
+  function resolveCabinetFronts(opts: CabinetOptions, type: CabinetType, w: number, bodyH: number): readonly CabinetFrontSpec[] {
+    if (Array.isArray(opts.fronts) && opts.fronts.length > 0) {
+      return opts.fronts.slice(0, MAX_FRONTS);
+    }
+    if (opts.drawers !== undefined || opts.doors !== undefined) {
+      const nDr = intNum(opts.drawers, 0, 0, 8);
+      const nDo = intNum(opts.doors, 0, 0, 4);
+      const out: CabinetFrontSpec[] = [];
+      if (nDr > 0 && nDo > 0) {
+        const drH = Math.min(0.16, (bodyH * 0.55) / nDr);
+        for (let i = 0; i < nDr; i++) out.push({type: 'drawer', height: drH});
+        out.push({type: 'doors', count: nDo});
+      } else if (nDr > 0) {
+        for (let i = 0; i < nDr; i++) out.push({type: 'drawer'});
+      } else if (nDo > 0) {
+        out.push({type: 'doors', count: nDo});
+      }
+      if (out.length > 0) return out;
+    }
+    if (type === 'open-shelf') return [{type: 'open', shelves: bodyH >= 1.2 ? 4 : bodyH >= 0.65 ? 2 : 1}];
+    if (type === 'upper' || type === 'bridge') return [{type: 'doors', count: w >= 0.55 ? 2 : 1}];
+    if (type === 'sink-base') return [{type: 'false-drawer', height: Math.min(0.16, bodyH * 0.22)}, {type: 'doors', count: w >= 0.55 ? 2 : 1}];
+    if (type === 'appliance-tall') {
+      return [
+        {type: 'doors', height: bodyH * 0.24, count: w >= 0.55 ? 2 : 1},
+        {type: 'appliance-cutout', height: Math.min(0.72, bodyH * 0.36)},
+        {type: 'drawer', height: bodyH * 0.20},
+        {type: 'drawer'},
+      ];
+    }
+    if (type === 'tall') {
+      return [
+        {type: 'doors', height: bodyH * 0.55, count: w >= 0.55 ? 2 : 1},
+        {type: 'doors', count: w >= 0.55 ? 2 : 1},
+      ];
+    }
+    if (type === 'floating') {
+      return [{type: 'drawer', height: bodyH * 0.5}, {type: 'drawer'}];
+    }
+    return [
+      {type: 'drawer', height: Math.min(0.16, bodyH * 0.24)},
+      {type: 'doors', count: w >= 0.55 ? 2 : 1},
+    ];
+  }
+
+  /** Emits optional cabinet base/legs, crown molding, light rail, end panels, and island rear finish. */
+  function emitCabinetTrimAndBase(
+    parts: TaggedPart[],
+    x0: number,
+    x1: number,
+    yBase: number,
+    yBody0: number,
+    yBody1: number,
+    z0: number,
+    z1: number,
+    type: CabinetType,
+    opts: CabinetOptions,
+  ): void {
+    const sep = 0.0005;
+    const kickH = yBody0 - yBase;
+    const kickD = num(opts.toeKickDepth, 0.076, 0, (z1 - z0) * 0.45);
+    const baseStyle: CabinetBaseStyle =
+      opts.baseStyle ??
+      (type === 'upper' || type === 'bridge' || type === 'floating' ? 'none' : 'toe-kick');
+
+    if (kickH > 0.005 && baseStyle !== 'none') {
+      if (baseStyle === 'legs' || baseStyle === 'tapered-legs') {
+        const inset = num(opts.legInset, 0.045, 0.02, Math.min((x1 - x0) * 0.3, (z1 - z0) * 0.3));
+        const lxs = [x0 + inset, x1 - inset];
+        const lzs = [z0 + inset, z1 - inset];
+        for (const lx of lxs) {
+          for (const lz of lzs) {
+            if (baseStyle === 'tapered-legs') {
+              parts.push({buf: rawCylinder(lx, yBase, lz, 0.012, 0.020, kickH - sep, 12, 'y'), slot: 'cabinet_box'});
+            } else {
+              parts.push({buf: rawBox(lx - 0.018, lx + 0.018, yBase, yBody0 - sep, lz - 0.018, lz + 0.018), slot: 'cabinet_box'});
+            }
+          }
+        }
+      } else {
+        const kZ1 = baseStyle === 'plinth' ? z1 - 0.01 : z1 - kickD;
+        const kZ0 = type === 'island' ? z0 + (baseStyle === 'plinth' ? 0.01 : kickD) : z0;
+        if (kZ1 - kZ0 > 0.02) {
+          parts.push({
+            buf: rawBox(x0 + 0.001, x1 - 0.001, yBase, yBody0 - sep, kZ0, kZ1),
+            slot: 'cabinet_box',
+          });
+        }
+      }
+    }
+
+    // Applied decorative end panels
+    const ep = opts.endPanels ?? 'none';
+    if (ep !== 'none') {
+      const epT = 0.018;
+      if (ep === 'left' || ep === 'both') {
+        parts.push({buf: rawBox(x0 - epT - sep, x0 - sep, yBody0, yBody1, z0, z1 + 0.02), slot: 'cabinet_front'});
+      }
+      if (ep === 'right' || ep === 'both') {
+        parts.push({buf: rawBox(x1 + sep, x1 + epT + sep, yBody0, yBody1, z0, z1 + 0.02), slot: 'cabinet_front'});
+      }
+    }
+
+    // Crown / architectural top molding
+    if (opts.crownMolding) {
+      const cm = typeof opts.crownMolding === 'object' ? opts.crownMolding : {};
+      const cmH = num(cm.height, 0.075, 0.025, 0.22);
+      const cmP = num(cm.projection, 0.045, 0.01, 0.14);
+      const prof = cm.profile ?? 'flat-modern';
+      const y0 = yBody1 + sep;
+      if (prof === 'stepped') {
+        parts.push({buf: rawBox(x0 - 0.01, x1 + 0.01, y0, y0 + cmH * 0.45, z0, z1 + cmP * 0.5), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(x0 - cmP * 0.5, x1 + cmP * 0.5, y0 + cmH * 0.45 + sep, y0 + cmH, z0, z1 + cmP), slot: 'cabinet_front'});
+      } else if (prof === 'cove') {
+        parts.push({buf: rawBeveledPanelXY(x0 - cmP * 0.4, x1 + cmP * 0.4, y0, y0 + cmH, z0, z1 + cmP, cmP * 0.35, 0.005), slot: 'cabinet_front'});
+      } else {
+        parts.push({buf: rawBox(x0, x1, y0, y0 + cmH, z0, z1 + 0.021), slot: 'cabinet_front'});
+      }
+    }
+
+    // Under-cabinet light rail / LED valence
+    if (opts.lightRail) {
+      const lr = typeof opts.lightRail === 'object' ? opts.lightRail : {};
+      const lrH = num(lr.height, 0.032, 0.015, 0.08);
+      parts.push({buf: rawBox(x0, x1, yBody0 - lrH - sep, yBody0 - sep, z1 - 0.022, z1 + 0.019), slot: 'cabinet_front'});
     }
   }
 
@@ -1446,53 +2183,211 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     opts: CabinetOptions,
     skipCountertop: boolean,
   ): {yTop: number; depth: number} {
-    const type = (opts.type ?? 'base') as 'base' | 'upper' | 'tall' | 'island';
-    const defH = type === 'upper' ? 0.76 : type === 'tall' ? 2.13 : 0.876;
-    const defD = type === 'upper' ? 0.33 : type === 'island' ? 0.91 : 0.61;
+    const type = (opts.type ?? 'base') as CabinetType;
+    const isWall = type === 'upper' || type === 'bridge' || type === 'floating';
+    const defH =
+      type === 'upper'
+        ? 0.76
+        : type === 'bridge'
+          ? 0.38
+          : type === 'floating'
+            ? 0.48
+            : type === 'tall' || type === 'appliance-tall'
+              ? 2.13
+              : 0.876;
+    const defD =
+      type === 'upper'
+        ? 0.33
+        : type === 'bridge'
+          ? 0.61
+          : type === 'floating'
+            ? 0.45
+            : type === 'island'
+              ? 0.91
+              : 0.61;
     const h = num(opts.height, defH, 0.2, 3.0);
     const d = num(opts.depth, defD, 0.18, 1.8);
-    const defKickH = type === 'upper' ? 0 : 0.102;
-    const kickH = num(opts.toeKickHeight, defKickH, 0, h * 0.4);
-    const kickD = num(opts.toeKickDepth, 0.076, 0, d * 0.45);
-    const doorStyle = (opts.doorStyle ?? 'shaker') as 'slab' | 'shaker' | 'recessed';
-    const stilesW = num(opts.stilesWidth, 0.055, 0.025, 0.12);
-    const hardware = (opts.hardware ?? 'bar') as 'none' | 'bar' | 'knob' | 'edge';
+    const mountClear = type === 'floating' ? num(opts.mountClearance, 0.22, 0, 1.4) : 0;
+    const baseStyle: CabinetBaseStyle = opts.baseStyle ?? (isWall ? 'none' : 'toe-kick');
+    const defKickH =
+      baseStyle === 'none'
+        ? 0
+        : baseStyle === 'legs' || baseStyle === 'tapered-legs'
+          ? num(opts.legHeight, 0.14, 0.05, 0.35)
+          : 0.102;
+    const kickH = num(opts.toeKickHeight, defKickH, 0, h * 0.45);
+    const doorStyle = (opts.doorStyle ?? 'shaker') as CabinetDoorStyle;
+    const stilesW = num(opts.stilesWidth, 0.055, 0.014, 0.12);
+    const hardware = (opts.hardware ?? 'bar') as CabinetHardwareStyle;
+    const doorHw = opts.doorHardware ?? hardware;
+    const drawerHw = opts.drawerHardware ?? hardware;
+    const construction = (opts.construction ?? 'frameless') as CabinetConstruction;
+    const overlay = (opts.overlay ?? (construction === 'face-frame' ? 'partial' : 'full')) as CabinetOverlay;
+    const isInset = overlay === 'inset' || overlay === 'beaded-inset';
+    const reveal = num(opts.reveal, overlay === 'partial' ? 0.012 : 0.002, 0.001, 0.02);
 
     const z0 = -d * 0.5;
     const z1 = d * 0.5;
-    const yBody0 = yBase + kickH;
-    const yBody1 = yBase + h;
+    const yFloor = yBase + mountClear;
+    const yBody0 = yFloor + kickH;
+    const yBody1 = yFloor + h;
+    const sep = 0.0005;
 
-    // Toe-kick recessed plinth (0.5mm below body bottom so strictly disjoint)
-    if (kickH > 0.005) {
-      const kZ1 = z1 - kickD;
-      const kZ0 = type === 'island' ? z0 + kickD : z0;
-      if (kZ1 - kZ0 > 0.02) {
-        parts.push({
-          buf: rawBox(x0 + 0.001, x1 - 0.001, yBase, yBody0 - 0.0005, kZ0, kZ1),
-          slot: 'cabinet_box',
-        });
+    const frontExtra: FrontExtraOpts = {
+      reveal,
+      recessDepth: opts.recessDepth,
+      fluteWidth: opts.fluteWidth,
+      fluteDepth: opts.fluteDepth,
+      mullions: opts.mullions,
+      knobShape: opts.knobShape,
+      barProfile: opts.barProfile,
+      hardwareLength: opts.hardwareLength,
+    };
+
+    // --- Corner cabinet geometries (45° diagonal & 90° L-corner) ---
+    if (type === 'corner-diagonal') {
+      const armX = num(opts.armWidthX, Math.max(x1 - x0, 0.91), 0.6, 1.5);
+      const armZ = num(opts.armWidthZ, armX, 0.6, 1.5);
+      const halfX = armX * 0.5;
+      const halfZ = armZ * 0.5;
+      const sideD = Math.min(d, armX * 0.68, armZ * 0.68);
+      // 5-vertex CCW pentagon (back-left, back-right, right-front, front-left, left-back)
+      const poly: [number, number][] = [
+        [-halfX, -halfZ],
+        [halfX, -halfZ],
+        [halfX, -halfZ + sideD],
+        [-halfX + sideD, halfZ],
+        [-halfX, halfZ],
+      ];
+      if (kickH > 0.005) {
+        const kPoly: [number, number][] = [
+          [-halfX + 0.002, -halfZ + 0.002],
+          [halfX - 0.002, -halfZ + 0.002],
+          [halfX - 0.002, -halfZ + sideD - 0.05],
+          [-halfX + sideD - 0.05, halfZ - 0.002],
+          [-halfX + 0.002, halfZ - 0.002],
+        ];
+        parts.push({buf: rawExtrudedPolyXZ(kPoly, yFloor, yBody0 - sep), slot: 'cabinet_box'});
       }
+      parts.push({buf: rawExtrudedPolyXZ(poly, yBody0, yBody1), slot: 'cabinet_box'});
+      // Diagonal door centered along the 45° front chord
+      const pA = poly[2],
+        pB = poly[3];
+      const diagLen = Math.hypot(pB[0] - pA[0], pB[1] - pA[1]);
+      const midX = (pA[0] + pB[0]) * 0.5;
+      const midZ = (pA[1] + pB[1]) * 0.5;
+      const ang = Math.atan2(pB[0] - pA[0], pB[1] - pA[1]) + PI * 0.5;
+      const dParts: TaggedPart[] = [];
+      emitFrontPanel(
+        dParts,
+        -diagLen * 0.5,
+        diagLen * 0.5,
+        yBody0,
+        yBody1,
+        0,
+        doorStyle,
+        stilesW,
+        doorHw,
+        'right',
+        false,
+        resolveDoorHwPos(type, opts.hardwarePosition, yBody0, yFloor),
+        frontExtra,
+      );
+      for (const dp of dParts) {
+        rotateBufY(dp.buf, ang, 0, 0);
+        translateBuf(dp.buf, midX, 0, midZ);
+        parts.push(dp);
+      }
+      let yTop = yBody1;
+      if (!skipCountertop && opts.countertop) {
+        const ct: CountertopOptions = typeof opts.countertop === 'object' ? opts.countertop : {};
+        const ctT = num(ct.thickness, 0.038, 0.012, 0.12);
+        const oh = num(ct.frontOverhang, 0.025, 0, 0.15);
+        const ctPoly: [number, number][] = [
+          [-halfX, -halfZ],
+          [halfX, -halfZ],
+          [halfX, -halfZ + sideD + oh],
+          [-halfX + sideD + oh, halfZ],
+          [-halfX, halfZ],
+        ];
+        parts.push({buf: rawExtrudedPolyXZ(ctPoly, yBody1 + sep, yBody1 + sep + ctT), slot: 'countertop'});
+        yTop = yBody1 + sep + ctT;
+      }
+      return {yTop, depth: armZ};
     }
 
-    // Resolve front stack
-    const bodyH = yBody1 - yBody0;
-    const rawFronts: readonly CabinetFrontSpec[] =
-      Array.isArray(opts.fronts) && opts.fronts.length > 0
-        ? opts.fronts.slice(0, MAX_FRONTS)
-        : type === 'upper'
-          ? [{type: 'doors', count: x1 - x0 >= 0.55 ? 2 : 1}]
-          : type === 'tall'
-            ? [
-                {type: 'doors', height: bodyH * 0.55, count: x1 - x0 >= 0.55 ? 2 : 1},
-                {type: 'doors', count: x1 - x0 >= 0.55 ? 2 : 1},
-              ]
-            : [
-                {type: 'drawer', height: Math.min(0.16, bodyH * 0.24)},
-                {type: 'doors', count: x1 - x0 >= 0.55 ? 2 : 1},
-              ];
+    if (type === 'corner-l') {
+      const armX = num(opts.armWidthX, Math.max(x1 - x0, 0.91), 0.65, 1.5);
+      const armZ = num(opts.armWidthZ, armX, 0.65, 1.5);
+      const halfX = armX * 0.5;
+      const halfZ = armZ * 0.5;
+      const wingD = Math.min(d, armX * 0.65, armZ * 0.65);
+      const lPoly: [number, number][] = [
+        [-halfX, -halfZ],
+        [halfX, -halfZ],
+        [halfX, -halfZ + wingD],
+        [-halfX + wingD, -halfZ + wingD],
+        [-halfX + wingD, halfZ],
+        [-halfX, halfZ],
+      ];
+      if (kickH > 0.005) {
+        const kOff = 0.06;
+        const kPoly: [number, number][] = [
+          [-halfX + 0.002, -halfZ + 0.002],
+          [halfX - 0.002, -halfZ + 0.002],
+          [halfX - 0.002, -halfZ + wingD - kOff],
+          [-halfX + wingD - kOff, -halfZ + wingD - kOff],
+          [-halfX + wingD - kOff, halfZ - 0.002],
+          [-halfX + 0.002, halfZ - 0.002],
+        ];
+        parts.push({buf: rawExtrudedPolyXZ(kPoly, yFloor, yBody0 - sep), slot: 'cabinet_box'});
+      }
+      parts.push({buf: rawExtrudedPolyXZ(lPoly, yBody0, yBody1), slot: 'cabinet_box'});
+      const hwPos = resolveDoorHwPos(type, opts.hardwarePosition, yBody0, yFloor);
+      // Inside wing A (+Z facing)
+      emitFrontPanel(parts, -halfX + wingD + 0.002, halfX, yBody0, yBody1, -halfZ + wingD, doorStyle, stilesW, doorHw, 'left', false, hwPos, frontExtra);
+      // Inside wing B (+X facing, rotated +90deg around Y)
+      const wingBParts: TaggedPart[] = [];
+      const wingBW = halfZ - (-halfZ + wingD) - 0.002;
+      emitFrontPanel(wingBParts, -wingBW * 0.5, wingBW * 0.5, yBody0, yBody1, 0, doorStyle, stilesW, doorHw, 'right', false, hwPos, frontExtra);
+      const bCz = (-halfZ + wingD + 0.002 + halfZ) * 0.5;
+      for (const wp of wingBParts) {
+        rotateBufY(wp.buf, PI * 0.5, 0, 0);
+        translateBuf(wp.buf, -halfX + wingD, 0, bCz);
+        parts.push(wp);
+      }
+      let yTop = yBody1;
+      if (!skipCountertop && opts.countertop) {
+        const ct: CountertopOptions = typeof opts.countertop === 'object' ? opts.countertop : {};
+        const ctT = num(ct.thickness, 0.038, 0.012, 0.12);
+        const oh = num(ct.frontOverhang, 0.025, 0, 0.12);
+        const ctPoly: [number, number][] = [
+          [-halfX, -halfZ],
+          [halfX, -halfZ],
+          [halfX, -halfZ + wingD + oh],
+          [-halfX + wingD + oh, -halfZ + wingD + oh],
+          [-halfX + wingD + oh, halfZ],
+          [-halfX, halfZ],
+        ];
+        parts.push({buf: rawExtrudedPolyXZ(ctPoly, yBody1 + sep, yBody1 + sep + ctT), slot: 'countertop'});
+        yTop = yBody1 + sep + ctT;
+      }
+      return {yTop, depth: armZ};
+    }
 
-    // Allocate heights top-to-bottom (matching architectural elevation convention!)
+    // Standard rectangular module base & trim
+    emitCabinetTrimAndBase(parts, x0, x1, yFloor, yBody0, yBody1, z0, z1, type, opts);
+
+    // Optional apron-front farmhouse sink notch at top of `sink-base`
+    const apronCutH =
+      type === 'sink-base' ? num(opts.apronCutoutHeight, 0, 0, (yBody1 - yBody0) * 0.45) : 0;
+    const effBodyTop = yBody1 - apronCutH;
+    const bodyH = Math.max(0.1, effBodyTop - yBody0);
+
+    // Resolve front stack
+    const rawFronts = resolveCabinetFronts(opts, type, x1 - x0, bodyH);
+
+    // Allocate heights top-to-bottom
     let fixedSum = 0;
     let flexCount = 0;
     for (const f of rawFronts) {
@@ -1503,9 +2398,11 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const remH = Math.max(0.02, bodyH - fixedSum * scale);
     const flexH = flexCount > 0 ? remH / flexCount : 0;
 
-    const hasOpenRow = rawFronts.some((f) => f.type === 'open');
+    const hasRecessedRow = rawFronts.some(
+      (f) => f.type === 'open' || f.type === 'appliance-cutout',
+    );
     const rowBounds: Array<{f: CabinetFrontSpec; y0: number; y1: number}> = [];
-    let curY = yBody1;
+    let curY = effBodyTop;
     for (const f of rawFronts) {
       const fh =
         f.height !== undefined && Number(f.height) > 0
@@ -1517,45 +2414,179 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       rowBounds.push({f, y0: rowY0, y1: rowY1});
     }
 
-    // Carcass box: solid when all rows are closed; hollow open-shelf bays for `'open'` rows
-    if (!hasOpenRow) {
+    // Carcass box: solid when all rows are closed; hollow open/appliance bays when present
+    const cx0 = x0 + sep;
+    const cx1 = x1 - sep;
+    const carcassZ1 = isInset ? z1 - 0.022 : z1;
+    if (!hasRecessedRow) {
       parts.push({
-        buf: rawBox(x0 + 0.0005, x1 - 0.0005, yBody0, yBody1, z0, z1),
+        buf: rawBox(cx0, cx1, yBody0, effBodyTop, z0, carcassZ1),
         slot: 'cabinet_box',
       });
     } else {
-      const cx0 = x0 + 0.0005;
-      const cx1 = x1 - 0.0005;
       for (let ri = 0; ri < rowBounds.length; ri++) {
         const rb = rowBounds[ri];
-        const segY0 = ri === rowBounds.length - 1 ? yBody0 : rb.y0 + 0.0005;
-        const segY1 = rb.y1 - (ri === 0 ? 0 : 0.0005);
+        const segY0 = ri === rowBounds.length - 1 ? yBody0 : rb.y0 + sep;
+        const segY1 = rb.y1 - (ri === 0 ? 0 : sep);
         if (segY1 - segY0 < 0.01) continue;
-        if (rb.f.type === 'open') {
-          const defShelves = segY1 - segY0 >= 0.9 ? 2 : segY1 - segY0 >= 0.45 ? 1 : 0;
+        if (rb.f.type === 'open' || rb.f.type === 'appliance-cutout') {
+          const defShelves =
+            rb.f.type === 'appliance-cutout'
+              ? 0
+              : segY1 - segY0 >= 0.9
+                ? 2
+                : segY1 - segY0 >= 0.45
+                  ? 1
+                  : 0;
           const nShelves =
             rb.f.shelves !== undefined ? intNum(rb.f.shelves, defShelves, 0, 6) : defShelves;
-          emitOpenBayBox(parts, cx0, cx1, segY0, segY1, z0, z1, nShelves);
+          const nDivs = rb.f.dividers !== undefined ? intNum(rb.f.dividers, 0, 0, 4) : 0;
+          emitOpenBayBox(parts, cx0, cx1, segY0, segY1, z0, z1, nShelves, nDivs);
         } else {
-          parts.push({buf: rawBox(cx0, cx1, segY0, segY1, z0, z1), slot: 'cabinet_box'});
+          parts.push({buf: rawBox(cx0, cx1, segY0, segY1, z0, carcassZ1), slot: 'cabinet_box'});
         }
       }
     }
+    // If apron-front sink cutout is active, emit side support wings & rear box behind the sink apron
+    if (apronCutH > 0.01) {
+      const sideT = 0.022;
+      parts.push({buf: rawBox(cx0, cx0 + sideT, effBodyTop + sep, yBody1, z0, z1), slot: 'cabinet_box'});
+      parts.push({buf: rawBox(cx1 - sideT, cx1, effBodyTop + sep, yBody1, z0, z1), slot: 'cabinet_box'});
+      parts.push({buf: rawBox(cx0 + sideT + sep, cx1 - sideT - sep, effBodyTop + sep, yBody1, z0, z0 + 0.04), slot: 'cabinet_box'});
+    }
 
-    for (const {f, y0: rowY0, y1: rowY1} of rowBounds) {
-      if (f.type === 'open' || rowY1 - rowY0 < 0.02) continue;
-      if (f.type === 'drawer') {
-        emitFrontPanel(parts, x0, x1, rowY0, rowY1, z1, doorStyle, stilesW, hardware, 'center', true, 'middle');
+    // Face-frame / inset outer frame stiles & rails
+    const ffW = construction === 'face-frame' || isInset ? 0.036 : 0;
+    if (ffW > 0) {
+      const fz0 = isInset ? carcassZ1 + sep : z1 + sep;
+      const fz1 = fz0 + 0.020;
+      parts.push({buf: rawBox(x0, x0 + ffW, yBody0, effBodyTop, fz0, fz1), slot: 'cabinet_front'});
+      parts.push({buf: rawBox(x1 - ffW, x1, yBody0, effBodyTop, fz0, fz1), slot: 'cabinet_front'});
+      const fxA = x0 + ffW + sep,
+        fxB = x1 - ffW - sep;
+      if (fxB - fxA > 0.01) {
+        parts.push({buf: rawBox(fxA, fxB, effBodyTop - ffW, effBodyTop, fz0, fz1), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(fxA, fxB, yBody0, yBody0 + ffW, fz0, fz1), slot: 'cabinet_front'});
+      }
+    }
+
+    // Blind corner split
+    let frontX0 = isInset ? x0 + ffW + 0.002 : x0;
+    let frontX1 = isInset ? x1 - ffW - 0.002 : x1;
+    if (type === 'corner-blind' && frontX1 - frontX0 > 0.4) {
+      const bw = num(opts.blindWidth, (frontX1 - frontX0) * 0.46, 0.2, (frontX1 - frontX0) - 0.25);
+      if (opts.blindSide === 'right') {
+        parts.push({buf: rawBox(frontX1 - bw + 0.002, frontX1 - 0.002, yBody0 + 0.002, effBodyTop - 0.002, z1 + 0.002, z1 + 0.018), slot: 'cabinet_front'});
+        frontX1 -= bw;
       } else {
-        const count = intNum(f.count, x1 - x0 >= 0.55 ? 2 : 1, 1, 4);
-        const leafW = (x1 - x0) / count;
-        const hwPos = resolveDoorHwPos(type, opts.hardwarePosition, rowY0, yBase);
+        parts.push({buf: rawBox(frontX0 + 0.002, frontX0 + bw - 0.002, yBody0 + 0.002, effBodyTop - 0.002, z1 + 0.002, z1 + 0.018), slot: 'cabinet_front'});
+        frontX0 += bw;
+      }
+    }
+
+    const emitSpecInRect = (
+      spec: CabinetFrontSpec,
+      rx0: number,
+      rx1: number,
+      ry0: number,
+      ry1: number,
+      zFrontFace: number,
+    ) => {
+      if (spec.type === 'open' || spec.type === 'appliance-cutout' || ry1 - ry0 < 0.02 || rx1 - rx0 < 0.02) {
+        return;
+      }
+      const fStyle = spec.doorStyle ?? doorStyle;
+      const cellExtra: FrontExtraOpts = {
+        ...frontExtra,
+        mullions: spec.mullions ?? opts.mullions,
+        isLiftUp: spec.liftUp === true,
+        insetZ: isInset ? carcassZ1 + sep : undefined,
+      };
+      if (spec.type === 'split' && Array.isArray(spec.columns) && spec.columns.length > 0) {
+        const cols = spec.columns.slice(0, 6);
+        const totalFrac = cols.reduce((s, c) => s + (c.widthFraction && c.widthFraction > 0 ? c.widthFraction : 1), 0);
+        let cx = rx0;
+        for (const col of cols) {
+          const frac = (col.widthFraction && col.widthFraction > 0 ? col.widthFraction : 1) / totalFrac;
+          const cw = (rx1 - rx0) * frac;
+          emitSpecInRect(col, cx, cx + cw, ry0, ry1, zFrontFace);
+          cx += cw;
+        }
+        return;
+      }
+      if (spec.type === 'drawer' || spec.type === 'false-drawer') {
+        const hw = spec.hardware ?? (spec.type === 'false-drawer' ? (drawerHw === 'none' ? 'none' : drawerHw) : drawerHw);
+        emitFrontPanel(parts, rx0, rx1, ry0, ry1, zFrontFace, fStyle, stilesW, hw, 'center', true, 'middle', cellExtra);
+      } else if (spec.type === 'pull-out') {
+        const hw = spec.hardware ?? doorHw;
+        emitFrontPanel(parts, rx0, rx1, ry0, ry1, zFrontFace, fStyle, stilesW, hw, 'center', false, 'top', cellExtra);
+      } else {
+        const count = spec.liftUp ? 1 : intNum(spec.count, rx1 - rx0 >= 0.55 ? 2 : 1, 1, 4);
+        const leafW = (rx1 - rx0) / count;
+        const hwPos = resolveDoorHwPos(type, opts.hardwarePosition, ry0, yFloor);
+        const hw = spec.hardware ?? doorHw;
         for (let li = 0; li < count; li++) {
-          const lx0 = x0 + li * leafW;
+          const lx0 = rx0 + li * leafW;
           const lx1 = lx0 + leafW;
-          const hwSide: 'left' | 'right' =
-            count === 1 ? 'right' : li < count / 2 ? 'right' : 'left';
-          emitFrontPanel(parts, lx0, lx1, rowY0, rowY1, z1, doorStyle, stilesW, hardware, hwSide, false, hwPos);
+          const hwSide: 'left' | 'right' | 'center' = spec.liftUp
+            ? 'center'
+            : count === 1
+              ? spec.hinge === 'right'
+                ? 'left'
+                : 'right'
+              : li < count / 2
+                ? 'right'
+                : 'left';
+          emitFrontPanel(parts, lx0, lx1, ry0, ry1, zFrontFace, fStyle, stilesW, hw, hwSide, false, hwPos, cellExtra);
+        }
+      }
+    };
+
+    const frontZFace = construction === 'face-frame' && !isInset ? z1 + 0.020 : z1;
+    for (const {f, y0: rowY0, y1: rowY1} of rowBounds) {
+      const fyA = isInset ? Math.max(yBody0 + ffW + 0.002, rowY0) : rowY0;
+      const fyB = isInset ? Math.min(effBodyTop - ffW - 0.002, rowY1) : rowY1;
+      emitSpecInRect(f, frontX0, frontX1, fyA, fyB, frontZFace);
+    }
+
+    // Island rear fronts or decorative back paneling
+    if (type === 'island') {
+      if (Array.isArray(opts.backFronts) && opts.backFronts.length > 0) {
+        const bParts: TaggedPart[] = [];
+        const bFronts = opts.backFronts.slice(0, MAX_FRONTS);
+        const bRowH = bodyH / bFronts.length;
+        let by = yBody1;
+        for (const bf of bFronts) {
+          const by0 = Math.max(yBody0, by - (bf.height ?? bRowH));
+          if (bf.type === 'drawer') {
+            emitFrontPanel(bParts, x0, x1, by0, by, 0, bf.doorStyle ?? doorStyle, stilesW, bf.hardware ?? drawerHw, 'center', true, 'middle', frontExtra);
+          } else if (bf.type === 'doors') {
+            const cnt = intNum(bf.count, x1 - x0 >= 0.55 ? 2 : 1, 1, 4);
+            const lw = (x1 - x0) / cnt;
+            for (let li = 0; li < cnt; li++) {
+              emitFrontPanel(bParts, x0 + li * lw, x0 + (li + 1) * lw, by0, by, 0, bf.doorStyle ?? doorStyle, stilesW, bf.hardware ?? doorHw, li < cnt / 2 ? 'right' : 'left', false, 'top', frontExtra);
+            }
+          }
+          by = by0;
+        }
+        const midX = (x0 + x1) * 0.5;
+        for (const bp of bParts) {
+          rotateBufY(bp.buf, PI, midX, 0);
+          translateBuf(bp.buf, 0, 0, z0);
+          parts.push(bp);
+        }
+      } else if (opts.backPanelStyle && opts.backPanelStyle !== 'plain') {
+        const bParts: TaggedPart[] = [];
+        const panels = Math.max(1, Math.round((x1 - x0) / 0.55));
+        const pw = (x1 - x0) / panels;
+        for (let pi = 0; pi < panels; pi++) {
+          emitFrontPanel(bParts, x0 + pi * pw, x0 + (pi + 1) * pw, yBody0, yBody1, 0, opts.backPanelStyle, stilesW, 'none', 'center', false, 'top', frontExtra);
+        }
+        const midX = (x0 + x1) * 0.5;
+        for (const bp of bParts) {
+          rotateBufY(bp.buf, PI, midX, 0);
+          translateBuf(bp.buf, 0, 0, z0);
+          parts.push(bp);
         }
       }
     }
@@ -1569,7 +2600,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     return {yTop, depth: d};
   }
 
-  /** Emits a watertight countertop slab + optional backsplash above `yBase`. */
+  /** Emits a watertight countertop slab with edge profile, waterfall sides, backsplash & side-splashes. */
   function emitCountertop(
     parts: TaggedPart[],
     x0: number,
@@ -1580,7 +2611,8 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     ct: CountertopOptions,
     isIsland: boolean,
   ): number {
-    const thick = num(ct.thickness, 0.038, 0.012, 0.12);
+    const sep = 0.0005;
+    const thick = num(ct.thickness, 0.038, 0.012, 0.15);
     const frontOh = num(ct.frontOverhang, 0.035, 0, 0.35);
     const sideOh = num(ct.sideOverhang, 0.015, 0, 0.35);
     const backOh = num(ct.backOverhang, isIsland ? 0.25 : 0, 0, 0.45);
@@ -1588,20 +2620,73 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const cx1 = x1 + sideOh;
     const cz0 = z0 - backOh;
     const cz1 = z1 + frontOh;
-    const cy0 = yBase + 0.0005;
+    const cy0 = yBase + sep;
     const cy1 = cy0 + thick;
     const cutouts = Array.isArray(ct.cutouts) ? ct.cutouts : [];
     parts.push({
       buf: rawCountertopSlab(cx0, cx1, cy0, cy1, cz0, cz1, cutouts),
       slot: 'countertop',
     });
+
+    // Edge profiles along front edge (`cz1`)
+    const profile = ct.edgeProfile ?? 'square';
+    if (profile === 'bullnose' || profile === 'half-bullnose') {
+      const r = thick * (profile === 'bullnose' ? 0.48 : 0.42);
+      const cy = profile === 'bullnose' ? (cy0 + cy1) * 0.5 : cy1 - r;
+      parts.push({buf: rawCylinder(cx0, cy, cz1 + sep, r, r, cx1 - cx0, 12, 'x'), slot: 'countertop'});
+    } else if (profile === 'beveled' || profile === 'eased') {
+      const bev = profile === 'beveled' ? Math.min(0.012, thick * 0.35) : 0.004;
+      parts.push({buf: rawBeveledPanelXY(cx0, cx1, cy0, cy1, cz1 + sep, cz1 + sep + bev, 0.001, bev * 0.75), slot: 'countertop'});
+    } else if (profile === 'ogee') {
+      const h2 = thick * 0.5;
+      parts.push({buf: rawBox(cx0, cx1, cy0, cy0 + h2, cz1 + sep, cz1 + sep + 0.014), slot: 'countertop'});
+      parts.push({buf: rawBeveledPanelXY(cx0, cx1, cy0 + h2 + sep, cy1, cz1 + sep, cz1 + sep + 0.009, 0.001, 0.004), slot: 'countertop'});
+    } else if (profile === 'mitered-apron') {
+      const drop = Math.max(0.035, thick * 1.1);
+      const apT = 0.022;
+      parts.push({buf: rawBox(cx0, cx1, cy0 - drop - sep, cy0 - sep, cz1 - apT, cz1), slot: 'countertop'});
+      parts.push({buf: rawBox(cx0, cx0 + apT, cy0 - drop - sep, cy0 - sep, cz0, cz1 - apT - sep), slot: 'countertop'});
+      parts.push({buf: rawBox(cx1 - apT, cx1, cy0 - drop - sep, cy0 - sep, cz0, cz1 - apT - sep), slot: 'countertop'});
+    }
+
+    // Mitered floor-reaching waterfall side slabs
+    const wf = ct.waterfall ?? 'none';
+    if (wf !== 'none') {
+      const wfH = num(ct.waterfallHeight, yBase, 0.1, 1.4);
+      const wfY0 = Math.max(0, cy0 - wfH);
+      const wfY1 = cy0 - sep;
+      if (wfY1 - wfY0 > 0.02) {
+        if (wf === 'left' || wf === 'both') {
+          parts.push({buf: rawBox(cx0, cx0 + thick, wfY0, wfY1, cz0, cz1), slot: 'countertop'});
+        }
+        if (wf === 'right' || wf === 'both') {
+          parts.push({buf: rawBox(cx1 - thick, cx1, wfY0, wfY1, cz0, cz1), slot: 'countertop'});
+        }
+      }
+    }
+
+    // Backsplash & optional side-splash returns
+    const bsSlot = ct.separateBacksplash ? 'backsplash' : 'countertop';
     const bsH = num(ct.backsplashHeight, 0, 0, 0.8);
     if (bsH > 0.005) {
       const bsT = num(ct.backsplashThickness, 0.018, 0.006, 0.05);
       parts.push({
-        buf: rawBox(cx0, cx1, cy1 + 0.0005, cy1 + 0.0005 + bsH, cz0, cz0 + bsT),
-        slot: 'countertop',
+        buf: rawBox(cx0, cx1, cy1 + sep, cy1 + sep + bsH, cz0, cz0 + bsT),
+        slot: bsSlot,
       });
+      const ss = ct.sideSplash ?? 'none';
+      if (ss === 'left' || ss === 'both') {
+        parts.push({
+          buf: rawBox(cx0, cx0 + bsT, cy1 + sep, cy1 + sep + bsH, cz0 + bsT + sep, cz1),
+          slot: bsSlot,
+        });
+      }
+      if (ss === 'right' || ss === 'both') {
+        parts.push({
+          buf: rawBox(cx1 - bsT, cx1, cy1 + sep, cy1 + sep + bsH, cz0 + bsT + sep, cz1),
+          slot: bsSlot,
+        });
+      }
     }
     return cy1;
   }
@@ -1865,11 +2950,152 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }
   }
 
+  /** Emits one linear run leg (cabinets, gaps, fillers, end-panels & segmented countertops). */
+  function emitRunLeg(
+    parts: TaggedPart[],
+    rawMods: readonly CabinetRunModuleSpec[],
+    opts: CabinetRunOptions,
+    align: 'center' | 'left',
+  ): {totalW: number; maxTop: number; maxDepth: number; startX: number} {
+    const runType = (opts.type ?? 'base') as CabinetType;
+    const defH =
+      runType === 'upper'
+        ? 0.76
+        : runType === 'bridge'
+          ? 0.38
+          : runType === 'floating'
+            ? 0.48
+            : runType === 'tall' || runType === 'appliance-tall'
+              ? 2.13
+              : 0.876;
+    const defD = runType === 'upper' ? 0.33 : runType === 'island' ? 0.91 : 0.61;
+    const widths = rawMods.map((m) => {
+      const k = (m as {kind?: string})?.kind;
+      if (k === 'end-panel') return num(m?.width, 0.02, 0.01, 0.12);
+      if (k === 'filler') return num(m?.width, 0.075, 0.015, 0.4);
+      if (k === 'gap') return num(m?.width, 0.61, 0.15, 2.4);
+      return num(m?.width, 0.60, 0.15, 2.4);
+    });
+    const totalW = widths.reduce((a, b) => a + b, 0);
+    const startX = align === 'left' ? 0 : -totalW * 0.5;
+    let curX = startX;
+    let maxTop = num(opts.height, defH, 0.2, 3.0);
+    let maxDepth = num(opts.depth, defD, 0.18, 1.8);
+    const ctSpans: Array<{x0: number; x1: number}> = [];
+    let spanStart = startX;
+    let spanHasAny = false;
+
+    for (let i = 0; i < rawMods.length; i++) {
+      const m = (rawMods[i] || {}) as CabinetRunModuleSpec;
+      const mw = widths[i];
+      const kind = (m as {kind?: string}).kind ?? 'cabinet';
+      if (kind === 'gap') {
+        const g = m as {kind: 'gap'; width: number; splitCountertop?: boolean};
+        if (g.splitCountertop) {
+          if (spanHasAny && curX - spanStart > 0.02) ctSpans.push({x0: spanStart, x1: curX});
+          spanStart = curX + mw;
+          spanHasAny = false;
+        } else {
+          spanHasAny = true;
+        }
+        curX += mw;
+        continue;
+      }
+      if (kind === 'filler') {
+        const fh = num(m.height, maxTop, 0.15, 3.0);
+        const kickH = runType === 'upper' || runType === 'bridge' ? 0 : num(opts.toeKickHeight, 0.102, 0, fh * 0.4);
+        parts.push({
+          buf: rawBox(curX + 0.0005, curX + mw - 0.0005, kickH, fh, maxDepth * 0.5 - 0.02, maxDepth * 0.5 + 0.02),
+          slot: 'cabinet_front',
+        });
+        spanHasAny = true;
+        curX += mw;
+        continue;
+      }
+      if (kind === 'end-panel') {
+        const eh = num(m.height, maxTop, 0.15, 3.0);
+        parts.push({
+          buf: rawBox(curX + 0.0005, curX + mw - 0.0005, 0, eh, -maxDepth * 0.5, maxDepth * 0.5 + 0.02),
+          slot: 'cabinet_front',
+        });
+        spanHasAny = true;
+        curX += mw;
+        continue;
+      }
+      const cm = m as CabinetOptions;
+      const merged: CabinetOptions = {
+        ...cm,
+        type: cm.type ?? runType,
+        width: mw,
+        height: cm.height ?? opts.height,
+        depth: cm.depth ?? opts.depth,
+        toeKickHeight: cm.toeKickHeight ?? opts.toeKickHeight,
+        toeKickDepth: cm.toeKickDepth ?? opts.toeKickDepth,
+        construction: cm.construction ?? opts.construction,
+        overlay: cm.overlay ?? opts.overlay,
+        baseStyle: cm.baseStyle ?? opts.baseStyle,
+        doorStyle: cm.doorStyle ?? opts.doorStyle,
+        stilesWidth: cm.stilesWidth ?? opts.stilesWidth,
+        hardware: cm.hardware ?? opts.hardware,
+        doorHardware: cm.doorHardware ?? opts.doorHardware,
+        drawerHardware: cm.drawerHardware ?? opts.drawerHardware,
+        knobShape: cm.knobShape ?? opts.knobShape,
+        barProfile: cm.barProfile ?? opts.barProfile,
+        hardwareLength: cm.hardwareLength ?? opts.hardwareLength,
+        hardwarePosition: cm.hardwarePosition ?? opts.hardwarePosition,
+        crownMolding: cm.crownMolding ?? opts.crownMolding,
+        lightRail: cm.lightRail ?? opts.lightRail,
+      };
+      const res = emitCabinetModule(parts, curX, curX + mw, 0, merged, true);
+      if (res.yTop > maxTop) maxTop = res.yTop;
+      if (res.depth > maxDepth) maxDepth = res.depth;
+      spanHasAny = true;
+      curX += mw;
+    }
+    if (spanHasAny && curX - spanStart > 0.02) ctSpans.push({x0: spanStart, x1: curX});
+
+    const wantCt =
+      opts.countertop !== false &&
+      (runType === 'base' || runType === 'island' || runType === 'sink-base' || Boolean(opts.countertop));
+    if (wantCt) {
+      const ct: CountertopOptions = typeof opts.countertop === 'object' ? opts.countertop : {};
+      for (let si = 0; si < ctSpans.length; si++) {
+        const sp = ctSpans[si];
+        const segCt: CountertopOptions =
+          ctSpans.length === 1
+            ? ct
+            : {
+                ...ct,
+                waterfall:
+                  ct.waterfall === 'both'
+                    ? si === 0
+                      ? 'left'
+                      : si === ctSpans.length - 1
+                        ? 'right'
+                        : 'none'
+                    : ct.waterfall === 'left' && si === 0
+                      ? 'left'
+                      : ct.waterfall === 'right' && si === ctSpans.length - 1
+                        ? 'right'
+                        : 'none',
+                cutouts: Array.isArray(ct.cutouts)
+                  ? ct.cutouts.filter((c) => {
+                      const cx = c.x ?? 0;
+                      return cx >= sp.x0 && cx <= sp.x1;
+                    })
+                  : undefined,
+              };
+        emitCountertop(parts, sp.x0, sp.x1, maxTop, -maxDepth * 0.5, maxDepth * 0.5, segCt, runType === 'island');
+      }
+    }
+    return {totalW, maxTop, maxDepth, startX};
+  }
+
   // --- 2. CabinetRunGeometry ---
   class CabinetRunGeometry extends BufferGeometryBase {
     constructor(opts: CabinetRunOptions = {}) {
       super();
-      const rawMods =
+      const rawMods: readonly CabinetRunModuleSpec[] =
         Array.isArray(opts.modules) && opts.modules.length > 0
           ? opts.modules.slice(0, MAX_MODS)
           : [
@@ -1877,39 +3103,74 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
               {width: 0.90, fronts: [{type: 'drawer', height: 0.16}, {type: 'doors', count: 2}]},
               {width: 0.60, fronts: [{type: 'drawer', height: 0.16}, {type: 'drawer', height: 0.28}, {type: 'drawer'}]},
             ];
-      const widths = rawMods.map((m) => num(m?.width, 0.60, 0.15, 2.4));
-      const totalW = widths.reduce((a, b) => a + b, 0);
-      const startX = opts.align === 'left' ? 0 : -totalW * 0.5;
-
       const parts: TaggedPart[] = [];
-      let curX = startX;
-      let maxTop = 0;
-      let maxDepth = 0;
-      const runType = opts.type ?? 'base';
-      for (let i = 0; i < rawMods.length; i++) {
-        const m = rawMods[i] || {};
-        const merged: CabinetOptions = {
-          type: m.type ?? runType,
-          width: widths[i],
-          height: m.height ?? opts.height,
-          depth: m.depth ?? opts.depth,
-          toeKickHeight: m.toeKickHeight ?? opts.toeKickHeight,
-          toeKickDepth: m.toeKickDepth ?? opts.toeKickDepth,
-          doorStyle: m.doorStyle ?? opts.doorStyle,
-          stilesWidth: m.stilesWidth ?? opts.stilesWidth,
-          fronts: m.fronts,
-          hardware: m.hardware ?? opts.hardware,
-          hardwarePosition: m.hardwarePosition ?? opts.hardwarePosition,
+      const baseRes = emitRunLeg(parts, rawMods, opts, opts.align === 'left' ? 'left' : 'center');
+
+      // Optional 90° L-shape or U-shape continuation legs
+      if (Array.isArray(opts.legs) && opts.legs.length > 0) {
+        let curAngle = 0;
+        let anchorX = baseRes.startX + baseRes.totalW;
+        let anchorZ = -baseRes.maxDepth * 0.5;
+        const legs = opts.legs.slice(0, 4);
+        for (const leg of legs) {
+          if (!leg || !Array.isArray(leg.modules) || leg.modules.length === 0) continue;
+          const turnSign = leg.turn === 'left' ? 1 : -1;
+          curAngle += turnSign * PI * 0.5;
+          const legParts: TaggedPart[] = [];
+          const legRes = emitRunLeg(legParts, leg.modules.slice(0, MAX_MODS), {...opts, legs: undefined}, 'left');
+          // Offset outward past corner depth so leg doesn't collide with previous leg
+          const dx = baseRes.maxDepth * 0.5;
+          const dz = legRes.maxDepth * 0.5;
+          for (const lp of legParts) {
+            translateBuf(lp.buf, dx, 0, dz);
+            rotateBufY(lp.buf, curAngle, 0, 0);
+            translateBuf(lp.buf, anchorX, 0, anchorZ);
+            parts.push(lp);
+          }
+          anchorX += Math.cos(curAngle) * (legRes.totalW + dx);
+          anchorZ -= Math.sin(curAngle) * (legRes.totalW + dx);
+        }
+      }
+
+      finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        const yMid = (bb.min.y + bb.max.y) * 0.5;
+        this.userData = this.userData || {};
+        this.userData.frames = {
+          back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
         };
-        const res = emitCabinetModule(parts, curX, curX + widths[i], 0, merged, true);
-        if (res.yTop > maxTop) maxTop = res.yTop;
-        if (res.depth > maxDepth) maxDepth = res.depth;
-        curX += widths[i];
       }
-      if (opts.countertop !== false && (runType === 'base' || runType === 'island' || opts.countertop)) {
-        const ct: CountertopOptions = typeof opts.countertop === 'object' ? opts.countertop : {};
-        emitCountertop(parts, startX, startX + totalW, maxTop, -maxDepth * 0.5, maxDepth * 0.5, ct, runType === 'island');
-      }
+    }
+  }
+
+  // --- 2b. Standalone CountertopGeometry (islands, peninsulas, waterfall stone slabs) ---
+  class CountertopGeometry extends BufferGeometryBase {
+    constructor(opts: CountertopGeometryOptions = {}) {
+      super();
+      const w = num(opts.width, 2.4, 0.2, 8.0);
+      const d = num(opts.depth, 0.65, 0.2, 2.4);
+      const baseH = opts.waterfall && opts.waterfall !== 'none' ? num(opts.baseHeight, 0.876, 0.2, 1.4) : 0;
+      const parts: TaggedPart[] = [];
+      emitCountertop(
+        parts,
+        -w * 0.5,
+        w * 0.5,
+        baseH,
+        -d * 0.5,
+        d * 0.5,
+        {
+          ...opts,
+          frontOverhang: opts.frontOverhang ?? 0,
+          sideOverhang: opts.sideOverhang ?? 0,
+          backOverhang: opts.backOverhang ?? 0,
+          waterfallHeight: opts.waterfallHeight ?? baseH,
+        },
+        false,
+      );
       finishGeom(this, parts);
       const bb = this.boundingBox;
       if (bb) {
@@ -2673,23 +3934,60 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       typeof opts.name === 'string' && opts.name.trim()
         ? opts.name.trim().slice(0, 64)
         : `Cabinet${++cabinetSeq}`;
-    const type = (opts.type ?? 'base') as 'base' | 'upper' | 'tall' | 'island';
+    const type = (opts.type ?? 'base') as CabinetType;
+    const isWall = type === 'upper' || type === 'bridge' || type === 'floating';
     const w = num(opts.width, 0.60, 0.15, 2.4);
-    const defH = type === 'upper' ? 0.76 : type === 'tall' ? 2.13 : 0.876;
-    const defD = type === 'upper' ? 0.33 : type === 'island' ? 0.91 : 0.61;
+    const defH =
+      type === 'upper'
+        ? 0.76
+        : type === 'bridge'
+          ? 0.38
+          : type === 'floating'
+            ? 0.48
+            : type === 'tall' || type === 'appliance-tall'
+              ? 2.13
+              : 0.876;
+    const defD =
+      type === 'upper'
+        ? 0.33
+        : type === 'bridge'
+          ? 0.61
+          : type === 'floating'
+            ? 0.45
+            : type === 'island'
+              ? 0.91
+              : 0.61;
     const h = num(opts.height, defH, 0.2, 3.0);
     const d = num(opts.depth, defD, 0.18, 1.8);
-    const defKickH = type === 'upper' ? 0 : 0.102;
-    const kickH = num(opts.toeKickHeight, defKickH, 0, h * 0.4);
-    const kickD = num(opts.toeKickDepth, 0.076, 0, d * 0.45);
-    const doorStyle = (opts.doorStyle ?? 'shaker') as 'slab' | 'shaker' | 'recessed';
-    const stilesW = num(opts.stilesWidth, 0.055, 0.025, 0.12);
-    const hardware = (opts.hardware ?? 'bar') as 'none' | 'bar' | 'knob' | 'edge';
+    const mountClear = type === 'floating' ? num(opts.mountClearance, 0.22, 0, 1.4) : 0;
+    const baseStyle: CabinetBaseStyle = opts.baseStyle ?? (isWall ? 'none' : 'toe-kick');
+    const defKickH =
+      baseStyle === 'none'
+        ? 0
+        : baseStyle === 'legs' || baseStyle === 'tapered-legs'
+          ? num(opts.legHeight, 0.14, 0.05, 0.35)
+          : 0.102;
+    const kickH = num(opts.toeKickHeight, defKickH, 0, h * 0.45);
+    const doorStyle = (opts.doorStyle ?? 'shaker') as CabinetDoorStyle;
+    const stilesW = num(opts.stilesWidth, 0.055, 0.014, 0.12);
+    const hardware = (opts.hardware ?? 'bar') as CabinetHardwareStyle;
+    const doorHw = opts.doorHardware ?? hardware;
+    const drawerHw = opts.drawerHardware ?? hardware;
     const duration = num(opts.duration, 0.45, 0.05, 10);
     const drawerExt = num(opts.drawerExtension, 0.72, 0.2, 0.95);
     const doorOpenDeg = num(opts.doorOpenAngleDeg, 95, 30, 135);
     const singleHinge = opts.hinge === 'right' ? 'right' : 'left';
     const linkedDoors = opts.linkedDoors === true;
+    const frontExtra: FrontExtraOpts = {
+      reveal: opts.reveal,
+      recessDepth: opts.recessDepth,
+      fluteWidth: opts.fluteWidth,
+      fluteDepth: opts.fluteDepth,
+      mullions: opts.mullions,
+      knobShape: opts.knobShape,
+      barProfile: opts.barProfile,
+      hardwareLength: opts.hardwareLength,
+    };
 
     const isPlainObj =
       Boolean(materialSpec) &&
@@ -2733,6 +4031,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const quatY = (degs: number): number[] => {
       const half = (degs * PI) / 360;
       return [0, Math.sin(half), 0, Math.cos(half)];
+    };
+    const quatX = (degs: number): number[] => {
+      const half = (degs * PI) / 360;
+      return [Math.sin(half), 0, 0, Math.cos(half)];
     };
     const shiftParts = (parts: readonly TaggedPart[], dx: number, dy: number, dz: number): void => {
       for (const p of parts) {
@@ -2787,23 +4089,14 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const x1 = w * 0.5;
     const z0 = -d * 0.5;
     const z1 = d * 0.5;
-    const yBody0 = kickH;
-    const yBody1 = h;
+    const yBody0 = mountClear + kickH;
+    const yBody1 = mountClear + h;
     const pt = clamp(Math.min(w * 0.08, 0.018), 0.01, 0.025);
     const sep = 0.0005;
 
-    // 1. Watertight open-front carcass box (sides, back, bottom, top, toe-kick, dividers & optional countertop)
+    // 1. Watertight open-front carcass box (sides, back, bottom, top, base/trim, dividers & optional countertop)
     const carcassParts: TaggedPart[] = [];
-    if (kickH > 0.005) {
-      const kZ1 = z1 - kickD;
-      const kZ0 = type === 'island' ? z0 + kickD : z0;
-      if (kZ1 - kZ0 > 0.02) {
-        carcassParts.push({
-          buf: rawBox(x0 + 0.001, x1 - 0.001, 0, yBody0 - sep, kZ0, kZ1),
-          slot: 'cabinet_box',
-        });
-      }
-    }
+    emitCabinetTrimAndBase(carcassParts, x0, x1, mountClear, yBody0, yBody1, z0, z1, type, opts);
     carcassParts.push({buf: rawBox(x0, x0 + pt, yBody0, yBody1, z0, z1), slot: 'cabinet_box'});
     carcassParts.push({buf: rawBox(x1 - pt, x1, yBody0, yBody1, z0, z1), slot: 'cabinet_box'});
     const ix0 = x0 + pt + sep;
@@ -2820,20 +4113,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }
 
     const bodyH = yBody1 - yBody0;
-    const rawFronts: readonly CabinetFrontSpec[] =
-      Array.isArray(opts.fronts) && opts.fronts.length > 0
-        ? opts.fronts.slice(0, MAX_FRONTS)
-        : type === 'upper'
-          ? [{type: 'doors', count: w >= 0.55 ? 2 : 1}]
-          : type === 'tall'
-            ? [
-                {type: 'doors', height: bodyH * 0.55, count: w >= 0.55 ? 2 : 1},
-                {type: 'doors', count: w >= 0.55 ? 2 : 1},
-              ]
-            : [
-                {type: 'drawer', height: Math.min(0.16, bodyH * 0.24)},
-                {type: 'doors', count: w >= 0.55 ? 2 : 1},
-              ];
+    const rawFronts = resolveCabinetFronts(opts, type, w, bodyH);
 
     let fixedSum = 0;
     let flexCount = 0;
@@ -2852,49 +4132,81 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     let doorCount = 0;
     let curY = yBody1;
 
-    for (let fi = 0; fi < rawFronts.length; fi++) {
-      const f = rawFronts[fi];
-      const fh =
-        f.height !== undefined && Number(f.height) > 0
-          ? Number(f.height) * scale
-          : flexH;
-      const rowY0 = Math.max(yBody0, curY - fh);
-      const rowY1 = curY;
-      curY = rowY0;
-
-      if (fi < rawFronts.length - 1 && ix1 - ix0 > 0.02 && rowY0 > yBody0 + pt + 0.02) {
-        carcassParts.push({
-          buf: rawBox(ix0, ix1, rowY0 - 0.007, rowY0 + 0.007, z0 + pt + sep, z1 - 0.004),
-          slot: 'cabinet_box',
-        });
-      }
-
-      if (f.type === 'open') {
+    const emitInteractiveFront = (
+      f: CabinetFrontSpec,
+      rx0: number,
+      rx1: number,
+      rowY0: number,
+      rowY1: number,
+    ) => {
+      if (f.type === 'open' || f.type === 'appliance-cutout') {
         const bayH = rowY1 - rowY0;
-        const defShelves = bayH >= 0.9 ? 2 : bayH >= 0.45 ? 1 : 0;
+        const defShelves = f.type === 'appliance-cutout' ? 0 : bayH >= 0.9 ? 2 : bayH >= 0.45 ? 1 : 0;
         const nShelves = f.shelves !== undefined ? intNum(f.shelves, defShelves, 0, 6) : defShelves;
         const yMin = Math.max(rowY0 + 0.01, yBody0 + pt + 0.01);
         const yMax = Math.min(rowY1 - 0.01, yBody1 - pt - 0.01);
-        if (nShelves > 0 && ix1 - ix0 > 0.02 && yMax - yMin > 0.12) {
+        const bx0 = Math.max(ix0, rx0 + sep);
+        const bx1 = Math.min(ix1, rx1 - sep);
+        if (nShelves > 0 && bx1 - bx0 > 0.02 && yMax - yMin > 0.12) {
           const shT = 0.014;
           for (let si = 1; si <= nShelves; si++) {
             const sy = yMin + ((yMax - yMin) * si) / (nShelves + 1);
             carcassParts.push({
-              buf: rawBox(ix0, ix1, sy - shT * 0.5, sy + shT * 0.5, z0 + pt + sep, z1 - 0.008),
+              buf: rawBox(bx0, bx1, sy - shT * 0.5, sy + shT * 0.5, z0 + pt + sep, z1 - 0.008),
               slot: 'cabinet_box',
             });
           }
         }
-        continue;
+        return;
       }
-      if (rowY1 - rowY0 < 0.02) continue;
+      if (rowY1 - rowY0 < 0.02 || rx1 - rx0 < 0.02) return;
 
-      if (f.type === 'drawer') {
+      const fStyle = f.doorStyle ?? doorStyle;
+      const cellExtra: FrontExtraOpts = {
+        ...frontExtra,
+        mullions: f.mullions ?? opts.mullions,
+        isLiftUp: f.liftUp === true,
+      };
+
+      if (f.type === 'split' && Array.isArray(f.columns) && f.columns.length > 0) {
+        const cols = f.columns.slice(0, 6);
+        const totalFrac = cols.reduce((s, c) => s + (c.widthFraction && c.widthFraction > 0 ? c.widthFraction : 1), 0);
+        let cx = rx0;
+        for (const col of cols) {
+          const frac = (col.widthFraction && col.widthFraction > 0 ? col.widthFraction : 1) / totalFrac;
+          const cw = (rx1 - rx0) * frac;
+          emitInteractiveFront(col, cx, cx + cw, rowY0, rowY1);
+          cx += cw;
+        }
+        return;
+      }
+
+      if (f.type === 'false-drawer') {
+        emitFrontPanel(carcassParts, rx0, rx1, rowY0, rowY1, z1, fStyle, stilesW, f.hardware ?? drawerHw, 'center', true, 'middle', cellExtra);
+        return;
+      }
+
+      if (f.type === 'drawer' || f.type === 'pull-out') {
         const dName = `${name}_drawer${drawerCount++}`;
         const dParts: TaggedPart[] = [];
-        emitFrontPanel(dParts, x0, x1, rowY0, rowY1, z1, doorStyle, stilesW, hardware, 'center', true, 'middle');
-        const bx0 = x0 + pt + 0.01;
-        const bx1 = x1 - pt - 0.01;
+        const isPullOut = f.type === 'pull-out';
+        emitFrontPanel(
+          dParts,
+          rx0,
+          rx1,
+          rowY0,
+          rowY1,
+          z1,
+          fStyle,
+          stilesW,
+          f.hardware ?? (isPullOut ? doorHw : drawerHw),
+          'center',
+          !isPullOut,
+          isPullOut ? 'top' : 'middle',
+          cellExtra,
+        );
+        const bx0 = Math.max(rx0 + 0.012, x0 + pt + 0.01);
+        const bx1 = Math.min(rx1 - 0.012, x1 - pt - 0.01);
         const by0 = rowY0 + 0.012;
         const by1 = Math.max(by0 + 0.028, rowY1 - 0.02);
         const bz0 = z0 + pt + 0.02;
@@ -2923,21 +4235,53 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         dGroup.add(partsToMesh(dParts, `${dName}_mesh`, drawerMat));
         root.add(dGroup);
         frontMeta.push({name: dName, kind: 'drawer', pivot: [0, 0, 0], pullDistance: pullDist});
+      } else if (f.liftUp) {
+        // Horizontal top-hinged flip-up door (rotates around -X at top edge `rowY1`)
+        const leafName = `${name}_door${doorCount++}`;
+        const hingeY = r6(rowY1 - 0.002);
+        const hingeZ = r6(z1 + 0.002);
+        const lParts: TaggedPart[] = [];
+        emitFrontPanel(lParts, rx0, rx1, rowY0, rowY1, z1, fStyle, stilesW, f.hardware ?? doorHw, 'center', false, 'bottom', cellExtra);
+        shiftParts(lParts, 0, -hingeY, -hingeZ);
+        const openDeg = -Math.min(doorOpenDeg, 95);
+        const pGroup = new Group();
+        pGroup.name = leafName;
+        pGroup.position.set(0, hingeY, hingeZ);
+        pGroup.userData.xr = {interact: 'door'};
+        pGroup.userData.interactivity = {
+          onSelect: [{action: 'toggleTransform', property: 'rotation', to: quatX(openDeg), duration}],
+        };
+        pGroup.add(partsToMesh(lParts, `${leafName}_mesh`, doorMat));
+        root.add(pGroup);
+        frontMeta.push({name: leafName, kind: 'lift-door', pivot: [0, hingeY, hingeZ], openAngleDeg: openDeg});
       } else {
-        const count = intNum(f.count, w >= 0.55 ? 2 : 1, 1, 4);
-        const leafW = w / count;
+        // Interior adjustable shelves inside closed door bay if requested
+        const intSh = intNum(opts.interiorShelves, 0, 0, 5);
+        if (intSh > 0 && ix1 - ix0 > 0.02 && rowY1 - rowY0 > 0.25) {
+          const yMin = Math.max(rowY0 + 0.015, yBody0 + pt + 0.015);
+          const yMax = Math.min(rowY1 - 0.015, yBody1 - pt - 0.015);
+          for (let si = 1; si <= intSh; si++) {
+            const sy = yMin + ((yMax - yMin) * si) / (intSh + 1);
+            carcassParts.push({
+              buf: rawBox(ix0, ix1, sy - 0.007, sy + 0.007, z0 + pt + sep, z1 - 0.012),
+              slot: 'cabinet_box',
+            });
+          }
+        }
+        const count = intNum(f.count, rx1 - rx0 >= 0.55 ? 2 : 1, 1, 4);
+        const leafW = (rx1 - rx0) / count;
         // tslint:disable-next-line:no-any
         const rowDoorEntries: Array<{group: any; nm: string; openDeg: number}> = [];
         for (let li = 0; li < count; li++) {
-          const lx0 = x0 + li * leafW;
+          const lx0 = rx0 + li * leafW;
           const lx1 = lx0 + leafW;
-          const rightHinged = count === 1 ? singleHinge === 'right' : li >= count / 2;
+          const rightHinged = count === 1 ? (f.hinge ?? singleHinge) === 'right' : li >= count / 2;
           const hwSide: 'left' | 'right' = rightHinged ? 'left' : 'right';
           const hingeX = r6(rightHinged ? lx1 - 0.002 : lx0 + 0.002);
           const hingeZ = r6(z1 + 0.002);
           const lParts: TaggedPart[] = [];
-          const hwPos = resolveDoorHwPos(type, opts.hardwarePosition, rowY0, 0);
-          emitFrontPanel(lParts, lx0, lx1, rowY0, rowY1, z1, doorStyle, stilesW, hardware, hwSide, false, hwPos);
+          const hwPos = resolveDoorHwPos(type, opts.hardwarePosition, rowY0, mountClear);
+          emitFrontPanel(lParts, lx0, lx1, rowY0, rowY1, z1, fStyle, stilesW, f.hardware ?? doorHw, hwSide, false, hwPos, cellExtra);
           shiftParts(lParts, -hingeX, 0, -hingeZ);
           const leafName = `${name}_door${doorCount++}`;
           const openDeg = rightHinged ? doorOpenDeg : -doorOpenDeg;
@@ -2968,6 +4312,25 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           };
         }
       }
+    };
+
+    for (let fi = 0; fi < rawFronts.length; fi++) {
+      const f = rawFronts[fi];
+      const fh =
+        f.height !== undefined && Number(f.height) > 0
+          ? Number(f.height) * scale
+          : flexH;
+      const rowY0 = Math.max(yBody0, curY - fh);
+      const rowY1 = curY;
+      curY = rowY0;
+
+      if (fi < rawFronts.length - 1 && ix1 - ix0 > 0.02 && rowY0 > yBody0 + pt + 0.02) {
+        carcassParts.push({
+          buf: rawBox(ix0, ix1, rowY0 - 0.007, rowY0 + 0.007, z0 + pt + sep, z1 - 0.004),
+          slot: 'cabinet_box',
+        });
+      }
+      emitInteractiveFront(f, x0, x1, rowY0, rowY1);
     }
 
     if (opts.countertop) {
@@ -2977,6 +4340,155 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
 
     root.add(partsToMesh(carcassParts, `${name}_carcass`, carcassMat));
     root.userData.cabinet = {fronts: frontMeta, width: w, height: h, depth: d};
+    return root;
+  }
+
+  // --- 11. Interactive Cabinet Run Rig (`createCabinetRunGroup`) ---
+  let cabinetRunSeq = 0;
+  function createCabinetRunGroup(
+    options: CabinetRunOptions = {},
+    materialSpec?: unknown,
+    // tslint:disable-next-line:no-any
+  ): any {
+    const Group = threeNs.Group;
+    const Mesh = threeNs.Mesh;
+    if (typeof Group !== 'function' || typeof Mesh !== 'function') {
+      throw new TypeError('THREE.Interior.createCabinetRunGroup needs THREE.Group and THREE.Mesh');
+    }
+    const opts: CabinetRunOptions = options && typeof options === 'object' ? options : {};
+    const runName =
+      typeof opts.name === 'string' && opts.name.trim()
+        ? opts.name.trim().slice(0, 64)
+        : `CabinetRun${++cabinetRunSeq}`;
+    const rawMods: readonly CabinetRunModuleSpec[] =
+      Array.isArray(opts.modules) && opts.modules.length > 0
+        ? opts.modules.slice(0, MAX_MODS)
+        : [
+            {width: 0.60, fronts: [{type: 'drawer', height: 0.16}, {type: 'doors', count: 2}]},
+            {width: 0.90, fronts: [{type: 'drawer', height: 0.16}, {type: 'doors', count: 2}]},
+            {width: 0.60, fronts: [{type: 'drawer', height: 0.16}, {type: 'drawer', height: 0.28}, {type: 'drawer'}]},
+          ];
+    const runType = (opts.type ?? 'base') as CabinetType;
+    const defH = runType === 'upper' ? 0.76 : runType === 'tall' ? 2.13 : 0.876;
+    const defD = runType === 'upper' ? 0.33 : runType === 'island' ? 0.91 : 0.61;
+    const widths = rawMods.map((m) => {
+      const k = (m as {kind?: string})?.kind;
+      if (k === 'end-panel') return num(m?.width, 0.02, 0.01, 0.12);
+      if (k === 'filler') return num(m?.width, 0.075, 0.015, 0.4);
+      if (k === 'gap') return num(m?.width, 0.61, 0.15, 2.4);
+      return num(m?.width, 0.60, 0.15, 2.4);
+    });
+    const totalW = widths.reduce((a, b) => a + b, 0);
+    const startX = opts.align === 'left' ? 0 : -totalW * 0.5;
+    const root = new Group();
+    root.name = runName;
+    let curX = startX;
+    let maxTop = num(opts.height, defH, 0.2, 3.0);
+    let maxDepth = num(opts.depth, defD, 0.18, 1.8);
+    const staticParts: TaggedPart[] = [];
+    const ctSpans: Array<{x0: number; x1: number}> = [];
+    let spanStart = startX;
+    let spanHasAny = false;
+
+    for (let i = 0; i < rawMods.length; i++) {
+      const m = (rawMods[i] || {}) as CabinetRunModuleSpec;
+      const mw = widths[i];
+      const kind = (m as {kind?: string}).kind ?? 'cabinet';
+      if (kind === 'gap') {
+        if ((m as {splitCountertop?: boolean}).splitCountertop) {
+          if (spanHasAny && curX - spanStart > 0.02) ctSpans.push({x0: spanStart, x1: curX});
+          spanStart = curX + mw;
+          spanHasAny = false;
+        } else {
+          spanHasAny = true;
+        }
+        curX += mw;
+        continue;
+      }
+      if (kind === 'filler') {
+        const fh = num(m.height, maxTop, 0.15, 3.0);
+        const kickH = runType === 'upper' ? 0 : num(opts.toeKickHeight, 0.102, 0, fh * 0.4);
+        staticParts.push({
+          buf: rawBox(curX + 0.0005, curX + mw - 0.0005, kickH, fh, maxDepth * 0.5 - 0.02, maxDepth * 0.5 + 0.02),
+          slot: 'cabinet_front',
+        });
+        spanHasAny = true;
+        curX += mw;
+        continue;
+      }
+      if (kind === 'end-panel') {
+        const eh = num(m.height, maxTop, 0.15, 3.0);
+        staticParts.push({
+          buf: rawBox(curX + 0.0005, curX + mw - 0.0005, 0, eh, -maxDepth * 0.5, maxDepth * 0.5 + 0.02),
+          slot: 'cabinet_front',
+        });
+        spanHasAny = true;
+        curX += mw;
+        continue;
+      }
+      const cm = m as CabinetOptions;
+      const cab = createCabinetGroup(
+        {
+          ...cm,
+          name: `${runName}_mod${i}`,
+          type: cm.type ?? runType,
+          width: mw - 0.001,
+          height: cm.height ?? opts.height,
+          depth: cm.depth ?? opts.depth,
+          toeKickHeight: cm.toeKickHeight ?? opts.toeKickHeight,
+          toeKickDepth: cm.toeKickDepth ?? opts.toeKickDepth,
+          construction: cm.construction ?? opts.construction,
+          overlay: cm.overlay ?? opts.overlay,
+          baseStyle: cm.baseStyle ?? opts.baseStyle,
+          doorStyle: cm.doorStyle ?? opts.doorStyle,
+          stilesWidth: cm.stilesWidth ?? opts.stilesWidth,
+          hardware: cm.hardware ?? opts.hardware,
+          doorHardware: cm.doorHardware ?? opts.doorHardware,
+          drawerHardware: cm.drawerHardware ?? opts.drawerHardware,
+          knobShape: cm.knobShape ?? opts.knobShape,
+          barProfile: cm.barProfile ?? opts.barProfile,
+          hardwareLength: cm.hardwareLength ?? opts.hardwareLength,
+          hardwarePosition: cm.hardwarePosition ?? opts.hardwarePosition,
+          crownMolding: cm.crownMolding ?? opts.crownMolding,
+          lightRail: cm.lightRail ?? opts.lightRail,
+          duration: opts.duration,
+          linkedDoors: opts.linkedDoors,
+          countertop: false,
+        },
+        materialSpec,
+      );
+      cab.position.set(curX + mw * 0.5, 0, 0);
+      root.add(cab);
+      const mh = cab.userData?.cabinet?.height ?? maxTop;
+      const md = cab.userData?.cabinet?.depth ?? maxDepth;
+      if (mh > maxTop) maxTop = mh;
+      if (md > maxDepth) maxDepth = md;
+      spanHasAny = true;
+      curX += mw;
+    }
+    if (spanHasAny && curX - spanStart > 0.02) ctSpans.push({x0: spanStart, x1: curX});
+
+    const wantCt =
+      opts.countertop !== false &&
+      (runType === 'base' || runType === 'island' || runType === 'sink-base' || Boolean(opts.countertop));
+    if (wantCt) {
+      const ct: CountertopOptions = typeof opts.countertop === 'object' ? opts.countertop : {};
+      for (const sp of ctSpans) {
+        emitCountertop(staticParts, sp.x0, sp.x1, maxTop, -maxDepth * 0.5, maxDepth * 0.5, ct, runType === 'island');
+      }
+    }
+    if (staticParts.length > 0) {
+      const g = new BufferGeometryBase();
+      finishGeom(g, staticParts);
+      const resolvedMat =
+        materialSpec && typeof materialSpec === 'object' && !Array.isArray(materialSpec) && !isMaterialInstance(materialSpec)
+          ? materials(g, materialSpec as InteriorMaterialSlotMap)
+          : materialSpec;
+      const mesh = new Mesh(g, resolvedMat);
+      mesh.name = `${runName}_top`;
+      root.add(mesh);
+    }
+    root.userData.cabinetRun = {totalWidth: totalW, height: maxTop, depth: maxDepth};
     return root;
   }
 
@@ -2991,8 +4503,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     materials,
     standardClearances,
     createCabinetGroup,
+    createCabinetRunGroup,
     CabinetGeometry,
     CabinetRunGeometry,
+    CountertopGeometry,
     VanityGeometry,
     ShowerEnclosureGeometry,
     TubGeometry,
@@ -3005,6 +4519,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   for (const Ctor of [
     CabinetGeometry,
     CabinetRunGeometry,
+    CountertopGeometry,
     VanityGeometry,
     ShowerEnclosureGeometry,
     TubGeometry,

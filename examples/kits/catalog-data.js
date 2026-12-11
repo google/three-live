@@ -3011,6 +3011,37 @@ const
             ],
           },
           {
+            slug: 'interior-countertop',
+            domain: 'interior',
+            ctor: 'CountertopGeometry',
+            summary:
+                'Standalone countertops and waterfall stone island slabs with 7 edge profiles, rounded/oval/rect cutouts & side-splashes.',
+            tags: ['countertop', 'waterfall', 'island', 'stone', 'quartz', 'marble'],
+            orbit: {theta: 32, phi: 24, zoom: 1.24},
+            variants: [
+              {
+                label: 'Waterfall Mitered-Apron Island Top',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.CountertopGeometry({',
+                  '  width: 2.2, depth: 0.95, thickness: 0.045, edgeProfile: "mitered-apron", waterfall: "both",',
+                  '  cutouts: [{ x: 0, z: 0.04, width: 0.72, depth: 0.44, shape: "rounded-rect", cornerRadius: 0.03 }],',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { countertop: "honed-marble" })));',
+                ]),
+              },
+              {
+                label: 'Bullnose Countertop with Backsplash & Side-Splash',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.CountertopGeometry({',
+                  '  width: 1.8, depth: 0.65, edgeProfile: "bullnose", backsplashHeight: 0.12, sideSplash: "left", separateBacksplash: true,',
+                  '  cutouts: [{ x: 0, z: 0.02, width: 0.56, depth: 0.40, shape: "oval" }],',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { countertop: "soapstone", backsplash: "white-ceramic-tile" })));',
+                ]),
+              },
+            ],
+          },
+          {
             slug: 'interior-vanity',
             domain: 'interior',
             ctor: 'VanityGeometry',
