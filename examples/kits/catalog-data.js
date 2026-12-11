@@ -3042,6 +3042,101 @@ const
             ],
           },
           {
+            slug: 'interior-appliance',
+            domain: 'interior',
+            ctor: 'ApplianceGeometry',
+            summary:
+                'Kitchen & laundry appliances: panel-ready/french-door refrigerators, wine coolers, pro ranges, induction cooktops, wall ovens, range hoods, dishwashers & stacked laundry.',
+            tags: ['kitchen', 'appliance', 'refrigerator', 'range', 'oven', 'hood', 'dishwasher', 'laundry'],
+            orbit: {theta: 28, phi: 16, zoom: 1.24},
+            variants: [
+              {
+                label: 'Pro-Style 36" Gas Range',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.ApplianceGeometry({ type: "range", style: "pro-style", fuel: "gas", width: 0.91 });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { appliance_body: "brushed-stainless", appliance_trim: "matte-black", hardware: "brushed-brass", glass: "smoked-glass" })));',
+                ]),
+              },
+              {
+                label: 'French-Door Counter-Depth Refrigerator',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.ApplianceGeometry({ type: "refrigerator", style: "french-door", counterDepth: true, waterDispenser: true });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { appliance_body: "brushed-stainless", hardware: "brushed-nickel" })));',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'interior-light-fixture',
+            domain: 'interior',
+            ctor: 'LightFixtureGeometry',
+            summary:
+                'Architectural interior lighting: linear island pendants, globe/ring pendants, recessed downlights, vanity bars, sconces, track rails & flush mounts.',
+            tags: ['lighting', 'pendant', 'sconce', 'recessed', 'vanity', 'track', 'emissive'],
+            orbit: {theta: 30, phi: 18, zoom: 1.25},
+            variants: [
+              {
+                label: 'Linear Architectural Island Pendant',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.LightFixtureGeometry({ type: "linear-pendant", width: 1.4, dropLength: 0.75 });',
+                  'const mesh = new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "matte-black", emissive: "warm-led" }));',
+                  'mesh.position.y = 1.1; scene.add(mesh);',
+                ]),
+              },
+              {
+                label: 'Halo Ring Pendant (Brushed Brass)',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.LightFixtureGeometry({ type: "pendant", shade: "ring", diameter: 0.65, dropLength: 0.80 });',
+                  'const mesh = new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "brushed-brass", emissive: "warm-led" }));',
+                  'mesh.position.y = 1.1; scene.add(mesh);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'interior-fireplace',
+            domain: 'interior',
+            ctor: 'FireplaceGeometry',
+            summary:
+                'Modern linear recessed, 2-sided corner, 3-sided peninsula & traditional mantel fireplaces with hearth, firebox glass & glowing embers.',
+            tags: ['fireplace', 'linear', 'hearth', 'mantel', 'living', 'architectural'],
+            orbit: {theta: 26, phi: 16, zoom: 1.24},
+            variants: [
+              {
+                label: 'Linear Recessed Fireplace + Hearth',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.FireplaceGeometry({ style: "linear-recessed", width: 2.0, height: 1.25 });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { tile: "plaster-white", countertop: "soapstone", metal: "matte-black", glass: "clear-glass", emissive: "warm-led" })));',
+                ]),
+              },
+              {
+                label: '3-Sided Peninsula Modern Fireplace',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.FireplaceGeometry({ style: "peninsula-3sided", width: 1.8, height: 1.3 });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { tile: "concrete", countertop: "honed-marble", metal: "matte-black" })));',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'interior-closet-system',
+            domain: 'interior',
+            ctor: 'ClosetSystemGeometry',
+            summary:
+                'Modular walk-in closet & wardrobe builder with single/double hanging rods, adjustable shelving, drawer banks & angled shoe racks.',
+            tags: ['closet', 'wardrobe', 'millwork', 'drawers', 'shelves', 'shoes'],
+            orbit: {theta: 24, phi: 15, zoom: 1.28},
+            variants: [
+              {
+                label: '3-Column White Oak Walk-In Closet',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.ClosetSystemGeometry({ doorStyle: "slab", hardware: "edge" });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { cabinet_box: "white-oak", cabinet_front: "white-oak", hardware: "brushed-brass", metal: "brushed-brass" })));',
+                ]),
+              },
+            ],
+          },
+          {
             slug: 'interior-bath-accessory',
             domain: 'interior',
             ctor: 'BathAccessoryGeometry',

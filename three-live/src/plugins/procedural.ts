@@ -4946,6 +4946,11 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     'shiplap',
     'stucco',
     'shingle',
+    'subwayTile',
+    'stackedTile',
+    'herringbone',
+    'hexTile',
+    'terrazzo',
   ];
   // [scale, color, color2, roughness] per preset.
   const PRESET_DEFAULTS: number[][] = [
@@ -4964,6 +4969,11 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     [8, 0xa47148, 0x3b2a1e, 0.6],
     [4, 0xe9dcc4, 0, 0.92],
     [8, 0x4b5563, 0x1f2937, 0.85],
+    [8, 0xf4f5f7, 0xb8bec6, 0.22],
+    [8, 0xf2f0eb, 0x9ca3af, 0.35],
+    [8, 0xc2a378, 0x7d654b, 0.52],
+    [8, 0xf3f4f6, 0x9aa1ab, 0.28],
+    [6, 0xeae5dc, 0x6b7280, 0.24],
   ];
   const pHash = (ix: number, iy: number, seed: number): number => {
     let h =
@@ -5303,6 +5313,232 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
         0,
       ];
     }
+    if (kind === 15) {
+      // subwayTile: running-bond ceramic subway tile with crisp recessed grout.
+      const half = Math.floor(S / 2);
+      const gv = v * S;
+      const row = Math.floor(gv);
+      const fv = gv - row;
+      const bu = u * half + (pMod(row, 2) === 1 ? 0.5 : 0);
+      const bi = Math.floor(bu);
+      const fu = bu - bi;
+      const dx = Math.min(fu, 1 - fu) * 2;
+      const dy = Math.min(fv, 1 - fv);
+      const d = Math.min(dx, dy);
+      const gw = Math.max(0.035, (2.2 * S) / N);
+      const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
+      const bevel = pSmooth(gw * 0.8, gw * 3.0, d);
+      const vr = pRnd(pMod(bi, half), pMod(row, S), seed);
+      const n = pFbm(u, v, S, S, 2, (seed + 7) >>> 0);
+      const tm = 0.94 + 0.08 * vr + 0.03 * (n - 0.5);
+      const gm = 0.92 + 0.12 * n;
+      return [
+        pMix(c[0] * tm, c2[0] * gm, grout),
+        pMix(c[1] * tm, c2[1] * gm, grout),
+        pMix(c[2] * tm, c2[2] * gm, grout),
+        (1 - grout) * (0.72 + 0.16 * bevel + 0.04 * (n - 0.5)) + grout * 0.15,
+        pMix(rough, 0.92, grout),
+        0,
+      ];
+    }
+    if (kind === 16) {
+      // stackedTile: architectural stacked 2:1 grid tile with recessed grout.
+      const half = Math.max(1, Math.floor(S / 2));
+      const gu = u * half;
+      const gv = v * S;
+      const bi = Math.floor(gu);
+      const row = Math.floor(gv);
+      const fu = gu - bi;
+      const fv = gv - row;
+      const dx = Math.min(fu, 1 - fu) * 2;
+      const dy = Math.min(fv, 1 - fv);
+      const d = Math.min(dx, dy);
+      const gw = Math.max(0.032, (2.2 * S) / N);
+      const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
+      const bevel = pSmooth(gw * 0.8, gw * 2.6, d);
+      const vr = pRnd(pMod(bi, half), pMod(row, S), seed);
+      const n = pFbm(u, v, S, S, 3, (seed + 11) >>> 0);
+      const tm = 0.92 + 0.12 * vr + 0.06 * (n - 0.5);
+      const gm = 0.92 + 0.12 * n;
+      return [
+        pMix(c[0] * tm, c2[0] * gm, grout),
+        pMix(c[1] * tm, c2[1] * gm, grout),
+        pMix(c[2] * tm, c2[2] * gm, grout),
+        (1 - grout) * (0.74 + 0.14 * bevel + 0.05 * (n - 0.5)) + grout * 0.12,
+        pMix(rough, 0.94, grout),
+        0,
+      ];
+    }
+    if (kind === 17) {
+      // herringbone: seamless 2x1 domino herringbone wood/tile bond.
+      const gu = u * S;
+      const gv = v * S;
+      const ix = Math.floor(gu);
+      const iy = Math.floor(gv);
+      const fx = gu - ix;
+      const fy = gv - iy;
+      const m = pMod(ix - iy, 4);
+      let tx = ix;
+      let ty = iy;
+      let d = 0;
+      if (m === 0) {
+        d = Math.min(fx, Math.min(fy, 1 - fy));
+      } else if (m === 1) {
+        tx = ix - 1;
+        d = Math.min(1 - fx, Math.min(fy, 1 - fy));
+      } else if (m === 2) {
+        ty = iy - 1;
+        d = Math.min(1 - fy, Math.min(fx, 1 - fx));
+      } else {
+        d = Math.min(fy, Math.min(fx, 1 - fx));
+      }
+      const gw = Math.max(0.03, (1.8 * S) / N);
+      const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
+      const vr = pRnd(pMod(tx, S), pMod(ty, S), seed);
+      const grain =
+        m === 0 || m === 1
+          ? pFbm(u, v, S, S * 6, 2, (seed + 5) >>> 0)
+          : pFbm(u, v, S * 6, S, 2, (seed + 9) >>> 0);
+      const bm = 0.84 + 0.22 * vr + 0.14 * (grain - 0.5);
+      return [
+        pMix(c[0] * bm, c2[0], grout),
+        pMix(c[1] * bm, c2[1], grout),
+        pMix(c[2] * bm, c2[2], grout),
+        (1 - grout) * (0.72 + 0.14 * grain) + grout * 0.15,
+        pMix(rough, 0.92, grout),
+        0,
+      ];
+    }
+    if (kind === 18) {
+      // hexTile: seamless periodic hexagonal mosaic tile via staggered Voronoi.
+      const gu = u * S;
+      const gv = v * S;
+      const cy0 = Math.floor(gv);
+      let f1 = 1e9;
+      let f2 = 1e9;
+      let bx = 0;
+      let by = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = cy0 + dy;
+        const wy = pMod(ny, S);
+        const rowOff = pMod(wy, 2) === 1 ? 0.5 : 0;
+        const cx0 = Math.floor(gu - rowOff);
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = cx0 + dx;
+          const wx = pMod(nx, S);
+          const px = nx + rowOff - gu;
+          const py = ny - gv;
+          const dist2 = px * px + py * py;
+          if (dist2 < f1) {
+            f2 = f1;
+            f1 = dist2;
+            bx = wx;
+            by = wy;
+          } else if (dist2 < f2) {
+            f2 = dist2;
+          }
+        }
+      }
+      const d = (Math.sqrt(f2) - Math.sqrt(f1)) * 0.5;
+      const gw = Math.max(0.032, (2.0 * S) / N);
+      const grout = 1 - pSmooth(gw * 0.25, gw * 1.25, d);
+      const vr = pRnd(bx, by, seed);
+      const n = pFbm(u, v, S, S, 2, (seed + 13) >>> 0);
+      const tm = 0.92 + 0.12 * vr + 0.04 * (n - 0.5);
+      const gm = 0.92 + 0.1 * n;
+      return [
+        pMix(c[0] * tm, c2[0] * gm, grout),
+        pMix(c[1] * tm, c2[1] * gm, grout),
+        pMix(c[2] * tm, c2[2] * gm, grout),
+        (1 - grout) * (0.76 + 0.08 * pSmooth(gw, gw * 2.5, d)) + grout * 0.14,
+        pMix(rough, 0.94, grout),
+        0,
+      ];
+    }
+    if (kind === 19) {
+      // terrazzo: honed mineral binder with two-scale angular aggregate chips.
+      const gu = u * S;
+      const gv = v * S;
+      const cx = Math.floor(gu);
+      const cy = Math.floor(gv);
+      let f1 = 1e9;
+      let f2 = 1e9;
+      let bx = 0;
+      let by = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          const wx = pMod(nx, S);
+          const wy = pMod(ny, S);
+          const px = nx + 0.15 + 0.7 * pRnd(wx, wy, seed) - gu;
+          const py = ny + 0.15 + 0.7 * pRnd(wx, wy, (seed + 1) >>> 0) - gv;
+          const dist2 = px * px + py * py;
+          if (dist2 < f1) {
+            f2 = f1;
+            f1 = dist2;
+            bx = wx;
+            by = wy;
+          } else if (dist2 < f2) {
+            f2 = dist2;
+          }
+        }
+      }
+      const chipPresent = pRnd(bx, by, (seed + 3) >>> 0);
+      const chipRad = 0.16 + 0.18 * pRnd(bx, by, (seed + 5) >>> 0);
+      const dEdge = Math.sqrt(f2) - Math.sqrt(f1);
+      const chipMask =
+        chipPresent > 0.42
+          ? (1 - pSmooth(chipRad * 0.85, chipRad, Math.sqrt(f1))) *
+            pSmooth(0.02, 0.07, dEdge)
+          : 0;
+      const S2 = S * 2;
+      const gu2 = u * S2;
+      const gv2 = v * S2;
+      const cx2 = Math.floor(gu2);
+      const cy2 = Math.floor(gv2);
+      let g1 = 1e9;
+      let bx2 = 0;
+      let by2 = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = cx2 + dx;
+          const ny = cy2 + dy;
+          const wx = pMod(nx, S2);
+          const wy = pMod(ny, S2);
+          const px = nx + 0.15 + 0.7 * pRnd(wx, wy, (seed + 17) >>> 0) - gu2;
+          const py = ny + 0.15 + 0.7 * pRnd(wx, wy, (seed + 19) >>> 0) - gv2;
+          const dist2 = px * px + py * py;
+          if (dist2 < g1) {
+            g1 = dist2;
+            bx2 = wx;
+            by2 = wy;
+          }
+        }
+      }
+      const fleckPresent = pRnd(bx2, by2, (seed + 23) >>> 0);
+      const fleckMask =
+        fleckPresent > 0.58 ? 1 - pSmooth(0.16, 0.22, Math.sqrt(g1)) : 0;
+      const tone1 = 0.55 + 0.65 * pRnd(bx, by, (seed + 7) >>> 0);
+      const tone2 = 0.45 + 0.75 * pRnd(bx2, by2, (seed + 29) >>> 0);
+      const n = pFbm(u, v, S * 2, S * 2, 3, (seed + 11) >>> 0);
+      const bm = 0.94 + 0.1 * (n - 0.5);
+      const r0 = pMix(c[0] * bm, c2[0] * tone2, fleckMask * 0.85);
+      const g0 = pMix(c[1] * bm, c2[1] * tone2, fleckMask * 0.85);
+      const b0 = pMix(c[2] * bm, c2[2] * tone2, fleckMask * 0.85);
+      return [
+        pMix(r0, c2[0] * tone1, chipMask),
+        pMix(g0, c2[1] * tone1, chipMask),
+        pMix(b0, c2[2] * tone1, chipMask),
+        0.55 + 0.08 * (n - 0.5) + 0.1 * chipMask + 0.04 * fleckMask,
+        pMix(
+          rough + 0.12,
+          Math.max(0.08, rough - 0.1),
+          Math.max(chipMask, fleckMask),
+        ),
+        0,
+      ];
+    }
     const n = pFbm(u, v, S, S, 5, seed);
     const patch = pSmooth(0.45, 0.6, n);
     const detail = pFbm(u, v, S * 8, S * 8, 3, (seed + 9) >>> 0);
@@ -5471,9 +5707,20 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
     const o = opts && typeof opts === 'object' ? opts : {};
     const d = PRESET_DEFAULTS[kind];
     let S = Math.max(1, Math.min(256, Math.round(finNum(o.scale, d[0]))));
-    // Alternating layouts only tile with an even cell count.
-    if ((kind === 0 || kind === 7 || kind === 8 || kind === 14) && S % 2 === 1) {
+    // Alternating layouts only tile with an even cell count (or multiple of 4 for herringbone).
+    if (
+      (kind === 0 ||
+        kind === 7 ||
+        kind === 8 ||
+        kind === 14 ||
+        kind === 15 ||
+        kind === 18) &&
+      S % 2 === 1
+    ) {
       S++;
+    }
+    if (kind === 17) {
+      S = Math.max(4, Math.ceil(S / 4) * 4);
     }
     const N = Math.max(16, Math.min(512, Math.round(finNum(o.size, 256))));
     const seed = Math.round(Math.abs(finNum(o.seed, 1))) >>> 0;

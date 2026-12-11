@@ -1262,13 +1262,18 @@ function runProceduralTests(): void {
     'shiplap',
     'stucco',
     'shingle',
+    'subwayTile',
+    'stackedTile',
+    'herringbone',
+    'hexTile',
+    'terrazzo',
   ];
   assert(
     Boolean(PT) &&
       Object.isFrozen(PT) &&
       JSON.stringify(PT.presets) === JSON.stringify(PRESETS) &&
       PRESETS.every((p) => typeof PT[p] === 'function'),
-    'THREE.ProceduralTexture exposes 15 frozen preset factories',
+    'THREE.ProceduralTexture exposes 20 frozen preset factories',
   );
 
   // Byte-identical parity with the Rust kernels (compiler/src/material_preset.rs
@@ -1297,8 +1302,13 @@ function runProceduralTests(): void {
     [2228436477, 3962713919, 1688941221],
     [2992030057, 328505037, 1497047177],
     [99483332, 3581188677, 3709900229],
+    [1532368117, 3730242301, 133661125],
+    [2840381412, 608722092, 1357996229],
+    [1148535115, 1932108236, 2503758469],
+    [3795243846, 562294213, 26565061],
+    [3285246919, 2819087971, 4232698287],
   ];
-  const PARITY_SCALES = [8, 8, 10, 3, 1, 8, 4, 8, 32, 12, 4, 8, 8, 4, 8];
+  const PARITY_SCALES = [8, 8, 10, 3, 1, 8, 4, 8, 32, 12, 4, 8, 8, 4, 8, 8, 8, 8, 8, 6];
   PRESETS.forEach((name, kind) => {
     const r = PT[name]({
       size: 64,

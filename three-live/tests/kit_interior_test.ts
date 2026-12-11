@@ -1257,5 +1257,102 @@ assert(
   }
 }
 
+// --- PR 5: Appliances, Architectural Lighting, Millwork, Fireplaces & Closet Systems ---
+{
+  // 1. All 10 ApplianceGeometry types & styles (including panel-ready)
+  const appCases: Array<[string, Record<string, unknown>]> = [
+    ['french-door refrigerator + water dispenser', {type: 'refrigerator', style: 'french-door', counterDepth: true, waterDispenser: true}],
+    ['panel-ready column refrigerator', {type: 'refrigerator', style: 'panel-ready', doorStyle: 'fluted', hardware: 'edge'}],
+    ['side-by-side refrigerator', {type: 'refrigerator', style: 'side-by-side'}],
+    ['wine-cooler tall column', {type: 'wine-cooler', style: 'column'}],
+    ['wine-cooler under-counter', {type: 'wine-cooler', style: 'under-counter'}],
+    ['pro-style 48" double-oven gas range', {type: 'range', style: 'pro-style', fuel: 'gas', width: 1.22, ovens: 2}],
+    ['freestanding induction range + backguard', {type: 'range', style: 'freestanding', fuel: 'induction', backguard: true}],
+    ['flush induction cooktop', {type: 'cooktop', fuel: 'induction'}],
+    ['gas burner cooktop', {type: 'cooktop', fuel: 'gas'}],
+    ['double wall oven', {type: 'wall-oven', style: 'double'}],
+    ['single wall oven', {type: 'wall-oven', style: 'single'}],
+    ['built-in microwave', {type: 'microwave', style: 'built-in'}],
+    ['drawer microwave', {type: 'microwave', style: 'drawer'}],
+    ['chimney-wall range hood', {type: 'range-hood', style: 'chimney-wall'}],
+    ['island-chimney range hood', {type: 'range-hood', style: 'island-chimney'}],
+    ['plaster-angled range hood', {type: 'range-hood', style: 'plaster-angled'}],
+    ['under-cabinet range hood', {type: 'range-hood', style: 'under-cabinet'}],
+    ['stainless dishwasher top-hidden', {type: 'dishwasher', style: 'stainless', controls: 'top-hidden'}],
+    ['panel-ready dishwasher', {type: 'dishwasher', style: 'panel-ready', doorStyle: 'slab', hardware: 'j-pull'}],
+    ['stacked front-load laundry tower', {type: 'washer', style: 'front-load', stacked: true}],
+    ['front-load dryer on pedestal', {type: 'dryer', style: 'front-load', pedestal: true}],
+    ['top-load washer', {type: 'washer', style: 'top-load'}],
+  ];
+  for (const [label, opts] of appCases) {
+    auditGeometry(new Interior.ApplianceGeometry(opts), `ApplianceGeometry (${label})`);
+  }
+
+  // 2. All 8 LightFixtureGeometry types + createLightFixtureGroup with real PointLight
+  const lightCases: Array<[string, Record<string, unknown>]> = [
+    ['recessed round', {type: 'recessed', shape: 'round'}],
+    ['recessed square trimless', {type: 'recessed', shape: 'square', trimless: true}],
+    ['linear-pendant island bar', {type: 'linear-pendant', width: 1.5}],
+    ['pendant globe', {type: 'pendant', shade: 'globe'}],
+    ['pendant dome', {type: 'pendant', shade: 'dome'}],
+    ['pendant cylinder', {type: 'pendant', shade: 'cylinder'}],
+    ['pendant cone', {type: 'pendant', shade: 'cone'}],
+    ['pendant ring halo', {type: 'pendant', shade: 'ring'}],
+    ['vanity-bar horizontal', {type: 'vanity-bar', orientation: 'horizontal'}],
+    ['vanity-bar vertical', {type: 'vanity-bar', orientation: 'vertical'}],
+    ['sconce cylinder-updown', {type: 'sconce', style: 'cylinder-updown'}],
+    ['sconce globe', {type: 'sconce', style: 'globe'}],
+    ['sconce linear-vertical', {type: 'sconce', style: 'linear-vertical'}],
+    ['sconce disc', {type: 'sconce', style: 'disc'}],
+    ['under-cabinet-strip', {type: 'under-cabinet-strip', width: 0.9}],
+    ['track lighting 5 heads', {type: 'track', heads: 5}],
+    ['flush-mount disc', {type: 'flush-mount', style: 'disc'}],
+    ['flush-mount ring', {type: 'flush-mount', style: 'ring'}],
+  ];
+  for (const [label, opts] of lightCases) {
+    auditGeometry(new Interior.LightFixtureGeometry(opts), `LightFixtureGeometry (${label})`);
+  }
+  const lightRig = Interior.createLightFixtureGroup(
+    {name: 'IslandLinear', type: 'linear-pendant', width: 1.4, light: {intensity: 2.0, colorTempK: 3000}},
+    {metal: 'matte-black', emissive: 'warm-led'},
+  );
+  assert(
+    lightRig.userData?.lightFixture?.hasLight === true && lightRig.children.length === 2,
+    'createLightFixtureGroup attaches real PointLight alongside fixture mesh',
+  );
+
+  // 3. Upgraded FinishZoneGeometry (floor plane, 3D slat wall, board-and-batten, wainscoting, picture-frame, beadboard, trimSides)
+  const fzCases: Array<[string, Record<string, unknown>]> = [
+    ['3D acoustic wood slat-wall', {pattern: 'slat-wall', width: 2.4, height: 2.7, trimSides: ['left', 'right']}],
+    ['board-and-batten accent wall', {pattern: 'board-and-batten', width: 2.4, height: 2.6, panels: 5}],
+    ['wainscoting lower millwork', {pattern: 'wainscoting', width: 2.8, height: 1.1, panels: 4}],
+    ['picture-frame wall molding', {pattern: 'picture-frame', width: 2.6, height: 2.7, panels: 3}],
+    ['beadboard accent wall', {pattern: 'beadboard', width: 1.8, height: 1.2, capTrim: true}],
+    ['floor tile zone + perimeter metal trim', {plane: 'floor', width: 2.0, depth: 1.5, trimSides: ['top', 'bottom', 'left', 'right']}],
+  ];
+  for (const [label, opts] of fzCases) {
+    auditGeometry(new Interior.FinishZoneGeometry(opts), `FinishZoneGeometry (${label})`);
+  }
+
+  // 4. All 4 FireplaceGeometry styles
+  for (const style of ['linear-recessed', 'corner-2sided', 'peninsula-3sided', 'traditional-mantel'] as const) {
+    auditGeometry(new Interior.FireplaceGeometry({style}), `FireplaceGeometry (${style})`);
+  }
+
+  // 5. ClosetSystemGeometry (default 3-column & custom modular spec)
+  auditGeometry(new Interior.ClosetSystemGeometry(), 'ClosetSystemGeometry (default 3-column walk-in)');
+  auditGeometry(
+    new Interior.ClosetSystemGeometry({
+      doorStyle: 'fluted',
+      hardware: 'bar',
+      columns: [
+        {width: 1.0, sections: [{type: 'hanging-double'}]},
+        {width: 0.75, sections: [{type: 'shelves', count: 3, height: 1.0}, {type: 'drawers', count: 3, height: 0.65}, {type: 'shoe-rack', count: 2}]},
+      ],
+    }),
+    'ClosetSystemGeometry (custom 2-column fluted)',
+  );
+}
+
 console.log(`\n🏆 kit-interior Audit Results: ${passed} Passed, ${failed} Failed.`);
 if (failed > 0) process.exit(1);
