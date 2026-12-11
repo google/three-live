@@ -3233,6 +3233,25 @@
           "status": "gap"
         }
       }
+    },
+    {
+      "id": "feature:semantic-document",
+      "category": "runtime",
+      "name": "Semantic Scene Document (store, typed registry, transactions, undo/redo, JSON call)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/semantic_document_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SemanticSceneDocumentTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/SemanticSceneDocumentTest.kt"
+        }
+      }
     }
   ],
   "exceptions": {

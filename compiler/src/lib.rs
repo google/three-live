@@ -47,6 +47,7 @@ pub mod render;
 pub mod scene;
 #[cfg(feature = "boa")]
 pub mod scene_link;
+pub mod semantic_doc;
 #[cfg(feature = "boa")]
 pub mod sim;
 #[cfg(feature = "boa")]
