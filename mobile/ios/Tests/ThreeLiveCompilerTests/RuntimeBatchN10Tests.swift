@@ -1,0 +1,101 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import XCTest
+@testable import ThreeLiveRuntime
+
+/// Phase N10 cross-platform runtime batch tests on iOS / visionOS:
+/// orthographic camera projection, lifecycle auto-pause, animation timeline
+/// (`currentTime`, `duration`, `timeScale`), and instance picking (`instanceId`/`instanceTag`).
+final class RuntimeBatchN10Tests: XCTestCase {
+
+  private func makeSession() -> XRLiveRuntimeSession {
+    let gltfJson = """
+      {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [
+          {
+            "name": "BoltArray",
+            "mesh": 0,
+            "extras": {
+              "part": "fastener",
+              "instanceIds": ["M6_Bolt_A", "M6_Bolt_B"]
+            }
+          }
+        ],
+        "meshes": [{"name": "BoltMesh", "primitives": []}]
+      }
+      """
+    return XRLiveRuntimeSession(gltfJson: gltfJson)!
+  }
+
+  func testOrthographicProjectionAndHalfHeight() {
+    let session = makeSession()
+    XCTAssertEqual(session.cameraProjection, .perspective)
+    session.setCameraProjection(.orthographic)
+    XCTAssertEqual(session.cameraProjection, .orthographic)
+
+    let halfH = XRLiveRuntimeSession.orthographicHalfHeight(distance: 4.0, fovDeg: 45.0)
+    let expected = 4.0 * tan(45.0 * Double.pi / 360.0)
+    XCTAssertEqual(halfH, expected, accuracy: 1e-6)
+  }
+
+  func testLifecyclePauseGatesStepAndAnimationTimeline() {
+    let session = makeSession()
+    session.setAnimationDuration(2.0)
+    session.setAnimationTimeScale(2.0)
+    session.setAnimationCurrentTime(0.5)
+    XCTAssertEqual(session.animationCurrentTime, 0.5, accuracy: 1e-6)
+
+    // Stepping advances timeline by dt * timeScale.
+    session.step(dt: 0.25)
+    XCTAssertEqual(session.animationCurrentTime, 1.0, accuracy: 1e-6)
+
+    // Pausing lifecycle stops stepping completely.
+    session.setLifecyclePaused(true)
+    XCTAssertTrue(session.isLifecyclePaused)
+    session.step(dt: 0.25)
+    XCTAssertEqual(session.animationCurrentTime, 1.0, accuracy: 1e-6)
+
+    // Resuming restores stepping; negative timeScale reverses and wraps cleanly.
+    session.setLifecyclePaused(false)
+    session.setAnimationTimeScale(-2.0)
+    session.step(dt: 0.25)
+    XCTAssertEqual(session.animationCurrentTime, 0.5, accuracy: 1e-6)
+
+    // Out-of-bounds values clamp cleanly.
+    session.setAnimationTimeScale(99.0)
+    XCTAssertEqual(session.animationTimeScale, 10.0, accuracy: 1e-6)
+    session.setAnimationCurrentTime(99.0)
+    XCTAssertEqual(session.animationCurrentTime, 2.0, accuracy: 1e-6)
+  }
+
+  func testSelectionDetailIncludesInstanceIdAndInstanceTag() {
+    let session = makeSession()
+    let detail = session.selectionDetail(forNode: 0, instanceId: 1)
+    XCTAssertNotNil(detail)
+    XCTAssertEqual(detail?.nodeName, "BoltArray")
+    XCTAssertEqual(detail?.instanceId, 1)
+    XCTAssertEqual(detail?.instanceTag, "M6_Bolt_B")
+
+    // Negative instanceId is ignored cleanly.
+    let noInst = session.selectionDetail(forNode: 0, instanceId: -1)
+    XCTAssertNil(noInst?.instanceId)
+    XCTAssertNil(noInst?.instanceTag)
+  }
+}
