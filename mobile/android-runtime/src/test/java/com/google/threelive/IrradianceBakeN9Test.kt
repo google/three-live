@@ -58,12 +58,12 @@ class IrradianceBakeN9Test {
 
   @Test
   fun daylightControllerSolarDirectionAndPresetsMatchBakeLighting() {
-    val noon = DaylightController.evaluate(12.0, 145.0)
+    val noon = DaylightController.evaluateDaylightState(12.0, 145.0)
     assertNotNull(noon)
     assertFalse(noon.isNight)
     assertTrue(noon.lightDirection[1] > 0.5f)
 
-    val night = DaylightController.evaluate(22.5, 145.0)
+    val night = DaylightController.evaluateDaylightState(22.5, 145.0)
     assertTrue(night.isNight)
     assertEquals(0f, night.sunIntensity, 1e-4f)
   }
