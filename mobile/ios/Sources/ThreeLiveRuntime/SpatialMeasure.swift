@@ -44,11 +44,36 @@ public enum SpatialMeasure {
     public var lengthMeters: Float
   }
 
-  /// Formats a metric distance in meters using `"m"`, `"cm"`, `"mm"`, `"in"`, `"ft-in"`, or `"auto"`.
-  public static func formatDimension(_ meters: Float, unit: String = "auto") -> String {
-    let d = (meters.isFinite && meters >= 0) ? Double(meters) : 0.0
-    let resolved = unit == "auto" ? (d < 1.0 ? "cm" : "m") : unit
+  /// Formats a metric distance in meters using `"m"`, `"cm"`, `"mm"`, `"um"`, `"nm"`, `"angstrom"`,
+  /// `"in"`, `"ft-in"`, or `"auto"`. `scale` multiplies scene meters before formatting (default `1`).
+  public static func formatDimension(
+    _ meters: Float, unit: String = "auto", scale: Double = 1.0
+  ) -> String {
+    let s = (scale.isFinite && scale > 0.0) ? min(1e12, max(1e-12, scale)) : 1.0
+    let d = (meters.isFinite && meters >= 0) ? Double(meters) * s : 0.0
+    let resolved: String
+    if unit == "auto" {
+      if d > 0.0 && d < 1e-9 {
+        resolved = "angstrom"
+      } else if d > 0.0 && d < 1e-6 {
+        resolved = "nm"
+      } else if d > 0.0 && d < 1e-3 {
+        resolved = "um"
+      } else if d < 1.0 {
+        resolved = "cm"
+      } else {
+        resolved = "m"
+      }
+    } else {
+      resolved = unit
+    }
     switch resolved {
+    case "angstrom":
+      return String(format: "%.2f Å", locale: Locale(identifier: "en_US_POSIX"), d * 1e10)
+    case "nm":
+      return String(format: "%.1f nm", locale: Locale(identifier: "en_US_POSIX"), d * 1e9)
+    case "um":
+      return String(format: "%.1f µm", locale: Locale(identifier: "en_US_POSIX"), d * 1e6)
     case "mm":
       return "\(Int((d * 1000.0).rounded())) mm"
     case "cm":
@@ -201,7 +226,90 @@ public enum SpatialMeasure {
     ],
     "i": [(0.5, 0, 0.5, 0.58), (0.5, 0.76, 0.5, 0.9)],
     "n": [(0.15, 0, 0.15, 0.6), (0.15, 0.6, 0.85, 0.6), (0.85, 0.6, 0.85, 0)],
+    "u": [(0.15, 0.6, 0.15, 0), (0.15, 0, 0.85, 0), (0.85, 0, 0.85, 0.6)],
+    "µ": [(0.15, -0.25, 0.15, 0.6), (0.15, 0, 0.85, 0), (0.85, 0, 0.85, 0.6)],
+    "A": [(0.1, 0, 0.5, 0.95), (0.5, 0.95, 0.9, 0), (0.25, 0.38, 0.75, 0.38)],
+    "Å": [
+      (0.1, 0, 0.5, 0.8), (0.5, 0.8, 0.9, 0), (0.25, 0.32, 0.75, 0.32),
+      (0.42, 0.92, 0.58, 0.92), (0.58, 0.92, 0.58, 1.05),
+      (0.58, 1.05, 0.42, 1.05), (0.42, 1.05, 0.42, 0.92),
+    ],
+    "°": [
+      (0.32, 0.72, 0.68, 0.72), (0.68, 0.72, 0.68, 1.0),
+      (0.68, 1.0, 0.32, 1.0), (0.32, 1.0, 0.32, 0.72),
+    ],
+    "f": [(0.3, 0, 0.3, 0.95), (0.3, 0.95, 0.8, 0.95), (0.15, 0.55, 0.7, 0.55)],
+    "t": [(0.45, 0, 0.45, 0.9), (0.2, 0.6, 0.75, 0.6), (0.45, 0, 0.78, 0)],
   ]
+
+  /// Authored point-to-point dimension callout with perpendicular extension lines.
+  public struct PointToPointCallout: Sendable, Equatable {
+    public var from: SIMD3<Float>
+    public var to: SIMD3<Float>
+    public var start: SIMD3<Float>
+    public var end: SIMD3<Float>
+    public var extStartA: SIMD3<Float>
+    public var extStartB: SIMD3<Float>
+    public var extEndA: SIMD3<Float>
+    public var extEndB: SIMD3<Float>
+    public var tickStartA: SIMD3<Float>
+    public var tickStartB: SIMD3<Float>
+    public var tickEndA: SIMD3<Float>
+    public var tickEndB: SIMD3<Float>
+    public var labelPosition: SIMD3<Float>
+    public var lengthMeters: Float
+    public var formattedLabel: String
+  }
+
+  /// Builds an authored point-to-point dimension callout with perpendicular extension lines.
+  public static func buildPointToPointCallout(
+    from: SIMD3<Float>,
+    to: SIMD3<Float>,
+    offset: Float = calloutOffsetMeters,
+    tickHalf: Float = calloutTickHalfMeters,
+    unit: String = "auto",
+    scale: Double = 1.0,
+    label: String? = nil
+  ) -> PointToPointCallout {
+    let diff = to - from
+    let lengthMeters = simd_length(diff)
+    let dir: SIMD3<Float> = lengthMeters > 1e-8 ? (diff / lengthMeters) : SIMD3<Float>(1, 0, 0)
+    let off = offset.isFinite ? Swift.max(0.005, offset) : calloutOffsetMeters
+    let tick = tickHalf.isFinite ? Swift.max(0.003, tickHalf) : calloutTickHalfMeters
+    let ref = abs(dir.y) < 0.9 ? SIMD3<Float>(0, 1, 0) : SIMD3<Float>(1, 0, 0)
+    let rawSide = simd_cross(dir, ref)
+    let sideLen = simd_length(rawSide)
+    let side = sideLen > 1e-8 ? (rawSide / sideLen) : SIMD3<Float>(0, 0, 1)
+    let rawPerp = simd_cross(side, dir)
+    let perpLen = simd_length(rawPerp)
+    let perp = perpLen > 1e-8 ? (rawPerp / perpLen) : SIMD3<Float>(0, 1, 0)
+
+    let gap = Swift.min(Float(0.005), off * 0.2)
+    let start = from + perp * off
+    let end = to + perp * off
+    let mid = (start + end) * 0.5
+    let formatted =
+      (label != nil && !label!.isEmpty)
+      ? label!
+      : formatDimension(lengthMeters, unit: unit, scale: scale)
+    return PointToPointCallout(
+      from: from,
+      to: to,
+      start: start,
+      end: end,
+      extStartA: from + perp * gap,
+      extStartB: start + perp * tick,
+      extEndA: to + perp * gap,
+      extEndB: end + perp * tick,
+      tickStartA: start - perp * tick,
+      tickStartB: start + perp * tick,
+      tickEndA: end - perp * tick,
+      tickEndB: end + perp * tick,
+      labelPosition: mid + perp * (tick * 1.8),
+      lengthMeters: lengthMeters,
+      formattedLabel: formatted
+    )
+  }
 
   /// Generates double-sided 3D vector-stroke label geometry centered at `(0, 0, 0)` facing `+Z`.
   public static func buildVectorLabelGeometry(

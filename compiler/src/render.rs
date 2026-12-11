@@ -126,6 +126,175 @@ pub fn apply_layer_filter(scene: &mut SceneGraph, layers: &[String]) {
     }
 }
 
+/// Computes staggered per-layer explosion progress in `[0..1]`, matching
+/// `computeLayerFactor` in `xr-live/src/plugins/exploded-view.ts`.
+pub fn compute_explode_layer_factor(factor: f32, layer: u32, max_layer: u32) -> f32 {
+    let f = if factor.is_finite() { factor.clamp(0.0, 1.0) } else { 0.0 };
+    if f <= 0.0 {
+        return 0.0;
+    }
+    if f >= 1.0 {
+        return 1.0;
+    }
+    let max_l = max_layer.clamp(1, 10);
+    if max_l <= 1 {
+        return f * f * (3.0 - 2.0 * f);
+    }
+    let clamped_l = layer.clamp(1, max_l);
+    let stagger = 0.35_f32;
+    let span = 1.0 / (1.0 + (max_l - 1) as f32 * stagger);
+    let start = (clamped_l - 1) as f32 * stagger * span;
+    let u = ((f - start) / span).clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// Applies an exploded-view translation offset (`--explode <0..1>`) to `scene.nodes`.
+///
+/// Mirrors `exploded-view.ts` / `ExplodedView.swift` / `ExplodedView.kt`:
+/// if any node carries `userData.xr.explode`, only nodes with `explode` enabled move;
+/// otherwise all mesh-bearing nodes expand along `mode` (`radial`, `axial-x`, `axial-y`,
+/// `axial-z`, `hierarchical`) scaled by `scale`.
+pub fn apply_explode(scene: &mut SceneGraph, factor: f32, mode: &str, scale: f32) {
+    let f = if factor.is_finite() { factor.clamp(0.0, 1.0) } else { 0.0 };
+    if f <= 1e-6 || scene.nodes.is_empty() {
+        return;
+    }
+    let sc = if scale.is_finite() { scale.clamp(0.0, 10.0) } else { 1.5 };
+    let mut explicit_any = false;
+    let mut max_layer: u32 = 1;
+    let mut sum = [0.0_f32; 3];
+    let mut count = 0usize;
+
+    for node in &scene.nodes {
+        if node.mesh.is_none() {
+            continue;
+        }
+        if let Some(ex) = node.xr_traits.as_ref().and_then(|v| v.get("explode")) {
+            let enabled = match ex {
+                serde_json::Value::Bool(b) => *b,
+                serde_json::Value::Object(map) => {
+                    map.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(true)
+                }
+                _ => false,
+            };
+            if enabled {
+                explicit_any = true;
+                if let Some(l) = ex.get("layer").and_then(serde_json::Value::as_f64) {
+                    max_layer = max_layer.max((l.round() as u32).clamp(1, 10));
+                }
+            }
+        }
+        sum[0] += node.translation[0];
+        sum[1] += node.translation[1];
+        sum[2] += node.translation[2];
+        count += 1;
+    }
+    if count == 0 {
+        return;
+    }
+    let center = [sum[0] / count as f32, sum[1] / count as f32, sum[2] / count as f32];
+    let mut radius: f32 = 0.0;
+    for node in &scene.nodes {
+        if node.mesh.is_none() {
+            continue;
+        }
+        let dx = node.translation[0] - center[0];
+        let dy = node.translation[1] - center[1];
+        let dz = node.translation[2] - center[2];
+        radius = radius.max((dx * dx + dy * dy + dz * dz).sqrt());
+    }
+    let radius = radius.max(0.25);
+
+    let mode_norm = mode.trim().to_ascii_lowercase();
+    for (idx, node) in scene.nodes.iter_mut().enumerate() {
+        if node.mesh.is_none() {
+            continue;
+        }
+        let ex_opt = node.xr_traits.as_ref().and_then(|v| v.get("explode"));
+        let mut explicit_dir: Option<[f32; 3]> = None;
+        let mut explicit_dist: Option<f32> = None;
+        let mut layer: u32 = 1;
+        let mut enabled = !explicit_any;
+
+        if let Some(ex) = ex_opt {
+            match ex {
+                serde_json::Value::Bool(b) => {
+                    enabled = *b;
+                }
+                serde_json::Value::Object(map) => {
+                    enabled =
+                        map.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(true);
+                    if let Some(l) = map.get("layer").and_then(serde_json::Value::as_f64) {
+                        layer = (l.round() as u32).clamp(1, 10);
+                    }
+                    if let Some(raw_dir) = map.get("direction").or_else(|| map.get("offset")) {
+                        if let Some(arr) = raw_dir.as_array() {
+                            if arr.len() >= 3 {
+                                let x = arr[0].as_f64().unwrap_or(0.0) as f32;
+                                let y = arr[1].as_f64().unwrap_or(0.0) as f32;
+                                let z = arr[2].as_f64().unwrap_or(0.0) as f32;
+                                let len = (x * x + y * y + z * z).sqrt();
+                                if len > 1e-7 && len.is_finite() {
+                                    explicit_dir = Some([x / len, y / len, z / len]);
+                                    if map.get("direction").is_none() {
+                                        explicit_dist = Some(len);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(d) = map.get("distance").and_then(serde_json::Value::as_f64) {
+                        if d.is_finite() {
+                            explicit_dist = Some((d.abs() as f32).clamp(0.0, 10.0));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !enabled {
+            continue;
+        }
+
+        let t = compute_explode_layer_factor(f, layer, max_layer);
+        let rel = [
+            node.translation[0] - center[0],
+            node.translation[1] - center[1],
+            node.translation[2] - center[2],
+        ];
+        let dir = if let Some(d) = explicit_dir {
+            d
+        } else {
+            match mode_norm.as_str() {
+                "axial-x" => [if rel[0] >= 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0],
+                "axial-y" => [0.0, if rel[1] >= 0.0 { 1.0 } else { -1.0 }, 0.0],
+                "axial-z" => [0.0, 0.0, if rel[2] >= 0.0 { 1.0 } else { -1.0 }],
+                _ => {
+                    let rlen = (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt();
+                    if rlen > 1e-5 {
+                        [rel[0] / rlen, rel[1] / rlen, rel[2] / rlen]
+                    } else {
+                        let angle = (idx as f32) * 2.3999632;
+                        [angle.cos(), 0.25, angle.sin()]
+                    }
+                }
+            }
+        };
+        let dir = normalize3(dir);
+        let base_dist = explicit_dist.unwrap_or_else(|| {
+            if mode_norm == "hierarchical" {
+                0.35 * (layer as f32)
+            } else {
+                radius * 0.6
+            }
+        });
+        let mag = t * base_dist * sc;
+        node.translation[0] += dir[0] * mag;
+        node.translation[1] += dir[1] * mag;
+        node.translation[2] += dir[2] * mag;
+    }
+}
+
 /// Builds a right-handed orthographic projection matrix (`NDC x,y,z in [-1, 1]`).
 pub fn mat4_ortho(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> [f32; 16] {
     let rl = (right - left).max(1e-5);
@@ -2750,5 +2919,39 @@ mod slice_filter_tests {
         // Filtered Quad render must match rendering the explicitly layer-pruned scene byte-for-byte.
         let (_, _, expected_qrgba) = render_scene_rgba(&scene, &opts);
         assert_eq!(qrgba, expected_qrgba);
+    }
+
+    #[test]
+    fn test_apply_explode_radial_and_explicit_traits() {
+        let mut scene = build_two_story_test_scene();
+        let orig_a = scene.nodes[1].translation;
+        let orig_b = scene.nodes[2].translation;
+
+        // factor = 0 is a no-op
+        apply_explode(&mut scene, 0.0, "radial", 1.5);
+        assert_eq!(scene.nodes[1].translation, orig_a);
+        assert_eq!(scene.nodes[2].translation, orig_b);
+
+        // factor = 1.0 radially separates nodes outward from assembly center
+        apply_explode(&mut scene, 1.0, "radial", 1.0);
+        let dist_before = ((orig_b[0] - orig_a[0]).powi(2)
+            + (orig_b[1] - orig_a[1]).powi(2)
+            + (orig_b[2] - orig_a[2]).powi(2))
+        .sqrt();
+        let dist_after = ((scene.nodes[2].translation[0] - scene.nodes[1].translation[0]).powi(2)
+            + (scene.nodes[2].translation[1] - scene.nodes[1].translation[1]).powi(2)
+            + (scene.nodes[2].translation[2] - scene.nodes[1].translation[2]).powi(2))
+        .sqrt();
+        assert!(dist_after > dist_before + 0.1);
+
+        // Explicit userData.xr.explode moves only tagged nodes along authored direction
+        let mut explicit = build_two_story_test_scene();
+        explicit.nodes[2].xr_traits = Some(serde_json::json!({
+            "explode": { "direction": [0.0, 1.0, 0.0], "distance": 0.5, "layer": 1 }
+        }));
+        let y_before = explicit.nodes[2].translation[1];
+        apply_explode(&mut explicit, 1.0, "radial", 1.0);
+        assert_eq!(explicit.nodes[1].translation, orig_a);
+        assert!((explicit.nodes[2].translation[1] - (y_before + 0.5)).abs() < 1e-4);
     }
 }

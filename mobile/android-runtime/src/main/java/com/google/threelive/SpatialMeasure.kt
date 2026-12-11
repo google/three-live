@@ -47,13 +47,31 @@ object SpatialMeasure {
 
   data class MeshGeometry(val positions: FloatArray, val normals: FloatArray, val indices: IntArray)
 
-  /** Formats a metric distance in meters using `m`, `cm`, `mm`, `in`, `ft-in`, or `auto`. */
+  /**
+   * Formats a metric distance in meters using `m`, `cm`, `mm`, `um`, `nm`, `angstrom`, `in`,
+   * `ft-in`, or `auto`. [scale] multiplies scene meters before formatting (default `1.0`).
+   */
   @JvmStatic
   @JvmOverloads
-  fun formatDimension(meters: Double, unit: String = "auto"): String {
-    val d = if (meters.isFinite() && meters >= 0.0) meters else 0.0
-    val resolved = if (unit == "auto") (if (d < 1.0) "cm" else "m") else unit
+  fun formatDimension(meters: Double, unit: String = "auto", scale: Double = 1.0): String {
+    val s = if (scale.isFinite() && scale > 0.0) Math.max(1e-12, Math.min(1e12, scale)) else 1.0
+    val d = if (meters.isFinite() && meters >= 0.0) meters * s else 0.0
+    val resolved =
+      if (unit == "auto") {
+        when {
+          d > 0.0 && d < 1e-9 -> "angstrom"
+          d > 0.0 && d < 1e-6 -> "nm"
+          d > 0.0 && d < 1e-3 -> "um"
+          d < 1.0 -> "cm"
+          else -> "m"
+        }
+      } else {
+        unit
+      }
     return when (resolved) {
+      "angstrom" -> String.format(java.util.Locale.US, "%.2f Å", d * 1e10)
+      "nm" -> String.format(java.util.Locale.US, "%.1f nm", d * 1e9)
+      "um" -> String.format(java.util.Locale.US, "%.1f µm", d * 1e6)
       "mm" -> "${Math.round(d * 1000.0)} mm"
       "cm" -> String.format(java.util.Locale.US, "%.1f cm", d * 100.0)
       "in" -> String.format(java.util.Locale.US, "%.1f in", d / METERS_PER_INCH)
@@ -280,7 +298,133 @@ object SpatialMeasure {
           doubleArrayOf(0.15, 0.6, 0.85, 0.6),
           doubleArrayOf(0.85, 0.6, 0.85, 0.0),
         ),
+      'u' to
+        arrayOf(
+          doubleArrayOf(0.15, 0.6, 0.15, 0.0),
+          doubleArrayOf(0.15, 0.0, 0.85, 0.0),
+          doubleArrayOf(0.85, 0.0, 0.85, 0.6),
+        ),
+      'µ' to
+        arrayOf(
+          doubleArrayOf(0.15, -0.25, 0.15, 0.6),
+          doubleArrayOf(0.15, 0.0, 0.85, 0.0),
+          doubleArrayOf(0.85, 0.0, 0.85, 0.6),
+        ),
+      'A' to
+        arrayOf(
+          doubleArrayOf(0.1, 0.0, 0.5, 0.95),
+          doubleArrayOf(0.5, 0.95, 0.9, 0.0),
+          doubleArrayOf(0.25, 0.38, 0.75, 0.38),
+        ),
+      'Å' to
+        arrayOf(
+          doubleArrayOf(0.1, 0.0, 0.5, 0.8),
+          doubleArrayOf(0.5, 0.8, 0.9, 0.0),
+          doubleArrayOf(0.25, 0.32, 0.75, 0.32),
+          doubleArrayOf(0.42, 0.92, 0.58, 0.92),
+          doubleArrayOf(0.58, 0.92, 0.58, 1.05),
+          doubleArrayOf(0.58, 1.05, 0.42, 1.05),
+          doubleArrayOf(0.42, 1.05, 0.42, 0.92),
+        ),
+      '°' to
+        arrayOf(
+          doubleArrayOf(0.32, 0.72, 0.68, 0.72),
+          doubleArrayOf(0.68, 0.72, 0.68, 1.0),
+          doubleArrayOf(0.68, 1.0, 0.32, 1.0),
+          doubleArrayOf(0.32, 1.0, 0.32, 0.72),
+        ),
+      'f' to
+        arrayOf(
+          doubleArrayOf(0.3, 0.0, 0.3, 0.95),
+          doubleArrayOf(0.3, 0.95, 0.8, 0.95),
+          doubleArrayOf(0.15, 0.55, 0.7, 0.55),
+        ),
+      't' to
+        arrayOf(
+          doubleArrayOf(0.45, 0.0, 0.45, 0.9),
+          doubleArrayOf(0.2, 0.6, 0.75, 0.6),
+          doubleArrayOf(0.45, 0.0, 0.78, 0.0),
+        ),
     )
+
+  /** Authored point-to-point dimension callout with perpendicular extension lines. */
+  data class PointToPointCallout(
+    val from: DoubleArray,
+    val to: DoubleArray,
+    val start: DoubleArray,
+    val end: DoubleArray,
+    val extStartA: DoubleArray,
+    val extStartB: DoubleArray,
+    val extEndA: DoubleArray,
+    val extEndB: DoubleArray,
+    val tickStartA: DoubleArray,
+    val tickStartB: DoubleArray,
+    val tickEndA: DoubleArray,
+    val tickEndB: DoubleArray,
+    val labelPosition: DoubleArray,
+    val lengthMeters: Double,
+    val formattedLabel: String,
+  )
+
+  /** Builds an authored point-to-point dimension callout with perpendicular extension lines. */
+  @JvmStatic
+  @JvmOverloads
+  fun buildPointToPointCallout(
+    from: DoubleArray,
+    to: DoubleArray,
+    offset: Double = CALLOUT_OFFSET_METERS,
+    tickHalf: Double = CALLOUT_TICK_HALF_METERS,
+    unit: String = "auto",
+    scale: Double = 1.0,
+    label: String? = null,
+  ): PointToPointCallout {
+    val p0 = doubleArrayOf(from.getOrElse(0) { 0.0 }, from.getOrElse(1) { 0.0 }, from.getOrElse(2) { 0.0 })
+    val p1 = doubleArrayOf(to.getOrElse(0) { 0.0 }, to.getOrElse(1) { 0.0 }, to.getOrElse(2) { 0.0 })
+    val dx = p1[0] - p0[0]
+    val dy = p1[1] - p0[1]
+    val dz = p1[2] - p0[2]
+    val lengthMeters = Math.sqrt(dx * dx + dy * dy + dz * dz)
+    val dir =
+      if (lengthMeters > 1e-8) doubleArrayOf(dx / lengthMeters, dy / lengthMeters, dz / lengthMeters)
+      else doubleArrayOf(1.0, 0.0, 0.0)
+    val off = if (offset.isFinite()) Math.max(0.005, offset) else CALLOUT_OFFSET_METERS
+    val tick = if (tickHalf.isFinite()) Math.max(0.003, tickHalf) else CALLOUT_TICK_HALF_METERS
+    val ref = if (Math.abs(dir[1]) < 0.9) doubleArrayOf(0.0, 1.0, 0.0) else doubleArrayOf(1.0, 0.0, 0.0)
+    fun cross(a: DoubleArray, b: DoubleArray): DoubleArray =
+      doubleArrayOf(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+    fun norm(v: DoubleArray, fb: DoubleArray): DoubleArray {
+      val l = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+      return if (l > 1e-8) doubleArrayOf(v[0] / l, v[1] / l, v[2] / l) else fb
+    }
+    val side = norm(cross(dir, ref), doubleArrayOf(0.0, 0.0, 1.0))
+    val perp = norm(cross(side, dir), doubleArrayOf(0.0, 1.0, 0.0))
+    fun addScaled(base: DoubleArray, vec: DoubleArray, s: Double): DoubleArray =
+      doubleArrayOf(base[0] + vec[0] * s, base[1] + vec[1] * s, base[2] + vec[2] * s)
+
+    val gap = Math.min(0.005, off * 0.2)
+    val start = addScaled(p0, perp, off)
+    val end = addScaled(p1, perp, off)
+    val mid = doubleArrayOf((start[0] + end[0]) * 0.5, (start[1] + end[1]) * 0.5, (start[2] + end[2]) * 0.5)
+    val formatted =
+      if (!label.isNullOrEmpty()) label else formatDimension(lengthMeters, unit, scale)
+    return PointToPointCallout(
+      from = p0,
+      to = p1,
+      start = start,
+      end = end,
+      extStartA = addScaled(p0, perp, gap),
+      extStartB = addScaled(start, perp, tick),
+      extEndA = addScaled(p1, perp, gap),
+      extEndB = addScaled(end, perp, tick),
+      tickStartA = addScaled(start, perp, -tick),
+      tickStartB = addScaled(start, perp, tick),
+      tickEndA = addScaled(end, perp, -tick),
+      tickEndB = addScaled(end, perp, tick),
+      labelPosition = addScaled(mid, perp, tick * 1.8),
+      lengthMeters = lengthMeters,
+      formattedLabel = formatted,
+    )
+  }
 
   /** Builds double-sided 3D vector-stroke label geometry centered at `(0, 0, 0)` facing `+Z`. */
   @JvmStatic

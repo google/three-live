@@ -28,6 +28,7 @@ import {
 import {
   parseDimensions,
   type DimensionAxis,
+  type DimensionPointSpec,
   type DimensionsOptions,
   type DimensionUnit,
 } from '../../../three-live/src/xr-trait-schema';
@@ -68,6 +69,7 @@ import {
 export {
   parseDimensions,
   type DimensionAxis,
+  type DimensionPointSpec,
   type DimensionsOptions,
   type DimensionUnit,
 };
@@ -86,15 +88,37 @@ const METERS_PER_INCH = 0.0254;
 /**
  * Formats a metric distance into a human-readable spatial measurement string.
  * Mirrors `SpatialMeasure.formatDimension` on Android and iOS/visionOS.
+ *
+ * `scale` converts scene meters to display meters before formatting (default `1`).
+ * For example, a molecule authored at `1 m = 1 Å` passes `scale = 1e-10, unit = 'angstrom'`.
  */
 export function formatSpatialDimension(
   meters: number,
   unit: DimensionUnit = 'auto',
+  scale = 1,
 ): string {
-  const d = Number.isFinite(meters) && meters >= 0 ? meters : 0;
-  const resolved: Exclude<DimensionUnit, 'auto'> =
-    unit === 'auto' ? (d < 1.0 ? 'cm' : 'm') : unit;
+  const s =
+    Number.isFinite(scale) && scale > 0
+      ? Math.max(1e-12, Math.min(1e12, scale))
+      : 1;
+  const d = Number.isFinite(meters) && meters >= 0 ? meters * s : 0;
+  let resolved: Exclude<DimensionUnit, 'auto'>;
+  if (unit === 'auto') {
+    if (d > 0 && d < 1e-9) resolved = 'angstrom';
+    else if (d > 0 && d < 1e-6) resolved = 'nm';
+    else if (d > 0 && d < 1e-3) resolved = 'um';
+    else if (d < 1.0) resolved = 'cm';
+    else resolved = 'm';
+  } else {
+    resolved = unit;
+  }
   switch (resolved) {
+    case 'angstrom':
+      return `${(d * 1e10).toFixed(2)} Å`;
+    case 'nm':
+      return `${(d * 1e9).toFixed(1)} nm`;
+    case 'um':
+      return `${(d * 1e6).toFixed(1)} µm`;
     case 'mm':
       return `${Math.round(d * 1000)} mm`;
     case 'cm':
@@ -252,6 +276,106 @@ export function buildDimensionCallouts(
   return out;
 }
 
+/** Point-to-point dimension callout with perpendicular extension lines. */
+export interface PointToPointCallout {
+  readonly from: Vec3;
+  readonly to: Vec3;
+  readonly start: Vec3;
+  readonly end: Vec3;
+  readonly extStartA: Vec3;
+  readonly extStartB: Vec3;
+  readonly extEndA: Vec3;
+  readonly extEndB: Vec3;
+  readonly tickStartA: Vec3;
+  readonly tickStartB: Vec3;
+  readonly tickEndA: Vec3;
+  readonly tickEndB: Vec3;
+  readonly labelPosition: Vec3;
+  readonly lengthMeters: number;
+  readonly formattedLabel: string;
+}
+
+/** Options for {@link buildPointToPointCallout}. */
+export interface PointToPointCalloutOptions {
+  readonly offset?: number;
+  readonly tickHalf?: number;
+  readonly unit?: DimensionUnit;
+  readonly scale?: number;
+  readonly label?: string;
+}
+
+/**
+ * Builds an authored point-to-point dimension callout between `from` and `to`
+ * with perpendicular extension lines, end ticks, and a formatted label.
+ */
+export function buildPointToPointCallout(
+  from: readonly number[],
+  to: readonly number[],
+  options: PointToPointCalloutOptions = {},
+): PointToPointCallout {
+  const p0: Vec3 = [from[0] ?? 0, from[1] ?? 0, from[2] ?? 0];
+  const p1: Vec3 = [to[0] ?? 0, to[1] ?? 0, to[2] ?? 0];
+  const diff = vSub(p1, p0);
+  const lengthMeters = vLen(diff);
+  const dir = vNorm(diff, [1, 0, 0]);
+  const off =
+    typeof options.offset === 'number' && Number.isFinite(options.offset)
+      ? Math.max(0.005, options.offset)
+      : CALLOUT_OFFSET_METERS;
+  const tick =
+    typeof options.tickHalf === 'number' && Number.isFinite(options.tickHalf)
+      ? Math.max(0.003, options.tickHalf)
+      : CALLOUT_TICK_HALF_METERS;
+
+  // Deterministic perpendicular offset direction (prefer +Y, else +X).
+  const ref: Vec3 = Math.abs(dir[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  const side = vNorm(vCross(dir, ref), [0, 0, 1]);
+  const perp = vNorm(vCross(side, dir), [0, 1, 0]);
+
+  const gap = Math.min(0.005, off * 0.2);
+  const start = vAdd(p0, vScale(perp, off));
+  const end = vAdd(p1, vScale(perp, off));
+  const extStartA = vAdd(p0, vScale(perp, gap));
+  const extStartB = vAdd(start, vScale(perp, tick));
+  const extEndA = vAdd(p1, vScale(perp, gap));
+  const extEndB = vAdd(end, vScale(perp, tick));
+  const tickStartA = vAdd(start, vScale(perp, -tick));
+  const tickStartB = vAdd(start, vScale(perp, tick));
+  const tickEndA = vAdd(end, vScale(perp, -tick));
+  const tickEndB = vAdd(end, vScale(perp, tick));
+  const mid: Vec3 = [
+    (start[0] + end[0]) * 0.5,
+    (start[1] + end[1]) * 0.5,
+    (start[2] + end[2]) * 0.5,
+  ];
+  const labelPosition = vAdd(mid, vScale(perp, tick * 1.8));
+  const formattedLabel =
+    typeof options.label === 'string' && options.label.length > 0
+      ? options.label
+      : formatSpatialDimension(
+          lengthMeters,
+          options.unit ?? 'auto',
+          options.scale ?? 1,
+        );
+  return {
+    from: p0,
+    to: p1,
+    start,
+    end,
+    extStartA,
+    extStartB,
+    extEndA,
+    extEndB,
+    tickStartA,
+    tickStartB,
+    tickEndA,
+    tickEndB,
+    labelPosition,
+    lengthMeters,
+    formattedLabel,
+  };
+}
+
 const BOX_CORNERS: ReadonlyArray<readonly [number, number]> = [
   [-1, -1],
   [1, -1],
@@ -360,7 +484,7 @@ export function buildDashedSegments(
 
 /**
  * Compact 2D stroke font in `[0..1] x [0..1]` glyph space for crisp,
- * zero-texture 3D dimension labels (`0-9`, `.`, `-`, `'`, `"`, `m`, `c`, `i`, `n`).
+ * zero-texture 3D dimension labels (`0-9`, `.`, `-`, `'`, `"`, `°`, `m`, `c`, `i`, `n`, `u`, `µ`, `A`, `Å`, `f`, `t`).
  */
 const GLYPH_STROKES: Readonly<
   Record<string, ReadonlyArray<readonly [number, number, number, number]>>
@@ -456,6 +580,46 @@ const GLYPH_STROKES: Readonly<
     [0.15, 0, 0.15, 0.6],
     [0.15, 0.6, 0.85, 0.6],
     [0.85, 0.6, 0.85, 0],
+  ],
+  'u': [
+    [0.15, 0.6, 0.15, 0],
+    [0.15, 0, 0.85, 0],
+    [0.85, 0, 0.85, 0.6],
+  ],
+  'µ': [
+    [0.15, -0.25, 0.15, 0.6],
+    [0.15, 0, 0.85, 0],
+    [0.85, 0, 0.85, 0.6],
+  ],
+  'A': [
+    [0.1, 0, 0.5, 0.95],
+    [0.5, 0.95, 0.9, 0],
+    [0.25, 0.38, 0.75, 0.38],
+  ],
+  'Å': [
+    [0.1, 0, 0.5, 0.8],
+    [0.5, 0.8, 0.9, 0],
+    [0.25, 0.32, 0.75, 0.32],
+    [0.42, 0.92, 0.58, 0.92],
+    [0.58, 0.92, 0.58, 1.05],
+    [0.58, 1.05, 0.42, 1.05],
+    [0.42, 1.05, 0.42, 0.92],
+  ],
+  '°': [
+    [0.32, 0.72, 0.68, 0.72],
+    [0.68, 0.72, 0.68, 1.0],
+    [0.68, 1.0, 0.32, 1.0],
+    [0.32, 1.0, 0.32, 0.72],
+  ],
+  'f': [
+    [0.3, 0, 0.3, 0.95],
+    [0.3, 0.95, 0.8, 0.95],
+    [0.15, 0.55, 0.7, 0.55],
+  ],
+  't': [
+    [0.45, 0, 0.45, 0.9],
+    [0.2, 0.6, 0.75, 0.6],
+    [0.45, 0, 0.78, 0],
   ],
 };
 
@@ -599,11 +763,12 @@ export interface SpatialMeasureElementConfig {
   readonly boundsEnabled: boolean;
   readonly tapeEnabled: boolean;
   readonly defaultUnit: DimensionUnit;
+  readonly defaultScale: number;
   readonly disabled?: boolean;
 }
 
-/** Parses `spatial-measure` and `measure-unit` attributes on `<xr-live>`. */
-// tslint:disable-next-line:no-any Host element is `<xr-live>`.
+/** Parses `spatial-measure`, `measure-unit`, and `measure-scale` attributes on `<three-live>` / `<xr-live>`. */
+// tslint:disable-next-line:no-any Host element is `<three-live>` or `<xr-live>`.
 export function resolveSpatialMeasureConfig(
   element: any,
 ): SpatialMeasureElementConfig {
@@ -620,10 +785,18 @@ export function resolveSpatialMeasureConfig(
     rawUnit === 'm' ||
     rawUnit === 'cm' ||
     rawUnit === 'mm' ||
+    rawUnit === 'um' ||
+    rawUnit === 'nm' ||
+    rawUnit === 'angstrom' ||
     rawUnit === 'in' ||
     rawUnit === 'ft-in'
       ? rawUnit
       : 'auto';
+  const rawScale = Number(element?.getAttribute?.('measure-scale'));
+  const defaultScale =
+    Number.isFinite(rawScale) && rawScale > 0
+      ? Math.max(1e-12, Math.min(1e12, rawScale))
+      : 1;
   if (
     hasAttr &&
     (rawMode === 'false' || rawMode === 'none' || rawMode === 'off')
@@ -632,6 +805,7 @@ export function resolveSpatialMeasureConfig(
       boundsEnabled: false,
       tapeEnabled: false,
       defaultUnit: unit,
+      defaultScale,
       disabled: true,
     };
   }
@@ -640,6 +814,7 @@ export function resolveSpatialMeasureConfig(
       boundsEnabled: false,
       tapeEnabled: false,
       defaultUnit: unit,
+      defaultScale,
       disabled: false,
     };
   }
@@ -648,6 +823,7 @@ export function resolveSpatialMeasureConfig(
       boundsEnabled: false,
       tapeEnabled: true,
       defaultUnit: unit,
+      defaultScale,
       disabled: false,
     };
   }
@@ -656,6 +832,7 @@ export function resolveSpatialMeasureConfig(
       boundsEnabled: true,
       tapeEnabled: true,
       defaultUnit: unit,
+      defaultScale,
       disabled: false,
     };
   }
@@ -664,6 +841,7 @@ export function resolveSpatialMeasureConfig(
     boundsEnabled: true,
     tapeEnabled: false,
     defaultUnit: unit,
+    defaultScale,
     disabled: false,
   };
 }
@@ -877,6 +1055,8 @@ export class XRSpatialMeasureController {
               axes: ['x', 'y', 'z'] as DimensionAxis[],
               color: '#38bdf8',
               showOnSelect: false,
+              scale: elemCfg.defaultScale,
+              points: [],
             }
           : null);
       if (!dims) continue;
@@ -894,11 +1074,14 @@ export class XRSpatialMeasureController {
         dims.unit === 'auto' && elemCfg.defaultUnit !== 'auto'
           ? elemCfg.defaultUnit
           : dims.unit;
+      const effectiveScale =
+        dims.scale !== 1 ? dims.scale : elemCfg.defaultScale;
+      const totalCallouts = dims.axes.length + dims.points.length;
       const allowedLabels = Math.max(
         0,
-        Math.min(dims.axes.length, MAX_DIMENSION_LABELS - activeLabelCount),
+        Math.min(totalCallouts, MAX_DIMENSION_LABELS - activeLabelCount),
       );
-      const cacheKey = `${quantKey(wb.min)}|${quantKey(wb.max)}|${effectiveUnit}|${dims.axes.join('')}|${dims.color}|${allowedLabels}`;
+      const cacheKey = `${quantKey(wb.min)}|${quantKey(wb.max)}|${effectiveUnit}|${effectiveScale}|${dims.axes.join('')}|p${dims.points.length}|${dims.color}|${allowedLabels}`;
 
       let vis = this.nodeVisuals.get(mesh);
       if (vis) {
@@ -908,12 +1091,33 @@ export class XRSpatialMeasureController {
 
       if (!vis || vis.cacheKey !== cacheKey) {
         const callouts = buildDimensionCallouts(wb.min, wb.max, dims.axes);
+        const pointCallouts = dims.points.map((p) =>
+          buildPointToPointCallout(
+            applyWorldMatrix(worldMat, p.from),
+            applyWorldMatrix(worldMat, p.to),
+            {
+              offset: p.offset,
+              unit: p.unit ?? effectiveUnit,
+              scale: p.scale ?? effectiveScale,
+              label: p.label,
+            },
+          ),
+        );
         const segs: Array<[Vec3, Vec3]> = [];
         for (const c of callouts) {
           segs.push(
             [c.start, c.end],
             [c.tickStartA, c.tickStartB],
             [c.tickEndA, c.tickEndB],
+          );
+        }
+        for (const pc of pointCallouts) {
+          segs.push(
+            [pc.start, pc.end],
+            [pc.extStartA, pc.extStartB],
+            [pc.extEndA, pc.extEndB],
+            [pc.tickStartA, pc.tickStartB],
+            [pc.tickEndA, pc.tickEndB],
           );
         }
         const barGeo = buildSegmentBarsGeometry(segs, 0.002);
@@ -934,22 +1138,46 @@ export class XRSpatialMeasureController {
           vis.cacheKey = cacheKey;
         }
 
-        const labelCount = Math.min(callouts.length, allowedLabels);
+        const labelSpecs: Array<{
+          key: string;
+          text: string;
+          position: Vec3;
+        }> = [];
+        for (const c of callouts) {
+          labelSpecs.push({
+            key: c.axis,
+            text: formatSpatialDimension(
+              c.lengthMeters,
+              effectiveUnit,
+              effectiveScale,
+            ),
+            position: c.labelPosition,
+          });
+        }
+        for (let pi = 0; pi < pointCallouts.length; pi++) {
+          const pc = pointCallouts[pi];
+          labelSpecs.push({
+            key: `pt_${pi}`,
+            text: pc.formattedLabel,
+            position: pc.labelPosition,
+          });
+        }
+
+        const labelCount = Math.min(labelSpecs.length, allowedLabels);
         while (vis.labelMeshes.length > labelCount) {
           removeDynamicMesh(viewer, vis.labelMeshes.pop());
         }
         vis.labelPositions = [];
         for (let i = 0; i < labelCount; i++) {
-          const c = callouts[i];
-          const text = formatSpatialDimension(c.lengthMeters, effectiveUnit);
-          const lGeo = buildVectorLabelGeometry(text);
+          const spec = labelSpecs[i];
+          const lGeo = buildVectorLabelGeometry(spec.text);
           if (i < vis.labelMeshes.length) {
             updateDynamicMesh(viewer, vis.labelMeshes[i], lGeo);
             vis.labelMeshes[i].primitives[0].baseColor = [...rgba];
           } else {
             vis.labelMeshes.push(
               createDynamicMesh(viewer, lGeo, {
-                name: `__xr_dim_label_${mesh.name || 'node'}_${c.axis}`,
+                name: `__xr_dim_label_${mesh.name || 'node'}_${spec.key}`,
                 color: rgba,
                 roughness: 0.25,
                 pickable: false,
@@ -957,7 +1185,7 @@ export class XRSpatialMeasureController {
               }),
             );
           }
-          vis.labelPositions.push(c.labelPosition);
+          vis.labelPositions.push(spec.position);
         }
       }
 

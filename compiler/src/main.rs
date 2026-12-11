@@ -23,7 +23,7 @@ use three_live_compiler::gym::{
     GymEpisodeFile, GymObserveOptions, GymRecordedStep, GymSession, GymStepOutput,
 };
 use three_live_compiler::{
-    apply_layer_filter, build_validation_report, compute_node_world_aabbs,
+    apply_explode, apply_layer_filter, build_validation_report, compute_node_world_aabbs,
     compute_node_world_matrices, encode_gif_frames, encode_png_rgba, evaluate_temporal_keyframes,
     extract_and_lint_html, is_html_source, node_matches_layers, read_glb, render_scene_rgba,
     render_scene_rgba_filtered, render_viewport_rgba, render_viewport_rgba_filtered,
@@ -184,6 +184,18 @@ enum Commands {
         /// Comma-separated named groups/layers to render (e.g., `"Floor 1,Kitchen"`)
         #[arg(long)]
         layers: Option<String>,
+
+        /// Explode assembly parts by factor in 0.0..=1.0 (matches `<three-live explode="...">`)
+        #[arg(long)]
+        explode: Option<f32>,
+
+        /// Explode layout mode (`radial`, `axial-x`, `axial-y`, `axial-z`, `hierarchical`)
+        #[arg(long, default_value = "radial")]
+        explode_mode: String,
+
+        /// Multiplier (`0..10`) applied to exploded part travel distances
+        #[arg(long, default_value_t = 1.5)]
+        explode_scale: f32,
     },
 
     /// Simulate interactive KHR_interactivity, orbit/explode, and xr-live-sim scenarios at 60 Hz
@@ -1094,6 +1106,9 @@ fn run(command: Commands) {
             clip_y,
             clip_z,
             layers,
+            explode,
+            explode_mode,
+            explode_scale,
         } => {
             let slice_filter = RenderSliceFilter {
                 clip_x,
@@ -1118,7 +1133,7 @@ fn run(command: Commands) {
             };
             let is_input_glb = input_bytes.len() >= 4 && &input_bytes[0..4] == b"glTF";
             let filename = input.to_string_lossy().to_string();
-            let scene = if is_input_glb {
+            let mut scene = if is_input_glb {
                 match read_glb(&input_bytes) {
                     Ok(s) => s,
                     Err(e) => {
@@ -1145,6 +1160,9 @@ fn run(command: Commands) {
                     }
                 }
             };
+            if let Some(factor) = explode {
+                apply_explode(&mut scene, factor, &explode_mode, explode_scale);
+            }
 
             let render_view: RenderViewMode = view.into();
             if let Some(spec) = reference {

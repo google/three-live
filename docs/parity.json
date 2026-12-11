@@ -953,6 +953,120 @@
       }
     },
     {
+      "id": "attr:explode",
+      "category": "attribute",
+      "name": "<three-live explode>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/explode_measure_n6_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:explode-mode",
+      "category": "attribute",
+      "name": "<three-live explode-mode>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/explode_measure_n6_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:explode-scale",
+      "category": "attribute",
+      "name": "<three-live explode-scale>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/explode_measure_n6_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:spatial-measure",
+      "category": "attribute",
+      "name": "<three-live spatial-measure>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/explode_measure_n6_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SpatialMeasureN6Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/SpatialMeasureN6Test.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:measure-unit",
+      "category": "attribute",
+      "name": "<three-live measure-unit>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/explode_measure_n6_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SpatialMeasureN6Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/SpatialMeasureN6Test.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:measure-scale",
+      "category": "attribute",
+      "name": "<three-live measure-scale>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/explode_measure_n6_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SpatialMeasureN6Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/SpatialMeasureN6Test.kt"
+        }
+      }
+    },
+    {
       "id": "attr:section-gizmo",
       "category": "attribute",
       "name": "<three-live section-gizmo>",
@@ -1588,6 +1702,44 @@
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/LayersAndSectionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-explode.min.js",
+      "category": "bundle",
+      "name": "three-live-explode.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/explode_measure_n6_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-measure.min.js",
+      "category": "bundle",
+      "name": "three-live-measure.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/explode_measure_n6_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SpatialMeasureN6Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/SpatialMeasureN6Test.kt"
         }
       }
     },
