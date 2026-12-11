@@ -196,6 +196,10 @@ enum Commands {
         /// Multiplier (`0..10`) applied to exploded part travel distances
         #[arg(long, default_value_t = 1.5)]
         explode_scale: f32,
+
+        /// Directory of approved GLB files used to resolve `userData.asset = { id }` placeholders
+        #[arg(long)]
+        asset_dir: Option<PathBuf>,
     },
 
     /// Simulate interactive KHR_interactivity, orbit/explode, and xr-live-sim scenarios at 60 Hz
@@ -1109,6 +1113,7 @@ fn run(command: Commands) {
             explode,
             explode_mode,
             explode_scale,
+            asset_dir,
         } => {
             let slice_filter = RenderSliceFilter {
                 clip_x,
@@ -1160,6 +1165,16 @@ fn run(command: Commands) {
                     }
                 }
             };
+            if let Some(ref dir) = asset_dir {
+                let report = three_live_compiler::asset_resolver::resolve_assets_from_dir(
+                    &mut scene,
+                    dir,
+                    &three_live_compiler::asset_resolver::AssetResolverLimits::default(),
+                );
+                for diag in &report.diagnostics {
+                    eprintln!("[{}] ({}) {}", diag.code, diag.node_name, diag.message);
+                }
+            }
             if let Some(factor) = explode {
                 apply_explode(&mut scene, factor, &explode_mode, explode_scale);
             }

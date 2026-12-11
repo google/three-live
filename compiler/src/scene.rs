@@ -95,6 +95,9 @@ pub struct SceneNode {
     /// Optional surface shadow flags (`nodes[i].extras.shadow`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<NodeShadowConfig>,
+    /// Optional external asset placeholder (`nodes[i].extras.asset`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<serde_json::Value>,
 }
 
 /// Surface shadow-casting and shadow-receiving flags (`nodes[i].extras.shadow`).
@@ -129,6 +132,7 @@ impl Default for SceneNode {
             interactivity: None,
             visible: true,
             shadow: None,
+            asset: None,
         }
     }
 }

@@ -3656,6 +3656,25 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/SelectionAndPartIsolateTest.kt"
         }
       }
+    },
+    {
+      "id": "feature:asset-resolver",
+      "category": "runtime",
+      "name": "Asset placeholder convention (userData.asset) and deduplicated host GLB resolver",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/asset_resolver_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/AssetResolverTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/AssetResolverTest.kt"
+        }
+      }
     }
   ],
   "exceptions": {

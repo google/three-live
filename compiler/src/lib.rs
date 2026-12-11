@@ -25,6 +25,8 @@ pub mod ai_texture;
 #[cfg(feature = "boa")]
 pub mod ai_voice;
 pub mod ao_bake;
+#[cfg(feature = "boa")]
+pub mod asset_resolver;
 pub mod constants;
 #[cfg(feature = "boa")]
 pub mod engine;
