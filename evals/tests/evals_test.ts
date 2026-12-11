@@ -79,6 +79,11 @@ function runEvalsHarnessTests(): void {
     const h = new THREE.HemisphereLight(0xffffff, 0x222222, 0.6);
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0xffaa00 }));
     const r = new THREE.RectAreaLight(0xffffff, 1.0);
+    const rc = new THREE.Raycaster();
+    const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+    const clip = new THREE.AnimationClip('spin', 1.0, []);
+    const toon = new THREE.MeshToonMaterial({ color: 0x00ff88 });
+    const mode = THREE.LoopRepeat;
   `);
   assert(
     symInfo.supported.includes('LatheGeometry') &&
@@ -86,10 +91,16 @@ function runEvalsHarnessTests(): void {
       symInfo.supported.includes('HemisphereLight') &&
       symInfo.supported.includes('Sprite') &&
       symInfo.supported.includes('SpriteMaterial') &&
+      symInfo.supported.includes('Raycaster') &&
+      symInfo.supported.includes('OrthographicCamera') &&
+      symInfo.supported.includes('AnimationClip') &&
+      symInfo.supported.includes('MeshToonMaterial') &&
+      symInfo.supported.includes('LoopRepeat') &&
       symInfo.degradedAliases.length === 1 &&
       symInfo.degradedAliases[0].symbol === 'RectAreaLight' &&
-      symInfo.unsupportedClasses.length === 0,
-    'analyzeThreeSymbols classifies native symbols, degraded aliases, and ignores comments',
+      symInfo.unsupportedClasses.length === 0 &&
+      symInfo.unsupportedConstants.length === 0,
+    'analyzeThreeSymbols classifies real headless r171 symbols, degraded aliases, and ignores comments',
   );
 
   // 4. Prompt Builders (Codegen + 1-Turn Repair with Sim & Visual Judge feedback)

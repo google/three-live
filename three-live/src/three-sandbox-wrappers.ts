@@ -6,7 +6,8 @@
 
 /**
  * @fileoverview Thin security-cap and Rust native-kernel wrapper layer on top
- * of real headless Three.js r161 (`./three-headless`).
+ * of real headless Three.js (`three`, aliased to `./three-headless` in OSS or
+ * `//third_party/javascript/threejs/r161` in Blaze).
  *
  * Preserves:
  * 1. Genuine `instanceof` hierarchy (`BoxGeometry instanceof THREE.BufferGeometry`,
@@ -26,7 +27,7 @@ import {
   ThreeLiveUnsupportedAPIError,
   wrapThreeNamespaceWithDiagnostics,
 } from './three-diagnostics';
-import * as RawThree from './three-headless';
+import * as RawThree from 'three';
 
 declare const ENABLE_NATIVE_HOOKS: boolean;
 declare const SECURITY_3D_MAX_VERTICES: number;

@@ -48,10 +48,15 @@ limits:
     such as `THREE.Mesh`, `THREE.Group`, `THREE.BoxGeometry`, and
     `THREE.MeshStandardMaterial` are widely represented in public training data.
 
-By treating Three.js as a compiler input language, Three-Live lets you run the
-same human-authored or LLM-generated script inside a sandbox and lower it into
-native scene graphs and standard 3D asset files across Android, iOS, visionOS,
-web, and command-line environments.
+By bundling the real headless Three.js scene graph, math, geometry, curve, and
+animation core (tree-shaken to exclude browser WebGL renderers, DOM loaders, and
+audio) and treating it as a compiler input language, Three-Live lets you run the
+same human-authored or LLM-generated script—alongside unmodified
+`three/examples/jsm/*` geometry and utility modules—inside a sandbox and lower
+it into native scene graphs and standard 3D asset files across Android, iOS,
+visionOS, web, and command-line environments. Unsupported browser-only APIs or
+typos emit actionable structured diagnostics (`TL110`–`TL114`) instead of failing
+silently.
 
 ---
 
@@ -106,11 +111,20 @@ web, and CLI targets:
     interactivity gym into one native binary, giving coding agents a closed-loop
     MCP server to audit and repair generated Three.js without requiring a GPU or
     an external editor process.
+*   **Real headless Three.js core with strict diagnostics:** Bundles the real
+    headless Three.js `r171` math, scene graph, geometry, curve, animation, and
+    material classes with pre-allocation security guards and Rust-accelerated
+    primitive fast paths. Standard LLM boilerplate (`WebGLRenderer` +
+    `requestAnimationFrame`) is captured cleanly, `three/examples/jsm/*` geometry
+    and utility modules share a single `BufferGeometry` identity, and
+    unsupported browser APIs or typos fail fast with structured diagnostics
+    (`TL110`–`TL114`) rather than dropping silently.
 *   **Modular web bundles:** Ships a compact static viewer
-    (`three-live-viewer.min.js`) and modular core runtime (`three-live.min.js`),
-    with opt-in plugins for CAD CSG, domain kits, studio lighting, animation,
-    WebGPU, TSL shaders, AI editing, and WebXR so web apps load only the
-    capabilities they need.
+    (`three-live-viewer.min.js`) for `.glb`/`.usdz` playback without the
+    authoring engine, alongside the default authoring runtime
+    (`three-live.min.js`) and opt-in plugins for CAD CSG, domain kits, studio
+    lighting, animation, WebGPU, TSL shaders, AI editing, and WebXR so web apps
+    load only the capabilities they need.
 
 ---
 

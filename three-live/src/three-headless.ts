@@ -5,7 +5,8 @@
  */
 
 /**
- * @fileoverview Headless Three.js r161 authoring surface (zero DOM / zero WebGL).
+ * @fileoverview Headless Three.js authoring surface (zero DOM / zero WebGL;
+ * compatible with both OSS `r171` and Google3 `r161`).
  *
  * Re-exports all pure-JavaScript scene graph, math, core, geometry, material,
  * object, light, camera, texture, animation, curve/shape, helper, and constant

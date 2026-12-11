@@ -7,11 +7,12 @@
 import type {DegradedAliasMatch, SymbolAnalysis} from './types.ts';
 
 /**
- * Symbols natively implemented in `three-author.ts` + `cad.ts` + `ik.ts` + `lod.ts`
+ * Symbols natively supported by real headless Three.js (`three-headless.ts`)
+ * plus `three-author.ts`, `cad.ts`, `ik.ts`, `lod.ts`, and `procedural.ts`
  * without fidelity loss.
  */
 export const NATIVE_SUPPORTED_SYMBOLS = new Set<string>([
-  // Math
+  // Math & Interpolants
   'Vector2',
   'Vector3',
   'Vector4',
@@ -19,18 +20,49 @@ export const NATIVE_SUPPORTED_SYMBOLS = new Set<string>([
   'Quaternion',
   'Matrix4',
   'Matrix3',
+  'Box2',
   'Box3',
   'Sphere',
+  'Plane',
+  'Ray',
+  'Line3',
+  'Triangle',
+  'Frustum',
+  'Spherical',
+  'Cylindrical',
+  'SphericalHarmonics3',
+  'ColorManagement',
+  'Interpolant',
+  'CubicInterpolant',
+  'DiscreteInterpolant',
+  'LinearInterpolant',
+  'QuaternionLinearInterpolant',
   'ImprovedNoise',
   'SimplexNoise',
   'Color',
   'MathUtils',
   // Buffers & Core Geometries
   'BufferAttribute',
-  'Float32BufferAttribute',
+  'Int8BufferAttribute',
+  'Uint8BufferAttribute',
+  'Uint8ClampedBufferAttribute',
+  'Int16BufferAttribute',
   'Uint16BufferAttribute',
+  'Int32BufferAttribute',
   'Uint32BufferAttribute',
+  'Float16BufferAttribute',
+  'Float32BufferAttribute',
+  'InstancedBufferAttribute',
+  'InstancedBufferGeometry',
+  'InterleavedBuffer',
+  'InterleavedBufferAttribute',
   'BufferGeometry',
+  'EventDispatcher',
+  'Layers',
+  'Raycaster',
+  'RenderTarget',
+  'Uniform',
+  'UniformsGroup',
   'BoxGeometry',
   'PlaneGeometry',
   'SphereGeometry',
@@ -48,6 +80,10 @@ export const NATIVE_SUPPORTED_SYMBOLS = new Set<string>([
   'EllipseCurve',
   'ArcCurve',
   'CurvePath',
+  'ShapePath',
+  'ShapeUtils',
+  'DataUtils',
+  'ImageUtils',
   'LineCurve3',
   'QuadraticBezierCurve3',
   'CubicBezierCurve3',
@@ -64,7 +100,7 @@ export const NATIVE_SUPPORTED_SYMBOLS = new Set<string>([
   'CircleGeometry',
   'WireframeGeometry',
   'EdgesGeometry',
-  // Standard Three.js Enum Constants
+  // Standard Three.js Enum Constants (re-exported from three/src/constants.js)
   'FrontSide',
   'BackSide',
   'DoubleSide',
@@ -114,6 +150,14 @@ export const NATIVE_SUPPORTED_SYMBOLS = new Set<string>([
   'PCFShadowMap',
   'PCFSoftShadowMap',
   'VSMShadowMap',
+  'ZeroCurvatureEnding',
+  'WrapAroundEnding',
+  'LoopOnce',
+  'LoopRepeat',
+  'LoopPingPong',
+  'InterpolateDiscrete',
+  'InterpolateLinear',
+  'InterpolateSmooth',
   // CAD & Vector Text Extensions (installed in server extract & cadPlugin)
   'Path',
   'Shape',
@@ -127,7 +171,16 @@ export const NATIVE_SUPPORTED_SYMBOLS = new Set<string>([
   'MAX_SHAPE_POINTS',
   // Materials & Textures
   'Texture',
+  'Source',
   'DataTexture',
+  'DataArrayTexture',
+  'Data3DTexture',
+  'CompressedTexture',
+  'CompressedArrayTexture',
+  'CompressedCubeTexture',
+  'CubeTexture',
+  'DepthTexture',
+  'FramebufferTexture',
   'CanvasTexture',
   'ProceduralTexture',
   'TextureLoader',
@@ -137,16 +190,26 @@ export const NATIVE_SUPPORTED_SYMBOLS = new Set<string>([
   'MeshLambertMaterial',
   'MeshPhongMaterial',
   'MeshPhysicalMaterial',
+  'MeshToonMaterial',
+  'MeshNormalMaterial',
+  'MeshMatcapMaterial',
+  'MeshDepthMaterial',
+  'MeshDistanceMaterial',
+  'ShadowMaterial',
   'PointsMaterial',
   'LineBasicMaterial',
   'LineDashedMaterial',
   'SpriteMaterial',
   'ShaderMaterial',
   'RawShaderMaterial',
-  // Scene Graph & Meshes
+  // Scene Graph, Meshes & Helpers
   'Object3D',
   'Group',
   'Mesh',
+  'BatchedMesh',
+  'Bone',
+  'Skeleton',
+  'SkinnedMesh',
   'InstancedMesh',
   'Sprite',
   'Line',
@@ -154,19 +217,53 @@ export const NATIVE_SUPPORTED_SYMBOLS = new Set<string>([
   'LineSegments',
   'Points',
   'GridHelper',
+  'PolarGridHelper',
   'AxesHelper',
   'ArrowHelper',
   'BoxHelper',
   'Box3Helper',
-  // Lights & Cameras
+  'CameraHelper',
+  'DirectionalLightHelper',
+  'HemisphereLightHelper',
+  'PlaneHelper',
+  'PointLightHelper',
+  'SkeletonHelper',
+  'SpotLightHelper',
+  // Animation
+  'AnimationAction',
+  'AnimationClip',
+  'AnimationMixer',
+  'AnimationObjectGroup',
+  'AnimationUtils',
+  'KeyframeTrack',
+  'PropertyBinding',
+  'PropertyMixer',
+  'BooleanKeyframeTrack',
+  'ColorKeyframeTrack',
+  'NumberKeyframeTrack',
+  'QuaternionKeyframeTrack',
+  'StringKeyframeTrack',
+  'VectorKeyframeTrack',
+  // Lights, Cameras & Scenes
+  'Fog',
+  'FogExp2',
   'Light',
+  'LightProbe',
+  'LightShadow',
+  'DirectionalLightShadow',
+  'PointLightShadow',
+  'SpotLightShadow',
   'AmbientLight',
   'DirectionalLight',
   'PointLight',
   'SpotLight',
   'HemisphereLight',
   'Camera',
+  'ArrayCamera',
+  'CubeCamera',
+  'OrthographicCamera',
   'PerspectiveCamera',
+  'StereoCamera',
   'Scene',
   'WebGLRenderer',
   'Clock',
@@ -191,26 +288,17 @@ export const NATIVE_SUPPORTED_SYMBOLS = new Set<string>([
 
 /**
  * Symbols present in `threeExports` that compile into a simplified/degraded primitive
- * and emit a `TL102` warning.
+ * and emit a `TL102` or `TL113` warning.
  */
 export const DEGRADED_ALIAS_SYMBOLS = new Map<string, string>([
   ['RectAreaLight', 'AmbientLight (loses rectangular area emitter)'],
 ]);
 
 /**
- * Less-common Three.js enum/numeric constants that are NOT exported on `THREE`
- * in `three-author.ts`.
+ * Three.js enum/numeric constants that are not exported on `THREE`
+ * (empty since real `three/src/constants.js` is now re-exported in full).
  */
-export const UNSUPPORTED_CONSTANTS = new Set<string>([
-  'ZeroCurvatureEnding',
-  'WrapAroundEnding',
-  'LoopOnce',
-  'LoopRepeat',
-  'LoopPingPong',
-  'InterpolateDiscrete',
-  'InterpolateLinear',
-  'InterpolateSmooth',
-]);
+export const UNSUPPORTED_CONSTANTS = new Set<string>([]);
 
 /**
  * External loader/control symbols where `TL103` ("Load external models via <three-live src='...'>
