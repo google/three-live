@@ -1537,7 +1537,7 @@ function reportSizes() {
   console.log('Asset                                      Raw Size     Gzip Size     Budget');
   console.log('------------------------------------------------------------------------------');
   const files = [
-    {name: 'three-live-viewer.min.js', budgetKb: '245'},
+    {name: 'three-live-viewer.min.js', budgetKb: '210'},
     {name: 'three-live.min.js', budgetKb: '300'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
@@ -1567,7 +1567,7 @@ function reportSizes() {
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
     {name: 'three-live-full.min.js', budgetKb: '430'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '405'},
-    {name: 'xr-live-viewer.min.js', budgetKb: '275'},
+    {name: 'xr-live-viewer.min.js', budgetKb: '240'},
     {name: 'xr-live.min.js', budgetKb: '320'},
     {name: 'xr-live-sensors.min.js', budgetKb: '10'},
     {name: 'xr-live-spatial.min.js', budgetKb: '70'},
