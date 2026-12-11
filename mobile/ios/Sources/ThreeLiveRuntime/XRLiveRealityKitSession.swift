@@ -18,6 +18,7 @@
 // `RealityKitHelper`.
 #if canImport(RealityKit) && (!os(tvOS) || compiler(>=6.2))
   import Combine
+  import CoreGraphics
   import Foundation
   import RealityKit
   import simd
@@ -476,9 +477,65 @@
         hemiFill.look(at: [0, 0, 0], from: [0, 5, 0], relativeTo: container)
         container.addChild(hemiFill)
 
+        if let skyDome = Self.makeDaylightSkyDomeEntity(state: state) {
+          container.addChild(skyDome)
+        }
+
         root.addChild(container)
       #endif
     }
+
+    #if !os(visionOS)
+      /// Builds an inverted procedural sky-dome `ModelEntity` sampled from
+      /// `DaylightController.evaluateSkyDomeColor` for iOS/macOS RealityKit.
+      private static func makeDaylightSkyDomeEntity(
+        state: DaylightState
+      ) -> ModelEntity? {
+        let width = 64
+        let height = 32
+        var rgba = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+          let v = (Double(y) + 0.5) / Double(height)
+          let phi = v * .pi
+          let sinPhi = sin(phi)
+          let dy = Float(cos(phi))
+          for x in 0..<width {
+            let u = (Double(x) + 0.5) / Double(width)
+            let theta = u * 2.0 * .pi
+            let dx = Float(sinPhi * cos(theta))
+            let dz = Float(sinPhi * sin(theta))
+            let rgb = DaylightController.evaluateSkyDomeColor(
+              direction: SIMD3<Float>(dx, dy, dz), state: state)
+            let idx = (y * width + x) * 4
+            rgba[idx] = UInt8(max(0, min(255, Int(Self.srgbComponent(rgb.x) * 255.0))))
+            rgba[idx + 1] = UInt8(max(0, min(255, Int(Self.srgbComponent(rgb.y) * 255.0))))
+            rgba[idx + 2] = UInt8(max(0, min(255, Int(Self.srgbComponent(rgb.z) * 255.0))))
+            rgba[idx + 3] = 255
+          }
+        }
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData),
+          let cgImage = CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        else { return nil }
+        #if !os(tvOS)
+          guard
+            let tex = try? TextureResource.generate(from: cgImage, options: .init(semantic: .color))
+          else { return nil }
+        #else
+          guard let tex = try? TextureResource(image: cgImage, options: .init(semantic: .color))
+          else { return nil }
+        #endif
+        var mat = UnlitMaterial(color: .white)
+        mat.color = .init(texture: .init(tex))
+        let dome = ModelEntity(mesh: .generateSphere(radius: 60.0), materials: [mat])
+        dome.name = "ThreeLiveDaylightSkyDome"
+        dome.scale = SIMD3<Float>(-1, 1, 1)
+        return dome
+      }
+    #endif
 
     /// Installs the calibrated studio lighting rig matching Web (`three-view.ts`) and Android
     /// (`ThreeLiveFilamentRenderer.kt`): a predominantly top-down key light plus a cool

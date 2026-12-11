@@ -259,6 +259,44 @@ class DaylightController {
       return (t * t * (3.0 - 2.0 * t)).toFloat()
     }
 
+    /**
+     * Evaluates linear RGB procedural sky dome radiance along `(dx, dy, dz)` for a
+     * given [DaylightState]. Mirrors `evaluateSkyDomeColor` in TS and Swift.
+     */
+    fun evaluateSkyDomeColor(
+      dx: Double,
+      dy: Double,
+      dz: Double,
+      state: DaylightState,
+    ): FloatArray {
+      val len = hypot(hypot(dx, dy), dz).let { if (it > 0.0) it else 1.0 }
+      val nx = dx / len
+      val ny = dy / len
+      val nz = dz / len
+
+      if (ny < 0.0) {
+        val g = smoothstep(0.0, 0.25, -ny)
+        return lerpRgb(state.skyHorizonColor, state.groundColor, g)
+      }
+
+      val zenithT = clamp01(ny).pow(0.55)
+      val base = lerpRgb(state.skyHorizonColor, state.skyZenithColor, zenithT)
+      val ld = state.lightDirection
+      val sunDot = nx * ld[0] + ny * ld[1] + nz * ld[2]
+      val clampedDot = max(0.0, sunDot)
+      val halo =
+        clampedDot.pow(if (state.isNight) 24.0 else 14.0) *
+          (if (state.isNight) 0.25 else 0.45)
+      val disc =
+        smoothstep(0.9992, 0.99985, sunDot) * (if (state.isNight) 1.2 else 4.5)
+      val boost = (halo + disc).toFloat()
+      return floatArrayOf(
+        base[0] + state.sunColor[0] * boost,
+        base[1] + state.sunColor[1] * boost,
+        base[2] + state.sunColor[2] * boost,
+      )
+    }
+
     private fun clamp01(x: Double): Double = max(0.0, min(1.0, x))
 
     private fun smoothstep(edge0: Double, edge1: Double, x: Double): Double {

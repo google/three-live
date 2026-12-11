@@ -254,6 +254,34 @@ public final class DaylightController {
     return Float(u * u * (3.0 - 2.0 * u))
   }
 
+  /// Evaluates linear RGB procedural sky dome radiance along `direction` for a
+  /// given `DaylightState`. Mirrors `evaluateSkyDomeColor` in TS and Kotlin.
+  public static func evaluateSkyDomeColor(
+    direction: SIMD3<Float>,
+    state: DaylightState
+  ) -> SIMD3<Float> {
+    let len = Double(simd_length(direction))
+    let inv = len > 0.0 ? 1.0 / len : 1.0
+    let nx = Double(direction.x) * inv
+    let ny = Double(direction.y) * inv
+    let nz = Double(direction.z) * inv
+
+    if ny < 0.0 {
+      let g = smoothstep(0.0, 0.25, -ny)
+      return lerpRgb(state.skyHorizonColor, state.groundColor, g)
+    }
+
+    let zenithT = pow(clamp01(ny), 0.55)
+    let base = lerpRgb(state.skyHorizonColor, state.skyZenithColor, zenithT)
+    let ld = state.lightDirection
+    let sunDot = nx * Double(ld.x) + ny * Double(ld.y) + nz * Double(ld.z)
+    let clampedDot = max(0.0, sunDot)
+    let halo = pow(clampedDot, state.isNight ? 24.0 : 14.0) * (state.isNight ? 0.25 : 0.45)
+    let disc = smoothstep(0.9992, 0.99985, sunDot) * (state.isNight ? 1.2 : 4.5)
+    let boost = Float(halo + disc)
+    return base + state.sunColor * boost
+  }
+
   private static func clamp01(_ x: Double) -> Double {
     max(0.0, min(1.0, x))
   }

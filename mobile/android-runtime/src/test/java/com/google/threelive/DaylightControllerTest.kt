@@ -117,4 +117,27 @@ class DaylightControllerTest {
     val emissives = ctrl.computeTargetMeshEmissives(listOf("KitchenPendant" to lighting))
     assertEquals(3.5f, emissives["PendantBulb"]!!, 1e-4f)
   }
+
+  @Test
+  fun evaluateSkyDomeColorGradientAndSunDisc() {
+    val noon = DaylightController.evaluateDaylightState(12.0, 145.0)
+    val zenith = DaylightController.evaluateSkyDomeColor(0.0, 1.0, 0.0, noon)
+    val horizon = DaylightController.evaluateSkyDomeColor(1.0, 0.0, 0.0, noon)
+    val ground = DaylightController.evaluateSkyDomeColor(0.0, -1.0, 0.0, noon)
+    val sunDisc =
+      DaylightController.evaluateSkyDomeColor(
+        noon.lightDirection[0].toDouble(),
+        noon.lightDirection[1].toDouble(),
+        noon.lightDirection[2].toDouble(),
+        noon,
+      )
+    assertTrue(zenith[2] > zenith[0])
+    assertTrue(horizon[0] > zenith[0])
+    assertTrue(sunDisc[0] > 3.0f && sunDisc[1] > 3.0f)
+    assertEquals(noon.groundColor[0], ground[0], 1e-4f)
+
+    val golden = DaylightController.evaluateDaylightState(17.5, 145.0)
+    val goldenHorizon = DaylightController.evaluateSkyDomeColor(1.0, 0.0, 0.0, golden)
+    assertTrue(goldenHorizon[0] > goldenHorizon[2])
+  }
 }

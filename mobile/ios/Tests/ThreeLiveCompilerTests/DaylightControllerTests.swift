@@ -98,4 +98,25 @@ final class DaylightControllerTests: XCTestCase {
       fixtures: [("KitchenPendant", normalized!.lighting!)])
     XCTAssertEqual(emissives["PendantBulb"] ?? 0, 3.5, accuracy: 1e-4)
   }
+
+  func testEvaluateSkyDomeColorGradientAndSunDisc() {
+    let noon = DaylightController.evaluateDaylightState(hour: 12.0, sunAzimuthDeg: 145.0)
+    let zenith = DaylightController.evaluateSkyDomeColor(
+      direction: SIMD3<Float>(0, 1, 0), state: noon)
+    let horizon = DaylightController.evaluateSkyDomeColor(
+      direction: SIMD3<Float>(1, 0, 0), state: noon)
+    let ground = DaylightController.evaluateSkyDomeColor(
+      direction: SIMD3<Float>(0, -1, 0), state: noon)
+    let sunDisc = DaylightController.evaluateSkyDomeColor(
+      direction: noon.lightDirection, state: noon)
+    XCTAssertGreaterThan(zenith.z, zenith.x)
+    XCTAssertGreaterThan(horizon.x, zenith.x)
+    XCTAssertGreaterThan(sunDisc.x, 3.0)
+    XCTAssertEqual(ground.x, noon.groundColor.x, accuracy: 1e-4)
+
+    let golden = DaylightController.evaluateDaylightState(hour: 17.5, sunAzimuthDeg: 145.0)
+    let goldenHorizon = DaylightController.evaluateSkyDomeColor(
+      direction: SIMD3<Float>(1, 0, 0), state: golden)
+    XCTAssertGreaterThan(goldenHorizon.x, goldenHorizon.z)
+  }
 }
