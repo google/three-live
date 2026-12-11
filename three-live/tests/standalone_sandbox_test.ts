@@ -21,6 +21,9 @@ import * as THREE from 'three';
 import {createR3FAdapter} from '../src/r3f';
 import {
   buildSandboxWorkerSource,
+  getSandboxEngineSrc,
+  getSandboxIframeSrc,
+  getSandboxKitSrc,
   hydrateGLBDataToThree,
   sanitizeSandboxJson,
   type ScriptExecutionCallbacks,
@@ -29,7 +32,10 @@ import {
   ThreeLiveSandbox,
   validateSandboxWorkerMessage,
 } from '../src/sandbox';
-import THREE_AUTHOR, {setSandboxEngineSource} from '../src/three-author';
+import THREE_AUTHOR, {
+  setSandboxEngineSource,
+  setSandboxEngineSrc,
+} from '../src/three-author';
 
 /**
  * Creates a real isolated-realm `ScriptRunner` that evaluates
@@ -574,6 +580,83 @@ async function run() {
     // Unmount runs cleanups and disposes the scene cleanly
     for (const c of cleanups) c();
     assert.equal(readyScene.scene.children.length, 0);
+  }
+
+  // -------------------------------------------------------------------------
+  // 8. Per-instance engine URLs never touch the shared registry
+  // -------------------------------------------------------------------------
+  {
+    const g = globalThis as any;
+    const saved = {Worker: g.Worker, Blob: g.Blob, URL: g.URL};
+    const workerSources: string[] = [];
+    class FakeBlob {
+      readonly parts: unknown[];
+      constructor(parts: unknown[]) {
+        this.parts = parts;
+      }
+    }
+    class FakeWorker {
+      onmessage: unknown = null;
+      onerror: unknown = null;
+      constructor(_url: string) {}
+      postMessage() {}
+      terminate() {}
+    }
+    g.Blob = FakeBlob;
+    g.Worker = FakeWorker;
+    g.URL = Object.assign(function (u: string, b?: string) {
+      return new saved.URL(u, b);
+    }, {
+      createObjectURL: (b: FakeBlob) => {
+        workerSources.push(String(b.parts[0]));
+        return 'blob:https://host.example/worker';
+      },
+      revokeObjectURL: () => {},
+    });
+    try {
+      setSandboxEngineSrc('https://host.example/shared-engine.min.js');
+      setSandboxEngineSource(null);
+      const a = new ThreeLiveSandbox({
+        engineSrc: 'https://cdn-a.example/three-live-sandbox-engine.min.js',
+      });
+      const b = new ThreeLiveSandbox({
+        engineSrc: 'https://cdn-b.example/three-live-sandbox-engine.min.js',
+      });
+      const c = new ThreeLiveSandbox({engineSource: '/* inline engine */'});
+      const shared = new ThreeLiveSandbox();
+      for (const sb of [a, b, c, shared]) {
+        sb.compile('scene.add(new THREE.Group());').catch(() => {});
+      }
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(getSandboxEngineSrc(), 'https://host.example/shared-engine.min.js');
+      assert.equal(workerSources.length, 4);
+      assert.ok(workerSources[0].includes('"engineSrc":"https://cdn-a.example/three-live-sandbox-engine.min.js"'));
+      assert.ok(workerSources[1].includes('"engineSrc":"https://cdn-b.example/three-live-sandbox-engine.min.js"'));
+      assert.ok(workerSources[2].includes('"engineSrc":"inline:three-live-bundle"'));
+      assert.ok(workerSources[2].includes('/* inline engine */'));
+      assert.ok(workerSources[3].includes('"engineSrc":"https://host.example/shared-engine.min.js"'));
+      // Kits and the iframe page resolve next to the per-instance engine.
+      assert.equal(
+        getSandboxKitSrc('architecture', 'https://cdn-a.example/three-live-sandbox-engine.min.js'),
+        'https://cdn-a.example/three-live-kit-architecture.min.js',
+      );
+      assert.equal(
+        getSandboxIframeSrc('https://cdn-b.example/three-live-sandbox-engine.min.js'),
+        'https://cdn-b.example/three-live-sandbox.html',
+      );
+      // Disallowed per-instance URLs are rejected, not silently replaced.
+      await assert.rejects(
+        new ThreeLiveSandbox({engineSrc: 'javascript:alert(1)'}).compile('1'),
+        /Disallowed sandbox engine URL/,
+      );
+      for (const sb of [a, b, c, shared]) sb.dispose();
+    } finally {
+      setSandboxEngineSrc(null);
+      setSandboxEngineSource('/* test */');
+      g.Worker = saved.Worker;
+      g.Blob = saved.Blob;
+      g.URL = saved.URL;
+    }
   }
 
   sandbox.dispose();

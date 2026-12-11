@@ -154,6 +154,7 @@ export function createR3FAdapter(deps: {
           transfer: options.transfer,
           kits: options.kits,
           engineSrc: options.engineSrc,
+          engineSource: options.engineSource,
           iframeSrc: options.iframeSrc,
           runner: options.runner,
           allowClientScripts: options.allowClientScripts,

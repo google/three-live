@@ -31,7 +31,13 @@ const sandbox = new ThreeLiveSandbox({engineSrc: engineUrl});
 
 Without a bundler, `new URL('./three-live-sandbox-engine.min.js', import.meta.url).href`
 works too. Inline-engine hosts (opaque origins, strict CSP without
-`worker-src https:`) can call `setSandboxEngineSource(text)` instead.
+`worker-src https:`) can pass `engineSource: text` instead.
+
+`engineSrc`, `engineSource`, and `iframeSrc` apply to that `ThreeLiveSandbox`
+only. They don't change the page-wide `setSandboxEngineSrc` /
+`setSandboxIframeSrc` settings, so several sandboxes (and any `<three-live>`
+elements) can use different engines on the same page. Domain kits and the
+iframe page resolve next to the instance's `engineSrc`.
 
 ## Plain Three.js
 
