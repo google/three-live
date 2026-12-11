@@ -321,6 +321,14 @@ export interface SharedThreeLiveRegistry {
   threeNamespace?: unknown;
   /** Page-wide LRU WebGL context budget manager shared across `<three-live>` elements. */
   webglContextBudget?: unknown;
+  /** Optional directory URL hosting self-hosted Draco WASM/JS decoder assets. */
+  dracoDecoderPath?: string | null;
+  /** Optional directory URL hosting self-hosted Basis/KTX2 transcoder WASM/JS assets. */
+  ktx2TranscoderPath?: string | null;
+  /** Optional `KTX2Loader` constructor, factory `(renderer) => loader`, or instance. */
+  ktx2Loader?: unknown;
+  /** Optional Meshopt decoder object (e.g. `MeshoptDecoder`) wired lazily into `GLTFLoader`. */
+  meshoptDecoder?: unknown;
   /**
    * Optional authoring constructors (`Path`, `Shape`, `ShapeGeometry`,
    * `ExtrudeGeometry`, `TextGeometry`, `CSG`, `IKSolver`) registered by
