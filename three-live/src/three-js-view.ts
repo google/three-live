@@ -109,6 +109,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private defaultEnvTarget: THREE.WebGLRenderTarget | null = null;
   private customEnvTarget: THREE.WebGLRenderTarget | null = null;
   private customSkyboxTexture: THREE.Texture | null = null;
+  private envLoadSeq = 0;
+  private skyboxLoadSeq = 0;
   private textureLoader = new THREE.TextureLoader();
   public environmentSource: string | HTMLImageElement | ImageBitmap | null = null;
   public environmentTexture: THREE.Texture | null = null;
@@ -216,6 +218,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.variantName = opts.variantName ?? null;
     this.fovDeg = opts.fieldOfView ?? DEFAULT_FOV_DEG;
     this.cameraFitFill = opts.cameraFitFill ?? null;
+    if (opts.distanceMode) this.distanceMode = opts.distanceMode;
     if (opts.cameraTarget) this.customTarget = [...opts.cameraTarget];
     if (opts.minCameraOrbit) {
       this.minThetaLimit = opts.minCameraOrbit.theta;
@@ -325,12 +328,15 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.loadGLBBuffer(buf as ArrayBuffer, parsed, limits);
   }
 
-  public loadGLBData(glbData: GLBData, limits?: HostSceneLimits): Promise<void> {
+  public async loadGLBData(
+    glbData: GLBData,
+    limits?: HostSceneLimits,
+  ): Promise<void> {
     const buf = packGLBDataToArrayBuffer(glbData);
     return this.loadGLBBuffer(buf, glbData, limits);
   }
 
-  private loadGLBBuffer(
+  private async loadGLBBuffer(
     buf: ArrayBuffer,
     glbData: GLBData,
     limits?: HostSceneLimits,
@@ -788,6 +794,9 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public computeFitDistance(fill?: number): number {
+    if (this.distanceMode === 'absolute') {
+      return 3.0;
+    }
     const f = fill ?? this.cameraFitFill;
     if (f && f > 0 && f < 1) {
       const halfFov = ((this.fovDeg * Math.PI) / 180) * 0.5;
@@ -1240,6 +1249,7 @@ export class ThreeJsView implements WebSceneRenderer {
   public async setEnvironmentImage(
     src: string | HTMLImageElement | ImageBitmap | null,
   ): Promise<void> {
+    const seq = ++this.envLoadSeq;
     this.environmentSource = src;
     if (!src) {
       this.customEnvTarget?.dispose();
@@ -1250,7 +1260,7 @@ export class ThreeJsView implements WebSceneRenderer {
       return;
     }
     const tex = await this.loadEquirectTexture(src);
-    if (this.destroyed) {
+    if (this.destroyed || seq !== this.envLoadSeq) {
       tex.dispose();
       return;
     }
@@ -1269,6 +1279,7 @@ export class ThreeJsView implements WebSceneRenderer {
   public async setSkyboxImage(
     src: string | HTMLImageElement | ImageBitmap | null,
   ): Promise<void> {
+    const seq = ++this.skyboxLoadSeq;
     if (!src) {
       this.customSkyboxTexture?.dispose();
       this.customSkyboxTexture = null;
@@ -1278,7 +1289,7 @@ export class ThreeJsView implements WebSceneRenderer {
       return;
     }
     const tex = await this.loadEquirectTexture(src);
-    if (this.destroyed) {
+    if (this.destroyed || seq !== this.skyboxLoadSeq) {
       tex.dispose();
       return;
     }

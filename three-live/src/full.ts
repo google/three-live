@@ -38,4 +38,3 @@ export * from './procedural';
 export * from './studio';
 export * from './three-author';
 export * from './tsl';
-export * from './webgpu';

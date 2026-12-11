@@ -5,64 +5,32 @@
  */
 
 /**
- * @fileoverview Optional Studio Lighting add-on (`three-live/lighting`,
- * `dist/three-live-lighting.min.js`).
+ * @fileoverview Cross-platform baked AO lighting add-on (`three-live/lighting`).
  *
- * Registers real-time WebGL2 & WebGPU Ground-Truth Ambient Occlusion (GTAO),
- * cross-platform adaptive-subdivision baked vertex AO (`THREE.AOBaker`), and
- * the shared flat-array SAH BVH (`FlatBVH`, `buildFlatBVH`).
+ * Real-time web GTAO is now provided upstream by Three.js (`GTAOPass` /
+ * `three/tsl` `ao()`). This entry point retains `AOBaker` for cross-platform
+ * adaptive-subdivision baked vertex AO (USDZ / mobile).
  */
 
-import {registerPlugin} from './plugin';
 import {
   AOBaker,
   type AOBakeOptions,
   type AOBakeResult,
-  extractProjectionParams,
-  getLightingAOStats,
-  type GTAOQualityConfig,
-  HIGH_RES_GTAO_PIXEL_THRESHOLD,
+  bakeUsdzMeshesAO,
   installAOBakerExtension,
-  type LightingAOStats,
-  lightingPlugin,
-  normalizeAmbientOcclusionMode,
-  normalizeAmbientOcclusionQuality,
-  resolveAmbientOcclusionIntensity,
-  resolveAmbientOcclusionRadius,
-  resolveGTAOQualityConfig,
-  screenSpaceAOShaderChunk,
-  SSAO_TEXTURE_UNIT,
-  webgpuSsaoProvider,
-  WGSL_BLUR_SHADER,
-  WGSL_GTAO_SHADER,
-} from './plugins/lighting';
+} from './ao-baker';
+import {getSharedRegistry} from './plugin';
 
-registerPlugin(lightingPlugin);
+getSharedRegistry().bakeUsdzMeshesAO = bakeUsdzMeshesAO;
 
-// Sentinel checked by build-time isolation assertions (mirrors `three-live-edits`).
 if (typeof globalThis !== 'undefined') {
   (globalThis as Record<string, unknown>)['__tlLightingInstalled'] = true;
 }
 
 export {
   AOBaker,
+  bakeUsdzMeshesAO,
+  installAOBakerExtension,
   type AOBakeOptions,
   type AOBakeResult,
-  extractProjectionParams,
-  getLightingAOStats,
-  type GTAOQualityConfig,
-  HIGH_RES_GTAO_PIXEL_THRESHOLD,
-  installAOBakerExtension,
-  type LightingAOStats,
-  lightingPlugin,
-  normalizeAmbientOcclusionMode,
-  normalizeAmbientOcclusionQuality,
-  resolveAmbientOcclusionIntensity,
-  resolveAmbientOcclusionRadius,
-  resolveGTAOQualityConfig,
-  screenSpaceAOShaderChunk,
-  SSAO_TEXTURE_UNIT,
-  webgpuSsaoProvider,
-  WGSL_BLUR_SHADER,
-  WGSL_GTAO_SHADER,
 };

@@ -461,6 +461,7 @@ export class ThreeLiveElement extends BaseElement {
   public static getRegisteredPlugins = getRegisteredPlugins;
   public static registerRenderer = registerWebRendererFactory;
 
+  protected defaultRendererName = 'auto';
   public viewer: ThreeView | null = null;
   private canvas: HTMLCanvasElement | null = null;
   private posterEl: HTMLImageElement | null = null;
@@ -1604,7 +1605,10 @@ export class ThreeLiveElement extends BaseElement {
       },
     };
     const customFactory: WebRendererFactory | undefined =
-      getWebRendererFactory(this.renderer);
+      this.defaultRendererName === 'legacy-webgl2'
+        ? undefined
+        : (getWebRendererFactory(this.renderer) ??
+          getWebRendererFactory(this.defaultRendererName));
     this.viewer = (
       customFactory
         ? customFactory(this, this.canvas, viewOpts)

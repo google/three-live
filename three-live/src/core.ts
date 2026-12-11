@@ -18,7 +18,9 @@
  */
 
 export * from './capabilities';
+export * from './glb-utils';
+export * from './renderer-adapter';
 export * from './three-author';
 export * from './three-convert';
-export * from './three-view';
+export {ThreeJsView, ThreeJsView as ThreeView} from './three-js-view';
 export * from './three-xr';

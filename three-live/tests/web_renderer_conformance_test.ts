@@ -39,6 +39,7 @@ import {
 } from '../src/renderer-adapter';
 import {THREE} from '../src/three-author';
 import {sceneToGLB} from '../src/three-convert';
+import {ThreeLiveElement} from '../src/three-live-element';
 
 let passed = 0;
 let failed = 0;
@@ -134,6 +135,46 @@ console.log('=== Web Renderer Conformance Tests ===');
   assert(
     factory!({} as HTMLElement, {} as HTMLCanvasElement, {}) === sentinel,
     'factory returns registered WebSceneRenderer instance',
+  );
+  clearWebRendererFactories();
+}
+
+// 6. <three-live renderer="threejs"> element dispatch
+{
+  clearWebRendererFactories();
+  let dispatched = false;
+  const mockViewer = {
+    backendName: 'threejs',
+    cutawayEnabled: false,
+    setInteractive() {},
+    setSkyboxImage: () => Promise.resolve(),
+    resize() {},
+    render() {},
+    destroy() {},
+  } as unknown as WebSceneRenderer;
+  ThreeLiveElement.registerRenderer('threejs', () => {
+    dispatched = true;
+    return mockViewer;
+  });
+  const el = Object.create(ThreeLiveElement.prototype) as ThreeLiveElement & {
+    canvas: HTMLCanvasElement;
+    getAttr: (k: string) => string | null;
+    hasAttribute: (k: string) => boolean;
+    initViewer: () => void;
+    updateHotspots: () => void;
+    fireEvent: () => void;
+    defaultRendererName: string;
+  };
+  el.defaultRendererName = 'auto';
+  el.canvas = {} as HTMLCanvasElement;
+  el.getAttr = (k: string) => (k === 'renderer' ? 'threejs' : null);
+  el.hasAttribute = (k: string) => k === 'renderer';
+  el.updateHotspots = () => {};
+  el.fireEvent = () => {};
+  el.initViewer();
+  assert(
+    dispatched && (el.viewer as unknown) === mockViewer,
+    '<three-live renderer="threejs"> dispatches to registered ThreeJsView factory',
   );
   clearWebRendererFactories();
 }
