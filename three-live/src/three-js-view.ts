@@ -62,9 +62,11 @@ function mapToneMappingToThree(mode: ToneMappingMode): THREE.ToneMapping {
     case 'neutral':
     default:
       // NeutralToneMapping landed in Three.js r162; fall back to AgX on r161.
+      const neutralKey = 'NeutralToneMapping';
       return (
-        (THREE as unknown as {NeutralToneMapping?: THREE.ToneMapping})
-          .NeutralToneMapping ?? THREE.AgXToneMapping
+        ((THREE as Record<string, unknown>)[neutralKey] as
+          | THREE.ToneMapping
+          | undefined) ?? THREE.AgXToneMapping
       );
   }
 }
@@ -105,6 +107,19 @@ export class ThreeJsView implements WebSceneRenderer {
   private loader: GLTFLoader;
   private pmremGenerator: THREE.PMREMGenerator | null = null;
   private defaultEnvTarget: THREE.WebGLRenderTarget | null = null;
+  private customEnvTarget: THREE.WebGLRenderTarget | null = null;
+  private customSkyboxTexture: THREE.Texture | null = null;
+  private textureLoader = new THREE.TextureLoader();
+  public environmentSource: string | HTMLImageElement | ImageBitmap | null = null;
+  public environmentTexture: THREE.Texture | null = null;
+  public skyboxTexture: THREE.Texture | null = null;
+  public xrSessionActive = false;
+  public followTarget: [number, number, number] | null = null;
+  private followNodeName: string | null = null;
+  private distanceMode: 'auto' | 'relative' | 'absolute' = 'auto';
+  public modelRootMatrix = new Float32Array([
+    1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+  ]);
   private studioLights: THREE.Group;
   private mixer: THREE.AnimationMixer | null = null;
   private threeClips: THREE.AnimationClip[] = [];
@@ -318,10 +333,56 @@ export class ThreeJsView implements WebSceneRenderer {
   private loadGLBBuffer(
     buf: ArrayBuffer,
     glbData: GLBData,
-    _limits?: HostSceneLimits,
+    limits?: HostSceneLimits,
   ): Promise<void> {
     this.clearScene();
     this.gltf = glbData.gltf ?? null;
+
+    // Enforce HostSceneLimits (e.g. SANDBOX_HOST_SCENE_LIMITS) before GPU upload
+    if (limits && this.gltf) {
+      const meshCount = Array.isArray(this.gltf.meshes)
+        ? this.gltf.meshes.length
+        : 0;
+      const texCount = Array.isArray(this.gltf.images)
+        ? this.gltf.images.length
+        : 0;
+      if (meshCount > limits.maxMeshes) {
+        throw new Error(
+          `Scene exceeds maxMeshes limit (${meshCount} > ${limits.maxMeshes})`,
+        );
+      }
+      if (texCount > limits.maxTextures) {
+        throw new Error(
+          `Scene exceeds maxTextures limit (${texCount} > ${limits.maxTextures})`,
+        );
+      }
+      let totalVerts = 0;
+      let totalIndices = 0;
+      const accessors = Array.isArray(this.gltf.accessors)
+        ? this.gltf.accessors
+        : [];
+      for (const mesh of this.gltf.meshes ?? []) {
+        for (const prim of mesh.primitives ?? []) {
+          const posIdx = prim.attributes?.POSITION;
+          if (typeof posIdx === 'number' && accessors[posIdx]) {
+            totalVerts += Number(accessors[posIdx].count) || 0;
+          }
+          if (typeof prim.indices === 'number' && accessors[prim.indices]) {
+            totalIndices += Number(accessors[prim.indices].count) || 0;
+          }
+        }
+      }
+      if (totalVerts > limits.maxVertices) {
+        throw new Error(
+          `Scene exceeds maxVertices limit (${totalVerts} > ${limits.maxVertices})`,
+        );
+      }
+      if (totalIndices > limits.maxIndices) {
+        throw new Error(
+          `Scene exceeds maxIndices limit (${totalIndices} > ${limits.maxIndices})`,
+        );
+      }
+    }
 
     if (typeof glbData.exposure === 'number' && Number.isFinite(glbData.exposure)) {
       this.setExposure(glbData.exposure);
@@ -588,6 +649,8 @@ export class ThreeJsView implements WebSceneRenderer {
       this.canvas.removeEventListener('wheel', this.onWheelBound);
     }
     this.defaultEnvTarget?.dispose();
+    this.customEnvTarget?.dispose();
+    this.customSkyboxTexture?.dispose();
     this.pmremGenerator?.dispose();
     this.renderer.dispose();
     for (const plugin of getRegisteredPlugins()) {
@@ -617,7 +680,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   private updateCameraTransform(): void {
-    const c = this.customTarget ?? this.bounds.center;
+    const c = this.followTarget ?? this.customTarget ?? this.bounds.center;
     const cosPhi = this.currDistance * Math.cos(this.currPhi);
     const eyeX = c[0] + cosPhi * Math.sin(this.currTheta);
     const eyeY = c[1] + this.currDistance * Math.sin(this.currPhi);
@@ -822,12 +885,72 @@ export class ThreeJsView implements WebSceneRenderer {
     this.autoRotateSpeed = radPerSec;
   }
 
+  public getAutoRotateSpeed(): number {
+    return this.autoRotateSpeed;
+  }
+
   public setAutoRotateDelay(ms: number): void {
     this.autoRotateDelay = ms;
   }
 
+  public getAutoRotateDelay(): number {
+    return this.autoRotateDelay;
+  }
+
   public setInteractive(interactive: boolean): void {
     this.interactive = interactive;
+  }
+
+  public isInteractive(): boolean {
+    return this.interactive;
+  }
+
+  public setVisible(visible: boolean): void {
+    this.modelRoot.visible = visible;
+  }
+
+  public setDistanceMode(mode: 'auto' | 'relative' | 'absolute'): void {
+    this.distanceMode = mode;
+  }
+
+  public getDistanceMode(): 'auto' | 'relative' | 'absolute' {
+    return this.distanceMode;
+  }
+
+  public follow(meshName: string | null): void {
+    this.followNodeName = meshName;
+    if (!meshName) {
+      this.followTarget = null;
+      return;
+    }
+    this.frameFollow();
+  }
+
+  public frameFollow(): void {
+    if (!this.followNodeName) return;
+    const m = this.meshObjects.find((obj) => obj.name === this.followNodeName);
+    if (!m) return;
+    const pos = new THREE.Vector3();
+    m.getWorldPosition(pos);
+    this.followTarget = [pos.x, pos.y, pos.z];
+    this.updateCameraTransform();
+  }
+
+  public setXRSessionActive(active: boolean): void {
+    this.xrSessionActive = active;
+    if (this.renderer.xr) {
+      this.renderer.xr.enabled = active;
+    }
+  }
+
+  public stepXRUpdate(dtSec = 1 / 60): void {
+    if (this.mixer && this.playingAnimation) {
+      this.mixer.update(dtSec);
+      this.syncWorldMatrices();
+    }
+    for (const plugin of getRegisteredPlugins()) {
+      plugin.onUpdate?.(this, dtSec);
+    }
   }
 
   public projectPointToScreen(
@@ -1090,17 +1213,80 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.shadowSoftness;
   }
 
-  public setEnvironmentImage(
-    _src: string | HTMLImageElement | ImageBitmap | null,
-  ): void {
-    // Default PMREM RoomEnvironment stays active unless custom equirectangular
-    // texture is loaded.
+  private async loadEquirectTexture(
+    src: string | HTMLImageElement | ImageBitmap,
+  ): Promise<THREE.Texture> {
+    if (typeof src === 'string') {
+      return new Promise<THREE.Texture>((resolve, reject) => {
+        this.textureLoader.load(
+          src,
+          (tex) => {
+            tex.mapping = THREE.EquirectangularReflectionMapping;
+            tex.colorSpace = THREE.SRGBColorSpace;
+            resolve(tex);
+          },
+          undefined,
+          (err) => reject(err instanceof Error ? err : new Error(String(err))),
+        );
+      });
+    }
+    const tex = new THREE.Texture(src);
+    tex.mapping = THREE.EquirectangularReflectionMapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  public async setEnvironmentImage(
+    src: string | HTMLImageElement | ImageBitmap | null,
+  ): Promise<void> {
+    this.environmentSource = src;
+    if (!src) {
+      this.customEnvTarget?.dispose();
+      this.customEnvTarget = null;
+      this.scene.environment = this.defaultEnvTarget?.texture ?? null;
+      this.environmentTexture = this.scene.environment;
+      this.render();
+      return;
+    }
+    const tex = await this.loadEquirectTexture(src);
+    if (this.destroyed) {
+      tex.dispose();
+      return;
+    }
+    this.customEnvTarget?.dispose();
+    if (this.pmremGenerator) {
+      this.customEnvTarget = this.pmremGenerator.fromEquirectangular(tex);
+      tex.dispose();
+      this.scene.environment = this.customEnvTarget.texture;
+    } else {
+      this.scene.environment = tex;
+    }
+    this.environmentTexture = this.scene.environment;
+    this.render();
   }
 
   public async setSkyboxImage(
-    _src: string | HTMLImageElement | ImageBitmap | null,
+    src: string | HTMLImageElement | ImageBitmap | null,
   ): Promise<void> {
-    // No-op stub for conformance parity when no external image URL is fetched.
+    if (!src) {
+      this.customSkyboxTexture?.dispose();
+      this.customSkyboxTexture = null;
+      this.scene.background = null;
+      this.skyboxTexture = null;
+      this.render();
+      return;
+    }
+    const tex = await this.loadEquirectTexture(src);
+    if (this.destroyed) {
+      tex.dispose();
+      return;
+    }
+    this.customSkyboxTexture?.dispose();
+    this.customSkyboxTexture = tex;
+    this.scene.background = tex;
+    this.skyboxTexture = tex;
+    this.render();
   }
 
   public setClearColor(rgba: [number, number, number, number]): void {
@@ -1124,9 +1310,14 @@ export class ThreeJsView implements WebSceneRenderer {
 
   private syncWorldMatrices(): void {
     this.modelRoot.updateMatrixWorld(true);
-    this.worldMatrices = this.meshObjects.map(
-      (m) => new Float32Array(m.matrixWorld.elements),
-    );
+    this.modelRootMatrix.set(this.modelRoot.matrixWorld.elements);
+    this.worldMatrices = this.meshObjects.map((m, i) => {
+      const mat = new Float32Array(m.matrixWorld.elements);
+      if (this.meshes[i]) {
+        this.meshes[i].worldMatrix = mat;
+      }
+      return mat;
+    });
     if (this.initialNodeTransforms.length === 0) {
       this.initialNodeTransforms = this.meshObjects.map((m) => ({
         translation: [m.position.x, m.position.y, m.position.z],
