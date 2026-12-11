@@ -1261,7 +1261,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/animation_parsing_test.ts"
+          "test": "three-live/tests/three_view_test.ts"
         },
         "ios": {
           "status": "supported",

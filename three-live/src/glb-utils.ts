@@ -564,3 +564,130 @@ export function evaluateToneMapping(
   const gt = 1 - 1 / (0.15 * (p - np) + 1);
   return map3((v) => c01(v * s + (np - v * s) * gt));
 }
+
+export {resolveNodeWorldMatrices} from './math';
+
+interface CutawayCache {
+  readonly n: [number, number, number];
+  readonly c: [number, number, number];
+  readonly castShadow: boolean;
+}
+
+/**
+ * Resolves a mesh's `userData.xr.cutaway` (`[nx, ny, nz]` or
+ * `{normal, castShadow?}`) into a unit local normal, local AABB center, and
+ * shadow-casting flag, or `null`.
+ */
+// tslint:disable-next-line:no-any Heterogeneous viewer MeshGpu records.
+function resolveCutaway(mesh: any): CutawayCache | null {
+  const raw = mesh?.extras?.xr?.cutaway ?? mesh?.userData?.xr?.cutaway;
+  if (!raw || raw.enabled === false) return null;
+  const v = Array.isArray(raw) ? raw : raw.normal;
+  if (!Array.isArray(v) || v.length < 3) return null;
+  const nx = Number(v[0]);
+  const ny = Number(v[1]);
+  const nz = Number(v[2]);
+  const len = Math.hypot(nx, ny, nz);
+  if (!Number.isFinite(len) || len < 1e-8) return null;
+  const castShadow = Array.isArray(raw) ? true : raw.castShadow !== false;
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (const prim of mesh?.primitives ?? []) {
+    const p = prim?.positions;
+    if (!p) continue;
+    for (let i = 0; i + 2 < p.length; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        if (p[i + k] < min[k]) min[k] = p[i + k];
+        if (p[i + k] > max[k]) max[k] = p[i + k];
+      }
+    }
+  }
+  const c: [number, number, number] =
+    min[0] <= max[0]
+      ? [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2]
+      : [0, 0, 0];
+  return {n: [nx / len, ny / len, nz / len], c, castShadow};
+}
+
+/** Cached `resolveCutaway()` result (computed once per mesh). */
+// tslint:disable-next-line:no-any Heterogeneous viewer MeshGpu records.
+export function resolveCutawayCached(mesh: any): CutawayCache | null {
+  if (!mesh || typeof mesh !== 'object') return null;
+  if (mesh._cutaway === undefined) mesh._cutaway = resolveCutaway(mesh);
+  return mesh._cutaway;
+}
+
+/**
+ * True when `mesh` carries a `cutaway` trait and the eye is on the side its
+ * world-space outward normal points to (`model` is the mesh's world matrix).
+ */
+export function isMeshCutAway(
+  // tslint:disable-next-line:no-any Heterogeneous viewer MeshGpu records.
+  mesh: any,
+  model: ArrayLike<number>,
+  eyeX: number,
+  eyeY: number,
+  eyeZ: number,
+): boolean {
+  const cut = resolveCutawayCached(mesh);
+  if (!cut) return false;
+  const [nx, ny, nz] = cut.n;
+  const [cx, cy, cz] = cut.c;
+  const wx = model[0] * nx + model[4] * ny + model[8] * nz;
+  const wy = model[1] * nx + model[5] * ny + model[9] * nz;
+  const wz = model[2] * nx + model[6] * ny + model[10] * nz;
+  const px = model[0] * cx + model[4] * cy + model[8] * cz + model[12];
+  const py = model[1] * cx + model[5] * cy + model[9] * cz + model[13];
+  const pz = model[2] * cx + model[6] * cy + model[10] * cz + model[14];
+  return wx * (eyeX - px) + wy * (eyeY - py) + wz * (eyeZ - pz) > 0;
+}
+
+/**
+ * True when `mesh` is cut away AND configured `cutaway.castShadow = false` so
+ * shadow passes should omit it while cut away.
+ */
+export function doesCutawaySuppressShadow(
+  // tslint:disable-next-line:no-any Heterogeneous viewer MeshGpu records.
+  mesh: any,
+  model: ArrayLike<number>,
+  eyeX: number,
+  eyeY: number,
+  eyeZ: number,
+): boolean {
+  const cut = resolveCutawayCached(mesh);
+  if (!cut || cut.castShadow) return false;
+  return isMeshCutAway(mesh, model, eyeX, eyeY, eyeZ);
+}
+
+/**
+ * Validates and normalizes a glTF `images[].uri` value before assigning it to
+ * `HTMLImageElement.src` (audit finding WEB-09 / P1-1).
+ *
+ * Allows `https://`, `blob:`, safe raster `data:image/(png|jpeg|jpg|webp|ktx2|avif)`
+ * URIs (rejecting `data:image/svg+xml` and `data:text/html`), and relative paths
+ * without `..` traversal or protocol-relative `//` prefixes.
+ */
+export function sanitizeTextureUri(uri: string): string | null {
+  if (typeof uri !== 'string') return null;
+  const trimmed = uri.trim();
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    return null;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('data:')) {
+    if (/^data:image\/(png|jpeg|jpg|webp|ktx2|avif)(;|,)/i.test(trimmed)) {
+      return trimmed;
+    }
+    return null;
+  }
+  if (lower.startsWith('https://') || lower.startsWith('blob:')) {
+    return trimmed;
+  }
+  if (lower.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    return null;
+  }
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}

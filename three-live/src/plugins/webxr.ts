@@ -22,7 +22,6 @@
  */
 
 import type {ThreeLivePlugin} from '../plugin';
-import {setEnvironmentSH} from './envmap';
 
 interface XRPluginState {
   lightProbe: any | null;
@@ -104,8 +103,8 @@ export const webxrPlugin: ThreeLivePlugin = {
           ];
           dirLight.intensity = maxChannel;
         }
-        if (estimate.sphericalHarmonicsCoefficients && view.gl) {
-          setEnvironmentSH(view.gl, estimate.sphericalHarmonicsCoefficients);
+        if (estimate.sphericalHarmonicsCoefficients) {
+          view.setEnvironmentSH?.(estimate.sphericalHarmonicsCoefficients);
         }
       }
     }

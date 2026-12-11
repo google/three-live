@@ -44,32 +44,6 @@ export function mat4Perspective(
   return out;
 }
 
-/**
- * Computes a column-major 4x4 orthographic projection matrix into `out`.
- */
-export function mat4Ortho(
-  out: Float32Array,
-  left: number,
-  right: number,
-  bottom: number,
-  top: number,
-  near: number,
-  far: number,
-): Float32Array {
-  const lr = 1 / (left - right);
-  const bt = 1 / (bottom - top);
-  const nf = 1 / (near - far);
-  out.fill(0);
-  out[0] = -2 * lr;
-  out[5] = -2 * bt;
-  out[10] = 2 * nf;
-  out[12] = (left + right) * lr;
-  out[13] = (top + bottom) * bt;
-  out[14] = (far + near) * nf;
-  out[15] = 1;
-  return out;
-}
-
 export function mat4LookAt(
   out: Float32Array,
   eye: [number, number, number],
@@ -462,23 +436,6 @@ export interface RayHit {
   distance: number;
   point: [number, number, number];
   normal: [number, number, number];
-}
-
-export function unprojectPoint(
-  out: [number, number, number],
-  nx: number,
-  ny: number,
-  nz: number,
-  invM: Float32Array,
-): void {
-  const x = invM[0] * nx + invM[4] * ny + invM[8] * nz + invM[12];
-  const y = invM[1] * nx + invM[5] * ny + invM[9] * nz + invM[13];
-  const z = invM[2] * nx + invM[6] * ny + invM[10] * nz + invM[14];
-  const w = invM[3] * nx + invM[7] * ny + invM[11] * nz + invM[15];
-  const invW = w !== 0 ? 1.0 / w : 1.0;
-  out[0] = x * invW;
-  out[1] = y * invW;
-  out[2] = z * invW;
 }
 
 export function rayIntersectsTriangle(

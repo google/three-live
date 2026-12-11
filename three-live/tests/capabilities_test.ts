@@ -31,17 +31,15 @@ import {aiPlugin, editScene} from '../src/plugins/ai';
 import {compileFromImage} from '../src/plugins/ai-image';
 import {generateTextures} from '../src/plugins/ai-texture';
 import {connectVoice, selectByVoice} from '../src/plugins/ai-voice';
-import {environmentMapPlugin} from '../src/plugins/envmap';
+import {ThreeJsView} from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
-import {ThreeView} from '../src/three-view';
 import {activateAR, launchQuickLook, launchSceneViewer} from '../src/three-xr';
 
 ensureCapabilityChecker();
-ThreeView.registerPlugin(environmentMapPlugin);
-ThreeView.registerPlugin(aiPlugin);
+ThreeJsView.registerPlugin(aiPlugin);
 ThreeLiveElement.registerRenderer(
   'auto',
-  (container, canvas, opts) => new ThreeView(container, canvas, opts) as any,
+  (container, canvas, opts) => new ThreeJsView(container, canvas, opts),
 );
 
 /** Headless canvas with a no-op WebGL2 context (mirrors three_view_test.ts). */
@@ -329,9 +327,10 @@ async function runCapabilitiesTests(): Promise<void> {
         this.denied.push(d);
       },
     };
-    const view = new ThreeView(
+    const view = new ThreeJsView(
       viewHost as unknown as HTMLElement,
       makeMockCanvas(),
+      {autoStart: false},
     );
     // Remote `.glb` URLs are fetched by the element (ThreeView only accepts
     // bytes), so gate them there.
@@ -399,17 +398,9 @@ async function runCapabilitiesTests(): Promise<void> {
     }
 
     // Environment HDRI (`environment-image`) gated on `remote_content`
-    const envViewer = {
-      container: viewHost,
-      gl: makeMockCanvas().getContext('webgl2'),
-      environmentTexture: null as unknown,
-    };
-    await environmentMapPlugin.setEnvironmentImage?.(
-      envViewer,
-      'https://cdn.example.com/studio.hdr',
-    );
+    await view.setEnvironmentImage('https://cdn.example.com/studio.hdr');
     assert(
-      envViewer.environmentTexture === null &&
+      view.environmentTexture === null &&
         fetchCount === 0 &&
         viewHost.denied.some(
           (d) =>
@@ -418,6 +409,7 @@ async function runCapabilitiesTests(): Promise<void> {
         ),
       'environment-image refuses remote HDRI without remote_content',
     );
+    view.dispose();
   } finally {
     globalThis.fetch = origFetch;
   }

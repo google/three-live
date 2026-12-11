@@ -16,20 +16,18 @@ import {
   HOST_BLOOM_DEFAULT_RADIUS,
   HOST_BLOOM_DEFAULT_THRESHOLD,
 } from '../src/constants';
-import {environmentMapPlugin} from '../src/plugins/envmap';
 import {hotspotPlugin} from '../src/plugins/hotspots';
 import {authorScriptRunner} from '../src/three-author';
+import {ThreeJsView} from '../src/three-js-view';
 import {
   isSameOriginRelativeUrl,
   ThreeLiveElement,
 } from '../src/three-live-element';
-import {ThreeView} from '../src/three-view';
 
-ThreeView.registerPlugin(hotspotPlugin);
-ThreeView.registerPlugin(environmentMapPlugin);
+ThreeJsView.registerPlugin(hotspotPlugin);
 ThreeLiveElement.registerRenderer(
   'auto',
-  (container, canvas, opts) => new ThreeView(container, canvas, opts) as any,
+  (container, canvas, opts) => new ThreeJsView(container, canvas, opts),
 );
 
 let passed = 0;

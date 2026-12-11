@@ -613,6 +613,7 @@ export function updateDynamicMesh(
     );
   }
   Object.assign(prim, dynamicGeometryProperties(geometry));
+  prim._threeDirty = true;
   // Invalidate the ray-cast bounding sphere cached by `raycastGpuMeshes`.
   delete prim._boundingSphere;
 }
@@ -748,6 +749,7 @@ export function refreshDynamicPositions(
   const prim = mesh?.primitives?.[0];
   const gl = viewer.gl;
   if (!prim) return;
+  prim._threeDirty = true;
   delete prim._boundingSphere;
   const buf = prim.buffers?.[prim.translations ? 4 : 0];
   if (!gl || !buf || typeof gl.bufferSubData !== 'function') return;

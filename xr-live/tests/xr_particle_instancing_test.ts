@@ -14,10 +14,9 @@
 
 
 import {strict as assert} from 'node:assert';
+import * as THREE from 'three';
 import {mat4Create} from '../../three-live/src/math';
-import {skinningPlugin} from '../../three-live/src/plugins/skinning';
-import {morphPlugin} from '../../three-live/src/plugins/morph';
-import {ThreeView} from '../../three-live/src/three-view';
+import {ThreeJsView} from '../../three-live/src/three-js-view';
 import {type PluginViewer, createDynamicMesh, reattachDynamicMesh, updateDynamicMesh} from '../src/plugins/common';
 import {buildParticleTopology, ParticleEmitter, XRDepthParticlesController} from '../src/plugins/depth-particles';
 
@@ -170,28 +169,18 @@ assert.deepEqual(a.positions, b.positions);
 console.log('PASS particle instancing: topology, simulation/depth, uploads, caps, fallback and lifecycle');
 
 {
-  const draws: any[][] = [];
-  const genericOffsets: number[][] = [];
-  const shaders: string[] = [];
-  const instancedModes: number[] = [];
   const mock = mockGL();
   const gl: any = new Proxy({...mock.gl,
     getShaderParameter: () => true,
     getProgramParameter: () => true,
     getUniformLocation: (_program: any, name: string) => name,
-    uniform1i: (name: string, value: number) => {if (name === 'uInstanced') instancedModes.push(value);},
-    drawArraysInstanced: (...args: any[]) => draws.push(['arrays-instanced', ...args]),
-    shaderSource: (_shader: any, source: string) => shaders.push(source),
-    drawElements: (...args: any[]) => draws.push(['ordinary', ...args]),
-    drawElementsInstanced: (...args: any[]) => draws.push(['instanced', ...args]),
-    vertexAttrib3f: (...args: number[]) => genericOffsets.push(args),
   }, {get: (target: any, key: string) => key in target ? target[key] : () => ({})});
   const attached: any[][] = [], detached: any[][] = [];
   const canvas: any = {width: 64, height: 64, clientWidth: 64, clientHeight: 64,
     style: {}, getContext: () => gl, addEventListener: (...args: any[]) => attached.push(args.slice(0, 2)),
     removeEventListener: (...args: any[]) => detached.push(args.slice(0, 2)),
     getBoundingClientRect: () => ({left: 0, top: 0, width: 64, height: 64})};
-  const viewer = new ThreeView(canvas, canvas, {autoStart: false, autoRotate: false});
+  const viewer = new ThreeJsView(canvas, canvas, {autoStart: false, autoRotate: false});
   const origin = source('rain', 2000);
   viewer.meshes.push({...origin, normalMatrix: new Float32Array(9), nodeIndex: 0, primitives: []} as any);
   const ctrl = new XRDepthParticlesController();
@@ -200,48 +189,21 @@ console.log('PASS particle instancing: topology, simulation/depth, uploads, caps
   createDynamicMesh(pluginViewer, {positions: new Float32Array(9), normals: new Float32Array(9),
     indices: new Uint16Array([0, 1, 2])}, {name: 'ordinary'});
   viewer.render();
-  assert.deepEqual(draws.map(d => [d[0], d[2], d[5]]), [
-    ['instanced', 12, 2000], ['ordinary', 3, undefined],
-  ]);
-  assert.deepEqual(genericOffsets, [[3, 0, 0, 0], [3, 0, 0, 0]]);
-  assert.ok(shaders.some(s => s.includes('vec3 aPosition=aPos+aOff;')));
-  assert.ok(shaders.some(s => s.includes('vec4 world=uModel*vec4(aPosition,1.0);') &&
-    s.includes('gl_Position=uMVP*vec4(aPosition,1.0);')), 'position translates in both world and clip space');
-  const ordinary = viewer.meshes.find((m: any) => m.name === 'ordinary') as any;
-  ordinary.instanceMatrices = new Float32Array([...mat4Create(), ...mat4Create()]);
-  draws.length = 0;
-  viewer.render();
-  assert.equal(draws.filter(d => d[0] === 'ordinary').length, 2,
-    'existing mesh instance-matrix path still draws both instances');
-  assert.equal(draws.filter(d => d[0] === 'instanced').length, 1,
-    'particle primitive keeps its separate hardware-instancing path');
-  // The upstream EXT_mesh_gpu_instancing VAO uses locations 8..12, not
-  // the independent particle translation at location 3. Exercise both draw
-  // forms and then another frame to catch leaked uInstanced state.
-  ordinary.primitives[0].instanced = true;
-  for (const indexed of [true, false]) {
-    ordinary.primitives[0].indices = indexed ? new Uint16Array([0, 1, 2]) : null;
-    draws.length = 0;
-    instancedModes.length = 0;
-    viewer.render();
-    assert.deepEqual(draws.map(d => d[0]), ['instanced', indexed ? 'instanced' : 'arrays-instanced']);
-    assert.equal(draws[1].at(-1), 2, 'upstream hardware mesh instance count');
-    assert.deepEqual(instancedModes, [0, 0, 1, 0], 'particle uses offsets without mesh TRS and mesh mode resets');
-  }
-  ordinary.primitives[0].indices = new Uint16Array([0, 1, 2]);
-  delete ordinary.instanceMatrices;
-  const actualVS = shaders.find(s => s.includes('vec3 aPosition=aPos+aOff;'))!;
-  for (let location = 8; location <= 12; location++) {
-    assert.ok(actualVS.includes(`layout(location=${location}) in vec4 aInst`));
-  }
-  assert.ok(actualVS.includes('uModel*mat4(aInst0,aInst1,aInst2,aInst3)'));
-  const morphed = morphPlugin.onResolveShader!({targets: [{POSITION: 0}]}, {}, actualVS, '')!;
-  const skinned = skinningPlugin.onResolveShader!({attributes: {JOINTS_0: 0, WEIGHTS_0: 1}}, {}, actualVS, '')!;
-  const combined = skinningPlugin.onResolveShader!({attributes: {JOINTS_0: 0, WEIGHTS_0: 1}}, {}, morphed.vs, '')!;
-  assert.ok(morphed.vs.includes('gl_Position=uMVP*vec4(morphedPos,1.0);'));
-  assert.ok(skinned.vs.includes('gl_Position=uMVP*(skinMatrix*vec4(aPosition,1.0));'));
-  assert.ok(combined.vs.includes('gl_Position=uMVP*(skinMatrix*vec4(morphedPos,1.0));'),
-    'actual viewer shader deforms morph, skin and their combination');
+
+  const instancedObjs: THREE.InstancedMesh[] = [];
+  const plainObjs: THREE.Mesh[] = [];
+  viewer.scene.traverse((o) => {
+    if ((o as THREE.InstancedMesh).isInstancedMesh) {
+      instancedObjs.push(o as THREE.InstancedMesh);
+    } else if ((o as THREE.Mesh).isMesh) {
+      plainObjs.push(o as THREE.Mesh);
+    }
+  });
+  assert.equal(instancedObjs.length, 1, 'particle emitter syncs to a Three.js InstancedMesh');
+  assert.equal(instancedObjs[0].count, 2000, 'InstancedMesh instance count matches particle count');
+  assert.equal(plainObjs.length, 1, 'ordinary dynamic mesh syncs to a separate Three.js Mesh');
+  assert.equal(plainObjs[0].name, 'ordinary');
+
   const particle = viewer.meshes.find((m: any) => m.name.startsWith('__xr_particles')) as any;
   const before = particle.primitives[0];
   const vao = before.vao, buffers = [...before.buffers];
@@ -250,12 +212,21 @@ console.log('PASS particle instancing: topology, simulation/depth, uploads, caps
   assert.equal(before.vao, vao); assert.deepEqual(before.buffers, buffers);
   assert.equal(mock.uploads.at(-1)?.buffer, buffers[4], 'instance update reuses and updates the fifth buffer');
   assert.equal(before.translations, offsets);
+  viewer.render();
+  const matArr = instancedObjs[0].instanceMatrix.array;
+  assert.equal(matArr[12], 2);
+  assert.equal(matArr[13], 2);
+  assert.equal(matArr[14], 2);
   ctrl.dispose(pluginViewer);
+  viewer.render();
+  let remainingInstanced = 0;
+  viewer.scene.traverse((o) => { if ((o as THREE.InstancedMesh).isInstancedMesh) remainingInstanced++; });
+  assert.equal(remainingInstanced, 0, 'disposing particle emitter removes its Three.js InstancedMesh');
   viewer.dispose();
   assert.equal(detached.length, attached.length);
   assert.ok(attached.every(([name, fn]) => detached.some(([n, f]) => n === name && f === fn)),
     'viewer disposal releases every registered canvas/container listener');
-  console.log('PASS shared renderer: instanced draw count and ordinary draw isolation');
+  console.log('PASS ThreeJsView renderer: InstancedMesh particle sync, update, and disposal');
 }
 
 // Failed allocation must not publish a half-created mesh or leak its prefix.

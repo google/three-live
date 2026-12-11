@@ -38,7 +38,6 @@ import {
   WebXRSessionManager,
   type ARLaunchResult,
 } from '../../three-live/src/three-xr';
-import {installXRDepthShader} from '../../three-live/src/xr-depth-shader';
 import type {XRCapturedFrame, XRTransitionOptions} from './xr-extras';
 import {XRInputManager} from './xr-input';
 import {
@@ -73,7 +72,6 @@ export type XRProfile = 'quest3' | 'android-xr' | 'visionos' | 'auto';
  * `<xr-live>` Custom Element — extends ThreeLiveElement with full Spatial Computing capabilities.
  */
 export class XRLiveElement extends ThreeLiveElement {
-  protected override defaultRendererName = 'legacy-webgl2';
   public static registerExtras(provider: XRExtrasProvider): void {
     registerXRExtras(provider);
   }
@@ -665,9 +663,6 @@ export const xrLiveSpatialPlugin: ThreeLivePlugin = {
 };
 
 registerPlugin(xrLiveSpatialPlugin);
-// <xr-live> is the only element that requests WebXR depth, so it alone
-// installs the depth-occlusion shader chunk; <three-live> bundles omit it.
-installXRDepthShader();
 
 const BaseHTMLElement: typeof HTMLElement =
   typeof HTMLElement !== 'undefined'

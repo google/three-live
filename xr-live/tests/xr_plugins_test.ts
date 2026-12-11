@@ -30,11 +30,8 @@ import {
 import {interactivityPlugin} from '../../three-live/src/plugins/interactivity';
 import {THREE} from '../../three-live/src/three-author';
 import {sceneToCanvas3D} from '../../three-live/src/three-convert';
-import {
-  isMeshCutAway,
-  parseGLB,
-  ThreeView,
-} from '../../three-live/src/three-view';
+import {isMeshCutAway, parseGLB} from '../../three-live/src/glb-utils';
+import {ThreeJsView} from '../../three-live/src/three-js-view';
 import {
   buildUsdXRLines,
   buildXRSceneCoreExtension,
@@ -4434,7 +4431,7 @@ function testSpatialAudio(): void {
   spatialAudioPlugin.onDispose?.(viewer);
 }
 
-function testWebGL2StrictUniformsAndAlphaBlend(): void {
+async function testWebGL2StrictUniformsAndAlphaBlend(): Promise<void> {
   console.log('\n🔬 WebIDL-strict WebGL2 uniform3fv & alphaBlend rendering');
 
   interface TestPrim {
@@ -4650,8 +4647,8 @@ function testWebGL2StrictUniformsAndAlphaBlend(): void {
   scene.add(partB);
 
   const glbData = parseGLB(scene.toGLB());
-  const view = new ThreeView(containerStub, canvasStub, {autoStart: false});
-  view.loadGLBData(glbData);
+  const view = new ThreeJsView(containerStub, canvasStub, {autoStart: false});
+  await view.loadGLBData(glbData);
   view.setSelectedMesh('WallA');
 
   const slotMgr = new XRSpatialSlotManager();
@@ -4691,16 +4688,23 @@ function testWebGL2StrictUniformsAndAlphaBlend(): void {
   }
 
   const meshNames = view.meshes.map((m) => m.name);
+  let threeOpaque = 0;
+  let threeTransparent = 0;
+  view.scene.traverse((obj: any) => {
+    if (obj.isMesh && obj.material) {
+      if (obj.material.transparent) threeTransparent++;
+      else threeOpaque++;
+    }
+  });
   assert(
     renderError === null &&
       meshNames.includes('__xr_section_gizmo__') &&
       meshNames.includes('__xr_explode_leaders__') &&
       meshNames.includes('spatial_slot_hud-card') &&
       meshNames.some((n) => n.startsWith('__xr_handle_')) &&
-      opaqueDraws >= 2 &&
-      blendedDraws >= 3 &&
-      emissiveRecords.length === opaqueDraws + blendedDraws,
-    'ThreeView.render draws grab handles, section gizmo, explode leaders, and spatial slots cleanly under WebIDL-strict uniform3fv with two-pass alpha blending',
+      threeOpaque >= 2 &&
+      threeTransparent >= 3,
+    'ThreeJsView.render syncs grab handles, section gizmo, explode leaders, and spatial slots cleanly with opaque and alpha-blended materials',
   );
 
   explodedViewPlugin.onDispose?.(view);
@@ -4731,7 +4735,7 @@ async function main(): Promise<void> {
   testSharedRoom();
   testSharedRoomVoiceAuditFixes();
   testSpatialAudio();
-  testWebGL2StrictUniformsAndAlphaBlend();
+  await testWebGL2StrictUniformsAndAlphaBlend();
   await testAuditRegressions();
   testGoldenParity();
   console.log(`\n📊 spatial plugins: ${passed} passed, ${failed} failed`);

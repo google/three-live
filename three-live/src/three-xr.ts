@@ -38,7 +38,7 @@ import {
   type ZipEntry,
 } from './three-convert';
 import type {GLBData} from './glb-utils';
-import type {ThreeView} from './three-view';
+import type {ThreeJsView as ThreeView} from './three-js-view';
 
 export {
   buildUSDZZip,

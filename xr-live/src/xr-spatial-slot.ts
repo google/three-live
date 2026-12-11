@@ -138,6 +138,11 @@ export class XRSpatialSlotManager {
       if (!existing) {
         existing = this.createSlotEntry(el, viewer);
         this.entries.push(existing);
+      } else if (
+        Array.isArray(viewer.meshes) &&
+        !viewer.meshes.includes(existing.meshGpu)
+      ) {
+        viewer.meshes.push(existing.meshGpu);
       }
       if (existing.dirty) {
         this.rasterizeSlotToTexture(existing, viewer.gl);
@@ -271,6 +276,7 @@ export class XRSpatialSlotManager {
           clearcoat: 0.0,
           clearcoatRoughness: 0.04,
           positions,
+          normals,
           uvs,
           indices,
           texture: tex,
@@ -326,9 +332,8 @@ export class XRSpatialSlotManager {
     entry: SpatialSlotEntry,
     gl: WebGL2RenderingContext | undefined,
   ): void {
-    if (!gl || typeof document === 'undefined') return;
+    if (typeof document === 'undefined') return;
     const tex = entry.meshGpu.primitives?.[0]?.texture;
-    if (!tex) return;
 
     const targetW = Math.min(
       MAX_SPATIAL_SLOT_DIMENSION,
@@ -374,6 +379,11 @@ export class XRSpatialSlotManager {
       y += 24;
     }
 
+    // Expose rasterized 2D canvas for ThreeJsView CanvasTexture syncing
+    entry.meshGpu.spatialCanvas = canvas;
+    entry.meshGpu.spatialCanvasDirty = true;
+
+    if (!gl || !tex) return;
     try {
       gl.bindTexture(gl.TEXTURE_2D, tex);
       if (

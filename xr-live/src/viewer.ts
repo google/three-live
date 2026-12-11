@@ -21,8 +21,8 @@
  * Excludes the Three.js script authoring compiler (three-author) and heavy XR extras.
  */
 
+import {ThreeJsView} from '../../three-live/src/three-js-view';
 import {ThreeLiveElement} from '../../three-live/src/three-live-element';
-import {ThreeView} from '../../three-live/src/three-view';
 import {activateAR, createUSDZBlob} from '../../three-live/src/three-xr';
 import {
   XRAnchorElement,
@@ -35,10 +35,15 @@ import {
   type XRSimulatorRoom,
 } from './xr-live-element';
 
-ThreeLiveElement.registerRenderer(
-  'legacy-webgl2',
-  (container, canvas, opts) => new ThreeView(container, canvas, opts) as any,
-);
+const createThreeJsRenderer = (
+  container: HTMLElement,
+  canvas: HTMLCanvasElement,
+  opts: any,
+) => new ThreeJsView(container, canvas, opts);
+ThreeLiveElement.registerRenderer('auto', createThreeJsRenderer);
+ThreeLiveElement.registerRenderer('threejs', createThreeJsRenderer);
+ThreeLiveElement.registerRenderer('webgpu', createThreeJsRenderer);
+ThreeLiveElement.registerRenderer('webgl2', createThreeJsRenderer);
 ThreeLiveElement.registerAR({activateAR, createUSDZBlob});
 
 export {
@@ -62,7 +67,7 @@ export {
   type ThreeLiveCapabilityName,
   type ThreeLiveNetworkPolicy,
 } from '../../three-live/src/three-live-element';
-export {ThreeView} from '../../three-live/src/three-view';
+export {ThreeJsView, ThreeJsView as ThreeView} from '../../three-live/src/three-js-view';
 export * from './xr-input';
 export * from './xr-mobile-bridge';
 export * from './xr-spatial-slot';

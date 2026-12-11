@@ -317,9 +317,9 @@ function buildThreeLive() {
     outfile: path.join(tlDist, 'three-live.min.js'),
   });
 
-  // 2. ThreeView (ESM & CJS)
+  // 2. ThreeView / ThreeJsView (ESM & CJS)
   buildTarget({
-    entryPoints: [path.join(THREE_LIVE_DIR, 'src/three-view.ts')],
+    entryPoints: [path.join(THREE_LIVE_DIR, 'src/three-js-view.ts')],
     bundle: true,
     format: 'esm',
     minify: true,
@@ -328,7 +328,7 @@ function buildThreeLive() {
     outfile: path.join(tlDist, 'three-view.js'),
   });
   buildTarget({
-    entryPoints: [path.join(THREE_LIVE_DIR, 'src/three-view.ts')],
+    entryPoints: [path.join(THREE_LIVE_DIR, 'src/three-js-view.ts')],
     bundle: true,
     format: 'cjs',
     minify: true,
@@ -1555,8 +1555,8 @@ function reportSizes() {
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
     {name: 'three-live-full.min.js', budgetKb: '430'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '390'},
-    {name: 'xr-live-viewer.min.js', budgetKb: '69'},
-    {name: 'xr-live.min.js', budgetKb: '310'},
+    {name: 'xr-live-viewer.min.js', budgetKb: '275'},
+    {name: 'xr-live.min.js', budgetKb: '320'},
     {name: 'xr-live-sensors.min.js', budgetKb: '10'},
     {name: 'xr-live-spatial.min.js', budgetKb: '68'},
     {name: 'xr-live-sim.min.js', budgetKb: '30'},
