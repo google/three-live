@@ -411,6 +411,8 @@
     ) {
       adaptiveExposureController.configure(min: min, max: max, speed: speed)
       adaptiveExposureController.setAuto(enabled)
+    }
+
     /// Cross-platform physical time-of-day & dusk lamp controller.
     public let daylightController = DaylightController()
 

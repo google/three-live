@@ -1909,6 +1909,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     if (disposed || !adaptiveExposureController.enabled) return
     val exp = adaptiveExposureController.step(dtSec).toFloat().coerceAtLeast(0.05f)
     camera.setExposure(16f, 1f / 125f, 100f * exp)
+  }
+
   /** Sets `time-of-day` (`0..24`, preset name, or `"off"`) and updates Filament lighting. */
   fun setTimeOfDay(value: String?) {
     daylightController.setTimeOfDay(value)
