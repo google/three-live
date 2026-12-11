@@ -732,6 +732,14 @@ export class ThreeJsView implements WebSceneRenderer {
     this.camera.updateMatrixWorld();
   }
 
+  public get customDistance(): boolean {
+    return this.userAdjustedDistance;
+  }
+
+  public set customDistance(value: boolean) {
+    this.userAdjustedDistance = Boolean(value);
+  }
+
   public setCamera(
     thetaDeg?: number,
     phiDeg?: number,

@@ -1395,7 +1395,7 @@ export class ThreeLiveElement extends BaseElement {
       }
       current.signal.throwIfAborted();
       const glbData = toGLBData(resolvedModel);
-      this.viewer.loadGLBData(glbData, limits);
+      await this.viewer.loadGLBData(glbData, limits);
       this.currentModel = glbData;
       this.currentModelLimits = limits;
       // Keep the poster up until embedded textures have decoded and uploaded,

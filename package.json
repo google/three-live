@@ -132,15 +132,55 @@
       "import": "./three-live/dist/three-live-cad.js",
       "require": "./three-live/dist/three-live-cad.cjs"
     },
+    "./kits": {
+      "types": "./three-live/dist/three-live-kits.d.ts",
+      "import": "./three-live/dist/three-live-kits.js",
+      "require": "./three-live/dist/three-live-kits.cjs"
+    },
+    "./kits/mechanical": {
+      "types": "./three-live/dist/three-live-kit-mechanical.d.ts",
+      "import": "./three-live/dist/three-live-kit-mechanical.js",
+      "require": "./three-live/dist/three-live-kit-mechanical.cjs"
+    },
+    "./kits/architecture": {
+      "types": "./three-live/dist/three-live-kit-architecture.d.ts",
+      "import": "./three-live/dist/three-live-kit-architecture.js",
+      "require": "./three-live/dist/three-live-kit-architecture.cjs"
+    },
+    "./kits/industrial": {
+      "types": "./three-live/dist/three-live-kit-industrial.d.ts",
+      "import": "./three-live/dist/three-live-kit-industrial.js",
+      "require": "./three-live/dist/three-live-kit-industrial.cjs"
+    },
+    "./kits/science": {
+      "types": "./three-live/dist/three-live-kit-science.d.ts",
+      "import": "./three-live/dist/three-live-kit-science.js",
+      "require": "./three-live/dist/three-live-kit-science.cjs"
+    },
+    "./kits/electronics": {
+      "types": "./three-live/dist/three-live-kit-electronics.d.ts",
+      "import": "./three-live/dist/three-live-kit-electronics.js",
+      "require": "./three-live/dist/three-live-kit-electronics.cjs"
+    },
+    "./kits/interior": {
+      "types": "./three-live/dist/three-live-kit-interior.d.ts",
+      "import": "./three-live/dist/three-live-kit-interior.js",
+      "require": "./three-live/dist/three-live-kit-interior.cjs"
+    },
+    "./ai": {
+      "types": "./three-live/dist/three-live-ai.d.ts",
+      "import": "./three-live/dist/three-live-ai.js",
+      "require": "./three-live/dist/three-live-ai.cjs"
+    },
+    "./procedural": {
+      "types": "./three-live/dist/three-live-procedural.d.ts",
+      "import": "./three-live/dist/three-live-procedural.js",
+      "require": "./three-live/dist/three-live-procedural.cjs"
+    },
     "./animation": {
       "types": "./three-live/dist/three-live-animation.d.ts",
       "import": "./three-live/dist/three-live-animation.js",
       "require": "./three-live/dist/three-live-animation.cjs"
-    },
-    "./webgpu": {
-      "types": "./three-live/dist/three-live-webgpu.d.ts",
-      "import": "./three-live/dist/three-live-webgpu.js",
-      "require": "./three-live/dist/three-live-webgpu.cjs"
     },
     "./tsl": {
       "types": "./three-live/dist/three-live-tsl.d.ts",

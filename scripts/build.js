@@ -1076,7 +1076,6 @@ function buildThreeLive() {
   writeSandboxDeclarations(tlDist, rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-layers.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-section.d.ts'), rootDts);
-  fs.writeFileSync(path.join(tlDist, 'three-live-webgpu.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-tsl.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-lighting.d.ts'), rootDts);
   fs.writeFileSync(
