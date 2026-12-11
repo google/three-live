@@ -439,15 +439,16 @@
     /// Applies the current `DaylightController` state to RealityKit directional/punctual lights
     /// and emissive lamp meshes, or restores studio lights when `timeOfDay` is `nil`.
     public func applyDaylight() {
+      let exp = lastStudioExposure ?? 1.0
       guard let state = daylightController.evaluate() else {
-        installStudioLights(exposure: lastStudioExposure)
+        installStudioLights(exposure: exp)
         return
       }
       #if !os(visionOS)
         root.findEntity(named: "ThreeLiveStudioLights")?.removeFromParent()
         let container = Entity()
         container.name = "ThreeLiveStudioLights"
-        let scale = max(0.0, lastStudioExposure.isFinite ? lastStudioExposure : 1.0)
+        let scale = max(0.0, exp.isFinite ? exp : 1.0)
 
         let sun = DirectionalLight()
         sun.light.intensity = max(120, state.sunIntensity * 900) * scale

@@ -866,7 +866,7 @@ public enum XRLiveTraitParser {
 
   /// Normalizes `userData.xr.lighting` into an `XRLiveLighting` struct.
   public static func parseLighting(_ raw: Any?) -> XRLiveLighting? {
-    guard let r = XRJSON.dict(raw) else { return nil }
+    guard let r = raw as? [String: Any] else { return nil }
     let rawRole = (XRJSON.string(r["role"]) ?? "")
       .trimmingCharacters(in: .whitespacesAndNewlines)
       .lowercased()
