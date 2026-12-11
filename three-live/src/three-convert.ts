@@ -40,7 +40,7 @@ import {
   type LightGpu,
   type LightShadowGpu,
   toGLBData,
-} from './three-view';
+} from './glb-utils';
 
 declare const ENABLE_NATIVE_HOOKS: boolean;
 declare const SECURITY_3D_MAX_HEAP_BYTES: number;

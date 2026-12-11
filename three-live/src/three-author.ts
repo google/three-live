@@ -103,7 +103,7 @@ import {
   SafeUint16BufferAttribute,
   SafeUint32BufferAttribute,
 } from './three-sandbox-wrappers';
-import {type GLBData} from './three-view';
+import {type GLBData} from './glb-utils';
 import {installTslExtension} from './tsl/author';
 import {serializeTslToUsda} from './tsl/usdz';
 import {registerSimTraitSchema} from './xr-sim-schema';

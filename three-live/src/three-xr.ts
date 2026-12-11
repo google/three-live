@@ -37,7 +37,8 @@ import {
   type USDAMeshData,
   type ZipEntry,
 } from './three-convert';
-import {type GLBData, type ThreeView} from './three-view';
+import type {GLBData} from './glb-utils';
+import type {ThreeView} from './three-view';
 
 export {
   buildUSDZZip,

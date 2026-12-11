@@ -425,7 +425,7 @@ export type TslUsdzSerializer = (
 } | null;
 
 /** Host `<three-live>` / `<xr-live>` `renderer` attribute preference. */
-export type RendererPreference = 'auto' | 'webgpu' | 'webgl2';
+export type RendererPreference = 'auto' | 'webgpu' | 'webgl2' | 'threejs';
 
 /** Per-pass parameters forwarded from `ThreeView.render` to `GPUSceneAccelerator`. */
 export interface GPUSceneRenderParams {
