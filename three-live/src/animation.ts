@@ -13,9 +13,12 @@
 // limitations under the License.
 
 /**
- * @fileoverview glTF Animation Suite plugin bundle for <three-live>.
- * Includes glTF Rigid-Body Keyframe Tracks, Animation Mixer cross-fading,
- * GPU Skeletal Character Skinning, and Data-Texture Morph Targets (Blend Shapes).
+ * @fileoverview Portable IK Suite plugin bundle for `<three-live>`.
+ *
+ * Keyframe animation playback, cross-fading, skeletal skinning, and morph
+ * target blending are handled natively by `ThreeJsView` (`THREE.AnimationMixer`
+ * + `GLTFLoader`). This bundle registers the portable FABRIK / two-bone IK
+ * solvers.
  */
 
 import {registerPlugin} from './plugin';
@@ -29,32 +32,13 @@ import {
   type IKQuat,
   type TwoBoneIKSolution,
 } from './plugins/ik';
-import {
-  crossFadeTo,
-  keyframeAnimationPlugin,
-  parseAnimations,
-  sampleChannel,
-} from './plugins/keyframes';
-import {morphPlugin, setMorphTargetWeight} from './plugins/morph';
-import {skinningPlugin} from './plugins/skinning';
 
-// Auto-register Animation Suite plugins
-registerPlugin(morphPlugin);
-registerPlugin(keyframeAnimationPlugin);
-registerPlugin(skinningPlugin);
 registerPlugin(ikPlugin);
 
 export {
-  crossFadeTo,
   ikPlugin,
   IKSolver,
-  keyframeAnimationPlugin,
-  morphPlugin,
-  parseAnimations,
   quatFromUnitVectors,
-  sampleChannel,
-  setMorphTargetWeight,
-  skinningPlugin,
   solveFABRIK,
   solveTwoBoneIK,
   type FABRIKSolution,

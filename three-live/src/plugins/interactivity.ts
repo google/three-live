@@ -22,7 +22,52 @@
 import {mat3NormalFromMat4, resolveNodeWorldMatrices} from '../math';
 import {getRegisteredPlugins, type ThreeLivePlugin} from '../plugin';
 import {parseOrbit} from '../xr-trait-schema';
-import {quatSlerp} from './keyframes';
+function quatSlerp(
+  out: [number, number, number, number] | Float32Array | number[],
+  a: [number, number, number, number] | Float32Array | readonly number[],
+  b: [number, number, number, number] | Float32Array | readonly number[],
+  t: number,
+): [number, number, number, number] | Float32Array | number[] {
+  let ax = a[0],
+    ay = a[1],
+    az = a[2],
+    aw = a[3];
+  let bx = b[0],
+    by = b[1],
+    bz = b[2],
+    bw = b[3];
+  let cosHalfTheta = ax * bx + ay * by + az * bz + aw * bw;
+  if (cosHalfTheta < 0) {
+    bx = -bx;
+    by = -by;
+    bz = -bz;
+    bw = -bw;
+    cosHalfTheta = -cosHalfTheta;
+  }
+  if (Math.abs(cosHalfTheta) >= 1.0) {
+    out[0] = ax;
+    out[1] = ay;
+    out[2] = az;
+    out[3] = aw;
+    return out;
+  }
+  const halfTheta = Math.acos(cosHalfTheta);
+  const sinHalfTheta = Math.sqrt(1.0 - cosHalfTheta * cosHalfTheta);
+  if (Math.abs(sinHalfTheta) < 0.001) {
+    out[0] = 0.5 * (ax + bx);
+    out[1] = 0.5 * (ay + by);
+    out[2] = 0.5 * (az + bz);
+    out[3] = 0.5 * (aw + bw);
+    return out;
+  }
+  const ratioA = Math.sin((1 - t) * halfTheta) / sinHalfTheta;
+  const ratioB = Math.sin(t * halfTheta) / sinHalfTheta;
+  out[0] = ax * ratioA + bx * ratioB;
+  out[1] = ay * ratioA + by * ratioB;
+  out[2] = az * ratioA + bz * ratioB;
+  out[3] = aw * ratioA + bw * ratioB;
+  return out;
+}
 
 /** Maximum number of nodes permitted in a single behavior graph. */
 export const MAX_GRAPH_NODES = 1024;
