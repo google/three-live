@@ -1,0 +1,370 @@
+/**
+ * @license
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * @fileoverview Structured compiler & lowering diagnostics (`TL110`–`TL114`)
+ * for Three-Live's headless Three.js r161 authoring runtime.
+ *
+ * Replaces the legacy silent `noopProxy` with explicit, actionable errors and
+ * warnings surfaced to `three-live-cli`, MCP (`three_live_validate`), and
+ * `editScene` auto-repair loops.
+ */
+
+import {Color, MeshStandardMaterial} from './three-headless';
+
+export type AuthorDiagnosticCode =
+  | 'TL110'
+  | 'TL111'
+  | 'TL112'
+  | 'TL113'
+  | 'TL114';
+
+export type AuthorDiagnosticSeverity = 'error' | 'warning';
+
+export interface AuthorDiagnostic {
+  readonly code: AuthorDiagnosticCode;
+  readonly severity: AuthorDiagnosticSeverity;
+  readonly message: string;
+  readonly hint?: string;
+  readonly symbol?: string;
+  readonly nodeName?: string;
+}
+
+/** Error thrown when a scene script invokes an unknown or browser-only API. */
+export class ThreeLiveUnsupportedAPIError extends Error {
+  public readonly code: AuthorDiagnosticCode;
+  public readonly hint?: string;
+  public readonly symbol?: string;
+
+  constructor(
+    code: AuthorDiagnosticCode,
+    message: string,
+    hint?: string,
+    symbol?: string,
+  ) {
+    super(hint ? `[${code}] ${message} ${hint}` : `[${code}] ${message}`);
+    this.name = 'ThreeLiveUnsupportedAPIError';
+    this.code = code;
+    this.hint = hint;
+    this.symbol = symbol;
+  }
+}
+
+const MAX_DIAGNOSTICS = 64;
+const recordedDiagnostics: AuthorDiagnostic[] = [];
+const recordedKeys = new Set<string>();
+
+/** Records a deduplicated structured diagnostic for the current compile run. */
+export function recordAuthorDiagnostic(diag: AuthorDiagnostic): void {
+  const key = `${diag.code}|${diag.symbol ?? ''}|${diag.nodeName ?? ''}|${diag.message}`;
+  if (recordedKeys.has(key) || recordedDiagnostics.length >= MAX_DIAGNOSTICS) {
+    return;
+  }
+  recordedKeys.add(key);
+  recordedDiagnostics.push(diag);
+}
+
+/** Returns all structured diagnostics recorded during the current compile. */
+export function getAuthorDiagnostics(): AuthorDiagnostic[] {
+  return recordedDiagnostics.slice();
+}
+
+/** Formats recorded diagnostics as legacy human-readable warning strings. */
+export function formatAuthorDiagnosticsAsStrings(): string[] {
+  return recordedDiagnostics.map((d) =>
+    d.hint ? `[${d.code}] ${d.message} ${d.hint}` : `[${d.code}] ${d.message}`,
+  );
+}
+
+/** Clears all recorded diagnostics before starting a new script compile. */
+export function clearAuthorDiagnostics(): void {
+  recordedDiagnostics.length = 0;
+  recordedKeys.clear();
+}
+
+/** Computes bounded Levenshtein edit distance for symbol typo suggestions. */
+function editDistance(a: string, b: string): number {
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > 4) return 5;
+  const prev = new Int32Array(lb + 1);
+  const curr = new Int32Array(lb + 1);
+  for (let j = 0; j <= lb; j++) prev[j] = j;
+  for (let i = 1; i <= la; i++) {
+    curr[0] = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= lb; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      const del = prev[j] + 1;
+      const ins = curr[j - 1] + 1;
+      const sub = prev[j - 1] + cost;
+      curr[j] = del < ins ? (del < sub ? del : sub) : ins < sub ? ins : sub;
+    }
+    prev.set(curr);
+  }
+  return prev[lb];
+}
+
+/** Finds the closest valid `THREE.*` export name for typo hints (`TL110`). */
+export function suggestClosestSymbol(
+  unknownName: string,
+  candidates: Iterable<string>,
+): string | undefined {
+  const needle = unknownName.toLowerCase();
+  if (!needle) return undefined;
+  let best: string | undefined;
+  let bestScore = 4;
+  for (const cand of candidates) {
+    if (!cand || cand.startsWith('_')) continue;
+    const low = cand.toLowerCase();
+    if (low === needle) return cand;
+    if (
+      low.startsWith(needle) &&
+      needle.length >= 3 &&
+      cand.length - unknownName.length <= 6
+    ) {
+      return cand;
+    }
+    const d = editDistance(needle, low);
+    if (d < bestScore) {
+      bestScore = d;
+      best = cand;
+    }
+  }
+  return bestScore <= 3 ? best : undefined;
+}
+
+/**
+ * Browser/DOM/renderer-only Three.js APIs that cannot execute in the
+ * cross-platform headless compiler (`TL111`), paired with concrete fix hints.
+ */
+export const UNSUPPORTED_BROWSER_APIS: Readonly<Record<string, string>> = {
+  // Post-processing & controls
+  EffectComposer:
+    'Post-processing passes are managed by host viewers; configure <three-live> attributes (tone-mapping, ambient-occlusion, shadow-maps) instead of EffectComposer.',
+  RenderPass:
+    'Post-processing passes are managed by host viewers; return the THREE.Scene directly.',
+  UnrealBloomPass:
+    'Use material.emissive / emissiveIntensity and userData.xr.bloom instead of UnrealBloomPass.',
+  OrbitControls:
+    'Camera orbit controls are built into <three-live> and native mobile viewers automatically; remove OrbitControls from the scene script.',
+  TrackballControls:
+    'Camera controls are built into <three-live> and native mobile viewers automatically; remove TrackballControls from the scene script.',
+  FlyControls:
+    'Use the three-live-walkthrough plugin (<three-live navigation-mode="walk">) instead of FlyControls.',
+  FirstPersonControls:
+    'Use the three-live-walkthrough plugin (<three-live navigation-mode="walk">) instead of FirstPersonControls.',
+  TransformControls:
+    'Use declarative userData.xr.grab / handles traits for cross-platform manipulation instead of TransformControls.',
+  // Web Audio
+  AudioListener:
+    'Web Audio is browser-only; use declarative userData.xr.audio / audioEmitter traits for cross-platform spatial audio.',
+  Audio:
+    'Web Audio is browser-only; use declarative userData.xr.audio / audioEmitter traits for cross-platform spatial audio.',
+  PositionalAudio:
+    'Web Audio is browser-only; use declarative userData.xr.audioEmitter traits for cross-platform spatial audio.',
+  AudioAnalyser:
+    'Web Audio is browser-only and unavailable in the headless scene compiler.',
+  AudioContext:
+    'Web Audio is browser-only and unavailable in the headless scene compiler.',
+  AudioLoader:
+    'Network audio loading is blocked in the offline sandbox; use declarative userData.xr.audioEmitter traits.',
+  // Network / file loaders
+  GLTFLoader:
+    'External network/file loaders are blocked in the offline sandbox; load .glb files via <three-live src="..."> or build geometry procedurally.',
+  FBXLoader:
+    'FBXLoader is unavailable in the offline sandbox; convert assets to .glb or author procedurally.',
+  OBJLoader:
+    'OBJLoader is unavailable in the offline sandbox; convert assets to .glb or author procedurally.',
+  RGBELoader:
+    'HDRI loading is configured via <three-live environment-image="...">, not inside scene scripts.',
+  EXRLoader:
+    'HDRI loading is configured via <three-live environment-image="...">, not inside scene scripts.',
+  ImageLoader:
+    'External image loading is blocked in the offline sandbox; use THREE.ProceduralTextures, THREE.DataTexture, THREE.CanvasTexture, or inline data:image/png;base64,... URIs.',
+  ImageBitmapLoader:
+    'External image loading is blocked in the offline sandbox; use THREE.ProceduralTextures or THREE.DataTexture.',
+  FileLoader:
+    'Network/file fetches are blocked in the offline sandbox; inline data or construct geometry procedurally.',
+  // DOM / GPU-only textures & render targets
+  VideoTexture:
+    'VideoTexture requires a browser <video> element and cannot compile to .glb/.usdz.',
+  PMREMGenerator:
+    'IBL environment prefiltering is handled automatically by <three-live>, Filament, and RealityKit; remove PMREMGenerator.',
+  WebGL1Renderer:
+    'WebGL1Renderer is unsupported; return the THREE.Scene directly (or use standard THREE.WebGLRenderer boilerplate).',
+  WebGLRenderTarget:
+    'Offscreen WebGLRenderTarget rendering is browser-only and cannot compile to .glb/.usdz.',
+  WebGLMultipleRenderTargets:
+    'Offscreen WebGLMultipleRenderTargets rendering is browser-only and cannot compile to .glb/.usdz.',
+  WebGLCubeRenderTarget:
+    'Offscreen WebGLCubeRenderTarget rendering is browser-only and cannot compile to .glb/.usdz.',
+  WebGLArrayRenderTarget:
+    'Offscreen WebGLArrayRenderTarget rendering is browser-only and cannot compile to .glb/.usdz.',
+  WebGL3DRenderTarget:
+    'Offscreen WebGL3DRenderTarget rendering is browser-only and cannot compile to .glb/.usdz.',
+  ShaderLib:
+    'Internal WebGL ShaderLib chunks are browser-only; use THREE.TSL for cross-platform shaders.',
+  ShaderChunk:
+    'Internal WebGL ShaderChunk GLSL snippets are browser-only; use THREE.TSL for cross-platform shaders.',
+  UniformsLib:
+    'Internal WebGL UniformsLib is browser-only; use THREE.TSL uniforms for cross-platform shaders.',
+  UniformsUtils:
+    'Internal WebGL UniformsUtils is browser-only; use THREE.TSL uniforms for cross-platform shaders.',
+};
+
+/**
+ * Cross-platform diagnostic replacement for `THREE.ShaderMaterial` and
+ * `THREE.RawShaderMaterial`: records `TL112` (suggesting `THREE.TSL`) and
+ * preserves a best-effort PBR fallback (`MeshStandardMaterial`) so scenes can
+ * still be previewed while CLI/MCP repair rewrites custom GLSL to `THREE.TSL`.
+ */
+export class DiagnosticShaderMaterial extends MeshStandardMaterial {
+  public readonly isShaderMaterial = true;
+  public uniforms: Record<string, {value: unknown}>;
+  public vertexShader: string;
+  public fragmentShader: string;
+
+  constructor(params: Record<string, any> = {}, raw = false) {
+    const u = params.uniforms ?? {};
+    const inferredColor =
+      u.color?.value ?? u.uColor?.value ?? u.baseColor?.value ?? params.color;
+    super({
+      ...(inferredColor !== undefined
+        ? {
+            color:
+              inferredColor instanceof Color
+                ? inferredColor
+                : new Color(inferredColor),
+          }
+        : {}),
+      transparent: Boolean(params.transparent),
+      opacity: typeof params.opacity === 'number' ? params.opacity : 1,
+      ...(params.side !== undefined ? {side: params.side} : {}),
+      wireframe: Boolean(params.wireframe),
+    });
+    const symbol = raw ? 'RawShaderMaterial' : 'ShaderMaterial';
+    this.type = symbol;
+    this.uniforms = u;
+    this.vertexShader = String(params.vertexShader ?? '');
+    this.fragmentShader = String(params.fragmentShader ?? '');
+    recordAuthorDiagnostic({
+      code: 'TL112',
+      severity: 'warning',
+      symbol,
+      message: `THREE.${symbol} uses custom GLSL shaders that cannot compile to Android Filament or Apple RealityKit (degraded to MeshStandardMaterial PBR fallback).`,
+      hint: 'Use THREE.TSL (loop-free node materials) for cross-platform procedural shaders.',
+    });
+  }
+}
+
+export class DiagnosticRawShaderMaterial extends DiagnosticShaderMaterial {
+  public readonly isRawShaderMaterial = true;
+  constructor(params: Record<string, any> = {}) {
+    super(params, true);
+  }
+}
+
+const REFLECTION_PROPS = new Set<string>([
+  'then',
+  '__esModule',
+  'default',
+  'toJSON',
+  'valueOf',
+  'toString',
+  'inspect',
+  '$$typeof',
+  'constructor',
+  'prototype',
+  '__proto__',
+]);
+
+export interface ThreeDiagnosticsProxyOptions {
+  /**
+   * When `true` (default), accessing an unknown `THREE.*` symbol (`TL110`) or
+   * calling an unsupported browser-only API (`TL111`) throws
+   * `ThreeLiveUnsupportedAPIError` instead of silently returning `undefined` or
+   * a no-op stub.
+   */
+  strict?: boolean;
+}
+
+/**
+ * Wraps the headless `THREE` namespace in a strict diagnostic `Proxy`:
+ * - Known browser/renderer-only APIs (`UNSUPPORTED_BROWSER_APIS`) return a
+ *   constructor/callable that records `TL111` (and throws when `strict: true`).
+ * - Unknown symbols record `TL110` with a Levenshtein "Did you mean?" hint
+ *   (and throw when `strict: true`).
+ * - Never returns a silent chaining `noopProxy`.
+ */
+export function wrapThreeNamespaceWithDiagnostics<
+  T extends Record<string, any>,
+>(target: T, options: ThreeDiagnosticsProxyOptions = {}): T {
+  const strict = options.strict !== false;
+  const stubCache = new Map<string, unknown>();
+
+  const makeUnsupportedStub = (symbol: string, hint: string) => {
+    const cached = stubCache.get(symbol);
+    if (cached) return cached;
+    const trigger = () => {
+      const message = `THREE.${symbol} is browser/renderer-only and unsupported in the Three-Live headless compiler.`;
+      recordAuthorDiagnostic({
+        code: 'TL111',
+        severity: 'error',
+        symbol,
+        message,
+        hint,
+      });
+      if (strict) {
+        throw new ThreeLiveUnsupportedAPIError('TL111', message, hint, symbol);
+      }
+      return {};
+    };
+    const Stub = function UnsupportedThreeAPI(this: unknown) {
+      return trigger();
+    };
+    Object.defineProperty(Stub, 'name', {value: symbol});
+    stubCache.set(symbol, Stub);
+    return Stub;
+  };
+
+  return new Proxy(target, {
+    get(obj, prop, receiver) {
+      if (typeof prop === 'symbol') {
+        return Reflect.get(obj, prop, receiver);
+      }
+      if (prop in obj) {
+        return Reflect.get(obj, prop, receiver);
+      }
+      if (REFLECTION_PROPS.has(prop)) {
+        return undefined;
+      }
+      const browserHint = UNSUPPORTED_BROWSER_APIS[prop];
+      if (browserHint) {
+        return makeUnsupportedStub(prop, browserHint);
+      }
+      const suggestion = suggestClosestSymbol(prop, Object.keys(obj));
+      const hint = suggestion
+        ? `Did you mean THREE.${suggestion}?`
+        : 'Check the Three.js r161 headless API or Three-Live plugin documentation.';
+      const message = `Unknown Three.js symbol 'THREE.${prop}'.`;
+      recordAuthorDiagnostic({
+        code: 'TL110',
+        severity: 'error',
+        symbol: prop,
+        message,
+        hint,
+      });
+      if (strict) {
+        throw new ThreeLiveUnsupportedAPIError('TL110', message, hint, prop);
+      }
+      return undefined;
+    },
+    set(obj, prop, value, receiver) {
+      return Reflect.set(obj, prop, value, receiver);
+    },
+  });
+}

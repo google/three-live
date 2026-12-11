@@ -153,6 +153,22 @@ function buildTarget(options) {
   }
 
   options.define = { ...DEFAULT_DEFINES, ...(options.define || {}) };
+  const threePkgDir = path.join(ROOT_DIR, 'node_modules/three');
+  const threeHeadlessPath = path.join(THREE_LIVE_DIR, 'src/three-headless.ts');
+  const threeSrcDir = process.env.THREE_SRC_DIR
+    ? path.resolve(process.env.THREE_SRC_DIR)
+    : path.join(threePkgDir, 'src');
+  const threeExamplesDir = path.join(threePkgDir, 'examples');
+  if (fs.existsSync(threeSrcDir)) {
+    options.alias = {
+      'three': threeHeadlessPath,
+      'three/src': threeSrcDir,
+      ...(fs.existsSync(threeExamplesDir)
+        ? {'three/examples': threeExamplesDir}
+        : {}),
+      ...(options.alias || {}),
+    };
+  }
 
   if (!options.banner) {
     options.banner = {js: FULL_LICENSE_BANNER};
@@ -177,6 +193,11 @@ function buildTarget(options) {
     }
     if (options.footer && options.footer.js) {
       args.push(`--footer:js=${options.footer.js}`);
+    }
+    if (options.alias) {
+      for (const [k, v] of Object.entries(options.alias)) {
+        args.push(`--alias:${k}=${v}`);
+      }
     }
     if (options.define) {
       for (const [k, v] of Object.entries(options.define)) {
