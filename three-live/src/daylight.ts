@@ -22,7 +22,39 @@
  * and iOS/visionOS RealityKit.
  */
 
-import type {LightingTraitOptions} from './xr-trait-schema';
+import type {LightingRole, LightingTraitOptions} from './xr-trait-schema';
+
+/** Lightweight zero-dependency parser for `userData.xr.lighting` traits. */
+export function parseRawLightingTrait(raw: unknown): LightingTraitOptions | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const rawRole =
+    typeof r['role'] === 'string' ? r['role'].trim().toLowerCase() : '';
+  const role: LightingRole =
+    rawRole === 'interior-lamp' ||
+    rawRole === 'exterior-lamp' ||
+    rawRole === 'accent' ||
+    rawRole === 'sun'
+      ? rawRole
+      : 'interior-lamp';
+  const defaultDusk =
+    role === 'interior-lamp' ? 10 : role === 'exterior-lamp' ? 2 : 0;
+  const clamp = (v: unknown, lo: number, hi: number, fb: number): number => {
+    const n = typeof v === 'number' && Number.isFinite(v) ? v : fb;
+    return n < lo ? lo : n > hi ? hi : n;
+  };
+  const targetMesh =
+    typeof r['targetMesh'] === 'string' && r['targetMesh'].length > 0
+      ? r['targetMesh'].slice(0, 256)
+      : undefined;
+  return {
+    role,
+    duskThreshold: clamp(r['duskThreshold'], -30, 45, defaultDusk),
+    fadeWidth: clamp(r['fadeWidth'], 0.5, 45, 12),
+    emissivePeak: clamp(r['emissivePeak'], 0, 20, 2.5),
+    ...(targetMesh ? {targetMesh} : {}),
+  };
+}
 
 /** Host mode for automatic dusk/daylight lamp switching. */
 export type DaylightLampsMode = 'auto' | 'all-punctual' | 'on' | 'off';

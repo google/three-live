@@ -34,6 +34,7 @@ import {
   evaluateDaylightState,
   evaluateLampFactor,
   parseDaylightLampsMode,
+  parseRawLightingTrait,
   parseSunAzimuth,
   parseTimeOfDay,
   type DaylightLampsMode,
@@ -54,7 +55,7 @@ import {getRegisteredPlugins} from './plugin';
 import type {RendererBounds, WebSceneRenderer} from './renderer-adapter';
 import {resolveSectionPlane} from './section-plane';
 import {createThreeRendererBackend} from './three-renderer-backend';
-import type {MobilityMode} from './xr-trait-schema';
+import type {LightingTraitOptions, MobilityMode} from './xr-trait-schema';
 
 function inferRawNodeMobility(
   // tslint:disable-next-line:no-any
@@ -84,10 +85,6 @@ function inferRawNodeMobility(
   }
   return 'static';
 }
-import {
-  parseLightingTrait,
-  type LightingTraitOptions,
-} from './xr-trait-schema';
 
 export {packGLBDataToArrayBuffer};
 
@@ -1574,7 +1571,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const gltfLightingByName = new Map<string, LightingTraitOptions>();
     const rawNodes = Array.isArray(this.gltf?.nodes) ? this.gltf.nodes : [];
     for (const n of rawNodes) {
-      const trait = parseLightingTrait(
+      const trait = parseRawLightingTrait(
         n?.extras?.xr?.lighting ?? n?.extensions?.ANDROID_xr_scenecore?.lighting,
       );
       if (trait && typeof n?.name === 'string' && n.name.length > 0) {
@@ -1604,8 +1601,8 @@ export class ThreeJsView implements WebSceneRenderer {
       const light = obj as THREE.Light;
       if (light.isLight) {
         const directTrait =
-          parseLightingTrait(obj.userData?.xr?.lighting) ??
-          parseLightingTrait(obj.parent?.userData?.xr?.lighting) ??
+          parseRawLightingTrait(obj.userData?.xr?.lighting) ??
+          parseRawLightingTrait(obj.parent?.userData?.xr?.lighting) ??
           (obj.name ? gltfLightingByName.get(obj.name) ?? null : null) ??
           (obj.parent?.name
             ? gltfLightingByName.get(obj.parent.name) ?? null
@@ -1624,7 +1621,7 @@ export class ThreeJsView implements WebSceneRenderer {
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh) {
         const meshTrait =
-          parseLightingTrait(mesh.userData?.xr?.lighting) ??
+          parseRawLightingTrait(mesh.userData?.xr?.lighting) ??
           (mesh.name ? gltfLightingByName.get(mesh.name) ?? null : null);
         if (meshTrait && meshTrait.role !== 'sun') {
           this.selfTaggedFixtureEntries.push({mesh, trait: meshTrait});

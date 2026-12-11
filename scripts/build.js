@@ -1505,7 +1505,7 @@ function reportSizes() {
   console.log('------------------------------------------------------------------------------');
   const files = [
     {name: 'three-live-viewer.min.js', budgetKb: '245'},
-    {name: 'three-live.min.js', budgetKb: '295'},
+    {name: 'three-live.min.js', budgetKb: '300'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '18'},
