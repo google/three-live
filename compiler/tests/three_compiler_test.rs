@@ -7043,6 +7043,89 @@ fn test_interior_pr3_sinks_and_faucets_compile_export() {
 }
 
 #[test]
+fn test_interior_pr4_bath_fixtures_and_rigs_compile_export() {
+    let script = r#"
+        const toilet = THREE.Interior.createToiletGroup(
+            { name: 'WallHungToilet', mount: 'wall-hung', style: 'square-modern', flush: 'wall-plate-rect' },
+            { ceramic: 'porcelain-matte-white', toilet_seat: 'porcelain-white', metal: 'matte-black' },
+        );
+        toilet.position.set(-2.0, 0, 0);
+        scene.add(toilet);
+
+        const vanity = THREE.Interior.createVanityGroup(
+            {
+                name: 'DoubleFloatingVanity',
+                width: 1.6,
+                basins: 2,
+                mounting: 'floating',
+                doorStyle: 'fluted',
+                hardware: 'edge',
+                basinStyle: 'integrated-trough',
+                faucet: { style: 'wall-mount', handles: 2 },
+                mirror: { shape: 'arch', count: 2, backlit: true, medicineCabinet: true },
+            },
+            { cabinet_front: 'white-oak', countertop: 'honed-marble', hardware: 'brushed-brass', metal: 'brushed-brass' },
+        );
+        vanity.position.set(0, 0, 0);
+        scene.add(vanity);
+
+        const shower = THREE.Interior.createShowerGroup(
+            {
+                name: 'SpaWalkin',
+                layout: 'alcove',
+                curbHeight: 0,
+                doorType: 'pivot',
+                frameStyle: 'grid-mullion',
+                bench: { wall: 'right', floating: true },
+                niches: [{ wall: 'back', shelves: 1, ledStrip: true }],
+                fixtures: { showerhead: 'ceiling-rain-square', handheld: true, valveStyle: 'thermostatic-dual', bodyJets: 2 },
+            },
+            { shower_pan: 'solid-surface-matte', shower_niche: 'honed-marble', glass: 'clear-glass', metal: 'matte-black' },
+        );
+        shower.position.set(2.4, 0, 0);
+        scene.add(shower);
+
+        const tubG = new THREE.Interior.TubGeometry({
+            style: 'freestanding-slipper',
+            drainEnd: 'center',
+            filler: 'floor-mount',
+        });
+        const tub = new THREE.Mesh(
+            tubG,
+            THREE.Interior.materials(tubG, { ceramic: 'solid-surface-matte', metal: 'brushed-brass' }),
+        );
+        tub.name = 'SlipperTub';
+        tub.position.set(0, 0, 2.2);
+        scene.add(tub);
+
+        const railG = new THREE.Interior.BathAccessoryGeometry({
+            type: 'heated-towel-rail',
+            profile: 'square',
+            bars: 7,
+        });
+        const rail = new THREE.Mesh(
+            railG,
+            THREE.Interior.materials(railG, { metal: 'matte-black' }),
+        );
+        rail.name = 'HeatedTowelRail';
+        rail.position.set(-1.1, 0.8, 0);
+        scene.add(rail);
+    "#;
+    let glb =
+        transcode_three_to_glb(script).expect("Interior PR4 bath fixtures GLB should succeed");
+    assert!(glb.len() > 8000 && &glb[0..4] == b"glTF");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let json_str = std::str::from_utf8(&glb[20..20 + json_len]).expect("valid glTF JSON");
+    assert!(json_str.contains("KHR_interactivity"));
+    assert!(json_str.contains("WallHungToilet_lid"));
+    assert!(json_str.contains("DoubleFloatingVanity_mirrorDoor0"));
+    assert!(json_str.contains("SpaWalkin_door"));
+    let usdz = three_live_compiler::transcode_three_to_usdz(script)
+        .expect("Interior PR4 bath fixtures USDZ should succeed");
+    assert!(usdz.len() > 8000 && &usdz[0..2] == b"PK");
+}
+
+#[test]
 fn test_n2_domain_fixtures_compile_and_render() {
     let fixtures: [(&str, &str, three_live_compiler::RenderViewMode, &[&str]); 3] = [
         (

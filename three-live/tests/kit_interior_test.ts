@@ -1031,5 +1031,231 @@ assert(
   }
 }
 
+// --- PR 4: Complete Bath Fixtures (Toilets, Vanities, Showers, Tubs, Accessories & Interactive Rigs) ---
+{
+  // 1. All toilet architectures (wall-hung, tankless, concealed, one-piece, two-piece, flushometer, square-modern)
+  const toiletCases: Array<[string, Record<string, unknown>]> = [
+    ['wall-hung concealed + rect plate', {mount: 'wall-hung', flush: 'wall-plate-rect'}],
+    ['wall-hung square-modern + round plate', {mount: 'wall-hung', style: 'square-modern', flush: 'wall-plate-round', floorClearance: 0.14}],
+    ['tankless smart bidet monobody', {mount: 'floor', tank: 'tankless', comfortHeight: true}],
+    ['floor back-to-wall concealed + sensor', {mount: 'floor', tank: 'concealed', flush: 'sensor'}],
+    ['one-piece modern skirted + top dual button', {tank: 'one-piece', style: 'skirted', bowlShape: 'd-shape', flush: 'top-dual-button'}],
+    ['two-piece right lever + raised lid', {tank: 'two-piece', flush: 'lever-right', lidAngleDeg: 75}],
+    ['commercial flushometer', {tank: 'flushometer'}],
+  ];
+  for (const [label, opts] of toiletCases) {
+    const tg = new Interior.ToiletGeometry(opts);
+    auditGeometry(tg, `ToiletGeometry (${label})`);
+    assert(
+      tg.userData?.materialSlots?.includes('toilet_seat'),
+      `ToiletGeometry (${label}) exposes separate toilet_seat slot`,
+    );
+  }
+  const wallHung = new Interior.ToiletGeometry({mount: 'wall-hung', floorClearance: 0.12});
+  wallHung.computeBoundingBox();
+  assert(
+    (wallHung.boundingBox?.min.y ?? 0) >= 0.115,
+    `Wall-hung toilet floats cleanly above floorClearance (min.y=${wallHung.boundingBox?.min.y?.toFixed(3)})`,
+  );
+
+  // Interactive toilet lid rig
+  const toiletRig = Interior.createToiletGroup(
+    {name: 'SmartToilet', mount: 'wall-hung', style: 'square-modern'},
+    {ceramic: 'porcelain-matte-white', toilet_seat: 'porcelain-white', metal: 'matte-black'},
+  );
+  assert(Boolean(toiletRig.userData?.toilet?.lidName === 'SmartToilet_lid'), 'createToiletGroup builds interactive lid group');
+  const tScene = new THREE.Scene();
+  tScene.add(toiletRig);
+  const tGlb = sceneToGLB(tScene);
+  assert(tGlb.byteLength > 1000, 'createToiletGroup exports cleanly to GLB with KHR_interactivity');
+
+  // 2. Upgraded VanityGeometry (floating, legs, console, integrated-trough, wall-mount faucet, pill/arch/round/backlit/med-cab mirrors)
+  const vanityCases: Array<[string, Record<string, unknown>]> = [
+    [
+      'floating double fluted + integrated-trough + wall-mount faucets + twin backlit arch mirrors',
+      {
+        width: 1.60,
+        basins: 2,
+        mounting: 'floating',
+        doorStyle: 'fluted',
+        hardware: 'edge',
+        basinStyle: 'integrated-trough',
+        faucet: {style: 'wall-mount', handles: 2},
+        mirror: {shape: 'arch', count: 2, backlit: true, frame: 'thin-metal'},
+      },
+    ],
+    [
+      'legs vanity + rect undermount + widespread faucet + round mirror',
+      {
+        width: 1.05,
+        basins: 1,
+        mounting: 'legs',
+        doorStyle: 'slim-shaker',
+        basinStyle: 'undermount',
+        basinShape: 'rect',
+        faucet: {style: 'widespread', spoutProfile: 'square'},
+        mirror: {shape: 'round', frame: 'wood'},
+      },
+    ],
+    [
+      'console metal vanity + round vessel + pill medicine cabinet',
+      {
+        width: 0.90,
+        basins: 1,
+        mounting: 'console',
+        basinStyle: 'vessel',
+        basinShape: 'round',
+        mirror: {shape: 'pill', medicineCabinet: true, frame: 'none'},
+      },
+    ],
+    [
+      'drop-in oval + beveled rounded-rect mirror',
+      {
+        width: 1.20,
+        basins: 1,
+        mounting: 'floor',
+        basinStyle: 'drop-in',
+        basinShape: 'oval',
+        mirror: {shape: 'rounded-rect', frame: 'beveled'},
+      },
+    ],
+  ];
+  for (const [label, opts] of vanityCases) {
+    auditGeometry(new Interior.VanityGeometry(opts), `VanityGeometry (${label})`);
+  }
+
+  // Interactive vanity rig with hinged medicine cabinet doors + sliding drawers
+  const vanityRig = Interior.createVanityGroup(
+    {
+      name: 'SpaVanity',
+      width: 1.52,
+      basins: 2,
+      mounting: 'floating',
+      doorStyle: 'slab',
+      hardware: 'j-pull',
+      mirror: {count: 2, medicineCabinet: true, backlit: true},
+    },
+    {cabinet_front: 'white-oak', countertop: 'honed-marble', hardware: 'brushed-brass'},
+  );
+  assert(
+    Array.isArray(vanityRig.userData?.vanity?.medicineCabinetDoors) &&
+      vanityRig.userData.vanity.medicineCabinetDoors.length === 2,
+    'createVanityGroup wires interactive twin medicine cabinet doors',
+  );
+  const vScene = new THREE.Scene();
+  vScene.add(vanityRig);
+  assert(sceneToGLB(vScene).byteLength > 2000, 'createVanityGroup exports cleanly to GLB');
+
+  // 3. Upgraded ShowerEnclosureGeometry (all 5 layouts × 6 door types × 4 frame styles × rainhead/handheld/jets/bench/multi-niche)
+  const showerCases: Array<[string, Record<string, unknown>]> = [
+    [
+      'curbless walkin Crittall grid-mullion + ceiling rain + handheld + floating bench + LED niche',
+      {
+        layout: 'walkin',
+        curbHeight: 0,
+        frameStyle: 'grid-mullion',
+        gridCols: 2,
+        gridRows: 4,
+        drainStyle: 'linear-wall',
+        niches: [{wall: 'back', width: 0.70, height: 0.36, shelves: 1, ledStrip: true}],
+        bench: {wall: 'right', floating: true},
+        fixtures: {showerhead: 'ceiling-rain-square', handheld: true, valveStyle: 'thermostatic-dual', bodyJets: 3},
+      },
+    ],
+    [
+      'alcove pivot framed + digital pad + built-in bench',
+      {
+        layout: 'alcove',
+        doorType: 'pivot',
+        frameStyle: 'framed',
+        drainStyle: 'point-center',
+        bench: true,
+        fixtures: {showerhead: 'wall-square', valveStyle: 'digital-pad'},
+      },
+    ],
+    [
+      'neo-angle corner hinged + semi-frameless',
+      {
+        layout: 'neo-angle',
+        width: 1.05,
+        depth: 1.05,
+        doorType: 'hinged',
+        frameStyle: 'semi-frameless',
+        fixtures: {showerhead: 'ceiling-rain-round'},
+      },
+    ],
+    [
+      'alcove bifold open',
+      {
+        layout: 'alcove',
+        doorType: 'bifold',
+        doorOpenAngle: 0.45,
+      },
+    ],
+    [
+      'tub-shower bypass-double',
+      {
+        layout: 'tub-shower',
+        doorType: 'bypass-double',
+        frameStyle: 'framed',
+      },
+    ],
+  ];
+  for (const [label, opts] of showerCases) {
+    auditGeometry(new Interior.ShowerEnclosureGeometry(opts), `ShowerEnclosureGeometry (${label})`);
+  }
+
+  // Interactive shower rigs (hinged + sliding)
+  const showerHingedRig = Interior.createShowerGroup(
+    {name: 'MasterShower', layout: 'alcove', doorType: 'pivot', frameStyle: 'grid-mullion'},
+    {shower_pan: 'solid-surface-matte', glass: 'clear-glass', metal: 'matte-black'},
+  );
+  const showerSlideRig = Interior.createShowerGroup(
+    {name: 'GuestShower', layout: 'alcove', doorType: 'sliding'},
+    {shower_pan: 'solid-surface-matte', glass: 'clear-glass', metal: 'brushed-nickel'},
+  );
+  assert(showerHingedRig.userData?.shower?.doorName === 'MasterShower_door', 'createShowerGroup builds pivot door node');
+  assert(showerSlideRig.userData?.shower?.doorName === 'GuestShower_door', 'createShowerGroup builds sliding door node');
+  const shScene = new THREE.Scene();
+  shScene.add(showerHingedRig);
+  shScene.add(showerSlideRig);
+  assert(sceneToGLB(shScene).byteLength > 2000, 'createShowerGroup exports cleanly to GLB');
+
+  // 4. All 9 TubGeometry styles + fluted apron + floor/deck/wall fillers
+  const tubCases: Array<[string, Record<string, unknown>]> = [
+    ['freestanding-oval + floor filler', {style: 'freestanding-oval', drainEnd: 'center', filler: 'floor-mount'}],
+    ['freestanding-rect fluted + floor filler', {style: 'freestanding-rect', apronStyle: 'fluted', filler: 'floor-mount'}],
+    ['freestanding-slipper', {style: 'freestanding-slipper', drainEnd: 'left'}],
+    ['alcove fluted + wall filler', {style: 'alcove', apronStyle: 'fluted', filler: 'wall-mount'}],
+    ['drop-in + deck filler', {style: 'drop-in', filler: 'deck-mount'}],
+    ['undermount', {style: 'undermount'}],
+    ['corner soaking', {style: 'corner'}],
+    ['clawfoot', {style: 'clawfoot'}],
+    ['japanese-soaking ofuro', {style: 'japanese-soaking'}],
+  ];
+  for (const [label, opts] of tubCases) {
+    auditGeometry(new Interior.TubGeometry(opts), `TubGeometry (${label})`);
+  }
+
+  // 5. All 7 BathAccessoryGeometry types × round & square profiles
+  const accTypes = [
+    'towel-bar',
+    'heated-towel-rail',
+    'towel-ring',
+    'tp-holder',
+    'robe-hook',
+    'grab-bar',
+    'floating-shelf',
+  ] as const;
+  for (const t of accTypes) {
+    for (const profile of ['round', 'square'] as const) {
+      auditGeometry(
+        new Interior.BathAccessoryGeometry({type: t, profile}),
+        `BathAccessoryGeometry (${t}, ${profile})`,
+      );
+    }
+  }
+}
+
 console.log(`\n🏆 kit-interior Audit Results: ${passed} Passed, ${failed} Failed.`);
 if (failed > 0) process.exit(1);

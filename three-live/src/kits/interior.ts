@@ -407,20 +407,65 @@ export interface CabinetRunOptions {
   linkedDoors?: boolean;
 }
 
+/** Mirror silhouette shape on a vanity. */
+export type VanityMirrorShape = 'rect' | 'rounded-rect' | 'pill' | 'round' | 'arch';
+
+/** Mirror / medicine cabinet options on a `VanityGeometry` or `createVanityGroup`. */
+export interface VanityMirrorOptions {
+  shape?: VanityMirrorShape;
+  /** Single full-width mirror (`1`) or twin mirrors centered over double basins (`2`). */
+  count?: 1 | 2;
+  frame?: 'none' | 'thin-metal' | 'wood' | 'beveled';
+  /** Rear perimeter LED glow strip on `'emissive'` slot. */
+  backlit?: boolean;
+  /** Deeper box cabinet with shelves (and hinged interactive mirror door in `createVanityGroup`). */
+  medicineCabinet?: boolean;
+  width?: number;
+  height?: number;
+  depth?: number;
+  gap?: number;
+}
+
 /** Options for `THREE.Interior.VanityGeometry`. */
 export interface VanityOptions {
   width?: number;
   height?: number;
   depth?: number;
-  mounting?: 'floor' | 'floating';
+  mounting?: 'floor' | 'floating' | 'legs' | 'console';
   mountClearance?: number;
+  toeKickHeight?: number;
+  legHeight?: number;
   basins?: 1 | 2;
-  basinStyle?: 'undermount' | 'vessel';
+  basinStyle?: 'undermount' | 'vessel' | 'drop-in' | 'integrated-trough';
+  basinShape?: 'rect' | 'oval' | 'round' | 'trough';
+  basinWidth?: number;
+  basinDepth?: number;
+  basinHeight?: number;
   doorStyle?: CabinetDoorStyle;
+  stilesWidth?: number;
   hardware?: CabinetHardwareStyle;
+  doorHardware?: CabinetHardwareStyle;
+  drawerHardware?: CabinetHardwareStyle;
+  knobShape?: 'round' | 'square' | 't-knob';
+  barProfile?: 'round' | 'square';
+  hardwareLength?: number;
+  construction?: CabinetConstruction;
+  overlay?: CabinetOverlay;
+  endPanels?: 'none' | 'left' | 'right' | 'both';
+  fronts?: readonly CabinetFrontSpec[];
+  countertop?: CountertopOptions;
   backsplashHeight?: number;
-  faucet?: boolean;
-  mirror?: boolean | {height?: number; depth?: number; gap?: number};
+  faucet?: boolean | FaucetOptions;
+  mirror?: boolean | VanityMirrorOptions;
+}
+
+/** Options for `THREE.Interior.createVanityGroup`. */
+export interface VanityGroupOptions extends VanityOptions {
+  name?: string;
+  duration?: number;
+  drawerExtension?: number;
+  doorOpenAngleDeg?: number;
+  linkedDoors?: boolean;
 }
 
 /** Recessed shower wall niche specification. */
@@ -431,6 +476,35 @@ export interface ShowerNicheSpec {
   width?: number;
   height?: number;
   depth?: number;
+  /** Optional horizontal shelf dividers inside the niche (`0..3`). */
+  shelves?: number;
+  /** Optional recessed LED strip under the top of the niche (`'emissive'` slot). */
+  ledStrip?: boolean;
+}
+
+/** Built-in or cantilevered shower bench specification. */
+export interface ShowerBenchSpec {
+  wall?: 'back' | 'left' | 'right';
+  width?: number;
+  depth?: number;
+  height?: number;
+  /** Cantilevered floating stone/tile bench when `true`; floor-supported built-in block when `false`. */
+  floating?: boolean;
+}
+
+/** Shower plumbing fixture options. */
+export interface ShowerFixtureOptions {
+  showerhead?:
+    | 'wall-round'
+    | 'wall-square'
+    | 'ceiling-rain-round'
+    | 'ceiling-rain-square'
+    | 'none';
+  /** Vertical slide bar + handheld shower wand + flexible hose. */
+  handheld?: boolean;
+  valveStyle?: 'single-lever' | 'thermostatic-dual' | 'digital-pad';
+  /** Vertical column of flush spa body spray jets (`0..4`). */
+  bodyJets?: number;
 }
 
 /** Options for `THREE.Interior.ShowerEnclosureGeometry`. */
@@ -441,36 +515,129 @@ export interface ShowerEnclosureOptions {
   curbHeight?: number;
   curbWidth?: number;
   glassThickness?: number;
-  layout?: 'alcove' | 'corner' | 'walkin';
-  doorType?: 'hinged' | 'sliding' | 'none';
+  layout?: 'alcove' | 'corner' | 'walkin' | 'neo-angle' | 'tub-shower';
+  doorType?: 'hinged' | 'pivot' | 'sliding' | 'bypass-double' | 'bifold' | 'none';
+  frameStyle?: 'frameless' | 'semi-frameless' | 'framed' | 'grid-mullion';
+  gridCols?: number;
+  gridRows?: number;
+  drainStyle?: 'linear-center' | 'linear-wall' | 'point-center';
   doorOpenAngle?: number;
   niche?: ShowerNicheSpec;
+  niches?: readonly ShowerNicheSpec[];
+  bench?: boolean | ShowerBenchSpec;
   fixtureWall?: 'left' | 'right' | 'back';
   includeFixtures?: boolean;
+  fixtures?: boolean | ShowerFixtureOptions;
+  /** Tub height when `layout === 'tub-shower'` (default `0.52`m). */
+  tubHeight?: number;
 }
+
+/** Options for `THREE.Interior.createShowerGroup`. */
+export interface ShowerGroupOptions extends ShowerEnclosureOptions {
+  name?: string;
+  duration?: number;
+  doorOpenAngleDeg?: number;
+}
+
+/** Bathtub architectural style (`'freestanding'` aliases `'freestanding-oval'`). */
+export type TubStyle =
+  | 'freestanding'
+  | 'freestanding-oval'
+  | 'freestanding-rect'
+  | 'freestanding-slipper'
+  | 'alcove'
+  | 'drop-in'
+  | 'undermount'
+  | 'corner'
+  | 'clawfoot'
+  | 'japanese-soaking';
 
 /** Options for `THREE.Interior.TubGeometry`. */
 export interface TubOptions {
-  style?: 'alcove' | 'freestanding';
+  style?: TubStyle;
   length?: number;
   width?: number;
   height?: number;
   rimWidth?: number;
   wallThickness?: number;
-  drainEnd?: 'left' | 'right';
+  drainEnd?: 'left' | 'right' | 'center';
+  overflow?: boolean;
+  apronStyle?: 'flat' | 'fluted';
+  filler?: false | 'floor-mount' | 'deck-mount' | 'wall-mount';
   segments?: number;
 }
 
+/** Toilet mounting type. */
+export type ToiletMount = 'floor' | 'wall-hung';
+
+/** Toilet tank / cistern architecture. */
+export type ToiletTank = 'two-piece' | 'one-piece' | 'tankless' | 'concealed' | 'flushometer';
+
+/** Toilet exterior silhouette style. */
+export type ToiletStyle = 'skirted' | 'standard' | 'square-modern';
+
+/** Toilet bowl plan shape. */
+export type ToiletBowlShape = 'elongated' | 'round' | 'd-shape';
+
+/** Toilet flush actuator style. */
+export type ToiletFlush =
+  | 'lever-left'
+  | 'lever-right'
+  | 'top-dual-button'
+  | 'wall-plate-rect'
+  | 'wall-plate-round'
+  | 'sensor'
+  | 'none';
+
 /** Options for `THREE.Interior.ToiletGeometry`. */
 export interface ToiletOptions {
-  style?: 'skirted' | 'standard';
+  mount?: ToiletMount;
+  tank?: ToiletTank;
+  style?: ToiletStyle;
+  bowlShape?: ToiletBowlShape;
+  flush?: ToiletFlush;
+  comfortHeight?: boolean;
   roughIn?: number;
   width?: number;
   depth?: number;
   seatHeight?: number;
+  floorClearance?: number;
   tankHeight?: number;
   tankDepth?: number;
-  bowlShape?: 'elongated' | 'round';
+  lidAngleDeg?: number;
+  plateHeight?: number;
+  plateWidth?: number;
+  plateHeightDim?: number;
+  segments?: number;
+}
+
+/** Options for `THREE.Interior.createToiletGroup`. */
+export interface ToiletGroupOptions extends ToiletOptions {
+  name?: string;
+  duration?: number;
+  lidOpenAngleDeg?: number;
+}
+
+/** Wall-mounted bathroom accessory type. */
+export type BathAccessoryType =
+  | 'towel-bar'
+  | 'heated-towel-rail'
+  | 'towel-ring'
+  | 'tp-holder'
+  | 'robe-hook'
+  | 'grab-bar'
+  | 'floating-shelf';
+
+/** Options for `THREE.Interior.BathAccessoryGeometry`. */
+export interface BathAccessoryOptions {
+  type?: BathAccessoryType;
+  profile?: 'round' | 'square';
+  width?: number;
+  height?: number;
+  projection?: number;
+  /** Number of horizontal rungs on `'heated-towel-rail'` (default `7`, clamped `3..14`). */
+  bars?: number;
+  shelfSlot?: 'glass' | 'wood' | 'metal';
   segments?: number;
 }
 
@@ -978,6 +1145,102 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     return b;
   }
 
+  /** Watertight extrusion of a simple 2D polygon in the XY plane along Z `[z0, z1]`. */
+  function rawExtrudedPolyXY(
+    xyPts: readonly [number, number][],
+    z0: number,
+    z1: number,
+  ): RawBuf {
+    if (xyPts.length < 3 || z1 - z0 < 1e-5) return newBuf();
+    // Deduplicate near-coincident consecutive vertices to guarantee clean ear-clipping
+    const clean: [number, number][] = [];
+    for (let i = 0; i < xyPts.length; i++) {
+      const nx = xyPts[i][0];
+      const nz = -xyPts[i][1];
+      const prev = clean.length > 0 ? clean[clean.length - 1] : null;
+      if (!prev || Math.hypot(nx - prev[0], nz - prev[1]) > 0.0008) {
+        clean.push([nx, nz]);
+      }
+    }
+    if (
+      clean.length > 2 &&
+      Math.hypot(
+        clean[0][0] - clean[clean.length - 1][0],
+        clean[0][1] - clean[clean.length - 1][1],
+      ) <= 0.0008
+    ) {
+      clean.pop();
+    }
+    if (clean.length < 3) return newBuf();
+    return rotateBufX(rawExtrudedPolyXZ(clean, z0, z1), PI * 0.5, 0, 0);
+  }
+
+  /** Generates a 2D CCW silhouette loop in the XY plane for mirrors & architectural frames. */
+  function makeMirrorLoopXY(
+    cx: number,
+    cy: number,
+    w: number,
+    h: number,
+    shape: VanityMirrorShape,
+    segs: number,
+  ): [number, number][] {
+    const hw = Math.max(0.02, w * 0.5);
+    const hh = Math.max(0.02, h * 0.5);
+    if (shape === 'rect') {
+      return [
+        [cx - hw, cy - hh],
+        [cx + hw, cy - hh],
+        [cx + hw, cy + hh],
+        [cx - hw, cy + hh],
+      ];
+    }
+    if (shape === 'round') {
+      const r = Math.min(hw, hh);
+      const n = clamp(Math.round(segs), 16, MAX_SEGS);
+      const pts: [number, number][] = [];
+      for (let i = 0; i < n; i++) {
+        const th = (i / n) * TAU;
+        pts.push([cx + Math.cos(th) * r, cy + Math.sin(th) * r]);
+      }
+      return pts;
+    }
+    if (shape === 'arch') {
+      const r = Math.min(hw, hh * 0.92);
+      const yArch = cy + hh - r;
+      const nArc = clamp(Math.round(segs * 0.5), 10, 32);
+      const pts: [number, number][] = [
+        [cx - hw, cy - hh],
+        [cx + hw, cy - hh],
+      ];
+      if (yArch > cy - hh + 0.004) pts.push([cx + hw, yArch]);
+      for (let i = 0; i <= nArc; i++) {
+        const th = (i / nArc) * PI;
+        pts.push([cx + Math.cos(th) * r, yArch + Math.sin(th) * r]);
+      }
+      if (yArch > cy - hh + 0.004) pts.push([cx - hw, yArch]);
+      return pts;
+    }
+    const r =
+      shape === 'pill'
+        ? Math.min(hw, hh) * 0.96
+        : Math.min(hw, hh) * 0.24;
+    const perCorner = clamp(Math.round(segs / 4), 4, 14);
+    const corners: [number, number, number][] = [
+      [cx + hw - r, cy - hh + r, -PI * 0.5],
+      [cx + hw - r, cy + hh - r, 0],
+      [cx - hw + r, cy + hh - r, PI * 0.5],
+      [cx - hw + r, cy - hh + r, PI],
+    ];
+    const pts: [number, number][] = [];
+    for (const [qx, qy, a0] of corners) {
+      for (let j = 0; j <= perCorner; j++) {
+        const a = a0 + (j / perCorner) * (PI * 0.5);
+        pts.push([qx + Math.cos(a) * r, qy + Math.sin(a) * r]);
+      }
+    }
+    return pts;
+  }
+
   /** Translates a RawBuf in place. */
   function translateBuf(b: RawBuf, tx: number, ty: number, tz: number): RawBuf {
     for (let i = 0; i < b.pos.length; i += 3) {
@@ -1010,12 +1273,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         : axis === 'x'
           ? [cx + a, cy + v, cz + u]
           : [cx + u, cy + v, cz + a];
-    // For axis='x': cross(d_u, d_v) = (0,0,1)x(0,1,0)=(-1,0,0) -> flip angle sign so winding stays outward
-    const flip = axis === 'x' ? -1 : 1;
     const ring0: [number, number, number][] = [];
     const ring1: [number, number, number][] = [];
     for (let i = 0; i < n; i++) {
-      const th = (i / n) * TAU * flip;
+      const th = (i / n) * TAU;
       const cs = Math.cos(th),
         sn = Math.sin(th);
       ring0.push(mapPt(0, cs * rr0, sn * rr0));
@@ -3945,6 +4206,284 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }
   }
 
+  /** Emits a single vanity mirror (or static medicine cabinet) centered at `(cx, cy)` on wall plane `zWall`. */
+  function emitMirrorParts(
+    parts: TaggedPart[],
+    cx: number,
+    y0: number,
+    zWall: number,
+    mW: number,
+    mH: number,
+    mD: number,
+    shape: VanityMirrorShape,
+    frame: 'none' | 'thin-metal' | 'wood' | 'beveled',
+    backlit: boolean,
+    medicineCabinet: boolean,
+    segs = 24,
+  ): void {
+    const cy = y0 + mH * 0.5;
+    const zBack = zWall + 0.002;
+    if (backlit) {
+      const haloLoop = makeMirrorLoopXY(cx, cy, Math.max(0.08, mW - 0.03), Math.max(0.08, mH - 0.03), shape, segs);
+      parts.push({buf: rawExtrudedPolyXY(haloLoop, zBack, zBack + 0.01), slot: 'emissive'});
+    }
+    const zBody0 = backlit ? zBack + 0.011 : zBack;
+    if (medicineCabinet) {
+      // Deeper cabinet surround box behind reflective mirror front
+      const cabD = Math.max(0.08, mD);
+      const boxT = 0.014;
+      parts.push({buf: rawBox(cx - mW * 0.5, cx + mW * 0.5, y0, y0 + mH, zBody0, zBody0 + cabD - 0.018), slot: 'cabinet_box'});
+      const zFront0 = zBody0 + cabD - 0.017;
+      if (frame !== 'none') {
+        const fw = frame === 'wood' ? 0.028 : 0.012;
+        parts.push({
+          buf: rawBox(cx - mW * 0.5, cx + mW * 0.5, y0, y0 + mH, zFront0, zFront0 + 0.012),
+          slot: frame === 'wood' ? 'cabinet_front' : 'mirror_frame',
+        });
+        parts.push({
+          buf: rawBox(cx - mW * 0.5 + fw, cx + mW * 0.5 - fw, y0 + fw, y0 + mH - fw, zFront0 + 0.013, zFront0 + 0.018),
+          slot: 'glass',
+        });
+      } else {
+        parts.push({
+          buf: rawBox(cx - mW * 0.5, cx + mW * 0.5, y0, y0 + mH, zFront0, zFront0 + 0.016),
+          slot: 'glass',
+        });
+      }
+      // Subtle finger pull tab at bottom center
+      parts.push({
+        buf: rawBox(cx - 0.03, cx + 0.03, y0 - 0.006, y0 - 0.0005, zFront0 + 0.004, zFront0 + 0.016),
+        slot: 'metal',
+      });
+      void boxT;
+      return;
+    }
+    const zFront0 = zBody0;
+    if (frame === 'none') {
+      const gLoop = makeMirrorLoopXY(cx, cy, mW, mH, shape, segs);
+      parts.push({buf: rawExtrudedPolyXY(gLoop, zFront0, zFront0 + Math.max(0.008, Math.min(0.016, mD))), slot: 'glass'});
+    } else if (frame === 'beveled') {
+      const backLoop = makeMirrorLoopXY(cx, cy, mW, mH, shape, segs);
+      const innerLoop = makeMirrorLoopXY(cx, cy, Math.max(0.06, mW - 0.036), Math.max(0.06, mH - 0.036), shape, segs);
+      parts.push({buf: rawExtrudedPolyXY(backLoop, zFront0, zFront0 + 0.008), slot: 'glass'});
+      parts.push({buf: rawExtrudedPolyXY(innerLoop, zFront0 + 0.009, zFront0 + 0.014), slot: 'glass'});
+    } else {
+      const fw = frame === 'wood' ? 0.032 : 0.012;
+      const frameSlot = frame === 'wood' ? 'cabinet_box' : 'mirror_frame';
+      const outerLoop = makeMirrorLoopXY(cx, cy, mW, mH, shape, segs);
+      const innerLoop = makeMirrorLoopXY(cx, cy, Math.max(0.06, mW - fw * 2), Math.max(0.06, mH - fw * 2), shape, segs);
+      const fDepth = Math.max(0.016, mD);
+      parts.push({buf: rawExtrudedPolyXY(outerLoop, zFront0, zFront0 + fDepth), slot: frameSlot});
+      parts.push({buf: rawExtrudedPolyXY(innerLoop, zFront0 + fDepth + 0.001, zFront0 + fDepth + 0.006), slot: 'glass'});
+    }
+  }
+
+  /** Emits vanity countertop, basins, faucets & optional mirrors (shared by `VanityGeometry` & `createVanityGroup`). */
+  function emitVanityUpperParts(
+    parts: TaggedPart[],
+    opts: VanityOptions,
+    w: number,
+    d: number,
+    yCabTop: number,
+    basins: 1 | 2,
+    skipMirrors = false,
+  ): {yCtTop: number; bsH: number; basinXs: number[]} {
+    const basinStyle = opts.basinStyle ?? 'undermount';
+    const basinShape = opts.basinShape ?? (basinStyle === 'integrated-trough' ? 'trough' : 'oval');
+    const ctOpts: CountertopOptions = opts.countertop ? {...opts.countertop} : {};
+    const ctThick = num(ctOpts.thickness, 0.032, 0.015, 0.14);
+    const bsH = num(ctOpts.backsplashHeight ?? opts.backsplashHeight, 0.10, 0, 0.45);
+    const basinXs = basins === 2 ? [-w * 0.26, w * 0.26] : [0];
+    const basinW = num(opts.basinWidth, Math.min(0.48, (w / basins) * 0.62), 0.28, Math.max(0.32, w * 0.85));
+    const basinD = num(opts.basinDepth, Math.min(0.36, d * 0.62), 0.24, Math.max(0.28, d * 0.82));
+    const basinH = num(opts.basinHeight, basinStyle === 'vessel' ? 0.13 : 0.16, 0.08, 0.28);
+
+    const cutouts: CountertopCutoutSpec[] = [];
+    if (basinStyle === 'integrated-trough') {
+      const troughW = Math.min(w - 0.12, Math.max(basinW, w * 0.76));
+      cutouts.push({x: 0, z: 0.02, width: troughW - 0.02, depth: basinD - 0.02, shape: 'rect'});
+    } else if (basinStyle === 'undermount' || basinStyle === 'drop-in') {
+      const cutShape: 'rect' | 'oval' | 'rounded-rect' =
+        basinShape === 'rect' || basinShape === 'trough' ? 'rect' : 'oval';
+      for (const bx of basinXs) {
+        cutouts.push({
+          x: bx,
+          z: 0.02,
+          width: Math.max(0.18, basinW - 0.04),
+          depth: Math.max(0.16, basinD - 0.04),
+          shape: cutShape,
+        });
+      }
+    }
+
+    const yCtTop = emitCountertop(
+      parts,
+      -w * 0.5,
+      w * 0.5,
+      yCabTop,
+      -d * 0.5,
+      d * 0.5,
+      {
+        ...ctOpts,
+        thickness: ctThick,
+        frontOverhang: ctOpts.frontOverhang ?? 0.025,
+        sideOverhang: ctOpts.sideOverhang ?? 0.015,
+        backsplashHeight: bsH,
+        cutouts: ctOpts.cutouts ?? cutouts,
+      },
+      false,
+    );
+
+    if (basinStyle === 'integrated-trough') {
+      const troughW = Math.min(w - 0.10, Math.max(basinW, w * 0.78));
+      emitSinkParts(parts, 0, yCtTop - ctThick - 0.001, 0.02, {
+        category: 'bathroom',
+        style: 'integrated',
+        shape: 'trough',
+        width: troughW,
+        depth: basinD,
+        height: basinH,
+        overflow: true,
+      });
+    } else {
+      for (const bx of basinXs) {
+        if (basinStyle === 'vessel') {
+          emitSinkParts(parts, bx, yCtTop + 0.001, 0.02, {
+            category: 'bathroom',
+            style: 'vessel',
+            shape: basinShape,
+            width: Math.min(0.46, basinW),
+            depth: Math.min(0.42, basinD),
+            height: basinH,
+          });
+        } else {
+          emitSinkParts(parts, bx, yCtTop - ctThick - 0.001, 0.02, {
+            category: 'bathroom',
+            style: basinStyle,
+            shape: basinShape,
+            width: basinW,
+            depth: basinD,
+            height: basinH,
+            faucetDeck: false,
+            overflow: true,
+          });
+        }
+      }
+    }
+
+    if (opts.faucet !== false) {
+      const customFaucet: FaucetOptions =
+        opts.faucet && typeof opts.faucet === 'object' ? opts.faucet : {};
+      const fStyle: FaucetStyle =
+        customFaucet.style ?? (basinStyle === 'vessel' ? 'vessel-tall' : 'low-arc');
+      const isWallMount = fStyle === 'wall-mount';
+      for (const bx of basinXs) {
+        const fy = isWallMount ? yCtTop + Math.max(bsH, 0.12) + 0.08 : yCtTop + 0.001;
+        const fz = isWallMount ? -d * 0.5 + 0.003 : -d * 0.5 + 0.085;
+        emitFaucetParts(parts, bx, fy, fz, {
+          style: fStyle,
+          height: customFaucet.height ?? (basinStyle === 'vessel' ? 0.28 : 0.15),
+          reach: customFaucet.reach ?? (isWallMount ? 0.20 : 0.14),
+          handles: customFaucet.handles ?? 1,
+          ...customFaucet,
+        });
+      }
+    }
+
+    if (opts.mirror && !skipMirrors) {
+      const mo: VanityMirrorOptions = typeof opts.mirror === 'object' ? opts.mirror : {};
+      const mGap = num(mo.gap, 0.14, 0.04, 0.5);
+      const mH = num(mo.height, 0.86, 0.35, 1.6);
+      const mD = num(mo.depth, mo.medicineCabinet ? 0.12 : 0.032, 0.012, 0.22);
+      const mY0 = yCtTop + bsH + mGap;
+      const mShape: VanityMirrorShape = mo.shape ?? 'rect';
+      const mFrame = mo.frame ?? (mo.backlit ? 'none' : 'thin-metal');
+      const mCount = intNum(mo.count, 1, 1, 2);
+      const mBacklit = mo.backlit === true;
+      const mMedCab = mo.medicineCabinet === true;
+      if (mCount === 2) {
+        const pairXs = basins === 2 ? basinXs : [-w * 0.25, w * 0.25];
+        const singleW = num(mo.width, Math.min(w * 0.43, mShape === 'round' ? mH : w * 0.43), 0.28, w * 0.48);
+        for (const mx of pairXs) {
+          emitMirrorParts(parts, mx, mY0, -d * 0.5, singleW, mH, mD, mShape, mFrame, mBacklit, mMedCab);
+        }
+      } else {
+        const singleW = num(mo.width, mShape === 'round' ? Math.min(w * 0.92, mH) : w * 0.94, 0.30, w * 1.05);
+        emitMirrorParts(parts, 0, mY0, -d * 0.5, singleW, mH, mD, mShape, mFrame, mBacklit, mMedCab);
+      }
+    }
+    return {yCtTop, bsH, basinXs};
+  }
+
+  /** Emits open metal console frame base for `mounting === 'console'` vanities. */
+  function emitVanityConsoleBase(
+    parts: TaggedPart[],
+    w: number,
+    d: number,
+    cabH: number,
+    opts: VanityOptions,
+  ): void {
+    const hw = w * 0.5,
+      hd = d * 0.5;
+    const legT = 0.026;
+    const sep = 0.0005;
+    // 4 vertical metal legs
+    const xs: [number, number][] = [[-hw, -hw + legT], [hw - legT, hw]];
+    const zs: [number, number][] = [[-hd, -hd + legT], [hd - legT, hd]];
+    for (const [lx0, lx1] of xs) {
+      for (const [lz0, lz1] of zs) {
+        parts.push({buf: rawBox(lx0, lx1, 0, cabH, lz0, lz1), slot: 'metal'});
+      }
+    }
+    // Upper perimeter frame apron rails
+    const apronH = Math.min(0.14, cabH * 0.22);
+    const yApron0 = cabH - apronH;
+    parts.push({buf: rawBox(-hw + legT + sep, hw - legT - sep, yApron0, cabH, hd - legT, hd), slot: 'metal'});
+    parts.push({buf: rawBox(-hw + legT + sep, hw - legT - sep, yApron0, cabH, -hd, -hd + legT), slot: 'metal'});
+    parts.push({buf: rawBox(-hw, -hw + legT, yApron0, cabH, -hd + legT + sep, hd - legT - sep), slot: 'metal'});
+    parts.push({buf: rawBox(hw - legT, hw, yApron0, cabH, -hd + legT + sep, hd - legT - sep), slot: 'metal'});
+    // Lower towel shelf frame + wooden/stone shelf panel at y = 0.20m
+    const ySh = clamp(cabH * 0.26, 0.14, 0.30);
+    parts.push({buf: rawBox(-hw + legT + sep, hw - legT - sep, ySh, ySh + legT, hd - legT, hd), slot: 'metal'});
+    parts.push({buf: rawBox(-hw + legT + sep, hw - legT - sep, ySh, ySh + legT, -hd, -hd + legT), slot: 'metal'});
+    parts.push({buf: rawBox(-hw, -hw + legT, ySh, ySh + legT, -hd + legT + sep, hd - legT - sep), slot: 'metal'});
+    parts.push({buf: rawBox(hw - legT, hw, ySh, ySh + legT, -hd + legT + sep, hd - legT - sep), slot: 'metal'});
+    parts.push({
+      buf: rawBox(-hw + legT + sep, hw - legT - sep, ySh + legT + sep, ySh + legT + 0.018, -hd + legT + sep, hd - legT - sep),
+      slot: 'wood',
+    });
+    // Optional sleek front wood apron drawer panel
+    if (opts.doorStyle) {
+      parts.push({
+        buf: rawBox(-hw + legT + 0.004, hw - legT - 0.004, yApron0 + 0.006, cabH - 0.006, hd + 0.001, hd + 0.018),
+        slot: 'cabinet_front',
+      });
+    }
+  }
+
+  /** Resolves default vanity cabinet fronts based on mounting & basin count. */
+  function resolveVanityFronts(
+    opts: VanityOptions,
+    basins: 1 | 2,
+    w: number,
+    cabH: number,
+    mounting: 'floor' | 'floating' | 'legs' | 'console',
+  ): CabinetFrontSpec[] {
+    if (Array.isArray(opts.fronts) && opts.fronts.length > 0) return opts.fronts.slice();
+    if (mounting === 'floating') {
+      if (basins === 2) {
+        return [
+          {type: 'split', height: cabH * 0.5, columns: [{type: 'drawer'}, {type: 'drawer'}]},
+          {type: 'split', columns: [{type: 'drawer'}, {type: 'drawer'}]},
+        ];
+      }
+      return [{type: 'drawer', height: cabH * 0.48}, {type: 'drawer'}];
+    }
+    return basins === 2
+      ? [{type: 'drawer', height: Math.min(0.14, cabH * 0.24)}, {type: 'doors', count: 4}]
+      : [{type: 'drawer', height: Math.min(0.14, cabH * 0.24)}, {type: 'doors', count: w >= 0.6 ? 2 : 1}];
+  }
+
   // --- 3. VanityGeometry ---
   class VanityGeometry extends BufferGeometryBase {
     constructor(opts: VanityOptions = {}) {
@@ -3952,97 +4491,50 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const basins = intNum(opts.basins, (opts.width ?? 1.22) >= 1.45 ? 2 : 1, 1, 2) as 1 | 2;
       const w = num(opts.width, basins === 2 ? 1.52 : 0.91, 0.45, 2.6);
       const h = num(opts.height, 0.86, 0.65, 1.05);
-      const d = num(opts.depth, 0.56, 0.38, 0.72);
-      const mounting = (opts.mounting ?? 'floor') as 'floor' | 'floating';
+      const d = num(opts.depth, 0.56, 0.36, 0.72);
+      const mounting = (opts.mounting ?? 'floor') as 'floor' | 'floating' | 'legs' | 'console';
       const clearance = mounting === 'floating' ? num(opts.mountClearance, 0.22, 0.08, 0.45) : 0;
-      const basinStyle = (opts.basinStyle ?? 'undermount') as 'undermount' | 'vessel';
-      const ctThick = 0.032;
+      const ctThick = num(opts.countertop?.thickness, 0.032, 0.015, 0.14);
       const cabH = Math.max(0.28, h - clearance - ctThick);
-      const bsH = num(opts.backsplashHeight, 0.10, 0, 0.45);
 
       const parts: TaggedPart[] = [];
-      const fronts: CabinetFrontSpec[] =
-        basins === 2
-          ? [{type: 'drawer', height: Math.min(0.14, cabH * 0.24)}, {type: 'doors', count: 4}]
-          : [{type: 'drawer', height: Math.min(0.14, cabH * 0.24)}, {type: 'doors', count: w >= 0.6 ? 2 : 1}];
-      emitCabinetModule(
-        parts,
-        -w * 0.5,
-        w * 0.5,
-        clearance,
-        {
-          type: 'base',
-          width: w,
-          height: cabH,
-          depth: d,
-          toeKickHeight: mounting === 'floating' ? 0 : 0.102,
-          doorStyle: opts.doorStyle ?? 'shaker',
-          hardware: opts.hardware ?? 'bar',
-          fronts,
-        },
-        true,
-      );
-
-      const basinXs = basins === 2 ? [-w * 0.26, w * 0.26] : [0];
-      const basinW = Math.min(0.48, (w / basins) * 0.62);
-      const basinD = Math.min(0.36, d * 0.62);
-      const cutouts: CountertopCutoutSpec[] =
-        basinStyle === 'undermount'
-          ? basinXs.map((bx) => ({x: bx, z: 0.02, width: basinW - 0.04, depth: basinD - 0.04, shape: 'oval'}))
-          : [];
-      const yCtTop = emitCountertop(
-        parts,
-        -w * 0.5,
-        w * 0.5,
-        clearance + cabH,
-        -d * 0.5,
-        d * 0.5,
-        {thickness: ctThick, frontOverhang: 0.025, sideOverhang: 0.015, backsplashHeight: bsH, cutouts},
-        false,
-      );
-
-      for (const bx of basinXs) {
-        if (basinStyle === 'vessel') {
-          emitSinkParts(parts, bx, yCtTop + 0.001, 0.02, {
-            style: 'vessel',
-            shape: 'oval',
-            width: Math.min(0.42, basinW),
-            depth: Math.min(0.38, basinD),
-            height: 0.13,
-          });
-        } else {
-          emitSinkParts(parts, bx, yCtTop - ctThick - 0.001, 0.02, {
-            style: 'undermount',
-            shape: 'oval',
-            width: basinW,
-            depth: basinD,
-            height: 0.16,
-          });
-        }
-        if (opts.faucet !== false) {
-          emitFaucetParts(parts, bx, yCtTop + 0.001, -d * 0.5 + 0.085, {
-            style: basinStyle === 'vessel' ? 'gooseneck' : 'low-arc',
-            height: basinStyle === 'vessel' ? 0.28 : 0.15,
-            reach: 0.14,
-            handles: 1,
-          });
-        }
+      if (mounting === 'console') {
+        emitVanityConsoleBase(parts, w, d, cabH, opts);
+      } else {
+        const fronts = resolveVanityFronts(opts, basins, w, cabH, mounting);
+        const baseStyle: CabinetBaseStyle =
+          mounting === 'floating' ? 'none' : mounting === 'legs' ? 'tapered-legs' : 'toe-kick';
+        emitCabinetModule(
+          parts,
+          -w * 0.5,
+          w * 0.5,
+          clearance,
+          {
+            type: 'base',
+            width: w,
+            height: cabH,
+            depth: d,
+            baseStyle,
+            toeKickHeight: mounting === 'floating' ? 0 : num(opts.toeKickHeight, 0.102, 0, cabH * 0.35),
+            legHeight: mounting === 'legs' ? num(opts.legHeight, 0.15, 0.06, 0.30) : undefined,
+            doorStyle: opts.doorStyle ?? (mounting === 'floating' ? 'slab' : 'shaker'),
+            stilesWidth: opts.stilesWidth,
+            hardware: opts.hardware ?? 'bar',
+            doorHardware: opts.doorHardware,
+            drawerHardware: opts.drawerHardware,
+            knobShape: opts.knobShape,
+            barProfile: opts.barProfile,
+            hardwareLength: opts.hardwareLength,
+            construction: opts.construction,
+            overlay: opts.overlay,
+            endPanels: opts.endPanels,
+            fronts,
+          },
+          true,
+        );
       }
 
-      if (opts.mirror) {
-        const mo = typeof opts.mirror === 'object' ? opts.mirror : {};
-        const mGap = num(mo.gap, 0.14, 0.04, 0.5);
-        const mH = num(mo.height, 0.86, 0.4, 1.5);
-        const mD = num(mo.depth, 0.035, 0.015, 0.18);
-        const mY0 = yCtTop + bsH + mGap;
-        const mW = w * 0.94;
-        const frameT = 0.025;
-        parts.push({buf: rawBox(-mW * 0.5, mW * 0.5, mY0, mY0 + mH, -d * 0.5, -d * 0.5 + mD), slot: 'cabinet_box'});
-        parts.push({
-          buf: rawBox(-mW * 0.5 + frameT, mW * 0.5 - frameT, mY0 + frameT, mY0 + mH - frameT, -d * 0.5 + mD + 0.001, -d * 0.5 + mD + 0.006),
-          slot: 'glass',
-        });
-      }
+      emitVanityUpperParts(parts, opts, w, d, clearance + cabH, basins, false);
       finishGeom(this, parts);
       const bb = this.boundingBox;
       if (bb) {
@@ -4056,124 +4548,618 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         };
       }
     }
+  }
+
+  /** Emits a framed, semi-framed, frameless, or Crittall grid-mullion glass shower panel in XY along Z. */
+  function emitShowerGlassPanel(
+    parts: TaggedPart[],
+    x0: number,
+    x1: number,
+    y0: number,
+    y1: number,
+    zc: number,
+    glassT: number,
+    frameStyle: 'frameless' | 'semi-frameless' | 'framed' | 'grid-mullion',
+    gridCols: number,
+    gridRows: number,
+    rotY = 0,
+    rotPx = 0,
+    rotPz = 0,
+    isDoor = false,
+  ): void {
+    const gHalf = glassT * 0.5;
+    const sep = 0.0005;
+    const local: TaggedPart[] = [];
+    const frameW = frameStyle === 'grid-mullion' ? 0.022 : 0.018;
+    const fHalf = gHalf + 0.006;
+    const fullFrame = frameStyle === 'framed' || frameStyle === 'grid-mullion';
+    const gx0 = fullFrame ? x0 + frameW + sep : x0;
+    const gx1 = fullFrame ? x1 - frameW - sep : x1;
+    const gy0 = fullFrame ? y0 + frameW + sep : y0;
+    const gy1 = fullFrame ? y1 - frameW - sep : y1;
+    if (gx1 > gx0 + 0.01 && gy1 > gy0 + 0.01) {
+      local.push({buf: rawBox(gx0, gx1, gy0, gy1, zc - gHalf, zc + gHalf), slot: 'glass'});
+    }
+    if (fullFrame && x1 - x0 > frameW * 2 + 0.01 && y1 - y0 > frameW * 2 + 0.01) {
+      local.push({buf: rawBox(x0, x0 + frameW, y0, y1, zc - fHalf, zc + fHalf), slot: 'metal'});
+      local.push({buf: rawBox(x1 - frameW, x1, y0, y1, zc - fHalf, zc + fHalf), slot: 'metal'});
+      local.push({buf: rawBox(x0 + frameW + sep, x1 - frameW - sep, y0, y0 + frameW, zc - fHalf, zc + fHalf), slot: 'metal'});
+      local.push({buf: rawBox(x0 + frameW + sep, x1 - frameW - sep, y1 - frameW, y1, zc - fHalf, zc + fHalf), slot: 'metal'});
+    } else if (frameStyle === 'semi-frameless' && !isDoor) {
+      local.push({buf: rawBox(x0, x1, y1 + 0.001, y1 + 0.022, zc - fHalf, zc + fHalf), slot: 'metal'});
+    }
+    if (frameStyle === 'grid-mullion' && gx1 > gx0 + 0.06 && gy1 > gy0 + 0.06) {
+      const cols = clamp(Math.round(gridCols), 1, 6);
+      const rows = clamp(Math.round(gridRows), 1, 8);
+      const barW = 0.014;
+      const barD = 0.006;
+      // Front & back proud architectural muntin bars (zero overlap with continuous glass sheet)
+      for (const sgn of [-1, 1]) {
+        const bz0 = sgn > 0 ? zc + gHalf + sep : zc - gHalf - sep - barD;
+        const bz1 = sgn > 0 ? zc + gHalf + sep + barD : zc - gHalf - sep;
+        for (let ci = 1; ci < cols; ci++) {
+          const mx = gx0 + ((gx1 - gx0) * ci) / cols;
+          local.push({buf: rawBox(mx - barW * 0.5, mx + barW * 0.5, gy0 + 0.002, gy1 - 0.002, bz0, bz1), slot: 'metal'});
+        }
+        for (let ri = 1; ri < rows; ri++) {
+          const my = gy0 + ((gy1 - gy0) * ri) / rows;
+          for (let ci = 0; ci < cols; ci++) {
+            const sx0 = gx0 + ((gx1 - gx0) * ci) / cols + (ci > 0 ? barW * 0.5 + sep : 0.002);
+            const sx1 = gx0 + ((gx1 - gx0) * (ci + 1)) / cols - (ci < cols - 1 ? barW * 0.5 + sep : 0.002);
+            if (sx1 > sx0 + 0.005) {
+              local.push({buf: rawBox(sx0, sx1, my - barW * 0.5, my + barW * 0.5, bz0, bz1), slot: 'metal'});
+            }
+          }
+        }
+      }
+    }
+    for (const lp of local) {
+      if (Math.abs(rotY) > 1e-5) rotateBufY(lp.buf, rotY, rotPx, rotPz);
+      parts.push(lp);
+    }
+  }
+
+  /** Emits static shower enclosure base (pan, curb, drain, fixed panels, niches, bench, fixtures) + door metadata. */
+  function emitShowerStaticAndDoor(
+    staticParts: TaggedPart[],
+    doorParts: TaggedPart[] | null,
+    opts: ShowerEnclosureOptions,
+  ): {
+    doorKind: 'hinged' | 'pivot' | 'sliding' | 'bypass-double' | 'bifold' | 'none';
+    pivot: [number, number, number];
+    slideDist: number;
+    doorWidth: number;
+  } {
+    const w = num(opts.width, 1.52, 0.76, 3.0);
+    const d = num(opts.depth, 0.91, 0.76, 2.4);
+    const h = num(opts.height, 2.10, 1.85, 2.8);
+    const layout = opts.layout ?? 'alcove';
+    const tubH = layout === 'tub-shower' ? num(opts.tubHeight, 0.52, 0.36, 0.70) : 0;
+    const curbH = layout === 'tub-shower' ? 0 : num(opts.curbHeight, 0.10, 0, 0.25);
+    const curbW = num(opts.curbWidth, 0.10, 0.05, 0.18);
+    const glassT = num(opts.glassThickness, 0.01, 0.006, 0.02);
+    const defaultDoor =
+      layout === 'walkin' ? 'none' : layout === 'tub-shower' ? 'bypass-double' : 'hinged';
+    const doorType = opts.doorType ?? defaultDoor;
+    const frameStyle = opts.frameStyle ?? 'frameless';
+    const gridCols = intNum(opts.gridCols, 2, 1, 6);
+    const gridRows = intNum(opts.gridRows, 4, 1, 8);
+    const openAngle = doorParts ? 0 : num(opts.doorOpenAngle, 0, -1.5, 1.5);
+    const fixtureWall = opts.fixtureWall ?? 'left';
+    const drainStyle = opts.drainStyle ?? 'linear-center';
+
+    const hw = w * 0.5,
+      hd = d * 0.5;
+    const panH = 0.035;
+    const sep = 0.0005;
+    const gHalf = glassT * 0.5;
+    const clip = layout === 'neo-angle' ? Math.min(w, d) * 0.45 : 0;
+
+    // 1. Pan / Tub base & Drain
+    if (layout === 'tub-shower') {
+      const rimW = 0.075;
+      const oRect = makePlanLoop(0, 0, hw, hd, 0.008, 28);
+      const irx = Math.max(0.24, hw - rimW);
+      const irz = Math.max(0.18, hd - rimW);
+      const iCr = Math.min(irx * 0.42, irz * 0.85);
+      const iTop = makePlanLoop(0, 0, irx, irz, iCr, 28);
+      const iBot = makePlanLoop(0, 0, irx * 0.88, irz * 0.88, iCr * 0.82, 28);
+      const nMin = Math.min(oRect.length, iTop.length);
+      staticParts.push({
+        buf: rawHollowBasin(
+          oRect.slice(0, nMin),
+          oRect.slice(0, nMin),
+          iTop.slice(0, nMin),
+          iBot.slice(0, nMin),
+          0,
+          0.065,
+          tubH,
+          0,
+          0,
+        ),
+        slot: 'ceramic',
+      });
+      const drainX = (fixtureWall === 'right' ? 1 : -1) * (hw - rimW - 0.16);
+      staticParts.push({buf: rawCylinder(drainX, 0.0655, 0, 0.03, 0.03, 0.006, 14, 'y'), slot: 'metal'});
+    } else if (layout === 'neo-angle') {
+      const poly: [number, number][] = [
+        [-hw, -hd],
+        [-hw, hd],
+        [hw - clip, hd],
+        [hw, hd - clip],
+        [hw, -hd],
+      ];
+      staticParts.push({buf: rawExtrudedPolyXZ(poly, 0, panH), slot: 'shower_pan'});
+    } else {
+      staticParts.push({buf: rawBox(-hw, hw, 0, panH, -hd, hd), slot: 'shower_pan'});
+    }
+
+    if (layout !== 'tub-shower') {
+      if (drainStyle === 'linear-wall') {
+        const dw = Math.max(0.30, w - 0.24);
+        staticParts.push({
+          buf: rawBox(-dw * 0.5, dw * 0.5, panH + sep, panH + 0.004, -hd + 0.05, -hd + 0.11),
+          slot: 'metal',
+        });
+      } else if (drainStyle === 'point-center') {
+        staticParts.push({
+          buf: rawBox(-0.055, 0.055, panH + sep, panH + 0.004, -0.055, 0.055),
+          slot: 'metal',
+        });
+      } else {
+        const dw = Math.min(0.48, w * 0.45);
+        staticParts.push({
+          buf: rawBox(-dw * 0.5, dw * 0.5, panH + sep, panH + 0.004, -0.036, 0.036),
+          slot: 'metal',
+        });
+      }
+    }
+
+    // 2. Curb
+    const glassY0 = layout === 'tub-shower' ? tubH + 0.003 : Math.max(panH, curbH) + 0.002;
+    const glassY1 = h;
+    if (curbH > 0.005 && layout !== 'tub-shower') {
+      if (layout === 'neo-angle') {
+        staticParts.push({buf: rawBox(-hw, hw - clip, panH + sep, curbH, hd - curbW, hd), slot: 'shower_pan'});
+        staticParts.push({buf: rawBox(hw - curbW, hw, panH + sep, curbH, -hd, hd - clip), slot: 'shower_pan'});
+        // Diagonal front-right curb beam
+        const diagLen = Math.hypot(clip, clip);
+        const mx = hw - clip * 0.5,
+          mz = hd - clip * 0.5;
+        const diagCurb = rotateBufY(
+          rawBox(-diagLen * 0.5 + 0.02, diagLen * 0.5 - 0.02, panH + sep, curbH, -curbW * 0.45, curbW * 0.45),
+          PI * 0.25,
+          0,
+          0,
+        );
+        translateBuf(diagCurb, mx - curbW * 0.28, 0, mz - curbW * 0.28);
+        staticParts.push({buf: diagCurb, slot: 'shower_pan'});
+      } else {
+        staticParts.push({buf: rawBox(-hw, hw, panH + sep, curbH, hd - curbW, hd), slot: 'shower_pan'});
+        if (layout === 'corner') {
+          staticParts.push({buf: rawBox(hw - curbW, hw, panH + sep, curbH, -hd, hd - curbW - 0.001), slot: 'shower_pan'});
+        }
+      }
+    }
+
+    // 3. Glass panels & doors
+    const gz = layout === 'tub-shower' ? hd - 0.038 : hd - curbW * 0.5;
+    let pivot: [number, number, number] = [0, 0, gz];
+    let slideDist = 0;
+    let outDoorW = 0;
+    const targetDoorParts = doorParts ?? staticParts;
+
+    if (layout === 'neo-angle') {
+      const fx1 = hw - clip - 0.01;
+      if (fx1 > -hw + 0.08) {
+        emitShowerGlassPanel(staticParts, -hw + 0.016, fx1, glassY0, glassY1, gz, glassT, frameStyle, 1, gridRows);
+        staticParts.push({buf: rawBox(-hw, -hw + 0.014, glassY0, glassY1, gz - 0.014, gz + 0.014), slot: 'metal'});
+      }
+      const gx = hw - curbW * 0.5;
+      const rz1 = hd - clip - 0.01;
+      if (rz1 > -hd + 0.08) {
+        const rightLocal: TaggedPart[] = [];
+        emitShowerGlassPanel(rightLocal, 0, rz1 - (-hd + 0.016), glassY0, glassY1, 0, glassT, frameStyle, 1, gridRows);
+        for (const rp of rightLocal) {
+          rotateBufY(rp.buf, -PI * 0.5, 0, 0);
+          translateBuf(rp.buf, gx, 0, -hd + 0.016);
+          staticParts.push(rp);
+        }
+        staticParts.push({buf: rawBox(gx - 0.014, gx + 0.014, glassY0, glassY1, -hd, -hd + 0.014), slot: 'metal'});
+      }
+      // 45° diagonal door spanning (hw - clip, gz) -> (gx, hd - clip)
+      const p0x = hw - clip,
+        p0z = gz;
+      const p1x = gx,
+        p1z = hd - clip;
+      const diagW = Math.hypot(p1x - p0x, p1z - p0z);
+      outDoorW = diagW;
+      const baseAngle = Math.atan2(-(p1z - p0z), p1x - p0x);
+      pivot = [p0x, 0, p0z];
+      if (doorType !== 'none' && diagW > 0.25) {
+        const dLocal: TaggedPart[] = [];
+        emitShowerGlassPanel(dLocal, 0.006, diagW - 0.008, glassY0 + 0.004, glassY1 - 0.004, 0, glassT, frameStyle, 1, gridRows, 0, 0, 0, true);
+        dLocal.push({
+          buf: rawBox(diagW - 0.06, diagW - 0.046, glassY0 + 0.85, glassY0 + 1.07, gHalf + 0.002, gHalf + 0.036),
+          slot: 'metal',
+        });
+        for (const dp of dLocal) {
+          rotateBufY(dp.buf, baseAngle + openAngle, 0, 0);
+          if (!doorParts) translateBuf(dp.buf, p0x, 0, p0z);
+          targetDoorParts.push(dp);
+        }
+        for (const hy of [glassY0 + 0.22, glassY1 - 0.22]) {
+          staticParts.push({
+            buf: rawBox(p0x - 0.018, p0x + 0.018, hy - 0.032, hy + 0.032, p0z - 0.018, p0z + 0.018),
+            slot: 'metal',
+          });
+        }
+      }
+    } else {
+      // Alcove / Corner / Walk-in / Tub-shower front glass
+      if (doorType === 'bypass-double') {
+        // Top & bottom double rails + 2 overlapping sliding panels
+        staticParts.push({buf: rawBox(-hw, hw, glassY1 + 0.002, glassY1 + 0.04, gz - 0.032, gz + 0.032), slot: 'metal'});
+        staticParts.push({buf: rawBox(-hw, hw, glassY0 - 0.001, glassY0 + 0.016, gz - 0.03, gz + 0.03), slot: 'metal'});
+        const panelW = w * 0.53;
+        outDoorW = panelW;
+        slideDist = w - panelW - 0.04;
+        // Back fixed/inner sliding leaf
+        emitShowerGlassPanel(
+          staticParts,
+          -hw + 0.012,
+          -hw + panelW,
+          glassY0 + 0.018,
+          glassY1 - 0.004,
+          gz - 0.014,
+          glassT,
+          frameStyle,
+          Math.max(1, Math.round(gridCols * 0.5)),
+          gridRows,
+        );
+        staticParts.push({
+          buf: rawBox(-hw + 0.10, -hw + 0.42, glassY0 + 0.92, glassY0 + 0.936, gz - 0.014 - gHalf - 0.035, gz - 0.014 - gHalf - 0.004),
+          slot: 'metal',
+        });
+        // Front sliding door leaf
+        const dx0 = hw - panelW,
+          dx1 = hw - 0.012;
+        pivot = [0, 0, 0];
+        emitShowerGlassPanel(
+          targetDoorParts,
+          dx0,
+          dx1,
+          glassY0 + 0.018,
+          glassY1 - 0.004,
+          gz + 0.014,
+          glassT,
+          frameStyle,
+          Math.max(1, Math.round(gridCols * 0.5)),
+          gridRows,
+          0,
+          0,
+          0,
+          true,
+        );
+        targetDoorParts.push({
+          buf: rawBox(dx1 - 0.38, dx1 - 0.08, glassY0 + 0.92, glassY0 + 0.936, gz + 0.014 + gHalf + 0.004, gz + 0.014 + gHalf + 0.035),
+          slot: 'metal',
+        });
+      } else {
+        const fixedFrac = layout === 'walkin' ? 0.58 : 0.48;
+        const fixedW = w * fixedFrac;
+        const doorW = w - fixedW;
+        outDoorW = doorW;
+        emitShowerGlassPanel(
+          staticParts,
+          -hw + 0.016,
+          -hw + fixedW - 0.004,
+          glassY0,
+          glassY1,
+          gz,
+          glassT,
+          frameStyle,
+          Math.max(1, Math.round(gridCols * 0.5)),
+          gridRows,
+        );
+        staticParts.push({buf: rawBox(-hw, -hw + 0.014, glassY0, glassY1, gz - 0.014, gz + 0.014), slot: 'metal'});
+        if (layout === 'walkin') {
+          // Architectural overhead stabilizer bar from fixed glass top back to rear wall
+          const barX = -hw + fixedW - 0.025;
+          staticParts.push({
+            buf: rawBox(barX - 0.008, barX + 0.008, glassY1 - 0.016, glassY1 + 0.002, -hd + 0.002, gz - gHalf - 0.002),
+            slot: 'metal',
+          });
+        }
+
+        if ((doorType === 'hinged' || doorType === 'pivot') && doorW > 0.25) {
+          const dx0 = -hw + fixedW + 0.004;
+          const dx1 = hw - 0.012;
+          const pivX = doorType === 'pivot' ? dx0 + Math.min(0.10, doorW * 0.16) : dx0;
+          pivot = [pivX, 0, gz];
+          const dLocal: TaggedPart[] = [];
+          emitShowerGlassPanel(
+            dLocal,
+            dx0,
+            dx1,
+            glassY0 + 0.004,
+            glassY1 - 0.004,
+            gz,
+            glassT,
+            frameStyle,
+            Math.max(1, Math.round(gridCols * 0.5)),
+            gridRows,
+            0,
+            0,
+            0,
+            true,
+          );
+          // Exterior + interior pull handle (C-bar)
+          const hx0 = dx1 - 0.056,
+            hx1 = dx1 - 0.044;
+          dLocal.push({
+            buf: rawBox(hx0, hx1, glassY0 + 0.85, glassY0 + 1.07, gz + gHalf + 0.002, gz + gHalf + 0.036),
+            slot: 'metal',
+          });
+          dLocal.push({
+            buf: rawBox(hx0, hx1, glassY0 + 0.85, glassY0 + 1.07, gz - gHalf - 0.036, gz - gHalf - 0.002),
+            slot: 'metal',
+          });
+          for (const dp of dLocal) {
+            if (doorParts) {
+              translateBuf(dp.buf, -pivX, 0, -gz);
+            } else if (Math.abs(openAngle) > 1e-5) {
+              rotateBufY(dp.buf, openAngle, pivX, gz);
+            }
+            targetDoorParts.push(dp);
+          }
+          if (doorType === 'pivot') {
+            staticParts.push({buf: rawCylinder(pivX, glassY0 - 0.001, gz, 0.012, 0.012, 0.022, 10, 'y'), slot: 'metal'});
+            staticParts.push({buf: rawCylinder(pivX, glassY1 - 0.018, gz, 0.012, 0.012, 0.022, 10, 'y'), slot: 'metal'});
+          } else {
+            for (const hy of [glassY0 + 0.22, glassY1 - 0.22]) {
+              staticParts.push({
+                buf: rawBox(dx0 - 0.02, dx0 + 0.02, hy - 0.035, hy + 0.035, gz - 0.016, gz + 0.016),
+                slot: 'metal',
+              });
+            }
+          }
+        } else if (doorType === 'bifold' && doorW > 0.30) {
+          const dx0 = -hw + fixedW + 0.004;
+          const dx1 = hw - 0.012;
+          const leafW = (dx1 - dx0 - 0.006) * 0.5;
+          pivot = [dx0, 0, gz];
+          // First leaf hinged at dx0
+          const l1: TaggedPart[] = [];
+          emitShowerGlassPanel(l1, dx0, dx0 + leafW, glassY0 + 0.004, glassY1 - 0.004, gz, glassT, frameStyle, 1, gridRows, 0, 0, 0, true);
+          for (const lp of l1) {
+            if (doorParts) translateBuf(lp.buf, -dx0, 0, -gz);
+            else if (Math.abs(openAngle) > 1e-5) rotateBufY(lp.buf, openAngle, dx0, gz);
+            targetDoorParts.push(lp);
+          }
+          // Second leaf hinged at meeting edge (folds back cleanly at -openAngle)
+          const l2: TaggedPart[] = [];
+          emitShowerGlassPanel(l2, 0.004, leafW, glassY0 + 0.004, glassY1 - 0.004, 0, glassT, frameStyle, 1, gridRows, 0, 0, 0, true);
+          l2.push({buf: rawBox(leafW - 0.045, leafW - 0.033, glassY0 + 0.85, glassY0 + 1.03, gHalf + 0.002, gHalf + 0.03), slot: 'metal'});
+          const jx = dx0 + Math.cos(openAngle) * (leafW + 0.002);
+          const jz = gz - Math.sin(openAngle) * (leafW + 0.002);
+          for (const lp of l2) {
+            if (doorParts) {
+              translateBuf(lp.buf, leafW + 0.002, 0, 0);
+            } else {
+              rotateBufY(lp.buf, -openAngle, 0, 0);
+              translateBuf(lp.buf, jx, 0, jz);
+            }
+            targetDoorParts.push(lp);
+          }
+          for (const hy of [glassY0 + 0.22, glassY1 - 0.22]) {
+            staticParts.push({buf: rawBox(dx0 - 0.018, dx0 + 0.018, hy - 0.032, hy + 0.032, gz - 0.016, gz + 0.016), slot: 'metal'});
+          }
+        } else if (doorType === 'sliding' && doorW > 0.25) {
+          staticParts.push({buf: rawBox(-hw, hw, glassY1 + 0.002, glassY1 + 0.038, gz - 0.022, gz + 0.022), slot: 'metal'});
+          const sgZ = gz - glassT - 0.016;
+          const sx0 = -hw + fixedW - 0.04;
+          const sx1 = hw - 0.01;
+          slideDist = -(fixedW - 0.08);
+          pivot = [0, 0, 0];
+          emitShowerGlassPanel(
+            targetDoorParts,
+            sx0,
+            sx1,
+            glassY0 + 0.004,
+            glassY1 - 0.006,
+            sgZ,
+            glassT,
+            frameStyle,
+            Math.max(1, Math.round(gridCols * 0.5)),
+            gridRows,
+            0,
+            0,
+            0,
+            true,
+          );
+          // Exposed barn-door rollers on header track
+          for (const rx of [sx0 + 0.09, sx1 - 0.09]) {
+            targetDoorParts.push({buf: rawCylinder(rx, glassY1 + 0.018, sgZ - gHalf - 0.012, 0.022, 0.022, 0.012, 12, 'z'), slot: 'metal'});
+          }
+          targetDoorParts.push({
+            buf: rawBox(sx1 - 0.06, sx1 - 0.046, glassY0 + 0.85, glassY0 + 1.07, sgZ + gHalf + 0.002, sgZ + gHalf + 0.03),
+            slot: 'metal',
+          });
+        }
+      }
+
+      if (layout === 'corner') {
+        const gx = hw - curbW * 0.5;
+        const sideLen = gz - 0.016 - (-hd + 0.016);
+        const sideLocal: TaggedPart[] = [];
+        emitShowerGlassPanel(sideLocal, 0, sideLen, glassY0, glassY1, 0, glassT, frameStyle, Math.max(1, Math.round(gridCols * 0.5)), gridRows);
+        for (const sp of sideLocal) {
+          rotateBufY(sp.buf, -PI * 0.5, 0, 0);
+          translateBuf(sp.buf, gx, 0, -hd + 0.016);
+          staticParts.push(sp);
+        }
+        staticParts.push({buf: rawBox(gx - 0.014, gx + 0.014, glassY0, glassY1, -hd, -hd + 0.014), slot: 'metal'});
+      }
+    }
+
+    // 4. Multi-Niche (niche + niches[])
+    const allNiches: ShowerNicheSpec[] = [];
+    if (opts.niche) allNiches.push(opts.niche);
+    if (Array.isArray(opts.niches)) {
+      for (const ni of opts.niches.slice(0, 6)) if (ni) allNiches.push(ni);
+    }
+    for (const ni of allNiches) {
+      const nWall = ni.wall ?? 'back';
+      const nw = num(ni.width, 0.45, 0.2, 1.4);
+      const nh = num(ni.height, 0.35, 0.2, 1.0);
+      const nd = num(ni.depth, 0.09, 0.05, 0.16);
+      const ny0 = num(ni.bottomY, 1.15, 0.4, h - nh - 0.1);
+      const noff = num(ni.offsetX, 0, -hw + nw * 0.5, hw - nw * 0.5);
+      const t = 0.018;
+      const nLocal: TaggedPart[] = [
+        {buf: rawBox(-nw * 0.5, nw * 0.5, ny0, ny0 + nh, -nd, -nd + t), slot: 'shower_niche'},
+        {buf: rawBox(-nw * 0.5, nw * 0.5, ny0 + nh - t, ny0 + nh, -nd + t + 0.001, 0), slot: 'shower_niche'},
+        {buf: rawBox(-nw * 0.5, nw * 0.5, ny0, ny0 + t, -nd + t + 0.001, 0), slot: 'shower_niche'},
+        {buf: rawBox(-nw * 0.5, -nw * 0.5 + t, ny0 + t + 0.001, ny0 + nh - t - 0.001, -nd + t + 0.001, 0), slot: 'shower_niche'},
+        {buf: rawBox(nw * 0.5 - t, nw * 0.5, ny0 + t + 0.001, ny0 + nh - t - 0.001, -nd + t + 0.001, 0), slot: 'shower_niche'},
+      ];
+      const nShelves = intNum(ni.shelves, 0, 0, 3);
+      for (let si = 1; si <= nShelves; si++) {
+        const sy = ny0 + t + ((nh - t * 2) * si) / (nShelves + 1);
+        nLocal.push({
+          buf: rawBox(-nw * 0.5 + t + 0.001, nw * 0.5 - t - 0.001, sy - 0.007, sy + 0.007, -nd + t + 0.001, -0.004),
+          slot: 'shower_niche',
+        });
+      }
+      if (ni.ledStrip) {
+        nLocal.push({
+          buf: rawBox(-nw * 0.5 + t + 0.005, nw * 0.5 - t - 0.005, ny0 + nh - t - 0.009, ny0 + nh - t - 0.001, -nd + t + 0.008, -nd + t + 0.022),
+          slot: 'emissive',
+        });
+      }
+      for (const np of nLocal) {
+        if (nWall === 'back') translateBuf(np.buf, noff, 0, -hd - 0.001);
+        else if (nWall === 'left') translateBuf(rotateBufY(np.buf, PI * 0.5, 0, 0), -hw - 0.001, 0, noff);
+        else translateBuf(rotateBufY(np.buf, -PI * 0.5, 0, 0), hw + 0.001, 0, noff);
+        staticParts.push(np);
+      }
+    }
+
+    // 5. Built-in or Floating Bench
+    if (opts.bench && layout !== 'tub-shower') {
+      const bo: ShowerBenchSpec = typeof opts.bench === 'object' ? opts.bench : {};
+      const bWall = bo.wall ?? (fixtureWall === 'left' ? 'right' : fixtureWall === 'right' ? 'left' : 'back');
+      const bH = num(bo.height, 0.45, 0.35, 0.56);
+      const bD = num(bo.depth, 0.36, 0.25, 0.55);
+      const maxSpan = bWall === 'back' ? w - 0.06 : d - curbW - 0.06;
+      const bW = num(bo.width, Math.min(maxSpan, bWall === 'back' ? 0.90 : maxSpan), 0.32, Math.max(0.35, maxSpan));
+      const floating = bo.floating === true;
+      const by0 = floating ? bH - 0.065 : panH + sep;
+      const bBuf = rawBox(-bW * 0.5, bW * 0.5, by0, bH, 0.002, bD);
+      if (bWall === 'back') translateBuf(bBuf, 0, 0, -hd);
+      else if (bWall === 'left') translateBuf(rotateBufY(bBuf, PI * 0.5, 0, 0), -hw, 0, -curbW * 0.5);
+      else translateBuf(rotateBufY(bBuf, -PI * 0.5, 0, 0), hw, 0, -curbW * 0.5);
+      staticParts.push({buf: bBuf, slot: 'tile'});
+    }
+
+    // 6. Plumbing Fixtures (wall/ceiling rainhead, valve styles, handheld slide bar, body jets)
+    const wantFixtures = opts.fixtures !== undefined ? opts.fixtures !== false : opts.includeFixtures !== false;
+    if (wantFixtures) {
+      const fo: ShowerFixtureOptions =
+        opts.fixtures && typeof opts.fixtures === 'object' ? opts.fixtures : {};
+      const headType = fo.showerhead ?? 'wall-round';
+      const valveStyle = fo.valveStyle ?? 'single-lever';
+      const bodyJets = intNum(fo.bodyJets, 0, 0, 4);
+      const fxLocal: TaggedPart[] = [];
+
+      // Valve trim
+      if (valveStyle === 'thermostatic-dual') {
+        fxLocal.push({buf: rawBox(-0.06, 0.06, 1.00, 1.24, 0.002, 0.012), slot: 'metal'});
+        fxLocal.push({buf: rawCylinder(0, 1.18, 0.013, 0.022, 0.022, 0.036, 12, 'z'), slot: 'metal'});
+        fxLocal.push({buf: rawCylinder(0, 1.06, 0.013, 0.022, 0.022, 0.036, 12, 'z'), slot: 'metal'});
+      } else if (valveStyle === 'digital-pad') {
+        fxLocal.push({buf: rawBox(-0.075, 0.075, 1.06, 1.18, 0.002, 0.014), slot: 'metal'});
+        fxLocal.push({buf: rawBox(-0.062, 0.062, 1.074, 1.166, 0.015, 0.018), slot: 'emissive'});
+      } else {
+        fxLocal.push({buf: rawCylinder(0, 1.12, 0.002, 0.08, 0.075, 0.014, 12, 'z'), slot: 'metal'});
+        fxLocal.push({buf: rawCylinder(0, 1.12, 0.017, 0.018, 0.016, 0.042, 10, 'z'), slot: 'metal'});
+        fxLocal.push({buf: rawBox(-0.008, 0.008, 1.05, 1.12, 0.046, 0.06), slot: 'metal'});
+      }
+
+      // Wall-mounted showerhead
+      if (headType === 'wall-round' || headType === 'wall-square') {
+        fxLocal.push({buf: rawTube([[0, 2.02, 0.002], [0, 2.02, 0.24], [0, 1.97, 0.28]], 0.011, 10), slot: 'metal'});
+        if (headType === 'wall-square') {
+          fxLocal.push({buf: rawBox(-0.10, 0.10, 1.945, 1.965, 0.18, 0.38), slot: 'metal'});
+        } else {
+          fxLocal.push({buf: rawCylinder(0, 1.94, 0.28, 0.075, 0.022, 0.032, 12, 'y'), slot: 'metal'});
+        }
+      }
+
+      // Handheld slide bar + wand + hose
+      if (fo.handheld) {
+        const bx = 0.22;
+        fxLocal.push({buf: rawCylinder(bx, 1.15, 0.055, 0.01, 0.01, 0.72, 10, 'y'), slot: 'metal'});
+        for (const my of [1.18, 1.84]) {
+          fxLocal.push({buf: rawCylinder(bx, my, 0.002, 0.018, 0.018, 0.052, 10, 'z'), slot: 'metal'});
+        }
+        // Handheld wand mounted at y = 1.56
+        fxLocal.push({buf: rawCylinder(bx, 1.52, 0.078, 0.014, 0.016, 0.20, 10, 'y'), slot: 'metal'});
+        fxLocal.push({buf: rawCylinder(bx, 1.725, 0.09, 0.036, 0.032, 0.018, 12, 'y'), slot: 'metal'});
+        // Flexible drop hose from wand base to wall supply elbow
+        fxLocal.push({
+          buf: rawTube(
+            [
+              [bx, 1.515, 0.078],
+              [bx, 1.32, 0.095],
+              [bx - 0.04, 1.05, 0.09],
+              [bx - 0.09, 1.02, 0.06],
+              [bx - 0.12, 1.10, 0.012],
+            ],
+            0.007,
+            8,
+          ),
+          slot: 'metal',
+        });
+      }
+
+      // Spa body spray jets
+      for (let ji = 0; ji < bodyJets; ji++) {
+        const jy = 0.90 + ji * 0.24;
+        const jx = -0.18;
+        fxLocal.push({buf: rawCylinder(jx, jy, 0.002, 0.032, 0.028, 0.020, 12, 'z'), slot: 'metal'});
+      }
+
+      for (const fb of fxLocal) {
+        if (fixtureWall === 'back') translateBuf(fb.buf, 0, 0, -hd + 0.001);
+        else if (fixtureWall === 'left') translateBuf(rotateBufY(fb.buf, PI * 0.5, 0, 0), -hw + 0.001, 0, 0);
+        else translateBuf(rotateBufY(fb.buf, -PI * 0.5, 0, 0), hw - 0.001, 0, 0);
+        staticParts.push(fb);
+      }
+
+      // Ceiling rain showerhead (centered over pan, dropping from h)
+      if (headType === 'ceiling-rain-round' || headType === 'ceiling-rain-square') {
+        const dropLen = 0.16;
+        const ry = h - dropLen;
+        staticParts.push({buf: rawCylinder(0, ry + 0.015, 0, 0.012, 0.012, dropLen, 10, 'y'), slot: 'metal'});
+        if (headType === 'ceiling-rain-square') {
+          staticParts.push({buf: rawBox(-0.14, 0.14, ry, ry + 0.014, -0.14, 0.14), slot: 'metal'});
+        } else {
+          staticParts.push({buf: rawCylinder(0, ry, 0, 0.14, 0.14, 0.014, 20, 'y'), slot: 'metal'});
+        }
+      }
+    }
+
+    return {doorKind: doorType, pivot, slideDist, doorWidth: outDoorW};
   }
 
   // --- 4. ShowerEnclosureGeometry ---
   class ShowerEnclosureGeometry extends BufferGeometryBase {
     constructor(opts: ShowerEnclosureOptions = {}) {
       super();
-      const w = num(opts.width, 1.52, 0.76, 3.0);
-      const d = num(opts.depth, 0.91, 0.76, 2.4);
-      const h = num(opts.height, 2.10, 1.85, 2.8);
-      const curbH = num(opts.curbHeight, 0.10, 0, 0.25);
-      const curbW = num(opts.curbWidth, 0.10, 0.05, 0.18);
-      const glassT = num(opts.glassThickness, 0.01, 0.006, 0.02);
-      const layout = (opts.layout ?? 'alcove') as 'alcove' | 'corner' | 'walkin';
-      const doorType = (opts.doorType ?? (layout === 'walkin' ? 'none' : 'hinged')) as 'hinged' | 'sliding' | 'none';
-      const openAngle = num(opts.doorOpenAngle, 0, -1.5, 1.5);
-      const fixtureWall = (opts.fixtureWall ?? 'left') as 'left' | 'right' | 'back';
-
       const parts: TaggedPart[] = [];
-      const hw = w * 0.5,
-        hd = d * 0.5;
-      const panH = 0.035;
-      parts.push({buf: rawBox(-hw, hw, 0, panH, -hd, hd), slot: 'tile'});
-      parts.push({buf: rawBox(-0.24, 0.24, panH + 0.0005, panH + 0.004, -0.04, 0.04), slot: 'metal'});
-
-      const glassY0 = Math.max(panH, curbH) + 0.002;
-      const glassY1 = h;
-      if (curbH > 0.005) {
-        parts.push({buf: rawBox(-hw, hw, panH + 0.0005, curbH, hd - curbW, hd), slot: 'tile'});
-        if (layout === 'corner') {
-          parts.push({buf: rawBox(hw - curbW, hw, panH + 0.0005, curbH, -hd, hd - curbW - 0.001), slot: 'tile'});
-        }
-      }
-
-      const gz = hd - curbW * 0.5;
-      const gHalf = glassT * 0.5;
-      const fixedFrac = layout === 'walkin' ? 0.58 : 0.48;
-      const fixedW = w * fixedFrac;
-      const doorW = w - fixedW;
-      parts.push({buf: rawBox(-hw + 0.016, -hw + fixedW - 0.004, glassY0, glassY1, gz - gHalf, gz + gHalf), slot: 'glass'});
-      parts.push({buf: rawBox(-hw, -hw + 0.014, glassY0, glassY1, gz - 0.014, gz + 0.014), slot: 'metal'});
-
-      if (doorType === 'hinged' && doorW > 0.25) {
-        const dx0 = -hw + fixedW + 0.004;
-        const dx1 = hw - 0.012;
-        const doorPanel = rotateBufY(
-          rawBox(dx0, dx1, glassY0 + 0.004, glassY1 - 0.004, gz - gHalf, gz + gHalf),
-          openAngle,
-          dx0,
-          gz,
-        );
-        parts.push({buf: doorPanel, slot: 'glass'});
-        for (const hy of [glassY0 + 0.22, glassY1 - 0.22]) {
-          parts.push({
-            buf: rawBox(dx0 - 0.02, dx0 + 0.02, hy - 0.035, hy + 0.035, gz - 0.016, gz + 0.016),
-            slot: 'metal',
-          });
-        }
-        const handleBuf = rotateBufY(
-          rawBox(dx1 - 0.055, dx1 - 0.043, glassY0 + 0.85, glassY0 + 1.07, gz + gHalf + 0.002, gz + gHalf + 0.038),
-          openAngle,
-          dx0,
-          gz,
-        );
-        parts.push({buf: handleBuf, slot: 'metal'});
-      } else if (doorType === 'sliding' && doorW > 0.25) {
-        parts.push({buf: rawBox(-hw, hw, glassY1 + 0.002, glassY1 + 0.038, gz - 0.022, gz + 0.022), slot: 'metal'});
-        const sgZ = gz - glassT - 0.016;
-        const sx0 = -hw + fixedW - 0.04;
-        const sx1 = hw - 0.01;
-        parts.push({buf: rawBox(sx0, sx1, glassY0 + 0.004, glassY1 - 0.006, sgZ - gHalf, sgZ + gHalf), slot: 'glass'});
-        parts.push({buf: rawBox(sx1 - 0.06, sx1 - 0.046, glassY0 + 0.85, glassY0 + 1.07, sgZ + gHalf + 0.002, sgZ + gHalf + 0.03), slot: 'metal'});
-      }
-
-      if (layout === 'corner') {
-        const gx = hw - curbW * 0.5;
-        parts.push({buf: rawBox(gx - gHalf, gx + gHalf, glassY0, glassY1, -hd + 0.016, gz - 0.016), slot: 'glass'});
-        parts.push({buf: rawBox(gx - 0.014, gx + 0.014, glassY0, glassY1, -hd, -hd + 0.014), slot: 'metal'});
-      }
-
-      if (opts.niche) {
-        const ni = opts.niche;
-        const nWall = ni.wall ?? 'back';
-        const nw = num(ni.width, 0.45, 0.2, 1.2);
-        const nh = num(ni.height, 0.35, 0.2, 0.9);
-        const nd = num(ni.depth, 0.09, 0.05, 0.16);
-        const ny0 = num(ni.bottomY, 1.15, 0.4, h - nh - 0.1);
-        const noff = num(ni.offsetX, 0, -hw + nw * 0.5, hw - nw * 0.5);
-        const t = 0.018;
-        const nicheParts = [
-          rawBox(-nw * 0.5, nw * 0.5, ny0, ny0 + nh, -nd, -nd + t),
-          rawBox(-nw * 0.5, nw * 0.5, ny0 + nh - t, ny0 + nh, -nd + t + 0.001, 0),
-          rawBox(-nw * 0.5, nw * 0.5, ny0, ny0 + t, -nd + t + 0.001, 0),
-          rawBox(-nw * 0.5, -nw * 0.5 + t, ny0 + t + 0.001, ny0 + nh - t - 0.001, -nd + t + 0.001, 0),
-          rawBox(nw * 0.5 - t, nw * 0.5, ny0 + t + 0.001, ny0 + nh - t - 0.001, -nd + t + 0.001, 0),
-        ];
-        for (const np of nicheParts) {
-          if (nWall === 'back') translateBuf(np, noff, 0, -hd - 0.001);
-          else if (nWall === 'left') translateBuf(rotateBufY(np, PI * 0.5, 0, 0), -hw - 0.001, 0, noff);
-          else translateBuf(rotateBufY(np, -PI * 0.5, 0, 0), hw + 0.001, 0, noff);
-          parts.push({buf: np, slot: 'tile'});
-        }
-      }
-
-      if (opts.includeFixtures !== false) {
-        const fxLocal: RawBuf[] = [
-          rawCylinder(0, 1.12, 0.002, 0.08, 0.075, 0.014, 12, 'z'),
-          rawCylinder(0, 1.12, 0.017, 0.018, 0.016, 0.042, 10, 'z'),
-          rawBox(-0.008, 0.008, 1.05, 1.12, 0.046, 0.06),
-          rawTube([[0, 2.02, 0.002], [0, 2.02, 0.24], [0, 1.97, 0.28]], 0.011, 10),
-          rawCylinder(0, 1.94, 0.28, 0.075, 0.022, 0.032, 12, 'y'),
-        ];
-        for (const fb of fxLocal) {
-          if (fixtureWall === 'back') translateBuf(fb, 0, 0, -hd + 0.001);
-          else if (fixtureWall === 'left') translateBuf(rotateBufY(fb, PI * 0.5, 0, 0), -hw + 0.001, 0, 0);
-          else translateBuf(rotateBufY(fb, -PI * 0.5, 0, 0), hw - 0.001, 0, 0);
-          parts.push({buf: fb, slot: 'metal'});
-        }
-      }
+      emitShowerStaticAndDoor(parts, null, opts);
       finishGeom(this, parts);
       const bb = this.boundingBox;
       if (bb) {
@@ -4189,34 +5175,207 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }
   }
 
+  /** Ray-intersects radial angle loop against a convex CCW polygon in XZ (for corner tub outer loop). */
+  function sampleConvexPolyByAngles(
+    poly: readonly [number, number][],
+    count: number,
+  ): [number, number][] {
+    const pts: [number, number][] = [];
+    const m = poly.length;
+    for (let i = 0; i < count; i++) {
+      const th = (i / count) * TAU;
+      const dx = Math.cos(th),
+        dz = -Math.sin(th);
+      let tBest = Infinity;
+      for (let e = 0; e < m; e++) {
+        const p0 = poly[e],
+          p1 = poly[(e + 1) % m];
+        const nx = -(p1[1] - p0[1]);
+        const nz = p1[0] - p0[0];
+        const denom = nx * dx + nz * dz;
+        if (denom > 1e-9) {
+          const t = (nx * p0[0] + nz * p0[1]) / denom;
+          if (t > 0 && t < tBest) tBest = t;
+        }
+      }
+      if (!Number.isFinite(tBest)) tBest = 0.5;
+      pts.push([dx * tBest, dz * tBest]);
+    }
+    return pts;
+  }
+
   // --- 5. TubGeometry ---
   class TubGeometry extends BufferGeometryBase {
     constructor(opts: TubOptions = {}) {
       super();
-      const style = (opts.style ?? 'alcove') as 'alcove' | 'freestanding';
-      const len = num(opts.length, style === 'freestanding' ? 1.68 : 1.52, 1.1, 2.2);
-      const w = num(opts.width, style === 'freestanding' ? 0.80 : 0.76, 0.6, 1.25);
-      const h = num(opts.height, style === 'freestanding' ? 0.58 : 0.52, 0.35, 0.8);
-      const rimW = num(opts.rimWidth, style === 'freestanding' ? 0.05 : 0.08, 0.025, 0.16);
+      const rawStyle = opts.style ?? 'alcove';
+      const style: Exclude<TubStyle, 'freestanding'> =
+        rawStyle === 'freestanding' ? 'freestanding-oval' : rawStyle;
+      const isFreestanding =
+        style === 'freestanding-oval' ||
+        style === 'freestanding-rect' ||
+        style === 'freestanding-slipper' ||
+        style === 'clawfoot' ||
+        style === 'japanese-soaking';
+      const defLen =
+        style === 'japanese-soaking'
+          ? 1.15
+          : style === 'corner'
+            ? 1.50
+            : isFreestanding
+              ? 1.68
+              : 1.52;
+      const defW =
+        style === 'japanese-soaking'
+          ? 0.85
+          : style === 'corner'
+            ? 1.50
+            : style === 'drop-in'
+              ? 0.92
+              : isFreestanding
+                ? 0.80
+                : 0.76;
+      const defH =
+        style === 'japanese-soaking'
+          ? 0.72
+          : style === 'clawfoot'
+            ? 0.64
+            : isFreestanding
+              ? 0.58
+              : 0.52;
+      const len = num(opts.length, defLen, 0.95, 2.3);
+      const w = num(opts.width, defW, 0.6, 1.9);
+      const h = num(opts.height, defH, 0.35, 0.92);
+      const defRim =
+        style === 'drop-in'
+          ? 0.12
+          : style === 'undermount'
+            ? 0.045
+            : isFreestanding
+              ? 0.045
+              : 0.08;
+      const rimW = num(opts.rimWidth, defRim, 0.02, 0.22);
       const wallT = num(opts.wallThickness, 0.065, 0.025, 0.14);
       const segs = intNum(opts.segments, 32, 16, MAX_SEGS);
-      const drainX = (opts.drainEnd === 'right' ? 1 : -1) * (len * 0.5 - rimW - 0.18);
+      const drainEnd = opts.drainEnd ?? (isFreestanding ? 'center' : 'left');
+      const drainX =
+        drainEnd === 'center'
+          ? 0
+          : (drainEnd === 'right' ? 1 : -1) * (len * 0.5 - rimW - 0.18);
 
       const parts: TaggedPart[] = [];
       const rx = len * 0.5,
         rz = w * 0.5;
-      const irx = Math.max(0.25, rx - rimW);
+      const irx = Math.max(0.24, rx - rimW);
       const irz = Math.max(0.18, rz - rimW);
-      const yFloor = Math.max(0.06, wallT);
+      const yLift = style === 'clawfoot' ? 0.12 : 0;
+      const yFloor = yLift + Math.max(0.06, wallT);
 
-      if (style === 'freestanding') {
+      if (
+        style === 'freestanding-oval' ||
+        style === 'freestanding-slipper' ||
+        style === 'clawfoot'
+      ) {
         const cr = Math.min(rx * 0.48, rz * 0.92);
-        const oBot = makePlanLoop(0, 0, rx * 0.84, rz * 0.84, cr * 0.84, segs);
+        const oBot = makePlanLoop(0, 0, rx * 0.82, rz * 0.82, cr * 0.82, segs);
         const oTop = makePlanLoop(0, 0, rx, rz, cr, segs);
         const iTop = makePlanLoop(0, 0, irx, irz, Math.min(irx * 0.48, irz * 0.92), segs);
-        const iBot = makePlanLoop(0, 0, irx * 0.82, irz * 0.82, Math.min(irx * 0.4, irz * 0.75), segs);
+        const iBot = makePlanLoop(0, 0, irx * 0.80, irz * 0.80, Math.min(irx * 0.4, irz * 0.75), segs);
+        const tubBuf = rawHollowBasin(oBot, oTop, iTop, iBot, yLift, yFloor, h, 0, 0);
+        if (style === 'freestanding-slipper') {
+          // Gently elevate the reclined backrest end (opposite drain)
+          const backSign = drainEnd === 'right' ? -1 : 1;
+          const liftMax = 0.14;
+          for (let i = 0; i < tubBuf.pos.length; i += 3) {
+            const py = tubBuf.pos[i + 1];
+            if (py > h - 0.05) {
+              const px = tubBuf.pos[i] * backSign;
+              const u = clamp((px + rx * 0.15) / (rx * 1.15), 0, 1);
+              tubBuf.pos[i + 1] = py + liftMax * u * u * (3 - 2 * u);
+            }
+          }
+        }
+        parts.push({buf: tubBuf, slot: 'ceramic'});
+        if (style === 'clawfoot') {
+          // 4 sculpted metallic claw feet supporting the tub off the floor
+          for (const sx of [-1, 1]) {
+            for (const sz of [-1, 1]) {
+              const fx = sx * rx * 0.56;
+              const fz = sz * rz * 0.52;
+              parts.push({buf: rawCylinder(fx, 0, fz, 0.036, 0.022, yLift + 0.04, 10, 'y'), slot: 'metal'});
+              parts.push({buf: rawCylinder(fx + sx * 0.014, 0, fz + sz * 0.014, 0.026, 0.018, 0.032, 10, 'y'), slot: 'metal'});
+            }
+          }
+        }
+      } else if (style === 'freestanding-rect') {
+        const cr = Math.min(0.06, Math.min(rx, rz) * 0.2);
+        const oBot = makePlanLoop(0, 0, rx * 0.96, rz * 0.96, cr, segs);
+        const oTop = makePlanLoop(0, 0, rx, rz, cr, segs);
+        const iTop = makePlanLoop(0, 0, irx, irz, Math.min(0.05, cr), segs);
+        const iBot = makePlanLoop(0, 0, irx * 0.92, irz * 0.92, Math.min(0.04, cr), segs);
         parts.push({buf: rawHollowBasin(oBot, oTop, iTop, iBot, 0, yFloor, h, 0, 0), slot: 'ceramic'});
+      } else if (style === 'japanese-soaking') {
+        const cr = Math.min(rx * 0.45, rz * 0.85);
+        const oBot = makePlanLoop(0, 0, rx * 0.88, rz * 0.88, cr * 0.88, segs);
+        const oTop = makePlanLoop(0, 0, rx, rz, cr, segs);
+        const iTop = makePlanLoop(0, 0, irx, irz, Math.min(irx * 0.42, irz * 0.82), segs);
+        const iBot = makePlanLoop(0, 0, irx * 0.86, irz * 0.86, Math.min(irx * 0.36, irz * 0.72), segs);
+        parts.push({buf: rawHollowBasin(oBot, oTop, iTop, iBot, 0, yFloor, h, 0, 0), slot: 'ceramic'});
+        // Built-in underwater soaking seat bench on opposite end from drain
+        const seatSign = drainEnd === 'right' ? -1 : 1;
+        const sx0 = seatSign > 0 ? irx * 0.16 : -irx * 0.74;
+        const sx1 = seatSign > 0 ? irx * 0.74 : -irx * 0.16;
+        const seatH = Math.min(h * 0.44, yFloor + 0.28);
+        parts.push({
+          buf: rawBox(sx0, sx1, yFloor + 0.001, seatH, -irz * 0.62, irz * 0.62),
+          slot: 'ceramic',
+        });
+      } else if (style === 'corner') {
+        const clip = Math.min(rx, rz) * 0.75;
+        const iCr = Math.min(irx * 0.42, irz * 0.72);
+        const iTop = makePlanLoop(-rx * 0.08, -rz * 0.08, irx * 0.74, irz * 0.74, iCr * 0.7, segs);
+        const iBot = makePlanLoop(-rx * 0.08, -rz * 0.08, irx * 0.62, irz * 0.62, iCr * 0.58, segs);
+        const cornerPoly: [number, number][] = [
+          [rx, -rz],
+          [-rx, -rz],
+          [-rx, rz],
+          [rx - clip, rz],
+          [rx, rz - clip],
+        ];
+        const oLoop = sampleConvexPolyByAngles(cornerPoly, iTop.length);
+        parts.push({buf: rawHollowBasin(oLoop, oLoop, iTop, iBot, 0, yFloor, h, 0, 0), slot: 'ceramic'});
+      } else if (style === 'drop-in' || style === 'undermount') {
+        const oRect = makePlanLoop(0, 0, rx, rz, 0.008, segs);
+        const iCr = Math.min(irx * 0.45, irz * 0.88);
+        const iTop = makePlanLoop(0, 0, irx, irz, iCr, segs);
+        const iBot = makePlanLoop(0, 0, irx * 0.88, irz * 0.88, iCr * 0.85, segs);
+        const nMin = Math.min(oRect.length, iTop.length);
+        const yOuterBot = style === 'undermount' ? 0 : 0;
+        parts.push({
+          buf: rawHollowBasin(
+            oRect.slice(0, nMin),
+            oRect.slice(0, nMin),
+            iTop.slice(0, nMin),
+            iBot.slice(0, nMin),
+            yOuterBot,
+            yFloor,
+            h,
+            0,
+            0,
+          ),
+          slot: 'ceramic',
+        });
+        if (style === 'drop-in') {
+          // Proud upper deck surround lip (4 disjoint perimeter strips around outer rim)
+          const lip = 0.022;
+          const lipH = 0.018;
+          parts.push({buf: rawBox(-rx - lip, rx + lip, h + 0.0005, h + lipH, -rz - lip, -rz + rimW * 0.6), slot: 'countertop'});
+          parts.push({buf: rawBox(-rx - lip, rx + lip, h + 0.0005, h + lipH, rz - rimW * 0.6, rz + lip), slot: 'countertop'});
+          parts.push({buf: rawBox(-rx - lip, -rx + rimW * 0.6, h + 0.0005, h + lipH, -rz + rimW * 0.6 + 0.0005, rz - rimW * 0.6 - 0.0005), slot: 'countertop'});
+          parts.push({buf: rawBox(rx - rimW * 0.6, rx + lip, h + 0.0005, h + lipH, -rz + rimW * 0.6 + 0.0005, rz - rimW * 0.6 - 0.0005), slot: 'countertop'});
+        }
       } else {
+        // Alcove skirted tub
         const oRect = makePlanLoop(0, 0, rx, rz, 0.008, segs);
         const iCr = Math.min(irx * 0.45, irz * 0.88);
         const iTop = makePlanLoop(0, 0, irx, irz, iCr, segs);
@@ -4237,7 +5396,69 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           slot: 'ceramic',
         });
       }
+
+      // Optional fluted front apron relief (alcove / freestanding-rect)
+      if (opts.apronStyle === 'fluted' && (style === 'alcove' || style === 'freestanding-rect')) {
+        const fluteW = 0.026;
+        const count = clamp(Math.floor((len - 0.14) / (fluteW * 1.65)), 6, 42);
+        const span = len - 0.14;
+        const step = span / count;
+        for (let fi = 0; fi < count; fi++) {
+          const fx = -span * 0.5 + (fi + 0.5) * step;
+          parts.push({
+            buf: rawBox(fx - fluteW * 0.42, fx + fluteW * 0.42, 0.02, h - 0.03, rz + 0.001, rz + 0.011),
+            slot: 'ceramic',
+          });
+        }
+      }
+
+      // Drain strainer
       parts.push({buf: rawCylinder(drainX, yFloor + 0.0005, 0, 0.032, 0.032, 0.006, 16, 'y'), slot: 'metal'});
+
+      // Linear slotted overflow trim on inner tub wall
+      if (opts.overflow !== false) {
+        if (drainEnd === 'center') {
+          parts.push({
+            buf: rawBox(-0.042, 0.042, h - 0.11, h - 0.094, -irz + 0.008, -irz + 0.016),
+            slot: 'metal',
+          });
+        } else {
+          const ovX = (drainEnd === 'right' ? 1 : -1) * (irx - 0.018);
+          parts.push({
+            buf: rawBox(ovX - 0.005, ovX + 0.005, h - 0.11, h - 0.094, -0.042, 0.042),
+            slot: 'metal',
+          });
+        }
+      }
+
+      // Optional integrated tub filler faucet
+      if (opts.filler === 'floor-mount') {
+        const fx = drainEnd === 'center' ? 0 : drainX;
+        const fz = -rz - 0.14;
+        emitFaucetParts(parts, fx, 0, fz, {
+          style: 'floor-tub-filler',
+          height: Math.max(0.82, h + 0.28),
+          reach: 0.24,
+          handShower: true,
+        });
+      } else if (opts.filler === 'deck-mount') {
+        const fx = drainEnd === 'center' ? 0 : drainX;
+        const fz = -rz + rimW * 0.45;
+        emitFaucetParts(parts, fx, h + 0.002, fz, {
+          style: 'deck-tub-filler',
+          height: 0.18,
+          reach: 0.20,
+          handShower: true,
+        });
+      } else if (opts.filler === 'wall-mount') {
+        const fx = drainEnd === 'center' ? 0 : drainX;
+        emitFaucetParts(parts, fx, h + 0.18, -rz - 0.01, {
+          style: 'wall-mount',
+          reach: 0.22,
+          handles: 2,
+        });
+      }
+
       finishGeom(this, parts);
       const bb = this.boundingBox;
       if (bb) {
@@ -4253,87 +5474,435 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }
   }
 
-  // --- 6. ToiletGeometry ---
-  class ToiletGeometry extends BufferGeometryBase {
-    constructor(opts: ToiletOptions = {}) {
-      super();
-      const style = (opts.style ?? 'standard') as 'skirted' | 'standard';
-      const bowlShape = (opts.bowlShape ?? 'elongated') as 'elongated' | 'round';
-      const roughIn = num(opts.roughIn, 0.305, 0.22, 0.42);
-      const w = num(opts.width, 0.38, 0.32, 0.5);
-      const d = num(opts.depth, bowlShape === 'round' ? 0.65 : 0.71, 0.56, 0.82);
-      const seatH = num(opts.seatHeight, 0.42, 0.35, 0.5);
-      const tankH = num(opts.tankHeight, 0.78, seatH + 0.2, 0.98);
-      // Compact tank depth if user requests a 10" (0.254m) rough-in and didn't override tankDepth
-      const maxTankForRoughIn = Math.max(0.14, roughIn - 0.095);
-      const defTankD = Math.min(0.20, maxTankForRoughIn);
-      const tankD = num(opts.tankDepth, defTankD, 0.14, 0.26);
-      const segs = intNum(opts.segments, 24, 12, MAX_SEGS);
+  /** Emits toilet body + optional separate hinged lid parts (shared by `ToiletGeometry` & `createToiletGroup`). */
+  function emitToiletParts(
+    bodyParts: TaggedPart[],
+    lidParts: TaggedPart[] | null,
+    opts: ToiletOptions,
+  ): {
+    zWall: number;
+    roughIn: number;
+    hingeY: number;
+    hingeZ: number;
+    seatH: number;
+  } {
+    const mount: ToiletMount = opts.mount ?? 'floor';
+    const tank: ToiletTank = opts.tank ?? (mount === 'wall-hung' ? 'concealed' : 'two-piece');
+    const style: ToiletStyle = opts.style ?? (mount === 'wall-hung' || tank === 'tankless' ? 'skirted' : 'standard');
+    const bowlShape: ToiletBowlShape =
+      opts.bowlShape ?? (style === 'square-modern' || mount === 'wall-hung' ? 'd-shape' : 'elongated');
+    const flush: ToiletFlush =
+      opts.flush ??
+      (mount === 'wall-hung' || tank === 'concealed'
+        ? 'wall-plate-rect'
+        : tank === 'one-piece'
+          ? 'top-dual-button'
+          : tank === 'tankless'
+            ? 'sensor'
+            : tank === 'flushometer'
+              ? 'lever-right'
+              : 'lever-left');
+    const roughIn = num(opts.roughIn, 0.305, 0.22, 0.42);
+    const w = num(opts.width, 0.38, 0.32, 0.50);
+    const noExposedTank = mount === 'wall-hung' || tank === 'concealed' || tank === 'flushometer';
+    const defDepth = noExposedTank
+      ? bowlShape === 'round'
+        ? 0.50
+        : 0.55
+      : tank === 'tankless'
+        ? 0.67
+        : bowlShape === 'round'
+          ? 0.65
+          : 0.71;
+    const d = num(opts.depth, defDepth, 0.46, 0.82);
+    const defSeatH = opts.comfortHeight ? 0.45 : 0.42;
+    const seatH = num(opts.seatHeight, defSeatH, 0.35, 0.52);
+    const floorClear = mount === 'wall-hung' ? num(opts.floorClearance, 0.11, 0.04, 0.22) : 0;
+    const defTankH = tank === 'one-piece' ? seatH + 0.24 : 0.78;
+    const tankH = num(opts.tankHeight, defTankH, seatH + 0.16, 0.98);
+    const maxTankForRoughIn = Math.max(0.14, roughIn - 0.095);
+    const defTankD = noExposedTank ? 0.06 : tank === 'tankless' ? 0.15 : Math.min(0.20, maxTankForRoughIn);
+    const tankD = num(opts.tankDepth, defTankD, 0.04, 0.26);
+    const lidAngleDeg = lidParts ? 0 : num(opts.lidAngleDeg, 0, 0, 95);
+    const segs = intNum(opts.segments, 24, 12, MAX_SEGS);
 
-      // Finished wall sits 20mm behind tank at standard 12" (0.305m) rough-in; larger rough-in offsets fixture forward
-      const zWall = -d * 0.5 - 0.02;
-      const wallGap = Math.max(0.01, roughIn - (tankD + 0.085));
-      const zBack = zWall + wallGap;
-      const zTankFront = zBack + tankD;
-      const bowlLen = d - tankD;
-      const bowlCz = zTankFront + bowlLen * 0.48;
-      const bowlRx = w * 0.48;
-      const bowlRz = bowlLen * 0.52;
+    const zWall = -d * 0.5 - (mount === 'wall-hung' || tank === 'concealed' ? 0.002 : 0.02);
+    const wallGap =
+      mount === 'wall-hung' || tank === 'concealed'
+        ? 0.002
+        : Math.max(0.01, roughIn - (tankD + 0.085));
+    const zBack = zWall + wallGap;
+    const zTankFront = noExposedTank ? zBack + 0.04 : zBack + tankD;
+    const bowlLen = Math.max(0.36, d - (zTankFront - zBack));
+    const bowlCz = zTankFront + bowlLen * 0.48;
+    const bowlRx = w * 0.48;
+    const bowlRz = bowlLen * 0.52;
 
-      const parts: TaggedPart[] = [];
+    const makeBowlPlan = (cx: number, cz: number, rx: number, rz: number) => {
+      if (style === 'square-modern') {
+        return makePlanLoop(cx, cz, rx, rz, Math.min(rx, rz) * 0.22, segs);
+      }
+      if (bowlShape === 'd-shape') {
+        return makeDShapeLoop(cx, cz, rx, rz, segs);
+      }
+      return makePlanLoop(cx, cz, rx, rz, 0, segs);
+    };
 
-      const baseZ0 = style === 'skirted' ? zBack + 0.02 : zTankFront - 0.04;
-      const baseZ1 = style === 'skirted' ? bowlCz + bowlRz * 0.72 : bowlCz + bowlRz * 0.45;
-      const baseRx = style === 'skirted' ? bowlRx * 0.94 : bowlRx * 0.66;
+    // 1. Lower shroud / base
+    if (mount === 'wall-hung') {
+      // Cantilevered wall-hung shroud floating cleanly above `floorClear`
+      const sZ0 = zBack;
+      const sZ1 = bowlCz + bowlRz * 0.96;
+      const sCz = (sZ0 + sZ1) * 0.5;
+      const sRz = (sZ1 - sZ0) * 0.5;
+      const sBot = makeBowlPlan(0, sCz - sRz * 0.14, bowlRx * 0.72, sRz * 0.74);
+      const sTop = makeBowlPlan(0, sCz, bowlRx, sRz);
+      const sInTop = makeBowlPlan(0, bowlCz, bowlRx * 0.76, bowlRz * 0.76);
+      const sInBot = makeBowlPlan(0, bowlCz, bowlRx * 0.34, bowlRz * 0.36);
+      bodyParts.push({
+        buf: rawHollowBasin(sBot, sTop, sInTop, sInBot, floorClear, seatH - 0.14, seatH - 0.022, 0, bowlCz),
+        slot: 'ceramic',
+      });
+      // Clean wall mounting backplate flush to zWall
+      bodyParts.push({
+        buf: rawBox(-bowlRx * 0.85, bowlRx * 0.85, floorClear + 0.02, seatH - 0.026, zWall, zBack + 0.012),
+        slot: 'ceramic',
+      });
+    } else {
+      const baseZ0 = style === 'skirted' || style === 'square-modern' || tank === 'tankless' || tank === 'concealed'
+        ? zBack + 0.008
+        : zTankFront - 0.04;
+      const baseZ1 = style === 'skirted' || style === 'square-modern' || tank === 'tankless'
+        ? bowlCz + bowlRz * 0.80
+        : bowlCz + bowlRz * 0.45;
+      const baseRx = style === 'skirted' || style === 'square-modern' || tank === 'tankless'
+        ? bowlRx * 0.95
+        : bowlRx * 0.66;
       const baseCz = (baseZ0 + baseZ1) * 0.5;
       const baseRz = (baseZ1 - baseZ0) * 0.5;
-      const baseBot = makePlanLoop(0, baseCz, baseRx, baseRz, Math.min(baseRx, baseRz) * 0.65, segs);
-      const baseTop = makePlanLoop(0, baseCz, baseRx * 0.92, baseRz * 0.92, Math.min(baseRx, baseRz) * 0.6, segs);
-      const baseIn = makePlanLoop(0, baseCz, baseRx * 0.4, baseRz * 0.4, Math.min(baseRx, baseRz) * 0.25, segs);
-      parts.push({
+      const baseCr = style === 'square-modern' ? Math.min(baseRx, baseRz) * 0.2 : Math.min(baseRx, baseRz) * 0.65;
+      const baseBot = makePlanLoop(0, baseCz, baseRx, baseRz, baseCr, segs);
+      const baseTop = makePlanLoop(0, baseCz, baseRx * 0.94, baseRz * 0.94, baseCr * 0.9, segs);
+      const baseIn = makePlanLoop(0, baseCz, baseRx * 0.4, baseRz * 0.4, baseCr * 0.4, segs);
+      bodyParts.push({
         buf: rawHollowBasin(baseBot, baseTop, baseIn, baseIn, 0, seatH * 0.45, seatH - 0.12, 0, baseCz),
         slot: 'ceramic',
       });
 
-      const bBot = makePlanLoop(0, bowlCz, bowlRx * 0.68, bowlRz * 0.68, 0, segs);
-      const bTop = makePlanLoop(0, bowlCz, bowlRx, bowlRz, 0, segs);
-      const biTop = makePlanLoop(0, bowlCz, bowlRx * 0.76, bowlRz * 0.78, 0, segs);
-      const biBot = makePlanLoop(0, bowlCz, bowlRx * 0.35, bowlRz * 0.38, 0, segs);
-      parts.push({
+      const bBot = makeBowlPlan(0, bowlCz, bowlRx * 0.72, bowlRz * 0.72);
+      const bTop = makeBowlPlan(0, bowlCz, bowlRx, bowlRz);
+      const biTop = makeBowlPlan(0, bowlCz, bowlRx * 0.76, bowlRz * 0.78);
+      const biBot = makeBowlPlan(0, bowlCz, bowlRx * 0.35, bowlRz * 0.38);
+      bodyParts.push({
         buf: rawHollowBasin(bBot, bTop, biTop, biBot, seatH - 0.119, seatH - 0.095, seatH - 0.022, 0, bowlCz),
         slot: 'ceramic',
       });
+    }
 
-      const lidO = makePlanLoop(0, bowlCz, bowlRx * 0.98, bowlRz * 0.98, 0, segs);
-      const lidI = makePlanLoop(0, bowlCz, 0.02, 0.02, 0, segs);
-      parts.push({
-        buf: rawHollowBasin(lidO, lidO, lidI, lidI, seatH - 0.020, seatH - 0.002, seatH, 0, bowlCz),
+    // 2. Separate toilet seat ring + hinged lid (`'toilet_seat'` slot)
+    const seatO = makeBowlPlan(0, bowlCz, bowlRx * 0.98, bowlRz * 0.98);
+    const seatI = makeBowlPlan(0, bowlCz, bowlRx * 0.68, bowlRz * 0.70);
+    bodyParts.push({
+      buf: rawHollowBasin(seatO, seatO, seatI, seatI, seatH - 0.020, seatH - 0.012, seatH - 0.008, 0, bowlCz),
+      slot: 'toilet_seat',
+    });
+
+    const hingeY = seatH - 0.006;
+    const hingeZ = bowlCz - bowlRz * 0.88;
+    const lidO = makeBowlPlan(0, bowlCz, bowlRx * 0.98, bowlRz * 0.98);
+    const lidI = makeBowlPlan(0, bowlCz, 0.02, 0.02);
+    const lidBuf = rawHollowBasin(lidO, lidO, lidI, lidI, seatH - 0.007, seatH - 0.001, seatH + 0.004, 0, bowlCz);
+    if (lidParts) {
+      translateBuf(lidBuf, 0, -hingeY, -hingeZ);
+      lidParts.push({buf: lidBuf, slot: 'toilet_seat'});
+    } else {
+      if (lidAngleDeg > 0.5) {
+        rotateBufX(lidBuf, -(lidAngleDeg * PI) / 180, hingeY, hingeZ);
+      }
+      bodyParts.push({buf: lidBuf, slot: 'toilet_seat'});
+    }
+
+    // 3. Tank / Smart Cowl / Flushometer
+    const tankW = w * (style === 'square-modern' ? 0.96 : 1.02);
+    if (mount === 'floor' && (tank === 'two-piece' || tank === 'one-piece')) {
+      const yTank0 = tank === 'one-piece' ? 0.01 : seatH - 0.03;
+      bodyParts.push({
+        buf: rawBox(-tankW * 0.5, tankW * 0.5, yTank0, tankH - 0.025, zBack, zTankFront),
         slot: 'ceramic',
       });
-
-      const tankW = w * 1.02;
-      parts.push({
-        buf: rawBox(-tankW * 0.5, tankW * 0.5, seatH - 0.03, tankH - 0.025, zBack, zTankFront),
+      const lidOver = tank === 'one-piece' ? 0.003 : 0.01;
+      bodyParts.push({
+        buf: rawBox(-tankW * 0.5 - lidOver, tankW * 0.5 + lidOver, tankH - 0.024, tankH, zBack - lidOver * 0.8, zTankFront + lidOver * 0.8),
         slot: 'ceramic',
       });
-      parts.push({
-        buf: rawBox(-tankW * 0.5 - 0.01, tankW * 0.5 + 0.01, tankH - 0.024, tankH, zBack - 0.008, zTankFront + 0.008),
+    } else if (mount === 'floor' && tank === 'tankless') {
+      // Sleek low-profile smart / bidet monobody rear cowl (no upright tank)
+      const cowlH = seatH + 0.11;
+      bodyParts.push({
+        buf: rawBox(-w * 0.46, w * 0.46, seatH - 0.022, cowlH - 0.014, zBack, zTankFront + 0.04),
         slot: 'ceramic',
       });
+      bodyParts.push({
+        buf: rawBox(-w * 0.44, w * 0.44, cowlH - 0.013, cowlH, zBack + 0.006, zTankFront + 0.032),
+        slot: 'toilet_seat',
+      });
+      // Subtle metallic side bidet control bar
+      bodyParts.push({
+        buf: rawBox(w * 0.462, w * 0.478, seatH + 0.02, seatH + 0.05, zTankFront - 0.04, zTankFront + 0.08),
+        slot: 'metal',
+      });
+    } else if (mount === 'floor' && tank === 'flushometer') {
+      // Commercial chrome exposed flushometer valve & vacuum breaker
+      const pz = zBack + 0.05;
+      bodyParts.push({buf: rawCylinder(0, seatH - 0.02, pz, 0.022, 0.022, 0.05, 12, 'y'), slot: 'metal'});
+      bodyParts.push({buf: rawCylinder(0, seatH + 0.031, pz, 0.016, 0.016, 0.30, 12, 'y'), slot: 'metal'});
+      bodyParts.push({buf: rawCylinder(0, seatH + 0.332, pz, 0.036, 0.034, 0.08, 14, 'y'), slot: 'metal'});
+      // Wall supply arm + flange
+      bodyParts.push({buf: rawCylinder(0, seatH + 0.37, zWall + 0.002, 0.024, 0.024, 0.012, 12, 'z'), slot: 'metal'});
+      bodyParts.push({buf: rawCylinder(0, seatH + 0.37, zWall + 0.015, 0.014, 0.014, Math.max(0.03, pz - zWall - 0.02), 10, 'z'), slot: 'metal'});
+    }
 
-      const lx = -tankW * 0.5 + 0.05;
-      const ly = tankH - 0.075;
-      parts.push({buf: rawCylinder(lx, ly, zTankFront + 0.001, 0.01, 0.01, 0.018, 10, 'z'), slot: 'metal'});
-      parts.push({buf: rawBox(lx - 0.042, lx + 0.006, ly - 0.006, ly + 0.006, zTankFront + 0.019, zTankFront + 0.027), slot: 'metal'});
+    // 4. Flush actuator
+    const plateH = num(opts.plateHeight, 1.05, 0.70, 1.45);
+    const plateW = num(opts.plateWidth, 0.24, 0.14, 0.36);
+    const plateHD = num(opts.plateHeightDim, 0.15, 0.09, 0.24);
+    if (flush === 'lever-left' || flush === 'lever-right') {
+      if (tank === 'flushometer') {
+        const sgn = flush === 'lever-left' ? -1 : 1;
+        const pz = zBack + 0.05;
+        bodyParts.push({
+          buf: rawCylinder(sgn > 0 ? 0.036 : -0.116, seatH + 0.365, pz, 0.009, 0.009, 0.08, 10, 'x'),
+          slot: 'metal',
+        });
+      } else {
+        const sgn = flush === 'lever-left' ? -1 : 1;
+        const lx = sgn * (tankW * 0.5 - 0.05);
+        const ly = tankH - 0.075;
+        bodyParts.push({buf: rawCylinder(lx, ly, zTankFront + 0.001, 0.01, 0.01, 0.018, 10, 'z'), slot: 'metal'});
+        const armX0 = sgn < 0 ? lx - 0.042 : lx - 0.006;
+        const armX1 = sgn < 0 ? lx + 0.006 : lx + 0.042;
+        bodyParts.push({buf: rawBox(armX0, armX1, ly - 0.006, ly + 0.006, zTankFront + 0.019, zTankFront + 0.027), slot: 'metal'});
+      }
+    } else if (flush === 'top-dual-button') {
+      const bz = (zBack + zTankFront) * 0.5;
+      bodyParts.push({buf: rawCylinder(0, tankH + 0.0005, bz, 0.026, 0.026, 0.006, 16, 'y'), slot: 'metal'});
+      bodyParts.push({buf: rawBox(-0.018, -0.002, tankH + 0.007, tankH + 0.012, bz - 0.012, bz + 0.012), slot: 'metal'});
+      bodyParts.push({buf: rawBox(0.002, 0.018, tankH + 0.007, tankH + 0.012, bz - 0.012, bz + 0.012), slot: 'metal'});
+    } else if (flush === 'wall-plate-rect' || flush === 'wall-plate-round') {
+      const py0 = plateH - plateHD * 0.5;
+      const py1 = plateH + plateHD * 0.5;
+      bodyParts.push({buf: rawBox(-plateW * 0.5, plateW * 0.5, py0, py1, zWall + 0.001, zWall + 0.011), slot: 'metal'});
+      if (flush === 'wall-plate-round') {
+        const bigR = Math.min(plateW * 0.16, plateHD * 0.30);
+        const smR = bigR * 0.68;
+        bodyParts.push({buf: rawCylinder(-plateW * 0.16, plateH, zWall + 0.012, bigR, bigR, 0.007, 18, 'z'), slot: 'metal'});
+        bodyParts.push({buf: rawCylinder(plateW * 0.18, plateH, zWall + 0.012, smR, smR, 0.007, 16, 'z'), slot: 'metal'});
+      } else {
+        const bwBig = plateW * 0.36;
+        const bwSm = plateW * 0.22;
+        const bh = plateHD * 0.56;
+        bodyParts.push({buf: rawBox(-plateW * 0.38, -plateW * 0.38 + bwBig, plateH - bh * 0.5, plateH + bh * 0.5, zWall + 0.012, zWall + 0.018), slot: 'metal'});
+        bodyParts.push({buf: rawBox(plateW * 0.38 - bwSm, plateW * 0.38, plateH - bh * 0.5, plateH + bh * 0.5, zWall + 0.012, zWall + 0.018), slot: 'metal'});
+      }
+    } else if (flush === 'sensor') {
+      if (mount === 'wall-hung' || tank === 'concealed') {
+        bodyParts.push({buf: rawBox(-0.07, 0.07, plateH - 0.05, plateH + 0.05, zWall + 0.001, zWall + 0.010), slot: 'metal'});
+        bodyParts.push({buf: rawBox(-0.03, 0.03, plateH - 0.015, plateH + 0.015, zWall + 0.011, zWall + 0.014), slot: 'emissive'});
+      } else {
+        bodyParts.push({buf: rawBox(-0.025, 0.025, seatH + 0.085, seatH + 0.105, zTankFront + 0.041, zTankFront + 0.047), slot: 'metal'});
+      }
+    }
+
+    return {zWall, roughIn, hingeY, hingeZ, seatH};
+  }
+
+  // --- 6. ToiletGeometry ---
+  class ToiletGeometry extends BufferGeometryBase {
+    constructor(opts: ToiletOptions = {}) {
+      super();
+      const parts: TaggedPart[] = [];
+      const meta = emitToiletParts(parts, null, opts);
       finishGeom(this, parts);
       const bb = this.boundingBox;
       if (bb) {
         const yMid = (bb.min.y + bb.max.y) * 0.5;
         this.userData = this.userData || {};
-        this.userData.roughIn = roughIn;
+        this.userData.roughIn = meta.roughIn;
         this.userData.frames = {
-          back_bottom: {position: [0, bb.min.y, zWall], normal: [0, 0, -1], up: [0, 1, 0]},
-          drain: {position: [0, 0, zWall + roughIn], normal: [0, -1, 0], up: [0, 0, 1]},
+          back_bottom: {position: [0, bb.min.y, meta.zWall], normal: [0, 0, -1], up: [0, 1, 0]},
+          drain: {position: [0, 0, meta.zWall + meta.roughIn], normal: [0, -1, 0], up: [0, 0, 1]},
+          left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
+      }
+    }
+  }
+
+  // --- 6b. BathAccessoryGeometry ---
+  class BathAccessoryGeometry extends BufferGeometryBase {
+    constructor(opts: BathAccessoryOptions = {}) {
+      super();
+      const type: BathAccessoryType = opts.type ?? 'towel-bar';
+      const profile = opts.profile ?? 'round';
+      const segs = intNum(opts.segments, 14, 8, MAX_SEGS);
+      const defW =
+        type === 'towel-bar'
+          ? 0.60
+          : type === 'heated-towel-rail'
+            ? 0.55
+            : type === 'towel-ring'
+              ? 0.18
+              : type === 'tp-holder'
+                ? 0.16
+                : type === 'robe-hook'
+                  ? 0.05
+                  : type === 'grab-bar'
+                    ? 0.61
+                    : 0.50;
+      const defH = type === 'heated-towel-rail' ? 0.90 : type === 'towel-ring' ? 0.20 : 0.06;
+      const defProj =
+        type === 'floating-shelf'
+          ? 0.13
+          : type === 'heated-towel-rail'
+            ? 0.095
+            : type === 'grab-bar'
+              ? 0.076
+              : type === 'robe-hook'
+                ? 0.06
+                : 0.075;
+      const w = num(opts.width, defW, 0.04, 1.5);
+      const h = num(opts.height, defH, 0.04, 1.8);
+      const proj = num(opts.projection, defProj, 0.04, 0.30);
+
+      const parts: TaggedPart[] = [];
+      const emitFlange = (cx: number, cy: number, r = 0.024) => {
+        if (profile === 'square') {
+          parts.push({buf: rawBox(cx - r, cx + r, cy - r, cy + r, 0, 0.009), slot: 'metal'});
+        } else {
+          parts.push({buf: rawCylinder(cx, cy, 0, r, r, 0.009, segs, 'z'), slot: 'metal'});
+        }
+      };
+      const emitStandoff = (cx: number, cy: number, r = 0.009, len = proj - 0.01) => {
+        if (profile === 'square') {
+          parts.push({buf: rawBox(cx - r, cx + r, cy - r, cy + r, 0.01, 0.01 + len), slot: 'metal'});
+        } else {
+          parts.push({buf: rawCylinder(cx, cy, 0.01, r, r, len, segs, 'z'), slot: 'metal'});
+        }
+      };
+
+      if (type === 'towel-bar' || type === 'grab-bar') {
+        const barR = type === 'grab-bar' ? 0.016 : 0.009;
+        const flR = type === 'grab-bar' ? 0.038 : 0.024;
+        const postX = Math.max(0.05, w * 0.5 - 0.025);
+        for (const sx of [-1, 1]) {
+          emitFlange(sx * postX, 0, flR);
+          emitStandoff(sx * postX, 0, barR * 0.95, proj - barR - 0.01);
+        }
+        if (profile === 'square') {
+          parts.push({buf: rawBox(-w * 0.5, w * 0.5, -barR, barR, proj - barR, proj + barR), slot: 'metal'});
+        } else {
+          parts.push({buf: rawCylinder(-w * 0.5, 0, proj, barR, barR, w, segs, 'x'), slot: 'metal'});
+        }
+      } else if (type === 'heated-towel-rail') {
+        const railR = 0.014;
+        const rungR = 0.009;
+        const postX = w * 0.5 - railR;
+        const bars = intNum(opts.bars, 7, 3, 14);
+        // 4 wall mounts (top/bottom left/right)
+        for (const sx of [-1, 1]) {
+          for (const sy of [0.08, h - 0.08]) {
+            emitFlange(sx * postX, sy, 0.022);
+            emitStandoff(sx * postX, sy, 0.009, proj - railR - 0.01);
+          }
+          // Vertical heated manifolds
+          if (profile === 'square') {
+            parts.push({buf: rawBox(sx * postX - railR, sx * postX + railR, 0, h, proj - railR, proj + railR), slot: 'metal'});
+          } else {
+            parts.push({buf: rawCylinder(sx * postX, 0, proj, railR, railR, h, segs, 'y'), slot: 'metal'});
+          }
+        }
+        // Horizontal rungs
+        const innerSpan = Math.max(0.08, postX * 2 - railR * 2 - 0.002);
+        for (let bi = 0; bi < bars; bi++) {
+          const ry = 0.06 + ((h - 0.12) * bi) / Math.max(1, bars - 1);
+          if (profile === 'square') {
+            parts.push({buf: rawBox(-innerSpan * 0.5, innerSpan * 0.5, ry - rungR, ry + rungR, proj - rungR, proj + rungR), slot: 'metal'});
+          } else {
+            parts.push({buf: rawCylinder(-innerSpan * 0.5, ry, proj, rungR, rungR, innerSpan, segs, 'x'), slot: 'metal'});
+          }
+        }
+      } else if (type === 'towel-ring') {
+        const ringR = Math.min(w, h) * 0.5;
+        emitFlange(0, ringR, 0.024);
+        emitStandoff(0, ringR, 0.009, proj - 0.018);
+        if (profile === 'square') {
+          const t = 0.008;
+          const x0 = -w * 0.5,
+            x1 = w * 0.5;
+          const y0 = -ringR,
+            y1 = ringR - 0.012;
+          parts.push({buf: rawBox(x0, x1, y0, y0 + t * 2, proj - t, proj + t), slot: 'metal'});
+          parts.push({buf: rawBox(x0, x0 + t * 2, y0 + t * 2 + 0.0005, y1, proj - t, proj + t), slot: 'metal'});
+          parts.push({buf: rawBox(x1 - t * 2, x1, y0 + t * 2 + 0.0005, y1, proj - t, proj + t), slot: 'metal'});
+          parts.push({buf: rawBox(x0, x1, y1 + 0.0005, y1 + t * 2, proj - t, proj + t), slot: 'metal'});
+        } else {
+          // Open C-loop tucked cleanly behind top standoff to stay strictly manifold
+          const pts: [number, number, number][] = [];
+          const nPts = 20;
+          const a0 = PI * 0.5 + 0.18;
+          const span = TAU - 0.36;
+          for (let i = 0; i <= nPts; i++) {
+            const a = a0 + (i / nPts) * span;
+            pts.push([Math.cos(a) * ringR, Math.sin(a) * ringR, proj]);
+          }
+          parts.push({buf: rawTube(pts, 0.007, 10), slot: 'metal'});
+        }
+      } else if (type === 'tp-holder') {
+        const barR = 0.008;
+        const postX = -w * 0.5 + 0.018;
+        emitFlange(postX, 0, 0.024);
+        emitStandoff(postX, 0, barR, Math.max(0.01, proj - barR - 0.011));
+        if (profile === 'square') {
+          parts.push({buf: rawBox(postX - barR, w * 0.5, -barR, barR, proj - barR, proj + barR), slot: 'metal'});
+          parts.push({buf: rawBox(w * 0.5 - barR * 2, w * 0.5, barR + 0.0005, barR + 0.018, proj - barR, proj + barR), slot: 'metal'});
+        } else {
+          parts.push({buf: rawCylinder(postX - barR, 0, proj, barR, barR, w - 0.01, segs, 'x'), slot: 'metal'});
+          parts.push({buf: rawCylinder(w * 0.5 - 0.008, barR, proj, barR * 0.9, barR * 0.9, 0.018, 10, 'y'), slot: 'metal'});
+        }
+      } else if (type === 'robe-hook') {
+        emitFlange(0, 0, 0.022);
+        emitStandoff(0, 0, 0.009, Math.max(0.01, proj - 0.019));
+        if (profile === 'square') {
+          parts.push({buf: rawBox(-0.009, 0.009, -0.009, 0.026, proj - 0.008, proj + 0.006), slot: 'metal'});
+        } else {
+          parts.push({buf: rawCylinder(0, -0.004, proj, 0.01, 0.01, 0.028, segs, 'y'), slot: 'metal'});
+        }
+      } else {
+        // 'floating-shelf'
+        const shelfSlot = opts.shelfSlot ?? 'glass';
+        const shT = shelfSlot === 'glass' ? 0.010 : 0.024;
+        const brkX = Math.max(0.06, w * 0.38);
+        for (const sx of [-1, 1]) {
+          emitFlange(sx * brkX, -0.018, 0.018);
+          parts.push({buf: rawBox(sx * brkX - 0.012, sx * brkX + 0.012, -shT - 0.014, -0.0005, 0.01, proj * 0.72), slot: 'metal'});
+        }
+        parts.push({buf: rawBox(-w * 0.5, w * 0.5, 0, shT, 0.006, proj), slot: shelfSlot});
+        // Slender metal front guard rail
+        const railY = shT + 0.032;
+        for (const sx of [-1, 1]) {
+          parts.push({buf: rawCylinder(sx * (w * 0.5 - 0.02), shT + 0.0005, proj - 0.012, 0.004, 0.004, 0.032, 8, 'y'), slot: 'metal'});
+        }
+        parts.push({buf: rawCylinder(-w * 0.5 + 0.016, railY, proj - 0.012, 0.004, 0.004, w - 0.032, 8, 'x'), slot: 'metal'});
+      }
+
+      finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        const yMid = (bb.min.y + bb.max.y) * 0.5;
+        this.userData = this.userData || {};
+        this.userData.frames = {
+          back_bottom: {position: [0, bb.min.y, 0], normal: [0, 0, -1], up: [0, 1, 0]},
           left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
           right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
           top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
@@ -5254,6 +6823,346 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     return root;
   }
 
+  // --- 12. Interactive Toilet Rig (`createToiletGroup`) ---
+  let toiletSeq = 0;
+  function createToiletGroup(
+    options: ToiletGroupOptions = {},
+    materialSpec?: unknown,
+    // tslint:disable-next-line:no-any
+  ): any {
+    const Group = threeNs.Group;
+    const Mesh = threeNs.Mesh;
+    if (typeof Group !== 'function' || typeof Mesh !== 'function') {
+      throw new TypeError('THREE.Interior.createToiletGroup needs THREE.Group and THREE.Mesh');
+    }
+    const opts: ToiletGroupOptions = options && typeof options === 'object' ? options : {};
+    const tName =
+      typeof opts.name === 'string' && opts.name.trim()
+        ? opts.name.trim().slice(0, 64)
+        : `Toilet${++toiletSeq}`;
+    const duration = num(opts.duration, 0.45, 0.05, 5);
+    const openDeg = num(opts.lidOpenAngleDeg, 88, 30, 100);
+
+    const resolveGroupMat = (g: any): unknown => {
+      if (materialSpec === undefined || materialSpec === null) return materials(g);
+      if (typeof materialSpec === 'string') return createMaterial(materialSpec);
+      if (isMaterialInstance(materialSpec) || Array.isArray(materialSpec)) return materialSpec;
+      if (typeof materialSpec === 'object') return materials(g, materialSpec as InteriorMaterialSlotMap);
+      return materialSpec;
+    };
+
+    const bodyParts: TaggedPart[] = [];
+    const lidParts: TaggedPart[] = [];
+    const meta = emitToiletParts(bodyParts, lidParts, opts);
+
+    const root = new Group();
+    root.name = tName;
+
+    const bodyG = new BufferGeometryBase();
+    finishGeom(bodyG, bodyParts);
+    const bodyMesh = new Mesh(bodyG, resolveGroupMat(bodyG));
+    bodyMesh.name = `${tName}_body`;
+    root.add(bodyMesh);
+
+    const lidGroup = new Group();
+    lidGroup.name = `${tName}_lid`;
+    const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
+    lidGroup.position.set(0, r6(meta.hingeY), r6(meta.hingeZ));
+    const half = (-openDeg * PI) / 360;
+    lidGroup.userData.xr = {interact: 'door'};
+    lidGroup.userData.interactivity = {
+      onSelect: [
+        {
+          action: 'toggleTransform',
+          property: 'rotation',
+          to: [r6(Math.sin(half)), 0, 0, r6(Math.cos(half))],
+          duration,
+        },
+      ],
+    };
+    const lidG = new BufferGeometryBase();
+    finishGeom(lidG, lidParts);
+    const lidMesh = new Mesh(lidG, resolveGroupMat(lidG));
+    lidMesh.name = `${tName}_lid_mesh`;
+    lidGroup.add(lidMesh);
+    root.add(lidGroup);
+    root.userData.toilet = {
+      roughIn: meta.roughIn,
+      seatHeight: meta.seatH,
+      lidName: lidGroup.name,
+      lidOpenAngleDeg: openDeg,
+    };
+    return root;
+  }
+
+  // --- 13. Interactive Vanity Rig (`createVanityGroup`) ---
+  let vanitySeq = 0;
+  function createVanityGroup(
+    options: VanityGroupOptions = {},
+    materialSpec?: unknown,
+    // tslint:disable-next-line:no-any
+  ): any {
+    const Group = threeNs.Group;
+    const Mesh = threeNs.Mesh;
+    if (typeof Group !== 'function' || typeof Mesh !== 'function') {
+      throw new TypeError('THREE.Interior.createVanityGroup needs THREE.Group and THREE.Mesh');
+    }
+    const opts: VanityGroupOptions = options && typeof options === 'object' ? options : {};
+    const vName =
+      typeof opts.name === 'string' && opts.name.trim()
+        ? opts.name.trim().slice(0, 64)
+        : `Vanity${++vanitySeq}`;
+    const basins = intNum(opts.basins, (opts.width ?? 1.22) >= 1.45 ? 2 : 1, 1, 2) as 1 | 2;
+    const w = num(opts.width, basins === 2 ? 1.52 : 0.91, 0.45, 2.6);
+    const h = num(opts.height, 0.86, 0.65, 1.05);
+    const d = num(opts.depth, 0.56, 0.36, 0.72);
+    const mounting = (opts.mounting ?? 'floor') as 'floor' | 'floating' | 'legs' | 'console';
+    const clearance = mounting === 'floating' ? num(opts.mountClearance, 0.22, 0.08, 0.45) : 0;
+    const ctThick = num(opts.countertop?.thickness, 0.032, 0.015, 0.14);
+    const cabH = Math.max(0.28, h - clearance - ctThick);
+    const duration = num(opts.duration, 0.45, 0.05, 5);
+    const openDeg = num(opts.doorOpenAngleDeg, 95, 30, 135);
+    const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
+
+    const resolveGroupMat = (g: any): unknown => {
+      if (materialSpec === undefined || materialSpec === null) return materials(g);
+      if (typeof materialSpec === 'string') return createMaterial(materialSpec);
+      if (isMaterialInstance(materialSpec) || Array.isArray(materialSpec)) return materialSpec;
+      if (typeof materialSpec === 'object') return materials(g, materialSpec as InteriorMaterialSlotMap);
+      return materialSpec;
+    };
+
+    const root = new Group();
+    root.name = vName;
+    const staticParts: TaggedPart[] = [];
+
+    if (mounting === 'console') {
+      emitVanityConsoleBase(staticParts, w, d, cabH, opts);
+    } else {
+      const fronts = resolveVanityFronts(opts, basins, w, cabH, mounting);
+      const baseStyle: CabinetBaseStyle =
+        mounting === 'floating' ? 'none' : mounting === 'legs' ? 'tapered-legs' : 'toe-kick';
+      const cab = createCabinetGroup(
+        {
+          name: `${vName}_base`,
+          type: mounting === 'floating' ? 'floating' : 'base',
+          width: w,
+          height: cabH,
+          depth: d,
+          mountClearance: clearance,
+          baseStyle,
+          toeKickHeight: mounting === 'floating' ? 0 : num(opts.toeKickHeight, 0.102, 0, cabH * 0.35),
+          legHeight: mounting === 'legs' ? num(opts.legHeight, 0.15, 0.06, 0.30) : undefined,
+          doorStyle: opts.doorStyle ?? (mounting === 'floating' ? 'slab' : 'shaker'),
+          stilesWidth: opts.stilesWidth,
+          hardware: opts.hardware ?? 'bar',
+          doorHardware: opts.doorHardware,
+          drawerHardware: opts.drawerHardware,
+          knobShape: opts.knobShape,
+          barProfile: opts.barProfile,
+          hardwareLength: opts.hardwareLength,
+          construction: opts.construction,
+          overlay: opts.overlay,
+          endPanels: opts.endPanels,
+          fronts,
+          countertop: false,
+          duration,
+          drawerExtension: opts.drawerExtension,
+          doorOpenAngleDeg: openDeg,
+          linkedDoors: opts.linkedDoors,
+        },
+        materialSpec,
+      );
+      root.add(cab);
+    }
+
+    const mo: VanityMirrorOptions | null =
+      opts.mirror ? (typeof opts.mirror === 'object' ? opts.mirror : {}) : null;
+    const isInteractiveMedCab = Boolean(mo && mo.medicineCabinet);
+    const upperMeta = emitVanityUpperParts(staticParts, opts, w, d, clearance + cabH, basins, isInteractiveMedCab);
+
+    const medCabDoors: string[] = [];
+    if (isInteractiveMedCab && mo) {
+      // Build real open-front medicine cabinet carcass + interior shelves + hinged interactive mirror door(s)
+      const mGap = num(mo.gap, 0.14, 0.04, 0.5);
+      const mH = num(mo.height, 0.86, 0.35, 1.6);
+      const mD = num(mo.depth, 0.12, 0.08, 0.22);
+      const mY0 = upperMeta.yCtTop + upperMeta.bsH + mGap;
+      const mFrame = mo.frame ?? 'thin-metal';
+      const mCount = intNum(mo.count, 1, 1, 2);
+      const zWall = -d * 0.5 + 0.002;
+      const pairXs = mCount === 2 ? (basins === 2 ? upperMeta.basinXs : [-w * 0.25, w * 0.25]) : [0];
+      const singleW =
+        mCount === 2
+          ? num(mo.width, w * 0.43, 0.28, w * 0.48)
+          : num(mo.width, w * 0.94, 0.30, w * 1.05);
+      const bt = 0.014;
+      const sep = 0.0005;
+      for (let mi = 0; mi < pairXs.length; mi++) {
+        const mx = pairXs[mi];
+        const x0 = mx - singleW * 0.5,
+          x1 = mx + singleW * 0.5;
+        const cabZ1 = zWall + mD - 0.018;
+        if (mo.backlit) {
+          staticParts.push({
+            buf: rawBox(x0 + 0.015, x1 - 0.015, mY0 + 0.015, mY0 + mH - 0.015, zWall, zWall + 0.008),
+            slot: 'emissive',
+          });
+        }
+        // Hollow medicine cabinet box (sides, top, bottom, back, 2 interior glass shelves)
+        const cz0 = mo.backlit ? zWall + 0.009 : zWall;
+        staticParts.push({buf: rawBox(x0, x0 + bt, mY0, mY0 + mH, cz0, cabZ1), slot: 'cabinet_box'});
+        staticParts.push({buf: rawBox(x1 - bt, x1, mY0, mY0 + mH, cz0, cabZ1), slot: 'cabinet_box'});
+        staticParts.push({buf: rawBox(x0 + bt + sep, x1 - bt - sep, mY0, mY0 + bt, cz0, cabZ1), slot: 'cabinet_box'});
+        staticParts.push({buf: rawBox(x0 + bt + sep, x1 - bt - sep, mY0 + mH - bt, mY0 + mH, cz0, cabZ1), slot: 'cabinet_box'});
+        staticParts.push({buf: rawBox(x0 + bt + sep, x1 - bt - sep, mY0 + bt + sep, mY0 + mH - bt - sep, cz0, cz0 + bt), slot: 'cabinet_box'});
+        for (const frac of [0.33, 0.67]) {
+          const sy = mY0 + bt + (mH - bt * 2) * frac;
+          staticParts.push({buf: rawBox(x0 + bt + sep, x1 - bt - sep, sy - 0.004, sy + 0.004, cz0 + bt + sep, cabZ1 - 0.006), slot: 'glass'});
+        }
+        // Hinged mirror door leaf
+        const rightHinged = mi % 2 === 1;
+        const hingeX = r6(rightHinged ? x1 - 0.002 : x0 + 0.002);
+        const hingeZ = r6(cabZ1 + 0.002);
+        const dParts: TaggedPart[] = [];
+        if (mFrame !== 'none') {
+          const fw = mFrame === 'wood' ? 0.026 : 0.012;
+          dParts.push({
+            buf: rawBox(x0 - hingeX, x1 - hingeX, mY0, mY0 + mH, 0, 0.012),
+            slot: mFrame === 'wood' ? 'cabinet_front' : 'mirror_frame',
+          });
+          dParts.push({
+            buf: rawBox(x0 - hingeX + fw, x1 - hingeX - fw, mY0 + fw, mY0 + mH - fw, 0.013, 0.018),
+            slot: 'glass',
+          });
+        } else {
+          dParts.push({buf: rawBox(x0 - hingeX, x1 - hingeX, mY0, mY0 + mH, 0, 0.015), slot: 'glass'});
+        }
+        const doorName = `${vName}_mirrorDoor${mi}`;
+        const doorG = new BufferGeometryBase();
+        finishGeom(doorG, dParts);
+        const doorGroup = new Group();
+        doorGroup.name = doorName;
+        doorGroup.position.set(hingeX, 0, hingeZ);
+        const swingDeg = rightHinged ? openDeg : -openDeg;
+        const half = (swingDeg * PI) / 360;
+        doorGroup.userData.xr = {interact: 'door'};
+        doorGroup.userData.interactivity = {
+          onSelect: [
+            {
+              action: 'toggleTransform',
+              property: 'rotation',
+              to: [0, r6(Math.sin(half)), 0, r6(Math.cos(half))],
+              duration,
+            },
+          ],
+        };
+        const dMesh = new Mesh(doorG, resolveGroupMat(doorG));
+        dMesh.name = `${doorName}_mesh`;
+        doorGroup.add(dMesh);
+        root.add(doorGroup);
+        medCabDoors.push(doorName);
+      }
+    }
+
+    if (staticParts.length > 0) {
+      const g = new BufferGeometryBase();
+      finishGeom(g, staticParts);
+      const topMesh = new Mesh(g, resolveGroupMat(g));
+      topMesh.name = `${vName}_top`;
+      root.add(topMesh);
+    }
+    root.userData.vanity = {width: w, height: h, depth: d, basins, medicineCabinetDoors: medCabDoors};
+    return root;
+  }
+
+  // --- 14. Interactive Shower Enclosure Rig (`createShowerGroup`) ---
+  let showerSeq = 0;
+  function createShowerGroup(
+    options: ShowerGroupOptions = {},
+    materialSpec?: unknown,
+    // tslint:disable-next-line:no-any
+  ): any {
+    const Group = threeNs.Group;
+    const Mesh = threeNs.Mesh;
+    if (typeof Group !== 'function' || typeof Mesh !== 'function') {
+      throw new TypeError('THREE.Interior.createShowerGroup needs THREE.Group and THREE.Mesh');
+    }
+    const opts: ShowerGroupOptions = options && typeof options === 'object' ? options : {};
+    const sName =
+      typeof opts.name === 'string' && opts.name.trim()
+        ? opts.name.trim().slice(0, 64)
+        : `Shower${++showerSeq}`;
+    const duration = num(opts.duration, 0.55, 0.05, 5);
+    const openDeg = num(opts.doorOpenAngleDeg, 88, 30, 125);
+    const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
+
+    const resolveGroupMat = (g: any): unknown => {
+      if (materialSpec === undefined || materialSpec === null) return materials(g);
+      if (typeof materialSpec === 'string') return createMaterial(materialSpec);
+      if (isMaterialInstance(materialSpec) || Array.isArray(materialSpec)) return materialSpec;
+      if (typeof materialSpec === 'object') return materials(g, materialSpec as InteriorMaterialSlotMap);
+      return materialSpec;
+    };
+
+    const staticParts: TaggedPart[] = [];
+    const doorParts: TaggedPart[] = [];
+    const meta = emitShowerStaticAndDoor(staticParts, doorParts, opts);
+
+    const root = new Group();
+    root.name = sName;
+
+    const staticG = new BufferGeometryBase();
+    finishGeom(staticG, staticParts);
+    const staticMesh = new Mesh(staticG, resolveGroupMat(staticG));
+    staticMesh.name = `${sName}_enclosure`;
+    root.add(staticMesh);
+
+    if (doorParts.length > 0 && meta.doorKind !== 'none') {
+      const doorG = new BufferGeometryBase();
+      finishGeom(doorG, doorParts);
+      const doorGroup = new Group();
+      doorGroup.name = `${sName}_door`;
+      doorGroup.position.set(r6(meta.pivot[0]), r6(meta.pivot[1]), r6(meta.pivot[2]));
+      doorGroup.userData.xr = {interact: 'door'};
+      if (meta.doorKind === 'sliding' || meta.doorKind === 'bypass-double') {
+        const dx = r6(meta.doorKind === 'bypass-double' ? -Math.abs(meta.slideDist) : meta.slideDist);
+        doorGroup.userData.interactivity = {
+          onSelect: [
+            {
+              action: 'toggleTransform',
+              property: 'translation',
+              to: [dx, 0, 0],
+              duration,
+            },
+          ],
+        };
+      } else {
+        const half = (-openDeg * PI) / 360;
+        doorGroup.userData.interactivity = {
+          onSelect: [
+            {
+              action: 'toggleTransform',
+              property: 'rotation',
+              to: [0, r6(Math.sin(half)), 0, r6(Math.cos(half))],
+              duration,
+            },
+          ],
+        };
+      }
+      const doorMesh = new Mesh(doorG, resolveGroupMat(doorG));
+      doorMesh.name = `${sName}_door_mesh`;
+      doorGroup.add(doorMesh);
+      root.add(doorGroup);
+    }
+
+    root.userData.shower = {
+      doorType: meta.doorKind,
+      doorName: doorParts.length > 0 && meta.doorKind !== 'none' ? `${sName}_door` : null,
+    };
+    return root;
+  }
+
   const Interior = {
     MAX_INT_MODULES: MAX_MODS,
     MAX_INT_FRONTS: MAX_FRONTS,
@@ -5266,6 +7175,9 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     standardClearances,
     createCabinetGroup,
     createCabinetRunGroup,
+    createToiletGroup,
+    createVanityGroup,
+    createShowerGroup,
     CabinetGeometry,
     CabinetRunGeometry,
     CountertopGeometry,
@@ -5273,6 +7185,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     ShowerEnclosureGeometry,
     TubGeometry,
     ToiletGeometry,
+    BathAccessoryGeometry,
     SinkGeometry,
     FaucetGeometry,
     FinishZoneGeometry,
@@ -5286,6 +7199,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     ShowerEnclosureGeometry,
     TubGeometry,
     ToiletGeometry,
+    BathAccessoryGeometry,
     SinkGeometry,
     FaucetGeometry,
     FinishZoneGeometry,
