@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (172 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (173 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 172 | 0 | 0 |
-| iOS / visionOS | 146 | 0 | 26 |
-| Android | 146 | 0 | 26 |
+| Web | 173 | 0 | 0 |
+| iOS / visionOS | 146 | 0 | 27 |
+| Android | 146 | 0 | 27 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -46,6 +46,8 @@ None — all tracked features have full cross-platform parity.
 | `attr:section-cap-color.ios` | Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md). |
 | `bundle:three-live-r3f.min.js.android` | React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React. |
 | `bundle:three-live-r3f.min.js.ios` | React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React. |
+| `bundle:three-live-sandbox-ai.min.js.android` | Web-only AI editing session for three-live/sandbox hosts; native platforms run the same edit protocol through the compiler's AI edit path (ThreeEngine.aiCall). |
+| `bundle:three-live-sandbox-ai.min.js.ios` | Web-only AI editing session for three-live/sandbox hosts; native platforms run the same edit protocol through the compiler's AI edit path (ThreeEngine.aiCall). |
 | `bundle:three-live-sandbox-edits.min.js.android` | Web-only opt-in node editing for three-live/sandbox hosts; native platforms edit scenes with the native SceneEditor (subtree GLB splicing). |
 | `bundle:three-live-sandbox-edits.min.js.ios` | Web-only opt-in node editing for three-live/sandbox hosts; native platforms edit scenes with the native SceneEditor (subtree GLB splicing). |
 | `bundle:three-live-sandbox-engine.min.js.android` | Web Worker build of the headless authoring engine; native platforms embed the same engine in the Boa compiler (three-live-compiler-bundle). |

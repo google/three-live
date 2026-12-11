@@ -170,6 +170,11 @@
       "import": "./dist/three-live-sandbox-edits.js",
       "require": "./dist/three-live-sandbox-edits.cjs"
     },
+    "./sandbox/ai": {
+      "types": "./dist/three-live-sandbox-ai.d.ts",
+      "import": "./dist/three-live-sandbox-ai.js",
+      "require": "./dist/three-live-sandbox-ai.cjs"
+    },
     "./r3f": {
       "types": "./dist/three-live-r3f.d.ts",
       "import": "./dist/three-live-r3f.js",

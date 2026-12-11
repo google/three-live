@@ -157,6 +157,11 @@
       "import": "./three-live/dist/three-live-sandbox-edits.js",
       "require": "./three-live/dist/three-live-sandbox-edits.cjs"
     },
+    "./sandbox/ai": {
+      "types": "./three-live/dist/three-live-sandbox-ai.d.ts",
+      "import": "./three-live/dist/three-live-sandbox-ai.js",
+      "require": "./three-live/dist/three-live-sandbox-ai.cjs"
+    },
     "./r3f": {
       "types": "./three-live/dist/three-live-r3f.d.ts",
       "import": "./three-live/dist/three-live-r3f.js",

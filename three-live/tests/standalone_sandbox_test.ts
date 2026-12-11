@@ -19,6 +19,7 @@ import vm from 'node:vm';
 import * as THREE from 'three';
 
 import {createR3FAdapter} from '../src/r3f';
+import {createAIEditableSession} from '../src/sandbox-ai';
 import {editSandboxedNode} from '../src/sandbox-edits';
 import {
   buildSandboxWorkerSource,
@@ -725,6 +726,74 @@ async function run() {
     assert.ok(some.lights.some((l: any) => l instanceof THREE.DirectionalLight && l.castShadow));
     assert.ok(some.lights.some((l: any) => l instanceof THREE.PointLight));
     some.dispose();
+  }
+
+  // -------------------------------------------------------------------------
+  // 10. AI editing session over the sandbox (no <three-live>)
+  // -------------------------------------------------------------------------
+  {
+    const replies: string[] = [
+      // Turn 1: broken script -> rejected by the sandbox, triggers a repair.
+      '```js\nconst m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), ;\n```',
+      // Turn 2 (repair): valid SEARCH/REPLACE edit.
+      '<<<<<<< SEARCH\ncolor: 0x3366ff\n=======\ncolor: 0xff3300\n>>>>>>> REPLACE',
+    ];
+    const prompts: string[] = [];
+    const provider = {
+      async complete({messages}: {messages: readonly {content: unknown}[]}) {
+        prompts.push(String(messages[messages.length - 1].content));
+        return replies.shift() ?? '';
+      },
+    };
+    const swaps: Array<[string | null, string | null]> = [];
+    const events: string[] = [];
+    const session = createAIEditableSession({
+      sandbox,
+      THREE,
+      provider,
+      onScene: (next, prev) =>
+        swaps.push([
+          prev ? prev.nodesByName.get('Cube').material.color.getHexString() : null,
+          next.nodesByName.get('Cube').material.color.getHexString(),
+        ]),
+      onEvent: (type) => events.push(type),
+    });
+    await assert.rejects(session.editScene('make it red'), /load\(source\)/);
+    const base = `
+      const cube = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({ color: 0x3366ff }),
+      );
+      cube.name = 'Cube';
+      scene.add(cube);
+    `;
+    const first = await session.load(base);
+    session.selection = ['Cube'];
+    const res = await session.editScene('make the cube red');
+    assert.equal(res.applied, true, res.error);
+    assert.equal(res.repairs, 1);
+    assert.ok(prompts[0].includes('The user selected the mesh named "Cube"'));
+    assert.ok(prompts[1].includes('rejected by the Three-Live sandbox'));
+    assert.ok(session.source.includes('0xff3300'));
+    assert.deepEqual(events, ['three-live-edit-start', 'three-live-edit']);
+    assert.equal(swaps.length, 2);
+    assert.notEqual(swaps[1][1], swaps[0][1], 'edited scene has a new color');
+    // The replaced scene was disposed after onScene.
+    assert.equal(first.scene.children.length, 0);
+    assert.ok(await session.undoEdit());
+    assert.ok(session.source.includes('0x3366ff'));
+    assert.equal(swaps.length, 3);
+    assert.equal(swaps[2][1], swaps[0][1]);
+    assert.equal(await session.undoEdit(), false);
+    // A reply that never compiles leaves the scene untouched.
+    replies.push('```js\nthrow new Error("nope");\n```', '```js\nthrow new Error("still nope");\n```');
+    const shown = session.scene;
+    const bad = await session.editScene('break it');
+    assert.equal(bad.applied, false);
+    assert.ok(bad.error?.includes('still nope'));
+    assert.equal(session.scene, shown);
+    session.dispose();
+    assert.equal(session.scene, null);
   }
 
   sandbox.dispose();

@@ -248,6 +248,7 @@ function writeSandboxDeclarations(tlDist, fallbackDts) {
       path.join(THREE_LIVE_DIR, 'src/sandbox.ts'),
       path.join(THREE_LIVE_DIR, 'src/r3f.ts'),
       path.join(THREE_LIVE_DIR, 'src/sandbox-edits.ts'),
+      path.join(THREE_LIVE_DIR, 'src/sandbox-ai.ts'),
       '--declaration', '--emitDeclarationOnly', '--skipLibCheck',
       '--target', 'es2020', '--module', 'esnext',
       '--moduleResolution', 'bundler', '--lib', 'es2022,dom',
@@ -260,6 +261,7 @@ function writeSandboxDeclarations(tlDist, fallbackDts) {
     ['three-live-sandbox.d.ts', 'sandbox'],
     ['three-live-r3f.d.ts', 'r3f'],
     ['three-live-sandbox-edits.d.ts', 'sandbox-edits'],
+    ['three-live-sandbox-ai.d.ts', 'sandbox-ai'],
   ]) {
     const emitted = path.join(typesDir, `${mod}.d.ts`);
     fs.writeFileSync(
@@ -736,6 +738,7 @@ function buildThreeLive() {
     ['src/sandbox.ts', 'three-live-sandbox', 'ThreeLiveSandbox'],
     ['src/r3f.ts', 'three-live-r3f', 'ThreeLiveR3F'],
     ['src/sandbox-edits.ts', 'three-live-sandbox-edits', 'ThreeLiveSandboxEdits'],
+    ['src/sandbox-ai.ts', 'three-live-sandbox-ai', 'ThreeLiveSandboxAI'],
   ]) {
     for (const [format, ext] of [['esm', 'js'], ['cjs', 'cjs'], ['iife', 'min.js']]) {
       buildTarget({
@@ -1136,6 +1139,7 @@ function buildThreeLive() {
     'three-live-sandbox.min.js',
     'three-live-r3f.min.js',
     'three-live-sandbox-edits.min.js',
+    'three-live-sandbox-ai.min.js',
     'three-live-sandbox-engine.min.js',
   ]) {
     fs.copyFileSync(path.join(tlDist, name), path.join(DIST_DIR, name));
@@ -1554,6 +1558,7 @@ function reportSizes() {
     {name: 'three-live-sandbox.min.js', budgetKb: '25'},
     {name: 'three-live-r3f.min.js', budgetKb: '26'},
     {name: 'three-live-sandbox-edits.min.js', budgetKb: '11'},
+    {name: 'three-live-sandbox-ai.min.js', budgetKb: '8'},
     {name: 'three-live-sandbox-engine.min.js', budgetKb: '140'},
     {name: 'three-live-walkthrough.min.js', budgetKb: '14'},
     {name: 'three-live-lighting.min.js', budgetKb: '18'},
