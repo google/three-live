@@ -1,0 +1,54 @@
+[
+  {
+    "id": "M1",
+    "category": "mechanical",
+    "title": "Reduced 3-Gear Gearbox",
+    "fixture": "evals/fixtures/m1_gearbox.js",
+    "prompt": "Build a 3-gear meshing gearbox (16T, 24T, 32T) using THREE.Mechanical.SpurGearGeometry and gearMeshDistance, with shafts, bearings, housing plate, M8x25 bolts, explode offsets, layers, and gear-ratio animation.",
+    "expectedNodes": [
+      "M1_Gear_Input_16T",
+      "M1_Gear_Idler_24T",
+      "M1_Gear_Output_32T",
+      "M1_Shaft_0",
+      "M1_Bearing_0",
+      "M1_HousingPlate",
+      "M1_Bolt_0"
+    ]
+  },
+  {
+    "id": "N1",
+    "category": "interior",
+    "title": "Reduced Kitchen with Island and Variants",
+    "fixture": "evals/fixtures/n1_kitchen.js",
+    "prompt": "Build a kitchen with a wall cabinet run, tall pantry, sink, gooseneck faucet, tile backsplash, interactive island cabinet (drawers + doors), Oak/MatteWhite KHR_materials_variants, and named bookmarks.",
+    "expectedNodes": [
+      "N1_WallCabinetRun",
+      "N1_TallPantry",
+      "N1_KitchenSink",
+      "N1_KitchenFaucet",
+      "N1_Backsplash",
+      "N1_IslandCab_drawer0",
+      "N1_IslandCab_door0"
+    ]
+  },
+  {
+    "id": "A1",
+    "category": "architecture",
+    "title": "Sanitized Multi-Storey Example House with 4 Stair Types",
+    "fixture": "evals/fixtures/a1_house.js",
+    "prompt": "Build a sanitized multi-storey house with WallNetworkGeometry, ground and upper SlabGeometry (with stairwell cutout), gable RoofGeometry, U-shape, L-shape, winder-l, and spiral+topLanding StaircaseGeometry, interactive door/window/elevator rigs, layers, and camera bookmarks.",
+    "expectedNodes": [
+      "A1_GroundSlab",
+      "A1_UpperSlab",
+      "A1_GroundWalls",
+      "A1_Roof",
+      "A1_Stair_U",
+      "A1_Stair_L",
+      "A1_Stair_Winder",
+      "A1_Stair_Spiral",
+      "A1_EntryDoor_leaf0",
+      "A1_LivingWindow_sash0",
+      "A1_HouseLift_cab"
+    ]
+  }
+]
