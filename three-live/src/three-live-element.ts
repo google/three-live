@@ -678,7 +678,17 @@ export class ThreeLiveElement extends BaseElement {
 
       case 'selected-mesh':
         // Removing the attribute clears the highlight too.
-        v?.setSelectedMesh(newVal ?? '');
+        v?.setSelectedMesh?.(newVal ?? '');
+        v?.render?.();
+        break;
+
+      case 'bloom':
+      case 'bloom-threshold':
+      case 'bloom-radius':
+      case 'outline':
+      case 'outline-selected':
+      case 'outline-color':
+        v?.render?.();
         break;
 
       case 'exposure':
