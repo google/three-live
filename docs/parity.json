@@ -3675,6 +3675,25 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/AssetResolverTest.kt"
         }
       }
+    },
+    {
+      "id": "feature:irradiance-bake",
+      "category": "runtime",
+      "name": "One-bounce diffuse and emissive vertex irradiance bake (AOBaker bounce: true)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/irradiance_bake_n9_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/IrradianceBakeN9Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/IrradianceBakeN9Test.kt"
+        }
+      }
     }
   ],
   "exceptions": {

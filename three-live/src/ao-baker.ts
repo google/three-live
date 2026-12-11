@@ -57,6 +57,18 @@ export interface AOBakeOptions {
   includeDynamic?: boolean;
   /** Output target (`'vertex'` writes standard glTF `COLOR_0`). */
   target?: 'vertex';
+  /** Enable 1-bounce diffuse + emissive indirect irradiance bake (default `false`). */
+  bounce?: boolean;
+  /** Strength multiplier for 1-bounce diffuse/emissive fill (`0..2`, default `0.75`). */
+  bounceIntensity?: number;
+  /** Direction vector toward the direct sun light (normalized automatically). */
+  sunDirection?: readonly [number, number, number];
+  /** Linear RGB color of direct sunlight for 1-bounce diffuse fill (default `[1, 0.96, 0.88]`). */
+  sunColor?: readonly [number, number, number];
+  /** Linear RGB color of sky fill on unoccluded hemisphere rays (default `[0.45, 0.62, 0.85]`). */
+  skyColor?: readonly [number, number, number];
+  /** Multiplier applied to emissive surface bounce radiance (`0..4`, default `1.0`). */
+  emissiveBoost?: number;
 }
 
 /** Diagnostic receipt returned by `AOBaker.bake(scene, options)`. */
@@ -67,6 +79,12 @@ export interface AOBakeResult {
   readonly subdividedMeshes: number;
   readonly usedNativeKernel: boolean;
   readonly averageAO: number;
+  /** Wall-clock bake duration in milliseconds. */
+  readonly bakeMs?: number;
+  /** Whether 1-bounce diffuse/emissive irradiance was enabled. */
+  readonly bounceEnabled?: boolean;
+  /** Mean RGB 1-bounce indirect irradiance across baked vertices when `bounce: true`. */
+  readonly averageIrradiance?: [number, number, number];
 }
 
 /**
@@ -891,13 +909,13 @@ export function installAOBakerExtension(
       const useInv = Number.isFinite(det) && Math.abs(det) > 1e-10;
       const invD = useInv ? 1 / det : 1;
       const n00 = useInv ? b00 * invD : a00;
-      const n01 = useInv ? (a02 * a21 - a01 * a22) * invD : a01;
-      const n02 = useInv ? (a01 * a12 - a02 * a11) * invD : a02;
-      const n10 = useInv ? b01 * invD : a10;
+      const n01 = useInv ? b01 * invD : a01;
+      const n02 = useInv ? b02 * invD : a02;
+      const n10 = useInv ? (a02 * a21 - a01 * a22) * invD : a10;
       const n11 = useInv ? (a00 * a22 - a02 * a20) * invD : a11;
-      const n12 = useInv ? (a02 * a10 - a00 * a12) * invD : a12;
-      const n20 = useInv ? b02 * invD : a20;
-      const n21 = useInv ? (a01 * a20 - a00 * a21) * invD : a21;
+      const n12 = useInv ? (a01 * a20 - a00 * a21) * invD : a12;
+      const n20 = useInv ? (a01 * a12 - a02 * a11) * invD : a20;
+      const n21 = useInv ? (a02 * a10 - a00 * a12) * invD : a21;
       const n22 = useInv ? (a00 * a11 - a01 * a10) * invD : a22;
       const srcN = normAttr.array as ArrayLike<number>;
       for (let i = 0; i < vCount; i++) {
@@ -959,12 +977,497 @@ export function installAOBakerExtension(
   }
 
   /**
-   * Bakes static ambient occlusion across all visible meshes in `scene` into
-   * standard glTF `COLOR_0` vertex colors (preserving any existing colors and
-   * setting `material.vertexColors = true` so GLB & USDZ export preserves AO).
+   * Computes deterministic per-vertex AO + 1-bounce diffuse & emissive irradiance.
+   */
+  function computeVertexIrradiance(
+    occPos: Float32Array,
+    occIdx: Uint32Array,
+    triAlbedo: Float32Array,
+    triEmissive: Float32Array,
+    queryPos: Float32Array,
+    queryNorm: Float32Array,
+    samples = 32,
+    radius = 0.6,
+    bias?: number,
+    sunDir: readonly [number, number, number] = [0.45, 0.82, 0.35],
+    sunColor: readonly [number, number, number] = [1.0, 0.96, 0.88],
+    skyColor: readonly [number, number, number] = [0.45, 0.62, 0.85],
+    bounceIntensity = 0.75,
+    emissiveBoost = 1.0,
+    maxTriangles?: number,
+  ): {ao: Float32Array; irradiance: Float32Array; usedNative: boolean} {
+    const qCount = Math.min(
+      Math.floor(queryPos.length / 3),
+      Math.floor(queryNorm.length / 3),
+    );
+    const aoOut = new Float32Array(qCount);
+    const irrOut = new Float32Array(qCount * 3);
+    aoOut.fill(1);
+    for (let q = 0; q < qCount; q++) {
+      irrOut[q * 3] = Math.max(0, skyColor[0]);
+      irrOut[q * 3 + 1] = Math.max(0, skyColor[1]);
+      irrOut[q * 3 + 2] = Math.max(0, skyColor[2]);
+    }
+    if (qCount === 0 || occPos.length < 9 || occIdx.length < 3) {
+      return {ao: aoOut, irradiance: irrOut, usedNative: false};
+    }
+
+    const sCount = Math.round(clampNum(samples, 4, 128, 32));
+    const rad = clampNum(radius, 0.05, 10, 0.6);
+    const rayBias = clampNum(bias, 1e-5, rad * 0.25, Math.max(0.002, rad * 0.01));
+    const bInt = clampNum(bounceIntensity, 0, 2, 0.75);
+    const eBoost = clampNum(emissiveBoost, 0, 4, 1.0);
+    const sLen = Math.hypot(sunDir[0], sunDir[1], sunDir[2]);
+    const sdx = sLen > 1e-6 ? sunDir[0] / sLen : 0.45;
+    const sdy = sLen > 1e-6 ? sunDir[1] / sLen : 0.82;
+    const sdz = sLen > 1e-6 ? sunDir[2] / sLen : 0.35;
+    const scr = Math.max(0, Number(sunColor[0]) || 0);
+    const scg = Math.max(0, Number(sunColor[1]) || 0);
+    const scb = Math.max(0, Number(sunColor[2]) || 0);
+    const skyR = Math.max(0, Number(skyColor[0]) || 0);
+    const skyG = Math.max(0, Number(skyColor[1]) || 0);
+    const skyB = Math.max(0, Number(skyColor[2]) || 0);
+
+    // Native Rust kernel fast path when available inside Boa (Android/iOS/CLI).
+    const g =
+      typeof globalThis !== 'undefined'
+        ? (globalThis as Record<string, unknown>)
+        : {};
+    const nativeFn = g['__three_live_native_irradiance_bake__'];
+    if (typeof nativeFn === 'function') {
+      try {
+        const params = new Float32Array([
+          sdx, sdy, sdz, scr, scg, scb, skyR, skyG, skyB, bInt, eBoost,
+        ]);
+        const packed = (
+          nativeFn as (
+            a: Float32Array,
+            b: Uint32Array,
+            c: Float32Array,
+            d: Float32Array,
+            e: Float32Array,
+            f: Float32Array,
+            g: number,
+            h: number,
+            i: number,
+            j: Float32Array,
+          ) => Float32Array
+        )(
+          occPos,
+          occIdx,
+          triAlbedo,
+          triEmissive,
+          queryPos,
+          queryNorm,
+          sCount,
+          rad,
+          rayBias,
+          params,
+        );
+        if (packed && packed.length >= qCount * 4) {
+          for (let q = 0; q < qCount; q++) {
+            aoOut[q] = packed[q * 4];
+            irrOut[q * 3] = packed[q * 4 + 1];
+            irrOut[q * 3 + 1] = packed[q * 4 + 2];
+            irrOut[q * 3 + 2] = packed[q * 4 + 3];
+          }
+          return {ao: aoOut, irradiance: irrOut, usedNative: true};
+        }
+      } catch {
+        // Fall through to pure-TS raycaster.
+      }
+    }
+
+    const triCap = allowTrustedLimits
+      ? Math.round(clampNum(maxTriangles, 1, MAX_TRUSTED_TRIS, MAX_TRIS))
+      : Math.round(clampNum(maxTriangles, 1, MAX_TRIS, MAX_TRIS));
+    const vCount = Math.floor(occPos.length / 3);
+    const rawTris = Math.min(Math.floor(occIdx.length / 3), triCap);
+
+    const v0x = new Float32Array(rawTris);
+    const v0y = new Float32Array(rawTris);
+    const v0z = new Float32Array(rawTris);
+    const e1x = new Float32Array(rawTris);
+    const e1y = new Float32Array(rawTris);
+    const e1z = new Float32Array(rawTris);
+    const e2x = new Float32Array(rawTris);
+    const e2y = new Float32Array(rawTris);
+    const e2z = new Float32Array(rawTris);
+    const tRadR = new Float32Array(rawTris);
+    const tRadG = new Float32Array(rawTris);
+    const tRadB = new Float32Array(rawTris);
+    const tMinX = new Float32Array(rawTris);
+    const tMinY = new Float32Array(rawTris);
+    const tMinZ = new Float32Array(rawTris);
+    const tMaxX = new Float32Array(rawTris);
+    const tMaxY = new Float32Array(rawTris);
+    const tMaxZ = new Float32Array(rawTris);
+    const tCenX = new Float32Array(rawTris);
+    const tCenY = new Float32Array(rawTris);
+    const tCenZ = new Float32Array(rawTris);
+
+    let triCount = 0;
+    for (let t = 0; t < rawTris; t++) {
+      const i0 = occIdx[t * 3];
+      const i1 = occIdx[t * 3 + 1];
+      const i2 = occIdx[t * 3 + 2];
+      if (i0 >= vCount || i1 >= vCount || i2 >= vCount) continue;
+      const x0 = occPos[i0 * 3];
+      const y0 = occPos[i0 * 3 + 1];
+      const z0 = occPos[i0 * 3 + 2];
+      const x1 = occPos[i1 * 3];
+      const y1 = occPos[i1 * 3 + 1];
+      const z1 = occPos[i1 * 3 + 2];
+      const x2 = occPos[i2 * 3];
+      const y2 = occPos[i2 * 3 + 1];
+      const z2 = occPos[i2 * 3 + 2];
+      if (
+        !Number.isFinite(x0 + y0 + z0 + x1 + y1 + z1 + x2 + y2 + z2)
+      ) {
+        continue;
+      }
+      const ax = x1 - x0;
+      const ay = y1 - y0;
+      const az = z1 - z0;
+      const bx = x2 - x0;
+      const by = y2 - y0;
+      const bz = z2 - z0;
+      const nx = ay * bz - az * by;
+      const ny = az * bx - ax * bz;
+      const nz = ax * by - ay * bx;
+      const nlen = Math.hypot(nx, ny, nz);
+      if (nlen <= 1e-10) continue;
+      const ndotl = Math.min(
+        1,
+        Math.abs((nx * sdx + ny * sdy + nz * sdz) / nlen),
+      );
+      const ar = t * 3 + 2 < triAlbedo.length ? clampNum(triAlbedo[t * 3], 0, 1, 0.8) : 0.8;
+      const ag = t * 3 + 2 < triAlbedo.length ? clampNum(triAlbedo[t * 3 + 1], 0, 1, 0.8) : 0.8;
+      const ab = t * 3 + 2 < triAlbedo.length ? clampNum(triAlbedo[t * 3 + 2], 0, 1, 0.8) : 0.8;
+      const er = t * 3 + 2 < triEmissive.length ? Math.max(0, triEmissive[t * 3]) : 0;
+      const eg = t * 3 + 2 < triEmissive.length ? Math.max(0, triEmissive[t * 3 + 1]) : 0;
+      const eb = t * 3 + 2 < triEmissive.length ? Math.max(0, triEmissive[t * 3 + 2]) : 0;
+
+      const k = triCount++;
+      v0x[k] = x0;
+      v0y[k] = y0;
+      v0z[k] = z0;
+      e1x[k] = ax;
+      e1y[k] = ay;
+      e1z[k] = az;
+      e2x[k] = bx;
+      e2y[k] = by;
+      e2z[k] = bz;
+      tRadR[k] = er * eBoost + ar * scr * ndotl;
+      tRadG[k] = eg * eBoost + ag * scg * ndotl;
+      tRadB[k] = eb * eBoost + ab * scb * ndotl;
+      tMinX[k] = Math.min(x0, x1, x2);
+      tMinY[k] = Math.min(y0, y1, y2);
+      tMinZ[k] = Math.min(z0, z1, z2);
+      tMaxX[k] = Math.max(x0, x1, x2);
+      tMaxY[k] = Math.max(y0, y1, y2);
+      tMaxZ[k] = Math.max(z0, z1, z2);
+      tCenX[k] = (x0 + x1 + x2) / 3;
+      tCenY[k] = (y0 + y1 + y2) / 3;
+      tCenZ[k] = (z0 + z1 + z2) / 3;
+    }
+
+    if (triCount === 0) return {ao: aoOut, irradiance: irrOut, usedNative: false};
+
+    const order = new Uint32Array(triCount);
+    for (let i = 0; i < triCount; i++) order[i] = i;
+    const maxNodes = Math.max(2, triCount * 2);
+    const nodeBounds = new Float32Array(maxNodes * 6);
+    const nodeLeftFirst = new Uint32Array(maxNodes);
+    const nodeTriCount = new Uint32Array(maxNodes);
+    let nodeCount = 1;
+
+    const bStackNode = new Int32Array(MAX_DEPTH * 4);
+    const bStackStart = new Int32Array(MAX_DEPTH * 4);
+    const bStackCount = new Int32Array(MAX_DEPTH * 4);
+    const bStackDepth = new Int32Array(MAX_DEPTH * 4);
+    let bSp = 0;
+    bStackNode[0] = 0;
+    bStackStart[0] = 0;
+    bStackCount[0] = triCount;
+    bStackDepth[0] = 0;
+    bSp = 1;
+
+    const binCnt = new Int32Array(BINS);
+    const binMinX = new Float32Array(BINS);
+    const binMinY = new Float32Array(BINS);
+    const binMinZ = new Float32Array(BINS);
+    const binMaxX = new Float32Array(BINS);
+    const binMaxY = new Float32Array(BINS);
+    const binMaxZ = new Float32Array(BINS);
+
+    while (bSp > 0) {
+      bSp--;
+      const ni = bStackNode[bSp];
+      const start = bStackStart[bSp];
+      const cnt = bStackCount[bSp];
+      const depth = bStackDepth[bSp];
+      let mnX = 1e30, mnY = 1e30, mnZ = 1e30;
+      let mxX = -1e30, mxY = -1e30, mxZ = -1e30;
+      let cMnX = 1e30, cMnY = 1e30, cMnZ = 1e30;
+      let cMxX = -1e30, cMxY = -1e30, cMxZ = -1e30;
+      for (let i = start; i < start + cnt; i++) {
+        const ti = order[i];
+        if (tMinX[ti] < mnX) mnX = tMinX[ti];
+        if (tMinY[ti] < mnY) mnY = tMinY[ti];
+        if (tMinZ[ti] < mnZ) mnZ = tMinZ[ti];
+        if (tMaxX[ti] > mxX) mxX = tMaxX[ti];
+        if (tMaxY[ti] > mxY) mxY = tMaxY[ti];
+        if (tMaxZ[ti] > mxZ) mxZ = tMaxZ[ti];
+        if (tCenX[ti] < cMnX) cMnX = tCenX[ti];
+        if (tCenY[ti] < cMnY) cMnY = tCenY[ti];
+        if (tCenZ[ti] < cMnZ) cMnZ = tCenZ[ti];
+        if (tCenX[ti] > cMxX) cMxX = tCenX[ti];
+        if (tCenY[ti] > cMxY) cMxY = tCenY[ti];
+        if (tCenZ[ti] > cMxZ) cMxZ = tCenZ[ti];
+      }
+      const bo = ni * 6;
+      nodeBounds[bo] = mnX;
+      nodeBounds[bo + 1] = mnY;
+      nodeBounds[bo + 2] = mnZ;
+      nodeBounds[bo + 3] = mxX;
+      nodeBounds[bo + 4] = mxY;
+      nodeBounds[bo + 5] = mxZ;
+
+      if (cnt <= LEAF_TRIS || depth >= MAX_DEPTH || nodeCount + 2 >= maxNodes) {
+        nodeLeftFirst[ni] = start;
+        nodeTriCount[ni] = cnt;
+        continue;
+      }
+      let bestAxis = 0;
+      let bestSplit = 0;
+      let bestCost = 1e30;
+      for (let axis = 0; axis < 3; axis++) {
+        const cMn = axis === 0 ? cMnX : axis === 1 ? cMnY : cMnZ;
+        const cMx = axis === 0 ? cMxX : axis === 1 ? cMxY : cMxZ;
+        const ext = cMx - cMn;
+        if (ext < 1e-6) continue;
+        const invExt = BINS / ext;
+        binCnt.fill(0);
+        binMinX.fill(1e30); binMinY.fill(1e30); binMinZ.fill(1e30);
+        binMaxX.fill(-1e30); binMaxY.fill(-1e30); binMaxZ.fill(-1e30);
+        const cenArr = axis === 0 ? tCenX : axis === 1 ? tCenY : tCenZ;
+        for (let i = start; i < start + cnt; i++) {
+          const ti = order[i];
+          let b = Math.floor((cenArr[ti] - cMn) * invExt);
+          if (b < 0) b = 0;
+          else if (b >= BINS) b = BINS - 1;
+          binCnt[b]++;
+          if (tMinX[ti] < binMinX[b]) binMinX[b] = tMinX[ti];
+          if (tMinY[ti] < binMinY[b]) binMinY[b] = tMinY[ti];
+          if (tMinZ[ti] < binMinZ[b]) binMinZ[b] = tMinZ[ti];
+          if (tMaxX[ti] > binMaxX[b]) binMaxX[b] = tMaxX[ti];
+          if (tMaxY[ti] > binMaxY[b]) binMaxY[b] = tMaxY[ti];
+          if (tMaxZ[ti] > binMaxZ[b]) binMaxZ[b] = tMaxZ[ti];
+        }
+        for (let s = 1; s < BINS; s++) {
+          let lc = 0, lmnX = 1e30, lmnY = 1e30, lmnZ = 1e30, lmxX = -1e30, lmxY = -1e30, lmxZ = -1e30;
+          for (let b = 0; b < s; b++) {
+            lc += binCnt[b];
+            if (binMinX[b] < lmnX) lmnX = binMinX[b];
+            if (binMinY[b] < lmnY) lmnY = binMinY[b];
+            if (binMinZ[b] < lmnZ) lmnZ = binMinZ[b];
+            if (binMaxX[b] > lmxX) lmxX = binMaxX[b];
+            if (binMaxY[b] > lmxY) lmxY = binMaxY[b];
+            if (binMaxZ[b] > lmxZ) lmxZ = binMaxZ[b];
+          }
+          const rc = cnt - lc;
+          if (lc === 0 || rc === 0) continue;
+          let rmnX = 1e30, rmnY = 1e30, rmnZ = 1e30, rmxX = -1e30, rmxY = -1e30, rmxZ = -1e30;
+          for (let b = s; b < BINS; b++) {
+            if (binMinX[b] < rmnX) rmnX = binMinX[b];
+            if (binMinY[b] < rmnY) rmnY = binMinY[b];
+            if (binMinZ[b] < rmnZ) rmnZ = binMinZ[b];
+            if (binMaxX[b] > rmxX) rmxX = binMaxX[b];
+            if (binMaxY[b] > rmxY) rmxY = binMaxY[b];
+            if (binMaxZ[b] > rmxZ) rmxZ = binMaxZ[b];
+          }
+          const la =
+            Math.max(0, lmxX - lmnX) * Math.max(0, lmxY - lmnY) +
+            Math.max(0, lmxY - lmnY) * Math.max(0, lmxZ - lmnZ) +
+            Math.max(0, lmxZ - lmnZ) * Math.max(0, lmxX - lmnX);
+          const ra =
+            Math.max(0, rmxX - rmnX) * Math.max(0, rmxY - rmnY) +
+            Math.max(0, rmxY - rmnY) * Math.max(0, rmxZ - rmnZ) +
+            Math.max(0, rmxZ - rmnZ) * Math.max(0, rmxX - rmnX);
+          const cost = lc * la + rc * ra;
+          if (cost < bestCost) {
+            bestCost = cost;
+            bestAxis = axis;
+            bestSplit = cMn + s * (ext / BINS);
+          }
+        }
+      }
+      const cenArr = bestAxis === 0 ? tCenX : bestAxis === 1 ? tCenY : tCenZ;
+      let mid = start;
+      let right = start + cnt;
+      while (mid < right) {
+        if (cenArr[order[mid]] < bestSplit) {
+          mid++;
+        } else {
+          right--;
+          const tmp = order[mid];
+          order[mid] = order[right];
+          order[right] = tmp;
+        }
+      }
+      if (mid === start || mid === start + cnt) mid = start + (cnt >> 1);
+      const li = nodeCount;
+      nodeCount += 2;
+      nodeLeftFirst[ni] = li;
+      nodeTriCount[ni] = 0;
+      bStackNode[bSp] = li + 1; bStackStart[bSp] = mid; bStackCount[bSp] = start + cnt - mid; bStackDepth[bSp] = depth + 1; bSp++;
+      bStackNode[bSp] = li; bStackStart[bSp] = start; bStackCount[bSp] = mid - start; bStackDepth[bSp] = depth + 1; bSp++;
+    }
+
+    const hemiU = new Float32Array(sCount);
+    const hemiV = new Float32Array(sCount);
+    for (let s = 0; s < sCount; s++) {
+      hemiU[s] = halton(s + 1, 2);
+      hemiV[s] = halton(s + 1, 3);
+    }
+
+    const invRad = 1 / rad;
+    const invS = 1 / sCount;
+    const tStack = new Int32Array(64);
+
+    for (let q = 0; q < qCount; q++) {
+      const px = queryPos[q * 3];
+      const py = queryPos[q * 3 + 1];
+      const pz = queryPos[q * 3 + 2];
+      let nx = queryNorm[q * 3];
+      let ny = queryNorm[q * 3 + 1];
+      let nz = queryNorm[q * 3 + 2];
+      const nlen = Math.hypot(nx, ny, nz);
+      if (!Number.isFinite(px + py + pz) || !Number.isFinite(nlen) || nlen < 1e-6) {
+        continue;
+      }
+      nx /= nlen; ny /= nlen; nz /= nlen;
+
+      const sign = nz >= 0 ? 1 : -1;
+      const a = -1 / (sign + nz);
+      const b = nx * ny * a;
+      const b1x = 1 + sign * nx * nx * a, b1y = sign * b, b1z = -sign * nx;
+      const b2x = b, b2y = sign + ny * ny * a, b2z = -ny;
+
+      const ox = px + nx * rayBias;
+      const oy = py + ny * rayBias;
+      const oz = pz + nz * rayBias;
+
+      const ju = (q * 0.754877666) % 1;
+      const jv = (q * 0.569840291) % 1;
+
+      let occSum = 0;
+      let irR = 0, irG = 0, irB = 0;
+
+      for (let s = 0; s < sCount; s++) {
+        const u1 = (hemiU[s] + ju) % 1;
+        const u2 = (hemiV[s] + jv) % 1;
+        const r = Math.sqrt(u1);
+        const phi = TWO_PI * u2;
+        const lx = r * Math.cos(phi);
+        const ly = r * Math.sin(phi);
+        const lz = Math.sqrt(Math.max(0, 1 - u1));
+
+        const dx = b1x * lx + b2x * ly + nx * lz;
+        const dy = b1y * lx + b2y * ly + ny * lz;
+        const dz = b1z * lx + b2z * ly + nz * lz;
+
+        const invX = Math.abs(dx) > 1e-12 ? 1 / dx : 1e12;
+        const invY = Math.abs(dy) > 1e-12 ? 1 / dy : 1e12;
+        const invZ = Math.abs(dz) > 1e-12 ? 1 / dz : 1e12;
+
+        let bestT = rad;
+        let bestTri = -1;
+
+        if (aabbDist(nodeBounds, 0, ox, oy, oz, invX, invY, invZ, 1e-5, bestT) < bestT) {
+          let sp = 1;
+          tStack[0] = 0;
+          while (sp > 0) {
+            const ni = tStack[--sp];
+            const tc = nodeTriCount[ni];
+            if (tc > 0) {
+              const first = nodeLeftFirst[ni];
+              for (let j = first; j < first + tc; j++) {
+                const ti = order[j];
+                const pxT = dy * e2z[ti] - dz * e2y[ti];
+                const pyT = dz * e2x[ti] - dx * e2z[ti];
+                const pzT = dx * e2y[ti] - dy * e2x[ti];
+                const det = e1x[ti] * pxT + e1y[ti] * pyT + e1z[ti] * pzT;
+                if (Math.abs(det) < EPS) continue;
+                const invDet = 1 / det;
+                const tx = ox - v0x[ti];
+                const ty = oy - v0y[ti];
+                const tz = oz - v0z[ti];
+                const u = (tx * pxT + ty * pyT + tz * pzT) * invDet;
+                if (u < 0 || u > 1) continue;
+                const qx = ty * e1z[ti] - tz * e1y[ti];
+                const qy = tz * e1x[ti] - tx * e1z[ti];
+                const qz = tx * e1y[ti] - ty * e1x[ti];
+                const v = (dx * qx + dy * qy + dz * qz) * invDet;
+                if (v < 0 || u + v > 1) continue;
+                const t = (e2x[ti] * qx + e2y[ti] * qy + e2z[ti] * qz) * invDet;
+                if (t > 1e-5 && t < bestT) {
+                  bestT = t;
+                  bestTri = ti;
+                }
+              }
+            } else {
+              const li = nodeLeftFirst[ni];
+              const ri = li + 1;
+              const dl = aabbDist(nodeBounds, li * 6, ox, oy, oz, invX, invY, invZ, 1e-5, bestT);
+              const dr = aabbDist(nodeBounds, ri * 6, ox, oy, oz, invX, invY, invZ, 1e-5, bestT);
+              if (dl < bestT && dr < bestT) {
+                if (dl < dr) {
+                  if (sp + 2 <= tStack.length) { tStack[sp++] = ri; tStack[sp++] = li; }
+                } else {
+                  if (sp + 2 <= tStack.length) { tStack[sp++] = li; tStack[sp++] = ri; }
+                }
+              } else if (dl < bestT && sp < tStack.length) {
+                tStack[sp++] = li;
+              } else if (dr < bestT && sp < tStack.length) {
+                tStack[sp++] = ri;
+              }
+            }
+          }
+        }
+
+        if (bestTri >= 0) {
+          const ratio = bestT * invRad;
+          const weight = 1 - ratio * ratio;
+          occSum += weight;
+          irR += tRadR[bestTri] * weight * bInt;
+          irG += tRadG[bestTri] * weight * bInt;
+          irB += tRadB[bestTri] * weight * bInt;
+        } else {
+          irR += skyR;
+          irG += skyG;
+          irB += skyB;
+        }
+      }
+
+      aoOut[q] = Math.max(0, Math.min(1, 1 - occSum * invS));
+      irrOut[q * 3] = Math.max(0, irR * invS);
+      irrOut[q * 3 + 1] = Math.max(0, irG * invS);
+      irrOut[q * 3 + 2] = Math.max(0, irB * invS);
+    }
+
+    return {ao: aoOut, irradiance: irrOut, usedNative: false};
+  }
+
+  /**
+   * Bakes ambient occlusion (and optional 1-bounce diffuse + emissive irradiance)
+   * into every static mesh in `scene`.
    */
   // tslint:disable-next-line:no-any Dynamic Scene across realms.
   function bakeSceneAO(scene: any, options: AOBakeOptions = {}): AOBakeResult {
+    const t0 = Date.now();
+    const bounce = Boolean(options?.bounce);
     if (!scene) {
       return {
         meshCount: 0,
@@ -973,6 +1476,8 @@ export function installAOBakerExtension(
         subdividedMeshes: 0,
         usedNativeKernel: false,
         averageAO: 1,
+        bakeMs: 0,
+        bounceEnabled: bounce,
       };
     }
     scene.updateMatrixWorld?.(true);
@@ -1124,19 +1629,82 @@ export function installAOBakerExtension(
       }
     }
 
-    const {ao, usedNative} = computeVertexAO(
-      allPos,
-      allIdx,
-      allPos,
-      allNorm,
-      samples,
-      radius,
-      options.bias,
-      options.maxTriangles,
-    );
+    let ao: Float32Array;
+    let irradiance: Float32Array | null = null;
+    let usedNative = false;
 
-    const BA = threeNs?.BufferAttribute;
+    if (bounce) {
+      const totalTris = Math.floor(flatIdxCount / 3);
+      const triAlbedo = new Float32Array(totalTris * 3);
+      const triEmissive = new Float32Array(totalTris * 3);
+      let tCursor = 0;
+      for (const e of extracted) {
+        const mat = Array.isArray(e.mesh.material)
+          ? e.mesh.material[0]
+          : e.mesh.material;
+        const col = mat?.color;
+        const ar = typeof col?.r === 'number' ? col.r : 0.8;
+        const ag = typeof col?.g === 'number' ? col.g : 0.8;
+        const ab = typeof col?.b === 'number' ? col.b : 0.8;
+        const em = mat?.emissive;
+        const ei =
+          typeof mat?.emissiveIntensity === 'number' &&
+          Number.isFinite(mat.emissiveIntensity)
+            ? mat.emissiveIntensity
+            : 1.0;
+        const er = (typeof em?.r === 'number' ? em.r : 0) * ei;
+        const eg = (typeof em?.g === 'number' ? em.g : 0) * ei;
+        const eb = (typeof em?.b === 'number' ? em.b : 0) * ei;
+        const mTris = Math.floor(e.idx.length / 3);
+        for (let k = 0; k < mTris; k++) {
+          triAlbedo[tCursor * 3] = ar;
+          triAlbedo[tCursor * 3 + 1] = ag;
+          triAlbedo[tCursor * 3 + 2] = ab;
+          triEmissive[tCursor * 3] = er;
+          triEmissive[tCursor * 3 + 1] = eg;
+          triEmissive[tCursor * 3 + 2] = eb;
+          tCursor++;
+        }
+      }
+      const res = computeVertexIrradiance(
+        allPos,
+        allIdx,
+        triAlbedo,
+        triEmissive,
+        allPos,
+        allNorm,
+        samples,
+        radius,
+        options.bias,
+        options.sunDirection ?? [0.45, 0.82, 0.35],
+        options.sunColor ?? [1.0, 0.96, 0.88],
+        options.skyColor ?? [0.45, 0.62, 0.85],
+        options.bounceIntensity ?? 0.75,
+        options.emissiveBoost ?? 1.0,
+        options.maxTriangles,
+      );
+      ao = res.ao;
+      irradiance = res.irradiance;
+      usedNative = res.usedNative;
+    } else {
+      const res = computeVertexAO(
+        allPos,
+        allIdx,
+        allPos,
+        allNorm,
+        samples,
+        radius,
+        options.bias,
+        options.maxTriangles,
+      );
+      ao = res.ao;
+      usedNative = res.usedNative;
+    }
+
     let aoSum = 0;
+    let irrSumR = 0;
+    let irrSumG = 0;
+    let irrSumB = 0;
     for (const e of extracted) {
       const geo = e.mesh.geometry;
       const vc = e.vCount;
@@ -1164,7 +1732,28 @@ export function installAOBakerExtension(
         const raw = ao[e.vertOffset + i];
         const f = Math.max(0, Math.min(1, 1 - intensity * (1 - raw)));
         aoSum += f;
-        if (baseCol) {
+        if (irradiance) {
+          const ir = irradiance[(e.vertOffset + i) * 3];
+          const ig = irradiance[(e.vertOffset + i) * 3 + 1];
+          const ib = irradiance[(e.vertOffset + i) * 3 + 2];
+          irrSumR += ir;
+          irrSumG += ig;
+          irrSumB += ib;
+          // Combine AO and 1-bounce indirect RGB cleanly into [0.04, 1.0] without
+          // darkening emissive-lit surfaces or clobbering author vertex colors.
+          const cr = Math.max(0.04, Math.min(1, f * 0.5 + ir));
+          const cg = Math.max(0.04, Math.min(1, f * 0.5 + ig));
+          const cb = Math.max(0.04, Math.min(1, f * 0.5 + ib));
+          if (baseCol) {
+            baked[i * 3] = Math.min(1, baseCol[i * 3] * cr);
+            baked[i * 3 + 1] = Math.min(1, baseCol[i * 3 + 1] * cg);
+            baked[i * 3 + 2] = Math.min(1, baseCol[i * 3 + 2] * cb);
+          } else {
+            baked[i * 3] = cr;
+            baked[i * 3 + 1] = cg;
+            baked[i * 3 + 2] = cb;
+          }
+        } else if (baseCol) {
           baked[i * 3] = baseCol[i * 3] * f;
           baked[i * 3 + 1] = baseCol[i * 3 + 1] * f;
           baked[i * 3 + 2] = baseCol[i * 3 + 2] * f;
@@ -1215,12 +1804,24 @@ export function installAOBakerExtension(
       subdividedMeshes,
       usedNativeKernel: usedNative,
       averageAO: flatVertCount > 0 ? aoSum / flatVertCount : 1,
+      bakeMs: Math.max(0, Date.now() - t0),
+      bounceEnabled: bounce,
+      ...(irradiance && flatVertCount > 0
+        ? {
+            averageIrradiance: [
+              irrSumR / flatVertCount,
+              irrSumG / flatVertCount,
+              irrSumB / flatVertCount,
+            ] as [number, number, number],
+          }
+        : {}),
     };
   }
 
   const AOBaker = {
     bake: bakeSceneAO,
     computeVertexAO,
+    computeVertexIrradiance,
     subdivideGeometryAdaptive,
   };
 
