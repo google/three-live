@@ -505,6 +505,7 @@ fn init_sim_loop(
                 interactivity: None,
                 visible: true,
                 shadow: None,
+                asset: None,
             });
         }
     }

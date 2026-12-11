@@ -683,6 +683,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 )
                 .ok()
             });
+            let asset = gn["extras"]["asset"].as_object().map(|_| gn["extras"]["asset"].clone());
             nodes.push(SceneNode {
                 name,
                 parent: parents[i],
@@ -693,6 +694,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 xr_normalized,
                 visible,
                 shadow,
+                asset,
                 ..Default::default()
             });
         }

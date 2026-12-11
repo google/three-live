@@ -1537,6 +1537,7 @@ impl ThreeEngine {
                 interactivity,
                 visible,
                 shadow,
+                asset: None,
             });
         }
         Ok(nodes)
