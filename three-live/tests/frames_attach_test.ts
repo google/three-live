@@ -28,7 +28,7 @@ import {
 } from '../src/kits';
 import {registerPlugin} from '../src/plugin';
 import {THREE} from '../src/three-author';
-import {parseGLB} from '../src/three-view';
+import {parseGLB} from '../src/glb-utils';
 
 registerPlugin(framesPlugin);
 registerPlugin(mechanicalKitPlugin);

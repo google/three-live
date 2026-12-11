@@ -35,7 +35,7 @@ import {
   sceneToCanvas3D,
   sceneToGLB,
 } from '../src/three-convert';
-import {parseGLB} from '../src/three-view';
+import {parseGLB} from '../src/glb-utils';
 
 registerPlugin(interactivityPlugin);
 

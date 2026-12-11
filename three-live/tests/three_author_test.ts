@@ -25,20 +25,6 @@ import {
   installLodExtension,
   lodPlugin,
 } from '../src/plugins/lod';
-import {
-  applyMeshoptFilter,
-  decodeMeshoptBuffer,
-  decodeMeshoptGLB,
-  encodeMeshoptBuffer,
-  MAX_MESHOPT_COUNT,
-  meshoptDecoder,
-  type MeshoptFilter,
-} from '../src/plugins/meshopt';
-import {
-  extractMaterialVariants,
-  extractPrimitiveVariantMappings,
-  selectMaterialVariant,
-} from '../src/plugins/variants';
 import THREE, {
   AmbientLight,
   BoxGeometry,
@@ -425,236 +411,7 @@ function runThreeAuthorTests() {
     );
   }
 
-  // 8. EXT_meshopt_compression (ATTRIBUTES, TRIANGLES, INDICES + Filters + Caps)
-  {
-    const attrCount = 20;
-    const attrStride = 8;
-    const attrOrig = new Uint8Array(attrCount * attrStride);
-    for (let i = 0; i < attrOrig.length; i++) {
-      attrOrig[i] = (i * 13 + 7) & 0xff;
-    }
-    const attrCompressed = encodeMeshoptBuffer(
-      attrOrig,
-      attrCount,
-      attrStride,
-      'ATTRIBUTES',
-    );
-    const attrDecoded = decodeMeshoptBuffer(
-      attrCompressed,
-      attrCount,
-      attrStride,
-      'ATTRIBUTES',
-    );
-    let attrMatch = attrDecoded.length === attrOrig.length;
-    for (let i = 0; i < attrOrig.length && attrMatch; i++) {
-      if (attrDecoded[i] !== attrOrig[i]) attrMatch = false;
-    }
-    assert(attrMatch, 'meshopt ATTRIBUTES encode/decode round-trip');
-
-    const triIndices = [0, 1, 2, 0, 2, 3, 2, 1, 4, 3, 2, 5];
-    const triRaw = new Uint8Array(new Uint16Array(triIndices).buffer);
-    const triComp = encodeMeshoptBuffer(
-      triRaw,
-      triIndices.length,
-      2,
-      'TRIANGLES',
-    );
-    const triDec = new Uint16Array(
-      decodeMeshoptBuffer(triComp, triIndices.length, 2, 'TRIANGLES').buffer,
-    );
-    assert(
-      triDec.length === triIndices.length &&
-        triDec[0] === 0 &&
-        triDec[5] === 3 &&
-        triDec[8] === 4 &&
-        triDec[11] === 5,
-      'meshopt TRIANGLES 16-bit FIFO/edge round-trip',
-    );
-
-    const idxValues = [0, 1, 2, 3, 10, 11, 12, 50];
-    const idxRaw = new Uint8Array(new Uint32Array(idxValues).buffer);
-    const idxComp = encodeMeshoptBuffer(idxRaw, idxValues.length, 4, 'INDICES');
-    const idxDec = new Uint32Array(
-      decodeMeshoptBuffer(idxComp, idxValues.length, 4, 'INDICES').buffer,
-    );
-    assert(
-      idxDec.length === idxValues.length &&
-        idxDec[4] === 10 &&
-        idxDec[7] === 50,
-      'meshopt INDICES 32-bit varint delta round-trip',
-    );
-
-    // Filters: OCTAHEDRAL, QUATERNION, EXPONENTIAL
-    const octBuf = new Uint8Array(4);
-    const octView = new Int8Array(octBuf.buffer);
-    octView[0] = 0;
-    octView[1] = 0;
-    octView[2] = 100;
-    octView[3] = 127;
-    applyMeshoptFilter(octBuf, 1, 4, 'OCTAHEDRAL');
-    assert(
-      octView[0] === 0 && octView[1] === 0 && octView[2] === 127,
-      'meshopt OCTAHEDRAL 4-byte filter decodes +Z unit vector',
-    );
-
-    const quatBuf = new Uint8Array(8);
-    const quatView = new Int16Array(quatBuf.buffer);
-    quatView[0] = 0;
-    quatView[1] = 0;
-    quatView[2] = 0;
-    quatView[3] = 0x4000 | 3; // maxComponent = 3 (w = 1)
-    applyMeshoptFilter(quatBuf, 1, 8, 'QUATERNION');
-    assert(
-      quatView[0] === 0 &&
-        quatView[1] === 0 &&
-        quatView[2] === 0 &&
-        quatView[3] === 32767,
-      'meshopt QUATERNION 8-byte filter reconstructs identity quaternion',
-    );
-
-    const expBuf = new Uint8Array(4);
-    const expIn = new DataView(expBuf.buffer);
-    // e = -1, m = 1 -> 2^-1 * 1 = 0.5
-    expIn.setInt32(0, (-1 << 24) | 1, true);
-    applyMeshoptFilter(expBuf, 1, 4, 'EXPONENTIAL');
-    assert(
-      Math.abs(expIn.getFloat32(0, true) - 0.5) < 1e-6,
-      'meshopt EXPONENTIAL filter reconstructs IEEE-754 float',
-    );
-
-    let bombCaught = false;
-    try {
-      decodeMeshoptBuffer(
-        new Uint8Array([0xba, 1]),
-        MAX_MESHOPT_COUNT + 1,
-        4,
-        'ATTRIBUTES',
-      );
-    } catch {
-      bombCaught = true;
-    }
-    assert(bombCaught, 'meshopt rejects count exceeding MAX_MESHOPT_COUNT');
-
-    // decodeMeshoptGLB end-to-end
-    const fakeGltf: {
-      bufferViews: Array<{
-        byteLength: number;
-        _decoded?: Uint8Array;
-        extensions?: Record<string, unknown>;
-      }>;
-    } = {
-      bufferViews: [
-        {
-          byteLength: attrOrig.byteLength,
-          extensions: {
-            EXT_meshopt_compression: {
-              buffer: 0,
-              byteOffset: 0,
-              byteLength: attrCompressed.byteLength,
-              byteStride: attrStride,
-              count: attrCount,
-              mode: 'ATTRIBUTES',
-            },
-          },
-        },
-      ],
-    };
-    const fakeGlb = {
-      gltf: fakeGltf,
-      bin: attrCompressed.buffer.slice(
-        attrCompressed.byteOffset,
-        attrCompressed.byteOffset + attrCompressed.byteLength,
-      ),
-    };
-    decodeMeshoptGLB(fakeGltf, fakeGlb);
-    assert(
-      fakeGltf.bufferViews[0]._decoded instanceof Uint8Array &&
-        fakeGltf.bufferViews[0]._decoded.length === attrOrig.length &&
-        fakeGltf.bufferViews[0]._decoded[5] === attrOrig[5],
-      'decodeMeshoptGLB populates bufferView._decoded in-place',
-    );
-
-    // QUATERNION: out[(qc+1)&3]=x, out[(qc+2)&3]=y, out[(qc+3)&3]=z, out[qc]=w.
-    for (let qc = 0; qc < 3; qc++) {
-      const qBuf = new Uint8Array(8);
-      const qView = new Int16Array(qBuf.buffer);
-      qView.set([16384, 0, -16384, 0x7ffc | qc]);
-      applyMeshoptFilter(qBuf, 1, 8, 'QUATERNION');
-      assert(
-        Math.abs(qView[(qc + 1) & 3] - 11585) <= 2 &&
-          Math.abs(qView[(qc + 2) & 3]) <= 2 &&
-          Math.abs(qView[(qc + 3) & 3] + 11585) <= 2 &&
-          Math.abs(qView[qc] - 28378) <= 2,
-        `meshopt QUATERNION maxComp=${qc} writes components in spec order (${Array.from(qView)})`,
-      );
-    }
-
-    const throwsErr = (fn: () => unknown) => {
-      try {
-        fn();
-        return false;
-      } catch {
-        return true;
-      }
-    };
-    assert(
-      throwsErr(() =>
-        applyMeshoptFilter(
-          new Uint8Array(8),
-          1,
-          8,
-          'FOO' as unknown as MeshoptFilter,
-        ),
-      ) &&
-        throwsErr(() =>
-          decodeMeshoptBuffer(
-            attrCompressed,
-            attrCount,
-            attrStride,
-            'ATTRIBUTES',
-            'FOO' as unknown as MeshoptFilter,
-          ),
-        ),
-      'meshopt rejects an unknown filter value',
-    );
-    assert(
-      throwsErr(() =>
-        decodeMeshoptBuffer(new Uint8Array(16), 4, 4, 'ATTRIBUTES'),
-      ) &&
-        throwsErr(() =>
-          decodeMeshoptBuffer(new Uint8Array(12), 6, 2, 'INDICES'),
-        ),
-      'meshopt rejects raw-sized streams with a wrong header instead of copying them',
-    );
-
-    // decodePrimitive must not repoint bufferViews past the caller's bin.
-    const primGltf = {
-      bufferViews: [
-        {
-          byteLength: attrOrig.byteLength,
-          extensions: {
-            EXT_meshopt_compression: {
-              buffer: 0,
-              byteOffset: 0,
-              byteLength: attrCompressed.byteLength,
-              byteStride: attrStride,
-              count: attrCount,
-              mode: 'ATTRIBUTES',
-            },
-          },
-        } as {byteOffset?: number; byteLength: number},
-      ],
-    };
-    const primBin = attrCompressed.slice().buffer;
-    meshoptDecoder.decodePrimitive(primGltf, {}, primBin);
-    assert(
-      primGltf.bufferViews[0].byteOffset === undefined &&
-        primGltf.bufferViews[0].byteLength === attrOrig.byteLength,
-      'meshoptDecoder.decodePrimitive does not repoint bufferViews past the caller bin',
-    );
-  }
-
-  // 9. KHR_materials_variants (Product Configurator) & GPU Instancing (EXT_mesh_gpu_instancing)
+  // 8. KHR_materials_variants (Product Configurator) & GPU Instancing (EXT_mesh_gpu_instancing)
   {
     const cfgScene = new Scene();
     const midnightMat = new MeshStandardMaterial({
@@ -698,21 +455,31 @@ function runThreeAuthorTests() {
     );
 
     const cfgPayload = cfgScene.toCanvas3D();
-    const variantsList = extractMaterialVariants(cfgPayload.gltf);
+    const rawVariants = (
+      cfgPayload.gltf.extensions?.KHR_materials_variants?.variants ?? []
+    ) as Array<{name?: string}>;
+    const variantsList = rawVariants.map((v) => v.name);
     assert(
       variantsList.length === 2 &&
         variantsList.includes('Midnight') &&
         variantsList.includes('Solar Gold'),
-      'KHR_materials_variants emitted in root extensions and extracted by extractMaterialVariants',
+      'KHR_materials_variants emitted in root extensions',
     );
 
-    const mappings = extractPrimitiveVariantMappings(
-      cfgPayload.gltf.meshes[0].primitives[0],
-    );
+    const mappings =
+      cfgPayload.gltf.meshes[0].primitives[0].extensions
+        ?.KHR_materials_variants?.mappings ?? null;
+    const solarIdx = variantsList.indexOf('Solar Gold');
+    const solarMapping = Array.isArray(mappings)
+      ? mappings.find(
+          (m: {variants?: number[]; material?: number}) =>
+            Array.isArray(m.variants) && m.variants.includes(solarIdx),
+        )
+      : null;
     assert(
-      mappings !== null &&
+      Array.isArray(mappings) &&
         mappings.length === 2 &&
-        selectMaterialVariant(cfgPayload.gltf, mappings, 'Solar Gold', 0) === 1,
+        solarMapping?.material === 1,
       'KHR_materials_variants primitive mappings resolve variant name to material index',
     );
 

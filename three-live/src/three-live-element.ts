@@ -90,7 +90,7 @@ import {
   type WebRendererFactory,
   type WebSceneRenderer,
 } from './renderer-adapter';
-import {ThreeView} from './three-view';
+import type {ThreeView} from './three-view';
 ensureCapabilityChecker();
 
 export {
@@ -1710,13 +1710,20 @@ export class ThreeLiveElement extends BaseElement {
     };
     const customFactory: WebRendererFactory | undefined =
       this.defaultRendererName === 'legacy-webgl2'
-        ? undefined
+        ? getWebRendererFactory('legacy-webgl2')
         : (getWebRendererFactory(this.renderer) ??
-          getWebRendererFactory(this.defaultRendererName));
-    this.viewer = (
-      customFactory
-        ? customFactory(this, this.canvas, viewOpts)
-        : new ThreeView(this, this.canvas, viewOpts)
+          getWebRendererFactory(this.defaultRendererName) ??
+          getWebRendererFactory('auto'));
+    if (!customFactory) {
+      throw new Error(
+        `No web renderer registered for "${this.renderer || this.defaultRendererName}". ` +
+          'Import "three-live" (or call ThreeLiveElement.registerRenderer()).',
+      );
+    }
+    this.viewer = customFactory(
+      this,
+      this.canvas,
+      viewOpts,
     ) as unknown as ThreeView;
 
     this.viewer.setInteractive(this.cameraControls);
