@@ -247,6 +247,12 @@ export interface SharedThreeLiveRegistry {
     options?: {intensity?: number; radius?: number | 'auto'},
   ) => void;
   /**
+   * Optional on-demand path-traced photo renderer installed by
+   * `three-live-pathtracer` (`src/plugins/pathtracer.ts`).
+   */
+  // tslint:disable-next-line:no-any
+  renderPhoto?: (viewer: any, options?: Record<string, unknown>) => Promise<Blob>;
+  /**
    * Canonical `userData.xr` serializer (`xr-trait-schema.ts`). When present,
    * GLB/USDZ exports emit fully normalized spatial traits.
    */

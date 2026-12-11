@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (179 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (186 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 179 | 0 | 0 |
-| iOS / visionOS | 152 | 0 | 27 |
-| Android | 152 | 0 | 27 |
+| Web | 186 | 0 | 0 |
+| iOS / visionOS | 152 | 0 | 34 |
+| Android | 152 | 0 | 34 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -34,6 +34,16 @@ None — all tracked features have full cross-platform parity.
 | `attr:ar-scale.ios` | Web AR handoff attribute; native AR sessions control scale directly. |
 | `attr:ios-src.android` | HTML attribute for Safari AR Quick Look handoff URL; native iOS loads models directly. |
 | `attr:ios-src.ios` | HTML attribute for Safari AR Quick Look handoff URL; native iOS loads models directly. |
+| `attr:pathtrace-bounces.android` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
+| `attr:pathtrace-bounces.ios` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
+| `attr:pathtrace-idle-ms.android` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
+| `attr:pathtrace-idle-ms.ios` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
+| `attr:pathtrace-samples.android` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
+| `attr:pathtrace-samples.ios` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
+| `attr:pathtrace-scale.android` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
+| `attr:pathtrace-scale.ios` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
+| `attr:pathtrace.android` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
+| `attr:pathtrace.ios` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
 | `attr:poster.android` | HTML element placeholder image while browser downloads model; native UI handles placeholders. |
 | `attr:poster.ios` | HTML element placeholder image while browser downloads model; native UI handles placeholders. |
 | `attr:renderer.android` | Web-only WebGL2 vs WebGPU backend selector; native uses RealityKit (iOS) and Filament (Android). |
@@ -44,6 +54,8 @@ None — all tracked features have full cross-platform parity.
 | `attr:script-src.ios` | HTML attribute for browser script URL fetching; native apps pass script strings directly to the compiler. |
 | `attr:section-cap-color.android` | Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md). |
 | `attr:section-cap-color.ios` | Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md). |
+| `bundle:three-live-pathtracer.min.js.android` | Opt-in Web-only wrapper over upstream three-gpu-pathtracer; native Android uses Filament. |
+| `bundle:three-live-pathtracer.min.js.ios` | Opt-in Web-only wrapper over upstream three-gpu-pathtracer; native iOS/visionOS uses RealityKit. |
 | `bundle:three-live-r3f.min.js.android` | React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React. |
 | `bundle:three-live-r3f.min.js.ios` | React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React. |
 | `bundle:three-live-sandbox-ai.min.js.android` | Web-only AI editing session for three-live/sandbox hosts; native platforms run the same edit protocol through the compiler's AI edit path (ThreeEngine.aiCall). |
@@ -60,6 +72,8 @@ None — all tracked features have full cross-platform parity.
 | `bundle:xr-live-webgpu.min.js.ios` | WebGPU browser Gaussian splat accelerator; native platforms use RealityKit (iOS) and Filament (Android). |
 | `method:loadScriptFromSrc.android` | Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler. |
 | `method:loadScriptFromSrc.ios` | Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler. |
+| `method:renderPhoto.android` | Web-only offscreen path-traced photo capture helper; native Android captures snapshots via Filament. |
+| `method:renderPhoto.ios` | Web-only offscreen path-traced photo capture helper; native iOS captures snapshots via RealityKit/ARView. |
 | `method:showToast.android` | DOM toast overlay helper; native apps use platform UI notifications. |
 | `method:showToast.ios` | DOM toast overlay helper; native apps use platform UI notifications. |
 | `method:toBlob.android` | HTMLCanvasElement Blob snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS). |

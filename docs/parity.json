@@ -1435,6 +1435,125 @@
       }
     },
     {
+      "id": "bundle:three-live-pathtracer.min.js",
+      "category": "bundle",
+      "name": "three-live-pathtracer.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/pathtracer_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:pathtrace",
+      "category": "attribute",
+      "name": "<three-live pathtrace>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/pathtracer_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:pathtrace-samples",
+      "category": "attribute",
+      "name": "<three-live pathtrace-samples>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/pathtracer_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:pathtrace-bounces",
+      "category": "attribute",
+      "name": "<three-live pathtrace-bounces>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/pathtracer_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:pathtrace-idle-ms",
+      "category": "attribute",
+      "name": "<three-live pathtrace-idle-ms>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/pathtracer_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:pathtrace-scale",
+      "category": "attribute",
+      "name": "<three-live pathtrace-scale>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/pathtracer_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:renderPhoto",
+      "category": "method",
+      "name": "ThreeLiveElement.renderPhoto()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/pathtracer_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
       "id": "bundle:three-live-layers.min.js",
       "category": "bundle",
       "name": "three-live-layers.min.js",
@@ -3565,6 +3684,62 @@
     "bundle:three-live-sandbox-ai.min.js.android": {
       "kind": "permanent",
       "reason": "Web-only AI editing session for three-live/sandbox hosts; native platforms run the same edit protocol through the compiler's AI edit path (ThreeEngine.aiCall)."
+    },
+    "bundle:three-live-pathtracer.min.js.ios": {
+      "kind": "permanent",
+      "reason": "Opt-in Web-only wrapper over upstream three-gpu-pathtracer; native iOS/visionOS uses RealityKit."
+    },
+    "bundle:three-live-pathtracer.min.js.android": {
+      "kind": "permanent",
+      "reason": "Opt-in Web-only wrapper over upstream three-gpu-pathtracer; native Android uses Filament."
+    },
+    "attr:pathtrace.ios": {
+      "kind": "permanent",
+      "reason": "Opt-in Web-only path tracing attribute for three-gpu-pathtracer."
+    },
+    "attr:pathtrace.android": {
+      "kind": "permanent",
+      "reason": "Opt-in Web-only path tracing attribute for three-gpu-pathtracer."
+    },
+    "attr:pathtrace-samples.ios": {
+      "kind": "permanent",
+      "reason": "Opt-in Web-only path tracing attribute for three-gpu-pathtracer."
+    },
+    "attr:pathtrace-samples.android": {
+      "kind": "permanent",
+      "reason": "Opt-in Web-only path tracing attribute for three-gpu-pathtracer."
+    },
+    "attr:pathtrace-bounces.ios": {
+      "kind": "permanent",
+      "reason": "Opt-in Web-only path tracing attribute for three-gpu-pathtracer."
+    },
+    "attr:pathtrace-bounces.android": {
+      "kind": "permanent",
+      "reason": "Opt-in Web-only path tracing attribute for three-gpu-pathtracer."
+    },
+    "attr:pathtrace-idle-ms.ios": {
+      "kind": "permanent",
+      "reason": "Opt-in Web-only path tracing attribute for three-gpu-pathtracer."
+    },
+    "attr:pathtrace-idle-ms.android": {
+      "kind": "permanent",
+      "reason": "Opt-in Web-only path tracing attribute for three-gpu-pathtracer."
+    },
+    "attr:pathtrace-scale.ios": {
+      "kind": "permanent",
+      "reason": "Opt-in Web-only path tracing attribute for three-gpu-pathtracer."
+    },
+    "attr:pathtrace-scale.android": {
+      "kind": "permanent",
+      "reason": "Opt-in Web-only path tracing attribute for three-gpu-pathtracer."
+    },
+    "method:renderPhoto.ios": {
+      "kind": "permanent",
+      "reason": "Web-only offscreen path-traced photo capture helper; native iOS captures snapshots via RealityKit/ARView."
+    },
+    "method:renderPhoto.android": {
+      "kind": "permanent",
+      "reason": "Web-only offscreen path-traced photo capture helper; native Android captures snapshots via Filament."
     }
   }
 }
