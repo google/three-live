@@ -72,4 +72,24 @@ class AdaptiveExposureControllerTest {
     assertTrue(indoor > noonOut)
     assertTrue(dusk > noonOut)
   }
+
+  @Test
+  fun fiveRaySkyVisibilityProbeDetectsRoofAndOpenSky() {
+    assertEquals(5, AdaptiveExposureController.SKY_PROBE_DIRECTIONS.size)
+    assertEquals(1.0, AdaptiveExposureController.computeSkyVisibilityFromHits(booleanArrayOf(false, false, false, false, false)), 1e-6)
+    assertEquals(0.0, AdaptiveExposureController.computeSkyVisibilityFromHits(booleanArrayOf(true, true, true, true, true)), 1e-6)
+    assertEquals(0.6, AdaptiveExposureController.computeSkyVisibilityFromHits(booleanArrayOf(true, true, false, false, false)), 1e-6)
+
+    val origin = floatArrayOf(0f, 1.5f, 0f)
+    // Open sky (no boxes)
+    assertEquals(1.0, AdaptiveExposureController.estimateSkyVisibilityAgainstBoxes(origin, emptyList()), 1e-6)
+    // Large roof slab overhead blocks all 5 upward rays
+    val roof = listOf(floatArrayOf(-20f, 3.0f, -20f, 20f, 3.5f, 20f))
+    val visEnclosed = AdaptiveExposureController.estimateSkyVisibilityAgainstBoxes(origin, roof)
+    assertEquals(0.0, visEnclosed, 1e-6)
+    // Small canopy directly overhead blocks only straight-up ray (4/5 visible = 0.8)
+    val canopy = listOf(floatArrayOf(-0.4f, 3.0f, -0.4f, 0.4f, 3.2f, 0.4f))
+    val visPartial = AdaptiveExposureController.estimateSkyVisibilityAgainstBoxes(origin, canopy)
+    assertEquals(0.8, visPartial, 1e-6)
+  }
 }

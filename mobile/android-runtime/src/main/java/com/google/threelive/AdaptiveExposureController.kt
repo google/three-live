@@ -146,6 +146,88 @@ class AdaptiveExposureController {
     const val TARGET_KEY = 0.18
     const val SETTLE_EPS = 0.002
 
+    /**
+     * Five-ray upward sky-visibility probe directions: straight up plus four 45° diagonals
+     * matching `AdaptiveExposureController.skyProbeDirections` on iOS/visionOS.
+     */
+    val SKY_PROBE_DIRECTIONS: Array<FloatArray> =
+      arrayOf(
+        floatArrayOf(0f, 1f, 0f),
+        floatArrayOf(0.5f, 0.70710677f, 0.5f),
+        floatArrayOf(-0.5f, 0.70710677f, 0.5f),
+        floatArrayOf(0.5f, 0.70710677f, -0.5f),
+        floatArrayOf(-0.5f, 0.70710677f, -0.5f),
+      )
+
+    /** Converts a boolean ray-hit array into a sky visibility factor in `[0.0, 1.0]`. */
+    fun computeSkyVisibilityFromHits(hits: BooleanArray): Double {
+      if (hits.isEmpty()) return 1.0
+      var occluded = 0
+      for (hit in hits) {
+        if (hit) occluded++
+      }
+      return clamp(1.0 - occluded.toDouble() / hits.size.toDouble(), 0.0, 1.0)
+    }
+
+    /**
+     * Evaluates the 5-ray sky-visibility probe from [origin] against axis-aligned bounding
+     * boxes (`floatArrayOf(minX, minY, minZ, maxX, maxY, maxZ)`). Rays that escape all boxes
+     * within `[0.05, maxDistance]` count as visible sky.
+     */
+    fun estimateSkyVisibilityAgainstBoxes(
+      origin: FloatArray,
+      boxes: List<FloatArray>,
+      maxDistance: Float = 50f,
+    ): Double {
+      if (boxes.isEmpty() || origin.size < 3) return 1.0
+      val hits = BooleanArray(SKY_PROBE_DIRECTIONS.size)
+      for (i in SKY_PROBE_DIRECTIONS.indices) {
+        val dir = SKY_PROBE_DIRECTIONS[i]
+        var hitAny = false
+        for (box in boxes) {
+          if (box.size >= 6 && rayIntersectsAabb(origin, dir, box, 0.05f, maxDistance)) {
+            hitAny = true
+            break
+          }
+        }
+        hits[i] = hitAny
+      }
+      return computeSkyVisibilityFromHits(hits)
+    }
+
+    private fun rayIntersectsAabb(
+      o: FloatArray,
+      d: FloatArray,
+      b: FloatArray,
+      tMinInit: Float,
+      tMaxInit: Float,
+    ): Boolean {
+      var tMin = tMinInit
+      var tMax = tMaxInit
+      for (axis in 0 until 3) {
+        val dir = d[axis]
+        val orig = o[axis]
+        val bMin = b[axis]
+        val bMax = b[axis + 3]
+        if (abs(dir) < 1e-6f) {
+          if (orig < bMin || orig > bMax) return false
+        } else {
+          val inv = 1f / dir
+          var t1 = (bMin - orig) * inv
+          var t2 = (bMax - orig) * inv
+          if (t1 > t2) {
+            val tmp = t1
+            t1 = t2
+            t2 = tmp
+          }
+          if (t1 > tMin) tMin = t1
+          if (t2 < tMax) tMax = t2
+          if (tMax < tMin) return false
+        }
+      }
+      return tMax >= tMinInit
+    }
+
     fun computeTrimmedMeanLogLuminance(rgba: ByteArray): Double? {
       val pixelCount = rgba.size / 4
       if (pixelCount <= 0) return null
