@@ -608,5 +608,172 @@ assert(
   'Worker-realm createCabinetGroup builds interactive rig cleanly',
 );
 
+// 7. PR 1: Named-slot material API, finish presets, clearances & bug fixes
+{
+  assert(
+    Object.isFrozen(Interior.FINISH_PRESETS) &&
+      Boolean(Interior.FINISH_PRESETS['stainless-steel']) &&
+      Boolean(Interior.FINISH_PRESETS['porcelain-white']) &&
+      Boolean(Interior.FINISH_PRESETS['brushed-brass']) &&
+      Boolean(Interior.FINISH_PRESETS['white-oak']),
+    'FINISH_PRESETS is frozen and includes modern plumbing/millwork finishes',
+  );
+
+  const brass = Interior.createMaterial('brushed-brass', {roughness: 0.2});
+  assert(
+    Boolean(brass && brass.metalness >= 0.85 && Math.abs(brass.roughness - 0.2) < 1e-6),
+    'createMaterial builds PBR material from preset with overrides',
+  );
+
+  const customStone = new MeshStandardMaterial({name: 'custom_calacatta', color: 0xf4f2ed, roughness: 0.25});
+  const mappedMats = Interior.materials(cabShaker, {
+    cabinet_box: 'white-oak',
+    cabinet_front: 'matte-white',
+    hardware: 'brushed-brass',
+    countertop: customStone,
+  });
+  const slots: string[] = cabShaker.userData.materialSlots;
+  assert(
+    mappedMats.length === slots.length &&
+      mappedMats[slots.indexOf('countertop')] === customStone &&
+      mappedMats[slots.indexOf('hardware')].metalness >= 0.85,
+    'materials(geom, slotMap) maps named slots accurately regardless of emission order',
+  );
+
+  // Removing hardware shifts slot indices, yet materials() still binds countertop cleanly
+  const noHwCab = new Interior.CabinetGeometry({hardware: 'none', countertop: true});
+  const noHwMats = Interior.materials(noHwCab, {
+    cabinet_front: 'walnut',
+    countertop: customStone,
+  });
+  assert(
+    noHwMats.length === 3 &&
+      noHwMats[noHwCab.userData.materialSlots.indexOf('countertop')] === customStone,
+    'materials() remains slot-accurate when optional slots like hardware are omitted',
+  );
+
+  // SinkGeometry parent-slot alias (`basin` -> `ceramic`)
+  const ssSink = new Interior.SinkGeometry({style: 'undermount', shape: 'rect', width: 0.76});
+  const ssSinkMats = Interior.materials(ssSink, {
+    basin: 'stainless-steel',
+    metal: 'brushed-stainless',
+  });
+  assert(
+    ssSinkMats.length === 2 && ssSinkMats[0].metalness >= 0.9,
+    'materials() resolves basin alias onto SinkGeometry ceramic slot for stainless sinks',
+  );
+
+  // createCabinetGroup accepts named-slot map & matches CabinetGeometry unnamed array order
+  const namedRig = Interior.createCabinetGroup(
+    {name: 'ModernRig', countertop: true},
+    {cabinet_box: 'white-oak', cabinet_front: 'charcoal', hardware: 'matte-black', countertop: customStone},
+  );
+  const namedCarcass = namedRig.children.find((c: any) => c.name === 'ModernRig_carcass');
+  assert(
+    Array.isArray(namedCarcass?.material) && namedCarcass.material[1] === customStone,
+    'createCabinetGroup resolves semantic slot map directly',
+  );
+
+  const unnamedMats = [
+    new MeshStandardMaterial({color: 0x111111}),
+    new MeshStandardMaterial({color: 0x222222}),
+    new MeshStandardMaterial({color: 0x333333}), // hardware (index 2)
+    customStone, // countertop (index 3)
+  ];
+  const unnamedRig = Interior.createCabinetGroup({name: 'UnnamedRig', countertop: true}, unnamedMats);
+  const unnamedCarcass = unnamedRig.children.find((c: any) => c.name === 'UnnamedRig_carcass');
+  assert(
+    Array.isArray(unnamedCarcass?.material) && unnamedCarcass.material[1] === customStone,
+    'createCabinetGroup unnamed 4-slot array matches CabinetGeometry order (countertop at index 3)',
+  );
+
+  // Upper cabinet hardware mounts near bottom; base cabinet door hardware mounts near top
+  const upperCab = new Interior.CabinetGeometry({
+    type: 'upper',
+    width: 0.6,
+    height: 0.8,
+    hardware: 'knob',
+  });
+  auditGeometry(upperCab, 'CabinetGeometry (upper bottom-aligned knob)');
+  const hwGroupIdx = upperCab.userData.materialSlots.indexOf('hardware');
+  const hwGrp = upperCab.groups[hwGroupIdx];
+  const uPos = upperCab.getAttribute('position').array as Float32Array;
+  const uIdx = upperCab.index.array;
+  let hwSumY = 0;
+  let hwCount = 0;
+  for (let i = hwGrp.start; i < hwGrp.start + hwGrp.count; i++) {
+    hwSumY += uPos[uIdx[i] * 3 + 1];
+    hwCount++;
+  }
+  const avgUpperHwY = hwSumY / hwCount;
+  assert(
+    avgUpperHwY < 0.25,
+    `Upper cabinet door hardware mounts near bottom (avgY=${avgUpperHwY.toFixed(3)}m < 0.25m)`,
+  );
+
+  // Hollow open-shelf cabinet bay (strictly less volume than solid cabinet)
+  const openCab = new Interior.CabinetGeometry({
+    type: 'upper',
+    width: 0.8,
+    height: 0.8,
+    depth: 0.35,
+    fronts: [{type: 'open', shelves: 2}],
+  });
+  auditGeometry(openCab, 'CabinetGeometry (hollow open-shelf bay with 2 shelves)');
+  const solidUpper = new Interior.CabinetGeometry({
+    type: 'upper',
+    width: 0.8,
+    height: 0.8,
+    depth: 0.35,
+    hardware: 'none',
+    fronts: [{type: 'doors', count: 2}],
+  });
+  const calcVol = (g: any): number => {
+    const p = g.getAttribute('position').array as Float32Array;
+    const ix = g.index.array;
+    let v6 = 0;
+    for (let t = 0; t < ix.length; t += 3) {
+      const a = ix[t] * 3, b = ix[t + 1] * 3, c = ix[t + 2] * 3;
+      v6 += p[a] * (p[b + 1] * p[c + 2] - p[b + 2] * p[c + 1]) +
+            p[a + 1] * (p[b + 2] * p[c] - p[b] * p[c + 2]) +
+            p[a + 2] * (p[b] * p[c + 1] - p[b + 1] * p[c]);
+    }
+    return v6 / 6;
+  };
+  assert(
+    calcVol(openCab) < calcVol(solidUpper) * 0.5,
+    'CabinetGeometry open row emits genuine hollow shelf bay instead of solid box',
+  );
+
+  // Toilet roughIn wiring
+  const toilet10 = new Interior.ToiletGeometry({roughIn: 0.254});
+  const toilet14 = new Interior.ToiletGeometry({roughIn: 0.356});
+  auditGeometry(toilet10, 'ToiletGeometry (10" rough-in)');
+  auditGeometry(toilet14, 'ToiletGeometry (14" rough-in)');
+  assert(
+    Math.abs(toilet10.userData.roughIn - 0.254) < 1e-6 &&
+      toilet14.boundingBox.max.z > toilet10.boundingBox.max.z + 0.03,
+    'ToiletGeometry roughIn parameter offsets fixture from wall plane',
+  );
+
+  // Oval double-bowl sink bug fix
+  const ovalSingle = new Interior.SinkGeometry({style: 'undermount', shape: 'oval', bowls: 1, width: 0.9});
+  const ovalDouble = new Interior.SinkGeometry({style: 'undermount', shape: 'oval', bowls: 2, width: 0.9});
+  auditGeometry(ovalDouble, 'SinkGeometry (double oval bowls)');
+  assert(
+    ovalDouble.index.count > ovalSingle.index.count * 1.5,
+    'SinkGeometry emits 2 distinct basins for shape="oval" with bowls=2',
+  );
+
+  // ADA and Metric EU clearances
+  const ada = Interior.standardClearances('ada');
+  const eu = Interior.standardClearances('metric-eu');
+  assert(
+    ada.standard === 'ada' && Math.abs((ada.turningDiameter ?? 0) - 1.524) < 1e-4 &&
+      eu.standard === 'metric-eu' && Math.abs((eu.moduleGrid ?? 0) - 0.6) < 1e-4,
+    'standardClearances supports ADA and Metric EU standards',
+  );
+}
+
 console.log(`\n🏆 kit-interior Audit Results: ${passed} Passed, ${failed} Failed.`);
 if (failed > 0) process.exit(1);

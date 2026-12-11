@@ -6830,6 +6830,82 @@ fn test_interactive_kit_rigs_compile_glb_with_khr_interactivity() {
 }
 
 #[test]
+fn test_interior_named_materials_presets_and_foundations() {
+    let script = r#"
+        const cabGeom = new THREE.Interior.CabinetGeometry({
+            type: 'upper',
+            width: 0.8,
+            height: 0.76,
+            doorStyle: 'slab',
+            hardware: 'knob',
+            fronts: [
+                { type: 'doors', height: 0.44, count: 2 },
+                { type: 'open', shelves: 1 },
+            ],
+        });
+        const cab = new THREE.Mesh(
+            cabGeom,
+            THREE.Interior.materials(cabGeom, {
+                cabinet_box: 'white-oak',
+                cabinet_front: 'matte-white',
+                hardware: 'brushed-brass',
+            }),
+        );
+        cab.name = 'UpperWithOpenShelf';
+        scene.add(cab);
+
+        const sinkGeom = new THREE.Interior.SinkGeometry({
+            style: 'undermount',
+            shape: 'oval',
+            bowls: 2,
+            width: 0.9,
+        });
+        const sink = new THREE.Mesh(
+            sinkGeom,
+            THREE.Interior.materials(sinkGeom, {
+                basin: 'stainless-steel',
+                metal: 'brushed-stainless',
+            }),
+        );
+        sink.name = 'DoubleOvalStainlessSink';
+        sink.position.set(1.2, 0.85, 0);
+        scene.add(sink);
+
+        const toiletGeom = new THREE.Interior.ToiletGeometry({
+            style: 'skirted',
+            roughIn: 0.356,
+        });
+        const toilet = new THREE.Mesh(
+            toiletGeom,
+            THREE.Interior.materials(toiletGeom, {
+                ceramic: 'porcelain-white',
+                metal: 'matte-black',
+            }),
+        );
+        toilet.name = 'RoughIn14Toilet';
+        toilet.position.set(2.4, 0, 0);
+        scene.add(toilet);
+
+        const cabRig = THREE.Interior.createCabinetGroup(
+            { name: 'NamedSlotRig', width: 0.6, countertop: true },
+            { cabinet_box: 'white-oak', cabinet_front: 'charcoal', hardware: 'brushed-brass', countertop: 'honed-marble' },
+        );
+        cabRig.position.set(-1.2, 0, 0);
+        scene.add(cabRig);
+
+        const ada = THREE.Interior.standardClearances('ada');
+        if (!ada || Math.abs(ada.turningDiameter - 1.524) > 0.01) {
+            throw new Error('ADA clearances mismatch');
+        }
+    "#;
+    let glb = transcode_three_to_glb(script).expect("Interior PR1 scene should compile to GLB");
+    assert!(glb.len() > 2000 && &glb[0..4] == b"glTF");
+    let usdz = three_live_compiler::transcode_three_to_usdz(script)
+        .expect("Interior PR1 USDZ should succeed");
+    assert!(usdz.len() > 2000 && &usdz[0..2] == b"PK");
+}
+
+#[test]
 fn test_n2_domain_fixtures_compile_and_render() {
     let fixtures: [(&str, &str, three_live_compiler::RenderViewMode, &[&str]); 3] = [
         (
