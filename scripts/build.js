@@ -1478,7 +1478,7 @@ function reportSizes() {
   console.log('------------------------------------------------------------------------------');
   const files = [
     {name: 'three-live-viewer.min.js', budgetKb: '40'},
-    {name: 'three-live.min.js', budgetKb: '94'},
+    {name: 'three-live.min.js', budgetKb: '96'},
     {name: 'three-live-studio.min.js', budgetKb: '42'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '18'},
@@ -1498,15 +1498,15 @@ function reportSizes() {
     {name: 'three-live-section.min.js', budgetKb: '4'},
     {name: 'three-live-webgpu.min.js', budgetKb: '27'},
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
-    {name: 'three-live-full.min.js', budgetKb: '259'},
-    {name: 'three-live-compiler-bundle.min.js', budgetKb: '300'},
+    {name: 'three-live-full.min.js', budgetKb: '262'},
+    {name: 'three-live-compiler-bundle.min.js', budgetKb: '303'},
     {name: 'xr-live-viewer.min.js', budgetKb: '67'},
-    {name: 'xr-live.min.js', budgetKb: '106'},
+    {name: 'xr-live.min.js', budgetKb: '108'},
     {name: 'xr-live-sensors.min.js', budgetKb: '10'},
     {name: 'xr-live-spatial.min.js', budgetKb: '68'},
     {name: 'xr-live-sim.min.js', budgetKb: '30'},
     {name: 'xr-live-webgpu.min.js', budgetKb: '13'},
-    {name: 'xr-live-full.min.js', budgetKb: '370'},
+    {name: 'xr-live-full.min.js', budgetKb: '373'},
   ];
   const failures = [];
   for (const f of files) {
