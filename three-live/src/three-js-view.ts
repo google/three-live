@@ -23,7 +23,8 @@
 
 import * as THREE from 'three';
 import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.js';
-import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {type GLTF, GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {parseGLBDataWithLoader} from './gltf-structured';
 import {
   AdaptiveExposureController,
   parseExposureValue,
@@ -345,12 +346,13 @@ export class ThreeJsView implements WebSceneRenderer {
     glbData: GLBData,
     limits?: HostSceneLimits,
   ): Promise<void> {
-    const buf = packGLBDataToArrayBuffer(glbData);
-    return this.loadGLBBuffer(buf, glbData, limits);
+    // In-memory GLBData (sandbox output, AI-edit hot reloads) goes straight to
+    // GLTFLoader without packing a .glb and re-parsing its JSON.
+    return this.loadGLBBuffer(null, glbData, limits);
   }
 
   private async loadGLBBuffer(
-    buf: ArrayBuffer,
+    buf: ArrayBuffer | null,
     glbData: GLBData,
     limits?: HostSceneLimits,
   ): Promise<void> {
@@ -408,9 +410,10 @@ export class ThreeJsView implements WebSceneRenderer {
     }
 
     const p = new Promise<void>((resolve, reject) => {
-      this.loader.parse(
-        buf,
-        '',
+      (buf
+        ? new Promise<GLTF>((res, rej) => this.loader.parse(buf, '', res, rej))
+        : parseGLBDataWithLoader(this.loader, glbData)
+      ).then(
         (gltfResult) => {
           if (this.destroyed) {
             resolve();
