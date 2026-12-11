@@ -1904,9 +1904,62 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     adaptiveExposureController.setAuto(enabled)
   }
 
+  private var lastSkyProbeNanos: Long = 0L
+  private var cachedSkyVisibility: Double = 1.0
+
+  /**
+   * Probes sky visibility using 5 upward rays against loaded mesh world-space AABBs, returning
+   * `0.0` (enclosed indoor room) to `1.0` (open sky).
+   */
+  fun sampleSkyVisibility(cameraPosition: FloatArray, maxDistance: Float = 50f): Double {
+    if (disposed || cameraPosition.size < 3 || nodeEntities.isEmpty()) return 1.0
+    val rm = engine.renderableManager
+    val tm = engine.transformManager
+    val box = Box()
+    val xf = FloatArray(16)
+    val aabbs = ArrayList<FloatArray>()
+    for (entity in nodeEntities) {
+      if (hiddenEntities.contains(entity)) continue
+      val ri = rm.getInstance(entity)
+      if (ri == 0) continue
+      rm.getAxisAlignedBoundingBox(ri, box)
+      val c = box.center
+      val h = box.halfExtent
+      val ti = tm.getInstance(entity)
+      if (ti != 0) {
+        tm.getWorldTransform(ti, xf)
+        val wx = xf[0] * c[0] + xf[4] * c[1] + xf[8] * c[2] + xf[12]
+        val wy = xf[1] * c[0] + xf[5] * c[1] + xf[9] * c[2] + xf[13]
+        val wz = xf[2] * c[0] + xf[6] * c[1] + xf[10] * c[2] + xf[14]
+        val hx = kotlin.math.abs(xf[0]) * h[0] + kotlin.math.abs(xf[4]) * h[1] + kotlin.math.abs(xf[8]) * h[2]
+        val hy = kotlin.math.abs(xf[1]) * h[0] + kotlin.math.abs(xf[5]) * h[1] + kotlin.math.abs(xf[9]) * h[2]
+        val hz = kotlin.math.abs(xf[2]) * h[0] + kotlin.math.abs(xf[6]) * h[1] + kotlin.math.abs(xf[10]) * h[2]
+        aabbs.add(floatArrayOf(wx - hx, wy - hy, wz - hz, wx + hx, wy + hy, wz + hz))
+      } else {
+        aabbs.add(
+          floatArrayOf(c[0] - h[0], c[1] - h[1], c[2] - h[2], c[0] + h[0], c[1] + h[1], c[2] + h[2])
+        )
+      }
+    }
+    return com.google.threelive.AdaptiveExposureController.estimateSkyVisibilityAgainstBoxes(
+      cameraPosition,
+      aabbs,
+      maxDistance,
+    )
+  }
+
   /** Steps adaptive exposure by `dtSec` and updates Filament camera sensitivity. */
-  fun stepAdaptiveExposure(dtSec: Double) {
+  fun stepAdaptiveExposure(dtSec: Double, cameraPosition: FloatArray? = null) {
     if (disposed || !adaptiveExposureController.enabled) return
+    if (cameraPosition != null && cameraPosition.size >= 3) {
+      val now = System.nanoTime()
+      if (now - lastSkyProbeNanos >= 200_000_000L) {
+        lastSkyProbeNanos = now
+        cachedSkyVisibility = sampleSkyVisibility(cameraPosition)
+      }
+      val ambient = daylightController.evaluate()?.ambientIntensity?.toDouble() ?: 1.0
+      adaptiveExposureController.updateAnalytic(ambient, cachedSkyVisibility)
+    }
     val exp = adaptiveExposureController.step(dtSec).toFloat().coerceAtLeast(0.05f)
     camera.setExposure(16f, 1f / 125f, 100f * exp)
   }

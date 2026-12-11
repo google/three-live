@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import XCTest
+import simd
 @testable import ThreeLiveRuntime
 
 final class AdaptiveExposureControllerTests: XCTestCase {
@@ -66,5 +67,31 @@ final class AdaptiveExposureControllerTests: XCTestCase {
       ambientIntensity: 0.25, skyVisibility: 1.0)
     XCTAssertGreaterThan(indoor, noonOut)
     XCTAssertGreaterThan(dusk, noonOut)
+  }
+
+  func testFiveRaySkyVisibilityProbeDetectsRoofAndOpenSky() {
+    XCTAssertEqual(AdaptiveExposureController.skyProbeDirections.count, 5)
+    XCTAssertEqual(
+      AdaptiveExposureController.computeSkyVisibility(hits: [false, false, false, false, false]),
+      1.0, accuracy: 1e-6)
+    XCTAssertEqual(
+      AdaptiveExposureController.computeSkyVisibility(hits: [true, true, true, true, true]),
+      0.0, accuracy: 1e-6)
+    XCTAssertEqual(
+      AdaptiveExposureController.computeSkyVisibility(hits: [true, true, false, false, false]),
+      0.6, accuracy: 1e-6)
+
+    let origin = SIMD3<Float>(0, 1.5, 0)
+    XCTAssertEqual(
+      AdaptiveExposureController.estimateSkyVisibility(origin: origin, boxes: []),
+      1.0, accuracy: 1e-6)
+    let roof = [(SIMD3<Float>(-20, 3.0, -20), SIMD3<Float>(20, 3.5, 20))]
+    XCTAssertEqual(
+      AdaptiveExposureController.estimateSkyVisibility(origin: origin, boxes: roof),
+      0.0, accuracy: 1e-6)
+    let canopy = [(SIMD3<Float>(-0.4, 3.0, -0.4), SIMD3<Float>(0.4, 3.2, 0.4))]
+    XCTAssertEqual(
+      AdaptiveExposureController.estimateSkyVisibility(origin: origin, boxes: canopy),
+      0.8, accuracy: 1e-6)
   }
 }

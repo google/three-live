@@ -344,6 +344,9 @@ export class ThreeJsView implements WebSceneRenderer {
   public adaptiveExposure = new AdaptiveExposureController();
   private meterTarget: THREE.WebGLRenderTarget | null = null;
   private meterPixels = new Uint8Array(16 * 16 * 4);
+  private meterPbos: [WebGLBuffer, WebGLBuffer] | null = null;
+  private meterFences: [WebGLSync | null, WebGLSync | null] = [null, null];
+  private meterPboIndex = 0;
   private lastMeterTimeMs = 0;
   private toneMappingMode: ToneMappingMode = 'neutral';
   private shadowIntensity = 0;
@@ -1916,6 +1919,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.defaultEnvTarget?.dispose();
     this.customEnvTarget?.dispose();
     this.customSkyboxTexture?.dispose();
+    this.disposeMeterPbos();
     this.meterTarget?.dispose();
     this.meterTarget = null;
     this.pmremGenerator?.dispose();
@@ -2774,6 +2778,55 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.adaptiveExposure.enabled;
   }
 
+  private disposeMeterPbos(): void {
+    const gl = this.gl as WebGL2RenderingContext | null;
+    if (!gl) {
+      this.meterPbos = null;
+      this.meterFences = [null, null];
+      return;
+    }
+    for (let i = 0; i < 2; i++) {
+      const fence = this.meterFences[i];
+      if (fence && typeof gl.deleteSync === 'function') {
+        try {
+          gl.deleteSync(fence);
+        } catch {
+          // Ignore if context is lost.
+        }
+      }
+      this.meterFences[i] = null;
+    }
+    if (this.meterPbos && typeof gl.deleteBuffer === 'function') {
+      for (const buf of this.meterPbos) {
+        try {
+          gl.deleteBuffer(buf);
+        } catch {
+          // Ignore if context is lost.
+        }
+      }
+    }
+    this.meterPbos = null;
+  }
+
+  private supportsWebGL2Pbo(
+    gl: WebGLRenderingContext | WebGL2RenderingContext | null,
+  ): gl is WebGL2RenderingContext {
+    if (!gl) return false;
+    const g = gl as WebGL2RenderingContext;
+    return (
+      typeof g.PIXEL_PACK_BUFFER === 'number' &&
+      typeof g.STREAM_READ === 'number' &&
+      typeof g.SYNC_GPU_COMMANDS_COMPLETE === 'number' &&
+      typeof g.fenceSync === 'function' &&
+      typeof g.clientWaitSync === 'function' &&
+      typeof g.deleteSync === 'function' &&
+      typeof g.getBufferSubData === 'function' &&
+      typeof g.createBuffer === 'function' &&
+      typeof g.bindBuffer === 'function' &&
+      typeof g.bufferData === 'function'
+    );
+  }
+
   private sampleAdaptiveExposure(): void {
     if (this.destroyed || !this.adaptiveExposure.enabled) return;
     if (
@@ -2785,6 +2838,8 @@ export class ThreeJsView implements WebSceneRenderer {
     const prevTarget = this.renderer.getRenderTarget();
     const prevToneMapping = this.renderer.toneMapping;
     const prevExposure = this.renderer.toneMappingExposure;
+    const gl = this.gl;
+    const usePbo = this.supportsWebGL2Pbo(gl);
     try {
       if (!this.meterTarget) {
         this.meterTarget = new THREE.WebGLRenderTarget(16, 16, {
@@ -2792,22 +2847,91 @@ export class ThreeJsView implements WebSceneRenderer {
           stencilBuffer: false,
         });
       }
+
+      if (usePbo) {
+        if (!this.meterPbos) {
+          const b0 = gl.createBuffer();
+          const b1 = gl.createBuffer();
+          if (b0 && b1) {
+            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b0);
+            gl.bufferData(
+              gl.PIXEL_PACK_BUFFER,
+              this.meterPixels.byteLength,
+              gl.STREAM_READ,
+            );
+            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b1);
+            gl.bufferData(
+              gl.PIXEL_PACK_BUFFER,
+              this.meterPixels.byteLength,
+              gl.STREAM_READ,
+            );
+            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+            this.meterPbos = [b0, b1];
+          } else {
+            if (b0) gl.deleteBuffer(b0);
+            if (b1) gl.deleteBuffer(b1);
+          }
+        }
+
+        // Poll the previous ring-buffer slot without stalling the GPU pipeline.
+        if (this.meterPbos) {
+          const readSlot = this.meterPboIndex ^ 1;
+          const pendingFence = this.meterFences[readSlot];
+          if (pendingFence) {
+            const status = gl.clientWaitSync(pendingFence, 0, 0);
+            if (
+              status === gl.ALREADY_SIGNALED ||
+              status === gl.CONDITION_SATISFIED
+            ) {
+              gl.deleteSync(pendingFence);
+              this.meterFences[readSlot] = null;
+              gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.meterPbos[readSlot]);
+              gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.meterPixels);
+              gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+              this.adaptiveExposure.updateFromRgba(this.meterPixels, false);
+            }
+          }
+        }
+      }
+
       this.renderer.toneMapping = THREE.NoToneMapping;
       this.renderer.toneMappingExposure = 1.0;
       this.renderer.setRenderTarget(this.meterTarget);
       this.renderer.render(this.scene, this.camera);
-      this.renderer.readRenderTargetPixels(
-        this.meterTarget,
-        0,
-        0,
-        16,
-        16,
-        this.meterPixels,
-      );
-      this.adaptiveExposure.updateFromRgba(this.meterPixels, false);
+
+      if (usePbo && this.meterPbos) {
+        const writeSlot = this.meterPboIndex;
+        if (!this.meterFences[writeSlot]) {
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.meterPbos[writeSlot]);
+          gl.readPixels(0, 0, 16, 16, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+          this.meterFences[writeSlot] = gl.fenceSync(
+            gl.SYNC_GPU_COMMANDS_COMPLETE,
+            0,
+          );
+          this.meterPboIndex = writeSlot ^ 1;
+        }
+      } else {
+        this.renderer.readRenderTargetPixels(
+          this.meterTarget,
+          0,
+          0,
+          16,
+          16,
+          this.meterPixels,
+        );
+        this.adaptiveExposure.updateFromRgba(this.meterPixels, false);
+      }
     } catch {
       // Headless / minimal WebGL mock contexts safely skip GPU readback.
     } finally {
+      if (usePbo) {
+        try {
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        } catch {
+          // Ignore if context is lost.
+        }
+      }
       try {
         this.renderer.setRenderTarget(prevTarget);
       } catch {

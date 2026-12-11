@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import Foundation
+import simd
 
 /// Cross-platform adaptive exposure (eye adaptation) controller mirroring
 /// `three-live/src/adaptive-exposure.ts` and `AdaptiveExposureController.kt`.
@@ -22,6 +23,71 @@ public final class AdaptiveExposureController {
   public static let defaultSpeed: Double = 1.5
   public static let targetKey: Double = 0.18
   public static let settleEps: Double = 0.002
+
+  /// Five-ray upward sky-visibility probe directions: straight up plus four 45° diagonals
+  /// matching `AdaptiveExposureController.SKY_PROBE_DIRECTIONS` on Android.
+  public static let skyProbeDirections: [SIMD3<Float>] = [
+    SIMD3<Float>(0, 1, 0),
+    SIMD3<Float>(0.5, 0.70710677, 0.5),
+    SIMD3<Float>(-0.5, 0.70710677, 0.5),
+    SIMD3<Float>(0.5, 0.70710677, -0.5),
+    SIMD3<Float>(-0.5, 0.70710677, -0.5),
+  ]
+
+  /// Converts a boolean ray-hit array into a sky visibility factor in `[0.0, 1.0]`.
+  public static func computeSkyVisibility(hits: [Bool]) -> Double {
+    guard !hits.isEmpty else { return 1.0 }
+    let occluded = hits.reduce(0) { $0 + ($1 ? 1 : 0) }
+    return clamp(1.0 - Double(occluded) / Double(hits.count), 0.0, 1.0)
+  }
+
+  /// Evaluates the 5-ray sky-visibility probe from `origin` against axis-aligned bounding
+  /// boxes (`(min, max)` pairs). Rays escaping all boxes within `[0.05, maxDistance]` count as sky.
+  public static func estimateSkyVisibility(
+    origin: SIMD3<Float>,
+    boxes: [(SIMD3<Float>, SIMD3<Float>)],
+    maxDistance: Float = 50.0
+  ) -> Double {
+    guard !boxes.isEmpty else { return 1.0 }
+    let hits = skyProbeDirections.map { dir in
+      boxes.contains { box in
+        rayIntersectsAabb(
+          origin: origin, direction: dir, minBounds: box.0, maxBounds: box.1,
+          tMinInit: 0.05, tMaxInit: maxDistance)
+      }
+    }
+    return computeSkyVisibility(hits: hits)
+  }
+
+  private static func rayIntersectsAabb(
+    origin: SIMD3<Float>,
+    direction: SIMD3<Float>,
+    minBounds: SIMD3<Float>,
+    maxBounds: SIMD3<Float>,
+    tMinInit: Float,
+    tMaxInit: Float
+  ) -> Bool {
+    var tMin = tMinInit
+    var tMax = tMaxInit
+    for axis in 0..<3 {
+      let d = direction[axis]
+      let o = origin[axis]
+      let bMin = minBounds[axis]
+      let bMax = maxBounds[axis]
+      if abs(d) < 1e-6 {
+        if o < bMin || o > bMax { return false }
+      } else {
+        let inv = 1.0 / d
+        var t1 = (bMin - o) * inv
+        var t2 = (bMax - o) * inv
+        if t1 > t2 { swap(&t1, &t2) }
+        if t1 > tMin { tMin = t1 }
+        if t2 < tMax { tMax = t2 }
+        if tMax < tMin { return false }
+      }
+    }
+    return tMax >= tMinInit
+  }
 
   public private(set) var enabled: Bool = false
   public private(set) var minExposure: Double = AdaptiveExposureController.defaultMin

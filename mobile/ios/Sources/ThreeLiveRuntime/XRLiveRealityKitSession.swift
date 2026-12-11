@@ -401,6 +401,8 @@
 
     /// Cross-platform adaptive exposure (eye adaptation) controller.
     public let adaptiveExposureController = AdaptiveExposureController()
+    private var lastSkyProbeTime: TimeInterval = 0
+    private var cachedSkyVisibility: Double = 1.0
 
     /// Configures `exposure="auto"` and bounds (`exposure-min`, `exposure-max`, `exposure-speed`).
     public func setAutoExposure(
@@ -411,6 +413,50 @@
     ) {
       adaptiveExposureController.configure(min: min, max: max, speed: speed)
       adaptiveExposureController.setAuto(enabled)
+    }
+
+    /// Probes sky visibility using 5 upward rays (`AdaptiveExposureController.skyProbeDirections`)
+    /// from `cameraPosition` via RealityKit scene raycasting, returning `0.0` (enclosed) to `1.0`
+    /// (open sky).
+    public func sampleSkyVisibility(
+      cameraPosition: SIMD3<Float>,
+      maxDistance: Float = 50.0
+    ) -> Double {
+      guard let scene = root.scene else { return 1.0 }
+      let hits = AdaptiveExposureController.skyProbeDirections.map { dir -> Bool in
+        let results = scene.raycast(
+          origin: cameraPosition + dir * 0.05,
+          direction: dir,
+          length: maxDistance,
+          query: .nearest)
+        return results.contains { $0.entity.name != "ThreeLiveDaylightSkyDome" }
+      }
+      return AdaptiveExposureController.computeSkyVisibility(hits: hits)
+    }
+
+    /// Steps adaptive exposure by `dtSec`, refreshing the 5-ray sky-visibility probe at ~5 Hz
+    /// when `cameraPosition` is provided, and returns the updated exposure scalar.
+    @discardableResult
+    public func stepAdaptiveExposure(
+      dtSec: Double,
+      cameraPosition: SIMD3<Float>? = nil
+    ) -> Float {
+      guard adaptiveExposureController.enabled else {
+        return Float(adaptiveExposureController.currentExposure)
+      }
+      if let camPos = cameraPosition {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastSkyProbeTime >= 0.2 {
+          lastSkyProbeTime = now
+          cachedSkyVisibility = sampleSkyVisibility(cameraPosition: camPos)
+        }
+      }
+      let ambient = Double(daylightController.evaluate()?.ambientIntensity ?? 1.0)
+      adaptiveExposureController.updateAnalytic(
+        ambientIntensity: ambient, skyVisibility: cachedSkyVisibility)
+      let nextExp = Float(adaptiveExposureController.step(dtSec: dtSec))
+      lastStudioExposure = nextExp
+      return nextExp
     }
 
     /// Cross-platform physical time-of-day & dusk lamp controller.
