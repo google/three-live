@@ -96,4 +96,63 @@ class SemanticSceneDocumentTest {
     assertTrue(script.contains("BoxGeometry(2.4, 0.8, 0.6)"))
     assertTrue(script.contains("\"semanticId\": \"box_1\""))
   }
+
+  @Test
+  fun domainTypesWindowResizeGearTeethAndCabinetAttachedTo() {
+    val doc = SemanticSceneDocument("n5_android_doc")
+    val r1 = parse(
+      doc.call(
+        """
+        {
+          "op": "apply",
+          "baseRevision": 0,
+          "ops": [
+            {"op": "addNode", "node": {"id": "wall_1", "type": "architecture.wall", "props": {"length": 5.0, "height": 2.8}}},
+            {"op": "addNode", "node": {
+              "id": "win_1",
+              "type": "architecture.window",
+              "props": {"width": 1.2192, "height": 1.2192, "sillHeight": 0.9, "style": "arched", "arch": "semicircular"},
+              "relationships": [{"kind": "hostedBy", "targetId": "wall_1"}]
+            }},
+            {"op": "addNode", "node": {"id": "gear_1", "type": "mechanical.spurGear", "props": {"teeth": 16, "module": 0.008}}},
+            {"op": "addNode", "node": {"id": "cab_1", "type": "interior.cabinet", "props": {"width": 0.8}}},
+            {"op": "addNode", "node": {
+              "id": "cab_2",
+              "type": "interior.cabinet",
+              "props": {"width": 0.6},
+              "relationships": [{"kind": "attachedTo", "targetId": "cab_1", "childFrame": "left", "parentFrame": "right"}]
+            }}
+          ]
+        }
+        """.trimIndent()
+      )
+    )
+    assertEquals(true, r1["ok"])
+
+    val r2 = parse(
+      doc.call(
+        """
+        {
+          "op": "apply",
+          "baseRevision": 1,
+          "ops": [
+            {"op": "updateProps", "id": "win_1", "props": {"width": 1.3716, "height": 1.3716}},
+            {"op": "updateProps", "id": "gear_1", "props": {"teeth": 24}}
+          ]
+        }
+        """.trimIndent()
+      )
+    )
+    assertEquals(true, r2["ok"])
+
+    val script = doc.toScript()
+    assertTrue(script.contains("1.3716"))
+    assertTrue(script.contains("teeth: 24"))
+    assertTrue(script.contains("THREE.Frames.attach("))
+    assertTrue(script.contains("semicircular"))
+
+    // Undo restores 48" window
+    assertEquals(true, parse(doc.call("""{"op":"undo"}"""))["ok"])
+    assertTrue(doc.toScript().contains("1.2192"))
+  }
 }

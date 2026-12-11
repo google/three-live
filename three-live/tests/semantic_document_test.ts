@@ -19,12 +19,24 @@
  */
 
 import {
+  architectureKitPlugin,
+  framesPlugin,
+  interiorKitPlugin,
+  mechanicalKitPlugin,
+} from '../src/kits';
+import {registerPlugin} from '../src/plugin';
+import {
   executeSemanticDocumentCall,
   resolveSemanticIdFromObject,
   SemanticDocumentStore,
 } from '../src/semantic-document';
 import {THREE} from '../src/three-author';
 import {parseGLB} from '../src/three-view';
+
+registerPlugin(framesPlugin);
+registerPlugin(mechanicalKitPlugin);
+registerPlugin(architectureKitPlugin);
+registerPlugin(interiorKitPlugin);
 
 let passed = 0;
 let failed = 0;
@@ -255,6 +267,85 @@ assert(
   pedNode?.extras?.semanticId === 'pedestal_1' && pedNode?.extras?.semanticType === 'thirdparty.pedestal',
   'compiled GLB preserves semanticId and semanticType in node.extras',
 );
+
+// 9. Phase N5: Domain node types (spurGear, wall + hostedBy window 48"->54", cabinet + attachedTo)
+{
+  const domDoc = new SemanticDocumentStore('n5_domain_doc');
+  const addRes = domDoc.apply({
+    baseRevision: 0,
+    ops: [
+      {op: 'addNode', node: {id: 'wall_south', type: 'architecture.wall', props: {length: 5.0, height: 2.8, thickness: 0.2}}},
+      {
+        op: 'addNode',
+        node: {
+          id: 'round_win',
+          type: 'architecture.window',
+          props: {width: 1.2192, height: 1.2192, sillHeight: 0.9, offsetX: 0.2, style: 'arched', arch: 'semicircular'},
+          relationships: [{kind: 'hostedBy', targetId: 'wall_south'}],
+        },
+      },
+      {op: 'addNode', node: {id: 'pinion', type: 'mechanical.spurGear', props: {teeth: 16, module: 0.008}, transform: {position: [-3, 0.5, 0]}}},
+      {op: 'addNode', node: {id: 'cab_base', type: 'interior.cabinet', props: {width: 0.8, height: 0.9, depth: 0.6}, transform: {position: [3, 0, 0]}}},
+      {
+        op: 'addNode',
+        node: {
+          id: 'cab_adj',
+          type: 'interior.cabinet',
+          props: {width: 0.6, height: 0.9, depth: 0.6},
+          relationships: [{kind: 'attachedTo', targetId: 'cab_base', childFrame: 'left', parentFrame: 'right'}],
+        },
+      },
+    ],
+  });
+  assert(addRes.ok && addRes.revision === 1, 'N5: adds wall+window(hostedBy), spurGear, and cabinets(attachedTo)');
+
+  const sceneBefore = domDoc.buildScene(THREE);
+  const winBefore = sceneBefore.getObjectByName('round_win');
+  const wallBefore = sceneBefore.getObjectByName('wall_south');
+  const gearBefore = sceneBefore.getObjectByName('pinion');
+  assert(
+    Math.abs(winBefore.geometry.userData.arch.width - 1.2192) < 1e-4 &&
+      wallBefore.geometry.userData.arch.openingCount === 1 &&
+      gearBefore.geometry.userData.part.teeth === 16,
+    'N5: initial scene builds 48" hosted window in wall opening and 16T spur gear',
+  );
+
+  // Resize window 48" (1.2192m) -> 54" (1.3716m) and gear 16T -> 24T
+  const editRes = domDoc.apply({
+    baseRevision: 1,
+    ops: [
+      {op: 'updateProps', id: 'round_win', props: {width: 1.3716, height: 1.3716}},
+      {op: 'updateProps', id: 'pinion', props: {teeth: 24}},
+      {op: 'updateProps', id: 'cab_base', props: {width: 1.1}},
+    ],
+  });
+  assert(editRes.ok && editRes.revision === 2, 'N5: resizes window 48"->54", gear 16T->24T, cabinet 0.8->1.1m');
+
+  const sceneAfter = domDoc.buildScene(THREE);
+  sceneAfter.updateMatrixWorld(true);
+  const winAfter = sceneAfter.getObjectByName('round_win');
+  const gearAfter = sceneAfter.getObjectByName('pinion');
+  const cabBaseAfter = sceneAfter.getObjectByName('cab_base');
+  const cabAdjAfter = sceneAfter.getObjectByName('cab_adj');
+  assert(
+    Math.abs(winAfter.geometry.userData.arch.width - 1.3716) < 1e-4 &&
+      gearAfter.geometry.userData.part.teeth === 24 &&
+      cabAdjAfter.parent === cabBaseAfter,
+    'N5: regenerated scene updates window to 54", gear to 24T, and keeps cab_adj attached to cab_base',
+  );
+
+  // Undo restores 48" window and 16T gear
+  assert(domDoc.undo().ok, 'N5: undo succeeds');
+  const sceneUndo = domDoc.buildScene(THREE);
+  assert(
+    Math.abs(sceneUndo.getObjectByName('round_win').geometry.userData.arch.width - 1.2192) < 1e-4 &&
+      sceneUndo.getObjectByName('pinion').geometry.userData.part.teeth === 16,
+    'N5: undo restores 48" window and 16T gear',
+  );
+
+  const domGlb: Uint8Array = sceneAfter.toGLB();
+  assert(domGlb.byteLength > 4000, `N5: domain semantic scene compiles to valid GLB (${domGlb.byteLength} B)`);
+}
 
 console.log(`\n🏆 Phase N4 Semantic Document Results: ${passed} Passed, ${failed} Failed.`);
 if (failed > 0) {

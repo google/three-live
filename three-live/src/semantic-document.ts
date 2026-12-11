@@ -356,6 +356,221 @@ export function createCoreSemanticTypes(): SemanticNodeTypeDefinition[] {
   ];
 }
 
+/** Built-in domain node types across Mechanical, Architecture, and Interior (Phase N5). */
+export function createDomainSemanticTypes(): SemanticNodeTypeDefinition[] {
+  return [
+    {
+      type: 'mechanical.spurGear',
+      typeVersion: 1,
+      description: 'Parametric involute spur gear (THREE.Mechanical.SpurGearGeometry)',
+      fields: [
+        {name: 'teeth', kind: 'integer', default: 20, min: 6, max: 120},
+        {name: 'module', kind: 'number', default: 0.006, min: 0.001, max: 0.1, unit: 'm'},
+        {name: 'faceWidth', kind: 'number', default: 0.02, min: 0.002, max: 0.5, unit: 'm'},
+        {name: 'boreRadius', kind: 'number', default: 0.01, min: 0, max: 0.5, unit: 'm'},
+      ],
+      build(_ctx, node, THREE) {
+        const p = node.props as {
+          teeth: number;
+          module: number;
+          faceWidth: number;
+          boreRadius: number;
+        };
+        const geom = new THREE.Mechanical.SpurGearGeometry({
+          teeth: p.teeth,
+          module: p.module,
+          faceWidth: p.faceWidth,
+          boreRadius: p.boreRadius,
+        });
+        const mat = new THREE.MeshStandardMaterial({
+          color: node.material?.color ?? 0xd4a34a,
+          roughness: node.material?.roughness ?? 0.3,
+          metalness: node.material?.metalness ?? 0.85,
+        });
+        return new THREE.Mesh(geom, mat);
+      },
+      emitScript(_ctx, node, v) {
+        const p = node.props as {
+          teeth: number;
+          module: number;
+          faceWidth: number;
+          boreRadius: number;
+        };
+        const col = JSON.stringify(node.material?.color ?? 0xd4a34a);
+        return `const ${v} = new THREE.Mesh(new THREE.Mechanical.SpurGearGeometry({teeth: ${p.teeth}, module: ${p.module}, faceWidth: ${p.faceWidth}, boreRadius: ${p.boreRadius}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.3}, metalness: ${node.material?.metalness ?? 0.85}}));`;
+      },
+    },
+    {
+      type: 'architecture.wall',
+      typeVersion: 1,
+      description: 'Parametric architectural wall with openings derived from hostedBy children',
+      fields: [
+        {name: 'length', kind: 'number', default: 4.0, min: 0.3, max: 50, unit: 'm'},
+        {name: 'height', kind: 'number', default: 2.8, min: 0.5, max: 15, unit: 'm'},
+        {name: 'thickness', kind: 'number', default: 0.2, min: 0.05, max: 1.5, unit: 'm'},
+      ],
+      build(ctx, node, THREE) {
+        const p = node.props as {length: number; height: number; thickness: number};
+        const openings = ctx.hostedChildrenOf(node.id).map((child) => {
+          const cp = child.props as {
+            offsetX?: number;
+            sillHeight?: number;
+            width?: number;
+            height?: number;
+            arch?: string;
+          };
+          return {
+            x: cp.offsetX ?? 0,
+            y: cp.sillHeight ?? 0.9,
+            width: cp.width ?? 1.2,
+            height: cp.height ?? 1.2,
+            ...(cp.arch && cp.arch !== 'none' ? {arch: cp.arch} : {}),
+          };
+        });
+        const geom = new THREE.Architecture.WallGeometry({
+          length: p.length,
+          height: p.height,
+          thickness: p.thickness,
+          openings,
+        });
+        const mat = new THREE.MeshStandardMaterial({
+          color: node.material?.color ?? 0xe8e4dc,
+          roughness: node.material?.roughness ?? 0.8,
+          metalness: node.material?.metalness ?? 0.0,
+        });
+        return new THREE.Mesh(geom, mat);
+      },
+      emitScript(ctx, node, v) {
+        const p = node.props as {length: number; height: number; thickness: number};
+        const openings = ctx.hostedChildrenOf(node.id).map((child) => {
+          const cp = child.props as {
+            offsetX?: number;
+            sillHeight?: number;
+            width?: number;
+            height?: number;
+            arch?: string;
+          };
+          return {
+            x: cp.offsetX ?? 0,
+            y: cp.sillHeight ?? 0.9,
+            width: cp.width ?? 1.2,
+            height: cp.height ?? 1.2,
+            ...(cp.arch && cp.arch !== 'none' ? {arch: cp.arch} : {}),
+          };
+        });
+        const col = JSON.stringify(node.material?.color ?? 0xe8e4dc);
+        return `const ${v} = new THREE.Mesh(new THREE.Architecture.WallGeometry({length: ${p.length}, height: ${p.height}, thickness: ${p.thickness}, openings: ${JSON.stringify(openings)}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.8}, metalness: ${node.material?.metalness ?? 0.0}}));`;
+      },
+    },
+    {
+      type: 'architecture.window',
+      typeVersion: 1,
+      description: 'Parametric architectural window (hosted inside an architecture.wall via hostedBy)',
+      fields: [
+        {name: 'width', kind: 'number', default: 1.2192, min: 0.3, max: 6.0, unit: 'm'},
+        {name: 'height', kind: 'number', default: 1.2192, min: 0.3, max: 4.0, unit: 'm'},
+        {name: 'sillHeight', kind: 'number', default: 0.9, min: 0, max: 4.0, unit: 'm'},
+        {name: 'offsetX', kind: 'number', default: 0, min: -25, max: 25, unit: 'm'},
+        {
+          name: 'style',
+          kind: 'enum',
+          default: 'arched',
+          values: ['fixed', 'casement', 'double-hung', 'arched'],
+        },
+        {
+          name: 'arch',
+          kind: 'enum',
+          default: 'semicircular',
+          values: ['none', 'semicircular', 'segmental', 'pointed'],
+        },
+      ],
+      build(_ctx, node, THREE) {
+        const p = node.props as {
+          width: number;
+          height: number;
+          sillHeight: number;
+          offsetX: number;
+          style: string;
+        };
+        const geom = new THREE.Architecture.WindowGeometry({
+          width: p.width,
+          height: p.height,
+          style: p.style,
+        });
+        const mat = new THREE.MeshStandardMaterial({
+          color: node.material?.color ?? 0xf8fafc,
+          roughness: node.material?.roughness ?? 0.4,
+          metalness: node.material?.metalness ?? 0.1,
+        });
+        const mesh = new THREE.Mesh(geom, mat);
+        if ((node.relationships ?? []).some((r) => r.kind === 'hostedBy')) {
+          mesh.position.set(p.offsetX, p.sillHeight, 0);
+        }
+        return mesh;
+      },
+      emitScript(_ctx, node, v) {
+        const p = node.props as {
+          width: number;
+          height: number;
+          sillHeight: number;
+          offsetX: number;
+          style: string;
+        };
+        const col = JSON.stringify(node.material?.color ?? 0xf8fafc);
+        const posLine = (node.relationships ?? []).some((r) => r.kind === 'hostedBy')
+          ? `\n${v}.position.set(${p.offsetX}, ${p.sillHeight}, 0);`
+          : '';
+        return `const ${v} = new THREE.Mesh(new THREE.Architecture.WindowGeometry({width: ${p.width}, height: ${p.height}, style: ${JSON.stringify(p.style)}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.4}, metalness: ${node.material?.metalness ?? 0.1}}));${posLine}`;
+      },
+    },
+    {
+      type: 'interior.cabinet',
+      typeVersion: 1,
+      description: 'Parametric kitchen/millwork cabinet (THREE.Interior.CabinetGeometry)',
+      fields: [
+        {name: 'width', kind: 'number', default: 0.8, min: 0.2, max: 2.4, unit: 'm'},
+        {name: 'height', kind: 'number', default: 0.9, min: 0.3, max: 2.6, unit: 'm'},
+        {name: 'depth', kind: 'number', default: 0.6, min: 0.2, max: 1.2, unit: 'm'},
+        {name: 'doors', kind: 'integer', default: 2, min: 0, max: 4},
+        {name: 'drawers', kind: 'integer', default: 1, min: 0, max: 6},
+      ],
+      build(_ctx, node, THREE) {
+        const p = node.props as {
+          width: number;
+          height: number;
+          depth: number;
+          doors: number;
+          drawers: number;
+        };
+        const geom = new THREE.Interior.CabinetGeometry({
+          width: p.width,
+          height: p.height,
+          depth: p.depth,
+          doors: p.doors,
+          drawers: p.drawers,
+        });
+        const mat = new THREE.MeshStandardMaterial({
+          color: node.material?.color ?? 0xb68b5e,
+          roughness: node.material?.roughness ?? 0.6,
+          metalness: node.material?.metalness ?? 0.05,
+        });
+        return new THREE.Mesh(geom, mat);
+      },
+      emitScript(_ctx, node, v) {
+        const p = node.props as {
+          width: number;
+          height: number;
+          depth: number;
+          doors: number;
+          drawers: number;
+        };
+        const col = JSON.stringify(node.material?.color ?? 0xb68b5e);
+        return `const ${v} = new THREE.Mesh(new THREE.Interior.CabinetGeometry({width: ${p.width}, height: ${p.height}, depth: ${p.depth}, doors: ${p.doors}, drawers: ${p.drawers}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.6}, metalness: ${node.material?.metalness ?? 0.05}}));`;
+      },
+    },
+  ];
+}
+
 /**
  * Isolated per-document semantic scene store with typed registry, atomic
  * transactions, conflict detection, bounded undo/redo, and scene rebuild.
@@ -375,6 +590,9 @@ export class SemanticDocumentStore {
       lightingStale: false,
     };
     for (const t of createCoreSemanticTypes()) {
+      this.registry.set(t.type, t);
+    }
+    for (const t of createDomainSemanticTypes()) {
       this.registry.set(t.type, t);
     }
     if (initialTypes) {
@@ -673,8 +891,10 @@ export class SemanticDocumentStore {
       }
       built.set(id, obj);
 
-      // Apply containment or attachment relationships
-      const contain = (node.relationships ?? []).find((r) => r.kind === 'containedBy');
+      // Apply containment, hosting, or attachment relationships
+      const contain = (node.relationships ?? []).find(
+        (r) => r.kind === 'containedBy' || r.kind === 'hostedBy',
+      );
       const attachRel = (node.relationships ?? []).find((r) => r.kind === 'attachedTo');
       if (attachRel && built.has(attachRel.targetId) && threeNs.Frames?.attach) {
         threeNs.Frames.attach(
@@ -738,7 +958,9 @@ export class SemanticDocumentStore {
       if (node.transform?.scale) {
         lines.push(`${v}.scale.set(${node.transform.scale.join(', ')});`);
       }
-      const contain = (node.relationships ?? []).find((r) => r.kind === 'containedBy');
+      const contain = (node.relationships ?? []).find(
+        (r) => r.kind === 'containedBy' || r.kind === 'hostedBy',
+      );
       const attachRel = (node.relationships ?? []).find((r) => r.kind === 'attachedTo');
       if (attachRel && varNames.has(attachRel.targetId)) {
         const tv = varNames.get(attachRel.targetId)!;

@@ -195,6 +195,190 @@ impl SemanticDocumentStore {
                 fields: vec![],
             },
         );
+        registry.insert(
+            "mechanical.spurGear".into(),
+            SemanticTypeDef {
+                node_type: "mechanical.spurGear",
+                type_version: 1,
+                description: "Parametric involute spur gear",
+                fields: vec![
+                    SemanticFieldDef {
+                        name: "teeth",
+                        kind: "integer",
+                        default: json!(20),
+                        min: Some(6.0),
+                        max: Some(120.0),
+                        unit: None,
+                    },
+                    SemanticFieldDef {
+                        name: "module",
+                        kind: "number",
+                        default: json!(0.006),
+                        min: Some(0.001),
+                        max: Some(0.1),
+                        unit: Some("m"),
+                    },
+                    SemanticFieldDef {
+                        name: "faceWidth",
+                        kind: "number",
+                        default: json!(0.02),
+                        min: Some(0.002),
+                        max: Some(0.5),
+                        unit: Some("m"),
+                    },
+                    SemanticFieldDef {
+                        name: "boreRadius",
+                        kind: "number",
+                        default: json!(0.01),
+                        min: Some(0.0),
+                        max: Some(0.5),
+                        unit: Some("m"),
+                    },
+                ],
+            },
+        );
+        registry.insert(
+            "architecture.wall".into(),
+            SemanticTypeDef {
+                node_type: "architecture.wall",
+                type_version: 1,
+                description: "Parametric wall hosting openings via hostedBy",
+                fields: vec![
+                    SemanticFieldDef {
+                        name: "length",
+                        kind: "number",
+                        default: json!(4.0),
+                        min: Some(0.3),
+                        max: Some(50.0),
+                        unit: Some("m"),
+                    },
+                    SemanticFieldDef {
+                        name: "height",
+                        kind: "number",
+                        default: json!(2.8),
+                        min: Some(0.5),
+                        max: Some(15.0),
+                        unit: Some("m"),
+                    },
+                    SemanticFieldDef {
+                        name: "thickness",
+                        kind: "number",
+                        default: json!(0.2),
+                        min: Some(0.05),
+                        max: Some(1.5),
+                        unit: Some("m"),
+                    },
+                ],
+            },
+        );
+        registry.insert(
+            "architecture.window".into(),
+            SemanticTypeDef {
+                node_type: "architecture.window",
+                type_version: 1,
+                description: "Parametric window hosted by architecture.wall",
+                fields: vec![
+                    SemanticFieldDef {
+                        name: "width",
+                        kind: "number",
+                        default: json!(1.2192),
+                        min: Some(0.3),
+                        max: Some(6.0),
+                        unit: Some("m"),
+                    },
+                    SemanticFieldDef {
+                        name: "height",
+                        kind: "number",
+                        default: json!(1.2192),
+                        min: Some(0.3),
+                        max: Some(4.0),
+                        unit: Some("m"),
+                    },
+                    SemanticFieldDef {
+                        name: "sillHeight",
+                        kind: "number",
+                        default: json!(0.9),
+                        min: Some(0.0),
+                        max: Some(4.0),
+                        unit: Some("m"),
+                    },
+                    SemanticFieldDef {
+                        name: "offsetX",
+                        kind: "number",
+                        default: json!(0.0),
+                        min: Some(-25.0),
+                        max: Some(25.0),
+                        unit: Some("m"),
+                    },
+                    SemanticFieldDef {
+                        name: "style",
+                        kind: "string",
+                        default: json!("arched"),
+                        min: None,
+                        max: None,
+                        unit: None,
+                    },
+                    SemanticFieldDef {
+                        name: "arch",
+                        kind: "string",
+                        default: json!("semicircular"),
+                        min: None,
+                        max: None,
+                        unit: None,
+                    },
+                ],
+            },
+        );
+        registry.insert(
+            "interior.cabinet".into(),
+            SemanticTypeDef {
+                node_type: "interior.cabinet",
+                type_version: 1,
+                description: "Parametric kitchen/millwork cabinet",
+                fields: vec![
+                    SemanticFieldDef {
+                        name: "width",
+                        kind: "number",
+                        default: json!(0.8),
+                        min: Some(0.2),
+                        max: Some(2.4),
+                        unit: Some("m"),
+                    },
+                    SemanticFieldDef {
+                        name: "height",
+                        kind: "number",
+                        default: json!(0.9),
+                        min: Some(0.3),
+                        max: Some(2.6),
+                        unit: Some("m"),
+                    },
+                    SemanticFieldDef {
+                        name: "depth",
+                        kind: "number",
+                        default: json!(0.6),
+                        min: Some(0.2),
+                        max: Some(1.2),
+                        unit: Some("m"),
+                    },
+                    SemanticFieldDef {
+                        name: "doors",
+                        kind: "integer",
+                        default: json!(2),
+                        min: Some(0.0),
+                        max: Some(4.0),
+                        unit: None,
+                    },
+                    SemanticFieldDef {
+                        name: "drawers",
+                        kind: "integer",
+                        default: json!(1),
+                        min: Some(0.0),
+                        max: Some(6.0),
+                        unit: None,
+                    },
+                ],
+            },
+        );
         Self {
             doc: SemanticDocumentJson {
                 schema_version: 1,
@@ -389,6 +573,74 @@ impl SemanticDocumentStore {
                 "core.group" => {
                     lines.push(format!("const {v} = new THREE.Group();"));
                 }
+                "mechanical.spurGear" => {
+                    let teeth = n.props.get("teeth").and_then(|x| x.as_i64()).unwrap_or(20);
+                    let module = n.props.get("module").and_then(|x| x.as_f64()).unwrap_or(0.006);
+                    let fw = n.props.get("faceWidth").and_then(|x| x.as_f64()).unwrap_or(0.02);
+                    let br = n.props.get("boreRadius").and_then(|x| x.as_f64()).unwrap_or(0.01);
+                    lines.push(format!(
+                        "const {v} = new THREE.Mesh(new THREE.Mechanical.SpurGearGeometry({{teeth: {teeth}, module: {module}, faceWidth: {fw}, boreRadius: {br}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
+                    ));
+                }
+                "architecture.wall" => {
+                    let len = n.props.get("length").and_then(|x| x.as_f64()).unwrap_or(4.0);
+                    let h = n.props.get("height").and_then(|x| x.as_f64()).unwrap_or(2.8);
+                    let t = n.props.get("thickness").and_then(|x| x.as_f64()).unwrap_or(0.2);
+                    let openings: Vec<Value> = self
+                        .doc
+                        .nodes
+                        .values()
+                        .filter(|c| {
+                            c.relationships.as_ref().map_or(false, |rs| {
+                                rs.iter().any(|r| r.kind == "hostedBy" && r.target_id == n.id)
+                            })
+                        })
+                        .map(|c| {
+                            let arch = c.props.get("arch").and_then(|x| x.as_str()).unwrap_or("none");
+                            let mut op = json!({
+                                "x": c.props.get("offsetX").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                "y": c.props.get("sillHeight").and_then(|x| x.as_f64()).unwrap_or(0.9),
+                                "width": c.props.get("width").and_then(|x| x.as_f64()).unwrap_or(1.2),
+                                "height": c.props.get("height").and_then(|x| x.as_f64()).unwrap_or(1.2),
+                            });
+                            if arch != "none" {
+                                op["arch"] = json!(arch);
+                            }
+                            op
+                        })
+                        .collect();
+                    lines.push(format!(
+                        "const {v} = new THREE.Mesh(new THREE.Architecture.WallGeometry({{length: {len}, height: {h}, thickness: {t}, openings: {}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));",
+                        Value::Array(openings)
+                    ));
+                }
+                "architecture.window" => {
+                    let w = n.props.get("width").and_then(|x| x.as_f64()).unwrap_or(1.2192);
+                    let h = n.props.get("height").and_then(|x| x.as_f64()).unwrap_or(1.2192);
+                    let style = n.props.get("style").and_then(|x| x.as_str()).unwrap_or("arched");
+                    lines.push(format!(
+                        "const {v} = new THREE.Mesh(new THREE.Architecture.WindowGeometry({{width: {w}, height: {h}, style: {}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));",
+                        serde_json::to_string(style).unwrap()
+                    ));
+                    if n.relationships
+                        .as_ref()
+                        .map_or(false, |rs| rs.iter().any(|r| r.kind == "hostedBy"))
+                    {
+                        let ox = n.props.get("offsetX").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let sy = n.props.get("sillHeight").and_then(|x| x.as_f64()).unwrap_or(0.9);
+                        lines.push(format!("{v}.position.set({ox}, {sy}, 0);"));
+                    }
+                }
+                "interior.cabinet" => {
+                    let w = n.props.get("width").and_then(|x| x.as_f64()).unwrap_or(0.8);
+                    let h = n.props.get("height").and_then(|x| x.as_f64()).unwrap_or(0.9);
+                    let d = n.props.get("depth").and_then(|x| x.as_f64()).unwrap_or(0.6);
+                    let doors = n.props.get("doors").and_then(|x| x.as_i64()).unwrap_or(2);
+                    let drawers = n.props.get("drawers").and_then(|x| x.as_i64()).unwrap_or(1);
+                    lines.push(format!(
+                        "const {v} = new THREE.Mesh(new THREE.Interior.CabinetGeometry({{width: {w}, height: {h}, depth: {d}, doors: {doors}, drawers: {drawers}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
+                    ));
+                }
                 other => {
                     return Err(format!("No Rust script emitter for semantic type \"{other}\""))
                 }
@@ -409,8 +661,22 @@ impl SemanticDocumentStore {
                     lines.push(format!("{v}.scale.set({}, {}, {});", s[0], s[1], s[2]));
                 }
             }
-            let contain =
-                n.relationships.as_ref().and_then(|rs| rs.iter().find(|r| r.kind == "containedBy"));
+            let attach_rel =
+                n.relationships.as_ref().and_then(|rs| rs.iter().find(|r| r.kind == "attachedTo"));
+            let contain = n
+                .relationships
+                .as_ref()
+                .and_then(|rs| rs.iter().find(|r| r.kind == "containedBy" || r.kind == "hostedBy"));
+            if let Some(att) = attach_rel {
+                if let Some(tv) = vars.get(att.target_id.as_str()) {
+                    let cf = serde_json::to_string(att.child_frame.as_deref().unwrap_or("base"))
+                        .unwrap();
+                    let pf = serde_json::to_string(att.parent_frame.as_deref().unwrap_or("top"))
+                        .unwrap();
+                    lines.push(format!("THREE.Frames.attach({v}, {cf}, {tv}, {pf});"));
+                    continue;
+                }
+            }
             if let Some(c) = contain {
                 if let Some(tv) = vars.get(c.target_id.as_str()) {
                     lines.push(format!("{tv}.add({v});"));

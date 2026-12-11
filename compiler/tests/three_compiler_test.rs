@@ -6993,3 +6993,62 @@ fn test_n4_semantic_document_protocol_and_compile() {
     assert!(json_str.contains("pillar"));
     assert!(json_str.contains("semanticId"));
 }
+
+#[test]
+fn test_n5_semantic_domain_types_window_gear_cabinet() {
+    let mut doc = three_live_compiler::semantic_doc::SemanticDocumentStore::new("n5_rust_doc");
+    let r1: serde_json::Value = serde_json::from_str(&doc.call(
+        r#"{
+            "op": "apply",
+            "baseRevision": 0,
+            "ops": [
+                {"op": "addNode", "node": {"id": "wall_1", "type": "architecture.wall", "props": {"length": 5.0, "height": 2.8}}},
+                {"op": "addNode", "node": {
+                    "id": "win_1",
+                    "type": "architecture.window",
+                    "props": {"width": 1.2192, "height": 1.2192, "sillHeight": 0.9, "style": "arched", "arch": "semicircular"},
+                    "relationships": [{"kind": "hostedBy", "targetId": "wall_1"}]
+                }},
+                {"op": "addNode", "node": {"id": "gear_1", "type": "mechanical.spurGear", "props": {"teeth": 16, "module": 0.008}, "transform": {"position": [-3, 0.5, 0]}}},
+                {"op": "addNode", "node": {"id": "cab_1", "type": "interior.cabinet", "props": {"width": 0.8}, "transform": {"position": [3, 0, 0]}}},
+                {"op": "addNode", "node": {
+                    "id": "cab_2",
+                    "type": "interior.cabinet",
+                    "props": {"width": 0.6},
+                    "relationships": [{"kind": "attachedTo", "targetId": "cab_1", "childFrame": "left", "parentFrame": "right"}]
+                }}
+            ]
+        }"#,
+    ))
+    .unwrap();
+    assert_eq!(r1["ok"], true);
+
+    // Resize window 48" -> 54" and gear 16T -> 24T
+    let r2: serde_json::Value = serde_json::from_str(&doc.call(
+        r#"{
+            "op": "apply",
+            "baseRevision": 1,
+            "ops": [
+                {"op": "updateProps", "id": "win_1", "props": {"width": 1.3716, "height": 1.3716}},
+                {"op": "updateProps", "id": "gear_1", "props": {"teeth": 24}}
+            ]
+        }"#,
+    ))
+    .unwrap();
+    assert_eq!(r2["ok"], true);
+
+    let script = doc.to_script().expect("to_script should succeed");
+    assert!(script.contains("1.3716"));
+    assert!(script.contains("teeth: 24"));
+    assert!(script.contains("THREE.Frames.attach("));
+
+    let glb = doc.compile_to_glb().expect("N5 domain semantic doc should compile to GLB");
+    assert!(glb.len() > 4000 && &glb[0..4] == b"glTF");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let json_str = std::str::from_utf8(&glb[20..20 + json_len]).expect("valid glTF JSON");
+    assert!(json_str.contains("wall_1"));
+    assert!(json_str.contains("win_1"));
+    assert!(json_str.contains("gear_1"));
+    assert!(json_str.contains("cab_1"));
+    assert!(json_str.contains("cab_2"));
+}

@@ -100,6 +100,7 @@ export {
 } from './three-live/src/kits/frames';
 export {
   createCoreSemanticTypes,
+  createDomainSemanticTypes,
   executeSemanticDocumentCall,
   MAX_SEMANTIC_NODES,
   MAX_SEMANTIC_UNDO_DEPTH,
