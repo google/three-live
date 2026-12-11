@@ -704,13 +704,12 @@ export function hydrateGLBDataToThree(
     }
   }
 
-  // 5. Lights (`KHR_lights_punctual` or pre-extracted `glbData.lights`)
+  // 5. Lights. Read only glTF `KHR_lights_punctual`, never the renderer-side
+  // `glbData.lights` list, so a scene hydrates identically whether it arrived
+  // as `.glb` bytes, structured `GLBData`, or straight from `sceneToCanvas3D`.
   // tslint:disable-next-line:no-any
   const lights: any[] = [];
-  const lightDefs =
-    glbData.lights && glbData.lights.length > 0
-      ? glbData.lights
-      : extractKhrLights(gltf);
+  const lightDefs = extractKhrLights(gltf);
   for (const ld of lightDefs) {
     const color = new THREE.Color().setRGB(
       ld.color[0] ?? 1,

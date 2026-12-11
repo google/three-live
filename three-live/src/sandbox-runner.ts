@@ -931,7 +931,6 @@ function sandboxWorkerMain(
               type: '3D_SCENE_DATA_READY',
               gltf: data.gltf,
               bin: binBuffer,
-              lights: data.lights,
             },
             [binBuffer],
           );
@@ -1224,14 +1223,9 @@ export function validateSandboxWorkerMessage(
         ) {
           return null;
         }
-        const rawLights = record['lights'];
-        const lights = Array.isArray(rawLights)
-          ? (sanitizeSandboxJson(rawLights) as GLBData['lights'])
-          : undefined;
-        return {
-          type: '3D_MODEL_READY',
-          payload: {gltf, bin, ...(lights ? {lights} : {})},
-        };
+        // Lights travel only as glTF `KHR_lights_punctual`, exactly like the
+        // `.glb` path, so both transfer modes describe the same scene.
+        return {type: '3D_MODEL_READY', payload: {gltf, bin}};
       } catch {
         return null;
       }

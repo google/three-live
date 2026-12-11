@@ -250,6 +250,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+-   **Consistent sandbox lights across transfer modes:** structured sandbox payloads no longer carry the renderer-side `lights` list, and `hydrateGLBDataToThree` reads lights only from glTF `KHR_lights_punctual`. A scene now hydrates with the same lights whether it arrived as `.glb` bytes, structured `GLBData`, or straight from `sceneToCanvas3D` (lights are emitted once any light casts shadows, as before).
+
 -   **Initial `camera-orbit` distance set before the model loads:** a
     `camera-orbit="… 23.47m"` (or zoom) applied while the viewer still had its
     placeholder `radius = 1` bounds was clamped to `8 × 1 = 8 m` and never
