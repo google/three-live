@@ -7126,6 +7126,102 @@ fn test_interior_pr4_bath_fixtures_and_rigs_compile_export() {
 }
 
 #[test]
+fn test_interior_pr5_appliances_lighting_millwork_and_tiles_compile_export() {
+    let script = r#"
+        const rangeG = new THREE.Interior.ApplianceGeometry({
+            type: 'range',
+            style: 'pro-style',
+            fuel: 'gas',
+            width: 0.91,
+        });
+        const range = new THREE.Mesh(
+            rangeG,
+            THREE.Interior.materials(rangeG, {
+                appliance_body: 'brushed-stainless',
+                appliance_trim: 'matte-black',
+                hardware: 'brushed-brass',
+            }),
+        );
+        range.name = 'ProRange';
+        scene.add(range);
+
+        const hoodG = new THREE.Interior.ApplianceGeometry({
+            type: 'range-hood',
+            style: 'plaster-angled',
+            width: 0.96,
+        });
+        const hood = new THREE.Mesh(
+            hoodG,
+            THREE.Interior.materials(hoodG, { cabinet_front: 'plaster-white', emissive: 'warm-led' }),
+        );
+        hood.name = 'PlasterHood';
+        hood.position.set(0, 1.65, -0.08);
+        scene.add(hood);
+
+        const pendant = THREE.Interior.createLightFixtureGroup(
+            { name: 'IslandLinearLight', type: 'linear-pendant', width: 1.5, light: { intensity: 1.8, colorTempK: 2700 } },
+            { metal: 'matte-black', emissive: 'warm-led' },
+        );
+        pendant.position.set(0, 2.7, 1.2);
+        scene.add(pendant);
+
+        const slatsG = new THREE.Interior.FinishZoneGeometry({
+            pattern: 'slat-wall',
+            width: 2.0,
+            height: 2.6,
+        });
+        const slats = new THREE.Mesh(
+            slatsG,
+            THREE.Interior.materials(slatsG, { cabinet_box: 'charcoal', wood: 'white-oak' }),
+        );
+        slats.name = 'AcousticSlatWall';
+        slats.position.set(-2.2, 0, -0.35);
+        scene.add(slats);
+
+        const fpG = new THREE.Interior.FireplaceGeometry({
+            style: 'linear-recessed',
+            width: 1.9,
+            height: 1.25,
+        });
+        const fp = new THREE.Mesh(
+            fpG,
+            THREE.Interior.materials(fpG, {
+                tile: new THREE.MeshStandardMaterial({ ...THREE.ProceduralTexture.terrazzo({ size: 64 }) }),
+                countertop: 'soapstone',
+                metal: 'matte-black',
+            }),
+        );
+        fp.name = 'LinearFireplace';
+        fp.position.set(2.2, 0, 0);
+        scene.add(fp);
+
+        const closetG = new THREE.Interior.ClosetSystemGeometry({
+            doorStyle: 'slab',
+            hardware: 'edge',
+        });
+        const closet = new THREE.Mesh(
+            closetG,
+            THREE.Interior.materials(closetG, { cabinet_box: 'white-oak', cabinet_front: 'white-oak', metal: 'brushed-brass' }),
+        );
+        closet.name = 'WalkInCloset';
+        closet.position.set(0, 0, -2.5);
+        scene.add(closet);
+
+        // Verify all 5 new interior tile & terrazzo procedural presets run in Boa
+        for (const p of ['subwayTile', 'stackedTile', 'herringbone', 'hexTile', 'terrazzo']) {
+            const set = THREE.ProceduralTexture[p]({ size: 32 });
+            if (!set || !set.map) throw new Error('missing preset ' + p);
+        }
+    "#;
+    let glb =
+        transcode_three_to_glb(script).expect("Interior PR5 modern home scene GLB should succeed");
+    assert!(glb.len() > 10000 && &glb[0..4] == b"glTF");
+    let usdz = three_live_compiler::transcode_three_to_usdz(script)
+        .expect("Interior PR5 modern home scene USDZ should succeed");
+    assert!(usdz.len() > 10000 && &usdz[0..2] == b"PK");
+}
+
+#[test]
 fn test_n2_domain_fixtures_compile_and_render() {
     let fixtures: [(&str, &str, three_live_compiler::RenderViewMode, &[&str]); 3] = [
         (

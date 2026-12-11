@@ -767,16 +767,178 @@ export interface FinishZoneCutoutSpec {
   height: number;
 }
 
+/** Architectural relief pattern for `FinishZoneGeometry`. */
+export type FinishZonePattern =
+  | 'flat'
+  | 'slat-wall'
+  | 'board-and-batten'
+  | 'wainscoting'
+  | 'picture-frame'
+  | 'beadboard';
+
 /** Options for `THREE.Interior.FinishZoneGeometry`. */
 export interface FinishZoneOptions {
   width?: number;
   height?: number;
+  /** Depth along Z when `plane === 'floor'` (defaults to `height`). */
+  depth?: number;
   thickness?: number;
   wallOffset?: number;
+  /** Wall elevation (`'wall'`, XY) or floor/hearth zone (`'floor'`, XZ). */
+  plane?: 'wall' | 'floor';
+  /** Architectural relief pattern (`'slat-wall'` emits true 3D acoustic wood slats). */
+  pattern?: FinishZonePattern;
+  slatWidth?: number;
+  slatGap?: number;
+  slatDepth?: number;
+  /** Number of recessed bays/frames for `'wainscoting'`, `'board-and-batten'`, `'picture-frame'`. */
+  panels?: number;
   tileWidth?: number;
   tileHeight?: number;
   cutouts?: readonly FinishZoneCutoutSpec[];
   capTrim?: boolean;
+  /** Schluter metal edge trim on any combination of sides. */
+  trimSides?: ReadonlyArray<'top' | 'left' | 'right' | 'bottom'>;
+}
+
+/** Kitchen & laundry appliance type. */
+export type ApplianceType =
+  | 'refrigerator'
+  | 'wine-cooler'
+  | 'range'
+  | 'cooktop'
+  | 'wall-oven'
+  | 'microwave'
+  | 'range-hood'
+  | 'dishwasher'
+  | 'washer'
+  | 'dryer';
+
+/** Options for `THREE.Interior.ApplianceGeometry`. */
+export interface ApplianceOptions {
+  type?: ApplianceType;
+  /** Style variant per appliance type (e.g. `'french-door'`, `'panel-ready'`, `'pro-style'`, `'chimney-wall'`, `'plaster-angled'`, `'front-load'`). */
+  style?: string;
+  width?: number;
+  height?: number;
+  depth?: number;
+  /** Counter-depth refrigerator (`0.64m`) vs full-depth (`0.84m`). */
+  counterDepth?: boolean;
+  waterDispenser?: boolean;
+  /** Cooking fuel for `'range'` / `'cooktop'`. */
+  fuel?: 'induction' | 'gas' | 'radiant';
+  /** Number of ovens on `'range'` (`1 | 2`). */
+  ovens?: 1 | 2;
+  /** Number of burners on `'cooktop'` / `'range'` (`4 | 5 | 6`). */
+  burners?: 4 | 5 | 6;
+  backguard?: boolean;
+  /** Vertical flue chimney height on chimney range hoods. */
+  chimneyHeight?: number;
+  /** Dishwasher control bar location (`'top-hidden' | 'front'`). */
+  controls?: 'top-hidden' | 'front';
+  /** Stack dryer atop washer (laundry tower) when `true`. */
+  stacked?: boolean;
+  /** Raise front-load washer/dryer on a storage pedestal drawer. */
+  pedestal?: boolean;
+  /** Number of interior wooden wine racks on `'wine-cooler'`. */
+  shelves?: number;
+  /** Cabinet door style for `'panel-ready'` refrigerators & dishwashers. */
+  doorStyle?: CabinetDoorStyle;
+  /** Cabinet hardware style for `'panel-ready'` appliances. */
+  hardware?: CabinetHardwareStyle;
+}
+
+/** Architectural interior lighting fixture type. */
+export type LightFixtureType =
+  | 'recessed'
+  | 'linear-pendant'
+  | 'pendant'
+  | 'vanity-bar'
+  | 'sconce'
+  | 'under-cabinet-strip'
+  | 'track'
+  | 'flush-mount';
+
+/** Options for `THREE.Interior.LightFixtureGeometry`. */
+export interface LightFixtureOptions {
+  type?: LightFixtureType;
+  /** Shape / shade / sconce / flush-mount style variant. */
+  style?: string;
+  shade?: 'globe' | 'dome' | 'cylinder' | 'cone' | 'ring';
+  shape?: 'round' | 'square';
+  trimless?: boolean;
+  orientation?: 'horizontal' | 'vertical';
+  width?: number;
+  height?: number;
+  depth?: number;
+  diameter?: number;
+  dropLength?: number;
+  /** Number of directional heads on `'track'` lighting (`1..8`). */
+  heads?: number;
+  segments?: number;
+}
+
+/** Options for `THREE.Interior.createLightFixtureGroup`. */
+export interface LightFixtureGroupOptions extends LightFixtureOptions {
+  name?: string;
+  /** Attach a real `THREE.PointLight` / `THREE.SpotLight` emitting from the fixture. */
+  light?:
+    | boolean
+    | {
+        intensity?: number;
+        colorTempK?: number;
+        distance?: number;
+        castShadow?: boolean;
+      };
+}
+
+/** Architectural fireplace style. */
+export type FireplaceStyle =
+  | 'linear-recessed'
+  | 'corner-2sided'
+  | 'peninsula-3sided'
+  | 'traditional-mantel';
+
+/** Options for `THREE.Interior.FireplaceGeometry`. */
+export interface FireplaceOptions {
+  style?: FireplaceStyle;
+  width?: number;
+  height?: number;
+  depth?: number;
+  openingWidth?: number;
+  openingHeight?: number;
+  hearthDepth?: number;
+  hearthHeight?: number;
+  mantel?: boolean;
+  embers?: boolean;
+}
+
+/** Section inside a `ClosetSystemGeometry` column. */
+export interface ClosetSectionSpec {
+  type: 'hanging-single' | 'hanging-double' | 'shelves' | 'drawers' | 'shoe-rack';
+  /** Height fraction or absolute height in meters (optional). */
+  height?: number;
+  /** Number of shelves, drawers, or shoe tiers. */
+  count?: number;
+  doorStyle?: CabinetDoorStyle;
+  hardware?: CabinetHardwareStyle;
+}
+
+/** Column inside a `ClosetSystemGeometry`. */
+export interface ClosetColumnSpec {
+  width?: number;
+  sections?: readonly ClosetSectionSpec[];
+}
+
+/** Options for `THREE.Interior.ClosetSystemGeometry`. */
+export interface ClosetSystemOptions {
+  width?: number;
+  height?: number;
+  depth?: number;
+  columns?: readonly ClosetColumnSpec[];
+  doorStyle?: CabinetDoorStyle;
+  hardware?: CabinetHardwareStyle;
+  backing?: boolean;
 }
 
 /**
@@ -5951,29 +6113,969 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }
   }
 
+  /** Watertight UV sphere with outward normals (for lighting globes & sconces). */
+  function rawSphere(
+    cx: number,
+    cy: number,
+    cz: number,
+    radius: number,
+    segs = 16,
+  ): RawBuf {
+    const b = newBuf();
+    const r = Math.max(0.002, radius);
+    const nLon = clamp(Math.round(segs), 8, MAX_SEGS);
+    const nLat = clamp(Math.round(nLon * 0.6), 6, 32);
+    const rings: [number, number, number][][] = [];
+    for (let i = 1; i < nLat; i++) {
+      const phi = (i / nLat) * PI;
+      const sp = Math.sin(phi),
+        cp = Math.cos(phi);
+      const ring: [number, number, number][] = [];
+      for (let j = 0; j < nLon; j++) {
+        const th = (j / nLon) * TAU;
+        ring.push([
+          cx + r * sp * Math.cos(th),
+          cy + r * cp,
+          cz - r * sp * Math.sin(th),
+        ]);
+      }
+      rings.push(ring);
+    }
+    const north: [number, number, number] = [cx, cy + r, cz];
+    const south: [number, number, number] = [cx, cy - r, cz];
+    for (let j = 0; j < nLon; j++) {
+      const k = (j + 1) % nLon;
+      pushTri(b, north[0], north[1], north[2], rings[0][j][0], rings[0][j][1], rings[0][j][2], rings[0][k][0], rings[0][k][1], rings[0][k][2], 0.5, 1, j / nLon, 1 - 1 / nLat, (j + 1) / nLon, 1 - 1 / nLat);
+    }
+    for (let i = 0; i < rings.length - 1; i++) {
+      const rA = rings[i],
+        rB = rings[i + 1];
+      for (let j = 0; j < nLon; j++) {
+        const k = (j + 1) % nLon;
+        pushQuad(
+          b,
+          rA[j][0], rA[j][1], rA[j][2],
+          rB[j][0], rB[j][1], rB[j][2],
+          rB[k][0], rB[k][1], rB[k][2],
+          rA[k][0], rA[k][1], rA[k][2],
+          j / nLon, 1 - (i + 1) / nLat,
+          j / nLon, 1 - (i + 2) / nLat,
+          (j + 1) / nLon, 1 - (i + 2) / nLat,
+          (j + 1) / nLon, 1 - (i + 1) / nLat,
+        );
+      }
+    }
+    const last = rings[rings.length - 1];
+    for (let j = 0; j < nLon; j++) {
+      const k = (j + 1) % nLon;
+      pushTri(b, south[0], south[1], south[2], last[k][0], last[k][1], last[k][2], last[j][0], last[j][1], last[j][2], 0.5, 0, (j + 1) / nLon, 1 / nLat, j / nLon, 1 / nLat);
+    }
+    return b;
+  }
+
   // --- 9. FinishZoneGeometry ---
   class FinishZoneGeometry extends BufferGeometryBase {
     constructor(opts: FinishZoneOptions = {}) {
       super();
+      const plane = opts.plane ?? 'wall';
+      const pattern: FinishZonePattern = opts.pattern ?? 'flat';
       const w = num(opts.width, 2.4, 0.1, 20);
-      const h = num(opts.height, 0.46, 0.05, 6);
-      const thick = num(opts.thickness, 0.004, 0.001, 0.05);
+      const h = num(opts.height, plane === 'floor' ? 1.8 : pattern === 'flat' ? 0.46 : 2.6, 0.05, 12);
+      const dFloor = num(opts.depth, h, 0.1, 20);
+      const thick = num(opts.thickness, pattern === 'flat' ? 0.004 : 0.008, 0.001, 0.08);
       const offset = num(opts.wallOffset, 0.002, 0, 0.05);
       const tileW = num(opts.tileWidth, 0.30, 0.02, 2);
       const tileH = num(opts.tileHeight, 0.10, 0.02, 2);
       const cutouts = Array.isArray(opts.cutouts) ? opts.cutouts : [];
+      const trimSides = new Set<string>(Array.isArray(opts.trimSides) ? opts.trimSides : []);
+      if (opts.capTrim) trimSides.add('top');
 
       const parts: TaggedPart[] = [];
-      parts.push({
-        buf: rawVerticalCutoutPanel(-w * 0.5, w * 0.5, 0, h, offset, offset + thick, cutouts, tileW, tileH),
-        slot: 'tile',
-      });
-      if (opts.capTrim) {
+      const hw = w * 0.5;
+      const sep = 0.0005;
+
+      if (plane === 'floor') {
+        const hd = dFloor * 0.5;
         parts.push({
-          buf: rawBox(-w * 0.5, w * 0.5, h + 0.0005, h + 0.0105, offset, offset + thick + 0.003),
-          slot: 'metal',
+          buf: rawBox(-hw, hw, offset, offset + thick, -hd, hd, 1 / tileW, 1 / tileH),
+          slot: 'tile',
         });
+        if (trimSides.has('top')) {
+          parts.push({buf: rawBox(-hw, hw, offset, offset + thick + 0.002, -hd - 0.011, -hd - sep), slot: 'metal'});
+        }
+        if (trimSides.has('bottom')) {
+          parts.push({buf: rawBox(-hw, hw, offset, offset + thick + 0.002, hd + sep, hd + 0.011), slot: 'metal'});
+        }
+        if (trimSides.has('left')) {
+          parts.push({buf: rawBox(-hw - 0.011, -hw - sep, offset, offset + thick + 0.002, -hd, hd), slot: 'metal'});
+        }
+        if (trimSides.has('right')) {
+          parts.push({buf: rawBox(hw + sep, hw + 0.011, offset, offset + thick + 0.002, -hd, hd), slot: 'metal'});
+        }
+      } else {
+        const z0 = offset;
+        const z1 = offset + thick;
+        if (pattern === 'flat') {
+          parts.push({
+            buf: rawVerticalCutoutPanel(-hw, hw, 0, h, z0, z1, cutouts, tileW, tileH),
+            slot: 'tile',
+          });
+        } else if (pattern === 'slat-wall') {
+          // Acoustic dark felt backing + true 3D vertical architectural wood slats
+          parts.push({buf: rawBox(-hw, hw, 0, h, z0, z1), slot: 'cabinet_box'});
+          const sw = num(opts.slatWidth, 0.028, 0.012, 0.08);
+          const sg = num(opts.slatGap, 0.014, 0.005, 0.06);
+          const sd = num(opts.slatDepth, 0.020, 0.008, 0.06);
+          const pitch = sw + sg;
+          const count = clamp(Math.floor((w + sg) / pitch), 2, 120);
+          const usedW = count * sw + (count - 1) * sg;
+          let sx = -usedW * 0.5;
+          for (let i = 0; i < count; i++) {
+            parts.push({buf: rawBox(sx, sx + sw, 0, h, z1 + sep, z1 + sep + sd), slot: 'wood'});
+            sx += pitch;
+          }
+        } else if (pattern === 'board-and-batten') {
+          parts.push({buf: rawBox(-hw, hw, 0, h, z0, z1), slot: 'cabinet_front'});
+          const railH = Math.min(0.10, h * 0.12);
+          const bd = 0.016;
+          parts.push({buf: rawBox(-hw, hw, 0, railH, z1 + sep, z1 + sep + bd), slot: 'wood'});
+          parts.push({buf: rawBox(-hw, hw, h - railH * 0.7, h, z1 + sep, z1 + sep + bd + 0.006), slot: 'wood'});
+          const bays = intNum(opts.panels, Math.max(2, Math.round(w / 0.45)), 1, 24);
+          const bw = 0.045;
+          for (let i = 0; i <= bays; i++) {
+            const bx = -hw + (w * i) / bays;
+            const x0 = Math.max(-hw, bx - bw * 0.5);
+            const x1 = Math.min(hw, bx + bw * 0.5);
+            parts.push({buf: rawBox(x0, x1, railH + sep, h - railH * 0.7 - sep, z1 + sep, z1 + sep + bd), slot: 'wood'});
+          }
+        } else if (pattern === 'wainscoting') {
+          parts.push({buf: rawBox(-hw, hw, 0, h, z0, z1), slot: 'cabinet_front'});
+          const baseH = Math.min(0.12, h * 0.14);
+          const capH = Math.min(0.065, h * 0.08);
+          const md = 0.018;
+          parts.push({buf: rawBox(-hw, hw, 0, baseH, z1 + sep, z1 + sep + md), slot: 'wood'});
+          parts.push({buf: rawBox(-hw, hw, h - capH, h, z1 + sep, z1 + sep + md + 0.016), slot: 'wood'});
+          const bays = intNum(opts.panels, Math.max(2, Math.round(w / 0.65)), 1, 16);
+          const bayW = w / bays;
+          const mT = 0.028;
+          const py0 = baseH + 0.06;
+          const py1 = h - capH - 0.06;
+          if (py1 > py0 + mT * 2 + 0.05) {
+            for (let i = 0; i < bays; i++) {
+              const bx0 = -hw + i * bayW + 0.05;
+              const bx1 = -hw + (i + 1) * bayW - 0.05;
+              if (bx1 <= bx0 + mT * 2 + 0.04) continue;
+              parts.push({buf: rawBox(bx0, bx1, py0, py0 + mT, z1 + sep, z1 + sep + 0.014), slot: 'wood'});
+              parts.push({buf: rawBox(bx0, bx1, py1 - mT, py1, z1 + sep, z1 + sep + 0.014), slot: 'wood'});
+              parts.push({buf: rawBox(bx0, bx0 + mT, py0 + mT + sep, py1 - mT - sep, z1 + sep, z1 + sep + 0.014), slot: 'wood'});
+              parts.push({buf: rawBox(bx1 - mT, bx1, py0 + mT + sep, py1 - mT - sep, z1 + sep, z1 + sep + 0.014), slot: 'wood'});
+            }
+          }
+        } else if (pattern === 'picture-frame') {
+          parts.push({buf: rawBox(-hw, hw, 0, h, z0, z1), slot: 'cabinet_front'});
+          const cols = intNum(opts.panels, Math.max(2, Math.round(w / 0.85)), 1, 12);
+          const colW = w / cols;
+          const mT = 0.026;
+          const rows = h >= 1.8 ? 2 : 1;
+          for (let ci = 0; ci < cols; ci++) {
+            const cx0 = -hw + ci * colW + 0.08;
+            const cx1 = -hw + (ci + 1) * colW - 0.08;
+            if (cx1 <= cx0 + mT * 2 + 0.05) continue;
+            for (let ri = 0; ri < rows; ri++) {
+              const ry0 = rows === 2 ? (ri === 0 ? 0.14 : h * 0.40) : 0.12;
+              const ry1 = rows === 2 ? (ri === 0 ? h * 0.34 : h - 0.16) : h - 0.12;
+              if (ry1 <= ry0 + mT * 2 + 0.05) continue;
+              parts.push({buf: rawBox(cx0, cx1, ry0, ry0 + mT, z1 + sep, z1 + sep + 0.014), slot: 'wood'});
+              parts.push({buf: rawBox(cx0, cx1, ry1 - mT, ry1, z1 + sep, z1 + sep + 0.014), slot: 'wood'});
+              parts.push({buf: rawBox(cx0, cx0 + mT, ry0 + mT + sep, ry1 - mT - sep, z1 + sep, z1 + sep + 0.014), slot: 'wood'});
+              parts.push({buf: rawBox(cx1 - mT, cx1, ry0 + mT + sep, ry1 - mT - sep, z1 + sep, z1 + sep + 0.014), slot: 'wood'});
+            }
+          }
+        } else {
+          // 'beadboard'
+          parts.push({buf: rawBox(-hw, hw, 0, h, z0, z1), slot: 'cabinet_front'});
+          const bw = num(opts.slatWidth, 0.055, 0.025, 0.12);
+          const count = clamp(Math.floor(w / bw), 3, 96);
+          const step = w / count;
+          for (let i = 0; i < count; i++) {
+            const x0 = -hw + i * step + 0.002;
+            const x1 = -hw + (i + 1) * step - 0.002;
+            if (x1 > x0 + 0.005) {
+              parts.push({buf: rawBox(x0, x1, 0, h, z1 + sep, z1 + sep + 0.007), slot: 'wood'});
+            }
+          }
+        }
+
+        const trimZ1 = z1 + (pattern === 'flat' ? 0.003 : 0.022);
+        if (trimSides.has('top')) {
+          parts.push({buf: rawBox(-hw, hw, h + sep, h + 0.0105, z0, trimZ1), slot: 'metal'});
+        }
+        if (trimSides.has('bottom')) {
+          parts.push({buf: rawBox(-hw, hw, -0.0105, -sep, z0, trimZ1), slot: 'metal'});
+        }
+        if (trimSides.has('left')) {
+          parts.push({buf: rawBox(-hw - 0.0105, -hw - sep, 0, h, z0, trimZ1), slot: 'metal'});
+        }
+        if (trimSides.has('right')) {
+          parts.push({buf: rawBox(hw + sep, hw + 0.0105, 0, h, z0, trimZ1), slot: 'metal'});
+        }
       }
+
+      finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        const yMid = (bb.min.y + bb.max.y) * 0.5;
+        this.userData = this.userData || {};
+        this.userData.frames = {
+          back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
+      }
+    }
+  }
+
+  // --- 9b. ApplianceGeometry (Kitchen & Laundry) ---
+  class ApplianceGeometry extends BufferGeometryBase {
+    constructor(opts: ApplianceOptions = {}) {
+      super();
+      const type: ApplianceType = opts.type ?? 'refrigerator';
+      const sep = 0.0005;
+      const parts: TaggedPart[] = [];
+      let w = 0.91,
+        h = 1.80,
+        d = 0.72;
+
+      if (type === 'refrigerator') {
+        const style = opts.style ?? 'french-door';
+        const isCol = style === 'column-single' || style === 'panel-ready';
+        w = num(opts.width, isCol ? 0.76 : 0.91, 0.45, 1.35);
+        h = num(opts.height, isCol ? 2.13 : 1.78, 0.85, 2.40);
+        d = num(opts.depth, opts.counterDepth || isCol ? 0.61 : 0.82, 0.45, 1.0);
+        const hw = w * 0.5,
+          hd = d * 0.5;
+        const doorT = 0.055;
+        const bodyZ1 = hd - doorT;
+        const kickH = 0.06;
+        parts.push({buf: rawBox(-hw + 0.01, hw - 0.01, 0, kickH, -hd, bodyZ1 - 0.02), slot: 'appliance_trim'});
+        parts.push({buf: rawBox(-hw, hw, kickH + sep, h, -hd, bodyZ1), slot: 'appliance_body'});
+        if (style === 'panel-ready') {
+          const dStyle: CabinetDoorStyle = opts.doorStyle ?? 'slab';
+          const hwStyle: CabinetHardwareStyle = opts.hardware ?? 'bar';
+          const splitY = kickH + (h - kickH) * 0.30;
+          emitFrontPanel(parts, -hw, hw, splitY + 0.002, h, bodyZ1 + 0.001, dStyle, 0.055, hwStyle, 'left', false, 'middle');
+          emitFrontPanel(parts, -hw, hw, kickH + 0.002, splitY - 0.002, bodyZ1 + 0.001, dStyle, 0.055, hwStyle, 'center', true, 'middle');
+        } else if (style === 'french-door') {
+          const splitY = kickH + (h - kickH) * 0.34;
+          const gap = 0.006;
+          // Bottom freezer drawer
+          parts.push({buf: rawBox(-hw + 0.003, hw - 0.003, kickH + 0.004, splitY - gap, bodyZ1 + sep, hd), slot: 'appliance_body'});
+          parts.push({buf: rawCylinder(-w * 0.32, splitY - 0.045, hd + 0.032, 0.011, 0.011, w * 0.64, 10, 'x'), slot: 'hardware'});
+          for (const sx of [-w * 0.28, w * 0.28]) {
+            parts.push({buf: rawBox(sx - 0.01, sx + 0.01, splitY - 0.055, splitY - 0.035, hd + sep, hd + 0.031), slot: 'hardware'});
+          }
+          // Twin upper doors
+          for (const side of [-1, 1]) {
+            const dx0 = side < 0 ? -hw + 0.003 : gap * 0.5;
+            const dx1 = side < 0 ? -gap * 0.5 : hw - 0.003;
+            parts.push({buf: rawBox(dx0, dx1, splitY + gap, h - 0.003, bodyZ1 + sep, hd), slot: 'appliance_body'});
+            const hx = side < 0 ? -0.045 : 0.045;
+            const hy0 = splitY + 0.14;
+            const hy1 = Math.min(h - 0.14, splitY + 0.72);
+            parts.push({buf: rawCylinder(hx, hy0, hd + 0.034, 0.011, 0.011, hy1 - hy0, 10, 'y'), slot: 'hardware'});
+            for (const py of [hy0 + 0.03, hy1 - 0.03]) {
+              parts.push({buf: rawBox(hx - 0.01, hx + 0.01, py - 0.01, py + 0.01, hd + sep, hd + 0.033), slot: 'hardware'});
+            }
+          }
+          if (opts.waterDispenser) {
+            parts.push({buf: rawBox(-hw * 0.72, -hw * 0.26, splitY + 0.26, splitY + 0.58, hd + sep, hd + 0.008), slot: 'appliance_trim'});
+          }
+        } else if (style === 'side-by-side') {
+          const splitX = -w * 0.12;
+          const gap = 0.006;
+          parts.push({buf: rawBox(-hw + 0.003, splitX - gap * 0.5, kickH + 0.004, h - 0.003, bodyZ1 + sep, hd), slot: 'appliance_body'});
+          parts.push({buf: rawBox(splitX + gap * 0.5, hw - 0.003, kickH + 0.004, h - 0.003, bodyZ1 + sep, hd), slot: 'appliance_body'});
+          for (const hx of [splitX - 0.045, splitX + 0.045]) {
+            parts.push({buf: rawCylinder(hx, h * 0.34, hd + 0.034, 0.011, 0.011, h * 0.40, 10, 'y'), slot: 'hardware'});
+            for (const py of [h * 0.37, h * 0.71]) {
+              parts.push({buf: rawBox(hx - 0.01, hx + 0.01, py - 0.01, py + 0.01, hd + sep, hd + 0.033), slot: 'hardware'});
+            }
+          }
+        } else {
+          // 'column-single' or 'freestanding'
+          parts.push({buf: rawBox(-hw + 0.003, hw - 0.003, kickH + 0.004, h - 0.003, bodyZ1 + sep, hd), slot: 'appliance_body'});
+          const hx = -hw + 0.055;
+          parts.push({buf: rawCylinder(hx, h * 0.35, hd + 0.034, 0.011, 0.011, h * 0.42, 10, 'y'), slot: 'hardware'});
+          for (const py of [h * 0.38, h * 0.74]) {
+            parts.push({buf: rawBox(hx - 0.01, hx + 0.01, py - 0.01, py + 0.01, hd + sep, hd + 0.033), slot: 'hardware'});
+          }
+        }
+      } else if (type === 'wine-cooler') {
+        const isTall = opts.style === 'column' || (opts.height ?? 0) > 1.2;
+        w = num(opts.width, 0.60, 0.30, 0.95);
+        h = num(opts.height, isTall ? 1.85 : 0.85, 0.65, 2.30);
+        d = num(opts.depth, 0.58, 0.40, 0.72);
+        const hw = w * 0.5,
+          hd = d * 0.5;
+        const bt = 0.024;
+        const kickH = 0.08;
+        parts.push({buf: rawBox(-hw, hw, 0, kickH, -hd, hd - 0.04), slot: 'appliance_trim'});
+        // Open-front dark cavity with slatted wooden wine racks
+        parts.push({buf: rawBox(-hw, -hw + bt, kickH + sep, h, -hd, hd - 0.03), slot: 'appliance_body'});
+        parts.push({buf: rawBox(hw - bt, hw, kickH + sep, h, -hd, hd - 0.03), slot: 'appliance_body'});
+        parts.push({buf: rawBox(-hw + bt + sep, hw - bt - sep, h - bt, h, -hd, hd - 0.03), slot: 'appliance_body'});
+        parts.push({buf: rawBox(-hw + bt + sep, hw - bt - sep, kickH + sep, kickH + bt, -hd, hd - 0.03), slot: 'appliance_body'});
+        parts.push({buf: rawBox(-hw + bt + sep, hw - bt - sep, kickH + bt + sep, h - bt - sep, -hd, -hd + bt), slot: 'appliance_trim'});
+        const nSh = intNum(opts.shelves, isTall ? 10 : 5, 2, 16);
+        for (let si = 1; si <= nSh; si++) {
+          const sy = kickH + bt + ((h - kickH - bt * 2) * si) / (nSh + 1);
+          parts.push({buf: rawBox(-hw + bt + 0.008, hw - bt - 0.008, sy - 0.008, sy + 0.008, -hd + bt + 0.02, hd - 0.06), slot: 'wood'});
+        }
+        // Framed glass front door + vertical handle
+        const fw = 0.036;
+        const dz0 = hd - 0.028,
+          dz1 = hd;
+        parts.push({buf: rawBox(-hw, -hw + fw, kickH + sep, h, dz0, dz1), slot: 'appliance_trim'});
+        parts.push({buf: rawBox(hw - fw, hw, kickH + sep, h, dz0, dz1), slot: 'appliance_trim'});
+        parts.push({buf: rawBox(-hw + fw + sep, hw - fw - sep, kickH + sep, kickH + fw, dz0, dz1), slot: 'appliance_trim'});
+        parts.push({buf: rawBox(-hw + fw + sep, hw - fw - sep, h - fw, h, dz0, dz1), slot: 'appliance_trim'});
+        parts.push({buf: rawBox(-hw + fw + sep, hw - fw - sep, kickH + fw + sep, h - fw - sep, dz0 + 0.008, dz1 - 0.008), slot: 'glass'});
+        parts.push({buf: rawCylinder(-hw + 0.022, kickH + 0.14, hd + 0.028, 0.009, 0.009, Math.max(0.22, h - kickH - 0.28), 10, 'y'), slot: 'hardware'});
+      } else if (type === 'range') {
+        const style = opts.style ?? 'pro-style';
+        const fuel = opts.fuel ?? 'gas';
+        const ovens = intNum(opts.ovens, style === 'pro-style' && (opts.width ?? 0.91) >= 1.05 ? 2 : 1, 1, 2);
+        w = num(opts.width, style === 'pro-style' ? 0.91 : 0.76, 0.60, 1.52);
+        h = num(opts.height, 0.914, 0.82, 0.98);
+        d = num(opts.depth, 0.68, 0.56, 0.80);
+        const hw = w * 0.5,
+          hd = d * 0.5;
+        const panelH = 0.11;
+        const bodyZ1 = hd - 0.04;
+        parts.push({buf: rawBox(-hw, hw, 0, h - 0.015, -hd, bodyZ1), slot: 'appliance_body'});
+        // Front bullnose control panel + pro knobs
+        parts.push({buf: rawBox(-hw, hw, h - panelH - 0.015, h - 0.015, bodyZ1 + sep, hd), slot: 'appliance_body'});
+        const nKnobs = clamp(Math.round(w / 0.14), 4, 9);
+        for (let ki = 0; ki < nKnobs; ki++) {
+          const kx = -hw + 0.075 + ((w - 0.15) * ki) / Math.max(1, nKnobs - 1);
+          parts.push({buf: rawCylinder(kx, h - panelH * 0.5 - 0.015, hd + sep, 0.022, 0.020, 0.026, 12, 'z'), slot: 'hardware'});
+        }
+        // Oven door(s) + viewing window + horizontal bar handles
+        const doorY0 = 0.08,
+          doorY1 = h - panelH - 0.024;
+        const doorW = (w - 0.016 - (ovens - 1) * 0.012) / ovens;
+        for (let oi = 0; oi < ovens; oi++) {
+          const dx0 = -hw + 0.008 + oi * (doorW + 0.012);
+          const dx1 = dx0 + doorW;
+          parts.push({buf: rawBox(dx0, dx1, doorY0, doorY1, bodyZ1 + sep, hd), slot: 'appliance_body'});
+          const winPadX = Math.min(0.08, doorW * 0.18);
+          parts.push({buf: rawBox(dx0 + winPadX, dx1 - winPadX, doorY0 + 0.14, doorY1 - 0.12, hd + sep, hd + 0.006), slot: 'glass'});
+          parts.push({buf: rawCylinder(dx0 + 0.05, doorY1 - 0.045, hd + 0.036, 0.011, 0.011, doorW - 0.10, 10, 'x'), slot: 'hardware'});
+          for (const px of [dx0 + 0.07, dx1 - 0.07]) {
+            parts.push({buf: rawBox(px - 0.01, px + 0.01, doorY1 - 0.055, doorY1 - 0.035, hd + sep, hd + 0.035), slot: 'hardware'});
+          }
+        }
+        // Cooktop surface (gas grates or flush induction glass)
+        if (fuel === 'gas') {
+          parts.push({buf: rawBox(-hw + 0.015, hw - 0.015, h - 0.014, h, -hd + 0.02, bodyZ1 - 0.01), slot: 'appliance_trim'});
+          const cols = w >= 1.05 ? 3 : 2;
+          const gW = (w - 0.06) / cols;
+          for (let ci = 0; ci < cols; ci++) {
+            const gx0 = -hw + 0.03 + ci * gW + 0.008;
+            const gx1 = -hw + 0.03 + (ci + 1) * gW - 0.008;
+            // Cast iron grate perimeter bars + burner caps
+            parts.push({buf: rawBox(gx0, gx1, h + sep, h + 0.018, -hd + 0.04, -hd + 0.06), slot: 'appliance_trim'});
+            parts.push({buf: rawBox(gx0, gx1, h + sep, h + 0.018, bodyZ1 - 0.06, bodyZ1 - 0.04), slot: 'appliance_trim'});
+            for (const bz of [-hd * 0.45, bodyZ1 * 0.38]) {
+              parts.push({buf: rawCylinder((gx0 + gx1) * 0.5, h + sep, bz, 0.048, 0.044, 0.016, 14, 'y'), slot: 'appliance_trim'});
+            }
+          }
+        } else {
+          parts.push({buf: rawBox(-hw + 0.01, hw - 0.01, h - 0.014, h, -hd + 0.015, bodyZ1), slot: 'glass'});
+        }
+        if (opts.backguard ?? style === 'freestanding') {
+          parts.push({buf: rawBox(-hw, hw, h + sep, h + 0.14, -hd, -hd + 0.055), slot: 'appliance_body'});
+        }
+      } else if (type === 'cooktop') {
+        const fuel = opts.fuel ?? 'induction';
+        w = num(opts.width, 0.91, 0.30, 1.22);
+        d = num(opts.depth, 0.53, 0.38, 0.65);
+        h = num(opts.height, fuel === 'gas' ? 0.05 : 0.014, 0.008, 0.10);
+        const hw = w * 0.5,
+          hd = d * 0.5;
+        parts.push({buf: rawBox(-hw, hw, 0, 0.012, -hd, hd), slot: fuel === 'gas' ? 'appliance_body' : 'glass'});
+        if (fuel === 'gas') {
+          const cols = w >= 0.85 ? 3 : 2;
+          const gW = (w - 0.06) / cols;
+          for (let ci = 0; ci < cols; ci++) {
+            const gx0 = -hw + 0.03 + ci * gW + 0.008;
+            const gx1 = -hw + 0.03 + (ci + 1) * gW - 0.008;
+            parts.push({buf: rawBox(gx0, gx1, 0.0125, h, -hd + 0.03, -hd + 0.048), slot: 'appliance_trim'});
+            parts.push({buf: rawBox(gx0, gx1, 0.0125, h, hd - 0.048, hd - 0.03), slot: 'appliance_trim'});
+            for (const bz of [-hd * 0.42, hd * 0.42]) {
+              parts.push({buf: rawCylinder((gx0 + gx1) * 0.5, 0.0125, bz, 0.046, 0.042, 0.018, 12, 'y'), slot: 'appliance_trim'});
+            }
+          }
+        } else {
+          // Subtle metallic perimeter bezel + burner zone indicator rings
+          const zones = w >= 0.85 ? [-w * 0.30, 0, w * 0.30] : [-w * 0.24, w * 0.24];
+          for (const zx of zones) {
+            parts.push({buf: rawCylinder(zx, 0.0125, -d * 0.16, 0.085, 0.085, 0.0015, 18, 'y'), slot: 'appliance_trim'});
+            parts.push({buf: rawCylinder(zx, 0.0125, d * 0.18, 0.068, 0.068, 0.0015, 18, 'y'), slot: 'appliance_trim'});
+          }
+        }
+      } else if (type === 'wall-oven') {
+        const style = opts.style ?? 'double';
+        const cavities = style === 'single' ? 1 : 2;
+        w = num(opts.width, 0.76, 0.56, 0.92);
+        h = num(opts.height, cavities === 2 ? 1.32 : 0.72, 0.45, 1.60);
+        d = num(opts.depth, 0.60, 0.45, 0.72);
+        const hw = w * 0.5,
+          hd = d * 0.5;
+        const bodyZ1 = hd - 0.032;
+        parts.push({buf: rawBox(-hw, hw, 0, h, -hd, bodyZ1), slot: 'appliance_body'});
+        // Top slim digital control header
+        const ctrlH = 0.095;
+        parts.push({buf: rawBox(-hw, hw, h - ctrlH, h, bodyZ1 + sep, hd), slot: 'appliance_trim'});
+        parts.push({buf: rawBox(-0.11, 0.11, h - ctrlH * 0.70, h - ctrlH * 0.30, hd + sep, hd + 0.004), slot: 'emissive'});
+        const cavAreaH = h - ctrlH - 0.014;
+        const cavH = cavAreaH / cavities;
+        for (let ci = 0; ci < cavities; ci++) {
+          const cy0 = ci * cavH + 0.008;
+          const cy1 = (ci + 1) * cavH - 0.008;
+          parts.push({buf: rawBox(-hw + 0.006, hw - 0.006, cy0, cy1, bodyZ1 + sep, hd), slot: 'appliance_body'});
+          parts.push({buf: rawBox(-hw + 0.075, hw - 0.075, cy0 + 0.08, cy1 - 0.09, hd + sep, hd + 0.006), slot: 'glass'});
+          parts.push({buf: rawCylinder(-hw + 0.06, cy1 - 0.04, hd + 0.034, 0.010, 0.010, w - 0.12, 10, 'x'), slot: 'hardware'});
+          for (const px of [-hw + 0.08, hw - 0.08]) {
+            parts.push({buf: rawBox(px - 0.009, px + 0.009, cy1 - 0.05, cy1 - 0.03, hd + sep, hd + 0.033), slot: 'hardware'});
+          }
+        }
+      } else if (type === 'microwave') {
+        const style = opts.style ?? 'built-in';
+        w = num(opts.width, style === 'over-range' ? 0.76 : 0.61, 0.45, 0.92);
+        h = num(opts.height, style === 'drawer' ? 0.38 : 0.42, 0.28, 0.55);
+        d = num(opts.depth, style === 'over-range' ? 0.40 : 0.56, 0.32, 0.65);
+        const hw = w * 0.5,
+          hd = d * 0.5;
+        parts.push({buf: rawBox(-hw, hw, 0, h, -hd, hd - 0.025), slot: 'appliance_body'});
+        parts.push({buf: rawBox(-hw, hw, 0, h, hd - 0.024, hd), slot: 'appliance_trim'});
+        if (style === 'drawer') {
+          parts.push({buf: rawBox(-hw + 0.04, hw - 0.04, 0.04, h - 0.09, hd + sep, hd + 0.006), slot: 'glass'});
+          parts.push({buf: rawCylinder(-hw + 0.06, h - 0.045, hd + 0.030, 0.009, 0.009, w - 0.12, 10, 'x'), slot: 'hardware'});
+        } else {
+          parts.push({buf: rawBox(-hw + 0.04, hw - 0.16, 0.05, h - 0.05, hd + sep, hd + 0.006), slot: 'glass'});
+          parts.push({buf: rawBox(hw - 0.13, hw - 0.03, h * 0.48, h * 0.72, hd + sep, hd + 0.005), slot: 'emissive'});
+        }
+      } else if (type === 'range-hood') {
+        const style = opts.style ?? 'chimney-wall';
+        w = num(opts.width, 0.91, 0.56, 1.52);
+        d = num(opts.depth, style === 'island-chimney' ? 0.64 : 0.50, 0.30, 0.80);
+        const chimH = num(opts.chimneyHeight, 0.72, 0.25, 1.60);
+        const canopyH = style === 'under-cabinet' || style === 'concealed-insert' ? 0.18 : style === 'plaster-angled' ? 0.95 : 0.12;
+        h = num(opts.height, style === 'under-cabinet' || style === 'concealed-insert' ? canopyH : style === 'plaster-angled' ? canopyH : canopyH + chimH, 0.12, 2.0);
+        const hw = w * 0.5,
+          hd = d * 0.5;
+        if (style === 'plaster-angled') {
+          // Architectural tapered plaster/wood minimalist range hood box
+          const botLoop = makePlanLoop(0, 0, hw, hd, 0.004, 16);
+          const topLoop = makePlanLoop(0, -hd * 0.22, hw * 0.56, hd * 0.58, 0.004, 16);
+          const inLoop = makePlanLoop(0, -hd * 0.22, hw * 0.36, hd * 0.34, 0.004, 16);
+          parts.push({buf: rawHollowBasin(botLoop, topLoop, inLoop, inLoop, 0, h - 0.04, h, 0, -hd * 0.22), slot: 'cabinet_front'});
+        } else {
+          parts.push({buf: rawBox(-hw, hw, 0, canopyH, -hd, hd), slot: 'appliance_body'});
+          if (style === 'chimney-wall' || style === 'island-chimney') {
+            const cw = Math.min(w * 0.38, 0.34);
+            const cd = Math.min(d * 0.56, 0.30);
+            const cz0 = style === 'island-chimney' ? -cd * 0.5 : -hd;
+            parts.push({buf: rawBox(-cw * 0.5, cw * 0.5, canopyH + sep, h, cz0, cz0 + cd), slot: 'appliance_body'});
+          }
+        }
+        // Under-hood recessed LED task lights
+        for (const lx of [-w * 0.28, w * 0.28]) {
+          parts.push({buf: rawCylinder(lx, -0.004, -hd * 0.15, 0.026, 0.026, 0.0035, 12, 'y'), slot: 'emissive'});
+        }
+      } else if (type === 'dishwasher') {
+        const style = opts.style ?? 'stainless';
+        const controls = opts.controls ?? 'top-hidden';
+        w = num(opts.width, 0.60, 0.45, 0.65);
+        h = num(opts.height, 0.85, 0.76, 0.90);
+        d = num(opts.depth, 0.60, 0.52, 0.68);
+        const hw = w * 0.5,
+          hd = d * 0.5;
+        const kickH = 0.102;
+        const bodyZ1 = hd - 0.025;
+        parts.push({buf: rawBox(-hw, hw, 0, kickH, -hd, bodyZ1 - 0.05), slot: 'toe_kick'});
+        parts.push({buf: rawBox(-hw, hw, kickH + sep, h, -hd, bodyZ1), slot: 'appliance_body'});
+        if (style === 'panel-ready') {
+          emitFrontPanel(parts, -hw, hw, kickH + 0.002, h, bodyZ1 + 0.001, opts.doorStyle ?? 'slab', 0.055, opts.hardware ?? 'bar', 'center', true, 'top');
+        } else {
+          parts.push({buf: rawBox(-hw + 0.002, hw - 0.002, kickH + 0.003, h - 0.003, bodyZ1 + sep, hd), slot: 'appliance_body'});
+          if (controls === 'front') {
+            parts.push({buf: rawBox(-hw + 0.004, hw - 0.004, h - 0.095, h - 0.004, hd + sep, hd + 0.008), slot: 'appliance_trim'});
+          } else {
+            // Sleek horizontal stainless towel-bar handle
+            parts.push({buf: rawCylinder(-hw + 0.06, h - 0.055, hd + 0.032, 0.009, 0.009, w - 0.12, 10, 'x'), slot: 'hardware'});
+            for (const px of [-hw + 0.08, hw - 0.08]) {
+              parts.push({buf: rawBox(px - 0.009, px + 0.009, h - 0.064, h - 0.046, hd + sep, hd + 0.031), slot: 'hardware'});
+            }
+          }
+        }
+      } else {
+        // 'washer' | 'dryer'
+        const style = opts.style ?? 'front-load';
+        const stacked = opts.stacked === true;
+        const pedH = opts.pedestal && !stacked ? 0.32 : 0;
+        w = num(opts.width, 0.686, 0.58, 0.78);
+        const unitH = num(opts.height, 0.98, 0.82, 1.12);
+        d = num(opts.depth, 0.76, 0.56, 0.90);
+        h = stacked ? unitH * 2 + 0.01 : unitH + pedH;
+        const hw = w * 0.5,
+          hd = d * 0.5;
+        if (pedH > 0) {
+          parts.push({buf: rawBox(-hw, hw, 0, pedH - 0.004, -hd, hd), slot: 'appliance_body'});
+          parts.push({buf: rawBox(-hw + 0.06, hw - 0.06, pedH - 0.06, pedH - 0.035, hd + sep, hd + 0.022), slot: 'hardware'});
+        }
+        const emitLaundryUnit = (y0: number, isTopLoad: boolean) => {
+          const y1 = y0 + unitH;
+          parts.push({buf: rawBox(-hw, hw, y0, y1, -hd, hd), slot: 'appliance_body'});
+          if (isTopLoad) {
+            parts.push({buf: rawBox(-hw, hw, y1 + sep, y1 + 0.14, -hd, -hd + 0.10), slot: 'appliance_body'});
+            parts.push({buf: rawBox(-hw + 0.05, hw - 0.05, y1 + sep, y1 + 0.012, -hd + 0.12, hd - 0.04), slot: 'glass'});
+          } else {
+            // Control console strip + circular porthole glass door
+            parts.push({buf: rawBox(-hw + 0.01, hw - 0.01, y1 - 0.14, y1 - 0.01, hd + sep, hd + 0.012), slot: 'appliance_trim'});
+            parts.push({buf: rawCylinder(0, y1 - 0.075, hd + 0.013, 0.028, 0.026, 0.020, 14, 'z'), slot: 'hardware'});
+            const doorR = Math.min(w, unitH) * 0.34;
+            const doorY = y0 + (unitH - 0.14) * 0.52;
+            parts.push({buf: rawCylinder(0, doorY, hd + sep, doorR, doorR, 0.026, 22, 'z'), slot: 'appliance_trim'});
+            parts.push({buf: rawCylinder(0, doorY, hd + 0.027, doorR * 0.74, doorR * 0.74, 0.012, 20, 'z'), slot: 'glass'});
+          }
+        };
+        emitLaundryUnit(pedH, style === 'top-load' && !stacked);
+        if (stacked) {
+          emitLaundryUnit(unitH + 0.008, false);
+        }
+      }
+
+      finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        const yMid = (bb.min.y + bb.max.y) * 0.5;
+        this.userData = this.userData || {};
+        this.userData.frames = {
+          back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
+      }
+    }
+  }
+
+  /** Emits architectural lighting fixture geometry and returns the light emitter center. */
+  function emitLightFixtureParts(
+    parts: TaggedPart[],
+    opts: LightFixtureOptions,
+  ): {emitterPos: [number, number, number]} {
+    const type: LightFixtureType = opts.type ?? 'linear-pendant';
+    const segs = intNum(opts.segments, 18, 8, MAX_SEGS);
+    const sep = 0.0005;
+    let emitterPos: [number, number, number] = [0, -0.5, 0];
+
+    if (type === 'recessed') {
+      const shape = opts.shape ?? 'round';
+      const trimless = opts.trimless === true;
+      const dia = num(opts.diameter, 0.11, 0.04, 0.30);
+      const r = dia * 0.5;
+      if (shape === 'square') {
+        if (!trimless) parts.push({buf: rawBox(-r - 0.012, r + 0.012, -0.004, 0.002, -r - 0.012, r + 0.012), slot: 'metal'});
+        parts.push({buf: rawBox(-r, r, 0.0025, 0.045, -r, r), slot: 'metal'});
+        parts.push({buf: rawBox(-r * 0.82, r * 0.82, -0.008, -0.0045, -r * 0.82, r * 0.82), slot: 'emissive'});
+      } else {
+        if (!trimless) parts.push({buf: rawCylinder(0, -0.004, 0, r + 0.012, r + 0.012, 0.006, segs, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, 0.0025, 0, r, r, 0.045, segs, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, -0.008, 0, r * 0.82, r * 0.82, 0.0035, segs, 'y'), slot: 'emissive'});
+      }
+      emitterPos = [0, -0.03, 0];
+    } else if (type === 'linear-pendant') {
+      const w = num(opts.width, 1.40, 0.45, 3.2);
+      const drop = num(opts.dropLength, 0.85, 0.20, 2.5);
+      const barH = num(opts.height, 0.036, 0.016, 0.10);
+      const barD = num(opts.depth, 0.032, 0.016, 0.10);
+      // Ceiling canopy + twin suspension cables
+      const canW = Math.min(w * 0.5, 0.52);
+      parts.push({buf: rawBox(-canW * 0.5, canW * 0.5, -0.022, 0, -0.04, 0.04), slot: 'metal'});
+      const cableX = w * 0.36;
+      for (const sx of [-1, 1]) {
+        parts.push({buf: rawCylinder(sx * cableX, -drop + barH, 0, 0.0025, 0.0025, drop - barH - 0.0225, 8, 'y'), slot: 'metal'});
+      }
+      // Slim extruded aluminum housing + bottom frosted LED diffuser
+      parts.push({buf: rawBox(-w * 0.5, w * 0.5, -drop + 0.006, -drop + barH, -barD * 0.5, barD * 0.5), slot: 'metal'});
+      parts.push({buf: rawBox(-w * 0.5 + 0.006, w * 0.5 - 0.006, -drop, -drop + 0.0055, -barD * 0.42, barD * 0.42), slot: 'emissive'});
+      emitterPos = [0, -drop - 0.04, 0];
+    } else if (type === 'pendant') {
+      const shade = opts.shade ?? 'globe';
+      const dia = num(opts.diameter, shade === 'ring' ? 0.60 : 0.24, 0.08, 1.4);
+      const drop = num(opts.dropLength, 0.90, 0.20, 2.8);
+      const r = dia * 0.5;
+      // Canopy + vertical suspension rod/cord
+      parts.push({buf: rawCylinder(0, -0.024, 0, 0.06, 0.06, 0.024, segs, 'y'), slot: 'metal'});
+      if (shade === 'ring') {
+        const ringY = -drop;
+        const oLoop = makePlanLoop(0, 0, r, r, 0, Math.max(24, segs));
+        const iLoop = makePlanLoop(0, 0, Math.max(0.05, r - 0.026), Math.max(0.05, r - 0.026), 0, Math.max(24, segs));
+        parts.push({buf: rawHollowBasin(oLoop, oLoop, iLoop, iLoop, ringY + 0.006, ringY + 0.012, ringY + 0.034, 0, 0), slot: 'metal'});
+        parts.push({buf: rawHollowBasin(oLoop, oLoop, iLoop, iLoop, ringY, ringY + 0.002, ringY + 0.0055, 0, 0), slot: 'emissive'});
+        // 3 suspension wires from canopy to ring
+        for (let wi = 0; wi < 3; wi++) {
+          const th = (wi / 3) * TAU;
+          parts.push({
+            buf: rawTube([[Math.cos(th) * 0.04, -0.025, Math.sin(th) * 0.04], [Math.cos(th) * (r - 0.012), ringY + 0.035, Math.sin(th) * (r - 0.012)]], 0.002, 6),
+            slot: 'metal',
+          });
+        }
+        emitterPos = [0, ringY - 0.04, 0];
+      } else if (shade === 'globe') {
+        parts.push({buf: rawCylinder(0, -drop + r + 0.02, 0, 0.004, 0.004, Math.max(0.05, drop - r - 0.045), 8, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, -drop + r - 0.01, 0, 0.024, 0.016, 0.032, segs, 'y'), slot: 'metal'});
+        parts.push({buf: rawSphere(0, -drop, 0, r, segs), slot: 'emissive'});
+        emitterPos = [0, -drop, 0];
+      } else if (shade === 'cylinder') {
+        const shH = num(opts.height, 0.30, 0.10, 0.80);
+        parts.push({buf: rawCylinder(0, -drop + shH, 0, 0.004, 0.004, Math.max(0.05, drop - shH - 0.025), 8, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, -drop + 0.006, 0, r, r, shH - 0.006, segs, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, -drop, 0, r * 0.86, r * 0.86, 0.0055, segs, 'y'), slot: 'emissive'});
+        emitterPos = [0, -drop - 0.03, 0];
+      } else {
+        // 'dome' | 'cone'
+        const shH = num(opts.height, shade === 'cone' ? 0.26 : 0.18, 0.08, 0.60);
+        parts.push({buf: rawCylinder(0, -drop + shH, 0, 0.004, 0.004, Math.max(0.05, drop - shH - 0.025), 8, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, -drop + 0.008, 0, r, r * (shade === 'cone' ? 0.18 : 0.42), shH - 0.008, segs, 'y'), slot: 'metal'});
+        parts.push({buf: rawSphere(0, -drop + 0.035, 0, Math.min(0.042, r * 0.45), 12), slot: 'emissive'});
+        emitterPos = [0, -drop - 0.02, 0];
+      }
+    } else if (type === 'vanity-bar') {
+      const orient = opts.orientation ?? 'horizontal';
+      const len = num(opts.width, 0.76, 0.25, 2.0);
+      const barR = 0.016;
+      const proj = num(opts.depth, 0.075, 0.04, 0.16);
+      if (orient === 'vertical') {
+        parts.push({buf: rawBox(-0.024, 0.024, -0.06, 0.06, 0, 0.012), slot: 'metal'});
+        parts.push({buf: rawBox(-0.012, 0.012, -0.012, 0.012, 0.0125, proj - barR - sep), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, -len * 0.5, proj, barR, barR, len, segs, 'y'), slot: 'emissive'});
+        parts.push({buf: rawCylinder(0, -len * 0.5 - 0.016, proj, barR + 0.002, barR + 0.002, 0.0155, segs, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, len * 0.5 + sep, proj, barR + 0.002, barR + 0.002, 0.0155, segs, 'y'), slot: 'metal'});
+      } else {
+        parts.push({buf: rawBox(-0.06, 0.06, -0.024, 0.024, 0, 0.012), slot: 'metal'});
+        parts.push({buf: rawBox(-0.012, 0.012, -0.012, 0.012, 0.0125, proj - barR - sep), slot: 'metal'});
+        parts.push({buf: rawCylinder(-len * 0.5, 0, proj, barR, barR, len, segs, 'x'), slot: 'emissive'});
+        parts.push({buf: rawCylinder(-len * 0.5 - 0.016, 0, proj, barR + 0.002, barR + 0.002, 0.0155, segs, 'x'), slot: 'metal'});
+        parts.push({buf: rawCylinder(len * 0.5 + sep, 0, proj, barR + 0.002, barR + 0.002, 0.0155, segs, 'x'), slot: 'metal'});
+      }
+      emitterPos = [0, 0, proj + 0.04];
+    } else if (type === 'sconce') {
+      const style = opts.style ?? 'cylinder-updown';
+      const h = num(opts.height, style === 'linear-vertical' ? 0.52 : 0.24, 0.10, 1.2);
+      const proj = num(opts.depth, 0.10, 0.04, 0.24);
+      parts.push({buf: rawCylinder(0, 0, 0, 0.045, 0.045, 0.012, segs, 'z'), slot: 'metal'});
+      if (style === 'globe') {
+        parts.push({buf: rawCylinder(0, 0, 0.0125, 0.009, 0.009, proj - 0.045, 10, 'z'), slot: 'metal'});
+        parts.push({buf: rawSphere(0, 0.04, proj, 0.065, segs), slot: 'emissive'});
+        emitterPos = [0, 0.04, proj];
+      } else if (style === 'disc') {
+        const r = num(opts.diameter, 0.24, 0.12, 0.50) * 0.5;
+        parts.push({buf: rawCylinder(0, 0, 0.0125, r * 0.85, r * 0.85, 0.016, segs, 'z'), slot: 'emissive'});
+        parts.push({buf: rawCylinder(0, 0, 0.029, r, r, 0.014, segs, 'z'), slot: 'metal'});
+        emitterPos = [0, 0, 0.05];
+      } else if (style === 'linear-vertical') {
+        parts.push({buf: rawBox(-0.016, 0.016, -h * 0.5, h * 0.5, 0.0125, 0.036), slot: 'metal'});
+        parts.push({buf: rawBox(-0.011, 0.011, -h * 0.5 + 0.012, h * 0.5 - 0.012, 0.0365, 0.050), slot: 'emissive'});
+        emitterPos = [0, 0, 0.07];
+      } else {
+        // 'cylinder-updown'
+        parts.push({buf: rawBox(-0.012, 0.012, -0.012, 0.012, 0.0125, proj - 0.034), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, -h * 0.5 + 0.006, proj, 0.034, 0.034, h - 0.012, segs, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, h * 0.5 - 0.0055, proj, 0.028, 0.028, 0.0055, segs, 'y'), slot: 'emissive'});
+        parts.push({buf: rawCylinder(0, -h * 0.5, proj, 0.028, 0.028, 0.0055, segs, 'y'), slot: 'emissive'});
+        emitterPos = [0, 0, proj];
+      }
+    } else if (type === 'under-cabinet-strip') {
+      const w = num(opts.width, 0.60, 0.15, 2.4);
+      parts.push({buf: rawBox(-w * 0.5, w * 0.5, -0.009, 0, -0.010, 0.010), slot: 'metal'});
+      parts.push({buf: rawBox(-w * 0.5 + 0.005, w * 0.5 - 0.005, -0.013, -0.0095, -0.007, 0.007), slot: 'emissive'});
+      emitterPos = [0, -0.025, 0];
+    } else if (type === 'track') {
+      const w = num(opts.width, 1.50, 0.45, 3.6);
+      const heads = intNum(opts.heads, 4, 1, 8);
+      parts.push({buf: rawBox(-w * 0.5, w * 0.5, -0.024, 0, -0.018, 0.018), slot: 'metal'});
+      for (let hi = 0; hi < heads; hi++) {
+        const hx = heads === 1 ? 0 : -w * 0.42 + ((w * 0.84) * hi) / (heads - 1);
+        parts.push({buf: rawBox(hx - 0.012, hx + 0.012, -0.056, -0.0245, -0.010, 0.010), slot: 'metal'});
+        const headBody = rotateBufX(rawCylinder(0, 0, 0, 0.028, 0.028, 0.095, 12, 'y'), 0.45, 0, 0);
+        translateBuf(headBody, hx, -0.13, -0.02);
+        parts.push({buf: headBody, slot: 'metal'});
+        const headLens = rotateBufX(rawCylinder(0, -0.005, 0, 0.023, 0.023, 0.0045, 12, 'y'), 0.45, 0, 0);
+        translateBuf(headLens, hx, -0.13, -0.02);
+        parts.push({buf: headLens, slot: 'emissive'});
+      }
+      emitterPos = [0, -0.16, 0.03];
+    } else {
+      // 'flush-mount'
+      const style = opts.style ?? 'disc';
+      const dia = num(opts.diameter, 0.36, 0.14, 0.90);
+      const r = dia * 0.5;
+      const fh = num(opts.height, style === 'drum' ? 0.13 : 0.045, 0.025, 0.25);
+      if (style === 'ring') {
+        const oLoop = makePlanLoop(0, 0, r, r, 0, Math.max(24, segs));
+        const iLoop = makePlanLoop(0, 0, Math.max(0.05, r - 0.04), Math.max(0.05, r - 0.04), 0, Math.max(24, segs));
+        parts.push({buf: rawHollowBasin(oLoop, oLoop, iLoop, iLoop, -fh + 0.008, -fh + 0.014, 0, 0, 0), slot: 'metal'});
+        parts.push({buf: rawHollowBasin(oLoop, oLoop, iLoop, iLoop, -fh, -fh + 0.003, -fh + 0.0075, 0, 0), slot: 'emissive'});
+      } else {
+        parts.push({buf: rawCylinder(0, -fh + 0.010, 0, r, r, fh - 0.010, segs, 'y'), slot: 'metal'});
+        parts.push({buf: rawCylinder(0, -fh, 0, r * 0.92, r * 0.92, 0.0095, segs, 'y'), slot: 'emissive'});
+      }
+      emitterPos = [0, -fh - 0.03, 0];
+    }
+    return {emitterPos};
+  }
+
+  // --- 9c. LightFixtureGeometry ---
+  class LightFixtureGeometry extends BufferGeometryBase {
+    constructor(opts: LightFixtureOptions = {}) {
+      super();
+      const parts: TaggedPart[] = [];
+      const meta = emitLightFixtureParts(parts, opts);
+      finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        this.userData = this.userData || {};
+        this.userData.emitterPos = meta.emitterPos;
+        this.userData.frames = {
+          mount: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          bottom: {position: [0, bb.min.y, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        };
+      }
+    }
+  }
+
+  // --- 9d. FireplaceGeometry ---
+  class FireplaceGeometry extends BufferGeometryBase {
+    constructor(opts: FireplaceOptions = {}) {
+      super();
+      const style: FireplaceStyle = opts.style ?? 'linear-recessed';
+      const w = num(opts.width, style === 'traditional-mantel' ? 1.55 : 1.90, 0.80, 4.0);
+      const h = num(opts.height, style === 'traditional-mantel' ? 1.32 : 1.20, 0.60, 3.2);
+      const d = num(opts.depth, style === 'peninsula-3sided' ? 0.56 : 0.44, 0.24, 0.90);
+      const openW = num(opts.openingWidth, style === 'traditional-mantel' ? w * 0.58 : w * 0.72, 0.40, w - 0.18);
+      const openH = num(opts.openingHeight, style === 'traditional-mantel' ? 0.68 : 0.42, 0.24, h - 0.28);
+      const hearthH = num(opts.hearthHeight, style === 'traditional-mantel' ? 0.08 : 0.36, 0.04, 0.65);
+      const hearthD = num(opts.hearthDepth, style === 'linear-recessed' ? d + 0.14 : d + 0.22, d, d + 0.60);
+      const sep = 0.0005;
+      const hw = w * 0.5,
+        hd = d * 0.5;
+      const parts: TaggedPart[] = [];
+
+      // Lower hearth / bench slab
+      parts.push({buf: rawBox(-hw, hw, 0, hearthH, -hd, -hd + hearthD), slot: 'countertop'});
+
+      const openY0 = hearthH + sep;
+      const openY1 = Math.min(h - 0.12, openY0 + openH);
+      const fireZ0 = -hd + 0.08;
+      const fireZ1 = hd - 0.03;
+
+      if (style === 'peninsula-3sided') {
+        // Rear support pier + cantilevered top hood + 3-sided glass firebox
+        const pierW = Math.max(0.24, w - openW);
+        parts.push({buf: rawBox(-hw, -hw + pierW, openY0, h, -hd, hd), slot: 'tile'});
+        parts.push({buf: rawBox(-hw + pierW + sep, hw, openY1 + sep, h, -hd, hd), slot: 'tile'});
+        // Firebox floor + glowing embers + 3 glass faces
+        const fx0 = -hw + pierW + 0.02,
+          fx1 = hw - 0.03;
+        parts.push({buf: rawBox(fx0, fx1, openY0 + 0.004, openY0 + 0.04, -hd + 0.04, hd - 0.04), slot: 'metal'});
+        if (opts.embers !== false) {
+          parts.push({buf: rawBox(fx0 + 0.04, fx1 - 0.04, openY0 + 0.041, openY0 + 0.08, -0.07, 0.07), slot: 'emissive'});
+        }
+        parts.push({buf: rawBox(fx0, fx1, openY0 + 0.042, openY1 - 0.004, hd - 0.018, hd - 0.008), slot: 'glass'});
+        parts.push({buf: rawBox(fx0, fx1, openY0 + 0.042, openY1 - 0.004, -hd + 0.008, -hd + 0.018), slot: 'glass'});
+        parts.push({buf: rawBox(hw - 0.018, hw - 0.008, openY0 + 0.042, openY1 - 0.004, -hd + 0.020, hd - 0.020), slot: 'glass'});
+      } else if (style === 'corner-2sided') {
+        const leftW = Math.max(0.22, w - openW);
+        parts.push({buf: rawBox(-hw, -hw + leftW, openY0, h, -hd, hd), slot: 'tile'});
+        parts.push({buf: rawBox(-hw + leftW + sep, hw, openY0, openY1, -hd, fireZ0), slot: 'metal'});
+        parts.push({buf: rawBox(-hw + leftW + sep, hw, openY1 + sep, h, -hd, hd), slot: 'tile'});
+        const fx0 = -hw + leftW + 0.02,
+          fx1 = hw - 0.03;
+        parts.push({buf: rawBox(fx0, fx1, openY0 + 0.004, openY0 + 0.04, fireZ0 + sep, hd - 0.04), slot: 'metal'});
+        if (opts.embers !== false) {
+          parts.push({buf: rawBox(fx0 + 0.05, fx1 - 0.05, openY0 + 0.041, openY0 + 0.08, fireZ0 + 0.06, hd - 0.10), slot: 'emissive'});
+        }
+        parts.push({buf: rawBox(fx0, fx1, openY0 + 0.042, openY1 - 0.004, hd - 0.016, hd - 0.006), slot: 'glass'});
+        parts.push({buf: rawBox(hw - 0.016, hw - 0.006, openY0 + 0.042, openY1 - 0.004, fireZ0 + 0.012, hd - 0.018), slot: 'glass'});
+      } else {
+        // 'linear-recessed' or 'traditional-mantel'
+        const sideW = Math.max(0.10, (w - openW) * 0.5);
+        parts.push({buf: rawBox(-hw, -hw + sideW, openY0, openY1, -hd, hd), slot: 'tile'});
+        parts.push({buf: rawBox(hw - sideW, hw, openY0, openY1, -hd, hd), slot: 'tile'});
+        parts.push({buf: rawBox(-hw, hw, openY1 + sep, h, -hd, hd), slot: 'tile'});
+        // Dark steel firebox back + bottom liner
+        parts.push({buf: rawBox(-openW * 0.5 + sep, openW * 0.5 - sep, openY0, openY1, -hd, fireZ0), slot: 'metal'});
+        parts.push({buf: rawBox(-openW * 0.5 + sep, openW * 0.5 - sep, openY0 + 0.004, openY0 + 0.042, fireZ0 + sep, fireZ1), slot: 'metal'});
+        // Slim black steel firebox trim bezel
+        const fT = 0.016;
+        parts.push({buf: rawBox(-openW * 0.5 + sep, openW * 0.5 - sep, openY1 - fT, openY1, hd - 0.018, hd + 0.004), slot: 'metal'});
+        if (opts.embers !== false) {
+          parts.push({buf: rawBox(-openW * 0.42, openW * 0.42, openY0 + 0.043, openY0 + 0.085, fireZ0 + 0.05, fireZ1 - 0.06), slot: 'emissive'});
+        }
+        parts.push({buf: rawBox(-openW * 0.48, openW * 0.48, openY0 + 0.044, openY1 - fT - sep, hd - 0.012, hd - 0.004), slot: 'glass'});
+        if (opts.mantel ?? style === 'traditional-mantel') {
+          const mY = style === 'traditional-mantel' ? h - 0.12 : openY1 + 0.16;
+          parts.push({buf: rawBox(-hw - 0.06, hw + 0.06, mY, mY + 0.085, hd + sep, hd + 0.22), slot: 'wood'});
+        }
+      }
+
+      finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        const yMid = (bb.min.y + bb.max.y) * 0.5;
+        this.userData = this.userData || {};
+        this.userData.frames = {
+          back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
+      }
+    }
+  }
+
+  // --- 9e. ClosetSystemGeometry ---
+  class ClosetSystemGeometry extends BufferGeometryBase {
+    constructor(opts: ClosetSystemOptions = {}) {
+      super();
+      const h = num(opts.height, 2.20, 1.20, 3.0);
+      const d = num(opts.depth, 0.58, 0.32, 0.85);
+      const pt = 0.019;
+      const sep = 0.0005;
+      const defDoorStyle: CabinetDoorStyle = opts.doorStyle ?? 'slab';
+      const defHw: CabinetHardwareStyle = opts.hardware ?? 'edge';
+      const cols: readonly ClosetColumnSpec[] =
+        Array.isArray(opts.columns) && opts.columns.length > 0
+          ? opts.columns.slice(0, 10)
+          : [
+              {width: 0.90, sections: [{type: 'hanging-double'}]},
+              {width: 0.70, sections: [{type: 'shelves', count: 4, height: 1.30}, {type: 'drawers', count: 4}]},
+              {width: 0.80, sections: [{type: 'hanging-single', height: 1.50}, {type: 'shoe-rack', count: 3}]},
+            ];
+      const colWidths = cols.map((c) => num(c.width, 0.75, 0.32, 1.50));
+      const totalW = colWidths.reduce((a, b) => a + b, 0) + pt * (cols.length + 1);
+      const z0 = -d * 0.5,
+        z1 = d * 0.5;
+      const parts: TaggedPart[] = [];
+
+      // Optional full back panel
+      if (opts.backing !== false) {
+        parts.push({buf: rawBox(-totalW * 0.5, totalW * 0.5, 0, h, z0, z0 + 0.012), slot: 'cabinet_box'});
+      }
+      const bz0 = opts.backing !== false ? z0 + 0.013 : z0;
+      let curX = -totalW * 0.5;
+      // Leftmost vertical divider
+      parts.push({buf: rawBox(curX, curX + pt, 0, h, bz0, z1), slot: 'cabinet_box'});
+      curX += pt;
+
+      for (let ci = 0; ci < cols.length; ci++) {
+        const cw = colWidths[ci];
+        const cx0 = curX + sep,
+          cx1 = curX + cw - sep;
+        // Top & bottom column shelves
+        parts.push({buf: rawBox(cx0, cx1, h - pt, h, bz0, z1), slot: 'cabinet_box'});
+        parts.push({buf: rawBox(cx0, cx1, 0.08, 0.08 + pt, bz0, z1), slot: 'cabinet_box'});
+        // Toe-kick under column
+        parts.push({buf: rawBox(cx0, cx1, 0, 0.08 - sep, z1 - 0.08, z1 - 0.055), slot: 'toe_kick'});
+
+        const secs = Array.isArray(cols[ci].sections) && cols[ci].sections!.length > 0
+          ? cols[ci].sections!.slice(0, 6)
+          : [{type: 'hanging-double' as const}];
+        const usableY0 = 0.08 + pt + sep;
+        const usableY1 = h - pt - sep;
+        const usableH = usableY1 - usableY0;
+        let fixedSum = 0;
+        let flexCnt = 0;
+        for (const s of secs) {
+          if (s.height !== undefined && Number(s.height) > 0) fixedSum += Number(s.height);
+          else flexCnt++;
+        }
+        const scale = fixedSum > usableH * 0.95 && fixedSum > 0 ? (usableH * 0.95) / fixedSum : 1;
+        const flexH = flexCnt > 0 ? Math.max(0.15, (usableH - fixedSum * scale) / flexCnt) : 0;
+
+        let curY = usableY1;
+        for (let si = 0; si < secs.length; si++) {
+          const sec = secs[si];
+          const sh = sec.height !== undefined && Number(sec.height) > 0 ? Number(sec.height) * scale : flexH;
+          const sy0 = Math.max(usableY0, curY - sh);
+          const sy1 = curY;
+          curY = sy0;
+          if (si < secs.length - 1 && sy0 > usableY0 + 0.04) {
+            parts.push({buf: rawBox(cx0, cx1, sy0 - pt * 0.5, sy0 + pt * 0.5, bz0, z1 - 0.004), slot: 'cabinet_box'});
+          }
+          const bayY0 = sy0 + (si < secs.length - 1 ? pt * 0.5 + sep : 0);
+          const bayY1 = sy1 - (si > 0 ? pt * 0.5 + sep : 0);
+          const bayH = bayY1 - bayY0;
+          if (bayH < 0.08) continue;
+
+          if (sec.type === 'hanging-single') {
+            const rodY = bayY1 - 0.075;
+            parts.push({buf: rawCylinder(cx0 + 0.008, rodY, 0.02, 0.014, 0.014, cw - 0.018, 12, 'x'), slot: 'metal'});
+            for (const fx of [cx0 + 0.002, cx1 - 0.010]) {
+              parts.push({buf: rawBox(fx, fx + 0.008, rodY - 0.024, rodY + 0.024, -0.004, 0.044), slot: 'metal'});
+            }
+          } else if (sec.type === 'hanging-double') {
+            const midY = (bayY0 + bayY1) * 0.5;
+            parts.push({buf: rawBox(cx0, cx1, midY - pt * 0.5, midY + pt * 0.5, bz0, z1 - 0.004), slot: 'cabinet_box'});
+            for (const ry of [bayY1 - 0.07, midY - pt * 0.5 - 0.07]) {
+              if (ry > bayY0 + 0.05) {
+                parts.push({buf: rawCylinder(cx0 + 0.008, ry, 0.02, 0.014, 0.014, cw - 0.018, 12, 'x'), slot: 'metal'});
+              }
+            }
+          } else if (sec.type === 'shelves') {
+            const n = intNum(sec.count, Math.max(2, Math.round(bayH / 0.34)), 1, 8);
+            for (let k = 1; k <= n; k++) {
+              const y = bayY0 + (bayH * k) / (n + 1);
+              parts.push({buf: rawBox(cx0, cx1, y - 0.009, y + 0.009, bz0, z1 - 0.006), slot: 'cabinet_box'});
+            }
+          } else if (sec.type === 'shoe-rack') {
+            const n = intNum(sec.count, Math.max(2, Math.round(bayH / 0.22)), 1, 8);
+            for (let k = 0; k < n; k++) {
+              const y = bayY0 + ((bayH - 0.08) * (k + 0.5)) / n + 0.04;
+              // Angled shoe shelf + metallic heel fence lip
+              const shBuf = rotateBufX(
+                rawBox(cx0 + 0.004, cx1 - 0.004, -0.007, 0.007, -(d * 0.38), d * 0.38),
+                0.22,
+                0,
+                0,
+              );
+              translateBuf(shBuf, 0, y, 0);
+              parts.push({buf: shBuf, slot: 'cabinet_box'});
+              parts.push({buf: rawBox(cx0 + 0.004, cx1 - 0.004, y - 0.072, y - 0.046, z1 - 0.052, z1 - 0.040), slot: 'metal'});
+            }
+          } else if (sec.type === 'drawers') {
+            const n = intNum(sec.count, Math.max(2, Math.round(bayH / 0.20)), 1, 6);
+            const dh = bayH / n;
+            const ds = sec.doorStyle ?? defDoorStyle;
+            const hwStyle = sec.hardware ?? defHw;
+            for (let k = 0; k < n; k++) {
+              const dy0 = bayY0 + k * dh;
+              const dy1 = dy0 + dh;
+              emitFrontPanel(parts, cx0, cx1, dy0, dy1, z1 - 0.004, ds, 0.045, hwStyle, 'center', true, 'middle');
+            }
+          }
+        }
+
+        curX += cw;
+        parts.push({buf: rawBox(curX, curX + pt, 0, h, bz0, z1), slot: 'cabinet_box'});
+        curX += pt;
+      }
+
       finishGeom(this, parts);
       const bb = this.boundingBox;
       if (bb) {
@@ -7163,6 +8265,82 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     return root;
   }
 
+  // --- 15. Architectural Light Fixture Rig (`createLightFixtureGroup`) ---
+  let lightFixtureSeq = 0;
+  function createLightFixtureGroup(
+    options: LightFixtureGroupOptions = {},
+    materialSpec?: unknown,
+    // tslint:disable-next-line:no-any
+  ): any {
+    const Group = threeNs.Group;
+    const Mesh = threeNs.Mesh;
+    if (typeof Group !== 'function' || typeof Mesh !== 'function') {
+      throw new TypeError('THREE.Interior.createLightFixtureGroup needs THREE.Group and THREE.Mesh');
+    }
+    const opts: LightFixtureGroupOptions = options && typeof options === 'object' ? options : {};
+    const lName =
+      typeof opts.name === 'string' && opts.name.trim()
+        ? opts.name.trim().slice(0, 64)
+        : `LightFixture${++lightFixtureSeq}`;
+    const kelvinToHex = (k: number): number => {
+      const t = clamp(k, 1800, 10000) / 100;
+      const r = t <= 66 ? 255 : clamp(329.698727446 * Math.pow(t - 60, -0.1332047592), 0, 255);
+      const g =
+        t <= 66
+          ? clamp(99.4708025861 * Math.log(t) - 161.1195681661, 0, 255)
+          : clamp(288.1221695283 * Math.pow(t - 60, -0.0755148492), 0, 255);
+      const b =
+        t >= 66
+          ? 255
+          : t <= 19
+            ? 0
+            : clamp(138.5177312231 * Math.log(t - 10) - 305.0447927307, 0, 255);
+      return ((Math.round(r) << 16) | (Math.round(g) << 8) | Math.round(b)) >>> 0;
+    };
+
+    const g = new LightFixtureGeometry(opts);
+    const resolvedMat =
+      materialSpec === undefined || materialSpec === null
+        ? materials(g)
+        : typeof materialSpec === 'string'
+          ? createMaterial(materialSpec)
+          : isMaterialInstance(materialSpec) || Array.isArray(materialSpec)
+            ? materialSpec
+            : typeof materialSpec === 'object'
+              ? materials(g, materialSpec as InteriorMaterialSlotMap)
+              : materialSpec;
+
+    const root = new Group();
+    root.name = lName;
+    const mesh = new Mesh(g, resolvedMat);
+    mesh.name = `${lName}_body`;
+    root.add(mesh);
+
+    const emitterPos: [number, number, number] = g.userData?.emitterPos ?? [0, -0.2, 0];
+    let attachedLight = false;
+    if (opts.light) {
+      const lo = typeof opts.light === 'object' ? opts.light : {};
+      const colorHex = kelvinToHex(num(lo.colorTempK, 2700, 1800, 10000));
+      const intensity = num(lo.intensity, 1.5, 0.05, 50);
+      const distance = num(lo.distance, 6.0, 0.5, 30);
+      const PointLightCtor = threeNs.PointLight;
+      if (typeof PointLightCtor === 'function') {
+        const pt = new PointLightCtor(colorHex, intensity, distance);
+        pt.name = `${lName}_light`;
+        pt.position.set(emitterPos[0], emitterPos[1], emitterPos[2]);
+        if (lo.castShadow === true) pt.castShadow = true;
+        root.add(pt);
+        attachedLight = true;
+      }
+    }
+    root.userData.lightFixture = {
+      type: opts.type ?? 'linear-pendant',
+      emitterPos,
+      hasLight: attachedLight,
+    };
+    return root;
+  }
+
   const Interior = {
     MAX_INT_MODULES: MAX_MODS,
     MAX_INT_FRONTS: MAX_FRONTS,
@@ -7178,6 +8356,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     createToiletGroup,
     createVanityGroup,
     createShowerGroup,
+    createLightFixtureGroup,
     CabinetGeometry,
     CabinetRunGeometry,
     CountertopGeometry,
@@ -7189,6 +8368,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     SinkGeometry,
     FaucetGeometry,
     FinishZoneGeometry,
+    ApplianceGeometry,
+    LightFixtureGeometry,
+    FireplaceGeometry,
+    ClosetSystemGeometry,
   };
 
   for (const Ctor of [
@@ -7203,6 +8386,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     SinkGeometry,
     FaucetGeometry,
     FinishZoneGeometry,
+    ApplianceGeometry,
+    LightFixtureGeometry,
+    FireplaceGeometry,
+    ClosetSystemGeometry,
   ]) {
     try {
       Object.freeze(Ctor.prototype);

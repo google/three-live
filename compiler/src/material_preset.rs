@@ -25,7 +25,7 @@ use boa_engine::object::builtins::JsArray;
 use boa_engine::{js_string, Context, JsResult, JsValue, NativeFunction};
 
 /// Preset names in kernel-index order (shared with the JS side).
-pub const MATERIAL_PRESETS: [&str; 15] = [
+pub const MATERIAL_PRESETS: [&str; 20] = [
     "checkerboard",
     "grid",
     "wood",
@@ -41,6 +41,11 @@ pub const MATERIAL_PRESETS: [&str; 15] = [
     "shiplap",
     "stucco",
     "shingle",
+    "subwayTile",
+    "stackedTile",
+    "herringbone",
+    "hexTile",
+    "terrazzo",
 ];
 
 /// Canonicalized kernel parameters (validated and clamped by the JS caller).
@@ -437,6 +442,225 @@ fn shade(
                 0.0,
             ]
         }
+        // subwayTile
+        15 => {
+            let half = s / 2;
+            let gv = v * sf;
+            let row = gv.floor() as i64;
+            let fv = gv - gv.floor();
+            let off = if row.rem_euclid(2) == 1 { 0.5 } else { 0.0 };
+            let bu = u * half as f64 + off;
+            let bi = bu.floor() as i64;
+            let fu = bu - bu.floor();
+            let dx = fu.min(1.0 - fu) * 2.0;
+            let dy = fv.min(1.0 - fv);
+            let d = dx.min(dy);
+            let gw = 0.035f64.max(2.2 * sf / p.size as f64);
+            let grout = 1.0 - smooth(gw * 0.25, gw * 1.25, d);
+            let bevel = smooth(gw * 0.8, gw * 3.0, d);
+            let var = rnd(bi.rem_euclid(half), row.rem_euclid(s), seed);
+            let n = fbm(u, v, s, s, 2, seed.wrapping_add(7));
+            let tm = 0.94 + 0.08 * var + 0.03 * (n - 0.5);
+            let gm = 0.92 + 0.12 * n;
+            [
+                mix(c[0] * tm, c2[0] * gm, grout),
+                mix(c[1] * tm, c2[1] * gm, grout),
+                mix(c[2] * tm, c2[2] * gm, grout),
+                (1.0 - grout) * (0.72 + 0.16 * bevel + 0.04 * (n - 0.5)) + grout * 0.15,
+                mix(rough, 0.92, grout),
+                0.0,
+            ]
+        }
+        // stackedTile
+        16 => {
+            let half = (s / 2).max(1);
+            let gu = u * half as f64;
+            let gv = v * sf;
+            let bi = gu.floor() as i64;
+            let row = gv.floor() as i64;
+            let fu = gu - gu.floor();
+            let fv = gv - gv.floor();
+            let dx = fu.min(1.0 - fu) * 2.0;
+            let dy = fv.min(1.0 - fv);
+            let d = dx.min(dy);
+            let gw = 0.032f64.max(2.2 * sf / p.size as f64);
+            let grout = 1.0 - smooth(gw * 0.25, gw * 1.25, d);
+            let bevel = smooth(gw * 0.8, gw * 2.6, d);
+            let var = rnd(bi.rem_euclid(half), row.rem_euclid(s), seed);
+            let n = fbm(u, v, s, s, 3, seed.wrapping_add(11));
+            let tm = 0.92 + 0.12 * var + 0.06 * (n - 0.5);
+            let gm = 0.92 + 0.12 * n;
+            [
+                mix(c[0] * tm, c2[0] * gm, grout),
+                mix(c[1] * tm, c2[1] * gm, grout),
+                mix(c[2] * tm, c2[2] * gm, grout),
+                (1.0 - grout) * (0.74 + 0.14 * bevel + 0.05 * (n - 0.5)) + grout * 0.12,
+                mix(rough, 0.94, grout),
+                0.0,
+            ]
+        }
+        // herringbone
+        17 => {
+            let gu = u * sf;
+            let gv = v * sf;
+            let ix = gu.floor() as i64;
+            let iy = gv.floor() as i64;
+            let fx = gu - gu.floor();
+            let fy = gv - gv.floor();
+            let m = (ix - iy).rem_euclid(4);
+            let (tx, ty, d) = if m == 0 {
+                (ix, iy, fx.min(fy.min(1.0 - fy)))
+            } else if m == 1 {
+                (ix - 1, iy, (1.0 - fx).min(fy.min(1.0 - fy)))
+            } else if m == 2 {
+                (ix, iy - 1, (1.0 - fy).min(fx.min(1.0 - fx)))
+            } else {
+                (ix, iy, fy.min(fx.min(1.0 - fx)))
+            };
+            let gw = 0.03f64.max(1.8 * sf / p.size as f64);
+            let grout = 1.0 - smooth(gw * 0.25, gw * 1.25, d);
+            let var = rnd(tx.rem_euclid(s), ty.rem_euclid(s), seed);
+            let grain = if m == 0 || m == 1 {
+                fbm(u, v, s, s * 6, 2, seed.wrapping_add(5))
+            } else {
+                fbm(u, v, s * 6, s, 2, seed.wrapping_add(9))
+            };
+            let bm = 0.84 + 0.22 * var + 0.14 * (grain - 0.5);
+            [
+                mix(c[0] * bm, c2[0], grout),
+                mix(c[1] * bm, c2[1], grout),
+                mix(c[2] * bm, c2[2], grout),
+                (1.0 - grout) * (0.72 + 0.14 * grain) + grout * 0.15,
+                mix(rough, 0.92, grout),
+                0.0,
+            ]
+        }
+        // hexTile
+        18 => {
+            let gu = u * sf;
+            let gv = v * sf;
+            let cy0 = gv.floor() as i64;
+            let mut f1 = 1e9f64;
+            let mut f2 = 1e9f64;
+            let mut bx = 0i64;
+            let mut by = 0i64;
+            for dy in -1..=1i64 {
+                let ny = cy0 + dy;
+                let wy = ny.rem_euclid(s);
+                let row_off = if wy.rem_euclid(2) == 1 { 0.5 } else { 0.0 };
+                let cx0 = (gu - row_off).floor() as i64;
+                for dx in -1..=1i64 {
+                    let nx = cx0 + dx;
+                    let wx = nx.rem_euclid(s);
+                    let px = nx as f64 + row_off - gu;
+                    let py = ny as f64 - gv;
+                    let dist2 = px * px + py * py;
+                    if dist2 < f1 {
+                        f2 = f1;
+                        f1 = dist2;
+                        bx = wx;
+                        by = wy;
+                    } else if dist2 < f2 {
+                        f2 = dist2;
+                    }
+                }
+            }
+            let d = (f2.sqrt() - f1.sqrt()) * 0.5;
+            let gw = 0.032f64.max(2.0 * sf / p.size as f64);
+            let grout = 1.0 - smooth(gw * 0.25, gw * 1.25, d);
+            let var = rnd(bx, by, seed);
+            let n = fbm(u, v, s, s, 2, seed.wrapping_add(13));
+            let tm = 0.92 + 0.12 * var + 0.04 * (n - 0.5);
+            let gm = 0.92 + 0.1 * n;
+            [
+                mix(c[0] * tm, c2[0] * gm, grout),
+                mix(c[1] * tm, c2[1] * gm, grout),
+                mix(c[2] * tm, c2[2] * gm, grout),
+                (1.0 - grout) * (0.76 + 0.08 * smooth(gw, gw * 2.5, d)) + grout * 0.14,
+                mix(rough, 0.94, grout),
+                0.0,
+            ]
+        }
+        // terrazzo
+        19 => {
+            let gu = u * sf;
+            let gv = v * sf;
+            let cx = gu.floor() as i64;
+            let cy = gv.floor() as i64;
+            let mut f1 = 1e9f64;
+            let mut f2 = 1e9f64;
+            let mut bx = 0i64;
+            let mut by = 0i64;
+            for dy in -1..=1i64 {
+                for dx in -1..=1i64 {
+                    let nx = cx + dx;
+                    let ny = cy + dy;
+                    let wx = nx.rem_euclid(s);
+                    let wy = ny.rem_euclid(s);
+                    let px = nx as f64 + 0.15 + 0.7 * rnd(wx, wy, seed) - gu;
+                    let py = ny as f64 + 0.15 + 0.7 * rnd(wx, wy, seed.wrapping_add(1)) - gv;
+                    let dist2 = px * px + py * py;
+                    if dist2 < f1 {
+                        f2 = f1;
+                        f1 = dist2;
+                        bx = wx;
+                        by = wy;
+                    } else if dist2 < f2 {
+                        f2 = dist2;
+                    }
+                }
+            }
+            let chip_present = rnd(bx, by, seed.wrapping_add(3));
+            let chip_rad = 0.16 + 0.18 * rnd(bx, by, seed.wrapping_add(5));
+            let d_edge = f2.sqrt() - f1.sqrt();
+            let chip_mask = if chip_present > 0.42 {
+                (1.0 - smooth(chip_rad * 0.85, chip_rad, f1.sqrt())) * smooth(0.02, 0.07, d_edge)
+            } else {
+                0.0
+            };
+            let s2 = s * 2;
+            let gu2 = u * s2 as f64;
+            let gv2 = v * s2 as f64;
+            let cx2 = gu2.floor() as i64;
+            let cy2 = gv2.floor() as i64;
+            let mut g1 = 1e9f64;
+            let mut bx2 = 0i64;
+            let mut by2 = 0i64;
+            for dy in -1..=1i64 {
+                for dx in -1..=1i64 {
+                    let nx = cx2 + dx;
+                    let ny = cy2 + dy;
+                    let wx = nx.rem_euclid(s2);
+                    let wy = ny.rem_euclid(s2);
+                    let px = nx as f64 + 0.15 + 0.7 * rnd(wx, wy, seed.wrapping_add(17)) - gu2;
+                    let py = ny as f64 + 0.15 + 0.7 * rnd(wx, wy, seed.wrapping_add(19)) - gv2;
+                    let dist2 = px * px + py * py;
+                    if dist2 < g1 {
+                        g1 = dist2;
+                        bx2 = wx;
+                        by2 = wy;
+                    }
+                }
+            }
+            let fleck_present = rnd(bx2, by2, seed.wrapping_add(23));
+            let fleck_mask =
+                if fleck_present > 0.58 { 1.0 - smooth(0.16, 0.22, g1.sqrt()) } else { 0.0 };
+            let tone1 = 0.55 + 0.65 * rnd(bx, by, seed.wrapping_add(7));
+            let tone2 = 0.45 + 0.75 * rnd(bx2, by2, seed.wrapping_add(29));
+            let n = fbm(u, v, s * 2, s * 2, 3, seed.wrapping_add(11));
+            let bm = 0.94 + 0.1 * (n - 0.5);
+            let r0 = mix(c[0] * bm, c2[0] * tone2, fleck_mask * 0.85);
+            let g0 = mix(c[1] * bm, c2[1] * tone2, fleck_mask * 0.85);
+            let b0 = mix(c[2] * bm, c2[2] * tone2, fleck_mask * 0.85);
+            [
+                mix(r0, c2[0] * tone1, chip_mask),
+                mix(g0, c2[1] * tone1, chip_mask),
+                mix(b0, c2[2] * tone1, chip_mask),
+                0.55 + 0.08 * (n - 0.5) + 0.1 * chip_mask + 0.04 * fleck_mask,
+                mix(rough + 0.12, 0.08f64.max(rough - 0.1), chip_mask.max(fleck_mask)),
+                0.0,
+            ]
+        }
         // rust
         _ => {
             let n = fbm(u, v, s, s, 5, seed);
@@ -748,7 +972,7 @@ mod tests {
 /// `three-live/tests/three_procedural_test.ts` assert the same constants, proving the Web
 /// worker and Boa outputs are byte-identical.
 #[cfg(test)]
-pub(crate) const PARITY_HASHES: [[u32; 3]; 15] = [
+pub(crate) const PARITY_HASHES: [[u32; 3]; 20] = [
     [1790197189, 3455663557, 2500509125],
     [1478526405, 1444740549, 2500509125],
     [1443984829, 2558384049, 135696830],
@@ -764,6 +988,11 @@ pub(crate) const PARITY_HASHES: [[u32; 3]; 15] = [
     [2228436477, 3962713919, 1688941221],
     [2992030057, 328505037, 1497047177],
     [99483332, 3581188677, 3709900229],
+    [1532368117, 3730242301, 133661125],
+    [2840381412, 608722092, 1357996229],
+    [1148535115, 1932108236, 2503758469],
+    [3795243846, 562294213, 26565061],
+    [3285246919, 2819087971, 4232698287],
 ];
 
 #[cfg(test)]
@@ -786,7 +1015,7 @@ pub(crate) fn parity_params(kind: u32) -> PresetParams {
     PresetParams {
         kind,
         size: 64,
-        scale: [8, 8, 10, 3, 1, 8, 4, 8, 32, 12, 4, 8, 8, 4, 8][kind as usize],
+        scale: [8, 8, 10, 3, 1, 8, 4, 8, 32, 12, 4, 8, 8, 4, 8, 8, 8, 8, 8, 6][kind as usize],
         seed: 7,
         color: [153.0 / 255.0, 102.0 / 255.0, 51.0 / 255.0],
         color2: [217.0 / 255.0, 217.0 / 255.0, 204.0 / 255.0],
