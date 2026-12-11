@@ -251,9 +251,9 @@ export function formatMarkdownReport(summary: EvalSummary): string {
           `- **4-Up Contact Sheet Visual Judge Pass Rate (\`--judge\`):** **${pct(vis.visualPassCount, vis.visualEvaluatedCount)}** (Mean Score: **${vis.meanOverallScore.toFixed(2)} / 5.00** — Semantic: ${vis.meanSemanticMatch.toFixed(2)}, Spatial: ${vis.meanSpatialCoherence.toFixed(2)}, Framing: ${vis.meanCameraFraming.toFixed(2)}, Material/Lighting: ${vis.meanMaterialAndLighting.toFixed(2)})`,
         ]
       : []),
-    `- **Scripts with Silent \`noopProxy\` Drops:** ${pct(summary.withNoopDropsCount, summary.totalScripts)}`,
+    `- **Scripts with Unsupported API Diagnostics (\`TL110\`/\`TL111\`):** ${pct(summary.withNoopDropsCount, summary.totalScripts)}`,
     `- **Scripts with \`BoxGeometry(0.5)\` Silent Geometry Fallback:** ${pct(summary.withBoxFallbackCount, summary.totalScripts)}`,
-    `- **Scripts with Degraded Primitive Aliases (\`RingGeometry\`, \`CapsuleGeometry\`, \`SpotLight\`, etc.):** ${pct(summary.withDegradedAliasesCount, summary.totalScripts)}`,
+    `- **Scripts with Degraded Primitive/Light Lowering (\`TL112\`–\`TL114\`, e.g. \`RectAreaLight\`):** ${pct(summary.withDegradedAliasesCount, summary.totalScripts)}`,
     `- **Scripts with Misclassified \`TL103\` Warnings (non-loader symbols reported as external loaders):** ${pct(summary.withMisclassifiedTl103Count, summary.totalScripts)}`,
     `- **Mean Camera Frustum Visibility Ratio:** ${(summary.avgFrustumVisibilityRatio * 100).toFixed(1)}%`,
     `- **Mean Compiler Execution Time:** ${summary.avgExecutionTimeMs.toFixed(1)} ms`,
@@ -306,18 +306,18 @@ export function formatMarkdownReport(summary: EvalSummary): string {
     }
   }
 
-  lines.push('', '## Dropped `THREE.*` Symbols (`noopProxy`)', '');
+  lines.push('', '## Unsupported `THREE.*` Symbols (`TL110` / `TL111`)', '');
   const dropEntries = Object.entries(summary.droppedSymbolHistogram).sort((a, b) => b[1] - a[1]);
   if (dropEntries.length === 0) {
-    lines.push('_No `THREE.*` symbols hit `noopProxy`._');
+    lines.push('_No unsupported `THREE.*` symbols encountered._');
   } else {
-    lines.push('| Dropped Symbol | Scripts Affected | Classification |', '| :--- | :---: | :--- |');
+    lines.push('| Unsupported Symbol | Scripts Affected | Classification |', '| :--- | :---: | :--- |');
     for (const [sym, count] of dropEntries) {
       const kind = UNSUPPORTED_CONSTANTS.has(sym)
-        ? 'Missing Enum Constant (coerces to 0 + triggers misleading TL103)'
+        ? 'Unsupported Enum Constant'
         : GENUINE_TL103_LOADER_CONTROL_SYMBOLS.has(sym)
-          ? 'External Loader / Camera Control (TL103)'
-          : 'Unsupported Geometry / Curve / Object Class (triggers misleading TL103)';
+          ? 'External Loader / Camera Control (TL111 / TL103)'
+          : 'Unsupported Three.js Symbol (TL110 / TL111)';
       lines.push(`| \`THREE.${sym}\` | ${count} | ${kind} |`);
     }
   }

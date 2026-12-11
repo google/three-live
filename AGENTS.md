@@ -29,7 +29,7 @@ This file provides high-signal context, architectural invariants, and authoring 
 | Goal | Element | Recommended Bundle | Enforced Budget |
 | :--- | :--- | :--- | :---: |
 | `.glb` / `.usdz` 3D viewer + 1-tap AR handoff (no scripting) | `<three-live>` | `three-live-viewer.min.js` | `< 40 KB gz` |
-| Procedural `<script type="text/three">` + `InstancedMesh` + `KHR_interactivity` + AR | `<three-live>` | `three-live.min.js` | `< 93 KB gz` |
+| Procedural `<script type="text/three">` (real headless Three.js `r171`) + `InstancedMesh` + `KHR_interactivity` + AR | `<three-live>` | `three-live.min.js` | `< 180 KB gz` |
 | Add-on: PBR Next, HDRI/SH, multi-light `shadow-maps`, `bloom`/`outline`, `KHR_materials_variants`, `meshopt`, `lod`, hotspots | `<three-live>` | `three-live-studio.min.js` | `< 42 KB gz` |
 | Add-on: 2D `Shape`/`ExtrudeGeometry`, 3D `SweepGeometry` (`join: 'miter'\|'bevel'`, `uvGenerator: 'world'`)/`HelixGeometry`/`LoftGeometry`, `PatternInstancer` arrays, 3D `CSG` BSP Booleans, 3D stroke-font `TextGeometry` | `<three-live>` | `three-live-cad.min.js` | `< 22 KB gz` |
 | Domain Kit (a la carte): Parametric `THREE.Mechanical` gears, bevel gears, ISO bolts/nuts/washers, bearings, pillow blocks, couplers, springs | `<three-live>` | `three-live-kit-mechanical.min.js` | `< 18 KB gz` |
@@ -48,15 +48,15 @@ This file provides high-signal context, architectural invariants, and authoring 
 | Add-on: opt-in Loop-Free `THREE.TSL` & `MeshStandardNodeMaterial` compiler (`extras.tsl` -> GLSL/WGSL/USDZ) | `<three-live>` | `three-live-tsl.min.js` | `< 19 KB gz` |
 | Add-on (a la carte): domain-agnostic named layer visibility & soloing (`layers-ui`, `hidden-layers`, `solo-layer`) | `<three-live>` | `three-live-layers.min.js` | `< 4 KB gz` |
 | Add-on (a la carte): ergonomic section-plane controller & UI (`section-axis`, `section-offset`, `section-ui`) | `<three-live>` | `three-live-section.min.js` | `< 4 KB gz` |
-| Full 3D viewer + studio + CAD/CSG/Text + procedural + animation + IK + AI + WebGPU + TSL (domain kits, edits, walkthrough, lighting, layers & section excluded) | `<three-live>` | `three-live-full.min.js` | `< 259 KB gz` |
-| Self-contained host-JS compiler bundle (`ThreeEngine.{compileToGLB, compileToUSDZ, glbToUSDZ, aiCall}` + `THREE.AOBaker` + optional `__three_live_host__` v1 native kernels) | Host JS VM | `three-live-compiler-bundle.min.js` | `< 300 KB gz` |
+| Full 3D viewer + real headless Three.js `r171` + studio + CAD/CSG/Text + procedural + animation + IK + AI + WebGPU + TSL (domain kits, edits, walkthrough, lighting, layers & section excluded) | `<three-live>` | `three-live-full.min.js` | `< 348 KB gz` |
+| Self-contained host-JS compiler bundle (`ThreeEngine.{compileToGLB, compileToUSDZ, glbToUSDZ, aiCall}` + `THREE.AOBaker` + optional `__three_live_host__` v1 native kernels) | Host JS VM | `three-live-compiler-bundle.min.js` | `< 390 KB gz` |
 | `.glb` / `.usdz` WebXR viewer + spatial traits (`grab`, `scale`, `billboard`, `anchor`) + `<div slot="spatial">` (no scripting) | `<xr-live>` | `xr-live-viewer.min.js` | `< 67 KB gz` |
-| 6DoF WebXR + `<script type="text/three">` + spatial traits (`grab`, `scale`, `billboard`, `anchor`) + `<div slot="spatial">` | `<xr-live>` | `xr-live.min.js` | `< 106 KB gz` |
+| 6DoF WebXR + `<script type="text/three">` (real headless Three.js `r171`) + spatial traits (`grab`, `scale`, `billboard`, `anchor`) + `<div slot="spatial">` | `<xr-live>` | `xr-live.min.js` | `< 192 KB gz` |
 | Add-on: hardware XR depth occlusion, heightfield physics, 25-joint hands, simulator, WebMCP | `<xr-live>` | `xr-live-sensors.min.js` | `< 10 KB gz` |
 | Add-on bundle with all 15 modular `<xr-live>` spatial UX, world, splat, audio & AI plugins | `<xr-live>` | `xr-live-spatial.min.js` | `< 68 KB gz` |
 | Add-on bundle with the 6 simulation plugins (character, agents, rigid-body/joints, hit zones, objectives, audio) | `<xr-live>` | `xr-live-sim.min.js` | `< 30 KB gz` |
 | Add-on: opt-in WebGPU Gaussian Splatting compute & `drawIndirect` render accelerator | `<xr-live>` | `xr-live-webgpu.min.js` | `< 13 KB gz` |
-| Full Spatial Computing + Depth Physics + 25-Joint Hands + all 15 spatial + 6 sim + WebGPU + TSL plugins | `<xr-live>` | `xr-live-full.min.js` | `< 370 KB gz` |
+| Full Spatial Computing + Depth Physics + 25-Joint Hands + all 15 spatial + 6 sim + WebGPU + TSL plugins | `<xr-live>` | `xr-live-full.min.js` | `< 460 KB gz` |
 <!-- mdformat on -->
 
 ---
@@ -74,8 +74,8 @@ This file provides high-signal context, architectural invariants, and authoring 
     `capabilities="scripts ai network:https@https://your-backend.example"`.
     `three-live-cli validate <file>.html` warns with `TL401`/`TL403` when
     required capabilities are missing.
-2. **Use pre-injected globals:** Inside `<script type="text/three">`, `THREE` and `scene` (`new THREE.Scene()`) are already defined in the isolated Worker sandbox. Add nodes via `scene.add(mesh)`.
-3. **Never create a renderer or render loop:** Do not instantiate `THREE.WebGLRenderer`, append `<canvas>` elements, or call `GLTFLoader` / `TextureLoader` inside `<script type="text/three">`. Load external `.glb` models via `<three-live src="...">` or `<xr-anchor src="...">`.
+2. **Use pre-injected globals (real headless Three.js `r171`):** Inside `<script type="text/three">`, `THREE` (real headless Three.js `r171` via `three-headless.ts` + `three-sandbox-wrappers.ts`, with strict `TL110`–`TL114` diagnostics instead of silent drops) and `scene` (`new THREE.Scene()`) are already defined in the isolated Worker sandbox. Add nodes via `scene.add(mesh)`.
+3. **Prefer declarative scenes over render loops:** Standard LLM boilerplate (`new THREE.WebGLRenderer()` + `renderer.render(scene, camera)` + `requestAnimationFrame`) is captured safely by the headless shim, but browser-only APIs (`OrbitControls`, `EffectComposer`, `GLTFLoader`, remote `TextureLoader.load(url)`, `AudioListener`, `renderer.setRenderTarget()`) throw actionable `TL111` errors (and unknown `THREE.*` properties throw `TL110` with typo suggestions). Load external `.glb` models via `<three-live src="...">` or `<xr-anchor src="...">`.
 4. **Use canonical `mesh.userData.xr` traits:** Attach spatial behaviors using the structured `userData.xr` object (serialized identically to WebXR, glTF `ANDROID_xr_scenecore`, and USDZ `customData`):
 
     ```js

@@ -281,8 +281,11 @@ function countSceneStats(scene) {
  * compiles them to binary `.glb` buffers using `three-author` + `three-live-kits`.
  */
 export async function buildSceneCorpus(sceneIds) {
-  const authorPath = path.join(ROOT_DIR, 'three-live/dist/three-author.cjs');
-  const kitsPath = path.join(ROOT_DIR, 'three-live/dist/three-live-kits.cjs');
+  const distDir = process.env.THREE_LIVE_DIST_DIR
+    ? path.resolve(process.env.THREE_LIVE_DIST_DIR)
+    : path.join(ROOT_DIR, 'three-live/dist');
+  const authorPath = path.join(distDir, 'three-author.cjs');
+  const kitsPath = path.join(distDir, 'three-live-kits.cjs');
   if (!fs.existsSync(authorPath) || !fs.existsSync(kitsPath)) {
     throw new Error(
       'Missing built dist bundles (three-live/dist/three-author.cjs). Run `npm run build` first.',
@@ -868,7 +871,9 @@ export async function main(argv = process.argv.slice(2)) {
     return summary;
   }
 
-  const distDir = path.join(ROOT_DIR, 'three-live/dist');
+  const distDir = process.env.THREE_LIVE_DIST_DIR
+    ? path.resolve(process.env.THREE_LIVE_DIST_DIR)
+    : path.join(ROOT_DIR, 'three-live/dist');
   const requiredBundles = [
     'three-live.min.js',
     'three-live-studio.min.js',
@@ -954,7 +959,18 @@ export async function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+const isDirectCli = (() => {
+  if (!process.argv[1]) return false;
+  const arg = path.resolve(process.argv[1]);
+  if (arg === __filename) return true;
+  try {
+    return fs.realpathSync(arg) === fs.realpathSync(__filename);
+  } catch {
+    return false;
+  }
+})();
+
+if (isDirectCli) {
   main().catch((err) => {
     console.error(err?.stack || String(err));
     process.exit(1);

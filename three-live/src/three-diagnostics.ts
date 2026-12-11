@@ -13,7 +13,7 @@
  * `editScene` auto-repair loops.
  */
 
-import {Color, MeshStandardMaterial} from './three-headless';
+import {Color, MeshStandardMaterial} from 'three';
 
 export type AuthorDiagnosticCode =
   | 'TL110'

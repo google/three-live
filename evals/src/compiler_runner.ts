@@ -309,9 +309,11 @@ export async function evaluateSingleScript(
     ) {
       boxGeometryFallbackCount++;
     }
-    const threeMatch = msg.match(
-      /THREE\.([A-Za-z0-9_]+)\s+is\s+unsupported;\s+degraded\s+to\s+no-op\s+proxy/,
-    );
+    const threeMatch =
+      msg.match(
+        /THREE\.([A-Za-z0-9_]+)\s+is\s+unsupported;\s+degraded\s+to\s+no-op\s+proxy/,
+      ) ||
+      msg.match(/THREE\.([A-Za-z0-9_]+)\s+is\s+(?:not\s+available|unknown)/);
     if (threeMatch) {
       const sym = threeMatch[1];
       noopDrops.push(sym);
@@ -326,7 +328,12 @@ export async function evaluateSingleScript(
           hint: d.hint ?? '',
         });
       }
-    } else if (msg.includes('is unsupported; degraded to')) {
+    } else if (
+      msg.includes('is unsupported; degraded to') ||
+      d.code === 'TL112' ||
+      d.code === 'TL113' ||
+      d.code === 'TL114'
+    ) {
       degradedWarnings.push(msg);
     }
   }

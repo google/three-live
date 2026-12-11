@@ -13,10 +13,11 @@
 // limitations under the License.
 
 /**
- * Headless Three.js r161 authoring runtime & sandboxed compiler with 1:1
+ * Headless Three.js authoring runtime & sandboxed compiler with 1:1
  * Canvas3D / glTF 2.0 / Apple USDZ parity.
  *
- * Built on real headless Three.js r161 (`./three-headless`) with:
+ * Built on real headless Three.js (`three`, aliased to `./three-headless` in
+ * OSS `r171` or `//third_party/javascript/threejs/r161` in Blaze) with:
  * - Pre-allocation `SECURITY_3D_*` security caps and Rust native geometry hooks
  *   (`./three-sandbox-wrappers`).
  * - Structured compiler & lowering diagnostics (`TL110`–`TL114`) replacing the
@@ -65,7 +66,7 @@ import {
   ThreeLiveUnsupportedAPIError,
   UNSUPPORTED_BROWSER_APIS,
 } from './three-diagnostics';
-import * as RawThree from './three-headless';
+import * as RawThree from 'three';
 import {
   installBufferGeometryGuards,
   installObject3DGuards,
