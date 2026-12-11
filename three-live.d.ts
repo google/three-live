@@ -578,8 +578,14 @@ export interface ThreeLiveAttributes {
   'camera-fit-fill'?: number | string;
   /** Sub-mesh name to highlight with interactive selection color. */
   'selected-mesh'?: string;
-  /** Exposure / lighting multiplier for studio IBL lighting (default: 1.0). */
+  /** Exposure / lighting multiplier (`number` or `'auto'` for eye adaptation; default: 1.0). */
   'exposure'?: number | string;
+  /** Minimum automatic exposure clamp (`0.05..10.0`, default: `0.35`). */
+  'exposure-min'?: number | string;
+  /** Maximum automatic exposure clamp (`0.05..10.0`, default: `2.5`). */
+  'exposure-max'?: number | string;
+  /** Adaptive exposure speed (`0.1..10.0`, default: `1.5`). */
+  'exposure-speed'?: number | string;
   /** Maximum devicePixelRatio cap for the backing canvas (0.25 to 4.0, default: 2.0). */
   'max-dpr'?: number | string;
   /** Equirectangular HDR/LDR environment map URL. */

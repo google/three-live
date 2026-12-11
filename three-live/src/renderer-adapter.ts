@@ -160,8 +160,14 @@ export interface WebSceneRenderer {
   updateMeshTransforms(transforms: any): void;
 
   // Appearance & lighting
-  setExposure(exposure: number): void;
+  setExposure(exposure: number | 'auto'): void;
   getExposure(): number;
+  setAdaptiveExposureConfig?(config: {
+    min?: number;
+    max?: number;
+    speed?: number;
+  }): void;
+  isAdaptiveExposureEnabled?(): boolean;
   setToneMapping(mode: ToneMappingMode | string): void;
   getToneMapping(): ToneMappingMode;
   setShadow(intensity: number, softness?: number): void;
