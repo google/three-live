@@ -984,5 +984,52 @@ assert(
   assert(pr2Glb.byteLength > 2000, `PR 2 interactive rigs compile to GLB (${pr2Glb.byteLength} bytes)`);
 }
 
+// 9. PR 3: Complete kitchen & bath sinks + all 14 faucet styles
+{
+  // Kitchen sink styles: farmhouse (flat/curved/fluted), workstation, drainboard, integrated, 60/40 low-divide double bowl
+  const sinkCases: Array<[string, Record<string, unknown>]> = [
+    ['kitchen farmhouse fluted single bowl', {category: 'kitchen', style: 'farmhouse', apronStyle: 'fluted', width: 0.84, bowls: 1}],
+    ['kitchen farmhouse curved 60/40 low-divide double bowl', {category: 'kitchen', style: 'apron-front', apronStyle: 'curved', width: 0.91, bowls: 2, bowlSplit: 0.6, dividerHeight: 'low'}],
+    ['kitchen workstation with cutting board & drying rack', {category: 'kitchen', style: 'workstation', width: 0.84, cuttingBoard: true, dryingRack: true, drainPosition: 'rear-right'}],
+    ['kitchen drainboard top-mount with faucet deck', {category: 'kitchen', style: 'drainboard', drainboardSide: 'right', faucetDeck: true, faucetHoles: 3, width: 1.0}],
+    ['kitchen integrated monolithic stone sink', {category: 'kitchen', style: 'integrated', shape: 'rect', width: 0.76}],
+    ['bathroom pedestal oval sink', {category: 'bathroom', style: 'pedestal', shape: 'oval', overflow: true}],
+    ['bathroom wall-hung rect sink with exposed trap', {category: 'bathroom', style: 'wall-hung', shape: 'rect', exposedTrap: true, overflow: true}],
+    ['bathroom console sink with metal leg stand', {category: 'bathroom', style: 'console', shape: 'rect', exposedTrap: true}],
+    ['bathroom semi-recessed d-shape sink', {category: 'bathroom', style: 'semi-recessed', shape: 'd-shape'}],
+    ['bathroom linear trough sink', {category: 'bathroom', style: 'wall-hung', shape: 'trough', width: 1.2}],
+    ['bathroom round vessel sink', {category: 'bathroom', style: 'vessel', shape: 'round', width: 0.42}],
+  ];
+  for (const [label, opts] of sinkCases) {
+    const sg = new Interior.SinkGeometry(opts);
+    auditGeometry(sg, `SinkGeometry (${label})`);
+    assert(
+      Boolean(sg.userData?.frames?.faucet_center && sg.userData?.frames?.top_rim),
+      `SinkGeometry (${label}) emits faucet_center & top_rim attachment frames`,
+    );
+  }
+
+  // All 14 faucet styles × spout profiles & handle styles
+  const faucetCases: Array<[string, Record<string, unknown>]> = [
+    ['pull-down kitchen + soap dispenser + air gap', {style: 'pull-down', soapDispenser: true, airGap: true}],
+    ['pull-out kitchen', {style: 'pull-out', sideSprayer: true}],
+    ['commercial-spring kitchen', {style: 'commercial-spring'}],
+    ['bridge kitchen cross handles', {style: 'bridge', handleStyle: 'cross'}],
+    ['pot-filler articulating wall arm', {style: 'pot-filler', foldAngle: 0.35}],
+    ['bar-prep kitchen', {style: 'bar-prep'}],
+    ['low-arc flat-waterfall bath', {style: 'low-arc', spoutProfile: 'flat-waterfall', handleStyle: 'pin-lever'}],
+    ['centerset 4in bath', {style: 'centerset', handleStyle: 'knob'}],
+    ['widespread 8in square spout bath', {style: 'widespread', spoutProfile: 'square', handleStyle: 'knurled-cylinder'}],
+    ['vessel-tall modern bath', {style: 'vessel-tall', spoutProfile: 'square'}],
+    ['wall-mount rosettes 2-handle bath', {style: 'wall-mount', handles: 2, escutcheon: 'rosettes', handleStyle: 'cross'}],
+    ['wall-mount single-handle waterfall bath', {style: 'wall-mount', handles: 1, spoutProfile: 'flat-waterfall', handleStyle: 'pin-lever'}],
+    ['floor-tub-filler freestanding + hand shower', {style: 'floor-tub-filler', handShower: true}],
+    ['deck-tub-filler Roman + hand shower', {style: 'deck-tub-filler', handShower: true, handleStyle: 'cross'}],
+  ];
+  for (const [label, opts] of faucetCases) {
+    auditGeometry(new Interior.FaucetGeometry(opts), `FaucetGeometry (${label})`);
+  }
+}
+
 console.log(`\n🏆 kit-interior Audit Results: ${passed} Passed, ${failed} Failed.`);
 if (failed > 0) process.exit(1);
