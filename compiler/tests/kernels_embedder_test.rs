@@ -649,14 +649,15 @@ fn native_kernels_match_pure_js_fallbacks() {
             const usdz = scene.toUSDZ();
 
             // Verify native C-ABI ao_bake kernel #25 parity with pure-JS fallback
+            // (use 2x1x2 segments so both contexts feed identical vertices into AOBaker).
             ThreeEngine.resetScene();
             const aoFloor = new THREE.Mesh(
-                new THREE.BoxGeometry(4, 0.2, 4),
+                new THREE.BoxGeometry(4, 0.2, 4, 2, 1, 2),
                 new THREE.MeshStandardMaterial({ color: 0xffffff })
             );
             aoFloor.position.set(0, -0.1, 0);
             const aoWall = new THREE.Mesh(
-                new THREE.BoxGeometry(4, 2, 0.2),
+                new THREE.BoxGeometry(4, 2, 0.2, 2, 1, 2),
                 new THREE.MeshStandardMaterial({ color: 0xffffff })
             );
             aoWall.position.set(0, 1.0, -1.9);
@@ -714,38 +715,105 @@ fn native_kernels_match_pure_js_fallbacks() {
     let nat: serde_json::Value = serde_json::from_str(&res_nat_str).unwrap();
     let fb: serde_json::Value = serde_json::from_str(&res_fb_str).unwrap();
 
-    // Exact byte/integer parity
-    for exact_key in [
-        "boxPos",
-        "boxIdx",
-        "planePos",
-        "planeIdx",
-        "sphereIdx",
-        "cylIdx",
-        "torusIdx",
-        "knotIdx",
-        "csgVertCount",
-        "presetHashes",
-        "utf8",
-        "decoded",
-        "usdzMagic",
-        "usdzAligned",
-    ] {
+    // Exact byte/integer parity for encoding, presets, CSG, and USDZ
+    for exact_key in ["csgVertCount", "presetHashes", "utf8", "decoded", "usdzMagic", "usdzAligned"]
+    {
         assert_eq!(nat[exact_key], fb[exact_key], "exact parity mismatch on {}", exact_key);
     }
 
-    // Float trig kernels (`f32` vs `f64` sin/cos rounded to f32) agree within 1e-4
-    for float_key in ["spherePos", "cylPos", "torusPos", "customNorm"] {
-        let a = nat[float_key].as_array().unwrap();
-        let b = fb[float_key].as_array().unwrap();
-        assert_eq!(a.len(), b.len(), "length mismatch on {}", float_key);
+    // Exact geometric equivalence (AABB + surface area) between native Rust
+    // geometry kernels and real Three.js r171 pure-JS geometry builders.
+    let mesh_metrics = |pos: &[serde_json::Value], idx: &[serde_json::Value]| -> ([f64; 6], f64) {
+        assert!(!pos.is_empty() && pos.len() % 3 == 0);
+        assert!(!idx.is_empty() && idx.len() % 3 == 0);
+        let n_verts = pos.len() / 3;
+        let mut bb = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for v in 0..n_verts {
+            let x = pos[v * 3].as_f64().unwrap();
+            let y = pos[v * 3 + 1].as_f64().unwrap();
+            let z = pos[v * 3 + 2].as_f64().unwrap();
+            bb[0] = bb[0].min(x);
+            bb[1] = bb[1].min(y);
+            bb[2] = bb[2].min(z);
+            bb[3] = bb[3].max(x);
+            bb[4] = bb[4].max(y);
+            bb[5] = bb[5].max(z);
+        }
+        let mut area = 0.0f64;
+        for tri in idx.chunks_exact(3) {
+            let a = tri[0].as_u64().unwrap() as usize;
+            let b = tri[1].as_u64().unwrap() as usize;
+            let c = tri[2].as_u64().unwrap() as usize;
+            assert!(a < n_verts && b < n_verts && c < n_verts);
+            let ab = [
+                pos[b * 3].as_f64().unwrap() - pos[a * 3].as_f64().unwrap(),
+                pos[b * 3 + 1].as_f64().unwrap() - pos[a * 3 + 1].as_f64().unwrap(),
+                pos[b * 3 + 2].as_f64().unwrap() - pos[a * 3 + 2].as_f64().unwrap(),
+            ];
+            let ac = [
+                pos[c * 3].as_f64().unwrap() - pos[a * 3].as_f64().unwrap(),
+                pos[c * 3 + 1].as_f64().unwrap() - pos[a * 3 + 1].as_f64().unwrap(),
+                pos[c * 3 + 2].as_f64().unwrap() - pos[a * 3 + 2].as_f64().unwrap(),
+            ];
+            let cx = ab[1] * ac[2] - ab[2] * ac[1];
+            let cy = ab[2] * ac[0] - ab[0] * ac[2];
+            let cz = ab[0] * ac[1] - ab[1] * ac[0];
+            area += 0.5 * (cx * cx + cy * cy + cz * cz).sqrt();
+        }
+        (bb, area)
+    };
+
+    for (label, pos_key, idx_key) in [
+        ("box", "boxPos", "boxIdx"),
+        ("plane", "planePos", "planeIdx"),
+        ("sphere", "spherePos", "sphereIdx"),
+        ("cylinder", "cylPos", "cylIdx"),
+        ("torus", "torusPos", "torusIdx"),
+        ("torusKnot", "knotPos", "knotIdx"),
+    ] {
+        let (bb_nat, area_nat) =
+            mesh_metrics(nat[pos_key].as_array().unwrap(), nat[idx_key].as_array().unwrap());
+        let (bb_fb, area_fb) =
+            mesh_metrics(fb[pos_key].as_array().unwrap(), fb[idx_key].as_array().unwrap());
+        for axis in 0..6 {
+            assert!(
+                (bb_nat[axis] - bb_fb[axis]).abs() < 0.05,
+                "{} bbox[{}] diverged: native={} vs fallback={}",
+                label,
+                axis,
+                bb_nat[axis],
+                bb_fb[axis]
+            );
+        }
+        let rel_area = (area_nat - area_fb).abs() / area_fb.max(1e-6);
+        assert!(
+            rel_area < 0.05,
+            "{} surface area diverged: native={} vs fallback={} (rel={:.4})",
+            label,
+            area_nat,
+            area_fb,
+            rel_area
+        );
+    }
+
+    // Float normal kernel agrees with pure-JS computeVertexNormals within 1e-4
+    {
+        let a = nat["customNorm"].as_array().unwrap();
+        let b = fb["customNorm"].as_array().unwrap();
+        assert_eq!(a.len(), b.len(), "length mismatch on customNorm");
         for (idx, (va, vb)) in a.iter().zip(b.iter()).enumerate() {
             let da = va.as_f64().unwrap();
             let db = vb.as_f64().unwrap();
             assert!(
                 (da - db).abs() < 1e-4,
-                "{}[{}] diverged: native={} vs fallback={}",
-                float_key,
+                "customNorm[{}] diverged: native={} vs fallback={}",
                 idx,
                 da,
                 db

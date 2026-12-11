@@ -13,18 +13,17 @@
 // limitations under the License.
 
 /**
- * Ultra-lightweight Three.js API-compatible compiler with 1:1 Canvas3D parity.
- * Compiles procedural Three.js scene graphs directly into Canvas3D GPU buffers
- * or binary glTF 2.0 (.glb) files.
+ * Headless Three.js r161 authoring runtime & sandboxed compiler with 1:1
+ * Canvas3D / glTF 2.0 / Apple USDZ parity.
  *
- * Features:
- * - Full Math primitives: Vector2, Vector3, Vector4, Euler, Quaternion, Matrix4, Matrix3, Color.
- * - Standard Geometries: BufferGeometry, Box, Sphere, Plane, Cylinder, Cone, Torus, TorusKnot.
- * - PBR Materials: MeshStandardMaterial + aliases (Basic, Lambert, Phong, Physical).
- * - Dynamic Lights: AmbientLight, DirectionalLight, PointLight (KHR_lights_punctual).
- * - Option B Reactive Transforms: 60 FPS transform mutations via scene.getMeshTransforms().
- * - Universal Chaining Proxy: Safely stubs unsupported Three.js symbols with zero crashes.
- * - Dual Exporter: scene.toCanvas3D() in-memory AST (0 ms) & scene.toGLB() binary writer.
+ * Built on real headless Three.js r161 (`./three-headless`) with:
+ * - Pre-allocation `SECURITY_3D_*` security caps and Rust native geometry hooks
+ *   (`./three-sandbox-wrappers`).
+ * - Structured compiler & lowering diagnostics (`TL110`–`TL114`) replacing the
+ *   legacy silent `noopProxy` (`./three-diagnostics`).
+ * - Standard LLM `WebGLRenderer` + `requestAnimationFrame` boilerplate capture.
+ * - Cross-platform Web Worker / iframe sandboxing (`authorScriptRunner`) and
+ *   Boa / Rust native extraction (`ENABLE_SERVER_EXTRACT`).
  */
 
 import {applyTextureTransform, textureTransformOf} from './accessor';
@@ -44,12 +43,10 @@ import {installCadExtension} from './plugins/cad';
 import {installIKExtension} from './plugins/ik';
 import {installLodExtension} from './plugins/lod';
 import {installProceduralExtension} from './plugins/procedural';
-import {
-  encodeRgbaToPngDataUri,
-  PNG_MAX_TEXTURE_DIM,
-} from './png-encode';
 import {makePngDeflater, PngDeflater} from './png-deflate';
+import {encodeRgbaToPngDataUri} from './png-encode';
 import {
+  auditSceneForLowering,
   generateUSDZ,
   glbToUSDZ,
   sceneToCanvas3D,
@@ -58,12 +55,54 @@ import {
   withAITextureKey,
 } from './three-convert';
 import {
-  type GLBData,
-  mat3NormalFromMat4,
-  mat4FromRotationTranslationScale,
-  mat4LookAt,
-  mat4Multiply,
-} from './three-view';
+  type AuthorDiagnostic,
+  clearAuthorDiagnostics,
+  DiagnosticRawShaderMaterial,
+  DiagnosticShaderMaterial,
+  getAuthorDiagnostics,
+  recordAuthorDiagnostic,
+  suggestClosestSymbol,
+  ThreeLiveUnsupportedAPIError,
+  UNSUPPORTED_BROWSER_APIS,
+} from './three-diagnostics';
+import * as RawThree from './three-headless';
+import {
+  installBufferGeometryGuards,
+  installObject3DGuards,
+  MAX_SANDBOX_INSTANCES_PER_MESH,
+  SafeBoxGeometry,
+  SafeBufferAttribute,
+  SafeCapsuleGeometry,
+  SafeCircleGeometry,
+  SafeConeGeometry,
+  SafeCylinderGeometry,
+  SafeDataTexture,
+  SafeDodecahedronGeometry,
+  SafeExtrudeGeometry,
+  SafeFloat32BufferAttribute,
+  SafeIcosahedronGeometry,
+  SafeInstancedMesh,
+  SafeLatheGeometry,
+  SafeMeshPhysicalMaterial,
+  SafeMeshStandardMaterial,
+  SafeOctahedronGeometry,
+  SafePerspectiveCamera,
+  SafePlaneGeometry,
+  SafePolyhedronGeometry,
+  SafeRawShaderMaterial,
+  SafeRingGeometry,
+  SafeShaderMaterial,
+  SafeSphereGeometry,
+  SafeTetrahedronGeometry,
+  SafeTexture,
+  SafeTextureLoader,
+  SafeTorusGeometry,
+  SafeTorusKnotGeometry,
+  SafeTubeGeometry,
+  SafeUint16BufferAttribute,
+  SafeUint32BufferAttribute,
+} from './three-sandbox-wrappers';
+import {type GLBData} from './three-view';
 import {installTslExtension} from './tsl/author';
 import {serializeTslToUsda} from './tsl/usdz';
 import {registerSimTraitSchema} from './xr-sim-schema';
@@ -90,2836 +129,248 @@ declare const SECURITY_3D_SANDBOX_TIMEOUT_MS: number;
 declare const ENABLE_NATIVE_HOOKS: boolean;
 declare const ENABLE_SERVER_EXTRACT: boolean;
 
-// =========================================================================
-// 1. Core Math Foundation
-// =========================================================================
-
-export class Vector2 {
-  public x: number;
-  public y: number;
-
-  constructor(x: number = 0, y: number = 0) {
-    this.x = Number(x);
-    this.y = Number(y);
-  }
-
-  public set(x: number, y: number): this {
-    this.x = Number(x);
-    this.y = Number(y);
-    return this;
-  }
-
-  public clone(): Vector2 {
-    return new Vector2(this.x, this.y);
-  }
-
-  public copy(v: Vector2): this {
-    return this.set(v.x, v.y);
-  }
-
-  public add(v: Vector2): this {
-    this.x += v.x;
-    this.y += v.y;
-    return this;
-  }
-
-  public sub(v: Vector2): this {
-    this.x -= v.x;
-    this.y -= v.y;
-    return this;
-  }
-
-  public multiplyScalar(s: number): this {
-    this.x *= s;
-    this.y *= s;
-    return this;
-  }
-
-  public divideScalar(s: number): this {
-    return this.multiplyScalar(s ? 1 / s : 0);
-  }
-
-  public setScalar(s: number): this {
-    return this.set(s, s);
-  }
-
-  get width(): number {
-    return this.x;
-  }
-
-  set width(v: number) {
-    this.x = Number(v);
-  }
-
-  get height(): number {
-    return this.y;
-  }
-
-  set height(v: number) {
-    this.y = Number(v);
-  }
-}
-
-export class Vector3 {
-  public x: number;
-  public y: number;
-  public z: number;
-
-  constructor(x: number = 0, y: number = 0, z: number = 0) {
-    this.x = Number(x);
-    this.y = Number(y);
-    this.z = Number(z);
-  }
-
-  public set(x: number, y: number, z: number): this {
-    this.x = Number(x);
-    this.y = Number(y);
-    this.z = Number(z);
-    return this;
-  }
-
-  public clone(): Vector3 {
-    return new Vector3(this.x, this.y, this.z);
-  }
-
-  public copy(v: {x: number; y: number; z: number}): this {
-    return this.set(v.x, v.y, v.z);
-  }
-
-  public add(v: Vector3): this {
-    return this.addVectors(this, v);
-  }
-
-  public addVectors(a: Vector3, b: Vector3): this {
-    return this.set(a.x + b.x, a.y + b.y, a.z + b.z);
-  }
-
-  public sub(v: Vector3): this {
-    return this.subVectors(this, v);
-  }
-
-  public subVectors(a: Vector3, b: Vector3): this {
-    return this.set(a.x - b.x, a.y - b.y, a.z - b.z);
-  }
-
-  public multiplyScalar(s: number): this {
-    return this.set(this.x * s, this.y * s, this.z * s);
-  }
-
-  public divideScalar(s: number): this {
-    return this.multiplyScalar(s ? 1 / s : 0);
-  }
-
-  public setScalar(s: number): this {
-    return this.set(s, s, s);
-  }
-
-  public addScaledVector(v: Vector3, s: number): this {
-    return this.set(this.x + v.x * s, this.y + v.y * s, this.z + v.z * s);
-  }
-
-  public length(): number {
-    return Math.hypot(this.x, this.y, this.z);
-  }
-
-  public normalize(): this {
-    const l = this.length();
-    return l > 0.00001 ? this.multiplyScalar(1 / l) : this;
-  }
-
-  public cross(v: Vector3): this {
-    return this.crossVectors(this, v);
-  }
-
-  public crossVectors(a: Vector3, b: Vector3): this {
-    const ax = a.x,
-      ay = a.y,
-      az = a.z;
-    const bx = b.x,
-      by = b.y,
-      bz = b.z;
-    return this.set(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx);
-  }
-
-  public dot(v: Vector3): number {
-    return this.x * v.x + this.y * v.y + this.z * v.z;
-  }
-
-  public distanceTo(v: Vector3): number {
-    return Math.hypot(this.x - v.x, this.y - v.y, this.z - v.z);
-  }
-
-  public lerp(v: Vector3, alpha: number): this {
-    return this.lerpVectors(this, v, alpha);
-  }
-
-  public lerpVectors(v1: Vector3, v2: Vector3, alpha: number): this {
-    this.x = v1.x + (v2.x - v1.x) * alpha;
-    this.y = v1.y + (v2.y - v1.y) * alpha;
-    this.z = v1.z + (v2.z - v1.z) * alpha;
-    return this;
-  }
-
-  public applyMatrix4(m: Matrix4): this {
-    const x = this.x,
-      y = this.y,
-      z = this.z;
-    const e = m.elements;
-    const w = 1 / (e[3] * x + e[7] * y + e[11] * z + e[15]);
-    this.x = (e[0] * x + e[4] * y + e[8] * z + e[12]) * w;
-    this.y = (e[1] * x + e[5] * y + e[9] * z + e[13]) * w;
-    this.z = (e[2] * x + e[6] * y + e[10] * z + e[14]) * w;
-    return this;
-  }
-}
-
-export class Vector4 {
-  public x: number;
-  public y: number;
-  public z: number;
-  public w: number;
-
-  constructor(x: number = 0, y: number = 0, z: number = 0, w: number = 1) {
-    this.x = Number(x);
-    this.y = Number(y);
-    this.z = Number(z);
-    this.w = Number(w);
-  }
-
-  public set(x: number, y: number, z: number, w: number): this {
-    this.x = Number(x);
-    this.y = Number(y);
-    this.z = Number(z);
-    this.w = Number(w);
-    return this;
-  }
-}
-
-export class Euler {
-  private _x: number;
-  private _y: number;
-  private _z: number;
-  public order: string;
-  public _onChangeCallback: (() => void) | null = null;
-
-  constructor(
-    x: number = 0,
-    y: number = 0,
-    z: number = 0,
-    order: string = 'XYZ',
-  ) {
-    this._x = Number(x);
-    this._y = Number(y);
-    this._z = Number(z);
-    this.order = order;
-  }
-
-  get x(): number {
-    return this._x;
-  }
-  set x(val: number) {
-    this._x = Number(val);
-    this._onChangeCallback?.();
-  }
-
-  get y(): number {
-    return this._y;
-  }
-  set y(val: number) {
-    this._y = Number(val);
-    this._onChangeCallback?.();
-  }
-
-  get z(): number {
-    return this._z;
-  }
-  set z(val: number) {
-    this._z = Number(val);
-    this._onChangeCallback?.();
-  }
-
-  public set(
-    x: number,
-    y: number,
-    z: number,
-    order: string = this.order,
-  ): this {
-    this._x = Number(x);
-    this._y = Number(y);
-    this._z = Number(z);
-    this.order = order;
-    this._onChangeCallback?.();
-    return this;
-  }
-
-  public copy(e: Euler): this {
-    return this.set(e.x, e.y, e.z, e.order);
-  }
-
-  public clone(): Euler {
-    return new Euler(this._x, this._y, this._z, this.order);
-  }
-
-  public _onChange(cb: () => void): this {
-    this._onChangeCallback = cb;
-    return this;
-  }
-}
-
-export class Quaternion {
-  private _x: number;
-  private _y: number;
-  private _z: number;
-  private _w: number;
-  public _onChangeCallback: (() => void) | null = null;
-
-  constructor(x: number = 0, y: number = 0, z: number = 0, w: number = 1) {
-    this._x = Number(x);
-    this._y = Number(y);
-    this._z = Number(z);
-    this._w = Number(w);
-  }
-
-  get x(): number {
-    return this._x;
-  }
-  set x(val: number) {
-    this._x = Number(val);
-    this._onChangeCallback?.();
-  }
-
-  get y(): number {
-    return this._y;
-  }
-  set y(val: number) {
-    this._y = Number(val);
-    this._onChangeCallback?.();
-  }
-
-  get z(): number {
-    return this._z;
-  }
-  set z(val: number) {
-    this._z = Number(val);
-    this._onChangeCallback?.();
-  }
-
-  get w(): number {
-    return this._w;
-  }
-  set w(val: number) {
-    this._w = Number(val);
-    this._onChangeCallback?.();
-  }
-
-  public set(x: number, y: number, z: number, w: number): this {
-    this._x = Number(x);
-    this._y = Number(y);
-    this._z = Number(z);
-    this._w = Number(w);
-    this._onChangeCallback?.();
-    return this;
-  }
-
-  public copy(q: Quaternion): this {
-    return this.set(q.x, q.y, q.z, q.w);
-  }
-
-  public clone(): Quaternion {
-    return new Quaternion(this._x, this._y, this._z, this._w);
-  }
-
-  public identity(): this {
-    return this.set(0, 0, 0, 1);
-  }
-
-  public setFromEuler(euler: Euler, update: boolean = true): this {
-    const x = euler.x,
-      y = euler.y,
-      z = euler.z;
-    const c1 = Math.cos(x / 2),
-      c2 = Math.cos(y / 2),
-      c3 = Math.cos(z / 2);
-    const s1 = Math.sin(x / 2),
-      s2 = Math.sin(y / 2),
-      s3 = Math.sin(z / 2);
-
-    this._x = s1 * c2 * c3 + c1 * s2 * s3;
-    this._y = c1 * s2 * c3 - s1 * c2 * s3;
-    this._z = c1 * c2 * s3 + s1 * s2 * c3;
-    this._w = c1 * c2 * c3 - s1 * s2 * s3;
-
-    if (update) this._onChangeCallback?.();
-    return this;
-  }
-
-  public setFromAxisAngle(axis: Vector3, angle: number): this {
-    const halfAngle = angle / 2;
-    const s = Math.sin(halfAngle);
-    return this.set(axis.x * s, axis.y * s, axis.z * s, Math.cos(halfAngle));
-  }
-
-  public normalize(): this {
-    const l = Math.hypot(this._x, this._y, this._z, this._w);
-    return l === 0
-      ? this.set(0, 0, 0, 1)
-      : this.set(this._x / l, this._y / l, this._z / l, this._w / l);
-  }
-
-  public setFromUnitVectors(vFrom: Vector3, vTo: Vector3): this {
-    const r = vFrom.dot(vTo) + 1;
-    if (r < 1e-6) {
-      return (
-        Math.abs(vFrom.x) > Math.abs(vFrom.z)
-          ? this.set(-vFrom.y, vFrom.x, 0, 0)
-          : this.set(0, -vFrom.z, vFrom.y, 0)
-      ).normalize();
-    }
-    return this.set(
-      vFrom.y * vTo.z - vFrom.z * vTo.y,
-      vFrom.z * vTo.x - vFrom.x * vTo.z,
-      vFrom.x * vTo.y - vFrom.y * vTo.x,
-      r,
-    ).normalize();
-  }
-
-  public multiply(q: Quaternion): this {
-    return this.multiplyQuaternions(this, q);
-  }
-
-  public multiplyQuaternions(a: Quaternion, b: Quaternion): this {
-    const qax = a.x,
-      qay = a.y,
-      qaz = a.z,
-      qaw = a.w;
-    const qbx = b.x,
-      qby = b.y,
-      qbz = b.z,
-      qbw = b.w;
-    this._x = qax * qbw + qaw * qbx + qay * qbz - qaz * qby;
-    this._y = qay * qbw + qaw * qby + qaz * qbx - qax * qbz;
-    this._z = qaz * qbw + qaw * qbz + qax * qby - qay * qbx;
-    this._w = qaw * qbw - qax * qbx - qay * qby - qaz * qbz;
-    this._onChangeCallback?.();
-    return this;
-  }
-
-  public _onChange(cb: () => void): this {
-    this._onChangeCallback = cb;
-    return this;
-  }
-}
-
-export class Matrix4 {
-  public elements: Float32Array;
-
-  constructor() {
-    this.elements = new Float32Array([
-      1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
-    ]);
-  }
-
-  public identity(): this {
-    const e = this.elements;
-    e.fill(0);
-    e[0] = 1;
-    e[5] = 1;
-    e[10] = 1;
-    e[15] = 1;
-    return this;
-  }
-
-  public copy(m: Matrix4): this {
-    this.elements.set(m.elements);
-    return this;
-  }
-
-  public clone(): Matrix4 {
-    const m = new Matrix4();
-    m.copy(this);
-    return m;
-  }
-
-  public compose(pos: Vector3, quat: Quaternion, scale: Vector3): this {
-    mat4FromRotationTranslationScale(
-      this.elements,
-      [quat.x, quat.y, quat.z, quat.w],
-      [pos.x, pos.y, pos.z],
-      [scale.x, scale.y, scale.z],
-    );
-    return this;
-  }
-
-  public multiply(m: Matrix4): this {
-    return this.multiplyMatrices(this, m);
-  }
-
-  public multiplyMatrices(a: Matrix4, b: Matrix4): this {
-    mat4Multiply(this.elements, a.elements, b.elements);
-    return this;
-  }
-
-  public lookAt(eye: Vector3, target: Vector3, up: Vector3): this {
-    mat4LookAt(
-      this.elements,
-      [eye.x, eye.y, eye.z],
-      [target.x, target.y, target.z],
-      [up.x, up.y, up.z],
-    );
-    return this;
-  }
-
-  public makeRotationFromQuaternion(q: Quaternion): this {
-    const zero = new Vector3(0, 0, 0);
-    const one = new Vector3(1, 1, 1);
-    return this.compose(zero, q, one);
-  }
-
-  public makeTranslation(x: number, y: number, z: number): this {
-    this.identity();
-    this.elements[12] = Number(x);
-    this.elements[13] = Number(y);
-    this.elements[14] = Number(z);
-    return this;
-  }
-
-  public makeScale(x: number, y: number, z: number): this {
-    this.identity();
-    this.elements[0] = Number(x);
-    this.elements[5] = Number(y);
-    this.elements[10] = Number(z);
-    return this;
-  }
-}
-
-export class Matrix3 {
-  public elements: Float32Array;
-
-  constructor() {
-    this.elements = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
-  }
-
-  public identity(): this {
-    const e = this.elements;
-    e.fill(0);
-    e[0] = 1;
-    e[4] = 1;
-    e[8] = 1;
-    return this;
-  }
-
-  public getNormalMatrix(matrix4: Matrix4): this {
-    mat3NormalFromMat4(this.elements, matrix4.elements);
-    return this;
-  }
-}
-
-const srgbToLinear = (c: number): number =>
-  c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-const linearToSrgb = (c: number): number =>
-  c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055;
-const CSS_COLORS: Record<string, number> = {
-  black: 0,
-  white: 0xffffff,
-  red: 0xff0000,
-  green: 0x8000,
-  lime: 0xff00,
-  blue: 255,
-  yellow: 0xffff00,
-  cyan: 0xffff,
-  aqua: 0xffff,
-  magenta: 0xff00ff,
-  fuchsia: 0xff00ff,
-  gray: 0x808080,
-  grey: 0x808080,
-  silver: 0xc0c0c0,
-  orange: 0xffa500,
-  purple: 0x800080,
-  pink: 0xffc0cb,
-  gold: 0xffd700,
-};
-
-export class Color {
-  public r: number = 1;
-  public g: number = 1;
-  public b: number = 1;
-
-  constructor(r?: any, g?: number, b?: number) {
-    if (r !== undefined) {
-      if (g !== undefined && b !== undefined) {
-        this.setRGB(r, g, b);
-      } else {
-        this.set(r);
-      }
-    }
-  }
-
-  public set(val: any): this {
-    if (typeof val === 'number') {
-      return this.setHex(val);
-    }
-    if (typeof val === 'string') {
-      return this.setStyle(val);
-    }
-    if (val && typeof val === 'object' && 'r' in val) {
-      this.r = Number(val.r);
-      this.g = Number(val.g);
-      this.b = Number(val.b);
-    }
-    return this;
-  }
-
-  public setStyle(style: string): this {
-    const s = style.trim().toLowerCase();
-    if (s[0] === '#') {
-      let h = s.slice(1);
-      if (h.length === 3 || h.length === 4) {
-        h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
-      } else if (h.length === 8) {
-        h = h.slice(0, 6);
-      }
-      const hex = parseInt(h, 16);
-      if (h.length === 6 && !Number.isNaN(hex)) this.setHex(hex);
-    } else if (s in CSS_COLORS) {
-      this.setHex(CSS_COLORS[s]);
-    } else if (s.startsWith('hsl')) {
-      const p = /^hsla?\(([^)]+)\)$/
-        .exec(s)?.[1]
-        .trim()
-        .split(/[\s,/]+/);
-      if (p && p.length >= 3) {
-        this.setHSL(
-          (parseFloat(p[0]) || 0) / 360,
-          (parseFloat(p[1]) || 0) / 100,
-          (parseFloat(p[2]) || 0) / 100,
-        );
-      }
-    } else {
-      const p = /^rgba?\(([^)]+)\)$/
-        .exec(s)?.[1]
-        .trim()
-        .split(/[\s,/]+/);
-      if (p && p.length >= 3) {
-        const ch = (x: string) =>
-          srgbToLinear(
-            Math.max(
-              0,
-              Math.min(1, (parseFloat(x) || 0) / (x.endsWith('%') ? 100 : 255)),
-            ),
-          );
-        this.setRGB(ch(p[0]), ch(p[1]), ch(p[2]));
-      }
-    }
-    return this;
-  }
-
-  public setHSL(h: number, s: number, l: number): this {
-    h = (((Number(h) || 0) % 1) + 1) % 1;
-    s = Math.max(0, Math.min(1, Number(s) || 0));
-    l = Math.max(0, Math.min(1, Number(l) || 0));
-    if (s === 0) {
-      const lin = srgbToLinear(l);
-      return this.setRGB(lin, lin, lin);
-    }
-    const p = l <= 0.5 ? l * (1 + s) : l + s - l * s;
-    const q = 2 * l - p;
-    const hue2rgb = (t: number) => {
-      if (t < 0) t += 1;
-      if (t > 1) t -= 1;
-      if (t < 1 / 6) return q + (p - q) * 6 * t;
-      if (t < 1 / 2) return p;
-      if (t < 2 / 3) return q + (p - q) * 6 * (2 / 3 - t);
-      return q;
-    };
-    return this.setRGB(
-      srgbToLinear(hue2rgb(h + 1 / 3)),
-      srgbToLinear(hue2rgb(h)),
-      srgbToLinear(hue2rgb(h - 1 / 3)),
-    );
-  }
-
-  public lerp(c: Color, alpha: number): this {
-    return this.lerpColors(this, c, alpha);
-  }
-
-  public lerpColors(c1: Color, c2: Color, alpha: number): this {
-    const t = Number(alpha) || 0;
-    return this.setRGB(
-      c1.r + (c2.r - c1.r) * t,
-      c1.g + (c2.g - c1.g) * t,
-      c1.b + (c2.b - c1.b) * t,
-    );
-  }
-
-  public multiplyScalar(s: number): this {
-    const f = Number(s) || 0;
-    return this.setRGB(this.r * f, this.g * f, this.b * f);
-  }
-
-  public setScalar(s: number): this {
-    const f = Number(s) || 0;
-    return this.setRGB(f, f, f);
-  }
-
-  public setHex(hex: number): this {
-    const h = Math.floor(hex);
-    return this.setRGB(
-      srgbToLinear(((h >> 16) & 255) / 255),
-      srgbToLinear(((h >> 8) & 255) / 255),
-      srgbToLinear((h & 255) / 255),
-    );
-  }
-
-  public setRGB(r: number, g: number, b: number): this {
-    this.r = Number(r);
-    this.g = Number(g);
-    this.b = Number(b);
-    return this;
-  }
-
-  public convertSRGBToLinear(): this {
-    return this.setRGB(
-      srgbToLinear(this.r),
-      srgbToLinear(this.g),
-      srgbToLinear(this.b),
-    );
-  }
-
-  public convertLinearToSRGB(): this {
-    return this.setRGB(
-      linearToSrgb(this.r),
-      linearToSrgb(this.g),
-      linearToSrgb(this.b),
-    );
-  }
-
-  public getHex(): number {
-    const ch = (v: number) =>
-      Math.round(linearToSrgb(Math.max(0, Math.min(1, v))) * 255);
-    return (ch(this.r) << 16) | (ch(this.g) << 8) | ch(this.b);
-  }
-
-  public getHexString(): string {
-    return ('000000' + this.getHex().toString(16)).slice(-6);
-  }
-
-  public copy(c: Color): this {
-    return this.setRGB(c.r, c.g, c.b);
-  }
-
-  public equals(c: Color): boolean {
-    return c.r === this.r && c.g === this.g && c.b === this.b;
-  }
-
-  public clone(): Color {
-    return new Color(this.r, this.g, this.b);
-  }
-}
-
-let _mathSeed = 1234567;
-
-export const MathUtils = {
-  degToRad: (deg: number) => (deg * Math.PI) / 180,
-  radToDeg: (rad: number) => (rad * 180) / Math.PI,
-  clamp: (val: number, min: number, max: number) =>
-    Math.max(min, Math.min(max, val)),
-  lerp: (x: number, y: number, t: number) => x + (y - x) * t,
-  generateUUID: () => Math.random().toString(36).substring(2, 15),
-  randInt: (low: number, high: number) =>
-    low + Math.floor(Math.random() * (high - low + 1)),
-  randFloat: (low: number, high: number) => low + Math.random() * (high - low),
-  randFloatSpread: (range: number) => range * (0.5 - Math.random()),
-  seededRandom: (s?: number) => {
-    if (s !== undefined) {
-      _mathSeed = Number.isFinite(s) ? s | 0 : 0;
-    }
-    let t = (_mathSeed = (_mathSeed + 0x6d2b79f5) | 0);
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  },
-};
+installBufferGeometryGuards();
+installObject3DGuards();
 
 // =========================================================================
-// 2. Buffer Geometry & Attributes
+// 1. Real Three.js r161 Core + Sandbox-Hardened Wrappers
 // =========================================================================
 
-export class BufferAttribute {
-  public array: Float32Array | Uint16Array | Uint32Array;
-  public itemSize: number;
-  public count: number;
-  public needsUpdate: boolean = false;
-
-  constructor(array: any, itemSize: number) {
-    // `count` is derived from `itemSize`, and every geometry quota is derived
-    // from `count`. A non-finite or non-positive `itemSize` therefore poisons
-    // the quota arithmetic: `NaN > MAX` is false, so the ceilings stop firing
-    // entirely. Reject bad values here rather than propagating them.
-    if (
-      typeof itemSize !== 'number' ||
-      !Number.isInteger(itemSize) ||
-      itemSize < 1 ||
-      itemSize > 16
-    ) {
-      throw new Error(
-        `SecurityError: BufferAttribute itemSize must be an integer in [1, 16]. Received: ${String(itemSize)}`,
-      );
-    }
-
-    if (Array.isArray(array)) {
-      const fn =
-        typeof ENABLE_NATIVE_HOOKS !== 'undefined' &&
-        ENABLE_NATIVE_HOOKS &&
-        (globalThis as any).__three_live_native_f32_array__;
-      this.array =
-        typeof fn === 'function' ? fn(array) : new Float32Array(array);
-    } else {
-      this.array = array;
-    }
-    this.itemSize = itemSize;
-
-    const length = this.array ? this.array.length : 0;
-    if (!Number.isFinite(length) || length < 0) {
-      throw new Error(
-        `SecurityError: BufferAttribute array has a non-finite length: ${String(length)}`,
-      );
-    }
-    this.count = Math.floor(length / itemSize);
-  }
-
-  public getX(index: number): number {
-    return this.array[index * this.itemSize];
-  }
-  public getY(index: number): number {
-    return this.itemSize >= 2 ? this.array[index * this.itemSize + 1] : 0;
-  }
-  public getZ(index: number): number {
-    return this.itemSize >= 3 ? this.array[index * this.itemSize + 2] : 0;
-  }
-
-  public setX(index: number, x: number): this {
-    this.array[index * this.itemSize] = x;
-    this.needsUpdate = true;
-    return this;
-  }
-
-  public setY(index: number, y: number): this {
-    this.array[index * this.itemSize + 1] = y;
-    this.needsUpdate = true;
-    return this;
-  }
-
-  public setZ(index: number, z: number): this {
-    this.array[index * this.itemSize + 2] = z;
-    this.needsUpdate = true;
-    return this;
-  }
-
-  public setXYZ(index: number, x: number, y: number, z: number): this {
-    const offset = index * this.itemSize;
-    this.array[offset] = x;
-    this.array[offset + 1] = y;
-    this.array[offset + 2] = z;
-    this.needsUpdate = true;
-    return this;
-  }
-
-  public setUsage(_usage: number): this {
-    return this;
-  }
-
-  public clone(): BufferAttribute {
-    const Ctor = (this.array as any)?.constructor || Float32Array;
-    return new BufferAttribute(new Ctor(this.array), this.itemSize);
-  }
-}
-
-export class Float32BufferAttribute extends BufferAttribute {
-  constructor(array: any, itemSize: number) {
-    super(
-      array instanceof Float32Array || Array.isArray(array)
-        ? array
-        : new Float32Array(array),
-      itemSize,
-    );
-  }
-}
-
-export class Uint16BufferAttribute extends BufferAttribute {
-  constructor(array: any, itemSize: number) {
-    super(
-      array instanceof Uint16Array ? array : new Uint16Array(array),
-      itemSize,
-    );
-  }
-}
-
-export class Uint32BufferAttribute extends BufferAttribute {
-  constructor(array: any, itemSize: number) {
-    super(
-      array instanceof Uint32Array ? array : new Uint32Array(array),
-      itemSize,
-    );
-  }
-}
-
-export interface GeometryGroup {
+export type GeometryGroup = {
   start: number;
   count: number;
   materialIndex?: number;
-}
-
-export class BufferGeometry {
-  public name: string = '';
-  public attributes: Record<string, BufferAttribute> = {};
-  public index: BufferAttribute | null = null;
-  public groups: GeometryGroup[] = [];
-  public boundingBox: {min: Vector3; max: Vector3} | null = null;
-
-  public addGroup(
-    start: number,
-    count: number,
-    materialIndex: number = 0,
-  ): void {
-    this.groups.push({
-      start: Math.max(0, Math.floor(Number(start) || 0)),
-      count:
-        count === Infinity
-          ? Infinity
-          : Math.max(0, Math.floor(Number(count) || 0)),
-      materialIndex: Math.max(0, Math.floor(Number(materialIndex) || 0)),
-    });
-  }
-
-  public clearGroups(): void {
-    this.groups = [];
-  }
-
-  public setAttribute(name: string, attribute: BufferAttribute): this {
-    this.attributes[name] = attribute;
-    return this;
-  }
-
-  public getAttribute(name: string): BufferAttribute | undefined {
-    return this.attributes[name];
-  }
-
-  public setIndex(indices: any): this {
-    if (indices instanceof BufferAttribute) {
-      this.index = indices;
-    } else if (Array.isArray(indices)) {
-      const fn =
-        typeof ENABLE_NATIVE_HOOKS !== 'undefined' &&
-        ENABLE_NATIVE_HOOKS &&
-        (globalThis as any).__three_live_native_index_array__;
-      if (typeof fn === 'function') {
-        this.index = new BufferAttribute(fn(indices), 1);
-      } else {
-        let maxIdx = 0;
-        for (const v of indices) {
-          if (v > maxIdx) {
-            maxIdx = v;
-          }
-        }
-        this.index = new BufferAttribute(
-          new (maxIdx > 65535 ? Uint32Array : Uint16Array)(indices),
-          1,
-        );
-      }
-    } else if (indices && indices.buffer) {
-      this.index = new BufferAttribute(indices, 1);
-    }
-    return this;
-  }
-
-  public computeVertexNormals(): this {
-    const pos = this.attributes.position;
-    if (!pos) {
-      return this;
-    }
-    const nativeFn =
-      typeof ENABLE_NATIVE_HOOKS !== 'undefined' &&
-      ENABLE_NATIVE_HOOKS &&
-      (globalThis as any).__three_live_native_compute_vertex_normals__;
-    if (typeof nativeFn === 'function') {
-      const normals = nativeFn(pos.array, this.index?.array);
-      this.setAttribute('normal', new BufferAttribute(normals, 3));
-      return this;
-    }
-    const count = pos.count,
-      pa = pos.array,
-      normals = new Float32Array(count * 3),
-      idx = this.index?.array,
-      triLen = idx ? idx.length : count;
-    for (let i = 0; i < triLen; i += 3) {
-      const a3 = (idx ? idx[i] : i) * 3,
-        b3 = (idx ? idx[i + 1] : i + 1) * 3,
-        c3 = (idx ? idx[i + 2] : i + 2) * 3,
-        bx = pa[b3],
-        by = pa[b3 + 1],
-        bz = pa[b3 + 2],
-        cbx = pa[c3] - bx,
-        cby = pa[c3 + 1] - by,
-        cbz = pa[c3 + 2] - bz,
-        abx = pa[a3] - bx,
-        aby = pa[a3 + 1] - by,
-        abz = pa[a3 + 2] - bz,
-        nx = cby * abz - cbz * aby,
-        ny = cbz * abx - cbx * abz,
-        nz = cbx * aby - cby * abx;
-      normals[a3] += nx;
-      normals[a3 + 1] += ny;
-      normals[a3 + 2] += nz;
-      normals[b3] += nx;
-      normals[b3 + 1] += ny;
-      normals[b3 + 2] += nz;
-      normals[c3] += nx;
-      normals[c3 + 1] += ny;
-      normals[c3 + 2] += nz;
-    }
-
-    // Normalize generated normals
-    for (let i = 0; i < count * 3; i += 3) {
-      const x = normals[i],
-        y = normals[i + 1],
-        z = normals[i + 2],
-        len = Math.hypot(x, y, z) || 1;
-      normals[i] = x / len;
-      normals[i + 1] = y / len;
-      normals[i + 2] = z / len;
-    }
-
-    this.setAttribute('normal', new BufferAttribute(normals, 3));
-    return this;
-  }
-
-  public setFromBuffers(
-    positions: ArrayLike<number>,
-    normals: ArrayLike<number>,
-    uvs: ArrayLike<number>,
-    indices: ArrayLike<number>,
-  ): void {
-    this.setAttribute('position', new BufferAttribute(positions, 3));
-    this.setAttribute('normal', new BufferAttribute(normals, 3));
-    this.setAttribute('uv', new BufferAttribute(uvs, 2));
-    this.setIndex(indices);
-  }
-
-  public setFromPoints(pts: Array<{x: number; y: number; z?: number}>): this {
-    const a: number[] = [];
-    if (Array.isArray(pts)) {
-      for (const p of pts) {
-        a.push(Number(p?.x) || 0, Number(p?.y) || 0, Number(p?.z) || 0);
-      }
-    }
-    return this.setAttribute('position', new BufferAttribute(a, 3));
-  }
-
-  computeBoundingBox(): {min: Vector3; max: Vector3} {
-    const pos = this.attributes.position;
-    const min = new Vector3(Infinity, Infinity, Infinity);
-    const max = new Vector3(-Infinity, -Infinity, -Infinity);
-    if (pos && pos.count > 0) {
-      for (let i = 0; i < pos.count; i++) {
-        const x = pos.getX(i);
-        const y = pos.getY(i);
-        const z = pos.getZ(i);
-        if (x < min.x) min.x = x;
-        if (y < min.y) min.y = y;
-        if (z < min.z) min.z = z;
-        if (x > max.x) max.x = x;
-        if (y > max.y) max.y = y;
-        if (z > max.z) max.z = z;
-      }
-    } else {
-      min.set(0, 0, 0);
-      max.set(0, 0, 0);
-    }
-    this.boundingBox = {min, max};
-    return this.boundingBox;
-  }
-
-  center(): this {
-    const box = this.computeBoundingBox();
-    if (box.max.x < box.min.x) return this;
-    return this.translate(
-      -(box.min.x + box.max.x) * 0.5,
-      -(box.min.y + box.max.y) * 0.5,
-      -(box.min.z + box.max.z) * 0.5,
-    );
-  }
-
-  private _xform(fn: (a: any, i: number) => void, norm?: boolean): this {
-    const pos = this.attributes.position;
-    if (pos) {
-      const a = pos.array;
-      for (let i = 0; i < a.length; i += 3) fn(a, i);
-      pos.needsUpdate = true;
-      if (norm) this.computeVertexNormals();
-      this.computeBoundingBox();
-    }
-    return this;
-  }
-
-  public translate(x: number = 0, y: number = 0, z: number = 0): this {
-    return this._xform((a, i) => {
-      a[i] += x;
-      a[i + 1] += y;
-      a[i + 2] += z;
-    });
-  }
-
-  public scale(x: number = 1, y: number = 1, z: number = 1): this {
-    return this._xform((a, i) => {
-      a[i] *= x;
-      a[i + 1] *= y;
-      a[i + 2] *= z;
-    }, true);
-  }
-
-  private _rot(i0: number, i1: number, angle: number): this {
-    const c = Math.cos(angle),
-      s = Math.sin(angle);
-    for (const attr of [this.attributes.position, this.attributes.normal]) {
-      if (!attr) continue;
-      const a = attr.array;
-      for (let i = 0; i < a.length; i += 3) {
-        const u = a[i + i0],
-          v = a[i + i1];
-        a[i + i0] = u * c - v * s;
-        a[i + i1] = u * s + v * c;
-      }
-      attr.needsUpdate = true;
-    }
-    return this;
-  }
-
-  public rotateX(angle: number): this {
-    return this._rot(1, 2, angle);
-  }
-
-  public rotateY(angle: number): this {
-    return this._rot(2, 0, angle);
-  }
-
-  public rotateZ(angle: number): this {
-    return this._rot(0, 1, angle);
-  }
-
-  public applyMatrix4(matrix: Matrix4): this {
-    const pos = this.attributes.position;
-    if (pos && matrix?.elements) {
-      const v = new Vector3();
-      for (let i = 0; i < pos.count; i++) {
-        v.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(matrix);
-        pos.setXYZ(i, v.x, v.y, v.z);
-      }
-      this.computeVertexNormals();
-    }
-    return this;
-  }
-
-  public clone(): BufferGeometry {
-    const c = new BufferGeometry();
-    c.name = this.name;
-    for (const k of Object.keys(this.attributes)) {
-      c.attributes[k] = this.attributes[k].clone();
-    }
-    if (this.index) c.index = this.index.clone();
-    if (this.groups.length) {
-      c.groups = this.groups.map((g) => ({...g}));
-    }
-    return c;
-  }
-
-  public dispose(): void {}
-}
-
-// =========================================================================
-// 3. Procedural Geometries
-// =========================================================================
-
-function setBoxMaterialGroups(geo: BufferGeometry): void {
-  // Face buffer order is [+Z, -Z, +Y, -Y, +X, -X]; Three.js material slots are [+X, -X, +Y, -Y, +Z, -Z].
-  geo.groups = [
-    {start: 24, count: 6, materialIndex: 0},
-    {start: 30, count: 6, materialIndex: 1},
-    {start: 12, count: 6, materialIndex: 2},
-    {start: 18, count: 6, materialIndex: 3},
-    {start: 0, count: 6, materialIndex: 4},
-    {start: 6, count: 6, materialIndex: 5},
-  ];
-}
-
-export class BoxGeometry extends BufferGeometry {
-  constructor(
-    width = 1,
-    height = 1,
-    depth = 1,
-    widthSegments?: number | {uvGenerator?: 'bbox' | 'world'},
-    heightSegments?: number,
-    depthSegments?: number,
-    options?: {uvGenerator?: 'bbox' | 'world'},
-  ) {
-    super();
-    const opts =
-      widthSegments && typeof widthSegments === 'object'
-        ? widthSegments
-        : options;
-    const worldUv = opts?.uvGenerator === 'world';
-    const uw = Math.abs(width);
-    const uh = Math.abs(height);
-    const ud = Math.abs(depth);
-    // Face buffer order is [+Z, -Z, +Y, -Y, +X, -X].
-    const faceUvScales: ReadonlyArray<[number, number]> = [
-      [uw, uh],
-      [uw, uh],
-      [uw, ud],
-      [uw, ud],
-      [ud, uh],
-      [ud, uh],
-    ];
-    if (typeof ENABLE_NATIVE_HOOKS !== 'undefined' && ENABLE_NATIVE_HOOKS) {
-      const nativeFn = (globalThis as any).__three_live_native_box__;
-      if (typeof nativeFn === 'function') {
-        const native = nativeFn(width, height, depth);
-        let uvs = native.uvs;
-        if (worldUv && uvs && uvs.length >= 48) {
-          const scaled = new Float32Array(uvs.length);
-          for (let f = 0; f < 6; f++) {
-            const [su, sv] = faceUvScales[f];
-            const base = f * 8;
-            for (let k = 0; k < 8; k += 2) {
-              scaled[base + k] = uvs[base + k] * su;
-              scaled[base + k + 1] = uvs[base + k + 1] * sv;
-            }
-          }
-          uvs = scaled;
-        }
-        this.setFromBuffers(
-          native.positions,
-          native.normals,
-          uvs,
-          native.indices,
-        );
-        setBoxMaterialGroups(this);
-        return;
-      }
-    }
-    const w2 = width / 2,
-      h2 = height / 2,
-      d2 = depth / 2;
-    const positions = [
-      -w2,
-      -h2,
-      d2,
-      w2,
-      -h2,
-      d2,
-      w2,
-      h2,
-      d2,
-      -w2,
-      h2,
-      d2,
-      w2,
-      -h2,
-      -d2,
-      -w2,
-      -h2,
-      -d2,
-      -w2,
-      h2,
-      -d2,
-      w2,
-      h2,
-      -d2,
-      -w2,
-      h2,
-      d2,
-      w2,
-      h2,
-      d2,
-      w2,
-      h2,
-      -d2,
-      -w2,
-      h2,
-      -d2,
-      -w2,
-      -h2,
-      -d2,
-      w2,
-      -h2,
-      -d2,
-      w2,
-      -h2,
-      d2,
-      -w2,
-      -h2,
-      d2,
-      w2,
-      -h2,
-      d2,
-      w2,
-      -h2,
-      -d2,
-      w2,
-      h2,
-      -d2,
-      w2,
-      h2,
-      d2,
-      -w2,
-      -h2,
-      -d2,
-      -w2,
-      -h2,
-      d2,
-      -w2,
-      h2,
-      d2,
-      -w2,
-      h2,
-      -d2,
-    ];
-    const normals: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-    for (let f = 0; f < 6; f++) {
-      const o = f * 4;
-      const ax = 2 - (f >> 1);
-      const sg = f & 1 ? -1 : 1;
-      for (let k = 0; k < 4; k++) {
-        normals.push(ax === 0 ? sg : 0, ax === 1 ? sg : 0, ax === 2 ? sg : 0);
-      }
-      const [su, sv] = worldUv ? faceUvScales[f] : [1, 1];
-      uvs.push(0, 0, su, 0, su, sv, 0, sv);
-      indices.push(o, o + 1, o + 2, o, o + 2, o + 3);
-    }
-    this.setFromBuffers(positions, normals, uvs, indices);
-    setBoxMaterialGroups(this);
-  }
-}
-
-export class PlaneGeometry extends BufferGeometry {
-  constructor(
-    width: number = 1,
-    height: number = 1,
-    widthSegments: number = 1,
-    heightSegments: number = 1,
-  ) {
-    super();
-    widthSegments = Math.max(1, Math.floor(widthSegments));
-    heightSegments = Math.max(1, Math.floor(heightSegments));
-    if (typeof ENABLE_NATIVE_HOOKS !== 'undefined' && ENABLE_NATIVE_HOOKS) {
-      const nativeFn = (globalThis as any).__three_live_native_plane__;
-      if (typeof nativeFn === 'function') {
-        const native = nativeFn(width, height, widthSegments, heightSegments);
-        this.setFromBuffers(
-          native.positions,
-          native.normals,
-          native.uvs,
-          native.indices,
-        );
-        return;
-      }
-    }
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-
-    for (let j = 0; j <= heightSegments; j++) {
-      const v = j / heightSegments;
-      for (let i = 0; i <= widthSegments; i++) {
-        const u = i / widthSegments;
-        positions.push((u - 0.5) * width, (0.5 - v) * height, 0);
-        normals.push(0, 0, 1);
-        uvs.push(u, 1 - v);
-        if (j > 0 && i > 0) {
-          const a = (widthSegments + 1) * j + i - 1;
-          const b = a - (widthSegments + 1);
-          indices.push(b, a, b + 1, a, a + 1, b + 1);
-        }
-      }
-    }
-
-    this.setFromBuffers(positions, normals, uvs, indices);
-  }
-}
-
-export class SphereGeometry extends BufferGeometry {
-  constructor(
-    radius: number = 1,
-    widthSegments: number = 16,
-    heightSegments: number = 12,
-    phiStart: number = 0,
-    phiLength: number = Math.PI * 2,
-    thetaStart: number = 0,
-    thetaLength: number = Math.PI,
-  ) {
-    super();
-    widthSegments = Math.max(3, Math.floor(widthSegments));
-    heightSegments = Math.max(2, Math.floor(heightSegments));
-    if (
-      typeof ENABLE_NATIVE_HOOKS !== 'undefined' &&
-      ENABLE_NATIVE_HOOKS &&
-      !phiStart &&
-      !thetaStart &&
-      Math.abs(phiLength - Math.PI * 2) < 1e-4 &&
-      Math.abs(thetaLength - Math.PI) < 1e-4
-    ) {
-      const nativeFn = (globalThis as any).__three_live_native_sphere__;
-      if (typeof nativeFn === 'function') {
-        const native = nativeFn(radius, widthSegments, heightSegments);
-        this.setFromBuffers(
-          native.positions,
-          native.normals,
-          native.uvs,
-          native.indices,
-        );
-        return;
-      }
-    }
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-    const thetaEnd = Math.min(thetaStart + thetaLength, Math.PI);
-
-    for (let j = 0; j <= heightSegments; j++) {
-      const v = j / heightSegments;
-      const phi = thetaStart + v * thetaLength;
-      for (let i = 0; i <= widthSegments; i++) {
-        const u = i / widthSegments;
-        const theta = phiStart + u * phiLength;
-        const nx = -Math.cos(theta) * Math.sin(phi);
-        const ny = Math.cos(phi);
-        const nz = Math.sin(theta) * Math.sin(phi);
-        positions.push(radius * nx, radius * ny, radius * nz);
-        normals.push(nx, ny, nz);
-        uvs.push(u, 1 - v);
-        if (j > 0 && i > 0) {
-          const d = (widthSegments + 1) * j + i;
-          const a = d - (widthSegments + 1);
-          const b = a - 1;
-          const c = d - 1;
-          if (j !== 1 || thetaStart > 0) indices.push(a, b, d);
-          if (j !== heightSegments || thetaEnd < Math.PI) indices.push(b, c, d);
-        }
-      }
-    }
-
-    this.setFromBuffers(positions, normals, uvs, indices);
-  }
-}
-
-function setCylinderMaterialGroups(
-  geo: BufferGeometry,
-  radialSegments: number,
-  heightSegments: number,
-  openEnded: boolean,
-  radiusTop: number,
-  radiusBottom: number,
-): void {
-  const torsoCount = radialSegments * heightSegments * 6;
-  const capCount = radialSegments * 3;
-  const groups: GeometryGroup[] = [
-    {start: 0, count: torsoCount, materialIndex: 0},
-  ];
-  let offset = torsoCount;
-  if (!openEnded && radiusTop > 0) {
-    groups.push({start: offset, count: capCount, materialIndex: 1});
-    offset += capCount;
-  }
-  if (!openEnded && radiusBottom > 0) {
-    groups.push({start: offset, count: capCount, materialIndex: 2});
-  }
-  geo.groups = groups;
-}
-
-export class CylinderGeometry extends BufferGeometry {
-  constructor(
-    radiusTop: number = 1,
-    radiusBottom: number = 1,
-    height: number = 1,
-    radialSegments: number = 16,
-    heightSegments: number = 1,
-    openEnded: boolean = false,
-    thetaStart: number = 0,
-    thetaLength: number = Math.PI * 2,
-  ) {
-    super();
-    radialSegments = Math.max(3, Math.floor(radialSegments));
-    heightSegments = Math.max(1, Math.floor(Number(heightSegments) || 1));
-    if (
-      typeof ENABLE_NATIVE_HOOKS !== 'undefined' &&
-      ENABLE_NATIVE_HOOKS &&
-      heightSegments === 1 &&
-      !openEnded &&
-      !thetaStart &&
-      Math.abs(thetaLength - Math.PI * 2) < 1e-4
-    ) {
-      const nativeFn = (globalThis as any).__three_live_native_cylinder__;
-      if (typeof nativeFn === 'function') {
-        const native = nativeFn(
-          radiusTop,
-          radiusBottom,
-          height,
-          radialSegments,
-        );
-        this.setFromBuffers(
-          native.positions,
-          native.normals,
-          native.uvs,
-          native.indices,
-        );
-        setCylinderMaterialGroups(
-          this,
-          Math.min(radialSegments, 2048),
-          heightSegments,
-          openEnded,
-          radiusTop,
-          radiusBottom,
-        );
-        return;
-      }
-    }
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-    const halfHeight = height / 2;
-    const slope = (radiusBottom - radiusTop) / (height || 1);
-    const stride = radialSegments + 1;
-
-    for (let y = 0; y <= heightSegments; y++) {
-      const v = y / heightSegments;
-      const radius = v * (radiusBottom - radiusTop) + radiusTop;
-      const py = halfHeight - v * height;
-      for (let x = 0; x <= radialSegments; x++) {
-        const u = x / radialSegments;
-        const theta = thetaStart + u * thetaLength;
-        const sinTheta = Math.sin(theta),
-          cosTheta = Math.cos(theta),
-          nl = Math.hypot(sinTheta, slope, cosTheta) || 1;
-        positions.push(radius * sinTheta, py, radius * cosTheta);
-        normals.push(sinTheta / nl, slope / nl, cosTheta / nl);
-        uvs.push(u, 1 - v);
-        if (y < heightSegments && x < radialSegments) {
-          const a = y * stride + x;
-          const b = a + stride;
-          indices.push(a, b, a + 1, b, b + 1, a + 1);
-        }
-      }
-    }
-
-    const addCap = (r: number, sign: number) => {
-      if (openEnded || r <= 0) return;
-      const py = sign * halfHeight;
-      const centerIdx = positions.length / 3;
-      positions.push(0, py, 0);
-      normals.push(0, sign, 0);
-      uvs.push(0.5, 0.5);
-      const rimStart = centerIdx + 1;
-      for (let x = 0; x <= radialSegments; x++) {
-        const theta = thetaStart + (x / radialSegments) * thetaLength;
-        const sinTheta = Math.sin(theta),
-          cosTheta = Math.cos(theta);
-        positions.push(r * sinTheta, py, r * cosTheta);
-        normals.push(0, sign, 0);
-        uvs.push(cosTheta * 0.5 + 0.5, 0.5 + sign * sinTheta * 0.5);
-        if (x < radialSegments) {
-          indices.push(
-            centerIdx,
-            rimStart + x + (sign > 0 ? 0 : 1),
-            rimStart + x + (sign > 0 ? 1 : 0),
-          );
-        }
-      }
-    };
-    addCap(radiusTop, 1);
-    addCap(radiusBottom, -1);
-
-    this.setFromBuffers(positions, normals, uvs, indices);
-    setCylinderMaterialGroups(
-      this,
-      radialSegments,
-      heightSegments,
-      openEnded,
-      radiusTop,
-      radiusBottom,
-    );
-  }
-}
-
-export class ConeGeometry extends CylinderGeometry {
-  constructor(
-    radius: number = 1,
-    height: number = 1,
-    radialSegments: number = 16,
-    heightSegments: number = 1,
-    openEnded: boolean = false,
-    thetaStart: number = 0,
-    thetaLength: number = Math.PI * 2,
-  ) {
-    super(
-      0,
-      radius,
-      height,
-      radialSegments,
-      heightSegments,
-      openEnded,
-      thetaStart,
-      thetaLength,
-    );
-  }
-}
-
-export class TorusGeometry extends BufferGeometry {
-  constructor(
-    radius: number = 1,
-    tube: number = 0.4,
-    radialSegments: number = 12,
-    tubularSegments: number = 48,
-    arc: number = Math.PI * 2,
-  ) {
-    super();
-    radialSegments = Math.max(3, Math.floor(radialSegments));
-    tubularSegments = Math.max(3, Math.floor(tubularSegments));
-    if (typeof ENABLE_NATIVE_HOOKS !== 'undefined' && ENABLE_NATIVE_HOOKS) {
-      const nativeFn = (globalThis as any).__three_live_native_torus__;
-      if (typeof nativeFn === 'function') {
-        const native = nativeFn(
-          radius,
-          tube,
-          radialSegments,
-          tubularSegments,
-          arc,
-        );
-        this.setFromBuffers(
-          native.positions,
-          native.normals,
-          native.uvs,
-          native.indices,
-        );
-        return;
-      }
-    }
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-
-    for (let j = 0; j <= radialSegments; j++) {
-      const v = (j / radialSegments) * Math.PI * 2;
-      const cv = Math.cos(v),
-        sv = Math.sin(v);
-      for (let i = 0; i <= tubularSegments; i++) {
-        const u = (i / tubularSegments) * arc;
-        const cu = Math.cos(u),
-          su = Math.sin(u);
-        positions.push(
-          (radius + tube * cv) * cu,
-          (radius + tube * cv) * su,
-          tube * sv,
-        );
-        normals.push(cv * cu, cv * su, sv);
-        uvs.push(i / tubularSegments, j / radialSegments);
-        if (j > 0 && i > 0) {
-          const a = (tubularSegments + 1) * j + i - 1;
-          const b = a - (tubularSegments + 1);
-          indices.push(a, b, a + 1, b, b + 1, a + 1);
-        }
-      }
-    }
-
-    this.setFromBuffers(positions, normals, uvs, indices);
-  }
-}
-
-function buildSweptTube(
-  geo: BufferGeometry,
-  tubularSegments: number,
-  radialSegments: number,
-  tube: number,
-  samplePt: (u: number, out: Vector3) => void,
-): void {
-  const tSegs = Math.max(
-    2,
-    Math.min(256, Math.floor(Number(tubularSegments) || 64)),
-  );
-  const rSegs = Math.max(
-    3,
-    Math.min(64, Math.floor(Number(radialSegments) || 8)),
-  );
-  const rad = Number(tube) || 0.1;
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  const pts: Vector3[] = [],
-    T = new Vector3(),
-    N = new Vector3(),
-    B = new Vector3();
-  for (let i = 0; i <= tSegs; i++) {
-    const p = new Vector3();
-    samplePt(i / tSegs, p);
-    pts.push(p);
-  }
-  const stride = rSegs + 1;
-  for (let i = 0; i <= tSegs; i++) {
-    const u = i / tSegs,
-      p1 = pts[i];
-    T.subVectors(
-      pts[Math.min(tSegs, i + 1)],
-      pts[Math.max(0, i - 1)],
-    ).normalize();
-    if (i === 0)
-      N.set(Math.abs(T.y) > 0.9 ? 1 : 0, Math.abs(T.y) > 0.9 ? 0 : 1, 0);
-    B.crossVectors(T, N).normalize();
-    N.crossVectors(B, T).normalize();
-    for (let j = 0; j <= rSegs; j++) {
-      const v = (j / rSegs) * Math.PI * 2,
-        nx = -Math.cos(v),
-        ny = Math.sin(v),
-        ux = nx * N.x + ny * B.x,
-        uy = nx * N.y + ny * B.y,
-        uz = nx * N.z + ny * B.z;
-      positions.push(p1.x + rad * ux, p1.y + rad * uy, p1.z + rad * uz);
-      normals.push(ux, uy, uz);
-      uvs.push(u, j / rSegs);
-      if (i > 0 && j > 0) {
-        const a = stride * (i - 1) + j - 1,
-          b = a + stride;
-        indices.push(a, b, a + 1, b, b + 1, a + 1);
-      }
-    }
-  }
-  geo.setFromBuffers(positions, normals, uvs, indices);
-}
-
-export class TorusKnotGeometry extends BufferGeometry {
-  constructor(
-    radius: number = 1,
-    tube: number = 0.4,
-    tubularSegments: number = 64,
-    radialSegments: number = 8,
-    p: number = 2,
-    q: number = 3,
-  ) {
-    super();
-    tubularSegments = Math.floor(tubularSegments);
-    radialSegments = Math.floor(radialSegments);
-    if (typeof ENABLE_NATIVE_HOOKS !== 'undefined' && ENABLE_NATIVE_HOOKS) {
-      const nativeFn = (globalThis as any).__three_live_native_torus_knot__;
-      if (typeof nativeFn === 'function') {
-        const native = nativeFn(
-          radius,
-          tube,
-          tubularSegments,
-          radialSegments,
-          p,
-          q,
-        );
-        this.setFromBuffers(
-          native.positions,
-          native.normals,
-          native.uvs,
-          native.indices,
-        );
-        return;
-      }
-    }
-    buildSweptTube(
-      this,
-      tubularSegments,
-      radialSegments,
-      tube,
-      (uRatio, target) => {
-        const u = uRatio * p * Math.PI * 2,
-          quOverP = (q / p) * u,
-          r0 = radius * (2 + Math.cos(quOverP)) * 0.5;
-        target.set(
-          r0 * Math.cos(u),
-          r0 * Math.sin(u),
-          radius * Math.sin(quOverP) * 0.5,
-        );
-      },
-    );
-  }
-}
-
-export class Curve3 {
-  public getPoint(_t: number, out: Vector3 = new Vector3()): Vector3 {
-    return out;
-  }
-  public getPointAt(u: number, out: Vector3 = new Vector3()): Vector3 {
-    return this.getPoint(u, out);
-  }
-  public getTangent(t: number, out: Vector3 = new Vector3()): Vector3 {
-    return out
-      .subVectors(
-        this.getPoint(Math.min(1, t + 0.001)),
-        this.getPoint(Math.max(0, t - 0.001)),
-      )
-      .normalize();
-  }
-  public getPoints(divisions: number = 5): Vector3[] {
-    const d = Math.max(1, Math.min(512, Math.floor(Number(divisions) || 5)));
-    const pts: Vector3[] = [];
-    for (let i = 0; i <= d; i++) pts.push(this.getPoint(i / d));
-    return pts;
-  }
-  public getSpacedPoints(divisions: number = 5): Vector3[] {
-    return this.getPoints(divisions);
-  }
-}
-
-export class LineCurve3 extends Curve3 {
-  constructor(
-    public v1: Vector3 = new Vector3(),
-    public v2: Vector3 = new Vector3(),
-  ) {
-    super();
-  }
-  public override getPoint(t: number, out: Vector3 = new Vector3()): Vector3 {
-    return out.lerpVectors(this.v1, this.v2, t);
-  }
-}
-
-export class QuadraticBezierCurve3 extends Curve3 {
-  constructor(
-    public v0: Vector3 = new Vector3(),
-    public v1: Vector3 = new Vector3(),
-    public v2: Vector3 = new Vector3(),
-  ) {
-    super();
-  }
-  public override getPoint(t: number, out: Vector3 = new Vector3()): Vector3 {
-    return out
-      .lerpVectors(this.v0, this.v1, t)
-      .lerp(new Vector3().lerpVectors(this.v1, this.v2, t), t);
-  }
-}
-
-export class CubicBezierCurve3 extends Curve3 {
-  constructor(
-    public v0: Vector3 = new Vector3(),
-    public v1: Vector3 = new Vector3(),
-    public v2: Vector3 = new Vector3(),
-    public v3: Vector3 = new Vector3(),
-  ) {
-    super();
-  }
-  public override getPoint(t: number, out: Vector3 = new Vector3()): Vector3 {
-    const a = new Vector3().lerpVectors(this.v0, this.v1, t),
-      b = new Vector3().lerpVectors(this.v1, this.v2, t),
-      c = new Vector3().lerpVectors(this.v2, this.v3, t);
-    return out.lerpVectors(a.lerp(b, t), b.lerp(c, t), t);
-  }
-}
-
-export class CatmullRomCurve3 extends Curve3 {
-  public points: Vector3[];
-  public closed: boolean;
-  constructor(points: Vector3[] = [], closed: boolean = false) {
-    super();
-    this.points = Array.isArray(points) ? points : [];
-    this.closed = Boolean(closed);
-  }
-  public override getPoint(t: number, out: Vector3 = new Vector3()): Vector3 {
-    const pts = this.points,
-      n = pts.length;
-    if (!n) return out.set(0, 0, 0);
-    if (n === 1) return out.copy(pts[0]);
-    const p =
-      (this.closed ? n : n - 1) * Math.max(0, Math.min(1, Number(t) || 0));
-    let k = Math.floor(p),
-      w = p - k;
-    if (!this.closed && k >= n - 1) {
-      k = n - 2;
-      w = 1;
-    }
-    const at = (i: number) =>
-      pts[this.closed ? ((i % n) + n) % n : Math.max(0, Math.min(n - 1, i))];
-    const p0 = at(k - 1),
-      p1 = at(k),
-      p2 = at(k + 1),
-      p3 = at(k + 2),
-      w2 = w * w,
-      w3 = w2 * w;
-    const cr = (v0: number, v1: number, v2: number, v3: number) =>
-      0.5 *
-      (2 * v1 +
-        (v2 - v0) * w +
-        (2 * v0 - 5 * v1 + 4 * v2 - v3) * w2 +
-        (3 * v1 - v0 - 3 * v2 + v3) * w3);
-    return out.set(
-      cr(p0.x, p1.x, p2.x, p3.x),
-      cr(p0.y, p1.y, p2.y, p3.y),
-      cr(p0.z, p1.z, p2.z, p3.z),
-    );
-  }
-}
-
-export class LatheGeometry extends BufferGeometry {
-  constructor(
-    points: Array<{x: number; y: number}> = [
-      new Vector2(0, -0.5),
-      new Vector2(0.5, 0),
-      new Vector2(0, 0.5),
-    ],
-    segments: number = 12,
-    phiStart: number = 0,
-    phiLength: number = Math.PI * 2,
-  ) {
-    super();
-    const pts =
-      Array.isArray(points) && points.length >= 2
-        ? points
-        : [new Vector2(0.2, 0), new Vector2(0.2, 0.5)];
-    const segs = Math.max(3, Math.min(128, Math.floor(Number(segments) || 12)));
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-    const nPts = pts.length;
-    for (let i = 0; i <= segs; i++) {
-      const u = i / segs,
-        phi = phiStart + u * phiLength,
-        sin = Math.sin(phi),
-        cos = Math.cos(phi),
-        base = i * nPts;
-      for (let j = 0; j < nPts; j++) {
-        const pt = pts[j],
-          rx = Number(pt?.x) || 0,
-          ry = Number(pt?.y) || 0;
-        positions.push(rx * sin, ry, rx * cos);
-        const prev = pts[Math.max(0, j - 1)],
-          next = pts[Math.min(nPts - 1, j + 1)];
-        const dx = (Number(next?.x) || 0) - (Number(prev?.x) || 0),
-          dy = (Number(next?.y) || 0) - (Number(prev?.y) || 0),
-          nl = Math.hypot(dy, dx) || 1;
-        normals.push((dy / nl) * sin, -dx / nl, (dy / nl) * cos);
-        uvs.push(u, j / (nPts - 1));
-        if (i < segs && j < nPts - 1) {
-          const a = base + j,
-            b = a + nPts;
-          indices.push(a, b, a + 1, b, b + 1, a + 1);
-        }
-      }
-    }
-    this.setFromBuffers(positions, normals, uvs, indices);
-  }
-}
-
-export class TubeGeometry extends BufferGeometry {
-  constructor(
-    path?: Curve3,
-    tubularSegments: number = 64,
-    radius: number = 1,
-    radialSegments: number = 8,
-    _closed: boolean = false,
-  ) {
-    super();
-    buildSweptTube(this, tubularSegments, radialSegments, radius, (u, out) => {
-      const fn = path?.getPointAt ?? path?.getPoint;
-      if (typeof fn === 'function') {
-        const pt = fn.call(path, u, out);
-        if (pt && pt !== out) out.copy(pt);
-      } else {
-        out.set(0, u, 0);
-      }
-    });
-  }
-}
-
-// =========================================================================
-// 4. Materials & Textures
-// =========================================================================
-
-export class Texture {
-  public source: string | any;
-  public isTexture: boolean = true;
-  public wrapS: number = 10497;
-  public wrapT: number = 10497;
-  public repeat: Vector2 = new Vector2(1, 1);
-  public offset: Vector2 = new Vector2(0, 0);
-  /**
-   * UV rotation in radians about `center`. `repeat`, `offset`, `rotation`, and
-   * `center` export as glTF `KHR_texture_transform` with the
-   * `Matrix3.setUvTransform` convention (`center` is folded into `offset`).
-   */
-  rotation = 0;
-  center: Vector2 = new Vector2(0, 0);
-
-  /**
-   * Optional source image descriptor, mirroring `THREE.Texture.image`. Read by
-   * {@link SceneQuotaValidator} to enforce SECURITY_3D_MAX_TEXTURE_DIMENSION.
-   */
-  image: {
-    data?: ArrayLike<number> | null;
-    width?: number;
-    height?: number;
-  } | null = null;
-  /** Optional explicit dimensions, used when `image` is not set. */
-  width = 0;
-  height = 0;
-
-  constructor(source: string | any = '') {
-    this.source = source;
-    if (source && typeof source === 'object') {
-      this.image = source as {width?: number; height?: number};
-    }
-  }
-
-  /**
-   * Shallow copy sharing the image (like three.js), with independent
-   * `repeat` / `offset` / `center` so shared preset textures can be tiled
-   * differently per material.
-   */
-  clone(): this {
-    const t = Object.assign(
-      Object.create(Object.getPrototypeOf(this)),
-      this,
-    ) as this;
-    const v2 = (v: {x?: unknown; y?: unknown} | undefined, d: number) =>
-      new Vector2(Number(v?.x ?? d), Number(v?.y ?? d));
-    t.repeat = v2(this.repeat, 1);
-    t.offset = v2(this.offset, 0);
-    t.center = v2(this.center, 0);
-    return t;
-  }
-
-  public dispose(): void {}
-}
-
-/**
- * Procedural pixel-buffer texture (`THREE.DataTexture`).
- *
- * Encodes raw pixel buffers (`Uint8Array`, `Uint8ClampedArray`, `Float32Array`,
- * or numeric arrays in `RGBAFormat`, `RGBFormat`, `RGFormat`/`LuminanceAlphaFormat`,
- * or `RedFormat`/`LuminanceFormat`/`AlphaFormat`) into an inline stored-DEFLATE
- * `data:image/png;base64,...` URI (via the encoder shared with
- * `THREE.CanvasTexture`, 1:1 up to 2048 px per axis) and computes linear
- * `avgColor` for fallback tinting on untextured targets.
- */
-export class DataTexture extends Texture {
-  public readonly isDataTexture: boolean = true;
-  public avgColor: [number, number, number, number] = [1, 1, 1, 1];
-  public format: number;
-  public type: number;
-  public magFilter: number;
-  public minFilter: number;
-  public flipY = false;
-  public generateMipmaps = false;
-  public unpackAlignment = 1;
-  public colorSpace: string;
-  private _sig = 0;
-
-  constructor(
-    data: ArrayBufferView | ArrayLike<number> | null = null,
-    width: number = 1,
-    height: number = 1,
-    format: number = 1023,
-    type: number = 1009,
-    _mapping?: number,
-    // Three-Live defaults to RepeatWrapping (like `Texture`) so tiled UVs keep
-    // the pre-sampler export behavior; pass ClampToEdgeWrapping to clamp.
-    wrapS = 1000,
-    wrapT = 1000,
-    magFilter: number = 1003,
-    minFilter: number = 1003,
-    _anisotropy: number = 1,
-    colorSpace: string = '',
-  ) {
-    super('');
-    const w = Number(width);
-    const h = Number(height);
-    const pixelData =
-      data && typeof (data as ArrayLike<number>).length === 'number'
-        ? (data as ArrayLike<number>)
-        : null;
-    this.width = w;
-    this.height = h;
-    this.image = {data: pixelData, width: w, height: h};
-    this.format = Number(format) || 1023;
-    this.type = Number(type) || 1009;
-    this.wrapS = Number(wrapS) || 1000;
-    this.wrapT = Number(wrapT) || 1000;
-    this.magFilter = Number(magFilter) || 1003;
-    this.minFilter = Number(minFilter) || 1003;
-    this.colorSpace = colorSpace || '';
-    this._bake();
-  }
-
-  public get needsUpdate(): boolean {
-    return false;
-  }
-
-  public set needsUpdate(v: boolean) {
-    if (v) this._bake();
-  }
-
-  private _bake(): void {
-    const img = this.image;
-    const buf = img?.data;
-    const rawW = Number(img?.width ?? this.width);
-    const rawH = Number(img?.height ?? this.height);
-    if (
-      !buf ||
-      !buf.length ||
-      !(rawW > 0 && rawH > 0) ||
-      rawW > SECURITY_3D_MAX_TEXTURE_DIMENSION ||
-      rawH > SECURITY_3D_MAX_TEXTURE_DIMENSION
-    ) {
-      this.source = '';
-      return;
-    }
-    const srcW = Math.max(1, rawW | 0);
-    const srcH = Math.max(1, rawH | 0);
-    const nPx = srcW * srcH;
-    const f = this.format;
-    const ch =
-      f === 1021 || f === 1024 || f === 1028 || buf.length === nPx
-        ? 1
-        : f === 1025 || f === 1030 || buf.length === nPx * 2
-          ? 2
-          : f === 1022 || buf.length === nPx * 3
-            ? 3
-            : 4;
-    const isFloat =
-      this.type === 1015 ||
-      this.type === 1016 ||
-      buf instanceof Float32Array ||
-      buf instanceof Float64Array;
-    let sig = (this.flipY ? 257 : 1) ^ this.colorSpace.length ^ buf.length;
-    const step = Math.max(1, (buf.length >> 6) | 0);
-    for (let i = 0; i < buf.length; i += step) {
-      sig = Math.imul(sig ^ ((buf[i] * 256) | 0), 16777619) | 0;
-    }
-    if (sig === this._sig && this.source) return;
-    this._sig = sig;
-    const toByte = (v: number): number => {
-      if (!Number.isFinite(v)) return 0;
-      const x = isFloat && v <= 1 ? v * 255 : v;
-      return x > 0 ? (x < 255 ? (x + 0.5) | 0 : 255) : 0;
-    };
-    // Expand the source format to RGBA8, then share CanvasTexture's
-    // multi-block PNG encoder (1:1 up to 2048 px, box-filtered above).
-    const rgba = new Uint8Array(nPx * 4);
-    for (let px = 0, o = 0; px < nPx; px++, o += 4) {
-      const i = px * ch;
-      const r = f === 1021 ? 255 : toByte(buf[i] ?? 0);
-      rgba[o] = r;
-      rgba[o + 1] =
-        ch >= 3 || f === 1030 ? toByte(buf[i + 1] ?? 0) : r;
-      rgba[o + 2] = ch >= 3 ? toByte(buf[i + 2] ?? 0) : f === 1030 ? 0 : r;
-      rgba[o + 3] =
-        ch === 4
-          ? toByte(buf[i + 3] ?? 255)
-          : f === 1021
-            ? toByte(buf[i] ?? 255)
-            : f === 1025
-              ? toByte(buf[i + 1] ?? 255)
-              : 255;
-    }
-    const encoded = encodeRgbaToPngDataUri(
-      rgba,
-      srcW,
-      srcH,
-      this.flipY,
-      this.colorSpace === 'srgb-linear',
-      PNG_MAX_TEXTURE_DIM,
-    );
-    this.avgColor = encoded.avgColor;
-    this.source = encoded.uri;
-  }
-}
-
-export class TextureLoader {
-  public load(url: string, onLoad?: (tex: Texture) => void): Texture {
-    const tex = new Texture(url);
-    onLoad?.(tex);
-    return tex;
-  }
-}
-
-/** Returns `value` as a number, or `fallback` when it is undefined. */
-function numberOr(value: unknown, fallback: number): number {
-  return value !== undefined ? Number(value) : fallback;
-}
-
-/** Returns `value` as a boolean, or `fallback` when it is undefined. */
-function booleanOr(value: unknown, fallback: boolean): boolean {
-  return value !== undefined ? Boolean(value) : fallback;
-}
-
-export class Material {
-  // All fields are assigned in the constructor; initializers here would only
-  // be overwritten (and would ship twice in the bundle).
-  public name: string;
-  public color: Color;
-  public emissive: Color;
-  public emissiveIntensity: number;
-  public roughness: number;
-  public metalness: number;
-  public opacity: number;
-  public transparent: boolean;
-  public wireframe: boolean;
-  public visible: boolean;
-  public side: number; // 0 = FrontSide, 1 = BackSide, 2 = DoubleSide
-  public get doubleSided(): boolean {
-    return this.side === 2;
-  }
-  public set doubleSided(v: boolean) {
-    this.side = v ? 2 : 0;
-  }
-  public map: Texture | string | null;
-  public normalMap: Texture | string | null;
-  public normalScale: Vector2;
-  public roughnessMap: Texture | string | null;
-  public metalnessMap: Texture | string | null;
-  public emissiveMap: Texture | string | null;
-  public aoMap: Texture | string | null;
-  public aoMapIntensity: number;
-  public bumpMap: Texture | string | null;
-  public bumpScale: number;
-  public vertexColors?: boolean;
-  public _em: boolean;
-
-  // Luxury PBR / Physical Material extensions
-  public clearcoat: number;
-  public clearcoatRoughness: number;
-  public sheen: number;
-  public sheenColor: Color;
-  public sheenRoughness: number;
-  public transmission: number;
-  public thickness: number;
-  public attenuationColor: Color;
-  public attenuationDistance: number;
-  public ior: number;
-  public dispersion: number;
-  public iridescence: number;
-  public iridescenceIOR: number;
-
-  constructor(params: Record<string, any> = {}) {
-    this.name = params.name || '';
-    this.color = new Color(params.color ?? 0xffffff);
-    this._em = params.emissive !== undefined;
-    this.emissive = new Color(params.emissive ?? 0);
-    this.emissiveIntensity = numberOr(params.emissiveIntensity, 1);
-    this.roughness = numberOr(params.roughness, params.roughnessMap ? 1 : 0.5);
-    this.metalness = numberOr(params.metalness, params.metalnessMap ? 1 : 0);
-    this.opacity = numberOr(params.opacity, 1);
-    this.transparent = booleanOr(params.transparent, false);
-    this.wireframe = booleanOr(params.wireframe, false);
-    this.visible = booleanOr(params.visible, true);
-    this.side = numberOr(params.side, params.doubleSided === false ? 0 : 2);
-    if (params.doubleSided !== undefined && params.side === undefined) {
-      this.side = params.doubleSided ? 2 : 0;
-    }
-    this.map = params.map || null;
-    this.normalMap = params.normalMap || null;
-    const ns = params.normalScale;
-    this.normalScale =
-      typeof ns === 'number'
-        ? new Vector2(ns, ns)
-        : new Vector2(numberOr(ns?.x, 1), numberOr(ns?.y, 1));
-    this.roughnessMap = params.roughnessMap || null;
-    this.metalnessMap = params.metalnessMap || null;
-    this.emissiveMap = params.emissiveMap || null;
-    this.aoMap = params.aoMap || null;
-    this.aoMapIntensity = numberOr(params.aoMapIntensity, 1);
-    this.bumpMap = params.bumpMap || null;
-    this.bumpScale = numberOr(params.bumpScale, 1);
-    if (params.vertexColors !== undefined) {
-      this.vertexColors = Boolean(params.vertexColors);
-    }
-
-    this.clearcoat = numberOr(params.clearcoat, 0);
-    this.clearcoatRoughness = numberOr(params.clearcoatRoughness, 0);
-    this.sheen = numberOr(params.sheen, 0);
-    this.sheenColor = new Color(params.sheenColor ?? 0);
-    this.sheenRoughness = numberOr(params.sheenRoughness, 0);
-    this.transmission = numberOr(params.transmission, 0);
-    this.thickness = numberOr(params.thickness, 0);
-    this.attenuationColor = new Color(params.attenuationColor ?? 0xffffff);
-    this.attenuationDistance = numberOr(params.attenuationDistance, Infinity);
-    this.ior = numberOr(params.ior, 1.5);
-    this.dispersion = numberOr(params.dispersion, 0);
-    this.iridescence = numberOr(params.iridescence, 0);
-    this.iridescenceIOR = numberOr(params.iridescenceIOR, 1.3);
-  }
-
-  public dispose(): void {}
-}
-
-export class MeshStandardMaterial extends Material {}
-export class MeshBasicMaterial extends Material {}
-export class MeshLambertMaterial extends Material {}
-export class MeshPhongMaterial extends Material {}
-export class MeshPhysicalMaterial extends Material {}
-
-// =========================================================================
-// 5. Scene Graph, Cameras, & Lights
-// =========================================================================
-
-export class Object3D {
-  public name: string = '';
-  public position: Vector3;
-  public rotation: Euler;
-  public quaternion: Quaternion;
-  public scale: Vector3;
-  public matrix: Matrix4;
-  public matrixWorld: Matrix4;
-  public matrixAutoUpdate: boolean = true;
-  public visible: boolean = true;
-  _castShd = false;
-  _castShdSet = false;
-  _recvShd = false;
-  _recvShdSet = false;
-  get castShadow(): boolean {
-    return this._castShd;
-  }
-  set castShadow(v: boolean) {
-    this._castShd = Boolean(v);
-    this._castShdSet = true;
-  }
-  get receiveShadow(): boolean {
-    return this._recvShd;
-  }
-  set receiveShadow(v: boolean) {
-    this._recvShd = Boolean(v);
-    this._recvShdSet = true;
-  }
-  public parent: Object3D | null = null;
-  public children: Object3D[] = [];
-  public userData: Record<string, any> = {};
-
-  constructor() {
-    this.position = new Vector3();
-    this.rotation = new Euler();
-    this.quaternion = new Quaternion();
-    this.scale = new Vector3(1, 1, 1);
-    this.matrix = new Matrix4();
-    this.matrixWorld = new Matrix4();
-
-    // Bi-directional Euler / Quaternion synchronization
-    this.rotation._onChange(() => {
-      this.quaternion.setFromEuler(this.rotation, false);
-    });
-    this.quaternion._onChange(() => {
-      const q = this.quaternion;
-      const x = Math.atan2(
-        2 * (q.w * q.x + q.y * q.z),
-        1 - 2 * (q.x * q.x + q.y * q.y),
-      );
-      const y = Math.asin(
-        Math.max(-1, Math.min(1, 2 * (q.w * q.y - q.z * q.x))),
-      );
-      const z = Math.atan2(
-        2 * (q.w * q.z + q.x * q.y),
-        1 - 2 * (q.y * q.y + q.z * q.z),
-      );
-      this.rotation.set(x, y, z);
-    });
-  }
-
-  public add(...objects: Object3D[]): this {
-    for (const obj of objects) {
-      if (obj && obj instanceof Object3D) {
-        if (obj.parent) obj.parent.remove(obj);
-        obj.parent = this;
-        this.children.push(obj);
-      }
-    }
-    return this;
-  }
-
-  public remove(...objects: Object3D[]): this {
-    for (const obj of objects) {
-      const idx = this.children.indexOf(obj);
-      if (idx !== -1) {
-        obj.parent = null;
-        this.children.splice(idx, 1);
-      }
-    }
-    return this;
-  }
-
-  public traverse(cb: (node: Object3D) => void): void {
-    const seen = new Set<Object3D>();
-    const stack: Object3D[] = [this];
-    while (stack.length > 0) {
-      const n = stack.pop()!;
-      if (!n || typeof n !== 'object' || seen.has(n)) continue;
-      seen.add(n);
-      cb(n);
-      const kids = n.children;
-      if (Array.isArray(kids)) {
-        for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
-      }
-    }
-  }
-
-  public updateMatrix(): void {
-    if (!this.matrix || !this.position || !this.quaternion || !this.scale) {
-      return;
-    }
-    this.matrix.compose(this.position, this.quaternion, this.scale);
-  }
-
-  public updateMatrixWorld(force: boolean = false): void {
-    this.traverse((n) => {
-      materializeDeclarativeGeometry(n);
-      if (n.matrixAutoUpdate || force) n.updateMatrix?.();
-      if (n.parent && n.parent.matrixWorld) {
-        n.matrixWorld?.multiplyMatrices(n.parent.matrixWorld, n.matrix);
-      } else if (n.matrix) {
-        n.matrixWorld?.copy(n.matrix);
-      }
-    });
-  }
-
-  public lookAt(x: any, y?: number, z?: number): void {
-    const target = typeof x === 'object' ? x : new Vector3(x, y, z);
-    if ((this as any).target instanceof Vector3) {
-      (this as any).target.copy(target);
-    } else if ((this as any).target?.position instanceof Vector3) {
-      (this as any).target.position.copy(target);
-    }
-    this.updateMatrixWorld(true);
-    const m = new Matrix4();
-    m.lookAt(this.position, target, new Vector3(0, 1, 0));
-    const te = m.elements;
-    const m11 = te[0],
-      m12 = te[4],
-      m13 = te[8];
-    const m21 = te[1],
-      m22 = te[5],
-      m23 = te[9];
-    const m31 = te[2],
-      m32 = te[6],
-      m33 = te[10];
-    const trace = m11 + m22 + m33;
-    if (trace > 0) {
-      const s = 0.5 / Math.sqrt(trace + 1.0);
-      this.quaternion.set(
-        (m32 - m23) * s,
-        (m13 - m31) * s,
-        (m21 - m12) * s,
-        0.25 / s,
-      );
-    }
-  }
-
-  public translateOnAxis(axis: Vector3, d: number): this {
-    const v = axis
-      .clone()
-      .applyMatrix4(new Matrix4().makeRotationFromQuaternion(this.quaternion))
-      .multiplyScalar(d);
-    this.position.add(v);
-    return this;
-  }
-
-  public translateX(d: number): this {
-    return this.translateOnAxis(new Vector3(1, 0, 0), d);
-  }
-
-  public translateY(d: number): this {
-    return this.translateOnAxis(new Vector3(0, 1, 0), d);
-  }
-
-  public translateZ(d: number): this {
-    return this.translateOnAxis(new Vector3(0, 0, 1), d);
-  }
-
-  public rotateX(a: number): this {
-    this.rotation.x += a;
-    return this;
-  }
-
-  public rotateY(a: number): this {
-    this.rotation.y += a;
-    return this;
-  }
-
-  public rotateZ(a: number): this {
-    this.rotation.z += a;
-    return this;
-  }
-
-  private _chain(): Object3D[] {
-    const chain: Object3D[] = [];
-    for (let p: Object3D | null = this; p && chain.length < 64; p = p.parent) {
-      chain.push(p);
-    }
-    return chain;
-  }
-
-  private _syncWorld(): Float32Array {
-    const chain = this._chain();
-    for (let i = chain.length - 1; i >= 0; i--) {
-      const n = chain[i]!;
-      n.updateMatrix?.();
-      if (n.parent?.matrixWorld) {
-        n.matrixWorld.multiplyMatrices(n.parent.matrixWorld, n.matrix);
-      } else {
-        n.matrixWorld?.copy(n.matrix);
-      }
-    }
-    return this.matrixWorld.elements;
-  }
-
-  public getWorldPosition(target: Vector3 = new Vector3()): Vector3 {
-    const e = this._syncWorld();
-    return target.set(e[12], e[13], e[14]);
-  }
-
-  public getWorldScale(target: Vector3 = new Vector3()): Vector3 {
-    const e = this._syncWorld();
-    return target.set(
-      Math.hypot(e[0], e[1], e[2]),
-      Math.hypot(e[4], e[5], e[6]),
-      Math.hypot(e[8], e[9], e[10]),
-    );
-  }
-
-  public getWorldDirection(target: Vector3 = new Vector3()): Vector3 {
-    const e = this._syncWorld();
-    return target.set(e[8], e[9], e[10]).normalize();
-  }
-
-  public getWorldQuaternion(target: Quaternion = new Quaternion()): Quaternion {
-    const chain = this._chain();
-    target.set(0, 0, 0, 1);
-    for (let i = chain.length - 1; i >= 0; i--) {
-      target.multiply(chain[i]!.quaternion);
-    }
-    return target;
-  }
-
-  public clone(recursive: boolean = true): this {
-    const c: any =
-      typeof (this as any)._cloneCustom === 'function'
-        ? (this as any)._cloneCustom()
-        : this instanceof Line
-          ? new (this.constructor as any)(
-              (this as any)._sourceGeo || (this as any).geometry,
-              (this as any).material,
-            )
-          : this instanceof Mesh
-            ? new Mesh(
-                (this as any).geometry,
-                Array.isArray((this as any).material)
-                  ? [...(this as any).material]
-                  : (this as any).material,
-              )
-            : new (this.constructor as any)();
-    if (this instanceof Light) {
-      c.color.copy(this.color);
-      c.intensity = this.intensity;
-      c.shadow.copy(this.shadow);
-      const selfTarget = (this as {target?: {position?: Vector3}}).target;
-      if (selfTarget?.position && c.target?.position) {
-        c.target.position.copy(selfTarget.position);
-      }
-      if (this instanceof HemisphereLight) c.groundColor.copy(this.groundColor);
-    }
-    c.name = this.name;
-    c.position.copy(this.position);
-    c.quaternion.copy(this.quaternion);
-    c.scale.copy(this.scale);
-    c.visible = this.visible;
-    if (this._castShdSet) c.castShadow = this.castShadow;
-    if (this._recvShdSet) c.receiveShadow = this.receiveShadow;
-    try {
-      c.userData = JSON.parse(JSON.stringify(this.userData || {}));
-    } catch (_) {
-      c.userData = {...(this.userData || {})};
-    }
-    if (recursive) {
-      for (const ch of this.children) c.add(ch.clone(true));
-    }
-    return c;
-  }
-}
-
-export class Group extends Object3D {}
-
-export class Mesh extends Object3D {
-  public geometry: BufferGeometry;
-  public material: Material | Material[];
-  public isMesh: boolean = true;
-
-  constructor(geometry?: BufferGeometry, material?: Material | Material[]) {
-    super();
-    this.geometry =
-      geometry instanceof BufferGeometry
-        ? geometry
-        : geometry
-          ? (warnUnsupported('unsupported geometry', 'BoxGeometry'),
-            new BoxGeometry(0.5, 0.5, 0.5))
-          : new BufferGeometry();
-    if (Array.isArray(material)) {
-      this.material = material.map((m) =>
-        m instanceof Material || m == null
-          ? (m as Material)
-          : (warnUnsupported('unsupported material', 'MeshStandardMaterial'),
-            new MeshStandardMaterial({color: 0xcccccc})),
-      );
-    } else {
-      this.material =
-        material instanceof Material
-          ? material
-          : material
-            ? (warnUnsupported('unsupported material', 'MeshStandardMaterial'),
-              new MeshStandardMaterial({color: 0xcccccc}))
-            : new MeshStandardMaterial();
-    }
-  }
-}
-
-function materializeDeclarativeGeometry(node: Object3D): void {
+};
+
+export const MAX_INSTANCES_PER_MESH = MAX_SANDBOX_INSTANCES_PER_MESH;
+
+// Re-export real headless Three.js r161 symbols, overridden below by
+// sandbox-capped / diagnostic subclasses where needed.
+export const {
+  Vector2,
+  Vector3,
+  Vector4,
+  Euler,
+  Quaternion,
+  Matrix4,
+  Matrix3,
+  Color,
+  Box2,
+  Box3,
+  Sphere,
+  Plane,
+  Ray,
+  Triangle,
+  Frustum,
+  Spherical,
+  Cylindrical,
+  BufferGeometry,
+  Curve,
+  CurvePath,
+  Path,
+  Shape,
+  ShapeGeometry,
+  LineCurve,
+  LineCurve3,
+  QuadraticBezierCurve,
+  QuadraticBezierCurve3,
+  CubicBezierCurve,
+  CubicBezierCurve3,
+  SplineCurve,
+  CatmullRomCurve3,
+  EllipseCurve,
+  ArcCurve,
+  WireframeGeometry,
+  EdgesGeometry,
+  Material,
+  MeshBasicMaterial,
+  MeshLambertMaterial,
+  MeshPhongMaterial,
+  MeshToonMaterial,
+  MeshMatcapMaterial,
+  MeshNormalMaterial,
+  MeshDepthMaterial,
+  MeshDistanceMaterial,
+  PointsMaterial,
+  LineBasicMaterial,
+  LineDashedMaterial,
+  SpriteMaterial,
+  Object3D,
+  Group,
+  Mesh,
+  Camera,
+  OrthographicCamera,
+  LightShadow,
+  Light,
+  AmbientLight,
+  DirectionalLight,
+  PointLight,
+  SpotLight,
+  HemisphereLight,
+  LOD,
+  Sprite,
+  Skeleton,
+  Bone,
+  SkinnedMesh,
+  Raycaster,
+  AnimationClip,
+  KeyframeTrack,
+  VectorKeyframeTrack,
+  QuaternionKeyframeTrack,
+  NumberKeyframeTrack,
+  BooleanKeyframeTrack,
+  ColorKeyframeTrack,
+  StringKeyframeTrack,
+  AnimationUtils,
+  DataUtils,
+  FrontSide,
+  BackSide,
+  DoubleSide,
+  NoBlending,
+  NormalBlending,
+  AdditiveBlending,
+  MultiplyBlending,
+  RepeatWrapping,
+  ClampToEdgeWrapping,
+  MirroredRepeatWrapping,
+  NearestFilter,
+  NearestMipmapNearestFilter,
+  NearestMipmapLinearFilter,
+  LinearFilter,
+  LinearMipmapNearestFilter,
+  LinearMipmapLinearFilter,
+  UnsignedByteType,
+  ByteType,
+  ShortType,
+  UnsignedShortType,
+  IntType,
+  UnsignedIntType,
+  FloatType,
+  HalfFloatType,
+  AlphaFormat,
+  RGBFormat,
+  RGBAFormat,
+  RedFormat,
+  RGFormat,
+  NoColorSpace,
+  SRGBColorSpace,
+  LinearSRGBColorSpace,
+  StaticDrawUsage,
+  DynamicDrawUsage,
+  ACESFilmicToneMapping,
+  BasicShadowMap,
+  PCFShadowMap,
+  PCFSoftShadowMap,
+  VSMShadowMap,
+} = RawThree;
+
+export const MathUtils = {
+  ...RawThree.MathUtils,
+  seededRandom(s?: number): number {
+    return s !== undefined
+      ? RawThree.MathUtils.seededRandom(Number.isFinite(s) ? s | 0 : 0)
+      : RawThree.MathUtils.seededRandom();
+  },
+};
+
+export const Curve3 = RawThree.Curve;
+const PerspectiveCamera = SafePerspectiveCamera;
+const MeshStandardMaterial = SafeMeshStandardMaterial;
+const InstancedMesh = RawThree.InstancedMesh;
+
+export {
+  SafeBufferAttribute as BufferAttribute,
+  SafeFloat32BufferAttribute as Float32BufferAttribute,
+  SafeUint16BufferAttribute as Uint16BufferAttribute,
+  SafeUint32BufferAttribute as Uint32BufferAttribute,
+  SafeBoxGeometry as BoxGeometry,
+  SafePlaneGeometry as PlaneGeometry,
+  SafeSphereGeometry as SphereGeometry,
+  SafeCylinderGeometry as CylinderGeometry,
+  SafeConeGeometry as ConeGeometry,
+  SafeTorusGeometry as TorusGeometry,
+  SafeTorusKnotGeometry as TorusKnotGeometry,
+  SafeLatheGeometry as LatheGeometry,
+  SafeTubeGeometry as TubeGeometry,
+  SafeExtrudeGeometry as ExtrudeGeometry,
+  SafePolyhedronGeometry as PolyhedronGeometry,
+  SafePolyhedronGeometry as PolyhedronFallbackGeometry,
+  SafeTetrahedronGeometry as TetrahedronGeometry,
+  SafeOctahedronGeometry as OctahedronGeometry,
+  SafeDodecahedronGeometry as DodecahedronGeometry,
+  SafeIcosahedronGeometry as IcosahedronGeometry,
+  SafeCapsuleGeometry as CapsuleGeometry,
+  SafeRingGeometry as RingGeometry,
+  SafeCircleGeometry as CircleGeometry,
+  SafeInstancedMesh as InstancedMesh,
+  SafeMeshStandardMaterial as MeshStandardMaterial,
+  SafeMeshPhysicalMaterial as MeshPhysicalMaterial,
+  SafePerspectiveCamera as PerspectiveCamera,
+  SafeTexture as Texture,
+  SafeDataTexture as DataTexture,
+  SafeTextureLoader as TextureLoader,
+  SafeShaderMaterial as ShaderMaterial,
+  SafeRawShaderMaterial as RawShaderMaterial,
+  getAuthorDiagnostics,
+  clearAuthorDiagnostics,
+  ThreeLiveUnsupportedAPIError,
+  type AuthorDiagnostic,
+};
+
+function materializeDeclarativeGeometry(node: RawThree.Object3D): void {
   if (typeof (node as any)?._bakeAuthorGeometry === 'function') {
     (node as any)._bakeAuthorGeometry();
   }
   const hook = getSharedRegistry().materializeDeclarativeGeometry;
-  if (typeof hook === 'function') {
-    hook(node);
-  }
+  if (typeof hook === 'function') hook(node);
 }
 
-/** Maximum number of instances permitted per `InstancedMesh` (DoS cap). */
-export const MAX_INSTANCES_PER_MESH = 10000;
-
-/**
- * Hardware-instanced mesh that renders `count` transforms (and optional
- * per-instance RGB colors) of a shared `BufferGeometry` + `Material`.
- * Serializes to `EXT_mesh_gpu_instancing` in glTF 2.0 / GLB.
- */
-export class InstancedMesh extends Mesh {
-  count: number;
-  instanceMatrix: BufferAttribute;
-  instanceColor: BufferAttribute | null = null;
-  isInstancedMesh = true;
-
-  constructor(
-    geometry?: BufferGeometry,
-    material?: Material | Material[],
-    count = 1,
-  ) {
-    super(geometry, material);
-    const n = Number(count);
-    if (!Number.isFinite(n) || n < 0 || n > MAX_INSTANCES_PER_MESH) {
-      throw new RangeError(
-        `SecurityError: InstancedMesh count (${String(count)}) exceeds MAX_INSTANCES_PER_MESH (${MAX_INSTANCES_PER_MESH})`,
-      );
-    }
-    this.count = Math.floor(n);
-    const matArr = new Float32Array(this.count * 16);
-    for (let i = 0; i < this.count; i++) {
-      const base = i * 16;
-      matArr[base] = 1;
-      matArr[base + 5] = 1;
-      matArr[base + 10] = 1;
-      matArr[base + 15] = 1;
-    }
-    this.instanceMatrix = new BufferAttribute(matArr, 16);
-  }
-
-  setMatrixAt(index: number, matrix: Matrix4): void {
-    const i = Math.floor(Number(index));
-    if (
-      !Number.isFinite(i) ||
-      i < 0 ||
-      i >= this.count ||
-      !matrix ||
-      !matrix.elements
+// Patch Object3D.prototype.updateMatrixWorld once so declarative geometry
+// (CSG / LOD / presets / baked Line & Points) materializes on traversal and
+// hostile parent/child cycles cannot exhaust the call stack.
+{
+  const objProto = RawThree.Object3D.prototype as any;
+  if (!objProto.__threeLiveMatWorldPatched) {
+    objProto.__threeLiveMatWorldPatched = true;
+    objProto.updateMatrixWorld = function patchedUpdateMatrixWorld(
+      force = false,
     ) {
-      return;
-    }
-    const dst = this.instanceMatrix.array as Float32Array;
-    const base = i * 16;
-    if (base + 16 > dst.length) return;
-    for (let k = 0; k < 16; k++) {
-      const v = Number(matrix.elements[k]);
-      dst[base + k] = Number.isFinite(v) ? v : k % 5 === 0 ? 1 : 0;
-    }
-  }
-
-  getMatrixAt(index: number, matrix: Matrix4): void {
-    const i = Math.floor(Number(index));
-    if (
-      !Number.isFinite(i) ||
-      i < 0 ||
-      i >= this.count ||
-      !matrix ||
-      !matrix.elements
-    ) {
-      return;
-    }
-    const src = this.instanceMatrix.array as Float32Array;
-    const base = i * 16;
-    if (base + 16 > src.length) return;
-    for (let k = 0; k < 16; k++) {
-      matrix.elements[k] = src[base + k]!;
-    }
-  }
-
-  setColorAt(index: number, color: Color): void {
-    const i = Math.floor(Number(index));
-    if (!Number.isFinite(i) || i < 0 || i >= this.count || !color) return;
-    if (
-      !this.instanceColor ||
-      this.instanceColor.array.length < this.count * 3
-    ) {
-      const colArr = new Float32Array(this.count * 3);
-      colArr.fill(1);
-      this.instanceColor = new BufferAttribute(colArr, 3);
-    }
-    const dst = this.instanceColor.array as Float32Array;
-    const base = i * 3;
-    dst[base] = Number.isFinite(color.r) ? color.r : 1;
-    dst[base + 1] = Number.isFinite(color.g) ? color.g : 1;
-    dst[base + 2] = Number.isFinite(color.b) ? color.b : 1;
-  }
-
-  getColorAt(index: number, color: Color): void {
-    const i = Math.floor(Number(index));
-    if (!Number.isFinite(i) || i < 0 || i >= this.count || !color) return;
-    if (!this.instanceColor || this.instanceColor.array.length < (i + 1) * 3) {
-      color.setRGB(1, 1, 1);
-      return;
-    }
-    const src = this.instanceColor.array as Float32Array;
-    const base = i * 3;
-    color.setRGB(src[base]!, src[base + 1]!, src[base + 2]!);
-  }
-
-  dispose(): void {}
-}
-
-/** Shadow map configuration attached to `THREE.Light` instances. */
-export class LightShadow {
-  mapSize = new Vector2(1024, 1024);
-  bias = -0.0005;
-  normalBias = 0.015;
-  radius = 1.5;
-  lightSize = 0.15;
-  camera: {
-    near: number;
-    far: number;
-    left: number;
-    right: number;
-    top: number;
-    bottom: number;
-    fov: number;
-    updateProjectionMatrix: () => void;
-  } = {
-    near: 0.1,
-    far: 100,
-    left: -5,
-    right: 5,
-    top: 5,
-    bottom: -5,
-    fov: 50,
-    updateProjectionMatrix: () => {},
-  };
-
-  copy(source: LightShadow): this {
-    this.mapSize.copy(source.mapSize);
-    this.bias = Number(source.bias);
-    this.normalBias = Number(source.normalBias);
-    this.radius = Number(source.radius);
-    const ls = Number(source.lightSize);
-    this.lightSize = Number.isFinite(ls) ? ls : 0.15;
-    return this;
-  }
-
-  clone(): LightShadow {
-    return new LightShadow().copy(this);
-  }
-}
-
-export class Light extends Object3D {
-  readonly isLight = true;
-  public color: Color;
-  public intensity: number;
-  public type: 'ambient' | 'directional' | 'point' | 'spot' | 'hemisphere';
-  shadow = new LightShadow();
-
-  constructor(color: any = 0xffffff, intensity: number = 1) {
-    super();
-    this.color = new Color(color);
-    this.intensity = Number(intensity);
-    this.type = 'directional';
-  }
-}
-
-export class AmbientLight extends Light {
-  constructor(color?: any, intensity?: number) {
-    super(color, intensity);
-    this.type = 'ambient';
-  }
-}
-
-export class DirectionalLight extends Light {
-  public target: Object3D = new Object3D();
-  constructor(color?: any, intensity?: number) {
-    super(color, intensity);
-    this.type = 'directional';
-  }
-}
-
-export class PointLight extends Light {
-  public distance: number;
-  public decay: number;
-  constructor(
-    color?: any,
-    intensity?: number,
-    distance: number = 0,
-    decay: number = 2,
-  ) {
-    super(color, intensity);
-    this.type = 'point';
-    this.distance = distance;
-    this.decay = decay;
-  }
-}
-
-export class Camera extends Object3D {}
-
-export class PerspectiveCamera extends Camera {
-  public fov: number;
-  public aspect: number;
-  public near: number;
-  public far: number;
-  public target: Vector3 = new Vector3(0, 0, 0);
-
-  constructor(
-    fov: number = 45,
-    aspect: number = 1,
-    near: number = 0.1,
-    far: number = 1000,
-  ) {
-    super();
-    this.fov = Number(fov);
-    this.aspect = Number(aspect);
-    this.near = Number(near);
-    this.far = Number(far);
+      const seen = new Set<object>();
+      const stack: Array<[any, boolean]> = [[this, Boolean(force)]];
+      while (stack.length > 0) {
+        const [n, f] = stack.pop()!;
+        if (!n || typeof n !== 'object' || seen.has(n)) continue;
+        seen.add(n);
+        materializeDeclarativeGeometry(n);
+        if (n.matrixAutoUpdate) n.updateMatrix?.();
+        let nextForce = f;
+        if (n.matrixWorldNeedsUpdate || f) {
+          if (n.matrixWorldAutoUpdate !== false) {
+            if (n.parent && n.parent.matrixWorld) {
+              n.matrixWorld?.multiplyMatrices(n.parent.matrixWorld, n.matrix);
+            } else if (n.matrix) {
+              n.matrixWorld?.copy(n.matrix);
+            }
+          }
+          n.matrixWorldNeedsUpdate = false;
+          nextForce = true;
+        }
+        const kids = n.children;
+        if (Array.isArray(kids)) {
+          for (let i = kids.length - 1; i >= 0; i--) {
+            stack.push([kids[i], nextForce]);
+          }
+        }
+      }
+    };
   }
 }
 
 // =========================================================================
-// 6. Scene & Serializers (glTF 2.0 / Canvas3D)
+// 2. Scene, Quota Validator, WebGLRenderer & Clock
 // =========================================================================
 
-export class Scene extends Object3D {
-  public background: Color | Texture | string | null = null;
+export class Scene extends RawThree.Scene {
   public environmentIntensity: number = 1.0;
 
   // Quota enforcement lives here rather than in the renderer because these
@@ -2927,17 +378,17 @@ export class Scene extends Object3D {
   // renderer is not on the path taken by the script runner.
   public toCanvas3D(): GLBData {
     SceneQuotaValidator.validate(this);
-    return sceneToCanvas3D(this);
+    return sceneToCanvas3D(this as any);
   }
 
   public toGLB(): Uint8Array {
     SceneQuotaValidator.validate(this);
-    return sceneToGLB(this);
+    return sceneToGLB(this as any);
   }
 
   public toUSDZ(options?: import('./three-convert').USDZOptions): Uint8Array {
     SceneQuotaValidator.validate(this);
-    return sceneToUSDZ(this, options);
+    return sceneToUSDZ(this as any, options);
   }
 
   public getMeshTransforms(): Map<string | number, Float32Array> {
@@ -2945,7 +396,7 @@ export class Scene extends Object3D {
     const map = new Map<string | number, Float32Array>();
     let meshIdx = 0;
     this.traverse((node) => {
-      if (node instanceof Mesh) {
+      if (node instanceof RawThree.Mesh || (node as any).isMesh) {
         const trans = new Float32Array(node.matrixWorld.elements);
         map.set(meshIdx, trans);
         if (node.name) map.set(node.name, trans);
@@ -2965,12 +416,8 @@ getSharedRegistry().makePngDeflater = makePngDeflater;
 
 export {generateUSDZ, glbToUSDZ, sceneToCanvas3D, sceneToGLB, sceneToUSDZ};
 
-// =========================================================================
-// 7. Security Quota Validation & Sandboxed Renderer
-// =========================================================================
-
 export class SceneQuotaValidator {
-  public static validate(scene: Scene): void {
+  public static validate(scene: RawThree.Scene): void {
     let totalVerts = 0;
     let totalIndices = 0;
     let meshCount = 0;
@@ -2981,9 +428,6 @@ export class SceneQuotaValidator {
         `SecurityError: Scene exceeds SECURITY_3D_MAX_${name} (${max}). Found: ${found}`,
       );
     };
-    // Every ceiling below is a `>` comparison, and `NaN > anything` is false.
-    // A single non-finite count would therefore disable the whole quota system,
-    // so treat non-finite as an immediate failure rather than a pass.
     const finite = (name: string, value: number): number => {
       if (!Number.isFinite(value)) {
         throw new Error(
@@ -2995,24 +439,25 @@ export class SceneQuotaValidator {
 
     scene.traverse((obj) => {
       materializeDeclarativeGeometry(obj);
+      const anyObj = obj as any;
       if (
-        obj instanceof Mesh ||
-        Boolean((obj as Mesh).geometry?.attributes?.position?.count)
+        obj instanceof RawThree.Mesh ||
+        Boolean(anyObj.geometry?.attributes?.position?.count)
       ) {
         meshCount++;
         if (meshCount > SECURITY_3D_MAX_MESHES) {
           fail('MESHES', SECURITY_3D_MAX_MESHES, meshCount);
         }
-        if (obj instanceof InstancedMesh) {
-          const instCount = finite('instance', obj.count);
+        if (obj instanceof RawThree.InstancedMesh || anyObj.isInstancedMesh) {
+          const instCount = finite('instance', anyObj.count);
           if (instCount < 0 || instCount > MAX_INSTANCES_PER_MESH) {
             fail('INSTANCES', MAX_INSTANCES_PER_MESH, instCount);
           }
         }
-        const geo = obj.geometry;
+        const geo = anyObj.geometry;
         if (geo) {
           let posCount = 0;
-          if (geo.attributes.position) {
+          if (geo.attributes?.position) {
             posCount = finite('vertex', geo.attributes.position.count);
             totalVerts += posCount;
             if (totalVerts > SECURITY_3D_MAX_VERTICES) {
@@ -3039,10 +484,10 @@ export class SceneQuotaValidator {
             }
           }
         }
-        if (obj.material) {
-          const matList = Array.isArray(obj.material)
-            ? obj.material
-            : [obj.material];
+        if (anyObj.material) {
+          const matList = Array.isArray(anyObj.material)
+            ? anyObj.material
+            : [anyObj.material];
           for (const mat of matList) {
             if (!mat) continue;
             for (const k of [
@@ -3054,10 +499,9 @@ export class SceneQuotaValidator {
               'aoMap',
               'bumpMap',
             ]) {
-              const tex = (mat as unknown as Record<string, unknown>)[k];
+              const tex = (mat as Record<string, unknown>)[k];
               if (!tex) continue;
               textureObjs.add(tex);
-              // Clones share their image, so count distinct images (or URIs).
               const img = (tex as {image?: unknown}).image;
               const src = (tex as {source?: unknown}).source;
               textures.add(
@@ -3104,7 +548,10 @@ export class SceneQuotaValidator {
 
 export class WebGLRenderer {
   public domElement: HTMLElement;
-  public shadowMap = {enabled: false, type: 0};
+  public shadowMap = {enabled: false, type: RawThree.PCFSoftShadowMap};
+  public toneMapping = RawThree.ACESFilmicToneMapping;
+  public toneMappingExposure = 1.0;
+  public outputColorSpace = RawThree.SRGBColorSpace;
   public capabilities = {isWebGL2: true, maxTextures: 16};
   private boundViewer: any = null;
   public isSandboxed: boolean;
@@ -3116,7 +563,7 @@ export class WebGLRenderer {
       opts.canvas ||
       (typeof document !== 'undefined'
         ? document.createElement('canvas')
-        : ({} as any));
+        : ({style: {}, width: 800, height: 600} as any));
     if (opts.viewer) this.boundViewer = opts.viewer;
     if (opts.container?.threeLiveViewer)
       this.boundViewer = opts.container.threeLiveViewer;
@@ -3147,12 +594,64 @@ export class WebGLRenderer {
     }
     return this;
   }
+  public setAnimationLoop(_cb: ((time: number) => void) | null): this {
+    return this;
+  }
   public clear(): this {
     return this;
   }
   public dispose(): void {}
 
-  public render(scene: Scene, camera?: Camera): void {
+  private unsupportedMethod(method: string, hint: string): never {
+    const message = `THREE.WebGLRenderer.${method}() is browser/GPU-only and cannot execute in the Three-Live headless compiler.`;
+    recordAuthorDiagnostic({
+      code: 'TL111',
+      severity: 'error',
+      symbol: `WebGLRenderer.${method}`,
+      message,
+      hint,
+    });
+    throw new ThreeLiveUnsupportedAPIError(
+      'TL111',
+      message,
+      hint,
+      `WebGLRenderer.${method}`,
+    );
+  }
+
+  public setRenderTarget(): never {
+    return this.unsupportedMethod(
+      'setRenderTarget',
+      'Offscreen render targets are browser-only; return the THREE.Scene directly.',
+    );
+  }
+  public readRenderTargetPixels(): never {
+    return this.unsupportedMethod(
+      'readRenderTargetPixels',
+      'GPU pixel readback is unavailable in the headless scene compiler.',
+    );
+  }
+  public compile(): never {
+    return this.unsupportedMethod(
+      'compile',
+      'Shader precompilation is managed automatically by the target renderer (WebGL2/WebGPU/Filament/RealityKit).',
+    );
+  }
+  public getContext(): never {
+    return this.unsupportedMethod(
+      'getContext',
+      'Direct WebGL context calls are browser-only; use standard Three.js meshes/materials or THREE.TSL.',
+    );
+  }
+
+  public render(scene: RawThree.Scene, camera?: RawThree.Camera): void {
+    // Capture standard LLM boilerplate (`const scene = new THREE.Scene(); renderer.render(scene, camera)`)
+    // for headless/Boa extraction when no DOM viewer is attached.
+    if (typeof globalThis !== 'undefined') {
+      (globalThis as any).__three_live_captured_scene__ = scene;
+      if (camera) (globalThis as any).__three_live_captured_camera__ = camera;
+    }
+
     if (this.isSandboxed) {
       SceneQuotaValidator.validate(scene);
       const post = (msg: any, transfer?: Transferable[]) => {
@@ -3168,8 +667,8 @@ export class WebGLRenderer {
 
       if (!this.hasInitialModelRendered) {
         this.hasInitialModelRendered = true;
-        const payload = exportSceneToCanvas3D(scene);
-        const glb = exportSceneToGLB(scene);
+        const payload = exportSceneToCanvas3D(scene as any);
+        const glb = exportSceneToGLB(scene as any);
         const dynamicLights = (payload.lights || []).map((l: any) => ({
           type: l.type,
           color: l.color,
@@ -3196,7 +695,10 @@ export class WebGLRenderer {
           [glb.buffer],
         );
       } else {
-        const transformsMap = scene.getMeshTransforms();
+        const transformsMap =
+          typeof (scene as any).getMeshTransforms === 'function'
+            ? (scene as Scene).getMeshTransforms()
+            : Scene.prototype.getMeshTransforms.call(scene);
         const plainTransforms: Record<string, number[]> = {};
         for (const [k, v] of transformsMap.entries()) {
           plainTransforms[k] = Array.from(v);
@@ -3225,11 +727,19 @@ export class WebGLRenderer {
     }
     if (viewer && typeof viewer.loadModel === 'function') {
       if (!viewer._hasThreeLiveModelLoaded) {
-        viewer.loadModel(scene.toCanvas3D());
+        const c3d =
+          typeof (scene as any).toCanvas3D === 'function'
+            ? (scene as Scene).toCanvas3D()
+            : (SceneQuotaValidator.validate(scene),
+              exportSceneToCanvas3D(scene as any));
+        viewer.loadModel(c3d);
         viewer._hasThreeLiveModelLoaded = true;
       } else if (typeof viewer.updateMeshTransforms === 'function') {
-        // Option B: 60 FPS reactive matrix updates!
-        viewer.updateMeshTransforms(scene.getMeshTransforms());
+        const transforms =
+          typeof (scene as any).getMeshTransforms === 'function'
+            ? (scene as Scene).getMeshTransforms()
+            : Scene.prototype.getMeshTransforms.call(scene);
+        viewer.updateMeshTransforms(transforms);
       }
     }
   }
@@ -3290,32 +800,6 @@ export class Clock {
     return diff;
   }
 }
-
-function noop() {}
-export const noopProxy: any = new Proxy(noop, {
-  get: (_target, prop) => {
-    if (prop === 'isProxy') return true;
-    if (
-      prop === 'constructor' ||
-      prop === '__proto__' ||
-      prop === 'prototype'
-    ) {
-      return undefined;
-    }
-    if (prop === 'domElement')
-      return typeof document !== 'undefined'
-        ? document.createElement('canvas')
-        : {};
-    if (prop === 'shadowMap') return {enabled: false, type: 0};
-    if (prop === 'capabilities') return {isWebGL2: true, maxTextures: 16};
-    if (prop === Symbol.toPrimitive) return () => 0;
-    return noopProxy;
-  },
-  getPrototypeOf: () => null,
-  setPrototypeOf: () => false,
-  apply: () => noopProxy,
-  construct: () => noopProxy,
-});
 
 export interface ScriptExecutionCallbacks {
   onModelReady: (glbBuffer: ArrayBuffer | GLBData) => void;
@@ -4828,6 +2312,7 @@ export const authorScriptRunner: ScriptRunner = {
   },
 };
 
+
 const unsupportedWarnings = new Set<string>();
 
 export function warnUnsupported(feature: string, fallback: string): void {
@@ -4846,489 +2331,36 @@ export function getAuthorWarnings(): string[] {
 
 export function clearAuthorWarnings(): void {
   unsupportedWarnings.clear();
+  clearAuthorDiagnostics();
 }
 
-export class ShaderMaterial extends MeshStandardMaterial {
-  public uniforms: Record<string, any>;
-  constructor(params: Record<string, any> = {}) {
-    warnUnsupported('ShaderMaterial', 'MeshStandardMaterial');
-    const u = params.uniforms || {};
-    const rawCol =
-      u.color?.value ?? u.uColor?.value ?? u.diffuse?.value ?? params.color;
-    super({
-      color: rawCol !== undefined ? rawCol : 0x808080,
-      opacity: u.opacity?.value ?? params.opacity ?? 1.0,
-      transparent: Boolean(params.transparent),
-      wireframe: Boolean(params.wireframe),
-      side: params.side,
-    });
-    this.uniforms = u;
-  }
-}
+// =========================================================================
+// 4. Cross-Platform Triangle Baking for Line / LineSegments / LineLoop / Points
+//    and Diagnostic RectAreaLight Wrapper
+// =========================================================================
 
-export const RawShaderMaterial = ShaderMaterial;
-
-export class PolyhedronGeometry extends BufferGeometry {
-  constructor(
-    vertices: number[] = [],
-    indices: number[] = [],
-    radius: number = 1,
-    detail: number = 0,
-  ) {
-    super();
-    const r = Number(radius) || 1;
-    const d = Math.max(0, Math.min(7, Math.floor(Number(detail) || 0)));
-    const cols = d + 1;
-    const pos: number[] = [];
-    const norm: number[] = [];
-    const uvs: number[] = [];
-    const idx: number[] = [];
-    const vA = new Vector3(),
-      vB = new Vector3(),
-      vC = new Vector3();
-    const getV = (i: number, out: Vector3) =>
-      out.set(
-        vertices[i * 3] || 0,
-        vertices[i * 3 + 1] || 0,
-        vertices[i * 3 + 2] || 0,
-      );
-    const pushV = (v: Vector3, n: Vector3) => {
-      const p = v.clone().normalize();
-      pos.push(p.x * r, p.y * r, p.z * r);
-      norm.push(n.x, n.y, n.z);
-      uvs.push(
-        Math.atan2(p.z, -p.x) / (2 * Math.PI) + 0.5,
-        1 - Math.acos(Math.max(-1, Math.min(1, p.y))) / Math.PI,
-      );
-    };
-    const addTri = (a: Vector3, b: Vector3, c: Vector3) => {
-      const base = pos.length / 3;
-      const fn =
-        d === 0
-          ? new Vector3()
-              .subVectors(c, b)
-              .cross(new Vector3().subVectors(a, b))
-              .normalize()
-          : null;
-      pushV(a, fn || a.clone().normalize());
-      pushV(b, fn || b.clone().normalize());
-      pushV(c, fn || c.clone().normalize());
-      idx.push(base, base + 1, base + 2);
-    };
-    for (let f = 0; f < indices.length; f += 3) {
-      getV(indices[f], vA);
-      getV(indices[f + 1], vB);
-      getV(indices[f + 2], vC);
-      const grid: Vector3[][] = [];
-      for (let i = 0; i <= cols; i++) {
-        grid[i] = [];
-        const aj = vA.clone().lerp(vC, i / cols),
-          bj = vB.clone().lerp(vC, i / cols);
-        const rows = cols - i;
-        for (let j = 0; j <= rows; j++) {
-          grid[i][j] = rows === 0 ? aj.clone() : aj.clone().lerp(bj, j / rows);
-        }
-      }
-      for (let i = 0; i < cols; i++) {
-        for (let j = 0; j < 2 * (cols - i) - 1; j++) {
-          const k = j >> 1;
-          if ((j & 1) === 0) addTri(grid[i][k + 1], grid[i + 1][k], grid[i][k]);
-          else addTri(grid[i][k + 1], grid[i + 1][k + 1], grid[i + 1][k]);
-        }
-      }
-    }
-    this.setFromBuffers(pos, norm, uvs, idx);
-  }
-}
-
-export const PolyhedronFallbackGeometry = PolyhedronGeometry;
-
-export class TetrahedronGeometry extends PolyhedronGeometry {
-  constructor(radius = 1, detail = 0) {
-    super(
-      [1, 1, 1, -1, -1, 1, -1, 1, -1, 1, -1, -1],
-      [2, 1, 0, 0, 3, 2, 1, 3, 0, 2, 3, 1],
-      radius,
-      detail,
-    );
-  }
-}
-
-const b36Idx = (s: string): number[] => Array.from(s, (c) => parseInt(c, 36));
 const OCTA_V = [1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1];
-const OCTA_I = b36Idx('024043035052125153134142');
-
-export class OctahedronGeometry extends PolyhedronGeometry {
-  constructor(radius = 1, detail = 0) {
-    super(OCTA_V, OCTA_I, radius, detail);
-  }
-}
-
-const ICO_T = (1 + Math.sqrt(5)) / 2;
-export class IcosahedronGeometry extends PolyhedronGeometry {
-  constructor(radius = 1, detail = 0) {
-    super(
-      [
-        -1,
-        ICO_T,
-        0,
-        1,
-        ICO_T,
-        0,
-        -1,
-        -ICO_T,
-        0,
-        1,
-        -ICO_T,
-        0,
-        0,
-        -1,
-        ICO_T,
-        0,
-        1,
-        ICO_T,
-        0,
-        -1,
-        -ICO_T,
-        0,
-        1,
-        -ICO_T,
-        ICO_T,
-        0,
-        -1,
-        ICO_T,
-        0,
-        1,
-        -ICO_T,
-        0,
-        -1,
-        -ICO_T,
-        0,
-        1,
-      ],
-      b36Idx('0b505101707a0ab1595b4ba2a7671839434232636838949524b62a867981'),
-      radius,
-      detail,
-    );
-  }
-}
-
-const DOD_R = 1 / ICO_T;
-export class DodecahedronGeometry extends PolyhedronGeometry {
-  constructor(radius = 1, detail = 0) {
-    super(
-      [
-        -1,
-        -1,
-        -1,
-        -1,
-        -1,
-        1,
-        -1,
-        1,
-        -1,
-        -1,
-        1,
-        1,
-        1,
-        -1,
-        -1,
-        1,
-        -1,
-        1,
-        1,
-        1,
-        -1,
-        1,
-        1,
-        1,
-        0,
-        -DOD_R,
-        -ICO_T,
-        0,
-        -DOD_R,
-        ICO_T,
-        0,
-        DOD_R,
-        -ICO_T,
-        0,
-        DOD_R,
-        ICO_T,
-        -DOD_R,
-        -ICO_T,
-        0,
-        -DOD_R,
-        ICO_T,
-        0,
-        DOD_R,
-        -ICO_T,
-        0,
-        DOD_R,
-        ICO_T,
-        0,
-        -ICO_T,
-        0,
-        -DOD_R,
-        ICO_T,
-        0,
-        -DOD_R,
-        -ICO_T,
-        0,
-        DOD_R,
-        ICO_T,
-        0,
-        DOD_R,
-      ],
-      b36Idx(
-        '3b737f3fd7jh7h676fh48h8aha680g8g282a0c101i0ig6a262d6df2gi2i323di19i9bib34ec4c0408b95b5jbj7j5eje4j4h1ce1e5159',
-      ),
-      radius,
-      detail,
-    );
-  }
-}
-
-export class CapsuleGeometry extends LatheGeometry {
-  constructor(radius = 1, length = 1, capSegments = 4, radialSegments = 8) {
-    const r = Math.max(1e-4, Number(radius) || 1),
-      hl =
-        Math.max(0, Number.isFinite(Number(length)) ? Number(length) : 1) * 0.5,
-      cs = Math.max(2, Math.min(64, Math.floor(Number(capSegments) || 4))),
-      pts: Vector2[] = [];
-    for (let s = -1; s <= 1; s += 2) {
-      for (let i = 0; i <= cs; i++) {
-        if (s > 0 && i === 0 && hl === 0) continue;
-        const a = (s < 0 ? i / cs - 1 : i / cs) * (Math.PI / 2);
-        pts.push(
-          new Vector2(Math.max(0, Math.cos(a) * r), s * hl + Math.sin(a) * r),
-        );
-      }
-    }
-    super(
-      pts,
-      Math.max(4, Math.min(128, Math.floor(Number(radialSegments) || 8))),
-    );
-  }
-}
-
-export class RingGeometry extends BufferGeometry {
-  constructor(
-    innerRadius = 0.5,
-    outerRadius = 1,
-    thetaSegments = 32,
-    phiSegments = 1,
-    thetaStart = 0,
-    thetaLength = Math.PI * 2,
-  ) {
-    super();
-    const rA = Math.max(1e-4, Number(outerRadius) || 1),
-      rawIn = Number(innerRadius),
-      rB = Number.isFinite(rawIn) ? Math.max(0, rawIn) : rA * 0.5,
-      outerR = Math.max(rA, rB),
-      innerR = Math.min(outerR * 0.999, Math.min(rA, rB)),
-      tSegs = Math.max(
-        3,
-        Math.min(256, Math.floor(Number(thetaSegments) || 32)),
-      ),
-      pSegs = Math.max(1, Math.min(64, Math.floor(Number(phiSegments) || 1))),
-      t0 = Number.isFinite(Number(thetaStart)) ? Number(thetaStart) : 0,
-      tL = Number.isFinite(Number(thetaLength))
-        ? Number(thetaLength)
-        : Math.PI * 2,
-      pos: number[] = [],
-      norm: number[] = [],
-      uvs: number[] = [],
-      idx: number[] = [];
-    for (let j = 0; j <= pSegs; j++) {
-      const r = innerR + (j / pSegs) * (outerR - innerR);
-      for (let i = 0; i <= tSegs; i++) {
-        const th = t0 + (i / tSegs) * tL,
-          c = Math.cos(th),
-          s = Math.sin(th);
-        pos.push(r * c, r * s, 0);
-        norm.push(0, 0, 1);
-        uvs.push((r / outerR) * c * 0.5 + 0.5, (r / outerR) * s * 0.5 + 0.5);
-        if (j < pSegs && i < tSegs) {
-          const a = j * (tSegs + 1) + i,
-            b = a + tSegs + 1;
-          if (r > 1e-6) idx.push(a, b, a + 1);
-          idx.push(b, b + 1, a + 1);
-        }
-      }
-    }
-    this.setFromBuffers(pos, norm, uvs, idx);
-  }
-}
-
-export class CircleGeometry extends RingGeometry {
-  constructor(
-    radius = 1,
-    segments = 32,
-    thetaStart = 0,
-    thetaLength = Math.PI * 2,
-  ) {
-    super(0, radius, segments, 1, thetaStart, thetaLength);
-  }
-}
-
-export class PointsMaterial extends Material {
-  public size: number;
-  public sizeAttenuation: boolean;
-  constructor(params: Record<string, any> = {}) {
-    super({roughness: 0.35, metalness: 0.1, side: 2, ...params});
-    const s = Number(params.size);
-    this.size = Number.isFinite(s) ? Math.max(0.002, Math.min(2, s)) : 0.05;
-    this.sizeAttenuation = params.sizeAttenuation !== false;
-    if (params.emissive === undefined) {
-      this.emissive = this.color.clone();
-      this.emissiveIntensity = 0.35;
-    }
-  }
-}
-
-export class LineBasicMaterial extends Material {
-  public linewidth: number;
-  constructor(params: Record<string, any> = {}) {
-    super({roughness: 0.4, metalness: 0.1, side: 2, ...params});
-    const lw = Number(params.linewidth);
-    this.linewidth = Number.isFinite(lw) ? Math.max(0.5, Math.min(20, lw)) : 1;
-    if (params.emissive === undefined) {
-      this.emissive = this.color.clone();
-      this.emissiveIntensity = 0.3;
-    }
-  }
-}
-
-export class LineDashedMaterial extends LineBasicMaterial {
-  public dashSize: number;
-  public gapSize: number;
-  public scale: number;
-  constructor(params: Record<string, any> = {}) {
-    super(params);
-    this.dashSize = Number(params.dashSize) || 3;
-    this.gapSize = Number(params.gapSize) || 1;
-    this.scale = Number(params.scale) || 1;
-  }
-}
-
-function extractGeometryEdges(
-  geometry?: BufferGeometry,
-  thresholdAngleDeg?: number,
-): Float32Array {
-  const posAttr = geometry?.attributes?.position;
-  if (!posAttr?.array || posAttr.count < 3) return new Float32Array(0);
-  const pos = posAttr.array as Float32Array,
-    idx = geometry?.index?.array,
-    triCount = Math.min(
-      8192,
-      Math.floor((idx ? idx.length : posAttr.count) / 3),
-    ),
-    vKey = (vi: number) =>
-      `${Math.round((pos[vi * 3] || 0) * 1e4)},${Math.round((pos[vi * 3 + 1] || 0) * 1e4)},${Math.round((pos[vi * 3 + 2] || 0) * 1e4)}`,
-    isWire = thresholdAngleDeg === undefined,
-    threshCos = isWire ? 1 : Math.cos((thresholdAngleDeg * Math.PI) / 180),
-    edgeMap: Record<
-      string,
-      {va: number; vb: number; nx: number; ny: number; nz: number; m: number}
-    > = {},
-    out: number[] = [],
-    pushEdge = (a: number, b: number) =>
-      out.push(
-        pos[a * 3] || 0,
-        pos[a * 3 + 1] || 0,
-        pos[a * 3 + 2] || 0,
-        pos[b * 3] || 0,
-        pos[b * 3 + 1] || 0,
-        pos[b * 3 + 2] || 0,
-      );
-  for (let t = 0; t < triCount; t++) {
-    const i0 = idx ? idx[t * 3]! : t * 3,
-      i1 = idx ? idx[t * 3 + 1]! : t * 3 + 1,
-      i2 = idx ? idx[t * 3 + 2]! : t * 3 + 2,
-      ax = pos[i0 * 3] || 0,
-      ay = pos[i0 * 3 + 1] || 0,
-      az = pos[i0 * 3 + 2] || 0,
-      abx = (pos[i1 * 3] || 0) - ax,
-      aby = (pos[i1 * 3 + 1] || 0) - ay,
-      abz = (pos[i1 * 3 + 2] || 0) - az,
-      acx = (pos[i2 * 3] || 0) - ax,
-      acy = (pos[i2 * 3 + 1] || 0) - ay,
-      acz = (pos[i2 * 3 + 2] || 0) - az;
-    let nx = aby * acz - abz * acy,
-      ny = abz * acx - abx * acz,
-      nz = abx * acy - aby * acx;
-    const nLen = Math.hypot(nx, ny, nz);
-    if (!isWire && nLen < 1e-8) continue;
-    if (nLen > 0) {
-      nx /= nLen;
-      ny /= nLen;
-      nz /= nLen;
-    }
-    const verts = [i0, i1, i2];
-    for (let e = 0; e < 3; e++) {
-      const va = verts[e]!,
-        vb = verts[(e + 1) % 3]!,
-        ka = vKey(va),
-        kb = vKey(vb);
-      if (ka === kb) continue;
-      const ek = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`,
-        ex = edgeMap[ek];
-      if (!ex) {
-        edgeMap[ek] = {va, vb, nx, ny, nz, m: isWire ? 1 : 0};
-        if (isWire) pushEdge(va, vb);
-      } else if (!ex.m) {
-        ex.m = 1;
-        if (ex.nx * nx + ex.ny * ny + ex.nz * nz <= threshCos) pushEdge(va, vb);
-      }
-    }
-  }
-  if (!isWire) {
-    const keys = Object.keys(edgeMap);
-    for (let k = 0; k < keys.length; k++) {
-      const rec = edgeMap[keys[k]!];
-      if (rec && !rec.m) pushEdge(rec.va, rec.vb);
-    }
-  }
-  return new Float32Array(out);
-}
-
-export class WireframeGeometry extends BufferGeometry {
-  constructor(geometry?: BufferGeometry) {
-    super();
-    this.setAttribute(
-      'position',
-      new BufferAttribute(extractGeometryEdges(geometry), 3),
-    );
-    (this as any).__isSegmentPairs = true;
-  }
-}
-
-export class EdgesGeometry extends BufferGeometry {
-  constructor(geometry?: BufferGeometry, thresholdAngle = 1) {
-    super();
-    const deg = Number.isFinite(Number(thresholdAngle))
-      ? Number(thresholdAngle)
-      : 1;
-    this.setAttribute(
-      'position',
-      new BufferAttribute(extractGeometryEdges(geometry, deg), 3),
-    );
-    (this as any).__isSegmentPairs = true;
-  }
-}
+const OCTA_I = [
+  0, 2, 4, 0, 4, 3, 0, 3, 5, 0, 5, 2, 1, 2, 5, 1, 5, 3, 1, 3, 4, 1, 4, 2,
+];
 
 function buildLinePrismGeometry(
-  sourceGeo: BufferGeometry,
+  sourceGeo: RawThree.BufferGeometry,
   mode: 'strip' | 'loop' | 'segments',
   linewidth = 1,
-): BufferGeometry {
-  const outGeo = new BufferGeometry();
+): RawThree.BufferGeometry {
+  const outGeo = new RawThree.BufferGeometry();
   (outGeo as any).__baked = true;
   const posAttr = sourceGeo?.attributes?.position;
   if (!posAttr?.array || posAttr.count < 2) return outGeo;
   const pos = posAttr.array as Float32Array,
     idx = sourceGeo.index?.array,
-    effMode = (sourceGeo as any).__isSegmentPairs ? 'segments' : mode,
+    effMode =
+      (sourceGeo as any).__isSegmentPairs ||
+      sourceGeo.type === 'EdgesGeometry' ||
+      sourceGeo.type === 'WireframeGeometry'
+        ? 'segments'
+        : mode,
     count = idx ? idx.length : posAttr.count,
     segCount = Math.min(
       4096,
@@ -5408,15 +2440,15 @@ function buildLinePrismGeometry(
     }
   }
   if (positions.length > 0)
-    outGeo.setFromBuffers(positions, normals, uvs, indices);
+    (outGeo as any).setFromBuffers(positions, normals, uvs, indices);
   return outGeo;
 }
 
 function buildPointsOctahedraGeometry(
-  sourceGeo: BufferGeometry,
+  sourceGeo: RawThree.BufferGeometry,
   pointSize = 0.05,
-): BufferGeometry {
-  const outGeo = new BufferGeometry();
+): RawThree.BufferGeometry {
+  const outGeo = new RawThree.BufferGeometry();
   (outGeo as any).__baked = true;
   const posAttr = sourceGeo?.attributes?.position;
   if (!posAttr?.array || posAttr.count < 1) return outGeo;
@@ -5444,262 +2476,289 @@ function buildPointsOctahedraGeometry(
     }
     for (let t = 0; t < 24; t++) indices.push(vBase + OCTA_I[t]!);
   }
-  outGeo.setFromBuffers(positions, normals, uvs, indices);
+  (outGeo as any).setFromBuffers(positions, normals, uvs, indices);
   return outGeo;
 }
 
-export class Line extends Mesh {
-  public isLine = true;
-  protected _lineMode: 'strip' | 'loop' | 'segments' | 'points';
-  protected _sourceGeo: BufferGeometry;
+export class Line extends RawThree.Line {
+  protected _lineMode: 'strip' | 'loop' | 'segments' = 'strip';
+  protected _sourceGeo: RawThree.BufferGeometry;
 
   constructor(
-    geometry?: BufferGeometry,
-    material?: Material,
-    mode: 'strip' | 'loop' | 'segments' | 'points' = 'strip',
+    geometry?: RawThree.BufferGeometry,
+    material?: RawThree.Material | RawThree.Material[],
   ) {
-    const rawOpts = material && typeof material === 'object' ? material : {};
-    const mat =
-      material instanceof Material
-        ? material
-        : mode === 'points'
-          ? new PointsMaterial(rawOpts)
-          : new LineBasicMaterial(rawOpts);
     const srcGeo =
-      geometry instanceof BufferGeometry ? geometry : new BufferGeometry();
+      geometry instanceof RawThree.BufferGeometry
+        ? geometry
+        : new RawThree.BufferGeometry();
+    const mat =
+      material instanceof RawThree.Material || Array.isArray(material)
+        ? material
+        : new RawThree.LineBasicMaterial(
+            material && typeof material === 'object' ? (material as any) : {},
+          );
     super(srcGeo, mat);
-    this._lineMode = mode;
     this._sourceGeo = srcGeo;
-  }
-
-  public computeLineDistances(): this {
-    return this;
   }
 
   public _bakeAuthorGeometry(): void {
     if (this.geometry && !(this.geometry as any).__baked) {
       this._sourceGeo = this.geometry;
     }
-    const isPts = this._lineMode === 'points';
-    if (isPts) {
-      const colAttr = this._sourceGeo?.attributes?.color;
-      const mat0 = Array.isArray(this.material)
-        ? this.material[0]
-        : this.material;
-      if (
-        colAttr?.array &&
-        colAttr.count > 0 &&
-        mat0?.color.r === 1 &&
-        mat0.color.g === 1 &&
-        mat0.color.b === 1
-      ) {
-        const cArr = colAttr.array as Float32Array,
-          n = Math.min(colAttr.count, 64);
-        let rS = 0,
-          gS = 0,
-          bS = 0;
-        for (let i = 0; i < n; i++) {
-          rS += cArr[i * 3] || 0;
-          gS += cArr[i * 3 + 1] || 0;
-          bS += cArr[i * 3 + 2] || 0;
-        }
-        mat0.color.setRGB(rS / n, gS / n, bS / n);
-      }
+    if (
+      !(this.geometry as any)?.__baked &&
+      this._sourceGeo?.attributes?.position?.count >= 2
+    ) {
+      this.geometry = buildLinePrismGeometry(
+        this._sourceGeo,
+        this._lineMode,
+        (this.material as any)?.linewidth ?? 1,
+      );
+    }
+  }
+}
+
+export class LineLoop extends RawThree.LineLoop {
+  protected _sourceGeo: RawThree.BufferGeometry;
+
+  constructor(
+    geometry?: RawThree.BufferGeometry,
+    material?: RawThree.Material | RawThree.Material[],
+  ) {
+    const srcGeo =
+      geometry instanceof RawThree.BufferGeometry
+        ? geometry
+        : new RawThree.BufferGeometry();
+    const mat =
+      material instanceof RawThree.Material || Array.isArray(material)
+        ? material
+        : new RawThree.LineBasicMaterial(
+            material && typeof material === 'object' ? (material as any) : {},
+          );
+    super(srcGeo, mat);
+    this._sourceGeo = srcGeo;
+  }
+
+  public _bakeAuthorGeometry(): void {
+    if (this.geometry && !(this.geometry as any).__baked) {
+      this._sourceGeo = this.geometry;
     }
     if (
       !(this.geometry as any)?.__baked &&
-      this._sourceGeo?.attributes?.position?.count >= (isPts ? 1 : 2)
+      this._sourceGeo?.attributes?.position?.count >= 2
     ) {
-      this.geometry = isPts
-        ? buildPointsOctahedraGeometry(
-            this._sourceGeo,
-            (this.material as any)?.size ?? 0.05,
-          )
-        : buildLinePrismGeometry(
-            this._sourceGeo,
-            this._lineMode as 'strip' | 'loop' | 'segments',
-            (this.material as any)?.linewidth ?? 1,
-          );
+      this.geometry = buildLinePrismGeometry(
+        this._sourceGeo,
+        'loop',
+        (this.material as any)?.linewidth ?? 1,
+      );
     }
   }
 }
 
-export class LineLoop extends Line {
-  public isLineLoop = true;
-  constructor(geometry?: BufferGeometry, material?: Material) {
-    super(geometry, material, 'loop');
-  }
-}
+export class LineSegments extends RawThree.LineSegments {
+  protected _sourceGeo: RawThree.BufferGeometry;
 
-export class LineSegments extends Line {
-  public isLineSegments = true;
-  constructor(geometry?: BufferGeometry, material?: Material) {
-    super(geometry, material, 'segments');
-  }
-}
-
-export class Points extends Line {
-  public isPoints = true;
-  constructor(geometry?: BufferGeometry, material?: Material) {
-    super(geometry, material, 'points');
-  }
-}
-
-export class SpotLight extends PointLight {
-  public target: Object3D = new Object3D();
-  public angle: number;
-  public penumbra: number;
   constructor(
-    color?: any,
-    intensity?: number,
-    distance = 0,
-    angle = Math.PI / 3,
-    penumbra = 0,
-    decay = 2,
+    geometry?: RawThree.BufferGeometry,
+    material?: RawThree.Material | RawThree.Material[],
   ) {
-    super(color, intensity, distance, decay);
-    this.type = 'spot';
-    const rawAngle = Number(angle);
-    this.angle = Number.isFinite(rawAngle)
-      ? Math.max(0.01, Math.min(Math.PI / 2, rawAngle))
-      : Math.PI / 3;
-    const rawPen = Number(penumbra);
-    this.penumbra = Number.isFinite(rawPen)
-      ? Math.max(0, Math.min(1, rawPen))
-      : 0;
+    const srcGeo =
+      geometry instanceof RawThree.BufferGeometry
+        ? geometry
+        : new RawThree.BufferGeometry();
+    const mat =
+      material instanceof RawThree.Material || Array.isArray(material)
+        ? material
+        : new RawThree.LineBasicMaterial(
+            material && typeof material === 'object' ? (material as any) : {},
+          );
+    super(srcGeo, mat);
+    this._sourceGeo = srcGeo;
+  }
+
+  public _bakeAuthorGeometry(): void {
+    if (this.geometry && !(this.geometry as any).__baked) {
+      this._sourceGeo = this.geometry;
+    }
+    if (
+      !(this.geometry as any)?.__baked &&
+      this._sourceGeo?.attributes?.position?.count >= 2
+    ) {
+      this.geometry = buildLinePrismGeometry(
+        this._sourceGeo,
+        'segments',
+        (this.material as any)?.linewidth ?? 1,
+      );
+    }
   }
 }
 
-export class HemisphereLight extends Light {
-  public groundColor: Color;
-  constructor(skyColor?: any, groundColor?: any, intensity?: number) {
-    super(skyColor, intensity);
-    this.type = 'hemisphere';
-    this.groundColor = new Color(groundColor ?? 0x444444);
-    this.position.set(0, 1, 0);
+export class Points extends RawThree.Points {
+  protected _sourceGeo: RawThree.BufferGeometry;
+
+  constructor(
+    geometry?: RawThree.BufferGeometry,
+    material?: RawThree.Material | RawThree.Material[],
+  ) {
+    const srcGeo =
+      geometry instanceof RawThree.BufferGeometry
+        ? geometry
+        : new RawThree.BufferGeometry();
+    const mat =
+      material instanceof RawThree.Material || Array.isArray(material)
+        ? material
+        : new RawThree.PointsMaterial(
+            material && typeof material === 'object' ? (material as any) : {},
+          );
+    super(srcGeo, mat);
+    this._sourceGeo = srcGeo;
+  }
+
+  public _bakeAuthorGeometry(): void {
+    if (this.geometry && !(this.geometry as any).__baked) {
+      this._sourceGeo = this.geometry;
+    }
+    const colAttr = this._sourceGeo?.attributes?.color;
+    const mat0 = (
+      Array.isArray(this.material) ? this.material[0] : this.material
+    ) as any;
+    if (
+      colAttr?.array &&
+      colAttr.count > 0 &&
+      mat0?.color?.r === 1 &&
+      mat0.color.g === 1 &&
+      mat0.color.b === 1
+    ) {
+      const cArr = colAttr.array as Float32Array,
+        n = Math.min(colAttr.count, 64);
+      let rS = 0,
+        gS = 0,
+        bS = 0;
+      for (let i = 0; i < n; i++) {
+        rS += cArr[i * 3] || 0;
+        gS += cArr[i * 3 + 1] || 0;
+        bS += cArr[i * 3 + 2] || 0;
+      }
+      mat0.color.setRGB(rS / n, gS / n, bS / n);
+    }
+    if (
+      !(this.geometry as any)?.__baked &&
+      this._sourceGeo?.attributes?.position?.count >= 1
+    ) {
+      this.geometry = buildPointsOctahedraGeometry(
+        this._sourceGeo,
+        (this.material as any)?.size ?? 0.05,
+      );
+    }
   }
 }
 
-export class RectAreaLight extends AmbientLight {
-  constructor(color?: any, intensity?: number) {
+export class RectAreaLight extends RawThree.RectAreaLight {
+  constructor(
+    color?: RawThree.ColorRepresentation,
+    intensity?: number,
+    width?: number,
+    height?: number,
+  ) {
+    super(color, intensity, width, height);
     warnUnsupported('RectAreaLight', 'AmbientLight');
-    super(color, intensity);
+    recordAuthorDiagnostic({
+      code: 'TL114',
+      severity: 'warning',
+      symbol: 'RectAreaLight',
+      message:
+        'THREE.RectAreaLight is not in glTF KHR_lights_punctual and degrades to ambient lighting.',
+      hint: 'Use THREE.DirectionalLight, THREE.SpotLight, THREE.PointLight, or an emissive MeshStandardMaterial panel.',
+    });
   }
 }
 
-const threeExports: Record<string, any> = {
-  Vector2,
-  Vector3,
-  Vector4,
-  Euler,
-  Quaternion,
-  Matrix4,
-  Matrix3,
-  Color,
+// =========================================================================
+// 5. Strict Diagnostic THREE Namespace (Real Three.js r161 + Plugins)
+// =========================================================================
+
+// Plugin extensions that intentionally replace raw Three.js r161/r171 classes
+// when installed (headless virtual CanvasTexture, glTF/USDZ billboard Sprite,
+// ANDROID_xr_scenecore LOD, cycle-safe Box3/Sphere, CAD Path/Shape/Extrude).
+// Kept out of the frozen `threeExports` target in `overridableDefaults` so
+// `Object.freeze(threeExports)` satisfies `Object.isFrozen(THREE) === true`
+// without violating ECMAScript Proxy invariants when plugins override them.
+const PLUGIN_OVERRIDE_KEYS = new Set<string>([
+  'Box3',
+  'Sphere',
+  'CanvasTexture',
+  'Sprite',
+  'SpriteMaterial',
+  'LOD',
+  'Path',
+  'Shape',
+  'ShapeGeometry',
+  'ExtrudeGeometry',
+  'GridHelper',
+  'AxesHelper',
+  'ArrowHelper',
+  'Box3Helper',
+  'BoxHelper',
+]);
+
+// Freeze pure-JS 2D curve prototypes against sandbox prototype pollution.
+for (const curveCtor of [
+  RawThree.LineCurve,
+  RawThree.QuadraticBezierCurve,
+  RawThree.CubicBezierCurve,
+  RawThree.SplineCurve,
+  RawThree.EllipseCurve,
+  RawThree.ArcCurve,
+  RawThree.CurvePath,
+]) {
+  try {
+    Object.freeze(curveCtor.prototype);
+  } catch {}
+}
+
+const allThreeExports: Record<string, any> = {
+  ...RawThree,
   MathUtils,
-  BufferAttribute,
-  Float32BufferAttribute,
-  Uint16BufferAttribute,
-  Uint32BufferAttribute,
-  BufferGeometry,
-  BoxGeometry,
-  PlaneGeometry,
-  SphereGeometry,
-  CylinderGeometry,
-  ConeGeometry,
-  TorusGeometry,
-  TorusKnotGeometry,
-  Curve: Curve3,
   Curve3,
-  LineCurve3,
-  QuadraticBezierCurve3,
-  CubicBezierCurve3,
-  CatmullRomCurve3,
-  LatheGeometry,
-  TubeGeometry,
-  PolyhedronGeometry,
-  IcosahedronGeometry,
-  OctahedronGeometry,
-  DodecahedronGeometry,
-  TetrahedronGeometry,
-  CapsuleGeometry,
-  RingGeometry,
-  CircleGeometry,
-  WireframeGeometry,
-  EdgesGeometry,
-  FrontSide: 0,
-  BackSide: 1,
-  DoubleSide: 2,
-  NoBlending: 0,
-  NormalBlending: 1,
-  AdditiveBlending: 2,
-  MultiplyBlending: 4,
-  RepeatWrapping: 1000,
-  ClampToEdgeWrapping: 1001,
-  MirroredRepeatWrapping: 1002,
-  NearestFilter: 1003,
-  NearestMipmapNearestFilter: 1004,
-  NearestMipmapLinearFilter: 1005,
-  LinearFilter: 1006,
-  LinearMipmapNearestFilter: 1007,
-  LinearMipmapLinearFilter: 1008,
-  UnsignedByteType: 1009,
-  ByteType: 1010,
-  ShortType: 1011,
-  UnsignedShortType: 1012,
-  IntType: 1013,
-  UnsignedIntType: 1014,
-  FloatType: 1015,
-  HalfFloatType: 1016,
-  AlphaFormat: 1021,
-  RGBFormat: 1022,
-  RGBAFormat: 1023,
-  LuminanceFormat: 1024,
-  LuminanceAlphaFormat: 1025,
-  RedFormat: 1028,
-  RGFormat: 1030,
-  NoColorSpace: '',
-  SRGBColorSpace: 'srgb',
-  LinearSRGBColorSpace: 'srgb-linear',
-  StaticDrawUsage: 35044,
-  DynamicDrawUsage: 35048,
-  ACESFilmicToneMapping: 4,
-  BasicShadowMap: 0,
-  PCFShadowMap: 1,
-  PCFSoftShadowMap: 2,
-  VSMShadowMap: 3,
-  Texture,
-  DataTexture,
-  TextureLoader,
-  Material,
-  MeshStandardMaterial,
-  MeshBasicMaterial,
-  MeshLambertMaterial,
-  MeshPhongMaterial,
-  MeshPhysicalMaterial,
-  PointsMaterial,
-  LineBasicMaterial,
-  LineDashedMaterial,
-  ShaderMaterial,
-  RawShaderMaterial,
-  Object3D,
-  Group,
-  Mesh,
-  InstancedMesh,
+  BufferAttribute: SafeBufferAttribute,
+  Float32BufferAttribute: SafeFloat32BufferAttribute,
+  Uint16BufferAttribute: SafeUint16BufferAttribute,
+  Uint32BufferAttribute: SafeUint32BufferAttribute,
+  BoxGeometry: SafeBoxGeometry,
+  PlaneGeometry: SafePlaneGeometry,
+  SphereGeometry: SafeSphereGeometry,
+  CylinderGeometry: SafeCylinderGeometry,
+  ConeGeometry: SafeConeGeometry,
+  TorusGeometry: SafeTorusGeometry,
+  TorusKnotGeometry: SafeTorusKnotGeometry,
+  LatheGeometry: SafeLatheGeometry,
+  TubeGeometry: SafeTubeGeometry,
+  ExtrudeGeometry: SafeExtrudeGeometry,
+  PolyhedronGeometry: SafePolyhedronGeometry,
+  PolyhedronFallbackGeometry: SafePolyhedronGeometry,
+  TetrahedronGeometry: SafeTetrahedronGeometry,
+  OctahedronGeometry: SafeOctahedronGeometry,
+  DodecahedronGeometry: SafeDodecahedronGeometry,
+  IcosahedronGeometry: SafeIcosahedronGeometry,
+  CapsuleGeometry: SafeCapsuleGeometry,
+  RingGeometry: SafeRingGeometry,
+  CircleGeometry: SafeCircleGeometry,
+  Texture: SafeTexture,
+  DataTexture: SafeDataTexture,
+  TextureLoader: SafeTextureLoader,
+  MeshStandardMaterial: SafeMeshStandardMaterial,
+  MeshPhysicalMaterial: SafeMeshPhysicalMaterial,
+  ShaderMaterial: SafeShaderMaterial,
+  RawShaderMaterial: SafeRawShaderMaterial,
+  InstancedMesh: SafeInstancedMesh,
   Line,
   LineLoop,
   LineSegments,
   Points,
-  LightShadow,
-  Light,
-  AmbientLight,
-  DirectionalLight,
-  PointLight,
-  SpotLight,
-  HemisphereLight,
   RectAreaLight,
-  Camera,
-  PerspectiveCamera,
+  PerspectiveCamera: SafePerspectiveCamera,
   Scene,
   WebGLRenderer,
   Clock,
@@ -5724,32 +2783,109 @@ const threeExports: Record<string, any> = {
   warnUnsupported,
   getAuthorWarnings,
   clearAuthorWarnings,
+  getAuthorDiagnostics,
+  clearAuthorDiagnostics,
+  ThreeLiveUnsupportedAPIError,
 };
+
+const threeExports: Record<string, any> = Object.create(null);
+const overridableDefaults: Record<string, any> = Object.create(null);
+for (const key of Object.keys(allThreeExports)) {
+  if (PLUGIN_OVERRIDE_KEYS.has(key)) {
+    overridableDefaults[key] = allThreeExports[key];
+  } else {
+    threeExports[key] = allThreeExports[key];
+  }
+}
 
 Object.freeze(SceneQuotaValidator);
 Object.freeze(SceneQuotaValidator.prototype);
 Object.freeze(Scene.prototype);
+Object.freeze(overridableDefaults);
 Object.freeze(threeExports);
+
+const REFLECTION_PROPS = new Set<string>([
+  'then',
+  '__esModule',
+  'default',
+  'toJSON',
+  'valueOf',
+  'toString',
+  'inspect',
+  '$$typeof',
+  'constructor',
+  'prototype',
+  '__proto__',
+]);
+
+const unsupportedApiStubCache = new Map<string, unknown>();
+
+function getUnsupportedApiStub(symbol: string, hint: string): unknown {
+  const cached = unsupportedApiStubCache.get(symbol);
+  if (cached) return cached;
+  const Stub = function UnsupportedThreeAPI(this: unknown) {
+    const message = `THREE.${symbol} is browser/renderer-only and unsupported in the Three-Live headless compiler.`;
+    recordAuthorDiagnostic({
+      code: 'TL111',
+      severity: 'error',
+      symbol,
+      message,
+      hint,
+    });
+    throw new ThreeLiveUnsupportedAPIError('TL111', message, hint, symbol);
+  };
+  try {
+    Object.defineProperty(Stub, 'name', {value: symbol, configurable: true});
+  } catch {}
+  unsupportedApiStubCache.set(symbol, Stub);
+  return Stub;
+}
 
 export const THREE: any = new Proxy(threeExports, {
   get: (target, prop) => {
-    if (prop in target) return (target as Record<PropertyKey, unknown>)[prop];
+    if (typeof prop === 'symbol') {
+      return (target as Record<PropertyKey, unknown>)[prop];
+    }
+    if (REFLECTION_PROPS.has(prop) || prop.startsWith('__')) {
+      return undefined;
+    }
     const ext = getSharedRegistry().authorNamespace;
-    if (ext && typeof prop === 'string' && prop in ext) {
+    if (PLUGIN_OVERRIDE_KEYS.has(prop)) {
+      if (ext && prop in ext) return ext[prop];
+      if (prop in overridableDefaults) return overridableDefaults[prop];
+    }
+    if (prop in target) return (target as Record<PropertyKey, unknown>)[prop];
+    if (ext && prop in ext) {
       return ext[prop];
     }
-    if (
-      typeof prop === 'string' &&
-      prop !== 'then' &&
-      prop !== 'toJSON' &&
-      !prop.startsWith('__')
-    ) {
-      warnUnsupported(`THREE.${prop}`, 'no-op proxy');
+    const browserHint = UNSUPPORTED_BROWSER_APIS[prop];
+    if (browserHint) {
+      return getUnsupportedApiStub(prop, browserHint);
     }
-    return noopProxy;
+    const allKeys = ext
+      ? [
+          ...Object.keys(target),
+          ...Object.keys(overridableDefaults),
+          ...Object.keys(ext),
+        ]
+      : [...Object.keys(target), ...Object.keys(overridableDefaults)];
+    const suggestion = suggestClosestSymbol(prop, allKeys);
+    const hint = suggestion
+      ? `Did you mean THREE.${suggestion}?`
+      : 'Check the Three.js r171 headless API or Three-Live plugin documentation.';
+    const message = `Unknown Three.js symbol 'THREE.${prop}'.`;
+    recordAuthorDiagnostic({
+      code: 'TL110',
+      severity: 'error',
+      symbol: prop,
+      message,
+      hint,
+    });
+    throw new ThreeLiveUnsupportedAPIError('TL110', message, hint, prop);
   },
   has: (target, prop) => {
     if (prop in target) return true;
+    if (typeof prop === 'string' && prop in overridableDefaults) return true;
     const ext = getSharedRegistry().authorNamespace;
     return Boolean(ext && typeof prop === 'string' && prop in ext);
   },
@@ -5864,26 +3000,38 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
   }
   if (typeof globalRoot.document === 'undefined') {
     globalRoot.document = {
-      createElement: () => ({
-        getContext: () => noopProxy,
-        style: {},
-        addEventListener: () => {},
-      }),
+      createElement: (tag?: string) => {
+        if (
+          typeof tag === 'string' &&
+          tag.toLowerCase() === 'canvas' &&
+          typeof getSharedRegistry().createCanvas === 'function'
+        ) {
+          return getSharedRegistry().createCanvas!();
+        }
+        return {
+          getContext: () => null,
+          style: {},
+          addEventListener: () => {},
+        };
+      },
       body: {appendChild: () => {}, style: {}},
       addEventListener: () => {},
     };
   }
   const resetSceneFn = function (): void {
     clearAuthorWarnings();
-    _mathSeed = 1234567;
+    // Reset Mulberry32 seed inside Three.js MathUtils.seededRandom cleanly.
+    MathUtils.seededRandom(1234567 - 0x6d2b79f5);
     delete globalRoot.__three_live_sim_time_ms__;
     delete globalRoot.__three_live_raf_cb__;
     delete globalRoot.__three_live_in_step__;
     delete globalRoot.__three_live_interactivity_fired__;
+    delete globalRoot.__three_live_captured_scene__;
+    delete globalRoot.__three_live_captured_camera__;
     delete globalRoot.animate;
     delete globalRoot.__three_live_animate_takes_dt__;
     defaultScene = new Scene();
-    defaultCamera = new PerspectiveCamera(45, 1, 0.1, 1000);
+    defaultCamera = new SafePerspectiveCamera(45, 1, 0.1, 1000);
     defaultCamera.position.set(0, 2, 5);
     globalRoot.scene = defaultScene;
     globalRoot.camera = defaultCamera;
@@ -6047,35 +3195,47 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     const materials: any[] = [];
     const lights: any[] = [];
 
-    const materialRefs: Material[] = [];
-    function getMaterialIndex(mat: Material | null): number | null {
+    const materialRefs: RawThree.Material[] = [];
+    function getMaterialIndex(mat: RawThree.Material | null): number | null {
       if (!mat) return null;
       let idx = materialRefs.indexOf(mat);
       if (idx === -1) {
         materialRefs.push(mat);
+        const m = mat as any;
         const tUri = (t: unknown): string => {
           if (!t) return '';
           if (typeof t === 'string') return t;
-          const r = t as {source?: unknown; image?: unknown};
-          return typeof r.source === 'string' && r.source
-            ? r.source
-            : typeof r.image === 'string'
-              ? r.image
-              : '';
+          const r = t as {
+            source?: unknown;
+            image?: any;
+            userData?: {sourceUri?: unknown};
+          };
+          if (typeof r.userData?.sourceUri === 'string' && r.userData.sourceUri) {
+            return r.userData.sourceUri;
+          }
+          if (typeof r.source === 'string' && r.source) return r.source;
+          if (typeof r.image === 'string' && r.image) return r.image;
+          if (r.image && typeof r.image.toDataURL === 'function') {
+            try {
+              const d = r.image.toDataURL('image/png');
+              if (typeof d === 'string' && d.startsWith('data:')) return d;
+            } catch {}
+          }
+          return '';
         };
-        const mapUrl = tUri(mat.map);
-        const pk = (mat as any)._packPbr?.() as
+        const mapUrl = tUri(m.map);
+        const pk = m._packPbr?.() as
           | {mrUri?: string; normUri?: string; normScale?: number}
           | undefined;
-        const mrUri = pk?.mrUri || tUri(mat.roughnessMap || mat.metalnessMap);
-        const normUri = pk?.normUri || tUri(mat.normalMap);
-        const rawNs = mat.normalScale as unknown;
+        const mrUri = pk?.mrUri || tUri(m.roughnessMap || m.metalnessMap);
+        const normUri = pk?.normUri || tUri(m.normalMap);
+        const rawNs = m.normalScale as unknown;
         const nsRaw =
           typeof rawNs === 'number'
             ? rawNs
             : rawNs && typeof rawNs === 'object'
-              ? (Number((rawNs as Vector2).x ?? 1) +
-                  Number((rawNs as Vector2).y ?? 1)) *
+              ? (Number((rawNs as RawThree.Vector2).x ?? 1) +
+                  Number((rawNs as RawThree.Vector2).y ?? 1)) *
                 0.5
               : 1;
         const normScale = pk?.normUri
@@ -6083,20 +3243,22 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           : Number.isFinite(nsRaw)
             ? Math.max(0, nsRaw)
             : 1;
-        const aoUri = tUri(mat.aoMap);
-        const aoRaw = Number(mat.aoMapIntensity);
+        const aoUri = tUri(m.aoMap);
+        const aoRaw = Number(m.aoMapIntensity);
         const aoStrength = Number.isFinite(aoRaw)
           ? Math.max(0, Math.min(1, aoRaw))
           : 1;
-        const emUri = tUri(mat.emissiveMap);
-        const ei = Number.isFinite(mat.emissiveIntensity)
-          ? Math.max(0, mat.emissiveIntensity)
+        const emUri = tUri(m.emissiveMap);
+        const ei = Number.isFinite(m.emissiveIntensity)
+          ? Math.max(0, m.emissiveIntensity)
           : 1;
-        const hasEm =
-          mat.emissive.r > 0 || mat.emissive.g > 0 || mat.emissive.b > 0;
+        const emR = m.emissive?.r ?? 0;
+        const emG = m.emissive?.g ?? 0;
+        const emB = m.emissive?.b ?? 0;
+        const hasEm = emR > 0 || emG > 0 || emB > 0;
         const emFactor: [number, number, number] = hasEm
-          ? [mat.emissive.r * ei, mat.emissive.g * ei, mat.emissive.b * ei]
-          : emUri && !mat._em
+          ? [emR * ei, emG * ei, emB * ei]
+          : emUri && !m._em
             ? [ei, ei, ei]
             : [0, 0, 0];
         const tslGraph = (
@@ -6105,18 +3267,18 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         materials.push({
           name: mat.name || `Material_${materials.length}`,
           base_color: [
-            mat.color.r,
-            mat.color.g,
-            mat.color.b,
-            mat.opacity !== undefined ? mat.opacity : 1.0,
+            m.color?.r ?? 1,
+            m.color?.g ?? 1,
+            m.color?.b ?? 1,
+            m.opacity !== undefined ? m.opacity : 1.0,
           ],
-          metallic: mat.metalness !== undefined ? mat.metalness : 0.0,
-          roughness: mat.roughness !== undefined ? mat.roughness : 0.5,
+          metallic: m.metalness !== undefined ? m.metalness : 0.0,
+          roughness: m.roughness !== undefined ? m.roughness : 0.5,
           double_sided:
-            mat.side !== undefined
-              ? mat.side === 2
-              : Boolean(mat.doubleSided ?? true),
-          alpha_blend: Boolean(mat.transparent || (mat.opacity ?? 1) < 1),
+            m.side !== undefined
+              ? m.side === 2
+              : Boolean(m.doubleSided ?? true),
+          alpha_blend: Boolean(m.transparent || (m.opacity ?? 1) < 1),
           base_color_texture: mapUrl || null,
           metallic_roughness_texture: mrUri || null,
           normal_texture: normUri || null,
@@ -6125,11 +3287,11 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           emissive_texture: emUri || null,
           occlusion_texture: aoUri || null,
           occlusion_strength: aoStrength,
-          clearcoat: mat.clearcoat || 0.0,
-          clearcoat_roughness: mat.clearcoatRoughness || 0.0,
-          transmission: mat.transmission || 0.0,
-          ior: mat.ior !== undefined ? mat.ior : 1.5,
-          thickness: mat.thickness || 0.0,
+          clearcoat: m.clearcoat || 0.0,
+          clearcoat_roughness: m.clearcoatRoughness || 0.0,
+          transmission: m.transmission || 0.0,
+          ior: m.ior !== undefined ? m.ior : 1.5,
+          thickness: m.thickness || 0.0,
           tsl_json: tslGraph ? JSON.stringify(tslGraph) : null,
         });
         idx = materials.length - 1;
@@ -6183,7 +3345,10 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     /** Per-node `userData.interactivity`, kept off `rawNodes` (read by Rust). */
     const nodeInteractivity: unknown[] = [];
     let anyNodeInteractivity = false;
-    const activeScene = globalRoot.scene || defaultScene;
+    const activeScene =
+      globalRoot.__three_live_captured_scene__ ||
+      globalRoot.scene ||
+      defaultScene;
     const sceneWorld = new Matrix4().compose(
       {
         x: fin(activeScene.position?.x, 0),
@@ -6416,7 +3581,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
                 variantWantsVertexColors ||
                 !m ||
                 m.vertexColors === true ||
-                (m.vertexColors !== false &&
+                (!m._vcExplicitFalse &&
                   !m.map &&
                   (!m.color ||
                     ((m.color.r ?? 1) >= 0.999 &&
@@ -6497,11 +3662,15 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         scale,
         mesh: meshIdx,
         visible: node.visible !== false,
-        ...(node instanceof Light || (!node._castShdSet && !node._recvShdSet)
+        ...(node instanceof Light ||
+        (!node.castShadow &&
+          !node.receiveShadow &&
+          !(node as any)._castShdSet &&
+          !(node as any)._recvShdSet)
           ? {}
           : {
               cast_shadow: Boolean(node.castShadow),
-              receive_shadow: node._recvShdSet
+              receive_shadow: (node as any)._recvShdSet
                 ? Boolean(node.receiveShadow)
                 : Boolean(node.receiveShadow || node.castShadow),
             }),
@@ -6535,8 +3704,30 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         const px = fin(e[12], 0);
         const py = fin(e[13], 0);
         const pz = fin(e[14], 0);
+        const normalizedLightType = (node as any).isDirectionalLight
+          ? 'directional'
+          : (node as any).isSpotLight
+            ? 'spot'
+            : (node as any).isPointLight
+              ? 'point'
+              : (node as any).isHemisphereLight
+                ? 'hemisphere'
+                : (node as any).isAmbientLight || (node as any).isRectAreaLight
+                  ? 'ambient'
+                  : node.type === 'DirectionalLight'
+                    ? 'directional'
+                    : node.type === 'SpotLight'
+                      ? 'spot'
+                      : node.type === 'PointLight'
+                        ? 'point'
+                        : node.type === 'HemisphereLight'
+                          ? 'hemisphere'
+                          : node.type === 'AmbientLight' ||
+                              node.type === 'RectAreaLight'
+                            ? 'ambient'
+                            : node.type;
         const lightEntry: Record<string, any> = {
-          light_type: node.type,
+          light_type: normalizedLightType,
           color: [node.color.r, node.color.g, node.color.b],
           intensity: node.intensity,
           position: [px, py, pz],
@@ -6608,11 +3799,11 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         }
         if (
           node.castShadow &&
-          (node.type === 'directional' ||
-            node.type === 'spot' ||
-            node.type === 'point')
+          (normalizedLightType === 'directional' ||
+            normalizedLightType === 'spot' ||
+            normalizedLightType === 'point')
         ) {
-          const sh = node.shadow;
+          const sh = node.shadow as any;
           const ms = Math.max(
             256,
             Math.min(
@@ -6638,20 +3829,51 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     }
 
     const diagnostics: SchemaDiagnostic[] = [];
+    const seenDiagKeys = new Set<string>();
     const pushDiag = (
       code: string,
       message: string,
       hint: string,
       node?: string,
-      severity: 'warning' | 'info' = 'warning',
+      severity: 'error' | 'warning' | 'info' = 'warning',
     ) => {
+      const k = `${code}|${node ?? ''}|${message}`;
+      if (seenDiagKeys.has(k)) return;
+      seenDiagKeys.add(k);
       diagnostics.push(
         node
           ? {code, severity, node, message, hint}
           : {code, severity, message, hint},
       );
     };
+    const seenAuthorDiagSymbols = new Set<string>();
+    for (const d of getAuthorDiagnostics()) {
+      seenAuthorDiagSymbols.add(`${d.code}|${d.symbol ?? ''}`);
+      pushDiag(
+        d.code,
+        d.message,
+        d.hint ?? '',
+        d.nodeName,
+        d.severity === 'error' ? 'error' : 'warning',
+      );
+    }
+    for (const d of auditSceneForLowering(activeScene)) {
+      if (seenAuthorDiagSymbols.has(`${d.code}|${d.symbol ?? ''}`)) continue;
+      pushDiag(
+        d.code,
+        d.message,
+        d.hint ?? '',
+        d.nodeName,
+        d.severity === 'error' ? 'error' : 'warning',
+      );
+    }
     for (const message of getAuthorWarnings()) {
+      if (
+        message.includes('RectAreaLight') &&
+        seenAuthorDiagSymbols.has('TL114|RectAreaLight')
+      ) {
+        continue;
+      }
       const tslTag = /\[(TL50[1-4])\]/.exec(message);
       const [code, hint] = tslTag
         ? [
@@ -6961,7 +4183,10 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
       );
     }
 
-    const activeCam = globalRoot.camera || defaultCamera;
+    const activeCam =
+      globalRoot.__three_live_captured_camera__ ||
+      globalRoot.camera ||
+      defaultCamera;
     return {
       meshes: rawMeshes,
       nodes: rawNodes,

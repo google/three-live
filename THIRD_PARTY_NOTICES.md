@@ -4,7 +4,7 @@ This project bundles or depends on the following open-source software:
 
 ---
 
-## Three.js (`r161` / `0.161.0`)
+## Three.js (`r171` / `0.171.0`)
 
 - **Project:** https://threejs.org / https://github.com/mrdoob/three.js
 - **License:** MIT License

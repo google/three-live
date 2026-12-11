@@ -18,6 +18,7 @@
  *    while emitting `TL111` errors on genuinely unsupported renderer methods.
  */
 
+import {encodeRgbaToPngDataUri, PNG_MAX_TEXTURE_DIM} from './png-encode';
 import {
   DiagnosticRawShaderMaterial,
   DiagnosticShaderMaterial,
@@ -166,22 +167,35 @@ export class SafeUint32BufferAttribute extends RawThree.Uint32BufferAttribute {
  */
 export function populateGeometryFromBuffers(
   geo: RawThree.BufferGeometry,
-  positions: Float32Array,
-  normals?: Float32Array | null,
-  uvs?: Float32Array | null,
-  indices?: Uint16Array | Uint32Array | null,
+  positions: ArrayLike<number>,
+  normals?: ArrayLike<number> | null,
+  uvs?: ArrayLike<number> | null,
+  indices?: ArrayLike<number> | null,
 ): RawThree.BufferGeometry {
-  assertVertexBudget(Math.floor(positions.length / 3), 'BufferGeometry');
-  geo.setAttribute('position', new RawThree.BufferAttribute(positions, 3));
+  const toF32 = (arr: ArrayLike<number>): Float32Array => {
+    if (arr instanceof Float32Array) return arr;
+    if (Array.isArray(arr)) {
+      const fn = getNativeHook('__three_live_native_f32_array__');
+      if (fn) return fn(arr);
+    }
+    return new Float32Array(arr);
+  };
+  const posF32 = toF32(positions);
+  assertVertexBudget(Math.floor(posF32.length / 3), 'BufferGeometry');
+  geo.setAttribute('position', new RawThree.BufferAttribute(posF32, 3));
   if (normals && normals.length > 0) {
-    geo.setAttribute('normal', new RawThree.BufferAttribute(normals, 3));
+    geo.setAttribute('normal', new RawThree.BufferAttribute(toF32(normals), 3));
   }
   if (uvs && uvs.length > 0) {
-    geo.setAttribute('uv', new RawThree.BufferAttribute(uvs, 2));
+    geo.setAttribute('uv', new RawThree.BufferAttribute(toF32(uvs), 2));
   }
   if (indices && indices.length > 0) {
     assertIndexBudget(indices.length, 'BufferGeometry');
-    geo.setIndex(new RawThree.BufferAttribute(indices, 1));
+    if (indices instanceof Uint16Array || indices instanceof Uint32Array) {
+      geo.setIndex(new RawThree.BufferAttribute(indices, 1));
+    } else {
+      geo.setIndex(Array.from(indices));
+    }
   }
   return geo;
 }
@@ -203,10 +217,10 @@ export function installBufferGeometryGuards(): void {
   const origComputeVertexNormals = proto.computeVertexNormals;
 
   proto.setFromBuffers = function setFromBuffers(
-    positions: Float32Array,
-    normals?: Float32Array | null,
-    uvs?: Float32Array | null,
-    indices?: Uint16Array | Uint32Array | null,
+    positions: ArrayLike<number>,
+    normals?: ArrayLike<number> | null,
+    uvs?: ArrayLike<number> | null,
+    indices?: ArrayLike<number> | null,
   ) {
     return populateGeometryFromBuffers(this, positions, normals, uvs, indices);
   };
@@ -233,6 +247,10 @@ export function installBufferGeometryGuards(): void {
       if (typeof len === 'number') {
         assertIndexBudget(len, 'BufferGeometry.setIndex');
       }
+      return origSetIndex.call(
+        this,
+        new RawThree.BufferAttribute(index as Uint16Array | Uint32Array, 1),
+      );
     } else if (index && typeof index.count === 'number') {
       assertIndexBudget(index.count, 'BufferGeometry.setIndex');
     }
@@ -253,6 +271,23 @@ export function installBufferGeometryGuards(): void {
     }
     return origComputeVertexNormals.call(this);
   };
+
+  const attrProto = RawThree.BufferAttribute.prototype as any;
+  if (!attrProto.__threeLiveItemSizeGuard) {
+    attrProto.__threeLiveItemSizeGuard = true;
+    const origGetY = attrProto.getY;
+    const origGetZ = attrProto.getZ;
+    const origGetW = attrProto.getW;
+    attrProto.getY = function safeGetY(index: number) {
+      return this.itemSize < 2 ? 0 : origGetY.call(this, index);
+    };
+    attrProto.getZ = function safeGetZ(index: number) {
+      return this.itemSize < 3 ? 0 : origGetZ.call(this, index);
+    };
+    attrProto.getW = function safeGetW(index: number) {
+      return this.itemSize < 4 ? 0 : origGetW.call(this, index);
+    };
+  }
 }
 
 function setBoxMaterialGroups(geo: RawThree.BufferGeometry): void {
@@ -474,8 +509,9 @@ export class SafeCylinderGeometry extends RawThree.CylinderGeometry {
         ? getNativeHook('__three_live_native_cylinder__')
         : null;
     if (nativeFn) {
+      const effRs = Math.min(2048, rs);
       super(radiusTop, radiusBottom, height, 3, 1, true);
-      const native = nativeFn(radiusTop, radiusBottom, height, rs);
+      const native = nativeFn(radiusTop, radiusBottom, height, effRs);
       populateGeometryFromBuffers(
         this,
         native.positions,
@@ -483,6 +519,13 @@ export class SafeCylinderGeometry extends RawThree.CylinderGeometry {
         native.uvs,
         native.indices,
       );
+      this.clearGroups();
+      this.addGroup(0, effRs * 6, 0);
+      if (radiusTop > 0) this.addGroup(effRs * 6, effRs * 3, 1);
+      if (radiusBottom > 0) {
+        const botStart = radiusTop > 0 ? effRs * 9 : effRs * 6;
+        this.addGroup(botStart, effRs * 3, 2);
+      }
       return;
     }
     super(
@@ -681,6 +724,338 @@ export class SafeIcosahedronGeometry extends RawThree.IcosahedronGeometry {
   }
 }
 
+export class SafeCapsuleGeometry extends RawThree.CapsuleGeometry {
+  constructor(
+    radius = 1,
+    length = 1,
+    capSegments = 4,
+    radialSegments = 8,
+  ) {
+    const cs = Math.max(1, Math.floor(capSegments));
+    const rs = Math.max(3, Math.floor(radialSegments));
+    const pts = cs * 2 + 2;
+    assertVertexBudget((rs + 1) * pts, 'CapsuleGeometry');
+    assertIndexBudget(rs * (pts - 1) * 6, 'CapsuleGeometry');
+    super(radius, length, cs, rs);
+  }
+}
+
+export class SafeRingGeometry extends RawThree.RingGeometry {
+  constructor(
+    innerRadius = 0.5,
+    outerRadius = 1,
+    thetaSegments = 32,
+    phiSegments = 1,
+    thetaStart = 0,
+    thetaLength = Math.PI * 2,
+  ) {
+    const ts = Math.max(3, Math.floor(thetaSegments));
+    const ps = Math.max(1, Math.floor(phiSegments));
+    assertVertexBudget((ts + 1) * (ps + 1), 'RingGeometry');
+    assertIndexBudget(ts * ps * 6, 'RingGeometry');
+    super(innerRadius, outerRadius, ts, ps, thetaStart, thetaLength);
+  }
+}
+
+export class SafeCircleGeometry extends RawThree.CircleGeometry {
+  constructor(
+    radius = 1,
+    segments = 32,
+    thetaStart = 0,
+    thetaLength = Math.PI * 2,
+  ) {
+    const s = Math.max(3, Math.floor(segments));
+    assertVertexBudget(s + 2, 'CircleGeometry');
+    assertIndexBudget(s * 3, 'CircleGeometry');
+    super(radius, s, thetaStart, thetaLength);
+  }
+}
+
+let object3DPatched = false;
+export function installObject3DGuards(): void {
+  if (object3DPatched) return;
+  object3DPatched = true;
+  const proto = RawThree.Object3D.prototype as any;
+  const origLookAt = proto.lookAt;
+  proto.lookAt = function guardedLookAt(x: any, y?: number, z?: number) {
+    const tx = x && typeof x === 'object' ? Number(x.x) || 0 : Number(x) || 0;
+    const ty = x && typeof x === 'object' ? Number(x.y) || 0 : Number(y) || 0;
+    const tz = x && typeof x === 'object' ? Number(x.z) || 0 : Number(z) || 0;
+    if (this.target instanceof RawThree.Vector3) {
+      this.target.set(tx, ty, tz);
+    } else if (this.target?.position instanceof RawThree.Vector3) {
+      this.target.position.set(tx, ty, tz);
+    }
+    return origLookAt.call(this, x, y, z);
+  };
+
+  // Track explicit castShadow / receiveShadow assignments so glTF lowering
+  // preserves explicit `receiveShadow = false` opt-outs on shadow casters.
+  Object.defineProperty(proto, 'castShadow', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return Boolean(this._castShdVal);
+    },
+    set(v: boolean) {
+      if (this._castShdInit) this._castShdSet = true;
+      else this._castShdInit = true;
+      this._castShdVal = Boolean(v);
+    },
+  });
+  Object.defineProperty(proto, 'receiveShadow', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return Boolean(this._recvShdVal);
+    },
+    set(v: boolean) {
+      if (this._recvShdInit) this._recvShdSet = true;
+      else this._recvShdInit = true;
+      this._recvShdVal = Boolean(v);
+    },
+  });
+
+  // Preserve Three-Live PCSS `LightShadow.lightSize` (default 0.15 m) and fix
+  // upstream Three.js `LightShadow.copy()` omitting `normalBias`.
+  const shadowProto = RawThree.LightShadow.prototype as any;
+  if (shadowProto.lightSize === undefined) {
+    shadowProto.lightSize = 0.15;
+    const origShadowCopy = shadowProto.copy;
+    shadowProto.copy = function patchedShadowCopy(source: any) {
+      origShadowCopy.call(this, source);
+      if (typeof source?.normalBias === 'number') {
+        this.normalBias = source.normalBias;
+      }
+      if (typeof source?.lightSize === 'number') {
+        this.lightSize = source.lightSize;
+      }
+      return this;
+    };
+  }
+
+  // Allow optional `target` in `Box3.getCenter()` / `Box3.getSize()` for
+  // ergonomics with Three-Live procedural scripts and legacy LLM code.
+  const box3Proto = RawThree.Box3.prototype as any;
+  if (!box3Proto.__threeLiveOptionalTargetPatched) {
+    box3Proto.__threeLiveOptionalTargetPatched = true;
+    const origGetCenter = box3Proto.getCenter;
+    const origGetSize = box3Proto.getSize;
+    box3Proto.getCenter = function patchedGetCenter(target?: RawThree.Vector3) {
+      return origGetCenter.call(this, target ?? new RawThree.Vector3());
+    };
+    box3Proto.getSize = function patchedGetSize(target?: RawThree.Vector3) {
+      return origGetSize.call(this, target ?? new RawThree.Vector3());
+    };
+  }
+
+  // Track explicit `vertexColors: false` and `emissive` across ALL Three.js
+  // Material subclasses (MeshBasicMaterial, MeshLambertMaterial, etc.) so
+  // glTF/USDZ COLOR_0 and emissive lowering match Three-Live parity rules.
+  const matProto = RawThree.Material.prototype as any;
+  if (!matProto.__threeLiveSetValuesPatched) {
+    matProto.__threeLiveSetValuesPatched = true;
+    const origSetValues = matProto.setValues;
+    matProto.setValues = function patchedSetValues(values: any) {
+      if (values && typeof values === 'object') {
+        if (values.vertexColors === false) this._vcExplicitFalse = true;
+        else if (values.vertexColors === true) this._vcExplicitFalse = false;
+        if (values.emissive !== undefined) this._em = true;
+      }
+      return origSetValues.call(this, values);
+    };
+  }
+}
+
+/**
+ * Backward-compatible `MeshStandardMaterial` subclass:
+ * - Preserves optional PBR extension fields (`clearcoat`, `clearcoatRoughness`,
+ *   `transmission`, `ior`, `thickness`, `iridescence`) when passed by legacy
+ *   Three-Live scripts.
+ * - Defaults `side` to `DoubleSide` (`doubleSided = true`) unless `side` or
+ *   `doubleSided: false` was explicitly passed, matching Three-Live's backface-safe
+ *   default while honoring explicit `side: THREE.FrontSide`.
+ * - Tracks `_em` (explicit `emissive`) and `_vcExplicitFalse` (`vertexColors: false`).
+ */
+export class SafeMeshStandardMaterial extends RawThree.MeshStandardMaterial {
+  public _em = false;
+  public _vcExplicitFalse = false;
+  public doubleSided = true;
+  public clearcoat?: number;
+  public clearcoatRoughness?: number;
+  public transmission?: number;
+  public ior?: number;
+  public thickness?: number;
+  public iridescence?: number;
+
+  constructor(params?: Record<string, any>) {
+    if (!params) {
+      super();
+      this.side = RawThree.DoubleSide;
+      this.doubleSided = true;
+      return;
+    }
+    const extra: Record<string, any> = {};
+    const stdParams: Record<string, any> = {};
+    for (const k of Object.keys(params)) {
+      if (
+        k === 'clearcoat' ||
+        k === 'clearcoatRoughness' ||
+        k === 'transmission' ||
+        k === 'ior' ||
+        k === 'thickness' ||
+        k === 'iridescence' ||
+        k === 'doubleSided'
+      ) {
+        extra[k] = params[k];
+      } else {
+        stdParams[k] = params[k];
+      }
+    }
+    super(stdParams);
+    if (params.emissive !== undefined) this._em = true;
+    if (params.vertexColors === false) this._vcExplicitFalse = true;
+    if (params.roughnessMap && params.roughness === undefined) {
+      this.roughness = 1.0;
+    }
+    if (params.metalnessMap && params.metalness === undefined) {
+      this.metalness = 1.0;
+    }
+    if (params.side === undefined) {
+      if (params.doubleSided === false) {
+        this.side = RawThree.FrontSide;
+        this.doubleSided = false;
+      } else {
+        this.side = RawThree.DoubleSide;
+        this.doubleSided = true;
+      }
+    } else {
+      this.doubleSided = this.side === RawThree.DoubleSide;
+    }
+    for (const k of Object.keys(extra)) {
+      if (k !== 'doubleSided') (this as any)[k] = extra[k];
+    }
+  }
+
+  override copy(source: this): this {
+    super.copy(source);
+    this._em = Boolean((source as any)._em);
+    this._vcExplicitFalse = Boolean((source as any)._vcExplicitFalse);
+    this.doubleSided = this.side === RawThree.DoubleSide;
+    for (const k of [
+      'clearcoat',
+      'clearcoatRoughness',
+      'transmission',
+      'ior',
+      'thickness',
+      'iridescence',
+    ]) {
+      if ((source as any)[k] !== undefined) {
+        (this as any)[k] = (source as any)[k];
+      }
+    }
+    return this;
+  }
+}
+
+export class SafeMeshPhysicalMaterial extends RawThree.MeshPhysicalMaterial {
+  public _em = false;
+  public _vcExplicitFalse = false;
+  public doubleSided = true;
+
+  constructor(params?: Record<string, any>) {
+    if (!params) {
+      super();
+      this.side = RawThree.DoubleSide;
+      this.doubleSided = true;
+      return;
+    }
+    const physParams: Record<string, any> = {};
+    for (const k of Object.keys(params)) {
+      if (k !== 'doubleSided') physParams[k] = params[k];
+    }
+    super(physParams);
+    if (params.emissive !== undefined) this._em = true;
+    if (params.vertexColors === false) this._vcExplicitFalse = true;
+    if (params.side === undefined) {
+      if (params.doubleSided === false) {
+        this.side = RawThree.FrontSide;
+        this.doubleSided = false;
+      } else {
+        this.side = RawThree.DoubleSide;
+        this.doubleSided = true;
+      }
+    } else {
+      this.doubleSided = this.side === RawThree.DoubleSide;
+    }
+  }
+
+  override copy(source: this): this {
+    super.copy(source);
+    this._em = Boolean((source as any)._em);
+    this._vcExplicitFalse = Boolean((source as any)._vcExplicitFalse);
+    this.doubleSided = this.side === RawThree.DoubleSide;
+    return this;
+  }
+}
+
+/**
+ * `ShaderMaterial` / `RawShaderMaterial` subclassing `SafeMeshStandardMaterial`
+ * so `mat instanceof THREE.MeshStandardMaterial` is `true` while emitting `TL112`.
+ */
+export class SafeShaderMaterial extends SafeMeshStandardMaterial {
+  public readonly isShaderMaterial = true;
+  public uniforms: Record<string, {value: unknown}>;
+  public vertexShader: string;
+  public fragmentShader: string;
+
+  constructor(params: Record<string, any> = {}, raw = false) {
+    const u = params.uniforms ?? {};
+    const inferredColor =
+      u.color?.value ?? u.uColor?.value ?? u.baseColor?.value ?? params.color;
+    super({
+      ...(inferredColor !== undefined
+        ? {
+            color:
+              inferredColor instanceof RawThree.Color
+                ? inferredColor
+                : new RawThree.Color(inferredColor),
+          }
+        : {}),
+      transparent: Boolean(params.transparent),
+      opacity: typeof params.opacity === 'number' ? params.opacity : 1,
+      ...(params.side !== undefined ? {side: params.side} : {}),
+      wireframe: Boolean(params.wireframe),
+    });
+    const symbol = raw ? 'RawShaderMaterial' : 'ShaderMaterial';
+    this.type = symbol;
+    this.uniforms = u;
+    this.vertexShader = String(params.vertexShader ?? '');
+    this.fragmentShader = String(params.fragmentShader ?? '');
+    recordAuthorDiagnostic({
+      code: 'TL112',
+      severity: 'warning',
+      symbol,
+      message: `THREE.${symbol} uses custom GLSL shaders that cannot compile to Android Filament or Apple RealityKit (degraded to MeshStandardMaterial PBR fallback).`,
+      hint: 'Use THREE.TSL (loop-free node materials) for cross-platform procedural shaders.',
+    });
+  }
+}
+
+export class SafeRawShaderMaterial extends SafeShaderMaterial {
+  public readonly isRawShaderMaterial = true;
+  constructor(params: Record<string, any> = {}) {
+    super(params, true);
+  }
+}
+
+export class SafePerspectiveCamera extends RawThree.PerspectiveCamera {
+  public target: RawThree.Vector3 = new RawThree.Vector3(0, 0, 0);
+  constructor(fov = 45, aspect = 1, near = 0.1, far = 1000) {
+    super(fov, aspect, near, far);
+  }
+}
+
 export class SafeInstancedMesh extends RawThree.InstancedMesh {
   constructor(
     geometry: RawThree.BufferGeometry | undefined,
@@ -701,20 +1076,102 @@ export class SafeInstancedMesh extends RawThree.InstancedMesh {
   }
 }
 
-export class SafeDataTexture extends RawThree.DataTexture {
+export class SafeTexture extends RawThree.Texture {
+  public width = 0;
+  public height = 0;
+  public avgColor?: [number, number, number, number];
+  private _imgFallback: any = null;
+
   constructor(
-    data?: BufferSource | null,
-    width = 1,
-    height = 1,
-    format?: RawThree.PixelFormat,
-    type?: RawThree.TextureDataType,
+    image?: any,
     mapping?: RawThree.Mapping,
-    wrapS?: RawThree.Wrapping,
-    wrapT?: RawThree.Wrapping,
+    wrapS: RawThree.Wrapping = RawThree.RepeatWrapping,
+    wrapT: RawThree.Wrapping = RawThree.RepeatWrapping,
     magFilter?: RawThree.MagnificationTextureFilter,
     minFilter?: RawThree.MinificationTextureFilter,
+    format?: RawThree.PixelFormat,
+    type?: RawThree.TextureDataType,
     anisotropy?: number,
     colorSpace?: RawThree.ColorSpace,
+  ) {
+    const isStr = typeof image === 'string';
+    super(
+      isStr ? null : image,
+      mapping,
+      wrapS,
+      wrapT,
+      magFilter,
+      minFilter,
+      format,
+      type,
+      anisotropy,
+      colorSpace,
+    );
+    if (isStr) {
+      (this as any).source = image;
+      this.userData = {...this.userData, sourceUri: image};
+    } else if (image && typeof image === 'object') {
+      this._imgFallback = image;
+      if (typeof image.width === 'number') this.width = image.width;
+      if (typeof image.height === 'number') this.height = image.height;
+    }
+  }
+
+  override get image(): any {
+    if (this._imgFallback !== null && this._imgFallback !== undefined) {
+      return this._imgFallback;
+    }
+    const desc = Object.getOwnPropertyDescriptor(this, 'source');
+    const s = desc ? desc.value : undefined;
+    return s && typeof s === 'object' ? s.data : null;
+  }
+
+  override set image(value: any) {
+    this._imgFallback = value;
+    const desc = Object.getOwnPropertyDescriptor(this, 'source');
+    const s = desc ? desc.value : undefined;
+    if (s && typeof s === 'object') {
+      s.data = value;
+    }
+  }
+
+  override copy(source: this): this {
+    super.copy(source);
+    if (typeof (source as any).source === 'string') {
+      (this as any).source = (source as any).source;
+    }
+    if ((source as any)._imgFallback !== undefined) {
+      this._imgFallback = (source as any)._imgFallback;
+    }
+    if (source.avgColor) {
+      this.avgColor = [...source.avgColor];
+    }
+    this.width = source.width;
+    this.height = source.height;
+    return this;
+  }
+}
+
+export class SafeDataTexture extends RawThree.DataTexture {
+  public avgColor: [number, number, number, number] = [1, 1, 1, 1];
+  public width: number;
+  public height: number;
+  private _imgObj: {data: any; width: number; height: number};
+  private _sig = 0;
+
+  constructor(
+    data?: BufferSource | ArrayLike<number> | null,
+    width = 1,
+    height = 1,
+    format: RawThree.PixelFormat = RawThree.RGBAFormat,
+    type: RawThree.TextureDataType = RawThree.UnsignedByteType,
+    mapping?: RawThree.Mapping,
+    wrapS: RawThree.Wrapping = RawThree.RepeatWrapping,
+    wrapT: RawThree.Wrapping = RawThree.RepeatWrapping,
+    magFilter: RawThree.MagnificationTextureFilter = RawThree.NearestFilter,
+    minFilter: RawThree.MinificationTextureFilter = RawThree.NearestFilter,
+    anisotropy = 1,
+    colorSpace: RawThree.ColorSpace = RawThree.NoColorSpace,
   ) {
     if (
       !Number.isFinite(width) ||
@@ -728,10 +1185,12 @@ export class SafeDataTexture extends RawThree.DataTexture {
         `SecurityError: DataTexture dimensions (${String(width)}x${String(height)}) exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${MAX_SANDBOX_TEXTURE_DIM}).`,
       );
     }
+    const w = Math.floor(width);
+    const h = Math.floor(height);
     super(
-      data,
-      width,
-      height,
+      (data as BufferSource | null) ?? null,
+      w,
+      h,
       format,
       type,
       mapping,
@@ -742,13 +1201,150 @@ export class SafeDataTexture extends RawThree.DataTexture {
       anisotropy,
       colorSpace,
     );
+    this.width = w;
+    this.height = h;
+    this._imgObj = {data: data ?? null, width: w, height: h};
+    this._encode();
+  }
+
+  override get image(): {data: any; width: number; height: number} {
+    const s = (this as any).source;
+    if (s && typeof s === 'object' && s.data) return s.data;
+    return this._imgObj;
+  }
+
+  override set image(value: {data: any; width: number; height: number}) {
+    this._imgObj = value;
+    const s = (this as any).source;
+    if (s && typeof s === 'object') {
+      s.data = value;
+    }
+  }
+
+  override set needsUpdate(v: boolean) {
+    if (v) {
+      this._encode();
+      const s = (this as any).source;
+      if (s && typeof s === 'object') {
+        s.needsUpdate = true;
+      }
+    }
+  }
+
+  override clone(): this {
+    const c = super.clone();
+    if (typeof (this as any).source === 'string') {
+      (c as any).source = (this as any).source;
+    }
+    (c as any)._imgObj = this._imgObj;
+    c.avgColor = [...this.avgColor];
+    c.width = this.width;
+    c.height = this.height;
+    return c;
+  }
+
+  private _encode(): void {
+    const img = this._imgObj;
+    const raw = img?.data as ArrayLike<number> | null | undefined;
+    const w = Math.max(0, Math.floor(Number(img?.width ?? this.width) || 0));
+    const h = Math.max(0, Math.floor(Number(img?.height ?? this.height) || 0));
+    if (!raw || !w || !h || w > MAX_SANDBOX_TEXTURE_DIM || h > MAX_SANDBOX_TEXTURE_DIM) {
+      (this as any).source = '';
+      this.userData = {...this.userData, sourceUri: ''};
+      return;
+    }
+    const fmt = this.format;
+    const channels =
+      fmt === RawThree.RedFormat ||
+      fmt === RawThree.AlphaFormat ||
+      fmt === 1024
+        ? 1
+        : fmt === RawThree.RGFormat || fmt === 1025
+          ? 2
+          : fmt === 1022
+            ? 3
+            : 4;
+    const isFloat =
+      this.type === RawThree.FloatType ||
+      raw instanceof Float32Array ||
+      raw instanceof Float64Array;
+    const pxCount = w * h;
+    if (raw.length < pxCount * channels) {
+      (this as any).source = '';
+      this.userData = {...this.userData, sourceUri: ''};
+      return;
+    }
+    // Lightweight signature check to avoid redundant re-encoding.
+    const step = Math.max(1, Math.floor(raw.length / 32));
+    let sig = (w * 73856093) ^ (h * 19349663) ^ (channels * 83492791);
+    for (let i = 0; i < raw.length; i += step) {
+      sig = ((sig << 5) - sig + Math.round((Number(raw[i]) || 0) * 255)) | 0;
+    }
+    if (sig === this._sig && typeof (this as any).source === 'string' && (this as any).source) {
+      return;
+    }
+    this._sig = sig;
+
+    let rgba: Uint8Array;
+    if (channels === 4 && !isFloat && raw instanceof Uint8Array) {
+      rgba = raw;
+    } else {
+      rgba = new Uint8Array(pxCount * 4);
+      const scale = isFloat ? 255 : 1;
+      for (let i = 0; i < pxCount; i++) {
+        const si = i * channels;
+        const di = i * 4;
+        const v0 = Math.max(0, Math.min(255, Math.round((Number(raw[si]) || 0) * scale)));
+        if (channels === 1) {
+          rgba[di] = v0;
+          rgba[di + 1] = v0;
+          rgba[di + 2] = v0;
+          rgba[di + 3] = 255;
+        } else if (channels === 2) {
+          const v1 = Math.max(0, Math.min(255, Math.round((Number(raw[si + 1]) || 0) * scale)));
+          rgba[di] = v0;
+          rgba[di + 1] = v1;
+          rgba[di + 2] = 0;
+          rgba[di + 3] = 255;
+        } else if (channels === 3) {
+          const v1 = Math.max(0, Math.min(255, Math.round((Number(raw[si + 1]) || 0) * scale)));
+          const v2 = Math.max(0, Math.min(255, Math.round((Number(raw[si + 2]) || 0) * scale)));
+          rgba[di] = v0;
+          rgba[di + 1] = v1;
+          rgba[di + 2] = v2;
+          rgba[di + 3] = 255;
+        } else {
+          const v1 = Math.max(0, Math.min(255, Math.round((Number(raw[si + 1]) || 0) * scale)));
+          const v2 = Math.max(0, Math.min(255, Math.round((Number(raw[si + 2]) || 0) * scale)));
+          const v3 = Math.max(0, Math.min(255, Math.round((Number(raw[si + 3]) || 0) * scale)));
+          rgba[di] = v0;
+          rgba[di + 1] = v1;
+          rgba[di + 2] = v2;
+          rgba[di + 3] = v3;
+        }
+      }
+    }
+    const isSrgb =
+      this.colorSpace === RawThree.SRGBColorSpace || this.colorSpace === 'srgb';
+    const encoded = encodeRgbaToPngDataUri(
+      rgba,
+      w,
+      h,
+      this.flipY,
+      !isSrgb,
+      PNG_MAX_TEXTURE_DIM,
+    );
+    this.avgColor = encoded.avgColor;
+    (this as any).source = encoded.uri;
+    this.userData = {...this.userData, sourceUri: encoded.uri};
   }
 }
 
 /**
  * Offline-safe `TextureLoader` shim:
- * - Inline `data:image/...` URIs return a valid `THREE.Texture` with `userData.sourceUri`.
- * - Remote `http(s)://` or file paths emit `TL111` (and throw in strict mode).
+ * - Inline `data:image/...` URIs and safe local asset paths (no scheme, no `..`)
+ *   return a valid `SafeTexture` with `source` & `userData.sourceUri`.
+ * - Remote `http(s)://`, `file://`, or `..` traversal paths emit `TL111` (and throw in strict mode).
  */
 export class SafeTextureLoader {
   private readonly strict: boolean;
@@ -763,14 +1359,19 @@ export class SafeTextureLoader {
     onError?: (err: Error) => void,
   ): RawThree.Texture {
     const raw = typeof url === 'string' ? url.trim() : '';
-    if (/^data:image\/(png|jpeg|jpg|webp|ktx2|avif)(;|,)/i.test(raw)) {
-      const tex = new RawThree.Texture();
-      (tex as any).source = raw;
-      tex.userData = {...tex.userData, sourceUri: raw};
+    const isSafeDataUri = /^data:image\/(png|jpeg|jpg|webp|ktx2|avif)(;|,)/i.test(raw);
+    const isSafeAssetPath =
+      raw.length > 0 &&
+      !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw) &&
+      !raw.startsWith('//') &&
+      !raw.includes('..') &&
+      !raw.includes('\\');
+    if (isSafeDataUri || isSafeAssetPath) {
+      const tex = new SafeTexture(raw);
       onLoad?.(tex);
       return tex;
     }
-    const message = `THREE.TextureLoader.load('${raw.slice(0, 64)}') cannot fetch external or local files in the offline sandbox.`;
+    const message = `Disallowed texture URI in THREE.TextureLoader.load('${raw.slice(0, 64)}'): external URLs, file:// paths, and path traversal are blocked in the offline sandbox.`;
     const hint =
       'Use THREE.ProceduralTextures, THREE.DataTexture, THREE.CanvasTexture, or an inline data:image/png;base64,... URI.';
     recordAuthorDiagnostic({
@@ -788,10 +1389,10 @@ export class SafeTextureLoader {
     );
     if (onError) {
       onError(err);
-      return new RawThree.Texture();
+      return new SafeTexture();
     }
     if (this.strict) throw err;
-    return new RawThree.Texture();
+    return new SafeTexture();
   }
 }
 
@@ -922,6 +1523,7 @@ export function createHeadlessThreeNamespace(
   options: CreateHeadlessThreeOptions = {},
 ): Record<string, any> {
   installBufferGeometryGuards();
+  installObject3DGuards();
   const strict = options.strict !== false;
   const onRender = options.onRendererRender;
 
@@ -958,10 +1560,17 @@ export function createHeadlessThreeNamespace(
     OctahedronGeometry: SafeOctahedronGeometry,
     DodecahedronGeometry: SafeDodecahedronGeometry,
     IcosahedronGeometry: SafeIcosahedronGeometry,
+    CapsuleGeometry: SafeCapsuleGeometry,
+    RingGeometry: SafeRingGeometry,
+    CircleGeometry: SafeCircleGeometry,
+    PerspectiveCamera: SafePerspectiveCamera,
     InstancedMesh: SafeInstancedMesh,
+    MeshStandardMaterial: SafeMeshStandardMaterial,
+    MeshPhysicalMaterial: SafeMeshPhysicalMaterial,
+    Texture: SafeTexture,
     DataTexture: SafeDataTexture,
-    ShaderMaterial: DiagnosticShaderMaterial,
-    RawShaderMaterial: DiagnosticRawShaderMaterial,
+    ShaderMaterial: SafeShaderMaterial,
+    RawShaderMaterial: SafeRawShaderMaterial,
     TextureLoader: ConfiguredTextureLoader,
     WebGLRenderer: ConfiguredWebGLRenderer,
   };

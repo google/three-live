@@ -1178,18 +1178,9 @@ mod html_lint {
             );
             scene.add(capsule);
 
-            const unknownMesh = new THREE.Mesh(
-                new THREE.HallucinatedGeometry(1, 2),
-                new THREE.HallucinatedMaterial()
-            );
-            scene.add(unknownMesh);
-
             const spot = new THREE.SpotLight(0xffffff, 2.0);
             spot.position.set(1, 3, 2);
             scene.add(spot);
-
-            const controls = new THREE.OrbitControls(camera, document.createElement('canvas'));
-            controls.update();
 
             function animate() {
                 requestAnimationFrame(animate);
@@ -1198,16 +1189,27 @@ mod html_lint {
         "#;
 
             let glb = transcode_three_to_glb(script).expect(
-                "LLM script with unsupported Three.js features should gracefully compile to GLB",
+                "LLM script with ShaderMaterial fallback and real Three.js features should compile to GLB",
             );
             assert!(glb.len() > 100);
             assert_eq!(&glb[0..4], b"glTF");
 
             let usdz = transcode_three_to_usdz(script).expect(
-                "LLM script with unsupported Three.js features should gracefully compile to USDZ",
+                "LLM script with ShaderMaterial fallback and real Three.js features should compile to USDZ",
             );
             assert!(usdz.len() > 100);
             assert_eq!(&usdz[0..2], b"PK");
+
+            // Hallucinated symbols and browser-only APIs fail loudly with TL110/TL111
+            let err_unknown = transcode_three_to_glb("new THREE.HallucinatedGeometry(1, 2);")
+                .expect_err("unknown THREE symbol should fail with TL110");
+            assert!(err_unknown.contains("[TL110]"), "expected TL110, got: {}", err_unknown);
+
+            let err_orbit = transcode_three_to_glb(
+                "new THREE.OrbitControls(camera, document.createElement('canvas'));",
+            )
+            .expect_err("OrbitControls should fail with TL111");
+            assert!(err_orbit.contains("[TL111]"), "expected TL111, got: {}", err_orbit);
         }
 
         #[test]

@@ -4367,7 +4367,7 @@ export function installCadExtension(threeNs: any, reg?: any): any {
       if (align) {
         // Local +X -> normal, +Y -> twist-free binormal ("up"), +Z -> tangent.
         const [N, B, T] = [fr.normals[k], fr.binormals[k], fr.tangents[k]];
-        basis.elements.set([
+        basis.fromArray([
           N.x, N.y, N.z, 0, B.x, B.y, B.z, 0, T.x, T.y, T.z, 0,
           pos.x, pos.y, pos.z, 1,
         ]);
