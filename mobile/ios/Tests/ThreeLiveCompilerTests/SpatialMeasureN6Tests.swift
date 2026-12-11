@@ -41,11 +41,11 @@ final class SpatialMeasureN6Tests: XCTestCase {
         ["from": [0.0, 0.0, 0.0], "to": [0.0, 1.0, 0.0], "label": "90°", "offset": 0.08],
       ],
     ]
-    let dims = XRLiveTraits.parseDimensions(raw)
+    let dims = XRLiveTraitParser.parseDimensions(raw)
     XCTAssertNotNil(dims)
     XCTAssertEqual(dims?.unit, "angstrom")
     XCTAssertEqual(dims?.scale ?? 0, 1e-10, accuracy: 1e-18)
-    XCTAssertEqual(dims?.axes, [])
+    XCTAssertEqual(dims?.axes, [String]())
     XCTAssertEqual(dims?.points.count, 2)
     XCTAssertEqual(dims?.points[1].label, "90°")
   }
