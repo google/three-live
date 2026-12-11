@@ -1198,6 +1198,57 @@
       }
     },
     {
+      "id": "bundle:three-live-sandbox.min.js",
+      "category": "bundle",
+      "name": "three-live-sandbox.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/standalone_sandbox_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-r3f.min.js",
+      "category": "bundle",
+      "name": "three-live-r3f.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/standalone_sandbox_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-sandbox-engine.min.js",
+      "category": "bundle",
+      "name": "three-live-sandbox-engine.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/standalone_sandbox_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
       "id": "bundle:three-live-walkthrough.min.js",
       "category": "bundle",
       "name": "three-live-walkthrough.min.js",
@@ -3269,6 +3320,30 @@
     "runtime:web-bvh.android": {
       "kind": "permanent",
       "reason": "Internal web raycast performance optimization with no user-facing functional difference."
+    },
+    "bundle:three-live-sandbox.min.js.ios": {
+      "kind": "permanent",
+      "reason": "Web-only main-thread host bundle for third-party Three.js / React Three Fiber apps; native platforms compile untrusted scenes with the same authoring engine inside the in-process Boa sandbox (ThreeCompiler)."
+    },
+    "bundle:three-live-sandbox.min.js.android": {
+      "kind": "permanent",
+      "reason": "Web-only main-thread host bundle for third-party Three.js / React Three Fiber apps; native platforms compile untrusted scenes with the same authoring engine inside the in-process Boa sandbox (ThreeCompiler)."
+    },
+    "bundle:three-live-r3f.min.js.ios": {
+      "kind": "permanent",
+      "reason": "React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React."
+    },
+    "bundle:three-live-r3f.min.js.android": {
+      "kind": "permanent",
+      "reason": "React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React."
+    },
+    "bundle:three-live-sandbox-engine.min.js.ios": {
+      "kind": "permanent",
+      "reason": "Web Worker build of the headless authoring engine; native platforms embed the same engine in the Boa compiler (three-live-compiler-bundle)."
+    },
+    "bundle:three-live-sandbox-engine.min.js.android": {
+      "kind": "permanent",
+      "reason": "Web Worker build of the headless authoring engine; native platforms embed the same engine in the Boa compiler (three-live-compiler-bundle)."
     }
   }
 }

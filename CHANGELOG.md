@@ -26,6 +26,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+-   **Renderer-independent sandbox for any Three.js / React Three Fiber app (`three-live/sandbox`, `three-live/r3f`):**
+    -   Added `ThreeLiveSandbox` (`three-live-sandbox.min.js`, `< 34 KB gz`): compiles untrusted or AI-generated scene scripts in the existing Worker / opaque-origin iframe sandbox and hydrates the validated result into the host's own `THREE` (`compileToThree`, `hydrateGLBDataToThree`), preserving node names (`userData.semanticId`), `userData.xr`, PBR / physical materials, `EXT_mesh_gpu_instancing`, lights, cameras, and animation clips, with one `dispose()` that frees every geometry, material, texture, and VM it created. Bundles no `three`, `ThreeJsView`, or `<three-live>` code.
+    -   Added `ThreeInteractivityRuntime`, which drives standard `Object3D` / `Material` instances from the existing `KHR_interactivity` `InteractivityVM` (`select(raycastHit)`, `tick(dt)`, `sendEvent`, `onEvent`), and `ThreeLiveSandbox.editNode()`, which reuses `prepareSceneEdit` constraint grading for semantic node replacement.
+    -   Added `createR3FAdapter({React, THREE, r3f})` (`three-live-r3f.min.js`, `< 33 KB gz`) returning `useSandboxedScene(code)` and `<SandboxedScene />` for any `<Canvas>`.
+    -   Added `transferMode: 'structured'` to the sandbox runner: the Worker posts a sanitized glTF descriptor plus a transferred `bin` `ArrayBuffer` (`3D_SCENE_DATA_READY`) instead of a `.glb`, validated host-side by `sanitizeSandboxJson` (null-prototype copy, prototype-pollution keys and non-plain objects dropped, depth and size bounded) and the existing heap / node / mesh caps. `'glb'` remains the default for `<three-live>`.
+    -   Added `three-live-sandbox-engine.min.js` (`< 140 KB gz`), a renderer-free Worker engine for `sandboxEngineSrc`.
+-   **Refactor:** moved the host-side Worker / iframe launcher and message validation from `three-author.ts` into `sandbox-runner.ts` (re-exported from `three-author.ts`, no API change), and switched `plugins/edits.ts` to import `GLBData` from `glb-utils.ts` instead of `three-view.ts`.
+
 -   **A la carte studio lighting plugin (`three-live/lighting`, `three-live-lighting.min.js`, `< 18 KB gz`):**
     -   Added shared flat-array 8-bin SAH BVH (`three-live/src/bvh.ts`) with iterative traversal, NaN/degenerate triangle filtering, and double-sided Möller–Trumbore intersection.
     -   Added cross-platform `THREE.AOBaker.bake(scene, options)` (`three-live/src/ao-baker.ts`) with watertight adaptive edge-midpoint subdivision (`maxEdgeLength`, `maxSubdivisionLevels`, global `100,000`-vertex cap, shared-geometry cloning, multi-material `groups` preservation) writing standard glTF `COLOR_0` + `material.vertexColors = true` for identical shading across WebGL2, WebGPU, Android Filament, and iOS/visionOS Quick Look USDZ.

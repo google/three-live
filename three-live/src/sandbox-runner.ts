@@ -1,0 +1,1676 @@
+/**
+ * @license
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * @fileoverview Renderer-independent host-side sandbox runner.
+ *
+ * Launches untrusted procedural Three.js scripts inside a locked-down Web
+ * Worker (`sandbox="worker"`) or an opaque-origin iframe + Worker
+ * (`sandbox="iframe"`), and validates every message that crosses back into
+ * the host realm.
+ *
+ * This module deliberately has no dependency on the authoring `THREE`
+ * namespace, `three-convert`, `ThreeView`, `ThreeJsView`, or
+ * `<three-live>`: the authoring engine is only ever evaluated *inside* the
+ * worker (loaded from `sandboxEngineSrc` / `sandboxEngineSource`). That keeps
+ * the main-thread cost of `three-live/sandbox` small. `three-author.ts`
+ * re-exports everything here for backwards compatibility.
+ */
+
+import type {GLBData} from './glb-utils';
+import {
+  CLIENT_SCRIPTS_DISABLED_ERROR,
+  CLIENT_SCRIPTS_DISABLED_TOAST,
+} from './messages';
+import {getSharedRegistry} from './plugin';
+import {makePngDeflater, type PngDeflater} from './png-deflate';
+
+declare const SECURITY_3D_MAX_CONCURRENT_TASKS: number;
+declare const SECURITY_3D_MAX_HEAP_BYTES: number;
+declare const SECURITY_3D_MAX_MESHES: number;
+declare const SECURITY_3D_MAX_SCRIPT_BYTES: number;
+declare const SECURITY_3D_SANDBOX_TIMEOUT_MS: number;
+
+export interface ScriptExecutionCallbacks {
+  onModelReady: (glbBuffer: ArrayBuffer | GLBData) => void;
+  onUpdateTransforms?: (transforms: any) => void;
+  onError?: (err: Error) => void;
+  onToast?: (message: string) => void;
+}
+
+export interface ScriptExecutionHandle {
+  terminate: () => void;
+}
+
+/**
+ * Mandatory sandbox mode for procedural script execution.
+ *
+ * - `'worker'` (default): the script runs in a dedicated Web Worker with
+ *   network, storage and thread-spawning capabilities revoked across the
+ *   prototype chain.
+ * - `'iframe'`: the script runs in a dedicated Web Worker inside an
+ *   opaque-origin `<iframe sandbox="allow-scripts">` (`three-live-sandbox.html`)
+ *   with a strict `connect-src 'none'` Content Security Policy.
+ */
+export type SandboxMode = 'worker' | 'iframe';
+
+/** Options controlling procedural script execution security policy. */
+/** Decoded AI texture pack entries (content key → seamless RGBA8 albedo). */
+export type SandboxTexturePack = Readonly<
+  Record<string, {readonly size: number; readonly rgba: Uint8Array}>
+>;
+
+/**
+ * Scene transfer format across the sandbox boundary:
+ * - `'glb'` (default): binary glTF 2.0 `.glb` `ArrayBuffer`.
+ * - `'structured'`: sanitized glTF JSON descriptor plus a transferred `bin`
+ *   `ArrayBuffer` (`GLBData`). Skips GLB framing on the worker side and JSON
+ *   re-parsing on the host, for hosts that hydrate into their own scene graph.
+ */
+export type SandboxTransferMode = 'glb' | 'structured';
+
+export interface ScriptExecutionOptions {
+  readonly allowClientScripts?: boolean;
+  /** Scene transfer format (default `'glb'`). */
+  readonly transferMode?: SandboxTransferMode;
+  /** AI textures for `userData.xr.material.prompt` (B5). */
+  readonly texturePack?: SandboxTexturePack | null;
+  /**
+   * A-la-carte domain kits (`mechanical`, `architecture`, `industrial`,
+   * `science`, `electronics`, or `all`) to load inside the sandbox before the
+   * scene script runs. Mirrors the `kits` attribute.
+   */
+  readonly kits?: readonly string[];
+}
+
+export interface ScriptRunner {
+  execute(
+    script: string,
+    sandbox: SandboxMode | string,
+    callbacks: ScriptExecutionCallbacks,
+    options?: ScriptExecutionOptions,
+  ): Promise<ScriptExecutionHandle | void>;
+  executeUrl?(
+    scriptUrl: string,
+    sandbox: SandboxMode | string,
+    callbacks: ScriptExecutionCallbacks,
+    options?: ScriptExecutionOptions,
+  ): Promise<ScriptExecutionHandle | void>;
+}
+
+// -------------------------------------------------------------------------
+// 7a. Sandbox engine URL resolution & Trusted Types support
+// -------------------------------------------------------------------------
+
+/**
+ * URL of a Three-Live IIFE bundle (e.g. `three-live.min.js`) that the worker
+ * sandbox loads to obtain the `THREE` namespace.
+ *
+ * Auto-detected when the library is loaded via a classic `<script src="...">`
+ * tag. Bundler users must set it explicitly, the same way Monaco, PDF.js and
+ * Tesseract.js require their worker asset to be pointed at.
+ *
+ * Backed by the shared registry so `ThreeLiveElement.sandboxEngineSrc` and this
+ * module agree even when they end up in different bundles.
+ */
+
+/** Captured at module-evaluation time; `document.currentScript` is only valid then. */
+const autoDetectedEngineSrc: string | null = (() => {
+  try {
+    if (typeof document === 'undefined') return null;
+    // Narrow SVGScriptElement | HTMLScriptElement union to HTMLScriptElement
+    // to read the standard `src` property.
+    const current = document.currentScript as HTMLScriptElement | null;
+    if (current?.src) return current.src;
+    if (
+      current?.textContent &&
+      typeof Blob !== 'undefined' &&
+      typeof URL !== 'undefined' &&
+      typeof URL.createObjectURL === 'function'
+    ) {
+      return URL.createObjectURL(
+        new Blob([current.textContent], {type: 'text/javascript'}),
+      );
+    }
+    return null;
+  } catch {
+    return null;
+  }
+})();
+
+/** Options for validating a candidate sandbox engine URL. */
+export interface SandboxEngineUrlValidationOptions {
+  readonly requireSameOrigin?: boolean;
+}
+
+function getBaseHref(): string {
+  if (typeof document !== 'undefined' && document.baseURI) {
+    return document.baseURI;
+  }
+  if (typeof location !== 'undefined' && location.href) {
+    return location.href;
+  }
+  return 'https://localhost/';
+}
+
+/**
+ * Validates that a candidate worker/engine script URL uses a safe protocol
+ * (`https:`, `http:`, or `blob:`) and, when `options.requireSameOrigin` is set,
+ * matches the host document's origin.
+ */
+export function isAllowedSandboxEngineUrl(
+  rawUrl: string,
+  options?: SandboxEngineUrlValidationOptions,
+): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed, getBaseHref());
+    if (
+      parsed.protocol !== 'https:' &&
+      parsed.protocol !== 'http:' &&
+      parsed.protocol !== 'blob:'
+    ) {
+      return false;
+    }
+    if (
+      options?.requireSameOrigin &&
+      parsed.protocol !== 'blob:' &&
+      typeof location !== 'undefined' &&
+      location.origin &&
+      location.origin !== 'null'
+    ) {
+      if (parsed.origin !== location.origin) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface TrustedScriptURLLike {
+  toString(): string;
+}
+
+interface TrustedTypePolicyLike {
+  createScriptURL(input: string): TrustedScriptURLLike;
+}
+
+interface TrustedTypePolicyFactoryLike {
+  createPolicy(
+    policyName: string,
+    policyOptions: {createScriptURL: (input: string) => string},
+  ): TrustedTypePolicyLike;
+}
+
+let cachedTrustedTypesFactory: TrustedTypePolicyFactoryLike | undefined;
+let cachedWorkerTrustedTypesPolicy: TrustedTypePolicyLike | null | undefined;
+
+/**
+ * Wraps a validated Worker or engine script URL in a `TrustedScriptURL` when
+ * the host environment enforces `require-trusted-types-for 'script'`.
+ */
+export function toTrustedWorkerScriptURL(
+  url: string,
+): string | TrustedScriptURLLike {
+  if (!isAllowedSandboxEngineUrl(url)) {
+    throw new Error(
+      `SecurityError: Refusing to create TrustedScriptURL for disallowed URL "${url}".`,
+    );
+  }
+  // Access the ambient browser Trusted Types API, which is not present on
+  // standard ES2020 globalThis typings.
+  const globalWithTrustedTypes = globalThis as {
+    trustedTypes?: TrustedTypePolicyFactoryLike;
+  };
+  const factory = globalWithTrustedTypes.trustedTypes;
+  if (!factory || typeof factory.createPolicy !== 'function') {
+    return url;
+  }
+  if (
+    cachedWorkerTrustedTypesPolicy === undefined ||
+    cachedTrustedTypesFactory !== factory
+  ) {
+    cachedTrustedTypesFactory = factory;
+    try {
+      cachedWorkerTrustedTypesPolicy = factory.createPolicy(
+        'three-live#worker',
+        {
+          createScriptURL: (input: string) => {
+            if (!isAllowedSandboxEngineUrl(input)) {
+              throw new TypeError(
+                `SecurityError: Disallowed Three-Live worker script URL "${input}".`,
+              );
+            }
+            return input;
+          },
+        },
+      );
+    } catch {
+      cachedWorkerTrustedTypesPolicy = null;
+    }
+  }
+  return cachedWorkerTrustedTypesPolicy
+    ? cachedWorkerTrustedTypesPolicy.createScriptURL(url)
+    : url;
+}
+
+/**
+ * Overrides the bundle URL used by the worker sandbox. Pass `null` to fall back
+ * to auto-detection.
+ */
+export function setSandboxEngineSrc(src: string | null): void {
+  getSharedRegistry().sandboxEngineSrc = src;
+}
+
+/**
+ * Sets or clears the self-contained JavaScript source of the Three-Live IIFE
+ * bundle prepended directly into sandbox workers so they do not require network
+ * `importScripts` calls on opaque-origin hosts.
+ */
+export function setSandboxEngineSource(source: string | null): void {
+  getSharedRegistry().sandboxEngineSource = source;
+}
+
+/** Returns the inline bundle source for the worker sandbox, or `null`. */
+export function getSandboxEngineSource(): string | null {
+  return getSharedRegistry().sandboxEngineSource ?? null;
+}
+
+/** Returns the bundle URL the worker sandbox would use, or `null`. */
+export function getSandboxEngineSrc(): string | null {
+  const configured = getSharedRegistry().sandboxEngineSrc;
+  if (configured) return configured;
+  if (autoDetectedEngineSrc) return autoDetectedEngineSrc;
+  try {
+    if (typeof document === 'undefined') return null;
+    const baseHref = getBaseHref();
+    const scripts = Array.from(
+      document.querySelectorAll<HTMLScriptElement>('script[src]'),
+    );
+    for (const scriptElement of scripts) {
+      const src = scriptElement.src;
+      if (!src) continue;
+      const pathname = new URL(src, baseHref).pathname;
+      if (
+        /(?:^|\/)(?:three|xr)-live[^/]*\.js$/.test(pathname) &&
+        isAllowedSandboxEngineUrl(src, {requireSameOrigin: true})
+      ) {
+        return src;
+      }
+    }
+  } catch {
+    // Fall through to the fail-closed path below.
+  }
+  return null;
+}
+
+function resolveAllowedUrl(url: string, label: string): string {
+  if (!isAllowedSandboxEngineUrl(url)) {
+    throw new Error(
+      `SecurityError: Disallowed ${label} URL "${url}" (http:, https:, or blob: required).`,
+    );
+  }
+  return new URL(url, getBaseHref()).href;
+}
+
+function resolveSandboxEngineSrc(): string {
+  const src = getSandboxEngineSrc();
+  if (!src) {
+    if (getSandboxEngineSource()) {
+      return 'inline:three-live-bundle';
+    }
+    throw new Error(
+      'SecurityError: Could not locate Three-Live bundle URL for worker sandbox; set ThreeLiveElement.sandboxEngineSrc explicitly.',
+    );
+  }
+  return resolveAllowedUrl(src, 'sandbox engine');
+}
+
+/** Domain kits loadable inside the sandbox via the `kits` attribute. */
+const SANDBOX_KIT_NAMES: readonly string[] = [
+  'mechanical',
+  'architecture',
+  'industrial',
+  'science',
+  'electronics',
+  'interior',
+];
+
+/**
+ * Normalizes a `kits` attribute value (comma- or space-separated) or list into
+ * unique lowercase kit names. `all` subsumes every individual kit. Unknown
+ * names are kept so the sandbox can reject them with a clear error.
+ */
+export function parseSandboxKits(
+  raw: string | readonly string[] | null | undefined,
+): string[] {
+  const out: string[] = [];
+  for (const part of typeof raw === 'string' ? raw.split(/[\s,]+/) : raw || []) {
+    const name = String(part).trim().toLowerCase();
+    if (name && out.indexOf(name) < 0) out.push(name);
+  }
+  return out.indexOf('all') < 0
+    ? out
+    : ['all', ...out.filter((n) => n !== 'all' && SANDBOX_KIT_NAMES.indexOf(n) < 0)];
+}
+
+/**
+ * Overrides the IIFE bundle URL for one domain kit (`architecture`, ..., or
+ * `all`). Pass `null` to fall back to deriving it next to the engine bundle.
+ */
+export function setSandboxKitSrc(name: string, src: string | null): void {
+  const reg = getSharedRegistry();
+  const next = {...reg.sandboxKitSrcs};
+  const key = name.trim().toLowerCase();
+  if (src) next[key] = src;
+  else delete next[key];
+  reg.sandboxKitSrcs = next;
+}
+
+/** Returns the bundle URL the sandbox would load for kit `name`, or `null`. */
+export function getSandboxKitSrc(name: string): string | null {
+  const key = name.trim().toLowerCase();
+  if (key !== 'all' && SANDBOX_KIT_NAMES.indexOf(key) < 0) return null;
+  const configured = getSharedRegistry().sandboxKitSrcs?.[key];
+  if (configured) return configured;
+  const engineSrc = getSandboxEngineSrc();
+  if (!engineSrc || !isAllowedSandboxEngineUrl(engineSrc)) return null;
+  const engineUrl = new URL(engineSrc, getBaseHref());
+  if (engineUrl.protocol === 'blob:') return null;
+  return new URL(
+    key === 'all' ? 'three-live-kits.min.js' : `three-live-kit-${key}.min.js`,
+    engineUrl,
+  ).href;
+}
+
+/**
+ * Resolves requested kit names to allowlisted bundle URLs. Kits whose
+ * namespaces the host page already installed are skipped, because their
+ * self-contained installers are serialized into the worker anyway.
+ */
+function resolveSandboxKitSrcs(kits: readonly string[] | undefined): string[] {
+  const hostNs = getSharedRegistry().authorNamespace || {};
+  const srcs: string[] = [];
+  for (const name of parseSandboxKits(kits)) {
+    const isAll = name === 'all';
+    if (!isAll && SANDBOX_KIT_NAMES.indexOf(name) < 0) {
+      throw new Error(`SecurityError: Unknown domain kit "${name}".`);
+    }
+    // `architecture` -> `Architecture`, the namespace the kit installs.
+    if (
+      (isAll ? SANDBOX_KIT_NAMES : [name]).every(
+        (n) => hostNs[n[0].toUpperCase() + n.slice(1)],
+      )
+    ) {
+      continue;
+    }
+    const src = getSandboxKitSrc(name);
+    if (!src) {
+      throw new Error(
+        `SecurityError: Could not locate domain kit "${name}"; call setSandboxKitSrc() explicitly.`,
+      );
+    }
+    srcs.push(resolveAllowedUrl(src, 'domain kit'));
+  }
+  return srcs;
+}
+
+export function setSandboxIframeSrc(src: string | null): void {
+  getSharedRegistry().sandboxIframeSrc = src;
+}
+
+export function getSandboxIframeSrc(): string | null {
+  const configured = getSharedRegistry().sandboxIframeSrc;
+  if (configured) return configured;
+  const engineSrc = getSandboxEngineSrc();
+  if (!engineSrc || !isAllowedSandboxEngineUrl(engineSrc)) return null;
+  const engineUrl = new URL(engineSrc, getBaseHref());
+  if (engineUrl.protocol === 'blob:') return null;
+  return new URL('three-live-sandbox.html', engineUrl).href;
+}
+
+function resolveSandboxIframeSrc(): string {
+  const src = getSandboxIframeSrc();
+  if (!src) {
+    throw new Error(
+      'SecurityError: Could not locate three-live-sandbox.html; set ThreeLiveElement.sandboxIframeSrc explicitly.',
+    );
+  }
+  return resolveAllowedUrl(src, 'sandbox iframe');
+}
+
+export function setAllowClientScripts(allow: boolean): void {
+  getSharedRegistry().allowClientScripts = allow;
+}
+
+export function getAllowClientScripts(): boolean {
+  return Boolean(getSharedRegistry().allowClientScripts);
+}
+
+function resolveSandboxScriptUrl(scriptUrl: string): string {
+  return resolveAllowedUrl(scriptUrl, 'procedural scene script');
+}
+
+const REVOKED_WORKER_GLOBALS: readonly string[] =
+  'fetch XMLHttpRequest WebSocket WebSocketStream WebTransport EventSource importScripts Request Response Headers navigator WorkerNavigator WorkerLocation RTCPeerConnection RTCDataChannel FontFace FontFaceSet fonts PerformanceObserver ReportingObserver indexedDB IDBFactory caches CacheStorage Cache cookieStore StorageManager FileSystemHandle Worker SharedWorker ServiceWorker ServiceWorkerContainer ServiceWorkerRegistration registration clients BroadcastChannel MessageChannel MessagePort createImageBitmap OffscreenCanvas WebAssembly WorkerGlobalScope DedicatedWorkerGlobalScope trustedTypes TrustedTypePolicyFactory SharedArrayBuffer Atomics'.split(
+    ' ',
+  );
+
+/** Options controlling the execution capabilities of a generated sandbox worker. */
+export interface SandboxWorkerSourceOptions {
+  readonly allowClientScripts?: boolean;
+  readonly allowedScriptUrl?: string | null;
+  readonly inlineEngineSource?: string | null;
+  /** Allowlisted domain kit bundle URLs imported right after the engine. */
+  readonly kitSrcs?: readonly string[] | null;
+  readonly transferMode?: SandboxTransferMode;
+}
+
+/** Values baked into a generated sandbox worker. */
+interface SandboxWorkerConfig {
+  readonly nonce: string;
+  readonly engineSrc: string;
+  readonly allowedScriptUrl: string | null;
+  readonly allowClientScripts: boolean;
+  readonly revoked: readonly string[];
+  readonly inlineEngine?: boolean;
+  readonly kitSrcs?: readonly string[];
+  readonly transferMode?: SandboxTransferMode;
+}
+
+/**
+ * The sandbox worker's entry point.
+ *
+ * This function is never called in the host realm. `buildSandboxWorkerSource`
+ * serializes it with `Function.prototype.toString` and the worker evaluates it,
+ * so it must stay self-contained: it may only use its `cfg` argument and worker
+ * globals, never anything from this module's scope. Keeping it as real code
+ * (rather than a template string) lets esbuild minify it.
+ */
+function sandboxWorkerMain(
+  cfg: SandboxWorkerConfig,
+  extInstallers?: Array<(threeNs: unknown, reg: unknown) => void>,
+  makeDeflater?: typeof makePngDeflater,
+) {
+  // The worker global is a WorkerGlobalScope whose members are revoked and
+  // patched dynamically below, so it is deliberately untyped here.
+  // tslint:disable-next-line:no-any
+  const scope: any = self;
+  const NONCE = cfg.nonce;
+  const ENGINE_SRC = cfg.engineSrc;
+  const ALLOWED_SCRIPT_URL = cfg.allowedScriptUrl;
+  const ALLOW_CLIENT_SCRIPTS = cfg.allowClientScripts;
+  const REVOKED = cfg.revoked;
+  const KIT_SRCS: readonly string[] = cfg.kitSrcs || [];
+  const STRUCTURED = cfg.transferMode === 'structured';
+
+  // Capture the channel back to the host before the author script can see it,
+  // so it cannot forge a 3D_MODEL_READY message.
+  const rawPost = scope.postMessage.bind(scope);
+  // Texture PNGs leave the synchronous exporters stored (uncompressed); they
+  // are DEFLATEd asynchronously before the GLB is posted. Later messages queue
+  // behind that so the host still sees the model before DONE.
+  let deflater: PngDeflater | null = null;
+  try {
+    deflater = makeDeflater ? makeDeflater(scope.CompressionStream) : null;
+  } catch {}
+  let queue: Promise<unknown> | null = null;
+  // tslint:disable-next-line:no-any
+  function post(msg: any, transfer?: Transferable[]) {
+    const send = () =>
+      transfer && transfer.length ? rawPost(msg, transfer) : rawPost(msg);
+    if (queue) queue = queue.then(send, send);
+    else send();
+  }
+
+  function fail(message: unknown) {
+    post({type: 'ERROR', nonce: NONCE, message: String(message)});
+  }
+
+  // Capture importScripts in a private closure before scrubbing it from self
+  // and WorkerGlobalScope.prototype, so Use Case 2 (server-generated scriptUrl)
+  // can load the allowlisted script URL without exposing importScripts to the
+  // scene script or requiring 'unsafe-eval'.
+  let nativeImportScripts =
+    typeof scope.importScripts === 'function'
+      ? scope.importScripts.bind(scope)
+      : null;
+  let sceneScriptUrlToLoad: unknown = ALLOWED_SCRIPT_URL;
+  // tslint:disable-next-line:no-any
+  let createClientScript: any = null;
+  let kitUrlsToLoad: unknown[] = KIT_SRCS.slice();
+
+  try {
+    let scriptUrlToLoad: unknown = ENGINE_SRC;
+    if (
+      typeof scope.trustedTypes !== 'undefined' &&
+      scope.trustedTypes &&
+      typeof scope.trustedTypes.createPolicy === 'function'
+    ) {
+      try {
+        // tslint:disable-next-line:no-any
+        const policyRules: any = {
+          createScriptURL: function (u: string) {
+            if (
+              u !== ENGINE_SRC &&
+              (!ALLOWED_SCRIPT_URL || u !== ALLOWED_SCRIPT_URL) &&
+              KIT_SRCS.indexOf(u) === -1
+            ) {
+              throw new TypeError('Disallowed worker importScripts URL');
+            }
+            return u;
+          },
+        };
+        if (ALLOW_CLIENT_SCRIPTS) {
+          policyRules.createScript = function (s: string) {
+            return String(s);
+          };
+        }
+        const bootPolicy = scope.trustedTypes.createPolicy(
+          'three-live#worker-boot',
+          policyRules,
+        );
+        if (!cfg.inlineEngine) {
+          scriptUrlToLoad = bootPolicy.createScriptURL(ENGINE_SRC);
+        }
+        if (ALLOWED_SCRIPT_URL) {
+          sceneScriptUrlToLoad = bootPolicy.createScriptURL(ALLOWED_SCRIPT_URL);
+        }
+        kitUrlsToLoad = KIT_SRCS.map((u) => bootPolicy.createScriptURL(u));
+        if (
+          ALLOW_CLIENT_SCRIPTS &&
+          typeof bootPolicy.createScript === 'function'
+        ) {
+          createClientScript = bootPolicy.createScript.bind(bootPolicy);
+        }
+      } catch (trustedTypesError) {
+        // Fall back to raw URLs if a restrictive policy list blocks creation.
+      }
+    }
+    if (!cfg.inlineEngine) {
+      nativeImportScripts(scriptUrlToLoad);
+    }
+  } catch (err) {
+    fail(
+      'Sandbox failed to load "' +
+        ENGINE_SRC +
+        '" (must be an IIFE bundle like three-live.min.js): ' +
+        ((err && (err as any).message) || err),
+    );
+    return;
+  }
+
+  const THREE = scope.THREE;
+  if (!THREE || typeof THREE.Scene !== 'function') {
+    fail(
+      'Sandbox "' +
+        ENGINE_SRC +
+        '" did not install THREE; point sandboxEngineSrc at three-live.min.js.',
+    );
+    return;
+  }
+
+  // A-la-carte domain kits (`kits="architecture"`) register on the shared
+  // registry the engine just created, before ambient authority is revoked.
+  for (let k = 0; k < kitUrlsToLoad.length; k++) {
+    try {
+      if (!nativeImportScripts) throw new Error('importScripts unavailable');
+      nativeImportScripts(kitUrlsToLoad[k]);
+    } catch (kitErr) {
+      fail(
+        'Sandbox failed to load domain kit "' +
+          KIT_SRCS[k] +
+          '": ' +
+          ((kitErr && (kitErr as any).message) || kitErr),
+      );
+      return;
+    }
+  }
+
+  if (Array.isArray(extInstallers)) {
+    const reg = scope.__THREE_LIVE_REGISTRY__;
+    for (let i = 0; i < extInstallers.length; i++) {
+      if (typeof extInstallers[i] === 'function') {
+        try {
+          extInstallers[i](THREE, reg);
+        } catch (extErr) {}
+      }
+    }
+  }
+
+  // Revoke ambient authority on self AND every prototype along the worker's
+  // prototype chain (DedicatedWorkerGlobalScope.prototype -> WorkerGlobalScope.prototype)
+  // so scripts cannot bypass self.fetch = undefined via
+  // Object.getPrototypeOf(self).fetch.call(self, ...).
+  function lockProto(key: string, val: unknown, ownOnly?: boolean) {
+    let p = scope;
+    while (p && p !== Object.prototype) {
+      if (!ownOnly && p !== scope) {
+        try {
+          delete p[key];
+        } catch {}
+      }
+      if (
+        !ownOnly ||
+        p === scope ||
+        Object.prototype.hasOwnProperty.call(p, key)
+      ) {
+        try {
+          Object.defineProperty(
+            p,
+            key,
+            ownOnly
+              ? {value: val, writable: false, configurable: false}
+              : {
+                  value: val,
+                  writable: false,
+                  configurable: false,
+                  enumerable: false,
+                },
+          );
+        } catch {}
+      }
+      try {
+        p = Object.getPrototypeOf(p);
+      } catch {
+        break;
+      }
+    }
+  }
+
+  for (let i = 0; i < REVOKED.length; i++) {
+    lockProto(REVOKED[i], undefined);
+  }
+
+  // Coarsen self.performance to millisecond resolution and strip resource-timing
+  // methods while keeping performance.now() functional for THREE.Clock.
+  lockProto(
+    'performance',
+    Object.freeze({
+      now: function () {
+        return Date.now();
+      },
+    }),
+  );
+
+  // The sandboxed WebGLRenderer legitimately posts scene updates via
+  // self.postMessage, so this cannot simply throw. Instead, allowlist the two
+  // scene message types and stamp the nonce on self AND across the prototype chain.
+  const SCENE_MESSAGE_TYPES = [
+    '3D_MODEL_READY',
+    '3D_SCENE_DATA_READY',
+    '3D_UPDATE_TRANSFORMS',
+  ];
+  let sentModel = false;
+
+  // tslint:disable-next-line:no-any
+  function emit(msg: any, transfer?: Transferable[]) {
+    if (msg.type === '3D_MODEL_READY' || msg.type === '3D_SCENE_DATA_READY') {
+      if (sentModel) return;
+      sentModel = true;
+    }
+    msg.nonce = NONCE;
+    if (
+      msg.type === '3D_MODEL_READY' &&
+      deflater &&
+      msg.glbBuffer instanceof ArrayBuffer
+    ) {
+      const original = msg.glbBuffer as ArrayBuffer;
+      const prior = queue || Promise.resolve();
+      queue = prior
+        .then(() => deflater!.glb(new Uint8Array(original)))
+        .then(
+          (out: Uint8Array) => {
+            if (out.buffer !== original) {
+              msg.glbBuffer =
+                out.byteOffset === 0 && out.byteLength === out.buffer.byteLength
+                  ? out.buffer
+                  : out.slice().buffer;
+            }
+            rawPost(msg, [msg.glbBuffer]);
+          },
+          () => rawPost(msg, [original]),
+        );
+      return;
+    }
+    if (transfer && transfer.length) post(msg, transfer);
+    else post(msg);
+  }
+
+  // tslint:disable-next-line:no-any
+  const guardedPostMessage = function (msg: any, transfer?: Transferable[]) {
+    if (!msg || SCENE_MESSAGE_TYPES.indexOf(msg.type) === -1) {
+      throw new Error(
+        'Sandboxed scripts may only post Three-Live scene messages (' +
+          SCENE_MESSAGE_TYPES.join(', ') +
+          ').',
+      );
+    }
+    emit(msg, transfer);
+  };
+
+  lockProto('postMessage', guardedPostMessage, true);
+
+  let started = false;
+
+  // tslint:disable-next-line:no-any
+  scope.onmessage = function (e: any) {
+    const data = e && e.data;
+    if (!data || data.nonce !== NONCE) return;
+    if (data.type !== 'EXECUTE' && data.type !== 'EXECUTE_URL') return;
+    if (started) return;
+    started = true;
+
+    // AI texture pack (B5): plain data read by the procedural plugin. Keep
+    // only well-formed entries; scripts may read it but gain nothing.
+    const tp = data.texturePack;
+    if (tp && typeof tp === 'object') {
+      const clean = Object.create(null);
+      let count = 0;
+      for (const k of Object.keys(tp)) {
+        const e = tp[k];
+        const sz = e && e.size;
+        if (
+          count < 64 &&
+          /^[0-9a-f]{16}$/.test(k) &&
+          (sz === 256 || sz === 512 || sz === 1024) &&
+          e.rgba instanceof Uint8Array &&
+          e.rgba.length === sz * sz * 4
+        ) {
+          clean[k] = Object.freeze({size: sz, rgba: e.rgba});
+          count++;
+        }
+      }
+      scope.__three_live_texture_pack__ = Object.freeze(clean);
+    }
+
+    try {
+      let scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 1000);
+      const renderer = new THREE.WebGLRenderer({isSandboxed: true});
+
+      if (data.type === 'EXECUTE_URL') {
+        if (
+          !ALLOWED_SCRIPT_URL ||
+          data.scriptUrl !== ALLOWED_SCRIPT_URL ||
+          typeof nativeImportScripts !== 'function'
+        ) {
+          fail(
+            'SecurityError: Refusing to execute unapproved script URL inside sandbox worker.',
+          );
+          return;
+        }
+        const urlToImport = sceneScriptUrlToLoad || ALLOWED_SCRIPT_URL;
+        const runImport = nativeImportScripts;
+        nativeImportScripts = null;
+        sceneScriptUrlToLoad = null;
+        scope.THREE = THREE;
+        scope.scene = scene;
+        scope.camera = camera;
+        scope.renderer = renderer;
+        runImport(urlToImport);
+        if (typeof scope.__THREE_LIVE_SCENE__ === 'function') {
+          const cbRet = scope.__THREE_LIVE_SCENE__(
+            THREE,
+            scene,
+            camera,
+            renderer,
+          );
+          if (cbRet && typeof cbRet.toGLB === 'function') {
+            scene = cbRet;
+          }
+        } else if (scope.scene && typeof scope.scene.toGLB === 'function') {
+          scene = scope.scene;
+        }
+      } else {
+        if (!ALLOW_CLIENT_SCRIPTS) {
+          fail(
+            'SecurityError: Client-modified script compilation (Use Case 1) is disabled in this sandbox worker.',
+          );
+          return;
+        }
+        const runClientFn = createClientScript
+          ? (0, eval)(
+              createClientScript(
+                '(function (THREE, scene, camera, renderer) {\n' +
+                  'return (function () {\n' +
+                  data.script +
+                  '\n;\nreturn typeof scene === "object" && scene ? scene : undefined;\n})();\n})',
+              ),
+            )
+          : new Function(
+              'THREE',
+              'scene',
+              'camera',
+              'renderer',
+              'return (function () {\n' +
+                data.script +
+                '\n;\nreturn typeof scene === "object" && scene ? scene : undefined;\n})();',
+            );
+        createClientScript = null;
+        const ret = runClientFn(THREE, scene, camera, renderer);
+        if (ret && typeof ret.toGLB === 'function') {
+          scene = ret;
+        }
+      }
+
+      // Scripts that never call renderer.render() still get serialized.
+      if (!sentModel) {
+        if (THREE.SceneQuotaValidator) {
+          THREE.SceneQuotaValidator.validate(scene);
+        }
+        if (STRUCTURED && typeof scene.toCanvas3D === 'function') {
+          const data = scene.toCanvas3D();
+          const rawBin = data.bin;
+          const binBuffer =
+            rawBin instanceof ArrayBuffer
+              ? rawBin
+              : ArrayBuffer.isView(rawBin)
+                ? rawBin.buffer.slice(
+                    rawBin.byteOffset,
+                    rawBin.byteOffset + rawBin.byteLength,
+                  )
+                : new ArrayBuffer(0);
+          emit(
+            {
+              type: '3D_SCENE_DATA_READY',
+              gltf: data.gltf,
+              bin: binBuffer,
+              lights: data.lights,
+            },
+            [binBuffer],
+          );
+        } else {
+          const glbBytes = scene.toGLB();
+          const glbBuffer =
+            glbBytes instanceof ArrayBuffer
+              ? glbBytes
+              : glbBytes.buffer.slice(
+                  glbBytes.byteOffset,
+                  glbBytes.byteOffset + glbBytes.byteLength,
+                );
+          emit(
+            {
+              type: '3D_MODEL_READY',
+              glbBuffer: glbBuffer,
+            },
+            [glbBuffer],
+          );
+        }
+      }
+      post({type: 'DONE', nonce: NONCE});
+    } catch (err) {
+      // tslint:disable-next-line:no-any
+      fail((err && (err as any).message) || err);
+    }
+  };
+
+  post({type: 'READY', nonce: NONCE});
+}
+
+/**
+ * Builds the body of the sandbox worker.
+ *
+ * Exported so tests can execute it against a stub worker global: the result is
+ * a plain string evaluated in another realm, so the compiler offers no
+ * protection across that boundary.
+ */
+export function buildSandboxWorkerSource(
+  engineSrc: string,
+  nonce: string,
+  options?: SandboxWorkerSourceOptions,
+): string {
+  const allowedScriptUrl = options?.allowedScriptUrl ?? null;
+  const allowClientScripts =
+    options?.allowClientScripts ?? allowedScriptUrl === null;
+  const inlineSource = options?.inlineEngineSource ?? null;
+  const hasInlineEngine =
+    typeof inlineSource === 'string' && inlineSource.length > 0;
+  const kitSrcs = options?.kitSrcs ?? [];
+  const cfg: SandboxWorkerConfig = {
+    nonce,
+    engineSrc,
+    allowedScriptUrl,
+    allowClientScripts,
+    revoked: REVOKED_WORKER_GLOBALS,
+    ...(hasInlineEngine ? {inlineEngine: true} : {}),
+    ...(kitSrcs.length > 0 ? {kitSrcs: [...kitSrcs]} : {}),
+    ...(options?.transferMode === 'structured'
+      ? {transferMode: 'structured' as const}
+      : {}),
+  };
+  const installerExprs = (getSharedRegistry().workerExtensionInstallers ?? [])
+    .map((fn) => `(${fn.toString()})`)
+    .join(',');
+  const prefix = hasInlineEngine ? `${inlineSource}\n` : '';
+  // The 'use strict' prologue applies to the whole worker script; a directive
+  // inside the function could be stripped when the bundle is itself strict.
+  return `'use strict';${prefix}(${sandboxWorkerMain.toString()})(${JSON.stringify(cfg)},[${installerExprs}],(${makePngDeflater.toString()}));`;
+}
+
+/** Reports a sandbox job that hit SECURITY_3D_SANDBOX_TIMEOUT_MS. */
+function reportSandboxTimeout(callbacks: ScriptExecutionCallbacks): void {
+  callbacks.onError?.(
+    new Error(
+      'SecurityError: Sandboxed script exceeded ' +
+        `SECURITY_3D_SANDBOX_TIMEOUT_MS (${SECURITY_3D_SANDBOX_TIMEOUT_MS} ms) ` +
+        'and was terminated.',
+    ),
+  );
+  callbacks.onToast?.('Security Error: script timed out and was stopped.');
+}
+
+/** Number of sandbox workers currently alive, capped by MAX_CONCURRENT_TASKS. */
+let liveSandboxWorkers = 0;
+
+function newSandboxNonce(): string {
+  try {
+    const randomBuffer = new Uint32Array(4);
+    // Access Web Crypto API on globalThis across browser and worker runtimes.
+    const globalWithCrypto = globalThis as {
+      crypto?: {getRandomValues(arr: Uint32Array): void};
+    };
+    globalWithCrypto.crypto?.getRandomValues(randomBuffer);
+    return Array.from(randomBuffer, (n) =>
+      n.toString(16).padStart(8, '0'),
+    ).join('');
+  } catch {
+    return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
+  }
+}
+
+function scriptByteLength(script: string): number {
+  try {
+    return new TextEncoder().encode(script).length;
+  } catch {
+    return script.length;
+  }
+}
+
+/** Validated message payload accepted from a sandboxed Web Worker (P1-6 / WEB-15). */
+export type ValidatedSandboxWorkerMessage =
+  | {type: 'READY'}
+  | {type: 'DONE'}
+  | {type: 'ERROR'; message: string}
+  | {
+      type: '3D_UPDATE_TRANSFORMS';
+      transforms:
+        | Array<number[] | Float32Array>
+        | Record<string, number[] | Float32Array>;
+    }
+  | {type: '3D_MODEL_READY'; payload: ArrayBuffer | GLBData};
+
+const MAX_WORKER_ERROR_LENGTH = 1024;
+const MAX_TRANSFORM_KEY_LENGTH = 256;
+const MAX_STRUCTURED_JSON_DEPTH = 32;
+const MAX_STRUCTURED_JSON_NODES = 1_000_000;
+const FORBIDDEN_SANDBOX_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Deep-copies an untrusted structured-cloned glTF descriptor from a sandbox
+ * worker into null-prototype plain data: drops prototype-pollution keys,
+ * non-plain objects (functions cannot be structured-cloned, but typed arrays,
+ * Maps, Dates, etc. can), and non-finite numbers, and bounds nesting depth and
+ * total value count.
+ */
+export function sanitizeSandboxJson(value: unknown): unknown {
+  let budget = MAX_STRUCTURED_JSON_NODES;
+  const walk = (v: unknown, depth: number): unknown => {
+    if (--budget < 0) {
+      throw new Error('SecurityError: Structured scene descriptor is too large.');
+    }
+    if (depth > MAX_STRUCTURED_JSON_DEPTH) {
+      throw new Error(
+        'SecurityError: Structured scene descriptor exceeds max depth.',
+      );
+    }
+    if (v === null || typeof v === 'boolean' || typeof v === 'string') return v;
+    if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+    if (Array.isArray(v)) {
+      const out: unknown[] = new Array(v.length);
+      for (let i = 0; i < v.length; i++) out[i] = walk(v[i], depth + 1);
+      return out;
+    }
+    if (typeof v === 'object') {
+      const proto = Object.getPrototypeOf(v);
+      if (proto !== Object.prototype && proto !== null) return undefined;
+      const out: Record<string, unknown> = Object.create(null);
+      for (const key of Object.keys(v as object)) {
+        if (FORBIDDEN_SANDBOX_KEYS.has(key)) continue;
+        const child = walk((v as Record<string, unknown>)[key], depth + 1);
+        if (child !== undefined) out[key] = child;
+      }
+      return out;
+    }
+    return undefined;
+  };
+  return walk(value, 0);
+}
+
+function isValidMatrix16(val: unknown): val is number[] | Float32Array {
+  if (!Array.isArray(val) && !(val instanceof Float32Array)) {
+    return false;
+  }
+  if (val.length !== 16) return false;
+  for (let i = 0; i < 16; i++) {
+    const num = val[i];
+    if (typeof num !== 'number' || !Number.isFinite(num)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Validates and sanitizes a raw postMessage payload arriving from a sandboxed
+ * Web Worker before handing any field to the host viewer (P1-6 / WEB-15).
+ * Returns `null` if the nonce mismatches or the payload violates size/schema bounds.
+ */
+export function validateSandboxWorkerMessage(
+  raw: unknown,
+  expectedNonce: string,
+): ValidatedSandboxWorkerMessage | null {
+  if (!raw || typeof raw !== 'object') return null;
+  // Safe cast: `raw` is verified to be a non-null object above.
+  const record = raw as Record<string, unknown>;
+  if (record['nonce'] !== expectedNonce) return null;
+  const type = record['type'];
+  switch (type) {
+    case 'READY':
+      return {type: 'READY'};
+    case 'DONE':
+      return {type: 'DONE'};
+    case 'ERROR': {
+      const rawMessage =
+        typeof record['message'] === 'string'
+          ? record['message']
+          : String(record['message'] ?? 'Unknown worker error');
+      const cleaned = rawMessage
+        .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+        .slice(0, MAX_WORKER_ERROR_LENGTH);
+      return {type: 'ERROR', message: cleaned};
+    }
+    case '3D_UPDATE_TRANSFORMS': {
+      const transforms = record['transforms'];
+      if (Array.isArray(transforms)) {
+        if (transforms.length > SECURITY_3D_MAX_MESHES) {
+          return null;
+        }
+        for (const item of transforms) {
+          if (!isValidMatrix16(item)) return null;
+        }
+        // Safe cast: every element of `transforms` passed `isValidMatrix16`.
+        return {
+          type: '3D_UPDATE_TRANSFORMS',
+          transforms: transforms as Array<number[] | Float32Array>,
+        };
+      }
+      if (transforms && typeof transforms === 'object') {
+        const keys = Object.keys(transforms);
+        if (keys.length > SECURITY_3D_MAX_MESHES) {
+          return null;
+        }
+        const safeMap = Object.create(null) as Record<
+          string,
+          number[] | Float32Array
+        >;
+        // Safe cast: `transforms` is verified to be a non-null object above.
+        const transformRecord = transforms as Record<string, unknown>;
+        for (const key of keys) {
+          if (
+            key.length > MAX_TRANSFORM_KEY_LENGTH ||
+            key === '__proto__' ||
+            key === 'constructor' ||
+            key === 'prototype'
+          ) {
+            return null;
+          }
+          const mat = transformRecord[key];
+          if (!isValidMatrix16(mat)) return null;
+          safeMap[key] = mat;
+        }
+        return {
+          type: '3D_UPDATE_TRANSFORMS',
+          transforms: safeMap,
+        };
+      }
+      return null;
+    }
+    case '3D_MODEL_READY': {
+      const glbBuffer = record['glbBuffer'];
+      if (
+        !(glbBuffer instanceof ArrayBuffer) ||
+        glbBuffer.byteLength > SECURITY_3D_MAX_HEAP_BYTES
+      ) {
+        return null;
+      }
+      return {type: '3D_MODEL_READY', payload: glbBuffer};
+    }
+    case '3D_SCENE_DATA_READY': {
+      const bin = record['bin'];
+      const rawGltf = record['gltf'];
+      if (
+        !(bin instanceof ArrayBuffer) ||
+        bin.byteLength > SECURITY_3D_MAX_HEAP_BYTES ||
+        !rawGltf ||
+        typeof rawGltf !== 'object' ||
+        Array.isArray(rawGltf)
+      ) {
+        return null;
+      }
+      try {
+        // tslint:disable-next-line:no-any
+        const gltf = sanitizeSandboxJson(rawGltf) as Record<string, any>;
+        if (
+          (Array.isArray(gltf['nodes']) &&
+            gltf['nodes'].length > SECURITY_3D_MAX_MESHES * 4) ||
+          (Array.isArray(gltf['meshes']) &&
+            gltf['meshes'].length > SECURITY_3D_MAX_MESHES)
+        ) {
+          return null;
+        }
+        const rawLights = record['lights'];
+        const lights = Array.isArray(rawLights)
+          ? (sanitizeSandboxJson(rawLights) as GLBData['lights'])
+          : undefined;
+        return {
+          type: '3D_MODEL_READY',
+          payload: {gltf, bin, ...(lights ? {lights} : {})},
+        };
+      } catch {
+        return null;
+      }
+    }
+    default:
+      return null;
+  }
+}
+
+function assertScriptWithinBudget(script: string): void {
+  const bytes = scriptByteLength(script);
+  if (bytes > SECURITY_3D_MAX_SCRIPT_BYTES) {
+    throw new Error(
+      `SecurityError: Script length (${bytes} bytes) exceeds ` +
+        `SECURITY_3D_MAX_SCRIPT_BYTES (${SECURITY_3D_MAX_SCRIPT_BYTES}).`,
+    );
+  }
+}
+
+interface SandboxDispatchState {
+  modelDispatched: boolean;
+}
+
+function dispatchValidatedSandboxMessage(
+  validated: ValidatedSandboxWorkerMessage,
+  callbacks: ScriptExecutionCallbacks,
+  shutdown: () => void,
+  state: SandboxDispatchState,
+): void {
+  switch (validated.type) {
+    case 'READY':
+      return;
+    case '3D_UPDATE_TRANSFORMS':
+      callbacks.onUpdateTransforms?.(validated.transforms);
+      return;
+    case '3D_MODEL_READY':
+      if (state.modelDispatched) return;
+      state.modelDispatched = true;
+      callbacks.onModelReady(validated.payload);
+      return;
+    case 'DONE':
+      // The script has finished and flushed every frame it is going to
+      // send, so the sandbox can be retired.
+      shutdown();
+      return;
+    case 'ERROR':
+      shutdown();
+      callbacks.onError?.(
+        new Error(`Worker script error: ${validated.message}`),
+      );
+      return;
+    default: {
+      const exhaustiveCheck: never = validated;
+      return exhaustiveCheck;
+    }
+  }
+}
+
+type SandboxExecutionJob = (
+  | {readonly kind: 'script'; readonly script: string}
+  | {readonly kind: 'url'; readonly scriptUrl: string}
+) & {
+  readonly texturePack?: SandboxTexturePack | null;
+  readonly kits?: readonly string[];
+  readonly transferMode?: SandboxTransferMode;
+};
+
+function executeInSandboxIframe(
+  job: SandboxExecutionJob,
+  engineSrc: string,
+  iframeSrc: string,
+  callbacks: ScriptExecutionCallbacks,
+  kitSrcs: readonly string[] = [],
+): ScriptExecutionHandle {
+  const nonce = newSandboxNonce();
+  const inlineEngineSource = getSandboxEngineSource();
+  const workerSource = buildSandboxWorkerSource(
+    engineSrc,
+    nonce,
+    job.kind === 'url'
+      ? {
+          allowClientScripts: false,
+          allowedScriptUrl: job.scriptUrl,
+          inlineEngineSource,
+          kitSrcs,
+          transferMode: job.transferMode,
+        }
+      : {
+          allowClientScripts: true,
+          allowedScriptUrl: null,
+          inlineEngineSource,
+          kitSrcs,
+          transferMode: job.transferMode,
+        },
+  );
+  const iframe = document.createElement('iframe');
+  // Omit `allow-same-origin` so the iframe and its Worker run in a unique
+  // opaque origin (`origin === "null"`) with an independent CSP.
+  iframe.setAttribute('sandbox', 'allow-scripts');
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.tabIndex = -1;
+  iframe.style.display = 'none';
+  iframe.src = iframeSrc;
+
+  liveSandboxWorkers++;
+  let settled = false;
+  let runMessageSent = false;
+  const dispatchState: SandboxDispatchState = {modelDispatched: false};
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+
+  const sendRunPayload = (): void => {
+    if (settled || runMessageSent) return;
+    const targetWindow = iframe.contentWindow;
+    if (!targetWindow || typeof targetWindow.postMessage !== 'function') {
+      return;
+    }
+    runMessageSent = true;
+    targetWindow.postMessage(
+      job.kind === 'url'
+        ? {
+            type: 'SANDBOX_RUN',
+            nonce,
+            workerSource,
+            scriptUrl: job.scriptUrl,
+            texturePack: job.texturePack ?? null,
+          }
+        : {
+            type: 'SANDBOX_RUN',
+            nonce,
+            workerSource,
+            script: job.script,
+            texturePack: job.texturePack ?? null,
+          },
+      '*',
+    );
+  };
+
+  let shutdown = (): void => {};
+
+  const onWindowMessage = (event: MessageEvent): void => {
+    if (settled) return;
+    if (!iframe.contentWindow || event.source !== iframe.contentWindow) {
+      return;
+    }
+    const rawData = event.data;
+    if (
+      rawData &&
+      typeof rawData === 'object' &&
+      // Safe cast: `rawData` is verified to be a non-null object above.
+      (rawData as Record<string, unknown>)['type'] === 'IFRAME_READY'
+    ) {
+      sendRunPayload();
+      return;
+    }
+    const validated = validateSandboxWorkerMessage(rawData, nonce);
+    if (!validated) return;
+    dispatchValidatedSandboxMessage(
+      validated,
+      callbacks,
+      shutdown,
+      dispatchState,
+    );
+  };
+
+  shutdown = (): void => {
+    if (settled) return;
+    settled = true;
+    if (watchdog !== undefined) clearTimeout(watchdog);
+    liveSandboxWorkers = Math.max(0, liveSandboxWorkers - 1);
+    if (typeof globalThis.removeEventListener === 'function') {
+      globalThis.removeEventListener('message', onWindowMessage);
+    }
+    if (typeof iframe.remove === 'function') {
+      iframe.remove();
+    } else if (iframe.parentNode) {
+      iframe.parentNode.removeChild(iframe);
+    }
+  };
+
+  watchdog = setTimeout(() => {
+    if (settled) return;
+    shutdown();
+    reportSandboxTimeout(callbacks);
+  }, SECURITY_3D_SANDBOX_TIMEOUT_MS);
+
+  if (typeof globalThis.addEventListener === 'function') {
+    globalThis.addEventListener('message', onWindowMessage);
+  }
+
+  iframe.onload = (): void => {
+    sendRunPayload();
+  };
+  iframe.onerror = (): void => {
+    shutdown();
+    callbacks.onError?.(
+      new Error(
+        `Sandbox iframe failed to load "${iframeSrc}". Verify that three-live-sandbox.html is served at that URL.`,
+      ),
+    );
+  };
+
+  const container = document.body || document.documentElement;
+  if (!container || typeof container.appendChild !== 'function') {
+    shutdown();
+    const error = new Error(
+      'SecurityError: Cannot mount sandbox iframe because document.body is unavailable.',
+    );
+    callbacks.onError?.(error);
+    throw error;
+  }
+  container.appendChild(iframe);
+  return {terminate: shutdown};
+}
+
+function runSandboxedJob(
+  job: SandboxExecutionJob,
+  sandbox: SandboxMode | string,
+  callbacks: ScriptExecutionCallbacks,
+  reject: (
+    message: string,
+    toast?: string,
+  ) => Promise<ScriptExecutionHandle | void>,
+): Promise<ScriptExecutionHandle | void> {
+  if (sandbox === 'worker' && typeof Worker === 'undefined') {
+    return reject(
+      'SecurityError: Web Workers are unavailable for sandboxed execution.',
+      'Security Error: Web Workers unavailable.',
+    );
+  }
+
+  if (
+    sandbox === 'iframe' &&
+    (typeof document === 'undefined' ||
+      typeof document.createElement !== 'function')
+  ) {
+    return reject(
+      'SecurityError: DOM unavailable for iframe sandbox execution.',
+      'Security Error: DOM unavailable for iframe sandbox.',
+    );
+  }
+
+  if (liveSandboxWorkers >= SECURITY_3D_MAX_CONCURRENT_TASKS) {
+    return reject(
+      `SecurityError: ${liveSandboxWorkers} workers running, meeting SECURITY_3D_MAX_CONCURRENT_TASKS (${SECURITY_3D_MAX_CONCURRENT_TASKS}).`,
+      'Security Error: too many concurrent sandboxed scripts.',
+    );
+  }
+
+  let engineSrc: string;
+  try {
+    engineSrc = resolveSandboxEngineSrc();
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return reject(
+      message,
+      'Security Error: sandbox engine URL is not configured.',
+    );
+  }
+
+  let kitSrcs: string[];
+  try {
+    kitSrcs = resolveSandboxKitSrcs(job.kits);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return reject(message, 'Security Error: domain kit could not be loaded.');
+  }
+
+  if (sandbox === 'iframe') {
+    let iframeSrc: string;
+    try {
+      iframeSrc = resolveSandboxIframeSrc();
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      return reject(
+        message,
+        'Security Error: sandbox iframe URL is not configured.',
+      );
+    }
+    try {
+      return Promise.resolve(
+        executeInSandboxIframe(job, engineSrc, iframeSrc, callbacks, kitSrcs),
+      );
+    } catch (error: unknown) {
+      return Promise.reject(error);
+    }
+  }
+
+  const nonce = newSandboxNonce();
+  const inlineEngineSource = getSandboxEngineSource();
+  const workerSource = buildSandboxWorkerSource(
+    engineSrc,
+    nonce,
+    job.kind === 'url'
+      ? {
+          allowClientScripts: false,
+          allowedScriptUrl: job.scriptUrl,
+          inlineEngineSource,
+          kitSrcs,
+          transferMode: job.transferMode,
+        }
+      : {
+          allowClientScripts: true,
+          allowedScriptUrl: null,
+          inlineEngineSource,
+          kitSrcs,
+          transferMode: job.transferMode,
+        },
+  );
+  let worker: Worker;
+  try {
+    const blob = new Blob([workerSource], {
+      type: 'application/javascript',
+    });
+    const workerUrl = URL.createObjectURL(blob);
+    try {
+      const trustedUrl = toTrustedWorkerScriptURL(workerUrl);
+      // Double cast is necessary to bridge `TrustedScriptURLLike` to the
+      // `Worker` constructor parameter, which browsers accept at runtime
+      // under `require-trusted-types-for 'script'` even though `lib.dom.d.ts`
+      // types it as `string | URL`.
+      worker = new Worker(trustedUrl as unknown as string);
+    } finally {
+      URL.revokeObjectURL(workerUrl);
+    }
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return reject(
+      'Failed to initialize Web Worker for sandboxed execution (CSP may ' +
+        `block blob workers): ${message}`,
+      'Security Error: Failed to start Worker sandbox.',
+    );
+  }
+
+  liveSandboxWorkers++;
+  let settled = false;
+  const dispatchState: SandboxDispatchState = {modelDispatched: false};
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+
+  const shutdown = (): void => {
+    if (settled) return;
+    settled = true;
+    if (watchdog !== undefined) clearTimeout(watchdog);
+    liveSandboxWorkers = Math.max(0, liveSandboxWorkers - 1);
+    worker.terminate();
+  };
+
+  watchdog = setTimeout(() => {
+    if (settled) return;
+    shutdown();
+    reportSandboxTimeout(callbacks);
+  }, SECURITY_3D_SANDBOX_TIMEOUT_MS);
+
+  worker.onmessage = (event: MessageEvent): void => {
+    const validated = validateSandboxWorkerMessage(event.data, nonce);
+    if (!validated) return;
+    dispatchValidatedSandboxMessage(
+      validated,
+      callbacks,
+      shutdown,
+      dispatchState,
+    );
+  };
+
+  worker.onerror = (event: ErrorEvent): void => {
+    shutdown();
+    callbacks.onError?.(new Error(`Worker execution error: ${event.message}`));
+  };
+
+  if (job.kind === 'url') {
+    worker.postMessage({
+      type: 'EXECUTE_URL',
+      scriptUrl: job.scriptUrl,
+      nonce,
+      texturePack: job.texturePack ?? null,
+    });
+  } else {
+    worker.postMessage({
+      type: 'EXECUTE',
+      script: job.script,
+      nonce,
+      texturePack: job.texturePack ?? null,
+    });
+  }
+  return Promise.resolve({terminate: shutdown});
+}
+
+function validateRequestedSandboxMode(
+  sandbox: SandboxMode | string,
+  reject: (
+    message: string,
+    toast?: string,
+  ) => Promise<ScriptExecutionHandle | void>,
+): Promise<ScriptExecutionHandle | void> | null {
+  if (sandbox !== 'worker' && sandbox !== 'iframe') {
+    return reject(
+      `SecurityError: Unsupported sandbox="${sandbox}"; require "worker" or "iframe".`,
+      `Security Error: sandbox="${sandbox}" is not permitted.`,
+    );
+  }
+  return null;
+}
+
+const makeRunnerReject =
+  (callbacks: ScriptExecutionCallbacks) =>
+  (message: string, toast?: string): Promise<ScriptExecutionHandle | void> => {
+    const error = new Error(message);
+    callbacks.onError?.(error);
+    if (toast) callbacks.onToast?.(toast);
+    return Promise.reject(error);
+  };
+
+/**
+ * Sandboxed procedural Three.js script runner supporting both server-generated
+ * script URLs (`executeUrl`) and opt-in client script strings (`execute`).
+ */
+export const authorScriptRunner: ScriptRunner = {
+  execute(
+    script: string,
+    sandbox: SandboxMode | string,
+    callbacks: ScriptExecutionCallbacks,
+    options?: ScriptExecutionOptions,
+  ): Promise<ScriptExecutionHandle | void> {
+    const reject = makeRunnerReject(callbacks);
+
+    const modeError = validateRequestedSandboxMode(sandbox, reject);
+    if (modeError) return modeError;
+
+    try {
+      assertScriptWithinBudget(script);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      return reject(message, 'Security Error: script exceeds the size limit.');
+    }
+
+    const clientScriptsAllowed =
+      options?.allowClientScripts ?? getAllowClientScripts();
+    if (!clientScriptsAllowed) {
+      return reject(
+        CLIENT_SCRIPTS_DISABLED_ERROR,
+        CLIENT_SCRIPTS_DISABLED_TOAST,
+      );
+    }
+
+    return runSandboxedJob(
+      {
+        kind: 'script',
+        script,
+        texturePack: options?.texturePack,
+        kits: options?.kits,
+        transferMode: options?.transferMode,
+      },
+      sandbox,
+      callbacks,
+      reject,
+    );
+  },
+
+  executeUrl(
+    scriptUrl: string,
+    sandbox: SandboxMode | string,
+    callbacks: ScriptExecutionCallbacks,
+    options?: ScriptExecutionOptions,
+  ): Promise<ScriptExecutionHandle | void> {
+    const reject = makeRunnerReject(callbacks);
+
+    const modeError = validateRequestedSandboxMode(sandbox, reject);
+    if (modeError) return modeError;
+
+    let resolvedScriptUrl: string;
+    try {
+      resolvedScriptUrl = resolveSandboxScriptUrl(scriptUrl);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      return reject(message, 'Security Error: disallowed scene script URL.');
+    }
+
+    return runSandboxedJob(
+      {
+        kind: 'url',
+        scriptUrl: resolvedScriptUrl,
+        texturePack: options?.texturePack,
+        kits: options?.kits,
+        transferMode: options?.transferMode,
+      },
+      sandbox,
+      callbacks,
+      reject,
+    );
+  },
+};

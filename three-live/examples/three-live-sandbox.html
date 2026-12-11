@@ -135,7 +135,11 @@
       }
       ensureLockedDown();
       var transfer =
-        msg.glbBuffer instanceof ArrayBuffer ? [msg.glbBuffer] : [];
+        msg.glbBuffer instanceof ArrayBuffer
+          ? [msg.glbBuffer]
+          : msg.bin instanceof ArrayBuffer
+            ? [msg.bin]
+            : [];
       window.parent.postMessage(msg, '*', transfer);
       if (msg.type === 'DONE' || msg.type === 'ERROR') {
         worker.terminate();

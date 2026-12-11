@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (165 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (168 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 165 | 0 | 0 |
-| iOS / visionOS | 143 | 0 | 22 |
-| Android | 143 | 0 | 22 |
+| Web | 168 | 0 | 0 |
+| iOS / visionOS | 143 | 0 | 25 |
+| Android | 143 | 0 | 25 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -44,6 +44,12 @@ None — all tracked features have full cross-platform parity.
 | `attr:script-src.ios` | HTML attribute for browser script URL fetching; native apps pass script strings directly to the compiler. |
 | `attr:section-cap-color.android` | Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md). |
 | `attr:section-cap-color.ios` | Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md). |
+| `bundle:three-live-r3f.min.js.android` | React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React. |
+| `bundle:three-live-r3f.min.js.ios` | React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React. |
+| `bundle:three-live-sandbox-engine.min.js.android` | Web Worker build of the headless authoring engine; native platforms embed the same engine in the Boa compiler (three-live-compiler-bundle). |
+| `bundle:three-live-sandbox-engine.min.js.ios` | Web Worker build of the headless authoring engine; native platforms embed the same engine in the Boa compiler (three-live-compiler-bundle). |
+| `bundle:three-live-sandbox.min.js.android` | Web-only main-thread host bundle for third-party Three.js / React Three Fiber apps; native platforms compile untrusted scenes with the same authoring engine inside the in-process Boa sandbox (ThreeCompiler). |
+| `bundle:three-live-sandbox.min.js.ios` | Web-only main-thread host bundle for third-party Three.js / React Three Fiber apps; native platforms compile untrusted scenes with the same authoring engine inside the in-process Boa sandbox (ThreeCompiler). |
 | `bundle:three-live-webgpu.min.js.android` | WebGPU browser render accelerator; native platforms use RealityKit (iOS) and Filament (Android). |
 | `bundle:three-live-webgpu.min.js.ios` | WebGPU browser render accelerator; native platforms use RealityKit (iOS) and Filament (Android). |
 | `bundle:xr-live-webgpu.min.js.android` | WebGPU browser Gaussian splat accelerator; native platforms use RealityKit (iOS) and Filament (Android). |
