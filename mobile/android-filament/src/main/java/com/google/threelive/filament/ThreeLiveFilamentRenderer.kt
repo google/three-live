@@ -43,6 +43,7 @@ import com.google.android.filament.Material
 import com.google.android.filament.MaterialInstance
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.Renderer
+import com.google.threelive.RenderScalePolicy
 import com.google.android.filament.Scene
 import com.google.android.filament.SwapChain
 import com.google.android.filament.Texture
@@ -102,6 +103,10 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   /** Active ambient-occlusion mode (`"off"`, `"gtao"`, `"bake"`, or `"auto"`). */
   var ambientOcclusionMode: String = "off"
+    private set
+
+  /** Maximum device pixel ratio cap (parity with `<three-live max-dpr>`, default `2.0`). */
+  var maxDpr: Float = RenderScalePolicy.DEFAULT_MAX_DPR.toFloat()
     private set
 
   /** Last host clear color (sRGB), re-applied when the tone mapper changes. */
@@ -447,6 +452,22 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     }
     filamentView.ambientOcclusionOptions = opts
+  }
+
+  /**
+   * Configures the maximum device pixel ratio cap (parity with `<three-live max-dpr>`).
+   * Applies Filament `DynamicResolutionOptions` when `maxDpr` is lower than display density.
+   */
+  fun setMaxDpr(value: Float) {
+    val clamped = RenderScalePolicy.clampMaxDpr(value.toDouble()).toFloat()
+    maxDpr = clamped
+    val density = appContext.resources.displayMetrics.density.toDouble().coerceAtLeast(1.0)
+    val scale = RenderScalePolicy.renderScaleFactor(density, clamped.toDouble()).toFloat()
+    val dyn = com.google.android.filament.View.DynamicResolutionOptions()
+    dyn.enabled = scale < 0.999f
+    dyn.minScale = scale
+    dyn.maxScale = scale
+    filamentView.dynamicResolutionOptions = dyn
   }
 
   private fun applyPostprocessingTraits(glb: ByteBuffer) {

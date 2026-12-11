@@ -148,6 +148,13 @@
     }
     /// Active ambient occlusion mode (`"off"`, `"gtao"`, `"bake"`, or `"auto"`).
     public var ambientOcclusionMode: XRAmbientOcclusionMode = .off
+    /// Maximum device pixel ratio cap (parity with `<three-live max-dpr>`, default `2.0`, clamped `[0.5, 4.0]`).
+    public var maxDpr: Double = RenderScalePolicy.defaultMaxDpr {
+      didSet {
+        let clamped = RenderScalePolicy.clampMaxDpr(maxDpr)
+        if clamped != maxDpr { maxDpr = clamped }
+      }
+    }
     /// Called whenever a sensitive operation on this session is refused by capability policy.
     public var onCapabilityDenied: ((CapabilityDeniedEvent) -> Void)?
 

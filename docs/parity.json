@@ -375,10 +375,12 @@
           "test": "three-live/tests/high_res_tuning_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/RenderQualityParityTests.swift"
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/RenderQualityParityTest.kt"
         }
       }
     },
@@ -732,10 +734,12 @@
           "test": "three-live/tests/shadow_maps_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/RenderQualityParityTests.swift"
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-filament/src/test/java/com/google/threelive/filament/ThreeLiveFilamentTest.kt"
         }
       }
     },
@@ -749,10 +753,12 @@
           "test": "three-live/tests/lighting_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/RenderQualityParityTests.swift"
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-filament/src/test/java/com/google/threelive/filament/ThreeLiveFilamentTest.kt"
         }
       }
     },
@@ -3144,16 +3150,6 @@
       "kind": "permanent",
       "reason": "Web AR handoff attribute; native AR sessions control placement directly."
     },
-    "attr:max-dpr.ios": {
-      "kind": "debt",
-      "closingStep": "P5",
-      "reason": "Needs a native render-scale equivalent on iOS and Android (or verified permanent exception)."
-    },
-    "attr:max-dpr.android": {
-      "kind": "debt",
-      "closingStep": "P5",
-      "reason": "Needs a native render-scale equivalent on iOS and Android (or verified permanent exception)."
-    },
     "attr:renderer.ios": {
       "kind": "permanent",
       "reason": "Web-only WebGL2 vs WebGPU backend selector; native uses RealityKit (iOS) and Filament (Android)."
@@ -3161,26 +3157,6 @@
     "attr:renderer.android": {
       "kind": "permanent",
       "reason": "Web-only WebGL2 vs WebGPU backend selector; native uses RealityKit (iOS) and Filament (Android)."
-    },
-    "attr:shadow-maps.ios": {
-      "kind": "debt",
-      "closingStep": "P5",
-      "reason": "Confirm and test PCSS soft shadows on RealityKit and Filament."
-    },
-    "attr:shadow-maps.android": {
-      "kind": "debt",
-      "closingStep": "P5",
-      "reason": "Confirm and test PCSS soft shadows on RealityKit and Filament."
-    },
-    "attr:ambient-occlusion.ios": {
-      "kind": "debt",
-      "closingStep": "P5",
-      "reason": "Confirm and test ambient-occlusion=\"gtao\" runtime behavior on RealityKit and Filament."
-    },
-    "attr:ambient-occlusion.android": {
-      "kind": "debt",
-      "closingStep": "P5",
-      "reason": "Confirm and test ambient-occlusion=\"gtao\" runtime behavior on RealityKit and Filament."
     },
     "attr:section-cap-color.ios": {
       "kind": "permanent",
