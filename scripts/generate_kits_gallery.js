@@ -244,7 +244,9 @@ function runChromeShard(chromeBin, tmpDir, shardIdx, shardSpecs) {
       return 0.2126 * srgbLut[r] + 0.7152 * srgbLut[g] + 0.0722 * srgbLut[b];
     }
 
+    const keepAlive = setInterval(() => {}, 50);
     const report = [];
+    try {
     for (const spec of specs) {
       try {
         const bin = atob(spec.glbB64);
@@ -254,12 +256,9 @@ function runChromeShard(chromeBin, tmpDir, shardIdx, shardSpecs) {
         await el.loadModel(u8);
         if (el.viewer) {
           el.viewer.autoRotate = false;
-          el.viewer.setInitialCamera(
-            spec.orbit.theta,
-            spec.orbit.phi,
-            undefined,
-            spec.orbit.zoom
-          );
+          el.viewer.resize?.();
+          el.viewer.setInitialCamera(spec.orbit.theta, spec.orbit.phi);
+          el.viewer.fitCameraToBounds?.(0.76);
           el.jumpCameraToGoal();
           for (let f = 0; f < 5; f++) {
             el.viewer.update?.(0.016);
@@ -344,6 +343,9 @@ function runChromeShard(chromeBin, tmpDir, shardIdx, shardSpecs) {
         });
       }
     }
+    } finally {
+      clearInterval(keepAlive);
+    }
 
     document.getElementById('gallery-report').textContent = JSON.stringify(report);
   })();
@@ -371,7 +373,7 @@ function runChromeShard(chromeBin, tmpDir, shardIdx, shardSpecs) {
           '--ignore-gpu-blocklist',
           '--force-device-scale-factor=2',
           '--window-size=600,500',
-          '--virtual-time-budget=12000',
+          '--virtual-time-budget=45000',
           '--dump-dom',
           `file://${htmlPath}`,
         ],
@@ -407,8 +409,11 @@ function runChromeShard(chromeBin, tmpDir, shardIdx, shardSpecs) {
 async function renderThumbnails() {
   const author =
       require(path.join(ROOT_DIR, 'three-live/dist/three-author.cjs'));
+  const proc =
+      require(path.join(ROOT_DIR, 'three-live/dist/three-live-procedural.cjs'));
   const kits =
       require(path.join(ROOT_DIR, 'three-live/dist/three-live-kits.cjs'));
+  proc.installProceduralExtension(author.THREE);
   kits.installMechanicalKit(author.THREE);
   kits.installArchitectureKit(author.THREE);
   kits.installIndustrialKit(author.THREE);
@@ -417,12 +422,15 @@ async function renderThumbnails() {
   kits.installInteriorKit(author.THREE);
 
   const onlyMissing = process.argv.includes('--only-missing');
+  const domainArg = process.argv.find((a) => a.startsWith('--domain='));
+  const onlyDomain = domainArg ? domainArg.slice('--domain='.length) : null;
   const domainAccents = Object.fromEntries(
       catalog.DOMAINS.map((d) => [d.id, d.accent]),
   );
 
   const renderSpecs = [];
   for (const item of catalog.ITEMS) {
+    if (onlyDomain && item.domain !== onlyDomain) continue;
     for (let vIdx = 0; vIdx < item.variants.length; vIdx++) {
       const file = thumbFileFor(item.slug, vIdx);
       if (onlyMissing && fs.existsSync(path.join(THUMBS_DIR, file))) {

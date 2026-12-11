@@ -394,6 +394,7 @@ export function hydrateGLBDataToThree(
     }
     if (gm.alphaMode === 'BLEND') {
       params.transparent = true;
+      params.depthWrite = false;
     } else if (gm.alphaMode === 'MASK') {
       params.alphaTest = typeof gm.alphaCutoff === 'number' ? gm.alphaCutoff : 0.5;
     }

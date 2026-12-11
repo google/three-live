@@ -2810,6 +2810,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     yBase: number,
     opts: CabinetOptions,
     skipCountertop: boolean,
+    recessTopDepth = 0,
   ): {yTop: number; depth: number} {
     const type = (opts.type ?? 'base') as CabinetType;
     const isWall = type === 'upper' || type === 'bridge' || type === 'floating';
@@ -3042,15 +3043,33 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       rowBounds.push({f, y0: rowY0, y1: rowY1});
     }
 
-    // Carcass box: solid when all rows are closed; hollow open/appliance bays when present
+    // Carcass box: solid when all rows are closed; hollow open/appliance bays when present.
+    // Sink-base cabinets and undermount/trough vanities recess the top core so recessed basins never intersect a solid box lid.
     const cx0 = x0 + sep;
     const cx1 = x1 - sep;
     const carcassZ1 = isInset ? z1 - 0.022 : z1;
+    const topRecess = Math.max(
+      recessTopDepth,
+      type === 'sink-base' ? Math.min(0.24, (effBodyTop - yBody0) * 0.45) : 0,
+    );
     if (!hasRecessedRow) {
-      parts.push({
-        buf: rawBox(cx0, cx1, yBody0, effBodyTop, z0, carcassZ1),
-        slot: 'cabinet_box',
-      });
+      if (topRecess > 0.02 && cx1 - cx0 > 0.08 && carcassZ1 - z0 > 0.08) {
+        const wallT = 0.018;
+        const yRec = Math.max(yBody0 + wallT, effBodyTop - topRecess);
+        parts.push({buf: rawBox(cx0, cx1, yBody0, yRec, z0, carcassZ1), slot: 'cabinet_box'});
+        if (effBodyTop - yRec > sep * 2 + 0.004) {
+          const uy0 = yRec + sep;
+          parts.push({buf: rawBox(cx0, cx0 + wallT, uy0, effBodyTop, z0, carcassZ1), slot: 'cabinet_box'});
+          parts.push({buf: rawBox(cx1 - wallT, cx1, uy0, effBodyTop, z0, carcassZ1), slot: 'cabinet_box'});
+          parts.push({buf: rawBox(cx0 + wallT + sep, cx1 - wallT - sep, uy0, effBodyTop, z0, z0 + wallT), slot: 'cabinet_box'});
+          parts.push({buf: rawBox(cx0 + wallT + sep, cx1 - wallT - sep, uy0, effBodyTop, carcassZ1 - wallT, carcassZ1), slot: 'cabinet_box'});
+        }
+      } else {
+        parts.push({
+          buf: rawBox(cx0, cx1, yBody0, effBodyTop, z0, carcassZ1),
+          slot: 'cabinet_box',
+        });
+      }
     } else {
       for (let ri = 0; ri < rowBounds.length; ri++) {
         const rb = rowBounds[ri];
@@ -3258,13 +3277,27 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
 
     // Edge profiles along front edge (`cz1`)
     const profile = ct.edgeProfile ?? 'square';
+    const isBevel = profile === 'beveled' || (profile as string) === 'bevel';
     if (profile === 'bullnose' || profile === 'half-bullnose') {
       const r = thick * (profile === 'bullnose' ? 0.48 : 0.42);
       const cy = profile === 'bullnose' ? (cy0 + cy1) * 0.5 : cy1 - r;
       parts.push({buf: rawCylinder(cx0, cy, cz1 + sep, r, r, cx1 - cx0, 12, 'x'), slot: 'countertop'});
-    } else if (profile === 'beveled' || profile === 'eased') {
-      const bev = profile === 'beveled' ? Math.min(0.012, thick * 0.35) : 0.004;
-      parts.push({buf: rawBeveledPanelXY(cx0, cx1, cy0, cy1, cz1 + sep, cz1 + sep + bev, 0.001, bev * 0.75), slot: 'countertop'});
+    } else if (isBevel || profile === 'eased') {
+      const bev = isBevel ? Math.min(0.016, thick * 0.44) : Math.min(0.005, thick * 0.16);
+      const bz0 = cz1 + sep;
+      const bz1 = bz0 + bev;
+      const yMid = cy1 - bev;
+      const wSpan = cx1 - cx0;
+      const b = newBuf();
+      // 4-sided 45° top-chamfered prism extruded along X (watertight 2-manifold)
+      pushQuad(b, cx0, cy0, bz0, cx1, cy0, bz0, cx1, cy0, bz1, cx0, cy0, bz1, 0, 0, wSpan, 0, wSpan, bev, 0, bev, 0, -1, 0);
+      pushQuad(b, cx0, cy0, bz1, cx1, cy0, bz1, cx1, yMid, bz1, cx0, yMid, bz1, 0, 0, wSpan, 0, wSpan, yMid - cy0, 0, yMid - cy0, 0, 0, 1);
+      const bLen = Math.hypot(bev, bev);
+      pushQuad(b, cx0, yMid, bz1, cx1, yMid, bz1, cx1, cy1, bz0, cx0, cy1, bz0, 0, 0, wSpan, 0, wSpan, bLen, 0, bLen);
+      pushQuad(b, cx1, cy0, bz0, cx0, cy0, bz0, cx0, cy1, bz0, cx1, cy1, bz0, 0, 0, wSpan, 0, wSpan, thick, 0, thick, 0, 0, -1);
+      pushQuad(b, cx1, cy0, bz1, cx1, cy0, bz0, cx1, cy1, bz0, cx1, yMid, bz1, 0, 0, bev, 0, bev, thick, 0, yMid - cy0, 1, 0, 0);
+      pushQuad(b, cx0, cy0, bz0, cx0, cy0, bz1, cx0, yMid, bz1, cx0, cy1, bz0, 0, 0, bev, 0, bev, yMid - cy0, 0, thick, -1, 0, 0);
+      parts.push({buf: b, slot: 'countertop'});
     } else if (profile === 'ogee') {
       const h2 = thick * 0.5;
       parts.push({buf: rawBox(cx0, cx1, cy0, cy0 + h2, cz1 + sep, cz1 + sep + 0.014), slot: 'countertop'});
@@ -4666,6 +4699,11 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const fronts = resolveVanityFronts(opts, basins, w, cabH, mounting);
         const baseStyle: CabinetBaseStyle =
           mounting === 'floating' ? 'none' : mounting === 'legs' ? 'tapered-legs' : 'toe-kick';
+        const basinStyle = opts.basinStyle ?? 'undermount';
+        const basinRecess =
+          basinStyle === 'vessel'
+            ? 0
+            : Math.min(num(opts.basinHeight, 0.16, 0.08, 0.28) + 0.03, cabH * 0.65);
         emitCabinetModule(
           parts,
           -w * 0.5,
@@ -4693,6 +4731,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             fronts,
           },
           true,
+          basinRecess,
         );
       }
 
@@ -7116,7 +7155,19 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   ]);
 
   // Built-in vendor-agnostic interior PBR finish presets (convenience defaults;
-  // users can always pass any custom THREE.Material or ProceduralTexture).
+  // automatically enriched with THREE.ProceduralTexture wood grain, stone veining,
+  // terrazzo, tile, and brushed-metal maps when three-live-procedural is loaded).
+  interface FinishProcSpec {
+    readonly preset: string;
+    readonly color?: number;
+    readonly color2?: number;
+    readonly scale: number;
+    readonly normalStrength?: number;
+    readonly seed?: number;
+    readonly repeat?: readonly [number, number];
+    readonly rotation?: number;
+    readonly buttJoints?: number;
+  }
   interface FinishDef {
     readonly color: number;
     readonly roughness: number;
@@ -7125,37 +7176,72 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     readonly clearcoatRoughness?: number;
     readonly transparent?: boolean;
     readonly opacity?: number;
+    readonly doubleSided?: boolean;
     readonly emissive?: number;
     readonly emissiveIntensity?: number;
     readonly physical?: boolean;
+    readonly proc?: FinishProcSpec;
   }
   const FINISH_PRESETS: Readonly<Record<string, FinishDef>> = Object.freeze({
     // Metals (plumbing & cabinet hardware)
     'polished-chrome': Object.freeze({color: 0xe6eaef, metalness: 0.96, roughness: 0.08}),
-    'brushed-nickel': Object.freeze({color: 0xc8c3ba, metalness: 0.88, roughness: 0.28}),
+    'brushed-nickel': Object.freeze({
+      color: 0xc8c3ba, metalness: 0.88, roughness: 0.28,
+      proc: Object.freeze({preset: 'brushedMetal', scale: 2, normalStrength: 0, seed: 2}),
+    }),
     'matte-black': Object.freeze({color: 0x1d1f23, metalness: 0.35, roughness: 0.52}),
-    'brushed-brass': Object.freeze({color: 0xc9a85c, metalness: 0.90, roughness: 0.26}),
-    'satin-brass': Object.freeze({color: 0xd4b66a, metalness: 0.92, roughness: 0.20}),
-    'champagne-bronze': Object.freeze({color: 0xcbb68e, metalness: 0.86, roughness: 0.28}),
+    'brushed-brass': Object.freeze({
+      color: 0xc9a85c, metalness: 0.90, roughness: 0.26,
+      proc: Object.freeze({preset: 'brushedMetal', scale: 2, normalStrength: 0, seed: 4}),
+    }),
+    'satin-brass': Object.freeze({
+      color: 0xd4b66a, metalness: 0.92, roughness: 0.20,
+      proc: Object.freeze({preset: 'brushedMetal', scale: 2, normalStrength: 0, seed: 6}),
+    }),
+    'champagne-bronze': Object.freeze({
+      color: 0xcbb68e, metalness: 0.86, roughness: 0.28,
+      proc: Object.freeze({preset: 'brushedMetal', scale: 2, normalStrength: 0, seed: 8}),
+    }),
     'oil-rubbed-bronze': Object.freeze({color: 0x3b2e28, metalness: 0.72, roughness: 0.38}),
-    'brushed-stainless': Object.freeze({color: 0xcfd5dc, metalness: 0.90, roughness: 0.24}),
+    'brushed-stainless': Object.freeze({
+      color: 0xcfd5dc, metalness: 0.90, roughness: 0.24,
+      proc: Object.freeze({preset: 'brushedMetal', scale: 2, normalStrength: 0, seed: 10}),
+    }),
     'gunmetal': Object.freeze({color: 0x474d56, metalness: 0.85, roughness: 0.30}),
     // Sanitary, sinks & tubs
     'porcelain-white': Object.freeze({color: 0xf7f8fa, metalness: 0.0, roughness: 0.12, clearcoat: 0.7, clearcoatRoughness: 0.08, physical: true}),
     'porcelain-matte-white': Object.freeze({color: 0xf2f3f5, metalness: 0.0, roughness: 0.42}),
     'porcelain-matte-black': Object.freeze({color: 0x202226, metalness: 0.05, roughness: 0.45}),
-    'stainless-steel': Object.freeze({color: 0xd0d6dc, metalness: 0.92, roughness: 0.22}),
+    'stainless-steel': Object.freeze({
+      color: 0xd0d6dc, metalness: 0.92, roughness: 0.22,
+      proc: Object.freeze({preset: 'brushedMetal', scale: 2, normalStrength: 0, seed: 12}),
+    }),
     'fireclay-white': Object.freeze({color: 0xf6f4ee, metalness: 0.0, roughness: 0.14, clearcoat: 0.65, clearcoatRoughness: 0.1, physical: true}),
     'cast-iron-enameled': Object.freeze({color: 0xf8f9fb, metalness: 0.0, roughness: 0.10, clearcoat: 0.8, clearcoatRoughness: 0.06, physical: true}),
-    'composite-matte-black': Object.freeze({color: 0x26282c, metalness: 0.04, roughness: 0.62}),
-    'composite-stone': Object.freeze({color: 0xbcb8b0, metalness: 0.0, roughness: 0.55}),
+    'composite-matte-black': Object.freeze({
+      color: 0x26282c, metalness: 0.04, roughness: 0.62,
+      proc: Object.freeze({preset: 'concrete', color: 0x303338, scale: 6, normalStrength: 0, seed: 59, repeat: Object.freeze([2.0, 2.0]) as readonly [number, number]}),
+    }),
+    'composite-stone': Object.freeze({
+      color: 0xbcb8b0, metalness: 0.0, roughness: 0.55,
+      proc: Object.freeze({preset: 'concrete', color: 0xc4c0b8, scale: 6, normalStrength: 0, seed: 53, repeat: Object.freeze([2.0, 2.0]) as readonly [number, number]}),
+    }),
     'hammered-copper': Object.freeze({color: 0xb86b43, metalness: 0.88, roughness: 0.30}),
     'acrylic-white': Object.freeze({color: 0xf6f8fa, metalness: 0.0, roughness: 0.16}),
     'solid-surface-matte': Object.freeze({color: 0xf0efeb, metalness: 0.0, roughness: 0.36}),
     // Cabinetry & millwork
-    'white-oak': Object.freeze({color: 0xc2a378, metalness: 0.0, roughness: 0.58}),
-    'walnut': Object.freeze({color: 0x5c3e2b, metalness: 0.0, roughness: 0.54}),
-    'maple-interior': Object.freeze({color: 0xdbc29b, metalness: 0.0, roughness: 0.56}),
+    'white-oak': Object.freeze({
+      color: 0xc2a378, metalness: 0.0, roughness: 0.54,
+      proc: Object.freeze({preset: 'wood', color: 0xd8bc92, scale: 10, normalStrength: 0, seed: 11, repeat: Object.freeze([2.0, 0.28]) as readonly [number, number], rotation: PI * 0.5}),
+    }),
+    'walnut': Object.freeze({
+      color: 0x5c3e2b, metalness: 0.0, roughness: 0.48,
+      proc: Object.freeze({preset: 'wood', color: 0x7e5338, scale: 9, normalStrength: 0, seed: 23, repeat: Object.freeze([1.8, 0.26]) as readonly [number, number], rotation: PI * 0.5}),
+    }),
+    'maple-interior': Object.freeze({
+      color: 0xdbc29b, metalness: 0.0, roughness: 0.52,
+      proc: Object.freeze({preset: 'wood', color: 0xedd7b2, scale: 12, normalStrength: 0, seed: 37, repeat: Object.freeze([2.2, 0.28]) as readonly [number, number], rotation: PI * 0.5}),
+    }),
     'matte-white': Object.freeze({color: 0xf3f4f6, metalness: 0.0, roughness: 0.55}),
     'satin-white': Object.freeze({color: 0xf7f8fa, metalness: 0.0, roughness: 0.34}),
     'warm-gray': Object.freeze({color: 0x9c968e, metalness: 0.0, roughness: 0.52}),
@@ -7163,22 +7249,52 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     'sage-green': Object.freeze({color: 0x7d9282, metalness: 0.0, roughness: 0.50}),
     'navy': Object.freeze({color: 0x24344d, metalness: 0.0, roughness: 0.48}),
     // Stone & countertops
-    'honed-marble': Object.freeze({color: 0xeeece7, metalness: 0.0, roughness: 0.34}),
-    'polished-marble': Object.freeze({color: 0xf3f1ec, metalness: 0.0, roughness: 0.12, clearcoat: 0.6, physical: true}),
-    'white-quartz': Object.freeze({color: 0xf4f5f6, metalness: 0.0, roughness: 0.18}),
-    'soapstone': Object.freeze({color: 0x3b4045, metalness: 0.0, roughness: 0.44}),
-    'concrete': Object.freeze({color: 0xa2a5a8, metalness: 0.0, roughness: 0.72}),
-    'butcher-block': Object.freeze({color: 0xb68652, metalness: 0.0, roughness: 0.50}),
-    'terrazzo': Object.freeze({color: 0xe3dfd7, metalness: 0.0, roughness: 0.28}),
+    'honed-marble': Object.freeze({
+      color: 0xeeece7, metalness: 0.0, roughness: 0.34,
+      proc: Object.freeze({preset: 'marble', color: 0xf1eee8, color2: 0x6f6c68, scale: 2, normalStrength: 0, seed: 5, repeat: Object.freeze([1.1, 1.1]) as readonly [number, number]}),
+    }),
+    'polished-marble': Object.freeze({
+      color: 0xf3f1ec, metalness: 0.0, roughness: 0.14, clearcoat: 0.6, physical: true,
+      proc: Object.freeze({preset: 'marble', color: 0xf5f3ee, color2: 0x64625e, scale: 2, normalStrength: 0, seed: 13, repeat: Object.freeze([1.1, 1.1]) as readonly [number, number]}),
+    }),
+    'white-quartz': Object.freeze({
+      color: 0xf4f5f6, metalness: 0.0, roughness: 0.18,
+      proc: Object.freeze({preset: 'marble', color: 0xf5f5f2, color2: 0xa2a4a6, scale: 3, normalStrength: 0, seed: 19, repeat: Object.freeze([1.4, 1.4]) as readonly [number, number]}),
+    }),
+    'soapstone': Object.freeze({
+      color: 0x3b4045, metalness: 0.0, roughness: 0.44,
+      proc: Object.freeze({preset: 'marble', color: 0x454a50, color2: 0xb2b8c0, scale: 2, normalStrength: 0, seed: 29, repeat: Object.freeze([1.2, 1.2]) as readonly [number, number]}),
+    }),
+    'concrete': Object.freeze({
+      color: 0xa2a5a8, metalness: 0.0, roughness: 0.72,
+      proc: Object.freeze({preset: 'concrete', color: 0xa6a9ac, scale: 4, normalStrength: 0.55, seed: 7, repeat: Object.freeze([1.5, 1.5]) as readonly [number, number]}),
+    }),
+    'butcher-block': Object.freeze({
+      color: 0xb68652, metalness: 0.0, roughness: 0.44,
+      proc: Object.freeze({preset: 'shiplap', color: 0xc8925a, color2: 0x865934, scale: 12, normalStrength: 0.18, buttJoints: 3, seed: 41, repeat: Object.freeze([1.4, 1.4]) as readonly [number, number]}),
+    }),
+    'terrazzo': Object.freeze({
+      color: 0xe3dfd7, metalness: 0.0, roughness: 0.26,
+      proc: Object.freeze({preset: 'terrazzo', color: 0xeae5dc, color2: 0x6f6a63, scale: 6, normalStrength: 0, seed: 3, repeat: Object.freeze([1.8, 1.8]) as readonly [number, number]}),
+    }),
     // Glass, mirror, tile & emissive
-    'clear-glass': Object.freeze({color: 0xd9f2f7, metalness: 0.05, roughness: 0.06, transparent: true, opacity: 0.30, physical: true}),
-    'frosted-glass': Object.freeze({color: 0xe8eff2, metalness: 0.0, roughness: 0.45, transparent: true, opacity: 0.62, physical: true}),
-    'reeded-glass': Object.freeze({color: 0xe2eef2, metalness: 0.05, roughness: 0.26, transparent: true, opacity: 0.52, physical: true}),
-    'smoked-glass': Object.freeze({color: 0x3a4048, metalness: 0.10, roughness: 0.08, transparent: true, opacity: 0.45, physical: true}),
+    'clear-glass': Object.freeze({color: 0xc8e8f5, metalness: 0.05, roughness: 0.06, transparent: true, opacity: 0.26, doubleSided: false, physical: true}),
+    'frosted-glass': Object.freeze({color: 0xe6eff4, metalness: 0.0, roughness: 0.45, transparent: true, opacity: 0.52, doubleSided: false, physical: true}),
+    'reeded-glass': Object.freeze({color: 0xdcebf2, metalness: 0.04, roughness: 0.24, transparent: true, opacity: 0.44, doubleSided: false, physical: true}),
+    'smoked-glass': Object.freeze({color: 0x3a424c, metalness: 0.06, roughness: 0.08, transparent: true, opacity: 0.38, doubleSided: false, physical: true}),
     'mirror': Object.freeze({color: 0xeaf2f8, metalness: 0.96, roughness: 0.04, physical: true}),
-    'white-ceramic-tile': Object.freeze({color: 0xf2f4f7, metalness: 0.0, roughness: 0.22}),
-    'matte-porcelain-tile': Object.freeze({color: 0xdbd8d2, metalness: 0.0, roughness: 0.56}),
-    'plaster-white': Object.freeze({color: 0xf2efe9, metalness: 0.0, roughness: 0.85}),
+    'white-ceramic-tile': Object.freeze({
+      color: 0xf2f4f7, metalness: 0.0, roughness: 0.22,
+      proc: Object.freeze({preset: 'subwayTile', color: 0xf4f5f7, color2: 0xb4bac2, scale: 6, normalStrength: 0.60, seed: 1, repeat: Object.freeze([2.0, 2.0]) as readonly [number, number]}),
+    }),
+    'matte-porcelain-tile': Object.freeze({
+      color: 0xdbd8d2, metalness: 0.0, roughness: 0.56,
+      proc: Object.freeze({preset: 'stackedTile', color: 0xdedbd5, color2: 0x9c9992, scale: 4, normalStrength: 0.50, seed: 2, repeat: Object.freeze([2.0, 2.0]) as readonly [number, number]}),
+    }),
+    'plaster-white': Object.freeze({
+      color: 0xf2efe9, metalness: 0.0, roughness: 0.85,
+      proc: Object.freeze({preset: 'stucco', color: 0xf2efe9, scale: 5, normalStrength: 0.35, seed: 9, repeat: Object.freeze([2.0, 2.0]) as readonly [number, number]}),
+    }),
     'warm-led': Object.freeze({color: 0xfff3dc, metalness: 0.0, roughness: 0.2, emissive: 0xffe4b5, emissiveIntensity: 1.8}),
   });
 
@@ -7263,11 +7379,95 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       if (def.clearcoatRoughness !== undefined) baseParams.clearcoatRoughness = def.clearcoatRoughness;
       if (def.transparent !== undefined) baseParams.transparent = def.transparent;
       if (def.opacity !== undefined) baseParams.opacity = def.opacity;
+      if (def.doubleSided !== undefined) baseParams.doubleSided = def.doubleSided;
       if (def.emissive !== undefined) baseParams.emissive = def.emissive;
       if (def.emissiveIntensity !== undefined) baseParams.emissiveIntensity = def.emissiveIntensity;
     }
     if (overrides && typeof overrides === 'object') {
       Object.assign(baseParams, overrides);
+    }
+    // Automatically enrich textured presets (woods, marble/quartz/soapstone,
+    // butcher block, terrazzo, concrete, tile, brushed metals) via
+    // THREE.ProceduralTexture when three-live-procedural is loaded.
+    const wantTextured = baseParams.textured !== false;
+    const reqTexSize =
+      typeof baseParams.textureSize === 'number' ? baseParams.textureSize : undefined;
+    delete baseParams.textured;
+    delete baseParams.textureSize;
+    // tslint:disable-next-line:no-any
+    let pt: any;
+    if (wantTextured && def && def.proc && !baseParams.map) {
+      try {
+        if ('ProceduralTexture' in threeNs) {
+          // tslint:disable-next-line:no-any
+          pt = (threeNs as any).ProceduralTexture;
+        }
+      } catch {
+        pt = undefined;
+      }
+    }
+    if (
+      wantTextured &&
+      def &&
+      def.proc &&
+      !baseParams.map &&
+      pt &&
+      typeof pt.create === 'function'
+    ) {
+      const p = def.proc;
+      const pOpts: Record<string, unknown> = {
+        color:
+          overrides && typeof overrides.color === 'number'
+            ? overrides.color
+            : (p.color ?? def.color),
+        roughness:
+          overrides && typeof overrides.roughness === 'number'
+            ? overrides.roughness
+            : def.roughness,
+        scale: p.scale,
+        size: reqTexSize ?? 128,
+        normalStrength: p.normalStrength ?? 0,
+        seed: p.seed ?? 1,
+      };
+      if (p.color2 !== undefined) pOpts.color2 = p.color2;
+      if (p.repeat !== undefined) pOpts.repeat = [p.repeat[0], p.repeat[1]];
+      if (p.buttJoints !== undefined) pOpts.buttJoints = p.buttJoints;
+      try {
+        const maps = pt.create(p.preset, pOpts);
+        if (maps && typeof maps === 'object') {
+          if (p.rotation) {
+            const clones = new Map<unknown, unknown>();
+            for (const mk of ['map', 'normalMap', 'roughnessMap', 'metalnessMap']) {
+              const t = maps[mk];
+              if (!t) continue;
+              let c = clones.get(t);
+              if (!c) {
+                c = typeof t.clone === 'function' ? t.clone() : t;
+                // tslint:disable-next-line:no-any
+                (c as any).rotation = p.rotation;
+                clones.set(t, c);
+              }
+              maps[mk] = c;
+            }
+          }
+          if (maps.map) {
+            baseParams.map = maps.map;
+            baseParams.color = 0xffffff;
+          }
+          if (maps.normalMap) baseParams.normalMap = maps.normalMap;
+          if (maps.roughnessMap) {
+            baseParams.roughnessMap = maps.roughnessMap;
+            baseParams.roughness = 1;
+          }
+          if (maps.metalnessMap) {
+            baseParams.metalnessMap = maps.metalnessMap;
+            baseParams.metalness =
+              def.metalness && def.metalness > 0 ? def.metalness : 1;
+          }
+        }
+      } catch {
+        // Fall back gracefully to flat PBR color if a preset isn't registered.
+      }
     }
     const usePhysical = Boolean(
       (def && def.physical) ||

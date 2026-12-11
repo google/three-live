@@ -991,7 +991,15 @@ export class ThreeJsView implements WebSceneRenderer {
           // Frame camera if user hasn't manually set distance, or re-resolve a
           // pre-load explicit initial camera distance against real bounds.
           if (!this.userAdjustedDistance) {
-            this.fitCameraToBounds(this.cameraFitFill ?? undefined);
+            if (this.cameraFitFill !== null) {
+              this.fitCameraToBounds(this.cameraFitFill);
+            } else {
+              const dist = this.clampDistance(
+                this.distanceMode === 'absolute' ? 3.0 : this.bounds.radius * 2.5,
+              );
+              this.initialDistance = this.currDistance = this.targetDistance = dist;
+              this.updateCameraTransform();
+            }
           } else if (this.requestedInitialDistance) {
             const req = this.requestedInitialDistance;
             const resolved =
@@ -1218,7 +1226,24 @@ export class ThreeJsView implements WebSceneRenderer {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.projMatrix.set(this.camera.projectionMatrix.elements);
+    if (
+      !this.userAdjustedDistance &&
+      this.cameraFitFill !== null &&
+      this.distanceMode !== 'absolute' &&
+      (this.meshObjects.length > 0 || this.backdropMeshes.length > 0)
+    ) {
+      const dist = this.clampDistance(
+        this.computeFitDistance(
+          this.cameraFitFill,
+          this.targetTheta,
+          this.targetPhi,
+        ),
+      );
+      this.initialDistance = this.currDistance = this.targetDistance = dist;
+      this.updateCameraTransform();
+    } else {
+      this.projMatrix.set(this.camera.projectionMatrix.elements);
+    }
     this.requestRender();
   }
 
@@ -2371,22 +2396,103 @@ export class ThreeJsView implements WebSceneRenderer {
     this.updateCameraTransform();
   }
 
-  public computeFitDistance(fill?: number): number {
+  public computeFitDistance(
+    fill?: number,
+    thetaRad = this.targetTheta,
+    phiRad = this.targetPhi,
+  ): number {
     if (this.distanceMode === 'absolute') {
       return 3.0;
     }
-    const f = fill ?? this.cameraFitFill;
-    if (f && f > 0 && f < 1) {
-      const halfFov = ((this.fovDeg * Math.PI) / 180) * 0.5;
-      return this.bounds.radius / (Math.sin(halfFov) * f);
+    const rawFill = fill ?? this.cameraFitFill;
+    if (rawFill === null || rawFill === undefined || !Number.isFinite(rawFill) || rawFill <= 0) {
+      return this.bounds.radius * 2.5;
     }
-    return this.bounds.radius * 2.5;
+    const f = Math.max(0.1, Math.min(0.98, rawFill));
+    const containerRect =
+      typeof this.container?.getBoundingClientRect === 'function'
+        ? this.container.getBoundingClientRect()
+        : null;
+    const canvasRect =
+      typeof this.canvas?.getBoundingClientRect === 'function'
+        ? this.canvas.getBoundingClientRect()
+        : null;
+    const rect =
+      containerRect && containerRect.width > 0 && containerRect.height > 0
+        ? containerRect
+        : canvasRect && canvasRect.width > 0 && canvasRect.height > 0
+          ? canvasRect
+          : null;
+    const cw =
+      (rect && rect.width > 0 ? rect.width : 0) ||
+      this.canvas?.clientWidth ||
+      this.canvas?.width ||
+      0;
+    const ch =
+      (rect && rect.height > 0 ? rect.height : 0) ||
+      this.canvas?.clientHeight ||
+      this.canvas?.height ||
+      0;
+    const aspect =
+      cw > 0 && ch > 0
+        ? Math.max(0.1, cw / ch)
+        : Math.max(0.1, Number.isFinite(this.camera?.aspect) && this.camera.aspect > 0 ? this.camera.aspect : 1);
+    const fovRad = (this.fovDeg * Math.PI) / 180;
+    const tanV = Math.max(1e-4, Math.tan(fovRad * 0.5));
+    const tanH = tanV * aspect;
+
+    const b = this.bounds;
+    const min = b?.min ?? [-1, -1, -1];
+    const max = b?.max ?? [1, 1, 1];
+    const tgt = this.customTarget ?? b?.center ?? [0, 0, 0];
+    const [tx, ty, tz] = tgt;
+
+    const cosT = Math.cos(thetaRad);
+    const sinT = Math.sin(thetaRad);
+    const cosP = Math.cos(phiRad);
+    const sinP = Math.sin(phiRad);
+    const rx = cosT;
+    const rz = -sinT;
+    const ex = cosP * sinT;
+    const ey = sinP;
+    const ez = cosP * cosT;
+    const ux = -sinP * sinT;
+    const uy = cosP;
+    const uz = -sinP * cosT;
+
+    let maxNeed = 0;
+    let maxZ = -Infinity;
+    for (let ix = 0; ix < 2; ix++) {
+      const dx = (ix ? max[0] : min[0]) - tx;
+      for (let iy = 0; iy < 2; iy++) {
+        const dy = (iy ? max[1] : min[1]) - ty;
+        for (let iz = 0; iz < 2; iz++) {
+          const dz = (iz ? max[2] : min[2]) - tz;
+          const xc = Math.abs(dx * rx + dz * rz);
+          const yc = Math.abs(dx * ux + dy * uy + dz * uz);
+          const zc = dx * ex + dy * ey + dz * ez;
+          const need = Math.max(zc + xc / (f * tanH), zc + yc / (f * tanV));
+          if (need > maxNeed) maxNeed = need;
+          if (zc > maxZ) maxZ = zc;
+        }
+      }
+    }
+    const r = Math.max(b?.radius ?? 1, 1e-3);
+    const fallback = r / (f * Math.min(tanV, tanH));
+    const minFront = Number.isFinite(maxZ) ? maxZ + 0.05 * r : 0.05;
+    return Math.max(maxNeed > 0 ? maxNeed : fallback, minFront, 0.05);
   }
 
   public fitCameraToBounds(fill?: number): void {
-    const dist = this.clampDistance(this.computeFitDistance(fill));
+    const targetFill = fill ?? this.cameraFitFill ?? 0.75;
+    const dist = this.clampDistance(
+      this.computeFitDistance(targetFill, this.targetTheta, this.targetPhi),
+    );
     this.initialDistance = this.currDistance = this.targetDistance = dist;
+    this.userAdjustedDistance = false;
+    this.requestedInitialDistance = null;
     this.updateCameraTransform();
+    this.requestRender();
   }
 
   public resetCamera(): void {
@@ -2418,7 +2524,24 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public setCameraFitFill(fill: number | null): void {
-    this.cameraFitFill = fill;
+    this.cameraFitFill =
+      fill !== null && Number.isFinite(fill) && fill > 0
+        ? Math.max(0.1, Math.min(0.98, fill))
+        : null;
+    if (
+      !this.userAdjustedDistance &&
+      this.distanceMode !== 'absolute' &&
+      (this.meshObjects.length > 0 || this.backdropMeshes.length > 0)
+    ) {
+      if (this.cameraFitFill !== null) {
+        this.fitCameraToBounds(this.cameraFitFill);
+      } else {
+        const dist = this.clampDistance(this.bounds.radius * 2.5);
+        this.initialDistance = this.currDistance = this.targetDistance = dist;
+        this.updateCameraTransform();
+        this.requestRender();
+      }
+    }
   }
 
   public getCameraFitFill(): number | null {

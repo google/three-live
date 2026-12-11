@@ -22,6 +22,7 @@ import {
 } from '../src/kit-interior';
 import {mat3NormalFromMat4, mat4Create, resolveNodeWorldMatrices} from '../src/math';
 import {InteractivityVM} from '../src/plugins/interactivity';
+import {installProceduralExtension} from '../src/plugins/procedural';
 import {
   BufferAttribute,
   BufferGeometry,
@@ -1352,6 +1353,38 @@ assert(
     }),
     'ClosetSystemGeometry (custom 2-column fluted)',
   );
+
+  // 6. Bevel / beveled countertop edge profile (45° top chamfer prism) + alias
+  auditGeometry(
+    new Interior.CountertopGeometry({width: 1.8, depth: 0.65, thickness: 0.04, edgeProfile: 'beveled'}),
+    'CountertopGeometry (beveled 45° chamfer edge)',
+  );
+  auditGeometry(
+    new Interior.CountertopGeometry({width: 1.8, depth: 0.65, thickness: 0.04, edgeProfile: 'bevel' as any}),
+    'CountertopGeometry (bevel alias)',
+  );
+  auditGeometry(
+    new Interior.CountertopGeometry({width: 1.8, depth: 0.65, thickness: 0.04, edgeProfile: 'eased'}),
+    'CountertopGeometry (eased micro-chamfer edge)',
+  );
+
+  // 7. Procedural PBR texture enrichment in createMaterial() when ProceduralTexture is installed
+  {
+    const prevFlatOak = Interior.createMaterial('white-oak');
+    assert(!prevFlatOak.map, 'without ProceduralTexture installed, white-oak gracefully falls back to flat PBR');
+    installProceduralExtension(THREE, getSharedRegistry());
+    const oakMat = Interior.createMaterial('white-oak');
+    const marbleMat = Interior.createMaterial('honed-marble');
+    const butcherMat = Interior.createMaterial('butcher-block');
+    const quartzMat = Interior.createMaterial('white-quartz');
+    const flatOak = Interior.createMaterial('white-oak', {textured: false});
+    const glassMat = Interior.createMaterial('clear-glass');
+    assert(Boolean(oakMat.map && oakMat.roughnessMap), 'white-oak attaches ProceduralTexture wood grain maps');
+    assert(Math.abs((oakMat.map?.rotation ?? 0) - Math.PI * 0.5) < 1e-6, 'white-oak rotates wood grain vertically');
+    assert(Boolean(marbleMat.map && quartzMat.map && butcherMat.map), 'countertop presets attach ProceduralTexture maps');
+    assert(!flatOak.map, 'textured: false opts out of procedural maps');
+    assert(glassMat.transparent === true && glassMat.opacity < 0.5, 'clear-glass stays transparent');
+  }
 }
 
 console.log(`\n🏆 kit-interior Audit Results: ${passed} Passed, ${failed} Failed.`);

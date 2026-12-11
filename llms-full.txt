@@ -308,6 +308,103 @@ pre-allocation security guards and Rust-accelerated primitive fast paths:
 </xr-live>
 ```
 
+### Template 4: Modern Custom Home Interiors (`THREE.Interior` + Tile/Terrazzo Textures)
+
+Load `three-live-kit-interior.min.js` (or `three-live/kits/interior`, or the
+all-in-one `three-live-kits.min.js`) to author complete kitchens, spa bathrooms,
+walk-in closets, fireplaces, and architectural millwork with named semantic
+material slots (`THREE.Interior.materials(geom, slotMap)`), 45 built-in PBR
+finish presets (`THREE.Interior.FINISH_PRESETS`), and NKBA / ADA / EU clearances
+(`THREE.Interior.standardClearances('nkba' | 'ada' | 'metric-eu')`).
+
+**Core `THREE.Interior` Constructors (15) & Interactive Rigs (6):**
+- **Cabinetry & Millwork:** `CabinetGeometry` (12 types × 11 door profiles: `slab`, `fluted`, `slim-shaker`, `shaker`, `recessed`, `raised-panel`, `beveled`, `beadboard`, `louvered`, `glass`, `j-pull`, `gola` × 10 hardware types: `bar`, `knob`, `edge`, `cup`, `recessed`, `ring`, `integrated-j`, `gola-channel`, `push-to-open`, `none`), `CabinetRunGeometry` (linear / L / U runs with appliance gaps, fillers, end panels & waterfall tops), `CountertopGeometry` (7 edge profiles, waterfall sides, rounded-rect/oval/rect cutouts), `ClosetSystemGeometry`, `FinishZoneGeometry` (`wall`/`floor` + `slat-wall`, `board-and-batten`, `wainscoting`, `picture-frame`, `beadboard`), `FireplaceGeometry` (`linear-recessed`, `corner-2sided`, `peninsula-3sided`, `traditional-mantel`).
+- **Plumbing & Wet Rooms:** `SinkGeometry` (11 styles: `farmhouse`/`apron-front`, `workstation`, `drainboard`, `undermount`, `drop-in`, `integrated`, `vessel`, `pedestal`, `wall-hung`, `console`, `semi-recessed` × 5 shapes × 1–2 bowls), `FaucetGeometry` (14 styles × 3 spout profiles × 6 handle styles), `ToiletGeometry` (`mount: 'wall-hung' | 'floor'`, `tank: 'concealed' | 'tankless' | 'one-piece' | 'two-piece' | 'flushometer'`, wall flush plates), `VanityGeometry` (`floor`/`floating`/`legs`/`console`, integrated troughs, backlit arch/pill/round mirrors & medicine cabinets), `ShowerEnclosureGeometry` (5 layouts × 6 door types × `grid-mullion` Crittall frames, ceiling rainheads, handhelds, benches & LED niches), `TubGeometry` (9 styles including `freestanding-oval`, `freestanding-rect`, `freestanding-slipper`, `clawfoot`, `japanese-soaking` + built-in fillers), `BathAccessoryGeometry`.
+- **Appliances & Lighting:** `ApplianceGeometry` (10 kitchen/laundry appliances including `panel-ready` column fridges & dishwashers, pro ranges, plaster angled hoods, wine coolers, stacked laundry), `LightFixtureGeometry` (8 architectural fixture types).
+- **Interactive Rigs (`KHR_interactivity`):** `createCabinetGroup`, `createCabinetRunGroup`, `createVanityGroup` (drawers + hinged medicine cabinets), `createShowerGroup` (pivoting/sliding glass), `createToiletGroup` (hinged lid), `createLightFixtureGroup` (attaches optional `THREE.PointLight` with Kelvin `colorTempK`).
+- **Tile & Terrazzo Procedural Textures (`THREE.ProceduralTexture`):** `subwayTile`, `stackedTile`, `herringbone`, `hexTile`, `terrazzo` (bit-for-bit identical across Web, iOS, Android & Rust).
+
+```html
+<!-- Modern Waterfall Kitchen Island & Appliance Elevation -->
+<script src="three-live.min.js"></script>
+<script src="three-live-procedural.min.js"></script>
+<script src="three-live-kit-interior.min.js"></script>
+
+<three-live camera-controls tone-mapping="aces" shadow-maps="pcf" capabilities="scripts" style="width:100%;height:520px">
+  <script type="text/three">
+    const { Interior, ProceduralTexture } = THREE;
+    const oak = { cabinet_box: 'white-oak', cabinet_front: 'white-oak', hardware: 'brushed-brass', countertop: 'honed-marble' };
+
+    // 1. Fluted white-oak waterfall kitchen island with interactive drawers
+    const island = Interior.createCabinetGroup({
+      name: 'WaterfallIsland', type: 'island', width: 2.4, depth: 0.96,
+      doorStyle: 'fluted', hardware: 'edge', backPanelStyle: 'fluted',
+      fronts: [
+        { type: 'split', height: 0.16, columns: [{ type: 'drawer' }, { type: 'drawer' }] },
+        { type: 'doors', count: 4 },
+      ],
+      countertop: { thickness: 0.045, edgeProfile: 'mitered-apron', waterfall: 'both', cutouts: [{ x: 0, z: 0.02, width: 0.80, depth: 0.46, shape: 'rounded-rect' }] },
+    }, oak);
+    scene.add(island);
+
+    // 2. Workstation stainless double-bowl sink + pull-down brass faucet
+    const sinkG = new Interior.SinkGeometry({ category: 'kitchen', style: 'workstation', width: 0.84, bowls: 2, bowlSplit: 0.6, dividerHeight: 'low', cuttingBoard: true, dryingRack: true });
+    const sink = new THREE.Mesh(sinkG, Interior.materials(sinkG, { basin: 'stainless-steel', metal: 'brushed-brass', wood: 'butcher-block' }));
+    sink.position.set(0, 0.70, 0.02);
+    scene.add(sink);
+
+    const faucetG = new Interior.FaucetGeometry({ style: 'pull-down', soapDispenser: true });
+    const faucet = new THREE.Mesh(faucetG, Interior.materials(faucetG, { metal: 'brushed-brass' }));
+    faucet.position.set(0, 0.92, -0.26);
+    scene.add(faucet);
+
+    // 3. Linear architectural island pendant + 3D acoustic slat accent wall
+    const pendant = Interior.createLightFixtureGroup({ name: 'IslandLight', type: 'linear-pendant', width: 1.5, dropLength: 0.75, light: { intensity: 1.8, colorTempK: 2700 } }, { metal: 'matte-black', emissive: 'warm-led' });
+    pendant.position.set(0, 2.55, 0);
+    scene.add(pendant);
+
+    const tileBackG = new Interior.FinishZoneGeometry({ width: 3.6, height: 2.6, tileWidth: 0.30, tileHeight: 0.10 });
+    const tileBack = new THREE.Mesh(tileBackG, [new THREE.MeshStandardMaterial({ ...ProceduralTexture.stackedTile({ scale: 8, color: 0xf2f0eb, color2: 0x9ca3af, repeat: [6, 4] }) })]);
+    tileBack.position.set(0, 0, -1.6);
+    scene.add(tileBack);
+  </script>
+</three-live>
+```
+
+```js
+// Modern Spa Bathroom Snippet (Wall-Hung Toilet, Floating Vanity & Curbless Shower)
+const toilet = THREE.Interior.createToiletGroup(
+  { name: 'WallHungToilet', mount: 'wall-hung', style: 'square-modern', flush: 'wall-plate-rect' },
+  { ceramic: 'porcelain-matte-white', toilet_seat: 'porcelain-white', metal: 'matte-black' },
+);
+toilet.position.set(-1.6, 0, -1.2);
+scene.add(toilet);
+
+const vanity = THREE.Interior.createVanityGroup(
+  {
+    name: 'MasterVanity', width: 1.6, basins: 2, mounting: 'floating',
+    doorStyle: 'fluted', hardware: 'edge', basinStyle: 'integrated-trough',
+    faucet: { style: 'wall-mount', handles: 2 },
+    mirror: { shape: 'arch', count: 2, backlit: true, medicineCabinet: true },
+  },
+  { cabinet_front: 'white-oak', countertop: 'honed-marble', hardware: 'brushed-brass', metal: 'brushed-brass', glass: 'mirror', emissive: 'warm-led' },
+);
+vanity.position.set(0, 0, -1.2);
+scene.add(vanity);
+
+const shower = THREE.Interior.createShowerGroup(
+  {
+    name: 'SpaShower', layout: 'walkin', curbHeight: 0, frameStyle: 'grid-mullion',
+    drainStyle: 'linear-wall', bench: { wall: 'right', floating: true },
+    niches: [{ wall: 'back', width: 0.7, shelves: 1, ledStrip: true }],
+    fixtures: { showerhead: 'ceiling-rain-square', handheld: true, valveStyle: 'thermostatic-dual', bodyJets: 3 },
+  },
+  { shower_pan: 'solid-surface-matte', shower_niche: 'honed-marble', metal: 'matte-black', glass: 'clear-glass', emissive: 'warm-led' },
+);
+shower.position.set(1.9, 0, -0.9);
+scene.add(shower);
+```
+
 --------------------------------------------------------------------------------
 
 ## 5. Closed-Loop AI Agent Verification (`three-live-cli` & MCP Server)
