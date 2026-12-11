@@ -1067,6 +1067,38 @@ export class ThreeJsView implements WebSceneRenderer {
     this.playingAnimation = true;
   }
 
+  /** Smoothly cross-fades to a named glTF animation clip via `THREE.AnimationMixer`. */
+  public crossFadeAnimation(name: string, durationSec = 0.3): void {
+    if (!this.mixer || this.threeClips.length === 0) return;
+    const clip = this.threeClips.find((c) => c.name === name);
+    if (!clip) return;
+    const next = this.mixer.clipAction(clip);
+    next.reset().play();
+    if (this.activeAction && this.activeAction !== next) {
+      this.activeAction.crossFadeTo(next, Math.max(0, durationSec), true);
+    }
+    this.activeAction = next;
+    this.playingAnimation = true;
+  }
+
+  /** Wires an optional Meshopt decoder directly into `GLTFLoader`. */
+  // tslint:disable-next-line:no-any
+  public setMeshoptDecoder(decoder: any): void {
+    this.loader.setMeshoptDecoder(decoder);
+  }
+
+  /** Wires an optional `DRACOLoader` directly into `GLTFLoader`. */
+  // tslint:disable-next-line:no-any
+  public setDRACOLoader(dracoLoader: any): void {
+    this.loader.setDRACOLoader(dracoLoader);
+  }
+
+  /** Wires an optional `KTX2Loader` directly into `GLTFLoader`. */
+  // tslint:disable-next-line:no-any
+  public setKTX2Loader(ktx2Loader: any): void {
+    this.loader.setKTX2Loader(ktx2Loader);
+  }
+
   public pauseAnimation(): void {
     this.playingAnimation = false;
   }

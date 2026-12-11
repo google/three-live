@@ -16,8 +16,11 @@
  * @fileoverview Portable Studio plugin bundle for `<three-live>`
  * (`three-live-studio.min.js`).
  *
- * Shadow maps, IBL/envmap, PBR materials, and postprocessing are now handled
- * natively by `ThreeJsView` (`THREE.WebGPURenderer` / `WebGLRenderer`).
+ * Shadow maps, IBL/envmap, PBR materials, postprocessing, WebXR,
+ * `KHR_materials_variants`, and `EXT_meshopt_compression` decoding are now
+ * handled natively by `ThreeJsView` (`THREE.WebGLRenderer` / `WebGPURenderer` +
+ * `GLTFLoader`). This bundle registers the portable scene/interaction plugins:
+ * Hotspots, KHR_interactivity VM, LOD, and Section Caps.
  */
 
 import {registerPlugin} from './plugin';
@@ -43,46 +46,21 @@ import {
   type LodOptions,
 } from './plugins/lod';
 import {
-  applyMeshoptFilter,
-  decodeMeshoptBuffer,
-  decodeMeshoptGLB,
-  encodeMeshoptBuffer,
-  meshoptDecoder,
-  meshoptPlugin,
-  type MeshoptFilter,
-  type MeshoptMode,
-} from './plugins/meshopt';
-import {
   DEFAULT_SECTION_CAP_COLOR,
   getSectionCapMesh,
   isSectionCapEligible,
   renderSectionCaps,
   sectionCapsPlugin,
 } from './plugins/section-caps';
-import {
-  extractMaterialVariants,
-  extractPrimitiveVariantMappings,
-  selectMaterialVariant,
-  variantsPlugin,
-  type VariantMapping,
-} from './plugins/variants';
 
 registerPlugin(hotspotPlugin);
-registerPlugin(variantsPlugin);
-registerPlugin(meshoptPlugin);
 registerPlugin(interactivityPlugin);
 registerPlugin(lodPlugin);
 registerPlugin(sectionCapsPlugin);
 
 export {
-  applyMeshoptFilter,
   decimateGeometry,
-  decodeMeshoptBuffer,
-  decodeMeshoptGLB,
   DEFAULT_SECTION_CAP_COLOR,
-  encodeMeshoptBuffer,
-  extractMaterialVariants,
-  extractPrimitiveVariantMappings,
   getInteractivityVM,
   getLodController,
   getSectionCapMesh,
@@ -94,20 +72,13 @@ export {
   LOD,
   LodController,
   lodPlugin,
-  meshoptDecoder,
-  meshoptPlugin,
   parseLod,
   parseSafeGltfPointer,
   renderSectionCaps,
   sectionCapsPlugin,
   selectLodLevelIndex,
-  selectMaterialVariant,
   sendInteractivityEvent,
-  variantsPlugin,
   type LodGroupState,
   type LodLevel,
   type LodOptions,
-  type MeshoptFilter,
-  type MeshoptMode,
-  type VariantMapping,
 };
