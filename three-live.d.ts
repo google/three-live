@@ -92,6 +92,13 @@ export {
   type WindowStyle,
 } from './three-live/src/kits/architecture';
 export {
+  framesPlugin,
+  installFramesHelper,
+  type AttachFrame,
+  type AttachOptions,
+  type MaterializeSnapSocketOptions,
+} from './three-live/src/kits/frames';
+export {
   electronicsKitPlugin,
   installElectronicsKit,
   MAX_ECAD_FINS,

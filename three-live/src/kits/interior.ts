@@ -1600,6 +1600,17 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const parts: TaggedPart[] = [];
       emitCabinetModule(parts, -w * 0.5, w * 0.5, 0, opts, false);
       finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        const yMid = (bb.min.y + bb.max.y) * 0.5;
+        this.userData = this.userData || {};
+        this.userData.frames = {
+          back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
+      }
     }
   }
 
@@ -1648,6 +1659,17 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         emitCountertop(parts, startX, startX + totalW, maxTop, -maxDepth * 0.5, maxDepth * 0.5, ct, runType === 'island');
       }
       finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        const yMid = (bb.min.y + bb.max.y) * 0.5;
+        this.userData = this.userData || {};
+        this.userData.frames = {
+          back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
+      }
     }
   }
 
@@ -1750,6 +1772,17 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         });
       }
       finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        const yMid = (bb.min.y + bb.max.y) * 0.5;
+        this.userData = this.userData || {};
+        this.userData.frames = {
+          back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
+      }
     }
   }
 
@@ -1870,6 +1903,17 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         }
       }
       finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        const yMid = (bb.min.y + bb.max.y) * 0.5;
+        this.userData = this.userData || {};
+        this.userData.frames = {
+          back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
+      }
     }
   }
 
@@ -1923,6 +1967,17 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       }
       parts.push({buf: rawCylinder(drainX, yFloor + 0.0005, 0, 0.032, 0.032, 0.006, 16, 'y'), slot: 'metal'});
       finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        const yMid = (bb.min.y + bb.max.y) * 0.5;
+        this.userData = this.userData || {};
+        this.userData.frames = {
+          back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
+      }
     }
   }
 
@@ -1991,6 +2046,17 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       parts.push({buf: rawCylinder(lx, ly, zTankFront + 0.001, 0.01, 0.01, 0.018, 10, 'z'), slot: 'metal'});
       parts.push({buf: rawBox(lx - 0.042, lx + 0.006, ly - 0.006, ly + 0.006, zTankFront + 0.019, zTankFront + 0.027), slot: 'metal'});
       finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        const yMid = (bb.min.y + bb.max.y) * 0.5;
+        this.userData = this.userData || {};
+        this.userData.frames = {
+          back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
+      }
     }
   }
 
@@ -2003,6 +2069,17 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const h = num(opts.height, style === 'vessel' ? 0.14 : 0.20, 0.08, 0.35);
       emitSinkParts(parts, 0, style === 'vessel' ? 0 : h, 0, opts);
       finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        const yMid = (bb.min.y + bb.max.y) * 0.5;
+        this.userData = this.userData || {};
+        this.userData.frames = {
+          back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
+      }
     }
   }
 
@@ -2013,6 +2090,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const parts: TaggedPart[] = [];
       emitFaucetParts(parts, 0, 0, 0, opts);
       finishGeom(this, parts);
+      this.userData = this.userData || {};
+      this.userData.frames = {
+        base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+      };
     }
   }
 
@@ -2040,6 +2121,17 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         });
       }
       finishGeom(this, parts);
+      const bb = this.boundingBox;
+      if (bb) {
+        const yMid = (bb.min.y + bb.max.y) * 0.5;
+        this.userData = this.userData || {};
+        this.userData.frames = {
+          back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
+      }
     }
   }
 

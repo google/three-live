@@ -1801,6 +1801,28 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         },
         groups,
       );
+      const yBase = origin === 'center' ? -h * 0.5 : 0;
+      const wallFrames: Record<string, StairFrame> = {
+        front: {position: [0, yBase + h * 0.5, hT], normal: [0, 0, 1], up: [0, 1, 0]},
+        back: {position: [0, yBase + h * 0.5, -hT], normal: [0, 0, -1], up: [0, 1, 0]},
+        base: {position: [0, yBase, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        top: {position: [0, yBase + h, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+      };
+      for (let i = 0; i < placed.length; i++) {
+        const op = placed[i];
+        const cx = (op.x0 + op.x1) * 0.5;
+        wallFrames[`opening_${i}_sill`] = {
+          position: [cx, yBase + op.y0, 0],
+          normal: [0, 0, 1],
+          up: [0, 1, 0],
+        };
+        wallFrames[`opening_${i}_center`] = {
+          position: [cx, yBase + (op.y0 + op.y1) * 0.5, 0],
+          normal: [0, 0, 1],
+          up: [0, 1, 0],
+        };
+      }
+      this.userData.frames = wallFrames;
     }
   }
 
@@ -2799,6 +2821,10 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         },
         groups,
       );
+      this.userData.frames = {
+        top: {position: [0, y1, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        bottom: {position: [0, y0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+      };
     }
   }
 
@@ -5057,6 +5083,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         },
         groups,
       );
+      const yDoorBase = origin === 'center' ? -h * 0.5 : 0;
+      this.userData.frames = {
+        threshold: {position: [0, yDoorBase, 0], normal: [0, 0, 1], up: [0, 1, 0]},
+        front: {position: [0, yDoorBase, leafT * 0.5], normal: [0, 0, 1], up: [0, 1, 0]},
+        back: {position: [0, yDoorBase, -leafT * 0.5], normal: [0, 0, -1], up: [0, 1, 0]},
+      };
       this.userData.leaves = leafInfo;
     }
   }
@@ -5439,6 +5471,11 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         },
         groups,
       );
+      const yWinBase = origin === 'center' ? -h * 0.5 : 0;
+      this.userData.frames = {
+        sill: {position: [0, yWinBase, 0], normal: [0, 0, 1], up: [0, 1, 0]},
+        center: {position: [0, yWinBase + h * 0.5, 0], normal: [0, 0, 1], up: [0, 1, 0]},
+      };
     }
   }
 

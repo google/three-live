@@ -20,6 +20,24 @@
  * - `kit-interior`: `THREE.Interior`
  */
 
+import {registerPlugin} from './plugin';
+import {
+  framesPlugin,
+  installFramesHelper,
+  type AttachFrame,
+  type AttachOptions,
+  type MaterializeSnapSocketOptions,
+} from './kits/frames';
+
+registerPlugin(framesPlugin);
+
+export {
+  framesPlugin,
+  installFramesHelper,
+  type AttachFrame,
+  type AttachOptions,
+  type MaterializeSnapSocketOptions,
+};
 export * from './kit-mechanical';
 export * from './kit-architecture';
 export * from './kit-industrial';

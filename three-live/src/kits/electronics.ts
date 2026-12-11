@@ -1170,6 +1170,10 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
         thickness: t,
         holeCount: holes.length,
       });
+      this.userData.frames = {
+        top: {position: [0, t * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        bottom: {position: [0, -t * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+      };
     }
   }
 
@@ -2100,6 +2104,10 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
         pitch,
         rightAngle,
       });
+      this.userData.frames = {
+        mount: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        top: {position: [0, this.boundingBox?.max.y ?? 0.0025, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+      };
     }
   }
 

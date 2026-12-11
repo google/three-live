@@ -6899,3 +6899,38 @@ fn test_n2_domain_fixtures_compile_and_render() {
         assert_eq!(rgba.len(), 128 * 128 * 4);
     }
 }
+
+#[test]
+fn test_n3_frames_attach_and_snap_socket() {
+    let script = r#"
+        const mat = new THREE.MeshStandardMaterial({ color: 0x94a3b8 });
+        const pipe = new THREE.Mesh(
+            new THREE.Industrial.PipeRunGeometry({ waypoints: [[0, 0, 0], [1, 0, 0]] }),
+            mat
+        );
+        pipe.name = 'N3_Pipe';
+        const valve = new THREE.Mesh(new THREE.Industrial.ValveGeometry({}), mat);
+        valve.name = 'N3_Valve';
+        scene.add(pipe);
+        THREE.Frames.attach(valve, 'inlet', pipe, 'outlet');
+
+        const pcb = new THREE.Mesh(new THREE.Electronics.PcbBoardGeometry({}), mat);
+        pcb.name = 'N3_Pcb';
+        const hdr = new THREE.Mesh(new THREE.Electronics.PinHeaderGeometry({ cols: 4 }), mat);
+        hdr.name = 'N3_Header';
+        scene.add(pcb);
+        THREE.Frames.attach(hdr, 'mount', pcb, 'top', { rollDeg: 90 });
+        THREE.Frames.materializeSnapSocket(pcb, 'bottom', { name: 'N3_PcbSocket' });
+    "#;
+
+    let glb = transcode_three_to_glb(script).expect("N3 frames scene should compile to GLB");
+    assert!(glb.len() > 2000 && &glb[0..4] == b"glTF");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let json_str = std::str::from_utf8(&glb[20..20 + json_len]).expect("valid glTF JSON");
+    assert!(json_str.contains("N3_Pipe"));
+    assert!(json_str.contains("N3_Valve"));
+    assert!(json_str.contains("N3_Pcb"));
+    assert!(json_str.contains("N3_Header"));
+    assert!(json_str.contains("N3_PcbSocket"));
+    assert!(json_str.contains("snapSocket"));
+}

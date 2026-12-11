@@ -1542,7 +1542,7 @@ function reportSizes() {
     {name: 'three-live-kit-science.min.js', budgetKb: '31'},
     {name: 'three-live-kit-electronics.min.js', budgetKb: '14'},
     {name: 'three-live-kit-interior.min.js', budgetKb: '18'},
-    {name: 'three-live-kits.min.js', budgetKb: '108'},
+    {name: 'three-live-kits.min.js', budgetKb: '112'},
     {name: 'three-live-procedural.min.js', budgetKb: '30'},
     {name: 'three-live-animation.min.js', budgetKb: '12'},
     {name: 'three-live-ai.min.js', budgetKb: '35'},
