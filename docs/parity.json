@@ -2272,10 +2272,12 @@
           "test": "three-live/tests/three_xr_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/GaussianSplatParityTests.swift"
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/GaussianSplatParityTest.kt"
         }
       }
     },
@@ -2289,10 +2291,12 @@
           "test": "three-live/tests/three_xr_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/GaussianSplatParityTests.swift"
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/GaussianSplatParityTest.kt"
         }
       }
     },
@@ -3028,10 +3032,12 @@
           "test": "three-live/tests/three_xr_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/GaussianSplatParityTests.swift"
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/GaussianSplatParityTest.kt"
         }
       }
     },
@@ -3239,36 +3245,6 @@
     "method:loadScriptFromSrc.android": {
       "kind": "permanent",
       "reason": "Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler."
-    },
-    "trait:splatUrl.ios": {
-      "kind": "debt",
-      "closingStep": "P7",
-      "reason": "SplatParser parses .splat/.spz natively, but native Gaussian splat rendering is not yet implemented on RealityKit."
-    },
-    "trait:splatUrl.android": {
-      "kind": "debt",
-      "closingStep": "P7",
-      "reason": "SplatParser parses .splat/.spz natively, but native Gaussian splat rendering is not yet implemented on Filament."
-    },
-    "trait:splatQuality.ios": {
-      "kind": "debt",
-      "closingStep": "P7",
-      "reason": "SplatParser parses .splat/.spz natively, but native Gaussian splat rendering is not yet implemented on RealityKit."
-    },
-    "trait:splatQuality.android": {
-      "kind": "debt",
-      "closingStep": "P7",
-      "reason": "SplatParser parses .splat/.spz natively, but native Gaussian splat rendering is not yet implemented on Filament."
-    },
-    "runtime:gaussian-splats.ios": {
-      "kind": "debt",
-      "closingStep": "P7",
-      "reason": "SplatParser parses .splat/.spz on iOS, but RealityKit splat rendering is not yet implemented."
-    },
-    "runtime:gaussian-splats.android": {
-      "kind": "debt",
-      "closingStep": "P7",
-      "reason": "SplatParser parses .splat/.spz on Android, but Filament splat rendering is not yet implemented."
     },
     "runtime:walkthrough-pointer-lock.ios": {
       "kind": "permanent",
