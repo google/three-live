@@ -198,7 +198,20 @@ function cameraSignature(viewer: any): string {
 
 // tslint:disable-next-line:no-any
 function hostOf(viewer: any): HTMLElement | null {
-  return (viewer?.container?.parentElement ?? viewer?.container ?? null) as HTMLElement | null;
+  const c = viewer?.container;
+  if (!c) return null;
+  if (typeof c.getAttribute === 'function' && c.getAttribute('pathtrace') !== null) {
+    return c as HTMLElement;
+  }
+  if (typeof c.getRootNode === 'function') {
+    const root = c.getRootNode();
+    if (root && root.host) return root.host as HTMLElement;
+  }
+  const parent = c.parentElement;
+  if (parent && typeof parent.getAttribute === 'function' && parent.getAttribute('pathtrace') !== null) {
+    return parent as HTMLElement;
+  }
+  return (parent ?? c) as HTMLElement;
 }
 
 /** Resets accumulated samples for `viewer` (e.g. after camera/light/scene edits). */
