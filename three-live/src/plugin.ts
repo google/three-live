@@ -63,6 +63,14 @@ export interface ThreeLivePlugin {
     bin: ArrayBuffer,
   ): {min: [number, number, number]; max: [number, number, number]} | null;
   onUpdate?(viewer: any, dt: number): void;
+  /**
+   * Optional hook returning `true` when this plugin requires continuous
+   * `requestAnimationFrame` ticks for `viewer` (e.g., active path-tracing
+   * convergence, XR spatial traits, walkthrough motion, or active interactivity
+   * timers). Returning `false` or omitting allows `ThreeJsView` to sleep at
+   * 0% idle GPU once camera damping and animations settle.
+   */
+  needsContinuousFrame?(viewer: any): boolean;
   onBeforeDrawPrimitive?(
     gl: WebGL2RenderingContext,
     program: WebGLProgram,

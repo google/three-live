@@ -518,7 +518,15 @@ export class ThreeLiveElement extends BaseElement {
     return current;
   }
   private resizeObserver: ResizeObserver | null = null;
+  private intersectionObserver: IntersectionObserver | null = null;
   private mutationObserver: MutationObserver | null = null;
+  private isInViewport = true;
+  private contextLostSnapshot: {
+    orbit?: {theta: number; phi: number; radius: number};
+    target?: [number, number, number] | null;
+    selectedMeshes?: string[];
+    variantName?: string | null;
+  } | null = null;
 
   connectedCallback(): void {
     for (const prop of ['capabilities', 'allowClientScripts'] as const) {
@@ -541,6 +549,7 @@ export class ThreeLiveElement extends BaseElement {
     this.setupDOM();
     this.initViewer();
     this.setupResizeObserver();
+    this.setupIntersectionObserver();
 
     // Trigger initial load if attributes are set
     const src = this.getAttribute('src');
@@ -601,6 +610,8 @@ export class ThreeLiveElement extends BaseElement {
     this.mutationObserver = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.intersectionObserver?.disconnect();
+    this.intersectionObserver = null;
     this.activeXRSession?.stop?.().catch?.(() => {});
     this.activeXRSession = null;
     if (this.toastTimer) clearTimeout(this.toastTimer);
@@ -679,6 +690,7 @@ export class ThreeLiveElement extends BaseElement {
       case 'selected-mesh':
         // Removing the attribute clears the highlight too.
         v?.setSelectedMesh?.(newVal ?? '');
+        v?.requestRender?.();
         v?.render?.();
         break;
 
@@ -688,6 +700,7 @@ export class ThreeLiveElement extends BaseElement {
       case 'outline':
       case 'outline-selected':
       case 'outline-color':
+        v?.requestRender?.();
         v?.render?.();
         break;
 
@@ -1674,12 +1687,30 @@ export class ThreeLiveElement extends BaseElement {
       !(canvas as any).__tlCtxBound
     ) {
       (canvas as any).__tlCtxBound = true;
-      canvas.addEventListener('webglcontextlost', (e) =>
-        this.fireEvent('three-context-lost', {originalEvent: e}),
-      );
-      canvas.addEventListener('webglcontextrestored', (e) =>
-        this.fireEvent('three-context-restored', {originalEvent: e}),
-      );
+      canvas.addEventListener('webglcontextlost', (e) => {
+        if (typeof e?.preventDefault === 'function') {
+          e.preventDefault();
+        }
+        const v = this.viewer;
+        if (v) {
+          const orbit = v.getCameraOrbit?.();
+          this.contextLostSnapshot = {
+            orbit: orbit
+              ? {theta: orbit.theta, phi: orbit.phi, radius: orbit.radius}
+              : undefined,
+            target: v.getTarget?.() ?? null,
+            selectedMeshes:
+              v.getSelectedMeshes?.() ??
+              (v.getSelectedMesh?.() ? [v.getSelectedMesh()] : []),
+            variantName: v.getVariantName?.() ?? null,
+          };
+          v.setPaused?.(true);
+        }
+        this.fireEvent('three-context-lost', {originalEvent: e});
+      });
+      canvas.addEventListener('webglcontextrestored', (e) => {
+        this.recoverFromContextRestore(e);
+      });
     }
 
     this.setSlotVisible('error', false);
@@ -1698,6 +1729,88 @@ export class ThreeLiveElement extends BaseElement {
       });
       this.mutationObserver.observe(this, {childList: true});
     }
+  }
+
+  private setupIntersectionObserver(): void {
+    if (
+      typeof IntersectionObserver === 'undefined' ||
+      this.intersectionObserver
+    ) {
+      return;
+    }
+    this.intersectionObserver = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        const visible = Boolean(entry.isIntersecting);
+        if (visible === this.isInViewport) return;
+        this.isInViewport = visible;
+        this.viewer?.setPaused?.(!visible);
+        this.fireEvent('three-visibility-change', {visible});
+      },
+      {rootMargin: '100px', threshold: 0},
+    );
+    try {
+      this.intersectionObserver.observe(this);
+    } catch {
+      // Ignore mock DOM elements that do not implement Node for IntersectionObserver.
+    }
+  }
+
+  private recoverFromContextRestore(originalEvent: Event): void {
+    const saved = this.contextLostSnapshot;
+    this.contextLostSnapshot = null;
+    const model = this.currentModel;
+    const limits = this.currentModelLimits;
+
+    this.viewer?.destroy?.();
+    this.viewer = null;
+    try {
+      this.initViewer();
+    } catch {
+      // No renderer registered (e.g., isolated unit test without renderer).
+      this.fireEvent('three-context-restored', {originalEvent});
+      return;
+    }
+    if (!this.isInViewport) {
+      this.viewer?.setPaused?.(true);
+    }
+
+    const applySavedState = () => {
+      const v = this.viewer;
+      if (!v || !saved) return;
+      if (saved.target) {
+        v.setTarget(saved.target);
+      }
+      if (saved.orbit) {
+        v.setCamera(
+          (saved.orbit.theta * 180) / Math.PI,
+          (saved.orbit.phi * 180) / Math.PI,
+          saved.orbit.radius,
+        );
+        v.jumpCameraToGoal?.();
+      }
+      if (saved.variantName) {
+        v.selectVariant?.(saved.variantName);
+      }
+      if (saved.selectedMeshes && saved.selectedMeshes.length > 0) {
+        v.setSelectedMeshes?.(saved.selectedMeshes);
+      }
+      v.requestRender?.();
+      v.render();
+    };
+
+    if (model) {
+      const load = this.beginLoad();
+      this.loadModelInto(model, limits, load)
+        .then(() => {
+          applySavedState();
+        })
+        .catch(() => {});
+    } else {
+      applySavedState();
+    }
+    this.fireEvent('three-context-restored', {originalEvent});
   }
 
   private initViewer(): void {

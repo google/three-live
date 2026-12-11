@@ -1344,6 +1344,23 @@ export const interactivityPlugin: ThreeLivePlugin & {
   },
 
   // tslint:disable-next-line:no-any
+  needsContinuousFrame(viewer: any): boolean {
+    if (!viewer || typeof viewer !== 'object') return false;
+    if (viewerVMs.has(viewer)) return true;
+    const autoRotate =
+      typeof viewer.getAutoRotate === 'function'
+        ? viewer.getAutoRotate()
+        : viewer.autoRotate;
+    if (autoRotate === false) return false;
+    const gNodes = viewer.gltf?.nodes;
+    if (!Array.isArray(gNodes)) return false;
+    for (let i = 0; i < gNodes.length; i++) {
+      if (parseOrbit(gNodes[i]?.extras?.xr?.orbit)) return true;
+    }
+    return false;
+  },
+
+  // tslint:disable-next-line:no-any
   onDestroy(_gl: WebGL2RenderingContext, viewer: any): void {
     viewerVMs.get(viewer)?.dispose();
     viewerVMs.delete(viewer);

@@ -421,6 +421,14 @@ export const pathTracerPlugin: ThreeLivePlugin = {
     stepPathTracer(viewer);
   },
 
+  needsContinuousFrame(viewer) {
+    const host = hostOf(viewer);
+    const cfg = readPathTracerConfig(host);
+    if (cfg.mode === 'off' || !resolvePathTracerBackend()) return false;
+    const s = viewerStates.get(viewer);
+    return !s || !s.converged;
+  },
+
   onCameraChange(viewer) {
     resetPathTracer(viewer);
   },
