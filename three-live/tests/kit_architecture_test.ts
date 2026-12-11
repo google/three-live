@@ -2424,6 +2424,191 @@ for (const [name, fn] of [
   }
 }
 
+// 13. Phase N1: Multi-flight, 90°/180° winder, spiral top landing, railings, and author-time frames
+{
+  console.log('\n--- Section 13: Phase N1 Multi-Flight & Winder Stairs ---');
+
+  // 13a. 90° winder L-shape (right and left, solid and open, with railings)
+  const winderLR = new Arch.StaircaseGeometry({
+    mode: 'winder-l',
+    turn: 'right',
+    rise: 2.8,
+    width: 1.0,
+    winderSteps: 3,
+    railings: true,
+  });
+  auditGeometry(
+    winderLR,
+    'StaircaseGeometry (winder-l right, 3 kite treads + railings)',
+    {expectWatertight: true},
+  );
+  assert(
+    Boolean(
+      winderLR.userData?.frames?.bottom &&
+        winderLR.userData?.frames?.landing_0 &&
+        winderLR.userData?.frames?.top,
+    ),
+    'winder-l attaches bottom, landing_0, and top author-time frames',
+  );
+  assert(
+    Math.abs(winderLR.userData.frames.bottom.position[1]) < 1e-4 &&
+      Math.abs(winderLR.userData.frames.top.position[1] - 2.8) < 1e-3,
+    `winder-l frame elevations span [0, 2.8] (got [${winderLR.userData.frames.bottom.position[1].toFixed(3)}, ${winderLR.userData.frames.top.position[1].toFixed(3)}])`,
+  );
+
+  auditGeometry(
+    new Arch.StaircaseGeometry({
+      mode: 'winder-l',
+      turn: 'left',
+      rise: 3.0,
+      width: 1.1,
+      solid: false,
+      winderSteps: 4,
+    }),
+    'StaircaseGeometry (winder-l left, open stringers, 4 kite treads)',
+    {expectWatertight: true},
+  );
+
+  // 13b. 180° winder U-shape (right and left, with railings + top landing)
+  const winderU = new Arch.StaircaseGeometry({
+    mode: 'winder-u',
+    turn: 'left',
+    rise: 3.0,
+    width: 1.0,
+    winderSteps: 6,
+    topLanding: true,
+    railings: true,
+  });
+  auditGeometry(
+    winderU,
+    'StaircaseGeometry (winder-u left, 6 kite treads + topLanding + railings)',
+    {expectWatertight: true},
+  );
+  assert(
+    Math.abs(winderU.userData.frames.top.position[1] - 3.0) < 1e-3 &&
+      Math.abs(winderU.userData.frames.top.normal[2] + 1) < 1e-3,
+    `winder-u exits along -Z at y=3.0 (normal=${JSON.stringify(winderU.userData.frames.top.normal)})`,
+  );
+
+  // 13c. Arbitrary N-flight staircase (4 flights with mixed left/right landings, straight landing, and winder)
+  const multi4 = new Arch.StaircaseGeometry({
+    mode: 'multi-flight',
+    rise: 4.5,
+    width: 1.05,
+    topLanding: 1.2,
+    railings: true,
+    flights: [
+      {steps: 6, turn: 'right', corner: 'landing', landingDepth: 1.2},
+      {steps: 5, turn: 'left', corner: 'winder', winderSteps: 3},
+      {steps: 5, turn: 'straight', corner: 'landing', landingDepth: 1.0},
+      {steps: 6},
+    ],
+  });
+  auditGeometry(
+    multi4,
+    'StaircaseGeometry (4-flight mixed landing + winder + straight + topLanding + railings)',
+    {expectWatertight: true},
+  );
+  assert(
+    multi4.userData.arch.steps === 25 &&
+      Boolean(
+        multi4.userData.frames.bottom &&
+          multi4.userData.frames.landing_0 &&
+          multi4.userData.frames.landing_1 &&
+          multi4.userData.frames.landing_2 &&
+          multi4.userData.frames.top,
+      ),
+    `4-flight stair has 25 total steps (got ${multi4.userData.arch.steps}) and 5 frames (bottom, landing_0..2, top)`,
+  );
+  assert(
+    Math.abs(multi4.userData.frames.top.position[1] - 4.5) < 1e-3,
+    `4-flight stair top frame sits at y=4.5 (got ${multi4.userData.frames.top.position[1].toFixed(3)})`,
+  );
+
+  // 13d. Default multi-flight (no flights array -> 3 flights with two 90° landings)
+  const multiDefault = new Arch.StaircaseGeometry({
+    mode: 'multi-flight',
+    rise: 3.2,
+    width: 1.0,
+    origin: 'center',
+  });
+  auditGeometry(
+    multiDefault,
+    'StaircaseGeometry (default 3-flight centered)',
+    {expectWatertight: true},
+  );
+  assert(
+    Math.abs(
+      multiDefault.userData.frames.top.position[1] -
+        multiDefault.userData.frames.bottom.position[1] -
+        3.2,
+    ) < 1e-3,
+    'origin="center" shifts frames consistently preserving deltaY=3.2',
+  );
+
+  // 13e. Spiral staircase with optional topLanding + railings
+  const spiralTop = new Arch.StaircaseGeometry({
+    mode: 'spiral',
+    turn: 'right',
+    rise: 3.0,
+    width: 0.95,
+    turns: 1.0,
+    topLanding: 1.1,
+    railings: true,
+  });
+  auditGeometry(
+    spiralTop,
+    'StaircaseGeometry (spiral + topLanding + railings)',
+    {expectWatertight: true},
+  );
+  assert(
+    Math.abs(spiralTop.userData.frames.bottom.position[1]) < 1e-4 &&
+      Math.abs(spiralTop.userData.frames.top.position[1] - 3.0) < 1e-3,
+    'spiral with topLanding exposes bottom (y=0) and top (y=3.0) frames',
+  );
+
+  // 13f. Existing l-shape and u-shape with railings + topLanding
+  auditGeometry(
+    new Arch.StaircaseGeometry({
+      mode: 'l-shape',
+      turn: 'right',
+      rise: 2.8,
+      width: 1.0,
+      topLanding: true,
+      railings: true,
+    }),
+    'StaircaseGeometry (l-shape + topLanding + railings)',
+    {expectWatertight: true},
+  );
+  auditGeometry(
+    new Arch.StaircaseGeometry({
+      mode: 'u-shape',
+      turn: 'right',
+      rise: 2.8,
+      width: 1.0,
+      topLanding: true,
+      railings: true,
+    }),
+    'StaircaseGeometry (u-shape + topLanding + railings)',
+    {expectWatertight: true},
+  );
+
+  // 13g. Adversarial bounds on flights array
+  auditGeometry(
+    new Arch.StaircaseGeometry({
+      flights: [
+        {steps: 0, corner: 'winder', winderSteps: 99, turn: 'left'},
+        {steps: -5, corner: 'winder-180', winderSteps: 1, turn: 'right'},
+        {steps: 2},
+      ],
+      rise: 2.4,
+      width: 0.9,
+    }),
+    'StaircaseGeometry (adversarial flights clamped cleanly)',
+    {expectWatertight: true},
+  );
+}
+
 console.log(
   `\n🏆 kit-architecture Audit Results: ${passed} Passed, ${failed} Failed.`,
 );
