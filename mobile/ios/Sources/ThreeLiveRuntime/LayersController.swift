@@ -43,6 +43,8 @@ public final class LayersController {
   private var layerVisible: [String: Bool] = [:]
   private var initialNodeVisibility: [Int: Bool] = [:]
   private var soloed: String?
+  private var hiddenParts: Set<Int> = []
+  private var isolatedParts: Set<Int>?
 
   /// Optional callback invoked whenever layer visibility changes.
   public var onChange: (([LayerInfo]) -> Void)?
@@ -175,14 +177,142 @@ public final class LayersController {
     layerNodes.removeAll()
     layerVisible.removeAll()
     soloed = nil
+    hiddenParts.removeAll()
+    isolatedParts = nil
+  }
+
+  private func matchingNodes(named name: String) -> [Int] {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return [] }
+    var out: [Int] = []
+    for nodes in layerNodes.values {
+      for idx in nodes where session.nodeName(at: idx)?.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
+        out.append(idx)
+      }
+    }
+    return out
+  }
+
+  private func matchingNodes(index: Int) -> [Int] {
+    for nodes in layerNodes.values where nodes.contains(index) {
+      return [index]
+    }
+    return []
+  }
+
+  /// Hides an individual part by node name without affecting siblings or layer state.
+  @discardableResult
+  public func hidePart(named name: String) -> Bool {
+    let matches = matchingNodes(named: name)
+    guard !matches.isEmpty else { return false }
+    for idx in matches { hiddenParts.insert(idx) }
+    applyVisibility()
+    onChange?(getLayers())
+    return true
+  }
+
+  /// Hides an individual part by glTF node index without affecting siblings or layer state.
+  @discardableResult
+  public func hidePart(nodeIndex: Int) -> Bool {
+    let matches = matchingNodes(index: nodeIndex)
+    guard !matches.isEmpty else { return false }
+    for idx in matches { hiddenParts.insert(idx) }
+    applyVisibility()
+    onChange?(getLayers())
+    return true
+  }
+
+  /// Restores visibility of a previously hidden part by node name.
+  @discardableResult
+  public func showPart(named name: String) -> Bool {
+    let matches = matchingNodes(named: name)
+    guard !matches.isEmpty else { return false }
+    for idx in matches {
+      hiddenParts.remove(idx)
+      if isolatedParts != nil { isolatedParts?.insert(idx) }
+    }
+    applyVisibility()
+    onChange?(getLayers())
+    return true
+  }
+
+  /// Restores visibility of a previously hidden part by glTF node index.
+  @discardableResult
+  public func showPart(nodeIndex: Int) -> Bool {
+    let matches = matchingNodes(index: nodeIndex)
+    guard !matches.isEmpty else { return false }
+    for idx in matches {
+      hiddenParts.remove(idx)
+      if isolatedParts != nil { isolatedParts?.insert(idx) }
+    }
+    applyVisibility()
+    onChange?(getLayers())
+    return true
+  }
+
+  /// Isolates one or more parts by node name (or restores all parts when empty).
+  @discardableResult
+  public func isolateParts(names: [String]) -> Bool {
+    if names.isEmpty {
+      restoreParts()
+      return true
+    }
+    var matched: Set<Int> = []
+    for name in names {
+      for idx in matchingNodes(named: name) { matched.insert(idx) }
+    }
+    guard !matched.isEmpty else { return false }
+    isolatedParts = matched
+    for idx in matched { hiddenParts.remove(idx) }
+    applyVisibility()
+    onChange?(getLayers())
+    return true
+  }
+
+  /// Isolates a single part by node name (or restores all parts when `nil`/empty).
+  @discardableResult
+  public func isolatePart(named name: String?) -> Bool {
+    guard let n = name, !n.isEmpty else {
+      restoreParts()
+      return true
+    }
+    return isolateParts(names: [n])
+  }
+
+  /// Isolates one or more parts by glTF node index (or restores all parts when empty).
+  @discardableResult
+  public func isolateParts(nodeIndices: [Int]) -> Bool {
+    if nodeIndices.isEmpty {
+      restoreParts()
+      return true
+    }
+    var matched: Set<Int> = []
+    for idx in nodeIndices {
+      for m in matchingNodes(index: idx) { matched.insert(m) }
+    }
+    guard !matched.isEmpty else { return false }
+    isolatedParts = matched
+    for idx in matched { hiddenParts.remove(idx) }
+    applyVisibility()
+    onChange?(getLayers())
+    return true
+  }
+
+  /// Clears all part-level hides and isolation, restoring exact layer + initial visibility.
+  public func restoreParts() {
+    hiddenParts.removeAll()
+    isolatedParts = nil
+    applyVisibility()
+    onChange?(getLayers())
   }
 
   private func applyVisibility() {
     for (name, nodes) in layerNodes {
-      let show = soloed != nil ? (soloed == name) : (layerVisible[name] ?? true)
+      let showLayer = soloed != nil ? (soloed == name) : (layerVisible[name] ?? true)
       for idx in nodes {
         let baseVis = initialNodeVisibility[idx] ?? true
-        _ = session.setNodeVisible(idx, show && baseVis)
+        let partAllowed = !hiddenParts.contains(idx) && (isolatedParts == nil || isolatedParts!.contains(idx))
+        _ = session.setNodeVisible(idx, showLayer && partAllowed && baseVis)
       }
     }
   }

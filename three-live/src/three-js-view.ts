@@ -47,6 +47,7 @@ import {
   packGLBDataToArrayBuffer,
   parseGLB,
   registerDecoder,
+  sanitizeSelectionExtras,
   sanitizeTextureUri,
   toGLBData,
   toneMappingShaderIndex,
@@ -2413,6 +2414,7 @@ export class ThreeJsView implements WebSceneRenderer {
       ? hit.face.normal.clone().transformDirection(m.matrixWorld)
       : new THREE.Vector3(0, 1, 0);
 
+    const extras = sanitizeSelectionExtras(m.userData);
     return {
       meshIndex,
       meshName: m.name || `mesh_${meshIndex}`,
@@ -2422,7 +2424,112 @@ export class ThreeJsView implements WebSceneRenderer {
       normal: [normal.x, normal.y, normal.z],
       screenX: clientX - rect.left,
       screenY: clientY - rect.top,
+      ...(extras ? {extras} : {}),
     };
+  }
+
+  private resolveSceneNode(target: string | number): THREE.Object3D | null {
+    if (typeof target === 'number') {
+      return this.meshObjects[target] ?? null;
+    }
+    const name = String(target ?? '').trim();
+    if (!name) return null;
+    const directMesh = this.meshObjects.find((m) => m.name === name);
+    if (directMesh) return directMesh;
+    return this.modelRoot.getObjectByName(name) ?? null;
+  }
+
+  /** Incrementally toggles visibility of a node by name or mesh index without model reload. */
+  public setNodeVisible(target: string | number, visible: boolean): boolean {
+    const node = this.resolveSceneNode(target);
+    if (!node) return false;
+    node.visible = Boolean(visible);
+    this.render();
+    return true;
+  }
+
+  /** Incrementally updates a node's local TRS transform without model reload. */
+  public setNodeTransform(
+    target: string | number,
+    transform: {
+      position?: readonly number[];
+      rotation?: readonly number[];
+      scale?: readonly number[];
+    },
+  ): boolean {
+    const node = this.resolveSceneNode(target);
+    if (!node) return false;
+    if (transform.position && transform.position.length >= 3) {
+      node.position.set(
+        Number(transform.position[0]) || 0,
+        Number(transform.position[1]) || 0,
+        Number(transform.position[2]) || 0,
+      );
+    }
+    if (transform.rotation && transform.rotation.length >= 4) {
+      node.quaternion.set(
+        Number(transform.rotation[0]) || 0,
+        Number(transform.rotation[1]) || 0,
+        Number(transform.rotation[2]) || 0,
+        Number(transform.rotation[3]) || 1,
+      );
+    }
+    if (transform.scale && transform.scale.length >= 3) {
+      node.scale.set(
+        Number(transform.scale[0]) || 1,
+        Number(transform.scale[1]) || 1,
+        Number(transform.scale[2]) || 1,
+      );
+    }
+    node.updateMatrixWorld(true);
+    this.render();
+    return true;
+  }
+
+  /** Incrementally sets a node's world-space pose without model reload. */
+  public setNodeWorldPose(
+    target: string | number,
+    pose: {
+      position?: readonly number[];
+      rotation?: readonly number[];
+      scale?: readonly number[];
+    },
+  ): boolean {
+    const node = this.resolveSceneNode(target);
+    if (!node) return false;
+    if (node.parent) {
+      node.parent.updateMatrixWorld(true);
+      const invParent = node.parent.matrixWorld.clone().invert();
+      const pos = pose.position
+        ? new THREE.Vector3(
+            Number(pose.position[0]) || 0,
+            Number(pose.position[1]) || 0,
+            Number(pose.position[2]) || 0,
+          )
+        : node.getWorldPosition(new THREE.Vector3());
+      const quat = pose.rotation
+        ? new THREE.Quaternion(
+            Number(pose.rotation[0]) || 0,
+            Number(pose.rotation[1]) || 0,
+            Number(pose.rotation[2]) || 0,
+            Number(pose.rotation[3]) || 1,
+          )
+        : node.getWorldQuaternion(new THREE.Quaternion());
+      const scl = pose.scale
+        ? new THREE.Vector3(
+            Number(pose.scale[0]) || 1,
+            Number(pose.scale[1]) || 1,
+            Number(pose.scale[2]) || 1,
+          )
+        : node.getWorldScale(new THREE.Vector3());
+      const worldMat = new THREE.Matrix4().compose(pos, quat, scl);
+      const localMat = invParent.multiply(worldMat);
+      localMat.decompose(node.position, node.quaternion, node.scale);
+      node.updateMatrixWorld(true);
+      this.render();
+      return true;
+    }
+    return this.setNodeTransform(target, pose);
   }
 
   public setSelectedMesh(meshName: string): void {

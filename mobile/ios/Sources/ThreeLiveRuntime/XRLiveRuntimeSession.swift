@@ -370,6 +370,7 @@ public final class XRLiveRuntimeSession {
     var visible = true
     var mesh: Int?
     var explicitLayer: String?
+    var sanitizedExtrasJson: String?
     var traits: XRLiveNodeTraits?
     var rawCastShadow: Bool?
     var rawReceiveShadow: Bool?
@@ -583,6 +584,7 @@ public final class XRLiveRuntimeSession {
         state.mesh = mi
       }
       let nodeExtras = XRJSON.object(n["extras"])
+      state.sanitizedExtrasJson = Self.sanitizeSelectionExtrasJson(nodeExtras)
       if let shObj = XRJSON.object(nodeExtras?["shadow"]) {
         state.rawCastShadow = XRJSON.bool(shObj["cast"])
         state.rawReceiveShadow = XRJSON.bool(shObj["receive"])
@@ -1005,6 +1007,97 @@ public final class XRLiveRuntimeSession {
   /// Explicit `extras.layer` (or `extras.xr.layer`) declared on node `index` or its mesh, if any.
   public func explicitLayer(at index: Int) -> String? {
     index >= 0 && index < nodes.count ? nodes[index].explicitLayer : nil
+  }
+
+  /// Bounded, sanitized selection detail for a picked node (matches Web `HitDetail.extras`).
+  public struct SelectionDetail: Sendable, Equatable {
+    public var nodeIndex: Int
+    public var nodeName: String
+    public var extrasJson: String?
+
+    public init(nodeIndex: Int, nodeName: String, extrasJson: String? = nil) {
+      self.nodeIndex = nodeIndex
+      self.nodeName = nodeName
+      self.extrasJson = extrasJson
+    }
+  }
+
+  /// Sanitizes untrusted node `extras` into a bounded JSON object string (depth <= 6,
+  /// <= 64 values, string <= 512 chars, <= 4096 bytes, no prototype-pollution/`__tl*` keys).
+  public static func sanitizeSelectionExtrasJson(_ raw: Any?) -> String? {
+    guard let dict = XRJSON.object(raw), !dict.isEmpty else { return nil }
+    let forbidden: Set<String> = ["__proto__", "constructor", "prototype"]
+    var budget = 64
+    func clone(_ val: Any, _ depth: Int) -> Any? {
+      if budget <= 0 || depth > 6 { return nil }
+      if val is NSNull {
+        budget -= 1
+        return NSNull()
+      }
+      if let b = val as? Bool {
+        budget -= 1
+        return b
+      }
+      if let n = XRJSON.number(val) {
+        budget -= 1
+        return n.isFinite ? n : NSNull()
+      }
+      if let s = val as? String {
+        budget -= 1
+        return s.count > 512 ? String(s.prefix(512)) : s
+      }
+      if let arr = val as? [Any] {
+        budget -= 1
+        var out: [Any] = []
+        for item in arr {
+          if budget <= 0 || out.count >= 32 { break }
+          if let c = clone(item, depth + 1) { out.append(c) }
+        }
+        return out
+      }
+      if let obj = val as? [String: Any] {
+        budget -= 1
+        var out: [String: Any] = [:]
+        for key in obj.keys.sorted() {
+          if budget <= 0 { break }
+          if forbidden.contains(key) || key.hasPrefix("__tl") || key.count > 128 { continue }
+          if let v = obj[key], let c = clone(v, depth + 1) {
+            out[key] = c
+          }
+        }
+        return out.isEmpty ? nil : out
+      }
+      return nil
+    }
+    guard let cleaned = clone(dict, 0) as? [String: Any], !cleaned.isEmpty,
+      let data = try? JSONSerialization.data(withJSONObject: cleaned, options: [.sortedKeys]),
+      let json = String(data: data, encoding: .utf8)
+    else { return nil }
+    if json.utf8.count > 4096 {
+      return "{\"_bytes\":\(json.utf8.count),\"_truncated\":true}"
+    }
+    return json
+  }
+
+  /// Returns sanitized, bounded `extras` dictionary for node `index`, or `nil` if absent.
+  public func nodeExtras(at index: Int) -> [String: Any]? {
+    guard index >= 0, index < nodes.count,
+      let json = nodes[index].sanitizedExtrasJson,
+      let data = json.data(using: .utf8),
+      let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    else { return nil }
+    return parsed
+  }
+
+  /// Returns structured selection detail (including bounded `extrasJson`) for node `index`.
+  public func selectionDetail(forNode index: Int) -> SelectionDetail? {
+    guard index >= 0, index < nodes.count else { return nil }
+    let name = nodes[index].name ?? "node_\(index)"
+    return SelectionDetail(
+      nodeIndex: index,
+      nodeName: name,
+      extrasJson: nodes[index].sanitizedExtrasJson
+    )
   }
 
   /// Local visibility flag of node `index`.

@@ -16,7 +16,7 @@ import {
   resolveMeshLayerName,
 } from './plugins/layers';
 
-export type {LayerInfo, LayersHostElement} from './plugins/layers';
+export type {LayerInfo, LayersHostElement, PartIdentifier} from './plugins/layers';
 
 registerPlugin(layersPlugin);
 

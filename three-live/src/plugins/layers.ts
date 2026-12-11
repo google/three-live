@@ -26,12 +26,19 @@ export interface LayerInfo {
   meshCount: number;
 }
 
+export type PartIdentifier = string | number;
+
 export interface LayersHostElement extends HTMLElement {
   viewer?: any;
   layersController?: LayersController;
   getLayers?: () => LayerInfo[];
   setLayerVisible?: (name: string, visible: boolean) => boolean;
   soloLayer?: (name: string | null) => void;
+  hidePart?: (id: PartIdentifier) => boolean;
+  showPart?: (id: PartIdentifier) => boolean;
+  isolatePart?: (id: PartIdentifier | null) => boolean;
+  isolateParts?: (ids: readonly PartIdentifier[]) => boolean;
+  restoreParts?: () => void;
   __tlLayersInstalled?: boolean;
 }
 
@@ -100,6 +107,8 @@ export class LayersController {
   private layerVisible = new Map<string, boolean>();
   private initialMeshVis = new WeakMap<object, boolean>();
   private soloed: string | null = null;
+  private hiddenParts = new Set<object>();
+  private isolatedParts: Set<object> | null = null;
   private uiRoot: HTMLElement | null = null;
   private observer: MutationObserver | null = null;
 
@@ -191,11 +200,88 @@ export class LayersController {
     this.emitChange();
   }
 
+  private matchPartMeshes(id: PartIdentifier): any[] {
+    const out: any[] = [];
+    const seen = new Set<object>();
+    const isNum = typeof id === 'number' && Number.isFinite(id);
+    const key = isNum ? '' : String(id ?? '').trim();
+    if (!isNum && !key) return out;
+    for (const list of this.layerMeshes.values()) {
+      for (const mesh of list) {
+        if (seen.has(mesh)) continue;
+        const matched = isNum
+          ? mesh.nodeIndex === id || mesh.meshIndex === id
+          : String(mesh.name ?? '').trim() === key;
+        if (matched) {
+          seen.add(mesh);
+          out.push(mesh);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Hides an individual part by node/mesh name or nodeIndex without affecting siblings. */
+  public hidePart(id: PartIdentifier): boolean {
+    const matches = this.matchPartMeshes(id);
+    if (matches.length === 0) return false;
+    for (const m of matches) this.hiddenParts.add(m);
+    this.applyVisibility(this.host.viewer);
+    this.emitChange();
+    return true;
+  }
+
+  /** Restores visibility of a previously hidden part by node/mesh name or nodeIndex. */
+  public showPart(id: PartIdentifier): boolean {
+    const matches = this.matchPartMeshes(id);
+    if (matches.length === 0) return false;
+    for (const m of matches) {
+      this.hiddenParts.delete(m);
+      if (this.isolatedParts) this.isolatedParts.add(m);
+    }
+    this.applyVisibility(this.host.viewer);
+    this.emitChange();
+    return true;
+  }
+
+  /** Isolates a single part (or restores all parts when `null` / empty). */
+  public isolatePart(id: PartIdentifier | null): boolean {
+    if (id === null || id === '') {
+      this.restoreParts();
+      return true;
+    }
+    return this.isolateParts([id]);
+  }
+
+  /** Isolates one or more parts by name or nodeIndex while preserving layer & initial visibility. */
+  public isolateParts(ids: readonly PartIdentifier[]): boolean {
+    const matched = new Set<object>();
+    for (const id of ids) {
+      for (const m of this.matchPartMeshes(id)) matched.add(m);
+    }
+    if (matched.size === 0) return false;
+    this.isolatedParts = matched;
+    for (const m of matched) this.hiddenParts.delete(m);
+    this.applyVisibility(this.host.viewer);
+    this.emitChange();
+    return true;
+  }
+
+  /** Clears all part-level hides and isolation, restoring exact layer + initial visibility. */
+  public restoreParts(): void {
+    this.hiddenParts.clear();
+    this.isolatedParts = null;
+    this.applyVisibility(this.host.viewer);
+    this.emitChange();
+  }
+
   public clear(): void {
     this.layerOrder = [];
     this.layerMeshes.clear();
     this.layerVisible.clear();
     this.soloed = null;
+    this.hiddenParts.clear();
+    this.isolatedParts = null;
     this.renderUI();
   }
 
@@ -247,12 +333,15 @@ export class LayersController {
 
   private applyVisibility(viewer: any): void {
     for (const [name, list] of this.layerMeshes) {
-      const show = this.soloed
+      const showLayer = this.soloed
         ? this.soloed === name
         : this.layerVisible.get(name) !== false;
       for (const mesh of list) {
         const orig = this.initialMeshVis.get(mesh) ?? true;
-        mesh.visible = show && orig;
+        const partAllowed =
+          !this.hiddenParts.has(mesh) &&
+          (this.isolatedParts === null || this.isolatedParts.has(mesh));
+        mesh.visible = showLayer && partAllowed && orig;
       }
     }
     viewer?.render?.();
@@ -389,6 +478,13 @@ export const layersPlugin: ThreeLivePlugin = {
       ensureController(el).setLayerVisible(name, visible);
     el.soloLayer = (name: string | null) =>
       ensureController(el).soloLayer(name);
+    el.hidePart = (id: PartIdentifier) => ensureController(el).hidePart(id);
+    el.showPart = (id: PartIdentifier) => ensureController(el).showPart(id);
+    el.isolatePart = (id: PartIdentifier | null) =>
+      ensureController(el).isolatePart(id);
+    el.isolateParts = (ids: readonly PartIdentifier[]) =>
+      ensureController(el).isolateParts(ids);
+    el.restoreParts = () => ensureController(el).restoreParts();
     if (el.viewer?.meshes?.length) ctrl.refresh(el.viewer);
   },
   onElementDisconnected(host: unknown): void {

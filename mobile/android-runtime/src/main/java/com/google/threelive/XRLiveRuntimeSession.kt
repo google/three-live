@@ -165,6 +165,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val nodeMesh: IntArray
   private val nodeNames: Array<String?>
   private val nodeExplicitLayers: Array<String?>
+  private val nodeSanitizedExtrasJson: Array<String?>
   private val meshNames: Array<String?>
   private val firstNodeByName = HashMap<String, Int>()
   private val animationNames: Array<String?>
@@ -289,6 +290,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
     nodeMesh = IntArray(n) { -1 }
     nodeNames = arrayOfNulls(n)
     nodeExplicitLayers = arrayOfNulls(n)
+    nodeSanitizedExtrasJson = arrayOfNulls(n)
     nodeInstanceCounts = IntArray(n) { 1 }
     grabbed = BooleanArray(n)
     dirtyTransform = BooleanArray(n)
@@ -307,6 +309,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
       if (name != null && !firstNodeByName.containsKey(name)) firstNodeByName[name] = i
       nodeMesh[i] = intIndex(node["mesh"])
       val nodeExtras = MiniJson.asMap(node["extras"])
+      nodeSanitizedExtrasJson[i] = sanitizeSelectionExtrasJson(nodeExtras)
       val nodeLayerRaw =
         (nodeExtras?.get("layer") as? String)
           ?: (MiniJson.asMap(nodeExtras?.get("xr"))?.get("layer") as? String)
@@ -1179,6 +1182,86 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   /** Explicit `extras.layer` (or `extras.xr.layer`) declared on [nodeIndex], if any. */
   fun nodeExplicitLayer(nodeIndex: Int): String? = nodeExplicitLayers.getOrNull(nodeIndex)
+
+  /** Bounded, sanitized selection detail for a picked node (matches Web `HitDetail.extras`). */
+  data class SelectionDetail(
+    val nodeIndex: Int,
+    val nodeName: String,
+    val extrasJson: String? = null,
+  )
+
+  /** Returns sanitized, bounded `extras` map for [nodeIndex], or `null` if absent. */
+  fun nodeExtras(nodeIndex: Int): Map<String, Any?>? {
+    val json = nodeSanitizedExtrasJson.getOrNull(nodeIndex) ?: return null
+    return MiniJson.parseObjectOrNull(json)
+  }
+
+  /** Returns structured selection detail (including bounded `extrasJson`) for [nodeIndex]. */
+  fun selectionDetail(nodeIndex: Int): SelectionDetail? {
+    if (nodeIndex !in 0 until nodeCount) return null
+    val name = nodeNames[nodeIndex] ?: "node_$nodeIndex"
+    return SelectionDetail(
+      nodeIndex = nodeIndex,
+      nodeName = name,
+      extrasJson = nodeSanitizedExtrasJson[nodeIndex],
+    )
+  }
+
+  private fun sanitizeSelectionExtrasJson(raw: Map<String, Any?>?): String? {
+    if (raw == null || raw.isEmpty()) return null
+    val forbidden = setOf("__proto__", "constructor", "prototype")
+    var budget = 64
+    fun clone(value: Any?, depth: Int): Any? {
+      if (budget <= 0 || depth > 6) return null
+      return when (value) {
+        null -> {
+          budget--
+          null
+        }
+        is Boolean -> {
+          budget--
+          value
+        }
+        is Number -> {
+          budget--
+          val d = value.toDouble()
+          if (d.isFinite()) value else null
+        }
+        is String -> {
+          budget--
+          if (value.length > 512) value.substring(0, 512) else value
+        }
+        is List<*> -> {
+          budget--
+          val out = ArrayList<Any?>()
+          for (item in value) {
+            if (budget <= 0 || out.size >= 32) break
+            out.add(clone(item, depth + 1))
+          }
+          out
+        }
+        is Map<*, *> -> {
+          budget--
+          val out = LinkedHashMap<String, Any?>()
+          for (key in value.keys.mapNotNull { it as? String }.sorted()) {
+            if (budget <= 0) break
+            if (key in forbidden || key.startsWith("__tl") || key.length > 128) continue
+            out[key] = clone(value[key], depth + 1)
+          }
+          if (out.isEmpty()) null else out
+        }
+        else -> null
+      }
+    }
+    @Suppress("UNCHECKED_CAST")
+    val cleaned = clone(raw, 0) as? Map<String, Any?> ?: return null
+    if (cleaned.isEmpty()) return null
+    val json = MiniJson.stringify(cleaned)
+    if (json.toByteArray(Charsets.UTF_8).size > 4096) {
+      return "{\"_bytes\":${json.toByteArray(Charsets.UTF_8).size},\"_truncated\":true}"
+    }
+    return json
+  }
 
   /** Local visibility flag of [nodeIndex]. */
   fun isNodeVisible(nodeIndex: Int): Boolean =
