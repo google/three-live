@@ -731,6 +731,29 @@ public struct XRLiveLod: Codable, Sendable, Equatable {
   }
 }
 
+/// Normalized `userData.xr.lighting` options for daylight-dependent fixtures.
+public struct XRLiveLighting: Codable, Equatable, Sendable {
+  public let role: String
+  public let duskThreshold: Double
+  public let fadeWidth: Double
+  public let emissivePeak: Double
+  public let targetMesh: String?
+
+  public init(
+    role: String = "interior-lamp",
+    duskThreshold: Double = 10.0,
+    fadeWidth: Double = 12.0,
+    emissivePeak: Double = 2.5,
+    targetMesh: String? = nil
+  ) {
+    self.role = role
+    self.duskThreshold = duskThreshold
+    self.fadeWidth = fadeWidth
+    self.emissivePeak = emissivePeak
+    self.targetMesh = targetMesh
+  }
+}
+
 /// Canonical, fully-normalized trait set for one glTF node (`NormalizedXRTraits` in TS).
 public struct XRLiveNodeTraits: Codable, Sendable, Equatable {
   /// `"1-hand"` or `"2-hand"`.
@@ -769,6 +792,8 @@ public struct XRLiveNodeTraits: Codable, Sendable, Equatable {
   public var collider: String?
   /// Static/dynamic mobility classification (`"static"` or `"dynamic"`).
   public var mobility: String?
+  /// Physical time-of-day & dusk lamp switching metadata (`userData.xr.lighting`).
+  public var lighting: XRLiveLighting?
   public var anchorPersist: XRLiveAnchorPersist?
   public var bloom: XRLiveBloom?
   public var outline: XRLiveOutline?
@@ -796,6 +821,7 @@ public struct XRLiveNodeTraits: Codable, Sendable, Equatable {
       && snapSocket == nil
       && gaze == nil && explode == nil && cutaway == nil && !boundsIgnore && collider == nil
       && mobility == nil
+      && lighting == nil
       && anchorPersist == nil && bloom == nil
       && outline == nil
       && ik == nil && lod == nil && navigable == nil && sync == nil && !pointerEventsNone
@@ -836,6 +862,37 @@ public enum XRLiveTraitParser {
       return "dynamic"
     }
     return "static"
+  }
+
+  /// Normalizes `userData.xr.lighting` into an `XRLiveLighting` struct.
+  public static func parseLighting(_ raw: Any?) -> XRLiveLighting? {
+    guard let r = raw as? [String: Any] else { return nil }
+    let rawRole = (XRJSON.string(r["role"]) ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    let role: String
+    switch rawRole {
+    case "interior-lamp", "exterior-lamp", "accent", "sun":
+      role = rawRole
+    default:
+      role = "interior-lamp"
+    }
+    let defaultDusk: Double
+    switch role {
+    case "interior-lamp": defaultDusk = 10.0
+    case "exterior-lamp": defaultDusk = 2.0
+    default: defaultDusk = 0.0
+    }
+    let duskThreshold = XRJSON.clampNum(r["duskThreshold"], -30.0, 45.0, defaultDusk)
+    let fadeWidth = XRJSON.clampNum(r["fadeWidth"], 0.5, 45.0, 12.0)
+    let emissivePeak = XRJSON.clampNum(r["emissivePeak"], 0.0, 20.0, 2.5)
+    let targetMesh = XRJSON.shortString(r["targetMesh"], max: 256)
+    return XRLiveLighting(
+      role: role,
+      duskThreshold: duskThreshold,
+      fadeWidth: fadeWidth,
+      emissivePeak: emissivePeak,
+      targetMesh: targetMesh)
   }
 
   /// Normalizes `userData.xr.collider` into `"false"`, `"true"`, `"box"`, `"capsule"`, or `"only"`.
@@ -1569,6 +1626,7 @@ public enum XRLiveTraitParser {
     out.boundsIgnore = XRJSON.bool(r["boundsIgnore"]) == true
     out.collider = parseCollider(r["collider"])
     out.mobility = parseMobility(r["mobility"])
+    out.lighting = parseLighting(r["lighting"])
     out.bloom = parseBloom(r["bloom"])
     out.outline = parseOutline(r["outline"])
     out.ik = parseIK(r["ik"])
@@ -1640,6 +1698,7 @@ public enum XRLiveTraitParser {
       r["snapTo"] = snap
     }
     if let sock = gather("snapSocket") { r["snapSocket"] = sock }
+    if let lt = gather("lighting") { r["lighting"] = lt }
     if let gz = gather("gaze") {
       r["gaze"] = gz
     } else if let gz = d["gaze"] {

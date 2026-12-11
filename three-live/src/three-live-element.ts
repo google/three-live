@@ -47,6 +47,11 @@ import {
   parseExposureValue,
 } from './adaptive-exposure';
 import {
+  parseDaylightLampsMode,
+  parseSunAzimuth,
+  type DaylightLampsMode,
+} from './daylight';
+import {
   HOST_BLOOM_DEFAULT_RADIUS,
   HOST_BLOOM_DEFAULT_THRESHOLD,
   parseNumericAttr,
@@ -283,7 +288,7 @@ export interface ThreeLiveElement {
 /** Custom `<three-live>` Web Component for declarative 3D/XR rendering. */
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster camera-controls camera-orbit camera-target min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality section-plane section-gizmo section-cap section-cap-color cutaway'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster camera-controls camera-orbit camera-target min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality section-plane section-gizmo section-cap section-cap-color cutaway'.split(
       ' ',
     );
 
@@ -711,6 +716,21 @@ export class ThreeLiveElement extends BaseElement {
         v?.setToneMapping(normalizeToneMapping(newVal));
         break;
 
+      case 'time-of-day':
+        v?.setTimeOfDay?.(newVal);
+        v?.render();
+        break;
+
+      case 'sun-azimuth':
+        v?.setSunAzimuth?.(this.sunAzimuth);
+        v?.render();
+        break;
+
+      case 'daylight-lamps':
+        v?.setDaylightLamps?.(this.daylightLamps);
+        v?.render();
+        break;
+
       case 'environment-image':
         v?.setEnvironmentImage(newVal).catch(() => {});
         break;
@@ -978,6 +998,31 @@ export class ThreeLiveElement extends BaseElement {
   }
   set exposureSpeed(val: number) {
     this.setAttr('exposure-speed', val);
+  }
+
+  get timeOfDay(): string {
+    return this.getAttr('time-of-day')?.trim() || 'off';
+  }
+  set timeOfDay(val: string | number | null) {
+    if (val === null || val === undefined) {
+      this.removeAttribute('time-of-day');
+    } else {
+      this.setAttr('time-of-day', String(val));
+    }
+  }
+
+  get sunAzimuth(): number {
+    return parseSunAzimuth(this.getAttr('sun-azimuth'), 145);
+  }
+  set sunAzimuth(val: number) {
+    this.setAttr('sun-azimuth', val);
+  }
+
+  get daylightLamps(): DaylightLampsMode {
+    return parseDaylightLampsMode(this.getAttr('daylight-lamps'));
+  }
+  set daylightLamps(val: DaylightLampsMode) {
+    this.setAttr('daylight-lamps', val);
   }
 
   get bloomThreshold(): number {
@@ -1639,6 +1684,9 @@ export class ThreeLiveElement extends BaseElement {
         ? this.shadowMaps
         : undefined,
       toneMapping: this.toneMapping,
+      timeOfDay: this.hasAttribute('time-of-day') ? this.timeOfDay : undefined,
+      sunAzimuth: this.sunAzimuth,
+      daylightLamps: this.daylightLamps,
       environmentImage: this.environmentImage,
       autoplay: this.autoplay,
       animationName: this.animationName || undefined,

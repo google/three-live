@@ -442,6 +442,63 @@
       }
     },
     {
+      "id": "attr:time-of-day",
+      "category": "attribute",
+      "name": "<three-live time-of-day>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/daylight_and_lamps_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:sun-azimuth",
+      "category": "attribute",
+      "name": "<three-live sun-azimuth>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/daylight_and_lamps_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:daylight-lamps",
+      "category": "attribute",
+      "name": "<three-live daylight-lamps>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/daylight_and_lamps_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+        }
+      }
+    },
+    {
       "id": "attr:shadow-intensity",
       "category": "attribute",
       "name": "<three-live shadow-intensity>",
@@ -2648,6 +2705,25 @@
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/MobilityTraitTest.kt"
+        }
+      }
+    },
+    {
+      "id": "trait:lighting",
+      "category": "trait",
+      "name": "userData.xr.lighting",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/daylight_and_lamps_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
         }
       }
     },

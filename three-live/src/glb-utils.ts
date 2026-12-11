@@ -134,6 +134,12 @@ export interface ViewOptions {
   exposureMax?: number;
   /** Eye adaptation speed (`0.1..10.0`, default `1.5`). */
   exposureSpeed?: number;
+  /** Physical time-of-day (`0..24`, named preset, or `'off'`). */
+  timeOfDay?: string | number | null;
+  /** Solar compass azimuth in degrees (`0..360`, default `145`). */
+  sunAzimuth?: number;
+  /** Daylight-dependent lamp switching mode (`'auto' | 'all-punctual' | 'on' | 'off'`). */
+  daylightLamps?: 'auto' | 'all-punctual' | 'on' | 'off';
   shadowIntensity?: number;
   shadowSoftness?: number;
   shadowMaps?: ShadowMapsMode;

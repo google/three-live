@@ -867,6 +867,7 @@ function serializeScene(
   const lights: LightGpu[] = [];
   const khrLights: Array<Record<string, unknown>> = [];
   let hasAnyShadowLight = false;
+  let hasAnyLightingTrait = false;
 
   function ensureDefaultMaterial(): number {
     if (defaultMatIdx !== null) return defaultMatIdx;
@@ -1644,6 +1645,9 @@ function serializeScene(
         ...(shadowSpec ? {nodeIndex: nodes.length, shadow: shadowSpec} : {}),
       });
       if (isPunctual) {
+        if (obj.userData?.xr?.lighting || node.extras?.xr?.lighting) {
+          hasAnyLightingTrait = true;
+        }
         pendingKhrLights.push({
           node,
           obj,
@@ -2087,7 +2091,7 @@ function serializeScene(
       }
     }
   }
-  if (hasAnyShadowLight) {
+  if (hasAnyShadowLight || hasAnyLightingTrait) {
     for (const p of pendingKhrLights) {
       const khrIdx = khrLights.length;
       const pAny = p.obj as any;

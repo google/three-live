@@ -1,0 +1,274 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import Foundation
+import simd
+
+/// Host mode for automatic dusk/daylight lamp switching (`daylight-lamps`).
+public enum DaylightLampsMode: String, Equatable, Sendable {
+  case auto = "auto"
+  case allPunctual = "all-punctual"
+  case on = "on"
+  case off = "off"
+}
+
+/// Evaluated physical solar & sky lighting state for a given hour + azimuth.
+public struct DaylightState: Equatable, Sendable {
+  public let hour: Double
+  public let sunAzimuthDeg: Double
+  public let elevationDeg: Double
+  public let lightDirection: SIMD3<Float>
+  public let isNight: Bool
+  public let sunColor: SIMD3<Float>
+  public let sunIntensity: Float
+  public let skyZenithColor: SIMD3<Float>
+  public let skyHorizonColor: SIMD3<Float>
+  public let groundColor: SIMD3<Float>
+  public let ambientIntensity: Float
+}
+
+/// Cross-platform physical time-of-day solar model and daylight-dependent lamp
+/// switching controller mirroring `three-live/src/daylight.ts` and
+/// `DaylightController.kt`.
+public final class DaylightController {
+  public private(set) var timeOfDay: Double?
+  public private(set) var sunAzimuthDeg: Double = 145.0
+  public private(set) var daylightLamps: DaylightLampsMode = .auto
+
+  public static let presets: [String: Double] = [
+    "dawn": 6.0,
+    "morning": 9.0,
+    "noon": 12.0,
+    "golden-hour": 17.5,
+    "golden_hour": 17.5,
+    "goldenhour": 17.5,
+    "dusk": 18.25,
+    "night": 22.5,
+  ]
+
+  public init() {}
+
+  public func setTimeOfDay(_ value: String?) {
+    timeOfDay = Self.parseTimeOfDay(value)
+  }
+
+  public func setTimeOfDay(hour: Double?) {
+    guard let h = hour, h.isFinite else {
+      timeOfDay = nil
+      return
+    }
+    timeOfDay = ((h.truncatingRemainder(dividingBy: 24.0)) + 24.0)
+      .truncatingRemainder(dividingBy: 24.0)
+  }
+
+  public func setSunAzimuth(_ deg: Double) {
+    sunAzimuthDeg = Self.parseSunAzimuth(deg, fallback: 145.0)
+  }
+
+  public func setDaylightLamps(_ mode: DaylightLampsMode) {
+    daylightLamps = mode
+  }
+
+  public func setDaylightLamps(_ raw: String?) {
+    daylightLamps = Self.parseDaylightLampsMode(raw)
+  }
+
+  /// Evaluates the current solar/sky state, or `nil` when `timeOfDay` is off.
+  public func evaluate() -> DaylightState? {
+    guard let h = timeOfDay else { return nil }
+    return Self.evaluateDaylightState(hour: h, sunAzimuthDeg: sunAzimuthDeg)
+  }
+
+  /// Computes the lamp intensity multiplier (`0..1`) for a punctual light node.
+  public func lampFactorFor(_ trait: XRLiveLighting?) -> Float {
+    guard let state = evaluate() else { return 1.0 }
+    return Self.evaluateLampFactor(
+      elevationDeg: state.elevationDeg,
+      mode: daylightLamps,
+      trait: trait)
+  }
+
+  /// Computes target `emissiveIntensity` per mesh name across tagged fixtures.
+  public func computeTargetMeshEmissives(
+    fixtures: [(nodeName: String, trait: XRLiveLighting)]
+  ) -> [String: Float] {
+    guard let state = evaluate() else { return [:] }
+    var out: [String: Float] = [:]
+    for (nodeName, trait) in fixtures {
+      if trait.role == "sun" { continue }
+      let factor = Self.evaluateLampFactor(
+        elevationDeg: state.elevationDeg,
+        mode: daylightLamps,
+        trait: trait)
+      let emissive = factor * Float(trait.emissivePeak)
+      let target = trait.targetMesh ?? nodeName
+      if emissive > (out[target] ?? 0) {
+        out[target] = emissive
+      }
+    }
+    return out
+  }
+
+  public static func parseTimeOfDay(_ raw: String?) -> Double? {
+    guard let raw = raw else { return nil }
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if s.isEmpty || s == "off" || s == "none" || s == "false" { return nil }
+    if let preset = presets[s] { return preset }
+    guard let n = Double(s), n.isFinite else { return nil }
+    return ((n.truncatingRemainder(dividingBy: 24.0)) + 24.0)
+      .truncatingRemainder(dividingBy: 24.0)
+  }
+
+  public static func parseSunAzimuth(_ raw: Double, fallback: Double = 145.0) -> Double {
+    guard raw.isFinite else { return fallback }
+    return ((raw.truncatingRemainder(dividingBy: 360.0)) + 360.0)
+      .truncatingRemainder(dividingBy: 360.0)
+  }
+
+  public static func parseDaylightLampsMode(_ raw: String?) -> DaylightLampsMode {
+    guard let raw = raw else { return .auto }
+    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "all-punctual": return .allPunctual
+    case "on": return .on
+    case "off": return .off
+    default: return .auto
+    }
+  }
+
+  public static func evaluateDaylightState(
+    hour rawHour: Double,
+    sunAzimuthDeg rawAzimuthDeg: Double = 145.0
+  ) -> DaylightState {
+    let hour =
+      rawHour.isFinite
+      ? ((rawHour.truncatingRemainder(dividingBy: 24.0)) + 24.0)
+        .truncatingRemainder(dividingBy: 24.0)
+      : 12.0
+    let sunAzimuthDeg = parseSunAzimuth(rawAzimuthDeg)
+    let elevationDeg = 75.0 * sin(((hour - 6.0) / 12.0) * .pi)
+    let elRad = elevationDeg * .pi / 180.0
+    let azRad = sunAzimuthDeg * .pi / 180.0
+
+    let cosEl = cos(elRad)
+    let sx = cosEl * sin(azRad)
+    let sy = sin(elRad)
+    let sz = cosEl * cos(azRad)
+
+    let isNight = elevationDeg < -4.0
+    let lightDirection: SIMD3<Float>
+    if isNight {
+      let mx = -sx
+      let my = max(0.35, -sy)
+      let mz = -sz
+      let mLen = sqrt(mx * mx + my * my + mz * mz)
+      let inv = mLen > 0 ? 1.0 / mLen : 1.0
+      lightDirection = SIMD3<Float>(Float(mx * inv), Float(my * inv), Float(mz * inv))
+    } else {
+      let sLen = sqrt(sx * sx + sy * sy + sz * sz)
+      let inv = sLen > 0 ? 1.0 / sLen : 1.0
+      lightDirection = SIMD3<Float>(Float(sx * inv), Float(sy * inv), Float(sz * inv))
+    }
+
+    let dayT = smoothstep(-6.0, 15.0, elevationDeg)
+    let horizonWarmth = 1.0 - smoothstep(0.0, 32.0, max(0.0, elevationDeg))
+    let twilightPeak =
+      smoothstep(-12.0, 0.0, elevationDeg) * (1.0 - smoothstep(4.0, 24.0, elevationDeg))
+
+    let noonSun = SIMD3<Float>(1.0, 0.98, 0.94)
+    let goldenSun = SIMD3<Float>(1.0, 0.62, 0.30)
+    let moonColor = SIMD3<Float>(0.55, 0.68, 0.92)
+    let daySunColor = lerpRgb(noonSun, goldenSun, horizonWarmth)
+    let sunColor = lerpRgb(moonColor, daySunColor, smoothstep(-6.0, -1.0, elevationDeg))
+    let sunIntensity = Float(dayT > 0.0 ? 0.12 + 2.68 * pow(dayT, 0.85) : 0.12)
+
+    let nightZenith = SIMD3<Float>(0.04, 0.06, 0.14)
+    let twilightZenith = SIMD3<Float>(0.22, 0.30, 0.52)
+    let dayZenith = SIMD3<Float>(0.32, 0.58, 0.92)
+    let skyZenithColor = lerpRgb(
+      lerpRgb(nightZenith, dayZenith, smoothstep(-8.0, 22.0, elevationDeg)),
+      twilightZenith,
+      twilightPeak * 0.6)
+
+    let nightHorizon = SIMD3<Float>(0.07, 0.09, 0.16)
+    let twilightHorizon = SIMD3<Float>(0.92, 0.52, 0.32)
+    let dayHorizon = SIMD3<Float>(0.76, 0.86, 0.96)
+    let skyHorizonColor = lerpRgb(
+      lerpRgb(nightHorizon, dayHorizon, smoothstep(-8.0, 22.0, elevationDeg)),
+      twilightHorizon,
+      twilightPeak * 0.85)
+
+    let nightGround = SIMD3<Float>(0.05, 0.05, 0.07)
+    let dayGround = SIMD3<Float>(0.32, 0.30, 0.28)
+    let groundColor = lerpRgb(nightGround, dayGround, smoothstep(-8.0, 20.0, elevationDeg))
+
+    let ambientIntensity = Float(0.12 + 0.88 * smoothstep(-10.0, 20.0, elevationDeg))
+
+    return DaylightState(
+      hour: hour,
+      sunAzimuthDeg: sunAzimuthDeg,
+      elevationDeg: elevationDeg,
+      lightDirection: lightDirection,
+      isNight: isNight,
+      sunColor: sunColor,
+      sunIntensity: sunIntensity,
+      skyZenithColor: skyZenithColor,
+      skyHorizonColor: skyHorizonColor,
+      groundColor: groundColor,
+      ambientIntensity: ambientIntensity)
+  }
+
+  public static func evaluateLampFactor(
+    elevationDeg: Double,
+    mode: DaylightLampsMode,
+    trait: XRLiveLighting? = nil
+  ) -> Float {
+    if trait?.role == "sun" { return 1.0 }
+    if mode == .on { return 1.0 }
+    if mode == .off { return trait != nil ? 0.0 : 1.0 }
+
+    let duskThreshold: Double
+    let fadeWidth: Double
+    if let t = trait {
+      duskThreshold = t.duskThreshold
+      fadeWidth = t.fadeWidth
+    } else if mode == .allPunctual {
+      duskThreshold = 10.0
+      fadeWidth = 12.0
+    } else {
+      return 1.0
+    }
+
+    let half = max(0.25, fadeWidth * 0.5)
+    let u = clamp01((duskThreshold + half - elevationDeg) / (2.0 * half))
+    return Float(u * u * (3.0 - 2.0 * u))
+  }
+
+  private static func clamp01(_ x: Double) -> Double {
+    max(0.0, min(1.0, x))
+  }
+
+  private static func smoothstep(_ edge0: Double, _ edge1: Double, _ x: Double) -> Double {
+    let denom = edge1 - edge0
+    if abs(denom) < 1e-6 { return x >= edge1 ? 1.0 : 0.0 }
+    let t = clamp01((x - edge0) / denom)
+    return t * t * (3.0 - 2.0 * t)
+  }
+
+  private static func lerpRgb(
+    _ a: SIMD3<Float>, _ b: SIMD3<Float>, _ t: Double
+  ) -> SIMD3<Float> {
+    let u = Float(clamp01(t))
+    return a + (b - a) * u
+  }
+}

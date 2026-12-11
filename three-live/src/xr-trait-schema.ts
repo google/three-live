@@ -1271,6 +1271,52 @@ export interface NormalizedXRTraits {
   joint?: JointOptions;
   /** Static obstacle for `character-controller` and `steering-agents`. */
   collidable?: true;
+  /** Physical time-of-day & dusk lamp switching metadata (`userData.xr.lighting`). */
+  lighting?: LightingTraitOptions;
+}
+
+/** Canonical `userData.xr.lighting.role` values. */
+export type LightingRole = 'interior-lamp' | 'exterior-lamp' | 'accent' | 'sun';
+
+/** Normalized `userData.xr.lighting` options for daylight-dependent fixtures. */
+export interface LightingTraitOptions {
+  readonly role: LightingRole;
+  /** Solar elevation in degrees where the fixture reaches 50% output. */
+  readonly duskThreshold: number;
+  /** Transition band width in degrees for Hermite smoothstep. */
+  readonly fadeWidth: number;
+  /** Emissive intensity multiplier for the fixture or linked `targetMesh` when lit. */
+  readonly emissivePeak: number;
+  /** Optional mesh name whose emissiveIntensity ramps alongside this fixture. */
+  readonly targetMesh?: string;
+}
+
+const LIGHTING_ROLES = new Set<LightingRole>([
+  'interior-lamp',
+  'exterior-lamp',
+  'accent',
+  'sun',
+]);
+
+/** Parses a `userData.xr.lighting` trait, returning `null` when absent or malformed. */
+export function parseLightingTrait(raw: unknown): LightingTraitOptions | null {
+  const r = asRecord(raw);
+  if (!r) return null;
+  const rawRole =
+    typeof r['role'] === 'string' ? r['role'].trim().toLowerCase() : '';
+  const role: LightingRole = LIGHTING_ROLES.has(rawRole as LightingRole)
+    ? (rawRole as LightingRole)
+    : 'interior-lamp';
+  const defaultDusk =
+    role === 'interior-lamp' ? 10 : role === 'exterior-lamp' ? 2 : 0;
+  const targetMesh = shortString(r['targetMesh'], 256);
+  return {
+    role,
+    duskThreshold: clampNum(r['duskThreshold'], -30, 45, defaultDusk),
+    fadeWidth: clampNum(r['fadeWidth'], 0.5, 45, 12),
+    emissivePeak: clampNum(r['emissivePeak'], 0, 20, 2.5),
+    ...(targetMesh ? {targetMesh} : {}),
+  };
 }
 
 /** Canonical `userData.xr.collider` proxy modes. */
@@ -1546,6 +1592,8 @@ export function normalizeXRTraits(raw: unknown): NormalizedXRTraits | null {
   if (collider !== undefined) out.collider = collider;
   const mobility = parseMobilityMode(r['mobility']);
   if (mobility) out.mobility = mobility;
+  const lighting = parseLightingTrait(r['lighting']);
+  if (lighting) out.lighting = lighting;
   const navigable = parseNavigable(
     r['navigable'] ??
       (r['walkable'] !== undefined
@@ -1674,6 +1722,7 @@ export function buildXRSceneCoreExtension(
   if (n.boundsIgnore) comp['boundsIgnore'] = true;
   if (n.collider !== undefined) comp['collider'] = n.collider;
   if (n.mobility) comp['mobility'] = n.mobility;
+  if (n.lighting) comp['lighting'] = {...n.lighting};
   if (n.navigable) comp['navigable'] = {mode: n.navigable};
   if (n.text) comp['text3d'] = {...n.text};
   if (n.bloom) comp['bloom'] = {...n.bloom};
@@ -1776,6 +1825,7 @@ export function flattenXRTraitsForUsd(
   if (n.boundsIgnore) out['boundsIgnore'] = true;
   if (n.collider !== undefined) out['collider'] = n.collider;
   if (n.mobility) out['mobility'] = n.mobility;
+  if (n.lighting) put('lighting', n.lighting);
   if (n.navigable) out['navigable'] = n.navigable;
   if (n.text) put('text', n.text);
   if (n.bloom) put('bloom', n.bloom);

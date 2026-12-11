@@ -1,0 +1,190 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import {
+  evaluateDaylightState,
+  evaluateLampFactor,
+  parseDaylightLampsMode,
+  parseSunAzimuth,
+  parseTimeOfDay,
+} from '../src/daylight';
+import {THREE} from '../src/three-author';
+import {sceneToGLB} from '../src/three-convert';
+import {parseGLB} from '../src/glb-utils';
+import {
+  buildXRSceneCoreExtension,
+  flattenXRTraitsForUsd,
+  normalizeXRTraits,
+  parseLightingTrait,
+  registerXRTraitSerializer,
+} from '../src/xr-trait-schema';
+
+let passed = 0;
+let failed = 0;
+
+function assert(cond: boolean, msg: string): void {
+  if (cond) {
+    passed++;
+  } else {
+    failed++;
+    console.error(`FAIL: ${msg}`);
+  }
+}
+
+function approx(a: number, b: number, eps = 1e-3): boolean {
+  return Math.abs(a - b) <= eps;
+}
+
+console.log('=== Testing PR 1a: Time-of-Day & Daylight-Dependent Lamp Switching ===');
+
+// 1. parseTimeOfDay / parseSunAzimuth / parseDaylightLampsMode
+assert(parseTimeOfDay('off') === null, 'parseTimeOfDay("off") -> null');
+assert(parseTimeOfDay('') === null, 'parseTimeOfDay("") -> null');
+assert(parseTimeOfDay(null) === null, 'parseTimeOfDay(null) -> null');
+assert(parseTimeOfDay('dawn') === 6.0, 'parseTimeOfDay("dawn") -> 6.0');
+assert(parseTimeOfDay('noon') === 12.0, 'parseTimeOfDay("noon") -> 12.0');
+assert(parseTimeOfDay('golden-hour') === 17.5, 'parseTimeOfDay("golden-hour") -> 17.5');
+assert(parseTimeOfDay('dusk') === 18.25, 'parseTimeOfDay("dusk") -> 18.25');
+assert(parseTimeOfDay('night') === 22.5, 'parseTimeOfDay("night") -> 22.5');
+assert(approx(parseTimeOfDay('19.25')!, 19.25), 'parseTimeOfDay("19.25") -> 19.25');
+assert(approx(parseTimeOfDay(25)!, 1), 'parseTimeOfDay(25) wraps mod 24');
+assert(approx(parseTimeOfDay(-1)!, 23), 'parseTimeOfDay(-1) wraps mod 24');
+assert(parseTimeOfDay('bogus') === null, 'parseTimeOfDay("bogus") -> null');
+
+assert(approx(parseSunAzimuth(235), 235), 'parseSunAzimuth(235) -> 235');
+assert(approx(parseSunAzimuth(-30), 330), 'parseSunAzimuth(-30) wraps to 330');
+assert(approx(parseSunAzimuth('bad', 145), 145), 'parseSunAzimuth invalid -> fallback');
+
+assert(parseDaylightLampsMode('auto') === 'auto', 'mode auto');
+assert(parseDaylightLampsMode('all-punctual') === 'all-punctual', 'mode all-punctual');
+assert(parseDaylightLampsMode('on') === 'on', 'mode on');
+assert(parseDaylightLampsMode('off') === 'off', 'mode off');
+assert(parseDaylightLampsMode('unknown') === 'auto', 'mode unknown -> auto');
+
+// 2. evaluateDaylightState physical properties
+const noon = evaluateDaylightState(12.0, 145);
+const golden = evaluateDaylightState(17.5, 145);
+const dusk = evaluateDaylightState(18.25, 145);
+const night = evaluateDaylightState(22.5, 145);
+
+assert(approx(noon.elevationDeg, 75, 1e-2), 'noon elevation is +75°');
+assert(!noon.isNight, 'noon is not night');
+assert(noon.sunIntensity > 2.5, 'noon sun intensity is bright');
+assert(approx(noon.ambientIntensity, 1.0, 1e-2), 'noon ambient intensity is 1.0');
+
+assert(golden.elevationDeg > 0 && golden.elevationDeg < 15, 'golden hour elevation near horizon');
+assert(golden.sunColor[0] > golden.sunColor[2] + 0.25, 'golden hour sun is warm amber');
+
+assert(dusk.elevationDeg < 0 && dusk.elevationDeg > -10, 'dusk is in civil twilight');
+assert(night.isNight, 'night sets isNight = true');
+assert(night.sunIntensity < 0.2, 'night moonlight intensity is low');
+assert(night.sunColor[2] > night.sunColor[0], 'night moonlight is cool blue-tinted');
+assert(night.ambientIntensity < 0.2, 'night ambient intensity is dim');
+assert(night.lightDirection[1] > 0.3, 'night moonlight comes from elevated sky');
+
+// 3. evaluateLampFactor policy & Hermite smoothstep
+const interiorTrait = parseLightingTrait({
+  role: 'interior-lamp',
+  duskThreshold: 10,
+  fadeWidth: 12,
+  emissivePeak: 3.0,
+  targetMesh: 'PendantBulb',
+})!;
+const exteriorTrait = parseLightingTrait({
+  role: 'exterior-lamp',
+  duskThreshold: 2,
+  fadeWidth: 12,
+})!;
+const sunTrait = parseLightingTrait({role: 'sun'})!;
+
+assert(approx(evaluateLampFactor(75, 'auto', interiorTrait), 0), 'interior lamp off at noon');
+assert(approx(evaluateLampFactor(10, 'auto', interiorTrait), 0.5), 'interior lamp 50% at duskThreshold');
+assert(approx(evaluateLampFactor(-10, 'auto', interiorTrait), 1), 'interior lamp 100% at night');
+assert(
+  evaluateLampFactor(5, 'auto', interiorTrait) > evaluateLampFactor(5, 'auto', exteriorTrait),
+  'interior lamp ramps on earlier than exterior lamp',
+);
+assert(approx(evaluateLampFactor(75, 'auto', null), 1), 'auto leaves untagged lights untouched at noon');
+assert(approx(evaluateLampFactor(75, 'all-punctual', null), 0), 'all-punctual turns off untagged lights at noon');
+assert(approx(evaluateLampFactor(-10, 'all-punctual', null), 1), 'all-punctual turns on untagged lights at night');
+assert(approx(evaluateLampFactor(75, 'on', interiorTrait), 1), 'on forces tagged lamps to 1');
+assert(approx(evaluateLampFactor(-10, 'off', interiorTrait), 0), 'off forces tagged lamps to 0');
+assert(approx(evaluateLampFactor(-10, 'off', null), 1), 'off leaves untagged lights untouched');
+assert(approx(evaluateLampFactor(75, 'off', sunTrait), 1), 'role=sun is never muted by lamp switching');
+
+// 4. Canonical xr-trait-schema normalization & USDZ flattening
+const norm = normalizeXRTraits({
+  lighting: {
+    role: 'interior-lamp',
+    duskThreshold: 8,
+    fadeWidth: 10,
+    emissivePeak: 4.5,
+    targetMesh: 'PendantBulb',
+  },
+});
+assert(norm !== null && norm.lighting?.role === 'interior-lamp', 'normalizeXRTraits parses lighting');
+assert(norm?.lighting?.duskThreshold === 8, 'normalizeXRTraits preserves duskThreshold');
+assert(norm?.lighting?.targetMesh === 'PendantBulb', 'normalizeXRTraits preserves targetMesh');
+
+const sc = buildXRSceneCoreExtension(norm!);
+assert((sc['lighting'] as Record<string, unknown>)?.['role'] === 'interior-lamp', 'SceneCore ext includes lighting');
+const usd = flattenXRTraitsForUsd(norm!);
+assert(usd['lightingRole'] === 'interior-lamp', 'USDZ customData flattens lightingRole');
+assert(usd['lightingDuskThreshold'] === 8, 'USDZ customData flattens lightingDuskThreshold');
+assert(usd['lightingTargetMesh'] === 'PendantBulb', 'USDZ customData flattens lightingTargetMesh');
+
+// 5. sceneToGLB emits KHR_lights_punctual + extras.xr.lighting even without castShadow
+registerXRTraitSerializer();
+const scene = new THREE.Scene();
+const bulb = new THREE.Mesh(
+  new THREE.SphereGeometry(0.1, 8, 8),
+  new THREE.MeshStandardMaterial({color: 0xffffff, emissive: 0xffd6a5, emissiveIntensity: 0}),
+);
+bulb.name = 'PendantBulb';
+scene.add(bulb);
+
+const lamp = new THREE.PointLight(0xffd6a5, 3.5, 8);
+lamp.name = 'KitchenPendant';
+lamp.position.set(0, 2.2, 0);
+lamp.userData.xr = {
+  lighting: {
+    role: 'interior-lamp',
+    duskThreshold: 8,
+    fadeWidth: 12,
+    emissivePeak: 3.0,
+    targetMesh: 'PendantBulb',
+  },
+};
+scene.add(lamp);
+
+const glbBytes = sceneToGLB(scene);
+const parsed = parseGLB(
+  glbBytes.buffer.slice(glbBytes.byteOffset, glbBytes.byteOffset + glbBytes.byteLength) as ArrayBuffer,
+);
+const khrLights = parsed.gltf?.extensions?.KHR_lights_punctual?.lights;
+assert(
+  Array.isArray(khrLights) && khrLights.length === 1 && khrLights[0].type === 'point',
+  'sceneToGLB emits KHR_lights_punctual for lighting-tagged PointLight without castShadow',
+);
+const lampNode = (parsed.gltf?.nodes ?? []).find(
+  (n: {name?: string}) => n.name === 'KitchenPendant',
+);
+assert(
+  lampNode?.extras?.xr?.lighting?.role === 'interior-lamp' &&
+    lampNode?.extras?.xr?.lighting?.targetMesh === 'PendantBulb',
+  'sceneToGLB preserves normalized extras.xr.lighting on light node',
+);
+
+console.log(`Daylight & Lamps tests: ${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);
