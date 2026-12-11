@@ -24,9 +24,10 @@ limitations under the License.
 [![Release](https://img.shields.io/github/v/release/google/three-live?include_prereleases&label=Release)](https://github.com/google/three-live/releases)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
+**[🎯 When to use Three-Live](#when-to-use-three-live-vs-other-tools)** •
 **[🧭 Why Three-Live?](docs/why-three-live.md)** •
-**[⚡ Quickstarts (Android • iOS • CLI • Web)](#quickstarts)** •
-**[📦 Install (JitPack • SwiftPM • Cargo • npm)](#install-packages-and-bundles)** •
+**[⚡ Quickstarts](#quickstarts)** •
+**[📦 Install](#install-packages-and-bundles)** •
 **[▶ Live 3D Studio](https://google.github.io/three-live/three/)** •
 **[🧩 Domain Kits Catalog](https://google.github.io/three-live/kits/)** •
 **[🥽 Live Spatial XR Studio](https://google.github.io/three-live/xr/)** •
@@ -41,20 +42,147 @@ limitations under the License.
 [ios-gif]: examples/assets/slide-product-ios.gif
 [android-gif]: examples/assets/slide-xr-android.gif
 
-LLMs and developers excel at writing concise **Three.js** code—not hundreds of
-lines of platform-specific native 3D, shader, and AR boilerplate. **Three-Live**
-runs real **Three.js** inside a strict sandbox (Worker/iframe on the web, Rust
-VM on native and CLI), adds **parametric domain kits** and **MCP tools** for
-closed-loop AI generation and editing (no GPU required), and compiles on-device
-without a WebView to **Google Filament and Jetpack XR SceneCore on Android**,
-**Apple RealityKit, Quick Look, and `.usdz` on iOS and visionOS**, and
-**WebGL2 / WebGPU / WebXR** on the Web.
+LLMs are already good at writing Three.js syntax, but turning LLM-generated
+Three.js into accurate, production-safe 3D across web and mobile still hits
+four walls: **LLMs are spatially blind** (floating/clipping parts and crude
+"primitive soup"), **running untrusted Three.js in production is an XSS/DoS
+risk**, **exporting verified `.usdz` without macOS or a headless browser is
+painful**, and **native iOS/Android/XR apps don't want a WebView**.
+
+**Three-Live** solves those four problems on top of real Three.js (`r171`):
+a **strict sandbox** (Worker/iframe on web, Rust `Boa` VM on native and CLI),
+**parametric domain kits** usable in vanilla Three.js or inside the sandbox,
+**single-binary CLI & MCP tools** for headless visual/spatial verification and
+`.glb`/`.usdz` export (no GPU required), and **on-device native compilation**
+to Google Filament, Jetpack XR SceneCore, and Apple RealityKit.
+
+---
+
+## When to use Three-Live vs. other tools
+
+If you already know Three.js or `<model-viewer>`, here is the honest guide to
+when Three-Live fits—and when a simpler tool is the better choice:
+
+<!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
+| What you are building | Best tool | Why |
+| :--- | :--- | :--- |
+| **Displaying static, pre-authored `.glb` / `.usdz` models on the web** | [`<model-viewer>`](https://github.com/google/model-viewer) or vanilla Three.js `GLTFLoader` | Static assets don't need a runtime script sandbox. |
+| **Using an AI coding agent or CI pipeline to generate static `.glb` / `.usdz` assets** | **`three-live-cli` (CLI / MCP)** + **Domain Kits**, then serve the static `.glb`/`.usdz` | Gives your LLM watertight CAD/interior/mechanical parts, headless CPU multi-angle renders + spatial linting (no Chrome or GPU), and verified `.glb` + `.usdz` output. No client-side Three-Live runtime needed. |
+| **Shipping live AI-generated or user-generated Three.js in a web / R3F app, or interactive parametric configurators** | **`three-live/sandbox`** & **`three-live/r3f`** (or `<three-live>`) | Runs untrusted scripts in a locked-down Worker/iframe with memory/vertex/timeout caps and hydrates straight into your own `THREE.Scene` or `<Canvas>`—no container/GPU server farm, instant slider recomputes, and host UI/raycast integration an opaque `<iframe>` can't give you. |
+| **Shipping live, parametric, or AI-edited 3D/XR inside a native Android, iOS, or visionOS app** | **Three-Live native SDKs** (Filament / Jetpack XR / RealityKit) | Compiles 3 KB Three.js scripts on-device over JNI / C FFI into native entities and `.usdz` with no WebView, no server-side USDZ farm, and 100× smaller payloads than shipping multi-MB binaries on every edit. |
+| **Building a large-scale AAA / open-world game** | Unity, Unreal, or Godot | Full game engines are better suited for gigabyte asset streaming, custom compute pipelines, and console targets. |
+<!-- mdformat on -->
+
+See **[`docs/why-three-live.md`](docs/why-three-live.md)** for the full
+architectural comparison (including client-side sandbox vs. server-side GLB
+compilation and why MCP verification + domain kits still matter alongside
+strong LLMs).
 
 ---
 
 ## Quickstarts
 
-### 1. Run Three.js natively on Android (Google Filament & Jetpack XR SceneCore)
+### 1. Give AI coding agents visual & spatial verification (`three-live-cli` & MCP)
+
+LLMs often emit valid Three.js that renders with floating parts, clipping
+geometry, wrong scale, or no `.usdz` export. `three-live-cli` gives any coding
+agent a single-binary, **no-Chrome, no-GPU** verification loop: headless
+4-up orthographic/camera renders, reference-image silhouette diffs, geometric
+overlap/bounds linting, one-step `.glb`/`.usdz` conversion, and an MCP stdio
+server (`three-live-cli mcp`).
+
+```bash
+# Headless 4-up contact sheet (no browser or GPU needed) & spatial linter
+$ npx three-live-cli render scene.js --view=quad --grid --annotations -o contact_sheet.png
+$ npx three-live-cli validate scene.js --json
+
+# Compare against a photo/blueprint, or synthesize a verified scene from an image
+$ npx three-live-cli render scene.js --reference=blueprint.png --view=front -o compare.png
+$ npx three-live-cli from-image photo.jpg -o scene.js --visual-turns 2 --render compare.png
+
+# Export verified GLB / Apple USDZ, or generate a QR link to preview in mobile AR
+$ npx three-live-cli convert scene.js -o model.usdz
+$ npx three-live-cli link scene.js --qr
+
+# Register as an MCP server (Claude Code, Gemini CLI, Antigravity, etc.)
+$ claude mcp add three-live -- npx -y -p three-live three-live-cli mcp
+```
+
+*   **Built-in MCP tools:** `three_live_validate`, `three_live_render` (with
+    optional `reference` silhouette diff & IoU), `three_live_convert`,
+    `three_live_from_image`, `three_live_bake_textures`, `three_live_sim`,
+    `three_live_link`, plus the headless interactive stepper
+    (`three_live_gym_reset` / `three_live_gym_step` / `three_live_gym_close`,
+    or `three-live-cli gym`) so agents can test interactive scenes and levels
+    step by step.
+
+### 2. Build with watertight Parametric Domain Kits (vanilla Three.js or sandbox)
+
+Skip fragile primitive math for gears, cabinets, walls, stairs, piping,
+molecules, and PCBs. All 6 domain kits (`mechanical`, `architecture`,
+`industrial`, `science`, `electronics`, `interior`) work directly in standard
+Three.js apps **and** inside the sandbox—browse all styles live in the
+**[Domain Kits Catalog](https://google.github.io/three-live/kits/)**:
+
+```ts
+import * as THREE from 'three';
+import {installMechanicalKit} from 'three-live/kits/mechanical';
+
+const {Mechanical} = installMechanicalKit(THREE);
+const pinion = new Mechanical.SpurGearGeometry({module: 0.015, teeth: 16, thickness: 0.04, bore: 0.03});
+const wheel  = new Mechanical.SpurGearGeometry({module: 0.015, teeth: 32, thickness: 0.04, bore: 0.04});
+const mesh   = Mechanical.gearMeshDistance(pinion, wheel);
+
+const steel = new THREE.MeshStandardMaterial({color: 0x94a3b8, metalness: 0.85, roughness: 0.25});
+const g1 = new THREE.Mesh(pinion, steel);
+const g2 = new THREE.Mesh(wheel, steel);
+g2.position.x = mesh.centerDistance;
+g2.rotation.z = mesh.phaseOffsetRad;
+scene.add(g1, g2);
+```
+
+### 3. Sandbox untrusted or AI-generated Three.js in your Three.js or R3F app
+
+Already have a Three.js or React Three Fiber `<Canvas>`? Drop in
+[`three-live/sandbox`](docs/sandbox.md) or `three-live/r3f`—no `<three-live>`
+element or duplicate `three` copy required. Untrusted code executes inside a
+locked-down Worker (or opaque-origin iframe) and hydrates validated meshes,
+materials, lights, animations, and `KHR_interactivity` straight into *your*
+scene graph:
+
+```ts
+// Plain Three.js
+import * as THREE from 'three';
+import {ThreeLiveSandbox} from 'three-live/sandbox';
+import engineSrc from 'three-live/sandbox-engine.min.js?url';
+
+const sandbox = new ThreeLiveSandbox({engineSrc, mode: 'worker'});
+const generated = await sandbox.compileToThree(untrustedLlmCode, THREE);
+scene.add(generated.scene);
+// Later: scene.remove(generated.scene); generated.dispose();
+```
+
+```tsx
+// React Three Fiber
+import * as React from 'react';
+import * as THREE from 'three';
+import {Canvas, useFrame} from '@react-three/fiber';
+import {createR3FAdapter} from 'three-live/r3f';
+
+const {SandboxedScene} = createR3FAdapter({React, THREE, r3f: {useFrame}});
+
+export function Preview({code}: {code: string}) {
+  return (
+    <Canvas>
+      <SandboxedScene code={code} engineSrc={engineSrc} />
+    </Canvas>
+  );
+}
+```
+
+### 4. Run Three.js natively on Android, iOS, and visionOS (no WebView)
+
+#### Android (Google Filament & Jetpack XR SceneCore)
 
 Compile standard Three.js code over zero-copy JNI and drive native **Google
 Filament** rendering, **60 Hz physics**, and **Jetpack XR SceneCore** spatial
@@ -87,7 +215,7 @@ runtime.step(dtSeconds = 1.0 / 60.0)
 XRLiveSceneCoreHelper.attachTraitsFromGlb(xrSession, entity, holder.byteBuffer)
 ```
 
-### 2. Run Three.js natively on iOS, macOS, and visionOS (Apple RealityKit)
+#### iOS, macOS, and visionOS (Apple RealityKit & `.usdz`)
 
 Compile the exact same Three.js code into **Apple RealityKit** (`ARView` /
 `RealityView`) or `.usdz`:
@@ -110,82 +238,39 @@ func loadSpatialScene(from threeJsCode: String, into arView: ARView) async throw
 }
 ```
 
-### 3. Verify & compile Three.js headlessly for AI agents (`three-live-cli` & MCP server)
+### 5. Drop-in `<three-live>` / `<xr-live>` Web Components & runtime AI editing
 
-Render a 4-up orthographic/camera contact sheet (no GPU required), run the
-spatial linter for JSON frustum/overlap telemetry, compile `scene.js` to `.glb`
-/ `.usdz`, generate a scene from a reference image (`from-image`), or attach
-`three-live-cli mcp` as a single-binary **Model Context Protocol (MCP)** stdio
-server (`three_live_validate`, `three_live_render`, `three_live_convert`,
-`three_live_from_image`, `three_live_bake_textures`, `three_live_sim`,
-`three_live_link`, and the `three_live_gym_reset` / `three_live_gym_step` /
-`three_live_gym_close` agent gym) in Gemini CLI, Google Antigravity, Claude
-Code, or any MCP client. The agent gym lets an agent play a scene step by step
-(act, observe, react) to check a level is winnable; "gym" is the
-reinforcement-learning term for such a reset/step environment, and no ML is
-involved. Not using MCP? `three-live-cli gym reset level.js --session ep.json`
-and `three-live-cli gym step --session ep.json --actions '[...]'` do the same,
-one command per step. `three-live-cli link scene.js --qr` prints a playground
-link (and a terminal QR code) that opens the scene on a phone, one tap from AR.
-Building from a photo, mockup, sketch, or blueprint? Pass `--reference` (or
-`reference` in MCP) to get a side-by-side + aligned-overlay + silhouette-diff
-sheet with IoU and proportion guidance, or run `from-image` to synthesize and
-verify a procedural Three.js scene directly from an image:
-
-```bash
-$ npx three-live-cli render scene.js --view=quad --grid --annotations -o contact_sheet.png
-$ npx three-live-cli render scene.js --reference=blueprint.png --view=front -o compare.png
-$ npx three-live-cli from-image photo.jpg -o scene.js --visual-turns 2 --render compare.png
-$ npx three-live-cli validate scene.js --json
-$ npx three-live-cli link scene.js --qr
-$ npx three-live-cli convert scene.js -o model.usdz
-$ npx three-live-cli textures bake scene.js -o scene.textures.json   # AI textures (needs THREE_LIVE_AI_IMAGE_ENDPOINT)
-$ npx three-live-cli convert scene.js --texture-pack scene.textures.json -o model.glb
-
-# Or register the built-in MCP server for closed-loop visual + spatial AI verification:
-$ claude mcp add three-live -- npx -y -p three-live three-live-cli mcp
-```
-
-### 4. Run on the Web (`<three-live>`, `<xr-live>`, `three-live/sandbox`, and `three-live/r3f`)
-
-On the web, embed `<three-live>` or `<xr-live>` directly in HTML, or drop
-[`three-live/sandbox`](docs/sandbox.md) and `three-live/r3f` into your existing
-Three.js or React Three Fiber `<Canvas>` to run untrusted or AI-generated
-Three.js scripts safely with 1-tap mobile `.usdz` / AR handoff (see
-[Modular packages and entry points](#modular-packages-and-entry-points-web)):
-
-```js
-// Standard Three.js scene (runs identically in Android, iOS, CLI, and Web)
-const mesh = new THREE.Mesh(
-  new THREE.TorusKnotGeometry(0.4, 0.14, 64, 16),
-  new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.8, roughness: 0.15 })
-);
-mesh.userData.xr = { grab: '1-hand', billboard: 'capsule' };
-scene.add(mesh);
-```
-
-Add `three-live-ai.min.js` (also built into the full bundles) to let users
-reshape a scene with **any LLM**: every edit is compiled in the sandbox first,
-auto-repaired once on failure, and only then hot-swapped, so a bad generation
-never breaks the live scene.
+For turnkey HTML embedding (powered by official Three.js `r171` with 1-tap
+mobile `.usdz` / AR handoff, WebXR, and optional runtime LLM editing), use
+`<three-live>` or `<xr-live>`:
 
 ```html
 <three-live capabilities="scripts ai network:https@https://your-backend.example"
-    ai-endpoint="https://your-backend.example/chat"  ai-model="gemini-2.5-flash">
-  <script type="text/three">/* your scene */</script>
+    ai-endpoint="https://your-backend.example/chat" ai-model="gemini-2.5-flash">
+  <script type="text/three">
+    const mesh = new THREE.Mesh(
+      new THREE.TorusKnotGeometry(0.4, 0.14, 64, 16),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.8, roughness: 0.15 })
+    );
+    mesh.userData.xr = { grab: '1-hand', billboard: 'capsule' };
+    scene.add(mesh);
+  </script>
 </three-live>
 <script type="module">
   const el = document.querySelector('three-live');
-  const result = await el.editScene('make the roof red and add a chimney');
-  if (!result.applied) console.warn(result.error);  // live scene unchanged
-  // el.undoEdit() reverts; el.aiProvider = { complete: async ({messages}) => '...' } plugs in any model.
+  // Every edit compiles in the sandbox first, auto-repairs once on failure, and only then hot-swaps.
+  const result = await el.editScene('make it brushed copper and add a pedestal');
+  if (!result.applied) console.warn(result.error); // live scene unchanged; el.undoEdit() reverts
 </script>
 ```
 
-`ai-endpoint` speaks the widely supported Chat Completions protocol
-(`ai-provider="ai-chat"`): your own backend proxy, Ollama or LM Studio
-(`http://localhost:...`, no account needed), vLLM, OpenRouter, or Gemini's
-compatibility endpoint. Keep API keys on your server; never put them in pages.
+`ai-endpoint` speaks the standard Chat Completions protocol (`ai-provider="ai-chat"`):
+your backend proxy, Ollama / LM Studio (`http://localhost:...`), vLLM,
+OpenRouter, or Gemini's compatibility endpoint (or plug in any custom model via
+`el.aiProvider`). Keep API keys on your server; never put them in pages.
+
+<details>
+<summary><strong>More built-in AI editing capabilities: Tap &amp; Speak, Talk-to-Select, Image-to-Scene, and AI Textures</strong></summary>
 
 **Tap & Speak:** let users tap a mesh and say what to change. The voice model
 talks, and your code model writes the edit through an `edit_scene` tool, so edit
@@ -290,6 +375,8 @@ the same way without a network:
     the same packs and give the same pixels. On Android and iOS, auto generation
     works like the Web once a provider is set (`sceneLoaded`, or
     `editor.textures`).
+
+</details>
 
 ---
 
