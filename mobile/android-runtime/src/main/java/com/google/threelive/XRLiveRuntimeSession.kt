@@ -154,6 +154,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val parent: IntArray
   private val nodeMesh: IntArray
   private val nodeNames: Array<String?>
+  private val nodeExplicitLayers: Array<String?>
   private val meshNames: Array<String?>
   private val firstNodeByName = HashMap<String, Int>()
   private val animationNames: Array<String?>
@@ -274,6 +275,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
     parent = IntArray(n) { -1 }
     nodeMesh = IntArray(n) { -1 }
     nodeNames = arrayOfNulls(n)
+    nodeExplicitLayers = arrayOfNulls(n)
     nodeInstanceCounts = IntArray(n) { 1 }
     grabbed = BooleanArray(n)
     dirtyTransform = BooleanArray(n)
@@ -291,6 +293,13 @@ class XRLiveRuntimeSession(gltfJson: String) {
       nodeNames[i] = name
       if (name != null && !firstNodeByName.containsKey(name)) firstNodeByName[name] = i
       nodeMesh[i] = intIndex(node["mesh"])
+      val nodeExtras = MiniJson.asMap(node["extras"])
+      val nodeLayerRaw =
+        (nodeExtras?.get("layer") as? String)
+          ?: (MiniJson.asMap(nodeExtras?.get("xr"))?.get("layer") as? String)
+      if (!nodeLayerRaw.isNullOrBlank()) {
+        nodeExplicitLayers[i] = nodeLayerRaw.trim()
+      }
       val ext = MiniJson.asMap(node["extensions"])
       val vis = MiniJson.asMap(ext?.get("KHR_node_visibility"))?.get("visible") ?: node["visible"]
       if (vis is Boolean) visible[i] = vis
@@ -1118,6 +1127,21 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   /** Returns the index of the first node named [name], or `-1`. */
   fun nodeIndexOf(name: String): Int = nodeNames.indexOfFirst { it == name }
+
+  /** Returns the parent node index of [nodeIndex], or `-1` when root or out of range. */
+  fun nodeParentIndex(nodeIndex: Int): Int =
+    if (nodeIndex in 0 until nodeCount) parent[nodeIndex] else -1
+
+  /** Whether [nodeIndex] references a glTF mesh. */
+  fun nodeHasMesh(nodeIndex: Int): Boolean =
+    nodeIndex in 0 until nodeCount && nodeMesh[nodeIndex] >= 0
+
+  /** Explicit `extras.layer` (or `extras.xr.layer`) declared on [nodeIndex], if any. */
+  fun nodeExplicitLayer(nodeIndex: Int): String? = nodeExplicitLayers.getOrNull(nodeIndex)
+
+  /** Local visibility flag of [nodeIndex]. */
+  fun isNodeVisible(nodeIndex: Int): Boolean =
+    nodeIndex in 0 until nodeCount && visible[nodeIndex]
 
   /** Number of active tweens (diagnostics). */
   val activeTweenCount: Int
