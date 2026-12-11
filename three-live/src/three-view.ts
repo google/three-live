@@ -26,135 +26,64 @@
  * - Option B 60 FPS matrix updates (updateMeshTransforms).
  */
 
-export interface HitDetail {
-  meshIndex: number;
-  meshName: string;
-  nodeIndex?: number;
-  distance: number;
-  hitPoint: [number, number, number];
-  normal: [number, number, number];
-  screenX: number;
-  screenY: number;
-}
+import {
+  decodeUtf8,
+  evaluateToneMapping,
+  extractKhrLights,
+  getDecoder,
+  isGLBData,
+  normalizeToneMapping,
+  parseGLB,
+  readFloat32Array,
+  registerDecoder,
+  SANDBOX_HOST_SCENE_LIMITS,
+  toGLBData,
+  toneMappingShaderIndex,
+  UNBOUNDED_HOST_SCENE_LIMITS,
+  type AnimationChannel,
+  type AnimationClip,
+  type CameraChangeHandler,
+  type CameraDetail,
+  type DecoderType,
+  type GLBData,
+  type HitDetail,
+  type HostSceneLimits,
+  type LightGpu,
+  type LightShadowGpu,
+  type MeshDecoder,
+  type OrbitLimits,
+  type ToneMappingMode,
+  type ViewOptions,
+} from './glb-utils';
 
-export interface CameraDetail {
-  theta: number;
-  phi: number;
-  zoom: number;
-  distance: number;
-}
-
-export type CameraChangeHandler = (cam: CameraDetail) => void;
-
-export interface AnimationChannel {
-  nodeIndex: number;
-  path: 'translation' | 'rotation' | 'scale';
-  times: Float32Array;
-  values: Float32Array;
-  interpolation: 'LINEAR' | 'STEP';
-}
-
-export interface AnimationClip {
-  name: string;
-  duration: number;
-  channels: AnimationChannel[];
-}
-
-export type DecoderType = 'draco' | 'meshopt' | 'ktx2';
-
-export interface MeshDecoder {
-  decodePrimitive(
-    gltf: any,
-    primitive: any,
-    bin: ArrayBuffer,
-  ): void | Promise<void>;
-  decodeBufferViews?(gltf: unknown, glbData: GLBData): void;
-}
-
-export interface OrbitLimits {
-  minTheta?: number;
-  maxTheta?: number;
-  minPhi?: number;
-  maxPhi?: number;
-  minDistance?: number;
-  maxDistance?: number;
-}
-
-/** Supported tone mapping curves for `<three-live>` and `ThreeView`. */
-export type ToneMappingMode = 'neutral' | 'aces' | 'agx' | 'reinhard' | 'none';
-
-const TONE_MAPPING_MODES: readonly ToneMappingMode[] = [
-  'neutral',
-  'reinhard',
-  'none',
-  'aces',
-  'agx',
-];
-
-/**
- * Normalizes a host-supplied tone-mapping value (case-insensitive, trimmed).
- * Unknown, empty, or missing values fall back to `'neutral'`, matching the
- * Kotlin and Swift evaluators.
- */
-export function normalizeToneMapping(v: unknown): ToneMappingMode {
-  const s = String(v ?? '')
-    .trim()
-    .toLowerCase() as ToneMappingMode;
-  return TONE_MAPPING_MODES.includes(s) ? s : 'neutral';
-}
-
-/**
- * Maps a tone-mapping mode to the `uToneMapping` index used by
- * `applyToneMapping` in `FS_RENDER` (`neutral=0`, `reinhard=1`, `none=2`,
- * `aces=3`, `agx=4`).
- */
-export function toneMappingShaderIndex(mode: unknown): number {
-  return TONE_MAPPING_MODES.indexOf(normalizeToneMapping(mode));
-}
-
-export interface ViewOptions {
-  canvas?: HTMLCanvasElement;
-  clearColor?: [number, number, number, number];
-  autoRotate?: boolean;
-  autoRotateSpeed?: number;
-  autoRotateDelay?: number;
-  autoStart?: boolean;
-  /** Maximum devicePixelRatio cap for the backing canvas (0.25..4, default 2). */
-  maxDpr?: number;
-  exposure?: number;
-  shadowIntensity?: number;
-  shadowSoftness?: number;
-  shadowMaps?: ShadowMapsMode;
-  ambientOcclusion?: AmbientOcclusionMode;
-  ambientOcclusionIntensity?: number;
-  ambientOcclusionRadius?: number | 'auto';
-  ambientOcclusionQuality?: AmbientOcclusionQuality;
-  toneMapping?: ToneMappingMode;
-  environmentImage?: string | HTMLImageElement | ImageBitmap | null;
-  autoplay?: boolean;
-  animationName?: string;
-  variantName?: string;
-  fieldOfView?: number;
-  distanceMode?: 'auto' | 'relative' | 'absolute';
-  /**
-   * Optional viewport-fill target (`0.1..0.98`, e.g. `0.72`) used to compute
-   * automatic perspective framing distance from the model's projected AABB
-   * corners whenever no explicit orbit radius is set. Unset keeps the default
-   * `2.5 * bounds.radius` framing.
-   */
-  cameraFitFill?: number;
-  cameraTarget?: [number, number, number];
-  minCameraOrbit?: {theta?: number; phi?: number; distance?: number};
-  maxCameraOrbit?: {theta?: number; phi?: number; distance?: number};
-  camera?: {
-    theta?: number;
-    phi?: number;
-    distance?: number;
-    zoom?: number;
-  };
-  onMeshClick?: (hit: HitDetail) => void;
-  onCameraChange?: CameraChangeHandler;
-}
+export {
+  decodeUtf8,
+  evaluateToneMapping,
+  extractKhrLights,
+  getDecoder,
+  isGLBData,
+  normalizeToneMapping,
+  parseGLB,
+  readFloat32Array,
+  registerDecoder,
+  SANDBOX_HOST_SCENE_LIMITS,
+  toGLBData,
+  toneMappingShaderIndex,
+  type AnimationChannel,
+  type AnimationClip,
+  type CameraChangeHandler,
+  type CameraDetail,
+  type DecoderType,
+  type GLBData,
+  type HitDetail,
+  type HostSceneLimits,
+  type LightGpu,
+  type LightShadowGpu,
+  type MeshDecoder,
+  type OrbitLimits,
+  type ToneMappingMode,
+  type ViewOptions,
+};
 
 // 1. Minimal Self-Contained Matrix Math
 // =========================================================================
@@ -197,58 +126,6 @@ export {
 // 2. glTF 2.0 Binary (.glb) Parser
 // =========================================================================
 
-/** Shadow map parameters parsed from `KHR_lights_punctual` or `sceneToCanvas3D` lights. */
-export interface LightShadowGpu {
-  cast: boolean;
-  mapSize?: number;
-  bias?: number;
-  normalBias?: number;
-  radius?: number;
-  lightSize?: number;
-}
-
-export interface LightGpu {
-  name?: string;
-  type: 'ambient' | 'directional' | 'point' | 'spot' | 'hemisphere';
-  color: [number, number, number];
-  groundColor?: [number, number, number];
-  intensity: number;
-  position?: [number, number, number];
-  direction?: [number, number, number];
-  range?: number;
-  innerConeAngle?: number;
-  outerConeAngle?: number;
-  nodeIndex?: number;
-  shadow?: LightShadowGpu;
-  /**
-   * Light is already in world space and ignores `modelRootMatrix` (turntable /
-   * AR placement): the viewer's default studio lights and WebXR light
-   * estimates. Scene-authored lights leave this unset and follow the model.
-   */
-  worldSpace?: boolean;
-}
-
-export interface GLBData {
-  gltf: any;
-  bin: ArrayBuffer;
-  lights?: LightGpu[];
-  animations?: AnimationClip[];
-  animationsParsed?: boolean;
-  exposure?: number;
-  environmentIntensity?: number;
-}
-
-declare const ENABLE_NATIVE_HOOKS: boolean;
-
-export function decodeUtf8(bytes: Uint8Array): string {
-  if (typeof ENABLE_NATIVE_HOOKS !== 'undefined' && ENABLE_NATIVE_HOOKS) {
-    // tslint:disable-next-line:no-any
-    const fn = (globalThis as any).__three_live_native_utf8_decode__;
-    if (typeof fn === 'function') return fn(bytes);
-  }
-  return new TextDecoder().decode(bytes);
-}
-
 import {ensureCapabilityChecker} from './capabilities';
 import {
   checkPluginCapability,
@@ -269,211 +146,6 @@ import {
 import {resolveWorldLights} from './model-lights';
 ensureCapabilityChecker();
 export {getRegisteredPlugins, registerPlugin, type ThreeLivePlugin};
-
-const decoders: Map<string, MeshDecoder> = getSharedRegistry().decoders;
-
-export function registerDecoder(type: string, decoder: MeshDecoder): void {
-  decoders.set(type.toLowerCase(), decoder);
-}
-
-export function getDecoder(type: string): MeshDecoder | undefined {
-  return decoders.get(type.toLowerCase());
-}
-
-export function parseGLB(input: ArrayBuffer | ArrayBufferView): GLBData {
-  const buffer = ArrayBuffer.isView(input)
-    ? input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength)
-    : input;
-  const dv = new DataView(buffer);
-  if (buffer.byteLength < 12) {
-    throw new Error(`Invalid GLB buffer size: ${buffer.byteLength} bytes`);
-  }
-  const magic = dv.getUint32(0, true);
-  if (magic !== 0x46546c67) {
-    const firstByte = dv.getUint8(0);
-    if (
-      firstByte === 0x7b ||
-      firstByte === 0x20 ||
-      firstByte === 0x0a ||
-      firstByte === 0x0d
-    ) {
-      throw new Error(
-        '[three-live] Multi-file JSON .gltf is not supported for performance reasons. Please pack your asset into a single binary .glb file.',
-      );
-    }
-    throw new Error(`Invalid GLB magic: 0x${magic.toString(16)}`);
-  }
-  const version = dv.getUint32(4, true);
-  if (version !== 2) {
-    throw new Error(`Unsupported GLB version: ${version}`);
-  }
-  const totalLength = dv.getUint32(8, true);
-
-  let offset = 12;
-  let jsonChunk: any = null;
-  let binChunk: ArrayBuffer | null = null;
-
-  while (offset + 8 <= totalLength && offset + 8 <= buffer.byteLength) {
-    const chunkLength = dv.getUint32(offset, true);
-    const chunkType = dv.getUint32(offset + 4, true);
-    const chunkDataOffset = offset + 8;
-
-    if (chunkDataOffset + chunkLength > buffer.byteLength) {
-      throw new Error(
-        `Truncated GLB chunk: required ${chunkDataOffset + chunkLength} bytes, buffer has ${buffer.byteLength}`,
-      );
-    }
-
-    if (chunkType === 0x4e4f534a) {
-      const jsonBytes = new Uint8Array(buffer, chunkDataOffset, chunkLength);
-      const jsonStr = decodeUtf8(jsonBytes);
-      jsonChunk = JSON.parse(jsonStr, (key, value) =>
-        key === '__proto__' || key === 'constructor' || key === 'prototype'
-          ? undefined
-          : value,
-      );
-    } else if (chunkType === 0x004e4942) {
-      binChunk = buffer.slice(chunkDataOffset, chunkDataOffset + chunkLength);
-    }
-    offset = chunkDataOffset + chunkLength;
-  }
-
-  if (!jsonChunk) {
-    throw new Error('Missing JSON chunk in GLB');
-  }
-
-  const extensionsRequired: string[] = jsonChunk.extensionsRequired || [];
-  for (const [ext, kind] of [
-    ['KHR_draco_mesh_compression', 'draco'],
-    ['EXT_meshopt_compression', 'meshopt'],
-    ['KHR_meshopt_compression', 'meshopt'],
-    ['KHR_texture_basisu', 'ktx2'],
-  ] as const) {
-    if (extensionsRequired.includes(ext) && !getDecoder(kind)) {
-      throw new Error(
-        `Model requires ${ext}. Register a decoder via ThreeLiveElement.registerDecoder('${kind}', decoder).`,
-      );
-    }
-  }
-
-  const bin = binChunk || new ArrayBuffer(0);
-  const glbData: GLBData = {
-    gltf: jsonChunk,
-    bin,
-    animations: [],
-    animationsParsed: false,
-  };
-  for (const plugin of registeredPlugins) {
-    plugin.onParseGLB?.(glbData);
-  }
-  return glbData;
-}
-
-/** Extracts `KHR_lights_punctual` lights resolved with node world transforms. */
-export function extractKhrLights(
-  // tslint:disable-next-line:no-any
-  gltf: any,
-  nodeWorldMatrices = resolveNodeWorldMatrices(gltf),
-): LightGpu[] {
-  const rawLights = gltf?.extensions?.KHR_lights_punctual?.lights;
-  if (!Array.isArray(rawLights)) return [];
-  const lights: LightGpu[] = [];
-  const seen = new Set<number>();
-  const pushKhr = (
-    // tslint:disable-next-line:no-any
-    rl: any,
-    wm?: Float32Array,
-    nShadow?: LightShadowGpu,
-    nName?: string,
-  ) => {
-    const t = rl.type;
-    const type =
-      t === 'directional' || t === 'point' || t === 'spot' ? t : 'ambient';
-    const zx = wm ? wm[8] : -0.5;
-    const zy = wm ? wm[9] : -1;
-    const zz = wm ? wm[10] : -0.8;
-    const zl = Math.hypot(zx, zy, zz) || 1;
-    const shadow = rl.extras?.shadow ?? nShadow;
-    const name = rl.name || nName;
-    const out: LightGpu = {
-      type,
-      color: rl.color || [1, 1, 1],
-      intensity: rl.intensity ?? 1,
-    };
-    if (name) out.name = name;
-    if (wm) out.position = [wm[12], wm[13], wm[14]];
-    if (type === 'directional' && wm) {
-      out.direction = [zx / zl, zy / zl, zz / zl];
-    } else if (type === 'spot') {
-      out.direction = wm ? [-zx / zl, -zy / zl, -zz / zl] : [0, -1, 0];
-      out.innerConeAngle = rl.spot?.innerConeAngle ?? 0;
-      out.outerConeAngle = rl.spot?.outerConeAngle ?? Math.PI / 4;
-      out.range = rl.range;
-    } else {
-      out.range = rl.range;
-    }
-    if (shadow) out.shadow = shadow;
-    lights.push(out);
-  };
-  // tslint:disable-next-line:no-any
-  (gltf.nodes || []).forEach((nd: any, ni: number) => {
-    const li = nd?.extensions?.KHR_lights_punctual?.light;
-    if (typeof li === 'number' && rawLights[li]) {
-      seen.add(li);
-      pushKhr(rawLights[li], nodeWorldMatrices[ni], nd.extras?.shadow, nd.name);
-    }
-  });
-  // tslint:disable-next-line:no-any
-  rawLights.forEach((rl: any, li: number) => {
-    if (!seen.has(li)) pushKhr(rl);
-  });
-  return lights;
-}
-
-export function readFloat32Array(
-  bin: ArrayBuffer,
-  byteOffset: number,
-  count: number,
-): Float32Array {
-  if (byteOffset % 4 === 0) {
-    return new Float32Array(bin, byteOffset, count);
-  }
-  return new Float32Array(bin.slice(byteOffset, byteOffset + count * 4));
-}
-
-/**
- * Type guard verifying if an unknown value satisfies the GLBData interface.
- */
-export function isGLBData(val: unknown): val is GLBData {
-  return (
-    typeof val === 'object' &&
-    val !== null &&
-    'gltf' in val &&
-    typeof (val as Record<string, unknown>).gltf === 'object' &&
-    (val as Record<string, unknown>).gltf !== null &&
-    'bin' in val &&
-    ((val as Record<string, unknown>).bin instanceof ArrayBuffer ||
-      ArrayBuffer.isView((val as Record<string, unknown>).bin))
-  );
-}
-
-/**
- * Authoritative normalizer that safely transforms any supported 3D model payload
- * (GLBData, ArrayBuffer, or ArrayBufferView) into a canonical GLBData AST.
- */
-export function toGLBData(
-  input: GLBData | ArrayBuffer | ArrayBufferView,
-): GLBData {
-  if (isGLBData(input)) {
-    return input;
-  }
-  if (input instanceof ArrayBuffer || ArrayBuffer.isView(input)) {
-    return parseGLB(input);
-  }
-  throw new TypeError(
-    'Invalid 3D model input: expected GLBData ({ gltf, bin }) or binary GLB (ArrayBuffer / ArrayBufferView).',
-  );
-}
 
 // =========================================================================
 // 3. WebGL2 Microfacet Shaders & Pipeline
@@ -676,76 +348,6 @@ float outAlpha=base.a;
 /*XRD_O*/
 fragColor=vec4(color,outAlpha);
 }`;
-
-/**
- * Evaluates the canonical PBR tone-mapping curve (`neutral`, `aces`, `agx`,
- * `reinhard`, or `none`) on a linear RGB color with optional exposure scale,
- * matching the WebGL2 shader in `FS_RENDER`.
- */
-export function evaluateToneMapping(
-  rgb: readonly [number, number, number],
-  mode: ToneMappingMode,
-  exposure = 1.0,
-): [number, number, number] {
-  mode = normalizeToneMapping(mode);
-  const exp = Number.isFinite(exposure) ? Math.max(0, exposure) : 1;
-  let [r, g, b] = [0, 1, 2].map((i) =>
-    Math.max(0, (Number(rgb[i]) || 0) * exp),
-  );
-  const c01 = (v: number): number => Math.max(0, Math.min(1, v));
-  const map3 = (fn: (v: number) => number): [number, number, number] => [
-    fn(r),
-    fn(g),
-    fn(b),
-  ];
-
-  if (mode === 'none') return map3(c01);
-  if (mode === 'reinhard') return map3((v) => v / (v + 1));
-  if (mode === 'aces') {
-    return map3((x) => {
-      const c = x * 0.6;
-      return c01((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14));
-    });
-  }
-  if (mode === 'agx') {
-    const [sr, sg, sb] = [
-      0.84247906 * r + 0.0784336 * g + 0.07922375 * b,
-      0.04232824 * r + 0.87846864 * g + 0.07916613 * b,
-      0.04237565 * r + 0.0784336 * g + 0.87914297 * b,
-    ].map((v) => {
-      const ev = c01((Math.log2(Math.max(v, 1e-6)) + 12.47393) / 16.5);
-      const x2 = ev * ev;
-      const x4 = x2 * x2;
-      return (
-        15.5 * x4 * x2 -
-        40.14 * x4 * ev +
-        31.96 * x4 -
-        6.868 * x2 * ev +
-        0.4298 * x2 +
-        0.1191 * ev -
-        0.00232
-      );
-    });
-    return [
-      1.196879 * sr - 0.09802088 * sg - 0.09902974 * sb,
-      -0.05289685 * sr + 1.15190313 * sg - 0.09896118 * sb,
-      -0.05297164 * sr - 0.09804345 * sg + 1.15107367 * sb,
-    ].map((o) => c01(Math.pow(Math.max(o, 0), 2.2))) as [
-      number,
-      number,
-      number,
-    ];
-  }
-  const x = Math.min(r, g, b);
-  const off = x < 0.08 ? x - 6.25 * x * x : 0.04;
-  [r, g, b] = map3((v) => v - off);
-  const p = Math.max(r, g, b);
-  if (p < 0.76) return map3(c01);
-  const np = 1 - 0.0576 / (p - 0.52);
-  const s = np / p;
-  const gt = 1 - 1 / (0.15 * (p - np) + 1);
-  return map3((v) => c01(v * s + (np - v * s) * gt));
-}
 
 const VS_PICK = `#version 300 es
 layout(location=0) in vec3 aPosition;
@@ -1130,28 +732,6 @@ function primitiveTextureTransform(
  * any other asset the page chooses to load, and real-world CAD or scanned
  * models routinely exceed the sandbox budget.
  */
-export interface HostSceneLimits {
-  readonly maxMeshes: number;
-  readonly maxTextures: number;
-  readonly maxVertices: number;
-  readonly maxIndices: number;
-}
-
-/** Ceilings for GLBs returned by the script sandbox. */
-export const SANDBOX_HOST_SCENE_LIMITS: HostSceneLimits = Object.freeze({
-  maxMeshes: 1000,
-  maxTextures: 64,
-  maxVertices: 1_000_000,
-  maxIndices: 3_000_000,
-});
-
-const UNBOUNDED_HOST_SCENE_LIMITS: HostSceneLimits = Object.freeze({
-  maxMeshes: Infinity,
-  maxTextures: Infinity,
-  maxVertices: Infinity,
-  maxIndices: Infinity,
-});
-
 /** GL objects created so far by `buildGpuScene`, released if it throws. */
 interface GpuBuildTrack {
   meshes: MeshGpu[];

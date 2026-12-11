@@ -1,0 +1,209 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * @fileoverview Renderer-agnostic web scene renderer interface and factory
+ * registry used by `<three-live>` (`ThreeLiveElement`) and portable plugins.
+ *
+ * Keeps scene compilation, validation, sandboxing, and portable interaction
+ * independent of whether WebGL2 rendering is backed by `ThreeView` or
+ * upstream `THREE.WebGLRenderer` (`ThreeJsView`).
+ */
+
+import type {
+  AnimationClip,
+  CameraDetail,
+  GLBData,
+  HitDetail,
+  HostSceneLimits,
+  OrbitLimits,
+  ToneMappingMode,
+  ViewOptions,
+} from './glb-utils';
+
+export interface RendererMeshRef {
+  name: string;
+  nodeIndex: number;
+  visible?: boolean;
+  /** Optional Three.js Object3D reference when backed by `ThreeJsView`. */
+  object3d?: unknown;
+}
+
+export interface RendererBounds {
+  min: [number, number, number];
+  max: [number, number, number];
+  center: [number, number, number];
+  radius: number;
+}
+
+/**
+ * Common interface satisfied by both `ThreeView` (custom WebGL2) and
+ * `ThreeJsView` (upstream `THREE.WebGLRenderer` + `GLTFLoader`).
+ */
+export interface WebSceneRenderer {
+  readonly backendName?: string;
+  canvas: HTMLCanvasElement;
+  container: HTMLElement;
+  opts: ViewOptions;
+  // tslint:disable-next-line:no-any
+  gltf: any;
+  // tslint:disable-next-line:no-any
+  meshes: any[];
+  bounds: RendererBounds;
+  animations: AnimationClip[];
+  worldMatrices: Float32Array[];
+  initialNodeTransforms: Array<{
+    translation: [number, number, number];
+    rotation: [number, number, number, number];
+    scale: [number, number, number];
+  }>;
+  cutawayEnabled: boolean;
+  turntableRotation: number;
+
+  loadGLB(data: ArrayBuffer | Uint8Array, limits?: HostSceneLimits): Promise<void> | void;
+  loadGLBData(glbData: GLBData, limits?: HostSceneLimits): Promise<void> | void;
+  clearScene(): void;
+  resize(): void;
+  render(): void;
+  stepFrame(dtSec?: number): void;
+  start?(): void;
+  stop?(): void;
+  destroy(): void;
+  dispose(): void;
+  whenTexturesReady(): Promise<void>;
+
+  // Camera & orbit
+  setCamera(
+    thetaDeg?: number,
+    phiDeg?: number,
+    distance?: number,
+    zoom?: number,
+  ): void;
+  setInitialCamera(
+    thetaDeg?: number,
+    phiDeg?: number,
+    distance?: number,
+    zoom?: number,
+  ): void;
+  getCameraOrbit(): {
+    theta: number;
+    phi: number;
+    radius: number;
+    toString(): string;
+  };
+  getCameraTarget(): {
+    x: number;
+    y: number;
+    z: number;
+    toString(): string;
+  };
+  setTarget(
+    x: number | [number, number, number] | null,
+    y?: number,
+    z?: number,
+  ): void;
+  clearTarget(): void;
+  fitCameraToBounds(fill?: number): void;
+  computeFitDistance(fill?: number): number;
+  resetCamera(): void;
+  jumpCameraToGoal(): void;
+  setFieldOfView(fovDeg: number): void;
+  getFieldOfView(): number;
+  setCameraFitFill(fill: number | null): void;
+  getCameraFitFill(): number | null;
+  setOrbitLimits(limits: OrbitLimits): void;
+  getOrbitLimits(): OrbitLimits;
+  setAutoRotate(enabled: boolean): void;
+  getAutoRotate(): boolean;
+  setAutoRotateSpeed(radPerSec: number): void;
+  setAutoRotateDelay(ms: number): void;
+  setInteractive(interactive: boolean): void;
+  projectPointToScreen(
+    worldPos: [number, number, number],
+  ): {x: number; y: number; visible: boolean} | null;
+
+  // Picking & selection
+  raycastFromScreenPoint(clientX: number, clientY: number): HitDetail | null;
+  setSelectedMesh(meshName: string): void;
+  setSelectedMeshes(meshNames: readonly string[]): void;
+  getSelectedMesh(): string;
+
+  // Animations, variants & transforms
+  getAvailableAnimations(): string[];
+  playAnimation(name?: string): void;
+  pauseAnimation(): void;
+  setAnimationName(name: string | null): void;
+  setAutoplay(enabled: boolean): void;
+  evaluateAnimation(timeSec: number): void;
+  getAvailableVariants(): string[];
+  getVariantName(): string | null;
+  selectVariant(name: string | null): void;
+  getModelMaterials(): Array<{
+    name: string;
+    index: number;
+    baseColorFactor?: number[];
+    metallicFactor?: number;
+    roughnessFactor?: number;
+  }>;
+  // tslint:disable-next-line:no-any
+  updateMeshTransforms(transforms: any): void;
+
+  // Appearance & lighting
+  setExposure(exposure: number): void;
+  getExposure(): number;
+  setToneMapping(mode: ToneMappingMode | string): void;
+  getToneMapping(): ToneMappingMode;
+  setShadow(intensity: number, softness?: number): void;
+  getShadowIntensity(): number;
+  getShadowSoftness(): number;
+  setEnvironmentImage(
+    src: string | HTMLImageElement | ImageBitmap | null,
+  ): Promise<void> | void;
+  setSkyboxImage(
+    src: string | HTMLImageElement | ImageBitmap | null,
+  ): Promise<void>;
+  setClearColor(rgba: [number, number, number, number]): void;
+  setMaxDpr(maxDpr: number): void;
+  resetTurntableRotation(): void;
+}
+
+export type WebRendererFactory = (
+  container: HTMLElement,
+  canvas: HTMLCanvasElement,
+  opts: ViewOptions,
+) => WebSceneRenderer;
+
+const rendererFactories = new Map<string, WebRendererFactory>();
+
+/** Registers a named web renderer backend (e.g. `'threejs'`). */
+export function registerWebRendererFactory(
+  name: string,
+  factory: WebRendererFactory,
+): void {
+  rendererFactories.set(name.trim().toLowerCase(), factory);
+}
+
+/** Looks up a registered web renderer backend by name. */
+export function getWebRendererFactory(
+  name: string,
+): WebRendererFactory | undefined {
+  return rendererFactories.get(name.trim().toLowerCase());
+}
+
+/** Clears registered renderer factories (test helper). */
+export function clearWebRendererFactories(): void {
+  rendererFactories.clear();
+}
+
+export type {CameraDetail, GLBData, HitDetail, HostSceneLimits, OrbitLimits, ToneMappingMode, ViewOptions};

@@ -50,16 +50,10 @@ import {
   CLIENT_SCRIPTS_DISABLED_TOAST,
 } from './messages';
 import {
-  getSharedRegistry,
-  type AmbientOcclusionMode,
-  type AmbientOcclusionQuality,
-  type RendererPreference,
-  type ShadowMapsMode,
-} from './plugin';
-import {
+  getDecoder,
   normalizeToneMapping,
+  registerDecoder,
   SANDBOX_HOST_SCENE_LIMITS,
-  ThreeView,
   toGLBData,
   type CameraDetail,
   type DecoderType,
@@ -69,7 +63,23 @@ import {
   type MeshDecoder,
   type OrbitLimits,
   type ToneMappingMode,
-} from './three-view';
+} from './glb-utils';
+import {
+  getRegisteredPlugins,
+  getSharedRegistry,
+  registerPlugin,
+  type AmbientOcclusionMode,
+  type AmbientOcclusionQuality,
+  type RendererPreference,
+  type ShadowMapsMode,
+} from './plugin';
+import {
+  getWebRendererFactory,
+  registerWebRendererFactory,
+  type WebRendererFactory,
+  type WebSceneRenderer,
+} from './renderer-adapter';
+import {ThreeView} from './three-view';
 ensureCapabilityChecker();
 
 export {
@@ -410,14 +420,14 @@ export class ThreeLiveElement extends BaseElement {
    * Registers a pluggable mesh/texture decoder (e.g. Draco, Meshopt, KTX2).
    */
   public static registerDecoder(type: string, decoder: MeshDecoder): void {
-    ThreeView.registerDecoder(type, decoder);
+    registerDecoder(type, decoder);
   }
 
   /**
    * Returns a registered mesh/texture decoder if available.
    */
   public static getDecoder(type: string): MeshDecoder | undefined {
-    return ThreeView.getDecoder(type);
+    return getDecoder(type);
   }
 
   /**
@@ -447,8 +457,9 @@ export class ThreeLiveElement extends BaseElement {
     return !!getSharedRegistry().arProvider;
   }
 
-  public static registerPlugin = ThreeView.registerPlugin;
-  public static getRegisteredPlugins = ThreeView.getRegisteredPlugins;
+  public static registerPlugin = registerPlugin;
+  public static getRegisteredPlugins = getRegisteredPlugins;
+  public static registerRenderer = registerWebRendererFactory;
 
   public viewer: ThreeView | null = null;
   private canvas: HTMLCanvasElement | null = null;
@@ -524,7 +535,7 @@ export class ThreeLiveElement extends BaseElement {
       this.scheduleInlineScript();
     }
 
-    for (const plugin of ThreeView.getRegisteredPlugins()) {
+    for (const plugin of getRegisteredPlugins()) {
       plugin.onElementConnected?.(this);
     }
   }
@@ -563,7 +574,7 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   disconnectedCallback(): void {
-    for (const plugin of ThreeView.getRegisteredPlugins()) {
+    for (const plugin of getRegisteredPlugins()) {
       plugin.onElementDisconnected?.(this);
     }
 
@@ -761,7 +772,7 @@ export class ThreeLiveElement extends BaseElement {
         break;
     }
 
-    for (const plugin of ThreeView.getRegisteredPlugins()) {
+    for (const plugin of getRegisteredPlugins()) {
       plugin.onAttributeChanged?.(this, name, oldVal, newVal);
     }
   }
@@ -829,7 +840,7 @@ export class ThreeLiveElement extends BaseElement {
       ) {
         this.removeAttribute('capabilities');
       } else {
-        for (const plugin of ThreeView.getRegisteredPlugins()) {
+        for (const plugin of getRegisteredPlugins()) {
           plugin.onAttributeChanged?.(this, 'capabilities', null, null);
         }
       }
@@ -849,7 +860,7 @@ export class ThreeLiveElement extends BaseElement {
           this._syncingCapsAttr = false;
         }
       } else {
-        for (const plugin of ThreeView.getRegisteredPlugins()) {
+        for (const plugin of getRegisteredPlugins()) {
           plugin.onAttributeChanged?.(this, 'capabilities', null, null);
         }
       }
@@ -954,7 +965,7 @@ export class ThreeLiveElement extends BaseElement {
 
   get renderer(): RendererPreference {
     const r = this.getAttr('renderer')?.trim().toLowerCase();
-    return r === 'webgpu' || r === 'webgl2' ? r : 'auto';
+    return r === 'webgpu' || r === 'webgl2' || r === 'threejs' ? r : 'auto';
   }
   set renderer(val: RendererPreference | null) {
     this.setAttr('renderer', val);
@@ -1557,7 +1568,7 @@ export class ThreeLiveElement extends BaseElement {
   private initViewer(): void {
     if (!this.canvas) return;
 
-    this.viewer = new ThreeView(this, this.canvas, {
+    const viewOpts = {
       autoRotate: this.autoRotate,
       autoRotateDelay: this.autoRotateDelay,
       autoRotateSpeed: this.parseRotationPerSecond(
@@ -1586,12 +1597,19 @@ export class ThreeLiveElement extends BaseElement {
       },
       onCameraChange: (cam: CameraDetail) => {
         this.updateHotspots();
-        for (const plugin of ThreeView.getRegisteredPlugins()) {
+        for (const plugin of getRegisteredPlugins()) {
           plugin.onCameraChange?.(this.viewer!, this);
         }
         this.fireEvent('camera-change', cam);
       },
-    });
+    };
+    const customFactory: WebRendererFactory | undefined =
+      getWebRendererFactory(this.renderer);
+    this.viewer = (
+      customFactory
+        ? customFactory(this, this.canvas, viewOpts)
+        : new ThreeView(this, this.canvas, viewOpts)
+    ) as unknown as ThreeView;
 
     this.viewer.setInteractive(this.cameraControls);
     this.viewer.cutawayEnabled = this.cutawayEnabled;
@@ -1892,7 +1910,7 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   public updateHotspots(): void {
-    for (const plugin of ThreeView.getRegisteredPlugins()) {
+    for (const plugin of getRegisteredPlugins()) {
       if ((plugin as any).updateHotspotsForElement) {
         (plugin as any).updateHotspotsForElement(this, this.viewer);
         return;
