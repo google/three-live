@@ -45,6 +45,7 @@ import com.google.android.filament.RenderableManager
 import com.google.android.filament.Renderer
 import com.google.threelive.RenderScalePolicy
 import com.google.android.filament.Scene
+import com.google.android.filament.Skybox
 import com.google.android.filament.SwapChain
 import com.google.android.filament.Texture
 import com.google.android.filament.TextureSampler
@@ -127,6 +128,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     com.google.threelive.AdaptiveExposureController()
   val daylightController: com.google.threelive.DaylightController =
     com.google.threelive.DaylightController()
+  private var daylightSkybox: Skybox? = null
+  private var daylightSkyTexture: Texture? = null
   private val materialProvider: UbershaderProvider
   private val assetLoader: AssetLoader
   private val resourceLoader: ResourceLoader
@@ -867,6 +870,11 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     scene.removeEntity(fillLightEntity)
     engine.lightManager.destroy(fillLightEntity)
     EntityManager.get().destroy(fillLightEntity)
+    scene.skybox = null
+    daylightSkybox?.let { engine.destroySkybox(it) }
+    daylightSkybox = null
+    daylightSkyTexture?.let { engine.destroyTexture(it) }
+    daylightSkyTexture = null
     engine.destroyIndirectLight(indirectLight)
     engine.destroyTexture(studioCubemap)
     swapChain?.let { engine.destroySwapChain(it) }
@@ -1947,6 +1955,11 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         lm.setIntensity(fillInst, FILL_LUX)
       }
       indirectLight.intensity = AMBIENT_LUX
+      scene.skybox = null
+      daylightSkybox?.let { engine.destroySkybox(it) }
+      daylightSkybox = null
+      daylightSkyTexture?.let { engine.destroyTexture(it) }
+      daylightSkyTexture = null
       return
     }
     if (sunInst != 0) {
@@ -1969,6 +1982,13 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       lm.setIntensity(fillInst, FILL_LUX * state.ambientIntensity)
     }
     indirectLight.intensity = AMBIENT_LUX * state.ambientIntensity
+    val nextTex = createDaylightSkyCubemap(engine, state)
+    val nextSkybox = Skybox.Builder().environment(nextTex).build(engine)
+    scene.skybox = nextSkybox
+    daylightSkybox?.let { engine.destroySkybox(it) }
+    daylightSkyTexture?.let { engine.destroyTexture(it) }
+    daylightSkybox = nextSkybox
+    daylightSkyTexture = nextTex
   }
 
   companion object {
@@ -2389,6 +2409,87 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
           studioCubemapFaceOffsets(size),
         )
       }
+      return texture
+    }
+
+    @Suppress("DEPRECATION")
+    private fun createDaylightSkyCubemap(
+      engine: Engine,
+      state: com.google.threelive.DaylightState,
+    ): Texture {
+      val size = STUDIO_CUBEMAP_SIZE
+      val texture =
+        Texture.Builder()
+          .width(size)
+          .height(size)
+          .levels(1)
+          .sampler(Texture.Sampler.SAMPLER_CUBEMAP)
+          .format(Texture.InternalFormat.RGBA16F)
+          .build(engine)
+      val buf = ByteBuffer.allocateDirect(6 * size * size * 8).order(ByteOrder.nativeOrder())
+      val shorts = buf.asShortBuffer()
+      val oneHalf = floatToHalf(1f)
+      for (face in 0 until 6) {
+        for (y in 0 until size) {
+          val v = (2f * (y + 0.5f) / size) - 1f
+          for (x in 0 until size) {
+            val u = (2f * (x + 0.5f) / size) - 1f
+            val rx: Float
+            val ry: Float
+            val rz: Float
+            when (face) {
+              0 -> {
+                rx = 1f
+                ry = -v
+                rz = -u
+              }
+              1 -> {
+                rx = -1f
+                ry = -v
+                rz = u
+              }
+              2 -> {
+                rx = u
+                ry = 1f
+                rz = v
+              }
+              3 -> {
+                rx = u
+                ry = -1f
+                rz = -v
+              }
+              4 -> {
+                rx = u
+                ry = -v
+                rz = 1f
+              }
+              else -> {
+                rx = -u
+                ry = -v
+                rz = -1f
+              }
+            }
+            val rgb =
+              com.google.threelive.DaylightController.evaluateSkyDomeColor(
+                rx.toDouble(),
+                ry.toDouble(),
+                rz.toDouble(),
+                state,
+              )
+            shorts.put(floatToHalf(rgb[0]))
+            shorts.put(floatToHalf(rgb[1]))
+            shorts.put(floatToHalf(rgb[2]))
+            shorts.put(oneHalf)
+          }
+        }
+      }
+      buf.rewind()
+      texture.setImage(
+        engine,
+        0,
+        Texture.PixelBufferDescriptor(buf, Texture.Format.RGBA, Texture.Type.HALF),
+        studioCubemapFaceOffsets(size),
+      )
       return texture
     }
 

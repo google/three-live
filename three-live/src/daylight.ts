@@ -286,3 +286,43 @@ export function evaluateLampFactor(
   const t = clamp01((duskThreshold + half - elevationDeg) / (2 * half));
   return t * t * (3 - 2 * t);
 }
+
+/**
+ * Evaluates linear RGB procedural sky dome radiance along ray direction
+ * `(dx, dy, dz)` for a given `DaylightState`. Mirrored identically in the
+ * WebGL sky-dome shader (`ThreeJsView`), Kotlin (`DaylightController.kt`),
+ * and Swift (`DaylightController.swift`).
+ */
+export function evaluateSkyDomeColor(
+  dx: number,
+  dy: number,
+  dz: number,
+  state: DaylightState,
+): [number, number, number] {
+  const len = Math.hypot(dx, dy, dz) || 1;
+  const nx = dx / len;
+  const ny = dy / len;
+  const nz = dz / len;
+
+  if (ny < 0) {
+    const g = smoothstep(0, 0.25, -ny);
+    return lerpRgb(state.skyHorizonColor, state.groundColor, g);
+  }
+
+  const zenithT = Math.pow(clamp01(ny), 0.55);
+  const base = lerpRgb(state.skyHorizonColor, state.skyZenithColor, zenithT);
+  const ld = state.lightDirection;
+  const sunDot = nx * ld[0] + ny * ld[1] + nz * ld[2];
+  const clampedDot = sunDot > 0 ? sunDot : 0;
+  const halo =
+    Math.pow(clampedDot, state.isNight ? 24 : 14) *
+    (state.isNight ? 0.25 : 0.45);
+  const disc =
+    smoothstep(0.9992, 0.99985, sunDot) * (state.isNight ? 1.2 : 4.5);
+  const boost = halo + disc;
+  return [
+    base[0] + state.sunColor[0] * boost,
+    base[1] + state.sunColor[1] * boost,
+    base[2] + state.sunColor[2] * boost,
+  ];
+}

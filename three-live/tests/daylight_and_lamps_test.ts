@@ -15,6 +15,7 @@
 import {
   evaluateDaylightState,
   evaluateLampFactor,
+  evaluateSkyDomeColor,
   parseDaylightLampsMode,
   parseSunAzimuth,
   parseTimeOfDay,
@@ -184,6 +185,43 @@ assert(
   lampNode?.extras?.xr?.lighting?.role === 'interior-lamp' &&
     lampNode?.extras?.xr?.lighting?.targetMesh === 'PendantBulb',
   'sceneToGLB preserves normalized extras.xr.lighting on light node',
+);
+
+// Procedural sky dome evaluator parity checks
+const noonSky = evaluateDaylightState(12, 145);
+const zenithCol = evaluateSkyDomeColor(0, 1, 0, noonSky);
+const horizonCol = evaluateSkyDomeColor(1, 0, 0, noonSky);
+const groundCol = evaluateSkyDomeColor(0, -1, 0, noonSky);
+const sunDiscCol = evaluateSkyDomeColor(
+  noonSky.lightDirection[0],
+  noonSky.lightDirection[1],
+  noonSky.lightDirection[2],
+  noonSky,
+);
+assert(
+  zenithCol[2] > zenithCol[0] && horizonCol[0] > zenithCol[0],
+  'noon sky dome has bluer zenith and brighter horizon',
+);
+assert(
+  sunDiscCol[0] > 3.0 && sunDiscCol[1] > 3.0,
+  'looking directly at noon sun produces bright HDR sun disc radiance',
+);
+assert(
+  Math.abs(groundCol[0] - noonSky.groundColor[0]) < 1e-4 &&
+    Math.abs(groundCol[1] - noonSky.groundColor[1]) < 1e-4,
+  'looking straight down returns ground bounce color',
+);
+const goldenSky = evaluateDaylightState(17.5, 145);
+const goldenHorizon = evaluateSkyDomeColor(1, 0, 0, goldenSky);
+assert(
+  goldenHorizon[0] > goldenHorizon[2],
+  'golden-hour horizon is warmer (red > blue)',
+);
+const nightSky = evaluateDaylightState(22.5, 145);
+const nightZenith = evaluateSkyDomeColor(0, 1, 0, nightSky);
+assert(
+  nightZenith[2] < 0.25 && nightZenith[0] < 0.15,
+  'night zenith is dark blue',
 );
 
 console.log(`Daylight & Lamps tests: ${passed} passed, ${failed} failed`);

@@ -270,6 +270,10 @@ export class ThreeJsView implements WebSceneRenderer {
   private daylightGroup: THREE.Group;
   private daylightSun: THREE.DirectionalLight;
   private daylightHemi: THREE.HemisphereLight;
+  private daylightSkyDome: THREE.Mesh | null = null;
+  private daylightSkyMat: THREE.ShaderMaterial | null = null;
+  private daylightEnvTarget: THREE.WebGLRenderTarget | null = null;
+  private daylightPmremTimer: ReturnType<typeof setTimeout> | null = null;
   private daylightBgColor = new THREE.Color();
   private hasSceneLights = false;
   private timeOfDay: number | null = null;
@@ -1757,6 +1761,9 @@ export class ThreeJsView implements WebSceneRenderer {
         // spatial slot texture upload or dynamic GL buffer creation) touched
         // raw WebGL2 state during `onUpdate` / `onBeforeDrawScene`.
         this.renderer.resetState?.();
+        if (this.daylightSkyDome?.visible) {
+          this.daylightSkyDome.position.copy(renderCam.position);
+        }
         this.renderer.render(this.scene, renderCam);
       } finally {
         if (xrOverride) {
@@ -1913,6 +1920,19 @@ export class ThreeJsView implements WebSceneRenderer {
       this.canvas.removeEventListener('pointerup', this.onPointerUpBound);
       this.canvas.removeEventListener('wheel', this.onWheelBound);
     }
+    if (this.daylightPmremTimer !== null) {
+      clearTimeout(this.daylightPmremTimer);
+      this.daylightPmremTimer = null;
+    }
+    this.daylightEnvTarget?.dispose();
+    this.daylightEnvTarget = null;
+    if (this.daylightSkyDome) {
+      this.daylightGroup.remove(this.daylightSkyDome);
+      this.daylightSkyDome.geometry.dispose();
+      this.daylightSkyDome = null;
+    }
+    this.daylightSkyMat?.dispose();
+    this.daylightSkyMat = null;
     this.defaultEnvTarget?.dispose();
     this.customEnvTarget?.dispose();
     this.customSkyboxTexture?.dispose();
@@ -2927,11 +2947,95 @@ export class ThreeJsView implements WebSceneRenderer {
     });
   }
 
+  private ensureDaylightSkyDome(): THREE.ShaderMaterial {
+    if (!this.daylightSkyMat) {
+      this.daylightSkyMat = new THREE.ShaderMaterial({
+        uniforms: {
+          uZenithColor: {value: new THREE.Color(0.32, 0.58, 0.92)},
+          uHorizonColor: {value: new THREE.Color(0.76, 0.86, 0.96)},
+          uGroundColor: {value: new THREE.Color(0.32, 0.3, 0.28)},
+          uSunColor: {value: new THREE.Color(1, 0.98, 0.94)},
+          uLightDir: {value: new THREE.Vector3(0, 1, 0)},
+          uIsNight: {value: 0.0},
+        },
+        vertexShader:
+          'varying vec3 vDir; void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        fragmentShader:
+          'uniform vec3 uZenithColor, uHorizonColor, uGroundColor, uSunColor, uLightDir; uniform float uIsNight; varying vec3 vDir; void main(){ vec3 d = normalize(vDir); vec3 col; if (d.y < 0.0) { float g = smoothstep(0.0, 0.25, -d.y); col = mix(uHorizonColor, uGroundColor, g); } else { float zt = pow(clamp(d.y, 0.0, 1.0), 0.55); vec3 base = mix(uHorizonColor, uZenithColor, zt); float sd = dot(d, normalize(uLightDir)); float cd = max(0.0, sd); float halo = pow(cd, mix(14.0, 24.0, uIsNight)) * mix(0.45, 0.25, uIsNight); float disc = smoothstep(0.9992, 0.99985, sd) * mix(4.5, 1.2, uIsNight); col = base + uSunColor * (halo + disc); } gl_FragColor = vec4(col, 1.0); #include <tonemapping_fragment>\n#include <colorspace_fragment>\n}',
+        side: THREE.BackSide,
+        depthWrite: false,
+        depthTest: false,
+      });
+    }
+    if (!this.daylightSkyDome) {
+      this.daylightSkyDome = new THREE.Mesh(
+        new THREE.SphereGeometry(50, 24, 16),
+        this.daylightSkyMat,
+      );
+      this.daylightSkyDome.name = '__three_live_daylight_sky__';
+      this.daylightSkyDome.renderOrder = -1000;
+      this.daylightSkyDome.frustumCulled = false;
+    }
+    return this.daylightSkyMat;
+  }
+
+  private scheduleDaylightPmremBake(): void {
+    if (this.destroyed || this.customEnvTarget || !this.pmremGenerator) return;
+    if (this.daylightPmremTimer !== null) {
+      clearTimeout(this.daylightPmremTimer);
+    }
+    const bake = () => {
+      this.daylightPmremTimer = null;
+      if (
+        this.destroyed ||
+        this.timeOfDay === null ||
+        this.customEnvTarget ||
+        !this.pmremGenerator ||
+        !this.daylightSkyDome ||
+        !this.daylightSkyMat
+      ) {
+        return;
+      }
+      try {
+        const skyScene = new THREE.Scene();
+        const skyMesh = new THREE.Mesh(
+          this.daylightSkyDome.geometry,
+          this.daylightSkyMat,
+        );
+        skyScene.add(skyMesh);
+        const nextEnv = this.pmremGenerator.fromScene(skyScene, 0.04);
+        this.daylightEnvTarget?.dispose();
+        this.daylightEnvTarget = nextEnv;
+        this.scene.environment = nextEnv.texture;
+        this.environmentTexture = nextEnv.texture;
+      } catch {
+        // Headless/mock WebGL contexts may not support PMREMGenerator.
+      }
+    };
+    if (!this.daylightEnvTarget) {
+      bake();
+    } else {
+      this.daylightPmremTimer = setTimeout(bake, 120);
+    }
+  }
+
   private applyDaylight(): void {
     if (this.timeOfDay === null) {
       this.daylightGroup.visible = false;
+      if (this.daylightSkyDome) {
+        this.daylightSkyDome.visible = false;
+        this.daylightGroup.remove(this.daylightSkyDome);
+      }
       this.studioLights.visible = !this.hasSceneLights;
       this.scene.environmentIntensity = 1;
+      if (this.daylightPmremTimer !== null) {
+        clearTimeout(this.daylightPmremTimer);
+        this.daylightPmremTimer = null;
+      }
+      if (!this.customEnvTarget) {
+        this.scene.environment = this.defaultEnvTarget?.texture ?? null;
+        this.environmentTexture = this.scene.environment;
+      }
       if (!this.customSkyboxTexture) {
         this.scene.background = null;
       }
@@ -2988,15 +3092,54 @@ export class ThreeJsView implements WebSceneRenderer {
     this.daylightHemi.intensity = 0.9 * state.ambientIntensity;
     this.scene.environmentIntensity = state.ambientIntensity;
 
+    const skyMat = this.ensureDaylightSkyDome();
+    const u = skyMat.uniforms;
+    (u['uZenithColor'].value as THREE.Color).setRGB(
+      state.skyZenithColor[0],
+      state.skyZenithColor[1],
+      state.skyZenithColor[2],
+    );
+    (u['uHorizonColor'].value as THREE.Color).setRGB(
+      state.skyHorizonColor[0],
+      state.skyHorizonColor[1],
+      state.skyHorizonColor[2],
+    );
+    (u['uGroundColor'].value as THREE.Color).setRGB(
+      state.groundColor[0],
+      state.groundColor[1],
+      state.groundColor[2],
+    );
+    (u['uSunColor'].value as THREE.Color).setRGB(
+      state.sunColor[0],
+      state.sunColor[1],
+      state.sunColor[2],
+    );
+    (u['uLightDir'].value as THREE.Vector3).set(
+      state.lightDirection[0],
+      state.lightDirection[1],
+      state.lightDirection[2],
+    );
+    u['uIsNight'].value = state.isNight ? 1.0 : 0.0;
+
     if (!this.customSkyboxTexture) {
-      // Blend zenith and horizon for a clean sky backdrop matching solar elevation.
+      // Render procedural sky dome gradient + sun disc, with blended color as fallback.
+      if (this.daylightSkyDome) {
+        if (this.daylightSkyDome.parent !== this.daylightGroup) {
+          this.daylightGroup.add(this.daylightSkyDome);
+        }
+        this.daylightSkyDome.visible = true;
+      }
       this.daylightBgColor.setRGB(
         state.skyZenithColor[0] * 0.45 + state.skyHorizonColor[0] * 0.55,
         state.skyZenithColor[1] * 0.45 + state.skyHorizonColor[1] * 0.55,
         state.skyZenithColor[2] * 0.45 + state.skyHorizonColor[2] * 0.55,
       );
       this.scene.background = this.daylightBgColor;
+    } else if (this.daylightSkyDome) {
+      this.daylightSkyDome.visible = false;
+      this.daylightGroup.remove(this.daylightSkyDome);
     }
+    this.scheduleDaylightPmremBake();
 
     const meshByName = new Map<string, THREE.Mesh>();
     for (const m of this.meshObjects) {
@@ -3098,8 +3241,14 @@ export class ThreeJsView implements WebSceneRenderer {
     if (!src) {
       this.customEnvTarget?.dispose();
       this.customEnvTarget = null;
-      this.scene.environment = this.defaultEnvTarget?.texture ?? null;
+      this.scene.environment =
+        this.timeOfDay !== null && this.daylightEnvTarget
+          ? this.daylightEnvTarget.texture
+          : (this.defaultEnvTarget?.texture ?? null);
       this.environmentTexture = this.scene.environment;
+      if (this.timeOfDay !== null && !this.daylightEnvTarget) {
+        this.scheduleDaylightPmremBake();
+      }
       this.render();
       return;
     }
@@ -3140,6 +3289,18 @@ export class ThreeJsView implements WebSceneRenderer {
     if (!src) {
       this.customSkyboxTexture?.dispose();
       this.customSkyboxTexture = null;
+      if (this.timeOfDay !== null) {
+        this.ensureDaylightSkyDome();
+        if (this.daylightSkyDome) {
+          if (this.daylightSkyDome.parent !== this.daylightGroup) {
+            this.daylightGroup.add(this.daylightSkyDome);
+          }
+          this.daylightSkyDome.visible = true;
+        }
+      } else if (this.daylightSkyDome) {
+        this.daylightSkyDome.visible = false;
+        this.daylightGroup.remove(this.daylightSkyDome);
+      }
       this.scene.background =
         this.timeOfDay !== null ? this.daylightBgColor : null;
       this.skyboxTexture = null;
@@ -3166,6 +3327,10 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     this.customSkyboxTexture?.dispose();
     this.customSkyboxTexture = tex;
+    if (this.daylightSkyDome) {
+      this.daylightSkyDome.visible = false;
+      this.daylightGroup.remove(this.daylightSkyDome);
+    }
     this.scene.background = tex;
     this.skyboxTexture = tex;
     this.render();
