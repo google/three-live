@@ -17,11 +17,9 @@
 package com.google.threelive
 
 import kotlin.math.roundToInt
-import org.json.JSONArray
-import org.json.JSONObject
 
 /**
- * Phase N4 Semantic Scene Document on Android.
+ * Phase N4 Semantic Scene Document on Android (pure Kotlin using [MiniJson], zero `org.json`).
  *
  * Implements the shared JSON host API (`get`, `find`, `describeType`, `listTypes`,
  * `apply`, `undo`, `redo`, `serialize`, `load`, `toScript`) with atomic transactions,
@@ -53,7 +51,7 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
 
   private var revision: Int = 0
   private var lightingStale: Boolean = false
-  private var nodes: MutableMap<String, JSONObject> = linkedMapOf()
+  private var nodes: MutableMap<String, MutableMap<String, Any?>> = linkedMapOf()
   private val registry: MutableMap<String, TypeDefinition> = linkedMapOf()
   private val undoStack: ArrayDeque<String> = ArrayDeque()
   private val redoStack: ArrayDeque<String> = ArrayDeque()
@@ -103,119 +101,127 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
   val currentRevision: Int
     get() = revision
 
+  private fun deepCopyMap(m: Map<String, Any?>): MutableMap<String, Any?> {
+    val parsed = MiniJson.parseObjectOrNull(MiniJson.stringify(m)) ?: emptyMap()
+    return linkedMapOf<String, Any?>().apply { putAll(parsed) }
+  }
+
   /** Executes one JSON host call and returns the JSON response string. */
   fun call(requestJson: String): String {
-    val req = try {
-      JSONObject(requestJson)
-    } catch (e: Exception) {
-      return JSONObject().put("ok", false).put("error", "Invalid JSON: ${e.message}").toString()
-    }
-    return when (val op = req.optString("op", "")) {
+    val req = MiniJson.parseObjectOrNull(requestJson)
+      ?: return MiniJson.stringify(mapOf("ok" to false, "error" to "Invalid JSON"))
+    return when (val op = req["op"] as? String ?: "") {
       "get" -> {
-        val id = if (req.has("id") && !req.isNull("id")) req.getString("id") else null
-        val res: Any = if (id != null) nodes[id]?.let { JSONObject(it.toString()) } ?: JSONObject.NULL else currentDocumentJson()
-        JSONObject().put("ok", true).put("result", res).toString()
+        val id = req["id"] as? String
+        val res: Any? = if (id != null) nodes[id]?.let { deepCopyMap(it) } else currentDocumentMap()
+        MiniJson.stringify(mapOf("ok" to true, "result" to res))
       }
       "find" -> {
-        val ty = if (req.has("type") && !req.isNull("type")) req.getString("type") else null
-        val layer = if (req.has("layer") && !req.isNull("layer")) req.getString("layer") else null
-        val arr = JSONArray()
+        val ty = req["type"] as? String
+        val layer = req["layer"] as? String
+        val out = mutableListOf<Map<String, Any?>>()
         for (id in nodes.keys.sorted()) {
           val n = nodes[id]!!
-          if (ty != null && n.optString("type") != ty) continue
-          if (layer != null && n.optString("layer") != layer) continue
-          arr.put(JSONObject(n.toString()))
+          if (ty != null && n["type"] != ty) continue
+          if (layer != null && n["layer"] != layer) continue
+          out.add(deepCopyMap(n))
         }
-        JSONObject().put("ok", true).put("result", arr).toString()
+        MiniJson.stringify(mapOf("ok" to true, "result" to out))
       }
-      "listTypes" -> {
-        val arr = JSONArray()
-        for (k in registry.keys.sorted()) arr.put(k)
-        JSONObject().put("ok", true).put("result", arr).toString()
-      }
+      "listTypes" -> MiniJson.stringify(mapOf("ok" to true, "result" to registry.keys.sorted()))
       "describeType" -> {
-        val def = registry[req.optString("type", "")]
+        val def = registry[req["type"] as? String ?: ""]
         if (def == null) {
-          JSONObject().put("ok", true).put("result", JSONObject.NULL).toString()
+          MiniJson.stringify(mapOf("ok" to true, "result" to null))
         } else {
-          val fieldsArr = JSONArray()
-          for (f in def.fields) {
-            val fo = JSONObject().put("name", f.name).put("kind", f.kind).put("default", f.defaultValue)
-            f.min?.let { fo.put("min", it) }
-            f.max?.let { fo.put("max", it) }
-            f.unit?.let { fo.put("unit", it) }
-            fieldsArr.put(fo)
+          val fieldsList = def.fields.map { f ->
+            linkedMapOf<String, Any?>("name" to f.name, "kind" to f.kind, "default" to f.defaultValue).apply {
+              f.min?.let { put("min", it) }
+              f.max?.let { put("max", it) }
+              f.unit?.let { put("unit", it) }
+            }
           }
-          val out = JSONObject()
-            .put("type", def.type)
-            .put("typeVersion", def.typeVersion)
-            .put("description", def.description)
-            .put("fields", fieldsArr)
-          JSONObject().put("ok", true).put("result", out).toString()
+          MiniJson.stringify(
+            mapOf(
+              "ok" to true,
+              "result" to mapOf(
+                "type" to def.type,
+                "typeVersion" to def.typeVersion,
+                "description" to def.description,
+                "fields" to fieldsList,
+              ),
+            )
+          )
         }
       }
-      "apply" -> applyJson(req).toString()
+      "apply" -> MiniJson.stringify(applyMap(req))
       "undo" -> {
         if (undoStack.isEmpty()) {
-          JSONObject().put("ok", false).put("code", "NOT_FOUND").put("error", "Nothing to undo").toString()
+          MiniJson.stringify(mapOf("ok" to false, "code" to "NOT_FOUND", "error" to "Nothing to undo"))
         } else {
-          redoStack.addLast(currentDocumentJson().toString())
-          restoreFrom(JSONObject(undoStack.removeLast()))
-          JSONObject()
-            .put("ok", true)
-            .put("revision", revision)
-            .put("lightingStale", lightingStale)
-            .put("changedIds", JSONArray(nodes.keys.sorted()))
-            .toString()
+          redoStack.addLast(MiniJson.stringify(currentDocumentMap()))
+          val prev = MiniJson.parseObjectOrNull(undoStack.removeLast()) ?: emptyMap()
+          restoreFrom(prev)
+          MiniJson.stringify(
+            mapOf(
+              "ok" to true,
+              "revision" to revision,
+              "lightingStale" to lightingStale,
+              "changedIds" to nodes.keys.sorted(),
+            )
+          )
         }
       }
       "redo" -> {
         if (redoStack.isEmpty()) {
-          JSONObject().put("ok", false).put("code", "NOT_FOUND").put("error", "Nothing to redo").toString()
+          MiniJson.stringify(mapOf("ok" to false, "code" to "NOT_FOUND", "error" to "Nothing to redo"))
         } else {
-          undoStack.addLast(currentDocumentJson().toString())
-          restoreFrom(JSONObject(redoStack.removeLast()))
-          JSONObject()
-            .put("ok", true)
-            .put("revision", revision)
-            .put("lightingStale", lightingStale)
-            .put("changedIds", JSONArray(nodes.keys.sorted()))
-            .toString()
+          undoStack.addLast(MiniJson.stringify(currentDocumentMap()))
+          val next = MiniJson.parseObjectOrNull(redoStack.removeLast()) ?: emptyMap()
+          restoreFrom(next)
+          MiniJson.stringify(
+            mapOf(
+              "ok" to true,
+              "revision" to revision,
+              "lightingStale" to lightingStale,
+              "changedIds" to nodes.keys.sorted(),
+            )
+          )
         }
       }
-      "serialize" -> JSONObject().put("ok", true).put("json", currentDocumentJson().toString()).toString()
+      "serialize" -> MiniJson.stringify(mapOf("ok" to true, "json" to MiniJson.stringify(currentDocumentMap())))
       "load" -> {
-        val parsed = try {
-          JSONObject(req.optString("json", ""))
-        } catch (e: Exception) {
-          return JSONObject().put("ok", false).put("code", "VALIDATION_ERROR").put("error", "Invalid JSON").toString()
+        val raw = req["json"] as? String ?: ""
+        val parsed = MiniJson.parseObjectOrNull(raw)
+          ?: return MiniJson.stringify(mapOf("ok" to false, "code" to "VALIDATION_ERROR", "error" to "Invalid JSON"))
+        val sv = (parsed["schemaVersion"] as? Number)?.toInt() ?: -1
+        val rawNodes = MiniJson.asMap(parsed["nodes"])
+        if (sv != 1 || rawNodes == null) {
+          return MiniJson.stringify(mapOf("ok" to false, "code" to "VALIDATION_ERROR", "error" to "Unsupported schemaVersion"))
         }
-        if (parsed.optInt("schemaVersion", -1) != 1 || !parsed.has("nodes")) {
-          return JSONObject().put("ok", false).put("code", "VALIDATION_ERROR").put("error", "Unsupported schemaVersion").toString()
+        val loaded = linkedMapOf<String, MutableMap<String, Any?>>()
+        for ((k, v) in rawNodes) {
+          val nm = MiniJson.asMap(v) ?: continue
+          loaded[k] = deepCopyMap(nm)
         }
-        val loadedNodes = linkedMapOf<String, JSONObject>()
-        val nObj = parsed.getJSONObject("nodes")
-        val keys = nObj.keys()
-        while (keys.hasNext()) {
-          val k = keys.next()
-          loadedNodes[k] = JSONObject(nObj.getJSONObject(k).toString())
-        }
-        val err = checkAcyclic(loadedNodes)
+        val err = checkAcyclic(loaded)
         if (err != null) {
-          return JSONObject().put("ok", false).put("code", err.first).put("error", err.second).toString()
+          return MiniJson.stringify(mapOf("ok" to false, "code" to err.first, "error" to err.second))
         }
         undoStack.clear()
         redoStack.clear()
         restoreFrom(parsed)
-        JSONObject()
-          .put("ok", true)
-          .put("revision", revision)
-          .put("lightingStale", lightingStale)
-          .put("changedIds", JSONArray(nodes.keys.sorted()))
-          .toString()
+        MiniJson.stringify(
+          mapOf(
+            "ok" to true,
+            "revision" to revision,
+            "lightingStale" to lightingStale,
+            "changedIds" to nodes.keys.sorted(),
+          )
+        )
       }
-      "toScript" -> JSONObject().put("ok", true).put("script", toScript()).toString()
-      else -> JSONObject().put("ok", false).put("error", "Unknown semantic document op \"$op\"").toString()
+      "toScript" -> MiniJson.stringify(mapOf("ok" to true, "script" to toScript()))
+      else -> MiniJson.stringify(mapOf("ok" to false, "error" to "Unknown semantic document op \"$op\""))
     }
   }
 
@@ -228,50 +234,52 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
     for (id in ordered) {
       val n = nodes[id] ?: continue
       val v = vars[id] ?: continue
-      val ty = n.optString("type", "")
-      val props = n.optJSONObject("props") ?: JSONObject()
-      val mat = n.optJSONObject("material") ?: JSONObject()
-      val color = mat.optInt("color", 0x94a3b8)
-      val rough = mat.optDouble("roughness", 0.5)
-      val metal = mat.optDouble("metalness", 0.1)
+      val ty = n["type"] as? String ?: ""
+      val props = MiniJson.asMap(n["props"]) ?: emptyMap()
+      val mat = MiniJson.asMap(n["material"]) ?: emptyMap()
+      val color = (mat["color"] as? Number)?.toInt() ?: 0x94a3b8
+      val rough = (mat["roughness"] as? Number)?.toDouble() ?: 0.5
+      val metal = (mat["metalness"] as? Number)?.toDouble() ?: 0.1
 
       when (ty) {
         "core.box" -> {
-          val w = props.optDouble("width", 1.0)
-          val h = props.optDouble("height", 1.0)
-          val d = props.optDouble("depth", 1.0)
+          val w = (props["width"] as? Number)?.toDouble() ?: 1.0
+          val h = (props["height"] as? Number)?.toDouble() ?: 1.0
+          val d = (props["depth"] as? Number)?.toDouble() ?: 1.0
           lines.add("const $v = new THREE.Mesh(new THREE.BoxGeometry($w, $h, $d), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
         }
         "core.cylinder" -> {
-          val rt = props.optDouble("radiusTop", 0.5)
-          val rb = props.optDouble("radiusBottom", 0.5)
-          val h = props.optDouble("height", 1.0)
-          val segs = props.optInt("radialSegments", 24)
+          val rt = (props["radiusTop"] as? Number)?.toDouble() ?: 0.5
+          val rb = (props["radiusBottom"] as? Number)?.toDouble() ?: 0.5
+          val h = (props["height"] as? Number)?.toDouble() ?: 1.0
+          val segs = (props["radialSegments"] as? Number)?.toInt() ?: 24
           lines.add("const $v = new THREE.Mesh(new THREE.CylinderGeometry($rt, $rb, $h, $segs), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
         }
         else -> lines.add("const $v = new THREE.Group();")
       }
-      lines.add("$v.name = ${JSONObject.quote(id)};")
-      lines.add("$v.userData = Object.assign($v.userData || {}, {\"semanticId\": ${JSONObject.quote(id)}, \"semanticType\": ${JSONObject.quote(ty)}});")
-      val tr = n.optJSONObject("transform")
+      val qId = MiniJson.stringify(id)
+      val qTy = MiniJson.stringify(ty)
+      lines.add("$v.name = $qId;")
+      lines.add("$v.userData = Object.assign($v.userData || {}, {\"semanticId\": $qId, \"semanticType\": $qTy});")
+      val tr = MiniJson.asMap(n["transform"])
       if (tr != null) {
-        tr.optJSONArray("position")?.takeIf { it.length() == 3 }?.let {
-          lines.add("$v.position.set(${it.getDouble(0)}, ${it.getDouble(1)}, ${it.getDouble(2)});")
+        MiniJson.asList(tr["position"])?.takeIf { it.size == 3 }?.let {
+          lines.add("$v.position.set(${(it[0] as Number).toDouble()}, ${(it[1] as Number).toDouble()}, ${(it[2] as Number).toDouble()});")
         }
-        tr.optJSONArray("rotation")?.takeIf { it.length() == 3 }?.let {
-          lines.add("$v.rotation.set(${it.getDouble(0)}, ${it.getDouble(1)}, ${it.getDouble(2)});")
+        MiniJson.asList(tr["rotation"])?.takeIf { it.size == 3 }?.let {
+          lines.add("$v.rotation.set(${(it[0] as Number).toDouble()}, ${(it[1] as Number).toDouble()}, ${(it[2] as Number).toDouble()});")
         }
-        tr.optJSONArray("scale")?.takeIf { it.length() == 3 }?.let {
-          lines.add("$v.scale.set(${it.getDouble(0)}, ${it.getDouble(1)}, ${it.getDouble(2)});")
+        MiniJson.asList(tr["scale"])?.takeIf { it.size == 3 }?.let {
+          lines.add("$v.scale.set(${(it[0] as Number).toDouble()}, ${(it[1] as Number).toDouble()}, ${(it[2] as Number).toDouble()});")
         }
       }
       var parentVar: String? = null
-      val rels = n.optJSONArray("relationships")
+      val rels = MiniJson.asList(n["relationships"])
       if (rels != null) {
-        for (i in 0 until rels.length()) {
-          val r = rels.getJSONObject(i)
-          if (r.optString("kind") == "containedBy") {
-            parentVar = vars[r.optString("targetId")]
+        for (item in rels) {
+          val r = MiniJson.asMap(item) ?: continue
+          if (r["kind"] == "containedBy") {
+            parentVar = vars[r["targetId"] as? String]
             break
           }
         }
@@ -281,156 +289,152 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
     return lines.joinToString("\n")
   }
 
-  private fun applyJson(req: JSONObject): JSONObject {
-    if (req.has("baseRevision") && !req.isNull("baseRevision")) {
-      val base = req.getInt("baseRevision")
-      if (base != revision) {
-        return JSONObject()
-          .put("ok", false)
-          .put("revision", revision)
-          .put("code", "CONFLICT")
-          .put("error", "Stale baseRevision $base (current revision is $revision)")
-      }
+  private fun applyMap(req: Map<String, Any?>): Map<String, Any?> {
+    val baseNum = req["baseRevision"] as? Number
+    if (baseNum != null && baseNum.toInt() != revision) {
+      return mapOf(
+        "ok" to false,
+        "revision" to revision,
+        "code" to "CONFLICT",
+        "error" to "Stale baseRevision ${baseNum.toInt()} (current revision is $revision)",
+      )
     }
-    val ops = req.optJSONArray("ops")
-    if (ops == null || ops.length() == 0) {
-      return JSONObject().put("ok", false).put("revision", revision).put("code", "VALIDATION_ERROR").put("error", "apply requires non-empty ops array")
+    val ops = MiniJson.asList(req["ops"])
+    if (ops.isNullOrEmpty()) {
+      return mapOf("ok" to false, "revision" to revision, "code" to "VALIDATION_ERROR", "error" to "apply requires non-empty ops array")
     }
 
-    val candidate = linkedMapOf<String, JSONObject>()
-    for ((k, v) in nodes) candidate[k] = JSONObject(v.toString())
+    val candidate = linkedMapOf<String, MutableMap<String, Any?>>()
+    for ((k, v) in nodes) candidate[k] = deepCopyMap(v)
     val changed = sortedSetOf<String>()
 
-    for (i in 0 until ops.length()) {
-      val op = ops.getJSONObject(i)
-      when (val kind = op.optString("op", "")) {
+    for (rawOp in ops) {
+      val op = MiniJson.asMap(rawOp)
+        ?: return mapOf("ok" to false, "code" to "VALIDATION_ERROR", "error" to "Invalid op object")
+      when (val kind = op["op"] as? String ?: "") {
         "addNode" -> {
-          val n = op.optJSONObject("node")
-            ?: return JSONObject().put("ok", false).put("code", "VALIDATION_ERROR").put("error", "addNode missing node")
-          val id = n.optString("id", "")
-          if (id.isEmpty()) return JSONObject().put("ok", false).put("code", "VALIDATION_ERROR").put("error", "addNode requires non-empty id")
-          if (candidate.containsKey(id)) return JSONObject().put("ok", false).put("code", "VALIDATION_ERROR").put("error", "Duplicate node id \"$id\"")
-          if (candidate.size >= MAX_NODES) return JSONObject().put("ok", false).put("code", "VALIDATION_ERROR").put("error", "Exceeded MAX_NODES")
-          val ty = n.optString("type", "")
-          val def = registry[ty] ?: return JSONObject().put("ok", false).put("code", "UNKNOWN_TYPE").put("error", "Unknown node type \"$ty\"")
-          val rawProps = n.optJSONObject("props") ?: JSONObject()
+          val n = MiniJson.asMap(op["node"])
+            ?: return mapOf("ok" to false, "code" to "VALIDATION_ERROR", "error" to "addNode missing node")
+          val id = n["id"] as? String ?: ""
+          if (id.isEmpty()) return mapOf("ok" to false, "code" to "VALIDATION_ERROR", "error" to "addNode requires non-empty id")
+          if (candidate.containsKey(id)) return mapOf("ok" to false, "code" to "VALIDATION_ERROR", "error" to "Duplicate node id \"$id\"")
+          if (candidate.size >= MAX_NODES) return mapOf("ok" to false, "code" to "VALIDATION_ERROR", "error" to "Exceeded MAX_NODES")
+          val ty = n["type"] as? String ?: ""
+          val def = registry[ty] ?: return mapOf("ok" to false, "code" to "UNKNOWN_TYPE", "error" to "Unknown node type \"$ty\"")
+          val rawProps = MiniJson.asMap(n["props"]) ?: emptyMap()
           val (props, err) = validateProps(def, rawProps)
           if (err != null || props == null) {
-            return JSONObject().put("ok", false).put("code", "VALIDATION_ERROR").put("error", err ?: "Invalid props")
+            return mapOf("ok" to false, "code" to "VALIDATION_ERROR", "error" to (err ?: "Invalid props"))
           }
-          val stored = JSONObject()
-            .put("id", id)
-            .put("type", def.type)
-            .put("typeVersion", def.typeVersion)
-            .put("props", props)
-          if (n.has("transform")) stored.put("transform", n.get("transform"))
-          if (n.has("relationships")) stored.put("relationships", n.get("relationships"))
-          if (n.has("material")) stored.put("material", n.get("material"))
-          if (n.has("layer")) stored.put("layer", n.get("layer"))
+          val stored = linkedMapOf<String, Any?>(
+            "id" to id,
+            "type" to def.type,
+            "typeVersion" to def.typeVersion,
+            "props" to props,
+          )
+          n["transform"]?.let { stored["transform"] = it }
+          n["relationships"]?.let { stored["relationships"] = it }
+          n["material"]?.let { stored["material"] = it }
+          n["layer"]?.let { stored["layer"] = it }
           candidate[id] = stored
           changed.add(id)
         }
         "updateProps" -> {
-          val id = op.optString("id", "")
-          val existing = candidate[id] ?: return JSONObject().put("ok", false).put("code", "NOT_FOUND").put("error", "Unknown node id \"$id\"")
-          val def = registry[existing.optString("type", "")] ?: return JSONObject().put("ok", false).put("code", "UNKNOWN_TYPE").put("error", "Unknown type")
-          val merged = JSONObject(existing.getJSONObject("props").toString())
-          val patch = op.optJSONObject("props")
-          if (patch != null) {
-            val pk = patch.keys()
-            while (pk.hasNext()) {
-              val k = pk.next()
-              merged.put(k, patch.get(k))
-            }
+          val id = op["id"] as? String ?: ""
+          val existing = candidate[id] ?: return mapOf("ok" to false, "code" to "NOT_FOUND", "error" to "Unknown node id \"$id\"")
+          val def = registry[existing["type"] as? String ?: ""]
+            ?: return mapOf("ok" to false, "code" to "UNKNOWN_TYPE", "error" to "Unknown type")
+          val merged = linkedMapOf<String, Any?>().apply {
+            MiniJson.asMap(existing["props"])?.let { putAll(it) }
+            MiniJson.asMap(op["props"])?.let { putAll(it) }
           }
           val (props, err) = validateProps(def, merged)
           if (err != null || props == null) {
-            return JSONObject().put("ok", false).put("code", "VALIDATION_ERROR").put("error", err ?: "Invalid props")
+            return mapOf("ok" to false, "code" to "VALIDATION_ERROR", "error" to (err ?: "Invalid props"))
           }
-          existing.put("props", props)
+          existing["props"] = props
           changed.add(id)
         }
         "setTransform" -> {
-          val id = op.optString("id", "")
-          val existing = candidate[id] ?: return JSONObject().put("ok", false).put("code", "NOT_FOUND").put("error", "Unknown node id \"$id\"")
-          existing.put("transform", op.get("transform"))
+          val id = op["id"] as? String ?: ""
+          val existing = candidate[id] ?: return mapOf("ok" to false, "code" to "NOT_FOUND", "error" to "Unknown node id \"$id\"")
+          existing["transform"] = op["transform"]
           changed.add(id)
         }
         "setRelationships" -> {
-          val id = op.optString("id", "")
-          val existing = candidate[id] ?: return JSONObject().put("ok", false).put("code", "NOT_FOUND").put("error", "Unknown node id \"$id\"")
-          existing.put("relationships", op.get("relationships"))
+          val id = op["id"] as? String ?: ""
+          val existing = candidate[id] ?: return mapOf("ok" to false, "code" to "NOT_FOUND", "error" to "Unknown node id \"$id\"")
+          existing["relationships"] = op["relationships"]
           changed.add(id)
         }
         "removeNode" -> {
-          val id = op.optString("id", "")
+          val id = op["id"] as? String ?: ""
           if (candidate.remove(id) == null) {
-            return JSONObject().put("ok", false).put("code", "NOT_FOUND").put("error", "Unknown node id \"$id\"")
+            return mapOf("ok" to false, "code" to "NOT_FOUND", "error" to "Unknown node id \"$id\"")
           }
           changed.add(id)
         }
-        else -> return JSONObject().put("ok", false).put("code", "VALIDATION_ERROR").put("error", "Unsupported op \"$kind\"")
+        else -> return mapOf("ok" to false, "code" to "VALIDATION_ERROR", "error" to "Unsupported op \"$kind\"")
       }
     }
 
     val graphErr = checkAcyclic(candidate)
     if (graphErr != null) {
-      return JSONObject().put("ok", false).put("revision", revision).put("code", graphErr.first).put("error", graphErr.second)
+      return mapOf("ok" to false, "revision" to revision, "code" to graphErr.first, "error" to graphErr.second)
     }
 
-    undoStack.addLast(currentDocumentJson().toString())
+    undoStack.addLast(MiniJson.stringify(currentDocumentMap()))
     if (undoStack.size > MAX_UNDO_DEPTH) undoStack.removeFirst()
     redoStack.clear()
     nodes = candidate
     revision += 1
     lightingStale = true
-    return JSONObject()
-      .put("ok", true)
-      .put("revision", revision)
-      .put("lightingStale", true)
-      .put("changedIds", JSONArray(changed.toList()))
+    return mapOf(
+      "ok" to true,
+      "revision" to revision,
+      "lightingStale" to true,
+      "changedIds" to changed.toList(),
+    )
   }
 
-  private fun validateProps(def: TypeDefinition, raw: JSONObject): Pair<JSONObject?, String?> {
+  private fun validateProps(def: TypeDefinition, raw: Map<String, Any?>): Pair<Map<String, Any?>?, String?> {
     val allowed = def.fields.map { it.name }.toSet()
-    val rk = raw.keys()
-    while (rk.hasNext()) {
-      val k = rk.next()
+    for (k in raw.keys) {
       if (!allowed.contains(k)) return null to "Unknown property \"$k\" for type \"${def.type}\""
     }
-    val out = JSONObject()
+    val out = linkedMapOf<String, Any?>()
     for (f in def.fields) {
-      if (!raw.has(f.name) || raw.isNull(f.name)) {
-        out.put(f.name, f.defaultValue)
+      val rawVal = raw[f.name]
+      if (rawVal == null) {
+        out[f.name] = f.defaultValue
         continue
       }
       if (f.kind == "number" || f.kind == "integer") {
-        val rawVal = raw.get(f.name)
         if (rawVal !is Number) return null to "Property \"${f.name}\" must be ${f.kind}"
         val num = rawVal.toDouble()
         if (!num.isFinite()) return null to "Property \"${f.name}\" must be finite"
         val v = if (f.kind == "integer") num.roundToInt().toDouble() else num
         if (f.min != null && v < f.min) return null to "Property \"${f.name}\" ($v) below min ${f.min}"
         if (f.max != null && v > f.max) return null to "Property \"${f.name}\" ($v) above max ${f.max}"
-        out.put(f.name, if (f.kind == "integer") v.toInt() else v)
+        out[f.name] = if (f.kind == "integer") v.toInt() else v
       } else {
-        out.put(f.name, raw.get(f.name))
+        out[f.name] = rawVal
       }
     }
     return out to null
   }
 
-  private fun checkAcyclic(candidate: Map<String, JSONObject>): Pair<String, String>? {
+  private fun checkAcyclic(candidate: Map<String, Map<String, Any?>>): Pair<String, String>? {
     val state = mutableMapOf<String, Int>()
     fun dfs(id: String): Pair<String, String>? {
       state[id] = 1
-      val rels = candidate[id]?.optJSONArray("relationships")
+      val rels = MiniJson.asList(candidate[id]?.get("relationships"))
       if (rels != null) {
-        for (i in 0 until rels.length()) {
-          val r = rels.getJSONObject(i)
-          val kind = r.optString("kind", "")
+        for (item in rels) {
+          val r = MiniJson.asMap(item) ?: continue
+          val kind = r["kind"] as? String ?: ""
           if (kind == "associatedWith") continue
-          val target = r.optString("targetId", "")
+          val target = r["targetId"] as? String ?: ""
           if (!candidate.containsKey(target)) {
             return "VALIDATION_ERROR" to "Node \"$id\" references missing target \"$target\""
           }
@@ -454,17 +458,17 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
     return null
   }
 
-  private fun topologicalOrder(map: Map<String, JSONObject>): List<String> {
+  private fun topologicalOrder(map: Map<String, Map<String, Any?>>): List<String> {
     val visited = mutableSetOf<String>()
     val out = mutableListOf<String>()
     fun visit(id: String) {
       if (!visited.add(id)) return
-      val rels = map[id]?.optJSONArray("relationships")
+      val rels = MiniJson.asList(map[id]?.get("relationships"))
       if (rels != null) {
-        for (i in 0 until rels.length()) {
-          val r = rels.getJSONObject(i)
-          if (r.optString("kind") != "associatedWith") {
-            val t = r.optString("targetId", "")
+        for (item in rels) {
+          val r = MiniJson.asMap(item) ?: continue
+          if (r["kind"] != "associatedWith") {
+            val t = r["targetId"] as? String ?: ""
             if (map.containsKey(t)) visit(t)
           }
         }
@@ -475,29 +479,25 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
     return out
   }
 
-  private fun currentDocumentJson(): JSONObject {
-    val nObj = JSONObject()
-    for (k in nodes.keys.sorted()) nObj.put(k, JSONObject(nodes[k]!!.toString()))
-    return JSONObject()
-      .put("schemaVersion", 1)
-      .put("documentId", documentId)
-      .put("revision", revision)
-      .put("nodes", nObj)
-      .put("lightingStale", lightingStale)
+  private fun currentDocumentMap(): Map<String, Any?> {
+    val sortedNodes = linkedMapOf<String, Any?>()
+    for (k in nodes.keys.sorted()) sortedNodes[k] = deepCopyMap(nodes[k]!!)
+    return mapOf(
+      "schemaVersion" to 1,
+      "documentId" to documentId,
+      "revision" to revision,
+      "nodes" to sortedNodes,
+      "lightingStale" to lightingStale,
+    )
   }
 
-  private fun restoreFrom(obj: JSONObject) {
-    if (obj.has("documentId")) documentId = obj.getString("documentId")
-    revision = obj.optInt("revision", 0)
-    lightingStale = obj.optBoolean("lightingStale", false)
-    val next = linkedMapOf<String, JSONObject>()
-    val nObj = obj.optJSONObject("nodes")
-    if (nObj != null) {
-      val keys = nObj.keys()
-      while (keys.hasNext()) {
-        val k = keys.next()
-        next[k] = JSONObject(nObj.getJSONObject(k).toString())
-      }
+  private fun restoreFrom(obj: Map<String, Any?>) {
+    (obj["documentId"] as? String)?.let { documentId = it }
+    revision = (obj["revision"] as? Number)?.toInt() ?: 0
+    lightingStale = (obj["lightingStale"] as? Boolean) ?: false
+    val next = linkedMapOf<String, MutableMap<String, Any?>>()
+    MiniJson.asMap(obj["nodes"])?.forEach { (k, v) ->
+      MiniJson.asMap(v)?.let { next[k] = deepCopyMap(it) }
     }
     nodes = next
   }

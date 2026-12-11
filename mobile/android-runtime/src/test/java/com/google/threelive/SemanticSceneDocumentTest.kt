@@ -16,7 +16,6 @@
 
 package com.google.threelive
 
-import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -25,11 +24,14 @@ import org.junit.Test
 /** Phase N4 cross-platform Semantic Scene Document tests on Android. */
 class SemanticSceneDocumentTest {
 
+  private fun parse(json: String): Map<String, Any?> =
+    requireNotNull(MiniJson.parseObjectOrNull(json)) { "Invalid JSON: $json" }
+
   @Test
   fun transactionsConflictCycleUndoRedoIsolationAndToScript() {
     val doc = SemanticSceneDocument("android_doc")
 
-    val r1 = JSONObject(
+    val r1 = parse(
       doc.call(
         """
         {
@@ -49,42 +51,45 @@ class SemanticSceneDocumentTest {
         """.trimIndent()
       )
     )
-    assertTrue(r1.getBoolean("ok"))
-    assertEquals(1, r1.getInt("revision"))
+    assertEquals(true, r1["ok"])
+    assertEquals(1, (r1["revision"] as Number).toInt())
     assertTrue(doc.ownsNode("box_1"))
 
     // Stale baseRevision rejected
-    val stale = JSONObject(
+    val stale = parse(
       doc.call("""{"op":"apply","baseRevision":0,"ops":[{"op":"updateProps","id":"box_1","props":{"width":2.0}}]}""")
     )
-    assertFalse(stale.getBoolean("ok"))
-    assertEquals("CONFLICT", stale.getString("code"))
+    assertEquals(false, stale["ok"])
+    assertEquals("CONFLICT", stale["code"])
 
     // Cycle rejected atomically
-    val cyc = JSONObject(
+    val cyc = parse(
       doc.call("""{"op":"apply","baseRevision":1,"ops":[{"op":"setRelationships","id":"root_grp","relationships":[{"kind":"containedBy","targetId":"box_1"}]}]}""")
     )
-    assertFalse(cyc.getBoolean("ok"))
-    assertEquals("CYCLE_ERROR", cyc.getString("code"))
+    assertEquals(false, cyc["ok"])
+    assertEquals("CYCLE_ERROR", cyc["code"])
 
     // Update, undo, redo
-    val upd = JSONObject(
+    val upd = parse(
       doc.call("""{"op":"apply","baseRevision":1,"ops":[{"op":"updateProps","id":"box_1","props":{"width":2.4}}]}""")
     )
-    assertTrue(upd.getBoolean("ok"))
-    assertTrue(JSONObject(doc.call("""{"op":"undo"}""")).getBoolean("ok"))
-    val afterUndo = JSONObject(doc.call("""{"op":"get","id":"box_1"}"""))
-    assertEquals(1.2, afterUndo.getJSONObject("result").getJSONObject("props").getDouble("width"), 1e-6)
-    assertTrue(JSONObject(doc.call("""{"op":"redo"}""")).getBoolean("ok"))
+    assertEquals(true, upd["ok"])
+    assertEquals(true, parse(doc.call("""{"op":"undo"}"""))["ok"])
+    val afterUndo = parse(doc.call("""{"op":"get","id":"box_1"}"""))
+    val undoProps = MiniJson.asMap(MiniJson.asMap(afterUndo["result"])!!["props"])!!
+    assertEquals(1.2, (undoProps["width"] as Number).toDouble(), 1e-6)
+    assertEquals(true, parse(doc.call("""{"op":"redo"}"""))["ok"])
 
     // Serialize -> load into isolated docB
-    val serJson = JSONObject(doc.call("""{"op":"serialize"}""")).getString("json")
+    val serJson = parse(doc.call("""{"op":"serialize"}"""))["json"] as String
     val docB = SemanticSceneDocument("android_doc_b")
-    val loadReq = JSONObject().put("op", "load").put("json", serJson).toString()
-    assertTrue(JSONObject(docB.call(loadReq)).getBoolean("ok"))
+    val loadReq = MiniJson.stringify(mapOf("op" to "load", "json" to serJson))
+    assertEquals(true, parse(docB.call(loadReq))["ok"])
     docB.call("""{"op":"apply","ops":[{"op":"updateProps","id":"box_1","props":{"width":5.0}}]}""")
-    val docAGet = JSONObject(doc.call("""{"op":"get","id":"box_1"}"""))
-    assertEquals(2.4, docAGet.getJSONObject("result").getJSONObject("props").getDouble("width"), 1e-6)
+    val docAGet = parse(doc.call("""{"op":"get","id":"box_1"}"""))
+    val docAProps = MiniJson.asMap(MiniJson.asMap(docAGet["result"])!!["props"])!!
+    assertEquals(2.4, (docAProps["width"] as Number).toDouble(), 1e-6)
+    assertFalse(doc.ownsNode("nonexistent"))
 
     // Deterministic script emission for full-rebuild compiler path
     val script = doc.toScript()
