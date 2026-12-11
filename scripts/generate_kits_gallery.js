@@ -214,7 +214,7 @@ function runChromeShard(chromeBin, tmpDir, shardIdx, shardSpecs) {
   ></three-live>
   <script id="gallery-report" type="application/json"></script>
   <script>
-  (() => {
+  (async () => {
     const specs = ${JSON.stringify(shardSpecs)};
     const el = document.getElementById('viewer');
     const W = 480;
@@ -251,7 +251,7 @@ function runChromeShard(chromeBin, tmpDir, shardIdx, shardSpecs) {
         const u8 = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
 
-        el.loadModel(u8);
+        await el.loadModel(u8);
         if (el.viewer) {
           el.viewer.autoRotate = false;
           el.viewer.setInitialCamera(
@@ -371,6 +371,7 @@ function runChromeShard(chromeBin, tmpDir, shardIdx, shardSpecs) {
           '--ignore-gpu-blocklist',
           '--force-device-scale-factor=2',
           '--window-size=600,500',
+          '--virtual-time-budget=12000',
           '--dump-dom',
           `file://${htmlPath}`,
         ],
