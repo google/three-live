@@ -261,6 +261,7 @@
     "test": "node scripts/build.js --test",
     "evals": "node evals/run_evals.ts",
     "bench:gpu": "node scripts/bench-gpu.mjs",
+    "test:pathtracer:e2e": "node scripts/test-pathtracer-e2e.mjs",
     "doctor": "make doctor",
     "build:rust": "make rust",
     "build:ios": "make ios",
