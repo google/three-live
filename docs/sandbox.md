@@ -138,11 +138,11 @@ scene.add(next.scene);
 Measured with real Three.js (serialize + transfer prep + hydrate, Node 24):
 0.5 ms vs 0.9 ms for a 5-mesh scene, and 2.9 ms vs 7.2 ms for 100 meshes.
 
-> [!NOTE]
-> The GLB exporter only writes `KHR_lights_punctual` when at least one light
-> casts shadows (otherwise `<three-live>` keeps its studio lighting).
-> `'structured'` always carries the script's lights, so `lights` can differ
-> between the two modes.
+Both modes describe the same scene, including lights: lights travel only as
+glTF `KHR_lights_punctual`. Three-Live writes those when at least one light in
+the script casts shadows (`light.castShadow = true`); until then, the script is
+treated as relying on the viewer's studio lighting and `generated.lights` is
+empty, so light the scene yourself (for example a Drei `<Environment>`).
 
 ## Security model
 

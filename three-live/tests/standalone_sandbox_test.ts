@@ -198,6 +198,7 @@ const INTERACTIVE_SCENE_SCRIPT = `
 
   const sun = new THREE.DirectionalLight(0xffffff, 2.0);
   sun.name = 'KeySun';
+  sun.castShadow = true;
   sun.position.set(4, 8, 5);
   scene.add(sun);
 
@@ -657,6 +658,49 @@ async function run() {
       g.Blob = saved.Blob;
       g.URL = saved.URL;
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // 9. Lights are identical across transfer modes (KHR_lights_punctual only)
+  // -------------------------------------------------------------------------
+  {
+    const unshadowed = `
+      scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));
+      const key = new THREE.DirectionalLight(0xffffff, 2);
+      key.position.set(3, 5, 2);
+      scene.add(key);
+      scene.add(new THREE.PointLight(0xffaa66, 4, 10));
+      scene.add(new THREE.AmbientLight(0x404040, 1));
+    `;
+    const shadowed = unshadowed.replace(
+      'scene.add(key);',
+      'key.castShadow = true; key.name = "Key"; scene.add(key);',
+    );
+    const describe = (h: any) =>
+      h.lights
+        .map((l: any) =>
+          [l.type, l.intensity.toFixed(3), l.position.toArray().map((v: number) => v.toFixed(3)).join(',')].join(':'),
+        )
+        .sort()
+        .join('|');
+    for (const code of [unshadowed, shadowed]) {
+      const s = await sandbox.compileToThree(code, THREE, {transfer: 'structured'});
+      const g = await sandbox.compileToThree(code, THREE, {transfer: 'glb'});
+      assert.equal(describe(s), describe(g));
+      assert.equal(s.stats.lightCount, g.stats.lightCount);
+      s.dispose();
+      g.dispose();
+    }
+    const none = await sandbox.compileToThree(unshadowed, THREE, {transfer: 'structured'});
+    assert.equal(none.lights.length, 0, 'no shadow light -> studio lighting, no KHR lights');
+    none.dispose();
+    const some = await sandbox.compileToThree(shadowed, THREE, {transfer: 'structured'});
+    // Both punctual lights are emitted once any light casts shadows; ambient
+    // has no KHR_lights_punctual equivalent.
+    assert.equal(some.lights.length, 2);
+    assert.ok(some.lights.some((l: any) => l instanceof THREE.DirectionalLight && l.castShadow));
+    assert.ok(some.lights.some((l: any) => l instanceof THREE.PointLight));
+    some.dispose();
   }
 
   sandbox.dispose();
