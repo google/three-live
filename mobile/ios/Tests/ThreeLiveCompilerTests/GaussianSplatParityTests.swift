@@ -67,7 +67,7 @@ final class GaussianSplatParityTests: XCTestCase {
     XCTAssertEqual(quads.positions.count, 8, "2 splats -> 8 quad vertices")
     XCTAssertEqual(quads.indices.count, 12, "2 splats -> 4 triangles (12 indices)")
     XCTAssertEqual(quads.uvs.count, 8)
-    XCTAssertEqual(quads.colors.count, 8)
+    XCTAssertEqual(quads.colors.count, 32, "8 vertices * 4 RGBA8 bytes")
 
     let staticGpu = SplatParser.buildStaticGpuSplatVertices(splat)
     XCTAssertEqual(staticGpu.positions.count, 8)
