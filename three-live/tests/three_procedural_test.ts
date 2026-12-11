@@ -851,8 +851,8 @@ function runProceduralTests(): void {
   const hemiClone = hemi.clone();
   assert(
     getAuthorWarnings().length === 0 &&
-      hemi.type === 'hemisphere' &&
-      hemiClone.type === 'hemisphere' &&
+      (hemi as any).isHemisphereLight === true &&
+      (hemiClone as any).isHemisphereLight === true &&
       Math.abs(hemiClone.groundColor.r - hemi.groundColor.r) < 1e-6 &&
       Math.abs(hemiClone.intensity - 1.4) < 1e-6,
     'HemisphereLight emits zero degraded-alias warnings and clone() preserves groundColor + intensity',

@@ -48,6 +48,9 @@ fn main() {
     println!("cargo:rerun-if-changed=../three-live/src/compiler-polyfills.ts");
     println!("cargo:rerun-if-changed=../three-live/src/ai-protocol.ts");
     println!("cargo:rerun-if-changed=../three-live/src/three-author.ts");
+    println!("cargo:rerun-if-changed=../three-live/src/three-headless.ts");
+    println!("cargo:rerun-if-changed=../three-live/src/three-diagnostics.ts");
+    println!("cargo:rerun-if-changed=../three-live/src/three-sandbox-wrappers.ts");
     println!("cargo:rerun-if-changed=../three-live/src/three-convert.ts");
     println!("cargo:rerun-if-changed=../three-live/src/three-view.ts");
     println!("cargo:rerun-if-changed=../three-live/src/xr-trait-schema.ts");
@@ -67,7 +70,13 @@ fn main() {
 
     let mut built_from_source = false;
     if entry_path.exists() {
-        if let Some(esbuild) = find_esbuild() {
+        let repo_root = Path::new(&manifest_dir).join("..");
+        let headless_path = repo_root.join("three-live/src/three-headless.ts");
+        let three_src_dir = env::var("THREE_SRC_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| repo_root.join("node_modules/three/src"));
+        let three_examples_dir = repo_root.join("node_modules/three/examples");
+        if let Some(esbuild) = find_esbuild(&repo_root) {
             let mut cmd = if esbuild.starts_with("npx ") {
                 let mut c = Command::new("npx");
                 c.arg("esbuild");
@@ -76,14 +85,19 @@ fn main() {
                 Command::new(&esbuild)
             };
 
-            let status = cmd
-                .arg(&entry_path)
+            cmd.arg(&entry_path)
                 .arg("--bundle")
                 .arg("--format=iife")
                 .arg("--global-name=ThreeEngine")
                 .arg("--preserve-symlinks")
                 .arg("--loader:.ts=ts")
                 .arg("--minify")
+                .arg(format!("--alias:three={}", headless_path.display()))
+                .arg(format!("--alias:three/src={}", three_src_dir.display()));
+            if three_examples_dir.exists() {
+                cmd.arg(format!("--alias:three/examples={}", three_examples_dir.display()));
+            }
+            let status = cmd
                 .arg("--define:IS_DEV=false")
                 .arg("--define:ENABLE_NATIVE_HOOKS=true")
                 .arg("--define:ENABLE_SERVER_EXTRACT=true")
@@ -129,7 +143,11 @@ fn main() {
     }
 }
 
-fn find_esbuild() -> Option<String> {
+fn find_esbuild(repo_root: &Path) -> Option<String> {
+    let local = repo_root.join("node_modules/.bin/esbuild");
+    if local.exists() {
+        return Some(local.display().to_string());
+    }
     if Command::new("esbuild").arg("--version").output().is_ok() {
         return Some("esbuild".to_string());
     }

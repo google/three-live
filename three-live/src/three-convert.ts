@@ -1901,7 +1901,7 @@ function serializeScene(
               variantWantsVertexColors ||
               !m ||
               m.vertexColors === true ||
-              (m.vertexColors !== false &&
+              (!(m as any)._vcExplicitFalse &&
                 !m.map &&
                 (!mc ||
                   ((mc.r ?? 1) >= 0.999 &&

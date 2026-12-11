@@ -54,12 +54,16 @@ export * from 'three/src/materials/Materials.js';
 // Lights
 export {AmbientLight} from 'three/src/lights/AmbientLight.js';
 export {DirectionalLight} from 'three/src/lights/DirectionalLight.js';
+export {DirectionalLightShadow} from 'three/src/lights/DirectionalLightShadow.js';
 export {HemisphereLight} from 'three/src/lights/HemisphereLight.js';
 export {Light} from 'three/src/lights/Light.js';
 export {LightProbe} from 'three/src/lights/LightProbe.js';
+export {LightShadow} from 'three/src/lights/LightShadow.js';
 export {PointLight} from 'three/src/lights/PointLight.js';
+export {PointLightShadow} from 'three/src/lights/PointLightShadow.js';
 export {RectAreaLight} from 'three/src/lights/RectAreaLight.js';
 export {SpotLight} from 'three/src/lights/SpotLight.js';
+export {SpotLightShadow} from 'three/src/lights/SpotLightShadow.js';
 
 // Cameras
 export {ArrayCamera} from 'three/src/cameras/ArrayCamera.js';

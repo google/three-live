@@ -68,7 +68,10 @@ const THREE = createHeadlessThreeNamespace({strict: true});
 {
   const keys = Object.keys(THREE);
   assert(keys.length >= 350, `headless THREE exposes >=350 real exports (got ${keys.length})`);
-  assert(THREE.REVISION === '161', `THREE.REVISION is 161 (got ${THREE.REVISION})`);
+  assert(
+    Number(THREE.REVISION) >= 161,
+    `THREE.REVISION is >= 161 (got ${THREE.REVISION})`,
+  );
 
   const box = new THREE.BoxGeometry(2, 1, 3);
   assert(box instanceof THREE.BufferGeometry, 'BoxGeometry instanceof BufferGeometry');

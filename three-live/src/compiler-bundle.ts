@@ -955,6 +955,93 @@ export function installSandboxHardening(
     }
   };
 
+  // Hardens Three.js class prototypes against prototype pollution while
+  // allowing constructors/instances to assign shadowed own properties (Three.js
+  // defines flags like `Vector3.prototype.isVector3 = true` AND assigns
+  // `this.isVector3 = true` in constructors, which throws TypeError if the
+  // prototype property is a non-writable data descriptor).
+  const instanceOverridableCallbacks = new Set<PropertyKey>([
+    '_onChangeCallback',
+    'onBeforeRender',
+    'onAfterRender',
+    'onBeforeShadow',
+    'onAfterShadow',
+    'onBeforeCompile',
+    'customProgramCacheKey',
+  ]);
+  const hardenedProtos = new WeakSet<object>();
+  // tslint:disable-next-line:no-any
+  const hardenThreeClass = (obj: any): void => {
+    if (!obj || (typeof obj !== 'function' && typeof obj !== 'object')) return;
+    if (typeof obj === 'function') {
+      try {
+        Object.freeze(obj);
+      } catch {}
+    }
+    let proto = obj.prototype;
+    while (
+      proto &&
+      proto !== Object.prototype &&
+      proto !== Function.prototype &&
+      !hardenedProtos.has(proto)
+    ) {
+      hardenedProtos.add(proto);
+      try {
+        for (const key of Reflect.ownKeys(proto)) {
+          const desc = Object.getOwnPropertyDescriptor(proto, key);
+          if (!desc || !desc.configurable) continue;
+          if ('value' in desc) {
+            if (
+              (typeof desc.value === 'function' &&
+                !instanceOverridableCallbacks.has(key)) ||
+              key === 'constructor'
+            ) {
+              Object.defineProperty(proto, key, {
+                value: desc.value,
+                writable: false,
+                enumerable: desc.enumerable,
+                configurable: false,
+              });
+            } else {
+              const protoRef = proto;
+              const initialVal = desc.value;
+              Object.defineProperty(proto, key, {
+                enumerable: desc.enumerable,
+                configurable: false,
+                get() {
+                  return initialVal;
+                },
+                set(v: unknown) {
+                  if (this === protoRef) {
+                    if (v === initialVal) return;
+                    throw new TypeError(
+                      `Cannot assign to read only property '${String(key)}' of prototype`,
+                    );
+                  }
+                  Object.defineProperty(this, key, {
+                    value: v,
+                    writable: true,
+                    enumerable: true,
+                    configurable: true,
+                  });
+                },
+              });
+            }
+          } else {
+            Object.defineProperty(proto, key, {
+              get: desc.get,
+              set: desc.set,
+              enumerable: desc.enumerable,
+              configurable: false,
+            });
+          }
+        }
+        Object.preventExtensions(proto);
+      } catch {}
+      proto = Object.getPrototypeOf(proto);
+    }
+  };
+
   const blockDynamicCode = () => {
     throw new EvalError(
       'Dynamic code evaluation is disabled in the Three-Live sandbox',
@@ -1213,20 +1300,17 @@ export function installSandboxHardening(
   const sharedRegistry = getSharedRegistry();
   if (typeof g['THREE'] === 'object' && g['THREE'] !== null) {
     for (const key of Object.keys(g['THREE'])) {
-      freezeObjAndProto(g['THREE'][key]);
+      hardenThreeClass(g['THREE'][key]);
     }
     const authNs = sharedRegistry.authorNamespace;
     if (authNs && typeof authNs === 'object') {
       for (const key of Object.keys(authNs)) {
-        freezeObjAndProto((authNs as Record<string, unknown>)[key]);
+        hardenThreeClass((authNs as Record<string, unknown>)[key]);
       }
       try {
         Object.freeze(authNs);
       } catch {}
     }
-    try {
-      Object.freeze(g['THREE']);
-    } catch {}
     try {
       Object.defineProperty(g, 'THREE', {
         value: g['THREE'],

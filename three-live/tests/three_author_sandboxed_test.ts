@@ -24,7 +24,6 @@ import {
   isAllowedSandboxEngineUrl,
   Mesh,
   MeshStandardMaterial,
-  noopProxy,
   parseSandboxKits,
   PerspectiveCamera,
   Scene,
@@ -103,18 +102,16 @@ async function runSandboxedAuthorTests() {
   }
   assert(!validThrew, 'Valid scene under quotas passes SceneQuotaValidator');
 
-  // 3. SceneQuotaValidator: Vertex Limit
+  // 3. SceneQuotaValidator: Vertex Limit (aggregate across meshes > 100,000)
   const vertexExcessScene = new Scene();
-  const excessiveGeo = new BufferGeometry();
-  // Create 100,001 vertices (each 3 floats)
-  const excessivePositions = new Float32Array(
-    (SECURITY_3D_MAX_VERTICES + 1) * 3,
-  );
-  excessiveGeo.setAttribute(
+  const halfVertsGeo = new BufferGeometry();
+  const halfVertCount = Math.floor(SECURITY_3D_MAX_VERTICES / 2) + 1;
+  halfVertsGeo.setAttribute(
     'position',
-    new Float32BufferAttribute(excessivePositions, 3),
+    new Float32BufferAttribute(new Float32Array(halfVertCount * 3), 3),
   );
-  vertexExcessScene.add(new Mesh(excessiveGeo, new MeshStandardMaterial()));
+  vertexExcessScene.add(new Mesh(halfVertsGeo, new MeshStandardMaterial()));
+  vertexExcessScene.add(new Mesh(halfVertsGeo, new MeshStandardMaterial()));
 
   let vertexThrew = false;
   let vertexErrMsg = '';
@@ -129,7 +126,7 @@ async function runSandboxedAuthorTests() {
     'Excessive vertex count (>100k) rejected',
   );
 
-  // 4. SceneQuotaValidator: Index Limit
+  // 4. SceneQuotaValidator: Index Limit (aggregate across meshes > 300,000)
   const indexExcessScene = new Scene();
   const indexedGeo = new BufferGeometry();
   const smallPositions = new Float32Array(3 * 3);
@@ -137,7 +134,10 @@ async function runSandboxedAuthorTests() {
     'position',
     new Float32BufferAttribute(smallPositions, 3),
   );
-  indexedGeo.setIndex(new Array(SECURITY_3D_MAX_INDICES + 1).fill(0));
+  indexedGeo.setIndex(
+    new Array(Math.floor(SECURITY_3D_MAX_INDICES / 2) + 1).fill(0),
+  );
+  indexExcessScene.add(new Mesh(indexedGeo, new MeshStandardMaterial()));
   indexExcessScene.add(new Mesh(indexedGeo, new MeshStandardMaterial()));
 
   let indexThrew = false;
@@ -369,8 +369,8 @@ async function runSandboxedAuthorTests() {
   const poisonedScene = new Scene();
   const poisonedGeo = new BufferGeometry();
   const poisonedAttr = new Float32BufferAttribute(new Float32Array(9), 3);
-  (poisonedAttr as unknown as Record<string, unknown>)['count'] = NaN;
   poisonedGeo.setAttribute('position', poisonedAttr);
+  (poisonedAttr as unknown as Record<string, unknown>)['count'] = NaN;
   poisonedScene.add(new Mesh(poisonedGeo, new MeshStandardMaterial()));
 
   let poisonedThrew = false;
@@ -889,19 +889,22 @@ async function runSandboxedAuthorTests() {
     'Tier-1: Object.getPrototypeOf(self).postMessage is guarded against forged message types',
   );
 
-  // 19. Tier-1: Sealed noopProxy blocks .constructor / prototype traversal
+  // 19. Tier-1: Strict THREE diagnostic proxy blocks .constructor / prototype traversal and rejects unknown symbols with TL110
   assert(
-    noopProxy.constructor === undefined &&
-      noopProxy.__proto__ === undefined &&
-      noopProxy.prototype === undefined &&
-      Object.getPrototypeOf(noopProxy) === null,
-    'Tier-1: noopProxy blocks .constructor, .__proto__, .prototype, and Object.getPrototypeOf',
+    THREE['constructor'] === undefined &&
+      THREE['__proto__'] === undefined &&
+      THREE['prototype'] === undefined,
+    'Tier-1: THREE proxy blocks .constructor, .__proto__, and .prototype reflection',
   );
+  let unknownErr = '';
+  try {
+    void (THREE as Record<string, unknown>)['NonExistentClass'];
+  } catch (e: any) {
+    unknownErr = String(e?.message || e);
+  }
   assert(
-    (THREE as Record<string, Record<string, unknown>>)['NonExistentClass'][
-      'constructor'
-    ] === undefined,
-    'Tier-1: THREE.NonExistentClass.constructor does not leak Function',
+    unknownErr.includes('[TL110]'),
+    `Tier-1: THREE.NonExistentClass throws [TL110] instead of leaking a silent proxy (got: ${unknownErr})`,
   );
 
   // 20. Tier-1: Engine URL scheme & origin validation (isAllowedSandboxEngineUrl)

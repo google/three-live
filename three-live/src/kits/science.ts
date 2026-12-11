@@ -1968,6 +1968,17 @@ export function installScienceKit(threeNs: any, reg?: any): any {
         if (filtered.length > 0) sites = filtered;
       }
 
+      // Adaptively cap sphere segments when a dense supercell has many sites so
+      // total triangles stay well within SECURITY_3D_MAX_INDICES (300,000).
+      let atomSegs = segs;
+      while (
+        atomSegs > 8 &&
+        sites.length * (atomSegs * Math.max(4, Math.floor(atomSegs / 2)) * 6) >
+          220000
+      ) {
+        atomSegs = Math.max(8, atomSegs - 2);
+      }
+
       const parts: RawBufs[] = [];
       for (const s of sites) {
         let rad = atomR;
@@ -1996,7 +2007,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
           col = hexToRgb(s.sp === 0 ? 0x38bdf8 : 0x818cf8);
         }
         parts.push(
-          paintRaw(buildSphere(s.p[0], s.p[1], s.p[2], rad, segs), col),
+          paintRaw(buildSphere(s.p[0], s.p[1], s.p[2], rad, atomSegs), col),
         );
       }
 

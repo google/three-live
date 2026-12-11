@@ -46,7 +46,12 @@ export class ThreeLiveUnsupportedAPIError extends Error {
     symbol?: string,
   ) {
     super(hint ? `[${code}] ${message} ${hint}` : `[${code}] ${message}`);
-    this.name = 'ThreeLiveUnsupportedAPIError';
+    // Use defineProperty rather than `this.name = ...` so construction works
+    // even when Error.prototype is frozen by installSandboxHardening().
+    Object.defineProperty(this, 'name', {
+      value: 'ThreeLiveUnsupportedAPIError',
+      configurable: true,
+    });
     this.code = code;
     this.hint = hint;
     this.symbol = symbol;
@@ -326,7 +331,9 @@ export function wrapThreeNamespaceWithDiagnostics<
     const Stub = function UnsupportedThreeAPI(this: unknown) {
       return trigger();
     };
-    Object.defineProperty(Stub, 'name', {value: symbol});
+    try {
+      Object.defineProperty(Stub, 'name', {value: symbol, configurable: true});
+    } catch {}
     stubCache.set(symbol, Stub);
     return Stub;
   };

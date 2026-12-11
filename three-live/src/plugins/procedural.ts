@@ -3735,7 +3735,7 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
   const Vector2 = threeNs.Vector2;
   const PlaneGeometry = threeNs.PlaneGeometry;
   const Mesh = threeNs.Mesh;
-  const Material = threeNs.Material;
+  const Material = threeNs.MeshStandardMaterial || threeNs.Material;
 
   class SpriteMaterial extends Material {
     // tslint:disable-next-line:no-any Heterogeneous Three.js material options.
@@ -3789,6 +3789,15 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       this.isSprite = true;
       this.center = new Vector2(0.5, 0.5);
       this.userData = {xr: {billboard: 'spherical'}};
+    }
+
+    copy(source: Sprite, recursive?: boolean): this {
+      super.copy(source, recursive);
+      this.center.copy(source.center);
+      this._autoNamed = Boolean(source._autoNamed);
+      this._noBillboard = Boolean(source._noBillboard);
+      this._bakedOwner = undefined;
+      return this;
     }
 
     _cloneCustom(): Sprite {

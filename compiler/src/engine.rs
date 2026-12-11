@@ -1543,10 +1543,36 @@ impl ThreeEngine {
     }
 }
 
-/// Parses Boa JS parse/runtime errors into a structured `TL100` (syntax/runtime) or
-/// `TL105` (security/quota) [`Diagnostic`], adjusting line numbers by `-1` for the
-/// `{\n` block wrapper in [`ThreeEngine::eval_isolated_script`].
+/// Parses Boa JS parse/runtime errors into a structured `TL100` (syntax/runtime),
+/// `TL105` (security/quota), `TL110` (unknown `THREE.*` symbol), or `TL111`
+/// (unsupported browser/renderer-only API) [`Diagnostic`], adjusting line numbers
+/// by `-1` for the `{\n` block wrapper in [`ThreeEngine::eval_isolated_script`].
 pub fn classify_script_error(err_msg: &str, script: &str) -> Diagnostic {
+    let max_line = script.lines().count().max(1) as u32;
+    let (raw_line, column) = parse_boa_line_col(err_msg);
+    let line = raw_line.map(|l| l.saturating_sub(1).clamp(1, max_line));
+
+    for tag in ["[TL110]", "[TL111]"] {
+        if let Some(pos) = err_msg.find(tag) {
+            let code = &tag[1..6];
+            let body = err_msg[pos + tag.len()..].trim();
+            let hint = if code == "TL110" {
+                "Verify the symbol name against Three.js r161 headless exports or Three-Live plugins."
+            } else {
+                "Remove browser/renderer-only Three.js APIs (OrbitControls, EffectComposer, loaders, Web Audio, render targets) and use declarative Three-Live scene/XR traits."
+            };
+            return Diagnostic {
+                code: code.to_string(),
+                severity: "error".to_string(),
+                message: body.to_string(),
+                node: None,
+                line,
+                column,
+                hint: Some(hint.to_string()),
+            };
+        }
+    }
+
     let lower = err_msg.to_ascii_lowercase();
     let is_quota = err_msg.contains("SECURITY_3D")
         || lower.contains("exceeded")
@@ -1573,10 +1599,6 @@ pub fn classify_script_error(err_msg: &str, script: &str) -> Diagnostic {
             ),
         };
     }
-
-    let max_line = script.lines().count().max(1) as u32;
-    let (raw_line, column) = parse_boa_line_col(err_msg);
-    let line = raw_line.map(|l| l.saturating_sub(1).clamp(1, max_line));
 
     let hint = if err_msg.contains("EvalError") || err_msg.contains("Dynamic code evaluation") {
         "Avoid eval() and new Function(); write declarative Three.js scene construction directly."

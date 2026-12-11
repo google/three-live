@@ -2055,10 +2055,6 @@ fn test_phase1_structured_compiler_and_schema_diagnostics() {
         };
         scene.add(icosa);
 
-        const loader = new THREE.GLTFLoader();
-        const controls = new THREE.OrbitControls();
-        const composer = new THREE.EffectComposer();
-        const bloomPass = new THREE.UnrealBloomPass();
         const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.5);
         scene.add(hemi);
         const rectLight = new THREE.RectAreaLight(0xffffff, 0.5);
@@ -2077,16 +2073,9 @@ fn test_phase1_structured_compiler_and_schema_diagnostics() {
     let (scene_opt, diags) = three_live_compiler::validate_scene_source(script, "test_diag.js");
     let scene = scene_opt.expect("scene should extract with diagnostics");
     let codes: Vec<&str> = diags.iter().map(|d| d.code.as_str()).collect();
-    assert!(codes.contains(&"TL101"), "expected TL101 for ShaderMaterial, got {:?}", codes);
-    assert!(codes.contains(&"TL102"), "expected TL102 for IcosahedronGeometry, got {:?}", codes);
-    assert!(codes.contains(&"TL103"), "expected TL103 for THREE.GLTFLoader, got {:?}", codes);
+    assert!(codes.contains(&"TL112"), "expected TL112 for ShaderMaterial, got {:?}", codes);
+    assert!(codes.contains(&"TL114"), "expected TL114 for RectAreaLight, got {:?}", codes);
     assert!(codes.contains(&"TL104"), "expected TL104 for requestAnimationFrame, got {:?}", codes);
-    assert!(codes.contains(&"TL106"), "expected TL106 for THREE.OrbitControls, got {:?}", codes);
-    assert!(
-        codes.contains(&"TL107"),
-        "expected TL107 for THREE.EffectComposer / UnrealBloomPass, got {:?}",
-        codes
-    );
     assert!(codes.contains(&"TL201"), "expected TL201 for grabbable/health, got {:?}", codes);
     assert!(codes.contains(&"TL202"), "expected TL202 for gaze.dwellMs=50, got {:?}", codes);
     assert!(codes.contains(&"TL203"), "expected TL203 for unsafe splatUrl, got {:?}", codes);
@@ -2101,6 +2090,61 @@ fn test_phase1_structured_compiler_and_schema_diagnostics() {
         codes
     );
     assert_eq!(scene.nodes[0].interactivity_events, vec!["onSelect".to_string()]);
+
+    // Unsupported browser-only APIs throw structured TL111 errors with actionable hints
+    for (label, bad_script) in [
+        ("GLTFLoader", "new THREE.GLTFLoader();"),
+        ("OrbitControls", "new THREE.OrbitControls();"),
+        ("EffectComposer", "new THREE.EffectComposer();"),
+    ] {
+        let (bad_scene, bad_diags) =
+            three_live_compiler::validate_scene_source(bad_script, "bad_api.js");
+        assert!(bad_scene.is_none(), "{} should fail validation with TL111", label);
+        assert!(
+            bad_diags.iter().any(|d| d.code == "TL111" && d.message.contains(label)),
+            "expected TL111 diagnostic mentioning {}, got {:?}",
+            label,
+            bad_diags
+        );
+    }
+
+    // Unknown Three.js symbols throw structured TL110 with Levenshtein "Did you mean?" hint
+    let (typo_scene, typo_diags) =
+        three_live_compiler::validate_scene_source("new THREE.BoxGeomtry(1, 1, 1);", "typo.js");
+    assert!(typo_scene.is_none(), "typo symbol should fail with TL110");
+    assert!(
+        typo_diags.iter().any(|d| d.code == "TL110" && d.message.contains("BoxGeometry")),
+        "expected TL110 typo hint suggesting BoxGeometry, got {:?}",
+        typo_diags
+    );
+
+    // Boilerplate WebGLRenderer + local scene/camera capture works seamlessly in Boa
+    let boilerplate_script = r#"
+        const localScene = new THREE.Scene();
+        const localCam = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+        localCam.position.set(0, 3, 6);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(800, 600);
+        const box = new THREE.Mesh(
+            new THREE.BoxGeometry(1, 1, 1),
+            new THREE.MeshStandardMaterial({ color: 0x3b82f6 })
+        );
+        box.name = 'BoilerplateBox';
+        localScene.add(box);
+        renderer.render(localScene, localCam);
+    "#;
+    let (bp_scene, bp_diags) =
+        three_live_compiler::validate_scene_source(boilerplate_script, "boilerplate.js");
+    let bp_scene = bp_scene.expect("boilerplate WebGLRenderer scene should extract cleanly");
+    assert!(
+        bp_scene.nodes.iter().any(|n| n.name == "BoilerplateBox"),
+        "boilerplate WebGLRenderer.render(localScene, localCam) should capture localScene"
+    );
+    assert!(
+        !bp_diags.iter().any(|d| d.severity == "error"),
+        "boilerplate script should have zero errors, got {:?}",
+        bp_diags
+    );
 }
 
 #[test]
