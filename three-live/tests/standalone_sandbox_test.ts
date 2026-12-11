@@ -18,9 +18,11 @@ import vm from 'node:vm';
 // Real upstream Three.js (aliased by scripts/build.js to three@0.171.0).
 import * as THREE from 'three';
 
+import {packGLBDataToArrayBuffer, parseGLB} from '../src/glb-utils';
 import {createR3FAdapter} from '../src/r3f';
 import {createAIEditableSession} from '../src/sandbox-ai';
 import {editSandboxedNode} from '../src/sandbox-edits';
+import {decodeStoredPngRgba, materializeRawImages} from '../src/raw-image';
 import {
   buildSandboxWorkerSource,
   getSandboxEngineSrc,
@@ -97,12 +99,12 @@ function createVmSandboxRunner(): ScriptRunner {
         },
         WebSocket: function () {},
         importScripts: () => {},
-        postMessage: (msg: unknown) => hostReceive(msg),
+        postMessage: (msg: unknown) => hostReceive(structuredClone(msg)),
       };
       const workerGlobal = Object.create(workerProto);
       workerGlobal.self = workerGlobal;
       workerGlobal.THREE = THREE_AUTHOR;
-      workerGlobal.postMessage = (msg: unknown) => hostReceive(msg);
+      workerGlobal.postMessage = (msg: unknown) => hostReceive(structuredClone(msg));
       Object.defineProperty(workerGlobal, 'onmessage', {
         configurable: true,
         set(fn) {
@@ -135,6 +137,7 @@ function createVmSandboxRunner(): ScriptRunner {
       workerGlobal.Boolean = Boolean;
       workerGlobal.RegExp = RegExp;
       workerGlobal.console = console;
+      workerGlobal.atob = atob;
 
       const ctx = vm.createContext(workerGlobal);
       vm.runInContext(workerSource, ctx, {timeout: 3000});
@@ -794,6 +797,90 @@ async function run() {
     assert.equal(session.scene, shown);
     session.dispose();
     assert.equal(session.scene, null);
+  }
+
+  // -------------------------------------------------------------------------
+  // 11. Raw RGBA8 textures in structured mode
+  // -------------------------------------------------------------------------
+  {
+    const texScript = `
+      const w = 8, h = 4;
+      const px = new Uint8Array(w * h * 4);
+      for (let i = 0; i < w * h; i++) {
+        px[i * 4] = (i * 29) & 255; px[i * 4 + 1] = (i * 53) & 255;
+        px[i * 4 + 2] = (i * 97) & 255; px[i * 4 + 3] = 255;
+      }
+      const tex = new THREE.DataTexture(px, w, h, THREE.RGBAFormat);
+      tex.needsUpdate = true;
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
+        new THREE.MeshStandardMaterial({ map: tex }));
+      m.name = 'Poster';
+      scene.add(m);
+    `;
+    const expected = new Uint8Array(8 * 4 * 4);
+    for (let i = 0; i < 32; i++) {
+      expected[i * 4] = (i * 29) & 255;
+      expected[i * 4 + 1] = (i * 53) & 255;
+      expected[i * 4 + 2] = (i * 97) & 255;
+      expected[i * 4 + 3] = 255;
+    }
+    const res = await sandbox.compile(texScript, {transfer: 'structured'});
+    const img0 = res.glbData.gltf.images[0];
+    assert.equal(img0.uri, undefined, 'raw image carries no data URI');
+    assert.equal(img0.extras.threeLiveRawImage, true);
+    const raw0 = res.glbData.rawImages![0]!;
+    assert.equal(raw0.width, 8);
+    assert.equal(raw0.height, 4);
+    assert.deepEqual(Array.from(raw0.data), Array.from(expected));
+
+    const h = res.toThree(THREE);
+    const map = h.nodesByName.get('Poster').material.map;
+    assert.ok(map instanceof THREE.DataTexture, 'uploaded as DataTexture');
+    assert.equal(map.image.width, 8);
+    assert.equal(map.flipY, false);
+    assert.equal(map.colorSpace, THREE.SRGBColorSpace);
+    h.dispose();
+
+    // GLB mode keeps the PNG; both modes describe the same pixels.
+    const glb = await sandbox.compile(texScript, {transfer: 'glb'});
+    assert.equal(glb.glbData.rawImages, undefined);
+    const glbUri = glb.glbData.gltf.images[0].uri ?? '';
+    const glbBytes = glbUri
+      ? Uint8Array.from(atob(glbUri.split(',')[1]), (c) => c.charCodeAt(0))
+      : (() => {
+          const bv = glb.glbData.gltf.bufferViews[glb.glbData.gltf.images[0].bufferView];
+          return new Uint8Array(glb.glbData.bin, bv.byteOffset || 0, bv.byteLength);
+        })();
+    const fromGlb = decodeStoredPngRgba(glbBytes);
+    if (fromGlb) assert.deepEqual(Array.from(fromGlb.data), Array.from(expected));
+
+    // Strict glTF on demand: materialize + GLB packing round-trip losslessly.
+    const strict = materializeRawImages(res.glbData);
+    assert.equal(strict.rawImages, undefined);
+    assert.ok(strict.gltf.images[0].uri.startsWith('data:image/png;base64,'));
+    assert.equal(strict.gltf.images[0].extras, undefined);
+    const back = decodeStoredPngRgba(
+      Uint8Array.from(atob(strict.gltf.images[0].uri.split(',')[1]), (c) => c.charCodeAt(0)),
+    )!;
+    assert.deepEqual(Array.from(back.data), Array.from(expected));
+    const packed = parseGLB(packGLBDataToArrayBuffer(res.glbData));
+    assert.ok(packed.gltf.images[0].uri.startsWith('data:image/png;base64,'));
+
+    // Host-side validation rejects malformed raw images.
+    const msg = (rawImages: unknown, images: unknown[] = [{mimeType: 'image/png', extras: {threeLiveRawImage: true}}]) =>
+      validateSandboxWorkerMessage(
+        {type: '3D_SCENE_DATA_READY', nonce: 'n', bin: new ArrayBuffer(8), gltf: {images}, rawImages},
+        'n',
+      );
+    const good = {index: 0, width: 2, height: 2, data: new ArrayBuffer(16)};
+    assert.ok(msg([good]));
+    assert.equal(msg([{...good, data: new ArrayBuffer(15)}]), null, 'wrong byte length');
+    assert.equal(msg([{...good, width: 4096, height: 1, data: new ArrayBuffer(4096 * 4)}]), null, 'too wide');
+    assert.equal(msg([{...good, index: 3}]), null, 'index out of range');
+    assert.equal(msg([good, good]), null, 'duplicate index');
+    assert.equal(msg([good], [{uri: 'data:image/png;base64,AAAA'}]), null, 'image not marked raw');
+    assert.equal(msg([]), null, 'marked raw but no pixels');
+    assert.equal(msg('nope'), null);
   }
 
   sandbox.dispose();

@@ -14,6 +14,7 @@
  */
 
 import {type GLBData, toGLBData} from './glb-utils';
+import {materializeRawImages} from './raw-image';
 import {
   prepareSceneEdit,
   type SceneEditConstraints,
@@ -78,10 +79,13 @@ export const editSandboxedNode: EditSandboxedNode = async (
   const resolved = toGLBData(
     (await replacement) as GLBData | ArrayBuffer | ArrayBufferView,
   );
-  const prepared = prepareSceneEdit(current.glbData, resolved, {
-    ...edit,
-    replacement: resolved,
-  });
+  // The splicer needs strict glTF: re-encode any raw RGBA images first.
+  const strictReplacement = materializeRawImages(resolved);
+  const prepared = prepareSceneEdit(
+    materializeRawImages(current.glbData),
+    strictReplacement,
+    {...edit, replacement: strictReplacement},
+  );
   const failed = prepared.constraints.filter((c) => !c.passed);
   const applied = failed.length === 0;
   const receipt: SceneEditReceipt = {

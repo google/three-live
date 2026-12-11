@@ -13,10 +13,10 @@ graph you can add to any `THREE.Scene` or R3F `<Canvas>`.
 
 | Package | Runs on | Gzip |
 | :--- | :--- | ---: |
-| `three-live/sandbox` (`three-live-sandbox.min.js`) | Main thread. Bundles no `three`, `ThreeJsView`, or `<three-live>`. | `< 25 KB` |
-| `three-live/sandbox/edits` (`three-live-sandbox-edits.min.js`) | Main thread, opt-in node editing. | `< 11 KB` |
+| `three-live/sandbox` (`three-live-sandbox.min.js`) | Main thread. Bundles no `three`, `ThreeJsView`, or `<three-live>`. | `< 27 KB` |
+| `three-live/sandbox/edits` (`three-live-sandbox-edits.min.js`) | Main thread, opt-in node editing. | `< 12 KB` |
 | `three-live/sandbox/ai` (`three-live-sandbox-ai.min.js`) | Main thread, opt-in LLM editing. | `< 8 KB` |
-| `three-live/r3f` (`three-live-r3f.min.js`) | Main thread, React. Peer deps: `react`, `three`, `@react-three/fiber`. | `< 26 KB` |
+| `three-live/r3f` (`three-live-r3f.min.js`) | Main thread, React. Peer deps: `react`, `three`, `@react-three/fiber`. | `< 28 KB` |
 | `three-live/sandbox-engine.min.js` | Inside the sandbox Worker only (headless Three.js r171 + exporters). | `< 140 KB` |
 | `three-live/three-live-sandbox.html` | Only for `mode: 'iframe'`. | — |
 
@@ -176,8 +176,18 @@ store `next` in state from `onScene` and render `<primitive object={next.scene} 
 
 | `transfer` | Worker sends | Host does | Use when |
 | :--- | :--- | :--- | :--- |
-| `'structured'` (default here) | glTF JSON + transferred `bin` `ArrayBuffer` | sanitize JSON, view `bin` directly | You hydrate into your own scene graph. |
+| `'structured'` (default here) | glTF JSON + transferred `bin` `ArrayBuffer` + raw RGBA8 texture buffers | sanitize JSON, view `bin` directly, upload textures as `DataTexture` | You hydrate into your own scene graph. |
 | `'glb'` | one `.glb` `ArrayBuffer` | parse GLB | You also want the `.glb` (download, cache, `GLTFLoader`). |
+
+In `'structured'` mode, textures the script creates (`DataTexture`,
+`CanvasTexture`, procedural presets) arrive as raw RGBA8 pixels in
+`glbData.rawImages` instead of base64 PNG data URIs. The hydrator uploads them
+as `THREE.DataTexture`s right away, so there's no asynchronous image decode on
+your main thread and no texture pop-in. The sandbox worker does the conversion
+(about 20 ms per 1024x1024 texture), and the transfer is about 25% smaller than
+the data URI. When you need a strict glTF document (export, `three-live/edits`),
+`materializeRawImages(glbData)` or `packGLBDataToArrayBuffer` turns them back
+into PNG data URIs losslessly.
 
 Measured with real Three.js (serialize + transfer prep + hydrate, Node 24):
 0.5 ms vs 0.9 ms for a 5-mesh scene, and 2.9 ms vs 7.2 ms for 100 meshes.

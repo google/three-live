@@ -22,6 +22,7 @@
  */
 
 import {resolveNodeWorldMatrices} from './math';
+import {materializeRawImages, type RawImage} from './raw-image';
 import {
   type AmbientOcclusionMode,
   type AmbientOcclusionQuality,
@@ -196,6 +197,12 @@ export interface GLBData {
   animationsParsed?: boolean;
   exposure?: number;
   environmentIntensity?: number;
+  /**
+   * Raw RGBA8 pixels for `gltf.images[i]` (structured sandbox transfer). Those
+   * images carry no `uri`; `packGLBDataToArrayBuffer` / `materializeRawImages`
+   * re-encode them as PNG data URIs when a strict glTF document is needed.
+   */
+  rawImages?: ReadonlyArray<RawImage | null | undefined>;
 }
 
 export interface HostSceneLimits {
@@ -335,7 +342,8 @@ export function parseGLB(input: ArrayBuffer | ArrayBufferView): GLBData {
  * Serializes `{ gltf, bin }` back into a valid binary `.glb` `ArrayBuffer`
  * so `THREE.GLTFLoader.parse()` can ingest `GLBData` directly.
  */
-export function packGLBDataToArrayBuffer(glbData: GLBData): ArrayBuffer {
+export function packGLBDataToArrayBuffer(input: GLBData): ArrayBuffer {
+  const glbData = materializeRawImages(input);
   const jsonStr = JSON.stringify(glbData.gltf ?? {});
   const jsonBytes = new TextEncoder().encode(jsonStr);
   const jsonPad = (4 - (jsonBytes.byteLength % 4)) % 4;

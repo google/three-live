@@ -27,11 +27,14 @@ import {
 } from './messages';
 import {getSharedRegistry} from './plugin';
 import {makePngDeflater, type PngDeflater} from './png-deflate';
+import {decodeStoredPngRgba, type RawImage} from './raw-image';
 
 declare const SECURITY_3D_MAX_CONCURRENT_TASKS: number;
 declare const SECURITY_3D_MAX_HEAP_BYTES: number;
 declare const SECURITY_3D_MAX_MESHES: number;
 declare const SECURITY_3D_MAX_SCRIPT_BYTES: number;
+declare const SECURITY_3D_MAX_TEXTURES: number;
+declare const SECURITY_3D_MAX_TEXTURE_DIMENSION: number;
 declare const SECURITY_3D_SANDBOX_TIMEOUT_MS: number;
 
 export interface ScriptExecutionCallbacks {
@@ -546,6 +549,7 @@ function sandboxWorkerMain(
   cfg: SandboxWorkerConfig,
   extInstallers?: Array<(threeNs: unknown, reg: unknown) => void>,
   makeDeflater?: typeof makePngDeflater,
+  decodeStoredPng?: typeof decodeStoredPngRgba,
 ) {
   // The worker global is a WorkerGlobalScope whose members are revoked and
   // patched dynamically below, so it is deliberately untyped here.
@@ -926,13 +930,50 @@ function sandboxWorkerMain(
                     rawBin.byteOffset + rawBin.byteLength,
                   )
                 : new ArrayBuffer(0);
+          // Hand Three-Live's own stored PNG data URIs over as raw RGBA8 so
+          // the host can upload them synchronously as DataTextures.
+          const transfer: ArrayBuffer[] = [binBuffer];
+          const rawImages: Array<{
+            index: number;
+            width: number;
+            height: number;
+            data: ArrayBuffer;
+          }> = [];
+          const imgs = data.gltf && data.gltf.images;
+          if (Array.isArray(imgs) && decodeStoredPng && typeof atob === 'function') {
+            for (let ii = 0; ii < imgs.length; ii++) {
+              const uri = imgs[ii] && imgs[ii].uri;
+              const prefix = 'data:image/png;base64,';
+              if (typeof uri !== 'string' || uri.indexOf(prefix) !== 0) continue;
+              try {
+                const bin = atob(uri.slice(prefix.length));
+                const bytes = new Uint8Array(bin.length);
+                for (let bi = 0; bi < bin.length; bi++) bytes[bi] = bin.charCodeAt(bi);
+                const px = decodeStoredPng(bytes, 2048);
+                if (!px) continue;
+                const buf = px.data.buffer as ArrayBuffer;
+                const extras = Object.assign({}, imgs[ii].extras || {});
+                extras.threeLiveRawImage = true;
+                const name = imgs[ii].name;
+                imgs[ii] =
+                  typeof name === 'string'
+                    ? {name, mimeType: 'image/png', extras}
+                    : {mimeType: 'image/png', extras};
+                rawImages.push({index: ii, width: px.width, height: px.height, data: buf});
+                transfer.push(buf);
+              } catch (e) {
+                // Leave the data URI in place; the host decodes it normally.
+              }
+            }
+          }
           emit(
             {
               type: '3D_SCENE_DATA_READY',
               gltf: data.gltf,
               bin: binBuffer,
+              rawImages,
             },
-            [binBuffer],
+            transfer,
           );
         } else {
           const glbBytes = scene.toGLB();
@@ -999,7 +1040,7 @@ export function buildSandboxWorkerSource(
   const prefix = hasInlineEngine ? `${inlineSource}\n` : '';
   // The 'use strict' prologue applies to the whole worker script; a directive
   // inside the function could be stripped when the bundle is itself strict.
-  return `'use strict';${prefix}(${sandboxWorkerMain.toString()})(${JSON.stringify(cfg)},[${installerExprs}],(${makePngDeflater.toString()}));`;
+  return `'use strict';${prefix}(${sandboxWorkerMain.toString()})(${JSON.stringify(cfg)},[${installerExprs}],(${makePngDeflater.toString()}),(${decodeStoredPngRgba.toString()}));`;
 }
 
 /** Reports a sandbox job that hit SECURITY_3D_SANDBOX_TIMEOUT_MS. */
@@ -1225,7 +1266,16 @@ export function validateSandboxWorkerMessage(
         }
         // Lights travel only as glTF `KHR_lights_punctual`, exactly like the
         // `.glb` path, so both transfer modes describe the same scene.
-        return {type: '3D_MODEL_READY', payload: {gltf, bin}};
+        const rawImages = validateRawImages(
+          record['rawImages'],
+          gltf,
+          SECURITY_3D_MAX_HEAP_BYTES - bin.byteLength,
+        );
+        if (rawImages === null) return null;
+        return {
+          type: '3D_MODEL_READY',
+          payload: {gltf, bin, ...(rawImages.length ? {rawImages} : {})},
+        };
       } catch {
         return null;
       }
@@ -1233,6 +1283,68 @@ export function validateSandboxWorkerMessage(
     default:
       return null;
   }
+}
+
+/**
+ * Validates the raw RGBA8 images of a structured payload against the already
+ * sanitized glTF: each must target a distinct `gltf.images` entry that the
+ * worker marked as raw (and that has no `uri` / `bufferView`), stay within the
+ * texture count and dimension caps, and carry exactly `width * height * 4`
+ * bytes. Returns a sparse array indexed by image, or `null` to reject the
+ * whole message.
+ */
+function validateRawImages(
+  raw: unknown,
+  // tslint:disable-next-line:no-any Sanitized glTF JSON.
+  gltf: Record<string, any>,
+  byteBudget: number,
+): Array<RawImage | undefined> | null {
+  const out: Array<RawImage | undefined> = [];
+  if (raw === undefined || raw === null) return out;
+  const images = Array.isArray(gltf['images']) ? gltf['images'] : [];
+  if (!Array.isArray(raw) || raw.length > SECURITY_3D_MAX_TEXTURES) return null;
+  let total = 0;
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') return null;
+    const {index, width, height, data} = entry as Record<string, unknown>;
+    if (
+      !Number.isInteger(index) ||
+      (index as number) < 0 ||
+      (index as number) >= images.length ||
+      out[index as number] ||
+      !Number.isInteger(width) ||
+      !Number.isInteger(height) ||
+      (width as number) < 1 ||
+      (height as number) < 1 ||
+      (width as number) > SECURITY_3D_MAX_TEXTURE_DIMENSION ||
+      (height as number) > SECURITY_3D_MAX_TEXTURE_DIMENSION ||
+      !(data instanceof ArrayBuffer) ||
+      data.byteLength !== (width as number) * (height as number) * 4
+    ) {
+      return null;
+    }
+    const img = images[index as number];
+    if (
+      !img ||
+      img.uri !== undefined ||
+      img.bufferView !== undefined ||
+      img.extras?.threeLiveRawImage !== true
+    ) {
+      return null;
+    }
+    total += data.byteLength;
+    if (total > byteBudget) return null;
+    out[index as number] = {
+      width: width as number,
+      height: height as number,
+      data: new Uint8Array(data),
+    };
+  }
+  // Every image the worker marked raw must have pixels.
+  for (let i = 0; i < images.length; i++) {
+    if (images[i]?.extras?.threeLiveRawImage === true && !out[i]) return null;
+  }
+  return out;
 }
 
 function assertScriptWithinBudget(script: string): void {
