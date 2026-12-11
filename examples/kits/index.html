@@ -765,6 +765,118 @@ limitations under the License.
       white-space: nowrap;
     }
 
+    .customizer-panel {
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid #26354f;
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .customizer-panel[hidden] { display: none; }
+    .customizer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #5eead4;
+    }
+    .customizer-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 7px 10px;
+    }
+    .cust-field {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+    .cust-field-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .cust-field select,
+    .cust-field input[type="range"] {
+      width: 100%;
+    }
+    .cust-field select {
+      background: #0b1220;
+      color: #e2e8f0;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      padding: 4px 6px;
+      font-size: 11.5px;
+    }
+    .cust-field input[type="range"] {
+      accent-color: #14b8a6;
+    }
+    .cust-toggle {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      color: #e2e8f0;
+      padding-top: 10px;
+      cursor: pointer;
+    }
+    .cust-val {
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 10.5px;
+      color: #94a3b8;
+    }
+    .cust-mats {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 6px;
+      border-top: 1px solid #1e293b;
+    }
+    .cust-mat-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+    .cust-mat-label {
+      min-width: 82px;
+      font-weight: 600;
+      color: #cbd5e1;
+    }
+    .swatch-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid #334155;
+      background: #0f172a;
+      color: #cbd5e1;
+      font-size: 10.5px;
+      cursor: pointer;
+    }
+    .swatch-pill.active {
+      border-color: #14b8a6;
+      background: rgba(20, 184, 166, 0.18);
+      color: #f8fafc;
+    }
+    .swatch-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      display: inline-block;
+    }
+
     .toast-msg {
       position: fixed;
       bottom: 20px;
@@ -908,6 +1020,7 @@ limitations under the License.
         <div class="code-col">
           <p class="modal-summary" id="modal-summary"></p>
           <div class="variant-bar" id="modal-variants"></div>
+          <section class="customizer-panel" id="modal-customizer" hidden></section>
 
           <div class="editor-label-row">
             <span>Live <code>&lt;script type="text/three"&gt;</code> (editable):</span>
@@ -1302,7 +1415,188 @@ limitations under the License.
       const modalCtor = document.getElementById('modal-ctor');
       const modalSummary = document.getElementById('modal-summary');
       const modalVariants = document.getElementById('modal-variants');
+      const modalCustomizer = document.getElementById('modal-customizer');
       const modalCode = document.getElementById('modal-code');
+
+      const SWATCH_COLORS = {
+        'white-oak': '#c2a378', 'walnut': '#5c3e2b', 'maple-interior': '#dbc29b',
+        'matte-white': '#f3f4f6', 'satin-white': '#f7f8fa', 'warm-gray': '#9c968e',
+        'charcoal': '#30343b', 'sage-green': '#7d9282', 'navy': '#24344d',
+        'honed-marble': '#eeece7', 'polished-marble': '#f3f1ec', 'white-quartz': '#f4f5f6',
+        'soapstone': '#3b4045', 'concrete': '#a2a5a8', 'butcher-block': '#b68652', 'terrazzo': '#e3dfd7',
+        'brushed-brass': '#c9a85c', 'satin-brass': '#d4b66a', 'champagne-bronze': '#cbb68e',
+        'matte-black': '#1d1f23', 'brushed-nickel': '#c8c3ba', 'polished-chrome': '#e6eaef',
+        'brushed-stainless': '#cfd5dc', 'stainless-steel': '#d0d6dc', 'gunmetal': '#474d56',
+        'porcelain-white': '#f7f8fa', 'porcelain-matte-white': '#f2f3f5', 'fireclay-white': '#f6f4ee',
+        'cast-iron-enameled': '#f8f9fb', 'solid-surface-matte': '#f0efeb', 'acrylic-white': '#f6f8fa',
+        'composite-stone': '#bcb8b0', 'hammered-copper': '#b86b43', 'plaster-white': '#f2efe9',
+        'clear-glass': '#bae6fd', 'frosted-glass': '#e2e8f0', 'reeded-glass': '#cbd5e1',
+        'smoked-glass': '#475569', 'white-ceramic-tile': '#f2f4f7', 'matte-porcelain-tile': '#dbd8d2',
+        'warm-led': '#fde68a',
+      };
+      let custDebounce = null;
+      let custState = null;
+
+      function buildCustomizedCode(item, dom, vals, matVals) {
+        const cleanOpts = {};
+        for (const [k, v] of Object.entries(vals)) {
+          if (v === undefined) continue;
+          cleanOpts[k] = v;
+        }
+        const optLines = JSON.stringify(cleanOpts, null, 2);
+        const matEntries = Object.entries(matVals)
+          .map(([slot, preset]) => `  ${slot}: ${JSON.stringify(preset)},`)
+          .join('\n');
+        const yOff = item.customizer && item.customizer.yOffset ? item.customizer.yOffset : 0;
+        const posLine = yOff ? `mesh.position.y = ${yOff};\n` : '';
+        return [
+          '// Live customized ' + dom.namespace + '.' + item.ctor,
+          `const geom = new THREE.${dom.namespace}.${item.ctor}(${optLines});`,
+          `const mats = THREE.${dom.namespace}.materials(geom, {\n${matEntries}\n});`,
+          'const mesh = new THREE.Mesh(geom, mats);',
+          posLine + 'scene.add(mesh);',
+          'const key = new THREE.DirectionalLight(0xffffff, 2.4);',
+          'key.position.set(3.2, 5.2, 4.0);',
+          'scene.add(key);',
+          'const rim = new THREE.DirectionalLight(0x93c5fd, 0.85);',
+          'rim.position.set(-4.0, 2.8, -3.5);',
+          'scene.add(rim);',
+          'scene.add(new THREE.HemisphereLight(0xf8fafc, 0x334155, 0.95));',
+        ].join('\n');
+      }
+
+      function renderCustomizerPanel(item, dom) {
+        modalCustomizer.textContent = '';
+        const cfg = item && item.customizer;
+        if (!cfg) {
+          modalCustomizer.hidden = true;
+          custState = null;
+          return;
+        }
+        modalCustomizer.hidden = false;
+        const vals = Object.assign({}, cfg.defaults || {});
+        const matVals = {};
+        for (const mc of cfg.materials || []) {
+          matVals[mc.slot] = mc.default || mc.presets[0];
+        }
+        custState = {item, dom, vals, matVals};
+
+        const triggerLiveUpdate = () => {
+          const code = buildCustomizedCode(item, dom, vals, matVals);
+          modalCode.value = code;
+          clearTimeout(custDebounce);
+          custDebounce = setTimeout(() => compileIntoModal(code, null), 90);
+        };
+
+        const head = document.createElement('div');
+        head.className = 'customizer-head';
+        head.innerHTML = '<span>Live Customizer (Styles, Dimensions &amp; Finishes)</span>';
+        const applyBtn = document.createElement('button');
+        applyBtn.type = 'button';
+        applyBtn.className = 'action-btn';
+        applyBtn.textContent = 'Apply Controls';
+        applyBtn.addEventListener('click', triggerLiveUpdate);
+        head.appendChild(applyBtn);
+        modalCustomizer.appendChild(head);
+
+        const grid = document.createElement('div');
+        grid.className = 'customizer-grid';
+        for (const ctrl of cfg.controls || []) {
+          const wrap = document.createElement('div');
+          wrap.className = 'cust-field';
+          if (ctrl.type === 'select') {
+            const lbl = document.createElement('label');
+            lbl.textContent = ctrl.label;
+            const sel = document.createElement('select');
+            for (const opt of ctrl.options) {
+              const o = document.createElement('option');
+              o.value = JSON.stringify(opt);
+              o.textContent = opt === false ? 'none' : String(opt);
+              if (vals[ctrl.key] === opt) o.selected = true;
+              sel.appendChild(o);
+            }
+            sel.addEventListener('change', () => {
+              vals[ctrl.key] = JSON.parse(sel.value);
+              triggerLiveUpdate();
+            });
+            wrap.appendChild(lbl);
+            wrap.appendChild(sel);
+          } else if (ctrl.type === 'range') {
+            const row = document.createElement('div');
+            row.className = 'cust-field-row';
+            const lbl = document.createElement('label');
+            lbl.textContent = ctrl.label;
+            const readout = document.createElement('span');
+            readout.className = 'cust-val';
+            const fmt = (v) => (ctrl.step < 1 ? Number(v).toFixed(ctrl.step < 0.01 ? 3 : 2) : String(v)) + (ctrl.unit || '');
+            readout.textContent = fmt(vals[ctrl.key]);
+            row.appendChild(lbl);
+            row.appendChild(readout);
+            const inp = document.createElement('input');
+            inp.type = 'range';
+            inp.min = String(ctrl.min);
+            inp.max = String(ctrl.max);
+            inp.step = String(ctrl.step);
+            inp.value = String(vals[ctrl.key]);
+            inp.addEventListener('input', () => {
+              const nv = Number(inp.value);
+              vals[ctrl.key] = nv;
+              readout.textContent = fmt(nv);
+              triggerLiveUpdate();
+            });
+            wrap.appendChild(row);
+            wrap.appendChild(inp);
+          } else if (ctrl.type === 'toggle') {
+            const lbl = document.createElement('label');
+            lbl.className = 'cust-toggle';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = Boolean(vals[ctrl.key]);
+            cb.addEventListener('change', () => {
+              vals[ctrl.key] = cb.checked;
+              triggerLiveUpdate();
+            });
+            lbl.appendChild(cb);
+            lbl.appendChild(document.createTextNode(ctrl.label));
+            wrap.appendChild(lbl);
+          }
+          grid.appendChild(wrap);
+        }
+        modalCustomizer.appendChild(grid);
+
+        if (cfg.materials && cfg.materials.length > 0) {
+          const matsWrap = document.createElement('div');
+          matsWrap.className = 'cust-mats';
+          for (const mc of cfg.materials) {
+            const row = document.createElement('div');
+            row.className = 'cust-mat-row';
+            const lbl = document.createElement('span');
+            lbl.className = 'cust-mat-label';
+            lbl.textContent = mc.label;
+            row.appendChild(lbl);
+            const pills = [];
+            for (const preset of mc.presets) {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'swatch-pill' + (matVals[mc.slot] === preset ? ' active' : '');
+              const dot = document.createElement('span');
+              dot.className = 'swatch-dot';
+              dot.style.background = SWATCH_COLORS[preset] || '#94a3b8';
+              btn.appendChild(dot);
+              btn.appendChild(document.createTextNode(preset));
+              btn.addEventListener('click', () => {
+                matVals[mc.slot] = preset;
+                pills.forEach((p) => p.classList.toggle('active', p === btn));
+                triggerLiveUpdate();
+              });
+              pills.push(btn);
+              row.appendChild(btn);
+            }
+            matsWrap.appendChild(row);
+          }
+          modalCustomizer.appendChild(matsWrap);
+        }
+      }
       const modalBundleHint = document.getElementById('modal-bundle-hint');
       const viewerStatus = document.getElementById('viewer-status');
       const statMeshes = document.getElementById('stat-meshes');
@@ -1420,6 +1714,7 @@ limitations under the License.
           `import { install${dom.namespace}Kit } from '${importPath}';  // or <script src="${dom.bundle}"><\/script>`;
 
         renderVariantButtons();
+        renderCustomizerPanel(item, dom);
         const chosen = item.variants[currentVariantIdx];
         modalCode.value = chosen.code;
 

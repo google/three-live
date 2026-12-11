@@ -171,17 +171,32 @@ const DOMAINS = [
     bundle: 'three-live-kit-interior.min.js',
     importPath: 'three-live/kits/interior',
     description:
-        '9 watertight 2-manifold kitchen, millwork & wet-room elevation primitives: modular cabinets & continuous runs with rect/oval countertop cutouts, floor & floating bathroom vanities, curbed/curbless glass shower enclosures with niches, alcove & freestanding tubs, skirted/standard toilets, sinks, faucets, and cutout tile/backsplash finish zones.',
+        '15 watertight 2-manifold modern & traditional interior, kitchen, bath & millwork primitives: 12 cabinet types × 11 door profiles × 10 hardware types, L/U cabinet runs & waterfall countertops, 11 kitchen/bath sink styles, 14 faucet styles, wall-hung & tankless toilets, floating/console vanities with backlit mirrors, Crittall & curbless showers, 9 bathtub styles, bath accessories, kitchen & laundry appliances, architectural lighting, linear/3-sided fireplaces, walk-in closets, and 3D acoustic slat walls.',
     helpers: [
       {
-        call: 'THREE.Interior.standardClearances()',
+        call: 'THREE.Interior.materials(geom, slotMap, fallback?)',
         summary:
-            'NKBA residential base/upper cabinet, vanity, toilet rough-in, shower & aisle clearances (m)',
+            'Resolves semantic material slot maps (`{ cabinet_front: "white-oak", countertop: "honed-marble", hardware: "brushed-brass" }`) into ordered `THREE.Material[]` with parent-slot fallbacks',
       },
       {
-        call: 'THREE.Interior.createCabinetGroup(options, materials?)',
+        call: 'THREE.Interior.createMaterial(preset, overrides?) / FINISH_PRESETS',
         summary:
-            'Interactive cabinet rig (open-front watertight carcass + KHR_interactivity pull-out 3D drawers & hinged doors)',
+            '45 vendor-agnostic PBR finish presets (metals, porcelain, fireclay, stainless, woods, matte paints, stone, glass, mirror & warm LED)',
+      },
+      {
+        call: 'THREE.Interior.standardClearances(\'nkba\' | \'ada\' | \'metric-eu\')',
+        summary:
+            'NKBA residential, ADA accessible & EU metric kitchen/bath dimensions, rough-ins, turning circles & clearances (m)',
+      },
+      {
+        call: 'THREE.Interior.createCabinetGroup / createCabinetRunGroup',
+        summary:
+            'Interactive cabinetry rigs (pull-out 3D drawers, hinged/linked doors & top-hinged lift-up uppers via KHR_interactivity)',
+      },
+      {
+        call: 'THREE.Interior.createVanityGroup / createShowerGroup / createToiletGroup / createLightFixtureGroup',
+        summary:
+            'Interactive bath & lighting rigs (hinged medicine cabinets, pivoting/sliding shower glass, hinged toilet lids & real PointLight fixtures)',
       },
     ],
   },
@@ -2943,38 +2958,102 @@ const
             ],
           },
           // =========================================================================
-          // 6. INTERIOR & MILLWORK (9)
+          // 6. INTERIOR & MILLWORK (15)
           // =========================================================================
           {
             slug: 'interior-cabinet',
             domain: 'interior',
             ctor: 'CabinetGeometry',
             summary:
-                'Parametric base, upper, tall & island cabinets with slab/shaker/recessed fronts, hardware & countertops.',
-            tags: ['cabinet', 'kitchen', 'millwork', 'shaker', 'drawer', 'countertop'],
-            orbit: {theta: 30, phi: 20, zoom: 1.25},
+                '12 cabinet types (base, upper, tall, island, bridge, sink-base, corners, floating, open-shelf) × 11 door profiles (slab, fluted, slim-shaker, shaker, glass, j-pull, gola, louvered, raised-panel) × 10 hardware types.',
+            tags: ['kitchen', 'cabinet', 'millwork', 'shaker', 'fluted', 'slab', 'j-pull', 'gola', 'corner', 'island'],
+            orbit: {theta: 30, phi: 20, zoom: 1.24},
+            customizer: {
+              defaults: {
+                type: 'base',
+                doorStyle: 'fluted',
+                hardware: 'edge',
+                baseStyle: 'toe-kick',
+                width: 0.90,
+                height: 0.876,
+                depth: 0.61,
+                countertop: true,
+              },
+              controls: [
+                {key: 'type', label: 'Cabinet Type', type: 'select', options: ['base', 'upper', 'tall', 'island', 'bridge', 'sink-base', 'appliance-tall', 'corner-blind', 'corner-diagonal', 'corner-l', 'floating', 'open-shelf']},
+                {key: 'doorStyle', label: 'Door Style', type: 'select', options: ['slab', 'fluted', 'slim-shaker', 'shaker', 'recessed', 'raised-panel', 'beveled', 'beadboard', 'louvered', 'glass', 'j-pull', 'gola']},
+                {key: 'hardware', label: 'Hardware', type: 'select', options: ['bar', 'knob', 'edge', 'cup', 'recessed', 'ring', 'integrated-j', 'gola-channel', 'push-to-open', 'none']},
+                {key: 'baseStyle', label: 'Base Style', type: 'select', options: ['toe-kick', 'none', 'plinth', 'legs', 'tapered-legs']},
+                {key: 'width', label: 'Width', type: 'range', min: 0.35, max: 1.80, step: 0.05, unit: 'm'},
+                {key: 'height', label: 'Height', type: 'range', min: 0.40, max: 2.30, step: 0.05, unit: 'm'},
+                {key: 'depth', label: 'Depth', type: 'range', min: 0.28, max: 1.10, step: 0.03, unit: 'm'},
+                {key: 'countertop', label: 'Countertop', type: 'toggle'},
+              ],
+              materials: [
+                {slot: 'cabinet_front', label: 'Front Finish', default: 'white-oak', presets: ['white-oak', 'walnut', 'matte-white', 'sage-green', 'navy', 'charcoal', 'warm-gray']},
+                {slot: 'cabinet_box', label: 'Box Finish', default: 'white-oak', presets: ['white-oak', 'walnut', 'matte-white', 'maple-interior', 'charcoal']},
+                {slot: 'hardware', label: 'Hardware', default: 'brushed-brass', presets: ['brushed-brass', 'matte-black', 'brushed-nickel', 'polished-chrome', 'champagne-bronze']},
+                {slot: 'countertop', label: 'Countertop', default: 'honed-marble', presets: ['honed-marble', 'white-quartz', 'soapstone', 'concrete', 'butcher-block', 'terrazzo']},
+              ],
+            },
             variants: [
               {
-                label: 'Shaker Base Cabinet with Countertop',
+                label: 'Modern Fluted White Oak Base',
                 code: wrapScene([
-                  'const mats = [',
-                  '  new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.55 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.85, roughness: 0.25 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.22 }),',
-                  '];',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.CabinetGeometry({ width: 0.9, doorStyle: "shaker", hardware: "bar", countertop: { backsplashHeight: 0.1 } }), mats));',
+                  'const geom = new THREE.Interior.CabinetGeometry({',
+                  '  type: "base", width: 0.90, doorStyle: "fluted", hardware: "edge",',
+                  '  countertop: { thickness: 0.04, edgeProfile: "mitered-apron", backsplashHeight: 0.10 },',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
+                  '  cabinet_box: "white-oak", cabinet_front: "white-oak", hardware: "brushed-brass", countertop: "honed-marble",',
+                  '})));',
                 ]),
               },
               {
-                label: 'Tall Pantry Cabinet',
+                label: 'Slim-Shaker Sage Base + Countertop',
                 code: wrapScene([
-                  'const mats = [',
-                  '  new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.65 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.5 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.85, roughness: 0.25 }),',
-                  '];',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.CabinetGeometry({ type: "tall", width: 0.76, doorStyle: "recessed", hardware: "knob" }), mats));',
+                  'const geom = new THREE.Interior.CabinetGeometry({',
+                  '  width: 0.90, doorStyle: "slim-shaker", hardware: "bar",',
+                  '  countertop: { backsplashHeight: 0.10 },',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
+                  '  cabinet_box: "sage-green", cabinet_front: "sage-green", hardware: "brushed-brass", countertop: "white-quartz",',
+                  '})));',
+                ]),
+              },
+              {
+                label: 'Glass-Mullion Upper + Open Shelf',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.CabinetGeometry({',
+                  '  type: "upper", width: 0.90, height: 0.96, doorStyle: "glass", hardware: "knob",',
+                  '  mullions: { cols: 2, rows: 2 }, crownMolding: { profile: "stepped" },',
+                  '  fronts: [{ type: "doors", height: 0.68, count: 2 }, { type: "open", shelves: 1 }],',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
+                  '  cabinet_box: "matte-white", cabinet_front: "matte-white", hardware: "brushed-brass", glass: "clear-glass",',
+                  '})));',
+                ]),
+              },
+              {
+                label: '90° L-Corner Base Cabinet',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.CabinetGeometry({',
+                  '  type: "corner-l", width: 0.96, depth: 0.61, doorStyle: "slab", hardware: "j-pull", countertop: true,',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
+                  '  cabinet_box: "walnut", cabinet_front: "walnut", countertop: "honed-marble",',
+                  '})));',
+                ]),
+              },
+              {
+                label: 'Tall Pantry Cabinet (Handleless Gola)',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.CabinetGeometry({',
+                  '  type: "tall", width: 0.76, doorStyle: "gola", hardware: "gola-channel",',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
+                  '  cabinet_box: "warm-gray", cabinet_front: "warm-gray", hardware: "brushed-brass",',
+                  '})));',
                 ]),
               },
             ],
@@ -2984,28 +3063,64 @@ const
             domain: 'interior',
             ctor: 'CabinetRunGeometry',
             summary:
-                'Continuous multi-module kitchen cabinet run with seamless countertop, sink cutouts & backsplash.',
-            tags: ['kitchen', 'elevation', 'millwork', 'countertop', 'run'],
-            orbit: {theta: 24, phi: 22, zoom: 1.22},
+                'Continuous multi-module linear, L-shape & U-shape kitchen runs with appliance gaps, fillers, end panels & seamless waterfall countertops.',
+            tags: ['kitchen', 'elevation', 'millwork', 'countertop', 'run', 'l-shape', 'waterfall'],
+            orbit: {theta: 28, phi: 22, zoom: 1.24},
+            customizer: {
+              defaults: {
+                doorStyle: 'slab',
+                hardware: 'j-pull',
+                height: 0.876,
+                depth: 0.61,
+              },
+              controls: [
+                {key: 'doorStyle', label: 'Door Style', type: 'select', options: ['slab', 'fluted', 'slim-shaker', 'shaker', 'j-pull', 'gola', 'recessed']},
+                {key: 'hardware', label: 'Hardware', type: 'select', options: ['j-pull', 'edge', 'bar', 'knob', 'gola-channel', 'push-to-open']},
+                {key: 'height', label: 'Height', type: 'range', min: 0.75, max: 0.96, step: 0.02, unit: 'm'},
+                {key: 'depth', label: 'Depth', type: 'range', min: 0.45, max: 0.85, step: 0.03, unit: 'm'},
+              ],
+              materials: [
+                {slot: 'cabinet_front', label: 'Fronts', default: 'white-oak', presets: ['white-oak', 'walnut', 'matte-white', 'sage-green', 'navy', 'charcoal']},
+                {slot: 'cabinet_box', label: 'Carcass', default: 'white-oak', presets: ['white-oak', 'walnut', 'matte-white', 'charcoal']},
+                {slot: 'hardware', label: 'Hardware', default: 'brushed-brass', presets: ['brushed-brass', 'matte-black', 'brushed-nickel']},
+                {slot: 'countertop', label: 'Countertop', default: 'honed-marble', presets: ['honed-marble', 'white-quartz', 'soapstone', 'terrazzo']},
+              ],
+            },
             variants: [
               {
-                label: 'Kitchen Sink Elevation Run',
+                label: 'Modern Waterfall L-Shape Kitchen Run',
                 code: wrapScene([
-                  'const mats = [',
-                  '  new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0x3b6e5c, roughness: 0.5 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.88, roughness: 0.24 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.22 }),',
-                  '];',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.CabinetRunGeometry({',
+                  'const geom = new THREE.Interior.CabinetRunGeometry({',
+                  '  doorStyle: "slab", hardware: "j-pull",',
+                  '  modules: [',
+                  '    { width: 0.60, drawers: 3 },',
+                  '    { width: 0.90, type: "sink-base" },',
+                  '    { kind: "gap", width: 0.61 },',
+                  '    { width: 0.60, drawers: 3 },',
+                  '  ],',
+                  '  legs: [{ turn: "right", modules: [{ width: 0.75, drawers: 3 }, { width: 0.60, doors: 2 }] }],',
+                  '  countertop: { thickness: 0.04, waterfall: "left", backsplashHeight: 0.14, cutouts: [{ x: -0.35, z: 0.02, width: 0.72, depth: 0.42, shape: "rounded-rect" }] },',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
+                  '  cabinet_box: "white-oak", cabinet_front: "white-oak", countertop: "honed-marble", hardware: "brushed-brass",',
+                  '})));',
+                ]),
+              },
+              {
+                label: 'Classic Shaker Sink Elevation Run',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.CabinetRunGeometry({',
                   '  doorStyle: "shaker", hardware: "bar",',
                   '  modules: [',
-                  '    { width: 0.6, fronts: [{ type: "drawer", height: 0.16 }, { type: "drawer", height: 0.28 }, { type: "drawer" }] },',
-                  '    { width: 0.9, fronts: [{ type: "drawer", height: 0.16 }, { type: "doors", count: 2 }] },',
-                  '    { width: 0.6, fronts: [{ type: "drawer", height: 0.16 }, { type: "doors", count: 1 }] },',
+                  '    { width: 0.60, fronts: [{ type: "drawer", height: 0.16 }, { type: "drawer", height: 0.28 }, { type: "drawer" }] },',
+                  '    { width: 0.90, fronts: [{ type: "drawer", height: 0.16 }, { type: "doors", count: 2 }] },',
+                  '    { width: 0.60, fronts: [{ type: "drawer", height: 0.16 }, { type: "doors", count: 1 }] },',
                   '  ],',
                   '  countertop: { backsplashHeight: 0.12, cutouts: [{ x: 0, z: 0.02, width: 0.66, depth: 0.42, shape: "rect" }] },',
-                  '}), mats));',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
+                  '  cabinet_box: "sage-green", cabinet_front: "sage-green", hardware: "brushed-brass", countertop: "white-quartz",',
+                  '})));',
                 ]),
               },
             ],
@@ -3018,6 +3133,27 @@ const
                 'Standalone countertops and waterfall stone island slabs with 7 edge profiles, rounded/oval/rect cutouts & side-splashes.',
             tags: ['countertop', 'waterfall', 'island', 'stone', 'quartz', 'marble'],
             orbit: {theta: 32, phi: 24, zoom: 1.24},
+            customizer: {
+              defaults: {
+                edgeProfile: 'mitered-apron',
+                waterfall: 'both',
+                width: 2.2,
+                depth: 0.95,
+                thickness: 0.045,
+                backsplashHeight: 0,
+              },
+              controls: [
+                {key: 'edgeProfile', label: 'Edge Profile', type: 'select', options: ['eased', 'square', 'bevel', 'bullnose', 'half-bullnose', 'ogee', 'mitered-apron']},
+                {key: 'waterfall', label: 'Waterfall Sides', type: 'select', options: ['none', 'left', 'right', 'both']},
+                {key: 'width', label: 'Width', type: 'range', min: 0.9, max: 3.4, step: 0.1, unit: 'm'},
+                {key: 'depth', label: 'Depth', type: 'range', min: 0.55, max: 1.30, step: 0.05, unit: 'm'},
+                {key: 'thickness', label: 'Thickness', type: 'range', min: 0.02, max: 0.10, step: 0.005, unit: 'm'},
+                {key: 'backsplashHeight', label: 'Backsplash', type: 'range', min: 0, max: 0.40, step: 0.02, unit: 'm'},
+              ],
+              materials: [
+                {slot: 'countertop', label: 'Stone Slab', default: 'honed-marble', presets: ['honed-marble', 'polished-marble', 'white-quartz', 'soapstone', 'concrete', 'butcher-block', 'terrazzo']},
+              ],
+            },
             variants: [
               {
                 label: 'Waterfall Mitered-Apron Island Top',
@@ -3030,13 +3166,13 @@ const
                 ]),
               },
               {
-                label: 'Bullnose Countertop with Backsplash & Side-Splash',
+                label: 'Bullnose Countertop + Backsplash & Side-Splash',
                 code: wrapScene([
                   'const geom = new THREE.Interior.CountertopGeometry({',
                   '  width: 1.8, depth: 0.65, edgeProfile: "bullnose", backsplashHeight: 0.12, sideSplash: "left", separateBacksplash: true,',
                   '  cutouts: [{ x: 0, z: 0.02, width: 0.56, depth: 0.40, shape: "oval" }],',
                   '});',
-                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { countertop: "soapstone", backsplash: "white-ceramic-tile" })));',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { countertop: "terrazzo", backsplash: "white-ceramic-tile" })));',
                 ]),
               },
             ],
@@ -3049,12 +3185,31 @@ const
                 'Kitchen & laundry appliances: panel-ready/french-door refrigerators, wine coolers, pro ranges, induction cooktops, wall ovens, range hoods, dishwashers & stacked laundry.',
             tags: ['kitchen', 'appliance', 'refrigerator', 'range', 'oven', 'hood', 'dishwasher', 'laundry'],
             orbit: {theta: 28, phi: 16, zoom: 1.24},
+            customizer: {
+              defaults: {
+                type: 'range',
+                style: 'pro-style',
+                fuel: 'gas',
+                width: 0.91,
+              },
+              controls: [
+                {key: 'type', label: 'Appliance', type: 'select', options: ['refrigerator', 'wine-cooler', 'range', 'cooktop', 'wall-oven', 'microwave', 'range-hood', 'dishwasher', 'washer', 'dryer']},
+                {key: 'style', label: 'Style', type: 'select', options: ['pro-style', 'freestanding', 'french-door', 'side-by-side', 'panel-ready', 'column', 'under-counter', 'double', 'single', 'built-in', 'drawer', 'chimney-wall', 'plaster-angled', 'stainless', 'front-load', 'top-load']},
+                {key: 'fuel', label: 'Fuel (Range/Cooktop)', type: 'select', options: ['gas', 'induction', 'radiant']},
+                {key: 'width', label: 'Width', type: 'range', min: 0.45, max: 1.35, step: 0.05, unit: 'm'},
+              ],
+              materials: [
+                {slot: 'appliance_body', label: 'Body', default: 'brushed-stainless', presets: ['brushed-stainless', 'matte-white', 'gunmetal', 'charcoal']},
+                {slot: 'cabinet_front', label: 'Panel-Ready Front', default: 'white-oak', presets: ['white-oak', 'walnut', 'matte-white', 'plaster-white']},
+                {slot: 'hardware', label: 'Handles', default: 'brushed-brass', presets: ['brushed-brass', 'brushed-stainless', 'matte-black']},
+              ],
+            },
             variants: [
               {
                 label: 'Pro-Style 36" Gas Range',
                 code: wrapScene([
                   'const geom = new THREE.Interior.ApplianceGeometry({ type: "range", style: "pro-style", fuel: "gas", width: 0.91 });',
-                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { appliance_body: "brushed-stainless", appliance_trim: "matte-black", hardware: "brushed-brass", glass: "smoked-glass" })));',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { appliance_body: "brushed-stainless", appliance_trim: "gunmetal", hardware: "brushed-brass", glass: "smoked-glass" })));',
                 ]),
               },
               {
@@ -3064,6 +3219,27 @@ const
                   'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { appliance_body: "brushed-stainless", hardware: "brushed-nickel" })));',
                 ]),
               },
+              {
+                label: 'Panel-Ready Fluted Column Fridge',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.ApplianceGeometry({ type: "refrigerator", style: "panel-ready", doorStyle: "fluted", hardware: "edge", width: 0.76 });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { cabinet_front: "white-oak", hardware: "brushed-brass", appliance_body: "brushed-stainless" })));',
+                ]),
+              },
+              {
+                label: 'Architectural Plaster Angled Range Hood',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.ApplianceGeometry({ type: "range-hood", style: "plaster-angled", width: 0.96 });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { cabinet_front: "plaster-white", emissive: "warm-led" })));',
+                ]),
+              },
+              {
+                label: 'Tall Column Wine Cooler',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.ApplianceGeometry({ type: "wine-cooler", style: "column", width: 0.60 });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { appliance_body: "brushed-stainless", appliance_trim: "gunmetal", wood: "white-oak", glass: "clear-glass", hardware: "brushed-brass" })));',
+                ]),
+              },
             ],
           },
           {
@@ -3071,24 +3247,59 @@ const
             domain: 'interior',
             ctor: 'LightFixtureGeometry',
             summary:
-                'Architectural interior lighting: linear island pendants, globe/ring pendants, recessed downlights, vanity bars, sconces, track rails & flush mounts.',
+                'Architectural interior lighting: linear island pendants, globe/ring/dome/cone pendants, recessed downlights, vanity bars, sconces, under-cabinet strips, track rails & flush mounts.',
             tags: ['lighting', 'pendant', 'sconce', 'recessed', 'vanity', 'track', 'emissive'],
             orbit: {theta: 30, phi: 18, zoom: 1.25},
+            customizer: {
+              yOffset: 1.0,
+              defaults: {
+                type: 'linear-pendant',
+                shade: 'ring',
+                style: 'cylinder-updown',
+                width: 1.4,
+                diameter: 0.45,
+                dropLength: 0.80,
+                heads: 4,
+              },
+              controls: [
+                {key: 'type', label: 'Fixture Type', type: 'select', options: ['linear-pendant', 'pendant', 'recessed', 'vanity-bar', 'sconce', 'under-cabinet-strip', 'track', 'flush-mount']},
+                {key: 'shade', label: 'Pendant Shade', type: 'select', options: ['globe', 'dome', 'cylinder', 'cone', 'ring']},
+                {key: 'style', label: 'Sconce / Flush Style', type: 'select', options: ['cylinder-updown', 'globe', 'linear-vertical', 'disc', 'drum', 'ring']},
+                {key: 'width', label: 'Width', type: 'range', min: 0.4, max: 2.2, step: 0.1, unit: 'm'},
+                {key: 'diameter', label: 'Diameter', type: 'range', min: 0.12, max: 0.90, step: 0.04, unit: 'm'},
+                {key: 'dropLength', label: 'Drop Length', type: 'range', min: 0.30, max: 1.60, step: 0.05, unit: 'm'},
+              ],
+              materials: [
+                {slot: 'metal', label: 'Body Metal', default: 'brushed-brass', presets: ['brushed-brass', 'satin-brass', 'brushed-nickel', 'polished-chrome', 'matte-black', 'champagne-bronze']},
+                {slot: 'emissive', label: 'Diffuser', default: 'warm-led', presets: ['warm-led', 'frosted-glass', 'satin-white']},
+              ],
+            },
             variants: [
               {
                 label: 'Linear Architectural Island Pendant',
                 code: wrapScene([
                   'const geom = new THREE.Interior.LightFixtureGeometry({ type: "linear-pendant", width: 1.4, dropLength: 0.75 });',
-                  'const mesh = new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "matte-black", emissive: "warm-led" }));',
+                  'const mesh = new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "brushed-brass", emissive: "warm-led" }));',
                   'mesh.position.y = 1.1; scene.add(mesh);',
                 ]),
               },
               {
-                label: 'Halo Ring Pendant (Brushed Brass)',
+                label: 'Halo Ring Pendant (Satin Brass)',
                 code: wrapScene([
                   'const geom = new THREE.Interior.LightFixtureGeometry({ type: "pendant", shade: "ring", diameter: 0.65, dropLength: 0.80 });',
-                  'const mesh = new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "brushed-brass", emissive: "warm-led" }));',
+                  'const mesh = new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "satin-brass", emissive: "warm-led" }));',
                   'mesh.position.y = 1.1; scene.add(mesh);',
+                ]),
+              },
+              {
+                label: 'Globe Pendant + Linear Vanity Bar',
+                code: wrapScene([
+                  'const pG = new THREE.Interior.LightFixtureGeometry({ type: "pendant", shade: "globe", diameter: 0.28, dropLength: 0.85 });',
+                  'const pM = new THREE.Mesh(pG, THREE.Interior.materials(pG, { metal: "brushed-brass", emissive: "warm-led" }));',
+                  'pM.position.set(-0.35, 1.0, 0); scene.add(pM);',
+                  'const vG = new THREE.Interior.LightFixtureGeometry({ type: "vanity-bar", width: 0.76 });',
+                  'const vM = new THREE.Mesh(vG, THREE.Interior.materials(vG, { metal: "brushed-nickel", emissive: "warm-led" }));',
+                  'vM.position.set(0.35, 0.55, 0); scene.add(vM);',
                 ]),
               },
             ],
@@ -3100,20 +3311,48 @@ const
             summary:
                 'Modern linear recessed, 2-sided corner, 3-sided peninsula & traditional mantel fireplaces with hearth, firebox glass & glowing embers.',
             tags: ['fireplace', 'linear', 'hearth', 'mantel', 'living', 'architectural'],
-            orbit: {theta: 26, phi: 16, zoom: 1.24},
+            orbit: {theta: 28, phi: 16, zoom: 1.24},
+            customizer: {
+              defaults: {
+                style: 'linear-recessed',
+                width: 2.0,
+                height: 1.25,
+                mantel: false,
+                embers: true,
+              },
+              controls: [
+                {key: 'style', label: 'Fireplace Style', type: 'select', options: ['linear-recessed', 'corner-2sided', 'peninsula-3sided', 'traditional-mantel']},
+                {key: 'width', label: 'Width', type: 'range', min: 1.0, max: 3.2, step: 0.1, unit: 'm'},
+                {key: 'height', label: 'Height', type: 'range', min: 0.8, max: 2.2, step: 0.1, unit: 'm'},
+                {key: 'mantel', label: 'Wood Mantel', type: 'toggle'},
+                {key: 'embers', label: 'Glowing Embers', type: 'toggle'},
+              ],
+              materials: [
+                {slot: 'tile', label: 'Surround', default: 'plaster-white', presets: ['plaster-white', 'honed-marble', 'concrete', 'matte-porcelain-tile', 'soapstone']},
+                {slot: 'countertop', label: 'Hearth Slab', default: 'honed-marble', presets: ['honed-marble', 'soapstone', 'concrete', 'terrazzo']},
+                {slot: 'wood', label: 'Mantel Wood', default: 'white-oak', presets: ['white-oak', 'walnut', 'charcoal']},
+              ],
+            },
             variants: [
               {
                 label: 'Linear Recessed Fireplace + Hearth',
                 code: wrapScene([
                   'const geom = new THREE.Interior.FireplaceGeometry({ style: "linear-recessed", width: 2.0, height: 1.25 });',
-                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { tile: "plaster-white", countertop: "soapstone", metal: "matte-black", glass: "clear-glass", emissive: "warm-led" })));',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { tile: "plaster-white", countertop: "honed-marble", metal: "gunmetal", glass: "clear-glass", emissive: "warm-led" })));',
                 ]),
               },
               {
                 label: '3-Sided Peninsula Modern Fireplace',
                 code: wrapScene([
                   'const geom = new THREE.Interior.FireplaceGeometry({ style: "peninsula-3sided", width: 1.8, height: 1.3 });',
-                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { tile: "concrete", countertop: "honed-marble", metal: "matte-black" })));',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { tile: "concrete", countertop: "honed-marble", metal: "gunmetal", emissive: "warm-led" })));',
+                ]),
+              },
+              {
+                label: 'Traditional Fireplace + White Oak Mantel',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.FireplaceGeometry({ style: "traditional-mantel", width: 1.6, height: 1.35, mantel: true });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { tile: "honed-marble", countertop: "honed-marble", wood: "white-oak", metal: "gunmetal", emissive: "warm-led" })));',
                 ]),
               },
             ],
@@ -3126,6 +3365,27 @@ const
                 'Modular walk-in closet & wardrobe builder with single/double hanging rods, adjustable shelving, drawer banks & angled shoe racks.',
             tags: ['closet', 'wardrobe', 'millwork', 'drawers', 'shelves', 'shoes'],
             orbit: {theta: 24, phi: 15, zoom: 1.28},
+            customizer: {
+              defaults: {
+                doorStyle: 'slab',
+                hardware: 'edge',
+                height: 2.20,
+                depth: 0.58,
+                backing: true,
+              },
+              controls: [
+                {key: 'doorStyle', label: 'Drawer Fronts', type: 'select', options: ['slab', 'fluted', 'slim-shaker', 'shaker', 'j-pull']},
+                {key: 'hardware', label: 'Hardware', type: 'select', options: ['edge', 'bar', 'knob', 'j-pull', 'push-to-open']},
+                {key: 'height', label: 'Height', type: 'range', min: 1.80, max: 2.70, step: 0.10, unit: 'm'},
+                {key: 'depth', label: 'Depth', type: 'range', min: 0.40, max: 0.72, step: 0.04, unit: 'm'},
+                {key: 'backing', label: 'Back Panel', type: 'toggle'},
+              ],
+              materials: [
+                {slot: 'cabinet_box', label: 'Millwork', default: 'white-oak', presets: ['white-oak', 'walnut', 'matte-white', 'warm-gray', 'maple-interior']},
+                {slot: 'cabinet_front', label: 'Drawer Fronts', default: 'white-oak', presets: ['white-oak', 'walnut', 'matte-white', 'warm-gray']},
+                {slot: 'metal', label: 'Rods & Trim', default: 'brushed-brass', presets: ['brushed-brass', 'brushed-nickel', 'matte-black', 'champagne-bronze']},
+              ],
+            },
             variants: [
               {
                 label: '3-Column White Oak Walk-In Closet',
@@ -3144,19 +3404,38 @@ const
                 'Wall-mounted bath accessories: towel bars, heated ladder towel rails, towel rings, TP holders, robe hooks, ADA grab bars & floating shelves.',
             tags: ['bathroom', 'towel', 'rail', 'heated', 'hook', 'shelf', 'accessory'],
             orbit: {theta: 24, phi: 14, zoom: 1.3},
+            customizer: {
+              defaults: {
+                type: 'heated-towel-rail',
+                profile: 'square',
+                width: 0.55,
+                height: 0.90,
+                bars: 7,
+              },
+              controls: [
+                {key: 'type', label: 'Accessory', type: 'select', options: ['towel-bar', 'heated-towel-rail', 'towel-ring', 'tp-holder', 'robe-hook', 'grab-bar', 'floating-shelf']},
+                {key: 'profile', label: 'Profile', type: 'select', options: ['round', 'square']},
+                {key: 'width', label: 'Width', type: 'range', min: 0.14, max: 0.90, step: 0.05, unit: 'm'},
+                {key: 'bars', label: 'Heated Bars', type: 'range', min: 3, max: 12, step: 1, unit: ''},
+              ],
+              materials: [
+                {slot: 'metal', label: 'Metal Finish', default: 'brushed-brass', presets: ['brushed-brass', 'polished-chrome', 'brushed-nickel', 'champagne-bronze', 'matte-black']},
+                {slot: 'glass', label: 'Shelf Surface', default: 'clear-glass', presets: ['clear-glass', 'frosted-glass', 'white-oak']},
+              ],
+            },
             variants: [
               {
-                label: 'Heated Ladder Towel Rail (Matte Black)',
+                label: 'Heated Ladder Towel Rail (Brushed Brass)',
                 code: wrapScene([
                   'const geom = new THREE.Interior.BathAccessoryGeometry({ type: "heated-towel-rail", profile: "square", width: 0.55, height: 0.90, bars: 7 });',
-                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "matte-black" })));',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "brushed-brass" })));',
                 ]),
               },
               {
-                label: 'Floating Glass Bath Shelf (Brushed Brass)',
+                label: 'Floating Glass Bath Shelf (Brushed Nickel)',
                 code: wrapScene([
                   'const geom = new THREE.Interior.BathAccessoryGeometry({ type: "floating-shelf", width: 0.55, projection: 0.13, shelfSlot: "glass" });',
-                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "brushed-brass", glass: "clear-glass" })));',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "brushed-nickel", glass: "frosted-glass" })));',
                 ]),
               },
             ],
@@ -3166,37 +3445,78 @@ const
             domain: 'interior',
             ctor: 'VanityGeometry',
             summary:
-                'Floor-standing & floating bathroom vanities with single/double basins, faucets & optional mirror.',
-            tags: ['bathroom', 'vanity', 'sink', 'mirror', 'floating'],
+                'Floor, floating, leg & metal-console bathroom vanities with 11 cabinet door styles, undermount/vessel/drop-in/integrated-trough basins, any faucet & backlit/arch/pill/round/medicine-cabinet mirrors.',
+            tags: ['bathroom', 'vanity', 'sink', 'mirror', 'floating', 'fluted', 'trough', 'console'],
             orbit: {theta: 26, phi: 18, zoom: 1.22},
+            customizer: {
+              defaults: {
+                mounting: 'floating',
+                basins: 2,
+                doorStyle: 'fluted',
+                hardware: 'edge',
+                basinStyle: 'integrated-trough',
+                basinShape: 'trough',
+                width: 1.52,
+                mirror: true,
+              },
+              controls: [
+                {key: 'mounting', label: 'Mounting', type: 'select', options: ['floating', 'floor', 'legs', 'console']},
+                {key: 'basins', label: 'Basins', type: 'select', options: [1, 2]},
+                {key: 'doorStyle', label: 'Door Style', type: 'select', options: ['fluted', 'slab', 'slim-shaker', 'shaker', 'j-pull', 'gola', 'recessed']},
+                {key: 'hardware', label: 'Hardware', type: 'select', options: ['edge', 'bar', 'knob', 'j-pull', 'push-to-open']},
+                {key: 'basinStyle', label: 'Basin Style', type: 'select', options: ['undermount', 'vessel', 'drop-in', 'integrated-trough']},
+                {key: 'basinShape', label: 'Basin Shape', type: 'select', options: ['rect', 'oval', 'round', 'trough']},
+                {key: 'width', label: 'Width', type: 'range', min: 0.60, max: 2.20, step: 0.10, unit: 'm'},
+                {key: 'mirror', label: 'Mirror', type: 'toggle'},
+              ],
+              materials: [
+                {slot: 'cabinet_front', label: 'Vanity Wood', default: 'white-oak', presets: ['white-oak', 'walnut', 'matte-white', 'sage-green', 'navy', 'charcoal']},
+                {slot: 'countertop', label: 'Countertop', default: 'honed-marble', presets: ['honed-marble', 'white-quartz', 'terrazzo', 'concrete', 'soapstone']},
+                {slot: 'ceramic', label: 'Basin', default: 'porcelain-white', presets: ['porcelain-white', 'porcelain-matte-white', 'solid-surface-matte']},
+                {slot: 'metal', label: 'Faucet & Frame', default: 'brushed-brass', presets: ['brushed-brass', 'brushed-nickel', 'polished-chrome', 'matte-black']},
+              ],
+            },
             variants: [
               {
-                label: 'Double Floating Vanity with Mirror',
+                label: 'Double Floating Fluted + Integrated Trough + Twin Backlit Arch Mirrors',
                 code: wrapScene([
-                  'const mats = [',
-                  '  new THREE.MeshStandardMaterial({ color: 0x7c5c3e, roughness: 0.62 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0x9c7450, roughness: 0.55 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.85, roughness: 0.25 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.2 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.12 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.9, roughness: 0.22 }),',
-                  '  new THREE.MeshPhysicalMaterial({ color: 0xdbeafe, metalness: 0.85, roughness: 0.08 }),',
-                  '];',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.VanityGeometry({ width: 1.52, basins: 2, mounting: "floating", doorStyle: "slab", hardware: "edge", mirror: true }), mats));',
+                  'const geom = new THREE.Interior.VanityGeometry({',
+                  '  width: 1.60, basins: 2, mounting: "floating", doorStyle: "fluted", hardware: "edge",',
+                  '  basinStyle: "integrated-trough", faucet: { style: "wall-mount", handles: 2 },',
+                  '  mirror: { shape: "arch", count: 2, backlit: true, frame: "thin-metal" },',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
+                  '  cabinet_box: "white-oak", cabinet_front: "white-oak", countertop: "honed-marble",',
+                  '  ceramic: "solid-surface-matte", hardware: "brushed-brass", metal: "brushed-brass",',
+                  '  mirror_frame: "brushed-brass", glass: "mirror", emissive: "warm-led",',
+                  '})));',
                 ]),
               },
               {
-                label: 'Single Vessel Basin Vanity',
+                label: 'Furniture Legs Vanity + Rect Basin + Round Mirror',
                 code: wrapScene([
-                  'const mats = [',
-                  '  new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.6 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.52 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.85, roughness: 0.25 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.22 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.1 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.9, roughness: 0.2 }),',
-                  '];',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.VanityGeometry({ width: 0.91, basins: 1, basinStyle: "vessel", doorStyle: "shaker" }), mats));',
+                  'const geom = new THREE.Interior.VanityGeometry({',
+                  '  width: 1.05, basins: 1, mounting: "legs", doorStyle: "slim-shaker", hardware: "knob",',
+                  '  basinStyle: "undermount", basinShape: "rect", faucet: { style: "widespread", spoutProfile: "square" },',
+                  '  mirror: { shape: "round", frame: "wood" },',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
+                  '  cabinet_box: "sage-green", cabinet_front: "sage-green", countertop: "white-quartz",',
+                  '  ceramic: "porcelain-white", hardware: "brushed-brass", metal: "brushed-brass", glass: "mirror",',
+                  '})));',
+                ]),
+              },
+              {
+                label: 'Metal Console Vanity + Round Vessel + Pill Medicine Cabinet',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.VanityGeometry({',
+                  '  width: 0.90, basins: 1, mounting: "console", basinStyle: "vessel", basinShape: "round",',
+                  '  mirror: { shape: "pill", medicineCabinet: true, frame: "thin-metal" },',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
+                  '  metal: "brushed-brass", wood: "white-oak", countertop: "honed-marble",',
+                  '  ceramic: "porcelain-white", mirror_frame: "brushed-brass", glass: "mirror",',
+                  '})));',
                 ]),
               },
             ],
@@ -3206,30 +3526,82 @@ const
             domain: 'interior',
             ctor: 'ShowerEnclosureGeometry',
             summary:
-                'Alcove, corner & curbless walk-in glass shower enclosures with recessed niches & fixtures.',
-            tags: ['shower', 'bathroom', 'glass', 'niche', 'curbless'],
+                'Alcove, corner, curbless walk-in, neo-angle & tub-shower enclosures with 6 door types, Crittall grid-mullion glass, ceiling rainheads, handheld bars, body jets, floating benches & LED niches.',
+            tags: ['shower', 'bathroom', 'glass', 'niche', 'curbless', 'crittall', 'rainhead', 'bench'],
             orbit: {theta: 32, phi: 20, zoom: 1.25},
+            customizer: {
+              defaults: {
+                layout: 'walkin',
+                doorType: 'none',
+                frameStyle: 'grid-mullion',
+                curbHeight: 0,
+                drainStyle: 'linear-wall',
+                width: 1.52,
+                depth: 0.95,
+              },
+              controls: [
+                {key: 'layout', label: 'Layout', type: 'select', options: ['alcove', 'corner', 'walkin', 'neo-angle', 'tub-shower']},
+                {key: 'doorType', label: 'Door Type', type: 'select', options: ['hinged', 'pivot', 'sliding', 'bypass-double', 'bifold', 'none']},
+                {key: 'frameStyle', label: 'Frame Style', type: 'select', options: ['frameless', 'semi-frameless', 'framed', 'grid-mullion']},
+                {key: 'drainStyle', label: 'Drain', type: 'select', options: ['linear-center', 'linear-wall', 'point-center']},
+                {key: 'curbHeight', label: 'Curb Height', type: 'range', min: 0, max: 0.16, step: 0.02, unit: 'm'},
+                {key: 'width', label: 'Width', type: 'range', min: 0.90, max: 2.20, step: 0.10, unit: 'm'},
+                {key: 'depth', label: 'Depth', type: 'range', min: 0.80, max: 1.50, step: 0.05, unit: 'm'},
+              ],
+              materials: [
+                {slot: 'shower_pan', label: 'Pan / Curb', default: 'solid-surface-matte', presets: ['solid-surface-matte', 'honed-marble', 'matte-porcelain-tile', 'terrazzo']},
+                {slot: 'metal', label: 'Hardware / Grid', default: 'brushed-brass', presets: ['brushed-brass', 'brushed-nickel', 'polished-chrome', 'matte-black', 'gunmetal']},
+                {slot: 'glass', label: 'Glass', default: 'clear-glass', presets: ['clear-glass', 'frosted-glass', 'reeded-glass', 'smoked-glass']},
+              ],
+            },
             variants: [
               {
-                label: 'Alcove Hinged Shower with Niche',
+                label: 'Curbless Walk-In Crittall Grid + Ceiling Rain + LED Niche',
                 code: wrapScene([
-                  'const mats = [',
-                  '  new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.45 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.88, roughness: 0.22 }),',
-                  '  new THREE.MeshPhysicalMaterial({ color: 0xcffafe, roughness: 0.06, transparent: true, opacity: 0.35 }),',
-                  '];',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.ShowerEnclosureGeometry({ layout: "alcove", doorType: "hinged", niche: { wall: "back", width: 0.5, height: 0.35 } }), mats));',
+                  'const geom = new THREE.Interior.ShowerEnclosureGeometry({',
+                  '  layout: "walkin", curbHeight: 0, frameStyle: "grid-mullion", gridCols: 2, gridRows: 4,',
+                  '  drainStyle: "linear-wall", bench: { wall: "right", floating: true },',
+                  '  niches: [{ wall: "back", width: 0.70, height: 0.36, shelves: 1, ledStrip: true }],',
+                  '  fixtures: { showerhead: "ceiling-rain-square", handheld: true, valveStyle: "thermostatic-dual", bodyJets: 3 },',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
+                  '  shower_pan: "solid-surface-matte", shower_niche: "honed-marble", tile: "honed-marble",',
+                  '  metal: "gunmetal", glass: "clear-glass", emissive: "warm-led",',
+                  '})));',
                 ]),
               },
               {
-                label: 'Curbless Corner Walk-In',
+                label: 'Alcove Hinged Frameless + Back Niche',
                 code: wrapScene([
-                  'const mats = [',
-                  '  new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.5 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.2 }),',
-                  '  new THREE.MeshPhysicalMaterial({ color: 0xe0f2fe, roughness: 0.06, transparent: true, opacity: 0.35 }),',
-                  '];',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.ShowerEnclosureGeometry({ layout: "corner", curbHeight: 0, doorType: "sliding" }), mats));',
+                  'const geom = new THREE.Interior.ShowerEnclosureGeometry({',
+                  '  layout: "alcove", doorType: "hinged", niche: { wall: "back", width: 0.5, height: 0.35 },',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
+                  '  shower_pan: "matte-porcelain-tile", shower_niche: "white-ceramic-tile", metal: "brushed-brass", glass: "clear-glass",',
+                  '})));',
+                ]),
+              },
+              {
+                label: 'Neo-Angle Corner Frameless Shower',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.ShowerEnclosureGeometry({',
+                  '  layout: "neo-angle", width: 1.05, depth: 1.05, doorType: "hinged", frameStyle: "semi-frameless",',
+                  '  fixtures: { showerhead: "ceiling-rain-round" },',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
+                  '  shower_pan: "solid-surface-matte", metal: "brushed-nickel", glass: "clear-glass",',
+                  '})));',
+                ]),
+              },
+              {
+                label: 'Tub-Shower Combo + Bypass Sliding Glass',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.ShowerEnclosureGeometry({',
+                  '  layout: "tub-shower", doorType: "bypass-double", frameStyle: "framed",',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
+                  '  ceramic: "porcelain-white", metal: "brushed-nickel", glass: "clear-glass",',
+                  '})));',
                 ]),
               },
             ],
@@ -3239,28 +3611,67 @@ const
             domain: 'interior',
             ctor: 'TubGeometry',
             summary:
-                'Alcove skirted & freestanding soaking tubs with hollow basin cavities and drain hardware.',
-            tags: ['tub', 'bathtub', 'bathroom', 'freestanding', 'alcove'],
-            orbit: {theta: 35, phi: 28, zoom: 1.22},
+                '9 bathtub styles (freestanding oval/rect/slipper, fluted apron, alcove, drop-in, undermount, corner, clawfoot, Japanese Ofuro) with overflow & integrated floor/deck/wall fillers.',
+            tags: ['tub', 'bathtub', 'bathroom', 'freestanding', 'slipper', 'clawfoot', 'japanese', 'alcove'],
+            orbit: {theta: 35, phi: 26, zoom: 1.24},
+            customizer: {
+              defaults: {
+                style: 'freestanding-oval',
+                drainEnd: 'center',
+                apronStyle: 'flat',
+                filler: 'floor-mount',
+                length: 1.68,
+                width: 0.80,
+                height: 0.58,
+              },
+              controls: [
+                {key: 'style', label: 'Tub Style', type: 'select', options: ['freestanding-oval', 'freestanding-rect', 'freestanding-slipper', 'alcove', 'drop-in', 'undermount', 'corner', 'clawfoot', 'japanese-soaking']},
+                {key: 'drainEnd', label: 'Drain Position', type: 'select', options: ['center', 'left', 'right']},
+                {key: 'apronStyle', label: 'Apron Relief', type: 'select', options: ['flat', 'fluted']},
+                {key: 'filler', label: 'Tub Filler', type: 'select', options: [false, 'floor-mount', 'deck-mount', 'wall-mount']},
+                {key: 'length', label: 'Length', type: 'range', min: 1.05, max: 2.05, step: 0.05, unit: 'm'},
+                {key: 'width', label: 'Width', type: 'range', min: 0.70, max: 1.50, step: 0.05, unit: 'm'},
+                {key: 'height', label: 'Height', type: 'range', min: 0.45, max: 0.80, step: 0.03, unit: 'm'},
+              ],
+              materials: [
+                {slot: 'ceramic', label: 'Tub Material', default: 'solid-surface-matte', presets: ['solid-surface-matte', 'porcelain-white', 'acrylic-white', 'cast-iron-enameled', 'composite-stone']},
+                {slot: 'metal', label: 'Drain & Filler', default: 'brushed-brass', presets: ['brushed-brass', 'brushed-nickel', 'polished-chrome', 'matte-black']},
+              ],
+            },
             variants: [
               {
-                label: 'Freestanding Soaking Tub',
+                label: 'Freestanding Oval + Floor Tub Filler',
                 code: wrapScene([
-                  'const mats = [',
-                  '  new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.14 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.2 }),',
-                  '];',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.TubGeometry({ style: "freestanding" }), mats));',
+                  'const geom = new THREE.Interior.TubGeometry({ style: "freestanding-oval", drainEnd: "center", filler: "floor-mount" });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { ceramic: "solid-surface-matte", metal: "brushed-brass" })));',
                 ]),
               },
               {
-                label: 'Alcove Skirted Tub',
+                label: 'Modern Fluted Rectangular Soaking Tub',
                 code: wrapScene([
-                  'const mats = [',
-                  '  new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.16 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.2 }),',
-                  '];',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.TubGeometry({ style: "alcove", drainEnd: "right" }), mats));',
+                  'const geom = new THREE.Interior.TubGeometry({ style: "freestanding-rect", apronStyle: "fluted", drainEnd: "center" });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { ceramic: "porcelain-matte-white", metal: "brushed-brass" })));',
+                ]),
+              },
+              {
+                label: 'Freestanding Slipper Soaking Tub',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.TubGeometry({ style: "freestanding-slipper", drainEnd: "left" });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { ceramic: "porcelain-white", metal: "brushed-nickel" })));',
+                ]),
+              },
+              {
+                label: 'Japanese Deep Ofuro Soaking Tub',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.TubGeometry({ style: "japanese-soaking" });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { ceramic: "solid-surface-matte", metal: "brushed-brass" })));',
+                ]),
+              },
+              {
+                label: 'Classic Clawfoot Soaking Tub',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.TubGeometry({ style: "clawfoot", drainEnd: "right" });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { ceramic: "cast-iron-enameled", metal: "brushed-brass" })));',
                 ]),
               },
             ],
@@ -3270,18 +3681,61 @@ const
             domain: 'interior',
             ctor: 'ToiletGeometry',
             summary:
-                'Dimensionally accurate skirted & standard toilets with elongated/round bowls, tank & flush lever.',
-            tags: ['toilet', 'bathroom', 'plumbing', 'fixture'],
-            orbit: {theta: 40, phi: 24, zoom: 1.28},
+                'Wall-hung concealed, tankless smart bidet, one-piece, two-piece & commercial flushometer toilets with square-modern/skirted/standard shrouds, D-shape/elongated/round bowls & wall actuator plates.',
+            tags: ['toilet', 'bathroom', 'wall-hung', 'tankless', 'bidet', 'concealed', 'plumbing'],
+            orbit: {theta: 42, phi: 22, zoom: 1.26},
+            customizer: {
+              defaults: {
+                mount: 'wall-hung',
+                tank: 'concealed',
+                style: 'square-modern',
+                bowlShape: 'd-shape',
+                flush: 'wall-plate-rect',
+                comfortHeight: false,
+                lidAngleDeg: 0,
+              },
+              controls: [
+                {key: 'mount', label: 'Mount', type: 'select', options: ['wall-hung', 'floor']},
+                {key: 'tank', label: 'Tank / Cistern', type: 'select', options: ['concealed', 'tankless', 'one-piece', 'two-piece', 'flushometer']},
+                {key: 'style', label: 'Silhouette', type: 'select', options: ['square-modern', 'skirted', 'standard']},
+                {key: 'bowlShape', label: 'Bowl Shape', type: 'select', options: ['d-shape', 'elongated', 'round']},
+                {key: 'flush', label: 'Flush Actuator', type: 'select', options: ['wall-plate-rect', 'wall-plate-round', 'top-dual-button', 'lever-left', 'lever-right', 'sensor', 'none']},
+                {key: 'lidAngleDeg', label: 'Lid Angle (°)', type: 'range', min: 0, max: 90, step: 5, unit: '°'},
+                {key: 'comfortHeight', label: 'Comfort Height (17.5")', type: 'toggle'},
+              ],
+              materials: [
+                {slot: 'ceramic', label: 'Ceramic Body', default: 'porcelain-matte-white', presets: ['porcelain-white', 'porcelain-matte-white', 'solid-surface-matte']},
+                {slot: 'toilet_seat', label: 'Seat & Lid', default: 'porcelain-white', presets: ['porcelain-white', 'porcelain-matte-white', 'white-oak']},
+                {slot: 'metal', label: 'Flush Plate / Lever', default: 'brushed-brass', presets: ['brushed-brass', 'polished-chrome', 'brushed-nickel', 'matte-black', 'gunmetal']},
+              ],
+            },
             variants: [
               {
-                label: 'Skirted Elongated Toilet',
+                label: 'Wall-Hung Concealed + Flush Actuator Plate',
                 code: wrapScene([
-                  'const mats = [',
-                  '  new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.12 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.92, roughness: 0.18 }),',
-                  '];',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.ToiletGeometry({ style: "skirted", bowlShape: "elongated" }), mats));',
+                  'const geom = new THREE.Interior.ToiletGeometry({ mount: "wall-hung", style: "square-modern", flush: "wall-plate-rect" });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { ceramic: "porcelain-matte-white", toilet_seat: "porcelain-white", metal: "brushed-brass" })));',
+                ]),
+              },
+              {
+                label: 'Tankless Smart Bidet Monobody',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.ToiletGeometry({ mount: "floor", tank: "tankless", comfortHeight: true });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { ceramic: "porcelain-white", toilet_seat: "porcelain-white", metal: "brushed-nickel" })));',
+                ]),
+              },
+              {
+                label: 'Modern One-Piece Skirted + Top Dual Button',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.ToiletGeometry({ tank: "one-piece", style: "skirted", bowlShape: "d-shape", flush: "top-dual-button" });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { ceramic: "porcelain-white", metal: "polished-chrome" })));',
+                ]),
+              },
+              {
+                label: 'Classic Two-Piece Elongated Toilet',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.ToiletGeometry({ tank: "two-piece", style: "standard", bowlShape: "elongated", flush: "lever-left" });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { ceramic: "porcelain-white", metal: "brushed-nickel" })));',
                 ]),
               },
             ],
@@ -3291,28 +3745,68 @@ const
             domain: 'interior',
             ctor: 'SinkGeometry',
             summary:
-                'Undermount, drop-in, apron-front & vessel kitchen and bath basins in single or double bowl.',
-            tags: ['sink', 'basin', 'kitchen', 'bathroom', 'apron'],
-            orbit: {theta: 32, phi: 32, zoom: 1.25},
+                '11 kitchen & bathroom sink styles (farmhouse/apron-front, workstation, drainboard, undermount, drop-in, integrated, vessel, pedestal, wall-hung, console, semi-recessed) in 5 shapes, single or 50/50–60/40 double bowls & stainless/porcelain/fireclay/copper finishes.',
+            tags: ['sink', 'basin', 'kitchen', 'bathroom', 'farmhouse', 'apron', 'workstation', 'pedestal', 'vessel', 'trough', 'stainless', 'porcelain'],
+            orbit: {theta: 32, phi: 30, zoom: 1.25},
+            customizer: {
+              defaults: {
+                category: 'kitchen',
+                style: 'apron-front',
+                shape: 'rect',
+                bowls: 1,
+                apronStyle: 'fluted',
+                width: 0.84,
+                depth: 0.50,
+              },
+              controls: [
+                {key: 'category', label: 'Category', type: 'select', options: ['kitchen', 'bathroom', 'utility']},
+                {key: 'style', label: 'Sink Style', type: 'select', options: ['apron-front', 'workstation', 'undermount', 'drop-in', 'drainboard', 'integrated', 'vessel', 'pedestal', 'wall-hung', 'console', 'semi-recessed']},
+                {key: 'shape', label: 'Basin Shape', type: 'select', options: ['rect', 'oval', 'round', 'd-shape', 'trough']},
+                {key: 'bowls', label: 'Bowls', type: 'select', options: [1, 2]},
+                {key: 'apronStyle', label: 'Farmhouse Apron', type: 'select', options: ['flat', 'curved', 'fluted']},
+                {key: 'width', label: 'Width', type: 'range', min: 0.36, max: 1.25, step: 0.04, unit: 'm'},
+                {key: 'depth', label: 'Depth', type: 'range', min: 0.32, max: 0.62, step: 0.02, unit: 'm'},
+              ],
+              materials: [
+                {slot: 'basin', label: 'Sink Material', default: 'fireclay-white', presets: ['fireclay-white', 'porcelain-white', 'stainless-steel', 'cast-iron-enameled', 'hammered-copper', 'composite-stone']},
+                {slot: 'metal', label: 'Drain / Rack', default: 'brushed-stainless', presets: ['brushed-stainless', 'brushed-brass', 'polished-chrome', 'matte-black']},
+                {slot: 'wood', label: 'Cutting Board', default: 'butcher-block', presets: ['butcher-block', 'white-oak', 'walnut']},
+              ],
+            },
             variants: [
               {
-                label: 'Double-Bowl Apron-Front Kitchen Sink',
+                label: 'Farmhouse Fluted Apron-Front Porcelain',
                 code: wrapScene([
-                  'const mats = [',
-                  '  new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.14 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.2 }),',
-                  '];',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.SinkGeometry({ style: "apron-front", width: 0.84, depth: 0.50, bowls: 2 }), mats));',
+                  'const geom = new THREE.Interior.SinkGeometry({ category: "kitchen", style: "farmhouse", apronStyle: "fluted", width: 0.84, depth: 0.50, bowls: 1 });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { basin: "fireclay-white", metal: "brushed-brass" })));',
                 ]),
               },
               {
-                label: 'Oval Vessel Basin',
+                label: 'Double-Bowl 60/40 Workstation Stainless',
                 code: wrapScene([
-                  'const mats = [',
-                  '  new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.12 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.9, roughness: 0.22 }),',
-                  '];',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.SinkGeometry({ style: "vessel", shape: "oval" }), mats));',
+                  'const geom = new THREE.Interior.SinkGeometry({ category: "kitchen", style: "workstation", width: 0.91, depth: 0.50, bowls: 2, bowlSplit: 0.6, dividerHeight: "low", cuttingBoard: true, dryingRack: true });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { basin: "stainless-steel", metal: "brushed-stainless", wood: "butcher-block" })));',
+                ]),
+              },
+              {
+                label: 'Classic Bathroom Pedestal Sink',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.SinkGeometry({ category: "bathroom", style: "pedestal", shape: "oval", width: 0.60, depth: 0.46 });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { basin: "porcelain-white", metal: "polished-chrome" })));',
+                ]),
+              },
+              {
+                label: 'Modern Wall-Hung Trough Basin + Bottle Trap',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.SinkGeometry({ category: "bathroom", style: "wall-hung", shape: "trough", width: 1.05, depth: 0.46, exposedTrap: true });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { basin: "solid-surface-matte", metal: "brushed-brass" })));',
+                ]),
+              },
+              {
+                label: 'Oval Vessel Bathroom Basin',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.SinkGeometry({ category: "bathroom", style: "vessel", shape: "oval", width: 0.48, depth: 0.36 });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { basin: "porcelain-matte-white", metal: "brushed-brass" })));',
                 ]),
               },
             ],
@@ -3322,22 +3816,64 @@ const
             domain: 'interior',
             ctor: 'FaucetGeometry',
             summary:
-                'Deck- and wall-mounted gooseneck and low-arc kitchen & bath faucets with 1 or 2 handles.',
-            tags: ['faucet', 'kitchen', 'bathroom', 'plumbing', 'fixture'],
+                '14 kitchen, bathroom & tub-filler faucet styles (pull-down, commercial-spring, bridge, pot-filler, widespread, centerset, vessel-tall, wall-mount, floor/deck tub fillers) × 3 spout profiles × 6 handle styles.',
+            tags: ['faucet', 'kitchen', 'bathroom', 'pull-down', 'bridge', 'pot-filler', 'widespread', 'wall-mount', 'tub-filler'],
             orbit: {theta: 38, phi: 22, zoom: 1.28},
+            customizer: {
+              defaults: {
+                style: 'pull-down',
+                spoutProfile: 'round',
+                handleStyle: 'lever',
+                handles: 1,
+                soapDispenser: false,
+                handShower: true,
+              },
+              controls: [
+                {key: 'style', label: 'Faucet Style', type: 'select', options: ['pull-down', 'gooseneck', 'commercial-spring', 'bridge', 'pot-filler', 'pull-out', 'bar-prep', 'low-arc', 'centerset', 'widespread', 'vessel-tall', 'wall-mount', 'floor-tub-filler', 'deck-tub-filler']},
+                {key: 'spoutProfile', label: 'Spout Profile', type: 'select', options: ['round', 'square', 'flat-waterfall']},
+                {key: 'handleStyle', label: 'Handle Style', type: 'select', options: ['lever', 'pin-lever', 'cross', 'knob', 'knurled-cylinder', 'joystick']},
+                {key: 'handles', label: 'Handles', type: 'select', options: [1, 2]},
+                {key: 'soapDispenser', label: 'Soap Dispenser', type: 'toggle'},
+                {key: 'handShower', label: 'Hand Shower (Tub)', type: 'toggle'},
+              ],
+              materials: [
+                {slot: 'metal', label: 'Finish', default: 'brushed-brass', presets: ['brushed-brass', 'satin-brass', 'polished-chrome', 'brushed-nickel', 'champagne-bronze', 'gunmetal', 'matte-black']},
+              ],
+            },
             variants: [
               {
-                label: 'Gooseneck Kitchen Faucet',
+                label: 'Pull-Down Kitchen Faucet + Soap Dispenser',
                 code: wrapScene([
-                  'const mat = new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.9, roughness: 0.22 });',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.FaucetGeometry({ style: "gooseneck", handles: 1 }), mat));',
+                  'const geom = new THREE.Interior.FaucetGeometry({ style: "pull-down", soapDispenser: true });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "brushed-brass" })));',
                 ]),
               },
               {
-                label: 'Wall-Mount Dual-Handle Faucet',
+                label: 'Commercial-Spring Pro Kitchen Faucet',
                 code: wrapScene([
-                  'const mat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.85, roughness: 0.22 });',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.FaucetGeometry({ style: "wall-mount", handles: 2 }), mat));',
+                  'const geom = new THREE.Interior.FaucetGeometry({ style: "commercial-spring" });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "brushed-stainless" })));',
+                ]),
+              },
+              {
+                label: 'Widespread Square Waterfall Bath Faucet',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.FaucetGeometry({ style: "widespread", spoutProfile: "flat-waterfall", handleStyle: "pin-lever" });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "brushed-brass" })));',
+                ]),
+              },
+              {
+                label: 'Wall-Mount Dual-Handle Cross Bath Faucet',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.FaucetGeometry({ style: "wall-mount", handles: 2, escutcheon: "rosettes", handleStyle: "cross" });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "polished-chrome" })));',
+                ]),
+              },
+              {
+                label: 'Freestanding Floor Tub Filler + Hand Shower',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.FaucetGeometry({ style: "floor-tub-filler", handShower: true });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "satin-brass" })));',
                 ]),
               },
             ],
@@ -3347,21 +3883,55 @@ const
             domain: 'interior',
             ctor: 'FinishZoneGeometry',
             summary:
-                'Wall-offset tile, wainscoting & backsplash panels with rectangular cutouts, tile UVs & edge trim.',
-            tags: ['tile', 'backsplash', 'wainscoting', 'finish', 'elevation'],
-            orbit: {theta: 20, phi: 14, zoom: 1.25},
+                'Wall & floor tile zones, 3D acoustic wood slat walls, board-and-batten, wainscoting, picture-frame molding, beadboard & Schluter metal edge trim.',
+            tags: ['tile', 'backsplash', 'slat-wall', 'wainscoting', 'millwork', 'board-and-batten', 'finish'],
+            orbit: {theta: 24, phi: 14, zoom: 1.25},
+            customizer: {
+              defaults: {
+                pattern: 'slat-wall',
+                plane: 'wall',
+                width: 2.2,
+                height: 2.4,
+                panels: 4,
+                capTrim: false,
+              },
+              controls: [
+                {key: 'pattern', label: 'Pattern', type: 'select', options: ['slat-wall', 'board-and-batten', 'wainscoting', 'picture-frame', 'beadboard', 'flat']},
+                {key: 'plane', label: 'Orientation', type: 'select', options: ['wall', 'floor']},
+                {key: 'width', label: 'Width', type: 'range', min: 0.8, max: 3.6, step: 0.2, unit: 'm'},
+                {key: 'height', label: 'Height', type: 'range', min: 0.45, max: 3.0, step: 0.15, unit: 'm'},
+                {key: 'panels', label: 'Panel Bays', type: 'range', min: 2, max: 8, step: 1, unit: ''},
+                {key: 'capTrim', label: 'Top Metal Trim', type: 'toggle'},
+              ],
+              materials: [
+                {slot: 'wood', label: 'Slats / Molding', default: 'white-oak', presets: ['white-oak', 'walnut', 'matte-white', 'sage-green', 'charcoal']},
+                {slot: 'cabinet_box', label: 'Backing Felt', default: 'charcoal', presets: ['charcoal', 'matte-black', 'plaster-white', 'warm-gray']},
+                {slot: 'tile', label: 'Flat Tile', default: 'white-ceramic-tile', presets: ['white-ceramic-tile', 'honed-marble', 'terrazzo', 'matte-porcelain-tile']},
+              ],
+            },
             variants: [
               {
-                label: 'Kitchen Backsplash with Window Cutout',
+                label: '3D Acoustic White Oak Slat Wall',
                 code: wrapScene([
-                  'const mats = [',
-                  '  new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.3 }),',
-                  '  new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.22 }),',
-                  '];',
-                  'scene.add(new THREE.Mesh(new THREE.Interior.FinishZoneGeometry({',
+                  'const geom = new THREE.Interior.FinishZoneGeometry({ pattern: "slat-wall", width: 2.2, height: 2.4, trimSides: ["left", "right"] });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { cabinet_box: "charcoal", wood: "white-oak", metal: "brushed-brass" })));',
+                ]),
+              },
+              {
+                label: 'Kitchen Backsplash with Window Cutouts',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.FinishZoneGeometry({',
                   '  width: 2.4, height: 0.60, tileWidth: 0.30, tileHeight: 0.10, capTrim: true,',
                   '  cutouts: [{ x: 0, y: 0.34, width: 0.9, height: 0.36 }, { x: -0.85, y: 0.22, width: 0.12, height: 0.08 }],',
-                  '}), mats));',
+                  '});',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { tile: "white-ceramic-tile", metal: "brushed-nickel" })));',
+                ]),
+              },
+              {
+                label: 'Architectural Wainscoting Paneling',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.FinishZoneGeometry({ pattern: "wainscoting", width: 2.6, height: 1.15, panels: 4 });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { cabinet_front: "satin-white", wood: "satin-white" })));',
                 ]),
               },
             ],
