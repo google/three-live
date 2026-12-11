@@ -13,19 +13,13 @@ Source of truth: [`docs/parity.json`](parity.json) (165 tracked features across 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
 | Web | 165 | 0 | 0 |
-| iOS / visionOS | 129 | 14 | 22 |
-| Android | 129 | 14 | 22 |
+| iOS / visionOS | 132 | 11 | 22 |
+| Android | 132 | 11 | 22 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
 | Key (`feature.platform`) | Closing Step | Reason |
 | :--- | :---: | :--- |
-| `kit:interior.android` | P1 | THREE.Interior compiles via shared compiler; needs dedicated Android compile-and-load parity test in P1. |
-| `kit:interior.ios` | P1 | THREE.Interior compiles via shared compiler; needs dedicated iOS compile-and-load parity test in P1. |
-| `runtime:compiled-interactive-rigs.android` | P1 | KHR_interactivity VM has every op; needs dedicated Android tests selecting door, drawer, window sash and elevator button in P1. |
-| `runtime:compiled-interactive-rigs.ios` | P1 | KHR_interactivity VM has every op; needs dedicated iOS tests selecting door, drawer, window sash and elevator button in P1. |
-| `runtime:compiled-wall-networks-and-sweeps.android` | P1 | Compiles via shared compiler; needs dedicated Android compile-and-load parity test in P1. |
-| `runtime:compiled-wall-networks-and-sweeps.ios` | P1 | Compiles via shared compiler; needs dedicated iOS compile-and-load parity test in P1. |
 | `bundle:three-live-layers.min.js.android` | P2 | three-live/layers (list, hide, solo, optional UI) is web-only today; port to iOS and Android in P2. |
 | `bundle:three-live-layers.min.js.ios` | P2 | three-live/layers (list, hide, solo, optional UI) is web-only today; port to iOS and Android in P2. |
 | `bundle:three-live-section.min.js.android` | P2 | three-live/section offset forms (metres/fraction) and slider UI are web-only today; port to iOS and Android in P2. |

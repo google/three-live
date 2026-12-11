@@ -2938,10 +2938,12 @@
           "test": "three-live/tests/kit_interior_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/CompiledFeaturesParityTests.swift"
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/CompiledFeaturesParityTest.kt"
         }
       }
     },
@@ -2955,10 +2957,12 @@
           "test": "three-live/tests/kit_architecture_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/CompiledFeaturesParityTests.swift"
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/CompiledFeaturesParityTest.kt"
         }
       }
     },
@@ -2972,10 +2976,12 @@
           "test": "three-live/tests/kit_architecture_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/CompiledFeaturesParityTests.swift"
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/CompiledFeaturesParityTest.kt"
         }
       }
     },
@@ -3307,36 +3313,6 @@
       "kind": "debt",
       "closingStep": "P7",
       "reason": "SplatParser parses .splat/.spz natively, but native Gaussian splat rendering is not yet implemented on Filament."
-    },
-    "kit:interior.ios": {
-      "kind": "debt",
-      "closingStep": "P1",
-      "reason": "THREE.Interior compiles via shared compiler; needs dedicated iOS compile-and-load parity test in P1."
-    },
-    "kit:interior.android": {
-      "kind": "debt",
-      "closingStep": "P1",
-      "reason": "THREE.Interior compiles via shared compiler; needs dedicated Android compile-and-load parity test in P1."
-    },
-    "runtime:compiled-wall-networks-and-sweeps.ios": {
-      "kind": "debt",
-      "closingStep": "P1",
-      "reason": "Compiles via shared compiler; needs dedicated iOS compile-and-load parity test in P1."
-    },
-    "runtime:compiled-wall-networks-and-sweeps.android": {
-      "kind": "debt",
-      "closingStep": "P1",
-      "reason": "Compiles via shared compiler; needs dedicated Android compile-and-load parity test in P1."
-    },
-    "runtime:compiled-interactive-rigs.ios": {
-      "kind": "debt",
-      "closingStep": "P1",
-      "reason": "KHR_interactivity VM has every op; needs dedicated iOS tests selecting door, drawer, window sash and elevator button in P1."
-    },
-    "runtime:compiled-interactive-rigs.android": {
-      "kind": "debt",
-      "closingStep": "P1",
-      "reason": "KHR_interactivity VM has every op; needs dedicated Android tests selecting door, drawer, window sash and elevator button in P1."
     },
     "runtime:camera-bookmarks.ios": {
       "kind": "debt",
