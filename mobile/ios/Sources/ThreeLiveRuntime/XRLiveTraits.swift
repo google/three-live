@@ -442,30 +442,67 @@ public struct XRLiveScaleRange: Codable, Sendable, Equatable {
   }
 }
 
+/// Authored point-to-point dimension callout with extension lines.
+public struct XRLiveDimensionPoint: Codable, Sendable, Equatable {
+  public var from: SIMD3<Float>
+  public var to: SIMD3<Float>
+  public var label: String?
+  public var offset: Float?
+  public var unit: String?
+  public var scale: Double?
+
+  public init(
+    from: SIMD3<Float>,
+    to: SIMD3<Float>,
+    label: String? = nil,
+    offset: Float? = nil,
+    unit: String? = nil,
+    scale: Double? = nil
+  ) {
+    self.from = from
+    self.to = to
+    self.label = label
+    self.offset = offset
+    self.unit = unit
+    self.scale = scale
+  }
+}
+
 /// Normalized `dimensions` options (`spatial-measure`).
 public struct XRLiveDimensions: Codable, Sendable, Equatable {
   public var enabled: Bool
-  /// One of `"m"`, `"cm"`, `"mm"`, `"in"`, `"ft-in"`, `"auto"`.
+  /// One of `"m"`, `"cm"`, `"mm"`, `"um"`, `"nm"`, `"angstrom"`, `"in"`, `"ft-in"`, `"auto"`.
   public var unit: String
-  /// Subset of `["x", "y", "z"]` in canonical order.
+  /// Subset of `["x", "y", "z"]` in canonical order (may be empty when `points` is non-empty).
   public var axes: [String]
   public var color: String
   public var showOnSelect: Bool
+  /// Display-to-source scale multiplier applied to scene meters before formatting (default `1`).
+  public var scale: Double
+  /// Optional authored point-to-point dimension callouts in node-local space.
+  public var points: [XRLiveDimensionPoint]
+
+  public static let validUnits: Set<String> = [
+    "m", "cm", "mm", "um", "nm", "angstrom", "in", "ft-in", "auto",
+  ]
 
   public init(
     enabled: Bool = true,
     unit: String = "auto",
     axes: [String] = ["x", "y", "z"],
     color: String = "#38bdf8",
-    showOnSelect: Bool = false
+    showOnSelect: Bool = false,
+    scale: Double = 1.0,
+    points: [XRLiveDimensionPoint] = []
   ) {
-    let validUnits: Set<String> = ["m", "cm", "mm", "in", "ft-in", "auto"]
     self.enabled = enabled
-    self.unit = validUnits.contains(unit) ? unit : "auto"
+    self.unit = Self.validUnits.contains(unit) ? unit : "auto"
     let filtered = ["x", "y", "z"].filter { axes.contains($0) }
-    self.axes = filtered.isEmpty ? ["x", "y", "z"] : filtered
+    self.axes = filtered.isEmpty ? (points.isEmpty ? ["x", "y", "z"] : []) : filtered
     self.color = XRJSON.safeHexColor(color, fallback: "#38bdf8")
     self.showOnSelect = showOnSelect
+    self.scale = (scale.isFinite && scale > 0) ? min(1e12, max(1e-12, scale)) : 1.0
+    self.points = Array(points.prefix(16))
   }
 }
 
@@ -1092,7 +1129,43 @@ public enum XRLiveTraitParser {
     guard XRJSON.truthy(raw) else { return nil }
     let r = XRJSON.object(raw)
     if let r = r, XRJSON.bool(r["enabled"]) == false { return nil }
-    let unit = XRJSON.string(r?["unit"]) ?? "auto"
+    let rawUnit = XRJSON.string(r?["unit"]) ?? "auto"
+    let unit = XRLiveDimensions.validUnits.contains(rawUnit) ? rawUnit : "auto"
+    let rawScale = XRJSON.number(r?["scale"] ?? r?["sourceScale"])
+    let scale: Double =
+      (rawScale != nil && rawScale!.isFinite && rawScale! > 0)
+      ? min(1e12, max(1e-12, rawScale!))
+      : 1.0
+    var points: [XRLiveDimensionPoint] = []
+    if let rawPoints = XRJSON.array(r?["points"]) {
+      for item in rawPoints {
+        if points.count >= 16 { break }
+        guard let p = XRJSON.object(item),
+          let from = XRJSON.finiteVec3(p["from"]),
+          let to = XRJSON.finiteVec3(p["to"])
+        else { continue }
+        let label = XRJSON.shortString(p["label"], max: 64)
+        var offset: Float?
+        if let o = XRJSON.number(p["offset"]), o.isFinite {
+          offset = Float(min(5.0, max(0.005, o)))
+        }
+        let pUnitRaw = XRJSON.string(p["unit"])
+        let pUnit = (pUnitRaw != nil && XRLiveDimensions.validUnits.contains(pUnitRaw!)) ? pUnitRaw : nil
+        var pScale: Double?
+        if let s = XRJSON.number(p["scale"] ?? p["sourceScale"]), s.isFinite, s > 0 {
+          pScale = min(1e12, max(1e-12, s))
+        }
+        points.append(
+          XRLiveDimensionPoint(
+            from: SIMD3<Float>(from),
+            to: SIMD3<Float>(to),
+            label: label,
+            offset: offset,
+            unit: pUnit,
+            scale: pScale
+          ))
+      }
+    }
     var axisList: [String] = []
     if let arr = XRJSON.array(r?["axes"]) {
       axisList = arr.compactMap { XRJSON.string($0) }
@@ -1100,12 +1173,15 @@ public enum XRLiveTraitParser {
       axisList = s.map { String($0) }
     }
     let filtered = ["x", "y", "z"].filter { axisList.contains($0) }
+    let axes = filtered.isEmpty ? (points.isEmpty ? ["x", "y", "z"] : []) : filtered
     return XRLiveDimensions(
       enabled: true,
       unit: unit,
-      axes: filtered.isEmpty ? ["x", "y", "z"] : filtered,
+      axes: axes,
       color: XRJSON.safeHexColor(r?["color"], fallback: "#38bdf8"),
-      showOnSelect: XRJSON.bool(r?["showOnSelect"]) == true
+      showOnSelect: XRJSON.bool(r?["showOnSelect"]) == true,
+      scale: scale,
+      points: points
     )
   }
 

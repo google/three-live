@@ -563,9 +563,31 @@ export function safeHexColor(raw: unknown, fallback: string): string {
 }
 
 /** Supported spatial dimension display units. */
-export type DimensionUnit = 'm' | 'cm' | 'mm' | 'in' | 'ft-in' | 'auto';
+export type DimensionUnit =
+  | 'm'
+  | 'cm'
+  | 'mm'
+  | 'um'
+  | 'nm'
+  | 'angstrom'
+  | 'in'
+  | 'ft-in'
+  | 'auto';
 /** Supported spatial dimension axes. */
 export type DimensionAxis = 'x' | 'y' | 'z';
+
+/** Maximum authored point-to-point dimension specs per node. */
+export const MAX_DIMENSION_POINTS = 16;
+
+/** Authored point-to-point dimension callout with extension lines. */
+export interface DimensionPointSpec {
+  readonly from: TraitVec3;
+  readonly to: TraitVec3;
+  readonly label?: string;
+  readonly offset?: number;
+  readonly unit?: DimensionUnit;
+  readonly scale?: number;
+}
 
 /** Normalized `dimensions` trait options (`spatial-measure`). */
 export interface DimensionsOptions {
@@ -574,28 +596,80 @@ export interface DimensionsOptions {
   readonly axes: DimensionAxis[];
   readonly color: string;
   readonly showOnSelect: boolean;
+  /** Display-to-source scale multiplier applied to scene meters before formatting (default `1`). */
+  readonly scale: number;
+  /** Optional authored point-to-point dimension callouts in node-local space. */
+  readonly points: readonly DimensionPointSpec[];
 }
 
 const DIM_UNITS = new Set<DimensionUnit>([
   'm',
   'cm',
   'mm',
+  'um',
+  'nm',
+  'angstrom',
   'in',
   'ft-in',
   'auto',
 ]);
 const ALL_AXES: readonly DimensionAxis[] = ['x', 'y', 'z'];
 
+function parseDimensionUnit(raw: unknown): DimensionUnit | undefined {
+  return typeof raw === 'string' && DIM_UNITS.has(raw as DimensionUnit)
+    ? (raw as DimensionUnit)
+    : undefined;
+}
+
+function parseDimensionScale(raw: unknown, fallback = 1): number {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+    ? Math.max(1e-12, Math.min(1e12, raw))
+    : fallback;
+}
+
 /** Parses a `dimensions` trait (`true` or options), returning `null` when disabled. */
 export function parseDimensions(raw: unknown): DimensionsOptions | null {
   if (!raw) return null;
   const r = asRecord(raw);
   if (r && r['enabled'] === false) return null;
-  const u = r?.['unit'];
-  const unit: DimensionUnit =
-    typeof u === 'string' && DIM_UNITS.has(u as DimensionUnit)
-      ? (u as DimensionUnit)
-      : 'auto';
+  const unit: DimensionUnit = parseDimensionUnit(r?.['unit']) ?? 'auto';
+  const scale = parseDimensionScale(r?.['scale'] ?? r?.['sourceScale'], 1);
+  const points: DimensionPointSpec[] = [];
+  if (Array.isArray(r?.['points'])) {
+    for (const item of r['points']) {
+      if (points.length >= MAX_DIMENSION_POINTS) break;
+      const p = asRecord(item);
+      if (!p || !isFiniteVec3(p['from']) || !isFiniteVec3(p['to'])) continue;
+      const spec: {
+        from: TraitVec3;
+        to: TraitVec3;
+        label?: string;
+        offset?: number;
+        unit?: DimensionUnit;
+        scale?: number;
+      } = {
+        from: [p['from'][0], p['from'][1], p['from'][2]],
+        to: [p['to'][0], p['to'][1], p['to'][2]],
+      };
+      const label = shortString(p['label'], 64);
+      if (label !== undefined) spec.label = label;
+      if (typeof p['offset'] === 'number' && Number.isFinite(p['offset'])) {
+        spec.offset = clampNum(p['offset'], 0.005, 5.0, 0.04);
+      }
+      const pUnit = parseDimensionUnit(p['unit']);
+      if (pUnit !== undefined) spec.unit = pUnit;
+      const rawPScale = p['scale'] ?? p['sourceScale'];
+      if (
+        typeof rawPScale === 'number' &&
+        Number.isFinite(rawPScale) &&
+        rawPScale > 0
+      ) {
+        spec.scale = parseDimensionScale(rawPScale, scale);
+      }
+      points.push(spec);
+    }
+  }
+  const hasExplicitAxes = r !== null && r['axes'] !== undefined;
   const rawAxes = r?.['axes'];
   const axisSet = new Set<string>(
     Array.isArray(rawAxes)
@@ -604,13 +678,23 @@ export function parseDimensions(raw: unknown): DimensionsOptions | null {
         ? rawAxes.split('')
         : [],
   );
-  const axes = ALL_AXES.filter((a) => axisSet.has(a));
+  const parsedAxes = ALL_AXES.filter((a) => axisSet.has(a));
+  const axes =
+    parsedAxes.length > 0
+      ? parsedAxes
+      : points.length > 0
+        ? []
+        : hasExplicitAxes && Array.isArray(rawAxes) && rawAxes.length === 0
+          ? []
+          : [...ALL_AXES];
   return {
     enabled: true,
     unit,
-    axes: axes.length > 0 ? axes : [...ALL_AXES],
+    axes,
     color: safeHexColor(r?.['color'], '#38bdf8'),
     showOnSelect: r?.['showOnSelect'] === true,
+    scale,
+    points,
   };
 }
 

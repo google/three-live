@@ -202,6 +202,16 @@
       "import": "./dist/three-live-section.js",
       "require": "./dist/three-live-section.cjs"
     },
+    "./explode": {
+      "types": "./dist/three-live-explode.d.ts",
+      "import": "./dist/three-live-explode.js",
+      "require": "./dist/three-live-explode.cjs"
+    },
+    "./measure": {
+      "types": "./dist/three-live-measure.d.ts",
+      "import": "./dist/three-live-measure.js",
+      "require": "./dist/three-live-measure.cjs"
+    },
     "./element": {
       "types": "./dist/three-live-element.d.ts",
       "import": "./dist/three-live-element.js",

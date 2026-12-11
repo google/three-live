@@ -805,12 +805,14 @@ function buildThreeLive() {
     });
   }
 
-  // 10f. three-live-layers & three-live-section (ESM, CJS, IIFE min): a la
-  // carte domain-agnostic layer visibility & section-plane UI add-ons (NOT
-  // included in core or full bundles).
+  // 10f. three-live-layers, three-live-section, three-live-explode &
+  // three-live-measure (ESM, CJS, IIFE min): a la carte domain-agnostic
+  // inspection/measurement add-ons (NOT included in core or full bundles).
   for (const [entry, outBase, iifeGlobal] of [
     ['src/layers.ts', 'three-live-layers', 'ThreeLiveLayers'],
     ['src/section.ts', 'three-live-section', 'ThreeLiveSection'],
+    ['src/explode.ts', 'three-live-explode', 'ThreeLiveExplode'],
+    ['src/measure.ts', 'three-live-measure', 'ThreeLiveMeasure'],
   ]) {
     for (const [format, ext, globalName] of [
       ['esm', 'js', undefined],
@@ -1095,6 +1097,8 @@ function buildThreeLive() {
   writeSandboxDeclarations(tlDist, rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-layers.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-section.d.ts'), rootDts);
+  fs.writeFileSync(path.join(tlDist, 'three-live-explode.d.ts'), rootDts);
+  fs.writeFileSync(path.join(tlDist, 'three-live-measure.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-tsl.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-lighting.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-pathtracer.d.ts'), rootDts);
@@ -1178,6 +1182,12 @@ function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-section.min.js'),
       path.join(DIST_DIR, 'three-live-section.min.js'));
+  fs.copyFileSync(
+      path.join(tlDist, 'three-live-explode.min.js'),
+      path.join(DIST_DIR, 'three-live-explode.min.js'));
+  fs.copyFileSync(
+      path.join(tlDist, 'three-live-measure.min.js'),
+      path.join(DIST_DIR, 'three-live-measure.min.js'));
   fs.copyFileSync(
       path.join(tlDist, 'three-live-tsl.min.js'),
       path.join(DIST_DIR, 'three-live-tsl.min.js'));
@@ -1552,13 +1562,15 @@ function reportSizes() {
     {name: 'three-live-pathtracer.min.js', budgetKb: '12'},
     {name: 'three-live-layers.min.js', budgetKb: '4'},
     {name: 'three-live-section.min.js', budgetKb: '4'},
+    {name: 'three-live-explode.min.js', budgetKb: '12'},
+    {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
     {name: 'three-live-full.min.js', budgetKb: '430'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '390'},
     {name: 'xr-live-viewer.min.js', budgetKb: '69'},
     {name: 'xr-live.min.js', budgetKb: '310'},
     {name: 'xr-live-sensors.min.js', budgetKb: '10'},
-    {name: 'xr-live-spatial.min.js', budgetKb: '68'},
+    {name: 'xr-live-spatial.min.js', budgetKb: '70'},
     {name: 'xr-live-sim.min.js', budgetKb: '30'},
     {name: 'xr-live-webgpu.min.js', budgetKb: '13'},
     {name: 'xr-live-full.min.js', budgetKb: '550'},

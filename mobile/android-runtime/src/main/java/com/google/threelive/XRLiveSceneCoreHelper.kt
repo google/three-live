@@ -89,15 +89,29 @@ data class XRAudioEmitterTrait(
   val playOnSelect: Boolean = false,
 )
 
+/** Authored point-to-point dimension callout with extension lines. */
+data class XRDimensionPointSpec(
+  val from: List<Double>,
+  val to: List<Double>,
+  val label: String? = null,
+  val offset: Double? = null,
+  val unit: String? = null,
+  val scale: Double? = null,
+)
+
 /** Normalized `dimensions` trait (`spatial-measure`). */
 data class XRDimensionsTrait(
   val enabled: Boolean = true,
-  /** One of `m`, `cm`, `mm`, `in`, `ft-in`, `auto`. */
+  /** One of `m`, `cm`, `mm`, `um`, `nm`, `angstrom`, `in`, `ft-in`, `auto`. */
   val unit: String = "auto",
-  /** Subset of `["x", "y", "z"]` in canonical order. */
+  /** Subset of `["x", "y", "z"]` in canonical order (may be empty when [points] is non-empty). */
   val axes: List<String> = listOf("x", "y", "z"),
   val color: String = "#38bdf8",
   val showOnSelect: Boolean = false,
+  /** Display-to-source scale multiplier applied to scene meters before formatting (default `1`). */
+  val scale: Double = 1.0,
+  /** Optional authored point-to-point dimension callouts in node-local space. */
+  val points: List<XRDimensionPointSpec> = emptyList(),
 )
 
 /** Normalized `snapTo` trait (`magnetic-snap`). */
@@ -417,7 +431,7 @@ object XRLiveSceneCoreHelper {
   private val ANCHORS = setOf("horizontal", "vertical", "floor", "wall", "ceiling", "table")
   private val FORBIDDEN_ANCHOR_IDS = setOf("__proto__", "constructor", "prototype")
   private val BILLBOARDS = setOf("capsule", "cylindrical", "spherical")
-  private val DIM_UNITS = setOf("m", "cm", "mm", "in", "ft-in", "auto")
+  private val DIM_UNITS = setOf("m", "cm", "mm", "um", "nm", "angstrom", "in", "ft-in", "auto")
   private val ALL_AXES = listOf("x", "y", "z")
   private val SNAP_SURFACES = setOf("none", "floor", "wall", "ceiling", "any")
   private val HEX_COLOR = Regex("^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
@@ -930,6 +944,37 @@ object XRLiveSceneCoreHelper {
     if (r != null && r["enabled"] == false) return null
     val u = r?.get("unit")
     val unit = if (u is String && u in DIM_UNITS) u else "auto"
+    val rawScale = (r?.get("scale") ?: r?.get("sourceScale")) as? Number
+    val scale =
+      if (rawScale != null && rawScale.toDouble().isFinite() && rawScale.toDouble() > 0.0) {
+        Math.max(1e-12, Math.min(1e12, rawScale.toDouble()))
+      } else {
+        1.0
+      }
+    val points = ArrayList<XRDimensionPointSpec>()
+    val rawPoints = r?.get("points") as? List<*>
+    if (rawPoints != null) {
+      for (item in rawPoints) {
+        if (points.size >= 16) break
+        val p = MiniJson.asMap(item) ?: continue
+        val from = finiteVec3(p["from"]) ?: continue
+        val to = finiteVec3(p["to"]) ?: continue
+        val label = shortString(p["label"], 64)
+        val rawOff = p["offset"] as? Number
+        val offset =
+          if (rawOff != null && rawOff.toDouble().isFinite()) {
+            Math.max(0.005, Math.min(5.0, rawOff.toDouble()))
+          } else null
+        val pUnitRaw = p["unit"] as? String
+        val pUnit = if (pUnitRaw != null && pUnitRaw in DIM_UNITS) pUnitRaw else null
+        val rawPScale = (p["scale"] ?: p["sourceScale"]) as? Number
+        val pScale =
+          if (rawPScale != null && rawPScale.toDouble().isFinite() && rawPScale.toDouble() > 0.0) {
+            Math.max(1e-12, Math.min(1e12, rawPScale.toDouble()))
+          } else null
+        points.add(XRDimensionPointSpec(from, to, label, offset, pUnit, pScale))
+      }
+    }
     val rawAxes = r?.get("axes")
     val axisSet =
       when (rawAxes) {
@@ -937,13 +982,21 @@ object XRLiveSceneCoreHelper {
         is String -> rawAxes.map { it.toString() }.toSet()
         else -> emptySet()
       }
-    val axes = ALL_AXES.filter { it in axisSet }.ifEmpty { ALL_AXES }
+    val filteredAxes = ALL_AXES.filter { it in axisSet }
+    val axes =
+      when {
+        filteredAxes.isNotEmpty() -> filteredAxes
+        points.isNotEmpty() -> emptyList()
+        else -> ALL_AXES
+      }
     return XRDimensionsTrait(
       enabled = true,
       unit = unit,
       axes = axes,
       color = safeHexColor(r?.get("color"), "#38bdf8"),
       showOnSelect = r?.get("showOnSelect") == true,
+      scale = scale,
+      points = points,
     )
   }
 
