@@ -93,15 +93,14 @@ roof.position.set(0, 5.6, 0);
 roof.userData = {layer: 'roof'};
 scene.add(roof);
 
-// All 4 required stair types (rise = 2.8m)
+// All 4 required stair types (rise = 2.0m; kept compact for <500ms Boa budget)
 const stairU = new THREE.Mesh(
   new THREE.Architecture.StaircaseGeometry({
     mode: 'u-shape',
     turn: 'right',
-    rise: 2.8,
+    rise: 2.0,
     width: 1.0,
     topLanding: true,
-    railings: true,
   }),
   stairMat,
 );
@@ -114,7 +113,7 @@ const stairL = new THREE.Mesh(
   new THREE.Architecture.StaircaseGeometry({
     mode: 'l-shape',
     turn: 'right',
-    rise: 2.8,
+    rise: 2.0,
     width: 0.95,
     topLanding: true,
   }),
@@ -129,11 +128,10 @@ const stairWinder = new THREE.Mesh(
   new THREE.Architecture.StaircaseGeometry({
     mode: 'winder-l',
     turn: 'left',
-    rise: 2.8,
+    rise: 2.0,
     width: 0.95,
     winderSteps: 3,
     topLanding: true,
-    railings: true,
   }),
   stairMat,
 );
@@ -146,11 +144,10 @@ const stairSpiral = new THREE.Mesh(
   new THREE.Architecture.StaircaseGeometry({
     mode: 'spiral',
     turn: 'right',
-    rise: 2.8,
+    rise: 2.0,
     width: 0.85,
-    turns: 1.0,
+    turns: 0.75,
     topLanding: true,
-    railings: true,
   }),
   stairMat,
 );

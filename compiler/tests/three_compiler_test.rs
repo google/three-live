@@ -6842,7 +6842,12 @@ fn test_n2_domain_fixtures_compile_and_render() {
             "N1",
             include_str!("../../evals/fixtures/n1_kitchen.js"),
             three_live_compiler::RenderViewMode::Front,
-            &["N1_WallCabinetRun", "N1_KitchenSink", "N1_IslandCab_drawer0", "KHR_materials_variants"],
+            &[
+                "N1_WallCabinetRun",
+                "N1_KitchenSink",
+                "N1_IslandCab_drawer0",
+                "KHR_materials_variants",
+            ],
         ),
         (
             "A1",
@@ -6877,8 +6882,10 @@ fn test_n2_domain_fixtures_compile_and_render() {
             .unwrap_or_else(|e| panic!("fixture {id} USDZ export failed: {e}"));
         assert!(usdz.len() > 2000 && &usdz[0..2] == b"PK", "fixture {id} invalid USDZ");
 
-        let scene = three_live_compiler::eval_three_script(script)
-            .unwrap_or_else(|e| panic!("fixture {id} eval failed: {e}"));
+        let (scene_opt, diags) = three_live_compiler::validate_scene_source(script, id);
+        let errors: Vec<_> = diags.iter().filter(|d| d.severity == "error").collect();
+        assert!(errors.is_empty(), "fixture {id} compiler errors: {:?}", errors);
+        let scene = scene_opt.unwrap_or_else(|| panic!("fixture {id} should produce a scene"));
         let opts = three_live_compiler::RenderOptions {
             width: 128,
             height: 128,
