@@ -48,6 +48,8 @@ pub mod scene;
 #[cfg(feature = "boa")]
 pub mod scene_link;
 #[cfg(feature = "boa")]
+pub mod semantic_doc;
+#[cfg(feature = "boa")]
 pub mod sim;
 #[cfg(feature = "boa")]
 pub mod spatial_lint;

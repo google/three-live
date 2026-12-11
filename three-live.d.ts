@@ -99,6 +99,27 @@ export {
   type MaterializeSnapSocketOptions,
 } from './three-live/src/kits/frames';
 export {
+  createCoreSemanticTypes,
+  executeSemanticDocumentCall,
+  MAX_SEMANTIC_NODES,
+  MAX_SEMANTIC_UNDO_DEPTH,
+  resolveSemanticIdFromObject,
+  SemanticDocumentStore,
+  type SemanticApplyRequest,
+  type SemanticApplyResult,
+  type SemanticBuildContext,
+  type SemanticDocumentJson,
+  type SemanticFieldKind,
+  type SemanticFieldSchema,
+  type SemanticMaterialSpec,
+  type SemanticNode,
+  type SemanticNodeTypeDefinition,
+  type SemanticOperation,
+  type SemanticRelationship,
+  type SemanticRelationshipKind,
+  type SemanticTransform,
+} from './three-live/src/semantic-document';
+export {
   electronicsKitPlugin,
   installElectronicsKit,
   MAX_ECAD_FINS,

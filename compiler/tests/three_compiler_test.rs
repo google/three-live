@@ -6934,3 +6934,62 @@ fn test_n3_frames_attach_and_snap_socket() {
     assert!(json_str.contains("N3_PcbSocket"));
     assert!(json_str.contains("snapSocket"));
 }
+
+#[test]
+fn test_n4_semantic_document_protocol_and_compile() {
+    let mut doc = three_live_compiler::semantic_doc::SemanticDocumentStore::new("rust_doc");
+    let r1: serde_json::Value = serde_json::from_str(&doc.call(
+        r#"{
+            "op": "apply",
+            "baseRevision": 0,
+            "ops": [
+                {"op": "addNode", "node": {"id": "grp", "type": "core.group", "props": {}}},
+                {"op": "addNode", "node": {
+                    "id": "pillar",
+                    "type": "core.cylinder",
+                    "props": {"radiusTop": 0.3, "radiusBottom": 0.35, "height": 1.6},
+                    "transform": {"position": [0, 0.8, 0]},
+                    "relationships": [{"kind": "containedBy", "targetId": "grp"}]
+                }}
+            ]
+        }"#,
+    ))
+    .unwrap();
+    assert_eq!(r1["ok"], true);
+    assert_eq!(r1["revision"], 1);
+    assert!(doc.owns_node("pillar"));
+
+    // Stale baseRevision rejected
+    let stale: serde_json::Value = serde_json::from_str(&doc.call(
+        r#"{"op":"apply","baseRevision":0,"ops":[{"op":"updateProps","id":"pillar","props":{"height":2.0}}]}"#,
+    ))
+    .unwrap();
+    assert_eq!(stale["ok"], false);
+    assert_eq!(stale["code"], "CONFLICT");
+
+    // Cycle rejected atomically
+    let cyc: serde_json::Value = serde_json::from_str(&doc.call(
+        r#"{"op":"apply","baseRevision":1,"ops":[{"op":"setRelationships","id":"grp","relationships":[{"kind":"containedBy","targetId":"pillar"}]}]}"#,
+    ))
+    .unwrap();
+    assert_eq!(cyc["ok"], false);
+    assert_eq!(cyc["code"], "CYCLE_ERROR");
+
+    // Update, undo, redo, serialize, load, and compile to GLB
+    let u1: serde_json::Value = serde_json::from_str(&doc.call(
+        r#"{"op":"apply","baseRevision":1,"ops":[{"op":"updateProps","id":"pillar","props":{"height":2.2}}]}"#,
+    ))
+    .unwrap();
+    assert_eq!(u1["ok"], true);
+    let undo: serde_json::Value = serde_json::from_str(&doc.call(r#"{"op":"undo"}"#)).unwrap();
+    assert_eq!(undo["ok"], true);
+    let redo: serde_json::Value = serde_json::from_str(&doc.call(r#"{"op":"redo"}"#)).unwrap();
+    assert_eq!(redo["ok"], true);
+
+    let glb = doc.compile_to_glb().expect("semantic document should compile to GLB");
+    assert!(glb.len() > 1000 && &glb[0..4] == b"glTF");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let json_str = std::str::from_utf8(&glb[20..20 + json_len]).expect("valid glTF JSON");
+    assert!(json_str.contains("pillar"));
+    assert!(json_str.contains("semanticId"));
+}
