@@ -50,6 +50,7 @@ import {
   MeshStandardMaterial as _T_MeshStandardMaterial,
   NoToneMapping as _T_NoToneMapping,
   Object3D as _T_Object3D,
+  OrthographicCamera as _T_OrthographicCamera,
   PCFSoftShadowMap as _T_PCFSoftShadowMap,
   PMREMGenerator as _T_PMREMGenerator,
   PerspectiveCamera as _T_PerspectiveCamera,
@@ -97,6 +98,7 @@ const THREE = {
   MeshStandardMaterial: _T_MeshStandardMaterial,
   NoToneMapping: _T_NoToneMapping,
   Object3D: _T_Object3D,
+  OrthographicCamera: _T_OrthographicCamera,
   PCFSoftShadowMap: _T_PCFSoftShadowMap,
   PMREMGenerator: _T_PMREMGenerator,
   PerspectiveCamera: _T_PerspectiveCamera,
@@ -443,6 +445,13 @@ export class ThreeJsView implements WebSceneRenderer {
   private pointerDownY = 0;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private activePointers = new Map<
+    number,
+    {x: number; y: number; pointerType: string}
+  >();
+  private prevPinchDist: number | null = null;
+  private touchActionMode = 'pan-y';
+  private gestureAxisLock: 'none' | 'orbit' | 'scroll' = 'none';
   private rafId: number | null = null;
   private running = false;
   private paused = false;
@@ -505,6 +514,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private onPointerDownBound: (e: PointerEvent) => void;
   private onPointerMoveBound: (e: PointerEvent) => void;
   private onPointerUpBound: (e: PointerEvent) => void;
+  private onPointerCancelBound: (e: PointerEvent) => void;
   private onWheelBound: (e: WheelEvent) => void;
 
   public get clearColor(): [number, number, number, number] {
@@ -558,7 +568,7 @@ export class ThreeJsView implements WebSceneRenderer {
         canvas = document.createElement('canvas');
         if (canvas.style) {
           canvas.style.cssText =
-            'width:100%;height:100%;display:block;touch-action:none';
+            'width:100%;height:100%;display:block;touch-action:pan-y';
         }
         container?.prepend?.(canvas);
       } else {
@@ -715,12 +725,14 @@ export class ThreeJsView implements WebSceneRenderer {
     this.onPointerDownBound = (e) => this.handlePointerDown(e);
     this.onPointerMoveBound = (e) => this.handlePointerMove(e);
     this.onPointerUpBound = (e) => this.handlePointerUp(e);
+    this.onPointerCancelBound = (e) => this.handlePointerUp(e);
     this.onWheelBound = (e) => this.handleWheel(e);
 
     if (typeof canvas.addEventListener === 'function') {
       canvas.addEventListener('pointerdown', this.onPointerDownBound);
       canvas.addEventListener('pointermove', this.onPointerMoveBound);
       canvas.addEventListener('pointerup', this.onPointerUpBound);
+      canvas.addEventListener('pointercancel', this.onPointerCancelBound);
       canvas.addEventListener('wheel', this.onWheelBound, {passive: false});
     }
 
@@ -2332,8 +2344,11 @@ export class ThreeJsView implements WebSceneRenderer {
       this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
       this.canvas.removeEventListener('pointermove', this.onPointerMoveBound);
       this.canvas.removeEventListener('pointerup', this.onPointerUpBound);
+      this.canvas.removeEventListener('pointercancel', this.onPointerCancelBound);
       this.canvas.removeEventListener('wheel', this.onWheelBound);
     }
+    this.activePointers.clear();
+    this.prevPinchDist = null;
     if (this.daylightPmremTimer !== null) {
       clearTimeout(this.daylightPmremTimer);
       this.daylightPmremTimer = null;
@@ -2490,6 +2505,48 @@ export class ThreeJsView implements WebSceneRenderer {
       this.userAdjustedDistance = true;
       this.requestedInitialDistance = null;
     }
+    this.requestRender();
+  }
+
+  /** Updates the touch-action policy used for 1-finger touch scroll disambiguation. */
+  public setTouchAction(mode: string): void {
+    const normalized = String(mode || 'pan-y').trim().toLowerCase();
+    this.touchActionMode = normalized;
+    if (this.canvas?.style) {
+      this.canvas.style.touchAction = normalized;
+    }
+  }
+
+  public getTouchAction(): string {
+    return this.touchActionMode;
+  }
+
+  /** Incrementally orbits/zooms the target camera (used by keyboard controls). */
+  public nudgeCamera(
+    dThetaDeg: number,
+    dPhiDeg: number,
+    distanceScale = 1,
+  ): void {
+    const k = Math.PI / 180;
+    if (dThetaDeg) {
+      this.targetTheta = this.clampTheta(this.targetTheta + dThetaDeg * k);
+    }
+    if (dPhiDeg) {
+      this.targetPhi = this.clampPhi(this.targetPhi + dPhiDeg * k);
+    }
+    if (
+      distanceScale !== 1 &&
+      Number.isFinite(distanceScale) &&
+      distanceScale > 0
+    ) {
+      this.targetDistance = this.clampDistance(
+        this.targetDistance * distanceScale,
+      );
+      this.userAdjustedDistance = true;
+    }
+    this.lastInteractTime =
+      typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.clearAutoRotateWakeTimer();
     this.requestRender();
   }
 
@@ -4364,38 +4421,134 @@ export class ThreeJsView implements WebSceneRenderer {
     }
   }
 
+  private getFirstTwoPointerDistance(): number | null {
+    if (this.activePointers.size < 2) return null;
+    const iter = this.activePointers.values();
+    const p1 = iter.next().value;
+    const p2 = iter.next().value;
+    if (!p1 || !p2) return null;
+    return Math.hypot(p2.x - p1.x, p2.y - p1.y);
+  }
+
   private handlePointerDown(e: PointerEvent): void {
     if (!this.interactive) return;
-    this.dragging = true;
-    this.pointerDownX = this.lastPointerX = e.clientX;
-    this.pointerDownY = this.lastPointerY = e.clientY;
-    this.lastInteractTime = performance.now();
+    const pid = typeof e.pointerId === 'number' ? e.pointerId : 0;
+    const pType = e.pointerType || 'mouse';
+    this.activePointers.set(pid, {x: e.clientX, y: e.clientY, pointerType: pType});
+    try {
+      this.canvas?.setPointerCapture?.(pid);
+    } catch {
+      // Ignore synthetic PointerEvents without an active browser pointerId.
+    }
+    if (this.activePointers.size === 1) {
+      this.dragging = true;
+      this.gestureAxisLock = 'none';
+      this.prevPinchDist = null;
+      this.pointerDownX = this.lastPointerX = e.clientX;
+      this.pointerDownY = this.lastPointerY = e.clientY;
+    } else {
+      this.dragging = true;
+      this.gestureAxisLock = 'orbit';
+      this.prevPinchDist = this.getFirstTwoPointerDistance();
+    }
+    this.lastInteractTime =
+      typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.clearAutoRotateWakeTimer();
     this.requestRender();
   }
 
   private handlePointerMove(e: PointerEvent): void {
-    if (!this.interactive || !this.dragging) return;
+    if (!this.interactive) return;
+    const pid = typeof e.pointerId === 'number' ? e.pointerId : 0;
+    const pType = e.pointerType || 'mouse';
+    if (!this.activePointers.has(pid)) {
+      if (!this.dragging) return;
+    }
+    this.activePointers.set(pid, {x: e.clientX, y: e.clientY, pointerType: pType});
+
+    if (this.activePointers.size >= 2) {
+      const dist = this.getFirstTwoPointerDistance();
+      if (
+        dist !== null &&
+        this.prevPinchDist !== null &&
+        this.prevPinchDist > 1 &&
+        dist > 1
+      ) {
+        const ratio = this.prevPinchDist / dist;
+        this.targetDistance = this.clampDistance(this.targetDistance * ratio);
+        this.userAdjustedDistance = true;
+      }
+      this.prevPinchDist = dist;
+      this.lastInteractTime =
+        typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.requestRender();
+      return;
+    }
+
+    if (!this.dragging) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
+
+    if (pType === 'touch' && this.gestureAxisLock === 'none') {
+      const totalDx = Math.abs(e.clientX - this.pointerDownX);
+      const totalDy = Math.abs(e.clientY - this.pointerDownY);
+      if (totalDx + totalDy >= 6) {
+        if (this.touchActionMode === 'pan-y' && totalDy > totalDx * 1.35) {
+          this.gestureAxisLock = 'scroll';
+        } else if (this.touchActionMode === 'pan-x' && totalDx > totalDy * 1.35) {
+          this.gestureAxisLock = 'scroll';
+        } else {
+          this.gestureAxisLock = 'orbit';
+        }
+      }
+    }
+
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+    if (this.gestureAxisLock === 'scroll') return;
+
     this.targetTheta = this.clampTheta(this.targetTheta - dx * 0.01);
     this.targetPhi = this.clampPhi(this.targetPhi + dy * 0.01);
-    this.lastInteractTime = performance.now();
+    this.lastInteractTime =
+      typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.requestRender();
   }
 
   private handlePointerUp(e: PointerEvent): void {
-    if (!this.dragging) return;
+    const pid = typeof e.pointerId === 'number' ? e.pointerId : 0;
+    const hadPointer = this.activePointers.delete(pid);
+    try {
+      this.canvas?.releasePointerCapture?.(pid);
+    } catch {
+      // Ignore synthetic PointerEvents without active capture.
+    }
+    if (!hadPointer && !this.dragging) return;
+
+    if (this.activePointers.size >= 2) {
+      this.prevPinchDist = this.getFirstTwoPointerDistance();
+      return;
+    }
+    this.prevPinchDist = null;
+    if (this.activePointers.size === 1) {
+      const remaining = this.activePointers.values().next().value;
+      if (remaining) {
+        this.lastPointerX = remaining.x;
+        this.lastPointerY = remaining.y;
+      }
+      return;
+    }
+
     this.dragging = false;
-    const dist = Math.hypot(
-      e.clientX - this.pointerDownX,
-      e.clientY - this.pointerDownY,
-    );
-    if (dist < 5 && this.opts.onMeshClick) {
-      const hit = this.raycastFromScreenPoint(e.clientX, e.clientY);
-      if (hit) this.opts.onMeshClick(hit);
+    this.gestureAxisLock = 'none';
+    if (e.type !== 'pointercancel') {
+      const dist = Math.hypot(
+        e.clientX - this.pointerDownX,
+        e.clientY - this.pointerDownY,
+      );
+      if (dist < 5 && this.opts.onMeshClick) {
+        const hit = this.raycastFromScreenPoint(e.clientX, e.clientY);
+        if (hit) this.opts.onMeshClick(hit);
+      }
     }
     this.requestRender();
   }

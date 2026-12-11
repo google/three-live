@@ -125,6 +125,57 @@
       }
     },
     {
+      "id": "attr:reveal",
+      "category": "attribute",
+      "name": "<three-live reveal>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_a11y_and_reveal_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:touch-action",
+      "category": "attribute",
+      "name": "<three-live touch-action>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_a11y_and_reveal_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:alt",
+      "category": "attribute",
+      "name": "<three-live alt>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_a11y_and_reveal_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
       "id": "attr:camera-controls",
       "category": "attribute",
       "name": "<three-live camera-controls>",
@@ -2342,6 +2393,40 @@
       }
     },
     {
+      "id": "method:dismissPoster",
+      "category": "method",
+      "name": "ThreeLiveElement.dismissPoster()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_a11y_and_reveal_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:showPoster",
+      "category": "method",
+      "name": "ThreeLiveElement.showPoster()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_a11y_and_reveal_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
       "id": "method:activateAR",
       "category": "method",
       "name": "ThreeLiveElement.activateAR()",
@@ -3832,6 +3917,30 @@
       "kind": "permanent",
       "reason": "HTML element placeholder image while browser downloads model; native UI handles placeholders."
     },
+    "attr:reveal.ios": {
+      "kind": "permanent",
+      "reason": "HTML element lazy-reveal policy for browser poster/WebGL deferral; native views control lifecycle directly."
+    },
+    "attr:reveal.android": {
+      "kind": "permanent",
+      "reason": "HTML element lazy-reveal policy for browser poster/WebGL deferral; native views control lifecycle directly."
+    },
+    "attr:touch-action.ios": {
+      "kind": "permanent",
+      "reason": "CSS touch-action gesture policy for browser page scroll coordination; native gesture recognizers handle scroll disambiguation."
+    },
+    "attr:touch-action.android": {
+      "kind": "permanent",
+      "reason": "CSS touch-action gesture policy for browser page scroll coordination; native gesture recognizers handle scroll disambiguation."
+    },
+    "attr:alt.ios": {
+      "kind": "permanent",
+      "reason": "HTML ARIA label attribute for web screen readers; native SwiftUI/UIKit views use accessibilityLabel."
+    },
+    "attr:alt.android": {
+      "kind": "permanent",
+      "reason": "HTML ARIA label attribute for web screen readers; native Compose/View hierarchies use contentDescription."
+    },
     "attr:ar-modes.ios": {
       "kind": "permanent",
       "reason": "Web AR handoff mode list (webxr/scene-viewer/quick-look); native uses platform AR directly."
@@ -3911,6 +4020,22 @@
     "method:showToast.android": {
       "kind": "permanent",
       "reason": "DOM toast overlay helper; native apps use platform UI notifications."
+    },
+    "method:dismissPoster.ios": {
+      "kind": "permanent",
+      "reason": "DOM poster overlay reveal helper; native apps manage placeholder views directly."
+    },
+    "method:dismissPoster.android": {
+      "kind": "permanent",
+      "reason": "DOM poster overlay reveal helper; native apps manage placeholder views directly."
+    },
+    "method:showPoster.ios": {
+      "kind": "permanent",
+      "reason": "DOM poster overlay helper; native apps manage placeholder views directly."
+    },
+    "method:showPoster.android": {
+      "kind": "permanent",
+      "reason": "DOM poster overlay helper; native apps manage placeholder views directly."
     },
     "method:updateARButtonVisibility.ios": {
       "kind": "permanent",
