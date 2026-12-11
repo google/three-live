@@ -399,6 +399,20 @@
       }
     }
 
+    /// Cross-platform adaptive exposure (eye adaptation) controller.
+    public let adaptiveExposureController = AdaptiveExposureController()
+
+    /// Configures `exposure="auto"` and bounds (`exposure-min`, `exposure-max`, `exposure-speed`).
+    public func setAutoExposure(
+      enabled: Bool,
+      min: Double? = nil,
+      max: Double? = nil,
+      speed: Double? = nil
+    ) {
+      adaptiveExposureController.configure(min: min, max: max, speed: speed)
+      adaptiveExposureController.setAuto(enabled)
+    }
+
     /// Installs the calibrated studio lighting rig matching Web (`three-view.ts`) and Android
     /// (`ThreeLiveFilamentRenderer.kt`): a predominantly top-down key light plus a cool
     /// front-left fill light so top faces render at their true sRGB color while vertical faces

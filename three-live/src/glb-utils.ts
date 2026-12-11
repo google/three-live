@@ -126,7 +126,13 @@ export interface ViewOptions {
   autoStart?: boolean;
   /** Maximum devicePixelRatio cap for the backing canvas (0.25..4, default 2). */
   maxDpr?: number;
-  exposure?: number;
+  exposure?: number | 'auto';
+  /** Minimum automatic exposure clamp (`0.05..10.0`, default `0.35`). */
+  exposureMin?: number;
+  /** Maximum automatic exposure clamp (`0.05..10.0`, default `2.5`). */
+  exposureMax?: number;
+  /** Eye adaptation speed (`0.1..10.0`, default `1.5`). */
+  exposureSpeed?: number;
   shadowIntensity?: number;
   shadowSoftness?: number;
   shadowMaps?: ShadowMapsMode;

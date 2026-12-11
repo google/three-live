@@ -111,33 +111,40 @@ You are authoring 3D and Spatial Computing scenes using Google's `three-live` an
 : data-xr-traits="grab billboard">`    : procedural scripts (use `src="..."`   :
 : for spatial HTML UI                  : or `<xr-anchor src="...">`)           :
 
-### Permissive Fallback Shims & Diagnostic Warnings (JS & Rust Compiler)
+### Real Headless Three.js `r171` & Structured Diagnostics (`TL110`–`TL114`)
 
-While LLMs should prefer the canonical APIs above for highest fidelity, both the
-JavaScript authoring runtime (`three-author`) and the native Rust compiler
-(`compiler/`) include **permissive fallback shims** so common LLM-generated
-Three.js assumptions never crash or abort a 3D/XR scene:
+Both the JavaScript authoring runtime (`three-author`) and the native Rust
+compiler (`compiler/`) bundle the **real headless Three.js `r171`** scene graph,
+math, geometry, curve, animation, light, camera, and material core (tree-shaken
+to exclude browser WebGL renderers, DOM loaders, and audio), wrapped with
+pre-allocation security guards and Rust-accelerated primitive fast paths:
 
--   **Shaders (`ShaderMaterial`, `RawShaderMaterial`):** Gracefully downgraded
-    to `MeshStandardMaterial`, preserving `uniforms.color.value` /
-    `params.color` and opacity so the mesh renders in 3D and XR.
--   **Polyhedra & Extended Geometries (`IcosahedronGeometry`,
+-   **Full Core Geometries, Curves, Lights & Animation:** `BoxGeometry`,
+    `SphereGeometry`, `CylinderGeometry`, `CapsuleGeometry`, `RingGeometry`,
+    `CircleGeometry`, `LatheGeometry`, `TubeGeometry`, `IcosahedronGeometry`,
     `OctahedronGeometry`, `DodecahedronGeometry`, `TetrahedronGeometry`,
-    `CapsuleGeometry`, `RingGeometry`, `CircleGeometry`):** Mapped to
-    parameter-compatible `SphereGeometry` or `CylinderGeometry` primitives.
--   **Lights (`SpotLight`, `HemisphereLight`, `RectAreaLight`):** Mapped to
-    `PointLight` or `AmbientLight`.
--   **Unknown / Hallucinated Classes:** Any unknown `THREE.*` class resolves to
-    a safe recursive no-op proxy, and `new THREE.Mesh(geo, mat)` automatically
-    substitutes a fallback `BoxGeometry` / `MeshStandardMaterial` if passed a
-    non-geometry or non-material proxy.
--   **Browser Boilerplate (`requestAnimationFrame`, `window`, `document`):**
-    Safely shimmed in headless/Worker/Rust sandboxes so trailing render loops
-    (`requestAnimationFrame(animate)`) or `window.innerWidth /
-    window.innerHeight` checks do not throw `ReferenceError`.
--   **Diagnostic Warnings:** Every degraded feature logs a deduplicated
-    `console.warn` and is recorded in `THREE.getAuthorWarnings()` (reset via
-    `THREE.clearAuthorWarnings()`).
+    `PolyhedronGeometry`, `ExtrudeGeometry`, `ShapeGeometry`, `DirectionalLight`,
+    `SpotLight`, `PointLight`, `HemisphereLight`, `AmbientLight`,
+    `OrthographicCamera`, `PerspectiveCamera`, `Raycaster`, `AnimationClip`,
+    `KeyframeTrack`, and `DataTexture` all run genuine Three.js implementations
+    (and share a single `BufferGeometry` identity with `three/examples/jsm/*`).
+-   **Standard Boilerplate (`WebGLRenderer`, `requestAnimationFrame`, `window`,
+    `document`):** Safely captured in headless/Worker/Rust sandboxes so common
+    LLM boilerplate (`new THREE.WebGLRenderer()` + `renderer.render(scene,
+    camera)` + `requestAnimationFrame(animate)` + `window.innerWidth`) succeeds
+    without error.
+-   **Actionable Fail-Fast Errors (`TL110` / `TL111`):** There is no silent
+    no-op proxy. Unknown or misspelled `THREE.*` properties throw `[TL110]` with
+    Levenshtein typo suggestions (e.g. `THREE.BoxGeometery` -> `BoxGeometry`),
+    and browser-only / network APIs (`OrbitControls`, `EffectComposer`,
+    `GLTFLoader`, remote `TextureLoader.load(url)`, `AudioListener`,
+    `renderer.setRenderTarget()`) throw `[TL111]` with the Three-Live
+    alternative.
+-   **Degraded Lowering Warnings (`TL112`–`TL114`):** Features that cannot lower
+    losslessly to portable glTF/USDZ emit structured warnings in
+    `THREE.getAuthorWarnings()` / `getLastConversionDiagnostics()` (e.g.
+    `ShaderMaterial` / `RawShaderMaterial` -> `TL112` suggesting `THREE.TSL`;
+    `RectAreaLight` -> `TL113`; unsupported custom uniforms/features -> `TL114`).
 
 --------------------------------------------------------------------------------
 
@@ -489,7 +496,27 @@ For scripts and RL harnesses, `three-live-cli gym play level.js` prints the
 :         :          : `userData.xr.orbit` or               :
 :         :          : `userData.interactivity`.            :
 | `TL105` | Compiler | Unknown `THREE.*` property           |
-:         :          : intercepted by chaining proxy.       :
+:         :          : (legacy code; see `TL110`).          :
+| `TL110` | Compiler | Unknown `THREE.*` symbol error with  |
+:         :          : Levenshtein typo suggestion (replaces:
+:         :          : silent no-op proxy).                 :
+| `TL111` | Compiler | Browser-only or network Three.js API |
+:         :          : rejected in headless sandbox         :
+:         :          : (`OrbitControls`, `EffectComposer`,  :
+:         :          : `GLTFLoader`, remote                 :
+:         :          : `TextureLoader.load(url)`,           :
+:         :          : `AudioListener`,                     :
+:         :          : `renderer.setRenderTarget()`).       :
+| `TL112` | Compiler | Material lowering fallback (e.g.,    |
+:         :          : `ShaderMaterial` /                   :
+:         :          : `RawShaderMaterial` downgraded to    :
+:         :          : `MeshStandardMaterial`; use          :
+:         :          : `THREE.TSL` for portable shaders).   :
+| `TL113` | Compiler | Scene/light/camera lowering fallback |
+:         :          : (e.g., `RectAreaLight` approximated  :
+:         :          : as ambient light in glTF/USDZ).      :
+| `TL114` | Compiler | Partial attribute/feature lowering   |
+:         :          : note during glTF/USDZ conversion.    :
 | `TL201` | Schema   | Unrecognized `userData.xr` or        |
 :         :          : `userData.interactivity` key with    :
 :         :          : Levenshtein typo suggestion (e.g.,   :

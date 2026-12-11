@@ -366,6 +366,63 @@
       }
     },
     {
+      "id": "attr:exposure-min",
+      "category": "attribute",
+      "name": "<three-live exposure-min>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/adaptive_exposure_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/AdaptiveExposureControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/AdaptiveExposureControllerTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:exposure-max",
+      "category": "attribute",
+      "name": "<three-live exposure-max>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/adaptive_exposure_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/AdaptiveExposureControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/AdaptiveExposureControllerTest.kt"
+        }
+      }
+    },
+    {
+      "id": "attr:exposure-speed",
+      "category": "attribute",
+      "name": "<three-live exposure-speed>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/adaptive_exposure_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/AdaptiveExposureControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/AdaptiveExposureControllerTest.kt"
+        }
+      }
+    },
+    {
       "id": "attr:max-dpr",
       "category": "attribute",
       "name": "<three-live max-dpr>",

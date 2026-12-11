@@ -25,6 +25,11 @@ import * as THREE from 'three';
 import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
+  AdaptiveExposureController,
+  parseExposureValue,
+  type AdaptiveExposureConfig,
+} from './adaptive-exposure';
+import {
   normalizeToneMapping,
   packGLBDataToArrayBuffer,
   parseGLB,
@@ -169,6 +174,10 @@ export class ThreeJsView implements WebSceneRenderer {
 
   // Appearance state
   private exposure = 1.0;
+  public adaptiveExposure = new AdaptiveExposureController();
+  private meterTarget: THREE.WebGLRenderTarget | null = null;
+  private meterPixels = new Uint8Array(16 * 16 * 4);
+  private lastMeterTimeMs = 0;
   private toneMappingMode: ToneMappingMode = 'neutral';
   private shadowIntensity = 0;
   private shadowSoftness = 1;
@@ -203,10 +212,14 @@ export class ThreeJsView implements WebSceneRenderer {
 
     this.maxDpr =
       typeof opts.maxDpr === 'number' && opts.maxDpr > 0 ? opts.maxDpr : 2;
-    this.exposure =
-      typeof opts.exposure === 'number' && Number.isFinite(opts.exposure)
-        ? opts.exposure
-        : 1.0;
+    this.adaptiveExposure.configure({
+      min: opts.exposureMin,
+      max: opts.exposureMax,
+      speed: opts.exposureSpeed,
+    });
+    const parsedExposure = parseExposureValue(opts.exposure, 1.0);
+    this.adaptiveExposure.setMode(parsedExposure);
+    this.exposure = this.adaptiveExposure.currentExposure;
     this.toneMappingMode = normalizeToneMapping(opts.toneMapping ?? 'neutral');
     this.shadowIntensity = opts.shadowIntensity ?? 0;
     this.shadowSoftness = opts.shadowSoftness ?? 1;
@@ -614,6 +627,20 @@ export class ThreeJsView implements WebSceneRenderer {
       plugin.onUpdate?.(this, dt);
     }
 
+    if (this.adaptiveExposure.enabled) {
+      const nowMs =
+        typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (nowMs - this.lastMeterTimeMs >= 100) {
+        this.lastMeterTimeMs = nowMs;
+        this.sampleAdaptiveExposure();
+      }
+      if (!this.adaptiveExposure.settled) {
+        const res = this.adaptiveExposure.step(dt);
+        this.exposure = res.exposure;
+        this.renderer.toneMappingExposure = res.exposure;
+      }
+    }
+
     this.render();
   }
 
@@ -657,6 +684,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.defaultEnvTarget?.dispose();
     this.customEnvTarget?.dispose();
     this.customSkyboxTexture?.dispose();
+    this.meterTarget?.dispose();
+    this.meterTarget = null;
     this.pmremGenerator?.dispose();
     this.renderer.dispose();
     for (const plugin of getRegisteredPlugins()) {
@@ -1217,13 +1246,66 @@ export class ThreeJsView implements WebSceneRenderer {
 
   // ---- Appearance & Lighting ----
 
-  public setExposure(exposure: number): void {
-    this.exposure = exposure;
-    this.renderer.toneMappingExposure = exposure;
+  public setExposure(exposure: number | 'auto'): void {
+    this.adaptiveExposure.setMode(parseExposureValue(exposure, 1.0));
+    this.exposure = this.adaptiveExposure.currentExposure;
+    this.renderer.toneMappingExposure = this.exposure;
   }
 
   public getExposure(): number {
     return this.exposure;
+  }
+
+  public setAdaptiveExposureConfig(config: AdaptiveExposureConfig): void {
+    this.adaptiveExposure.configure(config);
+  }
+
+  public isAdaptiveExposureEnabled(): boolean {
+    return this.adaptiveExposure.enabled;
+  }
+
+  private sampleAdaptiveExposure(): void {
+    if (this.destroyed || !this.adaptiveExposure.enabled) return;
+    if (
+      typeof this.renderer.setRenderTarget !== 'function' ||
+      typeof this.renderer.readRenderTargetPixels !== 'function'
+    ) {
+      return;
+    }
+    const prevTarget = this.renderer.getRenderTarget();
+    const prevToneMapping = this.renderer.toneMapping;
+    const prevExposure = this.renderer.toneMappingExposure;
+    try {
+      if (!this.meterTarget) {
+        this.meterTarget = new THREE.WebGLRenderTarget(16, 16, {
+          depthBuffer: true,
+          stencilBuffer: false,
+        });
+      }
+      this.renderer.toneMapping = THREE.NoToneMapping;
+      this.renderer.toneMappingExposure = 1.0;
+      this.renderer.setRenderTarget(this.meterTarget);
+      this.renderer.render(this.scene, this.camera);
+      this.renderer.readRenderTargetPixels(
+        this.meterTarget,
+        0,
+        0,
+        16,
+        16,
+        this.meterPixels,
+      );
+      this.adaptiveExposure.updateFromRgba(this.meterPixels, false);
+    } catch {
+      // Headless / minimal WebGL mock contexts safely skip GPU readback.
+    } finally {
+      try {
+        this.renderer.setRenderTarget(prevTarget);
+      } catch {
+        // Ignore if context is lost.
+      }
+      this.renderer.toneMapping = prevToneMapping;
+      this.renderer.toneMappingExposure = prevExposure;
+    }
   }
 
   public setToneMapping(mode: ToneMappingMode | string): void {

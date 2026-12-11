@@ -123,6 +123,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private val fillLightEntity: Int
   private val studioCubemap: Texture
   private val indirectLight: IndirectLight
+  val adaptiveExposureController: com.google.threelive.AdaptiveExposureController =
+    com.google.threelive.AdaptiveExposureController()
   private val materialProvider: UbershaderProvider
   private val assetLoader: AssetLoader
   private val resourceLoader: ResourceLoader
@@ -1887,6 +1889,24 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
       return true
     }
+  }
+
+  /** Configures adaptive eye exposure (`exposure="auto"`) and applies EV100 to Filament camera. */
+  fun setAutoExposure(
+    enabled: Boolean,
+    minExposure: Double? = null,
+    maxExposure: Double? = null,
+    speed: Double? = null,
+  ) {
+    adaptiveExposureController.configure(minExposure, maxExposure, speed)
+    adaptiveExposureController.setAuto(enabled)
+  }
+
+  /** Steps adaptive exposure by `dtSec` and updates Filament camera sensitivity. */
+  fun stepAdaptiveExposure(dtSec: Double) {
+    if (disposed || !adaptiveExposureController.enabled) return
+    val exp = adaptiveExposureController.step(dtSec).toFloat().coerceAtLeast(0.05f)
+    camera.setExposure(16f, 1f / 125f, 100f * exp)
   }
 
   companion object {

@@ -41,6 +41,12 @@ import {
   type ThreeLiveNetworkPolicy,
 } from './capabilities';
 import {
+  ADAPTIVE_EXPOSURE_DEFAULT_MAX,
+  ADAPTIVE_EXPOSURE_DEFAULT_MIN,
+  ADAPTIVE_EXPOSURE_DEFAULT_SPEED,
+  parseExposureValue,
+} from './adaptive-exposure';
+import {
   HOST_BLOOM_DEFAULT_RADIUS,
   HOST_BLOOM_DEFAULT_THRESHOLD,
   parseNumericAttr,
@@ -271,7 +277,7 @@ export interface ThreeLiveElement {
 /** Custom `<three-live>` Web Component for declarative 3D/XR rendering. */
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster camera-controls camera-orbit camera-target min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure max-dpr shadow-intensity shadow-softness tone-mapping bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality section-plane section-gizmo section-cap section-cap-color cutaway'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster camera-controls camera-orbit camera-target min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality section-plane section-gizmo section-cap section-cap-color cutaway'.split(
       ' ',
     );
 
@@ -665,10 +671,21 @@ export class ThreeLiveElement extends BaseElement {
         break;
 
       case 'exposure':
-        if (v && newVal !== null) {
-          const val = parseFloat(newVal);
-          if (!isNaN(val)) v.setExposure(val);
+        if (v) {
+          v.setExposure(parseExposureValue(newVal, 1.0));
+          v.render();
         }
+        break;
+
+      case 'exposure-min':
+      case 'exposure-max':
+      case 'exposure-speed':
+        v?.setAdaptiveExposureConfig?.({
+          min: this.exposureMin,
+          max: this.exposureMax,
+          speed: this.exposureSpeed,
+        });
+        v?.render();
         break;
 
       case 'max-dpr':
@@ -925,6 +942,36 @@ export class ThreeLiveElement extends BaseElement {
   }
   set toneMapping(val: ToneMappingMode) {
     this.setAttr('tone-mapping', val);
+  }
+
+  get exposureMin(): number {
+    return parseNumericAttr(
+      this.getAttr('exposure-min'),
+      ADAPTIVE_EXPOSURE_DEFAULT_MIN,
+    );
+  }
+  set exposureMin(val: number) {
+    this.setAttr('exposure-min', val);
+  }
+
+  get exposureMax(): number {
+    return parseNumericAttr(
+      this.getAttr('exposure-max'),
+      ADAPTIVE_EXPOSURE_DEFAULT_MAX,
+    );
+  }
+  set exposureMax(val: number) {
+    this.setAttr('exposure-max', val);
+  }
+
+  get exposureSpeed(): number {
+    return parseNumericAttr(
+      this.getAttr('exposure-speed'),
+      ADAPTIVE_EXPOSURE_DEFAULT_SPEED,
+    );
+  }
+  set exposureSpeed(val: number) {
+    this.setAttr('exposure-speed', val);
   }
 
   get bloomThreshold(): number {
@@ -1575,7 +1622,10 @@ export class ThreeLiveElement extends BaseElement {
       autoRotateSpeed: this.parseRotationPerSecond(
         this.getAttr('rotation-per-second'),
       ),
-      exposure: this.exposure,
+      exposure: parseExposureValue(this.getAttr('exposure'), this.exposure),
+      exposureMin: this.exposureMin,
+      exposureMax: this.exposureMax,
+      exposureSpeed: this.exposureSpeed,
       maxDpr: this.maxDpr,
       shadowIntensity: this.shadowIntensity,
       shadowSoftness: this.shadowSoftness,
