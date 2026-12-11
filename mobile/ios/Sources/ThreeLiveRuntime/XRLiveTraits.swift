@@ -1157,7 +1157,12 @@ public enum XRLiveTraitParser {
         }
         points.append(
           XRLiveDimensionPoint(
-            from: from, to: to, label: label, offset: offset, unit: pUnit, scale: pScale
+            from: SIMD3<Float>(from),
+            to: SIMD3<Float>(to),
+            label: label,
+            offset: offset,
+            unit: pUnit,
+            scale: pScale
           ))
       }
     }
