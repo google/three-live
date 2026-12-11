@@ -90,6 +90,60 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
         fields = emptyList(),
       )
     )
+    registerType(
+      TypeDefinition(
+        type = "mechanical.spurGear",
+        typeVersion = 1,
+        description = "Parametric involute spur gear",
+        fields = listOf(
+          FieldSchema("teeth", "integer", 20, 6.0, 120.0, null),
+          FieldSchema("module", "number", 0.006, 0.001, 0.1, "m"),
+          FieldSchema("faceWidth", "number", 0.02, 0.002, 0.5, "m"),
+          FieldSchema("boreRadius", "number", 0.01, 0.0, 0.5, "m"),
+        ),
+      )
+    )
+    registerType(
+      TypeDefinition(
+        type = "architecture.wall",
+        typeVersion = 1,
+        description = "Parametric wall hosting openings via hostedBy",
+        fields = listOf(
+          FieldSchema("length", "number", 4.0, 0.3, 50.0, "m"),
+          FieldSchema("height", "number", 2.8, 0.5, 15.0, "m"),
+          FieldSchema("thickness", "number", 0.2, 0.05, 1.5, "m"),
+        ),
+      )
+    )
+    registerType(
+      TypeDefinition(
+        type = "architecture.window",
+        typeVersion = 1,
+        description = "Parametric window hosted by architecture.wall",
+        fields = listOf(
+          FieldSchema("width", "number", 1.2192, 0.3, 6.0, "m"),
+          FieldSchema("height", "number", 1.2192, 0.3, 4.0, "m"),
+          FieldSchema("sillHeight", "number", 0.9, 0.0, 4.0, "m"),
+          FieldSchema("offsetX", "number", 0.0, -25.0, 25.0, "m"),
+          FieldSchema("style", "string", "arched", null, null, null),
+          FieldSchema("arch", "string", "semicircular", null, null, null),
+        ),
+      )
+    )
+    registerType(
+      TypeDefinition(
+        type = "interior.cabinet",
+        typeVersion = 1,
+        description = "Parametric kitchen/millwork cabinet",
+        fields = listOf(
+          FieldSchema("width", "number", 0.8, 0.2, 2.4, "m"),
+          FieldSchema("height", "number", 0.9, 0.3, 2.6, "m"),
+          FieldSchema("depth", "number", 0.6, 0.2, 1.2, "m"),
+          FieldSchema("doors", "integer", 2, 0.0, 4.0, null),
+          FieldSchema("drawers", "integer", 1, 0.0, 6.0, null),
+        ),
+      )
+    )
   }
 
   fun registerType(def: TypeDefinition) {
@@ -255,6 +309,60 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
           val segs = (props["radialSegments"] as? Number)?.toInt() ?: 24
           lines.add("const $v = new THREE.Mesh(new THREE.CylinderGeometry($rt, $rb, $h, $segs), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
         }
+        "mechanical.spurGear" -> {
+          val teeth = (props["teeth"] as? Number)?.toInt() ?: 20
+          val mod = (props["module"] as? Number)?.toDouble() ?: 0.006
+          val fw = (props["faceWidth"] as? Number)?.toDouble() ?: 0.02
+          val br = (props["boreRadius"] as? Number)?.toDouble() ?: 0.01
+          lines.add("const $v = new THREE.Mesh(new THREE.Mechanical.SpurGearGeometry({teeth: $teeth, module: $mod, faceWidth: $fw, boreRadius: $br}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
+        }
+        "architecture.wall" -> {
+          val len = (props["length"] as? Number)?.toDouble() ?: 4.0
+          val h = (props["height"] as? Number)?.toDouble() ?: 2.8
+          val t = (props["thickness"] as? Number)?.toDouble() ?: 0.2
+          val openings = mutableListOf<Map<String, Any?>>()
+          for (cid in nodes.keys.sorted()) {
+            val cn = nodes[cid] ?: continue
+            val crels = MiniJson.asList(cn["relationships"]) ?: continue
+            val isHosted = crels.any { item ->
+              val r = MiniJson.asMap(item)
+              r != null && r["kind"] == "hostedBy" && r["targetId"] == id
+            }
+            if (!isHosted) continue
+            val cp = MiniJson.asMap(cn["props"]) ?: emptyMap()
+            val op = linkedMapOf<String, Any?>(
+              "x" to ((cp["offsetX"] as? Number)?.toDouble() ?: 0.0),
+              "y" to ((cp["sillHeight"] as? Number)?.toDouble() ?: 0.9),
+              "width" to ((cp["width"] as? Number)?.toDouble() ?: 1.2),
+              "height" to ((cp["height"] as? Number)?.toDouble() ?: 1.2),
+            )
+            val arch = cp["arch"] as? String
+            if (arch != null && arch != "none") op["arch"] = arch
+            openings.add(op)
+          }
+          lines.add("const $v = new THREE.Mesh(new THREE.Architecture.WallGeometry({length: $len, height: $h, thickness: $t, openings: ${MiniJson.stringify(openings)}}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
+        }
+        "architecture.window" -> {
+          val w = (props["width"] as? Number)?.toDouble() ?: 1.2192
+          val h = (props["height"] as? Number)?.toDouble() ?: 1.2192
+          val style = MiniJson.stringify(props["style"] as? String ?: "arched")
+          lines.add("const $v = new THREE.Mesh(new THREE.Architecture.WindowGeometry({width: $w, height: $h, style: $style}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
+          val rels = MiniJson.asList(n["relationships"])
+          val isHosted = rels?.any { MiniJson.asMap(it)?.get("kind") == "hostedBy" } == true
+          if (isHosted) {
+            val ox = (props["offsetX"] as? Number)?.toDouble() ?: 0.0
+            val sy = (props["sillHeight"] as? Number)?.toDouble() ?: 0.9
+            lines.add("$v.position.set($ox, $sy, 0);")
+          }
+        }
+        "interior.cabinet" -> {
+          val w = (props["width"] as? Number)?.toDouble() ?: 0.8
+          val h = (props["height"] as? Number)?.toDouble() ?: 0.9
+          val d = (props["depth"] as? Number)?.toDouble() ?: 0.6
+          val doors = (props["doors"] as? Number)?.toInt() ?: 2
+          val drawers = (props["drawers"] as? Number)?.toInt() ?: 1
+          lines.add("const $v = new THREE.Mesh(new THREE.Interior.CabinetGeometry({width: $w, height: $h, depth: $d, doors: $doors, drawers: $drawers}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
+        }
         else -> lines.add("const $v = new THREE.Group();")
       }
       val qId = MiniJson.stringify(id)
@@ -273,18 +381,29 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
           lines.add("$v.scale.set(${(it[0] as Number).toDouble()}, ${(it[1] as Number).toDouble()}, ${(it[2] as Number).toDouble()});")
         }
       }
+      var attachLine: String? = null
       var parentVar: String? = null
       val rels = MiniJson.asList(n["relationships"])
       if (rels != null) {
         for (item in rels) {
           val r = MiniJson.asMap(item) ?: continue
-          if (r["kind"] == "containedBy") {
+          if (r["kind"] == "attachedTo") {
+            val tv = vars[r["targetId"] as? String]
+            if (tv != null) {
+              val cf = MiniJson.stringify(r["childFrame"] as? String ?: "base")
+              val pf = MiniJson.stringify(r["parentFrame"] as? String ?: "top")
+              attachLine = "THREE.Frames.attach($v, $cf, $tv, $pf);"
+              break
+            }
+          }
+          if (r["kind"] == "containedBy" || r["kind"] == "hostedBy") {
             parentVar = vars[r["targetId"] as? String]
-            break
           }
         }
       }
-      if (parentVar != null) lines.add("$parentVar.add($v);") else lines.add("scene.add($v);")
+      if (attachLine != null) lines.add(attachLine)
+      else if (parentVar != null) lines.add("$parentVar.add($v);")
+      else lines.add("scene.add($v);")
     }
     return lines.joinToString("\n")
   }

@@ -84,6 +84,52 @@ public final class SemanticSceneDocument {
       description: "Semantic grouping node",
       fields: []
     )
+    registry["mechanical.spurGear"] = TypeDefinition(
+      type: "mechanical.spurGear",
+      typeVersion: 1,
+      description: "Parametric involute spur gear",
+      fields: [
+        FieldSchema(name: "teeth", kind: "integer", defaultValue: 20, min: 6, max: 120, unit: nil),
+        FieldSchema(name: "module", kind: "number", defaultValue: 0.006, min: 0.001, max: 0.1, unit: "m"),
+        FieldSchema(name: "faceWidth", kind: "number", defaultValue: 0.02, min: 0.002, max: 0.5, unit: "m"),
+        FieldSchema(name: "boreRadius", kind: "number", defaultValue: 0.01, min: 0, max: 0.5, unit: "m"),
+      ]
+    )
+    registry["architecture.wall"] = TypeDefinition(
+      type: "architecture.wall",
+      typeVersion: 1,
+      description: "Parametric wall hosting openings via hostedBy",
+      fields: [
+        FieldSchema(name: "length", kind: "number", defaultValue: 4.0, min: 0.3, max: 50, unit: "m"),
+        FieldSchema(name: "height", kind: "number", defaultValue: 2.8, min: 0.5, max: 15, unit: "m"),
+        FieldSchema(name: "thickness", kind: "number", defaultValue: 0.2, min: 0.05, max: 1.5, unit: "m"),
+      ]
+    )
+    registry["architecture.window"] = TypeDefinition(
+      type: "architecture.window",
+      typeVersion: 1,
+      description: "Parametric window hosted by architecture.wall",
+      fields: [
+        FieldSchema(name: "width", kind: "number", defaultValue: 1.2192, min: 0.3, max: 6.0, unit: "m"),
+        FieldSchema(name: "height", kind: "number", defaultValue: 1.2192, min: 0.3, max: 4.0, unit: "m"),
+        FieldSchema(name: "sillHeight", kind: "number", defaultValue: 0.9, min: 0, max: 4.0, unit: "m"),
+        FieldSchema(name: "offsetX", kind: "number", defaultValue: 0.0, min: -25, max: 25, unit: "m"),
+        FieldSchema(name: "style", kind: "string", defaultValue: "arched", min: nil, max: nil, unit: nil),
+        FieldSchema(name: "arch", kind: "string", defaultValue: "semicircular", min: nil, max: nil, unit: nil),
+      ]
+    )
+    registry["interior.cabinet"] = TypeDefinition(
+      type: "interior.cabinet",
+      typeVersion: 1,
+      description: "Parametric kitchen/millwork cabinet",
+      fields: [
+        FieldSchema(name: "width", kind: "number", defaultValue: 0.8, min: 0.2, max: 2.4, unit: "m"),
+        FieldSchema(name: "height", kind: "number", defaultValue: 0.9, min: 0.3, max: 2.6, unit: "m"),
+        FieldSchema(name: "depth", kind: "number", defaultValue: 0.6, min: 0.2, max: 1.2, unit: "m"),
+        FieldSchema(name: "doors", kind: "integer", defaultValue: 2, min: 0, max: 4, unit: nil),
+        FieldSchema(name: "drawers", kind: "integer", defaultValue: 1, min: 0, max: 6, unit: nil),
+      ]
+    )
   }
 
   public func registerType(_ def: TypeDefinition) {
@@ -237,6 +283,60 @@ public final class SemanticSceneDocument {
         lines.append(
           "const \(v) = new THREE.Mesh(new THREE.CylinderGeometry(\(rt), \(rb), \(h), \(segs)), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
         )
+      case "mechanical.spurGear":
+        let teeth = (props["teeth"] as? NSNumber)?.intValue ?? 20
+        let mod = (props["module"] as? NSNumber)?.doubleValue ?? 0.006
+        let fw = (props["faceWidth"] as? NSNumber)?.doubleValue ?? 0.02
+        let br = (props["boreRadius"] as? NSNumber)?.doubleValue ?? 0.01
+        lines.append(
+          "const \(v) = new THREE.Mesh(new THREE.Mechanical.SpurGearGeometry({teeth: \(teeth), module: \(mod), faceWidth: \(fw), boreRadius: \(br)}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
+        )
+      case "architecture.wall":
+        let len = (props["length"] as? NSNumber)?.doubleValue ?? 4.0
+        let h = (props["height"] as? NSNumber)?.doubleValue ?? 2.8
+        let t = (props["thickness"] as? NSNumber)?.doubleValue ?? 0.2
+        var openings: [[String: Any]] = []
+        for cid in nodes.keys.sorted() {
+          guard let cn = nodes[cid],
+            let rels = cn["relationships"] as? [[String: Any]],
+            rels.contains(where: { ($0["kind"] as? String) == "hostedBy" && ($0["targetId"] as? String) == id })
+          else { continue }
+          let cp = cn["props"] as? [String: Any] ?? [:]
+          var op: [String: Any] = [
+            "x": (cp["offsetX"] as? NSNumber)?.doubleValue ?? 0.0,
+            "y": (cp["sillHeight"] as? NSNumber)?.doubleValue ?? 0.9,
+            "width": (cp["width"] as? NSNumber)?.doubleValue ?? 1.2,
+            "height": (cp["height"] as? NSNumber)?.doubleValue ?? 1.2,
+          ]
+          if let arch = cp["arch"] as? String, arch != "none" { op["arch"] = arch }
+          openings.append(op)
+        }
+        lines.append(
+          "const \(v) = new THREE.Mesh(new THREE.Architecture.WallGeometry({length: \(len), height: \(h), thickness: \(t), openings: \(encodeJson(openings))}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
+        )
+      case "architecture.window":
+        let w = (props["width"] as? NSNumber)?.doubleValue ?? 1.2192
+        let h = (props["height"] as? NSNumber)?.doubleValue ?? 1.2192
+        let style = props["style"] as? String ?? "arched"
+        lines.append(
+          "const \(v) = new THREE.Mesh(new THREE.Architecture.WindowGeometry({width: \(w), height: \(h), style: \(encodeJsonString(style))}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
+        )
+        if let rels = n["relationships"] as? [[String: Any]],
+          rels.contains(where: { ($0["kind"] as? String) == "hostedBy" })
+        {
+          let ox = (props["offsetX"] as? NSNumber)?.doubleValue ?? 0.0
+          let sy = (props["sillHeight"] as? NSNumber)?.doubleValue ?? 0.9
+          lines.append("\(v).position.set(\(ox), \(sy), 0);")
+        }
+      case "interior.cabinet":
+        let w = (props["width"] as? NSNumber)?.doubleValue ?? 0.8
+        let h = (props["height"] as? NSNumber)?.doubleValue ?? 0.9
+        let d = (props["depth"] as? NSNumber)?.doubleValue ?? 0.6
+        let doors = (props["doors"] as? NSNumber)?.intValue ?? 2
+        let drawers = (props["drawers"] as? NSNumber)?.intValue ?? 1
+        lines.append(
+          "const \(v) = new THREE.Mesh(new THREE.Interior.CabinetGeometry({width: \(w), height: \(h), depth: \(d), doors: \(doors), drawers: \(drawers)}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
+        )
       default:
         lines.append("const \(v) = new THREE.Group();")
       }
@@ -254,7 +354,15 @@ public final class SemanticSceneDocument {
         }
       }
       if let rels = n["relationships"] as? [[String: Any]],
-        let contain = rels.first(where: { ($0["kind"] as? String) == "containedBy" }),
+        let att = rels.first(where: { ($0["kind"] as? String) == "attachedTo" }),
+        let targetId = att["targetId"] as? String,
+        let tv = vars[targetId]
+      {
+        let cf = encodeJsonString(att["childFrame"] as? String ?? "base")
+        let pf = encodeJsonString(att["parentFrame"] as? String ?? "top")
+        lines.append("THREE.Frames.attach(\(v), \(cf), \(tv), \(pf));")
+      } else if let rels = n["relationships"] as? [[String: Any]],
+        let contain = rels.first(where: { ($0["kind"] as? String) == "containedBy" || ($0["kind"] as? String) == "hostedBy" }),
         let targetId = contain["targetId"] as? String,
         let tv = vars[targetId]
       {
