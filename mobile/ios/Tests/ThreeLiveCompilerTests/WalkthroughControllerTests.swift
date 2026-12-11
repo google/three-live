@@ -85,7 +85,7 @@ final class WalkthroughControllerTests: XCTestCase {
         walkable: false
       )
     )
-    // 3-step staircase along +X from x = -8..-5 (each riser 0.2m).
+    // 3-step staircase along +X from x = -8..-6.2 (each riser 0.2m) + top landing (-6.2..-3.5).
     for i in 0..<3 {
       let x0 = -8.0 + Double(i) * 0.6
       wt.addBoxCollider(
@@ -97,6 +97,14 @@ final class WalkthroughControllerTests: XCTestCase {
         )
       )
     }
+    wt.addBoxCollider(
+      WalkthroughBoxCollider(
+        name: "TopLanding",
+        min: SIMD3<Double>(-6.2, 0, -1),
+        max: SIMD3<Double>(-3.5, 0.6, 1),
+        walkable: true
+      )
+    )
 
     // Wall blocks forward movement at z = -2.0.
     wt.teleportTo(x: 0, y: 0, z: -1.0, yawDeg: 0)

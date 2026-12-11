@@ -93,6 +93,14 @@ class WalkthroughControllerTest {
         )
       )
     }
+    wt.addBoxCollider(
+      WalkthroughBoxCollider(
+        name = "TopLanding",
+        minX = -6.2, minY = 0.0, minZ = -1.0,
+        maxX = -3.5, maxY = 0.6, maxZ = 1.0,
+        walkable = true,
+      )
+    )
 
     wt.teleportTo(0.0, 0.0, -1.0, yawDeg = 0.0)
     wt.setKeyDown("w", true)
