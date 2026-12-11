@@ -1,0 +1,67 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import XCTest
+
+@testable import ThreeLiveCompiler
+@testable import ThreeLiveRuntime
+
+/// Phase P5 cross-platform parity tests for `max-dpr` render scale policy,
+/// `ambient-occlusion` (`gtao`/`bake`/`auto`/`off`), and `shadow-maps` (`pcss`/`pcf`/`auto`/`off`)
+/// on iOS / visionOS.
+final class RenderQualityParityTests: XCTestCase {
+
+  func testRenderScalePolicyMaxDprClampingAndScaleRatio() {
+    XCTAssertEqual(RenderScalePolicy.defaultMaxDpr, 2.0, accuracy: 1e-6)
+    XCTAssertEqual(RenderScalePolicy.clampMaxDpr(1.5), 1.5, accuracy: 1e-6)
+    XCTAssertEqual(RenderScalePolicy.clampMaxDpr(0.1), 0.5, accuracy: 1e-6)
+    XCTAssertEqual(RenderScalePolicy.clampMaxDpr(9.0), 4.0, accuracy: 1e-6)
+    XCTAssertEqual(RenderScalePolicy.clampMaxDpr(.nan), 2.0, accuracy: 1e-6)
+
+    // 3x Super Retina display capped at max-dpr=2.0 -> effective 2.0, scale 2/3.
+    XCTAssertEqual(RenderScalePolicy.effectiveDpr(deviceDpr: 3.0, maxDpr: 2.0), 2.0, accuracy: 1e-6)
+    XCTAssertEqual(
+      RenderScalePolicy.renderScaleFactor(deviceDpr: 3.0, maxDpr: 2.0), 2.0 / 3.0, accuracy: 1e-6)
+    // 2x display with max-dpr=2.0 -> unscaled (1.0).
+    XCTAssertEqual(RenderScalePolicy.renderScaleFactor(deviceDpr: 2.0, maxDpr: 2.0), 1.0, accuracy: 1e-6)
+  }
+
+  func testAmbientOcclusionAndShadowMapsModes() async throws {
+    XCTAssertFalse(XRAmbientOcclusionMode.off.shouldBakeForUSDZ)
+    XCTAssertTrue(XRAmbientOcclusionMode.gtao.shouldBakeForUSDZ)
+    XCTAssertTrue(XRAmbientOcclusionMode.bake.shouldBakeForUSDZ)
+    XCTAssertTrue(XRAmbientOcclusionMode.auto.shouldBakeForUSDZ)
+
+    XCTAssertEqual(XRShadowMapsMode(rawValue: "pcss"), .pcss)
+    XCTAssertEqual(XRShadowMapsMode(rawValue: "pcf"), .pcf)
+    XCTAssertEqual(XRShadowMapsMode(rawValue: "auto"), .auto)
+    XCTAssertEqual(XRShadowMapsMode(rawValue: "off"), .off)
+
+    // Verify native USDZ compilation with GTAO/auto baked AO produces a valid archive.
+    let script = """
+      const m = new THREE.MeshStandardMaterial({ color: 0xdddddd });
+      scene.add(new THREE.Mesh(new THREE.BoxGeometry(2, 0.2, 2), m));
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.6, 0.6), m);
+      box.position.set(0, 0.4, 0);
+      scene.add(box);
+      """
+    let usdz = try await ThreeCompiler.compileUSDZ(
+      script,
+      ambientOcclusion: XRAmbientOcclusionOptions(mode: .gtao)
+    )
+    XCTAssertGreaterThan(usdz.count, 500)
+  }
+}

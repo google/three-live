@@ -13,19 +13,13 @@ Source of truth: [`docs/parity.json`](parity.json) (165 tracked features across 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
 | Web | 165 | 0 | 0 |
-| iOS / visionOS | 136 | 7 | 22 |
-| Android | 136 | 7 | 22 |
+| iOS / visionOS | 139 | 4 | 22 |
+| Android | 139 | 4 | 22 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
 | Key (`feature.platform`) | Closing Step | Reason |
 | :--- | :---: | :--- |
-| `attr:ambient-occlusion.android` | P5 | Confirm and test ambient-occlusion="gtao" runtime behavior on RealityKit and Filament. |
-| `attr:ambient-occlusion.ios` | P5 | Confirm and test ambient-occlusion="gtao" runtime behavior on RealityKit and Filament. |
-| `attr:max-dpr.android` | P5 | Needs a native render-scale equivalent on iOS and Android (or verified permanent exception). |
-| `attr:max-dpr.ios` | P5 | Needs a native render-scale equivalent on iOS and Android (or verified permanent exception). |
-| `attr:shadow-maps.android` | P5 | Confirm and test PCSS soft shadows on RealityKit and Filament. |
-| `attr:shadow-maps.ios` | P5 | Confirm and test PCSS soft shadows on RealityKit and Filament. |
 | `bundle:three-live-edits.min.js.android` | P6 | three-live/edits subtree replacement (preview, accept, reject, undo, constraints) is web-only today; port to iOS and Android in P6. |
 | `bundle:three-live-edits.min.js.ios` | P6 | three-live/edits subtree replacement (preview, accept, reject, undo, constraints) is web-only today; port to iOS and Android in P6. |
 | `runtime:gaussian-splats.android` | P7 | SplatParser parses .splat/.spz on Android, but Filament splat rendering is not yet implemented. |
