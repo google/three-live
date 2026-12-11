@@ -80,10 +80,12 @@ web, and CLI targets:
     updates so failed edits never break a live scene.
 *   **Parametric domain kits and CAD modeling:** Pairs procedural Three.js with
     opt-in domain part kits (covering mechanical, architectural, industrial,
-    scientific, and electronics components) and CAD constructive solid geometry
-    (CSG booleans, 2D extrusions, 3D sweeps and lofts, pattern arrays, and 3D
-    text). Scripts stay concise and produce structured, realistic assemblies
-    rather than assembling fragile shapes from bare primitives.
+    scientific, electronics, and interior components—usable both inside the
+    sandbox and directly in vanilla Three.js apps via `three-live/kits/*`) and
+    CAD constructive solid geometry (CSG booleans, 2D extrusions, 3D sweeps and
+    lofts, pattern arrays, and 3D text). Scripts stay concise and produce
+    structured, realistic assemblies rather than assembling fragile shapes from
+    bare primitives.
 *   **Portable XR, physics, and interactivity:** Compiles declarative spatial
     traits (`userData.xr`), `KHR_interactivity` behavior graphs, and rigid-body
     physics once from Three.js and runs them across Android Jetpack XR
@@ -119,12 +121,13 @@ web, and CLI targets:
     and utility modules share a single `BufferGeometry` identity, and
     unsupported browser APIs or typos fail fast with structured diagnostics
     (`TL110`–`TL114`) rather than dropping silently.
-*   **Modular web bundles:** Ships a compact static viewer
-    (`three-live-viewer.min.js`) for `.glb`/`.usdz` playback without the
-    authoring engine, alongside the default authoring runtime
-    (`three-live.min.js`) and opt-in plugins for CAD CSG, domain kits, studio
-    lighting, animation, WebGPU, TSL shaders, AI editing, and WebXR so web apps
-    load only the capabilities they need.
+*   **Works inside existing Three.js & React Three Fiber apps:** Use
+    `three-live/sandbox` and `three-live/r3f` (`useSandboxedScene`,
+    `<SandboxedScene>`) to execute untrusted or AI-generated scripts inside your
+    own Three.js or R3F `<Canvas>` alongside Drei and custom post-processing, or
+    drop in the `<three-live>` / `<xr-live>` web components with opt-in plugins
+    for CAD CSG, domain kits, lighting, animation, TSL shaders, AI editing, and
+    WebXR.
 
 ---
 
@@ -139,11 +142,11 @@ across Android, iOS, visionOS, and web platforms:
 | **Primary input** | Imperative JS coupled to the browser DOM and WebGL | Pre-baked static `.glb` and `.usdz` files | Engine project files, C# or C++ scripts, and binary assets | Declarative HTML and sandboxed Three.js scripts (plus `.glb`) |
 | **LLM and agent workflow** | Familiar syntax, but no built-in spatial linter, headless diff, or sandbox | LLMs can't directly emit binary `.glb` buffers | Requires editor socket plugins and multi-step compilation | Standard Three.js syntax with an MCP server, spatial linter, silhouette diff, and automated repair |
 | **Untrusted script safety** | Runs on the main thread with full DOM and network access | Safe (parses static asset data only) | Not designed to evaluate untrusted runtime scripts | Isolated Rust Boa or Web Worker sandbox with resource caps, explicit capability gating, and compile-before-swap |
-| **Native Android, iOS, and visionOS** | Browser or WebView only (unless you build custom native bridges) | Web viewer with mobile AR handoff | Native binaries built offline through an editor toolchain | No WebView required: on-device Rust compiler and kernels targeting Filament, Jetpack XR, and RealityKit |
+| **Native Android, iOS, and visionOS** | Browser or WebView only (unless you build custom native bridges) | Web viewer with mobile AR handoff | Native binaries built offline through an editor toolchain | No WebView required: on-device Rust compiler and kernels targeting Filament, Jetpack XR, RealityKit, and `.usdz` |
+| **Parametric parts & domain kits** | Basic primitives only; domain geometry built ad hoc | Pre-authored static meshes only | Asset-store meshes or custom editor plugins | Watertight 2-manifold domain kits (mechanical, architecture, industrial, science, electronics, interior) usable in vanilla Three.js or sandbox |
 | **Spatial XR, physics, and interactivity** | Manual WebXR, physics, and interaction wiring; no native mobile XR parity | Mobile AR placement only; no runtime physics or spatial scripting | Full native XR and physics via platform-specific engine builds | Declarative `userData.xr` traits, `KHR_interactivity`, and rigid-body physics shared across WebXR, Jetpack XR, and RealityKit |
 | **Procedural shaders** | Browser-only GLSL, WGSL, or TSL | Static textures and standard PBR scalar parameters | Engine-specific shader graphs compiled offline | Loop-free `THREE.TSL` graph lowered to Filament, `.usdz` MaterialX, WebGL2, WebGPU, and CPU |
 | **Runtime AI editing** | Requires custom prompt, validation, and undo pipelines | Not supported for static assets | Requires a custom runtime scripting and validation layer | Built-in `editScene` (with undo), `compileFromImage` (with ARCore and RoomPlan priors), and `selectByVoice` |
-| **Web footprint** | Medium to large depending on loaders and post-processing | Small to medium static viewer bundle | Multi-megabyte WebAssembly runtime | Compact modular viewer and core runtime with opt-in feature and domain-kit plugins |
 <!-- mdformat on -->
 
 ---

@@ -973,7 +973,7 @@ limitations under the License.
         <span class="tag-pill">&lt;xr-live&gt;</span>
         Spatial Computing Playground
       </h1>
-      <span class="size-pill"><span data-bundle-size="xr-live.min.js">285.0 KB gz</span><span class="size-pill-detail"> (Zero WASM — Physics + Hand Gestures + Depth + Spatial UI)</span></span>
+      <span class="size-pill">Sandboxed Three.js<span class="size-pill-detail"> — Physics + Hand Gestures + Depth + Spatial UI + USDZ</span></span>
     </div>
     <div class="header-links">
       <button class="action-btn" id="btn-share" title="Copy a link that opens this scene">🔗 Share</button>
@@ -2904,12 +2904,19 @@ return scene;`
     }
 
     async function exportScene(format) {
-      const glb = lastCompiledGLB || (await xrEl.executeScript(editorEl.value));
-      if (!glb) return;
+      const raw = lastCompiledGLB || (await xrEl.executeScript(editorEl.value));
+      if (!raw) return;
+      const packGlb = window.XRLive?.packGLBDataToArrayBuffer || window.ThreeLive?.packGLBDataToArrayBuffer;
+      const glbBytes =
+        raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)
+          ? raw
+          : raw.gltf && typeof packGlb === 'function'
+            ? packGlb(raw)
+            : raw;
       const blob =
         format === 'usdz'
-          ? window.THREE.createUSDZBlob(glb)
-          : new Blob([glb], { type: 'model/gltf-binary' });
+          ? window.THREE.createUSDZBlob(raw)
+          : new Blob([glbBytes], { type: 'model/gltf-binary' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = 'xr-live-' + currentMode + '.' + format;

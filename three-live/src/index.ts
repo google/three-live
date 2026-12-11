@@ -76,6 +76,7 @@ export {
 } from './three-live-element';
 export {
   evaluateToneMapping,
+  packGLBDataToArrayBuffer,
   toGLBData,
   type CameraDetail,
   type GLBData,

@@ -57,16 +57,15 @@ browser WebXR (`navigator.xr`) alone has three practical limitations:
     Google Filament or Jetpack XR SceneCore's `HomeSpace` shared space. On
     visionOS, browser WebXR is restricted to a fullscreen VR session without
     camera passthrough or SwiftUI Shared Space integration.
-*   **Bundle size on the web:** Shipping every XR subsystem in a single bundle
-    adds unnecessary weight when a page only needs basic model viewing or one or
-    two spatial tools.
+*   **Modular opt-in plugins on the web:** Shipping every XR subsystem in a
+    monolithic runtime isn't necessary when a page only needs basic model
+    viewing or one or two spatial tools.
 
 `<xr-live>` addresses both web and native apps from a single scene definition:
 
-*   **On the web (`<xr-live>`):** Starts with small core bundles (`< 62 KB gz`
-    for `xr-live-viewer.min.js`, or `< 100 KB gz` for `xr-live.min.js` with live
-    Three.js authoring) and optional plugins for advanced features (`~2–5 KB gz`
-    each, or `< 65 KB gz` for all 15 combined).
+*   **On the web (`<xr-live>`):** Pairs `<xr-live>` (`xr-live` or
+    `xr-live-viewer.min.js`) with opt-in sensor, spatial, simulation, and
+    WebGPU splat plugins so you only register the subsystems your app uses.
 *   **In native Android, iOS, and visionOS apps (`XRLiveRuntimeSession` and
     `XRLiveRealityKitSession`):** The in-process Rust compiler
     (`ThreeLiveCompiler`) compiles `<script type="text/three">` on-device,
@@ -127,31 +126,28 @@ browser WebXR (`navigator.xr`) alone has three practical limitations:
 
 ### Register optional plugins for advanced features
 
-When bundling with Vite, Rollup, esbuild, or Webpack, you can pair the
-`<xr-live>` core (`three-live/xr-live` at `< 100 KB gz`, or
-`three-live/xr-live-viewer` at `< 62 KB gz`) with only the specific plugins your
-application uses:
+When bundling with Vite, Rollup, esbuild, or Webpack, you can pair `<xr-live>`
+(`xr-live`) with only the specific plugins your application uses:
 
 ```ts
-import { XRLiveElement } from 'three-live/xr-live';
+import { XRLiveElement } from 'xr-live';
 import { registerXRTraitSerializer } from 'three-live/src/xr-trait-schema';
 import { spatialMeasurePlugin } from 'xr-live/src/plugins/spatial-measure';
 import { magneticSnapPlugin } from 'xr-live/src/plugins/magnetic-snap';
 import { explodedViewPlugin } from 'xr-live/src/plugins/exploded-view';
 
-// Register only the plugins your scene uses (~2-5 KB gz each)
+// Register only the plugins your scene uses
 registerXRTraitSerializer();
 XRLiveElement.registerPlugin(spatialMeasurePlugin);
 XRLiveElement.registerPlugin(magneticSnapPlugin);
 XRLiveElement.registerPlugin(explodedViewPlugin);
 ```
 
-To load all 15 spatial plugins without a bundler, import
-`/dist/xr-live-spatial.min.js` (`< 65 KB gz`) or `/dist/xr-live-full.min.js`
-(`< 354 KB gz`, which also includes `xr-live-sensors`, the 6 `xr-live-sim`
-simulation plugins, and `xr-live-webgpu`). For WebGPU-accelerated 3D Gaussian
-Splatting without the full bundle, add `/dist/xr-live-webgpu.min.js`
-(`< 13 KB gz`).
+To load all 15 spatial plugins without a bundler, import `xr-live/spatial`
+(`/dist/xr-live-spatial.min.js`) or `/dist/xr-live-full.min.js` (which also
+includes `xr-live/sensors`, the 6 `xr-live/sim` simulation plugins, and
+`xr-live/webgpu`). For WebGPU-accelerated 3D Gaussian Splatting without the full
+bundle, add `xr-live/webgpu` (`/dist/xr-live-webgpu.min.js`).
 
 --------------------------------------------------------------------------------
 
@@ -313,7 +309,7 @@ visionOS (`mobile/ios/Sources/ThreeLiveRuntime/`):
     draw cycle; parallel stereo eyes with identical depth rows share one GPU
     order, while divergent eyes retain independent orders (at most two).
     Spherical-harmonic color refresh remains independent of index uploads. When
-    the optional `xr-live-webgpu.min.js` (`< 12 KB gz`) accelerator is loaded,
+    the optional `xr-live/webgpu` (`xr-live-webgpu.min.js`) accelerator is loaded,
     `splat-loader` automatically offloads depth sorting (deterministic 2-pass
     8-bit tiled WGSL `@compute` radix sort) and fp16 Spherical Harmonics to
     WebGPU—either rendering oriented anisotropic eigenvector quads directly via
@@ -360,8 +356,7 @@ visionOS (`mobile/ios/Sources/ThreeLiveRuntime/`):
     hysteresis-guarded thumbstick snap-turns (`snap-turn-deg`, default `30°`),
     optional smooth glide, and a `120ms` peripheral FOV comfort vignette
     (`comfort-vignette`). Dispatches `xrteleport`.
-*   **`shared-room` (`xr-live-shared-room`):** Zero-dependency multi-user
-    co-presence (`shared-room="<room-id>"` via same-origin
+*   **`shared-room` (`xr-live-shared-room`):** Multi-user co-presence (`shared-room="<room-id>"` via same-origin
     `BroadcastChannel("xr-live:room:<id>")` or cross-device `wss://` relay,
     `MAX_PEERS = 16`, `MAX_PAYLOAD_BYTES = 16384`). Broadcasts `20 Hz` quantized
     head poses and tinted 3D peer visor pills and laser rays, enforces `2000ms`
@@ -401,7 +396,7 @@ Load the bundle after the core, or use `xr-live-full.min.js`, which includes it:
 
 ```html
 <script src="/dist/xr-live.min.js"></script>
-<script src="/dist/xr-live-sim.min.js"></script> <!-- < 30 KB gz, global XRSim -->
+<script src="/dist/xr-live-sim.min.js"></script> <!-- global XRSim -->
 ```
 
 With a bundler, import `xr-live/sim`. Importing the module registers all six

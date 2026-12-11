@@ -739,15 +739,15 @@ limitations under the License.
     <div class="logo-group">
       <div class="logo-badge">3L</div>
       <div>
-        <h1>three-live <span class="tagline">AI-First Native 3D &amp; AR</span></h1>
-        <div class="subtitle">On-device JIT compiler turning live, AI-generated Three.js into native Android Filament, iOS RealityKit, and WebXR.</div>
+        <h1>three-live <span class="tagline">Sandboxed Three.js &amp; Native Compilation</span></h1>
+        <div class="subtitle">Sandboxed Three.js for AI, mobile, and CAD — compile on-device to Filament, RealityKit, GLB, and USDZ.</div>
       </div>
     </div>
     <div class="pills">
-      <span class="pill green" data-bundle-size="three-live.min.js">291.6 KB gz</span>
-      <span class="pill">Zero Dependencies</span>
-      <span class="pill">WebGL2 PBR</span>
-      <span class="pill">Apple USDZ + WebXR</span>
+      <span class="pill green">Sandboxed Three.js</span>
+      <span class="pill">Native iOS &amp; Android</span>
+      <span class="pill">Apple USDZ + GLB</span>
+      <span class="pill">MCP + AI Edit</span>
     </div>
   </header>
 
@@ -2275,7 +2275,13 @@ for (let t = 0; t < 5; t++) {
 
   document.getElementById("btn-dl-glb").addEventListener("click", () => {
     if (!currentGLBBuffer) return;
-    const blob = new Blob([currentGLBBuffer], { type: "model/gltf-binary" });
+    const glbBytes =
+      currentGLBBuffer instanceof ArrayBuffer || ArrayBuffer.isView(currentGLBBuffer)
+        ? currentGLBBuffer
+        : currentGLBBuffer.gltf && typeof ThreeLiveLib.packGLBDataToArrayBuffer === "function"
+          ? ThreeLiveLib.packGLBDataToArrayBuffer(currentGLBBuffer)
+          : currentGLBBuffer;
+    const blob = new Blob([glbBytes], { type: "model/gltf-binary" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -2341,7 +2347,7 @@ for (let t = 0; t < 5; t++) {
       const start = performance.now();
       try {
         const result = await executeScript(code);
-        if (result instanceof ArrayBuffer) {
+        if (result && (result instanceof ArrayBuffer || ArrayBuffer.isView(result) || result.gltf)) {
           currentGLBBuffer = result;
         }
         const ms = performance.now() - start;
@@ -2622,14 +2628,20 @@ for (let t = 0; t < 5; t++) {
       n >= 1048576 ? (n / 1048576).toFixed(2) + " MB" : n >= 1024 ? (n / 1024).toFixed(1) + " KB" : n + " B";
 
     window.onSceneCompiled = () => {
-      const glb = currentGLBBuffer;
+      const raw = currentGLBBuffer;
+      const glb =
+        raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)
+          ? raw
+          : raw && raw.gltf && typeof ThreeLiveLib.packGLBDataToArrayBuffer === "function"
+            ? ThreeLiveLib.packGLBDataToArrayBuffer(raw)
+            : null;
       $("out-meshes").textContent = el.viewer?.meshes ? String(el.viewer.meshes.length) : "–";
       $("out-glb").textContent = glb && glb.byteLength ? formatBytes(glb.byteLength) : "–";
       $("out-usdz").textContent = "…";
       // USDZ packaging runs after the frame so it never delays the first render.
       setTimeout(() => {
         try {
-          $("out-usdz").textContent = glb ? formatBytes(ThreeLiveLib.createUSDZBlob(glb).size) : "–";
+          $("out-usdz").textContent = raw ? formatBytes(ThreeLiveLib.createUSDZBlob(raw).size) : "–";
         } catch (_) {
           $("out-usdz").textContent = "–";
         }

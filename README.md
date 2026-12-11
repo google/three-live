@@ -18,7 +18,7 @@ limitations under the License.
 
 # Three-Live
 
-**AI-First Native 3D, CAD & Spatial Computing:** On-device JIT compiler turning live, AI-generated **Three.js** into native **Android (Google Filament & Jetpack XR)**, **iOS & visionOS (Apple RealityKit)**, and **WebXR**.
+**Sandboxed Three.js for AI, Mobile, and CAD:** Execute untrusted or AI-generated **Three.js** safely on the web (including vanilla Three.js & React Three Fiber), verify and edit scenes via **MCP**, build with **parametric domain kits**, and compile on-device to native **Android (Google Filament & Jetpack XR)**, **iOS & visionOS (Apple RealityKit & USDZ)**, and **WebXR**.
 
 [![CI](https://github.com/google/three-live/actions/workflows/ci.yml/badge.svg)](https://github.com/google/three-live/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/google/three-live?include_prereleases&label=Release)](https://github.com/google/three-live/releases)
@@ -43,11 +43,12 @@ limitations under the License.
 
 LLMs and developers excel at writing concise **Three.js** code—not hundreds of
 lines of platform-specific native 3D, shader, and AR boilerplate. **Three-Live**
-compiles standard Three.js (`THREE.Mesh`, `THREE.CSG`, `userData.xr`,
-`KHR_interactivity`) on-device in a sandboxed Rust VM and renders natively in
-**Google Filament and Jetpack XR SceneCore on Android**, **Apple RealityKit and
-Quick Look on iOS and visionOS**, **headless 4-up PNG contact sheets
-(`three-live-cli`)** for AI coding agents, and **WebGL2 / WebXR** on the Web.
+runs real **Three.js** inside a strict sandbox (Worker/iframe on the web, Rust
+VM on native and CLI), adds **parametric domain kits** and **MCP tools** for
+closed-loop AI generation and editing (no GPU required), and compiles on-device
+without a WebView to **Google Filament and Jetpack XR SceneCore on Android**,
+**Apple RealityKit, Quick Look, and `.usdz` on iOS and visionOS**, and
+**WebGL2 / WebGPU / WebXR** on the Web.
 
 ---
 
@@ -111,10 +112,10 @@ func loadSpatialScene(from threeJsCode: String, into arView: ARView) async throw
 
 ### 3. Verify & compile Three.js headlessly for AI agents (`three-live-cli` & MCP server)
 
-Render a 4-up orthographic/camera contact sheet (zero GPU required), run the
+Render a 4-up orthographic/camera contact sheet (no GPU required), run the
 spatial linter for JSON frustum/overlap telemetry, compile `scene.js` to `.glb`
 / `.usdz`, generate a scene from a reference image (`from-image`), or attach
-`three-live-cli mcp` as a zero-dependency **Model Context Protocol (MCP)** stdio
+`three-live-cli mcp` as a single-binary **Model Context Protocol (MCP)** stdio
 server (`three_live_validate`, `three_live_render`, `three_live_convert`,
 `three_live_from_image`, `three_live_bake_textures`, `three_live_sim`,
 `three_live_link`, and the `three_live_gym_reset` / `three_live_gym_step` /
@@ -145,12 +146,13 @@ $ npx three-live-cli convert scene.js --texture-pack scene.textures.json -o mode
 $ claude mcp add three-live -- npx -y -p three-live three-live-cli mcp
 ```
 
-### 4. Run on the Web (`<three-live>` and `<xr-live>`)
+### 4. Run on the Web (`<three-live>`, `<xr-live>`, `three-live/sandbox`, and `three-live/r3f`)
 
-On the web, `<three-live>` and `<xr-live>` ship as compact modular bundles (see
-[enforced size budgets](#javascript-bundles-and-enforced-size-budgets-web)) that
-render the same Three.js scenes in WebGL2 and 6DoF WebXR with 1-tap mobile AR
-handoff:
+On the web, embed `<three-live>` or `<xr-live>` directly in HTML, or drop
+[`three-live/sandbox`](docs/sandbox.md) and `three-live/r3f` into your existing
+Three.js or React Three Fiber `<Canvas>` to run untrusted or AI-generated
+Three.js scripts safely with 1-tap mobile `.usdz` / AR handoff (see
+[Modular packages and entry points](#modular-packages-and-entry-points-web)):
 
 ```js
 // Standard Three.js scene (runs identically in Android, iOS, CLI, and Web)
@@ -411,7 +413,7 @@ The following table compares the two runtime tiers across Android, iOS, and Web:
 | **Three.js JIT compiler** | Yes (sandboxed Rust `Boa` VM—or host JS engine + native kernels—on Android/iOS/CLI; Web Worker on Web) | Yes (inherits `three-author` JIT compiler plus `userData.xr` spatial traits) |
 | **Android & iOS runtime** | Google Filament (`FilamentHelper`), Apple RealityKit (`RealityKitHelper`), and `.glb`/`.usdz` export | Native Android (`Filament` + Jetpack XR `SceneCore` + `XRLiveRuntimeSession`) and native iOS/visionOS (`RealityKit` + `XRLiveRealityKitSession`) |
 | **Spatial interaction** | Orbit controls, mesh picking, 3D surface hotspots, `KHR_interactivity` | Declarative `userData.xr` traits (`grab`, `scale`, `billboard`, `anchor`, `handles`, `snapTo`, `gaze`, `explode`, `navigable`, `sync`, `audioEmitter`), 15 spatial plugins, 6 `xr-live-sim` simulation plugins, 25-joint hands, and `KHR_interactivity` |
-| **Web bundles** | Compact `three-live-viewer.min.js`, standard `three-live.min.js`, opt-in add-ons/kits, and `three-live-full.min.js` ([size budgets](#javascript-bundles-and-enforced-size-budgets-web)) | Compact `xr-live-viewer.min.js`, standard `xr-live.min.js`, opt-in sensor/spatial/sim/WebGPU add-ons, and `xr-live-full.min.js` ([size budgets](#javascript-bundles-and-enforced-size-budgets-web)) |
+| **Web packages** | `three-live`, `three-live/sandbox`, `three-live/r3f`, `three-live/kits/*`, opt-in add-ons, and `three-live/full` ([entry points](#modular-packages-and-entry-points-web)) | `xr-live`, `xr-live/viewer`, opt-in sensor/spatial/sim/WebGPU add-ons, and `xr-live/full` ([entry points](#modular-packages-and-entry-points-web)) |
 <!-- mdformat on -->
 
 ### HTML attribute compatibility with `<model-viewer>`
@@ -439,55 +441,49 @@ custom element name when `@google/model-viewer` is not loaded.
 | **Primary focus** | Displaying pre-authored `.glb` and `.gltf` 3D assets on the web and launching mobile AR (`Scene Viewer`, `WebXR`, `Quick Look`). | Compiling and running procedural Three.js scripts, parametric CAD/CSG, and `.glb` / `.usdz` / `.spz` scenes across **Android, iOS/visionOS, and Web**. |
 | **Scene inputs** | Static `.glb` and `.gltf` files. | Static `.glb`, `.usdz`, and `.spz` files, plus inline or external `THREE.Scene` scripts (`type="text/three"` or `.js`) compiled in a worker/iframe sandbox or Rust VM. |
 | **Target platforms** | Web Custom Element (`<model-viewer>`). | Native **Android** SDK (`ThreeCompiler` JNI + Google Filament / Jetpack XR), native **iOS / visionOS** SDK (`ThreeCompiler` XCFramework + RealityKit), **Rust CLI / MCP server** (`three-live-cli`), and **Web** Custom Elements (`<three-live>`, `<xr-live>`). |
-| **Post-processing & effects** | Provided via the companion `@google/model-viewer-effects` package (`<effect-composer>`, `<bloom-effect>`, `<outline-effect>`). | Built-in HTML attributes (`bloom`, `bloom-threshold`, `bloom-radius`, `outline`, `outline-selected`, `outline-color`, `tone-mapping`, `shadow-maps`) with no external effect dependencies. |
+| **Post-processing & effects** | Provided via the companion `@google/model-viewer-effects` package (`<effect-composer>`, `<bloom-effect>`, `<outline-effect>`). | Built-in HTML attributes (`bloom`, `bloom-threshold`, `bloom-radius`, `outline`, `outline-selected`, `outline-color`, `tone-mapping`, `shadow-maps`). |
 | **Interactivity & simulation** | Camera orbit/pan/zoom, animation playback, material variants, hotspots, and scene-graph material API. | Includes the above plus glTF `KHR_interactivity` behavior graphs, declarative `userData.xr` spatial traits (`grab`, `scale`, `anchor`, `snapTo`), and 60 Hz deterministic simulation plugins (`rigid-body`, `character-controller`, `navigation`, `objectives`). |
-| **Web bundle footprint** | Full Three.js renderer + glTF pipeline (~250 KB gz). | Modular tiers (`three-live-viewer`, `three-live`, opt-in feature and domain-kit add-ons, and `*-full`; see [enforced size budgets](#javascript-bundles-and-enforced-size-budgets-web)). |
+| **Sandboxing, MCP & Domain Kits** | Static asset display only. | Worker/iframe sandbox (also usable in vanilla Three.js & R3F via `three-live/sandbox` and `three-live/r3f`), single-binary MCP server (`three-live-cli mcp`, no GPU required), and watertight parametric domain kits (`three-live/kits/*`). |
 <!-- mdformat on -->
 
 ### Modular plugins across Android, iOS, and Web
 
 Every capability works on both prebuilt `.glb`, `.usdz`, and `.spz` assets and
 live Three.js scenes (see
-[JavaScript bundles and enforced size budgets](#javascript-bundles-and-enforced-size-budgets-web)
-for per-bundle gzip ceilings):
+[Modular packages and entry points](#modular-packages-and-entry-points-web) for
+every npm subpath and script bundle):
 
-*   **Compact core:** Start with the lean 3D viewer (`three-live-viewer.min.js`)
-    or WebXR viewer (`xr-live-viewer.min.js`), or include the live Three.js
-    compiler in `three-live.min.js` and `xr-live.min.js`.
-*   **Core 3D, CAD, procedural, animation, and domain kit plugins (`three-live`, 6 domain kits):** Optional feature bundles
-    (`three-live-studio.min.js`, `three-live-cad.min.js`,
-    `three-live-procedural.min.js`, `three-live-animation.min.js`,
-    `three-live-ai.min.js`, and
-    `three-live-tsl.min.js`, or combined in `three-live-full.min.js`) add
-    `KHR_interactivity` behavior graphs, PBR Next materials,
-    `KHR_materials_variants`, `EXT_meshopt_compression`, HDRI and
-    spherical-harmonics lighting, contact shadows, multi-light depth shadow maps
-    (`shadow-maps` / `shadowMapsPlugin`), 3D hotspots, post-processing (`bloom`
-    and `outline`), automatic multi-tier Level-of-Detail (`lod` / `THREE.LOD` /
-    `MSFT_lod`), 2D `Shape`/`ExtrudeGeometry`, 3D `SweepGeometry`,
+*   **Core web runtimes & standalone sandbox:** Use `<three-live>` (`three-live`)
+    or `<xr-live>` (`xr-live`) as HTML custom elements, load the static viewer
+    (`three-live/viewer`, `xr-live/viewer`), or embed the renderer-independent
+    sandbox (`three-live/sandbox`, `three-live/r3f`) inside your own Three.js or
+    React Three Fiber app.
+*   **Core 3D, CAD, procedural, animation, and domain kit plugins (`three-live`, 6 domain kits):** Optional feature modules
+    (`three-live/studio`, `three-live/cad`, `three-live/procedural`,
+    `three-live/animation`, `three-live/ai`, and `three-live/tsl`, or combined
+    in `three-live/full`) add `KHR_interactivity` behavior graphs, automatic
+    multi-tier Level-of-Detail (`lod` / `THREE.LOD` / `MSFT_lod`), 3D hotspots,
+    solid section caps, 2D `Shape`/`ExtrudeGeometry`, 3D `SweepGeometry`,
     `HelixGeometry`, multi-profile `LoftGeometry`, declarative
     `PatternInstancer` arrays, 3D `CSG` Booleans, 3D vector `TextGeometry`,
-    64-joint GPU skeletal skinning, morph targets, keyframe cross-fading,
     two-bone / FABRIK inverse kinematics (`ik`), loop-free `THREE.TSL`
-    procedural node materials (`tslPlugin` / `extras.tsl`), LLM scene editing,
-    and `GPURenderBundle` WebGPU scene acceleration
-    (`renderer="auto | webgpu | webgl2"`). Five optional a la carte **domain
-    kits**
-    (`three-live-kit-{mechanical,architecture,industrial,science,electronics}.min.js`,
-    or the all-in-one `three-live-kits.min.js`, intentionally excluded from
-    `three-live-full.min.js`) add 57 watertight 2-manifold parametric parts
-    across `THREE.Mechanical`, `THREE.Architecture`, `THREE.Industrial`,
-    `THREE.Science`, and `THREE.Electronics` (see
+    procedural node materials (`tslPlugin` / `extras.tsl`), and LLM scene
+    editing (while `ThreeJsView` handles PBR Next, IBL, shadow maps, variants,
+    skinning, morphs, and glTF decoders natively). Six optional a la carte
+    **domain kits** (`three-live/kits/{mechanical,architecture,industrial,science,electronics,interior}`,
+    or all combined via `three-live/kits`, also usable directly in vanilla
+    Three.js) add watertight 2-manifold parametric parts across
+    `THREE.Mechanical`, `THREE.Architecture`, `THREE.Industrial`,
+    `THREE.Science`, `THREE.Electronics`, and `THREE.Interior` (see
     [`docs/kits-gallery.md`](docs/kits-gallery.md)).
-*   **Hardware XR sensors (`xr-live-sensors.min.js`):** Adds hardware XR depth
+*   **Hardware XR sensors (`xr-live/sensors`):** Adds hardware XR depth
     occlusion (`XRDepthManager`), analytical heightfield physics
     (`XRHeightfieldPhysics`), 25-joint hand gesture classification
     (`XRHandGestureClassifier`), the desktop 6DoF keyboard/mouse simulator
     (`XRDesktopSimulator`), HRTF spatial audio earcons, and WebMCP agent tools.
-*   **Spatial computing plugins (`xr-live-spatial.min.js`, 15 plugins):** Each
-    advanced spatial capability in `xr-live-spatial.min.js` is a compact,
-    zero-dependency plugin with a matching native implementation in the Android
-    and iOS SDKs.
+*   **Spatial computing plugins (`xr-live/spatial`, 15 plugins):** Each advanced
+    spatial capability in `xr-live-spatial.min.js` is a modular plugin with a
+    matching native implementation in the Android and iOS SDKs.
 *   **Simulation and scenario plugins (`xr-live-sim.min.js`, 6 plugins):** Six
     plugins for games, training drills, and safety walkthroughs add a
     controllable character, autonomous steering agents, deterministic 60 Hz
@@ -512,13 +508,13 @@ plugins:
 | Plugin | Attribute or Three.js API | What it adds |
 | :--- | :--- | :--- |
 | **`interactivity`** | `userData.interactivity`, `KHR_interactivity` | Compiles and executes glTF `KHR_interactivity` behavior graphs (`onSelect`, `onHoverIn`, `onStart`, `toggleTransform`, `interpolate`, `cycleMaterialColor`, and `sendEvent`) with step and tween budgets. |
-| **`materials`** | `MeshPhysicalMaterial`, `variant-name` | PBR Next material properties (`clearcoat`, `transmission`, `ior`, `thickness`, `attenuationColor`, `sheen`, `iridescence`, and `anisotropy`). |
-| **`variants`** | `variant-name`, `userData.variants` | `KHR_materials_variants` multi-colorway configurators and USDZ `VariantSet` export. |
-| **`meshopt`** | `EXT_meshopt_compression` | Zero-WASM decoder and encoder for `EXT_meshopt_compression` vertex, index, and animation buffers (`OCTAHEDRAL`, `QUATERNION`, `EXPONENTIAL`). |
-| **`envmap`** | `environment-image`, `skybox-image`, `exposure` | Procedural studio environment lighting, HDRI skyboxes, and 9-band spherical-harmonics diffuse irradiance. |
+| **`materials`** | `MeshPhysicalMaterial`, `variant-name` | Native `ThreeJsView` support for PBR Next material properties (`clearcoat`, `transmission`, `ior`, `thickness`, `attenuationColor`, `sheen`, `iridescence`, and `anisotropy`). |
+| **`variants`** | `variant-name`, `userData.variants` | `KHR_materials_variants` multi-colorway configurators (native in `ThreeJsView`) and USDZ `VariantSet` export. |
+| **`decoders`** | `EXT_meshopt_compression`, Draco, KTX2 | Pluggable glTF decoders (`setMeshoptDecoder`, `setDRACOLoader`, `setKTX2Loader`) on `ThreeJsView`. |
+| **`envmap`** | `environment-image`, `skybox-image`, `exposure` | Studio environment lighting, equirectangular HDRI skyboxes, and adaptive exposure (`exposure="auto"`). |
 | **`shadows`** | `shadow-intensity`, `shadow-softness` | Soft ground-plane contact shadows and dynamic shadow-map updates matching scene bounds. |
-| **`shadow-maps`** | `shadow-maps`, `light.castShadow`, `mesh.castShadow`, `mesh.receiveShadow` | Real-time multi-light depth shadow maps (up to 4 directional, spot, and point lights in a `DEPTH_COMPONENT24` / `depth24plus` 2D array with rotated Vogel-disk PCF or contact-hardening PCSS, scale-invariant normal-offset bias, and static-orbit digest caching) across WebGL2, WebGPU, Android Filament, iOS/visionOS RealityKit, and `.usdz` (`UsdLuxShadowAPI`). |
-| **`lighting`** | `ambient-occlusion`, `ambient-occlusion-intensity`, `ambient-occlusion-radius`, `ambient-occlusion-quality`, `THREE.AOBaker` | A la carte studio lighting plugin (`three-live-lighting.min.js`): real-time Jimenez Ground-Truth Ambient Occlusion (GTAO) + 2-pass separable depth-aware bilateral blur on WebGL2 and WebGPU (modulating indirect IBL/hemisphere light only), plus cross-platform adaptive-subdivision static vertex AO baking into standard glTF `COLOR_0` (`THREE.AOBaker.bake(scene)` / `ambient-occlusion="bake"`) accelerated by a flat-array SAH BVH in TS and native Rust (`__three_live_native_ao_bake__`) on Android, iOS, and CLI. |
+| **`shadow-maps`** | `shadow-maps`, `light.castShadow`, `mesh.castShadow`, `mesh.receiveShadow` | Real-time multi-light depth shadow maps across Three.js WebGL2/WebGPU, Android Filament, iOS/visionOS RealityKit, and `.usdz` (`UsdLuxShadowAPI`). |
+| **`lighting`** | `ambient-occlusion="bake"`, `THREE.AOBaker` | A la carte studio lighting plugin (`three-live/lighting`): cross-platform adaptive-subdivision static vertex AO baking into standard glTF `COLOR_0` (`THREE.AOBaker.bake(scene)` / `ambient-occlusion="bake"`) accelerated by a flat-array SAH BVH in TS and native Rust (`__three_live_native_ao_bake__`) on Android, iOS, and CLI. |
 | **`hotspots`** | `slot="hotspot-*"`, `data-position`, `data-normal` | 3D surface-anchored annotations with normal-facing visibility culling and SVG leader lines. |
 | **`webxr`** | `ar`, `ar-modes`, `ar-scale`, `ar-placement` | Zero-server runtime `.glb` and `.usdz` packaging for 1-tap mobile AR handoff across Android Scene Viewer, iOS Quick Look, and WebXR. |
 | **`postprocessing`** | `bloom`, `outline`, `tone-mapping`, `xr.bloom`, `xr.outline` | Dual-Kawase mipmap bloom, selection/hover silhouette outlines, and `neutral`, `aces`, `agx`, `reinhard`, and `none` tone mapping. |
@@ -537,7 +533,6 @@ plugins:
 | **`ik`** | `THREE.IKSolver`, `xr.ik` | Analytic two-bone (arm/leg with pole vector) and multi-joint FABRIK inverse kinematics chains. |
 | **`tsl`** | `THREE.TSL`, `THREE.MeshStandardNodeMaterial`, `el.setMaterialUniform()`, `extras.tsl` | Loop-free procedural node materials (`<= 128` SSA nodes, `<= 16` 60 Hz uniforms, 45 math/noise/Fresnel/triplanar/Voronoi/bump ops, `TL501`–`TL504` validator) compiled natively to WebGL2 GLSL ES 300, WebGPU WGSL `GPURenderBundle`s, Apple RealityKit USDZ `UsdShade` / MaterialX `NodeGraph`s, Android Filament (`filamat-android` + CPU fallback), and the Rust headless PBR rasterizer. |
 | **`ai`** | `el.editScene()`, `el.compileFromImage()`, `el.connectVoice()`, `xr.material.prompt` | Bring-your-own-LLM sandboxed scene editing, image-to-scene reconstruction with spatial priors, Tap & Speak / Talk-to-Select, and content-addressed AI PBR texture packs. |
-| **`webgpu`** | `renderer="auto\|webgpu\|webgl2"` | `GPURenderBundle` + storage-buffer WebGPU scene accelerator with `depth24plus` shadow maps, custom TSL WGSL pipelines, and 1×1-scissor GPU picking. |
 <!-- mdformat on -->
 
 #### Spatial perception, splat, audio, and multimodal AI plugins (`xr-live`)
@@ -572,7 +567,7 @@ plugins across Android Filament, iOS RealityKit, and WebXR:
 | **`exploded-view`** | `explode="0..1"`, `section-plane`, `xr.explode` | Multi-part CAD assembly explosion with staggered layers, dashed leader lines, two-hand spread gesture, and GPU cross-section slicer. |
 | **`persistent-anchors`** | `persistent-anchors`, `persist-url-hash`, `xr.anchor.persist` | Three-tier pose persistence across reloads and sessions via shareable `#xr-state=<base64url>` URLs, `localStorage`, and native anchors. |
 | **`spatial-locomotion`** | `locomotion="teleport snap-turn"`, `xr.navigable` | Ballistic parabolic teleport arc with walkable and blocked surface validation, thumbstick snap-turn or smooth glide, and a `120ms` FOV comfort vignette. |
-| **`shared-room`** | `shared-room="<id>\|wss://..."`, `xr.sync` | Zero-dependency multi-user co-presence (`20 Hz` quantized avatars and laser rays, optimistic grab locks with deterministic tie-breaking, and synced explode and paint). |
+| **`shared-room`** | `shared-room="<id>\|wss://..."`, `xr.sync` | Multi-user co-presence (`20 Hz` quantized avatars and laser rays, optimistic grab locks with deterministic tie-breaking, and synced explode and paint). |
 <!-- mdformat on -->
 
 #### Interactive simulation, agent, and scenario plugins (`xr-live-sim`)
@@ -591,48 +586,48 @@ iOS RealityKit, and Web:
 | **`synth-audio`** | `synth-audio`, `synth-volume`, `xr.audioCues` | Zero-asset procedural audio synthesis (`beep`, `chime`, `buzz`, `thud`, `sweep`, `click`, `alarm`, and `whoosh`) bound to simulation events via Android `AudioTrack`, iOS `AVAudioEngine`, and Web Audio. |
 <!-- mdformat on -->
 
-### JavaScript bundles and enforced size budgets (Web)
+### Modular packages and entry points (Web)
 
-Every web bundle targets `es2020`, strips full license blocks
-(`--legal-comments=none`), and emits a single four-line SPDX header:
+Import individual modules from npm (`three-live` / `xr-live`) or load the
+corresponding standalone `<script>` bundle from `dist/` or a CDN:
 
 <!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
-| Family | Bundle file | Enforced budget (`.min.js.gz`) | Included capabilities |
-| :--------------- | :-------------------------------- | :------------: | :-------------------------- |
-| **`three-live`** | **`three-live-viewer.min.js`** | **`< 245 KB gz`** | Standalone `.glb` and `.usdz` viewer backed by upstream Three.js (`ThreeJsView`), TRS animations, orbit controls, and AR packager. |
-|  | **`three-live.min.js`** | **`< 295 KB gz`** | Standard `<three-live>` (`ThreeJsView`) + **`three-author`** (real Three.js `r171` compiler, `InstancedMesh` GPU instancing, `KHR_interactivity` compiler, 5 tone-mapping modes, shadow maps) + AR packager. |
-|  | **`three-live-studio.min.js`** | **`< 28 KB gz`** | Portable Studio plugin bundle: `KHR_interactivity` VM, `lod` (`THREE.LOD` / `MSFT_lod`), 3D hotspots, and solid section caps (`ThreeJsView` provides PBR Next, IBL, shadow maps, variants, and GLTF decoders natively). |
-|  | **`three-live-cad.min.js`** | **`< 22 KB gz`** | Add-on plugin: 2D `Path`/`Shape` with ear-clipping hole triangulation, `ExtrudeGeometry` with beveling and `extrudePath`, 3D Bishop-frame & mitered/beveled `SweepGeometry` (`join: 'miter' \| 'bevel'`, `uvGenerator: 'world'`), `HelixGeometry` (`HelixCurve3`), multi-profile `LoftGeometry`, `PatternInstancer` (`linear`, `grid`, `circular`, `alongCurve`, `toGeometry`), 3D `CSG` BSP Booleans (`union`, `subtract`, `intersect`), and 3D stroke-font `TextGeometry`. |
-|  | **`three-live-kit-mechanical.min.js`** | **`< 18 KB gz`** | A la carte domain kit (`THREE.Mechanical`, NOT included in `three-live-full`): 15 watertight 2-manifold parametric mechanical machine parts (`SpurGearGeometry`, `BevelGearGeometry`, `InternalRingGearGeometry`, `RackGeometry`, `PulleyGeometry`, `BoltGeometry`, `NutGeometry`, `WasherGeometry`, `ShaftGeometry`, `ShaftCouplerGeometry`, `BearingGeometry`, `PillowBlockGeometry`, `HelicalSpringGeometry`, `FlangePlateGeometry`, `ProfileExtrusionGeometry`) plus `metricFastener` and `gearMeshDistance`. |
-|  | **`three-live-kit-architecture.min.js`** | **`< 30 KB gz`** | A la carte domain kit (`THREE.Architecture`, NOT included in `three-live-full`): 10 watertight 2-manifold building & AEC parts (`WallGeometry`, `WallNetworkGeometry` / `buildWallNetwork` with auto L/T/X miters, `SlabGeometry`, `StaircaseGeometry`, `RoofGeometry`, `DoorGeometry`, `WindowGeometry`, `RailingGeometry`, `ColumnGeometry`, `ArchwayGeometry`) plus interactive `KHR_interactivity` rig helpers (`createDoorGroup`, `createWindowGroup`, `createElevatorGroup`) and IBC `codeStairSpec`. |
-|  | **`three-live-kit-industrial.min.js`** | **`< 14 KB gz`** | A la carte domain kit (`THREE.Industrial`, NOT included in `three-live-full`): 10 watertight 2-manifold process, factory & warehouse parts (`PipeRunGeometry`, `PipeFittingGeometry`, `ValveGeometry`, `CentrifugalPumpGeometry`, `PalletRackGeometry`, `ConveyorGeometry`, `IndustrialLadderGeometry`, `CatwalkPlatformGeometry`, `SafetyBarrierGeometry`, `StorageTankGeometry`) plus ASME `nominalPipeSpec`. |
-|  | **`three-live-kit-science.min.js`** | **`< 31 KB gz`** | A la carte domain kit (`THREE.Science`, NOT included in `three-live-full`): 14 watertight 2-manifold chemistry, structural biology, physics, optics & math primitives (`MoleculeGeometry`, `RibbonGeometry`, `CrystalLatticeGeometry`, `AtomicOrbitalGeometry`, `OpticalElementGeometry`, `SurfacePlotGeometry`, `ParametricSurfaceGeometry`, `VectorFieldGeometry`, `IsoSurfaceGeometry`, `StreamlineGeometry`, `Axes3DGeometry`, `DoubleHelixGeometry`, `DashedLineGeometry`, `AngleArcGeometry`) plus `sampleColormap`, `colormapTexture`, `applyVertexColormap`, `ribbonColorMap`, and 44-element IUPAC `elementSpec`. |
-|  | **`three-live-kit-electronics.min.js`** | **`< 14 KB gz`** | A la carte domain kit (`THREE.Electronics`, NOT included in `three-live-full`): 9 watertight 2-manifold ECAD & hardware parts (`PcbBoardGeometry`, `EnclosureGeometry`, `HeatsinkGeometry`, `DinRailGeometry`, `IcPackageGeometry`, `PinHeaderGeometry`, `ConnectorGeometry`, `StandoffSpacerGeometry`, `DiscreteComponentGeometry`) plus `jedecPackageSpec`. |
-|  | **`three-live-kit-interior.min.js`** | **`< 18 KB gz`** | A la carte domain kit (`THREE.Interior`, NOT included in `three-live-full`): 9 watertight 2-manifold interior, millwork & wet-room elevation parts (`CabinetGeometry`, `CabinetRunGeometry`, `VanityGeometry`, `ShowerEnclosureGeometry`, `TubGeometry`, `ToiletGeometry`, `SinkGeometry`, `FaucetGeometry`, `FinishZoneGeometry`) with semantic material slots, interactive `createCabinetGroup` (pull-out drawers + hinged doors), plus NKBA `standardClearances`. |
-|  | **`three-live-kits.min.js`** | **`< 112 KB gz`** | All-in-one domain kits roll-up bundle registering all 6 domain kits (`mechanical`, `architecture`, `industrial`, `science`, `electronics`, `interior`; 67 manifold geometries + `THREE.Frames` author-time attachment helper; a la carte, NOT included in `three-live-full`). |
-|  | **`three-live-procedural.min.js`** | **`< 30 KB gz`** | Add-on plugin: `Box3` & `Sphere` bounding-volume helpers, `CanvasTexture` + headless 2D `<canvas>` rasterizer, `ImprovedNoise`, `SimplexNoise`, `MathUtils.seededRandom`, `ProceduralTexture` PBR material presets (`wood`, `marble`, `brick`, `rust`, …), `Sprite` billboards, 2D curves (`SplineCurve`, `EllipseCurve`, `CurvePath`), and exportable scene helpers (`GridHelper`, `AxesHelper`, `ArrowHelper`, `BoxHelper`, `Box3Helper`). |
-|  | **`three-live-ai.min.js`** | **`< 35 KB gz`** | Opt-in bring-your-own-LLM scene editing & image-to-scene synthesis: `el.editScene(instruction)` and `el.compileFromImage(image, {prompt, priors})` with sandbox validation, spatial lint checks, one-turn auto-repair, hot-swap, and `el.undoEdit()`; `ai-chat` (Chat Completions-compatible) or custom providers. Tap & Speak and Talk-to-Select voice editing: tap/voice selection, push-to-talk, and `ai-realtime` / `gemini-live` voice sessions. AI textures (`userData.xr.material.prompt`) from texture packs or an OpenAI-compatible Images endpoint. Also included in the full bundles. |
-|  | **`three-live-animation.min.js`** | **`< 12 KB gz`** | Portable IK add-on plugin: two-bone and FABRIK inverse kinematics (`ik` / `THREE.IKSolver`; keyframe playback, cross-fading, skinning, and morph targets are handled natively by `ThreeJsView`). |
-|  | **`three-live-edits.min.js`** | **`< 11 KB gz`** | A la carte host add-on (`three-live/edits`, NOT included in `three-live-full`): targeted glTF sub-node replacement, world-space geometric & PBR material constraint grading (`preserveBounds`, `preserveFootprint`, `preserveHeight`, `maxBounds`, `matchMaterialOf`), detached asset compaction with `KHR_interactivity` / `EXT_meshopt_compression` remapping, and preview/accept/reject/undo staging. |
-|  | **`three-live-sandbox.min.js`** | **`< 27 KB gz`** | Renderer-independent sandbox for any Three.js app (`three-live/sandbox`, no `three`, `ThreeJsView`, or `<three-live>` bundled): `ThreeLiveSandbox` compiles untrusted / AI-generated scripts in the Worker or opaque-origin iframe sandbox, returns validated `GLBData` (`transfer: 'structured'` zero-copy or `'glb'`), hydrates it into your own `THREE` (`compileToThree`, `hydrateGLBDataToThree`), and runs `KHR_interactivity` on standard `Object3D`s (`ThreeInteractivityRuntime`). See [docs/sandbox.md](docs/sandbox.md). |
-|  | **`three-live-sandbox-edits.min.js`** | **`< 12 KB gz`** | Opt-in node editing for `three-live/sandbox` (`three-live/sandbox/edits`): `editSandboxedNode(sandbox, scene, {target, replacementScript, constraints})` compiles the replacement in the sandbox, splices it with the same constraint grading as `three-live/edits`, and returns the new scene only when every constraint passes. |
-|  | **`three-live-sandbox-ai.min.js`** | **`< 8 KB gz`** | Bring-your-own-LLM editing for `three-live/sandbox` hosts (`three-live/sandbox/ai`): `createAIEditableSession({sandbox, THREE, provider, onScene})` -> `load(source)`, `editScene(instruction)`, `undoEdit()`, `selection`. Same prompt, SEARCH/REPLACE patching, selection checks, and automatic repair turn as `<three-live>` `editScene`; candidates compile in the sandbox and only accepted scenes reach `onScene`. |
-|  | **`three-live-r3f.min.js`** | **`< 28 KB gz`** | React Three Fiber adapter (`three-live/r3f`): `createR3FAdapter({React, THREE, r3f})` -> `useSandboxedScene(code)` + `<SandboxedScene code={...} />`, mounting sandboxed scenes inside any `<Canvas>` next to Drei and your own components, with `useFrame` behavior ticking, click routing, StrictMode-safe cancellation, and automatic disposal. |
-|  | **`three-live-sandbox-engine.min.js`** | **`< 140 KB gz`** | Headless authoring engine (real Three.js r171 + sandbox wrappers + GLB/USDZ exporters) that the sandbox Worker loads via `sandboxEngineSrc`; no renderer, element, or WebXR code. |
-|  | **`three-live-walkthrough.min.js`** | **`< 14 KB gz`** | A la carte host add-on (`three-live/walkthrough`, NOT included in `three-live-full`): flat-screen first-person walkthrough (`navigation="walkthrough\|fly\|orbit"`, `eye-height`, `crouch-height`, `camera-start`, `walk-speed`, `walk-fov`, `jump-speed`, `gravity`, `collision`, `interact-distance`, `auto-open-doors`, `bookmarks-ui`) with click/tap-to-glide + projected floor ring, drag-look + Pointer Lock HUD (`P`), damped WASD/touch movement, gravity & jumping (`Space`), crouching (`C`/`Ctrl` with headroom check), free-flight (`F`), named camera bookmarks (`scene.userData.bookmarks`, `goToBookmark`), live-transform collision + moving-platform riding (elevators), integrated `KHR_interactivity` door/drawer/window/elevator interaction (`[E]`/click/proximity), and automatic `<xr-live>` WebXR handoff. |
-|  | **`three-live-lighting.min.js`** | **`< 18 KB gz`** | A la carte studio lighting add-on (`three-live/lighting`, NOT included in `three-live-full`): cross-platform adaptive-subdivision vertex AO baking (`THREE.AOBaker.bake(scene)`) into standard glTF `COLOR_0` and USDZ `primvars:displayColor`. |
-|  | **`three-live-layers.min.js`** | **`< 4 KB gz`** | A la carte host add-on (`three-live/layers`, NOT included in `three-live-full`): domain-agnostic named layer discovery (`extras.layer` / `userData.layer` / top-level glTF groups), visibility toggling (`setLayerVisible`, `hidden-layers`), soloing (`soloLayer`, `solo-layer`), and optional compact `layers-ui` panel. |
-|  | **`three-live-section.min.js`** | **`< 4 KB gz`** | A la carte host add-on (`three-live/section`, NOT included in `three-live-full`): ergonomic section-plane controller & optional `section-ui` axis/slider overlay (`section-axis`, `section-offset` in normalized `0..1` or meters, `setSectionPlane`, `clearSectionPlane`) driving core `section-plane` & `section-cap="solid"`. |
-|  | **`three-live-tsl.min.js`** | **`< 19 KB gz`** | Opt-in Loop-Free `THREE.TSL` & `MeshStandardNodeMaterial` portable IR validator and `.usdz` `MaterialX` / `UsdShade` lowering (`extras.tsl`). |
-|  | **`three-live-full.min.js`** | **`< 430 KB gz`** | All-in-one 3D engine bundle (`three-live` + `studio` + `cad` + `procedural` + `animation` + `ai` + `tsl`; domain kits, `edits`, `walkthrough`, and `lighting` are loaded a la carte). |
-|  | **`three-live-compiler-bundle.min.js`** | **`< 390 KB gz`** | Self-contained headless host-JS compiler bundle (`ThreeEngine.{compileToGLB, compileToUSDZ, glbToUSDZ, aiCall, installSandboxHardening}` + `THREE.AOBaker` + optional `__three_live_host__` v1 native kernel acceleration) for apps embedding their own JS engine (`dist/engine-requirements.json`). |
-| **`xr-live`** | **`xr-live-viewer.min.js`** | **`< 67 KB gz`** | Lean `.glb` and `.usdz` WebXR viewer + spatial traits (`grab`, `scale`, `billboard`, `anchor`), `<div slot="spatial">`, and mobile AR bridge. |
-|  | **`xr-live.min.js`** | **`< 310 KB gz`** | Standard `<xr-live>` + **`three-author`** (real headless Three.js `r171` compiler) + runtime USDZ and GLB compiler. |
-|  | **`xr-live-sensors.min.js`** | **`< 10 KB gz`** | Add-on plugin: Hardware XR sensors (`XRDepthManager`, `XRHeightfieldPhysics`, 25-joint `XRHandGestureClassifier`), `XRDesktopSimulator`, Spatial Audio, Skybox, and WebMCP tools. |
-|  | **`xr-live-spatial.min.js`** | **`< 68 KB gz`** | Add-on plugin bundle registering all 15 spatial plugins (`head-follow`, `manipulation-handles`, `world-understanding`, `gemini-live`, `spatial-paint`, `depth-particles`, `splat-loader`, `spatial-measure`, `magnetic-snap`, `gaze-dwell`, `exploded-view`, `persistent-anchors`, `spatial-locomotion`, `shared-room`, `spatial-audio`). |
-|  | **`xr-live-sim.min.js`** | **`< 30 KB gz`** | Add-on simulation plugin bundle registering all six simulation plugins (`character-controller`, `steering-agents`, `rigid-body` + mechanical `joint` constraints, `hit-zones`, `objectives`, `synth-audio`). |
-|  | **`xr-live-webgpu.min.js`** | **`< 13 KB gz`** | Opt-in WebGPU Gaussian Splatting compute and render accelerator (`splat-renderer="auto\|webgpu\|hybrid\|webgl2"`): WGSL 2-pass tiled radix sort, fp16 SH degrees 1–3, `drawIndirect` anisotropic quads, and WebXR / mixed-scene `mapAsync` coprocessor fallback. |
-|  | **`xr-live-full.min.js`** | **`< 550 KB gz`** | All-in-one 3D, XR, simulation, TSL, and WebGPU splat bundle (`three-live-full` + `xr-live` + `xr-live-sensors` + all 15 spatial plugins + all 6 simulation plugins + `xr-live-webgpu`). |
+| Family | npm Import | Standalone Script | Included capabilities |
+| :--------------- | :-------------------------------- | :-------------------------------- | :-------------------------- |
+| **`three-live`** | **`three-live/viewer`** | `three-live-viewer.min.js` | Standalone `.glb` and `.usdz` viewer backed by upstream Three.js (`ThreeJsView`), TRS animations, orbit controls, and AR packager. |
+|  | **`three-live`** | `three-live.min.js` | Standard `<three-live>` (`ThreeJsView`) + **`three-author`** (real Three.js `r171` compiler, `InstancedMesh` GPU instancing, `KHR_interactivity` compiler, 5 tone-mapping modes, shadow maps) + AR packager. |
+|  | **`three-live/sandbox`** | `three-live-sandbox.min.js` | Renderer-independent sandbox for any Three.js app (no `three`, `ThreeJsView`, or `<three-live>` bundled): `ThreeLiveSandbox` compiles untrusted / AI-generated scripts in a Worker or opaque-origin iframe, returns validated `GLBData` (`transfer: 'structured'` zero-copy or `'glb'`), hydrates into your own `THREE` (`compileToThree`, `hydrateGLBDataToThree`), and runs `KHR_interactivity` (`ThreeInteractivityRuntime`). See [docs/sandbox.md](docs/sandbox.md). |
+|  | **`three-live/sandbox/edits`** | `three-live-sandbox-edits.min.js` | Opt-in node editing for `three-live/sandbox`: `editSandboxedNode(sandbox, scene, {target, replacementScript, constraints})` compiles replacements in the sandbox with geometric and material constraint grading. |
+|  | **`three-live/sandbox/ai`** | `three-live-sandbox-ai.min.js` | Bring-your-own-LLM editing for `three-live/sandbox` hosts: `createAIEditableSession({sandbox, THREE, provider, onScene})` -> `load(source)`, `editScene(instruction)`, `undoEdit()`, `selection`. |
+|  | **`three-live/r3f`** | `three-live-r3f.min.js` | React Three Fiber adapter: `createR3FAdapter({React, THREE, r3f})` -> `useSandboxedScene(code)` + `<SandboxedScene code={...} />`, mounting sandboxed scenes inside any `<Canvas>` next to Drei and your own components. |
+|  | **`three-live/sandbox-engine.min.js`** | `three-live-sandbox-engine.min.js` | Headless authoring engine (real Three.js `r171` + sandbox wrappers + GLB/USDZ exporters) loaded inside the sandbox Worker via `engineSrc`. |
+|  | **`three-live/studio`** | `three-live-studio.min.js` | Portable Studio plugin bundle: `KHR_interactivity` VM, `lod` (`THREE.LOD` / `MSFT_lod`), 3D hotspots, and solid section caps (`ThreeJsView` provides PBR Next, IBL, shadow maps, variants, and glTF decoders natively). |
+|  | **`three-live/cad`** | `three-live-cad.min.js` | Add-on plugin: 2D `Path`/`Shape` with ear-clipping hole triangulation, `ExtrudeGeometry` with beveling and `extrudePath`, 3D Bishop-frame & mitered/beveled `SweepGeometry` (`join: 'miter' \| 'bevel'`, `uvGenerator: 'world'`), `HelixGeometry` (`HelixCurve3`), multi-profile `LoftGeometry`, `PatternInstancer` (`linear`, `grid`, `circular`, `alongCurve`, `toGeometry`), 3D `CSG` BSP Booleans (`union`, `subtract`, `intersect`), and 3D stroke-font `TextGeometry`. |
+|  | **`three-live/kits/mechanical`** | `three-live-kit-mechanical.min.js` | A la carte domain kit (`THREE.Mechanical`, also works directly in vanilla Three.js): watertight 2-manifold parametric mechanical machine parts (`SpurGearGeometry`, `BevelGearGeometry`, `InternalRingGearGeometry`, `RackGeometry`, `PulleyGeometry`, `BoltGeometry`, `NutGeometry`, `WasherGeometry`, `ShaftGeometry`, `ShaftCouplerGeometry`, `BearingGeometry`, `PillowBlockGeometry`, `HelicalSpringGeometry`, `FlangePlateGeometry`, `ProfileExtrusionGeometry`) plus `metricFastener` and `gearMeshDistance`. |
+|  | **`three-live/kits/architecture`** | `three-live-kit-architecture.min.js` | A la carte domain kit (`THREE.Architecture`): watertight 2-manifold building & AEC parts (`WallGeometry`, `WallNetworkGeometry` / `buildWallNetwork` with auto L/T/X miters, `SlabGeometry`, `StaircaseGeometry`, `RoofGeometry`, `DoorGeometry`, `WindowGeometry`, `RailingGeometry`, `ColumnGeometry`, `ArchwayGeometry`) plus interactive `KHR_interactivity` rig helpers (`createDoorGroup`, `createWindowGroup`, `createElevatorGroup`) and IBC `codeStairSpec`. |
+|  | **`three-live/kits/industrial`** | `three-live-kit-industrial.min.js` | A la carte domain kit (`THREE.Industrial`): watertight 2-manifold process, factory & warehouse parts (`PipeRunGeometry`, `PipeFittingGeometry`, `ValveGeometry`, `CentrifugalPumpGeometry`, `PalletRackGeometry`, `ConveyorGeometry`, `IndustrialLadderGeometry`, `CatwalkPlatformGeometry`, `SafetyBarrierGeometry`, `StorageTankGeometry`) plus ASME `nominalPipeSpec`. |
+|  | **`three-live/kits/science`** | `three-live-kit-science.min.js` | A la carte domain kit (`THREE.Science`): watertight 2-manifold chemistry, structural biology, physics, optics & math primitives (`MoleculeGeometry`, `RibbonGeometry`, `CrystalLatticeGeometry`, `AtomicOrbitalGeometry`, `OpticalElementGeometry`, `SurfacePlotGeometry`, `ParametricSurfaceGeometry`, `VectorFieldGeometry`, `IsoSurfaceGeometry`, `StreamlineGeometry`, `Axes3DGeometry`, `DoubleHelixGeometry`, `DashedLineGeometry`, `AngleArcGeometry`) plus `sampleColormap`, `colormapTexture`, `applyVertexColormap`, `ribbonColorMap`, and 44-element IUPAC `elementSpec`. |
+|  | **`three-live/kits/electronics`** | `three-live-kit-electronics.min.js` | A la carte domain kit (`THREE.Electronics`): watertight 2-manifold ECAD & hardware parts (`PcbBoardGeometry`, `EnclosureGeometry`, `HeatsinkGeometry`, `DinRailGeometry`, `IcPackageGeometry`, `PinHeaderGeometry`, `ConnectorGeometry`, `StandoffSpacerGeometry`, `DiscreteComponentGeometry`) plus `jedecPackageSpec`. |
+|  | **`three-live/kits/interior`** | `three-live-kit-interior.min.js` | A la carte domain kit (`THREE.Interior`): watertight 2-manifold interior, millwork & wet-room elevation parts (`CabinetGeometry`, `CabinetRunGeometry`, `VanityGeometry`, `ShowerEnclosureGeometry`, `TubGeometry`, `ToiletGeometry`, `SinkGeometry`, `FaucetGeometry`, `FinishZoneGeometry`) with semantic material slots, interactive `createCabinetGroup` (pull-out drawers + hinged doors), plus NKBA `standardClearances`. |
+|  | **`three-live/kits`** | `three-live-kits.min.js` | All-in-one domain kits roll-up registering all 6 domain kits (`mechanical`, `architecture`, `industrial`, `science`, `electronics`, `interior` + `THREE.Frames`; a la carte, not included in `three-live/full`). |
+|  | **`three-live/procedural`** | `three-live-procedural.min.js` | Add-on plugin: `Box3` & `Sphere` bounding-volume helpers, `CanvasTexture` + headless 2D `<canvas>` rasterizer, `ImprovedNoise`, `SimplexNoise`, `MathUtils.seededRandom`, `ProceduralTexture` PBR material presets (`wood`, `marble`, `brick`, `rust`, …), `Sprite` billboards, 2D curves (`SplineCurve`, `EllipseCurve`, `CurvePath`), and exportable scene helpers (`GridHelper`, `AxesHelper`, `ArrowHelper`, `BoxHelper`, `Box3Helper`). |
+|  | **`three-live/ai`** | `three-live-ai.min.js` | Opt-in bring-your-own-LLM scene editing & image-to-scene synthesis: `el.editScene(instruction)` and `el.compileFromImage(image, {prompt, priors})` with sandbox validation, spatial lint checks, one-turn auto-repair, hot-swap, and `el.undoEdit()`; Tap & Speak and Talk-to-Select voice editing; and AI PBR textures (`userData.xr.material.prompt`). Also included in `three-live/full`. |
+|  | **`three-live/animation`** | `three-live-animation.min.js` | Portable IK add-on plugin: two-bone and FABRIK inverse kinematics (`ik` / `THREE.IKSolver`; keyframe playback, cross-fading, skinning, and morph targets are handled natively by `ThreeJsView`). |
+|  | **`three-live/edits`** | `three-live-edits.min.js` | A la carte host add-on: targeted glTF sub-node replacement, world-space geometric & PBR material constraint grading (`preserveBounds`, `preserveFootprint`, `preserveHeight`, `maxBounds`, `matchMaterialOf`), detached asset compaction with `KHR_interactivity` / `EXT_meshopt_compression` remapping, and preview/accept/reject/undo staging. |
+|  | **`three-live/walkthrough`** | `three-live-walkthrough.min.js` | A la carte host add-on: flat-screen first-person walkthrough (`navigation="walkthrough\|fly\|orbit"`, `eye-height`, `crouch-height`, `camera-start`, `walk-speed`, `walk-fov`, `jump-speed`, `gravity`, `collision`, `interact-distance`, `auto-open-doors`, `bookmarks-ui`), live-transform collision + moving-platform riding, integrated `KHR_interactivity` interaction, and automatic `<xr-live>` WebXR handoff. |
+|  | **`three-live/lighting`** | `three-live-lighting.min.js` | A la carte studio lighting add-on: cross-platform adaptive-subdivision vertex AO baking (`THREE.AOBaker.bake(scene)`) into standard glTF `COLOR_0` and USDZ `primvars:displayColor`. |
+|  | **`three-live/layers`** | `three-live-layers.min.js` | A la carte host add-on: domain-agnostic named layer discovery (`extras.layer` / `userData.layer` / top-level glTF groups), visibility toggling (`setLayerVisible`, `hidden-layers`), soloing (`soloLayer`, `solo-layer`), and optional `layers-ui` panel. |
+|  | **`three-live/section`** | `three-live-section.min.js` | A la carte host add-on: ergonomic section-plane controller & optional `section-ui` axis/slider overlay (`section-axis`, `section-offset`, `setSectionPlane`, `clearSectionPlane`) driving core `section-plane` & `section-cap="solid"`. |
+|  | **`three-live/tsl`** | `three-live-tsl.min.js` | Opt-in Loop-Free `THREE.TSL` & `MeshStandardNodeMaterial` portable IR validator and `.usdz` `MaterialX` / `UsdShade` lowering (`extras.tsl`). |
+|  | **`three-live/full`** | `three-live-full.min.js` | All-in-one 3D engine bundle (`three-live` + `studio` + `cad` + `procedural` + `animation` + `ai` + `tsl`; domain kits, `edits`, `walkthrough`, `lighting`, `layers`, and `section` are loaded a la carte). |
+|  | **`three-live/compiler-bundle`** | `three-live-compiler-bundle.min.js` | Self-contained headless host-JS compiler bundle (`ThreeEngine.{compileToGLB, compileToUSDZ, glbToUSDZ, aiCall, installSandboxHardening}` + `THREE.AOBaker` + optional `__three_live_host__` v1 native kernel acceleration) for apps embedding their own JS engine (`dist/engine-requirements.json`). |
+| **`xr-live`** | *(script / monorepo)* | `xr-live-viewer.min.js` | Standalone `.glb` and `.usdz` WebXR viewer + spatial traits (`grab`, `scale`, `billboard`, `anchor`), `<div slot="spatial">`, and mobile AR bridge. |
+|  | **`xr-live`** | `xr-live.min.js` | Standard `<xr-live>` + **`three-author`** (real headless Three.js `r171` compiler) + runtime USDZ and GLB compiler. |
+|  | **`xr-live/sensors`** | `xr-live-sensors.min.js` | Add-on plugin: Hardware XR sensors (`XRDepthManager`, `XRHeightfieldPhysics`, 25-joint `XRHandGestureClassifier`), `XRDesktopSimulator`, Spatial Audio, Skybox, and WebMCP tools. |
+|  | **`xr-live/spatial`** | `xr-live-spatial.min.js` | Add-on plugin bundle registering all 15 spatial plugins (`head-follow`, `manipulation-handles`, `world-understanding`, `gemini-live`, `spatial-paint`, `depth-particles`, `splat-loader`, `spatial-measure`, `magnetic-snap`, `gaze-dwell`, `exploded-view`, `persistent-anchors`, `spatial-locomotion`, `shared-room`, `spatial-audio`). |
+|  | **`xr-live/sim`** | `xr-live-sim.min.js` | Add-on simulation plugin bundle registering all six simulation plugins (`character-controller`, `steering-agents`, `rigid-body` + mechanical `joint` constraints, `hit-zones`, `objectives`, `synth-audio`). |
+|  | **`xr-live/webgpu`** | `xr-live-webgpu.min.js` | Opt-in WebGPU Gaussian Splatting compute and render accelerator (`splat-renderer="auto\|webgpu\|hybrid\|webgl2"`): WGSL 2-pass tiled radix sort, fp16 SH degrees 1–3, `drawIndirect` anisotropic quads, and WebXR / mixed-scene `mapAsync` coprocessor fallback. |
+|  | *(script / monorepo)* | `xr-live-full.min.js` | All-in-one 3D, XR, simulation, TSL, and WebGPU splat bundle (`three-live-full` + `xr-live` + `xr-live-sensors` + all 15 spatial plugins + all 6 simulation plugins + `xr-live-webgpu`). |
 <!-- mdformat on -->
 
 ### Safe execution & capability-based security for live, AI-generated Three.js
@@ -693,11 +688,12 @@ components, and LLM authoring workflows:
 | **[`docs/why-three-live.md`](docs/why-three-live.md)** | All developers & evaluators | Architectural rationale, technical capabilities specific to Three-Live, comparison across 3D/XR approaches, and trade-offs. |
 | **[`docs/xr-live.md`](docs/xr-live.md)** | Android, iOS, and XR developers | Complete spatial and native SDK guide: Android (`Filament` + Jetpack XR `SceneCore`), iOS/visionOS (`RealityKit`), canonical `userData.xr` traits, all 15 spatial plugins, the six `xr-live-sim` simulation plugins, depth and physics, 25-joint hands, and WebMCP. |
 | **[`docs/three-live.md`](docs/three-live.md)** | Mobile and web developers | Complete 3D reference: Three.js authoring, `KHR_interactivity`, PBR Next and HDRI, CAD/CSG/Text, animations, 3D hotspots, and sandboxing. |
-| **[`docs/kits-gallery.md`](docs/kits-gallery.md)** | All developers & designers | Visual thumbnail catalog of all 57 watertight parametric constructors across `THREE.Mechanical`, `THREE.Architecture`, `THREE.Industrial`, `THREE.Science`, and `THREE.Electronics` (plus [interactive 3D inspector](https://google.github.io/three-live/kits/)). |
+| **[`docs/sandbox.md`](docs/sandbox.md)** | Three.js & R3F developers | Running untrusted or AI-generated Three.js inside your own Three.js or React Three Fiber `<Canvas>` via `three-live/sandbox` and `three-live/r3f`. |
+| **[`docs/kits-gallery.md`](docs/kits-gallery.md)** | All developers & designers | Visual thumbnail catalog of watertight parametric constructors across `THREE.Mechanical`, `THREE.Architecture`, `THREE.Industrial`, `THREE.Science`, `THREE.Electronics`, and `THREE.Interior` (plus [interactive 3D inspector](https://google.github.io/three-live/kits/)). |
 | **[`docs/cookbook.md`](docs/cookbook.md)** | All developers | Copy-pasteable Three.js recipes for e-commerce configurators, precision manipulation handles, Gemini Live spatial assistants, 3D spatial paint, CAD exploded views and measurements, magnetic snapping and persistent anchors, multi-user co-presence, and interactive training and simulation drills (`xr-live-sim`). |
 | **[`docs/llm-guide.md`](docs/llm-guide.md)** | LLMs and agents | Copy-paste system prompt snippet, canonical `userData.xr` and `userData.interactivity` schemas, strict `THREE.*` allowlist, scene quotas, and few-shot templates. |
 | **[`docs/third-party-plugins.md`](docs/third-party-plugins.md)** | Plugin & ecosystem authors | Third-party plugin and ecosystem integration contract: external GLB adapters, in-sandbox `registerPlugin` extensions on Three.js `r171`, `boa_engine`/Worker serialization rules, Rust kernel purity, and cross-platform parity. |
-| **[`AGENTS.md`](AGENTS.md)** | Coding agents | Repository rules, three-target cross-platform parity contract, build and test commands, bundle budgets, and security invariants. |
+| **[`AGENTS.md`](AGENTS.md)** | Coding agents | Repository rules, three-target cross-platform parity contract, package entry points, build and test commands, and security invariants. |
 | **[`skills/`](skills/)** | Agent skills | Progressive-disclosure `SKILL.md` skills for authoring scenes ([`three-live-authoring`](skills/three-live-authoring/SKILL.md)) and developing plugins ([`xr-live-plugin-dev`](skills/xr-live-plugin-dev/SKILL.md)). |
 | **[`llms.txt`](llms.txt) and [`llms-full.txt`](llms-full.txt)** | LLM context feeds | Single-file concise index (`llms.txt`) and complete concatenated reference (`llms-full.txt`) for LLM context windows. |
 | **[`CHANGELOG.md`](CHANGELOG.md)** | All users | Release notes and architectural summary for Three-Live releases. |

@@ -1,7 +1,8 @@
 # three-live
 
-Lightweight `<three-live>` web component for 3D, AR, and sandboxed procedural
-Three.js. Part of [Three-Live](https://github.com/google/three-live).
+Sandboxed `<three-live>` web component, vanilla Three.js / React Three Fiber
+sandbox, parametric domain kits, MCP/AI scene tools, and on-device `.glb` /
+`.usdz` compilation. Part of [Three-Live](https://github.com/google/three-live).
 
 > Status: **Beta**. Minor API details may evolve before General Availability (GA).
 
@@ -41,24 +42,32 @@ viewer-only build with `capabilities="viewer"`:
 <three-live capabilities="viewer" src="model.glb" camera-controls auto-rotate></three-live>
 ```
 
-## Bundles
+## Entry Points & Bundles
 
 <!-- mdformat off(reason: preserve GFM single-line pipe tables for GitHub) -->
-| File | Contents |
-| :--- | :--- |
-| `dist/three-live-viewer.min.js` | Viewer only: `.glb` / `.usdz` display, PBR, orbit controls, animation, AR handoff |
-| `dist/three-live.min.js` | Standard: viewer + sandboxed `<script type="text/three">` + `InstancedMesh` + `KHR_interactivity` compiler |
-| `dist/three-live-studio.min.js` | Add-on: PBR Next, HDRI/SH, multi-light `shadow-maps`, `bloom`/`outline`, `KHR_materials_variants`, `EXT_meshopt_compression`, `KHR_interactivity` VM, `lod` (`THREE.LOD` / `MSFT_lod`), hotspots |
-| `dist/three-live-cad.min.js` | Add-on: 2D `Path`/`Shape`, `ExtrudeGeometry`, `SweepGeometry`, `HelixGeometry`, `LoftGeometry`, `PatternInstancer`, 3D `CSG` Booleans, stroke-font `TextGeometry` |
-| `dist/three-live-kit-<domain>.min.js` | A la carte domain kits (`mechanical`, `architecture`, `industrial`, `science`, `electronics`) or all five in `dist/three-live-kits.min.js` (excluded from `three-live-full`) |
-| `dist/three-live-procedural.min.js` | Add-on: `Box3`/`Sphere`, `CanvasTexture`, `Noise`, `ProceduralTexture`, `Sprite`, 2D curves, scene helpers |
-| `dist/three-live-animation.min.js` | Add-on: 64-joint skinning, morph targets, keyframe cross-fading, 2-bone/FABRIK `IKSolver` |
-| `dist/three-live-ai.min.js` | Add-on: bring-your-own-LLM scene editing (`editScene()`, `compileFromImage()`, `undoEdit()`), Tap & Speak / Talk-to-Select, and AI PBR texture packs |
-| `dist/three-live-edits.min.js` | A la carte host add-on (`three-live/edits`): targeted glTF sub-node replacement, geometric/material constraint grading, and staging/undo |
-| `dist/three-live-webgpu.min.js` | Add-on: WebGPU `GPURenderBundle` scene accelerator (`renderer="auto\|webgpu\|webgl2"`) |
-| `dist/three-live-tsl.min.js` | Add-on: loop-free `THREE.TSL` & `MeshStandardNodeMaterial` shader compiler (`extras.tsl` → GLSL/WGSL/USDZ) |
-| `dist/three-live-full.min.js` | Standard + all engine plugins (`studio`, `cad`, `procedural`, `animation`, `ai`, `webgpu`, `tsl`; domain kits loaded separately) |
-| `dist/three-live-compiler-bundle.min.js` | Self-contained host-JS compiler bundle (`ThreeEngine.{compileToGLB, compileToUSDZ, glbToUSDZ}`) for apps embedding their own JS engine |
+| npm Import | Script Bundle | Contents |
+| :--- | :--- | :--- |
+| `three-live` | `dist/three-live.min.js` | Standard: `<three-live>` (`ThreeJsView`) + sandboxed `<script type="text/three">` + `InstancedMesh` + `KHR_interactivity` compiler + AR/USDZ packager |
+| `three-live/viewer` | `dist/three-live-viewer.min.js` | Viewer only: `.glb` / `.usdz` display, PBR, orbit controls, animation, AR handoff |
+| `three-live/sandbox` | `dist/three-live-sandbox.min.js` | Renderer-independent Worker/iframe sandbox for any Three.js app (`ThreeLiveSandbox`, `compileToThree`, `ThreeInteractivityRuntime`) |
+| `three-live/sandbox/edits` | `dist/three-live-sandbox-edits.min.js` | Constraint-graded sub-node editing (`editSandboxedNode`) for `three-live/sandbox` |
+| `three-live/sandbox/ai` | `dist/three-live-sandbox-ai.min.js` | Bring-your-own-LLM editing (`createAIEditableSession`) for `three-live/sandbox` |
+| `three-live/r3f` | `dist/three-live-r3f.min.js` | React Three Fiber adapter (`useSandboxedScene`, `<SandboxedScene>`) |
+| `three-live/sandbox-engine.min.js` | `dist/three-live-sandbox-engine.min.js` | Headless authoring engine loaded inside the sandbox Worker via `engineSrc` |
+| `three-live/studio` | `dist/three-live-studio.min.js` | Add-on: `KHR_interactivity` VM, `lod` (`THREE.LOD` / `MSFT_lod`), 3D hotspots, solid section caps |
+| `three-live/cad` | `dist/three-live-cad.min.js` | Add-on: 2D `Path`/`Shape`, `ExtrudeGeometry`, `SweepGeometry`, `HelixGeometry`, `LoftGeometry`, `PatternInstancer`, 3D `CSG` Booleans, stroke-font `TextGeometry` |
+| `three-live/kits/<domain>` | `dist/three-live-kit-<domain>.min.js` | A la carte domain kits (`mechanical`, `architecture`, `industrial`, `science`, `electronics`, `interior`) usable in `<three-live>` or vanilla Three.js; or all six via `three-live/kits` (`dist/three-live-kits.min.js`) |
+| `three-live/procedural` | `dist/three-live-procedural.min.js` | Add-on: `Box3`/`Sphere`, `CanvasTexture`, `Noise`, `ProceduralTexture`, `Sprite`, 2D curves, scene helpers |
+| `three-live/animation` | `dist/three-live-animation.min.js` | Add-on: two-bone/FABRIK `IKSolver` (skinning, morph targets, and keyframe cross-fading are native in `ThreeJsView`) |
+| `three-live/ai` | `dist/three-live-ai.min.js` | Add-on: bring-your-own-LLM scene editing (`editScene()`, `compileFromImage()`, `undoEdit()`), Tap & Speak / Talk-to-Select, and AI PBR texture packs |
+| `three-live/edits` | `dist/three-live-edits.min.js` | A la carte host add-on: targeted glTF sub-node replacement, geometric/material constraint grading, and staging/undo |
+| `three-live/walkthrough` | `dist/three-live-walkthrough.min.js` | A la carte host add-on: first-person walkthrough navigation, collision, camera bookmarks, and interactive doors/elevators |
+| `three-live/lighting` | `dist/three-live-lighting.min.js` | A la carte add-on: cross-platform vertex AO baking (`THREE.AOBaker`) into glTF `COLOR_0` and USDZ |
+| `three-live/layers` | `dist/three-live-layers.min.js` | A la carte host add-on: named layer discovery, visibility toggling, and soloing |
+| `three-live/section` | `dist/three-live-section.min.js` | A la carte host add-on: section-plane controller and UI overlay |
+| `three-live/tsl` | `dist/three-live-tsl.min.js` | Add-on: loop-free `THREE.TSL` & `MeshStandardNodeMaterial` shader compiler (`extras.tsl` → GLSL/WGSL/USDZ) |
+| `three-live/full` | `dist/three-live-full.min.js` | Standard + engine plugins (`studio`, `cad`, `procedural`, `animation`, `ai`, `tsl`; domain kits and a la carte host add-ons loaded separately) |
+| `three-live/compiler-bundle` | `dist/three-live-compiler-bundle.min.js` | Self-contained host-JS compiler bundle (`ThreeEngine.{compileToGLB, compileToUSDZ, glbToUSDZ}`) for apps embedding their own JS engine |
 <!-- mdformat on -->
 
 ES module and CommonJS builds are available through the package `exports`.

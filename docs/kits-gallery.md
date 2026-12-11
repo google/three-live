@@ -22,22 +22,22 @@ Browse all **170 curated styles & variants** across **67 watertight 2-manifold p
 
 ## Quick Jump
 
-| Domain Kit | Namespace | Bundle | Gzip Budget | Constructors | Visual Styles |
-| :--- | :--- | :--- | :---: | :---: | :---: |
-| [**Mechanical CAD**](#mechanical-cad) | `THREE.Mechanical` | `three-live-kit-mechanical.min.js` | `< 18 KB gz` | **15** | **35** |
-| [**Architecture & AEC**](#architecture-aec) | `THREE.Architecture` | `three-live-kit-architecture.min.js` | `< 27 KB gz` | **10** | **35** |
-| [**Industrial & Process Plant**](#industrial-process-plant) | `THREE.Industrial` | `three-live-kit-industrial.min.js` | `< 14 KB gz` | **10** | **24** |
-| [**Science, Biology & Math**](#science-biology-math) | `THREE.Science` | `three-live-kit-science.min.js` | `< 31 KB gz` | **14** | **32** |
-| [**Electronics & ECAD**](#electronics-ecad) | `THREE.Electronics` | `three-live-kit-electronics.min.js` | `< 14 KB gz` | **9** | **29** |
-| [**Interior & Millwork**](#interior-millwork) | `THREE.Interior` | `three-live-kit-interior.min.js` | `< 18 KB gz` | **9** | **15** |
+| Domain Kit | Namespace | npm Import | Script Bundle | Constructors | Visual Styles |
+| :--- | :--- | :--- | :--- | :---: | :---: |
+| [**Mechanical CAD**](#mechanical-cad) | `THREE.Mechanical` | `three-live/kits/mechanical` | `three-live-kit-mechanical.min.js` | **15** | **35** |
+| [**Architecture & AEC**](#architecture-aec) | `THREE.Architecture` | `three-live/kits/architecture` | `three-live-kit-architecture.min.js` | **10** | **35** |
+| [**Industrial & Process Plant**](#industrial-process-plant) | `THREE.Industrial` | `three-live/kits/industrial` | `three-live-kit-industrial.min.js` | **10** | **24** |
+| [**Science, Biology & Math**](#science-biology-math) | `THREE.Science` | `three-live/kits/science` | `three-live-kit-science.min.js` | **14** | **32** |
+| [**Electronics & ECAD**](#electronics-ecad) | `THREE.Electronics` | `three-live/kits/electronics` | `three-live-kit-electronics.min.js` | **9** | **29** |
+| [**Interior & Millwork**](#interior-millwork) | `THREE.Interior` | `three-live/kits/interior` | `three-live-kit-interior.min.js` | **9** | **15** |
 
-> Load all 6 domain kits together via `three-live-kits.min.js` (`< 104 KB gz`), or load individual `three-live-kit-<domain>.min.js` bundles a la carte.
+> Import all 6 domain kits together via `three-live/kits` (`three-live-kits.min.js`), or import individual `three-live/kits/<domain>` packages a la carte.
 
 ---
 
 ## Mechanical CAD
 
-**Namespace:** `THREE.Mechanical` · **Bundle:** `three-live-kit-mechanical.min.js` (`< 18 KB gz`) · **Constructors:** 15 · **Styles:** 35
+**Namespace:** `THREE.Mechanical` · **npm Import:** `three-live/kits/mechanical` · **Script:** `three-live-kit-mechanical.min.js` · **Constructors:** 15 · **Styles:** 35
 
 15 watertight 2-manifold machine elements: involute spur, bevel & internal ring gears, racks, belt/timing pulleys, ISO metric bolts/nuts/washers, stepped shafts, couplers, ball & pillow-block bearings, helical springs, weld-neck flanges, and structural extrusions.
 
@@ -61,7 +61,7 @@ Browse all **170 curated styles & variants** across **67 watertight 2-manifold p
 
 ## Architecture & AEC
 
-**Namespace:** `THREE.Architecture` · **Bundle:** `three-live-kit-architecture.min.js` (`< 27 KB gz`) · **Constructors:** 10 · **Styles:** 35
+**Namespace:** `THREE.Architecture` · **npm Import:** `three-live/kits/architecture` · **Script:** `three-live-kit-architecture.min.js` · **Constructors:** 10 · **Styles:** 35
 
 10 watertight 2-manifold building, BIM & interior elements: walls with Roman/segmental/Gothic openings & moldings, auto-mitered wall networks (L/T/X junctions), floor slabs with stairwell/skylight cutouts, IBC stairs, 6 roof styles, 10-style doors across 5 operations, 10-style windows, guardrails, classical columns, and masonry archways.
 
@@ -88,7 +88,7 @@ Browse all **170 curated styles & variants** across **67 watertight 2-manifold p
 
 ## Industrial & Process Plant
 
-**Namespace:** `THREE.Industrial` · **Bundle:** `three-live-kit-industrial.min.js` (`< 14 KB gz`) · **Constructors:** 10 · **Styles:** 24
+**Namespace:** `THREE.Industrial` · **npm Import:** `three-live/kits/industrial` · **Script:** `three-live-kit-industrial.min.js` · **Constructors:** 10 · **Styles:** 24
 
 10 watertight 2-manifold process piping, factory & warehouse digital-twin assets: 3D Bishop-frame flanged pipe runs, fittings, manual & pneumatic valves, ANSI centrifugal pump skids, selective pallet racks, conveyors, OSHA catwalks, caged ladders, safety barriers, and vessels.
 
@@ -108,7 +108,7 @@ Browse all **170 curated styles & variants** across **67 watertight 2-manifold p
 
 ## Science, Biology & Math
 
-**Namespace:** `THREE.Science` · **Bundle:** `three-live-kit-science.min.js` (`< 31 KB gz`) · **Constructors:** 14 · **Styles:** 32
+**Namespace:** `THREE.Science` · **npm Import:** `three-live/kits/science` · **Script:** `three-live-kit-science.min.js` · **Constructors:** 14 · **Styles:** 32
 
 14 watertight 2-manifold chemistry, structural biology, crystallography, optics & field-visualization primitives with end-to-end COLOR_0 & USDZ displayColor scientific colormaps (viridis, plasma, turbo, coolwarm, inferno).
 
@@ -132,7 +132,7 @@ Browse all **170 curated styles & variants** across **67 watertight 2-manifold p
 
 ## Electronics & ECAD
 
-**Namespace:** `THREE.Electronics` · **Bundle:** `three-live-kit-electronics.min.js` (`< 14 KB gz`) · **Constructors:** 9 · **Styles:** 29
+**Namespace:** `THREE.Electronics` · **npm Import:** `three-live/kits/electronics` · **Script:** `three-live-kit-electronics.min.js` · **Constructors:** 9 · **Styles:** 29
 
 9 watertight 2-manifold PCB & hardware enclosure primitives: rounded FR4 boards with mounting holes, flanged/vented enclosures with I/O cutouts, tapered-fin heatsinks, IEC DIN rails, JEDEC IC packages, pin headers, USB-C/RJ45/HDMI/SMA connectors, standoffs, and discrete passives.
 
@@ -154,7 +154,7 @@ Browse all **170 curated styles & variants** across **67 watertight 2-manifold p
 
 ## Interior & Millwork
 
-**Namespace:** `THREE.Interior` · **Bundle:** `three-live-kit-interior.min.js` (`< 18 KB gz`) · **Constructors:** 9 · **Styles:** 15
+**Namespace:** `THREE.Interior` · **npm Import:** `three-live/kits/interior` · **Script:** `three-live-kit-interior.min.js` · **Constructors:** 9 · **Styles:** 15
 
 9 watertight 2-manifold kitchen, millwork & wet-room elevation primitives: modular cabinets & continuous runs with rect/oval countertop cutouts, floor & floating bathroom vanities, curbed/curbless glass shower enclosures with niches, alcove & freestanding tubs, skirted/standard toilets, sinks, faucets, and cutout tile/backsplash finish zones.
 

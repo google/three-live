@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.5.0",
   "mcpName": "io.github.google/three-live",
-  "description": "AI-First Native 3D & XR Monorepo: three-live 3D/AR engine, xr-live spatial computing suite, and native Rust/Android/iOS compiler",
+  "description": "Sandboxed Three.js for AI, mobile, and CAD: MCP tools, parametric domain kits, and on-device native compilation to Filament, RealityKit, GLB, and USDZ",
   "author": "Google LLC",
   "license": "Apache-2.0",
   "repository": {

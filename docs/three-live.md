@@ -16,9 +16,9 @@ limitations under the License.
 
 # `<three-live>` Reference Guide
 
-`<three-live>` is a lightweight WebGL2 3D viewer, procedural Three.js JIT
+`<three-live>` is a sandboxed Three.js web component, procedural scene
 compiler, and `<model-viewer>` drop-in replacement with universal Augmented
-Reality handoff (iOS Quick Look, Android Scene Viewer, and WebXR).
+Reality handoff (iOS Quick Look `.usdz`, Android Scene Viewer, and WebXR).
 
 For interactive 6DoF WebXR spatial computing, declarative spatial traits
 (`grab`, `scale`, `billboard`, `anchor`), spatial HTML cards (`<div
@@ -102,7 +102,7 @@ bundles and entry points.
 | `autoplay` | `boolean` | `three-live-viewer`+ | Automatically starts keyframe animation playback on model load. |
 | `animation-name` | `string` | `three-live-viewer`+ | Name of specific glTF animation clip to play (defaults to first clip). |
 | `auto-rotate` | `boolean` | `three-live-viewer`+ | Automatically rotates the camera around the model. |
-| `renderer` | `"auto" \| "webgpu" \| "webgl2"` | `three-live-webgpu` | Renderer preference when `three-live-webgpu` is loaded (`"auto"` default accelerates compatible desktop/inline scenes via WebGPU `GPURenderBundle` and falls back to WebGL2 automatically). |
+| `renderer` | `"auto" \| "threejs" \| "webgpu" \| "webgl2"` | `three-live-viewer`+ | Renderer backend selection (backed by upstream Three.js `ThreeJsView` by default). |
 | `section-cap` | `"none" \| "solid"` | `three-live-studio` | `"solid"` fills the cut faces of closed meshes with flat poché caps (`section-cap-color`, default `#6b7280`) while `section-plane` is active; drawn in the WebGL2 pass. |
 <!-- mdformat on -->
 
@@ -360,45 +360,12 @@ Supported action objects in `onSelect` / `onHoverIn` / `onHoverOut` / `onStart` 
 - `playAnimation` / `stopAnimation`: `{ action: 'playAnimation', animation?: number }` / `{ action: 'stopAnimation' }`
 - `sendEvent`: `{ action: 'sendEvent', event: string, values?: Record<string, unknown> }` (dispatches `interactivityEvent` on the host element).
 
-### Opt-in WebGPU Scene Accelerator (`three-live/webgpu`)
-
-Import `three-live/webgpu` (or include `dist/three-live-webgpu.min.js`, built
-into `three-live-full.min.js`) to accelerate multi-thousand-part CAD assemblies,
-`EXT_mesh_gpu_instancing` crowds, and glTF PBR scenes via WebGPU
-`GPURenderBundle` + storage-buffer submission with **zero byte overhead** on the
-default `three-live-viewer` and `three-live` bundles:
-
-```html
-<script type="module" src="/dist/three-live.min.js"></script>
-<script type="module" src="/dist/three-live-webgpu.min.js"></script>
-
-<three-live src="/models/cad-assembly.glb" renderer="auto" camera-controls></three-live>
-```
-
--   **`GPURenderBundle` + Storage-Buffer Architecture:** Compiles all scene
-    geometry into contiguous vertex/index slabs and a 128-byte-stride
-    `PartInstance` storage buffer, pre-recording static draw calls into cached
-    4× MSAA `GPURenderBundle`s. Camera orbits and turntable rotation update a
-    single 464-byte `SceneUniforms` buffer per frame with zero JavaScript
-    per-part draw-loop overhead.
--   **`renderer="auto | webgpu | webgl2"` (default `"auto"`):** Automatically
-    hands off to WebGL2 during active WebXR `XRWebGLLayer` sessions, or whenever
-    a scene uses `bloom`, `outline`, `skybox-image` (in `"auto"` mode),
-    `KHR_materials_transmission`, GPU skinning/morphs, or custom
-    `onResolveShader` GLSL programs. Shares a single `GPUDevice` with
-    `xr-live-webgpu` when both plugins are loaded.
--   **1×1-Scissor Async GPU Picking:** `await pickMeshGPU(viewer, x, y)` renders
-    a cached Color-ID `GPURenderBundle` into a 1×1 scissored
-    `r8unorm`/`rgba8unorm` attachment with isolated picking uniforms and refines
-    exact hit points via narrowed triangle raycasting.
-
 ### Opt-in Loop-Free Node Materials (`three-live/tsl`)
 
 Import `three-live/tsl` (or include `dist/three-live-tsl.min.js`, built into
 `three-live-full.min.js` and `xr-live-full.min.js`) to author procedural PBR
 shaders with `THREE.MeshStandardNodeMaterial` (`MeshPhysicalNodeMaterial`) and
-`THREE.TSL` inside `<script type="text/three">` with **zero byte overhead** on
-core viewer/author bundles when omitted:
+`THREE.TSL` inside `<script type="text/three">`:
 
 ```html
 <script type="module" src="/dist/three-live.min.js"></script>
@@ -443,19 +410,11 @@ core viewer/author bundles when omitted:
     Filament (`compileOnly` `filamat-android` `MaterialBuilder` disk cache with
     automatic CPU PBR fallback), and the Rust CLI/MCP headless PBR rasterizer.
 
-### Built-in `EXT_meshopt_compression` & Pluggable Decoders
+### Pluggable glTF Decoders (`Meshopt`, `Draco`, `KTX2`)
 
-`EXT_meshopt_compression` and `KHR_meshopt_compression` (`ATTRIBUTES` vertex
-codec v0/v1, `TRIANGLES` index codec, and `INDICES` index-sequence codec, plus
-the `OCTAHEDRAL`, `QUATERNION`, `EXPONENTIAL`, and `COLOR` filters) are decoded
-**out of the box** in pure TypeScript with zero WASM dependencies
-(`decodeMeshoptBuffer` / `decodeMeshoptGLB` in
-`three-live/src/plugins/meshopt.ts`). The decoders are byte-exact with the
-reference meshoptimizer library, so `gltfpack` output loads directly, including
-its `KHR_mesh_quantization` attributes (normalized / integer positions, normals,
-UVs, skin weights, morph deltas and animation outputs) and the
-`KHR_texture_transform` it uses to dequantize UVs. For Draco or KTX2 Basis
-Universal textures, register external decoders on demand:
+`ThreeJsView` forwards compressed glTF decoding directly to Three.js's
+`GLTFLoader` (`setMeshoptDecoder`, `setDRACOLoader`, `setKTX2Loader`). Register
+decoders on demand when loading compressed external `.glb` assets:
 
 ```javascript
 import { ThreeLiveElement } from 'three-live';

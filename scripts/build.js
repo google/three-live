@@ -1495,43 +1495,8 @@ function buildXRLive() {
 }
 
 /**
- * Stamps the gzipped size of the bundles each demo loads into the hub page and
- * the demo pages, so every page shows the same, current number.
- */
-function stampDemoSizes() {
-  const {stampBundleSizes} = require('./stamp_bundle_sizes');
-  stampBundleSizes(
-      {
-        'three-live.min.js': path.join(DIST_DIR, 'three-live.min.js'),
-        'three-live-kits.min.js': path.join(DIST_DIR, 'three-live-kits.min.js'),
-        'three-live-kit-mechanical.min.js':
-            path.join(DIST_DIR, 'three-live-kit-mechanical.min.js'),
-        'three-live-kit-architecture.min.js':
-            path.join(DIST_DIR, 'three-live-kit-architecture.min.js'),
-        'three-live-kit-industrial.min.js':
-            path.join(DIST_DIR, 'three-live-kit-industrial.min.js'),
-        'three-live-kit-science.min.js':
-            path.join(DIST_DIR, 'three-live-kit-science.min.js'),
-        'three-live-kit-electronics.min.js':
-            path.join(DIST_DIR, 'three-live-kit-electronics.min.js'),
-        'three-live-kit-interior.min.js':
-            path.join(DIST_DIR, 'three-live-kit-interior.min.js'),
-        'xr-live.min.js': path.join(DIST_DIR, 'xr-live.min.js'),
-      },
-      [
-        path.join(ROOT_DIR, 'examples/index.html'),
-        path.join(ROOT_DIR, 'examples/kits/index.html'),
-        path.join(ROOT_DIR, 'examples/three/index.html'),
-        path.join(ROOT_DIR, 'examples/xr/index.html'),
-        path.join(THREE_LIVE_DIR, 'examples/index.html'),
-      ]);
-}
-
-/**
- * Prints raw and gzipped sizes for every published bundle and enforces the
- * gzip budgets. The README lists these same budgets as `< N KB gz` ceilings,
- * so exceeding one fails the build rather than letting the docs go stale.
- * Keep `budgetKb` in sync with the README bundle tables.
+ * Prints raw and gzipped sizes for every published bundle and enforces internal
+ * CI gzip ceilings to catch accidental bundle regressions.
  */
 function reportSizes() {
   const zlib = require('zlib');
@@ -1779,7 +1744,6 @@ if (args.includes('--test-three-live') || args.includes('--test-core')) {
 } else {
   buildThreeLive();
   buildXRLive();
-  stampDemoSizes();
   if (fs.existsSync(path.join(ROOT_DIR, 'scripts', 'build_llms_txt.js'))) {
     require('./build_llms_txt').generateLlmsFiles();
   }

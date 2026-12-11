@@ -2,7 +2,7 @@
   "name": "three-live",
   "version": "1.5.0",
   "mcpName": "io.github.google/three-live",
-  "description": "Lightweight 3D, WebXR, and procedural Three.js runtime",
+  "description": "Sandboxed Three.js runtime, parametric domain kits, MCP/AI scene tools, and on-device native/USDZ compilation",
   "author": "Google LLC",
   "license": "Apache-2.0",
   "repository": {

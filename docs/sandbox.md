@@ -11,14 +11,14 @@ descriptor and a binary buffer). Your page rebuilds that into ordinary
 `THREE.Object3D`s with *your* copy of `three`, so the result is a normal scene
 graph you can add to any `THREE.Scene` or R3F `<Canvas>`.
 
-| Package | Runs on | Gzip |
-| :--- | :--- | ---: |
-| `three-live/sandbox` (`three-live-sandbox.min.js`) | Main thread. Bundles no `three`, `ThreeJsView`, or `<three-live>`. | `< 27 KB` |
-| `three-live/sandbox/edits` (`three-live-sandbox-edits.min.js`) | Main thread, opt-in node editing. | `< 12 KB` |
-| `three-live/sandbox/ai` (`three-live-sandbox-ai.min.js`) | Main thread, opt-in LLM editing. | `< 8 KB` |
-| `three-live/r3f` (`three-live-r3f.min.js`) | Main thread, React. Peer deps: `react`, `three`, `@react-three/fiber`. | `< 28 KB` |
-| `three-live/sandbox-engine.min.js` | Inside the sandbox Worker only (headless Three.js r171 + exporters). | `< 140 KB` |
-| `three-live/three-live-sandbox.html` | Only for `mode: 'iframe'`. | — |
+| Package | Script / Asset | Runs on |
+| :--- | :--- | :--- |
+| `three-live/sandbox` | `three-live-sandbox.min.js` | Main thread. Bundles no `three`, `ThreeJsView`, or `<three-live>`. |
+| `three-live/sandbox/edits` | `three-live-sandbox-edits.min.js` | Main thread, opt-in node editing. |
+| `three-live/sandbox/ai` | `three-live-sandbox-ai.min.js` | Main thread, opt-in LLM editing. |
+| `three-live/r3f` | `three-live-r3f.min.js` | Main thread, React. Peer deps: `react`, `three`, `@react-three/fiber`. |
+| `three-live/sandbox-engine.min.js` | `three-live-sandbox-engine.min.js` | Inside the sandbox Worker only (headless Three.js r171 + exporters). |
+| `three-live/three-live-sandbox.html` | `three-live-sandbox.html` | Only for `mode: 'iframe'`. |
 
 ## Serve the engine
 
