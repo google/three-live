@@ -849,6 +849,25 @@ function buildThreeLive() {
     });
   }
 
+  // 10h. three-live-pathtracer (ESM, CJS, IIFE min): a la carte Web path tracer
+  // wrapper over upstream `three-gpu-pathtracer` on `ThreeJsView`
+  for (const [format, ext, globalName] of [
+    ['esm', 'js', undefined],
+    ['cjs', 'cjs', undefined],
+    ['iife', 'min.js', 'ThreeLivePathTracer'],
+  ]) {
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, 'src/pathtracer.ts')],
+      bundle: true,
+      format,
+      globalName,
+      minify: true,
+      target: 'es2020',
+      define: {'IS_DEV': 'false'},
+      outfile: path.join(tlDist, `three-live-pathtracer.${ext}`),
+    });
+  }
+
   // 11. three-live-animation (ESM, CJS, IIFE min)
   buildTarget({
     entryPoints: [path.join(THREE_LIVE_DIR, 'src/animation.ts')],
@@ -1078,6 +1097,7 @@ function buildThreeLive() {
   fs.writeFileSync(path.join(tlDist, 'three-live-section.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-tsl.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-lighting.d.ts'), rootDts);
+  fs.writeFileSync(path.join(tlDist, 'three-live-pathtracer.d.ts'), rootDts);
   fs.writeFileSync(
       path.join(tlDist, 'three-live-compiler-bundle.d.ts'), rootDts);
 
@@ -1149,6 +1169,9 @@ function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-lighting.min.js'),
       path.join(DIST_DIR, 'three-live-lighting.min.js'));
+  fs.copyFileSync(
+      path.join(tlDist, 'three-live-pathtracer.min.js'),
+      path.join(DIST_DIR, 'three-live-pathtracer.min.js'));
   fs.copyFileSync(
       path.join(tlDist, 'three-live-layers.min.js'),
       path.join(DIST_DIR, 'three-live-layers.min.js'));
@@ -1526,6 +1549,7 @@ function reportSizes() {
     {name: 'three-live-sandbox-engine.min.js', budgetKb: '140'},
     {name: 'three-live-walkthrough.min.js', budgetKb: '14'},
     {name: 'three-live-lighting.min.js', budgetKb: '18'},
+    {name: 'three-live-pathtracer.min.js', budgetKb: '12'},
     {name: 'three-live-layers.min.js', budgetKb: '4'},
     {name: 'three-live-section.min.js', budgetKb: '4'},
     {name: 'three-live-tsl.min.js', budgetKb: '19'},

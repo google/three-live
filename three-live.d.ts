@@ -708,6 +708,16 @@ export interface ThreeLiveAttributes {
   'shadow-maps'?: ShadowMapsMode | string;
   /** `three-live-lighting` / `lightingPlugin`: ambient occlusion mode (`'off'`, `'gtao'`, `'bake'`, or `'auto'`). */
   'ambient-occlusion'?: AmbientOcclusionMode | string;
+  /** `three-live-pathtracer`: progressive path tracing mode (`'off' | 'idle' | 'always'`, default `'off'`). */
+  'pathtrace'?: 'off' | 'idle' | 'always';
+  /** `three-live-pathtracer`: target accumulated samples (`1..1024`, default `64`). */
+  'pathtrace-samples'?: number | string;
+  /** `three-live-pathtracer`: maximum ray bounce depth (`1..8`, default `5`). */
+  'pathtrace-bounces'?: number | string;
+  /** `three-live-pathtracer`: idle debounce delay in ms (`0..5000`, default `250`). */
+  'pathtrace-idle-ms'?: number | string;
+  /** `three-live-pathtracer`: internal resolution multiplier (`0.25..2.0`, default `1.0`). */
+  'pathtrace-scale'?: number | string;
   /** `three-live-lighting`: ambient occlusion strength (`0.0` to `2.0`, default `1.0`). */
   'ambient-occlusion-intensity'?: number | string;
   /** `three-live-lighting`: world-space AO sampling radius in meters or `'auto'` (default `'auto'`). */
