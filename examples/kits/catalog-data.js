@@ -3042,6 +3042,31 @@ const
             ],
           },
           {
+            slug: 'interior-bath-accessory',
+            domain: 'interior',
+            ctor: 'BathAccessoryGeometry',
+            summary:
+                'Wall-mounted bath accessories: towel bars, heated ladder towel rails, towel rings, TP holders, robe hooks, ADA grab bars & floating shelves.',
+            tags: ['bathroom', 'towel', 'rail', 'heated', 'hook', 'shelf', 'accessory'],
+            orbit: {theta: 24, phi: 14, zoom: 1.3},
+            variants: [
+              {
+                label: 'Heated Ladder Towel Rail (Matte Black)',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.BathAccessoryGeometry({ type: "heated-towel-rail", profile: "square", width: 0.55, height: 0.90, bars: 7 });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "matte-black" })));',
+                ]),
+              },
+              {
+                label: 'Floating Glass Bath Shelf (Brushed Brass)',
+                code: wrapScene([
+                  'const geom = new THREE.Interior.BathAccessoryGeometry({ type: "floating-shelf", width: 0.55, projection: 0.13, shelfSlot: "glass" });',
+                  'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "brushed-brass", glass: "clear-glass" })));',
+                ]),
+              },
+            ],
+          },
+          {
             slug: 'interior-vanity',
             domain: 'interior',
             ctor: 'VanityGeometry',
