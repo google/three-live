@@ -649,6 +649,10 @@ export const xrLiveSpatialPlugin: ThreeLivePlugin = {
     }
   },
 
+  needsContinuousFrame(viewer: any): boolean {
+    return Boolean(resolveXRLiveHost(viewer));
+  },
+
   onXRSessionEnd(viewer: any): void {
     if (viewer && typeof viewer === 'object') {
       lastXRFrameTimes.delete(viewer);

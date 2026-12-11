@@ -345,9 +345,20 @@ export class ThreeJsView implements WebSceneRenderer {
   private lastPointerX = 0;
   private lastPointerY = 0;
   private rafId: number | null = null;
+  private running = false;
+  private paused = false;
+  private renderDirty = true;
+  private autoRotateWakeTimer: ReturnType<typeof setTimeout> | null = null;
   private lastFrameTime = 0;
   private destroyed = false;
   private frameErrorWarned = false;
+  private dynamicDprScale = 1.0;
+  private renderTimeEmaMs = 0;
+  private slowFrameStreak = 0;
+  private fastFrameStreak = 0;
+  private renderedAtReducedDpr = false;
+  private lastCssWidth = 300;
+  private lastCssHeight = 150;
 
   // Appearance state
   private exposure = 1.0;
@@ -1003,6 +1014,7 @@ export class ThreeJsView implements WebSceneRenderer {
           }
 
           this.render();
+          this.requestRender();
           resolve();
         },
         (err) => {
@@ -1199,17 +1211,74 @@ export class ThreeJsView implements WebSceneRenderer {
           : {width: this.canvas.width || 300, height: this.canvas.height || 150};
     const w = Math.max(1, Math.round(rect.width || this.canvas.clientWidth || this.canvas.width || 300));
     const h = Math.max(1, Math.round(rect.height || this.canvas.clientHeight || this.canvas.height || 150));
-    const dpr = Math.min(
-      typeof window !== 'undefined' && window.devicePixelRatio
-        ? window.devicePixelRatio
-        : 1,
-      this.maxDpr,
-    );
+    this.lastCssWidth = w;
+    this.lastCssHeight = h;
+    const dpr = this.getEffectiveDpr();
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.projMatrix.set(this.camera.projectionMatrix.elements);
+    this.requestRender();
+  }
+
+  /** Effective device pixel ratio capped by `maxDpr` and adaptive DPR scaling. */
+  public getEffectiveDpr(): number {
+    const baseDpr = Math.min(
+      typeof window !== 'undefined' && window.devicePixelRatio
+        ? window.devicePixelRatio
+        : 1,
+      this.maxDpr,
+    );
+    return Math.max(0.5, Math.min(baseDpr, baseDpr * this.dynamicDprScale));
+  }
+
+  /**
+   * Feeds a measured render duration (ms) into the adaptive DPR controller.
+   * Steps resolution down during heavy interactive frames (`> 24 ms` EMA for 6
+   * consecutive frames) and recovers automatically once frame times fall below
+   * `10 ms` or when settling into idle.
+   */
+  public recordRenderDurationForDpr(
+    renderMs: number,
+    interactive: boolean,
+  ): void {
+    if (!Number.isFinite(renderMs) || renderMs < 0) return;
+    this.renderTimeEmaMs =
+      this.renderTimeEmaMs === 0
+        ? renderMs
+        : this.renderTimeEmaMs * 0.75 + renderMs * 0.25;
+
+    let nextScale = this.dynamicDprScale;
+    if (interactive && this.renderTimeEmaMs > 24) {
+      this.slowFrameStreak++;
+      this.fastFrameStreak = 0;
+      if (this.slowFrameStreak >= 6) {
+        this.slowFrameStreak = 0;
+        if (this.dynamicDprScale > 0.75) nextScale = 0.75;
+        else if (this.dynamicDprScale > 0.5) nextScale = 0.5;
+      }
+    } else if (this.renderTimeEmaMs < 10 && this.dynamicDprScale < 1.0) {
+      this.fastFrameStreak++;
+      this.slowFrameStreak = 0;
+      if (this.fastFrameStreak >= 12) {
+        this.fastFrameStreak = 0;
+        nextScale = this.dynamicDprScale < 0.75 ? 0.75 : 1.0;
+      }
+    } else {
+      this.slowFrameStreak = 0;
+      this.fastFrameStreak = 0;
+    }
+
+    if (nextScale !== this.dynamicDprScale) {
+      this.dynamicDprScale = nextScale;
+      const dpr = this.getEffectiveDpr();
+      this.renderer.setPixelRatio(dpr);
+      this.renderer.setSize(this.lastCssWidth, this.lastCssHeight, false);
+    }
+    if (this.dynamicDprScale < 1.0) {
+      this.renderedAtReducedDpr = true;
+    }
   }
 
   private updateTurntableMatrix(): void {
@@ -1907,17 +1976,149 @@ export class ThreeJsView implements WebSceneRenderer {
       }
     }
 
+    const t0 =
+      typeof performance !== 'undefined' ? performance.now() : 0;
     this.render();
+    this.renderDirty = false;
+    if (
+      typeof performance !== 'undefined' &&
+      typeof WebGL2RenderingContext !== 'undefined'
+    ) {
+      const elapsedMs = performance.now() - t0;
+      const interactive =
+        this.dragging ||
+        Math.abs(this.targetTheta - this.currTheta) > 1e-4 ||
+        Math.abs(this.targetPhi - this.currPhi) > 1e-4 ||
+        Math.abs(this.targetDistance - this.currDistance) > 1e-4 ||
+        Boolean(this.mixer && this.playingAnimation);
+      this.recordRenderDurationForDpr(elapsedMs, interactive);
+    }
   }
 
-  public start(): void {
-    if (this.rafId !== null || typeof requestAnimationFrame === 'undefined') {
+  private clearAutoRotateWakeTimer(): void {
+    if (this.autoRotateWakeTimer !== null) {
+      clearTimeout(this.autoRotateWakeTimer);
+      this.autoRotateWakeTimer = null;
+    }
+  }
+
+  private isCameraOutsideRoomForAutoRotate(): boolean {
+    const bMin = this.bounds.min;
+    const bMax = this.bounds.max;
+    const [cx, , cz] = this.bounds.center;
+    const c = this.followTarget ?? this.customTarget ?? this.bounds.center;
+    const cosPhi = this.currDistance * Math.cos(this.currPhi);
+    const ex = c[0] + cosPhi * Math.sin(this.currTheta);
+    const ey = c[1] + this.currDistance * Math.sin(this.currPhi);
+    const ez = c[2] + cosPhi * Math.cos(this.currTheta);
+    return (
+      ey < bMin[1] - 0.15 ||
+      ey > bMax[1] + 0.15 ||
+      Math.hypot(ex - cx, ez - cz) >=
+        Math.hypot(bMax[0] - bMin[0], bMax[2] - bMin[2]) * 0.5 + 0.15
+    );
+  }
+
+  /**
+   * Returns whether the RAF loop should schedule another frame immediately.
+   * When `false`, `ThreeJsView` sleeps at 0% idle GPU until `requestRender()`.
+   */
+  public shouldContinueLoop(nowMs?: number): boolean {
+    if (this.destroyed || this.paused) return false;
+    if (this.renderDirty || this.dragging || this.xrSessionActive) return true;
+    if (
+      Math.abs(this.targetTheta - this.currTheta) > 1e-4 ||
+      Math.abs(this.targetPhi - this.currPhi) > 1e-4 ||
+      Math.abs(this.targetDistance - this.currDistance) > 1e-4
+    ) {
+      return true;
+    }
+    if (this.mixer && this.playingAnimation) return true;
+    if (this.adaptiveExposure.enabled && !this.adaptiveExposure.settled) {
+      return true;
+    }
+    if (this.postProcessing.hasPulsingOutline) return true;
+    if (this.renderedAtReducedDpr) return true;
+
+    for (const plugin of getRegisteredPlugins()) {
+      if (plugin.needsContinuousFrame?.(this)) return true;
+    }
+
+    if (this.autoRotate && this.isCameraOutsideRoomForAutoRotate()) {
+      const now =
+        nowMs ??
+        (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      const elapsed = now - this.lastInteractTime;
+      if (elapsed >= this.autoRotateDelay) {
+        return true;
+      }
+      // Sleep during the autoRotateDelay countdown instead of spinning at 60Hz.
+      if (this.autoRotateWakeTimer === null && typeof setTimeout !== 'undefined') {
+        const waitMs = Math.max(16, Math.ceil(this.autoRotateDelay - elapsed));
+        this.autoRotateWakeTimer = setTimeout(() => {
+          this.autoRotateWakeTimer = null;
+          if (!this.destroyed && this.running && !this.paused) {
+            this.requestRender();
+          }
+        }, waitMs);
+      }
+    }
+    return false;
+  }
+
+  /** Marks the viewer dirty and wakes the demand-driven RAF loop if idle. */
+  public requestRender(): void {
+    if (this.destroyed) return;
+    this.renderDirty = true;
+    if (
+      this.running &&
+      !this.paused &&
+      this.rafId === null &&
+      typeof requestAnimationFrame !== 'undefined'
+    ) {
+      this.scheduleNextRaf();
+    }
+  }
+
+  /** Pauses (e.g. offscreen / lost context) or resumes the render loop. */
+  public setPaused(paused: boolean): void {
+    const next = Boolean(paused);
+    if (this.paused === next) return;
+    this.paused = next;
+    if (next) {
+      this.clearAutoRotateWakeTimer();
+      if (this.rafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = null;
+      }
+    } else if (this.running && !this.destroyed) {
+      this.requestRender();
+    }
+  }
+
+  public isPaused(): boolean {
+    return this.paused;
+  }
+
+  /** `true` when the demand-driven loop is asleep (0% idle GPU). */
+  public isIdle(): boolean {
+    return this.rafId === null;
+  }
+
+  private scheduleNextRaf(): void {
+    if (
+      this.rafId !== null ||
+      this.destroyed ||
+      this.paused ||
+      typeof requestAnimationFrame === 'undefined'
+    ) {
       return;
     }
     this.lastFrameTime =
       typeof performance !== 'undefined' ? performance.now() : Date.now();
     const tick = (now: number) => {
-      if (this.destroyed) return;
+      this.rafId = null;
+      if (this.destroyed || this.paused) return;
       const dt = (now - this.lastFrameTime) / 1000;
       this.lastFrameTime = now;
       try {
@@ -1928,14 +2129,45 @@ export class ThreeJsView implements WebSceneRenderer {
           console.warn('[ThreeJsView] Render frame error:', err);
         }
       }
-      if (!this.destroyed) {
+      if (this.destroyed || this.paused || !this.running) return;
+      if (this.shouldContinueLoop(now)) {
+        // Restore crisp full DPR for the final settle frame once motion stops.
+        if (
+          this.renderedAtReducedDpr &&
+          !this.dragging &&
+          Math.abs(this.targetTheta - this.currTheta) <= 1e-4 &&
+          Math.abs(this.targetPhi - this.currPhi) <= 1e-4 &&
+          Math.abs(this.targetDistance - this.currDistance) <= 1e-4 &&
+          !(this.mixer && this.playingAnimation)
+        ) {
+          this.dynamicDprScale = 1.0;
+          this.renderedAtReducedDpr = false;
+          this.renderer.setPixelRatio(this.getEffectiveDpr());
+          this.renderer.setSize(this.lastCssWidth, this.lastCssHeight, false);
+        }
         this.rafId = requestAnimationFrame(tick);
+      } else {
+        // Snap remaining sub-pixel damping residual so idle state is exact.
+        this.currTheta = this.targetTheta;
+        this.currPhi = this.targetPhi;
+        this.currDistance = this.targetDistance;
       }
     };
     this.rafId = requestAnimationFrame(tick);
   }
 
+  public start(): void {
+    if (this.destroyed) return;
+    this.running = true;
+    this.renderDirty = true;
+    if (!this.paused) {
+      this.scheduleNextRaf();
+    }
+  }
+
   public stop(): void {
+    this.running = false;
+    this.clearAutoRotateWakeTimer();
     if (this.rafId !== null && typeof cancelAnimationFrame !== 'undefined') {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -2060,6 +2292,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.userAdjustedDistance = true;
       this.requestedInitialDistance = null;
     }
+    this.requestRender();
   }
 
   public setInitialCamera(
@@ -2232,6 +2465,8 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public setAutoRotate(enabled: boolean): void {
     this.autoRotate = enabled;
+    this.clearAutoRotateWakeTimer();
+    this.requestRender();
   }
 
   public getAutoRotate(): boolean {
@@ -2616,6 +2851,7 @@ export class ThreeJsView implements WebSceneRenderer {
         }
       }
     }
+    this.requestRender();
   }
 
   public getSelectedMesh(): string {
@@ -2650,6 +2886,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.activeAction = this.mixer.clipAction(clip);
     this.activeAction.play();
     this.playingAnimation = true;
+    this.requestRender();
   }
 
   /** Smoothly cross-fades to a named glTF animation clip via `THREE.AnimationMixer`. */
@@ -2938,6 +3175,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.adaptiveExposure.setMode(parseExposureValue(exposure, 1.0));
     this.exposure = this.adaptiveExposure.currentExposure;
     this.renderer.toneMappingExposure = this.exposure;
+    this.requestRender();
   }
 
   public getExposure(): number {
@@ -3119,6 +3357,7 @@ export class ThreeJsView implements WebSceneRenderer {
   public setToneMapping(mode: ToneMappingMode | string): void {
     this.toneMappingMode = normalizeToneMapping(mode);
     this.renderer.toneMapping = mapToneMappingToThree(this.toneMappingMode);
+    this.requestRender();
   }
 
   public getToneMapping(): ToneMappingMode {
@@ -3128,6 +3367,7 @@ export class ThreeJsView implements WebSceneRenderer {
   public setTimeOfDay(value: string | number | null): void {
     this.timeOfDay = parseTimeOfDay(value);
     this.applyDaylight();
+    this.requestRender();
   }
 
   public getTimeOfDay(): number | null {
@@ -3138,6 +3378,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.sunAzimuth = parseSunAzimuth(deg, 145);
     if (this.timeOfDay !== null) {
       this.applyDaylight();
+      this.requestRender();
     }
   }
 
@@ -3149,6 +3390,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.daylightLamps = parseDaylightLampsMode(mode);
     if (this.timeOfDay !== null) {
       this.applyDaylight();
+      this.requestRender();
     }
   }
 
@@ -3477,6 +3719,7 @@ export class ThreeJsView implements WebSceneRenderer {
       m.receiveShadow = enabled;
     }
     this.invalidateShadowMap();
+    this.requestRender();
   }
 
   public getShadowIntensity(): number {
@@ -3758,6 +4001,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.pointerDownX = this.lastPointerX = e.clientX;
     this.pointerDownY = this.lastPointerY = e.clientY;
     this.lastInteractTime = performance.now();
+    this.clearAutoRotateWakeTimer();
+    this.requestRender();
   }
 
   private handlePointerMove(e: PointerEvent): void {
@@ -3769,6 +4014,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.targetTheta = this.clampTheta(this.targetTheta - dx * 0.01);
     this.targetPhi = this.clampPhi(this.targetPhi + dy * 0.01);
     this.lastInteractTime = performance.now();
+    this.requestRender();
   }
 
   private handlePointerUp(e: PointerEvent): void {
@@ -3782,6 +4028,7 @@ export class ThreeJsView implements WebSceneRenderer {
       const hit = this.raycastFromScreenPoint(e.clientX, e.clientY);
       if (hit) this.opts.onMeshClick(hit);
     }
+    this.requestRender();
   }
 
   private handleWheel(e: WheelEvent): void {
@@ -3791,6 +4038,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.targetDistance = this.clampDistance(this.targetDistance * factor);
     this.userAdjustedDistance = true;
     this.lastInteractTime = performance.now();
+    this.clearAutoRotateWakeTimer();
+    this.requestRender();
   }
 }
 

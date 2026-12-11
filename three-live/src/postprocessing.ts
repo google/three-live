@@ -438,6 +438,7 @@ export class ThreePostProcessingController {
   private readonly outlineScene = new THREE.Scene();
   private readonly outlinePool = new Map<THREE.Object3D, OutlineRecord>();
   private lastActiveOutlineCount = 0;
+  private lastHasPulsingOutline = false;
   private lastActiveBloom: BloomTraitOptions | null = null;
 
   // Lazy Dual-Kawase bloom resources
@@ -455,6 +456,11 @@ export class ThreePostProcessingController {
   /** Number of outline shells rendered in the most recent frame. */
   public get activeOutlineCount(): number {
     return this.lastActiveOutlineCount;
+  }
+
+  /** Whether any active outline in the most recent frame uses `pulse: true`. */
+  public get hasPulsingOutline(): boolean {
+    return this.lastHasPulsingOutline;
   }
 
   /** Effective bloom parameters applied in the most recent mono frame (or `null`). */
@@ -482,6 +488,7 @@ export class ThreePostProcessingController {
     if (!meshes || meshes.length === 0) {
       this.pruneOutlines(null);
       this.lastActiveOutlineCount = 0;
+      this.lastHasPulsingOutline = false;
       return 0;
     }
 
@@ -492,6 +499,7 @@ export class ThreePostProcessingController {
     const oh = Math.max(1, vpHeight);
     let seen: Set<THREE.Object3D> | null = null;
     let activeCount = 0;
+    let anyPulsing = false;
 
     for (let i = 0; i < meshes.length; i++) {
       const entry = meshes[i];
@@ -587,6 +595,7 @@ export class ThreePostProcessingController {
       }
 
       const [r, g, b] = parseHexRgb(trait.color);
+      if (trait.pulse) anyPulsing = true;
       const pulseScale = trait.pulse
         ? 0.8 + 0.25 * Math.sin(nowSec * 4.0)
         : 1.0;
@@ -608,6 +617,7 @@ export class ThreePostProcessingController {
 
     this.pruneOutlines(seen);
     this.lastActiveOutlineCount = activeCount;
+    this.lastHasPulsingOutline = anyPulsing;
     if (activeCount === 0) return 0;
 
     const prevAutoClear = renderer.autoClear;
@@ -737,6 +747,7 @@ export class ThreePostProcessingController {
   public clearScene(): void {
     this.pruneOutlines(null);
     this.lastActiveOutlineCount = 0;
+    this.lastHasPulsingOutline = false;
   }
 
   /** Disposes all GPU targets, textures, geometries, and shader materials. */

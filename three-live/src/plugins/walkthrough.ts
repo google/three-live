@@ -2710,6 +2710,10 @@ export const walkthroughPlugin: ThreeLivePlugin = {
   onUpdate(viewer: any, dt: number): void {
     controllerForViewer(viewer)?.step(viewer, dt);
   },
+  needsContinuousFrame(viewer: any): boolean {
+    const ctrl = controllerForViewer(viewer);
+    return Boolean(ctrl && ctrl.mode !== 'orbit');
+  },
   onXRSessionEnd(viewer: unknown): void {
     controllerForViewer(viewer)?.onXRSessionEnd(viewer);
   },
