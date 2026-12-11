@@ -31,6 +31,14 @@ import {
   type AdaptiveExposureConfig,
 } from './adaptive-exposure';
 import {
+  evaluateDaylightState,
+  evaluateLampFactor,
+  parseDaylightLampsMode,
+  parseSunAzimuth,
+  parseTimeOfDay,
+  type DaylightLampsMode,
+} from './daylight';
+import {
   normalizeToneMapping,
   packGLBDataToArrayBuffer,
   parseGLB,
@@ -76,6 +84,10 @@ function inferRawNodeMobility(
   }
   return 'static';
 }
+import {
+  parseLightingTrait,
+  type LightingTraitOptions,
+} from './xr-trait-schema';
 
 export {packGLBDataToArrayBuffer};
 
@@ -159,6 +171,24 @@ export class ThreeJsView implements WebSceneRenderer {
     1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
   ]);
   private studioLights: THREE.Group;
+  private daylightGroup: THREE.Group;
+  private daylightSun: THREE.DirectionalLight;
+  private daylightHemi: THREE.HemisphereLight;
+  private daylightBgColor = new THREE.Color();
+  private hasSceneLights = false;
+  private timeOfDay: number | null = null;
+  private sunAzimuth = 145;
+  private daylightLamps: DaylightLampsMode = 'auto';
+  private sceneLightEntries: Array<{
+    light: THREE.Light;
+    originalIntensity: number;
+    trait: LightingTraitOptions | null;
+  }> = [];
+  private selfTaggedFixtureEntries: Array<{
+    mesh: THREE.Mesh;
+    trait: LightingTraitOptions;
+  }> = [];
+  private originalEmissiveIntensities = new Map<THREE.Material, number>();
   private mixer: THREE.AnimationMixer | null = null;
   private threeClips: THREE.AnimationClip[] = [];
   private activeAction: THREE.AnimationAction | null = null;
@@ -258,6 +288,9 @@ export class ThreeJsView implements WebSceneRenderer {
     const parsedExposure = parseExposureValue(opts.exposure, 1.0);
     this.adaptiveExposure.setMode(parsedExposure);
     this.exposure = this.adaptiveExposure.currentExposure;
+    this.timeOfDay = parseTimeOfDay(opts.timeOfDay);
+    this.sunAzimuth = parseSunAzimuth(opts.sunAzimuth, 145);
+    this.daylightLamps = parseDaylightLampsMode(opts.daylightLamps);
     this.toneMappingMode = normalizeToneMapping(opts.toneMapping ?? 'neutral');
     this.shadowIntensity = opts.shadowIntensity ?? 0;
     this.shadowSoftness = opts.shadowSoftness ?? 1;
@@ -322,6 +355,25 @@ export class ThreeJsView implements WebSceneRenderer {
     fill.position.set(-5, 3, -4);
     this.studioLights.add(hemi, key, fill);
     this.scene.add(this.studioLights);
+
+    // Physical time-of-day rig (hidden unless `time-of-day` != 'off')
+    this.daylightGroup = new THREE.Group();
+    this.daylightGroup.name = '__three_live_daylight__';
+    this.daylightGroup.visible = false;
+    this.daylightHemi = new THREE.HemisphereLight(0x88b8ff, 0x444444, 0.9);
+    this.daylightSun = new THREE.DirectionalLight(0xffffff, 2.5);
+    this.daylightSun.castShadow = this.renderer.shadowMap.enabled;
+    this.daylightSun.shadow.mapSize.set(1024, 1024);
+    this.daylightSun.shadow.bias = -0.0005;
+    this.daylightGroup.add(
+      this.daylightHemi,
+      this.daylightSun,
+      this.daylightSun.target,
+    );
+    this.scene.add(this.daylightGroup);
+    if (this.timeOfDay !== null) {
+      this.applyDaylight();
+    }
 
     try {
       this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
@@ -561,10 +613,12 @@ export class ThreeJsView implements WebSceneRenderer {
           }
 
           // Toggle studio lights if scene defines its own KHR_lights_punctual
-          const hasSceneLights =
+          this.hasSceneLights =
             Array.isArray(this.gltf?.extensions?.KHR_lights_punctual?.lights) &&
             this.gltf.extensions.KHR_lights_punctual.lights.length > 0;
-          this.studioLights.visible = !hasSceneLights;
+          this.studioLights.visible = !this.hasSceneLights;
+          this.collectSceneLights(root);
+          this.applyDaylight();
 
           // Frame camera if user hasn't manually set distance
           if (!this.userAdjustedDistance) {
@@ -610,6 +664,10 @@ export class ThreeJsView implements WebSceneRenderer {
     this.meshMobilities.clear();
     this.hasDynamicMeshes = false;
     this.clearMeshBVHs();
+    this.originalEmissiveIntensities.clear();
+    this.sceneLightEntries = [];
+    this.selfTaggedFixtureEntries = [];
+    this.hasSceneLights = false;
     this.selectedMeshNames.clear();
 
     while (this.modelRoot.children.length > 0) {
@@ -1476,11 +1534,230 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.toneMappingMode;
   }
 
+  public setTimeOfDay(value: string | number | null): void {
+    this.timeOfDay = parseTimeOfDay(value);
+    this.applyDaylight();
+  }
+
+  public getTimeOfDay(): number | null {
+    return this.timeOfDay;
+  }
+
+  public setSunAzimuth(deg: number): void {
+    this.sunAzimuth = parseSunAzimuth(deg, 145);
+    if (this.timeOfDay !== null) {
+      this.applyDaylight();
+    }
+  }
+
+  public getSunAzimuth(): number {
+    return this.sunAzimuth;
+  }
+
+  public setDaylightLamps(mode: DaylightLampsMode): void {
+    this.daylightLamps = parseDaylightLampsMode(mode);
+    if (this.timeOfDay !== null) {
+      this.applyDaylight();
+    }
+  }
+
+  public getDaylightLamps(): DaylightLampsMode {
+    return this.daylightLamps;
+  }
+
+  private collectSceneLights(root: THREE.Object3D): void {
+    this.sceneLightEntries = [];
+    this.selfTaggedFixtureEntries = [];
+    this.originalEmissiveIntensities.clear();
+
+    // Build fallback lookup from glTF nodes[].extras.xr.lighting by node name
+    const gltfLightingByName = new Map<string, LightingTraitOptions>();
+    const rawNodes = Array.isArray(this.gltf?.nodes) ? this.gltf.nodes : [];
+    for (const n of rawNodes) {
+      const trait = parseLightingTrait(
+        n?.extras?.xr?.lighting ?? n?.extensions?.ANDROID_xr_scenecore?.lighting,
+      );
+      if (trait && typeof n?.name === 'string' && n.name.length > 0) {
+        gltfLightingByName.set(n.name, trait);
+      }
+    }
+
+    const cacheMeshMaterials = (mesh: THREE.Mesh) => {
+      const mats = Array.isArray(mesh.material)
+        ? mesh.material
+        : [mesh.material];
+      for (const mat of mats) {
+        if (!mat || this.originalEmissiveIntensities.has(mat)) continue;
+        const std = mat as THREE.MeshStandardMaterial;
+        if (typeof std.emissiveIntensity === 'number') {
+          this.originalEmissiveIntensities.set(mat, std.emissiveIntensity);
+        }
+      }
+    };
+
+    const meshByName = new Map<string, THREE.Mesh>();
+    for (const m of this.meshObjects) {
+      if (m.name) meshByName.set(m.name, m);
+    }
+
+    root.traverse((obj) => {
+      const light = obj as THREE.Light;
+      if (light.isLight) {
+        const directTrait =
+          parseLightingTrait(obj.userData?.xr?.lighting) ??
+          parseLightingTrait(obj.parent?.userData?.xr?.lighting) ??
+          (obj.name ? gltfLightingByName.get(obj.name) ?? null : null) ??
+          (obj.parent?.name
+            ? gltfLightingByName.get(obj.parent.name) ?? null
+            : null);
+        this.sceneLightEntries.push({
+          light,
+          originalIntensity: light.intensity,
+          trait: directTrait,
+        });
+        if (directTrait?.targetMesh) {
+          const target = meshByName.get(directTrait.targetMesh);
+          if (target) cacheMeshMaterials(target);
+        }
+        return;
+      }
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh) {
+        const meshTrait =
+          parseLightingTrait(mesh.userData?.xr?.lighting) ??
+          (mesh.name ? gltfLightingByName.get(mesh.name) ?? null : null);
+        if (meshTrait && meshTrait.role !== 'sun') {
+          this.selfTaggedFixtureEntries.push({mesh, trait: meshTrait});
+          cacheMeshMaterials(mesh);
+        }
+      }
+    });
+  }
+
+  private applyDaylight(): void {
+    if (this.timeOfDay === null) {
+      this.daylightGroup.visible = false;
+      this.studioLights.visible = !this.hasSceneLights;
+      this.scene.environmentIntensity = 1;
+      if (!this.customSkyboxTexture) {
+        this.scene.background = null;
+      }
+      for (const entry of this.sceneLightEntries) {
+        entry.light.intensity = entry.originalIntensity;
+      }
+      for (const [mat, orig] of this.originalEmissiveIntensities) {
+        (mat as THREE.MeshStandardMaterial).emissiveIntensity = orig;
+      }
+      return;
+    }
+
+    const state = evaluateDaylightState(this.timeOfDay, this.sunAzimuth);
+    this.studioLights.visible = false;
+    this.daylightGroup.visible = true;
+
+    const r = Math.max(this.bounds.radius, 1);
+    const dist = Math.max(8, r * 3);
+    const c = this.bounds.center;
+    this.daylightSun.position.set(
+      c[0] + state.lightDirection[0] * dist,
+      c[1] + state.lightDirection[1] * dist,
+      c[2] + state.lightDirection[2] * dist,
+    );
+    this.daylightSun.target.position.set(c[0], c[1], c[2]);
+    this.daylightSun.target.updateMatrixWorld();
+    this.daylightSun.color.setRGB(
+      state.sunColor[0],
+      state.sunColor[1],
+      state.sunColor[2],
+    );
+    this.daylightSun.intensity = state.sunIntensity;
+    this.daylightSun.castShadow = this.renderer.shadowMap.enabled;
+    const shadowCam = this.daylightSun.shadow.camera;
+    const span = Math.max(5, r * 1.6);
+    shadowCam.left = -span;
+    shadowCam.right = span;
+    shadowCam.top = span;
+    shadowCam.bottom = -span;
+    shadowCam.near = 0.1;
+    shadowCam.far = dist + span * 2;
+    shadowCam.updateProjectionMatrix();
+
+    this.daylightHemi.color.setRGB(
+      state.skyZenithColor[0],
+      state.skyZenithColor[1],
+      state.skyZenithColor[2],
+    );
+    this.daylightHemi.groundColor.setRGB(
+      state.groundColor[0],
+      state.groundColor[1],
+      state.groundColor[2],
+    );
+    this.daylightHemi.intensity = 0.9 * state.ambientIntensity;
+    this.scene.environmentIntensity = state.ambientIntensity;
+
+    if (!this.customSkyboxTexture) {
+      // Blend zenith and horizon for a clean sky backdrop matching solar elevation.
+      this.daylightBgColor.setRGB(
+        state.skyZenithColor[0] * 0.45 + state.skyHorizonColor[0] * 0.55,
+        state.skyZenithColor[1] * 0.45 + state.skyHorizonColor[1] * 0.55,
+        state.skyZenithColor[2] * 0.45 + state.skyHorizonColor[2] * 0.55,
+      );
+      this.scene.background = this.daylightBgColor;
+    }
+
+    const meshByName = new Map<string, THREE.Mesh>();
+    for (const m of this.meshObjects) {
+      if (m.name) meshByName.set(m.name, m);
+    }
+
+    const targetEmissives = new Map<THREE.Material, number>();
+    const bumpMeshEmissive = (mesh: THREE.Mesh, emissiveVal: number) => {
+      const mats = Array.isArray(mesh.material)
+        ? mesh.material
+        : [mesh.material];
+      for (const mat of mats) {
+        if (!mat || !this.originalEmissiveIntensities.has(mat)) continue;
+        const prev = targetEmissives.get(mat) ?? 0;
+        if (emissiveVal > prev) targetEmissives.set(mat, emissiveVal);
+      }
+    };
+
+    for (const entry of this.sceneLightEntries) {
+      const factor = evaluateLampFactor(
+        state.elevationDeg,
+        this.daylightLamps,
+        entry.trait,
+      );
+      entry.light.intensity = entry.originalIntensity * factor;
+      if (entry.trait?.targetMesh) {
+        const target = meshByName.get(entry.trait.targetMesh);
+        if (target) {
+          bumpMeshEmissive(target, factor * entry.trait.emissivePeak);
+        }
+      }
+    }
+
+    for (const fixture of this.selfTaggedFixtureEntries) {
+      const factor = evaluateLampFactor(
+        state.elevationDeg,
+        this.daylightLamps,
+        fixture.trait,
+      );
+      bumpMeshEmissive(fixture.mesh, factor * fixture.trait.emissivePeak);
+    }
+
+    for (const [mat] of this.originalEmissiveIntensities) {
+      (mat as THREE.MeshStandardMaterial).emissiveIntensity =
+        targetEmissives.get(mat) ?? 0;
+    }
+  }
+
   public setShadow(intensity: number, softness?: number): void {
     this.shadowIntensity = Math.max(0, Math.min(2, intensity));
     if (softness !== undefined) this.shadowSoftness = softness;
     const enabled = this.shadowIntensity > 0;
     this.renderer.shadowMap.enabled = enabled;
+    this.daylightSun.castShadow = enabled;
     for (const m of this.meshObjects) {
       m.castShadow = enabled;
       m.receiveShadow = enabled;
@@ -1557,7 +1834,8 @@ export class ThreeJsView implements WebSceneRenderer {
     if (!src) {
       this.customSkyboxTexture?.dispose();
       this.customSkyboxTexture = null;
-      this.scene.background = null;
+      this.scene.background =
+        this.timeOfDay !== null ? this.daylightBgColor : null;
       this.skyboxTexture = null;
       this.render();
       return;

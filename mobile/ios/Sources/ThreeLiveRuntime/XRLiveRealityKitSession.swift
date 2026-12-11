@@ -411,6 +411,70 @@
     ) {
       adaptiveExposureController.configure(min: min, max: max, speed: speed)
       adaptiveExposureController.setAuto(enabled)
+    /// Cross-platform physical time-of-day & dusk lamp controller.
+    public let daylightController = DaylightController()
+
+    /// Updates `time-of-day` (`0..24`, preset name, or `"off"`) and refreshes the RealityKit rig.
+    public func setTimeOfDay(_ value: String?) {
+      daylightController.setTimeOfDay(value)
+      applyDaylight()
+    }
+
+    /// Updates `sun-azimuth` (`0..360` degrees) and refreshes the RealityKit rig if active.
+    public func setSunAzimuth(_ deg: Double) {
+      daylightController.setSunAzimuth(deg)
+      if daylightController.timeOfDay != nil {
+        applyDaylight()
+      }
+    }
+
+    /// Updates `daylight-lamps` (`"auto"`, `"all-punctual"`, `"on"`, `"off"`).
+    public func setDaylightLamps(_ mode: String?) {
+      daylightController.setDaylightLamps(mode)
+      if daylightController.timeOfDay != nil {
+        applyDaylight()
+      }
+    }
+
+    /// Applies the current `DaylightController` state to RealityKit directional/punctual lights
+    /// and emissive lamp meshes, or restores studio lights when `timeOfDay` is `nil`.
+    public func applyDaylight() {
+      guard let state = daylightController.evaluate() else {
+        installStudioLights(exposure: lastStudioExposure)
+        return
+      }
+      #if !os(visionOS)
+        root.findEntity(named: "ThreeLiveStudioLights")?.removeFromParent()
+        let container = Entity()
+        container.name = "ThreeLiveStudioLights"
+        let scale = max(0.0, lastStudioExposure.isFinite ? lastStudioExposure : 1.0)
+
+        let sun = DirectionalLight()
+        sun.light.intensity = max(120, state.sunIntensity * 900) * scale
+        sun.light.color = XRPlatformColor(
+          red: Self.srgbComponent(state.sunColor.x),
+          green: Self.srgbComponent(state.sunColor.y),
+          blue: Self.srgbComponent(state.sunColor.z),
+          alpha: 1.0)
+        if shadowMapsMode != .off {
+          sun.shadow = DirectionalLightComponent.Shadow()
+        }
+        let sunPos = state.lightDirection * 6.0
+        sun.look(at: [0, 0, 0], from: sunPos, relativeTo: container)
+        container.addChild(sun)
+
+        let hemiFill = DirectionalLight()
+        hemiFill.light.intensity = 240 * state.ambientIntensity * scale
+        hemiFill.light.color = XRPlatformColor(
+          red: Self.srgbComponent(state.skyZenithColor.x),
+          green: Self.srgbComponent(state.skyZenithColor.y),
+          blue: Self.srgbComponent(state.skyZenithColor.z),
+          alpha: 1.0)
+        hemiFill.look(at: [0, 0, 0], from: [0, 5, 0], relativeTo: container)
+        container.addChild(hemiFill)
+
+        root.addChild(container)
+      #endif
     }
 
     /// Installs the calibrated studio lighting rig matching Web (`three-view.ts`) and Android

@@ -125,6 +125,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private val indirectLight: IndirectLight
   val adaptiveExposureController: com.google.threelive.AdaptiveExposureController =
     com.google.threelive.AdaptiveExposureController()
+  val daylightController: com.google.threelive.DaylightController =
+    com.google.threelive.DaylightController()
   private val materialProvider: UbershaderProvider
   private val assetLoader: AssetLoader
   private val resourceLoader: ResourceLoader
@@ -1907,6 +1909,64 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     if (disposed || !adaptiveExposureController.enabled) return
     val exp = adaptiveExposureController.step(dtSec).toFloat().coerceAtLeast(0.05f)
     camera.setExposure(16f, 1f / 125f, 100f * exp)
+  /** Sets `time-of-day` (`0..24`, preset name, or `"off"`) and updates Filament lighting. */
+  fun setTimeOfDay(value: String?) {
+    daylightController.setTimeOfDay(value)
+    applyDaylight()
+  }
+
+  /** Sets `sun-azimuth` (`0..360` degrees) and refreshes Filament directional sun if active. */
+  fun setSunAzimuth(deg: Double) {
+    daylightController.setSunAzimuth(deg)
+    if (daylightController.timeOfDay != null) applyDaylight()
+  }
+
+  /** Sets `daylight-lamps` (`"auto"`, `"all-punctual"`, `"on"`, `"off"`). */
+  fun setDaylightLamps(mode: String?) {
+    daylightController.setDaylightLamps(mode)
+    if (daylightController.timeOfDay != null) applyDaylight()
+  }
+
+  /** Applies the current `DaylightController` solar/sky state to Filament lights and IBL. */
+  fun applyDaylight() {
+    if (disposed) return
+    val lm = engine.lightManager
+    val sunInst = lm.getInstance(sunEntity)
+    val fillInst = lm.getInstance(fillLightEntity)
+    val state = daylightController.evaluate()
+    if (state == null) {
+      if (sunInst != 0) {
+        lm.setColor(sunInst, 1f, 0.99f, 0.97f)
+        lm.setIntensity(sunInst, SUN_LUX)
+        lm.setDirection(sunInst, -0.5f, -1.0f, -0.8f)
+      }
+      if (fillInst != 0) {
+        lm.setColor(fillInst, 0.85f, 0.92f, 1.0f)
+        lm.setIntensity(fillInst, FILL_LUX)
+      }
+      indirectLight.intensity = AMBIENT_LUX
+      return
+    }
+    if (sunInst != 0) {
+      lm.setColor(sunInst, state.sunColor[0], state.sunColor[1], state.sunColor[2])
+      lm.setIntensity(sunInst, SUN_LUX * (state.sunIntensity / 2.8f))
+      lm.setDirection(
+        sunInst,
+        -state.lightDirection[0],
+        -state.lightDirection[1],
+        -state.lightDirection[2],
+      )
+    }
+    if (fillInst != 0) {
+      lm.setColor(
+        fillInst,
+        state.skyZenithColor[0],
+        state.skyZenithColor[1],
+        state.skyZenithColor[2],
+      )
+      lm.setIntensity(fillInst, FILL_LUX * state.ambientIntensity)
+    }
+    indirectLight.intensity = AMBIENT_LUX * state.ambientIntensity
   }
 
   companion object {

@@ -614,6 +614,12 @@ export interface ThreeLiveAttributes {
   'exposure-max'?: number | string;
   /** Adaptive exposure speed (`0.1..10.0`, default: `1.5`). */
   'exposure-speed'?: number | string;
+  /** Physical time-of-day (`0..24`, `'dawn' | 'morning' | 'noon' | 'golden-hour' | 'dusk' | 'night' | 'off'`). */
+  'time-of-day'?: number | string;
+  /** Solar compass azimuth in degrees (`0..360`, default `145`). */
+  'sun-azimuth'?: number | string;
+  /** Daylight-dependent lamp switching mode (`'auto' | 'all-punctual' | 'on' | 'off'`, default `'auto'`). */
+  'daylight-lamps'?: 'auto' | 'all-punctual' | 'on' | 'off';
   /** Maximum devicePixelRatio cap for the backing canvas (0.25 to 4.0, default: 2.0). */
   'max-dpr'?: number | string;
   /** Equirectangular HDR/LDR environment map URL. */

@@ -168,6 +168,12 @@ export interface WebSceneRenderer {
     speed?: number;
   }): void;
   isAdaptiveExposureEnabled?(): boolean;
+  setTimeOfDay?(value: string | number | null): void;
+  getTimeOfDay?(): number | null;
+  setSunAzimuth?(deg: number): void;
+  getSunAzimuth?(): number;
+  setDaylightLamps?(mode: 'auto' | 'all-punctual' | 'on' | 'off'): void;
+  getDaylightLamps?(): 'auto' | 'all-punctual' | 'on' | 'off';
   setToneMapping(mode: ToneMappingMode | string): void;
   getToneMapping(): ToneMappingMode;
   setShadow(intensity: number, softness?: number): void;

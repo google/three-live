@@ -216,6 +216,15 @@ data class XRLazyFollowOptions(
   val snapOnStart: Boolean = true,
 )
 
+/** Normalized `userData.xr.lighting` options for daylight-dependent fixtures. */
+data class XRLightingTrait(
+  val role: String = "interior-lamp",
+  val duskThreshold: Double = 10.0,
+  val fadeWidth: Double = 12.0,
+  val emissivePeak: Double = 2.5,
+  val targetMesh: String? = null,
+)
+
 /**
  * Declarative spatial traits parsed from a compiled `.glb` node's `extras.xr` and
  * `extensions.ANDROID_xr_scenecore` metadata.
@@ -270,6 +279,8 @@ data class XRLiveNodeTraits(
   val collider: String? = null,
   /** Static/dynamic mobility classification (`"static"` or `"dynamic"`). */
   val mobility: String? = null,
+  /** Physical time-of-day & dusk lamp switching metadata (`userData.xr.lighting`). */
+  val lighting: XRLightingTrait? = null,
   val anchorPersist: XRAnchorPersistTrait? = null,
   val bloom: XRBloomTrait? = null,
   val outline: XROutlineTrait? = null,
@@ -1536,6 +1547,7 @@ object XRLiveSceneCoreHelper {
       boundsIgnore = xr["boundsIgnore"] == true || sc["boundsIgnore"] == true,
       collider = parseCollider(xr["collider"] ?: sc["collider"]),
       mobility = parseMobility(xr["mobility"] ?: sc["mobility"]),
+      lighting = parseLighting(xr["lighting"] ?: sc["lighting"]),
       anchorPersist = anchorPersist,
       bloom = parseBloom(xr["bloom"] ?: sc["bloom"]),
       outline = parseOutline(xr["outline"] ?: sc["outline"]),
@@ -1592,6 +1604,34 @@ object XRLiveSceneCoreHelper {
       return "dynamic"
     }
     return "static"
+  }
+
+  private fun parseLighting(raw: Any?): XRLightingTrait? {
+    val m = MiniJson.asMap(raw) ?: return null
+    val rawRole = (m["role"] as? String)?.trim()?.lowercase() ?: ""
+    val role =
+      when (rawRole) {
+        "interior-lamp", "exterior-lamp", "accent", "sun" -> rawRole
+        else -> "interior-lamp"
+      }
+    val defaultDusk =
+      when (role) {
+        "interior-lamp" -> 10.0
+        "exterior-lamp" -> 2.0
+        else -> 0.0
+      }
+    val duskThreshold = clampNum(m["duskThreshold"], -30.0, 45.0, defaultDusk)
+    val fadeWidth = clampNum(m["fadeWidth"], 0.5, 45.0, 12.0)
+    val emissivePeak = clampNum(m["emissivePeak"], 0.0, 20.0, 2.5)
+    val targetMesh =
+      (m["targetMesh"] as? String)?.takeIf { it.isNotEmpty() }?.take(256)
+    return XRLightingTrait(
+      role = role,
+      duskThreshold = duskThreshold,
+      fadeWidth = fadeWidth,
+      emissivePeak = emissivePeak,
+      targetMesh = targetMesh,
+    )
   }
 
   // ---------------------------------------------------------------------------------------------
