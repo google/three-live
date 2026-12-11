@@ -169,8 +169,16 @@ public final class WalkthroughController {
   private var glideActive = false
   private var glideStart = SIMD3<Double>.zero
   private var glideTarget = SIMD3<Double>.zero
+  private var glideStartYaw: Double = 0
+  private var glideTargetYaw: Double?
+  private var glideStartPitch: Double = 0
+  private var glideTargetPitch: Double?
   private var glideElapsed: Double = 0
   private var glideDuration: Double = 0.6
+
+  // Named camera bookmarks (synced from session.cameraBookmarks or set via setBookmarks)
+  private var bookmarks: [CameraBookmark] = []
+  public private(set) var activeBookmarkIndex: Int?
 
   // Moving-platform riding state
   private var supportingNodeIndex: Int = -1
@@ -183,6 +191,57 @@ public final class WalkthroughController {
     self.session = session
     self.config = config
     self.pose = WalkthroughPose(eyeHeight: config.eyeHeight)
+    if let s = session {
+      self.bookmarks = s.cameraBookmarks
+    }
+  }
+
+  public func getBookmarks() -> [CameraBookmark] { bookmarks }
+
+  public func setBookmarks(_ newBookmarks: [CameraBookmark]) {
+    bookmarks = Array(newBookmarks.prefix(64))
+    if let active = activeBookmarkIndex, active >= bookmarks.count {
+      activeBookmarkIndex = nil
+    }
+  }
+
+  /// Navigates to a named camera bookmark (case-insensitive). Returns `false` if not found.
+  @discardableResult
+  public func goToBookmark(named name: String, instant: Bool = false, duration: Double = 0.6) -> Bool {
+    let needle = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard let idx = bookmarks.firstIndex(where: { $0.name.lowercased() == needle }) else {
+      return false
+    }
+    return goToBookmark(at: idx, instant: instant, duration: duration)
+  }
+
+  /// Navigates to a camera bookmark by 0-based index. Returns `false` if out of range.
+  @discardableResult
+  public func goToBookmark(at index: Int, instant: Bool = false, duration: Double = 0.6) -> Bool {
+    guard index >= 0, index < bookmarks.count else { return false }
+    let bm = bookmarks[index]
+    activeBookmarkIndex = index
+    if instant {
+      teleportTo(
+        x: bm.position.x,
+        y: bm.position.y,
+        z: bm.position.z,
+        yawDeg: bm.yawDeg,
+        pitchDeg: bm.pitchDeg
+      )
+    } else {
+      glideStart = pose.position
+      glideTarget = bm.position
+      glideStartYaw = pose.yawDeg
+      glideTargetYaw = bm.yawDeg
+      glideStartPitch = pose.pitchDeg
+      glideTargetPitch = bm.pitchDeg
+      glideElapsed = 0
+      glideDuration = max(0.05, duration.isFinite ? duration : 0.6)
+      glideActive = true
+      floorRing.active = false
+    }
+    return true
   }
 
   public var walkFov: Double {
@@ -379,15 +438,26 @@ public final class WalkthroughController {
     let eyeAlpha = 1.0 - exp(-12.0 * clampedDt)
     pose.eyeHeight += (targetEye - pose.eyeHeight) * eyeAlpha
 
-    // 3. Tap-to-glide interpolation.
+    // 3. Tap-to-glide & bookmark transition interpolation.
     if glideActive {
       glideElapsed += clampedDt
       let t = min(1.0, glideElapsed / glideDuration)
       let ease = 1.0 - pow(1.0 - t, 3.0)
       pose.position = glideStart + (glideTarget - glideStart) * ease
+      if let ty = glideTargetYaw {
+        var delta = (ty - glideStartYaw).truncatingRemainder(dividingBy: 360.0)
+        if delta > 180.0 { delta -= 360.0 }
+        if delta < -180.0 { delta += 360.0 }
+        pose.yawDeg = glideStartYaw + delta * ease
+      }
+      if let tp = glideTargetPitch {
+        pose.pitchDeg = max(-85.0, min(85.0, glideStartPitch + (tp - glideStartPitch) * ease))
+      }
       floorRing.progress = t
       if t >= 1.0 {
         glideActive = false
+        glideTargetYaw = nil
+        glideTargetPitch = nil
         floorRing.active = false
       }
       checkAutoOpenDoors()
