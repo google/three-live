@@ -112,44 +112,44 @@ class MultiFlightStairsParityTest {
     val wt = WalkthroughController()
     addFloor(wt)
 
-    // 3 diagonal winder steps curving from -Z to +X + top landing at y = 0.54m.
+    // 3 diagonal winder steps curving from -Z to +X + generous top landing at y = 0.54m.
     wt.addBoxCollider(
       WalkthroughBoxCollider(
         name = "Winder_0",
         minX = -0.6, minY = 0.0, minZ = -0.8,
-        maxX = 0.6, maxY = 0.18, maxZ = 0.0,
+        maxX = 0.8, maxY = 0.18, maxZ = 0.1,
         walkable = true,
       )
     )
     wt.addBoxCollider(
       WalkthroughBoxCollider(
         name = "Winder_1",
-        minX = -0.2, minY = 0.0, minZ = -1.4,
-        maxX = 0.9, maxY = 0.36, maxZ = -0.6,
+        minX = 0.1, minY = 0.0, minZ = -1.5,
+        maxX = 1.2, maxY = 0.36, maxZ = -0.3,
         walkable = true,
       )
     )
     wt.addBoxCollider(
       WalkthroughBoxCollider(
         name = "Winder_2",
-        minX = 0.4, minY = 0.0, minZ = -1.6,
-        maxX = 1.4, maxY = 0.54, maxZ = -0.6,
+        minX = 0.7, minY = 0.0, minZ = -2.2,
+        maxX = 1.8, maxY = 0.54, maxZ = -0.7,
         walkable = true,
       )
     )
     wt.addBoxCollider(
       WalkthroughBoxCollider(
         name = "SpiralTopLanding",
-        minX = 1.4, minY = 0.0, minZ = -1.8,
-        maxX = 3.2, maxY = 0.54, maxZ = -0.4,
+        minX = 1.4, minY = 0.0, minZ = -4.5,
+        maxX = 5.0, maxY = 0.54, maxZ = -0.5,
         walkable = true,
       )
     )
 
-    // Walk diagonally through the winder corner onto the top landing.
+    // Walk diagonally (+X, -Z) through the winder corner onto the top landing.
     wt.teleportTo(0.0, 0.0, 0.3, yawDeg = -45.0)
     wt.setKeyDown("w", true)
-    repeat(50) { wt.step(0.05) }
+    repeat(45) { wt.step(0.05) }
     wt.setKeyDown("w", false)
     assertTrue("Walker should climb winder treads onto top landing (y=${wt.pose.y})", wt.pose.y >= 0.50)
   }

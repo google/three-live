@@ -98,11 +98,11 @@ final class MultiFlightStairsParityTests: XCTestCase {
       XRLiveRuntimeSession(glbData: glb),
       "XRLiveRuntimeSession should load compiled N1 stairs GLB"
     )
-    let names = Set(session.sceneGraph.nodes.compactMap(\.name))
-    XCTAssertTrue(names.contains("MultiFlightStair"))
-    XCTAssertTrue(names.contains("WinderLStair"))
-    XCTAssertTrue(names.contains("WinderUStair"))
-    XCTAssertTrue(names.contains("SpiralTopLandingStair"))
+    session.start()
+    XCTAssertNotNil(session.nodeIndex(named: "MultiFlightStair"), "MultiFlightStair node missing")
+    XCTAssertNotNil(session.nodeIndex(named: "WinderLStair"), "WinderLStair node missing")
+    XCTAssertNotNil(session.nodeIndex(named: "WinderUStair"), "WinderUStair node missing")
+    XCTAssertNotNil(session.nodeIndex(named: "SpiralTopLandingStair"), "SpiralTopLandingStair node missing")
   }
 
   func testWalkthroughClimbsMultiFlightAndWinderStairs() {
@@ -161,14 +161,14 @@ final class MultiFlightStairsParityTests: XCTestCase {
     )
 
     // Walk up Flight 1 along -Z onto MidLanding.
-    wt.teleportTo(SIMD3<Double>(0, 0, 0.4), yawDeg: 0)
+    wt.teleportTo(x: 0, y: 0, z: 0.4, yawDeg: 0)
     wt.setKeyDown("w", true)
     for _ in 0..<45 { wt.step(dt: 0.05) }
     wt.setKeyDown("w", false)
     XCTAssertGreaterThanOrEqual(wt.pose.position.y, 0.50, "Walker should reach MidLanding")
 
     // Turn 90° right (-90° yaw -> +X) and climb Flight 2 onto TopLanding.
-    wt.teleportTo(SIMD3<Double>(0.2, 0.54, -2.1), yawDeg: -90)
+    wt.teleportTo(x: 0.2, y: 0.54, z: -2.1, yawDeg: -90)
     wt.setKeyDown("w", true)
     for _ in 0..<60 { wt.step(dt: 0.05) }
     wt.setKeyDown("w", false)
