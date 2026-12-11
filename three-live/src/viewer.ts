@@ -19,6 +19,19 @@
  * Ideal for desktop web, product catalogs, dashboards, and zero-AR applications.
  */
 
+import {ThreeJsView} from './three-js-view';
+import {ThreeLiveElement} from './three-live-element';
+
+const createThreeJsRenderer = (
+  container: HTMLElement,
+  canvas: HTMLCanvasElement,
+  opts: any,
+) => new ThreeJsView(container, canvas, opts);
+ThreeLiveElement.registerRenderer('auto', createThreeJsRenderer);
+ThreeLiveElement.registerRenderer('threejs', createThreeJsRenderer);
+ThreeLiveElement.registerRenderer('webgpu', createThreeJsRenderer);
+ThreeLiveElement.registerRenderer('webgl2', createThreeJsRenderer);
+
 export {
   CAPABILITIES_ALL,
   CAPABILITIES_NONE,
@@ -47,9 +60,9 @@ export {
 } from './three-live-element';
 
 export {
-  ThreeView,
   toGLBData,
   type CameraDetail,
   type GLBData,
   type HitDetail,
-} from './three-view';
+} from './glb-utils';
+export {ThreeJsView, ThreeJsView as ThreeView} from './three-js-view';

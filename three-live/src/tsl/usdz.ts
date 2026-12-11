@@ -20,7 +20,20 @@
  * Quick Look USDZ `UsdShade` + MaterialX (`ND_*`) `NodeGraph` Compiler.
  */
 
-import {fmtShaderFloat} from './glsl';
+export function fmtShaderFloat(n: number): string {
+  if (!Number.isFinite(n) || n === 0) return '0.0';
+  const f = Math.fround(n);
+  const abs = Math.abs(f);
+  if (abs >= 1e-4 && abs < 1e6) {
+    const fixed = Number(f.toPrecision(7)).toString();
+    return fixed.includes('.') ? fixed : `${fixed}.0`;
+  }
+  const parts = f.toExponential(6).split('e');
+  const cleanMant = parts[0]
+    .replace(/(\.\d*?[1-9])0+$/, '$1')
+    .replace(/\.0+$/, '.0');
+  return `${cleanMant}e${parts[1]}`;
+}
 import {
   TSL_TIME_PERIOD_SEC,
   tslTypeArity,

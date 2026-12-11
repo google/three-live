@@ -155,13 +155,17 @@ function buildTarget(options) {
   options.define = { ...DEFAULT_DEFINES, ...(options.define || {}) };
   const threePkgDir = path.join(ROOT_DIR, 'node_modules/three');
   const threeHeadlessPath = path.join(THREE_LIVE_DIR, 'src/three-headless.ts');
+  const threeFullPath = path.join(THREE_LIVE_DIR, 'src/three-full.ts');
   const threeSrcDir = process.env.THREE_SRC_DIR
     ? path.resolve(process.env.THREE_SRC_DIR)
     : path.join(threePkgDir, 'src');
   const threeExamplesDir = path.join(threePkgDir, 'examples');
+  const entryPath = options.entryPoints && options.entryPoints[0] ? String(options.entryPoints[0]) : '';
+  const isHeadlessOnly =
+    /compiler-bundle\.ts$|three-author\.ts$|three-convert\.ts$|three-headless\.ts$|three-sandbox-wrappers\.ts$|three-diagnostics\.ts$|three_headless_compat_test\.ts$|\/kit-/.test(entryPath);
   if (fs.existsSync(threeSrcDir)) {
     options.alias = {
-      'three': threeHeadlessPath,
+      'three': isHeadlessOnly ? threeHeadlessPath : threeFullPath,
       'three/src': threeSrcDir,
       ...(fs.existsSync(threeExamplesDir)
         ? {'three/examples': threeExamplesDir}
@@ -798,22 +802,6 @@ function buildThreeLive() {
     outfile: path.join(tlDist, 'three-live-animation.min.js'),
   });
 
-  // 11b. three-live-webgpu (ESM, CJS, IIFE min): opt-in WebGPU GPURenderBundle
-  // + storage-buffer scene accelerator for multi-thousand-part CAD & glTF
-  for (const [format, ext] of [
-           ['esm', 'js'], ['cjs', 'cjs'], ['iife', 'min.js']]) {
-    buildTarget({
-      entryPoints: [path.join(THREE_LIVE_DIR, 'src/webgpu.ts')],
-      bundle: true,
-      format,
-      ...(format === 'iife' ? {globalName: 'ThreeLiveWebGPU'} : {}),
-      minify: true,
-      target: 'es2020',
-      define: {'IS_DEV': 'false'},
-      outfile: path.join(tlDist, `three-live-webgpu.${ext}`),
-    });
-  }
-
   // 11c. three-live-tsl (ESM, CJS, IIFE min): opt-in Loop-Free THREE.TSL &
   // MeshStandardNodeMaterial compiler across WebGL2, WebGPU, and USDZ
   for (const [format, ext] of [
@@ -1082,9 +1070,6 @@ function buildThreeLive() {
       path.join(tlDist, 'three-live-section.min.js'),
       path.join(DIST_DIR, 'three-live-section.min.js'));
   fs.copyFileSync(
-      path.join(tlDist, 'three-live-webgpu.min.js'),
-      path.join(DIST_DIR, 'three-live-webgpu.min.js'));
-  fs.copyFileSync(
       path.join(tlDist, 'three-live-tsl.min.js'),
       path.join(DIST_DIR, 'three-live-tsl.min.js'));
   fs.copyFileSync(
@@ -1114,9 +1099,6 @@ function buildThreeLive() {
       path.join(tlDist, 'three-live-animation.min.js'),
       path.join(THREE_LIVE_DIR, 'examples/three-live-animation.min.js'));
   fs.copyFileSync(
-      path.join(tlDist, 'three-live-webgpu.min.js'),
-      path.join(THREE_LIVE_DIR, 'examples/three-live-webgpu.min.js'));
-  fs.copyFileSync(
       path.join(tlDist, 'three-live-tsl.min.js'),
       path.join(THREE_LIVE_DIR, 'examples/three-live-tsl.min.js'));
   fs.copyFileSync(
@@ -1145,9 +1127,6 @@ function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-animation.min.js'),
       path.join(ROOT_DIR, 'examples/three/three-live-animation.min.js'));
-  fs.copyFileSync(
-      path.join(tlDist, 'three-live-webgpu.min.js'),
-      path.join(ROOT_DIR, 'examples/three/three-live-webgpu.min.js'));
   fs.copyFileSync(
       path.join(tlDist, 'three-live-tsl.min.js'),
       path.join(ROOT_DIR, 'examples/three/three-live-tsl.min.js'));
@@ -1422,9 +1401,6 @@ function buildXRLive() {
         path.join(DIST_DIR, 'three-live-animation.min.js'),
         path.join(xrExampleDir, 'three-live-animation.min.js'));
     fs.copyFileSync(
-        path.join(DIST_DIR, 'three-live-webgpu.min.js'),
-        path.join(xrExampleDir, 'three-live-webgpu.min.js'));
-    fs.copyFileSync(
         path.join(DIST_DIR, 'three-live-tsl.min.js'),
         path.join(xrExampleDir, 'three-live-tsl.min.js'));
     fs.copyFileSync(
@@ -1477,9 +1453,9 @@ function reportSizes() {
   console.log('Asset                                      Raw Size     Gzip Size     Budget');
   console.log('------------------------------------------------------------------------------');
   const files = [
-    {name: 'three-live-viewer.min.js', budgetKb: '40'},
-    {name: 'three-live.min.js', budgetKb: '180'},
-    {name: 'three-live-studio.min.js', budgetKb: '42'},
+    {name: 'three-live-viewer.min.js', budgetKb: '245'},
+    {name: 'three-live.min.js', budgetKb: '295'},
+    {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '18'},
     {name: 'three-live-kit-architecture.min.js', budgetKb: '30'},
@@ -1496,17 +1472,16 @@ function reportSizes() {
     {name: 'three-live-lighting.min.js', budgetKb: '18'},
     {name: 'three-live-layers.min.js', budgetKb: '4'},
     {name: 'three-live-section.min.js', budgetKb: '4'},
-    {name: 'three-live-webgpu.min.js', budgetKb: '27'},
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
-    {name: 'three-live-full.min.js', budgetKb: '348'},
+    {name: 'three-live-full.min.js', budgetKb: '430'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '390'},
     {name: 'xr-live-viewer.min.js', budgetKb: '67'},
-    {name: 'xr-live.min.js', budgetKb: '192'},
+    {name: 'xr-live.min.js', budgetKb: '310'},
     {name: 'xr-live-sensors.min.js', budgetKb: '10'},
     {name: 'xr-live-spatial.min.js', budgetKb: '68'},
     {name: 'xr-live-sim.min.js', budgetKb: '30'},
     {name: 'xr-live-webgpu.min.js', budgetKb: '13'},
-    {name: 'xr-live-full.min.js', budgetKb: '460'},
+    {name: 'xr-live-full.min.js', budgetKb: '550'},
   ];
   const failures = [];
   for (const f of files) {

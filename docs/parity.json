@@ -372,7 +372,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/high_res_tuning_test.ts"
+          "test": "three-live/tests/web_renderer_conformance_test.ts"
         },
         "ios": {
           "status": "supported",
@@ -731,7 +731,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/shadow_maps_test.ts"
+          "test": "three-live/tests/web_renderer_conformance_test.ts"
         },
         "ios": {
           "status": "supported",
@@ -750,7 +750,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/lighting_test.ts"
+          "test": "three-live/tests/web_renderer_conformance_test.ts"
         },
         "ios": {
           "status": "supported",
@@ -769,7 +769,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/lighting_test.ts"
+          "test": "three-live/tests/web_renderer_conformance_test.ts"
         },
         "ios": {
           "status": "supported",
@@ -788,7 +788,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/lighting_test.ts"
+          "test": "three-live/tests/web_renderer_conformance_test.ts"
         },
         "ios": {
           "status": "supported",
@@ -807,7 +807,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/lighting_test.ts"
+          "test": "three-live/tests/web_renderer_conformance_test.ts"
         },
         "ios": {
           "status": "supported",
@@ -1223,7 +1223,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/lighting_test.ts"
+          "test": "three-live/tests/web_renderer_conformance_test.ts"
         },
         "ios": {
           "status": "supported",
@@ -1280,7 +1280,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/three_webgpu_test.ts"
+          "test": "three-live/tests/web_renderer_conformance_test.ts"
         },
         "ios": {
           "status": "gap"
@@ -1297,7 +1297,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/tsl_codegen_test.ts"
+          "test": "three-live/tests/web_renderer_conformance_test.ts"
         },
         "ios": {
           "status": "supported",
@@ -1449,7 +1449,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/three_webgpu_test.ts"
+          "test": "three-live/tests/web_renderer_conformance_test.ts"
         },
         "ios": {
           "status": "gap"

@@ -18,9 +18,8 @@
  * and custom element (ThreeLiveElement) without three-author.
  */
 
-import {registerPlugin} from './plugin';
-import {contactShadowPlugin} from './plugins/shadows';
 import {authorScriptRunner, THREE} from './three-author';
+import {ThreeJsView} from './three-js-view';
 import {ThreeLiveElement} from './three-live-element';
 import {
   activateAR,
@@ -33,10 +32,20 @@ import {
   type ARCapabilities,
 } from './three-xr';
 
-// Automatically register AR provider, core contact shadows, and Three.js script runner for the default bundle
+// Register upstream Three.js renderer (WebGPURenderer with auto WebGL2 fallback on r171+)
+const createThreeJsRenderer = (
+  container: HTMLElement,
+  canvas: HTMLCanvasElement,
+  opts: any,
+) => new ThreeJsView(container, canvas, opts);
+ThreeLiveElement.registerRenderer('auto', createThreeJsRenderer);
+ThreeLiveElement.registerRenderer('threejs', createThreeJsRenderer);
+ThreeLiveElement.registerRenderer('webgpu', createThreeJsRenderer);
+ThreeLiveElement.registerRenderer('webgl2', createThreeJsRenderer);
+
+// Automatically register AR provider and Three.js script runner for the default bundle
 ThreeLiveElement.registerAR({activateAR, createUSDZBlob});
 ThreeLiveElement.registerScriptRunner(authorScriptRunner);
-registerPlugin(contactShadowPlugin);
 
 export {
   CAPABILITIES_ALL,
@@ -67,13 +76,13 @@ export {
 } from './three-live-element';
 export {
   evaluateToneMapping,
-  ThreeView,
   toGLBData,
   type CameraDetail,
   type GLBData,
   type HitDetail,
   type ToneMappingMode,
-} from './three-view';
+} from './glb-utils';
+export {ThreeJsView, ThreeJsView as ThreeView} from './three-js-view';
 export {
   activateAR,
   createUSDZBlob,

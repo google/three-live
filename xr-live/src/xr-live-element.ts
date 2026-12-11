@@ -73,6 +73,7 @@ export type XRProfile = 'quest3' | 'android-xr' | 'visionos' | 'auto';
  * `<xr-live>` Custom Element — extends ThreeLiveElement with full Spatial Computing capabilities.
  */
 export class XRLiveElement extends ThreeLiveElement {
+  protected override defaultRendererName = 'legacy-webgl2';
   public static registerExtras(provider: XRExtrasProvider): void {
     registerXRExtras(provider);
   }

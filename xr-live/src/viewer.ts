@@ -50,14 +50,14 @@ export {
   resolveHostCapabilities,
   sanitizeDiagnosticUrl,
   ThreeLiveElement,
-  ThreeView,
   type CapabilityDeniedDetail,
   type ThreeLiveCapabilities,
   type ThreeLiveCapabilitiesInit,
   type ThreeLiveCapabilitiesInput,
   type ThreeLiveCapabilityName,
   type ThreeLiveNetworkPolicy,
-} from '../../three-live/src/viewer';
+} from '../../three-live/src/three-live-element';
+export {ThreeView} from '../../three-live/src/three-view';
 export * from './xr-input';
 export * from './xr-mobile-bridge';
 export * from './xr-spatial-slot';

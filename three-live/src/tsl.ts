@@ -16,19 +16,14 @@
  */
 
 /**
- * @fileoverview Entry point for `three-live-tsl.min.js` (`three-live/tsl`):
- * opt-in Loop-Free `THREE.TSL` & `MeshStandardNodeMaterial` add-on across
- * WebGL2, WebGPU `GPURenderBundle`, and USDZ `UsdShade` / MaterialX.
+ * @fileoverview Entry point for `three-live-tsl.min.js` (`three-live/tsl`).
+ *
+ * WebGL2 & WebGPU shader compilation is now handled natively by upstream
+ * Three.js (`three/tsl` + `WebGPURenderer`). This module retains the portable
+ * TSL IR validator and USDZ `UsdShade` / MaterialX lowering (`tsl/usdz.ts`).
  */
 
-import {registerPlugin} from './plugin';
-import {tslPlugin} from './plugins/tsl';
-
-registerPlugin(tslPlugin);
-
-export {setMaterialUniform, tslPlugin} from './plugins/tsl';
 export {installTslExtension, type TSLNodeLike} from './tsl/author';
-export {compileTslToGlsl, fmtShaderFloat} from './tsl/glsl';
 export {
   MAX_TSL_NODES,
   MAX_TSL_UNIFORMS,
@@ -53,4 +48,3 @@ export {
   type ValidatedTslUniformSlot,
 } from './tsl/ir';
 export {serializeTslToUsda, type CompiledTslUsda} from './tsl/usdz';
-export {compileTslToWgsl, TSL_WGSL_UNIFORM_BYTES} from './tsl/wgsl';
