@@ -775,5 +775,214 @@ assert(
   );
 }
 
+// 8. PR 2: Complete cabinetry door styles, hardware types, corners, runs, countertops & interactive rigs
+{
+  // All 11 door styles watertight audit
+  const doorStyles = [
+    'slab',
+    'shaker',
+    'slim-shaker',
+    'recessed',
+    'raised-panel',
+    'beveled',
+    'beadboard',
+    'fluted',
+    'louvered',
+    'glass',
+    'j-pull',
+    'gola',
+  ] as const;
+  for (const ds of doorStyles) {
+    const g = new Interior.CabinetGeometry({
+      width: 0.75,
+      doorStyle: ds,
+      hardware: ds === 'gola' ? 'none' : 'bar',
+      mullions: ds === 'glass' ? {cols: 2, rows: 3} : undefined,
+    });
+    auditGeometry(g, `CabinetGeometry doorStyle=${ds}`);
+    if (ds === 'glass') {
+      assert(
+        g.userData.materialSlots.includes('glass'),
+        'Glass-front CabinetGeometry emits semantic glass material slot',
+      );
+    }
+  }
+
+  // All 10 hardware styles watertight audit
+  const hwStyles = [
+    'none',
+    'push-to-open',
+    'integrated-j',
+    'gola-channel',
+    'knob',
+    'bar',
+    'edge',
+    'cup',
+    'recessed',
+    'ring',
+  ] as const;
+  for (const hw of hwStyles) {
+    auditGeometry(
+      new Interior.CabinetGeometry({
+        width: 0.8,
+        doorStyle: 'slab',
+        hardware: hw,
+        knobShape: hw === 'knob' ? 't-knob' : undefined,
+        barProfile: hw === 'bar' ? 'round' : undefined,
+      }),
+      `CabinetGeometry hardware=${hw}`,
+    );
+  }
+  auditGeometry(
+    new Interior.CabinetGeometry({
+      width: 0.8,
+      doorStyle: 'shaker',
+      doorHardware: 'knob',
+      drawerHardware: 'cup',
+      knobShape: 'square',
+      construction: 'face-frame',
+      overlay: 'inset',
+      baseStyle: 'tapered-legs',
+      endPanels: 'both',
+      crownMolding: {profile: 'stepped'},
+      lightRail: true,
+    }),
+    'CabinetGeometry (face-frame inset + tapered legs + mixed door/drawer hardware + trim)',
+  );
+
+  // Special cabinet formats: corners, sink-base apron, appliance-tall, bridge, floating, open-shelf, split rows, double-sided island
+  auditGeometry(
+    new Interior.CabinetGeometry({type: 'corner-diagonal', armWidthX: 0.91, countertop: true}),
+    'CabinetGeometry (45° corner-diagonal + pentagonal countertop)',
+  );
+  auditGeometry(
+    new Interior.CabinetGeometry({type: 'corner-l', armWidthX: 0.91, doorStyle: 'slim-shaker', countertop: true}),
+    'CabinetGeometry (90° corner-l + L-countertop)',
+  );
+  auditGeometry(
+    new Interior.CabinetGeometry({type: 'corner-blind', width: 1.05, blindSide: 'left', doorStyle: 'slab'}),
+    'CabinetGeometry (corner-blind)',
+  );
+  auditGeometry(
+    new Interior.CabinetGeometry({type: 'sink-base', width: 0.91, apronCutoutHeight: 0.22}),
+    'CabinetGeometry (sink-base with farmhouse apron cutout)',
+  );
+  auditGeometry(
+    new Interior.CabinetGeometry({type: 'appliance-tall', width: 0.76, doorStyle: 'fluted'}),
+    'CabinetGeometry (appliance-tall oven tower)',
+  );
+  auditGeometry(
+    new Interior.CabinetGeometry({type: 'bridge', width: 0.91, fronts: [{type: 'doors', liftUp: true}]}),
+    'CabinetGeometry (bridge lift-up upper)',
+  );
+  auditGeometry(
+    new Interior.CabinetGeometry({type: 'floating', width: 1.4, doorStyle: 'fluted', hardware: 'push-to-open'}),
+    'CabinetGeometry (floating fluted credenza)',
+  );
+  auditGeometry(
+    new Interior.CabinetGeometry({type: 'open-shelf', width: 0.9, height: 1.8, fronts: [{type: 'open', shelves: 4, dividers: 2}]}),
+    'CabinetGeometry (open-shelf bookcase with dividers)',
+  );
+  auditGeometry(
+    new Interior.CabinetGeometry({
+      type: 'island',
+      width: 2.2,
+      doorStyle: 'slab',
+      hardware: 'edge',
+      fronts: [
+        {type: 'split', height: 0.16, columns: [{type: 'drawer'}, {type: 'drawer'}]},
+        {type: 'doors', count: 4},
+      ],
+      backPanelStyle: 'fluted',
+      countertop: {waterfall: 'both', edgeProfile: 'mitered-apron', thickness: 0.05},
+    }),
+    'CabinetGeometry (double-sided split-row island + waterfall mitered countertop)',
+  );
+
+  // Shorthand drawers/doors compatibility (used by semantic-document & mobile parity)
+  const shorthandCab = new Interior.CabinetGeometry({width: 0.8, drawers: 2, doors: 2});
+  auditGeometry(shorthandCab, 'CabinetGeometry (shorthand drawers=2 doors=2)');
+
+  // Standalone CountertopGeometry with all edge profiles & rounded-rect cutout
+  for (const edgeProfile of ['square', 'eased', 'beveled', 'bullnose', 'half-bullnose', 'ogee', 'mitered-apron'] as const) {
+    auditGeometry(
+      new Interior.CountertopGeometry({
+        width: 2.2,
+        depth: 0.95,
+        edgeProfile,
+        waterfall: edgeProfile === 'mitered-apron' ? 'both' : 'none',
+        backsplashHeight: edgeProfile === 'square' ? 0.12 : 0,
+        sideSplash: edgeProfile === 'square' ? 'left' : 'none',
+        separateBacksplash: edgeProfile === 'square',
+        cutouts: [{x: 0, z: 0.02, width: 0.72, depth: 0.44, shape: 'rounded-rect', cornerRadius: 0.03}],
+      }),
+      `CountertopGeometry (edgeProfile=${edgeProfile} + rounded-rect cutout)`,
+    );
+  }
+
+  // CabinetRunGeometry with dishwasher gap, range splitCountertop gap, filler, end-panel & L-shape leg
+  const runWithGaps = new Interior.CabinetRunGeometry({
+    doorStyle: 'slim-shaker',
+    hardware: 'bar',
+    modules: [
+      {kind: 'end-panel', width: 0.02},
+      {kind: 'filler', width: 0.05},
+      {width: 0.60, fronts: [{type: 'drawer', height: 0.16}, {type: 'drawer', height: 0.28}, {type: 'drawer'}]},
+      {kind: 'gap', width: 0.61}, // dishwasher niche under continuous counter
+      {type: 'sink-base', width: 0.91},
+      {kind: 'gap', width: 0.76, splitCountertop: true}, // freestanding range split
+      {width: 0.60, fronts: [{type: 'pull-out'}]},
+    ],
+    legs: [
+      {
+        turn: 'left',
+        modules: [{width: 0.90, fronts: [{type: 'drawer', height: 0.16}, {type: 'doors', count: 2}]}],
+      },
+    ],
+    countertop: {backsplashHeight: 0.12, waterfall: 'left'},
+  });
+  auditGeometry(runWithGaps, 'CabinetRunGeometry (gaps + splitCountertop + filler + end-panel + L-leg)');
+
+  // Interactive lift-up upper cabinet & createCabinetRunGroup
+  const liftCab = Interior.createCabinetGroup(
+    {
+      name: 'LiftUpper',
+      type: 'upper',
+      width: 0.9,
+      doorStyle: 'glass',
+      mullions: {cols: 2, rows: 1},
+      hardware: 'push-to-open',
+      fronts: [{type: 'doors', liftUp: true}],
+      interiorShelves: 1,
+      duration: 0.2,
+    },
+    {cabinet_box: 'white-oak', cabinet_front: 'matte-black', glass: 'reeded-glass'},
+  );
+  const runRig = Interior.createCabinetRunGroup(
+    {
+      name: 'ModernKitchenRun',
+      doorStyle: 'j-pull',
+      hardware: 'none',
+      modules: [
+        {width: 0.6, fronts: [{type: 'drawer', height: 0.16}, {type: 'drawer'}]},
+        {kind: 'gap', width: 0.61},
+        {width: 0.8, fronts: [{type: 'doors', count: 2}]},
+      ],
+      countertop: {waterfall: 'both', thickness: 0.04},
+      duration: 0.2,
+    },
+    {cabinet_box: 'white-oak', cabinet_front: 'matte-white', countertop: 'honed-marble'},
+  );
+  assert(
+    Boolean(liftCab.userData?.cabinet?.fronts?.[0]?.kind === 'lift-door') &&
+      runRig.children.length >= 3,
+    'createCabinetGroup supports lift-up horizontal upper doors and createCabinetRunGroup builds interactive runs',
+  );
+  const pr2Scene = new Scene();
+  pr2Scene.add(liftCab, runRig);
+  const pr2Glb = sceneToGLB(pr2Scene);
+  assert(pr2Glb.byteLength > 2000, `PR 2 interactive rigs compile to GLB (${pr2Glb.byteLength} bytes)`);
+}
+
 console.log(`\n🏆 kit-interior Audit Results: ${passed} Passed, ${failed} Failed.`);
 if (failed > 0) process.exit(1);
