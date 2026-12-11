@@ -13,15 +13,13 @@ Source of truth: [`docs/parity.json`](parity.json) (165 tracked features across 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
 | Web | 165 | 0 | 0 |
-| iOS / visionOS | 135 | 8 | 22 |
-| Android | 135 | 8 | 22 |
+| iOS / visionOS | 136 | 7 | 22 |
+| Android | 136 | 7 | 22 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
 | Key (`feature.platform`) | Closing Step | Reason |
 | :--- | :---: | :--- |
-| `runtime:camera-bookmarks.android` | P4 | Exported to GLB scene.extras.bookmarks; no native Android reader, goToBookmark, or bookmark bar yet. |
-| `runtime:camera-bookmarks.ios` | P4 | Exported to GLB scene.extras.bookmarks; no native iOS reader, goToBookmark, or bookmark bar yet. |
 | `attr:ambient-occlusion.android` | P5 | Confirm and test ambient-occlusion="gtao" runtime behavior on RealityKit and Filament. |
 | `attr:ambient-occlusion.ios` | P5 | Confirm and test ambient-occlusion="gtao" runtime behavior on RealityKit and Filament. |
 | `attr:max-dpr.android` | P5 | Needs a native render-scale equivalent on iOS and Android (or verified permanent exception). |

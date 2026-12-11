@@ -142,8 +142,19 @@ constructor(
   private var glideTargetX = 0.0
   private var glideTargetY = 0.0
   private var glideTargetZ = 0.0
+  private var glideStartYaw = 0.0
+  private var glideTargetYaw: Double? = null
+  private var glideStartPitch = 0.0
+  private var glideTargetPitch: Double? = null
   private var glideElapsed = 0.0
   private var glideDuration = 0.6
+
+  // Named camera bookmarks (synced from session.cameraBookmarks or set via setBookmarks)
+  private var bookmarks: List<XRLiveRuntimeSession.CameraBookmark> =
+    session?.cameraBookmarks ?: emptyList()
+
+  var activeBookmarkIndex: Int? = null
+    private set
 
   // Moving-platform riding state
   private var supportingNodeIndex = -1
@@ -151,6 +162,52 @@ constructor(
 
   // Auto-open doors state
   private val openedDoors = HashSet<Int>()
+
+  fun getBookmarks(): List<XRLiveRuntimeSession.CameraBookmark> = bookmarks
+
+  fun setBookmarks(newBookmarks: List<XRLiveRuntimeSession.CameraBookmark>) {
+    bookmarks = newBookmarks.take(64)
+    val active = activeBookmarkIndex
+    if (active != null && active >= bookmarks.size) {
+      activeBookmarkIndex = null
+    }
+  }
+
+  /** Navigates to a named camera bookmark (case-insensitive). Returns `false` if not found. */
+  @JvmOverloads
+  fun goToBookmark(name: String, instant: Boolean = false, duration: Double = 0.6): Boolean {
+    val needle = name.trim().lowercase(Locale.US)
+    val idx = bookmarks.indexOfFirst { it.name.lowercase(Locale.US) == needle }
+    if (idx < 0) return false
+    return goToBookmark(idx, instant, duration)
+  }
+
+  /** Navigates to a camera bookmark by 0-based index. Returns `false` if out of range. */
+  @JvmOverloads
+  fun goToBookmark(index: Int, instant: Boolean = false, duration: Double = 0.6): Boolean {
+    if (index !in bookmarks.indices) return false
+    val bm = bookmarks[index]
+    activeBookmarkIndex = index
+    if (instant) {
+      teleportTo(bm.x, bm.y, bm.z, bm.yawDeg, bm.pitchDeg)
+    } else {
+      glideStartX = pose.x
+      glideStartY = pose.y
+      glideStartZ = pose.z
+      glideTargetX = bm.x
+      glideTargetY = bm.y
+      glideTargetZ = bm.z
+      glideStartYaw = pose.yawDeg
+      glideTargetYaw = bm.yawDeg
+      glideStartPitch = pose.pitchDeg
+      glideTargetPitch = bm.pitchDeg
+      glideElapsed = 0.0
+      glideDuration = max(0.05, if (duration.isFinite()) duration else 0.6)
+      glideActive = true
+      floorRing.active = false
+    }
+    return true
+  }
 
   var walkFov: Double
     get() = config.walkFov
@@ -361,7 +418,7 @@ constructor(
     val eyeAlpha = 1.0 - exp(-12.0 * clampedDt)
     pose.eyeHeight += (targetEye - pose.eyeHeight) * eyeAlpha
 
-    // 3. Tap-to-glide interpolation.
+    // 3. Tap-to-glide & bookmark transition interpolation.
     if (glideActive) {
       glideElapsed += clampedDt
       val t = min(1.0, glideElapsed / glideDuration)
@@ -369,9 +426,22 @@ constructor(
       pose.x = glideStartX + (glideTargetX - glideStartX) * ease
       pose.y = glideStartY + (glideTargetY - glideStartY) * ease
       pose.z = glideStartZ + (glideTargetZ - glideStartZ) * ease
+      val ty = glideTargetYaw
+      if (ty != null) {
+        var delta = (ty - glideStartYaw) % 360.0
+        if (delta > 180.0) delta -= 360.0
+        if (delta < -180.0) delta += 360.0
+        pose.yawDeg = glideStartYaw + delta * ease
+      }
+      val tp = glideTargetPitch
+      if (tp != null) {
+        pose.pitchDeg = max(-85.0, min(85.0, glideStartPitch + (tp - glideStartPitch) * ease))
+      }
       floorRing.progress = t
       if (t >= 1.0) {
         glideActive = false
+        glideTargetYaw = null
+        glideTargetPitch = null
         floorRing.active = false
       }
       checkAutoOpenDoors()

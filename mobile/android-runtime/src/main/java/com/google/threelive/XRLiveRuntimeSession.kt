@@ -97,6 +97,16 @@ class XRLiveRuntimeSession(gltfJson: String) {
   /** Snapshot of a node's local transform. */
   class NodeTransform(val translation: FloatArray, val rotation: FloatArray, val scale: FloatArray)
 
+  /** Named camera bookmark parsed from glTF `scenes[i].extras.bookmarks`. */
+  data class CameraBookmark(
+    val name: String,
+    val x: Double,
+    val y: Double,
+    val z: Double,
+    val yawDeg: Double? = null,
+    val pitchDeg: Double? = null,
+  )
+
   /** State-change receiver; may be replaced at any time. */
   var listener: Listener? = null
 
@@ -158,6 +168,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val meshNames: Array<String?>
   private val firstNodeByName = HashMap<String, Int>()
   private val animationNames: Array<String?>
+
+  /** Named camera bookmarks parsed from `scenes[scene].extras.bookmarks`. */
+  val cameraBookmarks: List<CameraBookmark>
 
   private val baseColor: DoubleArray
   private val emissive: DoubleArray
@@ -329,6 +342,34 @@ class XRLiveRuntimeSession(gltfJson: String) {
       parsedVariants.add(if (!vName.isNullOrEmpty()) vName else "Variant_$i")
     }
     availableVariants = parsedVariants
+
+    val parsedBookmarks = ArrayList<CameraBookmark>()
+    val rawScenes = MiniJson.asList(root["scenes"])
+    if (!rawScenes.isNullOrEmpty()) {
+      val sceneIdx = intIndex(root["scene"]).let { if (it in rawScenes.indices) it else 0 }
+      val sceneObj = MiniJson.asMap(rawScenes[sceneIdx])
+      val sceneExtras = MiniJson.asMap(sceneObj?.get("extras"))
+      val rawBookmarks = MiniJson.asList(sceneExtras?.get("bookmarks")) ?: emptyList()
+      for (raw in rawBookmarks.take(64)) {
+        val bm = MiniJson.asMap(raw) ?: continue
+        val bmName = (bm["name"] as? String)?.trim()
+        if (bmName.isNullOrEmpty()) continue
+        val pos = MiniJson.asList(bm["position"]) ?: continue
+        if (pos.size < 3) continue
+        val px = (pos[0] as? Number)?.toDouble() ?: continue
+        val py = (pos[1] as? Number)?.toDouble() ?: continue
+        val pz = (pos[2] as? Number)?.toDouble() ?: continue
+        if (!px.isFinite() || !py.isFinite() || !pz.isFinite()) continue
+        val rawYaw = (bm["yawDeg"] as? Number)?.toDouble() ?: (bm["yaw"] as? Number)?.toDouble()
+        val rawPitch =
+          (bm["pitchDeg"] as? Number)?.toDouble() ?: (bm["pitch"] as? Number)?.toDouble()
+        val yaw = if (rawYaw != null && rawYaw.isFinite()) rawYaw else null
+        val pitch =
+          if (rawPitch != null && rawPitch.isFinite()) rawPitch.coerceIn(-85.0, 85.0) else null
+        parsedBookmarks.add(CameraBookmark(bmName, px, py, pz, yaw, pitch))
+      }
+    }
+    cameraBookmarks = parsedBookmarks
 
     val rawMeshesList = MiniJson.asList(root["meshes"]) ?: emptyList()
     meshDefaultMaterials = Array(rawMeshesList.size) { IntArray(0) }

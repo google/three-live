@@ -187,6 +187,27 @@ public struct XRAmbientOcclusionOptions: Sendable, Equatable {
   }
 }
 
+/// Named camera bookmark parsed from glTF `scenes[i].extras.bookmarks`
+/// (cross-platform parity with `WalkthroughBookmark` in `three-live/src/plugins/walkthrough.ts`).
+public struct CameraBookmark: Sendable, Equatable {
+  public var name: String
+  public var position: SIMD3<Double>
+  public var yawDeg: Double?
+  public var pitchDeg: Double?
+
+  public init(
+    name: String,
+    position: SIMD3<Double>,
+    yawDeg: Double? = nil,
+    pitchDeg: Double? = nil
+  ) {
+    self.name = name
+    self.position = position
+    self.yawDeg = yawDeg
+    self.pitchDeg = pitchDeg
+  }
+}
+
 /// Shadow map configuration parsed from `KHR_lights_punctual` `extras.shadow`.
 public struct XRShadowSpec: Sendable, Equatable {
   public var cast: Bool
@@ -406,6 +427,9 @@ public final class XRLiveRuntimeSession {
 
   /// Punctual lights declared via `KHR_lights_punctual` (or `asset.extras.lights`).
   public private(set) var punctualLights: [XRPunctualLight] = []
+
+  /// Named camera bookmarks parsed from `scenes[scene].extras.bookmarks`.
+  public private(set) var cameraBookmarks: [CameraBookmark] = []
 
   struct VariantMapping {
     let material: Int
@@ -739,6 +763,36 @@ public final class XRLiveRuntimeSession {
           availableVariants.append(vName)
         } else {
           availableVariants.append("Variant_\(i)")
+        }
+      }
+    }
+
+    if let rawScenes = XRJSON.array(root["scenes"]), !rawScenes.isEmpty {
+      let sceneIdx = max(0, min(rawScenes.count - 1, Int(XRJSON.number(root["scene"]) ?? 0)))
+      if let sceneObj = XRJSON.object(rawScenes[sceneIdx]),
+        let sceneExtras = XRJSON.object(sceneObj["extras"]),
+        let rawBookmarks = XRJSON.array(sceneExtras["bookmarks"])
+      {
+        for raw in rawBookmarks.prefix(64) {
+          guard let bm = XRJSON.object(raw),
+            let name = XRJSON.string(bm["name"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !name.isEmpty,
+            let posArr = XRJSON.array(bm["position"]), posArr.count >= 3,
+            let px = XRJSON.number(posArr[0]), px.isFinite,
+            let py = XRJSON.number(posArr[1]), py.isFinite,
+            let pz = XRJSON.number(posArr[2]), pz.isFinite
+          else { continue }
+          let rawYaw = XRJSON.number(bm["yawDeg"]) ?? XRJSON.number(bm["yaw"])
+          let rawPitch = XRJSON.number(bm["pitchDeg"]) ?? XRJSON.number(bm["pitch"])
+          let yaw = (rawYaw != nil && rawYaw!.isFinite) ? rawYaw : nil
+          let pitch = (rawPitch != nil && rawPitch!.isFinite) ? max(-85.0, min(85.0, rawPitch!)) : nil
+          cameraBookmarks.append(
+            CameraBookmark(
+              name: name,
+              position: SIMD3<Double>(px, py, pz),
+              yawDeg: yaw,
+              pitchDeg: pitch
+            ))
         }
       }
     }

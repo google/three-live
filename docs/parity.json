@@ -3001,10 +3001,12 @@
           "test": "three-live/tests/walkthrough_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/CameraBookmarksTests.swift"
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/CameraBookmarksTest.kt"
         }
       }
     },
@@ -3289,16 +3291,6 @@
       "kind": "debt",
       "closingStep": "P7",
       "reason": "SplatParser parses .splat/.spz natively, but native Gaussian splat rendering is not yet implemented on Filament."
-    },
-    "runtime:camera-bookmarks.ios": {
-      "kind": "debt",
-      "closingStep": "P4",
-      "reason": "Exported to GLB scene.extras.bookmarks; no native iOS reader, goToBookmark, or bookmark bar yet."
-    },
-    "runtime:camera-bookmarks.android": {
-      "kind": "debt",
-      "closingStep": "P4",
-      "reason": "Exported to GLB scene.extras.bookmarks; no native Android reader, goToBookmark, or bookmark bar yet."
     },
     "runtime:gaussian-splats.ios": {
       "kind": "debt",
