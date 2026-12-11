@@ -319,6 +319,8 @@ export interface SharedThreeLiveRegistry {
   ) => import('./png-deflate').PngDeflater | null;
   /** Reference to the host `THREE` namespace installed by `three-author.ts`. */
   threeNamespace?: unknown;
+  /** Page-wide LRU WebGL context budget manager shared across `<three-live>` elements. */
+  webglContextBudget?: unknown;
   /**
    * Optional authoring constructors (`Path`, `Shape`, `ShapeGeometry`,
    * `ExtrudeGeometry`, `TextGeometry`, `CSG`, `IKSolver`) registered by
