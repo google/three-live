@@ -29,6 +29,7 @@ import {
   type ThreeLiveHostContractV1,
 } from './compiler-polyfills';
 import {installArchitectureKit} from './kits/architecture';
+import {installFramesHelper} from './kits/frames';
 import {installElectronicsKit} from './kits/electronics';
 import {installIndustrialKit} from './kits/industrial';
 import {installInteriorKit} from './kits/interior';
@@ -145,6 +146,7 @@ function ensureHostedAuthorGlobals(): void {
     installCadExtension(THREE, sharedReg);
     installMechanicalKit(THREE, sharedReg);
     installArchitectureKit(THREE, sharedReg);
+    installFramesHelper(THREE, sharedReg);
     installIndustrialKit(THREE, sharedReg);
     installScienceKit(THREE, sharedReg);
     installElectronicsKit(THREE, sharedReg);

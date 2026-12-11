@@ -1743,6 +1743,12 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
         baseRadius: gear.baseRadius,
         circularPitch: Math.PI * mod,
       });
+      this.userData.frames = {
+        bore: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        face_pos: {position: [0, thickness * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        face_neg: {position: [0, -thickness * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        pitch: {position: [gear.pitchRadius, 0, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+      };
     }
   }
 
@@ -2533,6 +2539,12 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
         totalLength: totalTopY + length,
         origin,
       });
+      const ySeat = origin === 'center' ? -(totalTopY - length) * 0.5 : 0;
+      this.userData.frames = {
+        seat: {position: [0, ySeat, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        head_top: {position: [0, ySeat + totalTopY, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        tip: {position: [0, ySeat - length, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+      };
     }
   }
 
@@ -2747,6 +2759,11 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
           segmentCount: segs.length,
         },
       );
+      this.userData.frames = {
+        center: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        end_neg: {position: [0, -totalLen * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        end_pos: {position: [0, totalLen * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+      };
     }
   }
 
@@ -2922,6 +2939,11 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
         shielded,
         flanged,
       });
+      this.userData.frames = {
+        bore: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        face_pos: {position: [0, w * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        face_neg: {position: [0, -w * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+      };
     }
   }
 
@@ -3187,6 +3209,11 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
         neckRadius: hasNeck ? neckR : 0,
         neckHeight: hasNeck ? neckH : 0,
       });
+      this.userData.frames = {
+        bore: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        face_pos: {position: [0, thickness * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        face_neg: {position: [0, -thickness * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+      };
     }
   }
 

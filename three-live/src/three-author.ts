@@ -30,6 +30,7 @@
 import {applyTextureTransform, textureTransformOf} from './accessor';
 import {compileInteractivityGraph} from './interactivity-compiler';
 import {installArchitectureKit} from './kits/architecture';
+import {installFramesHelper} from './kits/frames';
 import {installElectronicsKit} from './kits/electronics';
 import {installIndustrialKit} from './kits/industrial';
 import {installInteriorKit} from './kits/interior';
@@ -1469,6 +1470,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
   installCadExtension(THREE, getSharedRegistry());
   installMechanicalKit(THREE, getSharedRegistry());
   installArchitectureKit(THREE, getSharedRegistry());
+  installFramesHelper(THREE, getSharedRegistry());
   installIndustrialKit(THREE, getSharedRegistry());
   installScienceKit(THREE, getSharedRegistry());
   installElectronicsKit(THREE, getSharedRegistry());

@@ -1126,6 +1126,24 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
         bendRadius: bendR,
         waypointCount: rawWps.length,
       });
+      if (spine.length >= 2) {
+        const p0 = spine[0];
+        const p1 = spine[1];
+        const pn = spine[spine.length - 1];
+        const pm = spine[spine.length - 2];
+        const n0l = Math.hypot(p0[0] - p1[0], p0[1] - p1[1], p0[2] - p1[2]) || 1;
+        const n1l = Math.hypot(pn[0] - pm[0], pn[1] - pm[1], pn[2] - pm[2]) || 1;
+        this.userData.frames = {
+          inlet: {
+            position: [p0[0], p0[1], p0[2]],
+            normal: [(p0[0] - p1[0]) / n0l, (p0[1] - p1[1]) / n0l, (p0[2] - p1[2]) / n0l],
+          },
+          outlet: {
+            position: [pn[0], pn[1], pn[2]],
+            normal: [(pn[0] - pm[0]) / n1l, (pn[1] - pm[1]) / n1l, (pn[2] - pm[2]) / n1l],
+          },
+        };
+      }
     }
   }
 
@@ -1623,6 +1641,14 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
         outerDiameter: od,
         openFraction: openFrac,
       });
+      const vBb = this.boundingBox;
+      if (vBb) {
+        this.userData.frames = {
+          inlet: {position: [vBb.min.x, 0, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+          outlet: {position: [vBb.max.x, 0, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          actuator: {position: [0, vBb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
+      }
     }
   }
 

@@ -38,7 +38,7 @@ This file provides high-signal context, architectural invariants, and authoring 
 | Domain Kit (a la carte): Parametric `THREE.Science` molecules, protein ribbons, crystal lattices, isosurfaces, streamlines, callouts | `<three-live>` | `three-live-kit-science.min.js` | `< 31 KB gz` |
 | Domain Kit (a la carte): Parametric `THREE.Electronics` PCBs, flanged/cutout enclosures, heatsinks, DIN rails, ICs, connectors, discretes | `<three-live>` | `three-live-kit-electronics.min.js` | `< 14 KB gz` |
 | Domain Kit (a la carte): Parametric `THREE.Interior` cabinets, cabinet runs, vanities, showers, tubs, toilets, sinks, faucets, finish zones | `<three-live>` | `three-live-kit-interior.min.js` | `< 18 KB gz` |
-| Domain Kits Roll-Up (a la carte): All 6 domain kits (`Mechanical`, `Architecture`, `Industrial`, `Science`, `Electronics`, `Interior`; 67 geometries) | `<three-live>` | `three-live-kits.min.js` | `< 108 KB gz` |
+| Domain Kits Roll-Up (a la carte): All 6 domain kits (`Mechanical`, `Architecture`, `Industrial`, `Science`, `Electronics`, `Interior`; 67 geometries + `THREE.Frames`) | `<three-live>` | `three-live-kits.min.js` | `< 112 KB gz` |
 | Add-on: `Box3`/`Sphere`, `CanvasTexture`, `Noise`, `Sprite`, 2D Curves (`SplineCurve`), Scene Helpers | `<three-live>` | `three-live-procedural.min.js` | `< 30 KB gz` |
 | Add-on: 64-joint skinning, morph targets, keyframe cross-fading, 2-bone/FABRIK `IKSolver` | `<three-live>` | `three-live-animation.min.js` | `< 12 KB gz` |
 | Add-on: bring-your-own-LLM scene editing (`editScene()`, `undoEdit()`), Tap & Speak & Talk-to-Select | `<three-live>` | `three-live-ai.min.js` | `< 35 KB gz` |
