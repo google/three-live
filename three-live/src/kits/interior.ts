@@ -474,26 +474,121 @@ export interface ToiletOptions {
   segments?: number;
 }
 
+/** Sink room category setting ergonomic defaults. */
+export type SinkCategory = 'kitchen' | 'bathroom' | 'utility';
+
+/** Sink installation & architectural style (`'farmhouse'` aliases `'apron-front'`, `'top-mount'` aliases `'drop-in'`). */
+export type SinkStyle =
+  | 'undermount'
+  | 'drop-in'
+  | 'top-mount'
+  | 'apron-front'
+  | 'farmhouse'
+  | 'workstation'
+  | 'drainboard'
+  | 'integrated'
+  | 'vessel'
+  | 'pedestal'
+  | 'wall-hung'
+  | 'console'
+  | 'semi-recessed';
+
+/** Sink basin plan shape. */
+export type SinkShape = 'rect' | 'oval' | 'round' | 'd-shape' | 'trough';
+
 /** Options for `THREE.Interior.SinkGeometry`. */
 export interface SinkOptions {
-  style?: 'undermount' | 'drop-in' | 'apron-front' | 'vessel';
-  shape?: 'rect' | 'oval';
+  category?: SinkCategory;
+  style?: SinkStyle;
+  shape?: SinkShape;
   width?: number;
   depth?: number;
   height?: number;
+  /** Basin corner radius in meters (`0.006` crisp modern stainless vs `0.035` porcelain). */
+  cornerRadius?: number;
   rimWidth?: number;
   wallThickness?: number;
   bowls?: 1 | 2;
+  /** Left-bowl fraction for double-bowl sinks (`0.5` = 50/50, `0.6` = 60/40, `0.7` = 70/30). */
+  bowlSplit?: number;
+  /** Center divider height on double-bowl sinks (`'low'` drops divider 40% for large cookware). */
+  dividerHeight?: 'full' | 'low';
+  /** Apron panel detail on `'apron-front'` / `'farmhouse'` sinks. */
+  apronStyle?: 'flat' | 'curved' | 'fluted';
+  /** Drainboard side on `'drainboard'` kitchen sinks (default `'right'`). */
+  drainboardSide?: 'left' | 'right';
+  /** Sliding cutting board (`'wood'` slot) on `'workstation'` kitchen sinks. */
+  cuttingBoard?: boolean;
+  /** Roll-up drying rack (`'metal'` slot) on `'workstation'` kitchen sinks. */
+  dryingRack?: boolean;
+  /** Integrated rear faucet deck ledge (auto-enabled on `drop-in`, `pedestal`, `wall-hung`, `console`). */
+  faucetDeck?: boolean;
+  /** Faucet deck mounting hole count (`0 | 1 | 3 | 4`). */
+  faucetHoles?: 0 | 1 | 3 | 4;
+  /** Drain placement inside basin(s). */
+  drainPosition?: 'center' | 'rear' | 'rear-left' | 'rear-right';
+  /** Include metallic overflow escutcheon ring on inner basin wall. */
+  overflow?: boolean;
+  /** Include exposed minimalist bottle P-trap underneath `wall-hung` / `console` sinks. */
+  exposedTrap?: boolean;
+  /** Total rim height from floor for `pedestal` and `console` sinks (default `0.84`m). */
+  pedestalHeight?: number;
   segments?: number;
 }
 
+/** Faucet architectural style covering kitchen, bathroom, and tub fillers. */
+export type FaucetStyle =
+  | 'gooseneck'
+  | 'pull-down'
+  | 'pull-out'
+  | 'commercial-spring'
+  | 'bridge'
+  | 'pot-filler'
+  | 'bar-prep'
+  | 'low-arc'
+  | 'centerset'
+  | 'widespread'
+  | 'vessel-tall'
+  | 'wall-mount'
+  | 'floor-tub-filler'
+  | 'deck-tub-filler';
+
+/** Faucet spout cross-section profile. */
+export type FaucetSpoutProfile = 'round' | 'square' | 'flat-waterfall';
+
+/** Faucet handle geometry style. */
+export type FaucetHandleStyle =
+  | 'lever'
+  | 'pin-lever'
+  | 'cross'
+  | 'knob'
+  | 'knurled-cylinder'
+  | 'joystick';
+
 /** Options for `THREE.Interior.FaucetGeometry`. */
 export interface FaucetOptions {
-  style?: 'gooseneck' | 'low-arc' | 'wall-mount';
+  style?: FaucetStyle;
+  spoutProfile?: FaucetSpoutProfile;
   height?: number;
   reach?: number;
   handles?: 1 | 2;
+  handleStyle?: FaucetHandleStyle;
+  handlePosition?: 'right' | 'left' | 'top' | 'front';
+  escutcheon?: 'none' | 'single-plate' | 'rosettes';
+  /** Handle center-to-center spacing for `widespread`, `centerset`, `bridge`, `wall-mount`, `deck-tub-filler`. */
+  spread?: number;
   baseRadius?: number;
+  spoutRadius?: number;
+  /** Articulation angle (radians) for `'pot-filler'` folding arm. */
+  foldAngle?: number;
+  /** Optional co-located deck soap dispenser (kitchen). */
+  soapDispenser?: boolean;
+  /** Optional deck side sprayer (kitchen). */
+  sideSprayer?: boolean;
+  /** Optional dishwasher air gap cylinder (kitchen). */
+  airGap?: boolean;
+  /** Optional handheld wand (tub fillers; default `true` on `floor-tub-filler`). */
+  handShower?: boolean;
   segments?: number;
 }
 
@@ -1096,6 +1191,116 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       );
     }
     return b;
+  }
+
+  /** Watertight swept rectangular/flat-blade tube along a 3D polyline (for square & waterfall faucet spouts). */
+  function rawRectTube(
+    pts: readonly [number, number, number][],
+    halfW: number,
+    halfH: number,
+  ): RawBuf {
+    const b = newBuf();
+    if (pts.length < 2) return b;
+    const hw = Math.max(0.002, halfW);
+    const hh = Math.max(0.002, halfH);
+    const rings: [number, number, number][][] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const pPrev = pts[Math.max(0, i - 1)];
+      const pNext = pts[Math.min(pts.length - 1, i + 1)];
+      let tx = pNext[0] - pPrev[0],
+        ty = pNext[1] - pPrev[1],
+        tz = pNext[2] - pPrev[2];
+      const tl = Math.hypot(tx, ty, tz) || 1;
+      tx /= tl;
+      ty /= tl;
+      tz /= tl;
+      // Keep width axis locked horizontally to +X whenever spout lies in YZ plane
+      let rx = 1,
+        ry = 0,
+        rz = 0;
+      if (Math.abs(tx) > 0.9) {
+        rx = 0;
+        ry = 0;
+        rz = 1;
+      }
+      // Orthonormalize right vector against tangent T
+      const dotR = rx * tx + ry * ty + rz * tz;
+      rx -= dotR * tx;
+      ry -= dotR * ty;
+      rz -= dotR * tz;
+      const rl = Math.hypot(rx, ry, rz) || 1;
+      rx /= rl;
+      ry /= rl;
+      rz /= rl;
+      // Up vector U = T x R (so R, U, T is right-handed; ring CCW around +T is R->U->-R->-U)
+      const ux = ty * rz - tz * ry;
+      const uy = tz * rx - tx * rz;
+      const uz = tx * ry - ty * rx;
+      const p = pts[i];
+      const corners: [number, number][] = [
+        [hw, -hh],
+        [hw, hh],
+        [-hw, hh],
+        [-hw, -hh],
+      ];
+      rings.push(
+        corners.map(([cr, cu]) => [
+          p[0] + rx * cr + ux * cu,
+          p[1] + ry * cr + uy * cu,
+          p[2] + rz * cr + uz * cu,
+        ]),
+      );
+    }
+    for (let i = 0; i < rings.length - 1; i++) {
+      const rA = rings[i],
+        rB = rings[i + 1];
+      for (let j = 0; j < 4; j++) {
+        const k = (j + 1) % 4;
+        const p0 = rA[j],
+          p1 = rA[k],
+          q1 = rB[k],
+          q0 = rB[j];
+        pushQuad(b, p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], q1[0], q1[1], q1[2], q0[0], q0[1], q0[2], j / 4, i / rings.length, (j + 1) / 4, i / rings.length, (j + 1) / 4, (i + 1) / rings.length, j / 4, (i + 1) / rings.length);
+      }
+    }
+    const r0 = rings[0];
+    pushQuad(b, r0[3][0], r0[3][1], r0[3][2], r0[2][0], r0[2][1], r0[2][2], r0[1][0], r0[1][1], r0[1][2], r0[0][0], r0[0][1], r0[0][2], 0, 0, 1, 0, 1, 1, 0, 1);
+    const rE = rings[rings.length - 1];
+    pushQuad(b, rE[0][0], rE[0][1], rE[0][2], rE[1][0], rE[1][1], rE[1][2], rE[2][0], rE[2][1], rE[2][2], rE[3][0], rE[3][1], rE[3][2], 0, 0, 1, 0, 1, 1, 0, 1);
+    return b;
+  }
+
+  /** Generates a CCW D-shape loop (flat back at `cz - rz`, curved semi-ellipse front toward `+Z`). */
+  function makeDShapeLoop(
+    cx: number,
+    cz: number,
+    rx: number,
+    rz: number,
+    segs: number,
+  ): [number, number][] {
+    const pts: [number, number][] = [];
+    const q = Math.max(4, Math.floor(clamp(Math.round(segs), 16, MAX_SEGS) / 4));
+    const backZ = cz - rz;
+    const midZ = cz - rz * 0.15;
+    const frontRz = rz * 1.15;
+    // Straight right side from midZ to backZ, then flat back edge, then left side, then front semi-ellipse (CCW from +Y)
+    for (let i = 0; i < q; i++) {
+      const t = i / q;
+      pts.push([cx + rx, midZ + (backZ - midZ) * t]);
+    }
+    for (let i = 0; i < q; i++) {
+      const t = i / q;
+      pts.push([cx + rx - 2 * rx * t, backZ]);
+    }
+    for (let i = 0; i < q; i++) {
+      const t = i / q;
+      pts.push([cx - rx, backZ + (midZ - backZ) * t]);
+    }
+    for (let i = 0; i < q; i++) {
+      const th = PI + (i / q) * PI; // PI (-X) -> 2*PI (+X) curving toward +Z (`-sin(th) >= 0`)
+      pts.push([cx + Math.cos(th) * rx, midZ - Math.sin(th) * frontRz]);
+    }
+    return pts;
   }
 
   /**
@@ -2691,7 +2896,55 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     return cy1;
   }
 
-  /** Emits a watertight faucet at `(fx, fy, fz)` facing `+Z`. */
+  /** Emits a watertight faucet handle at `(hx, hy, hz)` along `'y'` (deck) or `'z'` (wall). */
+  function emitFaucetHandle(
+    parts: TaggedPart[],
+    hx: number,
+    hy: number,
+    hz: number,
+    handleStyle: FaucetHandleStyle,
+    sideSign: number,
+    axis: 'y' | 'z',
+    segs: number,
+  ): void {
+    const sep = 0.0008;
+    if (axis === 'z') {
+      parts.push({buf: rawCylinder(hx, hy, hz, 0.015, 0.014, 0.036, segs, 'z'), slot: 'metal'});
+      const zTip = hz + 0.036 + sep;
+      if (handleStyle === 'cross') {
+        parts.push({buf: rawCylinder(hx - 0.032, hy, zTip + 0.008, 0.006, 0.006, 0.064, 8, 'x'), slot: 'metal'});
+        parts.push({buf: rawCylinder(hx, hy - 0.032, zTip + 0.022, 0.006, 0.006, 0.064, 8, 'y'), slot: 'metal'});
+      } else if (handleStyle === 'knob' || handleStyle === 'knurled-cylinder') {
+        parts.push({buf: rawCylinder(hx, hy, zTip, 0.018, 0.017, 0.022, segs, 'z'), slot: 'metal'});
+      } else if (handleStyle === 'pin-lever' || handleStyle === 'joystick') {
+        parts.push({buf: rawCylinder(hx, hy, zTip, 0.012, 0.011, 0.014, segs, 'z'), slot: 'metal'});
+        parts.push({buf: rawCylinder(hx, hy + 0.011, zTip + 0.007, 0.0045, 0.0035, 0.055, 8, 'y'), slot: 'metal'});
+      } else {
+        parts.push({buf: rawBox(hx - 0.007, hx + 0.007, hy - 0.006, hy + 0.052, zTip, zTip + 0.013), slot: 'metal'});
+      }
+      return;
+    }
+    // Deck-mounted handle stem (+Y)
+    parts.push({buf: rawCylinder(hx, hy, hz, 0.020, 0.015, 0.044, segs, 'y'), slot: 'metal'});
+    const yTip = hy + 0.044 + sep;
+    if (handleStyle === 'cross') {
+      parts.push({buf: rawCylinder(hx, yTip, hz, 0.012, 0.010, 0.016, segs, 'y'), slot: 'metal'});
+      parts.push({buf: rawCylinder(hx - 0.034, yTip + 0.008, hz, 0.0055, 0.0055, 0.068, 8, 'x'), slot: 'metal'});
+      parts.push({buf: rawCylinder(hx, yTip + 0.008, hz - 0.034, 0.0055, 0.0055, 0.068, 8, 'z'), slot: 'metal'});
+    } else if (handleStyle === 'knob' || handleStyle === 'knurled-cylinder') {
+      parts.push({buf: rawCylinder(hx, yTip, hz, 0.020, 0.019, 0.026, segs, 'y'), slot: 'metal'});
+    } else if (handleStyle === 'pin-lever' || handleStyle === 'joystick') {
+      parts.push({buf: rawCylinder(hx, yTip, hz, 0.014, 0.012, 0.016, segs, 'y'), slot: 'metal'});
+      const px0 = sideSign < 0 ? hx - 0.058 : hx + 0.014;
+      parts.push({buf: rawCylinder(px0, yTip + 0.008, hz, 0.0045, 0.004, 0.044, 8, 'x'), slot: 'metal'});
+    } else {
+      const lx0 = sideSign < 0 ? hx - 0.052 : hx - 0.008;
+      const lx1 = sideSign < 0 ? hx + 0.008 : hx + 0.052;
+      parts.push({buf: rawBox(lx0, lx1, yTip, yTip + 0.012, hz - 0.008, hz + 0.008), slot: 'metal'});
+    }
+  }
+
+  /** Emits a watertight faucet across all 14 kitchen, bath & tub styles at `(fx, fy, fz)` facing `+Z`. */
   function emitFaucetParts(
     parts: TaggedPart[],
     fx: number,
@@ -2699,170 +2952,676 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     fz: number,
     opts: FaucetOptions,
   ): void {
-    const style = (opts.style ?? 'gooseneck') as 'gooseneck' | 'low-arc' | 'wall-mount';
-    const defH = style === 'gooseneck' ? 0.34 : style === 'low-arc' ? 0.16 : 0.12;
-    const h = num(opts.height, defH, 0.06, 0.65);
-    const reach = num(opts.reach, style === 'gooseneck' ? 0.21 : 0.16, 0.08, 0.42);
-    const handles = intNum(opts.handles, 1, 1, 2);
-    const baseR = num(opts.baseRadius, 0.024, 0.012, 0.05);
+    const style = (opts.style ?? 'gooseneck') as FaucetStyle;
+    const spoutProfile = (opts.spoutProfile ?? 'round') as FaucetSpoutProfile;
+    const handleStyle = (opts.handleStyle ?? 'lever') as FaucetHandleStyle;
+    const handlePos = opts.handlePosition ?? 'right';
+    const isTwoHandleDef =
+      style === 'widespread' ||
+      style === 'centerset' ||
+      style === 'bridge' ||
+      style === 'deck-tub-filler';
+    const handles = intNum(opts.handles, isTwoHandleDef ? 2 : 1, 1, 2);
+    const defH =
+      style === 'floor-tub-filler'
+        ? 0.96
+        : style === 'commercial-spring'
+          ? 0.48
+          : style === 'pull-down' || style === 'gooseneck' || style === 'bridge'
+            ? 0.36
+            : style === 'vessel-tall'
+              ? 0.30
+              : style === 'bar-prep'
+                ? 0.28
+                : style === 'pull-out' || style === 'deck-tub-filler'
+                  ? 0.22
+                  : style === 'wall-mount' || style === 'pot-filler'
+                    ? 0.14
+                    : 0.16;
+    const defReach =
+      style === 'pot-filler'
+        ? 0.44
+        : style === 'floor-tub-filler'
+          ? 0.26
+          : style === 'commercial-spring' || style === 'pull-down' || style === 'gooseneck' || style === 'bridge'
+            ? 0.22
+            : style === 'deck-tub-filler'
+              ? 0.21
+              : style === 'bar-prep'
+                ? 0.14
+                : 0.16;
+    const h = num(opts.height, defH, 0.06, 1.35);
+    const reach = num(opts.reach, defReach, 0.08, 0.65);
+    const baseR = num(opts.baseRadius, style === 'floor-tub-filler' ? 0.055 : 0.024, 0.012, 0.09);
     const segs = intNum(opts.segments, 16, 8, 32);
-    const tubeR = clamp(baseR * 0.46, 0.007, 0.018);
+    const tubeR = num(opts.spoutRadius, clamp(baseR * 0.46, 0.007, 0.018), 0.005, 0.024);
+    const sep = 0.0008;
 
+    const emitSpout = (pts: [number, number, number][], r = tubeR) => {
+      if (spoutProfile === 'square') {
+        parts.push({buf: rawRectTube(pts, r, r), slot: 'metal'});
+      } else if (spoutProfile === 'flat-waterfall') {
+        parts.push({buf: rawRectTube(pts, r * 2.1, r * 0.38), slot: 'metal'});
+      } else {
+        parts.push({buf: rawTube(pts, r, segs), slot: 'metal'});
+      }
+    };
+
+    // --- 1. Pot-filler (wall-mounted articulating double-jointed swing arm) ---
+    if (style === 'pot-filler') {
+      const fold = num(opts.foldAngle, 0.22, -1.2, 1.2);
+      const arm1 = reach * 0.52;
+      const arm2 = reach * 0.48;
+      parts.push({buf: rawCylinder(fx, fy, fz, 0.032, 0.028, 0.014, segs, 'z'), slot: 'metal'});
+      const j1x = fx + Math.sin(fold) * arm1;
+      const j1z = fz + 0.016 + Math.cos(fold) * arm1;
+      const j2x = j1x - Math.sin(fold * 0.7) * arm2;
+      const j2z = j1z + Math.cos(fold * 0.7) * arm2;
+      emitSpout([[fx, fy, fz + 0.015], [j1x, fy, j1z]], tubeR * 0.85);
+      parts.push({buf: rawCylinder(j1x, fy - 0.016, j1z, 0.012, 0.012, 0.034, 12, 'y'), slot: 'metal'});
+      emitSpout([[j1x, fy + 0.004, j1z], [j2x, fy + 0.004, j2z], [j2x, fy - 0.042, j2z]], tubeR * 0.85);
+      // Wall shutoff + tip shutoff levers
+      emitFaucetHandle(parts, fx, fy + 0.022, fz + 0.035, handleStyle, 1, 'y', 10);
+      emitFaucetHandle(parts, j2x, fy + 0.016, j2z, handleStyle, 1, 'y', 10);
+      return;
+    }
+
+    // --- 2. Wall-mount faucet (single-plate, rosettes, or concealed) ---
     if (style === 'wall-mount') {
-      // Back escutcheon plate
-      const plateW = handles === 2 ? 0.22 : 0.08;
-      parts.push({
-        buf: rawBox(fx - plateW * 0.5, fx + plateW * 0.5, fy - 0.032, fy + 0.032, fz, fz + 0.012),
-        slot: 'metal',
-      });
-      const spoutPts: [number, number, number][] = [
-        [fx, fy, fz + 0.013],
-        [fx, fy, fz + reach * 0.72],
-        [fx, fy - 0.01, fz + reach * 0.92],
-        [fx, fy - 0.045, fz + reach],
-      ];
-      parts.push({buf: rawTube(spoutPts, tubeR, segs), slot: 'metal'});
+      const spread = num(opts.spread, 0.16, 0.09, 0.30);
+      const esc = opts.escutcheon ?? (handles === 2 ? 'rosettes' : 'single-plate');
+      if (esc === 'single-plate') {
+        const plateW = handles === 2 ? spread + 0.09 : 0.085;
+        parts.push({
+          buf: rawBox(fx - plateW * 0.5, fx + plateW * 0.5, fy - 0.032, fy + 0.032, fz, fz + 0.012),
+          slot: 'metal',
+        });
+      } else if (esc === 'rosettes') {
+        parts.push({buf: rawCylinder(fx, fy, fz, 0.028, 0.026, 0.010, segs, 'z'), slot: 'metal'});
+        if (handles === 2) {
+          for (const sx of [-spread * 0.5, spread * 0.5]) {
+            parts.push({buf: rawCylinder(fx + sx, fy, fz, 0.026, 0.024, 0.010, segs, 'z'), slot: 'metal'});
+          }
+        }
+      }
+      const zSpout0 = fz + (esc === 'none' ? 0.001 : 0.013);
+      const spoutPts: [number, number, number][] =
+        spoutProfile === 'flat-waterfall'
+          ? [[fx, fy, zSpout0], [fx, fy - 0.008, zSpout0 + reach]]
+          : [
+              [fx, fy, zSpout0],
+              [fx, fy, zSpout0 + reach * 0.72],
+              [fx, fy - 0.012, zSpout0 + reach * 0.92],
+              [fx, fy - 0.045, zSpout0 + reach],
+            ];
+      emitSpout(spoutPts);
       if (handles === 2) {
-        for (const sx of [-0.075, 0.075]) {
-          parts.push({buf: rawCylinder(fx + sx, fy, fz + 0.013, 0.014, 0.014, 0.045, segs, 'z'), slot: 'metal'});
-          parts.push({buf: rawBox(fx + sx - 0.008, fx + sx + 0.008, fy - 0.006, fy + 0.048, fz + 0.045, fz + 0.059), slot: 'metal'});
+        for (const sx of [-spread * 0.5, spread * 0.5]) {
+          emitFaucetHandle(parts, fx + sx, fy, zSpout0, handleStyle, sx < 0 ? -1 : 1, 'z', segs);
         }
       } else {
-        parts.push({buf: rawCylinder(fx, fy + 0.033, fz + 0.013, 0.012, 0.012, 0.035, segs, 'z'), slot: 'metal'});
+        const hx = handlePos === 'left' ? fx - 0.075 : handlePos === 'top' ? fx : fx + 0.075;
+        const hy = handlePos === 'top' ? fy + 0.055 : fy;
+        if (esc === 'rosettes') {
+          parts.push({buf: rawCylinder(hx, hy, fz, 0.024, 0.022, 0.010, segs, 'z'), slot: 'metal'});
+        }
+        emitFaucetHandle(parts, hx, hy, zSpout0, handleStyle, handlePos === 'left' ? -1 : 1, 'z', segs);
       }
       return;
     }
 
-    // Deck base flange
-    parts.push({buf: rawCylinder(fx, fy, fz, baseR, baseR * 0.85, 0.018, segs, 'y'), slot: 'metal'});
-    if (style === 'gooseneck') {
+    // --- 3. Freestanding floor-mounted tub filler ---
+    if (style === 'floor-tub-filler') {
+      const colR = clamp(baseR * 0.42, 0.018, 0.032);
+      // Weighted floor base escutcheon + vertical riser column
+      parts.push({buf: rawCylinder(fx, fy, fz, baseR * 1.45, baseR * 1.1, 0.022, segs, 'y'), slot: 'metal'});
+      parts.push({buf: rawCylinder(fx, fy + 0.023, fz, colR, colR * 0.92, h - 0.14, segs, 'y'), slot: 'metal'});
+      const topY = fy + h - 0.115;
+      // High gooseneck or crisp modern 90° spout
+      const rArc = reach * 0.46;
+      const pts: [number, number, number][] = [[fx, topY, fz]];
+      for (let i = 1; i <= 10; i++) {
+        const a = PI - (i / 10) * PI;
+        pts.push([fx, topY + Math.sin(a) * rArc, fz + rArc + Math.cos(a) * rArc]);
+      }
+      pts.push([fx, topY - 0.04, fz + reach]);
+      emitSpout(pts, clamp(colR * 0.65, 0.011, 0.02));
+      // Mixing lever on side of column
+      emitFaucetHandle(parts, fx + colR + 0.008, topY - 0.09, fz, handleStyle, 1, 'z', 10);
+      // Handheld shower wand cradle on opposite side
+      if (opts.handShower !== false) {
+        const wx = fx - colR - 0.042;
+        parts.push({buf: rawCylinder(fx - colR - 0.035, topY - 0.07, fz, 0.008, 0.008, 0.036, 10, 'x'), slot: 'metal'});
+        parts.push({buf: rawCylinder(wx, topY - 0.18, fz, 0.011, 0.014, 0.21, 12, 'y'), slot: 'metal'});
+        // Smooth catenary flex hose loop back to column (gentle U-bend, zero pinch)
+        const midX = (wx + (fx - colR - 0.008)) * 0.5;
+        parts.push({
+          buf: rawTube(
+            [
+              [wx, topY - 0.185, fz],
+              [wx - 0.015, topY - 0.36, fz - 0.01],
+              [midX - 0.015, topY - 0.44, fz - 0.015],
+              [midX + 0.015, topY - 0.44, fz - 0.015],
+              [fx - colR - 0.008, topY - 0.36, fz - 0.01],
+            ],
+            0.006,
+            8,
+          ),
+          slot: 'metal',
+        });
+      }
+      return;
+    }
+
+    // --- 4. Bridge kitchen faucet (exposed horizontal mixing bar + 2 deck stems) ---
+    if (style === 'bridge') {
+      const spread = num(opts.spread, 0.203, 0.14, 0.28);
+      const bridgeY = fy + 0.095;
+      for (const sx of [-spread * 0.5, spread * 0.5]) {
+        parts.push({buf: rawCylinder(fx + sx, fy, fz, baseR * 0.9, baseR * 0.72, 0.095, segs, 'y'), slot: 'metal'});
+        emitFaucetHandle(parts, fx + sx, bridgeY + 0.002, fz, handleStyle, sx < 0 ? -1 : 1, 'y', segs);
+      }
+      // Exposed horizontal bridge bar
+      parts.push({buf: rawCylinder(fx - spread * 0.5, bridgeY, fz, 0.011, 0.011, spread, 12, 'x'), slot: 'metal'});
+      // Central gooseneck rising from bridge center
+      const stemH = Math.max(0.06, h - 0.095 - reach * 0.5);
+      const rArc = reach * 0.5;
+      const pts: [number, number, number][] = [[fx, bridgeY + 0.012, fz], [fx, bridgeY + stemH, fz]];
+      for (let i = 1; i <= 10; i++) {
+        const a = PI - (i / 10) * PI;
+        pts.push([fx, bridgeY + stemH + Math.sin(a) * rArc, fz + rArc + Math.cos(a) * rArc]);
+      }
+      pts.push([fx, bridgeY + stemH - 0.035, fz + reach]);
+      emitSpout(pts);
+      return;
+    }
+
+    // --- 5. Deck-mounted kitchen, bath & Roman tub faucets ---
+    const spread = num(
+      opts.spread,
+      style === 'centerset' ? 0.102 : style === 'deck-tub-filler' ? 0.24 : 0.203,
+      0.08,
+      0.36,
+    );
+    const esc = opts.escutcheon ?? (style === 'centerset' ? 'single-plate' : 'none');
+    if (esc === 'single-plate') {
+      const plateW = handles === 2 ? spread + 0.06 : 0.18;
+      parts.push({
+        buf: rawBox(fx - plateW * 0.5, fx + plateW * 0.5, fy, fy + 0.010, fz - 0.028, fz + 0.028),
+        slot: 'metal',
+      });
+    }
+    const yDeck = esc === 'single-plate' ? fy + 0.011 : fy;
+    parts.push({buf: rawCylinder(fx, yDeck, fz, baseR, baseR * 0.86, 0.018, segs, 'y'), slot: 'metal'});
+
+    if (style === 'commercial-spring') {
+      const stemH = Math.max(0.14, h - reach * 0.52);
+      const rArc = reach * 0.5;
+      const pts: [number, number, number][] = [[fx, yDeck + 0.019, fz], [fx, yDeck + stemH, fz]];
+      for (let i = 1; i <= 10; i++) {
+        const a = PI - (i / 10) * PI;
+        pts.push([fx, yDeck + stemH + Math.sin(a) * rArc, fz + rArc + Math.cos(a) * rArc]);
+      }
+      pts.push([fx, yDeck + stemH - 0.075, fz + reach]);
+      emitSpout(pts, tubeR * 0.85);
+      // Helical coil spring rings wrapping vertical stem & upper bend
+      for (let ci = 0; ci < 9; ci++) {
+        const cy = yDeck + 0.06 + ci * ((stemH - 0.06) / 9);
+        parts.push({buf: rawCylinder(fx, cy, fz, tubeR * 1.55, tubeR * 1.55, 0.0045, 14, 'y'), slot: 'metal'});
+      }
+      // Horizontal stabilizer docking arm + flared commercial spray head
+      parts.push({buf: rawCylinder(fx, yDeck + stemH * 0.58, fz + 0.015, 0.006, 0.006, reach - 0.02, 8, 'z'), slot: 'metal'});
+      parts.push({buf: rawCylinder(fx, yDeck + stemH - 0.115, fz + reach, tubeR * 1.65, tubeR * 1.25, 0.042, segs, 'y'), slot: 'metal'});
+    } else if (style === 'gooseneck' || style === 'pull-down' || style === 'bar-prep' || style === 'deck-tub-filler') {
+      const rUse = style === 'bar-prep' ? tubeR * 0.78 : style === 'deck-tub-filler' ? tubeR * 1.35 : tubeR;
       const stemH = Math.max(0.06, h - reach * 0.5);
       const rArc = reach * 0.5;
-      const pts: [number, number, number][] = [[fx, fy + 0.019, fz], [fx, fy + stemH, fz]];
-      const arcSteps = 10;
-      for (let i = 1; i <= arcSteps; i++) {
-        const a = PI - (i / arcSteps) * PI;
-        pts.push([fx, fy + stemH + Math.sin(a) * rArc, fz + rArc + Math.cos(a) * rArc]);
+      const pts: [number, number, number][] = [[fx, yDeck + 0.019, fz], [fx, yDeck + stemH, fz]];
+      for (let i = 1; i <= 10; i++) {
+        const a = PI - (i / 10) * PI;
+        pts.push([fx, yDeck + stemH + Math.sin(a) * rArc, fz + rArc + Math.cos(a) * rArc]);
       }
-      pts.push([fx, fy + stemH - 0.035, fz + reach]);
-      parts.push({buf: rawTube(pts, tubeR, segs), slot: 'metal'});
+      const dropLen = style === 'pull-down' ? 0.065 : 0.035;
+      pts.push([fx, yDeck + stemH - dropLen, fz + reach]);
+      emitSpout(pts, rUse);
+      if (style === 'pull-down') {
+        // Distinct flared spray head nozzle & seam ring
+        parts.push({
+          buf: rawCylinder(fx, yDeck + stemH - dropLen - 0.042, fz + reach, rUse * 1.55, rUse * 1.15, 0.040, segs, 'y'),
+          slot: 'metal',
+        });
+      }
+    } else if (style === 'vessel-tall') {
+      const colH = Math.max(0.16, h - 0.04);
+      parts.push({buf: rawCylinder(fx, yDeck + 0.019, fz, baseR * 0.78, baseR * 0.72, colH, segs, 'y'), slot: 'metal'});
+      emitSpout(
+        [
+          [fx, yDeck + colH - 0.01, fz + baseR * 0.6],
+          [fx, yDeck + colH - 0.015, fz + reach * 0.65],
+          [fx, yDeck + colH - 0.032, fz + reach],
+        ],
+        tubeR * 0.95,
+      );
+    } else if (style === 'pull-out') {
+      // Mid-arc thicker ergonomic pull-out kitchen spray head
+      parts.push({buf: rawCylinder(fx, yDeck + 0.019, fz, baseR * 0.9, baseR * 0.85, h * 0.55, segs, 'y'), slot: 'metal'});
+      emitSpout(
+        [
+          [fx, yDeck + h * 0.5, fz],
+          [fx, yDeck + h * 0.95, fz + reach * 0.55],
+          [fx, yDeck + h * 0.72, fz + reach],
+        ],
+        tubeR * 1.35,
+      );
     } else {
-      // Low-arc angled spout
-      const pts: [number, number, number][] = [
-        [fx, fy + 0.019, fz],
-        [fx, fy + h * 0.65, fz + reach * 0.15],
-        [fx, fy + h, fz + reach * 0.65],
-        [fx, fy + h * 0.82, fz + reach],
-      ];
-      parts.push({buf: rawTube(pts, tubeR, segs), slot: 'metal'});
+      // Low-arc / centerset / widespread bathroom spout
+      const pts: [number, number, number][] =
+        spoutProfile === 'flat-waterfall'
+          ? [
+              [fx, yDeck + 0.019, fz],
+              [fx, yDeck + h * 0.85, fz + reach * 0.15],
+              [fx, yDeck + h * 0.78, fz + reach],
+            ]
+          : [
+              [fx, yDeck + 0.019, fz],
+              [fx, yDeck + h * 0.65, fz + reach * 0.15],
+              [fx, yDeck + h, fz + reach * 0.65],
+              [fx, yDeck + h * 0.82, fz + reach],
+            ];
+      emitSpout(pts);
     }
 
     // Handle(s)
     if (handles === 1) {
-      const hx = fx + baseR + 0.012;
-      parts.push({buf: rawCylinder(fx + baseR * 0.7, fy + 0.055, fz, 0.008, 0.008, 0.028, 10, 'x'), slot: 'metal'});
-      parts.push({buf: rawCylinder(hx + 0.014, fy + 0.042, fz, 0.007, 0.006, 0.075, 10, 'y'), slot: 'metal'});
+      if (handlePos === 'top' || style === 'vessel-tall' || style === 'low-arc') {
+        const topY = style === 'vessel-tall' ? yDeck + Math.max(0.16, h - 0.04) + 0.022 : yDeck + 0.045;
+        if (handlePos === 'top' || style === 'vessel-tall') {
+          parts.push({buf: rawBox(fx - 0.010, fx + 0.010, topY, topY + 0.012, fz - 0.012, fz + 0.065), slot: 'metal'});
+        } else {
+          const sign = handlePos === 'left' ? -1 : 1;
+          const startX = sign > 0 ? fx + baseR * 0.7 : fx - baseR * 0.7 - 0.028;
+          parts.push({buf: rawCylinder(startX, yDeck + 0.055, fz, 0.008, 0.008, 0.028, 10, 'x'), slot: 'metal'});
+          parts.push({buf: rawCylinder(fx + sign * (baseR + 0.026), yDeck + 0.042, fz, 0.007, 0.006, 0.075, 10, 'y'), slot: 'metal'});
+        }
+      } else {
+        const sign = handlePos === 'left' ? -1 : 1;
+        const hx = fx + sign * (baseR + 0.012);
+        const startX = sign > 0 ? fx + baseR * 0.7 : fx - baseR * 0.7 - 0.028;
+        parts.push({buf: rawCylinder(startX, yDeck + 0.055, fz, 0.008, 0.008, 0.028, 10, 'x'), slot: 'metal'});
+        parts.push({buf: rawCylinder(hx + sign * 0.014, yDeck + 0.042, fz, 0.007, 0.006, 0.075, 10, 'y'), slot: 'metal'});
+      }
     } else {
-      for (const sx of [-0.10, 0.10]) {
-        parts.push({buf: rawCylinder(fx + sx, fy, fz, 0.018, 0.015, 0.045, segs, 'y'), slot: 'metal'});
-        const lx0 = sx < 0 ? fx + sx - 0.045 : fx + sx - 0.008;
-        const lx1 = sx < 0 ? fx + sx + 0.008 : fx + sx + 0.045;
-        parts.push({buf: rawBox(lx0, lx1, fy + 0.046, fy + 0.058, fz - 0.008, fz + 0.008), slot: 'metal'});
+      for (const sx of [-spread * 0.5, spread * 0.5]) {
+        emitFaucetHandle(parts, fx + sx, yDeck, fz, handleStyle, sx < 0 ? -1 : 1, 'y', segs);
       }
     }
+
+    // Optional deck accessories (soap dispenser, side sprayer, air gap, Roman tub hand shower)
+    let accX = fx + (handles === 2 ? spread * 0.5 + 0.095 : 0.115);
+    if (opts.soapDispenser) {
+      parts.push({buf: rawCylinder(accX, fy, fz, 0.018, 0.015, 0.068, 12, 'y'), slot: 'metal'});
+      parts.push({buf: rawTube([[accX, fy + 0.068, fz], [accX, fy + 0.072, fz + 0.075], [accX, fy + 0.058, fz + 0.082]], 0.005, 8), slot: 'metal'});
+      accX += 0.085;
+    }
+    if (opts.sideSprayer) {
+      parts.push({buf: rawCylinder(accX, fy, fz, 0.020, 0.016, 0.028, 12, 'y'), slot: 'metal'});
+      parts.push({buf: rawCylinder(accX, fy + 0.029, fz, 0.014, 0.020, 0.095, 12, 'y'), slot: 'metal'});
+      accX += 0.085;
+    }
+    if (opts.airGap) {
+      parts.push({buf: rawCylinder(fx - (handles === 2 ? spread * 0.5 + 0.095 : 0.115), fy, fz, 0.020, 0.019, 0.055, 12, 'y'), slot: 'metal'});
+    }
+    if (opts.handShower && style === 'deck-tub-filler') {
+      const hsX = fx + spread * 0.5 + 0.11;
+      parts.push({buf: rawCylinder(hsX, fy, fz, 0.024, 0.020, 0.032, 12, 'y'), slot: 'metal'});
+      parts.push({buf: rawCylinder(hsX, fy + 0.033, fz, 0.014, 0.018, 0.18, 12, 'y'), slot: 'metal'});
+    }
+    void sep;
   }
 
-  /** Emits a watertight sink basin at `(sx, yTop, sz)` (extending downward from `yTop` by `h`, or upward for vessel). */
+  /** Emits a watertight exposed bottle P-trap & wall tailpipe beneath wall-hung / console sinks. */
+  function emitExposedTrap(
+    parts: TaggedPart[],
+    tx: number,
+    yDrainBottom: number,
+    tz: number,
+    zWall: number,
+    segs: number,
+  ): void {
+    const drop = 0.14;
+    const trapY = yDrainBottom - drop;
+    parts.push({buf: rawCylinder(tx, trapY + 0.02, tz, 0.016, 0.016, drop - 0.022, segs, 'y'), slot: 'metal'});
+    // Cylindrical modern bottle trap body
+    parts.push({buf: rawCylinder(tx, trapY - 0.045, tz, 0.028, 0.028, 0.072, segs, 'y'), slot: 'metal'});
+    // Horizontal waste pipe back to wall flange
+    const pipeLen = Math.max(0.06, tz - zWall - 0.012);
+    parts.push({buf: rawCylinder(tx, trapY, zWall + 0.012, 0.015, 0.015, pipeLen - 0.026, segs, 'z'), slot: 'metal'});
+    parts.push({buf: rawCylinder(tx, trapY, zWall, 0.030, 0.028, 0.011, segs, 'z'), slot: 'metal'});
+  }
+
+  /** Emits a watertight sink basin across all 11 kitchen, bath & utility styles. */
   function emitSinkParts(
     parts: TaggedPart[],
     sx: number,
     yRef: number,
     sz: number,
     opts: SinkOptions,
-  ): void {
-    const style = (opts.style ?? 'undermount') as 'undermount' | 'drop-in' | 'apron-front' | 'vessel';
-    const shape = (opts.shape ?? 'rect') as 'rect' | 'oval';
-    const w = num(opts.width, style === 'vessel' ? 0.42 : 0.56, 0.22, 1.3);
-    const d = num(opts.depth, style === 'vessel' ? 0.42 : 0.42, 0.22, 0.75);
-    const h = num(opts.height, style === 'vessel' ? 0.14 : 0.20, 0.08, 0.35);
-    const rimW = num(opts.rimWidth, style === 'drop-in' ? 0.032 : 0.022, 0.01, 0.06);
-    const wallT = num(opts.wallThickness, 0.016, 0.008, 0.04);
+  ): {yTop: number; yBot: number; faucetCenter: [number, number, number]; drainCenter: [number, number, number]} {
+    const rawStyle = opts.style ?? 'undermount';
+    const style =
+      rawStyle === 'farmhouse'
+        ? 'apron-front'
+        : rawStyle === 'top-mount'
+          ? 'drop-in'
+          : rawStyle;
+    const isBathStyle =
+      style === 'pedestal' ||
+      style === 'wall-hung' ||
+      style === 'console' ||
+      style === 'semi-recessed' ||
+      style === 'vessel';
+    const category: SinkCategory =
+      opts.category ?? (isBathStyle ? 'bathroom' : 'kitchen');
+    const shape = (opts.shape ?? (style === 'vessel' ? 'oval' : 'rect')) as SinkShape;
     const bowls = intNum(opts.bowls, 1, 1, 2);
+    const bowlSplit = num(opts.bowlSplit, 0.5, 0.25, 0.75);
+    const dividerLow = opts.dividerHeight === 'low';
+    const defW =
+      shape === 'trough'
+        ? 1.10
+        : style === 'vessel'
+          ? 0.42
+          : style === 'pedestal' || style === 'wall-hung'
+            ? 0.56
+            : style === 'console'
+              ? 0.76
+              : style === 'drainboard'
+                ? 0.96
+                : category === 'bathroom'
+                  ? 0.52
+                  : category === 'utility'
+                    ? 0.61
+                    : bowls === 2
+                      ? 0.84
+                      : 0.74;
+    const defD =
+      shape === 'round'
+        ? defW
+        : style === 'vessel'
+          ? 0.42
+          : category === 'bathroom'
+            ? 0.42
+            : category === 'utility'
+              ? 0.54
+              : 0.46;
+    const defH =
+      style === 'vessel'
+        ? 0.14
+        : category === 'bathroom'
+          ? 0.16
+          : category === 'utility'
+            ? 0.30
+            : 0.22;
+    let w = num(opts.width, defW, 0.22, 1.8);
+    let d = num(opts.depth, defD, 0.22, 0.85);
+    if (shape === 'round') {
+      const dia = Math.min(w, d);
+      w = dia;
+      d = dia;
+    }
+    const h = num(opts.height, defH, 0.08, 0.45);
+    const rimW = num(opts.rimWidth, style === 'drop-in' ? 0.032 : 0.022, 0.01, 0.065);
+    const wallT = num(opts.wallThickness, 0.016, 0.008, 0.04);
     const segs = intNum(opts.segments, 24, 12, MAX_SEGS);
+    const pedH = num(opts.pedestalHeight, 0.84, 0.65, 1.0);
+    const sep = 0.0005;
 
-    const yBot = style === 'vessel' ? yRef : yRef - h;
-    const yTop = style === 'vessel' ? yRef + h : yRef;
+    const isStanding = style === 'pedestal' || style === 'console';
+    const yTop = isStanding ? pedH : style === 'vessel' ? yRef + h : yRef;
+    const yBot = yTop - h;
     const yFloor = yBot + Math.max(0.015, wallT);
-    const rx = w * 0.5,
-      rz = d * 0.5;
-    const crOuter = shape === 'oval' ? Math.min(rx, rz) : Math.min(0.03, rx * 0.25, rz * 0.25);
-    const crInner = Math.max(0.01, crOuter - wallT);
 
-    if (bowls === 1) {
-      const oBot =
-        shape === 'oval'
-          ? makePlanLoop(sx, sz, rx * (style === 'vessel' ? 0.72 : 0.92), rz * (style === 'vessel' ? 0.72 : 0.92), 0, segs)
-          : makePlanLoop(sx, sz, rx, rz, crOuter, segs);
-      const oTop =
-        shape === 'oval'
-          ? makePlanLoop(sx, sz, rx, rz, 0, segs)
-          : makePlanLoop(sx, sz, rx, rz, crOuter, segs);
+    // Reserve drainboard area when style === 'drainboard'
+    const hasDrainboard = style === 'drainboard';
+    const dbSide = opts.drainboardSide === 'left' ? -1 : 1;
+    const dbW = hasDrainboard ? clamp(w * 0.36, 0.24, 0.48) : 0;
+    const basinTotalW = Math.max(0.24, w - dbW);
+    const basinCenterX = hasDrainboard ? sx - dbSide * (dbW * 0.5) : sx;
+
+    // Optional rear faucet deck ledge (shifts basin slightly forward when enabled)
+    const wantDeck =
+      opts.faucetDeck ??
+      (style === 'pedestal' || style === 'wall-hung' || style === 'console' || style === 'semi-recessed');
+    const deckD = wantDeck ? 0.085 : 0;
+    const basinD = Math.max(0.20, d - deckD);
+    const basinCz = sz + deckD * 0.5;
+    const rx = basinTotalW * 0.5;
+    const rz = basinD * 0.5;
+    const defCr =
+      shape === 'oval' || shape === 'round'
+        ? 0
+        : category === 'kitchen'
+          ? Math.min(0.016, rx * 0.2, rz * 0.2)
+          : Math.min(0.032, rx * 0.25, rz * 0.25);
+    const crOuter = opts.cornerRadius !== undefined ? num(opts.cornerRadius, defCr, 0.004, Math.min(rx, rz) * 0.9) : defCr;
+    const crInner = Math.max(0.004, crOuter - wallT * 0.8);
+
+    const makeLoopForShape = (
+      cx: number,
+      cz: number,
+      lrx: number,
+      lrz: number,
+      cr: number,
+    ): [number, number][] => {
+      if (shape === 'd-shape') return makeDShapeLoop(cx, cz, lrx, lrz, segs);
+      if (shape === 'oval' || shape === 'round') return makePlanLoop(cx, cz, lrx, lrz, 0, segs);
+      return makePlanLoop(cx, cz, lrx, lrz, cr, segs);
+    };
+
+    const drainOffset = (bx: number, brx: number): [number, number] => {
+      const dp = opts.drainPosition ?? 'center';
+      if (dp === 'rear') return [bx, basinCz - rz * 0.35];
+      if (dp === 'rear-left') return [bx - brx * 0.32, basinCz - rz * 0.32];
+      if (dp === 'rear-right') return [bx + brx * 0.32, basinCz - rz * 0.32];
+      return [bx, basinCz];
+    };
+
+    let primaryDrain: [number, number, number] = [basinCenterX, yFloor, basinCz];
+
+    if (bowls === 1 || shape === 'trough') {
+      const taper = style === 'vessel' ? 0.72 : shape === 'oval' || shape === 'round' ? 0.90 : 0.97;
+      const oBot = makeLoopForShape(basinCenterX, basinCz, rx * taper, rz * taper, crOuter * taper);
+      const oTop = makeLoopForShape(basinCenterX, basinCz, rx, rz, crOuter);
       const irx = Math.max(0.05, rx - rimW);
       const irz = Math.max(0.05, rz - rimW);
-      const iTop =
-        shape === 'oval'
-          ? makePlanLoop(sx, sz, irx, irz, 0, segs)
-          : makePlanLoop(sx, sz, irx, irz, crInner, segs);
-      const iBot =
-        shape === 'oval'
-          ? makePlanLoop(sx, sz, irx * 0.78, irz * 0.78, 0, segs)
-          : makePlanLoop(sx, sz, irx * 0.92, irz * 0.92, crInner * 0.8, segs);
-      parts.push({buf: rawHollowBasin(oBot, oTop, iTop, iBot, yBot, yFloor, yTop, sx, sz), slot: 'ceramic'});
-      // Chrome drain flange
-      parts.push({buf: rawCylinder(sx, yFloor + 0.0005, sz, 0.028, 0.028, 0.005, 16, 'y'), slot: 'metal'});
+      const iTop = makeLoopForShape(basinCenterX, basinCz, irx, irz, crInner);
+      const iBot = makeLoopForShape(basinCenterX, basinCz, irx * (shape === 'oval' || shape === 'round' ? 0.78 : 0.94), irz * (shape === 'oval' || shape === 'round' ? 0.78 : 0.94), crInner * 0.85);
+      parts.push({buf: rawHollowBasin(oBot, oTop, iTop, iBot, yBot, yFloor, yTop, basinCenterX, basinCz), slot: 'ceramic'});
+
+      if (shape === 'trough') {
+        // Sleek linear trough drain slot bar
+        parts.push({buf: rawBox(basinCenterX - irx * 0.6, basinCenterX + irx * 0.6, yFloor + sep, yFloor + 0.005, basinCz - 0.015, basinCz + 0.015), slot: 'metal'});
+      } else {
+        const [dx, dz] = drainOffset(basinCenterX, irx);
+        primaryDrain = [dx, yFloor, dz];
+        parts.push({buf: rawCylinder(dx, yFloor + sep, dz, category === 'kitchen' ? 0.042 : 0.028, category === 'kitchen' ? 0.042 : 0.028, 0.005, 16, 'y'), slot: 'metal'});
+      }
+      // Workstation inner accessory step ledge + optional sliding cutting board & drying rack
+      if (style === 'workstation' && irx > 0.14 && irz > 0.12) {
+        const ledgeY = yTop - 0.026;
+        parts.push({buf: rawBox(basinCenterX - irx + 0.002, basinCenterX + irx - 0.002, ledgeY, ledgeY + 0.010, basinCz - irz + 0.001, basinCz - irz + 0.014), slot: 'ceramic'});
+        parts.push({buf: rawBox(basinCenterX - irx + 0.002, basinCenterX + irx - 0.002, ledgeY, ledgeY + 0.010, basinCz + irz - 0.014, basinCz + irz - 0.001), slot: 'ceramic'});
+        if (opts.cuttingBoard !== false) {
+          const cbW = Math.min(0.28, irx * 0.72);
+          parts.push({buf: rawBox(basinCenterX - irx + 0.01, basinCenterX - irx + 0.01 + cbW, ledgeY + 0.011, ledgeY + 0.029, basinCz - irz + 0.005, basinCz + irz - 0.005), slot: 'wood'});
+        }
+        if (opts.dryingRack) {
+          const rackX0 = basinCenterX + irx - Math.min(0.22, irx * 0.58) - 0.01;
+          const rackX1 = basinCenterX + irx - 0.01;
+          const nBars = 6;
+          for (let bi = 0; bi < nBars; bi++) {
+            const bx = rackX0 + ((rackX1 - rackX0) * (bi + 0.5)) / nBars;
+            parts.push({buf: rawCylinder(bx, ledgeY + 0.016, basinCz - irz + 0.008, 0.004, 0.004, (irz - 0.008) * 2, 8, 'z'), slot: 'metal'});
+          }
+        }
+      }
     } else {
-      // Double bowl sink (rectangular or oval: 2 side-by-side basins with thin divider gap)
-      const bw = (w - 0.02) * 0.5;
-      for (const side of [-1, 1]) {
-        const bx = sx + side * (bw * 0.5 + 0.005);
+      // Double bowl sink (supports 50/50, 60/40, 70/30 split + full or low center divider)
+      const gapMid = 0.012;
+      const availW = basinTotalW - gapMid;
+      const wL = availW * bowlSplit;
+      const wR = availW * (1 - bowlSplit);
+      const xL = basinCenterX - basinTotalW * 0.5 + wL * 0.5;
+      const xR = basinCenterX + basinTotalW * 0.5 - wR * 0.5;
+      const yDivTop = dividerLow ? yTop - h * 0.36 : yTop;
+      for (const [bx, bw] of [
+        [xL, wL],
+        [xR, wR],
+      ] as [number, number][]) {
         const brx = bw * 0.5;
         const irx = Math.max(0.04, brx - rimW);
         const irz = Math.max(0.04, rz - rimW);
-        const oBot =
-          shape === 'oval'
-            ? makePlanLoop(bx, sz, brx * 0.9, rz * 0.9, 0, segs)
-            : makePlanLoop(bx, sz, brx, rz, 0.02, segs);
-        const oTop =
-          shape === 'oval'
-            ? makePlanLoop(bx, sz, brx, rz, 0, segs)
-            : makePlanLoop(bx, sz, brx, rz, 0.02, segs);
-        const iTop =
-          shape === 'oval'
-            ? makePlanLoop(bx, sz, irx, irz, 0, segs)
-            : makePlanLoop(bx, sz, irx, irz, 0.012, segs);
-        const iBot =
-          shape === 'oval'
-            ? makePlanLoop(bx, sz, irx * 0.8, irz * 0.8, 0, segs)
-            : makePlanLoop(bx, sz, irx, irz, 0.012, segs);
-        parts.push({buf: rawHollowBasin(oBot, oTop, iTop, iBot, yBot, yFloor, yTop, bx, sz), slot: 'ceramic'});
-        parts.push({buf: rawCylinder(bx, yFloor + 0.0005, sz, 0.028, 0.028, 0.005, 16, 'y'), slot: 'metal'});
+        const crB = shape === 'oval' || shape === 'round' ? 0 : Math.min(crOuter, brx * 0.25);
+        const crBI = Math.max(0.004, crB - wallT * 0.7);
+        const oBot = makeLoopForShape(bx, basinCz, brx * (shape === 'oval' ? 0.9 : 0.97), rz * (shape === 'oval' ? 0.9 : 0.97), crB);
+        const oTop = makeLoopForShape(bx, basinCz, brx, rz, crB);
+        const iTop = makeLoopForShape(bx, basinCz, irx, irz, crBI);
+        const iBot = makeLoopForShape(bx, basinCz, irx * (shape === 'oval' ? 0.8 : 0.94), irz * (shape === 'oval' ? 0.8 : 0.94), crBI * 0.85);
+        parts.push({buf: rawHollowBasin(oBot, oTop, iTop, iBot, yBot, yFloor, yTop, bx, basinCz), slot: 'ceramic'});
+        const [dx, dz] = drainOffset(bx, irx);
+        parts.push({buf: rawCylinder(dx, yFloor + sep, dz, category === 'kitchen' ? 0.040 : 0.026, category === 'kitchen' ? 0.040 : 0.026, 0.005, 16, 'y'), slot: 'metal'});
+      }
+      // Subtle center saddle bridge cap at divider height
+      const divX = basinCenterX - basinTotalW * 0.5 + wL + gapMid * 0.5;
+      parts.push({
+        buf: rawBox(divX - gapMid * 0.42, divX + gapMid * 0.42, yBot, yDivTop, basinCz - rz + 0.015, basinCz + rz - 0.015),
+        slot: 'ceramic',
+      });
+      primaryDrain = [xL, yFloor, basinCz];
+    }
+
+    // Optional overflow escutcheon ring on inner rear wall
+    if (opts.overflow) {
+      parts.push({buf: rawCylinder(basinCenterX, yTop - 0.045, basinCz - rz + rimW + 0.002, 0.011, 0.011, 0.004, 12, 'z'), slot: 'metal'});
+    }
+
+    // Rear faucet deck + punched mounting hole rings
+    const zBackEdge = sz - d * 0.5;
+    if (wantDeck) {
+      parts.push({
+        buf: rawBox(sx - w * 0.5, sx + w * 0.5, yTop - 0.036, yTop, zBackEdge, basinCz - rz - sep),
+        slot: 'ceramic',
+      });
+      const nHoles = opts.faucetHoles ?? (category === 'bathroom' ? 1 : 3);
+      const holeZ = zBackEdge + deckD * 0.5;
+      const holeXs =
+        nHoles === 1
+          ? [sx]
+          : nHoles === 3
+            ? [sx - 0.10, sx, sx + 0.10]
+            : nHoles === 4
+              ? [sx - 0.15, sx - 0.05, sx + 0.05, sx + 0.15]
+              : [];
+      for (const hx of holeXs) {
+        if (Math.abs(hx - sx) < w * 0.44) {
+          parts.push({buf: rawCylinder(hx, yTop + sep, holeZ, 0.014, 0.014, 0.003, 12, 'y'), slot: 'metal'});
+        }
       }
     }
 
+    // Style-specific architectural details
     if (style === 'drop-in') {
-      // Proud rolled perimeter rim lip (separated 0.5mm vertically)
       const lipW = rx + 0.018;
       const lipD = rz + 0.018;
-      const oL = makePlanLoop(sx, sz, lipW, lipD, shape === 'oval' ? 0 : 0.03, segs);
-      const iL = makePlanLoop(sx, sz, Math.max(0.05, rx - rimW), Math.max(0.05, rz - rimW), shape === 'oval' ? 0 : 0.015, segs);
-      parts.push({buf: rawHollowBasin(oL, oL, iL, iL, yTop + 0.0005, yTop + 0.003, yTop + 0.012, sx, sz), slot: 'ceramic'});
+      const oL = makeLoopForShape(basinCenterX, basinCz, lipW, lipD, crOuter);
+      const iL = makeLoopForShape(basinCenterX, basinCz, Math.max(0.05, rx - rimW), Math.max(0.05, rz - rimW), crInner);
+      parts.push({buf: rawHollowBasin(oL, oL, iL, iL, yTop + sep, yTop + 0.003, yTop + 0.012, basinCenterX, basinCz), slot: 'ceramic'});
     } else if (style === 'apron-front') {
-      // Proud farmhouse apron front panel
+      const apronStyle = opts.apronStyle ?? 'flat';
+      const ax0 = basinCenterX - rx - 0.005;
+      const ax1 = basinCenterX + rx + 0.005;
+      const az0 = basinCz + rz + 0.002;
+      const az1 = az0 + 0.036;
+      if (apronStyle === 'fluted') {
+        parts.push({buf: rawBox(ax0, ax1, yBot - 0.02, yTop + 0.004, az0, az0 + 0.024), slot: 'ceramic'});
+        const nFl = clamp(Math.floor((ax1 - ax0) / 0.026), 6, 32);
+        const fStep = (ax1 - ax0) / nFl;
+        for (let fi = 0; fi < nFl; fi++) {
+          const fx0 = ax0 + fi * fStep + 0.002;
+          const fx1 = ax0 + (fi + 1) * fStep - 0.002;
+          parts.push({buf: rawBeveledPanelXY(fx0, fx1, yBot - 0.018, yTop + 0.002, az0 + 0.025, az1, (fx1 - fx0) * 0.25, 0.002), slot: 'ceramic'});
+        }
+      } else if (apronStyle === 'curved') {
+        parts.push({buf: rawBeveledPanelXY(ax0, ax1, yBot - 0.02, yTop + 0.004, az0, az1 + 0.012, (ax1 - ax0) * 0.08, 0.004), slot: 'ceramic'});
+      } else {
+        parts.push({buf: rawBox(ax0, ax1, yBot - 0.02, yTop + 0.004, az0, az1), slot: 'ceramic'});
+      }
+    } else if (style === 'drainboard' && dbW > 0.1) {
+      const dx0 = dbSide > 0 ? basinCenterX + rx + sep : basinCenterX - rx - dbW;
+      const dx1 = dx0 + dbW;
+      parts.push({buf: rawBox(dx0, dx1, yTop - 0.024, yTop, basinCz - rz, basinCz + rz), slot: 'ceramic'});
+      // Grooved drainage ribs
+      const nRibs = 5;
+      for (let ri = 0; ri < nRibs; ri++) {
+        const rzPos = basinCz - rz + 0.05 + ((basinD - 0.10) * ri) / (nRibs - 1);
+        parts.push({buf: rawBox(dx0 + 0.02, dx1 - 0.02, yTop + sep, yTop + 0.005, rzPos - 0.004, rzPos + 0.004), slot: 'ceramic'});
+      }
+    } else if (style === 'integrated') {
+      // Monolithic thin architectural stone/solid-surface apron surround
+      const padX = 0.12;
+      const padZ = 0.04;
+      const apH = 0.095;
+      parts.push({buf: rawBox(basinCenterX - rx - padX, basinCenterX - rx - sep, yTop - apH, yTop, basinCz - rz - padZ, basinCz + rz + padZ), slot: 'ceramic'});
+      parts.push({buf: rawBox(basinCenterX + rx + sep, basinCenterX + rx + padX, yTop - apH, yTop, basinCz - rz - padZ, basinCz + rz + padZ), slot: 'ceramic'});
+      parts.push({buf: rawBox(basinCenterX - rx, basinCenterX + rx, yTop - apH, yTop, basinCz - rz - padZ, basinCz - rz - sep), slot: 'ceramic'});
+      parts.push({buf: rawBox(basinCenterX - rx, basinCenterX + rx, yTop - apH, yTop, basinCz + rz + sep, basinCz + rz + padZ), slot: 'ceramic'});
+    } else if (style === 'pedestal') {
+      // Sculpted floor-standing ceramic pedestal column + flared base plinth
+      const colH = Math.max(0.25, yBot - 0.055);
+      parts.push({buf: rawCylinder(sx, 0, sz - 0.02, 0.135, 0.115, 0.054, segs, 'y'), slot: 'ceramic'});
+      parts.push({buf: rawCylinder(sx, 0.055, sz - 0.02, 0.085, 0.105, colH, segs, 'y'), slot: 'ceramic'});
+    } else if (style === 'wall-hung') {
+      // Rear wall mounting apron + optional exposed modern bottle P-trap
+      parts.push({buf: rawBox(sx - w * 0.44, sx + w * 0.44, yBot - 0.02, yTop, zBackEdge, zBackEdge + 0.028), slot: 'ceramic'});
+      if (opts.exposedTrap !== false) {
+        emitExposedTrap(parts, basinCenterX, yBot, basinCz, zBackEdge, Math.min(segs, 16));
+      }
+    } else if (style === 'console') {
+      // Minimalist tubular metal console leg stand + lower towel/shelf crossbars
+      const legR = 0.013;
+      const legY1 = yBot - sep;
+      const lx0 = sx - w * 0.44,
+        lx1 = sx + w * 0.44;
+      const lzF = basinCz + rz - 0.045;
+      const lzB = zBackEdge + 0.02;
+      const barY = Math.max(0.20, legY1 * 0.34);
+      // 2 front floor legs + horizontal front & side tie rails + wall tie bars
+      parts.push({buf: rawCylinder(lx0, 0, lzF, legR, legR, legY1, 12, 'y'), slot: 'metal'});
+      parts.push({buf: rawCylinder(lx1, 0, lzF, legR, legR, legY1, 12, 'y'), slot: 'metal'});
+      parts.push({buf: rawCylinder(lx0 + legR + sep, barY, lzF, 0.009, 0.009, lx1 - lx0 - legR * 2 - sep * 2, 10, 'x'), slot: 'metal'});
+      parts.push({buf: rawCylinder(lx0 + legR + sep, legY1 - 0.025, lzF, 0.009, 0.009, lx1 - lx0 - legR * 2 - sep * 2, 10, 'x'), slot: 'metal'});
+      for (const lx of [lx0, lx1]) {
+        parts.push({buf: rawCylinder(lx, barY, lzB, 0.009, 0.009, Math.max(0.05, lzF - lzB - legR - sep), 10, 'z'), slot: 'metal'});
+        parts.push({buf: rawCylinder(lx, legY1 - 0.025, lzB, 0.009, 0.009, Math.max(0.05, lzF - lzB - legR - sep), 10, 'z'), slot: 'metal'});
+      }
+      if (opts.exposedTrap !== false) {
+        emitExposedTrap(parts, basinCenterX, yBot, basinCz, zBackEdge, Math.min(segs, 16));
+      }
+    } else if (style === 'semi-recessed') {
+      // Clean proud outer apron lip for forward overhang past shallow vanity
       parts.push({
-        buf: rawBox(sx - rx - 0.005, sx + rx + 0.005, yBot - 0.02, yTop + 0.004, sz + rz + 0.002, sz + rz + 0.038),
+        buf: rawBox(sx - w * 0.5, sx + w * 0.5, yTop - 0.065, yTop, basinCz + rz + sep, basinCz + rz + 0.022),
         slot: 'ceramic',
       });
     }
+
+    const faucetZ = wantDeck ? zBackEdge + deckD * 0.5 : zBackEdge - 0.045;
+    return {
+      yTop,
+      yBot: isStanding ? 0 : yBot,
+      faucetCenter: [sx, yTop, faucetZ],
+      drainCenter: primaryDrain,
+    };
   }
 
   // --- Helper: Architectural interior clearance standards (NKBA / ADA / Metric EU) ---
@@ -3589,8 +4348,8 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       super();
       const parts: TaggedPart[] = [];
       const style = opts.style ?? 'undermount';
-      const h = num(opts.height, style === 'vessel' ? 0.14 : 0.20, 0.08, 0.35);
-      emitSinkParts(parts, 0, style === 'vessel' ? 0 : h, 0, opts);
+      const h = num(opts.height, style === 'vessel' ? 0.14 : 0.22, 0.08, 0.45);
+      const meta = emitSinkParts(parts, 0, style === 'vessel' ? 0 : h, 0, opts);
       finishGeom(this, parts);
       const bb = this.boundingBox;
       if (bb) {
@@ -3601,6 +4360,9 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
           right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
           top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          top_rim: {position: [0, meta.yTop, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          faucet_center: {position: meta.faucetCenter, normal: [0, 1, 0], up: [0, 0, 1]},
+          drain: {position: meta.drainCenter, normal: [0, -1, 0], up: [0, 0, 1]},
         };
       }
     }

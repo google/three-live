@@ -6978,6 +6978,71 @@ fn test_interior_pr2_modern_cabinetry_runs_and_waterfall_countertops() {
 }
 
 #[test]
+fn test_interior_pr3_sinks_and_faucets_compile_export() {
+    let script = r#"
+        const farmSink = new THREE.Interior.SinkGeometry({
+            category: 'kitchen',
+            style: 'farmhouse',
+            apronStyle: 'fluted',
+            bowls: 2,
+            bowlSplit: 0.6,
+            dividerHeight: 'low',
+            width: 0.91,
+        });
+        const farmMesh = new THREE.Mesh(
+            farmSink,
+            THREE.Interior.materials(farmSink, { basin: 'fireclay-white', metal: 'brushed-brass' }),
+        );
+        farmMesh.name = 'FarmhouseSink';
+        scene.add(farmMesh);
+
+        const pedSink = new THREE.Interior.SinkGeometry({
+            category: 'bathroom',
+            style: 'pedestal',
+            shape: 'oval',
+            overflow: true,
+        });
+        const pedMesh = new THREE.Mesh(
+            pedSink,
+            THREE.Interior.materials(pedSink, { basin: 'porcelain-white', metal: 'polished-chrome' }),
+        );
+        pedMesh.name = 'PedestalSink';
+        pedMesh.position.set(1.2, 0, 0);
+        scene.add(pedMesh);
+
+        const pullDown = new THREE.Interior.FaucetGeometry({
+            style: 'pull-down',
+            soapDispenser: true,
+        });
+        const pullDownMesh = new THREE.Mesh(
+            pullDown,
+            THREE.Interior.materials(pullDown, { metal: 'matte-black' }),
+        );
+        pullDownMesh.name = 'PullDownFaucet';
+        pullDownMesh.position.set(0, 0.25, -0.25);
+        scene.add(pullDownMesh);
+
+        const tubFiller = new THREE.Interior.FaucetGeometry({
+            style: 'floor-tub-filler',
+            handShower: true,
+        });
+        const fillerMesh = new THREE.Mesh(
+            tubFiller,
+            THREE.Interior.materials(tubFiller, { metal: 'brushed-brass' }),
+        );
+        fillerMesh.name = 'FloorTubFiller';
+        fillerMesh.position.set(2.2, 0, 0);
+        scene.add(fillerMesh);
+    "#;
+    let glb =
+        transcode_three_to_glb(script).expect("Interior PR3 sinks/faucets GLB should succeed");
+    assert!(glb.len() > 4000 && &glb[0..4] == b"glTF");
+    let usdz = three_live_compiler::transcode_three_to_usdz(script)
+        .expect("Interior PR3 USDZ should succeed");
+    assert!(usdz.len() > 4000 && &usdz[0..2] == b"PK");
+}
+
+#[test]
 fn test_n2_domain_fixtures_compile_and_render() {
     let fixtures: [(&str, &str, three_live_compiler::RenderViewMode, &[&str]); 3] = [
         (
