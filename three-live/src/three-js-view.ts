@@ -2006,7 +2006,6 @@ export class ThreeJsView implements WebSceneRenderer {
     }
   }
 
-<<<<<<< HEAD
   private clearAutoRotateWakeTimer(): void {
     if (this.autoRotateWakeTimer !== null) {
       clearTimeout(this.autoRotateWakeTimer);

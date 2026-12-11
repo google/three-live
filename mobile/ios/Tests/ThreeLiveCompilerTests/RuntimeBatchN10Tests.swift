@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import Foundation
 import XCTest
 @testable import ThreeLiveRuntime
 
@@ -41,7 +42,7 @@ final class RuntimeBatchN10Tests: XCTestCase {
         "meshes": [{"name": "BoltMesh", "primitives": []}]
       }
       """
-    return XRLiveRuntimeSession(gltfJson: gltfJson)!
+    return XRLiveRuntimeSession(gltfJSONData: Data(gltfJson.utf8))!
   }
 
   func testOrthographicProjectionAndHalfHeight() {
