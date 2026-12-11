@@ -1,0 +1,212 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import XCTest
+import simd
+
+@testable import ThreeLiveCompiler
+@testable import ThreeLiveRuntime
+
+/// Phase P3 cross-platform parity tests for `WalkthroughController` on iOS / visionOS.
+final class WalkthroughControllerTests: XCTestCase {
+
+  private func addFloor(_ wt: WalkthroughController) {
+    wt.addBoxCollider(
+      WalkthroughBoxCollider(
+        name: "Floor",
+        min: SIMD3<Double>(-20, -0.2, -20),
+        max: SIMD3<Double>(20, 0, 20),
+        walkable: true
+      )
+    )
+  }
+
+  func testCameraStartDragLookFovAndDampedWASD() {
+    let wt = WalkthroughController()
+    addFloor(wt)
+    XCTAssertTrue(wt.applyCameraStart("1 0 2 90 10"))
+    XCTAssertEqual(wt.pose.position.x, 1.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.pose.yawDeg, 90.0, accuracy: 1e-6)
+
+    // Drag look clamps pitch to [-85, +85].
+    wt.applyLookDelta(dxDeg: -90, dyDeg: 120)
+    XCTAssertEqual(wt.pose.yawDeg, 0.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.pose.pitchDeg, 85.0, accuracy: 1e-6)
+
+    // walkFov clamps to [35, 110].
+    wt.walkFov = 80
+    XCTAssertEqual(wt.walkFov, 80, accuracy: 1e-6)
+    wt.walkFov = 200
+    XCTAssertEqual(wt.walkFov, 110, accuracy: 1e-6)
+
+    // Attached-keyboard WASD damped movement along -Z.
+    let startZ = wt.pose.position.z
+    wt.setKeyDown("w", true)
+    for _ in 0..<20 { wt.step(dt: 0.05) }
+    XCTAssertLessThan(wt.pose.position.z, startZ - 0.8)
+    wt.setKeyDown("w", false)
+    let afterRelease = wt.pose.position.z
+    for _ in 0..<20 { wt.step(dt: 0.05) }
+    // Smoothly decelerates to rest.
+    XCTAssertLessThan(wt.pose.position.z, afterRelease)
+  }
+
+  func testWallCollisionStairClimbingJumpCrouchAndFlight() {
+    let wt = WalkthroughController()
+    addFloor(wt)
+    // Wall at z = -2.0
+    wt.addBoxCollider(
+      WalkthroughBoxCollider(
+        name: "Wall",
+        min: SIMD3<Double>(-5, 0, -2.2),
+        max: SIMD3<Double>(5, 3, -2.0),
+        walkable: false
+      )
+    )
+    // Low overhang at x in [4, 6], y in [1.4, 2.0] for crouch headroom check.
+    wt.addBoxCollider(
+      WalkthroughBoxCollider(
+        name: "Overhang",
+        min: SIMD3<Double>(4, 1.4, -1),
+        max: SIMD3<Double>(6, 2.0, 1),
+        walkable: false
+      )
+    )
+    // 3-step staircase along +X from x = -8..-6.2 (each riser 0.2m) + top landing (-6.2..-3.5).
+    for i in 0..<3 {
+      let x0 = -8.0 + Double(i) * 0.6
+      wt.addBoxCollider(
+        WalkthroughBoxCollider(
+          name: "Step_\(i)",
+          min: SIMD3<Double>(x0, 0, -1),
+          max: SIMD3<Double>(x0 + 0.6, Double(i + 1) * 0.2, 1),
+          walkable: true
+        )
+      )
+    }
+    wt.addBoxCollider(
+      WalkthroughBoxCollider(
+        name: "TopLanding",
+        min: SIMD3<Double>(-6.2, 0, -1),
+        max: SIMD3<Double>(-3.5, 0.6, 1),
+        walkable: true
+      )
+    )
+
+    // Wall blocks forward movement at z = -2.0.
+    wt.teleportTo(x: 0, y: 0, z: -1.0, yawDeg: 0)
+    wt.setKeyDown("w", true)
+    for _ in 0..<40 { wt.step(dt: 0.05) }
+    wt.setKeyDown("w", false)
+    XCTAssertGreaterThan(wt.pose.position.z, -2.0 + wt.config.capsuleRadius - 0.05)
+
+    // Climb stairs along +X (yaw = -90 faces +X).
+    wt.teleportTo(x: -8.3, y: 0, z: 0, yawDeg: -90)
+    wt.setKeyDown("w", true)
+    for _ in 0..<40 { wt.step(dt: 0.05) }
+    wt.setKeyDown("w", false)
+    XCTAssertGreaterThanOrEqual(wt.pose.position.y, 0.55, "Walker should climb 3x0.2m stairs")
+
+    // Jump & gravity land back on floor.
+    wt.teleportTo(x: 0, y: 0, z: 0)
+    wt.step(dt: 0.05)
+    XCTAssertTrue(wt.jump())
+    wt.step(dt: 0.1)
+    XCTAssertGreaterThan(wt.pose.position.y, 0.1)
+    for _ in 0..<30 { wt.step(dt: 0.05) }
+    XCTAssertTrue(wt.pose.grounded)
+    XCTAssertEqual(wt.pose.position.y, 0.0, accuracy: 0.03)
+
+    // Crouch under overhang stays crouched when standing is requested.
+    wt.teleportTo(x: 5, y: 0, z: 0)
+    wt.setCrouching(true)
+    for _ in 0..<15 { wt.step(dt: 0.05) }
+    XCTAssertLessThan(wt.pose.eyeHeight, 1.2)
+    wt.setCrouching(false)
+    wt.step(dt: 0.05)
+    XCTAssertTrue(wt.pose.crouching, "Ceiling overhang must prevent uncrouching")
+
+    // Free-flight climbs vertically via Space/E.
+    wt.setFlightMode(true)
+    wt.setKeyDown("space", true)
+    for _ in 0..<10 { wt.step(dt: 0.05) }
+    wt.setKeyDown("space", false)
+    XCTAssertGreaterThan(wt.pose.position.y, 0.5)
+    XCTAssertTrue(wt.pose.flying)
+  }
+
+  func testTapToGlideFloorRingInteractAutoOpenDoorsMovingPlatformAndXRHandoff() {
+    let gltf: [String: Any] = [
+      "nodes": [
+        ["name": "ElevatorCab", "translation": [0.0, 0.0, 0.0]],
+        ["name": "DoorLeaf", "translation": [0.0, 0.0, -1.5]],
+      ]
+    ]
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    let wt = WalkthroughController(session: session)
+    wt.config.autoOpenDoors = true
+    addFloor(wt)
+
+    // Tap-to-glide animates floorRing and arrives at target.
+    wt.glideTo(x: 3.0, y: 0.0, z: -2.0, duration: 0.4)
+    XCTAssertTrue(wt.floorRing.active)
+    wt.step(dt: 0.1)
+    wt.step(dt: 0.1)
+    XCTAssertGreaterThan(wt.floorRing.progress, 0.4)
+    for _ in 0..<5 { wt.step(dt: 0.1) }
+    XCTAssertFalse(wt.floorRing.active)
+    XCTAssertEqual(wt.pose.position.x, 3.0, accuracy: 1e-3)
+    XCTAssertEqual(wt.pose.position.z, -2.0, accuracy: 1e-3)
+
+    // Interactive door raycast + auto-open proximity.
+    wt.addBoxCollider(
+      WalkthroughBoxCollider(
+        name: "DoorLeaf",
+        nodeIndex: 1,
+        min: SIMD3<Double>(-0.5, 0, -0.1),
+        max: SIMD3<Double>(0.5, 2.1, 0.1),
+        walkable: false,
+        interactive: true,
+        isDoor: true
+      )
+    )
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
+    XCTAssertEqual(wt.interact(), 1)
+
+    // Moving platform riding (elevator cab rises by +3.0m).
+    wt.addBoxCollider(
+      WalkthroughBoxCollider(
+        name: "ElevatorCab",
+        nodeIndex: 0,
+        min: SIMD3<Double>(-1, 0, -1),
+        max: SIMD3<Double>(1, 0.1, 1),
+        walkable: true
+      )
+    )
+    wt.teleportTo(x: 0, y: 0.1, z: 0)
+    wt.step(dt: 0.05)
+    _ = session.setNodeTransform(0, XRNodeTransform(translation: SIMD3<Float>(0, 3.0, 0)))
+    wt.step(dt: 0.05)
+    XCTAssertEqual(wt.pose.position.y, 3.1, accuracy: 0.05, "Walker should ride moving elevator cab")
+
+    // XR handoff yields cleanly.
+    let beforeXR = wt.pose.position
+    wt.xrActive = true
+    wt.setKeyDown("w", true)
+    wt.step(dt: 0.1)
+    XCTAssertEqual(wt.pose.position, beforeXR)
+  }
+}

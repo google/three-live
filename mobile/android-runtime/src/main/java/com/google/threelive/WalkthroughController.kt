@@ -1,0 +1,611 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.threelive
+
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Navigation mode for [WalkthroughController] (mirrors `three-live/src/plugins/walkthrough.ts`). */
+enum class WalkthroughNavigationMode {
+  ORBIT,
+  WALKTHROUGH,
+  FLY,
+}
+
+/** Collision mode for [WalkthroughController]. */
+enum class WalkthroughCollisionMode {
+  AUTO,
+  NONE,
+}
+
+/** Live first-person walker pose. */
+data class WalkthroughPose(
+  var x: Double = 0.0,
+  var y: Double = 0.0,
+  var z: Double = 0.0,
+  var yawDeg: Double = 0.0,
+  var pitchDeg: Double = 0.0,
+  var eyeHeight: Double = 1.68,
+  var grounded: Boolean = true,
+  var crouching: Boolean = false,
+  var flying: Boolean = false,
+  var vy: Double = 0.0,
+) {
+  fun eyePosition(): DoubleArray = doubleArrayOf(x, y + eyeHeight, z)
+
+  fun forwardVector(): DoubleArray {
+    val yaw = Math.toRadians(yawDeg)
+    val pitch = Math.toRadians(pitchDeg)
+    val cp = cos(pitch)
+    return doubleArrayOf(-sin(yaw) * cp, sin(pitch), -cos(yaw) * cp)
+  }
+}
+
+/** Animated tap-to-glide floor ring state. */
+data class WalkthroughFloorRingState(
+  var active: Boolean = false,
+  var x: Double = 0.0,
+  var y: Double = 0.0,
+  var z: Double = 0.0,
+  var progress: Double = 0.0,
+  var radius: Double = 0.28,
+)
+
+/** Axis-aligned local-space box collider attached to an optional glTF node. */
+data class WalkthroughBoxCollider(
+  val name: String,
+  val nodeIndex: Int = -1,
+  val minX: Double,
+  val minY: Double,
+  val minZ: Double,
+  val maxX: Double,
+  val maxY: Double,
+  val maxZ: Double,
+  val walkable: Boolean = true,
+  val interactive: Boolean = false,
+  val isDoor: Boolean = false,
+)
+
+/** Configuration for [WalkthroughController] (matches web defaults). */
+data class WalkthroughConfig(
+  var eyeHeight: Double = 1.68,
+  var crouchHeight: Double = 1.05,
+  var walkSpeed: Double = 1.4,
+  var sprintMultiplier: Double = 2.0,
+  var walkDamping: Double = 10.0,
+  var walkFov: Double = 75.0,
+  var gravity: Double = 9.81,
+  var jumpVelocity: Double = 4.2,
+  var stepHeight: Double = 0.42,
+  var capsuleRadius: Double = 0.30,
+  var collisionMode: WalkthroughCollisionMode = WalkthroughCollisionMode.AUTO,
+  var autoOpenDoors: Boolean = false,
+  var doorOpenRadius: Double = 1.6,
+  var interactRange: Double = 2.5,
+)
+
+/**
+ * Native first-person walkthrough controller for Android (cross-platform parity with
+ * `three-live/walkthrough`, excluding desktop-only Pointer Lock).
+ */
+class WalkthroughController
+@JvmOverloads
+constructor(
+  private val session: XRLiveRuntimeSession? = null,
+  val config: WalkthroughConfig = WalkthroughConfig(),
+) {
+  var mode: WalkthroughNavigationMode = WalkthroughNavigationMode.WALKTHROUGH
+    private set
+
+  val pose: WalkthroughPose = WalkthroughPose(eyeHeight = config.eyeHeight)
+  val floorRing: WalkthroughFloorRingState = WalkthroughFloorRingState()
+
+  /** When `true`, an immersive XR session owns locomotion and walkthrough yields cleanly. */
+  var xrActive: Boolean = false
+
+  private val colliders = ArrayList<WalkthroughBoxCollider>()
+  private val keysDown = HashSet<String>()
+  private var moveForward = 0.0
+  private var moveRight = 0.0
+  private var moveUp = 0.0
+  private var sprintInput = false
+  private var crouchToggle = false
+  private var velX = 0.0
+  private var velZ = 0.0
+
+  // Glide state
+  private var glideActive = false
+  private var glideStartX = 0.0
+  private var glideStartY = 0.0
+  private var glideStartZ = 0.0
+  private var glideTargetX = 0.0
+  private var glideTargetY = 0.0
+  private var glideTargetZ = 0.0
+  private var glideElapsed = 0.0
+  private var glideDuration = 0.6
+
+  // Moving-platform riding state
+  private var supportingNodeIndex = -1
+  private var supportingNodePrevPos: DoubleArray? = null
+
+  // Auto-open doors state
+  private val openedDoors = HashSet<Int>()
+
+  var walkFov: Double
+    get() = config.walkFov
+    set(value) {
+      config.walkFov = max(35.0, min(110.0, if (value.isFinite()) value else 75.0))
+    }
+
+  fun setNavigationMode(newMode: WalkthroughNavigationMode) {
+    mode = newMode
+    pose.flying = (newMode == WalkthroughNavigationMode.FLY)
+    if (pose.flying) {
+      pose.grounded = false
+      pose.vy = 0.0
+    }
+  }
+
+  fun getNavigationMode(): WalkthroughNavigationMode = mode
+
+  fun setFlightMode(enabled: Boolean) {
+    pose.flying = enabled
+    if (enabled) {
+      mode = WalkthroughNavigationMode.FLY
+      pose.grounded = false
+      pose.vy = 0.0
+    } else if (mode == WalkthroughNavigationMode.FLY) {
+      mode = WalkthroughNavigationMode.WALKTHROUGH
+    }
+  }
+
+  fun setCrouching(enabled: Boolean) {
+    if (!enabled && !hasStandingHeadroom()) {
+      crouchToggle = true
+      pose.crouching = true
+      return
+    }
+    crouchToggle = enabled
+    pose.crouching = enabled
+  }
+
+  fun jump(): Boolean {
+    if (xrActive || mode != WalkthroughNavigationMode.WALKTHROUGH || pose.flying || !pose.grounded) {
+      return false
+    }
+    pose.vy = config.jumpVelocity
+    pose.grounded = false
+    supportingNodeIndex = -1
+    supportingNodePrevPos = null
+    return true
+  }
+
+  @JvmOverloads
+  fun teleportTo(
+    x: Double,
+    y: Double,
+    z: Double,
+    yawDeg: Double? = null,
+    pitchDeg: Double? = null,
+  ) {
+    pose.x = x
+    pose.y = y
+    pose.z = z
+    if (yawDeg != null && yawDeg.isFinite()) pose.yawDeg = yawDeg
+    if (pitchDeg != null && pitchDeg.isFinite()) pose.pitchDeg = max(-85.0, min(85.0, pitchDeg))
+    pose.vy = 0.0
+    velX = 0.0
+    velZ = 0.0
+    glideActive = false
+    floorRing.active = false
+    supportingNodeIndex = -1
+    supportingNodePrevPos = null
+  }
+
+  /** Parses `"x y z"` or `"x,y,z"` (with optional 4th/5th yaw/pitch degrees). */
+  fun applyCameraStart(raw: String): Boolean {
+    val tokens =
+      raw
+        .replace(',', ' ')
+        .trim()
+        .split(Regex("\\s+"))
+        .mapNotNull { it.toDoubleOrNull() }
+        .filter { it.isFinite() }
+    if (tokens.size < 3) return false
+    teleportTo(
+      x = tokens[0],
+      y = tokens[1],
+      z = tokens[2],
+      yawDeg = tokens.getOrNull(3),
+      pitchDeg = tokens.getOrNull(4),
+    )
+    return true
+  }
+
+  /** Applies drag-look delta in degrees (pitch clamped to `[-85, +85]`). */
+  fun applyLookDelta(dxDeg: Double, dyDeg: Double) {
+    if (xrActive) return
+    if (dxDeg.isFinite()) pose.yawDeg += dxDeg
+    if (dyDeg.isFinite()) pose.pitchDeg = max(-85.0, min(85.0, pose.pitchDeg + dyDeg))
+  }
+
+  fun addBoxCollider(collider: WalkthroughBoxCollider) {
+    colliders.add(collider)
+  }
+
+  fun clearColliders() {
+    colliders.clear()
+  }
+
+  /** Sets continuous joystick / touch movement input (`[-1..1]`). */
+  @JvmOverloads
+  fun setMoveInput(forward: Double, right: Double, up: Double = 0.0, sprint: Boolean = false) {
+    moveForward = max(-1.0, min(1.0, if (forward.isFinite()) forward else 0.0))
+    moveRight = max(-1.0, min(1.0, if (right.isFinite()) right else 0.0))
+    moveUp = max(-1.0, min(1.0, if (up.isFinite()) up else 0.0))
+    sprintInput = sprint
+    if (abs(moveForward) > 1e-3 || abs(moveRight) > 1e-3) {
+      glideActive = false
+    }
+  }
+
+  /** Handles attached-keyboard key press/release (WASD, Arrows, Shift, Space, C, Control, F, E, Q). */
+  fun setKeyDown(key: String, down: Boolean) {
+    val k = key.trim().lowercase(Locale.US)
+    if (k.isEmpty()) return
+    if (down) {
+      val wasDown = keysDown.contains(k)
+      keysDown.add(k)
+      if (!wasDown) {
+        when (k) {
+          "f" -> setFlightMode(!pose.flying)
+          "c" -> setCrouching(!crouchToggle)
+          " ", "space" -> if (!pose.flying) jump()
+          "e" -> if (!pose.flying) interact()
+        }
+      }
+      if (k in MOVE_KEYS) glideActive = false
+    } else {
+      keysDown.remove(k)
+    }
+  }
+
+  /** Starts a smooth tap-to-glide transition to `(x, y, z)` and activates the floor ring indicator. */
+  @JvmOverloads
+  fun glideTo(x: Double, y: Double, z: Double, duration: Double = 0.6) {
+    if (xrActive) return
+    glideStartX = pose.x
+    glideStartY = pose.y
+    glideStartZ = pose.z
+    glideTargetX = x
+    glideTargetY = y
+    glideTargetZ = z
+    glideElapsed = 0.0
+    glideDuration = max(0.05, if (duration.isFinite()) duration else 0.6)
+    glideActive = true
+    floorRing.active = true
+    floorRing.x = x
+    floorRing.y = y
+    floorRing.z = z
+    floorRing.progress = 0.0
+  }
+
+  /** Raycasts from the walker's eye along the look vector and dispatches `select` on an interactive target. */
+  fun interact(): Int? {
+    if (xrActive) return null
+    val origin = pose.eyePosition()
+    val f = pose.forwardVector()
+    val len = sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2])
+    if (len < 1e-9) return null
+    val dir = doubleArrayOf(f[0] / len, f[1] / len, f[2] / len)
+    var bestDist = config.interactRange
+    var bestNode: Int? = null
+
+    for (c in colliders) {
+      if (!c.interactive || c.nodeIndex < 0) continue
+      val b = worldBounds(c)
+      val t = rayAABB(origin, dir, b)
+      if (t != null && t >= 0.0 && t <= bestDist) {
+        bestDist = t
+        bestNode = c.nodeIndex
+      }
+    }
+    if (bestNode != null) {
+      session?.dispatchSelect(bestNode)
+    }
+    return bestNode
+  }
+
+  /** Advances walkthrough physics, damping, stairs, moving-platform riding, glide, and auto-open doors. */
+  fun step(dt: Double) {
+    if (xrActive || mode == WalkthroughNavigationMode.ORBIT || !dt.isFinite() || dt <= 0.0) return
+    val clampedDt = min(dt, 0.1)
+
+    // 1. Carry walker along supporting moving platform (e.g. elevator cab).
+    if (supportingNodeIndex >= 0) {
+      val curPos = nodeWorldTranslation(supportingNodeIndex)
+      val prev = supportingNodePrevPos
+      if (curPos != null && prev != null) {
+        pose.x += curPos[0] - prev[0]
+        pose.y += curPos[1] - prev[1]
+        pose.z += curPos[2] - prev[2]
+      }
+      supportingNodePrevPos = curPos
+    }
+
+    // 2. Smooth eye-height interpolation for crouch / stand.
+    val wantCrouch = crouchToggle || keysDown.contains("control") || keysDown.contains("ctrl")
+    pose.crouching = if (!wantCrouch && pose.crouching && !hasStandingHeadroom()) true else wantCrouch
+    val targetEye = if (pose.crouching) config.crouchHeight else config.eyeHeight
+    val eyeAlpha = 1.0 - exp(-12.0 * clampedDt)
+    pose.eyeHeight += (targetEye - pose.eyeHeight) * eyeAlpha
+
+    // 3. Tap-to-glide interpolation.
+    if (glideActive) {
+      glideElapsed += clampedDt
+      val t = min(1.0, glideElapsed / glideDuration)
+      val ease = 1.0 - (1.0 - t).pow(3.0)
+      pose.x = glideStartX + (glideTargetX - glideStartX) * ease
+      pose.y = glideStartY + (glideTargetY - glideStartY) * ease
+      pose.z = glideStartZ + (glideTargetZ - glideStartZ) * ease
+      floorRing.progress = t
+      if (t >= 1.0) {
+        glideActive = false
+        floorRing.active = false
+      }
+      checkAutoOpenDoors()
+      return
+    }
+
+    // 4. Combine keyboard + touch/joystick axes.
+    var fwd = moveForward
+    var rgt = moveRight
+    var up = moveUp
+    if (keysDown.contains("w") || keysDown.contains("arrowup")) fwd += 1.0
+    if (keysDown.contains("s") || keysDown.contains("arrowdown")) fwd -= 1.0
+    if (keysDown.contains("d") || keysDown.contains("arrowright")) rgt += 1.0
+    if (keysDown.contains("a") || keysDown.contains("arrowleft")) rgt -= 1.0
+    if (pose.flying) {
+      if (keysDown.contains(" ") || keysDown.contains("space") || keysDown.contains("e")) up += 1.0
+      if (keysDown.contains("control") || keysDown.contains("ctrl") || keysDown.contains("q")) up -= 1.0
+    }
+    fwd = max(-1.0, min(1.0, fwd))
+    rgt = max(-1.0, min(1.0, rgt))
+    up = max(-1.0, min(1.0, up))
+
+    val sprinting = sprintInput || keysDown.contains("shift")
+    val maxSpeed = config.walkSpeed * (if (sprinting) config.sprintMultiplier else 1.0)
+    val yaw = Math.toRadians(pose.yawDeg)
+    val fwdX = -sin(yaw)
+    val fwdZ = -cos(yaw)
+    val rgtX = cos(yaw)
+    val rgtZ = -sin(yaw)
+    var wishX = fwdX * fwd + rgtX * rgt
+    var wishZ = fwdZ * fwd + rgtZ * rgt
+    val wishLen = sqrt(wishX * wishX + wishZ * wishZ)
+    if (wishLen > 1.0) {
+      wishX /= wishLen
+      wishZ /= wishLen
+    }
+
+    val damp = 1.0 - exp(-max(0.5, config.walkDamping) * clampedDt)
+    velX += (wishX * maxSpeed - velX) * damp
+    velZ += (wishZ * maxSpeed - velZ) * damp
+    if (sqrt(velX * velX + velZ * velZ) < 1e-4 && wishLen < 1e-4) {
+      velX = 0.0
+      velZ = 0.0
+    }
+
+    if (pose.flying) {
+      pose.x += velX * clampedDt
+      pose.z += velZ * clampedDt
+      pose.y += up * maxSpeed * clampedDt
+      pose.grounded = false
+      pose.vy = 0.0
+      checkAutoOpenDoors()
+      return
+    }
+
+    // 5. Horizontal movement with wall collision, sliding, and stair step-up.
+    val dx = velX * clampedDt
+    val dz = velZ * clampedDt
+    if (abs(dx) > 1e-7 || abs(dz) > 1e-7) {
+      val nextX = pose.x + dx
+      val nextZ = pose.z + dz
+      if (config.collisionMode == WalkthroughCollisionMode.NONE ||
+          !isBlockedHorizontally(nextX, pose.y, nextZ)) {
+        pose.x = nextX
+        pose.z = nextZ
+      } else {
+        val stepY = findStepUpFloorY(nextX, nextZ, pose.y)
+        if (stepY != null) {
+          pose.x = nextX
+          pose.z = nextZ
+          pose.y = stepY
+          pose.grounded = true
+          pose.vy = 0.0
+        } else {
+          if (!isBlockedHorizontally(nextX, pose.y, pose.z)) pose.x = nextX else velX = 0.0
+          if (!isBlockedHorizontally(pose.x, pose.y, nextZ)) pose.z = nextZ else velZ = 0.0
+        }
+      }
+    }
+
+    // 6. Gravity & ground/stair/platform support check.
+    pose.vy -= config.gravity * clampedDt
+    val proposedY = pose.y + pose.vy * clampedDt
+    val support =
+      if (config.collisionMode == WalkthroughCollisionMode.AUTO) {
+        findSupportFloor(pose.x, pose.z, pose.y + config.stepHeight)
+      } else {
+        null
+      }
+    if (support != null && proposedY <= support.first + 0.02 && pose.vy <= 0.0) {
+      pose.y = support.first
+      pose.vy = 0.0
+      pose.grounded = true
+      if (support.second != supportingNodeIndex) {
+        supportingNodeIndex = support.second
+        supportingNodePrevPos =
+          if (support.second >= 0) nodeWorldTranslation(support.second) else null
+      }
+    } else {
+      pose.y = proposedY
+      pose.grounded = false
+      supportingNodeIndex = -1
+      supportingNodePrevPos = null
+    }
+
+    checkAutoOpenDoors()
+  }
+
+  private fun nodeWorldTranslation(nodeIndex: Int): DoubleArray? {
+    val s = session ?: return null
+    if (nodeIndex < 0) return null
+    val tr = s.nodeTransform(nodeIndex) ?: return null
+    return doubleArrayOf(
+      tr.translation[0].toDouble(),
+      tr.translation[1].toDouble(),
+      tr.translation[2].toDouble(),
+    )
+  }
+
+  private fun worldBounds(c: WalkthroughBoxCollider): DoubleArray {
+    val tr = if (c.nodeIndex >= 0) nodeWorldTranslation(c.nodeIndex) else null
+    return if (tr != null) {
+      doubleArrayOf(
+        c.minX + tr[0], c.minY + tr[1], c.minZ + tr[2],
+        c.maxX + tr[0], c.maxY + tr[1], c.maxZ + tr[2],
+      )
+    } else {
+      doubleArrayOf(c.minX, c.minY, c.minZ, c.maxX, c.maxY, c.maxZ)
+    }
+  }
+
+  private fun isBlockedHorizontally(x: Double, y: Double, z: Double): Boolean {
+    val r = config.capsuleRadius
+    val footClear = y + config.stepHeight + 0.02
+    val headY = y + pose.eyeHeight + 0.12
+    for (c in colliders) {
+      if (c.isDoor && c.nodeIndex >= 0) {
+        val tr = session?.nodeTransform(c.nodeIndex)
+        if (tr != null && abs(tr.rotation[1]) > 0.25f) continue
+      }
+      val b = worldBounds(c)
+      if (b[4] <= footClear || b[1] >= headY) continue
+      if (x + r > b[0] && x - r < b[3] && z + r > b[2] && z - r < b[5]) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private fun findStepUpFloorY(x: Double, z: Double, currentY: Double): Double? {
+    val maxStepY = currentY + config.stepHeight
+    var bestY: Double? = null
+    for (c in colliders) {
+      if (!c.walkable) continue
+      val b = worldBounds(c)
+      if (x >= b[0] && x <= b[3] && z >= b[2] && z <= b[5] && b[4] > currentY && b[4] <= maxStepY) {
+        if (bestY == null || b[4] > bestY) bestY = b[4]
+      }
+    }
+    if (bestY == null) return null
+    return if (isBlockedHorizontally(x, bestY, z)) null else bestY
+  }
+
+  private fun findSupportFloor(x: Double, z: Double, maxY: Double): Pair<Double, Int>? {
+    var best: Pair<Double, Int>? = null
+    for (c in colliders) {
+      if (!c.walkable) continue
+      val b = worldBounds(c)
+      if (x >= b[0] && x <= b[3] && z >= b[2] && z <= b[5] && b[4] <= maxY) {
+        if (best == null || b[4] > best.first) best = b[4] to c.nodeIndex
+      }
+    }
+    return best
+  }
+
+  private fun hasStandingHeadroom(): Boolean {
+    if (config.collisionMode != WalkthroughCollisionMode.AUTO) return true
+    val r = config.capsuleRadius * 0.8
+    val lowY = pose.y + config.crouchHeight
+    val highY = pose.y + config.eyeHeight + 0.12
+    for (c in colliders) {
+      val b = worldBounds(c)
+      if (b[4] <= lowY || b[1] >= highY) continue
+      if (pose.x + r > b[0] && pose.x - r < b[3] && pose.z + r > b[2] && pose.z - r < b[5]) {
+        return false
+      }
+    }
+    return true
+  }
+
+  private fun checkAutoOpenDoors() {
+    val s = session ?: return
+    if (!config.autoOpenDoors) return
+    val r2 = config.doorOpenRadius * config.doorOpenRadius
+    for (c in colliders) {
+      if (!c.isDoor || c.nodeIndex < 0 || openedDoors.contains(c.nodeIndex)) continue
+      val b = worldBounds(c)
+      val cx = (b[0] + b[3]) * 0.5
+      val cz = (b[2] + b[5]) * 0.5
+      val dx = pose.x - cx
+      val dz = pose.z - cz
+      if (dx * dx + dz * dz <= r2) {
+        openedDoors.add(c.nodeIndex)
+        s.dispatchSelect(c.nodeIndex)
+      }
+    }
+  }
+
+  private fun rayAABB(origin: DoubleArray, dir: DoubleArray, b: DoubleArray): Double? {
+    var tmin = 0.0
+    var tmax = Double.POSITIVE_INFINITY
+    for (i in 0 until 3) {
+      val d = dir[i]
+      if (abs(d) < 1e-9) {
+        if (origin[i] < b[i] || origin[i] > b[i + 3]) return null
+      } else {
+        val inv = 1.0 / d
+        var t1 = (b[i] - origin[i]) * inv
+        var t2 = (b[i + 3] - origin[i]) * inv
+        if (t1 > t2) {
+          val tmp = t1
+          t1 = t2
+          t2 = tmp
+        }
+        tmin = max(tmin, t1)
+        tmax = min(tmax, t2)
+        if (tmin > tmax) return null
+      }
+    }
+    return tmin
+  }
+
+  companion object {
+    private val MOVE_KEYS =
+      setOf("w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright")
+  }
+}

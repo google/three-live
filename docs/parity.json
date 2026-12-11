@@ -1199,10 +1199,12 @@
           "test": "three-live/tests/walkthrough_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/WalkthroughControllerTests.swift"
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/WalkthroughControllerTest.kt"
         }
       }
     },
@@ -3195,16 +3197,6 @@
       "kind": "debt",
       "closingStep": "P6",
       "reason": "three-live/edits subtree replacement (preview, accept, reject, undo, constraints) is web-only today; port to iOS and Android in P6."
-    },
-    "bundle:three-live-walkthrough.min.js.ios": {
-      "kind": "debt",
-      "closingStep": "P3",
-      "reason": "Full walkthrough navigation plugin (stairs, gravity, jump, crouch, fly, tap-to-glide, drag look, damped movement, walk-fov, KHR_interactivity, auto-open doors, moving platforms, attached keyboard, XR handoff) is web-only today; port to iOS and Android in P3."
-    },
-    "bundle:three-live-walkthrough.min.js.android": {
-      "kind": "debt",
-      "closingStep": "P3",
-      "reason": "Full walkthrough navigation plugin (stairs, gravity, jump, crouch, fly, tap-to-glide, drag look, damped movement, walk-fov, KHR_interactivity, auto-open doors, moving platforms, attached keyboard, XR handoff) is web-only today; port to iOS and Android in P3."
     },
     "bundle:three-live-webgpu.min.js.ios": {
       "kind": "permanent",
