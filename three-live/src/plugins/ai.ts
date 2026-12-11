@@ -170,6 +170,15 @@ export interface AIEditableElement {
   getAttribute?(name: string): string | null;
   querySelector?(selector: string): {textContent: string | null} | null;
   executeScript(script: string): Promise<unknown>;
+  /**
+   * Optional sandbox compile used to validate candidate scripts. Hosts that
+   * aren't `<three-live>` (e.g. `three-live/sandbox` sessions) provide this
+   * instead of relying on the page-wide registered script runner.
+   */
+  compileScript?(
+    script: string,
+    signal?: AbortSignal,
+  ): Promise<{model: unknown; warnings: string[]}>;
   fireEvent?(type: string, detail?: unknown): void;
   editScene?: (
     instruction: string,
@@ -706,6 +715,12 @@ export function dryRunCompile(
   signal?: AbortSignal,
   caller = 'editScene',
 ): Promise<{model: unknown; warnings: string[]}> {
+  if (typeof el.compileScript === 'function') {
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason ?? new Error(`${caller} aborted`));
+    }
+    return el.compileScript(script, signal);
+  }
   const runner = getSharedRegistry().scriptRunner;
   if (!runner || typeof runner.execute !== 'function') {
     return Promise.reject(

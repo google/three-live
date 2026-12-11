@@ -15,6 +15,7 @@ graph you can add to any `THREE.Scene` or R3F `<Canvas>`.
 | :--- | :--- | ---: |
 | `three-live/sandbox` (`three-live-sandbox.min.js`) | Main thread. Bundles no `three`, `ThreeJsView`, or `<three-live>`. | `< 25 KB` |
 | `three-live/sandbox/edits` (`three-live-sandbox-edits.min.js`) | Main thread, opt-in node editing. | `< 11 KB` |
+| `three-live/sandbox/ai` (`three-live-sandbox-ai.min.js`) | Main thread, opt-in LLM editing. | `< 8 KB` |
 | `three-live/r3f` (`three-live-r3f.min.js`) | Main thread, React. Peer deps: `react`, `three`, `@react-three/fiber`. | `< 26 KB` |
 | `three-live/sandbox-engine.min.js` | Inside the sandbox Worker only (headless Three.js r171 + exporters). | `< 140 KB` |
 | `three-live/three-live-sandbox.html` | Only for `mode: 'iframe'`. | — |
@@ -139,6 +140,37 @@ if (next) {
 
 If any constraint fails, `scene` is `null`, `receipt.status` is `'rejected'`,
 and the current scene is left as it was.
+
+## Editing with an LLM
+
+`three-live/sandbox/ai` brings `<three-live>`'s `editScene` to your own app.
+It uses the same prompt, SEARCH/REPLACE patching, selection checks, and one
+automatic repair turn. Every candidate compiles in the sandbox first, and only
+an accepted scene reaches `onScene`:
+
+```ts
+import {createAIEditableSession, createAIChatProvider} from 'three-live/sandbox/ai';
+
+const session = createAIEditableSession({
+  sandbox,
+  THREE,
+  provider: createAIChatProvider({endpoint: '/api/llm', model: 'gemini-2.5-flash'}),
+  onScene: (next, prev) => {
+    if (prev) scene.remove(prev.scene); // prev is disposed after this returns
+    scene.add(next.scene);
+  },
+});
+await session.load(initialCode);
+
+session.selection = [hit.object.name]; // optional: what the user clicked
+const result = await session.editScene('make the roof red');
+if (!result.applied) console.warn(result.error);
+await session.undoEdit();
+```
+
+Keep API keys on your server: point the provider at your own backend, or pass
+any object with `complete({messages, signal}) => Promise<string>`. In React,
+store `next` in state from `onScene` and render `<primitive object={next.scene} />`.
 
 ## Transfer formats
 
