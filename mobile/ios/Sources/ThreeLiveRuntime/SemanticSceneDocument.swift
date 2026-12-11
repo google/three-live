@@ -27,7 +27,7 @@ public final class SemanticSceneDocument {
   public static let maxUndoDepth = 32
   public static let maxNodes = 1024
 
-  public struct FieldSchema: Sendable {
+  public struct FieldSchema {
     public let name: String
     public let kind: String
     public let defaultValue: Any
@@ -108,7 +108,8 @@ public final class SemanticSceneDocument {
     switch op {
     case "get":
       if let id = req["id"] as? String {
-        return encodeJson(["ok": true, "result": nodes[id] ?? NSNull()])
+        let res: Any = nodes[id].map { $0 as Any } ?? NSNull()
+        return encodeJson(["ok": true, "result": res])
       }
       return encodeJson(["ok": true, "result": currentDocumentObject()])
     case "find":
