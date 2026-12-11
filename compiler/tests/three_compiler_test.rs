@@ -6828,3 +6828,67 @@ fn test_interactive_kit_rigs_compile_glb_with_khr_interactivity() {
     assert!(json_str.contains("BaseCab_drawer0"));
     assert!(json_str.contains("BaseCab_door0"));
 }
+
+#[test]
+fn test_n2_domain_fixtures_compile_and_render() {
+    let fixtures: [(&str, &str, three_live_compiler::RenderViewMode, &[&str]); 3] = [
+        (
+            "M1",
+            include_str!("../../evals/fixtures/m1_gearbox.js"),
+            three_live_compiler::RenderViewMode::Front,
+            &["M1_Gear_Input_16T", "M1_Gear_Idler_24T", "M1_Gear_Output_32T", "M1_HousingPlate"],
+        ),
+        (
+            "N1",
+            include_str!("../../evals/fixtures/n1_kitchen.js"),
+            three_live_compiler::RenderViewMode::Front,
+            &["N1_WallCabinetRun", "N1_KitchenSink", "N1_IslandCab_drawer0", "KHR_materials_variants"],
+        ),
+        (
+            "A1",
+            include_str!("../../evals/fixtures/a1_house.js"),
+            three_live_compiler::RenderViewMode::Top,
+            &[
+                "A1_GroundWalls",
+                "A1_Stair_U",
+                "A1_Stair_L",
+                "A1_Stair_Winder",
+                "A1_Stair_Spiral",
+                "A1_EntryDoor_leaf0",
+                "A1_HouseLift_cab",
+            ],
+        ),
+    ];
+
+    for (id, script, view, expected_tokens) in fixtures {
+        let glb = transcode_three_to_glb(script)
+            .unwrap_or_else(|e| panic!("fixture {id} GLB export failed: {e}"));
+        assert!(glb.len() > 2000 && &glb[0..4] == b"glTF", "fixture {id} invalid GLB");
+        let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let json_str = std::str::from_utf8(&glb[20..20 + json_len]).expect("valid glTF JSON");
+        for tok in expected_tokens {
+            assert!(
+                json_str.contains(tok),
+                "fixture {id} compiled GLB missing expected token '{tok}'"
+            );
+        }
+
+        let usdz = three_live_compiler::transcode_three_to_usdz(script)
+            .unwrap_or_else(|e| panic!("fixture {id} USDZ export failed: {e}"));
+        assert!(usdz.len() > 2000 && &usdz[0..2] == b"PK", "fixture {id} invalid USDZ");
+
+        let scene = three_live_compiler::eval_three_script(script)
+            .unwrap_or_else(|e| panic!("fixture {id} eval failed: {e}"));
+        let opts = three_live_compiler::RenderOptions {
+            width: 128,
+            height: 128,
+            view,
+            show_grid: false,
+            show_annotations: false,
+            label_override: None,
+        };
+        let (w, h, rgba) = three_live_compiler::render_scene_rgba(&scene, &opts);
+        assert_eq!((w, h), (128, 128));
+        assert_eq!(rgba.len(), 128 * 128 * 4);
+    }
+}
