@@ -929,12 +929,13 @@ limitations under the License.
 
   <!-- Hidden spans stamped by scripts/stamp_bundle_sizes.js so section headers read exact gzip sizes -->
   <div hidden aria-hidden="true">
-    <span data-bundle-size="three-live.min.js" id="sz-core">291.1 KB gz</span>
+    <span data-bundle-size="three-live.min.js" id="sz-core">291.6 KB gz</span>
     <span data-bundle-size="three-live-kit-mechanical.min.js" id="sz-mechanical">16.4 KB gz</span>
     <span data-bundle-size="three-live-kit-architecture.min.js" id="sz-architecture">28.1 KB gz</span>
     <span data-bundle-size="three-live-kit-industrial.min.js" id="sz-industrial">12.1 KB gz</span>
     <span data-bundle-size="three-live-kit-science.min.js" id="sz-science">30.2 KB gz</span>
     <span data-bundle-size="three-live-kit-electronics.min.js" id="sz-electronics">12.6 KB gz</span>
+    <span data-bundle-size="three-live-kit-interior.min.js" id="sz-interior">12.7 KB gz</span>
   </div>
 
   <script>
@@ -1381,8 +1382,9 @@ limitations under the License.
             if (token !== compileToken || !glbBuf) return;
             try {
               const tl = window.ThreeLive;
-              if (tl && typeof tl.glbToUSDZ === 'function') {
-                const usdz = tl.glbToUSDZ(glbBuf);
+              const toUsdz = tl && (typeof tl.glbToUSDZ === 'function' ? tl.glbToUSDZ : tl.THREE?.glbToUSDZ);
+              if (typeof toUsdz === 'function') {
+                const usdz = toUsdz(glbBuf);
                 statUsdz.textContent = formatBytes(usdz.byteLength || usdz.size);
               } else {
                 statUsdz.textContent = 'ready';
@@ -1526,12 +1528,13 @@ limitations under the License.
           return;
         }
         const tl = window.ThreeLive;
-        if (!tl || typeof tl.glbToUSDZ !== 'function') {
+        const toUsdz = tl && (typeof tl.glbToUSDZ === 'function' ? tl.glbToUSDZ : tl.THREE?.glbToUSDZ);
+        if (typeof toUsdz !== 'function') {
           showToast('USDZ exporter unavailable');
           return;
         }
         const suffix = currentVariantIdx > 0 ? `-v${currentVariantIdx}` : '';
-        const usdz = tl.glbToUSDZ(currentGlbBytes);
+        const usdz = toUsdz(currentGlbBytes);
         const blob =
           usdz instanceof Blob
             ? usdz
