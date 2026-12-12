@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (226 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (227 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 226 | 0 | 0 |
-| iOS / visionOS | 179 | 0 | 47 |
-| Android | 179 | 0 | 47 |
+| Web | 227 | 0 | 0 |
+| iOS / visionOS | 179 | 0 | 48 |
+| Android | 179 | 0 | 48 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -70,6 +70,8 @@ None — all tracked features have full cross-platform parity.
 | `attr:script-src.ios` | HTML attribute for browser script URL fetching; native apps pass script strings directly to the compiler. |
 | `attr:section-cap-color.android` | Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md). |
 | `attr:section-cap-color.ios` | Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md). |
+| `attr:shadow-map-size.android` | Web WebGL2/WebGPU directional shadow-map resolution knob; native Filament/RealityKit size their own cascaded shadow maps. |
+| `attr:shadow-map-size.ios` | Web WebGL2/WebGPU directional shadow-map resolution knob; native Filament/RealityKit size their own cascaded shadow maps. |
 | `attr:touch-action.android` | CSS touch-action gesture policy for browser page scroll coordination; native gesture recognizers handle scroll disambiguation. |
 | `attr:touch-action.ios` | CSS touch-action gesture policy for browser page scroll coordination; native gesture recognizers handle scroll disambiguation. |
 | `bundle:three-live-pathtracer.min.js.android` | Opt-in Web-only wrapper over upstream three-gpu-pathtracer; native Android uses Filament. |

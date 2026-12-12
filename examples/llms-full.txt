@@ -154,7 +154,7 @@ pre-allocation security guards and Rust-accelerated primitive fast paths:
 ### Template 1: Interactive 3D Scene with `KHR_interactivity` & AR Handoff (`<three-live>`)
 
 ```html
-<script type="module" src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
 
 <three-live allow-client-scripts camera-controls ar auto-rotate shadow-intensity="0.7" style="width: 100%; height: 500px; display: block;">
   <script type="text/three">
@@ -189,7 +189,7 @@ pre-allocation security guards and Rust-accelerated primitive fast paths:
 ### Template 2: Full Spatial Computing Scene with Extended XR Traits (`<xr-live>`)
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -242,7 +242,7 @@ pre-allocation security guards and Rust-accelerated primitive fast paths:
 ### Template 3: Collaborative CAD Studio (`exploded-view` + `spatial-measure` + `magnetic-snap` + `shared-room`)
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -746,6 +746,11 @@ For scripts and RL harnesses, `three-live-cli gym play level.js` prints the
 :         :          : "dynamic"` mesh is floating          :
 :         :          : (`min.y > 0.25 m`) or buried (`min.y :
 :         :          : < -0.5 m`).                          :
+| `TL308` | Spatial  | Two opaque meshes anywhere in the    |
+:         :          : hierarchy (incl. instances) have     :
+:         :          : same-facing faces `< 5 mm` apart     :
+:         :          : overlapping `> 0.05 m²` (z-fighting  :
+:         :          : flicker).                            :
 | `TL401` | HTML     | `<three-live>` / `<xr-live>`         |
 :         :          : contains `<script                    :
 :         :          : type="text/three">` without          :
@@ -987,7 +992,7 @@ without external build steps.
 ## Recipe 2: Spatial UI Card & Depth-Physics Ballpit (`<xr-live>`)
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -1042,7 +1047,7 @@ without external build steps.
 ## Recipe 3: Precision Manipulation Handles, Lazy Head-Follow HUD & Orbiting Satellites
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -1161,7 +1166,7 @@ without external build steps.
 ## Recipe 5: 3D Spatial Paint, Depth Particles & Gaussian Splats
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -1237,7 +1242,7 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 ## Recipe 7: CAD Exploded View, Cross-Section Slicer, 3D Dimensions & Gaze Dwell
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -1285,7 +1290,7 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 ## Recipe 8: Magnetic Socket Snapping, `#xr-state` URL Persistence & XR Locomotion
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -1343,7 +1348,7 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 ## Recipe 9: Zero-Backend Multi-User Co-Presence & Shared Spatial Paint (`shared-room`)
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -1451,7 +1456,7 @@ order; out-of-order taps play an `error` cue.
 ## Recipe 11: Procedural CAD Extrusion, CSG Booleans, 3D Text & GPU Instancing (`<three-live>`)
 
 ```html
-<script type="module" src="/dist/three-live.min.js"></script>
+<script src="/dist/three-live.min.js"></script>
 
 <three-live
   allow-client-scripts
@@ -1518,7 +1523,7 @@ order; out-of-order taps play an `error` cue.
 ## Recipe 12: Articulated Robotic Arm with 2-Bone / FABRIK IK & Voice Signaling (`<xr-live>`)
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -1689,6 +1694,7 @@ Code    | Severity  | Condition                                                 
 `TL305` | `warning` | Unlit metallic PBR material                                             | Add a `DirectionalLight` / `AmbientLight` or set `environment` on `<three-live>`.
 `TL306` | `warning` | Co-located sibling meshes (`> 80%` overlap)                             | Offset sibling positions or use `THREE.CSG.subtract(a, b)` for boolean cutouts.
 `TL307` | `info`    | Floating or buried scene / character                                    | Align `min.y` to `0.0` (`mesh.position.y = height / 2`) so AR/VR placement sits on the floor.
+`TL308` | `warning` | Coplanar same-facing faces `< 5 mm` apart, `> 0.05 m²` overlap (z-fighting) | Trim one face so they meet edge-to-edge, delete the duplicate, or offset one surface by `>= 5 mm`.
 `TL401` | `error`   | Inline `<script type="text/three">` without `allow-client-scripts`      | Add `allow-client-scripts` to `<three-live>` or `<xr-live>`.
 `TL402` | `warning` | `<xr-live>` feature used on `<three-live>`                              | Upgrade the tag from `<three-live>` to `<xr-live>` and load `xr-live.min.js`.
 `TL601` | `warning` | Foreground mesh luminance contrast `< 3.0:1` (WCAG 2.1 SC 1.4.11)       | Use a brighter material color (`>= 0x94a3b8` / `0x38bdf8`), reduce `metalness` (`<= 0.55`), or add fill/rim lighting.
@@ -1719,13 +1725,13 @@ bundles and entry points.
 ## Quickstart
 
 ```html
-<script type="module" src="/dist/three-live.min.js"></script>
+<script src="/dist/three-live.min.js"></script>
 
 <three-live
   src="/models/chair.glb"
   poster="/images/chair_poster.webp"
   camera-controls
-  camera-orbit="30deg 20deg 3m"
+  camera-orbit="30deg 70deg 3m"
   selected-mesh="cushion"
   ar
   ar-modes="quick-look scene-viewer webxr"
@@ -1756,7 +1762,7 @@ bundles and entry points.
 | `ios-src` | `string` | `three-live-viewer`+ | Optional URL or path to Apple `.usdz` model for iOS Quick Look (auto-transcoded from GLB if omitted). |
 | `poster` | `string` | `three-live-viewer`+ | URL to a placeholder image shown before 3D rendering initializes. |
 | `scale` | `string` | `three-live-viewer`+ | Uniform or per-axis scale multiplier `"x y z"` (e.g. `"2 2 2"`). |
-| `camera-orbit` | `string` (str/JSON) | `three-live-viewer`+ | Initial camera orbit angles and distance (`"45deg 20deg 3m"` or `{"theta": 0.8, "phi": 0.35, "zoom": 3}`). |
+| `camera-orbit` | `string` (str/JSON) | `three-live-viewer`+ | Initial camera orbit `"theta phi radius"`, matching `<model-viewer>`: `theta` is the azimuth around +Y, `phi` is the **polar angle from +Y** (`0deg` = top-down, `90deg` = level with the target), e.g. `"45deg 70deg 3m"`. JSON form takes degrees too: `{"theta": 45, "phi": 70, "distance": 3}`. |
 | `camera-target` | `string` | `three-live-viewer`+ | Orbit center coordinate `"x y z"` (e.g. `"0m 1.5m 0m"`). `"auto"` or removing the attribute returns the pivot to the model bounding center (the default). |
 | `kits` | `string` | `three-live`+ | A-la-carte domain kits loaded inside the script sandbox before the scene runs: `mechanical`, `architecture`, `industrial`, `science`, `electronics`, or `all` (comma- or space-separated). Bundles are resolved next to `sandboxEngineSrc` (override with `ThreeLiveElement.sandboxKitSrcs`). |
 | `min-camera-orbit` | `string` | `three-live-viewer`+ | Lower bounds for camera orbit `"theta phi radius"` (e.g. `"-45deg 0deg 1m"` or `"auto 0deg auto"`). |
@@ -1870,7 +1876,7 @@ automatically orbit with the camera and support surface normal occlusion
 culling:
 
 ```html
-<script type="module" src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
 
 <three-live src="/models/astronaut.glb" camera-controls camera-target="0 1.2 0" style="width: 100%; height: 500px; display: block;">
   <button slot="hotspot-visor" data-position="0 1.5 0.3" data-normal="0 0 1" class="hotspot">
@@ -2052,8 +2058,8 @@ shaders with `THREE.MeshStandardNodeMaterial` (`MeshPhysicalNodeMaterial`) and
 `THREE.TSL` inside `<script type="text/three">`:
 
 ```html
-<script type="module" src="/dist/three-live.min.js"></script>
-<script type="module" src="/dist/three-live-tsl.min.js"></script>
+<script src="/dist/three-live.min.js"></script>
+<script src="/dist/three-live-tsl.min.js"></script>
 
 <three-live id="holo" allow-client-scripts camera-controls ar>
   <script type="text/three">
@@ -2349,7 +2355,7 @@ browser WebXR (`navigator.xr`) alone has three practical limitations:
 ### Load the all-in-one bundle in HTML (`xr-live-full.min.js`)
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts

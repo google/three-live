@@ -841,7 +841,7 @@ pub fn compute_effective_node_visibility(
     vis
 }
 
-/// Runs the Phase 2 spatial, frustum, grounding, and lighting linter (`TL301–TL307`) on `scene`
+/// Runs the Phase 2 spatial, frustum, grounding, and lighting linter (`TL301–TL308`) on `scene`
 /// and produces the full [`ValidationReport`].
 pub fn build_validation_report(
     input: &str,
@@ -1545,6 +1545,9 @@ pub fn build_validation_report(
         }
     }
 
+    // TL308: Coplanar same-facing face overlap across the whole hierarchy (z-fighting)
+    lint_coplanar_face_overlap(scene, &world_matrices, &effective_vis, &mut diagnostics);
+
     // TL307: Ground Plane Alignment (y = 0.0)
     if scene_aabb.is_valid() {
         let min_y = scene_aabb.min[1];
@@ -1608,5 +1611,234 @@ pub fn build_validation_report(
         }),
         nodes: node_reports,
         diagnostics,
+    }
+}
+
+/// Plane tolerance for `TL308` (two faces closer than this flicker on most depth buffers).
+const TL308_PLANE_EPS: f32 = 0.005;
+/// Minimum overlapping area (m²) for `TL308`.
+const TL308_MIN_AREA: f32 = 0.05;
+const TL308_MAX_TRIS: usize = 2_000_000;
+const TL308_MAX_INSTANCES_PER_NODE: usize = 512;
+const TL308_MAX_DIAGNOSTICS: usize = 25;
+
+struct PlanarFace {
+    node: usize,
+    instance: usize,
+    material: Option<usize>,
+    axis: usize,
+    positive: bool,
+    plane: f32,
+    rect: [f32; 4],
+    fill: f32,
+}
+
+/// `TL308`: finds axis-aligned faces of *different* opaque meshes (any parents, including
+/// `EXT_mesh_gpu_instancing` instances) that face the same way, lie within 5 mm of the same
+/// plane, and overlap by more than 0.05 m² — the classic authoring cause of z-fighting
+/// flicker (stacked slabs, duplicated soffits, walls extruded into neighbours).
+fn lint_coplanar_face_overlap(
+    scene: &SceneGraph,
+    world_matrices: &[[f32; 16]],
+    effective_vis: &[bool],
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    use std::collections::HashMap;
+
+    let is_opaque = |mat: Option<usize>| {
+        mat.and_then(|m| scene.materials.get(m))
+            .map(|m| m.base_color[3] >= 0.95 && m.transmission < 0.1 && !m.alpha_blend)
+            .unwrap_or(true)
+    };
+
+    let mut faces: Vec<PlanarFace> = Vec::new();
+    let mut budget = TL308_MAX_TRIS;
+    for (ni, node) in scene.nodes.iter().enumerate() {
+        if !effective_vis.get(ni).copied().unwrap_or(true) {
+            continue;
+        }
+        let Some(mesh) = node.mesh.and_then(|m| scene.meshes.get(m)) else {
+            continue;
+        };
+        if mesh.positions.is_empty() || !is_opaque(mesh.material_index) {
+            continue;
+        }
+        let Some(world) = world_matrices.get(ni) else {
+            continue;
+        };
+        let tri_count =
+            if mesh.indices.is_empty() { mesh.positions.len() / 3 } else { mesh.indices.len() / 3 };
+        let inst_mats: Vec<[f32; 16]> = if node.instance_matrices.len() >= 16 {
+            node.instance_matrices
+                .chunks_exact(16)
+                .take(TL308_MAX_INSTANCES_PER_NODE)
+                .map(|c| {
+                    let mut m = [0.0f32; 16];
+                    m.copy_from_slice(c);
+                    mat4_mul(world, &m)
+                })
+                .collect()
+        } else {
+            vec![*world]
+        };
+        for (inst, m) in inst_mats.iter().enumerate() {
+            if budget < tri_count {
+                return;
+            }
+            budget -= tri_count;
+            // (axis, positive, plane_mm) -> (rect, area_sum, plane_sum, n)
+            let mut groups: HashMap<(usize, bool, i64), ([f32; 4], f32, f32, u32)> =
+                HashMap::new();
+            for t in 0..tri_count {
+                let idx = |k: usize| -> Option<[f32; 3]> {
+                    let vi = if mesh.indices.is_empty() {
+                        t * 3 + k
+                    } else {
+                        *mesh.indices.get(t * 3 + k)? as usize
+                    };
+                    mesh.positions.get(vi).map(|p| mat4_transform_point(m, *p))
+                };
+                let (Some(a), Some(b), Some(c)) = (idx(0), idx(1), idx(2)) else {
+                    continue;
+                };
+                let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let n = [
+                    e1[1] * e2[2] - e1[2] * e2[1],
+                    e1[2] * e2[0] - e1[0] * e2[2],
+                    e1[0] * e2[1] - e1[1] * e2[0],
+                ];
+                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                if !(len > 1e-8) {
+                    continue;
+                }
+                let area = len * 0.5;
+                let Some(axis) = (0..3).find(|&k| n[k].abs() / len > 0.999) else {
+                    continue;
+                };
+                let (u, v) = match axis {
+                    0 => (1, 2),
+                    1 => (0, 2),
+                    _ => (0, 1),
+                };
+                let plane = (a[axis] + b[axis] + c[axis]) / 3.0;
+                let key = (axis, n[axis] > 0.0, (plane * 1000.0).round() as i64);
+                let entry = groups.entry(key).or_insert((
+                    [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+                    0.0,
+                    0.0,
+                    0,
+                ));
+                for p in [a, b, c] {
+                    entry.0[0] = entry.0[0].min(p[u]);
+                    entry.0[1] = entry.0[1].min(p[v]);
+                    entry.0[2] = entry.0[2].max(p[u]);
+                    entry.0[3] = entry.0[3].max(p[v]);
+                }
+                entry.1 += area;
+                entry.2 += plane;
+                entry.3 += 1;
+            }
+            for ((axis, positive, _), (rect, area_sum, plane_sum, n)) in groups {
+                let rect_area = (rect[2] - rect[0]).max(0.0) * (rect[3] - rect[1]).max(0.0);
+                if area_sum < TL308_MIN_AREA || rect_area <= 1e-9 {
+                    continue;
+                }
+                faces.push(PlanarFace {
+                    node: ni,
+                    instance: inst,
+                    material: mesh.material_index,
+                    axis,
+                    positive,
+                    plane: plane_sum / n.max(1) as f32,
+                    rect,
+                    fill: (area_sum / rect_area).min(1.0),
+                });
+            }
+        }
+    }
+
+    let mut buckets: HashMap<(usize, bool, i64), Vec<usize>> = HashMap::new();
+    for (fi, f) in faces.iter().enumerate() {
+        let b = (f.plane / TL308_PLANE_EPS).floor() as i64;
+        buckets.entry((f.axis, f.positive, b)).or_default().push(fi);
+    }
+    let mut reported: std::collections::HashSet<(usize, usize)> = Default::default();
+    let mut total = 0usize;
+    for (ai, a) in faces.iter().enumerate() {
+        let b0 = (a.plane / TL308_PLANE_EPS).floor() as i64;
+        for b in (b0 - 1)..=(b0 + 1) {
+            let Some(list) = buckets.get(&(a.axis, a.positive, b)) else {
+                continue;
+            };
+            for &bi in list {
+                if bi <= ai {
+                    continue;
+                }
+                let o = &faces[bi];
+                if o.node == a.node && o.instance == a.instance {
+                    continue;
+                }
+                let gap = (a.plane - o.plane).abs();
+                if gap >= TL308_PLANE_EPS {
+                    continue;
+                }
+                let ou = (a.rect[2].min(o.rect[2]) - a.rect[0].max(o.rect[0])).max(0.0);
+                let ov = (a.rect[3].min(o.rect[3]) - a.rect[1].max(o.rect[1])).max(0.0);
+                let overlap = ou * ov * a.fill.min(o.fill);
+                if overlap < TL308_MIN_AREA {
+                    continue;
+                }
+                let pair = (a.node.min(o.node), a.node.max(o.node));
+                if !reported.insert(pair) {
+                    continue;
+                }
+                total += 1;
+                if total > TL308_MAX_DIAGNOSTICS {
+                    continue;
+                }
+                let name = |i: usize| {
+                    scene.nodes.get(i).map(|n| n.name.as_str()).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| format!("node_{}", i))
+                };
+                let axis_name = ["X", "Y", "Z"][a.axis];
+                let sign = if a.positive { "+" } else { "-" };
+                let what = if pair.0 == pair.1 { "instances of" } else { "meshes" };
+                let label = if pair.0 == pair.1 {
+                    format!("'{}'", name(pair.0))
+                } else {
+                    format!("'{}' and '{}'", name(pair.0), name(pair.1))
+                };
+                diagnostics.push(Diagnostic {
+                    code: "TL308".to_string(),
+                    severity: if a.material != o.material { "warning" } else { "info" }.to_string(),
+                    message: format!(
+                        "Opaque {} {} have coplanar {}{} faces at {} = {:.3}m ({:.1}mm apart, {:.2} m\u{b2} overlap): z-fighting flicker.",
+                        what, label, axis_name, sign, axis_name.to_lowercase(), a.plane, gap * 1000.0, overlap
+                    ),
+                    node: Some(name(a.node)),
+                    line: None,
+                    column: None,
+                    hint: Some(
+                        "Trim one face back so they meet edge-to-edge, remove the duplicate, or offset one surface by >= 5mm."
+                            .to_string(),
+                    ),
+                });
+            }
+        }
+    }
+    if total > TL308_MAX_DIAGNOSTICS {
+        diagnostics.push(Diagnostic {
+            code: "TL308".to_string(),
+            severity: "info".to_string(),
+            message: format!(
+                "{} more coplanar face overlaps not listed (showing first {}).",
+                total - TL308_MAX_DIAGNOSTICS,
+                TL308_MAX_DIAGNOSTICS
+            ),
+            node: None,
+            line: None,
+            column: None,
+            hint: None,
+        });
     }
 }

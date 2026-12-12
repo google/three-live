@@ -387,9 +387,23 @@ export interface ThreeLiveElement {
 }
 
 /** Custom `<three-live>` Web Component for declarative 3D/XR rendering. */
+/**
+ * Parses `shadow-map-size` (`512`–`4096`, rounded to a power of two). Returns
+ * `null` for `auto`/missing/invalid so the renderer picks a size from scene
+ * scale.
+ */
+export function parseShadowMapSize(raw: string | null | undefined): number | null {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (!v || v === 'auto') return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const clamped = Math.max(512, Math.min(4096, n));
+  return 2 ** Math.round(Math.log2(clamped));
+}
+
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality pathtrace pathtrace-samples pathtrace-bounces pathtrace-idle-ms pathtrace-scale section-plane section-gizmo section-cap section-cap-color cutaway explode explode-mode explode-scale spatial-measure measure-unit measure-scale'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality pathtrace pathtrace-samples pathtrace-bounces pathtrace-idle-ms pathtrace-scale section-plane section-gizmo section-cap section-cap-color cutaway explode explode-mode explode-scale spatial-measure measure-unit measure-scale'.split(
       ' ',
     );
 
@@ -792,6 +806,7 @@ export class ThreeLiveElement extends BaseElement {
 
   private scriptHandle: ScriptExecutionHandle | null = null;
   private loadController: AbortController | null = null;
+  private scriptSrcScheduleToken = 0;
 
   private beginLoad(): AbortController {
     const previous = this.loadController;
@@ -892,10 +907,37 @@ export class ThreeLiveElement extends BaseElement {
     if (src) {
       this.loadModel(src).catch(() => {});
     } else if (scriptSrc) {
-      this.loadScriptFromSrc(scriptSrc).catch(() => {});
+      this.scheduleScriptSrc(scriptSrc);
     } else {
       this.scheduleInlineScript();
     }
+  }
+
+  /**
+   * Loads `script-src` once a script runner exists. The default/full IIFE
+   * bundles define `<three-live>` before they call `registerScriptRunner()`,
+   * so with `<script type="module">`, `defer`, or an end-of-body bundle,
+   * elements already in the page upgrade mid-bundle with no runner yet.
+   * Waiting one microtask lets the bundle finish evaluating (matching
+   * `scheduleInlineScript()`). A newer load or a changed `script-src` wins.
+   */
+  private scheduleScriptSrc(src: string): void {
+    if (getSharedRegistry().scriptRunner) {
+      this.loadScriptFromSrc(src).catch(() => {});
+      return;
+    }
+    const pending = this.loadController;
+    const token = ++this.scriptSrcScheduleToken;
+    queueMicrotask(() => {
+      if (
+        token !== this.scriptSrcScheduleToken ||
+        this.loadController !== pending ||
+        this.getAttribute('script-src') !== src
+      ) {
+        return;
+      }
+      this.loadScriptFromSrc(src).catch(() => {});
+    });
   }
 
   private bindInteractionReveal(): void {
@@ -1060,7 +1102,7 @@ export class ThreeLiveElement extends BaseElement {
 
       case 'script-src':
         if (newVal && (this.isRevealed || !this.isConnectedEl || this.reveal === 'auto')) {
-          this.loadScriptFromSrc(newVal).catch(() => {});
+          this.scheduleScriptSrc(newVal);
         }
         break;
 
@@ -1213,6 +1255,12 @@ export class ThreeLiveElement extends BaseElement {
         (
           v as {setInterpolationDecay?: (n: number) => void} | null
         )?.setInterpolationDecay?.(this.interpolationDecay);
+        break;
+
+      case 'shadow-map-size':
+        (
+          v as {setShadowMapSize?: (n: number | null) => void} | null
+        )?.setShadowMapSize?.(parseShadowMapSize(newVal));
         break;
 
       case 'autoplay':
@@ -3200,7 +3248,9 @@ export class ThreeLiveElement extends BaseElement {
       setDisableTap?: (b: boolean) => void;
       setOrbitSensitivity?: (n: number) => void;
       setInterpolationDecay?: (n: number) => void;
+      setShadowMapSize?: (n: number | null) => void;
     };
+    vExt.setShadowMapSize?.(parseShadowMapSize(this.getAttr('shadow-map-size')));
     vExt.setDisableZoom?.(this.disableZoom);
     vExt.setDisablePan?.(this.disablePan);
     vExt.setDisableTap?.(this.disableTap);

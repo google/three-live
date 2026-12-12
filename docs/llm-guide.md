@@ -162,7 +162,7 @@ pre-allocation security guards and Rust-accelerated primitive fast paths:
 ### Template 1: Interactive 3D Scene with `KHR_interactivity` & AR Handoff (`<three-live>`)
 
 ```html
-<script type="module" src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
 
 <three-live allow-client-scripts camera-controls ar auto-rotate shadow-intensity="0.7" style="width: 100%; height: 500px; display: block;">
   <script type="text/three">
@@ -197,7 +197,7 @@ pre-allocation security guards and Rust-accelerated primitive fast paths:
 ### Template 2: Full Spatial Computing Scene with Extended XR Traits (`<xr-live>`)
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -250,7 +250,7 @@ pre-allocation security guards and Rust-accelerated primitive fast paths:
 ### Template 3: Collaborative CAD Studio (`exploded-view` + `spatial-measure` + `magnetic-snap` + `shared-room`)
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -754,6 +754,11 @@ For scripts and RL harnesses, `three-live-cli gym play level.js` prints the
 :         :          : "dynamic"` mesh is floating          :
 :         :          : (`min.y > 0.25 m`) or buried (`min.y :
 :         :          : < -0.5 m`).                          :
+| `TL308` | Spatial  | Two opaque meshes anywhere in the    |
+:         :          : hierarchy (incl. instances) have     :
+:         :          : same-facing faces `< 5 mm` apart     :
+:         :          : overlapping `> 0.05 m²` (z-fighting  :
+:         :          : flicker).                            :
 | `TL401` | HTML     | `<three-live>` / `<xr-live>`         |
 :         :          : contains `<script                    :
 :         :          : type="text/three">` without          :

@@ -9097,3 +9097,73 @@ fn test_g8_domain_semantic_types_compile_and_edit() {
         transcode_three_to_glb(&hard_script).expect("compile hardened script without TDZ");
     assert!(hard_glb.len() > 1000);
 }
+
+#[test]
+fn test_tl308_coplanar_face_overlap_across_hierarchy() {
+    use three_live_compiler::validate_and_lint_scene;
+    // Two slabs in different groups whose top faces share y = 0.2 and overlap
+    // by ~1 m² (the house_model duplicated porch-soffit / stem-wall pattern).
+    let script = r#"
+        const scene = new THREE.Scene();
+        const f1 = new THREE.Group(); f1.name = 'Floor1'; scene.add(f1);
+        const f2 = new THREE.Group(); f2.name = 'Floor2'; scene.add(f2);
+        const a = new THREE.Mesh(new THREE.BoxGeometry(2, 0.2, 2),
+            new THREE.MeshStandardMaterial({ color: 0xcccccc }));
+        a.name = 'Slab_A'; a.position.set(0, 0.1, 0); f1.add(a);
+        const b = new THREE.Mesh(new THREE.BoxGeometry(1, 0.2, 1),
+            new THREE.MeshStandardMaterial({ color: 0x884422 }));
+        b.name = 'Slab_B'; b.position.set(0.3, 0.101, 0.3); f2.add(b);
+        // Edge-to-edge neighbour (no overlap) must not be flagged.
+        const c = new THREE.Mesh(new THREE.BoxGeometry(1, 0.2, 1),
+            new THREE.MeshStandardMaterial({ color: 0x224488 }));
+        c.name = 'Slab_C'; c.position.set(1.5, 0.1, 0); f2.add(c);
+        const light = new THREE.DirectionalLight(0xffffff, 1.2);
+        light.position.set(2, 4, 3); scene.add(light);
+    "#;
+    let report = validate_and_lint_scene(script, "tl308.js", 1.0);
+    let tl308: Vec<_> = report.diagnostics.iter().filter(|d| d.code == "TL308").collect();
+    assert!(
+        tl308.iter().any(|d| d.message.contains("Slab_A") && d.message.contains("Slab_B")),
+        "expected TL308 for Slab_A/Slab_B, got {:?}",
+        report.diagnostics
+    );
+    assert!(
+        !tl308.iter().any(|d| d.message.contains("Slab_C")),
+        "edge-to-edge Slab_C must not trigger TL308: {:?}",
+        tl308
+    );
+    assert!(tl308.iter().all(|d| d.severity == "warning"));
+}
+
+#[test]
+fn test_read_glb_expands_ext_mesh_gpu_instancing() {
+    // `render <file.glb>` must draw EXT_mesh_gpu_instancing nodes like `.js` inputs.
+    let script = r#"
+        const scene = new THREE.Scene();
+        const studs = new THREE.InstancedMesh(
+            new THREE.BoxGeometry(0.2, 0.2, 0.2),
+            new THREE.MeshStandardMaterial({ color: 0x888888 }),
+            4,
+        );
+        studs.name = 'Studs';
+        for (let i = 0; i < 4; i++) {
+            const m = new THREE.Matrix4().makeTranslation(i * 0.4, 0.1, 0);
+            studs.setMatrixAt(i, m);
+        }
+        scene.add(studs);
+    "#;
+    let glb = three_live_compiler::transcode_three_to_glb(script).expect("instanced GLB");
+    let scene = three_live_compiler::glb::read_glb(&glb).expect("read_glb");
+    let node = scene
+        .nodes
+        .iter()
+        .find(|n| n.instance_matrices.len() >= 16)
+        .expect("an instanced node with expanded instance matrices");
+    assert_eq!(node.instance_matrices.len(), 4 * 16);
+    for i in 0..4 {
+        let m = &node.instance_matrices[i * 16..(i + 1) * 16];
+        assert!((m[12] - i as f32 * 0.4).abs() < 1e-4, "instance {} tx = {}", i, m[12]);
+        assert!((m[13] - 0.1).abs() < 1e-4, "instance {} ty = {}", i, m[13]);
+        assert!((m[0] - 1.0).abs() < 1e-4 && (m[15] - 1.0).abs() < 1e-6);
+    }
+}

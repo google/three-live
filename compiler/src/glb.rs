@@ -32,6 +32,39 @@ fn sanitize_finite(val: f32, fallback: f32) -> f32 {
     }
 }
 
+/// Composes a column-major 4x4 matrix from `(translation, rotation_quat, scale)`.
+fn compose_mat4(t: [f32; 3], q: [f32; 4], s: [f32; 3]) -> [f32; 16] {
+    let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+    let len = (x * x + y * y + z * z + w * w).sqrt();
+    let (x, y, z, w) = if len > 1e-8 && len.is_finite() {
+        (x / len, y / len, z / len, w / len)
+    } else {
+        (0.0, 0.0, 0.0, 1.0)
+    };
+    let (x2, y2, z2) = (x + x, y + y, z + z);
+    let (xx, xy, xz) = (x * x2, x * y2, x * z2);
+    let (yy, yz, zz) = (y * y2, y * z2, z * z2);
+    let (wx, wy, wz) = (w * x2, w * y2, w * z2);
+    [
+        (1.0 - (yy + zz)) * s[0],
+        (xy + wz) * s[0],
+        (xz - wy) * s[0],
+        0.0,
+        (xy - wz) * s[1],
+        (1.0 - (xx + zz)) * s[1],
+        (yz + wx) * s[1],
+        0.0,
+        (xz + wy) * s[2],
+        (yz - wx) * s[2],
+        (1.0 - (xx + yy)) * s[2],
+        0.0,
+        t[0],
+        t[1],
+        t[2],
+        1.0,
+    ]
+}
+
 /// Decomposes a column-major 4x4 matrix into `(translation, rotation_quat, scale)`.
 fn decompose_mat4(m: &[f32]) -> ([f32; 3], [f32; 4], [f32; 3]) {
     if m.len() < 16 {
@@ -616,6 +649,85 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         }
     }
 
+    // Reads a float or normalized-integer accessor as `comps`-wide f32 tuples.
+    let read_acc_any = |acc_idx: usize, comps: usize| -> Vec<f32> {
+        let Some(acc) = accessors.get(acc_idx) else {
+            return Vec::new();
+        };
+        let ctype = acc["componentType"].as_u64().unwrap_or(5126);
+        if ctype == 5126 {
+            return read_acc_f32(acc_idx, comps);
+        }
+        let Some(bv) =
+            acc["bufferView"].as_u64().and_then(|v| buffer_views.get(v as usize))
+        else {
+            return Vec::new();
+        };
+        let (elem, norm): (usize, fn(&[u8]) -> f32) = match ctype {
+            5120 => (1, |b| (b[0] as i8 as f32 / 127.0).max(-1.0)),
+            5121 => (1, |b| b[0] as f32 / 255.0),
+            5122 => (2, |b| (i16::from_le_bytes([b[0], b[1]]) as f32 / 32767.0).max(-1.0)),
+            5123 => (2, |b| u16::from_le_bytes([b[0], b[1]]) as f32 / 65535.0),
+            _ => return Vec::new(),
+        };
+        let count = usize::try_from(acc["count"].as_u64().unwrap_or(0)).unwrap_or(0);
+        if count == 0 || count > crate::constants::active_limits().max_vertices {
+            return Vec::new();
+        }
+        let start = usize::try_from(bv["byteOffset"].as_u64().unwrap_or(0))
+            .unwrap_or(usize::MAX)
+            .saturating_add(usize::try_from(acc["byteOffset"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX));
+        let stride = bv["byteStride"]
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(elem * comps)
+            .max(elem * comps);
+        let mut out = Vec::with_capacity(count * comps);
+        for i in 0..count {
+            let base = start.saturating_add(i.saturating_mul(stride));
+            if base.saturating_add(elem * comps) > bin_slice.len() {
+                return Vec::new();
+            }
+            for c in 0..comps {
+                let o = base + c * elem;
+                out.push(norm(&bin_slice[o..o + elem]));
+            }
+        }
+        out
+    };
+    let read_gpu_instancing = |attrs: &serde_json::Value| -> Vec<f32> {
+        let read = |key: &str, comps: usize| {
+            attrs[key].as_u64().map(|idx| read_acc_any(idx as usize, comps)).unwrap_or_default()
+        };
+        let t = read("TRANSLATION", 3);
+        let r = read("ROTATION", 4);
+        let s = read("SCALE", 3);
+        let count = [t.len() / 3, r.len() / 4, s.len() / 3].into_iter().max().unwrap_or(0);
+        if count == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(count * 16);
+        for i in 0..count {
+            let ti = if t.len() >= (i + 1) * 3 {
+                [t[i * 3], t[i * 3 + 1], t[i * 3 + 2]]
+            } else {
+                [0.0; 3]
+            };
+            let ri = if r.len() >= (i + 1) * 4 {
+                [r[i * 4], r[i * 4 + 1], r[i * 4 + 2], r[i * 4 + 3]]
+            } else {
+                [0.0, 0.0, 0.0, 1.0]
+            };
+            let si = if s.len() >= (i + 1) * 3 {
+                [s[i * 3], s[i * 3 + 1], s[i * 3 + 2]]
+            } else {
+                [1.0; 3]
+            };
+            out.extend_from_slice(&compose_mat4(ti, ri, si));
+        }
+        out
+    };
+
     // 3. Nodes (reconstruct parent indices in pre-order)
     let mut nodes = Vec::new();
     if let Some(gltf_nodes) = gltf["nodes"].as_array() {
@@ -686,6 +798,14 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 .ok()
             });
             let asset = gn["extras"]["asset"].as_object().map(|_| gn["extras"]["asset"].clone());
+            // `EXT_mesh_gpu_instancing`: expand per-instance TRS accessors into
+            // column-major instance matrices so `render <file.glb>` draws
+            // instanced nodes (trees, fences, furniture) like `.js` inputs do.
+            let instance_matrices = if mesh.is_some() {
+                read_gpu_instancing(&gn["extensions"]["EXT_mesh_gpu_instancing"]["attributes"])
+            } else {
+                Vec::new()
+            };
             nodes.push(SceneNode {
                 name,
                 parent: parents[i],
@@ -697,6 +817,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 visible,
                 shadow,
                 asset,
+                instance_matrices,
                 ..Default::default()
             });
         }

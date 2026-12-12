@@ -26,6 +26,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+-   **`TL308` coplanar z-fighting lint:** `three-live-cli validate` flags same-facing faces of different opaque meshes (any parents, including `EXT_mesh_gpu_instancing` instances) that are `< 5 mm` apart and overlap `> 0.05 m²`.
+-   **`shadow-map-size`:** directional shadow-map resolution (`512`–`4096`); `auto` now uses 2048 for scenes larger than 8 m radius (crisper architectural eave shadows).
+-   **Walkthrough:** `drag-look="grab|fps"` (click/touch drag now defaults to grab-the-world; Pointer Lock stays FPS) and a pre-click `hover-ring` floor affordance.
+-   **`layers-ui` placement:** `layers-ui="top-right collapsed"` (any corner, collapsible header, `::part(layers-ui)`).
+-   **CLI `--limits` alias** for `--limits-profile`.
+
+### Fixed
+
+-   Walkthrough collision now raycasts every `EXT_mesh_gpu_instancing` / `InstancedMesh` instance (walkers no longer fall through instanced floors/streets).
+-   `three-live-cli render <file.glb>` expands `EXT_mesh_gpu_instancing`, matching `.js` renders.
+-   `script-src` no longer fails with "requires three-live/full" when the IIFE bundle is loaded with `type="module"` / `defer` (waits for the runner like inline scripts). Docs now use classic `<script src>` for `.min.js` bundles.
+-   Distance-adaptive camera near plane: better depth precision for large scenes viewed from outside, less wall clipping inside (walkthrough).
+-   Docs: `camera-orbit` `phi` is the `<model-viewer>` polar angle from +Y (quickstart example corrected to `70deg`).
+
 -   **Per-instance sandbox engine URLs:** `ThreeLiveSandbox({engineSrc, engineSource, iframeSrc})` (and the same `useSandboxedScene` / `<SandboxedScene>` options) now apply to that sandbox only instead of overwriting the page-wide `setSandboxEngineSrc` / `setSandboxIframeSrc` registry values. The runner accepts the same fields per run (`ScriptExecutionOptions`, `SandboxEngineOverrides`); domain kits and `three-live-sandbox.html` resolve next to the per-run engine, and `getSandboxKitSrc` / `getSandboxIframeSrc` take an optional engine URL.
 
 -   **LLM editing for sandbox hosts (`three-live/sandbox/ai`, `three-live-sandbox-ai.min.js`, `< 8 KB gz`):** `createAIEditableSession({sandbox, THREE, provider, onScene})` runs the existing `editScene` / `undoEdit` (same prompt, SEARCH/REPLACE patching, data-URI masking, selection checks, and repair turn) against a `ThreeLiveSandbox` instead of a `<three-live>` element, hydrating accepted scenes into the host's `THREE` without compiling them twice. `AIEditableElement` gains an optional `compileScript` hook that `dryRunCompile` prefers over the page-wide script runner.

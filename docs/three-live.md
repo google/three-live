@@ -31,13 +31,13 @@ bundles and entry points.
 ## Quickstart
 
 ```html
-<script type="module" src="/dist/three-live.min.js"></script>
+<script src="/dist/three-live.min.js"></script>
 
 <three-live
   src="/models/chair.glb"
   poster="/images/chair_poster.webp"
   camera-controls
-  camera-orbit="30deg 20deg 3m"
+  camera-orbit="30deg 70deg 3m"
   selected-mesh="cushion"
   ar
   ar-modes="quick-look scene-viewer webxr"
@@ -69,7 +69,7 @@ bundles and entry points.
 | `ios-src` | `string` | `three-live-viewer`+ | Optional URL or path to Apple `.usdz` model for iOS Quick Look (auto-transcoded from GLB if omitted). |
 | `poster` | `string` | `three-live-viewer`+ | URL to a placeholder image shown before 3D rendering initializes. |
 | `scale` | `string` | `three-live-viewer`+ | Uniform or per-axis scale multiplier `"x y z"` (e.g. `"2 2 2"`). |
-| `camera-orbit` | `string` (str/JSON) | `three-live-viewer`+ | Initial camera orbit angles and distance (`"45deg 20deg 3m"` or `{"theta": 0.8, "phi": 0.35, "zoom": 3}`). |
+| `camera-orbit` | `string` (str/JSON) | `three-live-viewer`+ | Initial camera orbit `"theta phi radius"`, matching `<model-viewer>`: `theta` is the azimuth around +Y, `phi` is the **polar angle from +Y** (`0deg` = top-down, `90deg` = level with the target), e.g. `"45deg 70deg 3m"`. JSON form takes degrees too: `{"theta": 45, "phi": 70, "distance": 3}`. |
 | `camera-target` | `string` | `three-live-viewer`+ | Orbit center coordinate `"x y z"` (e.g. `"0m 1.5m 0m"`). `"auto"` or removing the attribute returns the pivot to the model bounding center (the default). |
 | `kits` | `string` | `three-live`+ | A-la-carte domain kits loaded inside the script sandbox before the scene runs: `mechanical`, `architecture`, `industrial`, `science`, `electronics`, or `all` (comma- or space-separated). Bundles are resolved next to `sandboxEngineSrc` (override with `ThreeLiveElement.sandboxKitSrcs`). |
 | `min-camera-orbit` | `string` | `three-live-viewer`+ | Lower bounds for camera orbit `"theta phi radius"` (e.g. `"-45deg 0deg 1m"` or `"auto 0deg auto"`). |
@@ -186,7 +186,7 @@ automatically orbit with the camera and support surface normal occlusion
 culling:
 
 ```html
-<script type="module" src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
 
 <three-live src="/models/astronaut.glb" camera-controls camera-target="0 1.2 0" style="width: 100%; height: 500px; display: block;">
   <button slot="hotspot-visor" data-position="0 1.5 0.3" data-normal="0 0 1" class="hotspot">
@@ -368,8 +368,8 @@ shaders with `THREE.MeshStandardNodeMaterial` (`MeshPhysicalNodeMaterial`) and
 `THREE.TSL` inside `<script type="text/three">`:
 
 ```html
-<script type="module" src="/dist/three-live.min.js"></script>
-<script type="module" src="/dist/three-live-tsl.min.js"></script>
+<script src="/dist/three-live.min.js"></script>
+<script src="/dist/three-live-tsl.min.js"></script>
 
 <three-live id="holo" allow-client-scripts camera-controls ar>
   <script type="text/three">

@@ -8,7 +8,7 @@ without external build steps.
 ## Recipe 1: Interactive 3D Product Configurator (`<three-live>` + `KHR_interactivity` + Hotspots)
 
 ```html
-<script type="module" src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
 
 <three-live
   allow-client-scripts
@@ -75,7 +75,7 @@ without external build steps.
 ## Recipe 2: Spatial UI Card & Depth-Physics Ballpit (`<xr-live>`)
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -130,7 +130,7 @@ without external build steps.
 ## Recipe 3: Precision Manipulation Handles, Lazy Head-Follow HUD & Orbiting Satellites
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -249,7 +249,7 @@ without external build steps.
 ## Recipe 5: 3D Spatial Paint, Depth Particles & Gaussian Splats
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -325,7 +325,7 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 ## Recipe 7: CAD Exploded View, Cross-Section Slicer, 3D Dimensions & Gaze Dwell
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -373,7 +373,7 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 ## Recipe 8: Magnetic Socket Snapping, `#xr-state` URL Persistence & XR Locomotion
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -431,7 +431,7 @@ func mountSpatialScene(script: String, in arView: ARView) async throws {
 ## Recipe 9: Zero-Backend Multi-User Co-Presence & Shared Spatial Paint (`shared-room`)
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts
@@ -540,7 +540,7 @@ order; out-of-order taps play an `error` cue.
 ## Recipe 11: Procedural CAD Extrusion, CSG Booleans, 3D Text & GPU Instancing (`<three-live>`)
 
 ```html
-<script type="module" src="/dist/three-live.min.js"></script>
+<script src="/dist/three-live.min.js"></script>
 
 <three-live
   allow-client-scripts
@@ -607,7 +607,7 @@ order; out-of-order taps play an `error` cue.
 ## Recipe 12: Articulated Robotic Arm with 2-Bone / FABRIK IK & Voice Signaling (`<xr-live>`)
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts

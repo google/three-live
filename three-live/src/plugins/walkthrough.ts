@@ -65,6 +65,8 @@ export interface WalkthroughRayHit {
   nodeIndex: number;
   walkable: boolean;
   mesh?: any;
+  /** Instance index when the hit mesh is `EXT_mesh_gpu_instancing`-instanced. */
+  instanceId?: number;
 }
 
 export interface WalkthroughInteractTarget {
@@ -365,6 +367,63 @@ function getMeshWorldMatrix(mesh: any, viewer?: any): ArrayLike<number> {
     return viewer.worldMatrices[mesh.nodeIndex];
   }
   return mesh?.transform ?? mesh?.worldMatrix ?? IDENTITY_MAT;
+}
+
+/**
+ * Returns the per-instance local matrices of an instanced mesh record
+ * (`EXT_mesh_gpu_instancing` → `THREE.InstancedMesh`), or `null` when the mesh
+ * is not instanced. Reads the live `instanceMatrix` so animated/edited
+ * instances stay in sync.
+ */
+function getMeshInstanceMatrices(
+  mesh: any,
+): {array: ArrayLike<number>; count: number} | null {
+  const obj = mesh?.object3d;
+  let arr: ArrayLike<number> | undefined;
+  let count: number | undefined;
+  if (obj?.isInstancedMesh && obj.instanceMatrix?.array) {
+    arr = obj.instanceMatrix.array;
+    count = typeof obj.count === 'number' ? obj.count : undefined;
+  } else if (mesh?.instanceMatrices) {
+    arr = mesh.instanceMatrices;
+    count = mesh.instanceCount;
+  }
+  if (!arr || arr.length < 16) return null;
+  const max = Math.floor(arr.length / 16);
+  const n = Math.max(0, Math.min(max, count ?? max));
+  return n > 0 ? {array: arr, count: n} : null;
+}
+
+/** out = a × b[off..off+16] for column-major affine matrices. */
+function mulAffineMat4(
+  a: ArrayLike<number>,
+  b: ArrayLike<number>,
+  off: number,
+  out: Float32Array,
+): Float32Array {
+  for (let c = 0; c < 4; c++) {
+    const b0 = b[off + c * 4];
+    const b1 = b[off + c * 4 + 1];
+    const b2 = b[off + c * 4 + 2];
+    const b3 = b[off + c * 4 + 3];
+    for (let r = 0; r < 4; r++) {
+      out[c * 4 + r] = a[r] * b0 + a[4 + r] * b1 + a[8 + r] * b2 + a[12 + r] * b3;
+    }
+  }
+  return out;
+}
+
+/**
+ * Sign applied to pointer deltas for walk/fly mouse-look: `-1` for FPS
+ * (Pointer Lock, or `drag-look="fps"`), `+1` for grab-drag (default for
+ * click/touch drags).
+ */
+export function walkthroughLookSign(
+  pointerLocked: boolean,
+  dragLook?: string | null,
+): 1 | -1 {
+  if (pointerLocked) return -1;
+  return String(dragLook ?? '').trim().toLowerCase() === 'fps' ? -1 : 1;
 }
 
 function transformPointMat4(
@@ -751,6 +810,8 @@ export function raycastWalkthroughScene(
 
   let best: WalkthroughRayHit | null = null;
   let bestT = maxDist;
+  let curInstanceId: number | undefined;
+  const instWmScratch = new Float32Array(16);
 
   const considerHit = (
     dist: number,
@@ -780,6 +841,7 @@ export function raycastWalkthroughScene(
       nodeIndex: typeof mesh.nodeIndex === 'number' ? mesh.nodeIndex : -1,
       walkable: isWalkable,
       mesh,
+      ...(curInstanceId !== undefined ? {instanceId: curInstanceId} : {}),
     };
   };
 
@@ -801,10 +863,19 @@ export function raycastWalkthroughScene(
       continue;
     }
 
-    const wm = getMeshWorldMatrix(mesh, viewer);
+    const nodeWm = getMeshWorldMatrix(mesh, viewer);
     const prims = mesh.primitives;
     if (!Array.isArray(prims)) continue;
 
+    // `EXT_mesh_gpu_instancing` / `THREE.InstancedMesh`: test every instance
+    // (node world × per-instance local matrix), not just the parent node.
+    const instMats = getMeshInstanceMatrices(mesh);
+    const instCount = instMats ? instMats.count : 1;
+    for (let inst = 0; inst < instCount; inst++) {
+    const wm = instMats
+      ? mulAffineMat4(nodeWm, instMats.array, inst * 16, instWmScratch)
+      : nodeWm;
+    curInstanceId = instMats ? inst : undefined;
     for (const prim of prims) {
       const pos: ArrayLike<number> | undefined = prim?.positions;
       if (!pos || pos.length < 9) continue;
@@ -903,6 +974,7 @@ export function raycastWalkthroughScene(
         }
         considerHit(dist, nx, ny, nz, navHint, name, mIdx, mesh);
       }
+    }
     }
   }
 
@@ -1119,6 +1191,10 @@ export class WalkthroughController {
   private hudEl: HTMLElement | null = null;
   private lastHudText = '';
   private ringEl: HTMLElement | null = null;
+  private hoverRingEl: HTMLElement | null = null;
+  private hoverPoint: [number, number, number] | null = null;
+  private hoverClient: [number, number] | null = null;
+  private hoverRaf: number | null = null;
   private glideRing: {
     point: [number, number, number];
     elapsed: number;
@@ -1656,6 +1732,9 @@ export class WalkthroughController {
     if (this.glideRing) {
       this.updateGlideRing(viewer, dt);
     }
+    if (this.hoverPoint) {
+      this.positionHoverRing(viewer);
+    }
   }
 
   /** Applies horizontal + vertical displacement with optional wall-sliding & stair grounding. */
@@ -2117,6 +2196,84 @@ export class WalkthroughController {
     this.ringEl = null;
   }
 
+  /**
+   * Pre-click hover affordance: while the mouse moves over a walkable floor in
+   * walk mode, show a faint floor ring where a click would glide to
+   * (Matterport-style). rAF-throttled; `hover-ring="false"` disables it.
+   */
+  private scheduleHoverRing(e: PointerEvent): void {
+    const attr = this.host.getAttribute?.('hover-ring');
+    // `pointermove` is bound on `window`: only hover over this viewer's canvas
+    // (not overlays such as bookmark/layer panels or other page content).
+    const canvas = this.host.viewer?.canvas;
+    const origin = e.composedPath?.()[0] ?? e.target;
+    if (
+      e.pointerType !== 'mouse' ||
+      !canvas ||
+      origin !== canvas ||
+      this.flying ||
+      (attr != null && attr.trim().toLowerCase() === 'false')
+    ) {
+      this.clearHoverRing();
+      return;
+    }
+    this.hoverClient = [e.clientX, e.clientY];
+    if (this.hoverRaf !== null) return;
+    const raf =
+      typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame
+        : (cb: FrameRequestCallback) => setTimeout(() => cb(0), 16) as unknown as number;
+    this.hoverRaf = raf(() => {
+      this.hoverRaf = null;
+      const v = this.host.viewer;
+      const xy = this.hoverClient;
+      if (!v || !xy || this.mode === 'orbit' || this.dragging) {
+        this.clearHoverRing();
+        return;
+      }
+      const hit = v.raycastFromScreenPoint?.(xy[0], xy[1]);
+      const ok =
+        hit &&
+        Array.isArray(hit.hitPoint) &&
+        Array.isArray(hit.normal) &&
+        hit.normal[1] > WALKABLE_NY;
+      if (!ok) {
+        this.clearHoverRing();
+        return;
+      }
+      this.hoverPoint = [hit.hitPoint[0], hit.hitPoint[1] + 0.01, hit.hitPoint[2]];
+      this.positionHoverRing(v);
+    });
+  }
+
+  private positionHoverRing(viewer: any): void {
+    const mount = this.uiMountRoot;
+    if (!this.hoverPoint || typeof document === 'undefined' || !mount.appendChild) {
+      return;
+    }
+    const proj = viewer?.projectPointToScreen?.(this.hoverPoint);
+    if (!proj || !proj.visible || this.glideRing) {
+      if (this.hoverRingEl) this.hoverRingEl.style.display = 'none';
+      return;
+    }
+    if (!this.hoverRingEl) {
+      const el = document.createElement('div');
+      el.setAttribute('data-tl-walkthrough-hover-ring', '');
+      el.style.cssText =
+        'position:absolute;left:0;top:0;width:40px;height:40px;border-radius:50%;border:2px solid rgba(255,255,255,0.7);box-shadow:0 0 6px rgba(15,23,42,0.35);pointer-events:none;z-index:23;box-sizing:border-box;opacity:0.75';
+      mount.appendChild(el);
+      this.hoverRingEl = el;
+    }
+    this.hoverRingEl.style.display = '';
+    this.hoverRingEl.style.transform = `translate(${proj.x.toFixed(1)}px,${proj.y.toFixed(1)}px) translate(-50%,-50%) scale(1,0.55)`;
+  }
+
+  private clearHoverRing(): void {
+    this.hoverPoint = null;
+    this.hoverClient = null;
+    if (this.hoverRingEl) this.hoverRingEl.style.display = 'none';
+  }
+
   private renderBookmarksUi(): void {
     const mount = this.uiMountRoot;
     if (
@@ -2310,6 +2467,9 @@ export class WalkthroughController {
     this.bookmarkTransition = null;
     this.glideRing = null;
     this.removeGlideRing();
+    this.clearHoverRing();
+    this.hoverRingEl?.remove?.();
+    this.hoverRingEl = null;
     this.velX = this.velY = this.velZ = 0;
     this.vy = 0;
     this.crouching = false;
@@ -2404,7 +2564,11 @@ export class WalkthroughController {
       }
     }
     const locked = this.isPointerLocked();
-    if (!this.dragging && !locked) return;
+    if (!this.dragging && !locked) {
+      this.scheduleHoverRing(e);
+      return;
+    }
+    if (this.hoverPoint) this.clearHoverRing();
     if (!locked && e.pointerId !== this.dragPointerId) return;
 
     const dx = locked ? e.movementX || 0 : e.clientX - this.lastX;
@@ -2419,10 +2583,15 @@ export class WalkthroughController {
     }
     const sens = locked ? 0.16 : 0.24;
     if (this.dragMoved) this.bookmarkTransition = null;
-    this.yawDeg -= dx * sens;
+    // Pointer Lock is FPS-style (mouse right → turn right). Click/touch drag
+    // defaults to "grab the world" (Street View / Matterport / Orbit mode):
+    // dragging right pulls the scene right, dragging down pulls it down.
+    // `drag-look="fps"` opts click-drag into FPS signs.
+    const sign = walkthroughLookSign(locked, this.host.getAttribute?.('drag-look'));
+    this.yawDeg += sign * dx * sens;
     this.pitchDeg = Math.max(
       -MAX_PITCH_DEG,
-      Math.min(MAX_PITCH_DEG, this.pitchDeg - dy * sens),
+      Math.min(MAX_PITCH_DEG, this.pitchDeg + sign * dy * sens),
     );
     this.applyPoseToViewer(this.host.viewer);
   };

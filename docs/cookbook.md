@@ -31,7 +31,7 @@ Combines procedural PBR geometry, Khronos `KHR_interactivity` click behaviors
 3D surface hotspots, and 1-tap iOS Quick Look / Android Scene Viewer AR handoff.
 
 ```html
-<script type="module" src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live-full.min.js"></script>
 
 <three-live
   allow-client-scripts
@@ -101,7 +101,7 @@ scale a model via 4 top-corner handles, rotate it about Y via the pedestal bar,
 and keep a floating HUD within a comfortable 18° deadzone.
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   id="handles-demo"
@@ -230,7 +230,7 @@ emitters (`userData.xr.particles`), and `.splat` / `.spz` 3D Gaussian Splat
 streaming (`userData.xr.splatUrl`).
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   id="creative-xr"
@@ -312,7 +312,7 @@ Combines `exploded-view` (`explode` + `section-plane`), `spatial-measure`
 selection for engineering design reviews:
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <input type="range" min="0" max="1" step="0.01" value="0.5"
   oninput="document.getElementById('cad-xr').setExplode(Number(this.value))" />
@@ -384,7 +384,7 @@ Uses `magnetic-snap` (`snapSocket` + `snapTo`), `persistent-anchors` with
 links, and `spatial-locomotion` parabolic teleportation across walkable floors:
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   id="layout-xr"
@@ -450,7 +450,7 @@ synchronized 3D paint strokes via `BroadcastChannel`—or point
 phone collaboration:
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   id="collab-xr"
@@ -586,7 +586,7 @@ Boolean subtraction (`THREE.CSG.subtract`), extruded 3D vector text
 `PointInstancer`) with ACES Filmic tone mapping and HDR emissive bloom:
 
 ```html
-<script type="module" src="/dist/three-live.min.js"></script>
+<script src="/dist/three-live.min.js"></script>
 
 <three-live
   allow-client-scripts
@@ -692,7 +692,7 @@ grabbable 6DoF target orb, paired with `shared-room-voice` for WebRTC
 peer-to-peer spatialized voice chat:
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   id="ik-workbench"

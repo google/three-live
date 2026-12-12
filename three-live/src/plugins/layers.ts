@@ -358,6 +358,8 @@ export class LayersController {
     );
   }
 
+  private uiCollapsed = false;
+
   private removeUI(): void {
     this.uiRoot?.remove?.();
     this.uiRoot = null;
@@ -374,20 +376,40 @@ export class LayersController {
       this.removeUI();
       return;
     }
+    const opts = parseLayersUiOptions(this.host.getAttribute?.('layers-ui'));
     if (!this.uiRoot) {
       const panel = document.createElement('div');
       panel.setAttribute('data-tl-layers-ui', '');
-      panel.style.cssText =
-        'position:absolute;top:12px;left:12px;z-index:20;background:rgba(15,23,42,.86);color:#f1f5f9;font:12px/1.4 system-ui,sans-serif;padding:8px 10px;border-radius:8px;backdrop-filter:blur(6px);max-height:55%;overflow:auto;min-width:140px;pointer-events:auto';
+      panel.setAttribute('part', 'layers-ui');
       mount.appendChild(panel);
       this.uiRoot = panel;
+      this.uiCollapsed = opts.collapsed;
     }
     const panel = this.uiRoot;
+    const [vy, vx] = opts.position.split('-');
+    panel.style.cssText =
+      `position:absolute;${vy}:var(--tl-layers-ui-inset,12px);${vx}:var(--tl-layers-ui-inset,12px);z-index:20;background:rgba(15,23,42,.86);color:#f1f5f9;font:12px/1.4 system-ui,sans-serif;padding:8px 10px;border-radius:8px;backdrop-filter:blur(6px);max-height:55%;overflow:auto;min-width:140px;pointer-events:auto`;
+    panel.setAttribute('data-position', opts.position);
+    panel.toggleAttribute?.('data-collapsed', this.uiCollapsed);
     panel.innerHTML = '';
     const hdr = document.createElement('div');
     hdr.style.cssText =
-      'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-weight:600;gap:8px';
-    hdr.textContent = 'Layers';
+      `display:flex;justify-content:space-between;align-items:center;${this.uiCollapsed ? '' : 'margin-bottom:6px;'}font-weight:600;gap:8px`;
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.textContent = `${this.uiCollapsed ? '\u25B8' : '\u25BE'} Layers`;
+    toggle.setAttribute('aria-expanded', String(!this.uiCollapsed));
+    toggle.style.cssText =
+      'background:none;border:0;color:inherit;font:inherit;padding:0;cursor:pointer';
+    toggle.addEventListener('click', () => {
+      this.uiCollapsed = !this.uiCollapsed;
+      this.renderUI();
+    });
+    hdr.appendChild(toggle);
+    if (this.uiCollapsed) {
+      panel.appendChild(hdr);
+      return;
+    }
     if (this.soloed) {
       const resetBtn = document.createElement('button');
       resetBtn.type = 'button';
@@ -425,6 +447,25 @@ export class LayersController {
       panel.appendChild(row);
     }
   }
+}
+
+export type LayersUiPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+
+/**
+ * Parses `layers-ui` tokens: an optional corner (`top-left` default,
+ * `top-right`, `bottom-left`, `bottom-right`) and optional `collapsed`, e.g.
+ * `layers-ui="top-right collapsed"`. `""`/`true` keep the defaults.
+ */
+export function parseLayersUiOptions(raw: string | null | undefined): {
+  position: LayersUiPosition;
+  collapsed: boolean;
+} {
+  const tokens = String(raw ?? '').trim().toLowerCase().split(/[\s,]+/);
+  const position =
+    (tokens.find((t) =>
+      ['top-left', 'top-right', 'bottom-left', 'bottom-right'].includes(t),
+    ) as LayersUiPosition | undefined) ?? 'top-left';
+  return {position, collapsed: tokens.includes('collapsed')};
 }
 
 const controllers = new WeakMap<object, LayersController>();

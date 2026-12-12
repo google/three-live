@@ -123,6 +123,7 @@ Code    | Severity  | Condition                                                 
 `TL305` | `warning` | Unlit metallic PBR material                                             | Add a `DirectionalLight` / `AmbientLight` or set `environment` on `<three-live>`.
 `TL306` | `warning` | Co-located sibling meshes (`> 80%` overlap)                             | Offset sibling positions or use `THREE.CSG.subtract(a, b)` for boolean cutouts.
 `TL307` | `info`    | Floating or buried scene / character                                    | Align `min.y` to `0.0` (`mesh.position.y = height / 2`) so AR/VR placement sits on the floor.
+`TL308` | `warning` | Coplanar same-facing faces `< 5 mm` apart, `> 0.05 m²` overlap (z-fighting) | Trim one face so they meet edge-to-edge, delete the duplicate, or offset one surface by `>= 5 mm`.
 `TL401` | `error`   | Inline `<script type="text/three">` without `allow-client-scripts`      | Add `allow-client-scripts` to `<three-live>` or `<xr-live>`.
 `TL402` | `warning` | `<xr-live>` feature used on `<three-live>`                              | Upgrade the tag from `<three-live>` to `<xr-live>` and load `xr-live.min.js`.
 `TL601` | `warning` | Foreground mesh luminance contrast `< 3.0:1` (WCAG 2.1 SC 1.4.11)       | Use a brighter material color (`>= 0x94a3b8` / `0x38bdf8`), reduce `metalness` (`<= 0.55`), or add fill/rim lighting.

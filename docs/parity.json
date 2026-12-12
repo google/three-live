@@ -1045,6 +1045,23 @@
       }
     },
     {
+      "id": "attr:shadow-map-size",
+      "category": "attribute",
+      "name": "<three-live shadow-map-size>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_live_element_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
       "id": "attr:ambient-occlusion",
       "category": "attribute",
       "name": "<three-live ambient-occlusion>",
@@ -4578,6 +4595,14 @@
     "method:getBoundingBoxCenter.android": {
       "kind": "permanent",
       "reason": "Web DOM helper returning model bounding-box center in meters for <model-viewer> parity."
+    },
+    "attr:shadow-map-size.ios": {
+      "kind": "permanent",
+      "reason": "Web WebGL2/WebGPU directional shadow-map resolution knob; native Filament/RealityKit size their own cascaded shadow maps."
+    },
+    "attr:shadow-map-size.android": {
+      "kind": "permanent",
+      "reason": "Web WebGL2/WebGPU directional shadow-map resolution knob; native Filament/RealityKit size their own cascaded shadow maps."
     }
   }
 }

@@ -21,6 +21,7 @@ import {authorScriptRunner} from '../src/three-author';
 import {ThreeJsView} from '../src/three-js-view';
 import {
   isSameOriginRelativeUrl,
+  parseShadowMapSize,
   ThreeLiveElement,
 } from '../src/three-live-element';
 
@@ -587,6 +588,47 @@ async function runElementTests() {
     unregisteredThrew,
     'executeScript fails closed when ScriptRunner is not registered',
   );
+
+  // script-src upgraded mid-bundle (type="module" / defer): the IIFE bundle
+  // defines <three-live> before registerScriptRunner(), so the load must wait
+  // one microtask instead of failing closed immediately.
+  {
+    const calls: string[] = [];
+    const origLoad = instance.loadScriptFromSrc;
+    (instance as any).loadScriptFromSrc = (src: string) => {
+      calls.push(src);
+      return Promise.resolve();
+    };
+    instance.scriptSrc = '/scripts/house.js';
+    calls.length = 0;
+    (instance as any).scheduleScriptSrc('/scripts/house.js');
+    (instance as any).scheduleScriptSrc('/scripts/house.js');
+    assert(calls.length === 0, 'script-src load is deferred while no ScriptRunner is registered');
+    await Promise.resolve();
+    assert(
+      calls.length === 1 && calls[0] === '/scripts/house.js',
+      `deferred script-src runs exactly once after the bundle finishes (got ${calls.length})`,
+    );
+    calls.length = 0;
+    (instance as any).scheduleScriptSrc('/scripts/house.js');
+    instance.scriptSrc = '/scripts/other.js';
+    calls.length = 0;
+    await Promise.resolve();
+    await Promise.resolve();
+    assert(
+      calls.every((c) => c !== '/scripts/house.js'),
+      'a superseded deferred script-src (attribute changed) does not load',
+    );
+    (instance as any).loadScriptFromSrc = origLoad;
+  }
+
+  assert(parseShadowMapSize(null) === null, 'shadow-map-size missing -> auto');
+  assert(parseShadowMapSize('auto') === null, 'shadow-map-size="auto" -> auto');
+  assert(parseShadowMapSize('2048') === 2048, 'shadow-map-size="2048" -> 2048');
+  assert(parseShadowMapSize('3000') === 4096, 'shadow-map-size rounds to a power of two');
+  assert(parseShadowMapSize('99999') === 4096, 'shadow-map-size clamps to 4096');
+  assert(parseShadowMapSize('64') === 512, 'shadow-map-size clamps to 512');
+  assert(parseShadowMapSize('abc') === null, 'invalid shadow-map-size -> auto');
 
   // Register authorScriptRunner and test Use Case 1 opt-in vs Use Case 2 default
   ThreeLiveElement.registerScriptRunner(authorScriptRunner);
