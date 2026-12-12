@@ -13,103 +13,27 @@
 // limitations under the License.
 
 /**
- * @fileoverview 3D Interactive Hotspot & Annotation Plugin for three-live.
- * Projects HTML elements with slot="hotspot-*" onto 3D screen space with occlusion culling.
+ * @fileoverview Backwards-compatibility shim for 3D hotspots.
+ *
+ * Hotspot projection, normal-facing fade, and `slot="hotspot-*"` handling now
+ * live directly in core `ThreeLiveElement` (`../hotspots.ts`) so
+ * `three-live-viewer.min.js` supports `<button slot="hotspot-*">` out of the
+ * box without needing `three-live-studio.min.js`.
  */
 
+import {parseHotspotVector, updateHotspotsForElement} from '../hotspots';
 import type {ThreeLivePlugin} from '../plugin';
 
-const observers = new WeakMap<HTMLElement, MutationObserver>();
+export {parseHotspotVector, updateHotspotsForElement};
 
-export function updateHotspotsForElement(
-  element: HTMLElement,
-  viewer?: any,
-): void {
-  const v = viewer || (element as any).viewer;
-  if (!v || typeof v.projectPointToScreen !== 'function') return;
-
-  const hotspots =
-    (element as any).mockHotspots ||
-    element.querySelectorAll<HTMLElement>(
-      '[slot^="hotspot-"], [data-position]',
-    );
-  for (let i = 0; i < hotspots.length; i++) {
-    const el = hotspots[i];
-    const posStr = el.getAttribute('data-position');
-    if (!posStr) continue;
-
-    const posParts = posStr
-      .trim()
-      .split(/\s+/)
-      .map((s) => parseFloat(s.replace(/m$/, '')));
-    if (posParts.length < 3 || posParts.some(isNaN)) continue;
-
-    const normStr = el.getAttribute('data-normal');
-    let normal: [number, number, number] | undefined;
-    if (normStr) {
-      const normParts = normStr
-        .trim()
-        .split(/\s+/)
-        .map((s) => parseFloat(s));
-      if (normParts.length >= 3 && !normParts.some(isNaN)) {
-        normal = [normParts[0], normParts[1], normParts[2]];
-      }
-    }
-
-    const projected = v.projectPointToScreen(
-      [posParts[0], posParts[1], posParts[2]],
-      normal,
-    );
-
-    el.style.position = 'absolute';
-    el.style.left = '0';
-    el.style.top = '0';
-    el.style.transform = `translate(-50%, -50%) translate3d(${projected.x}px, ${projected.y}px, 0)`;
-    el.style.zIndex = '3';
-
-    if (projected.visible) {
-      el.style.opacity = '1';
-      el.style.pointerEvents = 'auto';
-      el.removeAttribute('data-occluded');
-    } else {
-      el.style.opacity = '0';
-      el.style.pointerEvents = 'none';
-      el.setAttribute('data-occluded', '');
-    }
-  }
-}
-
+/**
+ * Backwards-compatible plugin handle retained for callers that still call
+ * `ThreeJsView.registerPlugin(hotspotPlugin)`. Core `<three-live>` handles
+ * hotspot updates natively without duplicate MutationObservers.
+ */
 export const hotspotPlugin: ThreeLivePlugin & {
   updateHotspotsForElement?: typeof updateHotspotsForElement;
 } = {
   name: 'hotspots',
   updateHotspotsForElement,
-
-  onElementConnected(element: any): void {
-    if (typeof MutationObserver === 'undefined' || !element) return;
-    const observer = new MutationObserver(() => {
-      updateHotspotsForElement(element);
-    });
-    observer.observe(element, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['data-position', 'data-normal'],
-    });
-    observers.set(element, observer);
-  },
-
-  onCameraChange(viewer: ThreeView, element?: any): void {
-    if (element) {
-      updateHotspotsForElement(element, viewer);
-    }
-  },
-
-  onElementDisconnected(element: any): void {
-    const observer = observers.get(element);
-    if (observer) {
-      observer.disconnect();
-      observers.delete(element);
-    }
-  },
 };

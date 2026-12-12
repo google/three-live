@@ -1,0 +1,517 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import * as fs from 'fs';
+import * as path from 'path';
+import * as THREE from 'three';
+import {parseHotspotVector, updateHotspotsForElement} from '../src/hotspots';
+import {getSharedRegistry} from '../src/plugin';
+import {
+  floatToHalf,
+  isHdrUrl,
+  isRGBEBuffer,
+  parseRGBEBuffer,
+} from '../src/rgbe-env';
+import {sceneToGLB} from '../src/three-convert';
+import {ThreeJsView} from '../src/three-js-view';
+import {ThreeLiveElement} from '../src/three-live-element';
+import {activateViewerAR, createGLBUSDZBlob} from '../src/viewer-ar';
+
+let passed = 0;
+let failed = 0;
+
+function assert(cond: boolean, msg: string): void {
+  if (cond) {
+    passed++;
+  } else {
+    failed++;
+    console.error('FAIL:', msg);
+  }
+}
+
+/** Builds a valid uncompressed Radiance RGBE (.hdr) file buffer. */
+function makeUncompressedHdr(
+  width: number,
+  height: number,
+  pixels: Array<[number, number, number, number]>,
+  orientation = `-Y ${height} +X ${width}`,
+): ArrayBuffer {
+  const header = `#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n${orientation}\n`;
+  const hdrBytes = new TextEncoder().encode(header);
+  const out = new Uint8Array(hdrBytes.length + width * height * 4);
+  out.set(hdrBytes, 0);
+  let off = hdrBytes.length;
+  for (let i = 0; i < width * height; i++) {
+    const p = pixels[i] ?? [0, 0, 0, 0];
+    out[off++] = p[0];
+    out[off++] = p[1];
+    out[off++] = p[2];
+    out[off++] = p[3];
+  }
+  return out.buffer;
+}
+
+/** Builds a valid new-style RLE Radiance RGBE (.hdr) file buffer (width >= 8). */
+function makeNewRleHdr(
+  width: number,
+  height: number,
+  rVal: number,
+  gVal: number,
+  bVal: number,
+  eVal: number,
+): ArrayBuffer {
+  const header = `#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y ${height} +X ${width}\n`;
+  const chunks: number[] = [...new TextEncoder().encode(header)];
+  for (let y = 0; y < height; y++) {
+    // New-style RLE scanline magic: 2, 2, w_hi, w_lo
+    chunks.push(2, 2, (width >> 8) & 0xff, width & 0xff);
+    const channels = [rVal, gVal, bVal, eVal];
+    for (let ch = 0; ch < 4; ch++) {
+      // Mix literal run (2 bytes) + RLE run (remaining width - 2 bytes)
+      chunks.push(2, channels[ch], channels[ch]);
+      const rem = width - 2;
+      chunks.push(128 + rem, channels[ch]);
+    }
+  }
+  return new Uint8Array(chunks).buffer;
+}
+
+function bufferToBase64(buf: ArrayBuffer): string {
+  return Buffer.from(new Uint8Array(buf)).toString('base64');
+}
+
+function halfToFloat(h: number): number {
+  const s = (h & 0x8000) >> 15;
+  const e = (h & 0x7c00) >> 10;
+  const f = h & 0x03ff;
+  if (e === 0) return (s ? -1 : 1) * Math.pow(2, -14) * (f / 1024);
+  if (e === 31) return f ? NaN : s ? -Infinity : Infinity;
+  return (s ? -1 : 1) * Math.pow(2, e - 15) * (1 + f / 1024);
+}
+
+function makeMockCanvas() {
+  return {
+    width: 640,
+    height: 480,
+    style: {cssText: '', touchAction: ''},
+    getBoundingClientRect: () => ({left: 0, top: 0, width: 640, height: 480}),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    getContext: () => null,
+  } as unknown as HTMLCanvasElement;
+}
+
+function makeMockHost(capabilitiesAttr: string | null = null) {
+  return {
+    getAttribute: (k: string) => (k === 'capabilities' ? capabilitiesAttr : null),
+    hasAttribute: (k: string) => k === 'capabilities' && capabilitiesAttr !== null,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    dispatchEvent: () => true,
+    getBoundingClientRect: () => ({width: 640, height: 480}),
+    appendChild: () => {},
+    prepend: () => {},
+  } as unknown as HTMLElement;
+}
+
+async function run(): Promise<void> {
+  console.log('=== Testing PR 6: Core Hotspots, RGBE .hdr & Viewer glbToUSDZ AR ===');
+
+  // 1. Core Hotspots without studio plugin
+  {
+    const savedPlugins = [...getSharedRegistry().plugins];
+    getSharedRegistry().plugins.length = 0; // Zero plugins registered!
+    try {
+      const p1 = parseHotspotVector('0.5m 1.25m -0.4m');
+      assert(
+        p1 !== null && p1[0] === 0.5 && p1[1] === 1.25 && p1[2] === -0.4,
+        'parseHotspotVector parses meter-suffixed vectors',
+      );
+      assert(parseHotspotVector('bad data') === null, 'parseHotspotVector rejects NaN input');
+
+      let cameraChanges = 0;
+      const hotspotAttrs = new Map<string, string>([
+        ['slot', 'hotspot-front'],
+        ['data-position', '0m 0m 0.5m'],
+        ['data-normal', '0 0 1'],
+      ]);
+      const hotspotEl: any = {
+        tagName: 'BUTTON',
+        style: {} as Record<string, string>,
+        getAttribute: (k: string) => hotspotAttrs.get(k) ?? null,
+        setAttribute: (k: string, v: string) => hotspotAttrs.set(k, v),
+        removeAttribute: (k: string) => hotspotAttrs.delete(k),
+        hasAttribute: (k: string) => hotspotAttrs.has(k),
+      };
+
+      const hostEl: any = {
+        mockHotspots: [hotspotEl],
+        querySelectorAll: () => [hotspotEl],
+        getAttribute: () => null,
+        hasAttribute: () => false,
+        setAttribute: () => {},
+        removeAttribute: () => {},
+        getBoundingClientRect: () => ({width: 640, height: 480}),
+        appendChild: () => {},
+        prepend: () => {},
+      };
+
+      const view = new ThreeJsView(hostEl, makeMockCanvas(), {
+        autoStart: false,
+        onCameraChange: () => {
+          cameraChanges++;
+          updateHotspotsForElement(hostEl, view);
+        },
+      });
+      hostEl.viewer = view;
+      view.setInitialCamera(0, 0, 3);
+      view.jumpCameraToGoal();
+      updateHotspotsForElement(hostEl, view);
+
+      assert(
+        hotspotEl.style.opacity === '1' &&
+          hotspotEl.hasAttribute('data-visible') &&
+          !hotspotEl.hasAttribute('data-occluded'),
+        'front-facing hotspot is visible with data-visible and no studio plugin',
+      );
+      assert(
+        hotspotEl.style.transform.includes('320px, 240px'),
+        'center-front hotspot projects to viewport center (320, 240)',
+      );
+
+      // Orbit camera to back (theta = 180deg) -> onCameraChange fires and occludes hotspot
+      const changesBefore = cameraChanges;
+      view.setCamera(180, 0, 3);
+      view.jumpCameraToGoal();
+      assert(
+        cameraChanges > changesBefore,
+        'ThreeJsView fires onCameraChange when camera orbits',
+      );
+      assert(
+        hotspotEl.style.opacity === '0' &&
+          hotspotEl.hasAttribute('data-occluded') &&
+          !hotspotEl.hasAttribute('data-visible'),
+        'back-facing hotspot smoothly fades out and flips to data-occluded',
+      );
+
+      // Return to front, then spin turntable by 180deg -> hotspot follows model and occludes!
+      view.setCamera(0, 0, 3);
+      view.jumpCameraToGoal();
+      assert(hotspotEl.style.opacity === '1', 'hotspot reappears from front');
+      view.resetTurntableRotation(Math.PI);
+      assert(
+        hotspotEl.style.opacity === '0' && hotspotEl.hasAttribute('data-occluded'),
+        'turntable rotation updates hotspot orientation and occludes turned-away hotspot',
+      );
+
+      // Orthographic camera projection, target pan, and FOV changes trigger onCameraChange
+      view.resetTurntableRotation(0);
+      const changesBeforeProj = cameraChanges;
+      view.setCameraProjection('orthographic');
+      assert(
+        cameraChanges > changesBeforeProj,
+        'setCameraProjection fires onCameraChange to reposition hotspots',
+      );
+      const changesBeforeTarget = cameraChanges;
+      view.setTarget(0.25, 0, 0);
+      assert(
+        cameraChanges > changesBeforeTarget,
+        'setTarget fires onCameraChange to reposition hotspots',
+      );
+      view.setTarget(null);
+      const changesBeforeFov = cameraChanges;
+      view.setFieldOfView(60);
+      assert(
+        cameraChanges > changesBeforeFov,
+        'setFieldOfView fires onCameraChange to reposition hotspots',
+      );
+      const orthoProj = view.projectPointToScreen([0, 0, 0.5], [0, 0, 1]);
+      assert(
+        orthoProj !== null &&
+          orthoProj.visible &&
+          Math.abs(orthoProj.x - 320) < 1 &&
+          Math.abs(orthoProj.y - 240) < 1,
+        'projectPointToScreen supports orthographic camera projection',
+      );
+
+      view.dispose();
+    } finally {
+      getSharedRegistry().plugins.splice(0, getSharedRegistry().plugins.length, ...savedPlugins);
+    }
+  }
+
+  // 2. Compact RGBE .hdr parsing, half-float encoding & ThreeJsView env/skybox loading
+  {
+    assert(floatToHalf(0) === 0, 'floatToHalf(0) === 0');
+    assert(floatToHalf(1.0) === 0x3c00, 'floatToHalf(1.0) === 0x3c00');
+    assert(floatToHalf(2.0) === 0x4000, 'floatToHalf(2.0) === 0x4000');
+    assert(floatToHalf(0.5) === 0x3800, 'floatToHalf(0.5) === 0x3800');
+    assert(floatToHalf(1e9) === 0x7bff, 'floatToHalf clamps huge HDR radiance to HALF_MAX (no Inf)');
+    assert(floatToHalf(-5) === 0, 'floatToHalf clamps negative radiance to 0');
+
+    assert(isHdrUrl('/envs/studio.hdr?v=1'), 'isHdrUrl matches .hdr with query string');
+    assert(isHdrUrl('data:image/vnd.radiance;base64,AAAA'), 'isHdrUrl matches radiance data URI');
+    assert(!isHdrUrl('/envs/studio.jpg'), 'isHdrUrl ignores .jpg');
+
+    // Uncompressed 2x2 HDR: pixel 0 has RGBE (128, 64, 32, 130) => (2.0, 1.0, 0.5)
+    // scale = 2^(130-136) = 1/64 -> r=128/64=2.0, g=64/64=1.0, b=32/64=0.5
+    const uncomp = makeUncompressedHdr(2, 2, [
+      [128, 64, 32, 130],
+      [255, 255, 255, 132], // HDR bright sun (> 1.0)
+      [0, 0, 0, 0],
+      [128, 128, 128, 129], // 1.0, 1.0, 1.0
+    ]);
+    assert(isRGBEBuffer(uncomp), 'isRGBEBuffer detects #?RADIANCE header');
+    assert(!isRGBEBuffer(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])), 'isRGBEBuffer rejects PNG magic');
+
+    const tex = parseRGBEBuffer(uncomp);
+    const data = tex.image.data as Uint16Array;
+    assert(
+      tex.image.width === 2 &&
+        tex.image.height === 2 &&
+        tex.type === THREE.HalfFloatType &&
+        tex.colorSpace === THREE.LinearSRGBColorSpace &&
+        tex.mapping === THREE.EquirectangularReflectionMapping &&
+        tex.flipY === true,
+      'parseRGBEBuffer produces linear HalfFloat equirectangular DataTexture',
+    );
+    assert(
+      Math.abs(halfToFloat(data[0]) - 2.0) < 0.01 &&
+        Math.abs(halfToFloat(data[1]) - 1.0) < 0.01 &&
+        Math.abs(halfToFloat(data[2]) - 0.5) < 0.01 &&
+        Math.abs(halfToFloat(data[3]) - 1.0) < 0.01,
+      'uncompressed RGBE pixel decodes exact HDR radiance (2.0, 1.0, 0.5, 1.0)',
+    );
+    assert(
+      halfToFloat(data[4]) > 15.0,
+      'HDR sun pixel preserves >1.0 dynamic range without SDR clipping',
+    );
+    assert(
+      halfToFloat(data[8]) === 0 && halfToFloat(data[11]) === 1.0,
+      'e=0 RGBE pixel decodes to (0, 0, 0, 1)',
+    );
+    tex.dispose();
+
+    // New-style RLE 16x4 HDR
+    const rle = makeNewRleHdr(16, 4, 128, 64, 32, 130);
+    const rleTex = parseRGBEBuffer(rle);
+    const rleData = rleTex.image.data as Uint16Array;
+    const lastIdx = (16 * 4 - 1) * 4;
+    assert(
+      rleTex.image.width === 16 &&
+        rleTex.image.height === 4 &&
+        Math.abs(halfToFloat(rleData[0]) - 2.0) < 0.01 &&
+        Math.abs(halfToFloat(rleData[lastIdx]) - 2.0) < 0.01 &&
+        Math.abs(halfToFloat(rleData[lastIdx + 1]) - 1.0) < 0.01,
+      'new-style RLE .hdr decodes literal + run-length scanlines accurately',
+    );
+    rleTex.dispose();
+
+    // Invalid header fails closed
+    let threwBad = false;
+    try {
+      parseRGBEBuffer(new TextEncoder().encode('NOT_AN_HDR').buffer);
+    } catch {
+      threwBad = true;
+    }
+    assert(threwBad, 'parseRGBEBuffer throws on invalid header');
+
+    // End-to-end ThreeJsView setEnvironmentImage + setSkyboxImage with data: .hdr URI
+    const hdrDataUri = `data:image/vnd.radiance;base64,${bufferToBase64(rle)}`;
+    const lockedHost = makeMockHost(null);
+    const view = new ThreeJsView(lockedHost, makeMockCanvas(), {autoStart: false});
+    await view.setEnvironmentImage(hdrDataUri);
+    assert(
+      view.environmentTexture !== null &&
+        view.environmentTexture.colorSpace === THREE.LinearSRGBColorSpace,
+      'setEnvironmentImage loads .hdr data URI cleanly without remote_content',
+    );
+    await view.setSkyboxImage(hdrDataUri);
+    assert(
+      view.skyboxTexture !== null &&
+        view.skyboxTexture.mapping === THREE.EquirectangularReflectionMapping,
+      'setSkyboxImage loads .hdr data URI as equirectangular HDR background',
+    );
+
+    // Cross-origin .hdr URL still enforces remote_content capability!
+    const prevFetch = globalThis.fetch;
+    let fetchedHdr = 0;
+    (globalThis as any).fetch = async () => {
+      fetchedHdr++;
+      return {ok: true, status: 200, arrayBuffer: async () => rle};
+    };
+    try {
+      await view.setEnvironmentImage('https://cdn.example.com/studio.hdr');
+      assert(
+        fetchedHdr === 0,
+        'cross-origin .hdr environment-image is blocked without remote_content capability',
+      );
+      const allowedView = new ThreeJsView(
+        makeMockHost('remote_content network'),
+        makeMockCanvas(),
+        {autoStart: false},
+      );
+      await allowedView.setEnvironmentImage('https://cdn.example.com/studio.hdr');
+      assert(
+        fetchedHdr === 1 && allowedView.environmentTexture !== null,
+        'cross-origin .hdr environment-image fetches and decodes when remote_content granted',
+      );
+      allowedView.dispose();
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+    view.dispose();
+  }
+
+  // 3. Viewer-mode runtime glbToUSDZ & native AR handoff (Quick Look + Scene Viewer, zero WebXR)
+  {
+    const scene = new THREE.Scene();
+    scene.add(
+      new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({color: 0x38bdf8}),
+      ),
+    );
+    const glb = sceneToGLB(scene);
+    const usdzBlob = createGLBUSDZBlob(glb);
+    assert(
+      usdzBlob.type === 'model/vnd.usdz+zip' && usdzBlob.size > 100,
+      'createGLBUSDZBlob converts GLB to non-empty model/vnd.usdz+zip Blob',
+    );
+    const usdzBytes = new Uint8Array(await usdzBlob.arrayBuffer());
+    assert(
+      usdzBytes[0] === 0x50 && usdzBytes[1] === 0x4b && usdzBytes[2] === 0x03 && usdzBytes[3] === 0x04,
+      'generated USDZ blob starts with valid ZIP local file header',
+    );
+
+    // Mock iOS Safari for Quick Look without ios-src (automatic glbToUSDZ fallback!)
+    const prevWindow = (globalThis as any).window;
+    const prevNav = (globalThis as any).navigator;
+    const prevDoc = (globalThis as any).document;
+    const prevCreateObjUrl = URL.createObjectURL;
+    const prevRevokeObjUrl = URL.revokeObjectURL;
+
+    let clickedHref = '';
+    let clickedRel = '';
+    let createdBlob: Blob | null = null;
+    try {
+      (globalThis as any).window = {location: {href: ''}};
+      Object.defineProperty(globalThis, 'navigator', {
+        value: {userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)', platform: 'iPhone', maxTouchPoints: 5},
+        configurable: true,
+      });
+      (globalThis as any).document = {
+        createElement: (tag: string) => {
+          const attrs = new Map<string, string>();
+          return {
+            tagName: tag.toUpperCase(),
+            style: {},
+            relList: {supports: (v: string) => v === 'ar'},
+            setAttribute: (k: string, v: string) => attrs.set(k, v),
+            getAttribute: (k: string) => attrs.get(k) ?? null,
+            appendChild: () => {},
+            click: () => {
+              clickedRel = attrs.get('rel') || '';
+              clickedHref = attrs.get('href') || '';
+            },
+          };
+        },
+        body: {appendChild: () => {}, removeChild: () => {}},
+      };
+      URL.createObjectURL = (b: Blob) => {
+        createdBlob = b;
+        return 'blob:three-live-test/model.usdz';
+      };
+      URL.revokeObjectURL = () => {};
+
+      // Denied without external_handoff capability
+      const deniedRes = await activateViewerAR({
+        model: glb,
+        element: makeMockHost(null),
+      });
+      assert(
+        !deniedRes.success && /external_handoff/.test(deniedRes.error?.message || ''),
+        'activateViewerAR enforces external_handoff capability on iOS Quick Look',
+      );
+
+      // Granted with preferredModes=['webxr', 'quick-look'] skips WebXR and launches Quick Look via glbToUSDZ!
+      const okIos = await activateViewerAR({
+        model: glb,
+        element: makeMockHost('external_handoff'),
+        preferredModes: ['webxr', 'quick-look'],
+        arScale: 'fixed',
+      });
+      assert(
+        okIos.success &&
+          okIos.mode === 'quick-look' &&
+          clickedRel === 'ar' &&
+          clickedHref === 'blob:three-live-test/model.usdz#allowsContentScaling=0' &&
+          createdBlob !== null &&
+          (createdBlob as Blob).type === 'model/vnd.usdz+zip',
+        'iOS viewer AR converts GLB to USDZ on-device when ios-src is omitted and respects arScale=fixed',
+      );
+
+      // Mock Android Chrome for Scene Viewer intent
+      Object.defineProperty(globalThis, 'navigator', {
+        value: {userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8)', platform: 'Linux', maxTouchPoints: 5},
+        configurable: true,
+      });
+      const okAndroid = await activateViewerAR({
+        model: glb,
+        glbUrl: 'https://example.com/shoe.glb',
+        element: makeMockHost('external_handoff remote_content network'),
+        arPlacement: 'wall',
+        arScale: 'fixed',
+      });
+      const intentHref = (globalThis as any).window.location.href as string;
+      assert(
+        okAndroid.success &&
+          okAndroid.mode === 'scene-viewer' &&
+          intentHref.startsWith('intent://arvr.google.com/scene-viewer/1.0?') &&
+          intentHref.includes('resizable=false') &&
+          intentHref.includes('enable_vertical_placement=true'),
+        'Android viewer AR launches Scene Viewer intent with arScale and arPlacement flags',
+      );
+    } finally {
+      (globalThis as any).window = prevWindow;
+      Object.defineProperty(globalThis, 'navigator', {
+        value: prevNav,
+        configurable: true,
+      });
+      (globalThis as any).document = prevDoc;
+      URL.createObjectURL = prevCreateObjUrl;
+      URL.revokeObjectURL = prevRevokeObjUrl;
+    }
+
+    // 4. Bundle boundary audit on built dist/three-live-viewer.min.js (if present)
+    const viewerBundlePath = path.resolve(process.cwd(), 'dist/three-live-viewer.min.js');
+    if (fs.existsSync(viewerBundlePath)) {
+      const code = fs.readFileSync(viewerBundlePath, 'utf8');
+      assert(!code.includes('WebXRSessionManager'), 'three-live-viewer.min.js excludes WebXRSessionManager');
+      assert(!code.includes('immersive-ar'), 'three-live-viewer.min.js excludes WebXR immersive-ar');
+      assert(!code.includes('authorScriptRunner'), 'three-live-viewer.min.js excludes three-author compiler');
+      assert(code.includes('glbToUSDZ'), 'three-live-viewer.min.js includes glbToUSDZ');
+      assert(code.includes('updateHotspotsForElement'), 'three-live-viewer.min.js includes core hotspots');
+      assert(code.includes('32-bit_rle_rgbe'), 'three-live-viewer.min.js includes RGBE .hdr decoder');
+    }
+  }
+
+  console.log(`=== Viewer Drop-In Parity tests: ${passed} passed, ${failed} failed ===`);
+  if (failed > 0) process.exit(1);
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

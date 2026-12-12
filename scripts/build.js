@@ -91,6 +91,8 @@ function buildTarget(options) {
   const threePkgDir = path.join(ROOT_DIR, 'node_modules/three');
   const threeHeadlessPath = path.join(THREE_LIVE_DIR, 'src/three-headless.ts');
   const threeFullPath = path.join(THREE_LIVE_DIR, 'src/three-full.ts');
+  const threeWebPath = path.join(THREE_LIVE_DIR, 'src/three-web.ts');
+  const threeModuleEntry = path.join(threePkgDir, 'build/three.module.js');
   const threeSrcDir = process.env.THREE_SRC_DIR
     ? path.resolve(process.env.THREE_SRC_DIR)
     : path.join(threePkgDir, 'src');
@@ -98,9 +100,16 @@ function buildTarget(options) {
   const entryPath = options.entryPoints && options.entryPoints[0] ? String(options.entryPoints[0]) : '';
   const isHeadlessOnly =
     /compiler-bundle\.ts$|three-author\.ts$|three-convert\.ts$|three-headless\.ts$|three-sandbox-wrappers\.ts$|three-diagnostics\.ts$|three_headless_compat_test\.ts$|\/kit-/.test(entryPath);
+  const useOfficialWebModule =
+    !isHeadlessOnly && !process.env.THREE_SRC_DIR && fs.existsSync(threeModuleEntry);
   if (fs.existsSync(threeSrcDir)) {
     options.alias = {
-      'three': isHeadlessOnly ? threeHeadlessPath : threeFullPath,
+      'three': isHeadlessOnly
+        ? threeHeadlessPath
+        : useOfficialWebModule
+          ? threeWebPath
+          : threeFullPath,
+      ...(useOfficialWebModule ? {'three-module-entry': threeModuleEntry} : {}),
       'three/src': threeSrcDir,
       ...(fs.existsSync(threeExamplesDir)
         ? {'three/examples': threeExamplesDir}
@@ -1451,7 +1460,7 @@ function reportSizes() {
   console.log('Asset                                      Raw Size     Gzip Size     Budget');
   console.log('------------------------------------------------------------------------------');
   const files = [
-    {name: 'three-live-viewer.min.js', budgetKb: '210'},
+    {name: 'three-live-viewer.min.js', budgetKb: '220'},
     {name: 'three-live.min.js', budgetKb: '300'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
