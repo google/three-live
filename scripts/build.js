@@ -98,7 +98,10 @@ function buildTarget(options) {
   const threeHeadlessPath = path.join(THREE_LIVE_DIR, 'src/three-headless.ts');
   const threeFullPath = path.join(THREE_LIVE_DIR, 'src/three-full.ts');
   const threeWebPath = path.join(THREE_LIVE_DIR, 'src/three-web.ts');
+  const threeWebgpuPath = path.join(THREE_LIVE_DIR, 'src/three-webgpu.ts');
   const threeModuleEntry = path.join(threePkgDir, 'build/three.module.js');
+  const threeWebgpuEntry = path.join(threePkgDir, 'build/three.webgpu.js');
+  const threeTslEntry = path.join(threePkgDir, 'build/three.tsl.js');
   const threeSrcDir = process.env.THREE_SRC_DIR
     ? path.resolve(process.env.THREE_SRC_DIR)
     : path.join(threePkgDir, 'src');
@@ -106,17 +109,30 @@ function buildTarget(options) {
   const entryPath = options.entryPoints && options.entryPoints[0] ? String(options.entryPoints[0]) : '';
   const isHeadlessOnly =
     /compiler-bundle\.ts$|three-author\.ts$|three-convert\.ts$|three-headless\.ts$|three-sandbox-wrappers\.ts$|three-diagnostics\.ts$|three_headless_compat_test\.ts$|\/kit-/.test(entryPath);
+  const isWebGPUEntry =
+    /webgpu-viewer\.ts$|three_webgpu_.*_test\.ts$/.test(entryPath) &&
+    !process.env.THREE_SRC_DIR &&
+    fs.existsSync(threeWebgpuEntry);
   const useOfficialWebModule =
-    !isHeadlessOnly && !process.env.THREE_SRC_DIR && fs.existsSync(threeModuleEntry);
+    !isHeadlessOnly && !isWebGPUEntry && !process.env.THREE_SRC_DIR && fs.existsSync(threeModuleEntry);
   if (fs.existsSync(threeSrcDir)) {
     const legacySourceFile = path.join(threeSrcDir, 'textures/Source.js');
     const textureSourceFile = path.join(threeSrcDir, 'textures/TextureSource.js');
     options.alias = {
       'three': isHeadlessOnly
         ? threeHeadlessPath
-        : useOfficialWebModule
-          ? threeWebPath
-          : threeFullPath,
+        : isWebGPUEntry
+          ? threeWebgpuPath
+          : useOfficialWebModule
+            ? threeWebPath
+            : threeFullPath,
+      ...(isWebGPUEntry
+        ? {
+            'three-webgpu-entry': threeWebgpuEntry,
+            'three/webgpu': threeWebgpuEntry,
+            ...(fs.existsSync(threeTslEntry) ? {'three/tsl': threeTslEntry} : {}),
+          }
+        : {}),
       ...(useOfficialWebModule ? {'three-module-entry': threeModuleEntry} : {}),
       ...(!fs.existsSync(legacySourceFile) && fs.existsSync(textureSourceFile)
         ? {'three/src/textures/Source.js': textureSourceFile}
@@ -542,6 +558,40 @@ function buildThreeLive() {
     define: {'IS_DEV': 'false'},
     outfile: path.join(tlDist, 'three-live-viewer.min.js'),
   });
+
+  // 9b. three-live-webgpu (opt-in WebGPURenderer + WebGLBackend fallback bundle;
+  // built whenever OSS `three/build/three.webgpu.js` is available and THREE_SRC_DIR is unset)
+  const webgpuModulePath = path.join(ROOT_DIR, 'node_modules/three/build/three.webgpu.js');
+  if (!process.env.THREE_SRC_DIR && fs.existsSync(webgpuModulePath)) {
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, 'src/webgpu-viewer.ts')],
+      bundle: true,
+      format: 'esm',
+      minify: true,
+      target: 'es2022',
+      define: {'IS_DEV': 'false'},
+      outfile: path.join(tlDist, 'three-live-webgpu.js'),
+    });
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, 'src/webgpu-viewer.ts')],
+      bundle: true,
+      format: 'cjs',
+      minify: true,
+      target: 'es2022',
+      define: {'IS_DEV': 'false'},
+      outfile: path.join(tlDist, 'three-live-webgpu.cjs'),
+    });
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, 'src/webgpu-viewer.ts')],
+      bundle: true,
+      format: 'iife',
+      globalName: 'ThreeLiveWebGPU',
+      minify: true,
+      target: 'es2022',
+      define: {'IS_DEV': 'false'},
+      outfile: path.join(tlDist, 'three-live-webgpu.min.js'),
+    });
+  }
 
   // 10. three-live-studio (ESM, CJS, IIFE min)
   buildTarget({
@@ -1069,6 +1119,11 @@ function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-viewer.min.js'),
       path.join(DIST_DIR, 'three-live-viewer.min.js'));
+  if (fs.existsSync(path.join(tlDist, 'three-live-webgpu.min.js'))) {
+    fs.copyFileSync(
+        path.join(tlDist, 'three-live-webgpu.min.js'),
+        path.join(DIST_DIR, 'three-live-webgpu.min.js'));
+  }
   fs.copyFileSync(
       path.join(tlDist, 'three-live-studio.min.js'),
       path.join(DIST_DIR, 'three-live-studio.min.js'));
@@ -1472,6 +1527,7 @@ function reportSizes() {
   console.log('------------------------------------------------------------------------------');
   const files = [
     {name: 'three-live-viewer.min.js', budgetKb: '236'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '340'},
     {name: 'three-live.min.js', budgetKb: '322'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
@@ -1560,6 +1616,22 @@ function reportSizes() {
     if (fs.existsSync(filePath) &&
         fs.readFileSync(filePath, 'utf8').includes('uShadowMap')) {
       failures.push(`dist/${name} unexpectedly bundles shadowMapsPlugin`);
+    }
+  }
+  // Core & WebGL bundles must never accidentally pull in three/webgpu
+  // (WGSLNodeBuilder / WebGPUBackend) — that stays isolated to three-live-webgpu.
+  for (const name
+           of ['three-live-viewer.min.js',
+               'three-live.min.js',
+               'three-live-full.min.js',
+               'xr-live-viewer.min.js',
+               'xr-live.min.js',
+               'xr-live-full.min.js',
+  ]) {
+    const filePath = path.join(DIST_DIR, name);
+    if (fs.existsSync(filePath) &&
+        fs.readFileSync(filePath, 'utf8').includes('WGSLNodeBuilder')) {
+      failures.push(`dist/${name} unexpectedly bundles three/webgpu (WGSLNodeBuilder)`);
     }
   }
   // Core & studio bundles must not carry TSL node-material runtime unless
@@ -1660,7 +1732,14 @@ function testThreeLive() {
   console.log('--> Testing three-live...');
   const testDir = path.join(THREE_LIVE_DIR, 'tests');
   const outDir = path.join(THREE_LIVE_DIR, 'dist/tests');
-  const testFiles = fs.readdirSync(testDir).filter((f) => f.endsWith('_test.ts'));
+  const hasThreeWebGPU =
+      !process.env.THREE_SRC_DIR &&
+      fs.existsSync(path.join(ROOT_DIR, 'node_modules/three/build/three.webgpu.js'));
+  const testFiles = fs.readdirSync(testDir).filter((f) => {
+    if (!f.endsWith('_test.ts')) return false;
+    if (/^three_webgpu_.*_test\.ts$/.test(f) && !hasThreeWebGPU) return false;
+    return true;
+  });
   for (const file of testFiles) {
     runTestFile(
       path.join(testDir, file),

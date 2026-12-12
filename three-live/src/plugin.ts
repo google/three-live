@@ -220,6 +220,7 @@ export interface XRDepthShaderChunk {
 export interface SharedThreeLiveRegistry {
   plugins: ThreeLivePlugin[];
   decoders: Map<string, any>;
+  rendererFactories?: Map<string, any>;
   arProvider?: any;
   scriptRunner?: any;
   xrExtrasProvider?: any;

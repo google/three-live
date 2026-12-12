@@ -122,6 +122,11 @@
       "import": "./three-live/dist/three-live-viewer.js",
       "require": "./three-live/dist/three-live-viewer.cjs"
     },
+    "./webgpu": {
+      "types": "./three-live.d.ts",
+      "import": "./three-live/dist/three-live-webgpu.js",
+      "require": "./three-live/dist/three-live-webgpu.cjs"
+    },
     "./studio": {
       "types": "./three-live/dist/three-live-studio.d.ts",
       "import": "./three-live/dist/three-live-studio.js",

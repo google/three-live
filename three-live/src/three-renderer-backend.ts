@@ -39,12 +39,26 @@ const THREE = {
 
 export interface ThreeRendererBackendHandle {
   // tslint:disable-next-line:no-any
-  renderer: THREE.WebGLRenderer & {init?: () => Promise<void>};
+  renderer: THREE.WebGLRenderer & {
+    init?: () => Promise<void>;
+    isWebGPURenderer?: boolean;
+    // tslint:disable-next-line:no-any
+    backend?: {isWebGPUBackend?: boolean; device?: any};
+  };
   ready: Promise<void>;
   backendType: 'webgl2' | 'webgpu';
+  /** True when `renderer.init()` must resolve before first render / PMREM bake. */
+  isAsync?: boolean;
+  /** True when backed by Three.js `WebGPURenderer` (even on its WebGLBackend fallback). */
+  isWebGPURenderer?: boolean;
 }
 
-function createHeadlessFallbackRenderer(
+export type ThreeRendererBackendFactory = (
+  canvas: HTMLCanvasElement,
+  preferWebGPU?: boolean,
+) => ThreeRendererBackendHandle;
+
+export function createHeadlessFallbackRenderer(
   canvas: HTMLCanvasElement,
   // tslint:disable-next-line:no-any Mock WebGL context in headless tests.
   gl: any,
