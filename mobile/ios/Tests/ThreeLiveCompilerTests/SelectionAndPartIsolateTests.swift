@@ -21,26 +21,28 @@ import XCTest
 /// and part-level hide/isolate/restore on iOS / visionOS.
 final class SelectionAndPartIsolateTests: XCTestCase {
 
-  private static let assemblyGltf: [String: Any] = [
-    "nodes": [
-      [
-        "name": "Bolt_A",
-        "mesh": 0,
-        "extras": [
-          "layer": "Fasteners",
-          "partId": "M6_Bolt",
-          "torqueNm": 12.5,
-          "__proto__": ["polluted": true],
-          "constructor": "bad",
-          "__tlInternal": 99,
+  private static var assemblyGltf: [String: Any] {
+    [
+      "nodes": [
+        [
+          "name": "Bolt_A",
+          "mesh": 0,
+          "extras": [
+            "layer": "Fasteners",
+            "partId": "M6_Bolt",
+            "torqueNm": 12.5,
+            "__proto__": ["polluted": true],
+            "constructor": "bad",
+            "__tlInternal": 99,
+          ],
         ],
+        ["name": "Bolt_B", "mesh": 0, "extras": ["layer": "Fasteners"]],
+        ["name": "Cover_Top", "mesh": 0, "extras": ["layer": "Housing"]],
+        ["name": "Base_Plate", "mesh": 0, "extras": ["layer": "Housing"]],
       ],
-      ["name": "Bolt_B", "mesh": 0, "extras": ["layer": "Fasteners"]],
-      ["name": "Cover_Top", "mesh": 0, "extras": ["layer": "Housing"]],
-      ["name": "Base_Plate", "mesh": 0, "extras": ["layer": "Housing"]],
-    ],
-    "meshes": [["primitives": []]],
-  ]
+      "meshes": [["primitives": []]],
+    ]
+  }
 
   func testSelectionDetailIncludesSanitizedExtras() {
     let session = XRLiveRuntimeSession(gltf: Self.assemblyGltf)
