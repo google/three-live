@@ -502,10 +502,12 @@ impl FromStr for JsEngineKind {
 
 static DEFAULT_ENGINE_KIND: Mutex<JsEngineKind> = Mutex::new(JsEngineKind::Boa);
 static DEFAULT_NODE_BIN: Mutex<Option<String>> = Mutex::new(None);
+static DEFAULT_ASSET_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
 thread_local! {
     static ACTIVE_ENGINE_KIND: Cell<Option<JsEngineKind>> = const { Cell::new(None) };
     static ACTIVE_NODE_BIN: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+    static ACTIVE_ASSET_DIR: RefCell<Option<Option<std::path::PathBuf>>> = const { RefCell::new(None) };
 }
 
 /// Sets the process-wide default [`JsEngineKind`] used outside any [`with_engine_kind`] scope.
@@ -583,6 +585,54 @@ impl Drop for NodeBinGuard {
 pub fn with_node_bin<R>(path: Option<String>, f: impl FnOnce() -> R) -> R {
     let prev = ACTIVE_NODE_BIN.with(|c| c.replace(Some(path)));
     let _guard = NodeBinGuard(prev);
+    f()
+}
+
+/// Sets the process-wide operator-configured GLB asset directory (`--asset-dir`).
+///
+/// Only set from trusted operator CLI flags / environment variables — never from
+/// untrusted scene scripts or MCP tool call arguments.
+pub fn set_default_asset_dir(path: Option<std::path::PathBuf>) {
+    let cleaned = path.filter(|p| !p.as_os_str().is_empty());
+    let mut slot = DEFAULT_ASSET_DIR.lock().unwrap_or_else(|p| p.into_inner());
+    *slot = cleaned;
+}
+
+/// Returns the active operator-configured GLB asset directory (`with_asset_dir` >
+/// `set_default_asset_dir` > `THREE_LIVE_ASSET_DIR` env var > `None`).
+/// Always returns `None` on `wasm32`.
+pub fn active_asset_dir() -> Option<std::path::PathBuf> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(scoped) = ACTIVE_ASSET_DIR.with(|c| c.borrow().clone()) {
+            return scoped.filter(|p| !p.as_os_str().is_empty());
+        }
+        let def = DEFAULT_ASSET_DIR.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(d) = def.filter(|p| !p.as_os_str().is_empty()) {
+            return Some(d);
+        }
+        std::env::var_os("THREE_LIVE_ASSET_DIR")
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+    }
+}
+
+/// Runs `f` with a thread-local GLB asset directory override (restored even on panic).
+/// Passing `None` explicitly suppresses any default or env-var asset directory.
+pub fn with_asset_dir<R>(dir: Option<std::path::PathBuf>, f: impl FnOnce() -> R) -> R {
+    struct AssetDirGuard(Option<Option<std::path::PathBuf>>);
+    impl Drop for AssetDirGuard {
+        fn drop(&mut self) {
+            ACTIVE_ASSET_DIR.with(|c| *c.borrow_mut() = self.0.take());
+        }
+    }
+    let cleaned = dir.filter(|p| !p.as_os_str().is_empty());
+    let prev = ACTIVE_ASSET_DIR.with(|c| c.borrow_mut().replace(cleaned));
+    let _guard = AssetDirGuard(prev);
     f()
 }
 
@@ -708,6 +758,36 @@ mod tests {
 
         with_node_bin(Some("/custom/node".to_string()), || {
             assert_eq!(active_node_bin(), "/custom/node");
+        });
+    }
+
+    #[test]
+    fn with_asset_dir_nests_overrides_none_and_restores_on_panic() {
+        let a = std::path::PathBuf::from("/tmp/tl-assets-a");
+        let b = std::path::PathBuf::from("/tmp/tl-assets-b");
+        with_asset_dir(None, || {
+            assert_eq!(active_asset_dir(), None);
+            with_asset_dir(Some(a.clone()), || {
+                assert_eq!(active_asset_dir(), Some(a.clone()));
+                // Explicit None overrides outer directory (used by FFI/JNI).
+                with_asset_dir(None, || {
+                    assert_eq!(active_asset_dir(), None);
+                });
+                // Empty PathBuf normalizes to None.
+                with_asset_dir(Some(std::path::PathBuf::new()), || {
+                    assert_eq!(active_asset_dir(), None);
+                });
+                assert_eq!(active_asset_dir(), Some(a.clone()));
+                let caught = std::panic::catch_unwind(|| {
+                    with_asset_dir(Some(b.clone()), || {
+                        assert_eq!(active_asset_dir(), Some(b.clone()));
+                        panic!("boom");
+                    });
+                });
+                assert!(caught.is_err());
+                assert_eq!(active_asset_dir(), Some(a.clone()));
+            });
+            assert_eq!(active_asset_dir(), None);
         });
     }
 }

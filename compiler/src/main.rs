@@ -233,6 +233,12 @@ struct Cli {
     #[arg(long, global = true, value_name = "PACK")]
     texture_pack: Option<PathBuf>,
 
+    /// Operator-approved directory of GLB files (and optional `catalog.json`) used to resolve
+    /// `userData.asset = { id, fit, anchor, variant, materialOverrides }` placeholders across
+    /// `validate`, `convert`, `render`, and `mcp` [env: THREE_LIVE_ASSET_DIR]
+    #[arg(long, global = true, value_name = "DIR")]
+    asset_dir: Option<PathBuf>,
+
     #[command(flatten)]
     limits: LimitsArgs,
 
@@ -258,10 +264,6 @@ enum Commands {
         /// Skip baking `animate(t)` / `scene.userData.animate` into glTF animation tracks
         #[arg(long)]
         no_bake_animations: bool,
-
-        /// Directory of approved GLB files used to resolve `userData.asset = { id }` placeholders
-        #[arg(long)]
-        asset_dir: Option<PathBuf>,
     },
 
     /// Validate Three.js script or HTML file and report compiler/schema/spatial/a11y diagnostics
@@ -363,10 +365,6 @@ enum Commands {
         /// Multiplier (`0..10`) applied to exploded part travel distances
         #[arg(long, default_value_t = 1.5)]
         explode_scale: f32,
-
-        /// Directory of approved GLB files used to resolve `userData.asset = { id }` placeholders
-        #[arg(long)]
-        asset_dir: Option<PathBuf>,
     },
 
     /// Simulate interactive KHR_interactivity, orbit/explode, and xr-live-sim scenarios at 60 Hz
@@ -912,9 +910,22 @@ fn main() {
         eprintln!("Error in compiler limits: {}", e);
         std::process::exit(2);
     });
+    let asset_dir = cli.asset_dir.clone().or_else(|| {
+        std::env::var_os("THREE_LIVE_ASSET_DIR").filter(|s| !s.is_empty()).map(PathBuf::from)
+    });
+    if let Some(ref dir) = asset_dir {
+        if !dir.is_dir() {
+            eprintln!(
+                "Error in --asset-dir / THREE_LIVE_ASSET_DIR: {:?} is not an existing directory",
+                dir
+            );
+            std::process::exit(2);
+        }
+    }
     three_live_compiler::set_default_engine_kind(engine_kind);
     three_live_compiler::set_default_node_bin(cli.node_bin.clone());
     three_live_compiler::set_default_limits(limits);
+    three_live_compiler::set_default_asset_dir(asset_dir.clone());
     let pack = cli.texture_pack.as_ref().map(|p| {
         let text = fs::read_to_string(p).unwrap_or_else(|e| {
             eprintln!("Error reading --texture-pack {:?}: {}", p, e);
@@ -932,7 +943,9 @@ fn main() {
     let _ = three_live_compiler::with_engine_kind(engine_kind, || {
         three_live_compiler::with_node_bin(cli.node_bin.clone(), || {
             three_live_compiler::with_limits(limits, || {
-                three_live_compiler::ai_texture::with_texture_pack(pack, || run(cli.command))
+                three_live_compiler::with_asset_dir(asset_dir, || {
+                    three_live_compiler::ai_texture::with_texture_pack(pack, || run(cli.command))
+                })
             })
         })
     });
@@ -1065,7 +1078,8 @@ fn run_textures(command: TextureCommands) {
 fn run(command: Commands) {
     match command {
         Commands::Textures { command } => run_textures(command),
-        Commands::Convert { input, output, format, no_bake_animations, asset_dir } => {
+        Commands::Convert { input, output, format, no_bake_animations } => {
+            let asset_dir = three_live_compiler::active_asset_dir();
             let input_bytes = match fs::read(&input) {
                 Ok(b) => b,
                 Err(e) => {
@@ -1220,29 +1234,58 @@ fn run(command: Commands) {
 
             let filename = input.to_string_lossy().to_string();
             let start = Instant::now();
-            let (scene_opt, base_diags) = if input_bytes.len() >= 4 && &input_bytes[0..4] == b"glTF"
+            let (mut scene_opt, mut base_diags) =
+                if input_bytes.len() >= 4 && &input_bytes[0..4] == b"glTF" {
+                    match read_glb(&input_bytes) {
+                        Ok(scene) => (Some(scene), Vec::new()),
+                        Err(e) => (
+                            None,
+                            vec![three_live_compiler::Diagnostic {
+                                code: "TL100".to_string(),
+                                severity: "error".to_string(),
+                                message: e,
+                                ..Default::default()
+                            }],
+                        ),
+                    }
+                } else {
+                    let source = match String::from_utf8(input_bytes) {
+                        Ok(s) => s,
+                        Err(_) => {
+                            eprintln!("Input script is not valid UTF-8");
+                            std::process::exit(1);
+                        }
+                    };
+                    validate_scene_source(&source, &filename)
+                };
+            let asset_report = if let (Some(scene), Some(dir)) =
+                (scene_opt.as_mut(), three_live_compiler::active_asset_dir())
             {
-                match read_glb(&input_bytes) {
-                    Ok(scene) => (Some(scene), Vec::new()),
-                    Err(e) => (
-                        None,
-                        vec![three_live_compiler::Diagnostic {
-                            code: "TL100".to_string(),
-                            severity: "error".to_string(),
-                            message: e,
-                            ..Default::default()
-                        }],
-                    ),
+                let r = three_live_compiler::asset_resolver::resolve_assets_from_dir(
+                    scene,
+                    &dir,
+                    &three_live_compiler::asset_resolver::AssetResolverLimits::default(),
+                );
+                for d in &r.diagnostics {
+                    base_diags.push(three_live_compiler::Diagnostic {
+                        code: d.code.clone(),
+                        severity: "warning".to_string(),
+                        message: d.message.clone(),
+                        node: Some(d.node_name.clone()),
+                        hint: Some(
+                            "Check --asset-dir (or THREE_LIVE_ASSET_DIR) and optional catalog.json."
+                                .to_string(),
+                        ),
+                        ..Default::default()
+                    });
+                }
+                if !r.resolved.is_empty() || !r.diagnostics.is_empty() {
+                    Some(r)
+                } else {
+                    None
                 }
             } else {
-                let source = match String::from_utf8(input_bytes) {
-                    Ok(s) => s,
-                    Err(_) => {
-                        eprintln!("Input script is not valid UTF-8");
-                        std::process::exit(1);
-                    }
-                };
-                validate_scene_source(&source, &filename)
+                None
             };
             let elapsed_ms = (start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
             let report =
@@ -1250,7 +1293,18 @@ fn run(command: Commands) {
             let emit_json = json_flag || diagnostic_format == DiagnosticFormat::Json;
 
             if emit_json {
-                println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+                let mut json_val = serde_json::to_value(&report).unwrap_or_default();
+                if let (Some(ref ar), Some(obj)) = (&asset_report, json_val.as_object_mut()) {
+                    obj.insert(
+                        "resolvedAssets".to_string(),
+                        serde_json::to_value(&ar.resolved).unwrap_or_default(),
+                    );
+                    obj.insert(
+                        "assetDiagnostics".to_string(),
+                        serde_json::to_value(&ar.diagnostics).unwrap_or_default(),
+                    );
+                }
+                println!("{}", serde_json::to_string_pretty(&json_val).unwrap_or_default());
                 if !report.valid {
                     std::process::exit(1);
                 }
@@ -1279,6 +1333,11 @@ fn run(command: Commands) {
                         "  Materials: {}, Lights: {}",
                         summary.material_count, summary.light_count
                     );
+                    if let Some(ref ar) = asset_report {
+                        if !ar.resolved.is_empty() {
+                            println!("  Assets resolved: {}", ar.resolved.len());
+                        }
+                    }
                 } else {
                     eprintln!("Validation failed ({:.1} ms):", elapsed_ms);
                 }
@@ -1356,8 +1415,8 @@ fn run(command: Commands) {
             explode,
             explode_mode,
             explode_scale,
-            asset_dir,
         } => {
+            let asset_dir = three_live_compiler::active_asset_dir();
             let slice_filter = RenderSliceFilter {
                 clip_x,
                 clip_y,
@@ -1560,7 +1619,21 @@ fn run(command: Commands) {
 
                 for k in 0..frame_count {
                     let (t_sec, mut frame_scene) = if let Some(ref kf) = temporal_keyframes {
-                        kf.get(k).cloned().unwrap_or((0.0, scene.clone()))
+                        if let Some((t, mut s)) = kf.get(k).cloned() {
+                            if let Some(ref dir) = asset_dir {
+                                let _ = three_live_compiler::asset_resolver::resolve_assets_from_dir(
+                                    &mut s,
+                                    dir,
+                                    &three_live_compiler::asset_resolver::AssetResolverLimits::default(),
+                                );
+                            }
+                            if let Some(factor) = explode {
+                                apply_explode(&mut s, factor, &explode_mode, explode_scale);
+                            }
+                            (t, s)
+                        } else {
+                            (0.0, scene.clone())
+                        }
                     } else {
                         let t = if frame_count > 1 {
                             (k as f64) * duration / ((frame_count - 1) as f64)

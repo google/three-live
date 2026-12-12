@@ -528,6 +528,39 @@ ThreeLiveElement.sandboxLimits = 'web'; // or {profile: 'web', maxTextures: 96, 
 ThreeLiveElement.sandboxLimits = null;
 ```
 
+#### Host GLB asset resolver (`three-live/assets`)
+
+To let sandboxed scenes place approved external `.glb` hero or vendor models via `node.userData.asset = { id, fit, anchor, variant, materialOverrides }` while keeping the sandbox strictly zero-network, import the opt-in **`three-live/assets`** bundle (`dist/three-live-assets.min.js`, `< 18 KB gz`, a-la-carte and not bundled into `three-live` or `three-live-full`) and register a **JS-only** resolver (never an HTML attribute — invalid types throw `SecurityError`):
+
+```js
+import {
+  setAssetResolver,
+  createUrlAssetResolver,
+  createCachedAssetResolver,
+  parseAssetCatalog,
+} from 'three-live/assets';
+
+const catalog = parseAssetCatalog(await (await fetch('/assets/catalog.json')).json());
+const resolver = createCachedAssetResolver(
+  createUrlAssetResolver('/assets/', { catalog, maxBytes: 16 * 1024 * 1024 }),
+);
+
+// Page-wide default (applies to every <three-live> and ThreeLiveSandbox):
+setAssetResolver(resolver, { maxAssetRefs: 64, maxTotalBytes: 128 * 1024 * 1024 });
+
+// Or configure per-element (set to `null` to disable the page-wide resolver on one element):
+el.assetResolver = resolver;
+el.assetResolverLimits = { maxAssetBytes: 8 * 1024 * 1024, maxTriangles: 250_000 };
+
+// Listen for bubbling, composed 'assets-resolved' after the resolved model loads:
+el.addEventListener('assets-resolved', (e) => {
+  console.log(e.detail.resolved, e.detail.diagnostics);
+  // Also accessible synchronously via el.lastAssetResolution
+});
+```
+
+`<three-live>` enforces `sandboxLimits` on the untrusted script output **before** splicing, then expands effective viewer limits only by the bounded delta contributed by resolved host-approved GLBs (repeated IDs are deduplicated; Draco, Meshopt with fallback buffers, WebP, KTX2/BasisU, and AVIF assets splice losslessly).
+
 Domain kits requested with `kits="architecture"` (or `kits="all"`) are loaded
 inside the sandbox from `three-live-kit-<name>.min.js` (or `three-live-kits.min.js`)
 next to the engine bundle. Override individual kit URLs when they live

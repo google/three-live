@@ -3454,7 +3454,7 @@ fn test_mcp_server_end_to_end_jsonrpc_session() {
     assert_eq!(responses[0]["result"]["serverInfo"]["name"], "three-live-mcp");
 
     assert_eq!(responses[1]["id"], 2);
-    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 11);
 
     assert_eq!(responses[2]["id"], 3);
     assert_eq!(responses[2]["result"]["isError"], false);
@@ -7814,7 +7814,15 @@ fn test_mcp_reports_relaxed_limits_and_has_no_escalation_args() {
     let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} });
     let list_resp = handle_mcp_request(&list_req).unwrap();
     let tools_json = list_resp["result"]["tools"].to_string();
-    for forbidden in ["limitsProfile", "maxVertices", "maxTextures", "maxExecMs", "maxHeapMb"] {
+    for forbidden in [
+        "limitsProfile",
+        "maxVertices",
+        "maxTextures",
+        "maxExecMs",
+        "maxHeapMb",
+        "assetDir",
+        "asset_dir",
+    ] {
         assert!(
             !tools_json.contains(forbidden),
             "MCP tool schema must not expose override parameter {}",

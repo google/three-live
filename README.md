@@ -107,18 +107,28 @@ $ npx three-live-cli link scene.js --qr
 # Register as an MCP server (Claude Code, Gemini CLI, Antigravity, etc.)
 $ claude mcp add three-live -- npx -y -p three-live three-live-cli mcp
 
-# Trusted local web/architectural authoring: warm Node.js/V8 worker + relaxed quotas
-$ npx three-live-cli --engine node --limits-profile web validate --json scene.js
-$ claude mcp add three-live -- npx -y -p three-live three-live-cli --engine node --limits-profile web mcp
+# Trusted local web/architectural authoring: warm Node.js/V8 worker + relaxed quotas + approved GLB catalog
+$ npx three-live-cli --engine node --limits-profile web --asset-dir ./assets validate --json scene.js
+$ claude mcp add three-live -- npx -y -p three-live three-live-cli --engine node --limits-profile web --asset-dir ./assets mcp
 ```
 
 *   **Built-in MCP tools:** `three_live_validate`, `three_live_render` (with
     optional `reference` silhouette diff & IoU), `three_live_convert`,
+    `three_live_list_assets` (discovers approved GLBs in operator `--asset-dir` /
+    `THREE_LIVE_ASSET_DIR` with dimensions, materials, and `KHR_materials_variants`),
     `three_live_from_image`, `three_live_bake_textures`, `three_live_sim`,
     `three_live_link`, plus the headless interactive stepper
     (`three_live_gym_reset` / `three_live_gym_step` / `three_live_gym_close`,
     or `three-live-cli gym`) so agents can test interactive scenes and levels
     step by step.
+*   **External GLB composition (`userData.asset` & `three-live/assets`):** Mix
+    procedural rooms/millwork with deduplicated vendor/hero `.glb` models
+    (`fit`, `anchor`, `KHR_materials_variants` `variant`, PBR
+    `materialOverrides`, optional `catalog.json`) via operator-only `--asset-dir`
+    in CLI/MCP (`validate`, `render`, `convert`, `mcp`) or JS-only `three-live/assets`
+    on `<three-live>`, `ThreeLiveSandbox`, and `three-live/r3f` (`createUrlAssetResolver`,
+    `createCachedAssetResolver`, `parseAssetCatalog`). See
+    [docs/llm-guide.md](docs/llm-guide.md#composing-external-glb-assets-userdataasset--assetresolver).
 *   **Limits & JS engine:** Defaults stay locked to hardened in-process **Boa**
     + `strict` mobile quotas (and FFI/JNI are permanently pinned there). For
     trusted local authoring, operators can pass `--limits-profile web|studio`,
@@ -725,6 +735,7 @@ corresponding standalone `<script>` bundle from `dist/` or a CDN:
 |  | **`three-live/procedural`** | `three-live-procedural.min.js` | Add-on plugin: `Box3` & `Sphere` bounding-volume helpers, `CanvasTexture` + headless 2D `<canvas>` rasterizer, `ImprovedNoise`, `SimplexNoise`, `MathUtils.seededRandom`, 20 deterministic `ProceduralTexture` PBR material presets (`wood`, `marble`, `brick`, `subwayTile`, `stackedTile`, `herringbone`, `hexTile`, `terrazzo`, …), `Sprite` billboards, 2D curves (`SplineCurve`, `EllipseCurve`, `CurvePath`), and exportable scene helpers (`GridHelper`, `AxesHelper`, `ArrowHelper`, `BoxHelper`, `Box3Helper`). |
 |  | **`three-live/ai`** | `three-live-ai.min.js` | Opt-in bring-your-own-LLM scene editing & image-to-scene synthesis: `el.editScene(instruction)` and `el.compileFromImage(image, {prompt, priors})` with sandbox validation, spatial lint checks, one-turn auto-repair, hot-swap, and `el.undoEdit()`; Tap & Speak and Talk-to-Select voice editing; and AI PBR textures (`userData.xr.material.prompt`). Also included in `three-live/full`. |
 |  | **`three-live/animation`** | `three-live-animation.min.js` | Portable IK add-on plugin: two-bone and FABRIK inverse kinematics (`ik` / `THREE.IKSolver`; keyframe playback, cross-fading, skinning, and morph targets are handled natively by `ThreeJsView`). |
+|  | **`three-live/assets`** | `three-live-assets.min.js` | A la carte host add-on (`< 18 KB gz`): fail-closed, deduplicated glTF 2.0 multi-node splicer for `node.userData.asset = { id, fit, anchor, variant, materialOverrides }` (Draco/Meshopt/KTX2/WebP/AVIF safe, `KHR_materials_variants` baking, PBR overrides), plus `createUrlAssetResolver`, `createCachedAssetResolver`, `parseAssetCatalog`, and `setAssetResolver` for `<three-live>`, `ThreeLiveSandbox`, and `three-live/r3f`. |
 |  | **`three-live/edits`** | `three-live-edits.min.js` | A la carte host add-on: targeted glTF sub-node replacement, world-space geometric & PBR material constraint grading (`preserveBounds`, `preserveFootprint`, `preserveHeight`, `maxBounds`, `matchMaterialOf`), detached asset compaction with `KHR_interactivity` / `EXT_meshopt_compression` remapping, and preview/accept/reject/undo staging. |
 |  | **`three-live/walkthrough`** | `three-live-walkthrough.min.js` | A la carte host add-on: flat-screen first-person walkthrough (`navigation="walkthrough\|fly\|orbit"`, `eye-height`, `crouch-height`, `camera-start`, `walk-speed`, `walk-fov`, `jump-speed`, `gravity`, `collision`, `interact-distance`, `auto-open-doors`, `bookmarks-ui`), live-transform collision + moving-platform riding, integrated `KHR_interactivity` interaction, and automatic `<xr-live>` WebXR handoff. |
 |  | **`three-live/lighting`** | `three-live-lighting.min.js` | A la carte studio lighting add-on: cross-platform adaptive-subdivision vertex AO baking (`THREE.AOBaker.bake(scene)`) into standard glTF `COLOR_0` and USDZ `primvars:displayColor`. |

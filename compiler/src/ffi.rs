@@ -20,7 +20,9 @@ use crate::constants::{
 
 #[inline]
 fn with_strict_boa<R>(f: impl FnOnce() -> R) -> R {
-    with_engine_kind(JsEngineKind::Boa, || with_limits(CompilerLimits::strict(), f))
+    crate::constants::with_asset_dir(None, || {
+        with_engine_kind(JsEngineKind::Boa, || with_limits(CompilerLimits::strict(), f))
+    })
 }
 use crate::{
     transcode_glb_to_usdz, transcode_glb_to_usdz_with_ao, transcode_three_to_glb,
