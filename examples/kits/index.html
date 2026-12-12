@@ -1373,12 +1373,24 @@ limitations under the License.
       function ensureThreeLiveEngine() {
         if (engineReadyPromise) return engineReadyPromise;
         engineReadyPromise = (async () => {
-          await loadScriptChain([
+          const engineUrl = await loadScriptChain([
             '../three/three-live.js',
             '../dist/three-live.min.js',
             '../../three-live/dist/three-live.min.js',
           ]);
+          const inlineWarmup =
+            typeof fetch === 'function'
+              ? fetch(engineUrl, { credentials: 'same-origin' })
+                  .then((r) => (r.ok ? r.text() : null))
+                  .then((src) => {
+                    if (src && window.ThreeLive && typeof window.ThreeLive.setSandboxEngineSource === 'function') {
+                      window.ThreeLive.setSandboxEngineSource(src);
+                    }
+                  })
+                  .catch(() => null)
+              : Promise.resolve();
           await Promise.all([
+            inlineWarmup,
             loadScriptChain([
               '../three/three-live-studio.min.js',
               '../dist/three-live-studio.min.js',
@@ -1447,6 +1459,121 @@ limitations under the License.
       let custDebounce = null;
       let custState = null;
 
+      function extractBalancedObjectLiteral(code, startIdx) {
+        const start = code.indexOf('{', startIdx);
+        if (start < 0) return null;
+        let depth = 0, inStr = null, esc = false;
+        for (let j = start; j < code.length; j++) {
+          const ch = code[j];
+          if (inStr) {
+            if (esc) { esc = false; continue; }
+            if (ch === '\\') { esc = true; continue; }
+            if (ch === inStr) inStr = null;
+            continue;
+          }
+          if (ch === '"' || ch === "'") { inStr = ch; continue; }
+          if (ch === '{') depth++;
+          else if (ch === '}') {
+            depth--;
+            if (depth === 0) return code.slice(start, j + 1);
+          }
+        }
+        return null;
+      }
+
+      function parseJsLiteralSafe(str) {
+        let i = 0;
+        const skipWs = () => {
+          while (i < str.length) {
+            if (/\s/.test(str[i])) { i++; continue; }
+            if (str[i] === '/' && str[i + 1] === '/') {
+              while (i < str.length && str[i] !== '\n') i++;
+              continue;
+            }
+            break;
+          }
+        };
+        const parseStr = () => {
+          const q = str[i++];
+          let out = '';
+          while (i < str.length && str[i] !== q) {
+            if (str[i] === '\\' && i + 1 < str.length) { i++; out += str[i++]; }
+            else out += str[i++];
+          }
+          if (str[i] !== q) throw new Error('unterminated string');
+          i++;
+          return out;
+        };
+        const parseVal = () => {
+          skipWs();
+          const ch = str[i];
+          if (ch === '{') return parseObj();
+          if (ch === '[') return parseArr();
+          if (ch === '"' || ch === "'") return parseStr();
+          const mNum = str.slice(i).match(/^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/);
+          if (mNum) { i += mNum[0].length; return Number(mNum[0]); }
+          if (str.startsWith('true', i)) { i += 4; return true; }
+          if (str.startsWith('false', i)) { i += 5; return false; }
+          if (str.startsWith('null', i)) { i += 4; return null; }
+          throw new Error('unsupported literal');
+        };
+        const parseArr = () => {
+          i++;
+          const arr = [];
+          while (true) {
+            skipWs();
+            if (str[i] === ']') { i++; return arr; }
+            arr.push(parseVal());
+            skipWs();
+            if (str[i] === ',') i++;
+          }
+        };
+        const parseObj = () => {
+          i++;
+          const obj = {};
+          while (true) {
+            skipWs();
+            if (str[i] === '}') { i++; return obj; }
+            let key;
+            if (str[i] === '"' || str[i] === "'") key = parseStr();
+            else {
+              const mKey = str.slice(i).match(/^[A-Za-z_$][A-Za-z0-9_$-]*/);
+              if (!mKey) throw new Error('expected key');
+              key = mKey[0];
+              i += key.length;
+            }
+            skipWs();
+            if (str[i] !== ':') throw new Error('expected :');
+            i++;
+            obj[key] = parseVal();
+            skipWs();
+            if (str[i] === ',') i++;
+          }
+        };
+        return parseVal();
+      }
+
+      function extractVariantState(code, ctor) {
+        if (!code || !ctor) return { opts: null, mats: null };
+        let opts = null, mats = null;
+        try {
+          const re = new RegExp('new\\s+THREE\\.[A-Za-z0-9_]+\\.' + ctor + '\\s*\\(');
+          const m = re.exec(code);
+          if (m) {
+            const raw = extractBalancedObjectLiteral(code, m.index + m[0].length);
+            if (raw) opts = parseJsLiteralSafe(raw);
+          }
+        } catch {}
+        try {
+          const mi = code.indexOf('.materials(');
+          if (mi >= 0) {
+            const raw = extractBalancedObjectLiteral(code, mi);
+            if (raw) mats = parseJsLiteralSafe(raw);
+          }
+        } catch {}
+        return { opts, mats };
+      }
+
       function buildCustomizedCode(item, dom, vals, matVals) {
         const cleanOpts = {};
         for (const [k, v] of Object.entries(vals)) {
@@ -1475,7 +1602,7 @@ limitations under the License.
         ].join('\n');
       }
 
-      function renderCustomizerPanel(item, dom) {
+      function renderCustomizerPanel(item, dom, variant) {
         modalCustomizer.textContent = '';
         const cfg = item && item.customizer;
         if (!cfg) {
@@ -1484,10 +1611,34 @@ limitations under the License.
           return;
         }
         modalCustomizer.hidden = false;
+        const parsed = variant ? extractVariantState(variant.code, item.ctor) : { opts: null, mats: null };
         const vals = Object.assign({}, cfg.defaults || {});
+        // Apply per-type constructor defaults matching the active variant before
+        // overlaying the variant's own explicit options (e.g., upper cabinets get
+        // depth 0.33, baseStyle 'none', countertop false instead of base defaults).
+        if (parsed.opts && cfg.onChangePresets) {
+          for (const [triggerKey, map] of Object.entries(cfg.onChangePresets)) {
+            const tv = parsed.opts[triggerKey];
+            if (tv !== undefined && map && Object.prototype.hasOwnProperty.call(map, String(tv))) {
+              Object.assign(vals, map[String(tv)]);
+            }
+          }
+        }
+        if (parsed.opts) {
+          Object.assign(vals, parsed.opts);
+        }
+        const savedRichToggles = {};
+        for (const ctrl of cfg.controls || []) {
+          if (ctrl.type === 'toggle' && vals[ctrl.key] && typeof vals[ctrl.key] === 'object') {
+            savedRichToggles[ctrl.key] = vals[ctrl.key];
+          }
+        }
         const matVals = {};
         for (const mc of cfg.materials || []) {
           matVals[mc.slot] = mc.default || mc.presets[0];
+        }
+        if (parsed.mats) {
+          Object.assign(matVals, parsed.mats);
         }
         custState = {item, dom, vals, matVals};
 
@@ -1509,6 +1660,11 @@ limitations under the License.
         head.appendChild(applyBtn);
         modalCustomizer.appendChild(head);
 
+        const controlSyncFns = new Map();
+        const syncAllControls = () => {
+          for (const fn of controlSyncFns.values()) fn();
+        };
+
         const grid = document.createElement('div');
         grid.className = 'customizer-grid';
         for (const ctrl of cfg.controls || []) {
@@ -1518,15 +1674,40 @@ limitations under the License.
             const lbl = document.createElement('label');
             lbl.textContent = ctrl.label;
             const sel = document.createElement('select');
-            for (const opt of ctrl.options) {
+            const optsList = ctrl.options.slice();
+            if (vals[ctrl.key] !== undefined && !optsList.includes(vals[ctrl.key])) {
+              optsList.unshift(vals[ctrl.key]);
+            }
+            for (const opt of optsList) {
               const o = document.createElement('option');
               o.value = JSON.stringify(opt);
               o.textContent = opt === false ? 'none' : String(opt);
               if (vals[ctrl.key] === opt) o.selected = true;
               sel.appendChild(o);
             }
+            const syncSel = () => {
+              const targetVal = JSON.stringify(vals[ctrl.key]);
+              for (let oi = 0; oi < sel.options.length; oi++) {
+                if (sel.options[oi].value === targetVal) {
+                  sel.selectedIndex = oi;
+                  return;
+                }
+              }
+            };
+            controlSyncFns.set(ctrl.key, syncSel);
             sel.addEventListener('change', () => {
-              vals[ctrl.key] = JSON.parse(sel.value);
+              const nv = JSON.parse(sel.value);
+              vals[ctrl.key] = nv;
+              if (cfg.resetKeysOnChange && Array.isArray(cfg.resetKeysOnChange[ctrl.key])) {
+                for (const rk of cfg.resetKeysOnChange[ctrl.key]) {
+                  delete vals[rk];
+                }
+              }
+              const presetMap = cfg.onChangePresets && cfg.onChangePresets[ctrl.key];
+              if (presetMap && Object.prototype.hasOwnProperty.call(presetMap, String(nv))) {
+                Object.assign(vals, presetMap[String(nv)]);
+                syncAllControls();
+              }
               triggerLiveUpdate();
             });
             wrap.appendChild(lbl);
@@ -1539,15 +1720,22 @@ limitations under the License.
             const readout = document.createElement('span');
             readout.className = 'cust-val';
             const fmt = (v) => (ctrl.step < 1 ? Number(v).toFixed(ctrl.step < 0.01 ? 3 : 2) : String(v)) + (ctrl.unit || '');
-            readout.textContent = fmt(vals[ctrl.key]);
-            row.appendChild(lbl);
-            row.appendChild(readout);
             const inp = document.createElement('input');
             inp.type = 'range';
             inp.min = String(ctrl.min);
             inp.max = String(ctrl.max);
             inp.step = String(ctrl.step);
-            inp.value = String(vals[ctrl.key]);
+            const syncRange = () => {
+              const numVal = Number(vals[ctrl.key]);
+              if (Number.isFinite(numVal)) {
+                inp.value = String(numVal);
+                readout.textContent = fmt(numVal);
+              }
+            };
+            syncRange();
+            controlSyncFns.set(ctrl.key, syncRange);
+            row.appendChild(lbl);
+            row.appendChild(readout);
             inp.addEventListener('input', () => {
               const nv = Number(inp.value);
               vals[ctrl.key] = nv;
@@ -1561,9 +1749,20 @@ limitations under the License.
             lbl.className = 'cust-toggle';
             const cb = document.createElement('input');
             cb.type = 'checkbox';
-            cb.checked = Boolean(vals[ctrl.key]);
+            const syncToggle = () => {
+              cb.checked = Boolean(vals[ctrl.key]);
+            };
+            syncToggle();
+            controlSyncFns.set(ctrl.key, syncToggle);
             cb.addEventListener('change', () => {
-              vals[ctrl.key] = cb.checked;
+              if (cb.checked) {
+                vals[ctrl.key] = savedRichToggles[ctrl.key] || true;
+              } else {
+                if (vals[ctrl.key] && typeof vals[ctrl.key] === 'object') {
+                  savedRichToggles[ctrl.key] = vals[ctrl.key];
+                }
+                vals[ctrl.key] = false;
+              }
               triggerLiveUpdate();
             });
             lbl.appendChild(cb);
@@ -1596,6 +1795,9 @@ limitations under the License.
               btn.appendChild(document.createTextNode(preset));
               btn.addEventListener('click', () => {
                 matVals[mc.slot] = preset;
+                if (Array.isArray(mc.alsoSlots)) {
+                  for (const extraSlot of mc.alsoSlots) matVals[extraSlot] = preset;
+                }
                 pills.forEach((p) => p.classList.toggle('active', p === btn));
                 triggerLiveUpdate();
               });
@@ -1699,6 +1901,8 @@ limitations under the License.
           btn.addEventListener('click', () => {
             currentVariantIdx = idx;
             renderVariantButtons();
+            const dom = domainsById.get(currentItem.domain);
+            renderCustomizerPanel(currentItem, dom, v);
             modalCode.value = v.code;
             compileIntoModal(v.code, v.orbit || currentItem.orbit);
           });
@@ -1721,8 +1925,8 @@ limitations under the License.
           `import { install${dom.namespace}Kit } from '${importPath}';  // or <script src="${dom.bundle}"><\/script>`;
 
         renderVariantButtons();
-        renderCustomizerPanel(item, dom);
         const chosen = item.variants[currentVariantIdx];
+        renderCustomizerPanel(item, dom, chosen);
         modalCode.value = chosen.code;
 
         if (!dialog.open) dialog.showModal();

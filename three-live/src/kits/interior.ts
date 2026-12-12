@@ -1094,6 +1094,8 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     z1: number,
     uvScaleX = 1,
     uvScaleY = 1,
+    worldUv = false,
+    swapUv = false,
   ): RawBuf {
     const a0 = x0 < x1 ? x0 : x1,
       a1 = x0 < x1 ? x1 : x0;
@@ -1102,9 +1104,14 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const c0 = z0 < z1 ? z0 : z1,
       c1 = z0 < z1 ? z1 : z0;
     if (a1 - a0 < 1e-5 || b1 - b0 < 1e-5 || c1 - c0 < 1e-5) return newBuf();
-    const w = (a1 - a0) * uvScaleX;
-    const h = (b1 - b0) * uvScaleY;
-    const d = (c1 - c0) * uvScaleX;
+    const u0 = worldUv ? a0 * uvScaleX : 0;
+    const u1 = worldUv ? a1 * uvScaleX : (a1 - a0) * uvScaleX;
+    const v0 = worldUv ? b0 * uvScaleY : 0;
+    const v1 = worldUv ? b1 * uvScaleY : (b1 - b0) * uvScaleY;
+    const d0 = worldUv ? c0 * uvScaleX : 0;
+    const d1 = worldUv ? c1 * uvScaleX : (c1 - c0) * uvScaleX;
+    const td0 = worldUv ? c0 * uvScaleY : 0;
+    const td1 = worldUv ? c1 * uvScaleY : (c1 - c0) * uvScaleY;
     return {
       pos: [
         a0, b0, c1, a1, b0, c1, a1, b1, c1, a0, b1, c1,
@@ -1122,14 +1129,23 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0,
         0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0,
       ],
-      uv: [
-        0, 0, w, 0, w, h, 0, h,
-        0, 0, w, 0, w, h, 0, h,
-        0, 0, d, 0, d, h, 0, h,
-        0, 0, d, 0, d, h, 0, h,
-        0, 0, w, 0, w, d, 0, d,
-        0, 0, w, 0, w, d, 0, d,
-      ],
+      uv: swapUv
+        ? [
+            v0, u0, v0, u1, v1, u1, v1, u0,
+            v0, u0, v0, u1, v1, u1, v1, u0,
+            v0, d0, v0, d1, v1, d1, v1, d0,
+            v0, d0, v0, d1, v1, d1, v1, d0,
+            td0, u0, td0, u1, td1, u1, td1, u0,
+            td0, u0, td0, u1, td1, u1, td1, u0,
+          ]
+        : [
+            u0, v0, u1, v0, u1, v1, u0, v1,
+            u0, v0, u1, v0, u1, v1, u0, v1,
+            d0, v0, d1, v0, d1, v1, d0, v1,
+            d0, v0, d1, v0, d1, v1, d0, v1,
+            u0, td0, u1, td0, u1, td1, u0, td1,
+            u0, td0, u1, td0, u1, td1, u0, td1,
+          ],
       idx: [
         0, 1, 2, 0, 2, 3,
         4, 5, 6, 4, 6, 7,
@@ -2306,21 +2322,21 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const canFrame = fw >= effStileW * 2.35 && fh >= effStileW * 2.35;
 
     if (style === 'slab' || style === 'gola') {
-      parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, z1), slot: 'cabinet_front'});
+      parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, z1, 1, 1, true), slot: 'cabinet_front'});
     } else if (style === 'j-pull') {
       const grooveH = Math.min(0.028, fh * 0.32);
       if (fh <= grooveH + 0.025) {
-        parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, z1), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, z1, 1, 1, true), slot: 'cabinet_front'});
       } else if (pullAtBottom) {
-        parts.push({buf: rawBox(fx0, fx1, fy0 + grooveH, fy1, z0, z1), slot: 'cabinet_front'});
-        parts.push({buf: rawBox(fx0, fx1, fy0, fy0 + grooveH - sep, z0, z0 + thick * 0.45), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(fx0, fx1, fy0 + grooveH, fy1, z0, z1, 1, 1, true), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(fx0, fx1, fy0, fy0 + grooveH - sep, z0, z0 + thick * 0.45, 1, 1, true), slot: 'cabinet_front'});
         parts.push({
           buf: rawBeveledPanelXY(fx0, fx1, fy0 + grooveH - 0.006, fy0 + grooveH - sep, z0 + thick * 0.45 + sep, z1, 0, 0.002),
           slot: 'cabinet_front',
         });
       } else {
-        parts.push({buf: rawBox(fx0, fx1, fy0, fy1 - grooveH, z0, z1), slot: 'cabinet_front'});
-        parts.push({buf: rawBox(fx0, fx1, fy1 - grooveH + sep, fy1, z0, z0 + thick * 0.45), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(fx0, fx1, fy0, fy1 - grooveH, z0, z1, 1, 1, true), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(fx0, fx1, fy1 - grooveH + sep, fy1, z0, z0 + thick * 0.45, 1, 1, true), slot: 'cabinet_front'});
         parts.push({
           buf: rawBeveledPanelXY(fx0, fx1, fy1 - grooveH + sep, fy1 - grooveH + 0.006, z0 + thick * 0.45 + sep, z1, 0, 0.002),
           slot: 'cabinet_front',
@@ -2330,7 +2346,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const fDepth = num(extra.fluteDepth, 0.007, 0.003, 0.014);
       const fWidth = num(extra.fluteWidth, 0.022, 0.01, 0.06);
       const zBack1 = z1 - fDepth;
-      parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, zBack1), slot: 'cabinet_front'});
+      parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, zBack1, 1, 1, true), slot: 'cabinet_front'});
       const nFlutes = clamp(Math.floor(fw / fWidth), 2, 28);
       const step = fw / nFlutes;
       const ribGap = Math.min(0.0018, step * 0.12);
@@ -2344,14 +2360,14 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       }
     } else if (style === 'glass' && canFrame) {
       const sw = effStileW;
-      // 4 perimeter stiles & rails with true open glass aperture
-      parts.push({buf: rawBox(fx0, fx0 + sw, fy0, fy1, z0, z1), slot: 'cabinet_front'});
-      parts.push({buf: rawBox(fx1 - sw, fx1, fy0, fy1, z0, z1), slot: 'cabinet_front'});
+      // 4 perimeter stiles (vertical grain) & rails (horizontal grain) with true open glass aperture
+      parts.push({buf: rawBox(fx0, fx0 + sw, fy0, fy1, z0, z1, 1, 1, true), slot: 'cabinet_front'});
+      parts.push({buf: rawBox(fx1 - sw, fx1, fy0, fy1, z0, z1, 1, 1, true), slot: 'cabinet_front'});
       const rx0 = fx0 + sw + sep;
       const rx1 = fx1 - sw - sep;
       if (rx1 - rx0 > 0.01) {
-        parts.push({buf: rawBox(rx0, rx1, fy1 - sw, fy1, z0, z1), slot: 'cabinet_front'});
-        parts.push({buf: rawBox(rx0, rx1, fy0, fy0 + sw, z0, z1), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(rx0, rx1, fy1 - sw, fy1, z0, z1, 1, 1, true, true), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(rx0, rx1, fy0, fy0 + sw, z0, z1, 1, 1, true, true), slot: 'cabinet_front'});
         const gy0 = fy0 + sw + sep;
         const gy1 = fy1 - sw - sep;
         if (gy1 - gy0 > 0.01) {
@@ -2364,7 +2380,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           const mw = 0.014;
           for (let ci = 1; ci < cols; ci++) {
             const mx = rx0 + ((rx1 - rx0) * ci) / cols;
-            parts.push({buf: rawBox(mx - mw * 0.5, mx + mw * 0.5, gy0, gy1, gz1 + sep, z1), slot: 'cabinet_front'});
+            parts.push({buf: rawBox(mx - mw * 0.5, mx + mw * 0.5, gy0, gy1, gz1 + sep, z1, 1, 1, true), slot: 'cabinet_front'});
           }
           for (let ri = 1; ri < rows; ri++) {
             const my = gy0 + ((gy1 - gy0) * ri) / rows;
@@ -2373,7 +2389,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
               const sx0 = rx0 + ci * segW + (ci > 0 ? mw * 0.5 + sep : 0);
               const sx1 = rx0 + (ci + 1) * segW - (ci < cols - 1 ? mw * 0.5 + sep : 0);
               if (sx1 - sx0 > 0.006) {
-                parts.push({buf: rawBox(sx0, sx1, my - mw * 0.5, my + mw * 0.5, gz1 + sep, z1), slot: 'cabinet_front'});
+                parts.push({buf: rawBox(sx0, sx1, my - mw * 0.5, my + mw * 0.5, gz1 + sep, z1, 1, 1, true, true), slot: 'cabinet_front'});
               }
             }
           }
@@ -2381,15 +2397,15 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       }
     } else if (style === 'louvered' && canFrame) {
       const sw = effStileW;
-      parts.push({buf: rawBox(fx0, fx0 + sw, fy0, fy1, z0, z1), slot: 'cabinet_front'});
-      parts.push({buf: rawBox(fx1 - sw, fx1, fy0, fy1, z0, z1), slot: 'cabinet_front'});
+      parts.push({buf: rawBox(fx0, fx0 + sw, fy0, fy1, z0, z1, 1, 1, true), slot: 'cabinet_front'});
+      parts.push({buf: rawBox(fx1 - sw, fx1, fy0, fy1, z0, z1, 1, 1, true), slot: 'cabinet_front'});
       const rx0 = fx0 + sw + sep;
       const rx1 = fx1 - sw - sep;
       const gy0 = fy0 + sw + sep;
       const gy1 = fy1 - sw - sep;
       if (rx1 - rx0 > 0.01) {
-        parts.push({buf: rawBox(rx0, rx1, fy1 - sw, fy1, z0, z1), slot: 'cabinet_front'});
-        parts.push({buf: rawBox(rx0, rx1, fy0, fy0 + sw, z0, z1), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(rx0, rx1, fy1 - sw, fy1, z0, z1, 1, 1, true, true), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(rx0, rx1, fy0, fy0 + sw, z0, z1, 1, 1, true, true), slot: 'cabinet_front'});
         if (gy1 - gy0 > 0.04) {
           const nSlats = clamp(Math.floor((gy1 - gy0) / 0.032), 2, 20);
           const pitch = (gy1 - gy0) / nSlats;
@@ -2399,7 +2415,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           for (let si = 0; si < nSlats; si++) {
             const sy = gy0 + (si + 0.5) * pitch;
             const slat = rotateBufX(
-              rawBox(rx0 + 0.001, rx1 - 0.001, sy - slatT * 0.5, sy + slatT * 0.5, cz - slatD * 0.5, cz + slatD * 0.5),
+              rawBox(rx0 + 0.001, rx1 - 0.001, sy - slatT * 0.5, sy + slatT * 0.5, cz - slatD * 0.5, cz + slatD * 0.5, 1, 1, true, true),
               0.45,
               sy,
               cz,
@@ -2409,25 +2425,25 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         }
       }
     } else if (!canFrame) {
-      parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, z1), slot: 'cabinet_front'});
+      parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, z1, 1, 1, true), slot: 'cabinet_front'});
     } else {
       // Framed panel styles: shaker, slim-shaker, recessed, raised-panel, beveled, beadboard
       const sw = effStileW;
       const defRecess = style === 'recessed' ? 0.008 : style === 'slim-shaker' ? 0.005 : 0.006;
       const recess = num(extra.recessDepth, defRecess, 0.003, 0.012);
       const zMid = z1 - recess;
-      // Full solid backing panel
-      parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, zMid), slot: 'cabinet_front'});
+      // Full solid backing panel (vertical world-anchored grain)
+      parts.push({buf: rawBox(fx0, fx1, fy0, fy1, z0, zMid, 1, 1, true), slot: 'cabinet_front'});
       const zFrame0 = zMid + sep;
-      // Left & right full-height stiles
-      parts.push({buf: rawBox(fx0, fx0 + sw, fy0, fy1, zFrame0, z1), slot: 'cabinet_front'});
-      parts.push({buf: rawBox(fx1 - sw, fx1, fy0, fy1, zFrame0, z1), slot: 'cabinet_front'});
-      // Top & bottom rails
+      // Left & right full-height stiles (vertical grain)
+      parts.push({buf: rawBox(fx0, fx0 + sw, fy0, fy1, zFrame0, z1, 1, 1, true), slot: 'cabinet_front'});
+      parts.push({buf: rawBox(fx1 - sw, fx1, fy0, fy1, zFrame0, z1, 1, 1, true), slot: 'cabinet_front'});
+      // Top & bottom rails (horizontal grain, matching real cabinet joinery)
       const rx0 = fx0 + sw + sep;
       const rx1 = fx1 - sw - sep;
       if (rx1 - rx0 > 0.004) {
-        parts.push({buf: rawBox(rx0, rx1, fy1 - sw, fy1, zFrame0, z1), slot: 'cabinet_front'});
-        parts.push({buf: rawBox(rx0, rx1, fy0, fy0 + sw, zFrame0, z1), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(rx0, rx1, fy1 - sw, fy1, zFrame0, z1, 1, 1, true, true), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(rx0, rx1, fy0, fy0 + sw, zFrame0, z1, 1, 1, true, true), slot: 'cabinet_front'});
       }
       const py0 = fy0 + sw + sep;
       const py1 = fy1 - sw - sep;
@@ -2442,13 +2458,13 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         } else if (style === 'beveled') {
           const stepW = Math.min(0.012, (rx1 - rx0) * 0.14, (py1 - py0) * 0.14);
           const zStep = zFrame0 + (z1 - zFrame0) * 0.55;
-          parts.push({buf: rawBox(rx0, rx0 + stepW, py0, py1, zFrame0, zStep), slot: 'cabinet_front'});
-          parts.push({buf: rawBox(rx1 - stepW, rx1, py0, py1, zFrame0, zStep), slot: 'cabinet_front'});
+          parts.push({buf: rawBox(rx0, rx0 + stepW, py0, py1, zFrame0, zStep, 1, 1, true), slot: 'cabinet_front'});
+          parts.push({buf: rawBox(rx1 - stepW, rx1, py0, py1, zFrame0, zStep, 1, 1, true), slot: 'cabinet_front'});
           const ix0 = rx0 + stepW + sep,
             ix1 = rx1 - stepW - sep;
           if (ix1 - ix0 > 0.006) {
-            parts.push({buf: rawBox(ix0, ix1, py1 - stepW, py1, zFrame0, zStep), slot: 'cabinet_front'});
-            parts.push({buf: rawBox(ix0, ix1, py0, py0 + stepW, zFrame0, zStep), slot: 'cabinet_front'});
+            parts.push({buf: rawBox(ix0, ix1, py1 - stepW, py1, zFrame0, zStep, 1, 1, true, true), slot: 'cabinet_front'});
+            parts.push({buf: rawBox(ix0, ix1, py0, py0 + stepW, zFrame0, zStep, 1, 1, true, true), slot: 'cabinet_front'});
           }
         } else if (style === 'beadboard') {
           const innerW = rx1 - rx0;
@@ -2460,7 +2476,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             const px0 = rx0 + pi * pStep + groove * 0.5;
             const px1 = rx0 + (pi + 1) * pStep - groove * 0.5;
             if (px1 - px0 > 0.004) {
-              parts.push({buf: rawBox(px0, px1, py0, py1, zFrame0, zPlank1), slot: 'cabinet_front'});
+              parts.push({buf: rawBox(px0, px1, py0, py1, zFrame0, zPlank1, 1, 1, true), slot: 'cabinet_front'});
             }
           }
         }
@@ -3056,17 +3072,17 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       if (topRecess > 0.02 && cx1 - cx0 > 0.08 && carcassZ1 - z0 > 0.08) {
         const wallT = 0.018;
         const yRec = Math.max(yBody0 + wallT, effBodyTop - topRecess);
-        parts.push({buf: rawBox(cx0, cx1, yBody0, yRec, z0, carcassZ1), slot: 'cabinet_box'});
+        parts.push({buf: rawBox(cx0, cx1, yBody0, yRec, z0, carcassZ1, 1, 1, true), slot: 'cabinet_box'});
         if (effBodyTop - yRec > sep * 2 + 0.004) {
           const uy0 = yRec + sep;
-          parts.push({buf: rawBox(cx0, cx0 + wallT, uy0, effBodyTop, z0, carcassZ1), slot: 'cabinet_box'});
-          parts.push({buf: rawBox(cx1 - wallT, cx1, uy0, effBodyTop, z0, carcassZ1), slot: 'cabinet_box'});
-          parts.push({buf: rawBox(cx0 + wallT + sep, cx1 - wallT - sep, uy0, effBodyTop, z0, z0 + wallT), slot: 'cabinet_box'});
-          parts.push({buf: rawBox(cx0 + wallT + sep, cx1 - wallT - sep, uy0, effBodyTop, carcassZ1 - wallT, carcassZ1), slot: 'cabinet_box'});
+          parts.push({buf: rawBox(cx0, cx0 + wallT, uy0, effBodyTop, z0, carcassZ1, 1, 1, true), slot: 'cabinet_box'});
+          parts.push({buf: rawBox(cx1 - wallT, cx1, uy0, effBodyTop, z0, carcassZ1, 1, 1, true), slot: 'cabinet_box'});
+          parts.push({buf: rawBox(cx0 + wallT + sep, cx1 - wallT - sep, uy0, effBodyTop, z0, z0 + wallT, 1, 1, true), slot: 'cabinet_box'});
+          parts.push({buf: rawBox(cx0 + wallT + sep, cx1 - wallT - sep, uy0, effBodyTop, carcassZ1 - wallT, carcassZ1, 1, 1, true), slot: 'cabinet_box'});
         }
       } else {
         parts.push({
-          buf: rawBox(cx0, cx1, yBody0, effBodyTop, z0, carcassZ1),
+          buf: rawBox(cx0, cx1, yBody0, effBodyTop, z0, carcassZ1, 1, 1, true),
           slot: 'cabinet_box',
         });
       }
@@ -7162,6 +7178,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     readonly color?: number;
     readonly color2?: number;
     readonly scale: number;
+    readonly size?: number;
     readonly normalStrength?: number;
     readonly seed?: number;
     readonly repeat?: readonly [number, number];
@@ -7231,16 +7248,16 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     'solid-surface-matte': Object.freeze({color: 0xf0efeb, metalness: 0.0, roughness: 0.36}),
     // Cabinetry & millwork
     'white-oak': Object.freeze({
-      color: 0xc2a378, metalness: 0.0, roughness: 0.54,
-      proc: Object.freeze({preset: 'wood', color: 0xd8bc92, scale: 10, normalStrength: 0, seed: 11, repeat: Object.freeze([2.0, 0.28]) as readonly [number, number], rotation: PI * 0.5}),
+      color: 0xc8ae88, metalness: 0.0, roughness: 0.54,
+      proc: Object.freeze({preset: 'wood', color: 0xcab08a, scale: 10, size: 256, normalStrength: 0, seed: 11, repeat: Object.freeze([1.1, 0.75]) as readonly [number, number], rotation: PI * 0.5}),
     }),
     'walnut': Object.freeze({
-      color: 0x5c3e2b, metalness: 0.0, roughness: 0.48,
-      proc: Object.freeze({preset: 'wood', color: 0x7e5338, scale: 9, normalStrength: 0, seed: 23, repeat: Object.freeze([1.8, 0.26]) as readonly [number, number], rotation: PI * 0.5}),
+      color: 0x62432f, metalness: 0.0, roughness: 0.48,
+      proc: Object.freeze({preset: 'wood', color: 0x6a4933, scale: 8, size: 256, normalStrength: 0, seed: 23, repeat: Object.freeze([1.0, 0.75]) as readonly [number, number], rotation: PI * 0.5}),
     }),
     'maple-interior': Object.freeze({
-      color: 0xdbc29b, metalness: 0.0, roughness: 0.52,
-      proc: Object.freeze({preset: 'wood', color: 0xedd7b2, scale: 12, normalStrength: 0, seed: 37, repeat: Object.freeze([2.2, 0.28]) as readonly [number, number], rotation: PI * 0.5}),
+      color: 0xdac29c, metalness: 0.0, roughness: 0.52,
+      proc: Object.freeze({preset: 'wood', color: 0xdcc49e, scale: 12, size: 256, normalStrength: 0, seed: 37, repeat: Object.freeze([1.1, 0.8]) as readonly [number, number], rotation: PI * 0.5}),
     }),
     'matte-white': Object.freeze({color: 0xf3f4f6, metalness: 0.0, roughness: 0.55}),
     'satin-white': Object.freeze({color: 0xf7f8fa, metalness: 0.0, roughness: 0.34}),
@@ -7425,7 +7442,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             ? overrides.roughness
             : def.roughness,
         scale: p.scale,
-        size: reqTexSize ?? 128,
+        size: reqTexSize ?? p.size ?? 128,
         normalStrength: p.normalStrength ?? 0,
         seed: p.seed ?? 1,
       };

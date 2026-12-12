@@ -1406,6 +1406,41 @@ type SandboxExecutionJob = (
   readonly engine?: SandboxEngineOverrides;
 };
 
+/**
+ * Per-URL in-memory cache of fetched sandbox engine IIFE bundle source.
+ * Eliminates repeated `importScripts(engineSrc)` network roundtrips across
+ * compiles and provides automatic recovery on authenticated/proxied or
+ * opaque-origin hosts where `importScripts` inside a blob Worker can fail.
+ */
+const cachedEngineSources = new Map<string, string>();
+const pendingEngineSourceFetches = new Map<string, Promise<string | null>>();
+
+function fetchEngineSourceForInline(url: string): Promise<string | null> {
+  const hit = cachedEngineSources.get(url);
+  if (hit) return Promise.resolve(hit);
+  if (typeof fetch !== 'function' || !/^https?:/i.test(url)) {
+    return Promise.resolve(null);
+  }
+  let pending = pendingEngineSourceFetches.get(url);
+  if (!pending) {
+    pending = fetch(url, {credentials: 'same-origin'})
+      .then((res) => (res && res.ok ? res.text() : null))
+      .then((text) => {
+        if (typeof text === 'string' && text.length > 0) {
+          cachedEngineSources.set(url, text);
+          return text;
+        }
+        return null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        pendingEngineSourceFetches.delete(url);
+      });
+    pendingEngineSourceFetches.set(url, pending);
+  }
+  return pending;
+}
+
 function executeInSandboxIframe(
   job: SandboxExecutionJob,
   engineSrc: string,
@@ -1414,7 +1449,10 @@ function executeInSandboxIframe(
   kitSrcs: readonly string[] = [],
 ): ScriptExecutionHandle {
   const nonce = newSandboxNonce();
-  const inlineEngineSource = resolveInlineEngineSource(job.engine);
+  const inlineEngineSource =
+    resolveInlineEngineSource(job.engine) ??
+    cachedEngineSources.get(engineSrc) ??
+    null;
   const workerSource = buildSandboxWorkerSource(
     engineSrc,
     nonce,
@@ -1626,103 +1664,178 @@ function runSandboxedJob(
     }
   }
 
-  const nonce = newSandboxNonce();
-  const inlineEngineSource = resolveInlineEngineSource(job.engine);
-  const workerSource = buildSandboxWorkerSource(
-    engineSrc,
-    nonce,
-    job.kind === 'url'
-      ? {
-          allowClientScripts: false,
-          allowedScriptUrl: job.scriptUrl,
-          inlineEngineSource,
-          kitSrcs,
-          transferMode: job.transferMode,
-        }
-      : {
-          allowClientScripts: true,
-          allowedScriptUrl: null,
-          inlineEngineSource,
-          kitSrcs,
-          transferMode: job.transferMode,
-        },
-  );
-  let worker: Worker;
-  try {
-    const blob = new Blob([workerSource], {
-      type: 'application/javascript',
-    });
-    const workerUrl = URL.createObjectURL(blob);
+  const explicitInline = resolveInlineEngineSource(job.engine);
+  const initialInline =
+    explicitInline ?? cachedEngineSources.get(engineSrc) ?? null;
+  if (
+    !initialInline &&
+    typeof window !== 'undefined' &&
+    typeof document !== 'undefined'
+  ) {
+    // Warm-cache engine source in the background so subsequent compiles run
+    // directly from memory without repeating network importScripts calls.
+    void fetchEngineSourceForInline(engineSrc);
+  }
+
+  let cancelled = false;
+  let activeShutdown: () => void = () => {};
+
+  const spawnWorkerAttempt = (
+    activeInline: string | null,
+    allowInlineRetry: boolean,
+  ): {ok: true} | {ok: false; message: string} => {
+    const nonce = newSandboxNonce();
+    const workerSource = buildSandboxWorkerSource(
+      engineSrc,
+      nonce,
+      job.kind === 'url'
+        ? {
+            allowClientScripts: false,
+            allowedScriptUrl: job.scriptUrl,
+            inlineEngineSource: activeInline,
+            kitSrcs,
+            transferMode: job.transferMode,
+          }
+        : {
+            allowClientScripts: true,
+            allowedScriptUrl: null,
+            inlineEngineSource: activeInline,
+            kitSrcs,
+            transferMode: job.transferMode,
+          },
+    );
+    let worker: Worker;
+    let workerUrl: string | null = null;
+    const revokeWorkerUrl = (): void => {
+      if (workerUrl !== null) {
+        const u = workerUrl;
+        workerUrl = null;
+        URL.revokeObjectURL(u);
+      }
+    };
     try {
+      const blob = new Blob([workerSource], {
+        type: 'application/javascript',
+      });
+      workerUrl = URL.createObjectURL(blob);
       const trustedUrl = toTrustedWorkerScriptURL(workerUrl);
       // Double cast is necessary to bridge `TrustedScriptURLLike` to the
       // `Worker` constructor parameter, which browsers accept at runtime
       // under `require-trusted-types-for 'script'` even though `lib.dom.d.ts`
       // types it as `string | URL`.
       worker = new Worker(trustedUrl as unknown as string);
-    } finally {
-      URL.revokeObjectURL(workerUrl);
+    } catch (error: unknown) {
+      revokeWorkerUrl();
+      const message = error instanceof Error ? error.message : String(error);
+      return {ok: false, message};
     }
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
+
+    liveSandboxWorkers++;
+    let settled = false;
+    let readyReceived = false;
+    const dispatchState: SandboxDispatchState = {modelDispatched: false};
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+
+    const shutdown = (): void => {
+      if (settled) return;
+      settled = true;
+      if (watchdog !== undefined) clearTimeout(watchdog);
+      liveSandboxWorkers = Math.max(0, liveSandboxWorkers - 1);
+      revokeWorkerUrl();
+      worker.terminate();
+    };
+    activeShutdown = shutdown;
+
+    const recoverOrFail = (originalError: Error): void => {
+      shutdown();
+      if (cancelled) return;
+      if (allowInlineRetry && !activeInline && !readyReceived) {
+        void fetchEngineSourceForInline(engineSrc).then((fetched) => {
+          if (cancelled) return;
+          if (!fetched) {
+            callbacks.onError?.(originalError);
+            return;
+          }
+          const retry = spawnWorkerAttempt(fetched, false);
+          if (!retry.ok) {
+            callbacks.onError?.(originalError);
+          }
+        });
+        return;
+      }
+      callbacks.onError?.(originalError);
+    };
+
+    watchdog = setTimeout(() => {
+      if (settled) return;
+      shutdown();
+      reportSandboxTimeout(callbacks);
+    }, SECURITY_3D_SANDBOX_TIMEOUT_MS);
+
+    worker.onmessage = (event: MessageEvent): void => {
+      if (settled || cancelled) return;
+      const validated = validateSandboxWorkerMessage(event.data, nonce);
+      if (!validated) return;
+      if (validated.type === 'READY') {
+        readyReceived = true;
+        revokeWorkerUrl();
+        return;
+      }
+      if (
+        validated.type === 'ERROR' &&
+        allowInlineRetry &&
+        !activeInline &&
+        !readyReceived &&
+        validated.message.startsWith('Sandbox failed to load "')
+      ) {
+        recoverOrFail(new Error(`Worker script error: ${validated.message}`));
+        return;
+      }
+      dispatchValidatedSandboxMessage(
+        validated,
+        callbacks,
+        shutdown,
+        dispatchState,
+      );
+    };
+
+    worker.onerror = (event: ErrorEvent): void => {
+      if (settled || cancelled) return;
+      recoverOrFail(new Error(`Worker execution error: ${event.message}`));
+    };
+
+    if (job.kind === 'url') {
+      worker.postMessage({
+        type: 'EXECUTE_URL',
+        scriptUrl: job.scriptUrl,
+        nonce,
+        texturePack: job.texturePack ?? null,
+      });
+    } else {
+      worker.postMessage({
+        type: 'EXECUTE',
+        script: job.script,
+        nonce,
+        texturePack: job.texturePack ?? null,
+      });
+    }
+    return {ok: true};
+  };
+
+  const started = spawnWorkerAttempt(initialInline, true);
+  if (!started.ok) {
     return reject(
       'Failed to initialize Web Worker for sandboxed execution (CSP may ' +
-        `block blob workers): ${message}`,
+        `block blob workers): ${started.message}`,
       'Security Error: Failed to start Worker sandbox.',
     );
   }
-
-  liveSandboxWorkers++;
-  let settled = false;
-  const dispatchState: SandboxDispatchState = {modelDispatched: false};
-  let watchdog: ReturnType<typeof setTimeout> | undefined;
-
-  const shutdown = (): void => {
-    if (settled) return;
-    settled = true;
-    if (watchdog !== undefined) clearTimeout(watchdog);
-    liveSandboxWorkers = Math.max(0, liveSandboxWorkers - 1);
-    worker.terminate();
-  };
-
-  watchdog = setTimeout(() => {
-    if (settled) return;
-    shutdown();
-    reportSandboxTimeout(callbacks);
-  }, SECURITY_3D_SANDBOX_TIMEOUT_MS);
-
-  worker.onmessage = (event: MessageEvent): void => {
-    const validated = validateSandboxWorkerMessage(event.data, nonce);
-    if (!validated) return;
-    dispatchValidatedSandboxMessage(
-      validated,
-      callbacks,
-      shutdown,
-      dispatchState,
-    );
-  };
-
-  worker.onerror = (event: ErrorEvent): void => {
-    shutdown();
-    callbacks.onError?.(new Error(`Worker execution error: ${event.message}`));
-  };
-
-  if (job.kind === 'url') {
-    worker.postMessage({
-      type: 'EXECUTE_URL',
-      scriptUrl: job.scriptUrl,
-      nonce,
-      texturePack: job.texturePack ?? null,
-    });
-  } else {
-    worker.postMessage({
-      type: 'EXECUTE',
-      script: job.script,
-      nonce,
-      texturePack: job.texturePack ?? null,
-    });
-  }
-  return Promise.resolve({terminate: shutdown});
+  return Promise.resolve({
+    terminate: () => {
+      cancelled = true;
+      activeShutdown();
+    },
+  });
 }
 
 function validateRequestedSandboxMode(

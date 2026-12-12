@@ -198,13 +198,28 @@ fn shade(
         }
         // wood
         2 => {
-            let n = fbm(u, v, 4, 4, 4, seed);
-            let t = v * sf + n * 1.5;
-            let ring = tri(t);
-            let grain = fbm(u, v, 2, 96, 2, seed.wrapping_add(7));
-            let w = ring * 0.7 + grain * 0.3;
-            let m = mix(0.55, 1.0, w);
-            [c[0] * m, c[1] * m, c[2] * m, w, rough + (1.0 - w) * 0.15, 0.0]
+            let broad = fbm(u, v, 1, 5, 3, seed.wrapping_add(17));
+            let warp = fbm(u, v, 1, 3, 4, seed);
+            let phase = frac(v * sf + (warp - 0.5) * 1.15);
+            let ring = smooth(0.72, 0.92, phase) * (1.0 - smooth(0.92, 1.0, phase));
+            let sv = if s < 2 { 2 } else { s };
+            let ring_var = fbm(u, v, 2, sv, 2, seed.wrapping_add(23));
+            let late = ring * (0.35 + 0.65 * ring_var);
+            let fiber_med = fbm(u, v, 2, 36, 3, seed.wrapping_add(7));
+            let fiber_fine = fbm(u, v, 4, 96, 2, seed.wrapping_add(31));
+            let fiber = fiber_med * 0.65 + fiber_fine * 0.35;
+            let pore_n = fbm(u, v, 8, 128, 2, seed.wrapping_add(13));
+            let pore = smooth(0.7, 0.88, pore_n);
+            let base = 1.02 + (broad - 0.5) * 0.08 + (fiber - 0.5) * 0.13;
+            let dark = late * 0.13 + pore * 0.08;
+            [
+                c[0] * (base - dark * 0.82),
+                c[1] * (base - dark * 0.98),
+                c[2] * (base - dark * 1.18),
+                0.55 + (fiber - 0.5) * 0.25 - late * 0.2 - pore * 0.35,
+                rough + late * 0.06 + pore * 0.14 - (fiber - 0.5) * 0.04,
+                0.0,
+            ]
         }
         // marble
         3 => {
@@ -975,7 +990,7 @@ mod tests {
 pub(crate) const PARITY_HASHES: [[u32; 3]; 20] = [
     [1790197189, 3455663557, 2500509125],
     [1478526405, 1444740549, 2500509125],
-    [1443984829, 2558384049, 135696830],
+    [4244458039, 3185943318, 1167210432],
     [3324647719, 2659050445, 2746743098],
     [2185805582, 4034745237, 2813262117],
     [1265016261, 4205602757, 4063555013],
