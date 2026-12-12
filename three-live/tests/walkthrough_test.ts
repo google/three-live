@@ -1007,10 +1007,10 @@ check(
   walkthroughPlugin.onLoadModel!(viewer);
   const ctrl = host.walkthroughController!;
 
-  // Entering walkthrough widens default FOV 45 -> 52deg; orbit restores 45deg
+  // Entering walkthrough widens default FOV 45 -> 70deg; orbit restores 45deg
   check(
-    viewer.getFieldOfView() === 52,
-    `Entering walkthrough widens default FOV to 52deg (~80deg H-FOV @ 16:9), got ${viewer.getFieldOfView()}`,
+    viewer.getFieldOfView() === 70,
+    `Entering walkthrough widens default FOV to 70deg (~102deg H-FOV @ 16:9, floor visible ~2.4m ahead), got ${viewer.getFieldOfView()}`,
   );
 
   // Smooth acceleration on KeyW: 1st frame speed < 35% of walkSpeed, ramps smoothly up to ~1.2m/s
@@ -1217,6 +1217,68 @@ check(
   check(walkthroughLookSign(false) === 1, 'click/touch drag defaults to grab-the-world');
   check(walkthroughLookSign(false, 'fps') === -1, 'drag-look="fps" opts drag into FPS signs');
   check(walkthroughLookSign(false, 'grab') === 1, 'drag-look="grab" keeps grab-drag');
+}
+
+
+// ── house_model #9: indoor click-to-glide clearance, max-glide-distance, wheel step, walk-fov clamp ──
+{
+  const floor = makeGpuMesh('RoomFloor', new THREE.BoxGeometry(10, 0.2, 10), {ty: -0.1});
+  // Wall whose inner face is at z = -2 (thickness 0.2, centered at z = -2.1).
+  const wall = makeGpuMesh('NorthWall', new THREE.BoxGeometry(10, 3, 0.2), {ty: 1.5, tz: -2.1});
+  const {host, viewer} = makeMockHost(
+    {navigation: 'walkthrough', 'camera-start': '0 0 0'},
+    [floor, wall],
+    8,
+  );
+  walkthroughPlugin.onElementConnected!(host);
+  walkthroughPlugin.onLoadModel!(viewer);
+  const ctrl = host.walkthroughController!;
+
+  // Clicking the floor 5 cm from the wall glides to a point >= PLAYER_RADIUS + margin away.
+  const dest = ctrl.resolveGlideDestination(viewer, [0.3, 0, -1.95]);
+  check(
+    Math.abs(dest[2] - (-2 + 0.28 + 0.12)) < 0.01 &&
+      Math.abs(dest[0] - 0.3) < 1e-3 &&
+      Math.abs(dest[1]) < 1e-3,
+    `glide endpoint pulled back from wall (z=${dest[2].toFixed(3)}, wall face at -2.000)`,
+  );
+  const open = ctrl.resolveGlideDestination(viewer, [1, 0, 1]);
+  check(
+    Math.abs(open[0] - 1) < 1e-6 && Math.abs(open[2] - 1) < 1e-6,
+    'glide endpoint in open floor is unchanged',
+  );
+
+  host.setAttribute!('max-glide-distance', '1.5m');
+  (ctrl as any).syncFromAttributes(true);
+  const capped = ctrl.resolveGlideDestination(viewer, [0, 0, 4]);
+  check(
+    Math.abs(Math.hypot(capped[0], capped[2]) - 1.5) < 1e-3,
+    `max-glide-distance caps a 4 m click to 1.5 m (got ${Math.hypot(capped[0], capped[2]).toFixed(3)})`,
+  );
+
+  // Wheel up (deltaY < 0) steps forward 0.5 m along the heading (-Z at yaw 0).
+  const before = ctrl.getPose().position.slice();
+  let prevented = false;
+  (ctrl as any).onWheel({deltaY: -100, deltaMode: 0, preventDefault: () => (prevented = true)});
+  const after = ctrl.getPose().position;
+  check(
+    prevented && Math.abs(after[2] - (before[2] - 0.5)) < 1e-3,
+    `wheel steps forward 0.5 m in walk mode (dz=${(after[2] - before[2]).toFixed(3)})`,
+  );
+  host.setAttribute!('wheel-move', 'false');
+  const before2 = ctrl.getPose().position.slice();
+  (ctrl as any).onWheel({deltaY: -100, deltaMode: 0, preventDefault: () => {}});
+  check(
+    ctrl.getPose().position[2] === before2[2],
+    'wheel-move="false" leaves the wheel alone',
+  );
+
+  host.setAttribute!('walk-fov', '120');
+  walkthroughPlugin.onElementDisconnected!(host);
+  walkthroughPlugin.onElementConnected!(host);
+  walkthroughPlugin.onLoadModel!(viewer);
+  check(viewer.getFieldOfView() === 100, `walk-fov clamps at 100deg (got ${viewer.getFieldOfView()})`);
+  walkthroughPlugin.onElementDisconnected!(host);
 }
 
 console.log(`\n🏆 walkthrough_test: ${passed} assertions passed.`);

@@ -121,6 +121,7 @@ const OBSERVED_ATTRS = [
   'camera-start',
   'walk-speed',
   'walk-fov',
+  'max-glide-distance',
   'jump-speed',
   'gravity',
   'collision',
@@ -137,7 +138,14 @@ const HEAD_CLEARANCE = 0.12;
 const GLIDE_DURATION = 0.35;
 const BOOKMARK_DURATION = 0.65;
 const DEFAULT_WALK_SPEED = 1.2;
-const DEFAULT_WALK_FOV = 52;
+// Vertical FOV. 70° (~102° horizontal at 16:9) shows the floor ~2.4 m ahead at
+// a 1.65 m eye height, so small rooms read naturally without pitching down.
+const DEFAULT_WALK_FOV = 70;
+const MAX_WALK_FOV = 100;
+/** Extra clearance beyond `PLAYER_RADIUS` kept between a glide endpoint and walls. */
+const GLIDE_WALL_MARGIN = 0.12;
+/** Meters moved per wheel "notch" (100 px of `deltaY`) in walk/fly mode. */
+const WHEEL_STEP_M = 0.5;
 const ACCEL_RATE = 10;
 const DECEL_RATE = 13;
 const MAX_PITCH_DEG = 85;
@@ -1140,6 +1148,7 @@ export class WalkthroughController {
   private currentEyeHeight = 1.65;
   private walkSpeed = DEFAULT_WALK_SPEED;
   private walkFov: number | null = DEFAULT_WALK_FOV;
+  private maxGlideDistance: number | null = null;
   private savedFov: number | null = null;
   private jumpSpeed = 4.6;
   private gravity = 9.81;
@@ -1737,6 +1746,132 @@ export class WalkthroughController {
     }
   }
 
+  /**
+   * Turns a clicked floor point into a comfortable glide endpoint:
+   * 1. caps the hop at `max-glide-distance` (when set), and
+   * 2. pushes the endpoint out of walls/cabinets so the body keeps
+   *    `PLAYER_RADIUS + margin` clearance instead of parking the camera flush
+   *    against them, then
+   * 3. re-grounds it on the walkable surface under the adjusted point.
+   */
+  public resolveGlideDestination(
+    viewer: any,
+    dest: readonly [number, number, number],
+  ): [number, number, number] {
+    let [x, y, z] = dest;
+    const fx = this.footPos[0];
+    const fy = this.footPos[1];
+    const fz = this.footPos[2];
+    const hDist = Math.hypot(x - fx, z - fz);
+    if (this.maxGlideDistance !== null && hDist > this.maxGlideDistance) {
+      const k = this.maxGlideDistance / hDist;
+      x = fx + (x - fx) * k;
+      z = fz + (z - fz) * k;
+      y = fy + (y - fy) * k;
+    }
+    const meshes: ReadonlyArray<any> = viewer?.meshes ?? [];
+    if (this.collision === 'none' || meshes.length === 0) {
+      return this.regroundGlidePoint(meshes, viewer, x, y, z, dest[1]);
+    }
+    const clearance = PLAYER_RADIUS + GLIDE_WALL_MARGIN;
+    const lowProbe = Math.min(0.5, this.standEyeHeight * 0.45);
+    const highProbe = Math.max(lowProbe + 0.15, this.standEyeHeight - 0.12);
+    // Each pass pushes out of the single deepest wall along its normal (by
+    // perpendicular distance, so diagonal probes don't stack); corners resolve
+    // over successive passes.
+    for (let pass = 0; pass < 4; pass++) {
+      let best = 0;
+      let bnx = 0;
+      let bnz = 0;
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const dx = Math.sin(a);
+        const dz = Math.cos(a);
+        for (const hOff of [lowProbe, highProbe]) {
+          const h = raycastWalkthroughScene(
+            meshes,
+            [x, y + hOff, z],
+            [dx, 0, dz],
+            clearance * 1.5,
+            'wall',
+            viewer,
+          );
+          if (!h) continue;
+          const nl = Math.hypot(h.normal[0], h.normal[2]);
+          if (nl < 1e-6) continue;
+          const nx = h.normal[0] / nl;
+          const nz = h.normal[2] / nl;
+          const perp = h.distance * Math.abs(dx * nx + dz * nz);
+          const pen = clearance - perp;
+          if (pen > best) {
+            best = pen;
+            bnx = nx;
+            bnz = nz;
+          }
+        }
+      }
+      if (best < 1e-4) break;
+      x += bnx * best;
+      z += bnz * best;
+    }
+    return this.regroundGlidePoint(meshes, viewer, x, y, z, dest[1]);
+  }
+
+  private regroundGlidePoint(
+    meshes: ReadonlyArray<any>,
+    viewer: any,
+    x: number,
+    y: number,
+    z: number,
+    fallbackY: number,
+  ): [number, number, number] {
+    if (meshes.length === 0) return [x, y, z];
+    const hit = raycastWalkthroughScene(
+      meshes,
+      [x, y + STEP_HEIGHT + 0.05, z],
+      [0, -1, 0],
+      STEP_HEIGHT + STEP_DROP + 0.1,
+      'walkable',
+      viewer,
+    );
+    return [x, hit ? hit.point[1] : Number.isFinite(y) ? y : fallbackY, z];
+  }
+
+  /**
+   * Mouse wheel / trackpad scroll in walk & fly mode steps forward/backward
+   * along the view heading (collision-aware), so mouse-only users can nudge
+   * without WASD or pitching down. `wheel-move="false"` disables it.
+   */
+  private readonly onWheel = (e: WheelEvent): void => {
+    if (this.mode === 'orbit') return;
+    const attr = this.host.getAttribute?.('wheel-move');
+    if (attr != null && ['false', 'off', '0'].includes(attr.trim().toLowerCase())) {
+      return;
+    }
+    const v = this.host.viewer;
+    if (!v) return;
+    e.preventDefault?.();
+    const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 300 : 1;
+    const step = Math.max(
+      -WHEEL_STEP_M,
+      Math.min(WHEEL_STEP_M, (-(e.deltaY || 0) * unit * WHEEL_STEP_M) / 100),
+    );
+    if (Math.abs(step) < 1e-4) return;
+    this.glide = null;
+    this.bookmarkTransition = null;
+    const yaw = this.yawDeg * DEG2RAD;
+    const pitch = this.flying ? this.pitchDeg * DEG2RAD : 0;
+    const cp = Math.cos(pitch);
+    this.moveBy(
+      v,
+      -Math.sin(yaw) * cp * step,
+      this.flying ? Math.sin(pitch) * step : 0,
+      -Math.cos(yaw) * cp * step,
+    );
+    this.applyPoseToViewer(v);
+    v.render?.();
+  };
+
   /** Applies horizontal + vertical displacement with optional wall-sliding & stair grounding. */
   public moveBy(
     viewer: any,
@@ -2329,6 +2464,9 @@ export class WalkthroughController {
     );
     if (!this.crouching) this.currentEyeHeight = this.standEyeHeight;
     this.walkSpeed = parseSpeedMps(getA('walk-speed'), DEFAULT_WALK_SPEED);
+    const maxGlideRaw = getA('max-glide-distance')?.trim();
+    const maxGlide = maxGlideRaw ? parseLengthMeters(maxGlideRaw, 0) : 0;
+    this.maxGlideDistance = Number.isFinite(maxGlide) && maxGlide > 0 ? maxGlide : null;
     const fovRaw = getA('walk-fov')?.trim().toLowerCase();
     if (fovRaw === 'inherit' || fovRaw === 'none' || fovRaw === 'off') {
       this.walkFov = null;
@@ -2336,7 +2474,7 @@ export class WalkthroughController {
       const fn = Number(fovRaw.replace(/deg$/i, ''));
       this.walkFov =
         Number.isFinite(fn) && fn > 0
-          ? Math.max(25, Math.min(85, fn))
+          ? Math.max(25, Math.min(MAX_WALK_FOV, fn))
           : DEFAULT_WALK_FOV;
     } else {
       // Respect an explicit host `field-of-view` if no explicit `walk-fov` was requested.
@@ -2667,7 +2805,7 @@ export class WalkthroughController {
         ];
         this.glide = {
           from: [this.footPos[0], this.footPos[1], this.footPos[2]],
-          to: dest,
+          to: this.resolveGlideDestination(v, dest),
           elapsed: 0,
           duration: GLIDE_DURATION,
         };
@@ -2751,10 +2889,17 @@ export class WalkthroughController {
           'pointerdown',
           this.onPointerDown as EventListener,
         );
+        this.pointerTarget?.removeEventListener?.(
+          'wheel',
+          this.onWheel as EventListener,
+        );
         target.addEventListener?.(
           'pointerdown',
           this.onPointerDown as EventListener,
         );
+        target.addEventListener?.('wheel', this.onWheel as EventListener, {
+          passive: false,
+        });
         this.pointerTarget = target;
       }
       return;
@@ -2765,6 +2910,9 @@ export class WalkthroughController {
       'pointerdown',
       this.onPointerDown as EventListener,
     );
+    target.addEventListener?.('wheel', this.onWheel as EventListener, {
+      passive: false,
+    });
     this.host.addEventListener?.(
       'pointerup',
       this.onHostPointerUpCapture as EventListener,
@@ -2786,6 +2934,10 @@ export class WalkthroughController {
     this.pointerTarget?.removeEventListener?.(
       'pointerdown',
       this.onPointerDown as EventListener,
+    );
+    this.pointerTarget?.removeEventListener?.(
+      'wheel',
+      this.onWheel as EventListener,
     );
     this.host.removeEventListener?.(
       'pointerup',
