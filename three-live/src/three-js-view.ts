@@ -180,7 +180,10 @@ import {ThreePostProcessingController} from './postprocessing';
 import type {RendererBounds, WebSceneRenderer} from './renderer-adapter';
 import {tryLoadRGBETexture} from './rgbe-env';
 import {resolveSectionPlane} from './section-plane';
-import {createThreeRendererBackend} from './three-renderer-backend';
+import {
+  createThreeRendererBackend,
+  type ThreeRendererBackendFactory,
+} from './three-renderer-backend';
 import type {
   BloomTraitOptions,
   LightingTraitOptions,
@@ -347,6 +350,10 @@ export class ThreeJsView implements WebSceneRenderer {
 
   // Three.js core objects
   public renderer: THREE.WebGLRenderer;
+  public backendType: 'webgl2' | 'webgpu' = 'webgl2';
+  public readonly isWebGPURenderer: boolean = false;
+  public readonly backendReadyPromise: Promise<void>;
+  private backendReady = true;
   public scene: THREE.Scene;
   public camera: THREE.PerspectiveCamera;
   private xrCamera = new THREE.PerspectiveCamera();
@@ -643,34 +650,94 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     if (opts.clearColor) this._clearColor = [...opts.clearColor];
 
-    // Initialize Three.js renderer via build-time backend (WebGLRenderer on r161,
-    // WebGPURenderer with automatic WebGL2 fallback on OSS r171+).
-    const backendHandle = createThreeRendererBackend(canvas);
+    // Initialize Three.js renderer via pluggable backend factory (WebGLRenderer
+    // by default; WebGPURenderer with automatic WebGLBackend fallback in
+    // `three-live/webgpu`).
+    const backendFactory: ThreeRendererBackendFactory =
+      (opts as ViewOptions & {backendFactory?: ThreeRendererBackendFactory})
+        .backendFactory ?? createThreeRendererBackend;
+    const backendHandle = backendFactory(canvas, true);
     this.renderer = backendHandle.renderer;
-    this.gl =
-      (this.renderer.getContext?.() as WebGL2RenderingContext | null) ?? null;
-    this.pendingLoadPromise = backendHandle.ready;
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = mapToneMappingToThree(this.toneMappingMode);
-    this.renderer.toneMappingExposure = this.exposure;
-    this.renderer.shadowMap.enabled =
-      this.shadowMapsMode !== 'off' &&
-      (this.shadowMapsMode === 'pcf' ||
-        this.shadowMapsMode === 'pcss' ||
-        this.shadowIntensity > 0);
-    this.renderer.shadowMap.type =
-      this.shadowMapsMode === 'pcf'
-        ? THREE.PCFShadowMap
-        : this.shadowMapsMode === 'pcss'
-          ? THREE.VSMShadowMap
-          : THREE.PCFSoftShadowMap;
-    this.renderer.shadowMap.autoUpdate = false;
-    this.renderer.shadowMap.needsUpdate = true;
-    this.renderer.localClippingEnabled = true;
-    this.renderer.setClearColor(
-      new THREE.Color(this._clearColor[0], this._clearColor[1], this._clearColor[2]),
-      this._clearColor[3],
+    this.backendType = backendHandle.backendType;
+    this.isWebGPURenderer = Boolean(
+      backendHandle.isWebGPURenderer ||
+        (this.renderer as {isWebGPURenderer?: boolean}).isWebGPURenderer,
     );
+    const extractWebGLContext = (
+      r: THREE.WebGLRenderer,
+    ): WebGL2RenderingContext | null => {
+      // Never call `getContext()` on an uninitialized WebGPURenderer or an
+      // active WebGPUBackend — calling it prematurely locks the canvas to
+      // `'webgpu'` and attempts `GPUCanvasContext.configure({device: undefined})`.
+      // tslint:disable-next-line:no-any
+      const anyR = r as any;
+      if (anyR?.backend?.isWebGPUBackend) return null;
+      const ctx = anyR?.getContext?.();
+      return ctx && typeof ctx.createShader === 'function'
+        ? (ctx as WebGL2RenderingContext)
+        : null;
+    };
+    this.backendReady = !backendHandle.isAsync;
+    this.gl = this.backendReady ? extractWebGLContext(this.renderer) : null;
+
+    const configureRendererState = () => {
+      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      this.renderer.toneMapping = mapToneMappingToThree(this.toneMappingMode);
+      this.renderer.toneMappingExposure = this.exposure;
+      this.renderer.shadowMap.enabled =
+        this.shadowMapsMode !== 'off' &&
+        (this.shadowMapsMode === 'pcf' ||
+          this.shadowMapsMode === 'pcss' ||
+          this.shadowIntensity > 0);
+      this.renderer.shadowMap.type =
+        this.shadowMapsMode === 'pcf'
+          ? THREE.PCFShadowMap
+          : this.shadowMapsMode === 'pcss'
+            ? THREE.VSMShadowMap
+            : this.isWebGPURenderer
+              ? THREE.PCFShadowMap
+              : THREE.PCFSoftShadowMap;
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = true;
+      this.renderer.localClippingEnabled = true;
+      this.renderer.setClearColor(
+        new THREE.Color(
+          this._clearColor[0],
+          this._clearColor[1],
+          this._clearColor[2],
+        ),
+        this._clearColor[3],
+      );
+    };
+    configureRendererState();
+
+    this.backendReadyPromise = backendHandle.ready.then(() => {
+      if (this.destroyed) return;
+      if (backendHandle.renderer !== this.renderer) {
+        this.renderer = backendHandle.renderer;
+        configureRendererState();
+      }
+      this.backendType = backendHandle.backendType;
+      this.gl = extractWebGLContext(this.renderer);
+      this.backendReady = true;
+      if (backendHandle.isAsync) {
+        this.initDefaultEnvironment();
+        this.resize();
+        this.invalidateShadowMap();
+        this.requestRender();
+      }
+      // Observe GPUDevice.lost on native WebGPU backend (mirrors webglcontextlost).
+      // tslint:disable-next-line:no-any
+      const gpuDevice = (this.renderer as any)?.backend?.device;
+      if (gpuDevice?.lost && typeof gpuDevice.lost.then === 'function') {
+        gpuDevice.lost.then((info: {reason?: string; message?: string}) => {
+          if (this.destroyed || info?.reason === 'destroyed') return;
+          this.contextLost = true;
+          this.stop();
+        });
+      }
+    });
+    this.pendingLoadPromise = this.backendReadyPromise;
 
     this.scene = new THREE.Scene();
     this.modelRoot = new THREE.Group();
@@ -744,15 +811,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.xrLightProbe.visible = false;
     this.scene.add(this.xrLightProbe);
 
-    try {
-      this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-      this.defaultEnvTarget = this.pmremGenerator.fromScene(
-        new RoomEnvironment(),
-        0.04,
-      );
-      this.scene.environment = this.defaultEnvTarget.texture;
-    } catch {
-      // Fallback safely in minimal WebGL mock environments
+    if (this.backendReady) {
+      this.initDefaultEnvironment();
     }
 
     this.loader = new GLTFLoader();
@@ -1917,7 +1977,7 @@ export class ThreeJsView implements WebSceneRenderer {
     clear?: boolean;
     isAR?: boolean;
   }): void {
-    if (this.destroyed) return;
+    if (this.destroyed || this.backendReady === false) return;
 
     // Desktop Side-by-Side Stereo (two half-width passes)
     if (!xrOverride && this.stereoSBS) {
@@ -2063,27 +2123,31 @@ export class ThreeJsView implements WebSceneRenderer {
           this.daylightSkyDome.position.copy(renderCam.position);
         }
         this.renderer.render(this.scene, renderCam);
-        this.contactShadow.render(
-          this.renderer,
-          renderCam,
-          this.scene,
-          this.modelRoot,
-          this.bounds,
-          this.meshObjects.length > 0,
-          Boolean(xrOverride?.isAR),
-          Boolean(this.mixer && this.playingAnimation),
-        );
-        this.postProcessing.renderOutlines(
-          this,
-          this.renderer,
-          renderCam,
-          vpW,
-          vpH,
-          (entry) =>
-            (entry.object3d ??
-              this.syntheticMeshMap.get(entry)?.obj) as THREE.Mesh | undefined,
-          this.clippingActive ? [this.clippingPlane] : null,
-        );
+        if (!this.isWebGPURenderer || (this.contactShadow as {supportsWebGPU?: boolean}).supportsWebGPU) {
+          this.contactShadow.render(
+            this.renderer,
+            renderCam,
+            this.scene,
+            this.modelRoot,
+            this.bounds,
+            this.meshObjects.length > 0,
+            Boolean(xrOverride?.isAR),
+            Boolean(this.mixer && this.playingAnimation),
+          );
+        }
+        if (!this.isWebGPURenderer || (this.postProcessing as {supportsWebGPU?: boolean}).supportsWebGPU) {
+          this.postProcessing.renderOutlines(
+            this,
+            this.renderer,
+            renderCam,
+            vpW,
+            vpH,
+            (entry) =>
+              (entry.object3d ??
+                this.syntheticMeshMap.get(entry)?.obj) as THREE.Mesh | undefined,
+            this.clippingActive ? [this.clippingPlane] : null,
+          );
+        }
       } finally {
         if (xrOverride) {
           this.renderer.autoClear = prevAutoClear;
@@ -2134,13 +2198,15 @@ export class ThreeJsView implements WebSceneRenderer {
         (this.gl as WebGL2RenderingContext | null)?.drawingBufferHeight ||
         this.canvas?.height ||
         vpH;
-      this.postProcessing.renderBloom(
-        this,
-        this.renderer,
-        bloomW,
-        bloomH,
-        Boolean(xrOverride || this.xrSessionActive || this.stereoSBS),
-      );
+      if (!this.isWebGPURenderer || (this.postProcessing as {supportsWebGPU?: boolean}).supportsWebGPU) {
+        this.postProcessing.renderBloom(
+          this,
+          this.renderer,
+          bloomW,
+          bloomH,
+          Boolean(xrOverride || this.xrSessionActive || this.stereoSBS),
+        );
+      }
     }
   }
 
@@ -4658,11 +4724,42 @@ export class ThreeJsView implements WebSceneRenderer {
     return tex;
   }
 
+  private initDefaultEnvironment(): void {
+    if (this.pmremGenerator) return;
+    try {
+      this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+      this.defaultEnvTarget = this.pmremGenerator.fromScene(
+        new RoomEnvironment(),
+        0.04,
+      );
+      if (!this.customEnvTarget && !this.environmentSource && this.timeOfDay === null) {
+        this.scene.environment = this.defaultEnvTarget.texture;
+      }
+    } catch {
+      // Fallback safely in minimal mock environments
+    }
+  }
+
   public async setEnvironmentImage(
     src: string | HTMLImageElement | ImageBitmap | null,
   ): Promise<void> {
     const seq = ++this.envLoadSeq;
     this.environmentSource = src;
+    if (
+      typeof src === 'string' &&
+      !src.trim().toLowerCase().startsWith('data:') &&
+      !src.trim().toLowerCase().startsWith('blob:') &&
+      !checkPluginCapability(
+        this.container,
+        'remote_content',
+        'environmentTexture',
+        {url: src},
+      )
+    ) {
+      return;
+    }
+    await this.backendReadyPromise;
+    if (this.destroyed || seq !== this.envLoadSeq) return;
     if (!src) {
       this.customEnvTarget?.dispose();
       this.customEnvTarget = null;
@@ -4677,19 +4774,6 @@ export class ThreeJsView implements WebSceneRenderer {
         this.scheduleDaylightPmremBake();
       }
       this.render();
-      return;
-    }
-    if (
-      typeof src === 'string' &&
-      !src.trim().toLowerCase().startsWith('data:') &&
-      !src.trim().toLowerCase().startsWith('blob:') &&
-      !checkPluginCapability(
-        this.container,
-        'remote_content',
-        'environmentTexture',
-        {url: src},
-      )
-    ) {
       return;
     }
     const tex = await this.loadEquirectTexture(src);

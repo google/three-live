@@ -90,6 +90,11 @@
       "import": "./dist/three-live-viewer.js",
       "require": "./dist/three-live-viewer.cjs"
     },
+    "./webgpu": {
+      "types": "./dist/three-live-webgpu.d.ts",
+      "import": "./dist/three-live-webgpu.js",
+      "require": "./dist/three-live-webgpu.cjs"
+    },
     "./studio": {
       "types": "./dist/three-live-studio.d.ts",
       "import": "./dist/three-live-studio.js",

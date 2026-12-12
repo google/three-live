@@ -31,6 +31,7 @@ import type {
   ToneMappingMode,
   ViewOptions,
 } from './glb-utils';
+import {getSharedRegistry} from './plugin';
 
 export interface RendererMeshRef {
   name: string;
@@ -196,26 +197,32 @@ export type WebRendererFactory = (
   opts: ViewOptions,
 ) => WebSceneRenderer;
 
-const rendererFactories = new Map<string, WebRendererFactory>();
+function getRendererFactoriesMap(): Map<string, WebRendererFactory> {
+  const reg = getSharedRegistry();
+  if (!reg.rendererFactories) {
+    reg.rendererFactories = new Map<string, WebRendererFactory>();
+  }
+  return reg.rendererFactories as Map<string, WebRendererFactory>;
+}
 
-/** Registers a named web renderer backend (e.g. `'threejs'`). */
+/** Registers a named web renderer backend (e.g. `'threejs'`, `'webgpu'`). */
 export function registerWebRendererFactory(
   name: string,
   factory: WebRendererFactory,
 ): void {
-  rendererFactories.set(name.trim().toLowerCase(), factory);
+  getRendererFactoriesMap().set(name.trim().toLowerCase(), factory);
 }
 
 /** Looks up a registered web renderer backend by name. */
 export function getWebRendererFactory(
   name: string,
 ): WebRendererFactory | undefined {
-  return rendererFactories.get(name.trim().toLowerCase());
+  return getRendererFactoriesMap().get(name.trim().toLowerCase());
 }
 
 /** Clears registered renderer factories (test helper). */
 export function clearWebRendererFactories(): void {
-  rendererFactories.clear();
+  getRendererFactoriesMap().clear();
 }
 
 export type {CameraDetail, GLBData, HitDetail, HostSceneLimits, OrbitLimits, ToneMappingMode, ViewOptions};

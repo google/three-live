@@ -13,20 +13,23 @@
 // limitations under the License.
 
 /**
- * @fileoverview OSS `three@0.171+` renderer backend (`WebGPURenderer` with
- * automatic WebGL2 fallback).
+ * @fileoverview OSS `three@0.180+` WebGPU renderer backend (`WebGPURenderer`
+ * with automatic `WebGLBackend` fallback).
  *
- * Aliased in place of `three-renderer-backend.ts` by `scripts/build.js` when
- * bundling against `three@0.171+`. Uses WebGPU when `navigator.gpu` is
- * available (and `preferWebGPU !== false`) and falls back transparently to
- * WebGL2 otherwise.
+ * Used by the opt-in `three-live/webgpu` (`dist/three-live-webgpu.min.js`)
+ * bundle where `scripts/build.js` aliases `three` to `three-webgpu.ts`
+ * (`three/build/three.webgpu.js`). Never imported by `three-live-viewer.min.js`
+ * or Google3 `r161` builds.
  */
 
-// @ts-ignore `three/webgpu` is provided by `three@0.171+` in OSS builds.
-import {WebGPURenderer} from 'three/webgpu';
-import type {ThreeRendererBackendHandle} from './three-renderer-backend';
+// @ts-ignore `WebGPURenderer` is provided via `three-webgpu.ts` in `three-live-webgpu` builds.
+import {WebGPURenderer} from 'three';
+import {
+  createHeadlessFallbackRenderer,
+  type ThreeRendererBackendHandle,
+} from './three-renderer-backend';
 
-export function createThreeRendererBackend(
+export function createWebGPURendererBackend(
   canvas: HTMLCanvasElement,
   preferWebGPU = true,
 ): ThreeRendererBackendHandle {
@@ -36,22 +39,69 @@ export function createThreeRendererBackend(
     'gpu' in navigator &&
     Boolean((navigator as Navigator & {gpu?: unknown}).gpu);
 
-  const renderer = new WebGPURenderer({
-    canvas,
-    antialias: true,
-    alpha: true,
-    forceWebGL: !hasWebGPU,
-    powerPreference: 'high-performance',
-  });
+  const hasBrowserCanvasContext =
+    hasWebGPU || typeof WebGL2RenderingContext !== 'undefined';
 
-  const ready: Promise<void> =
-    typeof renderer.init === 'function'
-      ? renderer.init().then(() => undefined)
-      : Promise.resolve();
+  if (!hasBrowserCanvasContext) {
+    const gl =
+      typeof canvas?.getContext === 'function'
+        ? canvas.getContext('webgl2') ?? canvas.getContext('webgl')
+        : null;
+    return {
+      renderer: createHeadlessFallbackRenderer(canvas, gl),
+      ready: Promise.resolve(),
+      backendType: 'webgl2',
+      isAsync: false,
+      isWebGPURenderer: false,
+    };
+  }
 
-  return {
+  // tslint:disable-next-line:no-any WebGPURenderer from three/webgpu
+  const makeRenderer = (forceWebGL: boolean): any =>
+    new WebGPURenderer({
+      canvas,
+      antialias: true,
+      alpha: true,
+      forceWebGL,
+      powerPreference: 'high-performance',
+    });
+
+  let renderer = makeRenderer(!hasWebGPU);
+  const handle: ThreeRendererBackendHandle = {
     renderer,
-    ready,
+    ready: Promise.resolve(),
     backendType: hasWebGPU ? 'webgpu' : 'webgl2',
+    isAsync: true,
+    isWebGPURenderer: true,
   };
+
+  handle.ready = (async () => {
+    try {
+      if (typeof renderer.init === 'function') {
+        await renderer.init();
+      }
+      handle.backendType = renderer.backend?.isWebGPUBackend
+        ? 'webgpu'
+        : 'webgl2';
+    } catch (err) {
+      if (hasWebGPU) {
+        // Adapter unavailable / blocked in this browser session: retry with WebGLBackend.
+        try {
+          renderer.dispose?.();
+        } catch {}
+        renderer = makeRenderer(true);
+        handle.renderer = renderer;
+        if (typeof renderer.init === 'function') {
+          await renderer.init();
+        }
+        handle.backendType = 'webgl2';
+        return;
+      }
+      throw err;
+    }
+  })();
+
+  return handle;
 }
+
+export {createWebGPURendererBackend as createThreeRendererBackend};
