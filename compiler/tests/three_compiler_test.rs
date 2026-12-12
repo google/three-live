@@ -5668,7 +5668,7 @@ fn test_all_domain_kits_transcode_to_glb_usdz_and_render() {
         const copper = new THREE.MeshStandardMaterial({ name: "Copper2", color: 0xd97706, metalness: 0.8, roughness: 0.3 });
 
         const bevelGear = new THREE.Mesh(
-            new THREE.Mechanical.BevelGearGeometry({ teeth: 12, module: 0.014, coneAngleDeg: 45, radialSegments: 14 }),
+            new THREE.Mechanical.BevelGearGeometry({ teeth: 12, module: 0.014, coneAngleDeg: 45, profileSamples: 14 }),
             steel
         );
         bevelGear.name = "MiterBevelGear";
@@ -5748,7 +5748,7 @@ fn test_all_domain_kits_transcode_to_glb_usdz_and_render() {
         scene.add(pump);
 
         const orbital = new THREE.Mesh(
-            new THREE.Science.AtomicOrbitalGeometry({ orbital: "3dz2", latSegments: 12, lonSegments: 14, scale: 0.35 }),
+            new THREE.Science.AtomicOrbitalGeometry({ orbital: "3dz2", segments: 14, scale: 0.35 }),
             plaster
         );
         orbital.name = "Orbital3dz2";

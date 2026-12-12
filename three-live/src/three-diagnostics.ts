@@ -117,6 +117,12 @@ function editDistance(a: string, b: string): number {
   return prev[lb];
 }
 
+const kitKeyCache = new Map<string, {keys: string[]; set: Set<string>}>();
+const kitEnumCache = new Map<
+  string,
+  {ci: boolean; vals: string[]; set: Set<string>}
+>();
+
 /**
  * Validates options passed to a domain kit constructor or rig helper against
  * its known option keys and optional string enum domains.
@@ -146,15 +152,26 @@ export function validateKitOptions(
   ) {
     return [];
   }
-  const keys =
-    typeof allowedKeys === 'string'
-      ? allowedKeys.split(' ').filter(Boolean)
-      : allowedKeys;
-  const keySet = new Set(keys);
-  const diags: AuthorDiagnostic[] = [];
+  let keys: readonly string[];
+  let keySet: Set<string>;
+  if (typeof allowedKeys === 'string') {
+    let cached = kitKeyCache.get(allowedKeys);
+    if (!cached) {
+      const split = allowedKeys.split(' ').filter(Boolean);
+      cached = {keys: split, set: new Set(split)};
+      kitKeyCache.set(allowedKeys, cached);
+    }
+    keys = cached.keys;
+    keySet = cached.set;
+  } else {
+    keys = allowedKeys;
+    keySet = new Set(keys);
+  }
+  let diags: AuthorDiagnostic[] | null = null;
   const rec = options as Record<string, unknown>;
 
-  for (const k of Object.keys(rec)) {
+  for (const k in rec) {
+    if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
     const val = rec[k];
     if (val === undefined) continue;
     if (!keySet.has(k)) {
@@ -169,20 +186,30 @@ export function validateKitOptions(
           : `Valid options: ${keys.join(', ')}.`,
       };
       recordAuthorDiagnostic(diag);
+      if (!diags) diags = [];
       diags.push(diag);
     } else if (enums && Object.prototype.hasOwnProperty.call(enums, k) && typeof val === 'string') {
       const rawSpec = enums[k];
-      let caseInsensitive = false;
+      let matched: boolean;
       let allowedVals: readonly string[];
       if (typeof rawSpec === 'string') {
-        const trimmed = rawSpec.startsWith('~') ? ((caseInsensitive = true), rawSpec.slice(1)) : rawSpec;
-        allowedVals = trimmed.split(' ').filter(Boolean);
+        let cachedEnum = kitEnumCache.get(rawSpec);
+        if (!cachedEnum) {
+          const ci = rawSpec.startsWith('~');
+          const vals = (ci ? rawSpec.slice(1) : rawSpec).split(' ').filter(Boolean);
+          cachedEnum = {
+            ci,
+            vals,
+            set: new Set(ci ? vals.map((v) => v.toLowerCase()) : vals),
+          };
+          kitEnumCache.set(rawSpec, cachedEnum);
+        }
+        allowedVals = cachedEnum.vals;
+        matched = cachedEnum.set.has(cachedEnum.ci ? val.toLowerCase() : val);
       } else {
         allowedVals = rawSpec;
+        matched = allowedVals.includes(val);
       }
-      const matched = caseInsensitive
-        ? allowedVals.some((v) => v.toLowerCase() === val.toLowerCase())
-        : allowedVals.includes(val);
       if (!matched) {
         const closest = suggestClosestSymbol(val, allowedVals);
         const diag: AuthorDiagnostic = {
@@ -195,12 +222,13 @@ export function validateKitOptions(
             : `Allowed values: ${allowedVals.join(', ')}.`,
         };
         recordAuthorDiagnostic(diag);
+        if (!diags) diags = [];
         diags.push(diag);
       }
     }
   }
 
-  if (diags.length > 0 && target && typeof target === 'object') {
+  if (diags && diags.length > 0 && target && typeof target === 'object') {
     const prev: AuthorDiagnostic[] = Array.isArray(target.__tlKitDiags)
       ? target.__tlKitDiags
       : [];
@@ -215,7 +243,7 @@ export function validateKitOptions(
       // Ignore frozen targets.
     }
   }
-  return diags;
+  return diags || [];
 }
 
 /** Finds the closest valid `THREE.*` export name for typo hints (`TL110`). */
