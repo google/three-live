@@ -51,6 +51,7 @@ import {
   NoToneMapping as _T_NoToneMapping,
   Object3D as _T_Object3D,
   OrthographicCamera as _T_OrthographicCamera,
+  PCFShadowMap as _T_PCFShadowMap,
   PCFSoftShadowMap as _T_PCFSoftShadowMap,
   PMREMGenerator as _T_PMREMGenerator,
   PerspectiveCamera as _T_PerspectiveCamera,
@@ -65,6 +66,7 @@ import {
   SphereGeometry as _T_SphereGeometry,
   Texture as _T_Texture,
   TextureLoader as _T_TextureLoader,
+  VSMShadowMap as _T_VSMShadowMap,
   Vector2 as _T_Vector2,
   Vector3 as _T_Vector3,
   WebGLRenderTarget as _T_WebGLRenderTarget,
@@ -99,6 +101,7 @@ const THREE = {
   NoToneMapping: _T_NoToneMapping,
   Object3D: _T_Object3D,
   OrthographicCamera: _T_OrthographicCamera,
+  PCFShadowMap: _T_PCFShadowMap,
   PCFSoftShadowMap: _T_PCFSoftShadowMap,
   PMREMGenerator: _T_PMREMGenerator,
   PerspectiveCamera: _T_PerspectiveCamera,
@@ -113,6 +116,7 @@ const THREE = {
   SphereGeometry: _T_SphereGeometry,
   Texture: _T_Texture,
   TextureLoader: _T_TextureLoader,
+  VSMShadowMap: _T_VSMShadowMap,
   Vector2: _T_Vector2,
   Vector3: _T_Vector3,
   WebGLRenderTarget: _T_WebGLRenderTarget,
@@ -372,6 +376,8 @@ export class ThreeJsView implements WebSceneRenderer {
   ]);
   private lastAppliedTurntable = 0;
   private studioLights: THREE.Group;
+  private studioKeyLight: THREE.DirectionalLight;
+  private shadowMapsMode: ShadowMapsMode = 'auto';
   private daylightGroup: THREE.Group;
   private daylightSun: THREE.DirectionalLight;
   private daylightHemi: THREE.HemisphereLight;
@@ -607,7 +613,11 @@ export class ThreeJsView implements WebSceneRenderer {
     this.toneMappingMode = normalizeToneMapping(opts.toneMapping ?? 'neutral');
     this.shadowIntensity = opts.shadowIntensity ?? 0;
     this.shadowSoftness = opts.shadowSoftness ?? 1;
-    this.contactShadow.setParams(this.shadowIntensity, this.shadowSoftness);
+    this.shadowMapsMode = opts.shadowMaps ?? 'auto';
+    this.contactShadow.setParams(
+      this.shadowMapsMode === 'off' ? 0 : this.shadowIntensity,
+      this.shadowSoftness,
+    );
     this.autoRotate = Boolean(opts.autoRotate);
     this.autoRotateSpeed = opts.autoRotateSpeed ?? Math.PI / 6;
     this.autoRotateDelay = opts.autoRotateDelay ?? 3000;
@@ -641,8 +651,16 @@ export class ThreeJsView implements WebSceneRenderer {
     this.renderer.toneMapping = mapToneMappingToThree(this.toneMappingMode);
     this.renderer.toneMappingExposure = this.exposure;
     this.renderer.shadowMap.enabled =
-      opts.shadowMaps !== 'off' && (opts.shadowMaps === 'pcf' || opts.shadowMaps === 'pcss' || this.shadowIntensity > 0);
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      this.shadowMapsMode !== 'off' &&
+      (this.shadowMapsMode === 'pcf' ||
+        this.shadowMapsMode === 'pcss' ||
+        this.shadowIntensity > 0);
+    this.renderer.shadowMap.type =
+      this.shadowMapsMode === 'pcf'
+        ? THREE.PCFShadowMap
+        : this.shadowMapsMode === 'pcss'
+          ? THREE.VSMShadowMap
+          : THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
     this.renderer.localClippingEnabled = true;
@@ -676,14 +694,24 @@ export class ThreeJsView implements WebSceneRenderer {
     this.studioLights = new THREE.Group();
     const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
     hemi.position.set(0, 10, 0);
-    const key = new THREE.DirectionalLight(0xffffff, 1.8);
-    key.position.set(4, 8, 6);
-    key.castShadow = this.renderer.shadowMap.enabled;
-    key.shadow.mapSize.set(1024, 1024);
-    key.shadow.bias = -0.0005;
+    this.studioKeyLight = new THREE.DirectionalLight(0xffffff, 1.8);
+    this.studioKeyLight.position.set(4, 8, 6);
+    this.studioKeyLight.castShadow = this.renderer.shadowMap.enabled;
+    this.studioKeyLight.shadow.mapSize.set(1024, 1024);
+    this.studioKeyLight.shadow.bias = -0.0005;
+    this.studioKeyLight.shadow.normalBias = 0.015;
+    this.studioKeyLight.shadow.radius =
+      this.shadowMapsMode === 'pcss' ? 4 : this.shadowMapsMode === 'pcf' ? 1 : 2;
+    this.studioKeyLight.shadow.blurSamples =
+      this.shadowMapsMode === 'pcss' ? 12 : 8;
     const fill = new THREE.DirectionalLight(0xdbeafe, 0.6);
     fill.position.set(-5, 3, -4);
-    this.studioLights.add(hemi, key, fill);
+    this.studioLights.add(
+      hemi,
+      this.studioKeyLight,
+      this.studioKeyLight.target,
+      fill,
+    );
     this.scene.add(this.studioLights);
 
     // Physical time-of-day rig (hidden unless `time-of-day` != 'off')
@@ -1093,6 +1121,7 @@ export class ThreeJsView implements WebSceneRenderer {
               radius: 1,
             };
           }
+          this.fitStudioKeyShadowBounds();
 
           // World matrices & initial transforms snapshot
           this.syncWorldMatrices();
@@ -2102,18 +2131,25 @@ export class ThreeJsView implements WebSceneRenderer {
     }
   }
 
-  public stepFrame(dtSec = 1 / 60): void {
-    if (this.destroyed || this.paused) return;
-    const dt = Math.max(0, Math.min(dtSec, 0.1));
+  /**
+   * Advances camera damping, turntable auto-rotation, glTF animations, and
+   * plugin update hooks by `dtSec` seconds without forcing a full WebGL draw.
+   * Compatible with legacy `ThreeView.update(dt)`.
+   */
+  public update(dtSec = 0): void {
+    if (this.destroyed) return;
+    const dt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
 
     // Smooth camera damping
     this.currTheta += (this.targetTheta - this.currTheta) * 0.12;
     this.currPhi += (this.targetPhi - this.currPhi) * 0.12;
     this.currDistance += (this.targetDistance - this.currDistance) * 0.12;
+    this.updateCameraTransform();
 
     const now =
       typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (
+      dt > 0 &&
       this.autoRotate &&
       !this.dragging &&
       now - this.lastInteractTime >= this.autoRotateDelay
@@ -2164,6 +2200,11 @@ export class ThreeJsView implements WebSceneRenderer {
         this.renderer.toneMappingExposure = res.exposure;
       }
     }
+  }
+
+  public stepFrame(dtSec = 1 / 60): void {
+    if (this.destroyed || this.paused) return;
+    this.update(dtSec);
 
     const t0 =
       typeof performance !== 'undefined' ? performance.now() : 0;
@@ -4244,21 +4285,127 @@ export class ThreeJsView implements WebSceneRenderer {
     }
   }
 
-  public setShadow(intensity: number, softness?: number): void {
-    this.shadowIntensity = Math.max(0, Math.min(2, intensity));
-    if (softness !== undefined) this.shadowSoftness = softness;
-    const enabled = this.shadowIntensity > 0;
+  public get shadowMaps(): ShadowMapsMode {
+    return this.shadowMapsMode;
+  }
+
+  public set shadowMaps(mode: ShadowMapsMode | undefined) {
+    const next: ShadowMapsMode =
+      mode === 'off' || mode === 'pcf' || mode === 'pcss' || mode === 'auto'
+        ? mode
+        : 'auto';
+    if (this.shadowMapsMode === next) return;
+    this.shadowMapsMode = next;
+    this.syncShadowState();
+  }
+
+  private fitStudioKeyShadowBounds(): void {
+    const r = Math.max(0.5, this.bounds.radius * 1.45);
+    const [cx, cy, cz] = this.bounds.center;
+    // Key light direction (4, 8, 6) normalized = (0.3714, 0.7428, 0.5571)
+    const dist = r * 2.6;
+    this.studioKeyLight.position.set(
+      cx + 0.3714 * dist,
+      cy + 0.7428 * dist,
+      cz + 0.5571 * dist,
+    );
+    this.studioKeyLight.target.position.set(cx, cy, cz);
+    this.studioKeyLight.target.updateMatrixWorld();
+    const cam = this.studioKeyLight.shadow.camera;
+    cam.left = -r;
+    cam.right = r;
+    cam.top = r;
+    cam.bottom = -r;
+    cam.near = Math.max(0.05, dist - r * 2.2);
+    cam.far = dist + r * 2.4;
+    cam.updateProjectionMatrix();
+  }
+
+  private syncShadowState(): void {
+    const enabled =
+      this.shadowMapsMode !== 'off' &&
+      (this.shadowMapsMode === 'pcf' ||
+        this.shadowMapsMode === 'pcss' ||
+        this.shadowIntensity > 0);
+    const targetType =
+      this.shadowMapsMode === 'pcf'
+        ? THREE.PCFShadowMap
+        : this.shadowMapsMode === 'pcss'
+          ? THREE.VSMShadowMap
+          : THREE.PCFSoftShadowMap;
+    const radius =
+      this.shadowMapsMode === 'pcss'
+        ? 4
+        : this.shadowMapsMode === 'pcf'
+          ? 1
+          : 2;
+    const blurSamples = this.shadowMapsMode === 'pcss' ? 12 : 8;
+
+    const prevEnabled = this.renderer.shadowMap.enabled;
+    const prevType = this.renderer.shadowMap.type;
+    const shaderDirty = prevEnabled !== enabled || prevType !== targetType;
+
     this.renderer.shadowMap.enabled = enabled;
-    this.daylightSun.castShadow = enabled;
+    this.renderer.shadowMap.type = targetType;
+
+    for (const light of [this.studioKeyLight, this.daylightSun]) {
+      light.castShadow = enabled;
+      light.shadow.radius = radius;
+      light.shadow.blurSamples = blurSamples;
+      if (shaderDirty && light.shadow.map) {
+        light.shadow.map.dispose();
+        light.shadow.map = null;
+      }
+    }
+
     for (const m of this.meshObjects) {
       m.castShadow = enabled;
       m.receiveShadow = enabled;
+      if (shaderDirty) {
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mat of mats) {
+          if (mat) mat.needsUpdate = true;
+        }
+      }
     }
-    this.contactShadow.setParams(this.shadowIntensity, this.shadowSoftness);
-    if (this.renderer?.shadowMap) {
-      this.renderer.shadowMap.needsUpdate = true;
+    for (const b of this.backdropMeshes) {
+      const obj = (b as {object3d?: THREE.Mesh}).object3d;
+      if (!obj) continue;
+      obj.receiveShadow = enabled;
+      if (shaderDirty) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) {
+          if (mat) mat.needsUpdate = true;
+        }
+      }
     }
+
+    const effectiveContactIntensity =
+      this.shadowMapsMode === 'off'
+        ? 0
+        : this.shadowIntensity > 0
+          ? this.shadowIntensity
+          : enabled
+            ? 0.8
+            : 0;
+    const effectiveContactSoftness =
+      this.shadowMapsMode === 'pcf'
+        ? Math.min(this.shadowSoftness, 0.35)
+        : this.shadowMapsMode === 'pcss'
+          ? Math.max(this.shadowSoftness, 1.35)
+          : this.shadowSoftness;
+    this.contactShadow.setParams(
+      effectiveContactIntensity,
+      effectiveContactSoftness,
+    );
+    this.invalidateShadowMap();
     this.requestRender();
+  }
+
+  public setShadow(intensity: number, softness?: number): void {
+    this.shadowIntensity = Math.max(0, Math.min(2, intensity));
+    if (softness !== undefined) this.shadowSoftness = softness;
+    this.syncShadowState();
   }
 
   public getShadowIntensity(): number {

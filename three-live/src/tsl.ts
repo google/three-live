@@ -23,7 +23,41 @@
  * TSL IR validator and USDZ `UsdShade` / MaterialX lowering (`tsl/usdz.ts`).
  */
 
-export {installTslExtension, type TSLNodeLike} from './tsl/author';
+import {
+  getSharedRegistry,
+  registerPlugin,
+  registerWorkerExtensionInstaller,
+  type ThreeLivePlugin,
+} from './plugin';
+import {installTslExtension, type TSLNodeLike} from './tsl/author';
+import {serializeTslToUsda, type CompiledTslUsda} from './tsl/usdz';
+
+/**
+ * `<three-live>` and `<xr-live>` plugin registering loop-free `THREE.TSL`,
+ * `THREE.MeshStandardNodeMaterial`, and USDZ `UsdShade` / MaterialX lowering
+ * on both the host `THREE` namespace and sandboxed Worker compilations.
+ */
+export const tslPlugin: ThreeLivePlugin = {
+  name: 'tsl',
+  onRegister(): void {
+    registerWorkerExtensionInstaller(installTslExtension);
+    const reg = getSharedRegistry();
+    reg.tslUsdzSerializer = serializeTslToUsda;
+    const threeNs =
+      reg.threeNamespace ??
+      (typeof globalThis !== 'undefined'
+        ? (globalThis as Record<string, unknown>)['THREE']
+        : undefined);
+    if (threeNs) {
+      installTslExtension(threeNs, reg);
+    }
+  },
+};
+
+registerPlugin(tslPlugin);
+
+export {installTslExtension, type TSLNodeLike};
+export {serializeTslToUsda, type CompiledTslUsda};
 export {
   MAX_TSL_NODES,
   MAX_TSL_UNIFORMS,
@@ -47,4 +81,3 @@ export {
   type ValidatedTslNode,
   type ValidatedTslUniformSlot,
 } from './tsl/ir';
-export {serializeTslToUsda, type CompiledTslUsda} from './tsl/usdz';
