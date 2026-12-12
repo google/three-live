@@ -465,10 +465,7 @@ return _t${graph.outputs.position};}`;
       '#include <begin_vertex>',
       `#include <begin_vertex>
 {
-  vec2 _tslVtxUV = vec2(0.0);
-  #ifdef USE_UV
-    _tslVtxUV = uv;
-  #endif
+  vec2 _tslVtxUV = uv;
   vec4 _tslVtxVC = vec4(1.0);
   #ifdef USE_COLOR_ALPHA
     _tslVtxVC = color;
@@ -515,10 +512,7 @@ return _t${graph.outputs.position};}`;
       `#include <begin_vertex>
 vTslLP = transformed;
 vTslLN = objectNormal;
-vTslUV = vec2(0.0);
-#ifdef USE_UV
-  vTslUV = uv;
-#endif
+vTslUV = uv;
 vTslVC = vec4(1.0);
 #ifdef USE_COLOR_ALPHA
   vTslVC = color;

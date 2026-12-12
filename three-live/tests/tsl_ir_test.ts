@@ -472,22 +472,66 @@ const {TSL, MeshStandardNodeMaterial} = T;
   assert.ok(fakeShader.uniforms.uTslTime);
   assert.ok(fakeShader.uniforms.uTslParams.value instanceof Float32Array);
   assert.ok(fakeShader.vertexShader.includes('_tslEvalPos'));
+  assert.ok(
+    fakeShader.vertexShader.includes('vec2 _tslVtxUV = uv;'),
+    'must read uv unconditionally so 0-texture procedural TSL materials receive UVs',
+  );
   assert.ok(fakeShader.fragmentShader.includes('diffuseColor.a'));
   assert.ok(fakeShader.fragmentShader.includes('totalEmissiveRadiance'));
 
+  assert.strictEqual(tslPlugin.needsContinuousFrame?.(mockViewer), true);
   const beforeReq = renderRequests;
   tslPlugin.onUpdate?.(mockViewer, 0.05);
   assert.ok(fakeShader.uniforms.uTslTime.value > 0);
-  assert.ok(renderRequests > beforeReq);
+  assert.strictEqual(
+    renderRequests,
+    beforeReq,
+    'onUpdate must not call viewer.requestRender() re-entrantly (use needsContinuousFrame)',
+  );
 
   const okSet = tslPlugin.setUniform?.(mockViewer, 'TestHoloMat', 'uScanSpeed', 9.0);
   assert.strictEqual(okSet, true);
   assert.strictEqual(fakeShader.uniforms.uTslParams.value[0], 9.0);
 
   tslPlugin.onClearScene?.(mockViewer);
+  assert.strictEqual(tslPlugin.needsContinuousFrame?.(mockViewer), false);
+
+  // Static TSL material (no TSL.time) should stay idle (needsContinuousFrame === false)
+  // and still bind vertex uv unconditionally without #ifdef USE_UV.
+  const staticMat = new MeshStandardNodeMaterial({name: 'StaticVoronoiMat'});
+  staticMat.colorNode = TSL.mix(
+    TSL.color(0x1e293b),
+    TSL.color(0xe2e8f0),
+    TSL.voronoi2D(TSL.uv.mul(7.0), 0.85),
+  );
+  const staticMockMat: any = {
+    name: 'StaticVoronoiMat',
+    transparent: false,
+    depthWrite: true,
+    needsUpdate: false,
+    userData: {tsl: staticMat._serializeTslGraph()},
+  };
+  const staticViewer: any = {
+    meshes: [{name: 'Core', object3d: {material: staticMockMat}}],
+    requestRender: () => {},
+  };
+  tslPlugin.onLoadModel?.(staticViewer);
+  assert.strictEqual(tslPlugin.needsContinuousFrame?.(staticViewer), false);
+  const staticShader: any = {
+    uniforms: {},
+    vertexShader:
+      'void main() {\n#include <begin_vertex>\n#include <project_vertex>\n}',
+    fragmentShader:
+      'void main() {\n#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <metalnessmap_fragment>\n#include <emissivemap_fragment>\n#include <normal_fragment_maps>\n}',
+  };
+  staticMockMat.onBeforeCompile(staticShader, {});
+  assert.ok(staticShader.vertexShader.includes('vTslUV = uv;'));
+  assert.ok(!staticShader.vertexShader.includes('#ifdef USE_UV'));
+  tslPlugin.onClearScene?.(staticViewer);
+
   assert.strictEqual(typeof patchThreeMaterialShaderWithTsl, 'function');
   console.log(
-    '   [PASS] tslPlugin patches Three.js materials via onBeforeCompile, animates uTslTime & updates uniforms',
+    '   [PASS] tslPlugin patches Three.js materials via onBeforeCompile, animates via needsContinuousFrame, binds uv unconditionally & updates uniforms',
   );
 }
 

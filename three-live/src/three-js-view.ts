@@ -478,6 +478,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private touchActionMode = 'pan-y';
   private gestureAxisLock: 'none' | 'orbit' | 'scroll' = 'none';
   private rafId: number | null = null;
+  private inRafTick = false;
   private running = false;
   private paused = false;
   private renderDirty = true;
@@ -2319,12 +2320,14 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public stepFrame(dtSec = 1 / 60): void {
     if (this.destroyed || this.paused) return;
+    // Clear before update/render so a re-entrant requestRender() inside a
+    // plugin hook marks the next frame dirty without being wiped out.
+    this.renderDirty = false;
     this.update(dtSec);
 
     const t0 =
       typeof performance !== 'undefined' ? performance.now() : 0;
     this.render();
-    this.renderDirty = false;
     if (
       typeof performance !== 'undefined' &&
       typeof WebGL2RenderingContext !== 'undefined'
@@ -2418,6 +2421,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (
       this.running &&
       !this.paused &&
+      !this.inRafTick &&
       this.rafId === null &&
       typeof requestAnimationFrame !== 'undefined'
     ) {
@@ -2453,6 +2457,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private scheduleNextRaf(): void {
     if (
       this.rafId !== null ||
+      this.inRafTick ||
       this.destroyed ||
       this.paused ||
       typeof requestAnimationFrame === 'undefined'
@@ -2466,13 +2471,18 @@ export class ThreeJsView implements WebSceneRenderer {
       if (this.destroyed || this.paused) return;
       const dt = (now - this.lastFrameTime) / 1000;
       this.lastFrameTime = now;
+      this.inRafTick = true;
       try {
         this.stepFrame(dt);
       } catch (err) {
+        // Keep the loop alive to retry if update/render threw mid-frame.
+        this.renderDirty = true;
         if (!this.frameErrorWarned) {
           this.frameErrorWarned = true;
           console.warn('[ThreeJsView] Render frame error:', err);
         }
+      } finally {
+        this.inRafTick = false;
       }
       if (this.destroyed || this.paused || !this.running) return;
       if (this.shouldContinueLoop(now)) {
@@ -2490,7 +2500,9 @@ export class ThreeJsView implements WebSceneRenderer {
           this.renderer.setPixelRatio(this.getEffectiveDpr());
           this.renderer.setSize(this.lastCssWidth, this.lastCssHeight, false);
         }
-        this.rafId = requestAnimationFrame(tick);
+        if (this.rafId === null) {
+          this.rafId = requestAnimationFrame(tick);
+        }
       } else {
         // Snap remaining sub-pixel damping residual so idle state is exact.
         this.currTheta = this.targetTheta;
