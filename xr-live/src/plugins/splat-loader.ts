@@ -1144,12 +1144,14 @@ export class XRSplatLoader {
         failed: false,
       };
       this.entries.set(mesh, entry);
-      if (!gl) continue;
+      const hasUnifiedWebGPU =
+        (viewer as {backendType?: string}).backendType === 'webgpu';
+      if (!gl && !hasUnifiedWebGPU) continue;
       loadSplat(url, this.fetchFn, allowRemote, viewer.container).then(
         (data) => {
           if (this.entries.get(mesh) === entry) {
             entry.data = data;
-            if (!getSharedRegistry().splatAccelerator) {
+            if (gl && !getSharedRegistry().splatAccelerator) {
               entry.renderer = new SplatRenderer(gl, data);
             }
           }
@@ -1179,7 +1181,9 @@ export class XRSplatLoader {
     projection?: Float32Array,
   ): void {
     const gl = viewer.gl;
-    if (!gl) return;
+    const hasUnifiedWebGPU =
+      (viewer as {backendType?: string}).backendType === 'webgpu';
+    if (!gl && !hasUnifiedWebGPU) return;
     const accel = getSharedRegistry().splatAccelerator;
     if (this.entries.size === 0) {
       accel?.beginFrame?.(viewer);
@@ -1189,8 +1193,10 @@ export class XRSplatLoader {
     accel?.beginFrame?.(viewer);
     try {
       // Per-eye viewport and projection while presenting; desktop otherwise.
-      const widthPx = viewport?.[2] ?? gl.drawingBufferWidth;
-      const heightPx = viewport?.[3] ?? gl.drawingBufferHeight;
+      const cv = (viewer as {canvas?: {width?: number; height?: number}}).canvas;
+      const widthPx = viewport?.[2] ?? gl?.drawingBufferWidth ?? cv?.width ?? 300;
+      const heightPx =
+        viewport?.[3] ?? gl?.drawingBufferHeight ?? cv?.height ?? 150;
       const proj = projection ?? resolveProjection(viewer);
       const focalPx = (Math.abs(proj?.[5] ?? 1.7) * heightPx) / 2;
       const focalXPx = proj?.[0] ? (Math.abs(proj[0]) * widthPx) / 2 : focalPx;
@@ -1245,6 +1251,7 @@ export class XRSplatLoader {
           if (res === 'rendered') continue;
           accelOut = res;
         }
+        if (!gl) continue;
         if (!entry.renderer) {
           entry.renderer = new SplatRenderer(gl, data);
         }

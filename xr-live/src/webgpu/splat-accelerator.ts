@@ -147,10 +147,31 @@ export interface WebGPUCanvasContextLike {
 export type SplatRendererPreference = 'auto' | 'webgpu' | 'hybrid' | 'webgl2';
 
 /** Effective execution path chosen for a splat draw call. */
-export type ResolvedSplatRenderMode = 'vram-overlay' | 'hybrid' | 'webgl2';
+export type ResolvedSplatRenderMode =
+  | 'unified-webgpu'
+  | 'vram-overlay'
+  | 'hybrid'
+  | 'webgl2';
+
+/** Shared WebGPURenderer scene pass attachments supplied by `ThreeJsView`. */
+export interface WebGPUScenePassContext {
+  readonly device: WebGPUDeviceLike;
+  readonly colorView: unknown;
+  readonly resolveTarget?: unknown;
+  readonly colorFormat: string;
+  readonly depthView: unknown | null;
+  readonly depthFormat: string | null;
+  readonly hasStencil?: boolean;
+  readonly sampleCount?: number;
+  readonly webgpuDepthNDC?: boolean;
+  readonly onPresent?: () => void;
+}
 
 interface SplatViewerLike {
-  gl?: WebGL2RenderingContext;
+  gl?: WebGL2RenderingContext | null;
+  canvas?: HTMLCanvasElement | null;
+  backendType?: 'webgl2' | 'webgpu';
+  getWebGPUScenePassContext?: () => WebGPUScenePassContext | null;
   // tslint:disable-next-line:no-any
   meshes?: any[];
   // tslint:disable-next-line:no-any
@@ -301,14 +322,22 @@ export function resolveSplatRenderMode(
   const raw = (viewer?.container?.getAttribute?.('splat-renderer') ?? 'auto')
     .trim()
     .toLowerCase();
-  return raw === 'webgl2'
-    ? 'webgl2'
-    : viewer?.xrSessionActive ||
-        eye !== 'none' ||
-        raw === 'hybrid' ||
-        (raw !== 'webgpu' && hasVisibleNonSplatMeshes(viewer))
-      ? 'hybrid'
-      : 'vram-overlay';
+  if (raw === 'webgl2') return 'webgl2';
+  if (
+    !viewer?.xrSessionActive &&
+    eye === 'none' &&
+    raw !== 'hybrid' &&
+    viewer?.backendType === 'webgpu' &&
+    typeof viewer.getWebGPUScenePassContext === 'function'
+  ) {
+    return 'unified-webgpu';
+  }
+  return viewer?.xrSessionActive ||
+    eye !== 'none' ||
+    raw === 'hybrid' ||
+    (raw !== 'webgpu' && hasVisibleNonSplatMeshes(viewer))
+    ? 'hybrid'
+    : 'vram-overlay';
 }
 
 const BUF_TYPES = ['uniform', 'read-only-storage', 'storage'] as const;
@@ -396,8 +425,11 @@ function getRenderPipeline(
   device: WebGPUDeviceLike,
   pipes: DevicePipelines,
   format: string,
+  depthFormat: string | null = null,
+  sampleCount = 1,
 ): unknown {
-  let rp = pipes.rF.get(format);
+  const key = `${format}|${depthFormat ?? ''}|${sampleCount}`;
+  let rp = pipes.rF.get(key);
   if (!rp) {
     const b = {srcFactor: 'one', dstFactor: 'one-minus-src-alpha'};
     rp = device.createRenderPipeline({
@@ -409,8 +441,18 @@ function getRenderPipeline(
         targets: [{format, blend: {color: b, alpha: b}}],
       },
       primitive: {topology: 'triangle-strip'},
+      ...(depthFormat
+        ? {
+            depthStencil: {
+              format: depthFormat,
+              depthWriteEnabled: false,
+              depthCompare: 'less',
+            },
+          }
+        : {}),
+      ...(sampleCount > 1 ? {multisample: {count: sampleCount}} : {}),
     });
-    pipes.rF.set(format, rp);
+    pipes.rF.set(key, rp);
   }
   return rp;
 }
@@ -861,12 +903,21 @@ export class WebGPUSplatAccelerator implements SplatGPUAccelerator {
 
       let mode = resolveSplatRenderMode(viewer, params.eye);
       if (mode === 'webgl2') return null;
-      if (params.standalone) {
+      if (params.standalone && mode !== 'unified-webgpu') {
         if (viewer.xrSessionActive || params.eye !== 'none') return null;
         mode = 'vram-overlay';
       }
 
-      const dev = peekOrRequestWebGPUDevice();
+      const passCtx =
+        mode === 'unified-webgpu'
+          ? (viewer.getWebGPUScenePassContext?.() ?? null)
+          : null;
+      if (mode === 'unified-webgpu' && !passCtx) {
+        if (!viewer.gl) return null;
+        mode = params.standalone ? 'vram-overlay' : 'hybrid';
+      }
+
+      const dev = passCtx ? passCtx.device : peekOrRequestWebGPUDevice();
       if (!dev) return null;
 
       const st = getState(viewer);
@@ -890,6 +941,70 @@ export class WebGPUSplatAccelerator implements SplatGPUAccelerator {
       const shEff =
         params.highQualitySH && params.cameraPos && cRef.deg > 0 ? cRef.deg : 0;
 
+      const writeU = (webgpuDepthNDC = false) => {
+        writeSplatUniforms(cRef.uC, {
+          ...params,
+          splatCount: cRef.n,
+          shDegreeEffective: shEff,
+          shWordsPerSplat: cRef.w,
+          antialiased: cRef.aa,
+          webgpuDepthNDC,
+        });
+        dev.queue.writeBuffer(cRef.uB, 0, cRef.uC);
+      };
+
+      // Unified zero-readback pass directly into WebGPURenderer's shared
+      // color/MSAA attachment and scene depth buffer (`depthCompare: 'less'`).
+      if (mode === 'unified-webgpu' && passCtx) {
+        try {
+          hideViewerOverlay(st);
+          writeU(Boolean(passCtx.webgpuDepthNDC));
+          const enc = dev.createCommandEncoder();
+          encodeCompute(enc, pipes, cRef);
+          const colorAtt: Record<string, unknown> = {
+            view: passCtx.colorView,
+            loadOp: 'load',
+            storeOp: 'store',
+          };
+          if (passCtx.resolveTarget) {
+            colorAtt['resolveTarget'] = passCtx.resolveTarget;
+          }
+          const passDesc: Record<string, unknown> = {
+            colorAttachments: [colorAtt],
+          };
+          const useDepth = Boolean(passCtx.depthView && passCtx.depthFormat);
+          if (useDepth) {
+            passDesc['depthStencilAttachment'] = {
+              view: passCtx.depthView,
+              depthLoadOp: 'load',
+              depthStoreOp: 'store',
+              ...(passCtx.hasStencil
+                ? {stencilLoadOp: 'load', stencilStoreOp: 'store'}
+                : {}),
+            };
+          }
+          const rp = enc.beginRenderPass(passDesc);
+          rp.setPipeline(
+            getRenderPipeline(
+              dev,
+              pipes,
+              passCtx.colorFormat,
+              useDepth ? passCtx.depthFormat : null,
+              passCtx.sampleCount ?? 1,
+            ),
+          );
+          rp.setBindGroup(0, cRef.rB);
+          rp.drawIndirect(cRef.m, CLOUD_INDIRECT_OFFSET_BYTES);
+          rp.end();
+          dev.queue.submit([enc.finish()]);
+          passCtx.onPresent?.();
+          return 'rendered';
+        } catch {
+          if (!viewer.gl) return null;
+          mode = params.standalone ? 'vram-overlay' : 'hybrid';
+        }
+      }
+
       let overlayCtx: WebGPUCanvasContextLike | null = null;
       if (mode === 'vram-overlay') {
         overlayCtx = ensureOverlay(
@@ -904,17 +1019,6 @@ export class WebGPUSplatAccelerator implements SplatGPUAccelerator {
           mode = 'hybrid';
         }
       }
-
-      const writeU = () => {
-        writeSplatUniforms(cRef.uC, {
-          ...params,
-          splatCount: cRef.n,
-          shDegreeEffective: shEff,
-          shWordsPerSplat: cRef.w,
-          antialiased: cRef.aa,
-        });
-        dev.queue.writeBuffer(cRef.uB, 0, cRef.uC);
-      };
 
       if (mode === 'vram-overlay' && overlayCtx) {
         try {
@@ -1149,14 +1253,19 @@ export class StandaloneWebGPUSplatLoader {
       projection?: Float32Array,
     ): void => {
       const gl = viewer.gl;
+      const isUnifiedWebGPU =
+        viewer.backendType === 'webgpu' &&
+        typeof viewer.getWebGPUScenePassContext === 'function';
       const accel = getWebGPUSplatAccelerator();
       accel.beginFrame(viewer);
-      if (!gl || entries.size === 0) {
+      if ((!gl && !isUnifiedWebGPU) || entries.size === 0) {
         accel.endFrame(viewer);
         return;
       }
-      const widthPx = viewport?.[2] ?? gl.drawingBufferWidth;
-      const heightPx = viewport?.[3] ?? gl.drawingBufferHeight;
+      const widthPx =
+        viewport?.[2] ?? gl?.drawingBufferWidth ?? viewer.canvas?.width ?? 300;
+      const heightPx =
+        viewport?.[3] ?? gl?.drawingBufferHeight ?? viewer.canvas?.height ?? 150;
       const proj = projection ?? viewer.projMatrix;
       const focalY = (Math.abs(proj?.[5] ?? 1.7) * heightPx) / 2;
       const focalX = proj?.[0] ? (Math.abs(proj[0]) * widthPx) / 2 : focalY;

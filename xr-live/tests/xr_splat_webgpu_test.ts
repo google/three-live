@@ -1921,6 +1921,160 @@ async function main() {
     }
   });
 
+  await test('Unified WebGPURenderer mode shares GPUDevice & depth buffer with zero mapAsync and zero overlay canvas', () => {
+    const dom = installFakeDOM();
+    try {
+      resetWebGPUDevice();
+      let mapAsyncCalls = 0;
+      const renderPipelines: Array<Record<string, unknown>> = [];
+      const renderPasses: Array<Record<string, unknown>> = [];
+      let drawIndirectCalls = 0;
+      const writtenUniforms: Uint32Array[] = [];
+
+      const sharedDevice = {
+        queue: {
+          writeBuffer(
+            _buf: unknown,
+            _off: number,
+            data: ArrayBufferView | ArrayBuffer,
+          ) {
+            const bytes =
+              data instanceof ArrayBuffer
+                ? new Uint8Array(data)
+                : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+            if (bytes.byteLength === 304) {
+              writtenUniforms.push(new Uint32Array(bytes.slice().buffer));
+            }
+          },
+          submit() {},
+        },
+        createBuffer: () => ({
+          getMappedRange: () => new ArrayBuffer(16),
+          mapAsync: async () => {
+            mapAsyncCalls++;
+          },
+          unmap() {},
+          destroy() {},
+        }),
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createComputePipeline: () => ({}),
+        createRenderPipeline(desc: Record<string, unknown>) {
+          renderPipelines.push(desc);
+          return {desc};
+        },
+        createBindGroup: () => ({}),
+        createCommandEncoder: () => ({
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          }),
+          beginRenderPass(desc: Record<string, unknown>) {
+            renderPasses.push(desc);
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              draw() {},
+              drawIndirect() {
+                drawIndirectCalls++;
+              },
+              end() {},
+            };
+          },
+          copyBufferToBuffer() {},
+          finish: () => ({}),
+        }),
+      };
+
+      const colorView = {id: 'msaa-color'};
+      const resolveTarget = {id: 'swapchain-color'};
+      const depthView = {id: 'scene-depth'};
+      const pbrMesh = {visible: true, primitives: [{}]};
+      const splatMesh = {
+        visible: true,
+        extras: {xr: {splatUrl: 'cloud.spz'}},
+        transform: mat4Create(),
+      };
+      const viewer = {
+        gl: null,
+        canvas: {width: 640, height: 480} as unknown as HTMLCanvasElement,
+        backendType: 'webgpu' as const,
+        meshes: [pbrMesh, splatMesh],
+        container: {getAttribute: () => null},
+        getWebGPUScenePassContext: () => ({
+          device: sharedDevice,
+          colorView,
+          resolveTarget,
+          colorFormat: 'bgra8unorm',
+          depthView,
+          depthFormat: 'depth24plus',
+          hasStencil: false,
+          sampleCount: 4,
+          webgpuDepthNDC: true,
+        }),
+      };
+
+      assert.equal(resolveSplatRenderMode(viewer, 'none'), 'unified-webgpu');
+      assert.equal(
+        resolveSplatRenderMode({...viewer, backendType: 'webgl2'}, 'none'),
+        'hybrid',
+      );
+
+      const data = makeCloud(8, 0);
+      const vp = perspectiveVP(4);
+      const accel = getWebGPUSplatAccelerator();
+      accel.beginFrame(viewer);
+      const res = accel.drawCloud({
+        viewer,
+        mesh: splatMesh,
+        data,
+        vp,
+        mvp: vp,
+        model: mat4Create(),
+        modelView: mat4Create(),
+        cameraPos: [0, 0, 4],
+        focalX: 500,
+        focalY: 500,
+        viewportWidth: 640,
+        viewportHeight: 480,
+        highQualitySH: false,
+        eye: 'none',
+      });
+      accel.endFrame(viewer);
+
+      assert.equal(res, 'rendered');
+      assert.equal(mapAsyncCalls, 0, 'zero mapAsync readbacks in unified WebGPU mode');
+      assert.equal(dom.createdCanvases.length, 0, 'zero overlay canvases created');
+      assert.equal(drawIndirectCalls, 1, 'drawIndirect executed on shared WebGPU device');
+      assert.equal(renderPipelines.length, 1);
+      assert.deepEqual(renderPipelines[0]['depthStencil'], {
+        format: 'depth24plus',
+        depthWriteEnabled: false,
+        depthCompare: 'less',
+      });
+      assert.deepEqual(renderPipelines[0]['multisample'], {count: 4});
+      assert.equal(renderPasses.length, 1);
+      const colorAtts = renderPasses[0]['colorAttachments'] as Array<Record<string, unknown>>;
+      assert.equal(colorAtts[0]['view'], colorView);
+      assert.equal(colorAtts[0]['resolveTarget'], resolveTarget);
+      assert.equal(colorAtts[0]['loadOp'], 'load');
+      const depthAtt = renderPasses[0]['depthStencilAttachment'] as Record<string, unknown>;
+      assert.equal(depthAtt['view'], depthView);
+      assert.equal(depthAtt['depthLoadOp'], 'load');
+      assert.equal(depthAtt['depthStoreOp'], 'store');
+      assert.equal(writtenUniforms.at(-1)?.[75], 1, 'webgpuDepthNDC flag set in SplatUniforms');
+
+      accel.disposeCloud(data);
+      accel.disposeViewer(viewer);
+    } finally {
+      resetWebGPUDevice();
+      dom.restore();
+    }
+  });
+
   console.log(`\nWebGPU splat tests: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 }
