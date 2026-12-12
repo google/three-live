@@ -179,6 +179,62 @@ async function run(): Promise<void> {
       }
     }
 
+    // 2b. Re-entrant requestRender() / start() inside plugin.onUpdate() must NEVER fork duplicate RAF chains or clobber dt
+    {
+      let requestAgain = true;
+      const seenDts: number[] = [];
+      const reentrantPlugin = {
+        name: '__test_reentrant_request_render__',
+        onUpdate: (v: any, dt: number) => {
+          seenDts.push(dt);
+          if (requestAgain) {
+            v.requestRender?.();
+            v.start?.();
+          }
+        },
+        needsContinuousFrame: () => requestAgain,
+      };
+      registerPlugin(reentrantPlugin);
+      try {
+        const view = new ThreeJsView(makeMockContainer({}), makeMockCanvas());
+        await view.loadGLB(glb);
+        view.setAutoRotate(true);
+        (view as any).autoRotateDelay = 0;
+        view.jumpCameraToGoal();
+        const rotBefore = view.turntableRotation;
+        seenDts.length = 0;
+        view.start();
+        let maxQueued = rafQueue.size;
+        let maxExecuted = 0;
+        let ts = 2000;
+        for (let i = 0; i < 10; i++) {
+          ts += 16;
+          const ran = flushRaf(ts);
+          if (ran > maxExecuted) maxExecuted = ran;
+          if (rafQueue.size > maxQueued) maxQueued = rafQueue.size;
+        }
+        assert(maxExecuted === 1, `at most 1 RAF executes per frame under re-entrant requestRender (got ${maxExecuted})`);
+        assert(maxQueued === 1, `at most 1 RAF queued per frame under re-entrant requestRender (got ${maxQueued})`);
+        assert(
+          seenDts.slice(1).every((d) => approx(d, 0.016, 1e-3)),
+          `frame dt stays positive & accurate without lastFrameTime clobber (got ${seenDts.slice(1).map((d) => d.toFixed(4)).join(',')})`,
+        );
+        assert(
+          view.turntableRotation > rotBefore,
+          `auto-rotate advances smoothly (before=${rotBefore.toFixed(4)}, after=${view.turntableRotation.toFixed(4)})`,
+        );
+        requestAgain = false;
+        view.setAutoRotate(false);
+        flushRaf(ts + 16);
+        assert(view.isIdle() && rafQueue.size === 0, 'settles cleanly to 0 queued RAFs with no orphaned loops');
+        view.dispose();
+      } finally {
+        const list = getSharedRegistry().plugins;
+        const idx = list.findIndex((p) => p.name === '__test_reentrant_request_render__');
+        if (idx !== -1) list.splice(idx, 1);
+      }
+    }
+
     // 3. Adaptive Dynamic DPR steps down under heavy load and restores crisp DPR on settle
     {
       const view = new ThreeJsView(makeMockContainer({}), makeMockCanvas(), {maxDpr: 2});

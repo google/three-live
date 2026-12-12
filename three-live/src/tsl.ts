@@ -176,7 +176,12 @@ export const tslPlugin: ThreeLivePlugin & {
     for (const m of state.materials) {
       m.timeUniform.value = state.elapsedSec;
     }
-    viewer.requestRender?.();
+  },
+  // tslint:disable-next-line:no-any Dynamic viewer instance
+  needsContinuousFrame(viewer: any): boolean {
+    return Boolean(
+      viewer && typeof viewer === 'object' && viewerTslStates.get(viewer)?.hasAnimated,
+    );
   },
   // tslint:disable-next-line:no-any Dynamic viewer instance
   onClearScene(viewer: any): void {
