@@ -1058,6 +1058,12 @@ assert(
     (wallHung.boundingBox?.min.y ?? 0) >= 0.115,
     `Wall-hung toilet floats cleanly above floorClearance (min.y=${wallHung.boundingBox?.min.y?.toFixed(3)})`,
   );
+  const tankless = new Interior.ToiletGeometry({mount: 'floor', tank: 'tankless', comfortHeight: true});
+  tankless.computeBoundingBox();
+  assert(
+    (tankless.boundingBox?.min.y ?? 1) <= 0.002 && (tankless.boundingBox?.max.y ?? 1) <= 0.465,
+    `Tankless toilet is a sleek floor-to-rim monobody with no rear box (y=${tankless.boundingBox?.min.y?.toFixed(3)}..${tankless.boundingBox?.max.y?.toFixed(3)})`,
+  );
 
   // Interactive toilet lid rig
   const toiletRig = Interior.createToiletGroup(

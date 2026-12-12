@@ -5733,16 +5733,20 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
               : 'lever-left');
     const roughIn = num(opts.roughIn, 0.305, 0.22, 0.42);
     const w = num(opts.width, 0.38, 0.32, 0.50);
-    const noExposedTank = mount === 'wall-hung' || tank === 'concealed' || tank === 'flushometer';
-    const defDepth = noExposedTank
-      ? bowlShape === 'round'
-        ? 0.50
-        : 0.55
-      : tank === 'tankless'
-        ? 0.67
-        : bowlShape === 'round'
-          ? 0.65
-          : 0.71;
+    const noExposedTank =
+      mount === 'wall-hung' || tank === 'concealed' || tank === 'tankless' || tank === 'flushometer';
+    const defDepth =
+      tank === 'tankless'
+        ? bowlShape === 'round'
+          ? 0.60
+          : 0.66
+        : noExposedTank
+          ? bowlShape === 'round'
+            ? 0.50
+            : 0.55
+          : bowlShape === 'round'
+            ? 0.65
+            : 0.71;
     const d = num(opts.depth, defDepth, 0.46, 0.82);
     const defSeatH = opts.comfortHeight ? 0.45 : 0.42;
     const seatH = num(opts.seatHeight, defSeatH, 0.35, 0.52);
@@ -5750,22 +5754,24 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const defTankH = tank === 'one-piece' ? seatH + 0.24 : 0.78;
     const tankH = num(opts.tankHeight, defTankH, seatH + 0.16, 0.98);
     const maxTankForRoughIn = Math.max(0.14, roughIn - 0.095);
-    const defTankD = noExposedTank ? 0.06 : tank === 'tankless' ? 0.15 : Math.min(0.20, maxTankForRoughIn);
-    const tankD = num(opts.tankDepth, defTankD, 0.04, 0.26);
+    const defTankD = noExposedTank ? 0 : Math.min(0.20, maxTankForRoughIn);
+    const tankD = num(opts.tankDepth, defTankD, 0, 0.26);
     const lidAngleDeg = lidParts ? 0 : num(opts.lidAngleDeg, 0, 0, 95);
-    const segs = intNum(opts.segments, 24, 12, MAX_SEGS);
+    const segs = intNum(opts.segments, 36, 12, MAX_SEGS);
 
     const zWall = -d * 0.5 - (mount === 'wall-hung' || tank === 'concealed' ? 0.002 : 0.02);
     const wallGap =
       mount === 'wall-hung' || tank === 'concealed'
         ? 0.002
-        : Math.max(0.01, roughIn - (tankD + 0.085));
+        : tank === 'tankless'
+          ? 0.02
+          : Math.max(0.01, roughIn - (tankD + 0.085));
     const zBack = zWall + wallGap;
-    const zTankFront = noExposedTank ? zBack + 0.04 : zBack + tankD;
-    const bowlLen = Math.max(0.36, d - (zTankFront - zBack));
-    const bowlCz = zTankFront + bowlLen * 0.48;
-    const bowlRx = w * 0.48;
-    const bowlRz = bowlLen * 0.52;
+    const zTankFront = noExposedTank ? zBack : zBack + tankD;
+    const bowlLen = noExposedTank ? d : Math.max(0.36, d - (zTankFront - zBack));
+    const bowlCz = noExposedTank ? zBack + d * 0.5 : zTankFront + bowlLen * 0.48;
+    const bowlRx = w * 0.49;
+    const bowlRz = noExposedTank ? d * 0.5 : bowlLen * 0.52;
 
     const makeBowlPlan = (cx: number, cz: number, rx: number, rz: number) => {
       if (style === 'square-modern') {
@@ -5777,7 +5783,14 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       return makePlanLoop(cx, cz, rx, rz, 0, segs);
     };
 
-    // 1. Lower shroud / base
+    const isSeamlessMonobody =
+      mount === 'wall-hung' ||
+      tank === 'tankless' ||
+      (mount === 'floor' && tank === 'concealed') ||
+      style === 'skirted' ||
+      style === 'square-modern';
+
+    // 1. Lower shroud / body
     if (mount === 'wall-hung') {
       // Cantilevered wall-hung shroud floating cleanly above `floorClear`
       const sZ0 = zBack;
@@ -5786,8 +5799,8 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const sRz = (sZ1 - sZ0) * 0.5;
       const sBot = makeBowlPlan(0, sCz - sRz * 0.14, bowlRx * 0.72, sRz * 0.74);
       const sTop = makeBowlPlan(0, sCz, bowlRx, sRz);
-      const sInTop = makeBowlPlan(0, bowlCz, bowlRx * 0.76, bowlRz * 0.76);
-      const sInBot = makeBowlPlan(0, bowlCz, bowlRx * 0.34, bowlRz * 0.36);
+      const sInTop = makeBowlPlan(0, bowlCz + bowlRz * 0.06, bowlRx * 0.74, bowlRz * 0.72);
+      const sInBot = makeBowlPlan(0, bowlCz + bowlRz * 0.06, bowlRx * 0.34, bowlRz * 0.34);
       bodyParts.push({
         buf: rawHollowBasin(sBot, sTop, sInTop, sInBot, floorClear, seatH - 0.14, seatH - 0.022, 0, bowlCz),
         slot: 'ceramic',
@@ -5797,19 +5810,27 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         buf: rawBox(-bowlRx * 0.85, bowlRx * 0.85, floorClear + 0.02, seatH - 0.026, zWall, zBack + 0.012),
         slot: 'ceramic',
       });
+    } else if (isSeamlessMonobody) {
+      // Single continuous floor-to-rim monobody oval / D-shape / square-modern cylinder
+      // (used for tankless smart toilets, back-to-wall concealed toilets & skirted one-piece bodies).
+      const sBot = makeBowlPlan(0, bowlCz - bowlRz * 0.02, bowlRx * 0.91, bowlRz * 0.93);
+      const sTop = makeBowlPlan(0, bowlCz, bowlRx, bowlRz);
+      const innerCz = bowlCz + (noExposedTank ? bowlRz * 0.08 : 0);
+      const innerRz = bowlRz * (noExposedTank ? 0.68 : 0.76);
+      const sInTop = makeBowlPlan(0, innerCz, bowlRx * 0.74, innerRz);
+      const sInBot = makeBowlPlan(0, innerCz, bowlRx * 0.34, innerRz * 0.48);
+      bodyParts.push({
+        buf: rawHollowBasin(sBot, sTop, sInTop, sInBot, 0, seatH - 0.15, seatH - 0.022, 0, bowlCz),
+        slot: 'ceramic',
+      });
     } else {
-      const baseZ0 = style === 'skirted' || style === 'square-modern' || tank === 'tankless' || tank === 'concealed'
-        ? zBack + 0.008
-        : zTankFront - 0.04;
-      const baseZ1 = style === 'skirted' || style === 'square-modern' || tank === 'tankless'
-        ? bowlCz + bowlRz * 0.80
-        : bowlCz + bowlRz * 0.45;
-      const baseRx = style === 'skirted' || style === 'square-modern' || tank === 'tankless'
-        ? bowlRx * 0.95
-        : bowlRx * 0.66;
+      // Classic two-piece recessed pedestal + flared bowl
+      const baseZ0 = zTankFront - 0.04;
+      const baseZ1 = bowlCz + bowlRz * 0.45;
+      const baseRx = bowlRx * 0.66;
       const baseCz = (baseZ0 + baseZ1) * 0.5;
       const baseRz = (baseZ1 - baseZ0) * 0.5;
-      const baseCr = style === 'square-modern' ? Math.min(baseRx, baseRz) * 0.2 : Math.min(baseRx, baseRz) * 0.65;
+      const baseCr = Math.min(baseRx, baseRz) * 0.65;
       const baseBot = makePlanLoop(0, baseCz, baseRx, baseRz, baseCr, segs);
       const baseTop = makePlanLoop(0, baseCz, baseRx * 0.94, baseRz * 0.94, baseCr * 0.9, segs);
       const baseIn = makePlanLoop(0, baseCz, baseRx * 0.4, baseRz * 0.4, baseCr * 0.4, segs);
@@ -5829,18 +5850,21 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }
 
     // 2. Separate toilet seat ring + hinged lid (`'toilet_seat'` slot)
-    const seatO = makeBowlPlan(0, bowlCz, bowlRx * 0.98, bowlRz * 0.98);
-    const seatI = makeBowlPlan(0, bowlCz, bowlRx * 0.68, bowlRz * 0.70);
+    const seatScale = noExposedTank ? 0.99 : 0.98;
+    const seatInCz = bowlCz + (noExposedTank ? bowlRz * 0.08 : 0);
+    const seatInRz = bowlRz * (noExposedTank ? 0.64 : 0.70);
+    const seatO = makeBowlPlan(0, bowlCz, bowlRx * seatScale, bowlRz * seatScale);
+    const seatI = makeBowlPlan(0, seatInCz, bowlRx * 0.68, seatInRz);
     bodyParts.push({
       buf: rawHollowBasin(seatO, seatO, seatI, seatI, seatH - 0.020, seatH - 0.012, seatH - 0.008, 0, bowlCz),
       slot: 'toilet_seat',
     });
 
     const hingeY = seatH - 0.006;
-    const hingeZ = bowlCz - bowlRz * 0.88;
-    const lidO = makeBowlPlan(0, bowlCz, bowlRx * 0.98, bowlRz * 0.98);
+    const hingeZ = bowlCz - bowlRz * 0.84;
+    const lidO = makeBowlPlan(0, bowlCz, bowlRx * seatScale, bowlRz * seatScale);
     const lidI = makeBowlPlan(0, bowlCz, 0.02, 0.02);
-    const lidBuf = rawHollowBasin(lidO, lidO, lidI, lidI, seatH - 0.007, seatH - 0.001, seatH + 0.004, 0, bowlCz);
+    const lidBuf = rawHollowBasin(lidO, lidO, lidI, lidI, seatH - 0.007, seatH - 0.001, seatH + 0.005, 0, bowlCz);
     if (lidParts) {
       translateBuf(lidBuf, 0, -hingeY, -hingeZ);
       lidParts.push({buf: lidBuf, slot: 'toilet_seat'});
@@ -5851,10 +5875,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       bodyParts.push({buf: lidBuf, slot: 'toilet_seat'});
     }
 
-    // 3. Tank / Smart Cowl / Flushometer
+    // 3. Tank / Flushometer (tankless & concealed monobodies have no exposed rear box)
     const tankW = w * (style === 'square-modern' ? 0.96 : 1.02);
     if (mount === 'floor' && (tank === 'two-piece' || tank === 'one-piece')) {
-      const yTank0 = tank === 'one-piece' ? 0.01 : seatH - 0.03;
+      const yTank0 = tank === 'one-piece' ? 0.005 : seatH - 0.03;
       bodyParts.push({
         buf: rawBox(-tankW * 0.5, tankW * 0.5, yTank0, tankH - 0.025, zBack, zTankFront),
         slot: 'ceramic',
@@ -5863,22 +5887,6 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       bodyParts.push({
         buf: rawBox(-tankW * 0.5 - lidOver, tankW * 0.5 + lidOver, tankH - 0.024, tankH, zBack - lidOver * 0.8, zTankFront + lidOver * 0.8),
         slot: 'ceramic',
-      });
-    } else if (mount === 'floor' && tank === 'tankless') {
-      // Sleek low-profile smart / bidet monobody rear cowl (no upright tank)
-      const cowlH = seatH + 0.11;
-      bodyParts.push({
-        buf: rawBox(-w * 0.46, w * 0.46, seatH - 0.022, cowlH - 0.014, zBack, zTankFront + 0.04),
-        slot: 'ceramic',
-      });
-      bodyParts.push({
-        buf: rawBox(-w * 0.44, w * 0.44, cowlH - 0.013, cowlH, zBack + 0.006, zTankFront + 0.032),
-        slot: 'toilet_seat',
-      });
-      // Subtle metallic side bidet control bar
-      bodyParts.push({
-        buf: rawBox(w * 0.462, w * 0.478, seatH + 0.02, seatH + 0.05, zTankFront - 0.04, zTankFront + 0.08),
-        slot: 'metal',
       });
     } else if (mount === 'floor' && tank === 'flushometer') {
       // Commercial chrome exposed flushometer valve & vacuum breaker
@@ -5903,7 +5911,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           buf: rawCylinder(sgn > 0 ? 0.036 : -0.116, seatH + 0.365, pz, 0.009, 0.009, 0.08, 10, 'x'),
           slot: 'metal',
         });
-      } else {
+      } else if (!noExposedTank) {
         const sgn = flush === 'lever-left' ? -1 : 1;
         const lx = sgn * (tankW * 0.5 - 0.05);
         const ly = tankH - 0.075;
@@ -5912,7 +5920,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const armX1 = sgn < 0 ? lx + 0.006 : lx + 0.042;
         bodyParts.push({buf: rawBox(armX0, armX1, ly - 0.006, ly + 0.006, zTankFront + 0.019, zTankFront + 0.027), slot: 'metal'});
       }
-    } else if (flush === 'top-dual-button') {
+    } else if (flush === 'top-dual-button' && !noExposedTank) {
       const bz = (zBack + zTankFront) * 0.5;
       bodyParts.push({buf: rawCylinder(0, tankH + 0.0005, bz, 0.026, 0.026, 0.006, 16, 'y'), slot: 'metal'});
       bodyParts.push({buf: rawBox(-0.018, -0.002, tankH + 0.007, tankH + 0.012, bz - 0.012, bz + 0.012), slot: 'metal'});
@@ -5937,8 +5945,12 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       if (mount === 'wall-hung' || tank === 'concealed') {
         bodyParts.push({buf: rawBox(-0.07, 0.07, plateH - 0.05, plateH + 0.05, zWall + 0.001, zWall + 0.010), slot: 'metal'});
         bodyParts.push({buf: rawBox(-0.03, 0.03, plateH - 0.015, plateH + 0.015, zWall + 0.011, zWall + 0.014), slot: 'emissive'});
-      } else {
-        bodyParts.push({buf: rawBox(-0.025, 0.025, seatH + 0.085, seatH + 0.105, zTankFront + 0.041, zTankFront + 0.047), slot: 'metal'});
+      } else if (tank === 'tankless') {
+        // Subtle recessed flush micro-button integrated on the upper-right rim side
+        bodyParts.push({
+          buf: rawCylinder(bowlRx * 0.96, seatH - 0.045, bowlCz - bowlRz * 0.25, 0.011, 0.011, 0.008, 12, 'x'),
+          slot: 'metal',
+        });
       }
     }
 
