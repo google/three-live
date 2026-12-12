@@ -168,6 +168,7 @@ import {
   registerPlugin,
   type ThreeLivePlugin,
 } from './plugin';
+import {StudioContactShadow} from './contact-shadow';
 import {ThreePostProcessingController} from './postprocessing';
 import type {RendererBounds, WebSceneRenderer} from './renderer-adapter';
 import {resolveSectionPlane} from './section-plane';
@@ -477,6 +478,7 @@ export class ThreeJsView implements WebSceneRenderer {
   } | null = null;
   private clippingPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
   private clippingActive = false;
+  private readonly contactShadow = new StudioContactShadow();
   private readonly postProcessing = new ThreePostProcessingController();
   private overrideSectionPlane: {
     normal: readonly [number, number, number];
@@ -578,6 +580,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.toneMappingMode = normalizeToneMapping(opts.toneMapping ?? 'neutral');
     this.shadowIntensity = opts.shadowIntensity ?? 0;
     this.shadowSoftness = opts.shadowSoftness ?? 1;
+    this.contactShadow.setParams(this.shadowIntensity, this.shadowSoftness);
     this.autoRotate = Boolean(opts.autoRotate);
     this.autoRotateSpeed = opts.autoRotateSpeed ?? Math.PI / 6;
     this.autoRotateDelay = opts.autoRotateDelay ?? 3000;
@@ -1217,6 +1220,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.selfTaggedFixtureEntries = [];
     this.hasSceneLights = false;
     this.selectedMeshNames.clear();
+    this.contactShadow.invalidate();
     this.postProcessing.clearScene();
 
     for (const rec of this.syntheticMeshMap.values()) {
@@ -1940,6 +1944,16 @@ export class ThreeJsView implements WebSceneRenderer {
           this.daylightSkyDome.position.copy(renderCam.position);
         }
         this.renderer.render(this.scene, renderCam);
+        this.contactShadow.render(
+          this.renderer,
+          renderCam,
+          this.scene,
+          this.modelRoot,
+          this.bounds,
+          this.meshObjects.length > 0,
+          Boolean(xrOverride?.isAR),
+          Boolean(this.mixer && this.playingAnimation),
+        );
         this.postProcessing.renderOutlines(
           this,
           this.renderer,
@@ -2303,6 +2317,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.disposeMeterPbos();
     this.meterTarget?.dispose();
     this.meterTarget = null;
+    this.contactShadow.dispose();
     this.postProcessing.dispose();
     this.pmremGenerator?.dispose();
     for (const plugin of getRegisteredPlugins()) {
@@ -2832,6 +2847,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const node = this.resolveSceneNode(target);
     if (!node) return false;
     node.visible = Boolean(visible);
+    this.invalidateShadowMap();
     this.render();
     return true;
   }
@@ -2870,6 +2886,7 @@ export class ThreeJsView implements WebSceneRenderer {
       );
     }
     node.updateMatrixWorld(true);
+    this.invalidateShadowMap();
     this.render();
     return true;
   }
@@ -2914,6 +2931,7 @@ export class ThreeJsView implements WebSceneRenderer {
       const localMat = invParent.multiply(worldMat);
       localMat.decompose(node.position, node.quaternion, node.scale);
       node.updateMatrixWorld(true);
+      this.invalidateShadowMap();
       this.render();
       return true;
     }
@@ -3185,11 +3203,17 @@ export class ThreeJsView implements WebSceneRenderer {
 
   // ---- Mobility, Shadow-Map Caching & Optional three-mesh-bvh ----
 
-  /** Marks cached static shadow maps dirty so the next render refreshes them. */
+  /** Marks cached static shadow maps and studio contact shadows dirty so the next render refreshes them. */
   public invalidateShadowMap(): void {
     if (this.renderer?.shadowMap) {
       this.renderer.shadowMap.needsUpdate = true;
     }
+    this.contactShadow.invalidate();
+  }
+
+  /** Number of baked studio contact shadow GPU passes performed so far. */
+  public getContactShadowBakeCount(): number {
+    return this.contactShadow.totalBakeCount;
   }
 
   /** Returns the resolved `'static' | 'dynamic'` mobility for a loaded mesh. */
@@ -3812,7 +3836,10 @@ export class ThreeJsView implements WebSceneRenderer {
       m.castShadow = enabled;
       m.receiveShadow = enabled;
     }
-    this.invalidateShadowMap();
+    this.contactShadow.setParams(this.shadowIntensity, this.shadowSoftness);
+    if (this.renderer?.shadowMap) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     this.requestRender();
   }
 
