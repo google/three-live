@@ -1,0 +1,114 @@
+[
+  {
+    "id": "M2",
+    "category": "mechanical",
+    "title": "Crank-Slider Mechanism with Closed-Form Kinematics",
+    "fixture": "evals/fixtures/m2_crank_slider.js",
+    "prompt": "Build a crank-slider mechanism with bearing, shaft, crank arm, connecting rod, guided piston slider, closed-form kinematic animation, explode offsets, and mm dimension callout.",
+    "expectedNodes": [
+      "M2_BasePlate",
+      "M2_MainBearing",
+      "M2_CrankShaft",
+      "M2_CrankArm",
+      "M2_ConnectingRod",
+      "M2_PistonSlider",
+      "M2_GuideRail"
+    ]
+  },
+  {
+    "id": "I1",
+    "category": "industrial",
+    "title": "Pump and Valve Process Skid",
+    "fixture": "evals/fixtures/i1_pump_skid.js",
+    "prompt": "Build a pump and valve skid with StorageTankGeometry, CentrifugalPumpGeometry, PipeRunGeometry suction/discharge loop, interactive ValveGeometry, and flow-direction arrow.",
+    "expectedNodes": [
+      "I1_SkidBase",
+      "I1_ProcessTank",
+      "I1_CentrifugalPump",
+      "I1_SuctionLine",
+      "I1_DischargeLoop",
+      "I1_IsolationValve",
+      "I1_FlowDirectionArrow"
+    ]
+  },
+  {
+    "id": "I2",
+    "category": "industrial",
+    "title": "Conveyor and URDF Robot Pick-and-Place Cell",
+    "fixture": "evals/fixtures/i2_conveyor_cell.js",
+    "prompt": "Build a conveyor pick-and-place cell with ConveyorGeometry, interactive SafetyBarrierGeometry, PalletRackGeometry, host-resolved URDF robot asset placeholder, and animated tote.",
+    "expectedNodes": [
+      "I2_MainConveyor",
+      "I2_SafetyGuard",
+      "I2_BufferRack",
+      "I2_RobotArm_URDF",
+      "I2_MovingTote"
+    ]
+  },
+  {
+    "id": "S1",
+    "category": "science",
+    "title": "Protein Backbone with Confirmed HETATM Ligand",
+    "fixture": "evals/fixtures/s1_protein_ligand.js",
+    "prompt": "Build a protein ribbon and confirmed HETATM ligand molecule on separate layers with Angstrom bond dimension callout and trajectory animation.",
+    "expectedNodes": [
+      "S1_ProteinRibbon",
+      "S1_HetatmLigand"
+    ]
+  },
+  {
+    "id": "S2",
+    "category": "science",
+    "title": "Scalar Isosurface and Vector Field with Streamlines",
+    "fixture": "evals/fixtures/s2_scalar_vector_field.js",
+    "prompt": "Build a scalar field isosurface with colormap metadata, 3D vector field arrows, dipole streamlines, and Axes3DGeometry.",
+    "expectedNodes": [
+      "S2_ScalarIsosurface",
+      "S2_VectorField",
+      "S2_Streamlines",
+      "S2_Axes3D"
+    ]
+  },
+  {
+    "id": "E1",
+    "category": "electronics",
+    "title": "tscircuit MCU Board in Parametric Enclosure",
+    "fixture": "evals/fixtures/e1_pcb_enclosure.js",
+    "prompt": "Build a parametric Electronics enclosure with standoffs, GPIO pin header, heatsink, host-resolved tscircuit MCU board placeholder, copper-layer/net extras, and explode offsets.",
+    "expectedNodes": [
+      "E1_EnclosureBase",
+      "E1_Standoff_0",
+      "E1_TscircuitBoard",
+      "E1_GpioHeader_J1",
+      "E1_McuHeatsink"
+    ]
+  },
+  {
+    "id": "E2",
+    "category": "electronics",
+    "title": "Breadboard Teaching Circuit with Assembly Animation",
+    "fixture": "evals/fixtures/e2_breadboard_circuit.js",
+    "prompt": "Build a breadboard teaching circuit with DIP-8 IC, resistor, colored jumper wires, pin labels, and step-by-step assembly animation.",
+    "expectedNodes": [
+      "E2_Breadboard",
+      "E2_TimerIC_U1",
+      "E2_Resistor_R1",
+      "E2_Jumper_VCC",
+      "E2_Jumper_GND"
+    ]
+  },
+  {
+    "id": "N2",
+    "category": "interior",
+    "title": "Bathroom and Dressing Suite with Cove Lighting",
+    "fixture": "evals/fixtures/n2_bathroom_dressing.js",
+    "prompt": "Build a bathroom and dressing area with TubGeometry, ShowerEnclosureGeometry, ToiletGeometry, interactive createVanityGroup with finish variants, ClosetSystemGeometry, emissive cove light strip, and named bookmarks.",
+    "expectedNodes": [
+      "N2_SoakingTub",
+      "N2_WalkInShower",
+      "N2_Toilet",
+      "N2_DressingWardrobe",
+      "N2_CoveLightStrip"
+    ]
+  }
+]

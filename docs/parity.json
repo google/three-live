@@ -3874,6 +3874,25 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/RuntimeBatchN10Test.kt"
         }
       }
+    },
+    {
+      "id": "feature:domain-fixtures-n11",
+      "category": "runtime",
+      "name": "Remaining domain vertical fixtures (M2, I1, I2, S1, S2, E1, E2, N2)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/domain_fixtures_n11_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DomainFixturesN11ParityTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DomainFixturesN11ParityTest.kt"
+        }
+      }
     }
   ],
   "exceptions": {
