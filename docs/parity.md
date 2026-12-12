@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (203 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (208 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 203 | 0 | 0 |
-| iOS / visionOS | 169 | 0 | 34 |
-| Android | 169 | 0 | 34 |
+| Web | 208 | 0 | 0 |
+| iOS / visionOS | 169 | 0 | 39 |
+| Android | 169 | 0 | 39 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -26,6 +26,8 @@ None — all tracked features have full cross-platform parity.
 | :--- | :--- |
 | `attr:allow-client-scripts.android` | Legacy HTML alias for capabilities="scripts"; native uses ThreeLiveCapabilities. |
 | `attr:allow-client-scripts.ios` | Legacy HTML alias for capabilities="scripts"; native uses ThreeLiveCapabilities. |
+| `attr:alt.android` | HTML ARIA label attribute for web screen readers; native Compose/View hierarchies use contentDescription. |
+| `attr:alt.ios` | HTML ARIA label attribute for web screen readers; native SwiftUI/UIKit views use accessibilityLabel. |
 | `attr:ar-modes.android` | Web AR handoff mode list (webxr/scene-viewer/quick-look); native uses platform AR directly. |
 | `attr:ar-modes.ios` | Web AR handoff mode list (webxr/scene-viewer/quick-look); native uses platform AR directly. |
 | `attr:ar-placement.android` | Web AR handoff attribute; native AR sessions control placement directly. |
@@ -48,12 +50,16 @@ None — all tracked features have full cross-platform parity.
 | `attr:poster.ios` | HTML element placeholder image while browser downloads model; native UI handles placeholders. |
 | `attr:renderer.android` | Web-only WebGL2 vs WebGPU backend selector; native uses RealityKit (iOS) and Filament (Android). |
 | `attr:renderer.ios` | Web-only WebGL2 vs WebGPU backend selector; native uses RealityKit (iOS) and Filament (Android). |
+| `attr:reveal.android` | HTML element lazy-reveal policy for browser poster/WebGL deferral; native views control lifecycle directly. |
+| `attr:reveal.ios` | HTML element lazy-reveal policy for browser poster/WebGL deferral; native views control lifecycle directly. |
 | `attr:sandbox.android` | Browser iframe/worker sandbox mode attribute; native runs inside embedded Boa VM. |
 | `attr:sandbox.ios` | Browser iframe/worker sandbox mode attribute; native runs inside embedded Boa VM. |
 | `attr:script-src.android` | HTML attribute for browser script URL fetching; native apps pass script strings directly to the compiler. |
 | `attr:script-src.ios` | HTML attribute for browser script URL fetching; native apps pass script strings directly to the compiler. |
 | `attr:section-cap-color.android` | Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md). |
 | `attr:section-cap-color.ios` | Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md). |
+| `attr:touch-action.android` | CSS touch-action gesture policy for browser page scroll coordination; native gesture recognizers handle scroll disambiguation. |
+| `attr:touch-action.ios` | CSS touch-action gesture policy for browser page scroll coordination; native gesture recognizers handle scroll disambiguation. |
 | `bundle:three-live-pathtracer.min.js.android` | Opt-in Web-only wrapper over upstream three-gpu-pathtracer; native Android uses Filament. |
 | `bundle:three-live-pathtracer.min.js.ios` | Opt-in Web-only wrapper over upstream three-gpu-pathtracer; native iOS/visionOS uses RealityKit. |
 | `bundle:three-live-r3f.min.js.android` | React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React. |
@@ -70,10 +76,14 @@ None — all tracked features have full cross-platform parity.
 | `bundle:three-live-webgpu.min.js.ios` | WebGPU browser render accelerator; native platforms use RealityKit (iOS) and Filament (Android). |
 | `bundle:xr-live-webgpu.min.js.android` | WebGPU browser Gaussian splat accelerator; native platforms use RealityKit (iOS) and Filament (Android). |
 | `bundle:xr-live-webgpu.min.js.ios` | WebGPU browser Gaussian splat accelerator; native platforms use RealityKit (iOS) and Filament (Android). |
+| `method:dismissPoster.android` | DOM poster overlay reveal helper; native apps manage placeholder views directly. |
+| `method:dismissPoster.ios` | DOM poster overlay reveal helper; native apps manage placeholder views directly. |
 | `method:loadScriptFromSrc.android` | Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler. |
 | `method:loadScriptFromSrc.ios` | Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler. |
 | `method:renderPhoto.android` | Web-only offscreen path-traced photo capture helper; native Android captures snapshots via Filament. |
 | `method:renderPhoto.ios` | Web-only offscreen path-traced photo capture helper; native iOS captures snapshots via RealityKit/ARView. |
+| `method:showPoster.android` | DOM poster overlay helper; native apps manage placeholder views directly. |
+| `method:showPoster.ios` | DOM poster overlay helper; native apps manage placeholder views directly. |
 | `method:showToast.android` | DOM toast overlay helper; native apps use platform UI notifications. |
 | `method:showToast.ios` | DOM toast overlay helper; native apps use platform UI notifications. |
 | `method:toBlob.android` | HTMLCanvasElement Blob snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS). |
