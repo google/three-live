@@ -19,7 +19,7 @@
  *    while emitting `TL111` errors on genuinely unsupported renderer methods.
  */
 
-import {encodeRgbaToPngDataUri, PNG_MAX_TEXTURE_DIM} from './png-encode';
+import {encodeRgbaToPngDataUri} from './png-encode';
 import {
   DiagnosticRawShaderMaterial,
   DiagnosticShaderMaterial,
@@ -28,29 +28,14 @@ import {
   wrapThreeNamespaceWithDiagnostics,
 } from './three-diagnostics';
 import * as RawThree from 'three';
+import {securityLimits} from './security-limits';
 
 declare const ENABLE_NATIVE_HOOKS: boolean;
-declare const SECURITY_3D_MAX_VERTICES: number;
-declare const SECURITY_3D_MAX_INDICES: number;
-declare const SECURITY_3D_MAX_MESHES: number;
-declare const SECURITY_3D_MAX_TEXTURE_DIMENSION: number;
 
-export const MAX_SANDBOX_VERTICES =
-  typeof SECURITY_3D_MAX_VERTICES !== 'undefined'
-    ? SECURITY_3D_MAX_VERTICES
-    : 100_000;
-export const MAX_SANDBOX_INDICES =
-  typeof SECURITY_3D_MAX_INDICES !== 'undefined'
-    ? SECURITY_3D_MAX_INDICES
-    : 300_000;
-export const MAX_SANDBOX_MESHES =
-  typeof SECURITY_3D_MAX_MESHES !== 'undefined'
-    ? SECURITY_3D_MAX_MESHES
-    : 1_000;
-export const MAX_SANDBOX_TEXTURE_DIM =
-  typeof SECURITY_3D_MAX_TEXTURE_DIMENSION !== 'undefined'
-    ? SECURITY_3D_MAX_TEXTURE_DIMENSION
-    : 2_048;
+export const MAX_SANDBOX_VERTICES = securityLimits.maxVertices;
+export const MAX_SANDBOX_INDICES = securityLimits.maxIndices;
+export const MAX_SANDBOX_MESHES = securityLimits.maxMeshes;
+export const MAX_SANDBOX_TEXTURE_DIM = securityLimits.maxTextureDimension;
 export const MAX_SANDBOX_INSTANCES_PER_MESH = 10_000;
 
 function nativeHooksActive(): boolean {
@@ -68,21 +53,23 @@ function getNativeHook(name: string): ((...args: any[]) => any) | null {
 }
 
 function assertVertexBudget(estVerts: number, label: string): void {
-  if (!Number.isFinite(estVerts) || estVerts < 0 || estVerts > MAX_SANDBOX_VERTICES) {
+  const maxVerts = securityLimits.maxVertices;
+  if (!Number.isFinite(estVerts) || estVerts < 0 || estVerts > maxVerts) {
     throw new Error(
-      `SecurityError: ${label} exceeds SECURITY_3D_MAX_VERTICES (${MAX_SANDBOX_VERTICES}). Estimated: ${String(estVerts)}`,
+      `SecurityError: ${label} exceeds SECURITY_3D_MAX_VERTICES (${maxVerts}). Estimated: ${String(estVerts)}`,
     );
   }
 }
 
 function assertIndexBudget(estIndices: number, label: string): void {
+  const maxIdx = securityLimits.maxIndices;
   if (
     !Number.isFinite(estIndices) ||
     estIndices < 0 ||
-    estIndices > MAX_SANDBOX_INDICES
+    estIndices > maxIdx
   ) {
     throw new Error(
-      `SecurityError: ${label} exceeds SECURITY_3D_MAX_INDICES (${MAX_SANDBOX_INDICES}). Estimated: ${String(estIndices)}`,
+      `SecurityError: ${label} exceeds SECURITY_3D_MAX_INDICES (${maxIdx}). Estimated: ${String(estIndices)}`,
     );
   }
 }
@@ -115,7 +102,8 @@ function validateAttributeArgs(array: any, itemSize: number): {
   const count = Math.floor(length / itemSize);
   // Allow index attributes up to MAX_SANDBOX_INDICES and vertex attributes up to MAX_SANDBOX_VERTICES
   // (when itemSize === 1, an attribute may hold triangle indices).
-  const cap = itemSize === 1 ? MAX_SANDBOX_INDICES : MAX_SANDBOX_VERTICES;
+  const cap =
+    itemSize === 1 ? securityLimits.maxIndices : securityLimits.maxVertices;
   if (count > cap) {
     throw new Error(
       `SecurityError: BufferAttribute count (${count}) exceeds limit (${cap}).`,
@@ -1185,11 +1173,11 @@ export class SafeDataTexture extends RawThree.DataTexture {
       !Number.isFinite(height) ||
       width < 1 ||
       height < 1 ||
-      width > MAX_SANDBOX_TEXTURE_DIM ||
-      height > MAX_SANDBOX_TEXTURE_DIM
+      width > securityLimits.maxTextureDimension ||
+      height > securityLimits.maxTextureDimension
     ) {
       throw new Error(
-        `SecurityError: DataTexture dimensions (${String(width)}x${String(height)}) exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${MAX_SANDBOX_TEXTURE_DIM}).`,
+        `SecurityError: DataTexture dimensions (${String(width)}x${String(height)}) exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${securityLimits.maxTextureDimension}).`,
       );
     }
     const w = Math.floor(width);
@@ -1255,7 +1243,13 @@ export class SafeDataTexture extends RawThree.DataTexture {
     const raw = img?.data as ArrayLike<number> | null | undefined;
     const w = Math.max(0, Math.floor(Number(img?.width ?? this.width) || 0));
     const h = Math.max(0, Math.floor(Number(img?.height ?? this.height) || 0));
-    if (!raw || !w || !h || w > MAX_SANDBOX_TEXTURE_DIM || h > MAX_SANDBOX_TEXTURE_DIM) {
+    if (
+      !raw ||
+      !w ||
+      !h ||
+      w > securityLimits.maxTextureDimension ||
+      h > securityLimits.maxTextureDimension
+    ) {
       (this as any).source = '';
       this.userData = {...this.userData, sourceUri: ''};
       return;
@@ -1339,7 +1333,7 @@ export class SafeDataTexture extends RawThree.DataTexture {
       h,
       this.flipY,
       !isSrgb,
-      PNG_MAX_TEXTURE_DIM,
+      securityLimits.maxTextureDimension,
     );
     this.avgColor = encoded.avgColor;
     (this as any).source = encoded.uri;

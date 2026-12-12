@@ -68,6 +68,136 @@ enum DiagnosticFormat {
     Json,
 }
 
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
+enum CliLimitsProfile {
+    /// Strict untrusted/mobile AR sandbox defaults (SECURITY_3D_*).
+    Strict,
+    /// Relaxed ceiling for local web-targeted scene authoring.
+    Web,
+    /// Generous ceiling for large multi-room architectural/CAD scenes.
+    Studio,
+}
+
+impl From<CliLimitsProfile> for three_live_compiler::LimitsProfile {
+    fn from(p: CliLimitsProfile) -> Self {
+        match p {
+            CliLimitsProfile::Strict => Self::Strict,
+            CliLimitsProfile::Web => Self::Web,
+            CliLimitsProfile::Studio => Self::Studio,
+        }
+    }
+}
+
+/// Operator-controlled compiler limit overrides (applied across CLI commands and MCP server).
+///
+/// Precedence: `CLI --max-*` > `THREE_LIVE_MAX_*` env > `CLI --limits-profile` >
+/// `THREE_LIVE_LIMITS_PROFILE` env > `strict`.
+#[derive(Args, Clone, Debug, Default)]
+struct LimitsArgs {
+    /// Preset quota profile [env: THREE_LIVE_LIMITS_PROFILE]
+    #[arg(long, global = true, value_enum, value_name = "PROFILE")]
+    limits_profile: Option<CliLimitsProfile>,
+
+    /// Max script execution wall time in ms [env: THREE_LIVE_MAX_EXEC_MS]
+    #[arg(long, global = true, value_name = "MS")]
+    max_exec_ms: Option<u64>,
+
+    /// Max GLB/USDZ transcode wall time in ms [env: THREE_LIVE_MAX_TRANSCODE_MS]
+    #[arg(long, global = true, value_name = "MS")]
+    max_transcode_ms: Option<u64>,
+
+    /// Max Boa loop iterations per call frame [env: THREE_LIVE_MAX_LOOP_ITERATIONS]
+    #[arg(long, global = true, value_name = "N")]
+    max_loop_iterations: Option<u64>,
+
+    /// Max JS call recursion depth [env: THREE_LIVE_MAX_RECURSION]
+    #[arg(long, global = true, value_name = "N")]
+    max_recursion: Option<usize>,
+
+    /// Max JS operand stack size in KiB slots [env: THREE_LIVE_MAX_STACK_KB]
+    #[arg(long, global = true, value_name = "KB")]
+    max_stack_kb: Option<usize>,
+
+    /// Max JS/native buffer & asset heap ceiling in MiB [env: THREE_LIVE_MAX_HEAP_MB]
+    #[arg(long, global = true, value_name = "MB")]
+    max_heap_mb: Option<usize>,
+
+    /// Max total vertices per scene [env: THREE_LIVE_MAX_VERTICES]
+    #[arg(long, global = true, value_name = "N")]
+    max_vertices: Option<usize>,
+
+    /// Max total triangle indices per scene [env: THREE_LIVE_MAX_INDICES]
+    #[arg(long, global = true, value_name = "N")]
+    max_indices: Option<usize>,
+
+    /// Max meshes per scene (nodes cap is 4x) [env: THREE_LIVE_MAX_MESHES]
+    #[arg(long, global = true, value_name = "N")]
+    max_meshes: Option<usize>,
+
+    /// Max unique textures per scene [env: THREE_LIVE_MAX_TEXTURES]
+    #[arg(long, global = true, value_name = "N")]
+    max_textures: Option<usize>,
+
+    /// Max texture width/height in pixels [env: THREE_LIVE_MAX_TEXTURE_DIM]
+    #[arg(long, global = true, value_name = "PX")]
+    max_texture_dim: Option<u32>,
+
+    /// Max input script size in KiB [env: THREE_LIVE_MAX_SCRIPT_KB]
+    #[arg(long, global = true, value_name = "KB")]
+    max_script_kb: Option<usize>,
+}
+
+impl LimitsArgs {
+    fn resolve(&self) -> Result<three_live_compiler::CompilerLimits, String> {
+        let mut lim = three_live_compiler::CompilerLimits::from_env_with_profile(
+            self.limits_profile.map(Into::into),
+        )?;
+        fn nonzero<T: PartialEq + From<u8>>(flag: &str, v: T) -> Result<T, String> {
+            if v == T::from(0) {
+                return Err(format!("{} must be >= 1", flag));
+            }
+            Ok(v)
+        }
+        if let Some(v) = self.max_exec_ms {
+            lim.execution_ceiling_ms = nonzero("--max-exec-ms", v)?;
+        }
+        if let Some(v) = self.max_transcode_ms {
+            lim.transcode_ceiling_ms = nonzero("--max-transcode-ms", v)?;
+        }
+        if let Some(v) = self.max_loop_iterations {
+            lim.loop_iteration_limit = nonzero("--max-loop-iterations", v)?;
+        }
+        if let Some(v) = self.max_recursion {
+            lim.recursion_limit = nonzero("--max-recursion", v)?;
+        }
+        if let Some(v) = self.max_stack_kb {
+            lim.stack_size_limit = nonzero("--max-stack-kb", v)?.saturating_mul(1024);
+        }
+        if let Some(v) = self.max_heap_mb {
+            lim.max_heap_bytes = nonzero("--max-heap-mb", v)?.saturating_mul(1024 * 1024);
+        }
+        if let Some(v) = self.max_vertices {
+            lim.max_vertices = nonzero("--max-vertices", v)?;
+        }
+        if let Some(v) = self.max_indices {
+            lim.max_indices = nonzero("--max-indices", v)?;
+        }
+        if let Some(v) = self.max_meshes {
+            lim.max_meshes = nonzero("--max-meshes", v)?;
+        }
+        if let Some(v) = self.max_textures {
+            lim.max_textures = nonzero("--max-textures", v)?;
+        }
+        if let Some(v) = self.max_texture_dim {
+            lim.max_texture_dimension = nonzero("--max-texture-dim", v)?;
+        }
+        if let Some(v) = self.max_script_kb {
+            lim.max_script_bytes = nonzero("--max-script-kb", v)?.saturating_mul(1024);
+        }
+        Ok(lim)
+    }
+}
+
 #[derive(Parser)]
 #[command(name = "three-live-cli")]
 #[command(about = "three-live toolkit: compile Three.js scripts and models to GLB or USDZ", long_about = None)]
@@ -76,6 +206,9 @@ struct Cli {
     /// `userData.xr.material.prompt` textures match the Web viewer.
     #[arg(long, global = true, value_name = "PACK")]
     texture_pack: Option<PathBuf>,
+
+    #[command(flatten)]
+    limits: LimitsArgs,
 
     #[command(subcommand)]
     command: Commands,
@@ -734,6 +867,11 @@ fn inspect_usdz(input: &PathBuf, data: &[u8]) {
 
 fn main() {
     let cli = Cli::parse();
+    let limits = cli.limits.resolve().unwrap_or_else(|e| {
+        eprintln!("Error in compiler limits: {}", e);
+        std::process::exit(2);
+    });
+    three_live_compiler::set_default_limits(limits);
     let pack = cli.texture_pack.as_ref().map(|p| {
         let text = fs::read_to_string(p).unwrap_or_else(|e| {
             eprintln!("Error reading --texture-pack {:?}: {}", p, e);
@@ -748,7 +886,9 @@ fn main() {
             ),
         )
     });
-    let _ = three_live_compiler::ai_texture::with_texture_pack(pack, || run(cli.command));
+    let _ = three_live_compiler::with_limits(limits, || {
+        three_live_compiler::ai_texture::with_texture_pack(pack, || run(cli.command))
+    });
 }
 
 fn run_textures(command: TextureCommands) {

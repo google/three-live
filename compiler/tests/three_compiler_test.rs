@@ -7564,3 +7564,312 @@ fn test_n5_semantic_domain_types_window_gear_cabinet() {
     assert!(json_str.contains("cab_1"));
     assert!(json_str.contains("cab_2"));
 }
+
+fn many_textures_script(count: usize) -> String {
+    format!(
+        r#"
+        const geo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+        for (let i = 0; i < {count}; i++) {{
+            const tex = new THREE.DataTexture(new Uint8Array([(i * 13) & 255, (i * 29) & 255, (i * 53) & 255, 255]), 1, 1);
+            tex.needsUpdate = true;
+            const mat = new THREE.MeshStandardMaterial({{ map: tex }});
+            const m = new THREE.Mesh(geo, mat);
+            m.position.x = i * 0.2;
+            scene.add(m);
+        }}
+        "#
+    )
+}
+
+#[test]
+fn test_compiler_limits_override_textures_loop_vertices_texdim_and_tl108() {
+    use three_live_compiler::{
+        transcode_three_to_glb, validate_scene_source, with_limits, CompilerLimits,
+    };
+
+    let tex_script = many_textures_script(18);
+    let loop_script = r#"
+        let acc = 0;
+        for (let i = 0; i < 300000; i++) { acc += i & 1; }
+        const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1 + acc * 0, 1), new THREE.MeshStandardMaterial());
+        scene.add(m);
+    "#;
+    // 320x320 plane => 103,041 vertices (> 100k) and 614,400 indices (> 300k).
+    let verts_script = r#"
+        const m = new THREE.Mesh(
+            new THREE.PlaneGeometry(1, 1, 320, 320),
+            new THREE.MeshStandardMaterial({ color: 0x88aa88 })
+        );
+        scene.add(m);
+    "#;
+    // 2100x1 DataTexture (> 2048 px default dimension, tiny memory footprint).
+    let texdim_script = r#"
+        const data = new Uint8Array(2100 * 4);
+        data[0] = 200; data[1] = 100; data[2] = 50; data[3] = 255;
+        const tex = new THREE.DataTexture(data, 2100, 1);
+        tex.needsUpdate = true;
+        scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ map: tex })));
+    "#;
+    let tiny_script = "scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));";
+
+    // 1. Strict defaults reject all four.
+    assert!(
+        transcode_three_to_glb(&tex_script).is_err(),
+        "18 unique textures must fail under strict limits"
+    );
+    let (_, strict_diags) = validate_scene_source(&tex_script, "tex.js");
+    assert!(
+        strict_diags.iter().any(|d| d.code == "TL105" && d.severity == "error"),
+        "expected TL105 error for 18 textures under strict, got: {:?}",
+        strict_diags
+    );
+    assert!(
+        transcode_three_to_glb(loop_script).is_err(),
+        "300k loop iterations must fail under strict limits"
+    );
+    assert!(
+        transcode_three_to_glb(verts_script).is_err(),
+        "103k vertices must fail under strict limits"
+    );
+    assert!(
+        transcode_three_to_glb(texdim_script).is_err(),
+        "2100px texture must fail under strict limits"
+    );
+
+    // 2. Under web profile on the SAME warm VM, all four compile to valid GLBs and emit TL108.
+    with_limits(CompilerLimits::web(), || {
+        let glb_tex =
+            transcode_three_to_glb(&tex_script).expect("18 textures must pass under web limits");
+        assert_eq!(&glb_tex[0..4], b"glTF");
+
+        let (scene_opt, web_diags) = validate_scene_source(&tex_script, "tex.js");
+        assert!(scene_opt.is_some());
+        assert!(
+            !web_diags.iter().any(|d| d.severity == "error"),
+            "unexpected errors under web limits: {:?}",
+            web_diags
+        );
+        let tl108 = web_diags
+            .iter()
+            .find(|d| d.code == "TL108" && d.severity == "warning")
+            .unwrap_or_else(|| panic!("expected TL108 warning, got: {:?}", web_diags));
+        assert!(tl108.message.contains("textures 18 > 16"), "unexpected TL108: {}", tl108.message);
+        assert!(tl108.message.contains("web"), "unexpected TL108: {}", tl108.message);
+
+        // Small scene within strict defaults emits no TL108 warning even under web profile.
+        let (_, tiny_diags) = validate_scene_source(tiny_script, "tiny.js");
+        assert!(
+            !tiny_diags.iter().any(|d| d.code == "TL108"),
+            "tiny scene should not emit TL108: {:?}",
+            tiny_diags
+        );
+
+        let glb_loop =
+            transcode_three_to_glb(loop_script).expect("300k loop must pass under web limits");
+        assert_eq!(&glb_loop[0..4], b"glTF");
+
+        let glb_verts =
+            transcode_three_to_glb(verts_script).expect("103k verts must pass under web limits");
+        assert_eq!(&glb_verts[0..4], b"glTF");
+
+        let glb_texdim =
+            transcode_three_to_glb(texdim_script).expect("2100px tex must pass under web limits");
+        assert_eq!(&glb_texdim[0..4], b"glTF");
+    });
+
+    // 3. After leaving with_limits, strict caps immediately resume on the same warm VM.
+    assert!(
+        transcode_three_to_glb(&tex_script).is_err(),
+        "18 textures must fail again after returning to strict"
+    );
+    assert!(
+        transcode_three_to_glb(loop_script).is_err(),
+        "300k loop must fail again after returning to strict"
+    );
+    assert!(
+        transcode_three_to_glb(verts_script).is_err(),
+        "103k verts must fail again after returning to strict"
+    );
+    assert!(
+        transcode_three_to_glb(texdim_script).is_err(),
+        "2100px tex must fail again after returning to strict"
+    );
+}
+
+#[test]
+fn test_compiler_limits_setter_hidden_and_locked_from_user_script() {
+    let script = r#"
+        if (typeof globalThis.__three_live_set_limits__ !== 'undefined') {
+            throw new Error('__three_live_set_limits__ leaked to user script');
+        }
+        const desc = Object.getOwnPropertyDescriptor(globalThis, '__three_live_set_limits__');
+        if (!desc || desc.writable !== false || desc.configurable !== false || desc.value !== undefined) {
+            throw new Error('__three_live_set_limits__ descriptor not locked: ' + JSON.stringify(desc));
+        }
+        try { globalThis.__three_live_set_limits__ = () => {}; } catch (_) {}
+        if (typeof globalThis.__three_live_set_limits__ !== 'undefined') {
+            throw new Error('__three_live_set_limits__ was reassigned');
+        }
+        scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+    "#;
+    let glb = three_live_compiler::transcode_three_to_glb(script)
+        .expect("hardened __three_live_set_limits__ check should pass");
+    assert_eq!(&glb[0..4], b"glTF");
+}
+
+#[test]
+fn test_compiler_limits_tightened_execution_ceiling() {
+    use three_live_compiler::{transcode_three_to_glb, with_limits, CompilerLimits};
+    let mut tight = CompilerLimits::strict();
+    tight.execution_ceiling_ms = 25;
+    tight.loop_iteration_limit = 50_000_000;
+    let err = with_limits(tight, || {
+        transcode_three_to_glb("let x = 0; while (true) { x++; }")
+            .expect_err("infinite loop must hit tightened 25 ms ceiling")
+    });
+    assert!(
+        err.contains("SECURITY_3D_EXECUTION_CEILING_MS (25 ms)"),
+        "expected tightened 25 ms ceiling error, got: {}",
+        err
+    );
+}
+
+#[test]
+fn test_ffi_always_pins_strict_limits() {
+    use std::ffi::{CStr, CString};
+    use three_live_compiler::ffi::{
+        three_live_compile, three_live_free_buffer, three_live_free_error,
+    };
+    use three_live_compiler::{set_default_limits, CompilerLimits};
+
+    struct RestoreStrict;
+    impl Drop for RestoreStrict {
+        fn drop(&mut self) {
+            set_default_limits(CompilerLimits::strict());
+        }
+    }
+    set_default_limits(CompilerLimits::studio());
+    let _restore = RestoreStrict;
+
+    let c_script = CString::new(many_textures_script(18)).unwrap();
+    let buf = unsafe { three_live_compile(c_script.as_ptr()) };
+    assert!(buf.data.is_null(), "FFI must reject >16 textures even when default limits are studio");
+    assert!(!buf.error_msg.is_null(), "FFI must return an error message");
+    let err = unsafe { CStr::from_ptr(buf.error_msg).to_string_lossy().into_owned() };
+    unsafe {
+        three_live_free_error(buf.error_msg);
+        three_live_free_buffer(buf.data, buf.capacity);
+    }
+    assert!(
+        err.contains("SECURITY_3D_MAX_TEXTURES"),
+        "expected texture quota error from FFI, got: {}",
+        err
+    );
+}
+
+#[test]
+fn test_mcp_reports_relaxed_limits_and_has_no_escalation_args() {
+    use serde_json::json;
+    use three_live_compiler::{handle_mcp_request, with_limits, CompilerLimits};
+
+    let init_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }
+    });
+    let strict_resp = handle_mcp_request(&init_req).unwrap();
+    assert!(!strict_resp["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("Operator-configured compiler limits"));
+
+    let web_resp = with_limits(CompilerLimits::web(), || handle_mcp_request(&init_req).unwrap());
+    let instr = web_resp["result"]["instructions"].as_str().unwrap();
+    assert!(
+        instr.contains("limits profile: web"),
+        "expected web profile in instructions: {}",
+        instr
+    );
+
+    // No MCP tool schema may accept limit override arguments from untrusted callers.
+    let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} });
+    let list_resp = handle_mcp_request(&list_req).unwrap();
+    let tools_json = list_resp["result"]["tools"].to_string();
+    for forbidden in ["limitsProfile", "maxVertices", "maxTextures", "maxExecMs", "maxHeapMb"] {
+        assert!(
+            !tools_json.contains(forbidden),
+            "MCP tool schema must not expose override parameter {}",
+            forbidden
+        );
+    }
+}
+
+#[cfg(feature = "cli")]
+#[test]
+fn test_cli_limits_flags_env_and_zero_rejection() {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_three-live-cli");
+    let tmp = std::env::temp_dir().join(format!("tl_limits_test_{}.js", std::process::id()));
+    std::fs::write(&tmp, many_textures_script(18)).unwrap();
+
+    // Default strict fails validation with TL105.
+    let strict_out = Command::new(bin)
+        .args(["validate", "--json"])
+        .arg(&tmp)
+        .env_remove("THREE_LIVE_LIMITS_PROFILE")
+        .env_remove("THREE_LIVE_MAX_TEXTURES")
+        .output()
+        .expect("run three-live-cli strict");
+    let strict_stdout = String::from_utf8_lossy(&strict_out.stdout);
+    assert!(
+        !strict_out.status.success() && strict_stdout.contains("TL105"),
+        "expected strict failure with TL105, status={:?}, stdout={}, stderr={}",
+        strict_out.status,
+        strict_stdout,
+        String::from_utf8_lossy(&strict_out.stderr)
+    );
+
+    // --limits-profile web succeeds and reports TL108 warning.
+    let web_out = Command::new(bin)
+        .args(["--limits-profile", "web", "validate", "--json"])
+        .arg(&tmp)
+        .output()
+        .expect("run three-live-cli --limits-profile web");
+    let web_stdout = String::from_utf8_lossy(&web_out.stdout);
+    assert!(
+        web_out.status.success() && web_stdout.contains("TL108"),
+        "expected web success with TL108, status={:?}, stdout={}, stderr={}",
+        web_out.status,
+        web_stdout,
+        String::from_utf8_lossy(&web_out.stderr)
+    );
+
+    // Granular env var THREE_LIVE_MAX_TEXTURES=20 succeeds with TL108.
+    let env_out = Command::new(bin)
+        .args(["validate", "--json"])
+        .arg(&tmp)
+        .env("THREE_LIVE_MAX_TEXTURES", "20")
+        .output()
+        .expect("run three-live-cli env override");
+    let env_stdout = String::from_utf8_lossy(&env_out.stdout);
+    assert!(
+        env_out.status.success() && env_stdout.contains("TL108"),
+        "expected env override success with TL108, status={:?}, stdout={}, stderr={}",
+        env_out.status,
+        env_stdout,
+        String::from_utf8_lossy(&env_out.stderr)
+    );
+
+    // Reject 0 with exit code 2.
+    let bad_out = Command::new(bin)
+        .args(["--max-exec-ms", "0", "validate"])
+        .arg(&tmp)
+        .output()
+        .expect("run three-live-cli --max-exec-ms 0");
+    assert_eq!(bad_out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad_out.stderr).contains("--max-exec-ms must be >= 1"));
+
+    let _ = std::fs::remove_file(&tmp);
+}

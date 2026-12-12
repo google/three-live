@@ -58,6 +58,11 @@ import {
   sceneToGLB,
   sceneToUSDZ,
 } from './three-convert';
+import {
+  configureSecurityLimits,
+  securityLimits,
+  type RuntimeSecurityLimits,
+} from './security-limits';
 import {installTslExtension} from './tsl/author';
 import {serializeTslToUsda} from './tsl/usdz';
 import {registerSimTraitSchema} from './xr-sim-schema';
@@ -71,18 +76,8 @@ export {
   type ThreeLiveHostContractV1,
 };
 
-declare const SECURITY_3D_MAX_SCRIPT_BYTES: number;
-declare const SECURITY_3D_MAX_HEAP_BYTES: number;
-
-const MAX_SCRIPT_BYTES =
-  typeof SECURITY_3D_MAX_SCRIPT_BYTES !== 'undefined'
-    ? SECURITY_3D_MAX_SCRIPT_BYTES
-    : 1048576;
-const MAX_HEAP_BYTES =
-  typeof SECURITY_3D_MAX_HEAP_BYTES !== 'undefined'
-    ? SECURITY_3D_MAX_HEAP_BYTES
-    : 16777216;
-const MAX_SANDBOX_STRING_LEN = 4 * 1024 * 1024;
+const maxSandboxStringLen = () =>
+  Math.max(4 * 1024 * 1024, Math.floor(securityLimits.maxHeapBytes / 4));
 
 /** Supported `globalThis.__three_live_host__` contract version. */
 export const HOST_CONTRACT_VERSION = 1;
@@ -113,6 +108,13 @@ let scopedPackState: ScopedPackState | null = null;
 
 // tslint:disable-next-line:no-any
 const g = globalThis as Record<string, any>;
+// Bootstrap host-only limits setter: captured by the trusted host runtime (Boa / Node)
+// before calling `installSandboxHardening()`, which deletes and permanently locks this slot
+// off `globalThis` so user scripts cannot raise their own quotas.
+g['__three_live_set_limits__'] = (overrides?: Partial<RuntimeSecurityLimits>) => {
+  assertNotInUserScript('__three_live_set_limits__');
+  configureSecurityLimits(overrides);
+};
 
 function getHost(): ThreeLiveHostContractV1 | undefined {
   return capturedHost ?? getInternalHost();
@@ -474,9 +476,9 @@ export function wrapIsolatedScript(script: string): string {
   assertNotInUserScript('ThreeEngine.wrapIsolatedScript');
   const src = String(script ?? '');
   const byteLen = new OrigTextEncoder().encode(src).byteLength;
-  if (byteLen > MAX_SCRIPT_BYTES) {
+  if (byteLen > securityLimits.maxScriptBytes) {
     throw new Error(
-      `Script length (${byteLen} bytes) exceeds SECURITY_3D_MAX_SCRIPT_BYTES (${MAX_SCRIPT_BYTES})`,
+      `Script length (${byteLen} bytes) exceeds SECURITY_3D_MAX_SCRIPT_BYTES (${securityLimits.maxScriptBytes})`,
     );
   }
   getHost()?.charge?.(byteLen);
@@ -643,9 +645,9 @@ export function compileGlbToUSDZ(
 ): Uint8Array {
   assertNotInUserScript('ThreeEngine.glbToUSDZ');
   const len = glbBytes.byteLength;
-  if (len > MAX_HEAP_BYTES) {
+  if (len > securityLimits.maxHeapBytes) {
     throw new Error(
-      `GLB input size (${len} bytes) exceeds SECURITY_3D_MAX_HEAP_BYTES (${MAX_HEAP_BYTES})`,
+      `GLB input size (${len} bytes) exceeds SECURITY_3D_MAX_HEAP_BYTES (${securityLimits.maxHeapBytes})`,
     );
   }
   const u8 =
@@ -943,6 +945,16 @@ export function installSandboxHardening(
       configurable: false,
     });
   } catch {}
+  try {
+    delete g['__three_live_set_limits__'];
+  } catch {}
+  try {
+    Object.defineProperty(g, '__three_live_set_limits__', {
+      value: undefined,
+      writable: false,
+      configurable: false,
+    });
+  } catch {}
 
   // tslint:disable-next-line:no-any
   const freezeObjAndProto = (obj: any): void => {
@@ -1103,7 +1115,7 @@ export function installSandboxHardening(
         throw new RangeError('Invalid count value');
       }
       const n = Number.isNaN(rawCount) ? 0 : Math.floor(rawCount);
-      if (n > 0 && str.length * n > MAX_SANDBOX_STRING_LEN) {
+      if (n > 0 && str.length * n > maxSandboxStringLen()) {
         throw new RangeError(
           'SecurityError: String.prototype.repeat exceeds sandbox string limit',
         );
@@ -1123,7 +1135,7 @@ export function installSandboxHardening(
       const str = String(this);
       const rawLen = Number(targetLength);
       const len = Number.isNaN(rawLen) ? 0 : Math.trunc(rawLen);
-      if (len > MAX_SANDBOX_STRING_LEN) {
+      if (len > maxSandboxStringLen()) {
         throw new RangeError(
           'SecurityError: String.prototype.padStart exceeds sandbox string limit',
         );
@@ -1144,7 +1156,7 @@ export function installSandboxHardening(
       const str = String(this);
       const rawLen = Number(targetLength);
       const len = Number.isNaN(rawLen) ? 0 : Math.trunc(rawLen);
-      if (len > MAX_SANDBOX_STRING_LEN) {
+      if (len > maxSandboxStringLen()) {
         throw new RangeError(
           'SecurityError: String.prototype.padEnd exceeds sandbox string limit',
         );

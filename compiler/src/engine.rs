@@ -133,6 +133,13 @@ impl UsdzAoOptions {
 
 pub struct ThreeEngine {
     context: Context,
+    /// Shared per-context `ArrayBuffer` byte cap read live by [`ThreeLiveHostHooks`].
+    max_heap_bytes: std::rc::Rc<std::cell::Cell<u64>>,
+    /// Host-only JS limits setter captured before `installSandboxHardening()` removes and locks
+    /// `globalThis.__three_live_set_limits__` from untrusted user code.
+    set_limits_fn: Option<JsObject>,
+    /// Most recent [`CompilerLimits`] synced into Boa `RuntimeLimits` and the JS authoring layer.
+    applied_limits: Option<CompilerLimits>,
     /// Set when the execution deadline forced us to abandon a running future, which
     /// leaves a call frame on the VM stack. The engine must not be reused afterwards.
     poisoned: bool,
@@ -144,28 +151,36 @@ pub struct ThreeEngine {
 /// only ever applied per-buffer inside the extraction helpers — the Boa context itself
 /// ran with the stock 1.5 GiB default. Enforcing it here catches the allocation at the
 /// source, before any native hook gets a chance to be handed an oversized buffer.
-#[derive(Debug, Clone, Copy)]
-struct ThreeLiveHostHooks;
+#[derive(Debug, Clone)]
+struct ThreeLiveHostHooks {
+    max_heap_bytes: std::rc::Rc<std::cell::Cell<u64>>,
+}
 
 impl boa_engine::context::HostHooks for ThreeLiveHostHooks {
     fn max_buffer_size(&self, _context: &mut Context) -> u64 {
-        SECURITY_3D_MAX_HEAP_BYTES as u64
+        self.max_heap_bytes.get()
     }
 }
 
 impl ThreeEngine {
     pub fn new() -> Result<Self, String> {
+        let initial_limits = active_limits();
+        let max_heap_bytes =
+            std::rc::Rc::new(std::cell::Cell::new(initial_limits.max_heap_bytes as u64));
         let mut context = Context::builder()
-            .host_hooks(std::rc::Rc::new(ThreeLiveHostHooks))
+            .host_hooks(std::rc::Rc::new(ThreeLiveHostHooks {
+                max_heap_bytes: max_heap_bytes.clone(),
+            }))
             .module_loader(std::rc::Rc::new(boa_engine::module::IdleModuleLoader))
             .build()
             .map_err(|e| format!("Failed to build JS context: {}", e))?;
 
-        // 1. Set strict runtime limits for DoS / infinite loop protection
+        // 1. Set runtime limits for DoS / infinite loop protection (strict by default;
+        //    re-synced from `active_limits()` prior to each compile).
         let mut limits = boa_engine::vm::RuntimeLimits::default();
-        limits.set_loop_iteration_limit(250_000);
-        limits.set_recursion_limit(256);
-        limits.set_stack_size_limit(1024 * 256);
+        limits.set_loop_iteration_limit(initial_limits.loop_iteration_limit);
+        limits.set_recursion_limit(initial_limits.recursion_limit);
+        limits.set_stack_size_limit(initial_limits.stack_size_limit);
         context.set_runtime_limits(limits);
 
         // 2. Register native SIMD geometry accelerators
@@ -193,13 +208,88 @@ impl ThreeEngine {
             .eval(Source::from_bytes(EMBEDDED_THREE_AUTHOR_ENGINE_JS.as_bytes()))
             .map_err(|e| format!("Failed to initialize THREE shim: {}", e))?;
 
+        // 3.5. Capture the host-only JS limits setter BEFORE sandbox hardening removes & locks it.
+        let set_limits_fn = context
+            .global_object()
+            .get(js_string!("__three_live_set_limits__"), &mut context)
+            .ok()
+            .and_then(|v| v.as_callable());
+
         // 4. Harden VM intrinsics, freeze prototypes, and block dynamic code evaluation
         let hardening = "ThreeEngine.installSandboxHardening({ disableSyncCompile: true });";
         context
             .eval(Source::from_bytes(hardening.as_bytes()))
             .map_err(|e| format!("Failed to harden VM environment: {}", e))?;
 
-        Ok(Self { context, poisoned: false })
+        let mut engine =
+            Self { context, max_heap_bytes, set_limits_fn, applied_limits: None, poisoned: false };
+        engine.sync_limits()?;
+        Ok(engine)
+    }
+
+    /// Syncs the thread's active [`CompilerLimits`] into Boa `RuntimeLimits`, the `HostHooks`
+    /// allocation cap, and the hidden JS `securityLimits` object (no-op when unchanged).
+    pub(crate) fn sync_limits(&mut self) -> Result<CompilerLimits, String> {
+        let lim = active_limits();
+        if self.applied_limits == Some(lim) {
+            return Ok(lim);
+        }
+        self.max_heap_bytes.set(lim.max_heap_bytes as u64);
+        let mut rt = boa_engine::vm::RuntimeLimits::default();
+        rt.set_loop_iteration_limit(lim.loop_iteration_limit);
+        rt.set_recursion_limit(lim.recursion_limit);
+        rt.set_stack_size_limit(lim.stack_size_limit);
+        self.context.set_runtime_limits(rt);
+        if let Some(ref setter) = self.set_limits_fn {
+            let obj = JsObject::with_null_proto();
+            let _ = obj.set(
+                js_string!("maxHeapBytes"),
+                JsValue::from(lim.max_heap_bytes as f64),
+                false,
+                &mut self.context,
+            );
+            let _ = obj.set(
+                js_string!("maxVertices"),
+                JsValue::from(lim.max_vertices as f64),
+                false,
+                &mut self.context,
+            );
+            let _ = obj.set(
+                js_string!("maxMeshes"),
+                JsValue::from(lim.max_meshes as f64),
+                false,
+                &mut self.context,
+            );
+            let _ = obj.set(
+                js_string!("maxIndices"),
+                JsValue::from(lim.max_indices as f64),
+                false,
+                &mut self.context,
+            );
+            let _ = obj.set(
+                js_string!("maxTextures"),
+                JsValue::from(lim.max_textures as f64),
+                false,
+                &mut self.context,
+            );
+            let _ = obj.set(
+                js_string!("maxTextureDimension"),
+                JsValue::from(lim.max_texture_dimension as f64),
+                false,
+                &mut self.context,
+            );
+            let _ = obj.set(
+                js_string!("maxScriptBytes"),
+                JsValue::from(lim.max_script_bytes as f64),
+                false,
+                &mut self.context,
+            );
+            setter
+                .call(&JsValue::undefined(), &[JsValue::from(obj)], &mut self.context)
+                .map_err(|e| format!("Failed to apply compiler limits to JS runtime: {}", e))?;
+        }
+        self.applied_limits = Some(lim);
+        Ok(lim)
     }
 
     /// Resets the active scene, camera, and global properties on globalThis to pristine initial
@@ -322,10 +412,11 @@ impl ThreeEngine {
             .as_string()
             .map(|s| s.to_std_string_escaped())
             .ok_or_else(|| "wrapIsolatedScript did not return a string".to_string())?;
+        let lim = self.sync_limits()?;
         self.eval_with_deadline(
             &wrapped,
             clock,
-            SECURITY_3D_EXECUTION_CEILING_MS,
+            lim.execution_ceiling_ms,
             "SECURITY_3D_EXECUTION_CEILING_MS",
             "Three.js script error",
         )?;
@@ -336,12 +427,13 @@ impl ThreeEngine {
         if self.poisoned {
             return Err("SecurityError: JS engine is poisoned after a prior timeout".to_string());
         }
+        let lim = self.sync_limits()?;
         // 0. Check script length
-        if script.len() > SECURITY_3D_MAX_SCRIPT_BYTES {
+        if script.len() > lim.max_script_bytes {
             return Err(format!(
                 "Script length ({} bytes) exceeds SECURITY_3D_MAX_SCRIPT_BYTES ({})",
                 script.len(),
-                SECURITY_3D_MAX_SCRIPT_BYTES
+                lim.max_script_bytes
             ));
         }
 
@@ -368,11 +460,11 @@ impl ThreeEngine {
         // 3. Check the cumulative ceiling after extraction. Extraction walks native Rust data
         //    structures with no VM yield points, so it can only be checked after.
         let total_elapsed_ms = clock.elapsed_ms();
-        if total_elapsed_ms > SECURITY_3D_EXECUTION_CEILING_MS as f64 {
+        if total_elapsed_ms > lim.execution_ceiling_ms as f64 {
             let _ = self.reset_scene();
             return Err(format!(
                 "3D total execution time ({:.1} ms) exceeded SECURITY_3D_EXECUTION_CEILING_MS ({} ms)",
-                total_elapsed_ms, SECURITY_3D_EXECUTION_CEILING_MS
+                total_elapsed_ms, lim.execution_ceiling_ms
             ));
         }
 
@@ -405,13 +497,15 @@ impl ThreeEngine {
         if self.poisoned {
             return Err("SecurityError: JS engine is poisoned after a prior timeout".to_string());
         }
-        if script.len() > SECURITY_3D_MAX_SCRIPT_BYTES {
+        let lim = self.sync_limits()?;
+        if script.len() > lim.max_script_bytes {
             return Err(format!(
                 "Script length ({} bytes) exceeds SECURITY_3D_MAX_SCRIPT_BYTES ({})",
                 script.len(),
-                SECURITY_3D_MAX_SCRIPT_BYTES
+                lim.max_script_bytes
             ));
         }
+        let series_ceiling_ms = lim.transcode_ceiling_ms.saturating_mul(3);
 
         let clock = Stopwatch::start();
         if let Err(e) = self.eval_isolated_script(script, &clock) {
@@ -421,7 +515,7 @@ impl ThreeEngine {
         let time_varying = match self.eval_with_deadline(
             TIME_VARYING_PROBE_JS,
             &clock,
-            SECURITY_3D_TRANSCODE_CEILING_MS * 3,
+            series_ceiling_ms,
             "SECURITY_3D_TRANSCODE_CEILING_MS",
             "animation probe error",
         ) {
@@ -449,7 +543,7 @@ impl ThreeEngine {
                 if let Err(e) = self.eval_with_deadline(
                     &step_call,
                     &clock,
-                    SECURITY_3D_TRANSCODE_CEILING_MS * 3,
+                    series_ceiling_ms,
                     "SECURITY_3D_TRANSCODE_CEILING_MS",
                     "animate(t) step error",
                 ) {
@@ -480,17 +574,18 @@ impl ThreeEngine {
         if self.poisoned {
             return Err("SecurityError: JS engine is poisoned after a prior timeout".to_string());
         }
-        if script.len() > SECURITY_3D_MAX_SCRIPT_BYTES {
+        let lim = self.sync_limits()?;
+        if script.len() > lim.max_script_bytes {
             return Err(format!(
                 "Script length ({} bytes) exceeds SECURITY_3D_MAX_SCRIPT_BYTES ({})",
                 script.len(),
-                SECURITY_3D_MAX_SCRIPT_BYTES
+                lim.max_script_bytes
             ));
         }
 
         let clock = Stopwatch::start();
 
-        // 1. Evaluate user script under strict SECURITY_3D_EXECUTION_CEILING_MS
+        // 1. Evaluate user script under active execution ceiling
         if let Err(e) = self.eval_isolated_script(script, &clock) {
             let _ = self.reset_scene();
             return Err(e);
@@ -503,7 +598,7 @@ impl ThreeEngine {
             self.eval_with_deadline(
                 glb_call,
                 &clock,
-                SECURITY_3D_TRANSCODE_CEILING_MS,
+                lim.transcode_ceiling_ms,
                 "SECURITY_3D_TRANSCODE_CEILING_MS",
                 "sceneToGLB() evaluation failed",
             )
@@ -525,11 +620,11 @@ impl ThreeEngine {
         };
 
         let total_elapsed_ms = clock.elapsed_ms();
-        if total_elapsed_ms > SECURITY_3D_TRANSCODE_CEILING_MS as f64 {
+        if total_elapsed_ms > lim.transcode_ceiling_ms as f64 {
             let _ = self.reset_scene();
             return Err(format!(
                 "3D GLB compilation time ({:.1} ms) exceeded SECURITY_3D_TRANSCODE_CEILING_MS ({} ms)",
-                total_elapsed_ms, SECURITY_3D_TRANSCODE_CEILING_MS
+                total_elapsed_ms, lim.transcode_ceiling_ms
             ));
         }
 
@@ -553,11 +648,12 @@ impl ThreeEngine {
         if self.poisoned {
             return Err("SecurityError: JS engine is poisoned after a prior timeout".to_string());
         }
-        if script.len() > SECURITY_3D_MAX_SCRIPT_BYTES {
+        let lim = self.sync_limits()?;
+        if script.len() > lim.max_script_bytes {
             return Err(format!(
                 "Script length ({} bytes) exceeds SECURITY_3D_MAX_SCRIPT_BYTES ({})",
                 script.len(),
-                SECURITY_3D_MAX_SCRIPT_BYTES
+                lim.max_script_bytes
             ));
         }
 
@@ -579,7 +675,7 @@ impl ThreeEngine {
             self.eval_with_deadline(
                 &usdz_call,
                 &clock,
-                SECURITY_3D_TRANSCODE_CEILING_MS,
+                lim.transcode_ceiling_ms,
                 "SECURITY_3D_TRANSCODE_CEILING_MS",
                 "sceneToUSDZ() evaluation failed",
             )
@@ -604,11 +700,11 @@ impl ThreeEngine {
 
         // 3. Check cumulative wall-clock ceiling after USDZ packaging.
         let total_elapsed_ms = clock.elapsed_ms();
-        if total_elapsed_ms > SECURITY_3D_TRANSCODE_CEILING_MS as f64 {
+        if total_elapsed_ms > lim.transcode_ceiling_ms as f64 {
             let _ = self.reset_scene();
             return Err(format!(
                 "3D USDZ compilation time ({:.1} ms) exceeded SECURITY_3D_TRANSCODE_CEILING_MS ({} ms)",
-                total_elapsed_ms, SECURITY_3D_TRANSCODE_CEILING_MS
+                total_elapsed_ms, lim.transcode_ceiling_ms
             ));
         }
 
@@ -634,11 +730,12 @@ impl ThreeEngine {
         if self.poisoned {
             return Err("SecurityError: JS engine is poisoned after a prior timeout".to_string());
         }
-        if glb.len() > SECURITY_3D_MAX_HEAP_BYTES {
+        let lim = self.sync_limits()?;
+        if glb.len() > lim.max_heap_bytes {
             return Err(format!(
                 "GLB input size ({} bytes) exceeds SECURITY_3D_MAX_HEAP_BYTES ({})",
                 glb.len(),
-                SECURITY_3D_MAX_HEAP_BYTES
+                lim.max_heap_bytes
             ));
         }
 
@@ -663,7 +760,7 @@ impl ThreeEngine {
             self.eval_with_deadline(
                 &convert_call,
                 &clock,
-                SECURITY_3D_TRANSCODE_CEILING_MS,
+                lim.transcode_ceiling_ms,
                 "SECURITY_3D_TRANSCODE_CEILING_MS",
                 "THREE.glbToUSDZ() failed",
             )
@@ -677,11 +774,11 @@ impl ThreeEngine {
         };
 
         let total_elapsed_ms = clock.elapsed_ms();
-        if total_elapsed_ms > SECURITY_3D_TRANSCODE_CEILING_MS as f64 {
+        if total_elapsed_ms > lim.transcode_ceiling_ms as f64 {
             let _ = self.reset_scene();
             return Err(format!(
                 "GLB to USDZ conversion time ({:.1} ms) exceeded SECURITY_3D_TRANSCODE_CEILING_MS ({} ms)",
-                total_elapsed_ms, SECURITY_3D_TRANSCODE_CEILING_MS
+                total_elapsed_ms, lim.transcode_ceiling_ms
             ));
         }
 
@@ -690,12 +787,13 @@ impl ThreeEngine {
 
     /// High-performance zero-copy scene graph extraction directly from Boa VM objects.
     fn extract_scene_raw(&mut self, clock: &Stopwatch) -> Result<SceneGraph, RawExtractionError> {
+        let lim = active_limits();
         let extract_call = "__three_live_extract_scene_raw__()";
         let raw_val = self
             .eval_with_deadline(
                 extract_call,
                 clock,
-                SECURITY_3D_EXECUTION_CEILING_MS,
+                lim.execution_ceiling_ms,
                 "SECURITY_3D_EXECUTION_CEILING_MS",
                 "Raw extraction call failed",
             )
@@ -725,10 +823,10 @@ impl ThreeEngine {
             RawExtractionError::Format(format!("Failed to get meshes length: {}", e))
         })? as usize;
 
-        if meshes_len > SECURITY_3D_MAX_MESHES {
+        if meshes_len > lim.max_meshes {
             return Err(RawExtractionError::Quota(format!(
                 "Scene exceeds maximum allowed meshes ({}/{})",
-                meshes_len, SECURITY_3D_MAX_MESHES
+                meshes_len, lim.max_meshes
             )));
         }
 
@@ -776,10 +874,10 @@ impl ThreeEngine {
 
             let vertex_count = raw_positions.len() / 3;
             total_vertices = total_vertices.saturating_add(vertex_count);
-            if total_vertices > SECURITY_3D_MAX_VERTICES {
+            if total_vertices > lim.max_vertices {
                 return Err(RawExtractionError::Quota(format!(
                     "Scene exceeds maximum allowed vertices ({}/{})",
-                    total_vertices, SECURITY_3D_MAX_VERTICES
+                    total_vertices, lim.max_vertices
                 )));
             }
 
@@ -867,10 +965,10 @@ impl ThreeEngine {
             }
 
             total_indices = total_indices.saturating_add(indices.len().max(group_index_sum));
-            if total_indices > SECURITY_3D_MAX_INDICES {
+            if total_indices > lim.max_indices {
                 return Err(RawExtractionError::Quota(format!(
                     "Scene exceeds maximum allowed indices ({}/{})",
-                    total_indices, SECURITY_3D_MAX_INDICES
+                    total_indices, lim.max_indices
                 )));
             }
 
@@ -939,8 +1037,8 @@ impl ThreeEngine {
         let mut rust_materials = Vec::new();
         if let Some(mats_obj) = mats_val.as_object() {
             if let Ok(mats_arr) = JsArray::from_object(mats_obj.clone()) {
-                let mats_len = (mats_arr.length(&mut self.context).unwrap_or(0) as usize)
-                    .min(SECURITY_3D_MAX_MESHES);
+                let mats_len =
+                    (mats_arr.length(&mut self.context).unwrap_or(0) as usize).min(lim.max_meshes);
                 for i in 0..mats_len {
                     if let Ok(mat_val) = mats_arr.at(i as i64, &mut self.context) {
                         if let Some(mat_obj) = mat_val.as_object() {
@@ -986,7 +1084,7 @@ impl ThreeEngine {
                                 .ok()
                                 .and_then(|v| {
                                     v.as_string()
-                                        .filter(|s| s.len() <= SECURITY_3D_MAX_HEAP_BYTES)
+                                        .filter(|s| s.len() <= lim.max_heap_bytes)
                                         .map(|s| s.to_std_string_escaped())
                                 });
 
@@ -995,7 +1093,7 @@ impl ThreeEngine {
                                 .ok()
                                 .and_then(|v| {
                                     v.as_string()
-                                        .filter(|s| s.len() <= SECURITY_3D_MAX_HEAP_BYTES)
+                                        .filter(|s| s.len() <= lim.max_heap_bytes)
                                         .map(|s| s.to_std_string_escaped())
                                 });
 
@@ -1004,7 +1102,7 @@ impl ThreeEngine {
                                 .ok()
                                 .and_then(|v| {
                                     v.as_string()
-                                        .filter(|s| s.len() <= SECURITY_3D_MAX_HEAP_BYTES)
+                                        .filter(|s| s.len() <= lim.max_heap_bytes)
                                         .map(|s| s.to_std_string_escaped())
                                 });
 
@@ -1027,7 +1125,7 @@ impl ThreeEngine {
                                 .ok()
                                 .and_then(|v| {
                                     v.as_string()
-                                        .filter(|s| s.len() <= SECURITY_3D_MAX_HEAP_BYTES)
+                                        .filter(|s| s.len() <= lim.max_heap_bytes)
                                         .map(|s| s.to_std_string_escaped())
                                 });
 
@@ -1036,7 +1134,7 @@ impl ThreeEngine {
                                 .ok()
                                 .and_then(|v| {
                                     v.as_string()
-                                        .filter(|s| s.len() <= SECURITY_3D_MAX_HEAP_BYTES)
+                                        .filter(|s| s.len() <= lim.max_heap_bytes)
                                         .map(|s| s.to_std_string_escaped())
                                 });
 
@@ -1394,10 +1492,11 @@ impl ThreeEngine {
             .length(&mut self.context)
             .map_err(|e| RawExtractionError::Format(format!("Failed to get nodes length: {}", e)))?
             as usize;
-        if nodes_len > MAX_SCENE_NODES {
+        let max_nodes = active_limits().max_scene_nodes();
+        if nodes_len > max_nodes {
             return Err(RawExtractionError::Quota(format!(
                 "Scene exceeds maximum allowed nodes ({}/{})",
-                nodes_len, MAX_SCENE_NODES
+                nodes_len, max_nodes
             )));
         }
 
@@ -1595,7 +1694,7 @@ pub fn classify_script_error(err_msg: &str, script: &str) -> Diagnostic {
             line: None,
             column: None,
             hint: Some(
-                "Reduce geometry segment counts, use THREE.InstancedMesh for repeated props, or keep scripts within SECURITY_3D_MAX_* quotas."
+                "Reduce geometry segment counts, use THREE.InstancedMesh for repeated props, or for local CLI/MCP authoring pass --limits-profile web|studio (or --max-* flags)."
                     .to_string(),
             ),
         };
@@ -1662,9 +1761,6 @@ fn parse_boa_line_col(msg: &str) -> (Option<u32>, Option<u32>) {
     }
     (None, None)
 }
-
-/// Maximum number of glTF nodes (groups, lights, empties and meshes).
-pub(crate) const MAX_SCENE_NODES: usize = SECURITY_3D_MAX_MESHES * 4;
 
 /// A non-negative integer index field; `-1`, `null` and absent mean "none".
 enum IndexField {
@@ -1761,19 +1857,14 @@ fn read_json_field(
         .and_then(|json_str| serde_json::from_str::<serde_json::Value>(&json_str).ok())
 }
 
-/// Maximum number of floats any single geometry attribute may carry.
-///
-/// Derived from the vertex quota (3 components per vertex for the widest attribute)
-/// rather than from the generic heap ceiling. `SECURITY_3D_MAX_HEAP_BYTES` allowed
-/// ~4.19M floats here — roughly 14x more than the quota downstream would ever accept
-/// — so a rejected buffer still cost a ~50 MB transient allocation on the way to
-/// being thrown away.
-const MAX_ATTRIBUTE_FLOATS: usize = SECURITY_3D_MAX_VERTICES * 3;
-
+/// Extracts a geometry attribute float buffer capped at `active_limits().max_attribute_floats()`
+/// (3 components per vertex for the widest attribute) rather than the generic heap ceiling, so a
+/// rejected buffer never triggers a giant transient allocation before being thrown away.
 pub(crate) fn extract_float_buffer(
     val: &JsValue,
     context: &mut Context,
 ) -> Result<Vec<f32>, String> {
+    let max_attribute_floats = active_limits().max_attribute_floats();
     if let Some(obj) = val.as_object() {
         if let Ok(typed_arr) = JsTypedArray::from_object(obj.clone()) {
             let buf_val =
@@ -1797,10 +1888,10 @@ pub(crate) fn extract_float_buffer(
                         let floats: Vec<f32> = match kind {
                             Some(TypedArrayKind::Float32) => {
                                 let count = slice.len() / 4;
-                                if count > MAX_ATTRIBUTE_FLOATS {
+                                if count > max_attribute_floats {
                                     return Err(format!(
                                         "Float32Array length ({}) exceeds SECURITY_3D_MAX_VERTICES * 3 ({})",
-                                        count, MAX_ATTRIBUTE_FLOATS
+                                        count, max_attribute_floats
                                     ));
                                 }
                                 slice
@@ -1812,10 +1903,10 @@ pub(crate) fn extract_float_buffer(
                             }
                             Some(TypedArrayKind::Float64) => {
                                 let count = slice.len() / 8;
-                                if count > MAX_ATTRIBUTE_FLOATS {
+                                if count > max_attribute_floats {
                                     return Err(format!(
                                         "Float64Array length ({}) exceeds SECURITY_3D_MAX_VERTICES * 3 ({})",
-                                        count, MAX_ATTRIBUTE_FLOATS
+                                        count, max_attribute_floats
                                     ));
                                 }
                                 slice
@@ -1843,10 +1934,10 @@ pub(crate) fn extract_float_buffer(
         }
         if let Ok(js_arr) = JsArray::from_object(obj.clone()) {
             let len = js_arr.length(context).unwrap_or(0) as usize;
-            if len > MAX_ATTRIBUTE_FLOATS {
+            if len > max_attribute_floats {
                 return Err(format!(
                     "Float array length ({}) exceeds SECURITY_3D_MAX_VERTICES * 3 ({})",
-                    len, MAX_ATTRIBUTE_FLOATS
+                    len, max_attribute_floats
                 ));
             }
             let mut floats = Vec::with_capacity(len);
@@ -1865,6 +1956,7 @@ fn extract_u32_buffer(
     default_count: usize,
     context: &mut Context,
 ) -> Result<Vec<u32>, String> {
+    let lim = active_limits();
     let indices = if let Some(obj) = val.as_object() {
         if let Ok(typed_arr) = JsTypedArray::from_object(obj.clone()) {
             let buf_val =
@@ -1879,11 +1971,11 @@ fn extract_u32_buffer(
                         let end = offset.saturating_add(len).min(data.len());
                         let start = offset.min(end);
                         let slice = &data[start..end];
-                        if slice.len() > SECURITY_3D_MAX_HEAP_BYTES {
+                        if slice.len() > lim.max_heap_bytes {
                             return Err(format!(
                                 "Index TypedArray byte length ({}) exceeds SECURITY_3D_MAX_HEAP_BYTES ({})",
                                 slice.len(),
-                                SECURITY_3D_MAX_HEAP_BYTES
+                                lim.max_heap_bytes
                             ));
                         }
                         if typed_arr.kind() == Some(TypedArrayKind::Uint8) {
@@ -1916,10 +2008,10 @@ fn extract_u32_buffer(
             }
         } else if let Ok(js_arr) = JsArray::from_object(obj.clone()) {
             let len = js_arr.length(context).unwrap_or(0) as usize;
-            if len > SECURITY_3D_MAX_INDICES {
+            if len > lim.max_indices {
                 return Err(format!(
                     "Index array length ({}) exceeds SECURITY_3D_MAX_INDICES ({})",
-                    len, SECURITY_3D_MAX_INDICES
+                    len, lim.max_indices
                 ));
             }
             let mut arr_indices = Vec::with_capacity(len);
@@ -1935,11 +2027,11 @@ fn extract_u32_buffer(
         (0..default_count as u32).collect()
     };
 
-    if indices.len() > SECURITY_3D_MAX_INDICES {
+    if indices.len() > lim.max_indices {
         return Err(format!(
             "Index buffer count ({}) exceeds SECURITY_3D_MAX_INDICES ({})",
             indices.len(),
-            SECURITY_3D_MAX_INDICES
+            lim.max_indices
         ));
     }
 
@@ -1981,11 +2073,12 @@ fn extract_raw_u32_slice(val: &JsValue, context: &mut Context) -> Result<Vec<u32
         let end = offset.saturating_add(len).min(data.len());
         let start = offset.min(end);
         let slice = &data[start..end];
-        if slice.len() > SECURITY_3D_MAX_HEAP_BYTES {
+        let max_heap = active_limits().max_heap_bytes;
+        if slice.len() > max_heap {
             return Err(format!(
                 "Group TypedArray byte length ({}) exceeds SECURITY_3D_MAX_HEAP_BYTES ({})",
                 slice.len(),
-                SECURITY_3D_MAX_HEAP_BYTES
+                max_heap
             ));
         }
         if typed_arr.kind() == Some(TypedArrayKind::Uint32) {

@@ -14,6 +14,11 @@
 
 //! Execution limits, ceilings, and quotas for 3D Transcoding.
 
+use std::cell::Cell;
+use std::fmt;
+use std::str::FromStr;
+use std::sync::Mutex;
+
 /// Maximum wall-clock time permitted for *untrusted script* execution, in milliseconds.
 ///
 /// This is the security-critical bound. It is what stops hostile or runaway AI-generated
@@ -57,6 +62,15 @@ pub const SECURITY_3D_TRANSCODE_CEILING_MS: u64 = 2_000;
 /// Instruction check interval (opcodes executed) before re-checking wall-clock deadline in the interrupt hook.
 pub const SECURITY_3D_INTERRUPT_CHECK_OPCODES: u32 = 10_000;
 
+/// Default Boa VM loop iteration cap per call frame in strict mode.
+pub const SECURITY_3D_LOOP_ITERATION_LIMIT: u64 = 250_000;
+
+/// Default Boa VM call recursion limit in strict mode.
+pub const SECURITY_3D_RECURSION_LIMIT: usize = 256;
+
+/// Default Boa VM operand stack size limit (slots) in strict mode.
+pub const SECURITY_3D_STACK_SIZE_LIMIT: usize = 1024 * 256;
+
 /// Maximum heap allocation allowed per 3D context in bytes (16 MB).
 pub const SECURITY_3D_MAX_HEAP_BYTES: usize = 16 * 1024 * 1024;
 
@@ -94,3 +108,431 @@ pub const SECURITY_3D_MAX_SCRIPT_BYTES: usize = 1024 * 1024;
 /// Enforcement point: the JavaScript host scheduler. The Rust engine is single-threaded
 /// per context and has no visibility into the caller's task queue.
 pub const SECURITY_3D_MAX_CONCURRENT_TASKS: usize = 32;
+
+/// Named preset profiles for [`CompilerLimits`].
+///
+/// - `Strict` (default): matches the `SECURITY_3D_*` untrusted/mobile AR sandbox quotas.
+/// - `Web`: relaxed ceiling for local authoring of web-targeted scenes (e.g., full rooms).
+/// - `Studio`: generous ceiling for large multi-room architectural/CAD scenes in local CLI/MCP loops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LimitsProfile {
+    #[default]
+    Strict,
+    Web,
+    Studio,
+}
+
+impl LimitsProfile {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Web => "web",
+            Self::Studio => "studio",
+        }
+    }
+
+    pub const fn limits(self) -> CompilerLimits {
+        match self {
+            Self::Strict => CompilerLimits::strict(),
+            Self::Web => CompilerLimits::web(),
+            Self::Studio => CompilerLimits::studio(),
+        }
+    }
+}
+
+impl fmt::Display for LimitsProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for LimitsProfile {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "strict" => Ok(Self::Strict),
+            "web" => Ok(Self::Web),
+            "studio" => Ok(Self::Studio),
+            other => Err(format!(
+                "Invalid limits profile {:?} (expected: strict, web, or studio)",
+                other
+            )),
+        }
+    }
+}
+
+/// Operator-configurable execution, VM, and scene-size quotas for local CLI/MCP compilation.
+///
+/// Untrusted mobile FFI/JNI entry points always pin [`CompilerLimits::strict`] via
+/// [`with_limits`]; only trusted local hosts (CLI flags / `THREE_LIVE_*` env vars) should
+/// relax these values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompilerLimits {
+    pub execution_ceiling_ms: u64,
+    pub transcode_ceiling_ms: u64,
+    pub loop_iteration_limit: u64,
+    pub recursion_limit: usize,
+    pub stack_size_limit: usize,
+    pub max_heap_bytes: usize,
+    pub max_vertices: usize,
+    pub max_meshes: usize,
+    pub max_indices: usize,
+    pub max_textures: usize,
+    pub max_texture_dimension: u32,
+    pub max_script_bytes: usize,
+}
+
+impl CompilerLimits {
+    /// Strict untrusted/mobile sandbox limits (identical to the `SECURITY_3D_*` constants).
+    pub const fn strict() -> Self {
+        Self {
+            execution_ceiling_ms: SECURITY_3D_EXECUTION_CEILING_MS,
+            transcode_ceiling_ms: SECURITY_3D_TRANSCODE_CEILING_MS,
+            loop_iteration_limit: SECURITY_3D_LOOP_ITERATION_LIMIT,
+            recursion_limit: SECURITY_3D_RECURSION_LIMIT,
+            stack_size_limit: SECURITY_3D_STACK_SIZE_LIMIT,
+            max_heap_bytes: SECURITY_3D_MAX_HEAP_BYTES,
+            max_vertices: SECURITY_3D_MAX_VERTICES,
+            max_meshes: SECURITY_3D_MAX_MESHES,
+            max_indices: SECURITY_3D_MAX_INDICES,
+            max_textures: SECURITY_3D_MAX_TEXTURES,
+            max_texture_dimension: SECURITY_3D_MAX_TEXTURE_DIMENSION,
+            max_script_bytes: SECURITY_3D_MAX_SCRIPT_BYTES,
+        }
+    }
+
+    /// Relaxed limits for local authoring of web-targeted scenes.
+    pub const fn web() -> Self {
+        #[cfg(debug_assertions)]
+        let (exec_ms, transcode_ms) = (40_000, 80_000);
+        #[cfg(not(debug_assertions))]
+        let (exec_ms, transcode_ms) = (10_000, 20_000);
+        Self {
+            execution_ceiling_ms: exec_ms,
+            transcode_ceiling_ms: transcode_ms,
+            loop_iteration_limit: 2_000_000,
+            recursion_limit: 512,
+            stack_size_limit: 1024 * 1024,
+            max_heap_bytes: 64 * 1024 * 1024,
+            max_vertices: 500_000,
+            max_meshes: 5_000,
+            max_indices: 1_500_000,
+            max_textures: 64,
+            max_texture_dimension: 4096,
+            max_script_bytes: 4 * 1024 * 1024,
+        }
+    }
+
+    /// Generous limits for complex multi-room architectural/CAD scenes during local CLI/MCP loops.
+    pub const fn studio() -> Self {
+        #[cfg(debug_assertions)]
+        let (exec_ms, transcode_ms) = (120_000, 240_000);
+        #[cfg(not(debug_assertions))]
+        let (exec_ms, transcode_ms) = (30_000, 60_000);
+        Self {
+            execution_ceiling_ms: exec_ms,
+            transcode_ceiling_ms: transcode_ms,
+            loop_iteration_limit: 10_000_000,
+            recursion_limit: 1_024,
+            stack_size_limit: 4 * 1024 * 1024,
+            max_heap_bytes: 256 * 1024 * 1024,
+            max_vertices: 2_000_000,
+            max_meshes: 20_000,
+            max_indices: 6_000_000,
+            max_textures: 256,
+            max_texture_dimension: 4096,
+            max_script_bytes: 16 * 1024 * 1024,
+        }
+    }
+
+    /// Returns the matching preset name (`"strict"`, `"web"`, `"studio"`), or `"custom"`.
+    pub fn profile_name(&self) -> &'static str {
+        if *self == Self::strict() {
+            "strict"
+        } else if *self == Self::web() {
+            "web"
+        } else if *self == Self::studio() {
+            "studio"
+        } else {
+            "custom"
+        }
+    }
+
+    /// True if every field is at or below [`CompilerLimits::strict`].
+    pub const fn is_within_strict(&self) -> bool {
+        self.execution_ceiling_ms <= SECURITY_3D_EXECUTION_CEILING_MS
+            && self.transcode_ceiling_ms <= SECURITY_3D_TRANSCODE_CEILING_MS
+            && self.loop_iteration_limit <= SECURITY_3D_LOOP_ITERATION_LIMIT
+            && self.recursion_limit <= SECURITY_3D_RECURSION_LIMIT
+            && self.stack_size_limit <= SECURITY_3D_STACK_SIZE_LIMIT
+            && self.max_heap_bytes <= SECURITY_3D_MAX_HEAP_BYTES
+            && self.max_vertices <= SECURITY_3D_MAX_VERTICES
+            && self.max_meshes <= SECURITY_3D_MAX_MESHES
+            && self.max_indices <= SECURITY_3D_MAX_INDICES
+            && self.max_textures <= SECURITY_3D_MAX_TEXTURES
+            && self.max_texture_dimension <= SECURITY_3D_MAX_TEXTURE_DIMENSION
+            && self.max_script_bytes <= SECURITY_3D_MAX_SCRIPT_BYTES
+    }
+
+    /// Derived glTF scene node cap (`max_meshes * 4`).
+    #[inline]
+    pub const fn max_scene_nodes(&self) -> usize {
+        self.max_meshes.saturating_mul(4)
+    }
+
+    /// Derived per-attribute float cap (`max_vertices * 3`).
+    #[inline]
+    pub const fn max_attribute_floats(&self) -> usize {
+        self.max_vertices.saturating_mul(3)
+    }
+
+    /// Derived USDZ archive size cap (`max_heap_bytes * 2`).
+    #[inline]
+    pub const fn max_usdz_archive_bytes(&self) -> usize {
+        self.max_heap_bytes.saturating_mul(2)
+    }
+
+    /// Derived maximum native `Float32Array` conversion length (`max_vertices * 16`).
+    #[inline]
+    pub const fn max_native_f32_len(&self) -> usize {
+        self.max_vertices.saturating_mul(16)
+    }
+
+    /// Resolves limits from `THREE_LIVE_*` environment variables layered on top of
+    /// `THREE_LIVE_LIMITS_PROFILE` (defaulting to `strict`).
+    pub fn from_env() -> Result<Self, String> {
+        Self::from_env_with_profile(None)
+    }
+
+    /// Like [`from_env`](Self::from_env), except `profile_override` (e.g. CLI `--limits-profile`)
+    /// takes precedence over `THREE_LIVE_LIMITS_PROFILE` before granular `THREE_LIVE_MAX_*`
+    /// overrides are applied.
+    pub fn from_env_with_profile(profile_override: Option<LimitsProfile>) -> Result<Self, String> {
+        Self::from_lookup_with_profile(profile_override, |k| std::env::var(k).ok())
+    }
+
+    /// Resolves limits from an arbitrary env-like lookup function (useful in tests).
+    pub fn from_lookup<F>(lookup: F) -> Result<Self, String>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        Self::from_lookup_with_profile(None, lookup)
+    }
+
+    /// Resolves limits using `profile_override ?? THREE_LIVE_LIMITS_PROFILE ?? Strict`, then
+    /// overlays any granular `THREE_LIVE_MAX_*` entries returned by `lookup`.
+    pub fn from_lookup_with_profile<F>(
+        profile_override: Option<LimitsProfile>,
+        lookup: F,
+    ) -> Result<Self, String>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let get = |k: &str| lookup(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let mut limits = match profile_override {
+            Some(p) => p.limits(),
+            None => match get("THREE_LIVE_LIMITS_PROFILE") {
+                Some(p) => p.parse::<LimitsProfile>()?.limits(),
+                None => Self::strict(),
+            },
+        };
+        let parse_pos_u64 = |key: &str| -> Result<Option<u64>, String> {
+            match get(key) {
+                None => Ok(None),
+                Some(raw) => {
+                    let v: u64 = raw
+                        .parse()
+                        .map_err(|_| format!("Invalid integer for {}: {:?}", key, raw))?;
+                    if v == 0 {
+                        return Err(format!("{} must be >= 1", key));
+                    }
+                    Ok(Some(v))
+                }
+            }
+        };
+        let parse_pos_usize = |key: &str| -> Result<Option<usize>, String> {
+            parse_pos_u64(key)?
+                .map(|v| usize::try_from(v).map_err(|_| format!("{} out of range: {}", key, v)))
+                .transpose()
+        };
+        if let Some(v) = parse_pos_u64("THREE_LIVE_MAX_EXEC_MS")? {
+            limits.execution_ceiling_ms = v;
+        }
+        if let Some(v) = parse_pos_u64("THREE_LIVE_MAX_TRANSCODE_MS")? {
+            limits.transcode_ceiling_ms = v;
+        }
+        if let Some(v) = parse_pos_u64("THREE_LIVE_MAX_LOOP_ITERATIONS")? {
+            limits.loop_iteration_limit = v;
+        }
+        if let Some(v) = parse_pos_usize("THREE_LIVE_MAX_RECURSION")? {
+            limits.recursion_limit = v;
+        }
+        if let Some(v) = parse_pos_usize("THREE_LIVE_MAX_STACK_KB")? {
+            limits.stack_size_limit = v.saturating_mul(1024);
+        }
+        if let Some(v) = parse_pos_usize("THREE_LIVE_MAX_HEAP_MB")? {
+            limits.max_heap_bytes = v.saturating_mul(1024 * 1024);
+        }
+        if let Some(v) = parse_pos_usize("THREE_LIVE_MAX_VERTICES")? {
+            limits.max_vertices = v;
+        }
+        if let Some(v) = parse_pos_usize("THREE_LIVE_MAX_MESHES")? {
+            limits.max_meshes = v;
+        }
+        if let Some(v) = parse_pos_usize("THREE_LIVE_MAX_INDICES")? {
+            limits.max_indices = v;
+        }
+        if let Some(v) = parse_pos_usize("THREE_LIVE_MAX_TEXTURES")? {
+            limits.max_textures = v;
+        }
+        if let Some(v) = parse_pos_u64("THREE_LIVE_MAX_TEXTURE_DIM")? {
+            limits.max_texture_dimension = u32::try_from(v)
+                .map_err(|_| format!("THREE_LIVE_MAX_TEXTURE_DIM out of range: {}", v))?;
+        }
+        if let Some(v) = parse_pos_usize("THREE_LIVE_MAX_SCRIPT_KB")? {
+            limits.max_script_bytes = v.saturating_mul(1024);
+        }
+        Ok(limits)
+    }
+}
+
+impl Default for CompilerLimits {
+    fn default() -> Self {
+        Self::strict()
+    }
+}
+
+static DEFAULT_LIMITS: Mutex<CompilerLimits> = Mutex::new(CompilerLimits::strict());
+
+thread_local! {
+    static ACTIVE_LIMITS: Cell<Option<CompilerLimits>> = const { Cell::new(None) };
+}
+
+/// Sets the process-wide default [`CompilerLimits`] used outside any [`with_limits`] scope.
+pub fn set_default_limits(limits: CompilerLimits) {
+    if let Ok(mut slot) = DEFAULT_LIMITS.lock() {
+        *slot = limits;
+    }
+}
+
+/// Returns the process-wide default [`CompilerLimits`].
+pub fn default_limits() -> CompilerLimits {
+    DEFAULT_LIMITS.lock().map(|g| *g).unwrap_or_else(|_| CompilerLimits::strict())
+}
+
+/// Returns the [`CompilerLimits`] currently in effect for this thread (scoped override via
+/// [`with_limits`], falling back to the process-wide default, which starts at `strict`).
+#[inline]
+pub fn active_limits() -> CompilerLimits {
+    ACTIVE_LIMITS.with(|c| c.get()).unwrap_or_else(default_limits)
+}
+
+struct LimitsGuard(Option<CompilerLimits>);
+
+impl Drop for LimitsGuard {
+    fn drop(&mut self) {
+        ACTIVE_LIMITS.with(|c| c.set(self.0));
+    }
+}
+
+/// Executes `f` with `limits` active on the current thread, restoring the previous setting
+/// on return or panic. Nested calls cleanly restore the outer scope.
+pub fn with_limits<R>(limits: CompilerLimits, f: impl FnOnce() -> R) -> R {
+    let prev = ACTIVE_LIMITS.with(|c| c.replace(Some(limits)));
+    let _guard = LimitsGuard(prev);
+    f()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn profiles_are_strictly_ordered_and_named() {
+        let s = CompilerLimits::strict();
+        let w = CompilerLimits::web();
+        let st = CompilerLimits::studio();
+
+        assert_eq!(s.profile_name(), "strict");
+        assert_eq!(w.profile_name(), "web");
+        assert_eq!(st.profile_name(), "studio");
+        assert!(s.is_within_strict());
+        assert!(!w.is_within_strict());
+        assert!(!st.is_within_strict());
+
+        assert!(s.execution_ceiling_ms < w.execution_ceiling_ms);
+        assert!(w.execution_ceiling_ms < st.execution_ceiling_ms);
+        assert!(s.max_vertices < w.max_vertices && w.max_vertices < st.max_vertices);
+        assert!(s.max_meshes < w.max_meshes && w.max_meshes < st.max_meshes);
+        assert!(s.max_indices < w.max_indices && w.max_indices < st.max_indices);
+        assert!(s.max_textures < w.max_textures && w.max_textures < st.max_textures);
+        assert!(s.max_heap_bytes < w.max_heap_bytes && w.max_heap_bytes < st.max_heap_bytes);
+        assert!(s.max_texture_dimension <= w.max_texture_dimension);
+        assert!(w.max_texture_dimension <= st.max_texture_dimension);
+
+        let mut custom = s;
+        custom.max_textures = 8;
+        assert_eq!(custom.profile_name(), "custom");
+        assert!(custom.is_within_strict());
+    }
+
+    #[test]
+    fn from_lookup_precedence_and_validation() {
+        let env: HashMap<&str, &str> = [
+            ("THREE_LIVE_LIMITS_PROFILE", "web"),
+            ("THREE_LIVE_MAX_TEXTURES", "42"),
+            ("THREE_LIVE_MAX_HEAP_MB", "128"),
+            ("THREE_LIVE_MAX_STACK_KB", "512"),
+            ("THREE_LIVE_MAX_SCRIPT_KB", "2048"),
+        ]
+        .into_iter()
+        .collect();
+        let lookup = |k: &str| env.get(k).map(|s| (*s).to_string());
+
+        let from_env = CompilerLimits::from_lookup(lookup).unwrap();
+        assert_eq!(from_env.max_vertices, CompilerLimits::web().max_vertices);
+        assert_eq!(from_env.max_textures, 42);
+        assert_eq!(from_env.max_heap_bytes, 128 * 1024 * 1024);
+        assert_eq!(from_env.stack_size_limit, 512 * 1024);
+        assert_eq!(from_env.max_script_bytes, 2048 * 1024);
+
+        // Explicit CLI profile overrides THREE_LIVE_LIMITS_PROFILE while keeping granular env vars.
+        let with_cli_profile =
+            CompilerLimits::from_lookup_with_profile(Some(LimitsProfile::Studio), lookup).unwrap();
+        assert_eq!(with_cli_profile.max_vertices, CompilerLimits::studio().max_vertices);
+        assert_eq!(with_cli_profile.max_textures, 42);
+
+        // Zero and invalid values are rejected.
+        assert!(CompilerLimits::from_lookup(
+            |k| (k == "THREE_LIVE_MAX_EXEC_MS").then(|| "0".into())
+        )
+        .is_err());
+        assert!(CompilerLimits::from_lookup(
+            |k| (k == "THREE_LIVE_LIMITS_PROFILE").then(|| "unlimited".into())
+        )
+        .is_err());
+        assert!(CompilerLimits::from_lookup(
+            |k| (k == "THREE_LIVE_MAX_VERTICES").then(|| "abc".into())
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn with_limits_nests_and_restores_on_panic() {
+        assert_eq!(active_limits(), CompilerLimits::strict());
+        with_limits(CompilerLimits::web(), || {
+            assert_eq!(active_limits(), CompilerLimits::web());
+            let caught = std::panic::catch_unwind(|| {
+                with_limits(CompilerLimits::studio(), || {
+                    assert_eq!(active_limits(), CompilerLimits::studio());
+                    panic!("boom");
+                });
+            });
+            assert!(caught.is_err());
+            assert_eq!(active_limits(), CompilerLimits::web());
+        });
+        assert_eq!(active_limits(), CompilerLimits::strict());
+    }
+}

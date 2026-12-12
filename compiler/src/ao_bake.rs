@@ -21,6 +21,8 @@
 //! bake up to `100,000` vertices in milliseconds instead of running a tight
 //! ray-tracing loop inside Boa's non-JIT interpreter.
 
+use crate::constants::active_limits;
+#[cfg(test)]
 use crate::constants::{SECURITY_3D_MAX_INDICES, SECURITY_3D_MAX_VERTICES};
 
 #[cfg(feature = "boa")]
@@ -29,7 +31,9 @@ use boa_engine::{js_string, Context, JsResult, JsValue, NativeFunction};
 #[cfg(feature = "boa")]
 use crate::geometry::{extract_f32_slice, extract_u32_slice, js_float32_array_from_slice};
 
+#[cfg(test)]
 const MAX_BVH_TRIANGLES: usize = SECURITY_3D_MAX_INDICES / 3;
+
 /// Ceiling for trusted external `.glb` assets baked outside the untrusted JS sandbox.
 pub const MAX_TRUSTED_BVH_TRIANGLES: usize = 2_000_000;
 const MAX_BVH_DEPTH: usize = 32;
@@ -120,6 +124,7 @@ pub fn compute_vertex_ao_native(
     radius: f32,
     bias: f32,
 ) -> Vec<f32> {
+    let lim = active_limits();
     compute_vertex_ao_native_with_limits(
         occ_pos,
         occ_idx,
@@ -128,8 +133,8 @@ pub fn compute_vertex_ao_native(
         samples,
         radius,
         bias,
-        MAX_BVH_TRIANGLES,
-        SECURITY_3D_MAX_VERTICES,
+        lim.max_indices / 3,
+        lim.max_vertices,
     )
 }
 
@@ -686,8 +691,8 @@ pub fn compute_vertex_irradiance_native(
         sky_color,
         bounce_intensity,
         emissive_boost,
-        MAX_BVH_TRIANGLES,
-        SECURITY_3D_MAX_VERTICES,
+        active_limits().max_indices / 3,
+        active_limits().max_vertices,
     )
 }
 
