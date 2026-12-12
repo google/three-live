@@ -254,6 +254,10 @@ enum Commands {
         /// Target output format (glb or usdz)
         #[arg(short, long, value_enum)]
         format: Option<Format>,
+
+        /// Skip baking `animate(t)` / `scene.userData.animate` into glTF animation tracks
+        #[arg(long)]
+        no_bake_animations: bool,
     },
 
     /// Validate Three.js script or HTML file and report compiler/schema/spatial/a11y diagnostics
@@ -1057,7 +1061,7 @@ fn run_textures(command: TextureCommands) {
 fn run(command: Commands) {
     match command {
         Commands::Textures { command } => run_textures(command),
-        Commands::Convert { input, output, format } => {
+        Commands::Convert { input, output, format, no_bake_animations } => {
             let input_bytes = match fs::read(&input) {
                 Ok(b) => b,
                 Err(e) => {
@@ -1116,20 +1120,28 @@ fn run(command: Commands) {
                     raw_source
                 };
                 match target_format {
-                    Format::Glb => match transcode_three_to_glb(&script) {
+                    Format::Glb => match three_live_compiler::transcode_three_to_glb_with_options(
+                        &script,
+                        !no_bake_animations,
+                    ) {
                         Ok(bytes) => (bytes, "glb"),
                         Err(err) => {
                             eprintln!("Transcoding error: {}", err);
                             std::process::exit(1);
                         }
                     },
-                    Format::Usdz => match transcode_three_to_usdz(&script) {
-                        Ok(bytes) => (bytes, "usdz"),
-                        Err(err) => {
-                            eprintln!("Transcoding error: {}", err);
-                            std::process::exit(1);
+                    Format::Usdz => {
+                        match three_live_compiler::transcode_three_to_usdz_with_options(
+                            &script,
+                            !no_bake_animations,
+                        ) {
+                            Ok(bytes) => (bytes, "usdz"),
+                            Err(err) => {
+                                eprintln!("Transcoding error: {}", err);
+                                std::process::exit(1);
+                            }
                         }
-                    },
+                    }
                 }
             };
 

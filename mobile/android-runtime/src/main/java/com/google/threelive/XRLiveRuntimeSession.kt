@@ -169,6 +169,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val meshNames: Array<String?>
   private val firstNodeByName = HashMap<String, Int>()
   private val animationNames: Array<String?>
+  private val animationClipDurations: DoubleArray
+  var animationDuration: Double = 0.0
+    private set
 
   /** Named camera bookmarks parsed from `scenes[scene].extras.bookmarks`. */
   val cameraBookmarks: List<CameraBookmark>
@@ -411,10 +414,27 @@ class XRLiveRuntimeSession(gltfJson: String) {
       meshVariantMappings[mi] = primMaps
     }
     meshNames = rawMeshesList.map { MiniJson.asMap(it)?.get("name") as? String }.toTypedArray()
+    val rawAnims = MiniJson.asList(root["animations"]) ?: emptyList()
     animationNames =
-      (MiniJson.asList(root["animations"]) ?: emptyList())
-        .map { MiniJson.asMap(it)?.get("name") as? String }
-        .toTypedArray()
+      rawAnims.map { MiniJson.asMap(it)?.get("name") as? String }.toTypedArray()
+    animationClipDurations =
+      DoubleArray(rawAnims.size) { ai ->
+        val animObj = MiniJson.asMap(rawAnims[ai])
+        val samplers = MiniJson.asList(animObj?.get("samplers")) ?: emptyList()
+        var clipDur = 0.0
+        for (sRaw in samplers) {
+          val sObj = MiniJson.asMap(sRaw) ?: continue
+          val inputIdx = intIndex(sObj["input"])
+          if (inputIdx < 0 || inputIdx >= rawAccessorsForInstancing.size) continue
+          val acc = MiniJson.asMap(rawAccessorsForInstancing[inputIdx]) ?: continue
+          val maxT = numOr(MiniJson.asList(acc["max"])?.firstOrNull(), 0.0)
+          if (maxT.isFinite() && maxT > clipDur) clipDur = maxT
+        }
+        clipDur
+      }
+    if (animationClipDurations.isNotEmpty() && animationClipDurations[0] > 0.0) {
+      animationDuration = animationClipDurations[0]
+    }
 
     val m = materials.size
     materialCount = m
@@ -1210,10 +1230,16 @@ class XRLiveRuntimeSession(gltfJson: String) {
     private set
   var animationCurrentTime: Double = 0.0
     private set
-  var animationDuration: Double = 0.0
-    private set
   var animationTimeScale: Double = 1.0
     private set
+
+  /** Number of glTF animation clips declared in `animations[]`. */
+  val animationCount: Int
+    get() = animationNames.size
+
+  /** Duration in seconds of glTF animation clip [index] (from sampler input accessor `max[0]`). */
+  fun animationDurationAt(index: Int): Double =
+    if (index in animationClipDurations.indices) animationClipDurations[index] else 0.0
 
   /** Switches between perspective and orthographic camera projection. */
   fun setCameraProjection(projection: CameraProjection) {
@@ -2150,6 +2176,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
               is String -> ref.also { index = animationNames.indexOf(it) }
               else -> null
             }
+          if (index in animationClipDurations.indices && animationClipDurations[index] > 0.0) {
+            setAnimationDuration(animationClipDurations[index])
+          }
           listener?.onAnimation(true, index, name)
           pushOut()
         }

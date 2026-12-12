@@ -7228,7 +7228,13 @@ fn test_n2_domain_fixtures_compile_and_render() {
             "M1",
             include_str!("../../evals/fixtures/m1_gearbox.js"),
             three_live_compiler::RenderViewMode::Front,
-            &["M1_Gear_Input_16T", "M1_Gear_Idler_24T", "M1_Gear_Output_32T", "M1_HousingPlate"],
+            &[
+                "M1_Gear_Input_16T",
+                "M1_Gear_Idler_24T",
+                "M1_Gear_Output_32T",
+                "M1_HousingPlate",
+                "\"animations\"",
+            ],
         ),
         (
             "N1",
@@ -7301,7 +7307,13 @@ fn test_n11_domain_fixtures_compile_and_render() {
             "M2",
             include_str!("../../evals/fixtures/m2_crank_slider.js"),
             three_live_compiler::RenderViewMode::Front,
-            &["M2_PistonSlider", "M2_ConnectingRod", "M2_CrankArm", "M2_RailPost_0"],
+            &[
+                "M2_PistonSlider",
+                "M2_ConnectingRod",
+                "M2_CrankArm",
+                "M2_RailPost_0",
+                "\"animations\"",
+            ],
         ),
         (
             "I1",
@@ -7313,13 +7325,19 @@ fn test_n11_domain_fixtures_compile_and_render() {
             "I2",
             include_str!("../../evals/fixtures/i2_conveyor_cell.js"),
             three_live_compiler::RenderViewMode::Top,
-            &["I2_MainConveyor", "I2_GuardGate", "urdf-6dof-arm", "KHR_interactivity"],
+            &[
+                "I2_MainConveyor",
+                "I2_GuardGate",
+                "urdf-6dof-arm",
+                "KHR_interactivity",
+                "\"animations\"",
+            ],
         ),
         (
             "S1",
             include_str!("../../evals/fixtures/s1_protein_ligand.js"),
             three_live_compiler::RenderViewMode::Front,
-            &["S1_ProteinRibbon", "S1_CalphaTrace", "HETATM"],
+            &["S1_ProteinRibbon", "S1_CalphaTrace", "HETATM", "\"animations\""],
         ),
         (
             "S2",
@@ -7337,7 +7355,7 @@ fn test_n11_domain_fixtures_compile_and_render() {
             "E2",
             include_str!("../../evals/fixtures/e2_breadboard_circuit.js"),
             three_live_compiler::RenderViewMode::Top,
-            &["E2_TimerIC_U1", "E2_LED_D1", "E2_Jumper_RESET", "NE555"],
+            &["E2_TimerIC_U1", "E2_LED_D1", "E2_Jumper_RESET", "NE555", "\"animations\""],
         ),
         (
             "N2",
@@ -8284,4 +8302,67 @@ fn test_cli_engine_node_validate_and_clean_mcp_stdio() {
         .unwrap()
         .contains("Active JS engine: node"));
     assert_eq!(lines[1]["result"]["isError"], false);
+}
+
+#[test]
+fn test_g3_compile_glb_bakes_animate_and_respects_cap_and_opt_out() {
+    let script = r#"
+        const box = new THREE.Mesh(
+            new THREE.BoxGeometry(1, 1, 1),
+            new THREE.MeshStandardMaterial({ color: 0x3b82f6 })
+        );
+        box.name = 'Spinner';
+        scene.add(box);
+        scene.userData.animationDuration = 2.0;
+        scene.userData.animationFps = 15;
+        scene.userData.animate = (t) => {
+            box.rotation.y = t * Math.PI;
+        };
+    "#;
+
+    // Default compile_glb bakes animate(t) into glTF animations[].
+    let baked = transcode_three_to_glb(script).expect("baked GLB must succeed");
+    let baked_len = u32::from_le_bytes([baked[12], baked[13], baked[14], baked[15]]) as usize;
+    let baked_gltf: serde_json::Value =
+        serde_json::from_slice(&baked[20..20 + baked_len]).expect("valid glTF JSON");
+    let anims = baked_gltf["animations"].as_array().expect("baked GLB must contain animations[]");
+    assert_eq!(anims.len(), 1);
+    let input_idx = anims[0]["samplers"][0]["input"].as_u64().unwrap() as usize;
+    let time_acc = &baked_gltf["accessors"][input_idx];
+    assert_eq!(time_acc["count"].as_u64(), Some(31));
+    assert!((time_acc["max"][0].as_f64().unwrap() - 2.0).abs() < 1e-4);
+
+    // Explicit opt-out omits animations[].
+    let static_glb = three_live_compiler::transcode_three_to_glb_with_options(script, false)
+        .expect("static snapshot GLB must succeed");
+    let static_len =
+        u32::from_le_bytes([static_glb[12], static_glb[13], static_glb[14], static_glb[15]])
+            as usize;
+    let static_gltf: serde_json::Value =
+        serde_json::from_slice(&static_glb[20..20 + static_len]).expect("valid glTF JSON");
+    assert!(static_gltf["animations"].is_null(), "bake_animations=false must omit animations[]");
+
+    // Excessive steps (20s @ 30fps = 601 steps) clamp cleanly to MAX_BAKE_STEPS = 300 and emit TL114.
+    let long_script = r#"
+        const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+        box.name = 'LongSpin';
+        scene.add(box);
+        scene.userData.animationDuration = 20.0;
+        scene.userData.animationFps = 30;
+        scene.userData.animate = (t) => { box.position.x = Math.sin(t); };
+    "#;
+    let clamped = transcode_three_to_glb(long_script).expect("clamped GLB must succeed");
+    let clamped_len =
+        u32::from_le_bytes([clamped[12], clamped[13], clamped[14], clamped[15]]) as usize;
+    let clamped_gltf: serde_json::Value =
+        serde_json::from_slice(&clamped[20..20 + clamped_len]).expect("valid glTF JSON");
+    let c_idx = clamped_gltf["animations"][0]["samplers"][0]["input"].as_u64().unwrap() as usize;
+    assert_eq!(clamped_gltf["accessors"][c_idx]["count"].as_u64(), Some(300));
+
+    let (_, diags) = three_live_compiler::validate_scene_source(long_script, "long_spin.js");
+    assert!(
+        diags.iter().any(|d| d.code == "TL114" && d.message.contains("300")),
+        "expected TL114 clamp diagnostic, got: {:?}",
+        diags
+    );
 }
