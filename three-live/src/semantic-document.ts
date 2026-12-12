@@ -85,6 +85,11 @@ export interface SemanticDocumentJson {
 export interface SemanticBuildContext {
   doc: SemanticDocumentJson;
   hostedChildrenOf(parentId: string): SemanticNode[];
+  /** Built Three.js objects indexed by semantic node ID (available during `buildScene`). */
+  // tslint:disable-next-line:no-any
+  builtObjects?: ReadonlyMap<string, any>;
+  /** Emitted JS variable names indexed by semantic node ID (available during `toScript`). */
+  varNames?: ReadonlyMap<string, string>;
 }
 
 export interface SemanticNodeTypeDefinition {
@@ -220,6 +225,7 @@ function validateAndNormalizeProps(
 
 function validateTransform(t?: SemanticTransform): string | null {
   if (!t) return null;
+  if (typeof t !== 'object') return 'transform must be an object';
   if (t.position !== undefined && !isVec3(t.position)) {
     return 'transform.position must be finite [x, y, z]';
   }
@@ -230,6 +236,40 @@ function validateTransform(t?: SemanticTransform): string | null {
     return 'transform.scale must be finite [x, y, z]';
   }
   return null;
+}
+
+function validateMaterial(m?: SemanticMaterialSpec): string | null {
+  if (m === undefined || m === null) return null;
+  if (typeof m !== 'object' || Array.isArray(m)) return 'material must be an object';
+  if (m.color !== undefined) {
+    const okNum = typeof m.color === 'number' && Number.isFinite(m.color);
+    const okStr = typeof m.color === 'string' && m.color.length <= 64;
+    if (!okNum && !okStr) return 'material.color must be a finite number or color string';
+  }
+  if (
+    m.roughness !== undefined &&
+    (typeof m.roughness !== 'number' || !Number.isFinite(m.roughness) || m.roughness < 0 || m.roughness > 1)
+  ) {
+    return 'material.roughness must be a finite number in [0, 1]';
+  }
+  if (
+    m.metalness !== undefined &&
+    (typeof m.metalness !== 'number' || !Number.isFinite(m.metalness) || m.metalness < 0 || m.metalness > 1)
+  ) {
+    return 'material.metalness must be a finite number in [0, 1]';
+  }
+  return null;
+}
+
+function sanitizeComment(s: string): string {
+  return s.replace(/[\r\n\u2028\u2029\x00-\x1f]+/g, ' ').replace(/<\//g, '<\\/');
+}
+
+function safeJsonForScript(v: unknown): string {
+  return JSON.stringify(v)
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
+    .replace(/<\//g, '<\\/');
 }
 
 /** Checks that containment, hosting, and attachment edges form a DAG (associations may cycle). */
@@ -356,7 +396,124 @@ export function createCoreSemanticTypes(): SemanticNodeTypeDefinition[] {
   ];
 }
 
-/** Built-in domain node types across Mechanical, Architecture, and Interior (Phase N5). */
+const PIPE_SIZES = ['DN25', 'DN40', 'DN50', 'DN80', 'DN100', 'DN150', 'DN200'] as const;
+const MOL_PRESETS = [
+  'water',
+  'methane',
+  'ammonia',
+  'co2',
+  'ethene',
+  'benzene',
+  'ethanol',
+  'cyclohexane',
+  'caffeine',
+] as const;
+
+// tslint:disable-next-line:no-any
+function resolveWorldFramePoint(obj: any, frameName: string | undefined, threeNs: any): [number, number, number] {
+  if (typeof obj.updateWorldMatrix === 'function') {
+    obj.updateWorldMatrix(true, false);
+  } else {
+    obj.updateMatrixWorld(true);
+  }
+  const f = frameName
+    ? (obj.geometry?.userData?.frames?.[frameName] ?? obj.userData?.frames?.[frameName])
+    : undefined;
+  const v =
+    f && Array.isArray(f.position) && f.position.length === 3
+      ? new threeNs.Vector3(f.position[0], f.position[1], f.position[2])
+      : new threeNs.Vector3(0, 0, 0);
+  v.applyMatrix4(obj.matrixWorld);
+  return [v.x, v.y, v.z];
+}
+
+// tslint:disable-next-line:no-any
+function worldToParentLocal(pt: [number, number, number], parentObj: any, threeNs: any): [number, number, number] {
+  if (!parentObj) return pt;
+  if (typeof parentObj.updateWorldMatrix === 'function') {
+    parentObj.updateWorldMatrix(true, false);
+  } else {
+    parentObj.updateMatrixWorld(true);
+  }
+  const inv = parentObj.matrixWorld.clone().invert();
+  const v = new threeNs.Vector3(pt[0], pt[1], pt[2]).applyMatrix4(inv);
+  return [v.x, v.y, v.z];
+}
+
+function emitWorldFrameExpr(targetVar: string, frameName: string | undefined): string {
+  const fKey = safeJsonForScript(frameName ?? '');
+  return `(() => { scene.updateMatrixWorld(true); ${targetVar}.updateMatrixWorld(true); const _f = ${fKey} ? (${targetVar}.geometry?.userData?.frames?.[${fKey}] ?? ${targetVar}.userData?.frames?.[${fKey}]) : null; const _v = _f ? new THREE.Vector3(_f.position[0], _f.position[1], _f.position[2]) : new THREE.Vector3(0, 0, 0); _v.applyMatrix4(${targetVar}.matrixWorld); return [_v.x, _v.y, _v.z]; })()`;
+}
+
+function emitWorldToParentLocalExpr(ptExpr: string, parentVar: string | undefined): string {
+  if (!parentVar) return ptExpr;
+  return `(() => { scene.updateMatrixWorld(true); ${parentVar}.updateMatrixWorld(true); const _inv = ${parentVar}.matrixWorld.clone().invert(); const _p = ${ptExpr}; const _v = new THREE.Vector3(_p[0], _p[1], _p[2]).applyMatrix4(_inv); return [_v.x, _v.y, _v.z]; })()`;
+}
+
+function buildPipeWaypoints(
+  start: [number, number, number],
+  end: [number, number, number],
+): Array<[number, number, number]> {
+  const dx = Math.abs(end[0] - start[0]);
+  const dy = Math.abs(end[1] - start[1]);
+  const dz = Math.abs(end[2] - start[2]);
+  const axesDiff = (dx > 1e-4 ? 1 : 0) + (dy > 1e-4 ? 1 : 0) + (dz > 1e-4 ? 1 : 0);
+  if (axesDiff <= 1) {
+    if (dx + dy + dz < 1e-4) {
+      return [start, [start[0] + 0.5, start[1], start[2]]];
+    }
+    return [start, end];
+  }
+  const mid: [number, number, number] = [start[0], end[1], start[2]];
+  if (dz > 1e-4 && dx > 1e-4) {
+    return [start, mid, [end[0], end[1], start[2]], end];
+  }
+  return [start, mid, end];
+}
+
+function extractDatasetAtomIds(datasetNode: SemanticNode | undefined): string[] {
+  if (!datasetNode) return [];
+  const rawAtoms = datasetNode.dataset?.atoms;
+  if (Array.isArray(rawAtoms) && rawAtoms.length > 0) {
+    return rawAtoms.map((a, idx) => {
+      const rec = a as Record<string, unknown>;
+      if (typeof rec.id === 'string' && rec.id.trim()) return rec.id;
+      const chain = typeof rec.chain === 'string' ? rec.chain : 'A';
+      const resName = typeof rec.resName === 'string' ? rec.resName : 'MOL';
+      const resSeq = typeof rec.resSeq === 'number' ? rec.resSeq : 1;
+      const atomName =
+        typeof rec.atomName === 'string'
+          ? rec.atomName
+          : `${typeof rec.element === 'string' ? rec.element : 'C'}${idx + 1}`;
+      return `${chain}:${resName}${resSeq}:${atomName}`;
+    });
+  }
+  const preset = String(datasetNode.props?.preset ?? 'ethanol');
+  const sid = String(datasetNode.props?.structureId ?? datasetNode.id);
+  const presetCounts: Record<string, number> = {
+    water: 3,
+    methane: 5,
+    ammonia: 4,
+    co2: 3,
+    ethene: 6,
+    benzene: 12,
+    ethanol: 9,
+    cyclohexane: 18,
+    caffeine: 24,
+  };
+  const count = presetCounts[preset] ?? 9;
+  return Array.from({length: count}, (_, i) => `${sid}:${preset}:A${i + 1}`);
+}
+
+function findDatasetNode(ctx: SemanticBuildContext, node: SemanticNode): SemanticNode | undefined {
+  for (const rel of node.relationships ?? []) {
+    const target = ctx.doc.nodes[rel.targetId];
+    if (target && target.type === 'science.moleculeDataset') return target;
+  }
+  return undefined;
+}
+
+/** Built-in domain node types across Mechanical, Architecture, Interior, Industrial, Science, and Electronics (Phases N5 & G8). */
 export function createDomainSemanticTypes(): SemanticNodeTypeDefinition[] {
   return [
     {
@@ -568,6 +725,668 @@ export function createDomainSemanticTypes(): SemanticNodeTypeDefinition[] {
         return `const ${v} = new THREE.Mesh(new THREE.Interior.CabinetGeometry({width: ${p.width}, height: ${p.height}, depth: ${p.depth}, doors: ${p.doors}, drawers: ${p.drawers}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.6}, metalness: ${node.material?.metalness ?? 0.05}}));`;
       },
     },
+    // --- Industrial (Phase G8) ---
+    {
+      type: 'industrial.pump',
+      typeVersion: 1,
+      description: 'Parametric centrifugal process pump (THREE.Industrial.CentrifugalPumpGeometry)',
+      fields: [
+        {name: 'suctionSize', kind: 'enum', default: 'DN80', values: PIPE_SIZES},
+        {name: 'dischargeSize', kind: 'enum', default: 'DN50', values: PIPE_SIZES},
+        {name: 'motorPowerKw', kind: 'number', default: 7.5, min: 0.5, max: 500, unit: 'kW'},
+        {name: 'casingRadius', kind: 'number', default: 0.18, min: 0.05, max: 1.5, unit: 'm'},
+      ],
+      build(_ctx, node, THREE) {
+        const p = node.props as {
+          suctionSize: string;
+          dischargeSize: string;
+          motorPowerKw: number;
+          casingRadius: number;
+        };
+        const geom = new THREE.Industrial.CentrifugalPumpGeometry({
+          suctionSize: p.suctionSize,
+          dischargeSize: p.dischargeSize,
+          motorPowerKw: p.motorPowerKw,
+          casingRadius: p.casingRadius,
+        });
+        const mat = new THREE.MeshStandardMaterial({
+          color: node.material?.color ?? 0x2563eb,
+          roughness: node.material?.roughness ?? 0.4,
+          metalness: node.material?.metalness ?? 0.65,
+        });
+        return new THREE.Mesh(geom, mat);
+      },
+      emitScript(_ctx, node, v) {
+        const p = node.props as {
+          suctionSize: string;
+          dischargeSize: string;
+          motorPowerKw: number;
+          casingRadius: number;
+        };
+        const col = JSON.stringify(node.material?.color ?? 0x2563eb);
+        return `const ${v} = new THREE.Mesh(new THREE.Industrial.CentrifugalPumpGeometry({suctionSize: ${JSON.stringify(p.suctionSize)}, dischargeSize: ${JSON.stringify(p.dischargeSize)}, motorPowerKw: ${p.motorPowerKw}, casingRadius: ${p.casingRadius}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.4}, metalness: ${node.material?.metalness ?? 0.65}}));`;
+      },
+    },
+    {
+      type: 'industrial.valve',
+      typeVersion: 1,
+      description: 'Parametric process isolation/control valve (THREE.Industrial.ValveGeometry)',
+      fields: [
+        {
+          name: 'kind',
+          kind: 'enum',
+          default: 'butterfly',
+          values: ['gate-handwheel', 'ball-lever', 'butterfly', 'pneumatic-control', 'check'],
+        },
+        {name: 'size', kind: 'enum', default: 'DN50', values: PIPE_SIZES},
+        {name: 'openFraction', kind: 'number', default: 0.5, min: 0, max: 1},
+        {name: 'includeActuator', kind: 'boolean', default: true},
+      ],
+      build(_ctx, node, THREE) {
+        const p = node.props as {
+          kind: string;
+          size: string;
+          openFraction: number;
+          includeActuator: boolean;
+        };
+        const geom = new THREE.Industrial.ValveGeometry({
+          kind: p.kind,
+          size: p.size,
+          openFraction: p.openFraction,
+          includeActuator: p.includeActuator,
+        });
+        const mat = new THREE.MeshStandardMaterial({
+          color: node.material?.color ?? 0xdc2626,
+          roughness: node.material?.roughness ?? 0.4,
+          metalness: node.material?.metalness ?? 0.6,
+        });
+        return new THREE.Mesh(geom, mat);
+      },
+      emitScript(_ctx, node, v) {
+        const p = node.props as {
+          kind: string;
+          size: string;
+          openFraction: number;
+          includeActuator: boolean;
+        };
+        const col = JSON.stringify(node.material?.color ?? 0xdc2626);
+        return `const ${v} = new THREE.Mesh(new THREE.Industrial.ValveGeometry({kind: ${JSON.stringify(p.kind)}, size: ${JSON.stringify(p.size)}, openFraction: ${p.openFraction}, includeActuator: ${p.includeActuator}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.4}, metalness: ${node.material?.metalness ?? 0.6}}));`;
+      },
+    },
+    {
+      type: 'industrial.pipeRun',
+      typeVersion: 1,
+      description: 'Parametric process pipe run whose endpoints follow connected pump/valve frames',
+      fields: [
+        {name: 'size', kind: 'enum', default: 'DN50', values: PIPE_SIZES},
+        {name: 'startPoint', kind: 'vec3', default: [0, 0.4, 0], unit: 'm'},
+        {name: 'endPoint', kind: 'vec3', default: [1.5, 0.4, 0], unit: 'm'},
+        {name: 'bendRadius', kind: 'number', default: 0.15, min: 0.02, max: 2.0, unit: 'm'},
+        {name: 'flangedEnds', kind: 'boolean', default: true},
+      ],
+      build(ctx, node, THREE) {
+        const p = node.props as {
+          size: string;
+          startPoint: [number, number, number];
+          endPoint: [number, number, number];
+          bendRadius: number;
+          flangedEnds: boolean;
+        };
+        let start: [number, number, number] = [...p.startPoint];
+        let end: [number, number, number] = [...p.endPoint];
+        let hasAttached = false;
+        for (const rel of node.relationships ?? []) {
+          if (rel.kind !== 'attachedTo') continue;
+          const targetObj = ctx.builtObjects?.get(rel.targetId);
+          if (!targetObj) continue;
+          const cf = rel.childFrame ?? 'start';
+          if (cf === 'start' || cf === 'inlet') {
+            start = resolveWorldFramePoint(targetObj, rel.parentFrame ?? 'discharge', THREE);
+            hasAttached = true;
+          } else if (cf === 'end' || cf === 'outlet') {
+            end = resolveWorldFramePoint(targetObj, rel.parentFrame ?? 'inlet', THREE);
+            hasAttached = true;
+          }
+        }
+        const containRel = (node.relationships ?? []).find(
+          (r) => r.kind === 'containedBy' || r.kind === 'hostedBy',
+        );
+        const parentObj = containRel ? ctx.builtObjects?.get(containRel.targetId) : undefined;
+        const localStart = hasAttached ? worldToParentLocal(start, parentObj, THREE) : start;
+        const localEnd = hasAttached ? worldToParentLocal(end, parentObj, THREE) : end;
+        const waypoints = buildPipeWaypoints(localStart, localEnd);
+        const geom = new THREE.Industrial.PipeRunGeometry({
+          size: p.size,
+          waypoints,
+          bendRadius: p.bendRadius,
+          flangedEnds: p.flangedEnds,
+        });
+        const mat = new THREE.MeshStandardMaterial({
+          color: node.material?.color ?? 0x94a3b8,
+          roughness: node.material?.roughness ?? 0.35,
+          metalness: node.material?.metalness ?? 0.75,
+        });
+        const mesh = new THREE.Mesh(geom, mat);
+        mesh.userData = {endpoints: {start, end}};
+        return mesh;
+      },
+      emitScript(ctx, node, v) {
+        const p = node.props as {
+          size: string;
+          startPoint: [number, number, number];
+          endPoint: [number, number, number];
+          bendRadius: number;
+          flangedEnds: boolean;
+        };
+        let startExpr = safeJsonForScript(p.startPoint);
+        let endExpr = safeJsonForScript(p.endPoint);
+        let hasAttached = false;
+        for (const rel of node.relationships ?? []) {
+          if (rel.kind !== 'attachedTo') continue;
+          const tv = ctx.varNames?.get(rel.targetId);
+          if (!tv) continue;
+          const cf = rel.childFrame ?? 'start';
+          if (cf === 'start' || cf === 'inlet') {
+            startExpr = emitWorldFrameExpr(tv, rel.parentFrame ?? 'discharge');
+            hasAttached = true;
+          } else if (cf === 'end' || cf === 'outlet') {
+            endExpr = emitWorldFrameExpr(tv, rel.parentFrame ?? 'inlet');
+            hasAttached = true;
+          }
+        }
+        const containRel = (node.relationships ?? []).find(
+          (r) => r.kind === 'containedBy' || r.kind === 'hostedBy',
+        );
+        const parentVar = containRel ? ctx.varNames?.get(containRel.targetId) : undefined;
+        const col = safeJsonForScript(node.material?.color ?? 0x94a3b8);
+        const l0 = hasAttached ? emitWorldToParentLocalExpr(`${v}_p0`, parentVar) : `${v}_p0`;
+        const l1 = hasAttached ? emitWorldToParentLocalExpr(`${v}_p1`, parentVar) : `${v}_p1`;
+        return [
+          `const ${v}_p0 = ${startExpr};`,
+          `const ${v}_p1 = ${endExpr};`,
+          `const ${v}_wp = (() => { const a = ${l0}, b = ${l1}; const dx = Math.abs(b[0]-a[0]), dy = Math.abs(b[1]-a[1]), dz = Math.abs(b[2]-a[2]); const d = (dx>1e-4?1:0)+(dy>1e-4?1:0)+(dz>1e-4?1:0); if (d<=1) return (dx+dy+dz<1e-4)?[a,[a[0]+0.5,a[1],a[2]]]:[a,b]; const m=[a[0],b[1],a[2]]; return (dx>1e-4&&dz>1e-4)?[a,m,[b[0],b[1],a[2]],b]:[a,m,b]; })();`,
+          `const ${v} = new THREE.Mesh(new THREE.Industrial.PipeRunGeometry({size: ${safeJsonForScript(p.size)}, waypoints: ${v}_wp, bendRadius: ${p.bendRadius}, flangedEnds: ${p.flangedEnds}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.35}, metalness: ${node.material?.metalness ?? 0.75}}));`,
+          `${v}.userData = {endpoints: {start: ${v}_p0, end: ${v}_p1}};`,
+        ].join('\n');
+      },
+    },
+    {
+      type: 'industrial.conveyor',
+      typeVersion: 1,
+      description: 'Parametric roller or belt conveyor (THREE.Industrial.ConveyorGeometry)',
+      fields: [
+        {name: 'kind', kind: 'enum', default: 'belt', values: ['roller', 'belt']},
+        {name: 'length', kind: 'number', default: 3.0, min: 0.5, max: 30, unit: 'm'},
+        {name: 'width', kind: 'number', default: 0.6, min: 0.15, max: 3.0, unit: 'm'},
+        {name: 'height', kind: 'number', default: 0.82, min: 0.2, max: 3.0, unit: 'm'},
+        {name: 'sideGuides', kind: 'boolean', default: true},
+      ],
+      build(_ctx, node, THREE) {
+        const p = node.props as {
+          kind: string;
+          length: number;
+          width: number;
+          height: number;
+          sideGuides: boolean;
+        };
+        const geom = new THREE.Industrial.ConveyorGeometry({
+          kind: p.kind,
+          length: p.length,
+          width: p.width,
+          height: p.height,
+          sideGuides: p.sideGuides,
+        });
+        const mat = new THREE.MeshStandardMaterial({
+          color: node.material?.color ?? 0x475569,
+          roughness: node.material?.roughness ?? 0.45,
+          metalness: node.material?.metalness ?? 0.6,
+        });
+        return new THREE.Mesh(geom, mat);
+      },
+      emitScript(_ctx, node, v) {
+        const p = node.props as {
+          kind: string;
+          length: number;
+          width: number;
+          height: number;
+          sideGuides: boolean;
+        };
+        const col = JSON.stringify(node.material?.color ?? 0x475569);
+        return `const ${v} = new THREE.Mesh(new THREE.Industrial.ConveyorGeometry({kind: ${JSON.stringify(p.kind)}, length: ${p.length}, width: ${p.width}, height: ${p.height}, sideGuides: ${p.sideGuides}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.45}, metalness: ${node.material?.metalness ?? 0.6}}));`;
+      },
+    },
+    // --- Science (Phase G8) ---
+    {
+      type: 'science.moleculeDataset',
+      typeVersion: 1,
+      description: 'Molecular dataset anchor holding stable atom IDs shared across representations',
+      fields: [
+        {name: 'preset', kind: 'enum', default: 'ethanol', values: MOL_PRESETS},
+        {name: 'structureId', kind: 'string', default: 'MOL-1'},
+        {name: 'scale', kind: 'number', default: 0.1, min: 0.005, max: 5.0},
+      ],
+      build(_ctx, node, THREE) {
+        const grp = new THREE.Group();
+        const atomIds = extractDatasetAtomIds(node);
+        grp.userData = {
+          structureId: node.props.structureId,
+          preset: node.props.preset,
+          atomIds,
+        };
+        return grp;
+      },
+      emitScript(_ctx, node, v) {
+        const atomIds = extractDatasetAtomIds(node);
+        return `const ${v} = new THREE.Group();\n${v}.userData = ${JSON.stringify({
+          structureId: node.props.structureId,
+          preset: node.props.preset,
+          atomIds,
+        })};`;
+      },
+    },
+    {
+      type: 'science.representation',
+      typeVersion: 1,
+      description: 'Switchable molecular representation (ball-and-stick/space-filling/licorice/ribbon) preserving atom IDs',
+      fields: [
+        {
+          name: 'style',
+          kind: 'enum',
+          default: 'ball-and-stick',
+          values: ['ball-and-stick', 'space-filling', 'licorice', 'ribbon'],
+        },
+        {name: 'colorScheme', kind: 'enum', default: 'cpk', values: ['cpk', 'secondary', 'spectrum']},
+        {name: 'scale', kind: 'number', default: 0.1, min: 0.005, max: 5.0},
+      ],
+      build(ctx, node, THREE) {
+        const p = node.props as {style: string; colorScheme: string; scale: number};
+        const ds = findDatasetNode(ctx, node);
+        const atomIds = extractDatasetAtomIds(ds);
+        const dsAtoms = Array.isArray(ds?.dataset?.atoms) ? ds!.dataset!.atoms : null;
+        const dsBonds = Array.isArray(ds?.dataset?.bonds) ? ds!.dataset!.bonds : null;
+        const dsCa = Array.isArray(ds?.dataset?.caPoints) ? ds!.dataset!.caPoints : null;
+        const dsSpans = Array.isArray(ds?.dataset?.spans) ? ds!.dataset!.spans : null;
+        const scale = p.scale;
+
+        if (p.style === 'ribbon') {
+          const validCa = (dsCa ?? []).filter((pt): pt is [number, number, number] => isVec3(pt));
+          const validAtomPts = (dsAtoms ?? [])
+            .map((a) => (a && typeof a === 'object' ? (a as {position?: unknown}).position : null))
+            .filter((pt): pt is [number, number, number] => isVec3(pt));
+          const fallbackPts: Array<[number, number, number]> =
+            validCa.length >= 2
+              ? validCa
+              : validAtomPts.length >= 2
+                ? validAtomPts
+                : [
+                    [-3, 0, 0],
+                    [-1.5, 1.2, 0.8],
+                    [0, 0.2, 1.6],
+                    [1.5, -1.1, 0.8],
+                    [3, 0, 0],
+                  ];
+          const ribbonColorScheme = p.colorScheme === 'cpk' ? 'spectrum' : p.colorScheme;
+          const geom = new THREE.Science.RibbonGeometry({
+            points: fallbackPts,
+            ...(dsSpans && dsSpans.length > 0 ? {spans: dsSpans} : {}),
+            scale,
+            colorScheme: ribbonColorScheme,
+          });
+          const mat = new THREE.MeshStandardMaterial({
+            color: node.material?.color ?? 0xffffff,
+            vertexColors: true,
+            roughness: node.material?.roughness ?? 0.42,
+            metalness: node.material?.metalness ?? 0.15,
+          });
+          const mesh = new THREE.Mesh(geom, mat);
+          mesh.userData = {
+            style: 'ribbon',
+            datasetId: ds?.id ?? null,
+            atomIds,
+          };
+          return mesh;
+        }
+
+        const mat = new THREE.MeshStandardMaterial({
+          color: node.material?.color ?? 0xffffff,
+          roughness: node.material?.roughness ?? 0.35,
+          metalness: node.material?.metalness ?? 0.1,
+        });
+        const molOpts: Record<string, unknown> = {
+          name: node.id,
+          style: p.style,
+          scale,
+          sphereSegments: 10,
+          ...(node.layer ? {layer: node.layer} : {}),
+        };
+        if (dsAtoms && dsAtoms.length > 0) {
+          molOpts.atoms = dsAtoms;
+          if (dsBonds) molOpts.bonds = dsBonds;
+        } else {
+          molOpts.preset = String(ds?.props?.preset ?? 'ethanol');
+        }
+        const grp = THREE.Science.createMoleculeGroup(molOpts, {atom: mat, bond: mat});
+        grp.userData = {
+          ...(grp.userData ?? {}),
+          style: p.style,
+          datasetId: ds?.id ?? null,
+          atomIds,
+        };
+        return grp;
+      },
+      emitScript(ctx, node, v) {
+        const p = node.props as {style: string; colorScheme: string; scale: number};
+        const ds = findDatasetNode(ctx, node);
+        const atomIds = extractDatasetAtomIds(ds);
+        const dsAtoms = Array.isArray(ds?.dataset?.atoms) ? ds!.dataset!.atoms : null;
+        const dsBonds = Array.isArray(ds?.dataset?.bonds) ? ds!.dataset!.bonds : null;
+        const dsCa = Array.isArray(ds?.dataset?.caPoints) ? ds!.dataset!.caPoints : null;
+        const dsSpans = Array.isArray(ds?.dataset?.spans) ? ds!.dataset!.spans : null;
+        const scale = p.scale;
+        const col = safeJsonForScript(node.material?.color ?? 0xffffff);
+
+        if (p.style === 'ribbon') {
+          const validCa = (dsCa ?? []).filter((pt): pt is [number, number, number] => isVec3(pt));
+          const validAtomPts = (dsAtoms ?? [])
+            .map((a) => (a && typeof a === 'object' ? (a as {position?: unknown}).position : null))
+            .filter((pt): pt is [number, number, number] => isVec3(pt));
+          const pts =
+            validCa.length >= 2
+              ? validCa
+              : validAtomPts.length >= 2
+                ? validAtomPts
+                : [
+                    [-3, 0, 0],
+                    [-1.5, 1.2, 0.8],
+                    [0, 0.2, 1.6],
+                    [1.5, -1.1, 0.8],
+                    [3, 0, 0],
+                  ];
+          const ribbonScheme = p.colorScheme === 'cpk' ? 'spectrum' : p.colorScheme;
+          const opts = {
+            points: pts,
+            ...(dsSpans && dsSpans.length > 0 ? {spans: dsSpans} : {}),
+            scale,
+            colorScheme: ribbonScheme,
+          };
+          return [
+            `const ${v} = new THREE.Mesh(new THREE.Science.RibbonGeometry(${JSON.stringify(opts)}), new THREE.MeshStandardMaterial({color: ${col}, vertexColors: true, roughness: ${node.material?.roughness ?? 0.42}, metalness: ${node.material?.metalness ?? 0.15}}));`,
+            `${v}.userData = Object.assign(${v}.userData || {}, ${JSON.stringify({style: 'ribbon', datasetId: ds?.id ?? null, atomIds})});`,
+          ].join('\n');
+        }
+        const molOpts: Record<string, unknown> = {
+          name: node.id,
+          style: p.style,
+          scale,
+          sphereSegments: 10,
+          ...(node.layer ? {layer: node.layer} : {}),
+          ...(dsAtoms && dsAtoms.length > 0
+            ? {atoms: dsAtoms, ...(dsBonds ? {bonds: dsBonds} : {})}
+            : {preset: String(ds?.props?.preset ?? 'ethanol')}),
+        };
+        return [
+          `const ${v}_mat = new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.35}, metalness: ${node.material?.metalness ?? 0.1}});`,
+          `const ${v} = THREE.Science.createMoleculeGroup(${JSON.stringify(molOpts)}, {atom: ${v}_mat, bond: ${v}_mat});`,
+          `${v}.userData = Object.assign(${v}.userData || {}, ${JSON.stringify({style: p.style, datasetId: ds?.id ?? null, atomIds})});`,
+        ].join('\n');
+      },
+    },
+    {
+      type: 'science.scalarField',
+      typeVersion: 1,
+      description: 'Parametric 3D scalar isosurface field (THREE.Science.IsoSurfaceGeometry)',
+      fields: [
+        {
+          name: 'preset',
+          kind: 'enum',
+          default: 'gyroid',
+          values: ['gyroid', 'schwarz-p', 'schwarz-d', 'pi-orbital', 'sp3-hybrid', 'dipole-potential'],
+        },
+        {name: 'isoLevel', kind: 'number', default: 0, min: -10, max: 10},
+        {name: 'resolution', kind: 'integer', default: 14, min: 8, max: 48},
+        {name: 'bounds', kind: 'number', default: 1.0, min: 0.1, max: 20, unit: 'm'},
+        {
+          name: 'colormap',
+          kind: 'enum',
+          default: 'viridis',
+          values: ['viridis', 'plasma', 'turbo', 'coolwarm', 'plddt', 'spectrum'],
+        },
+        {name: 'unit', kind: 'string', default: ''},
+      ],
+      build(_ctx, node, THREE) {
+        const p = node.props as {
+          preset: string;
+          isoLevel: number;
+          resolution: number;
+          bounds: number;
+          colormap: string;
+          unit: string;
+        };
+        const geom = new THREE.Science.IsoSurfaceGeometry({
+          preset: p.preset,
+          isoLevel: p.isoLevel,
+          resolution: p.resolution,
+          bounds: p.bounds,
+          colormap: p.colormap,
+          ...(p.unit ? {unit: p.unit} : {}),
+          vertexColors: true,
+        });
+        const mat = new THREE.MeshStandardMaterial({
+          color: node.material?.color ?? 0xffffff,
+          vertexColors: true,
+          roughness: node.material?.roughness ?? 0.45,
+          metalness: node.material?.metalness ?? 0.1,
+        });
+        const mesh = new THREE.Mesh(geom, mat);
+        mesh.userData = {
+          colormap: p.colormap,
+          ...(p.unit ? {unit: p.unit} : {}),
+        };
+        return mesh;
+      },
+      emitScript(_ctx, node, v) {
+        const p = node.props as {
+          preset: string;
+          isoLevel: number;
+          resolution: number;
+          bounds: number;
+          colormap: string;
+          unit: string;
+        };
+        const col = JSON.stringify(node.material?.color ?? 0xffffff);
+        const opts = {
+          preset: p.preset,
+          isoLevel: p.isoLevel,
+          resolution: p.resolution,
+          bounds: p.bounds,
+          colormap: p.colormap,
+          ...(p.unit ? {unit: p.unit} : {}),
+          vertexColors: true,
+        };
+        const sfMeta = {colormap: p.colormap, ...(p.unit ? {unit: p.unit} : {})};
+        return `const ${v} = new THREE.Mesh(new THREE.Science.IsoSurfaceGeometry(${safeJsonForScript(opts)}), new THREE.MeshStandardMaterial({color: ${col}, vertexColors: true, roughness: ${node.material?.roughness ?? 0.45}, metalness: ${node.material?.metalness ?? 0.1}}));\n${v}.userData = ${safeJsonForScript(sfMeta)};`;
+      },
+    },
+    // --- Electronics (Phase G8) ---
+    {
+      type: 'electronics.pcbBoard',
+      typeVersion: 1,
+      description: 'Parametric FR4 printed circuit board (THREE.Electronics.PcbBoardGeometry)',
+      fields: [
+        {name: 'width', kind: 'number', default: 0.095, min: 0.01, max: 1.0, unit: 'm'},
+        {name: 'depth', kind: 'number', default: 0.07, min: 0.01, max: 1.0, unit: 'm'},
+        {name: 'thickness', kind: 'number', default: 0.0016, min: 0.0004, max: 0.01, unit: 'm'},
+        {name: 'cornerRadius', kind: 'number', default: 0.002, min: 0, max: 0.05, unit: 'm'},
+      ],
+      build(_ctx, node, THREE) {
+        const p = node.props as {
+          width: number;
+          depth: number;
+          thickness: number;
+          cornerRadius: number;
+        };
+        const geom = new THREE.Electronics.PcbBoardGeometry({
+          width: p.width,
+          depth: p.depth,
+          thickness: p.thickness,
+          cornerRadius: p.cornerRadius,
+        });
+        const mat = new THREE.MeshStandardMaterial({
+          color: node.material?.color ?? 0x15803d,
+          roughness: node.material?.roughness ?? 0.55,
+          metalness: node.material?.metalness ?? 0.15,
+        });
+        return new THREE.Mesh(geom, mat);
+      },
+      emitScript(_ctx, node, v) {
+        const p = node.props as {
+          width: number;
+          depth: number;
+          thickness: number;
+          cornerRadius: number;
+        };
+        const col = JSON.stringify(node.material?.color ?? 0x15803d);
+        return `const ${v} = new THREE.Mesh(new THREE.Electronics.PcbBoardGeometry({width: ${p.width}, depth: ${p.depth}, thickness: ${p.thickness}, cornerRadius: ${p.cornerRadius}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.55}, metalness: ${node.material?.metalness ?? 0.15}}));`;
+      },
+    },
+    {
+      type: 'electronics.connector',
+      typeVersion: 1,
+      description: 'Parametric PCB connector with designator and net (THREE.Electronics.ConnectorGeometry)',
+      fields: [
+        {
+          name: 'kind',
+          kind: 'enum',
+          default: 'jst-xh',
+          values: [
+            'usb-c',
+            'usb-a',
+            'rj45',
+            'barrel-jack',
+            'sma',
+            'terminal-block',
+            'hdmi',
+            'microsd',
+            'jst-xh',
+          ],
+        },
+        {name: 'poles', kind: 'integer', default: 4, min: 2, max: 16},
+        {name: 'designator', kind: 'string', default: 'J1'},
+        {name: 'net', kind: 'string', default: 'SIG'},
+      ],
+      build(_ctx, node, THREE) {
+        const p = node.props as {kind: string; poles: number; designator: string; net: string};
+        const geom = new THREE.Electronics.ConnectorGeometry({kind: p.kind, poles: p.poles});
+        const mat = new THREE.MeshStandardMaterial({
+          color: node.material?.color ?? 0xe2e8f0,
+          roughness: node.material?.roughness ?? 0.45,
+          metalness: node.material?.metalness ?? 0.35,
+        });
+        const mesh = new THREE.Mesh(geom, mat);
+        mesh.userData = {designator: p.designator, net: p.net};
+        return mesh;
+      },
+      emitScript(_ctx, node, v) {
+        const p = node.props as {kind: string; poles: number; designator: string; net: string};
+        const col = JSON.stringify(node.material?.color ?? 0xe2e8f0);
+        return `const ${v} = new THREE.Mesh(new THREE.Electronics.ConnectorGeometry({kind: ${JSON.stringify(p.kind)}, poles: ${p.poles}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.45}, metalness: ${node.material?.metalness ?? 0.35}}));\n${v}.userData = {designator: ${JSON.stringify(p.designator)}, net: ${JSON.stringify(p.net)}};`;
+      },
+    },
+    {
+      type: 'electronics.wire',
+      typeVersion: 1,
+      description: 'Parametric jumper/harness wire whose endpoints follow connected connectors while preserving net',
+      fields: [
+        {name: 'from', kind: 'vec3', default: [0, 0.002, 0], unit: 'm'},
+        {name: 'to', kind: 'vec3', default: [0.03, 0.002, 0], unit: 'm'},
+        {name: 'archHeight', kind: 'number', default: 0.01, min: 0, max: 0.2, unit: 'm'},
+        {name: 'radius', kind: 'number', default: 0.0005, min: 0.0001, max: 0.01, unit: 'm'},
+        {name: 'net', kind: 'string', default: 'SIG'},
+      ],
+      build(ctx, node, THREE) {
+        const p = node.props as {
+          from: [number, number, number];
+          to: [number, number, number];
+          archHeight: number;
+          radius: number;
+          net: string;
+        };
+        let fromPt: [number, number, number] = [...p.from];
+        let toPt: [number, number, number] = [...p.to];
+        let hasAttached = false;
+        for (const rel of node.relationships ?? []) {
+          if (rel.kind !== 'attachedTo') continue;
+          const targetObj = ctx.builtObjects?.get(rel.targetId);
+          if (!targetObj) continue;
+          const cf = rel.childFrame ?? 'start';
+          if (cf === 'start' || cf === 'from') {
+            fromPt = resolveWorldFramePoint(targetObj, rel.parentFrame ?? 'mate', THREE);
+            hasAttached = true;
+          } else if (cf === 'end' || cf === 'to') {
+            toPt = resolveWorldFramePoint(targetObj, rel.parentFrame ?? 'mate', THREE);
+            hasAttached = true;
+          }
+        }
+        const containRel = (node.relationships ?? []).find(
+          (r) => r.kind === 'containedBy' || r.kind === 'hostedBy',
+        );
+        const parentObj = containRel ? ctx.builtObjects?.get(containRel.targetId) : undefined;
+        const localFrom = hasAttached ? worldToParentLocal(fromPt, parentObj, THREE) : fromPt;
+        const localTo = hasAttached ? worldToParentLocal(toPt, parentObj, THREE) : toPt;
+        const geom = new THREE.Electronics.WireHarnessGeometry({
+          from: localFrom,
+          to: localTo,
+          archHeight: p.archHeight,
+          radius: p.radius,
+        });
+        const mat = new THREE.MeshStandardMaterial({
+          color: node.material?.color ?? 0xef4444,
+          roughness: node.material?.roughness ?? 0.5,
+          metalness: node.material?.metalness ?? 0.1,
+        });
+        const mesh = new THREE.Mesh(geom, mat);
+        mesh.userData = {net: p.net, endpoints: {from: fromPt, to: toPt}};
+        return mesh;
+      },
+      emitScript(ctx, node, v) {
+        const p = node.props as {
+          from: [number, number, number];
+          to: [number, number, number];
+          archHeight: number;
+          radius: number;
+          net: string;
+        };
+        let fromExpr = safeJsonForScript(p.from);
+        let toExpr = safeJsonForScript(p.to);
+        let hasAttached = false;
+        for (const rel of node.relationships ?? []) {
+          if (rel.kind !== 'attachedTo') continue;
+          const tv = ctx.varNames?.get(rel.targetId);
+          if (!tv) continue;
+          const cf = rel.childFrame ?? 'start';
+          if (cf === 'start' || cf === 'from') {
+            fromExpr = emitWorldFrameExpr(tv, rel.parentFrame ?? 'mate');
+            hasAttached = true;
+          } else if (cf === 'end' || cf === 'to') {
+            toExpr = emitWorldFrameExpr(tv, rel.parentFrame ?? 'mate');
+            hasAttached = true;
+          }
+        }
+        const containRel = (node.relationships ?? []).find(
+          (r) => r.kind === 'containedBy' || r.kind === 'hostedBy',
+        );
+        const parentVar = containRel ? ctx.varNames?.get(containRel.targetId) : undefined;
+        const col = safeJsonForScript(node.material?.color ?? 0xef4444);
+        const la = hasAttached ? emitWorldToParentLocalExpr(`${v}_a`, parentVar) : `${v}_a`;
+        const lb = hasAttached ? emitWorldToParentLocalExpr(`${v}_b`, parentVar) : `${v}_b`;
+        return [
+          `const ${v}_a = ${fromExpr};`,
+          `const ${v}_b = ${toExpr};`,
+          `const ${v} = new THREE.Mesh(new THREE.Electronics.WireHarnessGeometry({from: ${la}, to: ${lb}, archHeight: ${p.archHeight}, radius: ${p.radius}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.5}, metalness: ${node.material?.metalness ?? 0.1}}));`,
+          `${v}.userData = {net: ${safeJsonForScript(p.net)}, endpoints: {from: ${v}_a, to: ${v}_b}};`,
+        ].join('\n');
+      },
+    },
   ];
 }
 
@@ -640,6 +1459,11 @@ export class SemanticDocumentStore {
     return out;
   }
 
+  /** Current monotonic revision counter of this semantic document. */
+  get revision(): number {
+    return this.doc.revision;
+  }
+
   /** Returns true when a scene node name or ID is owned by this semantic document. */
   ownsNode(idOrName: string): boolean {
     return Object.prototype.hasOwnProperty.call(this.doc.nodes, idOrName);
@@ -688,6 +1512,8 @@ export class SemanticDocumentStore {
         }
         const tErr = validateTransform(n.transform);
         if (tErr) return this.fail('VALIDATION_ERROR', tErr);
+        const mErr = validateMaterial(n.material);
+        if (mErr) return this.fail('VALIDATION_ERROR', mErr);
         const norm = validateAndNormalizeProps(def, n.props ?? {});
         if (norm.error || !norm.props) {
           return this.fail('VALIDATION_ERROR', norm.error ?? 'Invalid props');
@@ -731,6 +1557,8 @@ export class SemanticDocumentStore {
       } else if (op.op === 'setMaterial') {
         const existing = candidate.nodes[op.id];
         if (!existing) return this.fail('NOT_FOUND', `Unknown node id "${op.id}"`);
+        const mErr = validateMaterial(op.material);
+        if (mErr) return this.fail('VALIDATION_ERROR', mErr);
         existing.material = deepClone(op.material);
         changed.add(op.id);
       } else if (op.op === 'removeNode') {
@@ -819,7 +1647,11 @@ export class SemanticDocumentStore {
       nodes: {},
       lightingStale: Boolean(parsed.lightingStale),
     };
-    for (const id of Object.keys(parsed.nodes)) {
+    const nodeKeys = Object.keys(parsed.nodes);
+    if (nodeKeys.length > MAX_SEMANTIC_NODES) {
+      return this.fail('VALIDATION_ERROR', `Exceeded MAX_SEMANTIC_NODES (${MAX_SEMANTIC_NODES})`);
+    }
+    for (const id of nodeKeys) {
       const n = parsed.nodes[id];
       const def = this.registry.get(n.type);
       if (!def) return this.fail('UNKNOWN_TYPE', `Unknown node type "${n.type}" on node "${id}"`);
@@ -829,6 +1661,8 @@ export class SemanticDocumentStore {
       }
       const tErr = validateTransform(n.transform);
       if (tErr) return this.fail('VALIDATION_ERROR', tErr);
+      const mErr = validateMaterial(n.material);
+      if (mErr) return this.fail('VALIDATION_ERROR', mErr);
       candidate.nodes[id] = {...deepClone(n), id, props: norm.props};
     }
     const graphErr = detectRelationshipCycle(candidate.nodes);
@@ -865,6 +1699,7 @@ export class SemanticDocumentStore {
     const ordered = this.topologicalOrder();
     // tslint:disable-next-line:no-any
     const built = new Map<string, any>();
+    ctx.builtObjects = built;
 
     for (const id of ordered) {
       const node = this.doc.nodes[id];
@@ -880,14 +1715,20 @@ export class SemanticDocumentStore {
         semanticType: node.type,
         ...(node.layer ? {layer: node.layer} : {}),
       };
-      if (node.transform?.position) {
-        obj.position.set(...node.transform.position);
-      }
-      if (node.transform?.rotation) {
-        obj.rotation.set(...node.transform.rotation);
-      }
-      if (node.transform?.scale) {
-        obj.scale.set(...node.transform.scale);
+      const isEndpointRouted =
+        node.type === 'industrial.pipeRun' || node.type === 'electronics.wire';
+      const hasAttachedEndpoints =
+        isEndpointRouted && (node.relationships ?? []).some((r) => r.kind === 'attachedTo');
+      if (!hasAttachedEndpoints) {
+        if (node.transform?.position) {
+          obj.position.set(...node.transform.position);
+        }
+        if (node.transform?.rotation) {
+          obj.rotation.set(...node.transform.rotation);
+        }
+        if (node.transform?.scale) {
+          obj.scale.set(...node.transform.scale);
+        }
       }
       built.set(id, obj);
 
@@ -895,7 +1736,9 @@ export class SemanticDocumentStore {
       const contain = (node.relationships ?? []).find(
         (r) => r.kind === 'containedBy' || r.kind === 'hostedBy',
       );
-      const attachRel = (node.relationships ?? []).find((r) => r.kind === 'attachedTo');
+      const attachRel = isEndpointRouted
+        ? undefined
+        : (node.relationships ?? []).find((r) => r.kind === 'attachedTo');
       if (attachRel && built.has(attachRel.targetId) && threeNs.Frames?.attach) {
         threeNs.Frames.attach(
           obj,
@@ -919,19 +1762,20 @@ export class SemanticDocumentStore {
 
   /** Emits a deterministic Three.js script for the shared compiler (Web, iOS, Android, CLI). */
   toScript(): string {
+    const ordered = this.topologicalOrder();
+    const varNames = new Map<string, string>();
+    ordered.forEach((id, i) => varNames.set(id, `n_${i}`));
     const ctx: SemanticBuildContext = {
       doc: this.doc,
       hostedChildrenOf: (parentId: string) =>
         Object.values(this.doc.nodes).filter((n) =>
           (n.relationships ?? []).some((r) => r.kind === 'hostedBy' && r.targetId === parentId),
         ),
+      varNames,
     };
     const lines: string[] = [
-      `// SemanticDocument "${this.doc.documentId}" rev=${this.doc.revision}`,
+      `// SemanticDocument "${sanitizeComment(this.doc.documentId)}" rev=${this.doc.revision}`,
     ];
-    const ordered = this.topologicalOrder();
-    const varNames = new Map<string, string>();
-    ordered.forEach((id, i) => varNames.set(id, `n_${i}`));
 
     for (const id of ordered) {
       const node = this.doc.nodes[id];
@@ -941,36 +1785,44 @@ export class SemanticDocumentStore {
       }
       const v = varNames.get(id)!;
       lines.push(def.emitScript(ctx, node, v));
-      lines.push(`${v}.name = ${JSON.stringify(node.id)};`);
+      lines.push(`${v}.name = ${safeJsonForScript(node.id)};`);
       lines.push(
-        `${v}.userData = Object.assign(${v}.userData || {}, ${JSON.stringify({
+        `${v}.userData = Object.assign(${v}.userData || {}, ${safeJsonForScript({
           semanticId: node.id,
           semanticType: node.type,
           ...(node.layer ? {layer: node.layer} : {}),
         })});`,
       );
-      if (node.transform?.position) {
-        lines.push(`${v}.position.set(${node.transform.position.join(', ')});`);
-      }
-      if (node.transform?.rotation) {
-        lines.push(`${v}.rotation.set(${node.transform.rotation.join(', ')});`);
-      }
-      if (node.transform?.scale) {
-        lines.push(`${v}.scale.set(${node.transform.scale.join(', ')});`);
+      const isEndpointRouted =
+        node.type === 'industrial.pipeRun' || node.type === 'electronics.wire';
+      const hasAttachedEndpoints =
+        isEndpointRouted && (node.relationships ?? []).some((r) => r.kind === 'attachedTo');
+      if (!hasAttachedEndpoints) {
+        if (node.transform?.position) {
+          lines.push(`${v}.position.set(${node.transform.position.join(', ')});`);
+        }
+        if (node.transform?.rotation) {
+          lines.push(`${v}.rotation.set(${node.transform.rotation.join(', ')});`);
+        }
+        if (node.transform?.scale) {
+          lines.push(`${v}.scale.set(${node.transform.scale.join(', ')});`);
+        }
       }
       const contain = (node.relationships ?? []).find(
         (r) => r.kind === 'containedBy' || r.kind === 'hostedBy',
       );
-      const attachRel = (node.relationships ?? []).find((r) => r.kind === 'attachedTo');
+      const attachRel = isEndpointRouted
+        ? undefined
+        : (node.relationships ?? []).find((r) => r.kind === 'attachedTo');
       if (attachRel && varNames.has(attachRel.targetId)) {
         const tv = varNames.get(attachRel.targetId)!;
-        const opts = JSON.stringify({
+        const opts = safeJsonForScript({
           ...(attachRel.oppose !== undefined ? {oppose: attachRel.oppose} : {}),
           ...(attachRel.rollDeg !== undefined ? {rollDeg: attachRel.rollDeg} : {}),
           ...(attachRel.offset !== undefined ? {offset: attachRel.offset} : {}),
         });
         lines.push(
-          `THREE.Frames.attach(${v}, ${JSON.stringify(attachRel.childFrame ?? 'base')}, ${tv}, ${JSON.stringify(attachRel.parentFrame ?? 'top')}, ${opts});`,
+          `THREE.Frames.attach(${v}, ${safeJsonForScript(attachRel.childFrame ?? 'base')}, ${tv}, ${safeJsonForScript(attachRel.parentFrame ?? 'top')}, ${opts});`,
         );
       } else if (contain && varNames.has(contain.targetId)) {
         lines.push(`${varNames.get(contain.targetId)!}.add(${v});`);
@@ -978,7 +1830,10 @@ export class SemanticDocumentStore {
         lines.push(`scene.add(${v});`);
       }
     }
-    return lines.join('\n');
+    return lines
+      .join('\n')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
   }
 
   private topologicalOrder(): string[] {

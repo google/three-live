@@ -335,6 +335,36 @@ export function formatMarkdownReport(summary: EvalSummary): string {
     }
   }
 
+  if (
+    summary.items.some(
+      (i) =>
+        typeof i.glbBytes === 'number' ||
+        typeof i.usdzBytes === 'number' ||
+        (i.expectedNodesCount ?? 0) > 0,
+    )
+  ) {
+    lines.push('', '## Fixture Baseline Metrics (Compile Latency, Source/Tokens, Asset Sizes)', '');
+    lines.push(
+      '| ID | Category | Compile (ms) | Source (B) | ~Tokens | GLB (B) | USDZ (B) | Expected Nodes | Warnings/Errors |',
+      '| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |',
+    );
+    for (const item of summary.items) {
+      const expTotal = item.expectedNodesCount ?? 0;
+      const missing = item.missingExpectedNodes ?? [];
+      const nodesCell =
+        expTotal > 0
+          ? `${expTotal - missing.length}/${expTotal}${missing.length > 0 ? ` (missing: ${missing.join(', ')})` : ''}`
+          : '—';
+      const warnErr =
+        Array.from(new Set([...item.errorCodes, ...item.warningCodes]))
+          .map((c) => `\`${c}\``)
+          .join(', ') || '—';
+      lines.push(
+        `| \`${item.id}\` | \`${item.category}\` | ${item.executionTimeMs.toFixed(1)} | ${item.sourceBytes ?? '—'} | ${item.estimatedTokens ?? '—'} | ${item.glbBytes ?? '—'} | ${item.usdzBytes ?? '—'} | ${nodesCell} | ${warnErr} |`,
+      );
+    }
+  }
+
   lines.push('', '## Per-Script Results', '');
   lines.push(
     '| ID | Category | Valid | Meshes (Vis) | Verts | Sim (`moved / ev / obj / aud`) | Visual (`S/P/F/M -> Avg`) | Drops (`noopProxy`) | Box0.5 Fallbacks | Degraded Aliases | Diagnostics |',

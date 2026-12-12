@@ -4162,6 +4162,25 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/HostAdaptersG7Test.kt"
         }
       }
+    },
+    {
+      "id": "feature:semantic-domain-evals-g8",
+      "category": "runtime",
+      "name": "Industrial, Science & Electronics semantic node types (10 types) + unified 11-fixture eval/benchmark suite & 20-instance embedded-feed stress test",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/semantic_domain_types_g8_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SemanticDomainTypesG8Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/SemanticDomainTypesG8Test.kt"
+        }
+      }
     }
   ],
   "exceptions": {

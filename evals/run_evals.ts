@@ -16,6 +16,8 @@ import {main, parseCliArgs, printHelp, runPool} from './src/cli.ts';
 import {
   evaluateSingleScript,
   findCompilerBinary,
+  loadFixturePrompts,
+  measureCompiledAssetSizes,
   runCompilerSim,
   runCompilerValidate,
 } from './src/compiler_runner.ts';
@@ -54,7 +56,9 @@ export {
   formatMarkdownReport,
   generateComparisonReport,
   GUIDED_SYSTEM_PROMPT,
+  loadFixturePrompts,
   main,
+  measureCompiledAssetSizes,
   parseCliArgs,
   printHelp,
   resolveLlmConfig,

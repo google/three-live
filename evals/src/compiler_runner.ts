@@ -60,8 +60,73 @@ export const DEFAULT_PROMPTS_PATH = path.join(
   'prompts',
   'prompts_100.json',
 );
+export const FIXTURE_PROMPT_FILES = ['fixtures_n2.json', 'fixtures_n11.json'] as const;
+export const ASSETS_DIR = path.join(EVALS_DIR, 'assets');
 export const SCRIPTS_DIR = path.join(EVALS_DIR, 'scripts');
 export const RESULTS_DIR = path.join(EVALS_DIR, 'results');
+
+/**
+ * Unifies the Phase N2 (3) and Phase N11 (8) domain fixture prompt definitions
+ * into the canonical 11-fixture evaluation suite (`M1, N1, A1, M2, I1, I2, S1, S2, E1, E2, N2`).
+ */
+export function loadFixturePrompts(rootDir = ROOT_DIR): PromptEntry[] {
+  const promptsDir = path.join(rootDir, 'evals', 'prompts');
+  const out: PromptEntry[] = [];
+  const seen = new Set<string>();
+  for (const file of FIXTURE_PROMPT_FILES) {
+    const p = path.join(promptsDir, file);
+    if (!fs.existsSync(p)) continue;
+    const entries = JSON.parse(fs.readFileSync(p, 'utf8')) as PromptEntry[];
+    for (const entry of entries) {
+      if (seen.has(entry.id)) continue;
+      seen.add(entry.id);
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
+/**
+ * Measures compiled GLB and USDZ byte sizes for a script via `three-live-cli convert`.
+ */
+export async function measureCompiledAssetSizes(
+  binPath: string,
+  scriptPath: string,
+  assetDir?: string,
+): Promise<{glbBytes: number | null; usdzBytes: number | null}> {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'three-live-eval-sizes-'));
+  const glbPath = path.join(tmpDir, 'out.glb');
+  const usdzPath = path.join(tmpDir, 'out.usdz');
+  const extraArgs = assetDir && fs.existsSync(assetDir) ? ['--asset-dir', assetDir] : [];
+  const runConvert = (outPath: string): Promise<number | null> =>
+    new Promise((resolve) => {
+      execFile(
+        binPath,
+        ['convert', scriptPath, '-o', outPath, ...extraArgs],
+        {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024},
+        (err) => {
+          if (err || !fs.existsSync(outPath)) {
+            resolve(null);
+            return;
+          }
+          try {
+            resolve(fs.statSync(outPath).size);
+          } catch {
+            resolve(null);
+          }
+        },
+      );
+    });
+  try {
+    const [glbBytes, usdzBytes] = await Promise.all([
+      runConvert(glbPath),
+      runConvert(usdzPath),
+    ]);
+    return {glbBytes, usdzBytes};
+  } finally {
+    fs.rmSync(tmpDir, {recursive: true, force: true});
+  }
+}
 
 /**
  * Locates the local `three-live-cli` binary across Cargo build outputs and platform caches.
@@ -387,11 +452,29 @@ export async function evaluateSingleScript(
     : {ran: false, simActive: null};
 
   const id = promptEntry ? promptEntry.id : path.basename(scriptPath, '.js');
+  const sourceBytes = Buffer.byteLength(code, 'utf8');
+  const estimatedTokens = Math.ceil(sourceBytes / 4);
+  const expectedNodes = promptEntry?.expectedNodes ?? [];
+  const actualNodeNames = new Set<string>(
+    (Array.isArray(report.nodes) ? report.nodes : [])
+      .map((n) => (n && typeof n === 'object' ? (n as {name?: unknown}).name : undefined))
+      .filter((name): name is string => typeof name === 'string'),
+  );
+  const missingExpectedNodes = expectedNodes.filter((n) => !actualNodeNames.has(n));
+
+  let glbBytes: number | null = null;
+  let usdzBytes: number | null = null;
+  if (compileSucceeded && evalOpts.measureAssets) {
+    const sizes = await measureCompiledAssetSizes(binPath, scriptPath, ASSETS_DIR);
+    glbBytes = sizes.glbBytes;
+    usdzBytes = sizes.usdzBytes;
+  }
+
   const baseResult: ScriptEvalResult = {
     id,
     category,
     title: promptEntry ? promptEntry.title : path.basename(scriptPath),
-    scriptPath: path.relative(ROOT_DIR, scriptPath),
+    scriptPath: path.relative(ROOT_DIR, scriptPath).split(path.sep).join('/'),
     valid: Boolean(report.valid),
     compileSucceeded,
     cleanCompileNoDrops: Boolean(
@@ -423,11 +506,19 @@ export async function evaluateSingleScript(
     errorCodes,
     warningCodes,
     diagnostics,
+    sourceBytes,
+    estimatedTokens,
+    glbBytes,
+    usdzBytes,
+    expectedNodesCount: expectedNodes.length,
+    missingExpectedNodes,
   };
 
   if (compileSucceeded && (evalOpts.render || evalOpts.judge)) {
     const armName = evalOpts.currentArm || evalOpts.arm || 'smoke';
-    const outPngPath = path.join(RESULTS_DIR, 'renders', armName, `${id}.png`);
+    const baseOutDir = evalOpts.outDir ?? RESULTS_DIR;
+    const outPngPath = path.join(baseOutDir, 'renders', armName, `${id}.png`);
+    const assetArgs = fs.existsSync(ASSETS_DIR) ? ['--asset-dir', ASSETS_DIR] : [];
     if (evalOpts.overwrite || !fs.existsSync(outPngPath)) {
       await runCompilerRender(
         binPath,
@@ -435,7 +526,28 @@ export async function evaluateSingleScript(
         outPngPath,
         evalOpts.renderWidth ?? 640,
         evalOpts.renderHeight ?? 640,
+        assetArgs,
       );
+    }
+    if (evalOpts.suite === 'fixtures') {
+      const secPng = path.join(baseOutDir, 'renders', armName, `${id}_section.png`);
+      const expPng = path.join(baseOutDir, 'renders', armName, `${id}_exploded.png`);
+      const [secOk, expOk] = await Promise.all([
+        runCompilerRender(binPath, scriptPath, secPng, 512, 512, [
+          '--view=iso',
+          '--clip-y',
+          '1.2',
+          ...assetArgs,
+        ]),
+        runCompilerRender(binPath, scriptPath, expPng, 512, 512, [
+          '--view=iso',
+          '--explode',
+          '0.65',
+          ...assetArgs,
+        ]),
+      ]);
+      baseResult.sectionRenderOk = secOk;
+      baseResult.explodeRenderOk = expOk;
     }
     if (evalOpts.judge) {
       baseResult.visualEvaluation = await evaluateVisualQuality(

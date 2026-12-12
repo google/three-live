@@ -14,6 +14,8 @@ export interface PromptEntry {
   title: string;
   prompt: string;
   expectedFeatures?: string[];
+  fixture?: string;
+  expectedNodes?: string[];
 }
 
 export interface DegradedAliasMatch {
@@ -187,6 +189,14 @@ export interface ScriptEvalResult {
   errorCodes: string[];
   warningCodes: string[];
   diagnostics: CompilerDiagnostic[];
+  sourceBytes?: number;
+  estimatedTokens?: number;
+  glbBytes?: number | null;
+  usdzBytes?: number | null;
+  expectedNodesCount?: number;
+  missingExpectedNodes?: string[];
+  sectionRenderOk?: boolean | null;
+  explodeRenderOk?: boolean | null;
 }
 
 export interface CategoryStats {
@@ -274,6 +284,9 @@ export interface EvalSummary {
 export interface CliOptions {
   arm: string;
   armExplicit: boolean;
+  suite: 'prompts' | 'fixtures';
+  measureAssets: boolean;
+  outDir: string | null;
   generate: boolean;
   evaluate: boolean;
   sim: boolean;

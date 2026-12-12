@@ -160,7 +160,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
       cfg.resolutions = next().split(',').map((s) => s.trim()).filter(Boolean);
       explicitRes = true;
     } else if (a === '--scenes') {
-      cfg.scenes = next().split(',').map((s) => s.trim()).filter(Boolean);
+      cfg.scenes = next().split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
       explicitScenes = true;
     } else if (a === '--features') {
       cfg.features = next().split(',').map((s) => s.trim()).filter(Boolean);
@@ -294,6 +294,7 @@ export async function buildSceneCorpus(sceneIds) {
   const author = require(authorPath);
   const kits = require(kitsPath);
   const {THREE, exportSceneToGLB} = author;
+  if (typeof kits.installFrames === 'function') kits.installFrames(THREE);
   kits.installArchitectureKit(THREE);
   kits.installInteriorKit(THREE);
   kits.installMechanicalKit(THREE);
@@ -520,6 +521,15 @@ export async function buildSceneCorpus(sceneIds) {
       scene.add(sun);
       scene.add(new THREE.HemisphereLight(0xbae6fd, 0x263b22, 0.6));
       return {scene, orbit: '38deg 62deg 22m'};
+    },
+
+    a1() {
+      const fixturePath = path.join(ROOT_DIR, 'evals/fixtures/a1_house.js');
+      const code = fs.readFileSync(fixturePath, 'utf8');
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 200);
+      new Function('THREE', 'scene', 'camera', code)(THREE, scene, camera);
+      return {scene, orbit: '36deg 64deg 18m'};
     },
   };
 
@@ -833,7 +843,7 @@ export async function main(argv = process.argv.slice(2)) {
   if (cfg.help) {
     console.log(`Usage: node scripts/bench-gpu.mjs [options]
   --res <list>        Comma-separated resolutions (1080p,1440p,1440p-2x,4k,WxH[@DPR])
-  --scenes <list>     Comma-separated scenes (hero,interior,dense)
+  --scenes <list>     Comma-separated scenes (hero,interior,dense,a1)
   --features <list>   Comma-separated features (${Object.keys(FEATURE_PRESETS).join(',')})
   --motion <list>     static,orbit (default: static,orbit)
   --frames <n>        Measured frames per cell (default: 24)

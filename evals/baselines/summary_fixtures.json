@@ -1,0 +1,2222 @@
+{
+  "arm": "fixtures",
+  "timestamp": "2026-12-12T17:35:27.182Z",
+  "totalScripts": 11,
+  "compileSuccessCount": 11,
+  "compileSuccessRate": 1,
+  "cleanNoDropsCount": 11,
+  "cleanNoDropsRate": 1,
+  "withNoopDropsCount": 0,
+  "withBoxFallbackCount": 0,
+  "withDegradedAliasesCount": 0,
+  "withMisclassifiedTl103Count": 0,
+  "avgFrustumVisibilityRatio": 0.942,
+  "avgExecutionTimeMs": 1316.96,
+  "simSummary": {
+    "simEvaluatedCount": 0,
+    "simActiveCount": 0,
+    "simActiveRate": 0,
+    "simMovedBodiesTotal": 0,
+    "simTriggeredEventsTotal": 0,
+    "simCompletedObjectivesTotal": 0,
+    "simAudioCuesTotal": 0
+  },
+  "visualSummary": {
+    "visualEvaluatedCount": 11,
+    "visualPassCount": 10,
+    "visualPassRate": 0.9091,
+    "meanSemanticMatch": 5,
+    "meanSpatialCoherence": 4.18,
+    "meanCameraFraming": 3.91,
+    "meanMaterialAndLighting": 4,
+    "meanOverallScore": 4.27,
+    "meanCameraOccupancy": 0.2371
+  },
+  "byCategory": {
+    "mechanical": {
+      "total": 2,
+      "compileSucceeded": 2,
+      "cleanCompileNoDrops": 2,
+      "withDrops": 0,
+      "avgFrustumVisibilityRatio": 1,
+      "simEvaluated": 0,
+      "simActive": 0,
+      "visualEvaluated": 2,
+      "visualPass": 2,
+      "avgVisualScore": 4
+    },
+    "interior": {
+      "total": 2,
+      "compileSucceeded": 2,
+      "cleanCompileNoDrops": 2,
+      "withDrops": 0,
+      "avgFrustumVisibilityRatio": 0.976,
+      "simEvaluated": 0,
+      "simActive": 0,
+      "visualEvaluated": 2,
+      "visualPass": 2,
+      "avgVisualScore": 4.5
+    },
+    "architecture": {
+      "total": 1,
+      "compileSucceeded": 1,
+      "cleanCompileNoDrops": 1,
+      "withDrops": 0,
+      "avgFrustumVisibilityRatio": 0.409,
+      "simEvaluated": 0,
+      "simActive": 0,
+      "visualEvaluated": 1,
+      "visualPass": 0,
+      "avgVisualScore": 3.75
+    },
+    "industrial": {
+      "total": 2,
+      "compileSucceeded": 2,
+      "cleanCompileNoDrops": 2,
+      "withDrops": 0,
+      "avgFrustumVisibilityRatio": 1,
+      "simEvaluated": 0,
+      "simActive": 0,
+      "visualEvaluated": 2,
+      "visualPass": 2,
+      "avgVisualScore": 4.5
+    },
+    "science": {
+      "total": 2,
+      "compileSucceeded": 2,
+      "cleanCompileNoDrops": 2,
+      "withDrops": 0,
+      "avgFrustumVisibilityRatio": 1,
+      "simEvaluated": 0,
+      "simActive": 0,
+      "visualEvaluated": 2,
+      "visualPass": 2,
+      "avgVisualScore": 4.75
+    },
+    "electronics": {
+      "total": 2,
+      "compileSucceeded": 2,
+      "cleanCompileNoDrops": 2,
+      "withDrops": 0,
+      "avgFrustumVisibilityRatio": 1,
+      "simEvaluated": 0,
+      "simActive": 0,
+      "visualEvaluated": 2,
+      "visualPass": 2,
+      "avgVisualScore": 3.88
+    }
+  },
+  "diagnosticHistogram": {
+    "TL601": 19,
+    "TL305": 8,
+    "TL307": 6,
+    "TL201": 19,
+    "TL303": 14,
+    "TL306": 2
+  },
+  "droppedSymbolHistogram": {},
+  "degradedAliasHistogram": {},
+  "unsupportedConstantHistogram": {},
+  "repairComparison": null,
+  "items": [
+    {
+      "id": "M1",
+      "category": "mechanical",
+      "title": "Reduced 3-Gear Gearbox",
+      "scriptPath": "evals/fixtures/m1_gearbox.js",
+      "valid": true,
+      "compileSucceeded": true,
+      "cleanCompileNoDrops": true,
+      "executionTimeMs": 1406.6,
+      "meshCount": 14,
+      "visibleMeshCount": 14,
+      "frustumVisibilityRatio": 1,
+      "vertexCount": 21904,
+      "indexCount": 58680,
+      "materialCount": 3,
+      "lightCount": 0,
+      "hasInteractivity": false,
+      "worldBounds": {
+        "min": [
+          -0.19,
+          0.075,
+          -0.35
+        ],
+        "max": [
+          0.52,
+          0.22,
+          0.35
+        ],
+        "center": [
+          0.165,
+          0.148,
+          0
+        ],
+        "size": [
+          0.71,
+          0.145,
+          0.699
+        ]
+      },
+      "expectedFeatures": [],
+      "matchedExpectedFeatures": [],
+      "symbolAnalysis": {
+        "totalUniqueSymbols": 3,
+        "supported": [
+          "Mechanical",
+          "Mesh",
+          "MeshStandardMaterial"
+        ],
+        "degradedAliases": [],
+        "unsupportedConstants": [],
+        "unsupportedClasses": []
+      },
+      "runtimeDrops": {
+        "noopDrops": [],
+        "boxGeometryFallbackCount": 0,
+        "degradedWarnings": [],
+        "misclassifiedTl103": [],
+        "lexicalSceneShadowed": false
+      },
+      "simEvaluation": {
+        "ran": false,
+        "simActive": null
+      },
+      "visualEvaluation": {
+        "ran": true,
+        "pngPath": "evals/baselines/renders/fixtures/M1.png",
+        "semanticMatch": 5,
+        "spatialCoherence": 4,
+        "cameraFraming": 3,
+        "materialAndLighting": 4,
+        "overallScore": 4,
+        "visualPass": true,
+        "visualCritique": "Assembly contains detached outlier meshes far from the main cluster (TL305). Subject is too small/distant in the Camera viewport (0.4% occupancy); move camera closer. Scene lacks balanced multi-light studio illumination (AmbientLight + DirectionalLight/PointLight).",
+        "raster": {
+          "width": 640,
+          "height": 640,
+          "camera": {
+            "occupancy": 0.0037,
+            "centroidX": 0.559,
+            "centroidY": 0.45,
+            "bboxW": 0.953,
+            "bboxH": 0.409,
+            "meanLuma": 69.8,
+            "lumaStd": 31.4,
+            "colorBuckets": 19
+          },
+          "front": {
+            "occupancy": 0.0229,
+            "centroidX": 0.537,
+            "centroidY": 0.466,
+            "bboxW": 0.728,
+            "bboxH": 0.219,
+            "meanLuma": 121.1,
+            "lumaStd": 50.8,
+            "colorBuckets": 29
+          },
+          "top": {
+            "occupancy": 0.3837,
+            "centroidX": 0.493,
+            "centroidY": 0.499,
+            "bboxW": 0.734,
+            "bboxH": 0.709,
+            "meanLuma": 103.8,
+            "lumaStd": 46.4,
+            "colorBuckets": 40
+          },
+          "iso": {
+            "occupancy": 0.1752,
+            "centroidX": 0.481,
+            "centroidY": 0.564,
+            "bboxW": 0.953,
+            "bboxH": 0.775,
+            "meanLuma": 99.4,
+            "lumaStd": 40.8,
+            "colorBuckets": 188
+          }
+        }
+      },
+      "diagnosticCodes": [
+        "TL601",
+        "TL305",
+        "TL307"
+      ],
+      "errorCodes": [],
+      "warningCodes": [
+        "TL601",
+        "TL305",
+        "TL307"
+      ],
+      "diagnostics": [
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'M1_HousingPlate' has low luminance contrast (1.40:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "M1_HousingPlate",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL305",
+          "severity": "warning",
+          "message": "Scene contains metallic or dark PBR material (on mesh 'M1_Gear_Input_16T') with 0 lights in scene.",
+          "node": "M1_Gear_Input_16T",
+          "hint": "Add a THREE.DirectionalLight and THREE.AmbientLight so PBR materials are visible."
+        },
+        {
+          "code": "TL307",
+          "severity": "info",
+          "message": "Scene lowest point is at y = 0.075m (floating 0.075m above the y = 0.0m floor plane).",
+          "hint": "Align grounded props, characters, and walkable floors so their base rests at y = 0.0m."
+        }
+      ],
+      "sourceBytes": 4200,
+      "estimatedTokens": 1050,
+      "glbBytes": 842520,
+      "usdzBytes": 2042166,
+      "expectedNodesCount": 7,
+      "missingExpectedNodes": [],
+      "sectionRenderOk": true,
+      "explodeRenderOk": true
+    },
+    {
+      "id": "N1",
+      "category": "interior",
+      "title": "Reduced Kitchen with Island and Variants",
+      "scriptPath": "evals/fixtures/n1_kitchen.js",
+      "valid": true,
+      "compileSucceeded": true,
+      "cleanCompileNoDrops": true,
+      "executionTimeMs": 1221.7,
+      "meshCount": 11,
+      "visibleMeshCount": 11,
+      "frustumVisibilityRatio": 1,
+      "vertexCount": 4720,
+      "indexCount": 6804,
+      "materialCount": 10,
+      "lightCount": 0,
+      "hasInteractivity": true,
+      "worldBounds": {
+        "min": [
+          -2.5,
+          -0.12,
+          -2.25
+        ],
+        "max": [
+          2.5,
+          2.15,
+          2.25
+        ],
+        "center": [
+          0,
+          1.015,
+          0
+        ],
+        "size": [
+          5,
+          2.27,
+          4.5
+        ]
+      },
+      "expectedFeatures": [],
+      "matchedExpectedFeatures": [],
+      "symbolAnalysis": {
+        "totalUniqueSymbols": 4,
+        "supported": [
+          "Architecture",
+          "Interior",
+          "Mesh",
+          "MeshStandardMaterial"
+        ],
+        "degradedAliases": [],
+        "unsupportedConstants": [],
+        "unsupportedClasses": []
+      },
+      "runtimeDrops": {
+        "noopDrops": [],
+        "boxGeometryFallbackCount": 0,
+        "degradedWarnings": [],
+        "misclassifiedTl103": [],
+        "lexicalSceneShadowed": false
+      },
+      "simEvaluation": {
+        "ran": false,
+        "simActive": null
+      },
+      "visualEvaluation": {
+        "ran": true,
+        "pngPath": "evals/baselines/renders/fixtures/N1.png",
+        "semanticMatch": 5,
+        "spatialCoherence": 4,
+        "cameraFraming": 5,
+        "materialAndLighting": 4,
+        "overallScore": 4.5,
+        "visualPass": true,
+        "visualCritique": "Assembly contains detached outlier meshes far from the main cluster (TL305). Scene lacks balanced multi-light studio illumination (AmbientLight + DirectionalLight/PointLight).",
+        "raster": {
+          "width": 640,
+          "height": 640,
+          "camera": {
+            "occupancy": 0.6101,
+            "centroidX": 0.508,
+            "centroidY": 0.527,
+            "bboxW": 0.953,
+            "bboxH": 0.744,
+            "meanLuma": 200.3,
+            "lumaStd": 29.3,
+            "colorBuckets": 47
+          },
+          "front": {
+            "occupancy": 0.1158,
+            "centroidX": 0.516,
+            "centroidY": 0.518,
+            "bboxW": 0.734,
+            "bboxH": 0.322,
+            "meanLuma": 182.4,
+            "lumaStd": 39.2,
+            "colorBuckets": 12
+          },
+          "top": {
+            "occupancy": 0.2227,
+            "centroidX": 0.503,
+            "centroidY": 0.376,
+            "bboxW": 0.656,
+            "bboxH": 0.728,
+            "meanLuma": 206.4,
+            "lumaStd": 36.6,
+            "colorBuckets": 34
+          },
+          "iso": {
+            "occupancy": 0.3667,
+            "centroidX": 0.543,
+            "centroidY": 0.657,
+            "bboxW": 0.953,
+            "bboxH": 0.794,
+            "meanLuma": 194.9,
+            "lumaStd": 37.2,
+            "colorBuckets": 94
+          }
+        }
+      },
+      "diagnosticCodes": [
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL305",
+        "TL307"
+      ],
+      "errorCodes": [],
+      "warningCodes": [
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL305",
+        "TL307"
+      ],
+      "diagnostics": [
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'N1_IslandCab_drawer0'.",
+          "node": "N1_IslandCab_drawer0",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'N1_IslandCab_door0'.",
+          "node": "N1_IslandCab_door0",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'N1_IslandCab_door1'.",
+          "node": "N1_IslandCab_door1",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL305",
+          "severity": "warning",
+          "message": "Scene contains metallic or dark PBR material (on mesh 'N1_KitchenSink') with 0 lights in scene.",
+          "node": "N1_KitchenSink",
+          "hint": "Add a THREE.DirectionalLight and THREE.AmbientLight so PBR materials are visible."
+        },
+        {
+          "code": "TL307",
+          "severity": "info",
+          "message": "Scene lowest point is at y = -0.120m (buried 0.120m below the y = 0.0m floor plane).",
+          "hint": "Align grounded props, characters, and walkable floors so their base rests at y = 0.0m."
+        }
+      ],
+      "sourceBytes": 3638,
+      "estimatedTokens": 910,
+      "glbBytes": 183120,
+      "usdzBytes": 320213,
+      "expectedNodesCount": 7,
+      "missingExpectedNodes": [],
+      "sectionRenderOk": true,
+      "explodeRenderOk": true
+    },
+    {
+      "id": "A1",
+      "category": "architecture",
+      "title": "Sanitized Multi-Storey Example House with 4 Stair Types",
+      "scriptPath": "evals/fixtures/a1_house.js",
+      "valid": true,
+      "compileSucceeded": true,
+      "cleanCompileNoDrops": true,
+      "executionTimeMs": 1439.9,
+      "meshCount": 22,
+      "visibleMeshCount": 9,
+      "frustumVisibilityRatio": 0.409,
+      "vertexCount": 3892,
+      "indexCount": 6744,
+      "materialCount": 5,
+      "lightCount": 0,
+      "hasInteractivity": true,
+      "worldBounds": {
+        "min": [
+          -7.536,
+          -0.2,
+          -5.1
+        ],
+        "max": [
+          6.6,
+          8.999,
+          5.1
+        ],
+        "center": [
+          -0.468,
+          4.4,
+          0
+        ],
+        "size": [
+          14.136,
+          9.199,
+          10.2
+        ]
+      },
+      "expectedFeatures": [],
+      "matchedExpectedFeatures": [],
+      "symbolAnalysis": {
+        "totalUniqueSymbols": 3,
+        "supported": [
+          "Architecture",
+          "Mesh",
+          "MeshStandardMaterial"
+        ],
+        "degradedAliases": [],
+        "unsupportedConstants": [],
+        "unsupportedClasses": []
+      },
+      "runtimeDrops": {
+        "noopDrops": [],
+        "boxGeometryFallbackCount": 0,
+        "degradedWarnings": [],
+        "misclassifiedTl103": [],
+        "lexicalSceneShadowed": false
+      },
+      "simEvaluation": {
+        "ran": false,
+        "simActive": null
+      },
+      "visualEvaluation": {
+        "ran": true,
+        "pngPath": "evals/baselines/renders/fixtures/A1.png",
+        "semanticMatch": 5,
+        "spatialCoherence": 4,
+        "cameraFraming": 2,
+        "materialAndLighting": 4,
+        "overallScore": 3.75,
+        "visualPass": false,
+        "visualCritique": "Assembly contains detached outlier meshes far from the main cluster (TL305). Subject fills 98.9% of the Camera viewport and clips viewport borders; pull camera back. Only 41% of meshes are inside the camera frustum (TL303); pull camera back to ~2.2x scene radius. Scene lacks balanced multi-light studio illumination (AmbientLight + DirectionalLight/PointLight).",
+        "raster": {
+          "width": 640,
+          "height": 640,
+          "camera": {
+            "occupancy": 0.9887,
+            "centroidX": 0.498,
+            "centroidY": 0.533,
+            "bboxW": 0.953,
+            "bboxH": 0.884,
+            "meanLuma": 215.1,
+            "lumaStd": 9,
+            "colorBuckets": 2
+          },
+          "front": {
+            "occupancy": 0.1471,
+            "centroidX": 0.528,
+            "centroidY": 0.528,
+            "bboxW": 0.734,
+            "bboxH": 0.469,
+            "meanLuma": 146.7,
+            "lumaStd": 63,
+            "colorBuckets": 19
+          },
+          "top": {
+            "occupancy": 0.3648,
+            "centroidX": 0.512,
+            "centroidY": 0.506,
+            "bboxW": 0.856,
+            "bboxH": 0.516,
+            "meanLuma": 101.4,
+            "lumaStd": 16.1,
+            "colorBuckets": 11
+          },
+          "iso": {
+            "occupancy": 0.4317,
+            "centroidX": 0.545,
+            "centroidY": 0.567,
+            "bboxW": 0.944,
+            "bboxH": 0.778,
+            "meanLuma": 130.9,
+            "lumaStd": 50,
+            "colorBuckets": 82
+          }
+        }
+      },
+      "diagnosticCodes": [
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL307",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL305",
+        "TL307"
+      ],
+      "errorCodes": [],
+      "warningCodes": [
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL307",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL303",
+        "TL305",
+        "TL307"
+      ],
+      "diagnostics": [
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'A1_EntryDoor_leaf0'.",
+          "node": "A1_EntryDoor_leaf0",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'A1_LivingWindow_sash0'.",
+          "node": "A1_LivingWindow_sash0",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'A1_LivingWindow_sash1'.",
+          "node": "A1_LivingWindow_sash1",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'A1_HouseLift_call_0'.",
+          "node": "A1_HouseLift_call_0",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'A1_HouseLift_call_1'.",
+          "node": "A1_HouseLift_call_1",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'A1_HouseLift_door0'.",
+          "node": "A1_HouseLift_door0",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'A1_HouseLift_door1'.",
+          "node": "A1_HouseLift_door1",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'A1_HouseLift_btn_0'.",
+          "node": "A1_HouseLift_btn_0",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'A1_HouseLift_btn_1'.",
+          "node": "A1_HouseLift_btn_1",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL303",
+          "severity": "warning",
+          "message": "Mesh 'A1_UpperSlab' (center [0.00, 2.69, 0.00]) is completely outside the camera frustum (above).",
+          "node": "A1_UpperSlab",
+          "hint": "Adjust 'A1_UpperSlab'.position or camera.position / camera.lookAt() to bring the mesh into view (currently above)."
+        },
+        {
+          "code": "TL303",
+          "severity": "warning",
+          "message": "Mesh 'A1_Roof' (center [0.00, 7.30, 0.00]) is completely outside the camera frustum (above).",
+          "node": "A1_Roof",
+          "hint": "Adjust 'A1_Roof'.position or camera.position / camera.lookAt() to bring the mesh into view (currently above)."
+        },
+        {
+          "code": "TL303",
+          "severity": "warning",
+          "message": "Mesh 'A1_Stair_Winder' (center [-5.83, 1.00, 2.27]) is completely outside the camera frustum (left).",
+          "node": "A1_Stair_Winder",
+          "hint": "Adjust 'A1_Stair_Winder'.position or camera.position / camera.lookAt() to bring the mesh into view (currently left)."
+        },
+        {
+          "code": "TL303",
+          "severity": "warning",
+          "message": "Mesh 'A1_Stair_Spiral' (center [4.20, 1.48, 1.80]) is completely outside the camera frustum (right).",
+          "node": "A1_Stair_Spiral",
+          "hint": "Adjust 'A1_Stair_Spiral'.position or camera.position / camera.lookAt() to bring the mesh into view (currently right)."
+        },
+        {
+          "code": "TL303",
+          "severity": "warning",
+          "message": "Mesh 'A1_LivingWindow_frame' (center [-3.20, 1.53, 4.52]) is completely outside the camera frustum (left).",
+          "node": "A1_LivingWindow_frame",
+          "hint": "Adjust 'A1_LivingWindow_frame'.position or camera.position / camera.lookAt() to bring the mesh into view (currently left)."
+        },
+        {
+          "code": "TL303",
+          "severity": "warning",
+          "message": "Mesh 'A1_LivingWindow_sash0_mesh' (center [-3.20, 1.27, 4.47]) is completely outside the camera frustum (left).",
+          "node": "A1_LivingWindow_sash0_mesh",
+          "hint": "Adjust 'A1_LivingWindow_sash0_mesh'.position or camera.position / camera.lookAt() to bring the mesh into view (currently left)."
+        },
+        {
+          "code": "TL303",
+          "severity": "warning",
+          "message": "Mesh 'A1_LivingWindow_sash1_mesh' (center [-3.20, 1.83, 4.53]) is completely outside the camera frustum (left).",
+          "node": "A1_LivingWindow_sash1_mesh",
+          "hint": "Adjust 'A1_LivingWindow_sash1_mesh'.position or camera.position / camera.lookAt() to bring the mesh into view (currently left)."
+        },
+        {
+          "code": "TL303",
+          "severity": "warning",
+          "message": "Mesh 'A1_HouseLift_call_0' (center [5.11, 1.10, -1.92]) is completely outside the camera frustum (right).",
+          "node": "A1_HouseLift_call_0",
+          "hint": "Adjust 'A1_HouseLift_call_0'.position or camera.position / camera.lookAt() to bring the mesh into view (currently right)."
+        },
+        {
+          "code": "TL303",
+          "severity": "warning",
+          "message": "Mesh 'A1_HouseLift_call_1' (center [5.11, 3.90, -1.92]) is completely outside the camera frustum (right, above).",
+          "node": "A1_HouseLift_call_1",
+          "hint": "Adjust 'A1_HouseLift_call_1'.position or camera.position / camera.lookAt() to bring the mesh into view (currently right, above)."
+        },
+        {
+          "code": "TL307",
+          "severity": "info",
+          "message": "Floor-grounded node 'A1_HouseLift_cab_floor' has base at y = -0.080m (buried 0.080m below the y = 0.0m floor plane).",
+          "node": "A1_HouseLift_cab_floor",
+          "hint": "Set 'A1_HouseLift_cab_floor'.position.y so its bottom rests on y = 0.0m."
+        },
+        {
+          "code": "TL303",
+          "severity": "warning",
+          "message": "Mesh 'A1_HouseLift_door0_mesh' (center [3.96, 1.05, -1.97]) is completely outside the camera frustum (right).",
+          "node": "A1_HouseLift_door0_mesh",
+          "hint": "Adjust 'A1_HouseLift_door0_mesh'.position or camera.position / camera.lookAt() to bring the mesh into view (currently right)."
+        },
+        {
+          "code": "TL303",
+          "severity": "warning",
+          "message": "Mesh 'A1_HouseLift_door1_mesh' (center [4.44, 1.05, -1.97]) is completely outside the camera frustum (right).",
+          "node": "A1_HouseLift_door1_mesh",
+          "hint": "Adjust 'A1_HouseLift_door1_mesh'.position or camera.position / camera.lookAt() to bring the mesh into view (currently right)."
+        },
+        {
+          "code": "TL303",
+          "severity": "warning",
+          "message": "Mesh 'A1_HouseLift_btn_0' (center [4.92, 0.98, -2.16]) is completely outside the camera frustum (right).",
+          "node": "A1_HouseLift_btn_0",
+          "hint": "Adjust 'A1_HouseLift_btn_0'.position or camera.position / camera.lookAt() to bring the mesh into view (currently right)."
+        },
+        {
+          "code": "TL303",
+          "severity": "warning",
+          "message": "Mesh 'A1_HouseLift_btn_1' (center [4.92, 1.07, -2.16]) is completely outside the camera frustum (right).",
+          "node": "A1_HouseLift_btn_1",
+          "hint": "Adjust 'A1_HouseLift_btn_1'.position or camera.position / camera.lookAt() to bring the mesh into view (currently right)."
+        },
+        {
+          "code": "TL305",
+          "severity": "warning",
+          "message": "Scene contains metallic or dark PBR material (on mesh 'A1_Roof') with 0 lights in scene.",
+          "node": "A1_Roof",
+          "hint": "Add a THREE.DirectionalLight and THREE.AmbientLight so PBR materials are visible."
+        },
+        {
+          "code": "TL307",
+          "severity": "info",
+          "message": "Scene lowest point is at y = -0.200m (buried 0.200m below the y = 0.0m floor plane).",
+          "hint": "Align grounded props, characters, and walkable floors so their base rests at y = 0.0m."
+        }
+      ],
+      "sourceBytes": 5184,
+      "estimatedTokens": 1296,
+      "glbBytes": 169896,
+      "usdzBytes": 277836,
+      "expectedNodesCount": 11,
+      "missingExpectedNodes": [],
+      "sectionRenderOk": true,
+      "explodeRenderOk": true
+    },
+    {
+      "id": "M2",
+      "category": "mechanical",
+      "title": "Crank-Slider Mechanism with Closed-Form Kinematics",
+      "scriptPath": "evals/fixtures/m2_crank_slider.js",
+      "valid": true,
+      "compileSucceeded": true,
+      "cleanCompileNoDrops": true,
+      "executionTimeMs": 1122.9,
+      "meshCount": 11,
+      "visibleMeshCount": 11,
+      "frustumVisibilityRatio": 1,
+      "vertexCount": 2214,
+      "indexCount": 6696,
+      "materialCount": 4,
+      "lightCount": 0,
+      "hasInteractivity": false,
+      "worldBounds": {
+        "min": [
+          -0.1,
+          0,
+          -0.08
+        ],
+        "max": [
+          0.4,
+          0.172,
+          0.08
+        ],
+        "center": [
+          0.15,
+          0.086,
+          0
+        ],
+        "size": [
+          0.5,
+          0.172,
+          0.16
+        ]
+      },
+      "expectedFeatures": [],
+      "matchedExpectedFeatures": [],
+      "symbolAnalysis": {
+        "totalUniqueSymbols": 6,
+        "supported": [
+          "BoxGeometry",
+          "CylinderGeometry",
+          "Group",
+          "Mechanical",
+          "Mesh",
+          "MeshStandardMaterial"
+        ],
+        "degradedAliases": [],
+        "unsupportedConstants": [],
+        "unsupportedClasses": []
+      },
+      "runtimeDrops": {
+        "noopDrops": [],
+        "boxGeometryFallbackCount": 0,
+        "degradedWarnings": [],
+        "misclassifiedTl103": [],
+        "lexicalSceneShadowed": false
+      },
+      "simEvaluation": {
+        "ran": false,
+        "simActive": null
+      },
+      "visualEvaluation": {
+        "ran": true,
+        "pngPath": "evals/baselines/renders/fixtures/M2.png",
+        "semanticMatch": 5,
+        "spatialCoherence": 4,
+        "cameraFraming": 3,
+        "materialAndLighting": 4,
+        "overallScore": 4,
+        "visualPass": true,
+        "visualCritique": "Assembly contains detached outlier meshes far from the main cluster (TL305). Subject is too small/distant in the Camera viewport (0.2% occupancy); move camera closer. Scene lacks balanced multi-light studio illumination (AmbientLight + DirectionalLight/PointLight).",
+        "raster": {
+          "width": 640,
+          "height": 640,
+          "camera": {
+            "occupancy": 0.0024,
+            "centroidX": 0.562,
+            "centroidY": 0.441,
+            "bboxW": 0.953,
+            "bboxH": 0.409,
+            "meanLuma": 79.2,
+            "lumaStd": 38.1,
+            "colorBuckets": 14
+          },
+          "front": {
+            "occupancy": 0.0135,
+            "centroidX": 0.518,
+            "centroidY": 0.423,
+            "bboxW": 0.647,
+            "bboxH": 0.247,
+            "meanLuma": 126.2,
+            "lumaStd": 47.5,
+            "colorBuckets": 22
+          },
+          "top": {
+            "occupancy": 0.1044,
+            "centroidX": 0.497,
+            "centroidY": 0.493,
+            "bboxW": 0.603,
+            "bboxH": 0.184,
+            "meanLuma": 87.7,
+            "lumaStd": 29.2,
+            "colorBuckets": 23
+          },
+          "iso": {
+            "occupancy": 0.0908,
+            "centroidX": 0.551,
+            "centroidY": 0.591,
+            "bboxW": 0.628,
+            "bboxH": 0.688,
+            "meanLuma": 79.6,
+            "lumaStd": 33.4,
+            "colorBuckets": 88
+          }
+        }
+      },
+      "diagnosticCodes": [
+        "TL601",
+        "TL601",
+        "TL601",
+        "TL601",
+        "TL601",
+        "TL305"
+      ],
+      "errorCodes": [],
+      "warningCodes": [
+        "TL601",
+        "TL601",
+        "TL601",
+        "TL601",
+        "TL601",
+        "TL305"
+      ],
+      "diagnostics": [
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'M2_BasePlate' has low luminance contrast (1.42:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "M2_BasePlate",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'M2_CrankArmBar' has low luminance contrast (2.78:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "M2_CrankArmBar",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'M2_GuideRail' has low luminance contrast (1.42:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "M2_GuideRail",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'M2_RailPost_0' has low luminance contrast (1.42:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "M2_RailPost_0",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'M2_RailPost_1' has low luminance contrast (1.42:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "M2_RailPost_1",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL305",
+          "severity": "warning",
+          "message": "Scene contains metallic or dark PBR material (on mesh 'M2_BasePlate') with 0 lights in scene.",
+          "node": "M2_BasePlate",
+          "hint": "Add a THREE.DirectionalLight and THREE.AmbientLight so PBR materials are visible."
+        }
+      ],
+      "sourceBytes": 5305,
+      "estimatedTokens": 1327,
+      "glbBytes": 103776,
+      "usdzBytes": 225222,
+      "expectedNodesCount": 10,
+      "missingExpectedNodes": [],
+      "sectionRenderOk": true,
+      "explodeRenderOk": true
+    },
+    {
+      "id": "I1",
+      "category": "industrial",
+      "title": "Pump and Valve Process Skid",
+      "scriptPath": "evals/fixtures/i1_pump_skid.js",
+      "valid": true,
+      "compileSucceeded": true,
+      "cleanCompileNoDrops": true,
+      "executionTimeMs": 1249.5,
+      "meshCount": 11,
+      "visibleMeshCount": 11,
+      "frustumVisibilityRatio": 1,
+      "vertexCount": 7846,
+      "indexCount": 21600,
+      "materialCount": 6,
+      "lightCount": 0,
+      "hasInteractivity": true,
+      "worldBounds": {
+        "min": [
+          -1.7,
+          0,
+          -0.7
+        ],
+        "max": [
+          1.3,
+          1.673,
+          0.7
+        ],
+        "center": [
+          -0.2,
+          0.837,
+          0
+        ],
+        "size": [
+          3,
+          1.673,
+          1.4
+        ]
+      },
+      "expectedFeatures": [],
+      "matchedExpectedFeatures": [],
+      "symbolAnalysis": {
+        "totalUniqueSymbols": 6,
+        "supported": [
+          "BoxGeometry",
+          "Frames",
+          "Industrial",
+          "Mesh",
+          "MeshStandardMaterial",
+          "Vector3"
+        ],
+        "degradedAliases": [],
+        "unsupportedConstants": [],
+        "unsupportedClasses": []
+      },
+      "runtimeDrops": {
+        "noopDrops": [],
+        "boxGeometryFallbackCount": 0,
+        "degradedWarnings": [],
+        "misclassifiedTl103": [],
+        "lexicalSceneShadowed": false
+      },
+      "simEvaluation": {
+        "ran": false,
+        "simActive": null
+      },
+      "visualEvaluation": {
+        "ran": true,
+        "pngPath": "evals/baselines/renders/fixtures/I1.png",
+        "semanticMatch": 5,
+        "spatialCoherence": 4,
+        "cameraFraming": 5,
+        "materialAndLighting": 4,
+        "overallScore": 4.5,
+        "visualPass": true,
+        "visualCritique": "Assembly contains detached outlier meshes far from the main cluster (TL305). Scene lacks balanced multi-light studio illumination (AmbientLight + DirectionalLight/PointLight).",
+        "raster": {
+          "width": 640,
+          "height": 640,
+          "camera": {
+            "occupancy": 0.1358,
+            "centroidX": 0.388,
+            "centroidY": 0.367,
+            "bboxW": 0.953,
+            "bboxH": 0.603,
+            "meanLuma": 137.5,
+            "lumaStd": 62.8,
+            "colorBuckets": 156
+          },
+          "front": {
+            "occupancy": 0.0916,
+            "centroidX": 0.357,
+            "centroidY": 0.517,
+            "bboxW": 0.734,
+            "bboxH": 0.409,
+            "meanLuma": 155.2,
+            "lumaStd": 56,
+            "colorBuckets": 95
+          },
+          "top": {
+            "occupancy": 0.0663,
+            "centroidX": 0.503,
+            "centroidY": 0.258,
+            "bboxW": 0.616,
+            "bboxH": 0.741,
+            "meanLuma": 94.7,
+            "lumaStd": 49,
+            "colorBuckets": 62
+          },
+          "iso": {
+            "occupancy": 0.199,
+            "centroidX": 0.501,
+            "centroidY": 0.626,
+            "bboxW": 0.909,
+            "bboxH": 0.738,
+            "meanLuma": 107,
+            "lumaStd": 54.3,
+            "colorBuckets": 174
+          }
+        }
+      },
+      "diagnosticCodes": [
+        "TL601",
+        "TL601",
+        "TL601",
+        "TL601",
+        "TL305"
+      ],
+      "errorCodes": [],
+      "warningCodes": [
+        "TL601",
+        "TL601",
+        "TL601",
+        "TL601",
+        "TL305"
+      ],
+      "diagnostics": [
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'I1_SkidBase' has low luminance contrast (1.37:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "I1_SkidBase",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'I1_CentrifugalPump' has low luminance contrast (2.14:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "I1_CentrifugalPump",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'I1_IsolationValve_Body' has low luminance contrast (2.35:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "I1_IsolationValve_Body",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'I1_IsolationValve_Lever_Mesh' has low luminance contrast (2.35:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "I1_IsolationValve_Lever_Mesh",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL305",
+          "severity": "warning",
+          "message": "Scene contains metallic or dark PBR material (on mesh 'I1_SkidBase') with 0 lights in scene.",
+          "node": "I1_SkidBase",
+          "hint": "Add a THREE.DirectionalLight and THREE.AmbientLight so PBR materials are visible."
+        }
+      ],
+      "sourceBytes": 5162,
+      "estimatedTokens": 1291,
+      "glbBytes": 309628,
+      "usdzBytes": 688104,
+      "expectedNodesCount": 9,
+      "missingExpectedNodes": [],
+      "sectionRenderOk": true,
+      "explodeRenderOk": true
+    },
+    {
+      "id": "I2",
+      "category": "industrial",
+      "title": "Conveyor and URDF Robot Pick-and-Place Cell",
+      "scriptPath": "evals/fixtures/i2_conveyor_cell.js",
+      "valid": true,
+      "compileSucceeded": true,
+      "cleanCompileNoDrops": true,
+      "executionTimeMs": 1215.3,
+      "meshCount": 7,
+      "visibleMeshCount": 7,
+      "frustumVisibilityRatio": 1,
+      "vertexCount": 2934,
+      "indexCount": 4740,
+      "materialCount": 5,
+      "lightCount": 0,
+      "hasInteractivity": true,
+      "worldBounds": {
+        "min": [
+          -2.971,
+          0,
+          -1.936
+        ],
+        "max": [
+          1.72,
+          2.1,
+          0.949
+        ],
+        "center": [
+          -0.626,
+          1.05,
+          -0.494
+        ],
+        "size": [
+          4.691,
+          2.1,
+          2.885
+        ]
+      },
+      "expectedFeatures": [],
+      "matchedExpectedFeatures": [],
+      "symbolAnalysis": {
+        "totalUniqueSymbols": 5,
+        "supported": [
+          "BoxGeometry",
+          "Group",
+          "Industrial",
+          "Mesh",
+          "MeshStandardMaterial"
+        ],
+        "degradedAliases": [],
+        "unsupportedConstants": [],
+        "unsupportedClasses": []
+      },
+      "runtimeDrops": {
+        "noopDrops": [],
+        "boxGeometryFallbackCount": 0,
+        "degradedWarnings": [],
+        "misclassifiedTl103": [],
+        "lexicalSceneShadowed": false
+      },
+      "simEvaluation": {
+        "ran": false,
+        "simActive": null
+      },
+      "visualEvaluation": {
+        "ran": true,
+        "pngPath": "evals/baselines/renders/fixtures/I2.png",
+        "semanticMatch": 5,
+        "spatialCoherence": 4,
+        "cameraFraming": 5,
+        "materialAndLighting": 4,
+        "overallScore": 4.5,
+        "visualPass": true,
+        "visualCritique": "Assembly contains detached outlier meshes far from the main cluster (TL305). Scene lacks balanced multi-light studio illumination (AmbientLight + DirectionalLight/PointLight).",
+        "raster": {
+          "width": 640,
+          "height": 640,
+          "camera": {
+            "occupancy": 0.1908,
+            "centroidX": 0.543,
+            "centroidY": 0.381,
+            "bboxW": 0.953,
+            "bboxH": 0.497,
+            "meanLuma": 99,
+            "lumaStd": 62.2,
+            "colorBuckets": 101
+          },
+          "front": {
+            "occupancy": 0.0653,
+            "centroidX": 0.553,
+            "centroidY": 0.532,
+            "bboxW": 0.731,
+            "bboxH": 0.328,
+            "meanLuma": 89.6,
+            "lumaStd": 51,
+            "colorBuckets": 70
+          },
+          "top": {
+            "occupancy": 0.021,
+            "centroidX": 0.542,
+            "centroidY": 0.398,
+            "bboxW": 0.628,
+            "bboxH": 0.741,
+            "meanLuma": 93.5,
+            "lumaStd": 44.1,
+            "colorBuckets": 44
+          },
+          "iso": {
+            "occupancy": 0.0701,
+            "centroidX": 0.526,
+            "centroidY": 0.602,
+            "bboxW": 0.938,
+            "bboxH": 0.753,
+            "meanLuma": 118.7,
+            "lumaStd": 48.2,
+            "colorBuckets": 193
+          }
+        }
+      },
+      "diagnosticCodes": [
+        "TL601",
+        "TL601",
+        "TL601",
+        "TL305"
+      ],
+      "errorCodes": [],
+      "warningCodes": [
+        "TL601",
+        "TL601",
+        "TL601",
+        "TL305"
+      ],
+      "diagnostics": [
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'I2_MainConveyor' has low luminance contrast (1.62:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "I2_MainConveyor",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'I2_GuardGate_Panel' has low luminance contrast (1.15:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "I2_GuardGate_Panel",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'I2_BufferRack' has low luminance contrast (1.62:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "I2_BufferRack",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL305",
+          "severity": "warning",
+          "message": "Scene contains metallic or dark PBR material (on mesh 'I2_MainConveyor') with 0 lights in scene.",
+          "node": "I2_MainConveyor",
+          "hint": "Add a THREE.DirectionalLight and THREE.AmbientLight so PBR materials are visible."
+        }
+      ],
+      "sourceBytes": 4362,
+      "estimatedTokens": 1091,
+      "glbBytes": 145568,
+      "usdzBytes": 242484,
+      "expectedNodesCount": 6,
+      "missingExpectedNodes": [],
+      "sectionRenderOk": true,
+      "explodeRenderOk": true
+    },
+    {
+      "id": "S1",
+      "category": "science",
+      "title": "Protein Backbone with Confirmed HETATM Ligand",
+      "scriptPath": "evals/fixtures/s1_protein_ligand.js",
+      "valid": true,
+      "compileSucceeded": true,
+      "cleanCompileNoDrops": true,
+      "executionTimeMs": 1327.9,
+      "meshCount": 4,
+      "visibleMeshCount": 4,
+      "frustumVisibilityRatio": 1,
+      "vertexCount": 4917,
+      "indexCount": 20976,
+      "materialCount": 3,
+      "lightCount": 0,
+      "hasInteractivity": false,
+      "worldBounds": {
+        "min": [
+          -0.247,
+          -0.827,
+          -0.216
+        ],
+        "max": [
+          0.917,
+          1.847,
+          0.517
+        ],
+        "center": [
+          0.335,
+          0.51,
+          0.15
+        ],
+        "size": [
+          1.163,
+          2.673,
+          0.733
+        ]
+      },
+      "expectedFeatures": [],
+      "matchedExpectedFeatures": [],
+      "symbolAnalysis": {
+        "totalUniqueSymbols": 3,
+        "supported": [
+          "Mesh",
+          "MeshStandardMaterial",
+          "Science"
+        ],
+        "degradedAliases": [],
+        "unsupportedConstants": [],
+        "unsupportedClasses": []
+      },
+      "runtimeDrops": {
+        "noopDrops": [],
+        "boxGeometryFallbackCount": 0,
+        "degradedWarnings": [],
+        "misclassifiedTl103": [],
+        "lexicalSceneShadowed": false
+      },
+      "simEvaluation": {
+        "ran": false,
+        "simActive": null
+      },
+      "visualEvaluation": {
+        "ran": true,
+        "pngPath": "evals/baselines/renders/fixtures/S1.png",
+        "semanticMatch": 5,
+        "spatialCoherence": 5,
+        "cameraFraming": 5,
+        "materialAndLighting": 4,
+        "overallScore": 4.75,
+        "visualPass": true,
+        "visualCritique": "Scene lacks balanced multi-light studio illumination (AmbientLight + DirectionalLight/PointLight).",
+        "raster": {
+          "width": 640,
+          "height": 640,
+          "camera": {
+            "occupancy": 0.015,
+            "centroidX": 0.588,
+            "centroidY": 0.347,
+            "bboxW": 0.953,
+            "bboxH": 0.616,
+            "meanLuma": 134.4,
+            "lumaStd": 41.1,
+            "colorBuckets": 148
+          },
+          "front": {
+            "occupancy": 0.0181,
+            "centroidX": 0.518,
+            "centroidY": 0.423,
+            "bboxW": 0.309,
+            "bboxH": 0.725,
+            "meanLuma": 142.1,
+            "lumaStd": 33.9,
+            "colorBuckets": 147
+          },
+          "top": {
+            "occupancy": 0.0086,
+            "centroidX": 0.474,
+            "centroidY": 0.482,
+            "bboxW": 0.662,
+            "bboxH": 0.741,
+            "meanLuma": 141.1,
+            "lumaStd": 39.4,
+            "colorBuckets": 48
+          },
+          "iso": {
+            "occupancy": 0.0192,
+            "centroidX": 0.565,
+            "centroidY": 0.441,
+            "bboxW": 0.938,
+            "bboxH": 0.709,
+            "meanLuma": 139.7,
+            "lumaStd": 39.7,
+            "colorBuckets": 124
+          }
+        }
+      },
+      "diagnosticCodes": [
+        "TL306",
+        "TL306",
+        "TL307"
+      ],
+      "errorCodes": [],
+      "warningCodes": [
+        "TL306",
+        "TL306",
+        "TL307"
+      ],
+      "diagnostics": [
+        {
+          "code": "TL306",
+          "severity": "info",
+          "message": "Sibling meshes 'S1_ProteinRibbon' and 'S1_CalphaTrace' have 100% volumetric AABB overlap.",
+          "node": "S1_ProteinRibbon",
+          "hint": "Separate overlapping sibling meshes or use THREE.CSG boolean operations if intentional."
+        },
+        {
+          "code": "TL306",
+          "severity": "info",
+          "message": "Sibling meshes 'S1_HetatmLigand_ball-and-stick_Atoms' and 'S1_HetatmLigand_ball-and-stick_Bonds' have 100% volumetric AABB overlap.",
+          "node": "S1_HetatmLigand_ball-and-stick_Atoms",
+          "hint": "Separate overlapping sibling meshes or use THREE.CSG boolean operations if intentional."
+        },
+        {
+          "code": "TL307",
+          "severity": "info",
+          "message": "Scene lowest point is at y = -0.827m (buried 0.827m below the y = 0.0m floor plane).",
+          "hint": "Align grounded props, characters, and walkable floors so their base rests at y = 0.0m."
+        }
+      ],
+      "sourceBytes": 5338,
+      "estimatedTokens": 1335,
+      "glbBytes": 210540,
+      "usdzBytes": 581649,
+      "expectedNodesCount": 3,
+      "missingExpectedNodes": [],
+      "sectionRenderOk": true,
+      "explodeRenderOk": true
+    },
+    {
+      "id": "S2",
+      "category": "science",
+      "title": "Scalar Isosurface and Vector Field with Streamlines",
+      "scriptPath": "evals/fixtures/s2_scalar_vector_field.js",
+      "valid": true,
+      "compileSucceeded": true,
+      "cleanCompileNoDrops": true,
+      "executionTimeMs": 1580.5,
+      "meshCount": 5,
+      "visibleMeshCount": 5,
+      "frustumVisibilityRatio": 1,
+      "vertexCount": 12792,
+      "indexCount": 42696,
+      "materialCount": 5,
+      "lightCount": 0,
+      "hasInteractivity": false,
+      "worldBounds": {
+        "min": [
+          -1.2,
+          -1.2,
+          -1.2
+        ],
+        "max": [
+          1.38,
+          1.2,
+          1.2
+        ],
+        "center": [
+          0.09,
+          0,
+          0
+        ],
+        "size": [
+          2.58,
+          2.4,
+          2.4
+        ]
+      },
+      "expectedFeatures": [],
+      "matchedExpectedFeatures": [],
+      "symbolAnalysis": {
+        "totalUniqueSymbols": 5,
+        "supported": [
+          "Mesh",
+          "MeshBasicMaterial",
+          "MeshStandardMaterial",
+          "PlaneGeometry",
+          "Science"
+        ],
+        "degradedAliases": [],
+        "unsupportedConstants": [],
+        "unsupportedClasses": []
+      },
+      "runtimeDrops": {
+        "noopDrops": [],
+        "boxGeometryFallbackCount": 0,
+        "degradedWarnings": [],
+        "misclassifiedTl103": [],
+        "lexicalSceneShadowed": false
+      },
+      "simEvaluation": {
+        "ran": false,
+        "simActive": null
+      },
+      "visualEvaluation": {
+        "ran": true,
+        "pngPath": "evals/baselines/renders/fixtures/S2.png",
+        "semanticMatch": 5,
+        "spatialCoherence": 5,
+        "cameraFraming": 5,
+        "materialAndLighting": 4,
+        "overallScore": 4.75,
+        "visualPass": true,
+        "visualCritique": "Scene lacks balanced multi-light studio illumination (AmbientLight + DirectionalLight/PointLight).",
+        "raster": {
+          "width": 640,
+          "height": 640,
+          "camera": {
+            "occupancy": 0.0743,
+            "centroidX": 0.505,
+            "centroidY": 0.493,
+            "bboxW": 0.778,
+            "bboxH": 0.578,
+            "meanLuma": 169.4,
+            "lumaStd": 33.5,
+            "colorBuckets": 327
+          },
+          "front": {
+            "occupancy": 0.1215,
+            "centroidX": 0.481,
+            "centroidY": 0.498,
+            "bboxW": 0.734,
+            "bboxH": 0.678,
+            "meanLuma": 167.2,
+            "lumaStd": 27.3,
+            "colorBuckets": 277
+          },
+          "top": {
+            "occupancy": 0.019,
+            "centroidX": 0.495,
+            "centroidY": 0.38,
+            "bboxW": 0.675,
+            "bboxH": 0.741,
+            "meanLuma": 148.6,
+            "lumaStd": 52,
+            "colorBuckets": 133
+          },
+          "iso": {
+            "occupancy": 0.116,
+            "centroidX": 0.499,
+            "centroidY": 0.486,
+            "bboxW": 0.944,
+            "bboxH": 0.847,
+            "meanLuma": 168.5,
+            "lumaStd": 33,
+            "colorBuckets": 416
+          }
+        }
+      },
+      "diagnosticCodes": [
+        "TL307"
+      ],
+      "errorCodes": [],
+      "warningCodes": [
+        "TL307"
+      ],
+      "diagnostics": [
+        {
+          "code": "TL307",
+          "severity": "info",
+          "message": "Scene lowest point is at y = -1.200m (buried 1.200m below the y = 0.0m floor plane).",
+          "hint": "Align grounded props, characters, and walkable floors so their base rests at y = 0.0m."
+        }
+      ],
+      "sourceBytes": 4486,
+      "estimatedTokens": 1122,
+      "glbBytes": 554996,
+      "usdzBytes": 1312199,
+      "expectedNodesCount": 5,
+      "missingExpectedNodes": [],
+      "sectionRenderOk": true,
+      "explodeRenderOk": true
+    },
+    {
+      "id": "E1",
+      "category": "electronics",
+      "title": "tscircuit MCU Board in Parametric Enclosure",
+      "scriptPath": "evals/fixtures/e1_pcb_enclosure.js",
+      "valid": true,
+      "compileSucceeded": true,
+      "cleanCompileNoDrops": true,
+      "executionTimeMs": 1254,
+      "meshCount": 14,
+      "visibleMeshCount": 14,
+      "frustumVisibilityRatio": 1,
+      "vertexCount": 3176,
+      "indexCount": 5892,
+      "materialCount": 7,
+      "lightCount": 0,
+      "hasInteractivity": false,
+      "worldBounds": {
+        "min": [
+          -0.055,
+          0,
+          -0.043
+        ],
+        "max": [
+          0.055,
+          0.037,
+          0.043
+        ],
+        "center": [
+          0,
+          0.019,
+          0
+        ],
+        "size": [
+          0.11,
+          0.037,
+          0.085
+        ]
+      },
+      "expectedFeatures": [],
+      "matchedExpectedFeatures": [],
+      "symbolAnalysis": {
+        "totalUniqueSymbols": 5,
+        "supported": [
+          "BoxGeometry",
+          "Electronics",
+          "Group",
+          "Mesh",
+          "MeshStandardMaterial"
+        ],
+        "degradedAliases": [],
+        "unsupportedConstants": [],
+        "unsupportedClasses": []
+      },
+      "runtimeDrops": {
+        "noopDrops": [],
+        "boxGeometryFallbackCount": 0,
+        "degradedWarnings": [],
+        "misclassifiedTl103": [],
+        "lexicalSceneShadowed": false
+      },
+      "simEvaluation": {
+        "ran": false,
+        "simActive": null
+      },
+      "visualEvaluation": {
+        "ran": true,
+        "pngPath": "evals/baselines/renders/fixtures/E1.png",
+        "semanticMatch": 5,
+        "spatialCoherence": 4,
+        "cameraFraming": 3,
+        "materialAndLighting": 4,
+        "overallScore": 4,
+        "visualPass": true,
+        "visualCritique": "Assembly contains detached outlier meshes far from the main cluster (TL305). Subject is too small/distant in the Camera viewport (0.2% occupancy); move camera closer. Scene lacks balanced multi-light studio illumination (AmbientLight + DirectionalLight/PointLight).",
+        "raster": {
+          "width": 640,
+          "height": 640,
+          "camera": {
+            "occupancy": 0.0016,
+            "centroidX": 0.572,
+            "centroidY": 0.42,
+            "bboxW": 0.953,
+            "bboxH": 0.409,
+            "meanLuma": 91,
+            "lumaStd": 41.6,
+            "colorBuckets": 11
+          },
+          "front": {
+            "occupancy": 0.0261,
+            "centroidX": 0.499,
+            "centroidY": 0.512,
+            "bboxW": 0.316,
+            "bboxH": 0.097,
+            "meanLuma": 48.9,
+            "lumaStd": 18.4,
+            "colorBuckets": 10
+          },
+          "top": {
+            "occupancy": 0.0046,
+            "centroidX": 0.497,
+            "centroidY": 0.507,
+            "bboxW": 0.134,
+            "bboxH": 0.091,
+            "meanLuma": 127.7,
+            "lumaStd": 58.3,
+            "colorBuckets": 14
+          },
+          "iso": {
+            "occupancy": 0.0194,
+            "centroidX": 0.48,
+            "centroidY": 0.495,
+            "bboxW": 0.303,
+            "bboxH": 0.206,
+            "meanLuma": 84.7,
+            "lumaStd": 56.1,
+            "colorBuckets": 56
+          }
+        }
+      },
+      "diagnosticCodes": [
+        "TL601",
+        "TL601",
+        "TL305"
+      ],
+      "errorCodes": [],
+      "warningCodes": [
+        "TL601",
+        "TL601",
+        "TL305"
+      ],
+      "diagnostics": [
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'E1_EnclosureBase' has low luminance contrast (1.16:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "E1_EnclosureBase",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'E1_Board_Substrate' has low luminance contrast (2.61:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "E1_Board_Substrate",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL305",
+          "severity": "warning",
+          "message": "Scene contains metallic or dark PBR material (on mesh 'E1_EnclosureBase') with 0 lights in scene.",
+          "node": "E1_EnclosureBase",
+          "hint": "Add a THREE.DirectionalLight and THREE.AmbientLight so PBR materials are visible."
+        }
+      ],
+      "sourceBytes": 5745,
+      "estimatedTokens": 1437,
+      "glbBytes": 180688,
+      "usdzBytes": 229785,
+      "expectedNodesCount": 7,
+      "missingExpectedNodes": [],
+      "sectionRenderOk": true,
+      "explodeRenderOk": true
+    },
+    {
+      "id": "E2",
+      "category": "electronics",
+      "title": "Breadboard Teaching Circuit with Assembly Animation",
+      "scriptPath": "evals/fixtures/e2_breadboard_circuit.js",
+      "valid": true,
+      "compileSucceeded": true,
+      "cleanCompileNoDrops": true,
+      "executionTimeMs": 1149.2,
+      "meshCount": 9,
+      "visibleMeshCount": 9,
+      "frustumVisibilityRatio": 1,
+      "vertexCount": 3128,
+      "indexCount": 10620,
+      "materialCount": 11,
+      "lightCount": 0,
+      "hasInteractivity": false,
+      "worldBounds": {
+        "min": [
+          -0.041,
+          0,
+          -0.029
+        ],
+        "max": [
+          0.041,
+          0.018,
+          0.026
+        ],
+        "center": [
+          0,
+          0.009,
+          -0.001
+        ],
+        "size": [
+          0.083,
+          0.018,
+          0.055
+        ]
+      },
+      "expectedFeatures": [],
+      "matchedExpectedFeatures": [],
+      "symbolAnalysis": {
+        "totalUniqueSymbols": 5,
+        "supported": [
+          "Color",
+          "Electronics",
+          "Group",
+          "Mesh",
+          "MeshStandardMaterial"
+        ],
+        "degradedAliases": [],
+        "unsupportedConstants": [],
+        "unsupportedClasses": []
+      },
+      "runtimeDrops": {
+        "noopDrops": [],
+        "boxGeometryFallbackCount": 0,
+        "degradedWarnings": [],
+        "misclassifiedTl103": [],
+        "lexicalSceneShadowed": false
+      },
+      "simEvaluation": {
+        "ran": false,
+        "simActive": null
+      },
+      "visualEvaluation": {
+        "ran": true,
+        "pngPath": "evals/baselines/renders/fixtures/E2.png",
+        "semanticMatch": 5,
+        "spatialCoherence": 3,
+        "cameraFraming": 3,
+        "materialAndLighting": 4,
+        "overallScore": 3.75,
+        "visualPass": true,
+        "visualCritique": "Assembly contains detached outlier meshes far from the main cluster (TL305). Orthographic Front or Isometric 45° viewport has sparse/degenerate silhouette coverage. Subject is too small/distant in the Camera viewport (0.2% occupancy); move camera closer. Scene lacks balanced multi-light studio illumination (AmbientLight + DirectionalLight/PointLight).",
+        "raster": {
+          "width": 640,
+          "height": 640,
+          "camera": {
+            "occupancy": 0.0016,
+            "centroidX": 0.574,
+            "centroidY": 0.421,
+            "bboxW": 0.953,
+            "bboxH": 0.409,
+            "meanLuma": 92.8,
+            "lumaStd": 41.8,
+            "colorBuckets": 12
+          },
+          "front": {
+            "occupancy": 0.0036,
+            "centroidX": 0.504,
+            "centroidY": 0.509,
+            "bboxW": 0.241,
+            "bboxH": 0.05,
+            "meanLuma": 171.8,
+            "lumaStd": 73.8,
+            "colorBuckets": 12
+          },
+          "top": {
+            "occupancy": 0.0024,
+            "centroidX": 0.499,
+            "centroidY": 0.507,
+            "bboxW": 0.091,
+            "bboxH": 0.05,
+            "meanLuma": 167.3,
+            "lumaStd": 77.3,
+            "colorBuckets": 5
+          },
+          "iso": {
+            "occupancy": 0.007,
+            "centroidX": 0.51,
+            "centroidY": 0.515,
+            "bboxW": 0.212,
+            "bboxH": 0.134,
+            "meanLuma": 181.1,
+            "lumaStd": 60.8,
+            "colorBuckets": 30
+          }
+        }
+      },
+      "diagnosticCodes": [
+        "TL601",
+        "TL601",
+        "TL601",
+        "TL305"
+      ],
+      "errorCodes": [],
+      "warningCodes": [
+        "TL601",
+        "TL601",
+        "TL601",
+        "TL305"
+      ],
+      "diagnostics": [
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'E2_TimerIC_U1' has low luminance contrast (1.18:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "E2_TimerIC_U1",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'E2_Jumper_GND' has low luminance contrast (1.07:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "E2_Jumper_GND",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'E2_Jumper_LED_GND' has low luminance contrast (1.07:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "E2_Jumper_LED_GND",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL305",
+          "severity": "warning",
+          "message": "Scene contains metallic or dark PBR material (on mesh 'E2_TimerIC_U1') with 0 lights in scene.",
+          "node": "E2_TimerIC_U1",
+          "hint": "Add a THREE.DirectionalLight and THREE.AmbientLight so PBR materials are visible."
+        }
+      ],
+      "sourceBytes": 6333,
+      "estimatedTokens": 1584,
+      "glbBytes": 137744,
+      "usdzBytes": 673929,
+      "expectedNodesCount": 7,
+      "missingExpectedNodes": [],
+      "sectionRenderOk": true,
+      "explodeRenderOk": true
+    },
+    {
+      "id": "N2",
+      "category": "interior",
+      "title": "Bathroom and Dressing Suite with Cove Lighting",
+      "scriptPath": "evals/fixtures/n2_bathroom_dressing.js",
+      "valid": true,
+      "compileSucceeded": true,
+      "cleanCompileNoDrops": true,
+      "executionTimeMs": 1519.1,
+      "meshCount": 21,
+      "visibleMeshCount": 20,
+      "frustumVisibilityRatio": 0.952,
+      "vertexCount": 14916,
+      "indexCount": 19608,
+      "materialCount": 39,
+      "lightCount": 1,
+      "hasInteractivity": true,
+      "worldBounds": {
+        "min": [
+          -2.22,
+          -0.02,
+          -1.62
+        ],
+        "max": [
+          2.22,
+          2.6,
+          1.62
+        ],
+        "center": [
+          0,
+          1.29,
+          0
+        ],
+        "size": [
+          4.44,
+          2.62,
+          3.24
+        ]
+      },
+      "expectedFeatures": [],
+      "matchedExpectedFeatures": [],
+      "symbolAnalysis": {
+        "totalUniqueSymbols": 6,
+        "supported": [
+          "BoxGeometry",
+          "Color",
+          "Interior",
+          "Mesh",
+          "MeshStandardMaterial",
+          "PointLight"
+        ],
+        "degradedAliases": [],
+        "unsupportedConstants": [],
+        "unsupportedClasses": []
+      },
+      "runtimeDrops": {
+        "noopDrops": [],
+        "boxGeometryFallbackCount": 0,
+        "degradedWarnings": [],
+        "misclassifiedTl103": [],
+        "lexicalSceneShadowed": false
+      },
+      "simEvaluation": {
+        "ran": false,
+        "simActive": null
+      },
+      "visualEvaluation": {
+        "ran": true,
+        "pngPath": "evals/baselines/renders/fixtures/N2.png",
+        "semanticMatch": 5,
+        "spatialCoherence": 5,
+        "cameraFraming": 4,
+        "materialAndLighting": 4,
+        "overallScore": 4.5,
+        "visualPass": true,
+        "visualCritique": "1 mesh(es) fall outside the camera frustum (TL303); widen camera framing. Scene lacks balanced multi-light studio illumination (AmbientLight + DirectionalLight/PointLight).",
+        "raster": {
+          "width": 640,
+          "height": 640,
+          "camera": {
+            "occupancy": 0.5837,
+            "centroidX": 0.498,
+            "centroidY": 0.385,
+            "bboxW": 0.953,
+            "bboxH": 0.588,
+            "meanLuma": 145.3,
+            "lumaStd": 24.8,
+            "colorBuckets": 68
+          },
+          "front": {
+            "occupancy": 0.3103,
+            "centroidX": 0.503,
+            "centroidY": 0.506,
+            "bboxW": 0.741,
+            "bboxH": 0.425,
+            "meanLuma": 142.8,
+            "lumaStd": 44.7,
+            "colorBuckets": 45
+          },
+          "top": {
+            "occupancy": 0.1509,
+            "centroidX": 0.498,
+            "centroidY": 0.323,
+            "bboxW": 0.694,
+            "bboxH": 0.738,
+            "meanLuma": 145.5,
+            "lumaStd": 43.9,
+            "colorBuckets": 52
+          },
+          "iso": {
+            "occupancy": 0.542,
+            "centroidX": 0.546,
+            "centroidY": 0.546,
+            "bboxW": 0.953,
+            "bboxH": 0.819,
+            "meanLuma": 143.7,
+            "lumaStd": 31.9,
+            "colorBuckets": 112
+          }
+        }
+      },
+      "diagnosticCodes": [
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL601",
+        "TL303"
+      ],
+      "errorCodes": [],
+      "warningCodes": [
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL201",
+        "TL601",
+        "TL303"
+      ],
+      "diagnostics": [
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'N2_WalkInShower_door'.",
+          "node": "N2_WalkInShower_door",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'N2_Toilet_lid'.",
+          "node": "N2_Toilet_lid",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'N2_DoubleVanity_base_drawer0'.",
+          "node": "N2_DoubleVanity_base_drawer0",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'N2_DoubleVanity_base_door0'.",
+          "node": "N2_DoubleVanity_base_door0",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'N2_DoubleVanity_base_door1'.",
+          "node": "N2_DoubleVanity_base_door1",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'N2_DoubleVanity_base_door2'.",
+          "node": "N2_DoubleVanity_base_door2",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL201",
+          "severity": "warning",
+          "message": "Unknown key 'interact' in userData.xr on node 'N2_DoubleVanity_base_door3'.",
+          "node": "N2_DoubleVanity_base_door3",
+          "hint": "Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable."
+        },
+        {
+          "code": "TL601",
+          "severity": "warning",
+          "message": "Mesh 'N2_DressingWardrobe' has low luminance contrast (1.86:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
+          "node": "N2_DressingWardrobe",
+          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
+        },
+        {
+          "code": "TL303",
+          "severity": "warning",
+          "message": "Mesh 'N2_CoveLightStrip' (center [-0.15, 2.52, -1.44]) is completely outside the camera frustum (above).",
+          "node": "N2_CoveLightStrip",
+          "hint": "Adjust 'N2_CoveLightStrip'.position or camera.position / camera.lookAt() to bring the mesh into view (currently above)."
+        }
+      ],
+      "sourceBytes": 7145,
+      "estimatedTokens": 1787,
+      "glbBytes": 622416,
+      "usdzBytes": 2934670,
+      "expectedNodesCount": 11,
+      "missingExpectedNodes": [],
+      "sectionRenderOk": true,
+      "explodeRenderOk": true
+    }
+  ]
+}

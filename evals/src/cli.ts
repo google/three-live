@@ -10,6 +10,7 @@ import {
   DEFAULT_PROMPTS_PATH,
   evaluateSingleScript,
   findCompilerBinary,
+  loadFixturePrompts,
   RESULTS_DIR,
   ROOT_DIR,
   SCRIPTS_DIR,
@@ -30,10 +31,33 @@ import type {
   ScriptEvalResult,
 } from './types.ts';
 
+function parseSuiteValue(val: string): 'prompts' | 'fixtures' {
+  if (val === 'fixtures' || val === 'prompts') return val;
+  throw new Error(`Unknown --suite value "${val}". Expected "prompts" or "fixtures".`);
+}
+
+function assertSafePathSegment(label: string, val: string): void {
+  if (!val || val.includes('..') || val.includes('/') || val.includes('\\') || path.isAbsolute(val)) {
+    throw new Error(`Unsafe ${label} "${val}": must be a plain path segment without separators or ".."`);
+  }
+}
+
+function resolveContainedPath(baseDir: string, relPath: string): string {
+  const base = path.resolve(baseDir);
+  const full = path.resolve(base, relPath);
+  if (full !== base && !full.startsWith(base + path.sep)) {
+    throw new Error(`Path "${relPath}" escapes root directory "${base}"`);
+  }
+  return full;
+}
+
 export function parseCliArgs(argv: string[]): CliOptions {
   const opts: CliOptions = {
     arm: 'smoke',
     armExplicit: false,
+    suite: 'prompts',
+    measureAssets: false,
+    outDir: null,
     generate: false,
     evaluate: true,
     sim: true,
@@ -54,11 +78,26 @@ export function parseCliArgs(argv: string[]): CliOptions {
     promptsPath: DEFAULT_PROMPTS_PATH,
     help: false,
   };
+  let measureAssetsExplicit = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
       opts.help = true;
+    } else if (arg === '--suite' && i + 1 < argv.length) {
+      opts.suite = parseSuiteValue(argv[++i]);
+    } else if (arg.startsWith('--suite=')) {
+      opts.suite = parseSuiteValue(arg.slice('--suite='.length));
+    } else if (arg === '--measure-assets') {
+      opts.measureAssets = true;
+      measureAssetsExplicit = true;
+    } else if (arg === '--no-measure-assets') {
+      opts.measureAssets = false;
+      measureAssetsExplicit = true;
+    } else if (arg.startsWith('--out-dir=')) {
+      opts.outDir = path.resolve(arg.slice('--out-dir='.length));
+    } else if (arg === '--out-dir' && i + 1 < argv.length) {
+      opts.outDir = path.resolve(argv[++i]);
     } else if (arg === '--generate') {
       opts.generate = true;
       if (!opts.armExplicit) {
@@ -121,6 +160,15 @@ export function parseCliArgs(argv: string[]): CliOptions {
       opts.promptsPath = path.resolve(arg.slice('--prompts='.length));
     }
   }
+  if (opts.suite === 'fixtures') {
+    if (!opts.armExplicit) {
+      opts.arm = opts.generate ? 'fixtures_gen' : 'fixtures';
+    }
+    if (!measureAssetsExplicit) {
+      opts.measureAssets = true;
+    }
+  }
+  assertSafePathSegment('--arm', opts.arm);
   return opts;
 }
 
@@ -147,8 +195,14 @@ Examples:
   # 5. Pipe prompts through ANY custom CLI command (stdin -> stdout):
   node evals/run_evals.ts --generate --arm=vanilla --cmd="gemini -p"
 
+  # 6. Run the unified 11-fixture domain benchmark suite (M1, N1, A1, M2, I1, I2, S1, S2, E1, E2, N2):
+  node evals/run_evals.ts --suite=fixtures
+
 Options:
-  --arm=<name>          Prompt/script arm directory under evals/scripts/<arm> (default: smoke, or vanilla with --generate)
+  --suite=<name>        Prompt suite: prompts (prompts_100.json, default) | fixtures (11 domain fixtures N2+N11)
+  --measure-assets      Also measure compiled GLB and USDZ sizes via three-live-cli convert (auto-enabled for --suite=fixtures)
+  --out-dir=<path>      Output directory for summary JSON & markdown report (default: evals/results)
+  --arm=<name>          Prompt/script arm directory under evals/scripts/<arm> (default: smoke, fixtures for --suite=fixtures, or vanilla with --generate)
   --generate            Generate Three.js scripts from evals/prompts/prompts_100.json using an LLM
   --evaluate            Compile and evaluate scripts in evals/scripts/<arm> (default: true)
   --repair              Run 1-turn closed-loop self-repair using three-live compiler diagnostics
@@ -207,7 +261,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     process.exit(1);
   }
 
-  const allPrompts = JSON.parse(fs.readFileSync(opts.promptsPath, 'utf8')) as PromptEntry[];
+  const allPrompts: PromptEntry[] =
+    opts.suite === 'fixtures'
+      ? loadFixturePrompts(ROOT_DIR)
+      : (JSON.parse(fs.readFileSync(opts.promptsPath, 'utf8')) as PromptEntry[]);
   const promptById = new Map<string, PromptEntry>(allPrompts.map((p) => [p.id, p]));
 
   let selectedPrompts = allPrompts.filter((p) => {
@@ -223,13 +280,18 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     selectedPrompts = selectedPrompts.slice(0, opts.limit);
   }
 
-  if (opts.arm === 'smoke' && !opts.generate) {
+  const outDir = opts.outDir ?? RESULTS_DIR;
+  fs.mkdirSync(outDir, {recursive: true});
+
+  const isDirectFixtures = opts.suite === 'fixtures' && !opts.generate;
+  if (!isDirectFixtures && opts.arm === 'smoke' && !opts.generate) {
     ensureSmokeScriptsExist();
   }
 
-  const armDir = path.join(SCRIPTS_DIR, opts.arm);
-  fs.mkdirSync(armDir, {recursive: true});
-  fs.mkdirSync(RESULTS_DIR, {recursive: true});
+  const armDir = resolveContainedPath(SCRIPTS_DIR, opts.arm);
+  if (!isDirectFixtures) {
+    fs.mkdirSync(armDir, {recursive: true});
+  }
 
   if (opts.generate) {
     const llmConfig = resolveLlmConfig(opts);
@@ -237,7 +299,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       `[evals] Generating ${selectedPrompts.length} scripts for arm="${opts.arm}" using provider="${llmConfig.provider}" (${llmConfig.model})...`,
     );
     await runPool(selectedPrompts, opts.concurrency, async (promptEntry, idx) => {
-      const outPath = path.join(armDir, `${promptEntry.id}.js`);
+      assertSafePathSegment('prompt id', promptEntry.id);
+      const outPath = resolveContainedPath(armDir, `${promptEntry.id}.js`);
       if (!opts.overwrite && fs.existsSync(outPath) && fs.statSync(outPath).size > 10) {
         console.log(`  [${idx + 1}/${selectedPrompts.length}] ${promptEntry.id} (cached)`);
         return;
@@ -256,42 +319,57 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     });
   }
 
-  const existingFiles = fs
-    .readdirSync(armDir)
-    .filter((f) => f.endsWith('.js'))
-    .sort();
-
   const scriptsToEval: Array<{id: string; scriptPath: string; promptEntry: PromptEntry | null}> =
     [];
-  for (const file of existingFiles) {
-    const id = path.basename(file, '.js');
-    if (opts.ids && !opts.ids.has(id)) {
-      continue;
+  if (isDirectFixtures) {
+    for (const entry of selectedPrompts) {
+      if (!entry.fixture) continue;
+      const scriptPath = resolveContainedPath(ROOT_DIR, entry.fixture);
+      if (!fs.existsSync(scriptPath)) {
+        console.warn(`[evals] Missing fixture script for ${entry.id}: ${entry.fixture}`);
+        continue;
+      }
+      scriptsToEval.push({id: entry.id, scriptPath, promptEntry: entry});
     }
-    const promptEntry = promptById.get(id) ?? null;
-    if (opts.category && promptEntry && promptEntry.category !== opts.category) {
-      continue;
+  } else {
+    const existingFiles = fs
+      .readdirSync(armDir)
+      .filter((f) => f.endsWith('.js'))
+      .sort();
+
+    for (const file of existingFiles) {
+      const id = path.basename(file, '.js');
+      if (opts.ids && !opts.ids.has(id)) {
+        continue;
+      }
+      const promptEntry = promptById.get(id) ?? null;
+      if (opts.suite === 'fixtures' && !promptEntry) {
+        continue;
+      }
+      if (opts.category && promptEntry && promptEntry.category !== opts.category) {
+        continue;
+      }
+      scriptsToEval.push({
+        id,
+        scriptPath: path.join(armDir, file),
+        promptEntry,
+      });
     }
-    scriptsToEval.push({
-      id,
-      scriptPath: path.join(armDir, file),
-      promptEntry,
-    });
-  }
-  if (opts.limit && opts.limit > 0 && scriptsToEval.length > opts.limit) {
-    scriptsToEval.length = opts.limit;
+    if (opts.limit && opts.limit > 0 && scriptsToEval.length > opts.limit) {
+      scriptsToEval.length = opts.limit;
+    }
   }
 
   if (scriptsToEval.length === 0) {
     console.error(
-      `[evals] No scripts found in ${path.relative(ROOT_DIR, armDir)}.\n` +
-        'Run with --arm=smoke for the built-in smoke suite, or pass --generate with an LLM provider.',
+      `[evals] No scripts found in ${isDirectFixtures ? 'evals/fixtures' : path.relative(ROOT_DIR, armDir)}.\n` +
+        'Run with --suite=fixtures or --arm=smoke, or pass --generate with an LLM provider.',
     );
     process.exit(1);
   }
 
   console.log(
-    `[evals] Evaluating ${scriptsToEval.length} scripts in ${path.relative(ROOT_DIR, armDir)} with three-live-cli${opts.render ? ' (+ 4-up quad render)' : ''}${opts.judge ? ' (+ visual judge)' : ''}...`,
+    `[evals] Evaluating ${scriptsToEval.length} scripts in ${isDirectFixtures ? 'evals/fixtures (11-fixture suite)' : path.relative(ROOT_DIR, armDir)} with three-live-cli${opts.measureAssets ? ' (+ GLB/USDZ sizes)' : ''}${opts.render ? ' (+ 4-up quad render)' : ''}${opts.judge ? ' (+ visual judge)' : ''}...`,
   );
   const itemResults = await runPool(
     scriptsToEval,
@@ -379,12 +457,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     );
     const repairedSummary = aggregateResults(repairedArm, repairedResults);
     fs.writeFileSync(
-      path.join(RESULTS_DIR, `summary_${repairedArm}.json`),
+      path.join(outDir, `summary_${repairedArm}.json`),
       JSON.stringify(repairedSummary, null, 2) + '\n',
       'utf8',
     );
     fs.writeFileSync(
-      path.join(RESULTS_DIR, `report_${repairedArm}.md`),
+      path.join(outDir, `report_${repairedArm}.md`),
       formatMarkdownReport(repairedSummary),
       'utf8',
     );
@@ -444,8 +522,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
 
   const summary = aggregateResults(opts.arm, itemResults, repairComparison);
-  const summaryJsonPath = path.join(RESULTS_DIR, `summary_${opts.arm}.json`);
-  const reportMdPath = path.join(RESULTS_DIR, `report_${opts.arm}.md`);
+  const summaryJsonPath = path.join(outDir, `summary_${opts.arm}.json`);
+  const reportMdPath = path.join(outDir, `report_${opts.arm}.md`);
   fs.writeFileSync(summaryJsonPath, JSON.stringify(summary, null, 2) + '\n', 'utf8');
   fs.writeFileSync(reportMdPath, formatMarkdownReport(summary), 'utf8');
 
@@ -513,7 +591,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   console.log(`  JSON Summary:    ${path.relative(ROOT_DIR, summaryJsonPath)}`);
   console.log(`  Markdown Report: ${path.relative(ROOT_DIR, reportMdPath)}`);
   if (opts.compare && opts.compare.length >= 2) {
-    const cmp = generateComparisonReport(opts.compare);
+    const cmp = generateComparisonReport(opts.compare, outDir);
     console.log(`  Comparison MD:   ${path.relative(ROOT_DIR, cmp.mdPath)}`);
   }
   console.log('====================================================================\n');

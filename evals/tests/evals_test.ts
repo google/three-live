@@ -16,8 +16,10 @@ import {
   buildRepairPrompts,
   extractJsCode,
   formatMarkdownReport,
+  loadFixturePrompts,
   makePngChunk,
   parseCliArgs,
+  ROOT_DIR,
 } from '../src/index.ts';
 import type {PromptEntry, ScriptEvalResult} from '../src/types.ts';
 
@@ -84,6 +86,8 @@ function runEvalsHarnessTests(): void {
     const clip = new THREE.AnimationClip('spin', 1.0, []);
     const toon = new THREE.MeshToonMaterial({ color: 0x00ff88 });
     const mode = THREE.LoopRepeat;
+    const g = new THREE.Mechanical.SpurGearGeometry();
+    const f = THREE.Frames.attach;
   `);
   assert(
     symInfo.supported.includes('LatheGeometry') &&
@@ -96,6 +100,8 @@ function runEvalsHarnessTests(): void {
       symInfo.supported.includes('AnimationClip') &&
       symInfo.supported.includes('MeshToonMaterial') &&
       symInfo.supported.includes('LoopRepeat') &&
+      symInfo.supported.includes('Mechanical') &&
+      symInfo.supported.includes('Frames') &&
       symInfo.degradedAliases.length === 1 &&
       symInfo.degradedAliases[0].symbol === 'RectAreaLight' &&
       symInfo.unsupportedClasses.length === 0 &&
@@ -264,6 +270,66 @@ function runEvalsHarnessTests(): void {
       summary.visualSummary.meanOverallScore === 5.0 &&
       md.includes('4-Up Contact Sheet Visual Judge Pass Rate'),
     'aggregateResults and formatMarkdownReport compute strongly-typed visual and compiler metrics',
+  );
+
+  // 7. Phase G8 Unified 11-Fixture Suite CLI & Loader
+  const fixOptsEq = parseCliArgs(['--suite=fixtures', '--out-dir=evals/baselines']);
+  const fixOptsSp = parseCliArgs(['--suite', 'fixtures', '--no-measure-assets']);
+  const fixOptsGen = parseCliArgs(['--suite=fixtures', '--generate']);
+  let unknownSuiteThrew = false;
+  try {
+    parseCliArgs(['--suite=typo']);
+  } catch {
+    unknownSuiteThrew = true;
+  }
+  let badArmThrew = false;
+  try {
+    parseCliArgs(['--arm=../escape']);
+  } catch {
+    badArmThrew = true;
+  }
+  assert(
+    fixOptsEq.suite === 'fixtures' &&
+      fixOptsEq.arm === 'fixtures' &&
+      fixOptsEq.measureAssets === true &&
+      fixOptsEq.outDir !== null &&
+      fixOptsEq.outDir.endsWith(path.join('evals', 'baselines')) &&
+      fixOptsSp.suite === 'fixtures' &&
+      fixOptsSp.measureAssets === false &&
+      fixOptsGen.arm === 'fixtures_gen' &&
+      unknownSuiteThrew &&
+      badArmThrew,
+    'parseCliArgs supports --suite=fixtures, --suite fixtures, --generate isolation, and rejects unknown suites or traversal arms',
+  );
+
+  const fixturePrompts = loadFixturePrompts(ROOT_DIR);
+  const expectedFixtureIds = ['M1', 'N1', 'A1', 'M2', 'I1', 'I2', 'S1', 'S2', 'E1', 'E2', 'N2'];
+  const actualFixtureIds = fixturePrompts.map((p) => p.id);
+  assert(
+    fixturePrompts.length === 11 &&
+      expectedFixtureIds.every((id) => actualFixtureIds.includes(id)) &&
+      fixturePrompts.every(
+        (p) => typeof p.fixture === 'string' && fs.existsSync(path.resolve(ROOT_DIR, p.fixture)),
+      ),
+    `loadFixturePrompts unifies all 11 N2+N11 fixtures (${actualFixtureIds.join(', ')}) with existing .js files`,
+  );
+
+  const fixtureMock: ScriptEvalResult = {
+    ...mockItem,
+    id: 'A1',
+    category: 'architecture',
+    sourceBytes: 12000,
+    estimatedTokens: 3000,
+    glbBytes: 42000,
+    usdzBytes: 68000,
+    expectedNodesCount: 11,
+    missingExpectedNodes: [],
+  };
+  const fixMd = formatMarkdownReport(aggregateResults('fixtures', [fixtureMock]));
+  assert(
+    fixMd.includes('## Fixture Baseline Metrics') &&
+      fixMd.includes('| `A1` | `architecture` | 42.5 | 12000 | 3000 | 42000 | 68000 | 11/11 |'),
+    'formatMarkdownReport renders fixture baseline table with compile time, source/tokens, GLB/USDZ bytes, and expected nodes',
   );
 
   console.log('=== All Evals TypeScript Suite Unit Tests Passed ===\n');
