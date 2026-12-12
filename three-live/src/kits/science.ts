@@ -63,6 +63,13 @@ export interface ColormapTextureOptions {
   colormap?: ScienceColormapName;
   scalars?: readonly number[];
   domain?: readonly [number, number];
+  range?: readonly [number, number];
+  unit?: string;
+  /** Optional geometry/object whose `userData` (`colormap`, `range`, `unit`) supplies defaults. */
+  source?: {
+    userData?: Record<string, unknown>;
+    geometry?: {userData?: Record<string, unknown>};
+  };
   width?: number;
 }
 
@@ -70,6 +77,13 @@ export interface ColormapTextureOptions {
 export interface ApplyVertexColormapOptions {
   colormap?: ScienceColormapName;
   domain?: readonly [number, number];
+  range?: readonly [number, number];
+  unit?: string;
+  /** Optional geometry/object whose `userData` (`colormap`, `range`, `unit`) supplies defaults. */
+  source?: {
+    userData?: Record<string, unknown>;
+    geometry?: {userData?: Record<string, unknown>};
+  };
 }
 
 /** IUPAC & CPK atomic metadata returned by `THREE.Science.elementSpec`. */
@@ -82,11 +96,25 @@ export interface ElementSpec {
   valueOf(): number;
 }
 
-/** Input atom descriptor for `MoleculeGeometry`. */
+/** Input atom descriptor for `MoleculeGeometry` and `createMoleculeGroup`. */
 export interface MoleculeAtomSpec {
   element?: string | number;
   position: readonly [number, number, number];
   radius?: number;
+  /** Stable caller-supplied atom identifier surfaced via `userData.instanceIds` / `HitDetail.instanceTag`. */
+  id?: string;
+  /** Chain identifier (e.g. `'A'`). */
+  chain?: string;
+  /** Residue sequence number (e.g. `201`). */
+  resSeq?: number;
+  /** Residue name (e.g. `'ALA'`, `'LIG'`). */
+  resName?: string;
+  /** Atom name within residue (e.g. `'CA'`, `'C1'`, `'O1'`). */
+  atomName?: string;
+  /** Optional per-atom scalar (B-factor, pLDDT, partial charge). */
+  scalar?: number;
+  /** PDB/mmCIF record type (`'ATOM'` or `'HETATM'`). */
+  recordType?: 'ATOM' | 'HETATM';
 }
 
 /** Options for `THREE.Science.MoleculeGeometry`. */
@@ -111,6 +139,72 @@ export interface MoleculeOptions {
   bondRadius?: number;
   sphereSegments?: number;
   vertexColors?: boolean;
+}
+
+/** Material slots for `THREE.Science.createMoleculeGroup`. */
+export interface MoleculeGroupMaterials {
+  // tslint:disable-next-line:no-any THREE.Material instances.
+  atom?: any;
+  // tslint:disable-next-line:no-any
+  bond?: any;
+}
+
+/** Options for `THREE.Science.createMoleculeGroup`. */
+export interface CreateMoleculeGroupOptions extends MoleculeOptions {
+  /** Root `THREE.Group` name (default `'MoleculeGroup'`). */
+  name?: string;
+  /** Optional `userData.layer` tag propagated to the group and instanced child meshes. */
+  layer?: string;
+  /** One or more molecular representations to build as named child sub-groups (first is visible). */
+  representations?: ReadonlyArray<'ball-and-stick' | 'space-filling' | 'licorice'>;
+  /** Optional colormap used to color atom instances by per-atom `scalar` values. */
+  colormap?: ScienceColormapName;
+  /** Optional `[min, max]` domain for per-atom `scalar` coloring. */
+  domain?: readonly [number, number];
+  /** Circumferential segments on instanced bond cylinders (default `10`). */
+  cylinderSegments?: number;
+}
+
+/** Bounded 3D scalar field grid descriptor for `IsoSurfaceGeometry`. */
+export interface ScalarGrid3DSpec {
+  /** Grid dimensions `[nx, ny, nz]` (capped to `MAX_SCI_ISOSURFACE_RES = 48` per axis). */
+  dims: readonly [number, number, number];
+  /** Flat scalar samples of length `nx * ny * nz` indexed `ix + nx * (iy + ny * iz)`. */
+  values: ArrayLike<number>;
+  /** World-space bounding box (scalar half-extent, `[lo, hi]`, or `[[x0,x1],[y0,y1],[z0,z1]]`). */
+  bounds?:
+    | number
+    | readonly [number, number]
+    | readonly [
+        readonly [number, number],
+        readonly [number, number],
+        readonly [number, number],
+      ];
+  /** Optional physical unit label carried onto `geometry.userData.unit`. */
+  unit?: string;
+  /** Optional `[min, max]` display range carried onto `geometry.userData.range`. */
+  range?: readonly [number, number];
+}
+
+/** Bounded 3D vector field grid descriptor for `VectorFieldGeometry`. */
+export interface VectorGrid3DSpec {
+  /** Grid dimensions `[nx, ny, nz]` (each axis capped to `MAX_SCI_GRID`, total glyphs capped to `MAX_SCI_GLYPHS`). */
+  dims: readonly [number, number, number];
+  /** Flat interleaved `[vx, vy, vz, ...]` samples of length `nx * ny * nz * 3`. */
+  values: ArrayLike<number>;
+  /** World-space bounding box (scalar half-extent, `[lo, hi]`, or `[[x0,x1],[y0,y1],[z0,z1]]`). */
+  bounds?:
+    | number
+    | readonly [number, number]
+    | readonly [
+        readonly [number, number],
+        readonly [number, number],
+        readonly [number, number],
+      ];
+  /** Optional physical unit label carried onto `geometry.userData.unit`. */
+  unit?: string;
+  /** Optional `[min, max]` magnitude range carried onto `geometry.userData.range`. */
+  range?: readonly [number, number];
 }
 
 /** Custom fractional basis site descriptor for `CrystalLatticeGeometry`. */
@@ -243,10 +337,14 @@ export interface ParametricSurfaceOptions {
 export interface VectorFieldOptions {
   preset?: 'dipole' | 'vortex' | 'saddle' | 'radial' | 'helical';
   fn?: (x: number, y: number, z: number) => readonly [number, number, number];
-  grid?: readonly [number, number, number] | number;
+  grid?: readonly [number, number, number] | number | VectorGrid3DSpec;
   span?: readonly [number, number, number] | number;
   arrowScale?: number;
   shaftRadius?: number;
+  unit?: string;
+  range?: readonly [number, number];
+  colormap?: ScienceColormapName;
+  vertexColors?: boolean;
 }
 
 /** Options for `THREE.Science.Axes3DGeometry`. */
@@ -334,6 +432,8 @@ export type IsoSurfacePreset =
 export interface IsoSurfaceOptions {
   preset?: IsoSurfacePreset;
   field?: (x: number, y: number, z: number) => number;
+  /** Bounded 3D scalar grid alternative to callback `field` / `preset`. */
+  grid?: ScalarGrid3DSpec;
   isoLevel?: number;
   bounds?:
     | number
@@ -347,6 +447,8 @@ export interface IsoSurfaceOptions {
   shellThickness?: number;
   colorField?: (x: number, y: number, z: number) => number;
   colormap?: ScienceColormapName;
+  unit?: string;
+  range?: readonly [number, number];
   vertexColors?: boolean;
   scale?: number;
 }
@@ -440,6 +542,21 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   const vOpt = (ctor: string, o: unknown, keys: string, enums?: Record<string, string>, target?: any) => {
     reg?.validateKitOptions?.(ctor, o, keys, enums, target);
   };
+  // tslint:disable-next-line:no-any
+  const pushDiag = (target: any, code: 'TL210' | 'TL211', symbol: string, message: string, hint?: string) => {
+    if (!target || typeof target !== 'object') return;
+    if (!Array.isArray(target.__tlKitDiags)) {
+      Object.defineProperty(target, '__tlKitDiags', {
+        value: [],
+        enumerable: false,
+        configurable: true,
+        writable: true,
+      });
+    }
+    if (target.__tlKitDiags.length < 32) {
+      target.__tlKitDiags.push({code, severity: 'warning', symbol, message, hint});
+    }
+  };
   if (!threeNs || !threeNs.BufferGeometry || !threeNs.BufferAttribute) {
     return null;
   }
@@ -451,6 +568,12 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   const BufferAttribute = threeNs.BufferAttribute;
   const Vector3 = threeNs.Vector3;
   const DataTexture = threeNs.DataTexture;
+  const Group = threeNs.Group;
+  const InstancedMesh = threeNs.InstancedMesh;
+  const Matrix4 = threeNs.Matrix4;
+  const Quaternion = threeNs.Quaternion;
+  const Color = threeNs.Color;
+  const MeshStandardMaterial = threeNs.MeshStandardMaterial;
 
   const MAX_ATOMS = 512;
   const MAX_GRID = 128;
@@ -482,6 +605,90 @@ export function installScienceKit(threeNs: any, reg?: any): any {
     const n = Number(v);
     if (!Number.isFinite(n)) return fb;
     return clamp(Math.round(n), lo, hi);
+  }
+  function parseBounds3D(
+    rawB: unknown,
+    defHalf: number,
+  ): {x0: number; x1: number; y0: number; y1: number; z0: number; z1: number} {
+    let x0 = -defHalf,
+      x1 = defHalf,
+      y0 = -defHalf,
+      y1 = defHalf,
+      z0 = -defHalf,
+      z1 = defHalf;
+    if (
+      typeof rawB === 'number' &&
+      Number.isFinite(rawB) &&
+      Math.abs(rawB) > 1e-4
+    ) {
+      const b = clamp(Math.abs(rawB), 0.1, 40);
+      x0 = -b;
+      x1 = b;
+      y0 = -b;
+      y1 = b;
+      z0 = -b;
+      z1 = b;
+    } else if (Array.isArray(rawB)) {
+      if (rawB.length >= 3 && Array.isArray(rawB[0])) {
+        const bx = rawB[0];
+        const by = rawB[1];
+        const bz = rawB[2];
+        x0 = num(bx?.[0], -defHalf);
+        x1 = num(bx?.[1], defHalf);
+        y0 = num(by?.[0], -defHalf);
+        y1 = num(by?.[1], defHalf);
+        z0 = num(bz?.[0], -defHalf);
+        z1 = num(bz?.[1], defHalf);
+      } else if (rawB.length >= 2) {
+        const b0 = num(rawB[0], -defHalf);
+        const b1 = num(rawB[1], defHalf);
+        x0 = b0;
+        x1 = b1;
+        y0 = b0;
+        y1 = b1;
+        z0 = b0;
+        z1 = b1;
+      }
+    }
+    if (x1 < x0) {
+      const t = x0;
+      x0 = x1;
+      x1 = t;
+    }
+    if (y1 < y0) {
+      const t = y0;
+      y0 = y1;
+      y1 = t;
+    }
+    if (z1 < z0) {
+      const t = z0;
+      z0 = z1;
+      z1 = t;
+    }
+    if (Math.abs(x1 - x0) < 1e-4) {
+      x0 = -defHalf;
+      x1 = defHalf;
+    }
+    if (Math.abs(y1 - y0) < 1e-4) {
+      y0 = -defHalf;
+      y1 = defHalf;
+    }
+    if (Math.abs(z1 - z0) < 1e-4) {
+      z0 = -defHalf;
+      z1 = defHalf;
+    }
+    return {x0, x1, y0, y1, z0, z1};
+  }
+  function parseRange2(rawR: unknown): [number, number] | undefined {
+    if (
+      Array.isArray(rawR) &&
+      rawR.length >= 2 &&
+      Number.isFinite(Number(rawR[0])) &&
+      Number.isFinite(Number(rawR[1]))
+    ) {
+      return [Number(rawR[0]), Number(rawR[1])];
+    }
+    return undefined;
   }
 
   // IUPAC covalent & van der Waals radii (Å) + Jmol/CPK hex color (41 elements):
@@ -1453,102 +1660,211 @@ export function installScienceKit(threeNs: any, reg?: any): any {
     }
   }
 
+  interface ResolvedAtom {
+    el: ElementSpec;
+    p: Vec3;
+    r: number;
+    id: string;
+    chain?: string;
+    resSeq?: number;
+    resName?: string;
+    atomName?: string;
+    scalar?: number;
+    recordType?: 'ATOM' | 'HETATM';
+  }
+
+  function formatAtomId(
+    a: MoleculeAtomSpec | undefined,
+    el: ElementSpec,
+    index: number,
+  ): string {
+    if (typeof a?.id === 'string' && a.id.trim().length > 0) {
+      return a.id.trim();
+    }
+    const hasStruct =
+      typeof a?.chain === 'string' ||
+      typeof a?.resName === 'string' ||
+      (typeof a?.resSeq === 'number' && Number.isFinite(a.resSeq)) ||
+      typeof a?.atomName === 'string';
+    if (hasStruct) {
+      const ch = typeof a?.chain === 'string' && a.chain.length > 0 ? a.chain : 'A';
+      const rn = typeof a?.resName === 'string' && a.resName.length > 0 ? a.resName : 'RES';
+      const rs =
+        typeof a?.resSeq === 'number' && Number.isFinite(a.resSeq)
+          ? String(Math.round(a.resSeq))
+          : '';
+      const an =
+        typeof a?.atomName === 'string' && a.atomName.length > 0
+          ? a.atomName
+          : `${el.symbol}${index + 1}`;
+      return `${ch}:${rn}${rs}:${an}`;
+    }
+    return `${el.symbol}${index + 1}`;
+  }
+
+  function resolveMoleculeData(
+    options: MoleculeOptions,
+    styleOverride?: 'ball-and-stick' | 'space-filling' | 'licorice',
+  ): {
+    style: 'ball-and-stick' | 'space-filling' | 'licorice';
+    scale: number;
+    bondR: number;
+    atomList: ResolvedAtom[];
+    bondList: Array<[number, number, number]>;
+    bondsInferred: boolean;
+    atomIds: string[];
+    atomMeta: Array<Record<string, unknown>>;
+  } {
+    const style = styleOverride ?? options.style ?? 'ball-and-stick';
+    const scale = clamp(num(options.scale, 0.22), 0.02, 5.0);
+    const atomScale = clamp(
+      num(
+        options.atomScale,
+        style === 'space-filling' ? 1.0 : style === 'licorice' ? 0.24 : 0.42,
+      ),
+      0.08,
+      2.5,
+    );
+    const bondR = clamp(
+      num(
+        options.bondRadius,
+        style === 'licorice' ? 0.16 * scale : 0.095 * scale,
+      ),
+      0.004,
+      1.0,
+    );
+
+    let atomList: ResolvedAtom[] = [];
+    let bondList: Array<[number, number, number]> = [];
+    let bondsInferred = false;
+
+    if (Array.isArray(options.atoms) && options.atoms.length > 0) {
+      const capped = options.atoms.slice(0, MAX_ATOMS);
+      atomList = capped.map((a, idx) => {
+        const el = elementSpec(a?.element ?? 'C');
+        const baseR =
+          style === 'space-filling'
+            ? el.vdwRadius
+            : Math.max(0.38, el.covalentRadius);
+        const rad = clamp(
+          num(a?.radius, baseR * atomScale * scale),
+          0.008,
+          3.0,
+        );
+        const rec: ResolvedAtom = {
+          el,
+          p: [
+            num(a?.position?.[0], 0) * scale,
+            num(a?.position?.[1], 0) * scale,
+            num(a?.position?.[2], 0) * scale,
+          ],
+          r: style === 'licorice' ? Math.max(bondR * 1.04, rad * 0.4) : rad,
+          id: formatAtomId(a, el, idx),
+        };
+        if (typeof a?.chain === 'string') rec.chain = a.chain;
+        if (typeof a?.resSeq === 'number' && Number.isFinite(a.resSeq)) {
+          rec.resSeq = Math.round(a.resSeq);
+        }
+        if (typeof a?.resName === 'string') rec.resName = a.resName;
+        if (typeof a?.atomName === 'string') rec.atomName = a.atomName;
+        if (typeof a?.scalar === 'number' && Number.isFinite(a.scalar)) {
+          rec.scalar = a.scalar;
+        }
+        if (a?.recordType === 'ATOM' || a?.recordType === 'HETATM') {
+          rec.recordType = a.recordType;
+        }
+        return rec;
+      });
+      if (Array.isArray(options.bonds)) {
+        for (const b of options.bonds) {
+          const i = clampInt(b?.[0], 0, atomList.length - 1, -1);
+          const j = clampInt(b?.[1], 0, atomList.length - 1, -1);
+          if (i >= 0 && j >= 0 && i !== j) {
+            bondList.push([i, j, clampInt(b?.[2], 1, 3, 1)]);
+          }
+        }
+      } else if (style !== 'space-filling') {
+        bondsInferred = true;
+        for (let i = 0; i < atomList.length; i++) {
+          for (let j = i + 1; j < atomList.length; j++) {
+            const ai = atomList[i];
+            const aj = atomList[j];
+            const dist = Math.hypot(
+              ai.p[0] - aj.p[0],
+              ai.p[1] - aj.p[1],
+              ai.p[2] - aj.p[2],
+            );
+            const maxCov =
+              (ai.el.covalentRadius + aj.el.covalentRadius) * 1.28 * scale;
+            if (dist > 0.04 * scale && dist <= maxCov) {
+              bondList.push([i, j, 1]);
+            }
+          }
+        }
+      }
+    } else {
+      const pre = presetMolecule(options.preset ?? 'benzene');
+      atomList = pre.atoms.map(([sym, posAng], idx) => {
+        const el = elementSpec(sym);
+        const baseR =
+          style === 'space-filling'
+            ? el.vdwRadius
+            : Math.max(0.4, el.covalentRadius);
+        const rad = baseR * atomScale * scale;
+        return {
+          el,
+          p: [posAng[0] * scale, posAng[1] * scale, posAng[2] * scale],
+          r: style === 'licorice' ? Math.max(bondR * 1.05, rad * 0.45) : rad,
+          id: `${el.symbol}${idx + 1}`,
+        };
+      });
+      bondList = style === 'space-filling' ? [] : pre.bonds;
+    }
+
+    const atomIds = atomList.map((a) => a.id);
+    const atomMeta = atomList.map((a, idx) => {
+      const m: Record<string, unknown> = {
+        index: idx,
+        id: a.id,
+        element: a.el.symbol,
+      };
+      if (a.chain !== undefined) m.chain = a.chain;
+      if (a.resSeq !== undefined) m.resSeq = a.resSeq;
+      if (a.resName !== undefined) m.resName = a.resName;
+      if (a.atomName !== undefined) m.atomName = a.atomName;
+      if (a.scalar !== undefined) m.scalar = a.scalar;
+      if (a.recordType !== undefined) m.recordType = a.recordType;
+      return m;
+    });
+
+    return {
+      style,
+      scale,
+      bondR,
+      atomList,
+      bondList,
+      bondsInferred,
+      atomIds,
+      atomMeta,
+    };
+  }
+
   // --- 1. MoleculeGeometry ---
   class MoleculeGeometry extends BufferGeometry {
     constructor(options: MoleculeOptions = {}) {
       super();
       vOpt('MoleculeGeometry', options, 'preset atoms bonds style scale atomScale bondRadius sphereSegments vertexColors', {preset: 'water methane ammonia co2 ethene benzene ethanol cyclohexane caffeine', style: 'ball-and-stick space-filling licorice'}, this);
-      const style = options.style ?? 'ball-and-stick';
-      const scale = clamp(num(options.scale, 0.22), 0.02, 5.0);
-      const atomScale = clamp(
-        num(
-          options.atomScale,
-          style === 'space-filling' ? 1.0 : style === 'licorice' ? 0.24 : 0.42,
-        ),
-        0.08,
-        2.5,
-      );
-      const bondR = clamp(
-        num(
-          options.bondRadius,
-          style === 'licorice' ? 0.16 * scale : 0.095 * scale,
-        ),
-        0.004,
-        1.0,
-      );
       const segs = clampInt(options.sphereSegments, 8, 48, 18);
       const useVCol = options.vertexColors !== false;
-
-      let atomList: Array<{el: ElementSpec; p: Vec3; r: number}> = [];
-      let bondList: Array<[number, number, number]> = [];
-
-      if (Array.isArray(options.atoms) && options.atoms.length > 0) {
-        const capped = options.atoms.slice(0, MAX_ATOMS);
-        atomList = capped.map((a) => {
-          const el = elementSpec(a?.element ?? 'C');
-          const baseR =
-            style === 'space-filling'
-              ? el.vdwRadius
-              : Math.max(0.38, el.covalentRadius);
-          const rad = clamp(
-            num(a?.radius, baseR * atomScale * scale),
-            0.008,
-            3.0,
-          );
-          return {
-            el,
-            p: [
-              num(a?.position?.[0], 0) * scale,
-              num(a?.position?.[1], 0) * scale,
-              num(a?.position?.[2], 0) * scale,
-            ],
-            r: style === 'licorice' ? Math.max(bondR * 1.04, rad * 0.4) : rad,
-          };
-        });
-        if (Array.isArray(options.bonds)) {
-          for (const b of options.bonds) {
-            const i = clampInt(b?.[0], 0, atomList.length - 1, -1);
-            const j = clampInt(b?.[1], 0, atomList.length - 1, -1);
-            if (i >= 0 && j >= 0 && i !== j) {
-              bondList.push([i, j, clampInt(b?.[2], 1, 3, 1)]);
-            }
-          }
-        } else if (style !== 'space-filling') {
-          // Auto-detect covalent bonds within 1.25 * (r_cov_i + r_cov_j)
-          for (let i = 0; i < atomList.length; i++) {
-            for (let j = i + 1; j < atomList.length; j++) {
-              const ai = atomList[i];
-              const aj = atomList[j];
-              const dist = Math.hypot(
-                ai.p[0] - aj.p[0],
-                ai.p[1] - aj.p[1],
-                ai.p[2] - aj.p[2],
-              );
-              const maxCov =
-                (ai.el.covalentRadius + aj.el.covalentRadius) * 1.28 * scale;
-              if (dist > 0.04 * scale && dist <= maxCov) {
-                bondList.push([i, j, 1]);
-              }
-            }
-          }
-        }
-      } else {
-        const pre = presetMolecule(options.preset ?? 'benzene');
-        atomList = pre.atoms.map(([sym, posAng]) => {
-          const el = elementSpec(sym);
-          const baseR =
-            style === 'space-filling'
-              ? el.vdwRadius
-              : Math.max(0.4, el.covalentRadius);
-          const rad = baseR * atomScale * scale;
-          return {
-            el,
-            p: [posAng[0] * scale, posAng[1] * scale, posAng[2] * scale],
-            r: style === 'licorice' ? Math.max(bondR * 1.05, rad * 0.45) : rad,
-          };
-        });
-        bondList = style === 'space-filling' ? [] : pre.bonds;
-      }
+      const {
+        style,
+        bondR,
+        atomList,
+        bondList,
+        bondsInferred,
+        atomIds,
+        atomMeta,
+      } = resolveMoleculeData(options);
 
       const parts: RawBufs[] = [];
       for (const a of atomList) {
@@ -1569,7 +1885,6 @@ export function installScienceKit(threeNs: any, reg?: any): any {
         const ux = dx / dist,
           uy = dy / dist,
           uz = dz / dist;
-        // Perpendicular offset direction for double/triple bonds (preferring XY/XZ molecular plane)
         let px = -uz,
           py = 0,
           pz = ux;
@@ -1587,7 +1902,6 @@ export function installScienceKit(threeNs: any, reg?: any): any {
         const sep = order === 2 ? subR * 1.55 : subR * 2.2;
         const offsets =
           order === 1 ? [0] : order === 2 ? [-sep, sep] : [-sep, 0, sep];
-        // Slight axial inset + per-bond micro-jitter so multiple bonds sharing an atom never create coplanar caps
         const trimA = Math.min(dist * 0.35, aa.r * 0.55) + (bIdx % 7) * 3e-5;
         const trimB =
           Math.min(dist * 0.35, ab.r * 0.55) + ((bIdx + 3) % 7) * 3e-5;
@@ -1618,8 +1932,323 @@ export function installScienceKit(threeNs: any, reg?: any): any {
         style,
         atomCount: atomList.length,
         bondCount: bondList.length,
+        bondsInferred,
+        atomIds,
+        atoms: atomMeta,
       });
     }
+  }
+
+  // --- 1b. createMoleculeGroup (InstancedMesh atoms + bonds with stable per-atom IDs) ---
+  function createMoleculeGroup(
+    options: CreateMoleculeGroupOptions = {},
+    materials: MoleculeGroupMaterials = {},
+    // tslint:disable-next-line:no-any Returns THREE.Group containing InstancedMesh children.
+  ): any {
+    const opts = options && typeof options === 'object' ? options : {};
+    const group = new Group();
+    const baseName =
+      typeof opts.name === 'string' && opts.name.trim().length > 0
+        ? opts.name.trim()
+        : 'MoleculeGroup';
+    group.name = baseName;
+
+    vOpt(
+      'createMoleculeGroup',
+      opts,
+      'name layer preset atoms bonds style representations scale atomScale bondRadius sphereSegments cylinderSegments vertexColors colormap domain',
+      {
+        preset:
+          'water methane ammonia co2 ethene benzene ethanol cyclohexane caffeine',
+        style: 'ball-and-stick space-filling licorice',
+        colormap: _e0,
+      },
+      group,
+    );
+
+    type MolRep = 'ball-and-stick' | 'space-filling' | 'licorice';
+    const reps: MolRep[] = [];
+    if (opts.representations !== undefined) {
+      if (!Array.isArray(opts.representations)) {
+        pushDiag(
+          group,
+          'TL211',
+          'createMoleculeGroup.representations',
+          'createMoleculeGroup representations must be an array of "ball-and-stick" | "space-filling" | "licorice".',
+        );
+      } else {
+        for (const r of opts.representations) {
+          if (r === 'ball-and-stick' || r === 'space-filling' || r === 'licorice') {
+            if (!reps.includes(r)) reps.push(r);
+          } else {
+            pushDiag(
+              group,
+              'TL211',
+              'createMoleculeGroup.representations',
+              `Invalid molecule representation "${String(r)}"; expected ball-and-stick, space-filling, or licorice.`,
+            );
+          }
+        }
+      }
+    }
+    if (reps.length === 0) {
+      const s = opts.style;
+      reps.push(
+        s === 'space-filling' || s === 'licorice' ? s : 'ball-and-stick',
+      );
+    }
+    const useInstanceColors = opts.vertexColors !== false;
+
+    const segs = clampInt(opts.sphereSegments, 8, 36, 14);
+    const cylSegs = clampInt(opts.cylinderSegments, 6, 24, 10);
+    const atomMat =
+      materials?.atom ??
+      new MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.35,
+        metalness: 0.1,
+      });
+    const bondMat = materials?.bond ?? atomMat;
+
+    const unitSphereGeom = new BufferGeometry();
+    applyBuffers(unitSphereGeom, buildSphere(0, 0, 0, 1, segs), 'MoleculeAtomUnitSphere', {});
+    const unitCylGeom = new BufferGeometry();
+    applyBuffers(
+      unitCylGeom,
+      buildCylBetween(0, -0.5, 0, 0, 0.5, 0, 1, cylSegs),
+      'MoleculeBondUnitCylinder',
+      {},
+    );
+
+    const primaryData = resolveMoleculeData(opts, reps[0]);
+    const useScalarColor =
+      opts.colormap !== undefined &&
+      primaryData.atomList.some((a) => a.scalar !== undefined);
+    let scalarLo = Infinity;
+    let scalarHi = -Infinity;
+    if (useScalarColor) {
+      for (const a of primaryData.atomList) {
+        if (a.scalar !== undefined) {
+          if (a.scalar < scalarLo) scalarLo = a.scalar;
+          if (a.scalar > scalarHi) scalarHi = a.scalar;
+        }
+      }
+      const dom = parseRange2(opts.domain);
+      if (dom) {
+        scalarLo = dom[0];
+        scalarHi = dom[1];
+      } else if (!Number.isFinite(scalarLo) || !Number.isFinite(scalarHi)) {
+        scalarLo = 0;
+        scalarHi = 1;
+      }
+    }
+    const scalarRange: [number, number] | undefined = useScalarColor
+      ? [scalarLo, scalarHi]
+      : undefined;
+
+    const atomRgbFor = (a: ResolvedAtom): Vec3 => {
+      if (useScalarColor && a.scalar !== undefined && opts.colormap) {
+        const span = scalarHi - scalarLo;
+        const t =
+          Math.abs(span) > 1e-12 ? clamp((a.scalar - scalarLo) / span, 0, 1) : 0.5;
+        return sampleColormap(opts.colormap, t);
+      }
+      return hexToRgb(a.el.cpkColor);
+    };
+
+    const m4 = new Matrix4();
+    const posV = new Vector3();
+    const sclV = new Vector3();
+    const qIdent = new Quaternion();
+    const qBond = new Quaternion();
+    const yUp = new Vector3(0, 1, 0);
+    const dirV = new Vector3();
+    const tmpCol = new Color();
+
+    let anyBondsInferred = primaryData.bondsInferred;
+    let maxBondCount = primaryData.bondList.length;
+
+    for (let rIdx = 0; rIdx < reps.length; rIdx++) {
+      const rep = reps[rIdx];
+      const data = rIdx === 0 ? primaryData : resolveMoleculeData(opts, rep);
+      if (data.bondsInferred) anyBondsInferred = true;
+      if (data.bondList.length > maxBondCount) maxBondCount = data.bondList.length;
+      const repGroup = new Group();
+      repGroup.name = `${baseName}_${rep}`;
+      repGroup.visible = rIdx === 0;
+      repGroup.userData = {
+        representation: rep,
+        ...(opts.layer ? {layer: opts.layer} : {}),
+      };
+
+      if (data.atomList.length > 0 && typeof InstancedMesh === 'function') {
+        const atomsInst = new InstancedMesh(
+          unitSphereGeom,
+          atomMat,
+          data.atomList.length,
+        );
+        atomsInst.name = `${baseName}_${rep}_Atoms`;
+        for (let i = 0; i < data.atomList.length; i++) {
+          const a = data.atomList[i];
+          posV.set(a.p[0], a.p[1], a.p[2]);
+          sclV.set(a.r, a.r, a.r);
+          m4.compose(posV, qIdent, sclV);
+          atomsInst.setMatrixAt(i, m4);
+          if (useInstanceColors && typeof atomsInst.setColorAt === 'function') {
+            const [cr, cg, cb] = atomRgbFor(a);
+            tmpCol.setRGB(cr, cg, cb);
+            atomsInst.setColorAt(i, tmpCol);
+          }
+        }
+        if (atomsInst.instanceMatrix) atomsInst.instanceMatrix.needsUpdate = true;
+        if (atomsInst.instanceColor) atomsInst.instanceColor.needsUpdate = true;
+        // Keep `atomsInst.userData` lean so bounded selection extras preserve `instanceIds`
+        // and layer/colormap metadata across Web, iOS, and Android.
+        atomsInst.userData = {
+          role: 'atoms',
+          representation: rep,
+          instanceIds: data.atomIds.slice(),
+          ...(opts.layer ? {layer: opts.layer} : {}),
+          ...(opts.colormap && scalarRange
+            ? {colormap: opts.colormap, range: scalarRange}
+            : {}),
+        };
+        repGroup.add(atomsInst);
+      }
+
+      if (rep !== 'space-filling' && data.bondList.length > 0 && typeof InstancedMesh === 'function') {
+        const segsOut: Array<{
+          mid: Vec3;
+          dir: Vec3;
+          len: number;
+          r: number;
+          col: Vec3;
+          id: string;
+        }> = [];
+        for (let bIdx = 0; bIdx < data.bondList.length; bIdx++) {
+          const [ia, ib, order] = data.bondList[bIdx];
+          const aa = data.atomList[ia];
+          const ab = data.atomList[ib];
+          const dx = ab.p[0] - aa.p[0];
+          const dy = ab.p[1] - aa.p[1];
+          const dz = ab.p[2] - aa.p[2];
+          const dist = Math.hypot(dx, dy, dz);
+          if (dist <= 1e-5) continue;
+          const ux = dx / dist,
+            uy = dy / dist,
+            uz = dz / dist;
+          let px = -uz,
+            py = 0,
+            pz = ux;
+          if (Math.hypot(px, py, pz) < 1e-3) {
+            px = 1;
+            py = 0;
+            pz = 0;
+          } else {
+            const pl = Math.hypot(px, py, pz);
+            px /= pl;
+            py /= pl;
+            pz /= pl;
+          }
+          const subR =
+            order === 1
+              ? data.bondR
+              : data.bondR * (order === 2 ? 0.62 : 0.48);
+          const sep = order === 2 ? subR * 1.55 : subR * 2.2;
+          const offsets =
+            order === 1 ? [0] : order === 2 ? [-sep, sep] : [-sep, 0, sep];
+          const trimA = Math.min(dist * 0.35, aa.r * 0.55);
+          const trimB = Math.min(dist * 0.35, ab.r * 0.55);
+          const segLen = dist - trimA - trimB;
+          if (segLen <= 1e-4) continue;
+          const cA = atomRgbFor(aa);
+          const cB = atomRgbFor(ab);
+          const colMid: Vec3 = [
+            (cA[0] + cB[0]) * 0.5,
+            (cA[1] + cB[1]) * 0.5,
+            (cA[2] + cB[2]) * 0.5,
+          ];
+          const ax0 = aa.p[0] + ux * trimA;
+          const ay0 = aa.p[1] + uy * trimA;
+          const az0 = aa.p[2] + uz * trimA;
+          const bx0 = ab.p[0] - ux * trimB;
+          const by0 = ab.p[1] - uy * trimB;
+          const bz0 = ab.p[2] - uz * trimB;
+          for (let oi = 0; oi < offsets.length; oi++) {
+            const off = offsets[oi];
+            segsOut.push({
+              mid: [
+                (ax0 + bx0) * 0.5 + px * off,
+                (ay0 + by0) * 0.5 + py * off,
+                (az0 + bz0) * 0.5 + pz * off,
+              ],
+              dir: [ux, uy, uz],
+              len: segLen,
+              r: subR,
+              col: colMid,
+              id:
+                offsets.length === 1
+                  ? `${aa.id}-${ab.id}`
+                  : `${aa.id}-${ab.id}#${oi + 1}`,
+            });
+          }
+        }
+        if (segsOut.length > 0) {
+          const bondsInst = new InstancedMesh(
+            unitCylGeom,
+            bondMat,
+            segsOut.length,
+          );
+          bondsInst.name = `${baseName}_${rep}_Bonds`;
+          const bondIds: string[] = [];
+          for (let k = 0; k < segsOut.length; k++) {
+            const seg = segsOut[k];
+            posV.set(seg.mid[0], seg.mid[1], seg.mid[2]);
+            dirV.set(seg.dir[0], seg.dir[1], seg.dir[2]);
+            if (seg.dir[1] < -0.9999) {
+              qBond.set(1, 0, 0, 0);
+            } else {
+              qBond.setFromUnitVectors(yUp, dirV);
+            }
+            sclV.set(seg.r, seg.len, seg.r);
+            m4.compose(posV, qBond, sclV);
+            bondsInst.setMatrixAt(k, m4);
+            if (useInstanceColors && typeof bondsInst.setColorAt === 'function') {
+              tmpCol.setRGB(seg.col[0], seg.col[1], seg.col[2]);
+              bondsInst.setColorAt(k, tmpCol);
+            }
+            bondIds.push(seg.id);
+          }
+          if (bondsInst.instanceMatrix) bondsInst.instanceMatrix.needsUpdate = true;
+          if (bondsInst.instanceColor) bondsInst.instanceColor.needsUpdate = true;
+          bondsInst.userData = {
+            role: 'bonds',
+            representation: rep,
+            instanceIds: bondIds,
+            bondsInferred: data.bondsInferred,
+            ...(opts.layer ? {layer: opts.layer} : {}),
+          };
+          repGroup.add(bondsInst);
+        }
+      }
+
+      group.add(repGroup);
+    }
+
+    group.userData = {
+      kitPart: 'MoleculeGroup',
+      style: reps[0],
+      representations: reps,
+      atomCount: primaryData.atomList.length,
+      bondCount: maxBondCount,
+      bondsInferred: anyBondsInferred,
+      atomIds: primaryData.atomIds,
+      ...(opts.layer ? {layer: opts.layer} : {}),
+      ...(opts.colormap && scalarRange
+        ? {colormap: opts.colormap, range: scalarRange}
+        : {}),
+    };
+    return group;
   }
 
   // --- 2. CrystalLatticeGeometry ---
@@ -3028,22 +3657,270 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class VectorFieldGeometry extends BufferGeometry {
     constructor(options: VectorFieldOptions = {}) {
       super();
-      vOpt('VectorFieldGeometry', options, 'preset fn grid span arrowScale shaftRadius', {preset: 'dipole vortex saddle radial helical'}, this);
+      vOpt(
+        'VectorFieldGeometry',
+        options,
+        'preset fn grid span arrowScale shaftRadius unit range colormap vertexColors',
+        {preset: 'dipole vortex saddle radial helical', colormap: _e0},
+        this,
+      );
       const preset = options.preset ?? 'dipole';
       const rawG = options.grid;
-      let gx = clampInt(Array.isArray(rawG) ? rawG[0] : rawG, 1, 12, 5);
-      let gy = clampInt(Array.isArray(rawG) ? rawG[1] : rawG, 1, 12, 5);
-      let gz = clampInt(Array.isArray(rawG) ? rawG[2] : rawG, 1, 12, 5);
-      while (gx * gy * gz > MAX_GLYPHS) {
-        if (gx >= gy && gx >= gz) gx--;
-        else if (gy >= gz) gy--;
-        else gz--;
-      }
+      const isGridSpec =
+        rawG !== null && typeof rawG === 'object' && !Array.isArray(rawG);
+      const gridSpec = isGridSpec ? (rawG as VectorGrid3DSpec) : null;
+
+      let gridRejected = false;
+      let nonFiniteCount = 0;
+      let gx = 5,
+        gy = 5,
+        gz = 5;
+      let x0 = -1,
+        x1 = 1,
+        y0 = -1,
+        y1 = 1,
+        z0 = -1,
+        z1 = 1;
+      let gridDimsMeta: [number, number, number] | undefined;
 
       const rawS = options.span;
-      const sx = clamp(num(Array.isArray(rawS) ? rawS[0] : rawS, 2.0), 0.2, 30);
-      const sy = clamp(num(Array.isArray(rawS) ? rawS[1] : rawS, 2.0), 0.2, 30);
-      const sz = clamp(num(Array.isArray(rawS) ? rawS[2] : rawS, 2.0), 0.2, 30);
+      const sxDef = clamp(num(Array.isArray(rawS) ? rawS[0] : rawS, 2.0), 0.2, 30);
+      const syDef = clamp(num(Array.isArray(rawS) ? rawS[1] : rawS, 2.0), 0.2, 30);
+      const szDef = clamp(num(Array.isArray(rawS) ? rawS[2] : rawS, 2.0), 0.2, 30);
+
+      const samples: Array<{p: Vec3; v: Vec3; mag: number}> = [];
+      let minMag = Infinity;
+      let maxMag = 0;
+
+      if (gridSpec) {
+        vOpt(
+          'VectorFieldGeometry.grid',
+          gridSpec,
+          'dims values bounds unit range',
+          undefined,
+          this,
+        );
+        const rawDims = gridSpec.dims;
+        const d0 = rawDims?.[0];
+        const d1 = rawDims?.[1];
+        const d2 = rawDims?.[2];
+        if (
+          !Array.isArray(rawDims) ||
+          rawDims.length < 3 ||
+          typeof d0 !== 'number' ||
+          typeof d1 !== 'number' ||
+          typeof d2 !== 'number' ||
+          !Number.isInteger(d0) ||
+          !Number.isInteger(d1) ||
+          !Number.isInteger(d2) ||
+          d0 < 1 ||
+          d1 < 1 ||
+          d2 < 1
+        ) {
+          gridRejected = true;
+          pushDiag(
+            this,
+            'TL211',
+            'VectorFieldGeometry.grid.dims',
+            'VectorFieldGeometry grid.dims must be [nx, ny, nz] positive integers.',
+          );
+        } else {
+          const origNx = d0;
+          const origNy = d1;
+          const origNz = d2;
+          const maxTotalCells = MAX_GRID * MAX_GRID * MAX_GRID;
+          if (origNx * origNy * origNz > maxTotalCells) {
+            gridRejected = true;
+            pushDiag(
+              this,
+              'TL211',
+              'VectorFieldGeometry.grid.dims',
+              `VectorFieldGeometry grid.dims [${origNx}, ${origNy}, ${origNz}] exceeds MAX_SCI_GRID^3 (${maxTotalCells}); rejecting oversized grid.`,
+            );
+          } else {
+            let nx = origNx;
+            let ny = origNy;
+            let nz = origNz;
+            if (nx > MAX_GRID || ny > MAX_GRID || nz > MAX_GRID) {
+              pushDiag(
+                this,
+                'TL211',
+                'VectorFieldGeometry.grid.dims',
+                `VectorFieldGeometry grid.dims [${nx}, ${ny}, ${nz}] exceeds MAX_SCI_GRID (${MAX_GRID}); clamping resolution.`,
+              );
+              nx = Math.min(nx, MAX_GRID);
+              ny = Math.min(ny, MAX_GRID);
+              nz = Math.min(nz, MAX_GRID);
+            }
+            const expectedLen = origNx * origNy * origNz * 3;
+            const vals = gridSpec.values;
+            if (!vals || typeof vals.length !== 'number' || vals.length < expectedLen) {
+              gridRejected = true;
+              pushDiag(
+                this,
+                'TL211',
+                'VectorFieldGeometry.grid.values',
+                `VectorFieldGeometry grid.values length (${vals?.length ?? 0}) is shorter than nx*ny*nz*3 (${expectedLen}).`,
+              );
+            } else {
+              let firstBad = -1;
+              for (let i = 0; i < expectedLen; i++) {
+                if (!Number.isFinite(Number(vals[i]))) {
+                  if (firstBad < 0) firstBad = i;
+                  nonFiniteCount++;
+                }
+              }
+              if (nonFiniteCount > 0) {
+                gridRejected = true;
+                pushDiag(
+                  this,
+                  'TL211',
+                  'VectorFieldGeometry.grid.values',
+                  `VectorFieldGeometry grid.values contains ${nonFiniteCount} non-finite sample(s) (first at index ${firstBad}); rejecting corrupted grid.`,
+                  'Replace NaN/Infinity samples with finite numbers before passing grid.values.',
+                );
+              } else {
+                if (gridSpec.bounds !== undefined) {
+                  const b = parseBounds3D(gridSpec.bounds, 1.0);
+                  x0 = b.x0;
+                  x1 = b.x1;
+                  y0 = b.y0;
+                  y1 = b.y1;
+                  z0 = b.z0;
+                  z1 = b.z1;
+                } else {
+                  x0 = -sxDef * 0.5;
+                  x1 = sxDef * 0.5;
+                  y0 = -syDef * 0.5;
+                  y1 = syDef * 0.5;
+                  z0 = -szDef * 0.5;
+                  z1 = szDef * 0.5;
+                }
+                let cx = nx;
+                let cy = ny;
+                let cz = nz;
+                while (cx * cy * cz > MAX_GLYPHS) {
+                  if (cx >= cy && cx >= cz) cx--;
+                  else if (cy >= cz) cy--;
+                  else cz--;
+                }
+                gx = cx;
+                gy = cy;
+                gz = cz;
+                gridDimsMeta = [gx, gy, gz];
+                for (let iz = 0; iz < gz; iz++) {
+                  const szIdx =
+                    gz > 1
+                      ? Math.min(origNz - 1, Math.round((iz * (origNz - 1)) / (gz - 1)))
+                      : 0;
+                  const z = gz > 1 ? z0 + ((z1 - z0) * iz) / (gz - 1) : (z0 + z1) * 0.5;
+                  for (let iy = 0; iy < gy; iy++) {
+                    const syIdx =
+                      gy > 1
+                        ? Math.min(origNy - 1, Math.round((iy * (origNy - 1)) / (gy - 1)))
+                        : 0;
+                    const y = gy > 1 ? y0 + ((y1 - y0) * iy) / (gy - 1) : (y0 + y1) * 0.5;
+                    for (let ix = 0; ix < gx; ix++) {
+                      const sxIdx =
+                        gx > 1
+                          ? Math.min(origNx - 1, Math.round((ix * (origNx - 1)) / (gx - 1)))
+                          : 0;
+                      const x = gx > 1 ? x0 + ((x1 - x0) * ix) / (gx - 1) : (x0 + x1) * 0.5;
+                      const off = (sxIdx + origNx * (syIdx + origNy * szIdx)) * 3;
+                      const vx = Number(vals[off]);
+                      const vy = Number(vals[off + 1]);
+                      const vz = Number(vals[off + 2]);
+                      const mag = Math.hypot(vx, vy, vz);
+                      if (mag > 1e-6) {
+                        samples.push({
+                          p: [x, y, z],
+                          v: [vx / mag, vy / mag, vz / mag],
+                          mag,
+                        });
+                        if (mag < minMag) minMag = mag;
+                        if (mag > maxMag) maxMag = mag;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else {
+        gx = clampInt(Array.isArray(rawG) ? rawG[0] : rawG, 1, 12, 5);
+        gy = clampInt(Array.isArray(rawG) ? rawG[1] : rawG, 1, 12, 5);
+        gz = clampInt(Array.isArray(rawG) ? rawG[2] : rawG, 1, 12, 5);
+        while (gx * gy * gz > MAX_GLYPHS) {
+          if (gx >= gy && gx >= gz) gx--;
+          else if (gy >= gz) gy--;
+          else gz--;
+        }
+        x0 = -sxDef * 0.5;
+        x1 = sxDef * 0.5;
+        y0 = -syDef * 0.5;
+        y1 = syDef * 0.5;
+        z0 = -szDef * 0.5;
+        z1 = szDef * 0.5;
+        gridDimsMeta = [gx, gy, gz];
+
+        const evalField =
+          typeof options.fn === 'function'
+            ? options.fn
+            : (x: number, y: number, z: number): Vec3 => {
+                if (preset === 'vortex') return [-z, 0.25, x];
+                if (preset === 'saddle') return [x, -0.5 * y, -z];
+                if (preset === 'radial') return [x, y, z];
+                if (preset === 'helical') return [-z, 0.6, x];
+                const r2 = x * x + y * y + z * z + 0.12;
+                const r5 = Math.pow(r2, 2.5);
+                const r3 = Math.pow(r2, 1.5);
+                return [
+                  (3 * y * x) / r5,
+                  (3 * y * y) / r5 - 1 / r3,
+                  (3 * y * z) / r5,
+                ];
+              };
+
+        for (let ix = 0; ix < gx; ix++) {
+          const x = gx > 1 ? x0 + ((x1 - x0) * ix) / (gx - 1) : 0;
+          for (let iy = 0; iy < gy; iy++) {
+            const y = gy > 1 ? y0 + ((y1 - y0) * iy) / (gy - 1) : 0;
+            for (let iz = 0; iz < gz; iz++) {
+              const z = gz > 1 ? z0 + ((z1 - z0) * iz) / (gz - 1) : 0;
+              let fv: readonly [number, number, number] = [0, 1, 0];
+              try {
+                fv = evalField(x, y, z);
+              } catch {
+                fv = [0, 0, 0];
+              }
+              const vx = num(fv?.[0], 0);
+              const vy = num(fv?.[1], 0);
+              const vz = num(fv?.[2], 0);
+              const mag = Math.hypot(vx, vy, vz);
+              if (mag > 1e-6) {
+                samples.push({
+                  p: [x, y, z],
+                  v: [vx / mag, vy / mag, vz / mag],
+                  mag,
+                });
+                if (mag < minMag) minMag = mag;
+                if (mag > maxMag) maxMag = mag;
+              }
+            }
+          }
+        }
+      }
+
+      if (samples.length === 0) {
+        samples.push({p: [0, 0, 0], v: [0, 1, 0], mag: 1});
+        minMag = 1;
+        maxMag = 1;
+      }
+
+      const sx = Math.max(0.2, x1 - x0);
+      const sy = Math.max(0.2, y1 - y0);
+      const sz = Math.max(0.2, z1 - z0);
       const cellMin = Math.min(
         gx > 1 ? sx / (gx - 1) : sx,
         gy > 1 ? sy / (gy - 1) : sy,
@@ -3060,83 +3937,58 @@ export function installScienceKit(threeNs: any, reg?: any): any {
         maxArrow * 0.25,
       );
 
-      const evalField =
-        typeof options.fn === 'function'
-          ? options.fn
-          : (x: number, y: number, z: number): Vec3 => {
-              if (preset === 'vortex') return [-z, 0.25, x];
-              if (preset === 'saddle') return [x, -0.5 * y, -z];
-              if (preset === 'radial') return [x, y, z];
-              if (preset === 'helical') return [-z, 0.6, x];
-              // 'dipole': magnetic dipole along +Y: B ~ 3(m·r)r/r^5 - m/r^3
-              const r2 = x * x + y * y + z * z + 0.12;
-              const r5 = Math.pow(r2, 2.5);
-              const r3 = Math.pow(r2, 1.5);
-              return [
-                (3 * y * x) / r5,
-                (3 * y * y) / r5 - 1 / r3,
-                (3 * y * z) / r5,
-              ];
-            };
-
-      const samples: Array<{p: Vec3; v: Vec3; mag: number}> = [];
-      let maxMag = 0;
-      for (let ix = 0; ix < gx; ix++) {
-        const x = gx > 1 ? -sx * 0.5 + (ix * sx) / (gx - 1) : 0;
-        for (let iy = 0; iy < gy; iy++) {
-          const y = gy > 1 ? -sy * 0.5 + (iy * sy) / (gy - 1) : 0;
-          for (let iz = 0; iz < gz; iz++) {
-            const z = gz > 1 ? -sz * 0.5 + (iz * sz) / (gz - 1) : 0;
-            let fv: readonly [number, number, number] = [0, 1, 0];
-            try {
-              fv = evalField(x, y, z);
-            } catch {
-              fv = [0, 0, 0];
-            }
-            const vx = num(fv?.[0], 0);
-            const vy = num(fv?.[1], 0);
-            const vz = num(fv?.[2], 0);
-            const mag = Math.hypot(vx, vy, vz);
-            if (mag > 1e-6) {
-              samples.push({
-                p: [x, y, z],
-                v: [vx / mag, vy / mag, vz / mag],
-                mag,
-              });
-              if (mag > maxMag) maxMag = mag;
-            }
-          }
-        }
-      }
-      if (samples.length === 0) {
-        samples.push({p: [0, 0, 0], v: [0, 1, 0], mag: 1});
-        maxMag = 1;
-      }
+      const explicitRange = parseRange2(options.range ?? gridSpec?.range);
+      const rangeMeta: [number, number] = explicitRange ?? [
+        Number.isFinite(minMag) ? minMag : 0,
+        maxMag > 0 ? maxMag : 1,
+      ];
+      const useVCol =
+        options.vertexColors !== false &&
+        (options.colormap !== undefined || options.vertexColors === true);
+      const cmap = options.colormap ?? 'viridis';
 
       const parts: RawBufs[] = [];
       for (const s of samples) {
         const normM = clamp(Math.pow(s.mag / (maxMag || 1), 0.35), 0.35, 1.0);
         const len = maxArrow * normM;
         const hLen = len * 0.5;
-        parts.push(
-          buildArrowBetween(
-            s.p[0] - s.v[0] * hLen,
-            s.p[1] - s.v[1] * hLen,
-            s.p[2] - s.v[2] * hLen,
-            s.p[0] + s.v[0] * hLen,
-            s.p[1] + s.v[1] * hLen,
-            s.p[2] + s.v[2] * hLen,
-            shaftR,
-            shaftR * 2.35,
-            len * 0.36,
-            10,
-          ),
+        const arrow = buildArrowBetween(
+          s.p[0] - s.v[0] * hLen,
+          s.p[1] - s.v[1] * hLen,
+          s.p[2] - s.v[2] * hLen,
+          s.p[0] + s.v[0] * hLen,
+          s.p[1] + s.v[1] * hLen,
+          s.p[2] + s.v[2] * hLen,
+          shaftR,
+          shaftR * 2.35,
+          len * 0.36,
+          10,
         );
+        if (useVCol) {
+          const spanR = rangeMeta[1] - rangeMeta[0];
+          const tC =
+            Math.abs(spanR) > 1e-12
+              ? clamp((s.mag - rangeMeta[0]) / spanR, 0, 1)
+              : 0.5;
+          paintRaw(arrow, sampleColormap(cmap, tC));
+        }
+        parts.push(arrow);
       }
 
-      applyBuffers(this, mergeRaw(parts), 'VectorFieldGeometry', {
-        preset,
+      const unitMeta = options.unit ?? gridSpec?.unit;
+      applyBuffers(this, mergeRaw(parts, useVCol), 'VectorFieldGeometry', {
+        preset: gridSpec ? 'grid' : preset,
         glyphCount: samples.length,
+        range: rangeMeta,
+        bounds: [
+          [x0, x1],
+          [y0, y1],
+          [z0, z1],
+        ],
+        ...(gridDimsMeta ? {gridDims: gridDimsMeta} : {}),
+        ...(unitMeta ? {unit: unitMeta} : {}),
+        ...(useVCol || options.colormap ? {colormap: cmap} : {}),
+        ...(gridRejected ? {gridRejected: true, nonFiniteCount} : {}),
       });
     }
   }
@@ -3727,14 +4579,22 @@ export function installScienceKit(threeNs: any, reg?: any): any {
 
   // tslint:disable-next-line:no-any Returns host THREE.DataTexture or raw pixel descriptor.
   function colormapTexture(options: ColormapTextureOptions = {}): any {
-    const cmap = options.colormap ?? 'viridis';
+    const srcUd =
+      options.source?.userData && Object.keys(options.source.userData).length > 0
+        ? options.source.userData
+        : options.source?.geometry?.userData ?? options.source?.userData;
+    const cmap = (options.colormap ??
+      (typeof srcUd?.colormap === 'string'
+        ? srcUd.colormap
+        : 'viridis')) as ScienceColormapName;
+    const dom = parseRange2(
+      options.domain ?? options.range ?? srcUd?.range ?? srcUd?.domain,
+    );
+    const unitMeta =
+      options.unit ?? (typeof srcUd?.unit === 'string' ? srcUd.unit : undefined);
     const w = clampInt(options.width, 16, 512, 256);
     const h = 4;
-    const scalarFn = resolveScalarSampler(
-      options.scalars,
-      options.domain,
-      cmap,
-    );
+    const scalarFn = resolveScalarSampler(options.scalars, dom, cmap);
     const data = new Uint8Array(w * h * 4);
     for (let x = 0; x < w; x++) {
       const u = w > 1 ? x / (w - 1) : 0;
@@ -3765,10 +4625,23 @@ export function installScienceKit(threeNs: any, reg?: any): any {
         1,
         'srgb',
       );
+      tex.userData = {
+        ...(tex.userData || {}),
+        colormap: cmap,
+        ...(dom ? {domain: dom, range: dom} : {}),
+        ...(unitMeta ? {unit: unitMeta} : {}),
+      };
       tex.needsUpdate = true;
       return tex;
     }
-    return {data, width: w, height: h};
+    return {
+      data,
+      width: w,
+      height: h,
+      colormap: cmap,
+      ...(dom ? {domain: dom, range: dom} : {}),
+      ...(unitMeta ? {unit: unitMeta} : {}),
+    };
   }
 
   function buildPosColorArray(
@@ -3867,7 +4740,19 @@ export function installScienceKit(threeNs: any, reg?: any): any {
     const vCount = Math.floor(posArr.length / itemSize);
     if (vCount <= 0) return geometry;
 
-    const cmap = options.colormap ?? 'viridis';
+    const srcUd =
+      options.source?.userData && Object.keys(options.source.userData).length > 0
+        ? options.source.userData
+        : options.source?.geometry?.userData ?? options.source?.userData;
+    const cmap = (options.colormap ??
+      (typeof srcUd?.colormap === 'string'
+        ? srcUd.colormap
+        : 'viridis')) as ScienceColormapName;
+    const optDom = parseRange2(
+      options.domain ?? options.range ?? srcUd?.range ?? srcUd?.domain,
+    );
+    const unitMeta =
+      options.unit ?? (typeof srcUd?.unit === 'string' ? srcUd.unit : undefined);
     const vals = new Float64Array(vCount);
     let minV = Infinity;
     let maxV = -Infinity;
@@ -3903,14 +4788,9 @@ export function installScienceKit(threeNs: any, reg?: any): any {
 
     let lo = Number.isFinite(minV) ? minV : 0;
     let hi = Number.isFinite(maxV) ? maxV : 1;
-    if (
-      Array.isArray(options.domain) &&
-      options.domain.length >= 2 &&
-      Number.isFinite(Number(options.domain[0])) &&
-      Number.isFinite(Number(options.domain[1]))
-    ) {
-      lo = Number(options.domain[0]);
-      hi = Number(options.domain[1]);
+    if (optDom) {
+      lo = optDom[0];
+      hi = optDom[1];
     } else if (cmap === 'plddt' && hi > 1.5 && lo >= 0 && hi <= 100) {
       lo = 0;
       hi = 100;
@@ -3936,6 +4816,13 @@ export function installScienceKit(threeNs: any, reg?: any): any {
     } else if (geometry.attributes) {
       geometry.attributes.color = new BufferAttribute(colArr, 3);
     }
+    geometry.userData = {
+      ...(geometry.userData || {}),
+      colormap: cmap,
+      domain: [lo, hi],
+      range: [lo, hi],
+      ...(unitMeta ? {unit: unitMeta} : {}),
+    };
     return geometry;
   }
 
@@ -4185,7 +5072,9 @@ export function installScienceKit(threeNs: any, reg?: any): any {
 
       let ptKinds: RibbonSecondaryKind[];
       let closed = closedReq && pts.length >= 3;
+      let ssInferred = false;
       if (pts.length < (closed ? 3 : 2)) {
+        ssInferred = true;
         // Default showcase fold: 2-strand antiparallel beta-hairpin + right-handed alpha-helix
         pts.length = 0;
         rawNormals.length = 0;
@@ -4244,6 +5133,10 @@ export function installScienceKit(threeNs: any, reg?: any): any {
         }
         ptKinds = defKinds;
       } else {
+        const hasExplicitSS =
+          (Array.isArray(options.kinds) && options.kinds.length > 0) ||
+          (Array.isArray(options.spans) && options.spans.length > 0);
+        ssInferred = !hasExplicitSS;
         ptKinds = resolvePointKinds(
           pts.length,
           options.kinds ? (keptKinds as RibbonSecondaryKind[]) : undefined,
@@ -4973,6 +5866,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
         sampleRings: M,
         closed,
         colorScheme,
+        secondaryStructureInferred: ssInferred,
       });
     }
   }
@@ -5057,67 +5951,36 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class IsoSurfaceGeometry extends BufferGeometry {
     constructor(options: IsoSurfaceOptions = {}) {
       super();
-      vOpt('IsoSurfaceGeometry', options, 'preset field isoLevel bounds resolution shellThickness colorField colormap vertexColors scale', {preset: 'gyroid schwarz-p schwarz-d pi-orbital sp3-hybrid dipole-potential', colormap: _e0}, this);
+      vOpt(
+        'IsoSurfaceGeometry',
+        options,
+        'preset field grid isoLevel bounds resolution shellThickness colorField colormap unit range vertexColors scale',
+        {
+          preset:
+            'gyroid schwarz-p schwarz-d pi-orbital sp3-hybrid dipole-potential',
+          colormap: _e0,
+        },
+        this,
+      );
       const preset: IsoSurfacePreset = options.preset ?? 'gyroid';
       const res = clampInt(options.resolution, 8, MAX_ISOSURFACE_RES, 15);
       const scale = clamp(num(options.scale, 1), 0.05, 50);
 
-      let x0 = -1.2,
-        x1 = 1.2,
-        y0 = -1.2,
-        y1 = 1.2,
-        z0 = -1.2,
-        z1 = 1.2;
-      const rawB = options.bounds;
-      if (
-        typeof rawB === 'number' &&
-        Number.isFinite(rawB) &&
-        Math.abs(rawB) > 1e-4
-      ) {
-        const b = clamp(Math.abs(rawB), 0.1, 40);
-        x0 = -b;
-        x1 = b;
-        y0 = -b;
-        y1 = b;
-        z0 = -b;
-        z1 = b;
-      } else if (Array.isArray(rawB)) {
-        if (rawB.length >= 3 && Array.isArray(rawB[0])) {
-          const bx = rawB[0] as readonly [number, number];
-          const by = rawB[1] as readonly [number, number];
-          const bz = rawB[2] as readonly [number, number];
-          x0 = num(bx?.[0], -1.2);
-          x1 = num(bx?.[1], 1.2);
-          y0 = num(by?.[0], -1.2);
-          y1 = num(by?.[1], 1.2);
-          z0 = num(bz?.[0], -1.2);
-          z1 = num(bz?.[1], 1.2);
-        } else if (rawB.length >= 2) {
-          const b0 = num((rawB as readonly [number, number])[0], -1.2);
-          const b1 = num((rawB as readonly [number, number])[1], 1.2);
-          x0 = b0;
-          x1 = b1;
-          y0 = b0;
-          y1 = b1;
-          z0 = b0;
-          z1 = b1;
-        }
-      }
-      if (Math.abs(x1 - x0) < 1e-4) {
-        x0 = -1.2;
-        x1 = 1.2;
-      }
-      if (Math.abs(y1 - y0) < 1e-4) {
-        y0 = -1.2;
-        y1 = 1.2;
-      }
-      if (Math.abs(z1 - z0) < 1e-4) {
-        z0 = -1.2;
-        z1 = 1.2;
-      }
+      const gridSpec =
+        options.grid && typeof options.grid === 'object' ? options.grid : null;
+      const bParsed = parseBounds3D(
+        options.bounds ?? gridSpec?.bounds,
+        1.2,
+      );
+      const x0 = bParsed.x0,
+        x1 = bParsed.x1,
+        y0 = bParsed.y0,
+        y1 = bParsed.y1,
+        z0 = bParsed.z0,
+        z1 = bParsed.z1;
 
       const defaultIso =
-        typeof options.field === 'function'
+        gridSpec || typeof options.field === 'function'
           ? 0
           : preset === 'pi-orbital'
             ? 0.14
@@ -5126,7 +5989,9 @@ export function installScienceKit(threeNs: any, reg?: any): any {
               : preset === 'dipole-potential'
                 ? 0.45
                 : 0;
-      const iso = clamp(num(options.isoLevel, defaultIso), -100, 100);
+      const iso = gridSpec
+        ? clamp(num(options.isoLevel, defaultIso), -1e12, 1e12)
+        : clamp(num(options.isoLevel, defaultIso), -100, 100);
       const rawShell = num(options.shellThickness, 0);
       const shell = rawShell > 1e-4 ? clamp(rawShell, 0.02, 10) : 0;
 
@@ -5174,7 +6039,6 @@ export function installScienceKit(threeNs: any, reg?: any): any {
                   Math.cos(wx) * Math.cos(wy) * Math.sin(wz)
                 );
               }
-              // 'gyroid'
               return (
                 Math.sin(wx) * Math.cos(wy) +
                 Math.sin(wy) * Math.cos(wz) +
@@ -5185,6 +6049,141 @@ export function installScienceKit(threeNs: any, reg?: any): any {
       const KUHN_TETS = [
         0, 1, 3, 7, 0, 3, 2, 7, 0, 2, 6, 7, 0, 6, 4, 7, 0, 4, 5, 7, 0, 5, 1, 7,
       ];
+
+      const marchRectGrid = (
+        nxNodes: number,
+        nyNodes: number,
+        nzNodes: number,
+        gx: number[],
+        gy: number[],
+        gz: number[],
+        rawDiff: number[],
+        signFlip: number,
+      ): {uPos: number[]; tris: number[]} | null => {
+        const strideZ = nxNodes * nyNodes;
+        const G = strideZ * nzNodes;
+        const gv = new Array<number>(G);
+        let posCount = 0;
+        for (let g = 0; g < G; g++) {
+          const d = rawDiff[g];
+          if (d !== d) {
+            gv[g] = -1;
+            continue;
+          }
+          let fVal = shell > 0 ? 0.5 * shell - Math.abs(d) : d * signFlip;
+          if (Math.abs(fVal) < 1e-6) {
+            fVal = fVal >= 0 ? 1e-6 : -1e-6;
+          }
+          gv[g] = fVal;
+          if (fVal > 0) posCount++;
+        }
+        if (posCount === 0) return null;
+
+        const d1 = nxNodes;
+        const d2 = nxNodes + 1;
+        const d3 = strideZ;
+        const d4 = strideZ + 1;
+        const d5 = strideZ + nxNodes;
+
+        const edgeCache = new Array<number>(G * 7);
+        const uPos: number[] = [];
+        const tris: number[] = [];
+        const cellV = [0, 0, 0, 0, 0, 0, 0, 0];
+
+        for (let iz = 0; iz < nzNodes - 1; iz++) {
+          for (let iy = 0; iy < nyNodes - 1; iy++) {
+            const rowBase = iz * strideZ + iy * nxNodes;
+            for (let ix = 0; ix < nxNodes - 1; ix++) {
+              const v0 = rowBase + ix;
+              const v1 = v0 + 1;
+              const v2 = v0 + nxNodes;
+              const v3 = v2 + 1;
+              const v4 = v0 + strideZ;
+              const v5 = v4 + 1;
+              const v6 = v4 + nxNodes;
+              const v7 = v6 + 1;
+              const p0 = gv[v0] > 0;
+              if (
+                gv[v1] > 0 === p0 &&
+                gv[v2] > 0 === p0 &&
+                gv[v3] > 0 === p0 &&
+                gv[v4] > 0 === p0 &&
+                gv[v5] > 0 === p0 &&
+                gv[v6] > 0 === p0 &&
+                gv[v7] > 0 === p0
+              ) {
+                continue;
+              }
+              cellV[0] = v0;
+              cellV[1] = v1;
+              cellV[2] = v2;
+              cellV[3] = v3;
+              cellV[4] = v4;
+              cellV[5] = v5;
+              cellV[6] = v6;
+              cellV[7] = v7;
+
+              for (let tet = 0; tet < 24; tet += 4) {
+                const g0 = cellV[KUHN_TETS[tet]];
+                const g1 = cellV[KUHN_TETS[tet + 1]];
+                const g2 = cellV[KUHN_TETS[tet + 2]];
+                const g3 = cellV[KUHN_TETS[tet + 3]];
+                const mask =
+                  (gv[g0] > 0 ? 1 : 0) |
+                  (gv[g1] > 0 ? 2 : 0) |
+                  (gv[g2] > 0 ? 4 : 0) |
+                  (gv[g3] > 0 ? 8 : 0);
+                if (mask === 0 || mask === 15) continue;
+                const tab = TET_TRI_TABLE[mask];
+                for (let k = 0; k < tab.length; k += 2) {
+                  const cA = tab[k];
+                  const cB = tab[k + 1];
+                  const a =
+                    cA === 0 ? g0 : cA === 1 ? g1 : cA === 2 ? g2 : g3;
+                  const b =
+                    cB === 0 ? g0 : cB === 1 ? g1 : cB === 2 ? g2 : g3;
+                  const lo = a < b ? a : b;
+                  const hi = a < b ? b : a;
+                  const diff = hi - lo;
+                  const slot =
+                    diff === 1
+                      ? 0
+                      : diff === d1
+                        ? 1
+                        : diff === d2
+                          ? 2
+                          : diff === d3
+                            ? 3
+                            : diff === d4
+                              ? 4
+                              : diff === d5
+                                ? 5
+                                : 6;
+                  const key = lo * 7 + slot;
+                  let idxV = edgeCache[key];
+                  if (idxV === undefined) {
+                    const fa = gv[lo];
+                    const fb = gv[hi];
+                    const denom = fa - fb;
+                    let t = Math.abs(denom) > 1e-12 ? fa / denom : 0.5;
+                    if (t < 0.05) t = 0.05;
+                    else if (t > 0.95) t = 0.95;
+                    idxV = uPos.length / 3;
+                    uPos.push(
+                      gx[lo] + (gx[hi] - gx[lo]) * t,
+                      gy[lo] + (gy[hi] - gy[lo]) * t,
+                      gz[lo] + (gz[hi] - gz[lo]) * t,
+                    );
+                    edgeCache[key] = idxV;
+                  }
+                  tris.push(idxV);
+                }
+              }
+            }
+          }
+        }
+        return tris.length > 0 ? {uPos, tris} : null;
+      };
 
       const buildGridAndExtract = (gridRes: number) => {
         const N = gridRes + 1;
@@ -5260,136 +6259,279 @@ export function installScienceKit(threeNs: any, reg?: any): any {
           }
         }
 
-        const d1 = N;
-        const d2 = N + 1;
-        const d3 = strideZ;
-        const d4 = strideZ + 1;
-        const d5 = strideZ + N;
+        return (
+          marchRectGrid(N, N, N, gx, gy, gz, rawDiff, 1) ??
+          (shell === 0 ? marchRectGrid(N, N, N, gx, gy, gz, rawDiff, -1) : null)
+        );
+      };
 
-        const extractIso = (signFlip: number) => {
-          const gv = new Array<number>(G);
-          let posCount = 0;
-          for (let g = 0; g < G; g++) {
-            const d = rawDiff[g];
-            if (d !== d) {
-              gv[g] = -1;
-              continue;
+      let gridRejected = false;
+      let nonFiniteCount = 0;
+      let gridMin = Infinity;
+      let gridMax = -Infinity;
+      let gridDimsMeta: [number, number, number] | undefined;
+      let extracted: {uPos: number[]; tris: number[]} | null = null;
+      let gridSampleFn: ((x: number, y: number, z: number) => number) | null =
+        null;
+
+      if (gridSpec) {
+        vOpt(
+          'IsoSurfaceGeometry.grid',
+          gridSpec,
+          'dims values bounds unit range',
+          undefined,
+          this,
+        );
+        const rawDims = gridSpec.dims;
+        const d0 = rawDims?.[0];
+        const d1 = rawDims?.[1];
+        const d2 = rawDims?.[2];
+        if (
+          !Array.isArray(rawDims) ||
+          rawDims.length < 3 ||
+          typeof d0 !== 'number' ||
+          typeof d1 !== 'number' ||
+          typeof d2 !== 'number' ||
+          !Number.isInteger(d0) ||
+          !Number.isInteger(d1) ||
+          !Number.isInteger(d2) ||
+          d0 < 2 ||
+          d1 < 2 ||
+          d2 < 2
+        ) {
+          gridRejected = true;
+          pushDiag(
+            this,
+            'TL211',
+            'IsoSurfaceGeometry.grid.dims',
+            'IsoSurfaceGeometry grid.dims must be [nx, ny, nz] integers >= 2.',
+          );
+        } else {
+          const origNx = d0;
+          const origNy = d1;
+          const origNz = d2;
+          const maxTotalCells = MAX_GRID * MAX_GRID * MAX_GRID;
+          if (origNx * origNy * origNz > maxTotalCells) {
+            gridRejected = true;
+            pushDiag(
+              this,
+              'TL211',
+              'IsoSurfaceGeometry.grid.dims',
+              `IsoSurfaceGeometry grid.dims [${origNx}, ${origNy}, ${origNz}] exceeds MAX_SCI_GRID^3 (${maxTotalCells}); rejecting oversized grid.`,
+            );
+          } else {
+            let cx = origNx;
+            let cy = origNy;
+            let cz = origNz;
+            if (
+              cx > MAX_ISOSURFACE_RES ||
+              cy > MAX_ISOSURFACE_RES ||
+              cz > MAX_ISOSURFACE_RES
+            ) {
+              pushDiag(
+                this,
+                'TL211',
+                'IsoSurfaceGeometry.grid.dims',
+                `IsoSurfaceGeometry grid.dims [${cx}, ${cy}, ${cz}] exceeds MAX_SCI_ISOSURFACE_RES (${MAX_ISOSURFACE_RES}); downsampling to capped resolution.`,
+              );
+              cx = Math.min(cx, MAX_ISOSURFACE_RES);
+              cy = Math.min(cy, MAX_ISOSURFACE_RES);
+              cz = Math.min(cz, MAX_ISOSURFACE_RES);
             }
-            let fVal = shell > 0 ? 0.5 * shell - Math.abs(d) : d * signFlip;
-            if (Math.abs(fVal) < 1e-6) {
-              fVal = fVal >= 0 ? 1e-6 : -1e-6;
-            }
-            gv[g] = fVal;
-            if (fVal > 0) posCount++;
-          }
-          if (posCount === 0) return null;
-
-          const edgeCache = new Array<number>(G * 7);
-          const uPos: number[] = [];
-          const tris: number[] = [];
-          const cellV = [0, 0, 0, 0, 0, 0, 0, 0];
-
-          for (let iz = 0; iz < gridRes; iz++) {
-            for (let iy = 0; iy < gridRes; iy++) {
-              const rowBase = iz * strideZ + iy * N;
-              for (let ix = 0; ix < gridRes; ix++) {
-                const v0 = rowBase + ix;
-                const v1 = v0 + 1;
-                const v2 = v0 + N;
-                const v3 = v2 + 1;
-                const v4 = v0 + strideZ;
-                const v5 = v4 + 1;
-                const v6 = v4 + N;
-                const v7 = v6 + 1;
-                const p0 = gv[v0] > 0;
-                if (
-                  gv[v1] > 0 === p0 &&
-                  gv[v2] > 0 === p0 &&
-                  gv[v3] > 0 === p0 &&
-                  gv[v4] > 0 === p0 &&
-                  gv[v5] > 0 === p0 &&
-                  gv[v6] > 0 === p0 &&
-                  gv[v7] > 0 === p0
-                ) {
-                  continue;
+            const expectedLen = origNx * origNy * origNz;
+            const vals = gridSpec.values;
+            if (
+              !vals ||
+              typeof vals.length !== 'number' ||
+              vals.length < expectedLen
+            ) {
+              gridRejected = true;
+              pushDiag(
+                this,
+                'TL211',
+                'IsoSurfaceGeometry.grid.values',
+                `IsoSurfaceGeometry grid.values length (${vals?.length ?? 0}) is shorter than nx*ny*nz (${expectedLen}).`,
+              );
+            } else {
+              let firstBad = -1;
+              for (let i = 0; i < expectedLen; i++) {
+                const v = Number(vals[i]);
+                if (!Number.isFinite(v)) {
+                  if (firstBad < 0) firstBad = i;
+                  nonFiniteCount++;
+                } else {
+                  if (v < gridMin) gridMin = v;
+                  if (v > gridMax) gridMax = v;
                 }
-                cellV[0] = v0;
-                cellV[1] = v1;
-                cellV[2] = v2;
-                cellV[3] = v3;
-                cellV[4] = v4;
-                cellV[5] = v5;
-                cellV[6] = v6;
-                cellV[7] = v7;
+              }
+              if (nonFiniteCount > 0) {
+                gridRejected = true;
+                pushDiag(
+                  this,
+                  'TL211',
+                  'IsoSurfaceGeometry.grid.values',
+                  `IsoSurfaceGeometry grid.values contains ${nonFiniteCount} non-finite sample(s) (first at index ${firstBad}); rejecting corrupted grid to prevent NaN triangles.`,
+                  'Replace NaN/Infinity samples with finite numbers before passing grid.values.',
+                );
+              } else {
+                const sampleOrig = (u: number, v: number, w: number): number => {
+                  const fx = clamp(u, 0, 1) * (origNx - 1);
+                  const fy = clamp(v, 0, 1) * (origNy - 1);
+                  const fz = clamp(w, 0, 1) * (origNz - 1);
+                  const ix0 = Math.floor(fx);
+                  const iy0 = Math.floor(fy);
+                  const iz0 = Math.floor(fz);
+                  const ix1 = Math.min(origNx - 1, ix0 + 1);
+                  const iy1 = Math.min(origNy - 1, iy0 + 1);
+                  const iz1 = Math.min(origNz - 1, iz0 + 1);
+                  const tx = fx - ix0;
+                  const ty = fy - iy0;
+                  const tz = fz - iz0;
+                  const at = (ix: number, iy: number, iz: number) =>
+                    Number(vals[ix + origNx * (iy + origNy * iz)]);
+                  const c00 = at(ix0, iy0, iz0) * (1 - tx) + at(ix1, iy0, iz0) * tx;
+                  const c10 = at(ix0, iy1, iz0) * (1 - tx) + at(ix1, iy1, iz0) * tx;
+                  const c01 = at(ix0, iy0, iz1) * (1 - tx) + at(ix1, iy0, iz1) * tx;
+                  const c11 = at(ix0, iy1, iz1) * (1 - tx) + at(ix1, iy1, iz1) * tx;
+                  const c0 = c00 * (1 - ty) + c10 * ty;
+                  const c1 = c01 * (1 - ty) + c11 * ty;
+                  return c0 * (1 - tz) + c1 * tz;
+                };
 
-                for (let tet = 0; tet < 24; tet += 4) {
-                  const g0 = cellV[KUHN_TETS[tet]];
-                  const g1 = cellV[KUHN_TETS[tet + 1]];
-                  const g2 = cellV[KUHN_TETS[tet + 2]];
-                  const g3 = cellV[KUHN_TETS[tet + 3]];
-                  const mask =
-                    (gv[g0] > 0 ? 1 : 0) |
-                    (gv[g1] > 0 ? 2 : 0) |
-                    (gv[g2] > 0 ? 4 : 0) |
-                    (gv[g3] > 0 ? 8 : 0);
-                  if (mask === 0 || mask === 15) continue;
-                  const tab = TET_TRI_TABLE[mask];
-                  for (let k = 0; k < tab.length; k += 2) {
-                    const cA = tab[k];
-                    const cB = tab[k + 1];
-                    const a =
-                      cA === 0 ? g0 : cA === 1 ? g1 : cA === 2 ? g2 : g3;
-                    const b =
-                      cB === 0 ? g0 : cB === 1 ? g1 : cB === 2 ? g2 : g3;
-                    const lo = a < b ? a : b;
-                    const hi = a < b ? b : a;
-                    const diff = hi - lo;
-                    const slot =
-                      diff === 1
-                        ? 0
-                        : diff === d1
-                          ? 1
-                          : diff === d2
-                            ? 2
-                            : diff === d3
-                              ? 3
-                              : diff === d4
-                                ? 4
-                                : diff === d5
-                                  ? 5
-                                  : 6;
-                    const key = lo * 7 + slot;
-                    let idxV = edgeCache[key];
-                    if (idxV === undefined) {
-                      const fa = gv[lo];
-                      const fb = gv[hi];
-                      const denom = fa - fb;
-                      let t = Math.abs(denom) > 1e-12 ? fa / denom : 0.5;
-                      if (t < 0.05) t = 0.05;
-                      else if (t > 0.95) t = 0.95;
-                      idxV = uPos.length / 3;
-                      uPos.push(
-                        gx[lo] + (gx[hi] - gx[lo]) * t,
-                        gy[lo] + (gy[hi] - gy[lo]) * t,
-                        gz[lo] + (gz[hi] - gz[lo]) * t,
-                      );
-                      edgeCache[key] = idxV;
+                gridSampleFn = (x: number, y: number, z: number) =>
+                  sampleOrig(
+                    (x - x0) / Math.max(1e-6, x1 - x0),
+                    (y - y0) / Math.max(1e-6, y1 - y0),
+                    (z - z0) / Math.max(1e-6, z1 - z0),
+                  );
+
+                const extractAtDims = (rx: number, ry: number, rz: number) => {
+                  const cappedVals = new Float64Array(rx * ry * rz);
+                  let boundaryPos = false;
+                  let boundaryNeg = false;
+                  for (let iz = 0; iz < rz; iz++) {
+                    const wz = iz / (rz - 1);
+                    for (let iy = 0; iy < ry; iy++) {
+                      const wy = iy / (ry - 1);
+                      for (let ix = 0; ix < rx; ix++) {
+                        const wx = ix / (rx - 1);
+                        const v =
+                          rx === origNx && ry === origNy && rz === origNz
+                            ? Number(vals[ix + origNx * (iy + origNy * iz)])
+                            : sampleOrig(wx, wy, wz);
+                        cappedVals[ix + rx * (iy + ry * iz)] = v;
+                        if (
+                          ix === 0 ||
+                          ix === rx - 1 ||
+                          iy === 0 ||
+                          iy === ry - 1 ||
+                          iz === 0 ||
+                          iz === rz - 1
+                        ) {
+                          const d = v - iso;
+                          const fv = shell > 0 ? 0.5 * shell - Math.abs(d) : d;
+                          if (fv > -1e-6) boundaryPos = true;
+                          if (fv < 1e-6) boundaryNeg = true;
+                        }
+                      }
                     }
-                    tris.push(idxV);
+                  }
+                  const buildFromCapped = (pad: boolean, signFlip: number) => {
+                    const nx = pad ? rx + 2 : rx;
+                    const ny = pad ? ry + 2 : ry;
+                    const nz = pad ? rz + 2 : rz;
+                    const G = nx * ny * nz;
+                    const gx = new Array<number>(G);
+                    const gy = new Array<number>(G);
+                    const gz = new Array<number>(G);
+                    const rawDiff = new Array<number>(G);
+                    const dxPad = ((x1 - x0) / (rx - 1)) * 0.02;
+                    const dyPad = ((y1 - y0) / (ry - 1)) * 0.02;
+                    const dzPad = ((z1 - z0) / (rz - 1)) * 0.02;
+                    for (let iz = 0; iz < nz; iz++) {
+                      const z = pad
+                        ? iz === 0
+                          ? z0 - dzPad
+                          : iz === nz - 1
+                            ? z1 + dzPad
+                            : z0 + ((z1 - z0) * (iz - 1)) / (rz - 1)
+                        : z0 + ((z1 - z0) * iz) / (rz - 1);
+                      const zS = z * scale;
+                      for (let iy = 0; iy < ny; iy++) {
+                        const y = pad
+                          ? iy === 0
+                            ? y0 - dyPad
+                            : iy === ny - 1
+                              ? y1 + dyPad
+                              : y0 + ((y1 - y0) * (iy - 1)) / (ry - 1)
+                          : y0 + ((y1 - y0) * iy) / (ry - 1);
+                        const yS = y * scale;
+                        const rowBase = (iz * ny + iy) * nx;
+                        for (let ix = 0; ix < nx; ix++) {
+                          const x = pad
+                            ? ix === 0
+                              ? x0 - dxPad
+                              : ix === nx - 1
+                                ? x1 + dxPad
+                                : x0 + ((x1 - x0) * (ix - 1)) / (rx - 1)
+                            : x0 + ((x1 - x0) * ix) / (rx - 1);
+                          const g = rowBase + ix;
+                          gx[g] = x * scale;
+                          gy[g] = yS;
+                          gz[g] = zS;
+                          if (
+                            pad &&
+                            (ix === 0 ||
+                              ix === nx - 1 ||
+                              iy === 0 ||
+                              iy === ny - 1 ||
+                              iz === 0 ||
+                              iz === nz - 1)
+                          ) {
+                            rawDiff[g] = NaN;
+                          } else {
+                            const sx = pad ? ix - 1 : ix;
+                            const sy = pad ? iy - 1 : iy;
+                            const sz = pad ? iz - 1 : iz;
+                            rawDiff[g] =
+                              cappedVals[sx + rx * (sy + ry * sz)] - iso;
+                          }
+                        }
+                      }
+                    }
+                    return marchRectGrid(nx, ny, nz, gx, gy, gz, rawDiff, signFlip);
+                  };
+                  return (
+                    buildFromCapped(boundaryPos, 1) ??
+                    (shell === 0 ? buildFromCapped(boundaryNeg, -1) : null)
+                  );
+                };
+
+                gridDimsMeta = [cx, cy, cz];
+                extracted = extractAtDims(cx, cy, cz);
+                if (
+                  extracted &&
+                  extracted.tris.length > 120000 &&
+                  Math.max(cx, cy, cz) > 14
+                ) {
+                  const hx = Math.max(8, Math.ceil(cx / 2));
+                  const hy = Math.max(8, Math.ceil(cy / 2));
+                  const hz = Math.max(8, Math.ceil(cz / 2));
+                  const down = extractAtDims(hx, hy, hz);
+                  if (down) {
+                    extracted = down;
+                    gridDimsMeta = [hx, hy, hz];
                   }
                 }
               }
             }
           }
-          return tris.length > 0 ? {uPos, tris} : null;
-        };
-
-        return extractIso(1) ?? (shell === 0 ? extractIso(-1) : null);
-      };
-
-      let extracted = buildGridAndExtract(res);
-      if (extracted && extracted.tris.length > 78000 && res > 14) {
-        extracted = buildGridAndExtract(14);
+        }
+      } else {
+        extracted = buildGridAndExtract(res);
+        if (extracted && extracted.tris.length > 78000 && res > 14) {
+          extracted = buildGridAndExtract(14);
+        }
       }
 
       let raw: RawBufs;
@@ -5495,6 +6637,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
       }
 
       const isPhasePreset =
+        !gridSpec &&
         typeof options.field !== 'function' &&
         (preset === 'pi-orbital' ||
           preset === 'sp3-hybrid' ||
@@ -5505,39 +6648,68 @@ export function installScienceKit(threeNs: any, reg?: any): any {
           options.vertexColors === true ||
           options.colormap !== undefined ||
           typeof options.colorField === 'function');
+      const resolvedCmap =
+        options.colormap ?? (isPhasePreset ? 'coolwarm' : 'viridis');
+      const explicitRange = parseRange2(options.range ?? gridSpec?.range);
+      const rangeMeta: [number, number] | undefined =
+        explicitRange ??
+        (Number.isFinite(gridMin) && Number.isFinite(gridMax)
+          ? [gridMin, gridMax]
+          : undefined);
       if (wantColors) {
         const invS = 1 / scale;
         const cField =
           typeof options.colorField === 'function'
             ? (px: number, py: number, pz: number) =>
                 options.colorField!(px * invS, py * invS, pz * invS)
-            : preset === 'pi-orbital'
-              ? (_px: number, _py: number, pz: number) => (pz >= 0 ? 1 : -1)
-              : preset === 'sp3-hybrid'
-                ? (px: number, py: number, pz: number) => {
-                    const x = px * invS,
-                      y = py * invS,
-                      z = pz * invS;
-                    const r = Math.hypot(x, y, z);
-                    const u = (x + y + z) * 0.5773502691896258;
-                    return 1 - 0.55 * r + 1.85 * u >= 0 ? 1 : -1;
-                  }
-                : preset === 'dipole-potential'
-                  ? (_px: number, py: number, _pz: number) => (py >= 0 ? 1 : -1)
-                  : (_px: number, py: number, _pz: number) => py;
+            : isPhasePreset
+              ? preset === 'pi-orbital'
+                ? (_px: number, _py: number, pz: number) => (pz >= 0 ? 1 : -1)
+                : preset === 'sp3-hybrid'
+                  ? (px: number, py: number, pz: number) => {
+                      const x = px * invS,
+                        y = py * invS,
+                        z = pz * invS;
+                      const r = Math.hypot(x, y, z);
+                      const u = (x + y + z) * 0.5773502691896258;
+                      return 1 - 0.55 * r + 1.85 * u >= 0 ? 1 : -1;
+                    }
+                  : (_px: number, py: number, _pz: number) => (py >= 0 ? 1 : -1)
+              : gridSampleFn
+                ? (px: number, py: number, pz: number) =>
+                    gridSampleFn!(px * invS, py * invS, pz * invS)
+                : (_px: number, py: number, _pz: number) => py;
         raw.col = buildPosColorArray(
           raw.pos,
           cField,
-          options.colormap ?? (isPhasePreset ? 'coolwarm' : 'viridis'),
-          isPhasePreset && !options.colorField ? [-1, 1] : undefined,
+          resolvedCmap,
+          explicitRange ??
+            (isPhasePreset && !options.colorField
+              ? [-1, 1]
+              : typeof options.colorField === 'function'
+                ? undefined
+                : rangeMeta),
         );
       }
 
+      const unitMeta = options.unit ?? gridSpec?.unit;
       applyBuffers(this, raw, 'IsoSurfaceGeometry', {
-        preset,
-        resolution: res,
+        preset: gridSpec ? 'grid' : preset,
+        resolution: gridDimsMeta
+          ? Math.max(gridDimsMeta[0], gridDimsMeta[1], gridDimsMeta[2])
+          : res,
         isoLevel: iso,
         shellThickness: shell,
+        bounds: [
+          [x0, x1],
+          [y0, y1],
+          [z0, z1],
+        ],
+        ...(gridDimsMeta ? {gridDims: gridDimsMeta} : {}),
+        ...(unitMeta ? {unit: unitMeta} : {}),
+        ...(rangeMeta ? {range: rangeMeta} : {}),
+        ...(wantColors || options.colormap ? {colormap: resolvedCmap} : {}),
+        ...(gridRejected ? {gridRejected: true, nonFiniteCount} : {}),
       });
     }
   }
@@ -6620,6 +7792,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
     colormapTexture,
     applyVertexColormap,
     ribbonColorMap,
+    createMoleculeGroup,
     MoleculeGeometry,
     CrystalLatticeGeometry,
     AtomicOrbitalGeometry,

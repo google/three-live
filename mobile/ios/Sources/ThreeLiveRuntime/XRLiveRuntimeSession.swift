@@ -371,6 +371,7 @@ public final class XRLiveRuntimeSession {
     var mesh: Int?
     var explicitLayer: String?
     var sanitizedExtrasJson: String?
+    var instanceIds: [String]?
     var traits: XRLiveNodeTraits?
     var rawCastShadow: Bool?
     var rawReceiveShadow: Bool?
@@ -589,6 +590,19 @@ public final class XRLiveRuntimeSession {
       }
       let nodeExtras = XRJSON.object(n["extras"])
       state.sanitizedExtrasJson = Self.sanitizeSelectionExtrasJson(nodeExtras)
+      if let rawInstIds = XRJSON.array(nodeExtras?["instanceIds"]), !rawInstIds.isEmpty {
+        let cap = min(rawInstIds.count, 10000)
+        var parsedIds: [String] = []
+        parsedIds.reserveCapacity(cap)
+        for k in 0..<cap {
+          if let s = rawInstIds[k] as? String {
+            parsedIds.append(String(s.prefix(128)))
+          } else {
+            parsedIds.append("")
+          }
+        }
+        state.instanceIds = parsedIds
+      }
       if let shObj = XRJSON.object(nodeExtras?["shadow"]) {
         state.rawCastShadow = XRJSON.bool(shObj["cast"])
         state.rawReceiveShadow = XRJSON.bool(shObj["receive"])
@@ -1178,12 +1192,11 @@ public final class XRLiveRuntimeSession {
     let validInstanceId = (instanceId != nil && instanceId! >= 0) ? instanceId : nil
     var tag: String?
     if let iid = validInstanceId,
-      let extras = nodeExtras(at: index),
-      let arr = extras["instanceIds"] as? [Any],
+      let arr = nodes[index].instanceIds,
       iid < arr.count,
-      let s = arr[iid] as? String
+      !arr[iid].isEmpty
     {
-      tag = String(s.prefix(128))
+      tag = arr[iid]
     }
     return SelectionDetail(
       nodeIndex: index,

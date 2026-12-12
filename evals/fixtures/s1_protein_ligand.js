@@ -76,26 +76,27 @@ scene.add(trace);
 // --- HETATM ligand: ethanolamine (HO-CH2-CH2-NH2), heavy atoms + H, Angstroms ---
 // C1-C2 1.53 A, C-O 1.43 A, C-N 1.47 A, C-H/O-H/N-H ~1.0-1.1 A.
 const ligAtoms = [
-  {id: 'C1', element: 'C', position: [0.0, 0.0, 0.0]},
-  {id: 'C2', element: 'C', position: [1.53, 0.0, 0.0]},
-  {id: 'O1', element: 'O', position: [-0.48, 1.35, 0.0]},
-  {id: 'N1', element: 'N', position: [2.02, 1.38, 0.0]},
-  {id: 'HO1', element: 'H', position: [-1.44, 1.32, 0.0]},
-  {id: 'HN1', element: 'H', position: [3.03, 1.38, 0.0]},
-  {id: 'HN2', element: 'H', position: [1.68, 1.86, 0.82]},
+  {id: 'A:LIG201:C1', atomName: 'C1', element: 'C', chain: 'A', resSeq: 201, resName: 'LIG', recordType: 'HETATM', position: [0.0, 0.0, 0.0]},
+  {id: 'A:LIG201:C2', atomName: 'C2', element: 'C', chain: 'A', resSeq: 201, resName: 'LIG', recordType: 'HETATM', position: [1.53, 0.0, 0.0]},
+  {id: 'A:LIG201:O1', atomName: 'O1', element: 'O', chain: 'A', resSeq: 201, resName: 'LIG', recordType: 'HETATM', position: [-0.48, 1.35, 0.0]},
+  {id: 'A:LIG201:N1', atomName: 'N1', element: 'N', chain: 'A', resSeq: 201, resName: 'LIG', recordType: 'HETATM', position: [2.02, 1.38, 0.0]},
+  {id: 'A:LIG201:HO1', atomName: 'HO1', element: 'H', chain: 'A', resSeq: 201, resName: 'LIG', recordType: 'HETATM', position: [-1.44, 1.32, 0.0]},
+  {id: 'A:LIG201:HN1', atomName: 'HN1', element: 'H', chain: 'A', resSeq: 201, resName: 'LIG', recordType: 'HETATM', position: [3.03, 1.38, 0.0]},
+  {id: 'A:LIG201:HN2', atomName: 'HN2', element: 'H', chain: 'A', resSeq: 201, resName: 'LIG', recordType: 'HETATM', position: [1.68, 1.86, 0.82]},
 ];
 const ligBonds = [[0, 1], [0, 2], [1, 3], [2, 4], [3, 5], [3, 6]];
-const ligand = new THREE.Mesh(
-  new THREE.Science.MoleculeGeometry({
+const ligand = THREE.Science.createMoleculeGroup(
+  {
+    name: 'S1_HetatmLigand',
+    layer: 'ligand',
     style: 'ball-and-stick',
-    atoms: ligAtoms.map((a) => ({element: a.element, position: a.position})),
+    atoms: ligAtoms,
     bonds: ligBonds,
     scale: ANGSTROM,
     sphereSegments: 10,
-  }),
-  ligandMat,
+  },
+  {atom: ligandMat, bond: ligandMat},
 );
-ligand.name = 'S1_HetatmLigand';
 // Seat the ligand in the helix groove (Angstroms -> scene units).
 const LIG_POS = [0.5 * ANGSTROM, 6.0 * ANGSTROM, 4.2 * ANGSTROM];
 ligand.position.set(LIG_POS[0], LIG_POS[1], LIG_POS[2]);
@@ -107,7 +108,7 @@ ligand.userData = {
   resName: 'LIG',
   resSeq: 201,
   chain: 'A',
-  atoms: ligAtoms.map((a, i) => ({serial: 2001 + i, atomName: a.id, element: a.element})),
+  atoms: ligAtoms.map((a, i) => ({serial: 2001 + i, atomName: a.atomName, element: a.element})),
   xr: {
     dimensions: {
       unit: 'angstrom',
