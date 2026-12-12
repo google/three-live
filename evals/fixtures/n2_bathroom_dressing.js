@@ -115,7 +115,7 @@ coveStrip.userData = {layer: 'lighting'};
 scene.add(coveStrip);
 
 scene.userData.bookmarks = [
-  {name: 'Overview', target: [-0.4, 0.9, 0], orbit: '35deg 68deg 5.2m'},
-  {name: 'Vanity', target: [-0.9, 0.85, 0.85], orbit: '180deg 78deg 2.1m'},
-  {name: 'Dressing', target: [-2.6, 1.1, 0], orbit: '90deg 80deg 2.4m'},
+  {name: 'Overview', position: [2.4, 1.8, 2.8], target: [-0.4, 0.9, 0]},
+  {name: 'Vanity', position: [-0.9, 1.45, 2.6], target: [-0.9, 0.85, 0.85]},
+  {name: 'Dressing', position: [-0.8, 1.5, 1.8], target: [-2.6, 1.1, 0]},
 ];
