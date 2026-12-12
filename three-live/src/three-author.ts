@@ -29,6 +29,7 @@
 
 import {applyTextureTransform, textureTransformOf} from './accessor';
 import {compileInteractivityGraph} from './interactivity-compiler';
+import {securityLimits} from './security-limits';
 import {installArchitectureKit} from './kits/architecture';
 import {installFramesHelper} from './kits/frames';
 import {installElectronicsKit} from './kits/electronics';
@@ -113,13 +114,6 @@ import {
   type SchemaDiagnostic,
   validateXRTraits,
 } from './xr-trait-schema';
-
-declare const SECURITY_3D_MAX_HEAP_BYTES: number;
-declare const SECURITY_3D_MAX_INDICES: number;
-declare const SECURITY_3D_MAX_MESHES: number;
-declare const SECURITY_3D_MAX_TEXTURES: number;
-declare const SECURITY_3D_MAX_TEXTURE_DIMENSION: number;
-declare const SECURITY_3D_MAX_VERTICES: number;
 
 // Compile-time feature flags configured via esbuild --define
 declare const ENABLE_NATIVE_HOOKS: boolean;
@@ -441,8 +435,8 @@ export class SceneQuotaValidator {
         Boolean(anyObj.geometry?.attributes?.position?.count)
       ) {
         meshCount++;
-        if (meshCount > SECURITY_3D_MAX_MESHES) {
-          fail('MESHES', SECURITY_3D_MAX_MESHES, meshCount);
+        if (meshCount > securityLimits.maxMeshes) {
+          fail('MESHES', securityLimits.maxMeshes, meshCount);
         }
         if (obj instanceof RawThree.InstancedMesh || anyObj.isInstancedMesh) {
           const instCount = finite('instance', anyObj.count);
@@ -456,15 +450,15 @@ export class SceneQuotaValidator {
           if (geo.attributes?.position) {
             posCount = finite('vertex', geo.attributes.position.count);
             totalVerts += posCount;
-            if (totalVerts > SECURITY_3D_MAX_VERTICES) {
-              fail('VERTICES', SECURITY_3D_MAX_VERTICES, totalVerts);
+            if (totalVerts > securityLimits.maxVertices) {
+              fail('VERTICES', securityLimits.maxVertices, totalVerts);
             }
           }
           if (geo.index) {
             const idxCount = finite('index', geo.index.count);
             totalIndices += idxCount;
-            if (totalIndices > SECURITY_3D_MAX_INDICES) {
-              fail('INDICES', SECURITY_3D_MAX_INDICES, totalIndices);
+            if (totalIndices > securityLimits.maxIndices) {
+              fail('INDICES', securityLimits.maxIndices, totalIndices);
             }
             const idxArray = geo.index.array;
             if (idxArray && posCount > 0) {
@@ -513,8 +507,8 @@ export class SceneQuotaValidator {
       }
     });
 
-    if (textures.size > SECURITY_3D_MAX_TEXTURES) {
-      fail('TEXTURES', SECURITY_3D_MAX_TEXTURES, textures.size);
+    if (textures.size > securityLimits.maxTextures) {
+      fail('TEXTURES', securityLimits.maxTextures, textures.size);
     }
 
     for (const tex of textureObjs) {
@@ -529,12 +523,12 @@ export class SceneQuotaValidator {
       if (
         !Number.isFinite(width) ||
         !Number.isFinite(height) ||
-        width > SECURITY_3D_MAX_TEXTURE_DIMENSION ||
-        height > SECURITY_3D_MAX_TEXTURE_DIMENSION
+        width > securityLimits.maxTextureDimension ||
+        height > securityLimits.maxTextureDimension
       ) {
         fail(
           'TEXTURE_DIMENSION',
-          SECURITY_3D_MAX_TEXTURE_DIMENSION,
+          securityLimits.maxTextureDimension,
           Math.max(width, height),
         );
       }
@@ -1665,8 +1659,8 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
   /** The per-mesh trait payload cap enforced by the Rust engine (bytes). */
   const MAX_XR_JSON_CHARS = 15 * 1024;
 
-  /** The glTF node cap enforced by the Rust engine (`SECURITY_3D_MAX_MESHES * 4`). */
-  const MAX_RAW_NODES = SECURITY_3D_MAX_MESHES * 4;
+  /** The glTF node cap enforced by the Rust engine (`maxMeshes * 4`). */
+  const maxRawNodes = () => securityLimits.maxMeshes * 4;
 
   /** Canonical XR trait payloads consumed by the Rust GLB / USDZ writers. */
   const serializeXRForCompiler = function (
@@ -1882,8 +1876,9 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
       const pending: unknown[] = Array.isArray(activeScene.children)
         ? [...activeScene.children]
         : [];
+      const rawNodeCap = maxRawNodes();
       let count = 0;
-      while (pending.length > 0 && count <= MAX_RAW_NODES) {
+      while (pending.length > 0 && count <= rawNodeCap) {
         const n = pending.pop();
         if (!(n instanceof Object3D) || counted.has(n)) continue;
         counted.add(n);
@@ -1892,7 +1887,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           for (const c of n.children) pending.push(c);
         }
       }
-      if (count > MAX_RAW_NODES) {
+      if (count > rawNodeCap) {
         return {meshes: [], nodes: new Array(count), materials: [], lights: []};
       }
     }
@@ -2198,7 +2193,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
       if (inter) anyNodeInteractivity = true;
       // One past the Rust cap is enough for it to reject the scene; stop
       // walking so a huge hierarchy is not serialized just to be refused.
-      if (rawNodes.length > MAX_RAW_NODES) break;
+      if (rawNodes.length > maxRawNodes()) break;
 
       if (node instanceof Light) {
         const e = worldOf(nodeIdx).elements;

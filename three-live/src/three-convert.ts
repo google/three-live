@@ -41,33 +41,9 @@ import {
   type LightShadowGpu,
   toGLBData,
 } from './glb-utils';
+import {securityLimits} from './security-limits';
 
 declare const ENABLE_NATIVE_HOOKS: boolean;
-declare const SECURITY_3D_MAX_HEAP_BYTES: number;
-declare const SECURITY_3D_MAX_VERTICES: number;
-declare const SECURITY_3D_MAX_MESHES: number;
-declare const SECURITY_3D_MAX_INDICES: number;
-declare const SECURITY_3D_MAX_TEXTURES: number;
-
-const MAX_HEAP_BYTES =
-  typeof SECURITY_3D_MAX_HEAP_BYTES !== 'undefined'
-    ? SECURITY_3D_MAX_HEAP_BYTES
-    : 16777216;
-const MAX_VERTICES =
-  typeof SECURITY_3D_MAX_VERTICES !== 'undefined'
-    ? SECURITY_3D_MAX_VERTICES
-    : 100000;
-const MAX_MESHES =
-  typeof SECURITY_3D_MAX_MESHES !== 'undefined' ? SECURITY_3D_MAX_MESHES : 1000;
-const MAX_SCENE_NODES = MAX_MESHES * 4;
-const MAX_INDICES =
-  typeof SECURITY_3D_MAX_INDICES !== 'undefined'
-    ? SECURITY_3D_MAX_INDICES
-    : 300000;
-const MAX_TEXTURES =
-  typeof SECURITY_3D_MAX_TEXTURES !== 'undefined'
-    ? SECURITY_3D_MAX_TEXTURES
-    : 16;
 
 // =========================================================================
 // 1. Data Types & Interfaces
@@ -901,9 +877,10 @@ function serializeScene(
       const n = pending.pop();
       if (!n || typeof n !== 'object' || counted.has(n)) continue;
       counted.add(n);
-      if (++count > MAX_SCENE_NODES) {
+      const maxSceneNodes = securityLimits.maxMeshes * 4;
+      if (++count > maxSceneNodes) {
         throw new Error(
-          `Scene exceeds maximum allowed nodes (${count}/${MAX_SCENE_NODES})`,
+          `Scene exceeds maximum allowed nodes (${count}/${maxSceneNodes})`,
         );
       }
       const anyN = n as Record<string, unknown>;
@@ -1016,12 +993,13 @@ function serializeScene(
                 : '';
       if (!raw && typeof t === 'object' && t.image && typeof t.image === 'object') {
         const img = t.image;
+        const maxTexDim = securityLimits.maxTextureDimension;
         if (typeof img.toDataURL === 'function') {
           const w = Number(img.width ?? 0);
           const h = Number(img.height ?? 0);
-          if (w > 2048 || h > 2048) {
+          if (w > maxTexDim || h > maxTexDim) {
             throw new Error(
-              'Texture dimensions exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (2048)',
+              `Texture dimensions exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${maxTexDim})`,
             );
           }
           try {
@@ -1039,9 +1017,9 @@ function serializeScene(
         ) {
           const w = Math.floor(Number(img.width ?? 0));
           const h = Math.floor(Number(img.height ?? 0));
-          if (w > 2048 || h > 2048) {
+          if (w > maxTexDim || h > maxTexDim) {
             throw new Error(
-              'Texture dimensions exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (2048)',
+              `Texture dimensions exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${maxTexDim})`,
             );
           }
           if (w > 0 && h > 0) {
@@ -1088,29 +1066,34 @@ function serializeScene(
               h,
               Boolean(t.flipY),
               t.colorSpace === 'srgb-linear',
-              2048,
+              maxTexDim,
             ).uri;
           }
         }
       }
       if (!raw) return undefined;
-      if (raw.length > 6 * 1024 * 1024) {
+      const maxUriBytes = Math.max(
+        6 * 1024 * 1024,
+        Math.floor((securityLimits.maxHeapBytes * 3) / 8),
+      );
+      if (raw.length > maxUriBytes) {
         throw new Error(
-          `Texture URI length (${raw.length} bytes) exceeds maximum allowed (6 MB)`,
+          `Texture URI length (${raw.length} bytes) exceeds maximum allowed (${maxUriBytes} bytes)`,
         );
       }
       if (raw.includes('\0')) {
         throw new Error('Texture URI contains null byte');
       }
+      const maxDim = securityLimits.maxTextureDimension;
       if (
         typeof t === 'object' &&
         t.image &&
         typeof t.image === 'object' &&
-        ((typeof t.image.width === 'number' && t.image.width > 2048) ||
-          (typeof t.image.height === 'number' && t.image.height > 2048))
+        ((typeof t.image.width === 'number' && t.image.width > maxDim) ||
+          (typeof t.image.height === 'number' && t.image.height > maxDim))
       ) {
         throw new Error(
-          'Texture dimensions exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (2048)',
+          `Texture dimensions exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${maxDim})`,
         );
       }
       const s = raw.trim();
@@ -1166,9 +1149,9 @@ function serializeScene(
                   (hdr[22] << 8) |
                   hdr[23]) >>>
                 0;
-              if (pw > 2048 || ph > 2048) {
+              if (pw > maxDim || ph > maxDim) {
                 throw new Error(
-                  `PNG texture dimensions (${pw}x${ph}) exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (2048)`,
+                  `PNG texture dimensions (${pw}x${ph}) exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${maxDim})`,
                 );
               }
             }
@@ -1187,9 +1170,10 @@ function serializeScene(
       }
       let imgIdx = imageLookup.get(s);
       if (imgIdx === undefined) {
-        if (images.length >= MAX_TEXTURES) {
+        const maxTextures = securityLimits.maxTextures;
+        if (images.length >= maxTextures) {
           throw new Error(
-            `Scene exceeds SECURITY_3D_MAX_TEXTURES (${MAX_TEXTURES})`,
+            `Scene exceeds SECURITY_3D_MAX_TEXTURES (${maxTextures})`,
           );
         }
         let packed = s;
@@ -1220,9 +1204,10 @@ function serializeScene(
       let texIdx = textureLookup.get(texKey);
       if (texIdx === undefined) {
         // Matches the viewer's sandbox ceiling (`SANDBOX_HOST_SCENE_LIMITS`).
-        if (textures.length >= MAX_TEXTURES * 4) {
+        const maxGltfTex = securityLimits.maxTextures * 4;
+        if (textures.length >= maxGltfTex) {
           throw new Error(
-            `Scene exceeds ${MAX_TEXTURES * 4} glTF textures (image + wrap pairs)`,
+            `Scene exceeds ${maxGltfTex} glTF textures (image + wrap pairs)`,
           );
         }
         texIdx = textures.length;
@@ -1764,14 +1749,14 @@ function serializeScene(
           throw new Error('Non-empty index buffer on mesh with 0 vertices');
         }
       } else {
-        if (++totalMeshes > MAX_MESHES) {
+        if (++totalMeshes > securityLimits.maxMeshes) {
           throw new Error(
-            `Scene exceeds maximum allowed meshes (${totalMeshes}/${MAX_MESHES})`,
+            `Scene exceeds maximum allowed meshes (${totalMeshes}/${securityLimits.maxMeshes})`,
           );
         }
-        if ((totalVertices += vertexCount) > MAX_VERTICES) {
+        if ((totalVertices += vertexCount) > securityLimits.maxVertices) {
           throw new Error(
-            `Scene exceeds maximum allowed vertices (${totalVertices}/${MAX_VERTICES})`,
+            `Scene exceeds maximum allowed vertices (${totalVertices}/${securityLimits.maxVertices})`,
           );
         }
 
@@ -2008,9 +1993,9 @@ function serializeScene(
           addAccessor(arr, 'SCALAR', 34963, idxCompType, arr.length);
         const checkIdxQuota = (n: number) => {
           totalIndices += n;
-          if (totalIndices > MAX_INDICES) {
+          if (totalIndices > securityLimits.maxIndices) {
             throw new Error(
-              `Scene exceeds maximum allowed indices (${totalIndices}/${MAX_INDICES})`,
+              `Scene exceeds maximum allowed indices (${totalIndices}/${securityLimits.maxIndices})`,
             );
           }
         };
@@ -2683,9 +2668,9 @@ export function sceneToGLB(
 
   const totalLength =
     12 + 8 + jsonPaddedLength + (hasBin ? 8 + bin.byteLength : 0);
-  if (totalLength > MAX_HEAP_BYTES) {
+  if (totalLength > securityLimits.maxHeapBytes) {
     throw new Error(
-      `GLB output size (${totalLength} bytes) exceeds SECURITY_3D_MAX_HEAP_BYTES (${MAX_HEAP_BYTES})`,
+      `GLB output size (${totalLength} bytes) exceeds SECURITY_3D_MAX_HEAP_BYTES (${securityLimits.maxHeapBytes})`,
     );
   }
   const glb = new Uint8Array(totalLength);
@@ -2769,19 +2754,20 @@ export function extractMeshesFromGLB(
   const gltfTextures = gltf.textures || [];
   const gltfImages = gltf.images || [];
   const gltfSamplers = gltf.samplers || [];
-  if (nodes.length > MAX_SCENE_NODES) {
+  const maxSceneNodes = securityLimits.maxMeshes * 4;
+  if (nodes.length > maxSceneNodes) {
     throw new Error(
-      `GLB node count (${nodes.length}) exceeds MAX_SCENE_NODES (${MAX_SCENE_NODES})`,
+      `GLB node count (${nodes.length}) exceeds MAX_SCENE_NODES (${maxSceneNodes})`,
     );
   }
-  if (meshes.length > MAX_MESHES) {
+  if (meshes.length > securityLimits.maxMeshes) {
     throw new Error(
-      `GLB mesh count (${meshes.length}) exceeds MAX_MESHES (${MAX_MESHES})`,
+      `GLB mesh count (${meshes.length}) exceeds MAX_MESHES (${securityLimits.maxMeshes})`,
     );
   }
-  if (gltfImages.length > MAX_TEXTURES) {
+  if (gltfImages.length > securityLimits.maxTextures) {
     throw new Error(
-      `GLB image count (${gltfImages.length}) exceeds MAX_TEXTURES (${MAX_TEXTURES})`,
+      `GLB image count (${gltfImages.length}) exceeds MAX_TEXTURES (${securityLimits.maxTextures})`,
     );
   }
   let extractedMeshes = 0;
@@ -2934,7 +2920,7 @@ export function extractMeshesFromGLB(
     const acc = accessors[accessorIndex];
     if (!acc) throw new Error(`Accessor ${accessorIndex} not found`);
     const count = Math.floor(Number(acc.count ?? 0));
-    if (!Number.isFinite(count) || count < 0 || count > MAX_INDICES) {
+    if (!Number.isFinite(count) || count < 0 || count > securityLimits.maxIndices) {
       throw new Error(`Invalid accessor count ${acc.count}`);
     }
     const ct = Number(acc.componentType ?? 5126);
@@ -2999,16 +2985,16 @@ export function extractMeshesFromGLB(
       const posAccIdx = prim.attributes?.POSITION;
       if (posAccIdx === undefined) continue;
 
-      if (++extractedMeshes > MAX_MESHES) {
+      if (++extractedMeshes > securityLimits.maxMeshes) {
         throw new Error(
-          `GLB exceeds maximum allowed primitives (${extractedMeshes}/${MAX_MESHES})`,
+          `GLB exceeds maximum allowed primitives (${extractedMeshes}/${securityLimits.maxMeshes})`,
         );
       }
       const {acc: posAcc, buffer: posBuf} = getBufferSlice(posAccIdx);
       extractedVertices += posAcc.count;
-      if (extractedVertices > MAX_VERTICES) {
+      if (extractedVertices > securityLimits.maxVertices) {
         throw new Error(
-          `GLB exceeds maximum allowed vertices (${extractedVertices}/${MAX_VERTICES})`,
+          `GLB exceeds maximum allowed vertices (${extractedVertices}/${securityLimits.maxVertices})`,
         );
       }
       const positions = new Float32Array(posBuf, 0, posAcc.count * 3);
@@ -3079,9 +3065,9 @@ export function extractMeshesFromGLB(
       if (prim.indices !== undefined) {
         const {acc: idxAcc, buffer: idxBuf} = getBufferSlice(prim.indices);
         extractedIndices += idxAcc.count;
-        if (extractedIndices > MAX_INDICES) {
+        if (extractedIndices > securityLimits.maxIndices) {
           throw new Error(
-            `GLB exceeds maximum allowed indices (${extractedIndices}/${MAX_INDICES})`,
+            `GLB exceeds maximum allowed indices (${extractedIndices}/${securityLimits.maxIndices})`,
           );
         }
         indices =

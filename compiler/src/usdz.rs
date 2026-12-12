@@ -17,7 +17,7 @@
 //! Provides hardware-accelerated CRC-32, rapid USDA floating-point formatting,
 //! and 64-byte payload-aligned uncompressed ZIP archiving for Apple RealityKit.
 
-use crate::constants::SECURITY_3D_MAX_HEAP_BYTES;
+use crate::constants::active_limits;
 #[cfg(feature = "boa")]
 use boa_engine::{
     js_string,
@@ -35,11 +35,12 @@ use boa_engine::{
 #[cfg(feature = "boa")]
 #[inline]
 fn check_native_input_size(len: usize, hook: &str) -> JsResult<()> {
-    if len > SECURITY_3D_MAX_HEAP_BYTES {
+    let max_heap = active_limits().max_heap_bytes;
+    if len > max_heap {
         return Err(JsNativeError::range()
             .with_message(format!(
                 "{} input ({} bytes) exceeds SECURITY_3D_MAX_HEAP_BYTES ({})",
-                hook, len, SECURITY_3D_MAX_HEAP_BYTES
+                hook, len, max_heap
             ))
             .into());
     }
@@ -308,12 +309,12 @@ pub fn try_build_usdz_zip_refs(entries: &[ZipEntryRef<'_>]) -> Result<Vec<u8>, S
         .and_then(|v| v.checked_add(22))
         .ok_or_else(|| "ZIP total size overflow".to_string())?;
 
-    // Enforce maximum archive size budget (2x heap limit = 32 MB)
-    const MAX_USDZ_ARCHIVE_BYTES: usize = crate::constants::SECURITY_3D_MAX_HEAP_BYTES * 2;
-    if exact_total_size > MAX_USDZ_ARCHIVE_BYTES {
+    // Enforce maximum archive size budget (2x heap limit; 32 MB in strict mode)
+    let max_usdz_archive_bytes = active_limits().max_usdz_archive_bytes();
+    if exact_total_size > max_usdz_archive_bytes {
         return Err(format!(
             "USDZ archive size ({} bytes) exceeds maximum allowed ceiling ({} bytes)",
-            exact_total_size, MAX_USDZ_ARCHIVE_BYTES
+            exact_total_size, max_usdz_archive_bytes
         ));
     }
 
@@ -415,11 +416,12 @@ pub fn extract_byte_buffer(val: &JsValue, context: &mut Context) -> Result<Vec<u
                         let start = offset.min(data.len());
                         let end = offset.saturating_add(len).min(data.len());
                         let slice = &data[start..end];
-                        if slice.len() > crate::constants::SECURITY_3D_MAX_HEAP_BYTES {
+                        let max_heap = active_limits().max_heap_bytes;
+                        if slice.len() > max_heap {
                             return Err(format!(
                                 "Buffer length ({}) exceeds SECURITY_3D_MAX_HEAP_BYTES ({})",
                                 slice.len(),
-                                crate::constants::SECURITY_3D_MAX_HEAP_BYTES
+                                max_heap
                             ));
                         }
                         return Ok(slice.to_vec());
@@ -429,11 +431,12 @@ pub fn extract_byte_buffer(val: &JsValue, context: &mut Context) -> Result<Vec<u
         }
         if let Ok(arr_buf) = JsArrayBuffer::from_object(obj.clone()) {
             if let Some(data) = arr_buf.data() {
-                if data.len() > crate::constants::SECURITY_3D_MAX_HEAP_BYTES {
+                let max_heap = active_limits().max_heap_bytes;
+                if data.len() > max_heap {
                     return Err(format!(
                         "ArrayBuffer length ({}) exceeds SECURITY_3D_MAX_HEAP_BYTES ({})",
                         data.len(),
-                        crate::constants::SECURITY_3D_MAX_HEAP_BYTES
+                        max_heap
                     ));
                 }
                 return Ok(data.to_vec());
@@ -441,11 +444,11 @@ pub fn extract_byte_buffer(val: &JsValue, context: &mut Context) -> Result<Vec<u
         }
         if let Ok(js_arr) = JsArray::from_object(obj.clone()) {
             let len = js_arr.length(context).unwrap_or(0) as usize;
-            if len > crate::constants::SECURITY_3D_MAX_HEAP_BYTES {
+            let max_heap = active_limits().max_heap_bytes;
+            if len > max_heap {
                 return Err(format!(
                     "Array length ({}) exceeds SECURITY_3D_MAX_HEAP_BYTES ({})",
-                    len,
-                    crate::constants::SECURITY_3D_MAX_HEAP_BYTES
+                    len, max_heap
                 ));
             }
             let mut bytes = Vec::with_capacity(len);
@@ -901,14 +904,15 @@ pub fn encode_rgba_png_data_uri_impl(
     is_linear: bool,
     max_dim: usize,
 ) -> Option<(String, [f64; 4])> {
-    if src_w == 0 || src_h == 0 || src_w > 2048 || src_h > 2048 {
+    let max_tex_dim = (crate::constants::active_limits().max_texture_dimension as usize).max(1);
+    if src_w == 0 || src_h == 0 || src_w > max_tex_dim || src_h > max_tex_dim {
         return None;
     }
     let needed = src_w.checked_mul(src_h)?.checked_mul(4)?;
     if src.len() < needed {
         return None;
     }
-    let cap_dim = max_dim.clamp(1, 2048);
+    let cap_dim = max_dim.clamp(1, max_tex_dim);
     let scale = if src_w > cap_dim || src_h > cap_dim {
         (cap_dim as f64) / (src_w.max(src_h) as f64)
     } else {
@@ -1140,7 +1144,8 @@ pub fn native_encode_rgba_png(
 /// Decodes `data:image/(png|jpeg|jpg);base64,...` URIs into raw PNG/JPEG bytes, recompressing
 /// uncompressed stored PNGs via `miniz_oxide` for compact USDZ archives.
 pub fn decode_b64_image_data_uri(s: &str) -> Option<Vec<u8>> {
-    if s.len() > SECURITY_3D_MAX_HEAP_BYTES {
+    let max_heap = active_limits().max_heap_bytes;
+    if s.len() > max_heap {
         return None;
     }
     let comma_idx = s.find(',')?;
@@ -1202,7 +1207,7 @@ pub fn decode_b64_image_data_uri(s: &str) -> Option<Vec<u8>> {
             }
         }
     }
-    if qlen != 0 || out.len() > SECURITY_3D_MAX_HEAP_BYTES {
+    if qlen != 0 || out.len() > max_heap {
         return None;
     }
     if let Some(packed) = crate::kernels::recompress_stored_png(&out) {

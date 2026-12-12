@@ -217,7 +217,8 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             return Vec::new();
         };
         let count = usize::try_from(acc["count"].as_u64().unwrap_or(0)).unwrap_or(0);
-        if count == 0 || count > crate::constants::SECURITY_3D_MAX_VERTICES {
+        let max_verts = crate::constants::active_limits().max_vertices;
+        if count == 0 || count > max_verts {
             return Vec::new();
         }
         let bv_offset =
@@ -272,7 +273,8 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             return Vec::new();
         };
         let count = usize::try_from(acc["count"].as_u64().unwrap_or(0)).unwrap_or(0);
-        if count == 0 || count > crate::constants::SECURITY_3D_MAX_INDICES {
+        let max_indices = crate::constants::active_limits().max_indices;
+        if count == 0 || count > max_indices {
             return Vec::new();
         }
         let comp_type = acc["componentType"].as_u64().unwrap_or(5125) as u32;
@@ -491,7 +493,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     let cnt = pos_flat.len() / 3;
                     if cnt == 0
                         || positions.len().saturating_add(cnt)
-                            > crate::constants::SECURITY_3D_MAX_VERTICES
+                            > crate::constants::active_limits().max_vertices
                     {
                         continue;
                     }
@@ -568,7 +570,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     });
                 } else {
                     if indices.len().saturating_add(prim_indices.len())
-                        > crate::constants::SECURITY_3D_MAX_INDICES
+                        > crate::constants::active_limits().max_indices
                     {
                         break;
                     }

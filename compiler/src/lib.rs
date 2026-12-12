@@ -1061,9 +1061,12 @@ mod html_lint {
                 );
             }
             let combined = scripts.join("\n;\n");
+            let sw = crate::time::Stopwatch::start();
             match validate_three_script(&combined) {
                 Ok(mut scene) => {
+                    let elapsed_ms = sw.elapsed_ms();
                     push_texture_quota_diagnostic(&mut scene);
+                    push_portability_limit_warnings(&mut scene, combined.len(), Some(elapsed_ms));
                     if let Some(&(_, first_caps)) = scoped_scripts.first() {
                         let uniform = scoped_scripts.iter().all(|(_, c)| *c == first_caps);
                         if uniform {
@@ -1095,9 +1098,12 @@ mod html_lint {
                 }
             }
         } else {
+            let sw = crate::time::Stopwatch::start();
             match validate_three_script(source) {
                 Ok(mut scene) => {
+                    let elapsed_ms = sw.elapsed_ms();
                     push_texture_quota_diagnostic(&mut scene);
+                    push_portability_limit_warnings(&mut scene, source.len(), Some(elapsed_ms));
                     let diags = scene.diagnostics.clone();
                     (Some(scene), diags)
                 }
@@ -1109,10 +1115,7 @@ mod html_lint {
         }
     }
 
-    /// Flags scenes whose materials reference more unique texture images than
-    /// `SECURITY_3D_MAX_TEXTURES`, so `validate` / `render` report the same quota failure that
-    /// `.glb` / `.usdz` export would hit (identical images are shared, matching the GLB writer).
-    pub(crate) fn push_texture_quota_diagnostic(scene: &mut SceneGraph) {
+    fn count_unique_textures(scene: &SceneGraph) -> usize {
         let mut uris = std::collections::HashSet::new();
         for m in &scene.materials {
             for t in [
@@ -1127,26 +1130,95 @@ mod html_lint {
                 }
             }
         }
-        if uris.len() > constants::SECURITY_3D_MAX_TEXTURES {
-            let n = uris.len();
+        uris.len()
+    }
+
+    /// Flags scenes whose materials reference more unique texture images than the active
+    /// `max_textures` ceiling, so `validate` / `render` report the same quota failure that
+    /// `.glb` / `.usdz` export would hit (identical images are shared, matching the GLB writer).
+    pub(crate) fn push_texture_quota_diagnostic(scene: &mut SceneGraph) {
+        let max_textures = constants::active_limits().max_textures;
+        let n = count_unique_textures(scene);
+        if n > max_textures {
             scene.diagnostics.push(Diagnostic {
-            code: "TL105".to_string(),
-            severity: "error".to_string(),
+                code: "TL105".to_string(),
+                severity: "error".to_string(),
+                message: format!(
+                    "Scene uses {} unique textures, exceeding SECURITY_3D_MAX_TEXTURES ({}); .glb and \
+                     .usdz export will fail.",
+                    n, max_textures
+                ),
+                hint: Some(
+                    "Share textures between materials. Each THREE.ProceduralTexture preset adds up to 3 \
+                     textures: reuse one preset result across meshes, pass normalStrength: 0 to skip \
+                     its normal map, or for local CLI/MCP authoring pass --limits-profile web|studio \
+                     (or --max-textures)."
+                        .to_string(),
+                ),
+                ..Default::default()
+            });
+        }
+    }
+
+    /// Emits a non-fatal `TL108` portability warning when a scene compiles under relaxed
+    /// [`CompilerLimits`] but exceeds one or more default strict sandbox/mobile ceilings.
+    pub(crate) fn push_portability_limit_warnings(
+        scene: &mut SceneGraph,
+        source_bytes: usize,
+        exec_ms: Option<f64>,
+    ) {
+        let active = constants::active_limits();
+        if active.is_within_strict() {
+            return;
+        }
+        let strict = constants::CompilerLimits::strict();
+        let total_vertices: usize = scene.meshes.iter().map(|m| m.positions.len()).sum();
+        let total_indices: usize = scene.meshes.iter().map(|m| m.indices.len()).sum();
+        let unique_textures = count_unique_textures(scene);
+
+        let mut exceeded: Vec<String> = Vec::new();
+        if total_vertices > strict.max_vertices {
+            exceeded.push(format!("vertices {} > {}", total_vertices, strict.max_vertices));
+        }
+        if total_indices > strict.max_indices {
+            exceeded.push(format!("indices {} > {}", total_indices, strict.max_indices));
+        }
+        if scene.meshes.len() > strict.max_meshes {
+            exceeded.push(format!("meshes {} > {}", scene.meshes.len(), strict.max_meshes));
+        }
+        if scene.nodes.len() > strict.max_scene_nodes() {
+            exceeded.push(format!("nodes {} > {}", scene.nodes.len(), strict.max_scene_nodes()));
+        }
+        if unique_textures > strict.max_textures {
+            exceeded.push(format!("textures {} > {}", unique_textures, strict.max_textures));
+        }
+        if source_bytes > strict.max_script_bytes {
+            exceeded.push(format!("script {} bytes > {}", source_bytes, strict.max_script_bytes));
+        }
+        if let Some(ms) = exec_ms {
+            if ms > strict.execution_ceiling_ms as f64 {
+                exceeded.push(format!("exec {:.0} ms > {} ms", ms, strict.execution_ceiling_ms));
+            }
+        }
+        if exceeded.is_empty() {
+            return;
+        }
+        scene.diagnostics.push(Diagnostic {
+            code: "TL108".to_string(),
+            severity: "warning".to_string(),
             message: format!(
-                "Scene uses {} unique textures, exceeding SECURITY_3D_MAX_TEXTURES ({}); .glb and \
-                 .usdz export will fail.",
-                n,
-                constants::SECURITY_3D_MAX_TEXTURES
+                "Scene exceeds default strict sandbox/mobile limits (active profile: {}): {}.",
+                active.profile_name(),
+                exceeded.join(", ")
             ),
             hint: Some(
-                "Share textures between materials. Each THREE.ProceduralTexture preset adds up to 3 \
-                 textures: reuse one preset result across meshes, pass normalStrength: 0 to skip \
-                 its normal map, or use fewer distinct presets."
+                "This scene works under your relaxed local limits (and exported GLB/web Three.js), \
+                 but will fail strict mobile/untrusted sandbox compilation unless trimmed back \
+                 within defaults."
                     .to_string(),
             ),
             ..Default::default()
         });
-        }
     }
 
     /// Validates a `.js` or `.html` scene source and runs the full Phase 2 spatial, frustum,

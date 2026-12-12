@@ -662,14 +662,21 @@ pub(crate) fn decode_base64_str(s: &str, max_bytes: usize) -> Option<Vec<u8>> {
 /// software rasterization.
 fn decode_png_data_uri(uri: &str) -> Option<DecodedTexture> {
     let b64 = uri.trim().strip_prefix("data:image/png;base64,")?;
-    // A stored 2048² RGBA PNG is ~16 MB; textures above 2048 px are rejected below anyway.
-    let png = decode_base64_str(b64, 17 * 1024 * 1024)?;
+    let lim = crate::constants::active_limits();
+    let max_dim = lim.max_texture_dimension as usize;
+    // Allow a stored uncompressed RGBA PNG up to max_dim² (plus framing) or max_heap_bytes.
+    let max_png_bytes = max_dim
+        .saturating_mul(max_dim)
+        .saturating_mul(4)
+        .saturating_add(1024 * 1024)
+        .max(lim.max_heap_bytes);
+    let png = decode_base64_str(b64, max_png_bytes)?;
     if png.len() < 33 || &png[0..8] != b"\x89PNG\r\n\x1a\n" {
         return None;
     }
     let img = crate::reference::decode_png(&png).ok()?;
     let (width, height) = (img.width as usize, img.height as usize);
-    if width == 0 || height == 0 || width > 2048 || height > 2048 {
+    if width == 0 || height == 0 || width > max_dim || height > max_dim {
         return None;
     }
     let mut rgba = Vec::with_capacity(width * height);

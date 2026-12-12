@@ -307,6 +307,9 @@ console.log('=== Running Hosted Compiler Bundle & AI Protocol Tests ===');
       'Fresh VM context starts without TextEncoder or TextDecoder',
     );
     vm.runInContext(bundleSource, realm);
+    const setLimits = realm['__three_live_set_limits__'] as
+      | ((overrides?: Record<string, number>) => unknown)
+      | undefined;
     vm.runInContext('ThreeEngine.installSandboxHardening();', realm);
 
     const glbLen: number = vm.runInContext(
@@ -366,13 +369,62 @@ console.log('=== Running Hosted Compiler Bundle & AI Protocol Tests ===');
       'installSandboxHardening freezes __THREE_LIVE_REGISTRY__ and blocks tslUsdzSerializer overwrite',
     );
 
-    // C2: __three_live_host__ is hidden from untrusted user scripts
+    // C2: __three_live_host__ and __three_live_set_limits__ are hidden & locked from user scripts
     assert(
       vm.runInContext(
         'typeof globalThis.__three_live_host__ === "undefined"',
         realm,
       ),
       'installSandboxHardening hides __three_live_host__ from globalThis',
+    );
+    const limitsLocked = vm.runInContext(
+      `(() => {
+        const d = Object.getOwnPropertyDescriptor(globalThis, '__three_live_set_limits__');
+        return typeof globalThis.__three_live_set_limits__ === 'undefined' &&
+          !!d && d.writable === false && d.configurable === false && d.value === undefined;
+      })()`,
+      realm,
+    );
+    const wideTexScript =
+      'const t = new THREE.DataTexture(new Uint8Array(2100 * 4), 2100, 1); t.needsUpdate = true; scene.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial({ map: t })));';
+    let wideTexRejectedStrict = false;
+    try {
+      vm.runInContext(
+        `ThreeEngine.compileToGLB(${JSON.stringify(wideTexScript)})`,
+        realm,
+      );
+    } catch {
+      wideTexRejectedStrict = true;
+    }
+    let wideTexAllowedRelaxed = false;
+    let wideTexRejectedRestored = false;
+    if (typeof setLimits === 'function') {
+      setLimits({maxTextureDimension: 4096});
+      try {
+        wideTexAllowedRelaxed =
+          vm.runInContext(
+            `ThreeEngine.compileToGLB(${JSON.stringify(wideTexScript)}).byteLength`,
+            realm,
+          ) > 100;
+      } finally {
+        setLimits({maxTextureDimension: 2048});
+      }
+      try {
+        vm.runInContext(
+          `ThreeEngine.compileToGLB(${JSON.stringify(wideTexScript)})`,
+          realm,
+        );
+      } catch {
+        wideTexRejectedRestored = true;
+      }
+    }
+    assert(
+      typeof setLimits === 'function' &&
+        limitsLocked &&
+        wideTexRejectedStrict &&
+        wideTexAllowedRelaxed &&
+        wideTexRejectedRestored,
+      'Host-captured __three_live_set_limits__ updates JS quotas dynamically while globalThis slot is deleted and locked',
     );
 
     // C3: Baseline globals (JSON, TextEncoder, Uint8Array) are non-writable

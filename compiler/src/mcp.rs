@@ -324,6 +324,24 @@ pub fn handle_mcp_request(req: &Value) -> Option<Value> {
             } else {
                 DEFAULT_MCP_PROTOCOL_VERSION
             };
+            let base_instructions = "Three-Live 3D, CAD & Spatial XR compiler, headless 4-up contact sheet renderer, spatial linter (TL100-TL402), and 60 Hz simulation engine. Use three_live_validate and three_live_render to verify Three.js scenes visually and spatially (pass `reference` to three_live_render to compare against a photo, sketch, or blueprint), three_live_convert to export .glb or Apple .usdz, three_live_sim to step KHR_interactivity and 60 Hz physics, three_live_gym_reset / three_live_gym_step to play a scene closed-loop (act, observe positions, events, and rewards, then react), and three_live_link to give the user a playground link (or QR code) that opens the scene on any phone or desktop browser.";
+            let active = crate::constants::active_limits();
+            let instructions = if active.is_within_strict() {
+                base_instructions.to_string()
+            } else {
+                format!(
+                    "{} Operator-configured compiler limits profile: {} (max {} vertices, {} indices, {} meshes, {} textures, {} px texture dim, {} MB heap, {} ms exec); scenes exceeding strict mobile defaults emit TL108 warnings.",
+                    base_instructions,
+                    active.profile_name(),
+                    active.max_vertices,
+                    active.max_indices,
+                    active.max_meshes,
+                    active.max_textures,
+                    active.max_texture_dimension,
+                    active.max_heap_bytes / (1024 * 1024),
+                    active.execution_ceiling_ms,
+                )
+            };
             Some(jsonrpc_success_response(
                 id,
                 json!({
@@ -344,7 +362,7 @@ pub fn handle_mcp_request(req: &Value) -> Option<Value> {
                         "name": "three-live-mcp",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": "Three-Live 3D, CAD & Spatial XR compiler, headless 4-up contact sheet renderer, spatial linter (TL100-TL402), and 60 Hz simulation engine. Use three_live_validate and three_live_render to verify Three.js scenes visually and spatially (pass `reference` to three_live_render to compare against a photo, sketch, or blueprint), three_live_convert to export .glb or Apple .usdz, three_live_sim to step KHR_interactivity and 60 Hz physics, three_live_gym_reset / three_live_gym_step to play a scene closed-loop (act, observe positions, events, and rewards, then react), and three_live_link to give the user a playground link (or QR code) that opens the scene on any phone or desktop browser."
+                    "instructions": instructions
                 }),
             ))
         }

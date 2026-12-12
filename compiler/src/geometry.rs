@@ -1338,12 +1338,13 @@ pub fn native_plane(_this: &JsValue, args: &[JsValue], context: &mut Context) ->
     let height_segments =
         (args.get(3).and_then(|v| v.as_number()).unwrap_or(1.0) as usize).clamp(1, 2048);
 
+    let max_verts = active_limits().max_vertices;
     let projected_vertices = (width_segments + 1) * (height_segments + 1);
-    if projected_vertices > SECURITY_3D_MAX_VERTICES {
+    if projected_vertices > max_verts {
         return Err(JsNativeError::range()
             .with_message(format!(
                 "Plane projected vertex count ({}) exceeds SECURITY_3D_MAX_VERTICES ({})",
-                projected_vertices, SECURITY_3D_MAX_VERTICES
+                projected_vertices, max_verts
             ))
             .into());
     }
@@ -1362,12 +1363,13 @@ pub fn native_torus(_this: &JsValue, args: &[JsValue], context: &mut Context) ->
         (args.get(3).and_then(|v| v.as_number()).unwrap_or(48.0) as usize).clamp(3, 2048);
     let arc = args.get(4).and_then(|v| v.as_number()).unwrap_or(std::f64::consts::TAU) as f32;
 
+    let max_verts = active_limits().max_vertices;
     let projected_vertices = (radial_segments + 1) * (tubular_segments + 1);
-    if projected_vertices > SECURITY_3D_MAX_VERTICES {
+    if projected_vertices > max_verts {
         return Err(JsNativeError::range()
             .with_message(format!(
                 "Torus projected vertex count ({}) exceeds SECURITY_3D_MAX_VERTICES ({})",
-                projected_vertices, SECURITY_3D_MAX_VERTICES
+                projected_vertices, max_verts
             ))
             .into());
     }
@@ -1417,12 +1419,13 @@ pub fn native_csg_boolean(
         mat_b.as_deref(),
     );
 
+    let max_verts = active_limits().max_vertices;
     let total_in = polys_a.len() + polys_b.len();
-    if total_in > SECURITY_3D_MAX_VERTICES {
+    if total_in > max_verts {
         return Err(JsNativeError::range()
             .with_message(format!(
                 "CSG combined polygon count ({}) exceeds SECURITY_3D_MAX_VERTICES ({})",
-                total_in, SECURITY_3D_MAX_VERTICES
+                total_in, max_verts
             ))
             .into());
     }
@@ -1431,11 +1434,11 @@ pub fn native_csg_boolean(
     let geo = csg_polygons_to_geometry(&result_polys);
 
     let vert_count = geo.positions.len() / 3;
-    if vert_count > SECURITY_3D_MAX_VERTICES {
+    if vert_count > max_verts {
         return Err(JsNativeError::range()
             .with_message(format!(
                 "CSG output vertex count ({}) exceeds SECURITY_3D_MAX_VERTICES ({})",
-                vert_count, SECURITY_3D_MAX_VERTICES
+                vert_count, max_verts
             ))
             .into());
     }
@@ -1458,12 +1461,13 @@ pub fn native_torus_knot(
     let p = args.get(4).and_then(|v| v.as_number()).unwrap_or(2.0) as f32;
     let q = args.get(5).and_then(|v| v.as_number()).unwrap_or(3.0) as f32;
 
+    let max_verts = active_limits().max_vertices;
     let projected_vertices = (tubular_segments + 1) * (radial_segments + 1);
-    if projected_vertices > SECURITY_3D_MAX_VERTICES {
+    if projected_vertices > max_verts {
         return Err(JsNativeError::range()
             .with_message(format!(
                 "TorusKnot projected vertex count ({}) exceeds SECURITY_3D_MAX_VERTICES ({})",
-                projected_vertices, SECURITY_3D_MAX_VERTICES
+                projected_vertices, max_verts
             ))
             .into());
     }
@@ -1484,12 +1488,13 @@ pub fn native_sphere(
     let height_segments =
         (args.get(2).and_then(|v| v.as_number()).unwrap_or(12.0) as usize).clamp(2, 2048);
 
+    let max_verts = active_limits().max_vertices;
     let projected_vertices = (width_segments + 1) * (height_segments + 1);
-    if projected_vertices > SECURITY_3D_MAX_VERTICES {
+    if projected_vertices > max_verts {
         return Err(JsNativeError::range()
             .with_message(format!(
                 "Sphere projected vertex count ({}) exceeds SECURITY_3D_MAX_VERTICES ({})",
-                projected_vertices, SECURITY_3D_MAX_VERTICES
+                projected_vertices, max_verts
             ))
             .into());
     }
@@ -1510,12 +1515,13 @@ pub fn native_cylinder(
     let radial_segments =
         (args.get(3).and_then(|v| v.as_number()).unwrap_or(16.0) as usize).clamp(3, 2048);
 
+    let max_verts = active_limits().max_vertices;
     let projected_vertices = (radial_segments + 1) * 2;
-    if projected_vertices > SECURITY_3D_MAX_VERTICES {
+    if projected_vertices > max_verts {
         return Err(JsNativeError::range()
             .with_message(format!(
                 "Cylinder projected vertex count ({}) exceeds SECURITY_3D_MAX_VERTICES ({})",
-                projected_vertices, SECURITY_3D_MAX_VERTICES
+                projected_vertices, max_verts
             ))
             .into());
     }
@@ -1546,7 +1552,7 @@ pub fn native_f32_array(
     if let Some(obj) = val.as_object() {
         if let Ok(js_arr) = JsArray::from_object(obj.clone()) {
             let len = js_arr.length(context)? as usize;
-            if len > SECURITY_3D_MAX_VERTICES * 16 {
+            if len > active_limits().max_native_f32_len() {
                 return Err(JsNativeError::range()
                     .with_message(format!("BufferAttribute array length ({}) exceeds quota", len))
                     .into());
@@ -1577,11 +1583,12 @@ pub fn native_index_array(
     if let Some(obj) = val.as_object() {
         if let Ok(js_arr) = JsArray::from_object(obj.clone()) {
             let len = js_arr.length(context)? as usize;
-            if len > SECURITY_3D_MAX_INDICES {
+            let max_indices = active_limits().max_indices;
+            if len > max_indices {
                 return Err(JsNativeError::range()
                     .with_message(format!(
                         "Index array length ({}) exceeds SECURITY_3D_MAX_INDICES ({})",
-                        len, SECURITY_3D_MAX_INDICES
+                        len, max_indices
                     ))
                     .into());
             }
@@ -1621,7 +1628,7 @@ pub fn native_compute_vertex_normals(
 ) -> JsResult<JsValue> {
     let positions = args.first().and_then(|v| extract_f32_slice(v, context)).unwrap_or_default();
     let vert_count = positions.len() / 3;
-    if vert_count == 0 || vert_count > SECURITY_3D_MAX_VERTICES {
+    if vert_count == 0 || vert_count > active_limits().max_vertices {
         let empty = js_float32_array_from_slice(&[], context)?;
         return Ok(JsValue::from(empty));
     }

@@ -14,7 +14,7 @@
 
 //! C-ABI exports for mobile / foreign language interoperability and zero-copy operations.
 
-use crate::constants::SECURITY_3D_MAX_SCRIPT_BYTES;
+use crate::constants::{with_limits, CompilerLimits, SECURITY_3D_MAX_SCRIPT_BYTES};
 use crate::{
     transcode_glb_to_usdz, transcode_glb_to_usdz_with_ao, transcode_three_to_glb,
     transcode_three_to_usdz, transcode_three_to_usdz_with_ao, ConversionResult, UsdzAoMode,
@@ -128,7 +128,7 @@ pub unsafe extern "C" fn three_live_compile(script: *const c_char) -> ThreeLiveG
             Err(buf) => return buf,
         };
 
-        match transcode_three_to_glb(script_str) {
+        match with_limits(CompilerLimits::strict(), || transcode_three_to_glb(script_str)) {
             Ok(bytes) => ThreeLiveGlbBuffer::from_vec(bytes),
             Err(err) => ThreeLiveGlbBuffer::with_error(&err),
         }
@@ -153,7 +153,7 @@ pub unsafe extern "C" fn three_live_compile_usdz(script: *const c_char) -> Three
             Err(buf) => return buf,
         };
 
-        match transcode_three_to_usdz(script_str) {
+        match with_limits(CompilerLimits::strict(), || transcode_three_to_usdz(script_str)) {
             Ok(bytes) => ThreeLiveBuffer::from_vec(bytes),
             Err(err) => ThreeLiveBuffer::with_error(&err),
         }
@@ -187,7 +187,9 @@ pub unsafe extern "C" fn three_live_compile_usdz_with_ao(
             Err(buf) => return buf,
         };
         let ao = UsdzAoOptions { mode: UsdzAoMode::from_u32(ao_mode), intensity, radius };
-        match transcode_three_to_usdz_with_ao(script_str, ao) {
+        match with_limits(CompilerLimits::strict(), || {
+            transcode_three_to_usdz_with_ao(script_str, ao)
+        }) {
             Ok(bytes) => ThreeLiveBuffer::from_vec(bytes),
             Err(err) => ThreeLiveBuffer::with_error(&err),
         }
@@ -211,7 +213,7 @@ pub unsafe extern "C" fn three_live_glb_to_usdz(data: *const u8, len: usize) -> 
             return ThreeLiveBuffer::with_error("GLB input exceeds maximum allowed size (16 MB)");
         }
         let glb_slice = std::slice::from_raw_parts(data, len);
-        match transcode_glb_to_usdz(glb_slice) {
+        match with_limits(CompilerLimits::strict(), || transcode_glb_to_usdz(glb_slice)) {
             Ok(bytes) => ThreeLiveBuffer::from_vec(bytes),
             Err(err) => ThreeLiveBuffer::with_error(&err),
         }
@@ -247,7 +249,8 @@ pub unsafe extern "C" fn three_live_glb_to_usdz_with_ao(
         }
         let glb_slice = std::slice::from_raw_parts(data, len);
         let ao = UsdzAoOptions { mode: UsdzAoMode::from_u32(ao_mode), intensity, radius };
-        match transcode_glb_to_usdz_with_ao(glb_slice, ao) {
+        match with_limits(CompilerLimits::strict(), || transcode_glb_to_usdz_with_ao(glb_slice, ao))
+        {
             Ok(bytes) => ThreeLiveBuffer::from_vec(bytes),
             Err(err) => ThreeLiveBuffer::with_error(&err),
         }
@@ -323,8 +326,10 @@ pub unsafe extern "C" fn three_live_ai_call(request: *const c_char) -> *mut c_ch
             "{\"error\":\"request too large\"}".to_string()
         } else {
             match std::str::from_utf8(std::slice::from_raw_parts(base, len)) {
-                Ok(text) => std::panic::catch_unwind(|| crate::ai_edit::ai_call(text))
-                    .unwrap_or_else(|_| "{\"error\":\"internal panic\"}".to_string()),
+                Ok(text) => std::panic::catch_unwind(|| {
+                    with_limits(CompilerLimits::strict(), || crate::ai_edit::ai_call(text))
+                })
+                .unwrap_or_else(|_| "{\"error\":\"internal panic\"}".to_string()),
                 Err(_) => "{\"error\":\"request is not valid UTF-8\"}".to_string(),
             }
         }
@@ -341,9 +346,9 @@ pub unsafe extern "C" fn three_live_free_string(s: *mut c_char) {
     three_live_free_error(s);
 }
 
-/// High-level struct-returning conversion for FFI callers.
+/// High-level struct-returning conversion for FFI callers (always runs under strict limits).
 pub fn three_live_convert(script: &str) -> ConversionResult {
-    match transcode_three_to_glb(script) {
+    match with_limits(CompilerLimits::strict(), || transcode_three_to_glb(script)) {
         Ok(bytes) => {
             ConversionResult { success: true, glb_bytes: bytes, error_message: String::new() }
         }
