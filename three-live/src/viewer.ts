@@ -13,14 +13,31 @@
 // limitations under the License.
 
 /**
- * @fileoverview Ultra-lean 3D viewer entrypoint for <three-live> Web Component.
- * Bundles the WebGL2 PBR renderer (ThreeView) and custom element (ThreeLiveElement)
- * WITHOUT spatial AR (three-xr) or scene authoring (three-author).
- * Ideal for desktop web, product catalogs, dashboards, and zero-AR applications.
+ * @fileoverview Drop-in `<model-viewer>`-compatible 3D viewer entrypoint for
+ * `<three-live>` (`three-live-viewer.min.js`).
+ *
+ * Bundles `ThreeJsView`, `ThreeLiveElement`, core 3D hotspots, `.hdr` (RGBE)
+ * environment/skybox decoding, baked contact shadows, lazy reveal, web a11y,
+ * multi-viewer context pooling, lazy compression loaders, and native mobile AR
+ * handoff (iOS Quick Look via on-device `glbToUSDZ` + Android Scene Viewer) —
+ * WITHOUT WebXR (`xr-live-viewer` / `three-live`) or the scene authoring
+ * compiler (`three-author`).
  */
 
+import {
+  createSceneViewerIntent,
+  isQuickLookSupported,
+  isSceneViewerSupported,
+  launchQuickLook,
+  launchSceneViewer,
+  type QuickLookOptions,
+  type SceneViewerOptions,
+} from './ar-handoff';
+import {parseHotspotVector, updateHotspotsForElement} from './hotspots';
+import {glbToUSDZ} from './three-convert';
 import {ThreeJsView} from './three-js-view';
 import {ThreeLiveElement} from './three-live-element';
+import {activateViewerAR, createGLBUSDZBlob} from './viewer-ar';
 
 const createThreeJsRenderer = (
   container: HTMLElement,
@@ -32,12 +49,21 @@ ThreeLiveElement.registerRenderer('threejs', createThreeJsRenderer);
 ThreeLiveElement.registerRenderer('webgpu', createThreeJsRenderer);
 ThreeLiveElement.registerRenderer('webgl2', createThreeJsRenderer);
 
+// Register native mobile AR handoff (iOS Quick Look with runtime glbToUSDZ +
+// Android Scene Viewer) without pulling in WebXR or three-author.
+ThreeLiveElement.registerAR({
+  activateAR: activateViewerAR,
+  createUSDZBlob: createGLBUSDZBlob,
+});
+
 export {
   CAPABILITIES_ALL,
   CAPABILITIES_NONE,
   CAPABILITIES_VIEWER,
   ThreeLiveElement,
   checkHostCapability,
+  defineModelViewer,
+  describeCameraOrientation,
   hasCapabilityInPolicy,
   isNetworkUrlPermitted,
   isNonNetworkUrl,
@@ -52,11 +78,13 @@ export {
   type ARProvider,
   type CameraState,
   type CapabilityDeniedDetail,
+  type RevealMode,
   type ThreeLiveCapabilities,
   type ThreeLiveCapabilitiesInit,
   type ThreeLiveCapabilitiesInput,
   type ThreeLiveCapabilityName,
   type ThreeLiveNetworkPolicy,
+  type TouchActionMode,
 } from './three-live-element';
 
 export {
@@ -66,3 +94,18 @@ export {
   type HitDetail,
 } from './glb-utils';
 export {ThreeJsView, ThreeJsView as ThreeView} from './three-js-view';
+export {
+  activateViewerAR,
+  createGLBUSDZBlob,
+  createGLBUSDZBlob as createUSDZBlob,
+  createSceneViewerIntent,
+  glbToUSDZ,
+  isQuickLookSupported,
+  isSceneViewerSupported,
+  launchQuickLook,
+  launchSceneViewer,
+  parseHotspotVector,
+  updateHotspotsForElement,
+  type QuickLookOptions,
+  type SceneViewerOptions,
+};

@@ -16,15 +16,14 @@
  * @fileoverview Portable Studio plugin bundle for `<three-live>`
  * (`three-live-studio.min.js`).
  *
- * Shadow maps, IBL/envmap, PBR materials, postprocessing, WebXR,
+ * Shadow maps, IBL/envmap, PBR materials, postprocessing, hotspots, WebXR,
  * `KHR_materials_variants`, and `EXT_meshopt_compression` decoding are now
- * handled natively by `ThreeJsView` (`THREE.WebGLRenderer` / `WebGPURenderer` +
- * `GLTFLoader`). This bundle registers the portable scene/interaction plugins:
- * Hotspots, KHR_interactivity VM, LOD, and Section Caps.
+ * handled natively by core `<three-live>` / `ThreeJsView`. This bundle
+ * registers the portable scene/interaction plugins: KHR_interactivity VM, LOD,
+ * and Section Caps.
  */
 
 import {registerPlugin} from './plugin';
-import {hotspotPlugin} from './plugins/hotspots';
 import {
   getInteractivityVM,
   interactivityPlugin,
@@ -53,7 +52,6 @@ import {
   sectionCapsPlugin,
 } from './plugins/section-caps';
 
-registerPlugin(hotspotPlugin);
 registerPlugin(interactivityPlugin);
 registerPlugin(lodPlugin);
 registerPlugin(sectionCapsPlugin);
@@ -64,7 +62,6 @@ export {
   getInteractivityVM,
   getLodController,
   getSectionCapMesh,
-  hotspotPlugin,
   installLodExtension,
   interactivityPlugin,
   InteractivityVM,

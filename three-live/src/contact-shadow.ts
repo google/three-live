@@ -28,7 +28,47 @@
  *   `auto-rotate`, since the catcher inherits `modelRoot.matrixWorld`).
  */
 
-import * as THREE from 'three';
+import type * as THREE from 'three';
+import {
+  ClampToEdgeWrapping as _T_ClampToEdgeWrapping,
+  Color as _T_Color,
+  DoubleSide as _T_DoubleSide,
+  FrontSide as _T_FrontSide,
+  Group as _T_Group,
+  LinearFilter as _T_LinearFilter,
+  Matrix4 as _T_Matrix4,
+  Mesh as _T_Mesh,
+  NoBlending as _T_NoBlending,
+  NoColorSpace as _T_NoColorSpace,
+  OrthographicCamera as _T_OrthographicCamera,
+  PlaneGeometry as _T_PlaneGeometry,
+  Scene as _T_Scene,
+  ShaderMaterial as _T_ShaderMaterial,
+  Vector2 as _T_Vector2,
+  Vector3 as _T_Vector3,
+  Vector4 as _T_Vector4,
+  WebGLRenderTarget as _T_WebGLRenderTarget,
+} from 'three';
+const THREE = {
+  ClampToEdgeWrapping: _T_ClampToEdgeWrapping,
+  Color: _T_Color,
+  DoubleSide: _T_DoubleSide,
+  FrontSide: _T_FrontSide,
+  Group: _T_Group,
+  LinearFilter: _T_LinearFilter,
+  Matrix4: _T_Matrix4,
+  Mesh: _T_Mesh,
+  NoBlending: _T_NoBlending,
+  NoColorSpace: _T_NoColorSpace,
+  OrthographicCamera: _T_OrthographicCamera,
+  PlaneGeometry: _T_PlaneGeometry,
+  Scene: _T_Scene,
+  ShaderMaterial: _T_ShaderMaterial,
+  Vector2: _T_Vector2,
+  Vector3: _T_Vector3,
+  Vector4: _T_Vector4,
+  WebGLRenderTarget: _T_WebGLRenderTarget,
+};
 
 const SHADOW_RT_SIZE = 256;
 

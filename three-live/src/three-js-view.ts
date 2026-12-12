@@ -174,6 +174,7 @@ import {CompressionLoaderManager} from './compression-loaders';
 import {StudioContactShadow} from './contact-shadow';
 import {ThreePostProcessingController} from './postprocessing';
 import type {RendererBounds, WebSceneRenderer} from './renderer-adapter';
+import {tryLoadRGBETexture} from './rgbe-env';
 import {resolveSectionPlane} from './section-plane';
 import {createThreeRendererBackend} from './three-renderer-backend';
 import type {
@@ -468,6 +469,16 @@ export class ThreeJsView implements WebSceneRenderer {
   private renderedAtReducedDpr = false;
   private lastCssWidth = 300;
   private lastCssHeight = 150;
+  private cameraReadyForCallbacks = false;
+  private lastReportedTheta = NaN;
+  private lastReportedPhi = NaN;
+  private lastReportedDistance = NaN;
+  private lastReportedTurntable = NaN;
+  private lastReportedTargetX = NaN;
+  private lastReportedTargetY = NaN;
+  private lastReportedTargetZ = NaN;
+  private lastReportedFov = NaN;
+  private lastReportedProjection: 'perspective' | 'orthographic' = 'perspective';
 
   // Appearance state
   private exposure = 1.0;
@@ -740,6 +751,17 @@ export class ThreeJsView implements WebSceneRenderer {
 
     this.resize();
     this.updateCameraTransform();
+    const initTarget = this.followTarget ?? this.customTarget ?? this.bounds.center;
+    this.lastReportedTheta = this.currTheta;
+    this.lastReportedPhi = this.currPhi;
+    this.lastReportedDistance = this.currDistance;
+    this.lastReportedTurntable = this.turntableRotation;
+    this.lastReportedTargetX = initTarget[0];
+    this.lastReportedTargetY = initTarget[1];
+    this.lastReportedTargetZ = initTarget[2];
+    this.lastReportedFov = this.fovDeg;
+    this.lastReportedProjection = this.cameraProjection;
+    this.cameraReadyForCallbacks = true;
 
     if (opts.autoStart !== false) {
       this.start();
@@ -1454,6 +1476,7 @@ export class ThreeJsView implements WebSceneRenderer {
       1,
     ]);
     this.lastAppliedTurntable = a;
+    this.emitCameraChangeIfMoved();
   }
 
   private syncXRLights(): void {
@@ -2462,6 +2485,44 @@ export class ThreeJsView implements WebSceneRenderer {
       this.viewMatrix.set(this.camera.matrixWorldInverse.elements);
       this.projMatrix.set(this.camera.projectionMatrix.elements);
     }
+    this.emitCameraChangeIfMoved();
+  }
+
+  private emitCameraChangeIfMoved(): void {
+    if (!this.cameraReadyForCallbacks || !this.opts.onCameraChange) return;
+    const c = this.followTarget ?? this.customTarget ?? this.bounds.center;
+    if (
+      Math.abs(this.currTheta - this.lastReportedTheta) <= 1e-5 &&
+      Math.abs(this.currPhi - this.lastReportedPhi) <= 1e-5 &&
+      Math.abs(this.currDistance - this.lastReportedDistance) <= 1e-5 &&
+      Math.abs(this.turntableRotation - this.lastReportedTurntable) <= 1e-5 &&
+      Math.abs(c[0] - this.lastReportedTargetX) <= 1e-5 &&
+      Math.abs(c[1] - this.lastReportedTargetY) <= 1e-5 &&
+      Math.abs(c[2] - this.lastReportedTargetZ) <= 1e-5 &&
+      Math.abs(this.fovDeg - this.lastReportedFov) <= 1e-5 &&
+      this.cameraProjection === this.lastReportedProjection
+    ) {
+      return;
+    }
+    this.lastReportedTheta = this.currTheta;
+    this.lastReportedPhi = this.currPhi;
+    this.lastReportedDistance = this.currDistance;
+    this.lastReportedTurntable = this.turntableRotation;
+    this.lastReportedTargetX = c[0];
+    this.lastReportedTargetY = c[1];
+    this.lastReportedTargetZ = c[2];
+    this.lastReportedFov = this.fovDeg;
+    this.lastReportedProjection = this.cameraProjection;
+    const zoom =
+      this.currDistance > 1e-6
+        ? (this.bounds.radius * 2.5) / this.currDistance
+        : 1;
+    this.opts.onCameraChange({
+      theta: this.currTheta,
+      phi: this.currPhi,
+      zoom,
+      distance: this.currDistance,
+    });
   }
 
   /** Switches between `'perspective'` and `'orthographic'` camera projection. */
@@ -2757,7 +2818,8 @@ export class ThreeJsView implements WebSceneRenderer {
   public setFieldOfView(fovDeg: number): void {
     this.fovDeg = Math.max(10, Math.min(120, fovDeg));
     this.camera.fov = this.fovDeg;
-    this.camera.updateProjectionMatrix();
+    this.updateCameraTransform();
+    this.requestRender();
   }
 
   public getFieldOfView(): number {
@@ -2977,25 +3039,52 @@ export class ThreeJsView implements WebSceneRenderer {
     const w = rect.width || this.canvas?.width || 300;
     const h = rect.height || this.canvas?.height || 150;
 
+    let px = worldPos[0];
+    let py = worldPos[1];
+    let pz = worldPos[2];
+    let nx = surfaceNormal ? surfaceNormal[0] : 0;
+    let ny = surfaceNormal ? surfaceNormal[1] : 0;
+    let nz = surfaceNormal ? surfaceNormal[2] : 0;
+    if (Math.abs(this.turntableRotation) > 1e-6 && this.modelRoot) {
+      this.modelRoot.matrix.fromArray(this.modelRootMatrix);
+      this.modelRoot.updateMatrixWorld(true);
+      const pVec = new THREE.Vector3(px, py, pz).applyMatrix4(
+        this.modelRoot.matrixWorld,
+      );
+      px = pVec.x;
+      py = pVec.y;
+      pz = pVec.z;
+      if (surfaceNormal) {
+        const nVec = new THREE.Vector3(nx, ny, nz)
+          .transformDirection(this.modelRoot.matrixWorld);
+        nx = nVec.x;
+        ny = nVec.y;
+        nz = nVec.z;
+      }
+    }
+
     let ndcX: number;
     let ndcY: number;
     let ndcZ: number;
     let eyeX: number;
     let eyeY: number;
     let eyeZ: number;
-    if (this.camera) {
-      const v = new THREE.Vector3(worldPos[0], worldPos[1], worldPos[2]);
-      v.project(this.camera);
+    const activeCam: THREE.Camera | null =
+      this.cameraProjection === 'orthographic' && this.orthoCamera
+        ? this.orthoCamera
+        : this.camera;
+    if (activeCam) {
+      const v = new THREE.Vector3(px, py, pz);
+      v.project(activeCam);
       ndcX = v.x;
       ndcY = v.y;
       ndcZ = v.z;
-      eyeX = this.camera.position.x;
-      eyeY = this.camera.position.y;
-      eyeZ = this.camera.position.z;
+      eyeX = activeCam.position.x;
+      eyeY = activeCam.position.y;
+      eyeZ = activeCam.position.z;
     } else {
       const vp = mat4Create();
       mat4Multiply(vp, this.projMatrix, this.viewMatrix);
-      const [px, py, pz] = worldPos;
       const cx = vp[0] * px + vp[4] * py + vp[8] * pz + vp[12];
       const cy = vp[1] * px + vp[5] * py + vp[9] * pz + vp[13];
       const cz = vp[2] * px + vp[6] * py + vp[10] * pz + vp[14];
@@ -3015,13 +3104,10 @@ export class ThreeJsView implements WebSceneRenderer {
 
     let visible = ndcZ >= -1 && ndcZ <= 1;
     if (visible && surfaceNormal) {
-      const vx = eyeX - worldPos[0];
-      const vy = eyeY - worldPos[1];
-      const vz = eyeZ - worldPos[2];
-      if (
-        vx * surfaceNormal[0] + vy * surfaceNormal[1] + vz * surfaceNormal[2] <=
-        0
-      ) {
+      const vx = eyeX - px;
+      const vy = eyeY - py;
+      const vz = eyeZ - pz;
+      if (vx * nx + vy * ny + vz * nz <= 0) {
         visible = false;
       }
     }
@@ -4187,6 +4273,10 @@ export class ThreeJsView implements WebSceneRenderer {
     src: string | HTMLImageElement | ImageBitmap,
   ): Promise<THREE.Texture> {
     if (typeof src === 'string') {
+      const hdrTex = await tryLoadRGBETexture(src);
+      if (hdrTex) {
+        return hdrTex;
+      }
       return new Promise<THREE.Texture>((resolve, reject) => {
         this.textureLoader.load(
           src,

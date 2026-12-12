@@ -1198,7 +1198,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/compiler_bundle_test.ts"
+          "test": "three-live/tests/viewer_parity_test.ts"
         },
         "ios": {
           "status": "supported",

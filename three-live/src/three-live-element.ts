@@ -75,6 +75,7 @@ import {
   type OrbitLimits,
   type ToneMappingMode,
 } from './glb-utils';
+import {updateHotspotsForElement} from './hotspots';
 import {
   getRegisteredPlugins,
   getSharedRegistry,
@@ -1946,7 +1947,9 @@ export class ThreeLiveElement extends BaseElement {
         model: this.currentModel as any,
         iosSrc: rawIosSrc || undefined,
         glbUrl:
-          typeof this.currentModel === 'string' ? this.currentModel : undefined,
+          typeof this.currentModel === 'string'
+            ? this.currentModel
+            : (this.getAttr('src') || undefined),
         view: this.viewer || undefined,
         element: this,
         preferredModes: preferredModes.length > 0 ? preferredModes : undefined,
@@ -2389,11 +2392,35 @@ export class ThreeLiveElement extends BaseElement {
 
     this.createARButton();
     if (typeof MutationObserver !== 'undefined' && !this.mutationObserver) {
-      this.mutationObserver = new MutationObserver(() => {
+      this.mutationObserver = new MutationObserver((records) => {
+        const isInternal = (node: Node | null): boolean =>
+          Boolean(
+            node &&
+              (node === this.arButton ||
+                node === this.srStatusEl ||
+                node === this.posterEl ||
+                node === this.canvas ||
+                (this.arButton &&
+                  typeof this.arButton.contains === 'function' &&
+                  this.arButton.contains(node))),
+          );
+        const hasRelevant =
+          !Array.isArray(records) ||
+          records.length === 0 ||
+          records.some((r) => !isInternal(r.target));
+        if (!hasRelevant) return;
         this.updateARButtonVisibility();
         this.ensureFocusableHotspots();
+        if (this.viewer) {
+          this.updateHotspots();
+        }
       });
-      this.mutationObserver.observe(this, {childList: true});
+      this.mutationObserver.observe(this, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-position', 'data-normal', 'slot'],
+      });
     }
   }
 
@@ -2659,15 +2686,19 @@ export class ThreeLiveElement extends BaseElement {
       ? 'Download .usdz preview for macOS Quick Look (live camera AR requires iOS or Android)'
       : 'View in Augmented Reality';
     if (typeof btn.setAttribute === 'function') {
-      btn.setAttribute('aria-label', ariaAndTitle);
-      btn.setAttribute('title', ariaAndTitle);
+      if (btn.getAttribute?.('aria-label') !== ariaAndTitle) {
+        btn.setAttribute('aria-label', ariaAndTitle);
+      }
+      if (btn.getAttribute?.('title') !== ariaAndTitle) {
+        btn.setAttribute('title', ariaAndTitle);
+      }
     }
     const span =
       (btn as any)._labelSpan ||
       (typeof btn.querySelector === 'function'
         ? btn.querySelector('span')
         : null);
-    if (span) {
+    if (span && span.textContent !== label) {
       span.textContent = label;
     }
   }
@@ -2867,12 +2898,7 @@ export class ThreeLiveElement extends BaseElement {
 
   public updateHotspots(): void {
     this.ensureFocusableHotspots();
-    for (const plugin of getRegisteredPlugins()) {
-      if ((plugin as any).updateHotspotsForElement) {
-        (plugin as any).updateHotspotsForElement(this, this.viewer);
-        return;
-      }
-    }
+    updateHotspotsForElement(this, this.viewer);
   }
 
   private runWithScriptRunner(
