@@ -8476,3 +8476,92 @@ fn test_g4_kit_frames_rigs_and_corner_fillers() {
         "G4_FlowArrow_0 must carry flowDirection extras"
     );
 }
+
+#[test]
+fn test_g5_motion_helpers_and_breadboard_primitives() {
+    let script = r#"
+        const mat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.4, metalness: 0.5 });
+        const g1 = new THREE.Mesh(new THREE.Mechanical.SpurGearGeometry({ teeth: 16, module: 0.008 }), mat);
+        g1.name = 'G5_Gear1';
+        const g2 = new THREE.Mesh(new THREE.Mechanical.SpurGearGeometry({ teeth: 24, module: 0.008 }), mat);
+        g2.name = 'G5_Gear2';
+        const m12 = THREE.Mechanical.gearMeshDistance(g1.geometry, g2.geometry);
+        g2.position.set(m12.centerDistance, 0, 0);
+        scene.add(g1, g2);
+
+        const crank = new THREE.Group();
+        crank.name = 'G5_Crank';
+        const rod = new THREE.Group();
+        rod.name = 'G5_Rod';
+        const slider = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.04), mat);
+        slider.name = 'G5_Slider';
+        scene.add(crank, rod, slider);
+
+        const bbGeom = new THREE.Electronics.BreadboardGeometry({ columns: 30, rowsPerSide: 5, powerRails: true });
+        const bb = new THREE.Mesh(bbGeom, mat);
+        bb.name = 'G5_Breadboard';
+        bb.position.set(0, 0, 0.25);
+        scene.add(bb);
+
+        const a = bbGeom.hole(14, -4);
+        const b = bbGeom.hole(18, -4);
+        const res = new THREE.Mesh(
+            new THREE.Electronics.DiscreteComponentGeometry({ kind: 'axial-resistor', leadPitch: Math.hypot(b[0] - a[0], b[2] - a[2]), bands: 4 }),
+            mat
+        );
+        res.name = 'G5_AxialResistor';
+        res.position.set((a[0] + b[0]) * 0.5, bbGeom.userData.topY, (a[2] + b[2]) * 0.5 + 0.25);
+        scene.add(res);
+
+        const wire = new THREE.Mesh(
+            new THREE.Electronics.WireHarnessGeometry({
+                from: [a[0], a[1], a[2] + 0.25],
+                to: [b[0], b[1], b[2] + 0.25],
+                archHeight: 0.009,
+            }),
+            mat
+        );
+        wire.name = 'G5_JumperWire';
+        scene.add(wire);
+
+        scene.userData.animate = THREE.Mechanical.motion.compose(
+            THREE.Mechanical.motion.gearTrain([{ node: g1 }, { node: g2, mesh: m12 }], { omega: Math.PI }),
+            THREE.Mechanical.motion.crankSlider({ crank, rod, slider, crankRadius: 0.06, rodLength: 0.18, axisY: 0.12, omega: Math.PI })
+        );
+        scene.userData.animationDuration = 2.0;
+        scene.userData.animationFps = 12;
+    "#;
+
+    let (_, diags) = three_live_compiler::validate_scene_source(script, "g5_motion_breadboard.js");
+    let bad: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code == "TL210" || d.code == "TL211" || d.severity == "error")
+        .collect();
+    assert!(bad.is_empty(), "G5 script must have zero errors/TL210/TL211, got: {:?}", bad);
+
+    let glb = transcode_three_to_glb(script).expect("G5 GLB must compile");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("valid glTF JSON");
+    assert!(
+        gltf["animations"].as_array().map(|a| !a.is_empty()).unwrap_or(false),
+        "G5 GLB must bake composed Mechanical.motion animation"
+    );
+    let nodes = gltf["nodes"].as_array().expect("nodes array");
+    for expected in [
+        "G5_Gear1",
+        "G5_Gear2",
+        "G5_Crank",
+        "G5_Rod",
+        "G5_Slider",
+        "G5_Breadboard",
+        "G5_AxialResistor",
+        "G5_JumperWire",
+    ] {
+        assert!(
+            nodes.iter().any(|n| n["name"].as_str() == Some(expected)),
+            "G5 GLB missing expected node {}",
+            expected
+        );
+    }
+}

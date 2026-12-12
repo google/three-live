@@ -116,22 +116,18 @@ slider.userData = {
 };
 scene.add(slider);
 
-function crankSliderX(theta) {
-  const s = R * Math.sin(theta);
-  return R * Math.cos(theta) + Math.sqrt(L * L - s * s);
-}
-
 // One full crank revolution per 2 s loop (theta = pi * t); 24 fps keeps the baked
 // linear keyframes within 1 mm of the exact closed-form slider position.
-scene.userData.animate = (t) => {
-  const theta = t * Math.PI;
-  const cx = R * Math.cos(theta);
-  const cy = R * Math.sin(theta);
-  const sx = crankSliderX(theta);
-  crankArm.rotation.z = theta;
-  conRod.position.set(cx, AXIS_Y + cy, 0.042);
-  conRod.rotation.z = Math.atan2(-cy, sx - cx);
-  slider.position.set(sx, AXIS_Y, 0.032);
-};
+scene.userData.animate = THREE.Mechanical.motion.crankSlider({
+  crank: crankArm,
+  rod: conRod,
+  slider,
+  crankRadius: R,
+  rodLength: L,
+  axisY: AXIS_Y,
+  rodZ: 0.042,
+  sliderZ: 0.032,
+  omega: Math.PI,
+});
 scene.userData.animationDuration = 2.0;
 scene.userData.animationFps = 24;

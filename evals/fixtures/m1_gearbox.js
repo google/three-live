@@ -72,7 +72,8 @@ scene.add(gear2);
 const gear3 = new THREE.Mesh(g3, brassMat);
 gear3.name = 'M1_Gear_Output_32T';
 gear3.position.set(x3, 0.16, 0);
-gear3.rotation.y = mesh23.phaseOffsetRad;
+// Propagated phase: mesh23.phaseOffsetRad - (24 / 32) * mesh12.phaseOffsetRad = 0
+gear3.rotation.y = 0;
 gear3.userData = {
   layer: 'drivetrain',
   partId: 'gear-32t',
@@ -135,13 +136,13 @@ for (let i = 0; i < 4; i++) {
   scene.add(bolt);
 }
 
-const r12 = -16 / 24;
-const r13 = 16 / 32;
-scene.userData.animate = (t) => {
-  const theta = t * Math.PI * 0.5;
-  gear1.rotation.y = theta;
-  gear2.rotation.y = mesh12.phaseOffsetRad + theta * r12;
-  gear3.rotation.y = mesh23.phaseOffsetRad + theta * r13;
-};
+scene.userData.animate = THREE.Mechanical.motion.gearTrain(
+  [
+    {node: gear1},
+    {node: gear2, mesh: mesh12},
+    {node: gear3, mesh: mesh23},
+  ],
+  {omega: Math.PI * 0.5},
+);
 scene.userData.animationDuration = 4.0;
 scene.userData.animationFps = 15;

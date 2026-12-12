@@ -20,7 +20,9 @@
  * - `PinHeaderGeometry` (`'male' | 'female' | 'shrouded'` 2.54mm / 1.27mm headers, straight or right-angle)
  * - `ConnectorGeometry` (`'usb-c' | 'usb-a' | 'rj45' | 'barrel-jack' | 'sma' | 'terminal-block' | 'hdmi' | 'microsd' | 'jst-xh'`)
  * - `StandoffSpacerGeometry` (`'hex' | 'round'` threaded PCB standoffs with bore & optional male stud)
- * - `DiscreteComponentGeometry` (`'smd-chip' | 'electrolytic-cap' | 'tactile-switch' | 'led-domed' | 'crystal-hc49'`)
+ * - `DiscreteComponentGeometry` (`'smd-chip' | 'electrolytic-cap' | 'tactile-switch' | 'led-domed' | 'crystal-hc49' | 'axial-resistor'`)
+ * - `BreadboardGeometry` (2.54mm solderless breadboard with recessed DIP channel, optional power rails & `.hole(col, row)`)
+ * - `WireHarnessGeometry` (watertight Bishop-frame arched jumper wires & multi-conductor harnesses)
  *
  * NOTE: `installElectronicsKit` is serialized via `Function.prototype.toString()`
  * into sandboxed Web Workers and embedded in `three-author-engine.js`. Keep its
@@ -202,12 +204,60 @@ export interface DiscreteComponentOptions {
     | 'electrolytic-cap'
     | 'tactile-switch'
     | 'led-domed'
-    | 'crystal-hc49';
+    | 'crystal-hc49'
+    | 'axial-resistor';
   package?: '0402' | '0603' | '0805' | '1206' | '2512';
   diameter?: number;
   height?: number;
+  /** Lead-to-lead hole pitch in meters for `'axial-resistor'` (default `0.01016` = 4 breadboard holes). */
+  leadPitch?: number;
+  /** Cylindrical body length in meters for `'axial-resistor'` (default `0.0063` = 1/4W resistor). */
+  bodyLength?: number;
+  /** Vertical through-hole lead tail depth below board plane for `'axial-resistor'` (default `0.003`). */
+  pinLength?: number;
+  /** Number of raised color-band rings on `'axial-resistor'` (`0..5`, default `4`). */
+  bands?: number;
   scale?: number;
   origin?: 'board' | 'center';
+}
+
+/** Options for `THREE.Electronics.BreadboardGeometry`. */
+export interface BreadboardOptions {
+  /** Number of tie-strip columns along X (default `30`, clamped `5..64`). */
+  columns?: number;
+  /** Number of tie-strip rows on each side of the center DIP channel (default `5`, clamped `2..8`). */
+  rowsPerSide?: number;
+  /** Hole grid pitch in meters (default `0.00254` = 2.54 mm). */
+  pitch?: number;
+  /** Overall breadboard thickness in meters (default `0.0085`). */
+  thickness?: number;
+  /** Include north/south power rail bus sections (default `true`). */
+  powerRails?: boolean;
+  scale?: number;
+  origin?: 'floor' | 'board' | 'center';
+}
+
+/** Single wire route entry inside `THREE.Electronics.WireHarnessGeometry`. */
+export interface WireRouteSpec {
+  from?: readonly [number, number, number];
+  to?: readonly [number, number, number];
+  waypoints?: ReadonlyArray<readonly [number, number, number]>;
+  archHeight?: number;
+  lift?: number;
+  pinDepth?: number;
+}
+
+/** Options for `THREE.Electronics.WireHarnessGeometry`. */
+export interface WireHarnessOptions extends WireRouteSpec {
+  /** Multi-wire bundle routes merged into one watertight geometry. */
+  wires?: readonly WireRouteSpec[];
+  /** Insulated wire outer radius in meters (default `0.0005`). */
+  radius?: number;
+  /** Segments along each arched wire span (default `18`, clamped `4..64`). */
+  tubularSegments?: number;
+  /** Circumferential tube segments (default `8`, clamped `6..32`). */
+  radialSegments?: number;
+  scale?: number;
 }
 
 /**
@@ -541,7 +591,7 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
   function revolveClosedProfile(
     pts: readonly Pt2[],
     radialSegs: number,
-    axis: 'y' | 'z' = 'y',
+    axis: 'x' | 'y' | 'z' = 'y',
   ): RawBufs {
     const clean: Pt2[] = [];
     for (const p of pts) {
@@ -586,6 +636,10 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
           // Map +Y -> +Z, +X -> +X, -Z -> +Y (det = +1)
           pos.push(rA * ct, rA * st, yA, rB * ct, rB * st, yB);
           nrm.push(nr * ct, nr * st, ny, nr * ct, nr * st, ny);
+        } else if (axis === 'x') {
+          // Cyclic permutation of 'z' (det = +1): revolve profile along +X
+          pos.push(yA, rA * ct, rA * st, yB, rB * ct, rB * st);
+          nrm.push(ny, nr * ct, nr * st, ny, nr * ct, nr * st);
         } else {
           pos.push(rA * ct, yA, -rA * st, rB * ct, yB, -rB * st);
           nrm.push(nr * ct, ny, -nr * st, nr * ct, ny, -nr * st);
@@ -1225,6 +1279,8 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
 
       const parts: RawBufs[] = [];
       let totalH = h;
+      let baseH = h;
+      const cutoutFrames: Record<string, {position: number[]; normal: number[]; up: number[]}> = {};
 
       if (part === 'lid') {
         totalH = Math.max(wt * 2.2, h * 0.24);
@@ -1248,7 +1304,7 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
           parts.push(extrudeProfile(lipOuter, [lipInnerCW], 0, lipH, 'y'));
         }
       } else {
-        const baseH = part === 'closed' ? h - wt - gap : h;
+        baseH = part === 'closed' ? h - wt - gap : h;
         const yWall0 = wt + gap;
         // Bottom floor slab
         parts.push(extrudeProfile(outerLoop, [], 0, wt, 'y'));
@@ -1338,7 +1394,8 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
             const margin = Math.max(wt * 0.35, gap * 4);
             const holesCW: Pt2[][] = [];
             const boxes: Array<[number, number, number, number]> = [];
-            for (const c of rawCutouts) {
+            for (let rawIdx = 0; rawIdx < rawCutouts.length; rawIdx++) {
+              const c = rawCutouts[rawIdx];
               if (!c || c.face !== faceName) continue;
               const maxCW = span - 2 * margin;
               const maxCH = baseH - yWall0 - 2 * margin;
@@ -1380,6 +1437,23 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
                 [u1, v1],
                 [u1, v0],
               ]);
+              const fPos: Vec3 =
+                faceName === 'front'
+                  ? [cu, cy, len * 0.5]
+                  : faceName === 'back'
+                    ? [cu, cy, -len * 0.5]
+                    : faceName === 'right'
+                      ? [w * 0.5, cy, -cu]
+                      : [-w * 0.5, cy, -cu];
+              const fNrm: Vec3 =
+                faceName === 'front'
+                  ? [0, 0, 1]
+                  : faceName === 'back'
+                    ? [0, 0, -1]
+                    : faceName === 'right'
+                      ? [1, 0, 0]
+                      : [-1, 0, 0];
+              cutoutFrames[`cutout${rawIdx}`] = {position: fPos, normal: fNrm, up: [0, 1, 0]};
             }
             parts.push(extrudeProfile(wallOuter, holesCW, zStart, zEnd, ax));
           };
@@ -1476,7 +1550,8 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
       }
 
       const merged = mergeRaw(parts);
-      if (origin === 'center') xformRaw(merged, 0, -totalH * 0.5, 0);
+      const yOff = origin === 'center' ? -totalH * 0.5 : 0;
+      if (origin === 'center') xformRaw(merged, 0, yOff, 0);
 
       applyBuffers(this, merged, 'EnclosureGeometry', {
         part,
@@ -1484,6 +1559,20 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
         length: len,
         height: totalH,
       });
+      const encFrames: Record<string, {position: number[]; normal: number[]; up: number[]}> = {
+        base: {position: [0, yOff, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        floor: {position: [0, (part === 'lid' ? 0 : wt) + yOff, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        lidSeat: {position: [0, (part === 'lid' ? 0 : baseH) + yOff, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+      };
+      for (const k of Object.keys(cutoutFrames)) {
+        const cf = cutoutFrames[k];
+        encFrames[k] = {
+          position: [cf.position[0], cf.position[1] + yOff, cf.position[2]],
+          normal: cf.normal,
+          up: cf.up,
+        };
+      }
+      this.userData.frames = encFrames;
     }
   }
 
@@ -2512,12 +2601,26 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
       }
 
       const merged = mergeRaw(parts);
-      if (origin === 'center') xformRaw(merged, 0, -totalH * 0.5, 0);
+      const yOff = origin === 'center' ? -totalH * 0.5 : 0;
+      if (origin === 'center') xformRaw(merged, 0, yOff, 0);
 
       applyBuffers(this, merged, 'ConnectorGeometry', {
         kind,
         height: totalH,
       });
+      const cBb = this.boundingBox;
+      const matePos: [number, number, number] =
+        kind === 'jst-xh'
+          ? [0, totalH + yOff, 0]
+          : [0, totalH * 0.5 + yOff, cBb ? cBb.max.z : 0.006 * s];
+      const mateNormal: [number, number, number] =
+        kind === 'jst-xh' ? [0, 1, 0] : [0, 0, 1];
+      const mateUp: [number, number, number] =
+        kind === 'jst-xh' ? [0, 0, 1] : [0, 1, 0];
+      this.userData.frames = {
+        mount: {position: [0, yOff, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        mate: {position: matePos, normal: mateNormal, up: mateUp},
+      };
     }
   }
 
@@ -2599,19 +2702,333 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
     }
   }
 
+  // Watertight Bishop-frame closed tube sweeper (shared by axial leads & WireHarnessGeometry).
+  function sweepTubeClosed(
+    spine: readonly Vec3[],
+    radius: number,
+    radialSegs: number,
+  ): RawBufs {
+    const pts: Vec3[] = [];
+    for (const p of spine) {
+      const prev = pts[pts.length - 1];
+      if (
+        !prev ||
+        Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]) > 1e-7
+      ) {
+        pts.push([p[0], p[1], p[2]]);
+      }
+    }
+    const m = pts.length;
+    if (m < 2 || radius <= 1e-7) return {pos: [], nrm: [], uv: [], idx: []};
+
+    const segs = clamp(Math.round(radialSegs), 6, 32);
+    const tangents: Vec3[] = new Array(m);
+    for (let i = 0; i < m; i++) {
+      let tx: number, ty: number, tz: number;
+      if (i === 0) {
+        tx = pts[1][0] - pts[0][0];
+        ty = pts[1][1] - pts[0][1];
+        tz = pts[1][2] - pts[0][2];
+      } else if (i === m - 1) {
+        tx = pts[m - 1][0] - pts[m - 2][0];
+        ty = pts[m - 1][1] - pts[m - 2][1];
+        tz = pts[m - 1][2] - pts[m - 2][2];
+      } else {
+        let t0x = pts[i][0] - pts[i - 1][0],
+          t0y = pts[i][1] - pts[i - 1][1],
+          t0z = pts[i][2] - pts[i - 1][2];
+        const l0 = Math.hypot(t0x, t0y, t0z) || 1;
+        t0x /= l0;
+        t0y /= l0;
+        t0z /= l0;
+        let t1x = pts[i + 1][0] - pts[i][0],
+          t1y = pts[i + 1][1] - pts[i][1],
+          t1z = pts[i + 1][2] - pts[i][2];
+        const l1 = Math.hypot(t1x, t1y, t1z) || 1;
+        t1x /= l1;
+        t1y /= l1;
+        t1z /= l1;
+        tx = t0x + t1x;
+        ty = t0y + t1y;
+        tz = t0z + t1z;
+        if (Math.hypot(tx, ty, tz) < 1e-5) {
+          tx = t1x;
+          ty = t1y;
+          tz = t1z;
+        }
+      }
+      const tl = Math.hypot(tx, ty, tz) || 1;
+      tangents[i] = [tx / tl, ty / tl, tz / tl];
+    }
+
+    const t0 = tangents[0];
+    const ref: Vec3 = Math.abs(t0[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    let nx = ref[1] * t0[2] - ref[2] * t0[1];
+    let ny = ref[2] * t0[0] - ref[0] * t0[2];
+    let nz = ref[0] * t0[1] - ref[1] * t0[0];
+    const nl0 = Math.hypot(nx, ny, nz) || 1;
+    nx /= nl0;
+    ny /= nl0;
+    nz /= nl0;
+
+    const normals: Vec3[] = new Array(m);
+    const binormals: Vec3[] = new Array(m);
+    normals[0] = [nx, ny, nz];
+    binormals[0] = [
+      t0[1] * nz - t0[2] * ny,
+      t0[2] * nx - t0[0] * nz,
+      t0[0] * ny - t0[1] * nx,
+    ];
+
+    for (let i = 1; i < m; i++) {
+      const tp = tangents[i - 1];
+      const tc = tangents[i];
+      let ax = tp[1] * tc[2] - tp[2] * tc[1];
+      let ay = tp[2] * tc[0] - tp[0] * tc[2];
+      let az = tp[0] * tc[1] - tp[1] * tc[0];
+      const sinA = Math.hypot(ax, ay, az);
+      const cosA = clamp(tp[0] * tc[0] + tp[1] * tc[1] + tp[2] * tc[2], -1, 1);
+      let cnx = normals[i - 1][0],
+        cny = normals[i - 1][1],
+        cnz = normals[i - 1][2];
+      if (sinA > 1e-7) {
+        ax /= sinA;
+        ay /= sinA;
+        az /= sinA;
+        const ang = Math.atan2(sinA, cosA);
+        const ca = Math.cos(ang),
+          sa = Math.sin(ang);
+        const dot = ax * cnx + ay * cny + az * cnz;
+        const crx = ay * cnz - az * cny;
+        const cry = az * cnx - ax * cnz;
+        const crz = ax * cny - ay * cnx;
+        cnx = cnx * ca + crx * sa + ax * dot * (1 - ca);
+        cny = cny * ca + cry * sa + ay * dot * (1 - ca);
+        cnz = cnz * ca + crz * sa + az * dot * (1 - ca);
+      } else if (cosA < 0) {
+        // 180-degree reversal: rotate normal by pi around binormal to preserve frame handedness.
+        cnx = -cnx;
+        cny = -cny;
+        cnz = -cnz;
+      }
+      const d = cnx * tc[0] + cny * tc[1] + cnz * tc[2];
+      cnx -= d * tc[0];
+      cny -= d * tc[1];
+      cnz -= d * tc[2];
+      const cl = Math.hypot(cnx, cny, cnz) || 1;
+      cnx /= cl;
+      cny /= cl;
+      cnz /= cl;
+      normals[i] = [cnx, cny, cnz];
+      binormals[i] = [
+        tc[1] * cnz - tc[2] * cny,
+        tc[2] * cnx - tc[0] * cnz,
+        tc[0] * cny - tc[1] * cnx,
+      ];
+    }
+
+    const cosTab = new Float64Array(segs);
+    const sinTab = new Float64Array(segs);
+    for (let j = 0; j < segs; j++) {
+      const a = (j * TAU) / segs;
+      cosTab[j] = Math.cos(a);
+      sinTab[j] = Math.sin(a);
+    }
+
+    const pos: number[] = [];
+    const nrm: number[] = [];
+    const uv: number[] = [];
+    const idx: number[] = [];
+    let arcLen = 0;
+
+    for (let i = 0; i < m; i++) {
+      if (i > 0) {
+        arcLen += Math.hypot(
+          pts[i][0] - pts[i - 1][0],
+          pts[i][1] - pts[i - 1][1],
+          pts[i][2] - pts[i - 1][2],
+        );
+      }
+      const c = pts[i];
+      const N = normals[i];
+      const B = binormals[i];
+      for (let j = 0; j < segs; j++) {
+        const ct = cosTab[j],
+          st = sinTab[j];
+        const rx = ct * N[0] + st * B[0];
+        const ry = ct * N[1] + st * B[1];
+        const rz = ct * N[2] + st * B[2];
+        pos.push(c[0] + radius * rx, c[1] + radius * ry, c[2] + radius * rz);
+        nrm.push(rx, ry, rz);
+        uv.push(j / segs, arcLen);
+      }
+    }
+
+    for (let i = 0; i < m - 1; i++) {
+      const r0 = i * segs;
+      const r1 = (i + 1) * segs;
+      for (let j = 0; j < segs; j++) {
+        const j1 = (j + 1) % segs;
+        idx.push(r0 + j, r0 + j1, r1 + j1, r0 + j, r1 + j1, r1 + j);
+      }
+    }
+
+    // Start cap (-T0)
+    let vOff = m * segs;
+    const ts = tangents[0];
+    pos.push(pts[0][0], pts[0][1], pts[0][2]);
+    nrm.push(-ts[0], -ts[1], -ts[2]);
+    uv.push(0.5, 0.5);
+    const cStart = vOff++;
+    const sRing = vOff;
+    for (let j = 0; j < segs; j++) {
+      pos.push(pos[j * 3], pos[j * 3 + 1], pos[j * 3 + 2]);
+      nrm.push(-ts[0], -ts[1], -ts[2]);
+      uv.push(0.5 + 0.5 * cosTab[j], 0.5 + 0.5 * sinTab[j]);
+    }
+    vOff += segs;
+    for (let j = 0; j < segs; j++) {
+      const j1 = (j + 1) % segs;
+      idx.push(cStart, sRing + j1, sRing + j);
+    }
+
+    // End cap (+Tm-1)
+    const te = tangents[m - 1];
+    pos.push(pts[m - 1][0], pts[m - 1][1], pts[m - 1][2]);
+    nrm.push(te[0], te[1], te[2]);
+    uv.push(0.5, 0.5);
+    const cEnd = vOff++;
+    const eRing = vOff;
+    const lastBase = (m - 1) * segs;
+    for (let j = 0; j < segs; j++) {
+      const k = (lastBase + j) * 3;
+      pos.push(pos[k], pos[k + 1], pos[k + 2]);
+      nrm.push(te[0], te[1], te[2]);
+      uv.push(0.5 + 0.5 * cosTab[j], 0.5 + 0.5 * sinTab[j]);
+    }
+    for (let j = 0; j < segs; j++) {
+      const j1 = (j + 1) % segs;
+      idx.push(cEnd, eRing + j, eRing + j1);
+    }
+    return {pos, nrm, uv, idx};
+  }
+
   // --- 9. DiscreteComponentGeometry ---
   class DiscreteComponentGeometry extends BufferGeometry {
     constructor(options: DiscreteComponentOptions = {}) {
       super();
-      vOpt('DiscreteComponentGeometry', options, 'kind package diameter height scale origin', {kind: 'smd-chip electrolytic-cap tactile-switch led-domed crystal-hc49', package: '0402 0603 0805 1206 2512', origin: 'board center'}, this);
+      vOpt('DiscreteComponentGeometry', options, 'kind package diameter height leadPitch bodyLength pinLength bands scale origin', {kind: 'smd-chip electrolytic-cap tactile-switch led-domed crystal-hc49 axial-resistor', package: '0402 0603 0805 1206 2512', origin: 'board center'}, this);
       const s = clamp(num(options.scale, 1), 0.05, 200);
       const kind = options.kind ?? 'smd-chip';
       const origin = options.origin ?? 'board';
       const gap = 4e-5 * s;
       const parts: RawBufs[] = [];
       let totalH = 0.001 * s;
+      let extraMeta: Record<string, unknown> = {};
+      let extraFrames: Record<string, {position: number[]; normal: number[]; up: number[]}> | null = null;
+      const matGroups: Array<{start: number; count: number; materialIndex: number; slot: string}> = [];
 
-      if (kind === 'electrolytic-cap') {
+      if (kind === 'axial-resistor') {
+        const diam = clamp(num(options.diameter, 0.0024 * s), 0.0008 * s, 0.02 * s);
+        const rEnd = diam * 0.5;
+        const rWaist = rEnd * 0.86;
+        const bodyL = clamp(num(options.bodyLength, 0.0063 * s), diam * 1.4, 0.08 * s);
+        const leadPitch = clamp(num(options.leadPitch, 0.01016 * s), bodyL + 0.0014 * s, 0.12 * s);
+        const pinLen = clamp(num(options.pinLength, 0.003 * s), 0.0005 * s, 0.04 * s);
+        const bands = clampInt(options.bands, 0, 5, 4);
+        const bodyY = clamp(num(options.height, Math.max(rEnd * 1.45, 0.0028 * s)), rEnd + 0.0002 * s, 0.05 * s);
+        const hL = bodyL * 0.5;
+        const hPitch = leadPitch * 0.5;
+        const leadR = Math.min(0.00028 * s, rEnd * 0.28);
+
+        // Dumbbell axial ceramic body along X at y = bodyY
+        const resProf: Pt2[] = [
+          [0, -hL],
+          [rEnd * 0.85, -hL],
+          [rEnd, -hL * 0.86],
+          [rEnd, -hL * 0.58],
+          [rWaist, -hL * 0.44],
+          [rWaist, hL * 0.44],
+          [rEnd, hL * 0.58],
+          [rEnd, hL * 0.86],
+          [rEnd * 0.85, hL],
+          [0, hL],
+        ];
+        const bodyBuf = xformRaw(revolveClosedProfile(resProf, 18, 'x'), 0, bodyY, 0);
+        let idxOff = 0;
+        parts.push(bodyBuf);
+        matGroups.push({start: idxOff, count: bodyBuf.idx.length, materialIndex: 0, slot: 'body'});
+        idxOff += bodyBuf.idx.length;
+
+        // Raised color-band rings around body waist (strictly detached radially & axially)
+        const bandSlots: string[] = ['body', 'leads'];
+        const bandSpan = bodyL * 0.38;
+        const bandStep = bandSpan / Math.max(bands, 1);
+        const bandW = bandStep * 0.56;
+        const rBandIn = rWaist + Math.max(gap, rEnd * 0.025);
+        const rBandOut = rBandIn + Math.max(gap * 1.5, rEnd * 0.06);
+        const bandBufs: RawBufs[] = [];
+        for (let bi = 0; bi < bands; bi++) {
+          const bx = -bandSpan * 0.5 + bandStep * (bi + 0.5);
+          const bRing = xformRaw(
+            revolveClosedProfile(
+              [
+                [rBandIn, bx - bandW * 0.5],
+                [rBandOut, bx - bandW * 0.5],
+                [rBandOut, bx + bandW * 0.5],
+                [rBandIn, bx + bandW * 0.5],
+              ],
+              18,
+              'x',
+            ),
+            0,
+            bodyY,
+            0,
+          );
+          bandBufs.push(bRing);
+          bandSlots.push(`band${bi}`);
+        }
+
+        // Bent axial tinned copper leads descending vertically at `x = ±hPitch`
+        const leadParts: RawBufs[] = [];
+        const bendR = Math.min(leadR * 3.0, Math.max(0.0004 * s, (hPitch - hL) * 0.45), bodyY * 0.45);
+        for (const sgn of [-1, 1] as const) {
+          const xStart = sgn * (hL + gap);
+          const xBend = sgn * (hPitch - bendR);
+          const xDrop = sgn * hPitch;
+          const spine: Vec3[] = [
+            [xStart, bodyY, 0],
+            [xBend, bodyY, 0],
+            [xDrop - sgn * bendR * 0.3, bodyY - bendR * 0.3, 0],
+            [xDrop, bodyY - bendR, 0],
+            [xDrop, -pinLen, 0],
+          ];
+          leadParts.push(sweepTubeClosed(spine, leadR, 10));
+        }
+        const leadsMerged = mergeRaw(leadParts);
+        parts.push(leadsMerged);
+        matGroups.push({start: idxOff, count: leadsMerged.idx.length, materialIndex: 1, slot: 'leads'});
+        idxOff += leadsMerged.idx.length;
+
+        for (let bi = 0; bi < bandBufs.length; bi++) {
+          parts.push(bandBufs[bi]);
+          matGroups.push({
+            start: idxOff,
+            count: bandBufs[bi].idx.length,
+            materialIndex: 2 + bi,
+            slot: `band${bi}`,
+          });
+          idxOff += bandBufs[bi].idx.length;
+        }
+
+        totalH = bodyY + rEnd;
+        extraMeta = {leadPitch, bodyLength: bodyL, bands, materialSlots: bandSlots};
+        extraFrames = {
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          leadA: {position: [-hPitch, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          leadB: {position: [hPitch, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        };
+      } else if (kind === 'electrolytic-cap') {
         const diam = clamp(num(options.diameter, 0.0063 * s), 0.003 * s, 0.05 * s);
         const canH = clamp(num(options.height, 0.011 * s), 0.004 * s, 0.1 * s);
         const r = diam * 0.5;
@@ -2828,12 +3245,259 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
       }
 
       const merged = mergeRaw(parts);
-      if (origin === 'center') xformRaw(merged, 0, -totalH * 0.5, 0);
+      const yOff = origin === 'center' ? -totalH * 0.5 : 0;
+      if (origin === 'center') xformRaw(merged, 0, yOff, 0);
 
       applyBuffers(this, merged, 'DiscreteComponentGeometry', {
         kind,
         height: totalH,
+        ...extraMeta,
       });
+      if (matGroups.length > 0 && typeof this.addGroup === 'function') {
+        for (const mg of matGroups) {
+          this.addGroup(mg.start, mg.count, mg.materialIndex);
+        }
+      }
+      if (extraFrames) {
+        const shifted: Record<string, {position: number[]; normal: number[]; up: number[]}> = {};
+        for (const k of Object.keys(extraFrames)) {
+          const f = extraFrames[k];
+          shifted[k] = {
+            position: [f.position[0], f.position[1] + yOff, f.position[2]],
+            normal: f.normal,
+            up: f.up,
+          };
+        }
+        this.userData.frames = shifted;
+      }
+    }
+  }
+
+  // --- 10. BreadboardGeometry ---
+  class BreadboardGeometry extends BufferGeometry {
+    constructor(options: BreadboardOptions = {}) {
+      super();
+      vOpt(
+        'BreadboardGeometry',
+        options,
+        'columns rowsPerSide pitch thickness powerRails scale origin',
+        {origin: 'floor board center'},
+        this,
+      );
+      const s = clamp(num(options.scale, 1), 0.05, 200);
+      const cols = clampInt(options.columns, 5, 64, 30);
+      const rowsPerSide = clampInt(options.rowsPerSide, 2, 8, 5);
+      const pitch = clamp(num(options.pitch, 0.00254 * s), 0.001 * s, 0.02 * s);
+      const thickness = clamp(num(options.thickness, 0.0085 * s), 0.002 * s, 0.08 * s);
+      const powerRails = options.powerRails !== false;
+      const origin = options.origin ?? 'floor';
+      const gap = 3e-5 * s;
+
+      const colCenter = Math.floor(cols / 2);
+      const width = (cols + 2.5) * pitch;
+      const zCenter = -0.5 * pitch;
+      const zSpanHalf = (powerRails ? rowsPerSide + 5.75 : rowsPerSide + 2.25) * pitch;
+      const depth = zSpanHalf * 2;
+      const chHalfW = pitch * 0.44;
+      const chDepth = Math.min(thickness * 0.22, 0.0016 * s);
+      const baseTop = thickness - chDepth;
+
+      const parts: RawBufs[] = [
+        // Lower solid ABS body up to channel trough floor
+        buildBox(0, baseTop * 0.5, zCenter, width, baseTop, depth),
+      ];
+      // North & south deck blocks flanking the recessed center DIP channel
+      const deckW = zSpanHalf - chHalfW;
+      if (deckW > pitch * 0.25 && chDepth > gap * 3) {
+        const deckH = chDepth - gap;
+        const deckY = baseTop + gap + deckH * 0.5;
+        parts.push(
+          buildBox(0, deckY, zCenter + chHalfW + deckW * 0.5, width, deckH, deckW),
+          buildBox(0, deckY, zCenter - chHalfW - deckW * 0.5, width, deckH, deckW),
+        );
+      }
+      // Subtle molded power-rail indicator strips along north & south bus edges
+      if (powerRails) {
+        const railH = Math.min(0.00025 * s, thickness * 0.05);
+        const railW = Math.max(0.0005 * s, pitch * 0.22);
+        const railLen = Math.max(pitch * 2, (cols - 2) * pitch);
+        const northRailZ = (rowsPerSide + 3) * pitch;
+        const southRailZ = -(rowsPerSide + 4) * pitch;
+        parts.push(
+          buildBox(0, thickness + gap + railH * 0.5, northRailZ + pitch * 0.75, railLen, railH, railW),
+          buildBox(0, thickness + gap + railH * 0.5, southRailZ - pitch * 0.75, railLen, railH, railW),
+        );
+      }
+
+      const merged = mergeRaw(parts);
+      const yOff = origin === 'board' ? -thickness : origin === 'center' ? -thickness * 0.5 : 0;
+      if (Math.abs(yOff) > 1e-12) xformRaw(merged, 0, yOff, 0);
+      const topY = thickness + yOff;
+
+      applyBuffers(this, merged, 'BreadboardGeometry', {
+        columns: cols,
+        rowsPerSide,
+        colCenter,
+        pitch,
+        pitchMm: Math.round((pitch / s) * 1000 * 100) / 100,
+        thickness,
+        width,
+        depth,
+        powerRails,
+        topY,
+      });
+
+      const frames: Record<string, {position: number[]; normal: number[]; up: number[]}> = {
+        base: {position: [0, yOff, zCenter], normal: [0, -1, 0], up: [0, 0, 1]},
+        top: {position: [0, topY, zCenter], normal: [0, 1, 0], up: [0, 0, 1]},
+        channel: {position: [0, baseTop + yOff, zCenter], normal: [0, 1, 0], up: [1, 0, 0]},
+      };
+      if (powerRails) {
+        frames.northRail = {position: [0, topY, (rowsPerSide + 3) * pitch], normal: [0, 1, 0], up: [1, 0, 0]};
+        frames.southRail = {position: [0, topY, -(rowsPerSide + 4) * pitch], normal: [0, 1, 0], up: [1, 0, 0]};
+      }
+      this.userData.frames = frames;
+    }
+
+    /** Returns local `[x, topY, z]` coordinates on the 2.54 mm breadboard hole grid. */
+    hole(col: number, row: number): [number, number, number] {
+      const ud = this.userData || {};
+      const colCenter = num(ud.colCenter, 15);
+      const pitch = num(ud.pitch, 0.00254);
+      const topY = num(ud.topY, 0.0085);
+      return [(num(col, 0) - colCenter) * pitch, topY, num(row, 0) * pitch];
+    }
+  }
+
+  // --- 11. WireHarnessGeometry ---
+  class WireHarnessGeometry extends BufferGeometry {
+    constructor(options: WireHarnessOptions = {}) {
+      super();
+      vOpt(
+        'WireHarnessGeometry',
+        options,
+        'from to waypoints wires archHeight lift pinDepth radius tubularSegments radialSegments scale',
+        undefined,
+        this,
+      );
+      const s = clamp(num(options.scale, 1), 0.05, 200);
+      const radius = clamp(num(options.radius, 0.0005 * s), 0.00008 * s, 0.05 * s);
+      const tubSegs = clampInt(options.tubularSegments, 4, 64, 18);
+      const radSegs = clampInt(options.radialSegments, 6, 32, 8);
+      const defaultPinDepth = clamp(num(options.pinDepth, 0.002 * s), 0, 0.05 * s);
+      const defaultLift = options.archHeight ?? options.lift;
+
+      const buildRouteSpine = (route: WireRouteSpec): {spine: Vec3[]; start: Vec3; end: Vec3} => {
+        if (Array.isArray(route.waypoints) && route.waypoints.length >= 2) {
+          const pts: Vec3[] = [];
+          for (const wp of route.waypoints.slice(0, 64)) {
+            const p: Vec3 = [num(wp?.[0], 0), num(wp?.[1], 0), num(wp?.[2], 0)];
+            const prev = pts[pts.length - 1];
+            if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]) > 1e-6) {
+              pts.push(p);
+            }
+          }
+          if (pts.length === 0) {
+            pts.push([0, 0, 0], [0.00254 * s, 0, 0]);
+          } else if (pts.length === 1) {
+            pts.push([pts[0][0] + 0.00254 * s, pts[0][1], pts[0][2]]);
+          }
+          return {spine: pts, start: pts[0], end: pts[pts.length - 1]};
+        }
+        const a: Vec3 = [
+          num(route.from?.[0], 0),
+          num(route.from?.[1], 0),
+          num(route.from?.[2], 0),
+        ];
+        const b: Vec3 = [
+          num(route.to?.[0], 0.01 * s),
+          num(route.to?.[1], a[1]),
+          num(route.to?.[2], a[2]),
+        ];
+        const horiz = Math.hypot(b[0] - a[0], b[2] - a[2]);
+        const safeB: Vec3 = horiz < 1e-6 && Math.abs(b[1] - a[1]) < 1e-6 ? [a[0] + 0.00254 * s, a[1], a[2]] : b;
+        const span = Math.hypot(safeB[0] - a[0], safeB[2] - a[2]);
+        const liftVal = route.archHeight ?? route.lift ?? defaultLift;
+        const arch = clamp(
+          num(liftVal, Math.max(0.004 * s, 0.25 * span)),
+          radius * 2,
+          0.5 * s,
+        );
+        const pinD = clamp(num(route.pinDepth, defaultPinDepth), 0, 0.05 * s);
+        const rise = pinD > 1e-6 ? Math.min(arch * 0.45, Math.max(0.0015 * s, radius * 3)) : 0;
+        const yApex = Math.max(a[1], safeB[1]) + arch;
+        const p0: Vec3 = [a[0], a[1] + rise, a[2]];
+        const p3: Vec3 = [safeB[0], safeB[1] + rise, safeB[2]];
+        const spine: Vec3[] = [];
+        if (pinD > 1e-6) spine.push([a[0], a[1] - pinD, a[2]]);
+        // Cubic Bezier arch from p0 -> p3 peaking cleanly above `yApex`.
+        // For vertically stacked endpoints (`span < 1e-6`), add a gentle lateral bulge along +X
+        // so the curve stays smooth and avoids a 180-degree self-overlapping hairpin.
+        const lateralBulge = span < 1e-6 ? Math.max(radius * 4, arch * 0.35) : 0;
+        const ctrlY = (yApex - 0.125 * (p0[1] + p3[1])) / 0.75;
+        const c1: Vec3 = [
+          a[0] + (safeB[0] - a[0]) * 0.2 + lateralBulge,
+          ctrlY,
+          a[2] + (safeB[2] - a[2]) * 0.2,
+        ];
+        const c2: Vec3 = [
+          safeB[0] - (safeB[0] - a[0]) * 0.2 + lateralBulge,
+          ctrlY,
+          safeB[2] - (safeB[2] - a[2]) * 0.2,
+        ];
+        for (let i = 0; i <= tubSegs; i++) {
+          const u = i / tubSegs;
+          const m = 1 - u;
+          const b0 = m * m * m;
+          const b1 = 3 * m * m * u;
+          const b2 = 3 * m * u * u;
+          const b3 = u * u * u;
+          spine.push([
+            b0 * p0[0] + b1 * c1[0] + b2 * c2[0] + b3 * p3[0],
+            b0 * p0[1] + b1 * c1[1] + b2 * c2[1] + b3 * p3[1],
+            b0 * p0[2] + b1 * c1[2] + b2 * c2[2] + b3 * p3[2],
+          ]);
+        }
+        if (pinD > 1e-6) spine.push([safeB[0], safeB[1] - pinD, safeB[2]]);
+        return {spine, start: a, end: safeB};
+      };
+
+      const isMultiWire = Array.isArray(options.wires) && options.wires.length > 0;
+      const routes: readonly WireRouteSpec[] = isMultiWire
+        ? options.wires!.slice(0, 64)
+        : [options];
+      const parts: RawBufs[] = [];
+      let firstStart: Vec3 = [0, 0, 0];
+      let firstEnd: Vec3 = [0.01 * s, 0, 0];
+      for (let i = 0; i < routes.length; i++) {
+        const route = routes[i] || {};
+        if (isMultiWire) {
+          vOpt(
+            'WireHarnessGeometry.wires[]',
+            route,
+            'from to waypoints archHeight lift pinDepth',
+            undefined,
+            this,
+          );
+        }
+        const built = buildRouteSpine(route);
+        if (i === 0) {
+          firstStart = built.start;
+          firstEnd = built.end;
+        }
+        parts.push(sweepTubeClosed(built.spine, radius, radSegs));
+      }
+
+      applyBuffers(this, mergeRaw(parts), 'WireHarnessGeometry', {
+        wireCount: routes.length,
+        radius,
+        from: firstStart,
+        to: firstEnd,
+      });
+      this.userData.frames = {
+        start: {position: firstStart, normal: [0, -1, 0], up: [0, 0, 1]},
+        end: {position: firstEnd, normal: [0, -1, 0], up: [0, 0, 1]},
+      };
     }
   }
 
@@ -2852,6 +3516,8 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
     ConnectorGeometry,
     StandoffSpacerGeometry,
     DiscreteComponentGeometry,
+    BreadboardGeometry,
+    WireHarnessGeometry,
   };
 
   for (const Ctor of [
@@ -2864,6 +3530,8 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
     ConnectorGeometry,
     StandoffSpacerGeometry,
     DiscreteComponentGeometry,
+    BreadboardGeometry,
+    WireHarnessGeometry,
   ]) {
     try {
       Object.freeze(Ctor.prototype);

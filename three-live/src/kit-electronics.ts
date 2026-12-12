@@ -11,6 +11,7 @@
 
 import {registerPlugin} from './plugin';
 import {
+  type BreadboardOptions,
   type ConnectorOptions,
   type DinRailOptions,
   type DiscreteComponentOptions,
@@ -29,6 +30,8 @@ import {
   type PcbHoleSpec,
   type PinHeaderOptions,
   type StandoffSpacerOptions,
+  type WireHarnessOptions,
+  type WireRouteSpec,
 } from './kits/electronics';
 
 registerPlugin(electronicsKitPlugin);
@@ -40,6 +43,7 @@ export {
   MAX_ECAD_HOLES,
   MAX_ECAD_PINS,
   MAX_ECAD_SEGMENTS,
+  type BreadboardOptions,
   type ConnectorOptions,
   type DinRailOptions,
   type DiscreteComponentOptions,
@@ -52,4 +56,6 @@ export {
   type PcbHoleSpec,
   type PinHeaderOptions,
   type StandoffSpacerOptions,
+  type WireHarnessOptions,
+  type WireRouteSpec,
 };
