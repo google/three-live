@@ -16,7 +16,15 @@
  * `<three-live>`, `ThreeView`, or cross-platform rendering abstractions.
  */
 
+import type {
+  AssetBytesResolver,
+  AssetResolutionRecord,
+  AssetResolveDiagnostic,
+  AssetResolverLimits,
+  resolveAssetsInGlb,
+} from './asset-resolver';
 import {type GLBData, toGLBData} from './glb-utils';
+import {getSharedRegistry} from './plugin';
 import {
   authorScriptRunner,
   buildSandboxWorkerSource,
@@ -98,6 +106,15 @@ export interface SandboxOptions {
    * positive finite overrides). Defaults to `getSandboxLimits() ?? 'strict'`.
    */
   readonly limits?: SandboxLimitsInput | null;
+  /**
+   * Optional host GLB resolver for `userData.asset = { id }` placeholders.
+   * Pass `resolveAssets: resolveAssetsInGlb` or import `three-live/assets` once.
+   */
+  readonly assetResolver?: AssetBytesResolver | null;
+  /** Optional limits for host GLB asset resolution. */
+  readonly assetResolverLimits?: AssetResolverLimits | null;
+  /** Optional `resolveAssetsInGlb` function (from `three-live/assets`). */
+  readonly resolveAssets?: typeof resolveAssetsInGlb;
 }
 
 export interface SandboxCompileResult {
@@ -109,6 +126,10 @@ export interface SandboxCompileResult {
   readonly transfer: SandboxTransferMode;
   /** End-to-end sandbox compile + transfer latency in milliseconds. */
   readonly compileMs: number;
+  /** Resolved host GLB asset records (empty when no resolver ran). */
+  readonly resolvedAssets?: readonly AssetResolutionRecord[];
+  /** Non-fatal asset resolution diagnostics (missing/rejected/variant). */
+  readonly assetDiagnostics?: readonly AssetResolveDiagnostic[];
   /** Hydrates this validated scene into standard Three.js objects. */
   // tslint:disable-next-line:no-any
   toThree(THREE: any, options?: HydrateOptions): HydratedThreeScene;
@@ -125,6 +146,7 @@ export interface SandboxCompileResult {
 export class ThreeLiveSandbox {
   private readonly defaults: SandboxOptions;
   private readonly activeHandles = new Set<ScriptExecutionHandle>();
+  private readonly activeAborts = new Set<AbortController>();
   private disposed = false;
 
   constructor(options: SandboxOptions = {}) {
@@ -184,6 +206,8 @@ export class ThreeLiveSandbox {
   /** Terminates any in-flight sandbox workers started by this instance. */
   public dispose(): void {
     this.disposed = true;
+    for (const ac of this.activeAborts) ac.abort(new Error('ThreeLiveSandbox has been disposed.'));
+    this.activeAborts.clear();
     for (const handle of this.activeHandles) {
       try {
         handle.terminate();
@@ -211,6 +235,21 @@ export class ThreeLiveSandbox {
     const allowClientScripts = opts.allowClientScripts ?? true;
     const signal = opts.signal;
 
+    const reg = getSharedRegistry();
+    const resolver =
+      opts.assetResolver !== undefined ? opts.assetResolver : (reg.assetResolver ?? null);
+    if (resolver !== null && typeof resolver !== 'function') {
+      return Promise.reject(new Error('SecurityError: assetResolver must be a function or null.'));
+    }
+    const aLimits =
+      opts.assetResolverLimits !== undefined
+        ? opts.assetResolverLimits
+        : reg.assetResolverLimits;
+    if (aLimits != null && (typeof aLimits !== 'object' || Array.isArray(aLimits))) {
+      return Promise.reject(new Error('SecurityError: assetResolverLimits must be an object or null.'));
+    }
+    const limitSignal = aLimits?.signal;
+
     if (signal?.aborted) {
       return Promise.reject(new Error('Sandbox compilation aborted.'));
     }
@@ -222,14 +261,19 @@ export class ThreeLiveSandbox {
 
     return new Promise<SandboxCompileResult>((resolve, reject) => {
       let settled = false;
+      let modelReceived = false;
       let handle: ScriptExecutionHandle | null = null;
+      const jobAc = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      if (jobAc) this.activeAborts.add(jobAc);
 
       const cleanup = () => {
         if (handle) {
           this.activeHandles.delete(handle);
           handle = null;
         }
+        if (jobAc) this.activeAborts.delete(jobAc);
         signal?.removeEventListener('abort', onAbort);
+        limitSignal?.removeEventListener('abort', onLimitAbort);
       };
 
       const finishReject = (err: Error) => {
@@ -240,42 +284,107 @@ export class ThreeLiveSandbox {
       };
 
       const onAbort = () => {
+        const err = new Error('Sandbox compilation aborted.');
+        jobAc?.abort(err);
         try {
           handle?.terminate();
         } catch {
           // Ignore terminate errors.
         }
-        finishReject(new Error('Sandbox compilation aborted.'));
+        finishReject(err);
+      };
+      const onLimitAbort = () => {
+        jobAc?.abort(limitSignal?.reason);
       };
       signal?.addEventListener('abort', onAbort, {once: true});
 
       const callbacks = {
         onModelReady: (payload: ArrayBuffer | GLBData) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          const endedAt =
-            typeof performance !== 'undefined' &&
-            typeof performance.now === 'function'
-              ? performance.now()
-              : Date.now();
-          try {
-            const glbBuffer = payload instanceof ArrayBuffer ? payload : null;
-            const glbData = toGLBData(payload);
+          if (settled || modelReceived || this.disposed) return;
+          modelReceived = true;
+          if (handle) {
+            this.activeHandles.delete(handle);
+            handle = null;
+          }
+          const finish = (
+            glbData: GLBData,
+            glbBuffer: ArrayBuffer | null,
+            resolvedAssets?: readonly AssetResolutionRecord[],
+            assetDiagnostics?: readonly AssetResolveDiagnostic[],
+          ) => {
+            if (this.disposed) {
+              finishReject(new Error('ThreeLiveSandbox has been disposed.'));
+              return;
+            }
+            if (settled) return;
+            settled = true;
+            cleanup();
+            const endedAt =
+              typeof performance !== 'undefined' &&
+              typeof performance.now === 'function'
+                ? performance.now()
+                : Date.now();
             resolve({
               glbData,
               glbBuffer,
               transfer,
               compileMs: Math.max(0, endedAt - startedAt),
+              ...(resolvedAssets ? {resolvedAssets, assetDiagnostics} : {}),
               toThree: (THREE, hydrateOpts) =>
                 hydrateGLBDataToThree(glbData, THREE, hydrateOpts),
             });
+          };
+          try {
+            const glbBuffer = payload instanceof ArrayBuffer ? payload : null;
+            const glbData = toGLBData(payload);
+            const nodes = glbData?.gltf?.nodes;
+            const hasAssets =
+              resolver &&
+              Array.isArray(nodes) &&
+              nodes.some(
+                // tslint:disable-next-line:no-any
+                (n: any) => {
+                  const a = n?.extras?.asset;
+                  return a && !Array.isArray(a) && typeof a.id === 'string' && a.id.trim();
+                },
+              );
+            if (!hasAssets) {
+              finish(glbData, glbBuffer);
+              return;
+            }
+            const resolveFn = opts.resolveAssets ?? reg.assetResolveGlb;
+            if (!resolveFn) {
+              finishReject(
+                new Error(
+                  'AssetResolver not loaded; import "three-live/assets" or pass resolveAssets.',
+                ),
+              );
+              return;
+            }
+            if (limitSignal) {
+              if (limitSignal.aborted) onLimitAbort();
+              else limitSignal.addEventListener('abort', onLimitAbort, {once: true});
+            }
+            resolveFn(glbData, resolver, {
+              ...(aLimits ?? undefined),
+              skipPackGlb: transfer !== 'glb',
+              signal: jobAc?.signal ?? signal ?? limitSignal,
+            }).then(
+              (r) =>
+                finish(
+                  r.model,
+                  transfer === 'glb' ? r.glb : null,
+                  r.resolved,
+                  r.diagnostics,
+                ),
+              (e) => finishReject(e instanceof Error ? e : new Error(String(e))),
+            );
           } catch (err) {
-            reject(err instanceof Error ? err : new Error(String(err)));
+            finishReject(err instanceof Error ? err : new Error(String(err)));
           }
         },
         onError: (err: Error) => {
-          finishReject(err);
+          if (!modelReceived) finishReject(err);
         },
       };
 
@@ -302,7 +411,7 @@ export class ThreeLiveSandbox {
       promise.then(
         (h) => {
           if (!h) return;
-          if (settled || this.disposed) {
+          if (settled || modelReceived || this.disposed) {
             try {
               h.terminate();
             } catch {
@@ -314,7 +423,9 @@ export class ThreeLiveSandbox {
           this.activeHandles.add(h);
         },
         (err) => {
-          finishReject(err instanceof Error ? err : new Error(String(err)));
+          if (!modelReceived) {
+            finishReject(err instanceof Error ? err : new Error(String(err)));
+          }
         },
       );
     });
@@ -375,6 +486,10 @@ export {
   validateSandboxWorkerMessage,
 };
 export type {
+  AssetBytesResolver,
+  AssetResolutionRecord,
+  AssetResolveDiagnostic,
+  AssetResolverLimits,
   GLBData,
   HydratedSceneStats,
   HydratedThreeScene,

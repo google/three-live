@@ -1594,6 +1594,25 @@
       }
     },
     {
+      "id": "bundle:three-live-assets.min.js",
+      "category": "bundle",
+      "name": "three-live-assets.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/asset_resolver_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/AssetResolverTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/AssetResolverTest.kt"
+        }
+      }
+    },
+    {
       "id": "bundle:three-live-edits.min.js",
       "category": "bundle",
       "name": "three-live-edits.min.js",

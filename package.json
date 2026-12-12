@@ -214,6 +214,11 @@
     },
     "./sandbox-engine.min.js": "./three-live/dist/three-live-sandbox-engine.min.js",
     "./three-live-sandbox.html": "./three-live/dist/three-live-sandbox.html",
+    "./assets": {
+      "types": "./three-live/dist/three-live-assets.d.ts",
+      "import": "./three-live/dist/three-live-assets.js",
+      "require": "./three-live/dist/three-live-assets.cjs"
+    },
     "./edits": {
       "types": "./three-live/dist/three-live-edits.d.ts",
       "import": "./three-live/dist/three-live-edits.js",

@@ -774,6 +774,9 @@ export interface ThreeLiveAttributes {
   onmeshclick?: (e: CustomEvent<HitDetail>) => void;
   'oncamera-change'?: (e: CustomEvent<CameraDetail>) => void;
   'onvariant-applied'?: (e: CustomEvent<{variantName: string | null}>) => void;
+  'onassets-resolved'?: (
+    e: CustomEvent<{resolved: readonly unknown[]; diagnostics: readonly unknown[]}>,
+  ) => void;
   'onar-status'?: (
     e: CustomEvent<{
       status: 'session-started' | 'not-presenting' | 'failed';

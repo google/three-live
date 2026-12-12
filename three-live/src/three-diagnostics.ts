@@ -312,11 +312,11 @@ export const UNSUPPORTED_BROWSER_APIS: Readonly<Record<string, string>> = {
     'Network audio loading is blocked in the offline sandbox; use declarative userData.xr.audioEmitter traits.',
   // Network / file loaders
   GLTFLoader:
-    'External network/file loaders are blocked in the offline sandbox; load .glb files via <three-live src="..."> or build geometry procedurally.',
+    'External network/file loaders are blocked in the offline sandbox; place a placeholder mesh with node.userData.asset = { id: "catalog/item", fit: "contain", anchor: "bottom" } and resolve approved GLBs on the host via three-live/assets (ThreeLiveElement.assetResolver / ThreeLiveSandbox({ assetResolver })) or three-live-cli --asset-dir, load a single GLB via <three-live src="...">, or build geometry procedurally.',
   FBXLoader:
-    'FBXLoader is unavailable in the offline sandbox; convert assets to .glb or author procedurally.',
+    'FBXLoader is unavailable in the offline sandbox; convert assets to .glb and reference them via node.userData.asset = { id } (resolved by host AssetResolver / --asset-dir) or author procedurally.',
   OBJLoader:
-    'OBJLoader is unavailable in the offline sandbox; convert assets to .glb or author procedurally.',
+    'OBJLoader is unavailable in the offline sandbox; convert assets to .glb and reference them via node.userData.asset = { id } (resolved by host AssetResolver / --asset-dir) or author procedurally.',
   RGBELoader:
     'HDRI loading is configured via <three-live environment-image="...">, not inside scene scripts.',
   EXRLoader:

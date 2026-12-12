@@ -60,6 +60,18 @@ import {
   CLIENT_SCRIPTS_DISABLED_ERROR,
   CLIENT_SCRIPTS_DISABLED_TOAST,
 } from './messages';
+import type {
+  AssetAnchorMode,
+  AssetBytesResolver,
+  AssetDiagnosticCode,
+  AssetFitMode,
+  AssetMaterialOverride,
+  AssetPlaceholderSpec,
+  AssetResolutionRecord,
+  AssetResolveDiagnostic,
+  AssetResolveResult,
+  AssetResolverLimits,
+} from './asset-resolver';
 import {
   resolveSandboxLimits,
   type SandboxLimits,
@@ -233,7 +245,54 @@ export interface ScriptExecutionOptions {
   readonly limits?: SandboxLimitsInput | null;
 }
 
-export type {SandboxLimits, SandboxLimitsInput, SandboxLimitsProfile};
+export type {
+  AssetAnchorMode,
+  AssetBytesResolver,
+  AssetDiagnosticCode,
+  AssetFitMode,
+  AssetMaterialOverride,
+  AssetPlaceholderSpec,
+  AssetResolutionRecord,
+  AssetResolveDiagnostic,
+  AssetResolveResult,
+  AssetResolverLimits,
+  SandboxLimits,
+  SandboxLimitsInput,
+  SandboxLimitsProfile,
+};
+
+const resolvedAssetModels = new WeakSet<object>();
+
+function hasAssetPlaceholders(data: GLBData): boolean {
+  const nodes = data?.gltf?.nodes;
+  if (!Array.isArray(nodes)) return false;
+  for (let i = 0; i < nodes.length; i++) {
+    const a = nodes[i]?.extras?.asset;
+    if (a && !Array.isArray(a) && typeof a.id === 'string' && a.id.trim()) return true;
+  }
+  return false;
+}
+
+// tslint:disable-next-line:no-any
+function countGltfSceneStats(gltf: any) {
+  const meshes = Array.isArray(gltf?.meshes) ? gltf.meshes : [];
+  const images = Array.isArray(gltf?.images) ? gltf.images.length : 0;
+  const accessors = Array.isArray(gltf?.accessors) ? gltf.accessors : [];
+  let verts = 0;
+  let indices = 0;
+  for (const m of meshes) {
+    for (const p of m?.primitives ?? []) {
+      const pi = p?.attributes?.POSITION;
+      if (typeof pi === 'number' && accessors[pi]) {
+        verts += Math.max(0, Number(accessors[pi].count) || 0);
+      }
+      if (typeof p?.indices === 'number' && accessors[p.indices]) {
+        indices += Math.max(0, Number(accessors[p.indices].count) || 0);
+      }
+    }
+  }
+  return {meshes: meshes.length, images, verts, indices};
+}
 
 export interface ScriptRunner {
   execute(
@@ -413,6 +472,36 @@ export class ThreeLiveElement extends BaseElement {
   static set sandboxLimits(value: SandboxLimitsInput | null) {
     getSharedRegistry().sandboxLimits =
       value === null ? null : resolveSandboxLimits(value);
+  }
+
+  /**
+   * Page-wide host GLB resolver for `userData.asset = { id }` placeholders.
+   * Requires `three-live/assets` to be loaded. JS-only — deliberately never
+   * exposed as an HTML attribute.
+   */
+  static get assetResolver(): AssetBytesResolver | null {
+    return getSharedRegistry().assetResolver ?? null;
+  }
+
+  static set assetResolver(value: AssetBytesResolver | null) {
+    if (value !== null && typeof value !== 'function') {
+      throw new Error('SecurityError: assetResolver must be a function or null.');
+    }
+    getSharedRegistry().assetResolver = value;
+  }
+
+  /** Page-wide limits for host GLB asset resolution (`null` uses defaults). */
+  static get assetResolverLimits(): AssetResolverLimits | null {
+    return getSharedRegistry().assetResolverLimits ?? null;
+  }
+
+  static set assetResolverLimits(value: AssetResolverLimits | null) {
+    if (value !== null && (typeof value !== 'object' || Array.isArray(value))) {
+      throw new Error(
+        'SecurityError: assetResolverLimits must be an object or null.',
+      );
+    }
+    getSharedRegistry().assetResolverLimits = value;
   }
 
   /**
@@ -641,6 +730,50 @@ export class ThreeLiveElement extends BaseElement {
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   /** Host scene limits to apply when `currentModel` is (re)loaded. */
   private currentModelLimits: HostSceneLimits | undefined = undefined;
+  private _assetResolver?: AssetBytesResolver | null;
+  private _assetResolverLimits?: AssetResolverLimits | null;
+  private _lastAssetResolution: {
+    readonly resolved: readonly AssetResolutionRecord[];
+    readonly diagnostics: readonly AssetResolveDiagnostic[];
+  } | null = null;
+
+  /** Per-element host GLB resolver (`undefined` inherits static `ThreeLiveElement.assetResolver`; `null` disables). */
+  get assetResolver(): AssetBytesResolver | null | undefined {
+    return this._assetResolver;
+  }
+
+  set assetResolver(value: AssetBytesResolver | null | undefined) {
+    if (value !== undefined && value !== null && typeof value !== 'function') {
+      throw new Error('SecurityError: assetResolver must be a function, null, or undefined.');
+    }
+    this._assetResolver = value;
+  }
+
+  /** Per-element limits for host GLB asset resolution. */
+  get assetResolverLimits(): AssetResolverLimits | null | undefined {
+    return this._assetResolverLimits;
+  }
+
+  set assetResolverLimits(value: AssetResolverLimits | null | undefined) {
+    if (
+      value !== undefined &&
+      value !== null &&
+      (typeof value !== 'object' || Array.isArray(value))
+    ) {
+      throw new Error(
+        'SecurityError: assetResolverLimits must be an object, null, or undefined.',
+      );
+    }
+    this._assetResolverLimits = value;
+  }
+
+  /** Summary from the most recent `userData.asset` placeholder resolution, or `null`. */
+  get lastAssetResolution(): {
+    readonly resolved: readonly AssetResolutionRecord[];
+    readonly diagnostics: readonly AssetResolveDiagnostic[];
+  } | null {
+    return this._lastAssetResolution;
+  }
   private isModelLoaded = false;
   private isRevealed = false;
   private isConnectedEl = false;
@@ -1937,7 +2070,7 @@ export class ThreeLiveElement extends BaseElement {
   public loadModel(
     model: GLBData | ArrayBuffer | ArrayBufferView | string,
   ): Promise<void> {
-    return this.loadModelWithLimits(model);
+    return this.loadModelWithLimits(model).then(() => undefined);
   }
 
   /**
@@ -1948,7 +2081,7 @@ export class ThreeLiveElement extends BaseElement {
     model: GLBData | ArrayBuffer | ArrayBufferView | string,
     limits?: HostSceneLimits,
     current = this.beginLoad(),
-  ): Promise<void> {
+  ): Promise<GLBData | undefined> {
     return this.trackLoad(this.loadModelInto(model, limits, current));
   }
 
@@ -2031,12 +2164,12 @@ export class ThreeLiveElement extends BaseElement {
     model: GLBData | ArrayBuffer | ArrayBufferView | string,
     limits: HostSceneLimits | undefined,
     current: AbortController,
-  ): Promise<void> {
+  ): Promise<GLBData | undefined> {
     current.signal.throwIfAborted();
     if (!this.viewer) {
       this.currentModel = model;
       this.currentModelLimits = limits;
-      return;
+      return undefined;
     }
     try {
       let resolvedModel: GLBData | ArrayBuffer | ArrayBufferView;
@@ -2083,10 +2216,97 @@ export class ThreeLiveElement extends BaseElement {
         resolvedModel = model;
       }
       current.signal.throwIfAborted();
-      const glbData = toGLBData(resolvedModel);
-      await this.viewer.loadGLBData(glbData, limits);
+      let glbData = toGLBData(resolvedModel);
+      let effectiveLimits = limits;
+      const reg = getSharedRegistry();
+      const resolver =
+        this._assetResolver !== undefined
+          ? this._assetResolver
+          : (reg.assetResolver ?? null);
+      let assetSummary: {
+        resolved: readonly AssetResolutionRecord[];
+        diagnostics: readonly AssetResolveDiagnostic[];
+      } | null = null;
+      if (
+        resolver &&
+        !resolvedAssetModels.has(glbData) &&
+        hasAssetPlaceholders(glbData)
+      ) {
+        const resolveFn = reg.assetResolveGlb;
+        if (!resolveFn) {
+          throw new Error(
+            'AssetResolver runtime not loaded; import "three-live/assets".',
+          );
+        }
+        const before = limits ? countGltfSceneStats(glbData.gltf) : null;
+        if (
+          before &&
+          limits &&
+          (before.meshes > limits.maxMeshes ||
+            before.images > limits.maxTextures ||
+            before.verts > limits.maxVertices ||
+            before.indices > limits.maxIndices)
+        ) {
+          throw new Error('Scene exceeds host sandbox limits before asset resolution.');
+        }
+        const aLimits =
+          this._assetResolverLimits !== undefined
+            ? this._assetResolverLimits
+            : reg.assetResolverLimits;
+        const lSig = aLimits?.signal;
+        const linkAc = lSig ? new AbortController() : null;
+        const fwdC = () => linkAc?.abort(current.signal.reason);
+        const fwdL = () => linkAc?.abort(lSig?.reason);
+        if (linkAc && lSig) {
+          if (current.signal.aborted) fwdC();
+          else current.signal.addEventListener('abort', fwdC, {once: true});
+          if (lSig.aborted) fwdL();
+          else lSig.addEventListener('abort', fwdL, {once: true});
+        }
+        let assetRes: AssetResolveResult;
+        try {
+          assetRes = await resolveFn(glbData, resolver, {
+            ...(aLimits ?? undefined),
+            skipPackGlb: true,
+            signal: linkAc?.signal ?? current.signal,
+          });
+        } finally {
+          if (linkAc && lSig) {
+            current.signal.removeEventListener('abort', fwdC);
+            lSig.removeEventListener('abort', fwdL);
+          }
+        }
+        current.signal.throwIfAborted();
+        glbData = assetRes.model;
+        resolvedAssetModels.add(glbData);
+        assetSummary = {
+          resolved: assetRes.resolved,
+          diagnostics: assetRes.diagnostics,
+        };
+        if (before && limits) {
+          const after = countGltfSceneStats(glbData.gltf);
+          const cap = (d: number, m: number) => Math.min(m, Math.max(0, d));
+          effectiveLimits = {
+            maxMeshes: limits.maxMeshes + cap(after.meshes - before.meshes, 4096),
+            maxTextures: limits.maxTextures + cap(after.images - before.images, 512),
+            maxVertices: limits.maxVertices + cap(after.verts - before.verts, 4_000_000),
+            maxIndices: limits.maxIndices + cap(after.indices - before.indices, 12_000_000),
+          };
+        }
+      }
+      if (!this.viewer) return glbData;
+      await this.viewer.loadGLBData(glbData, effectiveLimits);
+      current.signal.throwIfAborted();
       this.currentModel = glbData;
-      this.currentModelLimits = limits;
+      this.currentModelLimits = effectiveLimits;
+      if (assetSummary) {
+        this._lastAssetResolution = assetSummary;
+        this.fireEvent('assets-resolved', assetSummary);
+      } else if (!resolvedAssetModels.has(glbData)) {
+        this._lastAssetResolution = null;
+      }
+      current.signal.throwIfAborted();
+      if (!this.viewer) return glbData;
       // Keep the poster up until embedded textures have decoded and uploaded,
       // so the first visible frame is never the flat untextured base color.
       await this.viewer.whenTexturesReady?.();
@@ -2121,8 +2341,10 @@ export class ThreeLiveElement extends BaseElement {
         model: glbData,
         source: typeof model === 'string' ? 'src' : 'model',
       });
+      return glbData;
     } catch (err: any) {
       if (!current.signal.aborted) {
+        this._lastAssetResolution = null;
         this.emitError(err, 'load');
       }
       throw err;
@@ -3380,7 +3602,7 @@ export class ThreeLiveElement extends BaseElement {
         const callbacks: ScriptExecutionCallbacks = {
           onModelReady: (model) => {
             this.loadModelWithLimits(model, hostLimits, current).then(
-              () => resolve(model),
+              (loaded) => resolve(loaded ?? model),
               reject,
             );
           },
