@@ -16,7 +16,27 @@
  * stock `GLTFLoader`.
  */
 
-import * as THREE from 'three';
+import type * as THREE from 'three';
+import {
+  ClampToEdgeWrapping as _T_ClampToEdgeWrapping,
+  DataTexture as _T_DataTexture,
+  LinearFilter as _T_LinearFilter,
+  LinearMipmapLinearFilter as _T_LinearMipmapLinearFilter,
+  MirroredRepeatWrapping as _T_MirroredRepeatWrapping,
+  RGBAFormat as _T_RGBAFormat,
+  RepeatWrapping as _T_RepeatWrapping,
+  UnsignedByteType as _T_UnsignedByteType,
+} from 'three';
+const THREE = {
+  ClampToEdgeWrapping: _T_ClampToEdgeWrapping,
+  DataTexture: _T_DataTexture,
+  LinearFilter: _T_LinearFilter,
+  LinearMipmapLinearFilter: _T_LinearMipmapLinearFilter,
+  MirroredRepeatWrapping: _T_MirroredRepeatWrapping,
+  RGBAFormat: _T_RGBAFormat,
+  RepeatWrapping: _T_RepeatWrapping,
+  UnsignedByteType: _T_UnsignedByteType,
+};
 import type {GLTF, GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {type GLBData, packGLBDataToArrayBuffer} from './glb-utils';
 

@@ -21,7 +21,21 @@
  * instantiates `WebGPURenderer` (with automatic WebGL2 fallback).
  */
 
-import * as THREE from 'three';
+import type * as THREE from 'three';
+import {
+  Color as _T_Color,
+  NoToneMapping as _T_NoToneMapping,
+  PCFSoftShadowMap as _T_PCFSoftShadowMap,
+  SRGBColorSpace as _T_SRGBColorSpace,
+  WebGLRenderer as _T_WebGLRenderer,
+} from 'three';
+const THREE = {
+  Color: _T_Color,
+  NoToneMapping: _T_NoToneMapping,
+  PCFSoftShadowMap: _T_PCFSoftShadowMap,
+  SRGBColorSpace: _T_SRGBColorSpace,
+  WebGLRenderer: _T_WebGLRenderer,
+};
 
 export interface ThreeRendererBackendHandle {
   // tslint:disable-next-line:no-any
