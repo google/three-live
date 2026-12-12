@@ -2158,31 +2158,27 @@ export class ThreeJsView implements WebSceneRenderer {
           this.daylightSkyDome.position.copy(renderCam.position);
         }
         this.renderer.render(this.scene, renderCam);
-        if (!this.isWebGPURenderer || (this.contactShadow as {supportsWebGPU?: boolean}).supportsWebGPU) {
-          this.contactShadow.render(
-            this.renderer,
-            renderCam,
-            this.scene,
-            this.modelRoot,
-            this.bounds,
-            this.meshObjects.length > 0,
-            Boolean(xrOverride?.isAR),
-            Boolean(this.mixer && this.playingAnimation),
-          );
-        }
-        if (!this.isWebGPURenderer || (this.postProcessing as {supportsWebGPU?: boolean}).supportsWebGPU) {
-          this.postProcessing.renderOutlines(
-            this,
-            this.renderer,
-            renderCam,
-            vpW,
-            vpH,
-            (entry) =>
-              (entry.object3d ??
-                this.syntheticMeshMap.get(entry)?.obj) as THREE.Mesh | undefined,
-            this.clippingActive ? [this.clippingPlane] : null,
-          );
-        }
+        this.contactShadow.render(
+          this.renderer,
+          renderCam,
+          this.scene,
+          this.modelRoot,
+          this.bounds,
+          this.meshObjects.length > 0,
+          Boolean(xrOverride?.isAR),
+          Boolean(this.mixer && this.playingAnimation),
+        );
+        this.postProcessing.renderOutlines(
+          this,
+          this.renderer,
+          renderCam,
+          vpW,
+          vpH,
+          (entry) =>
+            (entry.object3d ??
+              this.syntheticMeshMap.get(entry)?.obj) as THREE.Mesh | undefined,
+          this.clippingActive ? [this.clippingPlane] : null,
+        );
       } finally {
         if (xrOverride) {
           this.renderer.autoClear = prevAutoClear;
@@ -2233,15 +2229,13 @@ export class ThreeJsView implements WebSceneRenderer {
         (this.gl as WebGL2RenderingContext | null)?.drawingBufferHeight ||
         this.canvas?.height ||
         vpH;
-      if (!this.isWebGPURenderer || (this.postProcessing as {supportsWebGPU?: boolean}).supportsWebGPU) {
-        this.postProcessing.renderBloom(
-          this,
-          this.renderer,
-          bloomW,
-          bloomH,
-          Boolean(xrOverride || this.xrSessionActive || this.stereoSBS),
-        );
-      }
+      this.postProcessing.renderBloom(
+        this,
+        this.renderer,
+        bloomW,
+        bloomH,
+        Boolean(xrOverride || this.xrSessionActive || this.stereoSBS),
+      );
     }
   }
 

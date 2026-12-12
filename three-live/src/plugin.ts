@@ -437,7 +437,91 @@ export interface SharedThreeLiveRegistry {
    * by `three-live-tsl` (`B3`).
    */
   tslUsdzSerializer?: TslUsdzSerializer;
+  /**
+   * Optional `three/tsl` `NodeMaterial` shader provider installed by
+   * `three-live/webgpu` for WebGPURenderer-native contact shadows, outlines,
+   * and transparent-safe Dual-Kawase bloom.
+   */
+  webgpuNodeShaderProvider?: WebGPUNodeShaderProvider;
+  /**
+   * Optional `extras.tsl` -> native `three/tsl` `MeshStandardNodeMaterial`
+   * hydrator installed by `three-live/webgpu`.
+   */
+  tslWebGPUHydrator?: TslWebGPUHydrator;
 }
+
+/** WebGPURenderer TSL `NodeMaterial` bundle for `StudioContactShadow`. */
+export interface WebGPUContactShadowMaterials {
+  depthMat: unknown;
+  blurMatsH: readonly unknown[];
+  blurMatsV: readonly unknown[];
+  catcherMat: unknown;
+  setBlurStep(passIndex: number, step: number): void;
+  setCatcherOpacity(opacity: number): void;
+  dispose(): void;
+}
+
+/** WebGPURenderer TSL `NodeMaterial` handle for a single outline shell. */
+export interface WebGPUOutlineMaterialHandle {
+  material: unknown;
+  setParams(
+    vpW: number,
+    vpH: number,
+    thickness: number,
+    r: number,
+    g: number,
+    b: number,
+  ): void;
+}
+
+/** WebGPURenderer TSL `NodeMaterial` bundle for 3-mip Dual-Kawase bloom. */
+export interface WebGPUBloomMaterials {
+  downMats: readonly unknown[];
+  upMats: readonly unknown[];
+  setDownParams(mipIndex: number, tx: number, ty: number, threshold: number): void;
+  setUpParams(
+    passIndex: number,
+    tx: number,
+    ty: number,
+    radius: number,
+    strength: number,
+  ): void;
+  dispose(): void;
+}
+
+/** Provider installed by `three-live/webgpu` supplying TSL `NodeMaterial`s. */
+export interface WebGPUNodeShaderProvider {
+  createContactShadowMaterials(
+    rtATexture: unknown,
+    rtBTexture: unknown,
+    initialOpacity: number,
+  ): WebGPUContactShadowMaterials;
+  createOutlineMaterial(
+    vpW: number,
+    vpH: number,
+    thickness: number,
+  ): WebGPUOutlineMaterialHandle;
+  createBloomMaterials(
+    sceneTex: unknown,
+    mipTextures: readonly unknown[],
+    width: number,
+    height: number,
+  ): WebGPUBloomMaterials;
+}
+
+/** Hydrated native `three/tsl` `MeshStandardNodeMaterial` with live uniforms. */
+export interface HydratedWebGPUTslMaterial {
+  material: unknown;
+  setUniform(slot: number, vec4: readonly [number, number, number, number]): void;
+  setTime(elapsedSec: number): void;
+}
+
+/** Optional `extras.tsl` -> `MeshStandardNodeMaterial` hydrator for WebGPU. */
+export type TslWebGPUHydrator = (
+  sourceMat: unknown,
+  graph: unknown,
+  elapsedSec: number,
+) => HydratedWebGPUTslMaterial | null;
 
 /** Compiled WebGPU WGSL shaders for a validated `extras.tsl` graph. */
 export interface CompiledTslWgsl {

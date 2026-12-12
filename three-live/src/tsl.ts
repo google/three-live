@@ -27,7 +27,9 @@ import {
   getSharedRegistry,
   registerPlugin,
   registerWorkerExtensionInstaller,
+  type HydratedWebGPUTslMaterial,
   type ThreeLivePlugin,
+  type TslWebGPUHydrator,
 } from './plugin';
 import {installTslExtension, type TSLNodeLike} from './tsl/author';
 import {patchThreeMaterialShaderWithTsl} from './tsl/glsl';
@@ -45,6 +47,7 @@ interface TslMaterialRuntime {
   graph: ValidatedTslGraph;
   paramsArray: Float32Array;
   timeUniform: {value: number};
+  webgpuHandle?: HydratedWebGPUTslMaterial;
 }
 
 interface TslViewerState {
@@ -59,13 +62,15 @@ function attachTslToThreeMaterial(
   // tslint:disable-next-line:no-any Dynamic Three.js material across realms
   mat: any,
   state: TslViewerState,
-): void {
-  if (!mat || typeof mat !== 'object') return;
+  webgpuHydrator?: TslWebGPUHydrator,
+  // tslint:disable-next-line:no-any Returns replacement material (WebGPU) or original
+): any {
+  if (!mat || typeof mat !== 'object') return mat;
   const rawTsl = mat.userData?.[TSL_EXTRAS_KEY];
-  if (!rawTsl || mat.userData?.__tlTslPatched) return;
+  if (!rawTsl || mat.userData?.__tlTslPatched) return mat;
 
   const validated = validateTslGraph(rawTsl);
-  if (!validated.ok) return;
+  if (!validated.ok) return mat;
   const graph = validated.graph;
 
   const paramsArray = new Float32Array(MAX_TSL_UNIFORMS * 4);
@@ -76,6 +81,26 @@ function attachTslToThreeMaterial(
     paramsArray[u.slot * 4 + 3] = u.defaultVec4[3];
   }
   const timeUniform = {value: state.elapsedSec};
+
+  // Native `three/tsl` `MeshStandardNodeMaterial` path on `WebGPURenderer`.
+  if (webgpuHydrator) {
+    const hydrated = webgpuHydrator(mat, graph, state.elapsedSec);
+    if (hydrated && hydrated.material) {
+      mat.userData.__tlTslPatched = true;
+      state.materials.push({
+        matName: typeof mat.name === 'string' ? mat.name : '',
+        graph,
+        paramsArray,
+        timeUniform,
+        webgpuHandle: hydrated,
+      });
+      if (graph.usesTime) {
+        state.hasAnimated = true;
+      }
+      return hydrated.material;
+    }
+  }
+
   const paramsUniform = {value: paramsArray};
 
   if (graph.outputs.opacity !== undefined) {
@@ -107,6 +132,7 @@ function attachTslToThreeMaterial(
   if (graph.usesTime) {
     state.hasAnimated = true;
   }
+  return mat;
 }
 
 /**
@@ -144,19 +170,32 @@ export const tslPlugin: ThreeLivePlugin & {
       hasAnimated: false,
       elapsedSec: 0,
     };
-    const seenMats = new Set<unknown>();
-    const visitMat = (mat: unknown) => {
-      if (!mat || seenMats.has(mat)) return;
-      seenMats.add(mat);
-      attachTslToThreeMaterial(mat, state);
+    const webgpuHydrator = viewer.isWebGPURenderer
+      ? getSharedRegistry().tslWebGPUHydrator
+      : undefined;
+    // Maps original material -> replacement material (dedupes shared materials).
+    const replacedMats = new Map<unknown, unknown>();
+    const visitMat = (mat: unknown): unknown => {
+      if (!mat) return mat;
+      if (replacedMats.has(mat)) return replacedMats.get(mat);
+      const next = attachTslToThreeMaterial(mat, state, webgpuHydrator);
+      replacedMats.set(mat, next);
+      return next;
     };
     const meshes = Array.isArray(viewer.meshes) ? viewer.meshes : [];
     for (const entry of meshes) {
-      const m = entry?.object3d?.material;
+      const obj = entry?.object3d;
+      if (!obj) continue;
+      const m = obj.material;
       if (Array.isArray(m)) {
-        for (const sub of m) visitMat(sub);
-      } else {
-        visitMat(m);
+        for (let i = 0; i < m.length; i++) {
+          m[i] = visitMat(m[i]);
+        }
+      } else if (m) {
+        const next = visitMat(m);
+        if (next !== m) {
+          obj.material = next;
+        }
       }
     }
     if (state.materials.length > 0) {
@@ -175,6 +214,7 @@ export const tslPlugin: ThreeLivePlugin & {
     state.elapsedSec += step;
     for (const m of state.materials) {
       m.timeUniform.value = state.elapsedSec;
+      m.webgpuHandle?.setTime(state.elapsedSec);
     }
   },
   // tslint:disable-next-line:no-any Dynamic viewer instance
@@ -206,6 +246,7 @@ export const tslPlugin: ThreeLivePlugin & {
       m.paramsArray[u.slot * 4 + 1] = packed[1];
       m.paramsArray[u.slot * 4 + 2] = packed[2];
       m.paramsArray[u.slot * 4 + 3] = packed[3];
+      m.webgpuHandle?.setUniform(u.slot, packed);
       updated = true;
     }
     if (updated) {
