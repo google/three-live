@@ -7293,6 +7293,101 @@ fn test_n2_domain_fixtures_compile_and_render() {
 }
 
 #[test]
+fn test_n11_domain_fixtures_compile_and_render() {
+    // Rust/CLI parity for the Phase N11 fixtures (Web: domain_fixtures_n11_test.ts,
+    // iOS: DomainFixturesN11ParityTests.swift, Android: DomainFixturesN11ParityTest.kt).
+    let fixtures: [(&str, &str, three_live_compiler::RenderViewMode, &[&str]); 8] = [
+        (
+            "M2",
+            include_str!("../../evals/fixtures/m2_crank_slider.js"),
+            three_live_compiler::RenderViewMode::Front,
+            &["M2_PistonSlider", "M2_ConnectingRod", "M2_CrankArm", "M2_RailPost_0"],
+        ),
+        (
+            "I1",
+            include_str!("../../evals/fixtures/i1_pump_skid.js"),
+            three_live_compiler::RenderViewMode::Front,
+            &["I1_SuctionLine", "I1_ReturnLine", "I1_IsolationValve_Lever", "KHR_interactivity"],
+        ),
+        (
+            "I2",
+            include_str!("../../evals/fixtures/i2_conveyor_cell.js"),
+            three_live_compiler::RenderViewMode::Top,
+            &["I2_MainConveyor", "I2_GuardGate", "urdf-6dof-arm", "KHR_interactivity"],
+        ),
+        (
+            "S1",
+            include_str!("../../evals/fixtures/s1_protein_ligand.js"),
+            three_live_compiler::RenderViewMode::Front,
+            &["S1_ProteinRibbon", "S1_CalphaTrace", "HETATM"],
+        ),
+        (
+            "S2",
+            include_str!("../../evals/fixtures/s2_scalar_vector_field.js"),
+            three_live_compiler::RenderViewMode::Front,
+            &["S2_ScalarIsosurface", "S2_Streamlines", "S2_ColormapLegend"],
+        ),
+        (
+            "E1",
+            include_str!("../../evals/fixtures/e1_pcb_enclosure.js"),
+            three_live_compiler::RenderViewMode::Top,
+            &["E1_EnclosureLid", "E1_Header_J1", "tscircuit-mcu-board", "B.Cu"],
+        ),
+        (
+            "E2",
+            include_str!("../../evals/fixtures/e2_breadboard_circuit.js"),
+            three_live_compiler::RenderViewMode::Top,
+            &["E2_TimerIC_U1", "E2_LED_D1", "E2_Jumper_RESET", "NE555"],
+        ),
+        (
+            "N2",
+            include_str!("../../evals/fixtures/n2_bathroom_dressing.js"),
+            three_live_compiler::RenderViewMode::Top,
+            &[
+                "N2_WalkInShower_door",
+                "N2_Toilet_lid",
+                "KHR_materials_variants",
+                "KHR_lights_punctual",
+            ],
+        ),
+    ];
+
+    for (id, script, view, expected_tokens) in fixtures {
+        let glb = transcode_three_to_glb(script)
+            .unwrap_or_else(|e| panic!("fixture {id} GLB export failed: {e}"));
+        assert!(glb.len() > 2000 && &glb[0..4] == b"glTF", "fixture {id} invalid GLB");
+        let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+        let json_str = std::str::from_utf8(&glb[20..20 + json_len]).expect("valid glTF JSON");
+        for tok in expected_tokens {
+            assert!(
+                json_str.contains(tok),
+                "fixture {id} compiled GLB missing expected token '{tok}'"
+            );
+        }
+
+        let usdz = three_live_compiler::transcode_three_to_usdz(script)
+            .unwrap_or_else(|e| panic!("fixture {id} USDZ export failed: {e}"));
+        assert!(usdz.len() > 2000 && &usdz[0..2] == b"PK", "fixture {id} invalid USDZ");
+
+        let (scene_opt, diags) = three_live_compiler::validate_scene_source(script, id);
+        let errors: Vec<_> = diags.iter().filter(|d| d.severity == "error").collect();
+        assert!(errors.is_empty(), "fixture {id} compiler errors: {:?}", errors);
+        let scene = scene_opt.unwrap_or_else(|| panic!("fixture {id} should produce a scene"));
+        let opts = three_live_compiler::RenderOptions {
+            width: 128,
+            height: 128,
+            view,
+            show_grid: false,
+            show_annotations: false,
+            label_override: None,
+        };
+        let (w, h, rgba) = three_live_compiler::render_scene_rgba(&scene, &opts);
+        assert_eq!((w, h), (128, 128));
+        assert_eq!(rgba.len(), 128 * 128 * 4);
+    }
+}
+
+#[test]
 fn test_n3_frames_attach_and_snap_socket() {
     let script = r#"
         const mat = new THREE.MeshStandardMaterial({ color: 0x94a3b8 });

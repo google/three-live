@@ -2169,11 +2169,14 @@ function serializeScene(
 
   const gltfAnimations: any[] = [];
   if (typeof animateFn === 'function' && nodeObjects.length > 0) {
+    // Explicit options win; otherwise honor per-scene `scene.userData.animationDuration`
+    // (seconds) and `scene.userData.animationFps` authored next to `animate(t)`.
+    const sceneUd = (scene as any).userData ?? {};
     const duration = Math.max(
       0.01,
-      Math.min(60.0, finUsd(options?.duration, 4.0)),
+      Math.min(60.0, finUsd(options?.duration ?? sceneUd.animationDuration, 4.0)),
     );
-    const fps = Math.max(1, Math.min(120, finUsd(options?.fps, 15)));
+    const fps = Math.max(1, Math.min(120, finUsd(options?.fps ?? sceneUd.animationFps, 15)));
     const numSteps = Math.max(2, Math.round(duration * fps) + 1);
     const times = new Float32Array(numSteps);
 

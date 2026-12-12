@@ -182,16 +182,22 @@ Internal CI gzip ceilings are enforced in `scripts/build.js` (`reportSizes()`) a
             multi-floor `floors: [...]` buttons wired to `KHR_interactivity`),
             `RailingGeometry`, `ColumnGeometry`, `ArchwayGeometry`,
             `codeStairSpec(rise)`.
-        -   `THREE.Industrial` (10): `PipeRunGeometry` (3D `waypoints` + bent
-            elbows + flanges), `PipeFittingGeometry` (`elbow90`, `elbow45`,
-            `tee`, `cross`, `reducer`, `eccentric-reducer`, `cap`),
-            `ValveGeometry` (`ball`, `gate`, `globe`, `butterfly`, `check`,
-            `pneumatic-control`), `CentrifugalPumpGeometry`,
-            `PalletRackGeometry`, `ConveyorGeometry` (flat or inclined + side
-            guides), `IndustrialLadderGeometry`, `CatwalkPlatformGeometry`,
-            `SafetyBarrierGeometry`, `StorageTankGeometry` (`vertical-legs`,
-            `horizontal-saddle`, `skirt`, `flat-api650`),
-            `nominalPipeSpec('DN100')`.
+        -   `THREE.Industrial` (10): `PipeRunGeometry` (`size: 'DN50'`, 3D
+            `waypoints` + bent elbows + flanges; frames `inlet`/`outlet`),
+            `PipeFittingGeometry` (`elbow-90`, `elbow-45`, `tee`, `cross`,
+            `reducer`, `eccentric-reducer`, `cap`), `ValveGeometry`
+            (`gate-handwheel`, `ball-lever`, `butterfly`, `pneumatic-control`,
+            `check`; frames `inlet`/`outlet`/`actuator`),
+            `CentrifugalPumpGeometry` (`suctionSize`, `dischargeSize`; frames
+            `suction` (-X) / `discharge` (+Y) / `base`), `PalletRackGeometry`,
+            `ConveyorGeometry` (`roller` | `belt`, flat or inclined, side guides;
+            `height` = conveying surface), `IndustrialLadderGeometry`,
+            `CatwalkPlatformGeometry`, `SafetyBarrierGeometry`,
+            `StorageTankGeometry` (`vertical-dished`, `horizontal-saddle`,
+            `cone-hopper`, `flat-api650`; frames `base` + vertical-tank
+            `outlet`/`inlet`, `nozzles: true` adds flanged process nozzles),
+            `nominalPipeSpec('DN100')`. Route pipes between frames with
+            `THREE.Frames.getFrames` / `THREE.Frames.attach`.
         -   `THREE.Science` (14): `MoleculeGeometry` (44 IUPAC elements, presets
             incl. `water`, `methane`, `benzene`, `cyclohexane`, `caffeine`,
             `co2`, `nh3`, `ethanol`), `RibbonGeometry` (continuous Richardson

@@ -198,6 +198,10 @@ export interface StorageTankOptions {
   legCount?: number;
   hopperHeight?: number;
   manway?: boolean;
+  /** Adds flanged process nozzles (low `outlet`, high `inlet`) on the +X shell side of vertical tanks. */
+  nozzles?: boolean;
+  /** Nominal size of the process nozzles (default `'DN50'`). */
+  nozzleSize?: string;
   radialSegments?: number;
   origin?: 'floor' | 'center';
 }
@@ -1837,7 +1841,8 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
       );
 
       const merged = mergeRaw(parts);
-      if (origin === 'center') xformRaw(merged, 0, -yDisEnd * 0.5, 0);
+      const yOff = origin === 'center' ? -yDisEnd * 0.5 : 0;
+      if (origin === 'center') xformRaw(merged, 0, yOff, 0);
 
       applyBuffers(this, merged, 'CentrifugalPumpGeometry', {
         suctionSize: sucSpec.name,
@@ -1846,6 +1851,12 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
         skidLength: skidL,
         skidWidth: skidW,
       });
+      // Author-time nozzle flange faces (outward normals) and skid base for `THREE.Frames.attach`.
+      this.userData.frames = {
+        suction: {position: [xSucEnd, shaftY + yOff, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+        discharge: {position: [xPump, yDisEnd + yOff, zDis], normal: [0, 1, 0], up: [1, 0, 0]},
+        base: {position: [0, yOff, 0], normal: [0, -1, 0], up: [1, 0, 0]},
+      };
     }
   }
 
@@ -2410,6 +2421,8 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
       const origin = options.origin ?? 'floor';
       const headH = r * 0.42;
       const headSteps = 8;
+      const nozSpec = nominalPipeSpec(options.nozzleSize ?? 'DN50');
+      let sideFrames: Record<string, unknown> | null = null;
 
       const parts: RawBufs[] = [];
       let totalH = 0;
@@ -2569,10 +2582,41 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
         } else {
           totalH = yShell1 + headH;
         }
+
+        // Process nozzles on +X shell side: low outlet + high inlet (frames always authored).
+        const nozR = nozSpec.outerDiameter * 0.5;
+        const nozLen = options.nozzles ? Math.max(0.08, r * 0.25) : 0;
+        const yOut = yShell0 + Math.max(nozR * 2, shellH * 0.12);
+        const yIn = yShell1 - Math.max(nozR * 2, shellH * 0.12);
+        if (options.nozzles) {
+          for (const ny of [yOut, yIn]) {
+            parts.push(
+              buildCylBetween(r * 0.9, ny, 0, r + nozLen, ny, 0, nozR, 16),
+              buildFlangeCollar(
+                r + nozLen - nozSpec.flangeThickness * 0.5 - 2e-4,
+                ny,
+                0,
+                -1,
+                0,
+                0,
+                Math.max(nozR * 1.4, nozSpec.flangeDiameter * 0.5),
+                nozSpec.flangeThickness,
+                nozR * 1.14,
+                nozSpec.flangeThickness * 0.5,
+                16,
+              ),
+            );
+          }
+        }
+        sideFrames = {
+          outlet: {position: [r + nozLen, yOut, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          inlet: {position: [r + nozLen, yIn, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+        };
       }
 
       const merged = mergeRaw(parts);
-      if (origin === 'center') xformRaw(merged, 0, -totalH * 0.5, 0);
+      const yOff = origin === 'center' ? -totalH * 0.5 : 0;
+      if (origin === 'center') xformRaw(merged, 0, yOff, 0);
 
       applyBuffers(this, merged, 'StorageTankGeometry', {
         kind,
@@ -2580,6 +2624,16 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
         shellHeight: shellH,
         totalHeight: totalH,
       });
+      const frames: Record<string, {position: number[]; normal: number[]; up: number[]}> = {
+        base: {position: [0, yOff, 0], normal: [0, -1, 0], up: [1, 0, 0]},
+      };
+      if (sideFrames) {
+        for (const key of Object.keys(sideFrames)) {
+          const f = sideFrames[key] as {position: number[]; normal: number[]; up: number[]};
+          frames[key] = {position: [f.position[0], f.position[1] + yOff, f.position[2]], normal: f.normal, up: f.up};
+        }
+      }
+      this.userData.frames = frames;
     }
   }
 
