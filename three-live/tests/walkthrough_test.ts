@@ -25,6 +25,7 @@ import {
   type WalkthroughHostElement,
   walkthroughPlugin,
 } from '../src/walkthrough';
+import {walkthroughLookSign} from '../src/plugins/walkthrough';
 
 installArchitectureKit(THREE);
 registerPlugin(interactivityPlugin);
@@ -1178,6 +1179,44 @@ check(
     if (origDoc === undefined) delete (globalThis as any).document;
     else (globalThis as any).document = origDoc;
   }
+}
+
+
+// ── house_model handoff: EXT_mesh_gpu_instancing collision + drag-look signs ──
+{
+  // An instanced street/sidewalk: one 4×0.2×4 slab geometry, 3 instances laid
+  // out along +X. Only the per-instance matrices place the slabs.
+  const slab = new THREE.BoxGeometry(4, 0.2, 4);
+  const base = makeGpuMesh('Instanced_Street', slab);
+  const inst = new Float32Array(3 * 16);
+  for (let i = 0; i < 3; i++) {
+    inst.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, i * 4 + 20, 0, 0, 1], i * 16);
+  }
+  const instancedMesh = {
+    ...base,
+    object3d: {isInstancedMesh: true, count: 3, instanceMatrix: {array: inst}},
+  };
+  const down: [number, number, number] = [0, -1, 0];
+  const hit = raycastWalkthroughScene([instancedMesh], [28, 5, 0], down, 50, 'walkable');
+  check(
+    hit !== null && Math.abs(hit.point[1] - 0.1) < 1e-4 && hit.instanceId === 2,
+    `walkable ray hits the 3rd EXT_mesh_gpu_instancing instance (got ${JSON.stringify(hit && {y: hit.point[1], id: hit.instanceId})})`,
+  );
+  const miss = raycastWalkthroughScene([instancedMesh], [0, 5, 0], down, 50, 'walkable');
+  check(miss === null, 'no phantom hit at the un-instanced parent origin');
+  const limited = {
+    ...instancedMesh,
+    object3d: {isInstancedMesh: true, count: 1, instanceMatrix: {array: inst}},
+  };
+  check(
+    raycastWalkthroughScene([limited], [28, 5, 0], down, 50, 'walkable') === null,
+    'InstancedMesh.count limits which instances collide',
+  );
+
+  check(walkthroughLookSign(true) === -1, 'Pointer Lock mouse-look stays FPS-style');
+  check(walkthroughLookSign(false) === 1, 'click/touch drag defaults to grab-the-world');
+  check(walkthroughLookSign(false, 'fps') === -1, 'drag-look="fps" opts drag into FPS signs');
+  check(walkthroughLookSign(false, 'grab') === 1, 'drag-look="grab" keeps grab-drag');
 }
 
 console.log(`\n🏆 walkthrough_test: ${passed} assertions passed.`);

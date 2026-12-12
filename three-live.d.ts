@@ -721,6 +721,8 @@ export interface ThreeLiveAttributes {
   renderer?: 'auto' | 'webgpu' | 'webgl2' | string;
   /** `three-live-studio` / `shadowMapsPlugin`: multi-light depth shadow maps (`'auto'`, `'pcf'`, `'pcss'`, or `'off'`). */
   'shadow-maps'?: ShadowMapsMode | string;
+  /** Directional shadow-map resolution (`512`–`4096`, or `'auto'`: 1024, or 2048 for scenes larger than 8 m radius). */
+  'shadow-map-size'?: number | 'auto' | string;
   /** `three-live-lighting` / `lightingPlugin`: ambient occlusion mode (`'off'`, `'gtao'`, `'bake'`, or `'auto'`). */
   'ambient-occlusion'?: AmbientOcclusionMode | string;
   /** `three-live-pathtracer`: progressive path tracing mode (`'off' | 'idle' | 'always'`, default `'off'`). */

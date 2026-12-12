@@ -8,6 +8,7 @@ import * as assert from 'assert';
 import {
   LayersController,
   layersPlugin,
+  parseLayersUiOptions,
   resolveMeshLayerName,
   type LayersHostElement,
 } from '../src/plugins/layers';
@@ -286,6 +287,21 @@ function makeHouseFixture(container: unknown) {
 
   layersPlugin.onElementDisconnected?.(host);
   sectionPlugin.onElementDisconnected?.(host);
+}
+
+{
+  const d = parseLayersUiOptions('');
+  assert.deepStrictEqual(d, {position: 'top-left', collapsed: false});
+  assert.deepStrictEqual(parseLayersUiOptions('true'), {position: 'top-left', collapsed: false});
+  assert.deepStrictEqual(parseLayersUiOptions('top-right collapsed'), {
+    position: 'top-right',
+    collapsed: true,
+  });
+  assert.deepStrictEqual(parseLayersUiOptions('Bottom-Left'), {
+    position: 'bottom-left',
+    collapsed: false,
+  });
+  console.log('   ✅ layers-ui position / collapsed tokens parse');
 }
 
 console.log('✅ All layers & section plugin tests passed!');

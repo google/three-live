@@ -111,8 +111,8 @@ impl From<CliLimitsProfile> for three_live_compiler::LimitsProfile {
 /// `THREE_LIVE_LIMITS_PROFILE` env > `strict`.
 #[derive(Args, Clone, Debug, Default)]
 struct LimitsArgs {
-    /// Preset quota profile [env: THREE_LIVE_LIMITS_PROFILE]
-    #[arg(long, global = true, value_enum, value_name = "PROFILE")]
+    /// Preset quota profile (alias: `--limits`) [env: THREE_LIVE_LIMITS_PROFILE]
+    #[arg(long, visible_alias = "limits", global = true, value_enum, value_name = "PROFILE")]
     limits_profile: Option<CliLimitsProfile>,
 
     /// Max script execution wall time in ms [env: THREE_LIVE_MAX_EXEC_MS]

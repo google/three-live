@@ -83,7 +83,7 @@ browser WebXR (`navigator.xr`) alone has three practical limitations:
 ### Load the all-in-one bundle in HTML (`xr-live-full.min.js`)
 
 ```html
-<script type="module" src="/dist/xr-live-full.min.js"></script>
+<script src="/dist/xr-live-full.min.js"></script>
 
 <xr-live
   allow-client-scripts

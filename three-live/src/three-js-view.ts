@@ -299,6 +299,8 @@ export class ThreeJsView implements WebSceneRenderer {
   public meshes: any[] = [];
   // tslint:disable-next-line:no-any
   public backdropMeshes: any[] = [];
+  /** Bounding sphere of every loaded mesh (incl. `boundsIgnore`), for near-plane fitting. */
+  private renderSphere: {center: [number, number, number]; radius: number} | null = null;
   public bounds: RendererBounds = {
     min: [-0.5, -0.5, -0.5],
     max: [0.5, 0.5, 0.5],
@@ -1186,6 +1188,15 @@ export class ThreeJsView implements WebSceneRenderer {
           this.invalidateShadowMap();
 
           const effectiveBox = !box.isEmpty() ? box : allBox;
+          if (!allBox.isEmpty()) {
+            const allSphere = allBox.getBoundingSphere(new THREE.Sphere());
+            this.renderSphere = {
+              center: [allSphere.center.x, allSphere.center.y, allSphere.center.z],
+              radius: Math.max(allSphere.radius, 0.001),
+            };
+          } else {
+            this.renderSphere = null;
+          }
           if (!effectiveBox.isEmpty()) {
             const center = new THREE.Vector3();
             effectiveBox.getCenter(center);
@@ -1404,6 +1415,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.meshObjects = [];
     this.nodeObjects = [];
     this.meshes = [];
+    this.renderSphere = null;
     this.worldMatrices = [];
     this.initialNodeTransforms = [];
     this.originalEmissives.clear();
@@ -2609,6 +2621,33 @@ export class ThreeJsView implements WebSceneRenderer {
     return Math.max(minD, Math.min(maxD, distance));
   }
 
+  /**
+   * Distance-adaptive near plane for depth precision. A fixed
+   * `radius * 0.01` near plane wastes most of the depth range on large
+   * architectural scenes viewed from outside (z-fighting on flush trims, worse
+   * on 16-bit mobile depth), yet clips nearby walls when the eye is inside the
+   * scene (walkthrough). Outside the bounding sphere of *all* meshes (including
+   * `boundsIgnore` ground/backdrop), push near out toward the
+   * sphere (35% of the gap); inside it, use a small near plane suited to interiors.
+   */
+  private computeNearPlane(ex: number, ey: number, ez: number): number {
+    const r = this.bounds.radius;
+    const legacy = Math.max(0.01, r * 0.01);
+    const sphere = this.renderSphere;
+    if (!sphere || this.followActive) return Math.min(legacy, 0.1);
+    const gap =
+      Math.hypot(
+        ex - sphere.center[0],
+        ey - sphere.center[1],
+        ez - sphere.center[2],
+      ) - sphere.radius;
+    if (gap <= 0) {
+      // Eye inside the scene (walkthrough / close orbit): favor no clipping.
+      return Math.min(legacy, Math.max(0.02, Math.min(0.1, r * 0.002)));
+    }
+    return Math.max(legacy, Math.min(gap * 0.35, sphere.radius));
+  }
+
   private updateCameraTransform(): void {
     const c = this.followTarget ?? this.customTarget ?? this.bounds.center;
     const sinPhi = this.currDistance * Math.sin(this.currPhi);
@@ -2618,7 +2657,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
     this.camera.position.set(eyeX, eyeY, eyeZ);
     this.camera.lookAt(c[0], c[1], c[2]);
-    this.camera.near = Math.max(0.01, this.bounds.radius * 0.01);
+    this.camera.near = this.computeNearPlane(eyeX, eyeY, eyeZ);
     this.camera.far =
       this.backdropMeshes.length > 0
         ? Math.max(1000, this.bounds.radius * 100)
@@ -4746,7 +4785,59 @@ export class ThreeJsView implements WebSceneRenderer {
     this.syncShadowState();
   }
 
+  /** Explicit `shadow-map-size`, or `null` for scene-scale auto sizing. */
+  private shadowMapSizeOverride: number | null = null;
+
+  /**
+   * Sets the directional shadow-map resolution (`512`–`4096`), or `null` for
+   * auto: 1024 for object-scale scenes, 2048 once the scene radius exceeds
+   * 8 m (architecture/sites, where a 1024 map fitted to the whole scene gives
+   * ~5 cm texels and visible sawtooth edges on eaves).
+   */
+  public setShadowMapSize(size: number | null): void {
+    const next =
+      typeof size === 'number' && Number.isFinite(size) && size > 0
+        ? Math.max(512, Math.min(4096, 2 ** Math.round(Math.log2(size))))
+        : null;
+    if (next === this.shadowMapSizeOverride) return;
+    this.shadowMapSizeOverride = next;
+    this.applyShadowMapSize(this.studioKeyLight, this.resolveShadowMapSize(1024));
+    this.applyShadowMapSize(this.daylightSun, this.resolveShadowMapSize(1024));
+    this.fitShadowCastingLight();
+    this.invalidateShadowMap();
+    this.requestRender();
+  }
+
+  public getShadowMapSize(): number {
+    return this.resolveShadowMapSize(1024);
+  }
+
+  private resolveShadowMapSize(base: number): number {
+    const maxTex =
+      (this.renderer as unknown as {capabilities?: {maxTextureSize?: number}})
+        ?.capabilities?.maxTextureSize ?? 4096;
+    const auto = this.bounds.radius > 8 ? Math.max(base, 2048) : base;
+    return Math.max(256, Math.min(this.shadowMapSizeOverride ?? auto, maxTex, 4096));
+  }
+
+  private applyShadowMapSize(
+    light: THREE.DirectionalLight | null | undefined,
+    size: number,
+  ): void {
+    const shadow = light?.shadow;
+    if (!shadow || (shadow.mapSize.x === size && shadow.mapSize.y === size)) return;
+    shadow.mapSize.set(size, size);
+    // WebGLRenderer only reallocates when `map` is null; WebGPURenderer's
+    // ShadowNode resizes from `mapSize` each frame.
+    if (!(this.renderer as unknown as {isWebGPURenderer?: boolean})?.isWebGPURenderer) {
+      shadow.map?.dispose();
+      shadow.map = null;
+    }
+  }
+
   private fitStudioKeyShadowBounds(): void {
+    this.applyShadowMapSize(this.studioKeyLight, this.resolveShadowMapSize(1024));
+    this.applyShadowMapSize(this.daylightSun, this.resolveShadowMapSize(1024));
     const r = Math.max(0.5, this.bounds.radius * 1.45);
     const [cx, cy, cz] = this.bounds.center;
     // Key light direction (4, 8, 6) normalized = (0.3714, 0.7428, 0.5571)
@@ -4863,7 +4954,7 @@ export class ThreeJsView implements WebSceneRenderer {
       key.updateMatrixWorld?.(true);
       key.castShadow = true;
       if (key.shadow) {
-        key.shadow.mapSize?.set(2048, 2048);
+        this.applyShadowMapSize(key, this.resolveShadowMapSize(2048));
         key.shadow.bias = -0.0002;
         key.shadow.normalBias = Math.max(0.001, r * 0.002);
         key.shadow.radius =
