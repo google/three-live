@@ -3912,6 +3912,25 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/KitDiagnosticsG1Test.kt"
         }
       }
+    },
+    {
+      "id": "feature:unconditional-khr-lights-punctual",
+      "category": "runtime",
+      "name": "Unconditional KHR_lights_punctual export with cross-platform studio-light coordination",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/punctual_lights_g2_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/PunctualLightsG2Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-filament/src/test/java/com/google/threelive/filament/ThreeLiveFilamentTest.kt"
+        }
+      }
     }
   ],
   "exceptions": {

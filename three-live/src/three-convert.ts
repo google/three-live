@@ -924,8 +924,6 @@ function serializeScene(
   const variantNames: string[] = [];
   const lights: LightGpu[] = [];
   const khrLights: Array<Record<string, unknown>> = [];
-  let hasAnyShadowLight = false;
-  let hasAnyLightingTrait = false;
 
   function ensureDefaultMaterial(): number {
     if (defaultMatIdx !== null) return defaultMatIdx;
@@ -1639,7 +1637,10 @@ function serializeScene(
         Math.min(Math.PI / 2, finUsd(anyObj.angle, Math.PI / 3)),
       );
       const pen = Math.max(0, Math.min(1, finUsd(anyObj.penumbra, 0)));
-      const innerAngle = Math.max(0, outerAngle * (1 - pen));
+      const innerAngle = Math.min(
+        Math.max(0, outerAngle * (1 - pen)),
+        Math.max(0, outerAngle - 1e-4),
+      );
       const range = Math.max(0, finUsd(anyObj.distance, 0));
       const lightType = normalizeLightType(anyObj);
       const isPunctual =
@@ -1664,18 +1665,17 @@ function serializeScene(
           radius: clampUsd(sh?.radius, 0, 8, 1.5),
           lightSize: clampUsd(sh?.lightSize, 0.01, 5, 0.15),
         };
-        hasAnyShadowLight = true;
       }
       const dirDx = wpx - tx;
       const dirDy = wpy - ty;
       const dirDz = wpz - tz;
       const dirLen = Math.hypot(dirDx, dirDy, dirDz);
       const lightColor: [number, number, number] = [
-        finUsd(anyObj.color?.r, 1),
-        finUsd(anyObj.color?.g, 1),
-        finUsd(anyObj.color?.b, 1),
+        Math.max(0, Math.min(1, finUsd(anyObj.color?.r, 1))),
+        Math.max(0, Math.min(1, finUsd(anyObj.color?.g, 1))),
+        Math.max(0, Math.min(1, finUsd(anyObj.color?.b, 1))),
       ];
-      const lightIntensity = finUsd(anyObj.intensity, 1);
+      const lightIntensity = Math.max(0, finUsd(anyObj.intensity, 1));
       lights.push({
         type: lightType,
         color: lightColor,
@@ -1711,9 +1711,6 @@ function serializeScene(
         ...(shadowSpec ? {nodeIndex: nodes.length, shadow: shadowSpec} : {}),
       });
       if (isPunctual) {
-        if (obj.userData?.xr?.lighting || node.extras?.xr?.lighting) {
-          hasAnyLightingTrait = true;
-        }
         pendingKhrLights.push({
           node,
           obj,
@@ -2157,7 +2154,53 @@ function serializeScene(
       }
     }
   }
-  if (hasAnyShadowLight || hasAnyLightingTrait) {
+  if (pendingKhrLights.length > 0) {
+    const quatFromMat4 = (e: ArrayLike<number>): [number, number, number, number] => {
+      const sx = Math.hypot(e[0], e[1], e[2]) || 1;
+      const sy = Math.hypot(e[4], e[5], e[6]) || 1;
+      const sz = Math.hypot(e[8], e[9], e[10]) || 1;
+      const m00 = e[0] / sx, m10 = e[1] / sx, m20 = e[2] / sx;
+      const m01 = e[4] / sy, m11 = e[5] / sy, m21 = e[6] / sy;
+      const m02 = e[8] / sz, m12 = e[9] / sz, m22 = e[10] / sz;
+      const tr = m00 + m11 + m22;
+      let qx = 0, qy = 0, qz = 0, qw = 1;
+      if (tr > 0) {
+        const s = 0.5 / Math.sqrt(tr + 1);
+        qw = 0.25 / s;
+        qx = (m21 - m12) * s;
+        qy = (m02 - m20) * s;
+        qz = (m10 - m01) * s;
+      } else if (m00 > m11 && m00 > m22) {
+        const s = 2 * Math.sqrt(Math.max(1e-12, 1 + m00 - m11 - m22));
+        qw = (m21 - m12) / s;
+        qx = 0.25 * s;
+        qy = (m01 + m10) / s;
+        qz = (m02 + m20) / s;
+      } else if (m11 > m22) {
+        const s = 2 * Math.sqrt(Math.max(1e-12, 1 + m11 - m00 - m22));
+        qw = (m02 - m20) / s;
+        qx = (m01 + m10) / s;
+        qy = 0.25 * s;
+        qz = (m12 + m21) / s;
+      } else {
+        const s = 2 * Math.sqrt(Math.max(1e-12, 1 + m22 - m00 - m11));
+        qw = (m10 - m01) / s;
+        qx = (m02 + m20) / s;
+        qy = (m12 + m21) / s;
+        qz = 0.25 * s;
+      }
+      const n = Math.hypot(qx, qy, qz, qw) || 1;
+      return [qx / n, qy / n, qz / n, qw / n];
+    };
+    const mulQuat = (
+      a: [number, number, number, number],
+      b: [number, number, number, number],
+    ): [number, number, number, number] => [
+      a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+      a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+      a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+      a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ];
     for (const p of pendingKhrLights) {
       const khrIdx = khrLights.length;
       const pAny = p.obj as any;
@@ -2165,11 +2208,11 @@ function serializeScene(
         name: p.obj.name || `Light_${khrIdx}`,
         type: p.lightType,
         color: [
-          finUsd(pAny.color?.r, 1),
-          finUsd(pAny.color?.g, 1),
-          finUsd(pAny.color?.b, 1),
+          Math.max(0, Math.min(1, finUsd(pAny.color?.r, 1))),
+          Math.max(0, Math.min(1, finUsd(pAny.color?.g, 1))),
+          Math.max(0, Math.min(1, finUsd(pAny.color?.b, 1))),
         ],
-        intensity: finUsd(pAny.intensity, 1),
+        intensity: Math.max(0, finUsd(pAny.intensity, 1)),
         ...(p.range > 0 && (p.lightType === 'point' || p.lightType === 'spot')
           ? {range: p.range}
           : {}),
@@ -2192,9 +2235,19 @@ function serializeScene(
         const rvx = p.dLen > 1e-6 ? p.dx / p.dLen : 0;
         const rvy = p.dLen > 1e-6 ? p.dy / p.dLen : -1;
         const rvz = p.dLen > 1e-6 ? p.dz / p.dLen : 0;
-        p.node.rotation = quatFromMinusZ(rvx, rvy, rvz);
-        if (p.lightType === 'directional' && (p.tx || p.ty || p.tz)) {
-          p.node.translation = [p.px - p.tx, p.py - p.ty, p.pz - p.tz];
+        const worldQ = quatFromMinusZ(rvx, rvy, rvz);
+        const par = (p.obj as any).parent;
+        const pe: ArrayLike<number> | undefined =
+          par && par !== scene ? par.matrixWorld?.elements : undefined;
+        if (pe && pe.length === 16) {
+          const pq = quatFromMat4(pe);
+          const invPq: [number, number, number, number] = [-pq[0], -pq[1], -pq[2], pq[3]];
+          p.node.rotation = mulQuat(invPq, worldQ);
+        } else {
+          p.node.rotation = worldQ;
+          if (p.lightType === 'directional' && (p.tx || p.ty || p.tz)) {
+            p.node.translation = [p.px - p.tx, p.py - p.ty, p.pz - p.tz];
+          }
         }
       }
     }

@@ -140,9 +140,6 @@ coveStrip.userData = {layer: 'lighting'};
 scene.add(coveStrip);
 const coveLight = new THREE.PointLight(0xffd8a8, 2.0, 4.0);
 coveLight.name = 'N2_CoveLight';
-// castShadow makes the converter emit KHR_lights_punctual (non-shadow lights without an
-// xr.lighting trait are currently omitted from GLB/USDZ exports).
-coveLight.castShadow = true;
 coveLight.position.set(-0.15, ROOM.h - 0.2, ROOM.z0 + 0.3);
 scene.add(coveLight);
 
