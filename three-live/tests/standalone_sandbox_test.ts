@@ -688,6 +688,111 @@ async function run() {
     }
   }
 
+  // 15b. Automatic recovery & caching when importScripts fails inside a blob worker
+  {
+    const g = globalThis as Record<string, unknown>;
+    const saved = {
+      Worker: g.Worker,
+      Blob: g.Blob,
+      URL: g.URL as typeof URL,
+      fetch: g.fetch,
+    };
+    const retryUrl = 'https://retry-host.example/three-live.js';
+    const spawnedSources: string[] = [];
+    let fetchCalls = 0;
+    class RetryFakeBlob {
+      readonly parts: unknown[];
+      constructor(parts: unknown[]) {
+        this.parts = parts;
+      }
+    }
+    class RetryFakeWorker {
+      onmessage: ((ev: {data: unknown}) => void) | null = null;
+      onerror: ((ev: {message: string}) => void) | null = null;
+      readonly src: string;
+      constructor(_url: string) {
+        this.src = spawnedSources[spawnedSources.length - 1] ?? '';
+      }
+      postMessage(msg: {nonce?: string}) {
+        const nonce = msg?.nonce ?? '';
+        setTimeout(() => {
+          if (!this.onmessage) return;
+          if (!this.src.includes('"inlineEngine":true')) {
+            this.onmessage({
+              data: {
+                type: 'ERROR',
+                nonce,
+                message: `Sandbox failed to load "${retryUrl}" (must be an IIFE bundle): Failed to execute 'importScripts'`,
+              },
+            });
+          } else {
+            const validGlb = new THREE_AUTHOR.Scene().toGLB();
+            const glbBuf = validGlb.buffer.slice(
+              validGlb.byteOffset,
+              validGlb.byteOffset + validGlb.byteLength,
+            );
+            this.onmessage({data: {type: 'READY', nonce}});
+            this.onmessage({
+              data: {type: '3D_MODEL_READY', nonce, glbBuffer: glbBuf},
+            });
+            this.onmessage({data: {type: 'DONE', nonce}});
+          }
+        }, 0);
+      }
+      terminate() {}
+    }
+    g.Blob = RetryFakeBlob;
+    g.Worker = RetryFakeWorker;
+    g.URL = Object.assign(
+      function (u: string, b?: string) {
+        return new saved.URL(u, b);
+      },
+      {
+        createObjectURL: (b: RetryFakeBlob) => {
+          spawnedSources.push(String(b.parts[0]));
+          return 'blob:https://retry-host.example/worker';
+        },
+        revokeObjectURL: () => {},
+      },
+    );
+    g.fetch = async (url: string, opts?: {credentials?: string}) => {
+      fetchCalls++;
+      assert.equal(url, retryUrl);
+      assert.equal(opts?.credentials, 'same-origin');
+      return {
+        ok: true,
+        text: async () => '/* fetched three-live bundle */',
+      };
+    };
+    try {
+      setSandboxEngineSrc(retryUrl);
+      setSandboxEngineSource(null);
+      const sb = new ThreeLiveSandbox({engineSrc: retryUrl});
+      const res1 = await sb.compile('scene.add(new THREE.Group());', {transfer: 'glb'});
+      assert.ok(res1.glbBuffer && res1.glbBuffer.byteLength > 12, 'retry compile recovers with inline engine');
+      assert.equal(fetchCalls, 1, 'fetches engine source once on importScripts failure');
+      assert.equal(spawnedSources.length, 2, 'first attempt failed importScripts, second ran inline');
+      assert.ok(
+        spawnedSources[1].startsWith("'use strict';/* fetched three-live bundle */\n") &&
+          spawnedSources[1].includes('"inlineEngine":true'),
+        'retry worker prepends fetched engine source inline',
+      );
+      const res2 = await sb.compile('scene.add(new THREE.Group());', {transfer: 'glb'});
+      assert.ok(res2.glbBuffer && res2.glbBuffer.byteLength > 12, 'subsequent compile succeeds from cached inline source');
+      assert.equal(fetchCalls, 1, 'subsequent compile reuses cached inline source without refetching');
+      assert.equal(spawnedSources.length, 3, 'subsequent compile succeeds on first worker attempt');
+      assert.ok(spawnedSources[2].includes('"inlineEngine":true'));
+      sb.dispose();
+    } finally {
+      setSandboxEngineSrc(null);
+      setSandboxEngineSource('/* test */');
+      g.Worker = saved.Worker;
+      g.Blob = saved.Blob;
+      g.URL = saved.URL;
+      g.fetch = saved.fetch;
+    }
+  }
+
   // -------------------------------------------------------------------------
   // 9. Lights are identical across transfer modes (KHR_lights_punctual only)
   // -------------------------------------------------------------------------

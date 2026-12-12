@@ -5081,11 +5081,28 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       return [...mixC(c, c2, line), 0.3 + 0.4 * line, rough, 0];
     }
     if (kind === 2) {
-      const n = pFbm(u, v, 4, 4, 4, seed);
-      const ring = pTri(v * S + n * 1.5);
-      const grain = pFbm(u, v, 2, 96, 2, (seed + 7) >>> 0);
-      const w = ring * 0.7 + grain * 0.3;
-      return [...k(pMix(0.55, 1, w)), w, rough + (1 - w) * 0.15, 0];
+      const broad = pFbm(u, v, 1, 5, 3, (seed + 17) >>> 0);
+      const warp = pFbm(u, v, 1, 3, 4, seed);
+      const phase = pFrac(v * S + (warp - 0.5) * 1.15);
+      const ring = pSmooth(0.72, 0.92, phase) * (1 - pSmooth(0.92, 1.0, phase));
+      const sv = S < 2 ? 2 : S;
+      const ringVar = pFbm(u, v, 2, sv, 2, (seed + 23) >>> 0);
+      const late = ring * (0.35 + 0.65 * ringVar);
+      const fiberMed = pFbm(u, v, 2, 36, 3, (seed + 7) >>> 0);
+      const fiberFine = pFbm(u, v, 4, 96, 2, (seed + 31) >>> 0);
+      const fiber = fiberMed * 0.65 + fiberFine * 0.35;
+      const poreN = pFbm(u, v, 8, 128, 2, (seed + 13) >>> 0);
+      const pore = pSmooth(0.7, 0.88, poreN);
+      const base = 1.02 + (broad - 0.5) * 0.08 + (fiber - 0.5) * 0.13;
+      const dark = late * 0.13 + pore * 0.08;
+      return [
+        c[0] * (base - dark * 0.82),
+        c[1] * (base - dark * 0.98),
+        c[2] * (base - dark * 1.18),
+        0.55 + (fiber - 0.5) * 0.25 - late * 0.2 - pore * 0.35,
+        rough + late * 0.06 + pore * 0.14 - (fiber - 0.5) * 0.04,
+        0,
+      ];
     }
     if (kind === 3) {
       const n = pFbm(u, v, 3, 3, 5, seed);
