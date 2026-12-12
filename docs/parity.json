@@ -1937,7 +1937,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/web_renderer_conformance_test.ts"
+          "test": "three-live/tests/three_webgpu_backend_test.ts"
         },
         "ios": {
           "status": "gap"
