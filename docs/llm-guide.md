@@ -494,7 +494,7 @@ Granular flags: `--max-exec-ms`, `--max-transcode-ms`, `--max-loop-iterations`,
 `--max-indices`, `--max-meshes`, `--max-textures`, `--max-texture-dim`,
 `--max-script-kb` (with matching `THREE_LIVE_MAX_*` env vars). Debug Rust builds
 use scaled time ceilings (`4 s`/`20 s` strict, `40 s`/`80 s` web, `120 s`/`240 s`
-studio). There is intentionally no `--limits=none` mode: finite caps protect
+studio). There is intentionally no `none` profile: finite caps protect
 local MCP loops from accidental infinite loops or runaway geometry allocations;
 start from `studio` and raise individual `--max-*` caps if a scene needs more.
 
