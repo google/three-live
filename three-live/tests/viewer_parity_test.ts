@@ -245,6 +245,42 @@ async function run(): Promise<void> {
         'projectPointToScreen supports orthographic camera projection',
       );
 
+      // Legacy ThreeView.update(dt) compatibility (used by examples/three/index.html)
+      assert(typeof view.update === 'function', 'ThreeJsView exposes public update(dt)');
+      view.setCamera(45, 10, 3);
+      view.update(0);
+      view.update(0.016);
+      assert(
+        Math.abs((view as any).currTheta - 0) > 0,
+        'ThreeJsView.update(dt) advances camera damping and updates transforms',
+      );
+
+      // Runtime shadowMaps mode switching ('off' | 'pcf' | 'pcss' | 'auto')
+      view.setShadow(0.8);
+      assert(view.shadowMaps === 'auto', 'shadowMaps defaults to auto');
+      view.shadowMaps = 'off';
+      assert(
+        view.shadowMaps === 'off' &&
+          (view as any).renderer.shadowMap.enabled === false &&
+          (view as any).studioKeyLight.castShadow === false,
+        'shadowMaps="off" disables WebGL shadow maps and key light castShadow',
+      );
+      view.shadowMaps = 'pcf';
+      assert(
+        view.shadowMaps === 'pcf' &&
+          (view as any).renderer.shadowMap.enabled === true &&
+          (view as any).studioKeyLight.castShadow === true,
+        'shadowMaps="pcf" enables crisp PCF shadow maps on studioKeyLight',
+      );
+      const pcfType = (view as any).renderer.shadowMap.type;
+      view.shadowMaps = 'pcss';
+      assert(
+        view.shadowMaps === 'pcss' &&
+          (view as any).renderer.shadowMap.enabled === true &&
+          (view as any).renderer.shadowMap.type !== pcfType,
+        'shadowMaps="pcss" switches shadow map filter mode for soft penumbras',
+      );
+
       view.dispose();
     } finally {
       getSharedRegistry().plugins.splice(0, getSharedRegistry().plugins.length, ...savedPlugins);

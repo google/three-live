@@ -978,6 +978,12 @@ export class SafeMeshPhysicalMaterial extends RawThree.MeshPhysicalMaterial {
     super(physParams);
     if (params.emissive !== undefined) this._em = true;
     if (params.vertexColors === false) this._vcExplicitFalse = true;
+    if (params.roughnessMap && params.roughness === undefined) {
+      this.roughness = 1.0;
+    }
+    if (params.metalnessMap && params.metalness === undefined) {
+      this.metalness = 1.0;
+    }
     if (params.side === undefined) {
       if (params.doubleSided === false) {
         this.side = RawThree.FrontSide;

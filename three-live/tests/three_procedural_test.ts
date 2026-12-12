@@ -1529,6 +1529,16 @@ function runProceduralTests(): void {
     ...PT.wood({size: 64}),
   });
   const metalMat = new MeshStandardMaterial({...PT.brushedMetal({size: 32})});
+  const physMetalMat = new THREE.MeshPhysicalMaterial({
+    ...PT.brushedMetal({size: 32}),
+    clearcoat: 0.25,
+    clearcoatRoughness: 0.08,
+  });
+  const physExplicitMetalMat = new THREE.MeshPhysicalMaterial({
+    ...PT.brushedMetal({size: 32}),
+    metalness: 0.4,
+    roughness: 0.5,
+  });
   const presetScene = new Scene();
   const plank = new Mesh(new BoxGeometry(2, 0.2, 0.4), woodMat);
   plank.name = 'Plank';
@@ -1537,20 +1547,30 @@ function runProceduralTests(): void {
   plate.name = 'Plate';
   plate.position.set(0, 1, 0);
   presetScene.add(plate);
+  const physPlate = new Mesh(new BoxGeometry(1, 1, 0.05), physMetalMat);
+  physPlate.name = 'PhysPlate';
+  physPlate.position.set(2, 1, 0);
+  presetScene.add(physPlate);
   const presetGltf = sceneToCanvas3D(presetScene).gltf;
   const pm = presetGltf.materials;
   assert(
-    pm.length === 2 &&
+    pm.length === 3 &&
       pm.every(
         (m: any) =>
           m.pbrMetallicRoughness?.baseColorTexture?.index !== undefined &&
           m.pbrMetallicRoughness?.metallicRoughnessTexture?.index !==
             undefined &&
-          m.normalTexture?.index !== undefined,
+          m.normalTexture?.index !== undefined &&
+          (m.pbrMetallicRoughness?.metallicFactor ?? 1) === 1 &&
+          (m.pbrMetallicRoughness?.roughnessFactor ?? 1) === 1,
       ) &&
       woodMat.roughness === 1 &&
-      woodMat.metalness === 1,
-    'Preset materials export baseColor, normal, and metallicRoughness textures to glTF',
+      woodMat.metalness === 1 &&
+      physMetalMat.roughness === 1 &&
+      physMetalMat.metalness === 1 &&
+      physExplicitMetalMat.metalness === 0.4 &&
+      physExplicitMetalMat.roughness === 0.5,
+    'Preset materials (Standard & Physical) default roughness/metalness to 1 when ORM maps are spread, while honoring explicit overrides',
   );
   const presetGlb = sceneToGLB(presetScene);
   const presetUsdz = sceneToUSDZ(presetScene);
