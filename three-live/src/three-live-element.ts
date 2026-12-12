@@ -91,6 +91,10 @@ import {
   type WebSceneRenderer,
 } from './renderer-adapter';
 import type {ThreeJsView as ThreeView} from './three-js-view';
+import {
+  getWebGLContextBudgetManager,
+  type WebGLContextClient,
+} from './webgl-context-pool';
 ensureCapabilityChecker();
 
 export {
@@ -504,6 +508,21 @@ export class ThreeLiveElement extends BaseElement {
   public static getRegisteredPlugins = getRegisteredPlugins;
   public static registerRenderer = registerWebRendererFactory;
 
+  /**
+   * Maximum simultaneous active WebGL contexts kept alive across `<three-live>`
+   * elements on a page (default 8, safely below browser 16-context eviction
+   * limits). Offscreen LRU viewers above this budget snapshot to a poster image,
+   * release their WebGL context, and automatically rehydrate when scrolled back
+   * into view.
+   */
+  static get maxActiveWebGLContexts(): number {
+    return getWebGLContextBudgetManager().getMaxActive();
+  }
+
+  static set maxActiveWebGLContexts(limit: number) {
+    getWebGLContextBudgetManager().setMaxActive(limit);
+  }
+
   protected defaultRendererName = 'auto';
   public viewer: ThreeView | null = null;
   private canvas: HTMLCanvasElement | null = null;
@@ -556,12 +575,31 @@ export class ThreeLiveElement extends BaseElement {
   private mutationObserver: MutationObserver | null = null;
   private isInViewport = true;
   private visibilityChangeHandler: (() => void) | null = null;
+  private evictedByPool = false;
   private contextLostSnapshot: {
     orbit?: {theta: number; phi: number; radius: number};
     target?: [number, number, number] | null;
     selectedMeshes?: string[];
     variantName?: string | null;
   } | null = null;
+  private pendingRestoreSnapshot: {
+    orbit?: {theta: number; phi: number; radius: number};
+    target?: [number, number, number] | null;
+    selectedMeshes?: string[];
+    variantName?: string | null;
+  } | null = null;
+  private _poolClient?: WebGLContextClient;
+  private getPoolClient(): WebGLContextClient {
+    return (this._poolClient ??= {
+      isInViewport: () => this.isInViewport,
+      isProtectedFromEviction: () =>
+        Boolean(
+          this.activeXRSession?.isSessionActive?.() ||
+            this.viewer?.xrSessionActive,
+        ),
+      evictWebGLContext: () => this.evictFromContextPool(),
+    });
+  }
 
   connectedCallback(): void {
     for (const prop of ['capabilities', 'allowClientScripts'] as const) {
@@ -679,6 +717,9 @@ export class ThreeLiveElement extends BaseElement {
     this.isConnectedEl = false;
     this.isRevealed = false;
     this.posterForcedVisible = false;
+    this.evictedByPool = false;
+    this.pendingRestoreSnapshot = null;
+    getWebGLContextBudgetManager().release(this.getPoolClient());
     this.unbindInteractionReveal();
     if (this.onKeyDownBound && typeof this.removeEventListener === 'function') {
       this.removeEventListener('keydown', this.onKeyDownBound);
@@ -1753,6 +1794,11 @@ export class ThreeLiveElement extends BaseElement {
       await this.viewer.whenTexturesReady?.();
       current.signal.throwIfAborted();
       if (!this.viewer) return;
+      if (this.pendingRestoreSnapshot) {
+        const snap = this.pendingRestoreSnapshot;
+        this.pendingRestoreSnapshot = null;
+        this.applyViewerSnapshot(snap);
+      }
       this.viewer.render?.();
       this.isModelLoaded = true;
       if (!this.posterForcedVisible) {
@@ -2107,6 +2153,169 @@ export class ThreeLiveElement extends BaseElement {
     }
   }
 
+  private captureViewerSnapshot(): {
+    orbit?: {theta: number; phi: number; radius: number};
+    target?: [number, number, number] | null;
+    selectedMeshes?: string[];
+    variantName?: string | null;
+  } | null {
+    const v = this.viewer;
+    if (!v) return null;
+    const orbit = v.getCameraOrbit?.();
+    return {
+      orbit: orbit
+        ? {theta: orbit.theta, phi: orbit.phi, radius: orbit.radius}
+        : undefined,
+      target: v.getTarget?.() ?? null,
+      selectedMeshes:
+        v.getSelectedMeshes?.() ??
+        (v.getSelectedMesh?.() ? [v.getSelectedMesh()] : []),
+      variantName: v.getVariantName?.() ?? null,
+    };
+  }
+
+  private applyViewerSnapshot(
+    saved: {
+      orbit?: {theta: number; phi: number; radius: number};
+      target?: [number, number, number] | null;
+      selectedMeshes?: string[];
+      variantName?: string | null;
+    } | null,
+  ): void {
+    const v = this.viewer;
+    if (!v || !saved) return;
+    if (saved.target) {
+      v.setTarget(saved.target);
+    }
+    if (saved.orbit) {
+      v.setCamera(
+        (saved.orbit.theta * 180) / Math.PI,
+        (saved.orbit.phi * 180) / Math.PI,
+        saved.orbit.radius,
+      );
+      v.jumpCameraToGoal?.();
+    }
+    if (saved.variantName) {
+      v.selectVariant?.(saved.variantName);
+    }
+    if (saved.selectedMeshes && saved.selectedMeshes.length > 0) {
+      v.setSelectedMeshes?.(saved.selectedMeshes);
+    }
+    v.requestRender?.();
+  }
+
+  private bindCanvasContextListeners(canvas: HTMLCanvasElement): void {
+    if (
+      typeof canvas.addEventListener !== 'function' ||
+      (canvas as any).__tlCtxBound
+    ) {
+      return;
+    }
+    (canvas as any).__tlCtxBound = true;
+    canvas.addEventListener('webglcontextlost', (e) => {
+      if (this.evictedByPool) return;
+      if (typeof e?.preventDefault === 'function') {
+        e.preventDefault();
+      }
+      if (this.viewer) {
+        this.contextLostSnapshot = this.captureViewerSnapshot();
+        this.viewer.setPaused?.(true);
+      }
+      this.fireEvent('three-context-lost', {originalEvent: e});
+    });
+    canvas.addEventListener('webglcontextrestored', (e) => {
+      if (this.evictedByPool) return;
+      this.recoverFromContextRestore(e);
+    });
+  }
+
+  private showSnapshotPoster(dataUrl: string): void {
+    if (typeof document === 'undefined' || !dataUrl) return;
+    if (this.posterHideTimer) {
+      clearTimeout(this.posterHideTimer);
+      this.posterHideTimer = null;
+    }
+    if (!this.posterEl) {
+      this.posterEl = document.createElement('img');
+      this.posterEl.alt = this.getAttr('alt')?.trim() || '3D Scene Preview';
+      this.posterEl.style.cssText =
+        'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:opacity .35s ease-out;pointer-events:none;z-index:1';
+      this.appendChild(this.posterEl);
+    }
+    this.posterEl.src = dataUrl;
+    if (this.posterEl.style) {
+      this.posterEl.style.opacity = '1';
+    }
+  }
+
+  private replaceCanvasForRehydration(): void {
+    if (typeof document === 'undefined' || !this.canvas) return;
+    const fresh = document.createElement('canvas');
+    if (fresh.style) {
+      fresh.style.cssText = `width:100%;height:100%;display:block;touch-action:${this.touchAction}`;
+    }
+    const oldCanvas = this.canvas;
+    if (typeof oldCanvas.replaceWith === 'function') {
+      oldCanvas.replaceWith(fresh);
+    } else {
+      oldCanvas.remove?.();
+      this.appendChild(fresh);
+    }
+    this.canvas = fresh;
+    this.bindCanvasContextListeners(fresh);
+  }
+
+  private evictFromContextPool(): void {
+    if (!this.viewer || this.evictedByPool) return;
+    const saved = this.captureViewerSnapshot();
+    this.pendingRestoreSnapshot = saved;
+    this.evictedByPool = true;
+
+    try {
+      this.viewer.render?.();
+      const snapshotUrl = this.canvas?.toDataURL?.('image/png');
+      if (snapshotUrl && snapshotUrl.startsWith('data:image/')) {
+        this.showSnapshotPoster(snapshotUrl);
+      }
+    } catch {
+      // Ignore canvas readback failures (e.g. tainted canvas or headless mock).
+    }
+
+    const gl =
+      this.viewer.getGLContext?.() ??
+      (this.viewer as unknown as {gl?: WebGL2RenderingContext | null}).gl ??
+      null;
+    this.viewer.destroy?.();
+    this.viewer = null;
+    this.isModelLoaded = false;
+
+    try {
+      gl?.getExtension?.('WEBGL_lose_context')?.loseContext?.();
+    } catch {
+      // Ignore environments without WEBGL_lose_context.
+    }
+
+    this.fireEvent('three-context-evicted');
+  }
+
+  private rehydrateFromContextPool(): void {
+    if (!this.evictedByPool || !this.isConnectedEl || !this.isRevealed) return;
+    this.evictedByPool = false;
+    this.replaceCanvasForRehydration();
+    try {
+      this.initViewer();
+    } catch {
+      return;
+    }
+    if (!this.currentModel && this.pendingRestoreSnapshot) {
+      const snap = this.pendingRestoreSnapshot;
+      this.pendingRestoreSnapshot = null;
+      this.applyViewerSnapshot(snap);
+      this.viewer?.render?.();
+    }
+    this.fireEvent('three-context-rehydrated');
+  }
+
   private setupDOM(): void {
     let canvas = this.querySelector<HTMLCanvasElement>('canvas');
     if (!canvas) {
@@ -2116,36 +2325,7 @@ export class ThreeLiveElement extends BaseElement {
     }
     this.canvas = canvas;
     this.syncTouchAction();
-    if (
-      typeof canvas.addEventListener === 'function' &&
-      !(canvas as any).__tlCtxBound
-    ) {
-      (canvas as any).__tlCtxBound = true;
-      canvas.addEventListener('webglcontextlost', (e) => {
-        if (typeof e?.preventDefault === 'function') {
-          e.preventDefault();
-        }
-        const v = this.viewer;
-        if (v) {
-          const orbit = v.getCameraOrbit?.();
-          this.contextLostSnapshot = {
-            orbit: orbit
-              ? {theta: orbit.theta, phi: orbit.phi, radius: orbit.radius}
-              : undefined,
-            target: v.getTarget?.() ?? null,
-            selectedMeshes:
-              v.getSelectedMeshes?.() ??
-              (v.getSelectedMesh?.() ? [v.getSelectedMesh()] : []),
-            variantName: v.getVariantName?.() ?? null,
-          };
-          v.setPaused?.(true);
-        }
-        this.fireEvent('three-context-lost', {originalEvent: e});
-      });
-      canvas.addEventListener('webglcontextrestored', (e) => {
-        this.recoverFromContextRestore(e);
-      });
-    }
+    this.bindCanvasContextListeners(canvas);
 
     this.setSlotVisible('error', false);
     if (!this.isModelLoaded) {
@@ -2180,6 +2360,13 @@ export class ThreeLiveElement extends BaseElement {
         const visible = Boolean(entry.isIntersecting);
         if (visible === this.isInViewport) return;
         this.isInViewport = visible;
+        if (visible) {
+          if (this.evictedByPool) {
+            this.rehydrateFromContextPool();
+          } else if (this.viewer) {
+            getWebGLContextBudgetManager().touch(this.getPoolClient());
+          }
+        }
         this.syncLifecyclePause();
         this.fireEvent('three-visibility-change', {visible});
       },
@@ -2212,27 +2399,8 @@ export class ThreeLiveElement extends BaseElement {
     }
 
     const applySavedState = () => {
-      const v = this.viewer;
-      if (!v || !saved) return;
-      if (saved.target) {
-        v.setTarget(saved.target);
-      }
-      if (saved.orbit) {
-        v.setCamera(
-          (saved.orbit.theta * 180) / Math.PI,
-          (saved.orbit.phi * 180) / Math.PI,
-          saved.orbit.radius,
-        );
-        v.jumpCameraToGoal?.();
-      }
-      if (saved.variantName) {
-        v.selectVariant?.(saved.variantName);
-      }
-      if (saved.selectedMeshes && saved.selectedMeshes.length > 0) {
-        v.setSelectedMeshes?.(saved.selectedMeshes);
-      }
-      v.requestRender?.();
-      v.render();
+      this.applyViewerSnapshot(saved);
+      this.viewer?.render();
     };
 
     if (model) {
@@ -2304,11 +2472,20 @@ export class ThreeLiveElement extends BaseElement {
           'Import "three-live" (or call ThreeLiveElement.registerRenderer()).',
       );
     }
-    this.viewer = customFactory(
-      this,
-      this.canvas,
-      viewOpts,
-    ) as unknown as ThreeView;
+    const pool = getWebGLContextBudgetManager();
+    const client = this.getPoolClient();
+    pool.acquire(client);
+    this.evictedByPool = false;
+    try {
+      this.viewer = customFactory(
+        this,
+        this.canvas,
+        viewOpts,
+      ) as unknown as ThreeView;
+    } catch (err) {
+      pool.release(client);
+      throw err;
+    }
 
     this.viewer.setInteractive(this.cameraControls);
     this.viewer.setTouchAction?.(this.touchAction);
