@@ -786,10 +786,10 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
         else -> lines.add("const $v = new THREE.Group();")
       }
       val qId = MiniJson.stringify(id)
+      val qTy = MiniJson.stringify(ty)
+      val layerPart = (n["layer"] as? String)?.let { ", \"layer\": ${MiniJson.stringify(it)}" } ?: ""
       lines.add("$v.name = $qId;")
-      val semUd = linkedMapOf<String, Any?>("semanticId" to id, "semanticType" to ty)
-      (n["layer"] as? String)?.let { semUd["layer"] = it }
-      lines.add("$v.userData = Object.assign($v.userData || {}, ${MiniJson.stringify(semUd)});")
+      lines.add("$v.userData = Object.assign($v.userData || {}, {\"semanticId\": $qId, \"semanticType\": $qTy$layerPart});")
       val isEndpointRouted = ty == "industrial.pipeRun" || ty == "electronics.wire"
       val hasAttachedEndpoints = isEndpointRouted &&
         (MiniJson.asList(n["relationships"])?.any { MiniJson.asMap(it)?.get("kind") == "attachedTo" } == true)
