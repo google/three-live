@@ -3969,6 +3969,25 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/KitFramesRigsG4Test.kt"
         }
       }
+    },
+    {
+      "id": "feature:motion-breadboard-g5",
+      "category": "kits",
+      "name": "Mechanical kinematic motion helpers and Electronics breadboard, axial-resistor & wire-harness primitives",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/motion_breadboard_g5_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/MotionBreadboardG5Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/MotionBreadboardG5Test.kt"
+        }
+      }
     }
   ],
   "exceptions": {

@@ -2955,6 +2955,103 @@ const
                   'scene.add(part);',
                 ]),
               },
+              {
+                label: '330 Ω Axial Carbon-Film Resistor',
+                code: wrapScene([
+                  'const mats = [',
+                  '  new THREE.MeshStandardMaterial({ color: 0xd9b382, roughness: 0.52 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xd1d5db, metalness: 0.85, roughness: 0.22 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.4 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.4 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.4 }),',
+                  '  new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.7, roughness: 0.28 })',
+                  '];',
+                  'const part = new THREE.Mesh(',
+                  '  new THREE.Electronics.DiscreteComponentGeometry({ kind: "axial-resistor", bands: 4, scale: 60, origin: "center" }),',
+                  '  mats',
+                  ');',
+                  'scene.add(part);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'electronics-breadboard',
+            domain: 'electronics',
+            ctor: 'BreadboardGeometry',
+            summary:
+                'Solderless 2.54 mm prototyping breadboard with recessed DIP center channel, tie-point holes & optional power rails.',
+            tags: [
+              'breadboard', 'solderless', 'prototyping', 'dip', '2.54mm', 'tie-point'
+            ],
+            orbit: {theta: 32, phi: 32, zoom: 1.24},
+            variants: [
+              {
+                label: 'Half-Size 30-Column Breadboard',
+                code: wrapScene([
+                  'const mat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.55, metalness: 0.04 });',
+                  'const bb = new THREE.Mesh(',
+                  '  new THREE.Electronics.BreadboardGeometry({ columns: 30, powerRails: true, origin: "center" }),',
+                  '  mat',
+                  ');',
+                  'bb.scale.setScalar(12);',
+                  'scene.add(bb);',
+                ]),
+              },
+              {
+                label: 'Mini 17-Column Tie-Point Block',
+                code: wrapScene([
+                  'const mat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.45, metalness: 0.05 });',
+                  'const bb = new THREE.Mesh(',
+                  '  new THREE.Electronics.BreadboardGeometry({ columns: 17, powerRails: false, origin: "center" }),',
+                  '  mat',
+                  ');',
+                  'bb.scale.setScalar(18);',
+                  'scene.add(bb);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'electronics-wire-harness',
+            domain: 'electronics',
+            ctor: 'WireHarnessGeometry',
+            summary:
+                'Watertight Bishop-frame jumper wires and multi-conductor point-to-point harnesses with pin tails and arched routing.',
+            tags: [
+              'wire', 'jumper', 'harness', 'cable', 'breadboard', 'routing'
+            ],
+            orbit: {theta: 30, phi: 28, zoom: 1.24},
+            variants: [
+              {
+                label: 'Arched Breadboard Jumper',
+                code: wrapScene([
+                  'const mat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.45, metalness: 0.05 });',
+                  'const wire = new THREE.Mesh(',
+                  '  new THREE.Electronics.WireHarnessGeometry({ from: [-0.45, 0, 0], to: [0.45, 0, 0], archHeight: 0.28, radius: 0.025, pinDepth: 0.04 }),',
+                  '  mat',
+                  ');',
+                  'scene.add(wire);',
+                ]),
+              },
+              {
+                label: '3-Conductor Ribbon Harness',
+                code: wrapScene([
+                  'const mat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.42, metalness: 0.08 });',
+                  'const harness = new THREE.Mesh(',
+                  '  new THREE.Electronics.WireHarnessGeometry({',
+                  '    wires: [',
+                  '      { from: [-0.45, 0, -0.1], to: [0.45, 0, -0.1], archHeight: 0.24 },',
+                  '      { from: [-0.45, 0, 0.0], to: [0.45, 0, 0.0], archHeight: 0.28 },',
+                  '      { from: [-0.45, 0, 0.1], to: [0.45, 0, 0.1], archHeight: 0.32 }',
+                  '    ],',
+                  '    radius: 0.02',
+                  '  }),',
+                  '  mat',
+                  ');',
+                  'scene.add(harness);',
+                ]),
+              },
             ],
           },
           // =========================================================================

@@ -70,6 +70,7 @@ export interface GearMeshInfo {
   readonly centerDistance: number;
   readonly ratio: number;
   readonly phaseOffsetRad: number;
+  readonly internal?: boolean;
   valueOf(): number;
 }
 
@@ -319,6 +320,83 @@ export interface ProfileExtrusionOptions {
   bore?: number;
   boreRadius?: number;
   radialSegments?: number;
+}
+
+/** Gear node entry inside `THREE.Mechanical.motion.gearTrain`. */
+export interface GearTrainNodeSpec {
+  // tslint:disable-next-line:no-any THREE.Object3D / Mesh node.
+  node: any;
+  teeth?: number;
+  mesh?: Partial<GearMeshInfo>;
+  ratio?: number;
+  phaseOffsetRad?: number;
+  internal?: boolean;
+  direction?: 1 | -1;
+}
+
+/** Options for `THREE.Mechanical.motion.gearTrain`. */
+export interface GearTrainMotionOptions {
+  gears?: readonly GearTrainNodeSpec[];
+  omega?: number;
+  axis?: 'x' | 'y' | 'z';
+  phase?: number;
+}
+
+/** Options for `THREE.Mechanical.motion.crankSlider`. */
+export interface CrankSliderMotionOptions {
+  // tslint:disable-next-line:no-any THREE.Object3D / Group / Mesh nodes.
+  crank: any;
+  // tslint:disable-next-line:no-any
+  rod: any;
+  // tslint:disable-next-line:no-any
+  slider: any;
+  crankRadius: number;
+  rodLength: number;
+  axisX?: number;
+  axisY?: number;
+  rodZ?: number;
+  sliderZ?: number;
+  omega?: number;
+  phase?: number;
+}
+
+/** Options for `THREE.Mechanical.motion.rackPinion`. */
+export interface RackPinionMotionOptions {
+  // tslint:disable-next-line:no-any
+  pinion: any;
+  // tslint:disable-next-line:no-any
+  rack: any;
+  module?: number;
+  teeth?: number;
+  pitchRadius?: number;
+  omega?: number;
+  phase?: number;
+  pinionAxis?: 'x' | 'y' | 'z';
+  rackAxis?: 'x' | 'y' | 'z';
+  rackOrigin?: number;
+  sign?: 1 | -1;
+}
+
+/** Options for `THREE.Mechanical.motion.hinge`. */
+export interface HingeMotionOptions {
+  // tslint:disable-next-line:no-any
+  node: any;
+  axis?: 'x' | 'y' | 'z';
+  minRad?: number;
+  maxRad?: number;
+  period?: number;
+  phase?: number;
+}
+
+/** Options for `THREE.Mechanical.motion.slider`. */
+export interface SliderMotionOptions {
+  // tslint:disable-next-line:no-any
+  node: any;
+  axis?: 'x' | 'y' | 'z';
+  stroke?: number;
+  period?: number;
+  phase?: number;
+  origin?: number;
 }
 
 /**
@@ -1505,7 +1583,12 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
       : b.z % 2 === 0
         ? Math.PI / b.z
         : 0;
-    const res = {centerDistance, ratio, phaseOffsetRad} as GearMeshInfo;
+    const res = {
+      centerDistance,
+      ratio,
+      phaseOffsetRad,
+      internal: internalPair,
+    } as GearMeshInfo;
     Object.defineProperty(res, 'valueOf', {
       value: () => centerDistance,
       enumerable: false,
@@ -3877,6 +3960,258 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
     }
   }
 
+  // --- Author-time kinematic motion helpers (`THREE.Mechanical.motion`) ---
+  function gearTrainMotion(
+    pairsOrOpts: readonly GearTrainNodeSpec[] | GearTrainMotionOptions,
+    extraOpts?: Omit<GearTrainMotionOptions, 'gears'>,
+  ): (t: number) => void {
+    const opts: GearTrainMotionOptions = Array.isArray(pairsOrOpts)
+      ? {
+          ...(extraOpts && typeof extraOpts === 'object' ? extraOpts : {}),
+          gears: pairsOrOpts,
+        }
+      : pairsOrOpts && typeof pairsOrOpts === 'object'
+        ? (pairsOrOpts as GearTrainMotionOptions)
+        : {};
+    const rawList: readonly GearTrainNodeSpec[] = Array.isArray(opts.gears) ? opts.gears : [];
+    const diagTarget = rawList.find((g) => g && typeof g === 'object' && g.node)?.node;
+    vOpt('motion.gearTrain', opts, 'gears omega axis phase', {axis: 'x y z'}, diagTarget);
+    const omega = num(opts.omega, Math.PI * 0.5);
+    const axis = opts.axis === 'x' || opts.axis === 'z' ? opts.axis : 'y';
+    const basePhase = num(opts.phase, 0);
+
+    // tslint:disable-next-line:no-any
+    const entries: Array<{node: any; ratio: number; phase0: number}> = [];
+    let prevTeeth = 0;
+    let prevInternal = false;
+    let prevPhase0 = 0;
+    let cumRatio = 1;
+    for (let i = 0; i < rawList.length; i++) {
+      const item = rawList[i];
+      if (!item || typeof item !== 'object' || !item.node) continue;
+      vOpt(
+        'motion.gearTrain.gears[]',
+        item,
+        'node teeth mesh ratio phaseOffsetRad internal direction',
+        undefined,
+        diagTarget,
+      );
+      const gMeta =
+        item.node?.geometry?.parameters ??
+        item.node?.geometry?.userData?.part ??
+        item.node?.geometry?.userData;
+      const curInternal = Boolean(
+        item.node?.geometry?.type === 'InternalRingGearGeometry' ||
+          gMeta?.type === 'InternalRingGearGeometry',
+      );
+      const hasTeethMeta =
+        (item.teeth !== undefined && Number.isFinite(Number(item.teeth))) ||
+        (gMeta?.teeth !== undefined && Number.isFinite(Number(gMeta.teeth)));
+      const gTeeth = Math.max(
+        1,
+        num(item.teeth ?? gMeta?.teeth, prevTeeth || 16),
+      );
+      let stepRatio = 1;
+      if (entries.length === 0) {
+        cumRatio = item.ratio !== undefined && Number.isFinite(Number(item.ratio)) ? Number(item.ratio) : 1;
+      } else {
+        const isInternalPair =
+          item.internal !== undefined
+            ? Boolean(item.internal)
+            : item.mesh?.internal !== undefined
+              ? Boolean(item.mesh.internal)
+              : prevInternal !== curInternal;
+        const dir =
+          item.direction === 1 || item.direction === -1
+            ? item.direction
+            : isInternalPair
+              ? 1
+              : -1;
+        const stepMag =
+          !hasTeethMeta &&
+          item.mesh?.ratio !== undefined &&
+          Number.isFinite(Number(item.mesh.ratio))
+            ? Math.abs(Number(item.mesh.ratio))
+            : prevTeeth / gTeeth;
+        stepRatio = stepMag * dir;
+        if (item.ratio !== undefined && Number.isFinite(Number(item.ratio))) {
+          cumRatio = Number(item.ratio);
+        } else {
+          cumRatio = cumRatio * stepRatio;
+        }
+      }
+      const phase0 =
+        item.phaseOffsetRad !== undefined && Number.isFinite(Number(item.phaseOffsetRad))
+          ? Number(item.phaseOffsetRad)
+          : entries.length === 0
+            ? num(item.mesh?.phaseOffsetRad, 0)
+            : num(item.mesh?.phaseOffsetRad, 0) + prevPhase0 * stepRatio;
+      entries.push({node: item.node, ratio: cumRatio, phase0});
+      prevTeeth = gTeeth;
+      prevInternal = curInternal;
+      prevPhase0 = phase0;
+    }
+
+    return (t: number) => {
+      const tt = Number.isFinite(t) ? t : 0;
+      const theta = basePhase + omega * tt;
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        if (e.node?.rotation) {
+          e.node.rotation[axis] = e.phase0 + theta * e.ratio;
+        }
+      }
+    };
+  }
+
+  function crankSliderMotion(opts: CrankSliderMotionOptions): (t: number) => void {
+    const o = opts && typeof opts === 'object' ? opts : ({} as CrankSliderMotionOptions);
+    vOpt(
+      'motion.crankSlider',
+      o,
+      'crank rod slider crankRadius rodLength axisX axisY rodZ sliderZ omega phase',
+      undefined,
+      o.crank ?? o.slider,
+    );
+    const crank = o.crank;
+    const rod = o.rod;
+    const sliderNode = o.slider;
+    const R = clamp(num(o.crankRadius, 0.08), 1e-5, 100);
+    const L = Math.max(clamp(num(o.rodLength, 0.24), 1e-5, 500), R * 1.001);
+    const axisX = num(o.axisX, 0);
+    const axisY = num(o.axisY, 0);
+    const rodZ = num(o.rodZ, num(rod?.position?.z, 0));
+    const sliderZ = num(o.sliderZ, num(sliderNode?.position?.z, 0));
+    const omega = num(o.omega, Math.PI);
+    const phase = num(o.phase, 0);
+
+    return (t: number) => {
+      const tt = Number.isFinite(t) ? t : 0;
+      const theta = phase + omega * tt;
+      const dx = R * Math.cos(theta);
+      const dy = R * Math.sin(theta);
+      const cx = axisX + dx;
+      const cy = axisY + dy;
+      const sx = cx + Math.sqrt(Math.max(0, L * L - dy * dy));
+      if (crank?.rotation) crank.rotation.z = theta;
+      if (rod?.position) {
+        if (typeof rod.position.set === 'function') {
+          rod.position.set(cx, cy, rodZ);
+        } else {
+          rod.position.x = cx;
+          rod.position.y = cy;
+          rod.position.z = rodZ;
+        }
+      }
+      if (rod?.rotation) rod.rotation.z = Math.atan2(-dy, sx - cx);
+      if (sliderNode?.position) {
+        if (typeof sliderNode.position.set === 'function') {
+          sliderNode.position.set(sx, axisY, sliderZ);
+        } else {
+          sliderNode.position.x = sx;
+          sliderNode.position.y = axisY;
+          sliderNode.position.z = sliderZ;
+        }
+      }
+    };
+  }
+
+  function rackPinionMotion(opts: RackPinionMotionOptions): (t: number) => void {
+    const o = opts && typeof opts === 'object' ? opts : ({} as RackPinionMotionOptions);
+    vOpt(
+      'motion.rackPinion',
+      o,
+      'pinion rack module teeth pitchRadius omega phase pinionAxis rackAxis rackOrigin sign',
+      {pinionAxis: 'x y z', rackAxis: 'x y z'},
+      o.pinion ?? o.rack,
+    );
+    const pinion = o.pinion;
+    const rack = o.rack;
+    const gData =
+      pinion?.geometry?.parameters ??
+      pinion?.geometry?.userData?.part ??
+      pinion?.geometry?.userData;
+    const mod = clamp(num(o.module ?? gData?.module, 0.008), 1e-5, 10);
+    const teeth = clamp(num(o.teeth ?? gData?.teeth, 16), 3, MAX_TEETH);
+    const hasExplicitPitch = o.pitchRadius != null;
+    const hasExplicitGear = o.module != null || o.teeth != null;
+    const pitchR = clamp(
+      num(
+        hasExplicitPitch
+          ? o.pitchRadius
+          : hasExplicitGear
+            ? 0.5 * mod * teeth
+            : gData?.pitchRadius,
+        0.5 * mod * teeth,
+      ),
+      1e-5,
+      100,
+    );
+    const omega = num(o.omega, Math.PI);
+    const phase = num(o.phase, 0);
+    const pAxis = o.pinionAxis === 'x' || o.pinionAxis === 'z' ? o.pinionAxis : 'y';
+    const rAxis = o.rackAxis === 'y' || o.rackAxis === 'z' ? o.rackAxis : 'x';
+    const rackOrigin = num(o.rackOrigin, num(rack?.position?.[rAxis], 0));
+    const sign = o.sign === -1 ? -1 : 1;
+
+    return (t: number) => {
+      const tt = Number.isFinite(t) ? t : 0;
+      const deltaTheta = omega * tt;
+      if (pinion?.rotation) pinion.rotation[pAxis] = phase + deltaTheta;
+      if (rack?.position) rack.position[rAxis] = rackOrigin + sign * pitchR * deltaTheta;
+    };
+  }
+
+  function hingeMotion(opts: HingeMotionOptions): (t: number) => void {
+    const o = opts && typeof opts === 'object' ? opts : ({} as HingeMotionOptions);
+    vOpt('motion.hinge', o, 'node axis minRad maxRad period phase', {axis: 'x y z'}, o.node);
+    const node = o.node;
+    const axis = o.axis === 'x' || o.axis === 'z' ? o.axis : 'y';
+    const minRad = num(o.minRad, 0);
+    const maxRad = num(o.maxRad, Math.PI * 0.5);
+    const period = Math.max(1e-3, num(o.period, 2.0));
+    const phase = num(o.phase, 0);
+
+    return (t: number) => {
+      const tt = Number.isFinite(t) ? t : 0;
+      const u = 0.5 * (1 - Math.cos(phase + (TAU * tt) / period));
+      if (node?.rotation) node.rotation[axis] = minRad + (maxRad - minRad) * u;
+    };
+  }
+
+  function sliderMotion(opts: SliderMotionOptions): (t: number) => void {
+    const o = opts && typeof opts === 'object' ? opts : ({} as SliderMotionOptions);
+    vOpt('motion.slider', o, 'node axis stroke period phase origin', {axis: 'x y z'}, o.node);
+    const node = o.node;
+    const axis = o.axis === 'y' || o.axis === 'z' ? o.axis : 'x';
+    const stroke = num(o.stroke, 0.1);
+    const period = Math.max(1e-3, num(o.period, 2.0));
+    const phase = num(o.phase, 0);
+    const origin = num(o.origin, num(node?.position?.[axis], 0));
+
+    return (t: number) => {
+      const tt = Number.isFinite(t) ? t : 0;
+      const u = 0.5 * (1 - Math.cos(phase + (TAU * tt) / period));
+      if (node?.position) node.position[axis] = origin + stroke * u;
+    };
+  }
+
+  function composeMotion(...fns: Array<((t: number) => void) | null | undefined>): (t: number) => void {
+    const active = fns.filter((f): f is (t: number) => void => typeof f === 'function');
+    return (t: number) => {
+      for (let i = 0; i < active.length; i++) active[i](t);
+    };
+  }
+
+  const motion = Object.freeze({
+    gearTrain: gearTrainMotion,
+    crankSlider: crankSliderMotion,
+    rackPinion: rackPinionMotion,
+    hinge: hingeMotion,
+    slider: sliderMotion,
+    compose: composeMotion,
+  });
+
   const Mechanical = {
     MAX_PART_TEETH: MAX_TEETH,
     MAX_PART_RADIAL_SEGMENTS: MAX_RAD_SEGS,
@@ -3884,6 +4219,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
     MAX_PART_HOLES: MAX_HOLES,
     metricFastener,
     gearMeshDistance,
+    motion,
     SpurGearGeometry,
     BevelGearGeometry,
     InternalRingGearGeometry,
