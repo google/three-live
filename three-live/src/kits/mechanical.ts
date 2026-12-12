@@ -1753,7 +1753,10 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
         bore: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
         face_pos: {position: [0, thickness * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
         face_neg: {position: [0, -thickness * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        frontFace: {position: [0, thickness * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        backFace: {position: [0, -thickness * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
         pitch: {position: [gear.pitchRadius, 0, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+        pitchContact: {position: [gear.pitchRadius, 0, 0], normal: [1, 0, 0], up: [0, 1, 0]},
       };
     }
   }
@@ -2554,7 +2557,9 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
       this.userData.frames = {
         seat: {position: [0, ySeat, 0], normal: [0, -1, 0], up: [0, 0, 1]},
         head_top: {position: [0, ySeat + totalTopY, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        headTop: {position: [0, ySeat + totalTopY, 0], normal: [0, 1, 0], up: [0, 0, 1]},
         tip: {position: [0, ySeat - length, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        axis: {position: [0, ySeat, 0], normal: [0, 1, 0], up: [0, 0, 1]},
       };
     }
   }
@@ -2631,6 +2636,12 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
         flanged,
         nyloc,
       });
+      this.userData.frames = {
+        bore: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        base: {position: [0, yBase, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        seat: {position: [0, yBase, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        top: {position: [0, yBase + totalH, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+      };
     }
   }
 
@@ -2732,11 +2743,20 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
             segmentCount: 1,
           },
         );
+        this.userData.frames = {
+          center: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          end_neg: {position: [0, -totalLen * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          end_pos: {position: [0, totalLen * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          start: {position: [0, -totalLen * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          end: {position: [0, totalLen * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        };
         return;
       }
 
       const y0 = -totalLen * 0.5;
       const pts: Pt2[] = [[boreR, y0]];
+      const shoulderFrames: Record<string, {position: number[]; normal: number[]; up: number[]}> = {};
+      let shoulderIdx = 0;
       let y = y0;
       for (let i = 0; i < segs.length; i++) {
         const s = segs[i];
@@ -2759,6 +2779,13 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
           pts.push([s.r, y + s.len]);
         }
         y += s.len;
+        if (i < segs.length - 1 && Math.abs(s.r - segs[i + 1].r) > 1e-6) {
+          shoulderFrames[`shoulder${shoulderIdx++}`] = {
+            position: [0, y, 0],
+            normal: [0, s.r > segs[i + 1].r ? 1 : -1, 0],
+            up: [0, 0, 1],
+          };
+        }
       }
       pts.push([boreR, y0 + totalLen]);
 
@@ -2777,6 +2804,9 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
         center: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
         end_neg: {position: [0, -totalLen * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
         end_pos: {position: [0, totalLen * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        start: {position: [0, -totalLen * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        end: {position: [0, totalLen * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        ...shoulderFrames,
       };
     }
   }
@@ -2958,6 +2988,9 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
         bore: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
         face_pos: {position: [0, w * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
         face_neg: {position: [0, -w * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        frontFace: {position: [0, w * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        backFace: {position: [0, -w * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        outerRim: {position: [od * 0.5, 0, 0], normal: [1, 0, 0], up: [0, 1, 0]},
       };
     }
   }
@@ -3167,6 +3200,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
 
       const bCount = clampInt(options.boltCount ?? options.boltHoles, 0, MAX_HOLES, 6);
       const innerClearR = hasNeck ? neckR : boreR;
+      const boltFrames: Record<string, {position: number[]; normal: number[]; up: number[]}> = {};
       if (bCount > 0 && outerR - innerClearR > outerR * 0.12) {
         const bcr = clamp(
           num(options.boltCircleRadius, 0.5 * (innerClearR + outerR)),
@@ -3186,9 +3220,15 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
         if (holeR > 1e-5) {
           for (let i = 0; i < bCount; i++) {
             const a = (i * TAU) / bCount;
-            holes.push(
-              circlePts(holeR, 12, bcr * Math.cos(a), bcr * Math.sin(a), false),
-            );
+            const bx = bcr * Math.cos(a);
+            const by = bcr * Math.sin(a);
+            holes.push(circlePts(holeR, 12, bx, by, false));
+            // extrude2DWithHoles maps 2D (u, v) -> 3D (u, y, -v)
+            boltFrames[`bolt${i}`] = {
+              position: [bx, thickness * 0.5, -by],
+              normal: [0, 1, 0],
+              up: [0, 0, 1],
+            };
           }
         }
       }
@@ -3230,6 +3270,9 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
         bore: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
         face_pos: {position: [0, thickness * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
         face_neg: {position: [0, -thickness * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        frontFace: {position: [0, thickness * 0.5, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        backFace: {position: [0, -thickness * 0.5, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        ...boltFrames,
       };
     }
   }
@@ -3648,6 +3691,14 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
           boltSpacing: boltX * 2,
         },
       );
+      this.userData.frames = {
+        base: {position: [0, 0, 0], normal: [0, -1, 0], up: [1, 0, 0]},
+        bore: {position: [0, centerH, 0], normal: [0, 0, 1], up: [0, 1, 0]},
+        frontFace: {position: [0, centerH, hInsIn], normal: [0, 0, 1], up: [0, 1, 0]},
+        backFace: {position: [0, centerH, -hInsIn], normal: [0, 0, -1], up: [0, 1, 0]},
+        bolt0: {position: [-boltX, baseT, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        bolt1: {position: [boltX, baseT, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+      };
     }
   }
 

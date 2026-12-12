@@ -104,6 +104,52 @@ export interface ValveOptions {
   bodyLength?: number;
   openFraction?: number;
   radialSegments?: number;
+  /** When `false`, omits the moving lever/handwheel/indicator so `createValveGroup` can mount an interactive pivot. */
+  includeActuator?: boolean;
+}
+
+/** Options for `THREE.Industrial.createValveGroup`. */
+export interface ValveGroupOptions extends ValveOptions {
+  /** Unique node-name prefix (default `Valve1`, `Valve2`, ...). */
+  name?: string;
+  /** Toggle transition duration in seconds (default `0.35`). */
+  duration?: number;
+  /** Rotation angle in degrees for lever/handwheel toggle (default `90` for quarter-turn, `180` for handwheel). */
+  openAngleDeg?: number;
+  /** Initial valve state (`'open'` or `'closed'`, default `'open'`). */
+  initialState?: 'open' | 'closed';
+  /** Wire `KHR_interactivity` `onSelect` `toggleTransform` on the group (default `true`). */
+  interactive?: boolean;
+  /** Optional `userData.layer` tag on the root valve group. */
+  layer?: string;
+  /** Optional P&ID instrument/equipment tag (e.g. `'XV-101'`) on `root.userData.tag`. */
+  tag?: string;
+  /** Optional material override for the stationary valve body. */
+  bodyMaterial?: unknown;
+  /** Optional material override for the moving lever/handwheel actuator. */
+  actuatorMaterial?: unknown;
+}
+
+/** Options for `THREE.Industrial.flowArrowsAlongRun`. */
+export interface FlowArrowsOptions {
+  /** Number of flow arrows placed along the pipe run (overrides `spacing`). */
+  count?: number;
+  /** Target spacing in meters between arrows when `count` is omitted (default `1.2`). */
+  spacing?: number;
+  /** Uniform scale multiplier for arrow cone dimensions (default `1`). */
+  scale?: number;
+  /** Radial offset in meters from pipe centerline (default `outerDiameter * 1.45`). */
+  radialOffset?: number;
+  /** Preferred world/local offset direction projected perpendicular to pipe tangent (default `[0, 0, 1]`). */
+  offsetDirection?: readonly [number, number, number];
+  /** Flip arrow tips to point opposite the waypoint order (default `false`). */
+  reverse?: boolean;
+  /** Name prefix for generated arrow meshes (default `'FlowArrow'`). */
+  namePrefix?: string;
+  /** Optional `userData.layer` tag assigned to generated arrows. */
+  layer?: string;
+  /** Optional material override for generated arrows. */
+  material?: unknown;
 }
 
 /** Options for `THREE.Industrial.CentrifugalPumpGeometry`. */
@@ -212,9 +258,39 @@ export interface StorageTankOptions {
  */
 // tslint:disable-next-line:no-any Heterogeneous host/worker THREE and registry objects.
 export function installIndustrialKit(threeNs: any, reg?: any): any {
+  let __tlVDepth = 0;
   // tslint:disable-next-line:no-any
   const vOpt = (ctor: string, o: unknown, keys: string, enums?: Record<string, string>, target?: any) => {
-    reg?.validateKitOptions?.(ctor, o, keys, enums, target);
+    if (__tlVDepth > 0) return undefined;
+    return reg?.validateKitOptions?.(ctor, o, keys, enums, target);
+  };
+  const vGrp = <T>(
+    ctor: string,
+    o: unknown,
+    keys: string,
+    enums: Record<string, string> | undefined,
+    build: () => T,
+  ): T => {
+    const d = vOpt(ctor, o, keys, enums);
+    __tlVDepth++;
+    try {
+      const out = build();
+      if (Array.isArray(d) && d.length > 0 && out && typeof out === 'object') {
+        try {
+          Object.defineProperty(out, '__tlKitDiags', {
+            value: d,
+            enumerable: false,
+            configurable: true,
+            writable: true,
+          });
+        } catch {
+          // Ignore non-extensible objects.
+        }
+      }
+      return out;
+    } finally {
+      __tlVDepth--;
+    }
   };
   if (!threeNs || !threeNs.BufferGeometry || !threeNs.BufferAttribute) {
     return null;
@@ -1135,6 +1211,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
         outerDiameter: od,
         bendRadius: bendR,
         waypointCount: rawWps.length,
+        spine: spine.map((p) => [p[0], p[1], p[2]]),
       });
       if (spine.length >= 2) {
         const p0 = spine[0];
@@ -1174,6 +1251,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
       const leg = clamp(num(options.legLength, od * 1.6), od * 0.9, 6);
 
       const parts: RawBufs[] = [];
+      const fittingFrames: Record<string, {position: number[]; normal: number[]; up: number[]}> = {};
       if (kind === 'elbow-90' || kind === 'elbow-45') {
         const bendR = clamp(num(options.bendRadius, od * 1.5), od * 0.7, 10);
         const sweep = kind === 'elbow-45' ? Math.PI * 0.25 : Math.PI * 0.5;
@@ -1187,7 +1265,8 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
         const tx = Math.sin(sweep);
         const ty = Math.cos(sweep);
         const last = spine[spine.length - 1];
-        spine.push([last[0] + tx * stub, last[1] + ty * stub, 0]);
+        const outEnd: Vec3 = [last[0] + tx * stub, last[1] + ty * stub, 0];
+        spine.push(outEnd);
         parts.push(sweepTubeClosed(spine, rPipe, segs));
         if (flanged) {
           parts.push(
@@ -1219,6 +1298,8 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
             ),
           );
         }
+        fittingFrames.inlet = {position: [-bendR, -stub, 0], normal: [0, -1, 0], up: [1, 0, 0]};
+        fittingFrames.outlet = {position: outEnd, normal: [tx, ty, 0], up: [-ty, tx, 0]};
       } else if (kind === 'tee' || kind === 'cross') {
         const secSpec = options.secondarySize
           ? nominalPipeSpec(options.secondarySize)
@@ -1253,6 +1334,12 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
             );
           }
         }
+        fittingFrames.inlet = {position: [-leg, 0, 0], normal: [-1, 0, 0], up: [0, 1, 0]};
+        fittingFrames.outlet = {position: [leg, 0, 0], normal: [1, 0, 0], up: [0, 1, 0]};
+        fittingFrames.branch = {position: [0, leg, 0], normal: [0, 1, 0], up: [1, 0, 0]};
+        if (kind === 'cross') {
+          fittingFrames.branch2 = {position: [0, -leg, 0], normal: [0, -1, 0], up: [1, 0, 0]};
+        }
       } else if (kind === 'cap') {
         // Flanged or butt-weld ellipsoidal blind end cap along +Y
         const stubH = Math.max(fT * 1.8, od * 0.45);
@@ -1276,6 +1363,8 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
         }
         pts.push([0, capH]);
         parts.push(revolveClosedProfile(pts, segs));
+        fittingFrames.inlet = {position: [0, flanged ? -stubH : -stubH * 0.5, 0], normal: [0, -1, 0], up: [1, 0, 0]};
+        fittingFrames.top = {position: [0, capH, 0], normal: [0, 1, 0], up: [1, 0, 0]};
       } else if (kind === 'eccentric-reducer') {
         // Flat-on-bottom (FOB) pump-suction eccentric reducer: -X side stays tangent!
         const secSpec = options.secondarySize
@@ -1383,6 +1472,8 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
           idx.push(cTop, vOff + j, vOff + ((j + 1) % segs));
         }
         parts.push({pos, nrm, uv, idx});
+        fittingFrames.inlet = {position: [0, -hL, 0], normal: [0, -1, 0], up: [1, 0, 0]};
+        fittingFrames.outlet = {position: [dx, hL, 0], normal: [0, 1, 0], up: [1, 0, 0]};
       } else {
         // Concentric reducer along Y (`[-hL, +hL]`)
         const secSpec = options.secondarySize
@@ -1418,6 +1509,8 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
               [0, hL],
             ];
         parts.push(revolveClosedProfile(pts, segs));
+        fittingFrames.inlet = {position: [0, -hL, 0], normal: [0, -1, 0], up: [1, 0, 0]};
+        fittingFrames.outlet = {position: [0, hL, 0], normal: [0, 1, 0], up: [1, 0, 0]};
       }
 
       applyBuffers(this, mergeRaw(parts), 'PipeFittingGeometry', {
@@ -1425,6 +1518,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
         size: spec.name,
         outerDiameter: od,
       });
+      this.userData.frames = fittingFrames;
     }
   }
 
@@ -1432,7 +1526,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
   class ValveGeometry extends BufferGeometry {
     constructor(options: ValveOptions = {}) {
       super();
-      vOpt('ValveGeometry', options, 'kind size outerDiameter bodyLength openFraction radialSegments', {kind: 'gate-handwheel ball-lever butterfly pneumatic-control check'}, this);
+      vOpt('ValveGeometry', options, 'kind size outerDiameter bodyLength openFraction radialSegments includeActuator', {kind: 'gate-handwheel ball-lever butterfly pneumatic-control check'}, this);
       const kind = options.kind ?? 'gate-handwheel';
       const spec = nominalPipeSpec(options.size ?? 'DN80');
       const od = clamp(num(options.outerDiameter, spec.outerDiameter), 0.015, 3.0);
@@ -1442,13 +1536,16 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
       const fT = Math.max(0.008, spec.flangeThickness * scaleRatio);
       const openFrac = clamp(num(options.openFraction, 0.5), 0, 1);
       const segs = clampInt(options.radialSegments, 8, MAX_SEGS, 24);
+      const includeActuator = options.includeActuator !== false;
       const defaultLen = kind === 'butterfly' ? od * 0.9 : od * 2.4;
       const bodyLen = clamp(num(options.bodyLength, defaultLen), fT * 2.4, 6);
       const hL = bodyLen * 0.5;
 
       const parts: RawBufs[] = [];
+      let actuatorPivot: Vec3 = [0, fR, 0];
+      let actuatorKind: 'lever' | 'handwheel' | 'linear' | 'none' = 'none';
       if (kind === 'butterfly') {
-        // Wafer/lug butterfly body along X + internal rotatable disc + top stem + quarter-turn lever
+        // Wafer/lug butterfly body along X + top stem + optional quarter-turn lever
         const bodyProf: Pt2[] = [
           [0, -hL],
           [fR * 0.92, -hL],
@@ -1459,20 +1556,24 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
         const stemH = fR * 1.45;
         const stemR = rPipe * 0.18;
         parts.push(buildCylBetween(0, fR * 0.8, 0, 0, stemH, 0, stemR, 14));
-        const ang = openFrac * Math.PI * 0.5;
-        const leverLen = fR * 1.7;
-        parts.push(
-          buildBoxStrut(
-            0,
-            stemH + stemR * 0.6,
-            0,
-            Math.cos(ang) * leverLen,
-            stemH + stemR * 0.6,
-            Math.sin(ang) * leverLen,
-            stemR * 1.6,
-            stemR * 0.9,
-          ),
-        );
+        actuatorPivot = [0, stemH, 0];
+        actuatorKind = 'lever';
+        if (includeActuator) {
+          const ang = openFrac * Math.PI * 0.5;
+          const leverLen = fR * 1.7;
+          parts.push(
+            buildBoxStrut(
+              0,
+              stemH + stemR * 0.6,
+              0,
+              Math.cos(ang) * leverLen,
+              stemH + stemR * 0.6,
+              Math.sin(ang) * leverLen,
+              stemR * 1.6,
+              stemR * 0.9,
+            ),
+          );
+        }
       } else {
         // Flanged inline valve body along X
         const bodyR = kind === 'ball-lever' ? rPipe * 1.32 : rPipe * 1.18;
@@ -1495,34 +1596,40 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
           const stemY1 = bodyR + od * 0.65;
           const stemR = rPipe * 0.2;
           parts.push(buildCylBetween(0, stemY0, 0, 0, stemY1, 0, stemR, 14));
-          const ang = openFrac * Math.PI * 0.5;
-          const leverLen = od * 1.9;
-          const gripY = stemY1 + od * 0.16;
-          parts.push(
-            buildBoxStrut(
-              0,
-              stemY1,
-              0,
-              Math.cos(ang) * od * 0.35,
-              gripY,
-              Math.sin(ang) * od * 0.35,
-              stemR * 1.5,
-              stemR * 0.9,
-            ),
-            buildBoxStrut(
-              Math.cos(ang) * od * 0.32,
-              gripY,
-              Math.sin(ang) * od * 0.32,
-              Math.cos(ang) * leverLen,
-              gripY,
-              Math.sin(ang) * leverLen,
-              stemR * 1.7,
-              stemR * 0.85,
-            ),
-          );
+          actuatorPivot = [0, stemY1, 0];
+          actuatorKind = 'lever';
+          if (includeActuator) {
+            const ang = openFrac * Math.PI * 0.5;
+            const leverLen = od * 1.9;
+            const gripY = stemY1 + od * 0.16;
+            parts.push(
+              buildBoxStrut(
+                0,
+                stemY1,
+                0,
+                Math.cos(ang) * od * 0.35,
+                gripY,
+                Math.sin(ang) * od * 0.35,
+                stemR * 1.5,
+                stemR * 0.9,
+              ),
+              buildBoxStrut(
+                Math.cos(ang) * od * 0.32,
+                gripY,
+                Math.sin(ang) * od * 0.32,
+                Math.cos(ang) * leverLen,
+                gripY,
+                Math.sin(ang) * leverLen,
+                stemR * 1.7,
+                stemR * 0.85,
+              ),
+            );
+          }
         } else if (kind === 'check') {
           // Bolted-bonnet swing check valve with top inspection cover + upstream hinge pin boss
           const covY = bodyR + od * 0.58;
+          actuatorPivot = [0, covY + fT * 0.45, 0];
+          actuatorKind = 'none';
           parts.push(
             revolveClosedProfile(
               [
@@ -1554,6 +1661,8 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
           const yokeTop = bonTop + od * 1.35;
           const domeR = od * 1.45;
           const domeTop = yokeTop + od * 0.85;
+          actuatorPivot = [0, bonTop + od * 0.25, 0];
+          actuatorKind = 'linear';
           parts.push(
             revolveClosedProfile(
               [
@@ -1583,21 +1692,25 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
               ],
               segs,
             ),
-            // Rising valve stem + travel indicator disk modulated by openFraction
+            // Rising valve stem
             buildCylBetween(0, bonTop + 2e-4, 0, 0, yokeTop - 2e-4, 0, rPipe * 0.14, 12),
-            buildCylBetween(
-              0,
-              bonTop + od * (0.25 + openFrac * 0.75),
-              0,
-              0,
-              bonTop + od * (0.25 + openFrac * 0.75) + 0.012,
-              0,
-              rPipe * 0.32,
-              14,
-            ),
           );
+          if (includeActuator) {
+            parts.push(
+              buildCylBetween(
+                0,
+                bonTop + od * (0.25 + openFrac * 0.75),
+                0,
+                0,
+                bonTop + od * (0.25 + openFrac * 0.75) + 0.012,
+                0,
+                rPipe * 0.32,
+                14,
+              ),
+            );
+          }
         } else {
-          // Rising-stem OS&Y gate valve with bolted bonnet + spoked handwheel
+          // Rising-stem OS&Y gate valve with bolted bonnet + optional spoked handwheel
           const bonY = bodyR + od * 1.15;
           const bonProf: Pt2[] = [
             [0, bodyR * 0.6],
@@ -1613,36 +1726,40 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
           const wheelY = bonY + od * 0.22;
           const stemR = rPipe * 0.16;
           parts.push(buildCylBetween(0, bonY - 0.002, 0, 0, stemTop, 0, stemR, 14));
-          // Closed torus handwheel rim + central hub + 4 spokes
-          const wheelR = od * 1.05;
-          const rimR = Math.max(0.006, od * 0.09);
-          const rimPts: Pt2[] = [];
-          const tubeSegs = 10;
-          for (let i = 0; i < tubeSegs; i++) {
-            const a = (i * TAU) / tubeSegs;
-            rimPts.push([wheelR + rimR * Math.cos(a), wheelY + rimR * Math.sin(a)]);
-          }
-          parts.push(revolveClosedProfile(rimPts, segs));
-          parts.push(
-            buildCylBetween(0, wheelY - rimR * 1.1, 0, 0, wheelY + rimR * 1.1, 0, stemR * 1.9, 14),
-          );
-          const spin = openFrac * TAU;
-          for (let k = 0; k < 4; k++) {
-            const a = spin + (k * Math.PI) / 2;
-            const ca = Math.cos(a),
-              sa = Math.sin(a);
+          actuatorPivot = [0, wheelY, 0];
+          actuatorKind = 'handwheel';
+          if (includeActuator) {
+            // Closed torus handwheel rim + central hub + 4 spokes
+            const wheelR = od * 1.05;
+            const rimR = Math.max(0.006, od * 0.09);
+            const rimPts: Pt2[] = [];
+            const tubeSegs = 10;
+            for (let i = 0; i < tubeSegs; i++) {
+              const a = (i * TAU) / tubeSegs;
+              rimPts.push([wheelR + rimR * Math.cos(a), wheelY + rimR * Math.sin(a)]);
+            }
+            parts.push(revolveClosedProfile(rimPts, segs));
             parts.push(
-              buildCylBetween(
-                ca * stemR * 1.5,
-                wheelY,
-                sa * stemR * 1.5,
-                ca * (wheelR - rimR * 0.6),
-                wheelY,
-                sa * (wheelR - rimR * 0.6),
-                rimR * 0.55,
-                10,
-              ),
+              buildCylBetween(0, wheelY - rimR * 1.1, 0, 0, wheelY + rimR * 1.1, 0, stemR * 1.9, 14),
             );
+            const spin = openFrac * TAU;
+            for (let k = 0; k < 4; k++) {
+              const a = spin + (k * Math.PI) / 2;
+              const ca = Math.cos(a),
+                sa = Math.sin(a);
+              parts.push(
+                buildCylBetween(
+                  ca * stemR * 1.5,
+                  wheelY,
+                  sa * stemR * 1.5,
+                  ca * (wheelR - rimR * 0.6),
+                  wheelY,
+                  sa * (wheelR - rimR * 0.6),
+                  rimR * 0.55,
+                  10,
+                ),
+              );
+            }
           }
         }
       }
@@ -1651,16 +1768,24 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
         kind,
         size: spec.name,
         outerDiameter: od,
+        flangeRadius: fR,
         openFraction: openFrac,
+        actuatorPivot,
+        actuatorKind,
       });
       const vBb = this.boundingBox;
-      if (vBb) {
-        this.userData.frames = {
-          inlet: {position: [vBb.min.x, 0, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
-          outlet: {position: [vBb.max.x, 0, 0], normal: [1, 0, 0], up: [0, 1, 0]},
-          actuator: {position: [0, vBb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
-        };
-      }
+      this.userData.frames = {
+        inlet: {position: [-hL, 0, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+        outlet: {position: [hL, 0, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+        actuator: {
+          position:
+            includeActuator && vBb
+              ? [0, vBb.max.y, 0]
+              : [actuatorPivot[0], actuatorPivot[1], actuatorPivot[2]],
+          normal: [0, 1, 0],
+          up: [0, 0, 1],
+        },
+      };
     }
   }
 
@@ -1962,7 +2087,8 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
       }
 
       const merged = mergeRaw(parts);
-      if (origin === 'center') xformRaw(merged, 0, -height * 0.5, 0);
+      const yOff = origin === 'center' ? -height * 0.5 : 0;
+      if (origin === 'center') xformRaw(merged, 0, yOff, 0);
 
       applyBuffers(this, merged, 'PalletRackGeometry', {
         bays,
@@ -1971,6 +2097,19 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
         depth,
         height,
       });
+      const rackFrames: Record<string, {position: number[]; normal: number[]; up: number[]}> = {
+        base: {position: [0, yOff, 0], normal: [0, -1, 0], up: [1, 0, 0]},
+        left: {position: [-hW, yOff + height * 0.5, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+        right: {position: [hW, yOff + height * 0.5, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+        top: {position: [0, yOff + height, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+      };
+      const yBeam1 = height / (levels + 0.35);
+      const yDeck1 = yBeam1 + beamH * 0.5 + (deckBars > 0 ? 0.028 : 0) + yOff;
+      for (let b = 0; b < bays; b++) {
+        const xCenter = -hW + upW + b * (bayW + upW) + bayW * 0.5;
+        rackFrames[`bay${b}`] = {position: [xCenter, yDeck1, 0], normal: [0, 1, 0], up: [0, 0, 1]};
+      }
+      this.userData.frames = rackFrames;
     }
   }
 
@@ -2103,7 +2242,8 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
       }
 
       const merged = mergeRaw(parts);
-      if (origin === 'center') xformRaw(merged, 0, -topH * 0.5, 0);
+      const yOff = origin === 'center' ? -topH * 0.5 : 0;
+      if (origin === 'center') xformRaw(merged, 0, yOff, 0);
 
       applyBuffers(this, merged, 'ConveyorGeometry', {
         kind,
@@ -2113,6 +2253,24 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
         inclineDeg: incDeg,
         sideGuides,
       });
+      this.userData.frames = {
+        infeed: {
+          position: [-hL * cosI, topH - hL * sinI + yOff, 0],
+          normal: [-cosI, -sinI, 0],
+          up: [-sinI, cosI, 0],
+        },
+        outfeed: {
+          position: [hL * cosI, topH + hL * sinI + yOff, 0],
+          normal: [cosI, sinI, 0],
+          up: [-sinI, cosI, 0],
+        },
+        beltTop: {
+          position: [0, topH + yOff, 0],
+          normal: [-sinI, cosI, 0],
+          up: [cosI, sinI, 0],
+        },
+        base: {position: [0, yOff, 0], normal: [0, -1, 0], up: [1, 0, 0]},
+      };
     }
   }
 
@@ -2472,15 +2630,60 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
             buildBox(sx, bpT + 2e-4 + (sadH - bpT) * 0.5, 0, sadT, sadH - bpT, sadW),
           );
         }
+        const nozR = nozSpec.outerDiameter * 0.5;
+        const nozLen = options.nozzles ? Math.max(0.08, r * 0.25) : 0;
+        const botNozLen = options.nozzles
+          ? Math.min(nozLen, Math.max(0.04, saddleClear - 0.03))
+          : 0;
+        const xIn = -hS * 0.55;
+        // Place bottom outlet inside the saddle span (`±hS * 0.62`) so flange clears both cradles.
+        const xOut = hS * 0.22;
+        if (options.nozzles) {
+          parts.push(
+            buildCylBetween(xIn, yCenter + r * 0.9, 0, xIn, yCenter + r + nozLen, 0, nozR, 16),
+            buildFlangeCollar(
+              xIn,
+              yCenter + r + nozLen - nozSpec.flangeThickness * 0.5 - 2e-4,
+              0,
+              0,
+              -1,
+              0,
+              Math.max(nozR * 1.4, nozSpec.flangeDiameter * 0.5),
+              nozSpec.flangeThickness,
+              nozR * 1.14,
+              nozSpec.flangeThickness * 0.5,
+              16,
+            ),
+            buildCylBetween(xOut, yCenter - r * 0.9, 0, xOut, yCenter - r - botNozLen, 0, nozR, 16),
+            buildFlangeCollar(
+              xOut,
+              yCenter - r - botNozLen + nozSpec.flangeThickness * 0.5 + 2e-4,
+              0,
+              0,
+              1,
+              0,
+              Math.max(nozR * 1.4, nozSpec.flangeDiameter * 0.5),
+              nozSpec.flangeThickness,
+              nozR * 1.14,
+              nozSpec.flangeThickness * 0.5,
+              16,
+            ),
+          );
+        }
+        sideFrames = {
+          inlet: {position: [xIn, yCenter + r + nozLen, 0], normal: [0, 1, 0], up: [1, 0, 0]},
+          outlet: {position: [xOut, yCenter - r - botNozLen, 0], normal: [0, -1, 0], up: [1, 0, 0]},
+        };
         if (manway) {
           const mR = Math.min(0.3, r * 0.28);
           const mTop = yCenter + r + mR * 0.85;
           parts.push(
             buildFlangeCollar(0, mTop, 0, 0, -1, 0, mR * 1.38, mR * 0.22, mR, mR * 0.9, 20),
           );
-          totalH = mTop + mR * 0.12;
+          totalH = Math.max(mTop + mR * 0.12, yCenter + r + nozLen);
+          sideFrames.manway = {position: [0, mTop + mR * 0.11, 0], normal: [0, 1, 0], up: [1, 0, 0]};
         } else {
-          totalH = yCenter + r;
+          totalH = yCenter + r + nozLen;
         }
       } else if (kind === 'flat-api650') {
         // Flat-bottom cylindrical API-650 tank-farm vessel with annular base chime & shallow cone roof
@@ -2498,6 +2701,34 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
         ];
         parts.push(revolveClosedProfile(prof, segs));
         totalH = shellH + coneH;
+        const nozR = nozSpec.outerDiameter * 0.5;
+        const nozLen = options.nozzles ? Math.max(0.08, r * 0.25) : 0;
+        const yOut = chimeT + Math.max(nozR * 2, shellH * 0.12);
+        const yIn = shellH - Math.max(nozR * 2, shellH * 0.12);
+        if (options.nozzles) {
+          for (const ny of [yOut, yIn]) {
+            parts.push(
+              buildCylBetween(r * 0.9, ny, 0, r + nozLen, ny, 0, nozR, 16),
+              buildFlangeCollar(
+                r + nozLen - nozSpec.flangeThickness * 0.5 - 2e-4,
+                ny,
+                0,
+                -1,
+                0,
+                0,
+                Math.max(nozR * 1.4, nozSpec.flangeDiameter * 0.5),
+                nozSpec.flangeThickness,
+                nozR * 1.14,
+                nozSpec.flangeThickness * 0.5,
+                16,
+              ),
+            );
+          }
+        }
+        sideFrames = {
+          outlet: {position: [r + nozLen, yOut, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          inlet: {position: [r + nozLen, yIn, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+        };
         if (manway) {
           const mR = Math.min(0.32, r * 0.22);
           // Roof inspection manway + lower shell cleanout manway on +Z
@@ -2530,6 +2761,16 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
             ),
           );
           totalH = Math.max(totalH, shellH + coneH * 0.55 + mR * 0.85);
+          sideFrames.manway = {
+            position: [0, chimeT + mR * 1.6, r + mR * 0.7 + mR * 0.12],
+            normal: [0, 0, 1],
+            up: [0, 1, 0],
+          };
+          sideFrames.roofManway = {
+            position: [r * 0.45, shellH + coneH * 0.55 + mR * 0.76, 0],
+            normal: [0, 1, 0],
+            up: [1, 0, 0],
+          };
         }
       } else {
         // Vertical dished vessel or conical-bottom silo
@@ -2544,11 +2785,11 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
             : headH;
         const yShell0 = legH + (kind === 'cone-hopper' ? hopH * 0.65 : headH * 0.6);
         const yShell1 = yShell0 + shellH;
+        const spoutY = yShell0 - hopH;
 
         const prof: Pt2[] = [];
         if (kind === 'cone-hopper') {
           const spoutR = Math.max(0.06, r * 0.16);
-          const spoutY = yShell0 - hopH;
           prof.push(
             [0, spoutY - 0.04],
             [spoutR * 1.45, spoutY - 0.04],
@@ -2587,12 +2828,14 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
           );
         }
 
+        let manwayTopY = 0;
         if (manway) {
           const mR = Math.min(0.28, r * 0.26);
           const mTop = yShell1 + headH + mR * 0.7;
           parts.push(
             buildFlangeCollar(0, mTop, 0, 0, -1, 0, mR * 1.38, mR * 0.22, mR, mR * 0.85, 20),
           );
+          manwayTopY = mTop + mR * 0.11;
           totalH = mTop + mR * 0.12;
         } else {
           totalH = yShell1 + headH;
@@ -2627,6 +2870,12 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
           outlet: {position: [r + nozLen, yOut, 0], normal: [1, 0, 0], up: [0, 1, 0]},
           inlet: {position: [r + nozLen, yIn, 0], normal: [1, 0, 0], up: [0, 1, 0]},
         };
+        if (manway) {
+          sideFrames.manway = {position: [0, manwayTopY, 0], normal: [0, 1, 0], up: [1, 0, 0]};
+        }
+        if (kind === 'cone-hopper') {
+          sideFrames.bottomOutlet = {position: [0, spoutY - 0.04, 0], normal: [0, -1, 0], up: [1, 0, 0]};
+        }
       }
 
       const merged = mergeRaw(parts);
@@ -2652,6 +2901,461 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
     }
   }
 
+  // --- 9. Interactive Valve Rig (`createValveGroup`) ---
+  let valveSeq = 0;
+  function createValveGroup(
+    options: ValveGroupOptions = {},
+    materials?: unknown,
+    // tslint:disable-next-line:no-any Returns THREE.Group instance.
+  ): any {
+    const opts: ValveGroupOptions = options && typeof options === 'object' ? options : {};
+    return vGrp(
+      'createValveGroup',
+      opts,
+      'name kind size outerDiameter bodyLength openFraction radialSegments includeActuator duration openAngleDeg initialState interactive layer tag bodyMaterial actuatorMaterial',
+      {
+        kind: 'gate-handwheel ball-lever butterfly pneumatic-control check',
+        initialState: 'open closed',
+      },
+      () => {
+    const Group = threeNs.Group;
+    const Mesh = threeNs.Mesh;
+    if (typeof Group !== 'function' || typeof Mesh !== 'function') {
+      throw new TypeError('THREE.Industrial.createValveGroup needs THREE.Group and THREE.Mesh');
+    }
+    const kind = opts.kind ?? 'butterfly';
+    const valveName =
+      typeof opts.name === 'string' && opts.name.trim()
+        ? opts.name.trim().slice(0, 64)
+        : `Valve${++valveSeq}`;
+    const initialState: 'open' | 'closed' = opts.initialState === 'closed' ? 'closed' : 'open';
+    const duration = clamp(num(opts.duration, 0.35), 0.05, 5.0);
+    const interactive = opts.interactive !== false;
+
+    const isMatInst = (m: unknown): boolean =>
+      Boolean(m && typeof m === 'object' && ((m as {isMaterial?: boolean}).isMaterial || typeof (m as {clone?: unknown}).clone === 'function'));
+    const matMap =
+      materials && typeof materials === 'object' && !Array.isArray(materials) && !isMatInst(materials)
+        ? (materials as {body?: unknown; actuator?: unknown})
+        : null;
+    const defaultMat = (colorHex: number) =>
+      typeof threeNs.MeshStandardMaterial === 'function'
+        ? new threeNs.MeshStandardMaterial({color: colorHex, metalness: 0.5, roughness: 0.38})
+        : undefined;
+    const bodyMat = opts.bodyMaterial ?? matMap?.body ?? (isMatInst(materials) ? materials : defaultMat(0xdc2626));
+    const actMat = opts.actuatorMaterial ?? matMap?.actuator ?? bodyMat;
+
+    const bodyGeom = new ValveGeometry({
+      kind,
+      size: opts.size,
+      outerDiameter: opts.outerDiameter,
+      bodyLength: opts.bodyLength,
+      openFraction: opts.openFraction,
+      radialSegments: opts.radialSegments,
+      includeActuator: false,
+    });
+    const od = num(bodyGeom.userData?.outerDiameter, 0.0889);
+    const rPipe = od * 0.5;
+    const fR = num(bodyGeom.userData?.flangeRadius, rPipe * 1.45);
+    const segs = clampInt(opts.radialSegments, 8, MAX_SEGS, 24);
+    const pivArr = (bodyGeom.userData?.actuatorPivot as Vec3) ?? [0, fR, 0];
+
+    const root = new Group();
+    root.name = valveName;
+    const bodyMesh = new Mesh(bodyGeom, bodyMat);
+    bodyMesh.name = `${valveName}_Body`;
+    root.add(bodyMesh);
+
+    let actuatorName: string | null = null;
+    if (kind !== 'check') {
+      const pivot = new Group();
+      const suffix =
+        kind === 'gate-handwheel'
+          ? 'Handwheel'
+          : kind === 'pneumatic-control'
+            ? 'Indicator'
+            : 'Lever';
+      actuatorName = `${valveName}_${suffix}`;
+      pivot.name = actuatorName;
+      pivot.position.set(pivArr[0], pivArr[1], pivArr[2]);
+
+      const actParts: RawBufs[] = [];
+      if (kind === 'butterfly') {
+        const stemR = rPipe * 0.18;
+        const leverLen = fR * 1.7;
+        actParts.push(
+          buildBoxStrut(0, stemR * 0.6, 0, leverLen, stemR * 0.6, 0, stemR * 1.6, stemR * 0.9),
+          buildCylBetween(0, -stemR * 0.4, 0, 0, stemR * 1.2, 0, stemR * 1.4, 12),
+        );
+      } else if (kind === 'ball-lever') {
+        const stemR = rPipe * 0.2;
+        const leverLen = od * 1.9;
+        const gripY = od * 0.16;
+        actParts.push(
+          buildBoxStrut(0, 0, 0, od * 0.35, gripY, 0, stemR * 1.5, stemR * 0.9),
+          buildBoxStrut(od * 0.32, gripY, 0, leverLen, gripY, 0, stemR * 1.7, stemR * 0.85),
+        );
+      } else if (kind === 'gate-handwheel') {
+        const stemR = rPipe * 0.16;
+        const wheelR = od * 1.05;
+        const rimR = Math.max(0.006, od * 0.09);
+        const rimPts: Pt2[] = [];
+        const tubeSegs = 10;
+        for (let i = 0; i < tubeSegs; i++) {
+          const a = (i * TAU) / tubeSegs;
+          rimPts.push([wheelR + rimR * Math.cos(a), rimR * Math.sin(a)]);
+        }
+        actParts.push(
+          revolveClosedProfile(rimPts, segs),
+          buildCylBetween(0, -rimR * 1.1, 0, 0, rimR * 1.1, 0, stemR * 1.9, 14),
+        );
+        for (let k = 0; k < 4; k++) {
+          const a = (k * Math.PI) / 2;
+          const ca = Math.cos(a),
+            sa = Math.sin(a);
+          actParts.push(
+            buildCylBetween(
+              ca * stemR * 1.5,
+              0,
+              sa * stemR * 1.5,
+              ca * (wheelR - rimR * 0.6),
+              0,
+              sa * (wheelR - rimR * 0.6),
+              rimR * 0.55,
+              10,
+            ),
+          );
+        }
+      } else if (kind === 'pneumatic-control') {
+        actParts.push(buildCylBetween(0, 0, 0, 0, 0.012, 0, rPipe * 0.32, 14));
+      }
+
+      const actGeom = new BufferGeometry();
+      applyBuffers(actGeom, mergeRaw(actParts), 'ValveActuatorGeometry', {kind, size: bodyGeom.userData?.size});
+      const actMesh = new Mesh(actGeom, actMat);
+      actMesh.name = `${actuatorName}_Mesh`;
+      pivot.add(actMesh);
+
+      if (kind === 'pneumatic-control') {
+        const stroke = od * 0.75;
+        if (initialState === 'open') {
+          pivot.position.set(pivArr[0], pivArr[1] + stroke, pivArr[2]);
+        }
+        if (interactive) {
+          root.userData.interactivity = {
+            onSelect: [
+              {
+                action: 'toggleTransform',
+                target: actuatorName,
+                property: 'position',
+                to:
+                  initialState === 'open'
+                    ? [pivArr[0], pivArr[1], pivArr[2]]
+                    : [pivArr[0], pivArr[1] + stroke, pivArr[2]],
+                duration,
+              },
+            ],
+          };
+        }
+      } else {
+        const defaultDeg = kind === 'gate-handwheel' ? 180 : 90;
+        const deg = clamp(num(opts.openAngleDeg, defaultDeg), 15, 180);
+        const halfRad = ((deg * Math.PI) / 180) * 0.5;
+        const closedQuat: [number, number, number, number] = [0, Math.sin(halfRad), 0, Math.cos(halfRad)];
+        if (initialState === 'closed') {
+          if (pivot.quaternion && typeof pivot.quaternion.set === 'function') {
+            pivot.quaternion.set(closedQuat[0], closedQuat[1], closedQuat[2], closedQuat[3]);
+          } else if (pivot.rotation) {
+            pivot.rotation.y = (deg * Math.PI) / 180;
+          }
+        }
+        if (interactive) {
+          root.userData.interactivity = {
+            onSelect: [
+              {
+                action: 'toggleTransform',
+                target: actuatorName,
+                property: 'rotation',
+                to: initialState === 'closed' ? [0, 0, 0, 1] : closedQuat,
+                duration,
+              },
+            ],
+          };
+        }
+      }
+      root.add(pivot);
+    }
+
+    const srcFrames = bodyGeom.userData?.frames as Record<string, {position: number[]; normal: number[]; up: number[]}> | undefined;
+    if (srcFrames) {
+      const cloned: Record<string, {position: number[]; normal: number[]; up: number[]}> = {};
+      for (const k of Object.keys(srcFrames)) {
+        const f = srcFrames[k];
+        cloned[k] = {
+          position: [f.position[0], f.position[1], f.position[2]],
+          normal: [f.normal[0], f.normal[1], f.normal[2]],
+          up: [f.up[0], f.up[1], f.up[2]],
+        };
+      }
+      root.userData.frames = cloned;
+    }
+    root.userData.valveType = kind;
+    root.userData.valveState = initialState;
+    root.userData.valve = {
+      kind,
+      size: bodyGeom.userData?.size,
+      bodyName: bodyMesh.name,
+      actuatorName,
+      initialState,
+    };
+    if (typeof opts.layer === 'string' && opts.layer) root.userData.layer = opts.layer;
+    if (typeof opts.tag === 'string' && opts.tag) root.userData.tag = opts.tag;
+    return root;
+      },
+    );
+  }
+
+  // --- 10. Flow-Direction Arrows Along a PipeRun (`flowArrowsAlongRun`) ---
+  function flowArrowsAlongRun(
+    // tslint:disable-next-line:no-any PipeRunGeometry, Mesh with PipeRunGeometry, or {waypoints, outerDiameter}.
+    source: any,
+    options: FlowArrowsOptions = {},
+    material?: unknown,
+    // tslint:disable-next-line:no-any Returns THREE.Group of oriented flow-arrow meshes.
+  ): any {
+    const opts: FlowArrowsOptions = options && typeof options === 'object' ? options : {};
+    return vGrp(
+      'flowArrowsAlongRun',
+      opts,
+      'count spacing scale radialOffset offsetDirection reverse namePrefix layer material',
+      undefined,
+      () => {
+    const Group = threeNs.Group;
+    const Mesh = threeNs.Mesh;
+    if (typeof Group !== 'function' || typeof Mesh !== 'function') {
+      throw new TypeError('THREE.Industrial.flowArrowsAlongRun needs THREE.Group and THREE.Mesh');
+    }
+
+    let rawSpine: Vec3[] = [];
+    let od = 0.0889;
+    let srcMesh: {matrixWorld?: unknown; updateWorldMatrix?: (u: boolean, d: boolean) => void} | null = null;
+    if (source && typeof source === 'object') {
+      const geom = source.geometry && source.geometry.userData ? source.geometry : source;
+      if (source.geometry && typeof source.updateWorldMatrix === 'function') {
+        srcMesh = source;
+      }
+      if (Array.isArray(geom?.userData?.spine) && geom.userData.spine.length >= 2) {
+        rawSpine = (geom.userData.spine as readonly Vec3[]).map((p) => [num(p[0], 0), num(p[1], 0), num(p[2], 0)]);
+        od = clamp(num(geom.userData.outerDiameter, od), 0.008, 4.0);
+      } else if (Array.isArray(source.waypoints) && source.waypoints.length >= 2) {
+        const specOd =
+          typeof source.size === 'string' && source.size.trim()
+            ? nominalPipeSpec(source.size).outerDiameter
+            : od;
+        od = clamp(num(source.outerDiameter, specOd), 0.008, 4.0);
+        rawSpine = filletWaypoints(source.waypoints as readonly Vec3[], od * 1.5, 6);
+      }
+    }
+    if (rawSpine.length < 2) {
+      rawSpine = [
+        [0, 0, 0],
+        [1, 0, 0],
+      ];
+    }
+
+    // Apply mesh world transform when caller passes a placed Mesh
+    const spine: Vec3[] = rawSpine.map((p) => [p[0], p[1], p[2]]);
+    if (srcMesh && Vector3 && typeof srcMesh.updateWorldMatrix === 'function') {
+      srcMesh.updateWorldMatrix(true, false);
+      if (srcMesh.matrixWorld) {
+        for (let i = 0; i < spine.length; i++) {
+          const v = new Vector3(spine[i][0], spine[i][1], spine[i][2]);
+          if (typeof v.applyMatrix4 === 'function') {
+            v.applyMatrix4(srcMesh.matrixWorld);
+            spine[i] = [v.x, v.y, v.z];
+          }
+        }
+      }
+    }
+
+    const cumLen: number[] = [0];
+    for (let i = 1; i < spine.length; i++) {
+      const d = Math.hypot(
+        spine[i][0] - spine[i - 1][0],
+        spine[i][1] - spine[i - 1][1],
+        spine[i][2] - spine[i - 1][2],
+      );
+      cumLen.push(cumLen[i - 1] + d);
+    }
+    const totalLen = cumLen[cumLen.length - 1];
+    const spacing = clamp(num(opts.spacing, 1.2), 0.1, 20);
+    const count =
+      opts.count !== undefined
+        ? clampInt(opts.count, 1, 32, 1)
+        : clamp(Math.max(1, Math.round(totalLen / spacing)), 1, 16);
+    const scale = clamp(num(opts.scale, 1), 0.1, 10);
+    const radialOffset = clamp(num(opts.radialOffset, od * 1.45), 0, 5);
+    const offPref: Vec3 = Array.isArray(opts.offsetDirection) && opts.offsetDirection.length >= 3
+      ? [num(opts.offsetDirection[0], 0), num(opts.offsetDirection[1], 0), num(opts.offsetDirection[2], 1)]
+      : [0, 0, 1];
+    const reverse = opts.reverse === true;
+    const namePrefix =
+      typeof opts.namePrefix === 'string' && opts.namePrefix.trim()
+        ? opts.namePrefix.trim().slice(0, 64)
+        : 'FlowArrow';
+    const layer = typeof opts.layer === 'string' && opts.layer ? opts.layer : undefined;
+    const arrowMat =
+      opts.material ??
+      material ??
+      (typeof threeNs.MeshStandardMaterial === 'function'
+        ? new threeNs.MeshStandardMaterial({color: 0x22c55e, metalness: 0.2, roughness: 0.4})
+        : undefined);
+
+    const coneR = Math.max(0.015, od * 0.72) * scale;
+    const coneH = coneR * 2.65;
+    const arrowGeom = new BufferGeometry();
+    applyBuffers(
+      arrowGeom,
+      revolveClosedProfile(
+        [
+          [0, -coneH * 0.5],
+          [coneR, -coneH * 0.5],
+          [0, coneH * 0.5],
+        ],
+        12,
+      ),
+      'FlowArrowGeometry',
+      {outerDiameter: od, scale},
+    );
+
+    const root = new Group();
+    root.name = count === 1 ? `FlowArrows_${namePrefix}` : namePrefix;
+    if (layer) root.userData.layer = layer;
+
+    // Identify straight pipe segments (excluding short curved elbow chords) so arrows sit cleanly on straight runs.
+    const straightSpans: Array<{a: Vec3; b: Vec3; dir: Vec3; len: number}> = [];
+    let spanStartIdx = 0;
+    let prevDir: Vec3 | null = null;
+    const minStraightLen = Math.max(od * 0.55, 0.04);
+    const flushSpan = (endIdx: number) => {
+      if (endIdx <= spanStartIdx) return;
+      const a = spine[spanStartIdx];
+      const b = spine[endIdx];
+      const dx = b[0] - a[0],
+        dy = b[1] - a[1],
+        dz = b[2] - a[2];
+      const l = Math.hypot(dx, dy, dz);
+      if (l >= minStraightLen) {
+        straightSpans.push({a, b, dir: [dx / l, dy / l, dz / l], len: l});
+      }
+    };
+    for (let i = 0; i < spine.length - 1; i++) {
+      const a = spine[i];
+      const b = spine[i + 1];
+      const dx = b[0] - a[0],
+        dy = b[1] - a[1],
+        dz = b[2] - a[2];
+      const l = Math.hypot(dx, dy, dz);
+      if (l <= 1e-6) continue;
+      const curDir: Vec3 = [dx / l, dy / l, dz / l];
+      if (prevDir && prevDir[0] * curDir[0] + prevDir[1] * curDir[1] + prevDir[2] * curDir[2] < 0.995) {
+        flushSpan(i);
+        spanStartIdx = i;
+      }
+      prevDir = curDir;
+    }
+    flushSpan(spine.length - 1);
+
+    const straightCum: number[] = [0];
+    for (const sp of straightSpans) {
+      straightCum.push(straightCum[straightCum.length - 1] + sp.len);
+    }
+    const straightTotal = straightCum[straightCum.length - 1];
+
+    const sampleAt = (frac: number): {pos: Vec3; dir: Vec3} => {
+      if (straightSpans.length > 0 && straightTotal > 1e-6) {
+        const s = clamp(frac * straightTotal, 0, straightTotal);
+        let idx = 0;
+        while (idx < straightSpans.length - 1 && straightCum[idx + 1] < s) idx++;
+        const sp = straightSpans[idx];
+        const f = sp.len > 1e-6 ? clamp((s - straightCum[idx]) / sp.len, 0, 1) : 0.5;
+        const dir: Vec3 = reverse ? [-sp.dir[0], -sp.dir[1], -sp.dir[2]] : sp.dir;
+        return {
+          pos: [
+            sp.a[0] + (sp.b[0] - sp.a[0]) * f,
+            sp.a[1] + (sp.b[1] - sp.a[1]) * f,
+            sp.a[2] + (sp.b[2] - sp.a[2]) * f,
+          ],
+          dir,
+        };
+      }
+      if (totalLen <= 1e-6) return {pos: spine[0], dir: [1, 0, 0]};
+      const s = clamp(frac * totalLen, 0, totalLen);
+      let seg = 0;
+      while (seg < cumLen.length - 2 && cumLen[seg + 1] < s) seg++;
+      const segLen = cumLen[seg + 1] - cumLen[seg];
+      const a = spine[seg];
+      const b = spine[seg + 1];
+      const f = segLen > 1e-6 ? (s - cumLen[seg]) / segLen : 0;
+      let dx = b[0] - a[0],
+        dy = b[1] - a[1],
+        dz = b[2] - a[2];
+      const dl = Math.hypot(dx, dy, dz) || 1;
+      dx /= dl;
+      dy /= dl;
+      dz /= dl;
+      if (reverse) {
+        dx = -dx;
+        dy = -dy;
+        dz = -dz;
+      }
+      return {
+        pos: [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f],
+        dir: [dx, dy, dz],
+      };
+    };
+
+    for (let i = 0; i < count; i++) {
+      const frac = (i + 0.5) / count;
+      const {pos: p, dir: t} = sampleAt(frac);
+      // Project preferred offset direction perpendicular to tangent `t`
+      let ox = offPref[0] - (offPref[0] * t[0] + offPref[1] * t[1] + offPref[2] * t[2]) * t[0];
+      let oy = offPref[1] - (offPref[0] * t[0] + offPref[1] * t[1] + offPref[2] * t[2]) * t[1];
+      let oz = offPref[2] - (offPref[0] * t[0] + offPref[1] * t[1] + offPref[2] * t[2]) * t[2];
+      let ol = Math.hypot(ox, oy, oz);
+      if (ol < 1e-4) {
+        const fb: Vec3 = Math.abs(t[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+        const d = fb[0] * t[0] + fb[1] * t[1] + fb[2] * t[2];
+        ox = fb[0] - d * t[0];
+        oy = fb[1] - d * t[1];
+        oz = fb[2] - d * t[2];
+        ol = Math.hypot(ox, oy, oz) || 1;
+      }
+      ox /= ol;
+      oy /= ol;
+      oz /= ol;
+
+      const cone = new Mesh(arrowGeom, arrowMat);
+      cone.name = count === 1 ? namePrefix : `${namePrefix}_${i}`;
+      cone.position.set(
+        p[0] + ox * radialOffset,
+        p[1] + oy * radialOffset,
+        p[2] + oz * radialOffset,
+      );
+      if (cone.quaternion && typeof cone.quaternion.setFromUnitVectors === 'function' && Vector3) {
+        cone.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), new Vector3(t[0], t[1], t[2]));
+      }
+      cone.userData = {
+        ...(layer ? {layer} : {}),
+        flowDirection: [t[0], t[1], t[2]],
+      };
+      root.add(cone);
+    }
+    return root;
+      },
+    );
+  }
+
   const Industrial = {
     MAX_IND_WAYPOINTS: MAX_WP,
     MAX_IND_SEGMENTS: MAX_SEGS,
@@ -2661,6 +3365,8 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
     PipeRunGeometry,
     PipeFittingGeometry,
     ValveGeometry,
+    createValveGroup,
+    flowArrowsAlongRun,
     CentrifugalPumpGeometry,
     PalletRackGeometry,
     ConveyorGeometry,

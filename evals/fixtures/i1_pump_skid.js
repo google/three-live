@@ -90,42 +90,23 @@ dischargeA.name = 'I1_DischargeLine';
 dischargeA.userData = {layer: 'piping', lineId: 'L-102-DISCHARGE', from: 'P-101.discharge', to: 'XV-101.inlet'};
 scene.add(dischargeA);
 
-// Quarter-turn isolation valve rig: body + separately pivoting lever.
-const valveBodyGeom = new THREE.Industrial.ValveGeometry({kind: 'butterfly', size: PIPE});
-const valve = new THREE.Group();
-valve.name = 'I1_IsolationValve';
-valve.userData = {frames: valveBodyGeom.userData.frames};
-const valveBody = new THREE.Mesh(valveBodyGeom, valveMat);
-valveBody.name = 'I1_IsolationValve_Body';
-valve.add(valveBody);
-const actuator = valveBodyGeom.userData.frames.actuator.position;
-const lever = new THREE.Group();
-lever.name = 'I1_IsolationValve_Lever';
-lever.position.set(actuator[0], actuator[1], actuator[2]);
-const leverBar = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.018, 0.03), valveMat);
-leverBar.name = 'I1_IsolationValve_LeverBar';
-leverBar.position.set(0.1, 0.012, 0);
-lever.add(leverBar);
-valve.add(lever);
+// Quarter-turn isolation valve rig: stationary body + interactive pivoting lever.
+const valve = THREE.Industrial.createValveGroup(
+  {
+    name: 'I1_IsolationValve',
+    kind: 'butterfly',
+    size: PIPE,
+    duration: 0.35,
+    layer: 'valves',
+    tag: 'XV-101',
+  },
+  valveMat,
+);
 scene.add(valve);
 THREE.Frames.attach(valve, 'inlet', dischargeA, 'outlet');
-delete valve.userData.frames;
-const s45 = Math.SQRT1_2;
-valve.userData = {
-  layer: 'valves',
-  tag: 'XV-101',
-  valveType: 'butterfly',
-  // Lever parallel to the pipe = open; select toggles it 90 degrees (closed).
-  valveState: 'open',
-  interactivity: {
-    onSelect: [
-      {action: 'toggleTransform', target: 'I1_IsolationValve_Lever', property: 'rotation', to: [0, s45, 0, s45], duration: 0.35},
-    ],
-  },
-};
 
 // Discharge B: valve outlet -> header -> down to tank inlet nozzle.
-const valveOut = frameAt(valveBody, 'outlet');
+const valveOut = frameAt(valve, 'outlet');
 const returnX = tankIn[0] + 0.35;
 const returnPipe = new THREE.Mesh(
   new THREE.Industrial.PipeRunGeometry({
@@ -138,21 +119,24 @@ returnPipe.name = 'I1_ReturnLine';
 returnPipe.userData = {layer: 'piping', lineId: 'L-103-RETURN', from: 'XV-101.outlet', to: 'TK-101.inlet'};
 scene.add(returnPipe);
 
-// Flow-direction arrows (cone tips point along flow).
-const arrows = [
-  {name: 'I1_FlowArrow_Suction', at: [midX + 0.18, pumpSuc[1], pumpSuc[2]], dir: [1, 0, 0]},
-  {name: 'I1_FlowArrow_Discharge', at: [pumpDis[0], HEADER_Y - 0.3, 0], dir: [0, 1, 0]},
-  {name: 'I1_FlowArrow_Return', at: [returnX, (HEADER_Y + tankIn[1]) * 0.5, 0], dir: [0, -1, 0]},
-];
-for (const a of arrows) {
-  const cone = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.12, 12), arrowMat);
-  cone.name = a.name;
-  cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(a.dir[0], a.dir[1], a.dir[2]));
-  // Offset the arrow off the pipe centerline (+Z) so it stays visible.
-  cone.position.set(a.at[0], a.at[1], a.at[2] + 0.09);
-  cone.userData = {layer: 'annotations', flowDirection: a.dir};
-  scene.add(cone);
-}
+// Flow-direction arrows placed tangent along every pipe run.
+scene.add(
+  THREE.Industrial.flowArrowsAlongRun(
+    suctionPipe,
+    {count: 1, namePrefix: 'I1_FlowArrow_Suction', layer: 'annotations', radialOffset: 0.09},
+    arrowMat,
+  ),
+  THREE.Industrial.flowArrowsAlongRun(
+    dischargeA,
+    {count: 1, namePrefix: 'I1_FlowArrow_Discharge', layer: 'annotations', radialOffset: 0.09},
+    arrowMat,
+  ),
+  THREE.Industrial.flowArrowsAlongRun(
+    returnPipe,
+    {count: 1, namePrefix: 'I1_FlowArrow_Return', layer: 'annotations', radialOffset: 0.09},
+    arrowMat,
+  ),
+);
 
 scene.userData.bookmarks = [
   {name: 'Skid', position: [1.8, 1.6, 2.6], target: [-0.2, 0.7, 0]},
