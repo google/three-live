@@ -471,10 +471,23 @@ AI-generated script execution:
     `SECURITY_3D_SANDBOX_TIMEOUT_MS` (3 s) has its worker terminated and raises
     an `error` event. At most `SECURITY_3D_MAX_CONCURRENT_TASKS` (32) sandbox
     workers may be alive at once.
--   **Quota enforcement:** `Scene.toCanvas3D()`, `toGLB()` and `toUSDZ()` all
-    run `SceneQuotaValidator`, so no serialization path can skip the vertex,
-    index, mesh and texture ceilings. Scripts larger than
-    `SECURITY_3D_MAX_SCRIPT_BYTES` (1 MiB) are rejected before execution.
+-   **Quota enforcement & opt-in host limits:** `Scene.toCanvas3D()`, `toGLB()`
+    and `toUSDZ()` all run `SceneQuotaValidator`, and the host re-validates
+    every `postMessage` response against the active limits (scripts larger than
+    `1 MiB` are rejected before launch). Defaults are `strict` (`1,000` meshes,
+    `100,000` vertices, `300,000` indices, `16` textures up to `2048×2048`,
+    `16 MiB` heap, `3,000 ms` watchdog). Trusted host JavaScript can select a
+    matching preset (`'strict'`, `'web'`, `'studio'`) or finite positive-integer
+    overrides via `ThreeLiveElement.sandboxLimits` (or per-instance `limits` on
+    `ThreeLiveSandbox` / `setSandboxLimits()`). This API is **fail-closed and
+    JS-only** — it is deliberately never exposed as an HTML attribute, rejects
+    unknown profiles (including `'none'`/`'unlimited'`) and non-positive or
+    non-finite values with `SecurityError`, and applies a one-shot
+    `__three_live_set_limits__` hook inside the worker before deleting and
+    locking it to `undefined` across `self` and its prototype chain. For local
+    CLI/MCP loops, use matching `--limits-profile strict|web|studio`, `--max-*`
+    (`THREE_LIVE_*`), and optional `--engine node` (`THREE_LIVE_ENGINE=node`);
+    see [docs/llm-guide.md](llm-guide.md).
 -   **Fail-Closed Guarantee & Mandatory Sandboxing:** Sandboxing is strictly
     required for all live procedural compilation and cannot be bypassed.
     `sandbox="none"` and `sandbox="unsafe-host-realm"` are prohibited and
@@ -507,6 +520,12 @@ ThreeLiveElement.sandboxEngineSrc =
 // across all <three-live> elements on strict-CSP pages:
 ThreeLiveElement.sandboxIframeSrc =
     new URL('three-live/dist/three-live-sandbox.html', import.meta.url).href;
+
+// Optional: relax (or tighten) sandbox resource quotas page-wide (fail-closed,
+// trusted JS only — never configurable via HTML attributes or scene scripts):
+ThreeLiveElement.sandboxLimits = 'web'; // or {profile: 'web', maxTextures: 96, timeoutMs: 15000}
+// Reset back to strict defaults:
+ThreeLiveElement.sandboxLimits = null;
 ```
 
 Domain kits requested with `kits="architecture"` (or `kits="all"`) are loaded
@@ -566,6 +585,9 @@ assets to be located.
     `window`, `document`) gracefully degrade to standard PBR/primitive
     equivalents without crashing the 3D/XR scene. All fallback events emit a
     deduplicated warning and can be inspected via `THREE.getAuthorWarnings()`.
--   **Scene Quotas:** Max **1,000 meshes**, **100,000 vertices**, **300,000
-    indices**, **16 textures** (max 2048×2048), and a **5-second** wall-clock
-    execution watchdog.
+-   **Default Scene Quotas (`strict`):** Max **1,000 meshes** (4,000 nodes),
+    **100,000 vertices**, **300,000 indices**, **16 textures** (max 2048×2048),
+    **16 MiB** heap/payload, **1 MiB** script, and a **3-second** wall-clock
+    execution watchdog. Trusted hosts can adjust these with
+    `ThreeLiveElement.sandboxLimits` (`'strict' | 'web' | 'studio'` or partial
+    overrides) on Web, or `--limits-profile` / `--max-*` in `three-live-cli`.

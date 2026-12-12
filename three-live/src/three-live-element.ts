@@ -61,6 +61,12 @@ import {
   CLIENT_SCRIPTS_DISABLED_TOAST,
 } from './messages';
 import {
+  resolveSandboxLimits,
+  type SandboxLimits,
+  type SandboxLimitsInput,
+  type SandboxLimitsProfile,
+} from './security-limits';
+import {
   getDecoder,
   normalizeToneMapping,
   registerDecoder,
@@ -222,7 +228,11 @@ export interface ScriptExecutionOptions {
    * directly, so packing and re-parsing a `.glb` would be wasted work.
    */
   readonly transferMode?: 'glb' | 'structured';
+  /** Fail-closed sandbox resource quotas (trusted host JS only). */
+  readonly limits?: SandboxLimitsInput | null;
 }
+
+export type {SandboxLimits, SandboxLimitsInput, SandboxLimitsProfile};
 
 export interface ScriptRunner {
   execute(
@@ -387,6 +397,21 @@ export class ThreeLiveElement extends BaseElement {
 
   static set sandboxIframeSrc(value: string | null) {
     getSharedRegistry().sandboxIframeSrc = value;
+  }
+
+  /**
+   * Page-wide fail-closed resource quotas for `<three-live>` sandbox workers
+   * (`'strict'`, `'web'`, `'studio'`, or positive finite overrides; `null`
+   * resets to strict defaults). JS-only — deliberately not exposed as an HTML
+   * attribute so untrusted markup cannot raise its own quotas.
+   */
+  static get sandboxLimits(): Readonly<SandboxLimits> | null {
+    return getSharedRegistry().sandboxLimits ?? null;
+  }
+
+  static set sandboxLimits(value: SandboxLimitsInput | null) {
+    getSharedRegistry().sandboxLimits =
+      value === null ? null : resolveSandboxLimits(value);
   }
 
   /**
@@ -3103,13 +3128,14 @@ export class ThreeLiveElement extends BaseElement {
           abort();
           return;
         }
+        const hostLimits =
+          ThreeLiveElement.sandboxLimits ?? SANDBOX_HOST_SCENE_LIMITS;
         const callbacks: ScriptExecutionCallbacks = {
           onModelReady: (model) => {
-            this.loadModelWithLimits(
-              model,
-              SANDBOX_HOST_SCENE_LIMITS,
-              current,
-            ).then(() => resolve(model), reject);
+            this.loadModelWithLimits(model, hostLimits, current).then(
+              () => resolve(model),
+              reject,
+            );
           },
           onUpdateTransforms: (transforms) => {
             if (active()) this.viewer?.updateMeshTransforms(transforms);

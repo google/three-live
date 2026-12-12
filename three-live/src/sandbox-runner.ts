@@ -28,14 +28,26 @@ import {
 import {getSharedRegistry} from './plugin';
 import {makePngDeflater, type PngDeflater} from './png-deflate';
 import {decodeStoredPngRgba, type RawImage} from './raw-image';
+import {
+  getDefaultSandboxLimits,
+  getSandboxLimitsPreset,
+  resolveSandboxLimits,
+  toRuntimeSecurityLimits,
+  type RuntimeSecurityLimits,
+  type SandboxLimits,
+  type SandboxLimitsInput,
+  type SandboxLimitsProfile,
+} from './security-limits';
 
-declare const SECURITY_3D_MAX_CONCURRENT_TASKS: number;
-declare const SECURITY_3D_MAX_HEAP_BYTES: number;
-declare const SECURITY_3D_MAX_MESHES: number;
-declare const SECURITY_3D_MAX_SCRIPT_BYTES: number;
-declare const SECURITY_3D_MAX_TEXTURES: number;
-declare const SECURITY_3D_MAX_TEXTURE_DIMENSION: number;
-declare const SECURITY_3D_SANDBOX_TIMEOUT_MS: number;
+export {
+  getDefaultSandboxLimits,
+  getSandboxLimitsPreset,
+  resolveSandboxLimits,
+  type RuntimeSecurityLimits,
+  type SandboxLimits,
+  type SandboxLimitsInput,
+  type SandboxLimitsProfile,
+};
 
 export interface ScriptExecutionCallbacks {
   onModelReady: (glbBuffer: ArrayBuffer | GLBData) => void;
@@ -103,6 +115,12 @@ export interface ScriptExecutionOptions extends SandboxEngineOverrides {
    * scene script runs. Mirrors the `kits` attribute.
    */
   readonly kits?: readonly string[];
+  /**
+   * Optional fail-closed resource quotas (`'strict'`, `'web'`, `'studio'`, or
+   * positive finite overrides). Defaults to `getSandboxLimits() ?? 'strict'`.
+   * Trusted host JS only; never derive from untrusted scene scripts or markup.
+   */
+  readonly limits?: SandboxLimitsInput | null;
 }
 
 export interface ScriptRunner {
@@ -505,12 +523,28 @@ export function getAllowClientScripts(): boolean {
   return Boolean(getSharedRegistry().allowClientScripts);
 }
 
+/**
+ * Sets page-wide default sandbox quotas for `authorScriptRunner` and
+ * `<three-live>` (passing `null` resets to strict defaults). Fails closed by
+ * throwing a `SecurityError` on unknown profiles or non-positive/non-finite
+ * field values without altering the previous policy.
+ */
+export function setSandboxLimits(limits: SandboxLimitsInput | null): void {
+  getSharedRegistry().sandboxLimits =
+    limits === null ? null : resolveSandboxLimits(limits);
+}
+
+/** Returns the configured page-wide sandbox limits, or `null` when using strict defaults. */
+export function getSandboxLimits(): Readonly<SandboxLimits> | null {
+  return getSharedRegistry().sandboxLimits ?? null;
+}
+
 function resolveSandboxScriptUrl(scriptUrl: string): string {
   return resolveAllowedUrl(scriptUrl, 'procedural scene script');
 }
 
 const REVOKED_WORKER_GLOBALS: readonly string[] =
-  'fetch XMLHttpRequest WebSocket WebSocketStream WebTransport EventSource importScripts Request Response Headers navigator WorkerNavigator WorkerLocation RTCPeerConnection RTCDataChannel FontFace FontFaceSet fonts PerformanceObserver ReportingObserver indexedDB IDBFactory caches CacheStorage Cache cookieStore StorageManager FileSystemHandle Worker SharedWorker ServiceWorker ServiceWorkerContainer ServiceWorkerRegistration registration clients BroadcastChannel MessageChannel MessagePort createImageBitmap OffscreenCanvas WebAssembly WorkerGlobalScope DedicatedWorkerGlobalScope trustedTypes TrustedTypePolicyFactory SharedArrayBuffer Atomics'.split(
+  'fetch XMLHttpRequest WebSocket WebSocketStream WebTransport EventSource importScripts Request Response Headers navigator WorkerNavigator WorkerLocation RTCPeerConnection RTCDataChannel FontFace FontFaceSet fonts PerformanceObserver ReportingObserver indexedDB IDBFactory caches CacheStorage Cache cookieStore StorageManager FileSystemHandle Worker SharedWorker ServiceWorker ServiceWorkerContainer ServiceWorkerRegistration registration clients BroadcastChannel MessageChannel MessagePort createImageBitmap OffscreenCanvas WebAssembly WorkerGlobalScope DedicatedWorkerGlobalScope trustedTypes TrustedTypePolicyFactory SharedArrayBuffer Atomics __three_live_set_limits__'.split(
     ' ',
   );
 
@@ -522,6 +556,8 @@ export interface SandboxWorkerSourceOptions {
   /** Allowlisted domain kit bundle URLs imported right after the engine. */
   readonly kitSrcs?: readonly string[] | null;
   readonly transferMode?: SandboxTransferMode;
+  /** Optional host-validated resource quotas baked into the worker bootstrap. */
+  readonly limits?: SandboxLimitsInput | null;
 }
 
 /** Values baked into a generated sandbox worker. */
@@ -534,6 +570,7 @@ interface SandboxWorkerConfig {
   readonly inlineEngine?: boolean;
   readonly kitSrcs?: readonly string[];
   readonly transferMode?: SandboxTransferMode;
+  readonly limits?: RuntimeSecurityLimits;
 }
 
 /**
@@ -737,6 +774,24 @@ function sandboxWorkerMain(
     }
   }
 
+  // Apply host-baked resource limits (or seal strict defaults on the one-shot
+  // setter) before revoking `__three_live_set_limits__` across self and its
+  // prototype chain, so untrusted scene scripts can never raise quotas.
+  const applyLimits = scope.__three_live_set_limits__;
+  if (typeof applyLimits === 'function') {
+    try {
+      applyLimits(cfg.limits);
+    } catch (limErr) {
+      lockProto('__three_live_set_limits__', undefined);
+      fail(
+        'SecurityError: Failed to apply sandbox limits: ' +
+          ((limErr && (limErr as any).message) || limErr),
+      );
+      return;
+    }
+  }
+  lockProto('__three_live_set_limits__', undefined);
+
   for (let i = 0; i < REVOKED.length; i++) {
     lockProto(REVOKED[i], undefined);
   }
@@ -826,11 +881,15 @@ function sandboxWorkerMain(
     if (tp && typeof tp === 'object') {
       const clean = Object.create(null);
       let count = 0;
+      const maxPackEntries = Math.max(
+        64,
+        (cfg.limits && cfg.limits.maxTextures) || 16,
+      );
       for (const k of Object.keys(tp)) {
         const e = tp[k];
         const sz = e && e.size;
         if (
-          count < 64 &&
+          count < maxPackEntries &&
           /^[0-9a-f]{16}$/.test(k) &&
           (sz === 256 || sz === 512 || sz === 1024) &&
           e.rgba instanceof Uint8Array &&
@@ -949,7 +1008,9 @@ function sandboxWorkerMain(
                 const bin = atob(uri.slice(prefix.length));
                 const bytes = new Uint8Array(bin.length);
                 for (let bi = 0; bi < bin.length; bi++) bytes[bi] = bin.charCodeAt(bi);
-                const px = decodeStoredPng(bytes, 2048);
+                const maxTexDim =
+                  (cfg.limits && cfg.limits.maxTextureDimension) || 2048;
+                const px = decodeStoredPng(bytes, maxTexDim);
                 if (!px) continue;
                 const buf = px.data.buffer as ArrayBuffer;
                 const extras = Object.assign({}, imgs[ii].extras || {});
@@ -1022,6 +1083,10 @@ export function buildSandboxWorkerSource(
   const hasInlineEngine =
     typeof inlineSource === 'string' && inlineSource.length > 0;
   const kitSrcs = options?.kitSrcs ?? [];
+  const resolvedLimits =
+    options?.limits != null
+      ? toRuntimeSecurityLimits(resolveSandboxLimits(options.limits))
+      : null;
   const cfg: SandboxWorkerConfig = {
     nonce,
     engineSrc,
@@ -1033,6 +1098,7 @@ export function buildSandboxWorkerSource(
     ...(options?.transferMode === 'structured'
       ? {transferMode: 'structured' as const}
       : {}),
+    ...(resolvedLimits ? {limits: resolvedLimits} : {}),
   };
   const installerExprs = (getSharedRegistry().workerExtensionInstallers ?? [])
     .map((fn) => `(${fn.toString()})`)
@@ -1043,12 +1109,15 @@ export function buildSandboxWorkerSource(
   return `'use strict';${prefix}(${sandboxWorkerMain.toString()})(${JSON.stringify(cfg)},[${installerExprs}],(${makePngDeflater.toString()}),(${decodeStoredPngRgba.toString()}));`;
 }
 
-/** Reports a sandbox job that hit SECURITY_3D_SANDBOX_TIMEOUT_MS. */
-function reportSandboxTimeout(callbacks: ScriptExecutionCallbacks): void {
+/** Reports a sandbox job that hit the active execution watchdog timeout. */
+function reportSandboxTimeout(
+  callbacks: ScriptExecutionCallbacks,
+  timeoutMs: number,
+): void {
   callbacks.onError?.(
     new Error(
       'SecurityError: Sandboxed script exceeded ' +
-        `SECURITY_3D_SANDBOX_TIMEOUT_MS (${SECURITY_3D_SANDBOX_TIMEOUT_MS} ms) ` +
+        `SECURITY_3D_SANDBOX_TIMEOUT_MS (${timeoutMs} ms) ` +
         'and was terminated.',
     ),
   );
@@ -1108,8 +1177,11 @@ const FORBIDDEN_SANDBOX_KEYS = new Set(['__proto__', 'constructor', 'prototype']
  * Maps, Dates, etc. can), and non-finite numbers, and bounds nesting depth and
  * total value count.
  */
-export function sanitizeSandboxJson(value: unknown): unknown {
-  let budget = MAX_STRUCTURED_JSON_NODES;
+export function sanitizeSandboxJson(
+  value: unknown,
+  maxNodes = MAX_STRUCTURED_JSON_NODES,
+): unknown {
+  let budget = maxNodes;
   const walk = (v: unknown, depth: number): unknown => {
     if (--budget < 0) {
       throw new Error('SecurityError: Structured scene descriptor is too large.');
@@ -1164,7 +1236,14 @@ function isValidMatrix16(val: unknown): val is number[] | Float32Array {
 export function validateSandboxWorkerMessage(
   raw: unknown,
   expectedNonce: string,
+  limits?: SandboxLimitsInput | null,
 ): ValidatedSandboxWorkerMessage | null {
+  let lim: Readonly<SandboxLimits>;
+  try {
+    lim = limits != null ? resolveSandboxLimits(limits) : getDefaultSandboxLimits();
+  } catch {
+    return null;
+  }
   if (!raw || typeof raw !== 'object') return null;
   // Safe cast: `raw` is verified to be a non-null object above.
   const record = raw as Record<string, unknown>;
@@ -1188,7 +1267,7 @@ export function validateSandboxWorkerMessage(
     case '3D_UPDATE_TRANSFORMS': {
       const transforms = record['transforms'];
       if (Array.isArray(transforms)) {
-        if (transforms.length > SECURITY_3D_MAX_MESHES) {
+        if (transforms.length > lim.maxMeshes) {
           return null;
         }
         for (const item of transforms) {
@@ -1202,7 +1281,7 @@ export function validateSandboxWorkerMessage(
       }
       if (transforms && typeof transforms === 'object') {
         const keys = Object.keys(transforms);
-        if (keys.length > SECURITY_3D_MAX_MESHES) {
+        if (keys.length > lim.maxMeshes) {
           return null;
         }
         const safeMap = Object.create(null) as Record<
@@ -1235,7 +1314,7 @@ export function validateSandboxWorkerMessage(
       const glbBuffer = record['glbBuffer'];
       if (
         !(glbBuffer instanceof ArrayBuffer) ||
-        glbBuffer.byteLength > SECURITY_3D_MAX_HEAP_BYTES
+        glbBuffer.byteLength > lim.maxHeapBytes
       ) {
         return null;
       }
@@ -1246,7 +1325,7 @@ export function validateSandboxWorkerMessage(
       const rawGltf = record['gltf'];
       if (
         !(bin instanceof ArrayBuffer) ||
-        bin.byteLength > SECURITY_3D_MAX_HEAP_BYTES ||
+        bin.byteLength > lim.maxHeapBytes ||
         !rawGltf ||
         typeof rawGltf !== 'object' ||
         Array.isArray(rawGltf)
@@ -1254,13 +1333,20 @@ export function validateSandboxWorkerMessage(
         return null;
       }
       try {
+        const maxJsonNodes = Math.max(
+          MAX_STRUCTURED_JSON_NODES,
+          lim.maxMeshes * 200,
+        );
         // tslint:disable-next-line:no-any
-        const gltf = sanitizeSandboxJson(rawGltf) as Record<string, any>;
+        const gltf = sanitizeSandboxJson(rawGltf, maxJsonNodes) as Record<
+          string,
+          any
+        >;
         if (
           (Array.isArray(gltf['nodes']) &&
-            gltf['nodes'].length > SECURITY_3D_MAX_MESHES * 4) ||
+            gltf['nodes'].length > lim.maxMeshes * 4) ||
           (Array.isArray(gltf['meshes']) &&
-            gltf['meshes'].length > SECURITY_3D_MAX_MESHES)
+            gltf['meshes'].length > lim.maxMeshes)
         ) {
           return null;
         }
@@ -1269,7 +1355,8 @@ export function validateSandboxWorkerMessage(
         const rawImages = validateRawImages(
           record['rawImages'],
           gltf,
-          SECURITY_3D_MAX_HEAP_BYTES - bin.byteLength,
+          lim.maxHeapBytes - bin.byteLength,
+          lim,
         );
         if (rawImages === null) return null;
         return {
@@ -1298,11 +1385,12 @@ function validateRawImages(
   // tslint:disable-next-line:no-any Sanitized glTF JSON.
   gltf: Record<string, any>,
   byteBudget: number,
+  lim: Readonly<SandboxLimits>,
 ): Array<RawImage | undefined> | null {
   const out: Array<RawImage | undefined> = [];
   if (raw === undefined || raw === null) return out;
   const images = Array.isArray(gltf['images']) ? gltf['images'] : [];
-  if (!Array.isArray(raw) || raw.length > SECURITY_3D_MAX_TEXTURES) return null;
+  if (!Array.isArray(raw) || raw.length > lim.maxTextures) return null;
   let total = 0;
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') return null;
@@ -1316,8 +1404,8 @@ function validateRawImages(
       !Number.isInteger(height) ||
       (width as number) < 1 ||
       (height as number) < 1 ||
-      (width as number) > SECURITY_3D_MAX_TEXTURE_DIMENSION ||
-      (height as number) > SECURITY_3D_MAX_TEXTURE_DIMENSION ||
+      (width as number) > lim.maxTextureDimension ||
+      (height as number) > lim.maxTextureDimension ||
       !(data instanceof ArrayBuffer) ||
       data.byteLength !== (width as number) * (height as number) * 4
     ) {
@@ -1347,12 +1435,15 @@ function validateRawImages(
   return out;
 }
 
-function assertScriptWithinBudget(script: string): void {
+function assertScriptWithinBudget(
+  script: string,
+  maxScriptBytes: number,
+): void {
   const bytes = scriptByteLength(script);
-  if (bytes > SECURITY_3D_MAX_SCRIPT_BYTES) {
+  if (bytes > maxScriptBytes) {
     throw new Error(
       `SecurityError: Script length (${bytes} bytes) exceeds ` +
-        `SECURITY_3D_MAX_SCRIPT_BYTES (${SECURITY_3D_MAX_SCRIPT_BYTES}).`,
+        `SECURITY_3D_MAX_SCRIPT_BYTES (${maxScriptBytes}).`,
     );
   }
 }
@@ -1404,6 +1495,7 @@ type SandboxExecutionJob = (
   readonly kits?: readonly string[];
   readonly transferMode?: SandboxTransferMode;
   readonly engine?: SandboxEngineOverrides;
+  readonly limits: Readonly<SandboxLimits>;
 };
 
 /**
@@ -1463,6 +1555,7 @@ function executeInSandboxIframe(
           inlineEngineSource,
           kitSrcs,
           transferMode: job.transferMode,
+          limits: job.limits,
         }
       : {
           allowClientScripts: true,
@@ -1470,6 +1563,7 @@ function executeInSandboxIframe(
           inlineEngineSource,
           kitSrcs,
           transferMode: job.transferMode,
+          limits: job.limits,
         },
   );
   const iframe = document.createElement('iframe');
@@ -1531,7 +1625,7 @@ function executeInSandboxIframe(
       sendRunPayload();
       return;
     }
-    const validated = validateSandboxWorkerMessage(rawData, nonce);
+    const validated = validateSandboxWorkerMessage(rawData, nonce, job.limits);
     if (!validated) return;
     dispatchValidatedSandboxMessage(
       validated,
@@ -1559,8 +1653,8 @@ function executeInSandboxIframe(
   watchdog = setTimeout(() => {
     if (settled) return;
     shutdown();
-    reportSandboxTimeout(callbacks);
-  }, SECURITY_3D_SANDBOX_TIMEOUT_MS);
+    reportSandboxTimeout(callbacks, job.limits.timeoutMs);
+  }, job.limits.timeoutMs);
 
   if (typeof globalThis.addEventListener === 'function') {
     globalThis.addEventListener('message', onWindowMessage);
@@ -1618,9 +1712,9 @@ function runSandboxedJob(
     );
   }
 
-  if (liveSandboxWorkers >= SECURITY_3D_MAX_CONCURRENT_TASKS) {
+  if (liveSandboxWorkers >= job.limits.maxConcurrentTasks) {
     return reject(
-      `SecurityError: ${liveSandboxWorkers} workers running, meeting SECURITY_3D_MAX_CONCURRENT_TASKS (${SECURITY_3D_MAX_CONCURRENT_TASKS}).`,
+      `SecurityError: ${liveSandboxWorkers} workers running, meeting SECURITY_3D_MAX_CONCURRENT_TASKS (${job.limits.maxConcurrentTasks}).`,
       'Security Error: too many concurrent sandboxed scripts.',
     );
   }
@@ -1695,6 +1789,7 @@ function runSandboxedJob(
             inlineEngineSource: activeInline,
             kitSrcs,
             transferMode: job.transferMode,
+            limits: job.limits,
           }
         : {
             allowClientScripts: true,
@@ -1702,6 +1797,7 @@ function runSandboxedJob(
             inlineEngineSource: activeInline,
             kitSrcs,
             transferMode: job.transferMode,
+            limits: job.limits,
           },
     );
     let worker: Worker;
@@ -1769,12 +1865,16 @@ function runSandboxedJob(
     watchdog = setTimeout(() => {
       if (settled) return;
       shutdown();
-      reportSandboxTimeout(callbacks);
-    }, SECURITY_3D_SANDBOX_TIMEOUT_MS);
+      reportSandboxTimeout(callbacks, job.limits.timeoutMs);
+    }, job.limits.timeoutMs);
 
     worker.onmessage = (event: MessageEvent): void => {
       if (settled || cancelled) return;
-      const validated = validateSandboxWorkerMessage(event.data, nonce);
+      const validated = validateSandboxWorkerMessage(
+        event.data,
+        nonce,
+        job.limits,
+      );
       if (!validated) return;
       if (validated.type === 'READY') {
         readyReceived = true;
@@ -1879,8 +1979,16 @@ export const authorScriptRunner: ScriptRunner = {
     const modeError = validateRequestedSandboxMode(sandbox, reject);
     if (modeError) return modeError;
 
+    let limits: Readonly<SandboxLimits>;
     try {
-      assertScriptWithinBudget(script);
+      limits = resolveSandboxLimits(options?.limits ?? getSandboxLimits());
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      return reject(message, 'Security Error: invalid sandbox limits.');
+    }
+
+    try {
+      assertScriptWithinBudget(script, limits.maxScriptBytes);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       return reject(message, 'Security Error: script exceeds the size limit.');
@@ -1903,6 +2011,7 @@ export const authorScriptRunner: ScriptRunner = {
         kits: options?.kits,
         transferMode: options?.transferMode,
         engine: pickEngineOverrides(options),
+        limits,
       },
       sandbox,
       callbacks,
@@ -1921,6 +2030,14 @@ export const authorScriptRunner: ScriptRunner = {
     const modeError = validateRequestedSandboxMode(sandbox, reject);
     if (modeError) return modeError;
 
+    let limits: Readonly<SandboxLimits>;
+    try {
+      limits = resolveSandboxLimits(options?.limits ?? getSandboxLimits());
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      return reject(message, 'Security Error: invalid sandbox limits.');
+    }
+
     let resolvedScriptUrl: string;
     try {
       resolvedScriptUrl = resolveSandboxScriptUrl(scriptUrl);
@@ -1937,6 +2054,7 @@ export const authorScriptRunner: ScriptRunner = {
         kits: options?.kits,
         transferMode: options?.transferMode,
         engine: pickEngineOverrides(options),
+        limits,
       },
       sandbox,
       callbacks,

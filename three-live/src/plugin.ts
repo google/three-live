@@ -320,6 +320,11 @@ export interface SharedThreeLiveRegistry {
    */
   sandboxIframeSrc?: string | null;
   /**
+   * Optional host-configured sandbox resource limits (frozen `SandboxLimits`).
+   * Trusted JS API only — never parsed from untrusted HTML attributes.
+   */
+  sandboxLimits?: Readonly<import('./security-limits').SandboxLimits> | null;
+  /**
    * Explicit opt-in flag allowing client-modified Three.js script strings
    * (Use Case 1: `executeScript(code)` and inline `<script type="text/three-live">`).
    * Defaults to `false` so only server-generated script URLs (`script-src`) are

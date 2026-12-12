@@ -138,6 +138,12 @@ export function createR3FAdapter(deps: {
     };
 
     const kitsKey = options.kits ? options.kits.join(',') : '';
+    const limitsKey =
+      options.limits == null
+        ? ''
+        : typeof options.limits === 'string'
+          ? options.limits
+          : JSON.stringify(options.limits);
 
     // Compile whenever `code`, `mode`, `transfer`, or `kits` change.
     React.useEffect(() => {
@@ -166,6 +172,7 @@ export function createR3FAdapter(deps: {
           iframeSrc: options.iframeSrc,
           runner: options.runner,
           allowClientScripts: options.allowClientScripts,
+          limits: options.limits,
         }));
 
       setStatus('compiling');
@@ -181,6 +188,7 @@ export function createR3FAdapter(deps: {
           texturePack: options.texturePack,
           runner: options.runner,
           allowClientScripts: options.allowClientScripts,
+          limits: options.limits,
           signal: controller?.signal,
         })
         .then((compiled) => {
@@ -225,6 +233,7 @@ export function createR3FAdapter(deps: {
       options.mode,
       options.transfer,
       kitsKey,
+      limitsKey,
       options.engineSrc,
       options.iframeSrc,
     ]);
@@ -269,7 +278,7 @@ export function createR3FAdapter(deps: {
         }
         return res;
       },
-      [options.mode, options.transfer, kitsKey],
+      [options.mode, options.transfer, kitsKey, limitsKey],
     );
 
     return {

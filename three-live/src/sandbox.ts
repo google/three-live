@@ -21,12 +21,20 @@ import {
   authorScriptRunner,
   buildSandboxWorkerSource,
   getAllowClientScripts,
+  getDefaultSandboxLimits,
   getSandboxEngineSource,
   getSandboxEngineSrc,
   getSandboxIframeSrc,
   getSandboxKitSrc,
+  getSandboxLimits,
+  getSandboxLimitsPreset,
   parseSandboxKits,
+  resolveSandboxLimits,
   sanitizeSandboxJson,
+  type RuntimeSecurityLimits,
+  type SandboxLimits,
+  type SandboxLimitsInput,
+  type SandboxLimitsProfile,
   type SandboxMode,
   type SandboxTexturePack,
   type SandboxTransferMode,
@@ -39,6 +47,7 @@ import {
   setSandboxEngineSrc,
   setSandboxIframeSrc,
   setSandboxKitSrc,
+  setSandboxLimits,
   validateSandboxWorkerMessage,
 } from './sandbox-runner';
 import {
@@ -84,6 +93,11 @@ export interface SandboxOptions {
   readonly runner?: ScriptRunner;
   /** Optional AbortSignal to cancel compilation early and terminate the worker. */
   readonly signal?: AbortSignal;
+  /**
+   * Optional fail-closed resource quotas (`'strict'`, `'web'`, `'studio'`, or
+   * positive finite overrides). Defaults to `getSandboxLimits() ?? 'strict'`.
+   */
+  readonly limits?: SandboxLimitsInput | null;
 }
 
 export interface SandboxCompileResult {
@@ -273,6 +287,7 @@ export class ThreeLiveSandbox {
         engineSrc: opts.engineSrc,
         engineSource: opts.engineSource,
         iframeSrc: opts.iframeSrc,
+        limits: opts.limits,
       };
 
       const promise =
@@ -339,18 +354,23 @@ export {
   buildSandboxWorkerSource,
   createThreeInteractivityRuntime,
   getAllowClientScripts,
+  getDefaultSandboxLimits,
   getSandboxEngineSource,
   getSandboxEngineSrc,
   getSandboxIframeSrc,
   getSandboxKitSrc,
+  getSandboxLimits,
+  getSandboxLimitsPreset,
   hydrateGLBDataToThree,
   parseSandboxKits,
+  resolveSandboxLimits,
   sanitizeSandboxJson,
   setAllowClientScripts,
   setSandboxEngineSource,
   setSandboxEngineSrc,
   setSandboxIframeSrc,
   setSandboxKitSrc,
+  setSandboxLimits,
   ThreeInteractivityRuntime,
   validateSandboxWorkerMessage,
 };
@@ -359,6 +379,10 @@ export type {
   HydratedSceneStats,
   HydratedThreeScene,
   HydrateOptions,
+  RuntimeSecurityLimits,
+  SandboxLimits,
+  SandboxLimitsInput,
+  SandboxLimitsProfile,
   SandboxMode,
   SandboxTexturePack,
   SandboxTransferMode,

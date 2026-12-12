@@ -82,7 +82,7 @@ You are authoring 3D and Spatial Computing scenes using Google's `three-live` an
 - Attach declarative `KHR_interactivity` behaviors via `mesh.userData.interactivity = { onSelect: [...], onHoverIn: [...], onStart: [...] }` using actions `toggleTransform`, `interpolate`, `setProperty`, `toggleVisibility`, `cycleMaterialColor`, `playAnimation`, `stopAnimation`, or `sendEvent`.
 - NEVER use `GLTFLoader`, `OBJLoader`, `TextureLoader`, `EffectComposer`, `ShaderMaterial`, `RawShaderMaterial`, or `requestAnimationFrame` inside `<script type="text/three">`.
 - NEVER create a `THREE.WebGLRenderer` or attach DOM canvas elements inside `<script type="text/three">`.
-- Respect strict scene quotas: max 1,000 meshes, 100,000 vertices, 300,000 indices, 16 textures, 3-second execution timeout.
+- Respect default strict scene quotas for mobile/untrusted portability: max 1,000 meshes, 100,000 vertices, 300,000 indices, 16 textures (2048×2048), 16 MiB heap, 1 MiB script, 3-second browser watchdog (`1,000 ms` release CLI Boa ceiling). Operators may raise these for trusted local/web authoring via `--limits-profile web|studio` (or `--max-*` / browser `limits`); scenes above strict defaults emit non-fatal `TL108` warnings.
 
 ### 3. Allowed `THREE.*` Constructors inside `<script type="text/three">`
 - Math & IK: `Vector2`, `Vector3`, `Vector4`, `Euler`, `Quaternion`, `Matrix3`, `Matrix4`, `Color`, `MathUtils`, `Clock`, `IKSolver` (`solveTwoBone`, `solveFABRIK`)
@@ -451,6 +451,70 @@ The MCP server exposes 10 tools (`three_live_validate`, `three_live_render`,
 content blocks directly into multimodal LLM context so agents can visually
 self-correct camera framing, overlap, and lighting.
 
+### Compiler Limits & Optional Node.js/V8 Engine (`--limits-profile`, `--engine node`)
+
+For trusted local or web-targeted authoring loops (such as multi-room interiors
+or dense CAD assemblies), operators can relax compiler quotas and/or switch from
+the default in-process Boa VM to a warm persistent Node.js/V8 worker subprocess
+across every CLI subcommand (`validate`, `render`, `convert`, `sim`, `gym`,
+`link`, `mcp`):
+
+```bash
+# CLI: preset profile + granular override + optional V8 worker
+three-live-cli --engine node --limits-profile web validate --json scene.js
+three-live-cli --engine node --limits-profile studio --max-textures 320 convert house.js -o house.glb
+three-live-cli --max-textures 48 --max-exec-ms 5000 render scene.js -o preview.png
+```
+
+```json
+{
+  "mcpServers": {
+    "three-live": {
+      "command": "npx",
+      "args": ["-y", "-p", "three-live", "three-live-cli", "--engine", "node", "--limits-profile", "web", "mcp"]
+    }
+  }
+}
+```
+
+*(Equivalent env vars: `THREE_LIVE_ENGINE=boa|node`, `THREE_LIVE_NODE_BIN`,
+`THREE_LIVE_LIMITS_PROFILE=strict|web|studio`, and `THREE_LIVE_MAX_*`.
+Precedence: `CLI --max-*` > `THREE_LIVE_MAX_*` > `CLI --limits-profile` >
+`THREE_LIVE_LIMITS_PROFILE` > `strict`. Zero or invalid values fail closed with
+exit code `2`.)*
+
+| Profile | Exec (rel) | Transcode (rel) | Vertices | Indices | Meshes (Nodes 4×) | Textures | Tex Dim | Heap | Script | Loop (Boa) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `strict` (default) | 1 s | 2 s | 100,000 | 300,000 | 1,000 | 16 | 2048 px | 16 MiB | 1 MiB | 250,000 |
+| `web` | 10 s | 20 s | 500,000 | 1,500,000 | 5,000 | 64 | 4096 px | 64 MiB | 4 MiB | 2,000,000 |
+| `studio` | 30 s | 60 s | 2,000,000 | 6,000,000 | 20,000 | 256 | 4096 px | 256 MiB | 16 MiB | 10,000,000 |
+
+Granular flags: `--max-exec-ms`, `--max-transcode-ms`, `--max-loop-iterations`,
+`--max-recursion`, `--max-stack-kb`, `--max-heap-mb`, `--max-vertices`,
+`--max-indices`, `--max-meshes`, `--max-textures`, `--max-texture-dim`,
+`--max-script-kb` (with matching `THREE_LIVE_MAX_*` env vars). Debug Rust builds
+use scaled time ceilings (`4 s`/`20 s` strict, `40 s`/`80 s` web, `120 s`/`240 s`
+studio). There is intentionally no `--limits=none` mode: finite caps protect
+local MCP loops from accidental infinite loops or runaway geometry allocations;
+start from `studio` and raise individual `--max-*` caps if a scene needs more.
+
+-   **Security boundary:** Keep the default `--engine boa` + `strict` for
+    untrusted scripts. `--engine node` executes the embedded authoring bundle
+    inside a hardened `node:vm` context (no `process`/`require`/`fs`/`fetch`,
+    WebAssembly disabled, Node `--permission` with zero grants when supported,
+    `--max-old-space-size` scaled to `max_heap_bytes`, V8 timeout + Rust
+    `SIGKILL` watchdog with clean auto-respawn) for ~10× faster warm local
+    iteration (~40 ms vs ~450–510 ms on complex `THREE.Interior` fixtures), but
+    `node:vm` is intended for **trusted local authoring**. Mobile FFI/JNI entry
+    points are permanently pinned to `boa` + `strict`, user scripts cannot
+    access the locked `__three_live_set_limits__` setter, and no MCP tool
+    accepts limit or engine override arguments.
+-   **Portability warning (`TL108`):** When a scene compiles under relaxed
+    limits but exceeds one or more `strict` defaults, `validate` emits a
+    non-fatal `TL108` warning listing the exceeded metrics (silent if the scene
+    still fits within `strict`). MCP `initialize` instructions also report the
+    active engine and relaxed profile read-only.
+
 ### AI Textures (`three_live_bake_textures`)
 
 `mesh.userData.xr = { material: { preset: 'brick', prompt: '…' } }` asks for an
@@ -601,8 +665,19 @@ For scripts and RL harnesses, `three-live-cli gym play level.js` prints the
 :         :          : static `.glb`/`.usdz` export; prefer :
 :         :          : `userData.xr.orbit` or               :
 :         :          : `userData.interactivity`.            :
-| `TL105` | Compiler | Unknown `THREE.*` property           |
-:         :          : (legacy code; see `TL110`).          :
+| `TL105` | Compiler | Sandbox quota or timeout exceeded    |
+:         :          : (vertices, indices, meshes, nodes,   :
+:         :          : textures, heap, script size, loop    :
+:         :          : cap, or exec ceiling). Simplify the  :
+:         :          : scene, share textures, use           :
+:         :          : `InstancedMesh`, or pass             :
+:         :          : `--limits-profile web\|studio` for   :
+:         :          : trusted local authoring.             :
+| `TL108` | Compiler | Non-fatal portability warning: scene |
+:         :          : compiled under relaxed               :
+:         :          : `--limits-profile` / `--max-*` caps  :
+:         :          : but exceeds strict mobile/untrusted  :
+:         :          : sandbox defaults.                    :
 | `TL110` | Compiler | Unknown `THREE.*` symbol error with  |
 :         :          : Levenshtein typo suggestion (replaces:
 :         :          : silent no-op proxy).                 :
