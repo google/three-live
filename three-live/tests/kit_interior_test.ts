@@ -1384,6 +1384,23 @@ assert(
     assert(Boolean(marbleMat.map && quartzMat.map && butcherMat.map), 'countertop presets attach ProceduralTexture maps');
     assert(!flatOak.map, 'textured: false opts out of procedural maps');
     assert(glassMat.transparent === true && glassMat.opacity < 0.5, 'clear-glass stays transparent');
+
+    // Cabinet exterior sides & toe kick inherit cabinet_front when cabinet_box is omitted
+    const walnutCab = new Interior.CabinetGeometry({
+      type: 'base',
+      width: 0.9,
+      doorStyle: 'slab',
+      hardware: 'edge',
+      countertop: {thickness: 0.04, edgeProfile: 'mitered-apron'},
+    });
+    const walnutMats = Interior.materials(walnutCab, {cabinet_front: 'walnut'});
+    const slots = (walnutCab.userData?.materialSlots ?? []) as string[];
+    const boxIdx = slots.indexOf('cabinet_box');
+    const frontIdx = slots.indexOf('cabinet_front');
+    assert(
+      boxIdx >= 0 && frontIdx >= 0 && walnutMats[boxIdx]?.name === 'walnut',
+      'cabinet_box (sides & toe kick) inherits cabinet_front finish when not overridden',
+    );
   }
 }
 
