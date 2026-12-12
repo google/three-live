@@ -1137,6 +1137,132 @@ async function runTests(): Promise<void> {
       mergedBv.extensions.EXT_meshopt_compression.byteOffset - mergedBv.byteOffset,
       12,
     );
+
+    // 4. Hardening backport: corrupt base buffer[0].uri fails closed; non-zero base64 pad bits rejected
+    const small = makeBoxGlb([0, 0, 0], [1, 1, 0]);
+    const badBase: GLBData = {
+      gltf: {
+        asset: {version: '2.0'},
+        nodes: [{name: 'P', extras: {asset: {id: 's'}}}],
+        buffers: [{byteLength: 4, uri: 'data:application/octet-stream;base64,!!!BAD!!!'}],
+      },
+      bin: new ArrayBuffer(0),
+      lights: [],
+    };
+    const badBaseRes = await resolveAssetsInGlb(badBase, () => small, {skipPackGlb: true});
+    assert.strictEqual(badBaseRes.resolved.length, 0);
+    assert.strictEqual(badBaseRes.diagnostics[0]?.code, 'ASSET_INVALID_GLB');
+    assert.strictEqual(
+      (badBaseRes.model.gltf as any).buffers[0].uri,
+      'data:application/octet-stream;base64,!!!BAD!!!',
+    );
+
+    const badPadAsset = packGLBDataToArrayBuffer({
+      gltf: {
+        asset: {version: '2.0'},
+        nodes: [{name: 'N'}],
+        buffers: [{byteLength: 1, uri: 'data:application/octet-stream;base64,AB=='}],
+      },
+      bin: new ArrayBuffer(0),
+      lights: [],
+    });
+    const badPadRes = await resolveAssetsInGlb(instBase, () => badPadAsset, {skipPackGlb: true});
+    assert.strictEqual(badPadRes.resolved.length, 0);
+    assert.strictEqual(badPadRes.diagnostics[0]?.code, 'ASSET_INVALID_GLB');
+
+    // 5. Meshopt fallback on buffers[0] with byteLength > binLen is rejected
+    const badBuf0Fb = packGLBDataToArrayBuffer({
+      gltf: {
+        asset: {version: '2.0'},
+        buffers: [{byteLength: 1024, extensions: {EXT_meshopt_compression: {fallback: true}}}],
+        bufferViews: [{
+          buffer: 0,
+          byteOffset: 0,
+          byteLength: 1024,
+          extensions: {EXT_meshopt_compression: {buffer: 0, byteOffset: 0, byteLength: 4}},
+        }],
+        nodes: [{name: 'B0'}],
+      },
+      bin: new ArrayBuffer(8),
+      lights: [],
+    });
+    assert.strictEqual(
+      (await resolveAssetsInGlb(instBase, () => badBuf0Fb, {skipPackGlb: true})).diagnostics[0]?.code,
+      'ASSET_INVALID_GLB',
+    );
+
+    // 6. Reverse-indexed 140-node chain rejected by 2-pass roots-first DFS
+    const deepNodes: Array<Record<string, unknown>> = [{name: 'n0'}];
+    for (let i = 1; i < 140; i++) deepNodes.push({children: [i - 1]});
+    const deepGlb = packGLBDataToArrayBuffer({
+      gltf: {asset: {version: '2.0'}, nodes: deepNodes},
+      bin: new ArrayBuffer(0),
+      lights: [],
+    });
+    assert.strictEqual(
+      (await resolveAssetsInGlb(instBase, () => deepGlb, {skipPackGlb: true})).diagnostics[0]?.code,
+      'ASSET_INVALID_GLB',
+    );
+
+    // 7. Rejected cumulative-triangle asset does NOT leak BIN or extensionsRequired
+    const twoBase = parseGLB(makeMinimalGlb([
+      {name: 'A', extras: {asset: {id: 'a'}}},
+      {name: 'B', extras: {asset: {id: 'b'}}},
+    ]));
+    const leakB = packGLBDataToArrayBuffer({
+      gltf: {
+        asset: {version: '2.0'},
+        extensionsRequired: ['KHR_draco_mesh_compression'],
+        buffers: [{byteLength: 512}],
+        accessors: [{componentType: 5126, count: 3, type: 'VEC3'}],
+        meshes: [{primitives: [{attributes: {POSITION: 0}}]}],
+        nodes: [{name: 'Leak', mesh: 0}],
+      },
+      bin: new ArrayBuffer(512),
+      lights: [],
+    });
+    const leakRes = await resolveAssetsInGlb(twoBase, (id) => (id === 'a' ? small : leakB), {
+      skipPackGlb: true,
+      maxTotalTriangles: 1,
+    });
+    assert.strictEqual(leakRes.resolved.length, 1);
+    assert.strictEqual(leakRes.diagnostics[0]?.code, 'ASSET_LIMIT_EXCEEDED');
+    assert.strictEqual((leakRes.model.gltf as any).extensionsRequired, undefined);
+    assert.ok(leakRes.model.bin.byteLength < 500, `unexpected leaked BIN size ${leakRes.model.bin.byteLength}`);
+
+    // 8. Blank-only variants do not emit empty root table; >128-char variants dedupe & match
+    const blankVarGlb = packGLBDataToArrayBuffer({
+      gltf: {
+        asset: {version: '2.0'},
+        extensions: {KHR_materials_variants: {variants: [{name: '   '}]}},
+        nodes: [{name: 'N'}],
+      },
+      bin: new ArrayBuffer(0),
+      lights: [],
+    });
+    const blankVarRes = await resolveAssetsInGlb(instBase, () => blankVarGlb, {skipPackGlb: true});
+    assert.strictEqual((blankVarRes.model.gltf as any).extensions, undefined);
+
+    const longVar = 'V'.repeat(140);
+    const longVarGlb = packGLBDataToArrayBuffer({
+      gltf: {
+        asset: {version: '2.0'},
+        extensions: {KHR_materials_variants: {variants: [{name: ` ${longVar} `}]}},
+        materials: [{name: 'M0'}],
+        meshes: [{primitives: [{material: 0, extensions: {KHR_materials_variants: {mappings: [{variants: [0], material: 0}]}}}]}],
+        nodes: [{name: 'N', mesh: 0}],
+      },
+      bin: new ArrayBuffer(0),
+      lights: [],
+    });
+    const lvBase = parseGLB(makeMinimalGlb([
+      {name: 'V1', extras: {asset: {id: 'v1', variant: longVar}}},
+      {name: 'V2', extras: {asset: {id: 'v2', variant: longVar}}},
+    ]));
+    const lvRes = await resolveAssetsInGlb(lvBase, () => longVarGlb, {skipPackGlb: true});
+    assert.strictEqual(lvRes.resolved.length, 2);
+    assert.strictEqual(lvRes.diagnostics.length, 0);
+    assert.strictEqual((lvRes.model.gltf as any).extensions.KHR_materials_variants.variants.length, 1);
   });
 
   console.log(`asset_resolver_test: ${passed} passed, ${failed} failed`);
