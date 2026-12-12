@@ -16,13 +16,14 @@
  */
 
 import * as assert from 'assert';
-import {getSharedRegistry} from '../src/plugin';
+import {getRegisteredPlugins, getSharedRegistry} from '../src/plugin';
 import THREE, {
   clearAuthorWarnings,
   getAuthorWarnings,
 } from '../src/three-author';
 import {sceneToGLB} from '../src/three-convert';
 import {parseGLB} from '../src/glb-utils';
+import {tslPlugin} from '../src/tsl';
 import {installTslExtension} from '../src/tsl/author';
 import {
   evaluateTslGraphCpu,
@@ -403,6 +404,25 @@ const {TSL, MeshStandardNodeMaterial} = T;
   console.log(
     '   [PASS] Conflicting uniform guard & lossless clone() verified',
   );
+}
+
+// 7. `three-live/tsl` entry auto-registers `tslPlugin` and Worker installer
+{
+  const reg = getSharedRegistry();
+  assert.ok(
+    getRegisteredPlugins().some((p) => p.name === 'tsl' && p === tslPlugin),
+    'three-live/tsl auto-registers tslPlugin',
+  );
+  assert.ok(
+    reg.workerExtensionInstallers.includes(installTslExtension),
+    'tslPlugin registers installTslExtension for sandbox Worker compilations',
+  );
+  assert.strictEqual(
+    typeof reg.tslUsdzSerializer,
+    'function',
+    'tslPlugin wires tslUsdzSerializer into shared registry',
+  );
+  console.log('   [PASS] three-live/tsl auto-registers worker extension & USDZ serializer');
 }
 
 console.log('=== All Loop-Free TSL B1 Tests Passed! ===');
