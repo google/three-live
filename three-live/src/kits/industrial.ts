@@ -212,6 +212,10 @@ export interface StorageTankOptions {
  */
 // tslint:disable-next-line:no-any Heterogeneous host/worker THREE and registry objects.
 export function installIndustrialKit(threeNs: any, reg?: any): any {
+  // tslint:disable-next-line:no-any
+  const vOpt = (ctor: string, o: unknown, keys: string, enums?: Record<string, string>, target?: any) => {
+    reg?.validateKitOptions?.(ctor, o, keys, enums, target);
+  };
   if (!threeNs || !threeNs.BufferGeometry || !threeNs.BufferAttribute) {
     return null;
   }
@@ -337,6 +341,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
       value: () => row[1] * k,
       enumerable: false,
     });
+    Object.defineProperty(res, '__tlSpec', {value: true, enumerable: false});
     return res;
   }
 
@@ -1040,6 +1045,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
   class PipeRunGeometry extends BufferGeometry {
     constructor(options: PipeRunOptions = {}) {
       super();
+      vOpt('PipeRunGeometry', options, 'size waypoints outerDiameter radius bendRadius flangedEnds flangeDiameter flangeThickness radialSegments elbowSegments', undefined, this);
       const spec = nominalPipeSpec(options.size ?? 'DN80');
       const od = clamp(
         num(
@@ -1155,6 +1161,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
   class PipeFittingGeometry extends BufferGeometry {
     constructor(options: PipeFittingOptions = {}) {
       super();
+      vOpt('PipeFittingGeometry', options, 'kind size secondarySize outerDiameter secondaryDiameter bendRadius legLength flanged radialSegments', {kind: 'elbow-90 elbow-45 tee cross reducer eccentric-reducer cap'}, this);
       const kind = options.kind ?? 'elbow-90';
       const spec = nominalPipeSpec(options.size ?? 'DN80');
       const od = clamp(num(options.outerDiameter, spec.outerDiameter), 0.01, 4.0);
@@ -1425,6 +1432,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
   class ValveGeometry extends BufferGeometry {
     constructor(options: ValveOptions = {}) {
       super();
+      vOpt('ValveGeometry', options, 'kind size outerDiameter bodyLength openFraction radialSegments', {kind: 'gate-handwheel ball-lever butterfly pneumatic-control check'}, this);
       const kind = options.kind ?? 'gate-handwheel';
       const spec = nominalPipeSpec(options.size ?? 'DN80');
       const od = clamp(num(options.outerDiameter, spec.outerDiameter), 0.015, 3.0);
@@ -1660,6 +1668,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
   class CentrifugalPumpGeometry extends BufferGeometry {
     constructor(options: CentrifugalPumpOptions = {}) {
       super();
+      vOpt('CentrifugalPumpGeometry', options, 'suctionSize dischargeSize casingRadius motorPowerKw skidLength skidWidth radialSegments origin', {origin: 'floor center'}, this);
       const sucSpec = nominalPipeSpec(options.suctionSize ?? 'DN100');
       const disSpec = nominalPipeSpec(options.dischargeSize ?? 'DN80');
       const rSuc = sucSpec.outerDiameter * 0.5;
@@ -1864,6 +1873,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
   class PalletRackGeometry extends BufferGeometry {
     constructor(options: PalletRackOptions = {}) {
       super();
+      vOpt('PalletRackGeometry', options, 'bays levels bayWidth depth height uprightWidth beamHeight deckBarsPerBay origin', {origin: 'floor center'}, this);
       const bays = clampInt(options.bays, 1, 16, 2);
       const levels = clampInt(options.levels, 1, 10, 3);
       const bayW = clamp(num(options.bayWidth, 2.7), 0.6, 12);
@@ -1968,6 +1978,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
   class ConveyorGeometry extends BufferGeometry {
     constructor(options: ConveyorOptions = {}) {
       super();
+      vOpt('ConveyorGeometry', options, 'kind length width height inclineDeg sideGuides guideHeight rollerRadius rollerPitch frameHeight legCount origin', {kind: 'roller belt', origin: 'floor center'}, this);
       const kind = options.kind ?? 'roller';
       const len = clamp(num(options.length, 3.0), 0.5, 30);
       const width = clamp(num(options.width, 0.7), 0.2, 4);
@@ -2109,6 +2120,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
   class CatwalkPlatformGeometry extends BufferGeometry {
     constructor(options: CatwalkPlatformOptions = {}) {
       super();
+      vOpt('CatwalkPlatformGeometry', options, 'length width height guardrail railHeight gratingBars origin', {guardrail: 'both front none', origin: 'floor center'}, this);
       const len = clamp(num(options.length, 4.0), 0.8, 40);
       const width = clamp(num(options.width, 1.1), 0.5, 8);
       const height = clamp(num(options.height, 2.6), 0.4, 20);
@@ -2214,6 +2226,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
   class IndustrialLadderGeometry extends BufferGeometry {
     constructor(options: IndustrialLadderOptions = {}) {
       super();
+      vOpt('IndustrialLadderGeometry', options, 'height width rungSpacing railRadius rungRadius standoffDepth includeCage cageStartHeight cageRadius origin', {origin: 'floor center'}, this);
       const h = clamp(num(options.height, 4.2), 0.6, 30);
       const w = clamp(num(options.width, 0.46), 0.3, 1.2);
       const rungSp = clamp(num(options.rungSpacing, 0.3), 0.2, 0.45);
@@ -2308,6 +2321,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
   class SafetyBarrierGeometry extends BufferGeometry {
     constructor(options: SafetyBarrierOptions = {}) {
       super();
+      vOpt('SafetyBarrierGeometry', options, 'kind length height postRadius postSpacing baseplateSize origin', {kind: 'bollard guardrail-single guardrail-double handrail', origin: 'floor center'}, this);
       const kind = options.kind ?? 'guardrail-double';
       const origin = options.origin ?? 'floor';
 
@@ -2401,6 +2415,7 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
   class StorageTankGeometry extends BufferGeometry {
     constructor(options: StorageTankOptions = {}) {
       super();
+      vOpt('StorageTankGeometry', options, 'kind radius diameter shellHeight length legHeight legCount hopperHeight manway nozzles nozzleSize radialSegments origin', {kind: 'vertical-dished horizontal-saddle cone-hopper flat-api650', origin: 'floor center'}, this);
       const kind = options.kind ?? 'vertical-dished';
       const r = clamp(
         num(

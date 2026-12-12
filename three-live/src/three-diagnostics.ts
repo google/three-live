@@ -20,7 +20,11 @@ export type AuthorDiagnosticCode =
   | 'TL111'
   | 'TL112'
   | 'TL113'
-  | 'TL114';
+  | 'TL114'
+  | 'TL201'
+  | 'TL202'
+  | 'TL210'
+  | 'TL211';
 
 export type AuthorDiagnosticSeverity = 'error' | 'warning';
 
@@ -111,6 +115,107 @@ function editDistance(a: string, b: string): number {
     prev.set(curr);
   }
   return prev[lb];
+}
+
+/**
+ * Validates options passed to a domain kit constructor or rig helper against
+ * its known option keys and optional string enum domains.
+ *
+ * - Unknown keys emit `TL210` with a Levenshtein "Did you mean?" hint.
+ * - Invalid string enum values emit `TL211` listing allowed choices (prefix an
+ *   enum string with `'~'` for case-insensitive matching, e.g. `'~DIP-8 SOIC-8'`).
+ * - Never throws so backwards compatibility with existing scripts is preserved.
+ * - Attaches diagnostics to a non-enumerable `__tlKitDiags` property on `target`
+ *   (author-time only; never serialized into glTF) so `auditSceneForLowering()`
+ *   reports them per-scene with `nodeName` and zero cross-scene leakage.
+ */
+export function validateKitOptions(
+  ctorName: string,
+  options: unknown,
+  allowedKeys: readonly string[] | string,
+  enums?: Readonly<Record<string, readonly string[] | string>>,
+  // tslint:disable-next-line:no-any Heterogeneous BufferGeometry / Group targets.
+  target?: any,
+): AuthorDiagnostic[] {
+  if (
+    !options ||
+    typeof options !== 'object' ||
+    Array.isArray(options) ||
+    (Object.prototype.hasOwnProperty.call(options, '__tlSpec') &&
+      (options as {__tlSpec?: boolean}).__tlSpec === true)
+  ) {
+    return [];
+  }
+  const keys =
+    typeof allowedKeys === 'string'
+      ? allowedKeys.split(' ').filter(Boolean)
+      : allowedKeys;
+  const keySet = new Set(keys);
+  const diags: AuthorDiagnostic[] = [];
+  const rec = options as Record<string, unknown>;
+
+  for (const k of Object.keys(rec)) {
+    const val = rec[k];
+    if (val === undefined) continue;
+    if (!keySet.has(k)) {
+      const closest = suggestClosestSymbol(k, keys);
+      const diag: AuthorDiagnostic = {
+        code: 'TL210',
+        severity: 'warning',
+        symbol: `${ctorName}.${k}`,
+        message: `Unknown option '${k}' passed to ${ctorName}.`,
+        hint: closest
+          ? `Did you mean '${closest}'? Valid options: ${keys.join(', ')}.`
+          : `Valid options: ${keys.join(', ')}.`,
+      };
+      recordAuthorDiagnostic(diag);
+      diags.push(diag);
+    } else if (enums && Object.prototype.hasOwnProperty.call(enums, k) && typeof val === 'string') {
+      const rawSpec = enums[k];
+      let caseInsensitive = false;
+      let allowedVals: readonly string[];
+      if (typeof rawSpec === 'string') {
+        const trimmed = rawSpec.startsWith('~') ? ((caseInsensitive = true), rawSpec.slice(1)) : rawSpec;
+        allowedVals = trimmed.split(' ').filter(Boolean);
+      } else {
+        allowedVals = rawSpec;
+      }
+      const matched = caseInsensitive
+        ? allowedVals.some((v) => v.toLowerCase() === val.toLowerCase())
+        : allowedVals.includes(val);
+      if (!matched) {
+        const closest = suggestClosestSymbol(val, allowedVals);
+        const diag: AuthorDiagnostic = {
+          code: 'TL211',
+          severity: 'warning',
+          symbol: `${ctorName}.${k}`,
+          message: `Invalid ${ctorName} option ${k}='${val}'.`,
+          hint: closest
+            ? `Did you mean '${closest}'? Allowed values: ${allowedVals.join(', ')}.`
+            : `Allowed values: ${allowedVals.join(', ')}.`,
+        };
+        recordAuthorDiagnostic(diag);
+        diags.push(diag);
+      }
+    }
+  }
+
+  if (diags.length > 0 && target && typeof target === 'object') {
+    const prev: AuthorDiagnostic[] = Array.isArray(target.__tlKitDiags)
+      ? target.__tlKitDiags
+      : [];
+    try {
+      Object.defineProperty(target, '__tlKitDiags', {
+        value: [...prev, ...diags],
+        enumerable: false,
+        configurable: true,
+        writable: true,
+      });
+    } catch {
+      // Ignore frozen targets.
+    }
+  }
+  return diags;
 }
 
 /** Finds the closest valid `THREE.*` export name for typo hints (`TL110`). */

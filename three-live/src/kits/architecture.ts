@@ -485,6 +485,32 @@ export interface ArchwayOptions {
  */
 // tslint:disable-next-line:no-any Heterogeneous host/worker THREE and registry objects.
 export function installArchitectureKit(threeNs: any, reg?: any): any {
+  let __tlVDepth = 0;
+  const _e0 = 'flush panel-1 panel-2 panel-4 panel-6 vision-lite half-lite french louvered arched';
+  const _e1 = 'swing slider barn pocket bifold';
+  const _e2 = 'left right bi-parting';
+  const _e3 = 'lever knob push-bar pull none';
+  const _e4 = 'all frame leaves';
+  const _e5 = 'fixed picture single-hung double-hung slider casement awning hopper mullion-grid arched';
+  // tslint:disable-next-line:no-any
+  const vOpt = (ctor: string, o: unknown, keys: string, enums?: Record<string, string>, target?: any) => {
+    if (__tlVDepth === 0) return reg?.validateKitOptions?.(ctor, o, keys, enums, target);
+    return undefined;
+  };
+  // tslint:disable-next-line:no-any
+  const vGrp = <T>(ctor: string, o: unknown, keys: string, enums: Record<string, string> | undefined, build: () => T): T => {
+    const d = vOpt(ctor, o, keys, enums);
+    __tlVDepth++;
+    try {
+      const out = build();
+      if (Array.isArray(d) && d.length > 0 && out && typeof out === 'object') {
+        try { Object.defineProperty(out, '__tlKitDiags', { value: d, enumerable: false, configurable: true, writable: true }); } catch {}
+      }
+      return out;
+    } finally {
+      __tlVDepth--;
+    }
+  };
   if (!threeNs || !threeNs.BufferGeometry || !threeNs.BufferAttribute) {
     return null;
   }
@@ -1459,6 +1485,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       value: () => steps,
       enumerable: false,
     });
+    Object.defineProperty(res, '__tlSpec', {value: true, enumerable: false});
     return res;
   }
 
@@ -1539,6 +1566,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   class WallGeometry extends BufferGeometry {
     constructor(options: WallOptions = {}) {
       super();
+      vOpt('WallGeometry', options, 'length width height thickness depth openings baseboardHeight baseboardProjection baseboardSide corniceHeight corniceProjection corniceSide cutaway curbHeight origin', {baseboardSide: 'both front back', corniceSide: 'both front back', cutaway: 'front back', origin: 'floor center'}, this);
       const len = clamp(num(options.length ?? options.width, 4.0), 0.2, 100);
       const h = clamp(num(options.height, 2.8), 0.2, 30);
       const t = clamp(num(options.thickness ?? options.depth, 0.2), 0.02, 4);
@@ -2658,6 +2686,13 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   class WallNetworkGeometry extends BufferGeometry {
     constructor(options: WallNetworkOptions = {walls: []}) {
       super();
+      vOpt(
+        'WallNetworkGeometry',
+        options,
+        'walls defaultHeight defaultThickness baseboardHeight baseboardProjection baseboardSide corniceHeight corniceProjection corniceSide snapTolerance miterLimit levelY',
+        {baseboardSide: 'both front back', corniceSide: 'both front back'},
+        this,
+      );
       const res = buildWallNetworkData(options);
       applyBuffers(
         this,
@@ -2707,6 +2742,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   class SlabGeometry extends BufferGeometry {
     constructor(options: SlabOptions = {}) {
       super();
+      vOpt('SlabGeometry', options, 'width depth length thickness openings origin', {origin: 'top bottom center'}, this);
       const w = clamp(num(options.width, 6.0), 0.2, 200);
       const d = clamp(num(options.depth ?? options.length, 6.0), 0.2, 200);
       const t = clamp(num(options.thickness, 0.2), 0.02, 4);
@@ -3000,6 +3036,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   class StaircaseGeometry extends BufferGeometry {
     constructor(options: StaircaseOptions = {}) {
       super();
+      vOpt('StaircaseGeometry', options, 'mode turn rise height width treadDepth maxRiserHeight treadThickness nosing solid landingDepth flightGap turns innerRadius flights winderSteps topLanding railings railingHeight origin', {mode: 'straight l-shape u-shape spiral multi-flight winder-l winder-u', turn: 'left right', origin: 'floor center'}, this);
       const hasFlights =
         Array.isArray(options.flights) && options.flights.length > 0;
       const mode = options.mode ?? (hasFlights ? 'multi-flight' : 'straight');
@@ -3776,6 +3813,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   class RoofGeometry extends BufferGeometry {
     constructor(options: RoofOptions = {}) {
       super();
+      vOpt('RoofGeometry', options, 'style width depth length pitchDeg height overhang thickness fasciaHeight parapetThickness openSides solid origin', {style: 'gable hip shed mansard gambrel flat-parapet', origin: 'eave center'}, this);
       const style: RoofStyle = options.style ?? 'gable';
       const w = clamp(num(options.width, 6.0), 0.4, 100);
       const d = clamp(num(options.depth ?? options.length, 8.0), 0.4, 100);
@@ -4339,6 +4377,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   class DoorGeometry extends BufferGeometry {
     constructor(options: DoorOptions = {}) {
       super();
+      vOpt('DoorGeometry', options, 'style operation leaves hinge swingDirection trackPattern slideSide handle width height thickness includeFrame frameWidth frameDepth openFraction openAngleDeg glazing origin part leafIndex', {style: _e0, operation: _e1, hinge: 'left right', swingDirection: 'in out', slideSide: _e2, handle: _e3, origin: 'floor center', part: _e4}, this);
       const style: DoorStyle = options.style ?? 'panel-4';
       const operation: DoorOperation = options.operation ?? 'swing';
       const w = clamp(
@@ -5097,6 +5136,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   class WindowGeometry extends BufferGeometry {
     constructor(options: WindowOptions = {}) {
       super();
+      vOpt('WindowGeometry', options, 'style width height frameWidth frameDepth openFraction topOpenFraction trackPattern hinge leaves casing mullionsX cols mullionsY rows sill sillDepth sillThickness glazing origin', {style: _e5, hinge: 'left right', origin: 'center sill'}, this);
       const style: WindowStyle = options.style ?? 'mullion-grid';
       const w = clamp(num(options.width, 1.2), 0.3, 12);
       const h = clamp(num(options.height, 1.4), 0.3, 12);
@@ -5483,6 +5523,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   class RailingGeometry extends BufferGeometry {
     constructor(options: RailingOptions = {}) {
       super();
+      vOpt('RailingGeometry', options, 'style length height postSpacing balusterSpacing postSize railWidth railHeight horizontalBars origin', {style: 'baluster horizontal-bar panel', origin: 'floor center'}, this);
       const style = options.style ?? 'baluster';
       const len = clamp(num(options.length, 3.0), 0.3, 100);
       const h = clamp(num(options.height, 1.07), 0.4, 4);
@@ -5599,6 +5640,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   class ColumnGeometry extends BufferGeometry {
     constructor(options: ColumnOptions = {}) {
       super();
+      vOpt('ColumnGeometry', options, 'style height radius diameter entasis flutes baseHeight capitalHeight radialSegments origin', {style: 'tuscan doric fluted square-pilaster h-column', origin: 'floor center'}, this);
       const style = options.style ?? 'doric';
       const h = clamp(num(options.height, 3.0), 0.4, 40);
       const r = clamp(
@@ -5793,6 +5835,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   class ArchwayGeometry extends BufferGeometry {
     constructor(options: ArchwayOptions = {}) {
       super();
+      vOpt('ArchwayGeometry', options, 'profile span innerWidth height innerHeight pierWidth crownHeight depth thickness keystone impost origin', {profile: 'semicircular segmental pointed', origin: 'floor center'}, this);
       const profile = options.profile ?? 'semicircular';
       const span = clamp(num(options.span ?? options.innerWidth, 1.8), 0.4, 20);
       const innerH = clamp(
@@ -5937,6 +5980,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     materials?: unknown,
     // tslint:disable-next-line:no-any THREE.Group from the host namespace.
   ): any {
+    return vGrp('createDoorGroup', options, 'style operation leaves hinge swingDirection trackPattern slideSide handle width height thickness includeFrame frameWidth frameDepth openFraction openAngleDeg glazing origin part leafIndex name duration frameMaterial linkedLeaves', {style: _e0, operation: _e1, hinge: 'left right', swingDirection: 'in out', slideSide: _e2, handle: _e3, origin: 'floor center', part: _e4}, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -6104,6 +6148,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       };
     }
     return root;
+  });
   }
 
   // --- 11. Window rigs (frame + pivoting / sliding operable sash groups) ---
@@ -6113,6 +6158,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     materials?: unknown,
     // tslint:disable-next-line:no-any THREE.Group from the host namespace.
   ): any {
+    return vGrp('createWindowGroup', options, 'style width height frameWidth frameDepth openFraction topOpenFraction trackPattern hinge leaves casing mullionsX cols mullionsY rows sill sillDepth sillThickness glazing origin name duration openAngleDeg frameMaterial linkedSashes', {style: _e5, hinge: 'left right', origin: 'center sill'}, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -6548,6 +6594,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     }
     root.userData.window = {style, sashes};
     return root;
+  });
   }
 
   // --- 12. Elevator rigs (shaft rails + walkable moving cab + floor buttons + sliding doors) ---
@@ -6557,6 +6604,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     materials?: unknown,
     // tslint:disable-next-line:no-any THREE.Group from the host namespace.
   ): any {
+    return vGrp('createElevatorGroup', options, 'name width depth height floors initialFloor speed duration doorWidth doorHeight doorType doorDuration shaft handrail', {doorType: 'bi-parting single-slide none'}, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -6876,6 +6924,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     }
 
     return root;
+  });
   }
 
   const Architecture = {

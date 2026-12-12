@@ -7388,6 +7388,31 @@ fn test_n11_domain_fixtures_compile_and_render() {
 }
 
 #[test]
+fn test_g1_kit_and_xr_diagnostics() {
+    let script = r#"
+        const mat = new THREE.MeshStandardMaterial({ color: 0x94a3b8 });
+        const valve = new THREE.Mesh(
+            new THREE.Industrial.ValveGeometry({ kind: 'gate', outerRadius: 0.05 }),
+            mat
+        );
+        valve.name = 'BadValve';
+        valve.userData = {
+            xr: {
+                explode: [0, 0, 0.2],
+                dimensions: [{ from: [0, 0, 0], to: [1, 0, 0] }],
+                tap: { toggle: 'rotateY' }
+            }
+        };
+        scene.add(valve);
+    "#;
+    let (_scene_opt, diags) = three_live_compiler::validate_scene_source(script, "g1_test");
+    let codes: Vec<&str> = diags.iter().map(|d| d.code.as_str()).collect();
+    assert!(codes.contains(&"TL210"), "expected TL210 unknown kit option, got: {:?}", diags);
+    assert!(codes.contains(&"TL211"), "expected TL211 invalid kit enum, got: {:?}", diags);
+    assert!(codes.contains(&"TL202"), "expected TL202 malformed xr trait, got: {:?}", diags);
+}
+
+#[test]
 fn test_n3_frames_attach_and_snap_socket() {
     let script = r#"
         const mat = new THREE.MeshStandardMaterial({ color: 0x94a3b8 });

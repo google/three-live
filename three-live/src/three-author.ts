@@ -62,6 +62,7 @@ import {
   suggestClosestSymbol,
   ThreeLiveUnsupportedAPIError,
   UNSUPPORTED_BROWSER_APIS,
+  validateKitOptions,
 } from './three-diagnostics';
 import * as RawThree from 'three';
 import {
@@ -1453,6 +1454,8 @@ if (typeof globalRoot.cancelAnimationFrame !== 'function') {
   globalRoot.cancelAnimationFrame = () => {};
 }
 
+getSharedRegistry().validateKitOptions = validateKitOptions;
+
 if (typeof window !== 'undefined') {
   const win = window as any;
   win.ThreeLive = win.ThreeLive || {};
@@ -1464,6 +1467,7 @@ if (typeof window !== 'undefined') {
 }
 
 if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
+  getSharedRegistry().validateXRTraits = validateXRTraits;
   // Native GLB/USDZ exports carry the full canonical spatial trait set and CAD/IK/LOD authoring extensions.
   registerXRTraitSerializer();
   registerSimTraitSchema();
@@ -2344,7 +2348,12 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
       );
     };
     const seenAuthorDiagSymbols = new Set<string>();
-    for (const d of getAuthorDiagnostics()) {
+    // Run scene lowering audit first so node-attributed diagnostics (including
+    // `TL210`/`TL211` kit warnings) keep their `nodeName`; skip `TL201`/`TL202`
+    // here because the per-node `validateXRTraits(parsedXR, nodeLabel)` loop
+    // below emits the full canonical XR schema diagnostics with resolved names.
+    for (const d of auditSceneForLowering(activeScene)) {
+      if (d.code === 'TL201' || d.code === 'TL202') continue;
       seenAuthorDiagSymbols.add(`${d.code}|${d.symbol ?? ''}`);
       pushDiag(
         d.code,
@@ -2354,8 +2363,10 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         d.severity === 'error' ? 'error' : 'warning',
       );
     }
-    for (const d of auditSceneForLowering(activeScene)) {
-      if (seenAuthorDiagSymbols.has(`${d.code}|${d.symbol ?? ''}`)) continue;
+    for (const d of getAuthorDiagnostics()) {
+      const symKey = `${d.code}|${d.symbol ?? ''}`;
+      if (d.symbol && seenAuthorDiagSymbols.has(symKey)) continue;
+      seenAuthorDiagSymbols.add(symKey);
       pushDiag(
         d.code,
         d.message,

@@ -939,7 +939,7 @@ object XRLiveSceneCoreHelper {
   /** Port of `parseDimensions()`. */
   @JvmStatic
   fun parseDimensions(raw: Any?): XRDimensionsTrait? {
-    if (!truthy(raw)) return null
+    if (!truthy(raw) || raw is List<*>) return null
     val r = MiniJson.asMap(raw)
     if (r != null && r["enabled"] == false) return null
     val u = r?.get("unit")

@@ -627,9 +627,9 @@ function parseDimensionScale(raw: unknown, fallback = 1): number {
     : fallback;
 }
 
-/** Parses a `dimensions` trait (`true` or options), returning `null` when disabled. */
+/** Parses a `dimensions` trait (`true` or options), returning `null` when disabled or malformed array. */
 export function parseDimensions(raw: unknown): DimensionsOptions | null {
-  if (!raw) return null;
+  if (!raw || Array.isArray(raw)) return null;
   const r = asRecord(raw);
   if (r && r['enabled'] === false) return null;
   const unit: DimensionUnit = parseDimensionUnit(r?.['unit']) ?? 'auto';
@@ -2498,6 +2498,12 @@ export function validateXRTraits(
         "Use 'zone: { shape: \"sphere\", radius }' instead of top-level 'radius'.",
         'info',
       );
+    } else if (key === 'tap') {
+      pushDiag(
+        'TL202',
+        `userData.xr.tap on node '${nodeName}' is not a supported trait.`,
+        "Use node.userData.interactivity = { onSelect: [{ action: 'toggleTransform', ... }] } instead of userData.xr.tap.",
+      );
     } else {
       const closest = closestCanonicalTrait(key);
       pushDiag(
@@ -2731,6 +2737,20 @@ export function validateXRTraits(
   const gazeObj = asRecord(r['gaze']);
   if (gazeObj && gazeObj['enabled'] !== false) {
     checkRange('gaze.dwellMs', gazeObj['dwellMs'], 250, 10000);
+  }
+  if (Array.isArray(r['explode'])) {
+    pushDiag(
+      'TL202',
+      `userData.xr.explode on node '${nodeName}' must be an object, not an array.`,
+      'Use explode: { offset: [x, y, z] } or explode: { direction: [x, y, z], distance } instead of an array.',
+    );
+  }
+  if (Array.isArray(r['dimensions'])) {
+    pushDiag(
+      'TL202',
+      `userData.xr.dimensions on node '${nodeName}' must be an object, not an array.`,
+      "Use dimensions: { unit: 'mm', points: [{ from: [x, y, z], to: [x, y, z], label }] } instead of an array.",
+    );
   }
   const explodeObj = asRecord(r['explode']);
   if (explodeObj && explodeObj['enabled'] !== false) {
