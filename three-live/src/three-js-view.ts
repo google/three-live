@@ -421,6 +421,10 @@ export class ThreeJsView implements WebSceneRenderer {
   private customTarget: [number, number, number] | null = null;
   private fovDeg = DEFAULT_FOV_DEG;
   private cameraFitFill: number | null = null;
+  private cameraProjection: 'perspective' | 'orthographic' = 'perspective';
+  private orthoCamera: THREE.OrthographicCamera | null = null;
+  private animationTimeScale = 1;
+  private animationCurrentTimeSec = 0;
   private minThetaLimit?: number;
   private maxThetaLimit?: number;
   private minPhiLimit?: number;
@@ -1929,7 +1933,10 @@ export class ThreeJsView implements WebSceneRenderer {
       this.syncXRLights();
       this.syncMeshesToThree(eyePos, Boolean(xrOverride));
 
-      let renderCam: THREE.PerspectiveCamera = this.camera;
+      let renderCam: THREE.Camera =
+        this.cameraProjection === 'orthographic' && this.orthoCamera
+          ? this.orthoCamera
+          : this.camera;
       const prevAutoClear = this.renderer.autoClear;
       const prevBg = this.scene.background;
       const pr = this.renderer.getPixelRatio?.() || 1;
@@ -2051,7 +2058,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public stepFrame(dtSec = 1 / 60): void {
-    if (this.destroyed) return;
+    if (this.destroyed || this.paused) return;
     const dt = Math.max(0, Math.min(dtSec, 0.1));
 
     // Smooth camera damping
@@ -2086,7 +2093,11 @@ export class ThreeJsView implements WebSceneRenderer {
     }
 
     if (this.mixer && this.playingAnimation) {
+      this.mixer.timeScale = this.animationTimeScale;
       this.mixer.update(dt);
+      this.animationCurrentTimeSec = this.activeAction
+        ? this.activeAction.time
+        : this.mixer.time;
       this.syncWorldMatrices();
       this.invalidateShadowMap();
     }
@@ -2392,8 +2403,61 @@ export class ThreeJsView implements WebSceneRenderer {
         : Math.max(1000, this.bounds.radius * 100);
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
-    this.viewMatrix.set(this.camera.matrixWorldInverse.elements);
-    this.projMatrix.set(this.camera.projectionMatrix.elements);
+    if (this.cameraProjection === 'orthographic') {
+      const aspect = Math.max(0.01, this.camera.aspect || 1);
+      const halfH = Math.max(
+        0.05,
+        this.currDistance * Math.tan((this.fovDeg * Math.PI) / 360),
+      );
+      if (!this.orthoCamera) {
+        this.orthoCamera = new THREE.OrthographicCamera(
+          -halfH * aspect,
+          halfH * aspect,
+          halfH,
+          -halfH,
+          this.camera.near,
+          this.camera.far,
+        );
+      } else {
+        this.orthoCamera.left = -halfH * aspect;
+        this.orthoCamera.right = halfH * aspect;
+        this.orthoCamera.top = halfH;
+        this.orthoCamera.bottom = -halfH;
+        this.orthoCamera.near = this.camera.near;
+        this.orthoCamera.far = this.camera.far;
+      }
+      this.orthoCamera.position.copy(this.camera.position);
+      this.orthoCamera.lookAt(c[0], c[1], c[2]);
+      this.orthoCamera.updateProjectionMatrix();
+      this.orthoCamera.updateMatrixWorld();
+      this.viewMatrix.set(this.orthoCamera.matrixWorldInverse.elements);
+      this.projMatrix.set(this.orthoCamera.projectionMatrix.elements);
+    } else {
+      this.viewMatrix.set(this.camera.matrixWorldInverse.elements);
+      this.projMatrix.set(this.camera.projectionMatrix.elements);
+    }
+  }
+
+  /** Switches between `'perspective'` and `'orthographic'` camera projection. */
+  public setCameraProjection(mode: 'perspective' | 'orthographic'): void {
+    const next = mode === 'orthographic' ? 'orthographic' : 'perspective';
+    if (this.cameraProjection === next) return;
+    this.cameraProjection = next;
+    this.updateCameraTransform();
+    this.render();
+  }
+
+  public getCameraProjection(): 'perspective' | 'orthographic' {
+    return this.cameraProjection;
+  }
+
+  /** Pauses or resumes the continuous render loop for offscreen / background lifecycle. */
+  public setLifecyclePaused(paused: boolean): void {
+    this.setPaused(paused);
+  }
+
+  public isLifecyclePaused(): boolean {
+    return this.isPaused();
   }
 
   public get customDistance(): boolean {
@@ -2922,7 +2986,11 @@ export class ThreeJsView implements WebSceneRenderer {
           : true),
     );
 
-    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    const pickCam: THREE.Camera =
+      this.cameraProjection === 'orthographic' && this.orthoCamera
+        ? this.orthoCamera
+        : this.camera;
+    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), pickCam);
     const visibleMeshes = this.meshObjects.filter((m) => m.visible);
     const rawHits = this.raycaster.intersectObjects(visibleMeshes, false);
     const hits = clipActive
@@ -2941,6 +3009,17 @@ export class ThreeJsView implements WebSceneRenderer {
       : new THREE.Vector3(0, 1, 0);
 
     const extras = sanitizeSelectionExtras(m.userData);
+    const instanceId =
+      typeof hit.instanceId === 'number' && Number.isInteger(hit.instanceId) && hit.instanceId >= 0
+        ? hit.instanceId
+        : undefined;
+    const rawInstanceIds = m.userData?.instanceIds;
+    const instanceTag =
+      instanceId !== undefined &&
+      Array.isArray(rawInstanceIds) &&
+      typeof rawInstanceIds[instanceId] === 'string'
+        ? rawInstanceIds[instanceId].slice(0, 128)
+        : undefined;
     return {
       meshIndex,
       meshName: m.name || `mesh_${meshIndex}`,
@@ -2951,6 +3030,8 @@ export class ThreeJsView implements WebSceneRenderer {
       screenX: clientX - rect.left,
       screenY: clientY - rect.top,
       ...(extras ? {extras} : {}),
+      ...(instanceId !== undefined ? {instanceId} : {}),
+      ...(instanceTag !== undefined ? {instanceTag} : {}),
     };
   }
 
@@ -3177,14 +3258,58 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public evaluateAnimation(timeSec: number): void {
+    const clamped = Number.isFinite(timeSec) ? Math.max(0, timeSec) : 0;
+    this.animationCurrentTimeSec = clamped;
     if (!this.mixer || this.threeClips.length === 0) return;
     if (!this.activeAction) {
       this.activeAction = this.mixer.clipAction(this.threeClips[0]);
       this.activeAction.play();
     }
-    this.mixer.setTime(timeSec);
+    const prevScale = this.mixer.timeScale;
+    this.mixer.timeScale = 1;
+    this.activeAction.time = clamped;
+    this.mixer.update(0);
+    this.mixer.timeScale = prevScale;
     this.syncWorldMatrices();
     this.invalidateShadowMap();
+  }
+
+  /** Returns the current animation playback time in seconds (`<model-viewer>` parity). */
+  public getCurrentTime(): number {
+    if (this.activeAction) return this.activeAction.time;
+    return this.animationCurrentTimeSec;
+  }
+
+  /** Scrubs the active animation clip to `timeSec` seconds without jumping on resume. */
+  public setCurrentTime(timeSec: number): void {
+    const dur = this.getDuration();
+    const t = Number.isFinite(timeSec)
+      ? dur > 0
+        ? Math.max(0, Math.min(dur, timeSec))
+        : Math.max(0, timeSec)
+      : 0;
+    this.evaluateAnimation(t);
+    this.render();
+  }
+
+  /** Returns the active animation clip duration in seconds (0 if no clip). */
+  public getDuration(): number {
+    const clip = this.activeAction?.getClip?.() ?? this.threeClips[0];
+    return clip && Number.isFinite(clip.duration) ? clip.duration : 0;
+  }
+
+  /** Returns the animation playback speed multiplier (`[-10, 10]`, default `1`). */
+  public getTimeScale(): number {
+    return this.animationTimeScale;
+  }
+
+  /** Sets the animation playback speed multiplier (`[-10, 10]`, default `1`). */
+  public setTimeScale(scale: number): void {
+    const clamped = Number.isFinite(scale)
+      ? Math.max(-10, Math.min(10, scale))
+      : 1;
+    this.animationTimeScale = clamped;
+    if (this.mixer) this.mixer.timeScale = clamped;
   }
 
   public getAvailableVariants(): string[] {

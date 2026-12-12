@@ -1009,17 +1009,75 @@ public final class XRLiveRuntimeSession {
     index >= 0 && index < nodes.count ? nodes[index].explicitLayer : nil
   }
 
-  /// Bounded, sanitized selection detail for a picked node (matches Web `HitDetail.extras`).
+  /// Bounded, sanitized selection detail for a picked node (matches Web `HitDetail.extras` + `instanceId`).
   public struct SelectionDetail: Sendable, Equatable {
     public var nodeIndex: Int
     public var nodeName: String
     public var extrasJson: String?
+    public var instanceId: Int?
+    public var instanceTag: String?
 
-    public init(nodeIndex: Int, nodeName: String, extrasJson: String? = nil) {
+    public init(
+      nodeIndex: Int,
+      nodeName: String,
+      extrasJson: String? = nil,
+      instanceId: Int? = nil,
+      instanceTag: String? = nil
+    ) {
       self.nodeIndex = nodeIndex
       self.nodeName = nodeName
       self.extrasJson = extrasJson
+      self.instanceId = instanceId
+      self.instanceTag = instanceTag
     }
+  }
+
+  /// Camera projection mode (`perspective` or `orthographic`, Phase N10).
+  public enum CameraProjection: String, Sendable, Equatable {
+    case perspective
+    case orthographic
+  }
+
+  public private(set) var cameraProjection: CameraProjection = .perspective
+  public private(set) var isLifecyclePaused: Bool = false
+  public private(set) var animationCurrentTime: Double = 0.0
+  public private(set) var animationDuration: Double = 0.0
+  public private(set) var animationTimeScale: Double = 1.0
+
+  /// Switches between perspective and orthographic camera projection.
+  public func setCameraProjection(_ projection: CameraProjection) {
+    cameraProjection = projection
+  }
+
+  /// Computes orthographic frustum half-height matching perspective framing at `distance` & `fovDeg`.
+  public static func orthographicHalfHeight(distance: Double, fovDeg: Double = 45.0) -> Double {
+    let d = distance.isFinite ? max(0.01, distance) : 1.0
+    let fov = fovDeg.isFinite ? min(150.0, max(5.0, fovDeg)) : 45.0
+    return max(0.05, d * tan((fov * Double.pi) / 360.0))
+  }
+
+  /// Pauses or resumes runtime stepping for app background / offscreen lifecycle.
+  public func setLifecyclePaused(_ paused: Bool) {
+    isLifecyclePaused = paused
+  }
+
+  /// Configures the active animation clip duration in seconds (0 if none).
+  public func setAnimationDuration(_ seconds: Double) {
+    animationDuration = (seconds.isFinite && seconds >= 0) ? seconds : 0.0
+    if animationDuration > 0 && animationCurrentTime > animationDuration {
+      animationCurrentTime = animationDuration
+    }
+  }
+
+  /// Deterministically scrubs the animation timeline to `timeSec` seconds.
+  public func setAnimationCurrentTime(_ timeSec: Double) {
+    let t = timeSec.isFinite ? max(0.0, timeSec) : 0.0
+    animationCurrentTime = animationDuration > 0 ? min(animationDuration, t) : t
+  }
+
+  /// Sets the animation playback speed multiplier (`[-10, 10]`, default `1`).
+  public func setAnimationTimeScale(_ scale: Double) {
+    animationTimeScale = scale.isFinite ? min(10.0, max(-10.0, scale)) : 1.0
   }
 
   /// Sanitizes untrusted node `extras` into a bounded JSON object string (depth <= 6,
@@ -1089,14 +1147,26 @@ public final class XRLiveRuntimeSession {
     return parsed
   }
 
-  /// Returns structured selection detail (including bounded `extrasJson`) for node `index`.
-  public func selectionDetail(forNode index: Int) -> SelectionDetail? {
+  /// Returns structured selection detail (including bounded `extrasJson` and optional `instanceId`) for node `index`.
+  public func selectionDetail(forNode index: Int, instanceId: Int? = nil) -> SelectionDetail? {
     guard index >= 0, index < nodes.count else { return nil }
     let name = nodes[index].name ?? "node_\(index)"
+    let validInstanceId = (instanceId != nil && instanceId! >= 0) ? instanceId : nil
+    var tag: String?
+    if let iid = validInstanceId,
+      let extras = nodeExtras(at: index),
+      let arr = extras["instanceIds"] as? [Any],
+      iid < arr.count,
+      let s = arr[iid] as? String
+    {
+      tag = String(s.prefix(128))
+    }
     return SelectionDetail(
       nodeIndex: index,
       nodeName: name,
-      extrasJson: nodes[index].sanitizedExtrasJson
+      extrasJson: nodes[index].sanitizedExtrasJson,
+      instanceId: validInstanceId,
+      instanceTag: tag
     )
   }
 
@@ -1627,6 +1697,12 @@ public final class XRLiveRuntimeSession {
   /// Advances tweens, delays and `event/onTick` by `dt` seconds (clamped to 0.25 s), then
   /// steps lazy follow (`headPose` / `handPoses` in world space) and orbit traits.
   public func step(dt: Double, headPose: XRPose? = nil, handPoses: [XRHand: XRPose] = [:]) {
+    if isLifecyclePaused { return }
+    if dt.isFinite && dt > 0 && animationDuration > 0 {
+      let next = animationCurrentTime + min(dt, 0.25) * animationTimeScale
+      let wrapped = next.truncatingRemainder(dividingBy: animationDuration)
+      animationCurrentTime = wrapped < 0 ? wrapped + animationDuration : wrapped
+    }
     startIfNeeded()
     evalCount = 0
     tick(dt)

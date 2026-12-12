@@ -288,7 +288,7 @@ export interface ThreeLiveElement {
 /** Custom `<three-live>` Web Component for declarative 3D/XR rendering. */
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster camera-controls camera-orbit camera-target min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality pathtrace pathtrace-samples pathtrace-bounces pathtrace-idle-ms pathtrace-scale section-plane section-gizmo section-cap section-cap-color cutaway explode explode-mode explode-scale spatial-measure measure-unit measure-scale'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster camera-controls camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality pathtrace pathtrace-samples pathtrace-bounces pathtrace-idle-ms pathtrace-scale section-plane section-gizmo section-cap section-cap-color cutaway explode explode-mode explode-scale spatial-measure measure-unit measure-scale'.split(
       ' ',
     );
 
@@ -521,6 +521,7 @@ export class ThreeLiveElement extends BaseElement {
   private intersectionObserver: IntersectionObserver | null = null;
   private mutationObserver: MutationObserver | null = null;
   private isInViewport = true;
+  private visibilityChangeHandler: (() => void) | null = null;
   private contextLostSnapshot: {
     orbit?: {theta: number; phi: number; radius: number};
     target?: [number, number, number] | null;
@@ -550,6 +551,7 @@ export class ThreeLiveElement extends BaseElement {
     this.initViewer();
     this.setupResizeObserver();
     this.setupIntersectionObserver();
+    this.setupVisibilityListener();
 
     // Trigger initial load if attributes are set
     const src = this.getAttribute('src');
@@ -612,6 +614,17 @@ export class ThreeLiveElement extends BaseElement {
     this.resizeObserver = null;
     this.intersectionObserver?.disconnect();
     this.intersectionObserver = null;
+    if (
+      this.visibilityChangeHandler &&
+      typeof document !== 'undefined' &&
+      typeof document.removeEventListener === 'function'
+    ) {
+      document.removeEventListener(
+        'visibilitychange',
+        this.visibilityChangeHandler,
+      );
+    }
+    this.visibilityChangeHandler = null;
     this.activeXRSession?.stop?.().catch?.(() => {});
     this.activeXRSession = null;
     if (this.toastTimer) clearTimeout(this.toastTimer);
@@ -686,6 +699,16 @@ export class ThreeLiveElement extends BaseElement {
       case 'camera-orbit':
         this.applyCameraOrbit(newVal);
         break;
+
+      case 'camera-projection': {
+        const mode =
+          (newVal ?? '').trim().toLowerCase() === 'orthographic'
+            ? 'orthographic'
+            : 'perspective';
+        (v as {setCameraProjection?: (m: 'perspective' | 'orthographic') => void} | null)
+          ?.setCameraProjection?.(mode);
+        break;
+      }
 
       case 'selected-mesh':
         // Removing the attribute clears the highlight too.
@@ -1268,6 +1291,60 @@ export class ThreeLiveElement extends BaseElement {
     this.viewer?.pauseAnimation();
   }
 
+  /** Active animation playback time in seconds (`<model-viewer>` parity). */
+  get currentTime(): number {
+    return (
+      (this.viewer as {getCurrentTime?: () => number} | null)?.getCurrentTime?.() ?? 0
+    );
+  }
+
+  set currentTime(timeSec: number) {
+    (
+      this.viewer as {setCurrentTime?: (t: number) => void} | null
+    )?.setCurrentTime?.(timeSec);
+  }
+
+  /** Active animation clip duration in seconds (0 if no animation). */
+  get duration(): number {
+    return (
+      (this.viewer as {getDuration?: () => number} | null)?.getDuration?.() ?? 0
+    );
+  }
+
+  /** Animation playback speed multiplier (`[-10, 10]`, default `1`). */
+  get timeScale(): number {
+    return (
+      (this.viewer as {getTimeScale?: () => number} | null)?.getTimeScale?.() ?? 1
+    );
+  }
+
+  set timeScale(scale: number) {
+    (
+      this.viewer as {setTimeScale?: (s: number) => void} | null
+    )?.setTimeScale?.(scale);
+  }
+
+  /** Active camera projection mode (`'perspective'` or `'orthographic'`). */
+  get cameraProjection(): 'perspective' | 'orthographic' {
+    return (
+      (
+        this.viewer as {
+          getCameraProjection?: () => 'perspective' | 'orthographic';
+        } | null
+      )?.getCameraProjection?.() ?? 'perspective'
+    );
+  }
+
+  set cameraProjection(mode: 'perspective' | 'orthographic') {
+    const next = mode === 'orthographic' ? 'orthographic' : 'perspective';
+    this.setAttribute('camera-projection', next);
+    (
+      this.viewer as {
+        setCameraProjection?: (m: 'perspective' | 'orthographic') => void;
+      } | null
+    )?.setCameraProjection?.(next);
+  }
+
   public resetCamera(): void {
     this.viewer?.resetCamera();
   }
@@ -1745,7 +1822,7 @@ export class ThreeLiveElement extends BaseElement {
         const visible = Boolean(entry.isIntersecting);
         if (visible === this.isInViewport) return;
         this.isInViewport = visible;
-        this.viewer?.setPaused?.(!visible);
+        this.syncLifecyclePause();
         this.fireEvent('three-visibility-change', {visible});
       },
       {rootMargin: '100px', threshold: 0},
@@ -1877,6 +1954,9 @@ export class ThreeLiveElement extends BaseElement {
 
     this.viewer.setInteractive(this.cameraControls);
     this.viewer.cutawayEnabled = this.cutawayEnabled;
+    if (this.cameraProjection === 'orthographic') {
+      this.viewer.setCameraProjection?.('orthographic');
+    }
 
     if (this.skyboxImage) {
       this.viewer.setSkyboxImage(this.skyboxImage).catch(() => {});
@@ -1902,6 +1982,26 @@ export class ThreeLiveElement extends BaseElement {
       }
     });
     this.resizeObserver.observe(this);
+  }
+
+  private syncLifecyclePause(): void {
+    const docHidden =
+      typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    this.viewer?.setPaused?.(!this.isInViewport || docHidden);
+  }
+
+  private setupVisibilityListener(): void {
+    if (
+      typeof document !== 'undefined' &&
+      typeof document.addEventListener === 'function'
+    ) {
+      this.visibilityChangeHandler = () => this.syncLifecyclePause();
+      document.addEventListener(
+        'visibilitychange',
+        this.visibilityChangeHandler,
+      );
+    }
+    this.syncLifecyclePause();
   }
 
   private updatePoster(src: string | null): void {

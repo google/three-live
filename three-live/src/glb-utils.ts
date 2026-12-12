@@ -42,6 +42,10 @@ export interface HitDetail {
   screenY: number;
   /** Bounded, sanitized copy of the picked node's glTF `extras` / `userData` (treated as untrusted). */
   extras?: Record<string, unknown>;
+  /** Zero-based instance index when picking an `InstancedMesh` (`EXT_mesh_gpu_instancing`). */
+  instanceId?: number;
+  /** Optional per-instance identifier resolved from `extras.instanceIds[instanceId]`. */
+  instanceTag?: string;
 }
 
 const FORBIDDEN_EXTRA_KEYS = new Set([

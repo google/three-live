@@ -3694,6 +3694,101 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/IrradianceBakeN9Test.kt"
         }
       }
+    },
+    {
+      "id": "attr:camera-projection",
+      "category": "attribute",
+      "name": "<three-live camera-projection>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/runtime_batch_n10_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/RuntimeBatchN10Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/RuntimeBatchN10Test.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:orthographic-camera",
+      "category": "runtime",
+      "name": "Orthographic camera projection toggle with perspective-matched framing",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/runtime_batch_n10_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/RuntimeBatchN10Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/RuntimeBatchN10Test.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:lifecycle-pause",
+      "category": "runtime",
+      "name": "Offscreen and background lifecycle render loop auto-pause",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/runtime_batch_n10_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/RuntimeBatchN10Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/RuntimeBatchN10Test.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:animation-timeline",
+      "category": "runtime",
+      "name": "Animation timeline scrubbing and speed control (currentTime, duration, timeScale)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/runtime_batch_n10_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/RuntimeBatchN10Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/RuntimeBatchN10Test.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:instance-picking",
+      "category": "runtime",
+      "name": "InstancedMesh per-instance picking (HitDetail.instanceId and instanceTag)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/runtime_batch_n10_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/RuntimeBatchN10Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/RuntimeBatchN10Test.kt"
+        }
+      }
     }
   ],
   "exceptions": {

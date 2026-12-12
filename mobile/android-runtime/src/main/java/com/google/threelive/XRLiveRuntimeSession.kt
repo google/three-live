@@ -742,6 +742,12 @@ class XRLiveRuntimeSession(gltfJson: String) {
    */
   @JvmOverloads
   fun step(dtSeconds: Double, headPose: XRPose, handPoses: Map<String, XRPose> = emptyMap()) {
+    if (isLifecyclePaused) return
+    if (dtSeconds.isFinite() && dtSeconds > 0.0 && animationDuration > 0.0) {
+      val next = animationCurrentTime + Math.min(dtSeconds, 0.25) * animationTimeScale
+      val wrapped = next % animationDuration
+      animationCurrentTime = if (wrapped < 0.0) wrapped + animationDuration else wrapped
+    }
     ensureStarted()
     guard { tickVm(dtSeconds) }
     guard {
@@ -1183,12 +1189,67 @@ class XRLiveRuntimeSession(gltfJson: String) {
   /** Explicit `extras.layer` (or `extras.xr.layer`) declared on [nodeIndex], if any. */
   fun nodeExplicitLayer(nodeIndex: Int): String? = nodeExplicitLayers.getOrNull(nodeIndex)
 
-  /** Bounded, sanitized selection detail for a picked node (matches Web `HitDetail.extras`). */
+  /** Bounded, sanitized selection detail for a picked node (matches Web `HitDetail.extras` + `instanceId`). */
   data class SelectionDetail(
     val nodeIndex: Int,
     val nodeName: String,
     val extrasJson: String? = null,
+    val instanceId: Int? = null,
+    val instanceTag: String? = null,
   )
+
+  /** Camera projection mode (`PERSPECTIVE` or `ORTHOGRAPHIC`, Phase N10). */
+  enum class CameraProjection {
+    PERSPECTIVE,
+    ORTHOGRAPHIC,
+  }
+
+  var cameraProjection: CameraProjection = CameraProjection.PERSPECTIVE
+    private set
+  var isLifecyclePaused: Boolean = false
+    private set
+  var animationCurrentTime: Double = 0.0
+    private set
+  var animationDuration: Double = 0.0
+    private set
+  var animationTimeScale: Double = 1.0
+    private set
+
+  /** Switches between perspective and orthographic camera projection. */
+  fun setCameraProjection(projection: CameraProjection) {
+    cameraProjection = projection
+  }
+
+  /** Computes orthographic frustum half-height matching perspective framing at [distance] & [fovDeg]. */
+  fun orthographicHalfHeight(distance: Double, fovDeg: Double = 45.0): Double {
+    val d = if (distance.isFinite()) Math.max(0.01, distance) else 1.0
+    val fov = if (fovDeg.isFinite()) Math.min(150.0, Math.max(5.0, fovDeg)) else 45.0
+    return Math.max(0.05, d * Math.tan((fov * Math.PI) / 360.0))
+  }
+
+  /** Pauses or resumes runtime stepping for app background / offscreen lifecycle. */
+  fun setLifecyclePaused(paused: Boolean) {
+    isLifecyclePaused = paused
+  }
+
+  /** Configures the active animation clip duration in seconds (0 if none). */
+  fun setAnimationDuration(seconds: Double) {
+    animationDuration = if (seconds.isFinite() && seconds >= 0.0) seconds else 0.0
+    if (animationDuration > 0.0 && animationCurrentTime > animationDuration) {
+      animationCurrentTime = animationDuration
+    }
+  }
+
+  /** Deterministically scrubs the animation timeline to [timeSec] seconds. */
+  fun setAnimationCurrentTime(timeSec: Double) {
+    val t = if (timeSec.isFinite()) Math.max(0.0, timeSec) else 0.0
+    animationCurrentTime = if (animationDuration > 0.0) Math.min(animationDuration, t) else t
+  }
+
+  /** Sets the animation playback speed multiplier (`[-10, 10]`, default `1`). */
+  fun setAnimationTimeScale(scale: Double) {
+    animationTimeScale = if (scale.isFinite()) Math.min(10.0, Math.max(-10.0, scale)) else 1.0
+  }
 
   /** Returns sanitized, bounded `extras` map for [nodeIndex], or `null` if absent. */
   fun nodeExtras(nodeIndex: Int): Map<String, Any?>? {
@@ -1196,14 +1257,25 @@ class XRLiveRuntimeSession(gltfJson: String) {
     return MiniJson.parseObjectOrNull(json)
   }
 
-  /** Returns structured selection detail (including bounded `extrasJson`) for [nodeIndex]. */
-  fun selectionDetail(nodeIndex: Int): SelectionDetail? {
+  /** Returns structured selection detail (including bounded `extrasJson` and optional [instanceId]) for [nodeIndex]. */
+  @JvmOverloads
+  fun selectionDetail(nodeIndex: Int, instanceId: Int? = null): SelectionDetail? {
     if (nodeIndex !in 0 until nodeCount) return null
     val name = nodeNames[nodeIndex] ?: "node_$nodeIndex"
+    val validInstanceId = if (instanceId != null && instanceId >= 0) instanceId else null
+    var tag: String? = null
+    if (validInstanceId != null) {
+      val extras = nodeExtras(nodeIndex)
+      val arr = MiniJson.asList(extras?.get("instanceIds"))
+      val rawTag = arr?.getOrNull(validInstanceId) as? String
+      if (rawTag != null) tag = rawTag.take(128)
+    }
     return SelectionDetail(
       nodeIndex = nodeIndex,
       nodeName = name,
       extrasJson = nodeSanitizedExtrasJson[nodeIndex],
+      instanceId = validInstanceId,
+      instanceTag = tag,
     )
   }
 
