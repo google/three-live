@@ -69,6 +69,23 @@ enum DiagnosticFormat {
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
+enum CliEngineKind {
+    /// In-process pure-Rust Boa sandbox (zero deps; recommended for untrusted code).
+    Boa,
+    /// Warm persistent local Node.js/V8 worker (faster JIT for trusted local authoring).
+    Node,
+}
+
+impl From<CliEngineKind> for three_live_compiler::JsEngineKind {
+    fn from(e: CliEngineKind) -> Self {
+        match e {
+            CliEngineKind::Boa => Self::Boa,
+            CliEngineKind::Node => Self::Node,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
 enum CliLimitsProfile {
     /// Strict untrusted/mobile AR sandbox defaults (SECURITY_3D_*).
     Strict,
@@ -202,6 +219,15 @@ impl LimitsArgs {
 #[command(name = "three-live-cli")]
 #[command(about = "three-live toolkit: compile Three.js scripts and models to GLB or USDZ", long_about = None)]
 struct Cli {
+    /// JS execution engine: `boa` (default hardened sandbox for untrusted code) or `node`
+    /// (warm local Node.js/V8 worker for faster trusted local authoring) [env: THREE_LIVE_ENGINE]
+    #[arg(long, global = true, value_enum, value_name = "ENGINE")]
+    engine: Option<CliEngineKind>,
+
+    /// Path to the Node.js executable used with `--engine node` [env: THREE_LIVE_NODE_BIN]
+    #[arg(long, global = true, value_name = "PATH")]
+    node_bin: Option<String>,
+
     /// AI texture pack (`scene.textures.json`) used by every compile in this command, so
     /// `userData.xr.material.prompt` textures match the Web viewer.
     #[arg(long, global = true, value_name = "PACK")]
@@ -867,10 +893,19 @@ fn inspect_usdz(input: &PathBuf, data: &[u8]) {
 
 fn main() {
     let cli = Cli::parse();
+    let engine_kind = match cli.engine {
+        Some(e) => e.into(),
+        None => three_live_compiler::JsEngineKind::from_env().unwrap_or_else(|e| {
+            eprintln!("Error in JS engine config: {}", e);
+            std::process::exit(2);
+        }),
+    };
     let limits = cli.limits.resolve().unwrap_or_else(|e| {
         eprintln!("Error in compiler limits: {}", e);
         std::process::exit(2);
     });
+    three_live_compiler::set_default_engine_kind(engine_kind);
+    three_live_compiler::set_default_node_bin(cli.node_bin.clone());
     three_live_compiler::set_default_limits(limits);
     let pack = cli.texture_pack.as_ref().map(|p| {
         let text = fs::read_to_string(p).unwrap_or_else(|e| {
@@ -886,9 +921,14 @@ fn main() {
             ),
         )
     });
-    let _ = three_live_compiler::with_limits(limits, || {
-        three_live_compiler::ai_texture::with_texture_pack(pack, || run(cli.command))
+    let _ = three_live_compiler::with_engine_kind(engine_kind, || {
+        three_live_compiler::with_node_bin(cli.node_bin.clone(), || {
+            three_live_compiler::with_limits(limits, || {
+                three_live_compiler::ai_texture::with_texture_pack(pack, || run(cli.command))
+            })
+        })
     });
+    three_live_compiler::clear_thread_local_engine();
 }
 
 fn run_textures(command: TextureCommands) {

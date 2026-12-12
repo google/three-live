@@ -121,6 +121,12 @@ mod boa_jni {
         }
     }
 
+    fn with_strict_boa<R>(f: impl FnOnce() -> R) -> R {
+        crate::constants::with_engine_kind(crate::constants::JsEngineKind::Boa, || {
+            crate::constants::with_limits(crate::constants::CompilerLimits::strict(), f)
+        })
+    }
+
     fn compile_to_direct_buffer_impl<'local>(
         mut env: JNIEnv<'local>,
         script: JString<'local>,
@@ -130,9 +136,7 @@ mod boa_jni {
                 return std::ptr::null_mut();
             };
 
-            match crate::constants::with_limits(crate::constants::CompilerLimits::strict(), || {
-                crate::transcode_three_to_glb(&script_str)
-            }) {
+            match with_strict_boa(|| crate::transcode_three_to_glb(&script_str)) {
                 Ok(bytes) => {
                     if bytes.is_empty() {
                         throw_compiler_error(&mut env, "Compilation produced empty GLB output");
@@ -216,10 +220,7 @@ mod boa_jni {
             let Some(script_str) = read_checked_script(&mut env, &script) else {
                 return std::ptr::null_mut();
             };
-            let res =
-                crate::constants::with_limits(crate::constants::CompilerLimits::strict(), || {
-                    crate::transcode_three_to_glb(&script_str)
-                });
+            let res = with_strict_boa(|| crate::transcode_three_to_glb(&script_str));
             bytes_result_to_jbytearray(&mut env, res, "Compilation produced empty GLB output")
         }));
         match outer {
@@ -241,10 +242,7 @@ mod boa_jni {
             let Some(script_str) = read_checked_script(&mut env, &script) else {
                 return std::ptr::null_mut();
             };
-            let res =
-                crate::constants::with_limits(crate::constants::CompilerLimits::strict(), || {
-                    crate::transcode_three_to_usdz(&script_str)
-                });
+            let res = with_strict_boa(|| crate::transcode_three_to_usdz(&script_str));
             bytes_result_to_jbytearray(&mut env, res, "Compilation produced empty USDZ output")
         }));
         match outer {
@@ -293,10 +291,7 @@ mod boa_jni {
                     return std::ptr::null_mut();
                 }
             };
-            let res =
-                crate::constants::with_limits(crate::constants::CompilerLimits::strict(), || {
-                    crate::transcode_glb_to_usdz(&raw)
-                });
+            let res = with_strict_boa(|| crate::transcode_glb_to_usdz(&raw));
             bytes_result_to_jbytearray(&mut env, res, "Conversion produced empty USDZ output")
         }));
         match outer {
@@ -323,10 +318,7 @@ mod boa_jni {
                         return "{\"error\":\"request too large\"}".to_string();
                     }
                     let text: String = jstr.into();
-                    crate::constants::with_limits(
-                        crate::constants::CompilerLimits::strict(),
-                        || crate::ai_edit::ai_call(&text),
-                    )
+                    with_strict_boa(|| crate::ai_edit::ai_call(&text))
                 }
                 Err(_) => "{\"error\":\"request is not valid UTF-8\"}".to_string(),
             }

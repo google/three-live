@@ -41,6 +41,8 @@ pub mod kernels;
 pub mod material_preset;
 #[cfg(feature = "boa")]
 pub mod mcp;
+#[cfg(all(feature = "boa", not(target_arch = "wasm32")))]
+pub mod node_engine;
 #[cfg(feature = "boa")]
 pub mod reference;
 #[cfg(feature = "boa")]
@@ -134,11 +136,13 @@ mod boa_api {
         THREAD_LOCAL_CACHE_ENABLED.with(|c| c.get())
     }
 
-    /// Clears the thread-local engine for the current thread to reclaim memory.
+    /// Clears the thread-local Boa engine (and any warm Node/V8 worker) to reclaim memory.
     pub fn clear_thread_local_engine() {
         THREAD_LOCAL_ENGINE.with(|cell| {
             cell.borrow_mut().clear();
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::node_engine::clear_node_worker();
     }
 
     fn panic_payload_message(err: &(dyn std::any::Any + Send)) -> String {
@@ -258,38 +262,105 @@ pub struct ConversionResult {
 /// Compatible with Crubit cc_bindings_from_rust.
 #[cfg(feature = "boa")]
 pub fn transcode_three_to_glb(script: &str) -> Result<Vec<u8>, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if active_engine_kind() == JsEngineKind::Node {
+        return crate::node_engine::compile_glb(script);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if active_engine_kind() == JsEngineKind::Node {
+        return Err("--engine node is unavailable on WebAssembly targets".to_string());
+    }
     with_three_engine(|engine| engine.compile_glb(script))
 }
 
 /// Validates a Three.js script without serializing full GLB buffers.
 #[cfg(feature = "boa")]
 pub fn validate_three_script(script: &str) -> Result<SceneGraph, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if active_engine_kind() == JsEngineKind::Node {
+        return crate::node_engine::execute(script);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if active_engine_kind() == JsEngineKind::Node {
+        return Err("--engine node is unavailable on WebAssembly targets".to_string());
+    }
     with_three_engine(|engine| engine.execute(script))
+}
+
+/// Evaluates a Three.js script at each timestamp in `sample_times_sec` via the active JS engine.
+#[cfg(feature = "boa")]
+pub fn execute_three_script_time_series(
+    script: &str,
+    sample_times_sec: &[f64],
+) -> Result<Vec<SceneGraph>, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if active_engine_kind() == JsEngineKind::Node {
+        return crate::node_engine::execute_time_series(script, sample_times_sec);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if active_engine_kind() == JsEngineKind::Node {
+        return Err("--engine node is unavailable on WebAssembly targets".to_string());
+    }
+    with_three_engine(|engine| engine.execute_time_series(script, sample_times_sec))
+}
+
+/// Like [`execute_three_script_time_series`], also returning whether the script defines any
+/// time-varying hooks (`animate`, `requestAnimationFrame`, or JS interactivity handlers).
+#[cfg(feature = "boa")]
+pub fn execute_three_script_time_series_probed(
+    script: &str,
+    sample_times_sec: &[f64],
+) -> Result<(Vec<SceneGraph>, bool), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if active_engine_kind() == JsEngineKind::Node {
+        return crate::node_engine::execute_time_series_probed(script, sample_times_sec);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if active_engine_kind() == JsEngineKind::Node {
+        return Err("--engine node is unavailable on WebAssembly targets".to_string());
+    }
+    with_three_engine(|engine| engine.execute_time_series_probed(script, sample_times_sec))
 }
 
 /// Transcodes a Three.js scene-building script into an Apple 64-byte aligned binary USDZ archive.
 #[cfg(feature = "boa")]
 pub fn transcode_three_to_usdz(script: &str) -> Result<Vec<u8>, String> {
-    with_three_engine(|engine| engine.compile_usdz(script))
+    transcode_three_to_usdz_with_ao(script, UsdzAoOptions::default())
 }
 
 /// Transcodes a Three.js scene-building script into an Apple 64-byte aligned binary USDZ archive,
 /// optionally baking static vertex ambient occlusion into `primvars:displayColor`.
 #[cfg(feature = "boa")]
 pub fn transcode_three_to_usdz_with_ao(script: &str, ao: UsdzAoOptions) -> Result<Vec<u8>, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if active_engine_kind() == JsEngineKind::Node {
+        return crate::node_engine::compile_usdz_with_ao(script, ao);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if active_engine_kind() == JsEngineKind::Node {
+        return Err("--engine node is unavailable on WebAssembly targets".to_string());
+    }
     with_three_engine(|engine| engine.compile_usdz_with_ao(script, ao))
 }
 
 /// Transcodes a binary glTF 2.0 (GLB) buffer into an Apple 64-byte aligned binary USDZ archive.
 #[cfg(feature = "boa")]
 pub fn transcode_glb_to_usdz(glb: &[u8]) -> Result<Vec<u8>, String> {
-    with_three_engine(|engine| engine.glb_to_usdz(glb))
+    transcode_glb_to_usdz_with_ao(glb, UsdzAoOptions::default())
 }
 
 /// Transcodes a binary glTF 2.0 (GLB) buffer into an Apple 64-byte aligned binary USDZ archive,
 /// optionally baking static vertex ambient occlusion into `primvars:displayColor`.
 #[cfg(feature = "boa")]
 pub fn transcode_glb_to_usdz_with_ao(glb: &[u8], ao: UsdzAoOptions) -> Result<Vec<u8>, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if active_engine_kind() == JsEngineKind::Node {
+        return crate::node_engine::glb_to_usdz_with_ao(glb, ao);
+    }
+    #[cfg(target_arch = "wasm32")]
+    if active_engine_kind() == JsEngineKind::Node {
+        return Err("--engine node is unavailable on WebAssembly targets".to_string());
+    }
     with_three_engine(|engine| engine.glb_to_usdz_with_ao(glb, ao))
 }
 

@@ -7952,3 +7952,336 @@ fn test_g2_unconditional_khr_lights_punctual() {
         three_live_compiler::transcode_three_to_usdz(script).expect("USDZ export must succeed");
     assert!(usdz.len() > 200 && &usdz[0..2] == b"PK");
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_node_engine_parity_glb_usdz_and_interior_kit() {
+    use three_live_compiler::{
+        clear_thread_local_engine, transcode_glb_to_usdz, transcode_three_to_glb,
+        transcode_three_to_usdz, validate_three_script, with_engine_kind, JsEngineKind,
+    };
+
+    let script = r#"
+        const light = new THREE.DirectionalLight(0xffffff, 2.0);
+        light.position.set(3, 5, 4);
+        light.castShadow = true;
+        scene.add(light);
+
+        const tex = new THREE.DataTexture(new Uint8Array([220, 180, 120, 255]), 1, 1);
+        tex.needsUpdate = true;
+        const woodMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6 });
+        const box = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.5, 0.8), woodMat);
+        box.name = 'CounterBlock';
+        box.position.set(0, 0.25, 0);
+        scene.add(box);
+
+        const gear = new THREE.Mesh(
+            new THREE.Mechanical.SpurGearGeometry({ teeth: 16, module: 0.02, thickness: 0.03 }),
+            new THREE.MeshStandardMaterial({ color: 0x3b82f6, metalness: 0.8, roughness: 0.3 })
+        );
+        gear.name = 'DriveGear';
+        gear.position.set(1.5, 0.5, 0);
+        scene.add(gear);
+
+        const cab = THREE.Interior.createCabinetGroup({ width: 0.8 });
+        cab.name = 'KitchenCab';
+        cab.position.set(-1.5, 0, 0);
+        scene.add(cab);
+
+        const inst = new THREE.InstancedMesh(
+            new THREE.BoxGeometry(0.1, 0.1, 0.1),
+            new THREE.MeshStandardMaterial({ color: 0xef4444 }),
+            3
+        );
+        inst.name = 'Markers';
+        for (let i = 0; i < 3; i++) {
+            inst.setMatrixAt(i, new THREE.Matrix4().makeTranslation(i * 0.3, 1.2, 0));
+        }
+        scene.add(inst);
+    "#;
+
+    let boa_sg = with_engine_kind(JsEngineKind::Boa, || {
+        validate_three_script(script).expect("Boa validate_three_script")
+    });
+    let (node_sg, glb, usdz, rt_usdz) = with_engine_kind(JsEngineKind::Node, || {
+        let sg = validate_three_script(script).expect("Node validate_three_script");
+        let glb = transcode_three_to_glb(script).expect("Node transcode_three_to_glb");
+        let usdz = transcode_three_to_usdz(script).expect("Node transcode_three_to_usdz");
+        let rt_usdz = transcode_glb_to_usdz(&glb).expect("Node transcode_glb_to_usdz");
+        (sg, glb, usdz, rt_usdz)
+    });
+
+    assert_eq!(node_sg.meshes.len(), boa_sg.meshes.len(), "mesh count parity");
+    assert_eq!(node_sg.materials.len(), boa_sg.materials.len(), "material count parity");
+    assert_eq!(node_sg.nodes.len(), boa_sg.nodes.len(), "node count parity");
+    assert_eq!(node_sg.lights.len(), boa_sg.lights.len(), "light count parity");
+    let boa_verts: usize = boa_sg.meshes.iter().map(|m| m.positions.len()).sum();
+    let node_verts: usize = node_sg.meshes.iter().map(|m| m.positions.len()).sum();
+    assert_eq!(node_verts, boa_verts, "vertex count parity");
+    assert!(node_sg.nodes.iter().any(|n| n.name == "Markers" && n.instance_matrices.len() == 48));
+
+    assert!(glb.len() > 200 && &glb[0..4] == b"glTF", "valid GLB magic");
+    assert!(usdz.len() > 100 && &usdz[0..2] == b"PK", "valid USDZ ZIP magic");
+    assert!(rt_usdz.len() > 100 && &rt_usdz[0..2] == b"PK", "valid GLB->USDZ ZIP magic");
+
+    clear_thread_local_engine();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_node_engine_time_series_probed_and_limits_and_isolation() {
+    use three_live_compiler::{
+        classify_script_error, clear_thread_local_engine, execute_three_script_time_series_probed,
+        transcode_three_to_glb, validate_scene_source, with_engine_kind, with_limits,
+        CompilerLimits, JsEngineKind,
+    };
+
+    with_engine_kind(JsEngineKind::Node, || {
+        // 1. Time-series probing & animate(t) stepping.
+        let anim_script = r#"
+            const box = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshStandardMaterial());
+            box.name = 'Slider';
+            scene.add(box);
+            function animate(t) {
+                box.position.x = t * 2.0;
+            }
+        "#;
+        let (frames, time_varying) =
+            execute_three_script_time_series_probed(anim_script, &[0.0, 0.5, 1.0])
+                .expect("Node time series");
+        assert!(time_varying, "expected time_varying == true for animate(t)");
+        assert_eq!(frames.len(), 3);
+        let xs: Vec<f32> = frames
+            .iter()
+            .map(|sg| sg.nodes.iter().find(|n| n.name == "Slider").unwrap().translation[0])
+            .collect();
+        assert!(
+            (xs[0] - 0.0).abs() < 0.05 && (xs[1] - 1.0).abs() < 0.05 && (xs[2] - 2.0).abs() < 0.05,
+            "unexpected animated x positions: {:?}",
+            xs
+        );
+
+        let (_, static_tv) = execute_three_script_time_series_probed(
+            "scene.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial()));",
+            &[0.0],
+        )
+        .expect("Node static probe");
+        assert!(!static_tv, "static scene must report time_varying == false");
+
+        // 2. Sandbox isolation inside node:vm context.
+        let isolation_script = r#"
+            if (typeof process !== 'undefined') throw new Error('process leaked');
+            if (typeof require !== 'undefined') throw new Error('require leaked');
+            if (typeof globalThis.__three_live_host__ !== 'undefined') throw new Error('host leaked');
+            if (typeof globalThis.__three_live_set_limits__ !== 'undefined') throw new Error('set_limits leaked');
+            const desc = Object.getOwnPropertyDescriptor(globalThis, '__three_live_set_limits__');
+            if (!desc || desc.writable !== false || desc.configurable !== false) {
+                throw new Error('set_limits descriptor not locked');
+            }
+            let evalBlocked = false;
+            try { eval('1+1'); } catch (_) { evalBlocked = true; }
+            if (!evalBlocked) throw new Error('eval was not blocked');
+            if (typeof WebAssembly !== 'undefined') {
+                let wasmBlocked = false;
+                try { new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])); } catch (_) { wasmBlocked = true; }
+                if (!wasmBlocked) throw new Error('WebAssembly was not blocked');
+            }
+            scene.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial()));
+        "#;
+        let iso_glb = transcode_three_to_glb(isolation_script).expect("Node isolation check");
+        assert_eq!(&iso_glb[0..4], b"glTF");
+
+        // 3. CompilerLimits enforced and dynamically updated on the same warm Node worker.
+        let tex_script = many_textures_script(18);
+        let verts_script = "scene.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1, 320, 320), new THREE.MeshStandardMaterial()));";
+        assert!(transcode_three_to_glb(&tex_script).is_err(), "strict rejects 18 textures");
+        assert!(transcode_three_to_glb(verts_script).is_err(), "strict rejects 103k verts");
+
+        with_limits(CompilerLimits::web(), || {
+            let g1 = transcode_three_to_glb(&tex_script).expect("web allows 18 textures on Node");
+            assert_eq!(&g1[0..4], b"glTF");
+            let g2 = transcode_three_to_glb(verts_script).expect("web allows 103k verts on Node");
+            assert_eq!(&g2[0..4], b"glTF");
+            let (_, diags) = validate_scene_source(&tex_script, "tex.js");
+            assert!(
+                diags.iter().any(|d| d.code == "TL108" && d.severity == "warning"),
+                "expected TL108 warning on Node under web limits, got: {:?}",
+                diags
+            );
+        });
+
+        assert!(transcode_three_to_glb(&tex_script).is_err(), "strict resumes on warm Node worker");
+        assert!(transcode_three_to_glb(verts_script).is_err(), "strict verts resume on Node");
+
+        // 4. Infinite loop hits timeout, kills/discards worker, and next compile auto-respawns.
+        let mut tight = CompilerLimits::strict();
+        tight.execution_ceiling_ms = 80;
+        let err = with_limits(tight, || {
+            transcode_three_to_glb("while (true) {}").expect_err("infinite loop must time out")
+        });
+        assert!(
+            err.contains("SECURITY_3D_EXECUTION_CEILING_MS (80 ms)"),
+            "expected 80 ms ceiling error, got: {}",
+            err
+        );
+        assert_eq!(classify_script_error(&err, "while (true) {}").code, "TL105");
+
+        let recovered = transcode_three_to_glb(
+            "scene.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial()));",
+        )
+        .expect("worker must cleanly respawn after timeout");
+        assert_eq!(&recovered[0..4], b"glTF");
+    });
+
+    clear_thread_local_engine();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn test_node_engine_texture_pack_missing_bin_and_ffi_pins_boa() {
+    use std::ffi::CString;
+    use std::sync::Arc;
+    use three_live_compiler::ai_texture::{with_texture_pack, PackEntry, TexturePack, TextureSpec};
+    use three_live_compiler::ffi::{
+        three_live_compile, three_live_free_buffer, three_live_free_error,
+    };
+    use three_live_compiler::{
+        clear_thread_local_engine, set_default_engine_kind, set_default_node_bin,
+        transcode_three_to_glb, validate_three_script, with_engine_kind, with_node_bin,
+        JsEngineKind,
+    };
+
+    // 1. Texture pack forwarding + hit/miss lookup recording.
+    let spec = TextureSpec::new("emerald terrazzo tile", Some(256.0), Some(7.0)).unwrap();
+    let key = spec.key();
+    let px_count = (spec.size as usize) * (spec.size as usize);
+    let mut rgba = Vec::with_capacity(px_count * 4);
+    for _ in 0..px_count {
+        rgba.extend_from_slice(&[24, 190, 120, 255]);
+    }
+    let mut pack = TexturePack::default();
+    pack.entries.insert(key.clone(), PackEntry { spec, rgba, provenance: serde_json::json!({}) });
+
+    let script = r#"
+        const m1 = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());
+        m1.userData.xr = { material: { preset: 'marble', prompt: 'emerald terrazzo tile', size: 256, seed: 7 } };
+        scene.add(m1);
+        const m2 = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial());
+        m2.position.x = 2;
+        m2.userData.xr = { material: { preset: 'concrete', prompt: 'unbaked volcanic basalt', size: 256, seed: 1 } };
+        scene.add(m2);
+    "#;
+    let (res, lookups) = with_texture_pack(Some(Arc::new(pack)), || {
+        with_engine_kind(JsEngineKind::Node, || validate_three_script(script))
+    });
+    res.expect("Node compile with texture pack should succeed");
+    assert!(
+        lookups.iter().any(|l| l.key == key && l.hit),
+        "expected recorded hit for key {}, got: {:?}",
+        key,
+        lookups
+    );
+    assert!(
+        lookups.iter().any(|l| l.spec.prompt.contains("volcanic basalt") && !l.hit),
+        "expected recorded miss for unbaked prompt, got: {:?}",
+        lookups
+    );
+
+    // 2. Missing Node binary produces a clear actionable error.
+    let missing_err = with_node_bin(Some("/nonexistent/three-live-no-such-node".into()), || {
+        with_engine_kind(JsEngineKind::Node, || transcode_three_to_glb("// empty"))
+    })
+    .expect_err("missing node binary must fail");
+    assert!(
+        missing_err.contains("--engine node requires Node.js")
+            && missing_err.contains("--engine boa"),
+        "unexpected missing-node error: {}",
+        missing_err
+    );
+
+    // 3. FFI permanently pins Boa even when process defaults point to a bogus Node binary.
+    struct RestoreEngine;
+    impl Drop for RestoreEngine {
+        fn drop(&mut self) {
+            set_default_engine_kind(JsEngineKind::Boa);
+            set_default_node_bin(None);
+            clear_thread_local_engine();
+        }
+    }
+    set_default_engine_kind(JsEngineKind::Node);
+    set_default_node_bin(Some("/nonexistent/three-live-no-such-node".into()));
+    let _restore = RestoreEngine;
+
+    let c_script = CString::new(
+        "scene.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial()));",
+    )
+    .unwrap();
+    let buf = unsafe { three_live_compile(c_script.as_ptr()) };
+    assert!(
+        !buf.data.is_null() && buf.len > 100 && buf.error_msg.is_null(),
+        "FFI must stay on Boa"
+    );
+    unsafe {
+        three_live_free_buffer(buf.data, buf.capacity);
+        three_live_free_error(buf.error_msg);
+    }
+}
+
+#[cfg(all(feature = "cli", not(target_arch = "wasm32")))]
+#[test]
+fn test_cli_engine_node_validate_and_clean_mcp_stdio() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let bin = env!("CARGO_BIN_EXE_three-live-cli");
+    let tmp = std::env::temp_dir().join(format!("tl_node_cli_test_{}.js", std::process::id()));
+    std::fs::write(&tmp, many_textures_script(18)).unwrap();
+
+    // 1. CLI --engine node --limits-profile web validate --json succeeds with TL108.
+    let out = Command::new(bin)
+        .args(["--engine", "node", "--limits-profile", "web", "validate", "--json"])
+        .arg(&tmp)
+        .output()
+        .expect("run three-live-cli --engine node validate");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("TL108"),
+        "expected Node CLI success with TL108, status={:?}, stdout={}, stderr={}",
+        out.status,
+        stdout,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_file(&tmp);
+
+    // 2. MCP stdio server with --engine node produces strictly valid JSON-RPC frames on stdout.
+    let mut child = Command::new(bin)
+        .args(["--engine", "node", "mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn three-live-cli --engine node mcp");
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+        let val = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"three_live_validate","arguments":{"code":"scene.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial()));"}}}"#;
+        writeln!(stdin, "{}", init).unwrap();
+        writeln!(stdin, "{}", val).unwrap();
+    }
+    let mcp_out = child.wait_with_output().expect("wait mcp");
+    assert!(mcp_out.status.success(), "mcp exited non-zero: {:?}", mcp_out.status);
+    let mcp_stdout = String::from_utf8_lossy(&mcp_out.stdout);
+    let lines: Vec<serde_json::Value> = mcp_stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            serde_json::from_str(l).unwrap_or_else(|e| panic!("corrupt MCP line {:?}: {}", l, e))
+        })
+        .collect();
+    assert_eq!(lines.len(), 2, "expected exactly 2 JSON-RPC responses, got: {}", mcp_stdout);
+    assert!(lines[0]["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("Active JS engine: node"));
+    assert_eq!(lines[1]["result"]["isError"], false);
+}
