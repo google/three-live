@@ -21,6 +21,7 @@
 
 import * as THREE from 'three';
 import {getSharedRegistry} from '../src/plugin';
+import {tslPlugin} from '../src/tsl';
 import {
   TSL_EXTRAS_KEY,
   validateTslGraph,
@@ -219,6 +220,79 @@ console.log('=== Three WebGPU TSL Shaders & Hydrator Tests ===');
     typeof reg.tslWebGPUHydrator === 'function',
     'registerWebGPURenderer installs tslWebGPUHydrator on shared registry',
   );
+}
+
+// 4. End-to-end tslPlugin onLoadModel / onUpdate / setUniform on WebGPURenderer vs WebGLRenderer
+{
+  const simpleGraph: TslMaterialGraph = {
+    version: 1,
+    uniforms: {
+      tint: {type: 'vec3', value: [0.1, 0.5, 0.9]},
+    },
+    nodes: [
+      {op: 'uniform', type: 'vec3', name: 'tint'},
+      {op: 'builtin', type: 'float', name: 'time'},
+      {op: 'sin', type: 'float', args: [1]},
+      {op: 'abs', type: 'float', args: [2]},
+      {op: 'mul', type: 'vec3', args: [0, 3]},
+    ],
+    outputs: {color: 4},
+  };
+  const sharedMat = new THREE.MeshStandardMaterial({name: 'PulseAlloy'});
+  sharedMat.userData[TSL_EXTRAS_KEY] = simpleGraph;
+  const objA = {material: sharedMat};
+  const objB = {material: sharedMat};
+  let renderRequested = 0;
+  const webgpuViewer = {
+    isWebGPURenderer: true,
+    meshes: [{object3d: objA}, {object3d: objB}],
+    requestRender() {
+      renderRequested++;
+    },
+  };
+  tslPlugin.onLoadModel?.(webgpuViewer);
+  // tslint:disable-next-line:no-any
+  const hydratedA = objA.material as any;
+  // tslint:disable-next-line:no-any
+  const hydratedB = objB.material as any;
+  assert(
+    hydratedA !== sharedMat && hydratedA.isMeshStandardNodeMaterial === true,
+    'tslPlugin upgrades extras.tsl material to MeshStandardNodeMaterial on WebGPURenderer',
+  );
+  assert(
+    hydratedA === hydratedB,
+    'tslPlugin deduplicates shared hydrated MeshStandardNodeMaterial across meshes',
+  );
+  tslPlugin.onUpdate?.(webgpuViewer, 0.05);
+  const okUniform = tslPlugin.setUniform?.(
+    webgpuViewer,
+    'PulseAlloy',
+    'tint',
+    [0.9, 0.2, 0.1],
+  );
+  assert(
+    okUniform === true &&
+      renderRequested === 2 &&
+      tslPlugin.needsContinuousFrame?.(webgpuViewer) === true,
+    'tslPlugin onUpdate, needsContinuousFrame, and setUniform drive live WebGPU NodeMaterial uniforms',
+  );
+  tslPlugin.onClearScene?.(webgpuViewer);
+
+  // Standard WebGLRenderer stays on `onBeforeCompile` GLSL path without replacing material
+  const glMat = new THREE.MeshStandardMaterial({name: 'GlAlloy'});
+  glMat.userData[TSL_EXTRAS_KEY] = simpleGraph;
+  const glObj = {material: glMat};
+  const glViewer = {
+    isWebGPURenderer: false,
+    meshes: [{object3d: glObj}],
+    requestRender() {},
+  };
+  tslPlugin.onLoadModel?.(glViewer);
+  assert(
+    glObj.material === glMat && glMat.userData.__tlTslPatched === true,
+    'tslPlugin keeps onBeforeCompile GLSL path on WebGLRenderer',
+  );
+  tslPlugin.onClearScene?.(glViewer);
 }
 
 console.log(`\nResults: ${passed} passed, ${failed} failed`);

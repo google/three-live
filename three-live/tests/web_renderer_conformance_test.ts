@@ -31,6 +31,7 @@ import {
   toGLBData,
   toneMappingShaderIndex,
 } from '../src/glb-utils';
+import {getSharedRegistry} from '../src/plugin';
 import {
   clearWebRendererFactories,
   getWebRendererFactory,
@@ -39,6 +40,7 @@ import {
 } from '../src/renderer-adapter';
 import {THREE} from '../src/three-author';
 import {sceneToGLB} from '../src/three-convert';
+import {ThreeJsView} from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
 
 let passed = 0;
@@ -176,8 +178,171 @@ console.log('=== Web Renderer Conformance Tests ===');
     dispatched && (el.viewer as unknown) === mockViewer,
     '<three-live renderer="threejs"> dispatches to registered ThreeJsView factory',
   );
+
+  // 7. <three-live renderer="webgpu"> cross-bundle shared registry dispatch
+  let webgpuDispatched = false;
+  const mockWebGPUViewer = {
+    backendName: 'threejs',
+    backendType: 'webgpu',
+    isWebGPURenderer: true,
+    cutawayEnabled: false,
+    setInteractive() {},
+    setSkyboxImage: () => Promise.resolve(),
+    resize() {},
+    render() {},
+    destroy() {},
+  } as unknown as WebSceneRenderer;
+  ThreeLiveElement.registerRenderer('webgpu', () => {
+    webgpuDispatched = true;
+    return mockWebGPUViewer;
+  });
+  assert(
+    getSharedRegistry().rendererFactories?.get('webgpu') !== undefined,
+    'registerRenderer("webgpu") populates cross-bundle shared registry',
+  );
+  el.getAttr = (k: string) => (k === 'renderer' ? 'webgpu' : null);
+  el.initViewer();
+  assert(
+    webgpuDispatched && (el.viewer as unknown) === mockWebGPUViewer,
+    '<three-live renderer="webgpu"> dispatches to registered WebGPURenderer factory',
+  );
   clearWebRendererFactories();
 }
 
-console.log(`\nResults: ${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+// 8. Async backendFactory lifecycle, WebGLBackend fallback, and getWebGPUScenePassContext
+async function runAsyncConformance(): Promise<void> {
+  let renderCalls = 0;
+  let resolveReady!: () => void;
+  const ready = new Promise<void>((r) => {
+    resolveReady = r;
+  });
+  const colorView = {id: 'color'};
+  const depthView = {id: 'depth'};
+  const mockDepthTex = {sampleCount: 1, format: 'depth24plus', createView: () => depthView};
+  const mockColorTex = {sampleCount: 1, format: 'rgba16float', createView: () => colorView};
+  const fbt = {texture: {id: 'fbt-c'}, depthTexture: {id: 'fbt-d'}};
+  const fakeDevice = {id: 'gpu-device'};
+  const fakeRenderer = {
+    domElement: {} as HTMLCanvasElement,
+    shadowMap: {enabled: false, type: 0},
+    toneMapping: 0,
+    toneMappingExposure: 1,
+    outputColorSpace: 'srgb',
+    coordinateSystem: 2001,
+    backend: {
+      isWebGPUBackend: true,
+      device: fakeDevice,
+      context: {getCurrentTexture: () => mockColorTex},
+      get: (obj: unknown) =>
+        obj === fbt.texture
+          ? {texture: mockColorTex}
+          : obj === fbt.depthTexture
+            ? {texture: mockDepthTex}
+            : null,
+    },
+    _getFrameBufferTarget: () => fbt,
+    _renderOutput() {},
+    setPixelRatio() {},
+    setSize() {},
+    setClearColor() {},
+    clear() {},
+    render() {
+      renderCalls++;
+    },
+    dispose() {},
+    getContext() {
+      throw new Error('getContext must not be called on WebGPUBackend');
+    },
+    getRenderTarget: () => null,
+    setRenderTarget() {},
+    getActiveCubeFace: () => 0,
+    getActiveMipmapLevel: () => 0,
+  };
+  const handle = {
+    renderer: fakeRenderer as unknown as import('three').WebGLRenderer,
+    backendType: 'webgpu' as const,
+    isAsync: true,
+    isWebGPURenderer: true,
+    ready,
+  };
+  const container = {
+    clientWidth: 320,
+    clientHeight: 240,
+    addEventListener() {},
+    removeEventListener() {},
+  } as unknown as HTMLElement;
+  const canvas = {
+    width: 320,
+    height: 240,
+    clientWidth: 320,
+    clientHeight: 240,
+    style: {},
+    getContext: () => null,
+    addEventListener() {},
+    removeEventListener() {},
+    getBoundingClientRect: () => ({width: 320, height: 240, left: 0, top: 0}),
+  } as unknown as HTMLCanvasElement;
+
+  const view = new ThreeJsView(container, canvas, {
+    autoStart: false,
+    backendFactory: () => handle,
+  });
+  assert(view.backendReady === false, 'async WebGPU backend starts with backendReady=false');
+  assert(
+    view.getWebGPUScenePassContext() === null,
+    'getWebGPUScenePassContext returns null before backendReady resolves',
+  );
+  view.render();
+  assert(renderCalls === 0, 'render() waits for async backendReadyPromise');
+
+  resolveReady();
+  await view.backendReadyPromise;
+  assert(view.backendReady === true && view.backendType === 'webgpu', 'backend transitions cleanly to ready webgpu');
+  const passCtx = view.getWebGPUScenePassContext();
+  assert(
+    passCtx !== null &&
+      passCtx.device === fakeDevice &&
+      passCtx.colorView === colorView &&
+      passCtx.depthView === depthView &&
+      passCtx.depthFormat === 'depth24plus' &&
+      passCtx.webgpuDepthNDC === true &&
+      typeof passCtx.onPresent === 'function',
+    'getWebGPUScenePassContext exposes shared GPUDevice, color/depth views, and onPresent hook',
+  );
+  view.render();
+  assert(renderCalls >= 1, 'render() executes after backendReady resolves');
+  view.destroy();
+
+  // Fallback path: WebGLBackend returns null from getWebGPUScenePassContext()
+  const fallbackView = new ThreeJsView(container, canvas, {
+    autoStart: false,
+    backendFactory: () => ({
+      renderer: {
+        ...fakeRenderer,
+        backend: {isWebGPUBackend: false},
+        getContext: () => null,
+      } as unknown as import('three').WebGLRenderer,
+      backendType: 'webgl2',
+      isAsync: false,
+      isWebGPURenderer: true,
+      ready: Promise.resolve(),
+    }),
+  });
+  assert(
+    fallbackView.backendType === 'webgl2' &&
+      fallbackView.isWebGPURenderer === true &&
+      fallbackView.getWebGPUScenePassContext() === null,
+    'WebGLBackend fallback exposes backendType="webgl2" and null WebGPU scene pass context',
+  );
+  fallbackView.destroy();
+}
+
+runAsyncConformance()
+  .then(() => {
+    console.log(`\nResults: ${passed} passed, ${failed} failed`);
+    if (failed > 0) process.exit(1);
+  })
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
