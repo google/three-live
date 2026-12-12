@@ -83,7 +83,19 @@ function writeFrame(headerObj, binBuf) {
   if (bBuf.byteLength > 0) protoOut.write(bBuf);
 }
 
+// Standard ES intrinsics bound lexically on Node < 22.8 (where `vm.constants.DONT_CONTEXTIFY`
+// is unavailable), bypassing V8's C++ NamedPropertyInterceptor on every `Math.*` / TypedArray
+// lookup inside hot procedural texture and geometry loops (~50-90x speedup on Node 20).
+const FAST_INTRINSICS =
+  'Math,Object,Array,Float32Array,Float64Array,Uint8Array,Uint16Array,Uint32Array,' +
+  'Int8Array,Int16Array,Int32Array,Uint8ClampedArray,ArrayBuffer,DataView,' +
+  'Number,String,Boolean,JSON,Map,Set,WeakMap,WeakSet,RegExp,Date,' +
+  'Error,TypeError,RangeError,SyntaxError,Symbol,Reflect,Proxy,Promise,' +
+  'isNaN,isFinite,parseInt,parseFloat';
+
 let ctx = null;
+let ctxGlobal = null;
+let useDontContextify = false;
 let InnerU8 = null;
 let setLimitsFn = null;
 let wrapIsolatedScript = null;
@@ -308,9 +320,12 @@ function evalIsolated(script, t0, execMs) {
   } catch (err) {
     throw new Error(`Three.js script error: ${formatJsError(err)}`);
   }
+  const code = useDontContextify
+    ? wrapped
+    : `(function(${FAST_INTRINSICS}){${wrapped}\n})(${FAST_INTRINSICS});`;
   const rem = remainingMs(t0, execMs, 'SECURITY_3D_EXECUTION_CEILING_MS');
   try {
-    vm.runInContext(wrapped, ctx, { timeout: rem, filename: 'scene.js' });
+    vm.runInContext(code, ctx, { timeout: rem, filename: 'scene.js' });
   } catch (err) {
     if (isTimeoutError(err)) {
       const elapsed = performance.now() - t0;
@@ -346,49 +361,60 @@ function handleRequest(req, bin) {
   if (op === 'init') {
     const bundleSource = bin.toString('utf8');
     const silentConsole = { log() {}, warn() {}, error() {}, info() {}, debug() {} };
-    ctx = vm.createContext(
-      {
-        console: silentConsole,
-        __three_live_host__: {
-          version: 1,
-          now: () => performance.now(),
-          texturePackToken: () => packToken,
-          texturePackLookup: (key, spec) => {
-            const entry = packEntries.get(key);
-            const hit = !!entry;
-            if (!reqSeenKeys.has(key) && spec) {
-              reqSeenKeys.add(key);
-              reqLookups.push({
-                key: String(key),
-                prompt: String(spec.prompt || ''),
-                size: Number(spec.size || 256),
-                seed: Number(spec.seed || 0),
-                hit,
-              });
-            }
-            if (!entry) return null;
-            const out = new InnerU8(entry.byteLength);
-            out.set(entry);
-            return out;
-          },
-        },
+    const hostBridge = {
+      version: 1,
+      now: () => performance.now(),
+      texturePackToken: () => packToken,
+      texturePackLookup: (key, spec) => {
+        const entry = packEntries.get(key);
+        const hit = !!entry;
+        if (!reqSeenKeys.has(key) && spec) {
+          reqSeenKeys.add(key);
+          reqLookups.push({
+            key: String(key),
+            prompt: String(spec.prompt || ''),
+            size: Number(spec.size || 256),
+            seed: Number(spec.seed || 0),
+            hit,
+          });
+        }
+        if (!entry) return null;
+        const out = new InnerU8(entry.byteLength);
+        out.set(entry);
+        return out;
       },
-      {
-        name: 'three-live-node-sandbox',
-        codeGeneration: { strings: true, wasm: false },
-        microtaskMode: 'afterEvaluate',
-      },
-    );
-    vm.runInContext(bundleSource, ctx, { filename: 'three-author-engine.min.js' });
-    InnerU8 = vm.runInContext('Uint8Array', ctx);
-    setLimitsFn = typeof ctx.__three_live_set_limits__ === 'function' ? ctx.__three_live_set_limits__ : null;
-    const te = ctx.ThreeEngine;
+    };
+    const vmOpts = {
+      name: 'three-live-node-sandbox',
+      codeGeneration: { strings: true, wasm: false },
+      microtaskMode: 'afterEvaluate',
+    };
+    // Prefer `vm.constants.DONT_CONTEXTIFY` (Node 22.8+) so global lookups hit V8's fast
+    // JSGlobalObject directly without a C++ NamedPropertyInterceptor; fall back to a contextified
+    // realm with lexically bound ES intrinsics on Node 20.
+    useDontContextify = Boolean(vm.constants && vm.constants.DONT_CONTEXTIFY);
+    if (useDontContextify) {
+      ctx = vm.createContext(vm.constants.DONT_CONTEXTIFY, vmOpts);
+      ctxGlobal = vm.runInContext('globalThis', ctx);
+      ctxGlobal.console = silentConsole;
+      ctxGlobal.__three_live_host__ = hostBridge;
+    } else {
+      ctx = vm.createContext({ console: silentConsole, __three_live_host__: hostBridge }, vmOpts);
+      ctxGlobal = vm.runInContext('globalThis', ctx);
+    }
+    const initCode = useDontContextify
+      ? bundleSource
+      : `(function(${FAST_INTRINSICS}){\n${bundleSource}\nif (typeof ThreeEngine !== 'undefined') globalThis.ThreeEngine = ThreeEngine;\n})(${FAST_INTRINSICS});`;
+    vm.runInContext(initCode, ctx, { filename: 'three-author-engine.min.js' });
+    InnerU8 = ctxGlobal.Uint8Array;
+    setLimitsFn = typeof ctxGlobal.__three_live_set_limits__ === 'function' ? ctxGlobal.__three_live_set_limits__ : null;
+    const te = ctxGlobal.ThreeEngine;
     if (!te || typeof te.installSandboxHardening !== 'function') {
       throw new Error('ThreeEngine is missing from embedded compiler bundle');
     }
     wrapIsolatedScript = te.wrapIsolatedScript.bind(te);
     te.installSandboxHardening({ disableSyncCompile: true });
-    scrubGlobals = ctx.__three_live_scrub_globals__;
+    scrubGlobals = ctxGlobal.__three_live_scrub_globals__;
     extractRawScript = new vm.Script('__three_live_extract_scene_raw__()');
     serializeGlbScript = new vm.Script('ThreeEngine.serializeCurrentSceneToGLB()');
     probeScript = new vm.Script(req.timeVaryingProbeJs);
@@ -555,7 +581,7 @@ function handleRequest(req, bin) {
     if (op === 'glb_to_usdz') {
       const inner = new InnerU8(bin.byteLength);
       inner.set(bin);
-      ctx.__three_live_temp_glb__ = inner;
+      ctxGlobal.__three_live_temp_glb__ = inner;
       const call = req.aoJsLiteral
         ? `(() => { try { return ThreeEngine.glbToUSDZ(__three_live_temp_glb__, ${req.aoJsLiteral}); } finally { delete globalThis.__three_live_temp_glb__; } })()`
         : `(() => { try { return ThreeEngine.glbToUSDZ(__three_live_temp_glb__); } finally { delete globalThis.__three_live_temp_glb__; } })()`;
@@ -565,7 +591,7 @@ function handleRequest(req, bin) {
           timeout: remainingMs(t0, transcodeMs, 'SECURITY_3D_TRANSCODE_CEILING_MS'),
         });
       } catch (err) {
-        delete ctx.__three_live_temp_glb__;
+        delete ctxGlobal.__three_live_temp_glb__;
         if (isTimeoutError(err)) {
           const e = new Error(`GLB to USDZ conversion time (${(performance.now() - t0).toFixed(1)} ms) exceeded SECURITY_3D_TRANSCODE_CEILING_MS (${transcodeMs} ms)`);
           e._poisoned = true;
@@ -673,7 +699,7 @@ process.stdin.on('data', (chunk) => {
   pendingBytes += chunk.byteLength;
   pump();
 });
-process.stdin.on('end', () => process.exit(0));
+process.stdin.on('end', () => protoOut.end());
 "#;
 
 struct FrameResponse {
