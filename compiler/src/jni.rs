@@ -123,7 +123,9 @@ mod boa_jni {
 
     fn with_strict_boa<R>(f: impl FnOnce() -> R) -> R {
         crate::constants::with_engine_kind(crate::constants::JsEngineKind::Boa, || {
-            crate::constants::with_limits(crate::constants::CompilerLimits::strict(), f)
+            crate::constants::with_limits(crate::constants::CompilerLimits::strict(), || {
+                crate::constants::with_asset_dir(None, f)
+            })
         })
     }
 

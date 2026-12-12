@@ -105,6 +105,8 @@ const AUTHORING_GUIDE_MARKDOWN: &str = r#"# Three-Live Authoring Guide for AI Co
   - Manipulation & Follow: `grab` (`"1-hand"` | `"2-hand"`), `scale` (`{ min, max }`), `billboard` (`"y"` | `"full"` | `"capsule"`), `follow` (`{ distance, speed }`), `orbit` (`{ radius, speed, axis }`), `handles` (`true`).
   - CAD & World: `dimensions` (`{ unit: "mm"|"cm"|"m"|"in" }`), `explode` (`{ layer, direction }`), `snapTo` (`{ grid, angle, socket }`), `gaze` (`{ action: "select"|"ask", dwellMs }`), `anchor` (`{ plane: "horizontal"|"vertical", persist: true }`).
   - 60 Hz Simulation (`xr-live-sim`): `rigidBody` (`{ type: "dynamic"|"static"|"kinematic", collider: "box"|"sphere"|"cylinder", mass, restitution, friction }`), `joint` (`{ type: "hinge"|"slider"|"spring"|"ball", target: "<nodeName>"|"world", anchor, axis, limits, stiffness, damping, motorSpeed }`), `character`, `agent` (`{ behavior: "patrol"|"chase"|"flee"|"wander", speed, waypoints }`), `integrity`, `zone`, `spawner`, `objective`, `audioEmitter`, `audioCues`.
+- **Approved External GLB Assets (`node.userData.asset`)**:
+  - Never use `GLTFLoader`/`fetch` (blocked in sandbox). Instead, when an operator asset catalog is enabled (`--asset-dir` / `THREE_LIVE_ASSET_DIR`), call `three_live_list_assets` to discover approved IDs, sizes (meters), material names, and `KHR_materials_variants`, then attach `proxy.userData.asset = { id, fit: "contain"|"cover"|"stretch"|"none", anchor: "bottom"|"center"|"origin", variant, materialOverrides }` to a sized proxy mesh or Group. Repeated IDs are deduplicated automatically across `three_live_validate`, `three_live_render`, and `three_live_convert`.
 - **Verification Loop**:
   1. Call `three_live_validate` to check for compiler errors (`TL1xx`), schema warnings (`TL2xx`), spatial/frustum/grounding diagnostics (`TL301`–`TL308`), and loop-free TSL node-graph diagnostics (`TL501`–`TL504`).
   2. Call `three_live_render` (`view: "quad"`, `grid: true`, `annotations: true`) to inspect the 4-up orthographic/camera contact sheet (`CAMERA`, `FRONT +Z`, `TOP +Y FRUSTUM`, `ISO 45°`).
@@ -343,6 +345,11 @@ pub fn handle_mcp_request(req: &Value) -> Option<Value> {
                     active.max_heap_bytes / (1024 * 1024),
                     active.execution_ceiling_ms,
                 ));
+            }
+            if crate::constants::active_asset_dir().is_some() {
+                instructions.push_str(
+                    " Operator-configured GLB asset catalog is enabled. Call `three_live_list_assets` to discover approved asset IDs, metric dimensions, material names, and KHR_materials_variants, then attach `node.userData.asset = { id, fit: 'contain', anchor: 'bottom', variant, materialOverrides }` to proxy meshes; `three_live_validate`, `three_live_render`, and `three_live_convert` resolve them automatically.",
+                );
             }
             Some(jsonrpc_success_response(
                 id,
@@ -1082,6 +1089,37 @@ fn mcp_tool_definitions_base() -> Value {
                 "idempotentHint": false,
                 "openWorldHint": true
             }
+        },
+        {
+            "name": "three_live_list_assets",
+            "description": "List approved GLB assets available in the operator-configured `--asset-dir` (or `THREE_LIVE_ASSET_DIR`) catalog, including metric dimensions (`size`, `boundsMin`, `boundsMax`), triangle/mesh/node counts, PBR material names (for `materialOverrides`), `KHR_materials_variants` names (for `variant`), and optional `catalog.json` metadata. Attach discovered assets to proxy meshes via `node.userData.asset = { id, fit, anchor, variant, materialOverrides }`; `three_live_validate`, `three_live_render`, and `three_live_convert` resolve them automatically. Read-only; returns `{ configured: false, assets: [] }` when no asset directory is enabled.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Optional case-insensitive substring filter matching asset id, title, category, notes, tags, materials, or variants."
+                    },
+                    "category": {
+                        "type": "string",
+                        "description": "Optional case-insensitive exact category filter (from catalog.json or top-level directory prefix)."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 256,
+                        "default": 50,
+                        "description": "Maximum number of assets to return (default 50, max 256)."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "title": "List Approved GLB Assets",
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }
     ])
 }
@@ -1258,6 +1296,7 @@ fn dispatch_tool(tool_name: &str, args: &Value) -> Option<Value> {
         "three_live_gym_close" => call_tool_gym_close(&args),
         "three_live_from_image" => call_tool_from_image(&args),
         "three_live_bake_textures" => call_tool_bake_textures(&args),
+        "three_live_list_assets" => call_tool_list_assets(&args),
         _ => return None,
     })
 }
@@ -1430,19 +1469,166 @@ fn call_tool_link(args: &Value) -> Value {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn call_tool_list_assets(_args: &Value) -> Value {
+    tool_error_result("three_live_list_assets is unavailable in WebAssembly builds.".to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn call_tool_list_assets(args: &Value) -> Value {
+    let Some(dir) = crate::constants::active_asset_dir() else {
+        let payload = json!({
+            "configured": false,
+            "totalFound": 0,
+            "returned": 0,
+            "truncated": false,
+            "hasCatalogManifest": false,
+            "assets": [],
+            "note": "No operator asset directory is configured. Start three-live-cli with --asset-dir <DIR> or set THREE_LIVE_ASSET_DIR to enable approved external GLB assets."
+        });
+        return json!({
+            "content": [{
+                "type": "text",
+                "text": serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+            }],
+            "isError": false
+        });
+    };
+    let filter = crate::asset_resolver::AssetListFilter {
+        query: args.get("query").and_then(Value::as_str).map(str::to_string),
+        category: args.get("category").and_then(Value::as_str).map(str::to_string),
+        limit: Some(
+            args.get("limit")
+                .and_then(Value::as_u64)
+                .map(|v| usize::try_from(v).unwrap_or(usize::MAX))
+                .unwrap_or(50)
+                .clamp(1, 256),
+        ),
+    };
+    match crate::asset_resolver::list_assets_in_dir(&dir, &filter) {
+        Ok(listing) => {
+            let mut val = serde_json::to_value(&listing).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("configured".to_string(), json!(true));
+            }
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_string())
+                }],
+                "isError": false
+            })
+        }
+        Err(_) => tool_error_result(
+            "Failed to inspect configured asset directory (check --asset-dir / THREE_LIVE_ASSET_DIR)."
+                .to_string(),
+        ),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn maybe_resolve_scene_assets(
+    _scene: &mut SceneGraph,
+) -> Option<crate::asset_resolver::AssetResolveReport> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn maybe_resolve_scene_assets(
+    scene: &mut SceneGraph,
+) -> Option<crate::asset_resolver::AssetResolveReport> {
+    let dir = crate::constants::active_asset_dir()?;
+    let report = crate::asset_resolver::resolve_assets_from_dir(
+        scene,
+        &dir,
+        &crate::asset_resolver::AssetResolverLimits::default(),
+    );
+    if report.resolved.is_empty() && report.diagnostics.is_empty() {
+        None
+    } else {
+        Some(report)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn maybe_resolve_glb_assets(
+    glb: Vec<u8>,
+) -> Result<(Vec<u8>, Option<crate::asset_resolver::AssetResolveReport>), String> {
+    Ok((glb, None))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn maybe_resolve_glb_assets(
+    glb: Vec<u8>,
+) -> Result<(Vec<u8>, Option<crate::asset_resolver::AssetResolveReport>), String> {
+    let Some(dir) = crate::constants::active_asset_dir() else {
+        return Ok((glb, None));
+    };
+    let (resolved, report) = crate::asset_resolver::resolve_assets_in_glb_from_dir(
+        &glb,
+        &dir,
+        &crate::asset_resolver::AssetResolverLimits::default(),
+    )?;
+    if report.resolved.is_empty() && report.diagnostics.is_empty() {
+        Ok((resolved, None))
+    } else {
+        Ok((resolved, Some(report)))
+    }
+}
+
+fn push_asset_validation_warnings(
+    base_diags: &mut Vec<Diagnostic>,
+    report: Option<&crate::asset_resolver::AssetResolveReport>,
+) {
+    let Some(r) = report else { return };
+    for d in &r.diagnostics {
+        base_diags.push(Diagnostic {
+            code: d.code.clone(),
+            severity: "warning".to_string(),
+            message: d.message.clone(),
+            node: Some(d.node_name.clone()),
+            hint: Some(
+                "Call `three_live_list_assets` to verify approved IDs, variants, and material names."
+                    .to_string(),
+            ),
+            ..Default::default()
+        });
+    }
+}
+
+fn attach_asset_report(
+    val: &mut Value,
+    report: Option<&crate::asset_resolver::AssetResolveReport>,
+) {
+    let (Some(r), Some(obj)) = (report, val.as_object_mut()) else { return };
+    obj.insert(
+        "resolvedAssets".to_string(),
+        serde_json::to_value(&r.resolved).unwrap_or_else(|_| json!([])),
+    );
+    obj.insert(
+        "assetDiagnostics".to_string(),
+        serde_json::to_value(&r.diagnostics).unwrap_or_else(|_| json!([])),
+    );
+}
+
 fn call_tool_validate(args: &Value) -> Value {
     let src = match load_source_from_args(args, "inline.js") {
         Ok(s) => s,
         Err(e) => return tool_error_result(e),
     };
     let sw = Stopwatch::start();
-    let (mut scene_opt, base_diags) = decode_scene_with_diags(&src);
+    let (mut scene_opt, mut base_diags) = decode_scene_with_diags(&src);
+    let mut asset_report = None;
     if let Some(ref mut scene) = scene_opt {
+        asset_report = maybe_resolve_scene_assets(scene);
+        push_asset_validation_warnings(&mut base_diags, asset_report.as_ref());
         apply_camera_overrides(scene, args);
     }
     let elapsed_ms = (sw.elapsed_ms() * 10.0).round() / 10.0;
     let report = build_validation_report(&src.filename, elapsed_ms, scene_opt.as_ref(), base_diags);
-    let json_text = serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string());
+    let mut report_val = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
+    attach_asset_report(&mut report_val, asset_report.as_ref());
+    let json_text = serde_json::to_string_pretty(&report_val).unwrap_or_else(|_| "{}".to_string());
     json!({
         "content": [
             {
@@ -1471,8 +1657,11 @@ fn call_tool_render(args: &Value) -> Value {
         Err(e) => return tool_error_result(e),
     };
     let sw = Stopwatch::start();
-    let (mut scene_opt, base_diags) = decode_scene_with_diags(&src);
+    let (mut scene_opt, mut base_diags) = decode_scene_with_diags(&src);
+    let mut asset_report = None;
     if let Some(ref mut scene) = scene_opt {
+        asset_report = maybe_resolve_scene_assets(scene);
+        push_asset_validation_warnings(&mut base_diags, asset_report.as_ref());
         apply_camera_overrides(scene, args);
     }
     let elapsed_ms = (sw.elapsed_ms() * 10.0).round() / 10.0;
@@ -1485,7 +1674,13 @@ fn call_tool_render(args: &Value) -> Value {
     };
 
     if let Some(reference_spec) = args.get("reference").filter(|v| !v.is_null()) {
-        return call_tool_render_reference(&scene, &validation, reference_spec, args);
+        return call_tool_render_reference(
+            &scene,
+            &validation,
+            asset_report.as_ref(),
+            reference_spec,
+            args,
+        );
     }
 
     let render_view = parse_render_view_mode(args.get("view").and_then(Value::as_str));
@@ -1592,7 +1787,13 @@ fn call_tool_render(args: &Value) -> Value {
 
         for k in 0..frame_count {
             let (t_sec, mut frame_scene) = if let Some(ref kf) = temporal_keyframes {
-                kf.get(k).cloned().unwrap_or((0.0, scene.clone()))
+                if let Some((t, mut s)) = kf.get(k).cloned() {
+                    let _ = maybe_resolve_scene_assets(&mut s);
+                    apply_camera_overrides(&mut s, args);
+                    (t, s)
+                } else {
+                    (0.0, scene.clone())
+                }
             } else {
                 let t = if frame_count > 1 {
                     (k as f64) * duration / ((frame_count - 1) as f64)
@@ -1668,7 +1869,7 @@ fn call_tool_render(args: &Value) -> Value {
     }
 
     let b64 = encode_base64(&img_bytes);
-    let meta = json!({
+    let mut meta = json!({
         "valid": validation.valid,
         "width": final_w,
         "height": final_h,
@@ -1679,6 +1880,7 @@ fn call_tool_render(args: &Value) -> Value {
         "summary": validation.summary,
         "diagnostics": validation.diagnostics,
     });
+    attach_asset_report(&mut meta, asset_report.as_ref());
 
     json!({
         "content": [
@@ -1699,6 +1901,7 @@ fn call_tool_render(args: &Value) -> Value {
 fn call_tool_render_reference(
     scene: &SceneGraph,
     validation: &crate::spatial_lint::ValidationReport,
+    asset_report: Option<&crate::asset_resolver::AssetResolveReport>,
     reference_spec: &Value,
     args: &Value,
 ) -> Value {
@@ -1765,7 +1968,7 @@ fn call_tool_render_reference(
             return tool_error_result(format!("Failed writing outputPath {:?}: {}", out_path, e));
         }
     }
-    let meta = json!({
+    let mut meta = json!({
         "valid": validation.valid,
         "width": cmp.width,
         "height": cmp.height,
@@ -1777,6 +1980,7 @@ fn call_tool_render_reference(
         "summary": validation.summary,
         "diagnostics": validation.diagnostics,
     });
+    attach_asset_report(&mut meta, asset_report);
     json!({
         "content": [
             {
@@ -1814,21 +2018,38 @@ fn call_tool_convert(args: &Value) -> Value {
 
     let target_usdz = format_str == "usdz";
     let sw = Stopwatch::start();
+    let has_asset_dir = crate::constants::active_asset_dir().is_some();
 
-    let (compiled_bytes, validation) = if src.is_glb {
-        let (scene_opt, base_diags) = decode_scene_with_diags(&src);
+    let (compiled_bytes, validation, asset_report) = if src.is_glb {
+        let (resolved_glb, asset_report) = match maybe_resolve_glb_assets(src.raw_bytes.clone()) {
+            Ok(pair) => pair,
+            Err(e) => return tool_error_result(format!("Asset resolution error: {}", e)),
+        };
+        let (scene_opt, mut base_diags) = match read_glb(&resolved_glb) {
+            Ok(scene) => (Some(scene), Vec::new()),
+            Err(e) => (
+                None,
+                vec![Diagnostic {
+                    code: "TL100".to_string(),
+                    severity: "error".to_string(),
+                    message: e,
+                    ..Default::default()
+                }],
+            ),
+        };
+        push_asset_validation_warnings(&mut base_diags, asset_report.as_ref());
         let bytes = if target_usdz {
-            match transcode_glb_to_usdz(&src.raw_bytes) {
+            match transcode_glb_to_usdz(&resolved_glb) {
                 Ok(b) => b,
                 Err(e) => return tool_error_result(format!("GLB to USDZ error: {}", e)),
             }
         } else {
-            src.raw_bytes.clone()
+            resolved_glb
         };
         let elapsed_ms = (sw.elapsed_ms() * 10.0).round() / 10.0;
         let report =
             build_validation_report(&src.filename, elapsed_ms, scene_opt.as_ref(), base_diags);
-        (bytes, report)
+        (bytes, report, asset_report)
     } else {
         let raw_source = match String::from_utf8(src.raw_bytes.clone()) {
             Ok(s) => s,
@@ -1840,22 +2061,46 @@ fn call_tool_convert(args: &Value) -> Value {
         } else {
             raw_source.clone()
         };
-        let bytes = if target_usdz {
-            match transcode_three_to_usdz(&script) {
-                Ok(b) => b,
-                Err(e) => return tool_error_result(format!("Three.js to USDZ error: {}", e)),
+        let (bytes, asset_report) = if target_usdz {
+            if has_asset_dir {
+                let glb = match transcode_three_to_glb(&script) {
+                    Ok(b) => b,
+                    Err(e) => return tool_error_result(format!("Three.js to GLB error: {}", e)),
+                };
+                let (resolved_glb, asset_report) = match maybe_resolve_glb_assets(glb) {
+                    Ok(pair) => pair,
+                    Err(e) => return tool_error_result(format!("Asset resolution error: {}", e)),
+                };
+                let usdz = match transcode_glb_to_usdz(&resolved_glb) {
+                    Ok(b) => b,
+                    Err(e) => return tool_error_result(format!("GLB to USDZ error: {}", e)),
+                };
+                (usdz, asset_report)
+            } else {
+                match transcode_three_to_usdz(&script) {
+                    Ok(b) => (b, None),
+                    Err(e) => return tool_error_result(format!("Three.js to USDZ error: {}", e)),
+                }
             }
         } else {
-            match transcode_three_to_glb(&script) {
+            let glb = match transcode_three_to_glb(&script) {
                 Ok(b) => b,
                 Err(e) => return tool_error_result(format!("Three.js to GLB error: {}", e)),
+            };
+            match maybe_resolve_glb_assets(glb) {
+                Ok(pair) => pair,
+                Err(e) => return tool_error_result(format!("Asset resolution error: {}", e)),
             }
         };
-        let (scene_opt, base_diags) = validate_scene_source(&raw_source, &src.filename);
+        let (mut scene_opt, mut base_diags) = validate_scene_source(&raw_source, &src.filename);
+        if let Some(ref mut scene) = scene_opt {
+            let _ = maybe_resolve_scene_assets(scene);
+        }
+        push_asset_validation_warnings(&mut base_diags, asset_report.as_ref());
         let elapsed_ms = (sw.elapsed_ms() * 10.0).round() / 10.0;
         let report =
             build_validation_report(&src.filename, elapsed_ms, scene_opt.as_ref(), base_diags);
-        (bytes, report)
+        (bytes, report, asset_report)
     };
 
     if let Some(ref out_path) = out_path_opt {
@@ -1864,7 +2109,7 @@ fn call_tool_convert(args: &Value) -> Value {
         }
     }
 
-    let result_json = json!({
+    let mut result_json = json!({
         "format": if target_usdz { "usdz" } else { "glb" },
         "outputPath": out_path_opt,
         "byteLength": compiled_bytes.len(),
@@ -1872,6 +2117,7 @@ fn call_tool_convert(args: &Value) -> Value {
         "summary": validation.summary,
         "diagnostics": validation.diagnostics,
     });
+    attach_asset_report(&mut result_json, asset_report.as_ref());
 
     json!({
         "content": [
@@ -2470,7 +2716,8 @@ mod tests {
                 "three_live_gym_step",
                 "three_live_gym_close",
                 "three_live_from_image",
-                "three_live_bake_textures"
+                "three_live_bake_textures",
+                "three_live_list_assets"
             ]
         );
     }
@@ -2917,5 +3164,223 @@ mod tests {
         assert_eq!(report_json["applied"], true);
         assert_eq!(report_json["visualTurnsUsed"], 1);
         assert_eq!(report_json["meshCount"], 2);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn test_mcp_list_assets_and_auto_resolution_operator_only() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("tl_mcp_assets_{}_{}", std::process::id(), nonce));
+        let other =
+            std::env::temp_dir().join(format!("tl_mcp_other_{}_{}", std::process::id(), nonce));
+        fs::create_dir_all(root.join("furniture")).unwrap();
+        fs::create_dir_all(&other).unwrap();
+
+        // Build a valid GLB with a named material + KHR_materials_variants + geometry.
+        let base_chair_glb = crate::transcode_three_to_glb(
+            "const m = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.9, 0.6), new THREE.MeshStandardMaterial({ name: 'Fabric', color: 0xffffff, roughness: 0.5 })); m.name = 'VendorChair'; scene.add(m);",
+        )
+        .expect("compile chair glb");
+        // Inject KHR_materials_variants onto the GLB for variant discovery + baking coverage.
+        let jlen = u32::from_le_bytes(base_chair_glb[12..16].try_into().unwrap()) as usize;
+        let mut gltf: Value = serde_json::from_slice(&base_chair_glb[20..20 + jlen]).unwrap();
+        let bin_slice = if base_chair_glb.len() >= 28 + jlen {
+            let blen = u32::from_le_bytes(base_chair_glb[20 + jlen..24 + jlen].try_into().unwrap())
+                as usize;
+            &base_chair_glb[28 + jlen..28 + jlen + blen]
+        } else {
+            &[]
+        };
+        gltf["extensionsUsed"] = json!(["KHR_materials_variants"]);
+        gltf["extensions"] = json!({ "KHR_materials_variants": { "variants": [{ "name": "Ivory" }, { "name": "Navy" }] } });
+        gltf["materials"] = json!([
+            { "name": "Fabric", "pbrMetallicRoughness": { "baseColorFactor": [0.9, 0.9, 0.85, 1.0], "roughnessFactor": 0.6, "metallicFactor": 0.0 } },
+            { "name": "Fabric", "pbrMetallicRoughness": { "baseColorFactor": [0.05, 0.1, 0.3, 1.0], "roughnessFactor": 0.5, "metallicFactor": 0.0 } }
+        ]);
+        gltf["meshes"][0]["primitives"][0]["material"] = json!(0);
+        gltf["meshes"][0]["primitives"][0]["extensions"] = json!({
+            "KHR_materials_variants": { "mappings": [{ "variants": [0], "material": 0 }, { "variants": [1], "material": 1 }] }
+        });
+        let mut jb = serde_json::to_vec(&gltf).unwrap();
+        while jb.len() % 4 != 0 {
+            jb.push(0x20);
+        }
+        let mut bb = bin_slice.to_vec();
+        while bb.len() % 4 != 0 {
+            bb.push(0);
+        }
+        let total = (12 + 8 + jb.len() + if bb.is_empty() { 0 } else { 8 + bb.len() }) as u32;
+        let mut chair_glb = Vec::with_capacity(total as usize);
+        chair_glb.extend_from_slice(b"glTF");
+        chair_glb.extend_from_slice(&2u32.to_le_bytes());
+        chair_glb.extend_from_slice(&total.to_le_bytes());
+        chair_glb.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+        chair_glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        chair_glb.extend_from_slice(&jb);
+        if !bb.is_empty() {
+            chair_glb.extend_from_slice(&(bb.len() as u32).to_le_bytes());
+            chair_glb.extend_from_slice(&0x004E4942u32.to_le_bytes());
+            chair_glb.extend_from_slice(&bb);
+        }
+        fs::write(root.join("furniture/chair.glb"), &chair_glb).unwrap();
+        fs::write(
+            root.join("catalog.json"),
+            serde_json::to_string(&json!({
+                "version": 1,
+                "assets": [{
+                    "id": "hero-chair",
+                    "file": "furniture/chair.glb",
+                    "title": "Modern Lounge Chair",
+                    "category": "seating",
+                    "tags": ["boucle", "living"],
+                    "license": "CC0"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(other.join("secret.glb"), &chair_glb).unwrap();
+
+        // 1. Unconfigured: returns configured=false without error and does not advertise catalog.
+        crate::constants::with_asset_dir(None, || {
+            let init = handle_mcp_request(
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+            )
+            .unwrap();
+            assert!(!init["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("three_live_list_assets"));
+
+            let list = handle_mcp_request(&json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": "three_live_list_assets", "arguments": { "assetDir": other.to_string_lossy() } }
+            })).unwrap();
+            assert_eq!(list["result"]["isError"], false);
+            let payload: Value =
+                serde_json::from_str(list["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(payload["configured"], false);
+            assert_eq!(payload["assets"].as_array().unwrap().len(), 0);
+        });
+
+        // 2. Configured: discovers catalog alias, dimensions, variants, materials; auto-resolves validate/render/convert; ignores client assetDir.
+        crate::constants::with_asset_dir(Some(root.clone()), || {
+            let init = handle_mcp_request(
+                &json!({ "jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {} }),
+            )
+            .unwrap();
+            assert!(init["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("three_live_list_assets"));
+
+            let list = handle_mcp_request(&json!({
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": { "name": "three_live_list_assets", "arguments": { "query": "lounge", "category": "seating", "limit": 10 } }
+            })).unwrap();
+            assert_eq!(list["result"]["isError"], false);
+            let payload: Value =
+                serde_json::from_str(list["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(payload["configured"], true);
+            assert_eq!(payload["hasCatalogManifest"], true);
+            let assets = payload["assets"].as_array().unwrap();
+            assert_eq!(assets.len(), 1);
+            assert_eq!(assets[0]["id"], "hero-chair");
+            assert_eq!(assets[0]["variants"], json!(["Ivory", "Navy"]));
+            assert!(assets[0]["materials"].as_array().unwrap().iter().any(|m| m == "Fabric"));
+
+            let code = r#"
+                scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+                const sun = new THREE.DirectionalLight(0xffffff, 1.2); sun.position.set(2, 4, 3); scene.add(sun);
+                const slot = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.8, 1.2), new THREE.MeshStandardMaterial({ color: 0x888888 }));
+                slot.name = 'ChairSlot';
+                slot.position.set(0, 0.9, 0);
+                slot.userData.asset = { id: 'hero-chair', fit: 'contain', anchor: 'bottom', variant: 'Navy', materialOverrides: { Fabric: { roughness: 0.92 } } };
+                scene.add(slot);
+                const hostile = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshStandardMaterial());
+                hostile.name = 'HostileSlot';
+                hostile.position.set(2, 0.25, 0);
+                hostile.userData.asset = { id: 'secret' };
+                scene.add(hostile);
+                camera.position.set(0, 2, 5); camera.lookAt(0, 0.9, 0);
+            "#;
+
+            // Validate (with hostile client assetDir override — MUST be ignored!)
+            let val = handle_mcp_request(&json!({
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": { "name": "three_live_validate", "arguments": { "code": code, "assetDir": other.to_string_lossy() } }
+            })).unwrap();
+            assert_eq!(val["result"]["isError"], false);
+            let vjson: Value =
+                serde_json::from_str(val["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(vjson["resolvedAssets"].as_array().unwrap().len(), 1);
+            assert_eq!(vjson["resolvedAssets"][0]["id"], "hero-chair");
+            assert_eq!(vjson["resolvedAssets"][0]["variant"], "Navy");
+            assert_eq!(vjson["assetDiagnostics"][0]["code"], "ASSET_MISSING");
+            assert_eq!(vjson["assetDiagnostics"][0]["id"], "secret");
+
+            // Render
+            let ren = handle_mcp_request(&json!({
+                "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                "params": { "name": "three_live_render", "arguments": { "code": code, "view": "camera", "width": 128, "height": 128 } }
+            })).unwrap();
+            assert_eq!(ren["result"]["isError"], false);
+            let rmeta: Value =
+                serde_json::from_str(ren["result"]["content"][1]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(rmeta["resolvedAssets"][0]["id"], "hero-chair");
+
+            // Convert (GLB + USDZ)
+            let out_glb = root.join("out.glb");
+            let conv = handle_mcp_request(&json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": { "name": "three_live_convert", "arguments": { "code": code, "format": "glb", "outputPath": out_glb.to_string_lossy() } }
+            })).unwrap();
+            assert_eq!(conv["result"]["isError"], false);
+            let cjson: Value =
+                serde_json::from_str(conv["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(cjson["resolvedAssets"][0]["id"], "hero-chair");
+            let written = fs::read(&out_glb).unwrap();
+            let wjlen = u32::from_le_bytes(written[12..16].try_into().unwrap()) as usize;
+            let wgltf: Value = serde_json::from_slice(&written[20..20 + wjlen]).unwrap();
+            assert!(wgltf["nodes"].as_array().unwrap().iter().any(|n| n["name"] == "VendorChair"));
+            assert!(wgltf["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["name"] == "ChairSlot__fit"));
+            // Confirm variant Navy + roughness override 0.92 were baked!
+            assert!(wgltf["materials"].as_array().unwrap().iter().any(|m| {
+                let p = &m["pbrMetallicRoughness"];
+                (p["roughnessFactor"].as_f64().unwrap_or(0.0) - 0.92).abs() < 1e-3
+                    && p["baseColorFactor"][2].as_f64().unwrap_or(0.0) > 0.25
+                    && p["baseColorFactor"][0].as_f64().unwrap_or(1.0) < 0.1
+            }));
+
+            // USDZ conversion also resolves assets cleanly!
+            let out_usdz = root.join("out.usdz");
+            let conv_u = handle_mcp_request(&json!({
+                "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+                "params": { "name": "three_live_convert", "arguments": { "code": code, "format": "usdz", "outputPath": out_usdz.to_string_lossy() } }
+            })).unwrap();
+            assert_eq!(conv_u["result"]["isError"], false);
+            let cujson: Value =
+                serde_json::from_str(conv_u["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(cujson["format"], "usdz");
+            assert_eq!(cujson["resolvedAssets"][0]["id"], "hero-chair");
+            assert_eq!(cujson["resolvedAssets"][0]["nodeName"], "ChairSlot");
+            assert!(fs::read(&out_usdz).unwrap().starts_with(b"PK\x03\x04"));
+        });
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&other);
     }
 }

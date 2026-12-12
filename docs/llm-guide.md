@@ -80,7 +80,7 @@ You are authoring 3D and Spatial Computing scenes using Google's `three-live` an
   - `objective`: `'Inspect valve'` or `{ id: 'valve-1', label: 'Inspect valve', type: 'reach' | 'clear' | 'collect' | 'activate' | 'hold', points: 50, order: 1, required: true, holdSec: 1.5, reachRadius: 1.2 }`
   - `audioCues`: `{ onHit: 'thud', onDeplete: 'buzz', onCollect: 'chime', onObjective: 'beep', onJump: 'whoosh', onScenarioPass: 'sweep', onScenarioFail: 'alarm', pitchHz: 440, gain: 0.7 }`
 - Attach declarative `KHR_interactivity` behaviors via `mesh.userData.interactivity = { onSelect: [...], onHoverIn: [...], onStart: [...] }` using actions `toggleTransform`, `interpolate`, `setProperty`, `toggleVisibility`, `cycleMaterialColor`, `playAnimation`, `stopAnimation`, or `sendEvent`.
-- NEVER use `GLTFLoader`, `OBJLoader`, `TextureLoader`, `EffectComposer`, `ShaderMaterial`, `RawShaderMaterial`, or `requestAnimationFrame` inside `<script type="text/three">`.
+- NEVER use `GLTFLoader`, `OBJLoader`, `TextureLoader`, `EffectComposer`, `ShaderMaterial`, `RawShaderMaterial`, or `requestAnimationFrame` inside `<script type="text/three">`. To drop in approved external `.glb` hero/vendor assets inside a procedural scene, attach `node.userData.asset = { id, fit, anchor, variant, materialOverrides }` to a sized proxy mesh or `Group` (resolved outside the sandbox via `three-live/assets` or `--asset-dir`).
 - NEVER create a `THREE.WebGLRenderer` or attach DOM canvas elements inside `<script type="text/three">`.
 - Respect default strict scene quotas for mobile/untrusted portability: max 1,000 meshes, 100,000 vertices, 300,000 indices, 16 textures (2048×2048), 16 MiB heap, 1 MiB script, 3-second browser watchdog (`1,000 ms` release CLI Boa ceiling). Operators may raise these for trusted local/web authoring via `--limits-profile web|studio` (or `--max-*` / browser `limits`); scenes above strict defaults emit non-fatal `TL108` warnings.
 
@@ -514,6 +514,78 @@ start from `studio` and raise individual `--max-*` caps if a scene needs more.
     non-fatal `TL108` warning listing the exceeded metrics (silent if the scene
     still fits within `strict`). MCP `initialize` instructions also report the
     active engine and relaxed profile read-only.
+
+### Composing External GLB Assets (`userData.asset` & `AssetResolver`)
+
+The sandbox has zero network or filesystem access, so `GLTFLoader` / `FBXLoader` / `OBJLoader` are intentionally blocked. To mix procedural architecture/millwork (e.g. `THREE.Architecture` + `THREE.Interior`) with detailed external `.glb` hero or vendor models (sofas, dining chairs, appliances, fixtures, CAD sub-assemblies), place a sized proxy mesh (or empty `THREE.Group`) in your script and attach `userData.asset`:
+
+```js
+// Proxy box expresses the exact target footprint & height in meters;
+// if no resolver is configured (or an asset is missing), it remains a clean stand-in.
+const sofa = new THREE.Mesh(
+  new THREE.BoxGeometry(2.4, 0.82, 0.98),
+  new THREE.MeshStandardMaterial({ color: 0xd6cfc4, roughness: 0.9 }),
+);
+sofa.name = 'LivingSofa';
+sofa.position.set(0, 0.41, -1.6);
+sofa.userData.asset = {
+  id: 'furniture/cloud-sofa-96',      // safe relative catalog ID (no URLs, '..', or dotfiles)
+  fit: 'contain',                     // 'contain' (default) | 'cover' | 'stretch' | 'none'
+  anchor: 'bottom',                   // 'bottom' (default) | 'center' | 'origin'
+  variant: 'BoucleIvory',             // optional KHR_materials_variants name to bake per instance
+  materialOverrides: {                // optional per-instance PBR tweaks ('*' + material name)
+    Fabric: { color: '#d6cfc4', roughness: 0.92 },
+    Legs:   { color: '#2b2623', metalness: 0.8, roughness: 0.3 },
+  },
+};
+scene.add(sofa);
+```
+
+-   **Fields:**
+    -   `id` *(required)*: safe catalog ID (`[a-zA-Z0-9._/-]{1,128}`, no leading/trailing `/`, `//`, `..`, or dotfile segments like `.hidden`).
+    -   `fit`: `contain` *(default, uniform scale inside proxy AABB, compensating for ancestor world scale)* | `cover` *(uniform scale filling proxy AABB)* | `stretch` *(non-uniform per-axis match)* | `none` *(keep asset's native meters)*.
+    -   `anchor`: `bottom` *(default, aligns asset `min.y` to proxy `min.y` or `y = 0` for an empty `Group`, X/Z centered)* | `center` *(aligns AABB centers)* | `origin` *(preserves asset local origin)*.
+    -   `variant`: optional `KHR_materials_variants` variant name baked cleanly onto this instance (unknown names emit non-fatal `ASSET_VARIANT_NOT_FOUND` and keep the default material).
+    -   `materialOverrides`: optional map (max 32 entries) of glTF material name (plus `'*'` wildcard merged under named entries) to `{ color, baseColorFactor, roughness, metalness, emissive, opacity }`. Hex strings (`'#d6cfc4'`, `'#fff'`, `'#d6cfc4cc'`, `'0xd6cfc4'`) and integers (`0xd6cfc4`) are sRGB converted to linear; `[r, g, b]` / `[r, g, b, a]` arrays are direct linear. `baseColorFactor` accepts numeric linear arrays only. HDR `emissive` (`peak > 1`) automatically normalizes `emissiveFactor` and emits `KHR_materials_emissive_strength`.
+-   **Deduplication:** Repeated IDs (e.g. 8 dining chairs) merge binary buffers, `bufferViews`, `accessors`, `images`, `textures`, `materials`, and `meshes` **once**. Distinct `(variant, materialOverrides)` combinations clone only the affected mesh/material headers and share cache entries across identical instances.
+-   **CLI & MCP (`--asset-dir` / `THREE_LIVE_ASSET_DIR`):**
+    ```bash
+    # Global operator-only flag applies to validate, render, convert, and mcp:
+    $ npx three-live-cli --asset-dir ./assets validate --json room.js
+    $ npx three-live-cli --asset-dir ./assets render room.js -o room.png
+    $ npx three-live-cli --asset-dir ./assets convert room.js -o room.glb   # or .usdz
+    $ claude mcp add three-live -- npx -y -p three-live three-live-cli --asset-dir ./assets mcp
+    ```
+    When configured in MCP, call the read-only **`three_live_list_assets`** tool (`{ query?, category?, limit? }`) first to inspect approved IDs, metric `size` / `boundsMin` / `boundsMax`, triangle counts, PBR `materials`, and `KHR_materials_variants` `variants`. Then `three_live_validate`, `three_live_render`, and `three_live_convert` resolve placeholders automatically and report `resolvedAssets` and `assetDiagnostics`. No MCP tool accepts a directory override parameter, and native FFI/JNI permanently pin `asset_dir` to `None`.
+-   **Optional `catalog.json`** (at `<asset_dir>/catalog.json` or passed to `parseAssetCatalog()`):
+    ```json
+    {
+      "version": 1,
+      "assets": [
+        {
+          "id": "furniture/cloud-sofa-96",
+          "file": "vendor/cloud_sofa_v2.glb",
+          "title": "Cloud Sofa 96\"",
+          "category": "seating",
+          "tags": ["sofa", "living", "modern"],
+          "size": [2.44, 0.81, 0.99],
+          "frontAxis": "+z",
+          "defaultFit": "contain",
+          "defaultAnchor": "bottom",
+          "license": "CC0",
+          "provenance": "Studio catalog"
+        }
+      ]
+    }
+    ```
+    Entries with unsafe or non-`.glb` `file` paths are skipped. In `createUrlAssetResolver(baseUrl, { catalog })`, supplying `catalog` also enforces an explicit ID allowlist.
+-   **Browser hosts (`three-live/assets`):**
+    ```ts
+    import {setAssetResolver, createUrlAssetResolver, createCachedAssetResolver} from 'three-live/assets';
+    setAssetResolver(createCachedAssetResolver(createUrlAssetResolver('/assets/', {maxBytes: 16 * 1024 * 1024})));
+    ```
+    See [`docs/three-live.md`](three-live.md) and [`docs/sandbox.md`](sandbox.md) for per-element, `ThreeLiveSandbox`, and React Three Fiber wiring.
+-   **Security & diagnostics:** Resolvers are strictly host/operator-only (never HTML attributes or MCP args), enforce symlink-safe `canonicalize()` containment (Rust) or origin+path prefix containment with `redirect: 'error'` and streaming byte cancellation (JS), validate all glTF cross-table indices and acyclic single-parent node graphs, block external URIs inside asset GLBs, strip embedded `extras.asset` on spliced nodes to prevent multi-pass recursion, and default to `16 MiB` / asset, `128 MiB` total, `250,000` tris / asset, `64` refs. Unresolved placeholders stay intact with structured codes: `ASSET_MISSING`, `ASSET_INVALID_ID`, `ASSET_LIMIT_EXCEEDED`, `ASSET_INVALID_GLB`, `ASSET_SPLICE_FAILED`, `ASSET_VARIANT_NOT_FOUND`. *(Note: native iOS `AssetResolver.swift` and Android `AssetResolver.kt` support multi-node splicing and deduplication; `fit`/`anchor`/`variant`/`materialOverrides` are currently implemented in the Web `three-live/assets` and Rust CLI/MCP resolvers.)*
 
 ### AI Textures (`three_live_bake_textures`)
 

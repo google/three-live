@@ -16,6 +16,7 @@ graph you can add to any `THREE.Scene` or R3F `<Canvas>`.
 | `three-live/sandbox` | `three-live-sandbox.min.js` | Main thread. Bundles no `three`, `ThreeJsView`, or `<three-live>`. |
 | `three-live/sandbox/edits` | `three-live-sandbox-edits.min.js` | Main thread, opt-in node editing. |
 | `three-live/sandbox/ai` | `three-live-sandbox-ai.min.js` | Main thread, opt-in LLM editing. |
+| `three-live/assets` | `three-live-assets.min.js` | Main thread, opt-in host GLB `userData.asset` splicer (`< 18 KB gz`), URL/cache helpers & `catalog.json` parser. |
 | `three-live/r3f` | `three-live-r3f.min.js` | Main thread, React. Peer deps: `react`, `three`, `@react-three/fiber`. |
 | `three-live/sandbox-engine.min.js` | `three-live-sandbox-engine.min.js` | Inside the sandbox Worker only (headless Three.js r171 + exporters). |
 | `three-live/three-live-sandbox.html` | `three-live-sandbox.html` | Only for `mode: 'iframe'`. |
@@ -216,6 +217,42 @@ glTF `KHR_lights_punctual`. Three-Live writes those when at least one light in
 the script casts shadows (`light.castShadow = true`); until then, the script is
 treated as relying on the viewer's studio lighting and `generated.lights` is
 empty, so light the scene yourself (for example a Drei `<Environment>`).
+
+## Composing approved external GLB assets (`three-live/assets`)
+
+Keep the sandbox zero-network while letting scripts drop in deduplicated vendor/hero `.glb` models via `node.userData.asset = { id, fit, anchor, variant, materialOverrides }`. Import the opt-in **`three-live/assets`** entry point (or pass `resolveAssets: resolveAssetsInGlb` explicitly):
+
+```ts
+import {ThreeLiveSandbox} from 'three-live/sandbox';
+import {
+  resolveAssetsInGlb,
+  createUrlAssetResolver,
+  createCachedAssetResolver,
+  parseAssetCatalog,
+} from 'three-live/assets';
+
+const catalog = parseAssetCatalog(await (await fetch('/assets/catalog.json')).json());
+const assetResolver = createCachedAssetResolver(
+  createUrlAssetResolver('/assets/', {catalog, maxBytes: 16 * 1024 * 1024, timeoutMs: 15_000}),
+  {maxEntries: 64, maxTotalBytes: 128 * 1024 * 1024},
+);
+
+const sandbox = new ThreeLiveSandbox({
+  engineSrc,
+  assetResolver, // pass `null` to opt out of a global `setAssetResolver(...)`
+  assetResolverLimits: {maxAssetRefs: 64, maxTriangles: 250_000, maxTotalBytes: 128 * 1024 * 1024},
+  resolveAssets: resolveAssetsInGlb, // optional when `three-live/assets` has already been imported
+});
+
+const compiled = await sandbox.compile(untrustedCode);
+console.log(compiled.resolvedAssets, compiled.assetDiagnostics);
+```
+
+In **React Three Fiber**, pass `resolveAssets: resolveAssetsInGlb` to `createR3FAdapter` (or import `three-live/assets` once) and supply `assetResolver` / `assetResolverLimits` to `useSandboxedScene` or `<SandboxedScene>`; the hook exposes `resolvedAssets` and `assetDiagnostics` alongside `scene`, `status`, and `error`.
+
+- `createUrlAssetResolver` requires `http:`/`https:` (no credentials), normalizes trailing `/` after stripping query/hash to prevent sibling-prefix escape, sets `redirect: 'error'`, enforces `options.catalog` as a strict allowlist when supplied (`.glb` only), checks `Content-Length` and cancels streaming `ReadableStream` bodies past `maxBytes`, forwards `AbortSignal` (including `sandbox.dispose()`), and returns `null` on `404`.
+- `createCachedAssetResolver` coalesces concurrent fetches, returns cloned `ArrayBuffer` copies (immune to mutation/transfer detachment), enforces `maxEntries` + `maxTotalBytes` LRU eviction, and does not cache rejections (or `null` misses by default).
+- Splicing runs in the trusted host with a decoder-free GLB v2 chunk splitter (supports Draco, Meshopt including `fallback: true` buffers, WebP, KTX2/BasisU, and AVIF), validates all cross-table indices and acyclic single-parent node graphs, blocks external URIs inside asset GLBs, strips embedded `extras.asset` on spliced nodes, and packs `compiled.glbBuffer` only when `transfer === 'glb'`.
 
 ## Configuring resource limits
 

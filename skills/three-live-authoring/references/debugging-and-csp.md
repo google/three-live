@@ -108,7 +108,13 @@ Code    | Severity  | Condition                                                 
 `TL100` | `error`   | Syntax error, runtime exception, or quota exceeded                      | Check `line`/`column` in JSON output and fix JS syntax or reduce vertex/mesh count.
 `TL101` | `warning` | `ShaderMaterial` / `RawShaderMaterial` fallback                         | Replace with `THREE.MeshStandardMaterial` or `THREE.MeshPhysicalMaterial`.
 `TL102` | `warning` | Polyhedron/Tube geometry fallback                                       | Use `SphereGeometry`, `CylinderGeometry`, `ExtrudeGeometry`, `LatheGeometry`, or `THREE.CSG`.
-`TL103` | `warning` | `THREE.GLTFLoader` / `TextureLoader` / `fetch`                          | Load external `.glb` via `<three-live src="model.glb">` or `<xr-anchor src="model.glb">`.
+`TL103` | `warning` | `THREE.GLTFLoader` / `TextureLoader` / `fetch`                          | Load a whole model via `<three-live src="model.glb">`, or attach `node.userData.asset = { id, fit, anchor, variant, materialOverrides }` to a proxy mesh (resolved via `three-live/assets` or `--asset-dir`; discover IDs with `three_live_list_assets`).
+`ASSET_MISSING` | `warning` | Approved GLB asset ID not found by host resolver / `--asset-dir` | Call `three_live_list_assets` (MCP) or check `catalog.json` and `--asset-dir` / `createUrlAssetResolver`; placeholder stays intact.
+`ASSET_INVALID_ID` | `warning` | Unsafe asset ID (URL, `..`, dotfile, or escaping symlink) | Use relative alphanumeric catalog IDs (`[a-zA-Z0-9._/-]`, no `..`, leading `/`, or `.hidden` segments).
+`ASSET_LIMIT_EXCEEDED` | `warning` | Asset exceeds byte, total-byte, triangle, mesh-clone, or ref quota | Defaults: `16 MiB`/asset, `128 MiB` total, `250k` tris/asset, `64` refs; optimize asset or raise host `assetResolverLimits`.
+`ASSET_INVALID_GLB` | `warning` | Corrupt GLB, external URI, OOB index, cyclic hierarchy, or unmerged required root extension | Export self-contained glTF 2.0 `.glb` with embedded binary/data-URI images and acyclic single-parent nodes.
+`ASSET_VARIANT_NOT_FOUND` | `warning` | Requested `userData.asset.variant` missing from asset's `KHR_materials_variants` | Check available `variants` via `three_live_list_assets`; asset still splices with its default material.
+`ASSET_SPLICE_FAILED` | `warning` | Unexpected error splicing asset onto placeholder node | Inspect placeholder node structure and message; placeholder remains intact.
 `TL104` | `info`    | `requestAnimationFrame` in static export                                | Use `userData.xr.orbit` or `userData.interactivity` so motion survives `.glb`/`.usdz` export.
 `TL105` | `warning` | Unknown `THREE.*` constructor/method                                    | Remove unsupported Three.js helper call.
 `TL201` | `warning` | Unknown `userData.xr` or `userData.interactivity` key                   | Apply the Levenshtein suggestion in `suggestion` (e.g. `grabbable` -> `grab`).
