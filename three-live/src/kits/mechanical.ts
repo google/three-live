@@ -327,6 +327,10 @@ export interface ProfileExtrusionOptions {
  */
 // tslint:disable-next-line:no-any Heterogeneous host/worker THREE and registry objects.
 export function installMechanicalKit(threeNs: any, reg?: any): any {
+  // tslint:disable-next-line:no-any
+  const vOpt = (ctor: string, o: unknown, keys: string, enums?: Record<string, string>, target?: any) => {
+    reg?.validateKitOptions?.(ctor, o, keys, enums, target);
+  };
   if (!threeNs || !threeNs.BufferGeometry || !threeNs.BufferAttribute) {
     return null;
   }
@@ -1428,7 +1432,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
     ];
     const presetName = `M${dMm}${lenMm ? `x${lenMm}` : ''}`;
     const lenMeters = lenMm !== undefined ? lenMm * s : undefined;
-    return {
+    const outSpec: MetricFastenerSpec = {
       preset: presetName,
       threadDiameter: d * s,
       pitch: pitch * s,
@@ -1471,6 +1475,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
         thickness: wT * s,
       },
     };
+    return Object.defineProperty(outSpec, '__tlSpec', { value: true });
   }
 
   // tslint:disable-next-line:no-any
@@ -1640,6 +1645,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class SpurGearGeometry extends BufferGeometry {
     constructor(options: SpurGearOptions = {}) {
       super();
+      vOpt('SpurGearGeometry', options, 'module teeth pressureAngleDeg thickness bore boreRadius keywayWidth keywayDepth hubRadius hubThickness helixAngleDeg lighteningHoles lighteningHoleRadius profileSamples', undefined, this);
       const mod = clamp(num(options.module, 0.01), 1e-4, 10);
       const teeth = clampInt(options.teeth, 5, MAX_TEETH, 20);
       const pressureAngleDeg = clamp(num(options.pressureAngleDeg, 20), 12, 32);
@@ -1755,6 +1761,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class InternalRingGearGeometry extends BufferGeometry {
     constructor(options: InternalRingGearOptions = {}) {
       super();
+      vOpt('InternalRingGearGeometry', options, 'module teeth outerRadius pressureAngleDeg thickness boltCount boltHoles boltHoleDiameter boltHoleRadius boltCircleRadius profileSamples', undefined, this);
       const mod = clamp(num(options.module, 0.01), 1e-4, 10);
       const teeth = clampInt(options.teeth, 12, MAX_TEETH, 42);
       const pressureAngleDeg = clamp(num(options.pressureAngleDeg, 20), 12, 32);
@@ -1832,6 +1839,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class RackGeometry extends BufferGeometry {
     constructor(options: RackOptions = {}) {
       super();
+      vOpt('RackGeometry', options, 'module teeth pressureAngleDeg thickness width backHeight', undefined, this);
       const mod = clamp(num(options.module, 0.01), 1e-4, 10);
       const teeth = clampInt(options.teeth, 2, MAX_TEETH, 12);
       const pressureAngleDeg = clamp(num(options.pressureAngleDeg, 20), 12, 32);
@@ -1902,6 +1910,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class BevelGearGeometry extends BufferGeometry {
     constructor(options: BevelGearOptions = {}) {
       super();
+      vOpt('BevelGearGeometry', options, 'module teeth mateTeeth coneAngleDeg pressureAngleDeg faceWidth thickness bore boreRadius hubRadius hubLength profileSamples', undefined, this);
       const mod = clamp(num(options.module, 0.01), 1e-4, 10);
       const teeth = clampInt(options.teeth, 6, MAX_TEETH, 20);
       const mateTeeth = clampInt(options.mateTeeth, 6, MAX_TEETH, teeth);
@@ -2086,6 +2095,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class PulleyGeometry extends BufferGeometry {
     constructor(options: PulleyOptions = {}) {
       super();
+      vOpt('PulleyGeometry', options, 'profile pitchRadius width teeth grooves grooveDepth grooveAngleDeg flangeHeight flangeRadius bore boreRadius hubRadius hubWidth radialSegments', {profile: 'v-belt flat timing'}, this);
       const profile: PulleyProfileKind = options.profile ?? 'v-belt';
       const pitchR = clamp(num(options.pitchRadius, 0.06), 0.004, 10);
       const grooves = clampInt(options.grooves, 1, 16, 1);
@@ -2367,6 +2377,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class BoltGeometry extends BufferGeometry {
     constructor(options: BoltOptions = {}) {
       super();
+      vOpt('BoltGeometry', options, 'preset scale headType threadDiameter pitch length threadedLength acrossFlats headDiameter headHeight socketAcrossFlats cosmeticThreads origin radialSegments', {headType: 'hex socket countersunk button', origin: 'bearing center'}, this);
       const iso = metricFastener(options.preset ?? 'M6', options.scale ?? 1);
       const headType = options.headType ?? 'hex';
       const d = clamp(num(options.threadDiameter, iso.threadDiameter), 1e-4, 2);
@@ -2551,6 +2562,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class NutGeometry extends BufferGeometry {
     constructor(options: NutOptions = {}) {
       super();
+      vOpt('NutGeometry', options, 'preset scale nutType threadDiameter pitch acrossFlats thickness flanged flangeDiameter nyloc cosmeticThreads radialSegments', {nutType: 'hex flange nyloc'}, this);
       const iso = metricFastener(options.preset ?? 'M6', options.scale ?? 1);
       const d = clamp(num(options.threadDiameter, iso.threadDiameter), 1e-4, 2);
       const pitch = clamp(num(options.pitch, iso.pitch), d * 0.04, d * 0.4);
@@ -2625,6 +2637,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class WasherGeometry extends BufferGeometry {
     constructor(options: WasherOptions = {}) {
       super();
+      vOpt('WasherGeometry', options, 'preset scale innerDiameter outerDiameter thickness chamfer radialSegments', undefined, this);
       const iso = metricFastener(options.preset ?? 'M6', options.scale ?? 1);
       const id = clamp(num(options.innerDiameter, iso.washerInnerDiameter), 1e-4, 10);
       const od = Math.max(id * 1.15, num(options.outerDiameter, iso.washerOuterDiameter));
@@ -2668,6 +2681,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class ShaftGeometry extends BufferGeometry {
     constructor(options: ShaftOptions = {}) {
       super();
+      vOpt('ShaftGeometry', options, 'segments steps diameter radius length chamfer bore boreRadius dCut radialSegments', undefined, this);
       const segInput = options.segments ?? options.steps;
       const rawSegs =
         Array.isArray(segInput) && segInput.length > 0
@@ -2812,6 +2826,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class BearingGeometry extends BufferGeometry {
     constructor(options: BearingOptions = {}) {
       super();
+      vOpt('BearingGeometry', options, 'innerDiameter innerRadius outerDiameter outerRadius width balls shielded flanged flangeDiameter flangeWidth radialSegments', undefined, this);
       const id = clamp(
         pickDia(options.innerDiameter, options.innerRadius, 0.02),
         0.002,
@@ -2950,6 +2965,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class HelicalSpringGeometry extends BufferGeometry {
     constructor(options: HelicalSpringOptions = {}) {
       super();
+      vOpt('HelicalSpringGeometry', options, 'meanRadius wireRadius coils length flatEnds tubularSegments radialSegments', undefined, this);
       const meanR = clamp(num(options.meanRadius, 0.025), 0.001, 10);
       const wireR = clamp(
         num(options.wireRadius, meanR * 0.16),
@@ -3129,6 +3145,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class FlangePlateGeometry extends BufferGeometry {
     constructor(options: FlangePlateOptions = {}) {
       super();
+      vOpt('FlangePlateGeometry', options, 'outerRadius thickness bore boreRadius boltCount boltHoles boltCircleRadius boltHoleDiameter boltHoleRadius neckRadius neckHeight hubRadius hubHeight radialSegments', undefined, this);
       const outerR = clamp(num(options.outerRadius, 0.08), 0.004, 20);
       const thickness = clamp(num(options.thickness, outerR * 0.2), 1e-4, 10);
       const boreR = clamp(
@@ -3220,6 +3237,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class ShaftCouplerGeometry extends BufferGeometry {
     constructor(options: ShaftCouplerOptions = {}) {
       super();
+      vOpt('ShaftCouplerGeometry', options, 'style bore1 bore2 outerDiameter outerRadius length jaws clampScrews radialSegments', {style: 'jaw-spider rigid-clamp'}, this);
       const style: ShaftCouplerStyle =
         options.style === 'rigid-clamp' ? 'rigid-clamp' : 'jaw-spider';
       const d1 = clamp(num(options.bore1, 0.012), 0.002, 2);
@@ -3441,6 +3459,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class PillowBlockGeometry extends BufferGeometry {
     constructor(options: PillowBlockOptions = {}) {
       super();
+      vOpt('PillowBlockGeometry', options, 'bore shaftDiameter boreRadius centerHeight baseLength baseWidth baseThickness housingRadius housingWidth boltSpacing boltHoleDiameter slotLength radialSegments', undefined, this);
       const boreDia = clamp(
         pickDia(
           options.bore ?? options.shaftDiameter,
@@ -3635,6 +3654,7 @@ export function installMechanicalKit(threeNs: any, reg?: any): any {
   class ProfileExtrusionGeometry extends BufferGeometry {
     constructor(options: ProfileExtrusionOptions = {}) {
       super();
+      vOpt('ProfileExtrusionGeometry', options, 'profile width height length wallThickness thickness slotWidth bore boreRadius radialSegments', {profile: 't-slot i-beam c-channel l-angle rect-tube round-tube hex-bar'}, this);
       const profile: StructuralProfileKind = options.profile ?? 't-slot';
       const w = clamp(num(options.width, 0.04), 0.002, 10);
       const h = clamp(num(options.height, w), 0.002, 10);

@@ -628,9 +628,11 @@ For scripts and RL harnesses, `three-live-cli gym play level.js` prints the
 :         :          : Levenshtein typo suggestion (e.g.,   :
 :         :          : `grabbable` -> `grab`, `onClick` ->  :
 :         :          : `onSelect`).                         :
-| `TL202` | Schema   | Out-of-range numeric trait clamped   |
-:         :          : to valid domain (`dwellMs`,          :
-:         :          : `bloom.strength`,                    :
+| `TL202` | Schema   | Malformed `userData.xr` shape        |
+:         :          : (`xr.tap`, array `xr.explode`/       :
+:         :          : `xr.dimensions`) or out-of-range     :
+:         :          : numeric trait clamped to valid       :
+:         :          : domain (`dwellMs`, `bloom.strength`, :
 :         :          : `outline.thickness`,                 :
 :         :          : `splat.shDegree`).                   :
 | `TL203` | Schema   | Unsafe URL or anchor ID rejected     |
@@ -648,6 +650,15 @@ For scripts and RL harnesses, `three-live-cli gym play level.js` prints the
 :         :          : empty, longer than 500 characters    :
 :         :          : (error), or has no `preset` fallback :
 :         :          : (warning).                           :
+| `TL210` | Kit      | Unknown option key passed to a       |
+:         :          : domain kit constructor or group      :
+:         :          : helper, with Levenshtein typo        :
+:         :          : suggestion (e.g., `faceWidth` ->     :
+:         :          : `thickness`, `innerRadius` ->        :
+:         :          : `boreRadius`).                       :
+| `TL211` | Kit      | Invalid enum option value passed to  |
+:         :          : a domain kit constructor or group    :
+:         :          : helper, listing allowed values.      :
 | `TL301` | Spatial  | Empty scene (`meshCount == 0` or     |
 :         :          : `vertexCount == 0`).                 :
 | `TL302` | Spatial  | Camera position is enclosed inside a |

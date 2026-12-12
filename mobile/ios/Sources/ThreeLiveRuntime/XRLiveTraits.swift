@@ -1126,7 +1126,7 @@ public enum XRLiveTraitParser {
 
   /// Parses a `dimensions` trait (`true` or an object).
   public static func parseDimensions(_ raw: Any?) -> XRLiveDimensions? {
-    guard XRJSON.truthy(raw) else { return nil }
+    guard XRJSON.truthy(raw), !(raw is [Any]) else { return nil }
     let r = XRJSON.object(raw)
     if let r = r, XRJSON.bool(r["enabled"]) == false { return nil }
     let rawUnit = XRJSON.string(r?["unit"]) ?? "auto"

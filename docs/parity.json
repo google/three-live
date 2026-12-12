@@ -3893,6 +3893,25 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/DomainFixturesN11ParityTest.kt"
         }
       }
+    },
+    {
+      "id": "feature:kit-option-diagnostics",
+      "category": "runtime",
+      "name": "Structured kit option (TL210/TL211) and malformed userData.xr (TL202) diagnostics",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_and_xr_diagnostics_g1_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/KitDiagnosticsG1Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/KitDiagnosticsG1Test.kt"
+        }
+      }
     }
   ],
   "exceptions": {

@@ -26,19 +26,19 @@ const mod = 0.008;
 const g1 = new THREE.Mechanical.SpurGearGeometry({
   teeth: 16,
   module: mod,
-  faceWidth: 0.03,
+  thickness: 0.03,
   boreRadius: 0.014,
 });
 const g2 = new THREE.Mechanical.SpurGearGeometry({
   teeth: 24,
   module: mod,
-  faceWidth: 0.03,
+  thickness: 0.03,
   boreRadius: 0.016,
 });
 const g3 = new THREE.Mechanical.SpurGearGeometry({
   teeth: 32,
   module: mod,
-  faceWidth: 0.03,
+  thickness: 0.03,
   boreRadius: 0.018,
 });
 
@@ -112,7 +112,7 @@ for (let i = 0; i < 3; i++) {
 const housing = new THREE.Mesh(
   new THREE.Mechanical.FlangePlateGeometry({
     outerRadius: x3 * 0.65 + 0.1,
-    innerRadius: 0.02,
+    boreRadius: 0.02,
     thickness: 0.02,
     boltCount: 4,
   }),

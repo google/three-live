@@ -216,6 +216,10 @@ export interface DiscreteComponentOptions {
  */
 // tslint:disable-next-line:no-any Heterogeneous host/worker THREE and registry objects.
 export function installElectronicsKit(threeNs: any, reg?: any): any {
+  // tslint:disable-next-line:no-any
+  const vOpt = (ctor: string, o: unknown, keys: string, enums?: Record<string, string>, target?: any) => {
+    reg?.validateKitOptions?.(ctor, o, keys, enums, target);
+  };
   if (!threeNs || !threeNs.BufferGeometry || !threeNs.BufferAttribute) {
     return null;
   }
@@ -309,6 +313,7 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
       value: () => row[3] * k,
       enumerable: false,
     });
+    Object.defineProperty(res, '__tlSpec', {value: true, enumerable: false});
     return res;
   }
 
@@ -1097,6 +1102,7 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
   class PcbBoardGeometry extends BufferGeometry {
     constructor(options: PcbBoardOptions = {}) {
       super();
+      vOpt('PcbBoardGeometry', options, 'width length depth thickness cornerRadius cornerHoles holeInset holeDiameter holes scale', undefined, this);
       const s = clamp(num(options.scale, 1), 0.05, 200);
       const w = clamp(num(options.width, 0.08 * s), 0.005 * s, 2.0 * s);
       const len = clamp(
@@ -1181,6 +1187,7 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
   class EnclosureGeometry extends BufferGeometry {
     constructor(options: EnclosureOptions = {}) {
       super();
+      vOpt('EnclosureGeometry', options, 'part width length depth height wallThickness cornerRadius cornerBosses pcbStandoffs ventSlots flanges panelCutouts scale origin', {part: 'base lid closed', origin: 'floor center'}, this);
       const part = options.part ?? 'base';
       const s = clamp(num(options.scale, 1), 0.05, 200);
       const w = clamp(num(options.width, 0.11 * s), 0.015 * s, 2.0 * s);
@@ -1484,6 +1491,7 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
   class HeatsinkGeometry extends BufferGeometry {
     constructor(options: HeatsinkOptions = {}) {
       super();
+      vOpt('HeatsinkGeometry', options, 'width length depth height baseThickness finCount finThickness taperRatio scale origin', {origin: 'floor center'}, this);
       const s = clamp(num(options.scale, 1), 0.05, 200);
       const w = clamp(num(options.width, 0.05 * s), 0.008 * s, 1.0 * s);
       const len = clamp(
@@ -1541,6 +1549,7 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
   class DinRailGeometry extends BufferGeometry {
     constructor(options: DinRailOptions = {}) {
       super();
+      vOpt('DinRailGeometry', options, 'profile length thickness slotted scale', {profile: 'ts35x7.5 ts35x15 ts15'}, this);
       const s = clamp(num(options.scale, 1), 0.05, 200);
       const profKind = options.profile ?? 'ts35x7.5';
       const len = clamp(num(options.length, 0.16 * s), 0.02 * s, 2.5 * s);
@@ -1639,6 +1648,7 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
   class IcPackageGeometry extends BufferGeometry {
     constructor(options: IcPackageOptions = {}) {
       super();
+      vOpt('IcPackageGeometry', options, 'preset kind pinCount pitch bodyWidth bodyLength bodyHeight scale origin', {kind: 'dip soic qfp qfn bga to220 sot23 d2pak', origin: 'board center'}, this);
       const s = clamp(num(options.scale, 1), 0.05, 200);
       const spec = jedecPackageSpec(options.preset ?? 'SOIC-8', s);
       const kind = options.kind ?? (options.preset ? spec.kind : 'soic');
@@ -1986,6 +1996,7 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
   class PinHeaderGeometry extends BufferGeometry {
     constructor(options: PinHeaderOptions = {}) {
       super();
+      vOpt('PinHeaderGeometry', options, 'gender rows cols pitch rightAngle scale', {gender: 'male female shrouded'}, this);
       const s = clamp(num(options.scale, 1), 0.05, 200);
       const gender = options.gender ?? 'male';
       const rows = clampInt(options.rows, 1, 2, gender === 'shrouded' ? 2 : 1);
@@ -2115,6 +2126,7 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
   class ConnectorGeometry extends BufferGeometry {
     constructor(options: ConnectorOptions = {}) {
       super();
+      vOpt('ConnectorGeometry', options, 'kind poles pitch scale origin', {kind: 'usb-c usb-a rj45 barrel-jack sma terminal-block hdmi microsd jst-xh', origin: 'board center'}, this);
       const s = clamp(num(options.scale, 1), 0.05, 200);
       const kind = options.kind ?? 'usb-c';
       const origin = options.origin ?? 'board';
@@ -2513,6 +2525,7 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
   class StandoffSpacerGeometry extends BufferGeometry {
     constructor(options: StandoffSpacerOptions = {}) {
       super();
+      vOpt('StandoffSpacerGeometry', options, 'shape thread length acrossFlats boreDiameter maleStudLength scale origin', {shape: 'hex round', thread: 'M2 M2.5 M3 M4 M5', origin: 'floor center'}, this);
       const s = clamp(num(options.scale, 1), 0.05, 200);
       const shape = options.shape ?? 'hex';
       const threadMap: Record<string, [number, number]> = {
@@ -2590,6 +2603,7 @@ export function installElectronicsKit(threeNs: any, reg?: any): any {
   class DiscreteComponentGeometry extends BufferGeometry {
     constructor(options: DiscreteComponentOptions = {}) {
       super();
+      vOpt('DiscreteComponentGeometry', options, 'kind package diameter height scale origin', {kind: 'smd-chip electrolytic-cap tactile-switch led-domed crystal-hc49', package: '0402 0603 0805 1206 2512', origin: 'board center'}, this);
       const s = clamp(num(options.scale, 1), 0.05, 200);
       const kind = options.kind ?? 'smd-chip';
       const origin = options.origin ?? 'board';

@@ -41,8 +41,7 @@ const wallRun = new THREE.Mesh(
       {width: 0.9, style: 'sink-base', doors: 2, sinkCutout: true},
       {width: 0.75, style: 'base', doors: 2},
     ],
-    countertop: true,
-    backsplashHeight: 0.1,
+    countertop: {backsplashHeight: 0.1},
   }),
   oakMat,
 );
@@ -78,7 +77,7 @@ pantry.userData = {
 scene.add(pantry);
 
 const sink = new THREE.Mesh(
-  new THREE.Interior.SinkGeometry({width: 0.68, depth: 0.46, bowlDepth: 0.2}),
+  new THREE.Interior.SinkGeometry({width: 0.68, depth: 0.46, height: 0.2}),
   chromeMat,
 );
 sink.name = 'N1_KitchenSink';
@@ -87,7 +86,7 @@ sink.userData = {layer: 'plumbing'};
 scene.add(sink);
 
 const faucet = new THREE.Mesh(
-  new THREE.Interior.FaucetGeometry({style: 'gooseneck', spoutHeight: 0.32}),
+  new THREE.Interior.FaucetGeometry({style: 'gooseneck', height: 0.32}),
   chromeMat,
 );
 faucet.name = 'N1_KitchenFaucet';

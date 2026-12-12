@@ -5668,7 +5668,7 @@ fn test_all_domain_kits_transcode_to_glb_usdz_and_render() {
         const copper = new THREE.MeshStandardMaterial({ name: "Copper2", color: 0xd97706, metalness: 0.8, roughness: 0.3 });
 
         const bevelGear = new THREE.Mesh(
-            new THREE.Mechanical.BevelGearGeometry({ teeth: 12, module: 0.014, coneAngleDeg: 45, radialSegments: 14 }),
+            new THREE.Mechanical.BevelGearGeometry({ teeth: 12, module: 0.014, coneAngleDeg: 45, profileSamples: 14 }),
             steel
         );
         bevelGear.name = "MiterBevelGear";
@@ -5748,7 +5748,7 @@ fn test_all_domain_kits_transcode_to_glb_usdz_and_render() {
         scene.add(pump);
 
         const orbital = new THREE.Mesh(
-            new THREE.Science.AtomicOrbitalGeometry({ orbital: "3dz2", latSegments: 12, lonSegments: 14, scale: 0.35 }),
+            new THREE.Science.AtomicOrbitalGeometry({ orbital: "3dz2", segments: 14, scale: 0.35 }),
             plaster
         );
         orbital.name = "Orbital3dz2";
@@ -7385,6 +7385,31 @@ fn test_n11_domain_fixtures_compile_and_render() {
         assert_eq!((w, h), (128, 128));
         assert_eq!(rgba.len(), 128 * 128 * 4);
     }
+}
+
+#[test]
+fn test_g1_kit_and_xr_diagnostics() {
+    let script = r#"
+        const mat = new THREE.MeshStandardMaterial({ color: 0x94a3b8 });
+        const valve = new THREE.Mesh(
+            new THREE.Industrial.ValveGeometry({ kind: 'gate', outerRadius: 0.05 }),
+            mat
+        );
+        valve.name = 'BadValve';
+        valve.userData = {
+            xr: {
+                explode: [0, 0, 0.2],
+                dimensions: [{ from: [0, 0, 0], to: [1, 0, 0] }],
+                tap: { toggle: 'rotateY' }
+            }
+        };
+        scene.add(valve);
+    "#;
+    let (_scene_opt, diags) = three_live_compiler::validate_scene_source(script, "g1_test");
+    let codes: Vec<&str> = diags.iter().map(|d| d.code.as_str()).collect();
+    assert!(codes.contains(&"TL210"), "expected TL210 unknown kit option, got: {:?}", diags);
+    assert!(codes.contains(&"TL211"), "expected TL211 invalid kit enum, got: {:?}", diags);
+    assert!(codes.contains(&"TL202"), "expected TL202 malformed xr trait, got: {:?}", diags);
 }
 
 #[test]

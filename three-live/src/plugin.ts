@@ -261,6 +261,34 @@ export interface SharedThreeLiveRegistry {
   // tslint:disable-next-line:no-any
   renderPhoto?: (viewer: any, options?: Record<string, unknown>) => Promise<Blob>;
   /**
+   * Optional kit option validator (`three-diagnostics.ts`) shared with domain kit
+   * installers so unknown option keys (`TL210`) and invalid enum values (`TL211`)
+   * emit structured diagnostics without bloating each kit bundle.
+   */
+  // tslint:disable-next-line:no-any
+  validateKitOptions?: (
+    ctorName: string,
+    options: unknown,
+    allowedKeys: readonly string[] | string,
+    enums?: Readonly<Record<string, readonly string[] | string>>,
+    target?: any,
+  ) => unknown[];
+  /**
+   * Optional `userData.xr` validator (`xr-trait-schema.ts`) used by
+   * `three-convert.ts` to emit `TL201`/`TL202` diagnostics during GLB/USDZ
+   * lowering without bundling the full trait schema into lean viewers.
+   */
+  validateXRTraits?: (
+    raw: unknown,
+    nodeName: string,
+  ) => ReadonlyArray<{
+    readonly code: string;
+    readonly severity: string;
+    readonly message: string;
+    readonly hint?: string;
+    readonly node?: string;
+  }>;
+  /**
    * Canonical `userData.xr` serializer (`xr-trait-schema.ts`). When present,
    * GLB/USDZ exports emit fully normalized spatial traits.
    */

@@ -949,6 +949,52 @@ export interface ClosetSystemOptions {
  */
 // tslint:disable-next-line:no-any
 export function installInteriorKit(threeNs: any, reg?: any): any {
+  // tslint:disable-next-line:no-any
+  const _procTexCache = new Map<string, any>();
+  let __tlVDepth = 0;
+  const _e0 = 'none push-to-open integrated-j gola-channel knob bar edge cup recessed ring';
+  const _e1 = 'slab shaker slim-shaker recessed raised-panel beveled beadboard fluted louvered glass j-pull gola';
+  const _e2 = 'none left right both';
+  const _e3 = 'frameless face-frame';
+  const _e4 = 'full partial inset beaded-inset';
+  const _e5 = 'round square t-knob';
+  const _e6 = 'base upper tall island bridge sink-base appliance-tall corner-blind corner-diagonal corner-l floating open-shelf';
+  const _e7 = 'toe-kick none plinth legs tapered-legs';
+  const _e8 = 'auto top middle bottom';
+  const _e9 = 'plain shaker fluted beadboard';
+  const _e10 = 'floor floating legs console';
+  const _e11 = 'undermount vessel drop-in integrated-trough';
+  const _e12 = 'rect oval round trough';
+  const _e13 = 'alcove corner walkin neo-angle tub-shower';
+  const _e14 = 'hinged pivot sliding bypass-double bifold none';
+  const _e15 = 'frameless semi-frameless framed grid-mullion';
+  const _e16 = 'linear-center linear-wall point-center';
+  const _e17 = 'two-piece one-piece tankless concealed flushometer';
+  const _e18 = 'skirted standard square-modern';
+  const _e19 = 'elongated round d-shape';
+  const _e20 = 'lever-left lever-right top-dual-button wall-plate-rect wall-plate-round sensor none';
+  const _e21 = 'recessed linear-pendant pendant vanity-bar sconce under-cabinet-strip track flush-mount';
+  const _e22 = 'globe dome cylinder cone ring';
+  const _e23 = 'horizontal vertical';
+  // tslint:disable-next-line:no-any
+  const vOpt = (ctor: string, o: unknown, keys: string, enums?: Record<string, string>, target?: any) => {
+    if (__tlVDepth === 0) return reg?.validateKitOptions?.(ctor, o, keys, enums, target);
+    return undefined;
+  };
+  // tslint:disable-next-line:no-any
+  const vGrp = <T>(ctor: string, o: unknown, keys: string, enums: Record<string, string> | undefined, build: () => T): T => {
+    const d = vOpt(ctor, o, keys, enums);
+    __tlVDepth++;
+    try {
+      const out = build();
+      if (Array.isArray(d) && d.length > 0 && out && typeof out === 'object') {
+        try { Object.defineProperty(out, '__tlKitDiags', { value: d, enumerable: false, configurable: true, writable: true }); } catch {}
+      }
+      return out;
+    } finally {
+      __tlVDepth--;
+    }
+  };
   const MAX_MODS = 24;
   const MAX_FRONTS = 16;
   const MAX_CUTS = 32;
@@ -2219,29 +2265,107 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       totalIdx += p.buf.idx.length;
     }
     const vCount = totalPos / 3;
-    const pos = new Float32Array(totalPos);
-    const nrm = new Float32Array(totalPos);
-    const uv = new Float32Array(totalUv);
-    const idxArr = vCount > 65535 ? new Uint32Array(totalIdx) : new Uint16Array(totalIdx);
+    const useU32 = vCount > 65535;
+    const gObj = globalThis as Record<string, unknown>;
+    const nativeF32 = gObj['__three_live_native_f32_array__'] as
+      | ((src: number[]) => Float32Array)
+      | undefined;
+    const nativeIdx = gObj['__three_live_native_index_array__'] as
+      | ((src: number[], useU32: boolean) => Uint16Array | Uint32Array)
+      | undefined;
     const groups: Array<{start: number; count: number; mat: number}> = [];
-    let pOff = 0,
-      uOff = 0,
-      iOff = 0;
-    for (let si = 0; si < slotOrder.length; si++) {
-      const list = bySlot.get(slotOrder[si])!;
-      const start = iOff;
-      for (const b of list) {
-        const base = pOff / 3;
-        pos.set(b.pos, pOff);
-        nrm.set(b.nrm, pOff);
-        uv.set(b.uv, uOff);
-        pOff += b.pos.length;
-        uOff += b.uv.length;
-        const bi = b.idx;
-        for (let k = 0; k < bi.length; k++) idxArr[iOff++] = bi[k] + base;
+    let pos: Float32Array;
+    let nrm: Float32Array;
+    let uv: Float32Array;
+    let idxArr: Uint16Array | Uint32Array;
+    let minX = Infinity,
+      minY = Infinity,
+      minZ = Infinity;
+    let maxX = -Infinity,
+      maxY = -Infinity,
+      maxZ = -Infinity;
+    if (nativeF32 && nativeIdx) {
+      const flatPos = new Array<number>(totalPos);
+      const flatNrm = new Array<number>(totalPos);
+      const flatUv = new Array<number>(totalUv);
+      const flatIdx = new Array<number>(totalIdx);
+      let pOff = 0,
+        uOff = 0,
+        iOff = 0;
+      for (let si = 0; si < slotOrder.length; si++) {
+        const list = bySlot.get(slotOrder[si])!;
+        const start = iOff;
+        for (let li = 0; li < list.length; li++) {
+          const b = list[li];
+          const base = pOff / 3;
+          const bp = b.pos;
+          const bn = b.nrm;
+          const bu = b.uv;
+          const bi = b.idx;
+          for (let k = 0; k < bp.length; k += 3) {
+            const x = bp[k],
+              y = bp[k + 1],
+              z = bp[k + 2];
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (z < minZ) minZ = z;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+            if (z > maxZ) maxZ = z;
+            flatPos[pOff] = x;
+            flatPos[pOff + 1] = y;
+            flatPos[pOff + 2] = z;
+            flatNrm[pOff] = bn[k];
+            flatNrm[pOff + 1] = bn[k + 1];
+            flatNrm[pOff + 2] = bn[k + 2];
+            pOff += 3;
+          }
+          for (let k = 0; k < bu.length; k++) flatUv[uOff++] = bu[k];
+          for (let k = 0; k < bi.length; k++) flatIdx[iOff++] = bi[k] + base;
+        }
+        const count = iOff - start;
+        if (count > 0) groups.push({start, count, mat: si});
       }
-      const count = iOff - start;
-      if (count > 0) groups.push({start, count, mat: si});
+      pos = nativeF32(flatPos);
+      nrm = nativeF32(flatNrm);
+      uv = nativeF32(flatUv);
+      idxArr = nativeIdx(flatIdx, useU32);
+    } else {
+      pos = new Float32Array(totalPos);
+      nrm = new Float32Array(totalPos);
+      uv = new Float32Array(totalUv);
+      idxArr = useU32 ? new Uint32Array(totalIdx) : new Uint16Array(totalIdx);
+      let pOff = 0,
+        uOff = 0,
+        iOff = 0;
+      for (let si = 0; si < slotOrder.length; si++) {
+        const list = bySlot.get(slotOrder[si])!;
+        const start = iOff;
+        for (const b of list) {
+          const base = pOff / 3;
+          pos.set(b.pos, pOff);
+          nrm.set(b.nrm, pOff);
+          uv.set(b.uv, uOff);
+          const bp = b.pos;
+          for (let k = 0; k < bp.length; k += 3) {
+            const x = bp[k],
+              y = bp[k + 1],
+              z = bp[k + 2];
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (z < minZ) minZ = z;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+            if (z > maxZ) maxZ = z;
+          }
+          pOff += bp.length;
+          uOff += b.uv.length;
+          const bi = b.idx;
+          for (let k = 0; k < bi.length; k++) idxArr[iOff++] = bi[k] + base;
+        }
+        const count = iOff - start;
+        if (count > 0) groups.push({start, count, mat: si});
+      }
     }
     inst.setAttribute('position', new BufferAttributeCtor(pos, 3));
     inst.setAttribute('normal', new BufferAttributeCtor(nrm, 3));
@@ -2254,8 +2378,24 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       materialSlots: slotOrder,
       materialSlotIndices: slotIndices,
     });
-    inst.computeBoundingBox?.();
-    inst.computeBoundingSphere?.();
+    if (Number.isFinite(minX) && threeNs.Vector3 && threeNs.Box3) {
+      inst.boundingBox = new threeNs.Box3(
+        new threeNs.Vector3(minX, minY, minZ),
+        new threeNs.Vector3(maxX, maxY, maxZ),
+      );
+      if (threeNs.Sphere) {
+        const cx = (minX + maxX) * 0.5;
+        const cy = (minY + maxY) * 0.5;
+        const cz = (minZ + maxZ) * 0.5;
+        inst.boundingSphere = new threeNs.Sphere(
+          new threeNs.Vector3(cx, cy, cz),
+          Math.hypot(maxX - cx, maxY - cy, maxZ - cz),
+        );
+      }
+    } else {
+      inst.computeBoundingBox?.();
+      inst.computeBoundingSphere?.();
+    }
     return inst;
   }
 
@@ -4201,6 +4341,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class CabinetGeometry extends BufferGeometryBase {
     constructor(opts: CabinetOptions = {}) {
       super();
+      vOpt('CabinetGeometry', opts, 'type width height depth toeKickHeight toeKickDepth mountClearance construction overlay reveal baseStyle legHeight legInset doorStyle stilesWidth recessDepth fluteWidth fluteDepth mullions fronts drawers doors hardware doorHardware drawerHardware knobShape barProfile hardwareLength hardwarePosition apronCutoutHeight blindSide blindWidth armWidthX armWidthZ endPanels crownMolding lightRail backFronts backPanelStyle interiorShelves countertop', {type: _e6, construction: _e3, overlay: _e4, baseStyle: _e7, doorStyle: _e1, hardware: _e0, doorHardware: _e0, drawerHardware: _e0, knobShape: _e5, barProfile: 'round square', hardwarePosition: _e8, blindSide: 'left right', endPanels: _e2, backPanelStyle: _e9}, this);
       const w = num(opts.width, 0.60, 0.15, 2.4);
       const parts: TaggedPart[] = [];
       emitCabinetModule(parts, -w * 0.5, w * 0.5, 0, opts, false);
@@ -4364,6 +4505,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class CabinetRunGeometry extends BufferGeometryBase {
     constructor(opts: CabinetRunOptions = {}) {
       super();
+      vOpt('CabinetRunGeometry', opts, 'name modules legs type height depth toeKickHeight toeKickDepth construction overlay baseStyle doorStyle stilesWidth hardware doorHardware drawerHardware knobShape barProfile hardwareLength hardwarePosition endPanels crownMolding lightRail countertop align duration linkedDoors', {type: _e6, construction: _e3, overlay: _e4, baseStyle: _e7, doorStyle: _e1, hardware: _e0, doorHardware: _e0, drawerHardware: _e0, knobShape: _e5, barProfile: 'round square', hardwarePosition: _e8, endPanels: _e2, align: 'center left'}, this);
       const rawMods: readonly CabinetRunModuleSpec[] =
         Array.isArray(opts.modules) && opts.modules.length > 0
           ? opts.modules.slice(0, MAX_MODS)
@@ -4420,6 +4562,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class CountertopGeometry extends BufferGeometryBase {
     constructor(opts: CountertopGeometryOptions = {}) {
       super();
+      vOpt('CountertopGeometry', opts, 'thickness frontOverhang sideOverhang backOverhang backsplashHeight backsplashThickness sideSplash separateBacksplash edgeProfile waterfall waterfallHeight cutouts width depth baseHeight', {sideSplash: _e2, edgeProfile: 'square eased beveled bullnose half-bullnose ogee mitered-apron', waterfall: _e2}, this);
       const w = num(opts.width, 2.4, 0.2, 8.0);
       const d = num(opts.depth, 0.65, 0.2, 2.4);
       const baseH = opts.waterfall && opts.waterfall !== 'none' ? num(opts.baseHeight, 0.876, 0.2, 1.4) : 0;
@@ -4737,6 +4880,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class VanityGeometry extends BufferGeometryBase {
     constructor(opts: VanityOptions = {}) {
       super();
+      vOpt('VanityGeometry', opts, 'width height depth mounting mountClearance toeKickHeight legHeight basins basinStyle basinShape basinWidth basinDepth basinHeight doorStyle stilesWidth hardware doorHardware drawerHardware knobShape barProfile hardwareLength construction overlay endPanels fronts countertop backsplashHeight faucet mirror', {mounting: _e10, basinStyle: _e11, basinShape: _e12, doorStyle: _e1, hardware: _e0, doorHardware: _e0, drawerHardware: _e0, knobShape: _e5, barProfile: 'round square', construction: _e3, overlay: _e4, endPanels: _e2}, this);
       const basins = intNum(opts.basins, (opts.width ?? 1.22) >= 1.45 ? 2 : 1, 1, 2) as 1 | 2;
       const w = num(opts.width, basins === 2 ? 1.52 : 0.91, 0.45, 2.6);
       const h = num(opts.height, 0.86, 0.65, 1.05);
@@ -5413,6 +5557,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class ShowerEnclosureGeometry extends BufferGeometryBase {
     constructor(opts: ShowerEnclosureOptions = {}) {
       super();
+      vOpt('ShowerEnclosureGeometry', opts, 'width depth height curbHeight curbWidth glassThickness layout doorType frameStyle gridCols gridRows drainStyle doorOpenAngle niche niches bench fixtureWall includeFixtures fixtures tubHeight', {layout: _e13, doorType: _e14, frameStyle: _e15, drainStyle: _e16, fixtureWall: 'left right back'}, this);
       const parts: TaggedPart[] = [];
       emitShowerStaticAndDoor(parts, null, opts);
       finishGeom(this, parts);
@@ -5463,6 +5608,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class TubGeometry extends BufferGeometryBase {
     constructor(opts: TubOptions = {}) {
       super();
+      vOpt('TubGeometry', opts, 'style length width height rimWidth wallThickness drainEnd overflow apronStyle filler segments', {style: 'freestanding freestanding-oval freestanding-rect freestanding-slipper alcove drop-in undermount corner clawfoot japanese-soaking', drainEnd: 'left right center', apronStyle: 'flat fluted', filler: 'floor-mount deck-mount wall-mount'}, this);
       const rawStyle = opts.style ?? 'alcove';
       const style: Exclude<TubStyle, 'freestanding'> =
         rawStyle === 'freestanding' ? 'freestanding-oval' : rawStyle;
@@ -5986,6 +6132,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class ToiletGeometry extends BufferGeometryBase {
     constructor(opts: ToiletOptions = {}) {
       super();
+      vOpt('ToiletGeometry', opts, 'mount tank style bowlShape flush comfortHeight roughIn width depth seatHeight floorClearance tankHeight tankDepth lidAngleDeg plateHeight plateWidth plateHeightDim segments', {mount: 'floor wall-hung', tank: _e17, style: _e18, bowlShape: _e19, flush: _e20}, this);
       const parts: TaggedPart[] = [];
       const meta = emitToiletParts(parts, null, opts);
       finishGeom(this, parts);
@@ -6009,6 +6156,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class BathAccessoryGeometry extends BufferGeometryBase {
     constructor(opts: BathAccessoryOptions = {}) {
       super();
+      vOpt('BathAccessoryGeometry', opts, 'type profile width height projection bars shelfSlot segments', {type: 'towel-bar heated-towel-rail towel-ring tp-holder robe-hook grab-bar floating-shelf', profile: 'round square', shelfSlot: 'glass wood metal'}, this);
       const type: BathAccessoryType = opts.type ?? 'towel-bar';
       const profile = opts.profile ?? 'round';
       const segs = intNum(opts.segments, 14, 8, MAX_SEGS);
@@ -6181,6 +6329,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class SinkGeometry extends BufferGeometryBase {
     constructor(opts: SinkOptions = {}) {
       super();
+      vOpt('SinkGeometry', opts, 'category style shape width depth height cornerRadius rimWidth wallThickness bowls bowlSplit dividerHeight apronStyle drainboardSide cuttingBoard dryingRack faucetDeck faucetHoles drainPosition overflow exposedTrap pedestalHeight segments', {category: 'kitchen bathroom utility', style: 'undermount drop-in top-mount apron-front farmhouse workstation drainboard integrated vessel pedestal wall-hung console semi-recessed', shape: 'rect oval round d-shape trough', dividerHeight: 'full low', apronStyle: 'flat curved fluted', drainboardSide: 'left right', drainPosition: 'center rear rear-left rear-right'}, this);
       const parts: TaggedPart[] = [];
       const style = opts.style ?? 'undermount';
       const h = num(opts.height, style === 'vessel' ? 0.14 : 0.22, 0.08, 0.45);
@@ -6207,6 +6356,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class FaucetGeometry extends BufferGeometryBase {
     constructor(opts: FaucetOptions = {}) {
       super();
+      vOpt('FaucetGeometry', opts, 'style spoutProfile height reach handles handleStyle handlePosition escutcheon spread baseRadius spoutRadius foldAngle soapDispenser sideSprayer airGap handShower segments', {style: 'gooseneck pull-down pull-out commercial-spring bridge pot-filler bar-prep low-arc centerset widespread vessel-tall wall-mount floor-tub-filler deck-tub-filler', spoutProfile: 'round square flat-waterfall', handleStyle: 'lever pin-lever cross knob knurled-cylinder joystick', handlePosition: 'right left top front', escutcheon: 'none single-plate rosettes'}, this);
       const parts: TaggedPart[] = [];
       emitFaucetParts(parts, 0, 0, 0, opts);
       finishGeom(this, parts);
@@ -6281,6 +6431,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class FinishZoneGeometry extends BufferGeometryBase {
     constructor(opts: FinishZoneOptions = {}) {
       super();
+      vOpt('FinishZoneGeometry', opts, 'width height depth thickness wallOffset plane pattern slatWidth slatGap slatDepth panels tileWidth tileHeight cutouts capTrim trimSides', {plane: 'wall floor', pattern: 'flat slat-wall board-and-batten wainscoting picture-frame beadboard'}, this);
       const plane = opts.plane ?? 'wall';
       const pattern: FinishZonePattern = opts.pattern ?? 'flat';
       const w = num(opts.width, 2.4, 0.1, 20);
@@ -6445,6 +6596,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class ApplianceGeometry extends BufferGeometryBase {
     constructor(opts: ApplianceOptions = {}) {
       super();
+      vOpt('ApplianceGeometry', opts, 'type style width height depth counterDepth waterDispenser fuel ovens burners backguard chimneyHeight controls stacked pedestal shelves doorStyle hardware', {type: 'refrigerator wine-cooler range cooktop wall-oven microwave range-hood dishwasher washer dryer', fuel: 'induction gas radiant', controls: 'top-hidden front', doorStyle: _e1, hardware: _e0}, this);
       const type: ApplianceType = opts.type ?? 'refrigerator';
       const sep = 0.0005;
       const parts: TaggedPart[] = [];
@@ -6949,6 +7101,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class LightFixtureGeometry extends BufferGeometryBase {
     constructor(opts: LightFixtureOptions = {}) {
       super();
+      vOpt('LightFixtureGeometry', opts, 'type style shade shape trimless orientation width height depth diameter dropLength heads segments', {type: _e21, shade: _e22, shape: 'round square', orientation: _e23}, this);
       const parts: TaggedPart[] = [];
       const meta = emitLightFixtureParts(parts, opts);
       finishGeom(this, parts);
@@ -6968,6 +7121,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class FireplaceGeometry extends BufferGeometryBase {
     constructor(opts: FireplaceOptions = {}) {
       super();
+      vOpt('FireplaceGeometry', opts, 'style width height depth openingWidth openingHeight hearthDepth hearthHeight mantel embers', {style: 'linear-recessed corner-2sided peninsula-3sided traditional-mantel'}, this);
       const style: FireplaceStyle = opts.style ?? 'linear-recessed';
       const w = num(opts.width, style === 'traditional-mantel' ? 1.55 : 1.90, 0.80, 4.0);
       const h = num(opts.height, style === 'traditional-mantel' ? 1.32 : 1.20, 0.60, 3.2);
@@ -7058,6 +7212,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class ClosetSystemGeometry extends BufferGeometryBase {
     constructor(opts: ClosetSystemOptions = {}) {
       super();
+      vOpt('ClosetSystemGeometry', opts, 'width height depth columns doorStyle hardware backing', {doorStyle: _e1, hardware: _e0}, this);
       const h = num(opts.height, 2.20, 1.20, 3.0);
       const d = num(opts.depth, 0.58, 0.32, 0.85);
       const pt = 0.019;
@@ -7509,23 +7664,35 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       if (p.repeat !== undefined) pOpts.repeat = [p.repeat[0], p.repeat[1]];
       if (p.buttJoints !== undefined) pOpts.buttJoints = p.buttJoints;
       try {
-        const maps = pt.create(p.preset, pOpts);
-        if (maps && typeof maps === 'object') {
-          if (p.rotation) {
-            const clones = new Map<unknown, unknown>();
-            for (const mk of ['map', 'normalMap', 'roughnessMap', 'metalnessMap']) {
-              const t = maps[mk];
-              if (!t) continue;
-              let c = clones.get(t);
-              if (!c) {
-                c = typeof t.clone === 'function' ? t.clone() : t;
-                // tslint:disable-next-line:no-any
-                (c as any).rotation = p.rotation;
-                clones.set(t, c);
+        const cacheKey = `${p.preset}|${pOpts.color}|${pOpts.color2 ?? ''}|${pOpts.roughness}|${pOpts.scale}|${pOpts.size}|${pOpts.normalStrength}|${pOpts.seed}|${p.repeat ? p.repeat.join(',') : ''}|${p.buttJoints ? 1 : 0}|${p.rotation ?? 0}`;
+        // tslint:disable-next-line:no-any
+        let maps: any = _procTexCache.get(cacheKey);
+        if (!maps) {
+          maps = pt.create(p.preset, pOpts);
+          if (maps && typeof maps === 'object') {
+            if (p.rotation) {
+              const clones = new Map<unknown, unknown>();
+              for (const mk of ['map', 'normalMap', 'roughnessMap', 'metalnessMap']) {
+                const t = maps[mk];
+                if (!t) continue;
+                let c = clones.get(t);
+                if (!c) {
+                  c = typeof t.clone === 'function' ? t.clone() : t;
+                  // tslint:disable-next-line:no-any
+                  (c as any).rotation = p.rotation;
+                  clones.set(t, c);
+                }
+                maps[mk] = c;
               }
-              maps[mk] = c;
             }
+            if (_procTexCache.size >= 64) {
+              const firstKey = _procTexCache.keys().next().value;
+              if (firstKey !== undefined) _procTexCache.delete(firstKey);
+            }
+            _procTexCache.set(cacheKey, maps);
           }
+        }
+        if (maps && typeof maps === 'object') {
           if (maps.map) {
             baseParams.map = maps.map;
             baseParams.color = 0xffffff;
@@ -7630,6 +7797,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     materialSpec?: unknown,
     // tslint:disable-next-line:no-any THREE.Group from the host namespace.
   ): any {
+    return vGrp('createCabinetGroup', options, 'type width height depth toeKickHeight toeKickDepth mountClearance construction overlay reveal baseStyle legHeight legInset doorStyle stilesWidth recessDepth fluteWidth fluteDepth mullions fronts drawers doors hardware doorHardware drawerHardware knobShape barProfile hardwareLength hardwarePosition apronCutoutHeight blindSide blindWidth armWidthX armWidthZ endPanels crownMolding lightRail backFronts backPanelStyle interiorShelves countertop name duration drawerExtension doorOpenAngleDeg hinge linkedDoors carcassMaterial frontMaterial', {type: _e6, construction: _e3, overlay: _e4, baseStyle: _e7, doorStyle: _e1, hardware: _e0, doorHardware: _e0, drawerHardware: _e0, knobShape: _e5, barProfile: 'round square', hardwarePosition: _e8, blindSide: 'left right', endPanels: _e2, backPanelStyle: _e9, hinge: 'left right'}, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -8050,6 +8218,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     root.add(partsToMesh(carcassParts, `${name}_carcass`, carcassMat));
     root.userData.cabinet = {fronts: frontMeta, width: w, height: h, depth: d};
     return root;
+  });
   }
 
   // --- 11. Interactive Cabinet Run Rig (`createCabinetRunGroup`) ---
@@ -8059,6 +8228,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     materialSpec?: unknown,
     // tslint:disable-next-line:no-any
   ): any {
+    return vGrp('createCabinetRunGroup', options, 'name modules legs type height depth toeKickHeight toeKickDepth construction overlay baseStyle doorStyle stilesWidth hardware doorHardware drawerHardware knobShape barProfile hardwareLength hardwarePosition endPanels crownMolding lightRail countertop align duration linkedDoors', {type: _e6, construction: _e3, overlay: _e4, baseStyle: _e7, doorStyle: _e1, hardware: _e0, doorHardware: _e0, drawerHardware: _e0, knobShape: _e5, barProfile: 'round square', hardwarePosition: _e8, endPanels: _e2, align: 'center left'}, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -8199,6 +8369,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }
     root.userData.cabinetRun = {totalWidth: totalW, height: maxTop, depth: maxDepth};
     return root;
+  });
   }
 
   // --- 12. Interactive Toilet Rig (`createToiletGroup`) ---
@@ -8208,6 +8379,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     materialSpec?: unknown,
     // tslint:disable-next-line:no-any
   ): any {
+    return vGrp('createToiletGroup', options, 'mount tank style bowlShape flush comfortHeight roughIn width depth seatHeight floorClearance tankHeight tankDepth lidAngleDeg plateHeight plateWidth plateHeightDim segments name duration lidOpenAngleDeg', {mount: 'floor wall-hung', tank: _e17, style: _e18, bowlShape: _e19, flush: _e20}, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -8271,6 +8443,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       lidOpenAngleDeg: openDeg,
     };
     return root;
+  });
   }
 
   // --- 13. Interactive Vanity Rig (`createVanityGroup`) ---
@@ -8280,6 +8453,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     materialSpec?: unknown,
     // tslint:disable-next-line:no-any
   ): any {
+    return vGrp('createVanityGroup', options, 'width height depth mounting mountClearance toeKickHeight legHeight basins basinStyle basinShape basinWidth basinDepth basinHeight doorStyle stilesWidth hardware doorHardware drawerHardware knobShape barProfile hardwareLength construction overlay endPanels fronts countertop backsplashHeight faucet mirror name duration drawerExtension doorOpenAngleDeg linkedDoors', {mounting: _e10, basinStyle: _e11, basinShape: _e12, doorStyle: _e1, hardware: _e0, doorHardware: _e0, drawerHardware: _e0, knobShape: _e5, barProfile: 'round square', construction: _e3, overlay: _e4, endPanels: _e2}, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -8452,6 +8626,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }
     root.userData.vanity = {width: w, height: h, depth: d, basins, medicineCabinetDoors: medCabDoors};
     return root;
+  });
   }
 
   // --- 14. Interactive Shower Enclosure Rig (`createShowerGroup`) ---
@@ -8461,6 +8636,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     materialSpec?: unknown,
     // tslint:disable-next-line:no-any
   ): any {
+    return vGrp('createShowerGroup', options, 'width depth height curbHeight curbWidth glassThickness layout doorType frameStyle gridCols gridRows drainStyle doorOpenAngle niche niches bench fixtureWall includeFixtures fixtures tubHeight name duration doorOpenAngleDeg', {layout: _e13, doorType: _e14, frameStyle: _e15, drainStyle: _e16, fixtureWall: 'left right back'}, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -8539,6 +8715,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       doorName: doorParts.length > 0 && meta.doorKind !== 'none' ? `${sName}_door` : null,
     };
     return root;
+  });
   }
 
   // --- 15. Architectural Light Fixture Rig (`createLightFixtureGroup`) ---
@@ -8548,6 +8725,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     materialSpec?: unknown,
     // tslint:disable-next-line:no-any
   ): any {
+    return vGrp('createLightFixtureGroup', options, 'type style shade shape trimless orientation width height depth diameter dropLength heads segments name light', {type: _e21, shade: _e22, shape: 'round square', orientation: _e23}, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -8615,6 +8793,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       hasLight: attachedLight,
     };
     return root;
+  });
   }
 
   const Interior = {

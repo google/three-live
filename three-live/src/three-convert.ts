@@ -405,7 +405,14 @@ export {compileInteractivityGraph};
 
 /** Options controlling animation baking during GLB / USDZ serialization. */
 export interface LoweringDiagnostic {
-  readonly code: 'TL112' | 'TL113' | 'TL114';
+  readonly code:
+    | 'TL112'
+    | 'TL113'
+    | 'TL114'
+    | 'TL201'
+    | 'TL202'
+    | 'TL210'
+    | 'TL211';
   readonly severity: 'warning';
   readonly message: string;
   readonly hint?: string;
@@ -471,7 +478,7 @@ export function auditSceneForLowering(scene: any): LoweringDiagnostic[] {
   if (!scene || typeof scene !== 'object') return out;
   const seenKeys = new Set<string>();
   const push = (d: LoweringDiagnostic) => {
-    const k = `${d.code}|${d.symbol ?? ''}|${d.nodeName ?? ''}`;
+    const k = `${d.code}|${d.symbol ?? d.message}|${d.nodeName ?? ''}`;
     if (seenKeys.has(k) || out.length >= 64) return;
     seenKeys.add(k);
     out.push(d);
@@ -583,6 +590,80 @@ export function auditSceneForLowering(scene: any): LoweringDiagnostic[] {
             nodeName,
             message: `CanvasTexture on '${slot}'${nodeName ? ` of '${nodeName}'` : ''} has no rasterized pixel buffer or data URI in headless mode.`,
             hint: 'Use THREE.DataTexture or THREE.ProceduralTextures for deterministic headless textures.',
+          });
+        }
+      }
+    }
+
+    // Surface per-node / per-geometry kit option diagnostics (`TL210`/`TL211`)
+    // attached at construction time without leaking across separate scenes.
+    const kitDiagsSources = [obj.__tlKitDiags, obj.geometry?.__tlKitDiags];
+    for (const src of kitDiagsSources) {
+      if (!Array.isArray(src)) continue;
+      for (const kd of src) {
+        if (kd && (kd.code === 'TL210' || kd.code === 'TL211')) {
+          push({
+            code: kd.code,
+            severity: 'warning',
+            symbol: kd.symbol,
+            nodeName,
+            message: kd.message,
+            hint: kd.hint,
+          });
+        }
+      }
+    }
+
+    // Surface malformed `userData.xr` diagnostics (`TL202` array/tap shapes and,
+    // when the full schema validator is registered, warning-level `TL201` keys).
+    const rawXr = obj.userData?.xr;
+    if (rawXr && typeof rawXr === 'object') {
+      const label = nodeName || 'node';
+      const validateXr = getSharedRegistry().validateXRTraits;
+      if (typeof validateXr === 'function') {
+        for (const xd of validateXr(rawXr, label)) {
+          if (
+            xd.severity !== 'info' &&
+            (xd.code === 'TL201' || xd.code === 'TL202')
+          ) {
+            push({
+              code: xd.code,
+              severity: 'warning',
+              nodeName: xd.node ?? nodeName,
+              message: xd.message,
+              hint: xd.hint,
+            });
+          }
+        }
+      } else {
+        if (rawXr.tap !== undefined) {
+          push({
+            code: 'TL202',
+            severity: 'warning',
+            symbol: 'xr.tap',
+            nodeName,
+            message: `userData.xr.tap on node '${label}' is not a supported trait.`,
+            hint: "Use node.userData.interactivity = { onSelect: [{ action: 'toggleTransform', ... }] } instead of userData.xr.tap.",
+          });
+        }
+        if (Array.isArray(rawXr.explode)) {
+          push({
+            code: 'TL202',
+            severity: 'warning',
+            symbol: 'xr.explode',
+            nodeName,
+            message: `userData.xr.explode on node '${label}' must be an object, not an array.`,
+            hint: 'Use explode: { offset: [x, y, z] } or explode: { direction: [x, y, z], distance } instead of an array.',
+          });
+        }
+        if (Array.isArray(rawXr.dimensions)) {
+          push({
+            code: 'TL202',
+            severity: 'warning',
+            symbol: 'xr.dimensions',
+            nodeName,
+            message: `userData.xr.dimensions on node '${label}' must be an object, not an array.`,
+            hint: "Use dimensions: { unit: 'mm', points: [{ from: [x, y, z], to: [x, y, z], label }] } instead of an array.",
           });
         }
       }

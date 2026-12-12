@@ -435,6 +435,11 @@ export interface AngleArcOptions {
  */
 // tslint:disable-next-line:no-any Heterogeneous host/worker THREE and registry objects.
 export function installScienceKit(threeNs: any, reg?: any): any {
+  const _e0 = '~viridis plasma turbo coolwarm plddt spectrum';
+  // tslint:disable-next-line:no-any
+  const vOpt = (ctor: string, o: unknown, keys: string, enums?: Record<string, string>, target?: any) => {
+    reg?.validateKitOptions?.(ctor, o, keys, enums, target);
+  };
   if (!threeNs || !threeNs.BufferGeometry || !threeNs.BufferAttribute) {
     return null;
   }
@@ -1452,6 +1457,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class MoleculeGeometry extends BufferGeometry {
     constructor(options: MoleculeOptions = {}) {
       super();
+      vOpt('MoleculeGeometry', options, 'preset atoms bonds style scale atomScale bondRadius sphereSegments vertexColors', {preset: 'water methane ammonia co2 ethene benzene ethanol cyclohexane caffeine', style: 'ball-and-stick space-filling licorice'}, this);
       const style = options.style ?? 'ball-and-stick';
       const scale = clamp(num(options.scale, 0.22), 0.02, 5.0);
       const atomScale = clamp(
@@ -1620,6 +1626,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class CrystalLatticeGeometry extends BufferGeometry {
     constructor(options: CrystalLatticeOptions = {}) {
       super();
+      vOpt('CrystalLatticeGeometry', options, 'lattice cells latticeConstant vectors basis vacancies millerPlanes atomRadius bondRadius includeBonds showUnitCell sphereSegments origin', {lattice: 'sc bcc fcc hcp diamond nacl graphene perovskite', origin: 'center corner'}, this);
       const lattice = options.lattice ?? 'fcc';
       const rawCells = options.cells;
       const nx = clampInt(
@@ -2436,6 +2443,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class SurfacePlotGeometry extends BufferGeometry {
     constructor(options: SurfacePlotOptions = {}) {
       super();
+      vOpt('SurfacePlotGeometry', options, 'preset fn xRange zRange width depth heightScale segmentsX segmentsZ solid thickness colormap colorFn vertexColors', {preset: 'sinc saddle gaussian ripple monkey-saddle', colormap: _e0}, this);
       const preset = options.preset ?? 'sinc';
       const segX = clampInt(options.segmentsX, 4, MAX_GRID, 40);
       const segZ = clampInt(options.segmentsZ, 4, MAX_GRID, 40);
@@ -2785,6 +2793,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class ParametricSurfaceGeometry extends BufferGeometry {
     constructor(options: ParametricSurfaceOptions = {}) {
       super();
+      vOpt('ParametricSurfaceGeometry', options, 'kind radius tubeRadius p q l m amplitude twists uSegments vSegments', {kind: 'torus-knot dupin-cyclide spherical-harmonic twisted-torus'}, this);
       const kind = options.kind ?? 'torus-knot';
       const R = clamp(num(options.radius, 0.7), 0.1, 15);
       const rTube = clamp(
@@ -3019,6 +3028,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class VectorFieldGeometry extends BufferGeometry {
     constructor(options: VectorFieldOptions = {}) {
       super();
+      vOpt('VectorFieldGeometry', options, 'preset fn grid span arrowScale shaftRadius', {preset: 'dipole vortex saddle radial helical'}, this);
       const preset = options.preset ?? 'dipole';
       const rawG = options.grid;
       let gx = clampInt(Array.isArray(rawG) ? rawG[0] : rawG, 1, 12, 5);
@@ -3135,6 +3145,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class Axes3DGeometry extends BufferGeometry {
     constructor(options: Axes3DOptions = {}) {
       super();
+      vOpt('Axes3DGeometry', options, 'length shaftRadius headRadius headLength symmetric ticks', undefined, this);
       const len = clamp(num(options.length, 1.2), 0.15, 20);
       const shaftR = clamp(
         num(options.shaftRadius, len * 0.022),
@@ -3241,6 +3252,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class DoubleHelixGeometry extends BufferGeometry {
     constructor(options: DoubleHelixOptions = {}) {
       super();
+      vOpt('DoubleHelixGeometry', options, 'turns basePairsPerTurn radius pitch backboneRadius rungRadius radialSegments origin', {origin: 'center floor'}, this);
       const turns = clamp(num(options.turns, 2.0), 0.25, 16);
       const bpPerTurn = clamp(num(options.basePairsPerTurn, 10.5), 4, 24);
       const radius = clamp(num(options.radius, 0.35), 0.05, 5);
@@ -3351,6 +3363,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class AtomicOrbitalGeometry extends BufferGeometry {
     constructor(options: AtomicOrbitalOptions = {}) {
       super();
+      vOpt('AtomicOrbitalGeometry', options, 'orbital scale segments vertexColors', {orbital: '1s 2px 2py 2pz 3dz2 3dx2-y2 3dxz'}, this);
       const orbital: AtomicOrbitalKind = options.orbital ?? '2pz';
       const scale = clamp(num(options.scale, 0.8), 0.08, 12);
       const segs = clampInt(options.segments, 12, 64, 28);
@@ -3447,6 +3460,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class OpticalElementGeometry extends BufferGeometry {
     constructor(options: OpticalElementOptions = {}) {
       super();
+      vOpt('OpticalElementGeometry', options, 'kind diameter thickness curvatureRadius1 curvatureRadius2 length radialSegments', {kind: 'biconvex planoconvex biconcave planoconcave meniscus prism-equilateral prism-right-angle'}, this);
       const kind: OpticalElementKind = options.kind ?? 'biconvex';
       const dia = clamp(num(options.diameter, 0.5), 0.02, 10);
       const rAp = dia * 0.5;
@@ -4092,6 +4106,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class RibbonGeometry extends BufferGeometry {
     constructor(options: RibbonOptions = {}) {
       super();
+      vOpt('RibbonGeometry', options, 'points kinds spans normals faceCenter closed coilRadius helixWidth helixThickness sheetWidth sheetThickness arrowHeadWidth arrowHeadFraction subdivisions profileSegments colorScheme colormap scalars domain scale', {colorScheme: 'spectrum secondary plddt viridis plasma turbo coolwarm', colormap: _e0}, this);
       const s = clamp(num(options.scale, 1), 0.05, 50);
       const closedReq = options.closed === true;
 
@@ -5042,6 +5057,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class IsoSurfaceGeometry extends BufferGeometry {
     constructor(options: IsoSurfaceOptions = {}) {
       super();
+      vOpt('IsoSurfaceGeometry', options, 'preset field isoLevel bounds resolution shellThickness colorField colormap vertexColors scale', {preset: 'gyroid schwarz-p schwarz-d pi-orbital sp3-hybrid dipole-potential', colormap: _e0}, this);
       const preset: IsoSurfacePreset = options.preset ?? 'gyroid';
       const res = clampInt(options.resolution, 8, MAX_ISOSURFACE_RES, 15);
       const scale = clamp(num(options.scale, 1), 0.05, 50);
@@ -5530,6 +5546,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class StreamlineGeometry extends BufferGeometry {
     constructor(options: StreamlineOptions = {}) {
       super();
+      vOpt('StreamlineGeometry', options, 'preset field seeds seedCount steps maxSteps stepSize bounds radius radialSegments arrowsPerLine arrowScale colormap vertexColors scale', {preset: 'dipole helmholtz vortex lorenz rossler', colormap: _e0}, this);
       const preset: StreamlinePreset = options.preset ?? 'dipole';
       const s = clamp(num(options.scale, 1), 0.05, 50);
       const isAttractor =
@@ -6160,6 +6177,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class DashedLineGeometry extends BufferGeometry {
     constructor(options: DashedLineOptions = {}) {
       super();
+      vOpt('DashedLineGeometry', options, 'points segments dashLength dashSize gapLength gapSize radius radialSegments capStyle color vertexColors', {capStyle: 'flat capsule'}, this);
       const dashLen = clamp(
         num(options.dashLength ?? options.dashSize, 0.08),
         0.004,
@@ -6274,6 +6292,7 @@ export function installScienceKit(threeNs: any, reg?: any): any {
   class AngleArcGeometry extends BufferGeometry {
     constructor(options: AngleArcOptions = {}) {
       super();
+      vOpt('AngleArcGeometry', options, 'vertex center armA armB from to vectorsAsPositions radius tubeRadius segments radialSegments arrowEnds rightAngleSquare color vertexColors', undefined, this);
       const vertex = toVec3Safe(options.vertex ?? options.center, [0, 0, 0]);
       const rawA = options.armA ?? options.from;
       const rawB = options.armB ?? options.to;
