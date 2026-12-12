@@ -326,6 +326,18 @@ export interface SharedThreeLiveRegistry {
    */
   sandboxLimits?: Readonly<import('./security-limits').SandboxLimits> | null;
   /**
+   * Optional page-wide host GLB asset resolver (`userData.asset = { id }`).
+   * Trusted JS API only — never parsed from untrusted HTML attributes.
+   */
+  assetResolver?: import('./asset-resolver').AssetBytesResolver | null;
+  /** Optional default limits for host GLB asset resolution. */
+  assetResolverLimits?: import('./asset-resolver').AssetResolverLimits | null;
+  /**
+   * GLB placeholder splicer registered by `three-live/assets`,
+   * keeping core/full/sandbox bundles free of splicer bytes when unused.
+   */
+  assetResolveGlb?: typeof import('./asset-resolver').resolveAssetsInGlb;
+  /**
    * Explicit opt-in flag allowing client-modified Three.js script strings
    * (Use Case 1: `executeScript(code)` and inline `<script type="text/three-live">`).
    * Defaults to `false` so only server-generated script URLs (`script-src`) are

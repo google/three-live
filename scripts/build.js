@@ -752,6 +752,24 @@ function buildThreeLive() {
     outfile: path.join(tlDist, 'three-live-sandbox-engine.min.js'),
   });
 
+  // 10d2. three-live-assets (ESM, CJS, IIFE min): opt-in host GLB placeholder resolver (userData.asset)
+  for (const [format, ext, globalName] of [
+    ['esm', 'js', undefined],
+    ['cjs', 'cjs', undefined],
+    ['iife', 'min.js', 'ThreeLiveAssets'],
+  ]) {
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, 'src/assets.ts')],
+      bundle: true,
+      format,
+      globalName,
+      minify: true,
+      target: 'es2020',
+      define: {'IS_DEV': 'false'},
+      outfile: path.join(tlDist, `three-live-assets.${ext}`),
+    });
+  }
+
   // 10e. three-live-edits (ESM, CJS, IIFE min): a la carte sub-node editing & constraint receipts
   for (const [format, ext, globalName] of [
     ['esm', 'js', undefined],
@@ -963,6 +981,141 @@ function buildThreeLive() {
   fs.writeFileSync(path.join(tlDist, 'three-live-animation.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-ai.d.ts'), rootDts);
   fs.writeFileSync(
+      path.join(tlDist, 'three-live-assets.d.ts'),
+      [
+        '// Copyright 2026 Google LLC',
+        '// SPDX-License-Identifier: Apache-2.0',
+        '',
+        'import type {GLBData} from \'./types-sandbox/glb-utils\';',
+        'import type {ThreeLivePlugin} from \'./three-live-edits\';',
+        '',
+        'export type AssetFitMode = \'none\' | \'contain\' | \'cover\' | \'stretch\';',
+        'export type AssetAnchorMode = \'bottom\' | \'center\' | \'origin\';',
+        'export type AssetDiagnosticCode =',
+        '  | \'ASSET_MISSING\'',
+        '  | \'ASSET_INVALID_ID\'',
+        '  | \'ASSET_LIMIT_EXCEEDED\'',
+        '  | \'ASSET_INVALID_GLB\'',
+        '  | \'ASSET_SPLICE_FAILED\'',
+        '  | \'ASSET_VARIANT_NOT_FOUND\';',
+        'export interface AssetMaterialOverride {',
+        '  readonly color?: string | number | readonly number[];',
+        '  readonly baseColorFactor?: readonly number[];',
+        '  readonly roughness?: number;',
+        '  readonly metalness?: number;',
+        '  readonly emissive?: string | number | readonly number[];',
+        '  readonly opacity?: number;',
+        '}',
+        'export interface AssetPlaceholderSpec {',
+        '  readonly id: string;',
+        '  readonly fit: AssetFitMode;',
+        '  readonly anchor: AssetAnchorMode;',
+        '  readonly provenance?: string;',
+        '  readonly license?: string;',
+        '  readonly variant?: string;',
+        '  readonly materialOverrides?: Readonly<Record<string, AssetMaterialOverride>>;',
+        '}',
+        'export interface AssetPlaceholderRef {',
+        '  readonly nodeIndex: number;',
+        '  readonly nodeName: string;',
+        '  readonly spec: AssetPlaceholderSpec;',
+        '}',
+        'export interface AssetResolverLimits {',
+        '  readonly maxAssetBytes?: number;',
+        '  readonly maxTotalBytes?: number;',
+        '  readonly maxTriangles?: number;',
+        '  readonly maxTotalTriangles?: number;',
+        '  readonly maxAssetRefs?: number;',
+        '  readonly skipPackGlb?: boolean;',
+        '  readonly signal?: AbortSignal;',
+        '}',
+        'export interface AssetResolveDiagnostic {',
+        '  readonly code: AssetDiagnosticCode;',
+        '  readonly id: string;',
+        '  readonly nodeName: string;',
+        '  readonly message: string;',
+        '}',
+        'export interface AssetResolutionRecord {',
+        '  readonly id: string;',
+        '  readonly nodeName: string;',
+        '  readonly bytes: number;',
+        '  readonly triangles: number;',
+        '  readonly deduped: boolean;',
+        '  readonly provenance?: string;',
+        '  readonly license?: string;',
+        '  readonly variant?: string;',
+        '}',
+        'export interface AssetResolveResult {',
+        '  readonly model: GLBData;',
+        '  readonly glb: ArrayBuffer;',
+        '  readonly resolved: readonly AssetResolutionRecord[];',
+        '  readonly diagnostics: readonly AssetResolveDiagnostic[];',
+        '}',
+        'export type AssetBytesResolver = (',
+        '  id: string,',
+        '  spec: AssetPlaceholderSpec,',
+        '  context?: {readonly signal?: AbortSignal},',
+        ') => ArrayBuffer | Uint8Array | null | undefined | Promise<ArrayBuffer | Uint8Array | null | undefined>;',
+        'export interface AssetCatalogEntry {',
+        '  readonly id: string;',
+        '  readonly file?: string;',
+        '  readonly title?: string;',
+        '  readonly category?: string;',
+        '  readonly tags?: readonly string[];',
+        '  readonly size?: readonly [number, number, number];',
+        '  readonly frontAxis?: \'+z\' | \'-z\' | \'+x\' | \'-x\';',
+        '  readonly defaultFit?: AssetFitMode;',
+        '  readonly defaultAnchor?: AssetAnchorMode;',
+        '  readonly license?: string;',
+        '  readonly provenance?: string;',
+        '  readonly variants?: readonly string[];',
+        '  readonly materials?: readonly string[];',
+        '  readonly triangles?: number;',
+        '  readonly bytes?: number;',
+        '  readonly notes?: string;',
+        '}',
+        'export interface AssetCatalog {',
+        '  readonly version: number;',
+        '  readonly assets: readonly AssetCatalogEntry[];',
+        '  readonly byId: ReadonlyMap<string, AssetCatalogEntry>;',
+        '}',
+        'export interface UrlAssetResolverOptions {',
+        '  readonly fetch?: typeof globalThis.fetch;',
+        '  readonly maxBytes?: number;',
+        '  readonly headers?: Readonly<Record<string, string>>;',
+        '  readonly signal?: AbortSignal;',
+        '  readonly timeoutMs?: number;',
+        '  readonly catalog?: AssetCatalog | null;',
+        '}',
+        'export interface CachedAssetResolverOptions {',
+        '  readonly maxEntries?: number;',
+        '  readonly maxTotalBytes?: number;',
+        '  readonly cacheMissing?: boolean;',
+        '}',
+        'export interface CachedAssetResolver extends AssetBytesResolver {',
+        '  clear(): void;',
+        '  delete(id: string): boolean;',
+        '  readonly size: number;',
+        '}',
+        'export declare const DEFAULT_MAX_ASSET_BYTES: number;',
+        'export declare const DEFAULT_MAX_ASSET_TRIANGLES: number;',
+        'export declare const DEFAULT_MAX_ASSET_REFS: number;',
+        'export declare const assetsPlugin: ThreeLivePlugin;',
+        'export declare function isSafeAssetId(id: unknown): id is string;',
+        'export declare function parseAssetPlaceholder(raw: unknown): AssetPlaceholderSpec | null;',
+        'export declare function parseAssetCatalog(raw: unknown): AssetCatalog;',
+        'export declare function createUrlAssetResolver(baseUrl: string, options?: UrlAssetResolverOptions): AssetBytesResolver;',
+        'export declare function createCachedAssetResolver(inner: AssetBytesResolver, maxEntriesOrOptions?: number | CachedAssetResolverOptions): CachedAssetResolver;',
+        'export declare function findAssetPlaceholders(sceneInput: ArrayBuffer | Uint8Array | GLBData): AssetPlaceholderRef[];',
+        'export declare function resolveAssetsInGlb(sceneInput: ArrayBuffer | Uint8Array | GLBData, resolver: AssetBytesResolver, limits?: AssetResolverLimits): Promise<AssetResolveResult>;',
+        'export declare function setAssetResolver(resolver: AssetBytesResolver | null, limits?: AssetResolverLimits | null): void;',
+        'export declare function getAssetResolver(): AssetBytesResolver | null;',
+        'export declare function setAssetResolverLimits(limits: AssetResolverLimits | null): void;',
+        'export declare function getAssetResolverLimits(): AssetResolverLimits | null;',
+        '',
+      ].join('\n'),
+  );
+  fs.writeFileSync(
       path.join(tlDist, 'three-live-edits.d.ts'),
       [
         '// Copyright 2026 Google LLC',
@@ -1144,6 +1297,9 @@ function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-ai.min.js'),
       path.join(DIST_DIR, 'three-live-ai.min.js'));
+  fs.copyFileSync(
+      path.join(tlDist, 'three-live-assets.min.js'),
+      path.join(DIST_DIR, 'three-live-assets.min.js'));
   fs.copyFileSync(
       path.join(tlDist, 'three-live-edits.min.js'),
       path.join(DIST_DIR, 'three-live-edits.min.js'));
@@ -1541,6 +1697,7 @@ function reportSizes() {
     {name: 'three-live-procedural.min.js', budgetKb: '32'},
     {name: 'three-live-animation.min.js', budgetKb: '12'},
     {name: 'three-live-ai.min.js', budgetKb: '35'},
+    {name: 'three-live-assets.min.js', budgetKb: '18'},
     {name: 'three-live-edits.min.js', budgetKb: '11'},
     {name: 'three-live-sandbox.min.js', budgetKb: '27'},
     {name: 'three-live-r3f.min.js', budgetKb: '28'},
@@ -1701,6 +1858,10 @@ function reportSizes() {
     if (text.includes('__tlSectionInstalled')) {
       failures.push(
           `dist/${name} unexpectedly bundles three-live-section (__tlSectionInstalled)`);
+    }
+    if (text.includes('__tlAssetsInstalled')) {
+      failures.push(
+          `dist/${name} unexpectedly bundles three-live-assets (__tlAssetsInstalled)`);
     }
   }
   if (failures.length > 0) {

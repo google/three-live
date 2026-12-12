@@ -18,7 +18,10 @@
  * bundlers / headless tests).
  */
 
+import type {resolveAssetsInGlb} from './asset-resolver';
 import {
+  type AssetResolutionRecord,
+  type AssetResolveDiagnostic,
   type HydratedSceneStats,
   type HydratedThreeScene,
   type HydrateOptions,
@@ -53,6 +56,8 @@ export interface UseSandboxedSceneResult {
   readonly interactivity: ThreeInteractivityRuntime | null;
   readonly compileMs: number | null;
   readonly stats: HydratedSceneStats | null;
+  readonly resolvedAssets: readonly AssetResolutionRecord[];
+  readonly assetDiagnostics: readonly AssetResolveDiagnostic[];
   /**
    * Replaces one node with a sandbox-compiled script (see
    * `three-live/sandbox/edits`). Swaps the scene in only when every
@@ -109,8 +114,10 @@ export function createR3FAdapter(deps: {
    * enable `editNode`; leaving it out keeps the edit splicer out of your bundle.
    */
   readonly edits?: EditSandboxedNode;
+  /** Optional `resolveAssetsInGlb` from `three-live/assets` for `userData.asset` placeholders. */
+  readonly resolveAssets?: typeof resolveAssetsInGlb;
 }) {
-  const {React, THREE, r3f, edits} = deps;
+  const {React, THREE, r3f, edits, resolveAssets} = deps;
 
   function useSandboxedScene(
     code: string | null | undefined,
@@ -122,6 +129,12 @@ export function createR3FAdapter(deps: {
     );
     const [error, setError] = React.useState<Error | null>(null);
     const [compileMs, setCompileMs] = React.useState<number | null>(null);
+    const [resolvedAssets, setResolvedAssets] = React.useState<
+      readonly AssetResolutionRecord[]
+    >([]);
+    const [assetDiagnostics, setAssetDiagnostics] = React.useState<
+      readonly AssetResolveDiagnostic[]
+    >([]);
 
     const sandboxRef = React.useRef<ThreeLiveSandbox | null>(null);
     const sceneRef = React.useRef<HydratedThreeScene | null>(null);
@@ -144,8 +157,17 @@ export function createR3FAdapter(deps: {
         : typeof options.limits === 'string'
           ? options.limits
           : JSON.stringify(options.limits);
+    const al = options.assetResolverLimits;
+    const assetLimitsKey =
+      al === null
+        ? 'null'
+        : al === undefined
+          ? 'undef'
+          : `${al.maxAssetBytes ?? ''}|${al.maxTotalBytes ?? ''}|${al.maxTriangles ?? ''}|${al.maxTotalTriangles ?? ''}|${al.maxAssetRefs ?? ''}|${al.skipPackGlb ?? ''}`;
+    const assetLimitSignal = al?.signal;
+    const activeResolveAssets = options.resolveAssets ?? resolveAssets;
 
-    // Compile whenever `code`, `mode`, `transfer`, or `kits` change.
+    // Compile whenever `code`, `mode`, `transfer`, `kits`, `limits`, or `assetResolver` change.
     React.useEffect(() => {
       if (!code || !code.trim()) {
         const prev = sceneRef.current;
@@ -155,6 +177,8 @@ export function createR3FAdapter(deps: {
         setStatus('idle');
         setError(null);
         setCompileMs(null);
+        setResolvedAssets([]);
+        setAssetDiagnostics([]);
         return;
       }
 
@@ -173,6 +197,9 @@ export function createR3FAdapter(deps: {
           runner: options.runner,
           allowClientScripts: options.allowClientScripts,
           limits: options.limits,
+          assetResolver: options.assetResolver,
+          assetResolverLimits: options.assetResolverLimits,
+          resolveAssets: activeResolveAssets,
         }));
 
       setStatus('compiling');
@@ -189,6 +216,9 @@ export function createR3FAdapter(deps: {
           runner: options.runner,
           allowClientScripts: options.allowClientScripts,
           limits: options.limits,
+          assetResolver: options.assetResolver,
+          assetResolverLimits: options.assetResolverLimits,
+          resolveAssets: activeResolveAssets,
           signal: controller?.signal,
         })
         .then((compiled) => {
@@ -211,6 +241,8 @@ export function createR3FAdapter(deps: {
           prev?.dispose();
           setScene(hydrated);
           setCompileMs(compiled.compileMs);
+          setResolvedAssets(compiled.resolvedAssets ?? []);
+          setAssetDiagnostics(compiled.assetDiagnostics ?? []);
           setStatus('ready');
           callbacksRef.current.onReady?.(hydrated);
         })
@@ -218,6 +250,8 @@ export function createR3FAdapter(deps: {
           if (gen !== genRef.current) return;
           const normalized =
             err instanceof Error ? err : new Error(String(err));
+          setResolvedAssets([]);
+          setAssetDiagnostics([]);
           setError(normalized);
           setStatus('error');
           callbacksRef.current.onError?.(normalized);
@@ -234,6 +268,10 @@ export function createR3FAdapter(deps: {
       options.transfer,
       kitsKey,
       limitsKey,
+      options.assetResolver,
+      assetLimitsKey,
+      assetLimitSignal,
+      activeResolveAssets,
       options.engineSrc,
       options.iframeSrc,
     ]);
@@ -264,10 +302,11 @@ export function createR3FAdapter(deps: {
         if (!current) {
           throw new Error('Cannot editNode before a sandboxed scene is ready.');
         }
+        const editOpts = {...options, resolveAssets: activeResolveAssets};
         const sandbox =
           sandboxRef.current ??
-          (sandboxRef.current = new ThreeLiveSandbox(options));
-        const res = await edits(sandbox, current, edit, THREE, options);
+          (sandboxRef.current = new ThreeLiveSandbox(editOpts));
+        const res = await edits(sandbox, current, edit, THREE, editOpts);
         // A rejected edit (failed constraint) leaves the current scene in place.
         if (res.scene && sceneRef.current === current) {
           sceneRef.current = res.scene;
@@ -278,7 +317,16 @@ export function createR3FAdapter(deps: {
         }
         return res;
       },
-      [options.mode, options.transfer, kitsKey, limitsKey],
+      [
+        options.mode,
+        options.transfer,
+        kitsKey,
+        limitsKey,
+        options.assetResolver,
+        assetLimitsKey,
+        assetLimitSignal,
+        activeResolveAssets,
+      ],
     );
 
     return {
@@ -288,6 +336,8 @@ export function createR3FAdapter(deps: {
       interactivity: scene?.interactivity ?? null,
       compileMs,
       stats: scene?.stats ?? null,
+      resolvedAssets,
+      assetDiagnostics,
       editNode,
     };
   }
