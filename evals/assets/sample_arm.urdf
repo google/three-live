@@ -1,0 +1,173 @@
+<?xml version="1.0"?>
+<!--
+  Copyright 2026 Google LLC
+  SPDX-License-Identifier: Apache-2.0
+
+  Sample 6-DOF industrial pick-and-place robot arm URDF (Z-up ROS convention)
+  for Phase G7 host adapter testing and Fixture I2 (`urdf-6dof-arm`).
+-->
+<robot name="six_dof_pick_place_arm">
+  <material name="charcoal">
+    <color rgba="0.18 0.20 0.24 1.0"/>
+  </material>
+  <material name="safety_orange">
+    <color rgba="0.96 0.45 0.09 1.0"/>
+  </material>
+  <material name="machined_steel">
+    <color rgba="0.68 0.72 0.77 1.0"/>
+  </material>
+
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 0.08" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.18" length="0.16"/>
+      </geometry>
+      <material name="charcoal"/>
+    </visual>
+  </link>
+
+  <link name="shoulder_link">
+    <visual>
+      <origin xyz="0 0 0.11" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.13" length="0.22"/>
+      </geometry>
+      <material name="safety_orange"/>
+    </visual>
+  </link>
+
+  <joint name="j1_base_yaw" type="revolute">
+    <parent link="base_link"/>
+    <child link="shoulder_link"/>
+    <origin xyz="0 0 0.16" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.14159" upper="3.14159" effort="180" velocity="2.2"/>
+  </joint>
+
+  <link name="upper_arm_link">
+    <visual>
+      <origin xyz="0 0 0.22" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.12 0.12 0.44"/>
+      </geometry>
+      <material name="safety_orange"/>
+    </visual>
+  </link>
+
+  <joint name="j2_shoulder_pitch" type="revolute">
+    <parent link="shoulder_link"/>
+    <child link="upper_arm_link"/>
+    <origin xyz="0 0 0.22" rpy="0 0.15 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.5708" upper="1.5708" effort="150" velocity="2.0"/>
+  </joint>
+
+  <link name="elbow_link">
+    <visual>
+      <origin xyz="0 0 0.0" rpy="1.5708 0 0"/>
+      <geometry>
+        <cylinder radius="0.085" length="0.16"/>
+      </geometry>
+      <material name="charcoal"/>
+    </visual>
+  </link>
+
+  <joint name="j3_elbow_pitch" type="revolute">
+    <parent link="upper_arm_link"/>
+    <child link="elbow_link"/>
+    <origin xyz="0 0 0.44" rpy="0 0.35 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.0944" upper="2.0944" effort="110" velocity="2.5"/>
+  </joint>
+
+  <link name="forearm_link">
+    <visual>
+      <origin xyz="0 0 0.18" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.065" length="0.36"/>
+      </geometry>
+      <material name="safety_orange"/>
+    </visual>
+  </link>
+
+  <joint name="j4_forearm_roll" type="continuous">
+    <parent link="elbow_link"/>
+    <child link="forearm_link"/>
+    <origin xyz="0 0 0.05" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="60" velocity="3.5"/>
+  </joint>
+
+  <link name="wrist_link">
+    <visual>
+      <origin xyz="0 0 0.04" rpy="0 0 0"/>
+      <geometry>
+        <sphere radius="0.062"/>
+      </geometry>
+      <material name="charcoal"/>
+    </visual>
+  </link>
+
+  <joint name="j5_wrist_pitch" type="revolute">
+    <parent link="forearm_link"/>
+    <child link="wrist_link"/>
+    <origin xyz="0 0 0.36" rpy="0 0.2 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.9199" upper="1.9199" effort="40" velocity="3.5"/>
+  </joint>
+
+  <link name="tool_flange">
+    <visual>
+      <origin xyz="0 0 0.03" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.055" length="0.06"/>
+      </geometry>
+      <material name="machined_steel"/>
+    </visual>
+  </link>
+
+  <joint name="j6_wrist_roll" type="continuous">
+    <parent link="wrist_link"/>
+    <child link="tool_flange"/>
+    <origin xyz="0 0 0.06" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="25" velocity="5.0"/>
+  </joint>
+
+  <link name="gripper_left">
+    <visual>
+      <origin xyz="-0.03 0 0.045" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.018 0.032 0.09"/>
+      </geometry>
+      <material name="machined_steel"/>
+    </visual>
+  </link>
+
+  <joint name="j7_gripper_left" type="prismatic">
+    <parent link="tool_flange"/>
+    <child link="gripper_left"/>
+    <origin xyz="0 0 0.06" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-0.035" upper="0.0" effort="30" velocity="0.25"/>
+  </joint>
+
+  <link name="gripper_right">
+    <visual>
+      <origin xyz="0.03 0 0.045" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.018 0.032 0.09"/>
+      </geometry>
+      <material name="machined_steel"/>
+    </visual>
+  </link>
+
+  <joint name="j8_gripper_right" type="prismatic">
+    <parent link="tool_flange"/>
+    <child link="gripper_right"/>
+    <origin xyz="0 0 0.06" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="0.0" upper="0.035" effort="30" velocity="0.25"/>
+  </joint>
+</robot>

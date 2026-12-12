@@ -2151,6 +2151,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
       const safeXR = withAITextureKey(toSafeJson(node.userData?.xr), node);
       // `sceneToCanvas3D` only serializes truthy `userData.xr`.
       const hasXR = Boolean(node.userData?.xr) && safeXR !== null;
+      const safeAsset = toSafeJson(node.userData?.asset);
       const inter = toSafeJson(node.userData?.interactivity);
       const nodeIdx = rawNodes.length;
       const isInstanced =
@@ -2192,6 +2193,10 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
                 : Boolean(node.receiveShadow || node.castShadow),
             }),
         xr_traits_json: hasXR ? JSON.stringify(safeXR) : null,
+        asset_json:
+          safeAsset && typeof safeAsset === 'object' && !Array.isArray(safeAsset)
+            ? JSON.stringify(safeAsset)
+            : null,
         interactivity_events_json:
           interEvents.length > 0 ? JSON.stringify(interEvents) : null,
         interactivity_raw_json: inter ? JSON.stringify(inter) : null,

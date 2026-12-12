@@ -8683,3 +8683,114 @@ fn test_g6_science_bounded_grids_and_instanced_atoms() {
         bad_diags
     );
 }
+
+#[test]
+fn test_g7_host_adapters_asset_dir_e2e() {
+    use three_live_compiler::asset_resolver::{
+        resolve_assets_from_dir, resolve_assets_in_glb_from_dir, AssetResolverLimits,
+    };
+
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("repo root");
+    let assets_dir = repo_root.join("evals").join("assets");
+    let fixtures_dir = repo_root.join("evals").join("fixtures");
+
+    // 1. Fixture I2 + host-adapted URDF GLB (`urdf-6dof-arm.glb`) via lossless GLB splicing
+    let i2_script =
+        std::fs::read_to_string(fixtures_dir.join("i2_conveyor_cell.js")).expect("read I2 fixture");
+    let i2_base_glb = transcode_three_to_glb(&i2_script).expect("compile I2 GLB");
+    let (i2_resolved_glb, i2_report) =
+        resolve_assets_in_glb_from_dir(&i2_base_glb, &assets_dir, &AssetResolverLimits::default())
+            .expect("resolve I2 URDF asset in GLB");
+    assert_eq!(i2_report.resolved.len(), 1, "I2 should resolve 1 URDF placeholder");
+    assert!(
+        i2_report.diagnostics.is_empty(),
+        "I2 URDF resolution should emit zero diagnostics: {:?}",
+        i2_report.diagnostics
+    );
+    assert_eq!(i2_report.resolved[0].id, "urdf-6dof-arm");
+
+    let i2_json_len = u32::from_le_bytes(i2_resolved_glb[12..16].try_into().unwrap()) as usize;
+    let i2_gltf: serde_json::Value =
+        serde_json::from_slice(&i2_resolved_glb[20..20 + i2_json_len]).expect("valid I2 glTF JSON");
+    let i2_nodes = i2_gltf["nodes"].as_array().expect("I2 nodes");
+    let j1 = i2_nodes
+        .iter()
+        .find(|n| n["name"].as_str() == Some("j1_base_yaw"))
+        .expect("spliced j1_base_yaw joint");
+    assert!(j1["extras"]["urdfJoint"].is_object(), "j1_base_yaw preserves extras.urdfJoint");
+    assert!(
+        j1["extras"]["interactivity"]["onSelect"].is_array(),
+        "j1_base_yaw preserves extras.interactivity.onSelect"
+    );
+    assert_eq!(
+        i2_gltf["asset"]["extras"]["urdf"]["jointCount"].as_u64(),
+        Some(8),
+        "merged asset.extras.urdf reports 8 joints"
+    );
+    // Round-trip resolved GLB through `read_glb` to prove valid binary buffers/accessors
+    let i2_parsed = three_live_compiler::glb::read_glb(&i2_resolved_glb)
+        .expect("resolved I2 GLB round-trips cleanly");
+    assert!(i2_parsed.meshes.len() >= 10);
+
+    // 2. Fixture E1 + host-adapted tscircuit GLB (`tscircuit-mcu-board.glb`) via lossless GLB splicing
+    let e1_script =
+        std::fs::read_to_string(fixtures_dir.join("e1_pcb_enclosure.js")).expect("read E1 fixture");
+    let e1_base_glb = transcode_three_to_glb(&e1_script).expect("compile E1 GLB");
+    let (e1_resolved_glb, e1_report) =
+        resolve_assets_in_glb_from_dir(&e1_base_glb, &assets_dir, &AssetResolverLimits::default())
+            .expect("resolve E1 tscircuit asset in GLB");
+    assert_eq!(e1_report.resolved.len(), 1, "E1 should resolve 1 tscircuit placeholder");
+    assert!(
+        e1_report.diagnostics.is_empty(),
+        "E1 tscircuit resolution should emit zero diagnostics: {:?}",
+        e1_report.diagnostics
+    );
+    assert_eq!(e1_report.resolved[0].id, "tscircuit-mcu-board");
+
+    let e1_json_len = u32::from_le_bytes(e1_resolved_glb[12..16].try_into().unwrap()) as usize;
+    let e1_gltf: serde_json::Value =
+        serde_json::from_slice(&e1_resolved_glb[20..20 + e1_json_len]).expect("valid E1 glTF JSON");
+    let e1_nodes = e1_gltf["nodes"].as_array().expect("E1 nodes");
+    for expected in [
+        "Layer_F.Cu",
+        "Layer_B.Cu",
+        "Layer_F.SilkS",
+        "Comp_U1",
+        "Comp_J1",
+        "Trace_SPI_SCK_0",
+        "Pour_B.Cu_GND",
+    ] {
+        assert!(
+            e1_nodes.iter().any(|n| n["name"].as_str() == Some(expected)),
+            "Resolved E1 GLB missing spliced node {}",
+            expected
+        );
+    }
+    let comp_j1 = e1_nodes.iter().find(|n| n["name"].as_str() == Some("Comp_J1")).expect("Comp_J1");
+    assert_eq!(comp_j1["extras"]["designator"].as_str(), Some("J1"));
+    assert_eq!(comp_j1["extras"]["pins"].as_array().map(Vec::len), Some(8));
+    let pcb_nets =
+        e1_gltf["asset"]["extras"]["pcb"]["nets"].as_array().expect("asset.extras.pcb.nets");
+    assert!(pcb_nets.iter().any(|v| v.as_str() == Some("SPI_SCK")));
+    let e1_parsed = three_live_compiler::glb::read_glb(&e1_resolved_glb)
+        .expect("resolved E1 GLB round-trips cleanly");
+    assert!(e1_parsed.meshes.len() >= 15);
+
+    // 3. Multi-node `resolve_assets_from_dir` on SceneGraph (used by `three-live-cli render --asset-dir`)
+    let mut sg_i2 = three_live_compiler::validate_three_script(&i2_script).expect("I2 SceneGraph");
+    let sg_report =
+        resolve_assets_from_dir(&mut sg_i2, &assets_dir, &AssetResolverLimits::default());
+    assert_eq!(sg_report.resolved.len(), 1);
+    assert!(sg_report.diagnostics.is_empty());
+    assert!(sg_i2.nodes.iter().any(|n| n.name == "j1_base_yaw"));
+    for (idx, n) in sg_i2.nodes.iter().enumerate() {
+        if let Some(p) = n.parent {
+            assert!(
+                p < idx,
+                "SceneGraph parent < own index invariant violated at node {} (parent {})",
+                idx,
+                p
+            );
+        }
+    }
+}
