@@ -30,14 +30,98 @@ import {
   type ThreeLivePlugin,
 } from './plugin';
 import {installTslExtension, type TSLNodeLike} from './tsl/author';
+import {patchThreeMaterialShaderWithTsl} from './tsl/glsl';
+import {
+  MAX_TSL_UNIFORMS,
+  packUniformVec4,
+  TSL_EXTRAS_KEY,
+  validateTslGraph,
+  type ValidatedTslGraph,
+} from './tsl/ir';
 import {serializeTslToUsda, type CompiledTslUsda} from './tsl/usdz';
+
+interface TslMaterialRuntime {
+  matName: string;
+  graph: ValidatedTslGraph;
+  paramsArray: Float32Array;
+  timeUniform: {value: number};
+}
+
+interface TslViewerState {
+  materials: TslMaterialRuntime[];
+  hasAnimated: boolean;
+  elapsedSec: number;
+}
+
+const viewerTslStates = new WeakMap<object, TslViewerState>();
+
+function attachTslToThreeMaterial(
+  // tslint:disable-next-line:no-any Dynamic Three.js material across realms
+  mat: any,
+  state: TslViewerState,
+): void {
+  if (!mat || typeof mat !== 'object') return;
+  const rawTsl = mat.userData?.[TSL_EXTRAS_KEY];
+  if (!rawTsl || mat.userData?.__tlTslPatched) return;
+
+  const validated = validateTslGraph(rawTsl);
+  if (!validated.ok) return;
+  const graph = validated.graph;
+
+  const paramsArray = new Float32Array(MAX_TSL_UNIFORMS * 4);
+  for (const u of graph.uniformSlots) {
+    paramsArray[u.slot * 4] = u.defaultVec4[0];
+    paramsArray[u.slot * 4 + 1] = u.defaultVec4[1];
+    paramsArray[u.slot * 4 + 2] = u.defaultVec4[2];
+    paramsArray[u.slot * 4 + 3] = u.defaultVec4[3];
+  }
+  const timeUniform = {value: state.elapsedSec};
+  const paramsUniform = {value: paramsArray};
+
+  if (graph.outputs.opacity !== undefined) {
+    mat.transparent = true;
+    mat.depthWrite = false;
+  }
+
+  const cacheKey = `tl_tsl_${graph.hash}`;
+  const prevOnBeforeCompile = mat.onBeforeCompile;
+  mat.customProgramCacheKey = () => cacheKey;
+  // tslint:disable-next-line:no-any Three.js WebGLProgramParametersWithUniforms
+  mat.onBeforeCompile = (shader: any, renderer: any) => {
+    if (typeof prevOnBeforeCompile === 'function') {
+      prevOnBeforeCompile.call(mat, shader, renderer);
+    }
+    shader.uniforms.uTslParams = paramsUniform;
+    shader.uniforms.uTslTime = timeUniform;
+    patchThreeMaterialShaderWithTsl(shader, graph);
+  };
+  mat.userData.__tlTslPatched = true;
+  mat.needsUpdate = true;
+
+  state.materials.push({
+    matName: typeof mat.name === 'string' ? mat.name : '',
+    graph,
+    paramsArray,
+    timeUniform,
+  });
+  if (graph.usesTime) {
+    state.hasAnimated = true;
+  }
+}
 
 /**
  * `<three-live>` and `<xr-live>` plugin registering loop-free `THREE.TSL`,
- * `THREE.MeshStandardNodeMaterial`, and USDZ `UsdShade` / MaterialX lowering
- * on both the host `THREE` namespace and sandboxed Worker compilations.
+ * `THREE.MeshStandardNodeMaterial`, Three.js `onBeforeCompile` GLSL shader
+ * evaluation, live uniform updates, and USDZ `UsdShade` / MaterialX lowering.
  */
-export const tslPlugin: ThreeLivePlugin = {
+export const tslPlugin: ThreeLivePlugin & {
+  setUniform?: (
+    viewer: unknown,
+    materialName: string,
+    uniformName: string,
+    value: unknown,
+  ) => boolean;
+} = {
   name: 'tsl',
   onRegister(): void {
     registerWorkerExtensionInstaller(installTslExtension);
@@ -52,11 +136,84 @@ export const tslPlugin: ThreeLivePlugin = {
       installTslExtension(threeNs, reg);
     }
   },
+  // tslint:disable-next-line:no-any Dynamic viewer instance
+  onLoadModel(viewer: any): void {
+    if (!viewer || typeof viewer !== 'object') return;
+    const state: TslViewerState = {
+      materials: [],
+      hasAnimated: false,
+      elapsedSec: 0,
+    };
+    const seenMats = new Set<unknown>();
+    const visitMat = (mat: unknown) => {
+      if (!mat || seenMats.has(mat)) return;
+      seenMats.add(mat);
+      attachTslToThreeMaterial(mat, state);
+    };
+    const meshes = Array.isArray(viewer.meshes) ? viewer.meshes : [];
+    for (const entry of meshes) {
+      const m = entry?.object3d?.material;
+      if (Array.isArray(m)) {
+        for (const sub of m) visitMat(sub);
+      } else {
+        visitMat(m);
+      }
+    }
+    if (state.materials.length > 0) {
+      viewerTslStates.set(viewer, state);
+      viewer.requestRender?.();
+    } else {
+      viewerTslStates.delete(viewer);
+    }
+  },
+  // tslint:disable-next-line:no-any Dynamic viewer instance
+  onUpdate(viewer: any, dt: number): void {
+    if (!viewer || typeof viewer !== 'object') return;
+    const state = viewerTslStates.get(viewer);
+    if (!state || !state.hasAnimated) return;
+    const step = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0;
+    state.elapsedSec += step;
+    for (const m of state.materials) {
+      m.timeUniform.value = state.elapsedSec;
+    }
+    viewer.requestRender?.();
+  },
+  // tslint:disable-next-line:no-any Dynamic viewer instance
+  onClearScene(viewer: any): void {
+    if (viewer && typeof viewer === 'object') {
+      viewerTslStates.delete(viewer);
+    }
+  },
+  // tslint:disable-next-line:no-any Dynamic viewer instance
+  setUniform(viewer: any, materialName: string, uniformName: string, value: unknown): boolean {
+    if (!viewer || typeof viewer !== 'object') return false;
+    const state = viewerTslStates.get(viewer);
+    if (!state) return false;
+    let updated = false;
+    for (const m of state.materials) {
+      if (materialName && materialName !== '*' && m.matName !== materialName) {
+        continue;
+      }
+      const u = m.graph.uniformSlotByName.get(uniformName);
+      if (!u) continue;
+      const packed = packUniformVec4(u.type, value as number | readonly number[]);
+      m.paramsArray[u.slot * 4] = packed[0];
+      m.paramsArray[u.slot * 4 + 1] = packed[1];
+      m.paramsArray[u.slot * 4 + 2] = packed[2];
+      m.paramsArray[u.slot * 4 + 3] = packed[3];
+      updated = true;
+    }
+    if (updated) {
+      viewer.requestRender?.();
+    }
+    return updated;
+  },
 };
 
 registerPlugin(tslPlugin);
 
 export {installTslExtension, type TSLNodeLike};
+export {patchThreeMaterialShaderWithTsl};
 export {serializeTslToUsda, type CompiledTslUsda};
 export {
   MAX_TSL_NODES,
