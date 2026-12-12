@@ -949,6 +949,8 @@ export interface ClosetSystemOptions {
  */
 // tslint:disable-next-line:no-any
 export function installInteriorKit(threeNs: any, reg?: any): any {
+  // tslint:disable-next-line:no-any
+  const _procTexCache = new Map<string, any>();
   let __tlVDepth = 0;
   const _e0 = 'none push-to-open integrated-j gola-channel knob bar edge cup recessed ring';
   const _e1 = 'slab shaker slim-shaker recessed raised-panel beveled beadboard fluted louvered glass j-pull gola';
@@ -2263,29 +2265,107 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       totalIdx += p.buf.idx.length;
     }
     const vCount = totalPos / 3;
-    const pos = new Float32Array(totalPos);
-    const nrm = new Float32Array(totalPos);
-    const uv = new Float32Array(totalUv);
-    const idxArr = vCount > 65535 ? new Uint32Array(totalIdx) : new Uint16Array(totalIdx);
+    const useU32 = vCount > 65535;
+    const gObj = globalThis as Record<string, unknown>;
+    const nativeF32 = gObj['__three_live_native_f32_array__'] as
+      | ((src: number[]) => Float32Array)
+      | undefined;
+    const nativeIdx = gObj['__three_live_native_index_array__'] as
+      | ((src: number[], useU32: boolean) => Uint16Array | Uint32Array)
+      | undefined;
     const groups: Array<{start: number; count: number; mat: number}> = [];
-    let pOff = 0,
-      uOff = 0,
-      iOff = 0;
-    for (let si = 0; si < slotOrder.length; si++) {
-      const list = bySlot.get(slotOrder[si])!;
-      const start = iOff;
-      for (const b of list) {
-        const base = pOff / 3;
-        pos.set(b.pos, pOff);
-        nrm.set(b.nrm, pOff);
-        uv.set(b.uv, uOff);
-        pOff += b.pos.length;
-        uOff += b.uv.length;
-        const bi = b.idx;
-        for (let k = 0; k < bi.length; k++) idxArr[iOff++] = bi[k] + base;
+    let pos: Float32Array;
+    let nrm: Float32Array;
+    let uv: Float32Array;
+    let idxArr: Uint16Array | Uint32Array;
+    let minX = Infinity,
+      minY = Infinity,
+      minZ = Infinity;
+    let maxX = -Infinity,
+      maxY = -Infinity,
+      maxZ = -Infinity;
+    if (nativeF32 && nativeIdx) {
+      const flatPos = new Array<number>(totalPos);
+      const flatNrm = new Array<number>(totalPos);
+      const flatUv = new Array<number>(totalUv);
+      const flatIdx = new Array<number>(totalIdx);
+      let pOff = 0,
+        uOff = 0,
+        iOff = 0;
+      for (let si = 0; si < slotOrder.length; si++) {
+        const list = bySlot.get(slotOrder[si])!;
+        const start = iOff;
+        for (let li = 0; li < list.length; li++) {
+          const b = list[li];
+          const base = pOff / 3;
+          const bp = b.pos;
+          const bn = b.nrm;
+          const bu = b.uv;
+          const bi = b.idx;
+          for (let k = 0; k < bp.length; k += 3) {
+            const x = bp[k],
+              y = bp[k + 1],
+              z = bp[k + 2];
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (z < minZ) minZ = z;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+            if (z > maxZ) maxZ = z;
+            flatPos[pOff] = x;
+            flatPos[pOff + 1] = y;
+            flatPos[pOff + 2] = z;
+            flatNrm[pOff] = bn[k];
+            flatNrm[pOff + 1] = bn[k + 1];
+            flatNrm[pOff + 2] = bn[k + 2];
+            pOff += 3;
+          }
+          for (let k = 0; k < bu.length; k++) flatUv[uOff++] = bu[k];
+          for (let k = 0; k < bi.length; k++) flatIdx[iOff++] = bi[k] + base;
+        }
+        const count = iOff - start;
+        if (count > 0) groups.push({start, count, mat: si});
       }
-      const count = iOff - start;
-      if (count > 0) groups.push({start, count, mat: si});
+      pos = nativeF32(flatPos);
+      nrm = nativeF32(flatNrm);
+      uv = nativeF32(flatUv);
+      idxArr = nativeIdx(flatIdx, useU32);
+    } else {
+      pos = new Float32Array(totalPos);
+      nrm = new Float32Array(totalPos);
+      uv = new Float32Array(totalUv);
+      idxArr = useU32 ? new Uint32Array(totalIdx) : new Uint16Array(totalIdx);
+      let pOff = 0,
+        uOff = 0,
+        iOff = 0;
+      for (let si = 0; si < slotOrder.length; si++) {
+        const list = bySlot.get(slotOrder[si])!;
+        const start = iOff;
+        for (const b of list) {
+          const base = pOff / 3;
+          pos.set(b.pos, pOff);
+          nrm.set(b.nrm, pOff);
+          uv.set(b.uv, uOff);
+          const bp = b.pos;
+          for (let k = 0; k < bp.length; k += 3) {
+            const x = bp[k],
+              y = bp[k + 1],
+              z = bp[k + 2];
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (z < minZ) minZ = z;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+            if (z > maxZ) maxZ = z;
+          }
+          pOff += bp.length;
+          uOff += b.uv.length;
+          const bi = b.idx;
+          for (let k = 0; k < bi.length; k++) idxArr[iOff++] = bi[k] + base;
+        }
+        const count = iOff - start;
+        if (count > 0) groups.push({start, count, mat: si});
+      }
     }
     inst.setAttribute('position', new BufferAttributeCtor(pos, 3));
     inst.setAttribute('normal', new BufferAttributeCtor(nrm, 3));
@@ -2298,8 +2378,24 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       materialSlots: slotOrder,
       materialSlotIndices: slotIndices,
     });
-    inst.computeBoundingBox?.();
-    inst.computeBoundingSphere?.();
+    if (Number.isFinite(minX) && threeNs.Vector3 && threeNs.Box3) {
+      inst.boundingBox = new threeNs.Box3(
+        new threeNs.Vector3(minX, minY, minZ),
+        new threeNs.Vector3(maxX, maxY, maxZ),
+      );
+      if (threeNs.Sphere) {
+        const cx = (minX + maxX) * 0.5;
+        const cy = (minY + maxY) * 0.5;
+        const cz = (minZ + maxZ) * 0.5;
+        inst.boundingSphere = new threeNs.Sphere(
+          new threeNs.Vector3(cx, cy, cz),
+          Math.hypot(maxX - cx, maxY - cy, maxZ - cz),
+        );
+      }
+    } else {
+      inst.computeBoundingBox?.();
+      inst.computeBoundingSphere?.();
+    }
     return inst;
   }
 
@@ -7568,23 +7664,35 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       if (p.repeat !== undefined) pOpts.repeat = [p.repeat[0], p.repeat[1]];
       if (p.buttJoints !== undefined) pOpts.buttJoints = p.buttJoints;
       try {
-        const maps = pt.create(p.preset, pOpts);
-        if (maps && typeof maps === 'object') {
-          if (p.rotation) {
-            const clones = new Map<unknown, unknown>();
-            for (const mk of ['map', 'normalMap', 'roughnessMap', 'metalnessMap']) {
-              const t = maps[mk];
-              if (!t) continue;
-              let c = clones.get(t);
-              if (!c) {
-                c = typeof t.clone === 'function' ? t.clone() : t;
-                // tslint:disable-next-line:no-any
-                (c as any).rotation = p.rotation;
-                clones.set(t, c);
+        const cacheKey = `${p.preset}|${pOpts.color}|${pOpts.color2 ?? ''}|${pOpts.roughness}|${pOpts.scale}|${pOpts.size}|${pOpts.normalStrength}|${pOpts.seed}|${p.repeat ? p.repeat.join(',') : ''}|${p.buttJoints ? 1 : 0}|${p.rotation ?? 0}`;
+        // tslint:disable-next-line:no-any
+        let maps: any = _procTexCache.get(cacheKey);
+        if (!maps) {
+          maps = pt.create(p.preset, pOpts);
+          if (maps && typeof maps === 'object') {
+            if (p.rotation) {
+              const clones = new Map<unknown, unknown>();
+              for (const mk of ['map', 'normalMap', 'roughnessMap', 'metalnessMap']) {
+                const t = maps[mk];
+                if (!t) continue;
+                let c = clones.get(t);
+                if (!c) {
+                  c = typeof t.clone === 'function' ? t.clone() : t;
+                  // tslint:disable-next-line:no-any
+                  (c as any).rotation = p.rotation;
+                  clones.set(t, c);
+                }
+                maps[mk] = c;
               }
-              maps[mk] = c;
             }
+            if (_procTexCache.size >= 64) {
+              const firstKey = _procTexCache.keys().next().value;
+              if (firstKey !== undefined) _procTexCache.delete(firstKey);
+            }
+            _procTexCache.set(cacheKey, maps);
           }
+        }
+        if (maps && typeof maps === 'object') {
           if (maps.map) {
             baseParams.map = maps.map;
             baseParams.color = 0xffffff;
