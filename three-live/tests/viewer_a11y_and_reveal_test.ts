@@ -200,22 +200,23 @@ async function run(): Promise<void> {
     return new ThreeJsView(container, canvas, opts);
   });
 
-  // 1. Cardinal camera orientation announcer helper
+  // 1. Cardinal camera orientation announcer helper (polar phi: 90deg = horizon, 0 = top, 180deg = bottom)
   {
+    const horizon = Math.PI / 2;
     assert(
-      describeCameraOrientation(0, 0) === 'Viewing front',
-      '0 rad theta, 0 rad phi -> Viewing front',
+      describeCameraOrientation(0, horizon) === 'Viewing front',
+      '0 rad theta, 90deg polar phi -> Viewing front',
     );
     assert(
-      describeCameraOrientation(Math.PI / 2, 0) === 'Viewing right side',
+      describeCameraOrientation(Math.PI / 2, horizon) === 'Viewing right side',
       '+90deg theta -> Viewing right side',
     );
     assert(
-      describeCameraOrientation(-Math.PI / 2, 0) === 'Viewing left side',
+      describeCameraOrientation(-Math.PI / 2, horizon) === 'Viewing left side',
       '-90deg theta -> Viewing left side',
     );
     assert(
-      describeCameraOrientation(Math.PI, 0) === 'Viewing back',
+      describeCameraOrientation(Math.PI, horizon) === 'Viewing back',
       '180deg theta -> Viewing back',
     );
     assert(
@@ -224,11 +225,11 @@ async function run(): Promise<void> {
       'elevated front view -> Viewing front from above',
     );
     assert(
-      describeCameraOrientation(0, (75 * Math.PI) / 180) === 'Viewing top',
+      describeCameraOrientation(0, (15 * Math.PI) / 180) === 'Viewing top',
       'steep overhead view -> Viewing top',
     );
     assert(
-      describeCameraOrientation(0, (-65 * Math.PI) / 180) === 'Viewing bottom',
+      describeCameraOrientation(0, (155 * Math.PI) / 180) === 'Viewing bottom',
       'steep underside view -> Viewing bottom',
     );
   }

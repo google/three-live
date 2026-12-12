@@ -137,12 +137,12 @@ function makeMockHost(
     jumpCameraToGoal: () => {},
     getCameraOrbit: () => ({theta, phi, radius: distance}),
     getComputedEye: (): [number, number, number] => {
-      // Exact mirror of ThreeView's getOrbitEye()
-      const cosPhi = distance * Math.cos(phi);
+      // Exact mirror of ThreeView's getOrbitEye() (polar phi from +Y zenith)
+      const sinPhi = distance * Math.sin(phi);
       return [
-        target[0] + cosPhi * Math.sin(theta),
-        target[1] + distance * Math.sin(phi),
-        target[2] + cosPhi * Math.cos(theta),
+        target[0] + sinPhi * Math.sin(theta),
+        target[1] + distance * Math.cos(phi),
+        target[2] + sinPhi * Math.cos(theta),
       ];
     },
     raycastFromScreenPoint: () => pickHit,
@@ -207,11 +207,11 @@ for (const [eye, yaw, pitch, dist] of [
   const pose = computeCameraPoseFromEye(eye, yaw, pitch, dist);
   const tRad = (pose.thetaDeg * Math.PI) / 180;
   const pRad = (pose.phiDeg * Math.PI) / 180;
-  const cosPhi = pose.distance * Math.cos(pRad);
+  const sinPhi = pose.distance * Math.sin(pRad);
   const gotEye = [
-    pose.target[0] + cosPhi * Math.sin(tRad),
-    pose.target[1] + pose.distance * Math.sin(pRad),
-    pose.target[2] + cosPhi * Math.cos(tRad),
+    pose.target[0] + sinPhi * Math.sin(tRad),
+    pose.target[1] + pose.distance * Math.cos(pRad),
+    pose.target[2] + sinPhi * Math.cos(tRad),
   ];
   check(
     Math.hypot(gotEye[0] - eye[0], gotEye[1] - eye[1], gotEye[2] - eye[2]) < 1e-5,

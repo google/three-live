@@ -326,7 +326,7 @@ export function computeCameraPoseFromEye(
   return {
     target: [eye[0] + fx * d, eye[1] + fy * d, eye[2] + fz * d],
     thetaDeg: yawDeg,
-    phiDeg: -pitch * RAD2DEG,
+    phiDeg: 90 + pitch * RAD2DEG,
     distance: d,
   };
 }

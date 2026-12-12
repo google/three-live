@@ -406,7 +406,7 @@ async function runThreeViewTests() {
     customTarget: null,
     bounds: {center: [0, 0, 0], radius: 1},
     currDistance: 3,
-    currPhi: 0,
+    currPhi: Math.PI / 2,
     currTheta: 0,
   };
 
@@ -1626,7 +1626,7 @@ async function runThreeViewTests() {
     roomView.setAutoRotateSpeed(Math.PI / 2);
     roomView.setAutoRotateDelay(0);
     roomView.setTarget(0, -0.04, 0.06);
-    roomView.setCamera(333, 2, 3.3);
+    roomView.setCamera(333, 88, 3.3);
     roomView.jumpCameraToGoal();
     roomView.resetTurntableRotation(0);
     roomView.stepFrame(0.1);
@@ -1637,7 +1637,7 @@ async function runThreeViewTests() {
 
     // Zooming outside the room resumes turntable auto-rotate
     roomView.setTarget(0, 1.34, 0.35);
-    roomView.setCamera(0, 25, 9.5);
+    roomView.setCamera(0, 65, 9.5);
     roomView.jumpCameraToGoal();
     roomView.stepFrame(0.1);
     assert(
@@ -1898,12 +1898,12 @@ async function runThreeViewTests() {
     const orbitFp = fView.getCameraOrbit();
     const tgtFp = fView.getCameraTarget();
     assert(
-      Math.abs((orbitFp.phi * 180) / Math.PI) < 0.1 &&
+      Math.abs((orbitFp.phi * 180) / Math.PI - 90) < 0.1 &&
         orbitFp.radius <= 0.06 &&
         Math.abs((orbitFp.theta * 180) / Math.PI + 90) < 0.1 &&
         Math.abs(tgtFp.x - 4) < 1e-4 &&
         fView.getTarget()?.[0] === 1,
-      'frameFollow(90, 0.05, -90) sets horizontal phi=0, radius=0.05m, theta=-90deg while keeping customTarget',
+      'frameFollow(90, 0.05, -90) sets horizontal polar phi=90deg, radius=0.05m, theta=-90deg while keeping customTarget',
     );
     fView.follow(null);
     fView.jumpCameraToGoal();
@@ -2202,7 +2202,7 @@ async function runThreeViewTests() {
     // Top-down camera looking straight down through UpperRoof (y=1.5) onto InteriorChair (y=0) with section-plane="y:0.8".
     capAttrs.set('section-plane', 'y:0.8');
     gView.setTarget(0, 0, 0);
-    gView.setCamera(0, 86, 6);
+    gView.setCamera(0, 4, 6);
     gView.jumpCameraToGoal();
     gView.render();
     const hitSliced = gView.raycastFromScreenPoint(200, 200);
