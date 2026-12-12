@@ -112,10 +112,12 @@ class HostAdaptersG7Test {
     assertEquals("A:LIG201:N1", hit7.instanceTag)
   }
 
-  private fun findAssetsDir(): File =
-    listOf(File("evals/assets"), File("../../evals/assets"), File("../evals/assets"))
+  private fun findAssetsDir(): File {
+    val envDir = System.getenv("THREE_LIVE_ASSETS_DIR")?.takeIf { it.isNotBlank() }?.let(::File)
+    return listOfNotNull(envDir, File("evals/assets"), File("../../evals/assets"), File("../evals/assets"))
       .firstOrNull { File(it, "urdf-6dof-arm.glb").isFile }
       ?: error("evals/assets not found from ${File(".").absolutePath}")
+  }
 
   private fun makePlaceholderBaseGlb(): ByteArray {
     val binBuf = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)

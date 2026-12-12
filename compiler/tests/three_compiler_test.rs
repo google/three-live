@@ -8698,7 +8698,9 @@ fn test_g7_host_adapters_asset_dir_e2e() {
         resolve_assets_from_dir, resolve_assets_in_glb_from_dir, AssetResolverLimits,
     };
 
-    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("repo root");
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
+        .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+    let repo_root = std::path::Path::new(&manifest_dir).parent().expect("repo root");
     let assets_dir = repo_root.join("evals").join("assets");
     let fixtures_dir = repo_root.join("evals").join("fixtures");
 

@@ -308,7 +308,7 @@ test('create*Group rig helpers do not emit spurious inner TL210 warnings and sti
 });
 
 test('all 11 domain fixtures (M1-N2) compile with zero TL202/TL210/TL211 warnings', () => {
-  let repoRoot = __dirname;
+  let repoRoot = process.env['THREE_LIVE_REPO_ROOT'] || __dirname;
   while (!fs.existsSync(path.join(repoRoot, 'evals/prompts/fixtures_n11.json'))) {
     const parent = path.dirname(repoRoot);
     if (parent === repoRoot) {

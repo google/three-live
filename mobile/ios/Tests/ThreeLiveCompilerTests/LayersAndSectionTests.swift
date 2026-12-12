@@ -24,20 +24,22 @@ import simd
 /// and `SectionController` (`three-live/section`) on iOS / visionOS.
 final class LayersAndSectionTests: XCTestCase {
 
-  private static let multiLayerGltf: [String: Any] = [
-    "nodes": [
-      ["name": "Floor 1", "children": [1, 2]],
-      ["name": "Wall_A", "mesh": 0],
-      ["name": "Door_A", "mesh": 0, "extras": ["layer": "Doors"]],
-      ["name": "Floor 2", "children": [4]],
-      ["name": "Wall_B", "mesh": 0],
-      ["name": "__internal_helper", "mesh": 0],
-      ["name": "Roof", "mesh": 0, "extras": ["xr": ["layer": "Roofing"]]],
-    ],
-    "meshes": [
-      ["primitives": []]
-    ],
-  ]
+  private static var multiLayerGltf: [String: Any] {
+    [
+      "nodes": [
+        ["name": "Floor 1", "children": [1, 2]],
+        ["name": "Wall_A", "mesh": 0],
+        ["name": "Door_A", "mesh": 0, "extras": ["layer": "Doors"]],
+        ["name": "Floor 2", "children": [4]],
+        ["name": "Wall_B", "mesh": 0],
+        ["name": "__internal_helper", "mesh": 0],
+        ["name": "Roof", "mesh": 0, "extras": ["xr": ["layer": "Roofing"]]],
+      ],
+      "meshes": [
+        ["primitives": []]
+      ],
+    ]
+  }
 
   func testLayersDiscoveryVisibilitySoloAndDispose() {
     let session = XRLiveRuntimeSession(gltf: Self.multiLayerGltf)
