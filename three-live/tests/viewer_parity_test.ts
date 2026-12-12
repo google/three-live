@@ -581,6 +581,48 @@ async function run(): Promise<void> {
       assert(view.isAnimationPaused() === true, 'isAnimationPaused() defaults true');
       view.dispose();
     }
+
+    // 10. Remaining <model-viewer> v4 properties + parseGLB decoder registry check
+    {
+      const el = new ThreeLiveElement() as any;
+      const attrs = new Map<string, string>();
+      el.getAttribute = (k: string) => (attrs.has(k) ? attrs.get(k)! : null);
+      el.setAttribute = (k: string, v: string) => attrs.set(k, String(v));
+      el.removeAttribute = (k: string) => attrs.delete(k);
+      el.hasAttribute = (k: string) => attrs.has(k);
+      assert(el.interactionPrompt === 'auto', 'interactionPrompt defaults to auto');
+      el.interactionPrompt = 'none';
+      assert(el.interactionPrompt === 'none', 'interactionPrompt reflects none');
+      assert(el.interactionPromptStyle === 'wiggle', 'interactionPromptStyle defaults to wiggle');
+      el.interactionPromptStyle = 'basic';
+      assert(el.interactionPromptStyle === 'basic', 'interactionPromptStyle reflects basic');
+      assert(el.bounds === 'legacy', 'bounds defaults to legacy');
+      el.bounds = 'tight';
+      assert(el.bounds === 'tight', 'bounds reflects tight');
+      assert(el.arStatus === 'not-presenting', 'arStatus defaults to not-presenting');
+
+      // Regression: parseGLB honors ThreeLiveElement.dracoDecoderPath / meshoptDecoder / ktx2Loader
+      const {parseGLB, packGLBDataToArrayBuffer} = await import('../src/glb-utils');
+      const dracoBuf = packGLBDataToArrayBuffer({
+        gltf: {
+          asset: {version: '2.0'},
+          extensionsUsed: ['KHR_draco_mesh_compression'],
+          extensionsRequired: ['KHR_draco_mesh_compression'],
+          scenes: [{nodes: []}],
+        },
+        bin: new ArrayBuffer(0),
+      });
+      const prevDraco = ThreeLiveElement.dracoDecoderPath;
+      ThreeLiveElement.dracoDecoderPath = '/draco/';
+      let dracoParsed = false;
+      try {
+        parseGLB(dracoBuf);
+        dracoParsed = true;
+      } finally {
+        ThreeLiveElement.dracoDecoderPath = prevDraco;
+      }
+      assert(dracoParsed, 'parseGLB permits KHR_draco_mesh_compression when dracoDecoderPath is configured');
+    }
   }
 
   console.log(`=== Viewer Drop-In Parity tests: ${passed} passed, ${failed} failed ===`);

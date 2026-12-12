@@ -58,6 +58,7 @@ export function parseArgs(argv) {
   const cfg = {
     swiftshader: false,
     dryRun: false,
+    esm: false,
     chrome: null,
     officialMv: null,
     help: false,
@@ -66,6 +67,7 @@ export function parseArgs(argv) {
     const a = argv[i];
     if (a === '--swiftshader') cfg.swiftshader = true;
     else if (a === '--dry-run') cfg.dryRun = true;
+    else if (a === '--esm') cfg.esm = true;
     else if (a === '--help' || a === '-h') cfg.help = true;
     else if (a === '--chrome' && argv[i + 1]) cfg.chrome = argv[++i];
     else if (a === '--official-mv' && argv[i + 1]) cfg.officialMv = argv[++i];
@@ -408,7 +410,9 @@ export function buildTestPage({mode, crossOriginBase}) {
   const scriptBlock =
     mode === 'official-mv'
       ? '<script type="module" src="/vendor/model-viewer.min.js"></script>'
-      : '<script src="/vendor/three-live-viewer.min.js"></script>';
+      : mode === 'three-live-esm'
+        ? '<script type="module" src="/vendor/three-live-viewer.js"></script>'
+        : '<script src="/vendor/three-live-viewer.min.js"></script>';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -907,14 +911,17 @@ export function buildTestPage({mode, crossOriginBase}) {
         el.remove();
       }
 
-      // S16 + S17: Core <model-viewer> Property Surface
+      // S16 + S17: Full 21-Property <model-viewer> Surface
       {
         const el = document.createElement('model-viewer');
         const propsToCheck = [
           'disableZoom',
           'disablePan',
           'disableTap',
+          'interactionPrompt',
+          'interactionPromptStyle',
           'loading',
+          'bounds',
           'interpolationDecay',
           'orbitSensitivity',
           'ar',
@@ -923,6 +930,7 @@ export function buildTestPage({mode, crossOriginBase}) {
           'arPlacement',
           'iosSrc',
           'canActivateAR',
+          'arStatus',
           'loaded',
           'paused',
           'availableAnimations',
@@ -1322,9 +1330,9 @@ export function assertZeroEditCompat(report) {
     .filter(([, present]) => !present)
     .map(([k]) => k);
   check(
-    'S16/S17: all 17 core <model-viewer> properties present',
-    missingProps.length === 0 && Object.keys(s.S16_S17_property_surface ?? {}).length === 17,
-    missingProps.length ? `missing: ${missingProps.join(', ')}` : '17/17 present',
+    'S16/S17: all 21 <model-viewer> properties present',
+    missingProps.length === 0 && Object.keys(s.S16_S17_property_surface ?? {}).length === 21,
+    missingProps.length ? `missing: ${missingProps.join(', ')}` : '21/21 present',
   );
 
   check(
@@ -1369,6 +1377,11 @@ async function runBrowserMode({mode, chromeBin, swiftshader, viewerJsPath, offic
     if (urlPath === '/vendor/three-live-viewer.min.js') {
       res.writeHead(200, {'content-type': 'application/javascript; charset=utf-8'});
       res.end(fs.readFileSync(viewerJsPath));
+      return;
+    }
+    if (urlPath === '/vendor/three-live-viewer.js') {
+      res.writeHead(200, {'content-type': 'application/javascript; charset=utf-8'});
+      res.end(fs.readFileSync(path.join(ROOT_DIR, 'three-live/dist/three-live-viewer.js')));
       return;
     }
     if (urlPath === '/vendor/model-viewer.min.js' && officialMvPath) {
@@ -1497,9 +1510,12 @@ async function main() {
   const {port: crossOriginPort} = corsServer.address();
 
   try {
-    console.log('Running Tier 1 zero-edit <model-viewer> compatibility suite in headless Chrome...');
+    const mode = cfg.esm ? 'three-live-esm' : 'three-live-zero-edit';
+    console.log(
+      `Running Tier 1 zero-edit <model-viewer> compatibility suite (${cfg.esm ? 'ESM <script type="module">' : 'IIFE <script>'}) in headless Chrome...`,
+    );
     const tlReport = await runBrowserMode({
-      mode: 'three-live-zero-edit',
+      mode,
       chromeBin,
       swiftshader: cfg.swiftshader,
       viewerJsPath,

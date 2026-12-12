@@ -261,6 +261,57 @@
       }
     },
     {
+      "id": "attr:interaction-prompt",
+      "category": "attribute",
+      "name": "<three-live interaction-prompt>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_parity_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:interaction-prompt-style",
+      "category": "attribute",
+      "name": "<three-live interaction-prompt-style>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_parity_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:bounds",
+      "category": "attribute",
+      "name": "<three-live bounds>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_parity_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
       "id": "method:getDimensions",
       "category": "method",
       "name": "ThreeLiveElement.getDimensions()",
@@ -4579,6 +4630,30 @@
     "attr:interpolation-decay.android": {
       "kind": "permanent",
       "reason": "Web orbit damping decay constant for <model-viewer> drop-in parity."
+    },
+    "attr:interaction-prompt.ios": {
+      "kind": "permanent",
+      "reason": "Web HTML attribute for <model-viewer> interaction prompt parity."
+    },
+    "attr:interaction-prompt.android": {
+      "kind": "permanent",
+      "reason": "Web HTML attribute for <model-viewer> interaction prompt parity."
+    },
+    "attr:interaction-prompt-style.ios": {
+      "kind": "permanent",
+      "reason": "Web HTML attribute for <model-viewer> interaction prompt style parity."
+    },
+    "attr:interaction-prompt-style.android": {
+      "kind": "permanent",
+      "reason": "Web HTML attribute for <model-viewer> interaction prompt style parity."
+    },
+    "attr:bounds.ios": {
+      "kind": "permanent",
+      "reason": "Web HTML attribute for <model-viewer> framing bounds parity."
+    },
+    "attr:bounds.android": {
+      "kind": "permanent",
+      "reason": "Web HTML attribute for <model-viewer> framing bounds parity."
     },
     "method:getDimensions.ios": {
       "kind": "permanent",
