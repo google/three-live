@@ -22,14 +22,14 @@ if (typeof module === 'object' && module.exports) {
 }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function() {
 const STUDIO_RIG = [
-  'const key = new THREE.DirectionalLight(0xfff7ed, 2.25);',
-  'key.position.set(3.5, 5.2, 4.0);',
+  'const key = new THREE.DirectionalLight(0xfff7ed, 2.75);',
+  'key.position.set(-4.0, 5.2, 3.2);',
   'key.castShadow = true;',
   'scene.add(key);',
-  'const fill = new THREE.DirectionalLight(0xbae6fd, 1.18);',
-  'fill.position.set(-4.0, 2.5, 2.8);',
+  'const fill = new THREE.DirectionalLight(0x93c5fd, 0.65);',
+  'fill.position.set(4.4, 2.0, 2.2);',
   'scene.add(fill);',
-  'scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x64748b, 0.9));',
+  'scene.add(new THREE.HemisphereLight(0xe2e8f0, 0x334155, 0.35));',
 ].join('\n');
 
 function wrapScene(bodyLines) {
@@ -3011,8 +3011,10 @@ const
               materials: [
                 {slot: 'cabinet_front', alsoSlots: ['cabinet_box', 'toe_kick'], label: 'Cabinet Finish', default: 'white-oak', presets: ['white-oak', 'walnut', 'maple-interior', 'matte-white', 'sage-green', 'navy', 'charcoal', 'warm-gray']},
                 {slot: 'cabinet_box', alsoSlots: ['toe_kick'], label: 'Box & Toe Kick', default: 'white-oak', presets: ['white-oak', 'walnut', 'maple-interior', 'matte-white', 'sage-green', 'navy', 'charcoal', 'warm-gray']},
+                {slot: 'cabinet_interior', label: 'Interior (Glass)', default: 'maple-interior', presets: ['maple-interior', 'white-oak', 'walnut', 'matte-white', 'charcoal'], showWhen: {doorStyle: 'glass'}},
+                {slot: 'glass', label: 'Door Glass', default: 'clear-glass', presets: ['clear-glass', 'frosted-glass', 'reeded-glass', 'smoked-glass'], showWhen: {doorStyle: 'glass'}},
                 {slot: 'hardware', label: 'Hardware', default: 'brushed-brass', presets: ['brushed-brass', 'matte-black', 'brushed-nickel', 'polished-chrome', 'champagne-bronze']},
-                {slot: 'countertop', label: 'Countertop', default: 'honed-marble', presets: ['honed-marble', 'white-quartz', 'soapstone', 'concrete', 'butcher-block', 'terrazzo']},
+                {slot: 'countertop', label: 'Countertop', default: 'honed-marble', presets: ['honed-marble', 'white-quartz', 'soapstone', 'concrete', 'butcher-block', 'terrazzo'], showWhen: {truthy: 'countertop'}},
               ],
             },
             variants: [
@@ -3049,7 +3051,7 @@ const
                   '  fronts: [{ type: "doors", height: 0.68, count: 2 }, { type: "open", shelves: 1 }],',
                   '});',
                   'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
-                  '  cabinet_box: "matte-white", cabinet_front: "matte-white", hardware: "brushed-brass", glass: "clear-glass",',
+                  '  cabinet_box: "matte-white", cabinet_front: "matte-white", cabinet_interior: "maple-interior", hardware: "brushed-brass", glass: "clear-glass",',
                   '})));',
                 ]),
               },
@@ -3950,7 +3952,7 @@ const
             orbit: {theta: 24, phi: 14, zoom: 1.25},
             customizer: {
               defaults: {
-                pattern: 'slat-wall',
+                pattern: 'flat',
                 plane: 'wall',
                 width: 2.2,
                 height: 2.4,
@@ -3958,17 +3960,50 @@ const
                 capTrim: false,
               },
               controls: [
-                {key: 'pattern', label: 'Pattern', type: 'select', options: ['slat-wall', 'board-and-batten', 'wainscoting', 'picture-frame', 'beadboard', 'flat']},
+                {
+                  key: 'pattern',
+                  label: 'Pattern',
+                  type: 'select',
+                  options: ['flat', 'slat-wall', 'board-and-batten', 'wainscoting', 'picture-frame', 'beadboard'],
+                  optionLabels: {flat: 'flat (tile / stone)'},
+                  showWhen: {plane: 'wall'},
+                },
                 {key: 'plane', label: 'Orientation', type: 'select', options: ['wall', 'floor']},
                 {key: 'width', label: 'Width', type: 'range', min: 0.8, max: 3.6, step: 0.2, unit: 'm'},
                 {key: 'height', label: 'Height', type: 'range', min: 0.45, max: 3.0, step: 0.15, unit: 'm'},
-                {key: 'panels', label: 'Panel Bays', type: 'range', min: 2, max: 8, step: 1, unit: ''},
+                {key: 'panels', label: 'Panel Bays', type: 'range', min: 2, max: 8, step: 1, unit: '', showWhen: {plane: 'wall', patternIn: ['board-and-batten', 'wainscoting', 'picture-frame']}},
                 {key: 'capTrim', label: 'Top Metal Trim', type: 'toggle'},
               ],
               materials: [
-                {slot: 'wood', label: 'Slats / Molding', default: 'white-oak', presets: ['white-oak', 'walnut', 'matte-white', 'sage-green', 'charcoal']},
-                {slot: 'cabinet_box', label: 'Backing Felt', default: 'charcoal', presets: ['charcoal', 'matte-black', 'plaster-white', 'warm-gray']},
-                {slot: 'tile', label: 'Flat Tile', default: 'white-ceramic-tile', presets: ['white-ceramic-tile', 'honed-marble', 'terrazzo', 'matte-porcelain-tile']},
+                {
+                  slot: 'tile',
+                  label: 'Wall / Floor Tile',
+                  default: 'white-ceramic-tile',
+                  presets: ['white-ceramic-tile', 'matte-porcelain-tile', 'hex-mosaic-tile', 'herringbone-tile', 'honed-marble', 'terrazzo', 'soapstone', 'concrete'],
+                  showWhen: {any: [{plane: 'floor'}, {pattern: 'flat'}]},
+                },
+                {
+                  slot: 'wood',
+                  label: 'Wood Slats',
+                  default: 'white-oak',
+                  presets: ['white-oak', 'walnut', 'maple-interior', 'matte-white', 'sage-green', 'charcoal'],
+                  showWhen: {plane: 'wall', pattern: 'slat-wall'},
+                },
+                {
+                  slot: 'cabinet_box',
+                  label: 'Backing Felt',
+                  default: 'charcoal',
+                  presets: ['charcoal', 'matte-black', 'plaster-white', 'warm-gray'],
+                  showWhen: {plane: 'wall', pattern: 'slat-wall'},
+                },
+                {
+                  slot: 'cabinet_front',
+                  alsoSlots: ['wood'],
+                  label: 'Panel & Molding',
+                  default: 'satin-white',
+                  presets: ['satin-white', 'matte-white', 'warm-gray', 'sage-green', 'navy', 'charcoal', 'white-oak', 'walnut'],
+                  showWhen: {plane: 'wall', patternIn: ['wainscoting', 'board-and-batten', 'picture-frame', 'beadboard']},
+                },
               ],
             },
             variants: [
@@ -3983,7 +4018,7 @@ const
                 label: 'Kitchen Backsplash with Window Cutouts',
                 code: wrapScene([
                   'const geom = new THREE.Interior.FinishZoneGeometry({',
-                  '  width: 2.4, height: 0.60, tileWidth: 0.30, tileHeight: 0.10, capTrim: true,',
+                  '  pattern: "flat", width: 2.4, height: 0.60, tileWidth: 0.30, tileHeight: 0.10, capTrim: true,',
                   '  cutouts: [{ x: 0, y: 0.34, width: 0.9, height: 0.36 }, { x: -0.85, y: 0.22, width: 0.12, height: 0.08 }],',
                   '});',
                   'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { tile: "white-ceramic-tile", metal: "brushed-nickel" })));',

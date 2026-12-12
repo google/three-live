@@ -208,9 +208,9 @@ function runChromeShard(chromeBin, tmpDir, shardIdx, shardSpecs) {
     id="viewer"
     tone-mapping="aces"
     shadow-maps="pcf"
-    shadow-intensity="0.48"
+    shadow-intensity="0.62"
     shadow-softness="0.65"
-    exposure="1.06"
+    exposure="1.00"
   ></three-live>
   <script id="gallery-report" type="application/json"></script>
   <script>

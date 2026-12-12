@@ -1407,6 +1407,28 @@ assert(
       boxIdx >= 0 && frontIdx >= 0 && walnutMats[boxIdx]?.name === 'walnut',
       'cabinet_box (sides & toe kick) inherits cabinet_front finish when not overridden',
     );
+
+    // Glass-door cabinets emit a hollow cabinet_interior bay with shelves behind the glass
+    const glassUpper = new Interior.CabinetGeometry({
+      type: 'upper',
+      width: 0.9,
+      height: 0.96,
+      doorStyle: 'glass',
+      mullions: {cols: 2, rows: 2},
+    });
+    const glassSlots = (glassUpper.userData?.materialSlots ?? []) as string[];
+    assert(
+      glassSlots.includes('glass') && glassSlots.includes('cabinet_interior'),
+      'glass-door cabinet emits hollow cabinet_interior slot behind glass panes',
+    );
+
+    // Wall tile presets (including hex mosaic & herringbone) attach procedural maps
+    const hexTileMat = Interior.createMaterial('hex-mosaic-tile');
+    const herrTileMat = Interior.createMaterial('herringbone-tile');
+    assert(
+      Boolean(hexTileMat.map && herrTileMat.map),
+      'hex-mosaic-tile and herringbone-tile attach ProceduralTexture maps',
+    );
   }
 }
 

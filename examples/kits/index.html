@@ -797,6 +797,7 @@ limitations under the License.
       font-size: 11px;
       color: var(--text-secondary);
     }
+    .cust-field[hidden], .cust-mat-row[hidden] { display: none; }
     .cust-field-row {
       display: flex;
       align-items: center;
@@ -1415,9 +1416,9 @@ limitations under the License.
           viewerEl.setAttribute('camera-fit-fill', '0.72');
           viewerEl.setAttribute('tone-mapping', 'aces');
           viewerEl.setAttribute('shadow-maps', 'pcf');
-          viewerEl.setAttribute('shadow-intensity', '0.48');
+          viewerEl.setAttribute('shadow-intensity', '0.62');
           viewerEl.setAttribute('shadow-softness', '0.65');
-          viewerEl.setAttribute('exposure', '1.06');
+          viewerEl.setAttribute('exposure', '1.00');
           viewerEl.setAttribute('capabilities', 'scripts');
           mount.textContent = '';
           mount.appendChild(viewerEl);
@@ -1453,7 +1454,8 @@ limitations under the License.
         'cast-iron-enameled': '#f8f9fb', 'solid-surface-matte': '#f0efeb', 'acrylic-white': '#f6f8fa',
         'composite-stone': '#bcb8b0', 'hammered-copper': '#b86b43', 'plaster-white': '#f2efe9',
         'clear-glass': '#bae6fd', 'frosted-glass': '#e2e8f0', 'reeded-glass': '#cbd5e1',
-        'smoked-glass': '#475569', 'white-ceramic-tile': '#f2f4f7', 'matte-porcelain-tile': '#dbd8d2',
+        'smoked-glass': '#475569', 'white-ceramic-tile': '#ebedf0', 'matte-porcelain-tile': '#d6d2cb',
+        'hex-mosaic-tile': '#e8eaed', 'herringbone-tile': '#e4e0d8',
         'warm-led': '#fde68a',
       };
       let custDebounce = null;
@@ -1592,13 +1594,14 @@ limitations under the License.
           `const mats = THREE.${dom.namespace}.materials(geom, {\n${matEntries}\n});`,
           'const mesh = new THREE.Mesh(geom, mats);',
           posLine + 'scene.add(mesh);',
-          'const key = new THREE.DirectionalLight(0xffffff, 2.4);',
-          'key.position.set(3.2, 5.2, 4.0);',
+          'const key = new THREE.DirectionalLight(0xfff7ed, 2.75);',
+          'key.position.set(-4.0, 5.2, 3.2);',
+          'key.castShadow = true;',
           'scene.add(key);',
-          'const rim = new THREE.DirectionalLight(0x93c5fd, 0.85);',
-          'rim.position.set(-4.0, 2.8, -3.5);',
-          'scene.add(rim);',
-          'scene.add(new THREE.HemisphereLight(0xf8fafc, 0x334155, 0.95));',
+          'const fill = new THREE.DirectionalLight(0x93c5fd, 0.65);',
+          'fill.position.set(4.4, 2.0, 2.2);',
+          'scene.add(fill);',
+          'scene.add(new THREE.HemisphereLight(0xe2e8f0, 0x334155, 0.35));',
         ].join('\n');
       }
 
@@ -1660,9 +1663,26 @@ limitations under the License.
         head.appendChild(applyBtn);
         modalCustomizer.appendChild(head);
 
+        const matchesShowWhen = (rule) => {
+          if (!rule) return true;
+          if (Array.isArray(rule.any)) return rule.any.some((sub) => matchesShowWhen(sub));
+          for (const [k, expected] of Object.entries(rule)) {
+            if (k === 'truthy') {
+              if (!vals[expected]) return false;
+            } else if (k.endsWith('In') && Array.isArray(expected)) {
+              if (!expected.includes(vals[k.slice(0, -2)])) return false;
+            } else if (vals[k] !== expected) {
+              return false;
+            }
+          }
+          return true;
+        };
+
         const controlSyncFns = new Map();
+        const visibilitySyncFns = [];
         const syncAllControls = () => {
           for (const fn of controlSyncFns.values()) fn();
+          for (const fn of visibilitySyncFns) fn();
         };
 
         const grid = document.createElement('div');
@@ -1670,6 +1690,11 @@ limitations under the License.
         for (const ctrl of cfg.controls || []) {
           const wrap = document.createElement('div');
           wrap.className = 'cust-field';
+          if (ctrl.showWhen) {
+            const syncVis = () => { wrap.hidden = !matchesShowWhen(ctrl.showWhen); };
+            syncVis();
+            visibilitySyncFns.push(syncVis);
+          }
           if (ctrl.type === 'select') {
             const lbl = document.createElement('label');
             lbl.textContent = ctrl.label;
@@ -1681,7 +1706,8 @@ limitations under the License.
             for (const opt of optsList) {
               const o = document.createElement('option');
               o.value = JSON.stringify(opt);
-              o.textContent = opt === false ? 'none' : String(opt);
+              const labelOverride = ctrl.optionLabels && ctrl.optionLabels[String(opt)];
+              o.textContent = labelOverride || (opt === false ? 'none' : String(opt));
               if (vals[ctrl.key] === opt) o.selected = true;
               sel.appendChild(o);
             }
@@ -1706,8 +1732,8 @@ limitations under the License.
               const presetMap = cfg.onChangePresets && cfg.onChangePresets[ctrl.key];
               if (presetMap && Object.prototype.hasOwnProperty.call(presetMap, String(nv))) {
                 Object.assign(vals, presetMap[String(nv)]);
-                syncAllControls();
               }
+              syncAllControls();
               triggerLiveUpdate();
             });
             wrap.appendChild(lbl);
@@ -1763,6 +1789,7 @@ limitations under the License.
                 }
                 vals[ctrl.key] = false;
               }
+              syncAllControls();
               triggerLiveUpdate();
             });
             lbl.appendChild(cb);
@@ -1780,6 +1807,11 @@ limitations under the License.
           for (const mc of cfg.materials) {
             const row = document.createElement('div');
             row.className = 'cust-mat-row';
+            if (mc.showWhen) {
+              const syncVis = () => { row.hidden = !matchesShowWhen(mc.showWhen); };
+              syncVis();
+              visibilitySyncFns.push(syncVis);
+            }
             const lbl = document.createElement('span');
             lbl.className = 'cust-mat-label';
             lbl.textContent = mc.label;
