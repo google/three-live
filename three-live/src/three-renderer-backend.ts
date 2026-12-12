@@ -56,6 +56,7 @@ function createHeadlessFallbackRenderer(
   // tslint:disable-next-line:no-any
   const stub: any = {
     domElement: canvas,
+    coordinateSystem: 2000, // THREE.WebGLCoordinateSystem
     outputColorSpace: THREE.SRGBColorSpace,
     toneMapping: THREE.NoToneMapping,
     toneMappingExposure: 1,
@@ -69,6 +70,8 @@ function createHeadlessFallbackRenderer(
     },
     xr: {enabled: false},
     getContext: () => gl,
+    getActiveCubeFace: () => 0,
+    getActiveMipmapLevel: () => 0,
     getPixelRatio: () => pixelRatio,
     setPixelRatio: (pr: number) => {
       pixelRatio = pr || 1;

@@ -1072,10 +1072,24 @@ export class SafeInstancedMesh extends RawThree.InstancedMesh {
 }
 
 export class SafeTexture extends RawThree.Texture {
-  public width = 0;
-  public height = 0;
+  private _width = 0;
+  private _height = 0;
   public avgColor?: [number, number, number, number];
   private _imgFallback: any = null;
+
+  override get width(): number {
+    return this._width || Number(this.image?.width ?? 0) || 0;
+  }
+  override set width(v: number) {
+    this._width = Number(v) || 0;
+  }
+
+  override get height(): number {
+    return this._height || Number(this.image?.height ?? 0) || 0;
+  }
+  override set height(v: number) {
+    this._height = Number(v) || 0;
+  }
 
   constructor(
     image?: any,
@@ -1149,10 +1163,24 @@ export class SafeTexture extends RawThree.Texture {
 
 export class SafeDataTexture extends RawThree.DataTexture {
   public avgColor: [number, number, number, number] = [1, 1, 1, 1];
-  public width: number;
-  public height: number;
+  private _width = 0;
+  private _height = 0;
   private _imgObj: {data: any; width: number; height: number};
   private _sig = 0;
+
+  override get width(): number {
+    return this._width || Number(this._imgObj?.width ?? 0) || 0;
+  }
+  override set width(v: number) {
+    this._width = Number(v) || 0;
+  }
+
+  override get height(): number {
+    return this._height || Number(this._imgObj?.height ?? 0) || 0;
+  }
+  override set height(v: number) {
+    this._height = Number(v) || 0;
+  }
 
   constructor(
     data?: BufferSource | ArrayLike<number> | null,
