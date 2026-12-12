@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+-   **Walkthrough indoor ergonomics:** wider default `walk-fov` (`52deg` → `70deg`, clamp raised to `100deg`) so the floor is visible ~2.4 m ahead; click-to-glide endpoints keep `PLAYER_RADIUS` + 12 cm wall clearance instead of parking against walls/cabinets; optional `max-glide-distance` (e.g. `4m`) for controlled hops; mouse wheel / trackpad steps 0.5 m forward/back in walk & fly mode (`wheel-move="false"` to disable).
 -   **`TL308` coplanar z-fighting lint:** `three-live-cli validate` flags same-facing faces of different opaque meshes (any parents, including `EXT_mesh_gpu_instancing` instances) that are `< 5 mm` apart and overlap `> 0.05 m²`.
 -   **`shadow-map-size`:** directional shadow-map resolution (`512`–`4096`); `auto` now uses 2048 for scenes larger than 8 m radius (crisper architectural eave shadows).
 -   **Walkthrough:** `drag-look="grab|fps"` (click/touch drag now defaults to grab-the-world; Pointer Lock stays FPS) and a pre-click `hover-ring` floor affordance.
