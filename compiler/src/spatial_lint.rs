@@ -1687,8 +1687,7 @@ fn lint_coplanar_face_overlap(
             }
             budget -= tri_count;
             // (axis, positive, plane_mm) -> (rect, area_sum, plane_sum, n)
-            let mut groups: HashMap<(usize, bool, i64), ([f32; 4], f32, f32, u32)> =
-                HashMap::new();
+            let mut groups: HashMap<(usize, bool, i64), ([f32; 4], f32, f32, u32)> = HashMap::new();
             for t in 0..tri_count {
                 let idx = |k: usize| -> Option<[f32; 3]> {
                     let vi = if mesh.indices.is_empty() {
@@ -1798,7 +1797,13 @@ fn lint_coplanar_face_overlap(
                     continue;
                 }
                 let name = |i: usize| {
-                    scene.nodes.get(i).map(|n| n.name.as_str()).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| format!("node_{}", i))
+                    scene
+                        .nodes
+                        .get(i)
+                        .map(|n| n.name.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("node_{}", i))
                 };
                 let axis_name = ["X", "Y", "Z"][a.axis];
                 let sign = if a.positive { "+" } else { "-" };

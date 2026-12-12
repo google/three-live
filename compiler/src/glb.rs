@@ -658,9 +658,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         if ctype == 5126 {
             return read_acc_f32(acc_idx, comps);
         }
-        let Some(bv) =
-            acc["bufferView"].as_u64().and_then(|v| buffer_views.get(v as usize))
-        else {
+        let Some(bv) = acc["bufferView"].as_u64().and_then(|v| buffer_views.get(v as usize)) else {
             return Vec::new();
         };
         let (elem, norm): (usize, fn(&[u8]) -> f32) = match ctype {
@@ -676,7 +674,9 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         }
         let start = usize::try_from(bv["byteOffset"].as_u64().unwrap_or(0))
             .unwrap_or(usize::MAX)
-            .saturating_add(usize::try_from(acc["byteOffset"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX));
+            .saturating_add(
+                usize::try_from(acc["byteOffset"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX),
+            );
         let stride = bv["byteStride"]
             .as_u64()
             .and_then(|v| usize::try_from(v).ok())
