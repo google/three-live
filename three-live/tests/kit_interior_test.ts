@@ -1058,6 +1058,12 @@ assert(
     (wallHung.boundingBox?.min.y ?? 0) >= 0.115,
     `Wall-hung toilet floats cleanly above floorClearance (min.y=${wallHung.boundingBox?.min.y?.toFixed(3)})`,
   );
+  const tankless = new Interior.ToiletGeometry({mount: 'floor', tank: 'tankless', comfortHeight: true});
+  tankless.computeBoundingBox();
+  assert(
+    (tankless.boundingBox?.min.y ?? 1) <= 0.002 && (tankless.boundingBox?.max.y ?? 1) <= 0.465,
+    `Tankless toilet is a sleek floor-to-rim monobody with no rear box (y=${tankless.boundingBox?.min.y?.toFixed(3)}..${tankless.boundingBox?.max.y?.toFixed(3)})`,
+  );
 
   // Interactive toilet lid rig
   const toiletRig = Interior.createToiletGroup(
@@ -1380,6 +1386,10 @@ assert(
     const flatOak = Interior.createMaterial('white-oak', {textured: false});
     const glassMat = Interior.createMaterial('clear-glass');
     assert(Boolean(oakMat.map && oakMat.roughnessMap), 'white-oak attaches ProceduralTexture wood grain maps');
+    assert(
+      oakMat.metalness === 0 && oakMat.metalnessMap === oakMat.roughnessMap,
+      'zero-metalness textured presets keep metalness=0 and share roughnessMap/metalnessMap for zero-copy ORM export',
+    );
     assert(Math.abs((oakMat.map?.rotation ?? 0) - Math.PI * 0.5) < 1e-6, 'white-oak rotates wood grain vertically');
     assert(Boolean(marbleMat.map && quartzMat.map && butcherMat.map), 'countertop presets attach ProceduralTexture maps');
     assert(!flatOak.map, 'textured: false opts out of procedural maps');
@@ -1400,6 +1410,28 @@ assert(
     assert(
       boxIdx >= 0 && frontIdx >= 0 && walnutMats[boxIdx]?.name === 'walnut',
       'cabinet_box (sides & toe kick) inherits cabinet_front finish when not overridden',
+    );
+
+    // Glass-door cabinets emit a hollow cabinet_interior bay with shelves behind the glass
+    const glassUpper = new Interior.CabinetGeometry({
+      type: 'upper',
+      width: 0.9,
+      height: 0.96,
+      doorStyle: 'glass',
+      mullions: {cols: 2, rows: 2},
+    });
+    const glassSlots = (glassUpper.userData?.materialSlots ?? []) as string[];
+    assert(
+      glassSlots.includes('glass') && glassSlots.includes('cabinet_interior'),
+      'glass-door cabinet emits hollow cabinet_interior slot behind glass panes',
+    );
+
+    // Wall tile presets (including hex mosaic & herringbone) attach procedural maps
+    const hexTileMat = Interior.createMaterial('hex-mosaic-tile');
+    const herrTileMat = Interior.createMaterial('herringbone-tile');
+    assert(
+      Boolean(hexTileMat.map && herrTileMat.map),
+      'hex-mosaic-tile and herringbone-tile attach ProceduralTexture maps',
     );
   }
 }

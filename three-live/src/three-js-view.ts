@@ -1027,7 +1027,11 @@ export class ThreeJsView implements WebSceneRenderer {
           root.traverse((obj) => {
             if ((obj as THREE.Mesh).isMesh) {
               const m = obj as THREE.Mesh;
-              m.castShadow = this.renderer.shadowMap.enabled;
+              const mats = Array.isArray(m.material) ? m.material : [m.material];
+              const isGlassOnly =
+                mats.length > 0 &&
+                mats.every((mt) => Boolean(mt && (mt as THREE.Material).transparent));
+              m.castShadow = this.renderer.shadowMap.enabled && !isGlassOnly;
               m.receiveShadow = this.renderer.shadowMap.enabled;
               m.userData.__tlMeshIndex = meshIdx;
               const assoc = associations?.get(m);
@@ -1161,6 +1165,7 @@ export class ThreeJsView implements WebSceneRenderer {
           this.studioLights.visible = !this.hasSceneLights;
           this.collectSceneLights(root);
           this.applyDaylight();
+          this.fitShadowCastingLight();
 
           // Frame camera if user hasn't manually set distance, or re-resolve a
           // pre-load explicit initial camera distance against real bounds.
@@ -1291,6 +1296,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.playingAnimation = false;
     this.threeClips = [];
     this.animations = [];
+    this.applyDefaultEnvBalance(null);
     this.meshObjects = [];
     this.nodeObjects = [];
     this.meshes = [];
@@ -4124,7 +4130,26 @@ export class ThreeJsView implements WebSceneRenderer {
         this.daylightGroup.remove(this.daylightSkyDome);
       }
       this.studioLights.visible = !this.hasSceneLights;
-      this.scene.environmentIntensity = 1;
+      // ThreeLiveConvert serializes Three.js's default `scene.environmentIntensity = 1`
+      // even when untouched. Treat only non-default values as explicit overrides; for
+      // default bright RoomEnvironment IBL, attenuate diffuse dielectrics so white
+      // surfaces retain crisp form shading & cast shadows while keeping metals bright.
+      const assetEnvInt = this.gltf?.asset?.extras?.environmentIntensity;
+      const hasExplicitEnvInt =
+        typeof assetEnvInt === 'number' &&
+        Number.isFinite(assetEnvInt) &&
+        Math.abs(assetEnvInt - 1) > 1e-4;
+      if (hasExplicitEnvInt) {
+        this.scene.environmentIntensity = Math.max(0, assetEnvInt);
+        this.applyDefaultEnvBalance(null);
+      } else if (this.customEnvTarget) {
+        this.scene.environmentIntensity = 1;
+        this.applyDefaultEnvBalance(null);
+      } else {
+        const dielecEnv = this.hasSceneLights ? 0.32 : 0.56;
+        this.scene.environmentIntensity = dielecEnv;
+        this.applyDefaultEnvBalance(dielecEnv);
+      }
       if (this.daylightPmremTimer !== null) {
         clearTimeout(this.daylightPmremTimer);
         this.daylightPmremTimer = null;
@@ -4188,6 +4213,7 @@ export class ThreeJsView implements WebSceneRenderer {
     );
     this.daylightHemi.intensity = 0.9 * state.ambientIntensity;
     this.scene.environmentIntensity = state.ambientIntensity;
+    this.applyDefaultEnvBalance(null);
 
     const skyMat = this.ensureDaylightSkyDome();
     const u = skyMat.uniforms;
@@ -4285,6 +4311,60 @@ export class ThreeJsView implements WebSceneRenderer {
     }
   }
 
+  /**
+   * Balances default `RoomEnvironment` IBL between dielectrics and metals.
+   * Three.js r171 ignores `material.envMapIntensity` whenever `material.envMap`
+   * is `null` (using `scene.environmentIntensity` directly), so dielectrics and
+   * transparent glass inherit the lowered `scene.environmentIntensity` (for
+   * crisp shadows on white surfaces and clear glass) while metallic materials
+   * bind the shared default PMREM texture with full-strength `envMapIntensity`.
+   * Pass `null` to detach owned `envMap` bindings and restore originals.
+   */
+  private applyDefaultEnvBalance(dielecEnv: number | null): void {
+    const defaultEnvTex = this.defaultEnvTarget?.texture ?? null;
+    const seen = new Set<THREE.Material>();
+    for (const m of this.meshObjects) {
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) {
+        if (!mat || seen.has(mat)) continue;
+        seen.add(mat);
+        const std = mat as THREE.MeshStandardMaterial;
+        if (typeof std.envMapIntensity !== 'number') continue;
+        const ud = (std.userData ??= {});
+        if (ud.__tlOrigEnvInt === undefined) {
+          ud.__tlOrigEnvInt = std.envMapIntensity;
+        }
+        const orig = Number(ud.__tlOrigEnvInt);
+        const metal = Math.max(
+          0,
+          Math.min(1, typeof std.metalness === 'number' ? std.metalness : 0),
+        );
+        const boostMetal =
+          dielecEnv !== null &&
+          defaultEnvTex !== null &&
+          !std.transparent &&
+          metal > 0.1 &&
+          (std.envMap === null || ud.__tlOwnedEnvMap === true);
+        if (boostMetal) {
+          const factor = dielecEnv + (1.05 - dielecEnv) * Math.pow(metal, 0.65);
+          if (std.envMap !== defaultEnvTex) {
+            std.envMap = defaultEnvTex;
+            std.needsUpdate = true;
+          }
+          ud.__tlOwnedEnvMap = true;
+          std.envMapIntensity = orig * factor;
+        } else if (ud.__tlOwnedEnvMap) {
+          std.envMap = null;
+          delete ud.__tlOwnedEnvMap;
+          std.envMapIntensity = orig;
+          std.needsUpdate = true;
+        } else {
+          std.envMapIntensity = orig;
+        }
+      }
+    }
+  }
+
   public get shadowMaps(): ShadowMapsMode {
     return this.shadowMapsMode;
   }
@@ -4319,6 +4399,103 @@ export class ThreeJsView implements WebSceneRenderer {
     cam.near = Math.max(0.05, dist - r * 2.2);
     cam.far = dist + r * 2.4;
     cam.updateProjectionMatrix();
+  }
+
+  /**
+   * Enables shadow casting on the brightest glTF `KHR_lights_punctual`
+   * DirectionalLight (imported with `castShadow = false`) and tightly fits its
+   * orthographic shadow frustum around `this.bounds` so recessed geometry,
+   * moldings, and shelves cast crisp architectural self-shadows.
+   */
+  private fitShadowCastingLight(): void {
+    const enabled = Boolean(this.renderer?.shadowMap?.enabled);
+    if (!this.hasSceneLights) {
+      this.fitStudioKeyShadowBounds();
+      this.invalidateShadowMap();
+      return;
+    }
+    const candidates: THREE.DirectionalLight[] = [];
+    for (const entry of this.sceneLightEntries) {
+      const dl = entry.light as THREE.DirectionalLight;
+      if (dl && (dl as unknown as {isDirectionalLight?: boolean}).isDirectionalLight) {
+        dl.castShadow = false;
+        candidates.push(dl);
+      }
+    }
+    if (enabled && candidates.length > 0 && this.bounds) {
+      let key = candidates[0];
+      for (let i = 1; i < candidates.length; i++) {
+        if ((candidates[i].intensity ?? 0) > (key.intensity ?? 0)) {
+          key = candidates[i];
+        }
+      }
+      const r = Math.max(0.25, this.bounds.radius || 1);
+      const [cx, cy, cz] = this.bounds.center;
+      const half = r * 1.4;
+      key.updateMatrixWorld?.(true);
+      const dir = new THREE.Vector3();
+      if (key.target) {
+        key.target.updateMatrixWorld?.(true);
+        const wp = new THREE.Vector3();
+        const wt = new THREE.Vector3();
+        key.getWorldPosition(wp);
+        key.target.getWorldPosition(wt);
+        dir.subVectors(wt, wp);
+      }
+      if (dir.lengthSq() < 1e-6) {
+        const q = new THREE.Quaternion();
+        key.getWorldQuaternion?.(q);
+        dir.set(0, 0, -1).applyQuaternion(q);
+      }
+      if (dir.lengthSq() < 1e-6) {
+        dir.set(-0.5, -0.7, -0.5);
+      }
+      dir.normalize();
+      const parent = key.parent ?? this.scene;
+      parent.updateMatrixWorld?.(true);
+      const invParent = new THREE.Matrix4().copy(parent.matrixWorld).invert();
+      const desiredPos = new THREE.Vector3(
+        cx - dir.x * r * 3,
+        cy - dir.y * r * 3,
+        cz - dir.z * r * 3,
+      ).applyMatrix4(invParent);
+      const desiredTgt = new THREE.Vector3(cx, cy, cz).applyMatrix4(invParent);
+      if (key.target) {
+        if (key.target.parent !== parent) {
+          parent.add(key.target);
+        }
+        key.position.copy(desiredPos);
+        key.target.position.copy(desiredTgt);
+        key.target.updateMatrixWorld?.(true);
+      } else {
+        key.position.copy(desiredPos);
+      }
+      key.updateMatrixWorld?.(true);
+      key.castShadow = true;
+      if (key.shadow) {
+        key.shadow.mapSize?.set(2048, 2048);
+        key.shadow.bias = -0.0002;
+        key.shadow.normalBias = Math.max(0.001, r * 0.002);
+        key.shadow.radius =
+          this.shadowMapsMode === 'pcss' ? 4 : this.shadowMapsMode === 'pcf' ? 1 : 2;
+        key.shadow.blurSamples = this.shadowMapsMode === 'pcss' ? 12 : 8;
+        const sc = key.shadow.camera;
+        if (sc) {
+          sc.left = -half;
+          sc.right = half;
+          sc.top = half;
+          sc.bottom = -half;
+          sc.near = r * 0.5;
+          sc.far = r * 6.0;
+          sc.updateProjectionMatrix?.();
+        }
+        if (key.shadow.map) {
+          key.shadow.map.dispose();
+          key.shadow.map = null;
+        }
+      }
+    }
+    this.invalidateShadowMap();
   }
 
   private syncShadowState(): void {
@@ -4359,10 +4536,13 @@ export class ThreeJsView implements WebSceneRenderer {
     }
 
     for (const m of this.meshObjects) {
-      m.castShadow = enabled;
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      const isGlassOnly =
+        mats.length > 0 &&
+        mats.every((mt) => Boolean(mt && (mt as THREE.Material).transparent));
+      m.castShadow = enabled && !isGlassOnly;
       m.receiveShadow = enabled;
       if (shaderDirty) {
-        const mats = Array.isArray(m.material) ? m.material : [m.material];
         for (const mat of mats) {
           if (mat) mat.needsUpdate = true;
         }
@@ -4378,6 +4558,10 @@ export class ThreeJsView implements WebSceneRenderer {
           if (mat) mat.needsUpdate = true;
         }
       }
+    }
+
+    if (this.hasSceneLights) {
+      this.fitShadowCastingLight();
     }
 
     const effectiveContactIntensity =
@@ -4457,7 +4641,9 @@ export class ThreeJsView implements WebSceneRenderer {
           ? this.daylightEnvTarget.texture
           : (this.defaultEnvTarget?.texture ?? null);
       this.environmentTexture = this.scene.environment;
-      if (this.timeOfDay !== null && !this.daylightEnvTarget) {
+      if (this.timeOfDay === null) {
+        this.applyDaylight();
+      } else if (!this.daylightEnvTarget) {
         this.scheduleDaylightPmremBake();
       }
       this.render();
@@ -4490,6 +4676,10 @@ export class ThreeJsView implements WebSceneRenderer {
       this.scene.environment = tex;
     }
     this.environmentTexture = this.scene.environment;
+    this.applyDefaultEnvBalance(null);
+    if (this.timeOfDay === null) {
+      this.scene.environmentIntensity = 1;
+    }
     this.render();
   }
 

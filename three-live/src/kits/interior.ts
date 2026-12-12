@@ -115,6 +115,8 @@ export type InteriorFinishPreset =
   | 'mirror'
   | 'white-ceramic-tile'
   | 'matte-porcelain-tile'
+  | 'hex-mosaic-tile'
+  | 'herringbone-tile'
   | 'plaster-white'
   | 'warm-led';
 
@@ -2633,6 +2635,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     z1: number,
     shelvesCount: number,
     dividersCount = 0,
+    interiorSlot: InteriorMaterialSlot = 'cabinet_box',
   ): void {
     const w = x1 - x0;
     const h = y1 - y0;
@@ -2640,19 +2643,35 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const pt = clamp(Math.min(w * 0.08, h * 0.08, 0.018), 0.01, 0.024);
     const sep = 0.0005;
     if (w <= pt * 2 + 0.02 || h <= pt * 2 + 0.02 || d <= pt + 0.02) {
-      parts.push({buf: rawBox(x0, x1, y0, y1, z0, z1), slot: 'cabinet_box'});
+      parts.push({buf: rawBox(x0, x1, y0, y1, z0, z1, 1, 1, true), slot: 'cabinet_box'});
       return;
     }
-    parts.push({buf: rawBox(x0, x0 + pt, y0, y1, z0, z1), slot: 'cabinet_box'});
-    parts.push({buf: rawBox(x1 - pt, x1, y0, y1, z0, z1), slot: 'cabinet_box'});
+    const lined = interiorSlot !== 'cabinet_box' && pt >= 0.012;
+    const wt = lined ? pt * 0.6 : pt;
+    const ox0 = x0 + wt + sep;
+    const ox1 = x1 - wt - sep;
+    parts.push({buf: rawBox(x0, x0 + wt, y0, y1, z0, z1, 1, 1, true), slot: 'cabinet_box'});
+    parts.push({buf: rawBox(x1 - wt, x1, y0, y1, z0, z1, 1, 1, true), slot: 'cabinet_box'});
+    parts.push({buf: rawBox(ox0, ox1, y0, y0 + wt, z0, z1, 1, 1, true, true), slot: 'cabinet_box'});
+    parts.push({buf: rawBox(ox0, ox1, y1 - wt, y1, z0, z1, 1, 1, true, true), slot: 'cabinet_box'});
     const ix0 = x0 + pt + sep;
     const ix1 = x1 - pt - sep;
-    parts.push({buf: rawBox(ix0, ix1, y0, y0 + pt, z0, z1), slot: 'cabinet_box'});
-    parts.push({buf: rawBox(ix0, ix1, y1 - pt, y1, z0, z1), slot: 'cabinet_box'});
-    parts.push({
-      buf: rawBox(ix0, ix1, y0 + pt + sep, y1 - pt - sep, z0, z0 + pt),
-      slot: 'cabinet_box',
-    });
+    if (lined) {
+      const bz = z0 + pt + sep;
+      const ly0 = y0 + wt + sep;
+      const ly1 = y1 - wt - sep;
+      parts.push({buf: rawBox(ox0, x0 + pt, ly0, ly1, bz, z1, 1, 1, true), slot: interiorSlot});
+      parts.push({buf: rawBox(x1 - pt, ox1, ly0, ly1, bz, z1, 1, 1, true), slot: interiorSlot});
+      parts.push({buf: rawBox(ix0, ix1, ly0, y0 + pt, bz, z1, 1, 1, true, true), slot: interiorSlot});
+      parts.push({buf: rawBox(ix0, ix1, y1 - pt, ly1, bz, z1, 1, 1, true, true), slot: interiorSlot});
+      parts.push({buf: rawBox(ox0, ox1, ly0, ly1, z0, z0 + wt, 1, 1, true), slot: 'cabinet_box'});
+      parts.push({buf: rawBox(ox0, ox1, ly0, ly1, z0 + wt + sep, z0 + pt, 1, 1, true), slot: interiorSlot});
+    } else {
+      parts.push({
+        buf: rawBox(ix0, ix1, y0 + pt + sep, y1 - pt - sep, z0, z0 + pt, 1, 1, true),
+        slot: interiorSlot,
+      });
+    }
     const innerH = y1 - y0 - pt * 2;
     const innerW = ix1 - ix0;
     const nShelves = clamp(Math.round(shelvesCount), 0, 6);
@@ -2664,8 +2683,8 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const sy = y0 + pt + (innerH * si) / (nShelves + 1);
         if (sy - shT * 0.5 > y0 + pt + 0.01 && sy + shT * 0.5 < y1 - pt - 0.01) {
           parts.push({
-            buf: rawBox(ix0, ix1, sy - shT * 0.5, sy + shT * 0.5, z0 + pt + sep, z1 - 0.008),
-            slot: 'cabinet_box',
+            buf: rawBox(ix0, ix1, sy - shT * 0.5, sy + shT * 0.5, z0 + pt + sep, z1 - 0.008, 1, 1, true, true),
+            slot: interiorSlot,
           });
           shelfYs.push(sy);
         }
@@ -2680,8 +2699,8 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           const sy1 = shelfYs[si + 1] - (si === shelfYs.length - 2 ? sep : shT * 0.5 + sep);
           if (sy1 - sy0 > 0.03) {
             parts.push({
-              buf: rawBox(dx - shT * 0.5, dx + shT * 0.5, sy0, sy1, z0 + pt + sep, z1 - 0.008),
-              slot: 'cabinet_box',
+              buf: rawBox(dx - shT * 0.5, dx + shT * 0.5, sy0, sy1, z0 + pt + sep, z1 - 0.008, 1, 1, true),
+              slot: interiorSlot,
             });
           }
         }
@@ -3043,8 +3062,12 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const remH = Math.max(0.02, bodyH - fixedSum * scale);
     const flexH = flexCount > 0 ? remH / flexCount : 0;
 
+    const isGlassRow = (f: CabinetFrontSpec): boolean =>
+      (f.type === 'doors' && (f.doorStyle ?? doorStyle) === 'glass') ||
+      (f.type === 'split' &&
+        Boolean(f.columns?.some((c) => c.type === 'doors' && (c.doorStyle ?? doorStyle) === 'glass')));
     const hasRecessedRow = rawFronts.some(
-      (f) => f.type === 'open' || f.type === 'appliance-cutout',
+      (f) => f.type === 'open' || f.type === 'appliance-cutout' || isGlassRow(f),
     );
     const rowBounds: Array<{f: CabinetFrontSpec; y0: number; y1: number}> = [];
     let curY = effBodyTop;
@@ -3092,21 +3115,24 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const segY0 = ri === rowBounds.length - 1 ? yBody0 : rb.y0 + sep;
         const segY1 = rb.y1 - (ri === 0 ? 0 : sep);
         if (segY1 - segY0 < 0.01) continue;
-        if (rb.f.type === 'open' || rb.f.type === 'appliance-cutout') {
+        const glassBay = isGlassRow(rb.f);
+        if (rb.f.type === 'open' || rb.f.type === 'appliance-cutout' || glassBay) {
+          const segH = segY1 - segY0;
           const defShelves =
             rb.f.type === 'appliance-cutout'
               ? 0
-              : segY1 - segY0 >= 0.9
-                ? 2
-                : segY1 - segY0 >= 0.45
-                  ? 1
-                  : 0;
+              : glassBay
+                ? segH >= 0.9 ? 3 : segH >= 0.45 ? 2 : 1
+                : segH >= 0.9 ? 2 : segH >= 0.45 ? 1 : 0;
           const nShelves =
             rb.f.shelves !== undefined ? intNum(rb.f.shelves, defShelves, 0, 6) : defShelves;
           const nDivs = rb.f.dividers !== undefined ? intNum(rb.f.dividers, 0, 0, 4) : 0;
-          emitOpenBayBox(parts, cx0, cx1, segY0, segY1, z0, z1, nShelves, nDivs);
+          emitOpenBayBox(
+            parts, cx0, cx1, segY0, segY1, z0, carcassZ1, nShelves, nDivs,
+            glassBay ? 'cabinet_interior' : 'cabinet_box',
+          );
         } else {
-          parts.push({buf: rawBox(cx0, cx1, segY0, segY1, z0, carcassZ1), slot: 'cabinet_box'});
+          parts.push({buf: rawBox(cx0, cx1, segY0, segY1, z0, carcassZ1, 1, 1, true), slot: 'cabinet_box'});
         }
       }
     }
@@ -5733,16 +5759,20 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
               : 'lever-left');
     const roughIn = num(opts.roughIn, 0.305, 0.22, 0.42);
     const w = num(opts.width, 0.38, 0.32, 0.50);
-    const noExposedTank = mount === 'wall-hung' || tank === 'concealed' || tank === 'flushometer';
-    const defDepth = noExposedTank
-      ? bowlShape === 'round'
-        ? 0.50
-        : 0.55
-      : tank === 'tankless'
-        ? 0.67
-        : bowlShape === 'round'
-          ? 0.65
-          : 0.71;
+    const noExposedTank =
+      mount === 'wall-hung' || tank === 'concealed' || tank === 'tankless' || tank === 'flushometer';
+    const defDepth =
+      tank === 'tankless'
+        ? bowlShape === 'round'
+          ? 0.60
+          : 0.66
+        : noExposedTank
+          ? bowlShape === 'round'
+            ? 0.50
+            : 0.55
+          : bowlShape === 'round'
+            ? 0.65
+            : 0.71;
     const d = num(opts.depth, defDepth, 0.46, 0.82);
     const defSeatH = opts.comfortHeight ? 0.45 : 0.42;
     const seatH = num(opts.seatHeight, defSeatH, 0.35, 0.52);
@@ -5750,22 +5780,24 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const defTankH = tank === 'one-piece' ? seatH + 0.24 : 0.78;
     const tankH = num(opts.tankHeight, defTankH, seatH + 0.16, 0.98);
     const maxTankForRoughIn = Math.max(0.14, roughIn - 0.095);
-    const defTankD = noExposedTank ? 0.06 : tank === 'tankless' ? 0.15 : Math.min(0.20, maxTankForRoughIn);
-    const tankD = num(opts.tankDepth, defTankD, 0.04, 0.26);
+    const defTankD = noExposedTank ? 0 : Math.min(0.20, maxTankForRoughIn);
+    const tankD = num(opts.tankDepth, defTankD, 0, 0.26);
     const lidAngleDeg = lidParts ? 0 : num(opts.lidAngleDeg, 0, 0, 95);
-    const segs = intNum(opts.segments, 24, 12, MAX_SEGS);
+    const segs = intNum(opts.segments, 36, 12, MAX_SEGS);
 
     const zWall = -d * 0.5 - (mount === 'wall-hung' || tank === 'concealed' ? 0.002 : 0.02);
     const wallGap =
       mount === 'wall-hung' || tank === 'concealed'
         ? 0.002
-        : Math.max(0.01, roughIn - (tankD + 0.085));
+        : tank === 'tankless'
+          ? 0.02
+          : Math.max(0.01, roughIn - (tankD + 0.085));
     const zBack = zWall + wallGap;
-    const zTankFront = noExposedTank ? zBack + 0.04 : zBack + tankD;
-    const bowlLen = Math.max(0.36, d - (zTankFront - zBack));
-    const bowlCz = zTankFront + bowlLen * 0.48;
-    const bowlRx = w * 0.48;
-    const bowlRz = bowlLen * 0.52;
+    const zTankFront = noExposedTank ? zBack : zBack + tankD;
+    const bowlLen = noExposedTank ? d : Math.max(0.36, d - (zTankFront - zBack));
+    const bowlCz = noExposedTank ? zBack + d * 0.5 : zTankFront + bowlLen * 0.48;
+    const bowlRx = w * 0.49;
+    const bowlRz = noExposedTank ? d * 0.5 : bowlLen * 0.52;
 
     const makeBowlPlan = (cx: number, cz: number, rx: number, rz: number) => {
       if (style === 'square-modern') {
@@ -5777,7 +5809,14 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       return makePlanLoop(cx, cz, rx, rz, 0, segs);
     };
 
-    // 1. Lower shroud / base
+    const isSeamlessMonobody =
+      mount === 'wall-hung' ||
+      tank === 'tankless' ||
+      (mount === 'floor' && tank === 'concealed') ||
+      style === 'skirted' ||
+      style === 'square-modern';
+
+    // 1. Lower shroud / body
     if (mount === 'wall-hung') {
       // Cantilevered wall-hung shroud floating cleanly above `floorClear`
       const sZ0 = zBack;
@@ -5786,8 +5825,8 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const sRz = (sZ1 - sZ0) * 0.5;
       const sBot = makeBowlPlan(0, sCz - sRz * 0.14, bowlRx * 0.72, sRz * 0.74);
       const sTop = makeBowlPlan(0, sCz, bowlRx, sRz);
-      const sInTop = makeBowlPlan(0, bowlCz, bowlRx * 0.76, bowlRz * 0.76);
-      const sInBot = makeBowlPlan(0, bowlCz, bowlRx * 0.34, bowlRz * 0.36);
+      const sInTop = makeBowlPlan(0, bowlCz + bowlRz * 0.06, bowlRx * 0.74, bowlRz * 0.72);
+      const sInBot = makeBowlPlan(0, bowlCz + bowlRz * 0.06, bowlRx * 0.34, bowlRz * 0.34);
       bodyParts.push({
         buf: rawHollowBasin(sBot, sTop, sInTop, sInBot, floorClear, seatH - 0.14, seatH - 0.022, 0, bowlCz),
         slot: 'ceramic',
@@ -5797,19 +5836,27 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         buf: rawBox(-bowlRx * 0.85, bowlRx * 0.85, floorClear + 0.02, seatH - 0.026, zWall, zBack + 0.012),
         slot: 'ceramic',
       });
+    } else if (isSeamlessMonobody) {
+      // Single continuous floor-to-rim monobody oval / D-shape / square-modern cylinder
+      // (used for tankless smart toilets, back-to-wall concealed toilets & skirted one-piece bodies).
+      const sBot = makeBowlPlan(0, bowlCz - bowlRz * 0.02, bowlRx * 0.91, bowlRz * 0.93);
+      const sTop = makeBowlPlan(0, bowlCz, bowlRx, bowlRz);
+      const innerCz = bowlCz + (noExposedTank ? bowlRz * 0.08 : 0);
+      const innerRz = bowlRz * (noExposedTank ? 0.68 : 0.76);
+      const sInTop = makeBowlPlan(0, innerCz, bowlRx * 0.74, innerRz);
+      const sInBot = makeBowlPlan(0, innerCz, bowlRx * 0.34, innerRz * 0.48);
+      bodyParts.push({
+        buf: rawHollowBasin(sBot, sTop, sInTop, sInBot, 0, seatH - 0.15, seatH - 0.022, 0, bowlCz),
+        slot: 'ceramic',
+      });
     } else {
-      const baseZ0 = style === 'skirted' || style === 'square-modern' || tank === 'tankless' || tank === 'concealed'
-        ? zBack + 0.008
-        : zTankFront - 0.04;
-      const baseZ1 = style === 'skirted' || style === 'square-modern' || tank === 'tankless'
-        ? bowlCz + bowlRz * 0.80
-        : bowlCz + bowlRz * 0.45;
-      const baseRx = style === 'skirted' || style === 'square-modern' || tank === 'tankless'
-        ? bowlRx * 0.95
-        : bowlRx * 0.66;
+      // Classic two-piece recessed pedestal + flared bowl
+      const baseZ0 = zTankFront - 0.04;
+      const baseZ1 = bowlCz + bowlRz * 0.45;
+      const baseRx = bowlRx * 0.66;
       const baseCz = (baseZ0 + baseZ1) * 0.5;
       const baseRz = (baseZ1 - baseZ0) * 0.5;
-      const baseCr = style === 'square-modern' ? Math.min(baseRx, baseRz) * 0.2 : Math.min(baseRx, baseRz) * 0.65;
+      const baseCr = Math.min(baseRx, baseRz) * 0.65;
       const baseBot = makePlanLoop(0, baseCz, baseRx, baseRz, baseCr, segs);
       const baseTop = makePlanLoop(0, baseCz, baseRx * 0.94, baseRz * 0.94, baseCr * 0.9, segs);
       const baseIn = makePlanLoop(0, baseCz, baseRx * 0.4, baseRz * 0.4, baseCr * 0.4, segs);
@@ -5829,18 +5876,20 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }
 
     // 2. Separate toilet seat ring + hinged lid (`'toilet_seat'` slot)
-    const seatO = makeBowlPlan(0, bowlCz, bowlRx * 0.98, bowlRz * 0.98);
-    const seatI = makeBowlPlan(0, bowlCz, bowlRx * 0.68, bowlRz * 0.70);
+    const seatScale = noExposedTank ? 0.99 : 0.98;
+    const seatInCz = bowlCz + (noExposedTank ? bowlRz * 0.08 : 0);
+    const seatInRz = bowlRz * (noExposedTank ? 0.64 : 0.70);
+    const seatO = makeBowlPlan(0, bowlCz, bowlRx * seatScale, bowlRz * seatScale);
+    const seatI = makeBowlPlan(0, seatInCz, bowlRx * 0.68, seatInRz);
     bodyParts.push({
       buf: rawHollowBasin(seatO, seatO, seatI, seatI, seatH - 0.020, seatH - 0.012, seatH - 0.008, 0, bowlCz),
       slot: 'toilet_seat',
     });
 
     const hingeY = seatH - 0.006;
-    const hingeZ = bowlCz - bowlRz * 0.88;
-    const lidO = makeBowlPlan(0, bowlCz, bowlRx * 0.98, bowlRz * 0.98);
-    const lidI = makeBowlPlan(0, bowlCz, 0.02, 0.02);
-    const lidBuf = rawHollowBasin(lidO, lidO, lidI, lidI, seatH - 0.007, seatH - 0.001, seatH + 0.004, 0, bowlCz);
+    const hingeZ = bowlCz - bowlRz * 0.84;
+    const lidO = makeBowlPlan(0, bowlCz, bowlRx * seatScale, bowlRz * seatScale);
+    const lidBuf = rawExtrudedPolyXZ(lidO, seatH - 0.007, seatH + 0.005);
     if (lidParts) {
       translateBuf(lidBuf, 0, -hingeY, -hingeZ);
       lidParts.push({buf: lidBuf, slot: 'toilet_seat'});
@@ -5851,10 +5900,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       bodyParts.push({buf: lidBuf, slot: 'toilet_seat'});
     }
 
-    // 3. Tank / Smart Cowl / Flushometer
+    // 3. Tank / Flushometer (tankless & concealed monobodies have no exposed rear box)
     const tankW = w * (style === 'square-modern' ? 0.96 : 1.02);
     if (mount === 'floor' && (tank === 'two-piece' || tank === 'one-piece')) {
-      const yTank0 = tank === 'one-piece' ? 0.01 : seatH - 0.03;
+      const yTank0 = tank === 'one-piece' ? 0.005 : seatH - 0.03;
       bodyParts.push({
         buf: rawBox(-tankW * 0.5, tankW * 0.5, yTank0, tankH - 0.025, zBack, zTankFront),
         slot: 'ceramic',
@@ -5863,22 +5912,6 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       bodyParts.push({
         buf: rawBox(-tankW * 0.5 - lidOver, tankW * 0.5 + lidOver, tankH - 0.024, tankH, zBack - lidOver * 0.8, zTankFront + lidOver * 0.8),
         slot: 'ceramic',
-      });
-    } else if (mount === 'floor' && tank === 'tankless') {
-      // Sleek low-profile smart / bidet monobody rear cowl (no upright tank)
-      const cowlH = seatH + 0.11;
-      bodyParts.push({
-        buf: rawBox(-w * 0.46, w * 0.46, seatH - 0.022, cowlH - 0.014, zBack, zTankFront + 0.04),
-        slot: 'ceramic',
-      });
-      bodyParts.push({
-        buf: rawBox(-w * 0.44, w * 0.44, cowlH - 0.013, cowlH, zBack + 0.006, zTankFront + 0.032),
-        slot: 'toilet_seat',
-      });
-      // Subtle metallic side bidet control bar
-      bodyParts.push({
-        buf: rawBox(w * 0.462, w * 0.478, seatH + 0.02, seatH + 0.05, zTankFront - 0.04, zTankFront + 0.08),
-        slot: 'metal',
       });
     } else if (mount === 'floor' && tank === 'flushometer') {
       // Commercial chrome exposed flushometer valve & vacuum breaker
@@ -5903,7 +5936,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           buf: rawCylinder(sgn > 0 ? 0.036 : -0.116, seatH + 0.365, pz, 0.009, 0.009, 0.08, 10, 'x'),
           slot: 'metal',
         });
-      } else {
+      } else if (!noExposedTank) {
         const sgn = flush === 'lever-left' ? -1 : 1;
         const lx = sgn * (tankW * 0.5 - 0.05);
         const ly = tankH - 0.075;
@@ -5912,7 +5945,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const armX1 = sgn < 0 ? lx + 0.006 : lx + 0.042;
         bodyParts.push({buf: rawBox(armX0, armX1, ly - 0.006, ly + 0.006, zTankFront + 0.019, zTankFront + 0.027), slot: 'metal'});
       }
-    } else if (flush === 'top-dual-button') {
+    } else if (flush === 'top-dual-button' && !noExposedTank) {
       const bz = (zBack + zTankFront) * 0.5;
       bodyParts.push({buf: rawCylinder(0, tankH + 0.0005, bz, 0.026, 0.026, 0.006, 16, 'y'), slot: 'metal'});
       bodyParts.push({buf: rawBox(-0.018, -0.002, tankH + 0.007, tankH + 0.012, bz - 0.012, bz + 0.012), slot: 'metal'});
@@ -5937,8 +5970,12 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       if (mount === 'wall-hung' || tank === 'concealed') {
         bodyParts.push({buf: rawBox(-0.07, 0.07, plateH - 0.05, plateH + 0.05, zWall + 0.001, zWall + 0.010), slot: 'metal'});
         bodyParts.push({buf: rawBox(-0.03, 0.03, plateH - 0.015, plateH + 0.015, zWall + 0.011, zWall + 0.014), slot: 'emissive'});
-      } else {
-        bodyParts.push({buf: rawBox(-0.025, 0.025, seatH + 0.085, seatH + 0.105, zTankFront + 0.041, zTankFront + 0.047), slot: 'metal'});
+      } else if (tank === 'tankless') {
+        // Subtle recessed flush micro-button integrated on the upper-right rim side
+        bodyParts.push({
+          buf: rawCylinder(bowlRx * 0.96, seatH - 0.045, bowlCz - bowlRz * 0.25, 0.011, 0.011, 0.008, 12, 'x'),
+          slot: 'metal',
+        });
       }
     }
 
@@ -6264,7 +6301,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       if (plane === 'floor') {
         const hd = dFloor * 0.5;
         parts.push({
-          buf: rawBox(-hw, hw, offset, offset + thick, -hd, hd, 1 / tileW, 1 / tileH),
+          buf: rawBox(-hw, hw, offset, offset + thick, -hd, hd, 0.30 / tileW, 0.10 / tileH, true),
           slot: 'tile',
         });
         if (trimSides.has('top')) {
@@ -6283,13 +6320,14 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const z0 = offset;
         const z1 = offset + thick;
         if (pattern === 'flat') {
+          // Normalize default 0.30×0.10 tile dims to 1 UV unit/m so ProceduralTexture tile repeats stay life-size.
           parts.push({
-            buf: rawVerticalCutoutPanel(-hw, hw, 0, h, z0, z1, cutouts, tileW, tileH),
+            buf: rawVerticalCutoutPanel(-hw, hw, 0, h, z0, z1, cutouts, tileW / 0.30, tileH / 0.10),
             slot: 'tile',
           });
         } else if (pattern === 'slat-wall') {
           // Acoustic dark felt backing + true 3D vertical architectural wood slats
-          parts.push({buf: rawBox(-hw, hw, 0, h, z0, z1), slot: 'cabinet_box'});
+          parts.push({buf: rawBox(-hw, hw, 0, h, z0, z1, 1, 1, true), slot: 'cabinet_box'});
           const sw = num(opts.slatWidth, 0.028, 0.012, 0.08);
           const sg = num(opts.slatGap, 0.014, 0.005, 0.06);
           const sd = num(opts.slatDepth, 0.020, 0.008, 0.06);
@@ -6298,7 +6336,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           const usedW = count * sw + (count - 1) * sg;
           let sx = -usedW * 0.5;
           for (let i = 0; i < count; i++) {
-            parts.push({buf: rawBox(sx, sx + sw, 0, h, z1 + sep, z1 + sep + sd), slot: 'wood'});
+            parts.push({buf: rawBox(sx, sx + sw, 0, h, z1 + sep, z1 + sep + sd, 1, 1, true), slot: 'wood'});
             sx += pitch;
           }
         } else if (pattern === 'board-and-batten') {
@@ -7238,15 +7276,15 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     }),
     'gunmetal': Object.freeze({color: 0x474d56, metalness: 0.85, roughness: 0.30}),
     // Sanitary, sinks & tubs
-    'porcelain-white': Object.freeze({color: 0xf7f8fa, metalness: 0.0, roughness: 0.12, clearcoat: 0.7, clearcoatRoughness: 0.08, physical: true}),
-    'porcelain-matte-white': Object.freeze({color: 0xf2f3f5, metalness: 0.0, roughness: 0.42}),
+    'porcelain-white': Object.freeze({color: 0xecedf0, metalness: 0.0, roughness: 0.12, clearcoat: 0.7, clearcoatRoughness: 0.08, physical: true}),
+    'porcelain-matte-white': Object.freeze({color: 0xe3e5e9, metalness: 0.0, roughness: 0.42}),
     'porcelain-matte-black': Object.freeze({color: 0x202226, metalness: 0.05, roughness: 0.45}),
     'stainless-steel': Object.freeze({
       color: 0xd0d6dc, metalness: 0.92, roughness: 0.22,
       proc: Object.freeze({preset: 'brushedMetal', scale: 2, normalStrength: 0, seed: 12}),
     }),
-    'fireclay-white': Object.freeze({color: 0xf6f4ee, metalness: 0.0, roughness: 0.14, clearcoat: 0.65, clearcoatRoughness: 0.1, physical: true}),
-    'cast-iron-enameled': Object.freeze({color: 0xf8f9fb, metalness: 0.0, roughness: 0.10, clearcoat: 0.8, clearcoatRoughness: 0.06, physical: true}),
+    'fireclay-white': Object.freeze({color: 0xe9e6df, metalness: 0.0, roughness: 0.14, clearcoat: 0.65, clearcoatRoughness: 0.1, physical: true}),
+    'cast-iron-enameled': Object.freeze({color: 0xecedf0, metalness: 0.0, roughness: 0.10, clearcoat: 0.8, clearcoatRoughness: 0.06, physical: true}),
     'composite-matte-black': Object.freeze({
       color: 0x26282c, metalness: 0.04, roughness: 0.62,
       proc: Object.freeze({preset: 'concrete', color: 0x303338, scale: 6, normalStrength: 0, seed: 59, repeat: Object.freeze([2.0, 2.0]) as readonly [number, number]}),
@@ -7256,23 +7294,23 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       proc: Object.freeze({preset: 'concrete', color: 0xc4c0b8, scale: 6, normalStrength: 0, seed: 53, repeat: Object.freeze([2.0, 2.0]) as readonly [number, number]}),
     }),
     'hammered-copper': Object.freeze({color: 0xb86b43, metalness: 0.88, roughness: 0.30}),
-    'acrylic-white': Object.freeze({color: 0xf6f8fa, metalness: 0.0, roughness: 0.16}),
-    'solid-surface-matte': Object.freeze({color: 0xf0efeb, metalness: 0.0, roughness: 0.36}),
+    'acrylic-white': Object.freeze({color: 0xe9ebef, metalness: 0.0, roughness: 0.16}),
+    'solid-surface-matte': Object.freeze({color: 0xe2e1dc, metalness: 0.0, roughness: 0.36}),
     // Cabinetry & millwork
     'white-oak': Object.freeze({
       color: 0xc8ae88, metalness: 0.0, roughness: 0.54,
       proc: Object.freeze({preset: 'wood', color: 0xcab08a, scale: 11, size: 256, normalStrength: 0, seed: 11, repeat: Object.freeze([0.78, 0.48]) as readonly [number, number], rotation: PI * 0.5}),
     }),
     'walnut': Object.freeze({
-      color: 0x62432f, metalness: 0.0, roughness: 0.48,
-      proc: Object.freeze({preset: 'wood', color: 0x6a4933, scale: 10, size: 256, normalStrength: 0, seed: 23, repeat: Object.freeze([0.72, 0.48]) as readonly [number, number], rotation: PI * 0.5}),
+      color: 0x7a573e, metalness: 0.0, roughness: 0.48,
+      proc: Object.freeze({preset: 'wood', color: 0x825d42, scale: 10, size: 256, normalStrength: 0, seed: 23, repeat: Object.freeze([0.72, 0.48]) as readonly [number, number], rotation: PI * 0.5}),
     }),
     'maple-interior': Object.freeze({
       color: 0xdac29c, metalness: 0.0, roughness: 0.52,
       proc: Object.freeze({preset: 'wood', color: 0xdcc49e, scale: 12, size: 256, normalStrength: 0, seed: 37, repeat: Object.freeze([0.78, 0.52]) as readonly [number, number], rotation: PI * 0.5}),
     }),
-    'matte-white': Object.freeze({color: 0xf3f4f6, metalness: 0.0, roughness: 0.55}),
-    'satin-white': Object.freeze({color: 0xf7f8fa, metalness: 0.0, roughness: 0.34}),
+    'matte-white': Object.freeze({color: 0xe4e6ea, metalness: 0.0, roughness: 0.55}),
+    'satin-white': Object.freeze({color: 0xe8eaee, metalness: 0.0, roughness: 0.34}),
     'warm-gray': Object.freeze({color: 0x9c968e, metalness: 0.0, roughness: 0.52}),
     'charcoal': Object.freeze({color: 0x30343b, metalness: 0.0, roughness: 0.52}),
     'sage-green': Object.freeze({color: 0x7d9282, metalness: 0.0, roughness: 0.50}),
@@ -7307,22 +7345,30 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       proc: Object.freeze({preset: 'terrazzo', color: 0xeae5dc, color2: 0x6f6a63, scale: 6, normalStrength: 0, seed: 3, repeat: Object.freeze([1.8, 1.8]) as readonly [number, number]}),
     }),
     // Glass, mirror, tile & emissive
-    'clear-glass': Object.freeze({color: 0xc8e8f5, metalness: 0.05, roughness: 0.06, transparent: true, opacity: 0.26, doubleSided: false, physical: true}),
+    'clear-glass': Object.freeze({color: 0x9bd0e8, metalness: 0.05, roughness: 0.05, transparent: true, opacity: 0.16, doubleSided: false, physical: true}),
     'frosted-glass': Object.freeze({color: 0xe6eff4, metalness: 0.0, roughness: 0.45, transparent: true, opacity: 0.52, doubleSided: false, physical: true}),
     'reeded-glass': Object.freeze({color: 0xdcebf2, metalness: 0.04, roughness: 0.24, transparent: true, opacity: 0.44, doubleSided: false, physical: true}),
     'smoked-glass': Object.freeze({color: 0x3a424c, metalness: 0.06, roughness: 0.08, transparent: true, opacity: 0.38, doubleSided: false, physical: true}),
     'mirror': Object.freeze({color: 0xeaf2f8, metalness: 0.96, roughness: 0.04, physical: true}),
     'white-ceramic-tile': Object.freeze({
-      color: 0xf2f4f7, metalness: 0.0, roughness: 0.22,
-      proc: Object.freeze({preset: 'subwayTile', color: 0xf4f5f7, color2: 0xb4bac2, scale: 6, normalStrength: 0.60, seed: 1, repeat: Object.freeze([2.0, 2.0]) as readonly [number, number]}),
+      color: 0xebedf0, metalness: 0.0, roughness: 0.22,
+      proc: Object.freeze({preset: 'subwayTile', color: 0xebedf0, color2: 0x8d95a0, scale: 6, size: 256, normalStrength: 0.65, seed: 1, repeat: Object.freeze([1.5, 1.5]) as readonly [number, number]}),
     }),
     'matte-porcelain-tile': Object.freeze({
-      color: 0xdbd8d2, metalness: 0.0, roughness: 0.56,
-      proc: Object.freeze({preset: 'stackedTile', color: 0xdedbd5, color2: 0x9c9992, scale: 4, normalStrength: 0.50, seed: 2, repeat: Object.freeze([2.0, 2.0]) as readonly [number, number]}),
+      color: 0xd6d2cb, metalness: 0.0, roughness: 0.56,
+      proc: Object.freeze({preset: 'stackedTile', color: 0xd6d2cb, color2: 0x85817a, scale: 4, size: 256, normalStrength: 0.55, seed: 2, repeat: Object.freeze([1.5, 1.5]) as readonly [number, number]}),
+    }),
+    'hex-mosaic-tile': Object.freeze({
+      color: 0xe8eaed, metalness: 0.0, roughness: 0.28,
+      proc: Object.freeze({preset: 'hexTile', color: 0xe8eaed, color2: 0x8b929c, scale: 8, size: 256, normalStrength: 0.50, seed: 3, repeat: Object.freeze([1.6, 1.6]) as readonly [number, number]}),
+    }),
+    'herringbone-tile': Object.freeze({
+      color: 0xe4e0d8, metalness: 0.0, roughness: 0.30,
+      proc: Object.freeze({preset: 'herringbone', color: 0xe4e0d8, color2: 0x8e8980, scale: 8, size: 256, normalStrength: 0.50, seed: 4, repeat: Object.freeze([1.5, 1.5]) as readonly [number, number]}),
     }),
     'plaster-white': Object.freeze({
-      color: 0xf2efe9, metalness: 0.0, roughness: 0.85,
-      proc: Object.freeze({preset: 'stucco', color: 0xf2efe9, scale: 5, normalStrength: 0.35, seed: 9, repeat: Object.freeze([2.0, 2.0]) as readonly [number, number]}),
+      color: 0xe6e2da, metalness: 0.0, roughness: 0.85,
+      proc: Object.freeze({preset: 'stucco', color: 0xe6e2da, scale: 5, normalStrength: 0.35, seed: 9, repeat: Object.freeze([2.0, 2.0]) as readonly [number, number]}),
     }),
     'warm-led': Object.freeze({color: 0xfff3dc, metalness: 0.0, roughness: 0.2, emissive: 0xffe4b5, emissiveIntensity: 1.8}),
   });
@@ -7490,9 +7536,9 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             baseParams.roughness = 1;
           }
           if (maps.metalnessMap) {
+            // Keep metalnessMap paired with roughnessMap so _packPbr hits its zero-copy fast path.
             baseParams.metalnessMap = maps.metalnessMap;
-            baseParams.metalness =
-              def.metalness && def.metalness > 0 ? def.metalness : 1;
+            baseParams.metalness = def.metalness ?? 0;
           }
         }
       } catch {
