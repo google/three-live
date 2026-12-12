@@ -5081,20 +5081,25 @@ export function installProceduralExtension(threeNs: any, reg?: any): any {
       return [...mixC(c, c2, line), 0.3 + 0.4 * line, rough, 0];
     }
     if (kind === 2) {
-      const broad = pFbm(u, v, 1, 5, 3, (seed + 17) >>> 0);
-      const warp = pFbm(u, v, 1, 3, 4, seed);
-      const phase = pFrac(v * S + (warp - 0.5) * 1.15);
-      const ring = pSmooth(0.72, 0.92, phase) * (1 - pSmooth(0.92, 1.0, phase));
-      const sv = S < 2 ? 2 : S;
-      const ringVar = pFbm(u, v, 2, sv, 2, (seed + 23) >>> 0);
+      const dw = pFbm(u, v, 1, 3, 2, (seed + 41) >>> 0);
+      const vW = v + (dw - 0.5) * 0.08;
+      const dome = pFbm(u, vW, 1, 3, 3, seed);
+      const swell = pFbm(u, vW, 1, 6, 3, (seed + 5) >>> 0);
+      const ripple = pFbm(u, vW, 2, 14, 2, (seed + 11) >>> 0);
+      const kV = S >= 4 ? Math.floor(S / 4) : 1;
+      const rad = v * kV + (dome * 1.55 + swell * 0.55 + ripple * 0.08) * S;
+      const phase = pFrac(rad);
+      const ring = pSmooth(0.75, 0.93, phase) * (1 - pSmooth(0.93, 1.0, phase));
+      const ringVar = pFbm(u, vW, 1, 8, 2, (seed + 23) >>> 0);
       const late = ring * (0.35 + 0.65 * ringVar);
-      const fiberMed = pFbm(u, v, 2, 36, 3, (seed + 7) >>> 0);
-      const fiberFine = pFbm(u, v, 4, 96, 2, (seed + 31) >>> 0);
-      const fiber = fiberMed * 0.65 + fiberFine * 0.35;
-      const poreN = pFbm(u, v, 8, 128, 2, (seed + 13) >>> 0);
+      const broad = pFbm(u, v, 1, 4, 3, (seed + 17) >>> 0);
+      const fiberMed = pFbm(u, vW, 2, 36, 3, (seed + 7) >>> 0);
+      const fiberFine = pFbm(u, vW, 4, 80, 2, (seed + 31) >>> 0);
+      const fiber = fiberMed * 0.6 + fiberFine * 0.4;
+      const poreN = pFbm(u, vW, 8, 96, 2, (seed + 13) >>> 0);
       const pore = pSmooth(0.7, 0.88, poreN);
-      const base = 1.02 + (broad - 0.5) * 0.08 + (fiber - 0.5) * 0.13;
-      const dark = late * 0.13 + pore * 0.08;
+      const base = 1.03 + (broad - 0.5) * 0.12 + (fiber - 0.5) * 0.13;
+      const dark = late * 0.15 + pore * 0.09;
       return [
         c[0] * (base - dark * 0.82),
         c[1] * (base - dark * 0.98),

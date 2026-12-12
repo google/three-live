@@ -1776,6 +1776,7 @@ limitations under the License.
         if (cfg.materials && cfg.materials.length > 0) {
           const matsWrap = document.createElement('div');
           matsWrap.className = 'cust-mats';
+          const slotSyncFns = new Map();
           for (const mc of cfg.materials) {
             const row = document.createElement('div');
             row.className = 'cust-mat-row';
@@ -1784,6 +1785,13 @@ limitations under the License.
             lbl.textContent = mc.label;
             row.appendChild(lbl);
             const pills = [];
+            const syncRow = () => {
+              const cur = matVals[mc.slot];
+              for (const entry of pills) {
+                entry.btn.classList.toggle('active', entry.preset === cur);
+              }
+            };
+            slotSyncFns.set(mc.slot, syncRow);
             for (const preset of mc.presets) {
               const btn = document.createElement('button');
               btn.type = 'button';
@@ -1796,12 +1804,16 @@ limitations under the License.
               btn.addEventListener('click', () => {
                 matVals[mc.slot] = preset;
                 if (Array.isArray(mc.alsoSlots)) {
-                  for (const extraSlot of mc.alsoSlots) matVals[extraSlot] = preset;
+                  for (const extraSlot of mc.alsoSlots) {
+                    matVals[extraSlot] = preset;
+                    const syncExtra = slotSyncFns.get(extraSlot);
+                    if (syncExtra) syncExtra();
+                  }
                 }
-                pills.forEach((p) => p.classList.toggle('active', p === btn));
+                syncRow();
                 triggerLiveUpdate();
               });
-              pills.push(btn);
+              pills.push({ btn, preset });
               row.appendChild(btn);
             }
             matsWrap.appendChild(row);

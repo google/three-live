@@ -198,20 +198,25 @@ fn shade(
         }
         // wood
         2 => {
-            let broad = fbm(u, v, 1, 5, 3, seed.wrapping_add(17));
-            let warp = fbm(u, v, 1, 3, 4, seed);
-            let phase = frac(v * sf + (warp - 0.5) * 1.15);
-            let ring = smooth(0.72, 0.92, phase) * (1.0 - smooth(0.92, 1.0, phase));
-            let sv = if s < 2 { 2 } else { s };
-            let ring_var = fbm(u, v, 2, sv, 2, seed.wrapping_add(23));
+            let dw = fbm(u, v, 1, 3, 2, seed.wrapping_add(41));
+            let vw = v + (dw - 0.5) * 0.08;
+            let dome = fbm(u, vw, 1, 3, 3, seed);
+            let swell = fbm(u, vw, 1, 6, 3, seed.wrapping_add(5));
+            let ripple = fbm(u, vw, 2, 14, 2, seed.wrapping_add(11));
+            let kv = if s >= 4 { (s / 4) as f64 } else { 1.0 };
+            let rad = v * kv + (dome * 1.55 + swell * 0.55 + ripple * 0.08) * sf;
+            let phase = frac(rad);
+            let ring = smooth(0.75, 0.93, phase) * (1.0 - smooth(0.93, 1.0, phase));
+            let ring_var = fbm(u, vw, 1, 8, 2, seed.wrapping_add(23));
             let late = ring * (0.35 + 0.65 * ring_var);
-            let fiber_med = fbm(u, v, 2, 36, 3, seed.wrapping_add(7));
-            let fiber_fine = fbm(u, v, 4, 96, 2, seed.wrapping_add(31));
-            let fiber = fiber_med * 0.65 + fiber_fine * 0.35;
-            let pore_n = fbm(u, v, 8, 128, 2, seed.wrapping_add(13));
+            let broad = fbm(u, v, 1, 4, 3, seed.wrapping_add(17));
+            let fiber_med = fbm(u, vw, 2, 36, 3, seed.wrapping_add(7));
+            let fiber_fine = fbm(u, vw, 4, 80, 2, seed.wrapping_add(31));
+            let fiber = fiber_med * 0.6 + fiber_fine * 0.4;
+            let pore_n = fbm(u, vw, 8, 96, 2, seed.wrapping_add(13));
             let pore = smooth(0.7, 0.88, pore_n);
-            let base = 1.02 + (broad - 0.5) * 0.08 + (fiber - 0.5) * 0.13;
-            let dark = late * 0.13 + pore * 0.08;
+            let base = 1.03 + (broad - 0.5) * 0.12 + (fiber - 0.5) * 0.13;
+            let dark = late * 0.15 + pore * 0.09;
             [
                 c[0] * (base - dark * 0.82),
                 c[1] * (base - dark * 0.98),
@@ -990,7 +995,7 @@ mod tests {
 pub(crate) const PARITY_HASHES: [[u32; 3]; 20] = [
     [1790197189, 3455663557, 2500509125],
     [1478526405, 1444740549, 2500509125],
-    [4244458039, 3185943318, 1167210432],
+    [1668455545, 1884747166, 1856858318],
     [3324647719, 2659050445, 2746743098],
     [2185805582, 4034745237, 2813262117],
     [1265016261, 4205602757, 4063555013],

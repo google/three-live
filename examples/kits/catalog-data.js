@@ -3009,8 +3009,8 @@ const
                 {key: 'countertop', label: 'Countertop', type: 'toggle'},
               ],
               materials: [
-                {slot: 'cabinet_front', label: 'Front Finish', default: 'white-oak', presets: ['white-oak', 'walnut', 'maple-interior', 'matte-white', 'sage-green', 'navy', 'charcoal', 'warm-gray']},
-                {slot: 'cabinet_box', label: 'Box Finish', default: 'white-oak', presets: ['white-oak', 'walnut', 'matte-white', 'maple-interior', 'sage-green', 'warm-gray', 'charcoal']},
+                {slot: 'cabinet_front', alsoSlots: ['cabinet_box', 'toe_kick'], label: 'Cabinet Finish', default: 'white-oak', presets: ['white-oak', 'walnut', 'maple-interior', 'matte-white', 'sage-green', 'navy', 'charcoal', 'warm-gray']},
+                {slot: 'cabinet_box', alsoSlots: ['toe_kick'], label: 'Box & Toe Kick', default: 'white-oak', presets: ['white-oak', 'walnut', 'maple-interior', 'matte-white', 'sage-green', 'navy', 'charcoal', 'warm-gray']},
                 {slot: 'hardware', label: 'Hardware', default: 'brushed-brass', presets: ['brushed-brass', 'matte-black', 'brushed-nickel', 'polished-chrome', 'champagne-bronze']},
                 {slot: 'countertop', label: 'Countertop', default: 'honed-marble', presets: ['honed-marble', 'white-quartz', 'soapstone', 'concrete', 'butcher-block', 'terrazzo']},
               ],
@@ -3099,8 +3099,8 @@ const
                 {key: 'depth', label: 'Depth', type: 'range', min: 0.45, max: 0.85, step: 0.03, unit: 'm'},
               ],
               materials: [
-                {slot: 'cabinet_front', label: 'Fronts', default: 'white-oak', presets: ['white-oak', 'walnut', 'matte-white', 'sage-green', 'navy', 'charcoal']},
-                {slot: 'cabinet_box', label: 'Carcass', default: 'white-oak', presets: ['white-oak', 'walnut', 'matte-white', 'charcoal']},
+                {slot: 'cabinet_front', alsoSlots: ['cabinet_box', 'toe_kick'], label: 'Cabinet Finish', default: 'white-oak', presets: ['white-oak', 'walnut', 'maple-interior', 'matte-white', 'sage-green', 'navy', 'charcoal']},
+                {slot: 'cabinet_box', alsoSlots: ['toe_kick'], label: 'Box & Toe Kick', default: 'white-oak', presets: ['white-oak', 'walnut', 'maple-interior', 'matte-white', 'sage-green', 'navy', 'charcoal']},
                 {slot: 'hardware', label: 'Hardware', default: 'brushed-brass', presets: ['brushed-brass', 'matte-black', 'brushed-nickel']},
                 {slot: 'countertop', label: 'Countertop', default: 'honed-marble', presets: ['honed-marble', 'white-quartz', 'soapstone', 'terrazzo']},
               ],
@@ -3503,7 +3503,7 @@ const
                 {key: 'mirror', label: 'Mirror', type: 'toggle'},
               ],
               materials: [
-                {slot: 'cabinet_front', alsoSlots: ['cabinet_box'], label: 'Vanity Wood', default: 'white-oak', presets: ['white-oak', 'walnut', 'maple-interior', 'matte-white', 'sage-green', 'navy', 'charcoal']},
+                {slot: 'cabinet_front', alsoSlots: ['cabinet_box', 'toe_kick'], label: 'Vanity Wood', default: 'white-oak', presets: ['white-oak', 'walnut', 'maple-interior', 'matte-white', 'sage-green', 'navy', 'charcoal']},
                 {slot: 'countertop', label: 'Countertop', default: 'honed-marble', presets: ['honed-marble', 'white-quartz', 'terrazzo', 'concrete', 'soapstone']},
                 {slot: 'ceramic', label: 'Basin', default: 'porcelain-white', presets: ['porcelain-white', 'porcelain-matte-white', 'solid-surface-matte']},
                 {slot: 'metal', alsoSlots: ['hardware', 'mirror_frame'], label: 'Faucet & Frame', default: 'brushed-brass', presets: ['brushed-brass', 'brushed-nickel', 'polished-chrome', 'matte-black']},

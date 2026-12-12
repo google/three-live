@@ -2765,7 +2765,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             if (baseStyle === 'tapered-legs') {
               parts.push({buf: rawCylinder(lx, yBase, lz, 0.012, 0.020, kickH - sep, 12, 'y'), slot: 'cabinet_box'});
             } else {
-              parts.push({buf: rawBox(lx - 0.018, lx + 0.018, yBase, yBody0 - sep, lz - 0.018, lz + 0.018), slot: 'cabinet_box'});
+              parts.push({buf: rawBox(lx - 0.018, lx + 0.018, yBase, yBody0 - sep, lz - 0.018, lz + 0.018, 1, 1, true), slot: 'cabinet_box'});
             }
           }
         }
@@ -2774,7 +2774,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const kZ0 = type === 'island' ? z0 + (baseStyle === 'plinth' ? 0.01 : kickD) : z0;
         if (kZ1 - kZ0 > 0.02) {
           parts.push({
-            buf: rawBox(x0 + 0.001, x1 - 0.001, yBase, yBody0 - sep, kZ0, kZ1),
+            buf: rawBox(x0 + 0.001, x1 - 0.001, yBase, yBody0 - sep, kZ0, kZ1, 1, 1, true, true),
             slot: 'cabinet_box',
           });
         }
@@ -2786,10 +2786,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     if (ep !== 'none') {
       const epT = 0.018;
       if (ep === 'left' || ep === 'both') {
-        parts.push({buf: rawBox(x0 - epT - sep, x0 - sep, yBody0, yBody1, z0, z1 + 0.02), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(x0 - epT - sep, x0 - sep, yBody0, yBody1, z0, z1 + 0.02, 1, 1, true), slot: 'cabinet_front'});
       }
       if (ep === 'right' || ep === 'both') {
-        parts.push({buf: rawBox(x1 + sep, x1 + epT + sep, yBody0, yBody1, z0, z1 + 0.02), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(x1 + sep, x1 + epT + sep, yBody0, yBody1, z0, z1 + 0.02, 1, 1, true), slot: 'cabinet_front'});
       }
     }
 
@@ -2801,12 +2801,12 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const prof = cm.profile ?? 'flat-modern';
       const y0 = yBody1 + sep;
       if (prof === 'stepped') {
-        parts.push({buf: rawBox(x0 - 0.01, x1 + 0.01, y0, y0 + cmH * 0.45, z0, z1 + cmP * 0.5), slot: 'cabinet_front'});
-        parts.push({buf: rawBox(x0 - cmP * 0.5, x1 + cmP * 0.5, y0 + cmH * 0.45 + sep, y0 + cmH, z0, z1 + cmP), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(x0 - 0.01, x1 + 0.01, y0, y0 + cmH * 0.45, z0, z1 + cmP * 0.5, 1, 1, true, true), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(x0 - cmP * 0.5, x1 + cmP * 0.5, y0 + cmH * 0.45 + sep, y0 + cmH, z0, z1 + cmP, 1, 1, true, true), slot: 'cabinet_front'});
       } else if (prof === 'cove') {
         parts.push({buf: rawBeveledPanelXY(x0 - cmP * 0.4, x1 + cmP * 0.4, y0, y0 + cmH, z0, z1 + cmP, cmP * 0.35, 0.005), slot: 'cabinet_front'});
       } else {
-        parts.push({buf: rawBox(x0, x1, y0, y0 + cmH, z0, z1 + 0.021), slot: 'cabinet_front'});
+        parts.push({buf: rawBox(x0, x1, y0, y0 + cmH, z0, z1 + 0.021, 1, 1, true, true), slot: 'cabinet_front'});
       }
     }
 
@@ -2814,7 +2814,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     if (opts.lightRail) {
       const lr = typeof opts.lightRail === 'object' ? opts.lightRail : {};
       const lrH = num(lr.height, 0.032, 0.015, 0.08);
-      parts.push({buf: rawBox(x0, x1, yBody0 - lrH - sep, yBody0 - sep, z1 - 0.022, z1 + 0.019), slot: 'cabinet_front'});
+      parts.push({buf: rawBox(x0, x1, yBody0 - lrH - sep, yBody0 - sep, z1 - 0.022, z1 + 0.019, 1, 1, true, true), slot: 'cabinet_front'});
     }
   }
 
@@ -3283,7 +3283,13 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const cx1 = x1 + sideOh;
     const cz0 = z0 - backOh;
     const cz1 = z1 + frontOh;
-    const cy0 = yBase + sep;
+    const profile = ct.edgeProfile ?? 'square';
+    const isBevel = profile === 'beveled' || (profile as string) === 'bevel';
+    const wf = ct.waterfall ?? 'none';
+    const miterDrop = profile === 'mitered-apron' ? Math.max(0.035, thick * 1.05) : 0;
+    // Mitered-apron build-up sits cleanly on top of `yBase` so it never drops
+    // down over the top drawer front or edge pull.
+    const cy0 = miterDrop > 0 ? yBase + sep + miterDrop + sep : yBase + sep;
     const cy1 = cy0 + thick;
     const cutouts = Array.isArray(ct.cutouts) ? ct.cutouts : [];
     parts.push({
@@ -3292,8 +3298,6 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     });
 
     // Edge profiles along front edge (`cz1`)
-    const profile = ct.edgeProfile ?? 'square';
-    const isBevel = profile === 'beveled' || (profile as string) === 'bevel';
     if (profile === 'bullnose' || profile === 'half-bullnose') {
       const r = thick * (profile === 'bullnose' ? 0.48 : 0.42);
       const cy = profile === 'bullnose' ? (cy0 + cy1) * 0.5 : cy1 - r;
@@ -3319,18 +3323,26 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       parts.push({buf: rawBox(cx0, cx1, cy0, cy0 + h2, cz1 + sep, cz1 + sep + 0.014), slot: 'countertop'});
       parts.push({buf: rawBeveledPanelXY(cx0, cx1, cy0 + h2 + sep, cy1, cz1 + sep, cz1 + sep + 0.009, 0.001, 0.004), slot: 'countertop'});
     } else if (profile === 'mitered-apron') {
-      const drop = Math.max(0.035, thick * 1.1);
       const apT = 0.022;
-      parts.push({buf: rawBox(cx0, cx1, cy0 - drop - sep, cy0 - sep, cz1 - apT, cz1), slot: 'countertop'});
-      parts.push({buf: rawBox(cx0, cx0 + apT, cy0 - drop - sep, cy0 - sep, cz0, cz1 - apT - sep), slot: 'countertop'});
-      parts.push({buf: rawBox(cx1 - apT, cx1, cy0 - drop - sep, cy0 - sep, cz0, cz1 - apT - sep), slot: 'countertop'});
+      const apY0 = yBase + sep;
+      const apY1 = cy0 - sep;
+      const fX0 = wf === 'left' || wf === 'both' ? cx0 + thick + sep : cx0;
+      const fX1 = wf === 'right' || wf === 'both' ? cx1 - thick - sep : cx1;
+      if (fX1 - fX0 > 0.02) {
+        parts.push({buf: rawBox(fX0, fX1, apY0, apY1, cz1 - apT, cz1, 1, 1, true), slot: 'countertop'});
+      }
+      if (wf !== 'left' && wf !== 'both') {
+        parts.push({buf: rawBox(cx0, cx0 + apT, apY0, apY1, cz0, cz1 - apT - sep, 1, 1, true), slot: 'countertop'});
+      }
+      if (wf !== 'right' && wf !== 'both') {
+        parts.push({buf: rawBox(cx1 - apT, cx1, apY0, apY1, cz0, cz1 - apT - sep, 1, 1, true), slot: 'countertop'});
+      }
     }
 
     // Mitered floor-reaching waterfall side slabs
-    const wf = ct.waterfall ?? 'none';
     if (wf !== 'none') {
       const wfH = num(ct.waterfallHeight, yBase, 0.1, 1.4);
-      const wfY0 = Math.max(0, cy0 - wfH);
+      const wfY0 = Math.max(0, yBase - wfH);
       const wfY1 = cy0 - sep;
       if (wfY1 - wfY0 > 0.02) {
         if (wf === 'left' || wf === 'both') {
@@ -7249,15 +7261,15 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     // Cabinetry & millwork
     'white-oak': Object.freeze({
       color: 0xc8ae88, metalness: 0.0, roughness: 0.54,
-      proc: Object.freeze({preset: 'wood', color: 0xcab08a, scale: 10, size: 256, normalStrength: 0, seed: 11, repeat: Object.freeze([1.1, 0.75]) as readonly [number, number], rotation: PI * 0.5}),
+      proc: Object.freeze({preset: 'wood', color: 0xcab08a, scale: 11, size: 256, normalStrength: 0, seed: 11, repeat: Object.freeze([0.78, 0.48]) as readonly [number, number], rotation: PI * 0.5}),
     }),
     'walnut': Object.freeze({
       color: 0x62432f, metalness: 0.0, roughness: 0.48,
-      proc: Object.freeze({preset: 'wood', color: 0x6a4933, scale: 8, size: 256, normalStrength: 0, seed: 23, repeat: Object.freeze([1.0, 0.75]) as readonly [number, number], rotation: PI * 0.5}),
+      proc: Object.freeze({preset: 'wood', color: 0x6a4933, scale: 10, size: 256, normalStrength: 0, seed: 23, repeat: Object.freeze([0.72, 0.48]) as readonly [number, number], rotation: PI * 0.5}),
     }),
     'maple-interior': Object.freeze({
       color: 0xdac29c, metalness: 0.0, roughness: 0.52,
-      proc: Object.freeze({preset: 'wood', color: 0xdcc49e, scale: 12, size: 256, normalStrength: 0, seed: 37, repeat: Object.freeze([1.1, 0.8]) as readonly [number, number], rotation: PI * 0.5}),
+      proc: Object.freeze({preset: 'wood', color: 0xdcc49e, scale: 12, size: 256, normalStrength: 0, seed: 37, repeat: Object.freeze([0.78, 0.52]) as readonly [number, number], rotation: PI * 0.5}),
     }),
     'matte-white': Object.freeze({color: 0xf3f4f6, metalness: 0.0, roughness: 0.55}),
     'satin-white': Object.freeze({color: 0xf7f8fa, metalness: 0.0, roughness: 0.34}),
@@ -7316,8 +7328,9 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   });
 
   const SLOT_FALLBACKS: Record<string, readonly string[]> = {
-    cabinet_interior: ['cabinet_box'],
-    toe_kick: ['cabinet_box'],
+    cabinet_box: ['cabinet_front'],
+    cabinet_interior: ['cabinet_box', 'cabinet_front'],
+    toe_kick: ['cabinet_box', 'cabinet_front'],
     backsplash: ['countertop', 'tile'],
     mirror_frame: ['hardware', 'metal', 'cabinet_box'],
     mirror_glass: ['glass'],
