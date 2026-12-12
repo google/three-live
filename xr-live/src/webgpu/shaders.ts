@@ -169,6 +169,8 @@ export interface SplatUniformInput {
   shDegreeEffective: number;
   shWordsPerSplat: number;
   antialiased: boolean;
+  /** True when `mvp` already projects Z into WebGPU `[0, 1]` NDC (not OpenGL `[-1, 1]`). */
+  webgpuDepthNDC?: boolean;
 }
 
 const invScratch = new Float64Array(9);
@@ -217,7 +219,7 @@ export function writeSplatUniforms(
   u32[72] = mvp[3] === 0 && mvp[7] === 0 && mvp[11] === 0 ? 2 : 3;
   u32[73] = modelView ? 1 : 0;
   u32[74] = input.antialiased ? 1 : 0;
-  u32[75] = 0;
+  u32[75] = input.webgpuDepthNDC ? 1 : 0;
 }
 
 const WGSL_BASE =
@@ -306,7 +308,7 @@ export const SPLAT_RENDER_WGSL =
   'var o:VO;o.pos=vec4f(2.0,2.0,2.0,1.0);o.col=vec4f(0.0);o.uv=vec2f(0.0);if(iid>=u.cnt.x){return o;}' +
   'let si=idxBuf[iid];let s=sb[si];var c=unpack4x8unorm(colBuf[si]);let p=vec4f(s.px,s.py,s.pz,1.0);let cl=u.mvp*p;let pr=u.flg.x==3u;' +
   'if((pr&&cl.w<=1e-4)||(!pr&&abs(cl.w)<=1e-6)||c.a<(0.5/255.0)){return o;}' +
-  'let iw=1.0/cl.w;let ndc=cl.xy*iw;let zn=0.5*(cl.z*iw+1.0);if(zn<0.0||zn>1.0){return o;}' +
+  'let iw=1.0/cl.w;let ndc=cl.xy*iw;let zn=select(0.5*(cl.z*iw+1.0),cl.z*iw,u.flg.w!=0u);if(zn<0.0||zn>1.0){return o;}' +
   'let uv=vec2f(select(-1.0,1.0,(vid&1u)!=0u),select(-1.0,1.0,(vid&2u)!=0u));' +
   'var e1=vec2f(1.0,0.0);var r1=1.0;var r2=1.0;let fx=u.proj.x;let fy=u.proj.y;' +
   'if(u.flg.y!=0u){let v=u.mv*p;let tz=max(abs(v.z),1e-3);let sz=select(1.0,-1.0,v.z<0.0);let iz2=1.0/(tz*tz);' +
