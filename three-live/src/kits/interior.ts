@@ -7535,9 +7535,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             baseParams.roughnessMap = maps.roughnessMap;
             baseParams.roughness = 1;
           }
-          if (maps.metalnessMap && def.metalness && def.metalness > 0) {
+          if (maps.metalnessMap) {
+            // Keep metalnessMap paired with roughnessMap so _packPbr hits its zero-copy fast path.
             baseParams.metalnessMap = maps.metalnessMap;
-            baseParams.metalness = def.metalness;
+            baseParams.metalness = def.metalness ?? 0;
           }
         }
       } catch {

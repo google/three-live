@@ -1386,6 +1386,10 @@ assert(
     const flatOak = Interior.createMaterial('white-oak', {textured: false});
     const glassMat = Interior.createMaterial('clear-glass');
     assert(Boolean(oakMat.map && oakMat.roughnessMap), 'white-oak attaches ProceduralTexture wood grain maps');
+    assert(
+      oakMat.metalness === 0 && oakMat.metalnessMap === oakMat.roughnessMap,
+      'zero-metalness textured presets keep metalness=0 and share roughnessMap/metalnessMap for zero-copy ORM export',
+    );
     assert(Math.abs((oakMat.map?.rotation ?? 0) - Math.PI * 0.5) < 1e-6, 'white-oak rotates wood grain vertically');
     assert(Boolean(marbleMat.map && quartzMat.map && butcherMat.map), 'countertop presets attach ProceduralTexture maps');
     assert(!flatOak.map, 'textured: false opts out of procedural maps');
