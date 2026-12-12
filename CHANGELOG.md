@@ -30,7 +30,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 -   **`shadow-map-size`:** directional shadow-map resolution (`512`–`4096`); `auto` now uses 2048 for scenes larger than 8 m radius (crisper architectural eave shadows).
 -   **Walkthrough:** `drag-look="grab|fps"` (click/touch drag now defaults to grab-the-world; Pointer Lock stays FPS) and a pre-click `hover-ring` floor affordance.
 -   **`layers-ui` placement:** `layers-ui="top-right collapsed"` (any corner, collapsible header, `::part(layers-ui)`).
--   **CLI `--limits` alias** for `--limits-profile`.
 
 ### Fixed
 
