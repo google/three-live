@@ -385,7 +385,9 @@ export class ThreeJsView implements WebSceneRenderer {
   ]);
   private lastAppliedTurntable = 0;
   private studioLights: THREE.Group;
+  private studioHemiLight: THREE.HemisphereLight;
   private studioKeyLight: THREE.DirectionalLight;
+  private studioFillLight: THREE.DirectionalLight;
   private shadowMapsMode: ShadowMapsMode = 'auto';
   private daylightGroup: THREE.Group;
   private daylightSun: THREE.DirectionalLight;
@@ -503,6 +505,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private lastReportedTargetZ = NaN;
   private lastReportedFov = NaN;
   private lastReportedProjection: 'perspective' | 'orthographic' = 'perspective';
+  private pendingCameraChangeSource: 'user-interaction' | 'none' = 'none';
 
   // Appearance state
   private exposure = 1.0;
@@ -772,10 +775,12 @@ export class ThreeJsView implements WebSceneRenderer {
     this.camera = new THREE.PerspectiveCamera(this.fovDeg, 1, 0.01, 1000);
     this.xrCamera.matrixAutoUpdate = false;
 
-    // Default studio lighting + PMREM RoomEnvironment (matches PBR IBL)
+    // Default studio lighting + PMREM RoomEnvironment (matches PBR IBL).
+    // Once PMREM RoomEnvironment initializes, hemi/fill dial down to avoid
+    // double-lighting washout while preserving studioKeyLight for shadows.
     this.studioLights = new THREE.Group();
-    const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
-    hemi.position.set(0, 10, 0);
+    this.studioHemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
+    this.studioHemiLight.position.set(0, 10, 0);
     this.studioKeyLight = new THREE.DirectionalLight(0xffffff, 1.8);
     this.studioKeyLight.position.set(4, 8, 6);
     this.studioKeyLight.castShadow = this.renderer.shadowMap.enabled;
@@ -786,13 +791,13 @@ export class ThreeJsView implements WebSceneRenderer {
       this.shadowMapsMode === 'pcss' ? 4 : this.shadowMapsMode === 'pcf' ? 1 : 2;
     this.studioKeyLight.shadow.blurSamples =
       this.shadowMapsMode === 'pcss' ? 12 : 8;
-    const fill = new THREE.DirectionalLight(0xdbeafe, 0.6);
-    fill.position.set(-5, 3, -4);
+    this.studioFillLight = new THREE.DirectionalLight(0xdbeafe, 0.6);
+    this.studioFillLight.position.set(-5, 3, -4);
     this.studioLights.add(
-      hemi,
+      this.studioHemiLight,
       this.studioKeyLight,
       this.studioKeyLight.target,
-      fill,
+      this.studioFillLight,
     );
     this.scene.add(this.studioLights);
 
@@ -1268,16 +1273,13 @@ export class ThreeJsView implements WebSceneRenderer {
             if (this.cameraFitFill !== null) {
               this.fitCameraToBounds(this.cameraFitFill);
             } else {
-              const dist = this.clampDistance(
-                this.distanceMode === 'absolute' ? 3.0 : this.bounds.radius * 2.5,
-              );
+              const dist = this.clampDistance(this.computeDefaultAutoDistance());
               this.initialDistance = this.currDistance = this.targetDistance = dist;
               this.updateCameraTransform();
             }
           } else if (this.requestedInitialDistance) {
             const req = this.requestedInitialDistance;
-            const autoDist =
-              this.distanceMode === 'absolute' ? 3.0 : this.bounds.radius * 2.5;
+            const autoDist = this.computeDefaultAutoDistance();
             const resolved =
               req.distancePercent && req.distancePercent > 0
                 ? this.clampDistance((req.distancePercent / 100) * autoDist)
@@ -2686,13 +2688,21 @@ export class ThreeJsView implements WebSceneRenderer {
     this.lastReportedProjection = this.cameraProjection;
     const zoom =
       this.currDistance > 1e-6
-        ? (this.bounds.radius * 2.5) / this.currDistance
+        ? this.computeDefaultAutoDistance() / this.currDistance
         : 1;
+    const source: 'user-interaction' | 'none' =
+      this.dragging || this.pendingCameraChangeSource === 'user-interaction'
+        ? 'user-interaction'
+        : 'none';
+    if (!this.dragging) {
+      this.pendingCameraChangeSource = 'none';
+    }
     this.opts.onCameraChange({
       theta: this.currTheta,
       phi: this.currPhi,
       zoom,
       distance: this.currDistance,
+      source,
     });
   }
 
@@ -2740,8 +2750,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.targetPhi = this.clampPhi((phiDeg * Math.PI) / 180);
     }
     if (distancePercent !== undefined && distancePercent > 0) {
-      const autoDist =
-        this.distanceMode === 'absolute' ? 3.0 : this.bounds.radius * 2.5;
+      const autoDist = this.computeDefaultAutoDistance();
       this.targetDistance = this.clampDistance((distancePercent / 100) * autoDist);
       this.userAdjustedDistance = true;
       this.requestedInitialDistance = null;
@@ -2751,7 +2760,9 @@ export class ThreeJsView implements WebSceneRenderer {
       this.requestedInitialDistance = null;
     }
     if (zoom !== undefined && zoom > 0) {
-      this.targetDistance = this.clampDistance((this.bounds.radius * 2.5) / zoom);
+      this.targetDistance = this.clampDistance(
+        this.computeDefaultAutoDistance() / zoom,
+      );
       this.userAdjustedDistance = true;
       this.requestedInitialDistance = null;
     }
@@ -2903,6 +2914,20 @@ export class ThreeJsView implements WebSceneRenderer {
     this.updateCameraTransform();
   }
 
+  /**
+   * Computes the default FOV-aware auto-framing camera distance, matching
+   * `<model-viewer>`'s bounding-sphere framing at 30deg default FOV while
+   * scaling cleanly when custom FOVs are configured.
+   */
+  private computeDefaultAutoDistance(): number {
+    if (this.distanceMode === 'absolute') {
+      return 3.0;
+    }
+    const halfFovRad = ((this.fovDeg || DEFAULT_FOV_DEG) * Math.PI) / 360;
+    const sinHalfFov = Math.max(0.1, Math.sin(halfFovRad));
+    return (this.bounds.radius * 0.9) / sinHalfFov;
+  }
+
   public computeFitDistance(
     fill?: number,
     thetaRad = this.targetTheta,
@@ -2913,7 +2938,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     const rawFill = fill ?? this.cameraFitFill;
     if (rawFill === null || rawFill === undefined || !Number.isFinite(rawFill) || rawFill <= 0) {
-      return this.bounds.radius * 2.5;
+      return this.computeDefaultAutoDistance();
     }
     const f = Math.max(0.1, Math.min(0.98, rawFill));
     const containerRect =
@@ -3044,7 +3069,7 @@ export class ThreeJsView implements WebSceneRenderer {
       if (this.cameraFitFill !== null) {
         this.fitCameraToBounds(this.cameraFitFill);
       } else {
-        const dist = this.clampDistance(this.bounds.radius * 2.5);
+        const dist = this.clampDistance(this.computeDefaultAutoDistance());
         this.initialDistance = this.currDistance = this.targetDistance = dist;
         this.updateCameraTransform();
         this.requestRender();
@@ -3908,14 +3933,12 @@ export class ThreeJsView implements WebSceneRenderer {
       };
     }> = [];
     const seen = new Set<THREE.Material>();
-    const seenNames = new Set<string>();
     const allMats: THREE.Material[] = [];
     for (const m of this.meshObjects) {
       const mats = Array.isArray(m.material) ? m.material : [m.material];
       for (const mat of mats) {
         if (!mat || seen.has(mat)) continue;
         seen.add(mat);
-        if (mat.name) seenNames.add(mat.name);
         allMats.push(mat);
       }
     }
@@ -3923,9 +3946,7 @@ export class ThreeJsView implements WebSceneRenderer {
       for (const mat of this.gltfMaterials) {
         if (allMats.length >= this.gltfMaterials.length) break;
         if (!mat || seen.has(mat)) continue;
-        if (mat.name && seenNames.has(mat.name)) continue;
         seen.add(mat);
-        if (mat.name) seenNames.add(mat.name);
         allMats.push(mat);
       }
     }
@@ -5008,6 +5029,12 @@ export class ThreeJsView implements WebSceneRenderer {
       if (!this.customEnvTarget && !this.environmentSource && this.timeOfDay === null) {
         this.scene.environment = this.defaultEnvTarget.texture;
       }
+      // RoomEnvironment PMREM provides full studio IBL; dial down analytical
+      // studio fill lights so PBR assets match <model-viewer> contrast while
+      // keeping studioKeyLight active for shadow casting.
+      this.studioHemiLight.intensity = 0;
+      this.studioFillLight.intensity = 0;
+      this.studioKeyLight.intensity = 0.25;
     } catch {
       // Fallback safely in minimal mock environments
     }
@@ -5319,6 +5346,7 @@ export class ThreeJsView implements WebSceneRenderer {
         const ratio = this.prevPinchDist / dist;
         this.targetDistance = this.clampDistance(this.targetDistance * ratio);
         this.userAdjustedDistance = true;
+        this.pendingCameraChangeSource = 'user-interaction';
       }
       this.prevPinchDist = dist;
       this.lastInteractTime =
@@ -5352,6 +5380,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const sens = 0.01 * this.orbitSensitivity;
     this.targetTheta = this.clampTheta(this.targetTheta - dx * sens);
     this.targetPhi = this.clampPhi(this.targetPhi - dy * sens);
+    this.pendingCameraChangeSource = 'user-interaction';
     this.lastInteractTime =
       typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.requestRender();
@@ -5402,6 +5431,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const factor = e.deltaY > 0 ? 1.1 : 0.9;
     this.targetDistance = this.clampDistance(this.targetDistance * factor);
     this.userAdjustedDistance = true;
+    this.pendingCameraChangeSource = 'user-interaction';
     this.lastInteractTime = performance.now();
     this.clearAutoRotateWakeTimer();
     this.requestRender();

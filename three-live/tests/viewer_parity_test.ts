@@ -560,9 +560,11 @@ async function run(): Promise<void> {
       view.setInitialCamera(45, 60, undefined, undefined, 105);
       view.jumpCameraToGoal();
       const pctOrbit = view.getCameraOrbit();
+      const expectedAutoDist =
+        (view.bounds.radius * 0.9) / Math.sin((30 * Math.PI) / 360);
       assert(
-        Math.abs(pctOrbit.radius - view.bounds.radius * 2.5 * 1.05) < 1e-3,
-        'percentage camera-orbit radius (105%) scales auto-frame distance instead of meters',
+        Math.abs(pctOrbit.radius - expectedAutoDist * 1.05) < 1e-3,
+        'percentage camera-orbit radius (105%) scales FOV-aware auto-frame distance instead of meters',
       );
       view.setDisableZoom(true);
       const distBeforeWheel = view.getCameraOrbit().radius;

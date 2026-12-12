@@ -126,6 +126,7 @@ export interface CameraDetail {
   phi: number;
   zoom: number;
   distance: number;
+  source?: 'user-interaction' | 'none';
 }
 
 export type CameraChangeHandler = (cam: CameraDetail) => void;

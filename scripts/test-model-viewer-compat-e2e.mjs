@@ -936,6 +936,104 @@ export function buildTestPage({mode, crossOriginBase}) {
         results.scenarios.S16_S17_property_surface = present;
       }
 
+      // S18: Pointer drag, wheel zoom, disable-zoom, camera-change source
+      {
+        const el = document.createElement('model-viewer');
+        el.setAttribute('src', '/fixtures/asymmetric-hero.glb');
+        el.setAttribute('camera-controls', '');
+        let camChanges = 0;
+        let userSourceSeen = false;
+        el.addEventListener('camera-change', (e) => {
+          camChanges++;
+          if (e.detail?.source === 'user-interaction') userSourceSeen = true;
+        });
+        const loadP = waitForEvent(el, 'load', 8000);
+        stage.appendChild(el);
+        await loadP;
+        await settleRender(el);
+
+        const oBefore = el.getCameraOrbit();
+        const canvas = el.shadowRoot?.querySelector('canvas') || el;
+        const rect = canvas.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        canvas.dispatchEvent(new PointerEvent('pointerdown', {clientX: cx, clientY: cy, pointerId: 1, button: 0, bubbles: true, composed: true}));
+        canvas.dispatchEvent(new PointerEvent('pointermove', {clientX: cx + 60, clientY: cy - 20, pointerId: 1, buttons: 1, bubbles: true, composed: true}));
+        canvas.dispatchEvent(new PointerEvent('pointerup', {clientX: cx + 60, clientY: cy - 20, pointerId: 1, bubbles: true, composed: true}));
+        await settleRender(el);
+        const oAfterDrag = el.getCameraOrbit();
+
+        const rBeforeWheel = oAfterDrag.radius;
+        canvas.dispatchEvent(new WheelEvent('wheel', {deltaY: -200, bubbles: true, composed: true, cancelable: true}));
+        await settleRender(el);
+        const rAfterWheel = el.getCameraOrbit().radius;
+
+        el.setAttribute('disable-zoom', '');
+        const rBeforeDisabled = el.getCameraOrbit().radius;
+        canvas.dispatchEvent(new WheelEvent('wheel', {deltaY: -200, bubbles: true, composed: true, cancelable: true}));
+        await settleRender(el);
+        const rAfterDisabled = el.getCameraOrbit().radius;
+
+        results.scenarios.S18_input_and_camera_change = {
+          dragChangedOrbit:
+            Math.abs(oAfterDrag.theta - oBefore.theta) > 0.01 ||
+            Math.abs(oAfterDrag.phi - oBefore.phi) > 0.01,
+          wheelChangedRadius: Math.abs(rAfterWheel - rBeforeWheel) > 0.01,
+          disableZoomBlockedWheel: Math.abs(rAfterDisabled - rBeforeDisabled) < 0.001,
+          camChanges,
+          userSourceSeen,
+        };
+        el.remove();
+      }
+
+      // S19: Dynamic src swap (animated-variants -> asymmetric-hero)
+      {
+        const el = document.createElement('model-viewer');
+        el.setAttribute('src', '/fixtures/animated-variants.glb');
+        const p1 = waitForEvent(el, 'load', 8000);
+        stage.appendChild(el);
+        await p1;
+        const anims1 = [...(el.availableAnimations ?? [])];
+        const vars1 = [...(el.availableVariants ?? [])];
+
+        const p2 = waitForEvent(el, 'load', 8000);
+        el.setAttribute('src', '/fixtures/asymmetric-hero.glb');
+        const r2 = await p2;
+        await settleRender(el);
+        const anims2 = [...(el.availableAnimations ?? [])];
+        const vars2 = [...(el.availableVariants ?? [])];
+        results.scenarios.S19_dynamic_src_swap = {
+          loaded2: r2.fired,
+          anims1Count: anims1.length,
+          vars1Count: vars1.length,
+          anims2Count: anims2.length,
+          vars2Count: vars2.length,
+        };
+        el.remove();
+      }
+
+      // S20: Multi-instance 6-viewer product grid
+      {
+        const els = [];
+        const ps = [];
+        for (let i = 0; i < 6; i++) {
+          const el = document.createElement('model-viewer');
+          el.setAttribute('src', '/fixtures/asymmetric-hero.glb');
+          el.style.width = '120px';
+          el.style.height = '90px';
+          el.style.display = 'inline-block';
+          ps.push(waitForEvent(el, 'load', 10000));
+          stage.appendChild(el);
+          els.push(el);
+        }
+        const rs = await Promise.all(ps);
+        results.scenarios.S20_multi_instance_grid = {
+          total: els.length,
+          loadedCount: rs.filter((r) => r.fired).length,
+        };
+        for (const el of els) el.remove();
+      }
+
       await fetch('/report', {
         method: 'POST',
         headers: {'content-type': 'application/json'},
@@ -1227,6 +1325,32 @@ export function assertZeroEditCompat(report) {
     'S16/S17: all 17 core <model-viewer> properties present',
     missingProps.length === 0 && Object.keys(s.S16_S17_property_surface ?? {}).length === 17,
     missingProps.length ? `missing: ${missingProps.join(', ')}` : '17/17 present',
+  );
+
+  check(
+    'S18: pointer drag, wheel zoom, disable-zoom, and camera-change source="user-interaction"',
+    s.S18_input_and_camera_change?.dragChangedOrbit === true &&
+      s.S18_input_and_camera_change?.wheelChangedRadius === true &&
+      s.S18_input_and_camera_change?.disableZoomBlockedWheel === true &&
+      s.S18_input_and_camera_change?.userSourceSeen === true,
+    JSON.stringify(s.S18_input_and_camera_change),
+  );
+
+  check(
+    'S19: dynamic src swap resets old animations/variants and loads new model',
+    s.S19_dynamic_src_swap?.loaded2 === true &&
+      s.S19_dynamic_src_swap?.anims1Count === 2 &&
+      s.S19_dynamic_src_swap?.vars1Count === 3 &&
+      s.S19_dynamic_src_swap?.anims2Count === 0 &&
+      s.S19_dynamic_src_swap?.vars2Count === 0,
+    JSON.stringify(s.S19_dynamic_src_swap),
+  );
+
+  check(
+    'S20: 6-instance concurrent <model-viewer> grid loads 6/6',
+    s.S20_multi_instance_grid?.total === 6 &&
+      s.S20_multi_instance_grid?.loadedCount === 6,
+    JSON.stringify(s.S20_multi_instance_grid),
   );
 
   return checks;
