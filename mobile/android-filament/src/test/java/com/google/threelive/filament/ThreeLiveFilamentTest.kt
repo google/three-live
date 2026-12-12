@@ -21,6 +21,7 @@ import com.google.threelive.ThreeLiveRenderers
 import com.google.threelive.XRLiveSceneCoreHelper
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -326,5 +327,54 @@ class ThreeLiveFilamentTest {
     assertEquals(5.0f, index.punctualLights[1].shadow!!.lightSize, 1e-6f)
     assertEquals(0.01f, index.punctualLights[2].shadow!!.lightSize, 1e-6f)
     assertEquals(0.15f, index.punctualLights[3].shadow!!.lightSize, 1e-6f)
+  }
+
+  @Test
+  fun unconditionalKhrLightsAndStudioLightCoordination() {
+    // Studio lights are active only when neither scene punctual lights nor daylight are active.
+    assertTrue(ThreeLiveFilamentRenderer.studioLightsEnabled(false, false))
+    assertFalse(ThreeLiveFilamentRenderer.studioLightsEnabled(true, false))
+    assertFalse(ThreeLiveFilamentRenderer.studioLightsEnabled(false, true))
+    assertFalse(ThreeLiveFilamentRenderer.studioLightsEnabled(true, true))
+
+    // Sun shadow casting stays active during daylight even when scene punctual lights exist.
+    assertTrue(ThreeLiveFilamentRenderer.sunShadowCasterEnabled(false, true, true, true))
+    assertTrue(ThreeLiveFilamentRenderer.sunShadowCasterEnabled(false, false, false, false))
+    assertFalse(ThreeLiveFilamentRenderer.sunShadowCasterEnabled(false, false, true, false))
+    assertFalse(ThreeLiveFilamentRenderer.sunShadowCasterEnabled(true, true, false, false))
+
+    // Filament Sunny-16 intensity calibration scales Three.js units and preserves physical lux.
+    assertEquals(90_000f, ThreeLiveFilamentRenderer.filamentLightIntensity("directional", 1.8f), 1f)
+    assertEquals(50_000f, ThreeLiveFilamentRenderer.filamentLightIntensity("point", 2.0f), 1f)
+    assertEquals(120_000f, ThreeLiveFilamentRenderer.filamentLightIntensity("directional", 120_000f), 1f)
+    assertEquals(0f, ThreeLiveFilamentRenderer.filamentLightIntensity("point", 0f), 1e-6f)
+    assertEquals(0f, ThreeLiveFilamentRenderer.filamentLightIntensity("point", Float.NaN), 1e-6f)
+
+    // Unshadowed PointLight, SpotLight, and DirectionalLight parse with shadow == null.
+    val index =
+      GltfSceneIndex(
+        """
+        {
+          "extensions": {
+            "KHR_lights_punctual": {
+              "lights": [
+                {"name": "PlainPoint", "type": "point", "intensity": 2.5, "range": 6.0},
+                {"name": "PlainSpot", "type": "spot", "intensity": 3.0, "range": 10.0, "spot": {"innerConeAngle": 0.4, "outerConeAngle": 0.6}},
+                {"name": "PlainDir", "type": "directional", "intensity": 1.8}
+              ]
+            }
+          },
+          "nodes": [
+            {"name": "PlainPoint", "translation": [1, 2, 1], "extensions": {"KHR_lights_punctual": {"light": 0}}},
+            {"name": "PlainSpot", "translation": [-2, 4, 2], "extensions": {"KHR_lights_punctual": {"light": 1}}},
+            {"name": "PlainDir", "translation": [3, 5, 4], "extensions": {"KHR_lights_punctual": {"light": 2}}}
+          ]
+        }
+        """
+          .trimIndent()
+      )
+    assertEquals(3, index.punctualLights.size)
+    assertEquals(listOf("point", "spot", "directional"), index.punctualLights.map { it.type })
+    assertTrue(index.punctualLights.all { it.shadow == null })
   }
 }

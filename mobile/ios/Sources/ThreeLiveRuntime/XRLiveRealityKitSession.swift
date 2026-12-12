@@ -141,7 +141,9 @@
             }
           }
         #else
-          if let exposure = lastStudioExposure {
+          if daylightController.timeOfDay != nil {
+            applyDaylight()
+          } else if let exposure = lastStudioExposure {
             installStudioLights(exposure: exposure)
           }
         #endif
@@ -595,59 +597,101 @@
         let container = Entity()
         container.name = "ThreeLiveStudioLights"
 
-        let keyLight = DirectionalLight()
-        keyLight.light.intensity = 1500 * scale
-        keyLight.light.color = XRPlatformColor(red: 1.0, green: 0.99, blue: 0.97, alpha: 1.0)
         let shadowsDisabled = shadowMapsMode == .off
         let promoteShadows = shadowMapsMode == .pcf || shadowMapsMode == .pcss
-        let shadowLights =
-          shadowsDisabled
-          ? []
-          : Array(session.punctualLights.filter { $0.shadow?.cast == true }.prefix(4))
-        if let dirLight = shadowLights.first(where: { $0.type == "directional" }) {
-          var shadow = DirectionalLightComponent.Shadow()
-          if let spec = dirLight.shadow {
-            shadow.depthBias = max(0.05, min(10.0, spec.normalBias * 60.0))
-          }
-          keyLight.shadow = shadow
-          let fromPos =
-            simd_length_squared(dirLight.position) > 1e-4
-            ? dirLight.position : SIMD3<Float>(1.8, 4.5, 2.2)
-          keyLight.look(at: [0, 0, 0], from: fromPos, relativeTo: container)
-        } else {
-          if !shadowsDisabled && (promoteShadows || !shadowLights.isEmpty) {
+        if session.usesDefaultStudioLights {
+          let keyLight = DirectionalLight()
+          keyLight.light.intensity = 1500 * scale
+          keyLight.light.color = XRPlatformColor(red: 1.0, green: 0.99, blue: 0.97, alpha: 1.0)
+          if !shadowsDisabled && promoteShadows {
             keyLight.shadow = DirectionalLightComponent.Shadow()
           }
           keyLight.look(at: [0, 0, 0], from: [1.8, 4.5, 2.2], relativeTo: container)
-        }
-        container.addChild(keyLight)
+          container.addChild(keyLight)
 
-        for spotDef in shadowLights where spotDef.type == "spot" {
-          let spot = SpotLight()
-          spot.light.intensity = max(200, spotDef.intensity * 600) * scale
-          spot.light.color = XRPlatformColor(
-            red: Self.srgbComponent(spotDef.color.x),
-            green: Self.srgbComponent(spotDef.color.y),
-            blue: Self.srgbComponent(spotDef.color.z),
-            alpha: 1.0)
-          spot.light.innerAngleInDegrees = spotDef.innerConeAngle * 180 / .pi
-          spot.light.outerAngleInDegrees = spotDef.outerConeAngle * 180 / .pi
-          if spotDef.range > 0 {
-            spot.light.attenuationRadius = spotDef.range
+          let fillLight = DirectionalLight()
+          fillLight.light.intensity = 220 * scale
+          fillLight.light.color = XRPlatformColor(red: 0.85, green: 0.92, blue: 1.0, alpha: 1.0)
+          fillLight.look(at: [0, 0, 0], from: [-2.5, 1.5, 2.0], relativeTo: container)
+          container.addChild(fillLight)
+        } else {
+          // Scene defines authored KHR_lights_punctual lights: instantiate them directly
+          // without stacking default studio key/fill lights (matches Web & Android).
+          // Prioritize shadow-casting lights before capping at 8.
+          let orderedLights = Array(
+            (session.punctualLights.filter { $0.shadow?.cast == true }
+              + session.punctualLights.filter { $0.shadow?.cast != true }).prefix(8))
+          var shadowBudget = shadowsDisabled ? 0 : 4
+          for lightDef in orderedLights {
+            let wantsShadow = shadowBudget > 0 && lightDef.shadow?.cast == true
+            let color = XRPlatformColor(
+              red: Self.srgbComponent(lightDef.color.x),
+              green: Self.srgbComponent(lightDef.color.y),
+              blue: Self.srgbComponent(lightDef.color.z),
+              alpha: 1.0)
+            switch lightDef.type {
+            case "directional":
+              let dirLight = DirectionalLight()
+              dirLight.light.intensity = max(0, lightDef.intensity * 800) * scale
+              dirLight.light.color = color
+              if wantsShadow {
+                var shadow = DirectionalLightComponent.Shadow()
+                if let spec = lightDef.shadow {
+                  shadow.depthBias = max(0.05, min(10.0, spec.normalBias * 60.0))
+                }
+                dirLight.shadow = shadow
+                shadowBudget -= 1
+              }
+              let fromPos =
+                simd_length_squared(lightDef.position) > 1e-4
+                ? lightDef.position : SIMD3<Float>(1.8, 4.5, 2.2)
+              let target =
+                simd_length_squared(lightDef.direction) > 1e-4
+                ? (fromPos - lightDef.direction) : SIMD3<Float>(0, 0, 0)
+              let rawFwd = target - fromPos
+              let fwd =
+                simd_length_squared(rawFwd) > 1e-6
+                ? simd_normalize(rawFwd) : SIMD3<Float>(0, -1, 0)
+              let up: SIMD3<Float> =
+                abs(fwd.y) > 0.99 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(0, 1, 0)
+              dirLight.look(at: target, from: fromPos, upVector: up, relativeTo: container)
+              container.addChild(dirLight)
+            case "spot":
+              let spot = SpotLight()
+              spot.light.intensity = max(0, lightDef.intensity * 600) * scale
+              spot.light.color = color
+              spot.light.innerAngleInDegrees = lightDef.innerConeAngle * 180 / .pi
+              spot.light.outerAngleInDegrees = lightDef.outerConeAngle * 180 / .pi
+              if lightDef.range > 0 {
+                spot.light.attenuationRadius = lightDef.range
+              }
+              if wantsShadow {
+                spot.shadow = SpotLightComponent.Shadow()
+                shadowBudget -= 1
+              }
+              let target = lightDef.position + lightDef.direction
+              let rawFwd = target - lightDef.position
+              let fwd =
+                simd_length_squared(rawFwd) > 1e-6
+                ? simd_normalize(rawFwd) : SIMD3<Float>(0, -1, 0)
+              let up: SIMD3<Float> =
+                abs(fwd.y) > 0.99 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(0, 1, 0)
+              spot.look(at: target, from: lightDef.position, upVector: up, relativeTo: container)
+              container.addChild(spot)
+            case "point":
+              let pt = PointLight()
+              pt.light.intensity = max(0, lightDef.intensity * 600) * scale
+              pt.light.color = color
+              if lightDef.range > 0 {
+                pt.light.attenuationRadius = lightDef.range
+              }
+              pt.position = lightDef.position
+              container.addChild(pt)
+            default:
+              break
+            }
           }
-          if !shadowsDisabled {
-            spot.shadow = SpotLightComponent.Shadow()
-          }
-          let target = spotDef.position + spotDef.direction
-          spot.look(at: target, from: spotDef.position, relativeTo: container)
-          container.addChild(spot)
         }
-
-        let fillLight = DirectionalLight()
-        fillLight.light.intensity = 220 * scale
-        fillLight.light.color = XRPlatformColor(red: 0.85, green: 0.92, blue: 1.0, alpha: 1.0)
-        fillLight.look(at: [0, 0, 0], from: [-2.5, 1.5, 2.0], relativeTo: container)
-        container.addChild(fillLight)
 
         root.addChild(container)
       #endif

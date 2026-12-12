@@ -1161,10 +1161,14 @@ export class ThreeJsView implements WebSceneRenderer {
             this.selectVariant(this.variantName);
           }
 
-          // Toggle studio lights if scene defines its own KHR_lights_punctual
+          // Toggle studio lights if scene defines active KHR_lights_punctual lights
+          const rawKhrLights = this.gltf?.extensions?.KHR_lights_punctual?.lights;
           this.hasSceneLights =
-            Array.isArray(this.gltf?.extensions?.KHR_lights_punctual?.lights) &&
-            this.gltf.extensions.KHR_lights_punctual.lights.length > 0;
+            Array.isArray(rawKhrLights) &&
+            rawKhrLights.some(
+              (l: {intensity?: unknown}) =>
+                typeof l?.intensity === 'number' ? l.intensity > 0 : true,
+            );
           this.studioLights.visible = !this.hasSceneLights;
           this.collectSceneLights(root);
           this.applyDaylight();
@@ -4412,24 +4416,47 @@ export class ThreeJsView implements WebSceneRenderer {
    */
   private fitShadowCastingLight(): void {
     const enabled = Boolean(this.renderer?.shadowMap?.enabled);
+    if (this.timeOfDay !== null) {
+      return;
+    }
     if (!this.hasSceneLights) {
       this.fitStudioKeyShadowBounds();
       this.invalidateShadowMap();
       return;
+    }
+    const explicitShadowNames = new Set<string>();
+    const rawKhr = this.gltf?.extensions?.KHR_lights_punctual?.lights;
+    if (Array.isArray(rawKhr)) {
+      for (const kl of rawKhr) {
+        if (kl?.type === 'directional' && kl?.extras?.shadow?.cast === true && typeof kl.name === 'string') {
+          explicitShadowNames.add(kl.name);
+        }
+      }
     }
     const candidates: THREE.DirectionalLight[] = [];
     for (const entry of this.sceneLightEntries) {
       const dl = entry.light as THREE.DirectionalLight;
       if (dl && (dl as unknown as {isDirectionalLight?: boolean}).isDirectionalLight) {
         dl.castShadow = false;
-        candidates.push(dl);
+        if ((dl.intensity ?? 0) > 0) {
+          candidates.push(dl);
+        }
       }
     }
-    if (enabled && candidates.length > 0 && this.bounds) {
-      let key = candidates[0];
-      for (let i = 1; i < candidates.length; i++) {
-        if ((candidates[i].intensity ?? 0) > (key.intensity ?? 0)) {
-          key = candidates[i];
+    const explicitCandidates =
+      explicitShadowNames.size > 0
+        ? candidates.filter(
+            (dl) =>
+              (dl.name && explicitShadowNames.has(dl.name)) ||
+              (dl.parent?.name && explicitShadowNames.has(dl.parent.name)),
+          )
+        : [];
+    const pool = explicitCandidates.length > 0 ? explicitCandidates : candidates;
+    if (enabled && pool.length > 0 && this.bounds) {
+      let key = pool[0];
+      for (let i = 1; i < pool.length; i++) {
+        if ((pool[i].intensity ?? 0) > (key.intensity ?? 0)) {
+          key = pool[i];
         }
       }
       const r = Math.max(0.25, this.bounds.radius || 1);

@@ -1367,6 +1367,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val lm = engine.lightManager
     val shadowsDisabled = shadowMapsMode == "off"
     val index = sceneIndex
+    val hasScenePunctualLights = index?.punctualLights?.any { it.intensity > 0f } == true
+    val timeOfDayActive = daylightController.timeOfDay != null
+    val useStudioLights = studioLightsEnabled(hasScenePunctualLights, timeOfDayActive)
     val shadowLights =
       if (shadowsDisabled || index == null) {
         emptyList()
@@ -1374,8 +1377,23 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         index.punctualLights.filter { it.shadow?.cast == true }.take(4)
       }
     val sunInstance = lm.getInstance(sunEntity)
+    val fillInstance = lm.getInstance(fillLightEntity)
+    if (!timeOfDayActive) {
+      if (sunInstance != 0) {
+        lm.setIntensity(sunInstance, if (useStudioLights) SUN_LUX else 0f)
+      }
+      if (fillInstance != 0) {
+        lm.setIntensity(fillInstance, if (useStudioLights) FILL_LUX else 0f)
+      }
+    }
     if (sunInstance != 0) {
-      val sunCasts = !shadowsDisabled && shadowLights.isEmpty()
+      val sunCasts =
+        sunShadowCasterEnabled(
+          shadowsDisabled = shadowsDisabled,
+          timeOfDayActive = timeOfDayActive,
+          hasScenePunctualLights = hasScenePunctualLights,
+          hasExplicitShadowCasters = shadowLights.isNotEmpty(),
+        )
       lm.setShadowCaster(sunInstance, sunCasts)
       if (sunCasts) {
         applyLightShadowOptions(
@@ -1394,6 +1412,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       if (entity == 0) continue
       val li = lm.getInstance(entity)
       if (li == 0) continue
+      // Calibrate Three.js KHR_lights_punctual intensities against Filament's Sunny-16 exposure.
+      lm.setIntensity(li, filamentLightIntensity(pl.type, pl.intensity))
       val sh = pl.shadow
       val isCaster =
         !shadowsDisabled && sh?.cast == true && shadowLights.any { it.nodeIndex == pl.nodeIndex }
@@ -1802,9 +1822,17 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     tslGraphsByIndex = emptyArray()
     tslBuffersByIndex = emptyArray()
     tslUsesFilamat = BooleanArray(0)
+    val timeOfDayActive = daylightController.timeOfDay != null
     val sunInstance = engine.lightManager.getInstance(sunEntity)
     if (sunInstance != 0) {
+      if (!timeOfDayActive) {
+        engine.lightManager.setIntensity(sunInstance, SUN_LUX)
+      }
       engine.lightManager.setShadowCaster(sunInstance, shadowMapsMode != "off")
+    }
+    val fillInstance = engine.lightManager.getInstance(fillLightEntity)
+    if (fillInstance != 0 && !timeOfDayActive) {
+      engine.lightManager.setIntensity(fillInstance, FILL_LUX)
     }
     asset = null
     sceneIndex = null
@@ -1998,14 +2026,16 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val fillInst = lm.getInstance(fillLightEntity)
     val state = daylightController.evaluate()
     if (state == null) {
+      val useStudioLights =
+        studioLightsEnabled(sceneIndex?.punctualLights?.any { it.intensity > 0f } == true, false)
       if (sunInst != 0) {
         lm.setColor(sunInst, 1f, 0.99f, 0.97f)
-        lm.setIntensity(sunInst, SUN_LUX)
+        lm.setIntensity(sunInst, if (useStudioLights) SUN_LUX else 0f)
         lm.setDirection(sunInst, -0.5f, -1.0f, -0.8f)
       }
       if (fillInst != 0) {
         lm.setColor(fillInst, 0.85f, 0.92f, 1.0f)
-        lm.setIntensity(fillInst, FILL_LUX)
+        lm.setIntensity(fillInst, if (useStudioLights) FILL_LUX else 0f)
       }
       indirectLight.intensity = AMBIENT_LUX
       scene.skybox = null
@@ -2013,6 +2043,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       daylightSkybox = null
       daylightSkyTexture?.let { engine.destroyTexture(it) }
       daylightSkyTexture = null
+      applyShadowLightState()
       return
     }
     if (sunInst != 0) {
@@ -2042,6 +2073,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     daylightSkyTexture?.let { engine.destroyTexture(it) }
     daylightSkybox = nextSkybox
     daylightSkyTexture = nextTex
+    applyShadowLightState()
   }
 
   companion object {
@@ -2069,6 +2101,40 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       floatArrayOf(0.20f, 0.21f, 0.23f, 0.08f, 0.085f, 0.095f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f)
 
     private const val JPEG_QUALITY = 60
+
+    /**
+     * Returns whether default studio key/fill directional lights should be active.
+     * Matches Web `ThreeJsView` (`studioLights.visible = !hasSceneLights`) and iOS
+     * `XRLiveRuntimeSession.usesDefaultStudioLights`: when the loaded glTF defines
+     * `KHR_lights_punctual` lights, suppress default studio key/fill lights (keeping IBL)
+     * so authored punctual lights are never double-lit.
+     */
+    internal fun studioLightsEnabled(
+      hasScenePunctualLights: Boolean,
+      timeOfDayActive: Boolean,
+    ): Boolean = !hasScenePunctualLights && !timeOfDayActive
+
+    /** Returns whether the Filament sun entity should cast shadows. */
+    internal fun sunShadowCasterEnabled(
+      shadowsDisabled: Boolean,
+      timeOfDayActive: Boolean,
+      hasScenePunctualLights: Boolean,
+      hasExplicitShadowCasters: Boolean,
+    ): Boolean =
+      !shadowsDisabled &&
+        (timeOfDayActive || (!hasScenePunctualLights && !hasExplicitShadowCasters))
+
+    /**
+     * Scales Three.js-authored `KHR_lights_punctual` intensities into Filament's Sunny-16
+     * physical exposure scale (`SUN_LUX = 90_000` for Three.js directional `1.8`). Values
+     * already authored in physical lux/candela (`> 1000`) pass through unchanged.
+     */
+    internal fun filamentLightIntensity(type: String, gltfIntensity: Float): Float {
+      if (!gltfIntensity.isFinite() || gltfIntensity <= 0f) return 0f
+      if (gltfIntensity > 1000f) return gltfIntensity
+      val scale = if (type == "directional") 50_000f else 25_000f
+      return gltfIntensity * scale
+    }
 
     /** Converts an sRGB channel in `[0, 1]` to linear RGB (IEC 61966-2-1). */
     internal fun srgbToLinear(c: Float): Float {

@@ -824,15 +824,24 @@ async function run() {
       s.dispose();
       g.dispose();
     }
-    const none = await sandbox.compileToThree(unshadowed, THREE, {transfer: 'structured'});
-    assert.equal(none.lights.length, 0, 'no shadow light -> studio lighting, no KHR lights');
+    const ambientOnly = `
+      scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));
+      scene.add(new THREE.AmbientLight(0x404040, 1));
+    `;
+    const none = await sandbox.compileToThree(ambientOnly, THREE, {transfer: 'structured'});
+    assert.equal(none.lights.length, 0, 'ambient only -> studio lighting, no KHR lights');
     none.dispose();
+    const plain = await sandbox.compileToThree(unshadowed, THREE, {transfer: 'structured'});
+    // Unshadowed punctual lights emit KHR_lights_punctual with castShadow = false;
+    // ambient has no KHR_lights_punctual equivalent.
+    assert.equal(plain.lights.length, 2);
+    assert.ok(plain.lights.some((l: any) => l instanceof THREE.DirectionalLight && !l.castShadow));
+    assert.ok(plain.lights.some((l: any) => l instanceof THREE.PointLight && !l.castShadow));
+    plain.dispose();
     const some = await sandbox.compileToThree(shadowed, THREE, {transfer: 'structured'});
-    // Both punctual lights are emitted once any light casts shadows; ambient
-    // has no KHR_lights_punctual equivalent.
     assert.equal(some.lights.length, 2);
     assert.ok(some.lights.some((l: any) => l instanceof THREE.DirectionalLight && l.castShadow));
-    assert.ok(some.lights.some((l: any) => l instanceof THREE.PointLight));
+    assert.ok(some.lights.some((l: any) => l instanceof THREE.PointLight && !l.castShadow));
     some.dispose();
   }
 

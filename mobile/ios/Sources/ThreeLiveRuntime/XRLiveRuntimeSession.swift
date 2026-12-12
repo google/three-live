@@ -429,6 +429,9 @@ public final class XRLiveRuntimeSession {
   /// Punctual lights declared via `KHR_lights_punctual` (or `asset.extras.lights`).
   public private(set) var punctualLights: [XRPunctualLight] = []
 
+  /// True when the scene has no active authored punctual lights and should use the default studio rig.
+  public var usesDefaultStudioLights: Bool { !punctualLights.contains { $0.intensity > 0 } }
+
   /// Named camera bookmarks parsed from `scenes[scene].extras.bookmarks`.
   public private(set) var cameraBookmarks: [CameraBookmark] = []
 
@@ -695,16 +698,12 @@ public final class XRLiveRuntimeSession {
           min(.pi / 2, max(0.01, XRJSON.number(spot?["outerConeAngle"]) ?? (.pi / 3))))
         let innerCone = Float(
           min(Double(outerCone), max(0, XRJSON.number(spot?["innerConeAngle"]) ?? 0)))
-        let t = nodes[i].translation
-        let q = simd_quatf(
-          ix: Float(nodes[i].rotation.x), iy: Float(nodes[i].rotation.y),
-          iz: Float(nodes[i].rotation.z), r: Float(nodes[i].rotation.w))
+        let world = XRSpatialMath.decompose(worldMatrix(of: i))
+        let t = world.translation
+        let q = world.rotation
         let dir = simd_normalize(q.act(SIMD3<Float>(0, 0, -1)))
         let pos: SIMD3<Float> =
-          lType == "directional"
-            && simd_length_squared(SIMD3<Float>(Float(t.x), Float(t.y), Float(t.z))) < 1e-6
-          ? -dir * 5.0
-          : SIMD3<Float>(Float(t.x), Float(t.y), Float(t.z))
+          lType == "directional" && simd_length_squared(t) < 1e-6 ? -dir * 5.0 : t
         let shObj = XRJSON.object(XRJSON.object(def["extras"])?["shadow"])
         punctualLights.append(
           XRPunctualLight(

@@ -7873,3 +7873,82 @@ fn test_cli_limits_flags_env_and_zero_rejection() {
 
     let _ = std::fs::remove_file(&tmp);
 }
+
+#[test]
+fn test_g2_unconditional_khr_lights_punctual() {
+    let script = r#"
+        scene.add(new THREE.Mesh(
+            new THREE.BoxGeometry(1, 1, 1),
+            new THREE.MeshStandardMaterial({ color: 0xd0d0d0 })
+        ));
+        const pt = new THREE.PointLight(0xffd8a8, 2.5, 6);
+        pt.name = 'PlainPoint';
+        pt.position.set(1, 2, 1);
+        scene.add(pt);
+
+        const spot = new THREE.SpotLight(0x88ccff, 3.0, 10, Math.PI / 5, 0.25);
+        spot.name = 'PlainSpot';
+        spot.position.set(-2, 4, 2);
+        scene.add(spot);
+
+        const dir = new THREE.DirectionalLight(0xffffff, 1.8);
+        dir.name = 'PlainDir';
+        dir.position.set(3, 5, 4);
+        scene.add(dir);
+    "#;
+    let glb = transcode_three_to_glb(script).expect("unshadowed punctual lights GLB must succeed");
+    assert!(glb.len() > 400 && &glb[0..4] == b"glTF");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("valid glTF JSON");
+
+    let ext_used = gltf["extensionsUsed"].as_array().expect("extensionsUsed must be present");
+    assert!(
+        ext_used.iter().any(|v| v.as_str() == Some("KHR_lights_punctual")),
+        "extensionsUsed must include KHR_lights_punctual"
+    );
+
+    let khr_lights = gltf["extensions"]["KHR_lights_punctual"]["lights"]
+        .as_array()
+        .expect("KHR_lights_punctual.lights must be emitted unconditionally");
+    assert_eq!(khr_lights.len(), 3, "expected point, spot, and directional lights");
+    let mut types: Vec<&str> = Vec::new();
+    for l in khr_lights {
+        assert!(
+            l["extras"]["shadow"].is_null(),
+            "unshadowed light {:?} must not emit extras.shadow",
+            l["name"]
+        );
+        let t = l["type"].as_str().expect("light type");
+        types.push(t);
+        if t == "point" {
+            assert!((l["intensity"].as_f64().unwrap() - 2.5).abs() < 1e-5);
+            assert!((l["range"].as_f64().unwrap() - 6.0).abs() < 1e-5);
+        } else if t == "spot" {
+            let ic = l["spot"]["innerConeAngle"].as_f64().unwrap();
+            let oc = l["spot"]["outerConeAngle"].as_f64().unwrap();
+            assert!(ic < oc, "innerConeAngle must be strictly less than outerConeAngle");
+        }
+    }
+    assert!(types.contains(&"point") && types.contains(&"spot") && types.contains(&"directional"));
+
+    let neg_glb = transcode_three_to_glb(
+        r#"
+        scene.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial()));
+        const pt = new THREE.PointLight(0xffffff, -4, 3);
+        pt.name = 'NegPt';
+        scene.add(pt);
+        "#,
+    )
+    .expect("negative intensity light GLB should succeed");
+    let neg_len = u32::from_le_bytes([neg_glb[12], neg_glb[13], neg_glb[14], neg_glb[15]]) as usize;
+    let neg_gltf: serde_json::Value = serde_json::from_slice(&neg_glb[20..20 + neg_len]).unwrap();
+    assert_eq!(
+        neg_gltf["extensions"]["KHR_lights_punctual"]["lights"][0]["intensity"].as_f64(),
+        Some(0.0)
+    );
+
+    let usdz =
+        three_live_compiler::transcode_three_to_usdz(script).expect("USDZ export must succeed");
+    assert!(usdz.len() > 200 && &usdz[0..2] == b"PK");
+}
