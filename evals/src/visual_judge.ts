@@ -224,9 +224,11 @@ export function runCompilerRender(
   outPngPath: string,
   width = 640,
   height = 640,
+  extraArgs: string[] = [],
 ): Promise<boolean> {
   return new Promise((resolve) => {
     fs.mkdirSync(path.dirname(outPngPath), {recursive: true});
+    const hasViewOverride = extraArgs.some((a) => a === '--view' || a.startsWith('--view='));
     execFile(
       binPath,
       [
@@ -234,13 +236,14 @@ export function runCompilerRender(
         scriptPath,
         '-o',
         outPngPath,
-        '--view=quad',
+        ...(hasViewOverride ? [] : ['--view=quad']),
         '--grid',
         '--annotations',
         '--width',
         String(width),
         '--height',
         String(height),
+        ...extraArgs,
       ],
       {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024},
       (err) => {

@@ -274,6 +274,15 @@ export const NATIVE_SUPPORTED_SYMBOLS = new Set<string>([
   'quatFromUnitVectors',
   'LOD',
   'decimateGeometry',
+  // Domain Kits & Assembly Helpers
+  'Mechanical',
+  'Architecture',
+  'Industrial',
+  'Science',
+  'Electronics',
+  'Interior',
+  'Frames',
+  'Measures',
   // Internal / Exporter helpers
   'SceneQuotaValidator',
   'exportSceneToCanvas3D',
