@@ -38,17 +38,23 @@ THREE.clearAuthorWarnings();
 
 ---
 
-## 3. Enforced Sandbox Quotas
+## 3. Enforced Sandbox Quotas & Trusted Local Overrides
 
-Every procedural compilation (`toCanvas3D()`, `toGLB()`, `toUSDZ()`) runs `SceneQuotaValidator` with these defaults:
+Every procedural compilation (`toCanvas3D()`, `toGLB()`, `toUSDZ()`) runs `SceneQuotaValidator` with these strict defaults (mobile/untrusted target):
 
 - **Max Script Size:** `1,048,576` bytes (`1 MiB`)
-- **Max Meshes:** `1,000`
+- **Max Heap / Binary Payload:** `16 MiB` (`16,777,216` bytes)
+- **Max Meshes:** `1,000` (max `4,000` nodes)
 - **Max Vertices:** `100,000`
 - **Max Indices:** `300,000`
 - **Max Textures:** `16` (max dimension `2048×2048`)
-- **Execution Watchdog:** `3,000 ms` wall-clock timeout (`250 ms` CPU ceiling inside Rust Boa compiler)
+- **Execution Watchdog:** `3,000 ms` browser Web Worker timeout (`1,000 ms` release / `4,000 ms` debug execution ceiling, `2,000 ms` release transcode ceiling, and `250,000` loop iterations inside the Rust Boa compiler)
 - **Max Concurrent Sandbox Workers:** `32`
+
+**Trusted host overrides (fail-closed, finite caps only):**
+- **CLI / MCP:** Pass global `--limits-profile strict|web|studio` and/or granular `--max-*` flags (`--max-exec-ms`, `--max-transcode-ms`, `--max-loop-iterations`, `--max-recursion`, `--max-stack-kb`, `--max-heap-mb`, `--max-vertices`, `--max-indices`, `--max-meshes`, `--max-textures`, `--max-texture-dim`, `--max-script-kb`) or `THREE_LIVE_*` env vars (`0`/invalid values exit with code `2`). `web` = 500k verts, 1.5M indices, 5k meshes, 64 textures (4096 px), 64 MiB heap, 4 MiB script, 10 s exec; `studio` = 2M verts, 6M indices, 20k meshes, 256 textures (4096 px), 256 MiB heap, 16 MiB script, 30 s exec. Scenes exceeding `strict` defaults under relaxed limits emit a non-fatal **`TL108`** portability warning.
+- **Optional Node.js/V8 CLI/MCP engine:** Pass `--engine node` (`THREE_LIVE_ENGINE=node`, optional `--node-bin` / `THREE_LIVE_NODE_BIN`) to run a warm persistent local Node/V8 worker (`node:vm`, with Node `--permission` zero-grant mode when supported, plus V8 timeout + Rust `SIGKILL` watchdog) for ~10× faster warm iteration on trusted local scripts. Keep default `--engine boa` for untrusted code; mobile FFI/JNI are permanently pinned to `boa` + `strict`, and MCP tool args cannot escalate limits or engine.
+- **Browser Web Worker / iframe:** Pass `limits: 'strict' | 'web' | 'studio' | { profile?, maxVertices?, maxTextures?, timeoutMs?, ... }` to `new ThreeLiveSandbox(...)`, `compile(...)`, `<SandboxedScene>`, `setSandboxLimits(...)`, or `ThreeLiveElement.sandboxLimits` (JS-only; never an HTML attribute; rejects `'none'`/`0`/`Infinity`/`NaN` with `SecurityError`, and deletes/locks `__three_live_set_limits__` inside the worker before user code runs).
 
 --------------------------------------------------------------------------------
 

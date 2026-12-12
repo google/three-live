@@ -30,6 +30,10 @@ declare const SECURITY_3D_MAX_INDICES: number;
 declare const SECURITY_3D_MAX_TEXTURES: number;
 declare const SECURITY_3D_MAX_TEXTURE_DIMENSION: number;
 declare const SECURITY_3D_MAX_SCRIPT_BYTES: number;
+declare const SECURITY_3D_SANDBOX_TIMEOUT_MS: number;
+declare const SECURITY_3D_MAX_CONCURRENT_TASKS: number;
+
+export type SandboxLimitsProfile = 'strict' | 'web' | 'studio';
 
 export interface RuntimeSecurityLimits {
   maxHeapBytes: number;
@@ -40,6 +44,31 @@ export interface RuntimeSecurityLimits {
   maxTextureDimension: number;
   maxScriptBytes: number;
 }
+
+export interface SandboxLimits extends RuntimeSecurityLimits {
+  /** Outer Web Worker / iframe watchdog timeout in ms (strict default: 3000). */
+  timeoutMs: number;
+  /** Maximum concurrent live sandbox workers (strict default: 32). */
+  maxConcurrentTasks: number;
+}
+
+/**
+ * Host-supplied sandbox quota selection: a named preset (`'strict'`, `'web'`,
+ * or `'studio'`) or an object with an optional base `profile` and positive
+ * finite integer field overrides.
+ */
+export type SandboxLimitsInput =
+  | SandboxLimitsProfile
+  | (Partial<SandboxLimits> & {readonly profile?: SandboxLimitsProfile});
+
+const DEFAULT_TIMEOUT_MS =
+  typeof SECURITY_3D_SANDBOX_TIMEOUT_MS !== 'undefined'
+    ? SECURITY_3D_SANDBOX_TIMEOUT_MS
+    : 3_000;
+const DEFAULT_CONCURRENT_TASKS =
+  typeof SECURITY_3D_MAX_CONCURRENT_TASKS !== 'undefined'
+    ? SECURITY_3D_MAX_CONCURRENT_TASKS
+    : 32;
 
 const DEFAULT_LIMITS: Readonly<RuntimeSecurityLimits> = Object.freeze({
   maxHeapBytes:
@@ -122,4 +151,114 @@ export function configureSecurityLimits(
 /** Returns a frozen snapshot of the compile-time strict default quotas. */
 export function getDefaultSecurityLimits(): Readonly<RuntimeSecurityLimits> {
   return DEFAULT_LIMITS;
+}
+
+const M = 1024 * 1024;
+const DEFAULT_SANDBOX_LIMITS: Readonly<SandboxLimits> = Object.freeze({
+  ...DEFAULT_LIMITS,
+  timeoutMs: DEFAULT_TIMEOUT_MS,
+  maxConcurrentTasks: DEFAULT_CONCURRENT_TASKS,
+});
+
+const mkPreset = (
+  maxHeapBytes: number,
+  maxVertices: number,
+  maxMeshes: number,
+  maxIndices: number,
+  maxTextures: number,
+  maxTextureDimension: number,
+  maxScriptBytes: number,
+  timeoutMs: number,
+): Readonly<SandboxLimits> =>
+  Object.freeze({
+    maxHeapBytes,
+    maxVertices,
+    maxMeshes,
+    maxIndices,
+    maxTextures,
+    maxTextureDimension,
+    maxScriptBytes,
+    timeoutMs,
+    maxConcurrentTasks: DEFAULT_CONCURRENT_TASKS,
+  });
+
+const SANDBOX_LIMITS_PRESETS: Readonly<
+  Record<SandboxLimitsProfile, Readonly<SandboxLimits>>
+> = Object.freeze({
+  strict: DEFAULT_SANDBOX_LIMITS,
+  web: mkPreset(64 * M, 5e5, 5e3, 1.5e6, 64, 4096, 4 * M, 1e4),
+  studio: mkPreset(256 * M, 2e6, 2e4, 6e6, 256, 4096, 16 * M, 3e4),
+});
+
+const hasOwn = (o: object, k: string) =>
+  Object.prototype.hasOwnProperty.call(o, k);
+
+/** Returns a frozen snapshot of the strict default browser sandbox limits. */
+export function getDefaultSandboxLimits(): Readonly<SandboxLimits> {
+  return DEFAULT_SANDBOX_LIMITS;
+}
+
+/** Returns a frozen preset matching the CLI/MCP `strict`, `web`, or `studio` profile. */
+export function getSandboxLimitsPreset(
+  profile: SandboxLimitsProfile,
+): Readonly<SandboxLimits> {
+  if (!hasOwn(SANDBOX_LIMITS_PRESETS, profile)) {
+    throw new Error(
+      `SecurityError: Invalid sandbox limits profile "${String(profile)}"`,
+    );
+  }
+  return SANDBOX_LIMITS_PRESETS[profile];
+}
+
+/**
+ * Validates and resolves a host-supplied `SandboxLimitsInput` (fail-closed).
+ *
+ * - `null` / `undefined` resolves to strict defaults.
+ * - Unknown profiles (including `'none'` / `'unlimited'`), non-plain inputs,
+ *   or any field that is not a finite positive number `<= Number.MAX_SAFE_INTEGER`
+ *   throws a `SecurityError` rather than disabling caps.
+ */
+export function resolveSandboxLimits(
+  input?: SandboxLimitsInput | null,
+): Readonly<SandboxLimits> {
+  if (input == null) return DEFAULT_SANDBOX_LIMITS;
+  if (typeof input === 'string') return getSandboxLimitsPreset(input);
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('SecurityError: Invalid sandbox limits');
+  }
+  const rec = input as Record<string, unknown>;
+  const out: SandboxLimits = {
+    ...(hasOwn(rec, 'profile') && rec['profile'] !== undefined
+      ? getSandboxLimitsPreset(rec['profile'] as SandboxLimitsProfile)
+      : DEFAULT_SANDBOX_LIMITS),
+  };
+  for (const key of Object.keys(DEFAULT_SANDBOX_LIMITS) as Array<
+    keyof SandboxLimits
+  >) {
+    if (!hasOwn(rec, key) || rec[key] === undefined) continue;
+    const raw = rec[key];
+    if (
+      typeof raw !== 'number' ||
+      !Number.isFinite(raw) ||
+      raw < 1 ||
+      raw > Number.MAX_SAFE_INTEGER
+    ) {
+      throw new Error(`SecurityError: Invalid sandbox limit "${key}"`);
+    }
+    out[key] = Math.floor(raw);
+  }
+  return Object.freeze(out);
+}
+
+/** Extracts the 7 worker-side authoring/serialization quota fields. */
+export function toRuntimeSecurityLimits(
+  limits: Readonly<RuntimeSecurityLimits>,
+): RuntimeSecurityLimits {
+  const out = {...DEFAULT_LIMITS};
+  for (const k of Object.keys(DEFAULT_LIMITS) as Array<
+    keyof RuntimeSecurityLimits
+  >) {
+    out[k] = limits[k];
+  }
+  return out;
 }

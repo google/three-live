@@ -74,13 +74,14 @@ You are authoring 3D and Spatial Computing scenes using Google's `three-live` an
 - Attach declarative `KHR_interactivity` behaviors via `mesh.userData.interactivity = { onSelect: [...], onHoverIn: [...], onStart: [...] }` using actions `toggleTransform`, `interpolate`, `setProperty`, `toggleVisibility`, `cycleMaterialColor`, `playAnimation`, `stopAnimation`, or `sendEvent`.
 - NEVER use `GLTFLoader`, `OBJLoader`, `TextureLoader`, `EffectComposer`, `ShaderMaterial`, `RawShaderMaterial`, or `requestAnimationFrame` inside `<script type="text/three">`.
 - NEVER create a `THREE.WebGLRenderer` or attach DOM canvas elements inside `<script type="text/three">`.
-- Respect strict scene quotas: max 1,000 meshes, 100,000 vertices, 300,000 indices, 16 textures, 3-second execution timeout.
+- Respect default strict scene quotas for mobile/untrusted portability: max 1,000 meshes, 100,000 vertices, 300,000 indices, 16 textures (2048×2048), 16 MiB heap, 1 MiB script, 3-second browser watchdog (`1,000 ms` release CLI Boa ceiling). Operators may raise these for trusted local/web authoring via `--limits-profile web|studio` (or `--max-*` / browser `limits`); scenes above strict defaults emit non-fatal `TL108` warnings.
 
 ### 3. Allowed `THREE.*` Constructors inside `<script type="text/three">`
 - Math & IK: `Vector2`, `Vector3`, `Vector4`, `Euler`, `Quaternion`, `Matrix3`, `Matrix4`, `Color`, `MathUtils`, `Clock`, `IKSolver` (`solveTwoBone`, `solveFABRIK`)
 - Geometries, CAD & Domain Kits: `BoxGeometry` (`new THREE.BoxGeometry(w, h, d, { uvGenerator: 'world' })` for 1:1 world-meter face UVs), `PlaneGeometry`, `SphereGeometry`, `CylinderGeometry`, `ConeGeometry`, `TorusGeometry`, `TorusKnotGeometry`, `LatheGeometry`, `TubeGeometry`, `Shape`, `Path`, `ShapeGeometry`, `ExtrudeGeometry` (straight `depth` or 3D `extrudePath`), `SweepGeometry(shape, curve, { steps, twist, scale, closed })` (twist-free sweep of a 2D `Shape` with holes along any 3D curve or `[[x, y, z], ...]` points: handrails, cords, neon tubes, pipes), `HelixCurve3` / `HelixGeometry({ radius, topRadius, pitch | height, turns, tubeRadius | shape, handedness })` (springs, coils, threads, spiral ramps), `LoftGeometry([shapeA, shapeB, ...] | [{ shape, y, scale, twist, translate }], { height, axis, interpolation: 'linear' | 'smooth', path, openTop, wallThickness })` (blend outer profiles: square-to-round legs, vases; `openTop: true` + `wallThickness` shells a watertight hollow vessel; holes are ignored), `PatternInstancer` / `Pattern` (`.linear(geo, mat, { count, step | span, centered })`, `.grid(geo, mat, { counts: [nx, ny, nz], spacing })`, `.circular(geo, mat, { count, radius, axis, angleSpan })`, `.alongCurve(geo, mat, { count, path })` return an `InstancedMesh`; `.toGeometry(inst)` bakes it for `CSG`, and `CSG.subtract(mesh, inst)` drills patterned holes), `TextGeometry`, `CSG` (`union`, `subtract`, `intersect`), `BufferGeometry`, `BufferAttribute`, plus 5 a la carte domain kits (`three-live-kits.min.js` or `three-live-kit-<domain>.min.js` on Web, built into CLI/MCP): `THREE.Mechanical` (`SpurGearGeometry`, `BevelGearGeometry`, `InternalRingGearGeometry`, `RackGeometry`, `PulleyGeometry`, `BoltGeometry`, `NutGeometry`, `WasherGeometry`, `ShaftGeometry`, `ShaftCouplerGeometry`, `BearingGeometry`, `PillowBlockGeometry`, `HelicalSpringGeometry`, `FlangePlateGeometry`, `ProfileExtrusionGeometry`, `metricFastener`, `gearMeshDistance`), `THREE.Architecture` (`WallGeometry` (`baseboardSide` / `corniceSide`: `'both' | 'front' | 'back'`) / `SlabGeometry` / `RoofGeometry` (`flat-parapet` `openSides`) with material groups: wall `[front/exterior +Z, back/interior -Z, trim]`, slab `[top, soffit, edges]`, roof `[weather surface, soffit, fascia/gable ends]`; pass all 3 materials, since groups without a material are not drawn, `StaircaseGeometry`, `DoorGeometry` (`part: 'frame' | 'leaves'`, `leafIndex`, hinge / slide metadata in `geometry.userData.leaves`), `createDoorGroup(options, materials)` (ready-made door rig: stationary frame plus leaf pivot groups that swing, fold, or slide open on select; supports `frameMaterial` or `{ frame, leaf }`, `linkedLeaves`, and initial `openFraction`), `WindowGeometry`, `RailingGeometry`, `ColumnGeometry`, `ArchwayGeometry`, `codeStairSpec`), `THREE.Industrial` (`PipeRunGeometry`, `PipeFittingGeometry`, `ValveGeometry`, `CentrifugalPumpGeometry`, `PalletRackGeometry`, `ConveyorGeometry`, `IndustrialLadderGeometry`, `CatwalkPlatformGeometry`, `SafetyBarrierGeometry`, `StorageTankGeometry`, `nominalPipeSpec`), `THREE.Science` (`MoleculeGeometry`, `RibbonGeometry`, `CrystalLatticeGeometry`, `AtomicOrbitalGeometry`, `OpticalElementGeometry`, `SurfacePlotGeometry`, `ParametricSurfaceGeometry`, `VectorFieldGeometry`, `IsoSurfaceGeometry`, `StreamlineGeometry`, `Axes3DGeometry`, `DoubleHelixGeometry`, `DashedLineGeometry`, `AngleArcGeometry`, `sampleColormap`, `colormapTexture`, `applyVertexColormap`, `ribbonColorMap`, `elementSpec`), and `THREE.Electronics` (`PcbBoardGeometry`, `EnclosureGeometry`, `HeatsinkGeometry`, `DinRailGeometry`, `IcPackageGeometry`, `PinHeaderGeometry`, `ConnectorGeometry`, `StandoffSpacerGeometry`, `DiscreteComponentGeometry`, `jedecPackageSpec`)
 - Materials: `MeshStandardMaterial`, `MeshBasicMaterial`, `MeshLambertMaterial`, `MeshPhongMaterial`, `MeshPhysicalMaterial`, and loop-free `MeshStandardNodeMaterial` / `MeshPhysicalNodeMaterial` (`three-live-tsl` / `three-live-full` / `xr-live-full`; sockets `colorNode`, `opacityNode`, `emissiveNode`, `roughnessNode`, `metalnessNode`, `normalScaleNode`, `bumpNode`, `positionNode` using `THREE.TSL` built-ins `uv`, `time`, `positionLocal`, `positionWorld`, `normalLocal`, `normalWorld`, `viewDirection`, `uniform(val, name)`, math/vector ops, and procedural `fresnel`, `simplexNoise2D`, `simplexNoise3D`, `voronoi2D`, `checker`, `triplanar`, `hueShift`, `bumpFromHeight`, `remap`; max 128 nodes, max 16 uniforms, never `TSL.Loop` or `ShaderMaterial`; plus `mesh.userData.variants` for `KHR_materials_variants`)
 - Material presets (`procedural` plugin; built into the CLI/MCP compiler): spread `THREE.ProceduralTexture.wood({ color: 0x8b5a2b, scale: 10, seed: 3 })` (also `marble`, `brick`, `concrete`, `brushedMetal`, `rust`, `leather`, `fabric`, `carbonFiber`, `checkerboard`, `grid`, `clapboard`, `shiplap` (`buttJoints`, `boardAspect`), `stucco`, `shingle`) into `MeshStandardMaterial` for seamless, deterministic `map` + `normalMap` + roughness/metalness textures, or set `mesh.userData.xr = { material: 'marble' }` to bake a preset tinted by the material color (when non-white). Each preset adds up to 3 textures against the 16-texture scene quota: identical options return shared textures, and `normalStrength: 0` skips the normal map. To tile a preset, pass `repeat: 4` or `repeat: [4, 2]` (all maps tile together and count once against the quota); for your own textures set `tex.repeat.set(4, 2)` (plus `offset`, `rotation`, `center`) on every map of the material. It exports as `KHR_texture_transform`, so you do not need to scale UVs in the geometry. Textures repeat by default; set `tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping` to clamp. Optional AI texture: add `prompt` (and `size: 256 | 512 | 1024`, `seed`) to the object form, e.g. `mesh.userData.xr = { material: { preset: 'brick', prompt: 'weathered temple stone with moss' } }`. The compiler never generates images: the albedo comes from a texture pack the host supplies, and until an entry exists the preset is shown. Always keep a `preset` as the fallback.
+- Baked procedural animation: `scene.userData.animate = (t) => { ... }` is sampled into glTF animation tracks by `scene.toGLB()` (4 s at 15 fps by default). Set `scene.userData.animationDuration` (seconds, max 60) and `scene.userData.animationFps` (1-120) to match the motion, e.g. one crank revolution per loop; the final keyframe is sampled at exactly `t = animationDuration`, so author loops that end where they start (or that intentionally stop at the end pose).
 - Scene Graph, LOD & Instancing: `Scene`, `Group`, `Mesh`, `LOD` (`addLevel`, `getObjectForDistance`), `InstancedMesh` (`setMatrixAt`, `getMatrixAt`, `setColorAt`, `getColorAt`, `count`), `Object3D` (`position`, `rotation`, `scale`, `matrix`, `castShadow`, `receiveShadow`, `add`, `remove`, `traverse`)
 - Lights & Cameras: `AmbientLight`, `DirectionalLight`, `SpotLight`, `PointLight`, `HemisphereLight` (with `light.castShadow = true` and `light.shadow.{mapSize, bias, normalBias, radius}`), `Camera`, `PerspectiveCamera`
 ```
@@ -442,6 +443,70 @@ The MCP server exposes 10 tools (`three_live_validate`, `three_live_render`,
 content blocks directly into multimodal LLM context so agents can visually
 self-correct camera framing, overlap, and lighting.
 
+### Compiler Limits & Optional Node.js/V8 Engine (`--limits-profile`, `--engine node`)
+
+For trusted local or web-targeted authoring loops (such as multi-room interiors
+or dense CAD assemblies), operators can relax compiler quotas and/or switch from
+the default in-process Boa VM to a warm persistent Node.js/V8 worker subprocess
+across every CLI subcommand (`validate`, `render`, `convert`, `sim`, `gym`,
+`link`, `mcp`):
+
+```bash
+# CLI: preset profile + granular override + optional V8 worker
+three-live-cli --engine node --limits-profile web validate --json scene.js
+three-live-cli --engine node --limits-profile studio --max-textures 320 convert house.js -o house.glb
+three-live-cli --max-textures 48 --max-exec-ms 5000 render scene.js -o preview.png
+```
+
+```json
+{
+  "mcpServers": {
+    "three-live": {
+      "command": "npx",
+      "args": ["-y", "-p", "three-live", "three-live-cli", "--engine", "node", "--limits-profile", "web", "mcp"]
+    }
+  }
+}
+```
+
+*(Equivalent env vars: `THREE_LIVE_ENGINE=boa|node`, `THREE_LIVE_NODE_BIN`,
+`THREE_LIVE_LIMITS_PROFILE=strict|web|studio`, and `THREE_LIVE_MAX_*`.
+Precedence: `CLI --max-*` > `THREE_LIVE_MAX_*` > `CLI --limits-profile` >
+`THREE_LIVE_LIMITS_PROFILE` > `strict`. Zero or invalid values fail closed with
+exit code `2`.)*
+
+| Profile | Exec (rel) | Transcode (rel) | Vertices | Indices | Meshes (Nodes 4×) | Textures | Tex Dim | Heap | Script | Loop (Boa) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `strict` (default) | 1 s | 2 s | 100,000 | 300,000 | 1,000 | 16 | 2048 px | 16 MiB | 1 MiB | 250,000 |
+| `web` | 10 s | 20 s | 500,000 | 1,500,000 | 5,000 | 64 | 4096 px | 64 MiB | 4 MiB | 2,000,000 |
+| `studio` | 30 s | 60 s | 2,000,000 | 6,000,000 | 20,000 | 256 | 4096 px | 256 MiB | 16 MiB | 10,000,000 |
+
+Granular flags: `--max-exec-ms`, `--max-transcode-ms`, `--max-loop-iterations`,
+`--max-recursion`, `--max-stack-kb`, `--max-heap-mb`, `--max-vertices`,
+`--max-indices`, `--max-meshes`, `--max-textures`, `--max-texture-dim`,
+`--max-script-kb` (with matching `THREE_LIVE_MAX_*` env vars). Debug Rust builds
+use scaled time ceilings (`4 s`/`20 s` strict, `40 s`/`80 s` web, `120 s`/`240 s`
+studio). There is intentionally no `--limits=none` mode: finite caps protect
+local MCP loops from accidental infinite loops or runaway geometry allocations;
+start from `studio` and raise individual `--max-*` caps if a scene needs more.
+
+-   **Security boundary:** Keep the default `--engine boa` + `strict` for
+    untrusted scripts. `--engine node` executes the embedded authoring bundle
+    inside a hardened `node:vm` context (no `process`/`require`/`fs`/`fetch`,
+    WebAssembly disabled, Node `--permission` with zero grants when supported,
+    `--max-old-space-size` scaled to `max_heap_bytes`, V8 timeout + Rust
+    `SIGKILL` watchdog with clean auto-respawn) for ~10× faster warm local
+    iteration (~40 ms vs ~450–510 ms on complex `THREE.Interior` fixtures), but
+    `node:vm` is intended for **trusted local authoring**. Mobile FFI/JNI entry
+    points are permanently pinned to `boa` + `strict`, user scripts cannot
+    access the locked `__three_live_set_limits__` setter, and no MCP tool
+    accepts limit or engine override arguments.
+-   **Portability warning (`TL108`):** When a scene compiles under relaxed
+    limits but exceeds one or more `strict` defaults, `validate` emits a
+    non-fatal `TL108` warning listing the exceeded metrics (silent if the scene
+    still fits within `strict`). MCP `initialize` instructions also report the
+    active engine and relaxed profile read-only.
+
 ### AI Textures (`three_live_bake_textures`)
 
 `mesh.userData.xr = { material: { preset: 'brick', prompt: '…' } }` asks for an
@@ -592,8 +657,19 @@ For scripts and RL harnesses, `three-live-cli gym play level.js` prints the
 :         :          : static `.glb`/`.usdz` export; prefer :
 :         :          : `userData.xr.orbit` or               :
 :         :          : `userData.interactivity`.            :
-| `TL105` | Compiler | Unknown `THREE.*` property           |
-:         :          : (legacy code; see `TL110`).          :
+| `TL105` | Compiler | Sandbox quota or timeout exceeded    |
+:         :          : (vertices, indices, meshes, nodes,   :
+:         :          : textures, heap, script size, loop    :
+:         :          : cap, or exec ceiling). Simplify the  :
+:         :          : scene, share textures, use           :
+:         :          : `InstancedMesh`, or pass             :
+:         :          : `--limits-profile web\|studio` for   :
+:         :          : trusted local authoring.             :
+| `TL108` | Compiler | Non-fatal portability warning: scene |
+:         :          : compiled under relaxed               :
+:         :          : `--limits-profile` / `--max-*` caps  :
+:         :          : but exceeds strict mobile/untrusted  :
+:         :          : sandbox defaults.                    :
 | `TL110` | Compiler | Unknown `THREE.*` symbol error with  |
 :         :          : Levenshtein typo suggestion (replaces:
 :         :          : silent no-op proxy).                 :
@@ -619,9 +695,11 @@ For scripts and RL harnesses, `three-live-cli gym play level.js` prints the
 :         :          : Levenshtein typo suggestion (e.g.,   :
 :         :          : `grabbable` -> `grab`, `onClick` ->  :
 :         :          : `onSelect`).                         :
-| `TL202` | Schema   | Out-of-range numeric trait clamped   |
-:         :          : to valid domain (`dwellMs`,          :
-:         :          : `bloom.strength`,                    :
+| `TL202` | Schema   | Malformed `userData.xr` shape        |
+:         :          : (`xr.tap`, array `xr.explode`/       :
+:         :          : `xr.dimensions`) or out-of-range     :
+:         :          : numeric trait clamped to valid       :
+:         :          : domain (`dwellMs`, `bloom.strength`, :
 :         :          : `outline.thickness`,                 :
 :         :          : `splat.shDegree`).                   :
 | `TL203` | Schema   | Unsafe URL or anchor ID rejected     |
@@ -639,6 +717,15 @@ For scripts and RL harnesses, `three-live-cli gym play level.js` prints the
 :         :          : empty, longer than 500 characters    :
 :         :          : (error), or has no `preset` fallback :
 :         :          : (warning).                           :
+| `TL210` | Kit      | Unknown option key passed to a       |
+:         :          : domain kit constructor or group      :
+:         :          : helper, with Levenshtein typo        :
+:         :          : suggestion (e.g., `faceWidth` ->     :
+:         :          : `thickness`, `innerRadius` ->        :
+:         :          : `boreRadius`).                       :
+| `TL211` | Kit      | Invalid enum option value passed to  |
+:         :          : a domain kit constructor or group    :
+:         :          : helper, listing allowed values.      :
 | `TL301` | Spatial  | Empty scene (`meshCount == 0` or     |
 :         :          : `vertexCount == 0`).                 :
 | `TL302` | Spatial  | Camera position is enclosed inside a |
@@ -1517,17 +1604,23 @@ SOURCE: skills/three-live-authoring/references/debugging-and-csp.md
    - **Symptom:** External model does not appear because `fetch` and `XMLHttpRequest` are permanently revoked inside the sandbox Worker.
    - **Fix:** Use `<three-live src="/path/to/model.glb">` or `<xr-anchor src="/path/to/model.glb">`.
 
-## 3. Enforced Sandbox Quotas
+## 3. Enforced Sandbox Quotas & Trusted Local Overrides
 
-Every procedural compilation (`toCanvas3D()`, `toGLB()`, `toUSDZ()`) runs `SceneQuotaValidator` with these defaults:
+Every procedural compilation (`toCanvas3D()`, `toGLB()`, `toUSDZ()`) runs `SceneQuotaValidator` with these strict defaults (mobile/untrusted target):
 
 - **Max Script Size:** `1,048,576` bytes (`1 MiB`)
-- **Max Meshes:** `1,000`
+- **Max Heap / Binary Payload:** `16 MiB` (`16,777,216` bytes)
+- **Max Meshes:** `1,000` (max `4,000` nodes)
 - **Max Vertices:** `100,000`
 - **Max Indices:** `300,000`
 - **Max Textures:** `16` (max dimension `2048×2048`)
-- **Execution Watchdog:** `3,000 ms` wall-clock timeout (`250 ms` CPU ceiling inside Rust Boa compiler)
+- **Execution Watchdog:** `3,000 ms` browser Web Worker timeout (`1,000 ms` release / `4,000 ms` debug execution ceiling, `2,000 ms` release transcode ceiling, and `250,000` loop iterations inside the Rust Boa compiler)
 - **Max Concurrent Sandbox Workers:** `32`
+
+**Trusted host overrides (fail-closed, finite caps only):**
+- **CLI / MCP:** Pass global `--limits-profile strict|web|studio` and/or granular `--max-*` flags (`--max-exec-ms`, `--max-transcode-ms`, `--max-loop-iterations`, `--max-recursion`, `--max-stack-kb`, `--max-heap-mb`, `--max-vertices`, `--max-indices`, `--max-meshes`, `--max-textures`, `--max-texture-dim`, `--max-script-kb`) or `THREE_LIVE_*` env vars (`0`/invalid values exit with code `2`). `web` = 500k verts, 1.5M indices, 5k meshes, 64 textures (4096 px), 64 MiB heap, 4 MiB script, 10 s exec; `studio` = 2M verts, 6M indices, 20k meshes, 256 textures (4096 px), 256 MiB heap, 16 MiB script, 30 s exec. Scenes exceeding `strict` defaults under relaxed limits emit a non-fatal **`TL108`** portability warning.
+- **Optional Node.js/V8 CLI/MCP engine:** Pass `--engine node` (`THREE_LIVE_ENGINE=node`, optional `--node-bin` / `THREE_LIVE_NODE_BIN`) to run a warm persistent local Node/V8 worker (`node:vm`, with Node `--permission` zero-grant mode when supported, plus V8 timeout + Rust `SIGKILL` watchdog) for ~10× faster warm iteration on trusted local scripts. Keep default `--engine boa` for untrusted code; mobile FFI/JNI are permanently pinned to `boa` + `strict`, and MCP tool args cannot escalate limits or engine.
+- **Browser Web Worker / iframe:** Pass `limits: 'strict' | 'web' | 'studio' | { profile?, maxVertices?, maxTextures?, timeoutMs?, ... }` to `new ThreeLiveSandbox(...)`, `compile(...)`, `<SandboxedScene>`, `setSandboxLimits(...)`, or `ThreeLiveElement.sandboxLimits` (JS-only; never an HTML attribute; rejects `'none'`/`0`/`Infinity`/`NaN` with `SecurityError`, and deletes/locks `__three_live_set_limits__` inside the worker before user code runs).
 
 --------------------------------------------------------------------------------
 
@@ -2062,10 +2155,23 @@ AI-generated script execution:
     `SECURITY_3D_SANDBOX_TIMEOUT_MS` (3 s) has its worker terminated and raises
     an `error` event. At most `SECURITY_3D_MAX_CONCURRENT_TASKS` (32) sandbox
     workers may be alive at once.
--   **Quota enforcement:** `Scene.toCanvas3D()`, `toGLB()` and `toUSDZ()` all
-    run `SceneQuotaValidator`, so no serialization path can skip the vertex,
-    index, mesh and texture ceilings. Scripts larger than
-    `SECURITY_3D_MAX_SCRIPT_BYTES` (1 MiB) are rejected before execution.
+-   **Quota enforcement & opt-in host limits:** `Scene.toCanvas3D()`, `toGLB()`
+    and `toUSDZ()` all run `SceneQuotaValidator`, and the host re-validates
+    every `postMessage` response against the active limits (scripts larger than
+    `1 MiB` are rejected before launch). Defaults are `strict` (`1,000` meshes,
+    `100,000` vertices, `300,000` indices, `16` textures up to `2048×2048`,
+    `16 MiB` heap, `3,000 ms` watchdog). Trusted host JavaScript can select a
+    matching preset (`'strict'`, `'web'`, `'studio'`) or finite positive-integer
+    overrides via `ThreeLiveElement.sandboxLimits` (or per-instance `limits` on
+    `ThreeLiveSandbox` / `setSandboxLimits()`). This API is **fail-closed and
+    JS-only** — it is deliberately never exposed as an HTML attribute, rejects
+    unknown profiles (including `'none'`/`'unlimited'`) and non-positive or
+    non-finite values with `SecurityError`, and applies a one-shot
+    `__three_live_set_limits__` hook inside the worker before deleting and
+    locking it to `undefined` across `self` and its prototype chain. For local
+    CLI/MCP loops, use matching `--limits-profile strict|web|studio`, `--max-*`
+    (`THREE_LIVE_*`), and optional `--engine node` (`THREE_LIVE_ENGINE=node`);
+    see [docs/llm-guide.md](llm-guide.md).
 -   **Fail-Closed Guarantee & Mandatory Sandboxing:** Sandboxing is strictly
     required for all live procedural compilation and cannot be bypassed.
     `sandbox="none"` and `sandbox="unsafe-host-realm"` are prohibited and
@@ -2098,6 +2204,12 @@ ThreeLiveElement.sandboxEngineSrc =
 // across all <three-live> elements on strict-CSP pages:
 ThreeLiveElement.sandboxIframeSrc =
     new URL('three-live/dist/three-live-sandbox.html', import.meta.url).href;
+
+// Optional: relax (or tighten) sandbox resource quotas page-wide (fail-closed,
+// trusted JS only — never configurable via HTML attributes or scene scripts):
+ThreeLiveElement.sandboxLimits = 'web'; // or {profile: 'web', maxTextures: 96, timeoutMs: 15000}
+// Reset back to strict defaults:
+ThreeLiveElement.sandboxLimits = null;
 ```
 
 Domain kits requested with `kits="architecture"` (or `kits="all"`) are loaded
@@ -2157,9 +2269,12 @@ assets to be located.
     `window`, `document`) gracefully degrade to standard PBR/primitive
     equivalents without crashing the 3D/XR scene. All fallback events emit a
     deduplicated warning and can be inspected via `THREE.getAuthorWarnings()`.
--   **Scene Quotas:** Max **1,000 meshes**, **100,000 vertices**, **300,000
-    indices**, **16 textures** (max 2048×2048), and a **5-second** wall-clock
-    execution watchdog.
+-   **Default Scene Quotas (`strict`):** Max **1,000 meshes** (4,000 nodes),
+    **100,000 vertices**, **300,000 indices**, **16 textures** (max 2048×2048),
+    **16 MiB** heap/payload, **1 MiB** script, and a **3-second** wall-clock
+    execution watchdog. Trusted hosts can adjust these with
+    `ThreeLiveElement.sandboxLimits` (`'strict' | 'web' | 'studio'` or partial
+    overrides) on Web, or `--limits-profile` / `--max-*` in `three-live-cli`.
 
 ================================================================================
 SOURCE: docs/xr-live.md

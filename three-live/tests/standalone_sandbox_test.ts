@@ -13,6 +13,8 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import vm from 'node:vm';
 
 // Real upstream Three.js (aliased by scripts/build.js to three@0.171.0).
@@ -24,15 +26,21 @@ import {createAIEditableSession} from '../src/sandbox-ai';
 import {editSandboxedNode} from '../src/sandbox-edits';
 import {decodeStoredPngRgba, materializeRawImages} from '../src/raw-image';
 import {
+  authorScriptRunner,
   buildSandboxWorkerSource,
+  getDefaultSandboxLimits,
   getSandboxEngineSrc,
   getSandboxIframeSrc,
   getSandboxKitSrc,
+  getSandboxLimits,
+  getSandboxLimitsPreset,
   hydrateGLBDataToThree,
+  resolveSandboxLimits,
   sanitizeSandboxJson,
   type ScriptExecutionCallbacks,
   type ScriptExecutionOptions,
   type ScriptRunner,
+  setSandboxLimits,
   ThreeLiveSandbox,
   validateSandboxWorkerMessage,
 } from '../src/sandbox';
@@ -995,6 +1003,251 @@ async function run() {
     assert.equal(msg([good], [{uri: 'data:image/png;base64,AAAA'}]), null, 'image not marked raw');
     assert.equal(msg([]), null, 'marked raw but no pixels');
     assert.equal(msg('nope'), null);
+  }
+
+  // -------------------------------------------------------------------------
+  // Fail-closed browser Web Worker resource limits
+  // -------------------------------------------------------------------------
+  {
+    const strict = getDefaultSandboxLimits();
+    const web = getSandboxLimitsPreset('web');
+    const studio = getSandboxLimitsPreset('studio');
+    assert.equal(strict.maxVertices, 100_000);
+    assert.equal(strict.maxTextures, 16);
+    assert.equal(strict.maxTextureDimension, 2048);
+    assert.equal(strict.timeoutMs, 3000);
+    assert.ok(strict.maxVertices < web.maxVertices && web.maxVertices < studio.maxVertices);
+    assert.ok(strict.maxTextures < web.maxTextures && web.maxTextures < studio.maxTextures);
+    assert.ok(strict.maxHeapBytes < web.maxHeapBytes && web.maxHeapBytes < studio.maxHeapBytes);
+    assert.ok(strict.timeoutMs < web.timeoutMs && web.timeoutMs < studio.timeoutMs);
+
+    // Null/undefined resolve to strict; partial overrides layer onto optional profile.
+    assert.deepEqual(resolveSandboxLimits(undefined), strict);
+    assert.deepEqual(resolveSandboxLimits(null), strict);
+    const custom = resolveSandboxLimits({profile: 'web', maxTextures: 96, timeoutMs: 15000});
+    assert.equal(custom.maxVertices, web.maxVertices);
+    assert.equal(custom.maxTextures, 96);
+    assert.equal(custom.timeoutMs, 15000);
+    assert.ok(Object.isFrozen(custom));
+
+    // Fail-closed rejection of unknown profiles ('none', 'unlimited') and bad numbers.
+    const badInputs: unknown[] = [
+      'none',
+      'unlimited',
+      '',
+      42,
+      [],
+      {profile: 'none'},
+      {maxVertices: 0},
+      {maxVertices: -10},
+      {maxVertices: NaN},
+      {maxVertices: Infinity},
+      {maxTextures: '64'},
+      {timeoutMs: 0},
+      {maxConcurrentTasks: 0},
+      {maxHeapBytes: Number.MAX_SAFE_INTEGER + 10},
+    ];
+    for (const bad of badInputs) {
+      assert.throws(
+        // tslint:disable-next-line:no-any Intentional invalid input verification.
+        () => resolveSandboxLimits(bad as any),
+        /SecurityError/,
+        `expected SecurityError for ${String(bad)}`,
+      );
+      assert.equal(
+        // tslint:disable-next-line:no-any Intentional invalid input verification.
+        validateSandboxWorkerMessage({type: 'READY', nonce: 'n'}, 'n', bad as any),
+        null,
+        `validateSandboxWorkerMessage must fail closed for ${String(bad)}`,
+      );
+    }
+
+    // setSandboxLimits rejects bad values without clobbering the prior policy.
+    try {
+      setSandboxLimits('web');
+      assert.equal(getSandboxLimits()?.maxTextures, 64);
+      assert.throws(
+        // tslint:disable-next-line:no-any
+        () => setSandboxLimits('none' as any),
+        /SecurityError/,
+      );
+      assert.equal(getSandboxLimits()?.maxTextures, 64, 'prior policy preserved on failure');
+    } finally {
+      setSandboxLimits(null);
+      assert.equal(getSandboxLimits(), null);
+    }
+
+    // validateSandboxWorkerMessage enforces active (relaxed or tightened) caps.
+    const wideRawMsg = {
+      type: '3D_SCENE_DATA_READY',
+      nonce: 'n',
+      bin: new ArrayBuffer(8),
+      gltf: {images: [{mimeType: 'image/png', extras: {threeLiveRawImage: true}}]},
+      rawImages: [{index: 0, width: 4096, height: 1, data: new ArrayBuffer(4096 * 4)}],
+    };
+    assert.equal(validateSandboxWorkerMessage(wideRawMsg, 'n'), null, 'strict rejects 4096px');
+    assert.ok(validateSandboxWorkerMessage(wideRawMsg, 'n', 'web'), 'web allows 4096px');
+    const twoMeshMsg = {
+      type: '3D_SCENE_DATA_READY',
+      nonce: 'n',
+      bin: new ArrayBuffer(8),
+      gltf: {meshes: [{}, {}]},
+    };
+    assert.equal(
+      validateSandboxWorkerMessage(twoMeshMsg, 'n', {maxMeshes: 1}),
+      null,
+      'tightened maxMeshes=1 rejects 2 meshes',
+    );
+    assert.ok(
+      validateSandboxWorkerMessage(twoMeshMsg, 'n', {maxMeshes: 2}),
+      'maxMeshes=2 accepts 2 meshes',
+    );
+
+    // authorScriptRunner rejects invalid limits and respects tightened maxScriptBytes.
+    await assert.rejects(
+      () =>
+        authorScriptRunner.execute(
+          'const x = 1;',
+          'worker',
+          {onModelReady: () => {}},
+          // tslint:disable-next-line:no-any
+          {allowClientScripts: true, limits: 'none' as any},
+        ),
+      /SecurityError: Invalid sandbox limits profile/,
+    );
+    await assert.rejects(
+      () =>
+        authorScriptRunner.execute(
+          'const x = "0123456789abcdef";',
+          'worker',
+          {onModelReady: () => {}},
+          {allowClientScripts: true, limits: {maxScriptBytes: 8}},
+        ),
+      /SECURITY_3D_MAX_SCRIPT_BYTES \(8\)/,
+    );
+
+    // ThreeLiveSandbox forwards `limits` to the configured ScriptRunner.
+    let seenLimits: unknown = null;
+    const captureSandbox = new ThreeLiveSandbox({
+      limits: {profile: 'web', maxTextures: 80},
+      runner: {
+        async execute(_s, _m, cbs, opts) {
+          seenLimits = opts?.limits;
+          cbs.onModelReady({gltf: {asset: {version: '2.0'}}, bin: new ArrayBuffer(0)});
+        },
+      },
+    });
+    await captureSandbox.compile('// ok');
+    assert.deepEqual(seenLimits, {profile: 'web', maxTextures: 80});
+    captureSandbox.dispose();
+
+    // Real built `three-live-sandbox-engine.min.js` inside buildSandboxWorkerSource:
+    // enforces strict by default, relaxes under `limits: 'web'`, and permanently
+    // deletes & locks `self.__three_live_set_limits__` (and keeps it one-shot).
+    const engineCandidates = [
+      path.resolve(__dirname, '../three-live-sandbox-engine.min.js'),
+      path.resolve(__dirname, '../../dist/three-live-sandbox-engine.min.js'),
+      path.resolve(__dirname, '../../../dist/three-live-sandbox-engine.min.js'),
+    ];
+    const enginePath = engineCandidates.find((p) => fs.existsSync(p));
+    assert.ok(enginePath, 'expected built three-live-sandbox-engine.min.js for worker limits test');
+    const engineBundle = fs.readFileSync(enginePath!, 'utf8');
+
+    const runRealEngineWorker = (
+      userScript: string,
+      limits?: 'strict' | 'web' | 'studio' | {maxTextures?: number; maxTextureDimension?: number},
+    ): {ok: boolean; error?: string; rawWidth?: number} => {
+      const nonce = 'real-lim-nonce';
+      const workerSrc = buildSandboxWorkerSource('inline:engine', nonce, {
+        allowClientScripts: true,
+        inlineEngineSource: engineBundle,
+        transferMode: 'structured',
+        limits,
+      });
+      let onMsg: ((ev: {data: unknown}) => void) | null = null;
+      let result: {ok: boolean; error?: string; rawWidth?: number} = {ok: false, error: 'no message'};
+      const proto = {
+        postMessage(raw: unknown) {
+          const v = validateSandboxWorkerMessage(structuredClone(raw), nonce, limits);
+          if (!v) {
+            result = {ok: false, error: 'rejected by validateSandboxWorkerMessage'};
+            return;
+          }
+          if (v.type === 'READY') {
+            onMsg?.({data: {type: 'EXECUTE', nonce, script: userScript, texturePack: null}});
+          } else if (v.type === '3D_MODEL_READY') {
+            const payload = v.payload as {rawImages?: Array<{width: number} | undefined>};
+            result = {ok: true, rawWidth: payload.rawImages?.[0]?.width};
+          } else if (v.type === 'ERROR') {
+            result = {ok: false, error: v.message};
+          }
+        },
+      };
+      const wGlobal = Object.create(proto);
+      wGlobal.self = wGlobal;
+      wGlobal.atob = (s: string) => Buffer.from(s, 'base64').toString('binary');
+      wGlobal.btoa = (s: string) => Buffer.from(s, 'binary').toString('base64');
+      wGlobal.console = {log() {}, warn() {}, error() {}};
+      Object.defineProperty(wGlobal, 'onmessage', {
+        get: () => onMsg,
+        set: (fn) => { onMsg = fn; },
+        configurable: true,
+      });
+      const ctx = vm.createContext(wGlobal);
+      vm.runInContext(workerSrc, ctx);
+      return result;
+    };
+
+    const wideAndLockCheck = `
+      if (typeof self.__three_live_set_limits__ !== 'undefined' ||
+          typeof globalThis.__three_live_set_limits__ !== 'undefined') {
+        throw new Error('__three_live_set_limits__ leaked');
+      }
+      const d = Object.getOwnPropertyDescriptor(self, '__three_live_set_limits__');
+      if (!d || d.writable !== false || d.configurable !== false || d.value !== undefined) {
+        throw new Error('__three_live_set_limits__ not locked');
+      }
+      if (self.ThreeLiveSandboxEngine &&
+          typeof self.ThreeLiveSandboxEngine.configureSecurityLimits === 'function') {
+        throw new Error('configureSecurityLimits leaked on ThreeLiveSandboxEngine');
+      }
+      const tex = new THREE.DataTexture(new Uint8Array(2100 * 4), 2100, 1);
+      tex.needsUpdate = true;
+      scene.add(new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({map: tex}),
+      ));
+    `;
+    const strictRes = runRealEngineWorker(wideAndLockCheck);
+    assert.equal(strictRes.ok, false, 'strict worker must reject 2100px texture');
+    assert.match(strictRes.error ?? '', /SECURITY_3D_MAX_TEXTURE_DIMENSION/);
+
+    const webRes = runRealEngineWorker(wideAndLockCheck, 'web');
+    assert.equal(webRes.ok, true, `web worker must accept 2100px texture (got: ${webRes.error})`);
+    assert.equal(webRes.rawWidth, 2100, 'structured rawImages decodes >2048px under web limits');
+
+    // Verify 18 unique textures rejected under strict, accepted under web.
+    const manyTex = `
+      const g = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+      for (let i = 0; i < 18; i++) {
+        const t = new THREE.DataTexture(new Uint8Array([i * 11, i * 23, i * 37, 255]), 1, 1);
+        t.needsUpdate = true;
+        scene.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial({map: t})));
+      }
+    `;
+    assert.equal(runRealEngineWorker(manyTex).ok, false, 'strict worker rejects 18 textures');
+    assert.equal(runRealEngineWorker(manyTex, 'web').ok, true, 'web worker accepts 18 textures');
+
+    // Verify one-shot setter ignores a second invocation even before lockProto.
+    const oneShotRealm = vm.createContext({console: {log() {}, warn() {}, error() {}}});
+    vm.runInContext(engineBundle, oneShotRealm);
+    const secondCallIgnored = vm.runInContext(`(() => {
+      const fn = globalThis.__three_live_set_limits__;
+      fn({maxTextureDimension: 128});
+      fn({maxTextureDimension: 4096});
+      try { new THREE.DataTexture(new Uint8Array(256 * 4), 256, 1); return false; } catch { return true; }
+    })()`, oneShotRealm);
+    assert.equal(secondCallIgnored, true, 'worker bootstrap setter is strictly one-shot');
   }
 
   sandbox.dispose();

@@ -217,6 +217,47 @@ the script casts shadows (`light.castShadow = true`); until then, the script is
 treated as relying on the viewer's studio lighting and `generated.lights` is
 empty, so light the scene yourself (for example a Drei `<Environment>`).
 
+## Configuring resource limits
+
+Every sandbox defaults to `'strict'` (matching the mobile/untrusted compiler
+quotas). When your host app runs trusted or heavier web-targeted scenes, pass a
+preset (`'strict'`, `'web'`, or `'studio'`) or finite positive-integer overrides
+on `ThreeLiveSandbox`, per `compile()` call, on `<SandboxedScene>` /
+`useSandboxedScene`, or page-wide via `setSandboxLimits()`:
+
+```ts
+const sandbox = new ThreeLiveSandbox({
+  engineSrc,
+  limits: 'web',
+  // Or layer granular overrides onto a preset:
+  // limits: {profile: 'web', maxTextures: 96, timeoutMs: 15_000},
+});
+```
+
+| Profile | `timeoutMs` | `maxVertices` | `maxIndices` | `maxMeshes` (nodes 4×) | `maxTextures` | `maxTextureDimension` | `maxHeapBytes` | `maxScriptBytes` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `'strict'` (default) | 3,000 | 100,000 | 300,000 | 1,000 | 16 | 2,048 | 16 MiB | 1 MiB |
+| `'web'` | 10,000 | 500,000 | 1,500,000 | 5,000 | 64 | 4,096 | 64 MiB | 4 MiB |
+| `'studio'` | 30,000 | 2,000,000 | 6,000,000 | 20,000 | 256 | 4,096 | 256 MiB | 16 MiB |
+
+*(Also supports `maxConcurrentTasks`, default `32`. Matches `three-live-cli --limits-profile`.)*
+
+Limits are **strictly fail-closed**:
+
+- Omitting `limits` (or passing `null`/`undefined`) always enforces `'strict'`.
+- Unknown profile names (including `'none'` / `'unlimited'`) and any `0`,
+  negative, `NaN`, `Infinity`, or non-number field throw a `SecurityError`
+  before spawning a worker — there is no "unbounded" mode.
+- The host bakes the validated limits into the worker bootstrap, applies them
+  via a one-shot `__three_live_set_limits__` hook, and permanently deletes &
+  locks that slot to `undefined` across `self` and its prototype chain before
+  any user script executes.
+- The host independently checks script length, concurrency, watchdog timeout,
+  and every incoming `postMessage` payload (`validateSandboxWorkerMessage`)
+  against the same resolved limits — if you tighten limits (e.g.
+  `{maxMeshes: 10, timeoutMs: 500}`) or load an older engine bundle, enforcement
+  still fails closed.
+
 ## Security model
 
 The boundary doesn't depend on the renderer:

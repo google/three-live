@@ -106,6 +106,10 @@ $ npx three-live-cli link scene.js --qr
 
 # Register as an MCP server (Claude Code, Gemini CLI, Antigravity, etc.)
 $ claude mcp add three-live -- npx -y -p three-live three-live-cli mcp
+
+# Trusted local web/architectural authoring: warm Node.js/V8 worker + relaxed quotas
+$ npx three-live-cli --engine node --limits-profile web validate --json scene.js
+$ claude mcp add three-live -- npx -y -p three-live three-live-cli --engine node --limits-profile web mcp
 ```
 
 *   **Built-in MCP tools:** `three_live_validate`, `three_live_render` (with
@@ -115,6 +119,14 @@ $ claude mcp add three-live -- npx -y -p three-live three-live-cli mcp
     (`three_live_gym_reset` / `three_live_gym_step` / `three_live_gym_close`,
     or `three-live-cli gym`) so agents can test interactive scenes and levels
     step by step.
+*   **Limits & JS engine:** Defaults stay locked to hardened in-process **Boa**
+    + `strict` mobile quotas (and FFI/JNI are permanently pinned there). For
+    trusted local authoring, operators can pass `--limits-profile web|studio`,
+    granular `--max-*` caps (`THREE_LIVE_*`), and optional `--engine node`
+    (`THREE_LIVE_ENGINE=node`, warm persistent `node:vm` worker with
+    `--permission`, ~10× faster warm compiles). Scenes exceeding `strict`
+    defaults emit a non-fatal `TL108` portability warning. See
+    [docs/llm-guide.md](docs/llm-guide.md#compiler-limits--optional-nodejsv8-engine---limits-profile---engine-node).
 
 ### 2. Build with watertight Parametric Domain Kits (vanilla Three.js or sandbox)
 
@@ -159,6 +171,8 @@ import engineSrc from 'three-live/sandbox-engine.min.js?url';
 const sandbox = new ThreeLiveSandbox({engineSrc, mode: 'worker'});
 const generated = await sandbox.compileToThree(untrustedLlmCode, THREE);
 scene.add(generated.scene);
+// Optional fail-closed limits for trusted/larger web scenes (defaults to 'strict'):
+// new ThreeLiveSandbox({engineSrc, limits: 'web'}) // or 'studio' / {profile: 'web', maxTextures: 96, timeoutMs: 15_000}
 // Later: scene.remove(generated.scene); generated.dispose();
 ```
 

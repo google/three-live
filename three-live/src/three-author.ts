@@ -29,7 +29,11 @@
 
 import {applyTextureTransform, textureTransformOf} from './accessor';
 import {compileInteractivityGraph} from './interactivity-compiler';
-import {securityLimits} from './security-limits';
+import {
+  configureSecurityLimits,
+  type RuntimeSecurityLimits,
+  securityLimits,
+} from './security-limits';
 import {installArchitectureKit} from './kits/architecture';
 import {installFramesHelper} from './kits/frames';
 import {installElectronicsKit} from './kits/electronics';
@@ -1426,6 +1430,23 @@ const globalRoot = (
 
 if (typeof globalRoot.THREE === 'undefined') {
   globalRoot.THREE = THREE;
+}
+// One-shot worker bootstrap setter: invoked once by `sandboxWorkerMain` and
+// immediately deleted & locked off `self` (and its prototype chain) before any
+// untrusted scene script runs. `compiler-bundle.ts` replaces this with its own
+// `assertNotInUserScript`-guarded host setter for warm Boa/Node VMs.
+if (
+  typeof globalRoot.document === 'undefined' &&
+  typeof globalRoot.__three_live_set_limits__ === 'undefined'
+) {
+  let applied = false;
+  globalRoot.__three_live_set_limits__ = (
+    overrides?: Partial<RuntimeSecurityLimits>,
+  ) => {
+    if (applied) return;
+    applied = true;
+    configureSecurityLimits(overrides);
+  };
 }
 if (typeof globalRoot.requestAnimationFrame !== 'function') {
   globalRoot.requestAnimationFrame = (cb?: unknown) => {
