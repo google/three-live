@@ -1692,7 +1692,9 @@ export function installVoiceButton(el: AIVoiceElement): void {
       zIndex: '10',
       boxShadow: '0 1px 4px rgba(0,0,0,0.3)',
     });
-    el.appendChild?.(btn);
+    const mount =
+      (el as unknown as {uiRoot?: HTMLElement}).uiRoot ?? el;
+    mount.appendChild?.(btn);
   }
   el.__tlVoiceButton = btn;
   let busy: AbortController | null = null;

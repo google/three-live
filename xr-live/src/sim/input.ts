@@ -149,14 +149,16 @@ function makeButton(
 
 function attachOverlay(world: SimWorld, rt: InputRuntime): void {
   const el = rt.el;
+  const mount =
+    (el as unknown as {uiRoot?: HTMLElement} | null)?.uiRoot ?? el;
   if (
     typeof document === 'undefined' ||
-    typeof el?.appendChild !== 'function'
+    typeof mount?.appendChild !== 'function'
   ) {
     return;
   }
   try {
-    if (getComputedStyle(el).position === 'static') {
+    if (el && !el.shadowRoot && getComputedStyle(el).position === 'static') {
       el.style.position = 'relative';
     }
   } catch {
@@ -224,7 +226,7 @@ function attachOverlay(world: SimWorld, rt: InputRuntime): void {
   press(jump, () => (world.input.jumpQueued = true));
   press(fire, () => (world.input.fireQueued = true));
   root.append(base, jump, fire);
-  el.appendChild(root);
+  mount.appendChild(root);
   rt.overlay = root;
   rt.jumpButton = jump;
   rt.fireButton = fire;

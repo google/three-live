@@ -293,7 +293,9 @@ function syncHud(world: SimWorld, st: ObjectivesState): void {
     return;
   }
   const el = world.element;
-  if (!st.hud && typeof document !== 'undefined' && el?.appendChild) {
+  const mount =
+    (el as unknown as {uiRoot?: HTMLElement} | null)?.uiRoot ?? el;
+  if (!st.hud && typeof document !== 'undefined' && mount?.appendChild) {
     const d = document.createElement('div');
     d.setAttribute('part', 'sim-hud');
     d.setAttribute('role', 'status');
@@ -304,12 +306,12 @@ function syncHud(world: SimWorld, st: ObjectivesState): void {
       'font:600 14px/1.4 system-ui,sans-serif;pointer-events:none;' +
       'backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);';
     try {
-      if (getComputedStyle(el).position === 'static')
+      if (el && !el.shadowRoot && getComputedStyle(el).position === 'static')
         el.style.position = 'relative';
     } catch {
       // Non-element hosts.
     }
-    el.appendChild(d);
+    mount.appendChild(d);
     st.hud = d;
     st.hudText = '';
   }

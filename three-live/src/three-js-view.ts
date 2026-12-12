@@ -572,9 +572,12 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     if (!canvas) {
       const existing =
-        typeof container?.querySelector === 'function'
+        (typeof container?.shadowRoot?.querySelector === 'function'
+          ? container.shadowRoot.querySelector<HTMLCanvasElement>('canvas')
+          : null) ??
+        (typeof container?.querySelector === 'function'
           ? container.querySelector<HTMLCanvasElement>('canvas')
-          : null;
+          : null);
       if (existing) {
         canvas = existing;
       } else if (typeof document !== 'undefined' && typeof document.createElement === 'function') {

@@ -125,7 +125,9 @@ export function showSelectionChips(
       if (el.__tlChips && !el.__tlChips.state.question) render(el, el.__tlChips.state, apply);
     };
     el.addEventListener?.('three-live-select', onSelect);
-    el.appendChild?.(root);
+    const mount =
+      (el as unknown as {uiRoot?: HTMLElement}).uiRoot ?? el;
+    mount.appendChild?.(root);
     c = {root, off: () => el.removeEventListener?.('three-live-select', onSelect), state};
     el.__tlChips = c;
   }

@@ -577,8 +577,26 @@ export class ThreeLiveElement extends BaseElement {
 
   protected defaultRendererName = 'auto';
   public viewer: ThreeView | null = null;
-  private canvas: HTMLCanvasElement | null = null;
+  /** Active rendering `<canvas>` inside the Shadow DOM (or Light DOM fallback). */
+  public canvas: HTMLCanvasElement | null = null;
+  private stageEl: HTMLDivElement | null = null;
+  private overlayEl: HTMLDivElement | null = null;
+  private uiRootEl: HTMLDivElement | null = null;
+  private hotspotSlots = new Map<string, HTMLSlotElement>();
   private posterEl: HTMLImageElement | null = null;
+
+  /**
+   * Internal Shadow DOM mount container (`part="ui-root"`) for floating plugin
+   * HUDs, toasts, and accessibility status nodes. Falls back to `this` when
+   * `attachShadow` is unavailable (e.g. headless Node unit-test mocks).
+   */
+  public get uiRoot(): HTMLElement {
+    return this.uiRootEl ?? (this as unknown as HTMLElement);
+  }
+
+  private get domMountRoot(): HTMLElement {
+    return this.stageEl ?? (this as unknown as HTMLElement);
+  }
   private posterHideTimer: ReturnType<typeof setTimeout> | null = null;
   private srStatusEl: HTMLSpanElement | null = null;
   private srAnnounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -663,13 +681,19 @@ export class ThreeLiveElement extends BaseElement {
       }
     }
     if (typeof document === 'undefined') return;
-    if (!this.style.display || this.style.display === 'inline') {
-      this.style.display = 'block';
+    this.ensureShadowRoot();
+    if (!this.shadowRoot) {
+      if (!this.style.display || this.style.display === 'inline') {
+        this.style.display = 'block';
+      }
+      if (
+        typeof getComputedStyle === 'function' &&
+        getComputedStyle(this).position === 'static'
+      ) {
+        this.style.position = 'relative';
+      }
+      this.style.overflow = 'hidden';
     }
-    if (getComputedStyle(this).position === 'static') {
-      this.style.position = 'relative';
-    }
-    this.style.overflow = 'hidden';
 
     this.isConnectedEl = true;
     this.setupDOM();
@@ -1883,13 +1907,20 @@ export class ThreeLiveElement extends BaseElement {
 
   public showToast(message: string, durationMs = 4500): void {
     if (typeof document === 'undefined') return;
-    let toast = this.querySelector<HTMLDivElement>('.three-live-toast');
+    const mount = this.uiRoot;
+    let toast =
+      (typeof mount.querySelector === 'function'
+        ? mount.querySelector<HTMLDivElement>('.three-live-toast')
+        : null) ?? this.querySelector<HTMLDivElement>('.three-live-toast');
     if (!toast) {
       toast = document.createElement('div');
       toast.className = 'three-live-toast';
-      toast.style.cssText =
-        'position:absolute;bottom:70px;left:50%;transform:translateX(-50%) translateY(10px);z-index:10;padding:10px 16px;background:rgba(15,23,42,.94);color:#f8fafc;border:1px solid rgba(56,189,248,.45);border-radius:14px;font:500 13px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 10px 25px rgba(0,0,0,.45);backdrop-filter:blur(12px);pointer-events:none;opacity:0;transition:opacity .25s,transform .25s;max-width:88%;text-align:center;white-space:normal;word-break:break-word';
-      this.appendChild(toast);
+      toast.setAttribute?.('part', 'toast');
+      if (!this.shadowRoot && toast.style) {
+        toast.style.cssText =
+          'position:absolute;bottom:70px;left:50%;transform:translateX(-50%) translateY(10px);z-index:10;padding:10px 16px;background:rgba(15,23,42,.94);color:#f8fafc;border:1px solid rgba(56,189,248,.45);border-radius:14px;font:500 13px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 10px 25px rgba(0,0,0,.45);backdrop-filter:blur(12px);pointer-events:none;opacity:0;transition:opacity .25s,transform .25s;max-width:88%;text-align:center;white-space:normal;word-break:break-word';
+      }
+      mount.appendChild(toast);
     }
     toast.textContent = message;
     if (this.toastTimer) clearTimeout(this.toastTimer);
@@ -2042,6 +2073,7 @@ export class ThreeLiveElement extends BaseElement {
 
   private ensureFocusRingStyle(): void {
     if (
+      this.shadowRoot ||
       typeof document === 'undefined' ||
       !document.head ||
       typeof document.getElementById !== 'function' ||
@@ -2056,7 +2088,109 @@ export class ThreeLiveElement extends BaseElement {
     document.head.appendChild?.(style);
   }
 
+  private ensureShadowRoot(): void {
+    if (
+      this.stageEl ||
+      typeof document === 'undefined' ||
+      typeof (this as unknown as {attachShadow?: unknown}).attachShadow !==
+        'function'
+    ) {
+      return;
+    }
+    const root = this.shadowRoot ?? this.attachShadow({mode: 'open'});
+    // Build the Shadow DOM tree strictly via DOM APIs (zero innerHTML) so
+    // `require-trusted-types-for 'script'` is never violated.
+    const style = document.createElement('style');
+    style.textContent =
+      ':host{display:block;position:relative;overflow:hidden;box-sizing:border-box;contain:layout style;background-color:var(--poster-color,transparent)}' +
+      ':host(:focus-visible){outline:2px solid #38bdf8;outline-offset:2px}' +
+      '.tl-stage{position:relative;width:100%;height:100%;box-sizing:border-box;overflow:hidden}' +
+      '.tl-canvas{display:block;width:100%;height:100%;margin:0;padding:0;border:0;outline:0;background:transparent;box-sizing:border-box}' +
+      '.tl-poster{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;object-fit:cover;background-color:var(--poster-color,transparent);transition:opacity .35s ease-out;pointer-events:none;z-index:1}' +
+      '.three-live-ar-button{position:absolute;right:16px;bottom:16px;z-index:2;align-items:center;justify-content:center;margin:0;padding:8px 16px;background-color:rgba(15,23,42,.85);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:9999px;font:600 13px/1.2 system-ui,-apple-system,sans-serif;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 4px 12px rgba(0,0,0,.25);transition:transform .15s,background-color .15s}' +
+      '.three-live-ar-button:hover{background-color:rgba(30,41,59,.95);transform:scale(1.04)}' +
+      '.tl-overlay{position:absolute;inset:0;pointer-events:none;z-index:3;overflow:hidden}' +
+      '.tl-overlay ::slotted(*){pointer-events:auto}' +
+      '.tl-ui-root{position:absolute;inset:0;pointer-events:none;z-index:4;overflow:hidden}' +
+      '.tl-ui-root>*{pointer-events:auto}' +
+      '.three-live-toast{position:absolute;bottom:70px;left:50%;transform:translateX(-50%) translateY(10px);z-index:10;padding:10px 16px;background:rgba(15,23,42,.94);color:#f8fafc;border:1px solid rgba(56,189,248,.45);border-radius:14px;font:500 13px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 10px 25px rgba(0,0,0,.45);backdrop-filter:blur(12px);pointer-events:none;opacity:0;transition:opacity .25s,transform .25s;max-width:88%;text-align:center;white-space:normal;word-break:break-word}' +
+      'slot[hidden]{display:none!important}';
+    root.appendChild(style);
+
+    const stage = document.createElement('div');
+    stage.className = 'tl-stage';
+    stage.setAttribute('part', 'stage');
+
+    // Spatial UI `<div slot="spatial">` cards are rasterized offscreen to 2D
+    // textures in `<xr-live>` and must not visually project over the canvas.
+    const spatialSlot = document.createElement('slot');
+    spatialSlot.name = 'spatial';
+    spatialSlot.hidden = true;
+    stage.appendChild(spatialSlot);
+
+    const overlay = document.createElement('div');
+    overlay.className = 'tl-overlay';
+    overlay.setAttribute('part', 'overlay');
+    for (const slotName of [
+      'poster',
+      'progress-bar',
+      'ar-button',
+      'exit-webxr-ar-button',
+      'voice-button',
+      'ar-overlay',
+      'error',
+    ]) {
+      const slot = document.createElement('slot');
+      slot.name = slotName;
+      overlay.appendChild(slot);
+    }
+    const defaultSlot = document.createElement('slot');
+    overlay.appendChild(defaultSlot);
+    stage.appendChild(overlay);
+
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'tl-ui-root';
+    uiRoot.setAttribute('part', 'ui-root');
+    stage.appendChild(uiRoot);
+
+    root.appendChild(stage);
+    this.stageEl = stage;
+    this.overlayEl = overlay;
+    this.uiRootEl = uiRoot;
+  }
+
+  private syncHotspotSlots(): void {
+    if (
+      !this.overlayEl ||
+      typeof document === 'undefined' ||
+      typeof this.querySelectorAll !== 'function'
+    ) {
+      return;
+    }
+    const desired = new Set<string>();
+    const nodes = this.querySelectorAll('[slot^="hotspot"]');
+    for (const el of Array.from(nodes as Iterable<Element>)) {
+      const name = el.getAttribute?.('slot');
+      if (name) desired.add(name);
+    }
+    for (const [name, slotEl] of Array.from(this.hotspotSlots.entries())) {
+      if (!desired.has(name)) {
+        slotEl.remove?.();
+        this.hotspotSlots.delete(name);
+      }
+    }
+    for (const name of desired) {
+      if (!this.hotspotSlots.has(name)) {
+        const slotEl = document.createElement('slot');
+        slotEl.name = name;
+        this.overlayEl.appendChild(slotEl);
+        this.hotspotSlots.set(name, slotEl);
+      }
+    }
+  }
+
   private setupAccessibility(): void {
+    this.ensureShadowRoot();
     this.ensureFocusRingStyle();
     this.syncAccessibility();
     if (
@@ -2074,7 +2208,7 @@ export class ThreeLiveElement extends BaseElement {
           'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;pointer-events:none';
       }
       this.srStatusEl = sr;
-      this.appendChild?.(sr);
+      this.uiRoot.appendChild?.(sr);
     }
     if (!this.onKeyDownBound && typeof this.addEventListener === 'function') {
       this.onKeyDownBound = (e: KeyboardEvent) => this.handleKeyDown(e);
@@ -2291,10 +2425,14 @@ export class ThreeLiveElement extends BaseElement {
     }
     if (!this.posterEl) {
       this.posterEl = document.createElement('img');
+      this.posterEl.className = 'tl-poster';
+      this.posterEl.setAttribute?.('part', 'default-poster');
       this.posterEl.alt = this.getAttr('alt')?.trim() || '3D Scene Preview';
-      this.posterEl.style.cssText =
-        'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:opacity .35s ease-out;pointer-events:none;z-index:1';
-      this.appendChild(this.posterEl);
+      if (!this.shadowRoot && this.posterEl.style) {
+        this.posterEl.style.cssText =
+          'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:opacity .35s ease-out;pointer-events:none;z-index:1';
+      }
+      this.domMountRoot.appendChild(this.posterEl);
     }
     this.posterEl.src = dataUrl;
     if (this.posterEl.style) {
@@ -2305,15 +2443,25 @@ export class ThreeLiveElement extends BaseElement {
   private replaceCanvasForRehydration(): void {
     if (typeof document === 'undefined' || !this.canvas) return;
     const fresh = document.createElement('canvas');
+    fresh.className = 'tl-canvas';
+    fresh.setAttribute?.('part', 'canvas');
     if (fresh.style) {
-      fresh.style.cssText = `width:100%;height:100%;display:block;touch-action:${this.touchAction}`;
+      if (this.shadowRoot) {
+        fresh.style.touchAction = this.touchAction;
+      } else {
+        fresh.style.cssText = `width:100%;height:100%;display:block;touch-action:${this.touchAction}`;
+      }
     }
     const oldCanvas = this.canvas;
     if (typeof oldCanvas.replaceWith === 'function') {
       oldCanvas.replaceWith(fresh);
     } else {
       oldCanvas.remove?.();
-      this.appendChild(fresh);
+      if (this.stageEl) {
+        this.stageEl.insertBefore(fresh, this.stageEl.firstChild);
+      } else {
+        this.domMountRoot.appendChild(fresh);
+      }
     }
     this.canvas = fresh;
     this.bindCanvasContextListeners(fresh);
@@ -2371,15 +2519,32 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   private setupDOM(): void {
-    let canvas = this.querySelector<HTMLCanvasElement>('canvas');
+    this.ensureShadowRoot();
+    let canvas =
+      (this.stageEl
+        ? this.stageEl.querySelector<HTMLCanvasElement>('canvas')
+        : null) ?? this.querySelector<HTMLCanvasElement>('canvas');
     if (!canvas) {
       canvas = document.createElement('canvas');
-      canvas.style.cssText = `width:100%;height:100%;display:block;touch-action:${this.touchAction}`;
-      this.appendChild(canvas);
+      canvas.className = 'tl-canvas';
+      canvas.setAttribute?.('part', 'canvas');
+      if (canvas.style) {
+        if (this.shadowRoot) {
+          canvas.style.touchAction = this.touchAction;
+        } else {
+          canvas.style.cssText = `width:100%;height:100%;display:block;touch-action:${this.touchAction}`;
+        }
+      }
+      if (this.stageEl) {
+        this.stageEl.insertBefore(canvas, this.stageEl.firstChild);
+      } else {
+        this.domMountRoot.appendChild(canvas);
+      }
     }
     this.canvas = canvas;
     this.syncTouchAction();
     this.bindCanvasContextListeners(canvas);
+    this.syncHotspotSlots();
 
     this.setSlotVisible('error', false);
     if (!this.isModelLoaded) {
@@ -2409,6 +2574,7 @@ export class ThreeLiveElement extends BaseElement {
           records.length === 0 ||
           records.some((r) => !isInternal(r.target));
         if (!hasRelevant) return;
+        this.syncHotspotSlots();
         this.updateARButtonVisibility();
         this.ensureFocusableHotspots();
         if (this.viewer) {
@@ -2639,10 +2805,14 @@ export class ThreeLiveElement extends BaseElement {
 
     if (!this.posterEl) {
       this.posterEl = document.createElement('img');
+      this.posterEl.className = 'tl-poster';
+      this.posterEl.setAttribute?.('part', 'default-poster');
       this.posterEl.alt = this.getAttr('alt')?.trim() || '3D Scene Preview';
-      this.posterEl.style.cssText =
-        'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:opacity .35s ease-out;pointer-events:none;z-index:1';
-      this.appendChild(this.posterEl);
+      if (!this.shadowRoot && this.posterEl.style) {
+        this.posterEl.style.cssText =
+          'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:opacity .35s ease-out;pointer-events:none;z-index:1';
+      }
+      this.domMountRoot.appendChild(this.posterEl);
     }
 
     this.posterEl.src = src;
@@ -2742,17 +2912,21 @@ export class ThreeLiveElement extends BaseElement {
       btn.appendChild(span);
       this.syncARButtonLabel(btn);
 
-      btn.style.cssText =
-        'position:absolute;right:16px;bottom:16px;z-index:2;align-items:center;justify-content:center;padding:8px 16px;background-color:rgba(15,23,42,.85);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:9999px;font:600 13px system-ui,-apple-system,sans-serif;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 4px 12px rgba(0,0,0,.25);transition:transform .15s,background-color .15s;display:none';
+      if (this.shadowRoot) {
+        if (btn.style) btn.style.display = 'none';
+      } else {
+        btn.style.cssText =
+          'position:absolute;right:16px;bottom:16px;z-index:2;align-items:center;justify-content:center;padding:8px 16px;background-color:rgba(15,23,42,.85);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:9999px;font:600 13px system-ui,-apple-system,sans-serif;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 4px 12px rgba(0,0,0,.25);transition:transform .15s,background-color .15s;display:none';
 
-      for (const [ev, bg, sc] of [
-        ['mouseenter', 'rgba(30, 41, 59, 0.95)', 'scale(1.04)'],
-        ['mouseleave', 'rgba(15, 23, 42, 0.85)', 'scale(1)'],
-      ] as const) {
-        btn.addEventListener(ev, () => {
-          btn.style.backgroundColor = bg;
-          btn.style.transform = sc;
-        });
+        for (const [ev, bg, sc] of [
+          ['mouseenter', 'rgba(30, 41, 59, 0.95)', 'scale(1.04)'],
+          ['mouseleave', 'rgba(15, 23, 42, 0.85)', 'scale(1)'],
+        ] as const) {
+          btn.addEventListener(ev, () => {
+            btn.style.backgroundColor = bg;
+            btn.style.transform = sc;
+          });
+        }
       }
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -2760,7 +2934,7 @@ export class ThreeLiveElement extends BaseElement {
       });
 
       this.arButton = btn;
-      this.appendChild(btn);
+      this.domMountRoot.appendChild(btn);
     }
     this.updateARButtonVisibility();
   }
@@ -2884,6 +3058,7 @@ export class ThreeLiveElement extends BaseElement {
     position?: string;
     normal?: string;
   }): void {
+    this.syncHotspotSlots();
     const el = this.querySelector(`[slot="${config.name}"]`);
     if (el) {
       if (config.position !== undefined) {
@@ -2897,6 +3072,7 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   public updateHotspots(): void {
+    this.syncHotspotSlots();
     this.ensureFocusableHotspots();
     updateHotspotsForElement(this, this.viewer);
   }
