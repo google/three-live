@@ -523,7 +523,7 @@ function serializeSceneToGLBInternal(options?: ConvertAnimOptions): Uint8Array {
       : new Scene();
   return sceneToGLB(activeScene, {
     ...options,
-    bakeAnimations: options?.bakeAnimations ?? false,
+    bakeAnimations: options?.bakeAnimations ?? true,
   });
 }
 

@@ -449,6 +449,7 @@ public final class XRLiveRuntimeSession {
   private var meshVariantMappings: [[[VariantMapping]]] = []
   private var meshNames: [String?] = []
   private var animationNames: [String?] = []
+  private var animationClipDurations: [Double] = []
   private var nodeIndexByName: [String: Int] = [:]
 
   private var graph: [GraphNode] = []
@@ -880,7 +881,25 @@ public final class XRLiveRuntimeSession {
     }
 
     for raw in (XRJSON.array(root["animations"]) ?? []).prefix(Self.maxSceneElements) {
-      animationNames.append(XRJSON.string(XRJSON.object(raw)?["name"]))
+      let animObj = XRJSON.object(raw)
+      animationNames.append(XRJSON.string(animObj?["name"]))
+      var clipDur = 0.0
+      for sampler in XRJSON.array(animObj?["samplers"]) ?? [] {
+        if let sObj = XRJSON.object(sampler),
+          let inputIdx = XRJSON.number(sObj["input"]).flatMap({ Int(exactly: $0) }),
+          inputIdx >= 0, inputIdx < rawAccessors.count,
+          let acc = XRJSON.object(rawAccessors[inputIdx]),
+          let maxArr = XRJSON.array(acc["max"]),
+          let maxT = XRJSON.number(maxArr.first),
+          maxT.isFinite, maxT > clipDur
+        {
+          clipDur = maxT
+        }
+      }
+      animationClipDurations.append(clipDur)
+    }
+    if let firstDur = animationClipDurations.first, firstDur > 0 {
+      animationDuration = firstDur
     }
   }
 
@@ -1042,6 +1061,12 @@ public final class XRLiveRuntimeSession {
   public private(set) var animationCurrentTime: Double = 0.0
   public private(set) var animationDuration: Double = 0.0
   public private(set) var animationTimeScale: Double = 1.0
+  /// Number of glTF animation clips declared in `animations[]`.
+  public var animationCount: Int { animationNames.count }
+  /// Duration in seconds of glTF animation clip `index` (from sampler input accessor `max[0]`).
+  public func animationDuration(at index: Int) -> Double {
+    (index >= 0 && index < animationClipDurations.count) ? animationClipDurations[index] : 0.0
+  }
 
   /// Switches between perspective and orthographic camera projection.
   public func setCameraProjection(_ projection: CameraProjection) {
@@ -2508,8 +2533,12 @@ public final class XRLiveRuntimeSession {
           }
         case .string(let s)?:
           name = s
+          if let found = animationNames.firstIndex(where: { $0 == s }) { index = found }
         default:
           break
+        }
+        if let idx = index, idx >= 0, idx < animationClipDurations.count, animationClipDurations[idx] > 0 {
+          setAnimationDuration(animationClipDurations[idx])
         }
         delegate?.animationStart(index: index, name: name)
         pushOut()

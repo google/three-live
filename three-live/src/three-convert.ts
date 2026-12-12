@@ -379,6 +379,9 @@ function buildSceneCoreExtension(xr: XRMeshTraits): Record<string, any> {
 
 export {compileInteractivityGraph};
 
+/** Maximum baked animation samples per `animate(t)` pass (protects Boa deadlines). */
+export const MAX_BAKE_STEPS = 300;
+
 /** Options controlling animation baking during GLB / USDZ serialization. */
 export interface LoweringDiagnostic {
   readonly code:
@@ -449,7 +452,10 @@ const TEXTURE_SLOTS = [
  * 3D/cube/video textures, empty `CanvasTexture`, `SkinnedMesh` weights).
  */
 // tslint:disable-next-line:no-any Dynamic Three.js scene graph across realms.
-export function auditSceneForLowering(scene: any): LoweringDiagnostic[] {
+export function auditSceneForLowering(
+  scene: any,
+  options?: ConvertAnimOptions,
+): LoweringDiagnostic[] {
   const out: LoweringDiagnostic[] = [];
   if (!scene || typeof scene !== 'object') return out;
   const seenKeys = new Set<string>();
@@ -648,6 +654,38 @@ export function auditSceneForLowering(scene: any): LoweringDiagnostic[] {
     if (Array.isArray(obj.children)) {
       for (let i = obj.children.length - 1; i >= 0; i--) {
         stack.push(obj.children[i]);
+      }
+    }
+  }
+
+  // Flag oversized animate(t) bake budgets (`duration * fps + 1 > MAX_BAKE_STEPS`)
+  // unless animation baking is explicitly disabled.
+  if (options?.bakeAnimations !== false) {
+    const hasAnimFn =
+      typeof options?.animateCallback === 'function' ||
+      typeof options?.animateFn === 'function' ||
+      typeof scene.userData?.animate === 'function' ||
+      typeof scene.__animateFn === 'function' ||
+      typeof (globalThis as Record<string, unknown>)['animate'] === 'function';
+    if (hasAnimFn) {
+      const ud = scene.userData ?? {};
+      const dur = Math.max(
+        0.01,
+        Math.min(60.0, finUsd(options?.duration ?? ud.animationDuration, 4.0)),
+      );
+      const fps = Math.max(
+        1,
+        Math.min(120, finUsd(options?.fps ?? ud.animationFps, 15)),
+      );
+      const rawSteps = Math.max(2, Math.round(dur * fps) + 1);
+      if (rawSteps > MAX_BAKE_STEPS) {
+        push({
+          code: 'TL114',
+          severity: 'warning',
+          symbol: 'animate.bakeSteps',
+          message: `Animation baking clamped from ${rawSteps} to ${MAX_BAKE_STEPS} steps (duration=${dur}s, fps=${fps}).`,
+          hint: `Keep duration * fps + 1 <= ${MAX_BAKE_STEPS} (e.g., 9s @ 30fps or 19s @ 15fps) or pass { bakeAnimations: false } for static snapshots.`,
+        });
       }
     }
   }
@@ -859,7 +897,7 @@ function serializeScene(
   scene: Scene,
   options?: ConvertAnimOptions,
 ): [GLBData, Object3D[]] {
-  const loweringDiags = auditSceneForLowering(scene);
+  const loweringDiags = auditSceneForLowering(scene, options);
   lastConversionDiagnostics = loweringDiags;
   if (options?.diagnosticsOut) {
     options.diagnosticsOut.push(...loweringDiags);
@@ -2296,63 +2334,161 @@ function serializeScene(
       Math.min(60.0, finUsd(options?.duration ?? sceneUd.animationDuration, 4.0)),
     );
     const fps = Math.max(1, Math.min(120, finUsd(options?.fps ?? sceneUd.animationFps, 15)));
-    const numSteps = Math.max(2, Math.round(duration * fps) + 1);
+    const rawSteps = Math.max(2, Math.round(duration * fps) + 1);
+    const numSteps = Math.min(MAX_BAKE_STEPS, rawSteps);
     const times = new Float32Array(numSteps);
 
-    const saved = nodeObjects.map((o) => [
-      finUsd(o.position?.x, 0),
-      finUsd(o.position?.y, 0),
-      finUsd(o.position?.z, 0),
-      finUsd(o.quaternion?.x, 0),
-      finUsd(o.quaternion?.y, 0),
-      finUsd(o.quaternion?.z, 0),
-      finUsd(o.quaternion?.w, 1),
-      finUsd(o.scale?.x, 1),
-      finUsd(o.scale?.y, 1),
-      finUsd(o.scale?.z, 1),
-    ]);
+    const saved = nodeObjects.map((o) => {
+      let qx = finUsd(o.quaternion?.x, 0),
+        qy = finUsd(o.quaternion?.y, 0),
+        qz = finUsd(o.quaternion?.z, 0),
+        qw = finUsd(o.quaternion?.w, 1);
+      const ql = Math.hypot(qx, qy, qz, qw) || 1;
+      qx /= ql;
+      qy /= ql;
+      qz /= ql;
+      qw /= ql;
+      return [
+        finUsd(o.position?.x, 0),
+        finUsd(o.position?.y, 0),
+        finUsd(o.position?.z, 0),
+        qx,
+        qy,
+        qz,
+        qw,
+        finUsd(o.scale?.x, 1),
+        finUsd(o.scale?.y, 1),
+        finUsd(o.scale?.z, 1),
+      ];
+    });
 
-    const posTracks = nodeObjects.map(() => new Float32Array(numSteps * 3));
-    const rotTracks = nodeObjects.map(() => new Float32Array(numSteps * 4));
-    const sclTracks = nodeObjects.map(() => new Float32Array(numSteps * 3));
+    // Lazily allocate per-node TRS tracks only when a node diverges from its rest pose.
+    const posTracks: Array<Float32Array | null> = new Array(nodeObjects.length).fill(null);
+    const rotTracks: Array<Float32Array | null> = new Array(nodeObjects.length).fill(null);
+    const sclTracks: Array<Float32Array | null> = new Array(nodeObjects.length).fill(null);
+    const gObj = globalThis as Record<string, unknown>;
+    const takesDt = Boolean(gObj['__three_live_animate_takes_dt__']);
+    const savedRaf = gObj['requestAnimationFrame'];
+    if (typeof savedRaf === 'function') {
+      gObj['requestAnimationFrame'] = () => 0;
+    }
 
-    for (let step = 0; step < numSteps; step++) {
-      const t = (step / (numSteps - 1)) * duration;
-      times[step] = t;
-      try {
-        animateFn(t);
-      } catch (_) {}
-      for (let i = 0; i < nodeObjects.length; i++) {
-        const o = nodeObjects[i];
-        posTracks[i][step * 3] = finUsd(o.position?.x, 0);
-        posTracks[i][step * 3 + 1] = finUsd(o.position?.y, 0);
-        posTracks[i][step * 3 + 2] = finUsd(o.position?.z, 0);
-        let qx = finUsd(o.quaternion?.x, 0),
-          qy = finUsd(o.quaternion?.y, 0),
-          qz = finUsd(o.quaternion?.z, 0),
-          qw = finUsd(o.quaternion?.w, 1);
-        const qLen = Math.hypot(qx, qy, qz, qw) || 1;
-        qx /= qLen;
-        qy /= qLen;
-        qz /= qLen;
-        qw /= qLen;
-        if (step > 0) {
-          const b = (step - 1) * 4,
-            r = rotTracks[i];
-          if (r[b] * qx + r[b + 1] * qy + r[b + 2] * qz + r[b + 3] * qw < 0) {
-            qx = -qx;
-            qy = -qy;
-            qz = -qz;
-            qw = -qw;
+    try {
+      let prevT = 0;
+      for (let step = 0; step < numSteps; step++) {
+        const t = step === numSteps - 1 ? duration : (step / (numSteps - 1)) * duration;
+        times[step] = t;
+        const dt = step === 0 ? 0 : t - prevT;
+        prevT = t;
+        try {
+          animateFn(takesDt ? dt : t);
+        } catch (_) {}
+        for (let i = 0; i < nodeObjects.length; i++) {
+          const o = nodeObjects[i];
+          const s = saved[i];
+
+          const px = finUsd(o.position?.x, 0);
+          const py = finUsd(o.position?.y, 0);
+          const pz = finUsd(o.position?.z, 0);
+          let pt = posTracks[i];
+          if (
+            !pt &&
+            (Math.abs(px - s[0]) > 1e-4 ||
+              Math.abs(py - s[1]) > 1e-4 ||
+              Math.abs(pz - s[2]) > 1e-4)
+          ) {
+            pt = new Float32Array(numSteps * 3);
+            for (let k = 0; k < step; k++) {
+              pt[k * 3] = s[0];
+              pt[k * 3 + 1] = s[1];
+              pt[k * 3 + 2] = s[2];
+            }
+            posTracks[i] = pt;
+          }
+          if (pt) {
+            pt[step * 3] = px;
+            pt[step * 3 + 1] = py;
+            pt[step * 3 + 2] = pz;
+          }
+
+          let qx = finUsd(o.quaternion?.x, 0),
+            qy = finUsd(o.quaternion?.y, 0),
+            qz = finUsd(o.quaternion?.z, 0),
+            qw = finUsd(o.quaternion?.w, 1);
+          let rt = rotTracks[i];
+          if (
+            rt ||
+            Math.abs(qx - s[3]) > 1e-4 ||
+            Math.abs(qy - s[4]) > 1e-4 ||
+            Math.abs(qz - s[5]) > 1e-4 ||
+            Math.abs(qw - s[6]) > 1e-4
+          ) {
+            const qLen = Math.hypot(qx, qy, qz, qw) || 1;
+            qx /= qLen;
+            qy /= qLen;
+            qz /= qLen;
+            qw /= qLen;
+            if (
+              !rt &&
+              (Math.abs(qx - s[3]) > 1e-4 ||
+                Math.abs(qy - s[4]) > 1e-4 ||
+                Math.abs(qz - s[5]) > 1e-4 ||
+                Math.abs(qw - s[6]) > 1e-4)
+            ) {
+              rt = new Float32Array(numSteps * 4);
+              for (let k = 0; k < step; k++) {
+                rt[k * 4] = s[3];
+                rt[k * 4 + 1] = s[4];
+                rt[k * 4 + 2] = s[5];
+                rt[k * 4 + 3] = s[6];
+              }
+              rotTracks[i] = rt;
+            }
+            if (rt) {
+              if (step > 0) {
+                const b = (step - 1) * 4;
+                if (rt[b] * qx + rt[b + 1] * qy + rt[b + 2] * qz + rt[b + 3] * qw < 0) {
+                  qx = -qx;
+                  qy = -qy;
+                  qz = -qz;
+                  qw = -qw;
+                }
+              }
+              rt[step * 4] = qx;
+              rt[step * 4 + 1] = qy;
+              rt[step * 4 + 2] = qz;
+              rt[step * 4 + 3] = qw;
+            }
+          }
+
+          const sx = finUsd(o.scale?.x, 1);
+          const sy = finUsd(o.scale?.y, 1);
+          const sz = finUsd(o.scale?.z, 1);
+          let st = sclTracks[i];
+          if (
+            !st &&
+            (Math.abs(sx - s[7]) > 1e-4 ||
+              Math.abs(sy - s[8]) > 1e-4 ||
+              Math.abs(sz - s[9]) > 1e-4)
+          ) {
+            st = new Float32Array(numSteps * 3);
+            for (let k = 0; k < step; k++) {
+              st[k * 3] = s[7];
+              st[k * 3 + 1] = s[8];
+              st[k * 3 + 2] = s[9];
+            }
+            sclTracks[i] = st;
+          }
+          if (st) {
+            st[step * 3] = sx;
+            st[step * 3 + 1] = sy;
+            st[step * 3 + 2] = sz;
           }
         }
-        rotTracks[i][step * 4] = qx;
-        rotTracks[i][step * 4 + 1] = qy;
-        rotTracks[i][step * 4 + 2] = qz;
-        rotTracks[i][step * 4 + 3] = qw;
-        sclTracks[i][step * 3] = finUsd(o.scale?.x, 1);
-        sclTracks[i][step * 3 + 1] = finUsd(o.scale?.y, 1);
-        sclTracks[i][step * 3 + 2] = finUsd(o.scale?.z, 1);
+      }
+    } finally {
+      if (typeof savedRaf === 'function') {
+        gObj['requestAnimationFrame'] = savedRaf;
       }
     }
 
@@ -2375,8 +2511,8 @@ function serializeScene(
           0,
           5126,
           numSteps,
-          [0],
-          [duration],
+          [times[0]],
+          [times[numSteps - 1]],
         );
       }
       return timeAccIdx;
@@ -2386,16 +2522,12 @@ function serializeScene(
     const channels: any[] = [];
 
     for (let i = 0; i < nodeObjects.length; i++) {
-      const s = saved[i];
-      const chg = (tr: Float32Array, st: number, off: number) =>
-        tr.some((v, k) => Math.abs(v - s[off + (k % st)]) > 1e-4);
       const pushTrack = (
-        changed: boolean,
-        arr: Float32Array,
+        arr: Float32Array | null,
         type: string,
         path: string,
       ) => {
-        if (!changed) return;
+        if (!arr) return;
         channels.push({
           sampler:
             samplers.push({
@@ -2406,9 +2538,9 @@ function serializeScene(
           target: {node: i, path},
         });
       };
-      pushTrack(chg(posTracks[i], 3, 0), posTracks[i], 'VEC3', 'translation');
-      pushTrack(chg(rotTracks[i], 4, 3), rotTracks[i], 'VEC4', 'rotation');
-      pushTrack(chg(sclTracks[i], 3, 7), sclTracks[i], 'VEC3', 'scale');
+      pushTrack(posTracks[i], 'VEC3', 'translation');
+      pushTrack(rotTracks[i], 'VEC4', 'rotation');
+      pushTrack(sclTracks[i], 'VEC3', 'scale');
     }
 
     if (channels.length > 0) {

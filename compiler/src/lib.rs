@@ -273,6 +273,18 @@ pub fn transcode_three_to_glb(script: &str) -> Result<Vec<u8>, String> {
     with_three_engine(|engine| engine.compile_glb(script))
 }
 
+/// Evaluates a Three.js script and compiles to GLB with explicit control over baking `animate(t)`.
+#[cfg(feature = "boa")]
+pub fn transcode_three_to_glb_with_options(
+    script: &str,
+    bake_animations: bool,
+) -> Result<Vec<u8>, String> {
+    if bake_animations {
+        return transcode_three_to_glb(script);
+    }
+    with_three_engine(|engine| engine.compile_glb_with_options(script, false))
+}
+
 /// Validates a Three.js script without serializing full GLB buffers.
 #[cfg(feature = "boa")]
 pub fn validate_three_script(script: &str) -> Result<SceneGraph, String> {
@@ -326,6 +338,20 @@ pub fn execute_three_script_time_series_probed(
 #[cfg(feature = "boa")]
 pub fn transcode_three_to_usdz(script: &str) -> Result<Vec<u8>, String> {
     transcode_three_to_usdz_with_ao(script, UsdzAoOptions::default())
+}
+
+/// Transcodes a Three.js script into USDZ with explicit control over baking `animate(t)`.
+#[cfg(feature = "boa")]
+pub fn transcode_three_to_usdz_with_options(
+    script: &str,
+    bake_animations: bool,
+) -> Result<Vec<u8>, String> {
+    if bake_animations {
+        return transcode_three_to_usdz(script);
+    }
+    with_three_engine(|engine| {
+        engine.compile_usdz_with_options(script, UsdzAoOptions::default(), false)
+    })
 }
 
 /// Transcodes a Three.js scene-building script into an Apple 64-byte aligned binary USDZ archive,

@@ -78,13 +78,14 @@ final class DomainFixturesN11ParityTests: XCTestCase {
   }
 
   func testM2CrankSliderFixture() async throws {
-    _ = try await compileAndVerify(
+    let session = try await compileAndVerify(
       "m2_crank_slider.js",
       expectedNodes: [
         "M2_BasePlate", "M2_BearingPedestal", "M2_MainBearing", "M2_CrankShaft", "M2_CrankArm",
         "M2_CrankPin", "M2_ConnectingRod", "M2_GuideRail", "M2_RailPost_0", "M2_PistonSlider",
       ]
     )
+    XCTAssertGreaterThan(session.animationDuration, 0, "M2 should bake crank-slider animation")
   }
 
   func testI1PumpSkidFixtureAndValveRig() async throws {
@@ -112,6 +113,7 @@ final class DomainFixturesN11ParityTests: XCTestCase {
     let robotIdx = try XCTUnwrap(session.nodeIndex(named: "I2_RobotArm_URDF"))
     let asset = session.nodeExtras(at: robotIdx)?["asset"] as? [String: Any]
     XCTAssertEqual(asset?["id"] as? String, "urdf-6dof-arm")
+    XCTAssertGreaterThan(session.animationDuration, 0, "I2 should bake conveyor tote animation")
     try assertSelectRotates(session, owner: "I2_GuardGate", moving: "I2_GuardGate")
   }
 
@@ -125,6 +127,7 @@ final class DomainFixturesN11ParityTests: XCTestCase {
     XCTAssertEqual(extras?["recordType"] as? String, "HETATM")
     XCTAssertEqual((extras?["atoms"] as? [Any])?.count, 7)
     XCTAssertEqual(session.explicitLayer(at: ligIdx), "ligand")
+    XCTAssertGreaterThan(session.animationDuration, 0, "S1 should bake ligand thermal trajectory")
   }
 
   func testS2ScalarVectorFieldFixture() async throws {
@@ -163,6 +166,7 @@ final class DomainFixturesN11ParityTests: XCTestCase {
     )
     let icIdx = try XCTUnwrap(session.nodeIndex(named: "E2_TimerIC_U1"))
     XCTAssertEqual(session.nodeExtras(at: icIdx)?["part"] as? String, "NE555")
+    XCTAssertGreaterThan(session.animationDuration, 0, "E2 should bake assembly drop-in animation")
   }
 
   func testN2BathroomDressingFixtureAndRigs() async throws {

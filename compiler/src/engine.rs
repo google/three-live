@@ -571,6 +571,16 @@ impl ThreeEngine {
     /// Directly compiles a Three.js scene script into a binary glTF 2.0 (`.glb`) archive using
     /// the unified TypeScript `sceneToGLB` serializer with zero-copy native buffer capture.
     pub fn compile_glb(&mut self, script: &str) -> Result<Vec<u8>, String> {
+        self.compile_glb_with_options(script, true)
+    }
+
+    /// Compiles a Three-Live JS script into a binary glTF 2.0 (`.glb`) buffer, with an explicit
+    /// toggle for baking procedural `animate(t)` callbacks (`true` by default).
+    pub fn compile_glb_with_options(
+        &mut self,
+        script: &str,
+        bake_animations: bool,
+    ) -> Result<Vec<u8>, String> {
         if self.poisoned {
             return Err("SecurityError: JS engine is poisoned after a prior timeout".to_string());
         }
@@ -593,7 +603,11 @@ impl ThreeEngine {
 
         // 2. Serialize populated scene via `ThreeEngine.serializeCurrentSceneToGLB()` with direct
         //    zero-copy Rust capture (`__three_live_native_stash_glb__`).
-        let glb_call = "ThreeEngine.serializeCurrentSceneToGLB();";
+        let glb_call = if bake_animations {
+            "ThreeEngine.serializeCurrentSceneToGLB();"
+        } else {
+            "ThreeEngine.serializeCurrentSceneToGLB({ bakeAnimations: false });"
+        };
         let (eval_res, stashed_glb) = crate::usdz::with_direct_glb_capture(|| {
             self.eval_with_deadline(
                 glb_call,
@@ -645,6 +659,17 @@ impl ThreeEngine {
         script: &str,
         ao: UsdzAoOptions,
     ) -> Result<Vec<u8>, String> {
+        self.compile_usdz_with_options(script, ao, true)
+    }
+
+    /// Directly compiles a Three.js scene script into a USDZ archive with explicit AO and
+    /// `animate(t)` baking controls.
+    pub fn compile_usdz_with_options(
+        &mut self,
+        script: &str,
+        ao: UsdzAoOptions,
+        bake_animations: bool,
+    ) -> Result<Vec<u8>, String> {
         if self.poisoned {
             return Err("SecurityError: JS engine is poisoned after a prior timeout".to_string());
         }
@@ -667,9 +692,18 @@ impl ThreeEngine {
 
         // 3. Serialize via ThreeEngine.serializeCurrentSceneToUSDZ() (never user-mutable
         //    `scene.toUSDZ()`) with direct zero-copy native capture and preemptive deadline.
-        let usdz_call = match ao.to_js_literal() {
-            Some(opts) => format!("ThreeEngine.serializeCurrentSceneToUSDZ({});", opts),
-            None => "ThreeEngine.serializeCurrentSceneToUSDZ();".to_string(),
+        let usdz_call = match (ao.to_js_literal(), bake_animations) {
+            (Some(opts), true) => format!("ThreeEngine.serializeCurrentSceneToUSDZ({});", opts),
+            (Some(opts), false) => {
+                format!(
+                    "ThreeEngine.serializeCurrentSceneToUSDZ(Object.assign({}, {{ bakeAnimations: false }}));",
+                    opts
+                )
+            }
+            (None, true) => "ThreeEngine.serializeCurrentSceneToUSDZ();".to_string(),
+            (None, false) => {
+                "ThreeEngine.serializeCurrentSceneToUSDZ({ bakeAnimations: false });".to_string()
+            }
         };
         let (eval_res, stashed_usdz) = crate::usdz::with_direct_usdz_capture(|| {
             self.eval_with_deadline(

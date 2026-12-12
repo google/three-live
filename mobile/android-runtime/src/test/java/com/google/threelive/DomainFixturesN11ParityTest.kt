@@ -69,13 +69,15 @@ class DomainFixturesN11ParityTest {
 
   @Test
   fun m2CrankSliderFixtureLoadsAllNodes() {
-    verifyFixture(
-      "n11_m2_crank_slider.gltf.json",
-      listOf(
-        "M2_BasePlate", "M2_BearingPedestal", "M2_MainBearing", "M2_CrankShaft", "M2_CrankArm",
-        "M2_CrankPin", "M2_ConnectingRod", "M2_GuideRail", "M2_RailPost_0", "M2_PistonSlider",
-      ),
-    )
+    val session =
+      verifyFixture(
+        "n11_m2_crank_slider.gltf.json",
+        listOf(
+          "M2_BasePlate", "M2_BearingPedestal", "M2_MainBearing", "M2_CrankShaft", "M2_CrankArm",
+          "M2_CrankPin", "M2_ConnectingRod", "M2_GuideRail", "M2_RailPost_0", "M2_PistonSlider",
+        ),
+      )
+    assertTrue("M2 should parse baked crank-slider duration", session.animationDuration > 0.0)
   }
 
   @Test
@@ -107,6 +109,7 @@ class DomainFixturesN11ParityTest {
     val asset = session.nodeExtras(session.nodeIndexOf("I2_RobotArm_URDF"))?.get("asset") as? Map<String, Any?>
     assertNotNull(asset)
     assertEquals("urdf-6dof-arm", asset?.get("id"))
+    assertTrue("I2 should parse baked conveyor duration", session.animationDuration > 0.0)
     assertSelectRotates(session, "I2_GuardGate", "I2_GuardGate")
   }
 
@@ -122,6 +125,7 @@ class DomainFixturesN11ParityTest {
     assertEquals("HETATM", extras?.get("recordType"))
     assertEquals(7, (extras?.get("atoms") as? List<*>)?.size)
     assertEquals("ligand", session.nodeExplicitLayer(ligIdx))
+    assertTrue("S1 should parse baked thermal trajectory duration", session.animationDuration > 0.0)
   }
 
   @Test
@@ -161,6 +165,7 @@ class DomainFixturesN11ParityTest {
         ),
       )
     assertEquals("NE555", session.nodeExtras(session.nodeIndexOf("E2_TimerIC_U1"))?.get("part"))
+    assertTrue("E2 should parse baked assembly drop-in duration", session.animationDuration > 0.0)
   }
 
   @Test

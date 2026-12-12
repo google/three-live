@@ -3931,6 +3931,25 @@
           "test": "mobile/android-filament/src/test/java/com/google/threelive/filament/ThreeLiveFilamentTest.kt"
         }
       }
+    },
+    {
+      "id": "feature:native-animate-baking",
+      "category": "runtime",
+      "name": "Default animate(t) baking in native compile_glb with 300-step cap and auto clip duration",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/bake_animations_g3_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/BakeAnimationsG3Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/BakeAnimationsG3Test.kt"
+        }
+      }
     }
   ],
   "exceptions": {
