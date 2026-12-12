@@ -3950,6 +3950,25 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/BakeAnimationsG3Test.kt"
         }
       }
+    },
+    {
+      "id": "feature:kit-frames-rigs-g4",
+      "category": "kits",
+      "name": "Industrial valve rig & flow arrows, Interior corner/filler/scribe runs & closet slots, and complete kit userData.frames",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_frames_rigs_g4_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/KitFramesRigsG4Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/KitFramesRigsG4Test.kt"
+        }
+      }
     }
   ],
   "exceptions": {

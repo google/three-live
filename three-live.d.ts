@@ -176,6 +176,7 @@ export {
   type CatwalkPlatformOptions,
   type CentrifugalPumpOptions,
   type ConveyorOptions,
+  type FlowArrowsOptions,
   type IndustrialLadderOptions,
   type NominalPipeSpec,
   type PalletRackOptions,
@@ -183,6 +184,7 @@ export {
   type PipeRunOptions,
   type SafetyBarrierOptions,
   type StorageTankOptions,
+  type ValveGroupOptions,
   type ValveOptions,
 } from './three-live/src/kits/industrial';
 export {

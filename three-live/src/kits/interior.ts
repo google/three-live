@@ -364,9 +364,9 @@ export interface CabinetGroupOptions extends CabinetOptions {
 
 /** Non-cabinet or cabinet module entry inside `CabinetRunGeometry` / `createCabinetRunGroup`. */
 export type CabinetRunModuleSpec =
-  | (CabinetOptions & {kind?: 'cabinet'})
+  | (CabinetOptions & {kind?: 'cabinet' | 'corner-l' | 'corner-blind'})
   | {kind: 'gap'; width: number; height?: number; splitCountertop?: boolean}
-  | {kind: 'filler'; width: number; height?: number}
+  | {kind: 'filler'; width?: number; height?: number}
   | {kind: 'end-panel'; width?: number; height?: number};
 
 /** Additional angled leg for L-shape or U-shape `CabinetRunGeometry`. */
@@ -404,6 +404,12 @@ export interface CabinetRunOptions {
     | {height?: number; projection?: number; profile?: 'flat-modern' | 'stepped' | 'cove'};
   lightRail?: boolean | {height?: number};
   countertop?: boolean | CountertopOptions;
+  /** Default filler strip width in meters for `{kind: 'filler'}` modules that omit `width` (default `0.075`). */
+  fillerWidth?: number;
+  /** Automatic left wall-scribe filler strip width in meters (`0` disables, clamped `0..0.4`). */
+  scribeLeft?: number;
+  /** Automatic right wall-scribe filler strip width in meters (`0` disables, clamped `0..0.4`). */
+  scribeRight?: number;
   align?: 'center' | 'left';
   duration?: number;
   linkedDoors?: boolean;
@@ -941,6 +947,10 @@ export interface ClosetSystemOptions {
   doorStyle?: CabinetDoorStyle;
   hardware?: CabinetHardwareStyle;
   backing?: boolean;
+  /** Semantic material slot for interior shelves, back, and internal dividers (default `'cabinet_interior'`). */
+  carcassInterior?: InteriorMaterialSlot | (string & {});
+  /** Semantic material slot for exterior side panels (default `'cabinet_box'`). */
+  carcassExterior?: InteriorMaterialSlot | (string & {});
 }
 
 /**
@@ -3050,26 +3060,32 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
 
     // --- Corner cabinet geometries (45° diagonal & 90° L-corner) ---
     if (type === 'corner-diagonal') {
-      const armX = num(opts.armWidthX, Math.max(x1 - x0, 0.91), 0.6, 1.5);
+      const slotW = x1 - x0;
+      const armX = skipCountertop
+        ? num(slotW, 0.91, 0.45, 2.4)
+        : num(opts.armWidthX, Math.max(slotW, 0.91), 0.6, 1.5);
       const armZ = num(opts.armWidthZ, armX, 0.6, 1.5);
-      const halfX = armX * 0.5;
-      const halfZ = armZ * 0.5;
+      const cx = (x0 + x1) * 0.5;
+      const lx0 = cx - armX * 0.5;
+      const lx1 = cx + armX * 0.5;
+      const zBack = skipCountertop ? -d * 0.5 : -armZ * 0.5;
+      const zFront = zBack + armZ;
       const sideD = Math.min(d, armX * 0.68, armZ * 0.68);
       // 5-vertex CCW pentagon (back-left, back-right, right-front, front-left, left-back)
       const poly: [number, number][] = [
-        [-halfX, -halfZ],
-        [halfX, -halfZ],
-        [halfX, -halfZ + sideD],
-        [-halfX + sideD, halfZ],
-        [-halfX, halfZ],
+        [lx0, zBack],
+        [lx1, zBack],
+        [lx1, zBack + sideD],
+        [lx0 + sideD, zFront],
+        [lx0, zFront],
       ];
       if (kickH > 0.005) {
         const kPoly: [number, number][] = [
-          [-halfX + 0.002, -halfZ + 0.002],
-          [halfX - 0.002, -halfZ + 0.002],
-          [halfX - 0.002, -halfZ + sideD - 0.05],
-          [-halfX + sideD - 0.05, halfZ - 0.002],
-          [-halfX + 0.002, halfZ - 0.002],
+          [lx0 + 0.002, zBack + 0.002],
+          [lx1 - 0.002, zBack + 0.002],
+          [lx1 - 0.002, zBack + sideD - 0.05],
+          [lx0 + sideD - 0.05, zFront - 0.002],
+          [lx0 + 0.002, zFront - 0.002],
         ];
         parts.push({buf: rawExtrudedPolyXZ(kPoly, yFloor, yBody0 - sep), slot: 'cabinet_box'});
       }
@@ -3108,56 +3124,62 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const ctT = num(ct.thickness, 0.038, 0.012, 0.12);
         const oh = num(ct.frontOverhang, 0.025, 0, 0.15);
         const ctPoly: [number, number][] = [
-          [-halfX, -halfZ],
-          [halfX, -halfZ],
-          [halfX, -halfZ + sideD + oh],
-          [-halfX + sideD + oh, halfZ],
-          [-halfX, halfZ],
+          [lx0, zBack],
+          [lx1, zBack],
+          [lx1, zBack + sideD + oh],
+          [lx0 + sideD + oh, zFront],
+          [lx0, zFront],
         ];
         parts.push({buf: rawExtrudedPolyXZ(ctPoly, yBody1 + sep, yBody1 + sep + ctT), slot: 'countertop'});
         yTop = yBody1 + sep + ctT;
       }
-      return {yTop, depth: armZ};
+      return {yTop, depth: skipCountertop ? d : armZ};
     }
 
     if (type === 'corner-l') {
-      const armX = num(opts.armWidthX, Math.max(x1 - x0, 0.91), 0.65, 1.5);
+      const slotW = x1 - x0;
+      const armX = skipCountertop
+        ? num(slotW, 0.91, 0.45, 2.4)
+        : num(opts.armWidthX, Math.max(slotW, 0.91), 0.65, 1.5);
       const armZ = num(opts.armWidthZ, armX, 0.65, 1.5);
-      const halfX = armX * 0.5;
-      const halfZ = armZ * 0.5;
+      const cx = (x0 + x1) * 0.5;
+      const lx0 = cx - armX * 0.5;
+      const lx1 = cx + armX * 0.5;
+      const zBack = skipCountertop ? -d * 0.5 : -armZ * 0.5;
+      const zFront = zBack + armZ;
       const wingD = Math.min(d, armX * 0.65, armZ * 0.65);
       const lPoly: [number, number][] = [
-        [-halfX, -halfZ],
-        [halfX, -halfZ],
-        [halfX, -halfZ + wingD],
-        [-halfX + wingD, -halfZ + wingD],
-        [-halfX + wingD, halfZ],
-        [-halfX, halfZ],
+        [lx0, zBack],
+        [lx1, zBack],
+        [lx1, zBack + wingD],
+        [lx0 + wingD, zBack + wingD],
+        [lx0 + wingD, zFront],
+        [lx0, zFront],
       ];
       if (kickH > 0.005) {
         const kOff = 0.06;
         const kPoly: [number, number][] = [
-          [-halfX + 0.002, -halfZ + 0.002],
-          [halfX - 0.002, -halfZ + 0.002],
-          [halfX - 0.002, -halfZ + wingD - kOff],
-          [-halfX + wingD - kOff, -halfZ + wingD - kOff],
-          [-halfX + wingD - kOff, halfZ - 0.002],
-          [-halfX + 0.002, halfZ - 0.002],
+          [lx0 + 0.002, zBack + 0.002],
+          [lx1 - 0.002, zBack + 0.002],
+          [lx1 - 0.002, zBack + wingD - kOff],
+          [lx0 + wingD - kOff, zBack + wingD - kOff],
+          [lx0 + wingD - kOff, zFront - 0.002],
+          [lx0 + 0.002, zFront - 0.002],
         ];
         parts.push({buf: rawExtrudedPolyXZ(kPoly, yFloor, yBody0 - sep), slot: 'cabinet_box'});
       }
       parts.push({buf: rawExtrudedPolyXZ(lPoly, yBody0, yBody1), slot: 'cabinet_box'});
       const hwPos = resolveDoorHwPos(type, opts.hardwarePosition, yBody0, yFloor);
       // Inside wing A (+Z facing)
-      emitFrontPanel(parts, -halfX + wingD + 0.002, halfX, yBody0, yBody1, -halfZ + wingD, doorStyle, stilesW, doorHw, 'left', false, hwPos, frontExtra);
+      emitFrontPanel(parts, lx0 + wingD + 0.002, lx1, yBody0, yBody1, zBack + wingD, doorStyle, stilesW, doorHw, 'left', false, hwPos, frontExtra);
       // Inside wing B (+X facing, rotated +90deg around Y)
       const wingBParts: TaggedPart[] = [];
-      const wingBW = halfZ - (-halfZ + wingD) - 0.002;
+      const wingBW = zFront - (zBack + wingD) - 0.002;
       emitFrontPanel(wingBParts, -wingBW * 0.5, wingBW * 0.5, yBody0, yBody1, 0, doorStyle, stilesW, doorHw, 'right', false, hwPos, frontExtra);
-      const bCz = (-halfZ + wingD + 0.002 + halfZ) * 0.5;
+      const bCz = (zBack + wingD + 0.002 + zFront) * 0.5;
       for (const wp of wingBParts) {
         rotateBufY(wp.buf, PI * 0.5, 0, 0);
-        translateBuf(wp.buf, -halfX + wingD, 0, bCz);
+        translateBuf(wp.buf, lx0 + wingD, 0, bCz);
         parts.push(wp);
       }
       let yTop = yBody1;
@@ -3166,17 +3188,17 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const ctT = num(ct.thickness, 0.038, 0.012, 0.12);
         const oh = num(ct.frontOverhang, 0.025, 0, 0.12);
         const ctPoly: [number, number][] = [
-          [-halfX, -halfZ],
-          [halfX, -halfZ],
-          [halfX, -halfZ + wingD + oh],
-          [-halfX + wingD + oh, -halfZ + wingD + oh],
-          [-halfX + wingD + oh, halfZ],
-          [-halfX, halfZ],
+          [lx0, zBack],
+          [lx1, zBack],
+          [lx1, zBack + wingD + oh],
+          [lx0 + wingD + oh, zBack + wingD + oh],
+          [lx0 + wingD + oh, zFront],
+          [lx0, zFront],
         ];
         parts.push({buf: rawExtrudedPolyXZ(ctPoly, yBody1 + sep, yBody1 + sep + ctT), slot: 'countertop'});
         yTop = yBody1 + sep + ctT;
       }
-      return {yTop, depth: armZ};
+      return {yTop, depth: skipCountertop ? d : armZ};
     }
 
     // Standard rectangular module base & trim
@@ -4379,11 +4401,21 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
               ? 2.13
               : 0.876;
     const defD = runType === 'upper' ? 0.33 : runType === 'island' ? 0.91 : 0.61;
-    const widths = rawMods.map((m) => {
+    const defaultFillerW = num(opts.fillerWidth, 0.075, 0.015, 0.4);
+    const scribeL = opts.scribeLeft !== undefined ? num(opts.scribeLeft, 0, 0, 0.4) : 0;
+    const scribeR = opts.scribeRight !== undefined ? num(opts.scribeRight, 0, 0, 0.4) : 0;
+    const modsList: CabinetRunModuleSpec[] = [];
+    if (scribeL > 1e-4) modsList.push({kind: 'filler', width: scribeL});
+    for (const m of rawMods) modsList.push(m);
+    if (scribeR > 1e-4) modsList.push({kind: 'filler', width: scribeR});
+
+    const widths = modsList.map((m) => {
       const k = (m as {kind?: string})?.kind;
       if (k === 'end-panel') return num(m?.width, 0.02, 0.01, 0.12);
-      if (k === 'filler') return num(m?.width, 0.075, 0.015, 0.4);
+      if (k === 'filler') return num(m?.width, defaultFillerW, 0.015, 0.4);
       if (k === 'gap') return num(m?.width, 0.61, 0.15, 2.4);
+      if (k === 'corner-l') return num(m?.width ?? (m as CabinetOptions)?.armWidthX, 0.91, 0.45, 2.4);
+      if (k === 'corner-blind') return num(m?.width, 1.05, 0.60, 2.4);
       return num(m?.width, 0.60, 0.15, 2.4);
     });
     const totalW = widths.reduce((a, b) => a + b, 0);
@@ -4392,11 +4424,12 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     let maxTop = num(opts.height, defH, 0.2, 3.0);
     let maxDepth = num(opts.depth, defD, 0.18, 1.8);
     const ctSpans: Array<{x0: number; x1: number}> = [];
+    const cornerWings: Array<{x0: number; x1: number; zFront: number}> = [];
     let spanStart = startX;
     let spanHasAny = false;
 
-    for (let i = 0; i < rawMods.length; i++) {
-      const m = (rawMods[i] || {}) as CabinetRunModuleSpec;
+    for (let i = 0; i < modsList.length; i++) {
+      const m = (modsList[i] || {}) as CabinetRunModuleSpec;
       const mw = widths[i];
       const kind = (m as {kind?: string}).kind ?? 'cabinet';
       if (kind === 'gap') {
@@ -4433,9 +4466,13 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         continue;
       }
       const cm = m as CabinetOptions;
+      const modType: CabinetType =
+        kind === 'corner-l' || kind === 'corner-blind'
+          ? kind
+          : (cm.type ?? runType);
       const merged: CabinetOptions = {
         ...cm,
-        type: cm.type ?? runType,
+        type: modType,
         width: mw,
         height: cm.height ?? opts.height,
         depth: cm.depth ?? opts.depth,
@@ -4459,6 +4496,11 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const res = emitCabinetModule(parts, curX, curX + mw, 0, merged, true);
       if (res.yTop > maxTop) maxTop = res.yTop;
       if (res.depth > maxDepth) maxDepth = res.depth;
+      if (modType === 'corner-l') {
+        const armZ = num(merged.armWidthZ, mw, 0.65, 1.5);
+        const wingD = Math.min(res.depth, mw * 0.65, armZ * 0.65);
+        cornerWings.push({x0: curX, x1: curX + wingD, zFront: -res.depth * 0.5 + armZ});
+      }
       spanHasAny = true;
       curX += mw;
     }
@@ -4469,6 +4511,8 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       (runType === 'base' || runType === 'island' || runType === 'sink-base' || Boolean(opts.countertop));
     if (wantCt) {
       const ct: CountertopOptions = typeof opts.countertop === 'object' ? opts.countertop : {};
+      const ctT = num(ct.thickness, 0.038, 0.012, 0.14);
+      const frontOh = num(ct.frontOverhang, 0.025, 0, 0.15);
       for (let si = 0; si < ctSpans.length; si++) {
         const sp = ctSpans[si];
         const segCt: CountertopOptions =
@@ -4497,6 +4541,16 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
               };
         emitCountertop(parts, sp.x0, sp.x1, maxTop, -maxDepth * 0.5, maxDepth * 0.5, segCt, runType === 'island');
       }
+      // Forward L-corner countertop wings extending flush past the straight countertop front edge
+      const ctFrontZ = maxDepth * 0.5 + frontOh;
+      for (const wing of cornerWings) {
+        if (wing.zFront > ctFrontZ + 0.01) {
+          parts.push({
+            buf: rawBox(wing.x0, wing.x1 + frontOh, maxTop + 0.0005, maxTop + 0.0005 + ctT, ctFrontZ + 0.0005, wing.zFront),
+            slot: 'countertop',
+          });
+        }
+      }
     }
     return {totalW, maxTop, maxDepth, startX};
   }
@@ -4505,7 +4559,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class CabinetRunGeometry extends BufferGeometryBase {
     constructor(opts: CabinetRunOptions = {}) {
       super();
-      vOpt('CabinetRunGeometry', opts, 'name modules legs type height depth toeKickHeight toeKickDepth construction overlay baseStyle doorStyle stilesWidth hardware doorHardware drawerHardware knobShape barProfile hardwareLength hardwarePosition endPanels crownMolding lightRail countertop align duration linkedDoors', {type: _e6, construction: _e3, overlay: _e4, baseStyle: _e7, doorStyle: _e1, hardware: _e0, doorHardware: _e0, drawerHardware: _e0, knobShape: _e5, barProfile: 'round square', hardwarePosition: _e8, endPanels: _e2, align: 'center left'}, this);
+      vOpt('CabinetRunGeometry', opts, 'name modules legs type height depth toeKickHeight toeKickDepth construction overlay baseStyle doorStyle stilesWidth hardware doorHardware drawerHardware knobShape barProfile hardwareLength hardwarePosition endPanels crownMolding lightRail countertop fillerWidth scribeLeft scribeRight align duration linkedDoors', {type: _e6, construction: _e3, overlay: _e4, baseStyle: _e7, doorStyle: _e1, hardware: _e0, doorHardware: _e0, drawerHardware: _e0, knobShape: _e5, barProfile: 'round square', hardwarePosition: _e8, endPanels: _e2, align: 'center left'}, this);
       const rawMods: readonly CabinetRunModuleSpec[] =
         Array.isArray(opts.modules) && opts.modules.length > 0
           ? opts.modules.slice(0, MAX_MODS)
@@ -4528,7 +4582,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           const turnSign = leg.turn === 'left' ? 1 : -1;
           curAngle += turnSign * PI * 0.5;
           const legParts: TaggedPart[] = [];
-          const legRes = emitRunLeg(legParts, leg.modules.slice(0, MAX_MODS), {...opts, legs: undefined}, 'left');
+          const legRes = emitRunLeg(legParts, leg.modules.slice(0, MAX_MODS), {...opts, legs: undefined, scribeLeft: 0, scribeRight: 0}, 'left');
           // Offset outward past corner depth so leg doesn't collide with previous leg
           const dx = baseRes.maxDepth * 0.5;
           const dz = legRes.maxDepth * 0.5;
@@ -4546,13 +4600,16 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       finishGeom(this, parts);
       const bb = this.boundingBox;
       if (bb) {
+        const xMid = (bb.min.x + bb.max.x) * 0.5;
         const yMid = (bb.min.y + bb.max.y) * 0.5;
         this.userData = this.userData || {};
         this.userData.frames = {
-          back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          back_bottom: {position: [xMid, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          back: {position: [xMid, yMid, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          base: {position: [xMid, bb.min.y, 0], normal: [0, -1, 0], up: [0, 0, 1]},
           left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
           right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
-          top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          top: {position: [xMid, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
         };
       }
     }
@@ -4933,18 +4990,34 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         );
       }
 
-      emitVanityUpperParts(parts, opts, w, d, clearance + cabH, basins, false);
+      const upperMeta = emitVanityUpperParts(parts, opts, w, d, clearance + cabH, basins, false);
       finishGeom(this, parts);
       const bb = this.boundingBox;
       if (bb) {
         const yMid = (bb.min.y + bb.max.y) * 0.5;
         this.userData = this.userData || {};
-        this.userData.frames = {
+        const vanityFrames: Record<string, {position: number[]; normal: number[]; up: number[]}> = {
           back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          back: {position: [0, yMid, -d * 0.5], normal: [0, 0, -1], up: [0, 1, 0]},
+          base: {position: [0, bb.min.y, 0], normal: [0, -1, 0], up: [0, 0, 1]},
           left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
           right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
           top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          countertop: {position: [0, upperMeta.yCtTop, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          mirrorAnchor: {
+            position: [0, upperMeta.yCtTop + upperMeta.bsH + 0.14, -d * 0.5],
+            normal: [0, 0, 1],
+            up: [0, 1, 0],
+          },
         };
+        for (let bi = 0; bi < upperMeta.basinXs.length; bi++) {
+          vanityFrames[`basin${bi}`] = {
+            position: [upperMeta.basinXs[bi], upperMeta.yCtTop, 0.02],
+            normal: [0, 1, 0],
+            up: [0, 0, 1],
+          };
+        }
+        this.userData.frames = vanityFrames;
       }
     }
   }
@@ -5028,6 +5101,9 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     pivot: [number, number, number];
     slideDist: number;
     doorWidth: number;
+    drainPos: [number, number, number];
+    fixtureWallPos: [number, number, number];
+    fixtureWallNormal: [number, number, number];
   } {
     const w = num(opts.width, 1.52, 0.76, 3.0);
     const d = num(opts.depth, 0.91, 0.76, 2.4);
@@ -5550,7 +5626,34 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       }
     }
 
-    return {doorKind: doorType, pivot, slideDist, doorWidth: outDoorW};
+    const drainPos: [number, number, number] =
+      layout === 'tub-shower'
+        ? [(fixtureWall === 'right' ? 1 : -1) * (hw - 0.075 - 0.16), 0.065, 0]
+        : drainStyle === 'linear-wall'
+          ? [0, panH, -hd + 0.08]
+          : [0, panH, 0];
+    const fixtureWallPos: [number, number, number] =
+      fixtureWall === 'back'
+        ? [0, 1.12, -hd]
+        : fixtureWall === 'right'
+          ? [hw, 1.12, 0]
+          : [-hw, 1.12, 0];
+    const fixtureWallNormal: [number, number, number] =
+      fixtureWall === 'back'
+        ? [0, 0, 1]
+        : fixtureWall === 'right'
+          ? [-1, 0, 0]
+          : [1, 0, 0];
+
+    return {
+      doorKind: doorType,
+      pivot,
+      slideDist,
+      doorWidth: outDoorW,
+      drainPos,
+      fixtureWallPos,
+      fixtureWallNormal,
+    };
   }
 
   // --- 4. ShowerEnclosureGeometry ---
@@ -5559,7 +5662,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       super();
       vOpt('ShowerEnclosureGeometry', opts, 'width depth height curbHeight curbWidth glassThickness layout doorType frameStyle gridCols gridRows drainStyle doorOpenAngle niche niches bench fixtureWall includeFixtures fixtures tubHeight', {layout: _e13, doorType: _e14, frameStyle: _e15, drainStyle: _e16, fixtureWall: 'left right back'}, this);
       const parts: TaggedPart[] = [];
-      emitShowerStaticAndDoor(parts, null, opts);
+      const meta = emitShowerStaticAndDoor(parts, null, opts);
       finishGeom(this, parts);
       const bb = this.boundingBox;
       if (bb) {
@@ -5567,6 +5670,9 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         this.userData = this.userData || {};
         this.userData.frames = {
           back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          drain: {position: meta.drainPos, normal: [0, -1, 0], up: [0, 0, 1]},
+          fixtureWall: {position: meta.fixtureWallPos, normal: meta.fixtureWallNormal, up: [0, 1, 0]},
           left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
           right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
           top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
@@ -5864,9 +5970,23 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const bb = this.boundingBox;
       if (bb) {
         const yMid = (bb.min.y + bb.max.y) * 0.5;
+        const fillerX = drainEnd === 'center' ? 0 : drainX;
+        const fillerPos: [number, number, number] =
+          opts.filler === 'floor-mount'
+            ? [fillerX, 0, -rz - 0.14]
+            : opts.filler === 'wall-mount'
+              ? [fillerX, h + 0.18, -rz - 0.01]
+              : [fillerX, h, -rz + rimW * 0.45];
+        const fillerNormal: [number, number, number] =
+          opts.filler === 'wall-mount' ? [0, 0, 1] : [0, 1, 0];
+        const fillerUp: [number, number, number] =
+          opts.filler === 'wall-mount' ? [0, 1, 0] : [0, 0, 1];
         this.userData = this.userData || {};
         this.userData.frames = {
           back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          drain: {position: [drainX, yFloor, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          filler: {position: fillerPos, normal: fillerNormal, up: fillerUp},
           left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
           right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
           top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
@@ -6143,7 +6263,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         this.userData.roughIn = meta.roughIn;
         this.userData.frames = {
           back_bottom: {position: [0, bb.min.y, meta.zWall], normal: [0, 0, -1], up: [0, 1, 0]},
+          back: {position: [0, yMid, meta.zWall], normal: [0, 0, -1], up: [0, 1, 0]},
+          base: {position: [0, bb.min.y, 0], normal: [0, -1, 0], up: [0, 0, 1]},
           drain: {position: [0, 0, meta.zWall + meta.roughIn], normal: [0, -1, 0], up: [0, 0, 1]},
+          roughIn: {position: [0, 0, meta.zWall + meta.roughIn], normal: [0, -1, 0], up: [0, 0, 1]},
           left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
           right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
           top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
@@ -7212,13 +7335,21 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class ClosetSystemGeometry extends BufferGeometryBase {
     constructor(opts: ClosetSystemOptions = {}) {
       super();
-      vOpt('ClosetSystemGeometry', opts, 'width height depth columns doorStyle hardware backing', {doorStyle: _e1, hardware: _e0}, this);
+      vOpt('ClosetSystemGeometry', opts, 'width height depth columns doorStyle hardware backing carcassInterior carcassExterior', {doorStyle: _e1, hardware: _e0}, this);
       const h = num(opts.height, 2.20, 1.20, 3.0);
       const d = num(opts.depth, 0.58, 0.32, 0.85);
       const pt = 0.019;
       const sep = 0.0005;
       const defDoorStyle: CabinetDoorStyle = opts.doorStyle ?? 'slab';
       const defHw: CabinetHardwareStyle = opts.hardware ?? 'edge';
+      const extSlot =
+        typeof opts.carcassExterior === 'string' && opts.carcassExterior.trim()
+          ? opts.carcassExterior.trim()
+          : 'cabinet_box';
+      const intSlot =
+        typeof opts.carcassInterior === 'string' && opts.carcassInterior.trim()
+          ? opts.carcassInterior.trim()
+          : 'cabinet_interior';
       const cols: readonly ClosetColumnSpec[] =
         Array.isArray(opts.columns) && opts.columns.length > 0
           ? opts.columns.slice(0, 10)
@@ -7233,23 +7364,23 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         z1 = d * 0.5;
       const parts: TaggedPart[] = [];
 
-      // Optional full back panel
+      // Optional full back panel (interior finish slot)
       if (opts.backing !== false) {
-        parts.push({buf: rawBox(-totalW * 0.5, totalW * 0.5, 0, h, z0, z0 + 0.012), slot: 'cabinet_box'});
+        parts.push({buf: rawBox(-totalW * 0.5, totalW * 0.5, 0, h, z0, z0 + 0.012), slot: intSlot});
       }
       const bz0 = opts.backing !== false ? z0 + 0.013 : z0;
       let curX = -totalW * 0.5;
-      // Leftmost vertical divider
-      parts.push({buf: rawBox(curX, curX + pt, 0, h, bz0, z1), slot: 'cabinet_box'});
+      // Leftmost exterior end panel
+      parts.push({buf: rawBox(curX, curX + pt, 0, h, bz0, z1), slot: extSlot});
       curX += pt;
 
       for (let ci = 0; ci < cols.length; ci++) {
         const cw = colWidths[ci];
         const cx0 = curX + sep,
           cx1 = curX + cw - sep;
-        // Top & bottom column shelves
-        parts.push({buf: rawBox(cx0, cx1, h - pt, h, bz0, z1), slot: 'cabinet_box'});
-        parts.push({buf: rawBox(cx0, cx1, 0.08, 0.08 + pt, bz0, z1), slot: 'cabinet_box'});
+        // Top exterior cap & bottom interior deck
+        parts.push({buf: rawBox(cx0, cx1, h - pt, h, bz0, z1), slot: extSlot});
+        parts.push({buf: rawBox(cx0, cx1, 0.08, 0.08 + pt, bz0, z1), slot: intSlot});
         // Toe-kick under column
         parts.push({buf: rawBox(cx0, cx1, 0, 0.08 - sep, z1 - 0.08, z1 - 0.055), slot: 'toe_kick'});
 
@@ -7276,7 +7407,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           const sy1 = curY;
           curY = sy0;
           if (si < secs.length - 1 && sy0 > usableY0 + 0.04) {
-            parts.push({buf: rawBox(cx0, cx1, sy0 - pt * 0.5, sy0 + pt * 0.5, bz0, z1 - 0.004), slot: 'cabinet_box'});
+            parts.push({buf: rawBox(cx0, cx1, sy0 - pt * 0.5, sy0 + pt * 0.5, bz0, z1 - 0.004), slot: intSlot});
           }
           const bayY0 = sy0 + (si < secs.length - 1 ? pt * 0.5 + sep : 0);
           const bayY1 = sy1 - (si > 0 ? pt * 0.5 + sep : 0);
@@ -7291,7 +7422,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             }
           } else if (sec.type === 'hanging-double') {
             const midY = (bayY0 + bayY1) * 0.5;
-            parts.push({buf: rawBox(cx0, cx1, midY - pt * 0.5, midY + pt * 0.5, bz0, z1 - 0.004), slot: 'cabinet_box'});
+            parts.push({buf: rawBox(cx0, cx1, midY - pt * 0.5, midY + pt * 0.5, bz0, z1 - 0.004), slot: intSlot});
             for (const ry of [bayY1 - 0.07, midY - pt * 0.5 - 0.07]) {
               if (ry > bayY0 + 0.05) {
                 parts.push({buf: rawCylinder(cx0 + 0.008, ry, 0.02, 0.014, 0.014, cw - 0.018, 12, 'x'), slot: 'metal'});
@@ -7301,7 +7432,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             const n = intNum(sec.count, Math.max(2, Math.round(bayH / 0.34)), 1, 8);
             for (let k = 1; k <= n; k++) {
               const y = bayY0 + (bayH * k) / (n + 1);
-              parts.push({buf: rawBox(cx0, cx1, y - 0.009, y + 0.009, bz0, z1 - 0.006), slot: 'cabinet_box'});
+              parts.push({buf: rawBox(cx0, cx1, y - 0.009, y + 0.009, bz0, z1 - 0.006), slot: intSlot});
             }
           } else if (sec.type === 'shoe-rack') {
             const n = intNum(sec.count, Math.max(2, Math.round(bayH / 0.22)), 1, 8);
@@ -7315,7 +7446,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
                 0,
               );
               translateBuf(shBuf, 0, y, 0);
-              parts.push({buf: shBuf, slot: 'cabinet_box'});
+              parts.push({buf: shBuf, slot: intSlot});
               parts.push({buf: rawBox(cx0 + 0.004, cx1 - 0.004, y - 0.072, y - 0.046, z1 - 0.052, z1 - 0.040), slot: 'metal'});
             }
           } else if (sec.type === 'drawers') {
@@ -7332,7 +7463,8 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         }
 
         curX += cw;
-        parts.push({buf: rawBox(curX, curX + pt, 0, h, bz0, z1), slot: 'cabinet_box'});
+        const isRightOuter = ci === cols.length - 1;
+        parts.push({buf: rawBox(curX, curX + pt, 0, h, bz0, z1), slot: isRightOuter ? extSlot : intSlot});
         curX += pt;
       }
 
@@ -7343,6 +7475,8 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         this.userData = this.userData || {};
         this.userData.frames = {
           back_bottom: {position: [0, bb.min.y, bb.min.z], normal: [0, 0, -1], up: [0, 1, 0]},
+          back: {position: [0, yMid, -d * 0.5], normal: [0, 0, -1], up: [0, 1, 0]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
           left: {position: [bb.min.x, yMid, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
           right: {position: [bb.max.x, yMid, 0], normal: [1, 0, 0], up: [0, 1, 0]},
           top: {position: [0, bb.max.y, 0], normal: [0, 1, 0], up: [0, 0, 1]},
@@ -7971,6 +8105,116 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const pt = clamp(Math.min(w * 0.08, 0.018), 0.01, 0.025);
     const sep = 0.0005;
 
+    // 0. Dedicated interactive 90° L-corner cabinet rig (`type === 'corner-l'`)
+    if (type === 'corner-l') {
+      const armX = num(opts.armWidthX, Math.max(w, 0.91), 0.65, 1.5);
+      const armZ = num(opts.armWidthZ, armX, 0.65, 1.5);
+      const lx0 = -armX * 0.5;
+      const lx1 = armX * 0.5;
+      const zBack = -d * 0.5;
+      const zFront = zBack + armZ;
+      const wingD = Math.min(d, armX * 0.65, armZ * 0.65);
+      const lCarcass: TaggedPart[] = [];
+      const lPoly: [number, number][] = [
+        [lx0, zBack],
+        [lx1, zBack],
+        [lx1, zBack + wingD],
+        [lx0 + wingD, zBack + wingD],
+        [lx0 + wingD, zFront],
+        [lx0, zFront],
+      ];
+      if (kickH > 0.005) {
+        const kOff = 0.06;
+        const kPoly: [number, number][] = [
+          [lx0 + 0.002, zBack + 0.002],
+          [lx1 - 0.002, zBack + 0.002],
+          [lx1 - 0.002, zBack + wingD - kOff],
+          [lx0 + wingD - kOff, zBack + wingD - kOff],
+          [lx0 + wingD - kOff, zFront - 0.002],
+          [lx0 + 0.002, zFront - 0.002],
+        ];
+        lCarcass.push({buf: rawExtrudedPolyXZ(kPoly, mountClear, yBody0 - sep), slot: 'cabinet_box'});
+      }
+      lCarcass.push({buf: rawExtrudedPolyXZ(lPoly, yBody0, yBody1), slot: 'cabinet_box'});
+      if (opts.countertop) {
+        const ct: CountertopOptions = typeof opts.countertop === 'object' ? opts.countertop : {};
+        const ctT = num(ct.thickness, 0.038, 0.012, 0.12);
+        const oh = num(ct.frontOverhang, 0.025, 0, 0.12);
+        const ctPoly: [number, number][] = [
+          [lx0, zBack],
+          [lx1, zBack],
+          [lx1, zBack + wingD + oh],
+          [lx0 + wingD + oh, zBack + wingD + oh],
+          [lx0 + wingD + oh, zFront],
+          [lx0, zFront],
+        ];
+        lCarcass.push({buf: rawExtrudedPolyXZ(ctPoly, yBody1 + sep, yBody1 + sep + ctT), slot: 'countertop'});
+      }
+
+      const lRoot = new Group();
+      lRoot.name = name;
+      const lFrontMeta: CabinetInteractiveFrontInfo[] = [];
+      const hwPos = resolveDoorHwPos(type, opts.hardwarePosition, yBody0, mountClear);
+
+      // Inside wing A interactive door (+Z facing, hinged on right edge lx1)
+      const doorALx0 = lx0 + wingD + 0.002;
+      const doorALx1 = lx1;
+      const hingeAX = r6(doorALx1 - 0.002);
+      const hingeAZ = r6(zBack + wingD + 0.002);
+      const aParts: TaggedPart[] = [];
+      emitFrontPanel(aParts, doorALx0, doorALx1, yBody0, yBody1, zBack + wingD, doorStyle, stilesW, doorHw, 'left', false, hwPos, frontExtra);
+      shiftParts(aParts, -hingeAX, 0, -hingeAZ);
+      const doorAName = `${name}_door0`;
+      const doorAGroup = new Group();
+      doorAGroup.name = doorAName;
+      doorAGroup.position.set(hingeAX, 0, hingeAZ);
+      doorAGroup.add(partsToMesh(aParts, `${doorAName}_mesh`, doorMat));
+      doorAGroup.userData.xr = {interact: 'door'};
+      doorAGroup.userData.interactivity = {
+        onSelect: [{action: 'toggleTransform', property: 'rotation', to: quatY(doorOpenDeg), duration}],
+      };
+      lRoot.add(doorAGroup);
+      lFrontMeta.push({name: doorAName, kind: 'door', pivot: [hingeAX, 0, hingeAZ], openAngleDeg: doorOpenDeg});
+
+      // Inside wing B interactive door (+X facing, hinged on front edge zFront)
+      const wingBW = zFront - (zBack + wingD) - 0.002;
+      if (wingBW > 0.05) {
+        const bParts: TaggedPart[] = [];
+        emitFrontPanel(bParts, -wingBW * 0.5, wingBW * 0.5, yBody0, yBody1, 0, doorStyle, stilesW, doorHw, 'right', false, hwPos, frontExtra);
+        const bCz = (zBack + wingD + 0.002 + zFront) * 0.5;
+        for (const bp of bParts) {
+          rotateBufY(bp.buf, PI * 0.5, 0, 0);
+          translateBuf(bp.buf, lx0 + wingD, 0, bCz);
+        }
+        const hingeBX = r6(lx0 + wingD + 0.002);
+        const hingeBZ = r6(zFront - 0.002);
+        shiftParts(bParts, -hingeBX, 0, -hingeBZ);
+        const doorBName = `${name}_door1`;
+        const doorBGroup = new Group();
+        doorBGroup.name = doorBName;
+        doorBGroup.position.set(hingeBX, 0, hingeBZ);
+        doorBGroup.add(partsToMesh(bParts, `${doorBName}_mesh`, doorMat));
+        doorBGroup.userData.xr = {interact: 'door'};
+        doorBGroup.userData.interactivity = {
+          onSelect: [{action: 'toggleTransform', property: 'rotation', to: quatY(-doorOpenDeg), duration}],
+        };
+        lRoot.add(doorBGroup);
+        lFrontMeta.push({name: doorBName, kind: 'door', pivot: [hingeBX, 0, hingeBZ], openAngleDeg: -doorOpenDeg});
+      }
+
+      lRoot.add(partsToMesh(lCarcass, `${name}_carcass`, carcassMat));
+      lRoot.userData.cabinet = {
+        fronts: lFrontMeta,
+        type: 'corner-l',
+        width: armX,
+        height: h,
+        depth: d,
+        armWidthX: armX,
+        armWidthZ: armZ,
+      };
+      return lRoot;
+    }
+
     // 1. Watertight open-front carcass box (sides, back, bottom, top, base/trim, dividers & optional countertop)
     const carcassParts: TaggedPart[] = [];
     emitCabinetTrimAndBase(carcassParts, x0, x1, mountClear, yBody0, yBody1, z0, z1, type, opts);
@@ -7986,6 +8230,26 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           buf: rawBox(ix0, ix1, yBody0 + pt + sep, yBody1 - pt - sep, z0, z0 + pt),
           slot: 'cabinet_box',
         });
+      }
+    }
+
+    // Blind corner panel split (`type === 'corner-blind'`)
+    let frontX0 = x0;
+    let frontX1 = x1;
+    if (type === 'corner-blind' && frontX1 - frontX0 > 0.4) {
+      const bw = num(opts.blindWidth, (frontX1 - frontX0) * 0.46, 0.2, (frontX1 - frontX0) - 0.25);
+      if (opts.blindSide === 'right') {
+        carcassParts.push({
+          buf: rawBox(frontX1 - bw + 0.002, frontX1 - 0.002, yBody0 + 0.002, yBody1 - 0.002, z1 + 0.002, z1 + 0.018),
+          slot: 'cabinet_front',
+        });
+        frontX1 -= bw;
+      } else {
+        carcassParts.push({
+          buf: rawBox(frontX0 + 0.002, frontX0 + bw - 0.002, yBody0 + 0.002, yBody1 - 0.002, z1 + 0.002, z1 + 0.018),
+          slot: 'cabinet_front',
+        });
+        frontX0 += bw;
       }
     }
 
@@ -8207,7 +8471,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           slot: 'cabinet_box',
         });
       }
-      emitInteractiveFront(f, x0, x1, rowY0, rowY1);
+      emitInteractiveFront(f, frontX0, frontX1, rowY0, rowY1);
     }
 
     if (opts.countertop) {
@@ -8228,7 +8492,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     materialSpec?: unknown,
     // tslint:disable-next-line:no-any
   ): any {
-    return vGrp('createCabinetRunGroup', options, 'name modules legs type height depth toeKickHeight toeKickDepth construction overlay baseStyle doorStyle stilesWidth hardware doorHardware drawerHardware knobShape barProfile hardwareLength hardwarePosition endPanels crownMolding lightRail countertop align duration linkedDoors', {type: _e6, construction: _e3, overlay: _e4, baseStyle: _e7, doorStyle: _e1, hardware: _e0, doorHardware: _e0, drawerHardware: _e0, knobShape: _e5, barProfile: 'round square', hardwarePosition: _e8, endPanels: _e2, align: 'center left'}, () => {
+    return vGrp('createCabinetRunGroup', options, 'name modules legs type height depth toeKickHeight toeKickDepth construction overlay baseStyle doorStyle stilesWidth hardware doorHardware drawerHardware knobShape barProfile hardwareLength hardwarePosition endPanels crownMolding lightRail countertop fillerWidth scribeLeft scribeRight align duration linkedDoors', {type: _e6, construction: _e3, overlay: _e4, baseStyle: _e7, doorStyle: _e1, hardware: _e0, doorHardware: _e0, drawerHardware: _e0, knobShape: _e5, barProfile: 'round square', hardwarePosition: _e8, endPanels: _e2, align: 'center left'}, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -8250,11 +8514,21 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const runType = (opts.type ?? 'base') as CabinetType;
     const defH = runType === 'upper' ? 0.76 : runType === 'tall' ? 2.13 : 0.876;
     const defD = runType === 'upper' ? 0.33 : runType === 'island' ? 0.91 : 0.61;
-    const widths = rawMods.map((m) => {
+    const defaultFillerW = num(opts.fillerWidth, 0.075, 0.015, 0.4);
+    const scribeL = opts.scribeLeft !== undefined ? num(opts.scribeLeft, 0, 0, 0.4) : 0;
+    const scribeR = opts.scribeRight !== undefined ? num(opts.scribeRight, 0, 0, 0.4) : 0;
+    const modsList: CabinetRunModuleSpec[] = [];
+    if (scribeL > 1e-4) modsList.push({kind: 'filler', width: scribeL});
+    for (const m of rawMods) modsList.push(m);
+    if (scribeR > 1e-4) modsList.push({kind: 'filler', width: scribeR});
+
+    const widths = modsList.map((m) => {
       const k = (m as {kind?: string})?.kind;
       if (k === 'end-panel') return num(m?.width, 0.02, 0.01, 0.12);
-      if (k === 'filler') return num(m?.width, 0.075, 0.015, 0.4);
+      if (k === 'filler') return num(m?.width, defaultFillerW, 0.015, 0.4);
       if (k === 'gap') return num(m?.width, 0.61, 0.15, 2.4);
+      if (k === 'corner-l') return num(m?.width ?? (m as CabinetOptions)?.armWidthX, 0.91, 0.45, 2.4);
+      if (k === 'corner-blind') return num(m?.width, 1.05, 0.60, 2.4);
       return num(m?.width, 0.60, 0.15, 2.4);
     });
     const totalW = widths.reduce((a, b) => a + b, 0);
@@ -8266,11 +8540,12 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     let maxDepth = num(opts.depth, defD, 0.18, 1.8);
     const staticParts: TaggedPart[] = [];
     const ctSpans: Array<{x0: number; x1: number}> = [];
+    const cornerWings: Array<{x0: number; x1: number; zFront: number}> = [];
     let spanStart = startX;
     let spanHasAny = false;
 
-    for (let i = 0; i < rawMods.length; i++) {
-      const m = (rawMods[i] || {}) as CabinetRunModuleSpec;
+    for (let i = 0; i < modsList.length; i++) {
+      const m = (modsList[i] || {}) as CabinetRunModuleSpec;
       const mw = widths[i];
       const kind = (m as {kind?: string}).kind ?? 'cabinet';
       if (kind === 'gap') {
@@ -8305,12 +8580,16 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         curX += mw;
         continue;
       }
-      const cm = m as CabinetOptions;
+      const {kind: _dropKind, ...cm} = m as CabinetOptions & {kind?: string};
+      const modType: CabinetType =
+        kind === 'corner-l' || kind === 'corner-blind'
+          ? kind
+          : (cm.type ?? runType);
       const cab = createCabinetGroup(
         {
           ...cm,
           name: `${runName}_mod${i}`,
-          type: cm.type ?? runType,
+          type: modType,
           width: mw - 0.001,
           height: cm.height ?? opts.height,
           depth: cm.depth ?? opts.depth,
@@ -8342,6 +8621,11 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const md = cab.userData?.cabinet?.depth ?? maxDepth;
       if (mh > maxTop) maxTop = mh;
       if (md > maxDepth) maxDepth = md;
+      if (modType === 'corner-l') {
+        const armZ = num(cm.armWidthZ, mw, 0.65, 1.5);
+        const wingD = Math.min(md, mw * 0.65, armZ * 0.65);
+        cornerWings.push({x0: curX, x1: curX + wingD, zFront: -md * 0.5 + armZ});
+      }
       spanHasAny = true;
       curX += mw;
     }
@@ -8350,10 +8634,23 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     const wantCt =
       opts.countertop !== false &&
       (runType === 'base' || runType === 'island' || runType === 'sink-base' || Boolean(opts.countertop));
+    let ctTopY = maxTop;
     if (wantCt) {
       const ct: CountertopOptions = typeof opts.countertop === 'object' ? opts.countertop : {};
+      const ctT = num(ct.thickness, 0.038, 0.012, 0.14);
+      const frontOh = num(ct.frontOverhang, 0.025, 0, 0.15);
       for (const sp of ctSpans) {
-        emitCountertop(staticParts, sp.x0, sp.x1, maxTop, -maxDepth * 0.5, maxDepth * 0.5, ct, runType === 'island');
+        const topY = emitCountertop(staticParts, sp.x0, sp.x1, maxTop, -maxDepth * 0.5, maxDepth * 0.5, ct, runType === 'island');
+        if (topY > ctTopY) ctTopY = topY;
+      }
+      const ctFrontZ = maxDepth * 0.5 + frontOh;
+      for (const wing of cornerWings) {
+        if (wing.zFront > ctFrontZ + 0.01) {
+          staticParts.push({
+            buf: rawBox(wing.x0, wing.x1 + frontOh, maxTop + 0.0005, maxTop + 0.0005 + ctT, ctFrontZ + 0.0005, wing.zFront),
+            slot: 'countertop',
+          });
+        }
       }
     }
     if (staticParts.length > 0) {
@@ -8368,6 +8665,14 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       root.add(mesh);
     }
     root.userData.cabinetRun = {totalWidth: totalW, height: maxTop, depth: maxDepth};
+    root.userData.frames = {
+      back_bottom: {position: [startX + totalW * 0.5, 0, -maxDepth * 0.5], normal: [0, 0, -1], up: [0, 1, 0]},
+      back: {position: [startX + totalW * 0.5, ctTopY * 0.5, -maxDepth * 0.5], normal: [0, 0, -1], up: [0, 1, 0]},
+      base: {position: [startX + totalW * 0.5, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+      left: {position: [startX, ctTopY * 0.5, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+      right: {position: [startX + totalW, ctTopY * 0.5, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+      top: {position: [startX + totalW * 0.5, ctTopY, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+    };
     return root;
   });
   }

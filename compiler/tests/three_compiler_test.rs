@@ -8366,3 +8366,113 @@ fn test_g3_compile_glb_bakes_animate_and_respects_cap_and_opt_out() {
         diags
     );
 }
+
+#[test]
+fn test_g4_kit_frames_rigs_and_corner_fillers() {
+    let script = r#"
+        const mat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.4, metalness: 0.5 });
+        const pipe = new THREE.Mesh(
+            new THREE.Industrial.PipeRunGeometry({ size: 'DN50', waypoints: [[0, 0.8, 0], [1.2, 0.8, 0]] }),
+            mat
+        );
+        pipe.name = 'G4_PipeRun';
+        scene.add(pipe);
+
+        const valve = THREE.Industrial.createValveGroup(
+            { name: 'G4_Valve', kind: 'butterfly', size: 'DN50', layer: 'valves', tag: 'XV-401' },
+            mat
+        );
+        scene.add(valve);
+        THREE.Frames.attach(valve, 'inlet', pipe, 'outlet');
+
+        const gateValve = THREE.Industrial.createValveGroup(
+            { name: 'G4_GateValve', kind: 'gate-handwheel', size: 'DN50', layer: 'valves' },
+            mat
+        );
+        gateValve.position.set(0, 0.8, 0.6);
+        scene.add(gateValve);
+
+        const arrows = THREE.Industrial.flowArrowsAlongRun(
+            pipe,
+            { count: 2, namePrefix: 'G4_FlowArrow', layer: 'annotations' },
+            mat
+        );
+        scene.add(arrows);
+
+        const run = THREE.Interior.createCabinetRunGroup({
+            name: 'G4_CornerRun',
+            fillerWidth: 0.08,
+            scribeLeft: 0.05,
+            scribeRight: 0.05,
+            modules: [
+                { kind: 'corner-l', armWidthX: 0.90 },
+                { kind: 'filler' },
+                { width: 0.60, fronts: [{ type: 'drawer', height: 0.18 }, { type: 'doors', count: 2 }] },
+            ],
+        });
+        run.position.set(0, 0, -1.5);
+        scene.add(run);
+
+        const closetGeom = new THREE.Interior.ClosetSystemGeometry({
+            carcassExterior: 'cabinet_box',
+            carcassInterior: 'cabinet_interior',
+        });
+        const closet = new THREE.Mesh(closetGeom, THREE.Interior.materials(closetGeom, { cabinet_box: 'white-oak', cabinet_interior: 'maple-interior' }));
+        closet.name = 'G4_Closet';
+        closet.position.set(2.8, 0, -1.5);
+        scene.add(closet);
+
+        const pb = new THREE.Mesh(new THREE.Mechanical.PillowBlockGeometry({ bore: 0.025 }), mat);
+        pb.name = 'G4_PillowBlock';
+        pb.position.set(-1.5, 0, 0);
+        scene.add(pb);
+        const bolt = new THREE.Mesh(new THREE.Mechanical.BoltGeometry({ preset: 'M8', length: 0.03 }), mat);
+        bolt.name = 'G4_MountBolt';
+        THREE.Frames.attach(bolt, 'seat', pb, 'bolt0');
+    "#;
+
+    let (_, diags) = three_live_compiler::validate_scene_source(script, "g4_kit_frames_rigs.js");
+    let option_warns: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code == "TL210" || d.code == "TL211" || d.severity == "error")
+        .collect();
+    assert!(
+        option_warns.is_empty(),
+        "G4 script must compile with zero errors/TL210/TL211, got: {:?}",
+        option_warns
+    );
+
+    let glb = transcode_three_to_glb(script).expect("G4 GLB must compile");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("valid glTF JSON");
+    assert!(
+        gltf["extensions"]["KHR_interactivity"].is_object(),
+        "G4 GLB must export KHR_interactivity for valve and cabinet rigs"
+    );
+    let nodes = gltf["nodes"].as_array().expect("nodes array");
+    for expected in [
+        "G4_PipeRun",
+        "G4_Valve",
+        "G4_Valve_Lever",
+        "G4_GateValve",
+        "G4_GateValve_Handwheel",
+        "G4_FlowArrow_0",
+        "G4_FlowArrow_1",
+        "G4_CornerRun",
+        "G4_Closet",
+        "G4_PillowBlock",
+        "G4_MountBolt",
+    ] {
+        assert!(
+            nodes.iter().any(|n| n["name"].as_str() == Some(expected)),
+            "G4 GLB missing expected node {}",
+            expected
+        );
+    }
+    let arrow0 = nodes.iter().find(|n| n["name"].as_str() == Some("G4_FlowArrow_0")).unwrap();
+    assert!(
+        arrow0["extras"]["flowDirection"].is_array(),
+        "G4_FlowArrow_0 must carry flowDirection extras"
+    );
+}
