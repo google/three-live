@@ -14,7 +14,7 @@
 
 //! Execution limits, ceilings, and quotas for 3D Transcoding.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Mutex;
@@ -444,6 +444,148 @@ pub fn with_limits<R>(limits: CompilerLimits, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// JavaScript execution backend for compiling Three.js authoring scripts.
+///
+/// - `Boa` (default): in-process, zero-dependency pure-Rust sandbox suitable for untrusted code
+///   and mobile FFI/JNI builds.
+/// - `Node`: warm persistent local Node.js/V8 worker (`node:vm`, with `--permission` when
+///   supported) for faster trusted local CLI/MCP authoring loops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JsEngineKind {
+    #[default]
+    Boa,
+    Node,
+}
+
+impl JsEngineKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Boa => "boa",
+            Self::Node => "node",
+        }
+    }
+
+    /// Resolves the engine kind from `THREE_LIVE_ENGINE` (defaulting to `Boa`).
+    pub fn from_env() -> Result<Self, String> {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    /// Resolves the engine kind from an arbitrary env-like lookup function.
+    pub fn from_lookup<F>(lookup: F) -> Result<Self, String>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        match lookup("THREE_LIVE_ENGINE").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+            Some(v) => v.parse(),
+            None => Ok(Self::Boa),
+        }
+    }
+}
+
+impl fmt::Display for JsEngineKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for JsEngineKind {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "boa" => Ok(Self::Boa),
+            "node" | "v8" => Ok(Self::Node),
+            other => Err(format!("Invalid JS engine {:?} (expected: boa or node)", other)),
+        }
+    }
+}
+
+static DEFAULT_ENGINE_KIND: Mutex<JsEngineKind> = Mutex::new(JsEngineKind::Boa);
+static DEFAULT_NODE_BIN: Mutex<Option<String>> = Mutex::new(None);
+
+thread_local! {
+    static ACTIVE_ENGINE_KIND: Cell<Option<JsEngineKind>> = const { Cell::new(None) };
+    static ACTIVE_NODE_BIN: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+}
+
+/// Sets the process-wide default [`JsEngineKind`] used outside any [`with_engine_kind`] scope.
+pub fn set_default_engine_kind(kind: JsEngineKind) {
+    if let Ok(mut slot) = DEFAULT_ENGINE_KIND.lock() {
+        *slot = kind;
+    }
+}
+
+/// Returns the process-wide default [`JsEngineKind`].
+pub fn default_engine_kind() -> JsEngineKind {
+    DEFAULT_ENGINE_KIND.lock().map(|g| *g).unwrap_or(JsEngineKind::Boa)
+}
+
+/// Returns the [`JsEngineKind`] active on the current thread (defaulting to `Boa`).
+#[inline]
+pub fn active_engine_kind() -> JsEngineKind {
+    ACTIVE_ENGINE_KIND.with(|c| c.get()).unwrap_or_else(default_engine_kind)
+}
+
+struct EngineKindGuard(Option<JsEngineKind>);
+
+impl Drop for EngineKindGuard {
+    fn drop(&mut self) {
+        ACTIVE_ENGINE_KIND.with(|c| c.set(self.0));
+    }
+}
+
+/// Executes `f` with `kind` active on the current thread, restoring the previous setting on
+/// return or panic.
+pub fn with_engine_kind<R>(kind: JsEngineKind, f: impl FnOnce() -> R) -> R {
+    let prev = ACTIVE_ENGINE_KIND.with(|c| c.replace(Some(kind)));
+    let _guard = EngineKindGuard(prev);
+    f()
+}
+
+/// Sets the process-wide default Node.js executable path used by [`JsEngineKind::Node`].
+pub fn set_default_node_bin(path: Option<String>) {
+    let cleaned = path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Ok(mut slot) = DEFAULT_NODE_BIN.lock() {
+        *slot = cleaned;
+    }
+}
+
+/// Returns the Node.js executable path active on the current thread (`with_node_bin` >
+/// `set_default_node_bin` > `THREE_LIVE_NODE_BIN` > `"node"`).
+pub fn active_node_bin() -> String {
+    if let Some(scoped) = ACTIVE_NODE_BIN.with(|c| c.borrow().clone()) {
+        if let Some(p) = scoped.filter(|s| !s.trim().is_empty()) {
+            return p;
+        }
+    }
+    if let Some(def) = DEFAULT_NODE_BIN.lock().ok().and_then(|g| g.clone()) {
+        return def;
+    }
+    std::env::var("THREE_LIVE_NODE_BIN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "node".to_string())
+}
+
+struct NodeBinGuard(Option<Option<String>>);
+
+impl Drop for NodeBinGuard {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        ACTIVE_NODE_BIN.with(|c| {
+            let _ = c.replace(prev);
+        });
+    }
+}
+
+/// Executes `f` with a scoped Node.js executable override on the current thread.
+pub fn with_node_bin<R>(path: Option<String>, f: impl FnOnce() -> R) -> R {
+    let prev = ACTIVE_NODE_BIN.with(|c| c.replace(Some(path)));
+    let _guard = NodeBinGuard(prev);
+    f()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,5 +676,38 @@ mod tests {
             assert_eq!(active_limits(), CompilerLimits::web());
         });
         assert_eq!(active_limits(), CompilerLimits::strict());
+    }
+
+    #[test]
+    fn engine_kind_parsing_and_scoping() {
+        assert_eq!(active_engine_kind(), JsEngineKind::Boa);
+        assert_eq!("boa".parse::<JsEngineKind>().unwrap(), JsEngineKind::Boa);
+        assert_eq!("node".parse::<JsEngineKind>().unwrap(), JsEngineKind::Node);
+        assert_eq!("V8".parse::<JsEngineKind>().unwrap(), JsEngineKind::Node);
+        assert!("spidermonkey".parse::<JsEngineKind>().is_err());
+
+        assert_eq!(
+            JsEngineKind::from_lookup(|k| (k == "THREE_LIVE_ENGINE").then(|| "node".into()))
+                .unwrap(),
+            JsEngineKind::Node
+        );
+        assert_eq!(JsEngineKind::from_lookup(|_| None).unwrap(), JsEngineKind::Boa);
+
+        with_engine_kind(JsEngineKind::Node, || {
+            assert_eq!(active_engine_kind(), JsEngineKind::Node);
+            let caught = std::panic::catch_unwind(|| {
+                with_engine_kind(JsEngineKind::Boa, || {
+                    assert_eq!(active_engine_kind(), JsEngineKind::Boa);
+                    panic!("boom");
+                });
+            });
+            assert!(caught.is_err());
+            assert_eq!(active_engine_kind(), JsEngineKind::Node);
+        });
+        assert_eq!(active_engine_kind(), JsEngineKind::Boa);
+
+        with_node_bin(Some("/custom/node".to_string()), || {
+            assert_eq!(active_node_bin(), "/custom/node");
+        });
     }
 }

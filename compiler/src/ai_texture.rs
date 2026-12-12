@@ -346,7 +346,7 @@ pub fn default_texture_pack() -> Option<Arc<TexturePack>> {
 }
 
 /// The pack and memo token that apply to the current compile.
-fn active_pack() -> (Option<Arc<TexturePack>>, u64) {
+pub(crate) fn active_pack() -> (Option<Arc<TexturePack>>, u64) {
     match ACTIVE_PACK.with(|p| p.borrow().clone()) {
         Some(scoped) => (scoped, ACTIVE_TOKEN.with(|t| t.get())),
         None => DEFAULT_PACK
@@ -399,7 +399,7 @@ pub fn with_texture_pack<R>(
     (out, lookups)
 }
 
-fn record_lookup(spec: &TextureSpec, key: &str, hit: bool) {
+pub(crate) fn record_lookup(spec: &TextureSpec, key: &str, hit: bool) {
     LOOKUPS.with(|l| {
         let mut l = l.borrow_mut();
         let Some(l) = l.as_mut() else { return };

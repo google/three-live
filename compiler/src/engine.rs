@@ -48,7 +48,7 @@ enum RawExtractionError {
 }
 
 /// True when the evaluated scene has hooks that `__three_live_step_js__` advances over time.
-const TIME_VARYING_PROBE_JS: &str = "(function () {\
+pub(crate) const TIME_VARYING_PROBE_JS: &str = "(function () {\
     var g = globalThis;\
     if (typeof g.animate === 'function' || typeof g.__three_live_raf_cb__ === 'function') return true;\
     var found = false;\
@@ -111,7 +111,7 @@ impl Default for UsdzAoOptions {
 }
 
 impl UsdzAoOptions {
-    fn to_js_literal(self) -> Option<String> {
+    pub(crate) fn to_js_literal(self) -> Option<String> {
         if self.mode == UsdzAoMode::Off {
             return None;
         }
@@ -1784,7 +1784,7 @@ fn read_index(obj: &JsObject, key: &str, context: &mut Context) -> IndexField {
 }
 
 /// Replaces each non-finite component with the corresponding default.
-fn finite_or<const N: usize>(v: [f32; N], default: [f32; N]) -> [f32; N] {
+pub(crate) fn finite_or<const N: usize>(v: [f32; N], default: [f32; N]) -> [f32; N] {
     let mut out = v;
     for i in 0..N {
         if !out[i].is_finite() {
@@ -1797,7 +1797,7 @@ fn finite_or<const N: usize>(v: [f32; N], default: [f32; N]) -> [f32; N] {
 /// Returns a finite unit quaternion: non-finite or zero-length input becomes the
 /// identity, and a non-unit quaternion is normalized (glTF requires unit
 /// rotations).
-fn unit_quaternion(q: [f32; 4]) -> [f32; 4] {
+pub(crate) fn unit_quaternion(q: [f32; 4]) -> [f32; 4] {
     const IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
     if !q.iter().all(|c| c.is_finite()) {
         return IDENTITY;
@@ -1837,9 +1837,9 @@ fn read_xr_fields(obj: &JsObject, context: &mut Context) -> XrFields {
 }
 
 /// Maximum size of a per-mesh canonical XR trait JSON payload.
-const MAX_XR_JSON_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_XR_JSON_BYTES: usize = 16 * 1024;
 /// Maximum size of the compiled scene `KHR_interactivity` JSON payload.
-const MAX_INTERACTIVITY_JSON_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_INTERACTIVITY_JSON_BYTES: usize = 256 * 1024;
 
 /// Reads an optional JSON-string field from a JS object and parses it, ignoring
 /// non-strings, oversized payloads, and malformed JSON.

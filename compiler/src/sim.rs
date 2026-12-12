@@ -262,8 +262,7 @@ pub fn simulate_scenario_from_source(
         let (script, _) = crate::extract_script_from_source(raw_text);
         let sample_times: Vec<f64> =
             sample_ticks.iter().map(|&tk| (tk as f64) * SIM_DT_SEC).collect();
-        match crate::with_three_engine(|engine| engine.execute_time_series(&script, &sample_times))
-        {
+        match crate::execute_three_script_time_series(&script, &sample_times) {
             Ok(graphs) => sample_ticks.iter().copied().zip(graphs).collect(),
             Err(_) => Vec::new(),
         }
@@ -292,7 +291,7 @@ fn compile_sim_scene(source_bytes: &[u8], is_glb: bool) -> Result<SceneGraph, St
     if html_diags.iter().any(|d| d.severity == "error") {
         return Err(html_diags[0].message.clone());
     }
-    crate::with_three_engine(|engine| engine.execute(&script))
+    crate::validate_three_script(&script)
 }
 
 /// A 60 Hz simulation advanced step by step, with actions added as it runs (the agent gym).
@@ -321,7 +320,7 @@ impl SimStepper {
             let raw_text = std::str::from_utf8(source_bytes).unwrap_or("");
             let (src, _) = crate::extract_script_from_source(raw_text);
             if let Ok((mut graphs, time_varying)) =
-                crate::with_three_engine(|engine| engine.execute_time_series_probed(&src, &[0.0]))
+                crate::execute_three_script_time_series_probed(&src, &[0.0])
             {
                 if let Some(g) = graphs.pop() {
                     js_sample.push((0, g));
@@ -361,10 +360,9 @@ impl SimStepper {
         }
         if let Some(script) = self.script.as_deref() {
             let t = to_tick as f64 * SIM_DT_SEC;
-            let sampled =
-                crate::with_three_engine(|engine| engine.execute_time_series(script, &[t]))
-                    .ok()
-                    .and_then(|mut graphs| graphs.pop());
+            let sampled = crate::execute_three_script_time_series(script, &[t])
+                .ok()
+                .and_then(|mut graphs| graphs.pop());
             match sampled {
                 Some(g) => self.js_sample = vec![(to_tick, g)],
                 // A failing `animate` (e.g. a timeout) freezes procedural motion, as in
