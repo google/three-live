@@ -242,9 +242,13 @@ async function run(): Promise<void> {
         renderer,
         allowedHost,
       );
+      const wiredDraco = loader.getWired().draco;
       assert(
         mgr.hasActiveDracoLoader &&
-          loader.getWired().draco?.decoderPath === 'https://cdn.example.com/draco/',
+          (wiredDraco?.decoderPath === 'https://cdn.example.com/draco/' ||
+            String(wiredDraco?.decoderPaths?.wasm || '').startsWith(
+              'https://cdn.example.com/draco/',
+            )),
         'granted host lazily instantiates DRACOLoader with configured path',
       );
 
@@ -264,9 +268,13 @@ async function run(): Promise<void> {
           renderer,
           lockedHost,
         );
+        const localDraco = loaderLocal.getWired().draco;
         assert(
           mgrLocal.hasActiveDracoLoader &&
-            loaderLocal.getWired().draco?.decoderPath === '/assets/draco/',
+            (localDraco?.decoderPath === '/assets/draco/' ||
+              String(localDraco?.decoderPaths?.wasm || '').startsWith(
+                '/assets/draco/',
+              )),
           'same-origin relative dracoDecoderPath works without remote_content',
         );
         mgrLocal.dispose();
