@@ -23,12 +23,15 @@
 /// once it is exceeded. Keep this tight; it bounds the damage a malicious script can do.
 ///
 /// The debug value is deliberately generous because an unoptimized Boa interpreter is
-/// roughly 25x slower than a release build, and CI runners are slower still. It is a
-/// flake guard, not a second opinion on the production budget.
+/// roughly 25x slower than a release build, and CI / Blaze fastbuild runners are slower
+/// still. In release builds, complex domain-kit scenes (`THREE.Interior` bathroom fixtures,
+/// `n2_bathroom_dressing.js`) take ~450-510 ms under thin-LTO `ci-release` on shared CI
+/// runners, so 1,000 ms provides ~2x headroom while still preempting runaway scripts in
+/// <= 1 s (3x tighter than the 3,000 ms Web Worker watchdog).
 #[cfg(debug_assertions)]
-pub const SECURITY_3D_EXECUTION_CEILING_MS: u64 = 2_000;
+pub const SECURITY_3D_EXECUTION_CEILING_MS: u64 = 4_000;
 #[cfg(not(debug_assertions))]
-pub const SECURITY_3D_EXECUTION_CEILING_MS: u64 = 500;
+pub const SECURITY_3D_EXECUTION_CEILING_MS: u64 = 1_000;
 
 /// Maximum wall-clock time permitted for *binary asset packaging and transcoding*, in
 /// milliseconds — `scene.toUSDZ()` and `THREE.glbToUSDZ()`.
@@ -49,7 +52,7 @@ pub const SECURITY_3D_EXECUTION_CEILING_MS: u64 = 500;
 #[cfg(debug_assertions)]
 pub const SECURITY_3D_TRANSCODE_CEILING_MS: u64 = 20_000;
 #[cfg(not(debug_assertions))]
-pub const SECURITY_3D_TRANSCODE_CEILING_MS: u64 = 1_000;
+pub const SECURITY_3D_TRANSCODE_CEILING_MS: u64 = 2_000;
 
 /// Instruction check interval (opcodes executed) before re-checking wall-clock deadline in the interrupt hook.
 pub const SECURITY_3D_INTERRUPT_CHECK_OPCODES: u32 = 10_000;
