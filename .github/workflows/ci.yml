@@ -115,10 +115,10 @@ jobs:
                 JS=true; RUST=true
                 ;;
               # Browser-only viewer, plugins, tests, examples, evals, and xr-live: JS suite only.
-              xr-live/*|examples/*|evals/*|Dockerfile|three-live.d.ts|three-live/tests/*)
+              xr-live/*|examples/*|evals/*|Dockerfile|three-live.d.ts|three-live/tests/*|scripts/test-*-e2e.mjs)
                 JS=true
                 ;;
-              three-live/src/three-live-element.ts|three-live/src/three-live-sandbox.html|three-live/src/three-xr.ts|three-live/src/xr-depth-shader.ts)
+              three-live/src/three-live-element.ts|three-live/src/three-js-view.ts|three-live/src/hotspots.ts|three-live/src/webgl-context-pool.ts|three-live/src/three-live-sandbox.html|three-live/src/three-xr.ts|three-live/src/xr-depth-shader.ts)
                 JS=true
                 ;;
               three-live/src/viewer.ts|three-live/src/full.ts|three-live/src/index.ts|three-live/src/core.ts|three-live/src/studio.ts|three-live/src/edits.ts)
@@ -139,7 +139,7 @@ jobs:
               three-live/src/plugins/edits.ts|three-live/src/plugins/envmap.ts|three-live/src/plugins/hotspots.ts|three-live/src/plugins/interactivity.ts|three-live/src/plugins/keyframes.ts|three-live/src/plugins/layers.ts)
                 JS=true
                 ;;
-              three-live/src/plugins/lighting.ts|three-live/src/plugins/materials.ts|three-live/src/plugins/meshopt.ts|three-live/src/plugins/morph.ts|three-live/src/plugins/postprocessing.ts|three-live/src/plugins/section.ts)
+              three-live/src/plugins/lighting.ts|three-live/src/plugins/materials.ts|three-live/src/plugins/meshopt.ts|three-live/src/plugins/morph.ts|three-live/src/plugins/pathtracer.ts|three-live/src/plugins/postprocessing.ts|three-live/src/plugins/section.ts)
                 JS=true
                 ;;
               three-live/src/plugins/section-caps.ts|three-live/src/plugins/shadow-maps.ts|three-live/src/plugins/shadows.ts|three-live/src/plugins/skinning.ts|three-live/src/plugins/tsl.ts|three-live/src/plugins/variants.ts|three-live/src/plugins/walkthrough.ts|three-live/src/plugins/webxr.ts)
