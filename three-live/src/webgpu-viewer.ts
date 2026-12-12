@@ -33,6 +33,12 @@ import {
 } from './ar-handoff';
 import {parseHotspotVector, updateHotspotsForElement} from './hotspots';
 import {
+  getSharedRegistry,
+  registerPlugin,
+  type HydratedWebGPUTslMaterial,
+  type ThreeLivePlugin,
+} from './plugin';
+import {
   getWebRendererFactory,
   registerWebRendererFactory,
   type WebRendererFactory,
@@ -41,7 +47,15 @@ import {glbToUSDZ} from './three-convert';
 import {ThreeJsView} from './three-js-view';
 import {ThreeLiveElement} from './three-live-element';
 import {createWebGPURendererBackend} from './three-renderer-backend-webgpu';
+import {
+  packUniformVec4,
+  TSL_EXTRAS_KEY,
+  validateTslGraph,
+  type ValidatedTslGraph,
+} from './tsl/ir';
+import {hydrateTslGraphToWebGPUMaterial} from './tsl/webgpu-nodes';
 import {activateViewerAR, createGLBUSDZBlob} from './viewer-ar';
+import {createWebGPUNodeShaderProvider} from './webgpu-tsl-materials';
 
 export const createWebGPUThreeJsRenderer: WebRendererFactory = (
   container: HTMLElement,
@@ -54,12 +68,147 @@ export const createWebGPUThreeJsRenderer: WebRendererFactory = (
     backendFactory: createWebGPURendererBackend,
   });
 
+interface StandaloneWebGPUTslState {
+  materials: Array<{
+    matName: string;
+    graph: ValidatedTslGraph;
+    handle: HydratedWebGPUTslMaterial;
+  }>;
+  hasAnimated: boolean;
+  elapsedSec: number;
+}
+
+const standaloneWebGPUTslStates = new WeakMap<object, StandaloneWebGPUTslState>();
+
 /**
- * Registers `createWebGPUThreeJsRenderer` on the shared cross-bundle registry
- * for `<three-live renderer="webgpu">` (and fills default viewer/AR slots when
- * loaded standalone without `three-live-viewer.min.js` / `three-live.min.js`).
+ * Viewer-side fallback plugin so standalone `three-live-webgpu.min.js` pages
+ * (without `three-live-tsl.min.js`) still hydrate `extras.tsl` materials in
+ * pre-compiled `.glb` files directly onto `MeshStandardNodeMaterial`s.
+ * Yields automatically whenever `tslPlugin` already patched the material.
+ */
+const webgpuTslViewerPlugin: ThreeLivePlugin & {
+  setUniform?: (
+    viewer: unknown,
+    materialName: string,
+    uniformName: string,
+    value: unknown,
+  ) => boolean;
+} = {
+  name: 'tsl-webgpu-viewer',
+  // tslint:disable-next-line:no-any
+  onLoadModel(viewer: any): void {
+    if (!viewer || !viewer.isWebGPURenderer) return;
+    const state: StandaloneWebGPUTslState = {
+      materials: [],
+      hasAnimated: false,
+      elapsedSec: 0,
+    };
+    const replaced = new Map<unknown, unknown>();
+    // tslint:disable-next-line:no-any
+    const visit = (mat: any): any => {
+      if (!mat || typeof mat !== 'object') return mat;
+      if (replaced.has(mat)) return replaced.get(mat);
+      const rawTsl = mat.userData?.[TSL_EXTRAS_KEY];
+      if (!rawTsl || mat.userData?.__tlTslPatched) {
+        replaced.set(mat, mat);
+        return mat;
+      }
+      const validated = validateTslGraph(rawTsl);
+      if (!validated.ok) {
+        replaced.set(mat, mat);
+        return mat;
+      }
+      const hydrated = hydrateTslGraphToWebGPUMaterial(mat, validated.graph, 0);
+      if (!hydrated) {
+        replaced.set(mat, mat);
+        return mat;
+      }
+      mat.userData.__tlTslPatched = true;
+      state.materials.push({
+        matName: typeof mat.name === 'string' ? mat.name : '',
+        graph: validated.graph,
+        handle: hydrated,
+      });
+      if (validated.graph.usesTime) state.hasAnimated = true;
+      replaced.set(mat, hydrated.material);
+      return hydrated.material;
+    };
+    const meshes = Array.isArray(viewer.meshes) ? viewer.meshes : [];
+    for (const entry of meshes) {
+      const obj = entry?.object3d;
+      if (!obj || !obj.material) continue;
+      if (Array.isArray(obj.material)) {
+        for (let i = 0; i < obj.material.length; i++) {
+          obj.material[i] = visit(obj.material[i]);
+        }
+      } else {
+        const next = visit(obj.material);
+        if (next !== obj.material) obj.material = next;
+      }
+    }
+    if (state.materials.length > 0) {
+      standaloneWebGPUTslStates.set(viewer, state);
+      viewer.requestRender?.();
+    } else {
+      standaloneWebGPUTslStates.delete(viewer);
+    }
+  },
+  // tslint:disable-next-line:no-any
+  onUpdate(viewer: any, dt: number): void {
+    const state = viewer ? standaloneWebGPUTslStates.get(viewer) : undefined;
+    if (!state || !state.hasAnimated) return;
+    const step = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.1) : 0;
+    state.elapsedSec += step;
+    for (const m of state.materials) {
+      m.handle.setTime(state.elapsedSec);
+    }
+    viewer.requestRender?.();
+  },
+  // tslint:disable-next-line:no-any
+  onClearScene(viewer: any): void {
+    if (viewer) standaloneWebGPUTslStates.delete(viewer);
+  },
+  // tslint:disable-next-line:no-any
+  setUniform(viewer: any, materialName: string, uniformName: string, value: unknown): boolean {
+    const state = viewer ? standaloneWebGPUTslStates.get(viewer) : undefined;
+    if (!state) return false;
+    let updated = false;
+    for (const m of state.materials) {
+      if (materialName && materialName !== '*' && m.matName !== materialName) {
+        continue;
+      }
+      const u = m.graph.uniformSlotByName.get(uniformName);
+      if (!u) continue;
+      const packed = packUniformVec4(u.type, value as number | readonly number[]);
+      m.handle.setUniform(u.slot, packed);
+      updated = true;
+    }
+    if (updated) viewer.requestRender?.();
+    return updated;
+  },
+};
+
+let webgpuTslPluginRegistered = false;
+
+/**
+ * Registers `createWebGPUThreeJsRenderer`, native `three/tsl` `NodeMaterial`
+ * shader providers (contact shadows, silhouette outlines, transparent-safe
+ * bloom), and the native `extras.tsl` -> `MeshStandardNodeMaterial` hydrator on
+ * the shared cross-bundle registry.
  */
 export function registerWebGPURenderer(): void {
+  const reg = getSharedRegistry();
+  if (!reg.webgpuNodeShaderProvider) {
+    reg.webgpuNodeShaderProvider = createWebGPUNodeShaderProvider();
+  }
+  if (!reg.tslWebGPUHydrator) {
+    reg.tslWebGPUHydrator = hydrateTslGraphToWebGPUMaterial;
+  }
+  if (!webgpuTslPluginRegistered) {
+    webgpuTslPluginRegistered = true;
+    registerPlugin(webgpuTslViewerPlugin);
+  }
+
   // Always register as the `'webgpu'` backend on the shared registry so
   // `<three-live renderer="webgpu">` uses WebGPURenderer even when loaded after
   // `three-live.min.js` or `three-live-viewer.min.js`.
@@ -117,6 +266,8 @@ export {
   ThreeJsView,
   ThreeJsView as ThreeView,
   createWebGPURendererBackend,
+  createWebGPUNodeShaderProvider,
+  hydrateTslGraphToWebGPUMaterial,
   activateViewerAR,
   createGLBUSDZBlob,
   createGLBUSDZBlob as createUSDZBlob,

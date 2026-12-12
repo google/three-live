@@ -1,0 +1,391 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * @fileoverview Native `three/tsl` `NodeMaterial` implementations for
+ * `StudioContactShadow` and `ThreePostProcessingController` (silhouette outline
+ * + transparent-safe Dual-Kawase bloom) when running on `WebGPURenderer`.
+ *
+ * Strictly imported ONLY by `webgpu-viewer.ts` (`three-live-webgpu.min.js`) and
+ * `three_webgpu_*_test.ts` so `three-live-viewer.min.js` and Google3 `r161`
+ * builds pay zero bytes for `three/tsl`.
+ */
+
+// @ts-ignore Provided via `three-webgpu.ts` in `three-live-webgpu` builds.
+import {
+  AddEquation,
+  BackSide,
+  CustomBlending,
+  DoubleSide,
+  FrontSide,
+  LessEqualDepth,
+  MeshBasicNodeMaterial,
+  NoBlending,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
+  Texture,
+  Vector2,
+  Vector4,
+} from 'three';
+// @ts-ignore Provided via `three/tsl` alias in `three-live-webgpu` builds.
+import * as TSL from 'three/tsl';
+import type {
+  WebGPUBloomMaterials,
+  WebGPUContactShadowMaterials,
+  WebGPUNodeShaderProvider,
+  WebGPUOutlineMaterialHandle,
+} from './plugin';
+
+// ---------------------------------------------------------------------------
+// 1. Baked Studio Contact Shadows (TSL NodeMaterials)
+// ---------------------------------------------------------------------------
+
+function makeBlurMaterial(sourceTex: Texture): {
+  // tslint:disable-next-line:no-any NodeMaterial from three/webgpu
+  mat: any;
+  // tslint:disable-next-line:no-any TSL uniform node
+  dirUniform: any;
+} {
+  const dirUniform = TSL.uniform(new Vector2(1 / 256, 0));
+  const vUv = TSL.uv();
+  const s0 = TSL.texture(sourceTex, vUv).mul(0.227027027);
+  const o1 = dirUniform.mul(1.3846153846);
+  const o2 = dirUniform.mul(3.2307692308);
+  const sum = s0
+    .add(TSL.texture(sourceTex, vUv.add(o1)).mul(0.3162162162))
+    .add(TSL.texture(sourceTex, vUv.sub(o1)).mul(0.3162162162))
+    .add(TSL.texture(sourceTex, vUv.add(o2)).mul(0.0702702703))
+    .add(TSL.texture(sourceTex, vUv.sub(o2)).mul(0.0702702703));
+
+  const mat = new MeshBasicNodeMaterial();
+  mat.fragmentNode = sum;
+  mat.depthTest = false;
+  mat.depthWrite = false;
+  mat.blending = NoBlending;
+  mat.toneMapped = false;
+  return {mat, dirUniform};
+}
+
+function createContactShadowMaterials(
+  rtATexture: unknown,
+  rtBTexture: unknown,
+  initialOpacity: number,
+): WebGPUContactShadowMaterials {
+  // Orthographic height-attenuated depth override material.
+  // `viewZToOrthographicDepth` maps `-near -> 0.0` (floor) and `-far -> 1.0`
+  // consistently across both WebGPU ([0, 1] NDC) and WebGLBackend ([-1, 1] NDC).
+  const orthoDepth = TSL.viewZToOrthographicDepth(
+    TSL.positionView.z,
+    TSL.cameraNear,
+    TSL.cameraFar,
+  );
+  const contact = TSL.clamp(TSL.float(1.0).sub(orthoDepth), 0.0, 1.0);
+  const depthAlpha = TSL.pow(contact, 1.35);
+  const depthMat = new MeshBasicNodeMaterial();
+  depthMat.fragmentNode = TSL.vec4(0.0, 0.0, 0.0, depthAlpha);
+  depthMat.side = DoubleSide;
+  depthMat.depthTest = true;
+  depthMat.depthWrite = true;
+  depthMat.toneMapped = false;
+
+  // Dedicated per-pass blur materials (2 passes x H/V) so each render pass owns
+  // its own uniform buffer and fixed TextureNode binding without aliasing.
+  const blurH0 = makeBlurMaterial(rtATexture as Texture);
+  const blurV0 = makeBlurMaterial(rtBTexture as Texture);
+  const blurH1 = makeBlurMaterial(rtATexture as Texture);
+  const blurV1 = makeBlurMaterial(rtBTexture as Texture);
+
+  // Shadow catcher plane with smooth radial edge fade.
+  const opacityUniform = TSL.uniform(initialOpacity);
+  const vUv = TSL.uv();
+  const sampleUv = TSL.vec2(vUv.x, TSL.float(1.0).sub(vUv.y));
+  const shadowAlpha = TSL.texture(rtATexture as Texture, sampleUv).a;
+  const edge = TSL.abs(vUv.sub(0.5));
+  const fade = TSL.float(1.0).sub(
+    TSL.smoothstep(0.36, 0.495, TSL.max(edge.x, edge.y)),
+  );
+  const outAlpha = TSL.clamp(
+    shadowAlpha.mul(fade).mul(opacityUniform),
+    0.0,
+    0.92,
+  );
+  const catcherMat = new MeshBasicNodeMaterial();
+  catcherMat.colorNode = TSL.vec3(0.0, 0.0, 0.0);
+  catcherMat.opacityNode = outAlpha;
+  catcherMat.transparent = true;
+  catcherMat.alphaTest = 0.002;
+  catcherMat.depthTest = true;
+  catcherMat.depthWrite = false;
+  catcherMat.side = FrontSide;
+  catcherMat.toneMapped = false;
+
+  return {
+    depthMat,
+    blurMatsH: [blurH0.mat, blurH1.mat],
+    blurMatsV: [blurV0.mat, blurV1.mat],
+    catcherMat,
+    setBlurStep(passIndex: number, step: number) {
+      const h = passIndex === 0 ? blurH0 : blurH1;
+      const v = passIndex === 0 ? blurV0 : blurV1;
+      (h.dirUniform.value as Vector2).set(step, 0);
+      (v.dirUniform.value as Vector2).set(0, step);
+    },
+    setCatcherOpacity(opacity: number) {
+      opacityUniform.value = opacity;
+    },
+    dispose() {
+      depthMat.dispose();
+      blurH0.mat.dispose();
+      blurV0.mat.dispose();
+      blurH1.mat.dispose();
+      blurV1.mat.dispose();
+      catcherMat.dispose();
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Inverted-Hull Silhouette Selection & Trait Outlines (TSL NodeMaterial)
+// ---------------------------------------------------------------------------
+
+function createOutlineMaterial(
+  vpW: number,
+  vpH: number,
+  thickness: number,
+): WebGPUOutlineMaterialHandle {
+  const viewportUniform = TSL.uniform(new Vector2(vpW, vpH));
+  const thicknessUniform = TSL.uniform(thickness);
+  const colorUniform = TSL.uniform(new Vector4(0.22, 0.74, 0.97, 1.0));
+
+  // Blend geometric normal with radial position vector so sharp-cornered meshes
+  // stay watertight when extruded along screen-space normals.
+  const vertexNode = TSL.Fn(() => {
+    const nLen = TSL.length(TSL.normalLocal);
+    const nPart = TSL.select(
+      nLen.greaterThan(1e-5),
+      TSL.normalLocal.div(TSL.max(nLen, 1e-5)),
+      TSL.vec3(0.0, 0.0, 0.0),
+    );
+    const pLen = TSL.length(TSL.positionLocal);
+    const pPart = TSL.select(
+      pLen.greaterThan(1e-5),
+      TSL.positionLocal.div(TSL.max(pLen, 1e-5)).mul(0.65),
+      TSL.vec3(0.0, 0.0, 0.0),
+    );
+    const rawN = nPart.add(pPart);
+    const rLen = TSL.length(rawN);
+    const localN = TSL.select(
+      rLen.greaterThan(1e-5),
+      rawN.div(TSL.max(rLen, 1e-5)),
+      TSL.vec3(0.0, 1.0, 0.0),
+    );
+
+    const viewPos = TSL.modelViewMatrix.mul(TSL.vec4(TSL.positionLocal, 1.0));
+    const clipPos = TSL.cameraProjectionMatrix.mul(viewPos);
+    const viewN = TSL.modelViewMatrix.mul(TSL.vec4(localN, 0.0)).xyz;
+    const vnLen = TSL.length(viewN);
+    const unitViewN = TSL.select(
+      vnLen.greaterThan(1e-5),
+      viewN.div(TSL.max(vnLen, 1e-5)),
+      TSL.vec3(0.0, 1.0, 0.0),
+    );
+    const clipN = TSL.cameraProjectionMatrix.mul(TSL.vec4(unitViewN, 0.0)).xy;
+    const cnLen = TSL.length(clipN);
+    const dir = TSL.select(
+      cnLen.greaterThan(1e-5),
+      clipN.div(TSL.max(cnLen, 1e-5)),
+      TSL.vec2(0.0, 0.0),
+    );
+    const pxOffset = dir
+      .mul(thicknessUniform.mul(2.0).div(TSL.max(viewportUniform, TSL.vec2(1.0, 1.0))))
+      .mul(clipPos.w);
+    return TSL.vec4(
+      clipPos.xy.add(pxOffset),
+      clipPos.z.add(clipPos.w.mul(1e-4)),
+      clipPos.w,
+    );
+  })();
+
+  const mat = new MeshBasicNodeMaterial();
+  mat.vertexNode = vertexNode;
+  mat.fragmentNode = colorUniform;
+  mat.side = BackSide;
+  mat.depthTest = true;
+  mat.depthWrite = false;
+  mat.depthFunc = LessEqualDepth;
+  mat.transparent = false;
+  mat.toneMapped = false;
+
+  return {
+    material: mat,
+    setParams(w, h, thick, r, g, b) {
+      (viewportUniform.value as Vector2).set(w, h);
+      thicknessUniform.value = thick;
+      (colorUniform.value as Vector4).set(r, g, b, 1.0);
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Transparent-Safe Dual-Kawase 3-Mip Bloom (TSL NodeMaterials)
+// ---------------------------------------------------------------------------
+
+function makeKawaseDownMaterial(
+  sourceTex: Texture,
+  initTx: number,
+  initTy: number,
+  initThreshold: number,
+): {
+  // tslint:disable-next-line:no-any
+  mat: any;
+  // tslint:disable-next-line:no-any
+  texelUniform: any;
+  // tslint:disable-next-line:no-any
+  thresholdUniform: any;
+} {
+  const texelUniform = TSL.uniform(new Vector2(initTx, initTy));
+  const thresholdUniform = TSL.uniform(initThreshold);
+
+  // tslint:disable-next-line:no-any
+  const prefilter = (c: any) => {
+    const br = TSL.max(c.r, TSL.max(c.g, c.b));
+    const knee = TSL.max(thresholdUniform.mul(0.5), 1e-4);
+    const soft0 = TSL.clamp(br.sub(thresholdUniform).add(knee), 0.0, knee.mul(2.0));
+    const soft = soft0.mul(soft0).div(knee.mul(4.0).add(1e-4));
+    const contrib = TSL.max(soft, br.sub(thresholdUniform)).div(TSL.max(br, 1e-4));
+    return c.mul(TSL.clamp(contrib, 0.0, 1.0));
+  };
+
+  const vUv = TSL.uv();
+  const h = texelUniform.mul(0.5);
+  const c = prefilter(TSL.texture(sourceTex, vUv).rgb)
+    .mul(0.5)
+    .add(
+      prefilter(TSL.texture(sourceTex, vUv.add(TSL.vec2(h.x.negate(), h.y.negate()))).rgb).mul(
+        0.125,
+      ),
+    )
+    .add(
+      prefilter(TSL.texture(sourceTex, vUv.add(TSL.vec2(h.x, h.y.negate()))).rgb).mul(0.125),
+    )
+    .add(
+      prefilter(TSL.texture(sourceTex, vUv.add(TSL.vec2(h.x.negate(), h.y))).rgb).mul(0.125),
+    )
+    .add(prefilter(TSL.texture(sourceTex, vUv.add(TSL.vec2(h.x, h.y))).rgb).mul(0.125));
+
+  const mat = new MeshBasicNodeMaterial();
+  mat.fragmentNode = TSL.vec4(c, 1.0);
+  mat.depthTest = false;
+  mat.depthWrite = false;
+  mat.blending = NoBlending;
+  mat.toneMapped = false;
+  return {mat, texelUniform, thresholdUniform};
+}
+
+function makeKawaseUpMaterial(
+  bloomTex: Texture,
+  initTx: number,
+  initTy: number,
+): {
+  // tslint:disable-next-line:no-any
+  mat: any;
+  // tslint:disable-next-line:no-any
+  texelUniform: any;
+  // tslint:disable-next-line:no-any
+  radiusUniform: any;
+  // tslint:disable-next-line:no-any
+  strengthUniform: any;
+} {
+  const texelUniform = TSL.uniform(new Vector2(initTx, initTy));
+  const radiusUniform = TSL.uniform(0.5);
+  const strengthUniform = TSL.uniform(0.35);
+
+  const vUv = TSL.uv();
+  const d = texelUniform.mul(TSL.max(0.25, radiusUniform.mul(2.5)));
+  const sum = TSL.texture(bloomTex, vUv.add(TSL.vec2(d.x.mul(-2.0), 0.0))).rgb
+    .add(TSL.texture(bloomTex, vUv.add(TSL.vec2(d.x.negate(), d.y))).rgb.mul(2.0))
+    .add(TSL.texture(bloomTex, vUv.add(TSL.vec2(0.0, d.y.mul(2.0)))).rgb)
+    .add(TSL.texture(bloomTex, vUv.add(TSL.vec2(d.x, d.y))).rgb.mul(2.0))
+    .add(TSL.texture(bloomTex, vUv.add(TSL.vec2(d.x.mul(2.0), 0.0))).rgb)
+    .add(TSL.texture(bloomTex, vUv.add(TSL.vec2(d.x, d.y.negate()))).rgb.mul(2.0))
+    .add(TSL.texture(bloomTex, vUv.add(TSL.vec2(0.0, d.y.mul(-2.0)))).rgb)
+    .add(TSL.texture(bloomTex, vUv.add(TSL.vec2(d.x.negate(), d.y.negate()))).rgb.mul(2.0));
+
+  const bloom = sum.div(12.0).mul(strengthUniform);
+  const alpha = TSL.clamp(TSL.min(bloom.r, TSL.min(bloom.g, bloom.b)), 0.0, 1.0);
+
+  const mat = new MeshBasicNodeMaterial();
+  mat.fragmentNode = TSL.vec4(bloom, alpha);
+  mat.depthTest = false;
+  mat.depthWrite = false;
+  mat.transparent = true;
+  mat.blending = CustomBlending;
+  mat.blendEquation = AddEquation;
+  mat.blendSrc = OneFactor;
+  mat.blendDst = OneFactor;
+  mat.blendEquationAlpha = AddEquation;
+  mat.blendSrcAlpha = OneFactor;
+  mat.blendDstAlpha = OneMinusSrcAlphaFactor;
+  mat.toneMapped = false;
+  return {mat, texelUniform, radiusUniform, strengthUniform};
+}
+
+function createBloomMaterials(
+  sceneTex: unknown,
+  mipTextures: readonly unknown[],
+  width: number,
+  height: number,
+): WebGPUBloomMaterials {
+  const downSources = [sceneTex as Texture, mipTextures[0] as Texture, mipTextures[1] as Texture];
+  const downs = downSources.map((tex, i) =>
+    makeKawaseDownMaterial(tex, 1 / Math.max(1, width >> i), 1 / Math.max(1, height >> i), i === 0 ? 0.8 : 0.0),
+  );
+  // Up passes: pass 0 = mip2 -> mip1, pass 1 = mip1 -> mip0, pass 2 = mip0 -> screen
+  const upSources = [
+    mipTextures[2] as Texture,
+    mipTextures[1] as Texture,
+    mipTextures[0] as Texture,
+  ];
+  const ups = upSources.map((tex) => makeKawaseUpMaterial(tex, 1 / width, 1 / height));
+
+  return {
+    downMats: downs.map((d) => d.mat),
+    upMats: ups.map((u) => u.mat),
+    setDownParams(mipIndex, tx, ty, threshold) {
+      const d = downs[mipIndex];
+      if (!d) return;
+      (d.texelUniform.value as Vector2).set(tx, ty);
+      d.thresholdUniform.value = threshold;
+    },
+    setUpParams(passIndex, tx, ty, radius, strength) {
+      const u = ups[passIndex];
+      if (!u) return;
+      (u.texelUniform.value as Vector2).set(tx, ty);
+      u.radiusUniform.value = radius;
+      u.strengthUniform.value = strength;
+    },
+    dispose() {
+      for (const d of downs) d.mat.dispose();
+      for (const u of ups) u.mat.dispose();
+    },
+  };
+}
+
+export function createWebGPUNodeShaderProvider(): WebGPUNodeShaderProvider {
+  return {
+    createContactShadowMaterials,
+    createOutlineMaterial,
+    createBloomMaterials,
+  };
+}

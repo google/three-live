@@ -70,6 +70,12 @@ const THREE = {
   WebGLRenderTarget: _T_WebGLRenderTarget,
 };
 
+import {
+  getSharedRegistry,
+  type WebGPUContactShadowMaterials,
+  type WebGPUNodeShaderProvider,
+} from './plugin';
+
 const SHADOW_RT_SIZE = 256;
 
 const VS_DEPTH = /* glsl */ `
@@ -213,7 +219,7 @@ export class StudioContactShadow {
 
   private rtA: THREE.WebGLRenderTarget | null = null;
   private rtB: THREE.WebGLRenderTarget | null = null;
-  private depthMat: THREE.ShaderMaterial | null = null;
+  private depthMat: THREE.Material | null = null;
   private blurMat: THREE.ShaderMaterial | null = null;
   private blurScene: THREE.Scene | null = null;
   private blurCamera: THREE.OrthographicCamera | null = null;
@@ -221,8 +227,10 @@ export class StudioContactShadow {
   private blurMesh: THREE.Mesh | null = null;
 
   private catcherGeo: THREE.PlaneGeometry | null = null;
-  private catcherMat: THREE.ShaderMaterial | null = null;
+  private catcherMat: THREE.Material | null = null;
   private catcherMesh: THREE.Mesh | null = null;
+  private webgpuMats: WebGPUContactShadowMaterials | null = null;
+  private allocatedForWebGPU = false;
 
   constructor() {
     this.shadowAnchor.matrixAutoUpdate = false;
@@ -248,8 +256,10 @@ export class StudioContactShadow {
     const enabledChanged = (nextI > 0) !== (this.intensity > 0);
     this.intensity = nextI;
     this.softness = nextS;
-    if (this.catcherMat) {
-      this.catcherMat.uniforms['uOpacity'].value = Math.min(0.9, this.intensity * 0.52);
+    if (this.webgpuMats) {
+      this.webgpuMats.setCatcherOpacity(Math.min(0.9, this.intensity * 0.52));
+    } else if (this.catcherMat && (this.catcherMat as THREE.ShaderMaterial).uniforms) {
+      (this.catcherMat as THREE.ShaderMaterial).uniforms['uOpacity'].value = Math.min(0.9, this.intensity * 0.52);
     }
     if (softnessChanged || enabledChanged) {
       this.dirty = true;
@@ -288,12 +298,26 @@ export class StudioContactShadow {
       return false;
     }
 
-    this.ensureResources();
+    const isWebGPU = Boolean(
+      (renderer as {isWebGPURenderer?: boolean}).isWebGPURenderer,
+    );
+    const webgpuProvider: WebGPUNodeShaderProvider | undefined = isWebGPU
+      ? getSharedRegistry().webgpuNodeShaderProvider
+      : undefined;
+    if (isWebGPU && !webgpuProvider) {
+      return false;
+    }
+
+    if (this.rtA && this.allocatedForWebGPU !== isWebGPU) {
+      this.dispose();
+    }
+
+    this.ensureResources(webgpuProvider);
     if (
       !this.rtA ||
       !this.rtB ||
       !this.depthMat ||
-      !this.blurMat ||
+      (!this.blurMat && !this.webgpuMats) ||
       !this.blurScene ||
       !this.blurCamera ||
       !this.catcherMesh ||
@@ -309,7 +333,11 @@ export class StudioContactShadow {
     this.catcherMesh.position.set(layout.centerX, layout.floorY, layout.centerZ);
     this.catcherMesh.scale.set(layout.halfWidth * 2, layout.halfDepth * 2, 1);
     this.shadowAnchor.updateMatrixWorld(true);
-    this.catcherMat.uniforms['uOpacity'].value = layout.opacity;
+    if (this.webgpuMats) {
+      this.webgpuMats.setCatcherOpacity(layout.opacity);
+    } else {
+      (this.catcherMat as THREE.ShaderMaterial).uniforms['uOpacity'].value = layout.opacity;
+    }
 
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const shouldBake =
@@ -337,10 +365,19 @@ export class StudioContactShadow {
     this.rtA = null;
     this.rtB?.dispose();
     this.rtB = null;
-    this.depthMat?.dispose();
-    this.depthMat = null;
-    this.blurMat?.dispose();
-    this.blurMat = null;
+    if (this.webgpuMats) {
+      this.webgpuMats.dispose();
+      this.webgpuMats = null;
+      this.depthMat = null;
+      this.catcherMat = null;
+    } else {
+      this.depthMat?.dispose();
+      this.depthMat = null;
+      this.blurMat?.dispose();
+      this.blurMat = null;
+      this.catcherMat?.dispose();
+      this.catcherMat = null;
+    }
     this.blurGeo?.dispose();
     this.blurGeo = null;
     this.blurMesh = null;
@@ -352,13 +389,13 @@ export class StudioContactShadow {
     }
     this.catcherGeo?.dispose();
     this.catcherGeo = null;
-    this.catcherMat?.dispose();
-    this.catcherMat = null;
+    this.allocatedForWebGPU = false;
     this.dirty = true;
   }
 
-  private ensureResources(): void {
+  private ensureResources(webgpuProvider?: WebGPUNodeShaderProvider): void {
     if (this.rtA) return;
+    this.allocatedForWebGPU = Boolean(webgpuProvider);
 
     const rtOpts: THREE.RenderTargetOptions = {
       minFilter: THREE.LinearFilter,
@@ -376,45 +413,63 @@ export class StudioContactShadow {
     });
     this.rtB.texture.colorSpace = THREE.NoColorSpace;
 
-    this.depthMat = new THREE.ShaderMaterial({
-      vertexShader: VS_DEPTH,
-      fragmentShader: FS_DEPTH,
-      side: THREE.DoubleSide,
-      depthTest: true,
-      depthWrite: true,
-    });
-
     this.blurScene = new THREE.Scene();
     this.blurCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     this.blurGeo = new THREE.PlaneGeometry(2, 2);
-    this.blurMat = new THREE.ShaderMaterial({
-      vertexShader: VS_QUAD,
-      fragmentShader: FS_BLUR,
-      uniforms: {
-        uTex: {value: null},
-        uDir: {value: new THREE.Vector2(1 / SHADOW_RT_SIZE, 0)},
-      },
-      depthTest: false,
-      depthWrite: false,
-      blending: THREE.NoBlending,
-    });
-    this.blurMesh = new THREE.Mesh(this.blurGeo, this.blurMat);
+    this.catcherGeo = new THREE.PlaneGeometry(1, 1);
+
+    if (webgpuProvider) {
+      const mats = webgpuProvider.createContactShadowMaterials(
+        this.rtA.texture,
+        this.rtB.texture,
+        Math.min(0.9, this.intensity * 0.52),
+      );
+      this.webgpuMats = mats;
+      this.depthMat = mats.depthMat as THREE.Material;
+      this.catcherMat = mats.catcherMat as THREE.Material;
+      this.blurMesh = new THREE.Mesh(
+        this.blurGeo,
+        mats.blurMatsH[0] as THREE.Material,
+      );
+    } else {
+      this.depthMat = new THREE.ShaderMaterial({
+        vertexShader: VS_DEPTH,
+        fragmentShader: FS_DEPTH,
+        side: THREE.DoubleSide,
+        depthTest: true,
+        depthWrite: true,
+      });
+
+      this.blurMat = new THREE.ShaderMaterial({
+        vertexShader: VS_QUAD,
+        fragmentShader: FS_BLUR,
+        uniforms: {
+          uTex: {value: null},
+          uDir: {value: new THREE.Vector2(1 / SHADOW_RT_SIZE, 0)},
+        },
+        depthTest: false,
+        depthWrite: false,
+        blending: THREE.NoBlending,
+      });
+      this.blurMesh = new THREE.Mesh(this.blurGeo, this.blurMat);
+
+      this.catcherMat = new THREE.ShaderMaterial({
+        vertexShader: VS_CATCHER,
+        fragmentShader: FS_CATCHER,
+        uniforms: {
+          uShadowTex: {value: this.rtA.texture},
+          uOpacity: {value: Math.min(0.9, this.intensity * 0.52)},
+        },
+        transparent: true,
+        depthTest: true,
+        depthWrite: false,
+        side: THREE.FrontSide,
+      });
+    }
+
     this.blurMesh.frustumCulled = false;
     this.blurScene.add(this.blurMesh);
 
-    this.catcherGeo = new THREE.PlaneGeometry(1, 1);
-    this.catcherMat = new THREE.ShaderMaterial({
-      vertexShader: VS_CATCHER,
-      fragmentShader: FS_CATCHER,
-      uniforms: {
-        uShadowTex: {value: this.rtA.texture},
-        uOpacity: {value: Math.min(0.9, this.intensity * 0.52)},
-      },
-      transparent: true,
-      depthTest: true,
-      depthWrite: false,
-      side: THREE.FrontSide,
-    });
     this.catcherMesh = new THREE.Mesh(this.catcherGeo, this.catcherMat);
     this.catcherMesh.rotation.x = -Math.PI / 2;
     this.catcherMesh.frustumCulled = false;
@@ -427,7 +482,15 @@ export class StudioContactShadow {
     modelRoot: THREE.Object3D,
     layout: ReturnType<typeof computeContactShadowLayout>,
   ): void {
-    if (!this.rtA || !this.rtB || !this.depthMat || !this.blurMat || !this.blurScene || !this.blurCamera) {
+    if (
+      !this.rtA ||
+      !this.rtB ||
+      !this.depthMat ||
+      (!this.blurMat && !this.webgpuMats) ||
+      !this.blurMesh ||
+      !this.blurScene ||
+      !this.blurCamera
+    ) {
       return;
     }
 
@@ -498,17 +561,30 @@ export class StudioContactShadow {
       const passes = this.softness > 0.35 ? 2 : 1;
       for (let p = 0; p < passes; p++) {
         const s = step * (p === 0 ? 1.0 : 0.65);
-        // Horizontal: rtA -> rtB
-        this.blurMat.uniforms['uTex'].value = this.rtA.texture;
-        (this.blurMat.uniforms['uDir'].value as THREE.Vector2).set(s, 0);
-        renderer.setRenderTarget(this.rtB);
-        renderer.render(this.blurScene, this.blurCamera);
+        if (this.webgpuMats) {
+          this.webgpuMats.setBlurStep(p, s);
+          // Horizontal: rtA -> rtB
+          this.blurMesh.material = this.webgpuMats.blurMatsH[p] as THREE.Material;
+          renderer.setRenderTarget(this.rtB);
+          renderer.render(this.blurScene, this.blurCamera);
 
-        // Vertical: rtB -> rtA
-        this.blurMat.uniforms['uTex'].value = this.rtB.texture;
-        (this.blurMat.uniforms['uDir'].value as THREE.Vector2).set(0, s);
-        renderer.setRenderTarget(this.rtA);
-        renderer.render(this.blurScene, this.blurCamera);
+          // Vertical: rtB -> rtA
+          this.blurMesh.material = this.webgpuMats.blurMatsV[p] as THREE.Material;
+          renderer.setRenderTarget(this.rtA);
+          renderer.render(this.blurScene, this.blurCamera);
+        } else if (this.blurMat) {
+          // Horizontal: rtA -> rtB
+          this.blurMat.uniforms['uTex'].value = this.rtA.texture;
+          (this.blurMat.uniforms['uDir'].value as THREE.Vector2).set(s, 0);
+          renderer.setRenderTarget(this.rtB);
+          renderer.render(this.blurScene, this.blurCamera);
+
+          // Vertical: rtB -> rtA
+          this.blurMat.uniforms['uTex'].value = this.rtB.texture;
+          (this.blurMat.uniforms['uDir'].value as THREE.Vector2).set(0, s);
+          renderer.setRenderTarget(this.rtA);
+          renderer.render(this.blurScene, this.blurCamera);
+        }
       }
     } finally {
       rootScene.overrideMaterial = prevOverride;

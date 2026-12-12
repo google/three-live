@@ -96,6 +96,12 @@ import {
   parseNumericAttr,
 } from './constants';
 import {
+  getSharedRegistry,
+  type WebGPUBloomMaterials,
+  type WebGPUNodeShaderProvider,
+  type WebGPUOutlineMaterialHandle,
+} from './plugin';
+import {
   type BloomTraitOptions,
   type OutlineTraitOptions,
   parseBloomTrait,
@@ -481,7 +487,8 @@ const BLOOM_MIP_COUNT = 3;
 
 interface OutlineRecord {
   obj: THREE.Mesh;
-  mat: THREE.ShaderMaterial;
+  mat: THREE.Material;
+  webgpuHandle?: WebGPUOutlineMaterialHandle;
   geometry: THREE.BufferGeometry;
   isInstanced: boolean;
   isSkinned: boolean;
@@ -506,6 +513,8 @@ export class ThreePostProcessingController {
   private quadMesh: THREE.Mesh | null = null;
   private downMat: THREE.ShaderMaterial | null = null;
   private upMat: THREE.ShaderMaterial | null = null;
+  private webgpuBloomMats: WebGPUBloomMaterials | null = null;
+  private bloomForWebGPU = false;
   private sceneTex: THREE.FramebufferTexture | null = null;
   private bloomTargets: THREE.WebGLRenderTarget[] = [];
   private bloomWidth = 0;
@@ -550,6 +559,19 @@ export class ThreePostProcessingController {
       return 0;
     }
 
+    const isWebGPU = Boolean(
+      (renderer as {isWebGPURenderer?: boolean}).isWebGPURenderer,
+    );
+    const webgpuProvider: WebGPUNodeShaderProvider | undefined = isWebGPU
+      ? getSharedRegistry().webgpuNodeShaderProvider
+      : undefined;
+    if (isWebGPU && !webgpuProvider) {
+      this.pruneOutlines(null);
+      this.lastActiveOutlineCount = 0;
+      this.lastHasPulsingOutline = false;
+      return 0;
+    }
+
     const nowSec =
       (typeof performance !== 'undefined' ? performance.now() : Date.now()) *
       0.001;
@@ -581,7 +603,8 @@ export class ThreePostProcessingController {
         rec &&
         (rec.geometry !== srcObj.geometry ||
           rec.isInstanced !== isInstanced ||
-          rec.isSkinned !== isSkinned)
+          rec.isSkinned !== isSkinned ||
+          Boolean(rec.webgpuHandle) !== isWebGPU)
       ) {
         this.disposeOutlineRecord(rec);
         this.outlinePool.delete(srcObj);
@@ -589,21 +612,32 @@ export class ThreePostProcessingController {
       }
 
       if (!rec) {
-        const mat = new THREE.ShaderMaterial({
-          vertexShader: VS_OUTLINE,
-          fragmentShader: FS_OUTLINE,
-          uniforms: {
-            uViewportSize: {value: new THREE.Vector2(ow, oh)},
-            uOutlineThickness: {value: trait.thickness},
-            uOutlineColor: {value: new THREE.Vector4(0.22, 0.74, 0.97, 1)},
-          },
-          side: THREE.BackSide,
-          depthTest: true,
-          depthWrite: false,
-          depthFunc: THREE.LessEqualDepth,
-          transparent: false,
-          clipping: true,
-        });
+        let mat: THREE.Material;
+        let webgpuHandle: WebGPUOutlineMaterialHandle | undefined;
+        if (webgpuProvider) {
+          webgpuHandle = webgpuProvider.createOutlineMaterial(
+            ow,
+            oh,
+            trait.thickness,
+          );
+          mat = webgpuHandle.material as THREE.Material;
+        } else {
+          mat = new THREE.ShaderMaterial({
+            vertexShader: VS_OUTLINE,
+            fragmentShader: FS_OUTLINE,
+            uniforms: {
+              uViewportSize: {value: new THREE.Vector2(ow, oh)},
+              uOutlineThickness: {value: trait.thickness},
+              uOutlineColor: {value: new THREE.Vector4(0.22, 0.74, 0.97, 1)},
+            },
+            side: THREE.BackSide,
+            depthTest: true,
+            depthWrite: false,
+            depthFunc: THREE.LessEqualDepth,
+            transparent: false,
+            clipping: true,
+          });
+        }
 
         let obj: THREE.Mesh;
         if (isInstanced) {
@@ -632,6 +666,7 @@ export class ThreePostProcessingController {
         rec = {
           obj,
           mat,
+          webgpuHandle,
           geometry: srcObj.geometry,
           isInstanced,
           isSkinned,
@@ -657,15 +692,27 @@ export class ThreePostProcessingController {
       const pulseScale = trait.pulse
         ? 0.8 + 0.25 * Math.sin(nowSec * 4.0)
         : 1.0;
-      (rec.mat.uniforms['uViewportSize'].value as THREE.Vector2).set(ow, oh);
-      rec.mat.uniforms['uOutlineThickness'].value =
-        trait.thickness * pulseScale;
-      (rec.mat.uniforms['uOutlineColor'].value as THREE.Vector4).set(
-        r,
-        g,
-        b,
-        1.0,
-      );
+      if (rec.webgpuHandle) {
+        rec.webgpuHandle.setParams(
+          ow,
+          oh,
+          trait.thickness * pulseScale,
+          r,
+          g,
+          b,
+        );
+      } else {
+        const shaderMat = rec.mat as THREE.ShaderMaterial;
+        (shaderMat.uniforms['uViewportSize'].value as THREE.Vector2).set(ow, oh);
+        shaderMat.uniforms['uOutlineThickness'].value =
+          trait.thickness * pulseScale;
+        (shaderMat.uniforms['uOutlineColor'].value as THREE.Vector4).set(
+          r,
+          g,
+          b,
+          1.0,
+        );
+      }
       rec.mat.clippingPlanes = clippingPlanes;
 
       rec.obj.matrix.copy(srcObj.matrixWorld);
@@ -717,17 +764,26 @@ export class ThreePostProcessingController {
       return bloom;
     }
 
+    const isWebGPU = Boolean(
+      (renderer as {isWebGPURenderer?: boolean}).isWebGPURenderer,
+    );
+    const webgpuProvider: WebGPUNodeShaderProvider | undefined = isWebGPU
+      ? getSharedRegistry().webgpuNodeShaderProvider
+      : undefined;
+    if (isWebGPU && !webgpuProvider) {
+      return bloom;
+    }
+
     const w = Math.floor(width);
     const h = Math.floor(height);
     if (w < 2 || h < 2) return bloom;
 
-    this.ensureBloomResources(w, h);
+    this.ensureBloomResources(w, h, webgpuProvider);
     if (
       !this.quadScene ||
       !this.quadCamera ||
       !this.quadMesh ||
-      !this.downMat ||
-      !this.upMat ||
+      (!this.webgpuBloomMats && (!this.downMat || !this.upMat)) ||
       !this.sceneTex ||
       this.bloomTargets.length !== BLOOM_MIP_COUNT
     ) {
@@ -743,56 +799,105 @@ export class ThreePostProcessingController {
       // Copy current default framebuffer (PBR + outlines + splats) into sceneTex
       renderer.copyFramebufferToTexture(this.sceneTex);
 
-      // Downsample pyramid: sceneTex -> mip0 (soft-knee threshold) -> mip1 -> mip2
-      this.quadMesh.material = this.downMat;
       renderer.autoClear = false;
 
-      let srcTex: THREE.Texture = this.sceneTex;
-      let srcW = w;
-      let srcH = h;
-      for (let i = 0; i < BLOOM_MIP_COUNT; i++) {
-        const dst = this.bloomTargets[i];
-        this.downMat.uniforms['uSourceTex'].value = srcTex;
-        (this.downMat.uniforms['uTexelSize'].value as THREE.Vector2).set(
-          1.0 / srcW,
-          1.0 / srcH,
+      if (this.webgpuBloomMats) {
+        let srcW = w;
+        let srcH = h;
+        for (let i = 0; i < BLOOM_MIP_COUNT; i++) {
+          const dst = this.bloomTargets[i];
+          this.webgpuBloomMats.setDownParams(
+            i,
+            1.0 / srcW,
+            1.0 / srcH,
+            i === 0 ? bloom.threshold : 0.0,
+          );
+          this.quadMesh.material = this.webgpuBloomMats.downMats[i] as THREE.Material;
+          renderer.setRenderTarget(dst);
+          renderer.render(this.quadScene, this.quadCamera);
+          srcW = dst.width;
+          srcH = dst.height;
+        }
+
+        // Upsample pyramid: mip2 -> mip1 (pass 0), mip1 -> mip0 (pass 1)
+        for (let i = BLOOM_MIP_COUNT - 1, passIdx = 0; i >= 1; i--, passIdx++) {
+          const src = this.bloomTargets[i];
+          const dst = this.bloomTargets[i - 1];
+          this.webgpuBloomMats.setUpParams(
+            passIdx,
+            1.0 / src.width,
+            1.0 / src.height,
+            bloom.radius,
+            0.85,
+          );
+          this.quadMesh.material = this.webgpuBloomMats.upMats[passIdx] as THREE.Material;
+          renderer.setRenderTarget(dst);
+          renderer.render(this.quadScene, this.quadCamera);
+        }
+
+        // Final upsample + transparent-safe premultiplied additive composite (pass 2)
+        const topMip = this.bloomTargets[0];
+        this.webgpuBloomMats.setUpParams(
+          2,
+          1.0 / topMip.width,
+          1.0 / topMip.height,
+          bloom.radius,
+          bloom.strength,
         );
-        this.downMat.uniforms['uThreshold'].value =
-          i === 0 ? bloom.threshold : 0.0;
-        renderer.setRenderTarget(dst);
+        this.quadMesh.material = this.webgpuBloomMats.upMats[2] as THREE.Material;
+        renderer.setRenderTarget(null);
         renderer.render(this.quadScene, this.quadCamera);
-        srcTex = dst.texture;
-        srcW = dst.width;
-        srcH = dst.height;
-      }
+      } else if (this.downMat && this.upMat) {
+        // Downsample pyramid: sceneTex -> mip0 (soft-knee threshold) -> mip1 -> mip2
+        this.quadMesh.material = this.downMat;
 
-      // Upsample pyramid: mip2 -> mip1 -> mip0 (additive into higher-res mips)
-      this.quadMesh.material = this.upMat;
-      this.upMat.uniforms['uRadius'].value = bloom.radius;
+        let srcTex: THREE.Texture = this.sceneTex;
+        let srcW = w;
+        let srcH = h;
+        for (let i = 0; i < BLOOM_MIP_COUNT; i++) {
+          const dst = this.bloomTargets[i];
+          this.downMat.uniforms['uSourceTex'].value = srcTex;
+          (this.downMat.uniforms['uTexelSize'].value as THREE.Vector2).set(
+            1.0 / srcW,
+            1.0 / srcH,
+          );
+          this.downMat.uniforms['uThreshold'].value =
+            i === 0 ? bloom.threshold : 0.0;
+          renderer.setRenderTarget(dst);
+          renderer.render(this.quadScene, this.quadCamera);
+          srcTex = dst.texture;
+          srcW = dst.width;
+          srcH = dst.height;
+        }
 
-      for (let i = BLOOM_MIP_COUNT - 1; i >= 1; i--) {
-        const src = this.bloomTargets[i];
-        const dst = this.bloomTargets[i - 1];
-        this.upMat.uniforms['uBloomTex'].value = src.texture;
+        // Upsample pyramid: mip2 -> mip1 -> mip0 (additive into higher-res mips)
+        this.quadMesh.material = this.upMat;
+        this.upMat.uniforms['uRadius'].value = bloom.radius;
+
+        for (let i = BLOOM_MIP_COUNT - 1; i >= 1; i--) {
+          const src = this.bloomTargets[i];
+          const dst = this.bloomTargets[i - 1];
+          this.upMat.uniforms['uBloomTex'].value = src.texture;
+          (this.upMat.uniforms['uTexelSize'].value as THREE.Vector2).set(
+            1.0 / src.width,
+            1.0 / src.height,
+          );
+          this.upMat.uniforms['uStrength'].value = 0.85;
+          renderer.setRenderTarget(dst);
+          renderer.render(this.quadScene, this.quadCamera);
+        }
+
+        // Final upsample + transparent-safe premultiplied additive composite onto screen
+        const topMip = this.bloomTargets[0];
+        this.upMat.uniforms['uBloomTex'].value = topMip.texture;
         (this.upMat.uniforms['uTexelSize'].value as THREE.Vector2).set(
-          1.0 / src.width,
-          1.0 / src.height,
+          1.0 / topMip.width,
+          1.0 / topMip.height,
         );
-        this.upMat.uniforms['uStrength'].value = 0.85;
-        renderer.setRenderTarget(dst);
+        this.upMat.uniforms['uStrength'].value = bloom.strength;
+        renderer.setRenderTarget(null);
         renderer.render(this.quadScene, this.quadCamera);
       }
-
-      // Final upsample + transparent-safe premultiplied additive composite onto screen
-      const topMip = this.bloomTargets[0];
-      this.upMat.uniforms['uBloomTex'].value = topMip.texture;
-      (this.upMat.uniforms['uTexelSize'].value as THREE.Vector2).set(
-        1.0 / topMip.width,
-        1.0 / topMip.height,
-      );
-      this.upMat.uniforms['uStrength'].value = bloom.strength;
-      renderer.setRenderTarget(null);
-      renderer.render(this.quadScene, this.quadCamera);
     } finally {
       renderer.setRenderTarget(prevTarget);
       renderer.autoClear = prevAutoClear;
@@ -840,6 +945,8 @@ export class ThreePostProcessingController {
   }
 
   private disposeBloomTargets(): void {
+    this.webgpuBloomMats?.dispose();
+    this.webgpuBloomMats = null;
     this.sceneTex?.dispose();
     this.sceneTex = null;
     for (const rt of this.bloomTargets) {
@@ -848,13 +955,25 @@ export class ThreePostProcessingController {
     this.bloomTargets = [];
     this.bloomWidth = 0;
     this.bloomHeight = 0;
+    this.bloomForWebGPU = false;
   }
 
-  private ensureBloomResources(w: number, h: number): void {
+  private ensureBloomResources(
+    w: number,
+    h: number,
+    webgpuProvider?: WebGPUNodeShaderProvider,
+  ): void {
+    const wantWebGPU = Boolean(webgpuProvider);
     if (!this.quadScene) {
       this.quadScene = new THREE.Scene();
       this.quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
       this.quadGeo = new THREE.PlaneGeometry(2, 2);
+      this.quadMesh = new THREE.Mesh(this.quadGeo);
+      this.quadMesh.frustumCulled = false;
+      this.quadScene.add(this.quadMesh);
+    }
+
+    if (!wantWebGPU && (!this.downMat || !this.upMat)) {
       this.downMat = new THREE.ShaderMaterial({
         vertexShader: VS_FULLSCREEN_QUAD,
         fragmentShader: FS_KAWASE_DOWN,
@@ -887,21 +1006,20 @@ export class ThreePostProcessingController {
         blendSrcAlpha: THREE.OneFactor,
         blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
       });
-      this.quadMesh = new THREE.Mesh(this.quadGeo, this.downMat);
-      this.quadMesh.frustumCulled = false;
-      this.quadScene.add(this.quadMesh);
     }
 
     if (
       this.sceneTex &&
       this.bloomTargets.length === BLOOM_MIP_COUNT &&
       this.bloomWidth === w &&
-      this.bloomHeight === h
+      this.bloomHeight === h &&
+      this.bloomForWebGPU === wantWebGPU
     ) {
       return;
     }
 
     this.disposeBloomTargets();
+    this.bloomForWebGPU = wantWebGPU;
 
     const sceneTex = new THREE.FramebufferTexture(w, h);
     sceneTex.minFilter = THREE.LinearFilter;
@@ -926,6 +1044,20 @@ export class ThreePostProcessingController {
       });
       rt.texture.colorSpace = THREE.NoColorSpace;
       this.bloomTargets.push(rt);
+    }
+
+    if (webgpuProvider) {
+      this.webgpuBloomMats = webgpuProvider.createBloomMaterials(
+        this.sceneTex,
+        this.bloomTargets.map((rt) => rt.texture),
+        w,
+        h,
+      );
+      if (this.quadMesh) {
+        this.quadMesh.material = this.webgpuBloomMats.downMats[0] as THREE.Material;
+      }
+    } else if (this.quadMesh && this.downMat) {
+      this.quadMesh.material = this.downMat;
     }
 
     this.bloomWidth = w;
