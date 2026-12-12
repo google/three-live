@@ -397,6 +397,14 @@ export function parseGLB(input: ArrayBuffer | ArrayBufferView): GLBData {
     throw new Error('Missing JSON chunk in GLB');
   }
 
+  const reg = getSharedRegistry();
+  const hasConfiguredDecoder = (kind: 'draco' | 'meshopt' | 'ktx2'): boolean => {
+    if (getDecoder(kind)) return true;
+    if (kind === 'draco') return Boolean(reg.dracoDecoderPath?.trim());
+    if (kind === 'ktx2') return Boolean(reg.ktx2Loader);
+    if (kind === 'meshopt') return Boolean(reg.meshoptDecoder);
+    return false;
+  };
   const extensionsRequired: string[] = jsonChunk.extensionsRequired || [];
   for (const [ext, kind] of [
     ['KHR_draco_mesh_compression', 'draco'],
@@ -404,7 +412,7 @@ export function parseGLB(input: ArrayBuffer | ArrayBufferView): GLBData {
     ['KHR_meshopt_compression', 'meshopt'],
     ['KHR_texture_basisu', 'ktx2'],
   ] as const) {
-    if (extensionsRequired.includes(ext) && !getDecoder(kind)) {
+    if (extensionsRequired.includes(ext) && !hasConfiguredDecoder(kind)) {
       throw new Error(
         `Model requires ${ext}. Register a decoder via ThreeLiveElement.registerDecoder('${kind}', decoder).`,
       );

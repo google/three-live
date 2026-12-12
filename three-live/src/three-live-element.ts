@@ -403,7 +403,7 @@ export function parseShadowMapSize(raw: string | null | undefined): number | nul
 
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality pathtrace pathtrace-samples pathtrace-bounces pathtrace-idle-ms pathtrace-scale section-plane section-gizmo section-cap section-cap-color cutaway explode explode-mode explode-scale spatial-measure measure-unit measure-scale'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality pathtrace pathtrace-samples pathtrace-bounces pathtrace-idle-ms pathtrace-scale section-plane section-gizmo section-cap section-cap-color cutaway explode explode-mode explode-scale spatial-measure measure-unit measure-scale'.split(
       ' ',
     );
 
@@ -717,6 +717,8 @@ export class ThreeLiveElement extends BaseElement {
   private posterEl: HTMLImageElement | null = null;
   private lastEmittedVisibility = false;
   private deferredLazyLoad = false;
+  private _arStatus: 'not-presenting' | 'session-started' | 'object-placed' | 'failed' =
+    'not-presenting';
 
   /**
    * Internal Shadow DOM mount container (`part="ui-root"`) for floating plugin
@@ -1573,6 +1575,52 @@ export class ThreeLiveElement extends BaseElement {
   }
   set interpolationDecay(val: number) {
     this.setAttr('interpolation-decay', val);
+  }
+
+  /** `<model-viewer>` interaction prompt mode (`'auto' | 'none'`, default `'auto'`). */
+  get interactionPrompt(): 'auto' | 'none' {
+    return this.getAttr('interaction-prompt') === 'none' ? 'none' : 'auto';
+  }
+  set interactionPrompt(val: 'auto' | 'none' | null) {
+    this.setAttr('interaction-prompt', val);
+  }
+
+  /** `<model-viewer>` interaction prompt style (`'wiggle' | 'basic'`, default `'wiggle'`). */
+  get interactionPromptStyle(): 'wiggle' | 'basic' {
+    return this.getAttr('interaction-prompt-style') === 'basic'
+      ? 'basic'
+      : 'wiggle';
+  }
+  set interactionPromptStyle(val: 'wiggle' | 'basic' | null) {
+    this.setAttr('interaction-prompt-style', val);
+  }
+
+  /** `<model-viewer>` bounding-box framing mode (`'legacy' | 'tight'`, default `'legacy'`). */
+  get bounds(): 'legacy' | 'tight' {
+    return this.getAttr('bounds') === 'tight' ? 'tight' : 'legacy';
+  }
+  set bounds(val: 'legacy' | 'tight' | null) {
+    this.setAttr('bounds', val);
+  }
+
+  /** Current AR presentation state (`'not-presenting' | 'session-started' | 'object-placed' | 'failed'`). */
+  get arStatus():
+    | 'not-presenting'
+    | 'session-started'
+    | 'object-placed'
+    | 'failed' {
+    return this._arStatus;
+  }
+
+  private setARStatus(
+    status: 'not-presenting' | 'session-started' | 'object-placed' | 'failed',
+    error?: Error,
+  ): void {
+    this._arStatus = status;
+    if (typeof this.setAttribute === 'function') {
+      this.setAttribute('ar-status', status);
+    }
+    this.fireEvent('ar-status', error ? {status, error} : {status});
   }
 
   /** `true` when the 3D model is loaded, revealed, and not covered by a poster. */
@@ -2443,7 +2491,7 @@ export class ThreeLiveElement extends BaseElement {
     }
 
     const failAR = (err: Error, msg = err.message): never => {
-      this.fireEvent('ar-status', {status: 'failed', error: err});
+      this.setARStatus('failed', err);
       this.showToast(msg, 6000);
       throw err;
     };
@@ -2467,7 +2515,7 @@ export class ThreeLiveElement extends BaseElement {
       .filter(Boolean) as ARMode[];
 
     try {
-      this.fireEvent('ar-status', {status: 'session-started'});
+      this.setARStatus('session-started');
       const result = await arProvider.activateAR({
         model: this.currentModel as any,
         iosSrc: rawIosSrc || undefined,
@@ -2483,11 +2531,11 @@ export class ThreeLiveElement extends BaseElement {
         webXROptions: {
           onExit: () => {
             this.activeXRSession = null;
-            this.fireEvent('ar-status', {status: 'not-presenting'});
+            this.setARStatus('not-presenting');
           },
           onError: (err) => {
             this.activeXRSession = null;
-            this.fireEvent('ar-status', {status: 'failed', error: err});
+            this.setARStatus('failed', err);
             this.showToast(`AR error: ${err.message}`, 6000);
           },
         },
@@ -2530,7 +2578,7 @@ export class ThreeLiveElement extends BaseElement {
         }
 
         if (result.error) {
-          this.fireEvent('ar-status', {status: 'failed', error: result.error});
+          this.setARStatus('failed', result.error);
         }
       } else {
         if (result.session) {

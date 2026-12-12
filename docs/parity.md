@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (227 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (230 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 227 | 0 | 0 |
-| iOS / visionOS | 179 | 0 | 48 |
-| Android | 179 | 0 | 48 |
+| Web | 230 | 0 | 0 |
+| iOS / visionOS | 179 | 0 | 51 |
+| Android | 179 | 0 | 51 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -34,12 +34,18 @@ None — all tracked features have full cross-platform parity.
 | `attr:ar-placement.ios` | Web AR handoff attribute; native AR sessions control placement directly. |
 | `attr:ar-scale.android` | Web AR handoff attribute; native AR sessions control scale directly. |
 | `attr:ar-scale.ios` | Web AR handoff attribute; native AR sessions control scale directly. |
+| `attr:bounds.android` | Web HTML attribute for <model-viewer> framing bounds parity. |
+| `attr:bounds.ios` | Web HTML attribute for <model-viewer> framing bounds parity. |
 | `attr:disable-pan.android` | Web browser pointer pan toggle for <model-viewer> drop-in parity. |
 | `attr:disable-pan.ios` | Web browser pointer pan toggle for <model-viewer> drop-in parity. |
 | `attr:disable-tap.android` | Web browser tap-pick toggle for <model-viewer> drop-in parity. |
 | `attr:disable-tap.ios` | Web browser tap-pick toggle for <model-viewer> drop-in parity. |
 | `attr:disable-zoom.android` | Web browser pointer/wheel gesture toggle for <model-viewer> drop-in parity. |
 | `attr:disable-zoom.ios` | Web browser pointer/wheel gesture toggle for <model-viewer> drop-in parity. |
+| `attr:interaction-prompt-style.android` | Web HTML attribute for <model-viewer> interaction prompt style parity. |
+| `attr:interaction-prompt-style.ios` | Web HTML attribute for <model-viewer> interaction prompt style parity. |
+| `attr:interaction-prompt.android` | Web HTML attribute for <model-viewer> interaction prompt parity. |
+| `attr:interaction-prompt.ios` | Web HTML attribute for <model-viewer> interaction prompt parity. |
 | `attr:interpolation-decay.android` | Web orbit damping decay constant for <model-viewer> drop-in parity. |
 | `attr:interpolation-decay.ios` | Web orbit damping decay constant for <model-viewer> drop-in parity. |
 | `attr:ios-src.android` | HTML attribute for Safari AR Quick Look handoff URL; native iOS loads models directly. |
