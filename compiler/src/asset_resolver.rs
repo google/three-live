@@ -1108,34 +1108,40 @@ fn validate_asset_gltf_safety(gltf: &Value, bin_len: usize) -> Result<(), String
             }
         }
     }
-    // Iterative 3-color DFS to reject cyclic node graphs.
+    // Iterative 3-color DFS: traverse roots (parent_count == 0) first so reverse-indexed chains
+    // cannot mask depth, then traverse any remaining unvisited nodes to catch disconnected cycles.
     let mut color = vec![0u8; n_node];
-    for start in 0..n_node {
-        if color[start] != 0 {
-            continue;
-        }
-        let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
-        color[start] = 1;
-        while let Some((cur, ci_pos)) = stack.last_mut() {
-            let cur_idx = *cur;
-            let ch_len =
-                nodes[cur_idx].get("children").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
-            if *ci_pos >= ch_len {
-                color[cur_idx] = 2;
-                stack.pop();
+    for pass in 0..2 {
+        for start in 0..n_node {
+            if color[start] != 0 || (pass == 0 && parent_count[start] != 0) {
                 continue;
             }
-            let next = nodes[cur_idx]["children"][*ci_pos].as_u64().unwrap_or(0) as usize;
-            *ci_pos += 1;
-            if color[next] == 1 {
-                return Err(format!("Cyclic node hierarchy detected at node[{}]", next));
-            }
-            if color[next] == 0 {
-                if stack.len() >= MAX_GRAPH_DEPTH {
-                    return Err("Asset node hierarchy exceeds max depth".to_string());
+            let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
+            color[start] = 1;
+            while let Some((cur, ci_pos)) = stack.last_mut() {
+                let cur_idx = *cur;
+                let ch_len = nodes[cur_idx]
+                    .get("children")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                if *ci_pos >= ch_len {
+                    color[cur_idx] = 2;
+                    stack.pop();
+                    continue;
                 }
-                color[next] = 1;
-                stack.push((next, 0));
+                let next = nodes[cur_idx]["children"][*ci_pos].as_u64().unwrap_or(0) as usize;
+                *ci_pos += 1;
+                if color[next] == 1 {
+                    return Err(format!("Cyclic node hierarchy detected at node[{}]", next));
+                }
+                if color[next] == 0 {
+                    if stack.len() >= MAX_GRAPH_DEPTH {
+                        return Err("Asset node hierarchy exceeds max depth".to_string());
+                    }
+                    color[next] = 1;
+                    stack.push((next, 0));
+                }
             }
         }
     }
@@ -1828,6 +1834,30 @@ fn count_scene_triangles(scene: &SceneGraph) -> usize {
         .fold(0usize, usize::saturating_add)
 }
 
+fn saturating_count_u64(val: &Value) -> Option<u64> {
+    if let Some(u) = val.as_u64() {
+        return Some(u);
+    }
+    let f = val.as_f64()?;
+    if !f.is_finite() || f < 0.0 {
+        return None;
+    }
+    if f >= (u64::MAX as f64) {
+        Some(u64::MAX)
+    } else {
+        Some(f.floor() as u64)
+    }
+}
+
+fn norm_variant_name(val: &Value) -> Option<String> {
+    let s = val.get("name")?.as_str()?.trim();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.chars().take(128).collect())
+    }
+}
+
 fn count_gltf_triangles(gltf: &Value) -> usize {
     let Some(meshes) = gltf.get("meshes").and_then(Value::as_array) else {
         return 0;
@@ -1846,7 +1876,7 @@ fn count_gltf_triangles(gltf: &Value) -> usize {
                     .and_then(|u| usize::try_from(u).ok())
                     .and_then(|i| accessors.and_then(|a| a.get(i)))
                     .and_then(|acc| acc.get("count"))
-                    .and_then(Value::as_u64)
+                    .and_then(saturating_count_u64)
                     .or_else(|| {
                         prim.get("attributes")
                             .and_then(|a| a.get("POSITION"))
@@ -1854,7 +1884,7 @@ fn count_gltf_triangles(gltf: &Value) -> usize {
                             .and_then(|u| usize::try_from(u).ok())
                             .and_then(|i| accessors.and_then(|a| a.get(i)))
                             .and_then(|acc| acc.get("count"))
-                            .and_then(Value::as_u64)
+                            .and_then(saturating_count_u64)
                     })
                     .unwrap_or(0);
                 let add = match mode {
@@ -1890,7 +1920,7 @@ fn count_gltf_triangles(gltf: &Value) -> usize {
                         .values()
                         .filter_map(|v| {
                             let ai = usize::try_from(v.as_u64()?).ok()?;
-                            accessors?.get(ai)?.get("count")?.as_u64()
+                            saturating_count_u64(accessors?.get(ai)?.get("count")?)
                         })
                         .fold(1u64, u64::max)
                 })
@@ -1920,10 +1950,8 @@ fn extract_variant_metadata(
         .and_then(Value::as_array)
     {
         for (i, v) in vars.iter().enumerate() {
-            if let Some(nm) =
-                v.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-            {
-                name_to_idx.entry(nm.to_string()).or_insert(i);
+            if let Some(nm) = norm_variant_name(v) {
+                name_to_idx.entry(nm).or_insert(i);
             }
         }
     }
@@ -2393,7 +2421,7 @@ pub fn resolve_assets_from_dir(
         let mut cur = scene.nodes.get(ni).and_then(|n| n.parent);
         let mut seen = HashSet::from([ni]);
         while let Some(p) = cur {
-            if !seen.insert(p) || d >= MAX_GRAPH_DEPTH {
+            if !seen.insert(p) || seen.len() > MAX_GRAPH_DEPTH + 1 {
                 break;
             }
             if ph_set.contains(&p) {
@@ -3215,14 +3243,14 @@ fn merge_asset_resources_into_base(
         {
             next_idx = existing.len();
             for (i, v) in existing.iter().enumerate() {
-                if let Some(nm) = v.get("name").and_then(Value::as_str) {
-                    base_name_to_idx.entry(nm.to_string()).or_insert(i);
+                if let Some(nm) = norm_variant_name(v) {
+                    base_name_to_idx.entry(nm).or_insert(i);
                 }
             }
         }
         for (i, v) in src_vars.iter().enumerate() {
-            if let Some(nm) = v.get("name").and_then(Value::as_str) {
-                let bi = *base_name_to_idx.entry(nm.to_string()).or_insert_with(|| {
+            if let Some(nm) = norm_variant_name(v) {
+                let bi = *base_name_to_idx.entry(nm.clone()).or_insert_with(|| {
                     let idx = next_idx;
                     next_idx += 1;
                     new_variant_entries.push(json!({ "name": nm }));
@@ -3843,7 +3871,7 @@ pub fn resolve_assets_in_glb_from_dir(
         let mut cur = parent_of.get(&ni).copied();
         let mut seen = HashSet::from([ni]);
         while let Some(p) = cur {
-            if !seen.insert(p) || d >= MAX_GRAPH_DEPTH {
+            if !seen.insert(p) || seen.len() > MAX_GRAPH_DEPTH + 1 {
                 break;
             }
             if ph_set.contains(&p) {
@@ -5426,6 +5454,31 @@ mod tests {
             "nodes": [{}]
         });
         assert!(validate_asset_gltf_safety(&bad_meshopt, 16).is_err());
+
+        // 7. Reverse-indexed 140-node chain rejected by 2-pass roots-first DFS
+        let mut deep_nodes = vec![json!({ "name": "n0" })];
+        for i in 1..140 {
+            deep_nodes.push(json!({ "children": [i - 1] }));
+        }
+        assert!(validate_asset_gltf_safety(&json!({ "nodes": deep_nodes }), 0).is_err());
+
+        // 8. Scientific-notation / >u64::MAX float accessor.count saturates instead of counting as 0
+        let huge_count = json!({
+            "accessors": [{ "componentType": 5126, "count": 1e20, "type": "VEC3" }],
+            "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }],
+            "nodes": [{ "mesh": 0 }]
+        });
+        assert!(count_gltf_triangles(&huge_count) > 1_000_000_000);
+
+        // 9. >128-char variant names normalize consistently with parse_asset_placeholder
+        let long_var = "V".repeat(140);
+        let (vmap, _) = extract_variant_metadata(
+            &json!({ "extensions": { "KHR_materials_variants": { "variants": [{ "name": format!(" {} ", long_var) }, { "name": "   " }] } } }),
+            0,
+            0,
+        );
+        assert_eq!(vmap.len(), 1);
+        assert_eq!(vmap.get(&"V".repeat(128)), Some(&0));
 
         let _ = fs::remove_dir_all(&dir);
     }

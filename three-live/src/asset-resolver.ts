@@ -194,7 +194,10 @@ const MAX_MATERIAL_OVERRIDES = 32;
 const MAX_ASSET_MESHES = 512;
 const MAX_ASSET_IMAGES = 128;
 const MAX_CLONED_MESHES = 512;
+const MAX_TOTAL_SPLICED_NODES = 65_536;
 const MAX_MESHOPT_FALLBACK_BYTES = 256 * 1024 * 1024;
+const STRICT_BASE64_RE =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=|[A-Za-z0-9+/][AQgw]==)?$/;
 const MAX_GRAPH_DEPTH = 128;
 const MAX_GRAPH_VISITS = 65_536;
 
@@ -893,21 +896,25 @@ function splitGlbChunks(input: ArrayBuffer | Uint8Array): GLBData {
 function decodeBase64DataUri(uri: string, maxBytes: number): Uint8Array | null {
   const comma = uri.indexOf(',');
   if (comma < 0) return null;
-  const b64 = uri.slice(comma + 1).replace(/\s+/g, '');
+  const b64 = uri.slice(comma + 1).replace(/[ \t\r\n]+/g, '');
   const estLen = Math.floor((b64.length * 3) / 4);
-  if (estLen > maxBytes + 3) return null;
-  if (typeof atob === 'function') {
-    const raw = atob(b64);
-    if (raw.length > maxBytes) return null;
-    const out = new Uint8Array(raw.length);
-    for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-    return out;
-  }
-  // tslint:disable-next-line:no-any
-  const Buf = (globalThis as any).Buffer;
-  if (typeof Buf?.from === 'function') {
-    const out = new Uint8Array(Buf.from(b64, 'base64'));
-    return out.byteLength <= maxBytes ? out : null;
+  if (estLen > maxBytes + 3 || !STRICT_BASE64_RE.test(b64)) return null;
+  try {
+    if (typeof atob === 'function') {
+      const raw = atob(b64);
+      if (raw.length > maxBytes) return null;
+      const out = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+      return out;
+    }
+    // tslint:disable-next-line:no-any
+    const Buf = (globalThis as any).Buffer;
+    if (typeof Buf?.from === 'function') {
+      const out = new Uint8Array(Buf.from(b64, 'base64'));
+      return out.byteLength <= maxBytes ? out : null;
+    }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -1484,10 +1491,7 @@ function validateAssetGltfSafety(gltf: any, binLen: number): string | null {
         const bufIdx = bv.buffer === undefined ? 0 : bv.buffer;
         let targetLen: number;
         if (bufIdx === 0) {
-          const b0 = Array.isArray(gltf.buffers) ? gltf.buffers[0] : undefined;
-          targetLen = isMeshoptFallbackBuf(b0) && isNonNegInt(b0.byteLength)
-            ? Math.min(b0.byteLength, MAX_MESHOPT_FALLBACK_BYTES)
-            : binLen;
+          targetLen = binLen;
         } else if (fallbackBufs.has(bufIdx)) {
           targetLen = fallbackBufs.get(bufIdx)!;
         } else {
@@ -1642,26 +1646,29 @@ function validateAssetGltfSafety(gltf: any, binLen: number): string | null {
       }
     }
   }
-  // 3-color iterative DFS to reject cycles (even disconnected cycles where every parentCount === 1).
+  // 2-pass 3-color iterative DFS: roots first so reverse-indexed chains cannot mask depth,
+  // then remaining unvisited nodes to catch disconnected cycles.
   const color = new Uint8Array(nNode); // 0=unvisited, 1=visiting, 2=done
-  for (let start = 0; start < nNode; start++) {
-    if (color[start] !== 0) continue;
-    const stack: Array<[number, number]> = [[start, 0]];
-    color[start] = 1;
-    while (stack.length > 0) {
-      if (stack.length > MAX_GRAPH_DEPTH) return 'Asset node hierarchy exceeds max depth.';
-      const top = stack[stack.length - 1];
-      const ch = gltf.nodes[top[0]].children;
-      if (!Array.isArray(ch) || top[1] >= ch.length) {
-        color[top[0]] = 2;
-        stack.pop();
-        continue;
-      }
-      const next = ch[top[1]++] as number;
-      if (color[next] === 1) return `Cyclic node hierarchy detected at node[${next}].`;
-      if (color[next] === 0) {
-        color[next] = 1;
-        stack.push([next, 0]);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let start = 0; start < nNode; start++) {
+      if (color[start] !== 0 || (pass === 0 && parentCount[start] !== 0)) continue;
+      const stack: Array<[number, number]> = [[start, 0]];
+      color[start] = 1;
+      while (stack.length > 0) {
+        if (stack.length > MAX_GRAPH_DEPTH) return 'Asset node hierarchy exceeds max depth.';
+        const top = stack[stack.length - 1];
+        const ch = gltf.nodes[top[0]].children;
+        if (!Array.isArray(ch) || top[1] >= ch.length) {
+          color[top[0]] = 2;
+          stack.pop();
+          continue;
+        }
+        const next = ch[top[1]++] as number;
+        if (color[next] === 1) return `Cyclic node hierarchy detected at node[${next}].`;
+        if (color[next] === 0) {
+          color[next] = 1;
+          stack.push([next, 0]);
+        }
       }
     }
   }
@@ -1742,6 +1749,44 @@ type CachedAssetEntry =
   | MergedAssetTemplate
   | {readonly ok: false; readonly code: AssetDiagnosticCode; readonly message: string};
 
+// tslint:disable-next-line:no-any
+function isPlainObj(v: any): v is Record<string, any> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+// tslint:disable-next-line:no-any
+function validateBaseTableShapes(baseGltf: Record<string, any>): boolean {
+  const arrKeys = [
+    'buffers', 'bufferViews', 'accessors', 'samplers', 'images', 'textures',
+    'materials', 'meshes', 'cameras', 'skins', 'nodes', 'extensionsUsed', 'extensionsRequired',
+  ];
+  for (const k of arrKeys) {
+    if (baseGltf[k] !== undefined && !Array.isArray(baseGltf[k])) return false;
+  }
+  if (baseGltf.extensions !== undefined) {
+    if (!isPlainObj(baseGltf.extensions)) return false;
+    const mv = baseGltf.extensions.KHR_materials_variants;
+    if (mv !== undefined && (!isPlainObj(mv) || (mv.variants !== undefined && !Array.isArray(mv.variants)))) {
+      return false;
+    }
+    const lp = baseGltf.extensions.KHR_lights_punctual;
+    if (lp !== undefined && (!isPlainObj(lp) || (lp.lights !== undefined && !Array.isArray(lp.lights)))) {
+      return false;
+    }
+  }
+  if (baseGltf.asset !== undefined) {
+    if (!isPlainObj(baseGltf.asset)) return false;
+    if (baseGltf.asset.extras !== undefined && !isPlainObj(baseGltf.asset.extras)) return false;
+  }
+  return true;
+}
+
+const normVariantName = (v: unknown): string | null => {
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  return t ? t.slice(0, 128) : null;
+};
+
 function mergeAssetResources(
   // tslint:disable-next-line:no-any
   baseGltf: Record<string, any>,
@@ -1753,6 +1798,9 @@ function mergeAssetResources(
   bytes: number,
   triangles: number,
 ): MergedAssetTemplate {
+  if (!validateBaseTableShapes(baseGltf)) {
+    throw new Error('Base GLB contains malformed table shapes.');
+  }
   const assetGltf = safeCloneJson(rawAssetGltf);
 
   // Compute asset bounds in asset-root space BEFORE shifting bufferViews/accessors/meshes.
@@ -1820,9 +1868,7 @@ function mergeAssetResources(
             bv.buffer = bufRemap.get(bv.buffer);
           } else {
             bv.buffer = 0;
-            if (!isMeshoptFallbackBuf(assetGltf.buffers?.[0])) {
-              bv.byteOffset = (Number(bv.byteOffset) || 0) + binOffset;
-            }
+            bv.byteOffset = (Number(bv.byteOffset) || 0) + binOffset;
           }
           for (const m of [extM, khrM]) {
             if (m && typeof m === 'object') {
@@ -1891,42 +1937,40 @@ function mergeAssetResources(
     }
   }
 
-  // KHR_materials_variants (root list merged by name; keep asset-local map for per-instance baking)
+  // KHR_materials_variants (merged lazily by trimmed <=128-char name; keep local map for baking)
   const variantIndexByName = new Map<string, number>();
   const variantLocalToBase = new Map<number, number>();
   const srcVariants = assetGltf.extensions?.KHR_materials_variants?.variants;
   if (Array.isArray(srcVariants) && srcVariants.length > 0) {
-    if (!baseGltf.extensions || typeof baseGltf.extensions !== 'object') {
-      baseGltf.extensions = {};
-    }
-    if (
-      !baseGltf.extensions.KHR_materials_variants ||
-      typeof baseGltf.extensions.KHR_materials_variants !== 'object'
-    ) {
-      baseGltf.extensions.KHR_materials_variants = {variants: []};
-    }
-    const baseVariants = ensureArray(
-      baseGltf.extensions.KHR_materials_variants,
-      'variants',
-    );
-    const baseNameToIdx = new Map<string, number>();
-    for (let i = 0; i < baseVariants.length; i++) {
-      const nm = baseVariants[i]?.name;
-      if (typeof nm === 'string' && !baseNameToIdx.has(nm)) {
-        baseNameToIdx.set(nm, i);
-      }
-    }
+    const parsedSrc: Array<[number, string]> = [];
     for (let i = 0; i < srcVariants.length; i++) {
-      const nm = srcVariants[i]?.name;
-      if (typeof nm !== 'string') continue;
-      if (!variantIndexByName.has(nm)) variantIndexByName.set(nm, i);
-      let bi = baseNameToIdx.get(nm);
-      if (bi === undefined) {
-        bi = baseVariants.length;
-        baseVariants.push({name: nm});
-        baseNameToIdx.set(nm, bi);
+      const nm = normVariantName(srcVariants[i]?.name);
+      if (nm) parsedSrc.push([i, nm]);
+    }
+    if (parsedSrc.length > 0) {
+      if (!isPlainObj(baseGltf.extensions)) baseGltf.extensions = {};
+      if (!isPlainObj(baseGltf.extensions.KHR_materials_variants)) {
+        baseGltf.extensions.KHR_materials_variants = {variants: []};
       }
-      variantLocalToBase.set(i, bi);
+      const baseVariants = ensureArray(
+        baseGltf.extensions.KHR_materials_variants,
+        'variants',
+      );
+      const baseNameToIdx = new Map<string, number>();
+      for (let i = 0; i < baseVariants.length; i++) {
+        const nm = normVariantName(baseVariants[i]?.name);
+        if (nm && !baseNameToIdx.has(nm)) baseNameToIdx.set(nm, i);
+      }
+      for (const [i, nm] of parsedSrc) {
+        if (!variantIndexByName.has(nm)) variantIndexByName.set(nm, i);
+        let bi = baseNameToIdx.get(nm);
+        if (bi === undefined) {
+          bi = baseVariants.length;
+          baseVariants.push({name: nm});
+          baseNameToIdx.set(nm, bi);
+        }
+        variantLocalToBase.set(i, bi);
+      }
     }
   }
 
@@ -1971,7 +2015,7 @@ function mergeAssetResources(
                 );
                 if (origVars.length > 0) {
                   localMappings.push({variants: origVars, material: mp.material});
-                  mp.variants = origVars.map((v) => variantLocalToBase.get(v)!);
+                  mp.variants = Array.from(new Set(origVars.map((v) => variantLocalToBase.get(v)!)));
                   remappedMappings.push(mp);
                 }
               }
@@ -2109,10 +2153,9 @@ function applyOverrideToMaterial(
   // tslint:disable-next-line:no-any
   mat: Record<string, any>,
   ov: NormalizedMatOverride,
-  // tslint:disable-next-line:no-any
-  baseGltf: Record<string, any>,
-): void {
-  if (!mat.pbrMetallicRoughness || typeof mat.pbrMetallicRoughness !== 'object') {
+): boolean {
+  let needsEmissiveExt = false;
+  if (!isPlainObj(mat.pbrMetallicRoughness)) {
     mat.pbrMetallicRoughness = {};
   }
   const pbr = mat.pbrMetallicRoughness;
@@ -2133,7 +2176,7 @@ function applyOverrideToMaterial(
       } else if (
         ov.alpha >= 1 &&
         mat.alphaMode === 'BLEND' &&
-        (ov.explicitOpacity || !pbr.baseColorTexture)
+        (ov.explicitOpacity || !isPlainObj(pbr.baseColorTexture))
       ) {
         mat.alphaMode = 'OPAQUE';
       }
@@ -2150,22 +2193,20 @@ function applyOverrideToMaterial(
         ov.emissive[1] / peak,
         ov.emissive[2] / peak,
       ];
-      if (!mat.extensions || typeof mat.extensions !== 'object') {
+      if (!isPlainObj(mat.extensions)) {
         mat.extensions = {};
       }
       mat.extensions.KHR_materials_emissive_strength = {emissiveStrength: peak};
-      const used = ensureArray(baseGltf, 'extensionsUsed');
-      if (!used.includes('KHR_materials_emissive_strength')) {
-        used.push('KHR_materials_emissive_strength');
-      }
+      needsEmissiveExt = true;
     } else {
       mat.emissiveFactor = [...ov.emissive];
-      if (mat.extensions?.KHR_materials_emissive_strength) {
+      if (isPlainObj(mat.extensions) && mat.extensions.KHR_materials_emissive_strength) {
         delete mat.extensions.KHR_materials_emissive_strength;
         if (Object.keys(mat.extensions).length === 0) delete mat.extensions;
       }
     }
   }
+  return needsEmissiveExt;
 }
 
 function canonicalOverridesKey(
@@ -2201,6 +2242,10 @@ function getOrCloneInstanceMeshes(
   const wildOv = normMap.get('*');
   const meshRemap = new Map<number, number>();
   const matCloneCache = new Map<string, number>();
+  const origMatsLen = Array.isArray(baseGltf.materials) ? baseGltf.materials.length : 0;
+  // tslint:disable-next-line:no-any
+  const stagedMats: any[] = [];
+  let needsEmissiveExt = false;
 
   const overrideMatIndex = (matIdx: number | undefined): number | undefined => {
     if (normMap.size === 0) return matIdx;
@@ -2214,7 +2259,6 @@ function getOrCloneInstanceMeshes(
     const mk = `${matIdx ?? 'default'}:${JSON.stringify(merged)}`;
     let clonedMatIdx = matCloneCache.get(mk);
     if (clonedMatIdx === undefined) {
-      const mats = ensureArray(baseGltf, 'materials');
       const clonedMat = origMat
         ? safeCloneJson(origMat)
         : {
@@ -2224,9 +2268,9 @@ function getOrCloneInstanceMeshes(
               roughnessFactor: 1,
             },
           };
-      applyOverrideToMaterial(clonedMat, merged, baseGltf);
-      clonedMatIdx = mats.length;
-      mats.push(clonedMat);
+      if (applyOverrideToMaterial(clonedMat, merged)) needsEmissiveExt = true;
+      clonedMatIdx = origMatsLen + stagedMats.length;
+      stagedMats.push(clonedMat);
       matCloneCache.set(mk, clonedMatIdx);
     }
     return clonedMatIdx;
@@ -2332,6 +2376,15 @@ function getOrCloneInstanceMeshes(
     }
   }
 
+  if (stagedMats.length > 0) {
+    ensureArray(baseGltf, 'materials').push(...stagedMats);
+  }
+  if (needsEmissiveExt) {
+    const used = ensureArray(baseGltf, 'extensionsUsed');
+    if (!used.includes('KHR_materials_emissive_strength')) {
+      used.push('KHR_materials_emissive_strength');
+    }
+  }
   for (const [baseMeshIdx, srcMesh, fullPrims] of prepared) {
     const clonedMesh = safeCloneJson(srcMesh);
     clonedMesh.primitives = fullPrims;
@@ -2437,29 +2490,57 @@ export async function resolveAssetsInGlb(
   const baseGltf = safeCloneJson(inputModel.gltf ?? {});
   const origImgCount = Array.isArray(baseGltf.images) ? baseGltf.images.length : 0;
   let initialBin = toUint8Array(inputModel.bin);
-  if (
-    initialBin.byteLength === 0 &&
-    Array.isArray(baseGltf.buffers) &&
-    typeof baseGltf.buffers[0]?.uri === 'string' &&
-    SAFE_BUFFER_DATA_URI_RE.test(baseGltf.buffers[0].uri)
-  ) {
-    const decoded = decodeBase64DataUri(baseGltf.buffers[0].uri, maxTotalBytes);
-    if (decoded) {
-      initialBin = decoded;
-      delete baseGltf.buffers[0].uri;
-      baseGltf.buffers[0].byteLength = decoded.byteLength;
+  const placeholders = findAssetPlaceholders(inputModel);
+  if (placeholders.length > 0 && Array.isArray(baseGltf.buffers) && baseGltf.buffers[0]?.uri !== undefined) {
+    const b0 = baseGltf.buffers[0];
+    let ok = false;
+    if (
+      initialBin.byteLength === 0 &&
+      typeof b0.uri === 'string' &&
+      SAFE_BUFFER_DATA_URI_RE.test(b0.uri)
+    ) {
+      const decoded = decodeBase64DataUri(b0.uri, maxTotalBytes);
+      if (decoded) {
+        initialBin = decoded;
+        delete b0.uri;
+        b0.byteLength = decoded.byteLength;
+        ok = true;
+      }
+    }
+    if (!ok) {
+      const firstPh = placeholders[0];
+      const origBinCopy = new Uint8Array(initialBin.byteLength);
+      origBinCopy.set(initialBin);
+      const unmodified: GLBData = {
+        ...inputModel,
+        gltf: safeCloneJson(inputModel.gltf ?? {}),
+        bin: origBinCopy.buffer,
+        ...(inputModel.rawImages ? {rawImages: inputModel.rawImages.slice(0, origImgCount)} : {}),
+      };
+      return {
+        model: unmodified,
+        glb: limits.skipPackGlb ? new ArrayBuffer(0) : packGLBDataToArrayBuffer(unmodified),
+        resolved: [],
+        diagnostics: [{
+          code: 'ASSET_INVALID_GLB',
+          id: firstPh.spec.id,
+          nodeName: firstPh.nodeName,
+          message: 'Base GLB buffers[0].uri could not be decoded safely.',
+        }],
+      };
     }
   }
   const binChunks: Uint8Array[] = initialBin.byteLength > 0 ? [initialBin] : [];
   const binLenRef = {value: initialBin.byteLength};
   let cumulativeAssetBytes = initialBin.byteLength;
   let cumulativeTriangles = 0;
+  let splicedNodes = 0;
   const cloneBudgetRef = {remaining: MAX_CLONED_MESHES};
 
-  const placeholders = findAssetPlaceholders(inputModel);
   // Track parent links & reference counts so ancestor placeholders run first and
-  // shared / scene-root / skin-joint descendants are never wiped.
+  // shared / scene-root / skin-joint / MSFT_lod descendants are never wiped.
   const parentOf = new Map<number, number>();
+  const pinnedNodes = new Set<number>();
   const origNodes = Array.isArray(inputModel.gltf?.nodes) ? inputModel.gltf.nodes : [];
   for (let pi = 0; pi < origNodes.length; pi++) {
     const ch = origNodes[pi]?.children;
@@ -2468,8 +2549,11 @@ export async function resolveAssetsInGlb(
         if (isNonNegInt(c) && !parentOf.has(c)) parentOf.set(c, pi);
       }
     }
+    const lodIds = origNodes[pi]?.extensions?.MSFT_lod?.ids;
+    if (Array.isArray(lodIds)) {
+      for (const li of lodIds) if (isNonNegInt(li)) pinnedNodes.add(li);
+    }
   }
-  const pinnedNodes = new Set<number>();
   if (Array.isArray(baseGltf.scenes)) {
     for (const sc of baseGltf.scenes) {
       if (Array.isArray(sc?.nodes)) {
@@ -2491,7 +2575,7 @@ export async function resolveAssetsInGlb(
     let d = 0;
     let cur = parentOf.get(ph.nodeIndex);
     const seen = new Set<number>([ph.nodeIndex]);
-    while (cur !== undefined && !seen.has(cur) && d < MAX_GRAPH_DEPTH) {
+    while (cur !== undefined && !seen.has(cur) && seen.size <= MAX_GRAPH_DEPTH) {
       seen.add(cur);
       if (placeholderSet.has(cur)) d++;
       cur = parentOf.get(cur);
@@ -2620,11 +2704,24 @@ export async function resolveAssetsInGlb(
                 };
               } else {
                 const triangles = countGlbTriangles(parsed);
+                const assetNodeCount = Array.isArray(parsed.gltf?.nodes) ? parsed.gltf.nodes.length : 0;
                 if (triangles > maxTris) {
                   entry = {
                     ok: false,
                     code: 'ASSET_LIMIT_EXCEEDED',
                     message: `Asset "${ph.spec.id}" (${triangles} tris) exceeds maxTriangles (${maxTris}).`,
+                  };
+                } else if (satAdd(cumulativeTriangles, triangles) > maxTotalTris) {
+                  entry = {
+                    ok: false,
+                    code: 'ASSET_LIMIT_EXCEEDED',
+                    message: `Asset "${ph.spec.id}" exceeds cumulative maxTotalTriangles (${maxTotalTris}).`,
+                  };
+                } else if (splicedNodes + assetNodeCount > MAX_TOTAL_SPLICED_NODES) {
+                  entry = {
+                    ok: false,
+                    code: 'ASSET_LIMIT_EXCEEDED',
+                    message: `Exceeded max total spliced nodes (${MAX_TOTAL_SPLICED_NODES}).`,
                   };
                 } else {
                   const pad = (4 - (binLenRef.value % 4)) % 4;
@@ -2704,22 +2801,27 @@ export async function resolveAssetsInGlb(
         ph.spec.fit,
         ph.spec.anchor,
       );
+      const addedNodes = entry.templateNodes.length + (fitTx ? 1 : 0);
+      if (splicedNodes + addedNodes > MAX_TOTAL_SPLICED_NODES) {
+        throw new AssetLimitError(`Exceeded max total spliced nodes (${MAX_TOTAL_SPLICED_NODES}).`);
+      }
 
       // Optional per-instance variant + material overrides (reuses geometry/buffers!).
       let variantIdx: number | undefined;
       let appliedVariant: string | undefined;
-      if (ph.spec.variant !== undefined) {
-        const found = entry.variantIndexByName.get(ph.spec.variant);
+      const requestedVar = normVariantName(ph.spec.variant);
+      if (requestedVar) {
+        const found = entry.variantIndexByName.get(requestedVar);
         if (found === undefined) {
           diagnostics.push({
             code: 'ASSET_VARIANT_NOT_FOUND',
             id: ph.spec.id,
             nodeName: ph.nodeName,
-            message: `Variant "${ph.spec.variant}" not found on asset "${ph.spec.id}".`,
+            message: `Variant "${requestedVar}" not found on asset "${ph.spec.id}".`,
           });
         } else {
           variantIdx = found;
-          appliedVariant = ph.spec.variant;
+          appliedVariant = requestedVar;
         }
       }
       const meshRemap =
@@ -2841,6 +2943,7 @@ export async function resolveAssetsInGlb(
         }
       }
 
+      splicedNodes += addedNodes;
       cumulativeTriangles = satAdd(cumulativeTriangles, entry.triangles);
       resolved.push({
         id: ph.spec.id,
