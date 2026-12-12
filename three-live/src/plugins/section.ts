@@ -239,7 +239,9 @@ export class SectionController {
   }
 
   private renderUI(): void {
-    if (typeof document === 'undefined' || !this.host.appendChild) return;
+    const mount =
+      (this.host as unknown as {uiRoot?: HTMLElement}).uiRoot ?? this.host;
+    if (typeof document === 'undefined' || !mount.appendChild) return;
     const wantUI =
       this.host.hasAttribute?.('section-ui') &&
       this.host.getAttribute?.('section-ui')?.trim().toLowerCase() !== 'false';
@@ -253,7 +255,7 @@ export class SectionController {
       // Dock bottom-left so it never overlaps `layers-ui` (top-left).
       panel.style.cssText =
         'position:absolute;bottom:12px;left:12px;z-index:20;background:rgba(15,23,42,.86);color:#f1f5f9;font:12px/1.4 system-ui,sans-serif;padding:8px 10px;border-radius:8px;backdrop-filter:blur(6px);min-width:190px;pointer-events:auto';
-      this.host.appendChild(panel);
+      mount.appendChild(panel);
       this.uiRoot = panel;
     }
     const panel = this.uiRoot;

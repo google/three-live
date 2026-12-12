@@ -2020,11 +2020,30 @@ export class WalkthroughController {
     }
   }
 
+  private get uiMountRoot(): HTMLElement {
+    return (
+      (this.host as unknown as {uiRoot?: HTMLElement}).uiRoot ?? this.host
+    );
+  }
+
+  private isPointerLocked(): boolean {
+    if (typeof document === 'undefined') return false;
+    const ple = document.pointerLockElement;
+    if (!ple) return false;
+    const canvas = this.host.viewer?.canvas;
+    return Boolean(
+      ple === canvas ||
+        ple === this.host ||
+        this.host.contains?.(ple) ||
+        (this.host as unknown as {shadowRoot?: ShadowRoot | null}).shadowRoot
+          ?.contains?.(ple),
+    );
+  }
+
   private updateInteractHud(viewer: any): void {
-    if (typeof document === 'undefined' || !this.host.appendChild) return;
-    const locked =
-      Boolean(document.pointerLockElement) &&
-      this.host.contains?.(document.pointerLockElement);
+    const mount = this.uiMountRoot;
+    if (typeof document === 'undefined' || !mount.appendChild) return;
+    const locked = this.isPointerLocked();
     let promptText = '';
     if (locked && Array.isArray(viewer?.meshes)) {
       const hit = raycastWalkthroughScene(
@@ -2047,7 +2066,7 @@ export class WalkthroughController {
       el.setAttribute('data-tl-walkthrough-hud', '');
       el.style.cssText =
         'position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:25;pointer-events:none;color:#f8fafc;font:600 12px/1.3 system-ui,sans-serif;text-shadow:0 1px 3px rgba(0,0,0,.85)';
-      this.host.appendChild(el);
+      mount.appendChild(el);
       this.hudEl = el;
     }
     if (this.lastHudText !== promptText) {
@@ -2071,7 +2090,8 @@ export class WalkthroughController {
       this.removeGlideRing();
       return;
     }
-    if (typeof document === 'undefined' || !this.host.appendChild) return;
+    const mount = this.uiMountRoot;
+    if (typeof document === 'undefined' || !mount.appendChild) return;
     const proj = viewer?.projectPointToScreen?.(this.glideRing.point);
     if (!proj || !proj.visible) {
       if (this.ringEl) this.ringEl.style.display = 'none';
@@ -2082,7 +2102,7 @@ export class WalkthroughController {
       el.setAttribute('data-tl-walkthrough-ring', '');
       el.style.cssText =
         'position:absolute;left:0;top:0;width:44px;height:44px;border-radius:50%;border:2px solid rgba(56,189,248,0.92);box-shadow:0 0 10px rgba(56,189,248,0.45),inset 0 0 6px rgba(56,189,248,0.25);pointer-events:none;z-index:24;box-sizing:border-box';
-      this.host.appendChild(el);
+      mount.appendChild(el);
       this.ringEl = el;
     }
     const scale = 0.65 + 0.55 * (1 - (1 - t) ** 2);
@@ -2098,12 +2118,13 @@ export class WalkthroughController {
   }
 
   private renderBookmarksUi(): void {
+    const mount = this.uiMountRoot;
     if (
       !this.showBookmarksUi ||
       this.mode === 'orbit' ||
       this.bookmarks.length === 0 ||
       typeof document === 'undefined' ||
-      !this.host.appendChild
+      !mount.appendChild
     ) {
       this.removeBookmarksUi();
       return;
@@ -2113,7 +2134,7 @@ export class WalkthroughController {
       bar.setAttribute('data-tl-walkthrough-bookmarks', '');
       bar.style.cssText =
         'position:absolute;left:50%;bottom:12px;transform:translateX(-50%);z-index:26;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;max-width:92%;padding:6px 8px;border-radius:999px;background:rgba(15,23,42,.72);backdrop-filter:blur(8px);border:1px solid rgba(148,163,184,.28)';
-      this.host.appendChild(bar);
+      mount.appendChild(bar);
       this.bookmarksEl = bar;
     }
     while (this.bookmarksEl.firstChild) {
@@ -2382,10 +2403,7 @@ export class WalkthroughController {
         return;
       }
     }
-    const locked =
-      typeof document !== 'undefined' &&
-      document.pointerLockElement &&
-      this.host.contains?.(document.pointerLockElement);
+    const locked = this.isPointerLocked();
     if (!this.dragging && !locked) return;
     if (!locked && e.pointerId !== this.dragPointerId) return;
 
@@ -2412,7 +2430,8 @@ export class WalkthroughController {
   private readonly onHostPointerUpCapture = (e: PointerEvent): void => {
     if (this.mode === 'orbit') return;
     const canvas = this.host.viewer?.canvas;
-    if (canvas && e.target === canvas) {
+    const origTarget = e.composedPath?.()[0] ?? e.target;
+    if (canvas && (e.target === canvas || origTarget === canvas)) {
       // Prevent ThreeView's bubble-phase pointerup from firing duplicate/stale
       // performMeshPick() clicks after mouse-look drags or walkthrough clicks.
       e.stopPropagation?.();
@@ -2428,10 +2447,7 @@ export class WalkthroughController {
     if (this.mode === 'orbit' || this.dragMoved) return;
 
     const v = this.host.viewer;
-    const locked =
-      typeof document !== 'undefined' &&
-      document.pointerLockElement &&
-      this.host.contains?.(document.pointerLockElement);
+    const locked = this.isPointerLocked();
     if (locked) {
       this.interact(v);
       return;
@@ -2525,7 +2541,7 @@ export class WalkthroughController {
     }
     if (e.code === 'KeyP' && typeof document !== 'undefined') {
       const canvas = this.host.viewer?.canvas;
-      if (document.pointerLockElement === canvas) {
+      if (this.isPointerLocked()) {
         document.exitPointerLock?.();
       } else {
         canvas?.requestPointerLock?.();

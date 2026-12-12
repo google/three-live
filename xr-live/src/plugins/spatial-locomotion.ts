@@ -848,10 +848,12 @@ export class XRSpatialLocomotionController {
     const opacity = this.vignetteIntensity;
     // tslint:disable-next-line:no-any Optional DOM container.
     const container = viewer?.container as any;
+    const mount = container?.uiRoot ?? container;
     const doc =
+      mount?.ownerDocument ??
       container?.ownerDocument ??
       (typeof document !== 'undefined' ? document : null);
-    if (!doc || typeof container?.appendChild !== 'function') return;
+    if (!doc || typeof mount?.appendChild !== 'function') return;
 
     if (opacity <= 1e-3) {
       if (this.vignetteEl?.style) {
@@ -871,7 +873,7 @@ export class XRSpatialLocomotionController {
           'radial-gradient(circle, rgba(0,0,0,0) 42%, rgba(0,0,0,0.82) 95%)';
         el.style.transition = 'opacity 60ms linear';
       }
-      container.appendChild(el);
+      mount.appendChild(el);
       this.vignetteEl = el;
     }
     if (this.vignetteEl.style) {

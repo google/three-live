@@ -364,7 +364,9 @@ export class LayersController {
   }
 
   private renderUI(): void {
-    if (typeof document === 'undefined' || !this.host.appendChild) return;
+    const mount =
+      (this.host as unknown as {uiRoot?: HTMLElement}).uiRoot ?? this.host;
+    if (typeof document === 'undefined' || !mount.appendChild) return;
     const wantUI =
       this.host.hasAttribute?.('layers-ui') &&
       this.host.getAttribute?.('layers-ui')?.trim().toLowerCase() !== 'false';
@@ -377,7 +379,7 @@ export class LayersController {
       panel.setAttribute('data-tl-layers-ui', '');
       panel.style.cssText =
         'position:absolute;top:12px;left:12px;z-index:20;background:rgba(15,23,42,.86);color:#f1f5f9;font:12px/1.4 system-ui,sans-serif;padding:8px 10px;border-radius:8px;backdrop-filter:blur(6px);max-height:55%;overflow:auto;min-width:140px;pointer-events:auto';
-      this.host.appendChild(panel);
+      mount.appendChild(panel);
       this.uiRoot = panel;
     }
     const panel = this.uiRoot;

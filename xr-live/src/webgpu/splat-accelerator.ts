@@ -668,11 +668,12 @@ function ensureOverlay(
     const glCanvas = (
       viewer.gl as {canvas?: HTMLCanvasElement | null} | undefined
     )?.canvas;
+    const containerMount =
+      (viewer.container as unknown as {uiRoot?: HTMLElement} | undefined)
+        ?.uiRoot ?? (viewer.container as HTMLElement | undefined);
     const parent: HTMLElement | null =
       (glCanvas?.parentElement as HTMLElement | null) ??
-      (viewer.container?.appendChild
-        ? (viewer.container as HTMLElement)
-        : null);
+      (containerMount?.appendChild ? containerMount : null);
     if (!parent) {
       st.er = true;
       return null;
