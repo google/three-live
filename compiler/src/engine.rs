@@ -1670,7 +1670,12 @@ impl ThreeEngine {
                 interactivity,
                 visible,
                 shadow,
-                asset: None,
+                asset: read_json_field(
+                    &node_obj,
+                    "asset_json",
+                    MAX_XR_JSON_BYTES,
+                    &mut self.context,
+                ),
             });
         }
         Ok(nodes)

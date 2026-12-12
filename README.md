@@ -134,7 +134,11 @@ Skip fragile primitive math for gears, cabinets, walls, stairs, piping,
 molecules, and PCBs. All 6 domain kits (`mechanical`, `architecture`,
 `industrial`, `science`, `electronics`, `interior`) work directly in standard
 Three.js apps **and** inside the sandbox—browse all styles live in the
-**[Domain Kits Catalog](https://google.github.io/three-live/kits/)**:
+**[Domain Kits Catalog](https://google.github.io/three-live/kits/)**. For
+external robotics (URDF), electronics (tscircuit Circuit JSON), and structural
+biology (PDB / mmCIF / XYZ) pipelines without bloating client bundles, see the
+host-side CLI adapters in [`adapters/README.md`](adapters/README.md) (consumed
+via `userData.asset` + `AssetResolver` / `three-live-cli convert --asset-dir`):
 
 ```ts
 import * as THREE from 'three';

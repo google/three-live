@@ -272,6 +272,7 @@ function packScenes(rawScenes) {
       rotation: numArr(n.rotation),
       scale: numArr(n.scale),
       xr_traits_json: typeof n.xr_traits_json === 'string' ? n.xr_traits_json : null,
+      asset_json: typeof n.asset_json === 'string' ? n.asset_json : null,
       xr_normalized_json: typeof n.xr_normalized_json === 'string' ? n.xr_normalized_json : null,
       xr_scenecore_json: typeof n.xr_scenecore_json === 'string' ? n.xr_scenecore_json : null,
       xr_hubs_json: typeof n.xr_hubs_json === 'string' ? n.xr_hubs_json : null,
@@ -1779,7 +1780,7 @@ fn decode_packed_scene_graph(
                 interactivity: parse_json_str(n, "interactivity_raw_json", MAX_XR_JSON_BYTES),
                 visible: n.get("visible").and_then(Value::as_bool).unwrap_or(true),
                 shadow,
-                asset: None,
+                asset: parse_json_str(n, "asset_json", MAX_XR_JSON_BYTES),
             });
         }
     }

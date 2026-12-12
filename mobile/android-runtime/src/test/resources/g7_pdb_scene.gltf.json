@@ -1,0 +1,553 @@
+{
+  "asset": {
+    "version": "2.0",
+    "generator": "ThreeLiveConvert",
+    "extras": {
+      "environmentIntensity": 1
+    }
+  },
+  "scenes": [
+    {
+      "name": "Scene",
+      "nodes": [
+        0,
+        1
+      ]
+    }
+  ],
+  "scene": 0,
+  "nodes": [
+    {
+      "name": "PDB_Ribbon_A",
+      "extras": {
+        "layer": "ribbon",
+        "chain": "A",
+        "structureId": "7TL1",
+        "residueCount": 22
+      },
+      "mesh": 0
+    },
+    {
+      "name": "PDB_Ligand_LIG_201",
+      "extras": {
+        "kitPart": "MoleculeGroup",
+        "style": "ball-and-stick",
+        "representations": [
+          "ball-and-stick"
+        ],
+        "atomCount": 8,
+        "bondCount": 7,
+        "bondsInferred": false,
+        "atomIds": [
+          "A:LIG201:P1",
+          "A:LIG201:O1",
+          "A:LIG201:O2",
+          "A:LIG201:O3",
+          "A:LIG201:O4",
+          "A:LIG201:C1",
+          "A:LIG201:C2",
+          "A:LIG201:N1"
+        ],
+        "layer": "ligand"
+      },
+      "children": [
+        2
+      ]
+    },
+    {
+      "name": "PDB_Ligand_LIG_201_ball-and-stick",
+      "extras": {
+        "representation": "ball-and-stick",
+        "layer": "ligand"
+      },
+      "children": [
+        3,
+        4
+      ]
+    },
+    {
+      "name": "PDB_Ligand_LIG_201_ball-and-stick_Atoms",
+      "extras": {
+        "role": "atoms",
+        "representation": "ball-and-stick",
+        "instanceIds": [
+          "A:LIG201:P1",
+          "A:LIG201:O1",
+          "A:LIG201:O2",
+          "A:LIG201:O3",
+          "A:LIG201:O4",
+          "A:LIG201:C1",
+          "A:LIG201:C2",
+          "A:LIG201:N1"
+        ],
+        "layer": "ligand"
+      },
+      "extensions": {
+        "EXT_mesh_gpu_instancing": {
+          "attributes": {
+            "TRANSLATION": 9,
+            "ROTATION": 10,
+            "SCALE": 11,
+            "_COLOR_0": 12
+          }
+        }
+      },
+      "mesh": 1
+    },
+    {
+      "name": "PDB_Ligand_LIG_201_ball-and-stick_Bonds",
+      "extras": {
+        "role": "bonds",
+        "representation": "ball-and-stick",
+        "instanceIds": [
+          "A:LIG201:P1-A:LIG201:O1",
+          "A:LIG201:P1-A:LIG201:O2",
+          "A:LIG201:P1-A:LIG201:O3",
+          "A:LIG201:P1-A:LIG201:O4",
+          "A:LIG201:O4-A:LIG201:C1",
+          "A:LIG201:C1-A:LIG201:C2",
+          "A:LIG201:C2-A:LIG201:N1"
+        ],
+        "bondsInferred": false,
+        "layer": "ligand"
+      },
+      "extensions": {
+        "EXT_mesh_gpu_instancing": {
+          "attributes": {
+            "TRANSLATION": 17,
+            "ROTATION": 18,
+            "SCALE": 19,
+            "_COLOR_0": 20
+          }
+        }
+      },
+      "mesh": 2
+    }
+  ],
+  "meshes": [
+    {
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 1,
+            "NORMAL": 2,
+            "TEXCOORD_0": 3,
+            "COLOR_0": 4
+          },
+          "material": 0,
+          "indices": 0
+        }
+      ],
+      "name": "PDB_Ribbon_A",
+      "extras": {
+        "layer": "ribbon",
+        "chain": "A",
+        "structureId": "7TL1",
+        "residueCount": 22
+      }
+    },
+    {
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 6,
+            "NORMAL": 7,
+            "TEXCOORD_0": 8
+          },
+          "material": 1,
+          "indices": 5
+        }
+      ],
+      "name": "PDB_Ligand_LIG_201_ball-and-stick_Atoms",
+      "extras": {
+        "role": "atoms",
+        "representation": "ball-and-stick",
+        "instanceIds": [
+          "A:LIG201:P1",
+          "A:LIG201:O1",
+          "A:LIG201:O2",
+          "A:LIG201:O3",
+          "A:LIG201:O4",
+          "A:LIG201:C1",
+          "A:LIG201:C2",
+          "A:LIG201:N1"
+        ],
+        "layer": "ligand"
+      }
+    },
+    {
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 14,
+            "NORMAL": 15,
+            "TEXCOORD_0": 16
+          },
+          "material": 1,
+          "indices": 13
+        }
+      ],
+      "name": "PDB_Ligand_LIG_201_ball-and-stick_Bonds",
+      "extras": {
+        "role": "bonds",
+        "representation": "ball-and-stick",
+        "instanceIds": [
+          "A:LIG201:P1-A:LIG201:O1",
+          "A:LIG201:P1-A:LIG201:O2",
+          "A:LIG201:P1-A:LIG201:O3",
+          "A:LIG201:P1-A:LIG201:O4",
+          "A:LIG201:O4-A:LIG201:C1",
+          "A:LIG201:C1-A:LIG201:C2",
+          "A:LIG201:C2-A:LIG201:N1"
+        ],
+        "bondsInferred": false,
+        "layer": "ligand"
+      }
+    }
+  ],
+  "materials": [
+    {
+      "name": "",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.15,
+        "roughnessFactor": 0.42
+      },
+      "doubleSided": true
+    },
+    {
+      "name": "",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.1,
+        "roughnessFactor": 0.35
+      },
+      "doubleSided": true
+    }
+  ],
+  "accessors": [
+    {
+      "bufferView": 0,
+      "byteOffset": 0,
+      "componentType": 5123,
+      "count": 12192,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 1,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 2227,
+      "type": "VEC3",
+      "min": [
+        -1.3231900930404663,
+        -0.2760050892829895,
+        -0.6878615021705627
+      ],
+      "max": [
+        1.1672546863555908,
+        0.23828405141830444,
+        0.22862398624420166
+      ]
+    },
+    {
+      "bufferView": 2,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 2227,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 3,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 2227,
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 4,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 2227,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 5,
+      "byteOffset": 0,
+      "componentType": 5123,
+      "count": 360,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 6,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 62,
+      "type": "VEC3",
+      "min": [
+        -0.9749279022216797,
+        -1,
+        -0.9272115230560303
+      ],
+      "max": [
+        0.9749279022216797,
+        1,
+        0.9272115230560303
+      ]
+    },
+    {
+      "bufferView": 7,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 62,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 8,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 62,
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 9,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 8,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 10,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 8,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 11,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 8,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 12,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 8,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 13,
+      "byteOffset": 0,
+      "componentType": 5123,
+      "count": 120,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 14,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 66,
+      "type": "VEC3",
+      "min": [
+        -0.9510565400123596,
+        -0.5,
+        -1
+      ],
+      "max": [
+        0.9510565400123596,
+        0.5,
+        1
+      ]
+    },
+    {
+      "bufferView": 15,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 66,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 16,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 66,
+      "type": "VEC2"
+    },
+    {
+      "bufferView": 17,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 7,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 18,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 7,
+      "type": "VEC4"
+    },
+    {
+      "bufferView": 19,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 7,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 20,
+      "byteOffset": 0,
+      "componentType": 5126,
+      "count": 7,
+      "type": "VEC3"
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 24384,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 24384,
+      "byteLength": 26724,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 51108,
+      "byteLength": 26724,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 77832,
+      "byteLength": 17816,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 95648,
+      "byteLength": 26724,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 122372,
+      "byteLength": 720,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 123092,
+      "byteLength": 744,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 123836,
+      "byteLength": 744,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 124580,
+      "byteLength": 496,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 125076,
+      "byteLength": 96,
+      "target": 0
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 125172,
+      "byteLength": 128,
+      "target": 0
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 125300,
+      "byteLength": 96,
+      "target": 0
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 125396,
+      "byteLength": 96,
+      "target": 0
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 125492,
+      "byteLength": 240,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 125732,
+      "byteLength": 792,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 126524,
+      "byteLength": 792,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 127316,
+      "byteLength": 528,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 127844,
+      "byteLength": 84,
+      "target": 0
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 127928,
+      "byteLength": 112,
+      "target": 0
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 128040,
+      "byteLength": 84,
+      "target": 0
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 128124,
+      "byteLength": 84,
+      "target": 0
+    }
+  ],
+  "buffers": [
+    {
+      "byteLength": 128208
+    }
+  ],
+  "extensionsUsed": [
+    "EXT_mesh_gpu_instancing"
+  ]
+}

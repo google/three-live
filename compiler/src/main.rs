@@ -258,6 +258,10 @@ enum Commands {
         /// Skip baking `animate(t)` / `scene.userData.animate` into glTF animation tracks
         #[arg(long)]
         no_bake_animations: bool,
+
+        /// Directory of approved GLB files used to resolve `userData.asset = { id }` placeholders
+        #[arg(long)]
+        asset_dir: Option<PathBuf>,
     },
 
     /// Validate Three.js script or HTML file and report compiler/schema/spatial/a11y diagnostics
@@ -1061,7 +1065,7 @@ fn run_textures(command: TextureCommands) {
 fn run(command: Commands) {
     match command {
         Commands::Textures { command } => run_textures(command),
-        Commands::Convert { input, output, format, no_bake_animations } => {
+        Commands::Convert { input, output, format, no_bake_animations, asset_dir } => {
             let input_bytes = match fs::read(&input) {
                 Ok(b) => b,
                 Err(e) => {
@@ -1090,9 +1094,32 @@ fn run(command: Commands) {
                 }
             });
 
+            let maybe_resolve_glb = |glb: Vec<u8>| -> Vec<u8> {
+                let Some(ref dir) = asset_dir else {
+                    return glb;
+                };
+                match three_live_compiler::asset_resolver::resolve_assets_in_glb_from_dir(
+                    &glb,
+                    dir,
+                    &three_live_compiler::asset_resolver::AssetResolverLimits::default(),
+                ) {
+                    Ok((resolved_glb, report)) => {
+                        for diag in &report.diagnostics {
+                            eprintln!("[{}] ({}) {}", diag.code, diag.node_name, diag.message);
+                        }
+                        resolved_glb
+                    }
+                    Err(err) => {
+                        eprintln!("Asset resolution error: {}", err);
+                        std::process::exit(1);
+                    }
+                }
+            };
+
             let (result_bytes, ext) = if is_input_glb {
+                let resolved_input = maybe_resolve_glb(input_bytes);
                 match target_format {
-                    Format::Usdz => match transcode_glb_to_usdz(&input_bytes) {
+                    Format::Usdz => match transcode_glb_to_usdz(&resolved_input) {
                         Ok(bytes) => (bytes, "usdz"),
                         Err(err) => {
                             eprintln!("GLB to USDZ transcoding error: {}", err);
@@ -1100,8 +1127,10 @@ fn run(command: Commands) {
                         }
                     },
                     Format::Glb => {
-                        println!("Input is already GLB; nothing to convert.");
-                        (input_bytes, "glb")
+                        if asset_dir.is_none() {
+                            println!("Input is already GLB; nothing to convert.");
+                        }
+                        (resolved_input, "glb")
                     }
                 }
             } else {
@@ -1124,21 +1153,43 @@ fn run(command: Commands) {
                         &script,
                         !no_bake_animations,
                     ) {
-                        Ok(bytes) => (bytes, "glb"),
+                        Ok(bytes) => (maybe_resolve_glb(bytes), "glb"),
                         Err(err) => {
                             eprintln!("Transcoding error: {}", err);
                             std::process::exit(1);
                         }
                     },
                     Format::Usdz => {
-                        match three_live_compiler::transcode_three_to_usdz_with_options(
-                            &script,
-                            !no_bake_animations,
-                        ) {
-                            Ok(bytes) => (bytes, "usdz"),
-                            Err(err) => {
-                                eprintln!("Transcoding error: {}", err);
-                                std::process::exit(1);
+                        if asset_dir.is_some() {
+                            match three_live_compiler::transcode_three_to_glb_with_options(
+                                &script,
+                                !no_bake_animations,
+                            ) {
+                                Ok(glb) => {
+                                    let resolved = maybe_resolve_glb(glb);
+                                    match transcode_glb_to_usdz(&resolved) {
+                                        Ok(bytes) => (bytes, "usdz"),
+                                        Err(err) => {
+                                            eprintln!("GLB to USDZ transcoding error: {}", err);
+                                            std::process::exit(1);
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    eprintln!("Transcoding error: {}", err);
+                                    std::process::exit(1);
+                                }
+                            }
+                        } else {
+                            match three_live_compiler::transcode_three_to_usdz_with_options(
+                                &script,
+                                !no_bake_animations,
+                            ) {
+                                Ok(bytes) => (bytes, "usdz"),
+                                Err(err) => {
+                                    eprintln!("Transcoding error: {}", err);
+                                    std::process::exit(1);
+                                }
                             }
                         }
                     }
