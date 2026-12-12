@@ -8565,3 +8565,121 @@ fn test_g5_motion_helpers_and_breadboard_primitives() {
         );
     }
 }
+
+#[test]
+fn test_g6_science_bounded_grids_and_instanced_atoms() {
+    let script = r#"
+        const n = 9;
+        const vals = new Float32Array(n * n * n);
+        for (let iz = 0; iz < n; iz++) {
+            const z = -1 + (2 * iz) / (n - 1);
+            for (let iy = 0; iy < n; iy++) {
+                const y = -1 + (2 * iy) / (n - 1);
+                for (let ix = 0; ix < n; ix++) {
+                    const x = -1 + (2 * ix) / (n - 1);
+                    vals[ix + n * (iy + n * iz)] = 0.36 - (x * x + y * y + z * z);
+                }
+            }
+        }
+        const isoGeom = new THREE.Science.IsoSurfaceGeometry({
+            grid: { dims: [n, n, n], values: vals, bounds: 1.0, unit: 'e/A^3', range: [-1.0, 0.36] },
+            isoLevel: 0,
+            colormap: 'viridis',
+            vertexColors: true,
+        });
+        const iso = new THREE.Mesh(isoGeom, new THREE.MeshStandardMaterial({ vertexColors: true }));
+        iso.name = 'G6_GridIso';
+        iso.userData = { unit: isoGeom.userData.unit, range: isoGeom.userData.range, colormap: isoGeom.userData.colormap };
+        scene.add(iso);
+
+        const vVals = new Float32Array(3 * 3 * 3 * 3);
+        for (let i = 0; i < 27; i++) {
+            vVals[i * 3] = 0;
+            vVals[i * 3 + 1] = 1;
+            vVals[i * 3 + 2] = 0;
+        }
+        const vf = new THREE.Mesh(
+            new THREE.Science.VectorFieldGeometry({
+                grid: { dims: [3, 3, 3], values: vVals, bounds: 0.8, unit: 'm/s' },
+            }),
+            new THREE.MeshStandardMaterial({ color: 0xf59e0b })
+        );
+        vf.name = 'G6_GridVectors';
+        vf.position.set(1.8, 0, 0);
+        scene.add(vf);
+
+        const mol = THREE.Science.createMoleculeGroup({
+            name: 'G6_Ligand',
+            layer: 'ligand',
+            atoms: [
+                { id: 'A:LIG201:C1', element: 'C', position: [0, 0, 0], chain: 'A', resSeq: 201, resName: 'LIG', atomName: 'C1', recordType: 'HETATM' },
+                { id: 'A:LIG201:C2', element: 'C', position: [1.53, 0, 0], chain: 'A', resSeq: 201, resName: 'LIG', atomName: 'C2', recordType: 'HETATM' },
+                { id: 'A:LIG201:O1', element: 'O', position: [-0.48, 1.35, 0], chain: 'A', resSeq: 201, resName: 'LIG', atomName: 'O1', recordType: 'HETATM' },
+            ],
+            bonds: [[0, 1], [0, 2]],
+            representations: ['ball-and-stick', 'space-filling'],
+            scale: 0.1,
+        });
+        mol.position.set(-1.6, 0, 0);
+        scene.add(mol);
+    "#;
+
+    let (_, diags) =
+        three_live_compiler::validate_scene_source(script, "g6_science_grids_atoms.js");
+    let bad: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code == "TL210" || d.code == "TL211" || d.severity == "error")
+        .collect();
+    assert!(bad.is_empty(), "G6 script must have zero errors/TL210/TL211, got: {:?}", bad);
+
+    let glb = transcode_three_to_glb(script).expect("G6 GLB must compile");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("valid glTF JSON");
+    let nodes = gltf["nodes"].as_array().expect("nodes array");
+    for expected in [
+        "G6_GridIso",
+        "G6_GridVectors",
+        "G6_Ligand",
+        "G6_Ligand_ball-and-stick_Atoms",
+        "G6_Ligand_ball-and-stick_Bonds",
+    ] {
+        assert!(
+            nodes.iter().any(|n| n["name"].as_str() == Some(expected)),
+            "G6 GLB missing expected node {}",
+            expected
+        );
+    }
+    let atoms_node = nodes
+        .iter()
+        .find(|n| n["name"].as_str() == Some("G6_Ligand_ball-and-stick_Atoms"))
+        .expect("atoms instanced node");
+    assert!(
+        atoms_node["extensions"]["EXT_mesh_gpu_instancing"]["attributes"]["TRANSLATION"]
+            .is_number(),
+        "G6 atoms node must export EXT_mesh_gpu_instancing"
+    );
+    let ids = atoms_node["extras"]["instanceIds"].as_array().expect("instanceIds array");
+    assert_eq!(ids.len(), 3);
+    assert_eq!(ids[0].as_str(), Some("A:LIG201:C1"));
+    assert_eq!(ids[2].as_str(), Some("A:LIG201:O1"));
+
+    // Non-finite bounded grid input must surface TL211 cleanly without panicking.
+    let bad_grid_script = r#"
+        const vals = new Float32Array(27).fill(0.1);
+        vals[13] = NaN;
+        const m = new THREE.Mesh(
+            new THREE.Science.IsoSurfaceGeometry({ grid: { dims: [3, 3, 3], values: vals } }),
+            new THREE.MeshStandardMaterial()
+        );
+        m.name = 'BadGrid';
+        scene.add(m);
+    "#;
+    let (_, bad_diags) =
+        three_live_compiler::validate_scene_source(bad_grid_script, "g6_bad_grid.js");
+    assert!(
+        bad_diags.iter().any(|d| d.code == "TL211"),
+        "Non-finite scalar grid must emit TL211, got: {:?}",
+        bad_diags
+    );
+}

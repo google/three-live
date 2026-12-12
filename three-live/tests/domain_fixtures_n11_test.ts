@@ -218,6 +218,14 @@ for (const entry of manifest) {
     const lig = byName('S1_HetatmLigand');
     const lg = gNode('S1_HetatmLigand');
     assert(lg?.extras?.recordType === 'HETATM' && lg?.extras?.atoms?.length === 7, 'S1: HETATM ligand exports per-atom names/serials');
+    const ligAtomsNode = gNode('S1_HetatmLigand_ball-and-stick_Atoms');
+    assert(
+      Boolean(ligAtomsNode?.extensions?.EXT_mesh_gpu_instancing) &&
+        Array.isArray(ligAtomsNode?.extras?.instanceIds) &&
+        ligAtomsNode.extras.instanceIds[0] === 'A:LIG201:C1' &&
+        ligAtomsNode.extras.instanceIds.length === 7,
+      'S1: HETATM ligand exports instanced atoms with stable instanceIds for N10 picking',
+    );
     const dims = parseDimensions(lig.userData.xr.dimensions)!;
     const p0 = dims.points[0];
     const angstrom = dist3(p0.from as number[], p0.to as number[]) * dims.scale * 1e10;
@@ -228,6 +236,14 @@ for (const entry of manifest) {
     const cell = 2.0 / 16;
     const maxErr = Math.max(...pts.map((p) => Math.abs(Math.hypot(p[0], p[1], p[2]) - 0.6)));
     assert(pts.length > 100 && maxErr < cell * 0.5, `S2: isosurface vertices lie on the analytic sphere r = 0.6 (max err ${maxErr.toFixed(4)} < half cell ${(cell / 2).toFixed(4)})`);
+    const isoNode = gNode('S2_ScalarIsosurface');
+    assert(
+      isoNode?.extras?.unit === 'm^2' &&
+        Array.isArray(isoNode?.extras?.gridDims) &&
+        isoNode.extras.gridDims[0] === 17 &&
+        isoNode?.extras?.colormap === 'viridis',
+      'S2: bounded-grid isosurface exports unit, gridDims, range, and colormap metadata',
+    );
     const sPts = positions(byName('S2_Streamlines'));
     const radii = [0.3, 0.5, 0.8];
     const worst = Math.max(...sPts.map((p) => Math.min(...radii.map((r) => Math.abs(Math.hypot(p[0], p[1]) - r)))));

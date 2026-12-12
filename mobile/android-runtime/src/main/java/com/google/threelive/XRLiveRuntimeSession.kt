@@ -166,6 +166,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val nodeNames: Array<String?>
   private val nodeExplicitLayers: Array<String?>
   private val nodeSanitizedExtrasJson: Array<String?>
+  private val nodeInstanceIds: Array<List<String>?>
   private val meshNames: Array<String?>
   private val firstNodeByName = HashMap<String, Int>()
   private val animationNames: Array<String?>
@@ -294,6 +295,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
     nodeNames = arrayOfNulls(n)
     nodeExplicitLayers = arrayOfNulls(n)
     nodeSanitizedExtrasJson = arrayOfNulls(n)
+    nodeInstanceIds = arrayOfNulls(n)
     nodeInstanceCounts = IntArray(n) { 1 }
     grabbed = BooleanArray(n)
     dirtyTransform = BooleanArray(n)
@@ -313,6 +315,16 @@ class XRLiveRuntimeSession(gltfJson: String) {
       nodeMesh[i] = intIndex(node["mesh"])
       val nodeExtras = MiniJson.asMap(node["extras"])
       nodeSanitizedExtrasJson[i] = sanitizeSelectionExtrasJson(nodeExtras)
+      val rawInstIds = MiniJson.asList(nodeExtras?.get("instanceIds"))
+      if (rawInstIds != null && rawInstIds.isNotEmpty()) {
+        val cap = Math.min(rawInstIds.size, 10000)
+        val parsedIds = ArrayList<String>(cap)
+        for (k in 0 until cap) {
+          val s = rawInstIds[k] as? String
+          parsedIds.add(if (s != null) s.take(128) else "")
+        }
+        nodeInstanceIds[i] = parsedIds
+      }
       val nodeLayerRaw =
         (nodeExtras?.get("layer") as? String)
           ?: (MiniJson.asMap(nodeExtras?.get("xr"))?.get("layer") as? String)
@@ -1291,10 +1303,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
     val validInstanceId = if (instanceId != null && instanceId >= 0) instanceId else null
     var tag: String? = null
     if (validInstanceId != null) {
-      val extras = nodeExtras(nodeIndex)
-      val arr = MiniJson.asList(extras?.get("instanceIds"))
-      val rawTag = arr?.getOrNull(validInstanceId) as? String
-      if (rawTag != null) tag = rawTag.take(128)
+      val arr = nodeInstanceIds.getOrNull(nodeIndex)
+      val rawTag = arr?.getOrNull(validInstanceId)
+      if (!rawTag.isNullOrEmpty()) tag = rawTag
     }
     return SelectionDetail(
       nodeIndex = nodeIndex,

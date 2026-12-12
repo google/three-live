@@ -3988,6 +3988,25 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/MotionBreadboardG5Test.kt"
         }
       }
+    },
+    {
+      "id": "feature:science-grids-atoms-g6",
+      "category": "kits",
+      "name": "Science bounded 3D scalar/vector grids, non-finite TL211 validation, and instanced createMoleculeGroup atom identity",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/science_grids_atoms_g6_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ScienceGridsAtomsG6Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ScienceGridsAtomsG6Test.kt"
+        }
+      }
     }
   ],
   "exceptions": {
