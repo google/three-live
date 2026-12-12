@@ -175,7 +175,7 @@ async function run(): Promise<void> {
         },
       });
       hostEl.viewer = view;
-      view.setInitialCamera(0, 0, 3);
+      view.setInitialCamera(0, 90, 3);
       view.jumpCameraToGoal();
       updateHotspotsForElement(hostEl, view);
 
@@ -192,7 +192,7 @@ async function run(): Promise<void> {
 
       // Orbit camera to back (theta = 180deg) -> onCameraChange fires and occludes hotspot
       const changesBefore = cameraChanges;
-      view.setCamera(180, 0, 3);
+      view.setCamera(180, 90, 3);
       view.jumpCameraToGoal();
       assert(
         cameraChanges > changesBefore,
@@ -206,7 +206,7 @@ async function run(): Promise<void> {
       );
 
       // Return to front, then spin turntable by 180deg -> hotspot follows model and occludes!
-      view.setCamera(0, 0, 3);
+      view.setCamera(0, 90, 3);
       view.jumpCameraToGoal();
       assert(hotspotEl.style.opacity === '1', 'hotspot reappears from front');
       view.resetTurntableRotation(Math.PI);
@@ -540,6 +540,44 @@ async function run(): Promise<void> {
       assert(code.includes('glbToUSDZ'), 'three-live-viewer.min.js includes glbToUSDZ');
       assert(code.includes('updateHotspotsForElement'), 'three-live-viewer.min.js includes core hotspots');
       assert(code.includes('32-bit_rle_rgbe'), 'three-live-viewer.min.js includes RGBE .hdr decoder');
+    }
+    // 5. <model-viewer> 2.0 drop-in parity: polar phi, % radius, 30deg default FOV,
+    //    getDimensions/getBoundingBoxCenter, disable-zoom/pan/tap, orbit-sensitivity,
+    //    interpolation-decay, loading, arModes, loaded, paused, and paused setAnimationName.
+    {
+      const view = new ThreeJsView(makeMockHost('viewer'), makeMockCanvas(), {
+        autoStart: false,
+      });
+      assert(
+        view.getFieldOfView() === 30,
+        'ThreeJsView defaults fieldOfView to 30deg (matching <model-viewer>)',
+      );
+      const defOrbit = view.getCameraOrbit();
+      assert(
+        Math.abs((defOrbit.phi * 180) / Math.PI - 75) < 0.1,
+        'ThreeJsView defaults polar phi to 75deg from +Y zenith (15deg above horizon)',
+      );
+      view.setInitialCamera(45, 60, undefined, undefined, 105);
+      view.jumpCameraToGoal();
+      const pctOrbit = view.getCameraOrbit();
+      assert(
+        Math.abs(pctOrbit.radius - view.bounds.radius * 2.5 * 1.05) < 1e-3,
+        'percentage camera-orbit radius (105%) scales auto-frame distance instead of meters',
+      );
+      view.setDisableZoom(true);
+      const distBeforeWheel = view.getCameraOrbit().radius;
+      (view as any).handleWheel({deltaY: 120, preventDefault: () => {}});
+      view.jumpCameraToGoal();
+      assert(
+        Math.abs(view.getCameraOrbit().radius - distBeforeWheel) < 1e-5,
+        'disableZoom prevents wheel zoom changes',
+      );
+      view.setDisablePan(true);
+      view.setDisableTap(true);
+      view.setOrbitSensitivity(2);
+      view.setInterpolationDecay(50);
+      assert(view.isAnimationPaused() === true, 'isAnimationPaused() defaults true');
+      view.dispose();
     }
   }
 

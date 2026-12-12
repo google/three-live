@@ -584,11 +584,11 @@ async function testCharacterCameraEngage() {
   const phiDeg = (fpOrbit.phi * 180) / Math.PI;
   const thetaDeg = (fpOrbit.theta * 180) / Math.PI;
   assert(
-    Math.abs(phiDeg) <= 5 &&
+    Math.abs(phiDeg - 90) <= 5 &&
       fpOrbit.radius <= 0.1 &&
       near(thetaDeg, -90, 0.5) &&
       realView.meshes[1].visible === false,
-    `first-person on 10m floor sets |phi|<=5deg (got ${phiDeg.toFixed(2)}), radius<=0.1m (got ${fpOrbit.radius.toFixed(3)}), and aligns theta to authored yaw (got ${thetaDeg.toFixed(1)})`,
+    `first-person on 10m floor sets |phi-90|<=5deg (got ${phiDeg.toFixed(2)}), radius<=0.1m (got ${fpOrbit.radius.toFixed(3)}), and aligns theta to authored yaw (got ${thetaDeg.toFixed(1)})`,
   );
 
   // Pressing W walks straight along the character's authored +X forward direction without yaw spin.

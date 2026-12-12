@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (215 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (223 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 215 | 0 | 0 |
-| iOS / visionOS | 176 | 0 | 39 |
-| Android | 176 | 0 | 39 |
+| Web | 223 | 0 | 0 |
+| iOS / visionOS | 176 | 0 | 47 |
+| Android | 176 | 0 | 47 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -34,8 +34,20 @@ None — all tracked features have full cross-platform parity.
 | `attr:ar-placement.ios` | Web AR handoff attribute; native AR sessions control placement directly. |
 | `attr:ar-scale.android` | Web AR handoff attribute; native AR sessions control scale directly. |
 | `attr:ar-scale.ios` | Web AR handoff attribute; native AR sessions control scale directly. |
+| `attr:disable-pan.android` | Web browser pointer pan toggle for <model-viewer> drop-in parity. |
+| `attr:disable-pan.ios` | Web browser pointer pan toggle for <model-viewer> drop-in parity. |
+| `attr:disable-tap.android` | Web browser tap-pick toggle for <model-viewer> drop-in parity. |
+| `attr:disable-tap.ios` | Web browser tap-pick toggle for <model-viewer> drop-in parity. |
+| `attr:disable-zoom.android` | Web browser pointer/wheel gesture toggle for <model-viewer> drop-in parity. |
+| `attr:disable-zoom.ios` | Web browser pointer/wheel gesture toggle for <model-viewer> drop-in parity. |
+| `attr:interpolation-decay.android` | Web orbit damping decay constant for <model-viewer> drop-in parity. |
+| `attr:interpolation-decay.ios` | Web orbit damping decay constant for <model-viewer> drop-in parity. |
 | `attr:ios-src.android` | HTML attribute for Safari AR Quick Look handoff URL; native iOS loads models directly. |
 | `attr:ios-src.ios` | HTML attribute for Safari AR Quick Look handoff URL; native iOS loads models directly. |
+| `attr:loading.android` | Web DOM IntersectionObserver lazy-loading attribute for <model-viewer> drop-in parity. |
+| `attr:loading.ios` | Web DOM IntersectionObserver lazy-loading attribute for <model-viewer> drop-in parity. |
+| `attr:orbit-sensitivity.android` | Web pointer orbit sensitivity multiplier for <model-viewer> drop-in parity. |
+| `attr:orbit-sensitivity.ios` | Web pointer orbit sensitivity multiplier for <model-viewer> drop-in parity. |
 | `attr:pathtrace-bounces.android` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
 | `attr:pathtrace-bounces.ios` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
 | `attr:pathtrace-idle-ms.android` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
@@ -78,6 +90,10 @@ None — all tracked features have full cross-platform parity.
 | `bundle:xr-live-webgpu.min.js.ios` | WebGPU browser Gaussian splat accelerator; native platforms use RealityKit (iOS) and Filament (Android). |
 | `method:dismissPoster.android` | DOM poster overlay reveal helper; native apps manage placeholder views directly. |
 | `method:dismissPoster.ios` | DOM poster overlay reveal helper; native apps manage placeholder views directly. |
+| `method:getBoundingBoxCenter.android` | Web DOM helper returning model bounding-box center in meters for <model-viewer> parity. |
+| `method:getBoundingBoxCenter.ios` | Web DOM helper returning model bounding-box center in meters for <model-viewer> parity. |
+| `method:getDimensions.android` | Web DOM helper returning model bounding-box dimensions in meters for <model-viewer> parity. |
+| `method:getDimensions.ios` | Web DOM helper returning model bounding-box dimensions in meters for <model-viewer> parity. |
 | `method:loadScriptFromSrc.android` | Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler. |
 | `method:loadScriptFromSrc.ios` | Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler. |
 | `method:renderPhoto.android` | Web-only offscreen path-traced photo capture helper; native Android captures snapshots via Filament. |

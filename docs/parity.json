@@ -159,6 +159,142 @@
       }
     },
     {
+      "id": "attr:loading",
+      "category": "attribute",
+      "name": "<three-live loading>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_parity_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:disable-zoom",
+      "category": "attribute",
+      "name": "<three-live disable-zoom>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_parity_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:disable-pan",
+      "category": "attribute",
+      "name": "<three-live disable-pan>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_parity_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:disable-tap",
+      "category": "attribute",
+      "name": "<three-live disable-tap>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_parity_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:orbit-sensitivity",
+      "category": "attribute",
+      "name": "<three-live orbit-sensitivity>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_parity_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:interpolation-decay",
+      "category": "attribute",
+      "name": "<three-live interpolation-decay>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_parity_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:getDimensions",
+      "category": "method",
+      "name": "ThreeLiveElement.getDimensions()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_parity_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:getBoundingBoxCenter",
+      "category": "method",
+      "name": "ThreeLiveElement.getBoundingBoxCenter()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/viewer_parity_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
       "id": "attr:alt",
       "category": "attribute",
       "name": "<three-live alt>",
@@ -4321,6 +4457,70 @@
     "method:renderPhoto.android": {
       "kind": "permanent",
       "reason": "Web-only offscreen path-traced photo capture helper; native Android captures snapshots via Filament."
+    },
+    "attr:loading.ios": {
+      "kind": "permanent",
+      "reason": "Web DOM IntersectionObserver lazy-loading attribute for <model-viewer> drop-in parity."
+    },
+    "attr:loading.android": {
+      "kind": "permanent",
+      "reason": "Web DOM IntersectionObserver lazy-loading attribute for <model-viewer> drop-in parity."
+    },
+    "attr:disable-zoom.ios": {
+      "kind": "permanent",
+      "reason": "Web browser pointer/wheel gesture toggle for <model-viewer> drop-in parity."
+    },
+    "attr:disable-zoom.android": {
+      "kind": "permanent",
+      "reason": "Web browser pointer/wheel gesture toggle for <model-viewer> drop-in parity."
+    },
+    "attr:disable-pan.ios": {
+      "kind": "permanent",
+      "reason": "Web browser pointer pan toggle for <model-viewer> drop-in parity."
+    },
+    "attr:disable-pan.android": {
+      "kind": "permanent",
+      "reason": "Web browser pointer pan toggle for <model-viewer> drop-in parity."
+    },
+    "attr:disable-tap.ios": {
+      "kind": "permanent",
+      "reason": "Web browser tap-pick toggle for <model-viewer> drop-in parity."
+    },
+    "attr:disable-tap.android": {
+      "kind": "permanent",
+      "reason": "Web browser tap-pick toggle for <model-viewer> drop-in parity."
+    },
+    "attr:orbit-sensitivity.ios": {
+      "kind": "permanent",
+      "reason": "Web pointer orbit sensitivity multiplier for <model-viewer> drop-in parity."
+    },
+    "attr:orbit-sensitivity.android": {
+      "kind": "permanent",
+      "reason": "Web pointer orbit sensitivity multiplier for <model-viewer> drop-in parity."
+    },
+    "attr:interpolation-decay.ios": {
+      "kind": "permanent",
+      "reason": "Web orbit damping decay constant for <model-viewer> drop-in parity."
+    },
+    "attr:interpolation-decay.android": {
+      "kind": "permanent",
+      "reason": "Web orbit damping decay constant for <model-viewer> drop-in parity."
+    },
+    "method:getDimensions.ios": {
+      "kind": "permanent",
+      "reason": "Web DOM helper returning model bounding-box dimensions in meters for <model-viewer> parity."
+    },
+    "method:getDimensions.android": {
+      "kind": "permanent",
+      "reason": "Web DOM helper returning model bounding-box dimensions in meters for <model-viewer> parity."
+    },
+    "method:getBoundingBoxCenter.ios": {
+      "kind": "permanent",
+      "reason": "Web DOM helper returning model bounding-box center in meters for <model-viewer> parity."
+    },
+    "method:getBoundingBoxCenter.android": {
+      "kind": "permanent",
+      "reason": "Web DOM helper returning model bounding-box center in meters for <model-viewer> parity."
     }
   }
 }

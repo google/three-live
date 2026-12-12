@@ -241,11 +241,13 @@ function inferRawNodeMobility(
 
 export {packGLBDataToArrayBuffer};
 
-const DEFAULT_FOV_DEG = 45;
+const DEFAULT_FOV_DEG = 30;
 const DEFAULT_THETA = 0;
-const DEFAULT_PHI = 0.35;
-const MIN_PHI_DEFAULT = -Math.PI / 2 + 0.05;
-const MAX_PHI_DEFAULT = Math.PI / 2 - 0.05;
+// Polar angle from +Y zenith (matches <model-viewer> & THREE.Spherical.phi):
+// 0 = top pole (+Y), 75deg = 15deg above horizon, 90deg = horizon, 180deg = bottom pole (-Y).
+const DEFAULT_PHI = (75 * Math.PI) / 180;
+const MIN_PHI_DEFAULT = 0.05;
+const MAX_PHI_DEFAULT = Math.PI - 0.05;
 
 function mapToneMappingToThree(mode: ToneMappingMode): THREE.ToneMapping {
   switch (mode) {
@@ -433,8 +435,11 @@ export class ThreeJsView implements WebSceneRenderer {
   private targetDistance = 2.5;
   private initialDistance = 2.5;
   private userAdjustedDistance = false;
-  private requestedInitialDistance: {distance?: number; zoom?: number} | null =
-    null;
+  private requestedInitialDistance: {
+    distance?: number;
+    distancePercent?: number;
+    zoom?: number;
+  } | null = null;
   private customTarget: [number, number, number] | null = null;
   private fovDeg = DEFAULT_FOV_DEG;
   private cameraFitFill: number | null = null;
@@ -455,6 +460,11 @@ export class ThreeJsView implements WebSceneRenderer {
   private autoRotateDelay = 3000;
   private lastInteractTime = -Infinity;
   private interactive = true;
+  private disableZoom = false;
+  private disablePan = false;
+  private disableTap = false;
+  private orbitSensitivity = 1;
+  private interpolationDecay = 100;
   private dragging = false;
   private pointerDownX = 0;
   private pointerDownY = 0;
@@ -510,6 +520,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private selectedMeshNames = new Set<string>();
   private variantName: string | null = null;
   private availableVariants: string[] = [];
+  private gltfMaterials: THREE.Material[] = [];
   private gltfVariantsExt: {
     selectVariant?: (scene: THREE.Object3D, name: string | null) => Promise<void>;
     variants?: string[];
@@ -638,15 +649,15 @@ export class ThreeJsView implements WebSceneRenderer {
     this.cameraFitFill = opts.cameraFitFill ?? null;
     if (opts.distanceMode) this.distanceMode = opts.distanceMode;
     if (opts.cameraTarget) this.customTarget = [...opts.cameraTarget];
-    if (opts.minCameraOrbit) {
-      this.minThetaLimit = opts.minCameraOrbit.theta;
-      this.minPhiLimit = opts.minCameraOrbit.phi;
-      this.minDistanceLimit = opts.minCameraOrbit.distance;
-    }
-    if (opts.maxCameraOrbit) {
-      this.maxThetaLimit = opts.maxCameraOrbit.theta;
-      this.maxPhiLimit = opts.maxCameraOrbit.phi;
-      this.maxDistanceLimit = opts.maxCameraOrbit.distance;
+    if (opts.minCameraOrbit || opts.maxCameraOrbit) {
+      this.setOrbitLimits({
+        minTheta: opts.minCameraOrbit?.theta,
+        maxTheta: opts.maxCameraOrbit?.theta,
+        minPhi: opts.minCameraOrbit?.phi,
+        maxPhi: opts.maxCameraOrbit?.phi,
+        minDistance: opts.minCameraOrbit?.distance,
+        maxDistance: opts.maxCameraOrbit?.distance,
+      });
     }
     if (opts.clearColor) this._clearColor = [...opts.clearColor];
 
@@ -1217,6 +1228,22 @@ export class ThreeJsView implements WebSceneRenderer {
             (gltfResult.userData as {gltfExtensions?: Record<string, unknown>})
               ?.gltfExtensions?.KHR_materials_variants as typeof this.gltfVariantsExt ??
             null;
+          const parser = (
+            gltfResult as unknown as {
+              parser?: {
+                getDependencies?: (type: string) => Promise<THREE.Material[]>;
+              };
+            }
+          ).parser;
+          this.gltfMaterials = [];
+          const materialsReady = parser?.getDependencies
+            ? parser
+                .getDependencies('material')
+                .then((mats) => {
+                  if (Array.isArray(mats)) this.gltfMaterials = mats;
+                })
+                .catch(() => {})
+            : Promise.resolve();
           if (this.variantName) {
             this.selectVariant(this.variantName);
           }
@@ -1248,12 +1275,16 @@ export class ThreeJsView implements WebSceneRenderer {
             }
           } else if (this.requestedInitialDistance) {
             const req = this.requestedInitialDistance;
+            const autoDist =
+              this.distanceMode === 'absolute' ? 3.0 : this.bounds.radius * 2.5;
             const resolved =
-              req.distance && req.distance > 0
-                ? this.clampDistance(req.distance)
-                : req.zoom && req.zoom > 0
-                  ? this.clampDistance((this.bounds.radius * 2.5) / req.zoom)
-                  : this.initialDistance;
+              req.distancePercent && req.distancePercent > 0
+                ? this.clampDistance((req.distancePercent / 100) * autoDist)
+                : req.distance && req.distance > 0
+                  ? this.clampDistance(req.distance)
+                  : req.zoom && req.zoom > 0
+                    ? this.clampDistance(autoDist / req.zoom)
+                    : this.initialDistance;
             this.initialDistance = this.currDistance = this.targetDistance = resolved;
             this.updateCameraTransform();
           } else {
@@ -1267,9 +1298,11 @@ export class ThreeJsView implements WebSceneRenderer {
             plugin.onSceneLoaded?.(this);
           }
 
-          this.render();
-          this.requestRender();
-          resolve();
+          materialsReady.then(() => {
+            this.render();
+            this.requestRender();
+            resolve();
+          });
         },
         (err) => {
           reject(err instanceof Error ? err : new Error(String(err)));
@@ -1363,6 +1396,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.playingAnimation = false;
     this.threeClips = [];
     this.animations = [];
+    this.gltfMaterials = [];
     this.applyDefaultEnvBalance(null);
     this.meshObjects = [];
     this.nodeObjects = [];
@@ -1992,12 +2026,12 @@ export class ThreeJsView implements WebSceneRenderer {
           : Math.max(radius * 20, 10);
       const c = this.followTarget ?? this.customTarget ?? this.bounds?.center ?? [0, 0, 0];
       const theta = this.currTheta ?? 0;
-      const phi = this.currPhi ?? 0;
+      const phi = this.currPhi ?? DEFAULT_PHI;
       const dist = this.currDistance ?? 2.5;
-      const cosPhi = dist * Math.cos(phi);
-      const baseEyeX = c[0] + cosPhi * Math.sin(theta);
-      const baseEyeY = c[1] + dist * Math.sin(phi);
-      const baseEyeZ = c[2] + cosPhi * Math.cos(theta);
+      const sinPhi = dist * Math.sin(phi);
+      const baseEyeX = c[0] + sinPhi * Math.sin(theta);
+      const baseEyeY = c[1] + dist * Math.cos(phi);
+      const baseEyeZ = c[2] + sinPhi * Math.cos(theta);
       const rightVecX = Math.cos(theta);
       const rightVecZ = -Math.sin(theta);
       const halfIpd = 0.032;
@@ -2219,10 +2253,12 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.destroyed) return;
     const dt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
 
-    // Smooth camera damping
-    this.currTheta += (this.targetTheta - this.currTheta) * 0.12;
-    this.currPhi += (this.targetPhi - this.currPhi) * 0.12;
-    this.currDistance += (this.targetDistance - this.currDistance) * 0.12;
+    // Smooth camera damping (scaled by interpolationDecay; 100 = 0.12 default)
+    const decay = Math.max(1, this.interpolationDecay);
+    const alpha = Math.min(1, (0.12 * 100) / decay);
+    this.currTheta += (this.targetTheta - this.currTheta) * alpha;
+    this.currPhi += (this.targetPhi - this.currPhi) * alpha;
+    this.currDistance += (this.targetDistance - this.currDistance) * alpha;
     this.updateCameraTransform();
 
     const now =
@@ -2237,10 +2273,10 @@ export class ThreeJsView implements WebSceneRenderer {
       const bMax = this.bounds.max;
       const [cx, , cz] = this.bounds.center;
       const c = this.followTarget ?? this.customTarget ?? this.bounds.center;
-      const cosPhi = this.currDistance * Math.cos(this.currPhi);
-      const ex = c[0] + cosPhi * Math.sin(this.currTheta);
-      const ey = c[1] + this.currDistance * Math.sin(this.currPhi);
-      const ez = c[2] + cosPhi * Math.cos(this.currTheta);
+      const sinPhi = this.currDistance * Math.sin(this.currPhi);
+      const ex = c[0] + sinPhi * Math.sin(this.currTheta);
+      const ey = c[1] + this.currDistance * Math.cos(this.currPhi);
+      const ez = c[2] + sinPhi * Math.cos(this.currTheta);
       const outsideRoom =
         ey < bMin[1] - 0.15 ||
         ey > bMax[1] + 0.15 ||
@@ -2316,10 +2352,10 @@ export class ThreeJsView implements WebSceneRenderer {
     const bMax = this.bounds.max;
     const [cx, , cz] = this.bounds.center;
     const c = this.followTarget ?? this.customTarget ?? this.bounds.center;
-    const cosPhi = this.currDistance * Math.cos(this.currPhi);
-    const ex = c[0] + cosPhi * Math.sin(this.currTheta);
-    const ey = c[1] + this.currDistance * Math.sin(this.currPhi);
-    const ez = c[2] + cosPhi * Math.cos(this.currTheta);
+    const sinPhi = this.currDistance * Math.sin(this.currPhi);
+    const ex = c[0] + sinPhi * Math.sin(this.currTheta);
+    const ey = c[1] + this.currDistance * Math.cos(this.currPhi);
+    const ez = c[2] + sinPhi * Math.cos(this.currTheta);
     return (
       ey < bMin[1] - 0.15 ||
       ey > bMax[1] + 0.15 ||
@@ -2558,10 +2594,10 @@ export class ThreeJsView implements WebSceneRenderer {
 
   private updateCameraTransform(): void {
     const c = this.followTarget ?? this.customTarget ?? this.bounds.center;
-    const cosPhi = this.currDistance * Math.cos(this.currPhi);
-    const eyeX = c[0] + cosPhi * Math.sin(this.currTheta);
-    const eyeY = c[1] + this.currDistance * Math.sin(this.currPhi);
-    const eyeZ = c[2] + cosPhi * Math.cos(this.currTheta);
+    const sinPhi = this.currDistance * Math.sin(this.currPhi);
+    const eyeX = c[0] + sinPhi * Math.sin(this.currTheta);
+    const eyeY = c[1] + this.currDistance * Math.cos(this.currPhi);
+    const eyeZ = c[2] + sinPhi * Math.cos(this.currTheta);
 
     this.camera.position.set(eyeX, eyeY, eyeZ);
     this.camera.lookAt(c[0], c[1], c[2]);
@@ -2680,6 +2716,7 @@ export class ThreeJsView implements WebSceneRenderer {
     phiDeg?: number,
     distance?: number,
     zoom?: number,
+    distancePercent?: number,
   ): void {
     if (thetaDeg !== undefined) {
       this.targetTheta = this.clampTheta((thetaDeg * Math.PI) / 180);
@@ -2687,7 +2724,13 @@ export class ThreeJsView implements WebSceneRenderer {
     if (phiDeg !== undefined) {
       this.targetPhi = this.clampPhi((phiDeg * Math.PI) / 180);
     }
-    if (distance !== undefined && distance > 0) {
+    if (distancePercent !== undefined && distancePercent > 0) {
+      const autoDist =
+        this.distanceMode === 'absolute' ? 3.0 : this.bounds.radius * 2.5;
+      this.targetDistance = this.clampDistance((distancePercent / 100) * autoDist);
+      this.userAdjustedDistance = true;
+      this.requestedInitialDistance = null;
+    } else if (distance !== undefined && distance > 0) {
       this.targetDistance = this.clampDistance(distance);
       this.userAdjustedDistance = true;
       this.requestedInitialDistance = null;
@@ -2698,6 +2741,28 @@ export class ThreeJsView implements WebSceneRenderer {
       this.requestedInitialDistance = null;
     }
     this.requestRender();
+  }
+
+  public setDisableZoom(disabled: boolean): void {
+    this.disableZoom = Boolean(disabled);
+  }
+
+  public setDisablePan(disabled: boolean): void {
+    this.disablePan = Boolean(disabled);
+  }
+
+  public setDisableTap(disabled: boolean): void {
+    this.disableTap = Boolean(disabled);
+  }
+
+  public setOrbitSensitivity(sensitivity: number): void {
+    this.orbitSensitivity =
+      Number.isFinite(sensitivity) && sensitivity >= 0 ? sensitivity : 1;
+  }
+
+  public setInterpolationDecay(decay: number): void {
+    this.interpolationDecay =
+      Number.isFinite(decay) && decay > 0 ? decay : 100;
   }
 
   /** Updates the touch-action policy used for 1-finger touch scroll disambiguation. */
@@ -2747,13 +2812,18 @@ export class ThreeJsView implements WebSceneRenderer {
     phiDeg?: number,
     distance?: number,
     zoom?: number,
+    distancePercent?: number,
   ): void {
-    this.setCamera(thetaDeg, phiDeg, distance, zoom);
+    this.setCamera(thetaDeg, phiDeg, distance, zoom, distancePercent);
     if (thetaDeg !== undefined) this.initialTheta = this.currTheta = this.targetTheta;
     if (phiDeg !== undefined) this.initialPhi = this.currPhi = this.targetPhi;
-    if ((distance && distance > 0) || (zoom && zoom > 0)) {
+    if (
+      (distance && distance > 0) ||
+      (zoom && zoom > 0) ||
+      (distancePercent && distancePercent > 0)
+    ) {
       this.initialDistance = this.currDistance = this.targetDistance;
-      this.requestedInitialDistance = {distance, zoom};
+      this.requestedInitialDistance = {distance, zoom, distancePercent};
     }
     this.updateCameraTransform();
   }
@@ -2875,12 +2945,12 @@ export class ThreeJsView implements WebSceneRenderer {
     const sinP = Math.sin(phiRad);
     const rx = cosT;
     const rz = -sinT;
-    const ex = cosP * sinT;
-    const ey = sinP;
-    const ez = cosP * cosT;
-    const ux = -sinP * sinT;
-    const uy = cosP;
-    const uz = -sinP * cosT;
+    const ex = sinP * sinT;
+    const ey = cosP;
+    const ez = sinP * cosT;
+    const ux = -cosP * sinT;
+    const uy = sinP;
+    const uz = -cosP * cosT;
 
     let maxNeed = 0;
     let maxZ = -Infinity;
@@ -2973,14 +3043,13 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public setOrbitLimits(limits: OrbitLimits): void {
     const r = Math.PI / 180;
-    const p = Math.PI * 0.48;
     if (limits.minTheta !== undefined) this.minThetaLimit = limits.minTheta * r;
     if (limits.maxTheta !== undefined) this.maxThetaLimit = limits.maxTheta * r;
     if (limits.minPhi !== undefined) {
-      this.minPhiLimit = Math.max(-p, limits.minPhi * r);
+      this.minPhiLimit = Math.max(MIN_PHI_DEFAULT, limits.minPhi * r);
     }
     if (limits.maxPhi !== undefined) {
-      this.maxPhiLimit = Math.min(p, limits.maxPhi * r);
+      this.maxPhiLimit = Math.min(MAX_PHI_DEFAULT, limits.maxPhi * r);
     }
     if (limits.minDistance !== undefined) {
       this.minDistanceLimit = limits.minDistance;
@@ -3115,7 +3184,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.targetTheta = this.clampTheta(thetaDeg * k);
     }
     if (polarDeg !== undefined && Number.isFinite(polarDeg)) {
-      this.targetPhi = this.clampPhi((90 - polarDeg) * k);
+      this.targetPhi = this.clampPhi(polarDeg * k);
     }
     if (distanceMeters !== undefined && Number.isFinite(distanceMeters)) {
       this.targetDistance = Math.max(
@@ -3216,10 +3285,10 @@ export class ThreeJsView implements WebSceneRenderer {
       ndcY = cy / cw;
       ndcZ = cz / cw;
       const c = this.followTarget ?? this.customTarget ?? this.bounds?.center ?? [0, 0, 0];
-      const cosPhi = (this.currDistance ?? 3) * Math.cos(this.currPhi ?? 0);
-      eyeX = c[0] + cosPhi * Math.sin(this.currTheta ?? 0);
-      eyeY = c[1] + (this.currDistance ?? 3) * Math.sin(this.currPhi ?? 0);
-      eyeZ = c[2] + cosPhi * Math.cos(this.currTheta ?? 0);
+      const sinPhi = (this.currDistance ?? 3) * Math.sin(this.currPhi ?? DEFAULT_PHI);
+      eyeX = c[0] + sinPhi * Math.sin(this.currTheta ?? 0);
+      eyeY = c[1] + (this.currDistance ?? 3) * Math.cos(this.currPhi ?? DEFAULT_PHI);
+      eyeZ = c[2] + sinPhi * Math.cos(this.currTheta ?? 0);
     }
 
     let visible = ndcZ >= -1 && ndcZ <= 1;
@@ -3531,10 +3600,23 @@ export class ThreeJsView implements WebSceneRenderer {
     this.playingAnimation = false;
   }
 
+  public isAnimationPaused(): boolean {
+    return !this.playingAnimation;
+  }
+
   public setAnimationName(name: string | null): void {
     this.animationName = name;
-    if (this.playingAnimation && name) {
+    if (!name) return;
+    if (this.playingAnimation) {
       this.playAnimation(name);
+    } else if (this.mixer && this.threeClips.length > 0) {
+      const clip = this.threeClips.find((c) => c.name === name);
+      if (clip) {
+        if (this.activeAction) this.activeAction.stop();
+        this.activeAction = this.mixer.clipAction(clip);
+        this.activeAction.reset();
+        this.animationCurrentTimeSec = 0;
+      }
     }
   }
 
@@ -3651,12 +3733,29 @@ export class ThreeJsView implements WebSceneRenderer {
       };
     }> = [];
     const seen = new Set<THREE.Material>();
-    let idx = 0;
+    const seenNames = new Set<string>();
+    const allMats: THREE.Material[] = [];
     for (const m of this.meshObjects) {
       const mats = Array.isArray(m.material) ? m.material : [m.material];
       for (const mat of mats) {
         if (!mat || seen.has(mat)) continue;
         seen.add(mat);
+        if (mat.name) seenNames.add(mat.name);
+        allMats.push(mat);
+      }
+    }
+    if (this.gltfMaterials.length > allMats.length) {
+      for (const mat of this.gltfMaterials) {
+        if (allMats.length >= this.gltfMaterials.length) break;
+        if (!mat || seen.has(mat)) continue;
+        if (mat.name && seenNames.has(mat.name)) continue;
+        seen.add(mat);
+        if (mat.name) seenNames.add(mat.name);
+        allMats.push(mat);
+      }
+    }
+    let idx = 0;
+    for (const mat of allMats) {
         const std = mat as THREE.MeshStandardMaterial;
         const pbr = {
           get baseColorFactor(): [number, number, number, number] {
@@ -3701,7 +3800,6 @@ export class ThreeJsView implements WebSceneRenderer {
           roughnessFactor: std.roughness,
           pbrMetallicRoughness: pbr,
         });
-      }
     }
     return out;
   }
@@ -5037,6 +5135,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.activePointers.size >= 2) {
       const dist = this.getFirstTwoPointerDistance();
       if (
+        !this.disableZoom &&
         dist !== null &&
         this.prevPinchDist !== null &&
         this.prevPinchDist > 1 &&
@@ -5075,8 +5174,9 @@ export class ThreeJsView implements WebSceneRenderer {
     this.lastPointerY = e.clientY;
     if (this.gestureAxisLock === 'scroll') return;
 
-    this.targetTheta = this.clampTheta(this.targetTheta - dx * 0.01);
-    this.targetPhi = this.clampPhi(this.targetPhi + dy * 0.01);
+    const sens = 0.01 * this.orbitSensitivity;
+    this.targetTheta = this.clampTheta(this.targetTheta - dx * sens);
+    this.targetPhi = this.clampPhi(this.targetPhi - dy * sens);
     this.lastInteractTime =
       typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.requestRender();
@@ -5108,7 +5208,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
     this.dragging = false;
     this.gestureAxisLock = 'none';
-    if (e.type !== 'pointercancel') {
+    if (e.type !== 'pointercancel' && !this.disableTap) {
       const dist = Math.hypot(
         e.clientX - this.pointerDownX,
         e.clientY - this.pointerDownY,
@@ -5122,7 +5222,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   private handleWheel(e: WheelEvent): void {
-    if (!this.interactive) return;
+    if (!this.interactive || this.disableZoom) return;
     e.preventDefault();
     const factor = e.deltaY > 0 ? 1.1 : 0.9;
     this.targetDistance = this.clampDistance(this.targetDistance * factor);

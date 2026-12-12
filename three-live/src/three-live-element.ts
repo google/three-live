@@ -155,11 +155,12 @@ export function describeCameraOrientation(
   else if (deg >= 45 && deg < 135) side = 'right side';
   else if (deg >= -135 && deg < -45) side = 'left side';
 
-  const phiDeg = (phiRad * 180) / Math.PI;
-  if (phiDeg > 65) return 'Viewing top';
-  if (phiDeg < -55) return 'Viewing bottom';
-  if (phiDeg > 35) return `Viewing ${side} from above`;
-  if (phiDeg < -18) return `Viewing ${side} from below`;
+  // Polar zenith angle (0 = top +Y, 90deg = horizon, 180deg = bottom -Y) -> elevation.
+  const elevDeg = 90 - (phiRad * 180) / Math.PI;
+  if (elevDeg > 65) return 'Viewing top';
+  if (elevDeg < -55) return 'Viewing bottom';
+  if (elevDeg > 35) return `Viewing ${side} from above`;
+  if (elevDeg < -18) return `Viewing ${side} from below`;
   return `Viewing ${side}`;
 }
 
@@ -329,7 +330,7 @@ export interface ThreeLiveElement {
 /** Custom `<three-live>` Web Component for declarative 3D/XR rendering. */
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal touch-action alt camera-controls camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality pathtrace pathtrace-samples pathtrace-bounces pathtrace-idle-ms pathtrace-scale section-plane section-gizmo section-cap section-cap-color cutaway explode explode-mode explode-scale spatial-measure measure-unit measure-scale'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality pathtrace pathtrace-samples pathtrace-bounces pathtrace-idle-ms pathtrace-scale section-plane section-gizmo section-cap section-cap-color cutaway explode explode-mode explode-scale spatial-measure measure-unit measure-scale'.split(
       ' ',
     );
 
@@ -607,8 +608,12 @@ export class ThreeLiveElement extends BaseElement {
   private stageEl: HTMLDivElement | null = null;
   private overlayEl: HTMLDivElement | null = null;
   private uiRootEl: HTMLDivElement | null = null;
+  private progressBarEl: HTMLDivElement | null = null;
+  private progressFillEl: HTMLDivElement | null = null;
   private hotspotSlots = new Map<string, HTMLSlotElement>();
   private posterEl: HTMLImageElement | null = null;
+  private lastEmittedVisibility = false;
+  private deferredLazyLoad = false;
 
   /**
    * Internal Shadow DOM mount container (`part="ui-root"`) for floating plugin
@@ -730,7 +735,12 @@ export class ThreeLiveElement extends BaseElement {
     if (this.reveal === 'auto') {
       this.isRevealed = true;
       this.initViewer();
-      this.triggerInitialLoad();
+      if (this.loading === 'lazy' && !this.isInViewport) {
+        this.deferredLazyLoad = true;
+      } else {
+        this.deferredLazyLoad = false;
+        this.triggerInitialLoad();
+      }
     } else {
       this.isRevealed = false;
       if (this.reveal === 'interaction') {
@@ -855,6 +865,8 @@ export class ThreeLiveElement extends BaseElement {
     this.viewer?.destroy();
     this.viewer = null;
     this.isModelLoaded = false;
+    this.deferredLazyLoad = false;
+    this.syncModelVisibility();
   }
 
   attributeChangedCallback(
@@ -1039,6 +1051,36 @@ export class ThreeLiveElement extends BaseElement {
         this.syncAccessibility();
         break;
       }
+
+      case 'disable-zoom':
+        (v as {setDisableZoom?: (b: boolean) => void} | null)?.setDisableZoom?.(
+          this.disableZoom,
+        );
+        break;
+
+      case 'disable-pan':
+        (v as {setDisablePan?: (b: boolean) => void} | null)?.setDisablePan?.(
+          this.disablePan,
+        );
+        break;
+
+      case 'disable-tap':
+        (v as {setDisableTap?: (b: boolean) => void} | null)?.setDisableTap?.(
+          this.disableTap,
+        );
+        break;
+
+      case 'orbit-sensitivity':
+        (
+          v as {setOrbitSensitivity?: (n: number) => void} | null
+        )?.setOrbitSensitivity?.(this.orbitSensitivity);
+        break;
+
+      case 'interpolation-decay':
+        (
+          v as {setInterpolationDecay?: (n: number) => void} | null
+        )?.setInterpolationDecay?.(this.interpolationDecay);
+        break;
 
       case 'autoplay':
         v?.setAutoplay(newVal !== null && newVal !== 'false');
@@ -1281,9 +1323,106 @@ export class ThreeLiveElement extends BaseElement {
     this.setAttr('touch-action', val);
   }
 
+  /** `true` once the current 3D model has finished loading (`<model-viewer>` parity). */
+  get loaded(): boolean {
+    return this.isModelLoaded;
+  }
+
+  /** `true` when animation playback is paused (`<model-viewer>` parity). */
+  get paused(): boolean {
+    return (
+      (
+        this.viewer as {isAnimationPaused?: () => boolean} | null
+      )?.isAnimationPaused?.() ?? true
+    );
+  }
+
+  /** Preferred AR launch modes space-separated (`<model-viewer>` parity). */
+  get arModes(): string {
+    return this.getAttr('ar-modes') || 'webxr scene-viewer quick-look';
+  }
+  set arModes(val: string | null) {
+    this.setAttr('ar-modes', val);
+  }
+
+  /** Disables mouse-wheel and pinch-to-zoom camera distance changes. */
+  get disableZoom(): boolean {
+    return this.getBoolAttr('disable-zoom');
+  }
+  set disableZoom(val: boolean) {
+    this.setBoolAttr('disable-zoom', val);
+  }
+
+  /** Disables camera panning (`<model-viewer>` parity). */
+  get disablePan(): boolean {
+    return this.getBoolAttr('disable-pan');
+  }
+  set disablePan(val: boolean) {
+    this.setBoolAttr('disable-pan', val);
+  }
+
+  /** Disables tap-to-pick / recenter gestures (`<model-viewer>` parity). */
+  get disableTap(): boolean {
+    return this.getBoolAttr('disable-tap');
+  }
+  set disableTap(val: boolean) {
+    this.setBoolAttr('disable-tap', val);
+  }
+
+  /** Loading policy (`'auto' | 'lazy' | 'eager'`, `<model-viewer>` parity). */
+  get loading(): 'auto' | 'lazy' | 'eager' {
+    const raw = this.getAttr('loading')?.trim().toLowerCase();
+    return raw === 'lazy' || raw === 'eager' ? raw : 'auto';
+  }
+  set loading(val: 'auto' | 'lazy' | 'eager' | null) {
+    this.setAttr('loading', val);
+  }
+
+  /** Pointer orbit sensitivity multiplier (default `1`). */
+  get orbitSensitivity(): number {
+    return this.getFloatAttr('orbit-sensitivity', 1);
+  }
+  set orbitSensitivity(val: number) {
+    this.setAttr('orbit-sensitivity', val);
+  }
+
+  /** Camera orbit damping decay constant in ms (default `100`). */
+  get interpolationDecay(): number {
+    return this.getFloatAttr('interpolation-decay', 100);
+  }
+  set interpolationDecay(val: number) {
+    this.setAttr('interpolation-decay', val);
+  }
+
   /** `true` when the 3D model is loaded, revealed, and not covered by a poster. */
   get modelIsVisible(): boolean {
     return this.isModelLoaded && this.isRevealed && !this.posterForcedVisible;
+  }
+
+  private syncModelVisibility(): void {
+    const visible = this.modelIsVisible;
+    if (visible !== this.lastEmittedVisibility) {
+      this.lastEmittedVisibility = visible;
+      this.fireEvent('model-visibility', {visible});
+    }
+  }
+
+  private updateProgress(progress: number): void {
+    const clamped = Number.isFinite(progress)
+      ? Math.max(0, Math.min(1, progress))
+      : 0;
+    const hasCustomBar = Boolean(
+      typeof this.querySelector === 'function' &&
+        this.querySelector('[slot="progress-bar"]'),
+    );
+    if (this.progressBarEl?.style) {
+      const show = !hasCustomBar && clamped > 0 && clamped < 1;
+      this.progressBarEl.style.display = show ? 'block' : 'none';
+    }
+    if (this.progressFillEl?.style) {
+      this.progressFillEl.style.transform = `scaleX(${clamped})`;
+    }
+    this.fireEvent('progress', {totalProgress: clamped});
   }
 
   /**
@@ -1306,6 +1445,7 @@ export class ThreeLiveElement extends BaseElement {
     if (this.isModelLoaded) {
       this.hidePoster();
     }
+    this.syncModelVisibility();
     this.fireEvent('poster-dismissed');
   }
 
@@ -1324,6 +1464,7 @@ export class ThreeLiveElement extends BaseElement {
         this.posterEl.style.opacity = '1';
       }
     }
+    this.syncModelVisibility();
   }
 
   get canActivateAR(): boolean {
@@ -1713,7 +1854,35 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   public getFieldOfView(): number {
-    return this.viewer ? this.viewer.getFieldOfView() : 45;
+    return this.viewer ? this.viewer.getFieldOfView() : 30;
+  }
+
+  /** Returns the loaded model's bounding-box dimensions in meters (`<model-viewer>` parity). */
+  public getDimensions(): {
+    x: number;
+    y: number;
+    z: number;
+    toString(): string;
+  } {
+    const b = this.viewer?.bounds;
+    if (!b || !b.min || !b.max) return vec3WithUnits(0, 0, 0);
+    return vec3WithUnits(
+      Math.max(0, b.max[0] - b.min[0]),
+      Math.max(0, b.max[1] - b.min[1]),
+      Math.max(0, b.max[2] - b.min[2]),
+    );
+  }
+
+  /** Returns the loaded model's bounding-box center in meters (`<model-viewer>` parity). */
+  public getBoundingBoxCenter(): {
+    x: number;
+    y: number;
+    z: number;
+    toString(): string;
+  } {
+    const c = this.viewer?.bounds?.center;
+    if (!c) return vec3WithUnits(0, 0, 0);
+    return vec3WithUnits(c[0], c[1], c[2]);
   }
 
   public jumpCameraToGoal(): void {
@@ -1877,11 +2046,39 @@ export class ThreeLiveElement extends BaseElement {
             `Capability 'remote_content' or 'network' denied for src "${sanitizeDiagnosticUrl(model)}".`,
           );
         }
+        this.updateProgress(0);
         const response = await fetch(model, {signal: current.signal});
         if (!response.ok) {
           throw new Error(`Failed to load "${model}": HTTP ${response.status}`);
         }
-        resolvedModel = await response.arrayBuffer();
+        const totalHeader = Number(response.headers?.get?.('content-length') || 0);
+        if (
+          totalHeader > 0 &&
+          response.body &&
+          typeof response.body.getReader === 'function'
+        ) {
+          const reader = response.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let loadedBytes = 0;
+          while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              loadedBytes += value.byteLength;
+              this.updateProgress(Math.min(0.95, loadedBytes / totalHeader));
+            }
+          }
+          const merged = new Uint8Array(loadedBytes);
+          let offset = 0;
+          for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+          resolvedModel = merged.buffer;
+        } else {
+          resolvedModel = await response.arrayBuffer();
+        }
       } else {
         resolvedModel = model;
       }
@@ -1902,9 +2099,11 @@ export class ThreeLiveElement extends BaseElement {
       }
       this.viewer.render?.();
       this.isModelLoaded = true;
+      this.updateProgress(1);
       if (!this.posterForcedVisible) {
         this.hidePoster();
       }
+      this.syncModelVisibility();
       this.setSlotVisible('error', false);
       this.updateHotspots();
 
@@ -2132,6 +2331,8 @@ export class ThreeLiveElement extends BaseElement {
       '.tl-stage{position:relative;width:100%;height:100%;box-sizing:border-box;overflow:hidden}' +
       '.tl-canvas{display:block;width:100%;height:100%;margin:0;padding:0;border:0;outline:0;background:transparent;box-sizing:border-box}' +
       '.tl-poster{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;object-fit:cover;background-color:var(--poster-color,transparent);transition:opacity .35s ease-out;pointer-events:none;z-index:1}' +
+      '.tl-progress-bar{position:absolute;left:0;top:0;width:100%;height:var(--progress-bar-height,5px);background-color:transparent;pointer-events:none;z-index:2;display:none;overflow:hidden}' +
+      '.tl-progress-fill{width:100%;height:100%;background-color:var(--progress-bar-color,rgba(0,0,0,.4));transform-origin:top left;transform:scaleX(0);transition:transform .12s linear}' +
       '.three-live-ar-button{position:absolute;right:16px;bottom:16px;z-index:2;align-items:center;justify-content:center;margin:0;padding:8px 16px;background-color:rgba(15,23,42,.85);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:9999px;font:600 13px/1.2 system-ui,-apple-system,sans-serif;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 4px 12px rgba(0,0,0,.25);transition:transform .15s,background-color .15s}' +
       '.three-live-ar-button:hover{background-color:rgba(30,41,59,.95);transform:scale(1.04)}' +
       '.tl-overlay{position:absolute;inset:0;pointer-events:none;z-index:3;overflow:hidden}' +
@@ -2145,6 +2346,16 @@ export class ThreeLiveElement extends BaseElement {
     const stage = document.createElement('div');
     stage.className = 'tl-stage';
     stage.setAttribute('part', 'stage');
+
+    const progressBar = document.createElement('div');
+    progressBar.className = 'tl-progress-bar';
+    progressBar.setAttribute('part', 'default-progress-bar');
+    const progressFill = document.createElement('div');
+    progressFill.className = 'tl-progress-fill';
+    progressBar.appendChild(progressFill);
+    stage.appendChild(progressBar);
+    this.progressBarEl = progressBar;
+    this.progressFillEl = progressFill;
 
     // Spatial UI `<div slot="spatial">` cards are rasterized offscreen to 2D
     // textures in `<xr-live>` and must not visually project over the canvas.
@@ -2336,10 +2547,10 @@ export class ThreeLiveElement extends BaseElement {
         this.viewer.nudgeCamera?.(dTheta, 0, 1);
         break;
       case 'ArrowUp':
-        this.viewer.nudgeCamera?.(0, dPhi, 1);
+        this.viewer.nudgeCamera?.(0, -dPhi, 1);
         break;
       case 'ArrowDown':
-        this.viewer.nudgeCamera?.(0, -dPhi, 1);
+        this.viewer.nudgeCamera?.(0, dPhi, 1);
         break;
       case '+':
       case '=':
@@ -2630,6 +2841,10 @@ export class ThreeLiveElement extends BaseElement {
         if (visible === this.isInViewport) return;
         this.isInViewport = visible;
         if (visible) {
+          if (this.deferredLazyLoad && this.isRevealed) {
+            this.deferredLazyLoad = false;
+            this.triggerInitialLoad();
+          }
           if (this.evictedByPool) {
             this.rehydrateFromContextPool();
           } else if (this.viewer) {
@@ -2757,6 +2972,18 @@ export class ThreeLiveElement extends BaseElement {
     }
 
     this.viewer.setInteractive(this.cameraControls);
+    const vExt = this.viewer as unknown as {
+      setDisableZoom?: (b: boolean) => void;
+      setDisablePan?: (b: boolean) => void;
+      setDisableTap?: (b: boolean) => void;
+      setOrbitSensitivity?: (n: number) => void;
+      setInterpolationDecay?: (n: number) => void;
+    };
+    vExt.setDisableZoom?.(this.disableZoom);
+    vExt.setDisablePan?.(this.disablePan);
+    vExt.setDisableTap?.(this.disableTap);
+    vExt.setOrbitSensitivity?.(this.orbitSensitivity);
+    vExt.setInterpolationDecay?.(this.interpolationDecay);
     this.viewer.setTouchAction?.(this.touchAction);
     this.viewer.cutawayEnabled = this.cutawayEnabled;
     if (this.cameraProjection === 'orthographic') {
@@ -3011,9 +3238,26 @@ export class ThreeLiveElement extends BaseElement {
         o.theta !== undefined ||
         o.phi !== undefined ||
         o.distance !== undefined ||
+        o.distancePercent !== undefined ||
         /\bauto\b/i.test(cameraOrbitStr)
       ) {
-        this.viewer.setInitialCamera(o.theta, o.phi, o.distance);
+        (
+          this.viewer as unknown as {
+            setInitialCamera: (
+              t?: number,
+              p?: number,
+              d?: number,
+              z?: number,
+              pct?: number,
+            ) => void;
+          }
+        ).setInitialCamera(
+          o.theta,
+          o.phi,
+          o.distance,
+          undefined,
+          o.distancePercent,
+        );
       }
     }
   }
@@ -3022,14 +3266,17 @@ export class ThreeLiveElement extends BaseElement {
     theta?: number;
     phi?: number;
     distance?: number;
+    distancePercent?: number;
   } {
     if (!str) return {};
     const [p0, p1, p2] = str.trim().split(/\s+/);
-    const dist = p2 && p2 !== 'auto' ? parseFloat(p2) : NaN;
+    const isPct = Boolean(p2 && p2.endsWith('%'));
+    const rawDist = p2 && p2 !== 'auto' ? parseFloat(p2) : NaN;
     return {
       theta: p0 && p0 !== 'auto' ? this.parseFieldOfView(p0) : undefined,
       phi: p1 && p1 !== 'auto' ? this.parseFieldOfView(p1) : undefined,
-      distance: isNaN(dist) ? undefined : dist,
+      distance: !isPct && !isNaN(rawDist) ? rawDist : undefined,
+      distancePercent: isPct && !isNaN(rawDist) ? rawDist : undefined,
     };
   }
 

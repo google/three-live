@@ -36,7 +36,11 @@ import {
 import {parseHotspotVector, updateHotspotsForElement} from './hotspots';
 import {glbToUSDZ} from './three-convert';
 import {ThreeJsView} from './three-js-view';
-import {ThreeLiveElement} from './three-live-element';
+import {
+  CAPABILITIES_VIEWER,
+  ThreeLiveElement,
+  defineModelViewer,
+} from './three-live-element';
 import {activateViewerAR, createGLBUSDZBlob} from './viewer-ar';
 
 const createThreeJsRenderer = (
@@ -48,6 +52,12 @@ ThreeLiveElement.registerRenderer('auto', createThreeJsRenderer);
 ThreeLiveElement.registerRenderer('threejs', createThreeJsRenderer);
 ThreeLiveElement.registerRenderer('webgpu', createThreeJsRenderer);
 ThreeLiveElement.registerRenderer('webgl2', createThreeJsRenderer);
+
+// Viewer-only entrypoint bundles zero script execution, so default to the
+// safe viewer capability preset (remote .glb/.hdr + AR handoff, scripts=false)
+// and auto-register `<model-viewer>` if not already defined.
+ThreeLiveElement.defaultCapabilities = CAPABILITIES_VIEWER;
+defineModelViewer();
 
 // Register native mobile AR handoff (iOS Quick Look with runtime glbToUSDZ +
 // Android Scene Viewer) without pulling in WebXR or three-author.
