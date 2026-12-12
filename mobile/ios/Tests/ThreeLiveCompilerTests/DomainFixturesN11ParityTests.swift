@@ -20,7 +20,7 @@ import XCTest
 @testable import ThreeLiveRuntime
 
 /// Phase N11 cross-platform domain fixture tests (M2, I1, I2, S1, S2, E1, E2, N2)
-/// compiled live through `ThreeCompiler` and loaded in `XRLiveRuntimeSession` on iOS / visionOS.
+/// compiled live through `ThreeCompiler` and exercised in `XRLiveRuntimeSession` on iOS / visionOS.
 final class DomainFixturesN11ParityTests: XCTestCase {
 
   private func loadFixture(_ filename: String) throws -> String {
@@ -48,134 +48,133 @@ final class DomainFixturesN11ParityTests: XCTestCase {
     let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
     session.start()
     for name in expectedNodes {
-      XCTAssertNotNil(
-        session.nodeIndex(named: name),
-        "\(filename) missing expected node \(name)"
-      )
+      XCTAssertNotNil(session.nodeIndex(named: name), "\(filename) missing expected node \(name)")
     }
     return session
+  }
+
+  private func advance(_ session: XRLiveRuntimeSession, seconds: Double) {
+    var remaining = seconds
+    while remaining > 1e-6 {
+      let dt = min(0.1, remaining)
+      session.step(dt: dt)
+      remaining -= dt
+    }
+  }
+
+  /// Selects `owner` and asserts that `moving` rotates by more than `minDelta` (quaternion y).
+  private func assertSelectRotates(
+    _ session: XRLiveRuntimeSession, owner: String, moving: String, seconds: Double = 0.6
+  ) throws {
+    let ownerIdx = try XCTUnwrap(session.nodeIndex(named: owner))
+    let movingIdx = try XCTUnwrap(session.nodeIndex(named: moving))
+    let before = try XCTUnwrap(session.nodeTransform(at: movingIdx)).rotation
+    session.dispatchSelect(nodeIndex: ownerIdx)
+    advance(session, seconds: seconds)
+    let after = try XCTUnwrap(session.nodeTransform(at: movingIdx)).rotation
+    let delta = abs(after.vector.x - before.vector.x) + abs(after.vector.y - before.vector.y)
+      + abs(after.vector.z - before.vector.z)
+    XCTAssertGreaterThan(delta, 0.3, "Selecting \(owner) should rotate \(moving)")
   }
 
   func testM2CrankSliderFixture() async throws {
     _ = try await compileAndVerify(
       "m2_crank_slider.js",
       expectedNodes: [
-        "M2_BasePlate",
-        "M2_MainBearing",
-        "M2_CrankShaft",
-        "M2_CrankArm",
-        "M2_ConnectingRod",
-        "M2_PistonSlider",
-        "M2_GuideRail",
+        "M2_BasePlate", "M2_BearingPedestal", "M2_MainBearing", "M2_CrankShaft", "M2_CrankArm",
+        "M2_CrankPin", "M2_ConnectingRod", "M2_GuideRail", "M2_RailPost_0", "M2_PistonSlider",
       ]
     )
   }
 
-  func testI1PumpSkidFixture() async throws {
+  func testI1PumpSkidFixtureAndValveRig() async throws {
     let session = try await compileAndVerify(
       "i1_pump_skid.js",
       expectedNodes: [
-        "I1_SkidBase",
-        "I1_ProcessTank",
-        "I1_CentrifugalPump",
-        "I1_SuctionLine",
-        "I1_DischargeLoop",
-        "I1_IsolationValve",
-        "I1_FlowDirectionArrow",
+        "I1_SkidBase", "I1_ProcessTank", "I1_CentrifugalPump", "I1_SuctionLine",
+        "I1_DischargeLine", "I1_IsolationValve", "I1_IsolationValve_Lever", "I1_ReturnLine",
+        "I1_FlowArrow_Suction",
       ]
     )
     let valveIdx = try XCTUnwrap(session.nodeIndex(named: "I1_IsolationValve"))
-    let extras = session.nodeExtras(at: valveIdx)
-    XCTAssertEqual(extras?["tag"] as? String, "XV-101")
+    XCTAssertEqual(session.nodeExtras(at: valveIdx)?["tag"] as? String, "XV-101")
+    try assertSelectRotates(session, owner: "I1_IsolationValve", moving: "I1_IsolationValve_Lever")
   }
 
-  func testI2ConveyorCellFixture() async throws {
+  func testI2ConveyorCellFixtureAndGuardGate() async throws {
     let session = try await compileAndVerify(
       "i2_conveyor_cell.js",
       expectedNodes: [
-        "I2_MainConveyor",
-        "I2_SafetyGuard",
-        "I2_BufferRack",
-        "I2_RobotArm_URDF",
+        "I2_MainConveyor", "I2_SafetyFence", "I2_GuardGate", "I2_BufferRack", "I2_RobotArm_URDF",
         "I2_MovingTote",
       ]
     )
     let robotIdx = try XCTUnwrap(session.nodeIndex(named: "I2_RobotArm_URDF"))
-    let extras = session.nodeExtras(at: robotIdx)
-    let asset = extras?["asset"] as? [String: Any]
+    let asset = session.nodeExtras(at: robotIdx)?["asset"] as? [String: Any]
     XCTAssertEqual(asset?["id"] as? String, "urdf-6dof-arm")
+    try assertSelectRotates(session, owner: "I2_GuardGate", moving: "I2_GuardGate")
   }
 
   func testS1ProteinLigandFixture() async throws {
     let session = try await compileAndVerify(
       "s1_protein_ligand.js",
-      expectedNodes: ["S1_ProteinRibbon", "S1_HetatmLigand"]
+      expectedNodes: ["S1_ProteinRibbon", "S1_CalphaTrace", "S1_HetatmLigand"]
     )
     let ligIdx = try XCTUnwrap(session.nodeIndex(named: "S1_HetatmLigand"))
     let extras = session.nodeExtras(at: ligIdx)
     XCTAssertEqual(extras?["recordType"] as? String, "HETATM")
-    XCTAssertEqual(extras?["resName"] as? String, "LIG")
+    XCTAssertEqual((extras?["atoms"] as? [Any])?.count, 7)
+    XCTAssertEqual(session.explicitLayer(at: ligIdx), "ligand")
   }
 
   func testS2ScalarVectorFieldFixture() async throws {
     let session = try await compileAndVerify(
       "s2_scalar_vector_field.js",
       expectedNodes: [
-        "S2_ScalarIsosurface",
-        "S2_VectorField",
-        "S2_Streamlines",
-        "S2_Axes3D",
+        "S2_ScalarIsosurface", "S2_ColormapLegend", "S2_VectorField", "S2_Streamlines", "S2_Axes3D",
       ]
     )
     let isoIdx = try XCTUnwrap(session.nodeIndex(named: "S2_ScalarIsosurface"))
-    let extras = session.nodeExtras(at: isoIdx)
-    XCTAssertEqual(extras?["colormap"] as? String, "viridis")
+    XCTAssertEqual(session.nodeExtras(at: isoIdx)?["colormap"] as? String, "viridis")
   }
 
   func testE1PcbEnclosureFixture() async throws {
     let session = try await compileAndVerify(
       "e1_pcb_enclosure.js",
       expectedNodes: [
-        "E1_EnclosureBase",
-        "E1_Standoff_0",
-        "E1_TscircuitBoard",
-        "E1_GpioHeader_J1",
-        "E1_McuHeatsink",
+        "E1_EnclosureBase", "E1_EnclosureLid", "E1_Standoff_0", "E1_TscircuitBoard",
+        "E1_Board_Substrate", "E1_Header_J1", "E1_Layer_B.Cu_GND",
       ]
     )
     let boardIdx = try XCTUnwrap(session.nodeIndex(named: "E1_TscircuitBoard"))
-    let extras = session.nodeExtras(at: boardIdx)
-    let asset = extras?["asset"] as? [String: Any]
+    let asset = session.nodeExtras(at: boardIdx)?["asset"] as? [String: Any]
     XCTAssertEqual(asset?["id"] as? String, "tscircuit-mcu-board")
+    let j1 = try XCTUnwrap(session.nodeIndex(named: "E1_Header_J1"))
+    XCTAssertEqual((session.nodeExtras(at: j1)?["pins"] as? [Any])?.count, 8)
   }
 
   func testE2BreadboardCircuitFixture() async throws {
     let session = try await compileAndVerify(
       "e2_breadboard_circuit.js",
       expectedNodes: [
-        "E2_Breadboard",
-        "E2_TimerIC_U1",
-        "E2_Resistor_R1",
-        "E2_Jumper_VCC",
-        "E2_Jumper_GND",
+        "E2_Breadboard", "E2_TimerIC_U1", "E2_Resistor_R1", "E2_LED_D1", "E2_Jumper_VCC",
+        "E2_Jumper_GND", "E2_Jumper_RESET",
       ]
     )
     let icIdx = try XCTUnwrap(session.nodeIndex(named: "E2_TimerIC_U1"))
-    let extras = session.nodeExtras(at: icIdx)
-    XCTAssertEqual(extras?["part"] as? String, "NE555")
+    XCTAssertEqual(session.nodeExtras(at: icIdx)?["part"] as? String, "NE555")
   }
 
-  func testN2BathroomDressingFixture() async throws {
+  func testN2BathroomDressingFixtureAndRigs() async throws {
     let session = try await compileAndVerify(
       "n2_bathroom_dressing.js",
       expectedNodes: [
-        "N2_SoakingTub",
-        "N2_WalkInShower",
-        "N2_Toilet",
-        "N2_DressingWardrobe",
-        "N2_CoveLightStrip",
+        "N2_Floor", "N2_BackWall", "N2_SoakingTub", "N2_WalkInShower", "N2_Toilet",
+        "N2_DoubleVanity", "N2_DressingWardrobe", "N2_Washer", "N2_Dryer", "N2_CoveLightStrip",
+        "N2_CoveLight",
       ]
     )
     XCTAssertEqual(session.cameraBookmarks.count, 3)
+    try assertSelectRotates(session, owner: "N2_Toilet_lid", moving: "N2_Toilet_lid")
   }
 }

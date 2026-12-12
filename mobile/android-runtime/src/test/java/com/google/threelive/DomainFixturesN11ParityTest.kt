@@ -16,6 +16,7 @@
 
 package com.google.threelive
 
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -44,59 +45,69 @@ class DomainFixturesN11ParityTest {
     return session
   }
 
+  private fun advance(session: XRLiveRuntimeSession, seconds: Double) {
+    var remaining = seconds
+    while (remaining > 1e-6) {
+      val dt = minOf(0.1, remaining)
+      session.step(dt, XRPose())
+      remaining -= dt
+    }
+  }
+
+  /** Selects [owner] and asserts that [moving] rotates (quaternion x/y/z delta > 0.3). */
+  private fun assertSelectRotates(session: XRLiveRuntimeSession, owner: String, moving: String) {
+    val ownerIdx = session.nodeIndexOf(owner)
+    val movingIdx = session.nodeIndexOf(moving)
+    assertTrue(ownerIdx >= 0 && movingIdx >= 0)
+    val before = session.nodeTransform(movingIdx)!!.rotation.copyOf()
+    session.dispatchSelect(ownerIdx)
+    advance(session, 0.6)
+    val after = session.nodeTransform(movingIdx)!!.rotation
+    val delta = abs(after[0] - before[0]) + abs(after[1] - before[1]) + abs(after[2] - before[2])
+    assertTrue("Selecting $owner should rotate $moving", delta > 0.3f)
+  }
+
   @Test
   fun m2CrankSliderFixtureLoadsAllNodes() {
     verifyFixture(
       "n11_m2_crank_slider.gltf.json",
       listOf(
-        "M2_BasePlate",
-        "M2_MainBearing",
-        "M2_CrankShaft",
-        "M2_CrankArm",
-        "M2_ConnectingRod",
-        "M2_PistonSlider",
-        "M2_GuideRail",
+        "M2_BasePlate", "M2_BearingPedestal", "M2_MainBearing", "M2_CrankShaft", "M2_CrankArm",
+        "M2_CrankPin", "M2_ConnectingRod", "M2_GuideRail", "M2_RailPost_0", "M2_PistonSlider",
       ),
     )
   }
 
   @Test
-  fun i1PumpSkidFixtureLoadsNodesAndValveTag() {
+  fun i1PumpSkidFixtureValveLeverToggles() {
     val session =
       verifyFixture(
         "n11_i1_pump_skid.gltf.json",
         listOf(
-          "I1_SkidBase",
-          "I1_ProcessTank",
-          "I1_CentrifugalPump",
-          "I1_SuctionLine",
-          "I1_DischargeLoop",
-          "I1_IsolationValve",
-          "I1_FlowDirectionArrow",
+          "I1_SkidBase", "I1_ProcessTank", "I1_CentrifugalPump", "I1_SuctionLine",
+          "I1_DischargeLine", "I1_IsolationValve", "I1_IsolationValve_Lever", "I1_ReturnLine",
+          "I1_FlowArrow_Suction",
         ),
       )
-    val valveIdx = session.nodeIndexOf("I1_IsolationValve")
-    assertEquals("XV-101", session.nodeExtras(valveIdx)?.get("tag"))
+    assertEquals("XV-101", session.nodeExtras(session.nodeIndexOf("I1_IsolationValve"))?.get("tag"))
+    assertSelectRotates(session, "I1_IsolationValve", "I1_IsolationValve_Lever")
   }
 
   @Test
-  fun i2ConveyorCellFixtureLoadsUrdfPlaceholder() {
+  fun i2ConveyorCellFixtureGuardGateSwings() {
     val session =
       verifyFixture(
         "n11_i2_conveyor_cell.gltf.json",
         listOf(
-          "I2_MainConveyor",
-          "I2_SafetyGuard",
-          "I2_BufferRack",
-          "I2_RobotArm_URDF",
+          "I2_MainConveyor", "I2_SafetyFence", "I2_GuardGate", "I2_BufferRack", "I2_RobotArm_URDF",
           "I2_MovingTote",
         ),
       )
-    val robotIdx = session.nodeIndexOf("I2_RobotArm_URDF")
     @Suppress("UNCHECKED_CAST")
-    val asset = session.nodeExtras(robotIdx)?.get("asset") as? Map<String, Any?>
+    val asset = session.nodeExtras(session.nodeIndexOf("I2_RobotArm_URDF"))?.get("asset") as? Map<String, Any?>
     assertNotNull(asset)
     assertEquals("urdf-6dof-arm", asset?.get("id"))
+    assertSelectRotates(session, "I2_GuardGate", "I2_GuardGate")
   }
 
   @Test
@@ -104,12 +115,13 @@ class DomainFixturesN11ParityTest {
     val session =
       verifyFixture(
         "n11_s1_protein_ligand.gltf.json",
-        listOf("S1_ProteinRibbon", "S1_HetatmLigand"),
+        listOf("S1_ProteinRibbon", "S1_CalphaTrace", "S1_HetatmLigand"),
       )
     val ligIdx = session.nodeIndexOf("S1_HetatmLigand")
     val extras = session.nodeExtras(ligIdx)
     assertEquals("HETATM", extras?.get("recordType"))
-    assertEquals("LIG", extras?.get("resName"))
+    assertEquals(7, (extras?.get("atoms") as? List<*>)?.size)
+    assertEquals("ligand", session.nodeExplicitLayer(ligIdx))
   }
 
   @Test
@@ -117,29 +129,25 @@ class DomainFixturesN11ParityTest {
     val session =
       verifyFixture(
         "n11_s2_scalar_vector_field.gltf.json",
-        listOf("S2_ScalarIsosurface", "S2_VectorField", "S2_Streamlines", "S2_Axes3D"),
+        listOf("S2_ScalarIsosurface", "S2_ColormapLegend", "S2_VectorField", "S2_Streamlines", "S2_Axes3D"),
       )
-    val isoIdx = session.nodeIndexOf("S2_ScalarIsosurface")
-    assertEquals("viridis", session.nodeExtras(isoIdx)?.get("colormap"))
+    assertEquals("viridis", session.nodeExtras(session.nodeIndexOf("S2_ScalarIsosurface"))?.get("colormap"))
   }
 
   @Test
-  fun e1PcbEnclosureFixtureLoadsTscircuitPlaceholder() {
+  fun e1PcbEnclosureFixtureLoadsTscircuitPlaceholderAndPins() {
     val session =
       verifyFixture(
         "n11_e1_pcb_enclosure.gltf.json",
         listOf(
-          "E1_EnclosureBase",
-          "E1_Standoff_0",
-          "E1_TscircuitBoard",
-          "E1_GpioHeader_J1",
-          "E1_McuHeatsink",
+          "E1_EnclosureBase", "E1_EnclosureLid", "E1_Standoff_0", "E1_TscircuitBoard",
+          "E1_Board_Substrate", "E1_Header_J1", "E1_Layer_B.Cu_GND",
         ),
       )
-    val boardIdx = session.nodeIndexOf("E1_TscircuitBoard")
     @Suppress("UNCHECKED_CAST")
-    val asset = session.nodeExtras(boardIdx)?.get("asset") as? Map<String, Any?>
+    val asset = session.nodeExtras(session.nodeIndexOf("E1_TscircuitBoard"))?.get("asset") as? Map<String, Any?>
     assertEquals("tscircuit-mcu-board", asset?.get("id"))
+    assertEquals(8, (session.nodeExtras(session.nodeIndexOf("E1_Header_J1"))?.get("pins") as? List<*>)?.size)
   }
 
   @Test
@@ -148,30 +156,25 @@ class DomainFixturesN11ParityTest {
       verifyFixture(
         "n11_e2_breadboard_circuit.gltf.json",
         listOf(
-          "E2_Breadboard",
-          "E2_TimerIC_U1",
-          "E2_Resistor_R1",
-          "E2_Jumper_VCC",
-          "E2_Jumper_GND",
+          "E2_Breadboard", "E2_TimerIC_U1", "E2_Resistor_R1", "E2_LED_D1", "E2_Jumper_VCC",
+          "E2_Jumper_GND", "E2_Jumper_RESET",
         ),
       )
-    val icIdx = session.nodeIndexOf("E2_TimerIC_U1")
-    assertEquals("NE555", session.nodeExtras(icIdx)?.get("part"))
+    assertEquals("NE555", session.nodeExtras(session.nodeIndexOf("E2_TimerIC_U1"))?.get("part"))
   }
 
   @Test
-  fun n2BathroomDressingFixtureLoadsBookmarks() {
+  fun n2BathroomDressingFixtureBookmarksAndToiletLid() {
     val session =
       verifyFixture(
         "n11_n2_bathroom_dressing.gltf.json",
         listOf(
-          "N2_SoakingTub",
-          "N2_WalkInShower",
-          "N2_Toilet",
-          "N2_DressingWardrobe",
-          "N2_CoveLightStrip",
+          "N2_Floor", "N2_BackWall", "N2_SoakingTub", "N2_WalkInShower", "N2_Toilet",
+          "N2_DoubleVanity", "N2_DressingWardrobe", "N2_Washer", "N2_Dryer", "N2_CoveLightStrip",
+          "N2_CoveLight",
         ),
       )
     assertEquals(3, session.cameraBookmarks.size)
+    assertSelectRotates(session, "N2_Toilet_lid", "N2_Toilet_lid")
   }
 }

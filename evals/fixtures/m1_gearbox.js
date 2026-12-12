@@ -3,6 +3,8 @@
 //
 // Fixture M1 (Reduced Gearbox): 3-gear meshing train, shafts, bearings,
 // fasteners, and housing plate with explode offsets, layers, and gear-ratio animation.
+// Kit gears, shafts, bearings, flange plates, and bolts are authored along +Y, so the
+// whole train uses vertical shafts (gears turn about +Y) on a horizontal housing plate.
 
 const steelMat = new THREE.MeshStandardMaterial({
   color: 0x94a3b8,
@@ -52,29 +54,29 @@ gear1.position.set(x1, 0.16, 0);
 gear1.userData = {
   layer: 'drivetrain',
   partId: 'gear-16t',
-  xr: {explode: [0, 0, 0.12]},
+  xr: {explode: {offset: [0, 0.12, 0]}},
 };
 scene.add(gear1);
 
 const gear2 = new THREE.Mesh(g2, steelMat);
 gear2.name = 'M1_Gear_Idler_24T';
 gear2.position.set(x2, 0.16, 0);
-gear2.rotation.z = mesh12.phaseOffsetRad;
+gear2.rotation.y = mesh12.phaseOffsetRad;
 gear2.userData = {
   layer: 'drivetrain',
   partId: 'gear-24t',
-  xr: {explode: [0, 0, 0.12]},
+  xr: {explode: {offset: [0, 0.12, 0]}},
 };
 scene.add(gear2);
 
 const gear3 = new THREE.Mesh(g3, brassMat);
 gear3.name = 'M1_Gear_Output_32T';
 gear3.position.set(x3, 0.16, 0);
-gear3.rotation.z = mesh23.phaseOffsetRad;
+gear3.rotation.y = mesh23.phaseOffsetRad;
 gear3.userData = {
   layer: 'drivetrain',
   partId: 'gear-32t',
-  xr: {explode: [0, 0, 0.12]},
+  xr: {explode: {offset: [0, 0.12, 0]}},
 };
 scene.add(gear3);
 
@@ -89,9 +91,8 @@ for (let i = 0; i < 3; i++) {
     steelMat,
   );
   shaft.name = `M1_Shaft_${i}`;
-  shaft.rotation.x = Math.PI * 0.5;
-  shaft.position.set(shaftPositions[i], 0.16, -0.02);
-  shaft.userData = {layer: 'drivetrain', xr: {explode: [0, 0, -0.08]}};
+  shaft.position.set(shaftPositions[i], 0.16, 0);
+  shaft.userData = {layer: 'drivetrain', xr: {explode: {offset: [0, 0.22, 0]}}};
   scene.add(shaft);
 
   const bearing = new THREE.Mesh(
@@ -103,8 +104,8 @@ for (let i = 0; i < 3; i++) {
     steelMat,
   );
   bearing.name = `M1_Bearing_${i}`;
-  bearing.position.set(shaftPositions[i], 0.16, -0.035);
-  bearing.userData = {layer: 'drivetrain', xr: {explode: [0, 0, -0.04]}};
+  bearing.position.set(shaftPositions[i], 0.109, 0); // 18 mm wide, seated on the plate top (y = 0.10)
+  bearing.userData = {layer: 'drivetrain', xr: {explode: {offset: [0, 0.06, 0]}}};
   scene.add(bearing);
 }
 
@@ -118,8 +119,8 @@ const housing = new THREE.Mesh(
   housingMat,
 );
 housing.name = 'M1_HousingPlate';
-housing.position.set(x2, 0.16, -0.06);
-housing.userData = {layer: 'housing', xr: {explode: [0, 0, -0.18]}};
+housing.position.set(x2, 0.09, 0);
+housing.userData = {layer: 'housing', xr: {explode: {offset: [0, -0.12, 0]}}};
 scene.add(housing);
 
 const boltSpec = THREE.Mechanical.metricFastener('M8x25');
@@ -129,9 +130,8 @@ for (let i = 0; i < 4; i++) {
   const r = 0.22;
   const bolt = new THREE.Mesh(boltGeom, steelMat);
   bolt.name = `M1_Bolt_${i}`;
-  bolt.rotation.x = Math.PI * 0.5;
-  bolt.position.set(x2 + Math.cos(ang) * r, 0.16 + Math.sin(ang) * r, -0.075);
-  bolt.userData = {layer: 'fasteners', xr: {explode: [0, 0, -0.26]}};
+  bolt.position.set(x2 + Math.cos(ang) * r, 0.1, Math.sin(ang) * r); // head on the plate top
+  bolt.userData = {layer: 'fasteners', xr: {explode: {offset: [0, 0.3, 0]}}};
   scene.add(bolt);
 }
 
@@ -139,9 +139,9 @@ const r12 = -16 / 24;
 const r13 = 16 / 32;
 scene.userData.animate = (t) => {
   const theta = t * Math.PI * 0.5;
-  gear1.rotation.z = theta;
-  gear2.rotation.z = mesh12.phaseOffsetRad + theta * r12;
-  gear3.rotation.z = mesh23.phaseOffsetRad + theta * r13;
+  gear1.rotation.y = theta;
+  gear2.rotation.y = mesh12.phaseOffsetRad + theta * r12;
+  gear3.rotation.y = mesh23.phaseOffsetRad + theta * r13;
 };
 scene.userData.animationDuration = 4.0;
 scene.userData.animationFps = 15;

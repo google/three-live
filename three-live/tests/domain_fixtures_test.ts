@@ -30,6 +30,7 @@ import {registerPlugin} from '../src/plugin';
 import {THREE} from '../src/three-author';
 import {getLastConversionDiagnostics} from '../src/three-convert';
 import {parseGLB} from '../src/glb-utils';
+import {parseExplode} from '../src/xr-trait-schema';
 
 let passed = 0;
 let failed = 0;
@@ -110,10 +111,25 @@ for (const entry of manifest) {
       'M1: baked gear-ratio animation track present in GLB',
     );
     const g1Node = parsed.gltf.nodes.find((n: {name?: string}) => n.name === 'M1_Gear_Input_16T');
+    const ex = parseExplode(g1Node?.extras?.xr?.explode);
     assert(
-      Array.isArray(g1Node?.extras?.xr?.explode),
-      'M1: gear node carries userData.xr.explode in GLB extras',
+      ex !== null && ex.direction !== null && Math.abs(ex.direction[1] - 1) < 1e-6 && Math.abs(ex.distance - 0.12) < 1e-6,
+      'M1: gear explode trait parses to +Y, 0.12 m (object form; arrays are ignored)',
     );
+    // Gears are authored along +Y, so every gear must turn about +Y (quaternion x = z = 0).
+    const g1Idx = parsed.gltf.nodes.indexOf(g1Node);
+    const rotCh = (parsed.gltf.animations ?? [])
+      .flatMap((a: {channels: Array<{target: {node: number; path: string}}>}) => a.channels)
+      .find((c: {target: {node: number; path: string}}) => c.target.node === g1Idx && c.target.path === 'rotation');
+    assert(Boolean(rotCh), 'M1: input gear has a baked rotation channel');
+    const g1 = scene.getObjectByName('M1_Gear_Input_16T');
+    const bearing = scene.getObjectByName('M1_Bearing_0');
+    const housing = scene.getObjectByName('M1_HousingPlate');
+    scene.updateMatrixWorld(true);
+    const bb = (o: unknown) => new THREE.Box3().setFromObject(o as never);
+    const gSize = bb(g1).getSize(new THREE.Vector3());
+    assert(gSize.y < gSize.x * 0.5, 'M1: gear faces are horizontal (axis +Y, matching the vertical shafts)');
+    assert(Math.abs(bb(bearing).min.y - bb(housing).max.y) < 2e-3, 'M1: bearings are seated on the housing plate');
   } else if (entry.id === 'N1') {
     const ext = parsed.gltf.extensions ?? {};
     assert(

@@ -4,15 +4,18 @@
     "category": "mechanical",
     "title": "Crank-Slider Mechanism with Closed-Form Kinematics",
     "fixture": "evals/fixtures/m2_crank_slider.js",
-    "prompt": "Build a crank-slider mechanism with bearing, shaft, crank arm, connecting rod, guided piston slider, closed-form kinematic animation, explode offsets, and mm dimension callout.",
+    "prompt": "Build a crank-slider (r = 80 mm, L = 240 mm) in the XY plane: bearing on a pedestal (kit bearings/shafts rotated onto +Z), crank arm with pin, connecting rod, slider resting on a post-supported guide rail, stroke dimension callout, explode offsets, and a 24 fps bake of the exact closed-form slider position.",
     "expectedNodes": [
       "M2_BasePlate",
+      "M2_BearingPedestal",
       "M2_MainBearing",
       "M2_CrankShaft",
       "M2_CrankArm",
+      "M2_CrankPin",
       "M2_ConnectingRod",
-      "M2_PistonSlider",
-      "M2_GuideRail"
+      "M2_GuideRail",
+      "M2_RailPost_0",
+      "M2_PistonSlider"
     ]
   },
   {
@@ -20,15 +23,17 @@
     "category": "industrial",
     "title": "Pump and Valve Process Skid",
     "fixture": "evals/fixtures/i1_pump_skid.js",
-    "prompt": "Build a pump and valve skid with StorageTankGeometry, CentrifugalPumpGeometry, PipeRunGeometry suction/discharge loop, interactive ValveGeometry, and flow-direction arrow.",
+    "prompt": "Build a DN50 pump skid: StorageTankGeometry with nozzles, CentrifugalPumpGeometry, and a closed PipeRunGeometry loop (tank outlet -> pump suction, pump discharge -> butterfly valve -> tank inlet) routed from kit frames with THREE.Frames.attach, a quarter-turn valve lever toggled via userData.interactivity, and flow arrows.",
     "expectedNodes": [
       "I1_SkidBase",
       "I1_ProcessTank",
       "I1_CentrifugalPump",
       "I1_SuctionLine",
-      "I1_DischargeLoop",
+      "I1_DischargeLine",
       "I1_IsolationValve",
-      "I1_FlowDirectionArrow"
+      "I1_IsolationValve_Lever",
+      "I1_ReturnLine",
+      "I1_FlowArrow_Suction"
     ]
   },
   {
@@ -36,10 +41,11 @@
     "category": "industrial",
     "title": "Conveyor and URDF Robot Pick-and-Place Cell",
     "fixture": "evals/fixtures/i2_conveyor_cell.js",
-    "prompt": "Build a conveyor pick-and-place cell with ConveyorGeometry, interactive SafetyBarrierGeometry, PalletRackGeometry, host-resolved URDF robot asset placeholder, and animated tote.",
+    "prompt": "Build a pick-and-place cell: belt ConveyorGeometry with side guides, tote animated infeed -> outfeed, guard fence with a hinged gate (userData.interactivity), PalletRackGeometry buffer, and a host-resolved URDF robot placeholder (userData.asset).",
     "expectedNodes": [
       "I2_MainConveyor",
-      "I2_SafetyGuard",
+      "I2_SafetyFence",
+      "I2_GuardGate",
       "I2_BufferRack",
       "I2_RobotArm_URDF",
       "I2_MovingTote"
@@ -50,9 +56,10 @@
     "category": "science",
     "title": "Protein Backbone with Confirmed HETATM Ligand",
     "fixture": "evals/fixtures/s1_protein_ligand.js",
-    "prompt": "Build a protein ribbon and confirmed HETATM ligand molecule on separate layers with Angstrom bond dimension callout and trajectory animation.",
+    "prompt": "Build a synthetic chain A (ideal helix/coil/strand C-alpha geometry in Angstroms, scale 0.1) as a RibbonGeometry cartoon and a licorice C-alpha trace on separate layers, plus an ethanolamine HETATM ligand with per-atom names and a 1.53 \u00c5 C1-C2 dimension callout.",
     "expectedNodes": [
       "S1_ProteinRibbon",
+      "S1_CalphaTrace",
       "S1_HetatmLigand"
     ]
   },
@@ -61,9 +68,10 @@
     "category": "science",
     "title": "Scalar Isosurface and Vector Field with Streamlines",
     "fixture": "evals/fixtures/s2_scalar_vector_field.js",
-    "prompt": "Build a scalar field isosurface with colormap metadata, 3D vector field arrows, dipole streamlines, and Axes3DGeometry.",
+    "prompt": "Build analytic fields: IsoSurfaceGeometry of R^2 - r^2 (sphere r = 0.6) colored by z with a viridis legend bar, a VectorFieldGeometry of v = (-y, x, 0), StreamlineGeometry seeded at r = 0.3/0.5/0.8, and Axes3DGeometry.",
     "expectedNodes": [
       "S2_ScalarIsosurface",
+      "S2_ColormapLegend",
       "S2_VectorField",
       "S2_Streamlines",
       "S2_Axes3D"
@@ -74,13 +82,15 @@
     "category": "electronics",
     "title": "tscircuit MCU Board in Parametric Enclosure",
     "fixture": "evals/fixtures/e1_pcb_enclosure.js",
-    "prompt": "Build a parametric Electronics enclosure with standoffs, GPIO pin header, heatsink, host-resolved tscircuit MCU board placeholder, copper-layer/net extras, and explode offsets.",
+    "prompt": "Build an electronics enclosure (base + lid, front cutout) with M3 standoffs on the PCB mounting holes and a host-resolved tscircuit board placeholder whose stand-in carries F.Cu/B.Cu/F.SilkS layers and J1 pin/net extras.",
     "expectedNodes": [
       "E1_EnclosureBase",
+      "E1_EnclosureLid",
       "E1_Standoff_0",
       "E1_TscircuitBoard",
-      "E1_GpioHeader_J1",
-      "E1_McuHeatsink"
+      "E1_Board_Substrate",
+      "E1_Header_J1",
+      "E1_Layer_B.Cu_GND"
     ]
   },
   {
@@ -88,13 +98,15 @@
     "category": "electronics",
     "title": "Breadboard Teaching Circuit with Assembly Animation",
     "fixture": "evals/fixtures/e2_breadboard_circuit.js",
-    "prompt": "Build a breadboard teaching circuit with DIP-8 IC, resistor, colored jumper wires, pin labels, and step-by-step assembly animation.",
+    "prompt": "Build a breadboard 555 output stage: DIP-8 NE555 straddling the channel with pin-to-hole mapping, axial 330 ohm resistor, domed LED, arched jumper wires on the 2.54 mm grid with real tie-strip connectivity, and a step-by-step assembly animation.",
     "expectedNodes": [
       "E2_Breadboard",
       "E2_TimerIC_U1",
       "E2_Resistor_R1",
+      "E2_LED_D1",
       "E2_Jumper_VCC",
-      "E2_Jumper_GND"
+      "E2_Jumper_GND",
+      "E2_Jumper_RESET"
     ]
   },
   {
@@ -102,13 +114,19 @@
     "category": "interior",
     "title": "Bathroom and Dressing Suite with Cove Lighting",
     "fixture": "evals/fixtures/n2_bathroom_dressing.js",
-    "prompt": "Build a bathroom and dressing area with TubGeometry, ShowerEnclosureGeometry, ToiletGeometry, interactive createVanityGroup with finish variants, ClosetSystemGeometry, emissive cove light strip, and named bookmarks.",
+    "prompt": "Build a bathroom & dressing room: walls/floor, freestanding TubGeometry, createShowerGroup (hinged door), createToiletGroup (lid), createVanityGroup (2 basins, mirrors) with finish variants, ClosetSystemGeometry columns, stacked washer/dryer, cove strip + point light, and bookmarks.",
     "expectedNodes": [
+      "N2_Floor",
+      "N2_BackWall",
       "N2_SoakingTub",
       "N2_WalkInShower",
       "N2_Toilet",
+      "N2_DoubleVanity",
       "N2_DressingWardrobe",
-      "N2_CoveLightStrip"
+      "N2_Washer",
+      "N2_Dryer",
+      "N2_CoveLightStrip",
+      "N2_CoveLight"
     ]
   }
 ]
