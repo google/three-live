@@ -3143,7 +3143,7 @@ const
                 backsplashHeight: 0,
               },
               controls: [
-                {key: 'edgeProfile', label: 'Edge Profile', type: 'select', options: ['eased', 'square', 'bevel', 'bullnose', 'half-bullnose', 'ogee', 'mitered-apron']},
+                {key: 'edgeProfile', label: 'Edge Profile', type: 'select', options: ['eased', 'square', 'beveled', 'bullnose', 'half-bullnose', 'ogee', 'mitered-apron']},
                 {key: 'waterfall', label: 'Waterfall Sides', type: 'select', options: ['none', 'left', 'right', 'both']},
                 {key: 'width', label: 'Width', type: 'range', min: 0.9, max: 3.4, step: 0.1, unit: 'm'},
                 {key: 'depth', label: 'Depth', type: 'range', min: 0.55, max: 1.30, step: 0.05, unit: 'm'},

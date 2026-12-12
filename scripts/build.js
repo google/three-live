@@ -81,71 +81,6 @@ const DEFAULT_DEFINES = {
   'SECURITY_3D_MAX_CONCURRENT_TASKS': '32',
 };
 
-const WEBGL_CONSTANTS = {
-  ARRAY_BUFFER: 34962,
-  BLEND: 3042,
-  CLAMP_TO_EDGE: 33071,
-  COLOR_ATTACHMENT0: 36064,
-  COLOR_BUFFER_BIT: 16384,
-  COMPARE_REF_TO_TEXTURE: 34894,
-  COMPILE_STATUS: 35713,
-  DEPTH_ATTACHMENT: 36096,
-  DEPTH_BUFFER_BIT: 256,
-  DEPTH_COMPONENT: 6402,
-  DEPTH_COMPONENT16: 33189,
-  DEPTH_COMPONENT24: 33190,
-  DEPTH_TEST: 2929,
-  DYNAMIC_DRAW: 35048,
-  ELEMENT_ARRAY_BUFFER: 34963,
-  FLOAT: 5126,
-  FRAGMENT_SHADER: 35632,
-  FRAMEBUFFER: 36160,
-  FRAMEBUFFER_BINDING: 36006,
-  LEQUAL: 515,
-  LINEAR: 9729,
-  LINEAR_MIPMAP_LINEAR: 9987,
-  LINK_STATUS: 35714,
-  NEAREST: 9728,
-  NONE: 0,
-  ONE_MINUS_SRC_ALPHA: 771,
-  POLYGON_OFFSET_FILL: 32823,
-  RENDERBUFFER: 36161,
-  REPEAT: 10497,
-  RGBA: 6408,
-  RGBA32F: 34836,
-  SRC_ALPHA: 770,
-  STATIC_DRAW: 35044,
-  TEXTURE0: 33984,
-  TEXTURE1: 33985,
-  TEXTURE2: 33986,
-  TEXTURE3: 33987,
-  TEXTURE4: 33988,
-  TEXTURE5: 33989,
-  TEXTURE6: 33990,
-  TEXTURE7: 33991,
-  TEXTURE8: 33992,
-  TEXTURE9: 33993,
-  TEXTURE_2D: 3553,
-  TEXTURE_2D_ARRAY: 35866,
-  TEXTURE_COMPARE_FUNC: 34893,
-  TEXTURE_COMPARE_MODE: 34892,
-  TEXTURE_MAG_FILTER: 10240,
-  TEXTURE_MIN_FILTER: 10241,
-  TEXTURE_WRAP_S: 10242,
-  TEXTURE_WRAP_T: 10243,
-  TRIANGLES: 4,
-  UNSIGNED_BYTE: 5121,
-  UNSIGNED_INT: 5125,
-  UNSIGNED_SHORT: 5123,
-  VERTEX_SHADER: 35633,
-  VIEWPORT: 2978,
-};
-
-const WEBGL_REGEX = new RegExp(
-  '\\b([a-zA-Z0-9_$]+)\\.(' + Object.keys(WEBGL_CONSTANTS).join('|') + ')\\b',
-  'g'
-);
-
 function buildTarget(options) {
   const outDir = path.dirname(options.outfile);
   if (!fs.existsSync(outDir)) {
@@ -209,27 +144,6 @@ function buildTarget(options) {
       }
     }
     execFileSync(ESBUILD_BIN, args, { stdio: 'inherit' });
-  }
-
-  // Substitute WebGL constants in minified bundles
-  if (options.minify && fs.existsSync(options.outfile)) {
-    let code = fs.readFileSync(options.outfile, 'utf8');
-    code = code.replace(WEBGL_REGEX, (_, _obj, prop) => String(WEBGL_CONSTANTS[prop]));
-    // Fold arithmetic exposed by enum substitution; keep the complete license.
-    code = esbuild ?
-        esbuild
-            .transformSync(
-                code,
-                {minify: true, target: options.target, legalComments: 'inline'})
-            .code :
-        execFileSync(
-            ESBUILD_BIN,
-            [
-              '--minify', `--target=${options.target}`,
-              '--legal-comments=inline'
-            ],
-            {input: code, encoding: 'utf8'});
-    fs.writeFileSync(options.outfile, code, 'utf8');
   }
 }
 

@@ -2282,6 +2282,40 @@ async function runThreeViewTests() {
       `max-camera-orbit distance 10 m still clamps a 23.47 m request (got ${(capView as any).currDistance})`,
     );
     capView.destroy?.();
+
+    // Aspect-aware 8-corner AABB perspective framing pulls back further on
+    // narrow portrait viewports than on wide landscape viewports.
+    const wideCanvas = {
+      ...mockCanvas,
+      width: 960,
+      height: 540,
+      clientWidth: 960,
+      clientHeight: 540,
+      getBoundingClientRect: () => ({width: 960, height: 540, left: 0, top: 0}),
+    } as any;
+    const narrowCanvas = {
+      ...mockCanvas,
+      width: 420,
+      height: 700,
+      clientWidth: 420,
+      clientHeight: 700,
+      getBoundingClientRect: () => ({width: 420, height: 700, left: 0, top: 0}),
+    } as any;
+    const wideView = new ThreeView(wideCanvas, wideCanvas, {autoRotate: false, autoStart: false} as any);
+    const narrowView = new ThreeView(narrowCanvas, narrowCanvas, {autoRotate: false, autoStart: false} as any);
+    const wideBox = makeBoxGlb(2.2, 0.9, 0.9);
+    await wideView.loadGLBData(wideBox);
+    await narrowView.loadGLBData(wideBox);
+    wideView.setInitialCamera(30, 20);
+    narrowView.setInitialCamera(30, 20);
+    wideView.fitCameraToBounds(0.72);
+    narrowView.fitCameraToBounds(0.72);
+    assert(
+      (narrowView as any).currDistance > (wideView as any).currDistance * 1.4,
+      `fitCameraToBounds(0.72) backs out further on portrait viewport (${(narrowView as any).currDistance.toFixed(2)}m) than wide (${(wideView as any).currDistance.toFixed(2)}m)`,
+    );
+    wideView.destroy?.();
+    narrowView.destroy?.();
   }
 
   console.log(
