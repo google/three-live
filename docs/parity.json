@@ -3968,7 +3968,7 @@
     {
       "id": "feature:asset-resolver",
       "category": "runtime",
-      "name": "Asset placeholder convention (userData.asset) and deduplicated host GLB resolver",
+      "name": "Asset placeholder convention (userData.asset) and deduplicated host GLB resolver (fit/anchor, KHR_materials_variants, PBR materialOverrides, catalog.json, LRU cache)",
       "platforms": {
         "web": {
           "status": "supported",
