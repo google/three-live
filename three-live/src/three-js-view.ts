@@ -170,6 +170,7 @@ import {
   registerPlugin,
   type ThreeLivePlugin,
 } from './plugin';
+import {CompressionLoaderManager} from './compression-loaders';
 import {StudioContactShadow} from './contact-shadow';
 import {ThreePostProcessingController} from './postprocessing';
 import type {RendererBounds, WebSceneRenderer} from './renderer-adapter';
@@ -491,6 +492,7 @@ export class ThreeJsView implements WebSceneRenderer {
   } | null = null;
   private clippingPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
   private clippingActive = false;
+  private readonly compressionLoaders = new CompressionLoaderManager();
   private readonly contactShadow = new StudioContactShadow();
   private readonly postProcessing = new ThreePostProcessingController();
   private overrideSectionPlane: {
@@ -880,6 +882,14 @@ export class ThreeJsView implements WebSceneRenderer {
     if (typeof glbData.exposure === 'number' && Number.isFinite(glbData.exposure)) {
       this.setExposure(glbData.exposure);
     }
+
+    // Lazily wire configured Draco / KTX2 / Meshopt decoders only when needed.
+    this.compressionLoaders.prepareForGltf(
+      this.gltf,
+      this.loader,
+      this.renderer,
+      this.container,
+    );
 
     const p = new Promise<void>((resolve, reject) => {
       (buf
@@ -2368,6 +2378,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.disposeMeterPbos();
     this.meterTarget?.dispose();
     this.meterTarget = null;
+    this.compressionLoaders.dispose();
     this.contactShadow.dispose();
     this.postProcessing.dispose();
     this.pmremGenerator?.dispose();
@@ -3280,18 +3291,34 @@ export class ThreeJsView implements WebSceneRenderer {
   // tslint:disable-next-line:no-any
   public setMeshoptDecoder(decoder: any): void {
     this.loader.setMeshoptDecoder(decoder);
+    this.compressionLoaders.markManualMeshopt(Boolean(decoder));
   }
 
   /** Wires an optional `DRACOLoader` directly into `GLTFLoader`. */
   // tslint:disable-next-line:no-any
   public setDRACOLoader(dracoLoader: any): void {
     this.loader.setDRACOLoader(dracoLoader);
+    this.compressionLoaders.markManualDraco(Boolean(dracoLoader));
   }
 
   /** Wires an optional `KTX2Loader` directly into `GLTFLoader`. */
   // tslint:disable-next-line:no-any
   public setKTX2Loader(ktx2Loader: any): void {
     this.loader.setKTX2Loader(ktx2Loader);
+    this.compressionLoaders.markManualKtx2(Boolean(ktx2Loader));
+  }
+
+  /** Diagnostic helper reporting whether lazy compression loaders were instantiated. */
+  public getActiveCompressionLoaders(): {
+    draco: boolean;
+    ktx2: boolean;
+    meshopt: boolean;
+  } {
+    return {
+      draco: this.compressionLoaders.hasActiveDracoLoader,
+      ktx2: this.compressionLoaders.hasActiveKtx2Loader,
+      meshopt: this.compressionLoaders.hasActiveMeshoptDecoder,
+    };
   }
 
   public pauseAnimation(): void {

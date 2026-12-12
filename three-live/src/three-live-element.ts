@@ -523,6 +523,57 @@ export class ThreeLiveElement extends BaseElement {
     getWebGLContextBudgetManager().setMaxActive(limit);
   }
 
+  /**
+   * Optional directory URL hosting self-hosted Draco decoder assets
+   * (`draco_wasm_wrapper.js` / `draco_decoder.wasm`). Lazily instantiated only
+   * when a loaded `.glb` references `KHR_draco_mesh_compression`. Cross-origin
+   * paths require the `remote_content` capability.
+   */
+  static get dracoDecoderPath(): string | null {
+    return getSharedRegistry().dracoDecoderPath ?? null;
+  }
+
+  static set dracoDecoderPath(path: string | null) {
+    getSharedRegistry().dracoDecoderPath = path;
+  }
+
+  /**
+   * Optional directory URL hosting self-hosted Basis/KTX2 transcoder assets
+   * (`basis_transcoder.js` / `basis_transcoder.wasm`). Cross-origin paths
+   * require the `remote_content` capability.
+   */
+  static get ktx2TranscoderPath(): string | null {
+    return getSharedRegistry().ktx2TranscoderPath ?? null;
+  }
+
+  static set ktx2TranscoderPath(path: string | null) {
+    getSharedRegistry().ktx2TranscoderPath = path;
+  }
+
+  /**
+   * Optional `KTX2Loader` constructor, factory `(renderer) => loader`, or
+   * pre-configured instance used lazily when a `.glb` uses `KHR_texture_basisu`.
+   */
+  static get ktx2Loader(): unknown {
+    return getSharedRegistry().ktx2Loader ?? null;
+  }
+
+  static set ktx2Loader(loader: unknown) {
+    getSharedRegistry().ktx2Loader = loader ?? null;
+  }
+
+  /**
+   * Optional Meshopt decoder (e.g. `MeshoptDecoder`) wired lazily into
+   * `GLTFLoader` when a `.glb` uses `EXT_meshopt_compression`.
+   */
+  static get meshoptDecoder(): unknown {
+    return getSharedRegistry().meshoptDecoder ?? null;
+  }
+
+  static set meshoptDecoder(decoder: unknown) {
+    getSharedRegistry().meshoptDecoder = decoder ?? null;
+  }
+
   protected defaultRendererName = 'auto';
   public viewer: ThreeView | null = null;
   private canvas: HTMLCanvasElement | null = null;
