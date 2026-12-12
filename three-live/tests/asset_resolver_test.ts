@@ -1052,6 +1052,93 @@ async function runTests(): Promise<void> {
     );
   });
 
+  await test('TS/Rust parity: EXT_mesh_gpu_instancing max attr count and dual-mode meshopt bufferView bounds/shift', async () => {
+    // 1. Multi-attribute EXT_mesh_gpu_instancing: first attr count=1, second count=500 -> rejected under maxAssetTriangles=100
+    const instGlb = packGLBDataToArrayBuffer({
+      gltf: {
+        asset: {version: '2.0'},
+        scene: 0,
+        scenes: [{nodes: [0]}],
+        buffers: [{byteLength: 36}],
+        bufferViews: [{buffer: 0, byteOffset: 0, byteLength: 36}],
+        accessors: [
+          {bufferView: 0, componentType: 5126, count: 3, type: 'VEC3'},
+          {componentType: 5126, count: 1, type: 'SCALAR'},
+          {componentType: 5126, count: 500, type: 'VEC3'},
+        ],
+        meshes: [{primitives: [{attributes: {POSITION: 0}}]}],
+        nodes: [{
+          name: 'Inst',
+          mesh: 0,
+          extensions: {EXT_mesh_gpu_instancing: {attributes: {_AAA: 1, TRANSLATION: 2}}},
+        }],
+      },
+      bin: new ArrayBuffer(36),
+      lights: [],
+    });
+    const instBase = parseGLB(makeMinimalGlb([{name: 'P', extras: {asset: {id: 'inst'}}}]));
+    const instRes = await resolveAssetsInGlb(instBase, () => instGlb, {
+      skipPackGlb: true,
+      maxTriangles: 100,
+    });
+    assert.strictEqual(instRes.resolved.length, 0);
+    assert.ok(instRes.diagnostics.some((d) => d.code === 'ASSET_TOO_COMPLEX' || d.code === 'ASSET_LIMIT_EXCEEDED'));
+
+    // 2. Meshopt fallback bufferView exceeding fallback buffer byteLength is rejected
+    const badMeshopt = packGLBDataToArrayBuffer({
+      gltf: {
+        asset: {version: '2.0'},
+        scene: 0,
+        scenes: [{nodes: [0]}],
+        buffers: [
+          {byteLength: 16},
+          {byteLength: 32, extensions: {EXT_meshopt_compression: {fallback: true}}},
+        ],
+        bufferViews: [{
+          buffer: 1,
+          byteOffset: 0,
+          byteLength: 64,
+          extensions: {EXT_meshopt_compression: {buffer: 0, byteOffset: 0, byteLength: 8}},
+        }],
+        nodes: [{name: 'Bad'}],
+      },
+      bin: new ArrayBuffer(16),
+      lights: [],
+    });
+    const badRes = await resolveAssetsInGlb(instBase, () => badMeshopt, {skipPackGlb: true});
+    assert.strictEqual(badRes.resolved.length, 0);
+    assert.ok(badRes.diagnostics.length > 0);
+
+    // 3. Dual-mode meshopt on non-fallback buffer[0] shifts bv.byteOffset alongside extension.byteOffset
+    const dualMeshopt = packGLBDataToArrayBuffer({
+      gltf: {
+        asset: {version: '2.0'},
+        scene: 0,
+        scenes: [{nodes: [0]}],
+        buffers: [{byteLength: 24}],
+        bufferViews: [{
+          buffer: 0,
+          byteOffset: 4,
+          byteLength: 12,
+          extensions: {EXT_meshopt_compression: {buffer: 0, byteOffset: 16, byteLength: 8}},
+        }],
+        nodes: [{name: 'Dual'}],
+      },
+      bin: new ArrayBuffer(24),
+      lights: [],
+    });
+    const dualBase = parseGLB(makeMinimalGlb([{name: 'P', extras: {asset: {id: 'dual'}}}]));
+    const dualRes = await resolveAssetsInGlb(dualBase, () => dualMeshopt, {skipPackGlb: true});
+    assert.strictEqual(dualRes.resolved.length, 1);
+    const bvs = (dualRes.model.gltf as any).bufferViews;
+    const mergedBv = bvs[bvs.length - 1];
+    assert.ok(mergedBv.byteOffset > 4, `expected shifted dual-mode bv.byteOffset > 4, got ${mergedBv.byteOffset}`);
+    assert.strictEqual(
+      mergedBv.extensions.EXT_meshopt_compression.byteOffset - mergedBv.byteOffset,
+      12,
+    );
+  });
+
   console.log(`asset_resolver_test: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
 }

@@ -1361,7 +1361,6 @@ function countGlbTriangles(model: GLBData): number {
         const ai = instAttrs[ak];
         if (isNonNegInt(ai) && typeof accessors[ai]?.count === 'number') {
           instances = Math.max(instances, Math.floor(accessors[ai].count));
-          break;
         }
       }
     }
@@ -1436,7 +1435,8 @@ function validateAssetGltfSafety(gltf: any, binLen: number): string | null {
     }
   }
 
-  const fallbackBufs = new Set<number>();
+  const fallbackBufs = new Map<number, number>();
+  let totalFallbackBytes = 0;
   if (Array.isArray(gltf.buffers)) {
     for (let i = 0; i < gltf.buffers.length; i++) {
       const b = gltf.buffers[i];
@@ -1447,10 +1447,11 @@ function validateAssetGltfSafety(gltf: any, binLen: number): string | null {
       if (i > 0) {
         if (isMeshoptFallbackBuf(b)) {
           const bl = b.byteLength ?? 0;
-          if (!isNonNegInt(bl) || bl > MAX_MESHOPT_FALLBACK_BYTES) {
+          totalFallbackBytes = satAdd(totalFallbackBytes, isNonNegInt(bl) ? bl : 0);
+          if (!isNonNegInt(bl) || totalFallbackBytes > MAX_MESHOPT_FALLBACK_BYTES) {
             return `Invalid meshopt fallback buffer[${i}].byteLength.`;
           }
-          fallbackBufs.add(i);
+          fallbackBufs.set(i, bl);
         } else if ((Number(b?.byteLength) || 0) > 0) {
           return `Unsupported multi-buffer GLB (buffer[${i}]).`;
         }
@@ -1480,11 +1481,20 @@ function validateAssetGltfSafety(gltf: any, binLen: number): string | null {
         return `Invalid byteOffset/byteLength in bufferView[${i}].`;
       }
       if (hasMeshopt) {
-        if (bv.buffer !== undefined && bv.buffer !== 0 && !fallbackBufs.has(bv.buffer)) {
+        const bufIdx = bv.buffer === undefined ? 0 : bv.buffer;
+        let targetLen: number;
+        if (bufIdx === 0) {
+          const b0 = Array.isArray(gltf.buffers) ? gltf.buffers[0] : undefined;
+          targetLen = isMeshoptFallbackBuf(b0) && isNonNegInt(b0.byteLength)
+            ? Math.min(b0.byteLength, MAX_MESHOPT_FALLBACK_BYTES)
+            : binLen;
+        } else if (fallbackBufs.has(bufIdx)) {
+          targetLen = fallbackBufs.get(bufIdx)!;
+        } else {
           return `Unsupported buffer index ${String(bv.buffer)} in meshopt bufferView[${i}].`;
         }
-        if (len > MAX_MESHOPT_FALLBACK_BYTES) {
-          return `Meshopt bufferView[${i}] decompressed size exceeds cap.`;
+        if (len > MAX_MESHOPT_FALLBACK_BYTES || satAdd(off, len) > targetLen) {
+          return `Meshopt bufferView[${i}] exceeds target buffer bounds.`;
         }
         for (const m of [extM, khrM]) {
           if (!m || typeof m !== 'object') continue;
@@ -1805,11 +1815,14 @@ function mergeAssetResources(
         const khrM = bv.extensions?.KHR_meshopt_compression;
         const hasMeshopt = (extM && typeof extM === 'object') || (khrM && typeof khrM === 'object');
         if (hasMeshopt) {
-          // Preserve decompressed bv.byteOffset and remap fallback buffer index if any.
+          // Preserve decompressed bv.byteOffset on fallback buffers; shift dual-mode buffer[0] views.
           if (typeof bv.buffer === 'number' && bufRemap.has(bv.buffer)) {
             bv.buffer = bufRemap.get(bv.buffer);
           } else {
             bv.buffer = 0;
+            if (!isMeshoptFallbackBuf(assetGltf.buffers?.[0])) {
+              bv.byteOffset = (Number(bv.byteOffset) || 0) + binOffset;
+            }
           }
           for (const m of [extM, khrM]) {
             if (m && typeof m === 'object') {
