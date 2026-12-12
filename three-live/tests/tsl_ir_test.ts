@@ -23,7 +23,7 @@ import THREE, {
 } from '../src/three-author';
 import {sceneToGLB} from '../src/three-convert';
 import {parseGLB} from '../src/glb-utils';
-import {tslPlugin} from '../src/tsl';
+import {patchThreeMaterialShaderWithTsl, tslPlugin} from '../src/tsl';
 import {installTslExtension} from '../src/tsl/author';
 import {
   evaluateTslGraphCpu,
@@ -423,6 +423,72 @@ const {TSL, MeshStandardNodeMaterial} = T;
     'tslPlugin wires tslUsdzSerializer into shared registry',
   );
   console.log('   [PASS] three-live/tsl auto-registers worker extension & USDZ serializer');
+}
+
+// 8. ThreeJsView onBeforeCompile TSL shader patching, animation & live uniforms
+{
+  const uSpeed = TSL.uniform(4.5, 'uScanSpeed');
+  const mat = new MeshStandardNodeMaterial({name: 'TestHoloMat'});
+  mat.colorNode = TSL.color(0x38bdf8);
+  mat.emissiveNode = TSL.color(0x38bdf8).mul(TSL.fresnel(2.0));
+  mat.opacityNode = TSL.fresnel(2.0).clamp(0.1, 0.9);
+  mat.positionNode = TSL.positionLocal.add(
+    TSL.normalLocal.mul(TSL.sin(TSL.time.mul(uSpeed)).mul(0.03)),
+  );
+  const graph = mat._serializeTslGraph();
+  assert.ok(graph);
+  const v = validateTslGraph(graph);
+  assert.strictEqual(v.ok, true);
+
+  const mockMat: any = {
+    name: 'TestHoloMat',
+    transparent: false,
+    depthWrite: true,
+    needsUpdate: false,
+    userData: {tsl: graph},
+  };
+  let renderRequests = 0;
+  const mockViewer: any = {
+    meshes: [{name: 'Holo', object3d: {material: mockMat}}],
+    requestRender: () => {
+      renderRequests++;
+    },
+  };
+
+  tslPlugin.onLoadModel?.(mockViewer);
+  assert.strictEqual(mockMat.transparent, true);
+  assert.strictEqual(mockMat.depthWrite, false);
+  assert.strictEqual(mockMat.userData.__tlTslPatched, true);
+  assert.strictEqual(typeof mockMat.onBeforeCompile, 'function');
+
+  const fakeShader: any = {
+    uniforms: {},
+    vertexShader:
+      'void main() {\n#include <begin_vertex>\n#include <project_vertex>\n}',
+    fragmentShader:
+      'void main() {\n#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <metalnessmap_fragment>\n#include <emissivemap_fragment>\n#include <normal_fragment_maps>\n}',
+  };
+  mockMat.onBeforeCompile(fakeShader, {});
+  assert.ok(fakeShader.uniforms.uTslTime);
+  assert.ok(fakeShader.uniforms.uTslParams.value instanceof Float32Array);
+  assert.ok(fakeShader.vertexShader.includes('_tslEvalPos'));
+  assert.ok(fakeShader.fragmentShader.includes('diffuseColor.a'));
+  assert.ok(fakeShader.fragmentShader.includes('totalEmissiveRadiance'));
+
+  const beforeReq = renderRequests;
+  tslPlugin.onUpdate?.(mockViewer, 0.05);
+  assert.ok(fakeShader.uniforms.uTslTime.value > 0);
+  assert.ok(renderRequests > beforeReq);
+
+  const okSet = tslPlugin.setUniform?.(mockViewer, 'TestHoloMat', 'uScanSpeed', 9.0);
+  assert.strictEqual(okSet, true);
+  assert.strictEqual(fakeShader.uniforms.uTslParams.value[0], 9.0);
+
+  tslPlugin.onClearScene?.(mockViewer);
+  assert.strictEqual(typeof patchThreeMaterialShaderWithTsl, 'function');
+  console.log(
+    '   [PASS] tslPlugin patches Three.js materials via onBeforeCompile, animates uTslTime & updates uniforms',
+  );
 }
 
 console.log('=== All Loop-Free TSL B1 Tests Passed! ===');
