@@ -34,13 +34,14 @@ import {
   type SpatialMeasureElementConfig,
   type WorldBounds,
 } from './xr/plugins/spatial-measure';
+import {MODEL_VIEWER_ELEMENT_TAG, PRIMARY_ELEMENT_TAG} from './brand';
 import {registerPlugin} from './plugin';
 
 registerPlugin(spatialMeasurePlugin);
 
 if (typeof document !== 'undefined') {
   document
-    .querySelectorAll('three-live, xr-live')
+    .querySelectorAll(`${PRIMARY_ELEMENT_TAG}, ${MODEL_VIEWER_ELEMENT_TAG}`)
     .forEach((node) => spatialMeasurePlugin.onElementConnected?.(node));
 }
 

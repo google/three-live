@@ -21,6 +21,7 @@
  * dependency on the legacy `ThreeView` WebGL2 renderer.
  */
 
+import {LOG_PREFIX_LOWER} from './brand';
 import {resolveNodeWorldMatrices} from './math';
 import {materializeRawImages, type RawImage} from './raw-image';
 import {
@@ -352,7 +353,7 @@ export function parseGLB(input: ArrayBuffer | ArrayBufferView): GLBData {
       firstByte === 0x0d
     ) {
       throw new Error(
-        '[three-live] Multi-file JSON .gltf is not supported for performance reasons. Please pack your asset into a single binary .glb file.',
+        `${LOG_PREFIX_LOWER} Multi-file JSON .gltf is not supported for performance reasons. Please pack your asset into a single binary .glb file.`,
       );
     }
     throw new Error(`Invalid GLB magic: 0x${magic.toString(16)}`);

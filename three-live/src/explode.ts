@@ -26,13 +26,14 @@ import {
   type ExplodeMode,
   type ExplodeOptions,
 } from './xr/plugins/exploded-view';
+import {MODEL_VIEWER_ELEMENT_TAG, PRIMARY_ELEMENT_TAG} from './brand';
 import {registerPlugin} from './plugin';
 
 registerPlugin(explodedViewPlugin);
 
 if (typeof document !== 'undefined') {
   document
-    .querySelectorAll('three-live, xr-live')
+    .querySelectorAll(`${PRIMARY_ELEMENT_TAG}, ${MODEL_VIEWER_ELEMENT_TAG}`)
     .forEach((node) => explodedViewPlugin.onElementConnected?.(node));
 }
 

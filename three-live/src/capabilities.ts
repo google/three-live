@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {LOG_PREFIX} from './brand';
 import {getSharedRegistry} from './plugin';
 
 /** Canonical capability names shared across Web, Android, and iOS. */
@@ -475,7 +476,7 @@ function reportDenial(
     seen.add(key);
   }
   const message =
-    `[Three-Live] Capability '${capability}' denied for ${feature}` +
+    `${LOG_PREFIX} Capability '${capability}' denied for ${feature}` +
     (safeUrl ? ` (${safeUrl})` : '') +
     `. Grant '${capability}' in capabilities to enable.`;
   const detail: CapabilityDeniedDetail = safeUrl

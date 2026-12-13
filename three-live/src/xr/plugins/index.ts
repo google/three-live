@@ -41,6 +41,7 @@
  * `registerPlugin()` yourself instead of importing this entry point.
  */
 
+import {MODEL_VIEWER_ELEMENT_TAG, PRIMARY_ELEMENT_TAG} from '../../brand';
 import {registerPlugin} from '../../plugin';
 import {sectionCapsPlugin} from '../../plugins/section-caps';
 import {registerXRTraitSerializer} from '../../xr-trait-schema';
@@ -92,7 +93,7 @@ if (
   typeof document.querySelectorAll === 'function'
 ) {
   for (const el of Array.from(
-    document.querySelectorAll('three-live, model-viewer'),
+    document.querySelectorAll(`${PRIMARY_ELEMENT_TAG}, ${MODEL_VIEWER_ELEMENT_TAG}`),
   )) {
     if (!el.isConnected) continue;
     for (const plugin of xrSpatialPlugins) plugin.onElementConnected?.(el);

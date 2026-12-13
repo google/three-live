@@ -22,6 +22,7 @@
  * directly to `ThreeLiveElement` via `ThreeLivePlugin`.
  */
 
+import {MODEL_VIEWER_ELEMENT_TAG, PRIMARY_ELEMENT_TAG} from '../brand';
 import {
   getSharedRegistry,
   registerPlugin,
@@ -819,7 +820,7 @@ if (
   typeof document.querySelectorAll === 'function'
 ) {
   for (const el of Array.from(
-    document.querySelectorAll('three-live, model-viewer'),
+    document.querySelectorAll(`${PRIMARY_ELEMENT_TAG}, ${MODEL_VIEWER_ELEMENT_TAG}`),
   )) {
     if (el.isConnected) xrEnginePlugin.onElementConnected?.(el);
   }
