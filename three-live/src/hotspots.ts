@@ -75,6 +75,11 @@ export function updateHotspotsForElement(
       }
     }
 
+    const wasVisible =
+      typeof (el as {hasAttribute?: (k: string) => boolean}).hasAttribute ===
+      'function'
+        ? (el as {hasAttribute: (k: string) => boolean}).hasAttribute('data-visible')
+        : null;
     if (projected.visible) {
       if (el.style) {
         el.style.opacity = '1';
@@ -89,6 +94,20 @@ export function updateHotspotsForElement(
       }
       el.removeAttribute?.('data-visible');
       el.setAttribute?.('data-occluded', '');
+    }
+    if (
+      wasVisible !== null &&
+      wasVisible !== projected.visible &&
+      typeof (el as {dispatchEvent?: (e: Event) => boolean}).dispatchEvent ===
+        'function' &&
+      typeof CustomEvent !== 'undefined'
+    ) {
+      (el as {dispatchEvent: (e: Event) => boolean}).dispatchEvent(
+        new CustomEvent('hotspot-visibility', {
+          bubbles: false,
+          detail: {visible: projected.visible},
+        }),
+      );
     }
   }
 }
