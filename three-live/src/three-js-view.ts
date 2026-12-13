@@ -917,6 +917,9 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.backendReady) {
       this.initDefaultEnvironment();
     }
+    if (opts.environmentImage) {
+      this.setEnvironmentImage(opts.environmentImage).catch(() => {});
+    }
 
     this.loader = new GLTFLoader();
 
@@ -5382,7 +5385,7 @@ export class ThreeJsView implements WebSceneRenderer {
         new RoomEnvironment(),
         0.04,
       );
-      if (!this.customEnvTarget && !this.environmentSource && this.timeOfDay === null) {
+      if (!this.customEnvTarget && !this.hasCustomEnv && this.timeOfDay === null) {
         this.scene.environment = this.defaultEnvTarget.texture;
       }
       // RoomEnvironment PMREM provides full studio IBL; dial down analytical
@@ -5400,11 +5403,18 @@ export class ThreeJsView implements WebSceneRenderer {
     src: string | HTMLImageElement | ImageBitmap | null,
   ): Promise<void> {
     const seq = ++this.envLoadSeq;
-    this.environmentSource = src;
+    const trimmed = typeof src === 'string' ? src.trim() : null;
+    const lower = trimmed ? trimmed.toLowerCase() : '';
+    const builtInKeyword: 'neutral' | 'legacy' | null =
+      lower === 'neutral' || lower === 'legacy' ? lower : null;
+    const isEmpty = !src || (typeof src === 'string' && !trimmed);
+    this.environmentSource = isEmpty ? null : builtInKeyword ?? src;
     if (
+      !isEmpty &&
+      !builtInKeyword &&
       typeof src === 'string' &&
-      !src.trim().toLowerCase().startsWith('data:') &&
-      !src.trim().toLowerCase().startsWith('blob:') &&
+      !lower.startsWith('data:') &&
+      !lower.startsWith('blob:') &&
       !checkPluginCapability(
         this.container,
         'remote_content',
@@ -5416,7 +5426,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     await this.backendReadyPromise;
     if (this.destroyed || seq !== this.envLoadSeq) return;
-    if (!src) {
+    if (isEmpty || builtInKeyword) {
       this.customEnvTarget?.dispose();
       this.customEnvTarget = null;
       this.hasCustomEnv = false;
