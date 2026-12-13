@@ -412,6 +412,10 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             let occlusion_strength =
                 m["occlusionTexture"]["strength"].as_f64().unwrap_or(1.0) as f32;
             let alpha_blend = m["alphaMode"].as_str() == Some("BLEND");
+            let env_map_intensity = m["extras"]["envMapIntensity"]
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| (v as f32).max(0.0));
             let tsl = m["extras"]
                 .get(crate::tsl::TSL_EXTRAS_KEY)
                 .cloned()
@@ -431,6 +435,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 occlusion_texture,
                 occlusion_strength,
                 alpha_blend,
+                env_map_intensity,
                 tsl,
                 ..Default::default()
             });

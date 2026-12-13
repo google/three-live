@@ -191,6 +191,7 @@
     public var sceneSpaceEntity: Entity { referenceEntity ?? root }
     private var arSurfacePreviewContainer: Entity?
     private var lastStudioExposure: Float?
+    private var envBalancedMaterials = Set<Int>()
     private let collector = XRLiveChangeCollector()
     private var gestureTracker = XRHandGestureTracker()
     private var updateSubscription: Combine.Cancellable?
@@ -201,6 +202,7 @@
       self.root = root
       session.delegate = collector
       bindEntities()
+      applyMaterialEnvBalance(daylightAmbientIntensity: nil)
     }
 
     /// Creates a session from compiled `.glb` bytes and binds it to `root` (typically the
@@ -493,6 +495,7 @@
       let exp = lastStudioExposure ?? 1.0
       guard let state = daylightController.evaluate() else {
         installStudioLights(exposure: exp)
+        applyMaterialEnvBalance(daylightAmbientIntensity: nil)
         return
       }
       #if !os(visionOS)
@@ -531,6 +534,7 @@
 
         root.addChild(container)
       #endif
+      applyMaterialEnvBalance(daylightAmbientIntensity: state.ambientIntensity)
     }
 
     #if !os(visionOS)
@@ -1003,6 +1007,75 @@
         guard primitives.contains(materialIndex) else { continue }
         recolor(
           entity, state: state, primitives: primitives, materialIndex: materialIndex, depth: 0)
+      }
+    }
+
+    /// Re-evaluates per-material `extras.envMapIntensity` and clearcoat glass IBL balance
+    /// across all bound entities, dimming glazing reflections naturally at dusk/night.
+    public func applyMaterialEnvBalance(daylightAmbientIntensity: Float?) {
+      let defaultDielec: Float = session.usesDefaultStudioLights ? 0.56 : 0.32
+      let dielecEnv: Float? =
+        (daylightAmbientIntensity == nil && session.sceneEnvironmentIntensity == nil)
+        ? defaultDielec : nil
+      let sceneEnv: Float =
+        daylightAmbientIntensity ?? session.sceneEnvironmentIntensity ?? defaultDielec
+      for mIdx in 0..<session.materialCount {
+        guard let state = session.material(at: mIdx) else { continue }
+        guard state.envMapIntensity != nil || state.clearcoatFactor > 0 || state.alphaBlend else {
+          continue
+        }
+        let targetEnv = DaylightController.evaluateMaterialEnvIntensity(
+          transparent: state.alphaBlend,
+          metallic: state.metallicFactor,
+          roughness: state.roughnessFactor,
+          clearcoat: state.clearcoatFactor,
+          explicitEnvMapIntensity: state.envMapIntensity,
+          dielecEnv: dielecEnv,
+          daylightAmbientIntensity: daylightAmbientIntensity)
+        if targetEnv != nil {
+          envBalancedMaterials.insert(mIdx)
+        } else if envBalancedMaterials.remove(mIdx) == nil {
+          // Material was never decoupled (e.g. matte/frosted glass): leave its authored
+          // specular/clearcoat untouched.
+          continue
+        }
+        for (nodeIndex, entity) in entitiesByNode {
+          let primitives = session.materialIndices(forNode: nodeIndex)
+          guard primitives.contains(mIdx) else { continue }
+          applyEnvBalance(
+            entity, state: state, targetEnv: targetEnv, sceneEnv: sceneEnv,
+            daylightAmbientIntensity: daylightAmbientIntensity,
+            primitives: primitives, materialIndex: mIdx, depth: 0)
+        }
+      }
+    }
+
+    private func applyEnvBalance(
+      _ entity: Entity, state: XRMaterialState, targetEnv: Float?, sceneEnv: Float,
+      daylightAmbientIntensity: Float?, primitives: [Int], materialIndex: Int, depth: Int
+    ) {
+      guard !RealityKitHelper.isOutlineShell(entity) else { return }
+      if var model = entity.components[ModelComponent.self] {
+        let count = model.materials.count
+        for k in 0..<count {
+          let applies = primitives.count == count ? primitives[k] == materialIndex : true
+          if applies {
+            model.materials[k] = RealityKitHelper.applyEnvBalance(
+              to: model.materials[k],
+              state: state,
+              targetEnvIntensity: targetEnv,
+              sceneEnvIntensity: sceneEnv,
+              daylightAmbientIntensity: daylightAmbientIntensity)
+          }
+        }
+        entity.components.set(model)
+      }
+      guard depth < 4 else { return }
+      for child in entity.children where nodeByEntity[ObjectIdentifier(child)] == nil {
+        applyEnvBalance(
+          child, state: state, targetEnv: targetEnv, sceneEnv: sceneEnv,
+          daylightAmbientIntensity: daylightAmbientIntensity,
+          primitives: primitives, materialIndex: materialIndex, depth: depth + 1)
       }
     }
 

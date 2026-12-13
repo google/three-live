@@ -119,4 +119,78 @@ final class DaylightControllerTests: XCTestCase {
       direction: SIMD3<Float>(1, 0, 0), state: golden)
     XCTAssertGreaterThan(goldenHorizon.x, goldenHorizon.z)
   }
+
+  func testGlassIblAndPerMaterialEnvMapIntensityParity() {
+    XCTAssertTrue(
+      DaylightController.isReflectiveClearcoatGlass(transparent: true, clearcoat: 1.0, roughness: 0.03)
+    )
+    XCTAssertFalse(
+      DaylightController.isReflectiveClearcoatGlass(transparent: true, clearcoat: 1.0, roughness: 0.45)
+    )
+    XCTAssertFalse(
+      DaylightController.isReflectiveClearcoatGlass(transparent: false, clearcoat: 1.0, roughness: 0.03)
+    )
+
+    // Explicit envMapIntensity works even when scene.environmentIntensity disables auto-balance.
+    let explicitDay = DaylightController.evaluateMaterialEnvIntensity(
+      transparent: true, metallic: 0.0, roughness: 0.03, clearcoat: 1.0,
+      explicitEnvMapIntensity: 1.45, dielecEnv: nil, daylightAmbientIntensity: nil)
+    XCTAssertEqual(explicitDay ?? -1, 1.45, accuracy: 1e-4)
+
+    // Night daylight scales explicit glass reflection down sharply.
+    let night = DaylightController.evaluateDaylightState(hour: 22.5, sunAzimuthDeg: 145.0)
+    let explicitNight = DaylightController.evaluateMaterialEnvIntensity(
+      transparent: true, metallic: 0.0, roughness: 0.03, clearcoat: 1.0,
+      explicitEnvMapIntensity: 1.45, dielecEnv: nil, daylightAmbientIntensity: night.ambientIntensity)
+    XCTAssertLessThan(explicitNight ?? 1.0, 0.25)
+
+    // Default auto-balance boosts glossy clearcoat glass, excludes frosted glass.
+    let autoGlass = DaylightController.evaluateMaterialEnvIntensity(
+      transparent: true, metallic: 0.0, roughness: 0.03, clearcoat: 1.0,
+      dielecEnv: 0.32)
+    XCTAssertGreaterThanOrEqual(autoGlass ?? 0, 1.34)
+    let autoFrosted = DaylightController.evaluateMaterialEnvIntensity(
+      transparent: true, metallic: 0.0, roughness: 0.45, clearcoat: 0.8,
+      dielecEnv: 0.32)
+    XCTAssertNil(autoFrosted)
+
+    // Glass reflection factor mapping stays crisp in day and dims at night.
+    let dayFactors = DaylightController.evaluateGlassReflectionFactors(
+      clearcoat: 1.0, targetEnvIntensity: 1.45, sceneEnvIntensity: 0.20, daylightAmbientIntensity: nil)
+    let nightFactors = DaylightController.evaluateGlassReflectionFactors(
+      clearcoat: 1.0, targetEnvIntensity: explicitNight ?? 0.17,
+      sceneEnvIntensity: night.ambientIntensity, daylightAmbientIntensity: night.ambientIntensity)
+    XCTAssertEqual(dayFactors.clearcoat, 1.0, accuracy: 1e-4)
+    XCTAssertEqual(dayFactors.specular, 1.0, accuracy: 1e-4)
+    XCTAssertLessThan(nightFactors.clearcoat, 0.25)
+    XCTAssertLessThan(nightFactors.specular, 0.15)
+
+    // Runtime session parses asset.extras.environmentIntensity, clearcoat, alphaMode, and extras.envMapIntensity.
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0", "extras": ["environmentIntensity": 0.20]],
+      "materials": [
+        [
+          "name": "Cardinal_365_Glass",
+          "alphaMode": "BLEND",
+          "pbrMetallicRoughness": ["metallicFactor": 0.0, "roughnessFactor": 0.03],
+          "extensions": [
+            "KHR_materials_clearcoat": ["clearcoatFactor": 1.0, "clearcoatRoughnessFactor": 0.02]
+          ],
+          "extras": ["envMapIntensity": 1.45],
+        ],
+        [
+          "name": "MatteDrywall",
+          "pbrMetallicRoughness": ["metallicFactor": 0.0, "roughnessFactor": 0.94],
+        ],
+      ],
+    ]
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    XCTAssertEqual(session.sceneEnvironmentIntensity ?? -1, 0.20, accuracy: 1e-4)
+    let glassMat = session.material(at: 0)
+    XCTAssertEqual(glassMat?.alphaBlend, true)
+    XCTAssertEqual(glassMat?.clearcoatFactor ?? -1, 1.0, accuracy: 1e-4)
+    XCTAssertEqual(glassMat?.clearcoatRoughnessFactor ?? -1, 0.02, accuracy: 1e-4)
+    XCTAssertEqual(glassMat?.envMapIntensity ?? -1, 1.45, accuracy: 1e-4)
+    XCTAssertNil(session.material(at: 1)?.envMapIntensity)
+  }
 }

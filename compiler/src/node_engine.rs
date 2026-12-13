@@ -234,6 +234,7 @@ function packScenes(rawScenes) {
       ior: typeof m.ior === 'number' ? m.ior : null,
       thickness: typeof m.thickness === 'number' ? m.thickness : null,
       alpha_blend: typeof m.alpha_blend === 'boolean' ? m.alpha_blend : null,
+      env_map_intensity: typeof m.env_map_intensity === 'number' && Number.isFinite(m.env_map_intensity) ? m.env_map_intensity : null,
       tsl_json: typeof m.tsl_json === 'string' ? m.tsl_json : null,
     })) : [];
 
@@ -1653,6 +1654,11 @@ fn decode_packed_scene_graph(
                 ior: m.get("ior").and_then(Value::as_f64).unwrap_or(1.5) as f32,
                 thickness: m.get("thickness").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 alpha_blend: m.get("alpha_blend").and_then(Value::as_bool).unwrap_or(false),
+                env_map_intensity: m
+                    .get("env_map_intensity")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                    .map(|v| (v as f32).max(0.0)),
                 tsl: parse_json_str(m, "tsl_json", MAX_INTERACTIVITY_JSON_BYTES),
             });
         }

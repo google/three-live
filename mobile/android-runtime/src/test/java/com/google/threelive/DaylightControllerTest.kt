@@ -140,4 +140,114 @@ class DaylightControllerTest {
     val goldenHorizon = DaylightController.evaluateSkyDomeColor(1.0, 0.0, 0.0, golden)
     assertTrue(goldenHorizon[0] > goldenHorizon[2])
   }
+
+  @Test
+  fun glassIblAndPerMaterialEnvMapIntensityParity() {
+    assertTrue(DaylightController.isReflectiveClearcoatGlass(true, 1.0f, 0.03f))
+    assertFalse(DaylightController.isReflectiveClearcoatGlass(true, 1.0f, 0.45f))
+    assertFalse(DaylightController.isReflectiveClearcoatGlass(false, 1.0f, 0.03f))
+
+    val explicitDay =
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent = true,
+        metallic = 0f,
+        roughness = 0.03f,
+        clearcoat = 1.0f,
+        explicitEnvMapIntensity = 1.45f,
+        dielecEnv = null,
+        daylightAmbientIntensity = null,
+      )
+    assertEquals(1.45f, explicitDay!!, 1e-4f)
+
+    val night = DaylightController.evaluateDaylightState(22.5, 145.0)
+    val explicitNight =
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent = true,
+        metallic = 0f,
+        roughness = 0.03f,
+        clearcoat = 1.0f,
+        explicitEnvMapIntensity = 1.45f,
+        dielecEnv = null,
+        daylightAmbientIntensity = night.ambientIntensity,
+      )
+    assertTrue(explicitNight!! < 0.25f)
+
+    val autoGlass =
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent = true,
+        metallic = 0f,
+        roughness = 0.03f,
+        clearcoat = 1.0f,
+        dielecEnv = 0.32f,
+      )
+    assertTrue(autoGlass!! >= 1.34f)
+    val autoFrosted =
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent = true,
+        metallic = 0f,
+        roughness = 0.45f,
+        clearcoat = 0.8f,
+        dielecEnv = 0.32f,
+      )
+    assertNull(autoFrosted)
+
+    val dayFactors =
+      DaylightController.evaluateGlassReflectionFactors(
+        clearcoat = 1.0f,
+        targetEnvIntensity = 1.45f,
+        sceneEnvIntensity = 0.20f,
+        daylightAmbientIntensity = null,
+      )
+    val nightFactors =
+      DaylightController.evaluateGlassReflectionFactors(
+        clearcoat = 1.0f,
+        targetEnvIntensity = explicitNight,
+        sceneEnvIntensity = night.ambientIntensity,
+        daylightAmbientIntensity = night.ambientIntensity,
+      )
+    assertEquals(1.0f, dayFactors[0], 1e-4f)
+    assertEquals(1.0f, dayFactors[1], 1e-4f)
+    assertTrue(nightFactors[0] < 0.25f)
+    assertTrue(nightFactors[1] < 0.15f)
+
+    val gltfJson =
+      """
+      {
+        "asset": { "version": "2.0", "extras": { "environmentIntensity": 0.20 } },
+        "materials": [
+          {
+            "name": "Cardinal_365_Glass",
+            "alphaMode": "BLEND",
+            "pbrMetallicRoughness": { "metallicFactor": 0.0, "roughnessFactor": 0.03 },
+            "extensions": {
+              "KHR_materials_clearcoat": {
+                "clearcoatFactor": 1.0,
+                "clearcoatRoughnessFactor": 0.02
+              }
+            },
+            "extras": { "envMapIntensity": 1.45 }
+          },
+          {
+            "name": "MatteDrywall",
+            "pbrMetallicRoughness": { "metallicFactor": 0.0, "roughnessFactor": 0.94 }
+          }
+        ]
+      }
+      """.trimIndent()
+    val index = GltfSceneIndex(gltfJson)
+    assertEquals(0.20f, index.sceneEnvironmentIntensity!!, 1e-4f)
+    assertTrue(index.materialAlphaBlend[0])
+    assertEquals(1.0f, index.materialClearcoat[0], 1e-4f)
+    assertEquals(0.02f, index.materialClearcoatRoughness[0], 1e-4f)
+    assertEquals(1.45f, index.materialEnvMapIntensity[0]!!, 1e-4f)
+    assertNull(index.materialEnvMapIntensity[1])
+
+    val session = XRLiveRuntimeSession(gltfJson)
+    assertEquals(0.20f, session.sceneEnvironmentIntensity!!, 1e-4f)
+    assertTrue(session.materialAlphaBlend(0))
+    assertEquals(1.0f, session.materialClearcoat(0), 1e-4f)
+    assertEquals(0.02f, session.materialClearcoatRoughness(0), 1e-4f)
+    assertEquals(1.45f, session.materialEnvMapIntensity(0)!!, 1e-4f)
+    assertNull(session.materialEnvMapIntensity(1))
+  }
 }

@@ -448,6 +448,14 @@ export function hydrateGLBDataToThree(
     const mat = new MatCtor(params);
     if (gm.extras && typeof gm.extras === 'object') {
       mat.userData = {...gm.extras};
+      if (
+        typeof gm.extras.envMapIntensity === 'number' &&
+        Number.isFinite(gm.extras.envMapIntensity)
+      ) {
+        const envInt = Math.max(0, gm.extras.envMapIntensity);
+        mat.envMapIntensity = envInt;
+        mat.userData.__tlExplicitEnvInt = envInt;
+      }
     }
     materials.push(mat);
     ownedMaterials.push(mat);

@@ -243,6 +243,9 @@ pub struct Material3D {
     /// Explicit alpha-blending flag (`THREE.Material.transparent = true`).
     #[serde(default)]
     pub alpha_blend: bool,
+    /// Optional explicit per-material environment map intensity (`extras.envMapIntensity`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_map_intensity: Option<f32>,
     /// Optional validated `extras.tsl` v1 node graph payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tsl: Option<serde_json::Value>,
@@ -279,6 +282,7 @@ impl Default for Material3D {
             ior: default_ior(),
             thickness: 0.0,
             alpha_blend: false,
+            env_map_intensity: None,
             tsl: None,
         }
     }

@@ -100,6 +100,18 @@ class GltfSceneIndex(gltfJson: String) {
   /** Whether material `i` sets `doubleSided == true`. */
   val materialDoubleSided: BooleanArray
 
+  /** `KHR_materials_clearcoat` clearcoat factor per material (`0` when absent). */
+  val materialClearcoat: FloatArray
+
+  /** `KHR_materials_clearcoat` clearcoat roughness factor per material (`0` when absent). */
+  val materialClearcoatRoughness: FloatArray
+
+  /** Optional explicit per-material `extras.envMapIntensity` (`null` when absent). */
+  val materialEnvMapIntensity: Array<Float?>
+
+  /** Explicit non-default `asset.extras.environmentIntensity`, or `null`. */
+  val sceneEnvironmentIntensity: Float?
+
   /** Validated `extras.tsl` graphs per material (`null` when absent or invalid). */
   val materialTslGraphs: List<TslValidatedGraph?>
 
@@ -235,7 +247,18 @@ class GltfSceneIndex(gltfJson: String) {
     val matNames = ArrayList<String>(materials.size)
     val matBlend = BooleanArray(materials.size)
     val matDoubleSided = BooleanArray(materials.size)
+    val matClearcoat = FloatArray(materials.size)
+    val matClearcoatRoughness = FloatArray(materials.size)
+    val matEnvMapIntensity = arrayOfNulls<Float>(materials.size)
     val matTsl = ArrayList<TslValidatedGraph?>(materials.size)
+    val rootAssetExtras = MiniJson.asMap(MiniJson.asMap(root["asset"])?.get("extras"))
+    val rawSceneEnv = MiniJson.asFiniteDouble(rootAssetExtras?.get("environmentIntensity"))
+    sceneEnvironmentIntensity =
+      if (rawSceneEnv != null && kotlin.math.abs(rawSceneEnv - 1.0) > 1e-4) {
+        maxOf(0f, rawSceneEnv.toFloat())
+      } else {
+        null
+      }
     for (mIdx in materials.indices) {
       val m = MiniJson.asMap(materials[mIdx])
       val matName = MiniJson.asString(m?.get("name")) ?: ""
@@ -262,7 +285,17 @@ class GltfSceneIndex(gltfJson: String) {
       )
       metallics[mIdx] = finiteFloat(pbr?.get("metallicFactor"), 1f)
       roughnesses[mIdx] = finiteFloat(pbr?.get("roughnessFactor"), 1f)
+      val mExts = MiniJson.asMap(m?.get("extensions"))
+      val ccExt = MiniJson.asMap(mExts?.get("KHR_materials_clearcoat"))
+      if (ccExt != null) {
+        matClearcoat[mIdx] = maxOf(0f, finiteFloat(ccExt["clearcoatFactor"], 0f))
+        matClearcoatRoughness[mIdx] = maxOf(0f, finiteFloat(ccExt["clearcoatRoughnessFactor"], 0f))
+      }
       val extras = MiniJson.asMap(m?.get("extras"))
+      val rawEnvInt = MiniJson.asFiniteDouble(extras?.get("envMapIntensity"))
+      if (rawEnvInt != null) {
+        matEnvMapIntensity[mIdx] = maxOf(0f, rawEnvInt.toFloat())
+      }
       val rawTsl = extras?.get(TslMaterialCompiler.EXTRAS_KEY)
       matTsl.add(
         if (rawTsl != null) {
@@ -279,6 +312,9 @@ class GltfSceneIndex(gltfJson: String) {
     materialNames = matNames
     materialAlphaBlend = matBlend
     materialDoubleSided = matDoubleSided
+    materialClearcoat = matClearcoat
+    materialClearcoatRoughness = matClearcoatRoughness
+    materialEnvMapIntensity = matEnvMapIntensity
     materialTslGraphs = matTsl
 
     val rawCast = arrayOfNulls<Boolean>(n)

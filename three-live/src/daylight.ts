@@ -326,3 +326,65 @@ export function evaluateSkyDomeColor(
     base[2] + state.sunColor[2] * boost,
   ];
 }
+
+/**
+ * Returns true for glossy transparent architectural glazing (`transparent`,
+ * `clearcoat >= 0.5`, `roughness <= 0.15`), excluding matte/frosted glass.
+ * Mirrored identically in `DaylightController.swift` and `DaylightController.kt`.
+ */
+export function isReflectiveClearcoatGlass(
+  transparent: boolean,
+  clearcoat: number,
+  roughness: number,
+): boolean {
+  return (
+    transparent &&
+    Number.isFinite(clearcoat) &&
+    clearcoat >= 0.5 &&
+    Number.isFinite(roughness) &&
+    roughness <= 0.15
+  );
+}
+
+/**
+ * Evaluates whether a PBR material should receive an independent per-material
+ * PMREM `envMap` intensity (decoupled from `scene.environmentIntensity`), and
+ * returns the target `envMapIntensity` or `null` to inherit scene ambient IBL.
+ *
+ * Mirrored identically in `DaylightController.swift` and `DaylightController.kt`.
+ */
+export function evaluateMaterialEnvIntensity(
+  transparent: boolean,
+  metallic: number,
+  roughness: number,
+  clearcoat: number,
+  origEnv: number,
+  explicitEnv: number | null,
+  dielecEnv: number | null,
+  daylightAmbient: number | null,
+): number | null {
+  const dl =
+    daylightAmbient !== null && Number.isFinite(daylightAmbient)
+      ? clamp01(daylightAmbient)
+      : null;
+  if (explicitEnv !== null && Number.isFinite(explicitEnv)) {
+    const base = explicitEnv > 0 ? explicitEnv : 0;
+    return dl !== null ? base * dl : base;
+  }
+  const orig = Number.isFinite(origEnv) ? Math.max(0, origEnv) : 1;
+  const cc = Number.isFinite(clearcoat) ? clamp01(clearcoat) : 0;
+  const isGlass = isReflectiveClearcoatGlass(transparent, cc, roughness);
+  if (dl !== null) {
+    return isGlass ? orig * (1 + 0.35 * cc) * dl : null;
+  }
+  if (dielecEnv !== null && Number.isFinite(dielecEnv)) {
+    const metal = Number.isFinite(metallic) ? clamp01(metallic) : 0;
+    if (!transparent && metal > 0.1) {
+      return orig * (dielecEnv + (1.05 - dielecEnv) * Math.pow(metal, 0.65));
+    }
+    if (isGlass) {
+      return orig * Math.max(dielecEnv, 1 + 0.35 * cc);
+    }
+  }
+  return null;
+}

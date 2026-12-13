@@ -1864,6 +1864,12 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           transmission: m.transmission || 0.0,
           ior: m.ior !== undefined ? m.ior : 1.5,
           thickness: m.thickness || 0.0,
+          env_map_intensity:
+            typeof m.envMapIntensity === 'number' &&
+            Number.isFinite(m.envMapIntensity) &&
+            Math.abs(m.envMapIntensity - 1) > 1e-4
+              ? Math.max(0, m.envMapIntensity)
+              : null,
           tsl_json: tslGraph ? JSON.stringify(tslGraph) : null,
         });
         idx = materials.length - 1;
