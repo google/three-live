@@ -360,7 +360,10 @@ function toBytesBuffer(val, label) {
 function handleRequest(req, bin) {
   const op = req.op;
   if (op === 'init') {
-    const bundleSource = bin.toString('utf8');
+    const bundleLen = Number.isInteger(req.bundleLen) && req.bundleLen >= 0 && req.bundleLen <= bin.byteLength
+      ? req.bundleLen
+      : bin.byteLength;
+    const bundleSource = bin.subarray(0, bundleLen).toString('utf8');
     const silentConsole = { log() {}, warn() {}, error() {}, info() {}, debug() {} };
     const hostBridge = {
       version: 1,
@@ -412,6 +415,27 @@ function handleRequest(req, bin) {
     const te = ctxGlobal.ThreeEngine;
     if (!te || typeof te.installSandboxHardening !== 'function') {
       throw new Error('ThreeEngine is missing from embedded compiler bundle');
+    }
+    if (Array.isArray(req.extensions)) {
+      for (const ext of req.extensions) {
+        const extName = String(ext && ext.name ? ext.name : 'extension');
+        const off = Number(ext && ext.offset);
+        const len = Number(ext && ext.len);
+        if (!Number.isInteger(off) || !Number.isInteger(len) || off < bundleLen || len < 0 || off + len > bin.byteLength) {
+          throw new Error(`Invalid extension slice bounds for '${extName}'`);
+        }
+        const extSrc = bin.subarray(off, off + len).toString('utf8');
+        const extCode = useDontContextify
+          ? `(function(){\n${extSrc}\n})();`
+          : `(function(${FAST_INTRINSICS}){\n${extSrc}\n})(${FAST_INTRINSICS});`;
+        const safeName = extName.replace(/[^A-Za-z0-9._-]/g, '_');
+        const extTimeout = Number.isFinite(req.initTimeoutMs) && req.initTimeoutMs > 0 ? req.initTimeoutMs : 20000;
+        try {
+          vm.runInContext(extCode, ctx, { filename: `three-live-ext-${safeName}.js`, timeout: extTimeout });
+        } catch (err) {
+          throw new Error(`Failed to load compiler extension '${extName}': ${formatJsError(err)}`);
+        }
+      }
     }
     wrapIsolatedScript = te.wrapIsolatedScript.bind(te);
     te.installSandboxHardening({ disableSyncCompile: true });
@@ -716,6 +740,7 @@ struct NodeWorker {
     node_bin: String,
     heap_mb: usize,
     applied_limits: Option<CompilerLimits>,
+    extensions_generation: u64,
     cached_pack_token: u64,
 }
 
@@ -733,9 +758,8 @@ static PERMISSION_FLAG_CACHE: OnceLock<Mutex<HashMap<String, Vec<&'static str>>>
 
 /// Shuts down any cached persistent Node.js worker subprocess.
 pub fn clear_node_worker() {
-    if let Ok(mut guard) = NODE_WORKER.lock() {
-        let _ = guard.take();
-    }
+    let mut guard = NODE_WORKER.lock().unwrap_or_else(|p| p.into_inner());
+    let _ = guard.take();
 }
 
 fn limits_to_json(lim: CompilerLimits) -> Value {
@@ -920,6 +944,25 @@ impl NodeWorker {
         let rx = spawn_response_reader(stdout, max_hdr, max_bin);
         let stderr_tail = spawn_stderr_drainer(stderr);
 
+        let (ext_gen, ext_scripts) = crate::engine::active_extension_scripts_with_gen();
+        let mut init_bin = Vec::with_capacity(
+            EMBEDDED_THREE_AUTHOR_ENGINE_JS.len()
+                + ext_scripts.iter().map(|(_, s)| s.len()).sum::<usize>(),
+        );
+        init_bin.extend_from_slice(EMBEDDED_THREE_AUTHOR_ENGINE_JS.as_bytes());
+        let bundle_len = init_bin.len();
+        let mut ext_meta = Vec::with_capacity(ext_scripts.len());
+        for (name, src) in &ext_scripts {
+            let offset = init_bin.len();
+            let bytes = src.as_bytes();
+            init_bin.extend_from_slice(bytes);
+            ext_meta.push(json!({
+                "name": name,
+                "offset": offset,
+                "len": bytes.len(),
+            }));
+        }
+
         let mut worker = Self {
             child,
             stdin: Some(stdin),
@@ -928,18 +971,22 @@ impl NodeWorker {
             node_bin: node_bin.to_string(),
             heap_mb,
             applied_limits: None,
+            extensions_generation: ext_gen,
             cached_pack_token: 0,
         };
 
         let init_timeout_ms = INIT_TIMEOUT_MS.max(lim.execution_ceiling_ms);
         let init_hdr = json!({
             "op": "init",
+            "bundleLen": bundle_len,
+            "extensions": ext_meta,
+            "initTimeoutMs": init_timeout_ms,
             "timeVaryingProbeJs": TIME_VARYING_PROBE_JS,
             "limits": limits_to_json(lim),
         });
         let (resp, _) = worker.round_trip(
             &init_hdr,
-            EMBEDDED_THREE_AUTHOR_ENGINE_JS.as_bytes(),
+            &init_bin,
             Duration::from_millis(init_timeout_ms),
             "SECURITY_3D_EXECUTION_CEILING_MS",
             init_timeout_ms,
@@ -1117,9 +1164,14 @@ fn call_worker(
     let needed_heap_mb = desired_v8_heap_mb(lim);
 
     let mut guard = NODE_WORKER.lock().unwrap_or_else(|p| p.into_inner());
+    let expected_ext_gen = crate::engine::compiler_extensions_generation();
     let needs_spawn = match guard.as_ref() {
         None => true,
-        Some(w) => w.node_bin != node_bin || w.heap_mb < needed_heap_mb,
+        Some(w) => {
+            w.node_bin != node_bin
+                || w.heap_mb < needed_heap_mb
+                || w.extensions_generation != expected_ext_gen
+        }
     };
     if needs_spawn {
         // Drop previous worker first to release its subprocess and memory.

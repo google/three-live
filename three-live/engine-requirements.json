@@ -42,5 +42,12 @@
   "threading": {
     "minNativeStackBytes": 8388608,
     "concurrentCallsPerRealm": false
+  },
+  "extensions": {
+    "registerEntrypoint": "ThreeEngine.registerExtension(installer, name?)",
+    "pluginEntrypoint": "ThreeEngine.registerPlugin(plugin)",
+    "standardKitsBundle": "three-live-kits.min.js",
+    "mustRegisterBefore": "ThreeEngine.installSandboxHardening()",
+    "notes": "three-live-compiler-bundle.min.js contains pure Layer 3 core authoring (no domain kits). Load three-live-kits.min.js, individual three-live-kit-<domain>.min.js bundles, or custom scripts invoking ThreeEngine.registerExtension() before installSandboxHardening()."
   }
 }

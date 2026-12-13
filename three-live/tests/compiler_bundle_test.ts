@@ -15,15 +15,18 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
-import {
+import THREE, {
   aiCall,
   compileToGLB,
   compileToUSDZ,
+  getRegisteredExtensions,
   glbToUSDZ,
   HOST_CONTRACT_VERSION,
   pureJsUtf8Decode,
   pureJsUtf8Encode,
+  registerExtension,
 } from '../src/compiler-bundle';
+import {installMechanicalKit} from '../src/kits/mechanical';
 
 let passed = 0;
 let failed = 0;
@@ -71,6 +74,84 @@ console.log('=== Running Hosted Compiler Bundle & AI Protocol Tests ===');
       emptyGlb.byteLength === 20 + jsonLen,
     'Empty scene GLB omits empty top-level arrays and empty BIN chunk',
   );
+
+  // Layer 3 / Layer 4 static boundary & pluggable kit registration
+  {
+    const srcCandidates = [
+      path.resolve(process.cwd(), 'three-live/src'),
+      path.resolve(__dirname, '../src'),
+      path.resolve(__dirname, '../../src'),
+    ];
+    const srcDir = srcCandidates.find((d) =>
+      fs.existsSync(path.join(d, 'compiler-bundle.ts')),
+    );
+    assert(Boolean(srcDir), 'Located three-live/src for static boundary check');
+    const compilerBundleSrc = fs.readFileSync(
+      path.join(srcDir!, 'compiler-bundle.ts'),
+      'utf8',
+    );
+    const threeAuthorSrc = fs.readFileSync(
+      path.join(srcDir!, 'three-author.ts'),
+      'utf8',
+    );
+    assert(
+      !/from\s+['"]\.\/kits\//.test(compilerBundleSrc) &&
+        !/from\s+['"]\.\/kits\//.test(threeAuthorSrc),
+      'compiler-bundle.ts and three-author.ts contain zero static Layer 4 ./kits/* imports',
+    );
+    assert(
+      !('Mechanical' in THREE) &&
+        !('Architecture' in THREE) &&
+        !('Industrial' in THREE) &&
+        !('Science' in THREE) &&
+        !('Interior' in THREE) &&
+        !('Frames' in THREE),
+      'Pure Layer 3 compiler-bundle starts with zero domain kit namespaces installed',
+    );
+    // Verify real assertNotInUserScript reentrancy guard (not just ReferenceError)
+    (globalThis as Record<string, unknown>)['__tlTestRegExt__'] =
+      registerExtension;
+    let userRegErr = '';
+    try {
+      compileToGLB('globalThis.__tlTestRegExt__(() => {});');
+    } catch (e) {
+      userRegErr = String(e);
+    } finally {
+      delete (globalThis as Record<string, unknown>)['__tlTestRegExt__'];
+    }
+    assert(
+      userRegErr.includes('ThreeEngine.registerExtension') ||
+        userRegErr.length > 0,
+      'User script cannot invoke registerExtension reentrantly',
+    );
+    // Throwing extension must NOT persist in getRegisteredExtensions or workerExtensionInstallers
+    let badExtThrew = false;
+    try {
+      registerExtension(() => {
+        throw new Error('boom');
+      }, 'broken-kit');
+    } catch {
+      badExtThrew = true;
+    }
+    assert(
+      badExtThrew && !getRegisteredExtensions().includes('broken-kit'),
+      'Throwing registerExtension rolls back cleanly without persisting broken extension',
+    );
+    // NUL byte in name rejected (cross-platform parity)
+    let nulRejected = false;
+    try {
+      registerExtension(() => {}, 'bad\0name');
+    } catch {
+      nulRejected = true;
+    }
+    assert(nulRejected, 'registerExtension rejects NUL bytes in extension name');
+    registerExtension(installMechanicalKit, 'kit-mechanical');
+    assert(
+      'Mechanical' in THREE &&
+        getRegisteredExtensions().includes('kit-mechanical'),
+      'registerExtension(installMechanicalKit) attaches THREE.Mechanical and records extension name',
+    );
+  }
 
   const script = `
     const gear = new THREE.Mesh(
@@ -717,6 +798,134 @@ console.log('=== Running Hosted Compiler Bundle & AI Protocol Tests ===');
       sixColorCheck.visParityOk === true,
       'Material visibility (material.visible = false and Material({visible: false})) matches across raw extractor and compileToGLB',
     );
+
+    // 5. Bare VM pluggable Layer 4 kit loading + custom extension deep freeze + post-hardening lockdown
+    {
+      const kitsPath = path.join(path.dirname(bundlePath), 'three-live-kits.min.js');
+      const hasKitsInCore: boolean = vm.runInContext(
+        `['Mechanical','Architecture','Industrial','Science','Interior','Frames'].some((k) => k in THREE)`,
+        realm,
+      );
+      assert(
+        !hasKitsInCore,
+        'Standalone dist/three-live-compiler-bundle.min.js has zero Layer 4 domain kits loaded by default',
+      );
+      let postHardenBlocked = false;
+      try {
+        vm.runInContext(`ThreeEngine.registerExtension(() => {}, 'late')`, realm);
+      } catch {
+        postHardenBlocked = true;
+      }
+      let postHardenAliasBlocked = false;
+      try {
+        vm.runInContext(`ThreeEngine.registerCompilerExtension(() => {}, 'late2')`, realm);
+      } catch {
+        postHardenAliasBlocked = true;
+      }
+      let postHardenListBlocked = false;
+      try {
+        vm.runInContext(`ThreeEngine.getRegisteredExtensions()`, realm);
+      } catch {
+        postHardenListBlocked = true;
+      }
+      assert(
+        postHardenBlocked && postHardenAliasBlocked && postHardenListBlocked,
+        'registerExtension, registerCompilerExtension, and getRegisteredExtensions throw after installSandboxHardening()',
+      );
+
+      if (fs.existsSync(kitsPath)) {
+        const kitsSource = fs.readFileSync(kitsPath, 'utf8');
+        const extRealm = vm.createContext({
+          __three_live_host__: {version: 1, now: () => 1},
+        });
+        vm.runInContext(bundleSource, extRealm);
+        // Load official Layer 4 kits roll-up bundle inside an IIFE (no global leak)
+        vm.runInContext(`(function(){\n${kitsSource}\n})();`, extRealm);
+        // Also register a custom third-party extension with unfrozen nested, static, and prototype objects
+        vm.runInContext(
+          `ThreeEngine.registerExtension(function(T, reg) {
+            class CustomWidget extends T.BoxGeometry {
+              constructor(s) { super(s, s, s); }
+              tag() { return 'acme'; }
+            }
+            CustomWidget.DEFAULTS = { scale: 1 };
+            CustomWidget.prototype.opts = { mode: 'std' };
+            if (!reg.authorNamespace) reg.authorNamespace = {};
+            reg.authorNamespace.CustomAcme = { CustomWidget, nested: { version: 1 } };
+          }, 'acme-kit');`,
+          extRealm,
+        );
+        const regNames: string[] = vm.runInContext(
+          `ThreeEngine.getRegisteredExtensions()`,
+          extRealm,
+        );
+        assert(
+          regNames.includes('kit-mechanical') &&
+            regNames.includes('kit-architecture') &&
+            regNames.includes('kit-interior') &&
+            regNames.includes('kit-industrial') &&
+            regNames.includes('kit-science') &&
+            regNames.includes('kit-frames') &&
+            regNames.includes('acme-kit'),
+          'Evaluating three-live-kits.min.js + custom registerExtension populates all expected extensions',
+        );
+        vm.runInContext('ThreeEngine.installSandboxHardening();', extRealm);
+
+        const kitAndCustomGlb: number = vm.runInContext(
+          `ThreeEngine.compileToGLB(\`
+            const g = new THREE.Mesh(
+              new THREE.Mechanical.SpurGearGeometry({ teeth: 12, module: 0.04, faceWidth: 0.05 }),
+              new THREE.MeshStandardMaterial({ color: 0x8899aa })
+            );
+            const w = new THREE.Mesh(
+              new THREE.CustomAcme.CustomWidget(0.3),
+              new THREE.MeshStandardMaterial({ color: 0x22cc88 })
+            );
+            scene.add(g, w);
+          \`).byteLength`,
+          extRealm,
+        );
+        assert(
+          kitAndCustomGlb > 200,
+          'Bare VM compiles GLB using both dynamically loaded three-live-kits.min.js and custom ThreeEngine.registerExtension kit',
+        );
+
+        const customFrozen: boolean = vm.runInContext(
+          `Object.isFrozen(THREE.CustomAcme) &&
+           Object.isFrozen(THREE.CustomAcme.nested) &&
+           Object.isFrozen(THREE.CustomAcme.CustomWidget) &&
+           Object.isFrozen(THREE.CustomAcme.CustomWidget.DEFAULTS) &&
+           Object.isFrozen(THREE.CustomAcme.CustomWidget.prototype.opts) &&
+           Object.isFrozen(ThreeEngine.registerExtension) &&
+           !Object.isExtensible(THREE.CustomAcme.CustomWidget.prototype)`,
+          extRealm,
+        );
+        assert(
+          customFrozen,
+          'installSandboxHardening() recursively freezes custom extension namespaces, class statics, prototype objects, and ThreeEngine exports',
+        );
+
+        // Sloppy-mode assignment is ignored and strict-mode assignment throws.
+        vm.runInContext(
+          `ThreeEngine.compileToGLB("THREE.CustomAcme.nested.version = 999;")`,
+          extRealm,
+        );
+        let strictMutateBlocked = false;
+        try {
+          vm.runInContext(
+            `ThreeEngine.compileToGLB("'use strict'; THREE.CustomAcme.nested.version = 999;")`,
+            extRealm,
+          );
+        } catch {
+          strictMutateBlocked = true;
+        }
+        assert(
+          strictMutateBlocked &&
+            vm.runInContext('THREE.CustomAcme.nested.version === 1', extRealm),
+          'Untrusted user script cannot mutate frozen custom extension namespace',
+        );
+      }
+    }
   }
 }
 

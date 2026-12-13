@@ -1154,6 +1154,22 @@ export declare function serializeCurrentSceneToGLB(
 export declare function serializeCurrentSceneToUSDZ(
   options?: USDZOptions,
 ): Uint8Array;
+/** Installer function that registers a pluggable domain kit or extension onto `THREE`. */
+export type CompilerExtensionInstaller = (threeNs: any, reg: any) => void;
+/** Registers and installs a pluggable domain kit or authoring extension before `installSandboxHardening()`. */
+export declare function registerExtension(
+  installer: CompilerExtensionInstaller,
+  name?: string,
+): void;
+/** Alias for `registerExtension` exported by `three-live/author` and `three-live/compiler-bundle`. */
+export declare function registerCompilerExtension(
+  installer: CompilerExtensionInstaller,
+  name?: string,
+): void;
+/** Replays any queued worker/compiler extension installers prior to `installSandboxHardening()`. */
+export declare function applyPendingCompilerExtensions(): void;
+/** Returns deduplicated plugin and extension names registered on the hosted compiler realm (pre-hardening). */
+export declare function getRegisteredExtensions(): string[];
 /** Locks down dynamic code evaluation, freezes prototypes/registry, and hides `__three_live_host__`. */
 export declare function installSandboxHardening(
   options?: SandboxHardeningOptions,

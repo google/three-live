@@ -82,7 +82,13 @@ pub use usdz::*;
 mod boa_api {
     use std::cell::RefCell;
 
-    pub use crate::engine::{classify_script_error, ThreeEngine, UsdzAoMode, UsdzAoOptions};
+    pub use crate::engine::{
+        classify_script_error, clear_compiler_extensions, default_kits_enabled,
+        register_compiler_extension, registered_compiler_extensions, set_default_kits_enabled,
+        unregister_compiler_extension, CompilerExtension, ThreeEngine, UsdzAoMode, UsdzAoOptions,
+        EMBEDDED_STANDARD_KITS_JS, MAX_COMPILER_EXTENSIONS, MAX_COMPILER_EXTENSION_BYTES,
+        MAX_COMPILER_EXTENSION_NAME_CHARS, MAX_TOTAL_COMPILER_EXTENSION_BYTES,
+    };
     pub use crate::glb::read_glb;
     pub use crate::mcp::*;
     pub use crate::reference::{
@@ -139,7 +145,11 @@ mod boa_api {
     /// Clears the thread-local Boa engine (and any warm Node/V8 worker) to reclaim memory.
     pub fn clear_thread_local_engine() {
         THREAD_LOCAL_ENGINE.with(|cell| {
-            cell.borrow_mut().clear();
+            // Use `try_borrow_mut` so reentrant calls inside `with_three_engine` never panic;
+            // extension-generation checking invalidates the cached VM on next entry.
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                slot.clear();
+            }
         });
         #[cfg(not(target_arch = "wasm32"))]
         crate::node_engine::clear_node_worker();
@@ -162,6 +172,10 @@ mod boa_api {
         }
         THREAD_LOCAL_ENGINE.with(|cell| {
             let mut slot = cell.borrow_mut();
+            let expected_gen = crate::engine::compiler_extensions_generation();
+            if slot.as_mut().as_ref().is_some_and(|e| e.extensions_generation() != expected_gen) {
+                slot.clear();
+            }
             if slot.as_mut().is_none() {
                 let init_res =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(ThreeEngine::new));
@@ -190,6 +204,11 @@ mod boa_api {
         if is_thread_local_cache_enabled() {
             THREAD_LOCAL_ENGINE.with(|cell| {
                 let mut slot = cell.borrow_mut();
+                let expected_gen = crate::engine::compiler_extensions_generation();
+                if slot.as_mut().as_ref().is_some_and(|e| e.extensions_generation() != expected_gen)
+                {
+                    slot.clear();
+                }
                 if slot.as_mut().is_none() {
                     let init_res =
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(ThreeEngine::new));

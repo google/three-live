@@ -29,13 +29,11 @@ import {
   setInternalHostGetter,
   type ThreeLiveHostContractV1,
 } from './compiler-polyfills';
-import {installArchitectureKit} from './kits/architecture';
-import {installFramesHelper} from './kits/frames';
-import {installIndustrialKit} from './kits/industrial';
-import {installInteriorKit} from './kits/interior';
-import {installMechanicalKit} from './kits/mechanical';
-import {installScienceKit} from './kits/science';
-import {getSharedRegistry} from './plugin';
+import {
+  getSharedRegistry,
+  registerPlugin as rawRegisterPlugin,
+  type ThreeLivePlugin,
+} from './plugin';
 import {
   DEFAULT_SELECT_CAMERA,
   type SelectRawEntry,
@@ -46,9 +44,12 @@ import {installIKExtension} from './plugins/ik';
 import {installLodExtension} from './plugins/lod';
 import {installProceduralExtension} from './plugins/procedural';
 import THREE, {
+  applyPendingCompilerExtensions as rawApplyPendingCompilerExtensions,
   clearAuthorWarnings,
+  type CompilerExtensionInstaller,
   PerspectiveCamera,
   glbToUSDZ as rawGlbToUSDZ,
+  registerCompilerExtension as rawRegisterCompilerExtension,
   Scene,
 } from './three-author';
 import {
@@ -146,17 +147,14 @@ function ensureHostedAuthorGlobals(): void {
     registerXRTraitSerializer();
     registerSimTraitSchema();
     installCadExtension(THREE, sharedReg);
-    installMechanicalKit(THREE, sharedReg);
-    installArchitectureKit(THREE, sharedReg);
-    installFramesHelper(THREE, sharedReg);
-    installIndustrialKit(THREE, sharedReg);
-    installScienceKit(THREE, sharedReg);
-    installInteriorKit(THREE, sharedReg);
     installIKExtension(THREE, sharedReg);
     installLodExtension(THREE, sharedReg);
     installProceduralExtension(THREE, sharedReg);
     installTslExtension(THREE, sharedReg);
     sharedReg.tslUsdzSerializer = serializeTslToUsda;
+    // Domain kits (Layer 4) are NOT statically bundled here; replay any kit or
+    // custom extension registered before `ensureHostedAuthorGlobals()`.
+    rawApplyPendingCompilerExtensions();
 
     const resetFn = () => {
       clearAuthorWarnings();
@@ -889,6 +887,140 @@ function runHostedSceneEval(
   }
 }
 
+const MAX_EXTENSION_NAME_LENGTH = 128;
+const registeredExtensionNames: string[] = [];
+
+function validateExtensionName(name: unknown, apiName: string): string {
+  if (typeof name !== 'string') {
+    throw new TypeError(`${apiName}: name must be a string`);
+  }
+  if (name.includes('\0')) {
+    throw new RangeError(`${apiName}: name must not contain NUL characters`);
+  }
+  const trimmed = name.trim();
+  const scalarLen = Array.from(trimmed).length;
+  if (scalarLen === 0 || scalarLen > MAX_EXTENSION_NAME_LENGTH) {
+    throw new RangeError(
+      `${apiName}: name must be 1..${MAX_EXTENSION_NAME_LENGTH} characters`,
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * Registers and installs a pluggable domain kit or authoring extension
+ * (e.g. `installArchitectureKit`, `installInteriorKit`, or a custom kit)
+ * onto this hosted compiler's `THREE` namespace and shared registry.
+ *
+ * Must be invoked by trusted host code before `installSandboxHardening()`.
+ */
+export function registerExtension(
+  installer: CompilerExtensionInstaller,
+  name?: string,
+): void {
+  assertNotInUserScript('ThreeEngine.registerExtension');
+  if (sandboxHardened) {
+    throw new Error(
+      'ThreeEngine.registerExtension: cannot register extensions after installSandboxHardening()',
+    );
+  }
+  if (typeof installer !== 'function') {
+    throw new TypeError(
+      'ThreeEngine.registerExtension: installer must be a function',
+    );
+  }
+  const normalizedName =
+    name !== undefined
+      ? validateExtensionName(name, 'ThreeEngine.registerExtension')
+      : undefined;
+  rawRegisterCompilerExtension(installer);
+  if (normalizedName && !registeredExtensionNames.includes(normalizedName)) {
+    registeredExtensionNames.push(normalizedName);
+  }
+}
+
+/**
+ * Registers a `ThreeLivePlugin` (such as `architectureKitPlugin`) on the hosted
+ * compiler realm. Must be called by trusted host code before
+ * `installSandboxHardening()`.
+ */
+export function registerPlugin(plugin: ThreeLivePlugin): void {
+  assertNotInUserScript('ThreeEngine.registerPlugin');
+  if (sandboxHardened) {
+    throw new Error(
+      'ThreeEngine.registerPlugin: cannot register plugins after installSandboxHardening()',
+    );
+  }
+  if (!plugin || typeof plugin !== 'object') {
+    throw new TypeError(
+      'ThreeEngine.registerPlugin: plugin must be an object',
+    );
+  }
+  validateExtensionName(plugin.name, 'ThreeEngine.registerPlugin');
+  const reg = getSharedRegistry();
+  const existed = reg.plugins.some((p) => p.name === plugin.name);
+  const prevInstallersLen = reg.workerExtensionInstallers?.length ?? 0;
+  try {
+    rawRegisterPlugin(plugin);
+  } catch (err) {
+    if (!existed) {
+      const idx = reg.plugins.indexOf(plugin);
+      if (idx >= 0) reg.plugins.splice(idx, 1);
+    }
+    if (
+      reg.workerExtensionInstallers &&
+      reg.workerExtensionInstallers.length > prevInstallersLen
+    ) {
+      reg.workerExtensionInstallers.length = prevInstallersLen;
+    }
+    throw err;
+  }
+}
+
+/** Replays queued extension installers prior to `installSandboxHardening()`. */
+export function applyPendingCompilerExtensions(): void {
+  assertNotInUserScript('ThreeEngine.applyPendingCompilerExtensions');
+  if (sandboxHardened) {
+    throw new Error(
+      'ThreeEngine.applyPendingCompilerExtensions: cannot register extensions after installSandboxHardening()',
+    );
+  }
+  rawApplyPendingCompilerExtensions();
+}
+
+/**
+ * Returns the deduplicated list of plugin and extension names registered on
+ * this realm. Host-only: must be called before `installSandboxHardening()`.
+ */
+export function getRegisteredExtensions(): string[] {
+  assertNotInUserScript('ThreeEngine.getRegisteredExtensions');
+  if (sandboxHardened) {
+    throw new Error(
+      'ThreeEngine.getRegisteredExtensions: cannot inspect extensions after installSandboxHardening()',
+    );
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const plugins = getSharedRegistry().plugins;
+  if (Array.isArray(plugins)) {
+    for (const p of plugins) {
+      if (p && typeof p.name === 'string' && p.name && !seen.has(p.name)) {
+        seen.add(p.name);
+        out.push(p.name);
+      }
+    }
+  }
+  for (const name of registeredExtensionNames) {
+    if (!seen.has(name)) {
+      seen.add(name);
+      out.push(name);
+    }
+  }
+  return out;
+}
+
+export {registerExtension as registerCompilerExtension};
+
 /** Executes one synchronous JSON AI scene-editing / selection / texture / voice op. */
 export function aiCall(requestJson: string): string {
   assertNotInUserScript('ThreeEngine.aiCall');
@@ -924,6 +1056,8 @@ export function installSandboxHardening(
     capturedFunction = null;
   }
   if (sandboxHardened) return;
+  // Apply any installers queued prior to lockdown before freezing `authorNamespace`.
+  rawApplyPendingCompilerExtensions();
   sandboxHardened = true;
   const origFunction = syntaxValidatorFn;
 
@@ -983,8 +1117,58 @@ export function installSandboxHardening(
     'customProgramCacheKey',
   ]);
   const hardenedProtos = new WeakSet<object>();
+  const hardenedGraphs = new WeakSet<object>();
+  const SKIP_FN_KEYS = new Set<PropertyKey>([
+    'prototype',
+    'caller',
+    'arguments',
+    'callee',
+  ]);
+  const isBuiltinProto = (p: object): boolean =>
+    p === Object.prototype ||
+    p === Function.prototype ||
+    p === Array.prototype;
+  const hardenGraph = (val: unknown, depth: number): void => {
+    if (!val || (typeof val !== 'object' && typeof val !== 'function')) {
+      return;
+    }
+    const target = val as object;
+    hardenThreeClass(target, true);
+    if (hardenedGraphs.has(target)) return;
+    hardenedGraphs.add(target);
+    if (depth < 6) {
+      if (!ArrayBuffer.isView(target)) {
+        const isFn = typeof target === 'function';
+        for (const k of Reflect.ownKeys(target)) {
+          if (isFn && SKIP_FN_KEYS.has(k)) continue;
+          let desc: PropertyDescriptor | undefined;
+          try {
+            desc = Object.getOwnPropertyDescriptor(target, k);
+          } catch {
+            continue;
+          }
+          if (!desc) continue;
+          if ('value' in desc) {
+            hardenGraph(desc.value, depth + 1);
+          } else {
+            if (desc.get) hardenGraph(desc.get, depth + 1);
+            if (desc.set) hardenGraph(desc.set, depth + 1);
+          }
+        }
+      }
+      try {
+        const proto = Object.getPrototypeOf(target);
+        if (proto && !isBuiltinProto(proto)) {
+          hardenGraph(proto, depth + 1);
+        }
+      } catch {}
+    }
+    try {
+      Object.freeze(target);
+    } catch {}
+  };
   // tslint:disable-next-line:no-any
-  const hardenThreeClass = (obj: any): void => {
+  const hardenThreeClass = (obj: any, freezeProtoValues = false): void => {
     if (!obj || (typeof obj !== 'function' && typeof obj !== 'object')) return;
     if (typeof obj === 'function') {
       try {
@@ -1004,6 +1188,15 @@ export function installSandboxHardening(
           const desc = Object.getOwnPropertyDescriptor(proto, key);
           if (!desc || !desc.configurable) continue;
           if ('value' in desc) {
+            if (
+              freezeProtoValues &&
+              desc.value &&
+              (typeof desc.value === 'object' ||
+                typeof desc.value === 'function') &&
+              key !== 'constructor'
+            ) {
+              hardenGraph(desc.value, 1);
+            }
             if (
               (typeof desc.value === 'function' &&
                 !instanceOverridableCallbacks.has(key)) ||
@@ -1317,8 +1510,14 @@ export function installSandboxHardening(
     }
     const authNs = sharedRegistry.authorNamespace;
     if (authNs && typeof authNs === 'object') {
-      for (const key of Object.keys(authNs)) {
-        hardenThreeClass((authNs as Record<string, unknown>)[key]);
+      for (const key of Reflect.ownKeys(authNs)) {
+        const desc = Object.getOwnPropertyDescriptor(authNs, key);
+        if (desc && 'value' in desc) {
+          hardenGraph(desc.value, 0);
+        } else if (desc) {
+          if (desc.get) hardenGraph(desc.get, 0);
+          if (desc.set) hardenGraph(desc.set, 0);
+        }
       }
       try {
         Object.freeze(authNs);
@@ -1335,7 +1534,16 @@ export function installSandboxHardening(
 
   try {
     if (sharedRegistry.plugins) {
+      for (const p of sharedRegistry.plugins) {
+        hardenGraph(p, 0);
+      }
       Object.freeze(sharedRegistry.plugins);
+    }
+    if (sharedRegistry.workerExtensionInstallers) {
+      for (const fn of sharedRegistry.workerExtensionInstallers) {
+        hardenGraph(fn, 0);
+      }
+      Object.freeze(sharedRegistry.workerExtensionInstallers);
     }
     Object.freeze(sharedRegistry);
     Object.defineProperty(g, SHARED_REGISTRY_KEY, {
@@ -1423,6 +1631,26 @@ export function installSandboxHardening(
 
   if (typeof g['ThreeEngine'] === 'object' && g['ThreeEngine'] !== null) {
     try {
+      for (const key of Reflect.ownKeys(g['ThreeEngine'])) {
+        const desc = Object.getOwnPropertyDescriptor(g['ThreeEngine'], key);
+        if (desc?.get) {
+          try {
+            Object.freeze(desc.get);
+          } catch {}
+        }
+        // esbuild IIFE namespace objects expose exports via getter descriptors.
+        let val: unknown;
+        try {
+          val = g['ThreeEngine'][key];
+        } catch {
+          continue;
+        }
+        if (typeof val === 'function') {
+          try {
+            Object.freeze(val);
+          } catch {}
+        }
+      }
       Object.freeze(g['ThreeEngine']);
       Object.defineProperty(g, 'ThreeEngine', {
         value: g['ThreeEngine'],

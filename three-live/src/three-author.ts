@@ -35,13 +35,10 @@ import {
   type RuntimeSecurityLimits,
   securityLimits,
 } from './security-limits';
-import {installArchitectureKit} from './kits/architecture';
-import {installFramesHelper} from './kits/frames';
-import {installIndustrialKit} from './kits/industrial';
-import {installInteriorKit} from './kits/interior';
-import {installMechanicalKit} from './kits/mechanical';
-import {installScienceKit} from './kits/science';
-import {getSharedRegistry} from './plugin';
+import {
+  getSharedRegistry,
+  registerWorkerExtensionInstaller,
+} from './plugin';
 import {installCadExtension} from './plugins/cad';
 import {installIKExtension} from './plugins/ik';
 import {installLodExtension} from './plugins/lod';
@@ -1402,16 +1399,81 @@ export const THREE: any = new Proxy(threeExports, {
   },
 });
 
+/**
+ * Self-contained installer function extending the authoring `THREE` namespace
+ * and shared plugin registry (e.g. a domain kit like `installArchitectureKit`
+ * or a third-party procedural geometry pack).
+ */
+export type CompilerExtensionInstaller = (
+  // tslint:disable-next-line:no-any
+  threeNs: any,
+  // tslint:disable-next-line:no-any
+  reg: any,
+) => void;
+
+const appliedAuthorExtensions = new WeakSet<CompilerExtensionInstaller>();
+
+/**
+ * Registers and immediately installs a pluggable authoring extension / domain
+ * kit onto `THREE` and the shared registry (idempotent per installer function).
+ * Throws if called after the shared registry has been frozen by sandbox lockdown.
+ */
+export function registerCompilerExtension(
+  installer: CompilerExtensionInstaller,
+): void {
+  if (typeof installer !== 'function') {
+    throw new TypeError(
+      'registerCompilerExtension: installer must be a function',
+    );
+  }
+  const reg = getSharedRegistry();
+  if (
+    Object.isFrozen(reg) ||
+    (reg.authorNamespace && Object.isFrozen(reg.authorNamespace))
+  ) {
+    throw new Error(
+      'registerCompilerExtension: cannot register extensions after sandbox hardening',
+    );
+  }
+  if (!appliedAuthorExtensions.has(installer)) {
+    appliedAuthorExtensions.add(installer);
+    try {
+      installer(THREE, reg);
+    } catch (err) {
+      appliedAuthorExtensions.delete(installer);
+      throw err;
+    }
+  }
+  registerWorkerExtensionInstaller(installer);
+}
+
+/** Replays any queued `workerExtensionInstallers` not yet applied to `THREE`. */
+export function applyPendingCompilerExtensions(): void {
+  const reg = getSharedRegistry();
+  const installers = reg.workerExtensionInstallers;
+  if (!installers) return;
+  for (const installer of installers) {
+    if (!appliedAuthorExtensions.has(installer)) {
+      appliedAuthorExtensions.add(installer);
+      try {
+        installer(THREE, reg);
+      } catch (err) {
+        appliedAuthorExtensions.delete(installer);
+        throw err;
+      }
+    }
+  }
+}
+
 const sharedRegForAuthor = getSharedRegistry();
 sharedRegForAuthor.threeNamespace = THREE;
 // Shared with the procedural add-on's CanvasTexture (also inside sandboxes,
 // where its installer is serialized and must not import modules itself).
 sharedRegForAuthor.encodeRgbaPng = encodeRgbaToPngDataUri;
-if (sharedRegForAuthor.workerExtensionInstallers) {
-  for (const installer of sharedRegForAuthor.workerExtensionInstallers) {
-    installer(THREE, sharedRegForAuthor);
-  }
-}
+// Exposed BEFORE replaying pre-registered kit installers so kits loaded prior
+// to `three-author` see `validateKitOptions` immediately.
+sharedRegForAuthor.validateKitOptions = validateKitOptions;
+applyPendingCompilerExtensions();
 
 export const threeAuthorPlugin = {
   name: 'three_author',
@@ -1469,8 +1531,6 @@ if (typeof globalRoot.cancelAnimationFrame !== 'function') {
   globalRoot.cancelAnimationFrame = () => {};
 }
 
-getSharedRegistry().validateKitOptions = validateKitOptions;
-
 if (typeof window !== 'undefined') {
   const win = window as any;
   win.ThreeLive = win.ThreeLive || {};
@@ -1483,20 +1543,17 @@ if (typeof window !== 'undefined') {
 
 if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
   getSharedRegistry().validateXRTraits = validateXRTraits;
-  // Native GLB/USDZ exports carry the full canonical spatial trait set and CAD/IK/LOD authoring extensions.
+  // Native GLB/USDZ exports carry the full canonical spatial trait set and core Layer 3
+  // authoring extensions (CAD/IK/LOD/procedural/TSL). Layer 4 domain kits are pluggable
+  // via `registerCompilerExtension()` / `registerPlugin()` (e.g. `three-live-kits.min.js`).
   registerXRTraitSerializer();
   registerSimTraitSchema();
   installCadExtension(THREE, getSharedRegistry());
-  installMechanicalKit(THREE, getSharedRegistry());
-  installArchitectureKit(THREE, getSharedRegistry());
-  installFramesHelper(THREE, getSharedRegistry());
-  installIndustrialKit(THREE, getSharedRegistry());
-  installScienceKit(THREE, getSharedRegistry());
-  installInteriorKit(THREE, getSharedRegistry());
   installIKExtension(THREE, getSharedRegistry());
   installLodExtension(THREE, getSharedRegistry());
   installProceduralExtension(THREE, getSharedRegistry());
   installTslExtension(THREE, getSharedRegistry());
+  applyPendingCompilerExtensions();
   getSharedRegistry().tslUsdzSerializer = serializeTslToUsda;
   // Only the server-extract engine needs a default scene; web builds skip it.
   let defaultScene = new Scene();

@@ -34,12 +34,216 @@ use boa_engine::{
     Context, JsObject, JsString, JsValue, Source,
 };
 
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{OnceLock, RwLock};
+
 #[cfg(not(cargo_build))]
 pub use three_author_engine_asset::EMBEDDED_THREE_AUTHOR_ENGINE_JS;
 
 #[cfg(cargo_build)]
 pub const EMBEDDED_THREE_AUTHOR_ENGINE_JS: &str =
     include_str!(concat!(env!("OUT_DIR"), "/three-author-engine.min.js"));
+
+/// Embedded Layer 4 first-party domain kits bundle (`three-live-kits.min.js`),
+/// loaded into new JS realms before `installSandboxHardening()` when the `kits`
+/// Cargo feature is active and [`default_kits_enabled()`] is `true`.
+#[cfg(all(cargo_build, feature = "kits"))]
+pub const EMBEDDED_STANDARD_KITS_JS: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/three-live-kits.min.js"));
+
+#[cfg(not(all(cargo_build, feature = "kits")))]
+pub const EMBEDDED_STANDARD_KITS_JS: &str = "";
+
+/// Maximum Unicode scalar length of a registered compiler extension name.
+pub const MAX_COMPILER_EXTENSION_NAME_CHARS: usize = 128;
+/// Maximum UTF-8 byte length of a single registered compiler extension JS bundle.
+pub const MAX_COMPILER_EXTENSION_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum cumulative UTF-8 byte length across all custom registered extensions.
+pub const MAX_TOTAL_COMPILER_EXTENSION_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum number of distinct custom compiler extensions registered concurrently.
+pub const MAX_COMPILER_EXTENSIONS: usize = 64;
+
+/// A trusted host-supplied JavaScript extension bundle (e.g. a domain kit) evaluated
+/// into each newly created compiler realm before `ThreeEngine.installSandboxHardening()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompilerExtension {
+    pub name: String,
+    pub script: String,
+}
+
+struct ExtensionRegistryState {
+    generation: u64,
+    default_kits_enabled: bool,
+    extensions: Vec<CompilerExtension>,
+}
+
+static EXTENSION_REGISTRY: OnceLock<RwLock<ExtensionRegistryState>> = OnceLock::new();
+static EXTENSION_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn extension_registry() -> &'static RwLock<ExtensionRegistryState> {
+    EXTENSION_REGISTRY.get_or_init(|| {
+        RwLock::new(ExtensionRegistryState {
+            generation: 0,
+            default_kits_enabled: true,
+            extensions: Vec::new(),
+        })
+    })
+}
+
+fn validate_compiler_extension(name: &str, script: &str) -> Result<String, String> {
+    if name.contains('\0') {
+        return Err("Compiler extension name must not contain NUL bytes".to_string());
+    }
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_COMPILER_EXTENSION_NAME_CHARS {
+        return Err(format!(
+            "Compiler extension name must be 1..={} characters",
+            MAX_COMPILER_EXTENSION_NAME_CHARS
+        ));
+    }
+    if script.contains('\0') {
+        return Err(format!("Compiler extension '{}' script must not contain NUL bytes", trimmed));
+    }
+    if script.trim().is_empty() {
+        return Err(format!("Compiler extension '{}' script must not be empty", trimmed));
+    }
+    if script.len() > MAX_COMPILER_EXTENSION_BYTES {
+        return Err(format!(
+            "Compiler extension '{}' script ({} bytes) exceeds max {} bytes",
+            trimmed,
+            script.len(),
+            MAX_COMPILER_EXTENSION_BYTES
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Registers (or replaces by `name`) a trusted JS compiler extension bundle to load into
+/// subsequent `ThreeEngine` realms before sandbox lockdown. Invalidates warm engines across
+/// all threads via the monotonic extension generation counter.
+pub fn register_compiler_extension(
+    name: impl AsRef<str>,
+    script: impl Into<String>,
+) -> Result<(), String> {
+    let script = script.into();
+    let trimmed = validate_compiler_extension(name.as_ref(), &script)?;
+    {
+        let mut state = extension_registry().write().unwrap_or_else(|p| p.into_inner());
+        let existing_idx = state.extensions.iter().position(|e| e.name == trimmed);
+        if existing_idx.is_none() && state.extensions.len() >= MAX_COMPILER_EXTENSIONS {
+            return Err(format!(
+                "Cannot register compiler extension '{}': limit of {} extensions reached",
+                trimmed, MAX_COMPILER_EXTENSIONS
+            ));
+        }
+        let existing_bytes: usize = state.extensions.iter().map(|e| e.script.len()).sum();
+        let replaced_bytes = existing_idx.map(|i| state.extensions[i].script.len()).unwrap_or(0);
+        let new_total = existing_bytes.saturating_sub(replaced_bytes).saturating_add(script.len());
+        if new_total > MAX_TOTAL_COMPILER_EXTENSION_BYTES {
+            return Err(format!(
+                "Cannot register compiler extension '{}': total extension bytes ({}) exceeds max {}",
+                trimmed, new_total, MAX_TOTAL_COMPILER_EXTENSION_BYTES
+            ));
+        }
+        let entry = CompilerExtension { name: trimmed, script };
+        if let Some(i) = existing_idx {
+            state.extensions[i] = entry;
+        } else {
+            state.extensions.push(entry);
+        }
+        state.generation = state.generation.wrapping_add(1);
+        EXTENSION_GENERATION.store(state.generation, Ordering::Release);
+    }
+    crate::clear_thread_local_engine();
+    Ok(())
+}
+
+/// Removes a registered custom compiler extension by name. Returns `true` if removed.
+pub fn unregister_compiler_extension(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let removed = {
+        let mut state = extension_registry().write().unwrap_or_else(|p| p.into_inner());
+        let before = state.extensions.len();
+        state.extensions.retain(|e| e.name != trimmed);
+        let did_remove = state.extensions.len() != before;
+        if did_remove {
+            state.generation = state.generation.wrapping_add(1);
+            EXTENSION_GENERATION.store(state.generation, Ordering::Release);
+        }
+        did_remove
+    };
+    if removed {
+        crate::clear_thread_local_engine();
+    }
+    removed
+}
+
+/// Removes all registered custom compiler extensions (does not alter [`default_kits_enabled`]).
+pub fn clear_compiler_extensions() {
+    let changed = {
+        let mut state = extension_registry().write().unwrap_or_else(|p| p.into_inner());
+        let had = !state.extensions.is_empty();
+        state.extensions.clear();
+        if had {
+            state.generation = state.generation.wrapping_add(1);
+            EXTENSION_GENERATION.store(state.generation, Ordering::Release);
+        }
+        had
+    };
+    if changed {
+        crate::clear_thread_local_engine();
+    }
+}
+
+/// Returns a snapshot of all registered custom compiler extensions in load order.
+pub fn registered_compiler_extensions() -> Vec<CompilerExtension> {
+    extension_registry().read().unwrap_or_else(|p| p.into_inner()).extensions.clone()
+}
+
+/// Controls whether the embedded Layer 4 standard kits bundle (`EMBEDDED_STANDARD_KITS_JS`)
+/// is automatically loaded into new `ThreeEngine::new()` realms before hardening.
+pub fn set_default_kits_enabled(enabled: bool) {
+    let changed = {
+        let mut state = extension_registry().write().unwrap_or_else(|p| p.into_inner());
+        let diff = state.default_kits_enabled != enabled;
+        if diff {
+            state.default_kits_enabled = enabled;
+            state.generation = state.generation.wrapping_add(1);
+            EXTENSION_GENERATION.store(state.generation, Ordering::Release);
+        }
+        diff
+    };
+    if changed {
+        crate::clear_thread_local_engine();
+    }
+}
+
+/// Returns whether the embedded Layer 4 standard kits bundle is enabled for `ThreeEngine::new()`.
+pub fn default_kits_enabled() -> bool {
+    extension_registry().read().unwrap_or_else(|p| p.into_inner()).default_kits_enabled
+}
+
+/// Monotonic generation bumped whenever default-kit toggle or custom extensions change.
+pub(crate) fn compiler_extensions_generation() -> u64 {
+    EXTENSION_GENERATION.load(Ordering::Acquire)
+}
+
+/// Atomically snapshots `(generation, active_extension_scripts)` in load order.
+pub(crate) fn active_extension_scripts_with_gen() -> (u64, Vec<(String, Cow<'static, str>)>) {
+    let state = extension_registry().read().unwrap_or_else(|p| p.into_inner());
+    let mut out = Vec::with_capacity(state.extensions.len() + 1);
+    if state.default_kits_enabled && !EMBEDDED_STANDARD_KITS_JS.is_empty() {
+        out.push(("standard-kits".to_string(), Cow::Borrowed(EMBEDDED_STANDARD_KITS_JS)));
+    }
+    for ext in &state.extensions {
+        out.push((ext.name.clone(), Cow::Owned(ext.script.clone())));
+    }
+    (state.generation, out)
+}
 
 #[derive(Debug)]
 enum RawExtractionError {
@@ -140,6 +344,8 @@ pub struct ThreeEngine {
     set_limits_fn: Option<JsObject>,
     /// Most recent [`CompilerLimits`] synced into Boa `RuntimeLimits` and the JS authoring layer.
     applied_limits: Option<CompilerLimits>,
+    /// Extension registry generation active when this VM was initialized & hardened.
+    extensions_generation: u64,
     /// Set when the execution deadline forced us to abandon a running future, which
     /// leaves a call frame on the VM stack. The engine must not be reused afterwards.
     poisoned: bool,
@@ -163,7 +369,57 @@ impl boa_engine::context::HostHooks for ThreeLiveHostHooks {
 }
 
 impl ThreeEngine {
+    /// Creates a hardened `ThreeEngine` loaded with the embedded Layer 4 standard kits
+    /// (when the `kits` feature and [`default_kits_enabled()`] are true) plus any custom
+    /// extensions registered via [`register_compiler_extension`].
     pub fn new() -> Result<Self, String> {
+        let (ext_gen, scripts) = active_extension_scripts_with_gen();
+        let refs: Vec<(&str, &str)> =
+            scripts.iter().map(|(n, s)| (n.as_str(), s.as_ref())).collect();
+        Self::with_extensions_internal(&refs, ext_gen, false)
+    }
+
+    /// Creates a pure Layer 3 hardened `ThreeEngine` with zero domain kits or custom extensions.
+    pub fn new_core() -> Result<Self, String> {
+        Self::with_extensions_internal(&[], 0, false)
+    }
+
+    /// Creates a hardened `ThreeEngine` with an explicit list of trusted `(name, script)`
+    /// extension bundles evaluated in order before `ThreeEngine.installSandboxHardening()`.
+    pub fn with_extensions(extensions: &[(&str, &str)]) -> Result<Self, String> {
+        Self::with_extensions_internal(extensions, 0, true)
+    }
+
+    /// Returns the extension registry generation snapshot used to initialize this VM.
+    pub(crate) fn extensions_generation(&self) -> u64 {
+        self.extensions_generation
+    }
+
+    fn with_extensions_internal(
+        extensions: &[(&str, &str)],
+        extensions_generation: u64,
+        validate_entries: bool,
+    ) -> Result<Self, String> {
+        if validate_entries {
+            if extensions.len() > MAX_COMPILER_EXTENSIONS {
+                return Err(format!(
+                    "Too many compiler extensions ({}); max is {}",
+                    extensions.len(),
+                    MAX_COMPILER_EXTENSIONS
+                ));
+            }
+            let mut total = 0usize;
+            for (name, script) in extensions {
+                validate_compiler_extension(name, script)?;
+                total = total.saturating_add(script.len());
+                if total > MAX_TOTAL_COMPILER_EXTENSION_BYTES {
+                    return Err(format!(
+                        "Total compiler extension bytes ({}) exceeds max {}",
+                        total, MAX_TOTAL_COMPILER_EXTENSION_BYTES
+                    ));
+                }
+            }
+        }
         let initial_limits = active_limits();
         let max_heap_bytes =
             std::rc::Rc::new(std::cell::Cell::new(initial_limits.max_heap_bytes as u64));
@@ -208,12 +464,21 @@ impl ThreeEngine {
             .eval(Source::from_bytes(EMBEDDED_THREE_AUTHOR_ENGINE_JS.as_bytes()))
             .map_err(|e| format!("Failed to initialize THREE shim: {}", e))?;
 
-        // 3.5. Capture the host-only JS limits setter BEFORE sandbox hardening removes & locks it.
+        // 3.5. Capture the host-only JS limits setter BEFORE extensions & hardening run.
         let set_limits_fn = context
             .global_object()
             .get(js_string!("__three_live_set_limits__"), &mut context)
             .ok()
             .and_then(|v| v.as_callable());
+
+        // 3.6. Load Layer 4 domain kits and trusted host extensions before lockdown so
+        //      their `THREE.*` namespaces and prototypes are frozen by step 4.
+        for (ext_name, ext_script) in extensions {
+            let wrapped = format!("(function() {{\n{}\n}})();", ext_script);
+            context
+                .eval(Source::from_bytes(wrapped.as_bytes()))
+                .map_err(|e| format!("Failed to load compiler extension '{}': {}", ext_name, e))?;
+        }
 
         // 4. Harden VM intrinsics, freeze prototypes, and block dynamic code evaluation
         let hardening = "ThreeEngine.installSandboxHardening({ disableSyncCompile: true });";
@@ -221,8 +486,14 @@ impl ThreeEngine {
             .eval(Source::from_bytes(hardening.as_bytes()))
             .map_err(|e| format!("Failed to harden VM environment: {}", e))?;
 
-        let mut engine =
-            Self { context, max_heap_bytes, set_limits_fn, applied_limits: None, poisoned: false };
+        let mut engine = Self {
+            context,
+            max_heap_bytes,
+            set_limits_fn,
+            applied_limits: None,
+            extensions_generation,
+            poisoned: false,
+        };
         engine.sync_limits()?;
         Ok(engine)
     }
@@ -2162,4 +2433,108 @@ fn extract_f32_4(val: &JsValue, default: [f32; 4], context: &mut Context) -> [f3
         }
     }
     default
+}
+
+#[cfg(test)]
+mod extension_registry_tests {
+    use super::*;
+
+    struct ExtGuard;
+    impl Drop for ExtGuard {
+        fn drop(&mut self) {
+            clear_compiler_extensions();
+            set_default_kits_enabled(true);
+        }
+    }
+
+    const CUSTOM_KIT_JS: &str = r#"
+        ThreeEngine.registerExtension(function(T, reg) {
+            class PegGeometry extends T.BoxGeometry {
+                constructor(w) { super(w || 0.2, 0.5, 0.2); }
+            }
+            if (!reg.authorNamespace) reg.authorNamespace = {};
+            reg.authorNamespace.CustomRustKit = { PegGeometry, meta: { rev: 1 } };
+        }, 'custom-rust-kit');
+    "#;
+
+    #[test]
+    fn test_pluggable_compiler_extensions_core_custom_and_registry() {
+        let _guard = ExtGuard;
+        clear_compiler_extensions();
+        set_default_kits_enabled(true);
+
+        // 1. Pure Layer 3 engine has no Layer 4 domain kits installed, while core + CSG still work.
+        let mut core = ThreeEngine::new_core().expect("new_core");
+        let core_glb = core
+            .compile_glb(
+                "scene.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial()));",
+            )
+            .expect("core compiles box");
+        assert!(core_glb.starts_with(b"glTF"));
+        let mech_err = core.compile_glb(
+            "scene.add(new THREE.Mesh(new THREE.Mechanical.SpurGearGeometry({teeth:12,module:0.04,thickness:0.05}), new THREE.MeshStandardMaterial()));",
+        );
+        assert!(mech_err.is_err(), "new_core() must not load THREE.Mechanical");
+
+        // 2. Explicit with_extensions loads custom kit before hardening & freezes its namespace.
+        let mut custom =
+            ThreeEngine::with_extensions(&[("custom-rust-kit", CUSTOM_KIT_JS)]).expect("custom");
+        let custom_glb = custom
+            .compile_glb(
+                "scene.add(new THREE.Mesh(new THREE.CustomRustKit.PegGeometry(0.3), new THREE.MeshStandardMaterial()));",
+            )
+            .expect("custom kit compiles GLB");
+        assert!(custom_glb.starts_with(b"glTF"));
+        let mutate_err = custom.compile_glb(
+            "THREE.CustomRustKit.meta.rev = 99; if (THREE.CustomRustKit.meta.rev !== 1) throw new Error('mutated'); 'use strict'; (function(){ 'use strict'; THREE.CustomRustKit.meta.rev = 99; })();",
+        );
+        assert!(mutate_err.is_err(), "custom kit nested namespace must be frozen");
+        let still_frozen = custom.compile_glb(
+            "if (!Object.isFrozen(THREE.CustomRustKit) || !Object.isFrozen(THREE.CustomRustKit.meta) || THREE.CustomRustKit.meta.rev !== 1) throw new Error('not frozen');",
+        );
+        assert!(still_frozen.is_ok(), "custom kit nested namespace remains frozen at rev=1");
+        let post_harden_err =
+            custom.compile_glb("ThreeEngine.registerExtension(() => {}, 'evil');");
+        assert!(post_harden_err.is_err(), "user script must not invoke registerExtension");
+
+        // 3. Global registry validation (empty, NUL, too-long name, blank script, replace-in-place).
+        assert!(register_compiler_extension("   ", "1;").is_err());
+        assert!(register_compiler_extension("bad\0name", "1;").is_err());
+        assert!(register_compiler_extension("x".repeat(129), "1;").is_err());
+        assert!(register_compiler_extension("ok", "   ").is_err());
+        assert!(register_compiler_extension("ok", "var a = '\0';").is_err());
+        assert!(register_compiler_extension("custom-rust-kit", "/* v1 */").is_ok());
+        assert!(register_compiler_extension(" custom-rust-kit ", CUSTOM_KIT_JS).is_ok());
+        assert_eq!(registered_compiler_extensions().len(), 1);
+        assert_eq!(registered_compiler_extensions()[0].name, "custom-rust-kit");
+
+        // 4. Toggling default kits off invalidates warm TLS engine & keeps custom extension live.
+        set_default_kits_enabled(false);
+        assert!(!default_kits_enabled());
+        assert!(crate::transcode_three_to_glb(
+            "scene.add(new THREE.Mesh(new THREE.Mechanical.SpurGearGeometry({teeth:12,module:0.04,thickness:0.05}), new THREE.MeshStandardMaterial()));"
+        )
+        .is_err());
+        let glb2 = crate::transcode_three_to_glb(
+            "scene.add(new THREE.Mesh(new THREE.CustomRustKit.PegGeometry(0.25), new THREE.MeshStandardMaterial()));",
+        )
+        .expect("transcode uses registered custom extension");
+        assert!(glb2.starts_with(b"glTF"));
+
+        // 5. Unregistering removes custom extension & re-enabling default kits restores Layer 4.
+        assert!(unregister_compiler_extension("custom-rust-kit"));
+        assert!(!unregister_compiler_extension("custom-rust-kit"));
+        assert!(crate::transcode_three_to_glb(
+            "scene.add(new THREE.Mesh(new THREE.CustomRustKit.PegGeometry(0.25), new THREE.MeshStandardMaterial()));"
+        )
+        .is_err());
+        set_default_kits_enabled(true);
+        if !EMBEDDED_STANDARD_KITS_JS.is_empty() {
+            let mech_glb = crate::transcode_three_to_glb(
+                "scene.add(new THREE.Mesh(new THREE.Mechanical.SpurGearGeometry({teeth:12,module:0.04,thickness:0.05}), new THREE.MeshStandardMaterial()));",
+            )
+            .expect("re-enabling default kits restores THREE.Mechanical");
+            assert!(mech_glb.starts_with(b"glTF"));
+        }
+    }
 }

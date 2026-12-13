@@ -22,6 +22,13 @@ import java.nio.ByteBuffer
 class ThreeCompilerException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
+ * A trusted host-supplied JavaScript extension bundle (e.g. a Layer 4 domain kit such as
+ * `three-live-kit-interior.min.js` or a script invoking `ThreeEngine.registerExtension(...)`)
+ * evaluated into each compiler JS realm before `ThreeEngine.installSandboxHardening()`.
+ */
+data class CompilerExtension(val name: String, val script: String)
+
+/**
  * Pluggable compiler backend SPI for `ThreeCompiler`.
  *
  * Host applications that already embed a JavaScript engine (such as Boa, QuickJS, or V8) can link
@@ -64,6 +71,23 @@ interface ThreeCompilerBackend {
    *   `texture_requests`, etc.); `false` for pure prompt/parse helpers.
    */
   suspend fun aiCall(requestJson: String, usesEngine: Boolean = true): String
+
+  /**
+   * Registers (or replaces by name) a trusted compiler extension script evaluated before sandbox
+   * hardening. Host JS backends may also inspect [ThreeCompiler.getRegisteredExtensions] during JS
+   * realm initialization.
+   */
+  @Throws(ThreeCompilerException::class)
+  fun registerExtension(extension: CompilerExtension) {}
+
+  /** Removes a custom compiler extension by name. Returns `true` if removed. */
+  fun unregisterExtension(name: String): Boolean = false
+
+  /** Removes all registered custom compiler extensions without changing default-kits enablement. */
+  fun clearExtensions() {}
+
+  /** Controls whether the embedded Layer 4 standard domain kits bundle is loaded automatically. */
+  fun setDefaultKitsEnabled(enabled: Boolean) {}
 }
 
 /** Optional marker implemented by `NativeThreeCompilerBackend` to expose JNI load status. */
@@ -200,7 +224,29 @@ internal constructor(
  */
 object ThreeCompiler {
 
+  /** Maximum Unicode code-point length of a registered compiler extension name. */
+  const val MAX_EXTENSION_NAME_LENGTH = 128
+
+  /** Maximum UTF-8 byte length of a single registered compiler extension JS bundle. */
+  const val MAX_EXTENSION_BYTES = 16 * 1024 * 1024
+
+  /** Maximum cumulative UTF-8 byte length across all custom registered compiler extensions. */
+  const val MAX_TOTAL_EXTENSION_BYTES = 32 * 1024 * 1024
+
+  /** Maximum number of distinct custom compiler extensions registered concurrently. */
+  const val MAX_EXTENSIONS = 64
+
+  private data class StoredExtension(val ext: CompilerExtension, val utf8Bytes: Long)
+
+  // Lock order: `backendSyncLock` (outer, serializes `setBackend` and extension mutators) ->
+  // `extensionStateLock` / `lock` (inner, leaf-only, never held across backend callbacks).
   private val lock = Any()
+  private val backendSyncLock = Any()
+  private val extensionStateLock = Any()
+  private val extensions = mutableListOf<StoredExtension>()
+  private var totalExtensionBytes = 0L
+  private var extensionsMutated = false
+  @Volatile private var defaultKitsEnabledState = true
   @Volatile private var customBackend: ThreeCompilerBackend? = null
   @Volatile private var defaultBackendResolved = false
   @Volatile private var discoveredDefaultBackend: ThreeCompilerBackend? = null
@@ -219,8 +265,161 @@ object ThreeCompiler {
    */
   @JvmStatic
   fun setBackend(backend: ThreeCompilerBackend?) {
-    synchronized(lock) { customBackend = backend }
+    synchronized(backendSyncLock) {
+      synchronized(lock) { customBackend = backend }
+      val (exts, defaultsOn, mutated) =
+        synchronized(extensionStateLock) {
+          Triple(extensions.map { it.ext }, defaultKitsEnabledState, extensionsMutated)
+        }
+      if (mutated) {
+        val target = backend ?: getBackend()
+        if (target != null) {
+          target.clearExtensions()
+          target.setDefaultKitsEnabled(defaultsOn)
+          for (ext in exts) {
+            try {
+              target.registerExtension(ext)
+            } catch (e: ThreeCompilerException) {
+              System.err.println(
+                "ThreeCompiler: failed to replay extension '${ext.name}' onto backend: ${e.message}"
+              )
+            }
+          }
+        }
+      }
+    }
   }
+
+  /**
+   * Registers (or replaces by [name]) a trusted JavaScript extension / domain kit evaluated into
+   * subsequent compiler JS realms before `ThreeEngine.installSandboxHardening()`.
+   */
+  @JvmStatic
+  @Throws(ThreeCompilerException::class)
+  fun registerExtension(name: String, script: String) {
+    if (name.indexOf('\u0000') >= 0) {
+      throw ThreeCompilerException("Compiler extension name must not contain NUL bytes")
+    }
+    val trimmed = name.trim { it.isWhitespace() }
+    val codePoints = trimmed.codePointCount(0, trimmed.length)
+    if (trimmed.isEmpty() || codePoints > MAX_EXTENSION_NAME_LENGTH) {
+      throw ThreeCompilerException(
+        "Compiler extension name must be 1..$MAX_EXTENSION_NAME_LENGTH characters"
+      )
+    }
+    if (script.indexOf('\u0000') >= 0) {
+      throw ThreeCompilerException("Compiler extension '$trimmed' script must not contain NUL bytes")
+    }
+    if (script.isBlank()) {
+      throw ThreeCompilerException("Compiler extension '$trimmed' script must not be empty")
+    }
+    val scriptBytes = script.toByteArray(Charsets.UTF_8).size.toLong()
+    if (scriptBytes > MAX_EXTENSION_BYTES.toLong()) {
+      throw ThreeCompilerException(
+        "Compiler extension '$trimmed' script ($scriptBytes bytes) exceeds max $MAX_EXTENSION_BYTES bytes"
+      )
+    }
+    val stored = StoredExtension(CompilerExtension(trimmed, script), scriptBytes)
+    synchronized(backendSyncLock) {
+      val prevSnapshot: Triple<List<StoredExtension>, Long, Boolean>
+      synchronized(extensionStateLock) {
+        val existingIdx = extensions.indexOfFirst { it.ext.name == trimmed }
+        if (existingIdx < 0 && extensions.size >= MAX_EXTENSIONS) {
+          throw ThreeCompilerException(
+            "Cannot register compiler extension '$trimmed': limit of $MAX_EXTENSIONS extensions reached"
+          )
+        }
+        val replacedBytes = if (existingIdx >= 0) extensions[existingIdx].utf8Bytes else 0L
+        val newTotal = (totalExtensionBytes - replacedBytes) + scriptBytes
+        if (newTotal > MAX_TOTAL_EXTENSION_BYTES.toLong()) {
+          throw ThreeCompilerException(
+            "Cannot register compiler extension '$trimmed': total extension bytes ($newTotal) exceeds max $MAX_TOTAL_EXTENSION_BYTES"
+          )
+        }
+        prevSnapshot = Triple(extensions.toList(), totalExtensionBytes, extensionsMutated)
+        if (existingIdx >= 0) {
+          extensions[existingIdx] = stored
+        } else {
+          extensions.add(stored)
+        }
+        totalExtensionBytes = newTotal
+        extensionsMutated = true
+      }
+      val backend = getBackend()
+      if (backend != null) {
+        try {
+          backend.registerExtension(stored.ext)
+        } catch (t: Throwable) {
+          synchronized(extensionStateLock) {
+            extensions.clear()
+            extensions.addAll(prevSnapshot.first)
+            totalExtensionBytes = prevSnapshot.second
+            extensionsMutated = prevSnapshot.third
+          }
+          throw t
+        }
+      }
+    }
+  }
+
+  /** Removes a previously registered custom compiler extension by [name]. */
+  @JvmStatic
+  fun unregisterExtension(name: String): Boolean {
+    val trimmed = name.trim { it.isWhitespace() }
+    if (trimmed.isEmpty()) return false
+    return synchronized(backendSyncLock) {
+      val removedLocal =
+        synchronized(extensionStateLock) {
+          val idx = extensions.indexOfFirst { it.ext.name == trimmed }
+          if (idx >= 0) {
+            totalExtensionBytes -= extensions.removeAt(idx).utf8Bytes
+            extensionsMutated = true
+            true
+          } else {
+            false
+          }
+        }
+      val removedBackend = getBackend()?.unregisterExtension(trimmed) == true
+      if (removedBackend) {
+        synchronized(extensionStateLock) { extensionsMutated = true }
+      }
+      removedLocal || removedBackend
+    }
+  }
+
+  /** Removes all registered custom compiler extensions without changing [isDefaultKitsEnabled]. */
+  @JvmStatic
+  fun clearExtensions() {
+    synchronized(backendSyncLock) {
+      synchronized(extensionStateLock) {
+        if (extensions.isNotEmpty()) extensionsMutated = true
+        extensions.clear()
+        totalExtensionBytes = 0L
+      }
+      getBackend()?.clearExtensions()
+    }
+  }
+
+  /** Returns a snapshot of all registered custom compiler extensions in load order. */
+  @JvmStatic
+  fun getRegisteredExtensions(): List<CompilerExtension> =
+    synchronized(extensionStateLock) { extensions.map { it.ext } }
+
+  /** Enables or disables automatic loading of the embedded Layer 4 standard domain kits bundle. */
+  @JvmStatic
+  fun setDefaultKitsEnabled(enabled: Boolean) {
+    synchronized(backendSyncLock) {
+      synchronized(extensionStateLock) {
+        if (defaultKitsEnabledState != enabled) extensionsMutated = true
+        defaultKitsEnabledState = enabled
+      }
+      getBackend()?.setDefaultKitsEnabled(enabled)
+    }
+  }
+
+  /** Returns whether the embedded Layer 4 standard domain kits bundle is loaded automatically. */
+  @JvmStatic
+  fun isDefaultKitsEnabled(): Boolean = defaultKitsEnabledState
 
   /** Returns the currently active [ThreeCompilerBackend], or `null` if none is available. */
   @JvmStatic

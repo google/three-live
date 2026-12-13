@@ -40,6 +40,20 @@ public enum ThreeCompilerError: Error, LocalizedError, Equatable {
   }
 }
 
+/// A trusted host-supplied JavaScript extension bundle (for example a Layer 4 domain kit
+/// such as `three-live-kit-interior.min.js` or a script invoking
+/// `ThreeEngine.registerExtension(...)`) evaluated into each compiler JS realm before
+/// `ThreeEngine.installSandboxHardening()`.
+public struct CompilerExtension: Sendable, Equatable {
+  public let name: String
+  public let script: String
+
+  public init(name: String, script: String) {
+    self.name = name
+    self.script = script
+  }
+}
+
 /// Pluggable compiler backend SPI for `ThreeCompiler`.
 ///
 /// Host applications that already embed a JavaScript engine (such as Boa, JavaScriptCore, or
@@ -100,9 +114,28 @@ public protocol ThreeCompilerBackend: Sendable {
   ///
   /// Always returns a JSON string (`{"error": ...}` on invalid input).
   func aiCall(_ request: String, onCompilerThread: Bool) async throws -> String
+
+  /// Registers (or replaces by name) a trusted compiler extension script evaluated before
+  /// sandbox hardening. Host JS backends may also inspect `ThreeCompiler.registeredExtensions`
+  /// when initializing their JS realm.
+  func registerExtension(_ ext: CompilerExtension) throws
+
+  /// Unregisters a custom compiler extension by name. Returns `true` if removed.
+  func unregisterExtension(named name: String) -> Bool
+
+  /// Removes all registered custom compiler extensions without changing default-kits enablement.
+  func clearExtensions()
+
+  /// Controls whether the embedded Layer 4 standard domain kits bundle is loaded automatically.
+  func setDefaultKitsEnabled(_ enabled: Bool)
 }
 
 extension ThreeCompilerBackend {
+  public func registerExtension(_ ext: CompilerExtension) throws {}
+  public func unregisterExtension(named name: String) -> Bool { false }
+  public func clearExtensions() {}
+  public func setDefaultKitsEnabled(_ enabled: Bool) {}
+
   public func compileToGLB(_ script: String) async throws -> Data {
     try await ThreeCompiler.offloadToCompilerThread {
       try compileToGLBSync(script)
@@ -298,12 +331,233 @@ public enum ThreeCompiler {
     }
   }
 
+  /// Maximum Unicode scalar length of a registered compiler extension name.
+  public static let maxExtensionNameLength = 128
+  /// Maximum UTF-8 byte length of a single registered compiler extension JS bundle.
+  public static let maxExtensionBytes = 16 * 1024 * 1024
+  /// Maximum cumulative UTF-8 byte length across all custom registered compiler extensions.
+  public static let maxTotalExtensionBytes = 32 * 1024 * 1024
+  /// Maximum number of distinct custom compiler extensions registered concurrently.
+  public static let maxExtensions = 64
+
+  private final class ExtensionRegistry: @unchecked Sendable {
+    static let shared = ExtensionRegistry()
+
+    // Lock order: `syncLock` (outer, serializes backend calls & `setBackend`) ->
+    // `stateLock` (inner, leaf-only, NEVER held across `backend.*` callbacks so
+    // host backends may safely read `ThreeCompiler.registeredExtensions` reentrantly).
+    private let syncLock = NSLock()
+    private let stateLock = NSLock()
+    private var extensions: [CompilerExtension] = []
+    private var defaultKitsEnabledValue = true
+    private var hasMutated = false
+
+    func validate(name: String, script: String) throws -> CompilerExtension {
+      guard !name.utf8.contains(0) else {
+        throw ThreeCompilerError.invalidScript(
+          "Compiler extension name must not contain embedded NUL bytes"
+        )
+      }
+      let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty, trimmed.unicodeScalars.count <= ThreeCompiler.maxExtensionNameLength
+      else {
+        throw ThreeCompilerError.invalidScript(
+          "Compiler extension name must be 1..\(ThreeCompiler.maxExtensionNameLength) characters"
+        )
+      }
+      guard !script.utf8.contains(0) else {
+        throw ThreeCompilerError.invalidScript(
+          "Compiler extension '\(trimmed)' script must not contain embedded NUL bytes"
+        )
+      }
+      guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw ThreeCompilerError.invalidScript(
+          "Compiler extension '\(trimmed)' script must not be empty"
+        )
+      }
+      let scriptBytes = script.utf8.count
+      guard scriptBytes <= ThreeCompiler.maxExtensionBytes else {
+        throw ThreeCompilerError.invalidScript(
+          "Compiler extension '\(trimmed)' script (\(scriptBytes) bytes) exceeds max \(ThreeCompiler.maxExtensionBytes) bytes"
+        )
+      }
+      return CompilerExtension(name: trimmed, script: script)
+    }
+
+    func register(name: String, script: String) throws {
+      let entry = try validate(name: name, script: script)
+      syncLock.lock()
+      defer { syncLock.unlock() }
+
+      let previous: ([CompilerExtension], Bool)
+      stateLock.lock()
+      do {
+        let existingIdx = extensions.firstIndex(where: { $0.name == entry.name })
+        if existingIdx == nil, extensions.count >= ThreeCompiler.maxExtensions {
+          stateLock.unlock()
+          throw ThreeCompilerError.invalidScript(
+            "Cannot register compiler extension '\(entry.name)': limit of \(ThreeCompiler.maxExtensions) extensions reached"
+          )
+        }
+        let currentTotal = extensions.reduce(0) { $0 + $1.script.utf8.count }
+        let replacedBytes = existingIdx.map { extensions[$0].script.utf8.count } ?? 0
+        let newTotal = (currentTotal - replacedBytes) + entry.script.utf8.count
+        guard newTotal <= ThreeCompiler.maxTotalExtensionBytes else {
+          stateLock.unlock()
+          throw ThreeCompilerError.invalidScript(
+            "Cannot register compiler extension '\(entry.name)': total extension bytes (\(newTotal)) exceeds max \(ThreeCompiler.maxTotalExtensionBytes)"
+          )
+        }
+        previous = (extensions, hasMutated)
+        if let idx = existingIdx {
+          extensions[idx] = entry
+        } else {
+          extensions.append(entry)
+        }
+        hasMutated = true
+        stateLock.unlock()
+      }
+
+      if let backend = BackendRegistry.shared.current() {
+        do {
+          try backend.registerExtension(entry)
+        } catch {
+          stateLock.lock()
+          extensions = previous.0
+          hasMutated = previous.1
+          stateLock.unlock()
+          throw error
+        }
+      }
+    }
+
+    func unregister(named name: String) -> Bool {
+      let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { return false }
+      syncLock.lock()
+      defer { syncLock.unlock() }
+      stateLock.lock()
+      let before = extensions.count
+      extensions.removeAll(where: { $0.name == trimmed })
+      let removedLocal = extensions.count != before
+      if removedLocal { hasMutated = true }
+      stateLock.unlock()
+      let removedBackend = BackendRegistry.shared.current()?.unregisterExtension(named: trimmed) ?? false
+      if removedBackend {
+        stateLock.lock()
+        hasMutated = true
+        stateLock.unlock()
+      }
+      return removedLocal || removedBackend
+    }
+
+    func clear() {
+      syncLock.lock()
+      defer { syncLock.unlock() }
+      stateLock.lock()
+      if !extensions.isEmpty { hasMutated = true }
+      extensions.removeAll()
+      stateLock.unlock()
+      BackendRegistry.shared.current()?.clearExtensions()
+    }
+
+    func setDefaultKitsEnabled(_ enabled: Bool) {
+      syncLock.lock()
+      defer { syncLock.unlock() }
+      stateLock.lock()
+      if defaultKitsEnabledValue != enabled { hasMutated = true }
+      defaultKitsEnabledValue = enabled
+      stateLock.unlock()
+      BackendRegistry.shared.current()?.setDefaultKitsEnabled(enabled)
+    }
+
+    func swapBackend(_ backend: (any ThreeCompilerBackend)?) {
+      syncLock.lock()
+      defer { syncLock.unlock() }
+      BackendRegistry.shared.setCustom(backend)
+      syncIfMutated(explicitTarget: backend)
+    }
+
+    func setDefaultDiscoveryEnabled(_ enabled: Bool) {
+      syncLock.lock()
+      defer { syncLock.unlock() }
+      BackendRegistry.shared.setDefaultDiscoveryEnabled(enabled)
+      if enabled {
+        syncIfMutated(explicitTarget: nil)
+      }
+    }
+
+    private func syncIfMutated(explicitTarget: (any ThreeCompilerBackend)?) {
+      let state = snapshotWithFlag()
+      guard state.hasMutated, let target = explicitTarget ?? BackendRegistry.shared.current() else {
+        return
+      }
+      target.clearExtensions()
+      target.setDefaultKitsEnabled(state.defaultKitsEnabled)
+      for ext in state.extensions {
+        do {
+          try target.registerExtension(ext)
+        } catch {
+          print("ThreeCompiler: failed to replay extension '\(ext.name)' onto backend: \(error)")
+        }
+      }
+    }
+
+    private func snapshotWithFlag() -> (
+      extensions: [CompilerExtension], defaultKitsEnabled: Bool, hasMutated: Bool
+    ) {
+      stateLock.lock()
+      defer { stateLock.unlock() }
+      return (extensions, defaultKitsEnabledValue, hasMutated)
+    }
+
+    func snapshot() -> (extensions: [CompilerExtension], defaultKitsEnabled: Bool) {
+      stateLock.lock()
+      defer { stateLock.unlock() }
+      return (extensions, defaultKitsEnabledValue)
+    }
+  }
+
   // MARK: - Backend management & worker thread utilities
 
   /// Installs a custom `ThreeCompilerBackend` (or `nil` to restore the default
   /// `NativeThreeCompilerBackend` when `ThreeLiveCompiler` is linked).
   public static func setBackend(_ backend: (any ThreeCompilerBackend)?) {
-    BackendRegistry.shared.setCustom(backend)
+    ExtensionRegistry.shared.swapBackend(backend)
+  }
+
+  // MARK: - Pluggable compiler extensions (Layer 4 domain kits)
+
+  /// Registers (or replaces by `name`) a trusted JavaScript extension / domain kit evaluated
+  /// into subsequent compiler JS realms before `ThreeEngine.installSandboxHardening()`.
+  public static func registerExtension(name: String, script: String) throws {
+    try ExtensionRegistry.shared.register(name: name, script: script)
+  }
+
+  /// Removes a previously registered custom compiler extension by `name`.
+  @discardableResult
+  public static func unregisterExtension(named name: String) -> Bool {
+    ExtensionRegistry.shared.unregister(named: name)
+  }
+
+  /// Removes all registered custom compiler extensions without modifying `defaultKitsEnabled`.
+  public static func clearExtensions() {
+    ExtensionRegistry.shared.clear()
+  }
+
+  /// Snapshot of all registered custom compiler extensions in load order.
+  public static var registeredExtensions: [CompilerExtension] {
+    ExtensionRegistry.shared.snapshot().extensions
+  }
+
+  /// Whether the embedded Layer 4 standard domain kits bundle is loaded automatically.
+  public static var defaultKitsEnabled: Bool {
+    ExtensionRegistry.shared.snapshot().defaultKitsEnabled
+  }
+
+  /// Enables or disables automatic loading of the embedded Layer 4 standard domain kits bundle.
+  public static func setDefaultKitsEnabled(_ enabled: Bool) {
+    ExtensionRegistry.shared.setDefaultKitsEnabled(enabled)
   }
 
   /// Enables or disables Objective-C auto-discovery of `NativeThreeCompilerBackend` in tests
@@ -311,7 +565,7 @@ public enum ThreeCompiler {
   /// `.xctest` bundle even when an individual test target only depends on `ThreeLiveRuntime`).
   @_spi(Testing)
   public static func setDefaultBackendDiscoveryEnabled(_ enabled: Bool) {
-    BackendRegistry.shared.setDefaultDiscoveryEnabled(enabled)
+    ExtensionRegistry.shared.setDefaultDiscoveryEnabled(enabled)
   }
 
   /// The currently active `ThreeCompilerBackend`, or `nil` when `ThreeLiveRuntime` is linked

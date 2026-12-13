@@ -38,6 +38,8 @@ use three_live_compiler::kernels::{
 };
 
 const HOSTED_BUNDLE_JS: &str = three_live_compiler::engine::EMBEDDED_THREE_AUTHOR_ENGINE_JS;
+#[cfg(feature = "kits")]
+const STANDARD_KITS_JS: &str = three_live_compiler::engine::EMBEDDED_STANDARD_KITS_JS;
 const ENGINE_REQUIREMENTS_JSON: &str = include_str!("../../three-live/engine-requirements.json");
 
 #[derive(Debug, Clone, Copy)]
@@ -459,9 +461,38 @@ fn external_boa_embedder_compiles_glb_usdz_and_ai_ops_without_compiler_engine() 
     ))
     .unwrap();
 
+    // Layer 3 core hosted bundle ships without Layer 4 domain kits until loaded explicitly.
+    let has_mech_before =
+        ctx.eval(Source::from_bytes(b"'Mechanical' in THREE")).unwrap().to_boolean();
+    assert!(!has_mech_before, "pure Layer 3 compiler bundle must not statically embed kits");
+
+    // Load Layer 4 standard kits bundle into the realm before sandbox hardening
+    // (when compiled with the `kits` Cargo feature).
+    #[cfg(feature = "kits")]
+    {
+        assert!(
+            !STANDARD_KITS_JS.is_empty(),
+            "expected EMBEDDED_STANDARD_KITS_JS under kits feature"
+        );
+        let wrapped_kits = format!("(function(){{\n{}\n}})();", STANDARD_KITS_JS);
+        ctx.eval(Source::from_bytes(wrapped_kits.as_bytes())).expect("load Layer 4 kits bundle");
+        let has_mech_after =
+            ctx.eval(Source::from_bytes(b"'Mechanical' in THREE")).unwrap().to_boolean();
+        assert!(has_mech_after, "THREE.Mechanical should be available after loading kits bundle");
+    }
+
     // Verify sandbox hardening with `disableSyncCompile: false` for controlled `aiCall` tests,
     // then also test `disableSyncCompile: true` budgeted flow below.
     ctx.eval(Source::from_bytes(b"ThreeEngine.installSandboxHardening();")).unwrap();
+    // Registering or inspecting extensions must fail closed once hardened.
+    assert!(
+        ctx.eval(Source::from_bytes(b"ThreeEngine.registerExtension(() => {}, 'late');")).is_err(),
+        "registerExtension must reject calls after installSandboxHardening()"
+    );
+    assert!(
+        ctx.eval(Source::from_bytes(b"ThreeEngine.getRegisteredExtensions();")).is_err(),
+        "getRegisteredExtensions must reject calls after installSandboxHardening()"
+    );
     // Host contract is captured privately and hidden from untrusted user scripts.
     let host_hidden = ctx
         .eval(Source::from_bytes(b"typeof globalThis.__three_live_host__ === 'undefined'"))
@@ -469,9 +500,16 @@ fn external_boa_embedder_compiles_glb_usdz_and_ai_ops_without_compiler_engine() 
         .to_boolean();
     assert!(host_hidden);
 
-    // 1. Rich scene with Mechanical kit, CSG, ProceduralTexture, InstancedMesh, variants, TSL
-    let script = r#"
-        const gearGeo = new THREE.Mechanical.SpurGearGeometry({ teeth: 14, module: 0.04, thickness: 0.05 });
+    // 1. Rich scene with Mechanical kit (when `kits` enabled), CSG, ProceduralTexture, InstancedMesh, variants, TSL
+    #[cfg(feature = "kits")]
+    let gear_expr =
+        "new THREE.Mechanical.SpurGearGeometry({ teeth: 14, module: 0.04, thickness: 0.05 })";
+    #[cfg(not(feature = "kits"))]
+    let gear_expr = "new THREE.CylinderGeometry(0.28, 0.28, 0.05, 16)";
+    let script = format!(
+        r#"
+        const gearGeo = {gear_expr};"#
+    ) + r#"
         const tex = THREE.ProceduralTexture.brushedMetal({ size: 32 });
         const matA = new THREE.MeshStandardMaterial({ ...tex, metalness: 0.9, roughness: 0.25 });
         const matB = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 });
@@ -506,7 +544,7 @@ fn external_boa_embedder_compiles_glb_usdz_and_ai_ops_without_compiler_engine() 
     // Budgeted host evaluation flow (`wrapIsolatedScript` + `evaluate_async_with_budget`)
     ctx.eval(Source::from_bytes(b"ThreeEngine.resetScene();")).unwrap();
     ctx.global_object()
-        .set(js_string!("__host_input_script__"), js_string!(script), false, &mut ctx)
+        .set(js_string!("__host_input_script__"), js_string!(script.as_str()), false, &mut ctx)
         .unwrap();
     let wrapped = ctx
         .eval(Source::from_bytes(b"ThreeEngine.wrapIsolatedScript(__host_input_script__);"))

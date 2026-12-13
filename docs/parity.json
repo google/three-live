@@ -4201,6 +4201,25 @@
           "status": "gap"
         }
       }
+    },
+    {
+      "id": "feature:pluggable-compiler-kits",
+      "category": "feature",
+      "name": "Pluggable compiler extensions & Layer 4 domain kit registration (registerExtension / defaultKitsEnabled)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/compiler_bundle_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
     }
   ],
   "exceptions": {

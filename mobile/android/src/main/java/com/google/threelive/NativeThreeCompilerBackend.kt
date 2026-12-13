@@ -70,6 +70,18 @@ object NativeThreeCompilerBackend : ThreeCompilerBackend, NativeLibraryBackedCom
 
   @JvmStatic external fun nativeAiCall(request: String): String
 
+  @JvmStatic
+  @Throws(ThreeCompilerException::class)
+  external fun nativeRegisterExtension(name: String, script: String)
+
+  @JvmStatic external fun nativeUnregisterExtension(name: String): Boolean
+
+  @JvmStatic external fun nativeClearExtensions()
+
+  @JvmStatic external fun nativeSetDefaultKitsEnabled(enabled: Boolean)
+
+  @JvmStatic external fun nativeGetDefaultKitsEnabled(): Boolean
+
   override suspend fun compileToGlbBuffer(script: String): GlbBuffer =
     withContext(compilerDispatcher) {
       checkNativeLibraryLoaded()
@@ -106,6 +118,27 @@ object NativeThreeCompilerBackend : ThreeCompilerBackend, NativeLibraryBackedCom
     return withContext(dispatcher) {
       checkNativeLibraryLoaded()
       nativeAiCall(requestJson)
+    }
+  }
+
+  override fun registerExtension(extension: CompilerExtension) {
+    if (isNativeLibraryLoaded) {
+      nativeRegisterExtension(extension.name, extension.script)
+    }
+  }
+
+  override fun unregisterExtension(name: String): Boolean =
+    if (isNativeLibraryLoaded) nativeUnregisterExtension(name) else false
+
+  override fun clearExtensions() {
+    if (isNativeLibraryLoaded) {
+      nativeClearExtensions()
+    }
+  }
+
+  override fun setDefaultKitsEnabled(enabled: Boolean) {
+    if (isNativeLibraryLoaded) {
+      nativeSetDefaultKitsEnabled(enabled)
     }
   }
 

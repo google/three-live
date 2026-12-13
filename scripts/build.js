@@ -459,6 +459,14 @@ function buildThreeLive() {
       minNativeStackBytes: 8388608,
       concurrentCallsPerRealm: false,
     },
+    extensions: {
+      registerEntrypoint: 'ThreeEngine.registerExtension(installer, name?)',
+      pluginEntrypoint: 'ThreeEngine.registerPlugin(plugin)',
+      standardKitsBundle: 'three-live-kits.min.js',
+      mustRegisterBefore: 'ThreeEngine.installSandboxHardening()',
+      notes:
+          'three-live-compiler-bundle.min.js contains pure Layer 3 core authoring (no domain kits). Load three-live-kits.min.js, individual three-live-kit-<domain>.min.js bundles, or custom scripts invoking ThreeEngine.registerExtension() before installSandboxHardening().',
+    },
   };
   const engineReqJson = JSON.stringify(engineRequirements, null, 2) + '\n';
   fs.writeFileSync(
@@ -974,6 +982,9 @@ function buildThreeLive() {
       });
     }
   }
+  fs.copyFileSync(
+      path.join(tlDist, 'three-live-kits.min.js'),
+      path.join(compilerAssetsDir, 'three-live-kits.min.js'));
 
   // 11e. Opt-in XR, Spatial, Sensors, Sim & WebGPU Splat plugin bundles
   // attaching directly to <three-live> / <model-viewer> (breaking 2.0
@@ -1637,7 +1648,7 @@ function reportSizes() {
     {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
     {name: 'three-live-full.min.js', budgetKb: '456'},
-    {name: 'three-live-compiler-bundle.min.js', budgetKb: '440'},
+    {name: 'three-live-compiler-bundle.min.js', budgetKb: '290'},
     {name: 'three-live-xr.min.js', budgetKb: '32'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
     {name: 'three-live-spatial.min.js', budgetKb: '70'},
@@ -1736,19 +1747,17 @@ function reportSizes() {
     const filePath = path.join(DIST_DIR, name);
     if (!fs.existsSync(filePath)) continue;
     const text = fs.readFileSync(filePath, 'utf8');
-    if (name !== 'three-live-compiler-bundle.min.js') {
-      for (const sentinel
-               of ['MAX_PART_TEETH',
-                   'MAX_ARCH_STEPS',
-                   'MAX_IND_WAYPOINTS',
-                   'MAX_SCI_ATOMS',
-                   'MAX_ECAD_PINS',
-                   'MAX_INT_MODULES',
-      ]) {
-        if (text.includes(sentinel)) {
-          failures.push(`dist/${name} unexpectedly bundles domain kit classes (${
-              sentinel})`);
-        }
+    for (const sentinel
+             of ['MAX_PART_TEETH',
+                 'MAX_ARCH_STEPS',
+                 'MAX_IND_WAYPOINTS',
+                 'MAX_SCI_ATOMS',
+                 'MAX_ECAD_PINS',
+                 'MAX_INT_MODULES',
+    ]) {
+      if (text.includes(sentinel)) {
+        failures.push(`dist/${name} unexpectedly bundles domain kit classes (${
+            sentinel})`);
       }
     }
     if (text.includes('__tlEditsInstalled')) {

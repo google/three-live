@@ -24,3 +24,8 @@ _three_live_free_buffer
 _three_live_free_error
 _three_live_ai_call
 _three_live_free_string
+_three_live_register_extension
+_three_live_unregister_extension
+_three_live_clear_extensions
+_three_live_set_default_kits_enabled
+_three_live_get_default_kits_enabled
