@@ -390,6 +390,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         AnimationClipDescriptor(clipName, dur)
       }
     animationBlend.setAvailableClips(clipDescriptors)
+    animationBlend.setPrimaryAnimation(clipDescriptors.firstOrNull()?.name)
     playingAnimation = if (animCount > 0) -1 else null
     animationTime = 0.0
     applyPostprocessingTraits(glb)
@@ -676,6 +677,13 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     fadeElapsedMs = 0.0
     playingAnimation = animationIndex
     animationTime = 0.0
+    val primaryName =
+      if (animationIndex >= 0) {
+        sceneIndex?.animationNames?.getOrNull(animationIndex) ?: "animation_$animationIndex"
+      } else {
+        null
+      }
+    animationBlend.setPrimaryAnimation(primaryName)
   }
 
   override fun stopAnimation() {
@@ -1246,12 +1254,25 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     if (index == null && !hasBlends) return
     val animator = asset?.instance?.animator ?: return
     val count = animator.animationCount
+    val blendedIndices =
+      if (index != null && index < 0 && hasBlends) {
+        animationBlend.layers.mapTo(HashSet()) { it.clipIndex }
+      } else {
+        emptySet<Int>()
+      }
+    var basePoseApplied = false
     if (index != null) {
       animationTime += dt
       if (index < 0) {
-        for (i in 0 until count) applyLooped(animator, i)
+        for (i in 0 until count) {
+          if (i !in blendedIndices) {
+            applyLooped(animator, i)
+            basePoseApplied = true
+          }
+        }
       } else if (index < count) {
         applyLooped(animator, index)
+        basePoseApplied = true
         val from = fadeFromAnimation
         if (from in 0 until count) {
           fadeFromTime += dt
@@ -1269,8 +1290,15 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       for (layer in animationBlend.layers) {
         if (layer.clipIndex in 0 until count && layer.effectiveWeight > 1e-4) {
           val sampleT = AnimationBlendController.sampleTimeSec(layer).toFloat()
-          if (index == null && layer.effectiveWeight >= 0.999) {
-            animator.applyAnimation(layer.clipIndex, sampleT)
+          if (!basePoseApplied) {
+            if (layer.effectiveWeight >= 0.999) {
+              animator.applyAnimation(layer.clipIndex, sampleT)
+            } else {
+              animator.applyAnimation(layer.clipIndex, 0f)
+              val alpha = (1.0 - layer.effectiveWeight).coerceIn(0.0, 1.0).toFloat()
+              animator.applyCrossFade(layer.clipIndex, sampleT, alpha)
+            }
+            basePoseApplied = true
           } else {
             // Filament applyCrossFade lerps (1 - alpha) * prevAnim + alpha * currentPose.
             val alpha = (1.0 - layer.effectiveWeight).coerceIn(0.0, 1.0).toFloat()
@@ -1861,6 +1889,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   }
 
   private fun destroyAsset() {
+    animationBlend.clear()
     restoreAllFlashes()
     for (inst in simInstances.values + freeSimInstances.values.flatten()) {
       scene.removeEntities(inst.subtree)

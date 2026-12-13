@@ -874,15 +874,42 @@ class ThreeLiveRendererTest {
     val punch = blend.layers.first { it.name == "Punch" }
     assertEquals(0.375, punch.effectiveWeight, 1e-6)
 
-    // Finite repetitions complete and drop from appendedAnimations.
+    // Finite repetitions complete, drop from appendedAnimations, and stay clamped at final frame.
     val finished = blend.step(0.8)
     assertEquals(listOf("Punch"), finished)
     assertEquals(listOf("Wave"), blend.appendedAnimations)
+    val clampedPunch = blend.layers.first { it.name == "Punch" }
+    assertTrue(clampedPunch.clamped)
+    assertEquals(1.0, AnimationBlendController.sampleTimeSec(clampedPunch), 1e-6)
+    assertTrue(blend.detachAnimation("Punch", DetachAnimationOptions(fadeDurationSec = 0.0)))
 
-    // Pingpong reverses on odd loops.
-    blend.step(0.75) // t = 1.8 -> loop 1, rem 0.3 -> 1.2
-    val wave = blend.layers.first { it.name == "Wave" }
-    assertEquals(1.2, AnimationBlendController.sampleTimeSec(wave), 1e-6)
+    // Unclamped finite repetition drops from layers on finish.
+    assertTrue(
+      blend.appendAnimation(
+        "Punch",
+        AppendAnimationOptions(repetitions = 1, clampWhenFinished = false),
+      )
+    )
+    assertEquals(listOf("Punch"), blend.step(1.1))
+    assertTrue(blend.layers.none { it.name == "Punch" })
+
+    // Re-appending a running layer with finite repetitions and warp interpolates timeScale.
+    assertTrue(
+      blend.appendAnimation(
+        "Wave",
+        AppendAnimationOptions(
+          repetitions = 1,
+          pingpong = true,
+          timeScale = 2.0,
+          warpDurationSec = 0.5,
+          relativeWarp = true,
+        ),
+      )
+    )
+    blend.step(0.25)
+    val waveWarping = blend.layers.first { it.name == "Wave" }
+    assertEquals(1.5, waveWarping.timeScale, 1e-6)
+    assertEquals(listOf("Wave"), blend.appendedAnimations)
 
     // Detach with fade drops from appendedAnimations immediately and fades out.
     assertTrue(blend.detachAnimation("Wave", DetachAnimationOptions(fadeDurationSec = 0.4)))

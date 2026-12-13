@@ -456,34 +456,7 @@ async function run(): Promise<void> {
     const clips = [makeClip('Idle', 2.0), makeClip('Punch', 0.5), makeClip('Wave', 1.0)];
     const anyV = view as any;
     anyV.threeClips = clips;
-    anyV.mixer = new THREE.AnimationMixer(anyV.modelRoot);
-    // Attach loop + finished handlers matching loadGLBData
-    anyV.mixerLoopCb = (ev: any) => {
-      const clip = ev?.action?.getClip?.();
-      const name: string = clip?.name ?? '';
-      const idx = anyV.markedAnims.findIndex((m: any) => m.name === name);
-      if (idx !== -1 && ev?.action) {
-        const m = anyV.markedAnims.splice(idx, 1)[0];
-        ev.action.stop();
-        ev.action.setLoop(m.loopMode, m.repetitionCount);
-        ev.action.play();
-      }
-      events.push({type: 'loop', detail: {name, count: ev?.action?._loopCount ?? 0}});
-    };
-    anyV.mixerFinishedHandler = (ev: any) => {
-      const clipName: string = ev?.action?.getClip?.()?.name ?? '';
-      if (clipName && anyV.appendedAnims.includes(clipName)) {
-        anyV.appendedAnims = anyV.appendedAnims.filter((n: string) => n !== clipName);
-        anyV.markedAnims = anyV.markedAnims.filter((m: any) => m.name !== clipName);
-      } else if (ev?.action === anyV.activeAction) {
-        if (anyV.appendedAnims.length === 0) anyV.playingAnimation = false;
-      } else {
-        return;
-      }
-      events.push({type: 'finished', detail: {action: ev.action}});
-    };
-    anyV.mixer.addEventListener('loop', anyV.mixerLoopCb);
-    anyV.mixer.addEventListener('finished', anyV.mixerFinishedHandler);
+    anyV.initMixer(anyV.modelRoot);
 
     const elEvents: Array<{type: string; detail: any}> = [];
     const el = Object.create(ThreeLiveElement.prototype) as any;
@@ -546,6 +519,210 @@ async function run(): Promise<void> {
     assert(el.appendedAnimations.includes('Punch'), 'Punch re-appended before scene clear');
     view.clearScene();
     assert(el.appendedAnimations.length === 0, 'clearScene (src change / reset) clears appendedAnimations');
+
+    view.dispose();
+  }
+
+  // 6. Audit regression suite (P0/P1/P2 fixes)
+  {
+    const {view} = makeTestView();
+
+    // 6a. Non-uniform scale normals in raycastFromScreenPoint & evaluateSurfaceHotspot + degenerate triangle + hidden parent
+    const slopedGeo = new THREE.BufferGeometry();
+    // Triangle in XZ/Y plane with local normal (0, 1/sqrt(2), 1/sqrt(2)) facing camera +Z/+Y
+    slopedGeo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute([-1, -1, 1, 1, -1, 1, 0, 1, -1], 3),
+    );
+    slopedGeo.computeVertexNormals();
+    const mat = new THREE.MeshStandardMaterial({color: 0xff0000, roughness: 0.4, metalness: 0.2});
+    const scaledMesh = new THREE.Mesh(slopedGeo, mat);
+    scaledMesh.scale.set(1, 2, 0.5); // Non-uniform scale!
+    scaledMesh.userData.__tlGltfMesh = 0;
+    scaledMesh.userData.__tlGltfPrim = 0;
+
+    // Degenerate triangle mesh (collinear vertices)
+    const degenGeo = new THREE.BufferGeometry();
+    degenGeo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 2, 0, 0], 3),
+    );
+    const degenMesh = new THREE.Mesh(degenGeo, new THREE.MeshStandardMaterial());
+    degenMesh.userData.__tlGltfMesh = 1;
+    degenMesh.userData.__tlGltfPrim = 0;
+
+    // Mesh inside hidden parent group (must NOT be pickable)
+    const hiddenParent = new THREE.Group();
+    hiddenParent.visible = false;
+    const hiddenChild = new THREE.Mesh(new THREE.BoxGeometry(10, 10, 10), new THREE.MeshStandardMaterial());
+    hiddenChild.position.set(0, 0, 2);
+    hiddenChild.userData.__tlGltfMesh = 2;
+    hiddenChild.userData.__tlGltfPrim = 0;
+    hiddenParent.add(hiddenChild);
+
+    const anyV = view as any;
+    anyV.modelRoot.add(scaledMesh, degenMesh, hiddenParent);
+    anyV.meshObjects = [scaledMesh, degenMesh, hiddenChild];
+    anyV.modelRoot.updateMatrixWorld(true);
+    view.setInitialCamera(0, 90, 5);
+    view.jumpCameraToGoal();
+
+    const hit = view.raycastFromScreenPoint(320, 240);
+    assert(Boolean(hit && hit.meshIndex === 0), 'hidden parent group mesh is skipped by picking raycast');
+    // Expected normal under inverse-transpose of diag(1, 2, 0.5) on local normal (0, 1/sqrt2, 1/sqrt2):
+    // proportional to (0, 0.5, 2) -> normalized (0, 0.2425, 0.9701)
+    assert(
+      Boolean(hit && near(hit.normal[1], 0.2425, 0.02) && near(hit.normal[2], 0.9701, 0.02)),
+      `raycastFromScreenPoint uses inverse-transpose normal matrix under non-uniform scale (got ${JSON.stringify(hit?.normal)})`,
+    );
+    const surfHit = view.evaluateSurfaceHotspot('0 0 0 1 2 0.333 0.333 0.334');
+    assert(
+      Boolean(surfHit && near(surfHit.normal[1], 0.2425, 0.02) && near(surfHit.normal[2], 0.9701, 0.02)),
+      `evaluateSurfaceHotspot uses inverse-transpose normal matrix under non-uniform scale (got ${JSON.stringify(surfHit?.normal)})`,
+    );
+    const degenEval = view.evaluateSurfaceHotspot('1 0 0 1 2 0.3 0.3 0.4');
+    assert(
+      Boolean(degenEval && near(degenEval.normal[0], 0) && near(degenEval.normal[1], 1) && near(degenEval.normal[2], 0)),
+      'evaluateSurfaceHotspot falls back to (0, 1, 0) on degenerate triangle',
+    );
+    // Out-of-range glTF mesh index does NOT fall back to meshObjects array when __tlGltfMesh exists
+    assert(
+      view.evaluateSurfaceHotspot('0 9 0 1 2 0.3 0.3 0.4') === null,
+      'evaluateSurfaceHotspot returns null for unmatched glTF primitive',
+    );
+
+    // 6b. Live material wrapper getters stay fresh after PBR mutations
+    const elMat = Object.create(ThreeLiveElement.prototype) as any;
+    elMat.viewer = view;
+    const m0 = elMat.model.materials[0];
+    m0.pbrMetallicRoughness.setBaseColorFactor([0.2, 0.4, 0.6, 0.5]);
+    m0.pbrMetallicRoughness.setMetallicFactor(0.9);
+    m0.pbrMetallicRoughness.setRoughnessFactor(0.15);
+    assert(
+      near(m0.baseColorFactor[0], 0.2) && near(m0.baseColorFactor[3], 0.5) && near(m0.metallicFactor, 0.9) && near(m0.roughnessFactor, 0.15),
+      'cached material wrapper top-level PBR properties stay live after mutation',
+    );
+
+    // 6c. P0s: invalid data-visibility-attribute, non-hotspot/newline queryHotspot, unresolved data-surface hides, syncModelTransform updates hotspots
+    const badAttrCalls: string[] = [];
+    const hsBad = makeMockEl('div', {
+      slot: 'hotspot-safe',
+      'data-position': '0 0 0',
+      'data-normal': '0 0 1',
+      'data-visibility-attribute': 'bad attr!"',
+    });
+    const origSetAttr = hsBad.setAttribute.bind(hsBad);
+    hsBad.setAttribute = (k: string, v: string) => {
+      if (k.includes('bad')) badAttrCalls.push(k);
+      origSetAttr(k, v);
+    };
+    const posterSlot = makeMockEl('div', {slot: 'poster'});
+    const surfHs = makeMockEl('div', {
+      slot: 'hotspot-surf',
+      'data-surface': '0 0 0 1 2 0.333 0.333 0.334',
+    });
+    const surfWrap = makeMockEl('div');
+    const elHs = Object.create(ThreeLiveElement.prototype) as any;
+    elHs.viewer = view;
+    elHs.shadowRoot = {mode: 'open'};
+    elHs.hotspotSlots = new Map([['hotspot-surf', surfWrap]]);
+    elHs.syncHotspotSlots = () => {};
+    elHs.ensureFocusableHotspots = () => {};
+    elHs.getAttr = () => null;
+    elHs.querySelectorAll = (sel: string) =>
+      sel.includes('data-position') ? [hsBad, surfHs] : [hsBad, surfHs];
+    let qsCalled = false;
+    elHs.querySelector = () => {
+      qsCalled = true;
+      return posterSlot;
+    };
+
+    updateHotspotsForElement(elHs, view);
+    assert(badAttrCalls.length === 0, 'invalid data-visibility-attribute is ignored without calling setAttribute');
+    assert(elHs.queryHotspot('poster') === null && !qsCalled, 'queryHotspot ignores non-hotspot slot "poster" without querySelector');
+    assert(elHs.queryHotspot('hotspot-safe\nfoo') === null && !qsCalled, 'queryHotspot rejects newline slot safely');
+    assert(surfHs.hasAttribute('data-visible'), 'surface hotspot is visible before src swap');
+
+    // Simulate src swap to empty model -> unresolved data-surface MUST hide hotspot instead of leaving stale data-visible
+    anyV.meshObjects = [];
+    updateHotspotsForElement(elHs, view);
+    assert(!surfHs.hasAttribute('data-visible') && surfHs.hasAttribute('data-occluded'), 'unresolved data-surface after src swap removes data-visible and sets data-occluded');
+    assert(surfWrap.classList.contains('hide'), 'unresolved data-surface hides Shadow DOM wrapper');
+
+    // syncModelTransform immediately calls updateHotspots()
+    let updatedHotspotsOnTransform = 0;
+    elHs.updateHotspots = () => {
+      updatedHotspotsOnTransform++;
+    };
+    elHs.syncModelTransform();
+    assert(updatedHotspotsOnTransform === 1, 'syncModelTransform refreshes hotspots immediately');
+
+    view.dispose();
+  }
+
+  // 7. Animation blending edge cases (P1 #7 & #8)
+  {
+    const {view} = makeTestView();
+    const rig = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    rig.name = 'Rig';
+    attachMeshes(view, [rig]);
+    const makeClip = (name: string, dur: number) =>
+      new THREE.AnimationClip(name, dur, [
+        new THREE.VectorKeyframeTrack('Rig.position', [0, dur], [0, 0, 0, 1, 0, 0]),
+      ]);
+    const clips = [makeClip('Walk', 1.0), makeClip('Punch', 0.4), makeClip('Wave', 1.0)];
+    const anyV = view as any;
+    anyV.threeClips = clips;
+    anyV.initMixer(anyV.modelRoot);
+
+    // Unset animation-name playing threeClips[0] ('Walk') cannot be appended
+    view.playAnimation();
+    assert(view.appendAnimation('Walk') === false, 'cannot append active primary clip even when animation-name is unset');
+    view.pauseAnimation();
+    anyV.activeAction.stop();
+
+    // Finite appended clip with NO primary running -> pauses cleanly when finished (no 60fps idle spin)
+    assert(view.appendAnimation('Punch', {repetitions: 1, fade: 'not-a-number', warp: 'bad', clampWhenFinished: true}) === true, 'invalid fade/warp on appendAnimation default to 0 and play cleanly');
+    const punchAct = anyV.mixer.existingAction(clips[1]);
+    assert(near(punchAct.weight, 1) && punchAct.clampWhenFinished === true, 'invalid fade leaves weight=1 and clampWhenFinished=true');
+    for (let i = 0; i < 6; i++) view.stepFrame(0.1);
+    assert(view.getAppendedAnimations().length === 0, 'finite Punch completes and clears appendedAnimations');
+    assert(view.isAnimationPaused() === true, 'playingAnimation returns to false (paused=true) once last appended clip finishes with no primary');
+
+    // Warp + relativeWarp + stop
+    assert(view.appendAnimation('Wave', {timeScale: 2, warp: 0.4, relativeWarp: false, time: 0.2}) === true, 'appendAnimation with warp & relativeWarp=false succeeds');
+    const waveAct = anyV.mixer.existingAction(clips[2]);
+    view.stepFrame(0.1);
+    assert(waveAct.getEffectiveTimeScale() > 0 && waveAct.getEffectiveTimeScale() < 2, 'warp smoothly ramps timeScale from 0');
+    assert(view.appendAnimation('Wave', {stop: true, weight: 0.5, timeScale: 1}) === true, 're-append with stop resets and cancels warp');
+    assert(near(waveAct.time, 0) && near(waveAct.timeScale, 1), 'stop=true resets time and stopWarping applies new timeScale');
+
+    // Mid-fadeOut re-append calls stopFading() so weight is not clobbered on next frame
+    assert(view.detachAnimation('Wave', {fade: 0.5}) === true, 'detachAnimation starts fadeOut');
+    assert(view.isAnimationPaused() === false, 'stays unpaused while fadeOut is active');
+    view.stepFrame(0.1);
+    assert(view.appendAnimation('Wave', {weight: 0.9}) === true, 're-appending Wave mid-fadeOut succeeds');
+    view.stepFrame(0.1);
+    view.stepFrame(0.1);
+    assert(near(waveAct.getEffectiveWeight(), 0.9, 0.02) && waveAct.enabled === true, 'mid-fadeOut re-append cancels fadeOut so weight stays 0.9');
+
+    // Switching animation-name to an appended clip removes it from appendedAnimations
+    view.setAnimationName('Wave');
+    assert(!view.getAppendedAnimations().includes('Wave'), 'switching primary animation-name strips clip from appendedAnimations');
+
+    // Detach with fade completes and stops RAF spin when no primary is running
+    view.setAnimationName('Walk');
+    anyV.activeAction.stop();
+    view.appendAnimation('Wave', {weight: 1});
+    view.detachAnimation('Wave', {fade: 0.2});
+    assert(view.isAnimationPaused() === false, 'unpaused during detach fadeOut');
+    for (let i = 0; i < 5; i++) view.stepFrame(0.1);
+    assert(view.isAnimationPaused() === true, 'pauses cleanly once detach fadeOut completes with no primary running');
+
+    // Invalid fade on detachAnimation defaults to 1.5s fadeOut (matching upstream)
+    view.appendAnimation('Wave', {weight: 1});
+    view.detachAnimation('Wave', {fade: 'invalid'});
+    assert(view.isAnimationPaused() === false, 'invalid fade on detachAnimation defaults to fadeOut (1.5s)');
 
     view.dispose();
   }

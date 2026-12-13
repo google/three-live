@@ -677,6 +677,22 @@ export interface ThreeLiveElement {
   scale: string;
   /** `<model-viewer>` grounded skybox height (default `"0"`, off). */
   skyboxHeight: string;
+  arModes: string;
+  disableZoom: boolean;
+  disablePan: boolean;
+  disableTap: boolean;
+  withCredentials: boolean;
+  generateSchema: boolean;
+  orbitSensitivity: number;
+  zoomSensitivity: number;
+  panSensitivity: number;
+  interactionPromptThreshold: number;
+  interpolationDecay: number;
+  exposureMin: number;
+  exposureMax: number;
+  exposureSpeed: number;
+  bloomThreshold: number;
+  bloomRadius: number;
   /** Optional `three-live-lighting` (`lightingPlugin`) ambient occlusion properties. */
   ambientOcclusion?: AmbientOcclusionMode;
   ambientOcclusionIntensity?: number;
@@ -1152,6 +1168,7 @@ export class ThreeLiveElement extends BaseElement {
   private progressBarEl: HTMLDivElement | null = null;
   private progressFillEl: HTMLDivElement | null = null;
   private hotspotSlots = new Map<string, HTMLElement>();
+  private hasSurfaceHotspots = false;
   private posterEl: HTMLImageElement | null = null;
   private lastEmittedVisibility = false;
   private deferredLazyLoad = false;
@@ -2097,38 +2114,6 @@ export class ThreeLiveElement extends BaseElement {
     );
   }
 
-  /** Preferred AR launch modes space-separated (`<model-viewer>` parity). */
-  get arModes(): string {
-    return this.getAttr('ar-modes') || 'webxr scene-viewer quick-look';
-  }
-  set arModes(val: string | null) {
-    this.setAttr('ar-modes', val);
-  }
-
-  /** Disables mouse-wheel and pinch-to-zoom camera distance changes. */
-  get disableZoom(): boolean {
-    return this.getBoolAttr('disable-zoom');
-  }
-  set disableZoom(val: boolean) {
-    this.setBoolAttr('disable-zoom', val);
-  }
-
-  /** Disables camera panning (`<model-viewer>` parity). */
-  get disablePan(): boolean {
-    return this.getBoolAttr('disable-pan');
-  }
-  set disablePan(val: boolean) {
-    this.setBoolAttr('disable-pan', val);
-  }
-
-  /** Disables tap-to-pick / recenter gestures (`<model-viewer>` parity). */
-  get disableTap(): boolean {
-    return this.getBoolAttr('disable-tap');
-  }
-  set disableTap(val: boolean) {
-    this.setBoolAttr('disable-tap', val);
-  }
-
   /** Loading policy (`'auto' | 'lazy' | 'eager'`, `<model-viewer>` parity). */
   get loading(): 'auto' | 'lazy' | 'eager' {
     const raw = this.getAttr('loading')?.trim().toLowerCase();
@@ -2136,33 +2121,6 @@ export class ThreeLiveElement extends BaseElement {
   }
   set loading(val: 'auto' | 'lazy' | 'eager' | null) {
     this.setAttr('loading', val);
-  }
-
-  /** Pointer orbit sensitivity multiplier (default `1`). */
-  get orbitSensitivity(): number {
-    return this.getFloatAttr('orbit-sensitivity', 1);
-  }
-  set orbitSensitivity(val: number) {
-    this.setAttr('orbit-sensitivity', val);
-  }
-
-  /** Wheel / pinch zoom speed multiplier (default `1`). */
-  get zoomSensitivity(): number {
-    return this.getFloatAttr('zoom-sensitivity', 1);
-  }
-  set zoomSensitivity(val: number) {
-    this.setAttr('zoom-sensitivity', val);
-  }
-
-  /**
-   * Pan speed multiplier (default `1`). Kept for `<model-viewer>` parity;
-   * the viewer has no pan gesture yet.
-   */
-  get panSensitivity(): number {
-    return this.getFloatAttr('pan-sensitivity', 1);
-  }
-  set panSensitivity(val: number) {
-    this.setAttr('pan-sensitivity', val);
   }
 
   private _inputSensitivity = 1;
@@ -2176,22 +2134,6 @@ export class ThreeLiveElement extends BaseElement {
     this.viewer?.setInputSensitivity?.(this._inputSensitivity);
   }
 
-  /** Sends credentials (cookies, auth) with model requests (`with-credentials`). */
-  get withCredentials(): boolean {
-    return this.getBoolAttr('with-credentials');
-  }
-  set withCredentials(val: boolean) {
-    this.setBoolAttr('with-credentials', val);
-  }
-
-  /** Idle time in ms before the interaction prompt appears (default `3000`). */
-  get interactionPromptThreshold(): number {
-    return this.getFloatAttr('interaction-prompt-threshold', 3000);
-  }
-  set interactionPromptThreshold(val: number) {
-    this.setAttr('interaction-prompt-threshold', val);
-  }
-
   /** Animation crossfade time in ms when `animation-name` changes (default `300`). */
   get animationCrossfadeDuration(): number {
     const v = this.getFloatAttr('animation-crossfade-duration', 300);
@@ -2199,14 +2141,6 @@ export class ThreeLiveElement extends BaseElement {
   }
   set animationCrossfadeDuration(val: number) {
     this.setAttr('animation-crossfade-duration', val);
-  }
-
-  /** Adds Schema.org `3DModel` JSON-LD for `src` to `<head>` (`generate-schema`). */
-  get generateSchema(): boolean {
-    return this.getBoolAttr('generate-schema');
-  }
-  set generateSchema(val: boolean) {
-    this.setBoolAttr('generate-schema', val);
   }
 
   private _a11y?: Record<string, string> | null;
@@ -2234,14 +2168,6 @@ export class ThreeLiveElement extends BaseElement {
       this._a11y = sanitizeA11y(val);
     }
     this.syncAccessibility();
-  }
-
-  /** Camera orbit damping decay constant in ms (default `100`). */
-  get interpolationDecay(): number {
-    return this.getFloatAttr('interpolation-decay', 100);
-  }
-  set interpolationDecay(val: number) {
-    this.setAttr('interpolation-decay', val);
   }
 
   /** `<model-viewer>` interaction prompt mode (`'auto' | 'none'`, default `'auto'`). */
@@ -2393,36 +2319,6 @@ export class ThreeLiveElement extends BaseElement {
     this.setAttr('tone-mapping', val);
   }
 
-  get exposureMin(): number {
-    return parseNumericAttr(
-      this.getAttr('exposure-min'),
-      ADAPTIVE_EXPOSURE_DEFAULT_MIN,
-    );
-  }
-  set exposureMin(val: number) {
-    this.setAttr('exposure-min', val);
-  }
-
-  get exposureMax(): number {
-    return parseNumericAttr(
-      this.getAttr('exposure-max'),
-      ADAPTIVE_EXPOSURE_DEFAULT_MAX,
-    );
-  }
-  set exposureMax(val: number) {
-    this.setAttr('exposure-max', val);
-  }
-
-  get exposureSpeed(): number {
-    return parseNumericAttr(
-      this.getAttr('exposure-speed'),
-      ADAPTIVE_EXPOSURE_DEFAULT_SPEED,
-    );
-  }
-  set exposureSpeed(val: number) {
-    this.setAttr('exposure-speed', val);
-  }
-
   get timeOfDay(): string {
     return this.getAttr('time-of-day')?.trim() || 'off';
   }
@@ -2446,26 +2342,6 @@ export class ThreeLiveElement extends BaseElement {
   }
   set daylightLamps(val: DaylightLampsMode) {
     this.setAttr('daylight-lamps', val);
-  }
-
-  get bloomThreshold(): number {
-    return parseNumericAttr(
-      this.getAttr('bloom-threshold'),
-      HOST_BLOOM_DEFAULT_THRESHOLD,
-    );
-  }
-  set bloomThreshold(val: number) {
-    this.setAttr('bloom-threshold', val);
-  }
-
-  get bloomRadius(): number {
-    return parseNumericAttr(
-      this.getAttr('bloom-radius'),
-      HOST_BLOOM_DEFAULT_RADIUS,
-    );
-  }
-  set bloomRadius(val: number) {
-    this.setAttr('bloom-radius', val);
   }
 
   get availableAnimations(): string[] {
@@ -2655,18 +2531,11 @@ export class ThreeLiveElement extends BaseElement {
     ) => ReturnType<ThreeView['getModelMaterials']>[number] | null;
   } {
     const materials = this.viewer ? this.viewer.getModelMaterials() : [];
+    const tag = (o: unknown, C: {prototype: object}) =>
+      o && typeof o === 'object' && !(o instanceof C) && Object.setPrototypeOf(o, C.prototype);
     for (const m of materials) {
-      if (!(m instanceof Material)) Object.setPrototypeOf(m, Material.prototype);
-      if (
-        m.pbrMetallicRoughness &&
-        typeof m.pbrMetallicRoughness === 'object' &&
-        !(m.pbrMetallicRoughness instanceof PBRMetallicRoughness)
-      ) {
-        Object.setPrototypeOf(
-          m.pbrMetallicRoughness,
-          PBRMetallicRoughness.prototype,
-        );
-      }
+      tag(m, Material);
+      tag(m.pbrMetallicRoughness, PBRMetallicRoughness);
     }
     return Object.setPrototypeOf(
       {
@@ -3157,7 +3026,7 @@ export class ThreeLiveElement extends BaseElement {
       ? this.viewer.projectPointToScreen?.(pose.position, pose.normal)
       : null;
     if (!pose || !proj || !Number.isFinite(proj.x + proj.y)) return null;
-    const n = pose.normal ?? [0, 1, 0];
+    const n = pose.normal;
     return {
       name,
       position: vec3WithUnits(pose.position[0], pose.position[1], pose.position[2]),
@@ -3717,15 +3586,21 @@ export class ThreeLiveElement extends BaseElement {
       `.${p}-finger{position:absolute;left:0;top:0;opacity:0;pointer-events:none;z-index:2}`;
     root.appendChild(style);
 
-    const stage = document.createElement('div');
-    stage.className = shadowClass('stage');
-    stage.setAttribute('part', 'stage');
+    const div = (cls: string, part?: string) => {
+      const e = document.createElement('div');
+      e.className = shadowClass(cls);
+      if (part) e.setAttribute('part', part);
+      return e;
+    };
+    const mkSlot = (name?: string) => {
+      const s = document.createElement('slot');
+      if (name) s.name = name;
+      return s;
+    };
 
-    const progressBar = document.createElement('div');
-    progressBar.className = shadowClass('progress-bar');
-    progressBar.setAttribute('part', 'default-progress-bar');
-    const progressFill = document.createElement('div');
-    progressFill.className = shadowClass('progress-fill');
+    const stage = div('stage', 'stage');
+    const progressBar = div('progress-bar', 'default-progress-bar');
+    const progressFill = div('progress-fill');
     progressBar.appendChild(progressFill);
     stage.appendChild(progressBar);
     this.progressBarEl = progressBar;
@@ -3733,68 +3608,46 @@ export class ThreeLiveElement extends BaseElement {
 
     // Spatial UI `<div slot="spatial">` cards are rasterized offscreen to 2D
     // textures when `three-live-xr` is loaded and must not visually project over the canvas.
-    const spatialSlot = document.createElement('slot');
-    spatialSlot.name = 'spatial';
+    const spatialSlot = mkSlot('spatial');
     spatialSlot.hidden = true;
     stage.appendChild(spatialSlot);
 
-    const overlay = document.createElement('div');
-    overlay.className = shadowClass('overlay');
-    overlay.setAttribute('part', 'overlay');
-    for (const slotName of [
-      'poster',
-      'progress-bar',
-      'ar-button',
-      'exit-webxr-ar-button',
-      'voice-button',
-      'ar-overlay',
-      'error',
-    ]) {
-      const slot = document.createElement('slot');
-      slot.name = slotName;
-      overlay.appendChild(slot);
+    const overlay = div('overlay', 'overlay');
+    for (const slotName of 'poster progress-bar ar-button exit-webxr-ar-button voice-button ar-overlay error'.split(' ')) {
+      overlay.appendChild(mkSlot(slotName));
     }
-    const defaultSlot = document.createElement('slot');
-    overlay.appendChild(defaultSlot);
+    overlay.appendChild(mkSlot());
     stage.appendChild(overlay);
 
     // `<model-viewer>` interaction prompt (`slot="interaction-prompt"`) and
     // pan reticle (`slot="pan-target"`), both with small default content.
-    const panTarget = document.createElement('div');
-    panTarget.className = shadowClass('pan-target');
-    const panSlot = document.createElement('slot');
-    panSlot.name = 'pan-target';
+    const panTarget = div('pan-target');
+    const panSlot = mkSlot('pan-target');
     panSlot.appendChild(document.createElement('div'));
     panTarget.appendChild(panSlot);
     stage.appendChild(panTarget);
     this.panTargetEl = panTarget;
     // `interact()` finger containers (`slot="finger0"` / `"finger1"`).
     this.fingerEls = [0, 1].map((i) => {
-      const f = document.createElement('div');
-      f.className = shadowClass('finger');
-      const fs = document.createElement('slot');
-      fs.name = `finger${i}`;
+      const f = div('finger');
+      const fs = mkSlot(`finger${i}`);
       fs.setAttribute('aria-hidden', 'true');
       f.appendChild(fs);
       stage.appendChild(f);
       return f;
     });
 
-    const prompt = document.createElement('div');
-    prompt.className = shadowClass('prompt');
-    prompt.setAttribute('part', 'interaction-prompt');
+    const prompt = div('prompt', 'interaction-prompt');
     const anim = document.createElement('div');
-    const promptSlot = document.createElement('slot');
-    promptSlot.name = 'interaction-prompt';
+    const promptSlot = mkSlot('interaction-prompt');
     promptSlot.setAttribute('aria-hidden', 'true');
     if (typeof document.createElementNS === 'function') {
       // Material "touch_app" hand icon (Apache-2.0).
       const ns = 'http://www.w3.org/2000/svg';
       const svg = document.createElementNS(ns, 'svg');
-      svg.setAttribute('width', '36');
-      svg.setAttribute('height', '36');
-      svg.setAttribute('viewBox', '0 0 24 24');
-      svg.setAttribute('fill', '#fff');
+      for (const [k, v] of [['width', '36'], ['height', '36'], ['viewBox', '0 0 24 24'], ['fill', '#fff']]) {
+        svg.setAttribute(k, v);
+      }
       const path = document.createElementNS(ns, 'path');
       path.setAttribute(
         'd',
@@ -3808,9 +3661,7 @@ export class ThreeLiveElement extends BaseElement {
     stage.appendChild(prompt);
     this.promptEl = prompt;
 
-    const uiRoot = document.createElement('div');
-    uiRoot.className = shadowClass('ui-root');
-    uiRoot.setAttribute('part', 'ui-root');
+    const uiRoot = div('ui-root', 'ui-root');
     stage.appendChild(uiRoot);
 
     root.appendChild(stage);
@@ -3820,16 +3671,18 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   private syncHotspotSlots(): void {
-    if (
-      !this.overlayEl ||
-      typeof document === 'undefined' ||
-      typeof this.querySelectorAll !== 'function'
-    ) {
+    const canQuery = typeof this.querySelectorAll === 'function';
+    const nodes = canQuery
+      ? Array.from(this.querySelectorAll('[slot^="hotspot"]') as Iterable<Element>)
+      : [];
+    this.hasSurfaceHotspots =
+      nodes.some((el) => Boolean(el.getAttribute?.('data-surface'))) ||
+      Boolean(typeof this.querySelector === 'function' && this.querySelector('[data-surface]'));
+    if (!this.overlayEl || typeof document === 'undefined' || !canQuery) {
       return;
     }
     const desired = new Set<string>();
-    const nodes = this.querySelectorAll('[slot^="hotspot"]');
-    for (const el of Array.from(nodes as Iterable<Element>)) {
+    for (const el of nodes) {
       const name = el.getAttribute?.('slot');
       if (name) desired.add(name);
     }
@@ -4426,11 +4279,7 @@ export class ThreeLiveElement extends BaseElement {
         if (st) st.opacity = active ? '1' : '0';
       },
       onAnimationFrame: () => {
-        if (
-          this.hotspotSlots.size > 0 ||
-          (typeof this.querySelector === 'function' &&
-            this.querySelector('[data-surface]'))
-        ) {
+        if (this.hasSurfaceHotspots) {
           this.updateHotspots();
         }
       },
@@ -4937,6 +4786,7 @@ export class ThreeLiveElement extends BaseElement {
   private syncModelTransform(): void {
     const t = this.modelTransform() ?? {o: [0, 0, 0], s: [1, 1, 1]};
     this.viewer?.setModelTransform?.(t.o, t.s);
+    this.updateHotspots();
   }
 
   /** `skybox-height` in meters (`0` disables the grounded skybox). */
@@ -5279,7 +5129,7 @@ export class ThreeLiveElement extends BaseElement {
       },
     );
   }
-  for (const p of 'cameraControls autoRotate outlineSelected autoplay'.split(
+  for (const p of 'cameraControls autoRotate outlineSelected autoplay disableZoom disablePan disableTap withCredentials generateSchema'.split(
     ' ',
   )) {
     const a = kebab(p);
@@ -5300,6 +5150,11 @@ export class ThreeLiveElement extends BaseElement {
     ['shadowIntensity', 0],
     ['shadowSoftness', 0.5],
     ['bloom', 0],
+    ['orbitSensitivity', 1],
+    ['zoomSensitivity', 1],
+    ['panSensitivity', 1],
+    ['interactionPromptThreshold', 3000],
+    ['interpolationDecay', 100],
   ] as const) {
     const a = kebab(p);
     def(
@@ -5313,9 +5168,28 @@ export class ThreeLiveElement extends BaseElement {
     );
   }
   for (const [p, fb] of [
+    ['exposureMin', ADAPTIVE_EXPOSURE_DEFAULT_MIN],
+    ['exposureMax', ADAPTIVE_EXPOSURE_DEFAULT_MAX],
+    ['exposureSpeed', ADAPTIVE_EXPOSURE_DEFAULT_SPEED],
+    ['bloomThreshold', HOST_BLOOM_DEFAULT_THRESHOLD],
+    ['bloomRadius', HOST_BLOOM_DEFAULT_RADIUS],
+  ] as const) {
+    const a = kebab(p);
+    def(
+      p,
+      function (this: AttrTarget) {
+        return parseNumericAttr(this.getAttr(a), fb);
+      },
+      function (this: AttrTarget, v: unknown) {
+        this.setAttr(a, v);
+      },
+    );
+  }
+  for (const [p, fb] of [
     ['rotationPerSecond', 'auto'],
     ['arScale', 'auto'],
     ['arPlacement', 'floor'],
+    ['arModes', 'webxr scene-viewer quick-look'],
     ['outlineColor', '#38bdf8'],
     ['orientation', '0 0 0'],
     ['scale', '1 1 1'],

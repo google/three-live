@@ -844,17 +844,36 @@ final class NativeEventsTests: XCTestCase {
     let punchLayer = blend.layers.first { $0.name == "Punch" }!
     XCTAssertEqual(punchLayer.effectiveWeight, 0.375, accuracy: 1e-6)
 
-    // Finite repetition completes and drops out of appendedAnimations.
+    // Finite repetition completes, drops out of appendedAnimations, and stays clamped at final frame.
     let finished = blend.step(dt: 0.8)
     XCTAssertEqual(finished, ["Punch"])
     XCTAssertEqual(blend.appendedAnimations, ["Wave"])
+    let clampedPunch = blend.layers.first { $0.name == "Punch" }!
+    XCTAssertTrue(clampedPunch.clamped)
+    XCTAssertEqual(XRAnimationBlendController.sampleTime(for: clampedPunch), 1.0, accuracy: 1e-6)
+    XCTAssertTrue(blend.detachAnimation("Punch", options: XRDetachAnimationOptions(fadeDuration: 0)))
 
-    // Pingpong sampleTime reverses on odd loop index.
-    let waveLayer = blend.layers.first { $0.name == "Wave" }!
-    XCTAssertEqual(XRAnimationBlendController.sampleTime(for: waveLayer), 1.05, accuracy: 1e-6)
-    _ = blend.step(dt: 0.75)  // t = 1.8 -> loop 1, rem 0.3 -> 1.5 - 0.3 = 1.2
-    let waveRev = blend.layers.first { $0.name == "Wave" }!
-    XCTAssertEqual(XRAnimationBlendController.sampleTime(for: waveRev), 1.2, accuracy: 1e-6)
+    // Unclamped finite repetition removes itself from layers upon finishing.
+    XCTAssertTrue(
+      blend.appendAnimation(
+        "Punch",
+        options: XRAppendAnimationOptions(repetitions: 1, clampWhenFinished: false)
+      ))
+    XCTAssertEqual(blend.step(dt: 1.1), ["Punch"])
+    XCTAssertNil(blend.layers.first { $0.name == "Punch" })
+
+    // Re-appending a running layer with finite repetitions plays from current completedLoops.
+    let waveBefore = blend.layers.first { $0.name == "Wave" }!
+    XCTAssertEqual(waveBefore.completedLoops, 1)
+    XCTAssertTrue(
+      blend.appendAnimation(
+        "Wave",
+        options: XRAppendAnimationOptions(repetitions: 1, pingpong: true, timeScale: 2.0, warpDuration: 0.5, relativeWarp: true)
+      ))
+    _ = blend.step(dt: 0.25)
+    let waveWarping = blend.layers.first { $0.name == "Wave" }!
+    XCTAssertEqual(waveWarping.timeScale, 1.5, accuracy: 1e-6)
+    XCTAssertEqual(blend.appendedAnimations, ["Wave"])
 
     // Detach with fade removes from appendedAnimations immediately and fades out.
     XCTAssertTrue(blend.detachAnimation("Wave", options: XRDetachAnimationOptions(fadeDuration: 0.4)))
@@ -924,7 +943,7 @@ final class NativeEventsTests: XCTestCase {
       ))
     XCTAssertFalse(pinned.facingCamera)
 
-    // Material picking via XRLiveRuntimeSession.
+    // Material picking & animation blending via XRLiveRuntimeSession.
     let gltf: [String: Any] = [
       "asset": ["version": "2.0"],
       "nodes": [["name": "Box", "mesh": 0]],
@@ -933,11 +952,18 @@ final class NativeEventsTests: XCTestCase {
         ["pbrMetallicRoughness": ["baseColorFactor": [1.0, 0.0, 0.0, 1.0]]],
         ["pbrMetallicRoughness": ["baseColorFactor": [0.0, 1.0, 0.0, 1.0]]],
       ],
+      "animations": [["name": "Idle"], ["name": "Wave"]],
     ]
     let session = XRLiveRuntimeSession(gltf: gltf)
-    let picked = try XCTUnwrap(XRMaterialPicker.materialFromHit(nodeIndex: 0, primitiveIndex: 0, in: session))
+    let picked = try XCTUnwrap(session.material(forNode: 0, primitiveIndex: 0))
     XCTAssertEqual(picked.materialIndex, 1)
     XCTAssertEqual(picked.material.baseColorFactor.y, 1.0, accuracy: 1e-6)
-    XCTAssertNil(XRMaterialPicker.materialFromHit(nodeIndex: 99, in: session))
+    XCTAssertNil(session.material(forNode: 99))
+    XCTAssertFalse(session.appendAnimation("Idle"))
+    XCTAssertTrue(session.appendAnimation("Wave", options: XRAppendAnimationOptions(weight: 0.5)))
+    XCTAssertEqual(session.appendedAnimations, ["Wave"])
+    session.step(dt: 0.1)
+    XCTAssertTrue(session.detachAnimation("Wave", options: XRDetachAnimationOptions(fadeDuration: 0)))
+    XCTAssertTrue(session.appendedAnimations.isEmpty)
   }
 }

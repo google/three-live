@@ -61,19 +61,20 @@ export function parseSurfaceString(
   };
 }
 
+const VALID_ATTR = /^[a-zA-Z0-9._:-]+$/;
+const setFlag = (el: HTMLElement, k: string, on: boolean) =>
+  on ? el.setAttribute?.(k, '') : el.removeAttribute?.(k);
+
 export function findHotspotElements(
   root: HTMLElement,
   name: string,
 ): HTMLElement[] {
-  if (!name) return [];
-  const out = [...(root.querySelectorAll?.<HTMLElement>('[slot^="hotspot"]') ?? [])].filter(
+  if (!name || !name.startsWith('hotspot') || typeof root.querySelectorAll !== 'function') {
+    return [];
+  }
+  return [...root.querySelectorAll<HTMLElement>('[slot^="hotspot"]')].filter(
     (e) => e?.getAttribute?.('slot') === name,
   );
-  if (!out.length) {
-    const fb = root.querySelector?.<HTMLElement>(`[slot="${name.replace(/["\\]/g, '\\$&')}"]`);
-    if (fb) out.push(fb);
-  }
-  return out;
 }
 
 export function resolveHotspotPose(
@@ -82,7 +83,7 @@ export function resolveHotspotPose(
   viewer: any,
 ): {
   position: [number, number, number];
-  normal?: [number, number, number];
+  normal: [number, number, number];
 } | null {
   const surface = el.getAttribute?.('data-surface');
   if (surface && typeof viewer?.evaluateSurfaceHotspot === 'function') {
@@ -90,8 +91,8 @@ export function resolveHotspotPose(
     if (res) return res;
   }
   const pos = parseHotspotVector(el.getAttribute?.('data-position') ?? null);
-  const normal =
-    parseHotspotVector(el.getAttribute?.('data-normal') ?? null) ?? undefined;
+  const normal: [number, number, number] =
+    parseHotspotVector(el.getAttribute?.('data-normal') ?? null) ?? [0, 1, 0];
   if (pos) return {position: pos, normal};
   if ((el.getAttribute?.('slot') ?? '').startsWith('hotspot') && !surface) {
     return {position: [0, 0, 0], normal};
@@ -140,10 +141,10 @@ export function updateHotspotsForElement(
       projected = pose ? v.projectPointToScreen(pose.position, pose.normal) : null;
       if (isSlot) seenSlots.set(slotName, projected);
     }
-    if (!projected) continue;
 
+    const vis = Boolean(projected?.visible);
     const st = el.style;
-    if (st) {
+    if (projected && st) {
       st.position = 'absolute';
       st.left = '0';
       st.top = '0';
@@ -153,11 +154,11 @@ export function updateHotspotsForElement(
 
     const wrapper = isSlot ? slotWrappers?.get(slotName) : undefined;
     if (hasShadow && wrapper) {
-      wrapper.classList?.toggle?.('hide', !projected.visible);
+      wrapper.classList?.toggle?.('hide', !vis);
     } else if (st) {
       if (!st.transition) st.transition = 'opacity .2s ease';
-      st.opacity = projected.visible ? '1' : '0';
-      st.pointerEvents = projected.visible ? 'auto' : 'none';
+      st.opacity = vis ? '1' : '0';
+      st.pointerEvents = vis ? 'auto' : 'none';
     }
 
     const prevVis =
@@ -167,25 +168,16 @@ export function updateHotspotsForElement(
           ? false
           : null;
 
-    if (projected.visible) {
-      el.setAttribute?.('data-visible', '');
-      el.removeAttribute?.('data-occluded');
-    } else {
-      el.removeAttribute?.('data-visible');
-      el.setAttribute?.('data-occluded', '');
-    }
-
+    setFlag(el, 'data-visible', vis);
+    setFlag(el, 'data-occluded', !vis);
     const visAttr = el.getAttribute('data-visibility-attribute');
-    if (visAttr) {
-      if (projected.visible) el.setAttribute?.(`data-${visAttr}`, '');
-      else el.removeAttribute?.(`data-${visAttr}`);
-    }
+    if (visAttr && VALID_ATTR.test(visAttr)) setFlag(el, `data-${visAttr}`, vis);
 
-    if (prevVis !== projected.visible && typeof CustomEvent !== 'undefined') {
+    if (prevVis !== vis && typeof CustomEvent !== 'undefined') {
       el.dispatchEvent?.(
         new CustomEvent('hotspot-visibility', {
           bubbles: false,
-          detail: {visible: projected.visible},
+          detail: {visible: vis},
         }),
       );
     }

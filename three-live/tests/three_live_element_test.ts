@@ -898,13 +898,14 @@ async function runElementTests() {
   }
 
   // Test updateHotspot({ name, position, normal })
-  const hotspotAttrs = new Map<string, string>();
+  const hotspotAttrs = new Map<string, string>([['slot', 'hotspot-visor']]);
   const mockHotspotEl = {
     setAttribute: (k: string, v: string) => hotspotAttrs.set(k, v),
-    getAttribute: (k: string) => hotspotAttrs.get(k),
+    getAttribute: (k: string) => hotspotAttrs.get(k) ?? null,
+    removeAttribute: (k: string) => hotspotAttrs.delete(k),
   };
-  (instance as any).querySelector = (sel: string) =>
-    sel === '[slot="hotspot-visor"]' ? mockHotspotEl : null;
+  (instance as any).querySelectorAll = (sel: string) =>
+    sel.includes('hotspot') ? [mockHotspotEl] : [];
   instance.updateHotspot({
     name: 'hotspot-visor',
     position: '0.1 1.5 0.3',

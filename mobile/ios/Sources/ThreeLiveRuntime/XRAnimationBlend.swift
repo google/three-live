@@ -80,6 +80,10 @@ public struct XRAppendedAnimationState: Sendable, Equatable {
   public var weight: Double
   public var effectiveWeight: Double
   public var timeScale: Double
+  public var targetTimeScale: Double
+  public var warpStartTimeScale: Double
+  public var warpDuration: Double
+  public var warpElapsed: Double
   public var time: Double
   public var repetitions: Int?
   public var completedLoops: Int
@@ -90,6 +94,7 @@ public struct XRAppendedAnimationState: Sendable, Equatable {
   public var fadeStartWeight: Double
   public var fadingOut: Bool
   public var clampWhenFinished: Bool
+  public var clamped: Bool
 }
 
 /// Cross-platform animation blending controller matching `<model-viewer>` v4.4.0
@@ -111,9 +116,9 @@ public struct XRAnimationBlendController: Sendable, Equatable {
 
   public init() {}
 
-  /// Names of currently active (non-detaching) appended animations.
+  /// Names of currently active (non-detaching, non-clamped) appended animations.
   public var appendedAnimations: [String] {
-    layers.filter { !$0.fadingOut }.map(\.name)
+    layers.filter { !$0.fadingOut && !$0.clamped }.map(\.name)
   }
 
   /// Replaces the available clips for a newly loaded model and clears blended layers.
@@ -122,9 +127,12 @@ public struct XRAnimationBlendController: Sendable, Equatable {
     clear()
   }
 
-  /// Sets the primary `animation-name`.
+  /// Sets the primary `animation-name` and removes any matching blended layer to prevent collision.
   public mutating func setPrimaryAnimation(_ name: String?) {
     primaryAnimationName = name
+    if let n = name {
+      layers.removeAll { $0.name == n }
+    }
   }
 
   /// Clears all appended animation layers (e.g. on `src` change or disposal).
@@ -155,16 +163,29 @@ public struct XRAnimationBlendController: Sendable, Equatable {
 
     if let existingIdx = layers.firstIndex(where: { $0.name == name }) {
       var layer = layers[existingIdx]
-      if options.stop {
+      let prevScale = layer.timeScale
+      if options.stop || layer.clamped {
         layer.time = 0.0
         layer.completedLoops = 0
+        layer.clamped = false
       }
       if let t = clampedTime {
         layer.time = t
       }
       layer.weight = options.weight
-      layer.timeScale = options.timeScale
-      layer.repetitions = options.repetitions
+      layer.targetTimeScale = options.timeScale
+      if options.warpDuration > 0 {
+        layer.warpStartTimeScale = options.relativeWarp ? prevScale : 0.0
+        layer.timeScale = layer.warpStartTimeScale
+        layer.warpDuration = options.warpDuration
+        layer.warpElapsed = 0.0
+      } else {
+        layer.timeScale = options.timeScale
+        layer.warpStartTimeScale = options.timeScale
+        layer.warpDuration = 0.0
+        layer.warpElapsed = 0.0
+      }
+      layer.repetitions = options.repetitions.map { layer.completedLoops + $0 }
       layer.pingpong = options.pingpong
       layer.clampWhenFinished = options.clampWhenFinished
       layer.fadingOut = false
@@ -181,6 +202,7 @@ public struct XRAnimationBlendController: Sendable, Equatable {
       layers[existingIdx] = layer
     } else {
       let initialWeight = options.fadeDuration > 0 ? 0.0 : options.weight
+      let warpStart = options.warpDuration > 0 ? (options.relativeWarp ? 1.0 : 0.0) : options.timeScale
       layers.append(
         XRAppendedAnimationState(
           name: name,
@@ -188,7 +210,11 @@ public struct XRAnimationBlendController: Sendable, Equatable {
           duration: clip.duration,
           weight: options.weight,
           effectiveWeight: initialWeight,
-          timeScale: options.timeScale,
+          timeScale: warpStart,
+          targetTimeScale: options.timeScale,
+          warpStartTimeScale: warpStart,
+          warpDuration: options.warpDuration,
+          warpElapsed: 0.0,
           time: clampedTime ?? 0.0,
           repetitions: options.repetitions,
           completedLoops: 0,
@@ -198,7 +224,8 @@ public struct XRAnimationBlendController: Sendable, Equatable {
           fadeElapsed: 0.0,
           fadeStartWeight: 0.0,
           fadingOut: false,
-          clampWhenFinished: options.clampWhenFinished
+          clampWhenFinished: options.clampWhenFinished,
+          clamped: false
         )
       )
     }
@@ -237,8 +264,16 @@ public struct XRAnimationBlendController: Sendable, Equatable {
     kept.reserveCapacity(layers.count)
 
     for var layer in layers {
-      let scaledDt = dt * layer.timeScale
-      layer.time += scaledDt
+      if layer.warpDuration > 0 && layer.warpElapsed < layer.warpDuration {
+        layer.warpElapsed += dt
+        let wp = min(1.0, layer.warpElapsed / layer.warpDuration)
+        layer.timeScale =
+          layer.warpStartTimeScale + (layer.targetTimeScale - layer.warpStartTimeScale) * wp
+      }
+
+      if !layer.clamped {
+        layer.time += dt * layer.timeScale
+      }
 
       if layer.fadingOut {
         layer.fadeElapsed += dt
@@ -256,16 +291,20 @@ public struct XRAnimationBlendController: Sendable, Equatable {
         layer.effectiveWeight = layer.weight
       }
 
-      if !layer.fadingOut, layer.duration > 1e-6, let maxReps = layer.repetitions {
+      if !layer.fadingOut, !layer.clamped, layer.duration > 1e-6, let maxReps = layer.repetitions {
         let totalDur = layer.duration * Double(maxReps)
         if layer.time >= totalDur {
           layer.completedLoops = maxReps
-          layer.time = layer.clampWhenFinished ? layer.duration : 0.0
           finishedNames.append(layer.name)
+          if layer.clampWhenFinished {
+            layer.time = layer.duration
+            layer.clamped = true
+            kept.append(layer)
+          }
           continue
         }
         layer.completedLoops = Int(floor(layer.time / layer.duration))
-      } else if layer.duration > 1e-6 {
+      } else if !layer.clamped, layer.duration > 1e-6 {
         layer.completedLoops = Int(floor(layer.time / layer.duration))
       }
 
@@ -276,9 +315,12 @@ public struct XRAnimationBlendController: Sendable, Equatable {
     return finishedNames
   }
 
-  /// Returns the normalized playback timestamp in `[0, duration]` for a layer (accounting for pingpong).
+  /// Returns the normalized playback timestamp in `[0, duration]` for a layer (accounting for pingpong & clamping).
   public static func sampleTime(for layer: XRAppendedAnimationState) -> Double {
     guard layer.duration > 1e-6 else { return 0.0 }
+    if layer.clamped {
+      return (layer.pingpong && (layer.completedLoops & 1) == 0) ? 0.0 : layer.duration
+    }
     let loopIdx = Int(floor(layer.time / layer.duration))
     let rem = layer.time.truncatingRemainder(dividingBy: layer.duration)
     if layer.pingpong && (loopIdx & 1) == 1 {

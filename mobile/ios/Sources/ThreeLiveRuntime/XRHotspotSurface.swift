@@ -69,11 +69,12 @@ public struct XRHotspotSurface: Sendable, Equatable {
 
   /// Serializes to the exact `<model-viewer>` `surfaceFromPoint` format.
   public func serialize() -> String {
-    let base = String(
-      format: "%d %d %d %d %d %.3f %.3f %.3f",
+    let weights = String(
+      format: "%.3f %.3f %.3f",
       locale: Locale(identifier: "en_US_POSIX"),
-      meshIndex, primitiveIndex, tri.x, tri.y, tri.z, bary.x, bary.y, bary.z
+      bary.x, bary.y, bary.z
     )
+    let base = "\(meshIndex) \(primitiveIndex) \(tri.x) \(tri.y) \(tri.z) \(weights)"
     return modelIndex == 0 ? base : "\(modelIndex) \(base)"
   }
 

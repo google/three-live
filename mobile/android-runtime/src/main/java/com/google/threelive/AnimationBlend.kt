@@ -35,6 +35,7 @@ data class AppendAnimationOptions(
   val clampedWeight: Double = if (weight.isFinite()) weight.coerceIn(0.0, 1.0) else 1.0
   val clampedTimeScale: Double = if (timeScale.isFinite()) maxOf(0.0, timeScale) else 1.0
   val clampedFadeSec: Double = if (fadeDurationSec.isFinite()) maxOf(0.0, fadeDurationSec) else 0.0
+  val clampedWarpSec: Double = if (warpDurationSec.isFinite()) maxOf(0.0, warpDurationSec) else 0.0
   val clampedStartTimeSec: Double? =
     startTimeSec?.takeIf { it.isFinite() }?.let { maxOf(0.0, it) }
 }
@@ -60,6 +61,10 @@ data class AppendedAnimationLayer(
   var weight: Double,
   var effectiveWeight: Double,
   var timeScale: Double,
+  var targetTimeScale: Double,
+  var warpStartTimeScale: Double,
+  var warpDurationSec: Double,
+  var warpElapsedSec: Double,
   var timeSec: Double,
   var repetitions: Int?,
   var completedLoops: Int,
@@ -70,6 +75,7 @@ data class AppendedAnimationLayer(
   var fadeStartWeight: Double,
   var fadingOut: Boolean,
   var clampWhenFinished: Boolean,
+  var clamped: Boolean,
 )
 
 /**
@@ -86,13 +92,13 @@ class AnimationBlendController {
   var isPaused: Boolean = true
     private set
 
-  /** Snapshot of all live layers (including layers currently fading out). */
+  /** Snapshot of all live layers (including layers currently fading out or clamped). */
   val layers: List<AppendedAnimationLayer>
     get() = mutableLayers.toList()
 
-  /** Names of currently active (non-detaching) appended animations. */
+  /** Names of currently active (non-detaching, non-clamped) appended animations. */
   val appendedAnimations: List<String>
-    get() = mutableLayers.filter { !it.fadingOut }.map { it.name }
+    get() = mutableLayers.filter { !it.fadingOut && !it.clamped }.map { it.name }
 
   /** Replaces available clips for a newly loaded model and clears blended layers. */
   fun setAvailableClips(newClips: List<AnimationClipDescriptor>) {
@@ -101,9 +107,12 @@ class AnimationBlendController {
     clear()
   }
 
-  /** Sets the primary `animation-name`. */
+  /** Sets the primary `animation-name` and removes any matching blended layer to prevent collision. */
   fun setPrimaryAnimation(name: String?) {
     primaryAnimationName = name
+    if (name != null) {
+      mutableLayers.removeAll { it.name == name }
+    }
   }
 
   /** Clears all appended animation layers (e.g. on `src` change or disposal). */
@@ -131,14 +140,27 @@ class AnimationBlendController {
 
     val existing = mutableLayers.firstOrNull { it.name == name }
     if (existing != null) {
-      if (options.stop) {
+      val prevScale = existing.timeScale
+      if (options.stop || existing.clamped) {
         existing.timeSec = 0.0
         existing.completedLoops = 0
+        existing.clamped = false
       }
       if (startT != null) existing.timeSec = startT
       existing.weight = options.clampedWeight
-      existing.timeScale = options.clampedTimeScale
-      existing.repetitions = options.clampedRepetitions
+      existing.targetTimeScale = options.clampedTimeScale
+      if (options.clampedWarpSec > 0.0) {
+        existing.warpStartTimeScale = if (options.relativeWarp) prevScale else 0.0
+        existing.timeScale = existing.warpStartTimeScale
+        existing.warpDurationSec = options.clampedWarpSec
+        existing.warpElapsedSec = 0.0
+      } else {
+        existing.timeScale = options.clampedTimeScale
+        existing.warpStartTimeScale = options.clampedTimeScale
+        existing.warpDurationSec = 0.0
+        existing.warpElapsedSec = 0.0
+      }
+      existing.repetitions = options.clampedRepetitions?.let { existing.completedLoops + it }
       existing.pingpong = options.pingpong
       existing.clampWhenFinished = options.clampWhenFinished
       existing.fadingOut = false
@@ -154,6 +176,9 @@ class AnimationBlendController {
       }
     } else {
       val initW = if (options.clampedFadeSec > 0.0) 0.0 else options.clampedWeight
+      val warpStart =
+        if (options.clampedWarpSec > 0.0) (if (options.relativeWarp) 1.0 else 0.0)
+        else options.clampedTimeScale
       mutableLayers.add(
         AppendedAnimationLayer(
           name = name,
@@ -161,7 +186,11 @@ class AnimationBlendController {
           durationSec = dur,
           weight = options.clampedWeight,
           effectiveWeight = initW,
-          timeScale = options.clampedTimeScale,
+          timeScale = warpStart,
+          targetTimeScale = options.clampedTimeScale,
+          warpStartTimeScale = warpStart,
+          warpDurationSec = options.clampedWarpSec,
+          warpElapsedSec = 0.0,
           timeSec = startT ?: 0.0,
           repetitions = options.clampedRepetitions,
           completedLoops = 0,
@@ -172,6 +201,7 @@ class AnimationBlendController {
           fadeStartWeight = 0.0,
           fadingOut = false,
           clampWhenFinished = options.clampWhenFinished,
+          clamped = false,
         )
       )
     }
@@ -213,7 +243,16 @@ class AnimationBlendController {
     val it = mutableLayers.iterator()
     while (it.hasNext()) {
       val layer = it.next()
-      layer.timeSec += dtSec * layer.timeScale
+      if (layer.warpDurationSec > 0.0 && layer.warpElapsedSec < layer.warpDurationSec) {
+        layer.warpElapsedSec += dtSec
+        val wp = (layer.warpElapsedSec / layer.warpDurationSec).coerceIn(0.0, 1.0)
+        layer.timeScale =
+          layer.warpStartTimeScale + (layer.targetTimeScale - layer.warpStartTimeScale) * wp
+      }
+
+      if (!layer.clamped) {
+        layer.timeSec += dtSec * layer.timeScale
+      }
 
       if (layer.fadingOut) {
         layer.fadeElapsedSec += dtSec
@@ -237,17 +276,21 @@ class AnimationBlendController {
       }
 
       val maxReps = layer.repetitions
-      if (!layer.fadingOut && layer.durationSec > 1e-6 && maxReps != null) {
+      if (!layer.fadingOut && !layer.clamped && layer.durationSec > 1e-6 && maxReps != null) {
         val totalDur = layer.durationSec * maxReps
         if (layer.timeSec >= totalDur) {
           layer.completedLoops = maxReps
-          layer.timeSec = if (layer.clampWhenFinished) layer.durationSec else 0.0
           finished.add(layer.name)
-          it.remove()
+          if (layer.clampWhenFinished) {
+            layer.timeSec = layer.durationSec
+            layer.clamped = true
+          } else {
+            it.remove()
+          }
           continue
         }
         layer.completedLoops = floor(layer.timeSec / layer.durationSec).toInt()
-      } else if (layer.durationSec > 1e-6) {
+      } else if (!layer.clamped && layer.durationSec > 1e-6) {
         layer.completedLoops = floor(layer.timeSec / layer.durationSec).toInt()
       }
     }
@@ -255,10 +298,13 @@ class AnimationBlendController {
   }
 
   companion object {
-    /** Returns the normalized playback timestamp in `[0, duration]` (accounting for pingpong). */
+    /** Returns the normalized playback timestamp in `[0, duration]` (accounting for pingpong & clamping). */
     @JvmStatic
     fun sampleTimeSec(layer: AppendedAnimationLayer): Double {
       if (layer.durationSec <= 1e-6) return 0.0
+      if (layer.clamped) {
+        return if (layer.pingpong && (layer.completedLoops and 1) == 0) 0.0 else layer.durationSec
+      }
       val loopIdx = floor(layer.timeSec / layer.durationSec).toInt()
       val rem = layer.timeSec % layer.durationSec
       return if (layer.pingpong && (loopIdx and 1) == 1) layer.durationSec - rem else rem
