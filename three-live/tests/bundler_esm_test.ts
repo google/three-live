@@ -253,9 +253,9 @@ async function main(): Promise<void> {
       'three-live/package.json sideEffects covers dist/*.mjs',
     );
     assert(
-      tlPkg.peerDependencies?.three === '>=0.160.0' &&
+      tlPkg.peerDependencies?.three === '>=0.162.0' &&
         tlPkg.peerDependenciesMeta?.three?.optional === true,
-      'three-live/package.json declares optional peerDependency on three >=0.160.0',
+      'three-live/package.json declares optional peerDependency on three >=0.162.0',
     );
 
     const dts = fs.readFileSync(rootDts, 'utf8');
