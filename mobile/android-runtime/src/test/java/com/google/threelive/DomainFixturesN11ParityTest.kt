@@ -139,36 +139,6 @@ class DomainFixturesN11ParityTest {
   }
 
   @Test
-  fun e1PcbEnclosureFixtureLoadsTscircuitPlaceholderAndPins() {
-    val session =
-      verifyFixture(
-        "n11_e1_pcb_enclosure.gltf.json",
-        listOf(
-          "E1_EnclosureBase", "E1_EnclosureLid", "E1_Standoff_0", "E1_TscircuitBoard",
-          "E1_Board_Substrate", "E1_Header_J1", "E1_Layer_B.Cu_GND",
-        ),
-      )
-    @Suppress("UNCHECKED_CAST")
-    val asset = session.nodeExtras(session.nodeIndexOf("E1_TscircuitBoard"))?.get("asset") as? Map<String, Any?>
-    assertEquals("tscircuit-mcu-board", asset?.get("id"))
-    assertEquals(8, (session.nodeExtras(session.nodeIndexOf("E1_Header_J1"))?.get("pins") as? List<*>)?.size)
-  }
-
-  @Test
-  fun e2BreadboardCircuitFixtureLoadsIcMetadata() {
-    val session =
-      verifyFixture(
-        "n11_e2_breadboard_circuit.gltf.json",
-        listOf(
-          "E2_Breadboard", "E2_TimerIC_U1", "E2_Resistor_R1", "E2_LED_D1", "E2_Jumper_VCC",
-          "E2_Jumper_GND", "E2_Jumper_RESET",
-        ),
-      )
-    assertEquals("NE555", session.nodeExtras(session.nodeIndexOf("E2_TimerIC_U1"))?.get("part"))
-    assertTrue("E2 should parse baked assembly drop-in duration", session.animationDuration > 0.0)
-  }
-
-  @Test
   fun n2BathroomDressingFixtureBookmarksAndToiletLid() {
     val session =
       verifyFixture(

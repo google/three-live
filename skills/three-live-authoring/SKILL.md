@@ -26,7 +26,7 @@ description: >-
         vessels, `THREE.PatternInstancer` arrays, `THREE.CSG` Booleans, 3D
         `TextGeometry`, optional a la carte domain kits `THREE.Mechanical`,
         `THREE.Architecture`, `THREE.Industrial`, `THREE.Science`, and
-        `THREE.Electronics` via `three-live-kits.min.js` or
+        `THREE.Interior` via `three-live-kits.min.js` or
         `three-live-kit-<domain>.min.js`, and `THREE.InstancedMesh` GPU
         instancing) with orbit controls and 1-tap mobile AR handoff (`ar`)
     -   PBR Next materials (clearcoat, transmission, dispersion, iridescence,

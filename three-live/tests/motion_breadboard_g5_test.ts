@@ -13,7 +13,6 @@
 import {
   electronicsKitPlugin,
   framesPlugin,
-  installElectronicsKit,
   installMechanicalKit,
   mechanicalKitPlugin,
 } from '../src/kits';
@@ -24,7 +23,6 @@ import {parseGLB} from '../src/glb-utils';
 
 registerPlugin(framesPlugin);
 registerPlugin(mechanicalKitPlugin);
-registerPlugin(electronicsKitPlugin);
 
 let passed = 0;
 let failed = 0;
@@ -102,7 +100,6 @@ console.log('=== Running motion_breadboard_g5_test.ts (Phase G5) ===');
 // 1. Self-containment via Function.prototype.toString()
 for (const [label, installer, nsKey] of [
   ['installMechanicalKit', installMechanicalKit, 'Mechanical'],
-  ['installElectronicsKit', installElectronicsKit, 'Electronics'],
 ] as const) {
   const fn = new Function(`return (${installer.toString()});`)();
   const isoReg: {authorNamespace?: Record<string, unknown>} = {};
@@ -241,171 +238,8 @@ for (const [label, installer, nsKey] of [
   );
 }
 
-// 3. Electronics: axial-resistor, BreadboardGeometry, WireHarnessGeometry
+// 3. Diagnostics check (TL210 on typo)
 {
-  const res = new T.Electronics.DiscreteComponentGeometry({
-    kind: 'axial-resistor',
-    leadPitch: 0.01016,
-    bands: 4,
-    origin: 'board',
-  });
-  auditWatertight(res, 'DiscreteComponentGeometry (axial-resistor 4-band)');
-  assert(res.groups.length === 6, `axial-resistor emits 6 material groups (body+leads+4 bands), got ${res.groups.length}`);
-  assert(
-    Boolean(res.userData.frames?.leadA && res.userData.frames?.leadB && res.userData.frames?.base) &&
-      near(res.userData.frames.leadB.position[0] - res.userData.frames.leadA.position[0], 0.01016, 1e-5),
-    'axial-resistor leadA/leadB frames span exact leadPitch',
-  );
-
-  const bb = new T.Electronics.BreadboardGeometry({columns: 30, rowsPerSide: 5, powerRails: true, origin: 'floor'});
-  auditWatertight(bb, 'BreadboardGeometry (30-col with power rails)');
-  const h0 = bb.hole(15, 1);
-  const h1 = bb.hole(16, -2);
-  assert(
-    near(h0[0], 0, 1e-6) && near(h0[1], 0.0085, 1e-6) && near(h0[2], 0.00254, 1e-6) &&
-      near(h1[0], 0.00254, 1e-6) && near(h1[2], -0.00508, 1e-6),
-    'BreadboardGeometry.hole(col, row) lands on exact 2.54 mm grid',
-  );
-  assert(
-    Boolean(bb.userData.frames?.base && bb.userData.frames?.top && bb.userData.frames?.channel && bb.userData.frames?.northRail && bb.userData.frames?.southRail),
-    'BreadboardGeometry exposes base/top/channel/northRail/southRail frames',
-  );
-
-  const bbNoRails = new T.Electronics.BreadboardGeometry({columns: 12, powerRails: false, origin: 'board'});
-  auditWatertight(bbNoRails, 'BreadboardGeometry (12-col board origin, no rails)');
-  assert(near(bbNoRails.hole(6, 1)[1], 0, 1e-6), 'BreadboardGeometry(origin=board) puts topY at y=0');
-
-  const wire1 = new T.Electronics.WireHarnessGeometry({
-    from: bb.hole(14, -5),
-    to: bb.hole(18, 8),
-    archHeight: 0.01,
-    radius: 0.0005,
-    pinDepth: 0.002,
-  });
-  auditWatertight(wire1, 'WireHarnessGeometry (arched breadboard jumper)');
-  assert(
-    wire1.boundingBox.max.y >= bb.userData.topY + 0.0095 && wire1.boundingBox.min.y < bb.userData.topY - 0.0015,
-    'WireHarnessGeometry arches above archHeight and descends pinDepth into holes',
-  );
-  assert(Boolean(wire1.userData.frames?.start && wire1.userData.frames?.end), 'WireHarnessGeometry exposes start/end frames');
-
-  const multiWire = new T.Electronics.WireHarnessGeometry({
-    wires: [
-      {from: [0, 0, 0], to: [0.02, 0, 0], archHeight: 0.006},
-      {waypoints: [[0, 0, 0.01], [0.01, 0.008, 0.01], [0.02, 0, 0.01]]},
-    ],
-  });
-  auditWatertight(multiWire, 'WireHarnessGeometry (multi-wire bundle + waypoints)');
-  assert(multiWire.userData.wireCount === 2, 'WireHarnessGeometry records wireCount=2');
-
-  // pinDepth: 0 must touch exact from/to endpoints without floating
-  const flushWire = new T.Electronics.WireHarnessGeometry({
-    from: [0, 0.01, 0],
-    to: [0.02, 0.01, 0],
-    archHeight: 0.008,
-    pinDepth: 0,
-    radius: 0.0005,
-  });
-  auditWatertight(flushWire, 'WireHarnessGeometry (pinDepth=0 flush endpoints)');
-  assert(
-    flushWire.boundingBox.min.y <= 0.01 + 1e-4,
-    `WireHarnessGeometry(pinDepth=0) touches endpoint y=0.01 without floating (minY=${flushWire.boundingBox.min.y.toFixed(5)})`,
-  );
-
-  // Vertically stacked endpoints & coincident / 180-deg hairpin waypoints stay watertight
-  auditWatertight(
-    new T.Electronics.WireHarnessGeometry({from: [0, 0, 0], to: [0, 0.015, 0], archHeight: 0.005, pinDepth: 0}),
-    'WireHarnessGeometry (vertically stacked endpoints)',
-  );
-  auditWatertight(
-    new T.Electronics.WireHarnessGeometry({waypoints: [[0, 0, 0], [0, 0, 0]]}),
-    'WireHarnessGeometry (coincident waypoints)',
-  );
-  auditWatertight(
-    new T.Electronics.WireHarnessGeometry({waypoints: [[0, 0, 0], [0.02, 0, 0], [0.02, 0.004, 0], [0, 0.004, 0]]}),
-    'WireHarnessGeometry (U-turn waypoints)',
-  );
-}
-
-// 4. Electronics: ConnectorGeometry & EnclosureGeometry frames
-{
-  for (const kind of ['usb-c', 'usb-a', 'rj45', 'barrel-jack', 'sma', 'hdmi', 'microsd', 'jst-xh', 'terminal-block'] as const) {
-    const c = new T.Electronics.ConnectorGeometry({kind});
-    assert(Boolean(c.userData.frames?.mount && c.userData.frames?.mate), `ConnectorGeometry(${kind}) exposes mount/mate frames`);
-    if (kind === 'jst-xh') {
-      assert(c.userData.frames.mate.normal[1] === 1, 'ConnectorGeometry(jst-xh) mate normal points +Y');
-    } else {
-      assert(c.userData.frames.mate.normal[2] === 1, `ConnectorGeometry(${kind}) mate normal points +Z`);
-    }
-  }
-
-  const enc = new T.Electronics.EnclosureGeometry({
-    part: 'base',
-    width: 0.1,
-    length: 0.08,
-    height: 0.04,
-    panelCutouts: [
-      {face: 'right', x: -0.005, y: 0.018, width: 0.012, height: 0.007},
-      {face: 'front', x: 0.01, y: 0.018, width: 0.012, height: 0.007},
-    ],
-  });
-  const ef = enc.userData.frames;
-  assert(
-    Boolean(ef?.base && ef?.floor && ef?.lidSeat && ef?.cutout0 && ef?.cutout1),
-    'EnclosureGeometry exposes base/floor/lidSeat/cutout0/cutout1 frames',
-  );
-  assert(ef.cutout0.normal[0] === 1 && ef.cutout1.normal[2] === 1, 'EnclosureGeometry cutout frames match input panelCutouts order & outward normals');
-  assert(near(ef.cutout0.position[2], -0.005, 1e-4), 'EnclosureGeometry right-face cutout frame Z matches panel cutout center');
-}
-
-// 5. Adversarial fuzzing (NaN, 0 pitch, extreme counts)
-{
-  auditWatertight(
-    new T.Electronics.DiscreteComponentGeometry({
-      kind: 'axial-resistor',
-      leadPitch: 0,
-      bodyLength: NaN,
-      bands: 99,
-      diameter: -5,
-    }),
-    'Adversarial axial-resistor (0 pitch, NaN length, 99 bands)',
-  );
-  auditWatertight(
-    new T.Electronics.BreadboardGeometry({
-      columns: 9999,
-      rowsPerSide: -10,
-      pitch: 0,
-      thickness: NaN,
-    }),
-    'Adversarial BreadboardGeometry (9999 cols, 0 pitch, NaN thickness)',
-  );
-  auditWatertight(
-    new T.Electronics.WireHarnessGeometry({
-      from: [0, 0, 0],
-      to: [0, 0, 0],
-      archHeight: 0,
-      radius: 0,
-      pinDepth: NaN,
-    }),
-    'Adversarial WireHarnessGeometry (coincident endpoints, 0 radius/arch, NaN pinDepth)',
-  );
-}
-
-// 6. GLB export & diagnostics check (zero warnings on valid usage, TL210 on typo)
-{
-  const scene = new THREE.Scene();
-  const bb = new THREE.Mesh(new T.Electronics.BreadboardGeometry(), mat);
-  const res = new THREE.Mesh(new T.Electronics.DiscreteComponentGeometry({kind: 'axial-resistor'}), mat);
-  const wire = new THREE.Mesh(
-    new T.Electronics.WireHarnessGeometry({from: [0, 0.0085, 0], to: [0.01016, 0.0085, 0]}),
-    mat,
-  );
-  scene.add(bb, res, wire);
-  const glb = parseGLB(sceneToGLB(scene));
-  const cleanDiags = getLastConversionDiagnostics().filter((d) => d.code === 'TL210' || d.code === 'TL211');
-  assert(cleanDiags.length === 0, 'Valid G5 Electronics geometries emit zero TL210/TL211', JSON.stringify(cleanDiags));
-  assert((glb.gltf.meshes?.length ?? 0) === 3, 'G5 Electronics geometries export 3 meshes to GLB');
-
   const badScene = new THREE.Scene();
   const badNode = new THREE.Group();
   T.Mechanical.motion.hinge({node: badNode, axiss: 'y'});

@@ -21,8 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Phase G5 cross-platform verification of `THREE.Mechanical.motion` helpers and
- * `THREE.Electronics` breadboard / axial-resistor / wire-harness primitives on Android.
+ * Phase G5 cross-platform verification of `THREE.Mechanical.motion` helpers on Android.
  */
 class MotionBreadboardG5Test {
 
@@ -35,14 +34,11 @@ class MotionBreadboardG5Test {
   }
 
   @Test
-  fun g5MotionHelpersAndBreadboardPrimitives() {
+  fun g5MotionHelpers() {
     val session = XRLiveRuntimeSession(loadResource("g5_motion_breadboard.gltf.json"))
     session.start()
 
-    for (expected in listOf(
-      "G5_Gear1", "G5_Gear2", "G5_Crank", "G5_Rod", "G5_Slider",
-      "G5_Breadboard", "G5_AxialResistor", "G5_JumperWire",
-    )) {
+    for (expected in listOf("G5_Gear1", "G5_Gear2", "G5_Crank", "G5_Rod", "G5_Slider")) {
       assertTrue("Missing expected G5 node $expected", session.nodeIndexOf(expected) >= 0)
     }
     assertTrue("G5 composed motion should bake animation clip", session.animationCount > 0)

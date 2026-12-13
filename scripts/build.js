@@ -918,7 +918,7 @@ function buildThreeLive() {
   }
 
   // 11d. Domain Kits (a la carte, NOT included in three-live-full):
-  // - three-live-kit-{mechanical,architecture,industrial,science,electronics}
+  // - three-live-kit-{mechanical,architecture,industrial,science,interior}
   // (ESM, CJS, IIFE min)
   // - three-live-kits roll-up bundle (ESM, CJS, IIFE min)
   const kitTargets = [
@@ -935,10 +935,6 @@ function buildThreeLive() {
       'ThreeLiveKitIndustrial'
     ],
     ['src/kit-science.ts', 'three-live-kit-science', 'ThreeLiveKitScience'],
-    [
-      'src/kit-electronics.ts', 'three-live-kit-electronics',
-      'ThreeLiveKitElectronics'
-    ],
     [
       'src/kit-interior.ts', 'three-live-kit-interior',
       'ThreeLiveKitInterior'
@@ -1459,9 +1455,8 @@ function reportSizes() {
     {name: 'three-live-kit-architecture.min.js', budgetKb: '30'},
     {name: 'three-live-kit-industrial.min.js', budgetKb: '18'},
     {name: 'three-live-kit-science.min.js', budgetKb: '38'},
-    {name: 'three-live-kit-electronics.min.js', budgetKb: '18'},
     {name: 'three-live-kit-interior.min.js', budgetKb: '52'},
-    {name: 'three-live-kits.min.js', budgetKb: '175'},
+    {name: 'three-live-kits.min.js', budgetKb: '160'},
     {name: 'three-live-procedural.min.js', budgetKb: '32'},
     {name: 'three-live-animation.min.js', budgetKb: '12'},
     {name: 'three-live-ai.min.js', budgetKb: '35'},

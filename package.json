@@ -149,11 +149,6 @@
       "import": "./three-live/dist/three-live-kit-science.js",
       "require": "./three-live/dist/three-live-kit-science.cjs"
     },
-    "./kits/electronics": {
-      "types": "./three-live/dist/three-live-kit-electronics.d.ts",
-      "import": "./three-live/dist/three-live-kit-electronics.js",
-      "require": "./three-live/dist/three-live-kit-electronics.cjs"
-    },
     "./kits/interior": {
       "types": "./three-live/dist/three-live-kit-interior.d.ts",
       "import": "./three-live/dist/three-live-kit-interior.js",

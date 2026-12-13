@@ -141,34 +141,6 @@ final class DomainFixturesN11ParityTests: XCTestCase {
     XCTAssertEqual(session.nodeExtras(at: isoIdx)?["colormap"] as? String, "viridis")
   }
 
-  func testE1PcbEnclosureFixture() async throws {
-    let session = try await compileAndVerify(
-      "e1_pcb_enclosure.js",
-      expectedNodes: [
-        "E1_EnclosureBase", "E1_EnclosureLid", "E1_Standoff_0", "E1_TscircuitBoard",
-        "E1_Board_Substrate", "E1_Header_J1", "E1_Layer_B.Cu_GND",
-      ]
-    )
-    let boardIdx = try XCTUnwrap(session.nodeIndex(named: "E1_TscircuitBoard"))
-    let asset = session.nodeExtras(at: boardIdx)?["asset"] as? [String: Any]
-    XCTAssertEqual(asset?["id"] as? String, "tscircuit-mcu-board")
-    let j1 = try XCTUnwrap(session.nodeIndex(named: "E1_Header_J1"))
-    XCTAssertEqual((session.nodeExtras(at: j1)?["pins"] as? [Any])?.count, 8)
-  }
-
-  func testE2BreadboardCircuitFixture() async throws {
-    let session = try await compileAndVerify(
-      "e2_breadboard_circuit.js",
-      expectedNodes: [
-        "E2_Breadboard", "E2_TimerIC_U1", "E2_Resistor_R1", "E2_LED_D1", "E2_Jumper_VCC",
-        "E2_Jumper_GND", "E2_Jumper_RESET",
-      ]
-    )
-    let icIdx = try XCTUnwrap(session.nodeIndex(named: "E2_TimerIC_U1"))
-    XCTAssertEqual(session.nodeExtras(at: icIdx)?["part"] as? String, "NE555")
-    XCTAssertGreaterThan(session.animationDuration, 0, "E2 should bake assembly drop-in animation")
-  }
-
   func testN2BathroomDressingFixtureAndRigs() async throws {
     let session = try await compileAndVerify(
       "n2_bathroom_dressing.js",

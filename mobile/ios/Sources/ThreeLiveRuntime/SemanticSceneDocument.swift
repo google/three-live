@@ -211,41 +211,6 @@ public final class SemanticSceneDocument {
         FieldSchema(name: "unit", kind: "string", defaultValue: "", min: nil, max: nil, unit: nil),
       ]
     )
-    // --- Electronics (Phase G8) ---
-    registry["electronics.pcbBoard"] = TypeDefinition(
-      type: "electronics.pcbBoard",
-      typeVersion: 1,
-      description: "Parametric FR4 printed circuit board",
-      fields: [
-        FieldSchema(name: "width", kind: "number", defaultValue: 0.095, min: 0.01, max: 1.0, unit: "m"),
-        FieldSchema(name: "depth", kind: "number", defaultValue: 0.07, min: 0.01, max: 1.0, unit: "m"),
-        FieldSchema(name: "thickness", kind: "number", defaultValue: 0.0016, min: 0.0004, max: 0.01, unit: "m"),
-        FieldSchema(name: "cornerRadius", kind: "number", defaultValue: 0.002, min: 0, max: 0.05, unit: "m"),
-      ]
-    )
-    registry["electronics.connector"] = TypeDefinition(
-      type: "electronics.connector",
-      typeVersion: 1,
-      description: "Parametric PCB connector with designator and net",
-      fields: [
-        FieldSchema(name: "kind", kind: "string", defaultValue: "jst-xh", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "poles", kind: "integer", defaultValue: 4, min: 2, max: 16, unit: nil),
-        FieldSchema(name: "designator", kind: "string", defaultValue: "J1", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "net", kind: "string", defaultValue: "SIG", min: nil, max: nil, unit: nil),
-      ]
-    )
-    registry["electronics.wire"] = TypeDefinition(
-      type: "electronics.wire",
-      typeVersion: 1,
-      description: "Parametric wire whose endpoints follow connected connectors while preserving net",
-      fields: [
-        FieldSchema(name: "from", kind: "vec3", defaultValue: [0.0, 0.002, 0.0], min: nil, max: nil, unit: "m"),
-        FieldSchema(name: "to", kind: "vec3", defaultValue: [0.03, 0.002, 0.0], min: nil, max: nil, unit: "m"),
-        FieldSchema(name: "archHeight", kind: "number", defaultValue: 0.01, min: 0, max: 0.2, unit: "m"),
-        FieldSchema(name: "radius", kind: "number", defaultValue: 0.0005, min: 0.0001, max: 0.01, unit: "m"),
-        FieldSchema(name: "net", kind: "string", defaultValue: "SIG", min: nil, max: nil, unit: nil),
-      ]
-    )
   }
 
   public func registerType(_ def: TypeDefinition) {
@@ -665,62 +630,6 @@ public final class SemanticSceneDocument {
           "const \(v) = new THREE.Mesh(new THREE.Science.IsoSurfaceGeometry(\(encodeJson(opts))), new THREE.MeshStandardMaterial({color: \(color), vertexColors: true, roughness: \(rough), metalness: \(metal)}));"
         )
         lines.append("\(v).userData = \(encodeJson(sfMeta));")
-      case "electronics.pcbBoard":
-        let w = (props["width"] as? NSNumber)?.doubleValue ?? 0.095
-        let d = (props["depth"] as? NSNumber)?.doubleValue ?? 0.07
-        let t = (props["thickness"] as? NSNumber)?.doubleValue ?? 0.0016
-        let cr = (props["cornerRadius"] as? NSNumber)?.doubleValue ?? 0.002
-        lines.append(
-          "const \(v) = new THREE.Mesh(new THREE.Electronics.PcbBoardGeometry({width: \(w), depth: \(d), thickness: \(t), cornerRadius: \(cr)}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
-        )
-      case "electronics.connector":
-        let kind = encodeJsonString(props["kind"] as? String ?? "jst-xh")
-        let poles = (props["poles"] as? NSNumber)?.intValue ?? 4
-        let des = encodeJsonString(props["designator"] as? String ?? "J1")
-        let net = encodeJsonString(props["net"] as? String ?? "SIG")
-        lines.append(
-          "const \(v) = new THREE.Mesh(new THREE.Electronics.ConnectorGeometry({kind: \(kind), poles: \(poles)}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
-        )
-        lines.append("\(v).userData = {designator: \(des), net: \(net)};")
-      case "electronics.wire":
-        let ah = XRJSON.number(props["archHeight"]) ?? 0.01
-        let rad = XRJSON.number(props["radius"]) ?? 0.0005
-        let net = encodeJsonString(props["net"] as? String ?? "SIG")
-        var fromExpr = encodeJson(props["from"] ?? [0.0, 0.002, 0.0])
-        var toExpr = encodeJson(props["to"] ?? [0.03, 0.002, 0.0])
-        var hasAttached = false
-        var parentVar: String?
-        if let rels = n["relationships"] as? [[String: Any]] {
-          for r in rels {
-            let rk = r["kind"] as? String ?? ""
-            if (rk == "containedBy" || rk == "hostedBy"), let tid = r["targetId"] as? String {
-              parentVar = vars[tid]
-            }
-            guard rk == "attachedTo", let tid = r["targetId"] as? String, let tv = vars[tid] else { continue }
-            let cf = r["childFrame"] as? String ?? "start"
-            let fk = encodeJsonString(r["parentFrame"] as? String ?? "mate")
-            let expr = "(() => { scene.updateMatrixWorld(true); \(tv).updateMatrixWorld(true); const _f = \(tv).geometry?.userData?.frames?.[\(fk)] ?? \(tv).userData?.frames?.[\(fk)]; const _v = _f ? new THREE.Vector3(_f.position[0], _f.position[1], _f.position[2]) : new THREE.Vector3(0, 0, 0); _v.applyMatrix4(\(tv).matrixWorld); return [_v.x, _v.y, _v.z]; })()"
-            if cf == "start" || cf == "from" {
-              fromExpr = expr
-              hasAttached = true
-            } else if cf == "end" || cf == "to" {
-              toExpr = expr
-              hasAttached = true
-            }
-          }
-        }
-        let la = (hasAttached && parentVar != nil)
-          ? "(() => { scene.updateMatrixWorld(true); \(parentVar!).updateMatrixWorld(true); const _inv = \(parentVar!).matrixWorld.clone().invert(); const _v = new THREE.Vector3(\(v)_a[0], \(v)_a[1], \(v)_a[2]).applyMatrix4(_inv); return [_v.x, _v.y, _v.z]; })()"
-          : "\(v)_a"
-        let lb = (hasAttached && parentVar != nil)
-          ? "(() => { scene.updateMatrixWorld(true); \(parentVar!).updateMatrixWorld(true); const _inv = \(parentVar!).matrixWorld.clone().invert(); const _v = new THREE.Vector3(\(v)_b[0], \(v)_b[1], \(v)_b[2]).applyMatrix4(_inv); return [_v.x, _v.y, _v.z]; })()"
-          : "\(v)_b"
-        lines.append("const \(v)_a = \(fromExpr);")
-        lines.append("const \(v)_b = \(toExpr);")
-        lines.append(
-          "const \(v) = new THREE.Mesh(new THREE.Electronics.WireHarnessGeometry({from: \(la), to: \(lb), archHeight: \(ah), radius: \(rad)}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
-        )
-        lines.append("\(v).userData = {net: \(net), endpoints: {from: \(v)_a, to: \(v)_b}};")
       default:
         lines.append("const \(v) = new THREE.Group();")
       }
@@ -728,7 +637,7 @@ public final class SemanticSceneDocument {
       var semUd: [String: Any] = ["semanticId": id, "semanticType": ty]
       if let layer = XRJSON.string(n["layer"]) { semUd["layer"] = layer }
       lines.append("\(v).userData = Object.assign(\(v).userData || {}, \(encodeJson(semUd)));")
-      let isEndpointRouted = (ty == "industrial.pipeRun" || ty == "electronics.wire")
+      let isEndpointRouted = (ty == "industrial.pipeRun")
       let hasAttachedEndpoints =
         isEndpointRouted
         && ((n["relationships"] as? [[String: Any]])?.contains(where: { ($0["kind"] as? String) == "attachedTo" }) ?? false)
@@ -956,8 +865,6 @@ public final class SemanticSceneDocument {
       return ["gyroid", "schwarz-p", "schwarz-d", "pi-orbital", "sp3-hybrid", "dipole-potential"]
     case ("science.scalarField", "colormap"):
       return ["viridis", "plasma", "turbo", "coolwarm", "plddt", "spectrum"]
-    case ("electronics.connector", "kind"):
-      return ["usb-c", "usb-a", "rj45", "barrel-jack", "sma", "terminal-block", "hdmi", "microsd", "jst-xh"]
     default:
       return nil
     }
@@ -974,9 +881,6 @@ public final class SemanticSceneDocument {
     case "industrial.conveyor": return (0x475569, 0.45, 0.6)
     case "science.representation": return (0xffffff, 0.38, 0.12)
     case "science.scalarField": return (0xffffff, 0.45, 0.1)
-    case "electronics.pcbBoard": return (0x15803d, 0.55, 0.15)
-    case "electronics.connector": return (0xe2e8f0, 0.45, 0.35)
-    case "electronics.wire": return (0xef4444, 0.5, 0.1)
     default: return (0x94a3b8, 0.5, 0.1)
     }
   }

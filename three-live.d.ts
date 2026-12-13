@@ -120,29 +120,6 @@ export {
   type SemanticTransform,
 } from './three-live/src/semantic-document';
 export {
-  electronicsKitPlugin,
-  installElectronicsKit,
-  MAX_ECAD_FINS,
-  MAX_ECAD_HOLES,
-  MAX_ECAD_PINS,
-  MAX_ECAD_SEGMENTS,
-  type BreadboardOptions,
-  type ConnectorOptions,
-  type DinRailOptions,
-  type DiscreteComponentOptions,
-  type EnclosureCutoutSpec,
-  type EnclosureOptions,
-  type HeatsinkOptions,
-  type IcPackageOptions,
-  type JedecPackageSpec,
-  type PcbBoardOptions,
-  type PcbHoleSpec,
-  type PinHeaderOptions,
-  type StandoffSpacerOptions,
-  type WireHarnessOptions,
-  type WireRouteSpec,
-} from './three-live/src/kits/electronics';
-export {
   installInteriorKit,
   interiorKitPlugin,
   MAX_INT_CUTOUTS,
@@ -610,7 +587,7 @@ export interface ThreeLiveAttributes {
   /**
    * A-la-carte domain kits loaded inside the script sandbox before the scene
    * script runs (comma- or space-separated): "mechanical", "architecture",
-   * "industrial", "science", "electronics", or "all".
+   * "industrial", "science", "interior", or "all".
    */
   'kits'?: string;
   /** Lower bounds for camera orbit ("theta phi radius"). */

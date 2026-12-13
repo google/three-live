@@ -16,7 +16,6 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import {architectureKitPlugin} from '../src/kit-architecture';
-import {electronicsKitPlugin} from '../src/kit-electronics';
 import {industrialKitPlugin} from '../src/kit-industrial';
 import {interiorKitPlugin} from '../src/kit-interior';
 import {mechanicalKitPlugin} from '../src/kit-mechanical';
@@ -32,7 +31,6 @@ for (const p of [
   architectureKitPlugin,
   industrialKitPlugin,
   scienceKitPlugin,
-  electronicsKitPlugin,
   interiorKitPlugin,
   framesPlugin,
 ]) {
@@ -67,13 +65,6 @@ test('TL210 flags unknown kit option keys with closest suggestion and never thro
   pipe.name = 'BadPipe';
   scene.add(pipe);
 
-  const ic = new THREE.Mesh(
-    new THREE.Electronics.IcPackageGeometry({package: 'DIP-8'}),
-    new THREE.MeshStandardMaterial(),
-  );
-  ic.name = 'BadIC';
-  scene.add(ic);
-
   scene.toGLB();
   const diags = getLastConversionDiagnostics();
   const pipeDiag = diags.find(
@@ -85,12 +76,6 @@ test('TL210 flags unknown kit option keys with closest suggestion and never thro
     pipeDiag!.hint?.includes('outerDiameter'),
     `expected hint to suggest outerDiameter, got: ${pipeDiag!.hint}`,
   );
-
-  const icDiag = diags.find(
-    (d) => d.code === 'TL210' && d.symbol === 'IcPackageGeometry.package',
-  );
-  assert.ok(icDiag, 'expected TL210 for IcPackageGeometry.package');
-  assert.strictEqual(icDiag!.nodeName, 'BadIC');
 });
 
 test('TL211 flags invalid kit enum values with allowed choices', () => {
@@ -108,13 +93,6 @@ test('TL211 flags invalid kit enum values with allowed choices', () => {
   );
   iso.name = 'BadIso';
   scene.add(iso);
-
-  const res = new THREE.Mesh(
-    new THREE.Electronics.DiscreteComponentGeometry({kind: 'resistor'}),
-    new THREE.MeshStandardMaterial(),
-  );
-  res.name = 'BadRes';
-  scene.add(res);
 
   scene.toGLB();
   const diags = getLastConversionDiagnostics();
@@ -135,15 +113,6 @@ test('TL211 flags invalid kit enum values with allowed choices', () => {
         d.hint?.includes('gyroid'),
     ),
     'expected TL211 for IsoSurfaceGeometry.preset=metaballs',
-  );
-  assert.ok(
-    diags.some(
-      (d) =>
-        d.code === 'TL211' &&
-        d.symbol === 'DiscreteComponentGeometry.kind' &&
-        d.hint?.includes('smd-chip'),
-    ),
-    'expected TL211 for DiscreteComponentGeometry.kind=resistor',
   );
 });
 
@@ -238,14 +207,6 @@ test('WallNetworkGeometry validation, spec passthroughs, and case-insensitive co
   );
   goodScene.add(
     new THREE.Mesh(
-      new THREE.Electronics.IcPackageGeometry(
-        THREE.Electronics.jedecPackageSpec('SOIC-8') as any,
-      ),
-      new THREE.MeshStandardMaterial(),
-    ),
-  );
-  goodScene.add(
-    new THREE.Mesh(
       new THREE.Architecture.StaircaseGeometry(
         THREE.Architecture.codeStairSpec(2.8) as any,
       ),
@@ -307,7 +268,7 @@ test('create*Group rig helpers do not emit spurious inner TL210 warnings and sti
   );
 });
 
-test('all 11 domain fixtures (M1-N2) compile with zero TL202/TL210/TL211 warnings', () => {
+test('all 9 domain fixtures (M1-N2) compile with zero TL202/TL210/TL211 warnings', () => {
   let repoRoot = process.env['THREE_LIVE_REPO_ROOT'] || __dirname;
   while (!fs.existsSync(path.join(repoRoot, 'evals/prompts/fixtures_n11.json'))) {
     const parent = path.dirname(repoRoot);
@@ -326,7 +287,7 @@ test('all 11 domain fixtures (M1-N2) compile with zero TL202/TL210/TL211 warning
     ),
   ] as Array<{id: string; fixture: string}>;
 
-  assert.strictEqual(manifests.length, 11);
+  assert.strictEqual(manifests.length, 9);
   for (const entry of manifests) {
     clearAuthorDiagnostics();
     const src = fs.readFileSync(path.join(repoRoot, entry.fixture), 'utf8');

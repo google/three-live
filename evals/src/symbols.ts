@@ -279,7 +279,6 @@ export const NATIVE_SUPPORTED_SYMBOLS = new Set<string>([
   'Architecture',
   'Industrial',
   'Science',
-  'Electronics',
   'Interior',
   'Frames',
   'Measures',

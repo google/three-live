@@ -78,38 +78,6 @@
     ]
   },
   {
-    "id": "E1",
-    "category": "electronics",
-    "title": "tscircuit MCU Board in Parametric Enclosure",
-    "fixture": "evals/fixtures/e1_pcb_enclosure.js",
-    "prompt": "Build an electronics enclosure (base + lid, front cutout) with M3 standoffs on the PCB mounting holes and a host-resolved tscircuit board placeholder whose stand-in carries F.Cu/B.Cu/F.SilkS layers and J1 pin/net extras.",
-    "expectedNodes": [
-      "E1_EnclosureBase",
-      "E1_EnclosureLid",
-      "E1_Standoff_0",
-      "E1_TscircuitBoard",
-      "E1_Board_Substrate",
-      "E1_Header_J1",
-      "E1_Layer_B.Cu_GND"
-    ]
-  },
-  {
-    "id": "E2",
-    "category": "electronics",
-    "title": "Breadboard Teaching Circuit with Assembly Animation",
-    "fixture": "evals/fixtures/e2_breadboard_circuit.js",
-    "prompt": "Build a breadboard 555 output stage: DIP-8 NE555 straddling the channel with pin-to-hole mapping, axial 330 ohm resistor, domed LED, arched jumper wires on the 2.54 mm grid with real tie-strip connectivity, and a step-by-step assembly animation.",
-    "expectedNodes": [
-      "E2_Breadboard",
-      "E2_TimerIC_U1",
-      "E2_Resistor_R1",
-      "E2_LED_D1",
-      "E2_Jumper_VCC",
-      "E2_Jumper_GND",
-      "E2_Jumper_RESET"
-    ]
-  },
-  {
     "id": "N2",
     "category": "interior",
     "title": "Bathroom and Dressing Suite with Cove Lighting",

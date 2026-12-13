@@ -71,8 +71,16 @@ final class HostAdaptersG7Tests: XCTestCase {
     XCTAssertNotNil(session.nodeIndex(named: "I2_GuardGate"))
   }
 
-  func testG7TscircuitResolvedInFixtureE1AndLayerIsolation() async throws {
-    let script = try loadFixture("e1_pcb_enclosure.js")
+  func testG7TscircuitResolvedAndLayerIsolation() async throws {
+    let script = """
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.01, 0.08), new THREE.MeshStandardMaterial());
+      base.name = 'EnclosureBase';
+      scene.add(base);
+      const board = new THREE.Group();
+      board.name = 'TscircuitBoard';
+      board.userData.asset = { id: 'tscircuit-mcu-board' };
+      scene.add(board);
+      """
     let baseGlb = try await ThreeCompiler.compile(script)
     let pcbGlb = try loadAsset("tscircuit-mcu-board.glb")
 
