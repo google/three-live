@@ -181,7 +181,7 @@ fun CompilerStudioScreen(onInitRenderer: (ThreeLiveFilamentRenderer) -> Unit) {
     resetOrbit: Boolean = false,
   ) {
     renderer.modelScale = scaleMultiplier
-    val initialOrbit = if (selectedMode == StudioMode.THREE_LIVE) "23deg 20deg" else "34deg 20deg"
+    val initialOrbit = if (selectedMode == StudioMode.THREE_LIVE) "23deg 70deg" else "34deg 70deg"
     renderer.setCameraOptions(
       ThreeLiveCameraOptions(
         cameraOrbit = if (resetOrbit) initialOrbit else null,
@@ -211,13 +211,13 @@ fun CompilerStudioScreen(onInitRenderer: (ThreeLiveFilamentRenderer) -> Unit) {
     renderer.setCameraOptions(
       if (selectedMode == StudioMode.THREE_LIVE) {
         ThreeLiveCameraOptions(
-          cameraOrbit = "23deg 20deg",
+          cameraOrbit = "23deg 70deg",
           autoRotate = true,
           autoRotateDelayMs = 800L,
           rotationPerSecond = "24deg",
         )
       } else {
-        ThreeLiveCameraOptions(cameraOrbit = "34deg 20deg", autoRotate = false)
+        ThreeLiveCameraOptions(cameraOrbit = "34deg 70deg", autoRotate = false)
       }
     )
   }
@@ -284,13 +284,13 @@ fun CompilerStudioScreen(onInitRenderer: (ThreeLiveFilamentRenderer) -> Unit) {
             renderer.setCameraOptions(
               if (targetMode == StudioMode.THREE_LIVE) {
                 ThreeLiveCameraOptions(
-                  cameraOrbit = "23deg 20deg",
+                  cameraOrbit = "23deg 70deg",
                   autoRotate = true,
                   autoRotateDelayMs = 800L,
                   rotationPerSecond = "24deg",
                 )
               } else {
-                ThreeLiveCameraOptions(cameraOrbit = "34deg 20deg", autoRotate = false)
+                ThreeLiveCameraOptions(cameraOrbit = "34deg 70deg", autoRotate = false)
               }
             )
             renderer.load(it.byteBuffer.duplicate())

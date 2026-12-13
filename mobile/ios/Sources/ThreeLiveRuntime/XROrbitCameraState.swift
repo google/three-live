@@ -20,7 +20,8 @@
 import Foundation
 import simd
 
-/// Camera options using the `<three-live>` attribute grammar. `nil` keeps the default.
+/// Camera options using the `<three-live>` attribute grammar. `nil` keeps the default. Orbit `phi`
+/// is the polar angle from +Y (`90deg` = level), like `<model-viewer>`.
 public struct XRCameraOptions: Sendable, Equatable {
   public var cameraOrbit: String?
   public var cameraTarget: String?
@@ -57,7 +58,8 @@ public struct XRCameraOptions: Sendable, Equatable {
 public struct XRCameraChange: Sendable, Equatable {
   /// Azimuth in whole degrees, 0..359.
   public var theta: Int
-  /// Elevation in whole degrees.
+  /// Polar angle from +Y in whole degrees (`90` = level), like the web viewer and
+  /// `<model-viewer>`.
   public var phi: Int
   /// `boundsRadius × 2.5 / distance`, rounded to 0.01.
   public var zoom: Double
@@ -227,7 +229,8 @@ public struct XROrbitCameraState: Sendable {
       Int(
         ((deg.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360))
           .rounded()) % 360
-    let phiDeg = Int((phi * 180 / .pi).rounded())
+    // Report the polar angle (model-viewer `camera-orbit` semantics); `phi` is elevation.
+    let phiDeg = Int((90 - phi * 180 / .pi).rounded())
     let zoom = ((boundsRadius * 2.5 / distance) * 100).rounded() / 100
     if let (t, p, z) = lastReported, abs(thetaDeg - t) < 1, abs(phiDeg - p) < 1,
       abs(zoom - z) < 0.02
@@ -285,7 +288,8 @@ public struct XROrbitCameraState: Sendable {
     let d = parts.count > 2 ? Self.parseMeters(parts[2]).flatMap { $0 > 0 ? $0 : nil } : nil
     guard t != nil || p != nil else { return }
     initialTheta = t.map { $0 * .pi / 180 }
-    initialPhi = p.map { $0 * .pi / 180 }
+    // `camera-orbit` phi is polar from +Y (model-viewer); internal `phi` is elevation.
+    initialPhi = p.map { (90 - $0) * .pi / 180 }
     initialDistance = d
     if let v = initialTheta { targetTheta = clampTheta(v) }
     if let v = initialPhi { targetPhi = clampPhi(v) }
@@ -297,8 +301,9 @@ public struct XROrbitCameraState: Sendable {
     let b = Self.parseOrbitLimit(hi)
     minTheta = a.0.map { $0 * .pi / 180 } ?? -.infinity
     maxTheta = b.0.map { $0 * .pi / 180 } ?? .infinity
-    minPhi = a.1.map { max(-Self.phiLimit, $0 * .pi / 180) } ?? -Self.phiLimit
-    maxPhi = b.1.map { min(Self.phiLimit, $0 * .pi / 180) } ?? Self.phiLimit
+    // Polar limits map to inverted elevation limits: max polar -> min elevation.
+    minPhi = b.1.map { max(-Self.phiLimit, (90 - $0) * .pi / 180) } ?? -Self.phiLimit
+    maxPhi = a.1.map { min(Self.phiLimit, (90 - $0) * .pi / 180) } ?? Self.phiLimit
     minDistance = a.2
     maxDistance = b.2
     targetTheta = clampTheta(targetTheta)

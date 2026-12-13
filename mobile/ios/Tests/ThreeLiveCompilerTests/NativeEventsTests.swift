@@ -48,16 +48,34 @@ final class NativeEventsTests: XCTestCase {
 
   func testCameraOrbitFramesSceneAndReportsWebDetail() throws {
     var cam = XROrbitCameraState()
-    cam.apply(XRCameraOptions(cameraOrbit: "90deg 0deg 4m"))
+    cam.apply(XRCameraOptions(cameraOrbit: "90deg 90deg 4m"))
     cam.setBounds(center: SIMD3<Double>(0, 1, 0), radius: 1)
     XCTAssertEqual(cam.eye.x, 4, accuracy: 1e-9)
     XCTAssertEqual(cam.eye.y, 1, accuracy: 1e-9)
     XCTAssertEqual(cam.eye.z, 0, accuracy: 1e-9)
     let change = try XCTUnwrap(cam.pollChange())
     XCTAssertEqual(change.theta, 90)
-    XCTAssertEqual(change.phi, 0)
+    XCTAssertEqual(change.phi, 90)
     XCTAssertEqual(change.zoom, 0.63, accuracy: 1e-9)
-    XCTAssertEqual(change.orbit, "90deg 0deg 4.0m")
+    XCTAssertEqual(change.orbit, "90deg 90deg 4.0m")
+
+    // φ = 0 (polar) looks straight down: clamped to the 0.48π elevation cap.
+    var top = XROrbitCameraState()
+    top.apply(XRCameraOptions(cameraOrbit: "0deg 0deg 4m"))
+    top.setBounds(center: .zero, radius: 1)
+    XCTAssertEqual(top.phi, .pi * 0.48, accuracy: 1e-6)
+    XCTAssertEqual(try XCTUnwrap(top.pollChange()).phi, 4)  // 90° − 86.4°
+
+    // Polar orbit limits invert to elevation limits (max polar = lowest camera).
+    var lim = XROrbitCameraState()
+    lim.apply(XRCameraOptions(minCameraOrbit: "-10deg 85deg 3m", maxCameraOrbit: "10deg 95deg 4m"))
+    lim.setBounds(center: .zero, radius: 1)
+    lim.drag(dx: 0, dy: -1e6, now: 0)
+    for _ in 0..<600 { _ = lim.step(dt: 1.0 / 60, now: 0) }
+    XCTAssertEqual(lim.phi, -5 * .pi / 180, accuracy: 1e-6)
+    lim.drag(dx: 0, dy: 1e6, now: 0)
+    for _ in 0..<600 { _ = lim.step(dt: 1.0 / 60, now: 0) }
+    XCTAssertEqual(lim.phi, 5 * .pi / 180, accuracy: 1e-6)
     XCTAssertNil(cam.step(dt: 1.0 / 60, now: 0))
   }
 
@@ -85,7 +103,7 @@ final class NativeEventsTests: XCTestCase {
     var cam = XROrbitCameraState()
     cam.apply(
       XRCameraOptions(
-        cameraOrbit: "0deg 0deg 5m", fieldOfView: "90deg", autoRotate: true, autoRotateDelay: 1,
+        cameraOrbit: "0deg 90deg 5m", fieldOfView: "90deg", autoRotate: true, autoRotateDelay: 1,
         rotationPerSecond: "90deg"))
     cam.setBounds(center: .zero, radius: 1)
     cam.touch(now: 0)

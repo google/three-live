@@ -28,7 +28,8 @@ import kotlin.math.sin
 /**
  * Camera options using the same strings as the `<three-live>` attributes (`camera-orbit`,
  * `camera-target`, `min-camera-orbit`, `max-camera-orbit`, `field-of-view`, `rotation-per-second`).
- * `null` keeps the default.
+ * `null` keeps the default. Orbit `phi` is the polar angle from +Y (`90deg` = level), like
+ * `<model-viewer>`.
  */
 data class ThreeLiveCameraOptions(
   val cameraOrbit: String? = null,
@@ -47,7 +48,7 @@ data class ThreeLiveCameraOptions(
 data class ThreeLiveCameraChange(
   /** Azimuth in whole degrees, 0..359. */
   val theta: Int,
-  /** Elevation in whole degrees. */
+  /** Polar angle from +Y in whole degrees (`90` = level), like the web viewer and `<model-viewer>`. */
   val phi: Int,
   /** `boundsRadius * 2.5 / distance`, rounded to 0.01. */
   val zoom: Double,
@@ -220,7 +221,8 @@ class OrbitCameraState {
   /** Returns the current reported values if they moved by ≥ 1° or ≥ 0.02 zoom since last time. */
   fun pollChange(): ThreeLiveCameraChange? {
     val thetaDeg = ((Math.toDegrees(theta) % 360 + 360) % 360).roundToInt() % 360
-    val phiDeg = Math.toDegrees(phi).roundToInt()
+    // Report the polar angle (model-viewer `camera-orbit` semantics); `phi` is elevation.
+    val phiDeg = (90.0 - Math.toDegrees(phi)).roundToInt()
     val zoom = ((boundsRadius * 2.5 / distance) * 100).roundToInt() / 100.0
     val moved =
       lastTheta == Int.MIN_VALUE ||
@@ -356,7 +358,8 @@ class OrbitCameraState {
     val d = parts.getOrNull(2)?.let { parseMeters(it) }?.takeIf { it > 0 }
     if (t == null && p == null) return
     initialTheta = t?.let { Math.toRadians(it) }
-    initialPhi = p?.let { Math.toRadians(it) }
+    // `camera-orbit` phi is polar from +Y (model-viewer); internal `phi` is elevation.
+    initialPhi = p?.let { Math.toRadians(90.0 - it) }
     initialDistance = d
     initialTheta?.let { targetTheta = clampTheta(it) }
     initialPhi?.let { targetPhi = clampPhi(it) }
@@ -368,8 +371,9 @@ class OrbitCameraState {
     val hi = parseOrbitLimit(maxOrbit)
     minTheta = lo[0]?.let { Math.toRadians(it) } ?: Double.NEGATIVE_INFINITY
     maxTheta = hi[0]?.let { Math.toRadians(it) } ?: Double.POSITIVE_INFINITY
-    minPhi = lo[1]?.let { max(-PHI_LIMIT, Math.toRadians(it)) } ?: -PHI_LIMIT
-    maxPhi = hi[1]?.let { min(PHI_LIMIT, Math.toRadians(it)) } ?: PHI_LIMIT
+    // Polar limits map to inverted elevation limits: max polar -> min elevation.
+    minPhi = hi[1]?.let { max(-PHI_LIMIT, Math.toRadians(90.0 - it)) } ?: -PHI_LIMIT
+    maxPhi = lo[1]?.let { min(PHI_LIMIT, Math.toRadians(90.0 - it)) } ?: PHI_LIMIT
     minDistance = lo[2]
     maxDistance = hi[2]
     targetTheta = clampTheta(targetTheta)
