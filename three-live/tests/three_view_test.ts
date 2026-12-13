@@ -2318,6 +2318,75 @@ async function runThreeViewTests() {
     narrowView.destroy?.();
   }
 
+  // house_model #10: picking returns the real glTF node index (pivot/child
+  // hierarchies), orbit taps reach plugin.onMeshSelect, and resetCamera()
+  // returns to the authored camera-target.
+  {
+    const doorScene = new THREE.Scene();
+    const mat = new THREE.MeshStandardMaterial({color: 0x999999});
+    const floorMesh = new THREE.Mesh(new THREE.BoxGeometry(6, 0.1, 6), mat);
+    floorMesh.name = 'Floor';
+    floorMesh.position.set(0, -2, 0);
+    doorScene.add(floorMesh);
+    const pivot = new THREE.Group();
+    pivot.name = 'DoorPivot';
+    doorScene.add(pivot);
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 0.05), mat);
+    slab.name = 'DoorSlab';
+    pivot.add(slab);
+    const doorGlb = parseGLB(doorScene.toGLB());
+    const slabNode = doorGlb.gltf.nodes.findIndex((n: any) => n.name === 'DoorSlab');
+
+    const selects: any[] = [];
+    registerPlugin({name: 'test-select-recorder', onMeshSelect: (_v: any, hit: any) => selects.push(hit)} as any);
+    const clicks: any[] = [];
+    const doorView = new ThreeView(mockCanvas, mockCanvas, {
+      autoStart: false,
+      cameraTarget: [0, 0.5, 0],
+      onMeshClick: (hit: any) => clicks.push(hit),
+    } as any);
+    await doorView.loadGLBData(doorGlb);
+    doorView.setTarget(0, 0, 0);
+    doorView.setCamera(0, 90, 4);
+    doorView.jumpCameraToGoal();
+    const doorHit = doorView.raycastFromScreenPoint(200, 200);
+    assert(
+      doorHit?.meshName === 'DoorSlab' &&
+        doorHit.nodeIndex === slabNode &&
+        doorHit.nodeIndex !== doorHit.meshIndex,
+      `raycastFromScreenPoint returns the glTF nodeIndex (${doorHit?.nodeIndex}, want ${slabNode}; meshIndex ${doorHit?.meshIndex})`,
+    );
+
+    doorView.setInteractive(true);
+    const ev = (type: string) =>
+      ({type, pointerId: 7, pointerType: 'mouse', clientX: 200, clientY: 200, button: 0}) as any;
+    (doorView as any).handlePointerDown(ev('pointerdown'));
+    (doorView as any).handlePointerUp(ev('pointerup'));
+    assert(
+      selects.length === 1 && selects[0].meshName === 'DoorSlab' && clicks.length === 1,
+      `orbit tap dispatches plugin.onMeshSelect once and meshclick once (selects=${selects.length}, clicks=${clicks.length})`,
+    );
+    doorView.setInteractive(false);
+    (doorView as any).handlePointerDown(ev('pointerdown'));
+    (doorView as any).handlePointerUp(ev('pointerup'));
+    assert(
+      selects.length === 1,
+      'non-interactive (walk mode) taps are left to the walkthrough plugin (no double onMeshSelect)',
+    );
+
+    doorView.setTarget(3, 3, 3);
+    doorView.resetCamera();
+    const t = doorView.getTarget();
+    assert(
+      Array.isArray(t) && t[0] === 0 && t[1] === 0.5 && t[2] === 0,
+      `resetCamera() restores the authored camera-target (got ${JSON.stringify(t)})`,
+    );
+    doorView.setInitialTarget(null);
+    doorView.resetCamera();
+    assert(doorView.getTarget() === null, 'resetCamera() with no authored target returns to bounds center');
+    doorView.dispose();
+  }
+
   console.log(
     `\n🏆 three-view Test Results: ${passed} Passed, ${failed} Failed.`,
   );

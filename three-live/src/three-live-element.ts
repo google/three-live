@@ -1068,10 +1068,16 @@ export class ThreeLiveElement extends BaseElement {
           // Removing the attribute (or `camera-target="auto"`) returns the
           // orbit pivot to the model's bounding-box center.
           v.clearTarget();
+          (v as {setInitialTarget?: (t: null) => void}).setInitialTarget?.(null);
           break;
         }
         const t = this.parseCameraTarget(newVal);
-        if (t) v.setTarget(t[0], t[1], t[2]);
+        if (t) {
+          v.setTarget(t[0], t[1], t[2]);
+          (
+            v as {setInitialTarget?: (t: [number, number, number]) => void}
+          ).setInitialTarget?.(t);
+        }
         break;
       }
 

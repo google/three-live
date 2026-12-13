@@ -482,15 +482,16 @@ check(
     `Gravity lands walker cleanly on lower floor (y=${landed.position[1].toFixed(3)}m, grounded=${landed.grounded})`,
   );
 
-  // Falling off into open void clamps at safety floor (bounds.min[1] - 10)
+  // Stepping out over open void (nothing walkable anywhere below) holds height
+  // instead of free-falling under the scene.
   host.teleportTo!(0, 0, -20);
   for (let i = 0; i < 180; i++) {
     walkthroughPlugin.onUpdate!(viewer, 1 / 30);
   }
   const safety = ctrl.getPose();
   check(
-    safety.grounded && safety.position[1] >= -10.01 && safety.position[1] <= -9.99,
-    `Open void drop clamps safely at bounds.min.y - 10 (y=${safety.position[1].toFixed(2)}m)`,
+    safety.grounded && Math.abs(safety.position[1]) < 0.02,
+    `Open void holds the walker at floor height instead of dropping under the scene (y=${safety.position[1].toFixed(2)}m)`,
   );
   walkthroughPlugin.onElementDisconnected!(host);
 }
@@ -1278,6 +1279,39 @@ check(
   walkthroughPlugin.onElementConnected!(host);
   walkthroughPlugin.onLoadModel!(viewer);
   check(viewer.getFieldOfView() === 100, `walk-fov clamps at 100deg (got ${viewer.getFieldOfView()})`);
+  walkthroughPlugin.onElementDisconnected!(host);
+}
+
+
+// ── house_model #11: hidden floor layer doesn't drop the walker; orbit view restored on exit ──
+{
+  const ground = makeGpuMesh('Site_Ground', new THREE.BoxGeometry(10, 0.2, 10), {ty: -0.1});
+  const {host, viewer} = makeMockHost(
+    {navigation: 'orbit', 'camera-start': '0 0 0'},
+    [ground],
+    8,
+  );
+  walkthroughPlugin.onElementConnected!(host);
+  walkthroughPlugin.onLoadModel!(viewer);
+  viewer.setCamera(30, 70, 12);
+  const orbitBefore = viewer.getCameraOrbit();
+  host.setNavigationMode!('walkthrough');
+  const ctrl = host.walkthroughController!;
+  for (let i = 0; i < 5; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 60);
+  ground.visible = false; // layers-ui hides "Site & Ground"
+  for (let i = 0; i < 120; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  check(
+    Math.abs(ctrl.getPose().position[1]) < 0.02,
+    `hiding the floor layer holds the walker at floor height (y=${ctrl.getPose().position[1].toFixed(2)})`,
+  );
+  host.setNavigationMode!('orbit');
+  const orbitAfter = viewer.getCameraOrbit();
+  check(
+    Math.abs(orbitAfter.theta - orbitBefore.theta) < 1e-6 &&
+      Math.abs(orbitAfter.phi - orbitBefore.phi) < 1e-6 &&
+      Math.abs(orbitAfter.radius - orbitBefore.radius) < 1e-6,
+    'leaving walk mode restores the pre-walk orbit camera',
+  );
   walkthroughPlugin.onElementDisconnected!(host);
 }
 

@@ -34,6 +34,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+-   **Click-to-open doors in `ThreeJsView`:** `raycastFromScreenPoint()` returns the real glTF `nodeIndex` (not the mesh index), so `KHR_interactivity` `pointer/onSelect` on parent pivot nodes resolves again; Orbit-mode taps once more reach `plugin.onMeshSelect` (Walk mode already dispatches its own, so no double toggle). Regressed when `three-view.ts` was retired.
+-   **Walkthrough over a void:** hiding the floor layer or stepping off the site edge holds the walker at the last floor height instead of dropping to `bounds.min − 10 m`; leaving walk/fly mode restores the pre-walk orbit camera.
+-   `resetCamera()` returns to the authored `camera-target` (like `<model-viewer>`) and requests a render.
 -   Walkthrough collision now raycasts every `EXT_mesh_gpu_instancing` / `InstancedMesh` instance (walkers no longer fall through instanced floors/streets).
 -   `three-live-cli render <file.glb>` expands `EXT_mesh_gpu_instancing`, matching `.js` renders.
 -   `script-src` no longer fails with "requires three-live/full" when the IIFE bundle is loaded with `type="module"` / `defer` (waits for the runner like inline scripts). Docs now use classic `<script src>` for `.min.js` bundles.

@@ -300,6 +300,7 @@ export class ThreeJsView implements WebSceneRenderer {
   // tslint:disable-next-line:no-any
   public backdropMeshes: any[] = [];
   /** Bounding sphere of every loaded mesh (incl. `boundsIgnore`), for near-plane fitting. */
+  private initialCustomTarget: [number, number, number] | null = null;
   private renderSphere: {center: [number, number, number]; radius: number} | null = null;
   public bounds: RendererBounds = {
     min: [-0.5, -0.5, -0.5],
@@ -654,7 +655,10 @@ export class ThreeJsView implements WebSceneRenderer {
     this.fovDeg = opts.fieldOfView ?? DEFAULT_FOV_DEG;
     this.cameraFitFill = opts.cameraFitFill ?? null;
     if (opts.distanceMode) this.distanceMode = opts.distanceMode;
-    if (opts.cameraTarget) this.customTarget = [...opts.cameraTarget];
+    if (opts.cameraTarget) {
+      this.customTarget = [...opts.cameraTarget];
+      this.initialCustomTarget = [...opts.cameraTarget];
+    }
     if (opts.minCameraOrbit || opts.maxCameraOrbit) {
       this.setOrbitLimits({
         minTheta: opts.minCameraOrbit?.theta,
@@ -2948,6 +2952,15 @@ export class ThreeJsView implements WebSceneRenderer {
     this.updateCameraTransform();
   }
 
+  /**
+   * Records the authored `camera-target` that `resetCamera()` returns to
+   * (`null` = bounding-box center). Transient pivots set via `setTarget()`
+   * (walkthrough, focus animations) don't change it.
+   */
+  public setInitialTarget(t: readonly [number, number, number] | null): void {
+    this.initialCustomTarget = t ? [t[0], t[1], t[2]] : null;
+  }
+
   public clearTarget(): void {
     this.customTarget = null;
     this.updateCameraTransform();
@@ -3070,7 +3083,12 @@ export class ThreeJsView implements WebSceneRenderer {
     this.targetTheta = this.initialTheta;
     this.targetPhi = this.initialPhi;
     this.targetDistance = this.initialDistance;
-    this.customTarget = null;
+    // Back to the authored `camera-target` (like <model-viewer>), not the
+    // bounds center; `null` when none was set.
+    this.customTarget = this.initialCustomTarget
+      ? [...this.initialCustomTarget]
+      : null;
+    this.requestRender();
   }
 
   public jumpCameraToGoal(): void {
@@ -3445,7 +3463,12 @@ export class ThreeJsView implements WebSceneRenderer {
     return {
       meshIndex,
       meshName: m.name || `mesh_${meshIndex}`,
-      nodeIndex: meshIndex,
+      // The real glTF node (from GLTFLoader associations) so KHR_interactivity
+      // `pointer/onSelect` on parent pivot nodes resolves; mesh order != node order.
+      nodeIndex:
+        typeof this.meshes?.[meshIndex]?.nodeIndex === 'number'
+          ? this.meshes[meshIndex].nodeIndex
+          : meshIndex,
       distance: hit.distance,
       hitPoint: [hit.point.x, hit.point.y, hit.point.z],
       normal: [normal.x, normal.y, normal.z],
@@ -5508,9 +5531,17 @@ export class ThreeJsView implements WebSceneRenderer {
         e.clientX - this.pointerDownX,
         e.clientY - this.pointerDownY,
       );
-      if (dist < 5 && this.opts.onMeshClick) {
+      if (dist < 5) {
         const hit = this.raycastFromScreenPoint(e.clientX, e.clientY);
-        if (hit) this.opts.onMeshClick(hit);
+        if (hit) {
+          // Orbit-mode taps drive plugin selection (KHR_interactivity
+          // `pointer/onSelect`, etc.). Walk/fly mode turns `interactive` off
+          // and dispatches `onMeshSelect` itself, so this never double-fires.
+          for (const plugin of getRegisteredPlugins()) {
+            plugin.onMeshSelect?.(this, hit);
+          }
+          this.opts.onMeshClick?.(hit);
+        }
       }
     }
     this.requestRender();
