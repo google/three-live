@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (260 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (268 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 260 | 0 | 0 |
-| iOS / visionOS | 190 | 0 | 70 |
-| Android | 190 | 0 | 70 |
+| Web | 268 | 0 | 0 |
+| iOS / visionOS | 197 | 0 | 71 |
+| Android | 197 | 0 | 71 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -150,6 +150,8 @@ None — all tracked features have full cross-platform parity.
 | `runtime:css-ar-button-display.ios` | CSS custom property styling the DOM AR button. |
 | `runtime:css-calc-env.android` | CSS math and page-scroll (env(window-scroll-y)) evaluation of DOM attributes; native hosts compute camera values in code. |
 | `runtime:css-calc-env.ios` | CSS math and page-scroll (env(window-scroll-y)) evaluation of DOM attributes; native hosts compute camera values in code. |
+| `runtime:css-hotspot-opacity.android` | CSS custom properties (--min-hotspot-opacity / --max-hotspot-opacity) and :focus-within styling for Shadow DOM hotspot overlays; native SwiftUI/Compose overlays style opacity directly. |
+| `runtime:css-hotspot-opacity.ios` | CSS custom properties (--min-hotspot-opacity / --max-hotspot-opacity) and :focus-within styling for Shadow DOM hotspot overlays; native SwiftUI/Compose overlays style opacity directly. |
 | `runtime:css-interaction-prompt-display.android` | CSS custom property styling the DOM interaction prompt. |
 | `runtime:css-interaction-prompt-display.ios` | CSS custom property styling the DOM interaction prompt. |
 | `runtime:interact-stopped-event.android` | DOM CustomEvent of the web interact() helper. |

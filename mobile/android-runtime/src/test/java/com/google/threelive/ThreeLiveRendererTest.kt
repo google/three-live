@@ -837,6 +837,123 @@ class ThreeLiveRendererTest {
     b.dispose()
   }
 
+  // ---- PR 3: Annotations, surface pinning, material picking & animation blending ----------------
+
+  @Test
+  fun animationBlendAppendsDetachesFadesAndClearsOnModelChange() {
+    val blend = AnimationBlendController()
+    blend.setAvailableClips(
+      listOf(
+        AnimationClipDescriptor("Idle", 2.0),
+        AnimationClipDescriptor("Punch", 1.0),
+        AnimationClipDescriptor("Wave", 1.5),
+      )
+    )
+    blend.setPrimaryAnimation("Idle")
+    assertTrue(blend.isPaused)
+    assertTrue(blend.appendedAnimations.isEmpty())
+
+    // Unknown or primary clip rejected.
+    assertFalse(blend.appendAnimation("Missing"))
+    assertFalse(blend.appendAnimation("Idle"))
+
+    // Appending unpauses and tracks unique names.
+    assertTrue(
+      blend.appendAnimation(
+        "Punch",
+        AppendAnimationOptions(repetitions = 1, weight = 0.75, fadeDurationSec = 0.5),
+      )
+    )
+    assertFalse(blend.isPaused)
+    assertEquals(listOf("Punch"), blend.appendedAnimations)
+    assertTrue(blend.appendAnimation("Wave", AppendAnimationOptions(pingpong = true)))
+    assertEquals(listOf("Punch", "Wave"), blend.appendedAnimations)
+
+    // Fade-in progresses smoothly.
+    blend.step(0.25)
+    val punch = blend.layers.first { it.name == "Punch" }
+    assertEquals(0.375, punch.effectiveWeight, 1e-6)
+
+    // Finite repetitions complete and drop from appendedAnimations.
+    val finished = blend.step(0.8)
+    assertEquals(listOf("Punch"), finished)
+    assertEquals(listOf("Wave"), blend.appendedAnimations)
+
+    // Pingpong reverses on odd loops.
+    blend.step(0.75) // t = 1.8 -> loop 1, rem 0.3 -> 1.2
+    val wave = blend.layers.first { it.name == "Wave" }
+    assertEquals(1.2, AnimationBlendController.sampleTimeSec(wave), 1e-6)
+
+    // Detach with fade drops from appendedAnimations immediately and fades out.
+    assertTrue(blend.detachAnimation("Wave", DetachAnimationOptions(fadeDurationSec = 0.4)))
+    assertTrue(blend.appendedAnimations.isEmpty())
+    assertEquals(1, blend.layers.size)
+    blend.step(0.5)
+    assertTrue(blend.layers.isEmpty())
+
+    // Model change clears appendedAnimations.
+    assertTrue(blend.appendAnimation("Punch"))
+    blend.setAvailableClips(emptyList())
+    assertTrue(blend.appendedAnimations.isEmpty())
+  }
+
+  @Test
+  fun hotspotSurfaceQueryAndMaterialPicker() {
+    val s8 = HotspotSurface.parse("0 0 1 2 3 0.25 0.5 0.25")
+    assertNotNull(s8)
+    assertEquals(0, s8!!.modelIndex)
+    assertEquals("0 0 1 2 3 0.250 0.500 0.250", s8.serialize())
+    val s9 = HotspotSurface.parse("1 2 0 4 5 6 0.1 0.2 0.7")
+    assertNotNull(s9)
+    assertEquals(1, s9!!.modelIndex)
+    assertEquals(2, s9.meshIndex)
+    assertNull(HotspotSurface.parse("0 0 1"))
+    assertNull(HotspotSurface.parse("-1 0 1 2 3 0.3 0.3 0.4"))
+
+    val p0 = doubleArrayOf(0.0, 0.0, 0.0)
+    val p1 = doubleArrayOf(2.0, 0.0, 0.0)
+    val p2 = doubleArrayOf(0.0, 2.0, 0.0)
+    val hitSurf =
+      HotspotSurface.fromHit(0, 0, 0, 1, 2, p0, p1, p2, doubleArrayOf(0.5, 0.5, 0.0))!!
+    val (restPos, restNorm) = hitSurf.evaluate(p0, p1, p2)
+    assertArrayEquals(doubleArrayOf(0.5, 0.5, 0.0), restPos, 1e-6)
+    assertArrayEquals(doubleArrayOf(0.0, 0.0, 1.0), restNorm, 1e-6)
+    val (animPos, _) =
+      hitSurf.evaluate(
+        doubleArrayOf(0.0, 0.0, 1.0),
+        doubleArrayOf(2.0, 0.0, 1.0),
+        doubleArrayOf(0.0, 2.0, 1.0),
+      )
+    assertEquals(1.0, animPos[2], 1e-6)
+
+    val reg = HotspotRegistry()
+    assertNull(reg.queryHotspot("missing", doubleArrayOf(0.0, 0.0, 3.0), { null }))
+    reg.register(HotspotRecord("hotspot-1", doubleArrayOf(0.0, 0.0, 0.5), doubleArrayOf(0.0, 0.0, 1.0)))
+    val front =
+      reg.queryHotspot(
+        "hotspot-1",
+        doubleArrayOf(0.0, 0.0, 3.0),
+        { doubleArrayOf(150.0, 75.0, 0.5) },
+      )!!
+    assertTrue(front.facingCamera)
+    assertEquals("0.0m 0.0m 0.5m", front.positionString)
+    reg.updateHotspot("hotspot-1", surface = hitSurf)
+    val pinned =
+      reg.queryHotspot(
+        "hotspot-1",
+        doubleArrayOf(0.0, 0.0, -3.0),
+        { doubleArrayOf(150.0, 75.0, 0.5) },
+        { it.evaluate(p0, p1, p2) },
+      )!!
+    assertFalse(pinned.facingCamera)
+
+    val idx = GltfSceneIndex(HIERARCHY)
+    val matPick = MaterialPicker.materialFromHit(nodeIndex = 2, primitiveIndex = 0, sceneIndex = idx)
+    assertNotNull(matPick)
+    assertEquals(1, matPick!!.materialIndex)
+    assertNull(MaterialPicker.materialFromHit(nodeIndex = 99, sceneIndex = idx))
+  }
+
   private class FakeRenderer : ThreeLiveSceneRenderer {
     override var listener: ThreeLiveRendererListener? = null
     val visible = HashMap<Int, Boolean>()

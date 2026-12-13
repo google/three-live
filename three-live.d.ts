@@ -978,6 +978,8 @@ export interface ThreeLiveAttributes {
   'webmcp-omit-pose'?: boolean | string;
 
   'onxr-object-detected'?: (e: CustomEvent<Detection3D>) => void;
+  'onappend-animation'?: (e: CustomEvent<{name: string}>) => void;
+  'ondetach-animation'?: (e: CustomEvent<{name: string}>) => void;
   'onxr-transcription'?: (e: CustomEvent<TranscriptEvent>) => void;
   'onxr-hold-to-ask'?: (
     e: CustomEvent<{mesh: string; transcript: string; prompt: string}>,

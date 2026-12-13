@@ -1,0 +1,560 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * @fileoverview `<model-viewer>` v4.4.0 parity, PR 3:
+ * `queryHotspot`, `surfaceFromPoint`, `data-surface` (static, morphed & skinned),
+ * `--min-hotspot-opacity` / `--max-hotspot-opacity` & `:focus-within`,
+ * `materialFromPoint` (wrapper identity), `appendAnimation`, `detachAnimation`,
+ * `appendedAnimations`, and `append-animation` / `detach-animation` events.
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import * as THREE from 'three';
+import {
+  parseHotspotVector,
+  parseSurfaceString,
+  updateHotspotsForElement,
+} from '../src/hotspots';
+import {ThreeJsView} from '../src/three-js-view';
+import {ThreeLiveElement} from '../src/three-live-element';
+
+let passed = 0;
+let failed = 0;
+
+function assert(cond: boolean, msg: string): void {
+  if (cond) {
+    passed++;
+  } else {
+    failed++;
+    console.error('FAIL:', msg);
+  }
+}
+
+function near(a: number, b: number, eps = 1e-3): boolean {
+  return Math.abs(a - b) <= eps;
+}
+
+function makeMockCanvas(w = 640, h = 480) {
+  return {
+    width: w,
+    height: h,
+    style: {cssText: '', touchAction: ''} as Record<string, string>,
+    getBoundingClientRect: () => ({left: 0, top: 0, width: w, height: h}),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    getContext: () => null,
+  };
+}
+
+function makeMockEl(tag = 'div', attrsInit: Record<string, string> = {}) {
+  const attrs = new Map<string, string>(Object.entries(attrsInit));
+  const listeners = new Map<string, Function[]>();
+  const classes = new Set<string>();
+  const el: any = {
+    tagName: tag.toUpperCase(),
+    style: {cssText: '', opacity: '', display: '', pointerEvents: '', transform: '', transition: ''},
+    children: [] as any[],
+    dataset: {} as Record<string, string>,
+    textContent: '',
+    className: '',
+    slot: attrsInit.slot ?? '',
+    setAttribute: (k: string, v: string) => {
+      attrs.set(k, v);
+      if (k === 'slot') el.slot = v;
+    },
+    getAttribute: (k: string) => attrs.get(k) ?? null,
+    hasAttribute: (k: string) => attrs.has(k),
+    removeAttribute: (k: string) => attrs.delete(k),
+    addEventListener: (t: string, fn: Function) => {
+      const l = listeners.get(t) ?? [];
+      l.push(fn);
+      listeners.set(t, l);
+    },
+    dispatchEvent: (ev: any) => {
+      for (const fn of listeners.get(ev.type) ?? []) fn(ev);
+      return true;
+    },
+    appendChild: (c: any) => {
+      el.children.push(c);
+      return c;
+    },
+    remove: () => {
+      el._removed = true;
+    },
+    classList: {
+      add: (...cs: string[]) => cs.forEach((c) => classes.add(c)),
+      remove: (...cs: string[]) => cs.forEach((c) => classes.delete(c)),
+      toggle: (c: string, force?: boolean) => {
+        const on = force ?? !classes.has(c);
+        if (on) classes.add(c);
+        else classes.delete(c);
+        return on;
+      },
+      contains: (c: string) => classes.has(c),
+    },
+  };
+  return el;
+}
+
+function makeTestView(opts: Record<string, unknown> = {}): {
+  view: ThreeJsView;
+  host: any;
+  events: Array<{type: string; detail: any}>;
+} {
+  const events: Array<{type: string; detail: any}> = [];
+  const host: any = {
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    getBoundingClientRect: () => ({left: 0, top: 0, width: 640, height: 480}),
+    dispatchEvent: (ev: any) => {
+      events.push({type: ev.type, detail: ev.detail});
+      return true;
+    },
+  };
+  const view = new ThreeJsView(host, makeMockCanvas() as any, {
+    autoStart: false,
+    ...opts,
+  });
+  return {view, host, events};
+}
+
+function attachMeshes(view: ThreeJsView, meshes: THREE.Mesh[]): void {
+  const anyV = view as any;
+  anyV.meshObjects = [];
+  anyV.matCache.clear();
+  for (let i = 0; i < meshes.length; i++) {
+    const m = meshes[i];
+    m.userData.__tlMeshIndex = i;
+    if (typeof m.userData.__tlGltfMesh !== 'number') m.userData.__tlGltfMesh = i;
+    if (typeof m.userData.__tlGltfPrim !== 'number') m.userData.__tlGltfPrim = 0;
+    anyV.modelRoot.add(m);
+    anyV.meshObjects.push(m);
+  }
+  anyV.modelRoot.updateMatrixWorld(true);
+}
+
+async function run(): Promise<void> {
+  console.log('=== Model-Viewer v4.4.0 PR 3 Parity Tests ===');
+
+  // 1. parseHotspotVector & parseSurfaceString
+  {
+    const vM = parseHotspotVector('1m 2.5m -3m');
+    assert(Boolean(vM && near(vM[0], 1) && near(vM[1], 2.5) && near(vM[2], -3)), 'parseHotspotVector meters');
+    const vCm = parseHotspotVector('100cm 500mm 2');
+    assert(Boolean(vCm && near(vCm[0], 1) && near(vCm[1], 0.5) && near(vCm[2], 2)), 'parseHotspotVector cm/mm/unitless');
+    assert(parseHotspotVector('1 2') === null, 'parseHotspotVector rejects <3 terms');
+    assert(parseHotspotVector('a b c') === null, 'parseHotspotVector rejects NaN');
+
+    const s8 = parseSurfaceString('0 1 10 11 12 0.25 0.5 0.25');
+    assert(
+      Boolean(
+        s8 &&
+          s8.modelIndex === 0 &&
+          s8.meshIndex === 0 &&
+          s8.primitiveIndex === 1 &&
+          s8.tri[0] === 10 &&
+          s8.tri[1] === 11 &&
+          s8.tri[2] === 12 &&
+          near(s8.bary[0], 0.25) &&
+          near(s8.bary[1], 0.5) &&
+          near(s8.bary[2], 0.25),
+      ),
+      'parseSurfaceString parses 8-number format',
+    );
+    const s9 = parseSurfaceString('2 3 0 4 5 6 0.1 0.2 0.7');
+    assert(Boolean(s9 && s9.modelIndex === 2 && s9.meshIndex === 3 && s9.tri[2] === 6), 'parseSurfaceString parses 9-number format');
+    assert(parseSurfaceString('') === null, 'parseSurfaceString rejects empty');
+    assert(parseSurfaceString('0 0 1 2 3 0.5 0.5') === null, 'parseSurfaceString rejects 7 tokens');
+    assert(parseSurfaceString('-1 0 1 2 3 0.3 0.3 0.4') === null, 'parseSurfaceString rejects negative index');
+    assert(parseSurfaceString('0.5 0 1 2 3 0.3 0.3 0.4') === null, 'parseSurfaceString rejects float index');
+    assert(parseSurfaceString('0 0 1 2 3 NaN 0.3 0.4') === null, 'parseSurfaceString rejects NaN bary');
+  }
+
+  // 2. surfaceFromPoint, evaluateSurfaceHotspot, positionAndNormalFromPoint (turntable + uv), materialFromPoint
+  {
+    const {view} = makeTestView();
+    const matA = new THREE.MeshStandardMaterial({name: 'RedMat', color: 0xff0000});
+    const matB = new THREE.MeshStandardMaterial({name: 'BlueMat', color: 0x0000ff});
+    const cubeA = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), matA);
+    const cubeB = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), matB);
+    cubeB.position.set(3, 0, 0);
+    attachMeshes(view, [cubeA, cubeB]);
+
+    view.setInitialCamera(0, 90, 3);
+    view.jumpCameraToGoal();
+
+    // Center ray hits front face (+Z) of cubeA at (0, 0, 0.5)
+    const surface = view.surfaceFromPoint(320, 240);
+    assert(
+      typeof surface === 'string' &&
+        /^0 0 \d+ \d+ \d+ -?\d+\.\d{3} -?\d+\.\d{3} -?\d+\.\d{3}$/.test(surface),
+      `surfaceFromPoint returns upstream format (got ${surface})`,
+    );
+    assert(view.surfaceFromPoint(5, 5) === null, 'surfaceFromPoint returns null on miss');
+
+    const evalHit = view.evaluateSurfaceHotspot(surface!);
+    assert(
+      Boolean(
+        evalHit &&
+          near(evalHit.position[0], 0, 0.02) &&
+          near(evalHit.position[1], 0, 0.02) &&
+          near(evalHit.position[2], 0.5, 0.02) &&
+          near(evalHit.normal[2], 1, 0.02),
+      ),
+      `evaluateSurfaceHotspot recovers center hit pos/normal (got ${JSON.stringify(evalHit)})`,
+    );
+
+    // Invalid / out-of-range surface strings fail safely with null
+    assert(view.evaluateSurfaceHotspot('99 0 0 1 2 0.3 0.3 0.4') === null, 'out-of-range meshIndex returns null');
+    assert(view.evaluateSurfaceHotspot('0 0 999 1 2 0.3 0.3 0.4') === null, 'out-of-range vertex index returns null');
+    assert(view.evaluateSurfaceHotspot('1 0 0 0 1 2 0.3 0.3 0.4') === null, 'non-zero modelIndex returns null');
+    assert(view.evaluateSurfaceHotspot('bad string') === null, 'garbage surface returns null');
+
+    // Turntable rotation: positionAndNormalFromPoint returns model-space coords & UV
+    view.resetTurntableRotation(-Math.PI / 2);
+    const turnedHit = view.raycastFromScreenPoint(320, 240) as any;
+    assert(
+      Boolean(
+        turnedHit &&
+          turnedHit.modelPoint &&
+          near(turnedHit.modelPoint[0], 0.5, 0.02) &&
+          near(turnedHit.modelPoint[2], 0, 0.02) &&
+          turnedHit.modelNormal &&
+          near(turnedHit.modelNormal[0], 1, 0.02) &&
+          Array.isArray(turnedHit.uv),
+      ),
+      'turned hit returns model-space position (0.5,0,0), normal (1,0,0), and uv',
+    );
+    // Surface hotspot stays invariant in model space under turntable, and hides when rotated 180deg
+    view.resetTurntableRotation(Math.PI);
+    const evalTurned = view.evaluateSurfaceHotspot(surface!);
+    assert(
+      Boolean(evalTurned && near(evalTurned.position[2], 0.5, 0.02) && near(evalTurned.normal[2], 1, 0.02)),
+      'evaluateSurfaceHotspot returns model-space pos/normal under turntable',
+    );
+    const projBack = view.projectPointToScreen(evalTurned!.position, evalTurned!.normal);
+    assert(projBack !== null && projBack.visible === false, 'surface hotspot hides when rotated away from camera');
+    view.resetTurntableRotation(0);
+
+    // materialFromPoint identity with el.model.materials
+    const el = Object.create(ThreeLiveElement.prototype) as ThreeLiveElement;
+    (el as any).viewer = view;
+    const picked0 = el.materialFromPoint(320, 240);
+    assert(picked0 !== null && picked0.name === 'RedMat', 'materialFromPoint hits RedMat');
+    assert(picked0 === el.model.materials[0], 'materialFromPoint returns exact identical wrapper as el.model.materials[0]');
+    assert(picked0 instanceof ThreeLiveElement.Material, 'materialFromPoint wrapper is instanceof Material');
+    assert(el.materialFromPoint(5, 5) === null, 'materialFromPoint returns null on miss');
+
+    // Multi-material mesh resolves by hit.face.materialIndex
+    const multiGeo = new THREE.PlaneGeometry(2, 2);
+    multiGeo.clearGroups();
+    multiGeo.addGroup(0, 3, 0);
+    multiGeo.addGroup(3, 3, 1);
+    const multiMesh = new THREE.Mesh(multiGeo, [matA, matB]);
+    multiMesh.position.set(0, 0, 1);
+    attachMeshes(view, [multiMesh]);
+    const pickMulti = el.materialFromPoint(320, 240);
+    assert(
+      pickMulti === el.model.materials[0] || pickMulti === el.model.materials[1],
+      'multi-material mesh resolves to exact wrapper in el.model.materials',
+    );
+
+    // Empty scene returns null
+    view.clearScene();
+    assert(el.materialFromPoint(320, 240) === null, 'materialFromPoint returns null when no model loaded');
+    assert(el.surfaceFromPoint(320, 240) === null, 'surfaceFromPoint returns null when no model loaded');
+    view.dispose();
+  }
+
+  // 3. Morphed mesh & SkinnedMesh surface evaluation (animated vertices)
+  {
+    const {view} = makeTestView();
+
+    // Morphed triangle: base at y=0, morph target 0 shifts all vertices by +2 on Y
+    const morphGeo = new THREE.BufferGeometry();
+    morphGeo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute([0, 0, 0, 2, 0, 0, 0, 0, -2], 3),
+    );
+    morphGeo.morphAttributes.position = [
+      new THREE.Float32BufferAttribute([0, 2, 0, 0, 2, 0, 0, 2, 0], 3),
+    ];
+    morphGeo.morphTargetsRelative = true;
+    const morphMesh = new THREE.Mesh(morphGeo, new THREE.MeshStandardMaterial());
+    morphMesh.morphTargetInfluences = [0.5];
+
+    // SkinnedMesh triangle bound 100% to bone 0, translated by (0, 3, 0)
+    const skinGeo = new THREE.BufferGeometry();
+    skinGeo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3),
+    );
+    skinGeo.setAttribute(
+      'skinIndex',
+      new THREE.Uint16BufferAttribute([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 4),
+    );
+    skinGeo.setAttribute(
+      'skinWeight',
+      new THREE.Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 4),
+    );
+    const bone = new THREE.Bone();
+    const skeleton = new THREE.Skeleton([bone]);
+    const skinnedMesh = new THREE.SkinnedMesh(skinGeo, new THREE.MeshStandardMaterial());
+    skinnedMesh.add(bone);
+    skinnedMesh.bind(skeleton);
+    bone.position.set(0, 3, 0);
+    bone.updateMatrixWorld(true);
+
+    attachMeshes(view, [morphMesh, skinnedMesh]);
+
+    const morphEval = view.evaluateSurfaceHotspot('0 0 0 1 2 0.5 0.25 0.25');
+    assert(
+      Boolean(morphEval && near(morphEval.position[0], 0.5) && near(morphEval.position[1], 1.0) && near(morphEval.position[2], -0.5)),
+      `morphed surface hotspot follows morphTargetInfluences=0.5 (got ${JSON.stringify(morphEval)})`,
+    );
+    morphMesh.morphTargetInfluences = [1.0];
+    const morphEval2 = view.evaluateSurfaceHotspot('0 0 0 1 2 0.5 0.25 0.25');
+    assert(
+      Boolean(morphEval2 && near(morphEval2.position[1], 2.0)),
+      'morphed surface hotspot updates live when morphTargetInfluences changes to 1.0',
+    );
+
+    const skinEval = view.evaluateSurfaceHotspot('1 0 0 1 2 0.5 0.25 0.25');
+    assert(
+      Boolean(skinEval && near(skinEval.position[0], 0.25) && near(skinEval.position[1], 3.25) && near(skinEval.position[2], 0)),
+      `skinned surface hotspot follows SkinnedMesh bone transform (got ${JSON.stringify(skinEval)})`,
+    );
+    bone.position.set(0, -1, 2);
+    bone.updateMatrixWorld(true);
+    const skinEval2 = view.evaluateSurfaceHotspot('1 0 0 1 2 0.5 0.25 0.25');
+    assert(
+      Boolean(skinEval2 && near(skinEval2.position[1], -0.75) && near(skinEval2.position[2], 2)),
+      'skinned surface hotspot tracks animated bone movement',
+    );
+    view.dispose();
+  }
+
+  // 4. queryHotspot, updateHotspot (surface/position), duplicate slots, data-visibility-attribute & Shadow DOM CSS vars
+  {
+    const {view} = makeTestView();
+    const cube = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    attachMeshes(view, [cube]);
+    view.setInitialCamera(0, 90, 3);
+    view.jumpCameraToGoal();
+
+    const hs1 = makeMockEl('div', {
+      slot: 'hotspot-1',
+      'data-position': '0m 0m 0.5m',
+      'data-normal': '0m 0m 1m',
+      'data-visibility-attribute': 'shown',
+    });
+    const hs2 = makeMockEl('div', {
+      slot: 'hotspot-1',
+      'data-position': '5m 5m 5m',
+      'data-normal': '0m 0m -1m',
+    });
+    const visEvents1: boolean[] = [];
+    const visEvents2: boolean[] = [];
+    hs1.addEventListener('hotspot-visibility', (e: any) => visEvents1.push(e.detail.visible));
+    hs2.addEventListener('hotspot-visibility', (e: any) => visEvents2.push(e.detail.visible));
+
+    const wrapper1 = makeMockEl('div');
+    const el = Object.create(ThreeLiveElement.prototype) as any;
+    el.viewer = view;
+    el.shadowRoot = {mode: 'open'};
+    el.hotspotSlots = new Map([['hotspot-1', wrapper1]]);
+    el.syncHotspotSlots = () => {};
+    el.ensureFocusableHotspots = () => {};
+    el.querySelectorAll = () => [hs1, hs2];
+    el.querySelector = (sel: string) => (sel === '[slot="hotspot-1"]' ? hs1 : null);
+
+    assert(el.queryHotspot('missing-slot') === null, 'queryHotspot returns null for unknown hotspot');
+    const q1 = el.queryHotspot('hotspot-1');
+    assert(
+      Boolean(
+        q1 &&
+          q1.name === 'hotspot-1' &&
+          q1.position.toString() === '0m 0m 0.5m' &&
+          q1.normal.toString() === '0m 0m 1m' &&
+          near(q1.canvasPosition.x, 320, 0.1) &&
+          near(q1.canvasPosition.y, 240, 0.1) &&
+          q1.facingCamera === true,
+      ),
+      `queryHotspot returns position, normal, canvasPosition, facingCamera (got ${JSON.stringify(q1)})`,
+    );
+
+    // Shadow DOM mode toggles .hide on wrapper and does NOT clobber inline opacity!
+    updateHotspotsForElement(el, view);
+    assert(wrapper1.classList.contains('hide') === false, 'visible hotspot wrapper does not have .hide');
+    assert(hs1.style.opacity === '', 'Shadow DOM mode leaves inline opacity unset so CSS vars apply');
+    assert(hs1.hasAttribute('data-shown'), 'data-visibility-attribute toggles data-shown');
+    assert(hs1.style.transform === hs2.style.transform, 'duplicate slot shares first hotspot position');
+    assert(visEvents1[0] === true && visEvents2[0] === true, 'both duplicate slot elements receive hotspot-visibility');
+
+    // Update to back-facing normal -> hides wrapper & dispatches visibility false
+    el.updateHotspot({name: 'hotspot-1', position: '0m 0m -0.5m', normal: '0m 0m -1m'});
+    assert(wrapper1.classList.contains('hide') === true, 'hidden hotspot wrapper receives .hide class');
+    assert(!hs1.hasAttribute('data-shown'), 'data-shown removed when hidden');
+    assert(visEvents2.includes(false), 'duplicate hotspot receives hidden event');
+    assert(el.queryHotspot('hotspot-1')?.facingCamera === false, 'queryHotspot reflects facingCamera=false');
+
+    // Update with surface string, then switch back to static position (clears data-surface)
+    const surf = el.surfaceFromPoint(320, 240);
+    assert(typeof surf === 'string', 'element.surfaceFromPoint delegates to viewer');
+    el.updateHotspot({name: 'hotspot-1', surface: surf!});
+    assert(hs1.getAttribute('data-surface') === surf, 'updateHotspot sets data-surface');
+    const qSurf = el.queryHotspot('hotspot-1');
+    assert(Boolean(qSurf && near(qSurf.position.z, 0.5, 0.02) && qSurf.facingCamera === true), 'queryHotspot evaluates surface pin');
+    el.updateHotspot({name: 'hotspot-1', position: '0m 0m 0m'});
+    assert(!hs1.hasAttribute('data-surface'), 'updateHotspot without surface clears data-surface');
+    assert(el.queryHotspot('hotspot-1')?.position.toString() === '0m 0m 0m', 'queryHotspot returns updated static position');
+
+    // Verify Shadow DOM CSS includes --min-hotspot-opacity, --max-hotspot-opacity & :focus-within
+    const elSrc = fs.readFileSync(
+      path.resolve(__dirname, '../../src/three-live-element.ts'),
+      'utf8',
+    );
+    assert(elSrc.includes('--max-hotspot-opacity,1'), 'Shadow DOM CSS defines --max-hotspot-opacity default 1');
+    assert(elSrc.includes('--min-hotspot-opacity,.25'), 'Shadow DOM CSS defines --min-hotspot-opacity default 0.25');
+    assert(elSrc.includes('.hide:not(:focus-within) ::slotted(*)'), 'Shadow DOM CSS restores opacity on :focus-within');
+    view.dispose();
+  }
+
+  // 5. Animation blending: appendAnimation, detachAnimation, appendedAnimations, events & src-change reset
+  {
+    let animFrames = 0;
+    const {view, events} = makeTestView({
+      onAnimationFrame: () => {
+        animFrames++;
+      },
+    });
+    const boneMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    boneMesh.name = 'Rig';
+    attachMeshes(view, [boneMesh]);
+
+    const makeClip = (name: string, dur: number) =>
+      new THREE.AnimationClip(name, dur, [
+        new THREE.VectorKeyframeTrack('Rig.position', [0, dur], [0, 0, 0, 1, 0, 0]),
+      ]);
+    const clips = [makeClip('Idle', 2.0), makeClip('Punch', 0.5), makeClip('Wave', 1.0)];
+    const anyV = view as any;
+    anyV.threeClips = clips;
+    anyV.mixer = new THREE.AnimationMixer(anyV.modelRoot);
+    // Attach loop + finished handlers matching loadGLBData
+    anyV.mixerLoopCb = (ev: any) => {
+      const clip = ev?.action?.getClip?.();
+      const name: string = clip?.name ?? '';
+      const idx = anyV.markedAnims.findIndex((m: any) => m.name === name);
+      if (idx !== -1 && ev?.action) {
+        const m = anyV.markedAnims.splice(idx, 1)[0];
+        ev.action.stop();
+        ev.action.setLoop(m.loopMode, m.repetitionCount);
+        ev.action.play();
+      }
+      events.push({type: 'loop', detail: {name, count: ev?.action?._loopCount ?? 0}});
+    };
+    anyV.mixerFinishedHandler = (ev: any) => {
+      const clipName: string = ev?.action?.getClip?.()?.name ?? '';
+      if (clipName && anyV.appendedAnims.includes(clipName)) {
+        anyV.appendedAnims = anyV.appendedAnims.filter((n: string) => n !== clipName);
+        anyV.markedAnims = anyV.markedAnims.filter((m: any) => m.name !== clipName);
+      } else if (ev?.action === anyV.activeAction) {
+        if (anyV.appendedAnims.length === 0) anyV.playingAnimation = false;
+      } else {
+        return;
+      }
+      events.push({type: 'finished', detail: {action: ev.action}});
+    };
+    anyV.mixer.addEventListener('loop', anyV.mixerLoopCb);
+    anyV.mixer.addEventListener('finished', anyV.mixerFinishedHandler);
+
+    const elEvents: Array<{type: string; detail: any}> = [];
+    const el = Object.create(ThreeLiveElement.prototype) as any;
+    el.viewer = view;
+    el.getAttribute = (k: string) => (k === 'animation-name' ? 'Idle' : null);
+    el.dispatchEvent = (ev: any) => {
+      elEvents.push({type: ev.type, detail: ev.detail});
+      return true;
+    };
+    view.setAnimationName('Idle');
+
+    assert(el.paused === true, 'starts paused');
+    assert(el.appendedAnimations.length === 0, 'starts with empty appendedAnimations');
+
+    // Primary and unknown names are ignored
+    el.appendAnimation('DoesNotExist');
+    assert(el.appendedAnimations.length === 0, 'unknown clip not added to appendedAnimations');
+    el.appendAnimation('Idle');
+    assert(el.appendedAnimations.length === 0, 'primary animationName not added to appendedAnimations');
+
+    // Append Punch with repetitions=1, weight=0.6, timeScale=2
+    el.appendAnimation('Punch', {repetitions: 1, weight: 0.6, timeScale: 2});
+    assert(el.paused === false, 'appendAnimation unpauses playback');
+    assert(el.appendedAnimations.length === 1 && el.appendedAnimations[0] === 'Punch', 'Punch in appendedAnimations');
+    assert(elEvents.some((e) => e.type === 'append-animation' && e.detail?.name === 'Punch'), 'append-animation event dispatched');
+    const punchAct = anyV.mixer.existingAction(clips[1]);
+    assert(near(punchAct.weight, 0.6) && near(punchAct.timeScale, 2), 'weight and timeScale applied to action');
+
+    // Re-appending Punch does not duplicate it (and defaults omitted timeScale to 1 like upstream)
+    el.appendAnimation('Punch', {weight: 0.8});
+    assert(el.appendedAnimations.length === 1, 'duplicate appendAnimation does not duplicate entry');
+    assert(near(punchAct.weight, 0.8) && near(punchAct.timeScale, 1), 're-append updates weight and resets omitted timeScale to 1');
+    el.appendAnimation('Punch', {weight: 0.8, timeScale: 2});
+
+    // Append Wave alongside Punch with fade & pingPong
+    el.appendAnimation('Wave', {fade: 0.5, pingPong: true, time: 0.1});
+    assert(el.appendedAnimations.join(',') === 'Punch,Wave', 'multiple appended animations tracked');
+
+    // Step frames (update clamps dt to 0.1s): 3×0.1s = 0.3s real (0.6s at 2x > 0.5s Punch duration)
+    view.stepFrame(0.1);
+    view.stepFrame(0.1);
+    view.stepFrame(0.1);
+    assert(animFrames >= 3, 'onAnimationFrame called during blended animation stepping');
+    assert(events.some((e) => e.type === 'finished'), 'finished event fires when repetition-limited appended clip completes');
+    assert(el.appendedAnimations.join(',') === 'Wave', 'finished appended animation removed from appendedAnimations');
+    assert(el.paused === false, 'remains unpaused while Wave is still running');
+
+    // Detach Wave with fade: false
+    el.detachAnimation('Wave', {fade: false});
+    assert(el.appendedAnimations.length === 0, 'detachAnimation removes Wave from appendedAnimations');
+    assert(elEvents.some((e) => e.type === 'detach-animation' && e.detail?.name === 'Wave'), 'detach-animation event dispatched');
+
+    // Detach with fade: 0.5 removes immediately from appendedAnimations and fades out
+    el.appendAnimation('Wave', {weight: 1.0});
+    el.detachAnimation('Wave', {fade: 0.5});
+    assert(el.appendedAnimations.length === 0, 'detachAnimation with fade removes immediately from appendedAnimations');
+
+    // Model reset / clearScene clears appendedAnimations
+    el.appendAnimation('Punch');
+    assert(el.appendedAnimations.includes('Punch'), 'Punch re-appended before scene clear');
+    view.clearScene();
+    assert(el.appendedAnimations.length === 0, 'clearScene (src change / reset) clears appendedAnimations');
+
+    view.dispose();
+  }
+
+  console.log(`\nPassed: ${passed}, Failed: ${failed}`);
+  if (failed > 0) process.exit(1);
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

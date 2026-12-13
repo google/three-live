@@ -106,7 +106,11 @@ import {
   usesScroll,
   type CssNumber,
 } from './css-expr';
-import {updateHotspotsForElement} from './hotspots';
+import {
+  findHotspotElements,
+  resolveHotspotPose,
+  updateHotspotsForElement,
+} from './hotspots';
 import {
   BRAND_SLUG,
   MODEL_VIEWER_ELEMENT_TAG,
@@ -612,6 +616,12 @@ const vec3WithUnits = (x: number, y: number, z: number) => ({
   y,
   z,
   toString: () => `${x}m ${y}m ${z}m`,
+});
+
+const vec2UV = (u: number, v: number) => ({
+  u,
+  v,
+  toString: () => `${u} ${v}`,
 });
 
 const BaseElement =
@@ -1141,7 +1151,7 @@ export class ThreeLiveElement extends BaseElement {
   private uiRootEl: HTMLDivElement | null = null;
   private progressBarEl: HTMLDivElement | null = null;
   private progressFillEl: HTMLDivElement | null = null;
-  private hotspotSlots = new Map<string, HTMLSlotElement>();
+  private hotspotSlots = new Map<string, HTMLElement>();
   private posterEl: HTMLImageElement | null = null;
   private lastEmittedVisibility = false;
   private deferredLazyLoad = false;
@@ -2646,9 +2656,16 @@ export class ThreeLiveElement extends BaseElement {
   } {
     const materials = this.viewer ? this.viewer.getModelMaterials() : [];
     for (const m of materials) {
-      Object.setPrototypeOf(m, Material.prototype);
-      if (m.pbrMetallicRoughness && typeof m.pbrMetallicRoughness === 'object') {
-        Object.setPrototypeOf(m.pbrMetallicRoughness, PBRMetallicRoughness.prototype);
+      if (!(m instanceof Material)) Object.setPrototypeOf(m, Material.prototype);
+      if (
+        m.pbrMetallicRoughness &&
+        typeof m.pbrMetallicRoughness === 'object' &&
+        !(m.pbrMetallicRoughness instanceof PBRMetallicRoughness)
+      ) {
+        Object.setPrototypeOf(
+          m.pbrMetallicRoughness,
+          PBRMetallicRoughness.prototype,
+        );
       }
     }
     return Object.setPrototypeOf(
@@ -2677,6 +2694,33 @@ export class ThreeLiveElement extends BaseElement {
   public pause(): void {
     this.viewer?.pauseAnimation();
     this.fireEvent('pause');
+  }
+
+  /** Names of currently appended (blended) animations (`<model-viewer>` parity). */
+  get appendedAnimations(): string[] {
+    return this.viewer?.getAppendedAnimations?.() ?? [];
+  }
+
+  /** Blends an additional animation clip on top of the active animation (`<model-viewer>` parity). */
+  public appendAnimation(
+    animationName: string,
+    options?: Parameters<ThreeView['appendAnimation']>[1],
+  ): void {
+    if (this.availableAnimations.length === 0) return;
+    const name = animationName || this.animationName || '';
+    this.viewer?.appendAnimation?.(name, options);
+    this.fireEvent('append-animation', {name});
+  }
+
+  /** Detaches a previously appended animation clip (`<model-viewer>` parity). */
+  public detachAnimation(
+    animationName: string,
+    options?: Parameters<ThreeView['detachAnimation']>[1],
+  ): void {
+    if (this.availableAnimations.length === 0) return;
+    const name = animationName || this.animationName || '';
+    this.viewer?.detachAnimation?.(name, options);
+    this.fireEvent('detach-animation', {name});
   }
 
   /**
@@ -3067,14 +3111,59 @@ export class ThreeLiveElement extends BaseElement {
   ): {
     position: {x: number; y: number; z: number; toString(): string};
     normal: {x: number; y: number; z: number; toString(): string};
+    uv: {u: number; v: number; toString(): string} | null;
   } | null {
     const hit = this.viewer?.raycastFromScreenPoint(pixelX, pixelY);
     if (!hit) return null;
-    const [px, py, pz] = hit.hitPoint || (hit as any).point;
-    const [nx, ny, nz] = hit.normal;
+    const h = hit as HitDetail & {
+      modelPoint?: [number, number, number];
+      modelNormal?: [number, number, number];
+      uv?: [number, number] | null;
+    };
+    const [px, py, pz] = h.modelPoint || hit.hitPoint || (hit as any).point;
+    const [nx, ny, nz] = h.modelNormal || hit.normal;
     return {
       position: vec3WithUnits(px, py, pz),
       normal: vec3WithUnits(nx, ny, nz),
+      uv: h.uv ? vec2UV(h.uv[0], h.uv[1]) : null,
+    };
+  }
+
+  public surfaceFromPoint(pixelX: number, pixelY: number): string | null {
+    return this.viewer?.surfaceFromPoint?.(pixelX, pixelY) ?? null;
+  }
+
+  public materialFromPoint(
+    pixelX: number,
+    pixelY: number,
+  ): ReturnType<ThreeView['getModelMaterials']>[number] | null {
+    const hitMat = this.viewer?.materialFromPoint?.(pixelX, pixelY);
+    if (!hitMat) return null;
+    const mats = this.model.materials;
+    return mats.find((m) => m === hitMat || m.index === hitMat.index) ?? null;
+  }
+
+  public queryHotspot(name: string): {
+    name: string;
+    position: {x: number; y: number; z: number; toString(): string};
+    normal: {x: number; y: number; z: number; toString(): string};
+    canvasPosition: {x: number; y: number; z: number; toString(): string};
+    facingCamera: boolean;
+  } | null {
+    if (!name || !this.viewer) return null;
+    const el = findHotspotElements(this, name)[0];
+    const pose = el ? resolveHotspotPose(el, this.viewer) : null;
+    const proj = pose
+      ? this.viewer.projectPointToScreen?.(pose.position, pose.normal)
+      : null;
+    if (!pose || !proj || !Number.isFinite(proj.x + proj.y)) return null;
+    const n = pose.normal ?? [0, 1, 0];
+    return {
+      name,
+      position: vec3WithUnits(pose.position[0], pose.position[1], pose.position[2]),
+      normal: vec3WithUnits(n[0], n[1], n[2]),
+      canvasPosition: vec3WithUnits(proj.x, proj.y, proj.z ?? 0),
+      facingCamera: Boolean(proj.visible),
     };
   }
 
@@ -3611,6 +3700,8 @@ export class ThreeLiveElement extends BaseElement {
       `.${BRAND_SLUG}-ar-button:hover{background-color:rgba(30,41,59,.95);transform:scale(1.04)}` +
       `.${p}-overlay{position:absolute;inset:0;pointer-events:none;z-index:3;overflow:hidden}` +
       `.${p}-overlay ::slotted(*){pointer-events:auto}` +
+      `.${p}-hotspot ::slotted(*){opacity:var(--max-hotspot-opacity,1);transition:opacity .3s}` +
+      `.${p}-hotspot.hide:not(:focus-within) ::slotted(*){opacity:var(--min-hotspot-opacity,.25)}` +
       `.${p}-ui-root{position:absolute;inset:0;pointer-events:none;z-index:4;overflow:hidden}` +
       `.${p}-ui-root>*{pointer-events:auto}` +
       `.${BRAND_SLUG}-toast{position:absolute;bottom:70px;left:50%;transform:translateX(-50%) translateY(10px);z-index:10;padding:10px 16px;background:rgba(15,23,42,.94);color:#f8fafc;border:1px solid rgba(56,189,248,.45);border-radius:14px;font:500 13px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 10px 25px rgba(0,0,0,.45);backdrop-filter:blur(12px);pointer-events:none;opacity:0;transition:opacity .25s,transform .25s;max-width:88%;text-align:center;white-space:normal;word-break:break-word}` +
@@ -3742,18 +3833,21 @@ export class ThreeLiveElement extends BaseElement {
       const name = el.getAttribute?.('slot');
       if (name) desired.add(name);
     }
-    for (const [name, slotEl] of Array.from(this.hotspotSlots.entries())) {
+    for (const [name, el] of this.hotspotSlots) {
       if (!desired.has(name)) {
-        slotEl.remove?.();
+        el.remove?.();
         this.hotspotSlots.delete(name);
       }
     }
     for (const name of desired) {
       if (!this.hotspotSlots.has(name)) {
+        const wrapper = document.createElement('div');
+        wrapper.className = shadowClass('hotspot');
         const slotEl = document.createElement('slot');
         slotEl.name = name;
-        this.overlayEl.appendChild(slotEl);
-        this.hotspotSlots.set(name, slotEl);
+        wrapper.appendChild(slotEl);
+        this.overlayEl.appendChild(wrapper);
+        this.hotspotSlots.set(name, wrapper);
       }
     }
   }
@@ -4203,7 +4297,7 @@ export class ThreeLiveElement extends BaseElement {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['data-position', 'data-normal', 'slot'],
+        attributeFilter: ['data-position', 'data-normal', 'data-surface', 'slot'],
       });
     }
   }
@@ -4330,6 +4424,15 @@ export class ThreeLiveElement extends BaseElement {
       onPanChange: (active: boolean) => {
         const st = this.panTargetEl?.style;
         if (st) st.opacity = active ? '1' : '0';
+      },
+      onAnimationFrame: () => {
+        if (
+          this.hotspotSlots.size > 0 ||
+          (typeof this.querySelector === 'function' &&
+            this.querySelector('[data-surface]'))
+        ) {
+          this.updateHotspots();
+        }
       },
       onCameraChange: (cam: CameraDetail) => {
         this.updateHotspots();
@@ -4989,16 +5092,14 @@ export class ThreeLiveElement extends BaseElement {
     name: string;
     position?: string;
     normal?: string;
+    surface?: string;
   }): void {
     this.syncHotspotSlots();
-    const el = this.querySelector(`[slot="${config.name}"]`);
-    if (el) {
-      if (config.position !== undefined) {
-        el.setAttribute('data-position', config.position);
-      }
-      if (config.normal !== undefined) {
-        el.setAttribute('data-normal', config.normal);
-      }
+    for (const el of findHotspotElements(this, config.name)) {
+      if (config.position !== undefined) el.setAttribute('data-position', config.position);
+      if (config.normal !== undefined) el.setAttribute('data-normal', config.normal);
+      if (config.surface !== undefined) el.setAttribute('data-surface', config.surface);
+      else el.removeAttribute?.('data-surface');
     }
     this.updateHotspots();
   }

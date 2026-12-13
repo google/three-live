@@ -58,9 +58,15 @@ import com.google.android.filament.gltfio.FilamentInstance
 import com.google.android.filament.gltfio.Gltfio
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
+import com.google.threelive.AnimationBlendController
+import com.google.threelive.AnimationClipDescriptor
 import com.google.threelive.AnimationCrossfade
+import com.google.threelive.AppendAnimationOptions
 import com.google.threelive.CapturedFrame
+import com.google.threelive.DetachAnimationOptions
 import com.google.threelive.GltfSceneIndex
+import com.google.threelive.MaterialPickResult
+import com.google.threelive.MaterialPicker
 import com.google.threelive.MiniJson
 import com.google.threelive.OrbitCameraState
 import com.google.threelive.SplatParser
@@ -180,6 +186,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private var fadeFromAnimation = -1
   private var fadeFromTime = 0.0
   private var fadeElapsedMs = 0.0
+  private val animationBlend = AnimationBlendController()
 
   private val dynamicMeshes = HashMap<Int, DynamicMesh>()
   private var nextDynamicId = 1
@@ -375,6 +382,14 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         }
     orbit.setIdealAspect(idealAspect)
     val animCount = loaded.instance?.animator?.animationCount ?: 0
+    val anim = loaded.instance?.animator
+    val clipDescriptors =
+      (0 until animCount).map { i ->
+        val clipName = index.animationNames.getOrNull(i) ?: "animation_$i"
+        val dur = anim?.getAnimationDuration(i)?.toDouble() ?: 0.0
+        AnimationClipDescriptor(clipName, dur)
+      }
+    animationBlend.setAvailableClips(clipDescriptors)
     playingAnimation = if (animCount > 0) -1 else null
     animationTime = 0.0
     applyPostprocessingTraits(glb)
@@ -665,6 +680,29 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   override fun stopAnimation() {
     playingAnimation = null
+    animationBlend.clear()
+  }
+
+  /** Names of currently appended (blended) animation clips (`<model-viewer>` parity). */
+  val appendedAnimations: List<String>
+    get() = animationBlend.appendedAnimations
+
+  /** Blends an additional animation clip on top of the active animation (`<model-viewer>` parity). */
+  fun appendAnimation(
+    name: String,
+    options: AppendAnimationOptions = AppendAnimationOptions(),
+  ): Boolean = animationBlend.appendAnimation(name, options)
+
+  /** Detaches a previously appended animation clip (`<model-viewer>` parity). */
+  fun detachAnimation(
+    name: String,
+    options: DetachAnimationOptions = DetachAnimationOptions(),
+  ): Boolean = animationBlend.detachAnimation(name, options)
+
+  /** Resolves the glTF material for a picked node (`<model-viewer>` `materialFromPoint` parity). */
+  fun materialFromNode(nodeIndex: Int, primitiveIndex: Int = 0): MaterialPickResult? {
+    val idx = sceneIndex ?: return null
+    return MaterialPicker.materialFromHit(nodeIndex, primitiveIndex, idx)
   }
 
   override fun addDynamicMesh(
@@ -1203,23 +1241,42 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   }
 
   private fun advanceAnimation(dt: Double) {
-    val index = playingAnimation ?: return
+    val index = playingAnimation
+    val hasBlends = animationBlend.layers.isNotEmpty()
+    if (index == null && !hasBlends) return
     val animator = asset?.instance?.animator ?: return
-    animationTime += dt
     val count = animator.animationCount
-    if (index < 0) {
-      for (i in 0 until count) applyLooped(animator, i)
-    } else if (index < count) {
-      applyLooped(animator, index)
-      val from = fadeFromAnimation
-      if (from in 0 until count) {
-        fadeFromTime += dt
-        fadeElapsedMs += dt * 1000
-        val alpha = AnimationCrossfade.weight(fadeElapsedMs, animationCrossfadeDurationMs)
-        val d = animator.getAnimationDuration(from).toDouble()
-        val t = if (d > 1e-6) fadeFromTime % d else 0.0
-        animator.applyCrossFade(from, t.toFloat(), alpha.toFloat())
-        if (alpha >= 1.0) fadeFromAnimation = -1
+    if (index != null) {
+      animationTime += dt
+      if (index < 0) {
+        for (i in 0 until count) applyLooped(animator, i)
+      } else if (index < count) {
+        applyLooped(animator, index)
+        val from = fadeFromAnimation
+        if (from in 0 until count) {
+          fadeFromTime += dt
+          fadeElapsedMs += dt * 1000
+          val alpha = AnimationCrossfade.weight(fadeElapsedMs, animationCrossfadeDurationMs)
+          val d = animator.getAnimationDuration(from).toDouble()
+          val t = if (d > 1e-6) fadeFromTime % d else 0.0
+          animator.applyCrossFade(from, t.toFloat(), alpha.toFloat())
+          if (alpha >= 1.0) fadeFromAnimation = -1
+        }
+      }
+    }
+    if (hasBlends) {
+      animationBlend.step(dt)
+      for (layer in animationBlend.layers) {
+        if (layer.clipIndex in 0 until count && layer.effectiveWeight > 1e-4) {
+          val sampleT = AnimationBlendController.sampleTimeSec(layer).toFloat()
+          if (index == null && layer.effectiveWeight >= 0.999) {
+            animator.applyAnimation(layer.clipIndex, sampleT)
+          } else {
+            // Filament applyCrossFade lerps (1 - alpha) * prevAnim + alpha * currentPose.
+            val alpha = (1.0 - layer.effectiveWeight).coerceIn(0.0, 1.0).toFloat()
+            animator.applyCrossFade(layer.clipIndex, sampleT, alpha)
+          }
+        }
       }
     }
     animator.updateBoneMatrices()
