@@ -1012,6 +1012,10 @@ function buildThreeLive() {
       'src/kit-interior.ts', 'three-live-kit-interior',
       'ThreeLiveKitInterior'
     ],
+    [
+      'src/kit-landscape.ts', 'three-live-kit-landscape',
+      'ThreeLiveKitLandscape'
+    ],
     ['src/kits.ts', 'three-live-kits', 'ThreeLiveKits'],
   ];
   for (const [entry, outBase, globalName] of kitTargets) {
@@ -1759,7 +1763,8 @@ function reportSizes() {
     {name: 'three-live-kit-industrial.min.js', budgetKb: '18'},
     {name: 'three-live-kit-science.min.js', budgetKb: '38'},
     {name: 'three-live-kit-interior.min.js', budgetKb: '52'},
-    {name: 'three-live-kits.min.js', budgetKb: '160'},
+    {name: 'three-live-kit-landscape.min.js', budgetKb: '20'},
+    {name: 'three-live-kits.min.js', budgetKb: '176'},
     {name: 'three-live-procedural.min.js', budgetKb: '32'},
     {name: 'three-live-animation.min.js', budgetKb: '12'},
     {name: 'three-live-ai.min.js', budgetKb: '35'},
@@ -1885,6 +1890,7 @@ function reportSizes() {
                  'MAX_SCI_ATOMS',
                  'MAX_ECAD_PINS',
                  'MAX_INT_MODULES',
+                 'MAX_LAND_POINTS',
     ]) {
       if (text.includes(sentinel)) {
         failures.push(`dist/${name} unexpectedly bundles domain kit classes (${

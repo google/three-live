@@ -37,7 +37,8 @@ This file provides high-signal context, architectural invariants, and authoring 
 | Domain Kit (a la carte): Parametric `THREE.Industrial` process pipes, valves, pumps, pallet racks, conveyors, ladders, catwalks, tanks | `<three-live>` / vanilla Three.js | `three-live/kits/industrial` | `three-live-kit-industrial.min.js` |
 | Domain Kit (a la carte): Parametric `THREE.Science` molecules, protein ribbons, crystal lattices, isosurfaces, streamlines, callouts | `<three-live>` / vanilla Three.js | `three-live/kits/science` | `three-live-kit-science.min.js` |
 | Domain Kit (a la carte): Parametric `THREE.Interior` cabinets, cabinet runs, vanities, showers, tubs, toilets, sinks, faucets, finish zones | `<three-live>` / vanilla Three.js | `three-live/kits/interior` | `three-live-kit-interior.min.js` |
-| Domain Kits Roll-Up (a la carte): All 5 domain kits (`Mechanical`, `Architecture`, `Industrial`, `Science`, `Interior` + `THREE.Frames`) | `<three-live>` / vanilla Three.js | `three-live/kits` | `three-live-kits.min.js` |
+| Domain Kit (a la carte): Parametric `THREE.Landscape` seeded trees, instanced plant patches, graded terrain, retaining walls, walkways, fences | `<three-live>` / vanilla Three.js | `three-live/kits/landscape` | `three-live-kit-landscape.min.js` |
+| Domain Kits Roll-Up (a la carte): All 6 domain kits (`Mechanical`, `Architecture`, `Industrial`, `Science`, `Interior`, `Landscape` + `THREE.Frames`) | `<three-live>` / vanilla Three.js | `three-live/kits` | `three-live-kits.min.js` |
 | Add-on: `Box3`/`Sphere`, `CanvasTexture`, `Noise`, `Sprite`, 2D Curves (`SplineCurve`), Scene Helpers | `<three-live>` | `three-live/procedural` | `three-live-procedural.min.js` |
 | Add-on: two-bone/FABRIK `IKSolver` (skinning, morph targets, and keyframe cross-fading are native in `ThreeJsView`) | `<three-live>` | `three-live/animation` | `three-live-animation.min.js` |
 | Add-on: bring-your-own-LLM scene editing (`editScene()`, `undoEdit()`), Tap & Speak & Talk-to-Select | `<three-live>` | `three-live/ai` | `three-live-ai.min.js` |
@@ -240,6 +241,18 @@ Internal CI gzip ceilings are enforced in `scripts/build.js` (`reportSizes()`) a
             `freestanding`), `ToiletGeometry` (`standard`, `skirted`),
             `SinkGeometry`, `FaucetGeometry`, `FinishZoneGeometry` (wall-offset
             tile/backsplash panels with cutouts & tile UVs), `standardClearances()`.
+        -   `THREE.Landscape` (6 + 2 helpers): `TreeGeometry` / `createTree`
+            (seeded gnarled spline trunk with root flare, `habit: 'spreading' |
+            'oval' | 'columnar' | 'conifer' | 'multi-stem' | 'palm'`, `lean`,
+            `forkHeight`, `crown: {clearHeight?, prune?}`, instanced leaf sprigs/
+            fronds, `detail`/`maxTriangles`, `userData.asset = {id: 'tree/<habit>',
+            fit: 'contain', anchor: 'bottom'}`), `PlantGeometry` /
+            `createPlantPatch` (`shrub`, `grass`, `fern`, `groundcover`, instanced
+            over radius or polygon with optional `elevationFn`), `TerrainGeometry`
+            (`heights`, `gradePoints`, `elevationFn`, walkable, perimeter earth
+            skirt), `RetainingWallGeometry` (curved polyline wall with coping),
+            `PathGeometry` (walkable sloped walkway/driveway with curbs & crown),
+            `FenceGeometry` (`board`, `shiplap`, `picket`; `stepped` or `raked`).
     -   **Pattern Arrays (no manual trig/matrix loops):**
         `THREE.PatternInstancer.linear(geo, mat, { count, step | span,
         direction, centered, rotationStep, scaleRange, colors })`,

@@ -323,11 +323,11 @@ class SemanticSceneDocumentTest {
       // Replacement while at capacity succeeds.
       SemanticSceneDocument.registerDomainPack(SemanticDomainPack("cap.pack.0", emptyList()))
 
-      // registerAll loads all 11 standard domain types + 3 core = 14.
+      // registerAll loads all 14 standard domain types + 3 core = 17.
       val fullDoc = SemanticSceneDocument.core("android_full")
       SemanticDomainTypePacks.registerAll(fullDoc)
       val fullTypes = MiniJson.asList(parse(fullDoc.call("""{"op":"listTypes"}"""))["result"])!!
-      assertEquals(14, fullTypes.size)
+      assertEquals(17, fullTypes.size)
 
       // Atomic bulk global registration near 64-pack cap leaves zero partial registrations.
       SemanticSceneDocument.clearDomainPacks()

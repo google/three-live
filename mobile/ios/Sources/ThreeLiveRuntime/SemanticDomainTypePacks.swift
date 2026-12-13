@@ -17,7 +17,7 @@
 import Foundation
 
 /// Layer 4 pluggable semantic domain-type packs for the first-party parametric kits
-/// (`mechanical`, `architecture`, `interior`, `industrial`, `science`).
+/// (`mechanical`, `architecture`, `interior`, `industrial`, `science`, `landscape`).
 ///
 /// Kept separate from `SemanticSceneDocument` (Layer 3) so core semantic document storage,
 /// transactions, and script generation have zero static dependency on domain kits.
@@ -527,16 +527,159 @@ public enum SemanticDomainTypePacks {
     ]
   )
 
-  /// All five first-party Layer 4 semantic domain-type packs.
+  /// Landscape domain kit semantic pack (`landscape.tree`, `landscape.plantPatch`, `landscape.terrain`).
+  public static let landscape = SemanticDomainPack(
+    name: "landscape",
+    types: [
+      TypeDefinition(
+        type: "landscape.tree",
+        typeVersion: 1,
+        description: "Parametric seeded tree with instanced foliage (THREE.Landscape.createTree)",
+        fields: [
+          FieldSchema(
+            name: "habit",
+            kind: "string",
+            defaultValue: "spreading",
+            min: nil,
+            max: nil,
+            unit: nil,
+            enumValues: ["spreading", "oval", "columnar", "conifer", "multi-stem", "palm"]
+          ),
+          FieldSchema(name: "height", kind: "number", defaultValue: 8.0, min: 0.8, max: 40.0, unit: "m"),
+          FieldSchema(name: "spread", kind: "number", defaultValue: 7.0, min: 0.3, max: 40.0, unit: "m"),
+          FieldSchema(name: "trunkDiameter", kind: "number", defaultValue: 0.45, min: 0.03, max: 3.0, unit: "m"),
+          FieldSchema(name: "seed", kind: "integer", defaultValue: 1, min: 1, max: 1000000, unit: nil),
+          FieldSchema(
+            name: "detail",
+            kind: "string",
+            defaultValue: "medium",
+            min: nil,
+            max: nil,
+            unit: nil,
+            enumValues: ["low", "medium", "high"]
+          ),
+          FieldSchema(name: "foliage", kind: "boolean", defaultValue: true, min: nil, max: nil, unit: nil),
+        ],
+        defaultMaterial: DefaultMaterial(color: 0x496d38, roughness: 0.78, metalness: 0.0),
+        endpointRouted: false,
+        emitScript: { ctx in
+          let props = ctx.props
+          let v = ctx.varName
+          let opts: [String: Any] = [
+            "habit": props["habit"] as? String ?? "spreading",
+            "height": XRJSON.number(props["height"]) ?? 8.0,
+            "spread": XRJSON.number(props["spread"]) ?? 7.0,
+            "trunkDiameter": XRJSON.number(props["trunkDiameter"]) ?? 0.45,
+            "seed": Int(XRJSON.number(props["seed"]) ?? 1),
+            "detail": props["detail"] as? String ?? "medium",
+            "foliage": XRJSON.bool(props["foliage"]) ?? true,
+          ]
+          return ["const \(v) = THREE.Landscape.createTree(\(SemanticSceneDocument.encodeJson(opts)));"]
+        }
+      ),
+      TypeDefinition(
+        type: "landscape.plantPatch",
+        typeVersion: 1,
+        description: "Parametric instanced plant patch (THREE.Landscape.createPlantPatch)",
+        fields: [
+          FieldSchema(
+            name: "kind",
+            kind: "string",
+            defaultValue: "shrub",
+            min: nil,
+            max: nil,
+            unit: nil,
+            enumValues: ["shrub", "grass", "fern", "groundcover"]
+          ),
+          FieldSchema(name: "radius", kind: "number", defaultValue: 1.5, min: 0.15, max: 50.0, unit: "m"),
+          FieldSchema(name: "height", kind: "number", defaultValue: 0.85, min: 0.03, max: 6.0, unit: "m"),
+          FieldSchema(name: "spread", kind: "number", defaultValue: 1.0, min: 0.05, max: 6.0, unit: "m"),
+          FieldSchema(name: "count", kind: "integer", defaultValue: 8, min: 1, max: 1024, unit: nil),
+          FieldSchema(name: "seed", kind: "integer", defaultValue: 1, min: 1, max: 1000000, unit: nil),
+          FieldSchema(
+            name: "detail",
+            kind: "string",
+            defaultValue: "medium",
+            min: nil,
+            max: nil,
+            unit: nil,
+            enumValues: ["low", "medium", "high"]
+          ),
+        ],
+        defaultMaterial: DefaultMaterial(color: 0x47733a, roughness: 0.8, metalness: 0.0),
+        endpointRouted: false,
+        emitScript: { ctx in
+          let props = ctx.props
+          let v = ctx.varName
+          let opts: [String: Any] = [
+            "kind": props["kind"] as? String ?? "shrub",
+            "radius": XRJSON.number(props["radius"]) ?? 1.5,
+            "height": XRJSON.number(props["height"]) ?? 0.85,
+            "spread": XRJSON.number(props["spread"]) ?? 1.0,
+            "count": Int(XRJSON.number(props["count"]) ?? 8),
+            "seed": Int(XRJSON.number(props["seed"]) ?? 1),
+            "detail": props["detail"] as? String ?? "medium",
+          ]
+          return ["const \(v) = THREE.Landscape.createPlantPatch(\(SemanticSceneDocument.encodeJson(opts)));"]
+        }
+      ),
+      TypeDefinition(
+        type: "landscape.terrain",
+        typeVersion: 1,
+        description: "Parametric walkable terrain heightfield (THREE.Landscape.TerrainGeometry)",
+        fields: [
+          FieldSchema(name: "width", kind: "number", defaultValue: 20.0, min: 0.5, max: 500.0, unit: "m"),
+          FieldSchema(name: "depth", kind: "number", defaultValue: 20.0, min: 0.5, max: 500.0, unit: "m"),
+          FieldSchema(name: "segmentsX", kind: "integer", defaultValue: 24, min: 1, max: 128, unit: nil),
+          FieldSchema(name: "segmentsZ", kind: "integer", defaultValue: 24, min: 1, max: 128, unit: nil),
+          FieldSchema(name: "skirtDepth", kind: "number", defaultValue: 0.6, min: 0.0, max: 50.0, unit: "m"),
+          FieldSchema(name: "uvScale", kind: "number", defaultValue: 2.0, min: 0.05, max: 100.0, unit: "m"),
+          FieldSchema(
+            name: "detail",
+            kind: "string",
+            defaultValue: "medium",
+            min: nil,
+            max: nil,
+            unit: nil,
+            enumValues: ["low", "medium", "high"]
+          ),
+        ],
+        defaultMaterial: DefaultMaterial(color: 0x5c7a3e, roughness: 0.92, metalness: 0.0),
+        endpointRouted: false,
+        emitScript: { ctx in
+          let props = ctx.props
+          let v = ctx.varName
+          let color = ctx.color
+          let rough = ctx.roughness
+          let metal = ctx.metalness
+          let opts: [String: Any] = [
+            "width": XRJSON.number(props["width"]) ?? 20.0,
+            "depth": XRJSON.number(props["depth"]) ?? 20.0,
+            "segmentsX": Int(XRJSON.number(props["segmentsX"]) ?? 24),
+            "segmentsZ": Int(XRJSON.number(props["segmentsZ"]) ?? 24),
+            "skirtDepth": XRJSON.number(props["skirtDepth"]) ?? 0.6,
+            "uvScale": XRJSON.number(props["uvScale"]) ?? 2.0,
+            "detail": props["detail"] as? String ?? "medium",
+          ]
+          return [
+            "const \(v) = new THREE.Mesh(new THREE.Landscape.TerrainGeometry(\(SemanticSceneDocument.encodeJson(opts))), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
+          ]
+        }
+      ),
+    ]
+  )
+
+  /// All six first-party Layer 4 semantic domain-type packs.
   public static let all: [SemanticDomainPack] = [
     mechanical,
     architecture,
     interior,
     industrial,
     science,
+    landscape,
   ]
 
-  /// Registers all five first-party Layer 4 semantic domain packs onto a single document instance.
+  /// Registers all six first-party Layer 4 semantic domain packs onto a single document instance.
   public static func registerAll(into document: SemanticSceneDocument) {
     for pack in all {
       do {
@@ -547,7 +690,7 @@ public enum SemanticDomainTypePacks {
     }
   }
 
-  /// Atomically registers all five first-party Layer 4 semantic domain packs globally so subsequent
+  /// Atomically registers all six first-party Layer 4 semantic domain packs globally so subsequent
   /// `SemanticSceneDocument(documentId:)` instances include them automatically.
   public static func registerAllAsDefaults() throws {
     try SemanticSceneDocument.registerDomainPacks(all)

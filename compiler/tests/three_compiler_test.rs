@@ -7290,7 +7290,7 @@ fn test_n2_domain_fixtures_compile_and_render() {
 fn test_n11_domain_fixtures_compile_and_render() {
     // Rust/CLI parity for the Phase N11 fixtures (Web: domain_fixtures_n11_test.ts,
     // iOS: DomainFixturesN11ParityTests.swift, Android: DomainFixturesN11ParityTest.kt).
-    let fixtures: [(&str, &str, three_live_compiler::RenderViewMode, &[&str]); 6] = [
+    let fixtures: [(&str, &str, three_live_compiler::RenderViewMode, &[&str]); 7] = [
         (
             "M2",
             include_str!("../../evals/fixtures/m2_crank_slider.js"),
@@ -7344,6 +7344,23 @@ fn test_n11_domain_fixtures_compile_and_render() {
                 "KHR_lights_punctual",
             ],
         ),
+        (
+            "L1",
+            include_str!("../../evals/fixtures/l1_front_yard.js"),
+            three_live_compiler::RenderViewMode::Front,
+            &[
+                "L1_Terrain",
+                "L1_RetainingWall",
+                "L1_EntryPath",
+                "L1_SideFence",
+                "L1_Tree_Spreading",
+                "L1_Tree_Palm",
+                "L1_Patch_Shrubs",
+                "tree/spreading",
+                "EXT_mesh_gpu_instancing",
+                "walkable",
+            ],
+        ),
     ];
 
     for (id, script, view, expected_tokens) in fixtures {
@@ -7378,6 +7395,51 @@ fn test_n11_domain_fixtures_compile_and_render() {
         let (w, h, rgba) = three_live_compiler::render_scene_rgba(&scene, &opts);
         assert_eq!((w, h), (128, 128));
         assert_eq!(rgba.len(), 128 * 128 * 4);
+    }
+}
+
+#[test]
+#[cfg(feature = "kits")]
+fn test_landscape_kit_and_semantic_pack() {
+    use three_live_compiler::semantic_domain_types::{
+        landscape_pack, store_with_standard_domain_packs,
+    };
+
+    // 1. Verify landscape_pack registers all 3 semantic types via pluggable packs
+    let mut store = store_with_standard_domain_packs("rust_landscape_doc");
+    let list_res: serde_json::Value =
+        serde_json::from_str(&store.call(r#"{"op":"listTypes"}"#)).unwrap();
+    let types = list_res["result"].as_array().unwrap();
+    assert!(types.iter().any(|v| v == "landscape.tree"));
+    assert!(types.iter().any(|v| v == "landscape.plantPatch"));
+    assert!(types.iter().any(|v| v == "landscape.terrain"));
+    assert_eq!(landscape_pack().name, "landscape");
+
+    let tx: serde_json::Value = serde_json::from_str(&store.call(
+        r#"{
+            "op": "apply",
+            "baseRevision": 0,
+            "ops": [
+                {"op": "addNode", "node": {"id": "yard", "type": "landscape.terrain", "props": {"width": 16.0, "depth": 14.0, "detail": "low"}}},
+                {"op": "addNode", "node": {"id": "oak", "type": "landscape.tree", "props": {"habit": "spreading", "height": 7.5, "spread": 6.5, "seed": 7, "detail": "low"}, "transform": {"position": [-3.0, 0.0, -2.0]}}},
+                {"op": "addNode", "node": {"id": "ferns", "type": "landscape.plantPatch", "props": {"kind": "fern", "radius": 1.4, "count": 6, "seed": 9, "detail": "low"}, "transform": {"position": [2.5, 0.0, 1.5]}}}
+            ]
+        }"#,
+    ))
+    .unwrap();
+    assert_eq!(tx["ok"], true, "landscape semantic apply failed: {tx:?}");
+
+    let script = store.to_script().expect("to_script failed");
+    assert!(script.contains("THREE.Landscape.createTree"));
+    assert!(script.contains("THREE.Landscape.createPlantPatch"));
+    assert!(script.contains("THREE.Landscape.TerrainGeometry"));
+
+    let glb = transcode_three_to_glb(&script).expect("landscape semantic GLB failed");
+    assert!(glb.len() > 2000 && &glb[0..4] == b"glTF");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let json_str = std::str::from_utf8(&glb[20..20 + json_len]).expect("valid glTF JSON");
+    for tok in ["yard", "oak", "ferns", "tree/spreading", "plant/fern", "walkable"] {
+        assert!(json_str.contains(tok), "compiled landscape GLB missing '{tok}'");
     }
 }
 

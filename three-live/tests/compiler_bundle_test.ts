@@ -865,6 +865,7 @@ console.log('=== Running Hosted Compiler Bundle & AI Protocol Tests ===');
             regNames.includes('kit-interior') &&
             regNames.includes('kit-industrial') &&
             regNames.includes('kit-science') &&
+            regNames.includes('kit-landscape') &&
             regNames.includes('kit-frames') &&
             regNames.includes('acme-kit'),
           'Evaluating three-live-kits.min.js + custom registerExtension populates all expected extensions',

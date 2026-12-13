@@ -1615,11 +1615,28 @@ function serializeScene(
       nodeExtensionsUsed.add('KHR_node_visibility');
     }
 
-    if (obj.userData && Object.keys(obj.userData).length > 0) {
-      const safeExtras = toSafeExtrasJson(obj.userData);
+    // Inherit geometry-level `userData.xr` / `userData.asset` defaults (e.g.
+    // walkable terrain/paths or asset swap hooks on kit geometries) unless
+    // explicitly overridden on the mesh itself.
+    // tslint:disable-next-line:no-any
+    const geomUd = (obj as any).geometry?.userData;
+    const hasGeomMeta = Boolean(geomUd && (geomUd.xr || geomUd.asset));
+    const hasObjUd = Boolean(obj.userData && Object.keys(obj.userData).length > 0);
+    if (hasObjUd || hasGeomMeta) {
+      const mergedUd = hasGeomMeta
+        ? {
+            ...(geomUd.asset ? {asset: geomUd.asset} : {}),
+            ...(geomUd.xr ? {xr: geomUd.xr} : {}),
+            ...(obj.userData || {}),
+            ...(geomUd.xr && obj.userData?.xr && typeof obj.userData.xr === 'object'
+              ? {xr: {...geomUd.xr, ...obj.userData.xr}}
+              : {}),
+          }
+        : obj.userData;
+      const safeExtras = toSafeExtrasJson(mergedUd);
       if (safeExtras) node.extras = safeExtras;
-      if (obj.userData.xr) {
-        const sceneCoreExt = buildSceneCoreExtension(obj.userData.xr);
+      if (mergedUd.xr) {
+        const sceneCoreExt = buildSceneCoreExtension(mergedUd.xr);
         node.extensions = {
           ...(node.extensions || {}),
           MOZ_hubs_components: sceneCoreExt,
@@ -1627,7 +1644,7 @@ function serializeScene(
         };
         // The canonical serializer (spatial plugins bundle / compiler engine) upgrades
         // `extras.xr` and `ANDROID_xr_scenecore` to the normalized trait set.
-        getSharedRegistry().xrTraitSerializer?.gltfNode(node, obj.userData.xr);
+        getSharedRegistry().xrTraitSerializer?.gltfNode(node, mergedUd.xr);
         const texKey = aiTextureKeyOf(obj);
         const xrMat = node.extras?.xr?.material;
         if (

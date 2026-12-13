@@ -15,8 +15,10 @@ import {
   industrialKitPlugin,
   installIndustrialKit,
   installInteriorKit,
+  installLandscapeKit,
   installMechanicalKit,
   interiorKitPlugin,
+  landscapeKitPlugin,
   mechanicalKitPlugin,
 } from '../src/kits';
 import {registerPlugin} from '../src/plugin';
@@ -27,6 +29,7 @@ import {parseGLB} from '../src/glb-utils';
 registerPlugin(framesPlugin);
 registerPlugin(industrialKitPlugin);
 registerPlugin(interiorKitPlugin);
+registerPlugin(landscapeKitPlugin);
 registerPlugin(mechanicalKitPlugin);
 
 let passed = 0;
@@ -56,6 +59,7 @@ console.log('=== Running kit_frames_rigs_g4_test.ts (Phase G4) ===');
 for (const [label, installer, nsKey] of [
   ['installIndustrialKit', installIndustrialKit, 'Industrial'],
   ['installInteriorKit', installInteriorKit, 'Interior'],
+  ['installLandscapeKit', installLandscapeKit, 'Landscape'],
   ['installMechanicalKit', installMechanicalKit, 'Mechanical'],
 ] as const) {
   const fn = new Function(`return (${installer.toString()});`)();

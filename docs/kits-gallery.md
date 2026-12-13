@@ -16,9 +16,9 @@ limitations under the License.
 
 # Domain Kits Visual Catalog
 
-Browse all **186 curated styles & variants** across **64 watertight 2-manifold parametric geometry constructors** in the **5 `three-live` Domain Kits**.
+Browse all **203 curated styles & variants** across **70 watertight 2-manifold parametric geometry constructors** in the **6 `three-live` Domain Kits**.
 
-> **Interactive 3D Inspector:** Open the [**Live Domain Kits Catalog (`examples/kits/`)**](https://google.github.io/three-live/kits/) to toggle between **All Styles** and **Constructors (64)**, search across all kits, orbit/zoom every primitive at 60 fps in `<three-live>` Studio PBR, edit `<script type="text/three">` live, and export `.glb` / `.usdz` assets.
+> **Interactive 3D Inspector:** Open the [**Live Domain Kits Catalog (`examples/kits/`)**](https://google.github.io/three-live/kits/) to toggle between **All Styles** and **Constructors (70)**, search across all kits, orbit/zoom every primitive at 60 fps in `<three-live>` Studio PBR, edit `<script type="text/three">` live, and export `.glb` / `.usdz` assets.
 
 ## Quick Jump
 
@@ -29,8 +29,9 @@ Browse all **186 curated styles & variants** across **64 watertight 2-manifold p
 | [**Industrial & Process Plant**](#industrial-process-plant) | `THREE.Industrial` | `three-live/kits/industrial` | `three-live-kit-industrial.min.js` | **10** | **24** |
 | [**Science, Biology & Math**](#science-biology-math) | `THREE.Science` | `three-live/kits/science` | `three-live-kit-science.min.js` | **14** | **32** |
 | [**Interior & Millwork**](#interior-millwork) | `THREE.Interior` | `three-live/kits/interior` | `three-live-kit-interior.min.js` | **15** | **52** |
+| [**Landscape & Site**](#landscape-site) | `THREE.Landscape` | `three-live/kits/landscape` | `three-live-kit-landscape.min.js` | **6** | **17** |
 
-> Import all 5 domain kits together via `three-live/kits` (`three-live-kits.min.js`), or import individual `three-live/kits/<domain>` packages a la carte.
+> Import all 6 domain kits together via `three-live/kits` (`three-live-kits.min.js`), or import individual `three-live/kits/<domain>` packages a la carte.
 
 ---
 
@@ -161,5 +162,25 @@ Browse all **186 curated styles & variants** across **64 watertight 2-manifold p
 | <img src="../examples/kits/thumbs/interior-sink-v1.webp" alt="Interior.SinkGeometry — Double-Bowl 60/40 Workstation Stainless" width="210"><br>**`SinkGeometry`**<br><sub>Double-Bowl 60/40 Workstation Stainless</sub> | <img src="../examples/kits/thumbs/interior-sink-v2.webp" alt="Interior.SinkGeometry — Classic Bathroom Pedestal Sink" width="210"><br>**`SinkGeometry`**<br><sub>Classic Bathroom Pedestal Sink</sub> | <img src="../examples/kits/thumbs/interior-sink-v3.webp" alt="Interior.SinkGeometry — Modern Wall-Hung Trough Basin + Bottle Trap" width="210"><br>**`SinkGeometry`**<br><sub>Modern Wall-Hung Trough Basin + Bottle Trap</sub> | <img src="../examples/kits/thumbs/interior-sink-v4.webp" alt="Interior.SinkGeometry — Oval Vessel Bathroom Basin" width="210"><br>**`SinkGeometry`**<br><sub>Oval Vessel Bathroom Basin</sub> |
 | <img src="../examples/kits/thumbs/interior-faucet.webp" alt="Interior.FaucetGeometry — Pull-Down Kitchen Faucet + Soap Dispenser" width="210"><br>**`FaucetGeometry`**<br><sub>Pull-Down Kitchen Faucet + Soap Dispenser</sub> | <img src="../examples/kits/thumbs/interior-faucet-v1.webp" alt="Interior.FaucetGeometry — Commercial-Spring Pro Kitchen Faucet" width="210"><br>**`FaucetGeometry`**<br><sub>Commercial-Spring Pro Kitchen Faucet</sub> | <img src="../examples/kits/thumbs/interior-faucet-v2.webp" alt="Interior.FaucetGeometry — Widespread Square Waterfall Bath Faucet" width="210"><br>**`FaucetGeometry`**<br><sub>Widespread Square Waterfall Bath Faucet</sub> | <img src="../examples/kits/thumbs/interior-faucet-v3.webp" alt="Interior.FaucetGeometry — Wall-Mount Dual-Handle Cross Bath Faucet" width="210"><br>**`FaucetGeometry`**<br><sub>Wall-Mount Dual-Handle Cross Bath Faucet</sub> |
 | <img src="../examples/kits/thumbs/interior-faucet-v4.webp" alt="Interior.FaucetGeometry — Freestanding Floor Tub Filler + Hand Shower" width="210"><br>**`FaucetGeometry`**<br><sub>Freestanding Floor Tub Filler + Hand Shower</sub> | <img src="../examples/kits/thumbs/interior-finish-zone.webp" alt="Interior.FinishZoneGeometry — 3D Acoustic White Oak Slat Wall" width="210"><br>**`FinishZoneGeometry`**<br><sub>3D Acoustic White Oak Slat Wall</sub> | <img src="../examples/kits/thumbs/interior-finish-zone-v1.webp" alt="Interior.FinishZoneGeometry — Kitchen Backsplash with Window Cutouts" width="210"><br>**`FinishZoneGeometry`**<br><sub>Kitchen Backsplash with Window Cutouts</sub> | <img src="../examples/kits/thumbs/interior-finish-zone-v2.webp" alt="Interior.FinishZoneGeometry — Architectural Wainscoting Paneling" width="210"><br>**`FinishZoneGeometry`**<br><sub>Architectural Wainscoting Paneling</sub> |
+
+---
+
+## Landscape & Site
+
+**Namespace:** `THREE.Landscape` · **npm Import:** `three-live/kits/landscape` · **Script:** `three-live-kit-landscape.min.js` · **Constructors:** 6 · **Styles:** 17
+
+6 deterministic, Boa-safe site & vegetation elements: seeded gnarled trees across 6 botanical habits (with instanced foliage sprigs/fronds and AssetResolver swap hooks), instanced shrub/grass/fern/groundcover patches, walkable graded terrain heightfields, curved retaining walls with coping, sloped walkways with curbs, and stepped/raked fences.
+
+**Domain Helpers:**
+- `THREE.Landscape.createTree(options, materials?)` — Instanced 3-tone foliage canopy + gnarled spline trunk with userData.asset = {id: "tree/<habit>"} swap hook
+- `THREE.Landscape.createPlantPatch(options, materials?)` — Instanced shrub, grass, fern, or groundcover patch over a radius or polygon with optional elevationFn
+
+| Style 1 | Style 2 | Style 3 | Style 4 |
+| :--- | :--- | :--- | :--- |
+| <img src="../examples/kits/thumbs/landscape-tree.webp" alt="Landscape.TreeGeometry — Spreading Oak (createTree)" width="210"><br>**`TreeGeometry`**<br><sub>Spreading Oak (createTree)</sub> | <img src="../examples/kits/thumbs/landscape-tree-v1.webp" alt="Landscape.TreeGeometry — Conifer Evergreen" width="210"><br>**`TreeGeometry`**<br><sub>Conifer Evergreen</sub> | <img src="../examples/kits/thumbs/landscape-tree-v2.webp" alt="Landscape.TreeGeometry — Palm Tree" width="210"><br>**`TreeGeometry`**<br><sub>Palm Tree</sub> | <img src="../examples/kits/thumbs/landscape-tree-v3.webp" alt="Landscape.TreeGeometry — Multi-Stem Courtyard Tree" width="210"><br>**`TreeGeometry`**<br><sub>Multi-Stem Courtyard Tree</sub> |
+| <img src="../examples/kits/thumbs/landscape-plant.webp" alt="Landscape.PlantGeometry — Shrub Bed (createPlantPatch)" width="210"><br>**`PlantGeometry`**<br><sub>Shrub Bed (createPlantPatch)</sub> | <img src="../examples/kits/thumbs/landscape-plant-v1.webp" alt="Landscape.PlantGeometry — Ornamental Fountain Grass" width="210"><br>**`PlantGeometry`**<br><sub>Ornamental Fountain Grass</sub> | <img src="../examples/kits/thumbs/landscape-plant-v2.webp" alt="Landscape.PlantGeometry — Woodland Fern Rosettes" width="210"><br>**`PlantGeometry`**<br><sub>Woodland Fern Rosettes</sub> | <img src="../examples/kits/thumbs/landscape-plant-v3.webp" alt="Landscape.PlantGeometry — Groundcover Mat" width="210"><br>**`PlantGeometry`**<br><sub>Groundcover Mat</sub> |
+| <img src="../examples/kits/thumbs/landscape-terrain.webp" alt="Landscape.TerrainGeometry — Graded Lot from gradePoints" width="210"><br>**`TerrainGeometry`**<br><sub>Graded Lot from gradePoints</sub> | <img src="../examples/kits/thumbs/landscape-terrain-v1.webp" alt="Landscape.TerrainGeometry — Rolling Hillside (elevationFn)" width="210"><br>**`TerrainGeometry`**<br><sub>Rolling Hillside (elevationFn)</sub> | <img src="../examples/kits/thumbs/landscape-retaining-wall.webp" alt="Landscape.RetainingWallGeometry — Curved Wall with Coping" width="210"><br>**`RetainingWallGeometry`**<br><sub>Curved Wall with Coping</sub> | <img src="../examples/kits/thumbs/landscape-retaining-wall-v1.webp" alt="Landscape.RetainingWallGeometry — Stepped Concrete Seat Wall" width="210"><br>**`RetainingWallGeometry`**<br><sub>Stepped Concrete Seat Wall</sub> |
+| <img src="../examples/kits/thumbs/landscape-path.webp" alt="Landscape.PathGeometry — Curved Walkway with Curbs" width="210"><br>**`PathGeometry`**<br><sub>Curved Walkway with Curbs</sub> | <img src="../examples/kits/thumbs/landscape-path-v1.webp" alt="Landscape.PathGeometry — Flaring Gravel Driveway" width="210"><br>**`PathGeometry`**<br><sub>Flaring Gravel Driveway</sub> | <img src="../examples/kits/thumbs/landscape-fence.webp" alt="Landscape.FenceGeometry — Stepped Cedar Shiplap" width="210"><br>**`FenceGeometry`**<br><sub>Stepped Cedar Shiplap</sub> | <img src="../examples/kits/thumbs/landscape-fence-v1.webp" alt="Landscape.FenceGeometry — Raked Vertical Board Fence" width="210"><br>**`FenceGeometry`**<br><sub>Raked Vertical Board Fence</sub> |
+| <img src="../examples/kits/thumbs/landscape-fence-v2.webp" alt="Landscape.FenceGeometry — White Picket Fence" width="210"><br>**`FenceGeometry`**<br><sub>White Picket Fence</sub> |   |   |   |
 
 > **Multi-Floor & Layer Naming Convention:** When assembling multi-story houses with `THREE.Architecture` and `THREE.Interior`, organize objects under named top-level groups (`Floor 1`, `Floor 2`, `Roof`, `Interiors`) or tag meshes with `userData.layer` so `three-live-layers.min.js` and `three-live-cli render --layers` enable floor-by-floor switching automatically.

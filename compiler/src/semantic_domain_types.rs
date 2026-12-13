@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Layer 4 pluggable semantic domain-type packs for the first-party parametric kits
-//! (`mechanical`, `architecture`, `interior`, `industrial`, `science`).
+//! (`mechanical`, `architecture`, `interior`, `industrial`, `science`, `landscape`).
 //!
 //! Kept separate from [`crate::semantic_doc`] (Layer 3) so core semantic document
 //! storage, transactions, and script generation have zero static dependency on kits.
@@ -1050,26 +1050,360 @@ pub fn science_pack() -> SemanticDomainPack {
     }
 }
 
-/// All five first-party Layer 4 semantic domain-type packs.
-pub fn standard_domain_packs() -> Vec<SemanticDomainPack> {
-    vec![mechanical_pack(), architecture_pack(), interior_pack(), industrial_pack(), science_pack()]
+/// Landscape domain kit semantic pack (`landscape.tree`, `landscape.plantPatch`, `landscape.terrain`).
+pub fn landscape_pack() -> SemanticDomainPack {
+    let detail_values = || vec!["low".into(), "medium".into(), "high".into()];
+    SemanticDomainPack {
+        name: "landscape".to_string(),
+        types: vec![
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("landscape.tree"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric seeded tree with instanced foliage (THREE.Landscape.createTree)",
+                ),
+                fields: vec![
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("habit"),
+                        kind: Cow::Borrowed("string"),
+                        default: json!("spreading"),
+                        min: None,
+                        max: None,
+                        unit: None,
+                        enum_values: vec![
+                            "spreading".into(),
+                            "oval".into(),
+                            "columnar".into(),
+                            "conifer".into(),
+                            "multi-stem".into(),
+                            "palm".into(),
+                        ],
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("height"),
+                        kind: Cow::Borrowed("number"),
+                        default: json!(8.0),
+                        min: Some(0.8),
+                        max: Some(40.0),
+                        unit: Some(Cow::Borrowed("m")),
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("spread"),
+                        kind: Cow::Borrowed("number"),
+                        default: json!(7.0),
+                        min: Some(0.3),
+                        max: Some(40.0),
+                        unit: Some(Cow::Borrowed("m")),
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("trunkDiameter"),
+                        kind: Cow::Borrowed("number"),
+                        default: json!(0.45),
+                        min: Some(0.03),
+                        max: Some(3.0),
+                        unit: Some(Cow::Borrowed("m")),
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("seed"),
+                        kind: Cow::Borrowed("integer"),
+                        default: json!(1),
+                        min: Some(1.0),
+                        max: Some(1000000.0),
+                        unit: None,
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("detail"),
+                        kind: Cow::Borrowed("string"),
+                        default: json!("medium"),
+                        min: None,
+                        max: None,
+                        unit: None,
+                        enum_values: detail_values(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("foliage"),
+                        kind: Cow::Borrowed("boolean"),
+                        default: json!(true),
+                        min: None,
+                        max: None,
+                        unit: None,
+                        enum_values: Vec::new(),
+                    },
+                ],
+                default_material: (0x496d38, 0.78, 0.0),
+                endpoint_routed: false,
+                emit_script: Some(Arc::new(
+                    |ctx: &SemanticScriptContext<'_>, lines: &mut Vec<String>| {
+                        let n = ctx.node;
+                        let v = ctx.var_name;
+                        let habit =
+                            n.props.get("habit").and_then(|x| x.as_str()).unwrap_or("spreading");
+                        let height = n.props.get("height").and_then(|x| x.as_f64()).unwrap_or(8.0);
+                        let spread = n.props.get("spread").and_then(|x| x.as_f64()).unwrap_or(7.0);
+                        let trunk_d =
+                            n.props.get("trunkDiameter").and_then(|x| x.as_f64()).unwrap_or(0.45);
+                        let seed = n.props.get("seed").and_then(|x| x.as_i64()).unwrap_or(1);
+                        let detail =
+                            n.props.get("detail").and_then(|x| x.as_str()).unwrap_or("medium");
+                        let foliage =
+                            n.props.get("foliage").and_then(|x| x.as_bool()).unwrap_or(true);
+                        let opts = json!({
+                            "habit": habit,
+                            "height": height,
+                            "spread": spread,
+                            "trunkDiameter": trunk_d,
+                            "seed": seed,
+                            "detail": detail,
+                            "foliage": foliage,
+                        });
+                        lines.push(format!("const {v} = THREE.Landscape.createTree({opts});"));
+                        Ok(())
+                    },
+                )),
+            },
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("landscape.plantPatch"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric instanced plant patch (THREE.Landscape.createPlantPatch)",
+                ),
+                fields: vec![
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("kind"),
+                        kind: Cow::Borrowed("string"),
+                        default: json!("shrub"),
+                        min: None,
+                        max: None,
+                        unit: None,
+                        enum_values: vec![
+                            "shrub".into(),
+                            "grass".into(),
+                            "fern".into(),
+                            "groundcover".into(),
+                        ],
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("radius"),
+                        kind: Cow::Borrowed("number"),
+                        default: json!(1.5),
+                        min: Some(0.15),
+                        max: Some(50.0),
+                        unit: Some(Cow::Borrowed("m")),
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("height"),
+                        kind: Cow::Borrowed("number"),
+                        default: json!(0.85),
+                        min: Some(0.03),
+                        max: Some(6.0),
+                        unit: Some(Cow::Borrowed("m")),
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("spread"),
+                        kind: Cow::Borrowed("number"),
+                        default: json!(1.0),
+                        min: Some(0.05),
+                        max: Some(6.0),
+                        unit: Some(Cow::Borrowed("m")),
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("count"),
+                        kind: Cow::Borrowed("integer"),
+                        default: json!(8),
+                        min: Some(1.0),
+                        max: Some(1024.0),
+                        unit: None,
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("seed"),
+                        kind: Cow::Borrowed("integer"),
+                        default: json!(1),
+                        min: Some(1.0),
+                        max: Some(1000000.0),
+                        unit: None,
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("detail"),
+                        kind: Cow::Borrowed("string"),
+                        default: json!("medium"),
+                        min: None,
+                        max: None,
+                        unit: None,
+                        enum_values: detail_values(),
+                    },
+                ],
+                default_material: (0x47733a, 0.8, 0.0),
+                endpoint_routed: false,
+                emit_script: Some(Arc::new(
+                    |ctx: &SemanticScriptContext<'_>, lines: &mut Vec<String>| {
+                        let n = ctx.node;
+                        let v = ctx.var_name;
+                        let kind = n.props.get("kind").and_then(|x| x.as_str()).unwrap_or("shrub");
+                        let radius = n.props.get("radius").and_then(|x| x.as_f64()).unwrap_or(1.5);
+                        let height = n.props.get("height").and_then(|x| x.as_f64()).unwrap_or(0.85);
+                        let spread = n.props.get("spread").and_then(|x| x.as_f64()).unwrap_or(1.0);
+                        let count = n.props.get("count").and_then(|x| x.as_i64()).unwrap_or(8);
+                        let seed = n.props.get("seed").and_then(|x| x.as_i64()).unwrap_or(1);
+                        let detail =
+                            n.props.get("detail").and_then(|x| x.as_str()).unwrap_or("medium");
+                        let opts = json!({
+                            "kind": kind,
+                            "radius": radius,
+                            "height": height,
+                            "spread": spread,
+                            "count": count,
+                            "seed": seed,
+                            "detail": detail,
+                        });
+                        lines
+                            .push(format!("const {v} = THREE.Landscape.createPlantPatch({opts});"));
+                        Ok(())
+                    },
+                )),
+            },
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("landscape.terrain"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric walkable terrain heightfield (THREE.Landscape.TerrainGeometry)",
+                ),
+                fields: vec![
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("width"),
+                        kind: Cow::Borrowed("number"),
+                        default: json!(20.0),
+                        min: Some(0.5),
+                        max: Some(500.0),
+                        unit: Some(Cow::Borrowed("m")),
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("depth"),
+                        kind: Cow::Borrowed("number"),
+                        default: json!(20.0),
+                        min: Some(0.5),
+                        max: Some(500.0),
+                        unit: Some(Cow::Borrowed("m")),
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("segmentsX"),
+                        kind: Cow::Borrowed("integer"),
+                        default: json!(24),
+                        min: Some(1.0),
+                        max: Some(128.0),
+                        unit: None,
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("segmentsZ"),
+                        kind: Cow::Borrowed("integer"),
+                        default: json!(24),
+                        min: Some(1.0),
+                        max: Some(128.0),
+                        unit: None,
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("skirtDepth"),
+                        kind: Cow::Borrowed("number"),
+                        default: json!(0.6),
+                        min: Some(0.0),
+                        max: Some(50.0),
+                        unit: Some(Cow::Borrowed("m")),
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("uvScale"),
+                        kind: Cow::Borrowed("number"),
+                        default: json!(2.0),
+                        min: Some(0.05),
+                        max: Some(100.0),
+                        unit: Some(Cow::Borrowed("m")),
+                        enum_values: Vec::new(),
+                    },
+                    SemanticFieldDef {
+                        name: Cow::Borrowed("detail"),
+                        kind: Cow::Borrowed("string"),
+                        default: json!("medium"),
+                        min: None,
+                        max: None,
+                        unit: None,
+                        enum_values: detail_values(),
+                    },
+                ],
+                default_material: (0x5c7a3e, 0.92, 0.0),
+                endpoint_routed: false,
+                emit_script: Some(Arc::new(
+                    |ctx: &SemanticScriptContext<'_>, lines: &mut Vec<String>| {
+                        let (n, v, color, rough, metal) =
+                            (ctx.node, ctx.var_name, ctx.color, ctx.roughness, ctx.metalness);
+                        let width = n.props.get("width").and_then(|x| x.as_f64()).unwrap_or(20.0);
+                        let depth = n.props.get("depth").and_then(|x| x.as_f64()).unwrap_or(20.0);
+                        let sx = n.props.get("segmentsX").and_then(|x| x.as_i64()).unwrap_or(24);
+                        let sz = n.props.get("segmentsZ").and_then(|x| x.as_i64()).unwrap_or(24);
+                        let skirt =
+                            n.props.get("skirtDepth").and_then(|x| x.as_f64()).unwrap_or(0.6);
+                        let uv_scale =
+                            n.props.get("uvScale").and_then(|x| x.as_f64()).unwrap_or(2.0);
+                        let detail =
+                            n.props.get("detail").and_then(|x| x.as_str()).unwrap_or("medium");
+                        let opts = json!({
+                            "width": width,
+                            "depth": depth,
+                            "segmentsX": sx,
+                            "segmentsZ": sz,
+                            "skirtDepth": skirt,
+                            "uvScale": uv_scale,
+                            "detail": detail,
+                        });
+                        lines.push(format!(
+                            "const {v} = new THREE.Mesh(new THREE.Landscape.TerrainGeometry({opts}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
+                        ));
+                        Ok(())
+                    },
+                )),
+            },
+        ],
+    }
 }
 
-/// Registers all five first-party Layer 4 domain packs onto a single store instance.
+/// All six first-party Layer 4 semantic domain-type packs.
+pub fn standard_domain_packs() -> Vec<SemanticDomainPack> {
+    vec![
+        mechanical_pack(),
+        architecture_pack(),
+        interior_pack(),
+        industrial_pack(),
+        science_pack(),
+        landscape_pack(),
+    ]
+}
+
+/// Registers all six first-party Layer 4 domain packs onto a single store instance.
 pub fn register_standard_domain_packs(store: &mut SemanticDocumentStore) {
     for pack in standard_domain_packs() {
         store.register_domain_pack(pack).expect("standard semantic domain pack must be valid");
     }
 }
 
-/// Creates a new [`SemanticDocumentStore`] pre-loaded with all five first-party Layer 4 domain packs.
+/// Creates a new [`SemanticDocumentStore`] pre-loaded with all six first-party Layer 4 domain packs.
 pub fn store_with_standard_domain_packs(document_id: impl Into<String>) -> SemanticDocumentStore {
     let mut store = SemanticDocumentStore::new(document_id);
     register_standard_domain_packs(&mut store);
     store
 }
 
-/// Atomically registers all five first-party Layer 4 domain packs globally so subsequent
+/// Atomically registers all six first-party Layer 4 domain packs globally so subsequent
 /// `SemanticDocumentStore::new(...)` instances include them automatically.
 pub fn register_default_standard_domain_packs() -> Result<(), String> {
     register_semantic_domain_packs(standard_domain_packs())

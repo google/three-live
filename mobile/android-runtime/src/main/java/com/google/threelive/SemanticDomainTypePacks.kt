@@ -22,7 +22,7 @@ import com.google.threelive.SemanticSceneDocument.TypeDefinition
 
 /**
  * Layer 4 pluggable semantic domain-type packs for the first-party parametric kits (`mechanical`,
- * `architecture`, `interior`, `industrial`, `science`).
+ * `architecture`, `interior`, `industrial`, `science`, `landscape`).
  *
  * Kept separate from [SemanticSceneDocument] (Layer 3) so core semantic document storage,
  * transactions, and script generation have zero static dependency on domain kits.
@@ -547,21 +547,135 @@ object SemanticDomainTypePacks {
       ),
     )
 
-  /** All five first-party Layer 4 semantic domain-type packs. */
+  /** Landscape domain kit semantic pack (`landscape.tree`, `landscape.plantPatch`, `landscape.terrain`). */
+  @JvmField
+  val landscape: SemanticDomainPack =
+    SemanticDomainPack(
+      name = "landscape",
+      types = listOf(
+        TypeDefinition(
+          type = "landscape.tree",
+          typeVersion = 1,
+          description = "Parametric seeded tree with instanced foliage (THREE.Landscape.createTree)",
+          fields = listOf(
+            FieldSchema(
+              "habit",
+              "string",
+              "spreading",
+              enumValues = listOf("spreading", "oval", "columnar", "conifer", "multi-stem", "palm"),
+            ),
+            FieldSchema("height", "number", 8.0, 0.8, 40.0, "m"),
+            FieldSchema("spread", "number", 7.0, 0.3, 40.0, "m"),
+            FieldSchema("trunkDiameter", "number", 0.45, 0.03, 3.0, "m"),
+            FieldSchema("seed", "integer", 1, 1.0, 1000000.0, null),
+            FieldSchema("detail", "string", "medium", enumValues = listOf("low", "medium", "high")),
+            FieldSchema("foliage", "boolean", true),
+          ),
+          defaultMaterial = DefaultMaterial(0x496d38, 0.78, 0.0),
+          endpointRouted = false,
+          emitScript = { ctx ->
+            val props = ctx.props
+            val v = ctx.varName
+            val opts = linkedMapOf<String, Any?>(
+              "habit" to (props["habit"] as? String ?: "spreading"),
+              "height" to ((props["height"] as? Number)?.toDouble() ?: 8.0),
+              "spread" to ((props["spread"] as? Number)?.toDouble() ?: 7.0),
+              "trunkDiameter" to ((props["trunkDiameter"] as? Number)?.toDouble() ?: 0.45),
+              "seed" to ((props["seed"] as? Number)?.toInt() ?: 1),
+              "detail" to (props["detail"] as? String ?: "medium"),
+              "foliage" to ((props["foliage"] as? Boolean) ?: true),
+            )
+            listOf("const $v = THREE.Landscape.createTree(${MiniJson.stringify(opts)});")
+          },
+        ),
+        TypeDefinition(
+          type = "landscape.plantPatch",
+          typeVersion = 1,
+          description = "Parametric instanced plant patch (THREE.Landscape.createPlantPatch)",
+          fields = listOf(
+            FieldSchema(
+              "kind",
+              "string",
+              "shrub",
+              enumValues = listOf("shrub", "grass", "fern", "groundcover"),
+            ),
+            FieldSchema("radius", "number", 1.5, 0.15, 50.0, "m"),
+            FieldSchema("height", "number", 0.85, 0.03, 6.0, "m"),
+            FieldSchema("spread", "number", 1.0, 0.05, 6.0, "m"),
+            FieldSchema("count", "integer", 8, 1.0, 1024.0, null),
+            FieldSchema("seed", "integer", 1, 1.0, 1000000.0, null),
+            FieldSchema("detail", "string", "medium", enumValues = listOf("low", "medium", "high")),
+          ),
+          defaultMaterial = DefaultMaterial(0x47733a, 0.8, 0.0),
+          endpointRouted = false,
+          emitScript = { ctx ->
+            val props = ctx.props
+            val v = ctx.varName
+            val opts = linkedMapOf<String, Any?>(
+              "kind" to (props["kind"] as? String ?: "shrub"),
+              "radius" to ((props["radius"] as? Number)?.toDouble() ?: 1.5),
+              "height" to ((props["height"] as? Number)?.toDouble() ?: 0.85),
+              "spread" to ((props["spread"] as? Number)?.toDouble() ?: 1.0),
+              "count" to ((props["count"] as? Number)?.toInt() ?: 8),
+              "seed" to ((props["seed"] as? Number)?.toInt() ?: 1),
+              "detail" to (props["detail"] as? String ?: "medium"),
+            )
+            listOf("const $v = THREE.Landscape.createPlantPatch(${MiniJson.stringify(opts)});")
+          },
+        ),
+        TypeDefinition(
+          type = "landscape.terrain",
+          typeVersion = 1,
+          description = "Parametric walkable terrain heightfield (THREE.Landscape.TerrainGeometry)",
+          fields = listOf(
+            FieldSchema("width", "number", 20.0, 0.5, 500.0, "m"),
+            FieldSchema("depth", "number", 20.0, 0.5, 500.0, "m"),
+            FieldSchema("segmentsX", "integer", 24, 1.0, 128.0, null),
+            FieldSchema("segmentsZ", "integer", 24, 1.0, 128.0, null),
+            FieldSchema("skirtDepth", "number", 0.6, 0.0, 50.0, "m"),
+            FieldSchema("uvScale", "number", 2.0, 0.05, 100.0, "m"),
+            FieldSchema("detail", "string", "medium", enumValues = listOf("low", "medium", "high")),
+          ),
+          defaultMaterial = DefaultMaterial(0x5c7a3e, 0.92, 0.0),
+          endpointRouted = false,
+          emitScript = { ctx ->
+            val props = ctx.props
+            val v = ctx.varName
+            val color = ctx.color
+            val rough = ctx.roughness
+            val metal = ctx.metalness
+            val opts = linkedMapOf<String, Any?>(
+              "width" to ((props["width"] as? Number)?.toDouble() ?: 20.0),
+              "depth" to ((props["depth"] as? Number)?.toDouble() ?: 20.0),
+              "segmentsX" to ((props["segmentsX"] as? Number)?.toInt() ?: 24),
+              "segmentsZ" to ((props["segmentsZ"] as? Number)?.toInt() ?: 24),
+              "skirtDepth" to ((props["skirtDepth"] as? Number)?.toDouble() ?: 0.6),
+              "uvScale" to ((props["uvScale"] as? Number)?.toDouble() ?: 2.0),
+              "detail" to (props["detail"] as? String ?: "medium"),
+            )
+            listOf(
+              "const $v = new THREE.Mesh(new THREE.Landscape.TerrainGeometry(${MiniJson.stringify(opts)}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));"
+            )
+          },
+        ),
+      ),
+    )
+
+  /** All six first-party Layer 4 semantic domain-type packs. */
   @JvmField
   val all: List<SemanticDomainPack> =
     java.util.Collections.unmodifiableList(
-      listOf(mechanical, architecture, interior, industrial, science)
+      listOf(mechanical, architecture, interior, industrial, science, landscape)
     )
 
-  /** Registers all five first-party Layer 4 domain packs onto a single [SemanticSceneDocument]. */
+  /** Registers all six first-party Layer 4 domain packs onto a single [SemanticSceneDocument]. */
   @JvmStatic
   fun registerAll(document: SemanticSceneDocument) {
     for (pack in all) document.registerDomainPack(pack)
   }
 
   /**
-   * Atomically registers all five first-party Layer 4 domain packs globally so subsequent
+   * Atomically registers all six first-party Layer 4 domain packs globally so subsequent
    * `SemanticSceneDocument(documentId)` instances include them automatically.
    */
   @JvmStatic
