@@ -18,6 +18,7 @@
  * - `kit-science`: `THREE.Science`
  * - `kit-interior`: `THREE.Interior`
  * - `kit-landscape`: `THREE.Landscape`
+ * - `kit-furniture`: `THREE.Furniture`
  */
 
 import {registerPlugin} from './plugin';
@@ -44,3 +45,4 @@ export * from './kit-industrial';
 export * from './kit-science';
 export * from './kit-interior';
 export * from './kit-landscape';
+export * from './kit-furniture';

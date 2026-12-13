@@ -290,7 +290,9 @@ export function compileInteractivityGraph(
         } else if (kind === 'toggleVisibility') {
           const tNode =
             targetOf(act, nodeIdx);
-          const varIdx = addVar(`__vis_${tNode}_${aIdx}`, 'bool', true);
+          const initVis =
+            gltfNodes[tNode]?.extensions?.KHR_node_visibility?.visible !== false;
+          const varIdx = addVar(`__vis_${tNode}_${aIdx}`, 'bool', initVis);
           const getIdx = addNode('variable/get', {configuration: {variable: varIdx}});
           const notIdx = addNode('math/not', {values: {a: link(getIdx)}});
           const setVarIdx = addNode('variable/set', {

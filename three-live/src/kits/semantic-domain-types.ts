@@ -1073,7 +1073,388 @@ export const landscapeSemanticPack: SemanticDomainPack = {
   types: createLandscapeSemanticTypes(),
 };
 
-/** All six first-party Layer 4 semantic domain-type packs. */
+/** Parametric semantic node types for the Furniture domain kit (12 `furniture.*` types). */
+export function createFurnitureSemanticTypes(): SemanticNodeTypeDefinition[] {
+  const detailLevels = ['low', 'medium', 'high'] as const;
+  const caseBases = ['legs', 'tapered-legs', 'sled', 'plinth', 'floating'] as const;
+  const caseFronts = ['slab', 'shaker', 'fluted', 'slatted', 'glass', 'recessed-pull'] as const;
+  const caseHw = ['none', 'knob', 'bar', 'edge', 'recessed'] as const;
+
+  const makeMeshType = (
+    type: string,
+    ctor: string,
+    description: string,
+    fields: SemanticNodeTypeDefinition['fields'],
+    pickOpts: (p: Record<string, unknown>) => Record<string, unknown>,
+  ): SemanticNodeTypeDefinition => ({
+    type,
+    typeVersion: 1,
+    description,
+    fields,
+    build(_ctx, node, THREE) {
+      const opts = pickOpts(node.props as Record<string, unknown>);
+      const geom = new THREE.Furniture[ctor](opts);
+      const mats =
+        typeof THREE.Furniture.materials === 'function'
+          ? THREE.Furniture.materials(geom)
+          : new THREE.MeshStandardMaterial({
+              color: node.material?.color ?? 0xd8d1c4,
+              roughness: node.material?.roughness ?? 0.72,
+              metalness: node.material?.metalness ?? 0.05,
+            });
+      return new THREE.Mesh(geom, mats);
+    },
+    emitScript(_ctx, node, v) {
+      const opts = pickOpts(node.props as Record<string, unknown>);
+      return [
+        `const ${v}_g = new THREE.Furniture.${ctor}(${safeJsonForScript(opts)});`,
+        `const ${v} = new THREE.Mesh(${v}_g, THREE.Furniture.materials(${v}_g));`,
+      ].join('\n');
+    },
+  });
+
+  return [
+    makeMeshType(
+      'furniture.sofa',
+      'SofaGeometry',
+      'Parametric sofa / sectional / daybed (THREE.Furniture.SofaGeometry)',
+      [
+        {name: 'seats', kind: 'integer', default: 3, min: 1, max: 4},
+        {name: 'width', kind: 'number', default: 2.18, min: 0.72, max: 4.2, unit: 'm'},
+        {name: 'depth', kind: 'number', default: 0.92, min: 0.65, max: 1.35, unit: 'm'},
+        {name: 'height', kind: 'number', default: 0.82, min: 0.55, max: 1.15, unit: 'm'},
+        {name: 'shape', kind: 'enum', default: 'straight', values: ['straight', 'l-left', 'l-right', 'daybed']},
+        {name: 'arms', kind: 'enum', default: 'track', values: ['track', 'rolled', 'sloped', 'none']},
+        {name: 'back', kind: 'enum', default: 'cushioned', values: ['cushioned', 'tight', 'tufted', 'low']},
+        {name: 'legs', kind: 'enum', default: 'tapered', values: ['tapered', 'straight', 'sled', 'plinth']},
+        {name: 'throwPillows', kind: 'integer', default: 2, min: 0, max: 4},
+        {name: 'detail', kind: 'enum', default: 'medium', values: detailLevels},
+      ],
+      (p) => ({
+        seats: p.seats,
+        width: p.width,
+        depth: p.depth,
+        height: p.height,
+        shape: p.shape,
+        arms: p.arms,
+        back: p.back,
+        legs: p.legs,
+        throwPillows: p.throwPillows,
+        detail: p.detail,
+      }),
+    ),
+    makeMeshType(
+      'furniture.loungeChair',
+      'LoungeChairGeometry',
+      'Parametric armchair, accent lounge chair, or chaise lounger (THREE.Furniture.LoungeChairGeometry)',
+      [
+        {name: 'type', kind: 'enum', default: 'armchair', values: ['armchair', 'accent', 'chaise']},
+        {name: 'width', kind: 'number', default: 0.84, min: 0.58, max: 1.25, unit: 'm'},
+        {name: 'depth', kind: 'number', default: 0.86, min: 0.65, max: 2.35, unit: 'm'},
+        {name: 'height', kind: 'number', default: 0.82, min: 0.55, max: 1.12, unit: 'm'},
+        {name: 'arms', kind: 'enum', default: 'track', values: ['track', 'wood-open', 'sloped', 'none']},
+        {name: 'legs', kind: 'enum', default: 'tapered', values: ['tapered', 'straight', 'sled', 'swivel']},
+        {name: 'reclineDeg', kind: 'number', default: 14, min: 6, max: 65, unit: 'deg'},
+        {name: 'ottoman', kind: 'boolean', default: false},
+        {name: 'detail', kind: 'enum', default: 'medium', values: detailLevels},
+      ],
+      (p) => ({
+        type: p.type,
+        width: p.width,
+        depth: p.depth,
+        height: p.height,
+        arms: p.arms,
+        legs: p.legs,
+        reclineDeg: p.reclineDeg,
+        ottoman: p.ottoman,
+        detail: p.detail,
+      }),
+    ),
+    makeMeshType(
+      'furniture.bed',
+      'BedGeometry',
+      'Parametric bed with platform/panel/upholstered/canopy frame and bedding (THREE.Furniture.BedGeometry)',
+      [
+        {name: 'size', kind: 'enum', default: 'queen', values: ['twin', 'full', 'queen', 'king', 'cal-king']},
+        {name: 'frame', kind: 'enum', default: 'platform', values: ['platform', 'panel', 'upholstered', 'canopy']},
+        {name: 'headboard', kind: 'enum', default: 'panel', values: ['panel', 'upholstered', 'slatted', 'tufted', 'wingback', 'none']},
+        {name: 'legs', kind: 'enum', default: 'recessed', values: ['recessed', 'tapered', 'straight', 'plinth']},
+        {name: 'headboardHeight', kind: 'number', default: 1.12, min: 0.65, max: 2.4, unit: 'm'},
+        {name: 'footboard', kind: 'boolean', default: false},
+        {name: 'bedding', kind: 'boolean', default: true},
+        {name: 'pillows', kind: 'integer', default: 2, min: 0, max: 4},
+        {name: 'detail', kind: 'enum', default: 'medium', values: detailLevels},
+      ],
+      (p) => ({
+        size: p.size,
+        frame: p.frame,
+        headboard: p.headboard,
+        legs: p.legs,
+        headboardHeight: p.headboardHeight,
+        footboard: p.footboard,
+        bedding: p.bedding,
+        pillows: p.pillows,
+        detail: p.detail,
+      }),
+    ),
+    makeMeshType(
+      'furniture.nightstand',
+      'NightstandGeometry',
+      'Parametric bedside table / nightstand with top anchor frame (THREE.Furniture.NightstandGeometry)',
+      [
+        {name: 'width', kind: 'number', default: 0.56, min: 0.32, max: 0.95, unit: 'm'},
+        {name: 'depth', kind: 'number', default: 0.44, min: 0.28, max: 0.70, unit: 'm'},
+        {name: 'height', kind: 'number', default: 0.56, min: 0.35, max: 0.85, unit: 'm'},
+        {name: 'storage', kind: 'enum', default: 'two-drawer', values: ['drawer', 'two-drawer', 'drawer-shelf', 'open-shelf', 'door']},
+        {name: 'base', kind: 'enum', default: 'tapered-legs', values: caseBases},
+        {name: 'frontStyle', kind: 'enum', default: 'slab', values: caseFronts},
+        {name: 'hardware', kind: 'enum', default: 'bar', values: caseHw},
+        {name: 'detail', kind: 'enum', default: 'medium', values: detailLevels},
+      ],
+      (p) => ({
+        width: p.width,
+        depth: p.depth,
+        height: p.height,
+        storage: p.storage,
+        base: p.base,
+        frontStyle: p.frontStyle,
+        hardware: p.hardware,
+        detail: p.detail,
+      }),
+    ),
+    makeMeshType(
+      'furniture.table',
+      'TableGeometry',
+      'Parametric dining, coffee, side, or console table (THREE.Furniture.TableGeometry)',
+      [
+        {name: 'width', kind: 'number', default: 1.80, min: 0.30, max: 4.20, unit: 'm'},
+        {name: 'depth', kind: 'number', default: 0.95, min: 0.25, max: 2.20, unit: 'm'},
+        {name: 'height', kind: 'number', default: 0.75, min: 0.26, max: 1.15, unit: 'm'},
+        {name: 'topShape', kind: 'enum', default: 'rectangle', values: ['rectangle', 'round', 'oval', 'racetrack']},
+        {name: 'base', kind: 'enum', default: 'four-leg', values: ['four-leg', 'tapered-leg', 'pedestal', 'double-pedestal', 'trestle', 'sled', 'drum']},
+        {name: 'apron', kind: 'boolean', default: true},
+        {name: 'lowerShelf', kind: 'boolean', default: false},
+        {name: 'detail', kind: 'enum', default: 'medium', values: detailLevels},
+      ],
+      (p) => ({
+        width: p.width,
+        depth: p.depth,
+        height: p.height,
+        topShape: p.topShape,
+        base: p.base,
+        apron: p.apron,
+        lowerShelf: p.lowerShelf,
+        detail: p.detail,
+      }),
+    ),
+    makeMeshType(
+      'furniture.chair',
+      'ChairGeometry',
+      'Parametric dining or swivel/caster desk chair (THREE.Furniture.ChairGeometry)',
+      [
+        {name: 'width', kind: 'number', default: 0.48, min: 0.36, max: 0.72, unit: 'm'},
+        {name: 'depth', kind: 'number', default: 0.52, min: 0.38, max: 0.72, unit: 'm'},
+        {name: 'height', kind: 'number', default: 0.82, min: 0.62, max: 1.18, unit: 'm'},
+        {name: 'base', kind: 'enum', default: 'four-leg', values: ['four-leg', 'tapered-leg', 'cantilever', 'sled', 'swivel', 'caster-5star']},
+        {name: 'back', kind: 'enum', default: 'crest', values: ['crest', 'spindle', 'slat', 'solid', 'wishbone', 'mesh']},
+        {name: 'arms', kind: 'enum', default: 'none', values: ['none', 'open', 'closed', 't-arm']},
+        {name: 'seat', kind: 'enum', default: 'upholstered', values: ['upholstered', 'wood', 'molded']},
+        {name: 'detail', kind: 'enum', default: 'medium', values: detailLevels},
+      ],
+      (p) => ({
+        width: p.width,
+        depth: p.depth,
+        height: p.height,
+        base: p.base,
+        back: p.back,
+        arms: p.arms,
+        seat: p.seat,
+        detail: p.detail,
+      }),
+    ),
+    makeMeshType(
+      'furniture.desk',
+      'DeskGeometry',
+      'Parametric work desk (panel, four-leg, trestle, pedestal, standing) (THREE.Furniture.DeskGeometry)',
+      [
+        {name: 'width', kind: 'number', default: 1.50, min: 0.80, max: 2.60, unit: 'm'},
+        {name: 'depth', kind: 'number', default: 0.74, min: 0.48, max: 1.15, unit: 'm'},
+        {name: 'height', kind: 'number', default: 0.75, min: 0.64, max: 1.25, unit: 'm'},
+        {name: 'base', kind: 'enum', default: 'panel', values: ['four-leg', 'panel', 'trestle', 'sled', 'pedestal-left', 'pedestal-right', 'pedestal-both', 'standing']},
+        {name: 'drawers', kind: 'integer', default: 0, min: 0, max: 3},
+        {name: 'modestyPanel', kind: 'boolean', default: false},
+        {name: 'returnSide', kind: 'enum', default: 'none', values: ['none', 'left', 'right']},
+        {name: 'detail', kind: 'enum', default: 'medium', values: detailLevels},
+      ],
+      (p) => ({
+        width: p.width,
+        depth: p.depth,
+        height: p.height,
+        base: p.base,
+        drawers: p.drawers,
+        modestyPanel: p.modestyPanel,
+        returnSide: p.returnSide,
+        detail: p.detail,
+      }),
+    ),
+    makeMeshType(
+      'furniture.stool',
+      'StoolGeometry',
+      'Parametric counter, bar, or low stool (THREE.Furniture.StoolGeometry)',
+      [
+        {name: 'height', kind: 'number', default: 0.66, min: 0.36, max: 0.90, unit: 'm'},
+        {name: 'base', kind: 'enum', default: 'pedestal', values: ['pedestal', 'four-leg', 'tapered-leg', 'sled']},
+        {name: 'seatShape', kind: 'enum', default: 'round', values: ['round', 'saddle', 'square']},
+        {name: 'back', kind: 'enum', default: 'low', values: ['none', 'low', 'mid']},
+        {name: 'footrest', kind: 'enum', default: 'ring', values: ['ring', 'rail', 'none']},
+        {name: 'cushion', kind: 'boolean', default: true},
+        {name: 'detail', kind: 'enum', default: 'medium', values: detailLevels},
+      ],
+      (p) => ({
+        height: p.height,
+        base: p.base,
+        seatShape: p.seatShape,
+        back: p.back,
+        footrest: p.footrest,
+        cushion: p.cushion,
+        detail: p.detail,
+      }),
+    ),
+    makeMeshType(
+      'furniture.credenza',
+      'CredenzaGeometry',
+      'Parametric credenza / sideboard / media console (THREE.Furniture.CredenzaGeometry)',
+      [
+        {name: 'width', kind: 'number', default: 1.80, min: 0.90, max: 3.20, unit: 'm'},
+        {name: 'depth', kind: 'number', default: 0.46, min: 0.30, max: 0.68, unit: 'm'},
+        {name: 'height', kind: 'number', default: 0.76, min: 0.45, max: 1.05, unit: 'm'},
+        {name: 'bays', kind: 'integer', default: 3, min: 2, max: 6},
+        {name: 'layout', kind: 'enum', default: 'doors', values: ['doors', 'drawers', 'doors-center-drawers', 'doors-open-shelf']},
+        {name: 'base', kind: 'enum', default: 'tapered-legs', values: caseBases},
+        {name: 'frontStyle', kind: 'enum', default: 'fluted', values: caseFronts},
+        {name: 'hardware', kind: 'enum', default: 'bar', values: caseHw},
+        {name: 'detail', kind: 'enum', default: 'medium', values: detailLevels},
+      ],
+      (p) => ({
+        width: p.width,
+        depth: p.depth,
+        height: p.height,
+        bays: p.bays,
+        layout: p.layout,
+        base: p.base,
+        frontStyle: p.frontStyle,
+        hardware: p.hardware,
+        detail: p.detail,
+      }),
+    ),
+    makeMeshType(
+      'furniture.rug',
+      'RugGeometry',
+      'Parametric grounded walkable area rug (THREE.Furniture.RugGeometry)',
+      [
+        {name: 'width', kind: 'number', default: 2.40, min: 0.50, max: 8.00, unit: 'm'},
+        {name: 'depth', kind: 'number', default: 1.70, min: 0.40, max: 8.00, unit: 'm'},
+        {name: 'thickness', kind: 'number', default: 0.016, min: 0.005, max: 0.045, unit: 'm'},
+        {name: 'shape', kind: 'enum', default: 'rectangle', values: ['rectangle', 'round', 'oval', 'runner']},
+        {name: 'border', kind: 'boolean', default: true},
+        {name: 'fringe', kind: 'boolean', default: false},
+        {name: 'detail', kind: 'enum', default: 'medium', values: detailLevels},
+      ],
+      (p) => ({
+        width: p.width,
+        depth: p.depth,
+        thickness: p.thickness,
+        shape: p.shape,
+        border: p.border,
+        fringe: p.fringe,
+        detail: p.detail,
+      }),
+    ),
+    makeMeshType(
+      'furniture.lamp',
+      'LampGeometry',
+      'Parametric freestanding table, floor, arc, or desk lamp (THREE.Furniture.LampGeometry)',
+      [
+        {name: 'mount', kind: 'enum', default: 'table', values: ['table', 'floor', 'arc', 'desk']},
+        {name: 'height', kind: 'number', default: 0.56, min: 0.24, max: 2.60, unit: 'm'},
+        {name: 'shadeRadius', kind: 'number', default: 0.16, min: 0.055, max: 0.42, unit: 'm'},
+        {name: 'shade', kind: 'enum', default: 'drum', values: ['drum', 'empire', 'dome', 'globe', 'lantern', 'cone', 'cylinder']},
+        {name: 'base', kind: 'enum', default: 'ceramic-vase', values: ['ceramic-vase', 'column', 'tripod', 'weighted-disc', 'block']},
+        {name: 'lit', kind: 'boolean', default: true},
+        {name: 'detail', kind: 'enum', default: 'medium', values: detailLevels},
+      ],
+      (p) => ({
+        mount: p.mount,
+        height: p.height,
+        shadeRadius: p.shadeRadius,
+        shade: p.shade,
+        base: p.base,
+        lit: p.lit,
+        detail: p.detail,
+      }),
+    ),
+    {
+      type: 'furniture.planter',
+      typeVersion: 1,
+      description: 'Parametric planter container delegating optional foliage to THREE.Landscape (THREE.Furniture.createPlanter)',
+      fields: [
+        {name: 'diameter', kind: 'number', default: 0.38, min: 0.14, max: 1.40, unit: 'm'},
+        {name: 'height', kind: 'number', default: 0.42, min: 0.14, max: 1.20, unit: 'm'},
+        {name: 'shape', kind: 'enum', default: 'cylinder', values: ['cylinder', 'tapered', 'bowl', 'cube', 'trough', 'fluted']},
+        {name: 'stand', kind: 'enum', default: 'none', values: ['none', 'wood-cross', 'metal-ring', 'legs']},
+        {name: 'saucer', kind: 'boolean', default: false},
+        {name: 'soil', kind: 'boolean', default: true},
+        {name: 'plant', kind: 'enum', default: 'none', values: ['none', 'shrub', 'fern', 'grass', 'groundcover', 'asset']},
+        {name: 'detail', kind: 'enum', default: 'medium', values: detailLevels},
+      ],
+      build(_ctx, node, THREE) {
+        const p = node.props as Record<string, unknown>;
+        const opts: Record<string, unknown> = {
+          diameter: p.diameter,
+          height: p.height,
+          shape: p.shape,
+          stand: p.stand,
+          saucer: p.saucer,
+          soil: p.soil,
+          detail: p.detail,
+        };
+        if (p.plant && p.plant !== 'none') {
+          opts.plant = p.plant;
+          return THREE.Furniture.createPlanter(opts);
+        }
+        const geom = new THREE.Furniture.PlanterGeometry(opts);
+        return new THREE.Mesh(geom, THREE.Furniture.materials(geom));
+      },
+      emitScript(_ctx, node, v) {
+        const p = node.props as Record<string, unknown>;
+        const opts: Record<string, unknown> = {
+          diameter: p.diameter,
+          height: p.height,
+          shape: p.shape,
+          stand: p.stand,
+          saucer: p.saucer,
+          soil: p.soil,
+          detail: p.detail,
+        };
+        if (p.plant && p.plant !== 'none') {
+          opts.plant = p.plant;
+          return `const ${v} = THREE.Furniture.createPlanter(${safeJsonForScript(opts)});`;
+        }
+        return [
+          `const ${v}_g = new THREE.Furniture.PlanterGeometry(${safeJsonForScript(opts)});`,
+          `const ${v} = new THREE.Mesh(${v}_g, THREE.Furniture.materials(${v}_g));`,
+        ].join('\n');
+      },
+    },
+  ];
+}
+
+export const furnitureSemanticPack: SemanticDomainPack = {
+  name: 'furniture',
+  types: createFurnitureSemanticTypes(),
+};
+
+/** All seven first-party Layer 4 semantic domain-type packs. */
 export const STANDARD_SEMANTIC_DOMAIN_PACKS: readonly SemanticDomainPack[] = [
   mechanicalSemanticPack,
   architectureSemanticPack,
@@ -1081,6 +1462,7 @@ export const STANDARD_SEMANTIC_DOMAIN_PACKS: readonly SemanticDomainPack[] = [
   industrialSemanticPack,
   scienceSemanticPack,
   landscapeSemanticPack,
+  furnitureSemanticPack,
 ];
 
 /** Returns fresh definitions for all first-party Layer 4 domain semantic node types combined. */
@@ -1092,11 +1474,12 @@ export function createDomainSemanticTypes(): SemanticNodeTypeDefinition[] {
     ...createIndustrialSemanticTypes(),
     ...createScienceSemanticTypes(),
     ...createLandscapeSemanticTypes(),
+    ...createFurnitureSemanticTypes(),
   ];
 }
 
 /**
- * Atomically registers all six first-party Layer 4 semantic domain packs into
+ * Atomically registers all seven first-party Layer 4 semantic domain packs into
  * `store` (when supplied) or globally via `registerSemanticDomainPacks()` so
  * subsequent `new SemanticDocumentStore(...)` instances include them
  * automatically.

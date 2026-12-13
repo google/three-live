@@ -7290,7 +7290,7 @@ fn test_n2_domain_fixtures_compile_and_render() {
 fn test_n11_domain_fixtures_compile_and_render() {
     // Rust/CLI parity for the Phase N11 fixtures (Web: domain_fixtures_n11_test.ts,
     // iOS: DomainFixturesN11ParityTests.swift, Android: DomainFixturesN11ParityTest.kt).
-    let fixtures: [(&str, &str, three_live_compiler::RenderViewMode, &[&str]); 7] = [
+    let fixtures: [(&str, &str, three_live_compiler::RenderViewMode, &[&str]); 8] = [
         (
             "M2",
             include_str!("../../evals/fixtures/m2_crank_slider.js"),
@@ -7359,6 +7359,24 @@ fn test_n11_domain_fixtures_compile_and_render() {
                 "tree/spreading",
                 "EXT_mesh_gpu_instancing",
                 "walkable",
+            ],
+        ),
+        (
+            "F1",
+            include_str!("../../evals/fixtures/f1_furnished_suite.js"),
+            three_live_compiler::RenderViewMode::Front,
+            &[
+                "F1_LivingRug",
+                "F1_Sofa",
+                "F1_CoffeeTable",
+                "F1_Credenza",
+                "F1_DiningSet",
+                "F1_QueenBed",
+                "F1_Desk",
+                "furniture/sofa",
+                "clearance",
+                "EXT_mesh_gpu_instancing",
+                "KHR_interactivity",
             ],
         ),
     ];
@@ -7440,6 +7458,66 @@ fn test_landscape_kit_and_semantic_pack() {
     let json_str = std::str::from_utf8(&glb[20..20 + json_len]).expect("valid glTF JSON");
     for tok in ["yard", "oak", "ferns", "tree/spreading", "plant/fern", "walkable"] {
         assert!(json_str.contains(tok), "compiled landscape GLB missing '{tok}'");
+    }
+}
+
+#[test]
+#[cfg(feature = "kits")]
+fn test_furniture_kit_and_semantic_pack() {
+    use three_live_compiler::semantic_domain_types::{
+        furniture_pack, store_with_standard_domain_packs,
+    };
+
+    let mut store = store_with_standard_domain_packs("rust_furniture_doc");
+    let list_res: serde_json::Value =
+        serde_json::from_str(&store.call(r#"{"op":"listTypes"}"#)).unwrap();
+    let types = list_res["result"].as_array().unwrap();
+    for expected in [
+        "furniture.sofa",
+        "furniture.loungeChair",
+        "furniture.bed",
+        "furniture.nightstand",
+        "furniture.table",
+        "furniture.chair",
+        "furniture.desk",
+        "furniture.stool",
+        "furniture.credenza",
+        "furniture.rug",
+        "furniture.lamp",
+        "furniture.planter",
+    ] {
+        assert!(types.iter().any(|v| v == expected), "missing semantic type {expected}");
+    }
+    assert_eq!(furniture_pack().name, "furniture");
+
+    let tx: serde_json::Value = serde_json::from_str(&store.call(
+        r#"{
+            "op": "apply",
+            "baseRevision": 0,
+            "ops": [
+                {"op": "addNode", "node": {"id": "sofa1", "type": "furniture.sofa", "props": {"seats": 3, "detail": "low"}}},
+                {"op": "addNode", "node": {"id": "bed1", "type": "furniture.bed", "props": {"size": "queen", "detail": "low"}, "transform": {"position": [-3.0, 0.0, 0.0]}}},
+                {"op": "addNode", "node": {"id": "table1", "type": "furniture.table", "props": {"topShape": "oval", "base": "pedestal", "detail": "low"}, "transform": {"position": [0.0, 0.0, 2.0]}}},
+                {"op": "addNode", "node": {"id": "planter1", "type": "furniture.planter", "props": {"plant": "shrub", "detail": "low"}, "transform": {"position": [2.0, 0.0, -1.5]}}}
+            ]
+        }"#,
+    ))
+    .unwrap();
+    assert_eq!(tx["ok"], true, "furniture semantic apply failed: {tx:?}");
+
+    let script = store.to_script().expect("to_script failed");
+    assert!(script.contains("THREE.Furniture.SofaGeometry"));
+    assert!(script.contains("THREE.Furniture.BedGeometry"));
+    assert!(script.contains("THREE.Furniture.createPlanter"));
+
+    let glb = transcode_three_to_glb(&script).expect("furniture semantic GLB failed");
+    assert!(glb.len() > 2000 && &glb[0..4] == b"glTF");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let json_str = std::str::from_utf8(&glb[20..20 + json_len]).expect("valid glTF JSON");
+    for tok in
+        ["sofa1", "bed1", "table1", "planter1", "furniture/sofa", "furniture/bed", "clearance"]
+    {
+        assert!(json_str.contains(tok), "compiled furniture GLB missing '{tok}'");
     }
 }
 

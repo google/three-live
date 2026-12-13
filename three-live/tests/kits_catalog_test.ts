@@ -17,6 +17,7 @@
 import * as assert from 'assert';
 import {
   installArchitectureKit,
+  installFurnitureKit,
   installIndustrialKit,
   installInteriorKit,
   installLandscapeKit,
@@ -36,6 +37,7 @@ installIndustrialKit(THREE);
 installScienceKit(THREE);
 installInteriorKit(THREE);
 installLandscapeKit(THREE);
+installFurnitureKit(THREE);
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const catalog = require('../../examples/kits/catalog-data.js') as {
@@ -69,6 +71,7 @@ async function runTests() {
     'Science',
     'Interior',
     'Landscape',
+    'Furniture',
   ] as const;
 
   check(
@@ -125,11 +128,11 @@ async function runTests() {
     `Unknown constructors in examples/kits/catalog-data.js: ${extra.join(', ')}`,
   );
   check(
-    exportedCtors.length >= 70,
-    `Expected at least 70 domain kit constructors, got ${exportedCtors.length}`,
+    exportedCtors.length >= 82,
+    `Expected at least 82 domain kit constructors, got ${exportedCtors.length}`,
   );
 
-  // Compile all default snippets + at least every variant across all 57 items
+  // Compile all default snippets + at least every variant across all catalog items
   for (const item of catalog.ITEMS) {
     for (const variant of item.variants) {
       clearAuthorWarnings();

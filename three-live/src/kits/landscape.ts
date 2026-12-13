@@ -365,37 +365,58 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
   const v3Add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
   const v3Sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
   const v3Scale = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
-  const v3Dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const v3Cross = (a: V3, b: V3): V3 => [
     a[1] * b[2] - a[2] * b[1],
     a[2] * b[0] - a[0] * b[2],
     a[0] * b[1] - a[1] * b[0],
   ];
-  const v3Len = (a: V3): number => Math.hypot(a[0], a[1], a[2]);
+  const v3Len = (a: V3): number => Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
   const v3Norm = (a: V3, fb: V3 = [0, 1, 0]): V3 => {
-    const l = Math.hypot(a[0], a[1], a[2]);
+    const l = Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
     return l > 1e-8 ? [a[0] / l, a[1] / l, a[2] / l] : [fb[0], fb[1], fb[2]];
   };
 
-  // Quaternion from unit vector `from` to unit vector `to` ([x, y, z, w]).
   type Q4 = [number, number, number, number];
-  const qMul = (a: Q4, b: Q4): Q4 => [
-    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-  ];
-  const qFromAxisAngle = (axis: V3, rad: number): Q4 => {
-    const h = rad * 0.5;
-    const s = Math.sin(h);
-    const n = v3Norm(axis);
-    return [n[0] * s, n[1] * s, n[2] * s, Math.cos(h)];
-  };
   const qFromEulerYXZ = (yaw: number, pitch: number, roll: number): Q4 => {
-    const qy = qFromAxisAngle([0, 1, 0], yaw);
-    const qx = qFromAxisAngle([1, 0, 0], pitch);
-    const qz = qFromAxisAngle([0, 0, 1], roll);
-    return qMul(qMul(qy, qx), qz);
+    const hy = yaw * 0.5;
+    const hx = pitch * 0.5;
+    const hz = roll * 0.5;
+    const cy = Math.cos(hy), sy = Math.sin(hy);
+    const cx = Math.cos(hx), sx = Math.sin(hx);
+    const cz = Math.cos(hz), sz = Math.sin(hz);
+    return [
+      cy * sx * cz + sy * cx * sz,
+      sy * cx * cz - cy * sx * sz,
+      cy * cx * sz - sy * sx * cz,
+      cy * cx * cz + sy * sx * sz,
+    ];
+  };
+  const writeTrsMatrix = (
+    instMesh: any,
+    i: number,
+    px: number,
+    py: number,
+    pz: number,
+    q: Q4,
+    sx: number,
+    sy: number,
+    sz: number,
+  ): void => {
+    const arr: Float32Array | undefined = instMesh.instanceMatrix?.array;
+    const qx = q[0], qy = q[1], qz = q[2], qw = q[3];
+    if (arr && arr.length >= (i + 1) * 16) {
+      const o = i * 16;
+      const x2 = qx + qx, y2 = qy + qy, z2 = qz + qz;
+      const xx = qx * x2, xy = qx * y2, xz = qx * z2;
+      const yy = qy * y2, yz = qy * z2, zz = qz * z2;
+      const wx = qw * x2, wy = qw * y2, wz = qw * z2;
+      arr[o] = (1 - (yy + zz)) * sx; arr[o + 1] = (xy + wz) * sx; arr[o + 2] = (xz - wy) * sx; arr[o + 3] = 0;
+      arr[o + 4] = (xy - wz) * sy; arr[o + 5] = (1 - (xx + zz)) * sy; arr[o + 6] = (yz + wx) * sy; arr[o + 7] = 0;
+      arr[o + 8] = (xz + wy) * sz; arr[o + 9] = (yz - wx) * sz; arr[o + 10] = (1 - (xx + yy)) * sz; arr[o + 11] = 0;
+      arr[o + 12] = px; arr[o + 13] = py; arr[o + 14] = pz; arr[o + 15] = 1;
+    } else if (typeof Matrix4 === 'function' && typeof Vector3 === 'function' && typeof Quaternion === 'function') {
+      instMesh.setMatrixAt(i, new Matrix4().compose(new Vector3(px, py, pz), new Quaternion(qx, qy, qz, qw), new Vector3(sx, sy, sz)));
+    }
   };
   const qApply = (q: Q4, v: V3): V3 => {
     const qx = q[0];
@@ -458,11 +479,24 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       uvC: [number, number] = [0.5, 1],
     ) => {
       const bk = getBucket(matIdx);
-      const n = v3Norm(v3Cross(v3Sub(b, a), v3Sub(c, a)));
-      const i0 = pushVert(bk, a, n, uvA[0], uvA[1]);
-      const i1 = pushVert(bk, b, n, uvB[0], uvB[1]);
-      const i2 = pushVert(bk, c, n, uvC[0], uvC[1]);
-      bk.idx.push(i0, i1, i2);
+      const ax = a[0], ay = a[1], az = a[2];
+      const ux = b[0] - ax, uy = b[1] - ay, uz = b[2] - az;
+      const vx = c[0] - ax, vy = c[1] - ay, vz = c[2] - az;
+      let nx = uy * vz - uz * vy;
+      let ny = uz * vx - ux * vz;
+      let nz = ux * vy - uy * vx;
+      const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (l > 1e-8) {
+        const inv = 1 / l;
+        nx *= inv; ny *= inv; nz *= inv;
+      } else {
+        nx = 0; ny = 1; nz = 0;
+      }
+      const i0 = bk.pos.length / 3;
+      bk.pos.push(ax, ay, az, b[0], b[1], b[2], c[0], c[1], c[2]);
+      bk.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+      bk.uv.push(uvA[0], uvA[1], uvB[0], uvB[1], uvC[0], uvC[1]);
+      bk.idx.push(i0, i0 + 1, i0 + 2);
     };
     const addQuad = (
       matIdx: number,
@@ -476,14 +510,32 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       uvD: [number, number] = [0, 1],
     ) => {
       const bk = getBucket(matIdx);
-      let n = v3Cross(v3Sub(b, a), v3Sub(c, a));
-      if (v3Len(n) < 1e-10) n = v3Cross(v3Sub(c, a), v3Sub(d, a));
-      const nn = v3Norm(n);
-      const i0 = pushVert(bk, a, nn, uvA[0], uvA[1]);
-      const i1 = pushVert(bk, b, nn, uvB[0], uvB[1]);
-      const i2 = pushVert(bk, c, nn, uvC[0], uvC[1]);
-      const i3 = pushVert(bk, d, nn, uvD[0], uvD[1]);
-      bk.idx.push(i0, i1, i2, i0, i2, i3);
+      const ax = a[0], ay = a[1], az = a[2];
+      let ux = b[0] - ax, uy = b[1] - ay, uz = b[2] - az;
+      let vx = c[0] - ax, vy = c[1] - ay, vz = c[2] - az;
+      let nx = uy * vz - uz * vy;
+      let ny = uz * vx - ux * vz;
+      let nz = ux * vy - uy * vx;
+      let l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (l < 1e-10) {
+        ux = vx; uy = vy; uz = vz;
+        vx = d[0] - ax; vy = d[1] - ay; vz = d[2] - az;
+        nx = uy * vz - uz * vy;
+        ny = uz * vx - ux * vz;
+        nz = ux * vy - uy * vx;
+        l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      }
+      if (l > 1e-8) {
+        const inv = 1 / l;
+        nx *= inv; ny *= inv; nz *= inv;
+      } else {
+        nx = 0; ny = 1; nz = 0;
+      }
+      const i0 = bk.pos.length / 3;
+      bk.pos.push(ax, ay, az, b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]);
+      bk.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
+      bk.uv.push(uvA[0], uvA[1], uvB[0], uvB[1], uvC[0], uvC[1], uvD[0], uvD[1]);
+      bk.idx.push(i0, i0 + 1, i0 + 2, i0, i0 + 2, i0 + 3);
     };
     const addDoubleQuad = (
       matIdx: number,
@@ -564,28 +616,83 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     };
     // tslint:disable-next-line:no-any
     const applyTo = (geom: any) => {
-      const pos: number[] = [];
-      const norm: number[] = [];
-      const uv: number[] = [];
-      const idx: number[] = [];
       geom.clearGroups?.();
+      let nonEmptyCount = 0;
+      let singleM = -1;
+      let totalVerts = 0;
+      let totalIdx = 0;
       for (let m = 0; m < buckets.length; m++) {
         const bk = buckets[m];
         if (bk.idx.length === 0) continue;
-        const vOff = pos.length / 3;
-        const iStart = idx.length;
-        for (let i = 0; i < bk.pos.length; i++) pos.push(bk.pos[i]);
-        for (let i = 0; i < bk.norm.length; i++) norm.push(bk.norm[i]);
-        for (let i = 0; i < bk.uv.length; i++) uv.push(bk.uv[i]);
-        for (let i = 0; i < bk.idx.length; i++) idx.push(bk.idx[i] + vOff);
-        geom.addGroup(iStart, bk.idx.length, m);
+        nonEmptyCount++;
+        singleM = m;
+        totalVerts += bk.pos.length / 3;
+        totalIdx += bk.idx.length;
       }
-      geom.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
-      geom.setAttribute('normal', new BufferAttribute(new Float32Array(norm), 3));
-      geom.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2));
-      geom.setIndex(idx);
-      geom.computeBoundingBox?.();
-      geom.computeBoundingSphere?.();
+      const gObj = globalThis as Record<string, unknown>;
+      const nativeF32 = gObj['__three_live_native_f32_array__'] as
+        | ((src: number[]) => Float32Array)
+        | undefined;
+      const nativeIdx = gObj['__three_live_native_index_array__'] as
+        | ((src: number[], useU32: boolean) => Uint16Array | Uint32Array)
+        | undefined;
+      const useU32 = totalVerts > 65535;
+      let fPos: number[], fNorm: number[], fUv: number[], fIdx: number[];
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      const scanBounds = (bp: number[]) => {
+        for (let i = 0; i < bp.length; i += 3) {
+          const x = bp[i], y = bp[i + 1], z = bp[i + 2];
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        }
+      };
+
+      if (nonEmptyCount === 1) {
+        const bk = buckets[singleM];
+        scanBounds(bk.pos);
+        geom.addGroup(0, bk.idx.length, singleM);
+        fPos = bk.pos; fNorm = bk.norm; fUv = bk.uv; fIdx = bk.idx;
+      } else {
+        fPos = new Array<number>(totalVerts * 3);
+        fNorm = new Array<number>(totalVerts * 3);
+        fUv = new Array<number>(totalVerts * 2);
+        fIdx = new Array<number>(totalIdx);
+        let pOff = 0, uOff = 0, iOff = 0;
+        for (let m = 0; m < buckets.length; m++) {
+          const bk = buckets[m];
+          const biLen = bk.idx.length;
+          if (biLen === 0) continue;
+          const vOff = pOff / 3;
+          const bp = bk.pos, bn = bk.norm, bu = bk.uv, bi = bk.idx;
+          scanBounds(bp);
+          for (let i = 0; i < bp.length; i++) { fPos[pOff] = bp[i]; fNorm[pOff] = bn[i]; pOff++; }
+          for (let i = 0; i < bu.length; i++) fUv[uOff++] = bu[i];
+          for (let i = 0; i < biLen; i++) fIdx[iOff++] = bi[i] + vOff;
+          geom.addGroup(iOff - biLen, biLen, m);
+        }
+      }
+      geom.setAttribute('position', new BufferAttribute(nativeF32 ? nativeF32(fPos) : new Float32Array(fPos), 3));
+      geom.setAttribute('normal', new BufferAttribute(nativeF32 ? nativeF32(fNorm) : new Float32Array(fNorm), 3));
+      geom.setAttribute('uv', new BufferAttribute(nativeF32 ? nativeF32(fUv) : new Float32Array(fUv), 2));
+      geom.setIndex(
+        new BufferAttribute(
+          nativeIdx ? nativeIdx(fIdx, useU32) : useU32 ? new Uint32Array(fIdx) : new Uint16Array(fIdx),
+          1,
+        ),
+      );
+      if (Number.isFinite(minX) && Vector3 && threeNs.Box3) {
+        geom.boundingBox = new threeNs.Box3(new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ));
+        if (threeNs.Sphere) {
+          const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
+          const dx = maxX - cx, dy = maxY - cy, dz = maxZ - cz;
+          geom.boundingSphere = new threeNs.Sphere(new Vector3(cx, cy, cz), Math.sqrt(dx * dx + dy * dy + dz * dz));
+        }
+      } else {
+        geom.computeBoundingBox?.();
+        geom.computeBoundingSphere?.();
+      }
     };
     return {
       buckets,
@@ -605,25 +712,24 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
   const evalCatmullRom = (pts: V3[], u: number): V3 => {
     const n = pts.length;
     if (n === 1) return [pts[0][0], pts[0][1], pts[0][2]];
-    const scaled = clamp(u, 0, 1) * (n - 1);
+    const scaled = (u < 0 ? 0 : u > 1 ? 1 : u) * (n - 1);
     const seg = Math.min(n - 2, Math.floor(scaled));
     const t = scaled - seg;
-    const p0 = pts[Math.max(0, seg - 1)];
+    const p0 = pts[seg > 0 ? seg - 1 : 0];
     const p1 = pts[seg];
     const p2 = pts[seg + 1];
-    const p3 = pts[Math.min(n - 1, seg + 2)];
+    const p3 = pts[seg + 2 < n ? seg + 2 : n - 1];
     const t2 = t * t;
     const t3 = t2 * t;
-    const out: V3 = [0, 0, 0];
-    for (let k = 0; k < 3; k++) {
-      out[k] =
-        0.5 *
-        (2 * p1[k] +
-          (-p0[k] + p2[k]) * t +
-          (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2 +
-          (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * t3);
-    }
-    return out;
+    const w0 = 0.5 * (-t + 2 * t2 - t3);
+    const w1 = 0.5 * (2 - 5 * t2 + 3 * t3);
+    const w2 = 0.5 * (t + 4 * t2 - 3 * t3);
+    const w3 = 0.5 * (-t2 + t3);
+    return [
+      p0[0] * w0 + p1[0] * w1 + p2[0] * w2 + p3[0] * w3,
+      p0[1] * w0 + p1[1] * w1 + p2[1] * w2 + p3[1] * w3,
+      p0[2] * w0 + p1[2] * w1 + p2[2] * w2 + p3[2] * w3,
+    ];
   };
 
   // Tapered spline tube with parallel-transport (Bishop) frames, optional root
@@ -647,143 +753,187 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
   ): {tipPos: V3; tipDir: V3} => {
     const segs = Math.max(3, Math.floor(radialSegs));
     const steps = Math.max(2, Math.floor(lengthSteps));
-    const samples: V3[] = [];
+    const nSamples = steps + 1;
+    const sx = new Float64Array(nSamples);
+    const sy = new Float64Array(nSamples);
+    const sz = new Float64Array(nSamples);
     for (let i = 0; i <= steps; i++) {
-      samples.push(evalCatmullRom(pts, i / steps));
-    }
-    const tangents: V3[] = [];
-    for (let i = 0; i <= steps; i++) {
-      const a = samples[Math.max(0, i - 1)];
-      const b = samples[Math.min(steps, i + 1)];
-      tangents.push(v3Norm(v3Sub(b, a), [0, 1, 0]));
+      const p = evalCatmullRom(pts, i / steps);
+      sx[i] = p[0]; sy[i] = p[1]; sz[i] = p[2];
     }
 
-    // Parallel-transport frames so tubes never flip on inflection points.
-    const refInit: V3 = Math.abs(tangents[0][1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-    let frameN = v3Norm(v3Cross(tangents[0], refInit), [1, 0, 0]);
-    let frameB = v3Norm(v3Cross(tangents[0], frameN), [0, 0, 1]);
-    const normalsArr: V3[] = [frameN];
-    const binormalsArr: V3[] = [frameB];
-    for (let i = 1; i <= steps; i++) {
-      const prevT = tangents[i - 1];
-      const curT = tangents[i];
-      const axis = v3Cross(prevT, curT);
-      const axisLen = v3Len(axis);
-      if (axisLen > 1e-6) {
-        const angle = Math.acos(clamp(v3Dot(prevT, curT), -1, 1));
-        const q = qFromAxisAngle(axis, angle);
-        frameN = v3Norm(qApply(q, frameN), frameN);
+    const tx = new Float64Array(nSamples);
+    const ty = new Float64Array(nSamples);
+    const tz = new Float64Array(nSamples);
+    for (let i = 0; i <= steps; i++) {
+      const ia = i > 0 ? i - 1 : 0;
+      const ib = i < steps ? i + 1 : steps;
+      const dx = sx[ib] - sx[ia];
+      const dy = sy[ib] - sy[ia];
+      const dz = sz[ib] - sz[ia];
+      const l = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (l > 1e-8) {
+        const inv = 1 / l;
+        tx[i] = dx * inv; ty[i] = dy * inv; tz[i] = dz * inv;
+      } else {
+        tx[i] = 0; ty[i] = 1; tz[i] = 0;
       }
-      // Re-orthogonalize against curT.
-      frameN = v3Norm(v3Sub(frameN, v3Scale(curT, v3Dot(frameN, curT))), frameN);
-      frameB = v3Norm(v3Cross(curT, frameN), frameB);
-      normalsArr.push(frameN);
-      binormalsArr.push(frameB);
     }
 
+    // Parallel-transport (Bishop) frames computed in scalar locals (zero allocations).
     const bk = builder.getBucket(matIdx);
+    const bkPos = bk.pos;
+    const bkNorm = bk.norm;
+    const bkUv = bk.uv;
+    const bkIdx = bk.idx;
     const flare = opts?.rootFlare ?? 1;
     const flutes = opts?.flutes ?? 5;
     const flutePhase = opts?.flutePhase ?? 0;
     const ringFreq = opts?.ringFreq ?? 0;
     const ringAmp = opts?.ringAmp ?? 0;
     const groundY = opts?.groundBottom ? pts[0][1] : null;
-    const ringStarts: number[] = [];
-    let arcLen = 0;
     const avgR = Math.max(0.01, (r0 + r1) * 0.5);
+    const invCircum = 1 / (TAU * avgR);
+
+    const cosAng = new Float64Array(segs + 1);
+    const sinAng = new Float64Array(segs + 1);
+    const uTab = new Float64Array(segs + 1);
+    const hasFlare = flare > 1.05;
+    const fluteCos = hasFlare ? new Float64Array(segs + 1) : null;
+    for (let j = 0; j <= segs; j++) {
+      const u = j / segs;
+      const ang = u * TAU;
+      uTab[j] = u;
+      cosAng[j] = Math.cos(ang);
+      sinAng[j] = Math.sin(ang);
+      if (fluteCos) fluteCos[j] = Math.cos(flutes * ang + flutePhase);
+    }
+
+    // Initial orthonormal frame (fn, fb) around t0.
+    let t0x = tx[0], t0y = ty[0], t0z = tz[0];
+    let fn0: number, fn1: number, fn2: number;
+    if (Math.abs(t0y) < 0.9) {
+      // cross(t0, [0,1,0]) = (-t0z, 0, t0x)
+      fn0 = -t0z; fn1 = 0; fn2 = t0x;
+    } else {
+      // cross(t0, [1,0,0]) = (0, t0z, -t0y)
+      fn0 = 0; fn1 = t0z; fn2 = -t0y;
+    }
+    let fl = Math.sqrt(fn0 * fn0 + fn1 * fn1 + fn2 * fn2);
+    if (fl > 1e-8) { fn0 /= fl; fn1 /= fl; fn2 /= fl; } else { fn0 = 1; fn1 = 0; fn2 = 0; }
+    let fb0 = t0y * fn2 - t0z * fn1;
+    let fb1 = t0z * fn0 - t0x * fn2;
+    let fb2 = t0x * fn1 - t0y * fn0;
+    fl = Math.sqrt(fb0 * fb0 + fb1 * fb1 + fb2 * fb2);
+    if (fl > 1e-8) { fb0 /= fl; fb1 /= fl; fb2 /= fl; } else { fb0 = 0; fb1 = 0; fb2 = 1; }
+
+    const firstRingStart = bkPos.length / 3;
+    const stride = segs + 1;
+    let arcLen = 0;
 
     for (let i = 0; i <= steps; i++) {
-      if (i > 0) arcLen += v3Len(v3Sub(samples[i], samples[i - 1]));
-      const t = i / steps;
-      const baseR = lerp(r0, r1, t);
-      const fZone = t < 0.22 ? 1 - t / 0.22 : 0;
-      const flareScale = 1 + (flare - 1) * fZone * fZone;
-      const ringScale = ringFreq > 0 ? 1 + ringAmp * Math.sin(t * ringFreq * TAU) : 1;
-      const c = samples[i];
-      const fn = normalsArr[i];
-      const fb = binormalsArr[i];
-      ringStarts.push(bk.pos.length / 3);
-      for (let j = 0; j <= segs; j++) {
-        const u = j / segs;
-        const ang = u * TAU;
-        const ca = Math.cos(ang);
-        const sa = Math.sin(ang);
-        const fluteMod =
-          fZone > 0 && flare > 1.05
-            ? 1 + 0.14 * fZone * fZone * Math.cos(flutes * ang + flutePhase)
-            : 1;
-        const r = Math.max(0.003, baseR * flareScale * fluteMod * ringScale);
-        const outDir: V3 = [
-          fn[0] * ca + fb[0] * sa,
-          fn[1] * ca + fb[1] * sa,
-          fn[2] * ca + fb[2] * sa,
-        ];
-        let py = c[1] + outDir[1] * r;
-        if (i === 0 && groundY !== null) {
-          py = groundY;
+      if (i > 0) {
+        const dx = sx[i] - sx[i - 1];
+        const dy = sy[i] - sy[i - 1];
+        const dz = sz[i] - sz[i - 1];
+        arcLen += Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+        // Rodrigues parallel transport from prevT -> curT
+        const ptx = tx[i - 1], pty = ty[i - 1], ptz = tz[i - 1];
+        const ctx = tx[i], cty = ty[i], ctz = tz[i];
+        const ax = pty * ctz - ptz * cty;
+        const ay = ptz * ctx - ptx * ctz;
+        const az = ptx * cty - pty * ctx;
+        const aLen = Math.sqrt(ax * ax + ay * ay + az * az);
+        if (aLen > 1e-6) {
+          const invA = 1 / aLen;
+          const kx = ax * invA, ky = ay * invA, kz = az * invA;
+          const dotT = clamp(ptx * ctx + pty * cty + ptz * ctz, -1, 1);
+          const sinA = aLen > 1 ? 1 : aLen;
+          const cosA = dotT;
+          const kDotN = kx * fn0 + ky * fn1 + kz * fn2;
+          const ckx = ky * fn2 - kz * fn1;
+          const cky = kz * fn0 - kx * fn2;
+          const ckz = kx * fn1 - ky * fn0;
+          const omc = 1 - cosA;
+          fn0 = fn0 * cosA + ckx * sinA + kx * kDotN * omc;
+          fn1 = fn1 * cosA + cky * sinA + ky * kDotN * omc;
+          fn2 = fn2 * cosA + ckz * sinA + kz * kDotN * omc;
         }
-        builder.pushVert(
-          bk,
-          [c[0] + outDir[0] * r, py, c[2] + outDir[2] * r],
-          v3Norm(outDir),
-          u,
-          arcLen / (TAU * avgR),
+        // Re-orthogonalize against curT
+        const dN = fn0 * ctx + fn1 * cty + fn2 * ctz;
+        fn0 -= ctx * dN; fn1 -= cty * dN; fn2 -= ctz * dN;
+        const nl = Math.sqrt(fn0 * fn0 + fn1 * fn1 + fn2 * fn2);
+        if (nl > 1e-8) { const inv = 1 / nl; fn0 *= inv; fn1 *= inv; fn2 *= inv; }
+        fb0 = cty * fn2 - ctz * fn1;
+        fb1 = ctz * fn0 - ctx * fn2;
+        fb2 = ctx * fn1 - cty * fn0;
+      }
+
+      const t = i / steps;
+      const baseR = r0 + (r1 - r0) * t;
+      const fZone = t < 0.22 ? 1 - t / 0.22 : 0;
+      const fz2 = fZone * fZone;
+      const flareScale = 1 + (flare - 1) * fz2;
+      const ringScale = ringFreq > 0 ? 1 + ringAmp * Math.sin(t * ringFreq * TAU) : 1;
+      const baseScaleR = baseR * flareScale * ringScale;
+      const useFlute = fluteCos !== null && fZone > 0;
+      const fluteAmp = 0.14 * fz2;
+      const c0 = sx[i], c1 = sy[i], c2 = sz[i];
+      const vCoord = arcLen * invCircum;
+      const clampGround = i === 0 && groundY !== null;
+
+      for (let j = 0; j <= segs; j++) {
+        const ca = cosAng[j];
+        const sa = sinAng[j];
+        const r = Math.max(
+          0.003,
+          useFlute ? baseScaleR * (1 + fluteAmp * fluteCos![j]) : baseScaleR,
         );
+        const nx = fn0 * ca + fb0 * sa;
+        const ny = fn1 * ca + fb1 * sa;
+        const nz = fn2 * ca + fb2 * sa;
+        bkPos.push(c0 + nx * r, clampGround ? groundY! : c1 + ny * r, c2 + nz * r);
+        bkNorm.push(nx, ny, nz);
+        bkUv.push(uTab[j], vCoord);
       }
     }
 
-    const stride = segs + 1;
     for (let i = 0; i < steps; i++) {
-      const a0 = ringStarts[i];
-      const b0 = ringStarts[i + 1];
+      const a0 = firstRingStart + i * stride;
+      const b0 = a0 + stride;
       for (let j = 0; j < segs; j++) {
-        // Note: cross(fn, fb) = +tangent, so (a0+j, b0+j, b0+j+1) winds outward!
-        // Let's verify: v1 = p(i+1,j) - p(i,j) ≈ +T; v2 = p(i,j+1) - p(i,j) ≈ +d/d(ang) = -sin*N + cos*B.
-        // T × (-sin*N + cos*B) = -sin*(T×N) + cos*(T×B) = -sin*B - cos*N = -outDir!
-        // Therefore (a0+j, a0+j+1, b0+j+1) has cross(d/d(ang), +T) = +outDir!
-        bk.idx.push(a0 + j, a0 + j + 1, b0 + j + 1);
-        bk.idx.push(a0 + j, b0 + j + 1, b0 + j);
+        bkIdx.push(a0 + j, a0 + j + 1, b0 + j + 1, a0 + j, b0 + j + 1, b0 + j);
       }
     }
 
-    // Bottom cap (outward = -tangents[0])
-    const botN = v3Scale(tangents[0], -1);
-    const botCenter: V3 = [
-      samples[0][0],
-      groundY !== null ? groundY : samples[0][1],
-      samples[0][2],
-    ];
-    const botCi = builder.pushVert(bk, botCenter, botN, 0.5, 0.5);
-    const botRing: number[] = [];
-    for (let j = 0; j < segs; j++) {
-      const idx0 = (ringStarts[0] + j) * 3;
-      const p: V3 = [bk.pos[idx0], bk.pos[idx0 + 1], bk.pos[idx0 + 2]];
-      const ang = (j / segs) * TAU;
-      botRing.push(builder.pushVert(bk, p, botN, 0.5 + 0.5 * Math.cos(ang), 0.5 + 0.5 * Math.sin(ang)));
-    }
-    for (let j = 0; j < segs; j++) {
-      // Winding opposite to +T: (botCi, botRing[(j+1)%segs], botRing[j]) gives -T.
-      bk.idx.push(botCi, botRing[(j + 1) % segs], botRing[j]);
-    }
+    const addCap = (cx: number, cy: number, cz: number, ringBase: number, cnx: number, cny: number, cnz: number, flip: boolean) => {
+      const ci = bkPos.length / 3;
+      bkPos.push(cx, cy, cz);
+      bkNorm.push(cnx, cny, cnz);
+      bkUv.push(0.5, 0.5);
+      const r0 = ci + 1;
+      for (let j = 0; j < segs; j++) {
+        const idx0 = (ringBase + j) * 3;
+        bkPos.push(bkPos[idx0], bkPos[idx0 + 1], bkPos[idx0 + 2]);
+        bkNorm.push(cnx, cny, cnz);
+        bkUv.push(0.5 + 0.5 * cosAng[j], 0.5 + 0.5 * sinAng[j]);
+      }
+      for (let j = 0; j < segs; j++) {
+        const a = r0 + j;
+        const b = r0 + ((j + 1) % segs);
+        if (flip) bkIdx.push(ci, b, a);
+        else bkIdx.push(ci, a, b);
+      }
+    };
+    addCap(sx[0], groundY !== null ? groundY : sy[0], sz[0], firstRingStart, -tx[0], -ty[0], -tz[0], true);
+    addCap(sx[steps], sy[steps], sz[steps], firstRingStart + steps * stride, tx[steps], ty[steps], tz[steps], false);
 
-    // Top cap (outward = +tangents[steps])
-    const topN = tangents[steps];
-    const topCi = builder.pushVert(bk, samples[steps], topN, 0.5, 0.5);
-    const topRing: number[] = [];
-    for (let j = 0; j < segs; j++) {
-      const idx0 = (ringStarts[steps] + j) * 3;
-      const p: V3 = [bk.pos[idx0], bk.pos[idx0 + 1], bk.pos[idx0 + 2]];
-      const ang = (j / segs) * TAU;
-      topRing.push(builder.pushVert(bk, p, topN, 0.5 + 0.5 * Math.cos(ang), 0.5 + 0.5 * Math.sin(ang)));
-    }
-    for (let j = 0; j < segs; j++) {
-      bk.idx.push(topCi, topRing[j], topRing[(j + 1) % segs]);
-    }
-
-    return {tipPos: samples[steps], tipDir: tangents[steps]};
+    return {tipPos: [sx[steps], sy[steps], sz[steps]], tipDir: [tx[steps], ty[steps], tz[steps]]};
   };
 
   // Add one 6-vertex cupped ovate leaflet (front + back faces so visible under FrontSide).
+  const LEAF_UV = [0.5, 0, 0.05, 0.35, 0.95, 0.35, 0.15, 0.74, 0.85, 0.74, 0.5, 1];
   const addCuppedLeaflet = (
     builder: MeshBuilder,
     matIdx: number,
@@ -793,45 +943,46 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     width: number,
     cup: number,
   ) => {
-    const local: V3[] = [
-      [0, 0, 0],
-      [-width * 0.48, cup, length * 0.34],
-      [width * 0.48, cup, length * 0.34],
-      [-width * 0.36, cup * 0.7, length * 0.74],
-      [width * 0.36, cup * 0.7, length * 0.74],
-      [0, -cup * 0.25, length],
-    ];
-    const pts: V3[] = local.map((lp) => v3Add(origin, qApply(quat, lp)));
-    const uvs: Array<[number, number]> = [
-      [0.5, 0],
-      [0.05, 0.35],
-      [0.95, 0.35],
-      [0.15, 0.74],
-      [0.85, 0.74],
-      [0.5, 1],
-    ];
+    const qx = quat[0], qy = quat[1], qz = quat[2], qw = quat[3];
+    const x2 = qx + qx, y2 = qy + qy, z2 = qz + qz;
+    const xx = qx * x2, xy = qx * y2, xz = qx * z2;
+    const yy = qy * y2, yz = qy * z2, zz = qz * z2;
+    const wx = qw * x2, wy = qw * y2, wz = qw * z2;
+    const m00 = 1 - (yy + zz), m01 = xy - wz, m02 = xz + wy;
+    const m10 = xy + wz, m11 = 1 - (xx + zz), m12 = yz - wx;
+    const m20 = xz - wy, m21 = yz + wx, m22 = 1 - (xx + yy);
+    const ox = origin[0], oy = origin[1], oz = origin[2];
+    const lx = [0, -width * 0.48, width * 0.48, -width * 0.36, width * 0.36, 0];
+    const ly = [0, cup, cup, cup * 0.7, cup * 0.7, -cup * 0.25];
+    const lz = [0, length * 0.34, length * 0.34, length * 0.74, length * 0.74, length];
+    const px = new Float64Array(6), py = new Float64Array(6), pz = new Float64Array(6);
+    for (let i = 0; i < 6; i++) {
+      const a = lx[i], b = ly[i], c = lz[i];
+      px[i] = ox + m00 * a + m01 * b + m02 * c;
+      py[i] = oy + m10 * a + m11 * b + m12 * c;
+      pz[i] = oz + m20 * a + m21 * b + m22 * c;
+    }
+    const ux = px[1] - px[0], uy = py[1] - py[0], uz = pz[1] - pz[0];
+    const vx = px[2] - px[0], vy = py[2] - py[0], vz = pz[2] - pz[0];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (nl > 1e-8) { nx /= nl; ny /= nl; nz /= nl; } else { nx = 0; ny = 1; nz = 0; }
     const bk = builder.getBucket(matIdx);
-    const topN = v3Norm(v3Cross(v3Sub(pts[1], pts[0]), v3Sub(pts[2], pts[0])));
-    const botN: V3 = [-topN[0], -topN[1], -topN[2]];
-    const topBase = bk.pos.length / 3;
-    for (let i = 0; i < 6; i++) {
-      builder.pushVert(bk, pts[i], topN, uvs[i][0], uvs[i][1]);
+    const tb = bk.pos.length / 3;
+    const bb = tb + 6;
+    for (let side = 1; side >= -1; side -= 2) {
+      for (let i = 0; i < 6; i++) {
+        bk.pos.push(px[i], py[i], pz[i]);
+        bk.norm.push(nx * side, ny * side, nz * side);
+        bk.uv.push(LEAF_UV[i * 2], LEAF_UV[i * 2 + 1]);
+      }
     }
-    const botBase = bk.pos.length / 3;
-    for (let i = 0; i < 6; i++) {
-      builder.pushVert(bk, pts[i], botN, uvs[i][0], uvs[i][1]);
-    }
-    const tris: Array<[number, number, number]> = [
-      [0, 1, 2],
-      [1, 3, 2],
-      [2, 3, 4],
-      [3, 5, 4],
-    ];
-    for (let i = 0; i < tris.length; i++) {
-      const [a, b, c] = tris[i];
-      bk.idx.push(topBase + a, topBase + b, topBase + c);
-      bk.idx.push(botBase + a, botBase + c, botBase + b);
-    }
+    bk.idx.push(
+      tb, tb + 1, tb + 2, bb, bb + 2, bb + 1,
+      tb + 1, tb + 3, tb + 2, bb + 1, bb + 2, bb + 3,
+      tb + 2, tb + 3, tb + 4, bb + 2, bb + 4, bb + 3,
+      tb + 3, tb + 5, tb + 4, bb + 3, bb + 4, bb + 5,
+    );
   };
 
   // Build unit leaf-sprig prototype (~1 m diameter) for broadleaf trees.
@@ -1673,10 +1824,6 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
 
         const userFol = materials?.foliage;
         const toneNames = ['FoliageShadow', 'FoliageMid', 'FoliageSun'];
-        const m4 = typeof Matrix4 === 'function' ? new Matrix4() : null;
-        const posV = typeof Vector3 === 'function' ? new Vector3() : null;
-        const sclV = typeof Vector3 === 'function' ? new Vector3() : null;
-        const qObj = typeof Quaternion === 'function' ? new Quaternion() : null;
 
         for (let t = 0; t < 3; t++) {
           const list = toneBuckets[t];
@@ -1687,16 +1834,12 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
               : !Array.isArray(userFol) && userFol
                 ? userFol
                 : new MeshStandardMaterial({color: pal.tones[t], roughness: 0.78, metalness: 0.0});
-          if (typeof InstancedMesh === 'function' && m4 && posV && sclV && qObj) {
+          if (typeof InstancedMesh === 'function') {
             const instMesh = new InstancedMesh(protoGeom, mat, list.length);
             instMesh.name = toneNames[t];
             for (let i = 0; i < list.length; i++) {
               const it = list[i];
-              posV.set(it.pos[0], it.pos[1], it.pos[2]);
-              qObj.set(it.quat[0], it.quat[1], it.quat[2], it.quat[3]);
-              sclV.set(it.scale[0], it.scale[1], it.scale[2]);
-              m4.compose(posV, qObj, sclV);
-              instMesh.setMatrixAt(i, m4);
+              writeTrsMatrix(instMesh, i, it.pos[0], it.pos[1], it.pos[2], it.quat, it.scale[0], it.scale[1], it.scale[2]);
             }
             if (instMesh.instanceMatrix) instMesh.instanceMatrix.needsUpdate = true;
             grp.add(instMesh);
@@ -2124,10 +2267,6 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const grp = new Group();
       grp.name = 'PlantPatch_' + res.kind;
       const toneNames = ['PatchDark', 'PatchMid', 'PatchBright'];
-      const m4 = typeof Matrix4 === 'function' ? new Matrix4() : null;
-      const posV = typeof Vector3 === 'function' ? new Vector3() : null;
-      const sclV = typeof Vector3 === 'function' ? new Vector3() : null;
-      const qObj = typeof Quaternion === 'function' ? new Quaternion() : null;
 
       for (let t = 0; t < 3; t++) {
         const list = buckets[t];
@@ -2139,17 +2278,12 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
               ? userFol
               : new MeshStandardMaterial({color: pal.tones[t], roughness: 0.8, metalness: 0.0});
         const meshMat = res.kind === 'shrub' ? [fMat, stemMat] : fMat;
-        if (typeof InstancedMesh === 'function' && m4 && posV && sclV && qObj) {
+        if (typeof InstancedMesh === 'function') {
           const instMesh = new InstancedMesh(protoGeom, meshMat, list.length);
           instMesh.name = toneNames[t];
           for (let i = 0; i < list.length; i++) {
             const p = list[i];
-            const q = qFromEulerYXZ(p.yaw, p.tiltX, p.tiltZ);
-            posV.set(p.x, p.y, p.z);
-            qObj.set(q[0], q[1], q[2], q[3]);
-            sclV.set(p.scale, p.scale, p.scale);
-            m4.compose(posV, qObj, sclV);
-            instMesh.setMatrixAt(i, m4);
+            writeTrsMatrix(instMesh, i, p.x, p.y, p.z, qFromEulerYXZ(p.yaw, p.tiltX, p.tiltZ), p.scale, p.scale, p.scale);
           }
           if (instMesh.instanceMatrix) instMesh.instanceMatrix.needsUpdate = true;
           grp.add(instMesh);
@@ -2338,21 +2472,33 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     const dzStep = depth / segZ;
 
     // Top terrain surface with finite-difference smooth outward +Y normals
+    const topPos = topBk.pos;
+    const topNorm = topBk.norm;
+    const topUv = topBk.uv;
+    const halfW = width * 0.5;
+    const halfD = depth * 0.5;
+    const invUv = 1 / uvScale;
     for (let iz = 0; iz < rows; iz++) {
+      const z = gridZ[iz];
+      const vz = (z + halfD) * invUv;
+      const rOff = iz * cols;
+      const rU = (iz > 0 ? iz - 1 : 0) * cols;
+      const rD = (iz < segZ ? iz + 1 : segZ) * cols;
+      const sz = (iz === 0 || iz === segZ ? 1 : 2) * dzStep;
       for (let ix = 0; ix < cols; ix++) {
         const x = gridX[ix];
-        const z = gridZ[iz];
-        const y = gridY[iz * cols + ix];
-        const yL = gridY[iz * cols + Math.max(0, ix - 1)];
-        const yR = gridY[iz * cols + Math.min(segX, ix + 1)];
-        const yU = gridY[Math.max(0, iz - 1) * cols + ix];
-        const yD = gridY[Math.min(segZ, iz + 1) * cols + ix];
+        const y = gridY[rOff + ix];
+        const yL = gridY[rOff + (ix > 0 ? ix - 1 : 0)];
+        const yR = gridY[rOff + (ix < segX ? ix + 1 : segX)];
+        const yU = gridY[rU + ix];
+        const yD = gridY[rD + ix];
         const sx = (ix === 0 || ix === segX ? 1 : 2) * dxStep;
-        const sz = (iz === 0 || iz === segZ ? 1 : 2) * dzStep;
         const dydx = (yR - yL) / sx;
         const dydz = (yD - yU) / sz;
-        const n = v3Norm([-dydx, 1, -dydz], [0, 1, 0]);
-        b.pushVert(topBk, [x, y, z], n, (x + width * 0.5) / uvScale, (z + depth * 0.5) / uvScale);
+        const invL = 1 / Math.sqrt(dydx * dydx + 1 + dydz * dydz);
+        topPos.push(x, y, z);
+        topNorm.push(-dydx * invL, invL, -dydz * invL);
+        topUv.push((x + halfW) * invUv, vz);
       }
     }
     for (let iz = 0; iz < segZ; iz++) {

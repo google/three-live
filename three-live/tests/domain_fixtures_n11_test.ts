@@ -26,6 +26,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import {readAccessorAsFloat32} from '../src/accessor';
+import {furnitureKitPlugin} from '../src/kit-furniture';
 import {industrialKitPlugin} from '../src/kit-industrial';
 import {interiorKitPlugin} from '../src/kit-interior';
 import {landscapeKitPlugin} from '../src/kit-landscape';
@@ -51,7 +52,7 @@ function assert(cond: boolean, name: string, detail = ''): void {
   }
 }
 
-for (const p of [mechanicalKitPlugin, industrialKitPlugin, scienceKitPlugin, interiorKitPlugin, landscapeKitPlugin, framesPlugin]) {
+for (const p of [mechanicalKitPlugin, industrialKitPlugin, scienceKitPlugin, interiorKitPlugin, landscapeKitPlugin, furnitureKitPlugin, framesPlugin]) {
   // tslint:disable-next-line:no-any
   registerPlugin(p as any);
 }
@@ -124,8 +125,8 @@ function bakedTranslation(glb: Obj, nodeName: string): Array<{t: number; p: numb
   return [];
 }
 
-console.log('=== Running domain_fixtures_n11_test.ts (Phase N11 Fixtures: M2, I1, I2, S1, S2, N2, L1) ===');
-assert(manifest.length === 7, `fixtures_n11.json defines 7 fixtures (got ${manifest.length})`);
+console.log('=== Running domain_fixtures_n11_test.ts (Phase N11 Fixtures: M2, I1, I2, S1, S2, N2, L1, F1) ===');
+assert(manifest.length === 8, `fixtures_n11.json defines 8 fixtures (got ${manifest.length})`);
 
 for (const entry of manifest) {
   const src = fs.readFileSync(path.join(repoRoot, entry.fixture), 'utf8');
@@ -295,6 +296,34 @@ for (const entry of manifest) {
     assert(
       treeIds.every(([n, id]) => gNode(n)?.extras?.asset?.id === id),
       'L1: all 6 trees carry userData.asset swap hooks matching their habit',
+    );
+  } else if (entry.id === 'F1') {
+    const seenGeoms = new Set<unknown>();
+    let uniqueVerts = 0;
+    let meshCount = 0;
+    scene.traverse((o: Obj) => {
+      if (o.isMesh || o.isInstancedMesh) {
+        meshCount++;
+        if (o.geometry && !seenGeoms.has(o.geometry)) {
+          seenGeoms.add(o.geometry);
+          uniqueVerts += o.geometry.attributes?.position?.count ?? 0;
+        }
+      }
+    });
+    assert(uniqueVerts < 100000 && meshCount < 1000, `F1: within strict limits (${uniqueVerts} verts, ${meshCount} meshes)`);
+    assert(
+      gNode('F1_Sofa')?.extras?.asset?.id === 'furniture/sofa' &&
+        gNode('F1_Sofa')?.extras?.clearance?.margins?.front === 0.9,
+      'F1: sofa exports asset swap hook and architectural clearance box',
+    );
+    assert(
+      gNode('F1_LivingRug')?.extras?.xr?.walkable === true,
+      'F1: living rug exports walkable floor flag',
+    );
+    assert(
+      Boolean(glb.gltf.extensions?.KHR_interactivity) &&
+        Boolean(glb.gltf.extensionsUsed?.includes('EXT_mesh_gpu_instancing')),
+      'F1: exports KHR_interactivity for rigs and EXT_mesh_gpu_instancing for dining chairs',
     );
   }
 }

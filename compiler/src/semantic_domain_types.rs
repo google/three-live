@@ -13,14 +13,15 @@
 // limitations under the License.
 
 //! Layer 4 pluggable semantic domain-type packs for the first-party parametric kits
-//! (`mechanical`, `architecture`, `interior`, `industrial`, `science`, `landscape`).
+//! (`mechanical`, `architecture`, `interior`, `industrial`, `science`, `landscape`, `furniture`).
 //!
 //! Kept separate from [`crate::semantic_doc`] (Layer 3) so core semantic document
 //! storage, transactions, and script generation have zero static dependency on kits.
 
 use crate::semantic_doc::{
     register_semantic_domain_packs, SemanticDocumentStore, SemanticDomainPack, SemanticFieldDef,
-    SemanticNode, SemanticScriptContext, SemanticTypeDef, DEFAULT_SEMANTIC_MATERIAL,
+    SemanticNode, SemanticScriptContext, SemanticScriptEmitter, SemanticTypeDef,
+    DEFAULT_SEMANTIC_MATERIAL,
 };
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -1377,7 +1378,470 @@ pub fn landscape_pack() -> SemanticDomainPack {
     }
 }
 
-/// All six first-party Layer 4 semantic domain-type packs.
+/// Furniture domain kit semantic pack (12 `furniture.*` types).
+pub fn furniture_pack() -> SemanticDomainPack {
+    let f_enum =
+        |name: &'static str, default: &'static str, vals: &[&'static str]| SemanticFieldDef {
+            name: Cow::Borrowed(name),
+            kind: Cow::Borrowed("string"),
+            default: json!(default),
+            min: None,
+            max: None,
+            unit: None,
+            enum_values: vals.iter().map(|s| Cow::Borrowed(*s)).collect(),
+        };
+    let f_num =
+        |name: &'static str, default: f64, min: f64, max: f64, unit: Option<&'static str>| {
+            SemanticFieldDef {
+                name: Cow::Borrowed(name),
+                kind: Cow::Borrowed("number"),
+                default: json!(default),
+                min: Some(min),
+                max: Some(max),
+                unit: unit.map(Cow::Borrowed),
+                enum_values: Vec::new(),
+            }
+        };
+    let f_int = |name: &'static str, default: i64, min: f64, max: f64| SemanticFieldDef {
+        name: Cow::Borrowed(name),
+        kind: Cow::Borrowed("integer"),
+        default: json!(default),
+        min: Some(min),
+        max: Some(max),
+        unit: None,
+        enum_values: Vec::new(),
+    };
+    let f_bool = |name: &'static str, default: bool| SemanticFieldDef {
+        name: Cow::Borrowed(name),
+        kind: Cow::Borrowed("boolean"),
+        default: json!(default),
+        min: None,
+        max: None,
+        unit: None,
+        enum_values: Vec::new(),
+    };
+    let details = ["low", "medium", "high"];
+    let case_bases = ["legs", "tapered-legs", "sled", "plinth", "floating"];
+    let case_fronts = ["slab", "shaker", "fluted", "slatted", "glass", "recessed-pull"];
+    let case_hw = ["none", "knob", "bar", "edge", "recessed"];
+
+    let emit_mesh = |ctor: &'static str, keys: &'static [&'static str]| -> SemanticScriptEmitter {
+        Arc::new(move |ctx: &SemanticScriptContext<'_>, lines: &mut Vec<String>| {
+            let n = ctx.node;
+            let v = ctx.var_name;
+            let mut opts = serde_json::Map::new();
+            for &k in keys {
+                if let Some(val) = n.props.get(k) {
+                    opts.insert(k.to_string(), val.clone());
+                }
+            }
+            let opts_val = Value::Object(opts);
+            lines.push(format!("const {v}_g = new THREE.Furniture.{ctor}({opts_val});"));
+            lines.push(format!(
+                "const {v} = new THREE.Mesh({v}_g, THREE.Furniture.materials({v}_g));"
+            ));
+            Ok(())
+        })
+    };
+
+    SemanticDomainPack {
+        name: "furniture".to_string(),
+        types: vec![
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("furniture.sofa"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric sofa / sectional / daybed (THREE.Furniture.SofaGeometry)",
+                ),
+                fields: vec![
+                    f_int("seats", 3, 1.0, 4.0),
+                    f_num("width", 2.18, 0.72, 4.2, Some("m")),
+                    f_num("depth", 0.92, 0.65, 1.35, Some("m")),
+                    f_num("height", 0.82, 0.55, 1.15, Some("m")),
+                    f_enum("shape", "straight", &["straight", "l-left", "l-right", "daybed"]),
+                    f_enum("arms", "track", &["track", "rolled", "sloped", "none"]),
+                    f_enum("back", "cushioned", &["cushioned", "tight", "tufted", "low"]),
+                    f_enum("legs", "tapered", &["tapered", "straight", "sled", "plinth"]),
+                    f_int("throwPillows", 2, 0.0, 4.0),
+                    f_enum("detail", "medium", &details),
+                ],
+                default_material: (0xd8d1c4, 0.90, 0.0),
+                endpoint_routed: false,
+                emit_script: Some(emit_mesh(
+                    "SofaGeometry",
+                    &[
+                        "seats",
+                        "width",
+                        "depth",
+                        "height",
+                        "shape",
+                        "arms",
+                        "back",
+                        "legs",
+                        "throwPillows",
+                        "detail",
+                    ],
+                )),
+            },
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("furniture.loungeChair"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric armchair, accent lounge chair, or chaise lounger (THREE.Furniture.LoungeChairGeometry)",
+                ),
+                fields: vec![
+                    f_enum("type", "armchair", &["armchair", "accent", "chaise"]),
+                    f_num("width", 0.84, 0.58, 1.25, Some("m")),
+                    f_num("depth", 0.86, 0.65, 2.35, Some("m")),
+                    f_num("height", 0.82, 0.55, 1.12, Some("m")),
+                    f_enum("arms", "track", &["track", "wood-open", "sloped", "none"]),
+                    f_enum("legs", "tapered", &["tapered", "straight", "sled", "swivel"]),
+                    f_num("reclineDeg", 14.0, 6.0, 65.0, Some("deg")),
+                    f_bool("ottoman", false),
+                    f_enum("detail", "medium", &details),
+                ],
+                default_material: (0xd8d1c4, 0.88, 0.0),
+                endpoint_routed: false,
+                emit_script: Some(emit_mesh(
+                    "LoungeChairGeometry",
+                    &[
+                        "type",
+                        "width",
+                        "depth",
+                        "height",
+                        "arms",
+                        "legs",
+                        "reclineDeg",
+                        "ottoman",
+                        "detail",
+                    ],
+                )),
+            },
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("furniture.bed"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric bed with platform/panel/upholstered/canopy frame and bedding (THREE.Furniture.BedGeometry)",
+                ),
+                fields: vec![
+                    f_enum("size", "queen", &["twin", "full", "queen", "king", "cal-king"]),
+                    f_enum("frame", "platform", &["platform", "panel", "upholstered", "canopy"]),
+                    f_enum(
+                        "headboard",
+                        "panel",
+                        &["panel", "upholstered", "slatted", "tufted", "wingback", "none"],
+                    ),
+                    f_enum("legs", "recessed", &["recessed", "tapered", "straight", "plinth"]),
+                    f_num("headboardHeight", 1.12, 0.65, 2.4, Some("m")),
+                    f_bool("footboard", false),
+                    f_bool("bedding", true),
+                    f_int("pillows", 2, 0.0, 4.0),
+                    f_enum("detail", "medium", &details),
+                ],
+                default_material: (0xebe8e1, 0.92, 0.0),
+                endpoint_routed: false,
+                emit_script: Some(emit_mesh(
+                    "BedGeometry",
+                    &[
+                        "size",
+                        "frame",
+                        "headboard",
+                        "legs",
+                        "headboardHeight",
+                        "footboard",
+                        "bedding",
+                        "pillows",
+                        "detail",
+                    ],
+                )),
+            },
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("furniture.nightstand"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric bedside table / nightstand with top anchor frame (THREE.Furniture.NightstandGeometry)",
+                ),
+                fields: vec![
+                    f_num("width", 0.56, 0.32, 0.95, Some("m")),
+                    f_num("depth", 0.44, 0.28, 0.70, Some("m")),
+                    f_num("height", 0.56, 0.35, 0.85, Some("m")),
+                    f_enum(
+                        "storage",
+                        "two-drawer",
+                        &["drawer", "two-drawer", "drawer-shelf", "open-shelf", "door"],
+                    ),
+                    f_enum("base", "tapered-legs", &case_bases),
+                    f_enum("frontStyle", "slab", &case_fronts),
+                    f_enum("hardware", "bar", &case_hw),
+                    f_enum("detail", "medium", &details),
+                ],
+                default_material: (0xc8ae88, 0.54, 0.0),
+                endpoint_routed: false,
+                emit_script: Some(emit_mesh(
+                    "NightstandGeometry",
+                    &["width", "depth", "height", "storage", "base", "frontStyle", "hardware", "detail"],
+                )),
+            },
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("furniture.table"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric dining, coffee, side, or console table (THREE.Furniture.TableGeometry)",
+                ),
+                fields: vec![
+                    f_num("width", 1.80, 0.30, 4.20, Some("m")),
+                    f_num("depth", 0.95, 0.25, 2.20, Some("m")),
+                    f_num("height", 0.75, 0.26, 1.15, Some("m")),
+                    f_enum("topShape", "rectangle", &["rectangle", "round", "oval", "racetrack"]),
+                    f_enum(
+                        "base",
+                        "four-leg",
+                        &[
+                            "four-leg",
+                            "tapered-leg",
+                            "pedestal",
+                            "double-pedestal",
+                            "trestle",
+                            "sled",
+                            "drum",
+                        ],
+                    ),
+                    f_bool("apron", true),
+                    f_bool("lowerShelf", false),
+                    f_enum("detail", "medium", &details),
+                ],
+                default_material: (0x7a573e, 0.48, 0.0),
+                endpoint_routed: false,
+                emit_script: Some(emit_mesh(
+                    "TableGeometry",
+                    &["width", "depth", "height", "topShape", "base", "apron", "lowerShelf", "detail"],
+                )),
+            },
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("furniture.chair"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric dining or swivel/caster desk chair (THREE.Furniture.ChairGeometry)",
+                ),
+                fields: vec![
+                    f_num("width", 0.48, 0.36, 0.72, Some("m")),
+                    f_num("depth", 0.52, 0.38, 0.72, Some("m")),
+                    f_num("height", 0.82, 0.62, 1.18, Some("m")),
+                    f_enum(
+                        "base",
+                        "four-leg",
+                        &["four-leg", "tapered-leg", "cantilever", "sled", "swivel", "caster-5star"],
+                    ),
+                    f_enum("back", "crest", &["crest", "spindle", "slat", "solid", "wishbone", "mesh"]),
+                    f_enum("arms", "none", &["none", "open", "closed", "t-arm"]),
+                    f_enum("seat", "upholstered", &["upholstered", "wood", "molded"]),
+                    f_enum("detail", "medium", &details),
+                ],
+                default_material: (0xc8ae88, 0.56, 0.0),
+                endpoint_routed: false,
+                emit_script: Some(emit_mesh(
+                    "ChairGeometry",
+                    &["width", "depth", "height", "base", "back", "arms", "seat", "detail"],
+                )),
+            },
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("furniture.desk"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric work desk (panel, four-leg, trestle, pedestal, standing) (THREE.Furniture.DeskGeometry)",
+                ),
+                fields: vec![
+                    f_num("width", 1.50, 0.80, 2.60, Some("m")),
+                    f_num("depth", 0.74, 0.48, 1.15, Some("m")),
+                    f_num("height", 0.75, 0.64, 1.25, Some("m")),
+                    f_enum(
+                        "base",
+                        "panel",
+                        &[
+                            "four-leg",
+                            "panel",
+                            "trestle",
+                            "sled",
+                            "pedestal-left",
+                            "pedestal-right",
+                            "pedestal-both",
+                            "standing",
+                        ],
+                    ),
+                    f_int("drawers", 0, 0.0, 3.0),
+                    f_bool("modestyPanel", false),
+                    f_enum("returnSide", "none", &["none", "left", "right"]),
+                    f_enum("detail", "medium", &details),
+                ],
+                default_material: (0x7a573e, 0.50, 0.0),
+                endpoint_routed: false,
+                emit_script: Some(emit_mesh(
+                    "DeskGeometry",
+                    &["width", "depth", "height", "base", "drawers", "modestyPanel", "returnSide", "detail"],
+                )),
+            },
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("furniture.stool"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric counter, bar, or low stool (THREE.Furniture.StoolGeometry)",
+                ),
+                fields: vec![
+                    f_num("height", 0.66, 0.36, 0.90, Some("m")),
+                    f_enum("base", "pedestal", &["pedestal", "four-leg", "tapered-leg", "sled"]),
+                    f_enum("seatShape", "round", &["round", "saddle", "square"]),
+                    f_enum("back", "low", &["none", "low", "mid"]),
+                    f_enum("footrest", "ring", &["ring", "rail", "none"]),
+                    f_bool("cushion", true),
+                    f_enum("detail", "medium", &details),
+                ],
+                default_material: (0x525964, 0.40, 0.50),
+                endpoint_routed: false,
+                emit_script: Some(emit_mesh(
+                    "StoolGeometry",
+                    &["height", "base", "seatShape", "back", "footrest", "cushion", "detail"],
+                )),
+            },
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("furniture.credenza"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric credenza / sideboard / media console (THREE.Furniture.CredenzaGeometry)",
+                ),
+                fields: vec![
+                    f_num("width", 1.80, 0.90, 3.20, Some("m")),
+                    f_num("depth", 0.46, 0.30, 0.68, Some("m")),
+                    f_num("height", 0.76, 0.45, 1.05, Some("m")),
+                    f_int("bays", 3, 2.0, 6.0),
+                    f_enum(
+                        "layout",
+                        "doors",
+                        &["doors", "drawers", "doors-center-drawers", "doors-open-shelf"],
+                    ),
+                    f_enum("base", "tapered-legs", &case_bases),
+                    f_enum("frontStyle", "fluted", &case_fronts),
+                    f_enum("hardware", "bar", &case_hw),
+                    f_enum("detail", "medium", &details),
+                ],
+                default_material: (0xc8ae88, 0.54, 0.0),
+                endpoint_routed: false,
+                emit_script: Some(emit_mesh(
+                    "CredenzaGeometry",
+                    &[
+                        "width",
+                        "depth",
+                        "height",
+                        "bays",
+                        "layout",
+                        "base",
+                        "frontStyle",
+                        "hardware",
+                        "detail",
+                    ],
+                )),
+            },
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("furniture.rug"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric grounded walkable area rug (THREE.Furniture.RugGeometry)",
+                ),
+                fields: vec![
+                    f_num("width", 2.40, 0.50, 8.00, Some("m")),
+                    f_num("depth", 1.70, 0.40, 8.00, Some("m")),
+                    f_num("thickness", 0.016, 0.005, 0.045, Some("m")),
+                    f_enum("shape", "rectangle", &["rectangle", "round", "oval", "runner"]),
+                    f_bool("border", true),
+                    f_bool("fringe", false),
+                    f_enum("detail", "medium", &details),
+                ],
+                default_material: (0x9a8f80, 0.96, 0.0),
+                endpoint_routed: false,
+                emit_script: Some(emit_mesh(
+                    "RugGeometry",
+                    &["width", "depth", "thickness", "shape", "border", "fringe", "detail"],
+                )),
+            },
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("furniture.lamp"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric freestanding table, floor, arc, or desk lamp (THREE.Furniture.LampGeometry)",
+                ),
+                fields: vec![
+                    f_enum("mount", "table", &["table", "floor", "arc", "desk"]),
+                    f_num("height", 0.56, 0.24, 2.60, Some("m")),
+                    f_num("shadeRadius", 0.16, 0.055, 0.42, Some("m")),
+                    f_enum(
+                        "shade",
+                        "drum",
+                        &["drum", "empire", "dome", "globe", "lantern", "cone", "cylinder"],
+                    ),
+                    f_enum(
+                        "base",
+                        "ceramic-vase",
+                        &["ceramic-vase", "column", "tripod", "weighted-disc", "block"],
+                    ),
+                    f_bool("lit", true),
+                    f_enum("detail", "medium", &details),
+                ],
+                default_material: (0xfbf5e8, 0.65, 0.0),
+                endpoint_routed: false,
+                emit_script: Some(emit_mesh(
+                    "LampGeometry",
+                    &["mount", "height", "shadeRadius", "shade", "base", "lit", "detail"],
+                )),
+            },
+            SemanticTypeDef {
+                node_type: Cow::Borrowed("furniture.planter"),
+                type_version: 1,
+                description: Cow::Borrowed(
+                    "Parametric planter container delegating optional foliage to THREE.Landscape (THREE.Furniture.createPlanter)",
+                ),
+                fields: vec![
+                    f_num("diameter", 0.38, 0.14, 1.40, Some("m")),
+                    f_num("height", 0.42, 0.14, 1.20, Some("m")),
+                    f_enum("shape", "cylinder", &["cylinder", "tapered", "bowl", "cube", "trough", "fluted"]),
+                    f_enum("stand", "none", &["none", "wood-cross", "metal-ring", "legs"]),
+                    f_bool("saucer", false),
+                    f_bool("soil", true),
+                    f_enum("plant", "none", &["none", "shrub", "fern", "grass", "groundcover", "asset"]),
+                    f_enum("detail", "medium", &details),
+                ],
+                default_material: (0xe5e3dc, 0.44, 0.0),
+                endpoint_routed: false,
+                emit_script: Some(Arc::new(
+                    |ctx: &SemanticScriptContext<'_>, lines: &mut Vec<String>| {
+                        let n = ctx.node;
+                        let v = ctx.var_name;
+                        let plant = n.props.get("plant").and_then(|x| x.as_str()).unwrap_or("none");
+                        let mut opts = json!({
+                            "diameter": n.props.get("diameter").and_then(|x| x.as_f64()).unwrap_or(0.38),
+                            "height": n.props.get("height").and_then(|x| x.as_f64()).unwrap_or(0.42),
+                            "shape": n.props.get("shape").and_then(|x| x.as_str()).unwrap_or("cylinder"),
+                            "stand": n.props.get("stand").and_then(|x| x.as_str()).unwrap_or("none"),
+                            "saucer": n.props.get("saucer").and_then(|x| x.as_bool()).unwrap_or(false),
+                            "soil": n.props.get("soil").and_then(|x| x.as_bool()).unwrap_or(true),
+                            "detail": n.props.get("detail").and_then(|x| x.as_str()).unwrap_or("medium"),
+                        });
+                        if plant != "none" {
+                            opts["plant"] = json!(plant);
+                            lines.push(format!("const {v} = THREE.Furniture.createPlanter({opts});"));
+                        } else {
+                            lines.push(format!("const {v}_g = new THREE.Furniture.PlanterGeometry({opts});"));
+                            lines.push(format!(
+                                "const {v} = new THREE.Mesh({v}_g, THREE.Furniture.materials({v}_g));"
+                            ));
+                        }
+                        Ok(())
+                    },
+                )),
+            },
+        ],
+    }
+}
+
+/// All seven first-party Layer 4 semantic domain-type packs.
 pub fn standard_domain_packs() -> Vec<SemanticDomainPack> {
     vec![
         mechanical_pack(),
@@ -1386,24 +1850,25 @@ pub fn standard_domain_packs() -> Vec<SemanticDomainPack> {
         industrial_pack(),
         science_pack(),
         landscape_pack(),
+        furniture_pack(),
     ]
 }
 
-/// Registers all six first-party Layer 4 domain packs onto a single store instance.
+/// Registers all seven first-party Layer 4 domain packs onto a single store instance.
 pub fn register_standard_domain_packs(store: &mut SemanticDocumentStore) {
     for pack in standard_domain_packs() {
         store.register_domain_pack(pack).expect("standard semantic domain pack must be valid");
     }
 }
 
-/// Creates a new [`SemanticDocumentStore`] pre-loaded with all six first-party Layer 4 domain packs.
+/// Creates a new [`SemanticDocumentStore`] pre-loaded with all seven first-party Layer 4 domain packs.
 pub fn store_with_standard_domain_packs(document_id: impl Into<String>) -> SemanticDocumentStore {
     let mut store = SemanticDocumentStore::new(document_id);
     register_standard_domain_packs(&mut store);
     store
 }
 
-/// Atomically registers all six first-party Layer 4 domain packs globally so subsequent
+/// Atomically registers all seven first-party Layer 4 domain packs globally so subsequent
 /// `SemanticDocumentStore::new(...)` instances include them automatically.
 pub fn register_default_standard_domain_packs() -> Result<(), String> {
     register_semantic_domain_packs(standard_domain_packs())

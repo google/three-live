@@ -1615,17 +1615,18 @@ function serializeScene(
       nodeExtensionsUsed.add('KHR_node_visibility');
     }
 
-    // Inherit geometry-level `userData.xr` / `userData.asset` defaults (e.g.
-    // walkable terrain/paths or asset swap hooks on kit geometries) unless
-    // explicitly overridden on the mesh itself.
+    // Inherit geometry-level `userData.xr` / `userData.asset` / `userData.clearance`
+    // defaults (e.g. walkable terrain/paths, asset swap hooks, or furniture clearance
+    // boxes on kit geometries) unless explicitly overridden on the mesh itself.
     // tslint:disable-next-line:no-any
     const geomUd = (obj as any).geometry?.userData;
-    const hasGeomMeta = Boolean(geomUd && (geomUd.xr || geomUd.asset));
+    const hasGeomMeta = Boolean(geomUd && (geomUd.xr || geomUd.asset || geomUd.clearance));
     const hasObjUd = Boolean(obj.userData && Object.keys(obj.userData).length > 0);
     if (hasObjUd || hasGeomMeta) {
       const mergedUd = hasGeomMeta
         ? {
             ...(geomUd.asset ? {asset: geomUd.asset} : {}),
+            ...(geomUd.clearance ? {clearance: geomUd.clearance} : {}),
             ...(geomUd.xr ? {xr: geomUd.xr} : {}),
             ...(obj.userData || {}),
             ...(geomUd.xr && obj.userData?.xr && typeof obj.userData.xr === 'object'
@@ -4232,63 +4233,91 @@ def Scope "Meshes"
     return out;
   };
 
+  interface CachedMeshGeomStr {
+    indices: USDAMeshData['indices'];
+    normals: USDAMeshData['normals'];
+    uvs: USDAMeshData['uvs'];
+    colors: USDAMeshData['colors'];
+    geomBody: string;
+  }
+  const meshGeomStrCache = new Map<USDAMeshData['positions'], CachedMeshGeomStr>();
+
   const formatMeshBody = (mesh: USDAMeshData): string => {
-    const posCount = mesh.positions.length / 3;
-    let minX = Infinity,
-      minY = Infinity,
-      minZ = Infinity;
-    let maxX = -Infinity,
-      maxY = -Infinity,
-      maxZ = -Infinity;
-    for (let i = 0; i < posCount; i++) {
-      const x = mesh.positions[i * 3];
-      const y = mesh.positions[i * 3 + 1];
-      const z = mesh.positions[i * 3 + 2];
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-      if (z < minZ) minZ = z;
-      if (z > maxZ) maxZ = z;
-    }
-    if (!isFinite(minX)) {
-      minX = minY = minZ = -1;
-      maxX = maxY = maxZ = 1;
-    }
-    const triCount = Math.floor(mesh.indices.length / 3);
-    const matBinding = sanitizeUsdIdentifier(
-      mesh.materialName,
-      'DefaultMaterial',
-    );
-    const faceVertexCountsStr =
-      triCount > 0
-        ? triCount === 1
-          ? '3'
-          : '3, '.repeat(triCount - 1) + '3'
-        : '';
-    let body = `float3[] extent = [${f3(minX, minY, minZ)}, ${f3(maxX, maxY, maxZ)}]
+    const cached = meshGeomStrCache.get(mesh.positions);
+    let body: string;
+    if (
+      cached &&
+      cached.indices === mesh.indices &&
+      cached.normals === mesh.normals &&
+      cached.uvs === mesh.uvs &&
+      cached.colors === mesh.colors
+    ) {
+      body = cached.geomBody;
+    } else {
+      const posCount = mesh.positions.length / 3;
+      let minX = Infinity,
+        minY = Infinity,
+        minZ = Infinity;
+      let maxX = -Infinity,
+        maxY = -Infinity,
+        maxZ = -Infinity;
+      for (let i = 0; i < posCount; i++) {
+        const x = mesh.positions[i * 3];
+        const y = mesh.positions[i * 3 + 1];
+        const z = mesh.positions[i * 3 + 2];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      if (!isFinite(minX)) {
+        minX = minY = minZ = -1;
+        maxX = maxY = maxZ = 1;
+      }
+      const triCount = Math.floor(mesh.indices.length / 3);
+      const faceVertexCountsStr =
+        triCount > 0
+          ? triCount === 1
+            ? '3'
+            : '3, '.repeat(triCount - 1) + '3'
+          : '';
+      body = `float3[] extent = [${f3(minX, minY, minZ)}, ${f3(maxX, maxY, maxZ)}]
 int[] faceVertexCounts = [${faceVertexCountsStr}]
 int[] faceVertexIndices = [${formatIndicesArray(mesh.indices)}]
 point3f[] points = [${formatPointsArray(mesh.positions)}]
 `;
-    if (mesh.normals && mesh.normals.length === mesh.positions.length) {
-      body += `normal3f[] normals = [${formatPointsArray(mesh.normals)}] (
+      if (mesh.normals && mesh.normals.length === mesh.positions.length) {
+        body += `normal3f[] normals = [${formatPointsArray(mesh.normals)}] (
 interpolation = "vertex"
 )
 `;
-    }
-    if (mesh.uvs && mesh.uvs.length === posCount * 2) {
-      body += `texCoord2f[] primvars:st = [${formatUVsArray(mesh.uvs, posCount)}] (
+      }
+      if (mesh.uvs && mesh.uvs.length === posCount * 2) {
+        body += `texCoord2f[] primvars:st = [${formatUVsArray(mesh.uvs, posCount)}] (
 interpolation = "vertex"
 )
 `;
-    }
-    if (mesh.colors && mesh.colors.length === mesh.positions.length) {
-      body += `color3f[] primvars:displayColor = [${formatPointsArray(mesh.colors)}] (
+      }
+      if (mesh.colors && mesh.colors.length === mesh.positions.length) {
+        body += `color3f[] primvars:displayColor = [${formatPointsArray(mesh.colors)}] (
 interpolation = "vertex"
 )
 `;
+      }
+      meshGeomStrCache.set(mesh.positions, {
+        indices: mesh.indices,
+        normals: mesh.normals,
+        uvs: mesh.uvs,
+        colors: mesh.colors,
+        geomBody: body,
+      });
     }
+    const matBinding = sanitizeUsdIdentifier(
+      mesh.materialName,
+      'DefaultMaterial',
+    );
     body += `rel material:binding = </Root/Materials/${matBinding}>\n`;
     if (mesh.castShadow === false && activeShadowLights.length > 0) {
       body += `bool primvars:doNotCastShadows = 1\n`;
@@ -4305,11 +4334,12 @@ interpolation = "vertex"
     emitStack.push({node: meshes[i], siblings: rootSiblings});
   }
 
+  const usdaChunks: string[] = [usda];
   let primIdx = 0;
   while (emitStack.length > 0) {
     const item = emitStack.pop()!;
     if (item.close) {
-      usda += `}\n`;
+      usdaChunks.push(`}\n`);
       continue;
     }
     const {node, siblings} = item;
@@ -4326,7 +4356,9 @@ interpolation = "vertex"
     const kids = node.children || [];
     if (isXformOnly) {
       const meta = formatPrimMeta(node.xrTraits, false, node.invisible);
-      usda += `def Xform "${safeName}"${meta.header}\n{\n${meta.body}${formatXformOps(node)}${meta.tail}`;
+      usdaChunks.push(
+        `def Xform "${safeName}"${meta.header}\n{\n${meta.body}${formatXformOps(node)}${meta.tail}`,
+      );
       emitStack.push({close: true});
       const childSiblings = new Set<string>();
       for (let i = kids.length - 1; i >= 0; i--) {
@@ -4336,8 +4368,10 @@ interpolation = "vertex"
       // Avoid nested Gprims: wrap mesh + children inside a parent Xform.
       const xformMeta = formatPrimMeta(node.xrTraits, false, node.invisible);
       const meshChildName = `${safeName}_mesh`;
-      usda += `def Xform "${safeName}"${xformMeta.header}\n{\n${xformMeta.body}${formatXformOps(node)}${xformMeta.tail}`;
-      usda += `def Mesh "${meshChildName}" (\nprepend apiSchemas = ["MaterialBindingAPI"]\n)\n{\n${formatMeshBody(node)}}\n`;
+      usdaChunks.push(
+        `def Xform "${safeName}"${xformMeta.header}\n{\n${xformMeta.body}${formatXformOps(node)}${xformMeta.tail}`,
+        `def Mesh "${meshChildName}" (\nprepend apiSchemas = ["MaterialBindingAPI"]\n)\n{\n${formatMeshBody(node)}}\n`,
+      );
       emitStack.push({close: true});
       const childSiblings = new Set<string>([meshChildName]);
       for (let i = kids.length - 1; i >= 0; i--) {
@@ -4345,9 +4379,12 @@ interpolation = "vertex"
       }
     } else {
       const meta = formatPrimMeta(node.xrTraits, true, node.invisible);
-      usda += `def Mesh "${safeName}"${meta.header}\n{\n${meta.body}${formatXformOps(node)}${formatMeshBody(node)}${meta.tail}}\n`;
+      usdaChunks.push(
+        `def Mesh "${safeName}"${meta.header}\n{\n${meta.body}${formatXformOps(node)}${formatMeshBody(node)}${meta.tail}}\n`,
+      );
     }
   }
+  usda = usdaChunks.join('');
 
   usda += `}
 `;

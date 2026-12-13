@@ -462,6 +462,52 @@ can swap in glTF 2.0 models exported from external tools (for example,
 listed as examples only, not endorsements) via `AssetResolver` (see
 [`docs/third-party-plugins.md`](third-party-plugins.md)).
 
+### 4g. Furniture & Furnishings (`THREE.Furniture` — `three-live/kits/furniture`)
+
+Load `three-live-kit-furniture.min.js` (or `three-live-kits.min.js`) for grounded
+(`y = 0`) residential and commercial furniture with orthogonal options, shared
+`kit-interior` material slots and textile/leather `FINISH_PRESETS`,
+`userData.frames` attachment anchors, `userData.clearance` envelopes, and
+`userData.asset = {id: 'furniture/<piece>', fit: 'contain', anchor: 'bottom'}`
+vendor-GLB swap hooks:
+
+- **Seating & Bedroom:** `SofaGeometry` (`seats`, `shape: 'straight' | 'l-left' | 'l-right' | 'daybed'`, `arms`, `back`, `legs`, `throwPillows`), `LoungeChairGeometry` (`type: 'armchair' | 'accent' | 'chaise'`, `ottoman`, `reclineDeg`), `BedGeometry` (`size: 'twin' | 'full' | 'queen' | 'king' | 'cal-king'`, `frame`, `headboard`, `bedding`, `pillows`, `bolster`, `throwBlanket`), `ChairGeometry` (dining + `swivel`/`caster-5star` desk chairs), `StoolGeometry` (`height` counter/bar/low, `base`, `seatShape`, `back`, `footrest`).
+- **Tables, Casework & Accessories:** `TableGeometry` (dining/coffee/side/console via dimensions + `topShape` + 7 `base` styles), `DeskGeometry` (8 bases including `panel`, `pedestal-*`, `standing` + `returnSide`), `NightstandGeometry` & `createNightstandGroup` (interactive drawers/doors + `frames.top`), `CredenzaGeometry` & `createCredenzaGroup` (2–6 bays, interactive doors/drawers), `RugGeometry` (walkable beveled rugs with `border` & `fringe`), `LampGeometry` & `createLampGroup` (`table`/`floor`/`arc`/`desk` + switchable `PointLight`), `PlanterGeometry` & `createPlanter` (container only; delegates foliage to `THREE.Landscape` when loaded, else emits an `AssetResolver` slot at `frames.plantMount`).
+- **Instanced & Material Helpers:** `createDiningSet` (table + `InstancedMesh` perimeter chairs), `THREE.Furniture.materials(geom, slotMap)` with shared `kit-interior` and textile/leather presets.
+
+```js
+const sofaG = new THREE.Furniture.SofaGeometry({
+  seats: 3, arms: 'track', back: 'cushioned', legs: 'tapered', throwPillows: 2,
+});
+const sofa = new THREE.Mesh(
+  sofaG,
+  THREE.Furniture.materials(sofaG, {
+    upholstery: 'linen-oat', wood: 'walnut', accent_fabric: 'velvet-sage',
+  }),
+);
+scene.add(sofa);
+
+const dining = THREE.Furniture.createDiningSet(
+  { chairCount: 6, table: { width: 1.9, depth: 0.96, base: 'tapered-leg' } },
+  { top: 'walnut', wood: 'walnut', upholstery: 'linen-oat' },
+);
+dining.position.set(3.2, 0, 0);
+scene.add(dining);
+
+const planter = THREE.Furniture.createPlanter({
+  shape: 'fluted', stand: 'wood-cross', plant: 'shrub',
+});
+planter.position.set(-1.6, 0, -0.4);
+scene.add(planter);
+```
+
+For vendor/catalog furniture models authored outside the sandbox, every
+`THREE.Furniture` piece emits `userData.asset` and `userData.clearance` so a
+trusted host can replace placeholders with glTF 2.0 models (for example, from
+[Poly Haven](https://polyhaven.com/models) or [Amazon Berkeley Objects](https://amazon-berkeley-objects.s3.amazonaws.com/index.html) —
+listed as examples only, not endorsements) via `AssetResolver` (see
+[`docs/third-party-plugins.md`](third-party-plugins.md)).
+
 --------------------------------------------------------------------------------
 
 ## 5. Closed-Loop AI Agent Verification (`three-live-cli` & MCP Server)

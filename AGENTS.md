@@ -38,7 +38,8 @@ This file provides high-signal context, architectural invariants, and authoring 
 | Domain Kit (a la carte): Parametric `THREE.Science` molecules, protein ribbons, crystal lattices, isosurfaces, streamlines, callouts | `<three-live>` / vanilla Three.js | `three-live/kits/science` | `three-live-kit-science.min.js` |
 | Domain Kit (a la carte): Parametric `THREE.Interior` cabinets, cabinet runs, vanities, showers, tubs, toilets, sinks, faucets, finish zones | `<three-live>` / vanilla Three.js | `three-live/kits/interior` | `three-live-kit-interior.min.js` |
 | Domain Kit (a la carte): Parametric `THREE.Landscape` seeded trees, instanced plant patches, graded terrain, retaining walls, walkways, fences | `<three-live>` / vanilla Three.js | `three-live/kits/landscape` | `three-live-kit-landscape.min.js` |
-| Domain Kits Roll-Up (a la carte): All 6 domain kits (`Mechanical`, `Architecture`, `Industrial`, `Science`, `Interior`, `Landscape` + `THREE.Frames`) | `<three-live>` / vanilla Three.js | `three-live/kits` | `three-live-kits.min.js` |
+| Domain Kit (a la carte): Parametric `THREE.Furniture` sofas, lounge chairs & chaises, beds, nightstands, tables, chairs, desks, stools, credenzas, walkable rugs, lamps, planters | `<three-live>` / vanilla Three.js | `three-live/kits/furniture` | `three-live-kit-furniture.min.js` |
+| Domain Kits Roll-Up (a la carte): All 7 domain kits (`Mechanical`, `Architecture`, `Industrial`, `Science`, `Interior`, `Landscape`, `Furniture` + `THREE.Frames`) | `<three-live>` / vanilla Three.js | `three-live/kits` | `three-live-kits.min.js` |
 | Add-on: `Box3`/`Sphere`, `CanvasTexture`, `Noise`, `Sprite`, 2D Curves (`SplineCurve`), Scene Helpers | `<three-live>` | `three-live/procedural` | `three-live-procedural.min.js` |
 | Add-on: two-bone/FABRIK `IKSolver` (skinning, morph targets, and keyframe cross-fading are native in `ThreeJsView`) | `<three-live>` | `three-live/animation` | `three-live-animation.min.js` |
 | Add-on: bring-your-own-LLM scene editing (`editScene()`, `undoEdit()`), Tap & Speak & Talk-to-Select | `<three-live>` | `three-live/ai` | `three-live-ai.min.js` |
@@ -253,6 +254,23 @@ Internal CI gzip ceilings are enforced in `scripts/build.js` (`reportSizes()`) a
             skirt), `RetainingWallGeometry` (curved polyline wall with coping),
             `PathGeometry` (walkable sloped walkway/driveway with curbs & crown),
             `FenceGeometry` (`board`, `shiplap`, `picket`; `stepped` or `raked`).
+        -   `THREE.Furniture` (12 + 5 helpers): `SofaGeometry` (`straight`, `l-left`,
+            `l-right`, `daybed`), `LoungeChairGeometry` (`armchair`, `accent`,
+            `chaise` + optional `ottoman`), `BedGeometry` (`twin`..`cal-king`,
+            `platform`/`panel`/`upholstered`/`canopy`, 6 headboards, bedding),
+            `NightstandGeometry` (with `frames.top`), `TableGeometry` (dining/coffee/
+            side/console via dimensions + `topShape` + 7 bases), `ChairGeometry`
+            (dining + `swivel`/`caster-5star` desk chairs), `DeskGeometry` (8 bases
+            + drawers + L-return), `StoolGeometry`, `CredenzaGeometry`, `RugGeometry`
+            (walkable, border & fringe), `LampGeometry` (`table`/`floor`/`arc`/`desk`),
+            `PlanterGeometry` (container only with `frames.plantMount`), plus
+            `materials()` / `createMaterial()` / `FINISH_PRESETS` (shared with
+            `THREE.Interior` + textiles/leathers), `createDiningSet` (instanced chairs),
+            `createPlanter` (delegates foliage to `THREE.Landscape` when loaded, else
+            emits `userData.asset` slot), `createLampGroup` (switchable `PointLight`),
+            and `createCredenzaGroup` / `createNightstandGroup` (`KHR_interactivity`
+            doors & drawers). Every piece is grounded at `y = 0` with `userData.frames`,
+            `userData.clearance`, and `userData.asset = {id: 'furniture/<piece>', fit: 'contain', anchor: 'bottom'}`.
     -   **Pattern Arrays (no manual trig/matrix loops):**
         `THREE.PatternInstancer.linear(geo, mat, { count, step | span,
         direction, centered, rotationStep, scaleRange, colors })`,

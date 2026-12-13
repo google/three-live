@@ -119,5 +119,30 @@
       "L1_Patch_Ferns",
       "L1_Patch_Groundcover"
     ]
+  },
+  {
+    "id": "F1",
+    "category": "furniture",
+    "title": "Open-Plan Residential Suite Furnishing",
+    "fixture": "evals/fixtures/f1_furnished_suite.js",
+    "prompt": "Furnish an open-plan living, dining, bedroom, study, and balcony suite using THREE.Furniture at detail 'medium': beveled wool RugGeometry, 3-seat SofaGeometry, accent LoungeChairGeometry and outdoor teak chaise, oval pedestal coffee TableGeometry, interactive createCredenzaGroup, switchable createLampGroup, createPlanter delegating foliage to THREE.Landscape, instanced 6-seat createDiningSet, pedestal StoolGeometry pair, Queen platform BedGeometry, interactive createNightstandGroup with LampGeometry snapped via THREE.Frames.attach, panel-leg DeskGeometry, and caster-5star ChairGeometry.",
+    "expectedNodes": [
+      "F1_LivingRug",
+      "F1_Sofa",
+      "F1_LoungeChair",
+      "F1_CoffeeTable",
+      "F1_Credenza",
+      "F1_FloorLamp",
+      "F1_Planter",
+      "F1_DiningSet",
+      "F1_CounterStool_1",
+      "F1_CounterStool_2",
+      "F1_QueenBed",
+      "F1_NightstandLeft",
+      "F1_BedsideLampLeft",
+      "F1_Desk",
+      "F1_DeskChair",
+      "F1_BalconyChaise"
+    ]
   }
 ]
