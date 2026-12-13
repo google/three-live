@@ -13,8 +13,8 @@ Source of truth: [`docs/parity.json`](parity.json) (254 tracked features across 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
 | Web | 254 | 0 | 0 |
-| iOS / visionOS | 184 | 0 | 70 |
-| Android | 184 | 0 | 70 |
+| iOS / visionOS | 185 | 0 | 69 |
+| Android | 185 | 0 | 69 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -122,8 +122,6 @@ None — all tracked features have full cross-platform parity.
 | `method:getBoundingBoxCenter.ios` | Web DOM helper returning model bounding-box center in meters for <model-viewer> parity. |
 | `method:getDimensions.android` | Web DOM helper returning model bounding-box dimensions in meters for <model-viewer> parity. |
 | `method:getDimensions.ios` | Web DOM helper returning model bounding-box dimensions in meters for <model-viewer> parity. |
-| `method:getIdealAspect.android` | DOM layout helper for sizing the element box to the model; native views are sized by the host app layout. |
-| `method:getIdealAspect.ios` | DOM layout helper for sizing the element box to the model; native views are sized by the host app layout. |
 | `method:hasBakedShadow.android` | Reports baked shadow meshes for the web contact-shadow pipeline; native renderers draw glTF shadow planes as authored and have no contact shadow to toggle. |
 | `method:hasBakedShadow.ios` | Reports baked shadow meshes for the web contact-shadow pipeline; native renderers draw glTF shadow planes as authored and have no contact shadow to toggle. |
 | `method:loadScriptFromSrc.android` | Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler. |

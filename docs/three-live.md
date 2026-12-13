@@ -69,8 +69,8 @@ bundles and entry points.
 | `ios-src` | `string` | `three-live-viewer`+ | Optional URL or path to Apple `.usdz` model for iOS Quick Look (auto-transcoded from GLB if omitted). |
 | `poster` | `string` | `three-live-viewer`+ | URL to a placeholder image shown before 3D rendering initializes. |
 | `scale` | `string` | `three-live-viewer`+ | Uniform or per-axis scale multiplier `"x y z"` (e.g. `"2 2 2"`). |
-| `camera-orbit` | `string` (str/JSON) | `three-live-viewer`+ | Initial camera orbit `"theta phi radius"`, matching `<model-viewer>`: `theta` is the azimuth around +Y, `phi` is the **polar angle from +Y** (`0deg` = top-down, `90deg` = level with the target), e.g. `"45deg 70deg 3m"`. JSON form takes degrees too: `{"theta": 45, "phi": 70, "distance": 3}`. |
-| `camera-target` | `string` | `three-live-viewer`+ | Orbit center coordinate `"x y z"` (e.g. `"0m 1.5m 0m"`). `"auto"` or removing the attribute returns the pivot to the model bounding center (the default). |
+| `camera-orbit` | `string` (str/JSON) | `three-live-viewer`+ | Initial camera orbit `"theta phi radius"`, matching `<model-viewer>`: `theta` is the azimuth around +Y, `phi` is the **polar angle from +Y** (`0deg` = top-down, `90deg` = level with the target), e.g. `"45deg 70deg 3m"`. JSON form takes degrees too: `{"theta": 45, "phi": 70, "distance": 3}`. Default `"0deg 75deg 105%"` (`<model-viewer>`'s default); a `%` radius is relative to the ideal framing distance `boundingSphereRadius / sin(fov / 2)`; `auto` means the default (`0deg`, `75deg`, and the default distance: `105%`, or `3m` in absolute distance mode). |
+| `camera-target` | `string` | `three-live-viewer`+ | Orbit center coordinate `"x y z"` (e.g. `"0m 1.5m 0m"`). `"auto"` or removing the attribute returns the pivot to the model bounding center (the default). Like `<model-viewer>`, `auto-rotate` spins the model about this target, and the framing sphere (default distance) is measured about the target at load. |
 | `kits` | `string` | `three-live`+ | A-la-carte domain kits loaded inside the script sandbox before the scene runs: `mechanical`, `architecture`, `industrial`, `science`, `interior`, or `all` (comma- or space-separated). Bundles are resolved next to `sandboxEngineSrc` (override with `ThreeLiveElement.sandboxKitSrcs`). |
 | `min-camera-orbit` | `string` | `three-live-viewer`+ | Lower bounds for camera orbit `"theta phi radius"` (e.g. `"-45deg 0deg 1m"` or `"auto 0deg auto"`). |
 | `max-camera-orbit` | `string` | `three-live-viewer`+ | Upper bounds for camera orbit (e.g. `"auto 90deg auto"` prevents orbiting beneath the ground plane). |
@@ -108,7 +108,8 @@ bundles and entry points.
 | `outline` | `boolean \| string` | `three-live-studio` | Enables silhouette outlines on `selected-mesh`, nodes with `userData.xr.outline`, or all foreground meshes (`outline`, `outline="#38bdf8"`, or `outline="#38bdf8 0.025"`). |
 | `autoplay` | `boolean` | `three-live-viewer`+ | Automatically starts keyframe animation playback on model load. |
 | `animation-name` | `string` | `three-live-viewer`+ | Name of specific glTF animation clip to play (defaults to first clip). |
-| `auto-rotate` | `boolean` | `three-live-viewer`+ | Automatically rotates the camera around the model. |
+| `auto-rotate` | `boolean` | `three-live-viewer`+ | Turntable auto-rotation like `<model-viewer>`: after `auto-rotate-delay` (default `3000` ms) without interaction, the model spins about the camera target (the camera stays put). |
+| `rotation-per-second` | `string` | `three-live-viewer`+ | Turntable speed (e.g. `"30deg"`, `"0.5rad"`, `"10%"` of a turn). Default `"auto"` = `<model-viewer>`'s `π/32` rad/s (≈5.6deg/s). |
 | `renderer` | `"auto" \| "threejs" \| "webgpu" \| "webgl2"` | `three-live-viewer`+ | Renderer backend selection (backed by upstream Three.js `ThreeJsView` by default). |
 | `section-cap` | `"none" \| "solid"` | `three-live-studio` | `"solid"` fills the cut faces of closed meshes with flat poché caps (`section-cap-color`, default `#6b7280`) while `section-plane` is active; drawn in the WebGL2 pass. |
 <!-- mdformat on -->

@@ -54,7 +54,9 @@ class ThreeLiveRendererTest {
     assertNull(lim[0])
     assertEquals(10.0, lim[1]!!, 1e-9)
     assertEquals(2.0, lim[2]!!, 1e-9)
-    assertEquals(Math.PI / 6, OrbitCameraState.parseRotationPerSecond(null), 1e-12)
+    // `auto` / unset = <model-viewer>'s DEFAULT_ROTATION_SPEED (π/32 rad/s).
+    assertEquals(Math.PI / 32, OrbitCameraState.parseRotationPerSecond(null), 1e-12)
+    assertEquals(Math.PI / 32, OrbitCameraState.parseRotationPerSecond("auto"), 1e-12)
     assertEquals(Math.toRadians(30.0), OrbitCameraState.parseRotationPerSecond("30deg"), 1e-12)
     assertEquals(0.5, OrbitCameraState.parseRotationPerSecond("0.5rad"), 1e-12)
     assertEquals(Math.PI / 5, OrbitCameraState.parseRotationPerSecond("10%"), 1e-12)
@@ -74,7 +76,8 @@ class ThreeLiveRendererTest {
     assertEquals(90, change.theta)
     assertEquals(90, change.phi)
     assertEquals(4.0, change.distance, 1e-9)
-    assertEquals(0.63, change.zoom, 1e-9)
+    // zoom = idealDistance / distance = (1 / sin(15°)) / 4 at the default 30° FOV.
+    assertEquals(0.97, change.zoom, 1e-9)
     assertEquals("90deg 90deg 4.0m", change.orbit)
 
     // φ = 0 (polar) looks straight down: clamped to the 0.48π elevation cap.
@@ -86,10 +89,75 @@ class ThreeLiveRendererTest {
   }
 
   @Test
-  fun defaultDistanceIsTwoAndAHalfRadiiAndLimitsClamp() {
+  fun defaultsMatchModelViewer() {
+    val cam = OrbitCameraState()
+    cam.setBounds(doubleArrayOf(0.0, 1.0, 0.0), 1.0)
+    // camera-orbit "0deg 75deg 105%", field-of-view 30deg.
+    assertEquals(30.0, cam.fieldOfViewDeg, 1e-12)
+    assertEquals(0.0, cam.theta, 1e-12)
+    assertEquals(Math.toRadians(15.0), cam.phi, 1e-12)
+    val ideal = 1.0 / Math.sin(Math.toRadians(15.0))
+    assertEquals(ideal, cam.idealDistance, 1e-12)
+    assertEquals(1.05 * ideal, cam.distance, 1e-9)
+    val change = cam.pollChange()!!
+    assertEquals(0, change.theta)
+    assertEquals(75, change.phi)
+    assertEquals(0.95, change.zoom, 1e-9) // 1 / 1.05
+
+    // A `%` radius is relative to the ideal distance; an `auto` radius is the default (105%).
+    val pct = OrbitCameraState()
+    pct.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 75deg 200%"))
+    pct.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
+    assertEquals(2.0 * ideal, pct.distance, 1e-9)
+    val auto = OrbitCameraState()
+    auto.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "auto auto auto"))
+    auto.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
+    assertEquals(1.05 * ideal, auto.distance, 1e-9)
+
+    // A wider FOV frames closer (ideal = r / sin(fov / 2)).
+    val wide = OrbitCameraState()
+    wide.applyOptions(ThreeLiveCameraOptions(fieldOfView = "60deg", maxFieldOfView = "60deg"))
+    wide.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
+    assertEquals(1.05 * 2.0, wide.distance, 1e-9)
+  }
+
+  @Test
+  fun framingAboutCameraTargetAutoRadiusAndDefaultMaxDistance() {
+    val ideal = 1.0 / Math.sin(Math.toRadians(15.0))
+    // An off-center camera-target frames a sphere of `r + |target − center|` about it.
+    val tgt = OrbitCameraState()
+    tgt.applyOptions(ThreeLiveCameraOptions(cameraTarget = "3m 1m 4m"))
+    tgt.setBounds(doubleArrayOf(0.0, 1.0, 0.0), 1.0)
+    assertEquals(6.0, tgt.framingRadius, 1e-12)
+    assertEquals(6.0 * ideal, tgt.idealDistance, 1e-9)
+    assertEquals(1.05 * 6.0 * ideal, tgt.distance, 1e-9)
+
+    // `auto` radius = the default distance: 3m (not 105% of 3m) in absolute mode.
+    val fixed = OrbitCameraState()
+    fixed.applyOptions(
+      ThreeLiveCameraOptions(cameraOrbit = "30deg auto auto", distanceMode = "absolute")
+    )
+    fixed.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
+    assertEquals(3.0, fixed.distance, 1e-9)
+    assertEquals(Math.toRadians(15.0), fixed.phi, 1e-12) // `auto` polar = 75°
+    assertEquals(Math.toRadians(30.0), fixed.theta, 1e-12)
+
+    // Default max distance leaves room to zoom out past the default framing at narrow FOVs.
+    val narrow = OrbitCameraState()
+    narrow.applyOptions(ThreeLiveCameraOptions(fieldOfView = "12deg")) // model-viewer min FOV
+    narrow.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
+    val narrowDefault = 1.05 / Math.sin(Math.toRadians(6.0)) // ≈ 10.05r, past the old 8r cap
+    assertEquals(narrowDefault, narrow.distance, 1e-9)
+    narrow.pinch(1e-6, 0)
+    repeat(600) { narrow.step(1.0 / 60, 0) }
+    assertEquals(2.0 * narrowDefault, narrow.distance, 1e-6)
+  }
+
+  @Test
+  fun defaultDistanceIs105PercentOfIdealAndLimitsClamp() {
     val cam = OrbitCameraState()
     cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 2.0)
-    assertEquals(5.0, cam.distance, 1e-9)
+    assertEquals(1.05 * 2.0 / Math.sin(Math.toRadians(15.0)), cam.distance, 1e-9)
     // Elevation is capped at ±0.48π, distance at 0.5r..8r by default.
     cam.drag(0.0, 1e6, 0)
     cam.pinch(1e6, 0)
@@ -115,7 +183,7 @@ class ThreeLiveRendererTest {
       c.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
       c.drag(-100.0, 0.0, 0)
     }
-    val start = 0.6
+    val start = 0.0 // <model-viewer> default theta
     // 60 Hz vs 120 Hz for 0.5 s converge to the same value.
     repeat(30) { a.step(1.0 / 60, 0) }
     repeat(60) { b.step(1.0 / 120, 0) }
@@ -130,7 +198,7 @@ class ThreeLiveRendererTest {
     cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
     assertNotNull(cam.pollChange())
     assertNull(cam.step(1.0 / 60, 0))
-    cam.drag(-0.1, 0.0, 0) // 0.0008 rad: 34.38° -> 34.42°, still 34°
+    cam.drag(-0.1, 0.0, 0) // 0.0008 rad: 0° -> 0.05°, still 0°
     repeat(120) { assertNull(cam.step(1.0 / 60, 0)) }
     cam.drag(-10.0, 0.0, 0) // 0.08 rad ≈ 4.6°
     var reported = 0
@@ -156,7 +224,7 @@ class ThreeLiveRendererTest {
     assertEquals(Math.PI / 8, cam.turntableRad, 1e-9)
     cam.step(0.25, 1100, pointerDown = true)
     assertEquals(Math.PI / 8, cam.turntableRad, 1e-9)
-    // The turntable pivots around the bounds center, which stays fixed.
+    // Without camera-target the turntable pivots around the bounds center, which stays fixed.
     val m = cam.turntableMatrix()
     val x = m[0] * 1f + m[12]
     val z = m[2] * 1f + m[14]
@@ -165,10 +233,29 @@ class ThreeLiveRendererTest {
   }
 
   @Test
+  fun autoRotatePivotsAboutTheCameraTargetLikeModelViewer() {
+    val cam = OrbitCameraState()
+    cam.applyOptions(
+      ThreeLiveCameraOptions(cameraTarget = "2m 0m 1m", autoRotate = true, autoRotateDelayMs = 0)
+    )
+    cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
+    assertArrayEquals(doubleArrayOf(2.0, 0.0, 1.0), cam.turntablePivot, 0.0)
+    // Default speed: π/32 rad/s (steps are capped at 0.25 s).
+    repeat(4) { cam.step(0.25, 10_000) }
+    assertEquals(Math.PI / 32, cam.turntableRad, 1e-9)
+    // The camera target stays fixed under the spin; the bounds center moves.
+    val m = cam.turntableMatrix()
+    assertEquals(2f, m[0] * 2f + m[8] * 1f + m[12], 1e-5f)
+    assertEquals(1f, m[2] * 2f + m[10] * 1f + m[14], 1e-5f)
+    assertTrue(Math.abs(m[12]) + Math.abs(m[14]) > 1e-3f)
+  }
+
+  @Test
   fun controlsDisabledIgnoresInputAndBadValuesAreIgnored() {
     val cam = OrbitCameraState()
     cam.applyOptions(ThreeLiveCameraOptions(cameraControls = false, fieldOfView = "200deg"))
-    assertEquals(90.0, cam.fieldOfViewDeg, 1e-9)
+    // Clamped to the default `max-field-of-view` (the framed 30°, like `<model-viewer>`).
+    assertEquals(30.0, cam.fieldOfViewDeg, 1e-9)
     cam.setBounds(doubleArrayOf(Double.NaN, 0.0, 0.0), Double.NaN)
     val before = cam.theta
     cam.drag(500.0, 0.0, 0)
@@ -184,8 +271,9 @@ class ThreeLiveRendererTest {
   @Test
   fun fieldOfViewLimitsClampLikeModelViewer() {
     val cam = OrbitCameraState()
-    assertEquals(10.0, cam.minimumFieldOfViewDeg, 1e-9)
-    assertEquals(90.0, cam.maximumFieldOfViewDeg, 1e-9)
+    // Unset limits are `<model-viewer>`'s 12° / framed 30°.
+    assertEquals(12.0, cam.minimumFieldOfViewDeg, 1e-9)
+    assertEquals(30.0, cam.maximumFieldOfViewDeg, 1e-9)
     cam.applyOptions(ThreeLiveCameraOptions(minFieldOfView = "90deg", maxFieldOfView = "100deg"))
     assertEquals(90.0, cam.fieldOfViewDeg, 1e-9)
     assertEquals(90.0, cam.minimumFieldOfViewDeg, 1e-9)
@@ -197,6 +285,82 @@ class ThreeLiveRendererTest {
       ThreeLiveCameraOptions(fieldOfView = "60deg", minFieldOfView = "10deg", maxFieldOfView = "30deg")
     )
     assertEquals(30.0, cam.fieldOfViewDeg, 1e-9)
+  }
+
+  @Test
+  fun idealAspectWidensVerticalFovOnNarrowViewports() {
+    val halfRad = Math.toRadians(15.0)
+    // Wide horizontal bar: 10 x 1 x 1 (half-extent 5, 0.5, 0.5).
+    val wideR = Math.sqrt(25.0 + 0.25 + 0.25)
+    val corners = DoubleArray(8 * 3)
+    var idx = 0
+    for (sx in doubleArrayOf(-5.0, 5.0)) {
+      for (sy in doubleArrayOf(-0.5, 0.5)) {
+        for (sz in doubleArrayOf(-0.5, 0.5)) {
+          corners[idx++] = sx
+          corners[idx++] = sy
+          corners[idx++] = sz
+        }
+      }
+    }
+    val expectedWide =
+      (Math.hypot(5.0, 0.5) / (wideR / Math.sin(halfRad) - 0.5)) / Math.tan(halfRad)
+    val fromPoints =
+      OrbitCameraState.computeIdealAspect(corners, doubleArrayOf(0.0, 0.0, 0.0), wideR)
+    val fromBox = OrbitCameraState.computeIdealAspectFromBox(5.0, 0.5, 0.5, wideR)
+    assertEquals(expectedWide, fromPoints, 1e-9)
+    assertEquals(expectedWide, fromBox, 1e-9)
+
+    val cam = OrbitCameraState()
+    cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), wideR, fromPoints)
+    assertEquals(expectedWide, cam.idealAspect, 1e-9)
+    // Portrait viewport (aspect 0.5 < idealAspect) widens vertical FOV per adjustedFoV.
+    val expectedPortrait =
+      2.0 * Math.toDegrees(Math.atan(Math.tan(halfRad) * (expectedWide / 0.5)))
+    assertEquals(expectedPortrait, cam.effectiveFieldOfViewDeg(0.5), 1e-9)
+    assertEquals(expectedPortrait, cam.effectiveMaximumFieldOfViewDeg(0.5), 1e-9)
+    assertTrue(cam.effectiveFieldOfViewDeg(0.5) > 50.0)
+    // Landscape viewport (aspect 1.6 >= idealAspect) leaves vertical FOV unchanged.
+    assertEquals(30.0, cam.effectiveFieldOfViewDeg(1.6), 1e-9)
+    // Extreme narrow viewport caps at 120 deg (matches web computeEffectiveFovDeg).
+    assertEquals(120.0, cam.effectiveFieldOfViewDeg(0.05), 1e-9)
+    // viewportRay uses the widened vertical FOV in portrait.
+    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 5m"))
+    cam.snap()
+    val o = DoubleArray(3)
+    val d = DoubleArray(3)
+    cam.viewportRay(0.0, 1.0, 0.5, o, d)
+    val expectedTanHalf = Math.tan(Math.toRadians(expectedPortrait) / 2.0)
+    val expectedDirY = expectedTanHalf / Math.sqrt(1.0 + expectedTanHalf * expectedTanHalf)
+    assertEquals(expectedDirY, d[1], 1e-9)
+
+    // Tall thin tower (1 x 10 x 1): small idealAspect (~0.18), so portrait 0.5 does NOT widen.
+    val tallAspect = OrbitCameraState.computeIdealAspectFromBox(0.5, 5.0, 0.5, wideR)
+    assertTrue(tallAspect < 0.5)
+    cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), wideR, tallAspect)
+    assertEquals(30.0, cam.effectiveFieldOfViewDeg(0.5), 1e-9)
+
+    // End-to-end glTF scene: computeIdealAspect matches the formula and ignores boundsIgnore.
+    val wideJson =
+      """
+      {
+        "asset": { "version": "2.0" },
+        "nodes": [
+          { "name": "WideBar", "mesh": 0 },
+          { "name": "IgnoredFloor", "mesh": 1, "extras": { "boundsIgnore": true } }
+        ],
+        "meshes": [
+          { "primitives": [{ "attributes": { "POSITION": 0 } }] },
+          { "primitives": [{ "attributes": { "POSITION": 1 } }] }
+        ],
+        "accessors": [
+          { "componentType": 5126, "count": 8, "type": "VEC3", "min": [-5.0, -0.5, -0.5], "max": [5.0, 0.5, 0.5] },
+          { "componentType": 5126, "count": 8, "type": "VEC3", "min": [-50.0, -0.1, -50.0], "max": [50.0, 0.1, 50.0] }
+        ]
+      }
+      """.trimIndent()
+    val sceneIdx = GltfSceneIndex(wideJson)
+    assertEquals(expectedWide, sceneIdx.computeIdealAspect()!!, 1e-6)
   }
 
   @Test
@@ -234,7 +398,13 @@ class ThreeLiveRendererTest {
   @Test
   fun viewportRayCenterHitsTargetAndCornersSpreadByFov() {
     val cam = OrbitCameraState()
-    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 5m", fieldOfView = "90deg"))
+    cam.applyOptions(
+      ThreeLiveCameraOptions(
+        cameraOrbit = "0deg 90deg 5m",
+        fieldOfView = "90deg",
+        maxFieldOfView = "90deg",
+      )
+    )
     cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
     val o = DoubleArray(3)
     val d = DoubleArray(3)

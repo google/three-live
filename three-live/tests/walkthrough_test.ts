@@ -338,6 +338,34 @@ check(
   walkthroughPlugin.onElementDisconnected!(host);
 }
 
+// 5b. Walk/fly pauses the orbit turntable (it would spin the world about the
+// walking camera target) and restores auto-rotate on exit.
+{
+  const {host, viewer} = makeMockHost(
+    {navigation: 'walkthrough', 'camera-start': '0 0 -1.4'},
+    sceneMeshes,
+    12,
+  );
+  let autoRotate = true;
+  let turntable = 0.8;
+  viewer.getAutoRotate = () => autoRotate;
+  viewer.setAutoRotate = (v: boolean) => {
+    autoRotate = Boolean(v);
+  };
+  viewer.resetTurntableRotation = (t = 0) => {
+    turntable = t;
+  };
+  walkthroughPlugin.onElementConnected!(host);
+  walkthroughPlugin.onLoadModel!(viewer);
+  check(
+    !autoRotate && turntable === 0,
+    'Entering walkthrough disables auto-rotate and resets the turntable yaw to 0',
+  );
+  host.setNavigationMode!('orbit');
+  check(autoRotate, 'Returning to orbit restores auto-rotate');
+  walkthroughPlugin.onElementDisconnected!(host);
+}
+
 // 6. Stair climbing on real THREE.Architecture.StaircaseGeometry + XR session yielding
 {
   const stairGeom = new Arch.StaircaseGeometry({

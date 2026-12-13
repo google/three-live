@@ -14,8 +14,10 @@
 
 // Platform-neutral orbit camera matching the web `ThreeView` camera (and the Android
 // `OrbitCameraState`): azimuth θ and elevation φ around a target, eased toward drag / pinch
-// targets, orbit limits, a turntable auto-rotate that spins the model, and `camera-change`
-// reporting at 1° / 0.02-zoom granularity.
+// targets, orbit limits, a turntable auto-rotate that spins the model about the camera target,
+// and `camera-change` reporting at 1° / 0.02-zoom granularity. Defaults are `<model-viewer>`'s:
+// `camera-orbit="0deg 75deg 105%"`, `field-of-view="30deg"`, `rotation-per-second="auto"` (π/32
+// rad/s), where 100% is the ideal distance `boundsRadius / sin(fov / 2)`.
 
 import Foundation
 import simd
@@ -28,7 +30,8 @@ public struct XRCameraOptions: Sendable, Equatable {
   public var minCameraOrbit: String?
   public var maxCameraOrbit: String?
   public var fieldOfView: String?
-  /// `min-field-of-view` / `max-field-of-view` (`nil` keeps the current limits; 10…90° by default).
+  /// `min-field-of-view` / `max-field-of-view` (`nil` keeps the current limits; 12° / 30° by
+  /// default, like `<model-viewer>`).
   public var minFieldOfView: String?
   public var maxFieldOfView: String?
   /// `zoom-sensitivity` multiplier for pinch and `zoom(steps:)` (`nil` keeps the current value, 1).
@@ -37,7 +40,8 @@ public struct XRCameraOptions: Sendable, Equatable {
   public var autoRotate: Bool
   public var autoRotateDelay: TimeInterval
   public var rotationPerSecond: String?
-  /// `"auto"` / `"relative"` (`2.5 × boundsRadius`) or `"absolute"` (`3.0m`).
+  /// `"auto"` / `"relative"` (default distance `1.05 × boundsRadius / sin(fov / 2)`, like
+  /// `<model-viewer>`) or `"absolute"` (`3.0m`, also the 100% reference for `%` radii and zoom).
   public var distanceMode: String?
 
   public init(
@@ -70,7 +74,7 @@ public struct XRCameraChange: Sendable, Equatable {
   /// Polar angle from +Y in whole degrees (`90` = level), like the web viewer and
   /// `<model-viewer>`.
   public var phi: Int
-  /// `boundsRadius × 2.5 / distance`, rounded to 0.01.
+  /// `idealDistance / distance` (the web viewer's zoom), rounded to 0.01.
   public var zoom: Double
   /// Distance in meters, rounded to 0.01.
   public var distance: Double
@@ -83,26 +87,36 @@ public struct XRCameraChange: Sendable, Equatable {
 public struct XROrbitCameraState: Sendable {
   public private(set) var boundsCenter = SIMD3<Double>(0, 0, 0)
   public private(set) var boundsRadius: Double = 1
-  /// Vertical field of view in degrees, clamped to `minimumFieldOfViewDeg…maximumFieldOfViewDeg`.
-  public private(set) var fieldOfViewDeg: Double = 45
-  /// `min-field-of-view` in degrees (10 when unset).
-  public private(set) var minimumFieldOfViewDeg: Double = 10
-  /// `max-field-of-view` in degrees (90 when unset).
-  public private(set) var maximumFieldOfViewDeg: Double = 90
-  private var requestedFieldOfViewDeg: Double = 45
+  /// Width / height aspect that frames the loaded model without horizontal clipping
+  /// (`<model-viewer>` `ModelScene.idealAspect`), used by `effectiveFieldOfViewDeg(aspect:)`.
+  public private(set) var idealAspect: Double = 1
+  /// Vertical field of view in degrees (`<model-viewer>`'s default `30`), clamped to
+  /// `minimumFieldOfViewDeg…maximumFieldOfViewDeg`.
+  public private(set) var fieldOfViewDeg: Double = XROrbitCameraState.defaultFieldOfViewDeg
+  /// `min-field-of-view` in degrees (`<model-viewer>`'s `12` when unset).
+  public private(set) var minimumFieldOfViewDeg: Double =
+    XROrbitCameraState.defaultMinFieldOfViewDeg
+  /// `max-field-of-view` in degrees. Unset (`auto`) it is the framed default `30`, like
+  /// `<model-viewer>`; `effectiveFieldOfViewDeg(aspect:)` widens it on narrow viewports by
+  /// `idealAspect`.
+  public private(set) var maximumFieldOfViewDeg: Double = XROrbitCameraState.defaultFieldOfViewDeg
+  private var requestedFieldOfViewDeg: Double = XROrbitCameraState.defaultFieldOfViewDeg
   /// `zoom-sensitivity` (default 1).
   public private(set) var zoomSensitivity: Double = 1
-  /// Distance framing mode: `"auto"` / `"relative"` (`2.5 × boundsRadius`) or `"absolute"` (`3.0m`).
+  /// Distance framing mode: `"auto"` / `"relative"` (`1.05 × idealDistance`) or `"absolute"`
+  /// (`3.0m`).
   public private(set) var distanceMode: String = "auto"
   public var interactive = true
-  public private(set) var theta: Double = 0.6
-  public private(set) var phi: Double = 0.35
+  public private(set) var theta: Double = XROrbitCameraState.defaultTheta
+  /// Elevation above the horizon (radians); `camera-orbit` phi is polar (`90° − phi`).
+  public private(set) var phi: Double = XROrbitCameraState.defaultPhi
   public private(set) var distance: Double = 3
-  /// Model turntable angle (radians) about +Y through `boundsCenter`.
+  /// Model turntable angle (radians) about +Y through the camera target (`camera-target`, else
+  /// `boundsCenter`), like `<model-viewer>`.
   public private(set) var turntable: Double = 0
 
-  private var targetTheta = 0.6
-  private var targetPhi = 0.35
+  private var targetTheta = XROrbitCameraState.defaultTheta
+  private var targetPhi = XROrbitCameraState.defaultPhi
   private var targetDistance = 3.0
   private var customTarget: SIMD3<Double>?
   private var followTarget: SIMD3<Double>?
@@ -115,15 +129,30 @@ public struct XROrbitCameraState: Sendable {
   private var minDistance: Double?
   private var maxDistance: Double?
   private var autoRotate = false
-  private var autoRotateSpeed = Double.pi / 6
+  private var autoRotateSpeed = XROrbitCameraState.defaultRotationSpeed
   private var autoRotateDelay: TimeInterval = 3
   private var lastInteraction: TimeInterval = -.infinity
   private var initialTheta: Double?
   private var initialPhi: Double?
   private var initialDistance: Double?
+  /// `camera-orbit` radius as a percentage of `idealDistance` (`"200%"`); an `auto` radius leaves
+  /// both this and `initialDistance` `nil` (the default distance).
+  private var initialDistancePercent: Double?
   private var lastReported: (Int, Int, Double)?
 
   static let phiLimit = Double.pi * 0.48
+  /// `<model-viewer>` DEFAULT_CAMERA_ORBIT `0deg 75deg 105%`: θ 0, polar 75° (elevation 15°).
+  public static let defaultTheta = 0.0
+  public static let defaultPhi = 15 * Double.pi / 180
+  public static let defaultRadiusPercent = 105.0
+  /// `<model-viewer>` DEFAULT_FOV_DEG (also the default `max-field-of-view`).
+  public static let defaultFieldOfViewDeg = 30.0
+  /// `<model-viewer>` DEFAULT_MIN_FOV_DEG (the default `min-field-of-view`).
+  public static let defaultMinFieldOfViewDeg = 12.0
+  /// `<model-viewer>` rotation-per-second `auto` (DEFAULT_ROTATION_SPEED), rad/s.
+  public static let defaultRotationSpeed = Double.pi / 32
+  /// Fixed framing distance for `distanceMode == "absolute"`.
+  static let absoluteDistance = 3.0
 
   public init() {}
 
@@ -171,9 +200,8 @@ public struct XROrbitCameraState: Sendable {
       followTarget = nil
       if followFrame != nil {
         followFrame = nil
-        targetPhi = clampPhi(initialPhi ?? 0.35)
-        let defaultDist = (distanceMode == "absolute") ? 3.0 : (boundsRadius * 2.5)
-        targetDistance = clampDistance(initialDistance ?? defaultDist)
+        targetPhi = clampPhi(initialPhi ?? Self.defaultPhi)
+        targetDistance = clampDistance(resolvedInitialDistance)
       }
     }
   }
@@ -190,17 +218,145 @@ public struct XROrbitCameraState: Sendable {
     turntable = 0
   }
 
-  /// Frames the scene after a load (initial orbit, else `3.0m` when `distanceMode == "absolute"`,
-  /// else `2.5 × radius`) and snaps the easing.
-  public mutating func setBounds(center: SIMD3<Double>, radius: Double) {
+  /// The 100% framing distance (`<model-viewer>` idealCameraDistance): `boundsRadius / sin(fov /
+  /// 2)`, or `3.0m` when `distanceMode == "absolute"`. `%` radii and `zoom` are relative to it.
+  public var idealDistance: Double {
+    if distanceMode == "absolute" { return Self.absoluteDistance }
+    return framingRadius / max(0.1, sin(fieldOfViewDeg * .pi / 360))
+  }
+
+  /// Radius of a sphere about the camera target that encloses the bounds (`<model-viewer>`
+  /// measures its framing sphere about the target): `boundsRadius + |camera-target −
+  /// boundsCenter|`, an upper bound of the exact vertex radius, or `boundsRadius` without a
+  /// `camera-target`.
+  public var framingRadius: Double {
+    guard let t = customTarget else { return boundsRadius }
+    return boundsRadius + simd_length(t - boundsCenter)
+  }
+
+  /// The default distance: `105%` of `idealDistance` (`3.0m` when `"absolute"`).
+  public var defaultDistance: Double {
+    distanceMode == "absolute"
+      ? Self.absoluteDistance : idealDistance * Self.defaultRadiusPercent / 100
+  }
+
+  /// The authored `camera-orbit` radius (meters or `%` of `idealDistance`), else the default.
+  private var resolvedInitialDistance: Double {
+    if let d = initialDistance { return d }
+    if let pct = initialDistancePercent { return idealDistance * pct / 100 }
+    return defaultDistance
+  }
+
+  /// Frames the scene after a load (initial orbit radius, else `105%` of `idealDistance`, else
+  /// `3.0m` when `distanceMode == "absolute"`) and snaps the easing. Pass `idealAspect` from
+  /// `XRLiveRuntimeSession.sceneIdealAspect` or `computeIdealAspect(...)` to widen the vertical
+  /// field of view on narrow viewports like `<model-viewer>`.
+  public mutating func setBounds(
+    center: SIMD3<Double>, radius: Double, idealAspect: Double? = nil
+  ) {
     if center.x.isFinite && center.y.isFinite && center.z.isFinite { boundsCenter = center }
     boundsRadius = (radius.isFinite && radius > 1e-6) ? radius : 1
+    if let aspect = idealAspect, aspect.isFinite, aspect > 0 {
+      self.idealAspect = aspect
+    } else {
+      self.idealAspect = 1
+    }
     turntable = 0
     targetTheta = clampTheta(initialTheta ?? targetTheta)
     targetPhi = clampPhi(initialPhi ?? targetPhi)
-    let defaultDist = (distanceMode == "absolute") ? 3.0 : (boundsRadius * 2.5)
-    targetDistance = clampDistance(initialDistance ?? defaultDist)
+    targetDistance = clampDistance(resolvedInitialDistance)
     snap()
+  }
+
+  /// Sets `<model-viewer>`'s `idealAspect` (width / height) for narrow-viewport vertical FOV
+  /// widening; non-finite or non-positive values fall back to `1`.
+  public mutating func setIdealAspect(_ value: Double) {
+    idealAspect = (value.isFinite && value > 0) ? value : 1
+  }
+
+  /// Whether an explicit `camera-target` is active.
+  public var hasCustomTarget: Bool { customTarget != nil }
+
+  /// Vertical field of view (degrees) widened for a viewport of `aspect` (width / height) so the
+  /// framed model is not clipped horizontally, matching `<model-viewer>` `ModelScene.adjustedFoV`
+  /// and the web viewer (`computeEffectiveFovDeg`):
+  /// `2 * atan(tan(fieldOfViewDeg / 2) * max(1, idealAspect / aspect))`, capped at `120°` (or
+  /// `fieldOfViewDeg` when an explicit `max-field-of-view` exceeds `120°`).
+  public func effectiveFieldOfViewDeg(aspect: Double) -> Double {
+    adjustedFieldOfViewDeg(fieldOfViewDeg, aspect: aspect)
+  }
+
+  /// `maximumFieldOfViewDeg` widened for a narrow viewport of `aspect` (width / height).
+  public func effectiveMaximumFieldOfViewDeg(aspect: Double) -> Double {
+    adjustedFieldOfViewDeg(maximumFieldOfViewDeg, aspect: aspect)
+  }
+
+  private func adjustedFieldOfViewDeg(_ fovDeg: Double, aspect: Double) -> Double {
+    let a = (aspect.isFinite && aspect > 0) ? max(0.01, aspect) : 1.0
+    let ideal = (idealAspect.isFinite && idealAspect > 0) ? idealAspect : 1.0
+    let scale = max(1.0, ideal / a)
+    if scale <= 1.0 { return fovDeg }
+    let vertical = tan(fovDeg * .pi / 360) * scale
+    let cap = min(179.0, max(120.0, fovDeg))
+    return min(cap, 2 * atan(vertical) * 180 / .pi)
+  }
+
+  /// Computes `<model-viewer>`'s `idealAspect` (`ModelScene.updateFraming`) from world-space
+  /// `points` (mesh vertices or transformed AABB corners) about `center` for a framing sphere of
+  /// `radius` at `framedFovDeg` (default 30°). Returns `1` when `points` is empty or degenerate.
+  public static func computeIdealAspect(
+    points: [SIMD3<Double>],
+    center: SIMD3<Double>,
+    radius: Double,
+    framedFovDeg: Double = defaultFieldOfViewDeg
+  ) -> Double {
+    guard !points.isEmpty, radius.isFinite, radius > 1e-6 else { return 1 }
+    let fov =
+      (framedFovDeg.isFinite && framedFovDeg > 0 && framedFovDeg < 180)
+      ? framedFovDeg : defaultFieldOfViewDeg
+    let halfRad = fov * .pi / 360
+    let tanHalf = tan(halfRad)
+    guard tanHalf > 1e-6 else { return 1 }
+    let idealDist = radius / max(0.1, sin(halfRad))
+    var maxHorizTan = 0.0
+    for p in points {
+      guard p.x.isFinite && p.y.isFinite && p.z.isFinite else { continue }
+      let dx = p.x - center.x
+      let dy = p.y - center.y
+      let dz = p.z - center.z
+      let denom = idealDist - abs(dy)
+      if denom > 1e-4 {
+        let t = hypot(dx, dz) / denom
+        if t > maxHorizTan { maxHorizTan = t }
+      }
+    }
+    return maxHorizTan > 0 ? maxHorizTan / tanHalf : 1
+  }
+
+  /// Computes `idealAspect` from a centered axis-aligned box's `halfExtent` and framing `radius`
+  /// (fallback when per-mesh geometry bounds are unavailable).
+  public static func computeIdealAspectFromBox(
+    halfExtent: SIMD3<Double>,
+    radius: Double,
+    framedFovDeg: Double = defaultFieldOfViewDeg
+  ) -> Double {
+    let hx = abs(halfExtent.x)
+    let hy = abs(halfExtent.y)
+    let hz = abs(halfExtent.z)
+    guard hx.isFinite && hy.isFinite && hz.isFinite, radius.isFinite, radius > 1e-6 else {
+      return 1
+    }
+    let fov =
+      (framedFovDeg.isFinite && framedFovDeg > 0 && framedFovDeg < 180)
+      ? framedFovDeg : defaultFieldOfViewDeg
+    let halfRad = fov * .pi / 360
+    let tanHalf = tan(halfRad)
+    guard tanHalf > 1e-6 else { return 1 }
+    let idealDist = radius / max(0.1, sin(halfRad))
+    let denom = idealDist - hy
+    guard denom > 1e-4 else { return 1 }
+    let maxHorizTan = hypot(hx, hz) / denom
+    return maxHorizTan > 0 ? maxHorizTan / tanHalf : 1
   }
 
   /// Jumps the eased state to the targets.
@@ -261,7 +417,7 @@ public struct XROrbitCameraState: Sendable {
           .rounded()) % 360
     // Report the polar angle (model-viewer `camera-orbit` semantics); `phi` is elevation.
     let phiDeg = Int((90 - phi * 180 / .pi).rounded())
-    let zoom = ((boundsRadius * 2.5 / distance) * 100).rounded() / 100
+    let zoom = ((idealDistance / distance) * 100).rounded() / 100
     if let (t, p, z) = lastReported, abs(thetaDeg - t) < 1, abs(phiDeg - p) < 1,
       abs(zoom - z) < 0.02
     {
@@ -280,12 +436,17 @@ public struct XROrbitCameraState: Sendable {
     target + distance * SIMD3<Double>(cos(phi) * sin(theta), sin(phi), cos(phi) * cos(theta))
   }
 
-  /// Column-major turntable model matrix (rotation about +Y through `boundsCenter`).
+  /// Turntable pivot: the camera target (`camera-target`, else `boundsCenter`), so auto-rotate
+  /// spins the model in place under the camera like `<model-viewer>`. A follow target is excluded
+  /// (following stops auto-rotate).
+  public var turntablePivot: SIMD3<Double> { customTarget ?? boundsCenter }
+
+  /// Column-major turntable model matrix (rotation about +Y through `turntablePivot`).
   public var turntableMatrix: simd_float4x4 {
     let c = cos(turntable)
     let s = sin(turntable)
-    let cx = boundsCenter.x
-    let cz = boundsCenter.z
+    let cx = turntablePivot.x
+    let cz = turntablePivot.z
     return simd_float4x4(
       columns: (
         SIMD4<Float>(Float(c), 0, Float(-s), 0),
@@ -305,8 +466,8 @@ public struct XROrbitCameraState: Sendable {
     var r = SIMD3<Double>(-f.z, 0, f.x)
     r = simd_length(r) > 1e-12 ? simd_normalize(r) : SIMD3<Double>(1, 0, 0)
     let u = simd_cross(r, f)
-    let tanHalf = tan(fieldOfViewDeg * .pi / 360)
     let a = (aspect.isFinite && aspect > 0) ? aspect : 1
+    let tanHalf = tan(effectiveFieldOfViewDeg(aspect: a) * .pi / 360)
     let d = simd_normalize(f + r * (ndc.x * tanHalf * a) + u * (ndc.y * tanHalf))
     return (o, d)
   }
@@ -315,15 +476,33 @@ public struct XROrbitCameraState: Sendable {
     guard let parts = s.map(Self.split), parts.count >= 2 else { return }
     let t = Self.parseAngleDeg(parts[0])
     let p = Self.parseAngleDeg(parts[1])
-    let d = parts.count > 2 ? Self.parseMeters(parts[2]).flatMap { $0 > 0 ? $0 : nil } : nil
-    guard t != nil || p != nil else { return }
-    initialTheta = t.map { $0 * .pi / 180 }
+    // `<model-viewer>`: an `auto` angle is the default orbit (θ 0°, polar 75°).
+    let autoTheta = parts[0] == "auto"
+    let autoPhi = parts[1] == "auto"
+    let r = parts.count > 2 ? parts[2] : nil
+    var d: Double?
+    if let r = r, !r.hasSuffix("%"), let v = Self.parseMeters(r), v > 0 { d = v }
+    // `%` radii are relative to `idealDistance`; an `auto` radius is the default distance
+    // (`105%`, or `3m` in absolute mode).
+    let autoRadius = r == "auto"
+    var pct: Double?
+    if let r = r, r.hasSuffix("%"), let v = Double(String(r.dropLast())), v.isFinite, v > 0 {
+      pct = v
+    }
+    guard t != nil || p != nil || d != nil || pct != nil || autoTheta || autoPhi || autoRadius
+    else { return }
     // `camera-orbit` phi is polar from +Y (model-viewer); internal `phi` is elevation.
-    initialPhi = p.map { (90 - $0) * .pi / 180 }
+    let thetaDeg: Double? = autoTheta ? 0 : t
+    let polarDeg: Double? = autoPhi ? 75 : p
+    initialTheta = thetaDeg.map { $0 * .pi / 180 }
+    initialPhi = polarDeg.map { (90 - $0) * .pi / 180 }
     initialDistance = d
+    initialDistancePercent = pct
     if let v = initialTheta { targetTheta = clampTheta(v) }
     if let v = initialPhi { targetPhi = clampPhi(v) }
-    if let v = initialDistance { targetDistance = clampDistance(v) }
+    if d != nil || pct != nil || autoRadius {
+      targetDistance = clampDistance(resolvedInitialDistance)
+    }
   }
 
   private mutating func applyLimits(_ lo: String?, _ hi: String?) {
@@ -344,7 +523,9 @@ public struct XROrbitCameraState: Sendable {
   private func clampTheta(_ v: Double) -> Double { max(minTheta, min(maxTheta, v)) }
   private func clampPhi(_ v: Double) -> Double { max(minPhi, min(maxPhi, v)) }
   private func clampDistance(_ v: Double) -> Double {
-    max(minDistance ?? boundsRadius * 0.5, min(maxDistance ?? boundsRadius * 8, v))
+    max(
+      minDistance ?? boundsRadius * 0.5,
+      min(maxDistance ?? max(boundsRadius * 8, defaultDistance * 2), v))
   }
 
   // MARK: Attribute parsing (shared grammar with the web element)
@@ -394,9 +575,12 @@ public struct XROrbitCameraState: Sendable {
     s.flatMap { parseAngleDeg($0.trimmingCharacters(in: .whitespaces)) }
   }
 
-  /// `rotation-per-second` (`"30deg"`, `"0.5rad"`, `"10%"`); default π/6 rad/s.
+  /// `rotation-per-second` (`"30deg"`, `"0.5rad"`, `"10%"`); `auto` / default π/32 rad/s
+  /// (`<model-viewer>`).
   public static func parseRotationPerSecond(_ s: String?) -> Double {
-    guard let t = s?.trimmingCharacters(in: .whitespaces), !t.isEmpty else { return .pi / 6 }
+    guard let t = s?.trimmingCharacters(in: .whitespaces), !t.isEmpty else {
+      return defaultRotationSpeed
+    }
     var numeric = ""
     for ch in t {
       if ch.isNumber || ch == "." || ch == "-" || ch == "+" || ch == "e" || ch == "E" {
@@ -405,7 +589,7 @@ public struct XROrbitCameraState: Sendable {
         break
       }
     }
-    guard let n = Double(numeric), n.isFinite else { return .pi / 6 }
+    guard let n = Double(numeric), n.isFinite else { return defaultRotationSpeed }
     if t.hasSuffix("rad") { return n }
     if t.hasSuffix("%") { return n / 100 * 2 * .pi }
     return n * .pi / 180

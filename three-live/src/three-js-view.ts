@@ -258,6 +258,11 @@ const DEFAULT_THETA = 0;
 // Polar angle from +Y zenith (matches <model-viewer> & THREE.Spherical.phi):
 // 0 = top pole (+Y), 75deg = 15deg above horizon, 90deg = horizon, 180deg = bottom pole (-Y).
 const DEFAULT_PHI = (75 * Math.PI) / 180;
+// `<model-viewer>` DEFAULT_CAMERA_ORBIT radius: '105%' of the ideal
+// (bounding-sphere) distance.
+const DEFAULT_RADIUS_FACTOR = 1.05;
+// `<model-viewer>` rotation-per-second 'auto' (DEFAULT_ROTATION_SPEED).
+const DEFAULT_ROTATION_SPEED = Math.PI / 32;
 const MIN_PHI_DEFAULT = 0.05;
 const MAX_PHI_DEFAULT = Math.PI - 0.05;
 
@@ -467,6 +472,11 @@ export class ThreeJsView implements WebSceneRenderer {
     1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
   ]);
   private lastAppliedTurntable = 0;
+  // Turntable pivot (XZ) the current `modelRootMatrix` yaw was built about.
+  private lastAppliedPivotX = 0;
+  private lastAppliedPivotZ = 0;
+  // Turntable sweep the studio key-light shadow frustum was last fitted to.
+  private lastShadowSwing = {x: 0, z: 0, pad: 0};
   private studioLights: THREE.Group;
   private studioHemiLight: THREE.HemisphereLight;
   private studioKeyLight: THREE.DirectionalLight;
@@ -531,6 +541,9 @@ export class ThreeJsView implements WebSceneRenderer {
   private customTarget: [number, number, number] | null = null;
   private fovDeg = DEFAULT_FOV_DEG;
   private idealAspect = 1;
+  // Bounding-sphere radius measured about the camera target at load
+  // (`<model-viewer>` ModelScene.updateFraming()); `null` = `bounds.radius`.
+  private framingRadius: number | null = null;
   private cameraFitFill: number | null = null;
   private cameraProjection: 'perspective' | 'orthographic' = 'perspective';
   private orthoCamera: THREE.OrthographicCamera | null = null;
@@ -545,7 +558,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
   // Interaction & animation loop
   private autoRotate = false;
-  private autoRotateSpeed = Math.PI / 6;
+  private autoRotateSpeed = DEFAULT_ROTATION_SPEED;
   private autoRotateDelay = 3000;
   private lastInteractTime = -Infinity;
   private interactive = true;
@@ -741,7 +754,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.shadowSoftness,
     );
     this.autoRotate = Boolean(opts.autoRotate);
-    this.autoRotateSpeed = opts.autoRotateSpeed ?? Math.PI / 6;
+    this.autoRotateSpeed = opts.autoRotateSpeed ?? DEFAULT_ROTATION_SPEED;
     this.autoRotateDelay = opts.autoRotateDelay ?? 3000;
     this.autoplay = Boolean(opts.autoplay);
     this.animationName = opts.animationName ?? null;
@@ -1193,6 +1206,16 @@ export class ThreeJsView implements WebSceneRenderer {
             });
           }
 
+          // Measure bounds in the model's own frame. The previous model's
+          // turntable yaw is still baked into modelRoot; measuring through it
+          // shifts bounds.center (the spin pivot) off the new model's center,
+          // so it orbits instead of spinning. The root matrix (AR placement or
+          // a spatial-locomotion rig shift) is restored after measuring; a
+          // non-zero yaw is rebuilt about the new pivot on the next frame.
+          const savedRoot = new Float32Array(this.modelRootMatrix);
+          this.modelRoot.matrix.identity();
+          this.modelRoot.updateMatrixWorld(true);
+          if (this.turntableRotation !== 0) this.lastAppliedTurntable = Number.NaN;
           const invRoot = this.tmpMat4.copy(this.modelRoot.matrixWorld).invert();
 
           // Collect meshes & bounds
@@ -1404,20 +1427,31 @@ export class ThreeJsView implements WebSceneRenderer {
                 ? this.renderSphere!.radius
                 : computeTightSphereRadius(center, useFilteredBounds, effectiveBox),
             };
+            // Like <model-viewer> ModelScene.updateFraming(), the framing
+            // sphere is centered on the camera target (bounds center unless
+            // `camera-target` is authored), so off-center targets don't clip.
+            const tgt = this.customTarget;
+            const framingCenter = tgt
+              ? new THREE.Vector3(tgt[0], tgt[1], tgt[2])
+              : center;
+            this.framingRadius = tgt
+              ? computeTightSphereRadius(framingCenter, useFilteredBounds, effectiveBox)
+              : null;
             // Compute idealAspect matching <model-viewer> ModelScene.updateFraming()
             // so wide horizontal models widen vertical FOV instead of clipping.
             const framedHalfRad = (DEFAULT_FOV_DEG * Math.PI) / 360;
             const idealDist =
-              this.bounds.radius / Math.max(0.1, Math.sin(framedHalfRad));
+              (this.framingRadius ?? this.bounds.radius) /
+              Math.max(0.1, Math.sin(framedHalfRad));
             let maxHorizTan = 0;
             for (const m of this.meshObjects) {
               if (useFilteredBounds && isBoundsIgnored(m)) continue;
               visitMeshWorldVertices(
                 m,
                 (v) => {
-                  const dx = v.x - center.x;
-                  const dy = v.y - center.y;
-                  const dz = v.z - center.z;
+                  const dx = v.x - framingCenter.x;
+                  const dy = v.y - framingCenter.y;
+                  const dz = v.z - framingCenter.z;
                   const denom = idealDist - Math.abs(dy);
                   if (denom > 1e-4) {
                     const t = Math.hypot(dx, dz) / denom;
@@ -1431,6 +1465,7 @@ export class ThreeJsView implements WebSceneRenderer {
               maxHorizTan > 0 ? maxHorizTan / Math.tan(framedHalfRad) : 1;
           } else {
             this.idealAspect = 1;
+            this.framingRadius = null;
             this.bounds = {
               min: [-0.5, -0.5, -0.5],
               max: [0.5, 0.5, 0.5],
@@ -1438,6 +1473,7 @@ export class ThreeJsView implements WebSceneRenderer {
               radius: 1,
             };
           }
+          this.modelRootMatrix.set(savedRoot);
           this.fitStudioKeyShadowBounds();
 
           // World matrices & initial transforms snapshot
@@ -1522,7 +1558,7 @@ export class ThreeJsView implements WebSceneRenderer {
             if (this.cameraFitFill !== null) {
               this.fitCameraToBounds(this.cameraFitFill);
             } else {
-              const dist = this.clampDistance(this.computeDefaultAutoDistance());
+              const dist = this.clampDistance(this.computeDefaultInitialDistance());
               this.initialDistance = this.currDistance = this.targetDistance = dist;
               this.updateCameraTransform();
             }
@@ -1881,11 +1917,23 @@ export class ThreeJsView implements WebSceneRenderer {
     }
   }
 
+  /**
+   * Turntable (auto-rotate) pivot: the camera target, like `<model-viewer>`,
+   * which yaws its scene pivot about the target so the model spins in place
+   * under the camera instead of orbiting an off-target bounds center. A follow
+   * target is excluded (as on iOS / Android); following stops auto-rotate.
+   */
+  private getTurntablePivot(): readonly [number, number, number] {
+    return this.customTarget ?? this.bounds.center;
+  }
+
   private updateTurntableMatrix(): void {
     const a = this.turntableRotation;
     const cosA = Math.cos(a);
     const sinA = Math.sin(a);
-    const [cx, , cz] = this.bounds.center;
+    const [cx, , cz] = this.getTurntablePivot();
+    this.lastAppliedPivotX = cx;
+    this.lastAppliedPivotZ = cz;
     this.modelRootMatrix.set([
       cosA,
       0,
@@ -2171,8 +2219,21 @@ export class ThreeJsView implements WebSceneRenderer {
     eyePos: readonly [number, number, number],
     isXROverride: boolean,
   ): void {
-    if (!isXROverride && this.turntableRotation !== this.lastAppliedTurntable) {
-      this.updateTurntableMatrix();
+    if (!isXROverride) {
+      const sw = this.turntableSwing(this.bounds.center[0], this.bounds.center[2]);
+      const ls = this.lastShadowSwing;
+      if (sw.x !== ls.x || sw.z !== ls.z || sw.pad !== ls.pad) {
+        this.fitStudioKeyShadowBounds();
+        this.invalidateShadowMap();
+      }
+      const [px, , pz] = this.getTurntablePivot();
+      if (
+        this.turntableRotation !== this.lastAppliedTurntable ||
+        (this.turntableRotation !== 0 &&
+          (px !== this.lastAppliedPivotX || pz !== this.lastAppliedPivotZ))
+      ) {
+        this.updateTurntableMatrix();
+      }
     }
     this.modelRoot.matrix.fromArray(this.modelRootMatrix);
     this.modelRoot.updateMatrixWorld(true);
@@ -2590,20 +2651,7 @@ export class ThreeJsView implements WebSceneRenderer {
       !this.dragging &&
       now - this.lastInteractTime >= this.autoRotateDelay
     ) {
-      const bMin = this.bounds.min;
-      const bMax = this.bounds.max;
-      const [cx, , cz] = this.bounds.center;
-      const c = this.followTarget ?? this.customTarget ?? this.bounds.center;
-      const sinPhi = this.currDistance * Math.sin(this.currPhi);
-      const ex = c[0] + sinPhi * Math.sin(this.currTheta);
-      const ey = c[1] + this.currDistance * Math.cos(this.currPhi);
-      const ez = c[2] + sinPhi * Math.cos(this.currTheta);
-      const outsideRoom =
-        ey < bMin[1] - 0.15 ||
-        ey > bMax[1] + 0.15 ||
-        Math.hypot(ex - cx, ez - cz) >=
-          Math.hypot(bMax[0] - bMin[0], bMax[2] - bMin[2]) * 0.5 + 0.15;
-      if (outsideRoom) {
+      if (this.isCameraOutsideRoomForAutoRotate()) {
         this.turntableRotation += this.autoRotateSpeed * dt;
         this.updateTurntableMatrix();
       }
@@ -2673,7 +2721,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private isCameraOutsideRoomForAutoRotate(): boolean {
     const bMin = this.bounds.min;
     const bMax = this.bounds.max;
-    const [cx, , cz] = this.bounds.center;
+    // The room's footprint as swept by the turntable about its pivot.
+    const sw = this.turntableSwing(this.bounds.center[0], this.bounds.center[2]);
     const c = this.followTarget ?? this.customTarget ?? this.bounds.center;
     const sinPhi = this.currDistance * Math.sin(this.currPhi);
     const ex = c[0] + sinPhi * Math.sin(this.currTheta);
@@ -2682,9 +2731,21 @@ export class ThreeJsView implements WebSceneRenderer {
     return (
       ey < bMin[1] - 0.15 ||
       ey > bMax[1] + 0.15 ||
-      Math.hypot(ex - cx, ez - cz) >=
-        Math.hypot(bMax[0] - bMin[0], bMax[2] - bMin[2]) * 0.5 + 0.15
+      Math.hypot(ex - sw.x, ez - sw.z) >=
+        Math.hypot(bMax[0] - bMin[0], bMax[2] - bMin[2]) * 0.5 + sw.pad + 0.15
     );
+  }
+
+  /**
+   * World XZ center and radius pad of a model-frame sphere centered at
+   * (`cx`, `cz`) swept by the turntable: while auto-rotate is on or the yaw is
+   * non-zero the model swings about the pivot (the camera target), so the
+   * swept sphere is centered on the pivot, padded by the offset to it.
+   */
+  private turntableSwing(cx: number, cz: number): {x: number; z: number; pad: number} {
+    if (!this.autoRotate && this.turntableRotation === 0) return {x: cx, z: cz, pad: 0};
+    const [px, , pz] = this.getTurntablePivot();
+    return {x: px, z: pz, pad: Math.hypot(px - cx, pz - cz)};
   }
 
   /**
@@ -2942,12 +3003,11 @@ export class ThreeJsView implements WebSceneRenderer {
     const legacy = Math.max(0.01, r * 0.01);
     const sphere = this.renderSphere;
     if (!sphere || this.followActive) return Math.min(legacy, 0.1);
+    const sw = this.turntableSwing(sphere.center[0], sphere.center[2]);
     const gap =
-      Math.hypot(
-        ex - sphere.center[0],
-        ey - sphere.center[1],
-        ez - sphere.center[2],
-      ) - sphere.radius;
+      Math.hypot(ex - sw.x, ey - sphere.center[1], ez - sw.z) -
+      sphere.radius -
+      sw.pad;
     if (gap <= 0) {
       // Eye inside the scene (walkthrough / close orbit): favor no clipping.
       return Math.min(legacy, Math.max(0.02, Math.min(0.1, r * 0.002)));
@@ -3253,7 +3313,16 @@ export class ThreeJsView implements WebSceneRenderer {
    * meshes, then re-frames the camera unless the user moved it.
    */
   public updateFraming(): void {
+    // Measure in the model's own frame, like a load: the turntable yaw (or an
+    // AR placement / rig shift) is restored afterwards.
+    const savedRoot = new Float32Array(this.modelRootMatrix);
+    this.modelRoot.matrix.identity();
     this.modelRoot.updateMatrixWorld(true);
+    const restoreRoot = () => {
+      this.modelRootMatrix.set(savedRoot);
+      this.modelRoot.matrix.fromArray(savedRoot);
+      this.modelRoot.updateMatrixWorld(true);
+    };
     const box = new THREE.Box3();
     const ignored = (o: THREE.Object3D | null): boolean => {
       for (; o && o !== this.modelRoot; o = o.parent) {
@@ -3265,13 +3334,21 @@ export class ThreeJsView implements WebSceneRenderer {
     };
     const meshes = this.meshObjects.filter((m) => !ignored(m));
     for (const m of meshes) box.expandByObject(m);
-    if (box.isEmpty()) return;
+    if (box.isEmpty()) {
+      restoreRoot();
+      return;
+    }
     const c = box.getCenter(new THREE.Vector3());
+    // Like <model-viewer>, the framing sphere is centered on the camera target.
+    const tgt = this.customTarget;
+    const fc = tgt ? new THREE.Vector3(tgt[0], tgt[1], tgt[2]) : c;
     const v = new THREE.Vector3();
     let maxSq = 0;
+    let maxFramingSq = 0;
     for (const m of meshes) {
       visitMeshWorldVertices(m, (p) => {
         maxSq = Math.max(maxSq, c.distanceToSquared(p));
+        maxFramingSq = Math.max(maxFramingSq, fc.distanceToSquared(p));
       }, v);
     }
     const radius = Math.max(
@@ -3284,20 +3361,25 @@ export class ThreeJsView implements WebSceneRenderer {
       center: [c.x, c.y, c.z],
       radius,
     };
+    this.framingRadius = tgt ? Math.max(Math.sqrt(maxFramingSq), 0.001) : null;
     const half = (DEFAULT_FOV_DEG * Math.PI) / 360;
-    const ideal = radius / Math.max(0.1, Math.sin(half));
+    const ideal = (this.framingRadius ?? radius) / Math.max(0.1, Math.sin(half));
     let maxTan = 0;
     for (const m of meshes) {
       visitMeshWorldVertices(m, (p) => {
-        const denom = ideal - Math.abs(p.y - c.y);
-        if (denom > 1e-4) maxTan = Math.max(maxTan, Math.hypot(p.x - c.x, p.z - c.z) / denom);
+        const denom = ideal - Math.abs(p.y - fc.y);
+        if (denom > 1e-4) maxTan = Math.max(maxTan, Math.hypot(p.x - fc.x, p.z - fc.z) / denom);
       }, v);
     }
     this.idealAspect = maxTan > 0 ? maxTan / Math.tan(half) : 1;
+    restoreRoot();
+    // The pivot may have moved with the bounds center: rebuild a non-zero yaw.
+    if (this.turntableRotation !== 0) this.lastAppliedTurntable = Number.NaN;
     if (!this.userAdjustedDistance) {
-      const dist = this.clampDistance(this.computeDefaultAutoDistance());
+      const dist = this.clampDistance(this.computeDefaultInitialDistance());
       this.initialDistance = this.currDistance = this.targetDistance = dist;
     }
+    this.fitStudioKeyShadowBounds();
     this.invalidateShadowMap();
     this.updateCameraTransform();
     this.requestRender();
@@ -3487,7 +3569,19 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     const halfFovRad = ((this.fovDeg || DEFAULT_FOV_DEG) * Math.PI) / 360;
     const sinHalfFov = Math.max(0.1, Math.sin(halfFovRad));
-    return this.bounds.radius / sinHalfFov;
+    return (this.framingRadius ?? this.bounds.radius) / sinHalfFov;
+  }
+
+  /**
+   * Default initial camera distance: `<model-viewer>`'s DEFAULT_CAMERA_ORBIT
+   * radius of '105%' of the ideal distance (`computeDefaultAutoDistance()`,
+   * which stays the 100% reference for `%` radii and `zoom`).
+   */
+  private computeDefaultInitialDistance(): number {
+    if (this.distanceMode === 'absolute') {
+      return this.computeDefaultAutoDistance();
+    }
+    return this.computeDefaultAutoDistance() * DEFAULT_RADIUS_FACTOR;
   }
 
   public computeFitDistance(
@@ -3500,7 +3594,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     const rawFill = fill ?? this.cameraFitFill;
     if (rawFill === null || rawFill === undefined || !Number.isFinite(rawFill) || rawFill <= 0) {
-      return this.computeDefaultAutoDistance();
+      return this.computeDefaultInitialDistance();
     }
     const f = Math.max(0.1, Math.min(0.98, rawFill));
     const containerRect =
@@ -3577,6 +3671,24 @@ export class ThreeJsView implements WebSceneRenderer {
     return Math.max(maxNeed > 0 ? maxNeed : fallback, minFront, 0.05);
   }
 
+  /**
+   * Returns the camera to the default distance (`camera-orbit` radius `auto`):
+   * `<model-viewer>`'s 105% framing, the `camera-fit-fill` framing, or `3m` in
+   * absolute mode. Re-resolved on every model load.
+   */
+  public useDefaultDistance(): void {
+    this.userAdjustedDistance = false;
+    this.requestedInitialDistance = null;
+    if (this.cameraFitFill !== null) {
+      this.fitCameraToBounds(this.cameraFitFill);
+      return;
+    }
+    this.initialDistance = this.currDistance = this.targetDistance =
+      this.clampDistance(this.computeDefaultInitialDistance());
+    this.updateCameraTransform();
+    this.requestRender();
+  }
+
   public fitCameraToBounds(fill?: number): void {
     const targetFill = fill ?? this.cameraFitFill ?? 0.75;
     const dist = this.clampDistance(
@@ -3636,7 +3748,7 @@ export class ThreeJsView implements WebSceneRenderer {
       if (this.cameraFitFill !== null) {
         this.fitCameraToBounds(this.cameraFitFill);
       } else {
-        const dist = this.clampDistance(this.computeDefaultAutoDistance());
+        const dist = this.clampDistance(this.computeDefaultInitialDistance());
         this.initialDistance = this.currDistance = this.targetDistance = dist;
         this.updateCameraTransform();
         this.requestRender();
@@ -5492,8 +5604,13 @@ export class ThreeJsView implements WebSceneRenderer {
   private fitStudioKeyShadowBounds(): void {
     this.applyShadowMapSize(this.studioKeyLight, this.resolveShadowMapSize(1024));
     this.applyShadowMapSize(this.daylightSun, this.resolveShadowMapSize(1024));
-    const r = Math.max(0.5, this.bounds.radius * 1.45);
-    const [cx, cy, cz] = this.bounds.center;
+    const [bx, cy, bz] = this.bounds.center;
+    // Cover the whole turntable sweep about an off-center pivot.
+    const sw = this.turntableSwing(bx, bz);
+    this.lastShadowSwing = sw;
+    const cx = sw.x;
+    const cz = sw.z;
+    const r = Math.max(0.5, (this.bounds.radius + sw.pad) * 1.45);
     // Key light direction (4, 8, 6) normalized = (0.3714, 0.7428, 0.5571)
     const dist = r * 2.6;
     this.studioKeyLight.position.set(

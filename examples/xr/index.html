@@ -2100,22 +2100,26 @@ return scene;`
         });
       }
       if (enable) {
-        viewer.setOrbitLimits({ minPhi: 25, maxPhi: 85, minDistance: 0.45, maxDistance: 2.6 });
+        // The Living Room keeps its authored interior viewpoint and orbit limits.
+        // Its distances were tuned for a 45deg FOV, so the initial distance and
+        // min limit are scaled by tan(22.5deg) / tan(15deg) ~= 1.55 for the 30deg
+        // <model-viewer> FOV. maxDistance stays 2.6 so the eye never leaves the
+        // room shell (its -x wall is ~2.72m from the target); the scaled initial
+        // distance (1.75 * 1.55 = 2.71) is capped at that max.
+        viewer.setOrbitLimits({ minPhi: 25, maxPhi: 85, minDistance: 0.7, maxDistance: 2.6 });
         viewer.setTarget(0.02, 0.18, 0.08);
-        viewer.setInitialCamera(-150, 72, 1.75);
+        viewer.setInitialTarget?.([0.02, 0.18, 0.08]);
+        viewer.setInitialCamera(-150, 72, 2.6);
       } else {
         viewer.setBackdropGLB(null);
         viewer.setOrbitLimits({ minPhi: 5, maxPhi: 175, minDistance: 0.4, maxDistance: 20.0 });
-        viewer.customTarget = null;
-        viewer.customDistance = false;
-        viewer.setInitialCamera(34, 70);
-        if (viewer.meshes && viewer.meshes.length > 0) {
-          const dist = viewer.bounds.radius * 2.5;
-          viewer.targetDistance = dist;
-          viewer.currDistance = dist;
-          viewer.customDistance = false;
-          viewer.render();
-        }
+        // <model-viewer> defaults: camera-orbit "0deg 75deg 105%" and
+        // camera-target "auto" (bounding-box center, also the auto-rotate pivot).
+        viewer.setInitialTarget?.(null);
+        viewer.clearTarget();
+        viewer.setInitialCamera(0, 75);
+        viewer.useDefaultDistance(); // `auto` radius: 105% framing, re-resolved per load
+        if (viewer.meshes && viewer.meshes.length > 0) viewer.render();
       }
     }
 
@@ -2190,6 +2194,11 @@ return scene;`
         xrEl.viewer.disposeMeshGpuResources?.();
         xrEl.viewer.meshes = [];
         xrEl.viewer.setBackdropGLB(null);
+        if (!xrRoomEnabled) {
+          // Frame (and spin) the new scene about its own bounding-box center.
+          xrEl.viewer.setInitialTarget?.(null);
+          xrEl.viewer.clearTarget();
+        }
       }
 
       const roomPromise = xrRoomEnabled ? ensureRoomGLB() : Promise.resolve(null);

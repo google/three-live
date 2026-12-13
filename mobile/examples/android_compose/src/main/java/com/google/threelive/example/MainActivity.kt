@@ -70,6 +70,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+/** `<model-viewer>`'s default orbit (`0deg 75deg 105%`); passing it resets the camera. */
+private const val DEFAULT_ORBIT = "auto auto auto"
+
 class MainActivity : ComponentActivity() {
 
   private var filamentRenderer: ThreeLiveFilamentRenderer? = null
@@ -156,13 +159,8 @@ fun CompilerStudioScreen(onInitRenderer: (ThreeLiveFilamentRenderer) -> Unit) {
   val renderer = remember {
     ThreeLiveFilamentRenderer(context)
       .apply {
-        setCameraOptions(
-          ThreeLiveCameraOptions(
-            autoRotate = true,
-            autoRotateDelayMs = 800L,
-            rotationPerSecond = "24deg",
-          )
-        )
+        // `<model-viewer>` defaults: camera-orbit "0deg 75deg 105%", 30deg FOV, π/32 rad/s.
+        setCameraOptions(ThreeLiveCameraOptions(autoRotate = true, autoRotateDelayMs = 800L))
       }
       .also(onInitRenderer)
   }
@@ -181,14 +179,12 @@ fun CompilerStudioScreen(onInitRenderer: (ThreeLiveFilamentRenderer) -> Unit) {
     resetOrbit: Boolean = false,
   ) {
     renderer.modelScale = scaleMultiplier
-    val initialOrbit = if (selectedMode == StudioMode.THREE_LIVE) "23deg 70deg" else "34deg 70deg"
     renderer.setCameraOptions(
       ThreeLiveCameraOptions(
-        cameraOrbit = if (resetOrbit) initialOrbit else null,
-        fieldOfView = "45deg",
+        // "auto auto auto" resets to the `<model-viewer>` default orbit.
+        cameraOrbit = if (resetOrbit) DEFAULT_ORBIT else null,
         autoRotate = autoRotate,
         autoRotateDelayMs = 600L,
-        rotationPerSecond = "20deg",
       )
     )
   }
@@ -211,13 +207,12 @@ fun CompilerStudioScreen(onInitRenderer: (ThreeLiveFilamentRenderer) -> Unit) {
     renderer.setCameraOptions(
       if (selectedMode == StudioMode.THREE_LIVE) {
         ThreeLiveCameraOptions(
-          cameraOrbit = "23deg 70deg",
+          cameraOrbit = DEFAULT_ORBIT,
           autoRotate = true,
           autoRotateDelayMs = 800L,
-          rotationPerSecond = "24deg",
         )
       } else {
-        ThreeLiveCameraOptions(cameraOrbit = "34deg 70deg", autoRotate = false)
+        ThreeLiveCameraOptions(cameraOrbit = DEFAULT_ORBIT, autoRotate = false)
       }
     )
   }
@@ -284,13 +279,12 @@ fun CompilerStudioScreen(onInitRenderer: (ThreeLiveFilamentRenderer) -> Unit) {
             renderer.setCameraOptions(
               if (targetMode == StudioMode.THREE_LIVE) {
                 ThreeLiveCameraOptions(
-                  cameraOrbit = "23deg 70deg",
+                  cameraOrbit = DEFAULT_ORBIT,
                   autoRotate = true,
                   autoRotateDelayMs = 800L,
-                  rotationPerSecond = "24deg",
                 )
               } else {
-                ThreeLiveCameraOptions(cameraOrbit = "34deg 70deg", autoRotate = false)
+                ThreeLiveCameraOptions(cameraOrbit = DEFAULT_ORBIT, autoRotate = false)
               }
             )
             renderer.load(it.byteBuffer.duplicate())

@@ -83,10 +83,8 @@
 
     private var currentCameraOptions: XRCameraOptions {
       let autoRot = isArPreviewMode ? arAutoRotate : (renderedMode == .threeLive)
-      let initialOrbit = renderedMode == .threeLive ? "23deg 70deg" : "34deg 70deg"
+      // `<model-viewer>` defaults: camera-orbit "0deg 75deg 105%", 30deg FOV, π/32 rad/s.
       return XRCameraOptions(
-        cameraOrbit: initialOrbit,
-        fieldOfView: "45deg",
         cameraControls: true,
         autoRotate: autoRot,
         autoRotateDelay: 1.5,
@@ -502,7 +500,7 @@
                   }) {
                     Text(
                       cameraDistanceMode == "auto"
-                        ? "Camera: Auto (2.5×)" : "Camera: Fixed (3.0m)"
+                        ? "Camera: Auto (105%)" : "Camera: Fixed (3.0m)"
                     )
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .padding(.horizontal, 8)
@@ -1056,7 +1054,9 @@
           from: SIMD3<Float>(Float(eye.x), Float(eye.y), Float(eye.z)),
           relativeTo: nil
         )
-        camera.camera.fieldOfViewInDegrees = Float(orbit.fieldOfViewDeg)
+        let size = arView?.bounds.size ?? .zero
+        let aspect = (size.width > 0 && size.height > 0) ? Double(size.width / size.height) : 1.0
+        camera.camera.fieldOfViewInDegrees = Float(orbit.effectiveFieldOfViewDeg(aspect: aspect))
         var mat = orbit.turntableMatrix
         let s = (modelScale.isFinite && modelScale > 0) ? modelScale : 1.0
         if abs(s - 1.0) > 1e-4 {
@@ -1137,7 +1137,7 @@
 
       let cameraAnchor = AnchorEntity(world: [0, 0, 0])
       let camera = PerspectiveCamera()
-      camera.camera.fieldOfViewInDegrees = 45.0
+      camera.camera.fieldOfViewInDegrees = Float(XROrbitCameraState.defaultFieldOfViewDeg)
       cameraAnchor.addChild(camera)
       arView.scene.addAnchor(cameraAnchor)
       context.coordinator.camera = camera
@@ -1224,6 +1224,12 @@
 
       if shouldSnapBounds {
         coordinator.orbit.setBounds(center: sceneBounds.center, radius: sceneBounds.radius)
+        if let session = runtimeSession?.session {
+          let ideal = session.sceneIdealAspect(
+            forTarget: coordinator.orbit.hasCustomTarget ? coordinator.orbit.turntablePivot : nil,
+            radius: coordinator.orbit.framingRadius)
+          coordinator.orbit.setIdealAspect(ideal)
+        }
       }
 
       coordinator.modelScale = modelScale

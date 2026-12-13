@@ -180,9 +180,8 @@
       for animation in entity.availableAnimations {
         _ = entity.playAnimation(animation.repeat())
       }
+      // `<model-viewer>` defaults: camera-orbit "0deg 75deg 105%", 30deg FOV, π/32 rad/s.
       cameraOptions = XRCameraOptions(
-        cameraOrbit: mode == .threeLive ? "23deg 70deg" : "34deg 70deg",
-        fieldOfView: "45deg",
         autoRotate: mode == .threeLive,
         autoRotateDelay: 1.5
       )
@@ -310,11 +309,21 @@
     @objc private func resetCamera() {
       orbit = XROrbitCameraState()
       if let loaded = loaded {
-        let bounds = loaded.live.session.sceneBounds
+        let sceneBounds = loaded.live.session.sceneBounds
         orbit.apply(loaded.cameraOptions)
-        orbit.setBounds(center: bounds.center, radius: bounds.radius)
+        orbit.setBounds(center: sceneBounds.center, radius: sceneBounds.radius)
+        let ideal = loaded.live.session.sceneIdealAspect(
+          forTarget: orbit.hasCustomTarget ? orbit.turntablePivot : nil,
+          radius: orbit.framingRadius)
+        orbit.setIdealAspect(ideal)
       }
-      camera.camera.fieldOfViewInDegrees = Float(orbit.fieldOfViewDeg)
+      applyFieldOfView()
+    }
+
+    private func applyFieldOfView() {
+      let size = bounds.size
+      let aspect = (size.width > 0 && size.height > 0) ? Double(size.width / size.height) : 1.0
+      camera.camera.fieldOfViewInDegrees = Float(orbit.effectiveFieldOfViewDeg(aspect: aspect))
     }
 
     private func update(dt: TimeInterval) {
@@ -323,6 +332,7 @@
         dt: dt, now: ProcessInfo.processInfo.systemUptime, pointerDown: isPanning || isExploring)
       let eye = SIMD3<Float>(orbit.eye)
       camera.look(at: SIMD3<Float>(orbit.target), from: eye, relativeTo: nil)
+      applyFieldOfView()
       pivot.setTransformMatrix(orbit.turntableMatrix, relativeTo: nil)
       orbitCameraTransform = camera.transformMatrix(relativeTo: nil)
       loaded?.step(dt: dt)

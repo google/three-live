@@ -94,10 +94,11 @@ final class TVRemoteUITests: XCTestCase {
     remote.press(.select)
     XCTAssertTrue(app.staticTexts["exploreHint"].waitForExistence(timeout: 5))
 
-    // Past the 1.5 s auto-rotate delay, then 2 s apart: 60° of turntable if it were spinning.
+    // Past the 1.5 s auto-rotate delay, then 4 s apart: 22.5° of turntable at the default π/32
+    // rad/s if it were spinning (a slow turn, so the frames are sampled far apart).
     Thread.sleep(forTimeInterval: 2.5)
     let before = XCUIScreen.main.screenshot().image
-    Thread.sleep(forTimeInterval: 2)
+    Thread.sleep(forTimeInterval: 4)
     let after = XCUIScreen.main.screenshot().image
     let changed = try changedPixelFraction(before, after)
     XCTAssertLessThan(changed, 0.01, "\(Int(changed * 100))% of pixels changed while exploring")
