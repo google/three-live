@@ -195,7 +195,7 @@ Examples:
   # 5. Pipe prompts through ANY custom CLI command (stdin -> stdout):
   node evals/run_evals.ts --generate --arm=vanilla --cmd="gemini -p"
 
-  # 6. Run the unified 11-fixture domain benchmark suite (M1, N1, A1, M2, I1, I2, S1, S2, E1, E2, N2):
+  # 6. Run the unified 9-fixture domain benchmark suite (M1, N1, A1, M2, I1, I2, S1, S2, N2):
   node evals/run_evals.ts --suite=fixtures
 
 Options:
@@ -369,7 +369,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
 
   console.log(
-    `[evals] Evaluating ${scriptsToEval.length} scripts in ${isDirectFixtures ? 'evals/fixtures (11-fixture suite)' : path.relative(ROOT_DIR, armDir)} with three-live-cli${opts.measureAssets ? ' (+ GLB/USDZ sizes)' : ''}${opts.render ? ' (+ 4-up quad render)' : ''}${opts.judge ? ' (+ visual judge)' : ''}...`,
+    `[evals] Evaluating ${scriptsToEval.length} scripts in ${isDirectFixtures ? 'evals/fixtures (9-fixture suite)' : path.relative(ROOT_DIR, armDir)} with three-live-cli${opts.measureAssets ? ' (+ GLB/USDZ sizes)' : ''}${opts.render ? ' (+ 4-up quad render)' : ''}${opts.judge ? ' (+ visual judge)' : ''}...`,
   );
   const itemResults = await runPool(
     scriptsToEval,

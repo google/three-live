@@ -1,17 +1,17 @@
 # `three-live` Three.js Codegen & Compiler Eval Report — Arm: `fixtures`
 
 - **Generated:** 2026-12-12T17:35:27.182Z
-- **Scripts Evaluated:** 11
-- **Compile Success Rate (`valid && meshCount > 0`):** **100.0% (11/11)**
-- **Clean Compile Rate (0 silent drops / 0 fallbacks / 0 errors):** **100.0% (11/11)**
+- **Scripts Evaluated:** 9
+- **Compile Success Rate (`valid && meshCount > 0`):** **100.0% (9/9)**
+- **Clean Compile Rate (0 silent drops / 0 fallbacks / 0 errors):** **100.0% (9/9)**
 - **Temporal & Interactive Simulation Pass Rate (`three-live-cli sim`):** **0.0% (0/0)** (0 moving bodies, 0 events, 0 objectives, 0 audio cues)
-- **4-Up Contact Sheet Visual Judge Pass Rate (`--judge`):** **90.9% (10/11)** (Mean Score: **4.27 / 5.00** — Semantic: 5.00, Spatial: 4.18, Framing: 3.91, Material/Lighting: 4.00)
-- **Scripts with Unsupported API Diagnostics (`TL110`/`TL111`):** 0.0% (0/11)
-- **Scripts with `BoxGeometry(0.5)` Silent Geometry Fallback:** 0.0% (0/11)
-- **Scripts with Degraded Primitive/Light Lowering (`TL112`–`TL114`, e.g. `RectAreaLight`):** 0.0% (0/11)
-- **Scripts with Misclassified `TL103` Warnings (non-loader symbols reported as external loaders):** 0.0% (0/11)
-- **Mean Camera Frustum Visibility Ratio:** 94.2%
-- **Mean Compiler Execution Time:** 1317.0 ms
+- **4-Up Contact Sheet Visual Judge Pass Rate (`--judge`):** **88.9% (8/9)** (Mean Score: **4.36 / 5.00** — Semantic: 5.00, Spatial: 4.33, Framing: 4.11, Material/Lighting: 4.00)
+- **Scripts with Unsupported API Diagnostics (`TL110`/`TL111`):** 0.0% (0/9)
+- **Scripts with `BoxGeometry(0.5)` Silent Geometry Fallback:** 0.0% (0/9)
+- **Scripts with Degraded Primitive/Light Lowering (`TL112`–`TL114`, e.g. `RectAreaLight`):** 0.0% (0/9)
+- **Scripts with Misclassified `TL103` Warnings (non-loader symbols reported as external loaders):** 0.0% (0/9)
+- **Mean Camera Frustum Visibility Ratio:** 92.9%
+- **Mean Compiler Execution Time:** 1342.6 ms
 
 ## Breakdown by Category
 
@@ -22,16 +22,15 @@
 | `architecture` | 1 | 100.0% (1/1) | 100.0% (1/1) | 0.0% (0/1) | — | 0.0% (0/1) (3.75/5) | 40.9% |
 | `industrial` | 2 | 100.0% (2/2) | 100.0% (2/2) | 0.0% (0/2) | — | 100.0% (2/2) (4.50/5) | 100.0% |
 | `science` | 2 | 100.0% (2/2) | 100.0% (2/2) | 0.0% (0/2) | — | 100.0% (2/2) (4.75/5) | 100.0% |
-| `electronics` | 2 | 100.0% (2/2) | 100.0% (2/2) | 0.0% (0/2) | — | 100.0% (2/2) (3.88/5) | 100.0% |
 
 ## Compiler Diagnostic Histogram (`TL100–TL402`)
 
 | Diagnostic Code | Occurrences |
 | :--- | :---: |
-| `TL601` | 19 |
 | `TL201` | 19 |
+| `TL601` | 14 |
 | `TL303` | 14 |
-| `TL305` | 8 |
+| `TL305` | 6 |
 | `TL307` | 6 |
 | `TL306` | 2 |
 
@@ -55,8 +54,6 @@ _No degraded alias symbols used._
 | `I2` | `industrial` | 1215.3 | 4362 | 1091 | 145568 | 242484 | 6/6 | `TL601`, `TL305` |
 | `S1` | `science` | 1327.9 | 5338 | 1335 | 210540 | 581649 | 3/3 | `TL306`, `TL307` |
 | `S2` | `science` | 1580.5 | 4486 | 1122 | 554996 | 1312199 | 5/5 | `TL307` |
-| `E1` | `electronics` | 1254.0 | 5745 | 1437 | 180688 | 229785 | 7/7 | `TL601`, `TL305` |
-| `E2` | `electronics` | 1149.2 | 6333 | 1584 | 137744 | 673929 | 7/7 | `TL601`, `TL305` |
 | `N2` | `interior` | 1519.1 | 7145 | 1787 | 622416 | 2934670 | 11/11 | `TL201`, `TL601`, `TL303` |
 
 ## Per-Script Results
@@ -71,6 +68,4 @@ _No degraded alias symbols used._
 | `I2` | `industrial` | PASS | 7 (7) | 2934 | — | PASS (5/4/5/4 -> 4.5) | — | 0 | — | `TL601`, `TL305` |
 | `S1` | `science` | PASS | 4 (4) | 4917 | — | PASS (5/5/5/4 -> 4.8) | — | 0 | — | `TL306`, `TL307` |
 | `S2` | `science` | PASS | 5 (5) | 12792 | — | PASS (5/5/5/4 -> 4.8) | — | 0 | — | `TL307` |
-| `E1` | `electronics` | PASS | 14 (14) | 3176 | — | PASS (5/4/3/4 -> 4.0) | — | 0 | — | `TL601`, `TL305` |
-| `E2` | `electronics` | PASS | 9 (9) | 3128 | — | PASS (5/3/3/4 -> 3.8) | — | 0 | — | `TL601`, `TL305` |
 | `N2` | `interior` | PASS | 21 (20) | 14916 | — | PASS (5/5/4/4 -> 4.5) | — | 0 | — | `TL201`, `TL601`, `TL303` |

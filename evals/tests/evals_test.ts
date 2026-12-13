@@ -272,7 +272,7 @@ function runEvalsHarnessTests(): void {
     'aggregateResults and formatMarkdownReport compute strongly-typed visual and compiler metrics',
   );
 
-  // 7. Phase G8 Unified 11-Fixture Suite CLI & Loader
+  // 7. Phase G8 Unified 9-Fixture Suite CLI & Loader
   const fixOptsEq = parseCliArgs(['--suite=fixtures', '--out-dir=evals/baselines']);
   const fixOptsSp = parseCliArgs(['--suite', 'fixtures', '--no-measure-assets']);
   const fixOptsGen = parseCliArgs(['--suite=fixtures', '--generate']);
@@ -311,7 +311,7 @@ function runEvalsHarnessTests(): void {
       fixturePrompts.every(
         (p) => typeof p.fixture === 'string' && fs.existsSync(path.resolve(ROOT_DIR, p.fixture)),
       ),
-    `loadFixturePrompts unifies all 11 N2+N11 fixtures (${actualFixtureIds.join(', ')}) with existing .js files`,
+    `loadFixturePrompts unifies all 9 N2+N11 fixtures (${actualFixtureIds.join(', ')}) with existing .js files`,
   );
 
   const fixtureMock: ScriptEvalResult = {

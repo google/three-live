@@ -1,17 +1,17 @@
 {
   "arm": "fixtures",
   "timestamp": "2026-12-12T17:35:27.182Z",
-  "totalScripts": 11,
-  "compileSuccessCount": 11,
+  "totalScripts": 9,
+  "compileSuccessCount": 9,
   "compileSuccessRate": 1,
-  "cleanNoDropsCount": 11,
+  "cleanNoDropsCount": 9,
   "cleanNoDropsRate": 1,
   "withNoopDropsCount": 0,
   "withBoxFallbackCount": 0,
   "withDegradedAliasesCount": 0,
   "withMisclassifiedTl103Count": 0,
-  "avgFrustumVisibilityRatio": 0.942,
-  "avgExecutionTimeMs": 1316.96,
+  "avgFrustumVisibilityRatio": 0.929,
+  "avgExecutionTimeMs": 1342.6,
   "simSummary": {
     "simEvaluatedCount": 0,
     "simActiveCount": 0,
@@ -22,15 +22,15 @@
     "simAudioCuesTotal": 0
   },
   "visualSummary": {
-    "visualEvaluatedCount": 11,
-    "visualPassCount": 10,
-    "visualPassRate": 0.9091,
+    "visualEvaluatedCount": 9,
+    "visualPassCount": 8,
+    "visualPassRate": 0.8889,
     "meanSemanticMatch": 5,
-    "meanSpatialCoherence": 4.18,
-    "meanCameraFraming": 3.91,
+    "meanSpatialCoherence": 4.33,
+    "meanCameraFraming": 4.11,
     "meanMaterialAndLighting": 4,
-    "meanOverallScore": 4.27,
-    "meanCameraOccupancy": 0.2371
+    "meanOverallScore": 4.36,
+    "meanCameraOccupancy": 0.2894
   },
   "byCategory": {
     "mechanical": {
@@ -92,23 +92,11 @@
       "visualEvaluated": 2,
       "visualPass": 2,
       "avgVisualScore": 4.75
-    },
-    "electronics": {
-      "total": 2,
-      "compileSucceeded": 2,
-      "cleanCompileNoDrops": 2,
-      "withDrops": 0,
-      "avgFrustumVisibilityRatio": 1,
-      "simEvaluated": 0,
-      "simActive": 0,
-      "visualEvaluated": 2,
-      "visualPass": 2,
-      "avgVisualScore": 3.88
     }
   },
   "diagnosticHistogram": {
-    "TL601": 19,
-    "TL305": 8,
+    "TL601": 14,
+    "TL305": 6,
     "TL307": 6,
     "TL201": 19,
     "TL303": 14,
@@ -1661,341 +1649,6 @@
       "glbBytes": 554996,
       "usdzBytes": 1312199,
       "expectedNodesCount": 5,
-      "missingExpectedNodes": [],
-      "sectionRenderOk": true,
-      "explodeRenderOk": true
-    },
-    {
-      "id": "E1",
-      "category": "electronics",
-      "title": "tscircuit MCU Board in Parametric Enclosure",
-      "scriptPath": "evals/fixtures/e1_pcb_enclosure.js",
-      "valid": true,
-      "compileSucceeded": true,
-      "cleanCompileNoDrops": true,
-      "executionTimeMs": 1254,
-      "meshCount": 14,
-      "visibleMeshCount": 14,
-      "frustumVisibilityRatio": 1,
-      "vertexCount": 3176,
-      "indexCount": 5892,
-      "materialCount": 7,
-      "lightCount": 0,
-      "hasInteractivity": false,
-      "worldBounds": {
-        "min": [
-          -0.055,
-          0,
-          -0.043
-        ],
-        "max": [
-          0.055,
-          0.037,
-          0.043
-        ],
-        "center": [
-          0,
-          0.019,
-          0
-        ],
-        "size": [
-          0.11,
-          0.037,
-          0.085
-        ]
-      },
-      "expectedFeatures": [],
-      "matchedExpectedFeatures": [],
-      "symbolAnalysis": {
-        "totalUniqueSymbols": 5,
-        "supported": [
-          "BoxGeometry",
-          "Electronics",
-          "Group",
-          "Mesh",
-          "MeshStandardMaterial"
-        ],
-        "degradedAliases": [],
-        "unsupportedConstants": [],
-        "unsupportedClasses": []
-      },
-      "runtimeDrops": {
-        "noopDrops": [],
-        "boxGeometryFallbackCount": 0,
-        "degradedWarnings": [],
-        "misclassifiedTl103": [],
-        "lexicalSceneShadowed": false
-      },
-      "simEvaluation": {
-        "ran": false,
-        "simActive": null
-      },
-      "visualEvaluation": {
-        "ran": true,
-        "pngPath": "evals/baselines/renders/fixtures/E1.png",
-        "semanticMatch": 5,
-        "spatialCoherence": 4,
-        "cameraFraming": 3,
-        "materialAndLighting": 4,
-        "overallScore": 4,
-        "visualPass": true,
-        "visualCritique": "Assembly contains detached outlier meshes far from the main cluster (TL305). Subject is too small/distant in the Camera viewport (0.2% occupancy); move camera closer. Scene lacks balanced multi-light studio illumination (AmbientLight + DirectionalLight/PointLight).",
-        "raster": {
-          "width": 640,
-          "height": 640,
-          "camera": {
-            "occupancy": 0.0016,
-            "centroidX": 0.572,
-            "centroidY": 0.42,
-            "bboxW": 0.953,
-            "bboxH": 0.409,
-            "meanLuma": 91,
-            "lumaStd": 41.6,
-            "colorBuckets": 11
-          },
-          "front": {
-            "occupancy": 0.0261,
-            "centroidX": 0.499,
-            "centroidY": 0.512,
-            "bboxW": 0.316,
-            "bboxH": 0.097,
-            "meanLuma": 48.9,
-            "lumaStd": 18.4,
-            "colorBuckets": 10
-          },
-          "top": {
-            "occupancy": 0.0046,
-            "centroidX": 0.497,
-            "centroidY": 0.507,
-            "bboxW": 0.134,
-            "bboxH": 0.091,
-            "meanLuma": 127.7,
-            "lumaStd": 58.3,
-            "colorBuckets": 14
-          },
-          "iso": {
-            "occupancy": 0.0194,
-            "centroidX": 0.48,
-            "centroidY": 0.495,
-            "bboxW": 0.303,
-            "bboxH": 0.206,
-            "meanLuma": 84.7,
-            "lumaStd": 56.1,
-            "colorBuckets": 56
-          }
-        }
-      },
-      "diagnosticCodes": [
-        "TL601",
-        "TL601",
-        "TL305"
-      ],
-      "errorCodes": [],
-      "warningCodes": [
-        "TL601",
-        "TL601",
-        "TL305"
-      ],
-      "diagnostics": [
-        {
-          "code": "TL601",
-          "severity": "warning",
-          "message": "Mesh 'E1_EnclosureBase' has low luminance contrast (1.16:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
-          "node": "E1_EnclosureBase",
-          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
-        },
-        {
-          "code": "TL601",
-          "severity": "warning",
-          "message": "Mesh 'E1_Board_Substrate' has low luminance contrast (2.61:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
-          "node": "E1_Board_Substrate",
-          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
-        },
-        {
-          "code": "TL305",
-          "severity": "warning",
-          "message": "Scene contains metallic or dark PBR material (on mesh 'E1_EnclosureBase') with 0 lights in scene.",
-          "node": "E1_EnclosureBase",
-          "hint": "Add a THREE.DirectionalLight and THREE.AmbientLight so PBR materials are visible."
-        }
-      ],
-      "sourceBytes": 5745,
-      "estimatedTokens": 1437,
-      "glbBytes": 180688,
-      "usdzBytes": 229785,
-      "expectedNodesCount": 7,
-      "missingExpectedNodes": [],
-      "sectionRenderOk": true,
-      "explodeRenderOk": true
-    },
-    {
-      "id": "E2",
-      "category": "electronics",
-      "title": "Breadboard Teaching Circuit with Assembly Animation",
-      "scriptPath": "evals/fixtures/e2_breadboard_circuit.js",
-      "valid": true,
-      "compileSucceeded": true,
-      "cleanCompileNoDrops": true,
-      "executionTimeMs": 1149.2,
-      "meshCount": 9,
-      "visibleMeshCount": 9,
-      "frustumVisibilityRatio": 1,
-      "vertexCount": 3128,
-      "indexCount": 10620,
-      "materialCount": 11,
-      "lightCount": 0,
-      "hasInteractivity": false,
-      "worldBounds": {
-        "min": [
-          -0.041,
-          0,
-          -0.029
-        ],
-        "max": [
-          0.041,
-          0.018,
-          0.026
-        ],
-        "center": [
-          0,
-          0.009,
-          -0.001
-        ],
-        "size": [
-          0.083,
-          0.018,
-          0.055
-        ]
-      },
-      "expectedFeatures": [],
-      "matchedExpectedFeatures": [],
-      "symbolAnalysis": {
-        "totalUniqueSymbols": 5,
-        "supported": [
-          "Color",
-          "Electronics",
-          "Group",
-          "Mesh",
-          "MeshStandardMaterial"
-        ],
-        "degradedAliases": [],
-        "unsupportedConstants": [],
-        "unsupportedClasses": []
-      },
-      "runtimeDrops": {
-        "noopDrops": [],
-        "boxGeometryFallbackCount": 0,
-        "degradedWarnings": [],
-        "misclassifiedTl103": [],
-        "lexicalSceneShadowed": false
-      },
-      "simEvaluation": {
-        "ran": false,
-        "simActive": null
-      },
-      "visualEvaluation": {
-        "ran": true,
-        "pngPath": "evals/baselines/renders/fixtures/E2.png",
-        "semanticMatch": 5,
-        "spatialCoherence": 3,
-        "cameraFraming": 3,
-        "materialAndLighting": 4,
-        "overallScore": 3.75,
-        "visualPass": true,
-        "visualCritique": "Assembly contains detached outlier meshes far from the main cluster (TL305). Orthographic Front or Isometric 45° viewport has sparse/degenerate silhouette coverage. Subject is too small/distant in the Camera viewport (0.2% occupancy); move camera closer. Scene lacks balanced multi-light studio illumination (AmbientLight + DirectionalLight/PointLight).",
-        "raster": {
-          "width": 640,
-          "height": 640,
-          "camera": {
-            "occupancy": 0.0016,
-            "centroidX": 0.574,
-            "centroidY": 0.421,
-            "bboxW": 0.953,
-            "bboxH": 0.409,
-            "meanLuma": 92.8,
-            "lumaStd": 41.8,
-            "colorBuckets": 12
-          },
-          "front": {
-            "occupancy": 0.0036,
-            "centroidX": 0.504,
-            "centroidY": 0.509,
-            "bboxW": 0.241,
-            "bboxH": 0.05,
-            "meanLuma": 171.8,
-            "lumaStd": 73.8,
-            "colorBuckets": 12
-          },
-          "top": {
-            "occupancy": 0.0024,
-            "centroidX": 0.499,
-            "centroidY": 0.507,
-            "bboxW": 0.091,
-            "bboxH": 0.05,
-            "meanLuma": 167.3,
-            "lumaStd": 77.3,
-            "colorBuckets": 5
-          },
-          "iso": {
-            "occupancy": 0.007,
-            "centroidX": 0.51,
-            "centroidY": 0.515,
-            "bboxW": 0.212,
-            "bboxH": 0.134,
-            "meanLuma": 181.1,
-            "lumaStd": 60.8,
-            "colorBuckets": 30
-          }
-        }
-      },
-      "diagnosticCodes": [
-        "TL601",
-        "TL601",
-        "TL601",
-        "TL305"
-      ],
-      "errorCodes": [],
-      "warningCodes": [
-        "TL601",
-        "TL601",
-        "TL601",
-        "TL305"
-      ],
-      "diagnostics": [
-        {
-          "code": "TL601",
-          "severity": "warning",
-          "message": "Mesh 'E2_TimerIC_U1' has low luminance contrast (1.18:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
-          "node": "E2_TimerIC_U1",
-          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
-        },
-        {
-          "code": "TL601",
-          "severity": "warning",
-          "message": "Mesh 'E2_Jumper_GND' has low luminance contrast (1.07:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
-          "node": "E2_Jumper_GND",
-          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
-        },
-        {
-          "code": "TL601",
-          "severity": "warning",
-          "message": "Mesh 'E2_Jumper_LED_GND' has low luminance contrast (1.07:1 < 3.0:1 WCAG AA non-text minimum) against the dark viewport background.",
-          "node": "E2_Jumper_LED_GND",
-          "hint": "Use a brighter material color (e.g. >= 0x94a3b8 or 0x38bdf8), reduce metalness (<= 0.55), or add emissive/rim lighting so the mesh is clearly distinguishable."
-        },
-        {
-          "code": "TL305",
-          "severity": "warning",
-          "message": "Scene contains metallic or dark PBR material (on mesh 'E2_TimerIC_U1') with 0 lights in scene.",
-          "node": "E2_TimerIC_U1",
-          "hint": "Add a THREE.DirectionalLight and THREE.AmbientLight so PBR materials are visible."
-        }
-      ],
-      "sourceBytes": 6333,
-      "estimatedTokens": 1584,
-      "glbBytes": 137744,
-      "usdzBytes": 673929,
-      "expectedNodesCount": 7,
       "missingExpectedNodes": [],
       "sectionRenderOk": true,
       "explodeRenderOk": true

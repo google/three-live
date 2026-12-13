@@ -3932,7 +3932,7 @@
     {
       "id": "feature:domain-fixtures-n11",
       "category": "runtime",
-      "name": "Remaining domain vertical fixtures (M2, I1, I2, S1, S2, E1, E2, N2)",
+      "name": "Remaining domain vertical fixtures (M2, I1, I2, S1, S2, N2)",
       "platforms": {
         "web": {
           "status": "supported",
