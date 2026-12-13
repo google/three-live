@@ -33,7 +33,7 @@ import {
   type PointToPointCallout,
   type SpatialMeasureElementConfig,
   type WorldBounds,
-} from '../../xr-live/src/plugins/spatial-measure';
+} from './xr/plugins/spatial-measure';
 import {registerPlugin} from './plugin';
 
 registerPlugin(spatialMeasurePlugin);

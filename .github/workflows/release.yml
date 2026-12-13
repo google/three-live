@@ -411,15 +411,13 @@ jobs:
 
       - name: Stage Release Assets
         run: |
-          mkdir -p dist-release web-bundle/three-live web-bundle/xr-live
+          mkdir -p dist-release web-bundle/three-live
           find release-artifacts -type f -exec cp {} dist-release/ \;
           cp dist/*.js dist/*.min.js dist/engine-requirements.json dist/three-live-sandbox.html web-bundle/
           cp three-live/dist/*.js three-live/dist/*.min.js three-live/dist/*.cjs three-live/dist/*.d.ts three-live/dist/engine-requirements.json web-bundle/three-live/
-          cp xr-live/dist/*.js xr-live/dist/*.min.js xr-live/dist/*.cjs xr-live/dist/*.d.ts web-bundle/xr-live/
           (cd web-bundle && zip -r ../dist-release/three-live-web-dist.zip .)
           cp dist/three-live.min.js dist/three-live-viewer.min.js dist/three-live-studio.min.js dist/three-live-cad.min.js dist/three-live-animation.min.js dist/three-live-compiler-bundle.min.js dist/engine-requirements.json dist/three-live-sandbox.html dist-release/
-          cp three-live/dist/three-live-full.min.js dist-release/
-          cp xr-live/dist/xr-live.min.js xr-live/dist/xr-live-viewer.min.js xr-live/dist/xr-live-sensors.min.js xr-live/dist/xr-live-spatial.min.js xr-live/dist/xr-live-sim.min.js xr-live/dist/xr-live-webgpu.min.js xr-live/dist/xr-live-full.min.js dist-release/
+          cp three-live/dist/three-live-full.min.js three-live/dist/three-live-xr.min.js three-live/dist/three-live-xr-sensors.min.js three-live/dist/three-live-spatial.min.js three-live/dist/three-live-sim.min.js three-live/dist/three-live-splat-webgpu.min.js dist-release/
           ls -la dist-release
 
       - name: Extract current version release notes from CHANGELOG.md
@@ -559,7 +557,7 @@ jobs:
           else
             npm install -g npm@latest || true
           fi
-          for ws in three-live xr-live; do
+          for ws in three-live; do
             pkg_version="$(node -p "require('./${ws}/package.json').version")"
             if npm view "${ws}@${pkg_version}" version >/dev/null 2>&1; then
               echo "::notice::${ws}@${pkg_version} is already published on npm; skipping."

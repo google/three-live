@@ -43,16 +43,15 @@ import type {
   RemotePeerState,
   SnapSurfaceMode,
   TranscriptEvent,
-} from './xr-live/src/plugins/index';
+} from './three-live/src/xr-spatial';
 import type {
   XRAnchorElement,
   XRDepthMode,
   XRHandsMode,
-  XRLiveElement,
   XRMode,
   XRProfile,
   XRSimulatorRoom,
-} from './xr-live/src/xr-live-element';
+} from './three-live/src/xr';
 
 export * from './three-live/src/core';
 export {
@@ -423,13 +422,15 @@ export {
 } from './three-live/src/three-live-element';
 export {
   XRAnchorElement,
-  XRLiveElement,
+  xrEnginePlugin,
+  XRHostController,
+  getXRHostController,
   type XRDepthMode,
   type XRHandsMode,
   type XRMode,
   type XRProfile,
   type XRSimulatorRoom,
-} from './xr-live/src/xr-live-element';
+} from './three-live/src/xr';
 /** Opt-in bring-your-own-LLM scene editing (`three-live/ai`, `three-live-ai.min.js`). */
 export {
   aiPlugin,
@@ -562,12 +563,12 @@ export type {
   AIVoiceState,
   AIVoiceTransport,
 } from './three-live/src/plugins/ai-voice';
-/** Optional spatial plugins (`xr-live/spatial`, `xr-live-spatial.min.js`). */
-export * from './xr-live/src/plugins/index';
-/** Optional simulation plugins (`xr-live/sim`, `xr-live-sim.min.js`). */
-export * from './xr-live/src/sim/index';
-/** Optional WebGPU Gaussian Splatting compute & render accelerator (`xr-live/webgpu`, `xr-live-webgpu.min.js`). */
-export * from './xr-live/src/webgpu';
+/** Optional spatial plugins (`three-live/spatial`, `three-live-spatial.min.js`). */
+export * from './three-live/src/xr-spatial';
+/** Optional simulation plugins (`three-live/sim`, `three-live-sim.min.js`). */
+export * from './three-live/src/xr-sim';
+/** Optional WebGPU Gaussian Splatting compute & render accelerator (`three-live/splat-webgpu`, `three-live-splat-webgpu.min.js`). */
+export * from './three-live/src/xr-webgpu';
 /** Optional WebGPU `GPURenderBundle` scene accelerator (`three-live/webgpu`, `three-live-webgpu.min.js`). */
 export * from './three-live/src/webgpu';
 /** Optional Loop-Free `THREE.TSL` & `MeshStandardNodeMaterial` compiler (`three-live/tsl`, `three-live-tsl.min.js`). */
@@ -801,12 +802,8 @@ export interface ThreeLiveAttributes {
   role?: string;
   'aria-label'?: string;
   children?: any;
-}
 
-/**
- * Declarative JSX / HTML attributes supported by the <xr-live> spatial computing element.
- */
-export interface XRLiveAttributes extends ThreeLiveAttributes {
+  // --- Opt-in XR, Spatial & Simulation plugin attributes (`three-live-xr`, `three-live-spatial`, `three-live-sim`) ---
   /** WebXR session target mode ("ar", "vr", "inline", or "auto"). */
   'xr-mode'?: XRMode;
   /** Real-world hardware depth occlusion or physics mode ("occlusion", "occlusion-physics", "mesh", "none"). */
@@ -1189,13 +1186,11 @@ declare global {
   namespace JSX {
     interface IntrinsicElements {
       'three-live': ThreeLiveAttributes;
-      'xr-live': XRLiveAttributes;
     }
   }
 
   interface HTMLElementTagNameMap {
     'three-live': ThreeLiveElement;
-    'xr-live': XRLiveElement;
     'xr-anchor': XRAnchorElement;
   }
 }

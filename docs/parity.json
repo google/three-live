@@ -2092,137 +2092,6 @@
       }
     },
     {
-      "id": "bundle:xr-live-viewer.min.js",
-      "category": "bundle",
-      "name": "xr-live-viewer.min.js",
-      "platforms": {
-        "web": {
-          "status": "supported",
-          "test": "three-live/tests/three_xr_test.ts"
-        },
-        "ios": {
-          "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
-        },
-        "android": {
-          "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
-        }
-      }
-    },
-    {
-      "id": "bundle:xr-live.min.js",
-      "category": "bundle",
-      "name": "xr-live.min.js",
-      "platforms": {
-        "web": {
-          "status": "supported",
-          "test": "three-live/tests/compiler_bundle_test.ts"
-        },
-        "ios": {
-          "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
-        },
-        "android": {
-          "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
-        }
-      }
-    },
-    {
-      "id": "bundle:xr-live-sensors.min.js",
-      "category": "bundle",
-      "name": "xr-live-sensors.min.js",
-      "platforms": {
-        "web": {
-          "status": "supported",
-          "test": "three-live/tests/three_xr_test.ts"
-        },
-        "ios": {
-          "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
-        },
-        "android": {
-          "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
-        }
-      }
-    },
-    {
-      "id": "bundle:xr-live-spatial.min.js",
-      "category": "bundle",
-      "name": "xr-live-spatial.min.js",
-      "platforms": {
-        "web": {
-          "status": "supported",
-          "test": "three-live/tests/three_xr_test.ts"
-        },
-        "ios": {
-          "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
-        },
-        "android": {
-          "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
-        }
-      }
-    },
-    {
-      "id": "bundle:xr-live-sim.min.js",
-      "category": "bundle",
-      "name": "xr-live-sim.min.js",
-      "platforms": {
-        "web": {
-          "status": "supported",
-          "test": "three-live/tests/three_xr_test.ts"
-        },
-        "ios": {
-          "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRSimWorldTests.swift"
-        },
-        "android": {
-          "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSimWorldTest.kt"
-        }
-      }
-    },
-    {
-      "id": "bundle:xr-live-webgpu.min.js",
-      "category": "bundle",
-      "name": "xr-live-webgpu.min.js",
-      "platforms": {
-        "web": {
-          "status": "supported",
-          "test": "three-live/tests/web_renderer_conformance_test.ts"
-        },
-        "ios": {
-          "status": "gap"
-        },
-        "android": {
-          "status": "gap"
-        }
-      }
-    },
-    {
-      "id": "bundle:xr-live-full.min.js",
-      "category": "bundle",
-      "name": "xr-live-full.min.js",
-      "platforms": {
-        "web": {
-          "status": "supported",
-          "test": "three-live/tests/three_xr_test.ts"
-        },
-        "ios": {
-          "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
-        },
-        "android": {
-          "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
-        }
-      }
-    },
-    {
       "id": "method:getLoadedModel",
       "category": "method",
       "name": "ThreeLiveElement.getLoadedModel()",
@@ -4268,6 +4137,91 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/SemanticDomainTypesG8Test.kt"
         }
       }
+    },
+    {
+      "id": "bundle:three-live-xr.min.js",
+      "category": "bundle",
+      "name": "three-live-xr.min.js (opt-in spatial WebXR engine plugin)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_live_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-xr-sensors.min.js",
+      "category": "bundle",
+      "name": "three-live-xr-sensors.min.js (opt-in XR depth, hand gestures, simulator, WebMCP)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_live_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-spatial.min.js",
+      "category": "bundle",
+      "name": "three-live-spatial.min.js (opt-in 15 spatial UX/world/splat/AI plugins)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_plugins_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-sim.min.js",
+      "category": "bundle",
+      "name": "three-live-sim.min.js (opt-in 6 simulation systems)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_sim_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-splat-webgpu.min.js",
+      "category": "bundle",
+      "name": "three-live-splat-webgpu.min.js (opt-in WebGPU Gaussian Splatting accelerator)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/xr_splat_webgpu_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
     }
   ],
   "exceptions": {
@@ -4369,11 +4323,11 @@
     },
     "attr:section-cap-color.ios": {
       "kind": "permanent",
-      "reason": "Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md)."
+      "reason": "Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poch\u00e9 cap coloring (recorded in docs/xr-spatial-parity.md)."
     },
     "attr:section-cap-color.android": {
       "kind": "permanent",
-      "reason": "Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md)."
+      "reason": "Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poch\u00e9 cap coloring (recorded in docs/xr-spatial-parity.md)."
     },
     "bundle:three-live-webgpu.min.js.ios": {
       "kind": "permanent",
@@ -4382,14 +4336,6 @@
     "bundle:three-live-webgpu.min.js.android": {
       "kind": "permanent",
       "reason": "WebGPU browser render accelerator; native platforms use RealityKit (iOS) and Filament (Android)."
-    },
-    "bundle:xr-live-webgpu.min.js.ios": {
-      "kind": "permanent",
-      "reason": "WebGPU browser Gaussian splat accelerator; native platforms use RealityKit (iOS) and Filament (Android)."
-    },
-    "bundle:xr-live-webgpu.min.js.android": {
-      "kind": "permanent",
-      "reason": "WebGPU browser Gaussian splat accelerator; native platforms use RealityKit (iOS) and Filament (Android)."
     },
     "method:toDataURL.ios": {
       "kind": "permanent",
@@ -4678,6 +4624,46 @@
     "attr:shadow-map-size.android": {
       "kind": "permanent",
       "reason": "Web WebGL2/WebGPU directional shadow-map resolution knob; native Filament/RealityKit size their own cascaded shadow maps."
+    },
+    "bundle:three-live-xr.min.js.ios": {
+      "kind": "permanent",
+      "reason": "Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly."
+    },
+    "bundle:three-live-xr.min.js.android": {
+      "kind": "permanent",
+      "reason": "Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly."
+    },
+    "bundle:three-live-xr-sensors.min.js.ios": {
+      "kind": "permanent",
+      "reason": "Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly."
+    },
+    "bundle:three-live-xr-sensors.min.js.android": {
+      "kind": "permanent",
+      "reason": "Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly."
+    },
+    "bundle:three-live-spatial.min.js.ios": {
+      "kind": "permanent",
+      "reason": "Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly."
+    },
+    "bundle:three-live-spatial.min.js.android": {
+      "kind": "permanent",
+      "reason": "Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly."
+    },
+    "bundle:three-live-sim.min.js.ios": {
+      "kind": "permanent",
+      "reason": "Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly."
+    },
+    "bundle:three-live-sim.min.js.android": {
+      "kind": "permanent",
+      "reason": "Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly."
+    },
+    "bundle:three-live-splat-webgpu.min.js.ios": {
+      "kind": "permanent",
+      "reason": "Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly."
+    },
+    "bundle:three-live-splat-webgpu.min.js.android": {
+      "kind": "permanent",
+      "reason": "Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly."
     }
   }
 }

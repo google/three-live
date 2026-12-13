@@ -18,7 +18,9 @@
  * and custom element (ThreeLiveElement) without three-author.
  */
 
+import {getSharedRegistry} from './plugin';
 import {authorScriptRunner, THREE} from './three-author';
+import {sceneToGLB} from './three-convert';
 import {ThreeJsView} from './three-js-view';
 import {ThreeLiveElement} from './three-live-element';
 import {
@@ -43,8 +45,9 @@ ThreeLiveElement.registerRenderer('threejs', createThreeJsRenderer);
 ThreeLiveElement.registerRenderer('webgpu', createThreeJsRenderer);
 ThreeLiveElement.registerRenderer('webgl2', createThreeJsRenderer);
 
-// Automatically register AR provider and Three.js script runner for the default bundle
+// Automatically register AR provider, XR scene converter, and Three.js script runner for the default bundle
 ThreeLiveElement.registerAR({activateAR, createUSDZBlob});
+getSharedRegistry().xrSceneConverter = {createUSDZBlob, sceneToGLB};
 ThreeLiveElement.registerScriptRunner(authorScriptRunner);
 
 export {

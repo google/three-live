@@ -114,8 +114,8 @@ jobs:
               three-live/src/plugins/ai.ts|three-live/src/plugins/ai-select.ts|three-live/src/plugins/ai-image.ts|three-live/src/plugins/ai-voice.ts|three-live/src/plugins/ai-texture.ts)
                 JS=true; RUST=true
                 ;;
-              # Browser-only viewer, plugins, tests, examples, evals, and xr-live: JS suite only.
-              xr-live/*|examples/*|evals/*|Dockerfile|three-live.d.ts|three-live/tests/*|scripts/test-*-e2e.mjs)
+              # Browser-only viewer, plugins, tests, examples, and evals: JS suite only.
+              examples/*|evals/*|Dockerfile|three-live.d.ts|three-live/tests/*|three-live/src/xr.ts|three-live/src/xr-*.ts|three-live/src/xr/*|scripts/test-*-e2e.mjs)
                 JS=true
                 ;;
               three-live/src/three-live-element.ts|three-live/src/three-js-view.ts|three-live/src/hotspots.ts|three-live/src/webgl-context-pool.ts|three-live/src/three-live-sandbox.html|three-live/src/three-xr.ts|three-live/src/xr-depth-shader.ts)

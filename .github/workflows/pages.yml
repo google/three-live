@@ -21,8 +21,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: "pages"
@@ -55,7 +53,6 @@ jobs:
           cp -R examples/* _site/
           cp dist/*.js dist/*.min.js dist/three-live-sandbox.html _site/dist/
           cp three-live/dist/*.min.js _site/dist/
-          cp xr-live/dist/*.js xr-live/dist/*.min.js _site/dist/
           touch _site/.nojekyll
           ls -la _site _site/three _site/xr _site/dist
 
@@ -86,6 +83,9 @@ jobs:
     if: needs.build-site.outputs.pages_enabled == 'true'
     needs: build-site
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

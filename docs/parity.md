@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (230 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (228 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 230 | 0 | 0 |
-| iOS / visionOS | 179 | 0 | 51 |
-| Android | 179 | 0 | 51 |
+| Web | 228 | 0 | 0 |
+| iOS / visionOS | 173 | 0 | 55 |
+| Android | 173 | 0 | 55 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -92,10 +92,18 @@ None — all tracked features have full cross-platform parity.
 | `bundle:three-live-sandbox-engine.min.js.ios` | Web Worker build of the headless authoring engine; native platforms embed the same engine in the Boa compiler (three-live-compiler-bundle). |
 | `bundle:three-live-sandbox.min.js.android` | Web-only main-thread host bundle for third-party Three.js / React Three Fiber apps; native platforms compile untrusted scenes with the same authoring engine inside the in-process Boa sandbox (ThreeCompiler). |
 | `bundle:three-live-sandbox.min.js.ios` | Web-only main-thread host bundle for third-party Three.js / React Three Fiber apps; native platforms compile untrusted scenes with the same authoring engine inside the in-process Boa sandbox (ThreeCompiler). |
+| `bundle:three-live-sim.min.js.android` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
+| `bundle:three-live-sim.min.js.ios` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
+| `bundle:three-live-spatial.min.js.android` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
+| `bundle:three-live-spatial.min.js.ios` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
+| `bundle:three-live-splat-webgpu.min.js.android` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
+| `bundle:three-live-splat-webgpu.min.js.ios` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
 | `bundle:three-live-webgpu.min.js.android` | WebGPU browser render accelerator; native platforms use RealityKit (iOS) and Filament (Android). |
 | `bundle:three-live-webgpu.min.js.ios` | WebGPU browser render accelerator; native platforms use RealityKit (iOS) and Filament (Android). |
-| `bundle:xr-live-webgpu.min.js.android` | WebGPU browser Gaussian splat accelerator; native platforms use RealityKit (iOS) and Filament (Android). |
-| `bundle:xr-live-webgpu.min.js.ios` | WebGPU browser Gaussian splat accelerator; native platforms use RealityKit (iOS) and Filament (Android). |
+| `bundle:three-live-xr-sensors.min.js.android` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
+| `bundle:three-live-xr-sensors.min.js.ios` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
+| `bundle:three-live-xr.min.js.android` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
+| `bundle:three-live-xr.min.js.ios` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
 | `method:dismissPoster.android` | DOM poster overlay reveal helper; native apps manage placeholder views directly. |
 | `method:dismissPoster.ios` | DOM poster overlay reveal helper; native apps manage placeholder views directly. |
 | `method:getBoundingBoxCenter.android` | Web DOM helper returning model bounding-box center in meters for <model-viewer> parity. |

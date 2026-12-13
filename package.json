@@ -34,8 +34,7 @@
     "pbr"
   ],
   "workspaces": [
-    "three-live",
-    "xr-live"
+    "three-live"
   ],
   "main": "three-live/dist/three-live.cjs",
   "module": "three-live/dist/three-live.js",
@@ -45,9 +44,7 @@
   },
   "sideEffects": [
     "three-live/dist/*.js",
-    "three-live/dist/*.cjs",
-    "xr-live/dist/*.js",
-    "xr-live/dist/*.cjs"
+    "three-live/dist/*.cjs"
   ],
   "exports": {
     ".": {
@@ -82,40 +79,30 @@
       "import": "./three-live/dist/three-xr.js",
       "require": "./three-live/dist/three-xr.cjs"
     },
-    "./xr-live": {
-      "types": "./xr-live/dist/index.d.ts",
-      "import": "./xr-live/dist/xr-live.js",
-      "require": "./xr-live/dist/xr-live.cjs"
+    "./xr-engine": {
+      "types": "./three-live/dist/three-live-xr.d.ts",
+      "import": "./three-live/dist/three-live-xr.js",
+      "require": "./three-live/dist/three-live-xr.cjs"
     },
-    "./xr-live-viewer": {
-      "types": "./xr-live/dist/xr-live-viewer.d.ts",
-      "import": "./xr-live/dist/xr-live-viewer.js",
-      "require": "./xr-live/dist/xr-live-viewer.cjs"
+    "./xr-sensors": {
+      "types": "./three-live/dist/three-live-xr-sensors.d.ts",
+      "import": "./three-live/dist/three-live-xr-sensors.js",
+      "require": "./three-live/dist/three-live-xr-sensors.cjs"
     },
-    "./xr-live-sensors": {
-      "types": "./xr-live/dist/xr-live-sensors.d.ts",
-      "import": "./xr-live/dist/xr-live-sensors.js",
-      "require": "./xr-live/dist/xr-live-sensors.cjs"
+    "./spatial": {
+      "types": "./three-live/dist/three-live-spatial.d.ts",
+      "import": "./three-live/dist/three-live-spatial.js",
+      "require": "./three-live/dist/three-live-spatial.cjs"
     },
-    "./xr-live-spatial": {
-      "types": "./xr-live/dist/xr-live-spatial.d.ts",
-      "import": "./xr-live/dist/xr-live-spatial.js",
-      "require": "./xr-live/dist/xr-live-spatial.cjs"
+    "./sim": {
+      "types": "./three-live/dist/three-live-sim.d.ts",
+      "import": "./three-live/dist/three-live-sim.js",
+      "require": "./three-live/dist/three-live-sim.cjs"
     },
-    "./xr-live-sim": {
-      "types": "./xr-live/dist/xr-live-sim.d.ts",
-      "import": "./xr-live/dist/xr-live-sim.js",
-      "require": "./xr-live/dist/xr-live-sim.cjs"
-    },
-    "./xr-live-webgpu": {
-      "types": "./xr-live/dist/xr-live-webgpu.d.ts",
-      "import": "./xr-live/dist/xr-live-webgpu.js",
-      "require": "./xr-live/dist/xr-live-webgpu.cjs"
-    },
-    "./xr-live-full": {
-      "types": "./xr-live/dist/xr-live-full.d.ts",
-      "import": "./xr-live/dist/xr-live-full.js",
-      "require": "./xr-live/dist/xr-live-full.cjs"
+    "./splat-webgpu": {
+      "types": "./three-live/dist/three-live-splat-webgpu.d.ts",
+      "import": "./three-live/dist/three-live-splat-webgpu.js",
+      "require": "./three-live/dist/three-live-splat-webgpu.cjs"
     },
     "./viewer": {
       "types": "./three-live.d.ts",
