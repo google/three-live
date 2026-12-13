@@ -146,50 +146,25 @@ export type AmbientOcclusionMode = 'off' | 'gtao' | 'bake' | 'auto';
 /** Host `<three-live>` / `<xr-live>` `ambient-occlusion-quality` preset. */
 export type AmbientOcclusionQuality = 'low' | 'medium' | 'high';
 
-/** Screen-space GTAO chunk spliced into `ThreeView`'s render fragment shader. */
-export interface ScreenSpaceAOShaderChunk {
-  /** GLSL uniform declarations replacing `/*SSAO_U* /`. */
-  uniformsGLSL: string;
-  /** GLSL indirect occlusion modulation replacing `/*SSAO_A* /`. */
-  applyGLSL: string;
-  /** Uniform names to resolve on render programs. */
-  uniformNames: readonly string[];
-  /** Binds the blurred GTAO `R8` texture (Unit 11) and uniforms. */
-  bind(
-    gl: WebGL2RenderingContext,
-    u: Record<string, WebGLUniformLocation | null>,
-    viewer: unknown,
-    viewport: readonly [number, number, number, number],
-  ): void;
-}
-
-/** Optional WebGPU GTAO pass provider registered by `three-live-lighting`. */
-export interface WebGPUScreenSpaceAOProvider {
-  /**
-   * Returns `true` when the viewer requests WebGPU screen-space GTAO and the
-   * scene accelerator should execute a single-sample opaque depth prepass.
-   */
-  isEnabled(viewer: unknown): {
-    enabled: boolean;
-    halfRes: boolean;
-    intensity: number;
-  };
-  /**
-   * Executes WebGPU GTAO + 2-pass separable bilateral blur over `depthView`
-   * and returns the blurred `r8unorm` texture view (or `null` on fallback).
-   */
+/**
+ * Screen-space ambient occlusion pass installed by `three-live` /
+ * `three-live-full` (WebGL `GTAOPass`) or `three-live-webgpu` (`three/tsl`
+ * `ao()`). `ThreeJsView` calls it right after the scene draw; it multiplies
+ * the occlusion term into the frame when `ambient-occlusion` asks for it.
+ */
+export interface ScreenSpaceAOProvider {
+  /** Returns `true` when AO was applied this frame. */
   render(params: {
-    device: unknown;
-    encoder: unknown;
-    viewer: unknown;
-    depthView: unknown;
-    depthWidth: number;
-    depthHeight: number;
-    projMatrix: Float32Array;
-    viewport: readonly [number, number, number, number];
-    sceneRadius: number;
-  }): unknown | null;
-  /** Releases GPU attachments owned for `viewer`. */
+    // tslint:disable-next-line:no-any
+    viewer: any;
+    renderer: unknown;
+    scene: unknown;
+    camera: unknown;
+    /** Drawing-buffer size in device pixels. */
+    width: number;
+    height: number;
+  }): boolean;
+  /** Releases GPU resources owned for `viewer`. */
   dispose?(viewer: unknown): void;
 }
 
@@ -248,16 +223,13 @@ export interface SharedThreeLiveRegistry {
    * Multi-light shadow-map shader chunk installed by `shadow-maps.ts`.
    */
   shadowMapShader?: ShadowMapShaderChunk;
-  /**
-   * Screen-space GTAO shader chunk installed by `three-live-lighting`.
-   * `ThreeView` splices it into its render program only when present.
-   */
-  screenSpaceAOShader?: ScreenSpaceAOShaderChunk;
-  /**
-   * Optional WebGPU GTAO + bilateral blur provider installed by
-   * `three-live-lighting` and consumed by `three-live-webgpu`.
-   */
-  webgpuSsaoProvider?: WebGPUScreenSpaceAOProvider;
+  /** Screen-space AO pass (see {@link ScreenSpaceAOProvider}). */
+  screenSpaceAO?: ScreenSpaceAOProvider;
+  /** Backend-specific AO providers behind the `screenSpaceAO` dispatcher. */
+  screenSpaceAOProviders?: {
+    webgl?: ScreenSpaceAOProvider;
+    webgpu?: ScreenSpaceAOProvider;
+  };
   /**
    * Optional USDZ baked-AO helper installed by `ao-baker.ts` (`three-live-lighting`
    * and `three-live-compiler-bundle`) so `sceneToUSDZ` / `glbToUSDZ` can auto-bake

@@ -55,6 +55,7 @@ import {
 } from './tsl/ir';
 import {hydrateTslGraphToWebGPUMaterial} from './tsl/webgpu-nodes';
 import {activateViewerAR, createGLBUSDZBlob} from './viewer-ar';
+import {installWebGPUScreenSpaceAO} from './webgpu-gtao';
 import {createWebGPUNodeShaderProvider} from './webgpu-tsl-materials';
 
 export const createWebGPUThreeJsRenderer: WebRendererFactory = (
@@ -208,6 +209,7 @@ export function registerWebGPURenderer(): void {
     webgpuTslPluginRegistered = true;
     registerPlugin(webgpuTslViewerPlugin);
   }
+  installWebGPUScreenSpaceAO();
 
   // Always register as the `'webgpu'` backend on the shared registry so
   // `<three-live renderer="webgpu">` uses WebGPURenderer even when loaded after

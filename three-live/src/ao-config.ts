@@ -1,0 +1,120 @@
+/**
+ * @license
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * @fileoverview Shared `ambient-occlusion*` attribute parsing for the WebGL
+ * (`GTAOPass`) and WebGPU (`three/tsl` `ao()`) screen-space AO providers.
+ * Pure (no Three.js import) so both bundles and tests can share it.
+ */
+
+import type {AmbientOcclusionMode, AmbientOcclusionQuality} from './plugin';
+
+/** Host attributes owned by the screen-space AO plugins. */
+export const AMBIENT_OCCLUSION_ATTRIBUTES = [
+  'ambient-occlusion',
+  'ambient-occlusion-intensity',
+  'ambient-occlusion-radius',
+  'ambient-occlusion-quality',
+] as const;
+
+/** Resolved per-frame screen-space AO settings. */
+export interface ScreenSpaceAOConfig {
+  enabled: boolean;
+  mode: AmbientOcclusionMode;
+  /** Blend strength, `0..2` (1 = full GTAO). */
+  intensity: number;
+  /** World-space sampling radius in meters. */
+  radius: number;
+  /** Max view-space depth gap (m) for a sample to count as an occluder. */
+  thickness: number;
+  quality: AmbientOcclusionQuality;
+  /** Render the AO buffer at half resolution. */
+  halfRes: boolean;
+  /** GTAO horizon samples. */
+  samples: number;
+  /** Poisson denoise samples. */
+  denoiseSamples: number;
+}
+
+interface AttributeHost {
+  getAttribute?(name: string): string | null;
+}
+
+/** Parses `ambient-occlusion` (missing/unknown → `'off'`). */
+export function parseAmbientOcclusionMode(
+  raw: string | null | undefined,
+): AmbientOcclusionMode {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (v === 'gtao' || v === 'bake' || v === 'auto' || v === 'off') return v;
+  // Bare `ambient-occlusion` (empty value) means "on".
+  return raw != null && v === '' ? 'gtao' : 'off';
+}
+
+/** Default radius: `clamp(0.08 * sceneRadius, 0.05, 1.5)` meters. */
+export function autoAmbientOcclusionRadius(sceneRadius: number): number {
+  const r = Number.isFinite(sceneRadius) && sceneRadius > 0 ? sceneRadius : 1;
+  return Math.min(1.5, Math.max(0.05, 0.08 * r));
+}
+
+function prefersLowPower(): boolean {
+  try {
+    if (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) {
+      return true;
+    }
+  } catch {
+    // Non-browser environments.
+  }
+  return false;
+}
+
+/**
+ * Resolves the effective screen-space AO configuration for `host`.
+ *
+ * - `gtao` (or a bare attribute): real-time GTAO.
+ * - `auto`: GTAO on fine-pointer (desktop) devices, off on touch/mobile.
+ * - `bake` / `off` / missing: no runtime screen-space AO (`bake` targets
+ *   baked vertex AO for USDZ / native export and `THREE.AOBaker`).
+ */
+export function resolveScreenSpaceAOConfig(
+  host: AttributeHost | null | undefined,
+  sceneRadius: number,
+  opts: {lowPower?: boolean} = {},
+): ScreenSpaceAOConfig {
+  const get = (n: string) => host?.getAttribute?.(n) ?? null;
+  const mode = parseAmbientOcclusionMode(get('ambient-occlusion'));
+  const lowPower = opts.lowPower ?? prefersLowPower();
+  const enabled = mode === 'gtao' || (mode === 'auto' && !lowPower);
+
+  const intensityRaw = Number(get('ambient-occlusion-intensity'));
+  const intensity =
+    get('ambient-occlusion-intensity') != null && Number.isFinite(intensityRaw)
+      ? Math.max(0, Math.min(2, intensityRaw))
+      : 1;
+
+  const radiusAttr = get('ambient-occlusion-radius')?.trim().toLowerCase();
+  const radiusNum = Number(radiusAttr?.replace(/m$/, ''));
+  const radius =
+    radiusAttr && radiusAttr !== 'auto' && Number.isFinite(radiusNum) && radiusNum > 0
+      ? Math.max(0.05, Math.min(10, radiusNum))
+      : autoAmbientOcclusionRadius(sceneRadius);
+
+  // low: half-res, 8 samples; medium (default): full-res, 12; high: full-res, 16.
+  const q = get('ambient-occlusion-quality')?.trim().toLowerCase();
+  const quality: AmbientOcclusionQuality =
+    q === 'low' || q === 'high' ? q : 'medium';
+
+  return {
+    enabled,
+    mode,
+    intensity,
+    radius,
+    thickness: Math.max(0.05, radius),
+    quality,
+    halfRes: quality === 'low',
+    samples: quality === 'low' ? 8 : quality === 'medium' ? 12 : 16,
+    denoiseSamples: quality === 'low' ? 8 : quality === 'medium' ? 12 : 16,
+  };
+}
