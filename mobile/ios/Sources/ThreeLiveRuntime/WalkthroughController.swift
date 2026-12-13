@@ -138,6 +138,7 @@ public struct WalkthroughConfig: Sendable, Equatable {
   public var stepHeight: Double = 0.42
   public var capsuleRadius: Double = 0.30
   public var collisionMode: WalkthroughCollisionMode = .auto
+  public var autoCrouch: Bool = true
   public var autoOpenDoors: Bool = false
   public var doorOpenRadius: Double = 1.6
   public var interactRange: Double = 2.5
@@ -163,6 +164,7 @@ public final class WalkthroughController {
   private var moveUp: Double = 0
   private var sprintInput: Bool = false
   private var crouchToggle: Bool = false
+  private var autoCrouched: Bool = false
   private var velocityXZ = SIMD2<Double>(0, 0)
 
   // Glide animation state
@@ -255,6 +257,9 @@ public final class WalkthroughController {
     if pose.flying {
       pose.grounded = false
       pose.vy = 0
+      pose.crouching = false
+      crouchToggle = false
+      autoCrouched = false
     }
   }
 
@@ -266,19 +271,26 @@ public final class WalkthroughController {
       mode = .fly
       pose.grounded = false
       pose.vy = 0
+      pose.crouching = false
+      crouchToggle = false
+      autoCrouched = false
     } else if mode == .fly {
       mode = .walkthrough
     }
   }
 
   public func setCrouching(_ enabled: Bool) {
-    if !enabled && !hasStandingHeadroom() {
-      crouchToggle = true
-      pose.crouching = true
-      return
-    }
+    if pose.flying { return }
     crouchToggle = enabled
-    pose.crouching = enabled
+    if enabled {
+      pose.crouching = true
+    } else if hasStandingHeadroom() {
+      autoCrouched = false
+      pose.crouching = false
+    } else if config.autoCrouch {
+      autoCrouched = true
+      pose.crouching = true
+    }
   }
 
   @discardableResult
@@ -376,8 +388,13 @@ public final class WalkthroughController {
   }
 
   /// Starts a smooth tap-to-glide transition to `(x, y, z)` and activates the floor ring indicator.
+  /// Rejects unusable crawlspace targets (`< minAutoCrouchHeadroom`) when collision & auto-crouch are active.
   public func glideTo(x: Double, y: Double, z: Double, duration: Double = 0.6) {
     guard !xrActive else { return }
+    let minCrawl = min(0.85, config.crouchHeight + 0.12)
+    if config.collisionMode == .auto && config.autoCrouch && measureHeadroom(x: x, y: y, z: z) < minCrawl {
+      return
+    }
     glideStart = pose.position
     glideTarget = SIMD3<Double>(x, y, z)
     glideElapsed = 0
@@ -427,16 +444,38 @@ public final class WalkthroughController {
       supportingNodePrevPos = curPos
     }
 
-    // 2. Smooth eye-height interpolation for crouch / stand.
-    let wantCrouch = crouchToggle || keysDown.contains("control") || keysDown.contains("ctrl")
-    if !wantCrouch && pose.crouching && !hasStandingHeadroom() {
-      pose.crouching = true
-    } else {
-      pose.crouching = wantCrouch
+    // 2. Smooth eye-height interpolation for crouch / stand with auto-crouch headroom safety.
+    let standNeeded = config.eyeHeight + 0.12
+    var headroom = Double.infinity
+    if !pose.flying && config.collisionMode == .auto && (config.autoCrouch || pose.crouching) {
+      headroom = measureHeadroom(x: pose.position.x, y: pose.position.y, z: pose.position.z)
+      if config.autoCrouch && glideActive {
+        let destH = measureHeadroom(x: glideTarget.x, y: glideTarget.y, z: glideTarget.z)
+        if destH < headroom { headroom = destH }
+      }
     }
-    let targetEye = pose.crouching ? config.crouchHeight : config.eyeHeight
-    let eyeAlpha = 1.0 - exp(-12.0 * clampedDt)
-    pose.eyeHeight += (targetEye - pose.eyeHeight) * eyeAlpha
+    if !pose.flying {
+      let wantCrouch = crouchToggle || keysDown.contains("control") || keysDown.contains("ctrl")
+      if config.autoCrouch && headroom < standNeeded {
+        autoCrouched = true
+        pose.crouching = true
+      } else {
+        if autoCrouched && headroom >= standNeeded {
+          autoCrouched = false
+        }
+        if wantCrouch {
+          pose.crouching = true
+        } else if pose.crouching && headroom >= standNeeded {
+          pose.crouching = false
+        }
+      }
+      var targetEye = pose.crouching ? config.crouchHeight : config.eyeHeight
+      if config.autoCrouch && headroom < standNeeded {
+        targetEye = min(targetEye, max(0.45, headroom - 0.12))
+      }
+      let eyeAlpha = 1.0 - exp(-12.0 * clampedDt)
+      pose.eyeHeight += (targetEye - pose.eyeHeight) * eyeAlpha
+    }
 
     // 3. Tap-to-glide & bookmark transition interpolation.
     if glideActive {
@@ -507,13 +546,13 @@ public final class WalkthroughController {
       return
     }
 
-    // 5. Horizontal movement with wall collision, sliding, and stair step-up.
+    // 5. Horizontal movement with wall collision, auto-duck under low headers, sliding, and stair step-up.
     let dx = velocityXZ.x * clampedDt
     let dz = velocityXZ.y * clampedDt
     if abs(dx) > 1e-7 || abs(dz) > 1e-7 {
       let nextX = pose.position.x + dx
       let nextZ = pose.position.z + dz
-      if config.collisionMode == .none || !isBlockedHorizontally(x: nextX, y: pose.position.y, z: nextZ) {
+      if config.collisionMode == .none || canMoveHorizontally(x: nextX, y: pose.position.y, z: nextZ, curHeadroom: headroom) {
         pose.position.x = nextX
         pose.position.z = nextZ
       } else if let stepY = findStepUpFloorY(x: nextX, z: nextZ, currentY: pose.position.y) {
@@ -524,12 +563,12 @@ public final class WalkthroughController {
         pose.vy = 0
       } else {
         // Slide along X or Z independently.
-        if !isBlockedHorizontally(x: nextX, y: pose.position.y, z: pose.position.z) {
+        if canMoveHorizontally(x: nextX, y: pose.position.y, z: pose.position.z, curHeadroom: headroom) {
           pose.position.x = nextX
         } else {
           velocityXZ.x = 0
         }
-        if !isBlockedHorizontally(x: pose.position.x, y: pose.position.y, z: nextZ) {
+        if canMoveHorizontally(x: pose.position.x, y: pose.position.y, z: nextZ, curHeadroom: headroom) {
           pose.position.z = nextZ
         } else {
           velocityXZ.y = 0
@@ -579,10 +618,12 @@ public final class WalkthroughController {
     return (c.min, c.max)
   }
 
-  private func isBlockedHorizontally(x: Double, y: Double, z: Double) -> Bool {
+  private func isBlockedHorizontally(
+    x: Double, y: Double, z: Double, headY: Double? = nil
+  ) -> Bool {
     let r = config.capsuleRadius
     let footClear = y + config.stepHeight + 0.02
-    let headY = y + pose.eyeHeight + 0.12
+    let effHeadY = headY ?? (y + pose.eyeHeight + 0.12)
     for c in colliders {
       // Opened doors (rotated away) stop blocking.
       if c.isDoor, c.nodeIndex >= 0, let s = session, let tr = s.nodeTransform(at: c.nodeIndex),
@@ -591,8 +632,35 @@ public final class WalkthroughController {
         continue
       }
       let (bmin, bmax) = worldBounds(of: c)
-      if bmax.y <= footClear || bmin.y >= headY { continue }
+      if bmax.y <= footClear || bmin.y >= effHeadY { continue }
       if x + r > bmin.x && x - r < bmax.x && z + r > bmin.z && z - r < bmax.z {
+        return true
+      }
+    }
+    return false
+  }
+
+  private func canMoveHorizontally(
+    x: Double, y: Double, z: Double, curHeadroom: Double
+  ) -> Bool {
+    let standNeeded = config.eyeHeight + 0.12
+    let crouchHeadY = y + config.crouchHeight + 0.12
+    var effHeadY = y + pose.eyeHeight + 0.12
+    if config.autoCrouch && curHeadroom < standNeeded {
+      autoCrouched = true
+      pose.crouching = true
+      effHeadY = min(effHeadY, min(crouchHeadY, y + max(0.45, curHeadroom - 0.02)))
+    }
+    if !isBlockedHorizontally(x: x, y: y, z: z, headY: effHeadY) {
+      return true
+    }
+    if config.autoCrouch && effHeadY > crouchHeadY + 1e-4 {
+      let minCrawl = min(0.85, config.crouchHeight + 0.12)
+      let minDuckHeadroom = max(minCrawl, config.crouchHeight + 0.06)
+      let destH = measureHeadroom(x: x, y: y, z: z)
+      if destH >= minDuckHeadroom && !isBlockedHorizontally(x: x, y: y, z: z, headY: crouchHeadY) {
+        autoCrouched = true
+        pose.crouching = true
         return true
       }
     }
@@ -611,7 +679,8 @@ public final class WalkthroughController {
       }
     }
     guard let stepY = bestY else { return nil }
-    return isBlockedHorizontally(x: x, y: stepY, z: z) ? nil : stepY
+    let stepHeadroom = measureHeadroom(x: x, y: stepY, z: z)
+    return canMoveHorizontally(x: x, y: stepY, z: z, curHeadroom: stepHeadroom) ? stepY : nil
   }
 
   private func findSupportFloor(x: Double, z: Double, maxY: Double) -> (y: Double, nodeIndex: Int)? {
@@ -627,21 +696,34 @@ public final class WalkthroughController {
     return best
   }
 
-  private func hasStandingHeadroom() -> Bool {
-    guard config.collisionMode == .auto else { return true }
-    let r = config.capsuleRadius * 0.8
-    let lowY = pose.position.y + config.crouchHeight
-    let highY = pose.position.y + config.eyeHeight + 0.12
+  /// Measures vertical clearance above `(x, y, z)` (`Double.infinity` when unobstructed or collision is off).
+  public func measureHeadroom(x: Double, y: Double, z: Double) -> Double {
+    guard config.collisionMode == .auto else { return .infinity }
+    let r = config.capsuleRadius
+    let originY = y + min(0.15, config.eyeHeight * 0.25)
+    let stepTop = y + config.stepHeight + 0.02
+    var best = Double.infinity
     for c in colliders {
-      let (bmin, bmax) = worldBounds(of: c)
-      if bmax.y <= lowY || bmin.y >= highY { continue }
-      if pose.position.x + r > bmin.x && pose.position.x - r < bmax.x
-        && pose.position.z + r > bmin.z && pose.position.z - r < bmax.z
+      if c.isDoor, c.nodeIndex >= 0, let s = session, let tr = s.nodeTransform(at: c.nodeIndex),
+        abs(tr.rotation.imag.y) > 0.25
       {
-        return false
+        continue
+      }
+      let (bmin, bmax) = worldBounds(of: c)
+      // Skip floor/rugs below feet, climbable stair treads, and floor-grounded walls/columns.
+      if bmax.y <= originY { continue }
+      if c.walkable && bmax.y <= stepTop { continue }
+      if bmin.y < originY { continue }
+      if x + r > bmin.x && x - r < bmax.x && z + r > bmin.z && z - r < bmax.z {
+        let clearance = max(0.0, bmin.y - y)
+        if clearance < best { best = clearance }
       }
     }
-    return true
+    return best
+  }
+
+  private func hasStandingHeadroom() -> Bool {
+    measureHeadroom(x: pose.position.x, y: pose.position.y, z: pose.position.z) >= config.eyeHeight + 0.12
   }
 
   private func checkAutoOpenDoors() {

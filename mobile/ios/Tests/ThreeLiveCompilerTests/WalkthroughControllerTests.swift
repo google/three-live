@@ -113,12 +113,14 @@ final class WalkthroughControllerTests: XCTestCase {
     wt.setKeyDown("w", false)
     XCTAssertGreaterThan(wt.pose.position.z, -2.0 + wt.config.capsuleRadius - 0.05)
 
-    // Climb stairs along +X (yaw = -90 faces +X).
+    // Climb stairs along +X (yaw = -90 faces +X) — must stay standing (no false crouch on risers).
     wt.teleportTo(x: -8.3, y: 0, z: 0, yawDeg: -90)
     wt.setKeyDown("w", true)
     for _ in 0..<40 { wt.step(dt: 0.05) }
     wt.setKeyDown("w", false)
     XCTAssertGreaterThanOrEqual(wt.pose.position.y, 0.55, "Walker should climb 3x0.2m stairs")
+    XCTAssertFalse(wt.pose.crouching, "Climbing unobstructed stairs must not trigger auto-crouch")
+    XCTAssertGreaterThan(wt.pose.eyeHeight, 1.55, "Eye height should stay at standing height on stairs")
 
     // Jump & gravity land back on floor.
     wt.teleportTo(x: 0, y: 0, z: 0)
@@ -208,5 +210,118 @@ final class WalkthroughControllerTests: XCTestCase {
     wt.setKeyDown("w", true)
     wt.step(dt: 0.1)
     XCTAssertEqual(wt.pose.position, beforeXR)
+  }
+
+  func testAutoCrouchUnderLowCeilingTrapPreventionManualToggleAndSofaBlocking() {
+    let wt = WalkthroughController()
+    addFloor(wt)
+    // 1.50 m ceiling slab over z in [-4, -2], x in [-1, 1]
+    wt.addBoxCollider(
+      WalkthroughBoxCollider(
+        name: "AlcoveCeiling",
+        min: SIMD3<Double>(-1, 1.50, -4),
+        max: SIMD3<Double>(1, 1.70, -2),
+        walkable: false
+      )
+    )
+    // Extra-low 0.95 m eave over x in [2, 4], z in [-4, -2]
+    wt.addBoxCollider(
+      WalkthroughBoxCollider(
+        name: "LowEave",
+        min: SIMD3<Double>(2, 0.95, -4),
+        max: SIMD3<Double>(4, 1.15, -2),
+        walkable: false
+      )
+    )
+    // 0.40 m under-sofa gap over x in [-4, -2], z in [-4, -2]
+    wt.addBoxCollider(
+      WalkthroughBoxCollider(
+        name: "LowSofa",
+        min: SIMD3<Double>(-4, 0.40, -4),
+        max: SIMD3<Double>(-2, 0.90, -2),
+        walkable: false
+      )
+    )
+
+    XCTAssertEqual(wt.measureHeadroom(x: 0, y: 0, z: 0), .infinity)
+    XCTAssertEqual(wt.measureHeadroom(x: 0, y: 0, z: -3), 1.50, accuracy: 1e-6)
+    XCTAssertEqual(wt.measureHeadroom(x: -3, y: 0, z: -3), 0.40, accuracy: 1e-6)
+
+    // 1. Walk forward from outside (z=-1.4, yaw=0 -> -Z) into 1.50m alcove -> auto-crouches & enters
+    wt.teleportTo(x: 0, y: 0, z: -1.4, yawDeg: 0)
+    wt.setKeyDown("w", true)
+    for _ in 0..<22 { wt.step(dt: 0.05) }
+    wt.setKeyDown("w", false)
+    XCTAssertLessThan(wt.pose.position.z, -2.4)
+    XCTAssertGreaterThan(wt.pose.position.z, -3.8)
+    XCTAssertTrue(wt.pose.crouching)
+    XCTAssertLessThanOrEqual(wt.pose.eyeHeight, 1.12)
+
+    // 2a. Immediate walk-out from full standing eyeHeight right inside alcove (zero prior easing)
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0)
+    for _ in 0..<30 { wt.step(dt: 0.05) }
+    XCTAssertFalse(wt.pose.crouching)
+    wt.teleportTo(x: 0, y: 0, z: -3, yawDeg: 180)
+    wt.setKeyDown("w", true)
+    for _ in 0..<35 { wt.step(dt: 0.05) }
+    wt.setKeyDown("w", false)
+    XCTAssertGreaterThan(wt.pose.position.z, -1.0)
+
+    // 2b. Glide directly inside alcove from open floor, then walk back out -> never trapped, stands up
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0)
+    for _ in 0..<30 { wt.step(dt: 0.05) }
+    XCTAssertFalse(wt.pose.crouching)
+    wt.glideTo(x: 0, y: 0, z: -3, duration: 0.35)
+    for _ in 0..<12 { wt.step(dt: 0.05) }
+    XCTAssertEqual(wt.pose.position.z, -3.0, accuracy: 0.05)
+    XCTAssertTrue(wt.pose.crouching)
+    // Walk back out toward +Z (yaw = 180)
+    wt.teleportTo(x: 0, y: 0, z: -3, yawDeg: 180)
+    wt.setKeyDown("w", true)
+    for _ in 0..<40 { wt.step(dt: 0.05) }
+    wt.setKeyDown("w", false)
+    for _ in 0..<25 { wt.step(dt: 0.05) }
+    XCTAssertGreaterThan(wt.pose.position.z, -1.0)
+    XCTAssertFalse(wt.pose.crouching)
+    XCTAssertEqual(wt.pose.eyeHeight, wt.config.eyeHeight, accuracy: 0.03)
+
+    // 3. Manual setCrouching(true) stays crouched after exiting alcove
+    wt.teleportTo(x: 0, y: 0, z: -3, yawDeg: 180)
+    wt.setCrouching(true)
+    wt.setKeyDown("w", true)
+    for _ in 0..<40 { wt.step(dt: 0.05) }
+    wt.setKeyDown("w", false)
+    for _ in 0..<25 { wt.step(dt: 0.05) }
+    XCTAssertGreaterThan(wt.pose.position.z, -1.0)
+    XCTAssertTrue(wt.pose.crouching)
+    XCTAssertEqual(wt.pose.eyeHeight, wt.config.crouchHeight, accuracy: 0.03)
+    wt.setCrouching(false)
+    for _ in 0..<25 { wt.step(dt: 0.05) }
+
+    // 4. 0.40m gap under sofa stays blocked & glide rejected
+    wt.teleportTo(x: -3, y: 0, z: -1.4, yawDeg: 0)
+    wt.glideTo(x: -3, y: 0, z: -3, duration: 0.3)
+    XCTAssertFalse(wt.floorRing.active, "Glide under 0.40m sofa should be rejected")
+    wt.setKeyDown("w", true)
+    for _ in 0..<30 { wt.step(dt: 0.05) }
+    wt.setKeyDown("w", false)
+    XCTAssertGreaterThan(wt.pose.position.z, -2.0 + wt.config.capsuleRadius - 0.05)
+    XCTAssertFalse(wt.pose.crouching)
+
+    // 5. Extra-low 0.95m eave clamps eyeHeight <= 0.85m
+    wt.teleportTo(x: 3, y: 0, z: -3, yawDeg: 0)
+    for _ in 0..<30 { wt.step(dt: 0.05) }
+    XCTAssertTrue(wt.pose.crouching)
+    XCTAssertLessThanOrEqual(wt.pose.eyeHeight, 0.85)
+
+    // 6. autoCrouch = false blocks standing entry into 1.50m alcove
+    wt.teleportTo(x: 0, y: 0, z: -1.4, yawDeg: 0)
+    for _ in 0..<30 { wt.step(dt: 0.05) }
+    wt.config.autoCrouch = false
+    wt.setKeyDown("w", true)
+    for _ in 0..<25 { wt.step(dt: 0.05) }
+    wt.setKeyDown("w", false)
+    XCTAssertGreaterThan(wt.pose.position.z, -2.0 + wt.config.capsuleRadius - 0.05)
+    XCTAssertFalse(wt.pose.crouching)
   }
 }

@@ -4277,6 +4277,25 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/SemanticSceneDocumentTest.kt"
         }
       }
+    },
+    {
+      "id": "feature:walkthrough-auto-crouch",
+      "category": "runtime",
+      "name": "Walkthrough auto-crouch under low ceilings, low-header auto-duck, and crawlspace rejection (auto-crouch / measureHeadroom)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/walkthrough_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/WalkthroughControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/WalkthroughControllerTest.kt"
+        }
+      }
     }
   ],
   "exceptions": {
@@ -4378,11 +4397,11 @@
     },
     "attr:section-cap-color.ios": {
       "kind": "permanent",
-      "reason": "Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poch\u00e9 cap coloring (recorded in docs/xr-spatial-parity.md)."
+      "reason": "Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md)."
     },
     "attr:section-cap-color.android": {
       "kind": "permanent",
-      "reason": "Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poch\u00e9 cap coloring (recorded in docs/xr-spatial-parity.md)."
+      "reason": "Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md)."
     },
     "bundle:three-live-webgpu.min.js.ios": {
       "kind": "permanent",
