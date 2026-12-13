@@ -916,6 +916,34 @@ export function parseNavigable(raw: unknown): NavigableMode | null {
   return null;
 }
 
+/**
+ * Walkthrough interaction kind (`userData.xr.interact`). Kit door, window,
+ * drawer, and elevator rigs set this so `three-live-walkthrough` (and native
+ * hosts building walkthrough colliders) can classify the `onSelect` target.
+ */
+export type InteractKind = 'door' | 'window' | 'drawer' | 'elevator';
+
+/** Canonical `userData.xr.interact` values, in display order. */
+export const INTERACT_KINDS: readonly InteractKind[] = [
+  'door',
+  'window',
+  'drawer',
+  'elevator',
+];
+
+/**
+ * Parses an `interact` trait. Matches the walkthrough runtime, which
+ * lower-cases the value; returns `null` for anything else (the walkthrough
+ * still treats other truthy values as a generic interactive target).
+ */
+export function parseInteract(raw: unknown): InteractKind | null {
+  if (typeof raw !== 'string') return null;
+  const k = raw.trim().toLowerCase();
+  return (INTERACT_KINDS as readonly string[]).includes(k)
+    ? (k as InteractKind)
+    : null;
+}
+
 /** Normalized 3D vector text trait (`userData.xr.text`). */
 export interface TextTraitOptions {
   readonly text: string;
@@ -1336,6 +1364,8 @@ export interface NormalizedXRTraits {
    */
   mobility?: MobilityMode;
   navigable?: NavigableMode;
+  /** Walkthrough interaction kind for kit door/window/drawer/elevator rigs. */
+  interact?: InteractKind;
   text?: TextTraitOptions;
   bloom?: BloomTraitOptions;
   outline?: OutlineTraitOptions;
@@ -1689,6 +1719,8 @@ export function normalizeXRTraits(raw: unknown): NormalizedXRTraits | null {
           : undefined),
   );
   if (navigable) out.navigable = navigable;
+  const interact = parseInteract(r['interact']);
+  if (interact) out.interact = interact;
   const textTrait = parseTextTrait(
     r['text'] ?? r['label'] ?? r['title'] ?? r['caption'] ?? r['spatialLabel'],
   );
@@ -1911,6 +1943,7 @@ export function flattenXRTraitsForUsd(
   if (n.mobility) out['mobility'] = n.mobility;
   if (n.lighting) put('lighting', n.lighting);
   if (n.navigable) out['navigable'] = n.navigable;
+  if (n.interact) out['interact'] = n.interact;
   if (n.text) put('text', n.text);
   if (n.bloom) put('bloom', n.bloom);
   if (n.outline) put('outline', n.outline);
@@ -2076,6 +2109,7 @@ const CANONICAL_XR_KEYS: ReadonlySet<string> = new Set([
   'boundsIgnore',
   'collider',
   'navigable',
+  'interact',
   'text',
   'bloom',
   'outline',
@@ -2513,9 +2547,31 @@ export function validateXRTraits(
           : `Unknown key '${key}' in userData.xr on node '${nodeName}'.`,
         closest
           ? `Replace '${key}' with '${closest}'.`
-          : 'Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable.',
+          : 'Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, interact, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable.',
       );
     }
+  }
+
+  if (r['interact'] !== undefined && parseInteract(r['interact']) === null) {
+    const raw = r['interact'];
+    const shown =
+      typeof raw === 'string' ? `'${raw.slice(0, 64)}'` : JSON.stringify(raw);
+    let closest: string | null = null;
+    if (typeof raw === 'string') {
+      let best = 3;
+      for (const k of INTERACT_KINDS) {
+        const d = editDistance(raw.trim().toLowerCase(), k);
+        if (d < best) {
+          best = d;
+          closest = k;
+        }
+      }
+    }
+    pushDiag(
+      'TL201',
+      `Unknown interact kind ${shown} in userData.xr on node '${nodeName}'${closest ? `; did you mean '${closest}'?` : '.'} The walkthrough treats ${raw ? 'it as a generic interactive target' : 'a falsy value as non-interactive'}.`,
+      `Use interact: ${INTERACT_KINDS.map((k) => `'${k}'`).join(' | ')}.`,
+    );
   }
 
   if (Array.isArray(r['traits'])) {

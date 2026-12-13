@@ -181,6 +181,8 @@ export interface XRMeshTraits {
   collider?: boolean | 'box' | 'capsule' | 'only';
   /** Marks a mesh as walkable or blocked for parabolic teleportation (`spatial-locomotion`). */
   navigable?: boolean | 'walkable' | 'blocked';
+  /** Walkthrough rig kind (set by kit door/window/cabinet/elevator rigs). */
+  interact?: 'door' | 'window' | 'drawer' | 'elevator';
   /** Syncs node transform & ownership lease across `shared-room` peers (default `true` for grabbable nodes). */
   sync?: boolean;
   /** In-scene 3D vector text label (`THREE.TextGeometry` / `userData.xr.text`). */

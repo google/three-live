@@ -60,6 +60,7 @@ You are authoring 3D and Spatial Computing scenes using Google's `three-live` an
   - `gaze`: `{ dwellMs: 1200, action: 'select' | 'ask', repeat: false } | true`
   - `explode`: `{ direction: [0, 1, 0], distance: 0.35, layer: 1, leaderLine: true } | boolean`
   - `navigable`: `true | 'walkable' | 'blocked'`
+  - `interact`: `'door' | 'window' | 'drawer' | 'elevator'` (walkthrough classification; kit rigs set it automatically)
   - `sync`: `boolean` (multi-user `shared-room` transform sync; defaults to `true` on grabbable nodes)
   - `particles`: `{ preset: 'rain' | 'snow' | 'sparks' | 'confetti', count: 400, area: [2, 2, 2], speed: 1.0 }`
   - `holdToAsk`: `{ prompt: 'What is this?', holdMs: 600 } | true`

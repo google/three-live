@@ -838,6 +838,9 @@ public struct XRLiveNodeTraits: Codable, Sendable, Equatable {
   public var lod: XRLiveLod?
   /// `"walkable"` or `"blocked"` when authored via `navigable`.
   public var navigable: String?
+  /// Walkthrough interaction kind (`"door"`, `"window"`, `"drawer"`, or `"elevator"`) from
+  /// `userData.xr.interact` on kit rigs; hosts use it to build `WalkthroughBoxCollider`s.
+  public var interact: String?
   /// Explicit multi-user `shared-room` transform sync flag (`nil` inherits grabbable default).
   public var sync: Bool?
   /// `true` when `pointerEvents: "none"` (node is not pickable).
@@ -861,7 +864,8 @@ public struct XRLiveNodeTraits: Codable, Sendable, Equatable {
       && lighting == nil
       && anchorPersist == nil && bloom == nil
       && outline == nil
-      && ik == nil && lod == nil && navigable == nil && sync == nil && !pointerEventsNone
+      && ik == nil && lod == nil && navigable == nil && interact == nil && sync == nil
+      && !pointerEventsNone
   }
 }
 
@@ -1300,6 +1304,17 @@ public enum XRLiveTraitParser {
     return nil
   }
 
+  /// Canonical `userData.xr.interact` kinds (the web walkthrough's specific classifications).
+  public static let interactKinds: [String] = ["door", "window", "drawer", "elevator"]
+
+  /// Parses an `interact` trait: case-insensitive canonical kind, otherwise `nil` (the web
+  /// walkthrough still treats other truthy values as a generic interactive target).
+  public static func parseInteract(_ raw: Any?) -> String? {
+    guard let s = XRJSON.string(raw) else { return nil }
+    let k = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return interactKinds.contains(k) ? k : nil
+  }
+
   /// Parses a `bloom` trait (`true`, number strength, or `{strength, threshold, radius}`).
   public static func parseBloom(_ raw: Any?) -> XRLiveBloom? {
     if raw == nil || raw is NSNull { return nil }
@@ -1708,6 +1723,7 @@ public enum XRLiveTraitParser {
     out.ik = parseIK(r["ik"])
     out.lod = parseLod(r["lod"])
     out.navigable = parseNavigable(r["navigable"])
+    out.interact = parseInteract(r["interact"])
     out.sync = XRJSON.bool(r["sync"])
     out.pointerEventsNone = XRJSON.string(r["pointerEvents"]) == "none"
     if let sv = XRJSON.number(r["schemaVersion"]), sv >= 1 {
@@ -1735,7 +1751,8 @@ public enum XRLiveTraitParser {
     var r: [String: Any] = [:]
     for key in [
       "grab", "billboard", "anchor", "physics", "splatUrl", "spatialSlot", "navigable",
-      "boundsIgnore", "collider", "mobility", "sync", "pointerEvents", "schemaVersion",
+      "interact", "boundsIgnore", "collider", "mobility", "sync", "pointerEvents",
+      "schemaVersion",
     ] {
       if let v = d[key] { r[key] = v }
     }

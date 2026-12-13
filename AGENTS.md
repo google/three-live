@@ -98,6 +98,7 @@ Internal CI gzip ceilings are enforced in `scripts/build.js` (`reportSizes()`) a
       gaze: { dwellMs: 1200, action: 'select', repeat: false },
       explode: { direction: [0, 1, 0], distance: 0.35, layer: 2, leaderLine: true },
       navigable: 'walkable', // true | 'walkable' | 'blocked'
+      // interact: 'door' | 'window' | 'drawer' | 'elevator' (walkthrough rig kind; kit rigs set it)
       sync: true, // multi-user shared-room sync (default true on grabbable nodes)
       particles: { preset: 'sparks', count: 300, area: [2, 2, 2], speed: 1.0 },
       holdToAsk: { prompt: 'What is this component?', holdMs: 600 },
