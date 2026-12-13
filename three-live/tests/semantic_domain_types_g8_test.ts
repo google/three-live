@@ -16,13 +16,11 @@
  * @fileoverview Phase G8 cross-domain Semantic Scene Document tests:
  * - Industrial: pump, valve, pipeRun (live frame-endpoint routing on move), conveyor
  * - Science: moleculeDataset, representation (ball-and-stick <-> ribbon preserving atomIds), scalarField
- * - Electronics: pcbBoard, connector, wire (live frame-endpoint routing preserving net)
  * - Invariants: multi-doc isolation, atomic mid-batch rollback, undo/redo, cycle rejection, serialize/load
  */
 
 import {
   architectureKitPlugin,
-  electronicsKitPlugin,
   framesPlugin,
   industrialKitPlugin,
   interiorKitPlugin,
@@ -47,7 +45,6 @@ registerPlugin(architectureKitPlugin);
 registerPlugin(interiorKitPlugin);
 registerPlugin(industrialKitPlugin);
 registerPlugin(scienceKitPlugin);
-registerPlugin(electronicsKitPlugin);
 
 let passed = 0;
 let failed = 0;
@@ -89,7 +86,7 @@ async function main() {
 
   const doc = new SemanticDocumentStore('g8_all_types');
 
-  // 1. All 10 new domain semantic types registered
+  // 1. All 7 new domain semantic types registered
   const listRes = JSON.parse(executeSemanticDocumentCall(doc, JSON.stringify({op: 'listTypes'})));
   const expectedTypes = [
     'industrial.pump',
@@ -99,13 +96,10 @@ async function main() {
     'science.moleculeDataset',
     'science.representation',
     'science.scalarField',
-    'electronics.pcbBoard',
-    'electronics.connector',
-    'electronics.wire',
   ];
   assert(
     listRes.ok && expectedTypes.every((t) => listRes.result.includes(t)),
-    'all 10 Phase G8 domain semantic types are registered',
+    'all 7 Phase G8 domain semantic types are registered',
     `missing: ${expectedTypes.filter((t) => !listRes.result?.includes(t)).join(', ')}`,
   );
 
@@ -350,147 +344,49 @@ async function main() {
     'switching ribbon -> space-filling preserves atomIds in buildScene()',
   );
 
-  // 4. Electronics acceptance case: moving connector updates attached wire endpoint without breaking net
-  const elecDoc = new SemanticDocumentStore('g8_electronics');
-  const rElec1 = JSON.parse(
-    executeSemanticDocumentCall(
-      elecDoc,
-      JSON.stringify({
-        op: 'apply',
-        baseRevision: 0,
-        ops: [
-          {
-            op: 'addNode',
-            node: {
-              id: 'pcb_1',
-              type: 'electronics.pcbBoard',
-              props: {width: 0.1, depth: 0.08, thickness: 0.0016, cornerRadius: 0.002},
-              transform: {position: [0.05, 0.01, 0]},
-            },
-          },
-          {
-            op: 'addNode',
-            node: {
-              id: 'j1',
-              type: 'electronics.connector',
-              props: {kind: 'jst-xh', poles: 4, designator: 'J1', net: 'SPI_SCK'},
-              transform: {position: [-0.03, 0.002, 0]},
-              relationships: [{kind: 'containedBy', targetId: 'pcb_1'}],
-            },
-          },
-          {
-            op: 'addNode',
-            node: {
-              id: 'j2',
-              type: 'electronics.connector',
-              props: {kind: 'jst-xh', poles: 4, designator: 'J2', net: 'SPI_SCK'},
-              transform: {position: [0.03, 0.002, 0]},
-              relationships: [{kind: 'containedBy', targetId: 'pcb_1'}],
-            },
-          },
-          {
-            op: 'addNode',
-            node: {
-              id: 'wire_sck',
-              type: 'electronics.wire',
-              props: {archHeight: 0.012, radius: 0.0005, net: 'SPI_SCK'},
-              relationships: [
-                {kind: 'attachedTo', targetId: 'j1', childFrame: 'from', parentFrame: 'mate'},
-                {kind: 'attachedTo', targetId: 'j2', childFrame: 'to', parentFrame: 'mate'},
-              ],
-            },
-          },
-        ],
-      }),
-    ),
-  );
-  assert(rElec1.ok && rElec1.revision === 1, 'electronics pcb + connectors + wire add succeeds');
-
-  const elecScene1 = elecDoc.buildScene(THREE);
-  const wBefore = elecScene1.getObjectByName('wire_sck')?.userData;
-  const fromBefore = wBefore?.endpoints?.from as number[];
-  const toBefore = wBefore?.endpoints?.to as number[];
-  assert(
-    wBefore?.net === 'SPI_SCK' && Array.isArray(fromBefore) && Array.isArray(toBefore),
-    'wire_sck resolves connector mate frames and keeps net SPI_SCK',
-  );
-
-  // Move j2 by [+0.015, 0, +0.02]
-  executeSemanticDocumentCall(
-    elecDoc,
-    JSON.stringify({
-      op: 'apply',
-      baseRevision: 1,
-      ops: [{op: 'setTransform', id: 'j2', transform: {position: [0.045, 0.002, 0.02]}}],
-    }),
-  );
-  const elecScene2 = elecDoc.buildScene(THREE);
-  const wAfter = elecScene2.getObjectByName('wire_sck')?.userData;
-  assert(
-    wAfter?.net === 'SPI_SCK' &&
-      vec3Eq(wAfter?.endpoints?.from, fromBefore) &&
-      vec3Eq(wAfter?.endpoints?.to, [toBefore[0] + 0.015, toBefore[1], toBefore[2] + 0.02]),
-    'moving j2 shifts wire_sck to-endpoint by exact delta while preserving net SPI_SCK',
-    `before=${JSON.stringify(toBefore)} after=${JSON.stringify(wAfter?.endpoints?.to)}`,
-  );
-
-  const elecCompile = await compileScriptAndInspect(elecDoc.toScript());
-  assert(
-    elecCompile.badDiags.length === 0 && elecCompile.glb.byteLength > 1000,
-    'electronics toScript() compiles to valid GLB with zero TL210/TL211/errors',
-    JSON.stringify(elecCompile.badDiags),
-  );
-  const wireGlbNode = (elecCompile.parsed.gltf.nodes ?? []).find((n: {name?: string}) => n.name === 'wire_sck');
-  assert(
-    wireGlbNode?.extras?.net === 'SPI_SCK' &&
-      vec3Eq(wireGlbNode?.extras?.endpoints?.to ?? [], wAfter?.endpoints?.to),
-    'electronics toScript() GLB matches buildScene() wire endpoint and net',
-    JSON.stringify(wireGlbNode?.extras),
-  );
-
-  // 5. Mid-batch atomic rollback, undo/redo, cycle rejection, serialize/load, multi-doc isolation
-  const revBeforeFail = elecDoc.revision;
+  // 4. Mid-batch atomic rollback, undo/redo, cycle rejection, serialize/load, multi-doc isolation
+  const revBeforeFail = indDoc.revision;
   const badBatch = JSON.parse(
     executeSemanticDocumentCall(
-      elecDoc,
+      indDoc,
       JSON.stringify({
         op: 'apply',
         baseRevision: revBeforeFail,
         ops: [
-          {op: 'updateProps', id: 'wire_sck', props: {net: 'MUTATED_SHOULD_ROLLBACK'}},
-          {op: 'updateProps', id: 'j1', props: {poles: 999}}, // exceeds max 16
+          {op: 'updateProps', id: 'valve_1', props: {size: 'DN100'}},
+          {op: 'updateProps', id: 'pump_1', props: {motorPowerKw: 99999}}, // exceeds max
         ],
       }),
     ),
   );
   assert(
-    !badBatch.ok && badBatch.code === 'VALIDATION_ERROR' && elecDoc.revision === revBeforeFail,
+    !badBatch.ok && badBatch.code === 'VALIDATION_ERROR' && indDoc.revision === revBeforeFail,
     'mid-batch validation error rolls back entire transaction atomically',
   );
   assert(
-    elecDoc.get('wire_sck')?.props.net === 'SPI_SCK',
-    'rolled-back wire_sck retains original net SPI_SCK',
+    indDoc.get('valve_1')?.props.size === 'DN50',
+    'rolled-back valve_1 retains original size DN50',
   );
 
-  // Undo moves j2 back to [0.03, 0.002, 0]
-  const undoRes = JSON.parse(executeSemanticDocumentCall(elecDoc, JSON.stringify({op: 'undo'})));
+  // Undo moves skid_grp back to [0.5, 0, 0]
+  const undoRes = JSON.parse(executeSemanticDocumentCall(indDoc, JSON.stringify({op: 'undo'})));
   assert(
-    undoRes.ok && vec3Eq(elecDoc.get('j2')?.transform?.position ?? [], [0.03, 0.002, 0]),
-    'undo restores j2 transform cleanly',
+    undoRes.ok && vec3Eq(indDoc.get('skid_grp')?.transform?.position ?? [], [0.5, 0, 0]),
+    'undo restores skid_grp transform cleanly',
   );
-  const redoRes = JSON.parse(executeSemanticDocumentCall(elecDoc, JSON.stringify({op: 'redo'})));
+  const redoRes = JSON.parse(executeSemanticDocumentCall(indDoc, JSON.stringify({op: 'redo'})));
   assert(
-    redoRes.ok && vec3Eq(elecDoc.get('j2')?.transform?.position ?? [], [0.045, 0.002, 0.02]),
-    'redo reapplies j2 transform cleanly',
+    redoRes.ok && vec3Eq(indDoc.get('skid_grp')?.transform?.position ?? [], [1.5, 0, 0]),
+    'redo reapplies skid_grp transform cleanly',
   );
 
   // Cycle rejection
   const cycRes = JSON.parse(
     executeSemanticDocumentCall(
-      elecDoc,
+      indDoc,
       JSON.stringify({
         op: 'apply',
-        ops: [{op: 'setRelationships', id: 'pcb_1', relationships: [{kind: 'containedBy', targetId: 'j1'}]}],
+        ops: [{op: 'setRelationships', id: 'pump_1', relationships: [{kind: 'containedBy', targetId: 'pipe_1'}]}],
       }),
     ),
   );
@@ -514,11 +410,10 @@ async function main() {
     'multi-document isolation: mutating sciClone does not affect sciDoc',
   );
 
-  // 6. Audit regression tests:
+  // 5. Audit regression tests:
   //    (a) reverse associatedWith edge must not invert DAG order or cause TDZ ReferenceError
-  //    (b) containedBy + attachedTo wire/pipeRun preserves world endpoints without double-transform
-  //    (c) JS injection via documentId / material.roughness is sanitized / rejected
-  //    (d) science.scalarField colormap enum aligns with IsoSurfaceGeometry ('plddt' valid, 'grayscale' rejected)
+  //    (b) JS injection via documentId / material.roughness is sanitized / rejected
+  //    (c) science.scalarField colormap enum aligns with IsoSurfaceGeometry ('plddt' valid, 'grayscale' rejected)
   const regDoc = new SemanticDocumentStore('g8_reg\nconsole.log("INJECTED");\u2028');
   const regApply = JSON.parse(
     executeSemanticDocumentCall(
@@ -527,41 +422,35 @@ async function main() {
         op: 'apply',
         baseRevision: 0,
         ops: [
-          {op: 'addNode', node: {id: 'a_pcb', type: 'electronics.pcbBoard', props: {}, transform: {position: [1.0, 0.2, 0.0]}}},
           {
             op: 'addNode',
             node: {
-              id: 'a_j1',
-              type: 'electronics.connector',
-              props: {designator: 'J1', net: 'SDA'},
-              transform: {position: [-0.02, 0.002, 0]},
-              relationships: [
-                {kind: 'containedBy', targetId: 'a_pcb'},
-                {kind: 'associatedWith', targetId: 'z_wire'},
-              ],
+              id: 'a_pump',
+              type: 'industrial.pump',
+              props: {suctionSize: 'DN50', dischargeSize: 'DN50'},
+              transform: {position: [1.0, 0.2, 0.0]},
+              relationships: [{kind: 'associatedWith', targetId: 'z_pipe'}],
             },
           },
           {
             op: 'addNode',
             node: {
-              id: 'b_j2',
-              type: 'electronics.connector',
-              props: {designator: 'J2', net: 'SDA'},
-              transform: {position: [0.02, 0.002, 0]},
-              relationships: [{kind: 'containedBy', targetId: 'a_pcb'}],
+              id: 'b_valve',
+              type: 'industrial.valve',
+              props: {size: 'DN50'},
+              transform: {position: [2.5, 0.5, 0.0]},
             },
           },
           {
             op: 'addNode',
             node: {
-              id: 'z_wire',
-              type: 'electronics.wire',
-              props: {net: 'SDA'},
-              transform: {position: [5, 5, 5]}, // must not double-transform attached wire
+              id: 'z_pipe',
+              type: 'industrial.pipeRun',
+              props: {size: 'DN50'},
+              transform: {position: [5, 5, 5]},
               relationships: [
-                {kind: 'containedBy', targetId: 'a_pcb'},
-                {kind: 'attachedTo', targetId: 'a_j1', childFrame: 'from', parentFrame: 'mate'},
-                {kind: 'attachedTo', targetId: 'b_j2', childFrame: 'to', parentFrame: 'mate'},
+                {kind: 'attachedTo', targetId: 'a_pump', childFrame: 'start', parentFrame: 'discharge'},
+                {kind: 'attachedTo', targetId: 'b_valve', childFrame: 'end', parentFrame: 'portA'},
               ],
             },
           },
@@ -577,7 +466,7 @@ async function main() {
       }),
     ),
   );
-  assert(regApply.ok === true, 'regression doc with reverse associatedWith, containedBy+attachedTo wire, and plddt colormap succeeds');
+  assert(regApply.ok === true, 'regression doc with reverse associatedWith, attachedTo pipeRun, and plddt colormap succeeds');
 
   const regScript = regDoc.toScript();
   assert(
@@ -589,19 +478,8 @@ async function main() {
   const regCompile = await compileScriptAndInspect(regScript);
   assert(
     regCompile.badDiags.length === 0,
-    'reverse associatedWith + containedBy wire + plddt compiles without TDZ ReferenceError or TL211',
+    'reverse associatedWith + attachedTo pipeRun + plddt compiles without TDZ ReferenceError or TL211',
     JSON.stringify(regCompile.badDiags),
-  );
-  const regWireScene = regDoc.buildScene(THREE);
-  const regWireObj = regWireScene.getObjectByName('z_wire');
-  regWireScene.updateMatrixWorld(true);
-  const regWirePos = regWireObj.geometry.getAttribute('position');
-  // Wire geometry is built in a_pcb local space, so world X of its vertices must be around a_pcb.x = 1.0 (not 2.0 or 6.0!)
-  const v0 = new THREE.Vector3(regWirePos.getX(0), regWirePos.getY(0), regWirePos.getZ(0)).applyMatrix4(regWireObj.matrixWorld);
-  assert(
-    Math.abs(v0.x - 1.0) < 0.05 && Math.abs(v0.y - 0.2) < 0.05,
-    'containedBy + attachedTo wire vertices land at exact world connector frame without double-transform',
-    `v0=${JSON.stringify([v0.x, v0.y, v0.z])}`,
   );
 
   // Material injection & invalid colormap enum rejected

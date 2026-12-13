@@ -18,7 +18,6 @@ import {pathToFileURL} from 'node:url';
 import {resolveAssetsInGlb} from '../src/asset-resolver';
 import {parseGLB} from '../src/glb-utils';
 import {
-  electronicsKitPlugin,
   industrialKitPlugin,
   scienceKitPlugin,
 } from '../src/kits';
@@ -27,7 +26,6 @@ import {THREE} from '../src/three-author';
 import {getLastConversionDiagnostics, sceneToGLB} from '../src/three-convert';
 
 registerPlugin(industrialKitPlugin);
-registerPlugin(electronicsKitPlugin);
 registerPlugin(scienceKitPlugin);
 
 const REPO_ROOT = fs.existsSync(path.resolve(__dirname, '../../adapters'))
@@ -278,27 +276,35 @@ async function run(): Promise<void> {
     '--base-glb enrichment attaches asset.extras.pcb metadata',
   );
 
-  // Fixture E1 E2E resolution via AssetResolver using vendored prebuilt GLB
-  const e1Script = fs.readFileSync(path.join(FIXTURES_DIR, 'e1_pcb_enclosure.js'), 'utf8');
-  const e1BaseGlb = runSceneScript(e1Script);
+  // tscircuit PCB E2E resolution via AssetResolver using vendored prebuilt GLB
+  const pcbPlaceholderScript = `
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.01, 0.08), new THREE.MeshStandardMaterial());
+    base.name = 'EnclosureBase';
+    scene.add(base);
+    const board = new THREE.Group();
+    board.name = 'TscircuitBoard';
+    board.userData.asset = {id: 'tscircuit-mcu-board'};
+    scene.add(board);
+  `;
+  const e1BaseGlb = runSceneScript(pcbPlaceholderScript);
   const prebuiltPcbBytes = fs.readFileSync(path.join(ASSETS_DIR, 'tscircuit-mcu-board.glb'));
   const e1Resolved = await resolveAssetsInGlb(e1BaseGlb, (id) =>
     id === 'tscircuit-mcu-board' ? prebuiltPcbBytes : null,
   );
-  assert(e1Resolved.resolved.length === 1, 'E1 resolved 1 tscircuit PCB asset placeholder');
-  assert(e1Resolved.diagnostics.length === 0, 'E1 resolution emitted 0 diagnostics', JSON.stringify(e1Resolved.diagnostics));
+  assert(e1Resolved.resolved.length === 1, 'Resolved 1 tscircuit PCB asset placeholder');
+  assert(e1Resolved.diagnostics.length === 0, 'tscircuit resolution emitted 0 diagnostics', JSON.stringify(e1Resolved.diagnostics));
   const e1Nodes = (e1Resolved.model.gltf as {nodes?: Array<{name?: string; extras?: Record<string, unknown>}>}).nodes ?? [];
   assert(
     e1Nodes.some((n) => n.name === 'Comp_U1' && n.extras?.['designator'] === 'U1'),
-    'E1 resolved GLB contains spliced Comp_U1 component',
+    'Resolved GLB contains spliced Comp_U1 component',
   );
   assert(
     e1Nodes.some((n) => n.name === 'Pour_B.Cu_GND' && n.extras?.['layer'] === 'B.Cu'),
-    'E1 resolved GLB contains spliced B.Cu ground pour',
+    'Resolved GLB contains spliced B.Cu ground pour',
   );
   assert(
-    e1Nodes.some((n) => n.name === 'E1_EnclosureBase'),
-    'E1 resolved GLB preserves kit enclosure base',
+    e1Nodes.some((n) => n.name === 'EnclosureBase'),
+    'Resolved GLB preserves host enclosure base',
   );
 
   // -------------------------------------------------------------------------
@@ -446,10 +452,9 @@ HETATM 6 O O HOH A 201 9.0 9.0 9.0
     path.join(distDir, 'three-live.min.js'),
     path.join(distDir, 'three-live-sandbox-engine.min.js'),
     path.join(distDir, 'three-live-kit-industrial.min.js'),
-    path.join(distDir, 'three-live-kit-electronics.min.js'),
     path.join(distDir, 'three-live-kit-science.min.js'),
   ].filter((p) => fs.existsSync(p));
-  assert(bundleCandidates.length === 5, 'Found all 5 built dist bundles to verify isolation', `found ${bundleCandidates.length}`);
+  assert(bundleCandidates.length === 4, 'Found all 4 built dist bundles to verify isolation', `found ${bundleCandidates.length}`);
   for (const bp of bundleCandidates) {
     const content = fs.readFileSync(bp, 'utf8');
     const leaked = forbiddenMarkers.filter((m) => content.includes(m));

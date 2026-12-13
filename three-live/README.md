@@ -56,7 +56,7 @@ viewer-only build with `capabilities="viewer"`:
 | `three-live/sandbox-engine.min.js` | `dist/three-live-sandbox-engine.min.js` | Headless authoring engine loaded inside the sandbox Worker via `engineSrc` |
 | `three-live/studio` | `dist/three-live-studio.min.js` | Add-on: `KHR_interactivity` VM, `lod` (`THREE.LOD` / `MSFT_lod`), 3D hotspots, solid section caps |
 | `three-live/cad` | `dist/three-live-cad.min.js` | Add-on: 2D `Path`/`Shape`, `ExtrudeGeometry`, `SweepGeometry`, `HelixGeometry`, `LoftGeometry`, `PatternInstancer`, 3D `CSG` Booleans, stroke-font `TextGeometry` |
-| `three-live/kits/<domain>` | `dist/three-live-kit-<domain>.min.js` | A la carte domain kits (`mechanical`, `architecture`, `industrial`, `science`, `electronics`, `interior`) usable in `<three-live>` or vanilla Three.js; or all six via `three-live/kits` (`dist/three-live-kits.min.js`) |
+| `three-live/kits/<domain>` | `dist/three-live-kit-<domain>.min.js` | A la carte domain kits (`mechanical`, `architecture`, `industrial`, `science`, `interior`) usable in `<three-live>` or vanilla Three.js; or all five via `three-live/kits` (`dist/three-live-kits.min.js`) |
 | `three-live/procedural` | `dist/three-live-procedural.min.js` | Add-on: `Box3`/`Sphere`, `CanvasTexture`, `Noise`, `ProceduralTexture`, `Sprite`, 2D curves, scene helpers |
 | `three-live/animation` | `dist/three-live-animation.min.js` | Add-on: two-bone/FABRIK `IKSolver` (skinning, morph targets, and keyframe cross-fading are native in `ThreeJsView`) |
 | `three-live/ai` | `dist/three-live-ai.min.js` | Add-on: bring-your-own-LLM scene editing (`editScene()`, `compileFromImage()`, `undoEdit()`), Tap & Speak / Talk-to-Select, and AI PBR texture packs |

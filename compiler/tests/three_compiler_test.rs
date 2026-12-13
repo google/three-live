@@ -5598,14 +5598,6 @@ fn test_all_domain_kits_transcode_to_glb_usdz_and_render() {
         mol.position.set(0.0, 0.5, 0.4);
         scene.add(mol);
 
-        const pcb = new THREE.Mesh(
-            new THREE.Electronics.PcbBoardGeometry({ width: 0.06, length: 0.04, scale: 5 }),
-            fr4
-        );
-        pcb.name = "ControlPcb";
-        pcb.position.set(1.0, 0.05, 0.4);
-        scene.add(pcb);
-
         scene.add(new THREE.AmbientLight(0xffffff, 0.75));
         const key = new THREE.DirectionalLight(0xffffff, 1.8);
         key.position.set(2.0, 3.5, 2.5);
@@ -5634,18 +5626,18 @@ fn test_all_domain_kits_transcode_to_glb_usdz_and_render() {
     let glb = three_live_compiler::transcode_three_to_glb(cross_domain_script)
         .expect("Cross-domain kit scene should transcode to GLB");
     let gltf = parse_gltf_json(&glb);
-    assert_eq!(gltf["meshes"].as_array().unwrap().len(), 5);
+    assert_eq!(gltf["meshes"].as_array().unwrap().len(), 4);
 
     let usdz = three_live_compiler::transcode_three_to_usdz(cross_domain_script)
         .expect("Cross-domain kit scene should transcode to USDZ");
     let usda = String::from_utf8_lossy(&usdz);
-    for expected_name in ["ArchWall", "DoricColumn", "ProcessPipe", "WaterMolecule", "ControlPcb"] {
+    for expected_name in ["ArchWall", "DoricColumn", "ProcessPipe", "WaterMolecule"] {
         assert!(usda.contains(expected_name), "USDZ missing domain kit node {}", expected_name);
     }
 
     let mut engine = three_live_compiler::ThreeEngine::new().unwrap();
     let sg = engine.execute(cross_domain_script).expect("Cross-domain kit scene graph executes");
-    assert_eq!(sg.meshes.len(), 5);
+    assert_eq!(sg.meshes.len(), 4);
     let (w, h, rgba) = three_live_compiler::render_scene_rgba(
         &sg,
         &three_live_compiler::RenderOptions {
@@ -5690,14 +5682,6 @@ fn test_all_domain_kits_transcode_to_glb_usdz_and_render() {
         barnDoor.position.set(1.0, 0.0, -0.4);
         scene.add(barnDoor);
 
-        const cap = new THREE.Mesh(
-            new THREE.Electronics.DiscreteComponentGeometry({ kind: "electrolytic-cap", scale: 12 }),
-            copper
-        );
-        cap.name = "ElectrolyticCap";
-        cap.position.set(0.0, 0.05, 0.4);
-        scene.add(cap);
-
         scene.add(new THREE.AmbientLight(0xffffff, 0.75));
         const key = new THREE.DirectionalLight(0xffffff, 1.8);
         key.position.set(2.0, 3.5, 2.5);
@@ -5726,7 +5710,7 @@ fn test_all_domain_kits_transcode_to_glb_usdz_and_render() {
     let usdz2a = three_live_compiler::transcode_three_to_usdz(expanded_kits_a)
         .expect("Expanded domain kit scene A should transcode to USDZ");
     let usda2a = String::from_utf8_lossy(&usdz2a);
-    for expected_name in ["MiterBevelGear", "BarnSliderDoor", "ElectrolyticCap"] {
+    for expected_name in ["MiterBevelGear", "BarnSliderDoor"] {
         assert!(
             usda2a.contains(expected_name),
             "USDZ missing expanded domain kit node {}",
@@ -7302,7 +7286,7 @@ fn test_n2_domain_fixtures_compile_and_render() {
 fn test_n11_domain_fixtures_compile_and_render() {
     // Rust/CLI parity for the Phase N11 fixtures (Web: domain_fixtures_n11_test.ts,
     // iOS: DomainFixturesN11ParityTests.swift, Android: DomainFixturesN11ParityTest.kt).
-    let fixtures: [(&str, &str, three_live_compiler::RenderViewMode, &[&str]); 8] = [
+    let fixtures: [(&str, &str, three_live_compiler::RenderViewMode, &[&str]); 6] = [
         (
             "M2",
             include_str!("../../evals/fixtures/m2_crank_slider.js"),
@@ -7344,18 +7328,6 @@ fn test_n11_domain_fixtures_compile_and_render() {
             include_str!("../../evals/fixtures/s2_scalar_vector_field.js"),
             three_live_compiler::RenderViewMode::Front,
             &["S2_ScalarIsosurface", "S2_Streamlines", "S2_ColormapLegend"],
-        ),
-        (
-            "E1",
-            include_str!("../../evals/fixtures/e1_pcb_enclosure.js"),
-            three_live_compiler::RenderViewMode::Top,
-            &["E1_EnclosureLid", "E1_Header_J1", "tscircuit-mcu-board", "B.Cu"],
-        ),
-        (
-            "E2",
-            include_str!("../../evals/fixtures/e2_breadboard_circuit.js"),
-            three_live_compiler::RenderViewMode::Top,
-            &["E2_TimerIC_U1", "E2_LED_D1", "E2_Jumper_RESET", "NE555", "\"animations\""],
         ),
         (
             "N2",
@@ -7443,14 +7415,7 @@ fn test_n3_frames_attach_and_snap_socket() {
         valve.name = 'N3_Valve';
         scene.add(pipe);
         THREE.Frames.attach(valve, 'inlet', pipe, 'outlet');
-
-        const pcb = new THREE.Mesh(new THREE.Electronics.PcbBoardGeometry({}), mat);
-        pcb.name = 'N3_Pcb';
-        const hdr = new THREE.Mesh(new THREE.Electronics.PinHeaderGeometry({ cols: 4 }), mat);
-        hdr.name = 'N3_Header';
-        scene.add(pcb);
-        THREE.Frames.attach(hdr, 'mount', pcb, 'top', { rollDeg: 90 });
-        THREE.Frames.materializeSnapSocket(pcb, 'bottom', { name: 'N3_PcbSocket' });
+        THREE.Frames.materializeSnapSocket(pipe, 'inlet', { name: 'N3_PipeSocket' });
     "#;
 
     let glb = transcode_three_to_glb(script).expect("N3 frames scene should compile to GLB");
@@ -7459,9 +7424,7 @@ fn test_n3_frames_attach_and_snap_socket() {
     let json_str = std::str::from_utf8(&glb[20..20 + json_len]).expect("valid glTF JSON");
     assert!(json_str.contains("N3_Pipe"));
     assert!(json_str.contains("N3_Valve"));
-    assert!(json_str.contains("N3_Pcb"));
-    assert!(json_str.contains("N3_Header"));
-    assert!(json_str.contains("N3_PcbSocket"));
+    assert!(json_str.contains("N3_PipeSocket"));
     assert!(json_str.contains("snapSocket"));
 }
 
@@ -8505,33 +8468,6 @@ fn test_g5_motion_helpers_and_breadboard_primitives() {
         slider.name = 'G5_Slider';
         scene.add(crank, rod, slider);
 
-        const bbGeom = new THREE.Electronics.BreadboardGeometry({ columns: 30, rowsPerSide: 5, powerRails: true });
-        const bb = new THREE.Mesh(bbGeom, mat);
-        bb.name = 'G5_Breadboard';
-        bb.position.set(0, 0, 0.25);
-        scene.add(bb);
-
-        const a = bbGeom.hole(14, -4);
-        const b = bbGeom.hole(18, -4);
-        const res = new THREE.Mesh(
-            new THREE.Electronics.DiscreteComponentGeometry({ kind: 'axial-resistor', leadPitch: Math.hypot(b[0] - a[0], b[2] - a[2]), bands: 4 }),
-            mat
-        );
-        res.name = 'G5_AxialResistor';
-        res.position.set((a[0] + b[0]) * 0.5, bbGeom.userData.topY, (a[2] + b[2]) * 0.5 + 0.25);
-        scene.add(res);
-
-        const wire = new THREE.Mesh(
-            new THREE.Electronics.WireHarnessGeometry({
-                from: [a[0], a[1], a[2] + 0.25],
-                to: [b[0], b[1], b[2] + 0.25],
-                archHeight: 0.009,
-            }),
-            mat
-        );
-        wire.name = 'G5_JumperWire';
-        scene.add(wire);
-
         scene.userData.animate = THREE.Mechanical.motion.compose(
             THREE.Mechanical.motion.gearTrain([{ node: g1 }, { node: g2, mesh: m12 }], { omega: Math.PI }),
             THREE.Mechanical.motion.crankSlider({ crank, rod, slider, crankRadius: 0.06, rodLength: 0.18, axisY: 0.12, omega: Math.PI })
@@ -8556,16 +8492,7 @@ fn test_g5_motion_helpers_and_breadboard_primitives() {
         "G5 GLB must bake composed Mechanical.motion animation"
     );
     let nodes = gltf["nodes"].as_array().expect("nodes array");
-    for expected in [
-        "G5_Gear1",
-        "G5_Gear2",
-        "G5_Crank",
-        "G5_Rod",
-        "G5_Slider",
-        "G5_Breadboard",
-        "G5_AxialResistor",
-        "G5_JumperWire",
-    ] {
+    for expected in ["G5_Gear1", "G5_Gear2", "G5_Crank", "G5_Rod", "G5_Slider"] {
         assert!(
             nodes.iter().any(|n| n["name"].as_str() == Some(expected)),
             "G5 GLB missing expected node {}",
@@ -8742,10 +8669,17 @@ fn test_g7_host_adapters_asset_dir_e2e() {
         .expect("resolved I2 GLB round-trips cleanly");
     assert!(i2_parsed.meshes.len() >= 10);
 
-    // 2. Fixture E1 + host-adapted tscircuit GLB (`tscircuit-mcu-board.glb`) via lossless GLB splicing
-    let e1_script =
-        std::fs::read_to_string(fixtures_dir.join("e1_pcb_enclosure.js")).expect("read E1 fixture");
-    let e1_base_glb = transcode_three_to_glb(&e1_script).expect("compile E1 GLB");
+    // 2. Host-adapted tscircuit GLB (`tscircuit-mcu-board.glb`) via lossless GLB splicing
+    let e1_script = r#"
+        const base = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.01, 0.08), new THREE.MeshStandardMaterial());
+        base.name = 'EnclosureBase';
+        scene.add(base);
+        const board = new THREE.Group();
+        board.name = 'TscircuitBoard';
+        board.userData.asset = { id: 'tscircuit-mcu-board' };
+        scene.add(board);
+    "#;
+    let e1_base_glb = transcode_three_to_glb(e1_script).expect("compile tscircuit placeholder GLB");
     let (e1_resolved_glb, e1_report) =
         resolve_assets_in_glb_from_dir(&e1_base_glb, &assets_dir, &AssetResolverLimits::default())
             .expect("resolve E1 tscircuit asset in GLB");
@@ -8822,9 +8756,6 @@ fn test_g8_domain_semantic_types_compile_and_edit() {
         "science.moleculeDataset",
         "science.representation",
         "science.scalarField",
-        "electronics.pcbBoard",
-        "electronics.connector",
-        "electronics.wire",
     ] {
         assert!(
             types.iter().any(|v| v.as_str() == Some(expected)),
@@ -8994,81 +8925,15 @@ fn test_g8_domain_semantic_types_compile_and_edit() {
     assert_eq!(rib_rep["extras"]["datasetId"].as_str(), Some("heme_ds"));
     assert_eq!(rib_rep["extras"]["atomIds"], expected_ids);
 
-    // 4. Electronics: moving connector updates wire endpoint without breaking net + atomic rollback
-    let mut elec = SemanticDocumentStore::new("rust_g8_elec");
-    let re1: serde_json::Value = serde_json::from_str(&elec.call(
-        r#"{
-            "op": "apply",
-            "baseRevision": 0,
-            "ops": [
-                {"op": "addNode", "node": {"id": "pcb_1", "type": "electronics.pcbBoard", "props": {"width": 0.1, "depth": 0.08}, "transform": {"position": [0.05, 0.01, 0]}}},
-                {"op": "addNode", "node": {"id": "j1", "type": "electronics.connector", "props": {"kind": "jst-xh", "poles": 4, "designator": "J1", "net": "SPI_SCK"}, "transform": {"position": [-0.03, 0.002, 0]}, "relationships": [{"kind": "containedBy", "targetId": "pcb_1"}]}},
-                {"op": "addNode", "node": {"id": "j2", "type": "electronics.connector", "props": {"kind": "jst-xh", "poles": 4, "designator": "J2", "net": "SPI_SCK"}, "transform": {"position": [0.03, 0.002, 0]}, "relationships": [{"kind": "containedBy", "targetId": "pcb_1"}]}},
-                {"op": "addNode", "node": {
-                    "id": "wire_sck",
-                    "type": "electronics.wire",
-                    "props": {"archHeight": 0.012, "net": "SPI_SCK"},
-                    "relationships": [
-                        {"kind": "attachedTo", "targetId": "j1", "childFrame": "from", "parentFrame": "mate"},
-                        {"kind": "attachedTo", "targetId": "j2", "childFrame": "to", "parentFrame": "mate"}
-                    ]
-                }}
-            ]
-        }"#,
-    ))
-    .unwrap();
-    assert_eq!(re1["ok"], true);
-    let e_glb1 = transcode_three_to_glb(&elec.to_script().unwrap()).expect("compile elec before");
-    let e_gltf1 = parse_gltf_json(&e_glb1);
-    let w1 = e_gltf1["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["name"].as_str() == Some("wire_sck"))
-        .expect("wire_sck before");
-    let to_before: Vec<f64> = w1["extras"]["endpoints"]["to"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_f64().unwrap())
-        .collect();
-
-    // Atomic rollback on mid-batch validation error
-    let fail: serde_json::Value = serde_json::from_str(&elec.call(
-        r#"{"op":"apply","baseRevision":1,"ops":[{"op":"updateProps","id":"wire_sck","props":{"net":"BROKEN"}},{"op":"updateProps","id":"j1","props":{"poles":999}}]}"#,
+    // 4. Atomic rollback on mid-batch validation error
+    let fail: serde_json::Value = serde_json::from_str(&ind.call(
+        r#"{"op":"apply","baseRevision":2,"ops":[{"op":"updateProps","id":"valve_1","props":{"size":"DN100"}},{"op":"updateProps","id":"pump_1","props":{"motorPowerKw":99999}}]}"#,
     ))
     .unwrap();
     assert_eq!(fail["ok"], false);
     assert_eq!(fail["code"].as_str(), Some("VALIDATION_ERROR"));
 
-    let re2: serde_json::Value = serde_json::from_str(&elec.call(
-        r#"{"op":"apply","baseRevision":1,"ops":[{"op":"setTransform","id":"j2","transform":{"position":[0.045,0.002,0.02]}}]}"#,
-    ))
-    .unwrap();
-    assert_eq!(re2["ok"], true);
-    let elec_script2 = elec.to_script().unwrap();
-    let sg_e = three_live_compiler::validate_three_script(&elec_script2).expect("validate elec");
-    assert!(sg_e.diagnostics.iter().all(|d| d.code != "TL210" && d.code != "TL211"));
-    let e_glb2 = transcode_three_to_glb(&elec_script2).expect("compile elec after");
-    let e_gltf2 = parse_gltf_json(&e_glb2);
-    let w2 = e_gltf2["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|n| n["name"].as_str() == Some("wire_sck"))
-        .expect("wire_sck after");
-    assert_eq!(w2["extras"]["net"].as_str(), Some("SPI_SCK"));
-    let to_after: Vec<f64> = w2["extras"]["endpoints"]["to"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_f64().unwrap())
-        .collect();
-    assert!((to_after[0] - (to_before[0] + 0.015)).abs() < 1e-4);
-    assert!((to_after[1] - to_before[1]).abs() < 1e-4);
-    assert!((to_after[2] - (to_before[2] + 0.02)).abs() < 1e-4);
-
-    // 5. Audit hardening: reverse associatedWith does not invert DAG, containedBy+attachedTo wire
+    // 5. Audit hardening: reverse associatedWith does not invert DAG, attachedTo pipeRun
     //    stays in world alignment, documentId comment is sanitized, enum/material injection rejected.
     let mut hard = SemanticDocumentStore::new("rust_g8\nevil()\u{2028}");
     let rh: serde_json::Value = serde_json::from_str(&hard.call(
@@ -9076,10 +8941,9 @@ fn test_g8_domain_semantic_types_compile_and_edit() {
             "op": "apply",
             "baseRevision": 0,
             "ops": [
-                {"op": "addNode", "node": {"id": "a_pcb", "type": "electronics.pcbBoard", "props": {}, "transform": {"position": [1.0, 0.2, 0.0]}}},
-                {"op": "addNode", "node": {"id": "a_j1", "type": "electronics.connector", "props": {"net": "SDA"}, "transform": {"position": [-0.02, 0.002, 0]}, "relationships": [{"kind": "containedBy", "targetId": "a_pcb"}, {"kind": "associatedWith", "targetId": "z_wire"}]}},
-                {"op": "addNode", "node": {"id": "b_j2", "type": "electronics.connector", "props": {"net": "SDA"}, "transform": {"position": [0.02, 0.002, 0]}, "relationships": [{"kind": "containedBy", "targetId": "a_pcb"}]}},
-                {"op": "addNode", "node": {"id": "z_wire", "type": "electronics.wire", "props": {"net": "SDA"}, "transform": {"position": [5, 5, 5]}, "relationships": [{"kind": "containedBy", "targetId": "a_pcb"}, {"kind": "attachedTo", "targetId": "a_j1", "childFrame": "from", "parentFrame": "mate"}, {"kind": "attachedTo", "targetId": "b_j2", "childFrame": "to", "parentFrame": "mate"}]}},
+                {"op": "addNode", "node": {"id": "a_pump", "type": "industrial.pump", "props": {"suctionSize": "DN50", "dischargeSize": "DN50"}, "transform": {"position": [1.0, 0.2, 0.0]}, "relationships": [{"kind": "associatedWith", "targetId": "z_pipe"}]}},
+                {"op": "addNode", "node": {"id": "b_valve", "type": "industrial.valve", "props": {"size": "DN50"}, "transform": {"position": [2.5, 0.5, 0.0]}}},
+                {"op": "addNode", "node": {"id": "z_pipe", "type": "industrial.pipeRun", "props": {"size": "DN50"}, "transform": {"position": [5, 5, 5]}, "relationships": [{"kind": "attachedTo", "targetId": "a_pump", "childFrame": "start", "parentFrame": "discharge"}, {"kind": "attachedTo", "targetId": "b_valve", "childFrame": "end", "parentFrame": "portA"}]}},
                 {"op": "addNode", "node": {"id": "sf_1", "type": "science.scalarField", "props": {"colormap": "plddt", "resolution": 10}}}
             ]
         }"#,

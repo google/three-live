@@ -19,7 +19,6 @@
 
 import {
   architectureKitPlugin,
-  electronicsKitPlugin,
   framesPlugin,
   industrialKitPlugin,
   installFramesHelper,
@@ -34,7 +33,6 @@ registerPlugin(framesPlugin);
 registerPlugin(mechanicalKitPlugin);
 registerPlugin(architectureKitPlugin);
 registerPlugin(industrialKitPlugin);
-registerPlugin(electronicsKitPlugin);
 registerPlugin(interiorKitPlugin);
 
 let passed = 0;
@@ -172,43 +170,24 @@ assert(
   `door threshold aligns with wall opening_0_sill (err=${wallSillW.distanceTo(doorThreshW).toExponential(2)})`,
 );
 
-// 5. Align PCB pin header mount <-> PCB top (Electronics)
-const pcb = new THREE.Mesh(new T.Electronics.PcbBoardGeometry({width: 0.08, length: 0.06}), mat);
-pcb.name = 'PcbBoard';
-const header = new THREE.Mesh(new T.Electronics.PinHeaderGeometry({cols: 6, rows: 1}), mat);
-header.name = 'PinHeader';
-scene.add(pcb);
-T.Frames.attach(header, 'mount', pcb, 'top', {rollDeg: 90, offset: 0.001});
-scene.updateMatrixWorld(true);
-const pcbTopW = new THREE.Vector3(...T.Frames.getFrames(pcb).top.position).applyMatrix4(
-  pcb.matrixWorld,
-);
-const hdrMountW = new THREE.Vector3(...T.Frames.getFrames(header).mount.position).applyMatrix4(
-  header.matrixWorld,
-);
-assert(
-  Math.abs(pcbTopW.distanceTo(hdrMountW) - 0.001) < 1e-4,
-  `pin header mounts on PCB top with 1mm offset + 90° roll (dist=${pcbTopW.distanceTo(hdrMountW).toFixed(4)})`,
-);
-
 // 6. Opt-in runtime snapSocket materialization + GLB export
-const socket = T.Frames.materializeSnapSocket(pcb, 'bottom', {
-  name: 'PcbBottomSocket',
+const socket = T.Frames.materializeSnapSocket(shaft, 'end_neg', {
+  name: 'ShaftEndSocket',
   radius: 0.05,
   group: 'mounting',
 });
 assert(
-  socket.userData?.xr?.snapSocket?.id === 'bottom' &&
+  socket.userData?.xr?.snapSocket?.id === 'end_neg' &&
     socket.userData?.xr?.snapSocket?.group === 'mounting',
   'materializeSnapSocket creates child Object3D tagged with userData.xr.snapSocket',
 );
 
 const glb: Uint8Array = scene.toGLB();
 const parsed = parseGLB(glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength));
-const socketNode = parsed.gltf.nodes.find((n: {name?: string}) => n.name === 'PcbBottomSocket');
-const pcbNode = parsed.gltf.nodes.find((n: {name?: string}) => n.name === 'PcbBoard');
+const socketNode = parsed.gltf.nodes.find((n: {name?: string}) => n.name === 'ShaftEndSocket');
+const shaftNode = parsed.gltf.nodes.find((n: {name?: string}) => n.name === 'Shaft');
 assert(
-  socketNode?.extras?.xr?.snapSocket?.id === 'bottom' && !('frames' in (pcbNode?.extras ?? {})),
+  socketNode?.extras?.xr?.snapSocket?.id === 'end_neg' && !('frames' in (shaftNode?.extras ?? {})),
   'GLB exports opt-in snapSocket in node.extras while keeping geometry.userData.frames author-time only',
 );
 

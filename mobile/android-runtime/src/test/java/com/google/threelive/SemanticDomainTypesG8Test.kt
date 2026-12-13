@@ -21,14 +21,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Phase G8 cross-platform domain semantic node tests (Industrial, Science, Electronics) on Android. */
+/** Phase G8 cross-platform domain semantic node tests (Industrial, Science) on Android. */
 class SemanticDomainTypesG8Test {
 
   private fun parse(json: String): Map<String, Any?> =
     requireNotNull(MiniJson.parseObjectOrNull(json)) { "Invalid JSON: $json" }
 
   @Test
-  fun allTenDomainTypesRegistered() {
+  fun allSevenDomainTypesRegistered() {
     val doc = SemanticSceneDocument("android_g8_types")
     val res = parse(doc.call("""{"op":"listTypes"}"""))
     assertEquals(true, res["ok"])
@@ -41,9 +41,6 @@ class SemanticDomainTypesG8Test {
       "science.moleculeDataset",
       "science.representation",
       "science.scalarField",
-      "electronics.pcbBoard",
-      "electronics.connector",
-      "electronics.wire",
     )
     for (t in expected) {
       assertTrue("Missing type $t", types.contains(t))
@@ -156,8 +153,8 @@ class SemanticDomainTypesG8Test {
   }
 
   @Test
-  fun electronicsConnectorMoveWireNetValidationAndAtomicRollback() {
-    val doc = SemanticSceneDocument("android_g8_elec")
+  fun industrialValidationAndAtomicRollback() {
+    val doc = SemanticSceneDocument("android_g8_rollback")
     val r1 = parse(
       doc.call(
         """
@@ -165,18 +162,8 @@ class SemanticDomainTypesG8Test {
           "op": "apply",
           "baseRevision": 0,
           "ops": [
-            {"op": "addNode", "node": {"id": "pcb_1", "type": "electronics.pcbBoard", "props": {"width": 0.1, "depth": 0.08}}},
-            {"op": "addNode", "node": {"id": "j1", "type": "electronics.connector", "props": {"kind": "jst-xh", "poles": 4, "designator": "J1", "net": "SPI_SCK"}, "transform": {"position": [-0.03, 0.002, 0]}, "relationships": [{"kind": "containedBy", "targetId": "pcb_1"}]}},
-            {"op": "addNode", "node": {"id": "j2", "type": "electronics.connector", "props": {"kind": "jst-xh", "poles": 4, "designator": "J2", "net": "SPI_SCK"}, "transform": {"position": [0.03, 0.002, 0]}, "relationships": [{"kind": "containedBy", "targetId": "pcb_1"}]}},
-            {"op": "addNode", "node": {
-              "id": "wire_sck",
-              "type": "electronics.wire",
-              "props": {"archHeight": 0.012, "net": "SPI_SCK"},
-              "relationships": [
-                {"kind": "attachedTo", "targetId": "j1", "childFrame": "from", "parentFrame": "mate"},
-                {"kind": "attachedTo", "targetId": "j2", "childFrame": "to", "parentFrame": "mate"}
-              ]
-            }}
+            {"op": "addNode", "node": {"id": "pump_1", "type": "industrial.pump", "props": {"suctionSize": "DN80", "dischargeSize": "DN50"}}},
+            {"op": "addNode", "node": {"id": "valve_1", "type": "industrial.valve", "props": {"kind": "butterfly", "size": "DN50"}}}
           ]
         }
         """.trimIndent()
@@ -184,35 +171,26 @@ class SemanticDomainTypesG8Test {
     )
     assertEquals(true, r1["ok"])
 
-    // Boolean & vec3 validation + mid-batch atomic rollback
-    val badVec = parse(
+    // Mid-batch atomic rollback on validation error
+    val badBatch = parse(
       doc.call(
         """
         {
           "op": "apply",
           "baseRevision": 1,
           "ops": [
-            {"op": "updateProps", "id": "wire_sck", "props": {"net": "SHOULD_ROLLBACK"}},
-            {"op": "updateProps", "id": "wire_sck", "props": {"from": [1, 2]}}
+            {"op": "updateProps", "id": "valve_1", "props": {"size": "DN100"}},
+            {"op": "updateProps", "id": "pump_1", "props": {"motorPowerKw": 99999}}
           ]
         }
         """.trimIndent()
       )
     )
-    assertEquals(false, badVec["ok"])
-    assertEquals("VALIDATION_ERROR", badVec["code"])
+    assertEquals(false, badBatch["ok"])
+    assertEquals("VALIDATION_ERROR", badBatch["code"])
     assertEquals(1, doc.currentRevision)
-    val wireNode = MiniJson.asMap(parse(doc.call("""{"op":"get","id":"wire_sck"}"""))["result"])!!
-    assertEquals("SPI_SCK", MiniJson.asMap(wireNode["props"])!!["net"])
-
-    val move = parse(
-      doc.call("""{"op":"apply","baseRevision":1,"ops":[{"op":"setTransform","id":"j2","transform":{"position":[0.045,0.002,0.02]}}]}""")
-    )
-    assertEquals(true, move["ok"])
-    val script = doc.toScript()
-    assertTrue(script.contains("WireHarnessGeometry"))
-    assertTrue(script.contains("SPI_SCK"))
-    assertTrue(script.contains("0.045, 0.002, 0.02"))
+    val valveNode = MiniJson.asMap(parse(doc.call("""{"op":"get","id":"valve_1"}"""))["result"])!!
+    assertEquals("DN50", MiniJson.asMap(valveNode["props"])!!["size"])
   }
 
   @Test
@@ -225,9 +203,8 @@ class SemanticDomainTypesG8Test {
           "op": "apply",
           "baseRevision": 0,
           "ops": [
-            {"op": "addNode", "node": {"id": "a_pcb", "type": "electronics.pcbBoard", "props": {}, "transform": {"position": [1.0, 0.2, 0.0]}}},
-            {"op": "addNode", "node": {"id": "a_j1", "type": "electronics.connector", "props": {"net": "SDA"}, "relationships": [{"kind": "containedBy", "targetId": "a_pcb"}, {"kind": "associatedWith", "targetId": "z_wire"}]}},
-            {"op": "addNode", "node": {"id": "z_wire", "type": "electronics.wire", "props": {"net": "SDA"}, "relationships": [{"kind": "containedBy", "targetId": "a_pcb"}, {"kind": "attachedTo", "targetId": "a_j1", "childFrame": "from", "parentFrame": "mate"}]}},
+            {"op": "addNode", "node": {"id": "a_pump", "type": "industrial.pump", "props": {"suctionSize": "DN50", "dischargeSize": "DN50"}, "transform": {"position": [1.0, 0.2, 0.0]}, "relationships": [{"kind": "associatedWith", "targetId": "z_pipe"}]}},
+            {"op": "addNode", "node": {"id": "z_pipe", "type": "industrial.pipeRun", "props": {"size": "DN50"}, "relationships": [{"kind": "attachedTo", "targetId": "a_pump", "childFrame": "start", "parentFrame": "discharge"}]}},
             {"op": "addNode", "node": {"id": "sf_1", "type": "science.scalarField", "props": {"colormap": "plddt", "resolution": 10}}}
           ]
         }
@@ -246,7 +223,7 @@ class SemanticDomainTypesG8Test {
     val firstLine = script.lineSequence().first()
     assertTrue(firstLine.startsWith("// SemanticDocument \"android_g8 evil() \""))
     assertFalse(script.contains("\u2028"))
-    // a_j1 must be declared before z_wire despite reverse associatedWith edge
-    assertTrue(script.indexOf("\"a_j1\"") < script.indexOf("WireHarnessGeometry"))
+    // a_pump must be declared before z_pipe despite reverse associatedWith edge
+    assertTrue(script.indexOf("\"a_pump\"") < script.indexOf("PipeRunGeometry"))
   }
 }

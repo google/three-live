@@ -36,9 +36,8 @@ This file provides high-signal context, architectural invariants, and authoring 
 | Domain Kit (a la carte): Parametric `THREE.Architecture` walls, wall networks (`WallNetworkGeometry`), slabs, stairs, roofs, 10-style doors & windows, interactive door/window/elevator rigs, railings, columns, archways | `<three-live>` / vanilla Three.js | `three-live/kits/architecture` | `three-live-kit-architecture.min.js` |
 | Domain Kit (a la carte): Parametric `THREE.Industrial` process pipes, valves, pumps, pallet racks, conveyors, ladders, catwalks, tanks | `<three-live>` / vanilla Three.js | `three-live/kits/industrial` | `three-live-kit-industrial.min.js` |
 | Domain Kit (a la carte): Parametric `THREE.Science` molecules, protein ribbons, crystal lattices, isosurfaces, streamlines, callouts | `<three-live>` / vanilla Three.js | `three-live/kits/science` | `three-live-kit-science.min.js` |
-| Domain Kit (a la carte): Parametric `THREE.Electronics` PCBs, flanged/cutout enclosures, heatsinks, DIN rails, ICs, connectors, discretes | `<three-live>` / vanilla Three.js | `three-live/kits/electronics` | `three-live-kit-electronics.min.js` |
 | Domain Kit (a la carte): Parametric `THREE.Interior` cabinets, cabinet runs, vanities, showers, tubs, toilets, sinks, faucets, finish zones | `<three-live>` / vanilla Three.js | `three-live/kits/interior` | `three-live-kit-interior.min.js` |
-| Domain Kits Roll-Up (a la carte): All 6 domain kits (`Mechanical`, `Architecture`, `Industrial`, `Science`, `Electronics`, `Interior` + `THREE.Frames`) | `<three-live>` / vanilla Three.js | `three-live/kits` | `three-live-kits.min.js` |
+| Domain Kits Roll-Up (a la carte): All 5 domain kits (`Mechanical`, `Architecture`, `Industrial`, `Science`, `Interior` + `THREE.Frames`) | `<three-live>` / vanilla Three.js | `three-live/kits` | `three-live-kits.min.js` |
 | Add-on: `Box3`/`Sphere`, `CanvasTexture`, `Noise`, `Sprite`, 2D Curves (`SplineCurve`), Scene Helpers | `<three-live>` | `three-live/procedural` | `three-live-procedural.min.js` |
 | Add-on: two-bone/FABRIK `IKSolver` (skinning, morph targets, and keyframe cross-fading are native in `ThreeJsView`) | `<three-live>` | `three-live/animation` | `three-live-animation.min.js` |
 | Add-on: bring-your-own-LLM scene editing (`editScene()`, `undoEdit()`), Tap & Speak & Talk-to-Select | `<three-live>` | `three-live/ai` | `three-live-ai.min.js` |
@@ -217,16 +216,6 @@ Internal CI gzip ceilings are enforced in `scripts/build.js` (`reportSizes()`) a
             `DoubleHelixGeometry`, `DashedLineGeometry`, `AngleArcGeometry`,
             `sampleColormap`, `colormapTexture`, `applyVertexColormap`,
             `elementSpec('C')`.
-        -   `THREE.Electronics` (9): `PcbBoardGeometry`, `EnclosureGeometry`
-            (`base`, `lid`, `closed` with vents, wall-mount `flanges`, and I/O
-            `panelCutouts`), `HeatsinkGeometry`, `DinRailGeometry`,
-            `IcPackageGeometry` (`dip`, `soic`, `qfp`, `qfn`, `bga`, `to220`,
-            `sot23`, `d2pak`), `PinHeaderGeometry`, `ConnectorGeometry`
-            (`usb-c`, `usb-a`, `rj45`, `barrel-jack`, `sma`, `terminal-block`,
-            `hdmi`, `microsd`, `jst-xh`), `StandoffSpacerGeometry`,
-            `DiscreteComponentGeometry` (`smd-chip` `0402`..`2512`,
-            `electrolytic-cap`, `tactile-switch`, `led-domed`, `crystal-hc49`),
-            `jedecPackageSpec('TQFP-32')`.
         -   `THREE.Interior` (9): `CabinetGeometry` (`base`, `upper`, `tall`,
             `island`; `slab`, `shaker`, `recessed`; explicit `fronts` + rect/oval
             countertop cutouts), `createCabinetGroup(options, materials)` (open-front

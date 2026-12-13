@@ -80,7 +80,7 @@ web, and CLI targets:
     updates so failed edits never break a live scene.
 *   **Parametric domain kits and CAD modeling:** Pairs procedural Three.js with
     opt-in domain part kits (covering mechanical, architectural, industrial,
-    scientific, electronics, and interior components—usable both inside the
+    scientific, and interior components—usable both inside the
     sandbox and directly in vanilla Three.js apps via `three-live/kits/*`) and
     CAD constructive solid geometry (CSG booleans, 2D extrusions, 3D sweeps and
     lofts, pattern arrays, and 3D text). Scripts stay concise and produce
@@ -169,7 +169,7 @@ Developers evaluating Three-Live usually ask two sharp questions first:
     silhouette diffs, geometric overlap/bounds checks, verified `.glb`/`.usdz`
     export, and watertight parametric domain kits (`THREE.Mechanical`,
     `THREE.Architecture`, `THREE.Industrial`, `THREE.Science`,
-    `THREE.Electronics`, `THREE.Interior`) so 500 lines of hallucinated trig
+    `THREE.Interior`) so 500 lines of hallucinated trig
     become 20 lines of accurate geometry.
 
 ### Quick decision guide {#decision-guide}

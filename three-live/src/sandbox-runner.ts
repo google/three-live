@@ -111,7 +111,7 @@ export interface ScriptExecutionOptions extends SandboxEngineOverrides {
   readonly texturePack?: SandboxTexturePack | null;
   /**
    * A-la-carte domain kits (`mechanical`, `architecture`, `industrial`,
-   * `science`, `electronics`, or `all`) to load inside the sandbox before the
+   * `science`, `interior`, or `all`) to load inside the sandbox before the
    * scene script runs. Mirrors the `kits` attribute.
    */
   readonly kits?: readonly string[];
@@ -400,7 +400,6 @@ const SANDBOX_KIT_NAMES: readonly string[] = [
   'architecture',
   'industrial',
   'science',
-  'electronics',
   'interior',
 ];
 

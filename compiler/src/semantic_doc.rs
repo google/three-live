@@ -637,106 +637,6 @@ impl SemanticDocumentStore {
                 ],
             },
         );
-        // --- Electronics (Phase G8) ---
-        registry.insert(
-            "electronics.pcbBoard".into(),
-            SemanticTypeDef {
-                node_type: "electronics.pcbBoard",
-                type_version: 1,
-                description: "Parametric FR4 printed circuit board",
-                fields: vec![
-                    SemanticFieldDef {
-                        name: "width",
-                        kind: "number",
-                        default: json!(0.095),
-                        min: Some(0.01),
-                        max: Some(1.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "depth",
-                        kind: "number",
-                        default: json!(0.07),
-                        min: Some(0.01),
-                        max: Some(1.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "thickness",
-                        kind: "number",
-                        default: json!(0.0016),
-                        min: Some(0.0004),
-                        max: Some(0.01),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "cornerRadius",
-                        kind: "number",
-                        default: json!(0.002),
-                        min: Some(0.0),
-                        max: Some(0.05),
-                        unit: Some("m"),
-                    },
-                ],
-            },
-        );
-        registry.insert(
-            "electronics.connector".into(),
-            SemanticTypeDef {
-                node_type: "electronics.connector",
-                type_version: 1,
-                description: "Parametric PCB connector with designator and net",
-                fields: vec![
-                    SemanticFieldDef {
-                        name: "kind",
-                        kind: "string",
-                        default: json!("jst-xh"),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "poles",
-                        kind: "integer",
-                        default: json!(4),
-                        min: Some(2.0),
-                        max: Some(16.0),
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "designator",
-                        kind: "string",
-                        default: json!("J1"),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "net",
-                        kind: "string",
-                        default: json!("SIG"),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                ],
-            },
-        );
-        registry.insert(
-            "electronics.wire".into(),
-            SemanticTypeDef {
-                node_type: "electronics.wire",
-                type_version: 1,
-                description: "Parametric wire whose endpoints follow connected connectors while preserving net",
-                fields: vec![
-                    SemanticFieldDef { name: "from", kind: "vec3", default: json!([0.0, 0.002, 0.0]), min: None, max: None, unit: Some("m") },
-                    SemanticFieldDef { name: "to", kind: "vec3", default: json!([0.03, 0.002, 0.0]), min: None, max: None, unit: Some("m") },
-                    SemanticFieldDef { name: "archHeight", kind: "number", default: json!(0.01), min: Some(0.0), max: Some(0.2), unit: Some("m") },
-                    SemanticFieldDef { name: "radius", kind: "number", default: json!(0.0005), min: Some(0.0001), max: Some(0.01), unit: Some("m") },
-                    SemanticFieldDef { name: "net", kind: "string", default: json!("SIG"), min: None, max: None, unit: None },
-                ],
-            },
-        );
         Self {
             doc: SemanticDocumentJson {
                 schema_version: 1,
@@ -799,17 +699,6 @@ impl SemanticDocumentStore {
             ("science.scalarField", "colormap") => {
                 Some(&["viridis", "plasma", "turbo", "coolwarm", "plddt", "spectrum"])
             }
-            ("electronics.connector", "kind") => Some(&[
-                "usb-c",
-                "usb-a",
-                "rj45",
-                "barrel-jack",
-                "sma",
-                "terminal-block",
-                "hdmi",
-                "microsd",
-                "jst-xh",
-            ]),
             _ => None,
         }
     }
@@ -825,9 +714,6 @@ impl SemanticDocumentStore {
             "industrial.conveyor" => (0x475569, 0.45, 0.6),
             "science.representation" => (0xffffff, 0.38, 0.12),
             "science.scalarField" => (0xffffff, 0.45, 0.1),
-            "electronics.pcbBoard" => (0x15803d, 0.55, 0.15),
-            "electronics.connector" => (0xe2e8f0, 0.45, 0.35),
-            "electronics.wire" => (0xef4444, 0.5, 0.1),
             _ => (0x94a3b8, 0.5, 0.1),
         }
     }
@@ -1462,104 +1348,6 @@ impl SemanticDocumentStore {
                     ));
                     lines.push(format!("{v}.userData = {sf_meta};"));
                 }
-                "electronics.pcbBoard" => {
-                    let w = n.props.get("width").and_then(|x| x.as_f64()).unwrap_or(0.095);
-                    let d = n.props.get("depth").and_then(|x| x.as_f64()).unwrap_or(0.07);
-                    let t = n.props.get("thickness").and_then(|x| x.as_f64()).unwrap_or(0.0016);
-                    let cr = n.props.get("cornerRadius").and_then(|x| x.as_f64()).unwrap_or(0.002);
-                    lines.push(format!(
-                        "const {v} = new THREE.Mesh(new THREE.Electronics.PcbBoardGeometry({{width: {w}, depth: {d}, thickness: {t}, cornerRadius: {cr}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
-                    ));
-                }
-                "electronics.connector" => {
-                    let kind = serde_json::to_string(
-                        n.props.get("kind").and_then(|x| x.as_str()).unwrap_or("jst-xh"),
-                    )
-                    .unwrap();
-                    let poles = n.props.get("poles").and_then(|x| x.as_i64()).unwrap_or(4);
-                    let des = serde_json::to_string(
-                        n.props.get("designator").and_then(|x| x.as_str()).unwrap_or("J1"),
-                    )
-                    .unwrap();
-                    let net = serde_json::to_string(
-                        n.props.get("net").and_then(|x| x.as_str()).unwrap_or("SIG"),
-                    )
-                    .unwrap();
-                    lines.push(format!(
-                        "const {v} = new THREE.Mesh(new THREE.Electronics.ConnectorGeometry({{kind: {kind}, poles: {poles}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
-                    ));
-                    lines.push(format!("{v}.userData = {{designator: {des}, net: {net}}};"));
-                }
-                "electronics.wire" => {
-                    let ah = n.props.get("archHeight").and_then(|x| x.as_f64()).unwrap_or(0.01);
-                    let rad = n.props.get("radius").and_then(|x| x.as_f64()).unwrap_or(0.0005);
-                    let net = serde_json::to_string(
-                        n.props.get("net").and_then(|x| x.as_str()).unwrap_or("SIG"),
-                    )
-                    .unwrap();
-                    let mut from_expr = n
-                        .props
-                        .get("from")
-                        .cloned()
-                        .unwrap_or_else(|| json!([0.0, 0.002, 0.0]))
-                        .to_string();
-                    let mut to_expr = n
-                        .props
-                        .get("to")
-                        .cloned()
-                        .unwrap_or_else(|| json!([0.03, 0.002, 0.0]))
-                        .to_string();
-                    let mut has_attached = false;
-                    if let Some(rels) = &n.relationships {
-                        for r in rels {
-                            if r.kind != "attachedTo" {
-                                continue;
-                            }
-                            if let Some(tv) = vars.get(r.target_id.as_str()) {
-                                let cf = r.child_frame.as_deref().unwrap_or("start");
-                                let fk = serde_json::to_string(
-                                    r.parent_frame.as_deref().unwrap_or("mate"),
-                                )
-                                .unwrap();
-                                let expr = format!("(() => {{ scene.updateMatrixWorld(true); {tv}.updateMatrixWorld(true); const _f = {tv}.geometry?.userData?.frames?.[{fk}] ?? {tv}.userData?.frames?.[{fk}]; const _v = _f ? new THREE.Vector3(_f.position[0], _f.position[1], _f.position[2]) : new THREE.Vector3(0, 0, 0); _v.applyMatrix4({tv}.matrixWorld); return [_v.x, _v.y, _v.z]; }})()");
-                                if cf == "start" || cf == "from" {
-                                    from_expr = expr;
-                                    has_attached = true;
-                                } else if cf == "end" || cf == "to" {
-                                    to_expr = expr;
-                                    has_attached = true;
-                                }
-                            }
-                        }
-                    }
-                    let parent_var = n
-                        .relationships
-                        .as_ref()
-                        .and_then(|rs| {
-                            rs.iter().find(|r| r.kind == "containedBy" || r.kind == "hostedBy")
-                        })
-                        .and_then(|c| vars.get(c.target_id.as_str()));
-                    let (la, lb) = if has_attached {
-                        if let Some(pv) = parent_var {
-                            (
-                                format!("(() => {{ scene.updateMatrixWorld(true); {pv}.updateMatrixWorld(true); const _inv = {pv}.matrixWorld.clone().invert(); const _v = new THREE.Vector3({v}_a[0], {v}_a[1], {v}_a[2]).applyMatrix4(_inv); return [_v.x, _v.y, _v.z]; }})()"),
-                                format!("(() => {{ scene.updateMatrixWorld(true); {pv}.updateMatrixWorld(true); const _inv = {pv}.matrixWorld.clone().invert(); const _v = new THREE.Vector3({v}_b[0], {v}_b[1], {v}_b[2]).applyMatrix4(_inv); return [_v.x, _v.y, _v.z]; }})()"),
-                            )
-                        } else {
-                            (format!("{v}_a"), format!("{v}_b"))
-                        }
-                    } else {
-                        (format!("{v}_a"), format!("{v}_b"))
-                    };
-                    lines.push(format!("const {v}_a = {from_expr};"));
-                    lines.push(format!("const {v}_b = {to_expr};"));
-                    lines.push(format!(
-                        "const {v} = new THREE.Mesh(new THREE.Electronics.WireHarnessGeometry({{from: {la}, to: {lb}, archHeight: {ah}, radius: {rad}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
-                    ));
-                    lines.push(format!(
-                        "{v}.userData = {{net: {net}, endpoints: {{from: {v}_a, to: {v}_b}}}};"
-                    ));
-                }
                 other => {
                     return Err(format!("No Rust script emitter for semantic type \"{other}\""))
                 }
@@ -1570,8 +1358,7 @@ impl SemanticDocumentStore {
                 sem_ud["layer"] = json!(layer);
             }
             lines.push(format!("{v}.userData = Object.assign({v}.userData || {{}}, {sem_ud});"));
-            let is_endpoint_routed =
-                n.node_type == "industrial.pipeRun" || n.node_type == "electronics.wire";
+            let is_endpoint_routed = n.node_type == "industrial.pipeRun";
             let has_attached_endpoints = is_endpoint_routed
                 && n.relationships
                     .as_ref()

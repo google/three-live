@@ -513,7 +513,7 @@ function findDatasetNode(ctx: SemanticBuildContext, node: SemanticNode): Semanti
   return undefined;
 }
 
-/** Built-in domain node types across Mechanical, Architecture, Interior, Industrial, Science, and Electronics (Phases N5 & G8). */
+/** Built-in domain node types across Mechanical, Architecture, Interior, Industrial, and Science (Phases N5 & G8). */
 export function createDomainSemanticTypes(): SemanticNodeTypeDefinition[] {
   return [
     {
@@ -1207,186 +1207,6 @@ export function createDomainSemanticTypes(): SemanticNodeTypeDefinition[] {
         return `const ${v} = new THREE.Mesh(new THREE.Science.IsoSurfaceGeometry(${safeJsonForScript(opts)}), new THREE.MeshStandardMaterial({color: ${col}, vertexColors: true, roughness: ${node.material?.roughness ?? 0.45}, metalness: ${node.material?.metalness ?? 0.1}}));\n${v}.userData = ${safeJsonForScript(sfMeta)};`;
       },
     },
-    // --- Electronics (Phase G8) ---
-    {
-      type: 'electronics.pcbBoard',
-      typeVersion: 1,
-      description: 'Parametric FR4 printed circuit board (THREE.Electronics.PcbBoardGeometry)',
-      fields: [
-        {name: 'width', kind: 'number', default: 0.095, min: 0.01, max: 1.0, unit: 'm'},
-        {name: 'depth', kind: 'number', default: 0.07, min: 0.01, max: 1.0, unit: 'm'},
-        {name: 'thickness', kind: 'number', default: 0.0016, min: 0.0004, max: 0.01, unit: 'm'},
-        {name: 'cornerRadius', kind: 'number', default: 0.002, min: 0, max: 0.05, unit: 'm'},
-      ],
-      build(_ctx, node, THREE) {
-        const p = node.props as {
-          width: number;
-          depth: number;
-          thickness: number;
-          cornerRadius: number;
-        };
-        const geom = new THREE.Electronics.PcbBoardGeometry({
-          width: p.width,
-          depth: p.depth,
-          thickness: p.thickness,
-          cornerRadius: p.cornerRadius,
-        });
-        const mat = new THREE.MeshStandardMaterial({
-          color: node.material?.color ?? 0x15803d,
-          roughness: node.material?.roughness ?? 0.55,
-          metalness: node.material?.metalness ?? 0.15,
-        });
-        return new THREE.Mesh(geom, mat);
-      },
-      emitScript(_ctx, node, v) {
-        const p = node.props as {
-          width: number;
-          depth: number;
-          thickness: number;
-          cornerRadius: number;
-        };
-        const col = JSON.stringify(node.material?.color ?? 0x15803d);
-        return `const ${v} = new THREE.Mesh(new THREE.Electronics.PcbBoardGeometry({width: ${p.width}, depth: ${p.depth}, thickness: ${p.thickness}, cornerRadius: ${p.cornerRadius}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.55}, metalness: ${node.material?.metalness ?? 0.15}}));`;
-      },
-    },
-    {
-      type: 'electronics.connector',
-      typeVersion: 1,
-      description: 'Parametric PCB connector with designator and net (THREE.Electronics.ConnectorGeometry)',
-      fields: [
-        {
-          name: 'kind',
-          kind: 'enum',
-          default: 'jst-xh',
-          values: [
-            'usb-c',
-            'usb-a',
-            'rj45',
-            'barrel-jack',
-            'sma',
-            'terminal-block',
-            'hdmi',
-            'microsd',
-            'jst-xh',
-          ],
-        },
-        {name: 'poles', kind: 'integer', default: 4, min: 2, max: 16},
-        {name: 'designator', kind: 'string', default: 'J1'},
-        {name: 'net', kind: 'string', default: 'SIG'},
-      ],
-      build(_ctx, node, THREE) {
-        const p = node.props as {kind: string; poles: number; designator: string; net: string};
-        const geom = new THREE.Electronics.ConnectorGeometry({kind: p.kind, poles: p.poles});
-        const mat = new THREE.MeshStandardMaterial({
-          color: node.material?.color ?? 0xe2e8f0,
-          roughness: node.material?.roughness ?? 0.45,
-          metalness: node.material?.metalness ?? 0.35,
-        });
-        const mesh = new THREE.Mesh(geom, mat);
-        mesh.userData = {designator: p.designator, net: p.net};
-        return mesh;
-      },
-      emitScript(_ctx, node, v) {
-        const p = node.props as {kind: string; poles: number; designator: string; net: string};
-        const col = JSON.stringify(node.material?.color ?? 0xe2e8f0);
-        return `const ${v} = new THREE.Mesh(new THREE.Electronics.ConnectorGeometry({kind: ${JSON.stringify(p.kind)}, poles: ${p.poles}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.45}, metalness: ${node.material?.metalness ?? 0.35}}));\n${v}.userData = {designator: ${JSON.stringify(p.designator)}, net: ${JSON.stringify(p.net)}};`;
-      },
-    },
-    {
-      type: 'electronics.wire',
-      typeVersion: 1,
-      description: 'Parametric jumper/harness wire whose endpoints follow connected connectors while preserving net',
-      fields: [
-        {name: 'from', kind: 'vec3', default: [0, 0.002, 0], unit: 'm'},
-        {name: 'to', kind: 'vec3', default: [0.03, 0.002, 0], unit: 'm'},
-        {name: 'archHeight', kind: 'number', default: 0.01, min: 0, max: 0.2, unit: 'm'},
-        {name: 'radius', kind: 'number', default: 0.0005, min: 0.0001, max: 0.01, unit: 'm'},
-        {name: 'net', kind: 'string', default: 'SIG'},
-      ],
-      build(ctx, node, THREE) {
-        const p = node.props as {
-          from: [number, number, number];
-          to: [number, number, number];
-          archHeight: number;
-          radius: number;
-          net: string;
-        };
-        let fromPt: [number, number, number] = [...p.from];
-        let toPt: [number, number, number] = [...p.to];
-        let hasAttached = false;
-        for (const rel of node.relationships ?? []) {
-          if (rel.kind !== 'attachedTo') continue;
-          const targetObj = ctx.builtObjects?.get(rel.targetId);
-          if (!targetObj) continue;
-          const cf = rel.childFrame ?? 'start';
-          if (cf === 'start' || cf === 'from') {
-            fromPt = resolveWorldFramePoint(targetObj, rel.parentFrame ?? 'mate', THREE);
-            hasAttached = true;
-          } else if (cf === 'end' || cf === 'to') {
-            toPt = resolveWorldFramePoint(targetObj, rel.parentFrame ?? 'mate', THREE);
-            hasAttached = true;
-          }
-        }
-        const containRel = (node.relationships ?? []).find(
-          (r) => r.kind === 'containedBy' || r.kind === 'hostedBy',
-        );
-        const parentObj = containRel ? ctx.builtObjects?.get(containRel.targetId) : undefined;
-        const localFrom = hasAttached ? worldToParentLocal(fromPt, parentObj, THREE) : fromPt;
-        const localTo = hasAttached ? worldToParentLocal(toPt, parentObj, THREE) : toPt;
-        const geom = new THREE.Electronics.WireHarnessGeometry({
-          from: localFrom,
-          to: localTo,
-          archHeight: p.archHeight,
-          radius: p.radius,
-        });
-        const mat = new THREE.MeshStandardMaterial({
-          color: node.material?.color ?? 0xef4444,
-          roughness: node.material?.roughness ?? 0.5,
-          metalness: node.material?.metalness ?? 0.1,
-        });
-        const mesh = new THREE.Mesh(geom, mat);
-        mesh.userData = {net: p.net, endpoints: {from: fromPt, to: toPt}};
-        return mesh;
-      },
-      emitScript(ctx, node, v) {
-        const p = node.props as {
-          from: [number, number, number];
-          to: [number, number, number];
-          archHeight: number;
-          radius: number;
-          net: string;
-        };
-        let fromExpr = safeJsonForScript(p.from);
-        let toExpr = safeJsonForScript(p.to);
-        let hasAttached = false;
-        for (const rel of node.relationships ?? []) {
-          if (rel.kind !== 'attachedTo') continue;
-          const tv = ctx.varNames?.get(rel.targetId);
-          if (!tv) continue;
-          const cf = rel.childFrame ?? 'start';
-          if (cf === 'start' || cf === 'from') {
-            fromExpr = emitWorldFrameExpr(tv, rel.parentFrame ?? 'mate');
-            hasAttached = true;
-          } else if (cf === 'end' || cf === 'to') {
-            toExpr = emitWorldFrameExpr(tv, rel.parentFrame ?? 'mate');
-            hasAttached = true;
-          }
-        }
-        const containRel = (node.relationships ?? []).find(
-          (r) => r.kind === 'containedBy' || r.kind === 'hostedBy',
-        );
-        const parentVar = containRel ? ctx.varNames?.get(containRel.targetId) : undefined;
-        const col = safeJsonForScript(node.material?.color ?? 0xef4444);
-        const la = hasAttached ? emitWorldToParentLocalExpr(`${v}_a`, parentVar) : `${v}_a`;
-        const lb = hasAttached ? emitWorldToParentLocalExpr(`${v}_b`, parentVar) : `${v}_b`;
-        return [
-          `const ${v}_a = ${fromExpr};`,
-          `const ${v}_b = ${toExpr};`,
-          `const ${v} = new THREE.Mesh(new THREE.Electronics.WireHarnessGeometry({from: ${la}, to: ${lb}, archHeight: ${p.archHeight}, radius: ${p.radius}}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.5}, metalness: ${node.material?.metalness ?? 0.1}}));`,
-          `${v}.userData = {net: ${safeJsonForScript(p.net)}, endpoints: {from: ${v}_a, to: ${v}_b}};`,
-        ].join('\n');
-      },
-    },
   ];
 }
 
@@ -1715,8 +1535,7 @@ export class SemanticDocumentStore {
         semanticType: node.type,
         ...(node.layer ? {layer: node.layer} : {}),
       };
-      const isEndpointRouted =
-        node.type === 'industrial.pipeRun' || node.type === 'electronics.wire';
+      const isEndpointRouted = node.type === 'industrial.pipeRun';
       const hasAttachedEndpoints =
         isEndpointRouted && (node.relationships ?? []).some((r) => r.kind === 'attachedTo');
       if (!hasAttachedEndpoints) {
@@ -1793,8 +1612,7 @@ export class SemanticDocumentStore {
           ...(node.layer ? {layer: node.layer} : {}),
         })});`,
       );
-      const isEndpointRouted =
-        node.type === 'industrial.pipeRun' || node.type === 'electronics.wire';
+      const isEndpointRouted = node.type === 'industrial.pipeRun';
       const hasAttachedEndpoints =
         isEndpointRouted && (node.relationships ?? []).some((r) => r.kind === 'attachedTo');
       if (!hasAttachedEndpoints) {

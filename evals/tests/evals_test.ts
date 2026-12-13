@@ -303,10 +303,10 @@ function runEvalsHarnessTests(): void {
   );
 
   const fixturePrompts = loadFixturePrompts(ROOT_DIR);
-  const expectedFixtureIds = ['M1', 'N1', 'A1', 'M2', 'I1', 'I2', 'S1', 'S2', 'E1', 'E2', 'N2'];
+  const expectedFixtureIds = ['M1', 'N1', 'A1', 'M2', 'I1', 'I2', 'S1', 'S2', 'N2'];
   const actualFixtureIds = fixturePrompts.map((p) => p.id);
   assert(
-    fixturePrompts.length === 11 &&
+    fixturePrompts.length === 9 &&
       expectedFixtureIds.every((id) => actualFixtureIds.includes(id)) &&
       fixturePrompts.every(
         (p) => typeof p.fixture === 'string' && fs.existsSync(path.resolve(ROOT_DIR, p.fixture)),

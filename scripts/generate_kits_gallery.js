@@ -418,7 +418,6 @@ async function renderThumbnails() {
   kits.installArchitectureKit(author.THREE);
   kits.installIndustrialKit(author.THREE);
   kits.installScienceKit(author.THREE);
-  kits.installElectronicsKit(author.THREE);
   kits.installInteriorKit(author.THREE);
 
   const onlyMissing = process.argv.includes('--only-missing');

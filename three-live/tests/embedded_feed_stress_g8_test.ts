@@ -26,9 +26,9 @@
 import * as vm from 'node:vm';
 import * as THREE from 'three';
 import {
-  electronicsKitPlugin,
   framesPlugin,
   industrialKitPlugin,
+  interiorKitPlugin,
   scienceKitPlugin,
 } from '../src/kits';
 import {registerPlugin} from '../src/plugin';
@@ -48,8 +48,8 @@ import {ThreeLiveElement} from '../src/three-live-element';
 
 registerPlugin(framesPlugin);
 registerPlugin(industrialKitPlugin);
+registerPlugin(interiorKitPlugin);
 registerPlugin(scienceKitPlugin);
-registerPlugin(electronicsKitPlugin);
 
 const INSTANCE_COUNT = 20;
 let passed = 0;
@@ -318,13 +318,13 @@ async function main() {
       i % 3 === 0
         ? 'industrial.pump'
         : i % 3 === 1
-          ? 'electronics.connector'
+          ? 'interior.cabinet'
           : 'science.scalarField';
     const props =
       i % 3 === 0
         ? {motorPowerKw: 5 + i}
         : i % 3 === 1
-          ? {designator: `J${i + 1}`, net: `NET_${i}`}
+          ? {width: 0.6 + (i % 4) * 0.15}
           : {resolution: 10, isoLevel: i * 0.05};
     const r = store.apply({
       baseRevision: 0,

@@ -1548,25 +1548,6 @@
       }
     },
     {
-      "id": "bundle:three-live-kit-electronics.min.js",
-      "category": "bundle",
-      "name": "three-live-kit-electronics.min.js",
-      "platforms": {
-        "web": {
-          "status": "supported",
-          "test": "three-live/tests/kit_electronics_test.ts"
-        },
-        "ios": {
-          "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
-        },
-        "android": {
-          "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
-        }
-      }
-    },
-    {
       "id": "bundle:three-live-kit-interior.min.js",
       "category": "bundle",
       "name": "three-live-kit-interior.min.js",
@@ -3613,25 +3594,6 @@
       }
     },
     {
-      "id": "kit:electronics",
-      "category": "kit",
-      "name": "THREE.Electronics",
-      "platforms": {
-        "web": {
-          "status": "supported",
-          "test": "three-live/tests/kit_electronics_test.ts"
-        },
-        "ios": {
-          "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
-        },
-        "android": {
-          "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
-        }
-      }
-    },
-    {
       "id": "kit:interior",
       "category": "kit",
       "name": "THREE.Interior",
@@ -4065,7 +4027,7 @@
     {
       "id": "feature:motion-breadboard-g5",
       "category": "kits",
-      "name": "Mechanical kinematic motion helpers and Electronics breadboard, axial-resistor & wire-harness primitives",
+      "name": "Mechanical kinematic motion helpers",
       "platforms": {
         "web": {
           "status": "supported",
@@ -4122,7 +4084,7 @@
     {
       "id": "feature:semantic-domain-evals-g8",
       "category": "runtime",
-      "name": "Industrial, Science & Electronics semantic node types (10 types) + unified 11-fixture eval/benchmark suite & 20-instance embedded-feed stress test",
+      "name": "Industrial & Science semantic node types (7 types) + unified 9-fixture eval/benchmark suite & 20-instance embedded-feed stress test",
       "platforms": {
         "web": {
           "status": "supported",

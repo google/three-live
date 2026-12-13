@@ -26,7 +26,6 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import {readAccessorAsFloat32} from '../src/accessor';
-import {electronicsKitPlugin} from '../src/kit-electronics';
 import {industrialKitPlugin} from '../src/kit-industrial';
 import {interiorKitPlugin} from '../src/kit-interior';
 import {mechanicalKitPlugin} from '../src/kit-mechanical';
@@ -51,7 +50,7 @@ function assert(cond: boolean, name: string, detail = ''): void {
   }
 }
 
-for (const p of [mechanicalKitPlugin, industrialKitPlugin, scienceKitPlugin, electronicsKitPlugin, interiorKitPlugin, framesPlugin]) {
+for (const p of [mechanicalKitPlugin, industrialKitPlugin, scienceKitPlugin, interiorKitPlugin, framesPlugin]) {
   // tslint:disable-next-line:no-any
   registerPlugin(p as any);
 }
@@ -124,8 +123,8 @@ function bakedTranslation(glb: Obj, nodeName: string): Array<{t: number; p: numb
   return [];
 }
 
-console.log('=== Running domain_fixtures_n11_test.ts (Phase N11 Fixtures: M2, I1, I2, S1, S2, E1, E2, N2) ===');
-assert(manifest.length === 8, `fixtures_n11.json defines 8 fixtures (got ${manifest.length})`);
+console.log('=== Running domain_fixtures_n11_test.ts (Phase N11 Fixtures: M2, I1, I2, S1, S2, N2) ===');
+assert(manifest.length === 6, `fixtures_n11.json defines 6 fixtures (got ${manifest.length})`);
 
 for (const entry of manifest) {
   const src = fs.readFileSync(path.join(repoRoot, entry.fixture), 'utf8');
@@ -251,31 +250,6 @@ for (const entry of manifest) {
     const legend = byName('S2_ColormapLegend');
     const col = legend.geometry.attributes.color;
     assert(!!col && col.count > 2 && (col.getX(0) !== col.getX(col.count - 1) || col.getZ(0) !== col.getZ(col.count - 1)), 'S2: legend bar carries a colormap gradient');
-  } else if (entry.id === 'E1') {
-    const sub = box(byName('E1_Board_Substrate'));
-    assert(near(sub.max.y - sub.min.y, 0.0016, 1e-6), 'E1: PCB substrate is 1.6 mm thick');
-    const st = box(byName('E1_Standoff_0'));
-    assert(near(st.max.y, sub.min.y, 1e-6) && near(st.min.y, 0.0025, 1e-6), 'E1: standoffs sit on the enclosure floor and carry the board');
-    const enc = box(byName('E1_EnclosureBase'));
-    assert(sub.min.x > enc.min.x && sub.max.x < enc.max.x && sub.min.z > enc.min.z && sub.max.z < enc.max.z, 'E1: board fits inside the enclosure walls');
-    assert(box(byName('E1_TscircuitBoard')).max.y < box(byName('E1_EnclosureLid')).min.y, 'E1: tallest board part clears the lid');
-    const pins = gNode('E1_Header_J1')?.extras?.pins as Obj[];
-    assert(Array.isArray(pins) && pins.length === 8 && pins.filter((p) => p.net === 'GND').length === 2, 'E1: header J1 exports 8 pin ids with nets');
-    const layers = new Set(gNodes.map((n) => n.extras?.layer).filter(Boolean));
-    assert(['F.Cu', 'B.Cu', 'F.SilkS'].every((l) => layers.has(l)), 'E1: copper/silk layers exported for isolation');
-    assert(gNode('E1_TscircuitBoard')?.extras?.asset?.id === 'tscircuit-mcu-board', 'E1: board is a host-resolvable tscircuit asset placeholder');
-  } else if (entry.id === 'E2') {
-    const P = 0.00254;
-    const ic = box(byName('E2_TimerIC_U1'));
-    const icSize = ic.getSize(V([0, 0, 0]));
-    assert(icSize.x > icSize.z, 'E2: DIP-8 body runs along the breadboard columns (straddles the channel)');
-    const icTop = ic.max.y;
-    const crossing = ['E2_Jumper_RESET', 'E2_Jumper_TRIG_THRES'];
-    assert(crossing.every((n) => box(byName(n)).max.y > icTop + 0.001), 'E2: channel-crossing jumpers arch over the IC');
-    const onGrid = (v: number) => near(v / P, Math.round(v / P), 1e-3);
-    const wires = gNodes.filter((n) => /^E2_Jumper_/.test(n.name ?? ''));
-    assert(wires.length === 5 && wires.every((w) => onGrid(w.extras.from[0]) && onGrid(w.extras.from[2]) && onGrid(w.extras.to[0]) && onGrid(w.extras.to[2])), 'E2: all jumper endpoints land on the 2.54 mm hole grid');
-    assert((glb.gltf.animations?.length ?? 0) >= 1, 'E2: step-by-step assembly animation present');
   } else if (entry.id === 'N2') {
     const parts = ['N2_SoakingTub', 'N2_WalkInShower', 'N2_Toilet', 'N2_DoubleVanity', 'N2_DressingWardrobe', 'N2_Washer', 'N2_Dryer'];
     const boxes = parts.map((n) => box(byName(n)));

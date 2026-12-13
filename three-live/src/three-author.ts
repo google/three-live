@@ -36,7 +36,6 @@ import {
 } from './security-limits';
 import {installArchitectureKit} from './kits/architecture';
 import {installFramesHelper} from './kits/frames';
-import {installElectronicsKit} from './kits/electronics';
 import {installIndustrialKit} from './kits/industrial';
 import {installInteriorKit} from './kits/interior';
 import {installMechanicalKit} from './kits/mechanical';
@@ -1492,7 +1491,6 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
   installFramesHelper(THREE, getSharedRegistry());
   installIndustrialKit(THREE, getSharedRegistry());
   installScienceKit(THREE, getSharedRegistry());
-  installElectronicsKit(THREE, getSharedRegistry());
   installInteriorKit(THREE, getSharedRegistry());
   installIKExtension(THREE, getSharedRegistry());
   installLodExtension(THREE, getSharedRegistry());

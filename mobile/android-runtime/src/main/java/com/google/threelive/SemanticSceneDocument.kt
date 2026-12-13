@@ -239,47 +239,6 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
         ),
       )
     )
-    // --- Electronics (Phase G8) ---
-    registerType(
-      TypeDefinition(
-        type = "electronics.pcbBoard",
-        typeVersion = 1,
-        description = "Parametric FR4 printed circuit board",
-        fields = listOf(
-          FieldSchema("width", "number", 0.095, 0.01, 1.0, "m"),
-          FieldSchema("depth", "number", 0.07, 0.01, 1.0, "m"),
-          FieldSchema("thickness", "number", 0.0016, 0.0004, 0.01, "m"),
-          FieldSchema("cornerRadius", "number", 0.002, 0.0, 0.05, "m"),
-        ),
-      )
-    )
-    registerType(
-      TypeDefinition(
-        type = "electronics.connector",
-        typeVersion = 1,
-        description = "Parametric PCB connector with designator and net",
-        fields = listOf(
-          FieldSchema("kind", "string", "jst-xh"),
-          FieldSchema("poles", "integer", 4, 2.0, 16.0),
-          FieldSchema("designator", "string", "J1"),
-          FieldSchema("net", "string", "SIG"),
-        ),
-      )
-    )
-    registerType(
-      TypeDefinition(
-        type = "electronics.wire",
-        typeVersion = 1,
-        description = "Parametric wire whose endpoints follow connected connectors while preserving net",
-        fields = listOf(
-          FieldSchema("from", "vec3", listOf(0.0, 0.002, 0.0), unit = "m"),
-          FieldSchema("to", "vec3", listOf(0.03, 0.002, 0.0), unit = "m"),
-          FieldSchema("archHeight", "number", 0.01, 0.0, 0.2, "m"),
-          FieldSchema("radius", "number", 0.0005, 0.0001, 0.01, "m"),
-          FieldSchema("net", "string", "SIG"),
-        ),
-      )
-    )
   }
 
   fun registerType(def: TypeDefinition) {
@@ -725,64 +684,6 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
           lines.add("const $v = new THREE.Mesh(new THREE.Science.IsoSurfaceGeometry(${MiniJson.stringify(opts)}), new THREE.MeshStandardMaterial({color: $color, vertexColors: true, roughness: $rough, metalness: $metal}));")
           lines.add("$v.userData = ${MiniJson.stringify(sfMeta)};")
         }
-        "electronics.pcbBoard" -> {
-          val w = (props["width"] as? Number)?.toDouble() ?: 0.095
-          val d = (props["depth"] as? Number)?.toDouble() ?: 0.07
-          val t = (props["thickness"] as? Number)?.toDouble() ?: 0.0016
-          val cr = (props["cornerRadius"] as? Number)?.toDouble() ?: 0.002
-          lines.add("const $v = new THREE.Mesh(new THREE.Electronics.PcbBoardGeometry({width: $w, depth: $d, thickness: $t, cornerRadius: $cr}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
-        }
-        "electronics.connector" -> {
-          val kind = MiniJson.stringify(props["kind"] as? String ?: "jst-xh")
-          val poles = (props["poles"] as? Number)?.toInt() ?: 4
-          val des = MiniJson.stringify(props["designator"] as? String ?: "J1")
-          val net = MiniJson.stringify(props["net"] as? String ?: "SIG")
-          lines.add("const $v = new THREE.Mesh(new THREE.Electronics.ConnectorGeometry({kind: $kind, poles: $poles}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
-          lines.add("$v.userData = {designator: $des, net: $net};")
-        }
-        "electronics.wire" -> {
-          val ah = (props["archHeight"] as? Number)?.toDouble() ?: 0.01
-          val rad = (props["radius"] as? Number)?.toDouble() ?: 0.0005
-          val net = MiniJson.stringify(props["net"] as? String ?: "SIG")
-          var fromExpr = MiniJson.stringify(props["from"] ?: listOf(0.0, 0.002, 0.0))
-          var toExpr = MiniJson.stringify(props["to"] ?: listOf(0.03, 0.002, 0.0))
-          var hasAttached = false
-          var parentVar: String? = null
-          val rels = MiniJson.asList(n["relationships"])
-          if (rels != null) {
-            for (item in rels) {
-              val r = MiniJson.asMap(item) ?: continue
-              val rk = r["kind"] as? String ?: ""
-              val tid = r["targetId"] as? String ?: continue
-              if (rk == "containedBy" || rk == "hostedBy") {
-                parentVar = vars[tid]
-                continue
-              }
-              if (rk != "attachedTo") continue
-              val tv = vars[tid] ?: continue
-              val cf = r["childFrame"] as? String ?: "start"
-              val fk = MiniJson.stringify(r["parentFrame"] as? String ?: "mate")
-              val expr = "(() => { scene.updateMatrixWorld(true); $tv.updateMatrixWorld(true); const _f = $tv.geometry?.userData?.frames?.[$fk] ?? $tv.userData?.frames?.[$fk]; const _v = _f ? new THREE.Vector3(_f.position[0], _f.position[1], _f.position[2]) : new THREE.Vector3(0, 0, 0); _v.applyMatrix4($tv.matrixWorld); return [_v.x, _v.y, _v.z]; })()"
-              if (cf == "start" || cf == "from") {
-                fromExpr = expr
-                hasAttached = true
-              } else if (cf == "end" || cf == "to") {
-                toExpr = expr
-                hasAttached = true
-              }
-            }
-          }
-          val la = if (hasAttached && parentVar != null) {
-            "(() => { scene.updateMatrixWorld(true); $parentVar.updateMatrixWorld(true); const _inv = $parentVar.matrixWorld.clone().invert(); const _v = new THREE.Vector3(${v}_a[0], ${v}_a[1], ${v}_a[2]).applyMatrix4(_inv); return [_v.x, _v.y, _v.z]; })()"
-          } else "${v}_a"
-          val lb = if (hasAttached && parentVar != null) {
-            "(() => { scene.updateMatrixWorld(true); $parentVar.updateMatrixWorld(true); const _inv = $parentVar.matrixWorld.clone().invert(); const _v = new THREE.Vector3(${v}_b[0], ${v}_b[1], ${v}_b[2]).applyMatrix4(_inv); return [_v.x, _v.y, _v.z]; })()"
-          } else "${v}_b"
-          lines.add("const ${v}_a = $fromExpr;")
-          lines.add("const ${v}_b = $toExpr;")
-          lines.add("const $v = new THREE.Mesh(new THREE.Electronics.WireHarnessGeometry({from: $la, to: $lb, archHeight: $ah, radius: $rad}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
-          lines.add("$v.userData = {net: $net, endpoints: {from: ${v}_a, to: ${v}_b}};")
-        }
         else -> lines.add("const $v = new THREE.Group();")
       }
       val qId = MiniJson.stringify(id)
@@ -790,7 +691,7 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
       val layerPart = (n["layer"] as? String)?.let { ", \"layer\": ${MiniJson.stringify(it)}" } ?: ""
       lines.add("$v.name = $qId;")
       lines.add("$v.userData = Object.assign($v.userData || {}, {\"semanticId\": $qId, \"semanticType\": $qTy$layerPart});")
-      val isEndpointRouted = ty == "industrial.pipeRun" || ty == "electronics.wire"
+      val isEndpointRouted = ty == "industrial.pipeRun"
       val hasAttachedEndpoints = isEndpointRouted &&
         (MiniJson.asList(n["relationships"])?.any { MiniJson.asMap(it)?.get("kind") == "attachedTo" } == true)
       val tr = MiniJson.asMap(n["transform"])
@@ -1004,8 +905,6 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
         listOf("gyroid", "schwarz-p", "schwarz-d", "pi-orbital", "sp3-hybrid", "dipole-potential")
       "science.scalarField" to "colormap" ->
         listOf("viridis", "plasma", "turbo", "coolwarm", "plddt", "spectrum")
-      "electronics.connector" to "kind" ->
-        listOf("usb-c", "usb-a", "rj45", "barrel-jack", "sma", "terminal-block", "hdmi", "microsd", "jst-xh")
       else -> null
     }
 
@@ -1020,9 +919,6 @@ class SemanticSceneDocument(private var documentId: String = "doc_default") {
       "industrial.conveyor" -> Triple(0x475569, 0.45, 0.6)
       "science.representation" -> Triple(0xffffff, 0.38, 0.12)
       "science.scalarField" -> Triple(0xffffff, 0.45, 0.1)
-      "electronics.pcbBoard" -> Triple(0x15803d, 0.55, 0.15)
-      "electronics.connector" -> Triple(0xe2e8f0, 0.45, 0.35)
-      "electronics.wire" -> Triple(0xef4444, 0.5, 0.1)
       else -> Triple(0x94a3b8, 0.5, 0.1)
     }
 

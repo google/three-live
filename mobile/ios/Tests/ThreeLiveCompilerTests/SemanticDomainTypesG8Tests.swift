@@ -19,7 +19,7 @@ import XCTest
 @testable import ThreeLiveCompiler
 @testable import ThreeLiveRuntime
 
-/// Phase G8 cross-platform domain semantic node tests (Industrial, Science, Electronics).
+/// Phase G8 cross-platform domain semantic node tests (Industrial, Science).
 final class SemanticDomainTypesG8Tests: XCTestCase {
 
   private func parse(_ s: String) throws -> [String: Any] {
@@ -27,7 +27,7 @@ final class SemanticDomainTypesG8Tests: XCTestCase {
     return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
   }
 
-  func testAllTenDomainTypesRegistered() throws {
+  func testAllSevenDomainTypesRegistered() throws {
     let doc = SemanticSceneDocument(documentId: "ios_g8_types")
     let res = try parse(doc.call("{\"op\":\"listTypes\"}"))
     let types = Set(res["result"] as? [String] ?? [])
@@ -39,9 +39,6 @@ final class SemanticDomainTypesG8Tests: XCTestCase {
       "science.moleculeDataset",
       "science.representation",
       "science.scalarField",
-      "electronics.pcbBoard",
-      "electronics.connector",
-      "electronics.wire",
     ] {
       XCTAssertTrue(types.contains(expected), "Missing semantic type \(expected)")
     }
@@ -146,58 +143,33 @@ final class SemanticDomainTypesG8Tests: XCTestCase {
     XCTAssertGreaterThan(ribGlb.count, 1000)
   }
 
-  func testElectronicsConnectorMoveWireNetAndAtomicRollback() async throws {
-    let doc = SemanticSceneDocument(documentId: "ios_g8_elec")
+  func testIndustrialValidationAndAtomicRollback() async throws {
+    let doc = SemanticSceneDocument(documentId: "ios_g8_rollback")
     let r1 = try parse(doc.call("""
       {
         "op": "apply",
         "baseRevision": 0,
         "ops": [
-          {"op": "addNode", "node": {"id": "pcb_1", "type": "electronics.pcbBoard", "props": {"width": 0.1, "depth": 0.08}}},
-          {"op": "addNode", "node": {"id": "j1", "type": "electronics.connector", "props": {"kind": "jst-xh", "poles": 4, "designator": "J1", "net": "SPI_SCK"}, "transform": {"position": [-0.03, 0.002, 0]}, "relationships": [{"kind": "containedBy", "targetId": "pcb_1"}]}},
-          {"op": "addNode", "node": {"id": "j2", "type": "electronics.connector", "props": {"kind": "jst-xh", "poles": 4, "designator": "J2", "net": "SPI_SCK"}, "transform": {"position": [0.03, 0.002, 0]}, "relationships": [{"kind": "containedBy", "targetId": "pcb_1"}]}},
-          {"op": "addNode", "node": {
-            "id": "wire_sck",
-            "type": "electronics.wire",
-            "props": {"archHeight": 0.012, "net": "SPI_SCK"},
-            "relationships": [
-              {"kind": "attachedTo", "targetId": "j1", "childFrame": "from", "parentFrame": "mate"},
-              {"kind": "attachedTo", "targetId": "j2", "childFrame": "to", "parentFrame": "mate"}
-            ]
-          }}
+          {"op": "addNode", "node": {"id": "pump_1", "type": "industrial.pump", "props": {"suctionSize": "DN80", "dischargeSize": "DN50"}}},
+          {"op": "addNode", "node": {"id": "valve_1", "type": "industrial.valve", "props": {"kind": "butterfly", "size": "DN50"}}}
         ]
       }
       """))
     XCTAssertEqual(r1["ok"] as? Bool, true)
 
-    // Mid-batch invalid poles (999 > 16) rolls back net edit
+    // Mid-batch invalid motorPowerKw rolls back valve edit
     let fail = try parse(doc.call("""
       {
         "op": "apply",
         "baseRevision": 1,
         "ops": [
-          {"op": "updateProps", "id": "wire_sck", "props": {"net": "BROKEN"}},
-          {"op": "updateProps", "id": "j1", "props": {"poles": 999}}
+          {"op": "updateProps", "id": "valve_1", "props": {"size": "DN100"}},
+          {"op": "updateProps", "id": "pump_1", "props": {"motorPowerKw": 99999}}
         ]
       }
       """))
     XCTAssertEqual(fail["ok"] as? Bool, false)
     XCTAssertEqual(doc.currentRevision, 1)
-
-    let move = try parse(doc.call("""
-      {"op":"apply","baseRevision":1,"ops":[{"op":"setTransform","id":"j2","transform":{"position":[0.045,0.002,0.02]}}]}
-      """))
-    XCTAssertEqual(move["ok"] as? Bool, true)
-    let script = doc.toScript()
-    XCTAssertTrue(script.contains("WireHarnessGeometry"))
-    XCTAssertTrue(script.contains("SPI_SCK"))
-    XCTAssertTrue(script.contains("0.045, 0.002, 0.02"))
-
-    let glb = try await doc.compile()
-    XCTAssertGreaterThan(glb.count, 1000)
-    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
-    session.start()
-    XCTAssertNotNil(session.nodeIndex(named: "wire_sck"))
   }
 
   func testZeroOneNumericBridgingEnumAndInjectionHardening() async throws {
@@ -210,7 +182,6 @@ final class SemanticDomainTypesG8Tests: XCTestCase {
         "ops": [
           {"op": "addNode", "node": {"id": "v_zero", "type": "industrial.valve", "props": {"kind": "butterfly", "size": "DN50", "openFraction": 0, "includeActuator": false}}},
           {"op": "addNode", "node": {"id": "v_one", "type": "industrial.valve", "props": {"kind": "butterfly", "size": "DN50", "openFraction": 1, "includeActuator": true}}},
-          {"op": "addNode", "node": {"id": "w_zero", "type": "electronics.wire", "props": {"from": [0, 0.002, 0], "to": [0.03, 0.002, 0], "archHeight": 0, "net": "GND"}}},
           {"op": "addNode", "node": {"id": "sf_zero", "type": "science.scalarField", "props": {"preset": "gyroid", "isoLevel": 0, "bounds": 1, "resolution": 10, "colormap": "plddt"}}}
         ]
       }

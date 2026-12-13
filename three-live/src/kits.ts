@@ -16,7 +16,6 @@
  * - `kit-architecture`: `THREE.Architecture`
  * - `kit-industrial`: `THREE.Industrial`
  * - `kit-science`: `THREE.Science`
- * - `kit-electronics`: `THREE.Electronics`
  * - `kit-interior`: `THREE.Interior`
  */
 
@@ -42,5 +41,4 @@ export * from './kit-mechanical';
 export * from './kit-architecture';
 export * from './kit-industrial';
 export * from './kit-science';
-export * from './kit-electronics';
 export * from './kit-interior';

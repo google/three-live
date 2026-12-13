@@ -34,14 +34,7 @@ final class FramesAttachParityTests: XCTestCase {
     valve.name = 'N3_Valve';
     scene.add(pipe);
     THREE.Frames.attach(valve, 'inlet', pipe, 'outlet');
-
-    const pcb = new THREE.Mesh(new THREE.Electronics.PcbBoardGeometry({}), mat);
-    pcb.name = 'N3_Pcb';
-    const hdr = new THREE.Mesh(new THREE.Electronics.PinHeaderGeometry({ cols: 4 }), mat);
-    hdr.name = 'N3_Header';
-    scene.add(pcb);
-    THREE.Frames.attach(hdr, 'mount', pcb, 'top', { rollDeg: 90 });
-    THREE.Frames.materializeSnapSocket(pcb, 'bottom', { name: 'N3_PcbSocket' });
+    THREE.Frames.materializeSnapSocket(pipe, 'inlet', { name: 'N3_PipeSocket' });
     """
 
   func testFramesAttachAndSnapSocketCompile() async throws {
@@ -52,8 +45,6 @@ final class FramesAttachParityTests: XCTestCase {
     session.start()
     XCTAssertNotNil(session.nodeIndex(named: "N3_Pipe"))
     XCTAssertNotNil(session.nodeIndex(named: "N3_Valve"))
-    XCTAssertNotNil(session.nodeIndex(named: "N3_Pcb"))
-    XCTAssertNotNil(session.nodeIndex(named: "N3_Header"))
-    XCTAssertNotNil(session.nodeIndex(named: "N3_PcbSocket"))
+    XCTAssertNotNil(session.nodeIndex(named: "N3_PipeSocket"))
   }
 }
