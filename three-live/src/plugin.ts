@@ -26,6 +26,18 @@ import type {
 
 export interface ThreeLivePlugin {
   readonly name: string;
+  /**
+   * Optional list of plugin-owned HTML attribute names observed automatically
+   * by `ThreeLiveElement` via a lazy `MutationObserver` (allocated only when
+   * at least one registered plugin declares custom attributes).
+   */
+  readonly observedAttributes?: readonly string[];
+  /**
+   * Optional property descriptors installed on `ThreeLiveElement.prototype`
+   * when this plugin registers (supports both pre-registration and late
+   * registration after `<three-live>` / `<model-viewer>` is already defined).
+   */
+  readonly elementProperties?: Readonly<Record<string, PropertyDescriptor>>;
   onRegister?(): void;
   onElementConnected?(element: any): void;
   onAttributeChanged?(
@@ -395,6 +407,8 @@ export interface SharedThreeLiveRegistry {
    * authoring extensions (`cadPlugin`, `ikPlugin`).
    */
   workerExtensionInstallers?: Array<(threeNs: unknown, reg: unknown) => void>;
+  /** Listeners installed by `ThreeLiveElement` bundles to wire plugin-owned attributes & prototype properties. */
+  pluginRegisteredListeners?: Array<(plugin: ThreeLivePlugin) => void>;
   /**
    * Shared RGBA8 -> PNG data URI encoder (`png-encode.ts`) installed by the
    * three-author engine so serialized worker installers (`CanvasTexture`) can
@@ -724,9 +738,14 @@ export function registerWorkerExtensionInstaller(
 }
 
 export function registerPlugin(plugin: ThreeLivePlugin): void {
-  const plugins = getSharedRegistry().plugins;
-  if (!plugins.some((p) => p.name === plugin.name)) {
-    plugins.push(plugin);
+  const reg = getSharedRegistry();
+  if (!reg.plugins.some((p) => p.name === plugin.name)) {
+    reg.plugins.push(plugin);
+  }
+  if (reg.pluginRegisteredListeners) {
+    for (const listener of reg.pluginRegisteredListeners) {
+      listener(plugin);
+    }
   }
   plugin.onRegister?.();
 }

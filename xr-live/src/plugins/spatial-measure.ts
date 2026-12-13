@@ -1300,6 +1300,7 @@ export function resolveTapeHitPoint(
 /** `ThreeLivePlugin` providing 3D dimension callouts and AR tape measurement. */
 export const spatialMeasurePlugin: ThreeLivePlugin = {
   name: 'xr-live-spatial-measure',
+  observedAttributes: ['spatial-measure', 'measure-unit', 'measure-scale'],
   // tslint:disable-next-line:no-any WebXR session init dictionary.
   onConfigureXRSessionInit(element: any, sessionInit: any): void {
     const cfg = resolveSpatialMeasureConfig(element);

@@ -410,6 +410,13 @@ async function captureCanvasBlob(
 /** Optional `ThreeLivePlugin` registering progressive path tracing & `renderPhoto`. */
 export const pathTracerPlugin: ThreeLivePlugin = {
   name: 'pathtracer',
+  observedAttributes: [
+    'pathtrace',
+    'pathtrace-samples',
+    'pathtrace-bounces',
+    'pathtrace-idle-ms',
+    'pathtrace-scale',
+  ],
 
   onLoadModel(viewer) {
     const s = getState(viewer);

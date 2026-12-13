@@ -102,6 +102,7 @@ import {
   type AmbientOcclusionQuality,
   type RendererPreference,
   type ShadowMapsMode,
+  type ThreeLivePlugin,
 } from './plugin';
 import {
   getWebRendererFactory,
@@ -401,9 +402,43 @@ export function parseShadowMapSize(raw: string | null | undefined): number | nul
   return 2 ** Math.round(Math.log2(clamped));
 }
 
+const pluginObservedAttrs = new Set<string>();
+const connectedThreeLiveElements = new Set<ThreeLiveElement>();
+
+function wirePluginForElement(plugin: ThreeLivePlugin): void {
+  if (plugin.observedAttributes?.length) {
+    const added: string[] = [];
+    for (const raw of plugin.observedAttributes) {
+      const attr = String(raw).trim().toLowerCase();
+      if (attr && !pluginObservedAttrs.has(attr)) {
+        pluginObservedAttrs.add(attr);
+        added.push(attr);
+      }
+    }
+    if (added.length) {
+      for (const el of connectedThreeLiveElements) {
+        (el as any).syncPluginAttributeObserver(added);
+      }
+    }
+  }
+  if (plugin.elementProperties) {
+    for (const [key, desc] of Object.entries(plugin.elementProperties)) {
+      if (key === 'prototype' || key in ThreeLiveElement.prototype) continue;
+      Object.defineProperty(ThreeLiveElement.prototype, key, {
+        ...desc,
+        configurable: true,
+      });
+    }
+  }
+}
+
+export function getRegisteredPluginAttributes(): string[] {
+  return Array.from(pluginObservedAttrs);
+}
+
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size ambient-occlusion ambient-occlusion-intensity ambient-occlusion-radius ambient-occlusion-quality pathtrace pathtrace-samples pathtrace-bounces pathtrace-idle-ms pathtrace-scale section-plane section-gizmo section-cap section-cap-color cutaway explode explode-mode explode-scale spatial-measure measure-unit measure-scale'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size section-plane section-gizmo section-cap section-cap-color cutaway'.split(
       ' ',
     );
 
@@ -876,6 +911,8 @@ export class ThreeLiveElement extends BaseElement {
     }
 
     this.isConnectedEl = true;
+    connectedThreeLiveElements.add(this);
+    this.syncPluginAttributeObserver();
     this.setupDOM();
     this.setupAccessibility();
     this.setupResizeObserver();
@@ -997,12 +1034,70 @@ export class ThreeLiveElement extends BaseElement {
     );
   }
 
+  private pluginAttrObserver: MutationObserver | null = null;
+  private notifiedPluginAttrs = new Map<string, string | null>();
+
+  /**
+   * Lazily attaches a filtered `MutationObserver` ONLY for plugin-declared
+   * `observedAttributes` that are not already observed by this element class
+   * (or subclass). Coalesces rapid mutations per batch and replays initial /
+   * pre-connect values on connect or late plugin registration.
+   */
+  private syncPluginAttributeObserver(replayAttrs?: readonly string[]): void {
+    this.pluginAttrObserver?.disconnect();
+    this.pluginAttrObserver = null;
+    if (!this.isConnectedEl) return;
+    const coreAttrs = new Set(
+      (this.constructor as any)?.observedAttributes ??
+        ThreeLiveElement.observedAttributes,
+    );
+    const extraAttrs = getRegisteredPluginAttributes().filter(
+      (a) => !coreAttrs.has(a),
+    );
+    if (!extraAttrs.length) return;
+
+    const notify = (n: string, o: string | null, v: string | null) => {
+      this.notifiedPluginAttrs.set(n, v);
+      for (const p of getRegisteredPlugins()) p.onAttributeChanged?.(this, n, o, v);
+    };
+    for (const attr of replayAttrs
+      ? replayAttrs.filter((a) => !coreAttrs.has(a))
+      : extraAttrs) {
+      const v = this.getAttr(attr);
+      const o = this.notifiedPluginAttrs.get(attr) ?? null;
+      if (v !== o) notify(attr, o, v);
+    }
+
+    if (typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver((records) => {
+      const firstOld = new Map<string, string | null>();
+      for (const rec of records) {
+        if (rec.attributeName && !firstOld.has(rec.attributeName)) {
+          firstOld.set(rec.attributeName, rec.oldValue);
+        }
+      }
+      for (const [n, o] of firstOld) {
+        const v = this.getAttr(n);
+        if (o !== v) notify(n, o, v);
+      }
+    });
+    observer.observe(this as unknown as Node, {
+      attributes: true,
+      attributeOldValue: true,
+      attributeFilter: extraAttrs,
+    });
+    this.pluginAttrObserver = observer;
+  }
+
   disconnectedCallback(): void {
+    this.isConnectedEl = false;
+    this.pluginAttrObserver?.disconnect();
+    this.pluginAttrObserver = null;
+    connectedThreeLiveElements.delete(this);
+
     for (const plugin of getRegisteredPlugins()) {
       plugin.onElementDisconnected?.(this);
     }
-
-    this.isConnectedEl = false;
     this.isRevealed = false;
     this.posterForcedVisible = false;
     this.evictedByPool = false;
@@ -3827,7 +3922,7 @@ export class ThreeLiveElement extends BaseElement {
     prop: string,
     get: (this: AttrTarget) => unknown,
     set: (this: AttrTarget, v: unknown) => void,
-  ) => Object.defineProperty(proto, prop, {get, set, configurable: true});
+  ) => Object.defineProperty(ThreeLiveElement.prototype, prop, {get, set, configurable: true});
   const kebab = (s: string) =>
     s.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
   for (const p of 'src cameraOrbit cameraTarget minCameraOrbit maxCameraOrbit fieldOfView iosSrc scriptSrc poster alt selectedMesh environmentImage skyboxImage animationName'.split(
@@ -3896,7 +3991,15 @@ export class ThreeLiveElement extends BaseElement {
   }
 }
 
-// Auto-register <three-live> custom element
+// Auto-register plugin hook & <three-live> custom element
+(() => {
+const reg = getSharedRegistry();
+const listeners = (reg.pluginRegisteredListeners ??= []);
+if (!listeners.includes(wirePluginForElement)) {
+  listeners.push(wirePluginForElement);
+}
+for (const existing of reg.plugins) wirePluginForElement(existing);
+})();
 if (
   typeof customElements !== 'undefined' &&
   !customElements.get('three-live')

@@ -990,6 +990,7 @@ interface SelectDetail {
 /** `ThreeLivePlugin` providing multi-part exploded views & section clipping. */
 export const explodedViewPlugin: ThreeLivePlugin = {
   name: 'xr-live-exploded-view',
+  observedAttributes: ['explode', 'explode-mode', 'explode-scale'],
   // tslint:disable-next-line:no-any Host element is `<xr-live>`.
   onElementConnected(element: any): void {
     if (!element) return;
