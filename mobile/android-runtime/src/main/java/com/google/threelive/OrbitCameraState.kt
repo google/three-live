@@ -42,7 +42,10 @@ data class ThreeLiveCameraOptions(
   val autoRotateDelayMs: Long = 3000,
   val rotationPerSecond: String? = null,
   val distanceMode: String? = null,
-  /** `min-field-of-view` / `max-field-of-view` (`null` keeps the current limits; 10..90° by default). */
+  /**
+   * `min-field-of-view` / `max-field-of-view` (`null` keeps the current limits; 12° / 30° by
+   * default, like `<model-viewer>`).
+   */
   val minFieldOfView: String? = null,
   val maxFieldOfView: String? = null,
   /** `zoom-sensitivity` multiplier for pinch and [OrbitCameraState.zoom] (`null` keeps the current value, 1). */
@@ -55,7 +58,7 @@ data class ThreeLiveCameraChange(
   val theta: Int,
   /** Polar angle from +Y in whole degrees (`90` = level), like the web viewer and `<model-viewer>`. */
   val phi: Int,
-  /** `boundsRadius * 2.5 / distance`, rounded to 0.01. */
+  /** `idealDistance / distance` (the web viewer's zoom), rounded to 0.01. */
   val zoom: Double,
   /** Distance to the target in meters, rounded to 0.01. */
   val distance: Double,
@@ -68,7 +71,10 @@ data class ThreeLiveCameraChange(
 /**
  * Pure orbit-camera model matching the web `ThreeView` camera: azimuth θ and elevation φ around a
  * target, smoothed toward drag / pinch targets, with orbit limits, a turntable auto-rotate that
- * spins the model (not the camera), and change reporting at 1° / 0.02 zoom granularity.
+ * spins the model (not the camera) about the camera target, and change reporting at 1° / 0.02 zoom
+ * granularity. Defaults are `<model-viewer>`'s: `camera-orbit="0deg 75deg 105%"`,
+ * `field-of-view="30deg"` and `rotation-per-second="auto"` (π/32 rad/s), where 100% is the ideal
+ * distance `boundsRadius / sin(fov / 2)` ([idealDistance]).
  *
  * Renderers own one instance, feed it input and [step] it every frame, then read [eye] / [target].
  */
@@ -81,26 +87,34 @@ class OrbitCameraState {
   var boundsRadius: Double = 1.0
     private set
 
-  /** Vertical field of view in degrees, clamped to [minimumFieldOfViewDeg]..[maximumFieldOfViewDeg]. */
-  var fieldOfViewDeg: Double = 45.0
+  /**
+   * Vertical field of view in degrees (`<model-viewer>`'s default `30`), clamped to
+   * [minimumFieldOfViewDeg]..[maximumFieldOfViewDeg].
+   */
+  var fieldOfViewDeg: Double = DEFAULT_FOV_DEG
     private set
 
-  /** `min-field-of-view` in degrees (10 when unset). */
-  var minimumFieldOfViewDeg: Double = 10.0
+  /** `min-field-of-view` in degrees (`<model-viewer>`'s `12` when unset). */
+  var minimumFieldOfViewDeg: Double = DEFAULT_MIN_FOV_DEG
     private set
 
-  /** `max-field-of-view` in degrees (90 when unset). */
-  var maximumFieldOfViewDeg: Double = 90.0
+  /**
+   * `max-field-of-view` in degrees. Unset (`auto`) it is the framed default `30`, like
+   * `<model-viewer>` (which also widens it for narrow viewports by the ideal aspect).
+   */
+  var maximumFieldOfViewDeg: Double = DEFAULT_FOV_DEG
     private set
 
-  private var requestedFieldOfViewDeg = 45.0
+  private var requestedFieldOfViewDeg = DEFAULT_FOV_DEG
 
   /** `zoom-sensitivity` (default 1). */
   var zoomSensitivity: Double = 1.0
     private set
 
   /**
-   * Distance framing mode: `"auto"` / `"relative"` (`2.5 × boundsRadius`) or `"absolute"` (`3.0m`).
+   * Distance framing mode: `"auto"` / `"relative"` (default distance `1.05 × boundsRadius / sin(fov
+   * / 2)`, like `<model-viewer>`) or `"absolute"` (`3.0m`, also the 100% reference for `%` radii and
+   * zoom).
    */
   var distanceMode: String = "auto"
     private set
@@ -118,7 +132,10 @@ class OrbitCameraState {
   var distance: Double = DEFAULT_DISTANCE
     private set
 
-  /** Turntable rotation of the model around the vertical axis through [boundsCenter], radians. */
+  /**
+   * Turntable rotation of the model around the vertical axis through [turntablePivot] (the camera
+   * target), radians.
+   */
   var turntableRad: Double = 0.0
     private set
 
@@ -138,13 +155,18 @@ class OrbitCameraState {
   private var maxDistance: Double? = null
 
   private var autoRotate = false
-  private var autoRotateSpeed = PI / 6
+  private var autoRotateSpeed = DEFAULT_ROTATION_SPEED
   private var autoRotateDelayMs = 3000L
   private var lastInteractionMs = Long.MIN_VALUE / 2
 
   private var initialTheta: Double? = null
   private var initialPhi: Double? = null
   private var initialDistance: Double? = null
+  /**
+   * `camera-orbit` radius as a percentage of [idealDistance] (`"200%"`); an `auto` radius leaves
+   * both this and [initialDistance] `null` (the default distance).
+   */
+  private var initialDistancePercent: Double? = null
 
   private var lastTheta = Int.MIN_VALUE
   private var lastPhi = Int.MIN_VALUE
@@ -183,9 +205,45 @@ class OrbitCameraState {
   }
 
   /**
+   * The 100% framing distance (`<model-viewer>` idealCameraDistance): `boundsRadius / sin(fov / 2)`,
+   * or `3.0m` when `distanceMode == "absolute"`. `%` radii and zoom are relative to it.
+   */
+  val idealDistance: Double
+    get() =
+      if (distanceMode == "absolute") DEFAULT_DISTANCE
+      else framingRadius / max(0.1, sin(Math.toRadians(fieldOfViewDeg) / 2))
+
+  /**
+   * Radius of a sphere about the camera target that encloses the bounds (`<model-viewer>` measures
+   * its framing sphere about the target): `boundsRadius + |camera-target − boundsCenter|`, an upper
+   * bound of the exact vertex radius, or [boundsRadius] without a `camera-target`.
+   */
+  val framingRadius: Double
+    get() {
+      val t = customTarget ?: return boundsRadius
+      val dx = t[0] - boundsCenter[0]
+      val dy = t[1] - boundsCenter[1]
+      val dz = t[2] - boundsCenter[2]
+      return boundsRadius + Math.sqrt(dx * dx + dy * dy + dz * dz)
+    }
+
+  /** The default distance: `105%` of [idealDistance] (`3.0m` when `"absolute"`). */
+  val defaultDistance: Double
+    get() =
+      if (distanceMode == "absolute") DEFAULT_DISTANCE
+      else idealDistance * DEFAULT_RADIUS_PERCENT / 100.0
+
+  /** The authored `camera-orbit` radius (meters or `%` of [idealDistance]), else the default. */
+  private val resolvedInitialDistance: Double
+    get() =
+      initialDistance
+        ?: initialDistancePercent?.let { idealDistance * it / 100.0 }
+        ?: defaultDistance
+
+  /**
    * Sets the scene bounds after a model loads and frames it like the web viewer: the initial orbit
-   * (if any), `3.0m` when `distanceMode == "absolute"`, or `2.5 × radius`, snapping the smoothed
-   * state.
+   * radius (if any), else `105%` of [idealDistance], else `3.0m` when `distanceMode == "absolute"`,
+   * snapping the smoothed state.
    */
   fun setBounds(center: DoubleArray, radius: Double) {
     if (center.size >= 3 && center.all { it.isFinite() }) {
@@ -195,8 +253,7 @@ class OrbitCameraState {
     turntableRad = 0.0
     targetTheta = clampTheta(initialTheta ?: targetTheta)
     targetPhi = clampPhi(initialPhi ?: targetPhi)
-    val defaultDist = if (distanceMode == "absolute") DEFAULT_DISTANCE else boundsRadius * 2.5
-    targetDistance = clampDistance(initialDistance ?: defaultDist)
+    targetDistance = clampDistance(resolvedInitialDistance)
     snap()
   }
 
@@ -256,7 +313,7 @@ class OrbitCameraState {
     val thetaDeg = ((Math.toDegrees(theta) % 360 + 360) % 360).roundToInt() % 360
     // Report the polar angle (model-viewer `camera-orbit` semantics); `phi` is elevation.
     val phiDeg = (90.0 - Math.toDegrees(phi)).roundToInt()
-    val zoom = ((boundsRadius * 2.5 / distance) * 100).roundToInt() / 100.0
+    val zoom = ((idealDistance / distance) * 100).roundToInt() / 100.0
     val moved =
       lastTheta == Int.MIN_VALUE ||
         abs(thetaDeg - lastTheta) >= 1 ||
@@ -281,8 +338,7 @@ class OrbitCameraState {
     if (followTarget == null && followFrame != null) {
       followFrame = null
       targetPhi = clampPhi(initialPhi ?: DEFAULT_PHI)
-      val defaultDist = if (distanceMode == "absolute") DEFAULT_DISTANCE else boundsRadius * 2.5
-      targetDistance = clampDistance(initialDistance ?: defaultDist)
+      targetDistance = clampDistance(resolvedInitialDistance)
     }
   }
 
@@ -365,12 +421,21 @@ class OrbitCameraState {
     dir[2] = dz
   }
 
-  /** Column-major model matrix of the turntable (rotation about +Y through [boundsCenter]). */
+  /**
+   * Turntable pivot: the camera target (`camera-target`, else [boundsCenter]), so auto-rotate spins
+   * the model in place under the camera like `<model-viewer>`. A follow target is excluded
+   * (following stops auto-rotate).
+   */
+  val turntablePivot: DoubleArray
+    get() = (customTarget ?: boundsCenter).copyOf()
+
+  /** Column-major model matrix of the turntable (rotation about +Y through [turntablePivot]). */
   fun turntableMatrix(out: FloatArray = FloatArray(16)): FloatArray {
     val c = cos(turntableRad)
     val s = sin(turntableRad)
-    val cx = boundsCenter[0]
-    val cz = boundsCenter[2]
+    val pivot = customTarget ?: boundsCenter
+    val cx = pivot[0]
+    val cz = pivot[2]
     out.fill(0f)
     out[0] = c.toFloat()
     out[2] = (-s).toFloat()
@@ -388,15 +453,34 @@ class OrbitCameraState {
     if (parts.size < 2) return
     val t = parseAngleDeg(parts[0])
     val p = parseAngleDeg(parts[1])
-    val d = parts.getOrNull(2)?.let { parseMeters(it) }?.takeIf { it > 0 }
-    if (t == null && p == null) return
-    initialTheta = t?.let { Math.toRadians(it) }
+    // `<model-viewer>`: an `auto` angle is the default orbit (θ 0°, polar 75°).
+    val autoTheta = parts[0] == "auto"
+    val autoPhi = parts[1] == "auto"
+    val r = parts.getOrNull(2)
+    val d = r?.takeIf { !it.endsWith("%") }?.let { parseMeters(it) }?.takeIf { it > 0 }
+    // `%` radii are relative to [idealDistance]; an `auto` radius is the default distance (`105%`,
+    // or `3m` in absolute mode).
+    val autoRadius = r == "auto"
+    val pct =
+      r?.takeIf { it.endsWith("%") }
+        ?.removeSuffix("%")
+        ?.toDoubleOrNull()
+        ?.takeIf { it.isFinite() && it > 0 }
+    if (
+      t == null && p == null && d == null && pct == null && !autoTheta && !autoPhi && !autoRadius
+    ) {
+      return
+    }
+    initialTheta = if (autoTheta) DEFAULT_THETA else t?.let { Math.toRadians(it) }
     // `camera-orbit` phi is polar from +Y (model-viewer); internal `phi` is elevation.
-    initialPhi = p?.let { Math.toRadians(90.0 - it) }
+    initialPhi = if (autoPhi) DEFAULT_PHI else p?.let { Math.toRadians(90.0 - it) }
     initialDistance = d
+    initialDistancePercent = pct
     initialTheta?.let { targetTheta = clampTheta(it) }
     initialPhi?.let { targetPhi = clampPhi(it) }
-    initialDistance?.let { targetDistance = clampDistance(it) }
+    if (d != null || pct != null || autoRadius) {
+      targetDistance = clampDistance(resolvedInitialDistance)
+    }
   }
 
   private fun applyOrbitLimits(minOrbit: String?, maxOrbit: String?) {
@@ -420,13 +504,22 @@ class OrbitCameraState {
 
   private fun clampDistance(v: Double): Double {
     val lo = minDistance ?: (boundsRadius * 0.5)
-    val hi = maxDistance ?: (boundsRadius * 8.0)
+    val hi = maxDistance ?: max(boundsRadius * 8.0, defaultDistance * 2.0)
     return max(lo, min(hi, v))
   }
 
   companion object {
-    private const val DEFAULT_THETA = 0.6
-    private const val DEFAULT_PHI = 0.35
+    /** `<model-viewer>` DEFAULT_CAMERA_ORBIT `0deg 75deg 105%`: θ 0, polar 75° (elevation 15°). */
+    const val DEFAULT_THETA = 0.0
+    const val DEFAULT_PHI = 15.0 * PI / 180.0
+    const val DEFAULT_RADIUS_PERCENT = 105.0
+    /** `<model-viewer>` DEFAULT_FOV_DEG (also the default `max-field-of-view`). */
+    const val DEFAULT_FOV_DEG = 30.0
+    /** `<model-viewer>` DEFAULT_MIN_FOV_DEG (the default `min-field-of-view`). */
+    const val DEFAULT_MIN_FOV_DEG = 12.0
+    /** `<model-viewer>` rotation-per-second `auto` (DEFAULT_ROTATION_SPEED), rad/s. */
+    const val DEFAULT_ROTATION_SPEED = PI / 32
+    /** Fixed framing distance for `distanceMode == "absolute"`. */
     private const val DEFAULT_DISTANCE = 3.0
     private const val PHI_LIMIT = PI * 0.48
     private const val DRAG_RAD_PER_PX = 0.008
@@ -474,12 +567,15 @@ class OrbitCameraState {
     /** Parses `field-of-view` (`"45deg"`, `"0.8rad"`, `"45"`). */
     @JvmStatic fun parseFieldOfView(s: String?): Double? = s?.trim()?.let { parseAngleDeg(it) }
 
-    /** Parses `rotation-per-second` (`"30deg"`, `"0.5rad"`, `"10%"`); default π/6 rad/s. */
+    /**
+     * Parses `rotation-per-second` (`"30deg"`, `"0.5rad"`, `"10%"`); `auto` / default π/32 rad/s
+     * (`<model-viewer>`).
+     */
     @JvmStatic
     fun parseRotationPerSecond(s: String?): Double {
-      val t = s?.trim() ?: return PI / 6
-      val num = NUMBER_PREFIX.find(t)?.value?.toDoubleOrNull() ?: return PI / 6
-      if (!num.isFinite()) return PI / 6
+      val t = s?.trim() ?: return DEFAULT_ROTATION_SPEED
+      val num = NUMBER_PREFIX.find(t)?.value?.toDoubleOrNull() ?: return DEFAULT_ROTATION_SPEED
+      if (!num.isFinite()) return DEFAULT_ROTATION_SPEED
       return when {
         t.endsWith("rad") -> num
         t.endsWith("%") -> num / 100 * 2 * PI

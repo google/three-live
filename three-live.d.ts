@@ -699,7 +699,7 @@ export interface ThreeLiveAttributes {
   'auto-rotate'?: boolean | string;
   /** Delay in milliseconds before auto-rotation resumes after user interaction (default: 3000). */
   'auto-rotate-delay'?: number | string;
-  /** Rate of turntable auto-rotation (e.g. "30deg", "0.5rad", "100%", default: "30deg"). */
+  /** Rate of turntable auto-rotation (e.g. "30deg", "0.5rad", "100%", default: "auto" = PI/32 rad/s, matching <model-viewer>). */
   'rotation-per-second'?: string;
   /** Enable one-tap Augmented Reality button overlay. */
   'ar'?: boolean | string;

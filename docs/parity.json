@@ -411,7 +411,7 @@
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift"
         },
         "android": {
           "status": "supported",
@@ -468,13 +468,13 @@
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift",
-          "notes": "Native keeps its 45deg default and 10-90deg range (web defaults 12-30deg, matching <model-viewer>); see attr:min-field-of-view debt."
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "Native defaults match <model-viewer> and the web (30deg, clamped to min/max-field-of-view, default 12deg / framed 30deg); native max-field-of-view is not widened by the ideal aspect."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
-          "notes": "Native keeps its 45deg default and 10-90deg range (web defaults 12-30deg, matching <model-viewer>); see attr:min-field-of-view debt."
+          "notes": "Native defaults match <model-viewer> and the web (30deg, clamped to min/max-field-of-view, default 12deg / framed 30deg); native max-field-of-view is not widened by the ideal aspect."
         }
       }
     },
@@ -1011,11 +1011,11 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/three_live_element_test.ts"
+          "test": "three-live/tests/three_view_test.ts"
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift"
         },
         "android": {
           "status": "supported",
@@ -1053,7 +1053,7 @@
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift"
         },
         "android": {
           "status": "supported",
@@ -4330,12 +4330,12 @@
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
         }
       }
     },
@@ -4351,12 +4351,12 @@
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
         }
       }
     },
@@ -4499,12 +4499,12 @@
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
         }
       }
     },
@@ -4520,12 +4520,12 @@
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
         }
       }
     },

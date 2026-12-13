@@ -41,7 +41,9 @@ final class NativeEventsTests: XCTestCase {
     XCTAssertEqual(XROrbitCameraState.parseMeters("2.5m"), 2.5)
     XCTAssertEqual(XROrbitCameraState.parseCameraTarget("1m 2m 3"), SIMD3<Double>(1, 2, 3))
     XCTAssertNil(XROrbitCameraState.parseCameraTarget("1 2"))
-    XCTAssertEqual(XROrbitCameraState.parseRotationPerSecond(nil), .pi / 6, accuracy: 1e-12)
+    // `auto` / unset = <model-viewer>'s DEFAULT_ROTATION_SPEED (π/32 rad/s).
+    XCTAssertEqual(XROrbitCameraState.parseRotationPerSecond(nil), .pi / 32, accuracy: 1e-12)
+    XCTAssertEqual(XROrbitCameraState.parseRotationPerSecond("auto"), .pi / 32, accuracy: 1e-12)
     XCTAssertEqual(XROrbitCameraState.parseRotationPerSecond("30deg"), .pi / 6, accuracy: 1e-12)
     XCTAssertEqual(XROrbitCameraState.parseRotationPerSecond("10%"), .pi / 5, accuracy: 1e-12)
   }
@@ -56,7 +58,8 @@ final class NativeEventsTests: XCTestCase {
     let change = try XCTUnwrap(cam.pollChange())
     XCTAssertEqual(change.theta, 90)
     XCTAssertEqual(change.phi, 90)
-    XCTAssertEqual(change.zoom, 0.63, accuracy: 1e-9)
+    // zoom = idealDistance / distance = (1 / sin(15°)) / 4 at the default 30° FOV.
+    XCTAssertEqual(change.zoom, 0.97, accuracy: 1e-9)
     XCTAssertEqual(change.orbit, "90deg 90deg 4.0m")
 
     // φ = 0 (polar) looks straight down: clamped to the 0.48π elevation cap.
@@ -104,7 +107,7 @@ final class NativeEventsTests: XCTestCase {
     cam.apply(
       XRCameraOptions(
         cameraOrbit: "0deg 90deg 5m", fieldOfView: "90deg", autoRotate: true, autoRotateDelay: 1,
-        rotationPerSecond: "90deg"))
+        rotationPerSecond: "90deg", maxFieldOfView: "90deg"))
     cam.setBounds(center: .zero, radius: 1)
     cam.touch(now: 0)
     _ = cam.step(dt: 0.25, now: 0.5)
@@ -116,11 +119,89 @@ final class NativeEventsTests: XCTestCase {
     XCTAssertEqual(ray.direction.y, 0.5.squareRoot(), accuracy: 1e-9)
   }
 
+  func testDefaultsMatchModelViewer() throws {
+    var cam = XROrbitCameraState()
+    cam.setBounds(center: SIMD3<Double>(0, 1, 0), radius: 1)
+    // camera-orbit "0deg 75deg 105%", field-of-view 30deg.
+    XCTAssertEqual(cam.fieldOfViewDeg, 30, accuracy: 1e-12)
+    XCTAssertEqual(cam.theta, 0, accuracy: 1e-12)
+    XCTAssertEqual(cam.phi, 15 * .pi / 180, accuracy: 1e-12)
+    let ideal = 1 / sin(15 * Double.pi / 180)
+    XCTAssertEqual(cam.idealDistance, ideal, accuracy: 1e-12)
+    XCTAssertEqual(cam.distance, 1.05 * ideal, accuracy: 1e-9)
+    let change = try XCTUnwrap(cam.pollChange())
+    XCTAssertEqual(change.theta, 0)
+    XCTAssertEqual(change.phi, 75)
+    XCTAssertEqual(change.zoom, 0.95, accuracy: 1e-9)  // 1 / 1.05
+
+    // A `%` radius is relative to the ideal distance; an `auto` radius is the default (105%).
+    var pct = XROrbitCameraState()
+    pct.apply(XRCameraOptions(cameraOrbit: "0deg 75deg 200%"))
+    pct.setBounds(center: .zero, radius: 1)
+    XCTAssertEqual(pct.distance, 2 * ideal, accuracy: 1e-9)
+    var auto = XROrbitCameraState()
+    auto.apply(XRCameraOptions(cameraOrbit: "auto auto auto"))
+    auto.setBounds(center: .zero, radius: 1)
+    XCTAssertEqual(auto.distance, 1.05 * ideal, accuracy: 1e-9)
+
+    // A wider FOV frames closer (ideal = r / sin(fov / 2)).
+    var wide = XROrbitCameraState()
+    wide.apply(XRCameraOptions(fieldOfView: "60deg", maxFieldOfView: "60deg"))
+    wide.setBounds(center: .zero, radius: 1)
+    XCTAssertEqual(wide.distance, 1.05 * 2, accuracy: 1e-9)
+  }
+
+  func testAutoRotatePivotsAboutTheCameraTargetLikeModelViewer() {
+    var cam = XROrbitCameraState()
+    cam.apply(XRCameraOptions(cameraTarget: "2m 0m 1m", autoRotate: true, autoRotateDelay: 0))
+    cam.setBounds(center: .zero, radius: 1)
+    XCTAssertEqual(cam.turntablePivot, SIMD3<Double>(2, 0, 1))
+    // Default speed: π/32 rad/s (steps are capped at 0.25 s).
+    for _ in 0..<4 { _ = cam.step(dt: 0.25, now: 10) }
+    XCTAssertEqual(cam.turntable, .pi / 32, accuracy: 1e-9)
+    // The camera target stays fixed under the spin; the bounds center moves.
+    let m = cam.turntableMatrix
+    let p = simd_mul(m, SIMD4<Float>(2, 0, 1, 1))
+    XCTAssertEqual(p.x, 2, accuracy: 1e-5)
+    XCTAssertEqual(p.z, 1, accuracy: 1e-5)
+    let o = simd_mul(m, SIMD4<Float>(0, 0, 0, 1))
+    XCTAssertGreaterThan(abs(o.x) + abs(o.z), 1e-3)
+  }
+
+  func testFramingAboutCameraTargetAutoRadiusAndDefaultMaxDistance() {
+    let ideal = 1 / sin(15 * Double.pi / 180)
+    // An off-center camera-target frames a sphere of `r + |target − center|` about it.
+    var tgt = XROrbitCameraState()
+    tgt.apply(XRCameraOptions(cameraTarget: "3m 1m 4m"))
+    tgt.setBounds(center: SIMD3<Double>(0, 1, 0), radius: 1)
+    XCTAssertEqual(tgt.framingRadius, 6, accuracy: 1e-12)
+    XCTAssertEqual(tgt.idealDistance, 6 * ideal, accuracy: 1e-9)
+    XCTAssertEqual(tgt.distance, 1.05 * 6 * ideal, accuracy: 1e-9)
+
+    // `auto` radius = the default distance: 3m (not 105% of 3m) in absolute mode.
+    var fixed = XROrbitCameraState()
+    fixed.apply(XRCameraOptions(cameraOrbit: "30deg auto auto", distanceMode: "absolute"))
+    fixed.setBounds(center: .zero, radius: 1)
+    XCTAssertEqual(fixed.distance, 3, accuracy: 1e-9)
+    XCTAssertEqual(fixed.phi, 15 * .pi / 180, accuracy: 1e-12)  // `auto` polar = 75°
+    XCTAssertEqual(fixed.theta, 30 * .pi / 180, accuracy: 1e-12)
+
+    // Default max distance leaves room to zoom out past the default framing at narrow FOVs.
+    var narrow = XROrbitCameraState()
+    narrow.apply(XRCameraOptions(fieldOfView: "10deg"))
+    narrow.setBounds(center: .zero, radius: 1)
+    let narrowDefault = 1.05 / sin(5 * Double.pi / 180)
+    XCTAssertEqual(narrow.distance, narrowDefault, accuracy: 1e-9)
+    narrow.pinch(scale: 1e-6, now: 0)
+    for _ in 0..<600 { _ = narrow.step(dt: 1.0 / 60, now: 0) }
+    XCTAssertEqual(narrow.distance, 2 * narrowDefault, accuracy: 1e-6)
+  }
+
   func testDistanceModeAutoVsAbsolute() {
     var rel = XROrbitCameraState()
     rel.apply(XRCameraOptions(distanceMode: "auto"))
     rel.setBounds(center: .zero, radius: 1.6)
-    XCTAssertEqual(rel.distance, 4.0, accuracy: 1e-9)
+    XCTAssertEqual(rel.distance, 1.05 * 1.6 / sin(15 * Double.pi / 180), accuracy: 1e-9)
 
     var absCam = XROrbitCameraState()
     absCam.apply(XRCameraOptions(distanceMode: "absolute"))
@@ -129,11 +210,15 @@ final class NativeEventsTests: XCTestCase {
   }
 
   /// `min-field-of-view` / `max-field-of-view` clamp `field-of-view` (also before a load), like
-  /// `<model-viewer>`; unset limits keep the native 10…90° range.
+  /// `<model-viewer>`; unset limits are `<model-viewer>`'s 12° / framed 30°.
   func testFieldOfViewLimits() {
     var cam = XROrbitCameraState()
-    XCTAssertEqual(cam.minimumFieldOfViewDeg, 10, accuracy: 1e-9)
-    XCTAssertEqual(cam.maximumFieldOfViewDeg, 90, accuracy: 1e-9)
+    XCTAssertEqual(cam.minimumFieldOfViewDeg, 12, accuracy: 1e-9)
+    XCTAssertEqual(cam.maximumFieldOfViewDeg, 30, accuracy: 1e-9)
+    // Without `max-field-of-view`, a wider `field-of-view` clamps to 30°.
+    var wide = XROrbitCameraState()
+    wide.apply(XRCameraOptions(fieldOfView: "45deg"))
+    XCTAssertEqual(wide.fieldOfViewDeg, 30, accuracy: 1e-9)
     cam.apply(XRCameraOptions(minFieldOfView: "90deg", maxFieldOfView: "100deg"))
     XCTAssertEqual(cam.fieldOfViewDeg, 90, accuracy: 1e-9)
     XCTAssertEqual(cam.minimumFieldOfViewDeg, 90, accuracy: 1e-9)

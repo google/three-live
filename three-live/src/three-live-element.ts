@@ -277,6 +277,8 @@ export type {
 };
 
 const resolvedAssetModels = new WeakSet<object>();
+// <model-viewer> rotation-per-second 'auto' (DEFAULT_ROTATION_SPEED), rad/s.
+const DEFAULT_ROTATION_SPEED = Math.PI / 32;
 
 function isJsonGltfBuffer(input: unknown): boolean {
   const bytes =
@@ -2500,7 +2502,8 @@ export class ThreeLiveElement extends BaseElement {
   /**
    * Optional viewport-fill target (`0.1..0.98`, or percentage like `"72%"`)
    * used to auto-frame the model's projected AABB when no explicit orbit radius
-   * is given. `null` / `"auto"` keeps the default `2.5 * bounds.radius`.
+   * is given. `null` / `"auto"` keeps the `<model-viewer>` default framing
+   * (105% of the bounding-sphere distance).
    */
   get cameraFitFill(): number | null {
     return this.viewer
@@ -4508,6 +4511,10 @@ export class ThreeLiveElement extends BaseElement {
       );
     } catch {
       const o = this.parseOrbitLimit(cameraOrbitStr);
+      // <model-viewer>: an `auto` angle is the default orbit (0deg / 75deg).
+      const [a0, a1] = cameraOrbitStr.trim().toLowerCase().split(/\s+/);
+      if (a0 === 'auto') o.theta = 0;
+      if (a1 === 'auto') o.phi = 75;
       if (
         o.theta !== undefined ||
         o.phi !== undefined ||
@@ -4532,6 +4539,13 @@ export class ThreeLiveElement extends BaseElement {
           undefined,
           o.distancePercent,
         );
+        if (o.distanceAuto) {
+          // `auto` radius = the default distance (<model-viewer>'s 105%
+          // framing; a fixed 3m in absolute distance mode).
+          (
+            this.viewer as unknown as {useDefaultDistance?: () => void}
+          ).useDefaultDistance?.();
+        }
       }
     }
   }
@@ -4541,6 +4555,7 @@ export class ThreeLiveElement extends BaseElement {
     phi?: number;
     distance?: number;
     distancePercent?: number;
+    distanceAuto?: boolean;
   } {
     if (!str) return {};
     const [p0, p1, p2] = str.trim().split(/\s+/);
@@ -4552,11 +4567,13 @@ export class ThreeLiveElement extends BaseElement {
       theta: p0 && p0.toLowerCase() !== 'auto' ? this.parseFieldOfView(p0) : undefined,
       phi: p1 && p1.toLowerCase() !== 'auto' ? this.parseFieldOfView(p1) : undefined,
       distance: !isPct && !isNaN(rawDist) ? rawDist : undefined,
+      // An 'auto' radius means "the default distance" (see `distanceAuto`).
       distancePercent: isAutoDist
-        ? 100
+        ? undefined
         : isPct && !isNaN(rawDist)
           ? rawDist
           : undefined,
+      distanceAuto: isAutoDist,
     };
   }
 
@@ -4596,10 +4613,11 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   private parseRotationPerSecond(rpsStr: string | null): number {
-    if (!rpsStr) return Math.PI / 6;
+    // 'auto' / unset = <model-viewer>'s DEFAULT_ROTATION_SPEED (PI/32 rad/s).
+    if (!rpsStr) return DEFAULT_ROTATION_SPEED;
     const s = rpsStr.trim();
     const num = parseFloat(s);
-    if (isNaN(num)) return Math.PI / 6;
+    if (isNaN(num)) return DEFAULT_ROTATION_SPEED;
     if (s.endsWith('rad')) return num;
     if (s.endsWith('%')) return (num / 100) * Math.PI * 2;
     return (num * Math.PI) / 180;
@@ -4832,7 +4850,7 @@ export class ThreeLiveElement extends BaseElement {
     );
   }
   for (const [p, fb] of [
-    ['rotationPerSecond', '30deg'],
+    ['rotationPerSecond', 'auto'],
     ['arScale', 'auto'],
     ['arPlacement', 'floor'],
     ['outlineColor', '#38bdf8'],

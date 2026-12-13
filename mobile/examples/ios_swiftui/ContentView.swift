@@ -83,10 +83,8 @@
 
     private var currentCameraOptions: XRCameraOptions {
       let autoRot = isArPreviewMode ? arAutoRotate : (renderedMode == .threeLive)
-      let initialOrbit = renderedMode == .threeLive ? "23deg 70deg" : "34deg 70deg"
+      // `<model-viewer>` defaults: camera-orbit "0deg 75deg 105%", 30deg FOV, π/32 rad/s.
       return XRCameraOptions(
-        cameraOrbit: initialOrbit,
-        fieldOfView: "45deg",
         cameraControls: true,
         autoRotate: autoRot,
         autoRotateDelay: 1.5,
@@ -502,7 +500,7 @@
                   }) {
                     Text(
                       cameraDistanceMode == "auto"
-                        ? "Camera: Auto (2.5×)" : "Camera: Fixed (3.0m)"
+                        ? "Camera: Auto (105%)" : "Camera: Fixed (3.0m)"
                     )
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .padding(.horizontal, 8)

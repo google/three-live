@@ -180,9 +180,8 @@
       for animation in entity.availableAnimations {
         _ = entity.playAnimation(animation.repeat())
       }
+      // `<model-viewer>` defaults: camera-orbit "0deg 75deg 105%", 30deg FOV, π/32 rad/s.
       cameraOptions = XRCameraOptions(
-        cameraOrbit: mode == .threeLive ? "23deg 70deg" : "34deg 70deg",
-        fieldOfView: "45deg",
         autoRotate: mode == .threeLive,
         autoRotateDelay: 1.5
       )

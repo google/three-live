@@ -169,6 +169,15 @@ Shared spatial algorithms are exposed as pure helpers: `XRSpatialMath` (lazy fol
 spring, orbit), `ManipulationHandles`, `WorldUnderstanding.unprojectDetection`,
 `TubeStrokeBuilder`, `ParticleEmitter`, and `SplatParser` (`.splat`, `.spz` v2/v3).
 
+`XROrbitCameraState` (the orbit camera behind the SwiftUI/RealityKit samples) takes the
+`<three-live>` attribute strings via `XRCameraOptions` and uses `<model-viewer>` defaults:
+`camera-orbit="0deg 75deg 105%"` (`%` radii relative to the ideal distance
+`framingRadius / sin(fov / 2)`, where `framingRadius = boundsRadius + |camera-target − center|`;
+`auto` = the default; `zoom = idealDistance / distance`), `field-of-view="30deg"`,
+`rotation-per-second="auto"` (π/32 rad/s), and a turntable (`turntableMatrix`) that spins the
+model about `camera-target` (else the bounds center). `distanceMode: "absolute"` frames at a
+fixed `3m` instead.
+
 ## Building the XCFramework locally
 
 ```bash

@@ -1163,6 +1163,8 @@ export class WalkthroughController {
   } | null = null;
   private maxGlideDistance: number | null = null;
   private savedFov: number | null = null;
+  /** Orbit `auto-rotate` state, paused in walk/fly and restored on exit. */
+  private savedAutoRotate: boolean | null = null;
   private jumpSpeed = 4.6;
   private gravity = 9.81;
   private interactDistance = 2.8;
@@ -2859,6 +2861,13 @@ export class WalkthroughController {
         }
       }
       v.setInteractive?.(false);
+      // The turntable spins the world about the camera target, which walk/fly
+      // moves every frame: pause auto-rotate and square the model up.
+      if (this.savedAutoRotate === null && typeof v.getAutoRotate === 'function') {
+        this.savedAutoRotate = Boolean(v.getAutoRotate());
+      }
+      v.setAutoRotate?.(false);
+      v.resetTurntableRotation?.(0);
       if (this.walkFov !== null && typeof v.setFieldOfView === 'function') {
         if (this.savedFov === null && typeof v.getFieldOfView === 'function') {
           this.savedFov = v.getFieldOfView();
@@ -2902,6 +2911,10 @@ export class WalkthroughController {
       if (this.savedInteractive !== null) {
         v.setInteractive?.(this.savedInteractive);
         this.savedInteractive = null;
+      }
+      if (this.savedAutoRotate !== null) {
+        v.setAutoRotate?.(this.savedAutoRotate);
+        this.savedAutoRotate = null;
       }
       // Return to the orbit view the user left, so Orbit is never stranded at
       // a walk pose (e.g. underneath the scene after a fall).

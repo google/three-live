@@ -685,8 +685,8 @@ async function runThreeViewTests() {
     'ThreeView defaults autoRotate to false (matching <model-viewer>)',
   );
   assert(
-    Math.abs(defaultView.getAutoRotateSpeed() - Math.PI / 6) < 1e-5,
-    'ThreeView defaults autoRotateSpeed to 30deg/s (Math.PI / 6 rad/s)',
+    Math.abs(defaultView.getAutoRotateSpeed() - Math.PI / 32) < 1e-9,
+    'ThreeView defaults autoRotateSpeed to <model-viewer> DEFAULT_ROTATION_SPEED (Math.PI / 32 rad/s)',
   );
   assert(
     defaultView.getAutoRotateDelay() === 3000,
@@ -735,6 +735,189 @@ async function runThreeViewTests() {
       Math.abs(viewInstance.modelRootMatrix[0] - 1.0) < 1e-5,
     'resetTurntableRotation() resets turntableRotation to 0 and modelRootMatrix to identity',
   );
+
+  // 17b. <model-viewer> standard camera: default framing, spin pivot, reload.
+  {
+    const yawXZ = (m: Float32Array, x: number, z: number): [number, number] => [
+      m[0] * x + m[8] * z + m[12],
+      m[2] * x + m[10] * z + m[14],
+    ];
+    const farthestCorner = (
+      b: {min: number[]; max: number[]},
+      t: readonly number[],
+    ): number => {
+      let sq = 0;
+      for (let i = 0; i < 3; i++) {
+        const d = Math.max(Math.abs(b.min[i] - t[i]), Math.abs(b.max[i] - t[i]));
+        sq += d * d;
+      }
+      return Math.sqrt(sq);
+    };
+    const sin15 = Math.sin((15 * Math.PI) / 180);
+
+    const fresh = new ThreeView(mockCanvas, mockCanvas, {autoStart: false});
+    await fresh.loadModel(glbBytes.buffer);
+    const freshCenter = [...fresh.bounds.center];
+    const ideal = fresh.bounds.radius / sin15;
+    const freshOrbit = fresh.getCameraOrbit();
+    assert(
+      Math.abs(freshOrbit.radius - 1.05 * ideal) < 1e-4 &&
+        Math.abs(freshOrbit.theta) < 1e-9 &&
+        Math.abs(freshOrbit.phi - (75 * Math.PI) / 180) < 1e-9,
+      `default camera-orbit is <model-viewer>'s "0deg 75deg 105%" (radius=${freshOrbit.radius.toFixed(4)}, ideal=${ideal.toFixed(4)})`,
+    );
+    fresh.setInitialCamera(undefined, undefined, undefined, undefined, 105);
+    assert(
+      Math.abs(fresh.getCameraOrbit().radius - freshOrbit.radius) < 1e-6,
+      'camera-orbit radius "105%" equals the default framing (% radii are relative to the 100% ideal distance)',
+    );
+
+    // Auto-rotate spins the model about the camera target (model-viewer yaws
+    // its scene pivot about the target), not the bounds center.
+    const tgt: [number, number, number] = [
+      freshCenter[0] + 2,
+      freshCenter[1],
+      freshCenter[2] - 1,
+    ];
+    fresh.setTarget(tgt);
+    fresh.resetTurntableRotation(Math.PI / 2);
+    const [px, pz] = yawXZ(fresh.modelRootMatrix, tgt[0], tgt[2]);
+    const [cx, cz] = yawXZ(fresh.modelRootMatrix, freshCenter[0], freshCenter[2]);
+    assert(
+      Math.abs(px - tgt[0]) < 1e-5 &&
+        Math.abs(pz - tgt[2]) < 1e-5 &&
+        Math.hypot(cx - freshCenter[0], cz - freshCenter[2]) > 1,
+      'turntable pivot is the camera target: the target stays fixed while the bounds center moves',
+    );
+    // Changing the target while yawed re-applies the yaw about the new pivot.
+    fresh.clearTarget();
+    fresh.render();
+    const [qx, qz] = yawXZ(fresh.modelRootMatrix, freshCenter[0], freshCenter[2]);
+    assert(
+      Math.abs(qx - freshCenter[0]) < 1e-5 && Math.abs(qz - freshCenter[2]) < 1e-5,
+      'clearing the camera target re-pivots the existing turntable yaw about the bounds center',
+    );
+
+    // Reloading while yawed (preset switch / AI edit) measures bounds in the
+    // model's own frame, so the spin pivot stays on the model.
+    fresh.setTarget(tgt);
+    fresh.resetTurntableRotation(1.1);
+    await fresh.loadModel(glbBytes.buffer);
+    assert(
+      fresh.bounds.center.every((v, i) => Math.abs(v - freshCenter[i]) < 1e-5),
+      `reloading with turntableRotation != 0 yields the fresh-load bounds.center (got ${fresh.bounds.center.map((n) => n.toFixed(3)).join(', ')})`,
+    );
+    fresh.render();
+    const [rx, rz] = yawXZ(fresh.modelRootMatrix, tgt[0], tgt[2]);
+    assert(
+      Math.abs(fresh.modelRootMatrix[0] - Math.cos(1.1)) < 1e-5 &&
+        Math.abs(rx - tgt[0]) < 1e-5 &&
+        Math.abs(rz - tgt[2]) < 1e-5,
+      'turntable yaw is re-applied about the camera target after a reload',
+    );
+    // A follow target never becomes the spin pivot (matches iOS / Android).
+    fresh.follow([tgt[0] + 5, tgt[1], tgt[2] + 5]);
+    fresh.resetTurntableRotation(0.7);
+    const [fx, fz] = yawXZ(fresh.modelRootMatrix, tgt[0], tgt[2]);
+    assert(
+      Math.abs(fx - tgt[0]) < 1e-5 && Math.abs(fz - tgt[2]) < 1e-5,
+      'turntable pivot ignores the follow target (camera-target ?? bounds center)',
+    );
+    fresh.follow(null);
+
+    // With turntable 0, a non-turntable root shift (spatial-locomotion rig,
+    // AR placement) survives a reload.
+    fresh.clearTarget();
+    fresh.resetTurntableRotation(0);
+    fresh.modelRootMatrix.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.5, -0.25, 2, 1]);
+    await fresh.loadModel(glbBytes.buffer);
+    fresh.render();
+    assert(
+      fresh.bounds.center.every((v, i) => Math.abs(v - freshCenter[i]) < 1e-5) &&
+        Math.abs(fresh.modelRootMatrix[12] - 0.5) < 1e-6 &&
+        Math.abs(fresh.modelRootMatrix[14] - 2) < 1e-6,
+      'reload measures bounds in model space but keeps a non-turntable modelRootMatrix shift',
+    );
+
+    // `camera-orbit` radius `auto` = the default distance (framed about the
+    // bounds center: no camera-target at this load).
+    fresh.setCamera(undefined, undefined, 2);
+    fresh.useDefaultDistance();
+    assert(
+      Math.abs(fresh.getCameraOrbit().radius - 1.05 * ideal) < 1e-4 &&
+        fresh.customDistance === false,
+      'useDefaultDistance() returns to the 105% default framing',
+    );
+    fresh.dispose();
+
+    const absView = new ThreeView(mockCanvas, mockCanvas, {
+      autoStart: false,
+      distanceMode: 'absolute',
+    });
+    await absView.loadModel(glbBytes.buffer);
+    absView.setCamera(undefined, undefined, 5);
+    absView.useDefaultDistance();
+    assert(
+      Math.abs(absView.getCameraOrbit().radius - 3) < 1e-6,
+      'absolute distance mode: the default (auto radius) distance stays 3m',
+    );
+    absView.dispose();
+
+    // Like <model-viewer> updateFraming(), the framing sphere is centered on
+    // the authored camera target.
+    const targeted = new ThreeView(mockCanvas, mockCanvas, {
+      autoStart: false,
+      cameraTarget: tgt,
+    });
+    await targeted.loadModel(glbBytes.buffer);
+    const expectedTargetDist = (1.05 * farthestCorner(targeted.bounds, tgt)) / sin15;
+    assert(
+      Math.abs(targeted.getCameraOrbit().radius - expectedTargetDist) < 1e-3 &&
+        expectedTargetDist > 1.05 * ideal + 1e-3,
+      `default framing radius is measured about camera-target (radius=${targeted.getCameraOrbit().radius.toFixed(4)}, expected=${expectedTargetDist.toFixed(4)})`,
+    );
+    // updateFraming() (<model-viewer> API) keeps the same model-frame,
+    // about-the-target framing while the turntable is yawed.
+    targeted.resetTurntableRotation(0.9);
+    targeted.updateFraming();
+    assert(
+      targeted.bounds.center.every((v, i) => Math.abs(v - freshCenter[i]) < 1e-5) &&
+        Math.abs(targeted.getCameraOrbit().radius - expectedTargetDist) < 1e-3 &&
+        Math.abs(targeted.modelRootMatrix[0] - Math.cos(0.9)) < 1e-6,
+      'updateFraming() measures in model space about camera-target at 105% and keeps the yaw',
+    );
+    targeted.dispose();
+
+    // While the turntable swings the model about an off-center target, the
+    // studio shadow frustum and near-plane sphere cover the whole sweep.
+    const swinging = new ThreeView(mockCanvas, mockCanvas, {
+      autoStart: false,
+      autoRotate: true,
+      cameraTarget: tgt,
+    });
+    await swinging.loadModel(glbBytes.buffer);
+    const sv = swinging as any;
+    const pad = Math.hypot(tgt[0] - freshCenter[0], tgt[2] - freshCenter[2]);
+    const keyTgt = sv.studioKeyLight.target.position;
+    const shadowCam = sv.studioKeyLight.shadow.camera;
+    assert(
+      Math.abs(keyTgt.x - tgt[0]) < 1e-6 &&
+        Math.abs(keyTgt.z - tgt[2]) < 1e-6 &&
+        Math.abs(shadowCam.right - (swinging.bounds.radius + pad) * 1.45) < 1e-6,
+      'studio key-light shadow frustum is centered on the turntable pivot and padded by its offset',
+    );
+    const farEye: [number, number, number] = [tgt[0], freshCenter[1], tgt[2] + 7];
+    const nearSwing = sv.computeNearPlane(...farEye);
+    swinging.setAutoRotate(false);
+    swinging.render();
+    const nearStill = sv.computeNearPlane(...farEye);
+    assert(
+      Math.abs(sv.studioKeyLight.target.position.x - freshCenter[0]) < 1e-6 &&
+        nearSwing < nearStill,
+      `without a turntable sweep the frustum returns to the bounds center and the swept near plane is closer (near ${nearSwing.toFixed(3)} < ${nearStill.toFixed(3)})`,
+    );
+    swinging.dispose();
+  }
 
   // Verify WebXR SH light probe updates cleanly on ThreeJsView
   const shData = new Float32Array(27);

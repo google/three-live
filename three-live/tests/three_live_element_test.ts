@@ -273,8 +273,8 @@ async function runElementTests() {
     'autoRotateDelay setter and getter sync with auto-rotate-delay attribute',
   );
   assert(
-    instance.rotationPerSecond === '30deg',
-    'rotationPerSecond defaults to "30deg"',
+    instance.rotationPerSecond === 'auto',
+    'rotationPerSecond defaults to "auto" (<model-viewer> PI/32 rad/s)',
   );
   instance.rotationPerSecond = '60deg';
   assert(
@@ -282,6 +282,50 @@ async function runElementTests() {
       instance.rotationPerSecond === '60deg',
     'rotationPerSecond setter and getter sync with rotation-per-second attribute',
   );
+  {
+    const parseRps = (v: string | null) =>
+      (instance as any).parseRotationPerSecond(v) as number;
+    assert(
+      Math.abs(parseRps(null) - Math.PI / 32) < 1e-12 &&
+        Math.abs(parseRps('auto') - Math.PI / 32) < 1e-12 &&
+        Math.abs(parseRps('30deg') - Math.PI / 6) < 1e-12,
+      'rotation-per-second "auto" / unset parses to <model-viewer> DEFAULT_ROTATION_SPEED (PI/32 rad/s)',
+    );
+  }
+  {
+    // camera-orbit `auto` (model-viewer): angles -> 0deg / 75deg, radius ->
+    // the default distance (useDefaultDistance, not a hard-coded 105%).
+    const withViewer = instance as unknown as {viewer: unknown};
+    const prevViewer = withViewer.viewer;
+    const calls: unknown[][] = [];
+    let defaults = 0;
+    withViewer.viewer = {
+      setInitialCamera: (...args: unknown[]) => calls.push(args),
+      useDefaultDistance: () => {
+        defaults++;
+      },
+    };
+    (instance as any).applyCameraOrbit('auto auto auto');
+    assert(
+      calls.length === 1 &&
+        calls[0][0] === 0 &&
+        calls[0][1] === 75 &&
+        calls[0][2] === undefined &&
+        calls[0][4] === undefined &&
+        defaults === 1,
+      'camera-orbit "auto auto auto" applies 0deg / 75deg and the default distance',
+    );
+    (instance as any).applyCameraOrbit('30deg auto 200%');
+    assert(
+      calls.length === 2 &&
+        calls[1][0] === 30 &&
+        calls[1][1] === 75 &&
+        calls[1][4] === 200 &&
+        defaults === 1,
+      'camera-orbit "30deg auto 200%" keeps theta, defaults phi, and passes the % radius',
+    );
+    withViewer.viewer = prevViewer;
+  }
 
   instance.ar = true;
   assert(attributes.has('ar'), 'ar setter adds attribute');

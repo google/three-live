@@ -1974,13 +1974,9 @@ for (let t = 0; t < 5; t++) {
     try {
       currentGLBBuffer = await el.executeScript(code);
       if (el.viewer) {
-        if (presetId === "espresso") {
-          el.viewer.setTarget(0.0, -0.04, 0.06);
-          el.viewer.setInitialCamera(34, 72, 2.55);
-        } else if (presetId === "spheres") {
-          el.viewer.setTarget(0.02, 0.18, 0.10);
-          el.viewer.setInitialCamera(-150, 72, 1.55);
-        }
+        // Object presets keep <model-viewer>'s default framing (the reload
+        // re-resolves the 105% radius against the edited model's bounds).
+        if (presetId === "spheres") applyLivingRoomCamera(el.viewer);
         el.viewer.update(0);
         el.viewer.render();
       }
@@ -2020,6 +2016,27 @@ for (let t = 0; t < 5; t++) {
       return null;
     })();
     return roomGLBPromise;
+  }
+
+  // <model-viewer> defaults: camera-orbit "0deg 75deg 105%" and
+  // camera-target "auto" (bounding-box center, also the auto-rotate pivot).
+  function useModelViewerDefaultCamera(viewer) {
+    viewer.setInitialTarget?.(null);
+    viewer.clearTarget();
+    viewer.setInitialCamera(0, 75);
+    viewer.useDefaultDistance(); // `auto` radius: 105% framing, re-resolved per load
+  }
+
+  // The Living Room keeps its authored interior viewpoint and orbit limits.
+  // Its distances were tuned for a 45deg FOV, so the initial distance and
+  // min limit are scaled by tan(22.5deg) / tan(15deg) ~= 1.55 for the 30deg
+  // <model-viewer> FOV. maxDistance stays 2.6 so the eye never leaves the
+  // room shell (its -x wall is ~2.72m from the target).
+  function applyLivingRoomCamera(viewer) {
+    viewer.setOrbitLimits({ minPhi: 25, maxPhi: 85, minDistance: 0.7, maxDistance: 2.6 });
+    viewer.setTarget(0.02, 0.18, 0.10);
+    viewer.setInitialTarget?.([0.02, 0.18, 0.10]);
+    viewer.setInitialCamera(-150, 72, 2.4);
   }
 
   let presetSwitchToken = 0;
@@ -2069,6 +2086,9 @@ for (let t = 0; t < 5; t++) {
           el.viewer.disposeMeshGpuResources?.();
           el.viewer.meshes = [];
           el.viewer.setBackdropGLB(null);
+          // Clear the previous preset's target before loading so the new
+          // model is framed (and spins) about its own bounding-box center.
+          if (presetId !== "spheres") useModelViewerDefaultCamera(el.viewer);
         }
 
         if (presetId === "spheres") {
@@ -2090,30 +2110,15 @@ for (let t = 0; t < 5; t++) {
 
         if (el.viewer) {
           if (presetId === "spheres") {
-            el.viewer.setOrbitLimits({ minPhi: 25, maxPhi: 85, minDistance: 0.45, maxDistance: 2.6 });
-            el.viewer.setTarget(0.02, 0.18, 0.10);
-            el.viewer.setInitialCamera(-150, 72, 1.55);
+            applyLivingRoomCamera(el.viewer);
             if (roomBuf) {
               el.viewer.setBackdropGLB(roomBuf, [-1.66, -0.50, 1.30]);
               arStatus.textContent = "3D Living Room loaded!";
             }
-          } else if (presetId === "espresso") {
-            el.viewer.setBackdropGLB(null);
-            el.viewer.setOrbitLimits({ minPhi: 5, maxPhi: 175, minDistance: 0.4, maxDistance: 25.0 });
-            el.viewer.setTarget(0.0, -0.04, 0.06);
-            el.viewer.setInitialCamera(34, 72, 2.55);
           } else {
             el.viewer.setBackdropGLB(null);
             el.viewer.setOrbitLimits({ minPhi: 5, maxPhi: 175, minDistance: 0.4, maxDistance: 25.0 });
-            el.viewer.customTarget = null;
-            el.viewer.customDistance = false;
-            el.viewer.setInitialCamera(34, 70);
-            if (el.viewer.meshes && el.viewer.meshes.length > 0) {
-              const dist = el.viewer.bounds.radius * 2.5;
-              el.viewer.targetDistance = dist;
-              el.viewer.currDistance = dist;
-              el.viewer.customDistance = false;
-            }
+            useModelViewerDefaultCamera(el.viewer);
           }
           el.viewer.update(0);
           el.viewer.render();
@@ -2295,8 +2300,7 @@ for (let t = 0; t < 5; t++) {
   document.getElementById("btn-compile").addEventListener("click", async () => {
     try {
       if (el.viewer) {
-        el.viewer.customTarget = null;
-        el.viewer.customDistance = false;
+        useModelViewerDefaultCamera(el.viewer);
         el.viewer.resetTurntableRotation?.(0);
       }
       currentGLBBuffer = await el.executeScript(codeEditor.value);
