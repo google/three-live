@@ -45,6 +45,7 @@
   },
   "sideEffects": [
     "dist/*.js",
+    "dist/*.mjs",
     "dist/*.cjs"
   ],
   "exports": {
@@ -114,6 +115,10 @@
       "types": "./dist/three-live-viewer.d.ts",
       "import": "./dist/three-live-viewer.js",
       "require": "./dist/three-live-viewer.cjs"
+    },
+    "./viewer/bundler": {
+      "types": "./dist/three-live-viewer.bundler.d.mts",
+      "import": "./dist/three-live-viewer.bundler.mjs"
     },
     "./webgpu": {
       "types": "./dist/three-live-webgpu.d.ts",
@@ -251,6 +256,14 @@
       "types": "./dist/three-live-element.d.ts",
       "import": "./dist/three-live-element.js",
       "require": "./dist/three-live-element.cjs"
+    }
+  },
+  "peerDependencies": {
+    "three": ">=0.160.0"
+  },
+  "peerDependenciesMeta": {
+    "three": {
+      "optional": true
     }
   },
   "scripts": {

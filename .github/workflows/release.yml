@@ -414,7 +414,7 @@ jobs:
           mkdir -p dist-release web-bundle/three-live
           find release-artifacts -type f -exec cp {} dist-release/ \;
           cp dist/*.js dist/*.min.js dist/engine-requirements.json dist/three-live-sandbox.html web-bundle/
-          cp three-live/dist/*.js three-live/dist/*.min.js three-live/dist/*.cjs three-live/dist/*.d.ts three-live/dist/engine-requirements.json web-bundle/three-live/
+          cp three-live/dist/*.js three-live/dist/*.mjs three-live/dist/*.min.js three-live/dist/*.cjs three-live/dist/*.d.ts three-live/dist/*.d.mts three-live/dist/engine-requirements.json web-bundle/three-live/
           (cd web-bundle && zip -r ../dist-release/three-live-web-dist.zip .)
           cp dist/three-live.min.js dist/three-live-viewer.min.js dist/three-live-studio.min.js dist/three-live-cad.min.js dist/three-live-animation.min.js dist/three-live-compiler-bundle.min.js dist/engine-requirements.json dist/three-live-sandbox.html dist-release/
           cp three-live/dist/three-live-full.min.js three-live/dist/three-live-xr.min.js three-live/dist/three-live-xr-sensors.min.js three-live/dist/three-live-spatial.min.js three-live/dist/three-live-sim.min.js three-live/dist/three-live-splat-webgpu.min.js dist-release/

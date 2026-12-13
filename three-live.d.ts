@@ -1182,15 +1182,26 @@ export declare function installSandboxHardening(
   options?: SandboxHardeningOptions,
 ): void;
 
+/**
+ * Drop-in `<model-viewer>` compatibility alias for `ThreeLiveElement`
+ * (registered automatically by `three-live/viewer` or via `defineModelViewer()`).
+ */
+export type ModelViewerElement = ThreeLiveElement;
+
+/** Drop-in `<model-viewer>` JSX/HTML attribute alias for `ThreeLiveAttributes`. */
+export type ModelViewerAttributes = ThreeLiveAttributes;
+
 declare global {
   namespace JSX {
     interface IntrinsicElements {
       'three-live': ThreeLiveAttributes;
+      'model-viewer': ModelViewerAttributes;
     }
   }
 
   interface HTMLElementTagNameMap {
     'three-live': ThreeLiveElement;
+    'model-viewer': ModelViewerElement;
     'xr-anchor': XRAnchorElement;
   }
 }

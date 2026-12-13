@@ -114,7 +114,9 @@ function buildTarget(options) {
     fs.existsSync(threeWebgpuEntry);
   const useOfficialWebModule =
     !isHeadlessOnly && !isWebGPUEntry && !process.env.THREE_SRC_DIR && fs.existsSync(threeModuleEntry);
-  if (fs.existsSync(threeSrcDir)) {
+  const externalizesThree =
+    Array.isArray(options.external) && options.external.includes('three');
+  if (!externalizesThree && fs.existsSync(threeSrcDir)) {
     const legacySourceFile = path.join(threeSrcDir, 'textures/Source.js');
     const textureSourceFile = path.join(threeSrcDir, 'textures/TextureSource.js');
     options.alias = {
@@ -160,6 +162,9 @@ function buildTarget(options) {
     if (options.minify) args.push('--minify');
     if (options.target) args.push(`--target=${options.target}`);
     if (options.platform) args.push(`--platform=${options.platform}`);
+    if (Array.isArray(options.external)) {
+      for (const ext of options.external) args.push(`--external:${ext}`);
+    }
     if (options.outfile) args.push(`--outfile=${options.outfile}`);
     args.push(`--legal-comments=${legalComments}`);
     if (options.banner && options.banner.js) {
@@ -556,6 +561,19 @@ function buildThreeLive() {
     target: 'es2020',
     define: {'IS_DEV': 'false'},
     outfile: path.join(tlDist, 'three-live-viewer.min.js'),
+  });
+  // 9a. Bundler-friendly ESM entry (`three-live/viewer/bundler`) keeping
+  // `three` and `three/*` external so Vite/Webpack/Next.js deduplicate Three.js.
+  // Uses `.mjs` so Node 20+ SSR/tests recognize it as ESM without warnings.
+  buildTarget({
+    entryPoints: [path.join(THREE_LIVE_DIR, 'src/viewer.ts')],
+    bundle: true,
+    format: 'esm',
+    external: ['three', 'three/*'],
+    minify: true,
+    target: 'es2020',
+    define: {'IS_DEV': 'false'},
+    outfile: path.join(tlDist, 'three-live-viewer.bundler.mjs'),
   });
 
   // 9b. three-live-webgpu (opt-in WebGPURenderer + WebGLBackend fallback bundle;
@@ -996,6 +1014,148 @@ function buildThreeLive() {
   fs.writeFileSync(path.join(tlDist, 'three-convert.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-element.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-viewer.d.ts'), rootDts);
+  // Self-contained declaration for `three-live/viewer/bundler` with zero
+  // broken relative `./three-live/src/*` imports for published npm consumers.
+  fs.writeFileSync(
+      path.join(tlDist, 'three-live-viewer.bundler.d.mts'),
+      [
+        'export type RevealMode = \'auto\' | \'interaction\' | \'manual\';',
+        'export type TouchActionMode = \'pan-y\' | \'pan-x\' | \'none\' | \'auto\';',
+        'export type ARMode = \'quick-look\' | \'webxr\' | \'scene-viewer\';',
+        'export type ToneMappingMode = \'aces\' | \'agx\' | \'neutral\' | \'commerce\' | \'linear\';',
+        '',
+        'export interface ThreeLiveAttributes {',
+        '  src?: string;',
+        '  alt?: string;',
+        '  poster?: string;',
+        '  loading?: \'auto\' | \'lazy\' | \'eager\';',
+        '  reveal?: RevealMode;',
+        '  \'camera-controls\'?: boolean | string;',
+        '  \'auto-rotate\'?: boolean | string;',
+        '  \'auto-rotate-delay\'?: number | string;',
+        '  \'rotation-per-second\'?: string;',
+        '  \'camera-orbit\'?: string;',
+        '  \'camera-target\'?: string;',
+        '  \'field-of-view\'?: string;',
+        '  \'min-camera-orbit\'?: string;',
+        '  \'max-camera-orbit\'?: string;',
+        '  \'min-field-of-view\'?: string;',
+        '  \'max-field-of-view\'?: string;',
+        '  \'disable-zoom\'?: boolean | string;',
+        '  \'disable-pan\'?: boolean | string;',
+        '  \'disable-tap\'?: boolean | string;',
+        '  \'orbit-sensitivity\'?: number | string;',
+        '  \'touch-action\'?: TouchActionMode;',
+        '  \'interaction-prompt\'?: \'auto\' | \'none\';',
+        '  \'interaction-prompt-style\'?: \'wiggle\' | \'basic\';',
+        '  bounds?: \'legacy\' | \'tight\';',
+        '  \'environment-image\'?: string;',
+        '  \'skybox-image\'?: string;',
+        '  exposure?: number | string;',
+        '  \'tone-mapping\'?: ToneMappingMode;',
+        '  \'shadow-intensity\'?: number | string;',
+        '  \'shadow-softness\'?: number | string;',
+        '  ar?: boolean | string;',
+        '  \'ar-modes\'?: string;',
+        '  \'ar-scale\'?: \'auto\' | \'fixed\';',
+        '  \'ar-placement\'?: \'floor\' | \'wall\';',
+        '  \'ios-src\'?: string;',
+        '  autoplay?: boolean | string;',
+        '  \'animation-name\'?: string;',
+        '  \'variant-name\'?: string;',
+        '  capabilities?: string;',
+        '  style?: unknown;',
+        '  className?: string;',
+        '  id?: string;',
+        '  children?: unknown;',
+        '}',
+        '',
+        'export declare class ThreeLiveElement extends HTMLElement {',
+        '  static readonly observedAttributes: readonly string[];',
+        '  static dracoDecoderPath: string | null;',
+        '  static ktx2Loader: unknown;',
+        '  static meshoptDecoder: unknown;',
+        '  static defineModelViewer(tagName?: string): boolean;',
+        '  src: string | null;',
+        '  alt: string | null;',
+        '  poster: string | null;',
+        '  loading: \'auto\' | \'lazy\' | \'eager\';',
+        '  reveal: RevealMode;',
+        '  cameraControls: boolean;',
+        '  autoRotate: boolean;',
+        '  autoRotateDelay: number;',
+        '  rotationPerSecond: string;',
+        '  cameraOrbit: string | null;',
+        '  cameraTarget: string | null;',
+        '  fieldOfView: string | null;',
+        '  disableZoom: boolean;',
+        '  disablePan: boolean;',
+        '  disableTap: boolean;',
+        '  orbitSensitivity: number;',
+        '  touchAction: TouchActionMode;',
+        '  interactionPrompt: \'auto\' | \'none\';',
+        '  interactionPromptStyle: \'wiggle\' | \'basic\';',
+        '  bounds: \'legacy\' | \'tight\';',
+        '  environmentImage: string | null;',
+        '  skyboxImage: string | null;',
+        '  exposure: number;',
+        '  toneMapping: ToneMappingMode;',
+        '  shadowIntensity: number;',
+        '  shadowSoftness: number;',
+        '  ar: boolean;',
+        '  arModes: string;',
+        '  arScale: \'auto\' | \'fixed\';',
+        '  arPlacement: \'floor\' | \'wall\';',
+        '  readonly arStatus: \'not-presenting\' | \'session-started\' | \'object-placed\' | \'failed\';',
+        '  iosSrc: string | null;',
+        '  autoplay: boolean;',
+        '  animationName: string | null;',
+        '  readonly availableAnimations: string[];',
+        '  readonly paused: boolean;',
+        '  currentTime: number;',
+        '  timeScale: number;',
+        '  variantName: string | null;',
+        '  readonly availableVariants: string[];',
+        '  readonly loaded: boolean;',
+        '  readonly modelIsVisible: boolean;',
+        '  readonly turntableRotation: number;',
+        '  readonly model: unknown;',
+        '  play(options?: {repetitions?: number; pingpong?: boolean}): void;',
+        '  pause(): void;',
+        '  dismissPoster(): void;',
+        '  showPoster(): void;',
+        '  resetTurntableRotation(theta?: number): void;',
+        '  jumpCameraToGoal(): void;',
+        '  getCameraOrbit(): {theta: number; phi: number; radius: number};',
+        '  getCameraTarget(): {x: number; y: number; z: number};',
+        '  getFieldOfView(): number;',
+        '  getDimensions(): {x: number; y: number; z: number};',
+        '  getBoundingBoxCenter(): {x: number; y: number; z: number};',
+        '  updateHotspot(config: {name: string; position?: string; normal?: string}): void;',
+        '  toDataURL(type?: string, encoderOptions?: number): string;',
+        '  toBlob(options?: {mimeType?: string; qualityArgument?: number; idealAspect?: boolean}): Promise<Blob>;',
+        '  activateAR(): Promise<{mode: ARMode | \'fallback-download\' | null; success: boolean; error?: Error}>;',
+        '}',
+        '',
+        'export declare function defineModelViewer(tagName?: string): boolean;',
+        '',
+        'export type ModelViewerElement = ThreeLiveElement;',
+        'export type ModelViewerAttributes = ThreeLiveAttributes;',
+        '',
+        'declare global {',
+        '  namespace JSX {',
+        '    interface IntrinsicElements {',
+        '      \'three-live\': ThreeLiveAttributes;',
+        '      \'model-viewer\': ModelViewerAttributes;',
+        '    }',
+        '  }',
+        '  interface HTMLElementTagNameMap {',
+        '    \'three-live\': ThreeLiveElement;',
+        '    \'model-viewer\': ModelViewerElement;',
+        '  }',
+        '}',
+        '',
+      ].join('\n'));
   fs.writeFileSync(path.join(tlDist, 'three-live-studio.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-cad.d.ts'), rootDts);
   for (const [, outBase] of kitTargets) {

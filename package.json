@@ -44,6 +44,7 @@
   },
   "sideEffects": [
     "three-live/dist/*.js",
+    "three-live/dist/*.mjs",
     "three-live/dist/*.cjs"
   ],
   "exports": {
@@ -108,6 +109,10 @@
       "types": "./three-live.d.ts",
       "import": "./three-live/dist/three-live-viewer.js",
       "require": "./three-live/dist/three-live-viewer.cjs"
+    },
+    "./viewer/bundler": {
+      "types": "./three-live/dist/three-live-viewer.bundler.d.mts",
+      "import": "./three-live/dist/three-live-viewer.bundler.mjs"
     },
     "./webgpu": {
       "types": "./three-live.d.ts",
