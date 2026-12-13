@@ -27,6 +27,7 @@ import {
   mechanicalKitPlugin,
   scienceKitPlugin,
 } from '../src/kits';
+import {STANDARD_SEMANTIC_DOMAIN_PACKS} from '../src/kits/semantic-domain-types';
 import {registerPlugin} from '../src/plugin';
 import {
   executeSemanticDocumentCall,
@@ -84,7 +85,7 @@ async function compileScriptAndInspect(script: string) {
 async function main() {
   console.log('=== Running semantic_domain_types_g8_test.ts (Phase G8 Domain Semantic Types) ===');
 
-  const doc = new SemanticDocumentStore('g8_all_types');
+  const doc = new SemanticDocumentStore('g8_all_types', {domainPacks: STANDARD_SEMANTIC_DOMAIN_PACKS});
 
   // 1. All 7 new domain semantic types registered
   const listRes = JSON.parse(executeSemanticDocumentCall(doc, JSON.stringify({op: 'listTypes'})));
@@ -104,7 +105,7 @@ async function main() {
   );
 
   // 2. Industrial acceptance case: moving pump updates pipeRun start endpoint via frame ref
-  const indDoc = new SemanticDocumentStore('g8_industrial');
+  const indDoc = new SemanticDocumentStore('g8_industrial', {domainPacks: STANDARD_SEMANTIC_DOMAIN_PACKS});
   const rInd1 = JSON.parse(
     executeSemanticDocumentCall(
       indDoc,
@@ -226,7 +227,7 @@ async function main() {
   );
 
   // 3. Science acceptance case: switching representation ball-and-stick <-> ribbon preserves atom IDs
-  const sciDoc = new SemanticDocumentStore('g8_science');
+  const sciDoc = new SemanticDocumentStore('g8_science', {domainPacks: STANDARD_SEMANTIC_DOMAIN_PACKS});
   const customAtoms = [
     {id: 'A:HEM1:FE', element: 'Fe', position: [0.0, 0.0, 0.0], chain: 'A', resName: 'HEM', resSeq: 1, atomName: 'FE', recordType: 'HETATM'},
     {id: 'A:HEM1:NA', element: 'N', position: [2.0, 0.0, 0.0], chain: 'A', resName: 'HEM', resSeq: 1, atomName: 'NA', recordType: 'HETATM'},
@@ -394,7 +395,7 @@ async function main() {
 
   // Serialize/load preserves science dataset + multi-doc isolation
   const serSci = JSON.parse(executeSemanticDocumentCall(sciDoc, JSON.stringify({op: 'serialize'})));
-  const sciClone = new SemanticDocumentStore('g8_science_clone');
+  const sciClone = new SemanticDocumentStore('g8_science_clone', {domainPacks: STANDARD_SEMANTIC_DOMAIN_PACKS});
   const loadSci = JSON.parse(executeSemanticDocumentCall(sciClone, JSON.stringify({op: 'load', json: serSci.json})));
   assert(
     loadSci.ok && Array.isArray(sciClone.get('heme_ds')?.dataset?.atoms) && sciClone.get('heme_ds')?.dataset?.atoms?.length === 5,
@@ -414,7 +415,9 @@ async function main() {
   //    (a) reverse associatedWith edge must not invert DAG order or cause TDZ ReferenceError
   //    (b) JS injection via documentId / material.roughness is sanitized / rejected
   //    (c) science.scalarField colormap enum aligns with IsoSurfaceGeometry ('plddt' valid, 'grayscale' rejected)
-  const regDoc = new SemanticDocumentStore('g8_reg\nconsole.log("INJECTED");\u2028');
+  const regDoc = new SemanticDocumentStore('g8_reg\nconsole.log("INJECTED");\u2028', {
+    domainPacks: STANDARD_SEMANTIC_DOMAIN_PACKS,
+  });
   const regApply = JSON.parse(
     executeSemanticDocumentCall(
       regDoc,

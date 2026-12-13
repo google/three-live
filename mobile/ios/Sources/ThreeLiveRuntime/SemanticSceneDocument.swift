@@ -16,6 +16,30 @@
 
 import Foundation
 
+/// Errors thrown when registering an invalid semantic domain-type pack.
+public enum SemanticDomainPackError: Error, LocalizedError, Equatable {
+  case invalidIdentifier(String)
+  case limitExceeded(String)
+
+  public var errorDescription: String? {
+    switch self {
+    case .invalidIdentifier(let msg), .limitExceeded(let msg):
+      return msg
+    }
+  }
+}
+
+/// Named bundle of pluggable Layer 4 or third-party semantic node types.
+public struct SemanticDomainPack: @unchecked Sendable {
+  public let name: String
+  public let types: [SemanticSceneDocument.TypeDefinition]
+
+  public init(name: String, types: [SemanticSceneDocument.TypeDefinition]) {
+    self.name = name
+    self.types = types
+  }
+}
+
 /// Phase N4 Semantic Scene Document on iOS / visionOS.
 ///
 /// Implements the shared JSON host API (`get`, `find`, `describeType`, `listTypes`,
@@ -26,21 +50,246 @@ public final class SemanticSceneDocument {
 
   public static let maxUndoDepth = 32
   public static let maxNodes = 1024
+  public static let maxDomainPacks = 64
+  public static let maxDomainPackNameLength = 128
 
-  public struct FieldSchema {
+  public struct DefaultMaterial: Sendable, Equatable {
+    public static let standard = DefaultMaterial(color: 0x94a3b8, roughness: 0.5, metalness: 0.1)
+    public let color: Int
+    public let roughness: Double
+    public let metalness: Double
+
+    public init(color: Int = 0x94a3b8, roughness: Double = 0.5, metalness: Double = 0.1) {
+      self.color = color
+      self.roughness = roughness
+      self.metalness = metalness
+    }
+  }
+
+  public struct ScriptEmitContext: @unchecked Sendable {
+    public let id: String
+    public let node: [String: Any]
+    public let props: [String: Any]
+    public let varName: String
+    public let nodes: [String: [String: Any]]
+    public let vars: [String: String]
+    public let color: String
+    public let roughness: Double
+    public let metalness: Double
+
+    public init(
+      id: String,
+      node: [String: Any],
+      props: [String: Any],
+      varName: String,
+      nodes: [String: [String: Any]],
+      vars: [String: String],
+      color: String,
+      roughness: Double,
+      metalness: Double
+    ) {
+      self.id = id
+      self.node = node
+      self.props = props
+      self.varName = varName
+      self.nodes = nodes
+      self.vars = vars
+      self.color = color
+      self.roughness = roughness
+      self.metalness = metalness
+    }
+  }
+
+  public struct FieldSchema: @unchecked Sendable {
     public let name: String
     public let kind: String
     public let defaultValue: Any
     public let min: Double?
     public let max: Double?
     public let unit: String?
+    public let enumValues: [String]?
+
+    public init(
+      name: String,
+      kind: String,
+      defaultValue: Any,
+      min: Double? = nil,
+      max: Double? = nil,
+      unit: String? = nil,
+      enumValues: [String]? = nil
+    ) {
+      self.name = name
+      self.kind = kind
+      self.defaultValue = defaultValue
+      self.min = min
+      self.max = max
+      self.unit = unit
+      self.enumValues = enumValues
+    }
   }
 
-  public struct TypeDefinition {
+  public struct TypeDefinition: @unchecked Sendable {
     public let type: String
     public let typeVersion: Int
     public let description: String
     public let fields: [FieldSchema]
+    public let defaultMaterial: DefaultMaterial
+    public let endpointRouted: Bool
+    public let emitScript: (@Sendable (ScriptEmitContext) -> [String])?
+
+    public init(
+      type: String,
+      typeVersion: Int,
+      description: String,
+      fields: [FieldSchema],
+      defaultMaterial: DefaultMaterial = .standard,
+      endpointRouted: Bool = false,
+      emitScript: (@Sendable (ScriptEmitContext) -> [String])? = nil
+    ) {
+      self.type = type
+      self.typeVersion = typeVersion
+      self.description = description
+      self.fields = fields
+      self.defaultMaterial = defaultMaterial
+      self.endpointRouted = endpointRouted
+      self.emitScript = emitScript
+    }
+  }
+
+  private final class GlobalPackRegistry: @unchecked Sendable {
+    static let shared = GlobalPackRegistry()
+    private let lock = NSLock()
+    private var packs: [SemanticDomainPack] = []
+
+    func registerAll(_ newPacks: [SemanticDomainPack]) throws {
+      let normalized = try newPacks.map { try SemanticSceneDocument.normalizePack($0) }
+      lock.lock()
+      defer { lock.unlock() }
+      var newNames = Set<String>()
+      for p in normalized {
+        if !packs.contains(where: { $0.name == p.name }) {
+          newNames.insert(p.name)
+        }
+      }
+      guard packs.count + newNames.count <= SemanticSceneDocument.maxDomainPacks else {
+        throw SemanticDomainPackError.limitExceeded(
+          "Cannot register \(newNames.count) new semantic domain pack(s): limit of \(SemanticSceneDocument.maxDomainPacks) packs exceeded (currently \(packs.count))"
+        )
+      }
+      for p in normalized {
+        if let idx = packs.firstIndex(where: { $0.name == p.name }) {
+          packs[idx] = p
+        } else {
+          packs.append(p)
+        }
+      }
+    }
+
+    func unregister(named name: String) -> Bool {
+      let trimmed = SemanticSceneDocument.trimIdentifier(name)
+      guard !trimmed.isEmpty else { return false }
+      lock.lock()
+      defer { lock.unlock() }
+      let before = packs.count
+      packs.removeAll(where: { $0.name == trimmed })
+      return packs.count != before
+    }
+
+    func clear() {
+      lock.lock()
+      defer { lock.unlock() }
+      packs.removeAll()
+    }
+
+    func snapshot() -> [SemanticDomainPack] {
+      lock.lock()
+      defer { lock.unlock() }
+      return packs
+    }
+  }
+
+  private static let identifierTrimChars =
+    CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))
+
+  private static func trimIdentifier(_ raw: String) -> String {
+    raw.trimmingCharacters(in: identifierTrimChars)
+  }
+
+  private static func validateIdentifier(_ raw: String, label: String) throws -> String {
+    guard !raw.utf8.contains(0) else {
+      throw SemanticDomainPackError.invalidIdentifier("\(label) must not contain NUL bytes")
+    }
+    let trimmed = trimIdentifier(raw)
+    guard !trimmed.isEmpty, trimmed.unicodeScalars.count <= maxDomainPackNameLength else {
+      throw SemanticDomainPackError.invalidIdentifier(
+        "\(label) must be 1..\(maxDomainPackNameLength) characters"
+      )
+    }
+    return trimmed
+  }
+
+  private static func normalizePack(_ pack: SemanticDomainPack) throws -> SemanticDomainPack {
+    let name = try validateIdentifier(pack.name, label: "SemanticDomainPack.name")
+    var seen = Set<String>()
+    var normalized: [TypeDefinition] = []
+    normalized.reserveCapacity(pack.types.count)
+    for t in pack.types {
+      let tn = try validateIdentifier(t.type, label: "TypeDefinition.type")
+      guard seen.insert(tn).inserted else {
+        throw SemanticDomainPackError.invalidIdentifier(
+          "SemanticDomainPack '\(name)': duplicate semantic type '\(tn)'"
+        )
+      }
+      if tn == t.type {
+        normalized.append(t)
+      } else {
+        normalized.append(
+          TypeDefinition(
+            type: tn,
+            typeVersion: t.typeVersion,
+            description: t.description,
+            fields: t.fields,
+            defaultMaterial: t.defaultMaterial,
+            endpointRouted: t.endpointRouted,
+            emitScript: t.emitScript
+          )
+        )
+      }
+    }
+    return SemanticDomainPack(name: name, types: normalized)
+  }
+
+  /// Atomically validates and registers (or replaces by name) a batch of pluggable semantic domain
+  /// packs globally. Either all packs are registered or none are.
+  public static func registerDomainPacks(_ packs: [SemanticDomainPack]) throws {
+    try GlobalPackRegistry.shared.registerAll(packs)
+  }
+
+  /// Registers (or replaces by name) a pluggable semantic domain pack globally so subsequent
+  /// `SemanticSceneDocument(documentId:)` instances include it automatically.
+  public static func registerDomainPack(_ pack: SemanticDomainPack) throws {
+    try GlobalPackRegistry.shared.registerAll([pack])
+  }
+
+  /// Removes a globally registered semantic domain pack by name.
+  @discardableResult
+  public static func unregisterDomainPack(named name: String) -> Bool {
+    GlobalPackRegistry.shared.unregister(named: name)
+  }
+
+  /// Clears all globally registered semantic domain packs.
+  public static func clearDomainPacks() {
+    GlobalPackRegistry.shared.clear()
+  }
+
+  /// Names of all globally registered semantic domain packs in registration order.
+  public static var registeredDomainPackNames: [String] {
+    GlobalPackRegistry.shared.snapshot().map(\.name)
+  }
+
+  /// Creates a pure Layer 3 document containing only core types (ignores global domain packs).
+  public static func core(documentId: String = "doc_default") -> SemanticSceneDocument {
+    SemanticSceneDocument(documentId: documentId, includeRegisteredDomainPacks: false)
   }
 
   private var documentId: String
@@ -51,9 +300,33 @@ public final class SemanticSceneDocument {
   private var undoStack: [Data] = []
   private var redoStack: [Data] = []
 
-  public init(documentId: String = "doc_default") {
+  public init(
+    documentId: String = "doc_default",
+    includeRegisteredDomainPacks: Bool = true
+  ) {
     self.documentId = documentId
     registerCoreTypes()
+    if includeRegisteredDomainPacks {
+      for pack in GlobalPackRegistry.shared.snapshot() {
+        for def in pack.types { registry[def.type] = def }
+      }
+    }
+  }
+
+  /// Creates a document with core types, optionally globally registered packs, and the explicit
+  /// `domainPacks` (throwing if any pack name or type name is invalid).
+  public convenience init(
+    documentId: String = "doc_default",
+    includeRegisteredDomainPacks: Bool = true,
+    domainPacks: [SemanticDomainPack]
+  ) throws {
+    self.init(
+      documentId: documentId,
+      includeRegisteredDomainPacks: includeRegisteredDomainPacks
+    )
+    for pack in domainPacks {
+      try registerDomainPack(pack)
+    }
   }
 
   private func registerCoreTypes() {
@@ -65,7 +338,15 @@ public final class SemanticSceneDocument {
         FieldSchema(name: "width", kind: "number", defaultValue: 1.0, min: 0.001, max: 100, unit: "m"),
         FieldSchema(name: "height", kind: "number", defaultValue: 1.0, min: 0.001, max: 100, unit: "m"),
         FieldSchema(name: "depth", kind: "number", defaultValue: 1.0, min: 0.001, max: 100, unit: "m"),
-      ]
+      ],
+      emitScript: { ctx in
+        let w = (ctx.props["width"] as? NSNumber)?.doubleValue ?? 1.0
+        let h = (ctx.props["height"] as? NSNumber)?.doubleValue ?? 1.0
+        let d = (ctx.props["depth"] as? NSNumber)?.doubleValue ?? 1.0
+        return [
+          "const \(ctx.varName) = new THREE.Mesh(new THREE.BoxGeometry(\(w), \(h), \(d)), new THREE.MeshStandardMaterial({color: \(ctx.color), roughness: \(ctx.roughness), metalness: \(ctx.metalness)}));"
+        ]
+      }
     )
     registry["core.cylinder"] = TypeDefinition(
       type: "core.cylinder",
@@ -76,145 +357,60 @@ public final class SemanticSceneDocument {
         FieldSchema(name: "radiusBottom", kind: "number", defaultValue: 0.5, min: 0, max: 100, unit: "m"),
         FieldSchema(name: "height", kind: "number", defaultValue: 1.0, min: 0.001, max: 100, unit: "m"),
         FieldSchema(name: "radialSegments", kind: "integer", defaultValue: 24, min: 3, max: 128, unit: nil),
-      ]
+      ],
+      emitScript: { ctx in
+        let rt = (ctx.props["radiusTop"] as? NSNumber)?.doubleValue ?? 0.5
+        let rb = (ctx.props["radiusBottom"] as? NSNumber)?.doubleValue ?? 0.5
+        let h = (ctx.props["height"] as? NSNumber)?.doubleValue ?? 1.0
+        let segs = (ctx.props["radialSegments"] as? NSNumber)?.intValue ?? 24
+        return [
+          "const \(ctx.varName) = new THREE.Mesh(new THREE.CylinderGeometry(\(rt), \(rb), \(h), \(segs)), new THREE.MeshStandardMaterial({color: \(ctx.color), roughness: \(ctx.roughness), metalness: \(ctx.metalness)}));"
+        ]
+      }
     )
     registry["core.group"] = TypeDefinition(
       type: "core.group",
       typeVersion: 1,
       description: "Semantic grouping node",
-      fields: []
-    )
-    registry["mechanical.spurGear"] = TypeDefinition(
-      type: "mechanical.spurGear",
-      typeVersion: 1,
-      description: "Parametric involute spur gear",
-      fields: [
-        FieldSchema(name: "teeth", kind: "integer", defaultValue: 20, min: 6, max: 120, unit: nil),
-        FieldSchema(name: "module", kind: "number", defaultValue: 0.006, min: 0.001, max: 0.1, unit: "m"),
-        FieldSchema(name: "faceWidth", kind: "number", defaultValue: 0.02, min: 0.002, max: 0.5, unit: "m"),
-        FieldSchema(name: "boreRadius", kind: "number", defaultValue: 0.01, min: 0, max: 0.5, unit: "m"),
-      ]
-    )
-    registry["architecture.wall"] = TypeDefinition(
-      type: "architecture.wall",
-      typeVersion: 1,
-      description: "Parametric wall hosting openings via hostedBy",
-      fields: [
-        FieldSchema(name: "length", kind: "number", defaultValue: 4.0, min: 0.3, max: 50, unit: "m"),
-        FieldSchema(name: "height", kind: "number", defaultValue: 2.8, min: 0.5, max: 15, unit: "m"),
-        FieldSchema(name: "thickness", kind: "number", defaultValue: 0.2, min: 0.05, max: 1.5, unit: "m"),
-      ]
-    )
-    registry["architecture.window"] = TypeDefinition(
-      type: "architecture.window",
-      typeVersion: 1,
-      description: "Parametric window hosted by architecture.wall",
-      fields: [
-        FieldSchema(name: "width", kind: "number", defaultValue: 1.2192, min: 0.3, max: 6.0, unit: "m"),
-        FieldSchema(name: "height", kind: "number", defaultValue: 1.2192, min: 0.3, max: 4.0, unit: "m"),
-        FieldSchema(name: "sillHeight", kind: "number", defaultValue: 0.9, min: 0, max: 4.0, unit: "m"),
-        FieldSchema(name: "offsetX", kind: "number", defaultValue: 0.0, min: -25, max: 25, unit: "m"),
-        FieldSchema(name: "style", kind: "string", defaultValue: "arched", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "arch", kind: "string", defaultValue: "semicircular", min: nil, max: nil, unit: nil),
-      ]
-    )
-    registry["interior.cabinet"] = TypeDefinition(
-      type: "interior.cabinet",
-      typeVersion: 1,
-      description: "Parametric kitchen/millwork cabinet",
-      fields: [
-        FieldSchema(name: "width", kind: "number", defaultValue: 0.8, min: 0.2, max: 2.4, unit: "m"),
-        FieldSchema(name: "height", kind: "number", defaultValue: 0.9, min: 0.3, max: 2.6, unit: "m"),
-        FieldSchema(name: "depth", kind: "number", defaultValue: 0.6, min: 0.2, max: 1.2, unit: "m"),
-        FieldSchema(name: "doors", kind: "integer", defaultValue: 2, min: 0, max: 4, unit: nil),
-        FieldSchema(name: "drawers", kind: "integer", defaultValue: 1, min: 0, max: 6, unit: nil),
-      ]
-    )
-    // --- Industrial (Phase G8) ---
-    registry["industrial.pump"] = TypeDefinition(
-      type: "industrial.pump",
-      typeVersion: 1,
-      description: "Parametric centrifugal process pump",
-      fields: [
-        FieldSchema(name: "suctionSize", kind: "string", defaultValue: "DN80", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "dischargeSize", kind: "string", defaultValue: "DN50", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "motorPowerKw", kind: "number", defaultValue: 7.5, min: 0.5, max: 500, unit: "kW"),
-        FieldSchema(name: "casingRadius", kind: "number", defaultValue: 0.18, min: 0.05, max: 1.5, unit: "m"),
-      ]
-    )
-    registry["industrial.valve"] = TypeDefinition(
-      type: "industrial.valve",
-      typeVersion: 1,
-      description: "Parametric process isolation/control valve",
-      fields: [
-        FieldSchema(name: "kind", kind: "string", defaultValue: "butterfly", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "size", kind: "string", defaultValue: "DN50", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "openFraction", kind: "number", defaultValue: 0.5, min: 0, max: 1, unit: nil),
-        FieldSchema(name: "includeActuator", kind: "boolean", defaultValue: true, min: nil, max: nil, unit: nil),
-      ]
-    )
-    registry["industrial.pipeRun"] = TypeDefinition(
-      type: "industrial.pipeRun",
-      typeVersion: 1,
-      description: "Parametric process pipe run whose endpoints follow connected pump/valve frames",
-      fields: [
-        FieldSchema(name: "size", kind: "string", defaultValue: "DN50", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "startPoint", kind: "vec3", defaultValue: [0.0, 0.4, 0.0], min: nil, max: nil, unit: "m"),
-        FieldSchema(name: "endPoint", kind: "vec3", defaultValue: [1.5, 0.4, 0.0], min: nil, max: nil, unit: "m"),
-        FieldSchema(name: "bendRadius", kind: "number", defaultValue: 0.15, min: 0.02, max: 2.0, unit: "m"),
-        FieldSchema(name: "flangedEnds", kind: "boolean", defaultValue: true, min: nil, max: nil, unit: nil),
-      ]
-    )
-    registry["industrial.conveyor"] = TypeDefinition(
-      type: "industrial.conveyor",
-      typeVersion: 1,
-      description: "Parametric roller or belt conveyor",
-      fields: [
-        FieldSchema(name: "kind", kind: "string", defaultValue: "belt", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "length", kind: "number", defaultValue: 3.0, min: 0.5, max: 30, unit: "m"),
-        FieldSchema(name: "width", kind: "number", defaultValue: 0.6, min: 0.15, max: 3.0, unit: "m"),
-        FieldSchema(name: "height", kind: "number", defaultValue: 0.82, min: 0.2, max: 3.0, unit: "m"),
-        FieldSchema(name: "sideGuides", kind: "boolean", defaultValue: true, min: nil, max: nil, unit: nil),
-      ]
-    )
-    // --- Science (Phase G8) ---
-    registry["science.moleculeDataset"] = TypeDefinition(
-      type: "science.moleculeDataset",
-      typeVersion: 1,
-      description: "Molecular dataset anchor holding stable atom IDs shared across representations",
-      fields: [
-        FieldSchema(name: "preset", kind: "string", defaultValue: "ethanol", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "structureId", kind: "string", defaultValue: "MOL-1", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "scale", kind: "number", defaultValue: 0.1, min: 0.005, max: 5.0, unit: nil),
-      ]
-    )
-    registry["science.representation"] = TypeDefinition(
-      type: "science.representation",
-      typeVersion: 1,
-      description: "Switchable molecular representation preserving atom IDs",
-      fields: [
-        FieldSchema(name: "style", kind: "string", defaultValue: "ball-and-stick", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "colorScheme", kind: "string", defaultValue: "cpk", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "scale", kind: "number", defaultValue: 0.1, min: 0.005, max: 5.0, unit: nil),
-      ]
-    )
-    registry["science.scalarField"] = TypeDefinition(
-      type: "science.scalarField",
-      typeVersion: 1,
-      description: "Parametric 3D scalar isosurface field",
-      fields: [
-        FieldSchema(name: "preset", kind: "string", defaultValue: "gyroid", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "isoLevel", kind: "number", defaultValue: 0.0, min: -10, max: 10, unit: nil),
-        FieldSchema(name: "resolution", kind: "integer", defaultValue: 14, min: 8, max: 48, unit: nil),
-        FieldSchema(name: "bounds", kind: "number", defaultValue: 1.0, min: 0.1, max: 20, unit: "m"),
-        FieldSchema(name: "colormap", kind: "string", defaultValue: "viridis", min: nil, max: nil, unit: nil),
-        FieldSchema(name: "unit", kind: "string", defaultValue: "", min: nil, max: nil, unit: nil),
-      ]
+      fields: [],
+      emitScript: { ctx in
+        ["const \(ctx.varName) = new THREE.Group();"]
+      }
     )
   }
 
-  public func registerType(_ def: TypeDefinition) {
-    registry[def.type] = def
+  /// Registers (or replaces) a semantic node type definition on this document instance.
+  public func registerType(_ def: TypeDefinition) throws {
+    let tn = try Self.validateIdentifier(def.type, label: "TypeDefinition.type")
+    if tn == def.type {
+      registry[tn] = def
+    } else {
+      registry[tn] = TypeDefinition(
+        type: tn,
+        typeVersion: def.typeVersion,
+        description: def.description,
+        fields: def.fields,
+        defaultMaterial: def.defaultMaterial,
+        endpointRouted: def.endpointRouted,
+        emitScript: def.emitScript
+      )
+    }
+  }
+
+  /// Unregisters a node type definition from this document. Returns `true` if removed.
+  @discardableResult
+  public func unregisterType(_ typeName: String) -> Bool {
+    let trimmed = Self.trimIdentifier(typeName)
+    guard !trimmed.isEmpty else { return false }
+    return registry.removeValue(forKey: trimmed) != nil
+  }
+
+  /// Atomically validates and registers all type definitions in `pack` on this document.
+  public func registerDomainPack(_ pack: SemanticDomainPack) throws {
+    let norm = try Self.normalizePack(pack)
+    for def in norm.types {
+      registry[def.type] = def
+    }
   }
 
   public func ownsNode(_ id: String) -> Bool {
@@ -257,16 +453,16 @@ public final class SemanticSceneDocument {
         return encodeJson(["ok": true, "result": NSNull()])
       }
       let fields: [[String: Any]] = def.fields.map { f in
-        let enumVals = Self.enumValuesFor(def.type, f.name)
+        let isEnum = f.kind == "enum" || (f.kind == "string" && (f.enumValues?.isEmpty == false))
         var d: [String: Any] = [
           "name": f.name,
-          "kind": enumVals != nil ? "enum" : f.kind,
+          "kind": isEnum ? "enum" : f.kind,
           "default": f.defaultValue,
         ]
         if let lo = f.min { d["min"] = lo }
         if let hi = f.max { d["max"] = hi }
         if let u = f.unit { d["unit"] = u }
-        if let vals = enumVals { d["values"] = vals }
+        if isEnum { d["values"] = f.enumValues ?? [] }
         return d
       }
       return encodeJson([
@@ -379,7 +575,9 @@ public final class SemanticSceneDocument {
       let ty = n["type"] as? String ?? ""
       let props = n["props"] as? [String: Any] ?? [:]
       let mat = n["material"] as? [String: Any] ?? [:]
-      let (defCol, defRough, defMetal) = Self.defaultMaterialFor(ty)
+      let def = registry[ty]
+      let dm = def?.defaultMaterial ?? .standard
+      let (defCol, defRough, defMetal) = (dm.color, dm.roughness, dm.metalness)
       let color: String
       if let cStr = XRJSON.string(mat["color"]) {
         color = encodeJsonString(cStr)
@@ -391,253 +589,27 @@ public final class SemanticSceneDocument {
       let rough = XRJSON.number(mat["roughness"]).flatMap { $0.isFinite ? $0 : nil } ?? defRough
       let metal = XRJSON.number(mat["metalness"]).flatMap { $0.isFinite ? $0 : nil } ?? defMetal
 
-      switch ty {
-      case "core.box":
-        let w = (props["width"] as? NSNumber)?.doubleValue ?? 1.0
-        let h = (props["height"] as? NSNumber)?.doubleValue ?? 1.0
-        let d = (props["depth"] as? NSNumber)?.doubleValue ?? 1.0
-        lines.append(
-          "const \(v) = new THREE.Mesh(new THREE.BoxGeometry(\(w), \(h), \(d)), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
+      if let emitter = def?.emitScript {
+        let ctx = ScriptEmitContext(
+          id: id,
+          node: n,
+          props: props,
+          varName: v,
+          nodes: nodes,
+          vars: vars,
+          color: color,
+          roughness: rough,
+          metalness: metal
         )
-      case "core.cylinder":
-        let rt = (props["radiusTop"] as? NSNumber)?.doubleValue ?? 0.5
-        let rb = (props["radiusBottom"] as? NSNumber)?.doubleValue ?? 0.5
-        let h = (props["height"] as? NSNumber)?.doubleValue ?? 1.0
-        let segs = (props["radialSegments"] as? NSNumber)?.intValue ?? 24
-        lines.append(
-          "const \(v) = new THREE.Mesh(new THREE.CylinderGeometry(\(rt), \(rb), \(h), \(segs)), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
-        )
-      case "mechanical.spurGear":
-        let teeth = (props["teeth"] as? NSNumber)?.intValue ?? 20
-        let mod = (props["module"] as? NSNumber)?.doubleValue ?? 0.006
-        let fw = (props["faceWidth"] as? NSNumber)?.doubleValue ?? 0.02
-        let br = (props["boreRadius"] as? NSNumber)?.doubleValue ?? 0.01
-        lines.append(
-          "const \(v) = new THREE.Mesh(new THREE.Mechanical.SpurGearGeometry({teeth: \(teeth), module: \(mod), faceWidth: \(fw), boreRadius: \(br)}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
-        )
-      case "architecture.wall":
-        let len = (props["length"] as? NSNumber)?.doubleValue ?? 4.0
-        let h = (props["height"] as? NSNumber)?.doubleValue ?? 2.8
-        let t = (props["thickness"] as? NSNumber)?.doubleValue ?? 0.2
-        var openings: [[String: Any]] = []
-        for cid in nodes.keys.sorted() {
-          guard let cn = nodes[cid],
-            let rels = cn["relationships"] as? [[String: Any]],
-            rels.contains(where: { ($0["kind"] as? String) == "hostedBy" && ($0["targetId"] as? String) == id })
-          else { continue }
-          let cp = cn["props"] as? [String: Any] ?? [:]
-          var op: [String: Any] = [
-            "x": (cp["offsetX"] as? NSNumber)?.doubleValue ?? 0.0,
-            "y": (cp["sillHeight"] as? NSNumber)?.doubleValue ?? 0.9,
-            "width": (cp["width"] as? NSNumber)?.doubleValue ?? 1.2,
-            "height": (cp["height"] as? NSNumber)?.doubleValue ?? 1.2,
-          ]
-          if let arch = cp["arch"] as? String, arch != "none" { op["arch"] = arch }
-          openings.append(op)
-        }
-        lines.append(
-          "const \(v) = new THREE.Mesh(new THREE.Architecture.WallGeometry({length: \(len), height: \(h), thickness: \(t), openings: \(encodeJson(openings))}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
-        )
-      case "architecture.window":
-        let w = (props["width"] as? NSNumber)?.doubleValue ?? 1.2192
-        let h = (props["height"] as? NSNumber)?.doubleValue ?? 1.2192
-        let style = props["style"] as? String ?? "arched"
-        lines.append(
-          "const \(v) = new THREE.Mesh(new THREE.Architecture.WindowGeometry({width: \(w), height: \(h), style: \(encodeJsonString(style))}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
-        )
-        if let rels = n["relationships"] as? [[String: Any]],
-          rels.contains(where: { ($0["kind"] as? String) == "hostedBy" })
-        {
-          let ox = (props["offsetX"] as? NSNumber)?.doubleValue ?? 0.0
-          let sy = (props["sillHeight"] as? NSNumber)?.doubleValue ?? 0.9
-          lines.append("\(v).position.set(\(ox), \(sy), 0);")
-        }
-      case "interior.cabinet":
-        let w = (props["width"] as? NSNumber)?.doubleValue ?? 0.8
-        let h = (props["height"] as? NSNumber)?.doubleValue ?? 0.9
-        let d = (props["depth"] as? NSNumber)?.doubleValue ?? 0.6
-        let doors = (props["doors"] as? NSNumber)?.intValue ?? 2
-        let drawers = (props["drawers"] as? NSNumber)?.intValue ?? 1
-        lines.append(
-          "const \(v) = new THREE.Mesh(new THREE.Interior.CabinetGeometry({width: \(w), height: \(h), depth: \(d), doors: \(doors), drawers: \(drawers)}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
-        )
-      case "industrial.pump":
-        let suc = encodeJsonString(props["suctionSize"] as? String ?? "DN80")
-        let dis = encodeJsonString(props["dischargeSize"] as? String ?? "DN50")
-        let kw = (props["motorPowerKw"] as? NSNumber)?.doubleValue ?? 7.5
-        let cr = (props["casingRadius"] as? NSNumber)?.doubleValue ?? 0.18
-        lines.append(
-          "const \(v) = new THREE.Mesh(new THREE.Industrial.CentrifugalPumpGeometry({suctionSize: \(suc), dischargeSize: \(dis), motorPowerKw: \(kw), casingRadius: \(cr)}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
-        )
-      case "industrial.valve":
-        let kind = encodeJsonString(props["kind"] as? String ?? "butterfly")
-        let sz = encodeJsonString(props["size"] as? String ?? "DN50")
-        let of = (props["openFraction"] as? NSNumber)?.doubleValue ?? 0.5
-        let act = (props["includeActuator"] as? Bool) ?? true
-        lines.append(
-          "const \(v) = new THREE.Mesh(new THREE.Industrial.ValveGeometry({kind: \(kind), size: \(sz), openFraction: \(of), includeActuator: \(act)}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
-        )
-      case "industrial.pipeRun":
-        let sz = encodeJsonString(props["size"] as? String ?? "DN50")
-        let br = XRJSON.number(props["bendRadius"]) ?? 0.15
-        let fl = XRJSON.bool(props["flangedEnds"]) ?? true
-        var startExpr = encodeJson(props["startPoint"] ?? [0.0, 0.4, 0.0])
-        var endExpr = encodeJson(props["endPoint"] ?? [1.5, 0.4, 0.0])
-        var hasAttached = false
-        var parentVar: String?
-        if let rels = n["relationships"] as? [[String: Any]] {
-          for r in rels {
-            let rk = r["kind"] as? String ?? ""
-            if (rk == "containedBy" || rk == "hostedBy"), let tid = r["targetId"] as? String {
-              parentVar = vars[tid]
-            }
-            guard rk == "attachedTo", let tid = r["targetId"] as? String, let tv = vars[tid] else { continue }
-            let cf = r["childFrame"] as? String ?? "start"
-            if cf == "start" || cf == "inlet" {
-              let fk = encodeJsonString(r["parentFrame"] as? String ?? "discharge")
-              startExpr = "(() => { scene.updateMatrixWorld(true); \(tv).updateMatrixWorld(true); const _f = \(tv).geometry?.userData?.frames?.[\(fk)] ?? \(tv).userData?.frames?.[\(fk)]; const _v = _f ? new THREE.Vector3(_f.position[0], _f.position[1], _f.position[2]) : new THREE.Vector3(0, 0, 0); _v.applyMatrix4(\(tv).matrixWorld); return [_v.x, _v.y, _v.z]; })()"
-              hasAttached = true
-            } else if cf == "end" || cf == "outlet" {
-              let fk = encodeJsonString(r["parentFrame"] as? String ?? "inlet")
-              endExpr = "(() => { scene.updateMatrixWorld(true); \(tv).updateMatrixWorld(true); const _f = \(tv).geometry?.userData?.frames?.[\(fk)] ?? \(tv).userData?.frames?.[\(fk)]; const _v = _f ? new THREE.Vector3(_f.position[0], _f.position[1], _f.position[2]) : new THREE.Vector3(0, 0, 0); _v.applyMatrix4(\(tv).matrixWorld); return [_v.x, _v.y, _v.z]; })()"
-              hasAttached = true
-            }
-          }
-        }
-        let l0 = (hasAttached && parentVar != nil)
-          ? "(() => { scene.updateMatrixWorld(true); \(parentVar!).updateMatrixWorld(true); const _inv = \(parentVar!).matrixWorld.clone().invert(); const _v = new THREE.Vector3(\(v)_p0[0], \(v)_p0[1], \(v)_p0[2]).applyMatrix4(_inv); return [_v.x, _v.y, _v.z]; })()"
-          : "\(v)_p0"
-        let l1 = (hasAttached && parentVar != nil)
-          ? "(() => { scene.updateMatrixWorld(true); \(parentVar!).updateMatrixWorld(true); const _inv = \(parentVar!).matrixWorld.clone().invert(); const _v = new THREE.Vector3(\(v)_p1[0], \(v)_p1[1], \(v)_p1[2]).applyMatrix4(_inv); return [_v.x, _v.y, _v.z]; })()"
-          : "\(v)_p1"
-        lines.append("const \(v)_p0 = \(startExpr);")
-        lines.append("const \(v)_p1 = \(endExpr);")
-        lines.append("const \(v)_wp = (() => { const a = \(l0), b = \(l1); const dx = Math.abs(b[0]-a[0]), dy = Math.abs(b[1]-a[1]), dz = Math.abs(b[2]-a[2]); const d = (dx>1e-4?1:0)+(dy>1e-4?1:0)+(dz>1e-4?1:0); if (d<=1) return (dx+dy+dz<1e-4)?[a,[a[0]+0.5,a[1],a[2]]]:[a,b]; const m=[a[0],b[1],a[2]]; return (dx>1e-4&&dz>1e-4)?[a,m,[b[0],b[1],a[2]],b]:[a,m,b]; })();")
-        lines.append(
-          "const \(v) = new THREE.Mesh(new THREE.Industrial.PipeRunGeometry({size: \(sz), waypoints: \(v)_wp, bendRadius: \(br), flangedEnds: \(fl)}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
-        )
-        lines.append("\(v).userData = {endpoints: {start: \(v)_p0, end: \(v)_p1}};")
-      case "industrial.conveyor":
-        let kind = encodeJsonString(props["kind"] as? String ?? "belt")
-        let len = (props["length"] as? NSNumber)?.doubleValue ?? 3.0
-        let w = (props["width"] as? NSNumber)?.doubleValue ?? 0.6
-        let h = (props["height"] as? NSNumber)?.doubleValue ?? 0.82
-        let sg = (props["sideGuides"] as? Bool) ?? true
-        lines.append(
-          "const \(v) = new THREE.Mesh(new THREE.Industrial.ConveyorGeometry({kind: \(kind), length: \(len), width: \(w), height: \(h), sideGuides: \(sg)}), new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)}));"
-        )
-      case "science.moleculeDataset":
-        let atomIds = extractDatasetAtomIds(n)
-        let ud: [String: Any] = [
-          "structureId": props["structureId"] as? String ?? "MOL-1",
-          "preset": props["preset"] as? String ?? "ethanol",
-          "atomIds": atomIds,
-        ]
-        lines.append("const \(v) = new THREE.Group();")
-        lines.append("\(v).userData = \(encodeJson(ud));")
-      case "science.representation":
-        let style = props["style"] as? String ?? "ball-and-stick"
-        let scheme = props["colorScheme"] as? String ?? "cpk"
-        let sc = (props["scale"] as? NSNumber)?.doubleValue ?? 0.1
-        var dsNode: [String: Any]?
-        var dsId: String?
-        if let rels = n["relationships"] as? [[String: Any]] {
-          for r in rels {
-            if let tid = r["targetId"] as? String,
-              let cand = nodes[tid],
-              (cand["type"] as? String) == "science.moleculeDataset"
-            {
-              dsNode = cand
-              dsId = tid
-              break
-            }
-          }
-        }
-        let atomIds = dsNode.map { extractDatasetAtomIds($0) } ?? []
-        let dsObj = dsNode?["dataset"] as? [String: Any]
-        let metaObj: [String: Any] = [
-          "style": style,
-          "datasetId": dsId ?? NSNull(),
-          "atomIds": atomIds,
-        ]
-        if style == "ribbon" {
-          func validVec3(_ raw: Any?) -> [Double]? {
-            guard let arr = raw as? [Any], arr.count == 3 else { return nil }
-            var nums: [Double] = []
-            for el in arr {
-              guard let n = XRJSON.number(el), n.isFinite else { return nil }
-              nums.append(n)
-            }
-            return nums
-          }
-          var pts: [[Double]] = []
-          if let ca = dsObj?["caPoints"] as? [Any] {
-            pts = ca.compactMap { validVec3($0) }
-          }
-          if pts.count < 2, let atoms = dsObj?["atoms"] as? [[String: Any]] {
-            pts = atoms.compactMap { validVec3($0["position"]) }
-          }
-          if pts.count < 2 {
-            pts = [[-3, 0, 0], [-1.5, 1.2, 0.8], [0, 0.2, 1.6], [1.5, -1.1, 0.8], [3, 0, 0]]
-          }
-          var opts: [String: Any] = [
-            "points": pts,
-            "scale": sc,
-            "colorScheme": scheme == "cpk" ? "spectrum" : scheme,
-          ]
-          if let spans = dsObj?["spans"] as? [[String: Any]], !spans.isEmpty {
-            opts["spans"] = spans
-          }
-          lines.append(
-            "const \(v) = new THREE.Mesh(new THREE.Science.RibbonGeometry(\(encodeJson(opts))), new THREE.MeshStandardMaterial({color: \(color), vertexColors: true, roughness: \(rough), metalness: \(metal)}));"
-          )
-          lines.append("\(v).userData = Object.assign(\(v).userData || {}, \(encodeJson(metaObj)));")
-        } else {
-          var molOpts: [String: Any] = [
-            "name": id,
-            "style": style,
-            "scale": sc,
-            "sphereSegments": 10,
-          ]
-          if let layer = n["layer"] as? String { molOpts["layer"] = layer }
-          if let atoms = dsObj?["atoms"] as? [[String: Any]], !atoms.isEmpty {
-            molOpts["atoms"] = atoms
-            if let bonds = dsObj?["bonds"] { molOpts["bonds"] = bonds }
-          } else {
-            let dsProps = dsNode?["props"] as? [String: Any]
-            molOpts["preset"] = (dsProps?["preset"] as? String) ?? "ethanol"
-          }
-          lines.append("const \(v)_mat = new THREE.MeshStandardMaterial({color: \(color), roughness: \(rough), metalness: \(metal)});")
-          lines.append("const \(v) = THREE.Science.createMoleculeGroup(\(encodeJson(molOpts)), {atom: \(v)_mat, bond: \(v)_mat});")
-          lines.append("\(v).userData = Object.assign(\(v).userData || {}, \(encodeJson(metaObj)));")
-        }
-      case "science.scalarField":
-        let cm = props["colormap"] as? String ?? "viridis"
-        var opts: [String: Any] = [
-          "preset": props["preset"] as? String ?? "gyroid",
-          "isoLevel": XRJSON.number(props["isoLevel"]) ?? 0.0,
-          "resolution": Int(XRJSON.number(props["resolution"]) ?? 14),
-          "bounds": XRJSON.number(props["bounds"]) ?? 1.0,
-          "colormap": cm,
-          "vertexColors": true,
-        ]
-        var sfMeta: [String: Any] = ["colormap": cm]
-        if let u = props["unit"] as? String, !u.isEmpty {
-          opts["unit"] = u
-          sfMeta["unit"] = u
-        }
-        lines.append(
-          "const \(v) = new THREE.Mesh(new THREE.Science.IsoSurfaceGeometry(\(encodeJson(opts))), new THREE.MeshStandardMaterial({color: \(color), vertexColors: true, roughness: \(rough), metalness: \(metal)}));"
-        )
-        lines.append("\(v).userData = \(encodeJson(sfMeta));")
-      default:
+        lines.append(contentsOf: emitter(ctx))
+      } else {
         lines.append("const \(v) = new THREE.Group();")
       }
       lines.append("\(v).name = \(encodeJsonString(id));")
       var semUd: [String: Any] = ["semanticId": id, "semanticType": ty]
       if let layer = XRJSON.string(n["layer"]) { semUd["layer"] = layer }
       lines.append("\(v).userData = Object.assign(\(v).userData || {}, \(encodeJson(semUd)));")
-      let isEndpointRouted = (ty == "industrial.pipeRun")
+      let isEndpointRouted = def?.endpointRouted ?? false
       let hasAttachedEndpoints =
         isEndpointRouted
         && ((n["relationships"] as? [[String: Any]])?.contains(where: { ($0["kind"] as? String) == "attachedTo" }) ?? false)
@@ -840,51 +812,6 @@ public final class SemanticSceneDocument {
 
   private struct ValidationErr: Error { let message: String }
 
-  private static func enumValuesFor(_ nodeType: String, _ field: String) -> [String]? {
-    switch (nodeType, field) {
-    case ("architecture.window", "style"):
-      return ["fixed", "casement", "double-hung", "arched"]
-    case ("architecture.window", "arch"):
-      return ["none", "semicircular", "segmental", "pointed"]
-    case ("industrial.pump", "suctionSize"),
-      ("industrial.pump", "dischargeSize"),
-      ("industrial.valve", "size"),
-      ("industrial.pipeRun", "size"):
-      return ["DN25", "DN40", "DN50", "DN80", "DN100", "DN150", "DN200"]
-    case ("industrial.valve", "kind"):
-      return ["gate-handwheel", "ball-lever", "butterfly", "pneumatic-control", "check"]
-    case ("industrial.conveyor", "kind"):
-      return ["roller", "belt"]
-    case ("science.moleculeDataset", "preset"):
-      return ["water", "methane", "ammonia", "co2", "ethene", "benzene", "ethanol", "cyclohexane", "caffeine"]
-    case ("science.representation", "style"):
-      return ["ball-and-stick", "space-filling", "licorice", "ribbon"]
-    case ("science.representation", "colorScheme"):
-      return ["cpk", "secondary", "spectrum"]
-    case ("science.scalarField", "preset"):
-      return ["gyroid", "schwarz-p", "schwarz-d", "pi-orbital", "sp3-hybrid", "dipole-potential"]
-    case ("science.scalarField", "colormap"):
-      return ["viridis", "plasma", "turbo", "coolwarm", "plddt", "spectrum"]
-    default:
-      return nil
-    }
-  }
-
-  private static func defaultMaterialFor(_ nodeType: String) -> (Int, Double, Double) {
-    switch nodeType {
-    case "architecture.wall": return (0xe8e4dc, 0.8, 0.0)
-    case "architecture.window": return (0xf8fafc, 0.4, 0.1)
-    case "interior.cabinet": return (0xb68b5e, 0.6, 0.05)
-    case "industrial.pump": return (0x2563eb, 0.4, 0.65)
-    case "industrial.valve": return (0xdc2626, 0.4, 0.6)
-    case "industrial.pipeRun": return (0x94a3b8, 0.35, 0.75)
-    case "industrial.conveyor": return (0x475569, 0.45, 0.6)
-    case "science.representation": return (0xffffff, 0.38, 0.12)
-    case "science.scalarField": return (0xffffff, 0.45, 0.1)
-    default: return (0x94a3b8, 0.5, 0.1)
-    }
-  }
-
   private static func sanitizeComment(_ s: String) -> String {
     var out = ""
     for scalar in s.unicodeScalars {
@@ -974,7 +901,8 @@ public final class SemanticSceneDocument {
         guard let s = XRJSON.string(v) else {
           return .failure(ValidationErr(message: "Property \"\(f.name)\" must be a string"))
         }
-        if let allowed = Self.enumValuesFor(def.type, f.name), !allowed.contains(s) {
+        let allowed = f.enumValues ?? []
+        if (f.kind == "enum" || !allowed.isEmpty) && !allowed.contains(s) {
           return .failure(ValidationErr(message: "Property \"\(f.name)\" value \"\(s)\" not in allowed enum \(allowed)"))
         }
         out[f.name] = s
@@ -1009,30 +937,6 @@ public final class SemanticSceneDocument {
       if let err = dfs(id) { return err }
     }
     return nil
-  }
-
-  private func extractDatasetAtomIds(_ ds: [String: Any]) -> [String] {
-    if let dataset = ds["dataset"] as? [String: Any],
-      let atoms = dataset["atoms"] as? [[String: Any]],
-      !atoms.isEmpty
-    {
-      return atoms.enumerated().map { idx, a in
-        if let id = a["id"] as? String, !id.trimmingCharacters(in: .whitespaces).isEmpty {
-          return id
-        }
-        let ch = a["chain"] as? String ?? "A"
-        let rn = a["resName"] as? String ?? "MOL"
-        let rs = (a["resSeq"] as? NSNumber)?.intValue ?? 1
-        let an = (a["atomName"] as? String) ?? "\(a["element"] as? String ?? "C")\(idx + 1)"
-        return "\(ch):\(rn)\(rs):\(an)"
-      }
-    }
-    let props = ds["props"] as? [String: Any]
-    let preset = props?["preset"] as? String ?? "ethanol"
-    let sid = props?["structureId"] as? String ?? (ds["id"] as? String ?? "MOL-1")
-    let counts = ["water": 3, "co2": 3, "ammonia": 4, "methane": 5, "ethene": 6, "benzene": 12, "ethanol": 9, "cyclohexane": 18, "caffeine": 24]
-    let count = counts[preset] ?? 9
-    return (1...count).map { "\(sid):\(preset):A\($0)" }
   }
 
   private func topologicalOrder(_ map: [String: [String: Any]]) -> [String] {
@@ -1072,14 +976,18 @@ public final class SemanticSceneDocument {
     nodes = obj["nodes"] as? [String: [String: Any]] ?? [:]
   }
 
-  private func encodeJson(_ obj: Any) -> String {
+  private func encodeJson(_ obj: Any) -> String { Self.encodeJson(obj) }
+
+  public static func encodeJson(_ obj: Any) -> String {
     guard let data = try? JSONSerialization.data(withJSONObject: obj),
       let s = String(data: data, encoding: .utf8)
     else { return "{\"ok\":false,\"error\":\"Serialization failed\"}" }
     return s
   }
 
-  private func encodeJsonString(_ s: String) -> String {
+  private func encodeJsonString(_ s: String) -> String { Self.encodeJsonString(s) }
+
+  public static func encodeJsonString(_ s: String) -> String {
     var out = "\""
     for scalar in s.unicodeScalars {
       switch scalar {

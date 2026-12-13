@@ -28,7 +28,7 @@ final class SemanticDomainTypesG8Tests: XCTestCase {
   }
 
   func testAllSevenDomainTypesRegistered() throws {
-    let doc = SemanticSceneDocument(documentId: "ios_g8_types")
+    let doc = try SemanticSceneDocument(documentId: "ios_g8_types", domainPacks: SemanticDomainTypePacks.all)
     let res = try parse(doc.call("{\"op\":\"listTypes\"}"))
     let types = Set(res["result"] as? [String] ?? [])
     for expected in [
@@ -45,7 +45,7 @@ final class SemanticDomainTypesG8Tests: XCTestCase {
   }
 
   func testIndustrialPumpMoveUpdatesPipeRunAndCompiles() async throws {
-    let doc = SemanticSceneDocument(documentId: "ios_g8_ind")
+    let doc = try SemanticSceneDocument(documentId: "ios_g8_ind", domainPacks: SemanticDomainTypePacks.all)
     let r1 = try parse(doc.call("""
       {
         "op": "apply",
@@ -88,7 +88,7 @@ final class SemanticDomainTypesG8Tests: XCTestCase {
   }
 
   func testScienceRepresentationSwitchPreservesAtomIdsAndCompiles() async throws {
-    let doc = SemanticSceneDocument(documentId: "ios_g8_sci")
+    let doc = try SemanticSceneDocument(documentId: "ios_g8_sci", domainPacks: SemanticDomainTypePacks.all)
     let r1 = try parse(doc.call("""
       {
         "op": "apply",
@@ -144,7 +144,7 @@ final class SemanticDomainTypesG8Tests: XCTestCase {
   }
 
   func testIndustrialValidationAndAtomicRollback() async throws {
-    let doc = SemanticSceneDocument(documentId: "ios_g8_rollback")
+    let doc = try SemanticSceneDocument(documentId: "ios_g8_rollback", domainPacks: SemanticDomainTypePacks.all)
     let r1 = try parse(doc.call("""
       {
         "op": "apply",
@@ -173,7 +173,7 @@ final class SemanticDomainTypesG8Tests: XCTestCase {
   }
 
   func testZeroOneNumericBridgingEnumAndInjectionHardening() async throws {
-    let doc = SemanticSceneDocument(documentId: "ios_g8\nevil()\u{2028}")
+    let doc = try SemanticSceneDocument(documentId: "ios_g8\nevil()\u{2028}", domainPacks: SemanticDomainTypePacks.all)
     // JSON 0 and 1 on numeric/vec3 fields MUST succeed on Apple platforms (NSNumber/CFBoolean distinction)
     let r1 = try parse(doc.call("""
       {

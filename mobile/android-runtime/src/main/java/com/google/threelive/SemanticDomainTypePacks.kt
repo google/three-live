@@ -1,0 +1,607 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.threelive
+
+import com.google.threelive.SemanticSceneDocument.DefaultMaterial
+import com.google.threelive.SemanticSceneDocument.FieldSchema
+import com.google.threelive.SemanticSceneDocument.TypeDefinition
+
+/**
+ * Layer 4 pluggable semantic domain-type packs for the first-party parametric kits (`mechanical`,
+ * `architecture`, `interior`, `industrial`, `science`).
+ *
+ * Kept separate from [SemanticSceneDocument] (Layer 3) so core semantic document storage,
+ * transactions, and script generation have zero static dependency on domain kits.
+ */
+object SemanticDomainTypePacks {
+  private val PIPE_SIZES = listOf("DN25", "DN40", "DN50", "DN80", "DN100", "DN150", "DN200")
+
+  /** Mechanical domain kit semantic pack (`mechanical.spurGear`). */
+  @JvmField
+  val mechanical: SemanticDomainPack =
+    SemanticDomainPack(
+      name = "mechanical",
+      types = listOf(
+      TypeDefinition(
+        type = "mechanical.spurGear",
+        typeVersion = 1,
+        description = "Parametric involute spur gear",
+        fields = listOf(
+          FieldSchema("teeth", "integer", 20, 6.0, 120.0, null),
+          FieldSchema("module", "number", 0.006, 0.001, 0.1, "m"),
+          FieldSchema("faceWidth", "number", 0.02, 0.002, 0.5, "m"),
+          FieldSchema("boreRadius", "number", 0.01, 0.0, 0.5, "m"),
+        ),
+        defaultMaterial = DefaultMaterial(),
+        endpointRouted = false,
+        emitScript = { ctx ->
+        val lines = mutableListOf<String>()
+        val props = ctx.props
+        val v = ctx.varName
+        val color = ctx.color
+        val rough = ctx.roughness
+        val metal = ctx.metalness
+          val teeth = (props["teeth"] as? Number)?.toInt() ?: 20
+          val mod = (props["module"] as? Number)?.toDouble() ?: 0.006
+          val fw = (props["faceWidth"] as? Number)?.toDouble() ?: 0.02
+          val br = (props["boreRadius"] as? Number)?.toDouble() ?: 0.01
+          lines.add("const $v = new THREE.Mesh(new THREE.Mechanical.SpurGearGeometry({teeth: $teeth, module: $mod, faceWidth: $fw, boreRadius: $br}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
+        lines
+      },
+      ),
+      ),
+    )
+
+  /** Architecture domain kit semantic pack (`architecture.wall`, `architecture.window`). */
+  @JvmField
+  val architecture: SemanticDomainPack =
+    SemanticDomainPack(
+      name = "architecture",
+      types = listOf(
+      TypeDefinition(
+        type = "architecture.wall",
+        typeVersion = 1,
+        description = "Parametric wall hosting openings via hostedBy",
+        fields = listOf(
+          FieldSchema("length", "number", 4.0, 0.3, 50.0, "m"),
+          FieldSchema("height", "number", 2.8, 0.5, 15.0, "m"),
+          FieldSchema("thickness", "number", 0.2, 0.05, 1.5, "m"),
+        ),
+        defaultMaterial = DefaultMaterial(0xe8e4dc, 0.8, 0.0),
+        endpointRouted = false,
+        emitScript = { ctx ->
+        val lines = mutableListOf<String>()
+        val id = ctx.id
+        val props = ctx.props
+        val v = ctx.varName
+        val nodes = ctx.nodes
+        val color = ctx.color
+        val rough = ctx.roughness
+        val metal = ctx.metalness
+          val len = (props["length"] as? Number)?.toDouble() ?: 4.0
+          val h = (props["height"] as? Number)?.toDouble() ?: 2.8
+          val t = (props["thickness"] as? Number)?.toDouble() ?: 0.2
+          val openings = mutableListOf<Map<String, Any?>>()
+          for (cid in nodes.keys.sorted()) {
+            val cn = nodes[cid] ?: continue
+            val crels = MiniJson.asList(cn["relationships"]) ?: continue
+            val isHosted = crels.any { item ->
+              val r = MiniJson.asMap(item)
+              r != null && r["kind"] == "hostedBy" && r["targetId"] == id
+            }
+            if (!isHosted) continue
+            val cp = MiniJson.asMap(cn["props"]) ?: emptyMap()
+            val op = linkedMapOf<String, Any?>(
+              "x" to ((cp["offsetX"] as? Number)?.toDouble() ?: 0.0),
+              "y" to ((cp["sillHeight"] as? Number)?.toDouble() ?: 0.9),
+              "width" to ((cp["width"] as? Number)?.toDouble() ?: 1.2),
+              "height" to ((cp["height"] as? Number)?.toDouble() ?: 1.2),
+            )
+            val arch = cp["arch"] as? String
+            if (arch != null && arch != "none") op["arch"] = arch
+            openings.add(op)
+          }
+          lines.add("const $v = new THREE.Mesh(new THREE.Architecture.WallGeometry({length: $len, height: $h, thickness: $t, openings: ${MiniJson.stringify(openings)}}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
+        lines
+      },
+      ),
+      TypeDefinition(
+        type = "architecture.window",
+        typeVersion = 1,
+        description = "Parametric window hosted by architecture.wall",
+        fields = listOf(
+          FieldSchema("width", "number", 1.2192, 0.3, 6.0, "m"),
+          FieldSchema("height", "number", 1.2192, 0.3, 4.0, "m"),
+          FieldSchema("sillHeight", "number", 0.9, 0.0, 4.0, "m"),
+          FieldSchema("offsetX", "number", 0.0, -25.0, 25.0, "m"),
+          FieldSchema("style", "string", "arched", null, null, null, enumValues = listOf("fixed", "casement", "double-hung", "arched")),
+          FieldSchema("arch", "string", "semicircular", null, null, null, enumValues = listOf("none", "semicircular", "segmental", "pointed")),
+        ),
+        defaultMaterial = DefaultMaterial(0xf8fafc, 0.4, 0.1),
+        endpointRouted = false,
+        emitScript = { ctx ->
+        val lines = mutableListOf<String>()
+        val n = ctx.node
+        val props = ctx.props
+        val v = ctx.varName
+        val color = ctx.color
+        val rough = ctx.roughness
+        val metal = ctx.metalness
+          val w = (props["width"] as? Number)?.toDouble() ?: 1.2192
+          val h = (props["height"] as? Number)?.toDouble() ?: 1.2192
+          val style = MiniJson.stringify(props["style"] as? String ?: "arched")
+          lines.add("const $v = new THREE.Mesh(new THREE.Architecture.WindowGeometry({width: $w, height: $h, style: $style}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
+          val rels = MiniJson.asList(n["relationships"])
+          val isHosted = rels?.any { MiniJson.asMap(it)?.get("kind") == "hostedBy" } == true
+          if (isHosted) {
+            val ox = (props["offsetX"] as? Number)?.toDouble() ?: 0.0
+            val sy = (props["sillHeight"] as? Number)?.toDouble() ?: 0.9
+            lines.add("$v.position.set($ox, $sy, 0);")
+          }
+        lines
+      },
+      ),
+      ),
+    )
+
+  /** Interior domain kit semantic pack (`interior.cabinet`). */
+  @JvmField
+  val interior: SemanticDomainPack =
+    SemanticDomainPack(
+      name = "interior",
+      types = listOf(
+      TypeDefinition(
+        type = "interior.cabinet",
+        typeVersion = 1,
+        description = "Parametric kitchen/millwork cabinet",
+        fields = listOf(
+          FieldSchema("width", "number", 0.8, 0.2, 2.4, "m"),
+          FieldSchema("height", "number", 0.9, 0.3, 2.6, "m"),
+          FieldSchema("depth", "number", 0.6, 0.2, 1.2, "m"),
+          FieldSchema("doors", "integer", 2, 0.0, 4.0, null),
+          FieldSchema("drawers", "integer", 1, 0.0, 6.0, null),
+        ),
+        defaultMaterial = DefaultMaterial(0xb68b5e, 0.6, 0.05),
+        endpointRouted = false,
+        emitScript = { ctx ->
+        val lines = mutableListOf<String>()
+        val props = ctx.props
+        val v = ctx.varName
+        val color = ctx.color
+        val rough = ctx.roughness
+        val metal = ctx.metalness
+          val w = (props["width"] as? Number)?.toDouble() ?: 0.8
+          val h = (props["height"] as? Number)?.toDouble() ?: 0.9
+          val d = (props["depth"] as? Number)?.toDouble() ?: 0.6
+          val doors = (props["doors"] as? Number)?.toInt() ?: 2
+          val drawers = (props["drawers"] as? Number)?.toInt() ?: 1
+          lines.add("const $v = new THREE.Mesh(new THREE.Interior.CabinetGeometry({width: $w, height: $h, depth: $d, doors: $doors, drawers: $drawers}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
+        lines
+      },
+      ),
+      ),
+    )
+
+  /** Industrial domain kit semantic pack (`industrial.pump`, `valve`, `pipeRun`, `conveyor`). */
+  @JvmField
+  val industrial: SemanticDomainPack =
+    SemanticDomainPack(
+      name = "industrial",
+      types = listOf(
+      TypeDefinition(
+        type = "industrial.pump",
+        typeVersion = 1,
+        description = "Parametric centrifugal process pump",
+        fields = listOf(
+          FieldSchema("suctionSize", "string", "DN80", enumValues = PIPE_SIZES),
+          FieldSchema("dischargeSize", "string", "DN50", enumValues = PIPE_SIZES),
+          FieldSchema("motorPowerKw", "number", 7.5, 0.5, 500.0, "kW"),
+          FieldSchema("casingRadius", "number", 0.18, 0.05, 1.5, "m"),
+        ),
+        defaultMaterial = DefaultMaterial(0x2563eb, 0.4, 0.65),
+        endpointRouted = false,
+        emitScript = { ctx ->
+        val lines = mutableListOf<String>()
+        val props = ctx.props
+        val v = ctx.varName
+        val color = ctx.color
+        val rough = ctx.roughness
+        val metal = ctx.metalness
+          val suc = MiniJson.stringify(props["suctionSize"] as? String ?: "DN80")
+          val dis = MiniJson.stringify(props["dischargeSize"] as? String ?: "DN50")
+          val kw = (props["motorPowerKw"] as? Number)?.toDouble() ?: 7.5
+          val cr = (props["casingRadius"] as? Number)?.toDouble() ?: 0.18
+          lines.add("const $v = new THREE.Mesh(new THREE.Industrial.CentrifugalPumpGeometry({suctionSize: $suc, dischargeSize: $dis, motorPowerKw: $kw, casingRadius: $cr}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
+        lines
+      },
+      ),
+      TypeDefinition(
+        type = "industrial.valve",
+        typeVersion = 1,
+        description = "Parametric process isolation/control valve",
+        fields = listOf(
+          FieldSchema("kind", "string", "butterfly", enumValues = listOf("gate-handwheel", "ball-lever", "butterfly", "pneumatic-control", "check")),
+          FieldSchema("size", "string", "DN50", enumValues = PIPE_SIZES),
+          FieldSchema("openFraction", "number", 0.5, 0.0, 1.0),
+          FieldSchema("includeActuator", "boolean", true),
+        ),
+        defaultMaterial = DefaultMaterial(0xdc2626, 0.4, 0.6),
+        endpointRouted = false,
+        emitScript = { ctx ->
+        val lines = mutableListOf<String>()
+        val props = ctx.props
+        val v = ctx.varName
+        val color = ctx.color
+        val rough = ctx.roughness
+        val metal = ctx.metalness
+          val kind = MiniJson.stringify(props["kind"] as? String ?: "butterfly")
+          val sz = MiniJson.stringify(props["size"] as? String ?: "DN50")
+          val of = (props["openFraction"] as? Number)?.toDouble() ?: 0.5
+          val act = (props["includeActuator"] as? Boolean) ?: true
+          lines.add("const $v = new THREE.Mesh(new THREE.Industrial.ValveGeometry({kind: $kind, size: $sz, openFraction: $of, includeActuator: $act}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
+        lines
+      },
+      ),
+      TypeDefinition(
+        type = "industrial.pipeRun",
+        typeVersion = 1,
+        description = "Parametric process pipe run whose endpoints follow connected pump/valve frames",
+        fields = listOf(
+          FieldSchema("size", "string", "DN50", enumValues = PIPE_SIZES),
+          FieldSchema("startPoint", "vec3", listOf(0.0, 0.4, 0.0), unit = "m"),
+          FieldSchema("endPoint", "vec3", listOf(1.5, 0.4, 0.0), unit = "m"),
+          FieldSchema("bendRadius", "number", 0.15, 0.02, 2.0, "m"),
+          FieldSchema("flangedEnds", "boolean", true),
+        ),
+        defaultMaterial = DefaultMaterial(0x94a3b8, 0.35, 0.75),
+        endpointRouted = true,
+        emitScript = { ctx ->
+        val lines = mutableListOf<String>()
+        val n = ctx.node
+        val props = ctx.props
+        val v = ctx.varName
+        val vars = ctx.vars
+        val color = ctx.color
+        val rough = ctx.roughness
+        val metal = ctx.metalness
+          val sz = MiniJson.stringify(props["size"] as? String ?: "DN50")
+          val br = (props["bendRadius"] as? Number)?.toDouble() ?: 0.15
+          val fl = (props["flangedEnds"] as? Boolean) ?: true
+          var startExpr = MiniJson.stringify(props["startPoint"] ?: listOf(0.0, 0.4, 0.0))
+          var endExpr = MiniJson.stringify(props["endPoint"] ?: listOf(1.5, 0.4, 0.0))
+          var hasAttached = false
+          var parentVar: String? = null
+          val rels = MiniJson.asList(n["relationships"])
+          if (rels != null) {
+            for (item in rels) {
+              val r = MiniJson.asMap(item) ?: continue
+              val rk = r["kind"] as? String ?: ""
+              val tid = r["targetId"] as? String ?: continue
+              if (rk == "containedBy" || rk == "hostedBy") {
+                parentVar = vars[tid]
+                continue
+              }
+              if (rk != "attachedTo") continue
+              val tv = vars[tid] ?: continue
+              val cf = r["childFrame"] as? String ?: "start"
+              if (cf == "start" || cf == "inlet") {
+                val fk = MiniJson.stringify(r["parentFrame"] as? String ?: "discharge")
+                startExpr = "(() => { scene.updateMatrixWorld(true); $tv.updateMatrixWorld(true); const _f = $tv.geometry?.userData?.frames?.[$fk] ?? $tv.userData?.frames?.[$fk]; const _v = _f ? new THREE.Vector3(_f.position[0], _f.position[1], _f.position[2]) : new THREE.Vector3(0, 0, 0); _v.applyMatrix4($tv.matrixWorld); return [_v.x, _v.y, _v.z]; })()"
+                hasAttached = true
+              } else if (cf == "end" || cf == "outlet") {
+                val fk = MiniJson.stringify(r["parentFrame"] as? String ?: "inlet")
+                endExpr = "(() => { scene.updateMatrixWorld(true); $tv.updateMatrixWorld(true); const _f = $tv.geometry?.userData?.frames?.[$fk] ?? $tv.userData?.frames?.[$fk]; const _v = _f ? new THREE.Vector3(_f.position[0], _f.position[1], _f.position[2]) : new THREE.Vector3(0, 0, 0); _v.applyMatrix4($tv.matrixWorld); return [_v.x, _v.y, _v.z]; })()"
+                hasAttached = true
+              }
+            }
+          }
+          val l0 = if (hasAttached && parentVar != null) {
+            "(() => { scene.updateMatrixWorld(true); $parentVar.updateMatrixWorld(true); const _inv = $parentVar.matrixWorld.clone().invert(); const _v = new THREE.Vector3(${v}_p0[0], ${v}_p0[1], ${v}_p0[2]).applyMatrix4(_inv); return [_v.x, _v.y, _v.z]; })()"
+          } else "${v}_p0"
+          val l1 = if (hasAttached && parentVar != null) {
+            "(() => { scene.updateMatrixWorld(true); $parentVar.updateMatrixWorld(true); const _inv = $parentVar.matrixWorld.clone().invert(); const _v = new THREE.Vector3(${v}_p1[0], ${v}_p1[1], ${v}_p1[2]).applyMatrix4(_inv); return [_v.x, _v.y, _v.z]; })()"
+          } else "${v}_p1"
+          lines.add("const ${v}_p0 = $startExpr;")
+          lines.add("const ${v}_p1 = $endExpr;")
+          lines.add("const ${v}_wp = (() => { const a = $l0, b = $l1; const dx = Math.abs(b[0]-a[0]), dy = Math.abs(b[1]-a[1]), dz = Math.abs(b[2]-a[2]); const d = (dx>1e-4?1:0)+(dy>1e-4?1:0)+(dz>1e-4?1:0); if (d<=1) return (dx+dy+dz<1e-4)?[a,[a[0]+0.5,a[1],a[2]]]:[a,b]; const m=[a[0],b[1],a[2]]; return (dx>1e-4&&dz>1e-4)?[a,m,[b[0],b[1],a[2]],b]:[a,m,b]; })();")
+          lines.add("const $v = new THREE.Mesh(new THREE.Industrial.PipeRunGeometry({size: $sz, waypoints: ${v}_wp, bendRadius: $br, flangedEnds: $fl}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
+          lines.add("$v.userData = {endpoints: {start: ${v}_p0, end: ${v}_p1}};")
+        lines
+      },
+      ),
+      TypeDefinition(
+        type = "industrial.conveyor",
+        typeVersion = 1,
+        description = "Parametric roller or belt conveyor",
+        fields = listOf(
+          FieldSchema("kind", "string", "belt", enumValues = listOf("roller", "belt")),
+          FieldSchema("length", "number", 3.0, 0.5, 30.0, "m"),
+          FieldSchema("width", "number", 0.6, 0.15, 3.0, "m"),
+          FieldSchema("height", "number", 0.82, 0.2, 3.0, "m"),
+          FieldSchema("sideGuides", "boolean", true),
+        ),
+        defaultMaterial = DefaultMaterial(0x475569, 0.45, 0.6),
+        endpointRouted = false,
+        emitScript = { ctx ->
+        val lines = mutableListOf<String>()
+        val props = ctx.props
+        val v = ctx.varName
+        val color = ctx.color
+        val rough = ctx.roughness
+        val metal = ctx.metalness
+          val kind = MiniJson.stringify(props["kind"] as? String ?: "belt")
+          val len = (props["length"] as? Number)?.toDouble() ?: 3.0
+          val w = (props["width"] as? Number)?.toDouble() ?: 0.6
+          val h = (props["height"] as? Number)?.toDouble() ?: 0.82
+          val sg = (props["sideGuides"] as? Boolean) ?: true
+          lines.add("const $v = new THREE.Mesh(new THREE.Industrial.ConveyorGeometry({kind: $kind, length: $len, width: $w, height: $h, sideGuides: $sg}), new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal}));")
+        lines
+      },
+      ),
+      ),
+    )
+
+  /** Science domain kit semantic pack (`science.moleculeDataset`, `representation`, `scalarField`). */
+  @JvmField
+  val science: SemanticDomainPack =
+    SemanticDomainPack(
+      name = "science",
+      types = listOf(
+      TypeDefinition(
+        type = "science.moleculeDataset",
+        typeVersion = 1,
+        description = "Molecular dataset anchor holding stable atom IDs shared across representations",
+        fields = listOf(
+          FieldSchema("preset", "string", "ethanol", enumValues = listOf("water", "methane", "ammonia", "co2", "ethene", "benzene", "ethanol", "cyclohexane", "caffeine")),
+          FieldSchema("structureId", "string", "MOL-1"),
+          FieldSchema("scale", "number", 0.1, 0.005, 5.0),
+        ),
+        defaultMaterial = DefaultMaterial(),
+        endpointRouted = false,
+        emitScript = { ctx ->
+        val lines = mutableListOf<String>()
+        val n = ctx.node
+        val props = ctx.props
+        val v = ctx.varName
+          val atomIds = extractDatasetAtomIds(n)
+          val ud = linkedMapOf<String, Any?>(
+            "structureId" to (props["structureId"] as? String ?: "MOL-1"),
+            "preset" to (props["preset"] as? String ?: "ethanol"),
+            "atomIds" to atomIds,
+          )
+          lines.add("const $v = new THREE.Group();")
+          lines.add("$v.userData = ${MiniJson.stringify(ud)};")
+        lines
+      },
+      ),
+      TypeDefinition(
+        type = "science.representation",
+        typeVersion = 1,
+        description = "Switchable molecular representation preserving atom IDs",
+        fields = listOf(
+          FieldSchema("style", "string", "ball-and-stick", enumValues = listOf("ball-and-stick", "space-filling", "licorice", "ribbon")),
+          FieldSchema("colorScheme", "string", "cpk", enumValues = listOf("cpk", "secondary", "spectrum")),
+          FieldSchema("scale", "number", 0.1, 0.005, 5.0),
+        ),
+        defaultMaterial = DefaultMaterial(0xffffff, 0.38, 0.12),
+        endpointRouted = false,
+        emitScript = { ctx ->
+        val lines = mutableListOf<String>()
+        val id = ctx.id
+        val n = ctx.node
+        val props = ctx.props
+        val v = ctx.varName
+        val nodes = ctx.nodes
+        val color = ctx.color
+        val rough = ctx.roughness
+        val metal = ctx.metalness
+          val style = props["style"] as? String ?: "ball-and-stick"
+          val scheme = props["colorScheme"] as? String ?: "cpk"
+          val sc = (props["scale"] as? Number)?.toDouble() ?: 0.1
+          var dsNode: Map<String, Any?>? = null
+          var dsId: String? = null
+          val rels = MiniJson.asList(n["relationships"])
+          if (rels != null) {
+            for (item in rels) {
+              val r = MiniJson.asMap(item) ?: continue
+              val tid = r["targetId"] as? String ?: continue
+              val cand = nodes[tid]
+              if (cand != null && cand["type"] == "science.moleculeDataset") {
+                dsNode = cand
+                dsId = tid
+                break
+              }
+            }
+          }
+          val atomIds = if (dsNode != null) extractDatasetAtomIds(dsNode) else emptyList()
+          val dsObj = dsNode?.let { MiniJson.asMap(it["dataset"]) }
+          val metaObj = linkedMapOf<String, Any?>(
+            "style" to style,
+            "datasetId" to dsId,
+            "atomIds" to atomIds,
+          )
+          if (style == "ribbon") {
+            fun validVec3(raw: Any?): List<Double>? {
+              val arr = MiniJson.asList(raw) ?: return null
+              if (arr.size != 3) return null
+              val x = (arr[0] as? Number)?.toDouble() ?: return null
+              val y = (arr[1] as? Number)?.toDouble() ?: return null
+              val z = (arr[2] as? Number)?.toDouble() ?: return null
+              if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return null
+              return listOf(x, y, z)
+            }
+            val pts = mutableListOf<List<Double>>()
+            val caList = dsObj?.let { MiniJson.asList(it["caPoints"]) }
+            if (caList != null) {
+              for (p in caList) validVec3(p)?.let { pts.add(it) }
+            }
+            if (pts.size < 2) {
+              pts.clear()
+              val atoms = dsObj?.let { MiniJson.asList(it["atoms"]) }
+              if (atoms != null) {
+                for (a in atoms) {
+                  val pos = MiniJson.asMap(a)?.get("position")
+                  validVec3(pos)?.let { pts.add(it) }
+                }
+              }
+            }
+            if (pts.size < 2) {
+              pts.clear()
+              pts.addAll(
+                listOf(
+                  listOf(-3.0, 0.0, 0.0),
+                  listOf(-1.5, 1.2, 0.8),
+                  listOf(0.0, 0.2, 1.6),
+                  listOf(1.5, -1.1, 0.8),
+                  listOf(3.0, 0.0, 0.0),
+                )
+              )
+            }
+            val opts = linkedMapOf<String, Any?>(
+              "points" to pts,
+              "scale" to sc,
+              "colorScheme" to if (scheme == "cpk") "spectrum" else scheme,
+            )
+            val spans = dsObj?.let { MiniJson.asList(it["spans"]) }
+            if (spans != null && spans.isNotEmpty()) opts["spans"] = spans
+            lines.add("const $v = new THREE.Mesh(new THREE.Science.RibbonGeometry(${MiniJson.stringify(opts)}), new THREE.MeshStandardMaterial({color: $color, vertexColors: true, roughness: $rough, metalness: $metal}));")
+            lines.add("$v.userData = Object.assign($v.userData || {}, ${MiniJson.stringify(metaObj)});")
+          } else {
+            val molOpts = linkedMapOf<String, Any?>(
+              "name" to id,
+              "style" to style,
+              "scale" to sc,
+              "sphereSegments" to 10,
+            )
+            (n["layer"] as? String)?.let { molOpts["layer"] = it }
+            val atoms = dsObj?.let { MiniJson.asList(it["atoms"]) }
+            if (dsObj != null && atoms != null && atoms.isNotEmpty()) {
+              molOpts["atoms"] = atoms
+              dsObj["bonds"]?.let { molOpts["bonds"] = it }
+            } else {
+              val dsProps = dsNode?.let { MiniJson.asMap(it["props"]) }
+              molOpts["preset"] = (dsProps?.get("preset") as? String) ?: "ethanol"
+            }
+            lines.add("const ${v}_mat = new THREE.MeshStandardMaterial({color: $color, roughness: $rough, metalness: $metal});")
+            lines.add("const $v = THREE.Science.createMoleculeGroup(${MiniJson.stringify(molOpts)}, {atom: ${v}_mat, bond: ${v}_mat});")
+            lines.add("$v.userData = Object.assign($v.userData || {}, ${MiniJson.stringify(metaObj)});")
+          }
+        lines
+      },
+      ),
+      TypeDefinition(
+        type = "science.scalarField",
+        typeVersion = 1,
+        description = "Parametric 3D scalar isosurface field",
+        fields = listOf(
+          FieldSchema("preset", "string", "gyroid", enumValues = listOf("gyroid", "schwarz-p", "schwarz-d", "pi-orbital", "sp3-hybrid", "dipole-potential")),
+          FieldSchema("isoLevel", "number", 0.0, -10.0, 10.0),
+          FieldSchema("resolution", "integer", 14, 8.0, 48.0),
+          FieldSchema("bounds", "number", 1.0, 0.1, 20.0, "m"),
+          FieldSchema("colormap", "string", "viridis", enumValues = listOf("viridis", "plasma", "turbo", "coolwarm", "plddt", "spectrum")),
+          FieldSchema("unit", "string", ""),
+        ),
+        defaultMaterial = DefaultMaterial(0xffffff, 0.45, 0.1),
+        endpointRouted = false,
+        emitScript = { ctx ->
+        val lines = mutableListOf<String>()
+        val props = ctx.props
+        val v = ctx.varName
+        val color = ctx.color
+        val rough = ctx.roughness
+        val metal = ctx.metalness
+          val cm = props["colormap"] as? String ?: "viridis"
+          val opts = linkedMapOf<String, Any?>(
+            "preset" to (props["preset"] as? String ?: "gyroid"),
+            "isoLevel" to ((props["isoLevel"] as? Number)?.toDouble() ?: 0.0),
+            "resolution" to ((props["resolution"] as? Number)?.toInt() ?: 14),
+            "bounds" to ((props["bounds"] as? Number)?.toDouble() ?: 1.0),
+            "colormap" to cm,
+            "vertexColors" to true,
+          )
+          val sfMeta = linkedMapOf<String, Any?>("colormap" to cm)
+          val u = props["unit"] as? String
+          if (!u.isNullOrEmpty()) {
+            opts["unit"] = u
+            sfMeta["unit"] = u
+          }
+          lines.add("const $v = new THREE.Mesh(new THREE.Science.IsoSurfaceGeometry(${MiniJson.stringify(opts)}), new THREE.MeshStandardMaterial({color: $color, vertexColors: true, roughness: $rough, metalness: $metal}));")
+          lines.add("$v.userData = ${MiniJson.stringify(sfMeta)};")
+        lines
+      },
+      ),
+      ),
+    )
+
+  /** All five first-party Layer 4 semantic domain-type packs. */
+  @JvmField
+  val all: List<SemanticDomainPack> =
+    java.util.Collections.unmodifiableList(
+      listOf(mechanical, architecture, interior, industrial, science)
+    )
+
+  /** Registers all five first-party Layer 4 domain packs onto a single [SemanticSceneDocument]. */
+  @JvmStatic
+  fun registerAll(document: SemanticSceneDocument) {
+    for (pack in all) document.registerDomainPack(pack)
+  }
+
+  /**
+   * Atomically registers all five first-party Layer 4 domain packs globally so subsequent
+   * `SemanticSceneDocument(documentId)` instances include them automatically.
+   */
+  @JvmStatic
+  fun registerAllAsDefaults() {
+    SemanticSceneDocument.registerDomainPacks(all)
+  }
+
+  private fun extractDatasetAtomIds(ds: Map<String, Any?>): List<String> {
+    val dataset = MiniJson.asMap(ds["dataset"])
+    val atoms = dataset?.let { MiniJson.asList(it["atoms"]) }
+    if (atoms != null && atoms.isNotEmpty()) {
+      return atoms.mapIndexed { idx, item ->
+        val a = MiniJson.asMap(item) ?: emptyMap()
+        val id = a["id"] as? String
+        if (id != null && id.trim().isNotEmpty()) {
+          id
+        } else {
+          val ch = a["chain"] as? String ?: "A"
+          val rn = a["resName"] as? String ?: "MOL"
+          val rs = (a["resSeq"] as? Number)?.toInt() ?: 1
+          val an = (a["atomName"] as? String) ?: "${a["element"] as? String ?: "C"}${idx + 1}"
+          "$ch:$rn$rs:$an"
+        }
+      }
+    }
+    val props = MiniJson.asMap(ds["props"])
+    val preset = props?.get("preset") as? String ?: "ethanol"
+    val sid = props?.get("structureId") as? String ?: (ds["id"] as? String ?: "MOL-1")
+    val counts = mapOf(
+      "water" to 3,
+      "co2" to 3,
+      "ammonia" to 4,
+      "methane" to 5,
+      "ethene" to 6,
+      "benzene" to 12,
+      "ethanol" to 9,
+      "cyclohexane" to 18,
+      "caffeine" to 24,
+    )
+    val count = counts[preset] ?: 9
+    return (1..count).map { "$sid:$preset:A$it" }
+  }
+}

@@ -18,17 +18,31 @@
  * detection, bounded undo/redo, multi-doc isolation, JSON protocol, and GLB rebuild).
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
 import {
   architectureKitPlugin,
   framesPlugin,
   interiorKitPlugin,
   mechanicalKitPlugin,
 } from '../src/kits';
-import {registerPlugin} from '../src/plugin';
 import {
+  createDomainSemanticTypes,
+  mechanicalSemanticPack,
+  registerStandardSemanticDomainPacks,
+  STANDARD_SEMANTIC_DOMAIN_PACKS,
+} from '../src/kits/semantic-domain-types';
+import {getSharedRegistry, registerPlugin} from '../src/plugin';
+import {
+  clearSemanticDomainPacks,
   executeSemanticDocumentCall,
+  getRegisteredSemanticDomainPacks,
+  MAX_SEMANTIC_DOMAIN_PACK_NAME_LENGTH,
+  MAX_SEMANTIC_DOMAIN_PACKS,
+  registerSemanticDomainPack,
   resolveSemanticIdFromObject,
   SemanticDocumentStore,
+  unregisterSemanticDomainPack,
 } from '../src/semantic-document';
 import {THREE} from '../src/three-author';
 import {parseGLB} from '../src/glb-utils';
@@ -270,7 +284,9 @@ assert(
 
 // 9. Phase N5: Domain node types (spurGear, wall + hostedBy window 48"->54", cabinet + attachedTo)
 {
-  const domDoc = new SemanticDocumentStore('n5_domain_doc');
+  const domDoc = new SemanticDocumentStore('n5_domain_doc', {
+    domainPacks: STANDARD_SEMANTIC_DOMAIN_PACKS,
+  });
   const addRes = domDoc.apply({
     baseRevision: 0,
     ops: [
@@ -345,6 +361,263 @@ assert(
 
   const domGlb: Uint8Array = sceneAfter.toGLB();
   assert(domGlb.byteLength > 4000, `N5: domain semantic scene compiles to valid GLB (${domGlb.byteLength} B)`);
+}
+
+// 10. Pluggable semantic domain-type packs & Layer 3/4 isolation
+{
+  clearSemanticDomainPacks();
+  try {
+    // (a) Default & createCore stores expose ONLY core Layer 3 types
+    const defaultStore = new SemanticDocumentStore('core_default');
+    const coreTypes = defaultStore.listTypes();
+    assert(
+      JSON.stringify(coreTypes) === JSON.stringify(['core.box', 'core.cylinder', 'core.group']),
+      'Pluggable packs: default store contains only core Layer 3 types',
+      `got ${JSON.stringify(coreTypes)}`,
+    );
+    const rejArch = defaultStore.apply({
+      baseRevision: 0,
+      ops: [{op: 'addNode', node: {id: 'w1', type: 'architecture.wall', props: {}}}],
+    });
+    assert(
+      !rejArch.ok && rejArch.code === 'UNKNOWN_TYPE',
+      'Pluggable packs: core store rejects unregistered Layer 4 type with UNKNOWN_TYPE',
+    );
+
+    // (b) Selective single-pack registration exposes only that pack's types
+    const mechOnly = new SemanticDocumentStore('mech_only', {
+      domainPacks: [mechanicalSemanticPack],
+    });
+    assert(
+      mechOnly.listTypes().includes('mechanical.spurGear') &&
+        !mechOnly.listTypes().includes('architecture.wall') &&
+        !mechOnly.listTypes().includes('industrial.pump'),
+      'Pluggable packs: single-pack store exposes only core + requested pack',
+    );
+
+    // (c) Custom third-party pack with enum field, endpointRouted, and emitScript
+    const customPack = {
+      name: 'acme.custom',
+      types: [
+        {
+          type: 'acme.conduit',
+          typeVersion: 1,
+          description: 'Custom endpoint-routed conduit',
+          endpointRouted: true,
+          fields: [
+            {name: 'grade', kind: 'enum' as const, default: 'std', values: ['std', 'heavy']},
+            {name: 'diameter', kind: 'number' as const, default: 0.05, min: 0.01, max: 1.0, unit: 'm'},
+          ],
+          emitScript(_ctx: unknown, node: {props: Record<string, unknown>}, v: string) {
+            return `const ${v} = new THREE.Group(); ${v}.userData.grade = ${JSON.stringify(node.props.grade)};`;
+          },
+        },
+      ],
+    };
+    const customDoc = SemanticDocumentStore.createCore('custom_doc');
+    customDoc.registerDomainPack(customPack);
+    const desc = customDoc.describeType('acme.conduit');
+    assert(
+      desc?.fields[0]?.kind === 'enum' &&
+        JSON.stringify(desc?.fields[0]?.values) === JSON.stringify(['std', 'heavy']),
+      'Pluggable packs: describeType preserves custom enum schema',
+    );
+    const badEnum = customDoc.apply({
+      baseRevision: 0,
+      ops: [{op: 'addNode', node: {id: 'c1', type: 'acme.conduit', props: {grade: 'invalid'}}}],
+    });
+    assert(!badEnum.ok && badEnum.code === 'VALIDATION_ERROR', 'Pluggable packs: rejects invalid custom enum');
+    const okCustom = customDoc.apply({
+      baseRevision: 0,
+      ops: [
+        {op: 'addNode', node: {id: 'anchor_a', type: 'core.box', props: {}}},
+        {
+          op: 'addNode',
+          node: {
+            id: 'c1',
+            type: 'acme.conduit',
+            props: {grade: 'heavy'},
+            transform: {position: [9, 8, 7]},
+            relationships: [{kind: 'attachedTo', targetId: 'anchor_a', childFrame: 'start', parentFrame: 'out'}],
+          },
+        },
+      ],
+    });
+    const customScript = customDoc.toScript();
+    assert(
+      okCustom.ok &&
+        customScript.includes('userData.grade = "heavy"') &&
+        !customScript.includes('THREE.Frames.attach') &&
+        !customScript.includes('position.set(9, 8, 7)'),
+      'Pluggable packs: custom pack emitScript + endpointRouted suppresses rigid Frames.attach and explicit transform',
+    );
+    assert(
+      customDoc.unregisterType('  acme.conduit  ') &&
+        !customDoc.listTypes().includes('acme.conduit') &&
+        !customDoc.unregisterType('acme.conduit'),
+      'Pluggable packs: unregisterType trims and removes registered type cleanly',
+    );
+
+    // (d) Global registry: register, replace-in-place, createCore isolation, unregister, clear
+    registerSemanticDomainPack(customPack);
+    registerSemanticDomainPack({
+      name: '  acme.custom  ',
+      types: [
+        {
+          type: 'acme.beacon',
+          typeVersion: 1,
+          fields: [{name: 'intensity', kind: 'number', default: 1.0, min: 0, max: 10}],
+        },
+      ],
+    });
+    assert(
+      JSON.stringify(getRegisteredSemanticDomainPacks().map((p) => p.name)) ===
+        JSON.stringify(['acme.custom']),
+      'Pluggable packs: global register replaces in-place by trimmed name',
+    );
+    const inherited = new SemanticDocumentStore('inherits_global');
+    const isolatedCore = SemanticDocumentStore.createCore('ignores_global');
+    assert(
+      inherited.listTypes().includes('acme.beacon') &&
+        !inherited.listTypes().includes('acme.conduit') &&
+        !isolatedCore.listTypes().includes('acme.beacon'),
+      'Pluggable packs: new store inherits global packs while createCore ignores them',
+    );
+    assert(
+      unregisterSemanticDomainPack('acme.custom') && !unregisterSemanticDomainPack('acme.custom'),
+      'Pluggable packs: unregisterSemanticDomainPack returns true once',
+    );
+
+    // registerStandardSemanticDomainPacks helper (per-store & global)
+    const perStore = SemanticDocumentStore.createCore('helper_store');
+    registerStandardSemanticDomainPacks(perStore);
+    assert(perStore.listTypes().length === 14, `Pluggable packs: 3 core + 11 domain types (got ${perStore.listTypes().length})`);
+
+    // (e) Validation rejections: blank, NUL, >128 chars, invalid type name (atomic), >64 cap
+    let threwBlank = false;
+    try { registerSemanticDomainPack({name: '   ', types: []}); } catch { threwBlank = true; }
+    let threwNul = false;
+    try { registerSemanticDomainPack({name: 'bad\0name', types: []}); } catch { threwNul = true; }
+    let threwLong = false;
+    try { registerSemanticDomainPack({name: 'a'.repeat(MAX_SEMANTIC_DOMAIN_PACK_NAME_LENGTH + 1), types: []}); } catch { threwLong = true; }
+    let threwBadType = false;
+    try {
+      isolatedCore.registerDomainPack({
+        name: 'partial.pack',
+        types: [
+          {type: 'partial.ok', typeVersion: 1, fields: []},
+          {type: '  ', typeVersion: 1, fields: []},
+        ],
+      });
+    } catch {
+      threwBadType = true;
+    }
+    assert(
+      threwBlank && threwNul && threwLong && threwBadType && !isolatedCore.listTypes().includes('partial.ok'),
+      'Pluggable packs: rejects blank/NUL/overlong names and validates pack atomically',
+    );
+
+    clearSemanticDomainPacks();
+    for (let i = 0; i < MAX_SEMANTIC_DOMAIN_PACKS; i++) {
+      registerSemanticDomainPack({name: `cap.pack.${i}`, types: []});
+    }
+    let threwCap = false;
+    try { registerSemanticDomainPack({name: 'cap.pack.overflow', types: []}); } catch { threwCap = true; }
+    // Replacing an existing pack while at cap must still succeed
+    registerSemanticDomainPack({name: 'cap.pack.0', types: []});
+    assert(threwCap, `Pluggable packs: enforces MAX_SEMANTIC_DOMAIN_PACKS=${MAX_SEMANTIC_DOMAIN_PACKS} cap while allowing replacement`);
+
+    // Atomic bulk global registration: fails without partial mutation when <5 slots remain
+    clearSemanticDomainPacks();
+    for (let i = 0; i < MAX_SEMANTIC_DOMAIN_PACKS - 2; i++) {
+      registerSemanticDomainPack({name: `bulk.pre.${i}`, types: []});
+    }
+    let threwBulk = false;
+    try { registerStandardSemanticDomainPacks(); } catch { threwBulk = true; }
+    assert(
+      threwBulk && getRegisteredSemanticDomainPacks().length === MAX_SEMANTIC_DOMAIN_PACKS - 2,
+      'Pluggable packs: registerStandardSemanticDomainPacks() is atomic near 64-pack cap',
+    );
+    clearSemanticDomainPacks();
+    registerStandardSemanticDomainPacks();
+    assert(
+      new SemanticDocumentStore('global_std').listTypes().length === 14,
+      'Pluggable packs: global registerStandardSemanticDomainPacks() populates new stores with 14 types',
+    );
+
+    // Defensive clone isolation + duplicate normalized type rejection + string-with-values enum parity
+    clearSemanticDomainPacks();
+    const mutableVals = ['x', 'y'];
+    registerSemanticDomainPack({
+      name: 'clone.pack',
+      types: [{type: 'clone.t', typeVersion: 1, fields: [{name: 'm', kind: 'string', default: 'x', values: mutableVals}]}],
+    });
+    mutableVals.push('mutated');
+    const snap = getRegisteredSemanticDomainPacks();
+    (snap[0].types[0].fields[0].values as string[]).push('snap_mutated');
+    const cloneStore = new SemanticDocumentStore('clone_check');
+    const cloneDesc = cloneStore.describeType('clone.t');
+    const badStrEnum = cloneStore.apply({baseRevision: 0, ops: [{op: 'addNode', node: {id: 'n', type: 'clone.t', props: {m: 'mutated'}}}]});
+    let threwDup = false;
+    try {
+      registerSemanticDomainPack({
+        name: 'dup.pack',
+        types: [
+          {type: 'dup.a', typeVersion: 1, fields: []},
+          {type: '  dup.a  ', typeVersion: 1, fields: []},
+        ],
+      });
+    } catch { threwDup = true; }
+    const freshA = createDomainSemanticTypes();
+    const freshB = createDomainSemanticTypes();
+    assert(
+      cloneDesc?.fields[0]?.kind === 'enum' &&
+        JSON.stringify(cloneDesc?.fields[0]?.values) === JSON.stringify(['x', 'y']) &&
+        !badStrEnum.ok &&
+        threwDup &&
+        freshA[0] !== freshB[0],
+      'Pluggable packs: defensive cloning, string+values enum parity, duplicate-type rejection, and fresh createDomainSemanticTypes()',
+    );
+
+    // Corrupted shared registry slot fails safely without throwing
+    const sharedReg = getSharedRegistry();
+    sharedReg.semanticDomainPacks = 'corrupted' as unknown as Map<string, unknown>;
+    assert(
+      getRegisteredSemanticDomainPacks().length === 0 &&
+        new SemanticDocumentStore('corrupt_safe').listTypes().length === 3,
+      'Pluggable packs: tolerates non-Map semanticDomainPacks on shared registry',
+    );
+    delete sharedReg.semanticDomainPacks;
+
+    // (f) 4-platform static Layer 3/4 boundary check
+    const rootCandidates = [
+      process.cwd(),
+      path.resolve(__dirname, '..', '..'),
+      path.resolve(__dirname, '..', '..', '..'),
+    ];
+    const repoRoot = rootCandidates.find((c) =>
+      fs.existsSync(path.join(c, 'three-live', 'src', 'semantic-document.ts')),
+    );
+    assert(Boolean(repoRoot), 'Pluggable packs: located repo root for static boundary check');
+    if (repoRoot) {
+      const coreFiles = [
+        'three-live/src/semantic-document.ts',
+        'compiler/src/semantic_doc.rs',
+        'mobile/ios/Sources/ThreeLiveRuntime/SemanticSceneDocument.swift',
+        'mobile/android-runtime/src/main/java/com/google/threelive/SemanticSceneDocument.kt',
+      ];
+      const forbidden =
+        /\b(mechanical|architecture|interior|industrial|science|semantic-domain-types|semantic_domain_types|SemanticDomainTypePacks)\b/i;
+      for (const rel of coreFiles) {
+        const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+        // Exclude inline Rust #[cfg(test)] mod if present; core files themselves have zero kit refs
+        const match = src.match(forbidden);
+        assert(!match, `Layer 3 boundary: ${rel} has zero Layer 4 kit references`, match ? `found "${match[0]}"` : '');
+      }
+    }
+  } finally {
+    clearSemanticDomainPacks();
+  }
 }
 
 console.log(`\n🏆 Phase N4 Semantic Document Results: ${passed} Passed, ${failed} Failed.`);

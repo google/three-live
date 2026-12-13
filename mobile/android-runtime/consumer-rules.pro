@@ -31,3 +31,15 @@
 -keep class com.google.threelive.ThreeCompilerException {
     *;
 }
+-keep class com.google.threelive.SemanticDomainPack {
+    *;
+}
+-keep class com.google.threelive.SemanticSceneDocument {
+    *;
+}
+-keep class com.google.threelive.SemanticSceneDocument$* {
+    *;
+}
+-keep class com.google.threelive.SemanticDomainTypePacks {
+    *;
+}

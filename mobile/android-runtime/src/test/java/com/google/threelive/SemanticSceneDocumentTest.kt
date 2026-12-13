@@ -99,7 +99,7 @@ class SemanticSceneDocumentTest {
 
   @Test
   fun domainTypesWindowResizeGearTeethAndCabinetAttachedTo() {
-    val doc = SemanticSceneDocument("n5_android_doc")
+    val doc = SemanticSceneDocument("n5_android_doc", domainPacks = SemanticDomainTypePacks.all)
     val r1 = parse(
       doc.call(
         """
@@ -154,5 +154,231 @@ class SemanticSceneDocumentTest {
     // Undo restores 48" window
     assertEquals(true, parse(doc.call("""{"op":"undo"}"""))["ok"])
     assertTrue(doc.toScript().contains("1.2192"))
+  }
+
+  @Test
+  fun pluggableDomainPacksAndCoreIsolation() {
+    SemanticSceneDocument.clearDomainPacks()
+    try {
+      // 1. Default store exposes only core Layer 3 types and rejects Layer 4 types.
+      val coreDoc = SemanticSceneDocument("android_core_only")
+      val coreTypes = MiniJson.asList(parse(coreDoc.call("""{"op":"listTypes"}"""))["result"])
+      assertEquals(listOf("core.box", "core.cylinder", "core.group"), coreTypes)
+      val rej = parse(
+        coreDoc.call(
+          """{"op":"apply","baseRevision":0,"ops":[{"op":"addNode","node":{"id":"w1","type":"architecture.wall","props":{}}}]}"""
+        )
+      )
+      assertEquals(false, rej["ok"])
+      assertEquals("UNKNOWN_TYPE", rej["code"])
+
+      // 2. Selective single-pack opt-in.
+      val mechOnly = SemanticSceneDocument(
+        "android_mech_only",
+        domainPacks = listOf(SemanticDomainTypePacks.mechanical),
+      )
+      val mechTypes =
+        (MiniJson.asList(parse(mechOnly.call("""{"op":"listTypes"}"""))["result"]) ?: emptyList())
+          .map { it.toString() }
+          .toSet()
+      assertTrue(mechTypes.contains("mechanical.spurGear"))
+      assertFalse(mechTypes.contains("architecture.wall"))
+      assertFalse(mechTypes.contains("industrial.pump"))
+
+      // 3. Custom third-party pack: enumValues, defaultMaterial, endpointRouted, emitScript.
+      val customPack = SemanticDomainPack(
+        name = "acme.custom",
+        types = listOf(
+          SemanticSceneDocument.TypeDefinition(
+            type = "acme.conduit",
+            typeVersion = 1,
+            description = "Custom endpoint-routed conduit",
+            fields = listOf(
+              SemanticSceneDocument.FieldSchema(
+                name = "grade",
+                kind = "string",
+                defaultValue = "std",
+                enumValues = listOf("std", "heavy"),
+              )
+            ),
+            defaultMaterial = SemanticSceneDocument.DefaultMaterial(
+              color = 0x123456,
+              roughness = 0.25,
+              metalness = 0.8,
+            ),
+            endpointRouted = true,
+            emitScript = { ctx ->
+              val grade = ctx.props["grade"] as? String ?: "std"
+              listOf(
+                "const ${ctx.varName} = new THREE.Group(); ${ctx.varName}.userData = {grade: ${MiniJson.stringify(grade)}, color: ${ctx.color}, r: ${ctx.roughness}, m: ${ctx.metalness}};"
+              )
+            },
+          )
+        ),
+      )
+      val customDoc = SemanticSceneDocument.core("android_custom")
+      customDoc.registerDomainPack(customPack)
+      val desc = parse(customDoc.call("""{"op":"describeType","type":"acme.conduit"}"""))
+      val fields = MiniJson.asList(MiniJson.asMap(desc["result"])!!["fields"])!!
+      val f0 = MiniJson.asMap(fields[0])!!
+      assertEquals("enum", f0["kind"])
+      assertEquals(listOf("std", "heavy"), MiniJson.asList(f0["values"]))
+
+      val badEnum = parse(
+        customDoc.call(
+          """{"op":"apply","baseRevision":0,"ops":[{"op":"addNode","node":{"id":"c1","type":"acme.conduit","props":{"grade":"invalid"}}}]}"""
+        )
+      )
+      assertEquals(false, badEnum["ok"])
+      assertEquals("VALIDATION_ERROR", badEnum["code"])
+
+      val okAdd = parse(
+        customDoc.call(
+          """{"op":"apply","baseRevision":0,"ops":[
+            {"op":"addNode","node":{"id":"anchor","type":"core.box","props":{}}},
+            {"op":"addNode","node":{"id":"c1","type":"acme.conduit","props":{"grade":"heavy"},"transform":{"position":[9,8,7]},"relationships":[{"kind":"attachedTo","targetId":"anchor","childFrame":"start","parentFrame":"out"}]}}
+          ]}"""
+        )
+      )
+      assertEquals(true, okAdd["ok"])
+      val script = customDoc.toScript()
+      assertTrue(script.contains("""grade: "heavy""""))
+      assertTrue(script.contains("r: 0.25, m: 0.8"))
+      assertTrue(script.contains("color: ${0x123456}"))
+      assertFalse(script.contains("THREE.Frames.attach"))
+      assertFalse(script.contains("position.set(9.0, 8.0, 7.0)"))
+      assertTrue(customDoc.unregisterType("  acme.conduit\uFEFF "))
+      assertFalse(customDoc.unregisterType("acme.conduit"))
+
+      // 4. Global registry: register, replace-in-place, core() isolation, unregister.
+      SemanticSceneDocument.registerDomainPack(customPack)
+      SemanticSceneDocument.registerDomainPack(
+        SemanticDomainPack(
+          name = "  acme.custom  ",
+          types = listOf(
+            SemanticSceneDocument.TypeDefinition(
+              type = "acme.beacon",
+              typeVersion = 1,
+              description = "Replacement",
+              fields = emptyList(),
+            )
+          ),
+        )
+      )
+      assertEquals(listOf("acme.custom"), SemanticSceneDocument.getRegisteredDomainPackNames())
+      val inherited = SemanticSceneDocument("android_inherits")
+      val isolated = SemanticSceneDocument.core("android_isolated")
+      val inhTypes =
+        (MiniJson.asList(parse(inherited.call("""{"op":"listTypes"}"""))["result"]) ?: emptyList())
+          .map { it.toString() }
+          .toSet()
+      val isoTypes = MiniJson.asList(parse(isolated.call("""{"op":"listTypes"}"""))["result"])
+      assertTrue(inhTypes.contains("acme.beacon"))
+      assertFalse(inhTypes.contains("acme.conduit"))
+      assertEquals(listOf("core.box", "core.cylinder", "core.group"), isoTypes)
+      assertTrue(SemanticSceneDocument.unregisterDomainPack("acme.custom"))
+      assertFalse(SemanticSceneDocument.unregisterDomainPack("acme.custom"))
+
+      // 5. Validation + atomic pack registration + 64-pack cap.
+      fun assertThrowsIAE(block: () -> Unit) {
+        var threw = false
+        try {
+          block()
+        } catch (_: IllegalArgumentException) {
+          threw = true
+        }
+        assertTrue("Expected IllegalArgumentException", threw)
+      }
+      assertThrowsIAE { SemanticSceneDocument.registerDomainPack(SemanticDomainPack("   ", emptyList())) }
+      assertThrowsIAE { SemanticSceneDocument.registerDomainPack(SemanticDomainPack("bad\u0000name", emptyList())) }
+      assertThrowsIAE {
+        SemanticSceneDocument.registerDomainPack(
+          SemanticDomainPack("a".repeat(SemanticSceneDocument.MAX_DOMAIN_PACK_NAME_LENGTH + 1), emptyList())
+        )
+      }
+      assertThrowsIAE {
+        isolated.registerDomainPack(
+          SemanticDomainPack(
+            name = "partial",
+            types = listOf(
+              SemanticSceneDocument.TypeDefinition("partial.ok", 1, "ok", emptyList()),
+              SemanticSceneDocument.TypeDefinition("  ", 1, "bad", emptyList()),
+            ),
+          )
+        )
+      }
+      val isoAfter =
+        (MiniJson.asList(parse(isolated.call("""{"op":"listTypes"}"""))["result"]) ?: emptyList())
+          .map { it.toString() }
+          .toSet()
+      assertFalse(isoAfter.contains("partial.ok"))
+
+      SemanticSceneDocument.clearDomainPacks()
+      for (i in 0 until SemanticSceneDocument.MAX_DOMAIN_PACKS) {
+        SemanticSceneDocument.registerDomainPack(SemanticDomainPack("cap.pack.$i", emptyList()))
+      }
+      assertThrowsIAE {
+        SemanticSceneDocument.registerDomainPack(SemanticDomainPack("cap.pack.overflow", emptyList()))
+      }
+      // Replacement while at capacity succeeds.
+      SemanticSceneDocument.registerDomainPack(SemanticDomainPack("cap.pack.0", emptyList()))
+
+      // registerAll loads all 11 standard domain types + 3 core = 14.
+      val fullDoc = SemanticSceneDocument.core("android_full")
+      SemanticDomainTypePacks.registerAll(fullDoc)
+      val fullTypes = MiniJson.asList(parse(fullDoc.call("""{"op":"listTypes"}"""))["result"])!!
+      assertEquals(14, fullTypes.size)
+
+      // Atomic bulk global registration near 64-pack cap leaves zero partial registrations.
+      SemanticSceneDocument.clearDomainPacks()
+      for (i in 0 until SemanticSceneDocument.MAX_DOMAIN_PACKS - 2) {
+        SemanticSceneDocument.registerDomainPack(SemanticDomainPack("bulk.pre.$i", emptyList()))
+      }
+      assertThrowsIAE { SemanticDomainTypePacks.registerAllAsDefaults() }
+      assertEquals(
+        SemanticSceneDocument.MAX_DOMAIN_PACKS - 2,
+        SemanticSceneDocument.getRegisteredDomainPackNames().size,
+      )
+
+      // NBSP whitespace rejection, duplicate type rejection, defensive list copy, empty enum rejection.
+      assertThrowsIAE { SemanticSceneDocument.registerDomainPack(SemanticDomainPack("\u00A0\uFEFF", emptyList())) }
+      assertThrowsIAE {
+        isolated.registerDomainPack(
+          SemanticDomainPack(
+            name = "dup.pack",
+            types = listOf(
+              SemanticSceneDocument.TypeDefinition("dup.a", 1, "a", emptyList()),
+              SemanticSceneDocument.TypeDefinition("  dup.a  ", 1, "b", emptyList()),
+            ),
+          )
+        )
+      }
+      val mutEnums = mutableListOf("x", "y")
+      isolated.registerType(
+        SemanticSceneDocument.TypeDefinition(
+          type = "edge.emptyEnum",
+          typeVersion = 1,
+          description = "empty enum",
+          fields = listOf(
+            SemanticSceneDocument.FieldSchema("e", "enum", "", enumValues = emptyList()),
+            SemanticSceneDocument.FieldSchema("n", "number", 1.0, enumValues = listOf("ignored")),
+            SemanticSceneDocument.FieldSchema("m", "string", "x", enumValues = mutEnums),
+          ),
+        )
+      )
+      mutEnums.add("mutated")
+      val edgeDesc = parse(isolated.call("""{"op":"describeType","type":"edge.emptyEnum"}"""))
+      val edgeFields = MiniJson.asList(MiniJson.asMap(edgeDesc["result"])!!["fields"])!!
+      assertEquals("enum", MiniJson.asMap(edgeFields[0])!!["kind"])
+      assertEquals(emptyList<Any?>(), MiniJson.asMap(edgeFields[0])!!["values"])
+      assertEquals("number", MiniJson.asMap(edgeFields[1])!!["kind"])
+      assertEquals(listOf("x", "y"), MiniJson.asMap(edgeFields[2])!!["values"])
+      val emptyEnumRej = parse(
+        isolated.call("""{"op":"apply","baseRevision":0,"ops":[{"op":"addNode","node":{"id":"e1","type":"edge.emptyEnum","props":{"e":"x"}}}]}""")
+      )
+      assertEquals(false, emptyEnumRej["ok"])
+    } finally {
+      SemanticSceneDocument.clearDomainPacks()
+    }
   }
 }

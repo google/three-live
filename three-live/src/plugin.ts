@@ -396,6 +396,12 @@ export interface SharedThreeLiveRegistry {
     maxDim?: number,
   ) => {uri: string; avgColor: [number, number, number, number]};
   /**
+   * Optional pluggable Layer 4 semantic domain-type packs registered via
+   * `registerSemanticDomainPack()` so `SemanticDocumentStore` stays independent
+   * of domain kits across separate module bundles.
+   */
+  semanticDomainPacks?: Map<string, unknown>;
+  /**
    * Optional WebGPU Gaussian Splatting compute & render accelerator installed
    * by `xr-live-webgpu.min.js`. Pure TypeScript hook so core bundles add 0 B.
    */
