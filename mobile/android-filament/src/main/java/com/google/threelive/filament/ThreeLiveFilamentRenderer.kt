@@ -315,6 +315,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   /** Immediately clears the loaded scene and dynamic meshes so the viewport renders blank. */
   override fun clear() {
     if (disposed) return
+    envBalancedMaterials.clear()
     destroyAsset()
     clearDynamicMeshes()
   }
@@ -1303,7 +1304,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     }
 
-    applyShadowLightState()
+    envBalancedMaterials.clear()
+    applyDaylight()
   }
 
   private fun applyLightShadowOptions(
@@ -2006,12 +2008,14 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         lm.setColor(fillInst, 0.85f, 0.92f, 1.0f)
         lm.setIntensity(fillInst, if (useStudioLights) FILL_LUX else 0f)
       }
-      indirectLight.intensity = AMBIENT_LUX
+      val sceneEnv = sceneIndex?.sceneEnvironmentIntensity ?: 1f
+      indirectLight.intensity = AMBIENT_LUX * sceneEnv
       scene.skybox = null
       daylightSkybox?.let { engine.destroySkybox(it) }
       daylightSkybox = null
       daylightSkyTexture?.let { engine.destroyTexture(it) }
       daylightSkyTexture = null
+      applyMaterialEnvBalance(null)
       applyShadowLightState()
       return
     }
@@ -2042,7 +2046,78 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     daylightSkyTexture?.let { engine.destroyTexture(it) }
     daylightSkybox = nextSkybox
     daylightSkyTexture = nextTex
+    applyMaterialEnvBalance(state.ambientIntensity)
     applyShadowLightState()
+  }
+
+  private val envBalancedMaterials = HashSet<Int>()
+
+  /**
+   * Balances per-material clearcoat and specular reflection parameters on Filament
+   * `MaterialInstance`s for glossy clearcoat glass and explicit `extras.envMapIntensity`
+   * overrides, dimming reflections smoothly at dusk/night in daylight mode.
+   */
+  private fun applyMaterialEnvBalance(daylightAmbientIntensity: Float?) {
+    val index = sceneIndex ?: return
+    val hasSceneLights = index.punctualLights.any { it.intensity > 0f }
+    val defaultDielec = if (hasSceneLights) 0.32f else 0.56f
+    val dielecEnv: Float? =
+      if (daylightAmbientIntensity == null && index.sceneEnvironmentIntensity == null) {
+        defaultDielec
+      } else {
+        null
+      }
+    val sceneEnv = daylightAmbientIntensity ?: index.sceneEnvironmentIntensity ?: 1f
+    for (m in materialInstances.indices) {
+      val explicitEnv = index.materialEnvMapIntensity.getOrNull(m)
+      val clearcoat = index.materialClearcoat.getOrElse(m) { 0f }
+      val alphaBlend = index.materialAlphaBlend.getOrElse(m) { false }
+      if (explicitEnv == null && clearcoat <= 0f && !alphaBlend) continue
+      val targetEnv =
+        com.google.threelive.DaylightController.evaluateMaterialEnvIntensity(
+          transparent = alphaBlend,
+          metallic = index.materialMetallic.getOrElse(m) { 0f },
+          roughness = index.materialRoughness.getOrElse(m) { 1f },
+          clearcoat = clearcoat,
+          explicitEnvMapIntensity = explicitEnv,
+          dielecEnv = dielecEnv,
+          daylightAmbientIntensity = daylightAmbientIntensity,
+        )
+      if (targetEnv != null) {
+        envBalancedMaterials.add(m)
+      } else if (!envBalancedMaterials.remove(m)) {
+        // Material was never decoupled (e.g. frosted/plain transparent glass): leave untouched.
+        continue
+      }
+      val ccRough = index.materialClearcoatRoughness.getOrElse(m) { 0f }.coerceIn(0f, 1f)
+      val effClearcoat: Float
+      val effSpecular: Float
+      if (targetEnv != null) {
+        val factors =
+          com.google.threelive.DaylightController.evaluateGlassReflectionFactors(
+            clearcoat = clearcoat,
+            targetEnvIntensity = targetEnv,
+            sceneEnvIntensity = sceneEnv,
+            daylightAmbientIntensity = daylightAmbientIntensity,
+          )
+        effClearcoat = factors[0]
+        effSpecular = factors[1]
+      } else {
+        effClearcoat = clearcoat.coerceIn(0f, 1f)
+        effSpecular = 0.5f
+      }
+      for (mi in materialInstances[m]) {
+        val mat = mi.material
+        if (clearcoat > 0f) {
+          if (mat.hasParameter("clearCoatFactor")) mi.setParameter("clearCoatFactor", effClearcoat)
+          if (mat.hasParameter("clearCoatRoughnessFactor")) {
+            mi.setParameter("clearCoatRoughnessFactor", ccRough)
+          }
+        }
+        if (mat.hasParameter("reflectance")) mi.setParameter("reflectance", effSpecular)
+        if (mat.hasParameter("specularStrength")) mi.setParameter("specularStrength", effSpecular)
+      }
+    }
   }
 
   companion object {

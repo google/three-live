@@ -15,7 +15,9 @@
 import {
   evaluateDaylightState,
   evaluateLampFactor,
+  evaluateMaterialEnvIntensity,
   evaluateSkyDomeColor,
+  isReflectiveClearcoatGlass,
   parseDaylightLampsMode,
   parseSunAzimuth,
   parseTimeOfDay,
@@ -222,6 +224,48 @@ const nightZenith = evaluateSkyDomeColor(0, 1, 0, nightSky);
 assert(
   nightZenith[2] < 0.25 && nightZenith[0] < 0.15,
   'night zenith is dark blue',
+);
+
+// Glass IBL & per-material envMapIntensity helper parity checks
+assert(
+  isReflectiveClearcoatGlass(true, 1.0, 0.03),
+  'transparent clearcoat 1.0 roughness 0.03 is reflective clearcoat glass',
+);
+assert(
+  !isReflectiveClearcoatGlass(true, 1.0, 0.45),
+  'frosted glass (roughness 0.45 > 0.15) is excluded from reflective clearcoat glass',
+);
+assert(
+  !isReflectiveClearcoatGlass(false, 1.0, 0.03),
+  'opaque clearcoat is excluded from reflective clearcoat glass',
+);
+assert(
+  approx(
+    evaluateMaterialEnvIntensity(true, 0, 0.03, 1.0, 1, 1.45, null, null)!,
+    1.45,
+  ),
+  'explicit envMapIntensity 1.45 returns 1.45 even when dielecEnv is null',
+);
+assert(
+  evaluateMaterialEnvIntensity(
+    true,
+    0,
+    0.03,
+    1.0,
+    1,
+    1.45,
+    null,
+    nightSky.ambientIntensity,
+  )! < 0.25,
+  'daylight night ambient dims explicit glass envMapIntensity below 0.25',
+);
+assert(
+  evaluateMaterialEnvIntensity(true, 0, 0.03, 1.0, 1, null, 0.32, null)! >= 1.34,
+  'default auto-balance boosts clearcoat glass to 1.35',
+);
+assert(
+  evaluateMaterialEnvIntensity(true, 0, 0.45, 0.8, 1, null, 0.32, null) === null,
+  'default auto-balance leaves frosted glass on scene ambient (null)',
 );
 
 console.log(`Daylight & Lamps tests: ${passed} passed, ${failed} failed`);

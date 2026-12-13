@@ -95,6 +95,36 @@ public struct XRMaterialState: Sendable, Equatable {
   /// RGB emissive factor as stored in the compiled glTF.
   public var emissiveFactor: SIMD3<Float>
   public var alphaCutoff: Float
+  /// True when the glTF material declares `alphaMode == "BLEND"`.
+  public var alphaBlend: Bool
+  /// `KHR_materials_clearcoat` clearcoat factor (`0..1`).
+  public var clearcoatFactor: Float
+  /// `KHR_materials_clearcoat` clearcoat roughness factor (`0..1`).
+  public var clearcoatRoughnessFactor: Float
+  /// Optional explicit per-material IBL intensity (`materials[i].extras.envMapIntensity`).
+  public var envMapIntensity: Float?
+
+  public init(
+    baseColorFactor: SIMD4<Float>,
+    metallicFactor: Float,
+    roughnessFactor: Float,
+    emissiveFactor: SIMD3<Float>,
+    alphaCutoff: Float,
+    alphaBlend: Bool = false,
+    clearcoatFactor: Float = 0,
+    clearcoatRoughnessFactor: Float = 0,
+    envMapIntensity: Float? = nil
+  ) {
+    self.baseColorFactor = baseColorFactor
+    self.metallicFactor = metallicFactor
+    self.roughnessFactor = roughnessFactor
+    self.emissiveFactor = emissiveFactor
+    self.alphaCutoff = alphaCutoff
+    self.alphaBlend = alphaBlend
+    self.clearcoatFactor = clearcoatFactor
+    self.clearcoatRoughnessFactor = clearcoatRoughnessFactor
+    self.envMapIntensity = envMapIntensity
+  }
 }
 
 /// Host depth shadow-map mode (`"auto"`, `"pcf"`, `"pcss"`, or `"off"`).
@@ -386,6 +416,10 @@ public final class XRLiveRuntimeSession {
     var roughness = 1.0
     var emissive = SIMD3<Double>(0, 0, 0)
     var alphaCutoff = 0.5
+    var alphaBlend = false
+    var clearcoat = 0.0
+    var clearcoatRoughness = 0.0
+    var envMapIntensity: Double?
     var tslGraph: XRTslValidatedGraph?
     var tslBuffer: [Float]?
   }
@@ -432,6 +466,9 @@ public final class XRLiveRuntimeSession {
 
   /// True when the scene has no active authored punctual lights and should use the default studio rig.
   public var usesDefaultStudioLights: Bool { !punctualLights.contains { $0.intensity > 0 } }
+
+  /// Explicit non-default scene `asset.extras.environmentIntensity` when authored, else `nil`.
+  public private(set) var sceneEnvironmentIntensity: Float?
 
   /// Named camera bookmarks parsed from `scenes[scene].extras.bookmarks`.
   public private(set) var cameraBookmarks: [CameraBookmark] = []
@@ -813,6 +850,15 @@ public final class XRLiveRuntimeSession {
       }
     }
 
+    if let asset = XRJSON.object(root["asset"]),
+      let assetExtras = XRJSON.object(asset["extras"]),
+      let envInt = XRJSON.number(assetExtras["environmentIntensity"]),
+      envInt.isFinite,
+      abs(envInt - 1.0) > 1e-4
+    {
+      sceneEnvironmentIntensity = Float(max(0.0, envInt))
+    }
+
     for (mIdx, raw) in (XRJSON.array(root["materials"]) ?? []).prefix(Self.maxSceneElements)
       .enumerated()
     {
@@ -829,14 +875,29 @@ public final class XRLiveRuntimeSession {
         let e = Self.doubles(m["emissiveFactor"], defaults: [0, 0, 0])
         mat.emissive = SIMD3<Double>(e[0], e[1], e[2])
         mat.alphaCutoff = XRJSON.number(m["alphaCutoff"]).flatMap { $0.isFinite ? $0 : nil } ?? 0.5
-        if let extras = XRJSON.object(m["extras"]),
-          let rawTsl = extras[XRTslMaterialValidator.extrasKey],
-          let g = XRTslMaterialValidator.validate(
-            rawTsl, materialLabel: mName.isEmpty ? "Material_\(mIdx)" : mName)
+        mat.alphaBlend = XRJSON.string(m["alphaMode"]) == "BLEND"
+        if let exts = XRJSON.object(m["extensions"]),
+          let cc = XRJSON.object(exts["KHR_materials_clearcoat"])
         {
-          mat.tslGraph = g
-          mat.tslBuffer = g.makeDefaultBuffer()
-          if g.usesTime { hasAnimatedTsl = true }
+          mat.clearcoat =
+            XRJSON.number(cc["clearcoatFactor"]).flatMap { $0.isFinite ? max(0.0, $0) : nil } ?? 0.0
+          mat.clearcoatRoughness =
+            XRJSON.number(cc["clearcoatRoughnessFactor"]).flatMap {
+              $0.isFinite ? max(0.0, $0) : nil
+            } ?? 0.0
+        }
+        if let extras = XRJSON.object(m["extras"]) {
+          if let envInt = XRJSON.number(extras["envMapIntensity"]), envInt.isFinite {
+            mat.envMapIntensity = max(0.0, envInt)
+          }
+          if let rawTsl = extras[XRTslMaterialValidator.extrasKey],
+            let g = XRTslMaterialValidator.validate(
+              rawTsl, materialLabel: mName.isEmpty ? "Material_\(mIdx)" : mName)
+          {
+            mat.tslGraph = g
+            mat.tslBuffer = g.makeDefaultBuffer()
+            if g.usesTime { hasAnimatedTsl = true }
+          }
         }
       }
       materials.append(mat)
@@ -3472,7 +3533,11 @@ public final class XRLiveRuntimeSession {
       metallicFactor: Float(m.metallic),
       roughnessFactor: Float(m.roughness),
       emissiveFactor: SIMD3<Float>(Float(m.emissive.x), Float(m.emissive.y), Float(m.emissive.z)),
-      alphaCutoff: Float(m.alphaCutoff)
+      alphaCutoff: Float(m.alphaCutoff),
+      alphaBlend: m.alphaBlend,
+      clearcoatFactor: Float(m.clearcoat),
+      clearcoatRoughnessFactor: Float(m.clearcoatRoughness),
+      envMapIntensity: m.envMapIntensity.map { Float($0) }
     )
   }
 

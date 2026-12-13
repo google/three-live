@@ -105,6 +105,49 @@
       return try await loadEntity(fromUSDZ: usdzData)
     }
 
+    /// Applies decoupled per-material glass/explicit `envMapIntensity` calibration to a
+    /// RealityKit `PhysicallyBasedMaterial`, preserving clearcoat/specular sky reflections
+    /// when scene diffuse IBL is lowered and dimming smoothly at dusk/night.
+    @MainActor
+    public static func applyEnvBalance(
+      to material: Material,
+      state: XRMaterialState,
+      targetEnvIntensity: Float?,
+      sceneEnvIntensity: Float,
+      daylightAmbientIntensity: Float? = nil
+    ) -> Material {
+      guard var pbr = material as? PhysicallyBasedMaterial else { return material }
+      let ccRough = max(
+        0.0,
+        min(1.0, state.clearcoatRoughnessFactor.isFinite ? state.clearcoatRoughnessFactor : 0.0))
+      if let target = targetEnvIntensity {
+        let factors = DaylightController.evaluateGlassReflectionFactors(
+          clearcoat: state.clearcoatFactor,
+          targetEnvIntensity: target,
+          sceneEnvIntensity: sceneEnvIntensity,
+          daylightAmbientIntensity: daylightAmbientIntensity)
+        if state.clearcoatFactor > 0 {
+          pbr.clearcoat = PhysicallyBasedMaterial.Clearcoat(
+            scale: factors.clearcoat, texture: pbr.clearcoat.texture)
+          pbr.clearcoatRoughness = PhysicallyBasedMaterial.ClearcoatRoughness(
+            scale: ccRough, texture: pbr.clearcoatRoughness.texture)
+        }
+        pbr.specular = PhysicallyBasedMaterial.Specular(
+          scale: factors.specular, texture: pbr.specular.texture)
+      } else {
+        if state.clearcoatFactor > 0 {
+          let cc = max(0.0, min(1.0, state.clearcoatFactor.isFinite ? state.clearcoatFactor : 0.0))
+          pbr.clearcoat = PhysicallyBasedMaterial.Clearcoat(
+            scale: cc, texture: pbr.clearcoat.texture)
+          pbr.clearcoatRoughness = PhysicallyBasedMaterial.ClearcoatRoughness(
+            scale: ccRough, texture: pbr.clearcoatRoughness.texture)
+        }
+        pbr.specular = PhysicallyBasedMaterial.Specular(
+          scale: 0.5, texture: pbr.specular.texture)
+      }
+      return pbr
+    }
+
     // MARK: - Private helpers
 
     /// Writes USDZ bytes to a unique temporary file without blocking the main actor.

@@ -177,11 +177,18 @@ class XRLiveRuntimeSession(gltfJson: String) {
   /** Named camera bookmarks parsed from `scenes[scene].extras.bookmarks`. */
   val cameraBookmarks: List<CameraBookmark>
 
+  /** Explicit non-default `asset.extras.environmentIntensity`, or `null`. */
+  val sceneEnvironmentIntensity: Float?
+
   private val baseColor: DoubleArray
   private val emissive: DoubleArray
   private val metallic: DoubleArray
   private val roughness: DoubleArray
   private val alphaCutoff: DoubleArray
+  private val materialAlphaBlend: BooleanArray
+  private val materialClearcoat: FloatArray
+  private val materialClearcoatRoughness: FloatArray
+  private val materialEnvMapIntensity: Array<Float?>
   private val materialNames: Array<String>
   private val tslGraphs: Array<TslValidatedGraph?>
   private val tslBuffers: Array<FloatArray?>
@@ -450,11 +457,23 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
     val m = materials.size
     materialCount = m
+    val assetExtras = MiniJson.asMap(MiniJson.asMap(root["asset"])?.get("extras"))
+    val rawSceneEnv = MiniJson.asFiniteDouble(assetExtras?.get("environmentIntensity"))
+    sceneEnvironmentIntensity =
+      if (rawSceneEnv != null && kotlin.math.abs(rawSceneEnv - 1.0) > 1e-4) {
+        maxOf(0f, rawSceneEnv.toFloat())
+      } else {
+        null
+      }
     baseColor = DoubleArray(m * 4) { 1.0 }
     emissive = DoubleArray(m * 3)
     metallic = DoubleArray(m) { 1.0 }
     roughness = DoubleArray(m) { 1.0 }
     alphaCutoff = DoubleArray(m) { 0.5 }
+    materialAlphaBlend = BooleanArray(m)
+    materialClearcoat = FloatArray(m)
+    materialClearcoatRoughness = FloatArray(m)
+    materialEnvMapIntensity = arrayOfNulls(m)
     dirtyMaterial = BooleanArray(m)
     materialNames = Array(m) { "" }
     tslGraphs = arrayOfNulls(m)
@@ -472,7 +491,20 @@ class XRLiveRuntimeSession(gltfJson: String) {
       val ef = MiniJson.asList(mat["emissiveFactor"])
       if (ef != null) for (k in 0 until 3) emissive[i * 3 + k] = numOr(ef.getOrNull(k), 0.0)
       alphaCutoff[i] = numOr(mat["alphaCutoff"], 0.5)
-      val rawTsl = MiniJson.asMap(mat["extras"])?.get(TslMaterialCompiler.EXTRAS_KEY)
+      materialAlphaBlend[i] = MiniJson.asString(mat["alphaMode"]) == "BLEND"
+      val mExts = MiniJson.asMap(mat["extensions"])
+      val ccExt = MiniJson.asMap(mExts?.get("KHR_materials_clearcoat"))
+      if (ccExt != null) {
+        materialClearcoat[i] = maxOf(0f, numOr(ccExt["clearcoatFactor"], 0.0).toFloat())
+        materialClearcoatRoughness[i] =
+          maxOf(0f, numOr(ccExt["clearcoatRoughnessFactor"], 0.0).toFloat())
+      }
+      val mExtras = MiniJson.asMap(mat["extras"])
+      val rawEnvInt = MiniJson.asFiniteDouble(mExtras?.get("envMapIntensity"))
+      if (rawEnvInt != null) {
+        materialEnvMapIntensity[i] = maxOf(0f, rawEnvInt.toFloat())
+      }
+      val rawTsl = mExtras?.get(TslMaterialCompiler.EXTRAS_KEY)
       if (rawTsl != null) {
         val g = TslMaterialCompiler.validate(rawTsl, mName.ifEmpty { "Material_$i" })
         if (g != null) {
@@ -1031,6 +1063,22 @@ class XRLiveRuntimeSession(gltfJson: String) {
   /** Returns a material's `roughnessFactor`, or `NaN`. */
   fun materialRoughness(materialIndex: Int): Float =
     if (materialIndex in 0 until materialCount) roughness[materialIndex].toFloat() else Float.NaN
+
+  /** Returns whether a material uses `alphaMode == "BLEND"`. */
+  fun materialAlphaBlend(materialIndex: Int): Boolean =
+    materialIndex in 0 until materialCount && materialAlphaBlend[materialIndex]
+
+  /** Returns a material's `KHR_materials_clearcoat` clearcoat factor (`0` when absent). */
+  fun materialClearcoat(materialIndex: Int): Float =
+    if (materialIndex in 0 until materialCount) materialClearcoat[materialIndex] else 0f
+
+  /** Returns a material's `KHR_materials_clearcoat` clearcoat roughness factor (`0` when absent). */
+  fun materialClearcoatRoughness(materialIndex: Int): Float =
+    if (materialIndex in 0 until materialCount) materialClearcoatRoughness[materialIndex] else 0f
+
+  /** Returns a material's explicit `extras.envMapIntensity`, or `null` when absent. */
+  fun materialEnvMapIntensity(materialIndex: Int): Float? =
+    if (materialIndex in 0 until materialCount) materialEnvMapIntensity[materialIndex] else null
 
   /** Returns the GPU instance count of [nodeIndex] (`EXT_mesh_gpu_instancing`), or `1`. */
   fun nodeInstanceCount(nodeIndex: Int): Int =

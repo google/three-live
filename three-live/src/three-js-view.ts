@@ -141,6 +141,7 @@ import {
 import {
   evaluateDaylightState,
   evaluateLampFactor,
+  evaluateMaterialEnvIntensity,
   parseDaylightLampsMode,
   parseRawLightingTrait,
   parseSunAzimuth,
@@ -481,6 +482,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private timeOfDay: number | null = null;
   private sunAzimuth = 145;
   private daylightLamps: DaylightLampsMode = 'auto';
+  private dlEnvScale: number | null = null;
+  private envDielec: number | null = null;
   private sceneLightEntries: Array<{
     light: THREE.Light;
     originalIntensity: number;
@@ -1534,6 +1537,7 @@ export class ThreeJsView implements WebSceneRenderer {
             plugin.onLoadModel?.(this, this.gltf);
             plugin.onSceneLoaded?.(this);
           }
+          this.applyDefaultEnvBalance(this.envDielec, this.dlEnvScale);
 
           materialsReady.then(() => {
             this.render();
@@ -1638,8 +1642,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.playingAnimation = false;
     this.threeClips = [];
     this.animations = [];
+    this.applyDefaultEnvBalance(null, null, true);
     this.gltfMaterials = [];
-    this.applyDefaultEnvBalance(null);
     this.meshObjects = [];
     this.nodeObjects = [];
     this.meshes = [];
@@ -2834,7 +2838,11 @@ export class ThreeJsView implements WebSceneRenderer {
     this.daylightSkyMat?.dispose();
     this.daylightSkyMat = null;
     this.defaultEnvTarget?.dispose();
+    this.defaultEnvTarget = null;
     this.customEnvTarget?.dispose();
+    this.customEnvTarget = null;
+    if (this.scene) this.scene.environment = null;
+    this.environmentTexture = null;
     this.customSkyboxTexture?.dispose();
     this.disposeMeterPbos();
     this.meterTarget?.dispose();
@@ -4256,7 +4264,11 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.gltfVariantsExt?.selectVariant && this.modelRoot.children[0]) {
       this.gltfVariantsExt
         .selectVariant(this.modelRoot.children[0], name)
-        .then(() => this.render())
+        .then(() => {
+          if (this.destroyed) return;
+          this.applyDefaultEnvBalance(this.envDielec, this.dlEnvScale);
+          this.render();
+        })
         .catch(() => {});
     }
   }
@@ -4877,10 +4889,13 @@ export class ThreeJsView implements WebSceneRenderer {
         );
         skyScene.add(skyMesh);
         const nextEnv = this.pmremGenerator.fromScene(skyScene, 0.04);
-        this.daylightEnvTarget?.dispose();
+        const prevEnv = this.daylightEnvTarget;
         this.daylightEnvTarget = nextEnv;
         this.scene.environment = nextEnv.texture;
         this.environmentTexture = nextEnv.texture;
+        this.applyDefaultEnvBalance(null, this.dlEnvScale);
+        prevEnv?.dispose();
+        this.requestRender();
       } catch {
         // Headless/mock WebGL contexts may not support PMREMGenerator.
       }
@@ -4894,40 +4909,40 @@ export class ThreeJsView implements WebSceneRenderer {
 
   private applyDaylight(): void {
     if (this.timeOfDay === null) {
+      this.dlEnvScale = null;
       this.daylightGroup.visible = false;
       if (this.daylightSkyDome) {
         this.daylightSkyDome.visible = false;
         this.daylightGroup.remove(this.daylightSkyDome);
       }
       this.studioLights.visible = !this.hasSceneLights;
+      if (this.daylightPmremTimer !== null) {
+        clearTimeout(this.daylightPmremTimer);
+        this.daylightPmremTimer = null;
+      }
+      if (!this.customEnvTarget && !this.hasCustomEnv) {
+        this.scene.environment = this.defaultEnvTarget?.texture ?? null;
+        this.environmentTexture = this.scene.environment;
+      }
       // ThreeLiveConvert serializes Three.js's default `scene.environmentIntensity = 1`
       // even when untouched. Treat only non-default values as explicit overrides; for
       // default bright RoomEnvironment IBL, attenuate diffuse dielectrics so white
-      // surfaces retain crisp form shading & cast shadows while keeping metals bright.
+      // surfaces retain crisp form shading & cast shadows while keeping metals and
+      // glossy clearcoat glass bright.
       const assetEnvInt = this.gltf?.asset?.extras?.environmentIntensity;
       const hasExplicitEnvInt =
         typeof assetEnvInt === 'number' &&
         Number.isFinite(assetEnvInt) &&
         Math.abs(assetEnvInt - 1) > 1e-4;
-      if (hasExplicitEnvInt) {
-        this.scene.environmentIntensity = Math.max(0, assetEnvInt);
-        this.applyDefaultEnvBalance(null);
-      } else if (this.customEnvTarget) {
-        this.scene.environmentIntensity = 1;
-        this.applyDefaultEnvBalance(null);
-      } else {
-        const dielecEnv = this.hasSceneLights ? 0.32 : 0.56;
-        this.scene.environmentIntensity = dielecEnv;
-        this.applyDefaultEnvBalance(dielecEnv);
-      }
-      if (this.daylightPmremTimer !== null) {
-        clearTimeout(this.daylightPmremTimer);
-        this.daylightPmremTimer = null;
-      }
-      if (!this.customEnvTarget) {
-        this.scene.environment = this.defaultEnvTarget?.texture ?? null;
-        this.environmentTexture = this.scene.environment;
-      }
+      const dielecEnv = hasExplicitEnvInt || this.customEnvTarget || this.hasCustomEnv
+        ? null
+        : this.hasSceneLights
+          ? 0.32
+          : 0.56;
+      this.scene.environmentIntensity = hasExplicitEnvInt
+        ? Math.max(0, assetEnvInt)
+        : dielecEnv ?? 1;
+      this.applyDefaultEnvBalance(dielecEnv, null);
       if (!this.customSkyboxTexture) {
         this.scene.background = null;
       }
@@ -4941,6 +4956,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
 
     const state = evaluateDaylightState(this.timeOfDay, this.sunAzimuth);
+    this.dlEnvScale = state.ambientIntensity;
     this.studioLights.visible = false;
     this.daylightGroup.visible = true;
 
@@ -4983,7 +4999,10 @@ export class ThreeJsView implements WebSceneRenderer {
     );
     this.daylightHemi.intensity = 0.9 * state.ambientIntensity;
     this.scene.environmentIntensity = state.ambientIntensity;
-    this.applyDefaultEnvBalance(null);
+    if (!this.customEnvTarget && !this.hasCustomEnv && this.daylightEnvTarget) {
+      this.scene.environment = this.daylightEnvTarget.texture;
+      this.environmentTexture = this.scene.environment;
+    }
 
     const skyMat = this.ensureDaylightSkyDome();
     const u = skyMat.uniforms;
@@ -5033,6 +5052,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.daylightGroup.remove(this.daylightSkyDome);
     }
     this.scheduleDaylightPmremBake();
+    this.applyDefaultEnvBalance(null, state.ambientIntensity);
 
     const meshByName = new Map<string, THREE.Mesh>();
     for (const m of this.meshObjects) {
@@ -5082,57 +5102,74 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   /**
-   * Balances default `RoomEnvironment` IBL between dielectrics and metals.
-   * Three.js r171 ignores `material.envMapIntensity` whenever `material.envMap`
-   * is `null` (using `scene.environmentIntensity` directly), so dielectrics and
-   * transparent glass inherit the lowered `scene.environmentIntensity` (for
-   * crisp shadows on white surfaces and clear glass) while metallic materials
-   * bind the shared default PMREM texture with full-strength `envMapIntensity`.
-   * Pass `null` to detach owned `envMap` bindings and restore originals.
+   * Balances active PMREM IBL between diffuse dielectrics, metals, glossy
+   * clearcoat glass, and materials declaring explicit `extras.envMapIntensity`.
+   * Both Three.js WebGLRenderer and WebGPURenderer ignore
+   * `material.envMapIntensity` whenever `material.envMap === null` (falling
+   * back to `scene.environmentIntensity`), so decoupled materials bind the
+   * active `scene.environment` PMREM texture (tracked via `__tlOwnedEnvMap`)
+   * while matte dielectrics and frosted glass (`roughness > 0.15`) inherit
+   * `scene.environmentIntensity`. Pass `detachAll = true` (or clear
+   * `scene.environment`) to detach all owned bindings cleanly.
    */
-  private applyDefaultEnvBalance(dielecEnv: number | null): void {
-    const defaultEnvTex = this.defaultEnvTarget?.texture ?? null;
+  private applyDefaultEnvBalance(
+    dielecEnv: number | null,
+    daylightScale: number | null = null,
+    detachAll = false,
+  ): void {
+    this.envDielec = detachAll ? null : dielecEnv;
+    const envTex = detachAll ? null : (this.scene.environment ?? null);
     const seen = new Set<THREE.Material>();
-    for (const m of this.meshObjects) {
-      const mats = Array.isArray(m.material) ? m.material : [m.material];
-      for (const mat of mats) {
-        if (!mat || seen.has(mat)) continue;
-        seen.add(mat);
-        const std = mat as THREE.MeshStandardMaterial;
-        if (typeof std.envMapIntensity !== 'number') continue;
-        const ud = (std.userData ??= {});
-        if (ud.__tlOrigEnvInt === undefined) {
-          ud.__tlOrigEnvInt = std.envMapIntensity;
+    const visit = (mat: THREE.Material | null | undefined) => {
+      if (!mat || seen.has(mat)) return;
+      seen.add(mat);
+      const std = mat as THREE.MeshStandardMaterial;
+      if (typeof std.envMapIntensity !== 'number') return;
+      const ud = (std.userData ??= {});
+      if (std.envMap != null && !ud.__tlOwnedEnvMap) return;
+      let exp = ud.__tlExplicitEnvInt;
+      if (exp === undefined && Number.isFinite(ud.envMapIntensity)) {
+        exp = ud.__tlExplicitEnvInt = Math.max(0, ud.envMapIntensity);
+        std.envMapIntensity = exp;
+      }
+      const orig = Number((ud.__tlOrigEnvInt ??= std.envMapIntensity));
+      const expInt = Number.isFinite(exp) ? Number(exp) : null;
+      const target = envTex
+        ? evaluateMaterialEnvIntensity(
+            Boolean(std.transparent),
+            Number(std.metalness) || 0,
+            typeof std.roughness === 'number' ? std.roughness : 1,
+            Number((std as THREE.MeshPhysicalMaterial).clearcoat) || 0,
+            orig,
+            expInt,
+            dielecEnv,
+            daylightScale,
+          )
+        : null;
+      if (target !== null && envTex) {
+        if (std.envMap !== envTex) {
+          std.envMap = envTex;
+          std.needsUpdate = true;
         }
-        const orig = Number(ud.__tlOrigEnvInt);
-        const metal = Math.max(
-          0,
-          Math.min(1, typeof std.metalness === 'number' ? std.metalness : 0),
-        );
-        const boostMetal =
-          dielecEnv !== null &&
-          defaultEnvTex !== null &&
-          !std.transparent &&
-          metal > 0.1 &&
-          (std.envMap === null || ud.__tlOwnedEnvMap === true);
-        if (boostMetal) {
-          const factor = dielecEnv + (1.05 - dielecEnv) * Math.pow(metal, 0.65);
-          if (std.envMap !== defaultEnvTex) {
-            std.envMap = defaultEnvTex;
-            std.needsUpdate = true;
-          }
-          ud.__tlOwnedEnvMap = true;
-          std.envMapIntensity = orig * factor;
-        } else if (ud.__tlOwnedEnvMap) {
+        ud.__tlOwnedEnvMap = true;
+        std.envMapIntensity = target;
+      } else {
+        if (ud.__tlOwnedEnvMap) {
           std.envMap = null;
           delete ud.__tlOwnedEnvMap;
-          std.envMapIntensity = orig;
           std.needsUpdate = true;
-        } else {
-          std.envMapIntensity = orig;
         }
+        std.envMapIntensity = expInt ?? orig;
+      }
+    };
+    for (const m of this.meshObjects) {
+      if (Array.isArray(m.material)) {
+        for (const mat of m.material) visit(mat);
+      } else {
+        visit(m.material);
       }
     }
+    for (const mat of this.gltfMaterials) visit(mat);
   }
 
   public get shadowMaps(): ShadowMapsMode {
@@ -5483,6 +5520,11 @@ export class ThreeJsView implements WebSceneRenderer {
       );
       if (!this.customEnvTarget && !this.hasCustomEnv && this.timeOfDay === null) {
         this.scene.environment = this.defaultEnvTarget.texture;
+        if (this.meshObjects.length > 0) {
+          this.applyDaylight();
+        }
+      } else if (!this.customEnvTarget && !this.hasCustomEnv && this.timeOfDay !== null) {
+        this.scheduleDaylightPmremBake();
       }
       // RoomEnvironment PMREM provides full studio IBL; dial down analytical
       // studio fill lights so PBR assets match <model-viewer> contrast while
@@ -5523,7 +5565,7 @@ export class ThreeJsView implements WebSceneRenderer {
     await this.backendReadyPromise;
     if (this.destroyed || seq !== this.envLoadSeq) return;
     if (isEmpty || builtInKeyword) {
-      this.customEnvTarget?.dispose();
+      const prevCustom = this.customEnvTarget;
       this.customEnvTarget = null;
       this.hasCustomEnv = false;
       this.scene.environment =
@@ -5531,11 +5573,8 @@ export class ThreeJsView implements WebSceneRenderer {
           ? this.daylightEnvTarget.texture
           : (this.defaultEnvTarget?.texture ?? null);
       this.environmentTexture = this.scene.environment;
-      if (this.timeOfDay === null) {
-        this.applyDaylight();
-      } else if (!this.daylightEnvTarget) {
-        this.scheduleDaylightPmremBake();
-      }
+      this.applyDaylight();
+      prevCustom?.dispose();
       this.applyEffectiveExposure();
       this.render();
       return;
@@ -5545,20 +5584,19 @@ export class ThreeJsView implements WebSceneRenderer {
       tex.dispose();
       return;
     }
-    this.customEnvTarget?.dispose();
+    const prevCustom = this.customEnvTarget;
     this.hasCustomEnv = true;
     if (this.pmremGenerator) {
       this.customEnvTarget = this.pmremGenerator.fromEquirectangular(tex);
       tex.dispose();
       this.scene.environment = this.customEnvTarget.texture;
     } else {
+      this.customEnvTarget = null;
       this.scene.environment = tex;
     }
     this.environmentTexture = this.scene.environment;
-    this.applyDefaultEnvBalance(null);
-    if (this.timeOfDay === null) {
-      this.scene.environmentIntensity = 1;
-    }
+    this.applyDaylight();
+    prevCustom?.dispose();
     this.applyEffectiveExposure();
     this.render();
   }

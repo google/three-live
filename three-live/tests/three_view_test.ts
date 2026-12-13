@@ -2387,6 +2387,273 @@ async function runThreeViewTests() {
     doorView.dispose();
   }
 
+  // Glass IBL & per-material envMapIntensity parity (handoff PR 2)
+  {
+    const makeEnvScene = (explicitSceneEnv?: number, withExplicitGlassEnv = true) => {
+      const s = new THREE.Scene();
+      if (explicitSceneEnv !== undefined) s.environmentIntensity = explicitSceneEnv;
+      const drywallMat = new THREE.MeshStandardMaterial({
+        name: 'MatteDrywall',
+        color: 0xf4f2ed,
+        roughness: 0.94,
+        metalness: 0.0,
+      });
+      const steelMat = new THREE.MeshStandardMaterial({
+        name: 'BrushedSteel',
+        color: 0xd0d4d8,
+        roughness: 0.25,
+        metalness: 0.85,
+      });
+      const glassMat = new THREE.MeshPhysicalMaterial({
+        name: 'Cardinal_365_Glass',
+        color: 0xdbeafe,
+        transparent: true,
+        opacity: 0.32,
+        roughness: 0.03,
+        metalness: 0.0,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.02,
+        ...(withExplicitGlassEnv ? {envMapIntensity: 1.45} : {}),
+      });
+      const frostedMat = new THREE.MeshPhysicalMaterial({
+        name: 'FrostedShowerGlass',
+        color: 0xeff6ff,
+        transparent: true,
+        opacity: 0.55,
+        roughness: 0.45,
+        metalness: 0.0,
+        clearcoat: 0.6,
+      });
+      const zeroEnvMat = new THREE.MeshStandardMaterial({
+        name: 'NoEnvMat',
+        color: 0xffffff,
+        roughness: 0.5,
+        envMapIntensity: 0,
+      });
+      const box = new THREE.BoxGeometry(1, 1, 1);
+      const mDry = new THREE.Mesh(box, drywallMat);
+      mDry.name = 'Drywall';
+      const mSteel = new THREE.Mesh(box, steelMat);
+      mSteel.name = 'Steel';
+      const mGlass = new THREE.Mesh(box, glassMat);
+      mGlass.name = 'ClearcoatGlass';
+      const mFrosted = new THREE.Mesh(box, frostedMat);
+      mFrosted.name = 'FrostedGlass';
+      const mZero = new THREE.Mesh(box, zeroEnvMat);
+      mZero.name = 'NoEnvMesh';
+      s.add(mDry, mSteel, mGlass, mFrosted, mZero);
+      return s;
+    };
+
+    // 1. Explicit scene.environmentIntensity = 0.20 + explicit material envMapIntensity = 1.45 & 0
+    const explicitScene = makeEnvScene(0.20, true);
+    const explicitGlbBytes = explicitScene.toGLB();
+    const explicitGlb = parseGLB(explicitGlbBytes);
+    const gltfGlassMat = (explicitGlb.gltf.materials ?? []).find(
+      (m: any) => m.name === 'Cardinal_365_Glass',
+    );
+    const gltfDrywallMat = (explicitGlb.gltf.materials ?? []).find(
+      (m: any) => m.name === 'MatteDrywall',
+    );
+    const gltfZeroMat = (explicitGlb.gltf.materials ?? []).find(
+      (m: any) => m.name === 'NoEnvMat',
+    );
+    assert(
+      gltfGlassMat?.extras?.envMapIntensity === 1.45,
+      `GLB round-trips extras.envMapIntensity === 1.45 (got ${gltfGlassMat?.extras?.envMapIntensity})`,
+    );
+    assert(
+      gltfDrywallMat?.extras?.envMapIntensity === undefined,
+      'default envMapIntensity (1) is omitted from glTF extras',
+    );
+    assert(
+      gltfZeroMat?.extras?.envMapIntensity === 0,
+      `explicit envMapIntensity === 0 is serialized to glTF extras (got ${gltfZeroMat?.extras?.envMapIntensity})`,
+    );
+
+    const envView = new ThreeView(mockCanvas, mockCanvas, {autoStart: false} as any);
+    const fakeEnvTex1 = {isTexture: true, name: 'fakePMREM1'} as any;
+    const fakeEnvTex2 = {isTexture: true, name: 'fakePMREM2'} as any;
+    (envView as any).defaultEnvTarget = {texture: fakeEnvTex1, dispose() {}};
+    (envView as any).scene.environment = fakeEnvTex1;
+    await envView.loadGLBData(explicitGlb);
+
+    const matByMesh = (view: any, name: string) =>
+      view.meshObjects.find((m: any) => m.name === name)?.material;
+
+    const dryM = matByMesh(envView, 'Drywall');
+    const steelM = matByMesh(envView, 'Steel');
+    const glassM = matByMesh(envView, 'ClearcoatGlass');
+    const frostedM = matByMesh(envView, 'FrostedGlass');
+    const zeroM = matByMesh(envView, 'NoEnvMesh');
+
+    assert(
+      Math.abs((envView as any).scene.environmentIntensity - 0.20) < 1e-4,
+      `explicit scene.environmentIntensity=0.20 honored (got ${(envView as any).scene.environmentIntensity})`,
+    );
+    assert(
+      dryM.envMap === null && !dryM.userData.__tlOwnedEnvMap,
+      'matte drywall keeps envMap === null under explicit scene.environmentIntensity',
+    );
+    assert(
+      frostedM.envMap === null && !frostedM.userData.__tlOwnedEnvMap,
+      'frosted glass keeps envMap === null under explicit scene.environmentIntensity',
+    );
+    assert(
+      steelM.envMap === null && !steelM.userData.__tlOwnedEnvMap,
+      'metal without explicit envMapIntensity inherits explicit scene.environmentIntensity',
+    );
+    assert(
+      glassM.envMap === fakeEnvTex1 &&
+        glassM.userData.__tlOwnedEnvMap === true &&
+        Math.abs(glassM.envMapIntensity - 1.45) < 1e-4,
+      `clearcoat glass binds active PMREM with explicit envMapIntensity=1.45 (envMap=${glassM.envMap?.name}, owned=${glassM.userData.__tlOwnedEnvMap}, int=${glassM.envMapIntensity})`,
+    );
+    assert(
+      zeroM.envMap === fakeEnvTex1 &&
+        zeroM.userData.__tlOwnedEnvMap === true &&
+        zeroM.envMapIntensity === 0,
+      `explicit envMapIntensity=0 binds PMREM with intensity 0 (int=${zeroM.envMapIntensity})`,
+    );
+
+    // 2. Daylight mode modulates explicit clearcoat glass reflection down at dusk/night
+    envView.setTimeOfDay('noon');
+    const noonGlassInt = glassM.envMapIntensity;
+    envView.setTimeOfDay('night');
+    const nightGlassInt = glassM.envMapIntensity;
+    assert(
+      noonGlassInt > 1.3 && nightGlassInt < 0.25 && nightGlassInt < noonGlassInt * 0.25,
+      `daylight dims explicit glass reflection from noon (${noonGlassInt.toFixed(2)}) to night (${nightGlassInt.toFixed(2)})`,
+    );
+    envView.setTimeOfDay('off');
+    assert(
+      Math.abs(glassM.envMapIntensity - 1.45) < 1e-4 && glassM.envMap === fakeEnvTex1,
+      `disabling daylight restores studio PMREM & explicit envMapIntensity=1.45 (int=${glassM.envMapIntensity})`,
+    );
+
+    // 3. Environment swap updates owned envMap bindings cleanly; clearing detaches without stale refs
+    // Also verify user-authored non-owned envMap and inactive gltfMaterials variant entries.
+    const userAuthoredTex = {isTexture: true, name: 'userCustomEnv'} as any;
+    const userMat = new THREE.MeshStandardMaterial({color: 0xffffff, roughness: 0.2});
+    userMat.envMap = userAuthoredTex;
+    userMat.envMapIntensity = 2.25;
+    userMat.userData = {envMapIntensity: 0.5};
+    const inactiveVariantMat = new THREE.MeshPhysicalMaterial({
+      color: 0xdbeafe,
+      transparent: true,
+      roughness: 0.03,
+      clearcoat: 1.0,
+    });
+    inactiveVariantMat.userData = {envMapIntensity: 1.75};
+    (envView as any).gltfMaterials.push(userMat, inactiveVariantMat);
+
+    (envView as any).defaultEnvTarget = {texture: fakeEnvTex2, dispose() {}};
+    (envView as any).applyDaylight();
+    assert(
+      glassM.envMap === fakeEnvTex2 && glassM.userData.__tlOwnedEnvMap === true,
+      'swapping defaultEnvTarget rebinds owned envMap to new texture',
+    );
+    assert(
+      inactiveVariantMat.envMap === fakeEnvTex2 &&
+        inactiveVariantMat.userData.__tlOwnedEnvMap === true &&
+        Math.abs(inactiveVariantMat.envMapIntensity - 1.75) < 1e-4,
+      'inactive gltfMaterials variant entry rebinds to active PMREM with no stale refs',
+    );
+    assert(
+      userMat.envMap === userAuthoredTex &&
+        !userMat.userData.__tlOwnedEnvMap &&
+        userMat.envMapIntensity === 2.25,
+      'user-authored non-owned envMap and envMapIntensity are preserved untouched',
+    );
+    (envView as any).defaultEnvTarget = null;
+    (envView as any).scene.environment = null;
+    (envView as any).applyDaylight();
+    assert(
+      glassM.envMap === null &&
+        !glassM.userData.__tlOwnedEnvMap &&
+        zeroM.envMap === null &&
+        !zeroM.userData.__tlOwnedEnvMap &&
+        inactiveVariantMat.envMap === null &&
+        !inactiveVariantMat.userData.__tlOwnedEnvMap,
+      'clearing environment texture detaches all __tlOwnedEnvMap bindings (active and variant) with no stale refs',
+    );
+    assert(
+      userMat.envMap === userAuthoredTex && userMat.envMapIntensity === 2.25,
+      'clearing environment texture never detaches user-authored envMap',
+    );
+    envView.dispose();
+    assert(
+      (envView as any).scene.environment === null && (envView as any).defaultEnvTarget === null,
+      'dispose() nulls scene.environment and env render targets',
+    );
+
+    // 3b. Negative / NaN / Infinity envMapIntensity sanitization in GLB round-trip
+    const edgeScene = new THREE.Scene();
+    const negMat = new THREE.MeshStandardMaterial({name: 'NegEnv', envMapIntensity: -0.5});
+    const nanMat = new THREE.MeshStandardMaterial({name: 'NanEnv', envMapIntensity: Number.NaN});
+    const infMat = new THREE.MeshStandardMaterial({name: 'InfEnv', envMapIntensity: Infinity});
+    edgeScene.add(
+      new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), negMat),
+      new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), nanMat),
+      new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), infMat),
+    );
+    const edgeGlb = parseGLB(edgeScene.toGLB());
+    const edgeMats = edgeGlb.gltf.materials ?? [];
+    assert(
+      edgeMats.find((m: any) => m.name === 'NegEnv')?.extras?.envMapIntensity === 0,
+      'negative envMapIntensity clamps to 0 in glTF extras',
+    );
+    assert(
+      edgeMats.find((m: any) => m.name === 'NanEnv')?.extras?.envMapIntensity === undefined &&
+        edgeMats.find((m: any) => m.name === 'InfEnv')?.extras?.envMapIntensity === undefined,
+      'NaN and Infinity envMapIntensity are ignored (omitted from glTF extras)',
+    );
+
+    // 4. Default auto-balanced IBL (scene.environmentIntensity unset, hasSceneLights = true, no explicit glass envMapIntensity)
+    const autoScene = makeEnvScene(undefined, false);
+    const pt = new THREE.PointLight(0xffffff, 2.0, 10);
+    pt.position.set(0, 2, 0);
+    autoScene.add(pt);
+    const autoGlb = parseGLB(autoScene.toGLB());
+
+    const autoView = new ThreeView(mockCanvas, mockCanvas, {autoStart: false} as any);
+    (autoView as any).defaultEnvTarget = {texture: fakeEnvTex1, dispose() {}};
+    (autoView as any).scene.environment = fakeEnvTex1;
+    await autoView.loadGLBData(autoGlb);
+
+    const aDry = matByMesh(autoView, 'Drywall');
+    const aSteel = matByMesh(autoView, 'Steel');
+    const aGlass = matByMesh(autoView, 'ClearcoatGlass');
+    const aFrosted = matByMesh(autoView, 'FrostedGlass');
+    assert(
+      aDry.envMap === null && !aDry.userData.__tlOwnedEnvMap,
+      'default auto-balance leaves matte drywall on scene.environmentIntensity',
+    );
+    assert(
+      aFrosted.envMap === null && !aFrosted.userData.__tlOwnedEnvMap,
+      'default auto-balance leaves frosted glass (roughness 0.45 > 0.15) untouched',
+    );
+    assert(
+      aSteel.envMap === fakeEnvTex1 && aSteel.userData.__tlOwnedEnvMap === true && aSteel.envMapIntensity > 0.8,
+      `default auto-balance boosts brushed steel (int=${aSteel.envMapIntensity})`,
+    );
+    assert(
+      aGlass.envMap === fakeEnvTex1 &&
+        aGlass.userData.__tlOwnedEnvMap === true &&
+        aGlass.envMapIntensity >= 1.0,
+      `default auto-balance gives clearcoat glass owned PMREM with envMapIntensity >= 1.0 (int=${aGlass.envMapIntensity})`,
+    );
+    autoView.setTimeOfDay('noon');
+    const autoNoonGlass = aGlass.envMapIntensity;
+    autoView.setTimeOfDay('night');
+    const autoNightGlass = aGlass.envMapIntensity;
+    assert(
+      autoNoonGlass >= 1.0 && autoNightGlass < 0.25,
+      `default auto-balanced clearcoat glass reflects daylight noon (${autoNoonGlass.toFixed(2)}) and clears at night (${autoNightGlass.toFixed(2)})`,
+    );
+    autoView.dispose();
+  }
+
   console.log(
     `\n🏆 three-view Test Results: ${passed} Passed, ${failed} Failed.`,
   );

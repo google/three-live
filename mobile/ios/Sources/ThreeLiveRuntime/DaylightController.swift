@@ -282,6 +282,80 @@ public final class DaylightController {
     return base + state.sunColor * boost
   }
 
+  /// Returns true for glossy transparent architectural glazing (`transparent`,
+  /// `clearcoat >= 0.5`, `roughness <= 0.15`), excluding matte/frosted glass.
+  /// Mirrors `isReflectiveClearcoatGlass` in `daylight.ts` and `DaylightController.kt`.
+  public static func isReflectiveClearcoatGlass(
+    transparent: Bool,
+    clearcoat: Float,
+    roughness: Float
+  ) -> Bool {
+    transparent && clearcoat.isFinite && clearcoat >= 0.5 && roughness.isFinite && roughness <= 0.15
+  }
+
+  /// Evaluates whether a PBR material should receive an independent per-material
+  /// PMREM `envMapIntensity` (decoupled from scene diffuse IBL), returning the
+  /// target intensity or `nil` to inherit scene ambient IBL.
+  /// Mirrors `evaluateMaterialEnvIntensity` in `daylight.ts` and `DaylightController.kt`.
+  public static func evaluateMaterialEnvIntensity(
+    transparent: Bool,
+    metallic: Float,
+    roughness: Float,
+    clearcoat: Float,
+    origEnvMapIntensity: Float = 1.0,
+    explicitEnvMapIntensity: Float? = nil,
+    dielecEnv: Float? = nil,
+    daylightAmbientIntensity: Float? = nil
+  ) -> Float? {
+    let dlScale: Float? = daylightAmbientIntensity.flatMap {
+      $0.isFinite ? Float(clamp01(Double($0))) : nil
+    }
+    if let explicit = explicitEnvMapIntensity, explicit.isFinite {
+      let base = max(0.0, explicit)
+      return dlScale.map { base * $0 } ?? base
+    }
+    let orig = origEnvMapIntensity.isFinite ? max(0.0, origEnvMapIntensity) : 1.0
+    let cc = clearcoat.isFinite ? Float(clamp01(Double(clearcoat))) : 0.0
+    let isGlass = isReflectiveClearcoatGlass(
+      transparent: transparent, clearcoat: cc, roughness: roughness)
+    if let dl = dlScale {
+      return isGlass ? orig * (1.0 + 0.35 * cc) * dl : nil
+    }
+    if let dEnv = dielecEnv, dEnv.isFinite {
+      let metal = metallic.isFinite ? Float(clamp01(Double(metallic))) : 0.0
+      if !transparent && metal > 0.1 {
+        let factor = dEnv + (1.05 - dEnv) * Float(pow(Double(metal), 0.65))
+        return orig * factor
+      }
+      if isGlass {
+        let factor = max(dEnv, 1.0 + 0.35 * cc)
+        return orig * factor
+      }
+    }
+    return nil
+  }
+
+  /// Maps a decoupled material `targetEnvIntensity` into calibrated RealityKit/Filament
+  /// `(clearcoat, specular)` factors in `[0, 1]`, dimming smoothly with daylight sky
+  /// luminance at dusk and night.
+  public static func evaluateGlassReflectionFactors(
+    clearcoat: Float,
+    targetEnvIntensity: Float,
+    sceneEnvIntensity: Float,
+    daylightAmbientIntensity: Float? = nil
+  ) -> (clearcoat: Float, specular: Float) {
+    let cc = clearcoat.isFinite ? Float(clamp01(Double(clearcoat))) : 0.0
+    let target = targetEnvIntensity.isFinite ? max(0.0, targetEnvIntensity) : 0.0
+    let sceneEnv = sceneEnvIntensity.isFinite ? max(0.20, sceneEnvIntensity) : 0.56
+    let dlScale = daylightAmbientIntensity.flatMap {
+      $0.isFinite ? Float(clamp01(Double($0))) : nil
+    } ?? 1.0
+    let effClearcoat = Float(clamp01(Double(cc * min(1.0, target))))
+    let ratio = min(2.0, target / sceneEnv)
+    let effSpecular = Float(clamp01(Double(0.5 * ratio * dlScale)))
+    return (clearcoat: effClearcoat, specular: effSpecular)
+  }
+
   private static func clamp01(_ x: Double) -> Double {
     max(0.0, min(1.0, x))
   }

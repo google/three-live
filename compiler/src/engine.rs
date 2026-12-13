@@ -1490,6 +1490,13 @@ impl ThreeEngine {
                                 .and_then(|v| v.as_boolean())
                                 .unwrap_or(false);
 
+                            let env_map_intensity = mat_obj
+                                .get(js_string!("env_map_intensity"), &mut self.context)
+                                .ok()
+                                .and_then(|v| v.as_number())
+                                .filter(|v| v.is_finite())
+                                .map(|v| (v as f32).max(0.0));
+
                             let raw_tsl = read_json_field(
                                 &mat_obj,
                                 "tsl_json",
@@ -1517,6 +1524,7 @@ impl ThreeEngine {
                                 ior,
                                 thickness,
                                 alpha_blend,
+                                env_map_intensity,
                                 tsl: raw_tsl,
                             });
                         }

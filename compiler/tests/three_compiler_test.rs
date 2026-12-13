@@ -9232,3 +9232,51 @@ fn test_architecture_bypass_trimless_clad_round_corner_cable_coves() {
         bad_diags
     );
 }
+
+#[test]
+fn test_material_env_map_intensity_glb_round_trip() {
+    let script = r#"
+        scene.environmentIntensity = 0.20;
+        const drywall = new THREE.MeshStandardMaterial({ name: 'Drywall', roughness: 0.94 });
+        const glass = new THREE.MeshPhysicalMaterial({
+            name: 'Cardinal_365_Glass',
+            transparent: true,
+            opacity: 0.32,
+            roughness: 0.03,
+            clearcoat: 1.0,
+            envMapIntensity: 1.45,
+        });
+        const noEnv = new THREE.MeshStandardMaterial({ name: 'NoEnv', envMapIntensity: 0 });
+        scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), drywall));
+        scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), glass));
+        scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), noEnv));
+    "#;
+    let glb = transcode_three_to_glb(script).expect("transcode_three_to_glb");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("valid glTF JSON");
+    let mats = gltf["materials"].as_array().expect("materials array");
+    let find_mat = |name: &str| mats.iter().find(|m| m["name"].as_str() == Some(name)).expect(name);
+    let glass_val = find_mat("Cardinal_365_Glass")["extras"]["envMapIntensity"]
+        .as_f64()
+        .expect("glass extras.envMapIntensity");
+    assert!((glass_val - 1.45).abs() < 1e-4, "expected 1.45, got {}", glass_val);
+    assert!(find_mat("Drywall")["extras"]["envMapIntensity"].is_null());
+    assert_eq!(find_mat("NoEnv")["extras"]["envMapIntensity"].as_f64(), Some(0.0));
+
+    let parsed = three_live_compiler::glb::read_glb(&glb).expect("read_glb");
+    let parsed_glass = parsed
+        .materials
+        .iter()
+        .find(|m| m.name == "Cardinal_365_Glass")
+        .expect("parsed glass material");
+    assert!(
+        (parsed_glass.env_map_intensity.expect("env_map_intensity") - 1.45).abs() < 1e-4,
+        "read_glb must preserve extras.envMapIntensity"
+    );
+    let parsed_drywall =
+        parsed.materials.iter().find(|m| m.name == "Drywall").expect("parsed drywall");
+    assert_eq!(parsed_drywall.env_map_intensity, None);
+    let parsed_no_env = parsed.materials.iter().find(|m| m.name == "NoEnv").expect("parsed noEnv");
+    assert_eq!(parsed_no_env.env_map_intensity, Some(0.0));
+}

@@ -23,7 +23,11 @@
  */
 
 // @ts-ignore Provided via `three-webgpu.ts` in `three-live-webgpu` builds.
-import {MeshStandardNodeMaterial, Vector4} from 'three';
+import {
+  MeshPhysicalNodeMaterial,
+  MeshStandardNodeMaterial,
+  Vector4,
+} from 'three';
 // @ts-ignore Provided via `three/tsl` alias in `three-live-webgpu` builds.
 import * as TSL from 'three/tsl';
 import type {HydratedWebGPUTslMaterial} from '../plugin';
@@ -554,7 +558,18 @@ export function hydrateTslGraphToWebGPUMaterial(
   const graph = rawGraph as ValidatedTslGraph | null;
   if (!graph || !Array.isArray(graph.nodes) || !graph.outputs) return null;
 
-  const mat = new MeshStandardNodeMaterial();
+  const isPhysical = Boolean(
+    sourceMat &&
+      (sourceMat.isMeshPhysicalMaterial ||
+        sourceMat.clearcoat > 0 ||
+        sourceMat.transmission > 0 ||
+        sourceMat.sheen > 0 ||
+        sourceMat.iridescence > 0),
+  );
+  // tslint:disable-next-line:no-any Physical/Standard node material
+  const mat: any = isPhysical
+    ? new MeshPhysicalNodeMaterial()
+    : new MeshStandardNodeMaterial();
   if (sourceMat && typeof sourceMat === 'object') {
     if (typeof sourceMat.name === 'string') mat.name = sourceMat.name;
     if (sourceMat.color) mat.color.copy(sourceMat.color);
@@ -575,8 +590,33 @@ export function hydrateTslGraphToWebGPUMaterial(
     if (sourceMat.metalnessMap) mat.metalnessMap = sourceMat.metalnessMap;
     if (sourceMat.emissiveMap) mat.emissiveMap = sourceMat.emissiveMap;
     if (sourceMat.aoMap) mat.aoMap = sourceMat.aoMap;
+    if (sourceMat.envMap) mat.envMap = sourceMat.envMap;
+    if (
+      typeof sourceMat.envMapIntensity === 'number' &&
+      Number.isFinite(sourceMat.envMapIntensity)
+    ) {
+      mat.envMapIntensity = sourceMat.envMapIntensity;
+    }
+    if (isPhysical) {
+      for (const k of [
+        'clearcoat',
+        'clearcoatRoughness',
+        'transmission',
+        'ior',
+        'thickness',
+        'sheen',
+        'sheenRoughness',
+        'iridescence',
+      ]) {
+        if (typeof sourceMat[k] === 'number') mat[k] = sourceMat[k];
+      }
+    }
     if (sourceMat.clippingPlanes) mat.clippingPlanes = sourceMat.clippingPlanes;
     mat.userData = {...(sourceMat.userData ?? {}), __tlTslPatched: true};
+    if (sourceMat.userData?.__tlOwnedEnvMap) {
+      sourceMat.envMap = null;
+      delete sourceMat.userData.__tlOwnedEnvMap;
+    }
   }
 
   // Allocate live uniform nodes per declared uniform slot.

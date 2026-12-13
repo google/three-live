@@ -4296,6 +4296,25 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/WalkthroughControllerTest.kt"
         }
       }
+    },
+    {
+      "id": "feature:glass-ibl-envmap-intensity",
+      "category": "runtime",
+      "name": "Per-material envMapIntensity & independent PMREM reflections for clearcoat glass",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/three_view_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+        }
+      }
     }
   ],
   "exceptions": {

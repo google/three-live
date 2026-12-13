@@ -1301,6 +1301,14 @@ function serializeScene(
     if (tslGraph) {
       matExtras.tsl = tslGraph;
     }
+    const rawEnvInt = (m as {envMapIntensity?: unknown}).envMapIntensity;
+    if (
+      typeof rawEnvInt === 'number' &&
+      Number.isFinite(rawEnvInt) &&
+      Math.abs(rawEnvInt - 1) > 1e-4
+    ) {
+      matExtras.envMapIntensity = Math.max(0, rawEnvInt);
+    }
     const matDef: Record<string, unknown> = {
       name: m.name || '',
       pbrMetallicRoughness: pbr,
