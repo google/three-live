@@ -144,9 +144,9 @@ class ThreeLiveRendererTest {
 
     // Default max distance leaves room to zoom out past the default framing at narrow FOVs.
     val narrow = OrbitCameraState()
-    narrow.applyOptions(ThreeLiveCameraOptions(fieldOfView = "10deg"))
+    narrow.applyOptions(ThreeLiveCameraOptions(fieldOfView = "12deg")) // model-viewer min FOV
     narrow.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
-    val narrowDefault = 1.05 / Math.sin(Math.toRadians(5.0))
+    val narrowDefault = 1.05 / Math.sin(Math.toRadians(6.0)) // ≈ 10.05r, past the old 8r cap
     assertEquals(narrowDefault, narrow.distance, 1e-9)
     narrow.pinch(1e-6, 0)
     repeat(600) { narrow.step(1.0 / 60, 0) }

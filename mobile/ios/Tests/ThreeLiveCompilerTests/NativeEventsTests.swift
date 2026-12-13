@@ -188,9 +188,9 @@ final class NativeEventsTests: XCTestCase {
 
     // Default max distance leaves room to zoom out past the default framing at narrow FOVs.
     var narrow = XROrbitCameraState()
-    narrow.apply(XRCameraOptions(fieldOfView: "10deg"))
+    narrow.apply(XRCameraOptions(fieldOfView: "12deg"))  // model-viewer min FOV
     narrow.setBounds(center: .zero, radius: 1)
-    let narrowDefault = 1.05 / sin(5 * Double.pi / 180)
+    let narrowDefault = 1.05 / sin(6 * Double.pi / 180)  // ≈ 10.05r, past the old 8r cap
     XCTAssertEqual(narrow.distance, narrowDefault, accuracy: 1e-9)
     narrow.pinch(scale: 1e-6, now: 0)
     for _ in 0..<600 { _ = narrow.step(dt: 1.0 / 60, now: 0) }
