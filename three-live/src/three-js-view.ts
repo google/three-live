@@ -525,6 +525,7 @@ export class ThreeJsView implements WebSceneRenderer {
   } | null = null;
   private customTarget: [number, number, number] | null = null;
   private fovDeg = DEFAULT_FOV_DEG;
+  private idealAspect = 1;
   private cameraFitFill: number | null = null;
   private cameraProjection: 'perspective' | 'orthographic' = 'perspective';
   private orthoCamera: THREE.OrthographicCamera | null = null;
@@ -1110,6 +1111,34 @@ export class ThreeJsView implements WebSceneRenderer {
       this.container,
     );
 
+    // Strip optional KHR_texture_basisu when no KTX2Loader is configured and
+    // textures have standard fallback sources, matching glTF 2.0 spec behavior.
+    if (
+      this.gltf &&
+      !(this.loader as unknown as {ktx2Loader?: unknown}).ktx2Loader &&
+      Array.isArray(this.gltf.extensionsUsed) &&
+      this.gltf.extensionsUsed.includes('KHR_texture_basisu') &&
+      !(
+        Array.isArray(this.gltf.extensionsRequired) &&
+        this.gltf.extensionsRequired.includes('KHR_texture_basisu')
+      ) &&
+      Array.isArray(this.gltf.textures) &&
+      this.gltf.textures.every(
+        (t: {source?: number; extensions?: Record<string, unknown>}) =>
+          !t?.extensions?.KHR_texture_basisu || t.source !== undefined,
+      )
+    ) {
+      this.gltf.extensionsUsed = this.gltf.extensionsUsed.filter(
+        (e: string) => e !== 'KHR_texture_basisu',
+      );
+      for (const t of this.gltf.textures) {
+        if (t?.extensions?.KHR_texture_basisu) {
+          delete t.extensions.KHR_texture_basisu;
+        }
+      }
+      buf = null;
+    }
+
     const p = new Promise<void>((resolve, reject) => {
       (buf
         ? new Promise<GLTF>((res, rej) => this.loader.parse(buf, '', res, rej))
@@ -1360,7 +1389,33 @@ export class ThreeJsView implements WebSceneRenderer {
                 ? this.renderSphere!.radius
                 : computeTightSphereRadius(center, useFilteredBounds, effectiveBox),
             };
+            // Compute idealAspect matching <model-viewer> ModelScene.updateFraming()
+            // so wide horizontal models widen vertical FOV instead of clipping.
+            const framedHalfRad = (DEFAULT_FOV_DEG * Math.PI) / 360;
+            const idealDist =
+              this.bounds.radius / Math.max(0.1, Math.sin(framedHalfRad));
+            let maxHorizTan = 0;
+            for (const m of this.meshObjects) {
+              if (useFilteredBounds && isBoundsIgnored(m)) continue;
+              visitMeshWorldVertices(
+                m,
+                (v) => {
+                  const dx = v.x - center.x;
+                  const dy = v.y - center.y;
+                  const dz = v.z - center.z;
+                  const denom = idealDist - Math.abs(dy);
+                  if (denom > 1e-4) {
+                    const t = Math.hypot(dx, dz) / denom;
+                    if (t > maxHorizTan) maxHorizTan = t;
+                  }
+                },
+                scratchVert,
+              );
+            }
+            this.idealAspect =
+              maxHorizTan > 0 ? maxHorizTan / Math.tan(framedHalfRad) : 1;
           } else {
+            this.idealAspect = 1;
             this.bounds = {
               min: [-0.5, -0.5, -0.5],
               max: [0.5, 0.5, 0.5],
@@ -2847,6 +2902,18 @@ export class ThreeJsView implements WebSceneRenderer {
     return Math.max(legacy, Math.min(gap * 0.35, sphere.radius));
   }
 
+  private computeEffectiveFovDeg(): number {
+    const ideal =
+      typeof this.idealAspect === 'number' && Number.isFinite(this.idealAspect)
+        ? this.idealAspect
+        : 1;
+    const aspect = Math.max(0.01, this.camera?.aspect || 1);
+    const scale = Math.max(1, ideal / aspect);
+    if (scale <= 1) return this.fovDeg;
+    const vertical = Math.tan((this.fovDeg * Math.PI) / 360) * scale;
+    return Math.min(120, (2 * Math.atan(vertical) * 180) / Math.PI);
+  }
+
   private updateCameraTransform(): void {
     const c = this.followTarget ?? this.customTarget ?? this.bounds.center;
     const sinPhi = this.currDistance * Math.sin(this.currPhi);
@@ -2856,6 +2923,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
     this.camera.position.set(eyeX, eyeY, eyeZ);
     this.camera.lookAt(c[0], c[1], c[2]);
+    this.camera.fov = this.computeEffectiveFovDeg();
     this.camera.near = this.computeNearPlane(eyeX, eyeY, eyeZ);
     this.camera.far =
       this.backdropMeshes.length > 0
