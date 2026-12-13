@@ -985,19 +985,19 @@ assert(
   assert(pr2Glb.byteLength > 2000, `PR 2 interactive rigs compile to GLB (${pr2Glb.byteLength} bytes)`);
 }
 
-// 9. PR 3: Complete kitchen & bath sinks + all 14 faucet styles
+// 9. PR 3: Complete kitchen & bath sinks + clean orthogonal faucet styles
 {
-  // Kitchen sink styles: farmhouse (flat/curved/fluted), workstation, drainboard, integrated, 60/40 low-divide double bowl
+  // 6 orthogonal sink mounts + drainboard, workstation, consoleLegs, and 60/40 low-divide double bowl
   const sinkCases: Array<[string, Record<string, unknown>]> = [
-    ['kitchen farmhouse fluted single bowl', {category: 'kitchen', style: 'farmhouse', apronStyle: 'fluted', width: 0.84, bowls: 1}],
-    ['kitchen farmhouse curved 60/40 low-divide double bowl', {category: 'kitchen', style: 'apron-front', apronStyle: 'curved', width: 0.91, bowls: 2, bowlSplit: 0.6, dividerHeight: 'low'}],
-    ['kitchen workstation with cutting board & drying rack', {category: 'kitchen', style: 'workstation', width: 0.84, cuttingBoard: true, dryingRack: true, drainPosition: 'rear-right'}],
-    ['kitchen drainboard top-mount with faucet deck', {category: 'kitchen', style: 'drainboard', drainboardSide: 'right', faucetDeck: true, faucetHoles: 3, width: 1.0}],
-    ['kitchen integrated monolithic stone sink', {category: 'kitchen', style: 'integrated', shape: 'rect', width: 0.76}],
+    ['kitchen apron-front fluted single bowl', {category: 'kitchen', style: 'apron-front', apronStyle: 'fluted', width: 0.84, bowls: 1}],
+    ['kitchen apron-front curved 60/40 low-divide double bowl', {category: 'kitchen', style: 'apron-front', apronStyle: 'curved', width: 0.91, bowls: 2, bowlSplit: 0.6, dividerHeight: 'low'}],
+    ['kitchen undermount workstation with cutting board & drying rack', {category: 'kitchen', style: 'undermount', workstation: true, width: 0.84, cuttingBoard: true, dryingRack: true, drainPosition: 'rear-right'}],
+    ['kitchen drop-in with drainboard & faucet deck', {category: 'kitchen', style: 'drop-in', drainboard: 'right', faucetDeck: true, faucetHoles: 3, width: 1.0}],
+    ['kitchen apron-front workstation combo', {category: 'kitchen', style: 'apron-front', workstation: true, cuttingBoard: true, width: 0.84}],
     ['bathroom pedestal oval sink', {category: 'bathroom', style: 'pedestal', shape: 'oval', overflow: true}],
     ['bathroom wall-hung rect sink with exposed trap', {category: 'bathroom', style: 'wall-hung', shape: 'rect', exposedTrap: true, overflow: true}],
-    ['bathroom console sink with metal leg stand', {category: 'bathroom', style: 'console', shape: 'rect', exposedTrap: true}],
-    ['bathroom semi-recessed d-shape sink', {category: 'bathroom', style: 'semi-recessed', shape: 'd-shape'}],
+    ['bathroom wall-hung console legs sink', {category: 'bathroom', style: 'wall-hung', consoleLegs: true, shape: 'rect', exposedTrap: true}],
+    ['bathroom undermount d-shape sink', {category: 'bathroom', style: 'undermount', shape: 'd-shape'}],
     ['bathroom linear trough sink', {category: 'bathroom', style: 'wall-hung', shape: 'trough', width: 1.2}],
     ['bathroom round vessel sink', {category: 'bathroom', style: 'vessel', shape: 'round', width: 0.42}],
   ];
@@ -1010,22 +1010,19 @@ assert(
     );
   }
 
-  // All 14 faucet styles × spout profiles & handle styles
+  // All 6 faucet styles × categories, sprayHead, spout profiles & handle styles (incl. 1-handle handleStyle)
   const faucetCases: Array<[string, Record<string, unknown>]> = [
-    ['pull-down kitchen + soap dispenser + air gap', {style: 'pull-down', soapDispenser: true, airGap: true}],
-    ['pull-out kitchen', {style: 'pull-out', sideSprayer: true}],
-    ['commercial-spring kitchen', {style: 'commercial-spring'}],
-    ['bridge kitchen cross handles', {style: 'bridge', handleStyle: 'cross'}],
-    ['pot-filler articulating wall arm', {style: 'pot-filler', foldAngle: 0.35}],
-    ['bar-prep kitchen', {style: 'bar-prep'}],
-    ['low-arc flat-waterfall bath', {style: 'low-arc', spoutProfile: 'flat-waterfall', handleStyle: 'pin-lever'}],
-    ['centerset 4in bath', {style: 'centerset', handleStyle: 'knob'}],
-    ['widespread 8in square spout bath', {style: 'widespread', spoutProfile: 'square', handleStyle: 'knurled-cylinder'}],
-    ['vessel-tall modern bath', {style: 'vessel-tall', spoutProfile: 'square'}],
-    ['wall-mount rosettes 2-handle bath', {style: 'wall-mount', handles: 2, escutcheon: 'rosettes', handleStyle: 'cross'}],
-    ['wall-mount single-handle waterfall bath', {style: 'wall-mount', handles: 1, spoutProfile: 'flat-waterfall', handleStyle: 'pin-lever'}],
-    ['floor-tub-filler freestanding + hand shower', {style: 'floor-tub-filler', handShower: true}],
-    ['deck-tub-filler Roman + hand shower', {style: 'deck-tub-filler', handShower: true, handleStyle: 'cross'}],
+    ['gooseneck pull-down kitchen + soap dispenser + air gap', {category: 'kitchen', style: 'gooseneck', sprayHead: 'pull-down', soapDispenser: true, airGap: true}],
+    ['gooseneck compact bar-prep kitchen + side sprayer', {category: 'kitchen', style: 'gooseneck', height: 0.28, reach: 0.14, sideSprayer: true}],
+    ['commercial-spring kitchen', {category: 'kitchen', style: 'commercial-spring'}],
+    ['low-arc flat-waterfall bath (1-handle pin-lever)', {category: 'bathroom', style: 'low-arc', spoutProfile: 'flat-waterfall', handleStyle: 'pin-lever'}],
+    ['low-arc 4in centerset bath (single-plate + knob)', {category: 'bathroom', style: 'low-arc', handles: 2, spread: 0.102, escutcheon: 'single-plate', handleStyle: 'knob'}],
+    ['low-arc 8in widespread square spout bath', {category: 'bathroom', style: 'low-arc', handles: 2, spread: 0.203, spoutProfile: 'square', handleStyle: 'knob'}],
+    ['vessel-tall modern bath (1-handle cross)', {category: 'bathroom', style: 'vessel-tall', spoutProfile: 'square', handleStyle: 'cross'}],
+    ['wall-mount rosettes 2-handle bath', {category: 'bathroom', style: 'wall-mount', handles: 2, escutcheon: 'rosettes', handleStyle: 'cross'}],
+    ['wall-mount single-handle waterfall bath', {category: 'bathroom', style: 'wall-mount', handles: 1, spoutProfile: 'flat-waterfall', handleStyle: 'pin-lever'}],
+    ['floor-tub-filler freestanding + hand shower', {category: 'tub', style: 'floor-tub-filler', handShower: true}],
+    ['deck Roman tub gooseneck + hand shower', {category: 'tub', style: 'gooseneck', handles: 2, handShower: true, handleStyle: 'cross'}],
   ];
   for (const [label, opts] of faucetCases) {
     auditGeometry(new Interior.FaucetGeometry(opts), `FaucetGeometry (${label})`);
@@ -1100,7 +1097,7 @@ assert(
         doorStyle: 'slim-shaker',
         basinStyle: 'undermount',
         basinShape: 'rect',
-        faucet: {style: 'widespread', spoutProfile: 'square'},
+        faucet: {category: 'bathroom', style: 'low-arc', handles: 2, spoutProfile: 'square'},
         mirror: {shape: 'round', frame: 'wood'},
       },
     ],
