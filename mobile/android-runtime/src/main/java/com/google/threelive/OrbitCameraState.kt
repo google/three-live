@@ -53,6 +53,17 @@ data class ThreeLiveCameraOptions(
   val maxFieldOfView: String? = null,
   /** `zoom-sensitivity` multiplier for pinch and [OrbitCameraState.zoom] (`null` keeps the current value, 1). */
   val zoomSensitivity: Double? = null,
+  /**
+   * `orientation` (`"roll pitch yaw"`, radians unless `deg`) and `scale` (`"x y z"`), applied to
+   * the model like `<model-viewer>` (scale, then a YXZ Euler rotation). `null` keeps identity.
+   */
+  val orientation: String? = null,
+  val scale: String? = null,
+  /** `pan-sensitivity` (`null` keeps the current value, 1) and `disable-pan`. */
+  val panSensitivity: Double? = null,
+  val disablePan: Boolean = false,
+  /** `skybox-height` (`"1.5m"`; `null` / `0` = no grounded skybox), see [GroundedSkybox]. */
+  val skyboxHeight: String? = null,
 )
 
 /** The `camera-change` detail: the same fields and rounding as the web viewer. */
@@ -149,6 +160,28 @@ class OrbitCameraState {
   var turntableRad: Double = 0.0
     private set
 
+  /** `orientation` as (roll, pitch, yaw) radians and `scale` per axis. */
+  var modelOrientation: DoubleArray = doubleArrayOf(0.0, 0.0, 0.0)
+    private set
+
+  var modelScale: DoubleArray = doubleArrayOf(1.0, 1.0, 1.0)
+    private set
+
+  /** `pan-sensitivity` (default 1) and `disable-pan`. */
+  var panSensitivity: Double = 1.0
+    private set
+
+  var disablePan: Boolean = false
+    private set
+
+  /** `skybox-height` in meters (0 = no grounded skybox). */
+  var skyboxHeight: Double = 0.0
+    private set
+
+  /** Untransformed bounds from [setBounds]; [boundsCenter] / [boundsRadius] include the transform. */
+  private var rawBoundsCenter = doubleArrayOf(0.0, 0.0, 0.0)
+  private var rawBoundsRadius = 1.0
+
   private var targetTheta = DEFAULT_THETA
   private var targetPhi = DEFAULT_PHI
   private var targetDistance = DEFAULT_DISTANCE
@@ -193,6 +226,13 @@ class OrbitCameraState {
     autoRotateSpeed = parseRotationPerSecond(options.rotationPerSecond)
     parseFieldOfView(options.fieldOfView)?.let { requestedFieldOfViewDeg = it }
     options.zoomSensitivity?.takeIf { it.isFinite() && it >= 0.0 }?.let { zoomSensitivity = it }
+    options.panSensitivity?.takeIf { it.isFinite() && it >= 0.0 }?.let { panSensitivity = it }
+    disablePan = options.disablePan
+    skyboxHeight = options.skyboxHeight?.trim()?.let { parseMeters(it) }?.coerceAtLeast(0.0) ?: 0.0
+    modelOrientation = parseOrientation(options.orientation)
+    modelScale = parseScale(options.scale)
+    // Like `<model-viewer>`, a new transform updates the bounds but does not re-frame.
+    updateTransformedBounds()
     // Limits persist across partial option updates; only set values change them.
     parseFieldOfView(options.minFieldOfView)?.let { minimumFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
     parseFieldOfView(options.maxFieldOfView)?.let { maximumFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
@@ -260,9 +300,10 @@ class OrbitCameraState {
   @JvmOverloads
   fun setBounds(center: DoubleArray, radius: Double, idealAspect: Double = 1.0) {
     if (center.size >= 3 && center.all { it.isFinite() }) {
-      boundsCenter = doubleArrayOf(center[0], center[1], center[2])
+      rawBoundsCenter = doubleArrayOf(center[0], center[1], center[2])
     }
-    boundsRadius = if (radius.isFinite() && radius > 1e-6) radius else 1.0
+    rawBoundsRadius = if (radius.isFinite() && radius > 1e-6) radius else 1.0
+    updateTransformedBounds()
     this.idealAspect = if (idealAspect.isFinite() && idealAspect > 0.0) idealAspect else 1.0
     turntableRad = 0.0
     targetTheta = clampTheta(initialTheta ?: targetTheta)
@@ -340,6 +381,72 @@ class OrbitCameraState {
   /** Marks user interaction (e.g. a tap) so auto-rotate pauses for its delay. */
   fun touch(nowMs: Long) {
     lastInteractionMs = nowMs
+  }
+
+  /**
+   * `<model-viewer>` pan (two-finger drag): moves the target by a screen drag of [dxPx], [dyPx] in a
+   * view [viewHeightPx] tall, clamped to the bounding sphere. No-op with [disablePan] or without
+   * camera controls.
+   */
+  fun pan(dxPx: Double, dyPx: Double, viewHeightPx: Double, nowMs: Long) {
+    if (!interactive || disablePan || followTarget != null || !dxPx.isFinite() || !dyPx.isFinite()) {
+      return
+    }
+    lastInteractionMs = nowMs
+    val h = if (viewHeightPx.isFinite() && viewHeightPx > 0) viewHeightPx else 150.0
+    val k = distance * fieldOfViewDeg * PAN_SENSITIVITY * panSensitivity / h
+    // `phi` is elevation here; `<model-viewer>` uses the polar angle (π/2 − phi).
+    val cp = sin(phi)
+    val sp = cos(phi)
+    val st = sin(theta)
+    val ct = cos(theta)
+    val t = customTarget ?: boundsCenter
+    val c = boundsCenter
+    var vx = t[0] + (-ct * dxPx - cp * st * dyPx) * k - c[0]
+    var vy = t[1] + sp * dyPx * k - c[1]
+    var vz = t[2] + (st * dxPx - cp * ct * dyPx) * k - c[2]
+    val len = Math.sqrt(vx * vx + vy * vy + vz * vz)
+    if (len > boundsRadius) {
+      val f = boundsRadius / len
+      vx *= f
+      vy *= f
+      vz *= f
+    }
+    customTarget = doubleArrayOf(c[0] + vx, c[1] + vy, c[2] + vz)
+  }
+
+  private val scratchTurntable = FloatArray(16)
+  private val scratchTransform = FloatArray(16)
+
+  /** Column-major `orientation` / `scale` model matrix (scale, then YXZ Euler rotation). */
+  fun modelTransformMatrix(out: FloatArray = FloatArray(16)): FloatArray =
+    modelTransformMatrix(modelOrientation, modelScale, out)
+
+  /** Model root matrix: the turntable applied after `orientation` / `scale`. */
+  fun modelRootMatrix(out: FloatArray = FloatArray(16)): FloatArray {
+    val t = turntableMatrix(scratchTurntable)
+    val m = modelTransformMatrix(scratchTransform)
+    for (col in 0 until 4) {
+      for (row in 0 until 4) {
+        var sum = 0f
+        for (k in 0 until 4) sum += t[k * 4 + row] * m[col * 4 + k]
+        out[col * 4 + row] = sum
+      }
+    }
+    return out
+  }
+
+  private fun updateTransformedBounds() {
+    val m = modelTransformMatrix(scratchTransform)
+    val r = rawBoundsCenter
+    boundsCenter =
+      doubleArrayOf(
+        (m[0] * r[0] + m[4] * r[1] + m[8] * r[2]).toDouble(),
+        (m[1] * r[0] + m[5] * r[1] + m[9] * r[2]).toDouble(),
+        (m[2] * r[0] + m[6] * r[1] + m[10] * r[2]).toDouble(),
+      )
+    val s = maxOf(abs(modelScale[0]), abs(modelScale[1]), abs(modelScale[2]))
+    boundsRadius = max(1e-6, rawBoundsRadius * (if (s > 0) s else 1.0))
   }
 
   /**
@@ -649,25 +756,37 @@ class OrbitCameraState {
     private const val PHI_LIMIT = PI * 0.48
     private const val DRAG_RAD_PER_PX = 0.008
     private const val EASE_PER_FRAME = 0.12
+    /** `<model-viewer>` SmoothControls `PAN_SENSITIVITY`. */
+    private const val PAN_SENSITIVITY = 0.018
     private val WHITESPACE = Regex("\\s+")
 
     /** Parses `"30deg"`, `"0.5rad"` or a bare number (degrees); `auto` / invalid → `null`. */
     @JvmStatic
     fun parseAngleDeg(s: String): Double? {
-      if (s == "auto") return null
+      val t = s.lowercase()
+      if (t == "auto") return null
       val v =
-        if (s.endsWith("rad")) {
-          s.removeSuffix("rad").toDoubleOrNull()?.let { Math.toDegrees(it) }
+        if (t.endsWith("rad")) {
+          t.removeSuffix("rad").toDoubleOrNull()?.let { Math.toDegrees(it) }
         } else {
-          s.removeSuffix("deg").toDoubleOrNull()
+          t.removeSuffix("deg").toDoubleOrNull()
         }
       return v?.takeIf { it.isFinite() }
     }
 
-    /** Parses `"2.5m"` or a bare number; invalid → `null`. */
+    /** Parses `"2.5m"`, `"150cm"`, `"1500mm"` or a bare number; invalid → `null`. */
     @JvmStatic
-    fun parseMeters(s: String): Double? =
-      s.removeSuffix("m").toDoubleOrNull()?.takeIf { it.isFinite() }
+    fun parseMeters(s: String): Double? {
+      val t = s.trim().lowercase()
+      val v =
+        when {
+          t.endsWith("cm") -> t.removeSuffix("cm").toDoubleOrNull()?.div(100.0)
+          t.endsWith("mm") -> t.removeSuffix("mm").toDoubleOrNull()?.div(1000.0)
+          t.endsWith("m") -> t.removeSuffix("m").toDoubleOrNull()
+          else -> t.toDoubleOrNull()
+        }
+      return v?.takeIf { it.isFinite() }
+    }
 
     /** Parses a `min/max-camera-orbit` string into (θ°, φ°, meters), each nullable. */
     @JvmStatic
@@ -676,7 +795,7 @@ class OrbitCameraState {
       val parts = s?.trim()?.split(WHITESPACE)?.filter { it.isNotEmpty() } ?: return out
       parts.getOrNull(0)?.let { out[0] = parseAngleDeg(it) }
       parts.getOrNull(1)?.let { out[1] = parseAngleDeg(it) }
-      parts.getOrNull(2)?.let { if (it != "auto") out[2] = parseMeters(it) }
+      parts.getOrNull(2)?.let { if (it.lowercase() != "auto") out[2] = parseMeters(it) }
       return out
     }
 
@@ -687,6 +806,66 @@ class OrbitCameraState {
       if (parts.size < 3) return null
       val v = parts.take(3).map { parseMeters(it) ?: return null }
       return doubleArrayOf(v[0], v[1], v[2])
+    }
+
+    /**
+     * Parses `orientation` (`"roll pitch yaw"`): radians unless suffixed `deg` (the
+     * `<model-viewer>` grammar), as (roll, pitch, yaw) radians.
+     */
+    @JvmStatic
+    fun parseOrientation(s: String?): DoubleArray {
+      val p = s?.trim()?.split(WHITESPACE)?.filter { it.isNotEmpty() } ?: emptyList()
+      return DoubleArray(3) { i ->
+        val t = p.getOrNull(i)?.lowercase() ?: return@DoubleArray 0.0
+        val v =
+          if (t.endsWith("deg")) {
+            t.removeSuffix("deg").toDoubleOrNull()?.let { Math.toRadians(it) }
+          } else {
+            t.removeSuffix("rad").toDoubleOrNull()
+          }
+        v?.takeIf { it.isFinite() } ?: 0.0
+      }
+    }
+
+    /** Parses `scale` (`"x y z"`); missing or invalid components are 1. */
+    @JvmStatic
+    fun parseScale(s: String?): DoubleArray {
+      val p = s?.trim()?.split(WHITESPACE)?.filter { it.isNotEmpty() } ?: emptyList()
+      return DoubleArray(3) { i -> p.getOrNull(i)?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 1.0 }
+    }
+
+    /**
+     * Column-major model matrix for `orientation` (roll, pitch, yaw) and `scale`, matching three.js
+     * `Euler(pitch, yaw, roll, 'YXZ')` applied after the scale.
+     */
+    @JvmStatic
+    fun modelTransformMatrix(
+      orientation: DoubleArray,
+      scale: DoubleArray,
+      out: FloatArray = FloatArray(16),
+    ): FloatArray {
+      val a = cos(orientation[1])
+      val b = sin(orientation[1])
+      val c = cos(orientation[2])
+      val d = sin(orientation[2])
+      val e = cos(orientation[0])
+      val f = sin(orientation[0])
+      val ce = c * e
+      val cf = c * f
+      val de = d * e
+      val df = d * f
+      out.fill(0f)
+      out[0] = ((ce + df * b) * scale[0]).toFloat()
+      out[1] = (a * f * scale[0]).toFloat()
+      out[2] = ((cf * b - de) * scale[0]).toFloat()
+      out[4] = ((de * b - cf) * scale[1]).toFloat()
+      out[5] = (a * e * scale[1]).toFloat()
+      out[6] = ((df + ce * b) * scale[1]).toFloat()
+      out[8] = (a * d * scale[2]).toFloat()
+      out[9] = (-b * scale[2]).toFloat()
+      out[10] = (a * c * scale[2]).toFloat()
+      out[15] = 1f
+      return out
     }
 
     /** Parses `field-of-view` (`"45deg"`, `"0.8rad"`, `"45"`). */

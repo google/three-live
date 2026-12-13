@@ -44,6 +44,11 @@ class ThreeLiveRendererTest {
     assertNull(OrbitCameraState.parseAngleDeg("auto"))
     assertNull(OrbitCameraState.parseAngleDeg("abc"))
     assertEquals(2.5, OrbitCameraState.parseMeters("2.5m")!!, 1e-9)
+    assertEquals(1.5, OrbitCameraState.parseMeters("150cm")!!, 1e-12)
+    assertEquals(1.5, OrbitCameraState.parseMeters("1500mm")!!, 1e-12)
+    assertEquals(1.5, OrbitCameraState.parseMeters("150CM")!!, 1e-12)
+    assertEquals(90.0, OrbitCameraState.parseAngleDeg("90DEG")!!, 1e-12)
+    assertEquals(Math.PI / 2, OrbitCameraState.parseOrientation("0 0 90DEG")[2], 1e-12)
     assertArrayEquals(
       doubleArrayOf(1.0, 2.0, 3.0),
       OrbitCameraState.parseCameraTarget("1m 2m 3")!!,
@@ -383,6 +388,79 @@ class ThreeLiveRendererTest {
     cam.pinch(1.25, 0)
     repeat(600) { cam.step(1.0 / 60, 0) }
     assertEquals(4.0 * 0.81 / (1.25 * 1.25), cam.distance, 1e-6)
+  }
+
+  @Test
+  fun modelOrientationAndScaleTransformRootAndBounds() {
+    assertEquals(Math.PI / 2, OrbitCameraState.parseOrientation("0 0 90deg")[2], 1e-12)
+    assertEquals(0.5, OrbitCameraState.parseOrientation("0.5 bogus")[0], 1e-12)
+    assertArrayEquals(doubleArrayOf(1.0, 2.0, 1.0), OrbitCameraState.parseScale("1 2"), 1e-12)
+    val cam = OrbitCameraState()
+    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 4m"))
+    cam.setBounds(doubleArrayOf(1.0, 0.0, 0.0), 1.0)
+    cam.applyOptions(
+      ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 4m", orientation = "0deg 0deg 90deg", scale = "1 2 1")
+    )
+    val m = cam.modelTransformMatrix()
+    assertEquals(-1f, m[2], 1e-6f)
+    assertEquals(2f, m[5], 1e-6f)
+    assertEquals(1f, m[8], 1e-6f)
+    assertEquals(2.0, cam.boundsRadius, 1e-6)
+    assertEquals(-1.0, cam.boundsCenter[2], 1e-6)
+    assertEquals(0.0, cam.boundsCenter[0], 1e-6)
+    assertEquals(4.0, cam.distance, 1e-9)
+    // No turntable: the root matrix is the model transform.
+    assertEquals(2f, cam.modelRootMatrix()[5], 1e-6f)
+    // Auto-rotate composes turntable about `turntablePivot` (transformed `boundsCenter` = (0,0,-1))
+    // after `orientation` / `scale`, so the model's raw center (1,0,0) stays at (0,0,-1) under spin.
+    cam.applyOptions(
+      ThreeLiveCameraOptions(
+        cameraOrbit = "0deg 90deg 4m",
+        orientation = "0deg 0deg 90deg",
+        scale = "1 2 1",
+        autoRotate = true,
+        autoRotateDelayMs = 0,
+        rotationPerSecond = "90deg",
+      )
+    )
+    repeat(4) { cam.step(0.25, 10_000) }
+    val root = cam.modelRootMatrix()
+    assertEquals(0f, root[0] * 1f + root[12], 1e-5f)
+    assertEquals(-1f, root[2] * 1f + root[14], 1e-5f)
+  }
+
+  @Test
+  fun panMovesTargetLikeModelViewer() {
+    val cam = OrbitCameraState()
+    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 6m"))
+    cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 10.0)
+    cam.pan(10.0, 0.0, 100.0, 0)
+    assertEquals(-6 * OrbitCameraState.DEFAULT_FOV_DEG * 0.018 / 100 * 10, cam.target()[0], 1e-9)
+    cam.pan(0.0, 10.0, 100.0, 0)
+    assertEquals(6 * OrbitCameraState.DEFAULT_FOV_DEG * 0.018 / 100 * 10, cam.target()[1], 1e-9)
+    assertEquals(0.0, cam.target()[2], 1e-9)
+    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 6m", panSensitivity = 1000.0))
+    cam.pan(100.0, 0.0, 100.0, 0)
+    val t = cam.target()
+    assertEquals(10.0, Math.sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]), 1e-6)
+    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 6m", disablePan = true))
+    cam.pan(100.0, 0.0, 100.0, 0)
+    assertArrayEquals(doubleArrayOf(0.0, 0.0, 0.0), cam.target(), 1e-9)
+  }
+
+  @Test
+  fun groundedSkyboxGeometry() {
+    assertNull(GroundedSkybox.make(0.0, 10.0))
+    val cam = OrbitCameraState()
+    cam.applyOptions(ThreeLiveCameraOptions(skyboxHeight = "1.5m"))
+    assertEquals(1.5, cam.skyboxHeight, 1e-12)
+    val g = GroundedSkybox.make(1.0, 10.0, 4)!!
+    assertEquals(9 * 5 * 3, g.positions.size)
+    assertEquals(9 * 5 * 2, g.uvs.size)
+    assertEquals(8 * 4 * 6 - 2 * 8 * 3, g.indices.size)
+    val ys = (1 until g.positions.size step 3).map { g.positions[it] }
+    assertEquals(-1f, ys.minOrNull()!!, 1e-5f)
+    assertEquals(10f, ys.maxOrNull()!!, 1e-5f)
   }
 
   @Test

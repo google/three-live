@@ -39,6 +39,11 @@ final class NativeEventsTests: XCTestCase {
     XCTAssertEqual(XROrbitCameraState.parseAngleDeg("\(Double.pi)rad")!, 180, accuracy: 1e-9)
     XCTAssertNil(XROrbitCameraState.parseAngleDeg("auto"))
     XCTAssertEqual(XROrbitCameraState.parseMeters("2.5m"), 2.5)
+    XCTAssertEqual(XROrbitCameraState.parseMeters("150cm")!, 1.5, accuracy: 1e-12)
+    XCTAssertEqual(XROrbitCameraState.parseMeters("1500mm")!, 1.5, accuracy: 1e-12)
+    XCTAssertEqual(XROrbitCameraState.parseMeters("150CM")!, 1.5, accuracy: 1e-12)
+    XCTAssertEqual(XROrbitCameraState.parseAngleDeg("90DEG")!, 90, accuracy: 1e-12)
+    XCTAssertEqual(XROrbitCameraState.parseOrientation("0 0 90DEG").z, .pi / 2, accuracy: 1e-12)
     XCTAssertEqual(XROrbitCameraState.parseCameraTarget("1m 2m 3"), SIMD3<Double>(1, 2, 3))
     XCTAssertNil(XROrbitCameraState.parseCameraTarget("1 2"))
     // `auto` / unset = <model-viewer>'s DEFAULT_ROTATION_SPEED (π/32 rad/s).
@@ -323,6 +328,78 @@ final class NativeEventsTests: XCTestCase {
     cam.pinch(scale: 1.25, now: 0)
     for _ in 0..<600 { _ = cam.step(dt: 1.0 / 60, now: 0) }
     XCTAssertEqual(cam.distance, 4 * 0.81 / (1.25 * 1.25), accuracy: 1e-6)
+  }
+
+  /// `orientation` / `scale` (scale, then YXZ Euler) transform the model root and its bounds
+  /// like `<model-viewer>`, without re-framing.
+  func testModelOrientationAndScale() {
+    XCTAssertEqual(XROrbitCameraState.parseOrientation("0 0 90deg").z, .pi / 2, accuracy: 1e-12)
+    XCTAssertEqual(XROrbitCameraState.parseOrientation("0.5 bogus").x, 0.5, accuracy: 1e-12)
+    XCTAssertEqual(XROrbitCameraState.parseScale("1 2"), SIMD3<Double>(1, 2, 1))
+    var cam = XROrbitCameraState()
+    cam.apply(XRCameraOptions(cameraOrbit: "0deg 90deg 4m"))
+    cam.setBounds(center: SIMD3<Double>(1, 0, 0), radius: 1)
+    cam.apply(XRCameraOptions(cameraOrbit: "0deg 90deg 4m", orientation: "0deg 0deg 90deg", scale: "1 2 1"))
+    let m = cam.modelTransformMatrix
+    XCTAssertEqual(m.columns.0.z, -1, accuracy: 1e-6)
+    XCTAssertEqual(m.columns.1.y, 2, accuracy: 1e-6)
+    XCTAssertEqual(m.columns.2.x, 1, accuracy: 1e-6)
+    XCTAssertEqual(cam.boundsRadius, 2, accuracy: 1e-6)
+    XCTAssertEqual(cam.boundsCenter.z, -1, accuracy: 1e-6)
+    XCTAssertEqual(cam.boundsCenter.x, 0, accuracy: 1e-6)
+    XCTAssertEqual(cam.distance, 4, accuracy: 1e-9)
+    // No turntable: the root matrix is the model transform.
+    XCTAssertEqual(cam.modelRootMatrix.columns.1.y, 2, accuracy: 1e-6)
+    // Auto-rotate composes turntable about `turntablePivot` (transformed `boundsCenter` = (0,0,-1))
+    // after `orientation` / `scale`, so the model's raw center (1,0,0) stays at (0,0,-1) under spin.
+    cam.apply(
+      XRCameraOptions(
+        cameraOrbit: "0deg 90deg 4m",
+        autoRotate: true,
+        autoRotateDelay: 0,
+        rotationPerSecond: "90deg",
+        orientation: "0deg 0deg 90deg",
+        scale: "1 2 1"))
+    for _ in 0..<4 { _ = cam.step(dt: 0.25, now: 10) }
+    let spunCenter = simd_mul(cam.modelRootMatrix, SIMD4<Float>(1, 0, 0, 1))
+    XCTAssertEqual(spunCenter.x, 0, accuracy: 1e-5)
+    XCTAssertEqual(spunCenter.z, -1, accuracy: 1e-5)
+  }
+
+  /// `<model-viewer>` pan: 0.018 × pan-sensitivity × radius × fov / view height per point,
+  /// clamped to the bounding sphere; `disable-pan` turns it off.
+  func testPanMovesTargetLikeModelViewer() {
+    var cam = XROrbitCameraState()
+    cam.apply(XRCameraOptions(cameraOrbit: "0deg 90deg 6m"))
+    cam.setBounds(center: .zero, radius: 10)
+    cam.pan(dx: 10, dy: 0, viewHeight: 100, now: 0)
+    XCTAssertEqual(
+      cam.target.x, -6 * XROrbitCameraState.defaultFieldOfViewDeg * 0.018 / 100 * 10, accuracy: 1e-9)
+    cam.pan(dx: 0, dy: 10, viewHeight: 100, now: 0)
+    XCTAssertEqual(
+      cam.target.y, 6 * XROrbitCameraState.defaultFieldOfViewDeg * 0.018 / 100 * 10, accuracy: 1e-9)
+    XCTAssertEqual(cam.target.z, 0, accuracy: 1e-9)
+    cam.apply(XRCameraOptions(cameraOrbit: "0deg 90deg 6m", panSensitivity: 1000))
+    cam.pan(dx: 100, dy: 0, viewHeight: 100, now: 0)
+    XCTAssertEqual(simd_length(cam.target), 10, accuracy: 1e-6)
+    cam.apply(XRCameraOptions(cameraOrbit: "0deg 90deg 6m", disablePan: true))
+    cam.pan(dx: 100, dy: 0, viewHeight: 100, now: 0)
+    XCTAssertEqual(simd_length(cam.target), 0, accuracy: 1e-9)
+  }
+
+  /// `skybox-height`: three.js GroundedSkybox geometry with the floor `height` below the center.
+  func testGroundedSkyboxGeometry() {
+    XCTAssertNil(XRGroundedSkybox.make(height: 0, radius: 10))
+    var cam = XROrbitCameraState()
+    cam.apply(XRCameraOptions(skyboxHeight: "1.5m"))
+    XCTAssertEqual(cam.skyboxHeight, 1.5, accuracy: 1e-12)
+    let g = try! XCTUnwrap(XRGroundedSkybox.make(height: 1, radius: 10, resolution: 4))
+    XCTAssertEqual(g.positions.count, 9 * 5 * 3)
+    XCTAssertEqual(g.uvs.count, 9 * 5 * 2)
+    XCTAssertEqual(g.indices.count, 8 * 4 * 6 - 2 * 8 * 3)
+    let ys = stride(from: 1, to: g.positions.count, by: 3).map { g.positions[$0] }
+    XCTAssertEqual(ys.min()!, -1, accuracy: 1e-5)
+    XCTAssertEqual(ys.max()!, 10, accuracy: 1e-5)
   }
 
   /// `animation-crossfade-duration` (ms, default 300) → RealityKit transition seconds.

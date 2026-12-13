@@ -131,7 +131,7 @@ export interface CameraDetail {
   phi: number;
   zoom: number;
   distance: number;
-  source?: 'user-interaction' | 'none';
+  source?: 'user-interaction' | 'automatic' | 'none';
 }
 
 export type CameraChangeHandler = (cam: CameraDetail) => void;
@@ -253,6 +253,8 @@ export interface ViewOptions {
   onCameraChange?: CameraChangeHandler;
   /** `<model-viewer>` `render-scale` event detail whenever the drawn DPR changes. */
   onRenderScale?: (detail: RenderScaleDetail) => void;
+  /** `<model-viewer>` pan reticle: `true` while a user pan gesture is active. */
+  onPanChange?: (active: boolean) => void;
 }
 
 /** `render-scale` event detail (`<model-viewer>` parity). */
