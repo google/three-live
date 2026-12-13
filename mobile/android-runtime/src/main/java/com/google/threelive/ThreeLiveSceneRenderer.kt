@@ -154,6 +154,24 @@ interface ThreeLiveSceneRenderer {
   /** Starts (looping) the glTF animation at [animationIndex]; `-1` plays every animation. */
   fun playAnimation(animationIndex: Int) {}
 
+  /**
+   * Starts the glTF animation at [animationIndex] with optional finite [repetitions]
+   * and [pingpong] mode, invoking [onFinished] when finite playback completes.
+   */
+  fun playAnimation(
+    animationIndex: Int,
+    repetitions: Int?,
+    pingpong: Boolean = false,
+    onFinished: (() -> Unit)? = null,
+  ) {
+    if (repetitions != null && repetitions <= 0) {
+      stopAnimation()
+      onFinished?.invoke()
+      return
+    }
+    playAnimation(animationIndex)
+  }
+
   /** Stops animation playback. */
   fun stopAnimation() {}
 

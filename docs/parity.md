@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (226 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (227 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 226 | 0 | 0 |
-| iOS / visionOS | 171 | 0 | 55 |
-| Android | 171 | 0 | 55 |
+| Web | 227 | 0 | 0 |
+| iOS / visionOS | 171 | 0 | 56 |
+| Android | 171 | 0 | 56 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -106,6 +106,8 @@ None — all tracked features have full cross-platform parity.
 | `bundle:three-live-xr.min.js.ios` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
 | `method:dismissPoster.android` | DOM poster overlay reveal helper; native apps manage placeholder views directly. |
 | `method:dismissPoster.ios` | DOM poster overlay reveal helper; native apps manage placeholder views directly. |
+| `method:exportScene.android` | Web DOM <model-viewer> Blob export API; native runtimes compile/export via Rust FFI. |
+| `method:exportScene.ios` | Web DOM <model-viewer> Blob export API; native runtimes compile/export via Rust FFI. |
 | `method:getBoundingBoxCenter.android` | Web DOM helper returning model bounding-box center in meters for <model-viewer> parity. |
 | `method:getBoundingBoxCenter.ios` | Web DOM helper returning model bounding-box center in meters for <model-viewer> parity. |
 | `method:getDimensions.android` | Web DOM helper returning model bounding-box dimensions in meters for <model-viewer> parity. |

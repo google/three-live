@@ -4184,6 +4184,23 @@
           "status": "gap"
         }
       }
+    },
+    {
+      "id": "method:exportScene",
+      "category": "method",
+      "name": "exportScene() (<model-viewer> GLB/glTF Blob export)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "scripts/test-model-viewer-compat-e2e.mjs"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
     }
   ],
   "exceptions": {
@@ -4626,6 +4643,14 @@
     "bundle:three-live-splat-webgpu.min.js.android": {
       "kind": "permanent",
       "reason": "Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly."
+    },
+    "method:exportScene.ios": {
+      "kind": "permanent",
+      "reason": "Web DOM <model-viewer> Blob export API; native runtimes compile/export via Rust FFI."
+    },
+    "method:exportScene.android": {
+      "kind": "permanent",
+      "reason": "Web DOM <model-viewer> Blob export API; native runtimes compile/export via Rust FFI."
     }
   }
 }

@@ -1042,6 +1042,53 @@ export function buildTestPage({mode, crossOriginBase}) {
         for (const el of els) el.remove();
       }
 
+      // S21: play({repetitions: 1}) 'finished' event & exportScene({binary: true}) GLB Blob
+      {
+        const el = document.createElement('model-viewer');
+        el.setAttribute('src', '/fixtures/animated-variants.glb');
+        const loadP = waitForEvent(el, 'load', 10000);
+        stage.appendChild(el);
+        await loadP;
+        let finishedFired = false;
+        const finP = waitForEvent(el, 'finished', 5000).then((r) => {
+          finishedFired = r.fired;
+        });
+        el.timeScale = 8;
+        el.play({repetitions: 1});
+        await finP;
+        let exportGlbSize = 0;
+        let exportGlbMagic = '';
+        let exportGlbType = '';
+        let exportJsonType = '';
+        let exportJsonValid = false;
+        let exportJsonHasDataUri = false;
+        if (typeof el.exportScene === 'function') {
+          const glbBlob = await el.exportScene();
+          exportGlbSize = glbBlob.size;
+          exportGlbType = glbBlob.type;
+          const hdr = new Uint8Array(await glbBlob.slice(0, 4).arrayBuffer());
+          exportGlbMagic = String.fromCharCode(...hdr);
+          const jsonBlob = await el.exportScene({binary: false});
+          exportJsonType = jsonBlob.type;
+          const parsed = JSON.parse(await jsonBlob.text());
+          exportJsonValid = Boolean(parsed?.asset?.version);
+          exportJsonHasDataUri =
+            typeof parsed?.buffers?.[0]?.uri === 'string' &&
+            parsed.buffers[0].uri.startsWith('data:application/octet-stream;base64,');
+        }
+        results.scenarios.S21_finished_and_export_scene = {
+          finishedFired,
+          pausedAfterFinish: Boolean(el.paused),
+          exportGlbSize,
+          exportGlbMagic,
+          exportGlbType,
+          exportJsonType,
+          exportJsonValid,
+          exportJsonHasDataUri,
+        };
+        el.remove();
+      }
+
       await fetch('/report', {
         method: 'POST',
         headers: {'content-type': 'application/json'},
@@ -1359,6 +1406,19 @@ export function assertZeroEditCompat(report) {
     s.S20_multi_instance_grid?.total === 6 &&
       s.S20_multi_instance_grid?.loadedCount === 6,
     JSON.stringify(s.S20_multi_instance_grid),
+  );
+
+  check(
+    'S21: play({repetitions: 1}) dispatches "finished" & exportScene() returns valid GLB/glTF Blob',
+    s.S21_finished_and_export_scene?.finishedFired === true &&
+      s.S21_finished_and_export_scene?.pausedAfterFinish === true &&
+      s.S21_finished_and_export_scene?.exportGlbSize > 100 &&
+      s.S21_finished_and_export_scene?.exportGlbMagic === 'glTF' &&
+      s.S21_finished_and_export_scene?.exportGlbType === 'model/gltf-binary' &&
+      s.S21_finished_and_export_scene?.exportJsonType === 'model/gltf+json' &&
+      s.S21_finished_and_export_scene?.exportJsonValid === true &&
+      s.S21_finished_and_export_scene?.exportJsonHasDataUri === true,
+    JSON.stringify(s.S21_finished_and_export_scene),
   );
 
   return checks;

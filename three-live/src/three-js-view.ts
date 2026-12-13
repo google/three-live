@@ -44,6 +44,9 @@ import {
   Light as _T_Light,
   LightProbe as _T_LightProbe,
   LinearFilter as _T_LinearFilter,
+  LoopOnce as _T_LoopOnce,
+  LoopPingPong as _T_LoopPingPong,
+  LoopRepeat as _T_LoopRepeat,
   Material as _T_Material,
   Matrix4 as _T_Matrix4,
   Mesh as _T_Mesh,
@@ -94,6 +97,9 @@ const THREE = {
   Light: _T_Light,
   LightProbe: _T_LightProbe,
   LinearFilter: _T_LinearFilter,
+  LoopOnce: _T_LoopOnce,
+  LoopPingPong: _T_LoopPingPong,
+  LoopRepeat: _T_LoopRepeat,
   Material: _T_Material,
   Matrix4: _T_Matrix4,
   Mesh: _T_Mesh,
@@ -417,6 +423,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private xrEstimateDirLight: THREE.DirectionalLight;
   private xrLightProbe: THREE.LightProbe;
   private mixer: THREE.AnimationMixer | null = null;
+  private mixerFinishedHandler: ((ev: any) => void) | null = null;
   private threeClips: THREE.AnimationClip[] = [];
   private activeAction: THREE.AnimationAction | null = null;
   private playingAnimation = false;
@@ -1234,6 +1241,22 @@ export class ThreeJsView implements WebSceneRenderer {
           }));
           if (this.threeClips.length > 0) {
             this.mixer = new THREE.AnimationMixer(root);
+            this.mixerFinishedHandler = (ev: any) => {
+              if (ev?.action === this.activeAction) {
+                this.playingAnimation = false;
+                this.container?.dispatchEvent?.(
+                  new CustomEvent('finished', {
+                    bubbles: true,
+                    composed: true,
+                    detail: {
+                      action: ev.action,
+                      direction: ev.direction ?? 1,
+                    },
+                  }),
+                );
+              }
+            };
+            this.mixer.addEventListener('finished', this.mixerFinishedHandler);
             if (this.autoplay) {
               this.playAnimation(this.animationName ?? undefined);
             }
@@ -1407,7 +1430,12 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public clearScene(): void {
     if (this.mixer) {
+      if (this.mixerFinishedHandler) {
+        this.mixer.removeEventListener('finished', this.mixerFinishedHandler);
+        this.mixerFinishedHandler = null;
+      }
       this.mixer.stopAllAction();
+      this.mixer.uncacheRoot(this.mixer.getRoot());
       this.mixer = null;
     }
     this.activeAction = null;
@@ -3797,7 +3825,10 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.threeClips.map((c) => c.name);
   }
 
-  public playAnimation(name?: string): void {
+  public playAnimation(
+    name?: string,
+    options?: {repetitions?: number; pingpong?: boolean},
+  ): void {
     if (!this.mixer || this.threeClips.length === 0) return;
     const clip = name
       ? this.threeClips.find((c) => c.name === name) ?? this.threeClips[0]
@@ -3805,6 +3836,32 @@ export class ThreeJsView implements WebSceneRenderer {
     if (!clip) return;
     this.activeAction?.stop();
     this.activeAction = this.mixer.clipAction(clip);
+    const reps = options?.repetitions;
+    if (reps !== undefined && Number.isFinite(reps)) {
+      if (reps <= 0) {
+        this.playingAnimation = false;
+        this.activeAction.stop();
+        return;
+      }
+      const count = Math.floor(reps);
+      const mode = options?.pingpong
+        ? THREE.LoopPingPong
+        : count === 1
+          ? THREE.LoopOnce
+          : THREE.LoopRepeat;
+      this.activeAction.clampWhenFinished = true;
+      this.activeAction.setLoop(mode, count);
+      this.activeAction.reset();
+      if (this.animationTimeScale < 0 && clip.duration > 0) {
+        this.activeAction.time = clip.duration;
+      }
+    } else {
+      this.activeAction.clampWhenFinished = false;
+      this.activeAction.setLoop(
+        options?.pingpong ? THREE.LoopPingPong : THREE.LoopRepeat,
+        Infinity,
+      );
+    }
     this.activeAction.play();
     this.playingAnimation = true;
     this.requestRender();

@@ -972,7 +972,12 @@
       }
     }
 
-    private func playAnimation(index: Int?, name: String?) {
+    private func playAnimation(
+      index: Int?, name: String?, repetitions: Int? = nil, pingpong: Bool = false
+    ) {
+      if let reps = repetitions, reps <= 0 {
+        return
+      }
       let available = root.availableAnimations
       var chosen: AnimationResource?
       if let i = index, i >= 0, i < available.count {
@@ -981,7 +986,14 @@
         chosen = available.first { $0.definition.name == name }
       }
       if let animation = chosen {
-        _ = root.playAnimation(animation, transitionDuration: 0.2, startsPaused: false)
+        let resource: AnimationResource
+        if let reps = repetitions {
+          resource = reps > 1 ? animation.repeat(count: reps) : animation
+        } else {
+          resource = animation.repeat()
+        }
+        _ = pingpong
+        _ = root.playAnimation(resource, transitionDuration: 0.2, startsPaused: false)
       }
     }
 

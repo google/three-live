@@ -81,6 +81,7 @@ import {
 import {
   getDecoder,
   normalizeToneMapping,
+  packGLBDataToArrayBuffer,
   registerDecoder,
   SANDBOX_HOST_SCENE_LIMITS,
   toGLBData,
@@ -2084,12 +2085,103 @@ export class ThreeLiveElement extends BaseElement {
   // Public Imperative API
   // -------------------------------------------------------------------------
 
-  public play(): void {
-    this.viewer?.playAnimation(this.animationName || undefined);
+  public play(options?: {repetitions?: number; pingpong?: boolean}): void {
+    this.viewer?.playAnimation(this.animationName || undefined, options);
   }
 
   public pause(): void {
     this.viewer?.pauseAnimation();
+  }
+
+  /**
+   * Exports the currently loaded 3D scene as a GLB (default, `binary: true`)
+   * or self-contained JSON glTF (`binary: false`) `Blob` (`<model-viewer>` parity).
+   * Runtime PBR material edits made through `el.model.materials` are synced into
+   * the exported glTF. `trs`, `onlyVisible`, and `maxTextureSize` are accepted
+   * for `<model-viewer>` signature compatibility.
+   */
+  public async exportScene(options?: {
+    binary?: boolean;
+    trs?: boolean;
+    onlyVisible?: boolean;
+    maxTextureSize?: number;
+  }): Promise<Blob> {
+    const model = this.currentModel;
+    if (!model) {
+      throw new Error(`No 3D model is loaded in <${PRIMARY_ELEMENT_TAG}>.`);
+    }
+    const glbData: GLBData =
+      model instanceof ArrayBuffer || ArrayBuffer.isView(model)
+        ? toGLBData(model)
+        : typeof model === 'object' && 'gltf' in model
+          ? (model as GLBData)
+          : (() => {
+              throw new Error('Current model cannot be exported as glTF/GLB.');
+            })();
+
+    // Sync any runtime PBR edits from el.model.materials onto a shallow clone.
+    let exportGltf = glbData.gltf;
+    const liveMats = (
+      this.viewer as {getModelMaterials?: () => any[]} | null
+    )?.getModelMaterials?.();
+    if (
+      Array.isArray(liveMats) &&
+      liveMats.length > 0 &&
+      Array.isArray(exportGltf?.materials)
+    ) {
+      const clonedMats = exportGltf.materials.map((m: any, i: number) => {
+        const live = liveMats[i]?.pbrMetallicRoughness;
+        if (!live || !m) return m;
+        return {
+          ...m,
+          pbrMetallicRoughness: {
+            ...(m.pbrMetallicRoughness || {}),
+            baseColorFactor: live.baseColorFactor,
+            metallicFactor: live.metallicFactor,
+            roughnessFactor: live.roughnessFactor,
+          },
+        };
+      });
+      exportGltf = {...exportGltf, materials: clonedMats};
+    }
+
+    const packedBuf = packGLBDataToArrayBuffer({...glbData, gltf: exportGltf});
+    if (options?.binary !== false) {
+      return new Blob([packedBuf], {type: 'model/gltf-binary'});
+    }
+    // Materialize into self-contained glTF JSON with base64-embedded buffer URI.
+    const materialized = toGLBData(packedBuf);
+    let jsonGltf = materialized.gltf;
+    if (
+      materialized.bin &&
+      materialized.bin.byteLength > 0 &&
+      Array.isArray(jsonGltf?.buffers) &&
+      jsonGltf.buffers.length > 0 &&
+      !jsonGltf.buffers[0]?.uri
+    ) {
+      const bytes = materialized.bin;
+      let binStr = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binStr += String.fromCharCode(
+          ...bytes.subarray(i, Math.min(i + 0x8000, bytes.length)),
+        );
+      }
+      const b64 =
+        typeof btoa === 'function'
+          ? btoa(binStr)
+          : Buffer.from(bytes).toString('base64');
+      jsonGltf = {
+        ...jsonGltf,
+        buffers: [
+          {
+            ...jsonGltf.buffers[0],
+            uri: `data:application/octet-stream;base64,${b64}`,
+          },
+          ...jsonGltf.buffers.slice(1),
+        ],
+      };
+    }
+    return new Blob([JSON.stringify(jsonGltf)], {type: 'model/gltf+json'});
   }
 
   /** Active animation playback time in seconds (`<model-viewer>` parity). */
