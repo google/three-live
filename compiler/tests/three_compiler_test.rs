@@ -6966,7 +6966,7 @@ fn test_interior_pr3_sinks_and_faucets_compile_export() {
     let script = r#"
         const farmSink = new THREE.Interior.SinkGeometry({
             category: 'kitchen',
-            style: 'farmhouse',
+            style: 'apron-front',
             apronStyle: 'fluted',
             bowls: 2,
             bowlSplit: 0.6,
@@ -6995,7 +6995,9 @@ fn test_interior_pr3_sinks_and_faucets_compile_export() {
         scene.add(pedMesh);
 
         const pullDown = new THREE.Interior.FaucetGeometry({
-            style: 'pull-down',
+            category: 'kitchen',
+            style: 'gooseneck',
+            sprayHead: 'pull-down',
             soapDispenser: true,
         });
         const pullDownMesh = new THREE.Mesh(

@@ -133,7 +133,7 @@ Browse all **178 curated styles & variants** across **64 watertight 2-manifold p
 
 **Namespace:** `THREE.Interior` · **npm Import:** `three-live/kits/interior` · **Script:** `three-live-kit-interior.min.js` · **Constructors:** 15 · **Styles:** 52
 
-15 watertight 2-manifold modern & traditional interior, kitchen, bath & millwork primitives: 12 cabinet types × 11 door profiles × 10 hardware types, L/U cabinet runs & waterfall countertops, 11 kitchen/bath sink styles, 14 faucet styles, wall-hung & tankless toilets, floating/console vanities with backlit mirrors, Crittall & curbless showers, 9 bathtub styles, bath accessories, kitchen & laundry appliances, architectural lighting, linear/3-sided fireplaces, walk-in closets, and 3D acoustic slat walls.
+15 watertight 2-manifold modern & traditional interior, kitchen, bath & millwork primitives: 12 cabinet types × 11 door profiles × 10 hardware types, L/U cabinet runs & waterfall countertops, 6 orthogonal kitchen/bath sink mounts, 6 faucet silhouettes, wall-hung & tankless toilets, floating/console vanities with backlit mirrors, Crittall & curbless showers, 9 bathtub styles, bath accessories, kitchen & laundry appliances, architectural lighting, linear/3-sided fireplaces, walk-in closets, and 3D acoustic slat walls.
 
 **Domain Helpers:**
 - `THREE.Interior.materials(geom, slotMap, fallback?)` — Resolves semantic material slot maps (`{ cabinet_front: "white-oak", countertop: "honed-marble", hardware: "brushed-brass" }`) into ordered `THREE.Material[]` with parent-slot fallbacks

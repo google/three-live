@@ -153,7 +153,7 @@ const DOMAINS = [
     bundle: 'three-live-kit-interior.min.js',
     importPath: 'three-live/kits/interior',
     description:
-        '15 watertight 2-manifold modern & traditional interior, kitchen, bath & millwork primitives: 12 cabinet types × 11 door profiles × 10 hardware types, L/U cabinet runs & waterfall countertops, 11 kitchen/bath sink styles, 14 faucet styles, wall-hung & tankless toilets, floating/console vanities with backlit mirrors, Crittall & curbless showers, 9 bathtub styles, bath accessories, kitchen & laundry appliances, architectural lighting, linear/3-sided fireplaces, walk-in closets, and 3D acoustic slat walls.',
+        '15 watertight 2-manifold modern & traditional interior, kitchen, bath & millwork primitives: 12 cabinet types × 11 door profiles × 10 hardware types, L/U cabinet runs & waterfall countertops, 6 orthogonal kitchen/bath sink mounts, 6 faucet silhouettes, wall-hung & tankless toilets, floating/console vanities with backlit mirrors, Crittall & curbless showers, 9 bathtub styles, bath accessories, kitchen & laundry appliances, architectural lighting, linear/3-sided fireplaces, walk-in closets, and 3D acoustic slat walls.',
     helpers: [
       {
         call: 'THREE.Interior.materials(geom, slotMap, fallback?)',
@@ -3051,7 +3051,7 @@ const
                 code: wrapScene([
                   'const geom = new THREE.Interior.VanityGeometry({',
                   '  width: 1.05, basins: 1, mounting: "legs", doorStyle: "slim-shaker", hardware: "knob",',
-                  '  basinStyle: "undermount", basinShape: "rect", faucet: { style: "widespread", spoutProfile: "square" },',
+                  '  basinStyle: "undermount", basinShape: "rect", faucet: { category: "bathroom", style: "low-arc", handles: 2, spoutProfile: "square" },',
                   '  mirror: { shape: "round", frame: "wood" },',
                   '});',
                   'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, {',
@@ -3322,7 +3322,7 @@ const
             domain: 'interior',
             ctor: 'SinkGeometry',
             summary:
-                '11 kitchen & bathroom sink styles (farmhouse/apron-front, workstation, drainboard, undermount, drop-in, integrated, vessel, pedestal, wall-hung, console, semi-recessed) in 5 shapes, single or 50/50–60/40 double bowls & stainless/porcelain/fireclay/copper finishes.',
+                '6 orthogonal kitchen & bathroom sink mounts (undermount, drop-in, apron-front, vessel, pedestal, wall-hung) with combinable drainboard, workstation, consoleLegs, 5 shapes & single/double bowls.',
             tags: ['sink', 'basin', 'kitchen', 'bathroom', 'farmhouse', 'apron', 'workstation', 'pedestal', 'vessel', 'trough', 'stainless', 'porcelain'],
             orbit: {theta: 32, phi: 30, zoom: 1.25},
             customizer: {
@@ -3343,7 +3343,7 @@ const
               },
               controls: [
                 {key: 'category', label: 'Category', type: 'select', options: ['kitchen', 'bathroom', 'utility']},
-                {key: 'style', label: 'Sink Style', type: 'select', options: ['apron-front', 'workstation', 'undermount', 'drop-in', 'drainboard', 'integrated', 'vessel', 'pedestal', 'wall-hung', 'console', 'semi-recessed']},
+                {key: 'style', label: 'Sink Style', type: 'select', options: ['apron-front', 'undermount', 'drop-in', 'vessel', 'pedestal', 'wall-hung']},
                 {key: 'shape', label: 'Basin Shape', type: 'select', options: ['rect', 'oval', 'round', 'd-shape', 'trough']},
                 {key: 'bowls', label: 'Bowls', type: 'select', options: [1, 2]},
                 {key: 'apronStyle', label: 'Farmhouse Apron', type: 'select', options: ['flat', 'curved', 'fluted']},
@@ -3360,14 +3360,14 @@ const
               {
                 label: 'Farmhouse Fluted Apron-Front Porcelain',
                 code: wrapScene([
-                  'const geom = new THREE.Interior.SinkGeometry({ category: "kitchen", style: "farmhouse", apronStyle: "fluted", width: 0.84, depth: 0.50, bowls: 1 });',
+                  'const geom = new THREE.Interior.SinkGeometry({ category: "kitchen", style: "apron-front", apronStyle: "fluted", width: 0.84, depth: 0.50, bowls: 1 });',
                   'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { basin: "fireclay-white", metal: "brushed-brass" })));',
                 ]),
               },
               {
                 label: 'Double-Bowl 60/40 Workstation Stainless',
                 code: wrapScene([
-                  'const geom = new THREE.Interior.SinkGeometry({ category: "kitchen", style: "workstation", width: 0.91, depth: 0.50, bowls: 2, bowlSplit: 0.6, dividerHeight: "low", cuttingBoard: true, dryingRack: true });',
+                  'const geom = new THREE.Interior.SinkGeometry({ category: "kitchen", style: "undermount", workstation: true, width: 0.91, depth: 0.50, bowls: 2, bowlSplit: 0.6, dividerHeight: "low", cuttingBoard: true, dryingRack: true });',
                   'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { basin: "stainless-steel", metal: "brushed-stainless", wood: "butcher-block" })));',
                 ]),
               },
@@ -3399,22 +3399,22 @@ const
             domain: 'interior',
             ctor: 'FaucetGeometry',
             summary:
-                '14 kitchen, bathroom & tub-filler faucet styles (pull-down, commercial-spring, bridge, pot-filler, widespread, centerset, vessel-tall, wall-mount, floor/deck tub fillers) × 3 spout profiles × 6 handle styles.',
-            tags: ['faucet', 'kitchen', 'bathroom', 'pull-down', 'bridge', 'pot-filler', 'widespread', 'wall-mount', 'tub-filler'],
+                '6 kitchen, bathroom & tub-filler faucet silhouettes (gooseneck, low-arc, wall-mount, floor-tub-filler, vessel-tall, commercial-spring) × 3 categories × 3 spout profiles × 4 handle styles.',
+            tags: ['faucet', 'kitchen', 'bathroom', 'pull-down', 'widespread', 'wall-mount', 'tub-filler'],
             orbit: {theta: 38, phi: 22, zoom: 1.28},
             customizer: {
               defaults: {
-                style: 'pull-down',
+                style: 'gooseneck',
                 spoutProfile: 'round',
                 handleStyle: 'lever',
                 handles: 1,
                 soapDispenser: false,
-                handShower: true,
+                handShower: false,
               },
               controls: [
-                {key: 'style', label: 'Faucet Style', type: 'select', options: ['pull-down', 'gooseneck', 'commercial-spring', 'bridge', 'pot-filler', 'pull-out', 'bar-prep', 'low-arc', 'centerset', 'widespread', 'vessel-tall', 'wall-mount', 'floor-tub-filler', 'deck-tub-filler']},
+                {key: 'style', label: 'Faucet Style', type: 'select', options: ['gooseneck', 'low-arc', 'wall-mount', 'floor-tub-filler', 'vessel-tall', 'commercial-spring']},
                 {key: 'spoutProfile', label: 'Spout Profile', type: 'select', options: ['round', 'square', 'flat-waterfall']},
-                {key: 'handleStyle', label: 'Handle Style', type: 'select', options: ['lever', 'pin-lever', 'cross', 'knob', 'knurled-cylinder', 'joystick']},
+                {key: 'handleStyle', label: 'Handle Style', type: 'select', options: ['lever', 'pin-lever', 'cross', 'knob']},
                 {key: 'handles', label: 'Handles', type: 'select', options: [1, 2]},
                 {key: 'soapDispenser', label: 'Soap Dispenser', type: 'toggle'},
                 {key: 'handShower', label: 'Hand Shower (Tub)', type: 'toggle'},
@@ -3427,7 +3427,7 @@ const
               {
                 label: 'Pull-Down Kitchen Faucet + Soap Dispenser',
                 code: wrapScene([
-                  'const geom = new THREE.Interior.FaucetGeometry({ style: "pull-down", soapDispenser: true });',
+                  'const geom = new THREE.Interior.FaucetGeometry({ category: "kitchen", style: "gooseneck", sprayHead: "pull-down", soapDispenser: true });',
                   'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "brushed-brass" })));',
                 ]),
               },
@@ -3441,7 +3441,7 @@ const
               {
                 label: 'Widespread Square Waterfall Bath Faucet',
                 code: wrapScene([
-                  'const geom = new THREE.Interior.FaucetGeometry({ style: "widespread", spoutProfile: "flat-waterfall", handleStyle: "pin-lever" });',
+                  'const geom = new THREE.Interior.FaucetGeometry({ category: "bathroom", style: "low-arc", handles: 2, spread: 0.203, spoutProfile: "flat-waterfall", handleStyle: "pin-lever" });',
                   'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { metal: "brushed-brass" })));',
                 ]),
               },
