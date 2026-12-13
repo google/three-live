@@ -80,7 +80,7 @@ robotPlaceholder.position.set(0.6, 0.675, -0.85);
 robotPlaceholder.userData = {
   layer: 'robotics',
   reachRadius: 1.3,
-  asset: {id: 'urdf-6dof-arm', fit: 'contain', anchor: 'bottom', provenance: 'urdf-loader', license: 'Apache-2.0'},
+  asset: {id: 'urdf-6dof-arm', fit: 'contain', anchor: 'bottom', provenance: 'vendored-test-fixture', license: 'Apache-2.0'},
 };
 scene.add(robotPlaceholder);
 

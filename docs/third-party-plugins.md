@@ -10,8 +10,8 @@ Rather than reimplementing domain-specific loaders, CSG kernels, or physics engi
 
 | Route | When to use | Platforms | Reference examples |
 | :--- | :--- | :--- | :--- |
-| **1. External execution → GLB + `node.extras`** | Heavy toolchains, DOM/WASM/network loaders, or copyleft/MPL-licensed libraries | Web, iOS, Android, CLI (immediately) | `urdf-loader` (Node/`linkedom` → GLB + joint metadata), `tscircuit` (`tsci export --format glb`), `@ifc-lite/*` (external GLB), large molecular surfaces |
-| **2. In-sandbox trusted JS extension (`registerPlugin`)** | Lightweight, pure-JS parametric geometry constructors running on real headless Three.js `r171` | Web, iOS, Android, CLI (via compiler bundle) | `three/examples/jsm/*`, `three-bvh-csg`, stripped `@dgreenheck/ez-tree`, built-in domain kits |
+| **1. External execution → GLB + `node.extras`** | Heavy toolchains, DOM/WASM/network loaders, file-format importers, or copyleft/MPL-licensed libraries | Web, iOS, Android, CLI (immediately) | Any tool that exports glTF 2.0 (see [§2.4](#24-example-tools)) |
+| **2. In-sandbox trusted JS extension (`registerPlugin`)** | Lightweight, pure-JS parametric geometry constructors running on real headless Three.js `r171` | Web, iOS, Android, CLI (via compiler bundle) | `three/examples/jsm/*`, `three-bvh-csg`, built-in domain kits |
 | **3. Shared Rust core kernel (`compiler/`)** | Compute-heavy kernels needed natively across iOS, Android, CLI, and WASM | Web, iOS, Android, CLI | Pure-Rust, `Apache-2.0`/`MIT`-only crates (e.g. opt-in `rapier3d`) |
 | **4. Web renderer add-on** | Web-only rendering/tooling layers over standard Three.js | Web (or all platforms if paired with native) | `three-mesh-bvh`, `three/tsl` (user-facing features still require native parity per [`docs/parity.md`](parity.md)) |
 
@@ -19,12 +19,63 @@ Rather than reimplementing domain-specific loaders, CSG kernels, or physics engi
 
 ## 2. Route 1: External Execution → GLB + `node.extras`
 
-The preferred route for any library that requires network fetches, filesystem access, DOM APIs, WASM, large asset payloads, or non-`Apache-2.0`/`MIT` licenses:
+The preferred route for any tool that requires network fetches, filesystem access, DOM APIs, WASM, large asset payloads, file-format parsing, or non-`Apache-2.0`/`MIT` licenses. `three-live` intentionally ships **no converters or adapters** for third-party tools: you run the tool yourself, and `three-live` provides the contract for bringing its output in.
 
-1. **Run the upstream tool outside the sandbox** (host JS, build step, or backend service) and emit standard **glTF 2.0 / GLB**.
-2. **Preserve domain identity in `node.extras`**: attach stable IDs, net/pin/joint/residue metadata, or semantic tags as plain JSON objects on `node.extras` (or `userData` before `scene.toGLB()`, which `three-convert.ts` serializes via `toSafeExtrasJson` up to the 20,000-value / depth-32 budget).
-3. **Interactive rigging**: emit standard `KHR_interactivity` graphs or `userData.xr.*` traits (15 KB JSON cap per node; see `three-live/src/xr-trait-schema.ts`) so Web, iOS, and Android runtimes drive joints, doors, or switches identically.
-4. **Never conceal missing assets**: if an external asset fails to load or fails validation, emit a structured diagnostic and render an explicit placeholder rather than silently dropping geometry.
+### 2.1 Workflow
+
+1. **Export glTF 2.0 / GLB from the external tool** on the host (desktop app, build step, or backend service), following that tool's own documentation.
+2. **Optionally tag nodes** with the `node.extras` conventions in [§2.3](#23-nodeextras-conventions) (either in the tool, in a post-processing step, or by setting `userData` before `GLTFExporter` / `scene.toGLB()`), so `three-live` layers, selection, and interactivity work on the imported model.
+3. **Reference the asset by ID from the scene** with a placeholder whose `userData.asset` names it. The sandbox stays zero-network.
+4. **Register a host resolver** that maps IDs to approved GLB bytes. `AssetResolver` splices the GLB in place of the placeholder on Web, iOS, Android, and the CLI.
+5. **Never conceal missing assets:** if an external asset fails to load or fails validation, `AssetResolver` emits a structured diagnostic and keeps the explicit placeholder rather than silently dropping geometry.
+
+### 2.2 `three-live` code
+
+Scene script (runs in the sandbox, on any platform):
+
+```js
+const board = new THREE.Mesh(
+  new THREE.BoxGeometry(0.1, 0.002, 0.08), // visible placeholder footprint
+  new THREE.MeshStandardMaterial({color: 0x94a3b8}),
+);
+board.name = 'MainBoard';
+board.userData.asset = {id: 'pcb/main-board', fit: 'contain', anchor: 'bottom'};
+scene.add(board);
+```
+
+Web host (see [`docs/three-live.md`](three-live.md#host-glb-asset-resolver-three-liveassets) for limits, per-element resolvers, and events):
+
+```js
+import {createUrlAssetResolver, parseAssetCatalog, setAssetResolver} from 'three-live/assets';
+
+const catalog = parseAssetCatalog(await (await fetch('/assets/catalog.json')).json());
+setAssetResolver(createUrlAssetResolver('/assets/', {catalog}));
+```
+
+CLI / MCP: `three-live-cli --asset-dir ./assets convert scene.js -o out.glb` (with an optional `./assets/catalog.json`). iOS and Android expose the same contract through their native `AssetResolver` APIs.
+
+### 2.3 `node.extras` conventions
+
+Attach plain JSON to `node.extras` (or to `userData` before export; `three-convert.ts` serializes it via `toSafeExtrasJson` up to the 20,000-value / depth-32 budget):
+
+| Field | Meaning | Used by |
+| :--- | :--- | :--- |
+| `layer` | Layer name (e.g. `'F.Cu'`, `'robotics'`, `'Floor 2'`) | `three-live/layers`, CLI `render --layers`, native `LayersController` |
+| `designator`, `net`, `pins` | Electronics component ID, net name, pin list | Selection details |
+| `xr.joint` (set as `userData.xr.joint` before export) | Joint type, axis, and limits for articulated assemblies | Spatial plugins, simulation |
+| `KHR_interactivity` / `userData.xr.*` | Behaviors (doors, switches, toggles); 15 KB JSON cap per node | Web, iOS, and Android runtimes identically |
+| Any other stable ID | Residue IDs, part numbers, BIM GUIDs | Selection details, semantic document |
+
+### 2.4 Example tools
+
+These are examples of tools that can produce glTF 2.0 for this workflow. They are **not endorsements or tested integrations**; each tool's own documentation is the source of truth for exporting glTF.
+
+- **Electronics / PCB:** [tscircuit](https://github.com/tscircuit/tscircuit), [KiCad](https://www.kicad.org/)
+- **Robotics (URDF):** [urdf-loaders](https://github.com/gkjohnson/urdf-loaders)
+- **CAD / BIM:** [FreeCAD](https://www.freecad.org/), [Blender](https://www.blender.org/), IFC tools such as [IfcOpenShell](https://ifcopenshell.org/) and [ifc-lite](https://github.com/LTplus-AG/ifc-lite)
+- **Vegetation:** [EZ-Tree](https://github.com/dgreenheck/ez-tree)
+- **Molecular:** [Mol*](https://molstar.org/), [NGL](https://github.com/nglviewer/ngl)
+- **Asset libraries:** [Poly Haven](https://polyhaven.com/models), [Amazon Berkeley Objects](https://amazon-berkeley-objects.s3.amazonaws.com/index.html)
 
 ---
 

@@ -1367,7 +1367,7 @@
           "fit": "contain",
           "id": "urdf-6dof-arm",
           "license": "Apache-2.0",
-          "provenance": "urdf-loader"
+          "provenance": "vendored-test-fixture"
         },
         "layer": "robotics",
         "reachRadius": 1.3

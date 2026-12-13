@@ -19,10 +19,10 @@ import XCTest
 @testable import ThreeLiveCompiler
 @testable import ThreeLiveRuntime
 
-/// Phase G7 cross-platform verification of host-side ecosystem adapters (URDF, tscircuit, PDB)
-/// resolved through `AssetResolver` and inspected/isolated via `XRLiveRuntimeSession` and
-/// `LayersController` on iOS / visionOS.
-final class HostAdaptersG7Tests: XCTestCase {
+/// Cross-platform `AssetResolver` multi-node splicing tests using the vendored glTF fixtures in
+/// `evals/assets/` (articulated robot arm, multi-layer PCB), plus Science ribbon / instanced
+/// HETATM picking, inspected via `XRLiveRuntimeSession` and `LayersController` on iOS / visionOS.
+final class AssetSplicingFixturesTests: XCTestCase {
 
   private static var repoRoot: URL {
     URL(fileURLWithPath: #filePath)
@@ -49,7 +49,7 @@ final class HostAdaptersG7Tests: XCTestCase {
     return try Data(contentsOf: url)
   }
 
-  func testG7UrdfResolvedInFixtureI2() async throws {
+  func testRobotArmGlbSplicedIntoFixtureI2() async throws {
     let script = try loadFixture("i2_conveyor_cell.js")
     let baseGlb = try await ThreeCompiler.compile(script)
     let urdfGlb = try loadAsset("urdf-6dof-arm.glb")
@@ -71,7 +71,7 @@ final class HostAdaptersG7Tests: XCTestCase {
     XCTAssertNotNil(session.nodeIndex(named: "I2_GuardGate"))
   }
 
-  func testG7TscircuitResolvedAndLayerIsolation() async throws {
+  func testPcbGlbSplicedWithLayerIsolation() async throws {
     let script = """
       const base = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.01, 0.08), new THREE.MeshStandardMaterial());
       base.name = 'EnclosureBase';
@@ -117,7 +117,7 @@ final class HostAdaptersG7Tests: XCTestCase {
     layers.soloLayer(nil)
   }
 
-  func testG7PdbAdaptedSceneRibbonAndHetatmInstancedPicking() async throws {
+  func testScienceRibbonAndHetatmInstancedPicking() async throws {
     let script = """
       const ribbonMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, metalness: 0.15, roughness: 0.42 });
       const ligandMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.1, roughness: 0.35 });
