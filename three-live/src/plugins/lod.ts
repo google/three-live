@@ -1105,10 +1105,11 @@ export const lodPlugin: ThreeLivePlugin = {
     const r = orbit?.radius ?? 3;
     const phi = orbit?.phi ?? 0;
     const theta = orbit?.theta ?? 0;
-    const cosPhi = Math.cos(phi);
-    const eyeX = (target.x || 0) + r * cosPhi * Math.sin(theta);
-    const eyeY = (target.y || 0) + r * Math.sin(phi);
-    const eyeZ = (target.z || 0) + r * cosPhi * Math.cos(theta);
+    // `phi` is the polar angle from +Y (model-viewer orbit semantics).
+    const sinPhi = Math.sin(phi);
+    const eyeX = (target.x || 0) + r * sinPhi * Math.sin(theta);
+    const eyeY = (target.y || 0) + r * Math.cos(phi);
+    const eyeZ = (target.z || 0) + r * sinPhi * Math.cos(theta);
     ctrl.update([eyeX, eyeY, eyeZ]);
   },
   onBeforeDrawScene(

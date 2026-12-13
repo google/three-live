@@ -532,7 +532,7 @@ async function run(): Promise<void> {
           meshAt('', 0, [1, 1, 1]),
           {name: 'Empty', transform: new Float32Array(16), primitives: []},
         ],
-        getCameraOrbit: () => ({theta: 0, phi: 0, radius: 5}),
+        getCameraOrbit: () => ({theta: 0, phi: Math.PI / 2, radius: 5}),
         getCameraTarget: () => ({x: 0, y: 0.5, z: 0}),
       },
     };
@@ -548,9 +548,20 @@ async function run(): Promise<void> {
     );
     const cam = selectCamera(el);
     assert(
-      Math.abs(cam.eye[2] - 5) < 1e-9 && cam.eye[1] === 0.5,
+      Math.abs(cam.eye[2] - 5) < 1e-9 && Math.abs(cam.eye[1] - 0.5) < 1e-9,
       'camera eye from orbit + target',
     );
+    {
+      // phi is polar (model-viewer): 0 looks straight down from above the target.
+      const prev = el.viewer.getCameraOrbit;
+      el.viewer.getCameraOrbit = () => ({theta: 0, phi: 0, radius: 5});
+      const top = selectCamera(el);
+      assert(
+        Math.abs(top.eye[1] - 5.5) < 1e-9 && Math.abs(top.eye[2]) < 1e-9,
+        'selectCamera treats phi as the polar angle (phi 0 = top-down)',
+      );
+      el.viewer.getCameraOrbit = prev;
+    }
     assert(
       resolveSelection(el, 'the left chair').names.join() === 'Chair_A',
       'resolveSelection: left chair',
@@ -560,7 +571,7 @@ async function run(): Promise<void> {
       'resolveSelection: blue chair',
     );
     // Looking from behind (theta = π) flips left and right.
-    el.viewer.getCameraOrbit = () => ({theta: Math.PI, phi: 0, radius: 5});
+    el.viewer.getCameraOrbit = () => ({theta: Math.PI, phi: Math.PI / 2, radius: 5});
     assert(
       resolveSelection(el, 'the left chair').names.join() === 'Chair_B',
       'left/right follow the camera',

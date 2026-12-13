@@ -567,9 +567,10 @@ export async function renderComparisonSheetDataUrl(
       const dist = Math.hypot(dx, dy, dz);
       if (dist > 1e-4) {
         const d2r = 180 / Math.PI;
+        // setInitialCamera takes the polar angle from +Y (model-viewer).
         viewer.setInitialCamera?.(
           Math.atan2(dx, dz) * d2r,
-          Math.asin(Math.max(-1, Math.min(1, dy / dist))) * d2r,
+          Math.acos(Math.max(-1, Math.min(1, dy / dist))) * d2r,
           dist,
         );
       }

@@ -2100,15 +2100,15 @@ return scene;`
         });
       }
       if (enable) {
-        viewer.setOrbitLimits({ minPhi: 5, maxPhi: 65, minDistance: 0.45, maxDistance: 2.6 });
+        viewer.setOrbitLimits({ minPhi: 25, maxPhi: 85, minDistance: 0.45, maxDistance: 2.6 });
         viewer.setTarget(0.02, 0.18, 0.08);
-        viewer.setInitialCamera(-150, 18, 1.75);
+        viewer.setInitialCamera(-150, 72, 1.75);
       } else {
         viewer.setBackdropGLB(null);
-        viewer.setOrbitLimits({ minPhi: -85, maxPhi: 85, minDistance: 0.4, maxDistance: 20.0 });
+        viewer.setOrbitLimits({ minPhi: 5, maxPhi: 175, minDistance: 0.4, maxDistance: 20.0 });
         viewer.customTarget = null;
         viewer.customDistance = false;
-        viewer.setInitialCamera(34, 20);
+        viewer.setInitialCamera(34, 70);
         if (viewer.meshes && viewer.meshes.length > 0) {
           const dist = viewer.bounds.radius * 2.5;
           viewer.targetDistance = dist;
