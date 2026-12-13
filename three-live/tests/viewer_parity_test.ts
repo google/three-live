@@ -777,6 +777,87 @@ async function run(): Promise<void> {
       );
       view.dispose();
     }
+
+    // 13. JSON .gltf loading (data: URI + relative .bin) + optional KHR_texture_basisu fallback
+    {
+      const triVerts = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+      const triB64 = Buffer.from(triVerts.buffer).toString('base64');
+      const gltfJson = JSON.stringify({
+        asset: {version: '2.0'},
+        scene: 0,
+        scenes: [{nodes: [0]}],
+        nodes: [{mesh: 0}],
+        meshes: [{primitives: [{attributes: {POSITION: 0}, mode: 4}]}],
+        buffers: [
+          {
+            byteLength: triVerts.byteLength,
+            uri: `data:application/octet-stream;base64,${triB64}`,
+          },
+        ],
+        bufferViews: [{buffer: 0, byteOffset: 0, byteLength: triVerts.byteLength}],
+        accessors: [
+          {
+            bufferView: 0,
+            componentType: 5126,
+            count: 3,
+            type: 'VEC3',
+            min: [0, 0, 0],
+            max: [1, 1, 0],
+          },
+        ],
+      });
+      const jsonBuf = new TextEncoder().encode(gltfJson).buffer;
+      const el = new ThreeLiveElement() as any;
+      let loadedGlbData: any = null;
+      el.viewer = {
+        loadGLBData: async (d: any) => {
+          loadedGlbData = d;
+        },
+        render() {},
+      };
+      el.dispatchEvent = () => true;
+      el.setAttribute = () => {};
+      el.getAttribute = () => null;
+      el.hasAttribute = () => false;
+      el.removeAttribute = () => {};
+      await el.loadModel(jsonBuf);
+      assert(
+        loadedGlbData &&
+          loadedGlbData.gltf?.asset?.version === '2.0' &&
+          loadedGlbData.bin instanceof ArrayBuffer &&
+          loadedGlbData.bin.byteLength === triVerts.byteLength,
+        'loadModel resolves JSON .gltf ArrayBuffer with data: URI buffer into packed GLBData',
+      );
+
+      // Optional KHR_texture_basisu fallback (with standard fallback source) loads without KTX2Loader
+      const view = new ThreeJsView(makeMockHost('basisu-fallback'), makeMockCanvas(), {
+        autoStart: false,
+      });
+      const optBasisuGltf = {
+        gltf: {
+          asset: {version: '2.0'},
+          extensionsUsed: ['KHR_texture_basisu'],
+          scene: 0,
+          scenes: [{nodes: [0]}],
+          nodes: [{mesh: 0}],
+          meshes: [{primitives: [{attributes: {POSITION: 0}, mode: 4}]}],
+          textures: [{source: 0, extensions: {KHR_texture_basisu: {source: 0}}}],
+          images: [{uri: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='}],
+          buffers: [{byteLength: triVerts.byteLength}],
+          bufferViews: [{buffer: 0, byteOffset: 0, byteLength: triVerts.byteLength}],
+          accessors: [
+            {bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0]},
+          ],
+        },
+        bin: triVerts.buffer.slice(0),
+      };
+      await view.loadGLBData(optBasisuGltf);
+      assert(
+        !view.gltf?.extensionsUsed?.includes('KHR_texture_basisu'),
+        'optional KHR_texture_basisu with fallback source strips extension cleanly when no KTX2Loader is registered',
+      );
+      view.dispose();
+    }
   }
 
   console.log(`=== Viewer Drop-In Parity tests: ${passed} passed, ${failed} failed ===`);

@@ -272,6 +272,164 @@ export type {
 
 const resolvedAssetModels = new WeakSet<object>();
 
+function isJsonGltfBuffer(input: unknown): boolean {
+  const bytes =
+    input instanceof ArrayBuffer
+      ? new Uint8Array(input)
+      : ArrayBuffer.isView(input)
+        ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+        : null;
+  if (!bytes || bytes.length < 2) return false;
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x67 &&
+    bytes[1] === 0x6c &&
+    bytes[2] === 0x54 &&
+    bytes[3] === 0x46
+  ) {
+    return false;
+  }
+  for (let i = 0; i < Math.min(bytes.length, 64); i++) {
+    const b = bytes[i];
+    if (b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d) continue;
+    return b === 0x7b;
+  }
+  return false;
+}
+
+function decodeDataUriBytes(uri: string): {bytes: Uint8Array; mimeType?: string} {
+  const comma = uri.indexOf(',');
+  if (comma < 0) throw new Error('Invalid data URI in glTF');
+  const header = uri.slice(5, comma);
+  const mimeType = header.split(';')[0] || undefined;
+  const payload = uri.slice(comma + 1);
+  if (/;base64/i.test(header)) {
+    const binStr = atob(payload);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+    return {bytes, mimeType};
+  }
+  return {bytes: new TextEncoder().encode(decodeURIComponent(payload)), mimeType};
+}
+
+function inferImageMime(uri: string, headerMime?: string | null): string {
+  if (headerMime && headerMime.startsWith('image/')) {
+    return headerMime.split(';')[0].trim();
+  }
+  const clean = uri.split(/[?#]/)[0].toLowerCase();
+  if (clean.endsWith('.jpg') || clean.endsWith('.jpeg')) return 'image/jpeg';
+  if (clean.endsWith('.webp')) return 'image/webp';
+  if (clean.endsWith('.ktx2')) return 'image/ktx2';
+  return 'image/png';
+}
+
+async function resolveGltfJsonToGLBData(
+  input: ArrayBuffer | Uint8Array,
+  baseUrl: string,
+  signal: AbortSignal,
+  checkRemote: (url: string) => boolean,
+): Promise<GLBData> {
+  const bytes =
+    input instanceof ArrayBuffer
+      ? new Uint8Array(input)
+      : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  const gltf = JSON.parse(new TextDecoder().decode(bytes));
+  if (!gltf || typeof gltf !== 'object' || !gltf.asset) {
+    throw new Error('Invalid glTF JSON document');
+  }
+  const resolveUri = (uri: string): string => {
+    try {
+      return new URL(uri, baseUrl || globalThis.location?.href).href;
+    } catch {
+      return uri;
+    }
+  };
+  const fetchUriBytes = async (
+    uri: string,
+  ): Promise<{bytes: Uint8Array; contentType: string | null}> => {
+    if (uri.startsWith('data:')) {
+      const d = decodeDataUriBytes(uri);
+      return {bytes: d.bytes, contentType: d.mimeType ?? null};
+    }
+    const abs = resolveUri(uri);
+    if (!uri.startsWith('blob:') && !checkRemote(abs)) {
+      throw new Error(
+        `Capability 'remote_content' denied for glTF resource "${sanitizeDiagnosticUrl(abs)}".`,
+      );
+    }
+    const res = await fetch(abs, {signal});
+    if (!res.ok) {
+      throw new Error(`Failed to fetch glTF resource "${abs}": HTTP ${res.status}`);
+    }
+    return {
+      bytes: new Uint8Array(await res.arrayBuffer()),
+      contentType: res.headers?.get?.('content-type') ?? null,
+    };
+  };
+
+  const chunks: Uint8Array[] = [];
+  let totalLen = 0;
+  const appendChunk = (chunk: Uint8Array): {byteOffset: number; byteLength: number} => {
+    const pad = (4 - (totalLen % 4)) % 4;
+    if (pad > 0) {
+      chunks.push(new Uint8Array(pad));
+      totalLen += pad;
+    }
+    const byteOffset = totalLen;
+    chunks.push(chunk);
+    totalLen += chunk.byteLength;
+    return {byteOffset, byteLength: chunk.byteLength};
+  };
+
+  const bufferOffsets: number[] = [];
+  if (Array.isArray(gltf.buffers)) {
+    for (const b of gltf.buffers) {
+      if (typeof b?.uri === 'string' && b.uri.length > 0) {
+        const {bytes: bBytes} = await fetchUriBytes(b.uri);
+        const {byteOffset} = appendChunk(bBytes);
+        bufferOffsets.push(byteOffset);
+      } else {
+        bufferOffsets.push(0);
+      }
+    }
+  }
+  if (Array.isArray(gltf.bufferViews)) {
+    for (const bv of gltf.bufferViews) {
+      const bi = typeof bv.buffer === 'number' ? bv.buffer : 0;
+      bv.byteOffset = (bv.byteOffset ?? 0) + (bufferOffsets[bi] ?? 0);
+      bv.buffer = 0;
+    }
+  }
+  if (Array.isArray(gltf.images)) {
+    if (!Array.isArray(gltf.bufferViews)) gltf.bufferViews = [];
+    for (const img of gltf.images) {
+      if (typeof img?.uri === 'string' && img.uri.length > 0 && img.bufferView === undefined) {
+        const {bytes: imgBytes, contentType} = await fetchUriBytes(img.uri);
+        const {byteOffset, byteLength} = appendChunk(imgBytes);
+        const bvIdx = gltf.bufferViews.length;
+        gltf.bufferViews.push({buffer: 0, byteOffset, byteLength});
+        img.bufferView = bvIdx;
+        if (!img.mimeType) img.mimeType = inferImageMime(img.uri, contentType);
+        delete img.uri;
+      }
+    }
+  }
+
+  const bin = new ArrayBuffer(totalLen);
+  const binView = new Uint8Array(bin);
+  let pos = 0;
+  for (const c of chunks) {
+    binView.set(c, pos);
+    pos += c.byteLength;
+  }
+  if (totalLen > 0) {
+    gltf.buffers = [{byteLength: totalLen}];
+  } else {
+    delete gltf.buffers;
+  }
+  return {gltf, bin};
+}
+
 function hasAssetPlaceholders(data: GLBData): boolean {
   const nodes = data?.gltf?.nodes;
   if (!Array.isArray(nodes)) return false;
@@ -2514,7 +2672,21 @@ export class ThreeLiveElement extends BaseElement {
         resolvedModel = model;
       }
       current.signal.throwIfAborted();
-      let glbData = toGLBData(resolvedModel);
+      let glbData: GLBData;
+      if (isJsonGltfBuffer(resolvedModel)) {
+        const baseUrl =
+          typeof model === 'string'
+            ? model
+            : (globalThis.location?.href ?? '');
+        glbData = await resolveGltfJsonToGLBData(
+          resolvedModel as ArrayBuffer | Uint8Array,
+          baseUrl,
+          current.signal,
+          (url) => this.checkCapability('remote_content', 'src', {url}),
+        );
+      } else {
+        glbData = toGLBData(resolvedModel);
+      }
       let effectiveLimits = limits;
       const reg = getSharedRegistry();
       const resolver =
