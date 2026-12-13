@@ -118,6 +118,7 @@ const OBSERVED_ATTRS = [
   'navigation',
   'eye-height',
   'crouch-height',
+  'auto-crouch',
   'camera-start',
   'walk-speed',
   'walk-fov',
@@ -135,6 +136,7 @@ const STEP_HEIGHT = 0.3;
 const STEP_DROP = 0.6;
 const PLAYER_RADIUS = 0.28;
 const HEAD_CLEARANCE = 0.12;
+const MIN_AUTO_CROUCH_HEADROOM = 0.85;
 const GLIDE_DURATION = 0.35;
 const BOOKMARK_DURATION = 0.65;
 const DEFAULT_WALK_SPEED = 1.2;
@@ -803,7 +805,7 @@ export function raycastWalkthroughScene(
   origin: readonly [number, number, number],
   dir: readonly [number, number, number],
   maxDist: number,
-  filter?: 'walkable' | 'wall' | 'all',
+  filter?: 'walkable' | 'wall' | 'solid' | 'all',
   viewer?: any,
 ): WalkthroughRayHit | null {
   const dLen = Math.hypot(dir[0], dir[1], dir[2]);
@@ -1174,6 +1176,9 @@ export class WalkthroughController {
   private vy = 0;
   private grounded = true;
   private crouchToggle = false;
+  private autoCrouch = true;
+  private autoCrouched = false;
+  private autoDuckHold = 0;
   private crouching = false;
   private flying = false;
   private yawDeg = 0;
@@ -1309,6 +1314,8 @@ export class WalkthroughController {
       this.grounded = false;
       this.crouching = false;
       this.crouchToggle = false;
+      this.autoCrouched = false;
+      this.autoDuckHold = 0;
       this.standingMesh = null;
       this.standingLocalFoot = null;
     }
@@ -1343,6 +1350,8 @@ export class WalkthroughController {
       this.grounded = false;
       this.crouching = false;
       this.crouchToggle = false;
+      this.autoCrouched = false;
+      this.autoDuckHold = 0;
       this.standingMesh = null;
       this.standingLocalFoot = null;
       this.glide = null;
@@ -1364,7 +1373,11 @@ export class WalkthroughController {
     if (this.crouchToggle) {
       this.crouching = true;
     } else if (this.canStandUp(this.host.viewer)) {
+      this.autoCrouched = false;
       this.crouching = false;
+    } else if (this.autoCrouch) {
+      this.autoCrouched = true;
+      this.crouching = true;
     }
   }
 
@@ -1597,20 +1610,51 @@ export class WalkthroughController {
       }
     }
 
-    // 2. Smooth crouch eye-height transition with ceiling headroom safety
+    // 2. Smooth crouch eye-height transition with ceiling headroom safety & auto-crouch
     if (!this.flying && dt > 0) {
+      if (this.autoDuckHold > 0) {
+        this.autoDuckHold = Math.max(0, this.autoDuckHold - dt);
+      }
       const holdCrouch =
         this.collision !== 'none' &&
         (this.keys.has('ControlLeft') || this.keys.has('ControlRight'));
       const wantCrouch = this.crouchToggle || holdCrouch;
-      if (wantCrouch) {
-        this.crouching = true;
-      } else if (this.crouching && this.canStandUp(viewer)) {
-        this.crouching = false;
+      const standNeeded = this.standEyeHeight + HEAD_CLEARANCE;
+      let headroom = Infinity;
+      if (this.collision !== 'none' && (this.autoCrouch || this.crouching)) {
+        headroom = this.measureHeadroom(viewer);
+        const activeDest = this.glide?.to ?? this.bookmarkTransition?.toPos;
+        if (this.autoCrouch && activeDest) {
+          const destH = this.measureHeadroom(
+            viewer,
+            activeDest[0],
+            activeDest[1],
+            activeDest[2],
+          );
+          if (destH < headroom) headroom = destH;
+        }
       }
-      const targetEye = this.crouching
+      const lowOverhead =
+        this.autoCrouch && (headroom < standNeeded || this.autoDuckHold > 0);
+      if (lowOverhead) {
+        this.autoCrouched = true;
+        this.crouching = true;
+      } else {
+        if (this.autoCrouched && headroom >= standNeeded) {
+          this.autoCrouched = false;
+        }
+        if (wantCrouch) {
+          this.crouching = true;
+        } else if (this.crouching && headroom >= standNeeded) {
+          this.crouching = false;
+        }
+      }
+      let targetEye = this.crouching
         ? this.crouchEyeHeight
         : this.standEyeHeight;
+      if (this.autoCrouch && headroom < standNeeded) {
+        targetEye = Math.min(targetEye, Math.max(0.45, headroom - HEAD_CLEARANCE));
+      }
       if (Math.abs(this.currentEyeHeight - targetEye) > 1e-4) {
         const alpha = Math.min(1, dt * 14);
         this.currentEyeHeight += (targetEye - this.currentEyeHeight) * alpha;
@@ -1799,6 +1843,8 @@ export class WalkthroughController {
       x = fx + (x - fx) * k;
       z = fz + (z - fz) * k;
       y = fy + (y - fy) * k;
+      const reg = this.regroundGlidePoint(viewer?.meshes ?? [], viewer, x, y, z, dest[1]);
+      y = reg[1];
     }
     const meshes: ReadonlyArray<any> = viewer?.meshes ?? [];
     if (this.collision === 'none' || meshes.length === 0) {
@@ -1806,7 +1852,17 @@ export class WalkthroughController {
     }
     const clearance = PLAYER_RADIUS + GLIDE_WALL_MARGIN;
     const lowProbe = Math.min(0.5, this.standEyeHeight * 0.45);
-    const highProbe = Math.max(lowProbe + 0.15, this.standEyeHeight - 0.12);
+    const destHeadroom = this.autoCrouch
+      ? this.measureHeadroom(viewer, x, y, z)
+      : Infinity;
+    const minCrawl = this.minAutoCrouchHeadroom();
+    const glideEye =
+      this.autoCrouch &&
+      destHeadroom >= minCrawl &&
+      destHeadroom < this.standEyeHeight + HEAD_CLEARANCE
+        ? Math.min(this.crouchEyeHeight, Math.max(0.45, destHeadroom - HEAD_CLEARANCE))
+        : this.standEyeHeight;
+    const highProbe = Math.max(lowProbe + 0.15, glideEye - 0.12);
     // Each pass pushes out of the single deepest wall along its normal (by
     // perpendicular distance, so diagonal probes don't stack); corners resolve
     // over successive passes.
@@ -1921,34 +1977,101 @@ export class WalkthroughController {
 
     let remX = dx;
     let remZ = dz;
-    // Scale wall probe heights to current crouch/standing eye height.
+    // Scale wall probe heights to current/effective crouch height; if already
+    // under a low ceiling, immediately probe at crouched height so the user is
+    // never trapped while eyeHeight is still easing downward.
+    const standNeeded = this.standEyeHeight + HEAD_CLEARANCE;
+    const curHeadroom = this.autoCrouch ? this.measureHeadroom(viewer) : Infinity;
     const lowProbe = Math.min(0.5, this.currentEyeHeight * 0.45);
-    const highProbe = Math.max(lowProbe + 0.15, this.currentEyeHeight - 0.12);
+    const crouchHighProbe = Math.max(lowProbe + 0.15, this.crouchEyeHeight - 0.12);
+    let highProbe = Math.max(lowProbe + 0.15, this.currentEyeHeight - 0.12);
+    if (this.autoCrouch && curHeadroom < standNeeded) {
+      this.autoCrouched = true;
+      this.crouching = true;
+      highProbe = Math.min(
+        highProbe,
+        Math.max(lowProbe + 0.05, Math.min(crouchHighProbe, curHeadroom - 0.06)),
+      );
+    }
+    const castFan = (
+      yOff: number,
+      dirX: number,
+      dirZ: number,
+      probeDist: number,
+    ): WalkthroughRayHit | null => {
+      let best: WalkthroughRayHit | null = null;
+      const yProbe = this.footPos[1] + yOff;
+      for (const ang of [0, -0.45, 0.45]) {
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        const h = raycastWalkthroughScene(
+          meshes,
+          [this.footPos[0], yProbe, this.footPos[2]],
+          [dirX * ca - dirZ * sa, 0, dirX * sa + dirZ * ca],
+          probeDist,
+          'wall',
+          viewer,
+        );
+        if (h && (!best || h.distance < best.distance)) best = h;
+      }
+      return best;
+    };
+    const prevX = this.footPos[0];
+    const prevY = this.footPos[1];
+    const prevZ = this.footPos[2];
+    const minCrawl = this.minAutoCrouchHeadroom();
+    const minDuckHeadroom = Math.max(
+      minCrawl,
+      this.crouchEyeHeight + HEAD_CLEARANCE * 0.5,
+    );
     for (let pass = 0; pass < 2; pass++) {
       const stepLen = Math.hypot(remX, remZ);
       if (stepLen < 1e-6) break;
       const dirX = remX / stepLen;
       const dirZ = remZ / stepLen;
       const probeDist = PLAYER_RADIUS + stepLen;
-      let hit: WalkthroughRayHit | null = null;
-      for (const hOff of [lowProbe, highProbe]) {
-        const yProbe = this.footPos[1] + hOff;
-        for (const ang of [0, -0.45, 0.45]) {
-          const ca = Math.cos(ang);
-          const sa = Math.sin(ang);
-          const rx = dirX * ca - dirZ * sa;
-          const rz = dirX * sa + dirZ * ca;
-          const h = raycastWalkthroughScene(
-            meshes,
-            [this.footPos[0], yProbe, this.footPos[2]],
-            [rx, 0, rz],
-            probeDist,
-            'wall',
-            viewer,
+      const lowHit = castFan(lowProbe, dirX, dirZ, probeDist);
+      let highHit = castFan(highProbe, dirX, dirZ, probeDist);
+      // Auto-duck through low doorways/headers: blocked only at standing head
+      // height while low & crouched probes clear with usable headroom beyond.
+      if (
+        this.autoCrouch &&
+        !lowHit &&
+        highHit &&
+        highProbe > crouchHighProbe + 1e-4
+      ) {
+        const crouchHit = castFan(crouchHighProbe, dirX, dirZ, probeDist);
+        if (!crouchHit) {
+          const pastD = highHit.distance + 0.05;
+          const destH = Math.min(
+            this.measureHeadroom(
+              viewer,
+              this.footPos[0] + remX,
+              this.footPos[1],
+              this.footPos[2] + remZ,
+            ),
+            this.measureHeadroom(
+              viewer,
+              this.footPos[0] + dirX * pastD,
+              this.footPos[1],
+              this.footPos[2] + dirZ * pastD,
+            ),
           );
-          if (h && (!hit || h.distance < hit.distance)) hit = h;
+          if (destH >= minDuckHeadroom) {
+            this.autoCrouched = true;
+            this.crouching = true;
+            this.autoDuckHold = 0.25;
+            highProbe = crouchHighProbe;
+            highHit = null;
+          }
         }
       }
+      const hit =
+        lowHit && highHit
+          ? lowHit.distance <= highHit.distance
+            ? lowHit
+            : highHit
+          : lowHit || highHit;
       if (!hit) {
         this.footPos[0] += remX;
         this.footPos[2] += remZ;
@@ -1994,6 +2117,17 @@ export class WalkthroughController {
         this.standingLocalFoot = null;
       }
     }
+
+    // Prevent shallow sloped ceilings/ramps from pushing the walker into an
+    // unusable crawlspace wedge (< minCrawl) while still allowing exit.
+    if (this.autoCrouch) {
+      const nextH = this.measureHeadroom(viewer);
+      if (nextH < minCrawl && nextH < curHeadroom - 1e-4) {
+        this.footPos[0] = prevX;
+        this.footPos[1] = prevY;
+        this.footPos[2] = prevZ;
+      }
+    }
   }
 
   public onXRSessionEnd(viewer: any): void {
@@ -2030,21 +2164,46 @@ export class WalkthroughController {
     return [-Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp];
   }
 
-  private canStandUp(viewer: any): boolean {
+  /**
+   * Measures vertical clearance above `(x, y, z)` up to standing headroom.
+   * Returns `Infinity` when overhead space is unobstructed or collision is off.
+   */
+  public measureHeadroom(
+    viewer: any,
+    x = this.footPos[0],
+    y = this.footPos[1],
+    z = this.footPos[2],
+  ): number {
     const meshes: ReadonlyArray<any> = viewer?.meshes ?? [];
-    if (this.collision === 'none' || meshes.length === 0) return true;
-    const needed =
-      this.standEyeHeight - this.currentEyeHeight + HEAD_CLEARANCE;
-    if (needed <= 1e-4) return true;
+    if (this.collision === 'none' || meshes.length === 0) return Infinity;
+    const originY = Math.min(STEP_HEIGHT + 0.02, this.standEyeHeight * 0.45);
+    const maxDist = this.standEyeHeight - originY + HEAD_CLEARANCE + 0.05;
+    if (maxDist <= 1e-4) return Infinity;
     const ceil = raycastWalkthroughScene(
       meshes,
-      [this.footPos[0], this.footPos[1] + this.currentEyeHeight, this.footPos[2]],
+      [x, y + originY, z],
       [0, 1, 0],
-      needed,
-      'all',
+      maxDist,
+      'solid',
       viewer,
     );
-    return ceil === null;
+    return ceil ? originY + ceil.distance : Infinity;
+  }
+
+  private minAutoCrouchHeadroom(): number {
+    return Math.min(MIN_AUTO_CROUCH_HEADROOM, this.crouchEyeHeight + HEAD_CLEARANCE);
+  }
+
+  private hasGlideHeadroom(
+    viewer: any,
+    p: readonly [number, number, number],
+  ): boolean {
+    if (this.collision === 'none' || !this.autoCrouch) return true;
+    return this.measureHeadroom(viewer, p[0], p[1], p[2]) >= this.minAutoCrouchHeadroom();
+  }
+
+  private canStandUp(viewer: any): boolean {
+    return this.measureHeadroom(viewer) >= this.standEyeHeight + HEAD_CLEARANCE;
   }
 
   private recordStandingPlatform(hit: WalkthroughRayHit, viewer: any): void {
@@ -2464,7 +2623,7 @@ export class WalkthroughController {
         Array.isArray(hit.hitPoint) &&
         Array.isArray(hit.normal) &&
         hit.normal[1] > WALKABLE_NY;
-      if (!ok) {
+      if (!ok || !this.hasGlideHeadroom(v, hit.hitPoint)) {
         this.clearHoverRing();
         return;
       }
@@ -2605,6 +2764,19 @@ export class WalkthroughController {
     } else {
       this.autoOpenRadius = 0;
     }
+    if (this.host.hasAttribute?.('auto-crouch')) {
+      const rawAc = getA('auto-crouch')?.trim().toLowerCase() ?? '';
+      this.autoCrouch = rawAc !== 'false' && rawAc !== 'off' && rawAc !== '0';
+    } else {
+      this.autoCrouch = true;
+    }
+    if (!this.autoCrouch && this.autoCrouched) {
+      this.autoCrouched = false;
+      this.autoDuckHold = 0;
+      if (!this.crouchToggle && this.canStandUp(this.host.viewer)) {
+        this.crouching = false;
+      }
+    }
     this.collision =
       getA('collision')?.trim().toLowerCase() === 'none' ? 'none' : 'auto';
     const start = parseCameraStart(getA('camera-start'));
@@ -2716,6 +2888,8 @@ export class WalkthroughController {
     this.vy = 0;
     this.crouching = false;
     this.crouchToggle = false;
+    this.autoCrouched = false;
+    this.autoDuckHold = 0;
     this.currentEyeHeight = this.standEyeHeight;
     this.standingMesh = null;
     this.standingLocalFoot = null;
@@ -2913,25 +3087,28 @@ export class WalkthroughController {
       }
       // 2. Otherwise, click / tap on a walkable surface -> smooth Matterport-style glide + subtle floor ring.
       if (!this.flying && rayHit.walkable) {
-        this.bookmarkTransition = null;
-        this.velX = this.velY = this.velZ = 0;
         const dest: [number, number, number] = [
           hit.hitPoint[0],
           hit.hitPoint[1],
           hit.hitPoint[2],
         ];
-        this.glide = {
-          from: [this.footPos[0], this.footPos[1], this.footPos[2]],
-          to: this.resolveGlideDestination(v, dest),
-          elapsed: 0,
-          duration: GLIDE_DURATION,
-        };
-        this.glideRing = {
-          point: [dest[0], dest[1] + 0.01, dest[2]],
-          elapsed: 0,
-          duration: 0.45,
-        };
-        this.updateGlideRing(v, 0);
+        const resolved = this.resolveGlideDestination(v, dest);
+        if (this.hasGlideHeadroom(v, resolved)) {
+          this.bookmarkTransition = null;
+          this.velX = this.velY = this.velZ = 0;
+          this.glide = {
+            from: [this.footPos[0], this.footPos[1], this.footPos[2]],
+            to: resolved,
+            elapsed: 0,
+            duration: GLIDE_DURATION,
+          };
+          this.glideRing = {
+            point: [dest[0], dest[1] + 0.01, dest[2]],
+            elapsed: 0,
+            duration: 0.45,
+          };
+          this.updateGlideRing(v, 0);
+        }
       }
     }
   };

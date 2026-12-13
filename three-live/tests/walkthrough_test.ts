@@ -561,6 +561,7 @@ check(
       navigation: 'walkthrough',
       'eye-height': '1.65m',
       'crouch-height': '1.00m',
+      'auto-crouch': 'false',
       'camera-start': '0 0 0',
     },
     [floor, lowLintel],
@@ -1354,6 +1355,188 @@ check(
       Math.abs(orbitAfter.radius - orbitBefore.radius) < 1e-6,
     'leaving walk mode restores the pre-walk orbit camera',
   );
+  walkthroughPlugin.onElementDisconnected!(host);
+}
+
+// ── Walkthrough auto-crouch under low ceilings & trap prevention ──
+{
+  const floor = makeGpuMesh('AlcoveFloor', new THREE.BoxGeometry(12, 0.2, 12), {ty: -0.1});
+  // 2m x 2m ceiling slab at y in [1.50, 1.70], z in [-4, -2], x in [-1, 1]
+  // Front face at z = -2 acts as a 1.50 m header (standing highProbe = 1.53 m hits it!).
+  const alcoveCeiling = makeGpuMesh('AlcoveCeiling', new THREE.BoxGeometry(2, 0.2, 2), {
+    ty: 1.6,
+    tz: -3,
+  });
+  // Extra-low 0.95 m eave at x in [2, 4], z in [-4, -2], y in [0.95, 1.15]
+  const lowEave = makeGpuMesh('LowEave', new THREE.BoxGeometry(2, 0.2, 2), {
+    tx: 3,
+    ty: 1.05,
+    tz: -3,
+  });
+  // Sofa with 0.40 m underside gap at x in [-4, -2], z in [-4, -2], y in [0.40, 0.90]
+  const sofa = makeGpuMesh('LowSofa', new THREE.BoxGeometry(2, 0.5, 2), {
+    tx: -3,
+    ty: 0.65,
+    tz: -3,
+  });
+
+  // Decorative chandelier with collider: false at y in [1.30, 1.50] must NOT trigger auto-crouch
+  const decor = makeGpuMesh('DecorChandelier', new THREE.BoxGeometry(1, 0.2, 1), {
+    tx: 0,
+    ty: 1.4,
+    tz: 3,
+  });
+  decor.extras = {xr: {collider: false}};
+
+  const {host, viewer} = makeMockHost(
+    {navigation: 'walkthrough', 'camera-start': '0 0 -1.4'},
+    [floor, alcoveCeiling, lowEave, sofa, decor],
+    10,
+  );
+  walkthroughPlugin.onElementConnected!(host);
+  walkthroughPlugin.onLoadModel!(viewer);
+  const ctrl = host.walkthroughController!;
+
+  // 0. measureHeadroom checks (including ignoring collider: false decorative meshes)
+  check(
+    ctrl.measureHeadroom(viewer, 0, 0, 0) === Infinity,
+    'measureHeadroom returns Infinity in open room',
+  );
+  check(
+    ctrl.measureHeadroom(viewer, 0, 0, 3) === Infinity,
+    'measureHeadroom ignores collider: false decorative overhead mesh',
+  );
+  check(
+    Math.abs(ctrl.measureHeadroom(viewer, 0, 0, -3) - 1.5) < 0.02,
+    `measureHeadroom returns ~1.50 m under alcove ceiling (got ${ctrl.measureHeadroom(viewer, 0, 0, -3).toFixed(3)})`,
+  );
+  check(
+    Math.abs(ctrl.measureHeadroom(viewer, -3, 0, -3) - 0.4) < 0.02,
+    `measureHeadroom returns ~0.40 m under sofa (got ${ctrl.measureHeadroom(viewer, -3, 0, -3).toFixed(3)})`,
+  );
+
+  // 1. Walk forward from outside (z=-1.4) into 1.50m alcove via moveBy() -> pre-ducks & enters without flicker
+  let dippedBeforeHeader = false;
+  for (let i = 0; i < 20; i++) {
+    ctrl.moveBy(viewer, 0, 0, -0.08, 1 / 30);
+    walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+    const p = ctrl.getPose();
+    if (p.position[2] > -2.0 && p.crouching && p.eyeHeight < 1.6) {
+      dippedBeforeHeader = true;
+    }
+  }
+  const enteredPose = ctrl.getPose();
+  check(
+    enteredPose.position[2] < -2.6 && enteredPose.crouching && enteredPose.eyeHeight <= 1.08 && dippedBeforeHeader,
+    `walk-in auto-crouch pre-ducks and enters 1.50m alcove unobstructed (z=${enteredPose.position[2].toFixed(2)}, crouching=${enteredPose.crouching}, eye=${enteredPose.eyeHeight.toFixed(2)}, preDucked=${dippedBeforeHeader})`,
+  );
+
+  // 2a. Immediate walk-out right after teleporting into alcove at full standing eyeHeight (trap prevention!)
+  ctrl.teleportTo(0, 0, 0, 0, 0);
+  for (let i = 0; i < 40; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  ctrl.teleportTo(0, 0, -3, 0, 0); // eyeHeight is still 1.65m!
+  ctrl.moveBy(viewer, 0, 0, 0.25, 1 / 30);
+  check(
+    ctrl.getPose().position[2] > -2.8 && ctrl.getPose().crouching,
+    `immediate walk-out from full standing eyeHeight under 1.50m slab is never trapped (z=${ctrl.getPose().position[2].toFixed(2)})`,
+  );
+
+  // 2b. Glide directly inside alcove from open floor, then walk back out -> never trapped, stands up cleanly
+  ctrl.teleportTo(0, 0, 0, 0, 0);
+  for (let i = 0; i < 40; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  check(
+    !ctrl.getPose().crouching && Math.abs(ctrl.getPose().eyeHeight - 1.65) < 0.02,
+    'stands back up cleanly in open room',
+  );
+  const resolvedAlcove = ctrl.resolveGlideDestination(viewer, [0, 0, -3]);
+  check(
+    Math.abs(resolvedAlcove[2] - -3) < 0.05,
+    `resolveGlideDestination keeps alcove floor destination (z=${resolvedAlcove[2].toFixed(3)})`,
+  );
+  (ctrl as any).glide = {
+    from: [0, 0, 0],
+    to: resolvedAlcove,
+    elapsed: 0,
+    duration: 0.35,
+  };
+  for (let i = 0; i < 16; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  const glidedPose = ctrl.getPose();
+  check(
+    Math.abs(glidedPose.position[2] - -3) < 0.05 &&
+      glidedPose.crouching &&
+      glidedPose.eyeHeight <= 1.15,
+    `gliding into 1.50m alcove engages auto-crouch (z=${glidedPose.position[2].toFixed(2)}, eye=${glidedPose.eyeHeight.toFixed(2)})`,
+  );
+  // Walk back out toward +Z immediately (even if eyeHeight hasn't finished easing)
+  for (let i = 0; i < 25; i++) {
+    ctrl.moveBy(viewer, 0, 0, 0.1, 1 / 30);
+    walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  }
+  for (let i = 0; i < 30; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  const exitedPose = ctrl.getPose();
+  check(
+    exitedPose.position[2] > -1.0 &&
+      !exitedPose.crouching &&
+      Math.abs(exitedPose.eyeHeight - 1.65) < 0.02,
+    `walking out of alcove exits unobstructed and stands back up (z=${exitedPose.position[2].toFixed(2)}, eye=${exitedPose.eyeHeight.toFixed(2)})`,
+  );
+
+  // 3. Manual C toggle preserved when exiting alcove
+  ctrl.teleportTo(0, 0, -3, 0, 0);
+  ctrl.setCrouching(true);
+  for (let i = 0; i < 25; i++) {
+    ctrl.moveBy(viewer, 0, 0, 0.1, 1 / 30);
+    walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  }
+  for (let i = 0; i < 25; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  const manualPose = ctrl.getPose();
+  check(
+    manualPose.position[2] > -1.0 &&
+      manualPose.crouching &&
+      Math.abs(manualPose.eyeHeight - 1.05) < 0.02,
+    `manual setCrouching(true) stays crouched after exiting alcove (z=${manualPose.position[2].toFixed(2)}, eye=${manualPose.eyeHeight.toFixed(2)})`,
+  );
+  ctrl.setCrouching(false);
+  for (let i = 0; i < 30; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+
+  // 4. 0.40 m gap under sofa stays blocked (no auto-duck) and glide/hover rejected
+  ctrl.teleportTo(-3, 0, -1.4, 0, 0);
+  for (let i = 0; i < 15; i++) {
+    ctrl.moveBy(viewer, 0, 0, -0.08, 1 / 30);
+    walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  }
+  const sofaPose = ctrl.getPose();
+  check(
+    sofaPose.position[2] > -2.0 + 0.25 && !sofaPose.crouching,
+    `0.40m under-sofa gap remains blocked without auto-crouching (z=${sofaPose.position[2].toFixed(2)}, crouching=${sofaPose.crouching})`,
+  );
+  check(
+    !(ctrl as any).hasGlideHeadroom(viewer, [-3, 0, -3]),
+    '0.40m under-sofa floor point is rejected as glide/hover target',
+  );
+
+  // 5. Ceiling below crouchEyeHeight (0.95 m eave) clamps eye below headroom - HEAD_CLEARANCE (0.83 m)
+  ctrl.teleportTo(3, 0, -3, 0, 0);
+  for (let i = 0; i < 40; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  check(
+    ctrl.getPose().crouching && ctrl.getPose().eyeHeight <= 0.85,
+    `0.95m eave clamps eyeHeight to <=0.85m (got ${ctrl.getPose().eyeHeight.toFixed(2)})`,
+  );
+
+  // 6. auto-crouch="false" opts out of automatic ducking
+  ctrl.teleportTo(0, 0, -1.4, 0, 0);
+  for (let i = 0; i < 30; i++) walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  host.setAttribute!('auto-crouch', 'false');
+  (ctrl as any).syncFromAttributes(true);
+  for (let i = 0; i < 15; i++) {
+    ctrl.moveBy(viewer, 0, 0, -0.08, 1 / 30);
+    walkthroughPlugin.onUpdate!(viewer, 1 / 30);
+  }
+  check(
+    ctrl.getPose().position[2] > -2.0 + 0.25 && !ctrl.getPose().crouching,
+    `auto-crouch="false" blocks standing walk into 1.50m alcove (z=${ctrl.getPose().position[2].toFixed(2)})`,
+  );
+
   walkthroughPlugin.onElementDisconnected!(host);
 }
 

@@ -88,7 +88,9 @@ data class WalkthroughBoxCollider(
 )
 
 /** Configuration for [WalkthroughController] (matches web defaults). */
-data class WalkthroughConfig(
+data class WalkthroughConfig
+@JvmOverloads
+constructor(
   var eyeHeight: Double = 1.68,
   var crouchHeight: Double = 1.05,
   var walkSpeed: Double = 1.4,
@@ -103,6 +105,7 @@ data class WalkthroughConfig(
   var autoOpenDoors: Boolean = false,
   var doorOpenRadius: Double = 1.6,
   var interactRange: Double = 2.5,
+  var autoCrouch: Boolean = true,
 )
 
 /**
@@ -131,6 +134,7 @@ constructor(
   private var moveUp = 0.0
   private var sprintInput = false
   private var crouchToggle = false
+  private var autoCrouched = false
   private var velX = 0.0
   private var velZ = 0.0
 
@@ -221,6 +225,9 @@ constructor(
     if (pose.flying) {
       pose.grounded = false
       pose.vy = 0.0
+      pose.crouching = false
+      crouchToggle = false
+      autoCrouched = false
     }
   }
 
@@ -232,19 +239,26 @@ constructor(
       mode = WalkthroughNavigationMode.FLY
       pose.grounded = false
       pose.vy = 0.0
+      pose.crouching = false
+      crouchToggle = false
+      autoCrouched = false
     } else if (mode == WalkthroughNavigationMode.FLY) {
       mode = WalkthroughNavigationMode.WALKTHROUGH
     }
   }
 
   fun setCrouching(enabled: Boolean) {
-    if (!enabled && !hasStandingHeadroom()) {
-      crouchToggle = true
-      pose.crouching = true
-      return
-    }
+    if (pose.flying) return
     crouchToggle = enabled
-    pose.crouching = enabled
+    if (enabled) {
+      pose.crouching = true
+    } else if (hasStandingHeadroom()) {
+      autoCrouched = false
+      pose.crouching = false
+    } else if (config.autoCrouch) {
+      autoCrouched = true
+      pose.crouching = true
+    }
   }
 
   fun jump(): Boolean {
@@ -348,10 +362,19 @@ constructor(
     }
   }
 
-  /** Starts a smooth tap-to-glide transition to `(x, y, z)` and activates the floor ring indicator. */
+  /**
+   * Starts a smooth tap-to-glide transition to `(x, y, z)` and activates the floor ring indicator.
+   * Rejects unusable crawlspace targets (`< minAutoCrouchHeadroom`) when collision & auto-crouch are active.
+   */
   @JvmOverloads
   fun glideTo(x: Double, y: Double, z: Double, duration: Double = 0.6) {
     if (xrActive) return
+    val minCrawl = min(0.85, config.crouchHeight + 0.12)
+    if (config.collisionMode == WalkthroughCollisionMode.AUTO &&
+        config.autoCrouch &&
+        measureHeadroom(x, y, z) < minCrawl) {
+      return
+    }
     glideStartX = pose.x
     glideStartY = pose.y
     glideStartZ = pose.z
@@ -411,12 +434,40 @@ constructor(
       supportingNodePrevPos = curPos
     }
 
-    // 2. Smooth eye-height interpolation for crouch / stand.
-    val wantCrouch = crouchToggle || keysDown.contains("control") || keysDown.contains("ctrl")
-    pose.crouching = if (!wantCrouch && pose.crouching && !hasStandingHeadroom()) true else wantCrouch
-    val targetEye = if (pose.crouching) config.crouchHeight else config.eyeHeight
-    val eyeAlpha = 1.0 - exp(-12.0 * clampedDt)
-    pose.eyeHeight += (targetEye - pose.eyeHeight) * eyeAlpha
+    // 2. Smooth eye-height interpolation for crouch / stand with auto-crouch headroom safety.
+    val standNeeded = config.eyeHeight + 0.12
+    var headroom = Double.POSITIVE_INFINITY
+    if (!pose.flying &&
+        config.collisionMode == WalkthroughCollisionMode.AUTO &&
+        (config.autoCrouch || pose.crouching)) {
+      headroom = measureHeadroom(pose.x, pose.y, pose.z)
+      if (config.autoCrouch && glideActive) {
+        val destH = measureHeadroom(glideTargetX, glideTargetY, glideTargetZ)
+        if (destH < headroom) headroom = destH
+      }
+    }
+    if (!pose.flying) {
+      val wantCrouch = crouchToggle || keysDown.contains("control") || keysDown.contains("ctrl")
+      if (config.autoCrouch && headroom < standNeeded) {
+        autoCrouched = true
+        pose.crouching = true
+      } else {
+        if (autoCrouched && headroom >= standNeeded) {
+          autoCrouched = false
+        }
+        if (wantCrouch) {
+          pose.crouching = true
+        } else if (pose.crouching && headroom >= standNeeded) {
+          pose.crouching = false
+        }
+      }
+      var targetEye = if (pose.crouching) config.crouchHeight else config.eyeHeight
+      if (config.autoCrouch && headroom < standNeeded) {
+        targetEye = min(targetEye, max(0.45, headroom - 0.12))
+      }
+      val eyeAlpha = 1.0 - exp(-12.0 * clampedDt)
+      pose.eyeHeight += (targetEye - pose.eyeHeight) * eyeAlpha
+    }
 
     // 3. Tap-to-glide & bookmark transition interpolation.
     if (glideActive) {
@@ -497,14 +548,14 @@ constructor(
       return
     }
 
-    // 5. Horizontal movement with wall collision, sliding, and stair step-up.
+    // 5. Horizontal movement with wall collision, auto-duck under low headers, sliding, and stair step-up.
     val dx = velX * clampedDt
     val dz = velZ * clampedDt
     if (abs(dx) > 1e-7 || abs(dz) > 1e-7) {
       val nextX = pose.x + dx
       val nextZ = pose.z + dz
       if (config.collisionMode == WalkthroughCollisionMode.NONE ||
-          !isBlockedHorizontally(nextX, pose.y, nextZ)) {
+          canMoveHorizontally(nextX, pose.y, nextZ, headroom)) {
         pose.x = nextX
         pose.z = nextZ
       } else {
@@ -516,8 +567,8 @@ constructor(
           pose.grounded = true
           pose.vy = 0.0
         } else {
-          if (!isBlockedHorizontally(nextX, pose.y, pose.z)) pose.x = nextX else velX = 0.0
-          if (!isBlockedHorizontally(pose.x, pose.y, nextZ)) pose.z = nextZ else velZ = 0.0
+          if (canMoveHorizontally(nextX, pose.y, pose.z, headroom)) pose.x = nextX else velX = 0.0
+          if (canMoveHorizontally(pose.x, pose.y, nextZ, headroom)) pose.z = nextZ else velZ = 0.0
         }
       }
     }
@@ -573,18 +624,53 @@ constructor(
     }
   }
 
-  private fun isBlockedHorizontally(x: Double, y: Double, z: Double): Boolean {
+  private fun isBlockedHorizontally(
+    x: Double,
+    y: Double,
+    z: Double,
+    headY: Double? = null,
+  ): Boolean {
     val r = config.capsuleRadius
     val footClear = y + config.stepHeight + 0.02
-    val headY = y + pose.eyeHeight + 0.12
+    val effHeadY = headY ?: (y + pose.eyeHeight + 0.12)
     for (c in colliders) {
       if (c.isDoor && c.nodeIndex >= 0) {
         val tr = session?.nodeTransform(c.nodeIndex)
         if (tr != null && abs(tr.rotation[1]) > 0.25f) continue
       }
       val b = worldBounds(c)
-      if (b[4] <= footClear || b[1] >= headY) continue
+      if (b[4] <= footClear || b[1] >= effHeadY) continue
       if (x + r > b[0] && x - r < b[3] && z + r > b[2] && z - r < b[5]) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private fun canMoveHorizontally(
+    x: Double,
+    y: Double,
+    z: Double,
+    curHeadroom: Double,
+  ): Boolean {
+    val standNeeded = config.eyeHeight + 0.12
+    val crouchHeadY = y + config.crouchHeight + 0.12
+    var effHeadY = y + pose.eyeHeight + 0.12
+    if (config.autoCrouch && curHeadroom < standNeeded) {
+      autoCrouched = true
+      pose.crouching = true
+      effHeadY = min(effHeadY, min(crouchHeadY, y + max(0.45, curHeadroom - 0.02)))
+    }
+    if (!isBlockedHorizontally(x, y, z, effHeadY)) {
+      return true
+    }
+    if (config.autoCrouch && effHeadY > crouchHeadY + 1e-4) {
+      val minCrawl = min(0.85, config.crouchHeight + 0.12)
+      val minDuckHeadroom = max(minCrawl, config.crouchHeight + 0.06)
+      val destH = measureHeadroom(x, y, z)
+      if (destH >= minDuckHeadroom && !isBlockedHorizontally(x, y, z, crouchHeadY)) {
+        autoCrouched = true
+        pose.crouching = true
         return true
       }
     }
@@ -602,7 +688,8 @@ constructor(
       }
     }
     if (bestY == null) return null
-    return if (isBlockedHorizontally(x, bestY, z)) null else bestY
+    val stepHeadroom = measureHeadroom(x, bestY, z)
+    return if (canMoveHorizontally(x, bestY, z, stepHeadroom)) bestY else null
   }
 
   private fun findSupportFloor(x: Double, z: Double, maxY: Double): Pair<Double, Int>? {
@@ -617,20 +704,33 @@ constructor(
     return best
   }
 
-  private fun hasStandingHeadroom(): Boolean {
-    if (config.collisionMode != WalkthroughCollisionMode.AUTO) return true
-    val r = config.capsuleRadius * 0.8
-    val lowY = pose.y + config.crouchHeight
-    val highY = pose.y + config.eyeHeight + 0.12
+  /** Measures vertical clearance above `(x, y, z)` (`Double.POSITIVE_INFINITY` when unobstructed). */
+  fun measureHeadroom(x: Double, y: Double, z: Double): Double {
+    if (config.collisionMode != WalkthroughCollisionMode.AUTO) return Double.POSITIVE_INFINITY
+    val r = config.capsuleRadius
+    val originY = y + min(0.15, config.eyeHeight * 0.25)
+    val stepTop = y + config.stepHeight + 0.02
+    var best = Double.POSITIVE_INFINITY
     for (c in colliders) {
+      if (c.isDoor && c.nodeIndex >= 0) {
+        val tr = session?.nodeTransform(c.nodeIndex)
+        if (tr != null && abs(tr.rotation[1]) > 0.25f) continue
+      }
       val b = worldBounds(c)
-      if (b[4] <= lowY || b[1] >= highY) continue
-      if (pose.x + r > b[0] && pose.x - r < b[3] && pose.z + r > b[2] && pose.z - r < b[5]) {
-        return false
+      // Skip floor/rugs below feet, climbable stair treads, and floor-grounded walls/columns.
+      if (b[4] <= originY) continue
+      if (c.walkable && b[4] <= stepTop) continue
+      if (b[1] < originY) continue
+      if (x + r > b[0] && x - r < b[3] && z + r > b[2] && z - r < b[5]) {
+        val clearance = max(0.0, b[1] - y)
+        if (clearance < best) best = clearance
       }
     }
-    return true
+    return best
   }
+
+  private fun hasStandingHeadroom(): Boolean =
+    measureHeadroom(pose.x, pose.y, pose.z) >= config.eyeHeight + 0.12
 
   private fun checkAutoOpenDoors() {
     val s = session ?: return
