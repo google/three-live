@@ -4063,6 +4063,25 @@
       }
     },
     {
+      "id": "feature:architecture-bypass-trimless-cable-coves",
+      "category": "kit",
+      "name": "Architecture bypass & trimless doors, handle defaults, two-finish frames, round / corner-90 windows, polyline cable railings, and recessed cove / linear-channel cutouts",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_architecture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ArchitectureDoorsWindowsRailingsTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ArchitectureDoorsWindowsRailingsTest.kt"
+        }
+      }
+    },
+    {
       "id": "feature:science-grids-atoms-g6",
       "category": "kits",
       "name": "Science bounded 3D scalar/vector grids, non-finite TL211 validation, and instanced createMoleculeGroup atom identity",

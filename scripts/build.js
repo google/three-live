@@ -1624,7 +1624,7 @@ function reportSizes() {
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
-    {name: 'three-live-kit-architecture.min.js', budgetKb: '30'},
+    {name: 'three-live-kit-architecture.min.js', budgetKb: '36'},
     {name: 'three-live-kit-industrial.min.js', budgetKb: '18'},
     {name: 'three-live-kit-science.min.js', budgetKb: '38'},
     {name: 'three-live-kit-interior.min.js', budgetKb: '52'},

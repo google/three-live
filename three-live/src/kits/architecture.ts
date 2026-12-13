@@ -14,9 +14,10 @@
  * - `SlabGeometry` (horizontal floor, ceiling & balcony slabs with stairwell/atrium shaft cutouts)
  * - `StaircaseGeometry` (IBC code-compliant straight, L-landing, U-switchback, and spiral stairs with left/right turn handing)
  * - `RoofGeometry` (gable, hip, shed, mansard, gambrel, and flat-parapet roofs with overhangs & vaulted shells)
- * - `DoorGeometry` (swing, patio multi-slide OX/XO/OXXO, exposed-rail barn, split-jamb pocket & bifold doors across 10 panel/lite styles + hardware)
- * - `WindowGeometry` (fixed, picture, single-hung, double-hung, OX/XO/XOX/OXXO slider, casement, awning, hopper, mullion-grid & arched windows)
- * - `RailingGeometry` (IBC code-spaced baluster, horizontal-bar, and panel guardrails)
+ * - `DoorGeometry` (swing, patio multi-slide OX/XO/OXXO, exposed-rail barn, split-jamb pocket, bifold & closet bypass doors across 10 panel/lite styles, trimless flush jamb returns, return grilles, two-finish frames + hardware)
+ * - `WindowGeometry` (fixed, picture, single-hung, double-hung, OX/XO/XOX/OXXO slider, casement, awning, hopper, mullion-grid, arched, round & butt-glazed corner-90 windows)
+ * - `RailingGeometry` (IBC code-spaced baluster, horizontal-bar, panel, and cable guardrails along polyline paths)
+ * - `createRecessedCove` / `createRecessedLinearChannel` (recessed ceiling lighting housings + cutout rects)
  * - `ColumnGeometry` (Tuscan/Doric classical entasis, fluted, square-pilaster, and H-columns)
  * - `ArchwayGeometry` (semicircular Roman, segmental, and pointed Gothic masonry portals)
  * - `codeStairSpec` (IBC 7-11 riser/tread calculator)
@@ -266,16 +267,34 @@ export type DoorStyle =
   | 'arched';
 
 /** Architectural door operation mechanism. */
-export type DoorOperation = 'swing' | 'slider' | 'barn' | 'pocket' | 'bifold';
+export type DoorOperation =
+  | 'swing'
+  | 'slider'
+  | 'barn'
+  | 'pocket'
+  | 'bifold'
+  | 'bypass';
 
-/** Door hardware trim style. */
-export type DoorHandleStyle = 'lever' | 'knob' | 'push-bar' | 'pull' | 'none';
+/**
+ * Door hardware trim style. Defaults by operation: `swing` -> `lever`,
+ * `pocket` -> `edge-pull`, `bypass` -> `recessed-pull`, `slider` / `barn` ->
+ * `pull`, `bifold` -> `knob`. An explicit `handle` always wins.
+ */
+export type DoorHandleStyle =
+  | 'lever'
+  | 'knob'
+  | 'push-bar'
+  | 'pull'
+  | 'edge-pull'
+  | 'recessed-pull'
+  | 'none';
 
 /** Options for `THREE.Architecture.DoorGeometry`. */
 export interface DoorOptions {
   style?: DoorStyle;
   operation?: DoorOperation;
-  leaves?: 1 | 2 | 4;
+  /** Leaf count: swing `1 | 2`, bifold `2 | 4`, slider `4` (`OXXO`), bypass `2 | 3` panels (default `2`). */
+  leaves?: 1 | 2 | 3 | 4;
   hinge?: 'left' | 'right';
   swingDirection?: 'in' | 'out';
   trackPattern?: string;
@@ -291,6 +310,23 @@ export interface DoorOptions {
   openAngleDeg?: number;
   /** Whether lite styles (`vision-lite`, `half-lite`, `french`) include group-1 glazing panes (default `true`). */
   glazing?: boolean;
+  /**
+   * Trimless opening: no casing; the jambs and head become a flush 12.5 mm
+   * return spanning the full `frameDepth` (set it to the wall thickness).
+   * `pocket` doors keep the split-jamb center slot on the pocket side.
+   * `frameWidth` is ignored when `true`. Default `false`.
+   */
+  trimless?: boolean;
+  /** Add a louvered return-air (HVAC transfer) grille low on each leaf face (default `false`). */
+  returnGrille?: boolean;
+  /**
+   * Split the frame and leaf finish in two: faces pointing to the exterior
+   * (`+Z`) stay in group `0`, every other frame / leaf face moves to group
+   * `3`. Pass 4 materials `[extFrame, glass, hardware, intFrame]` (groups
+   * without a material are not drawn), or use the `{extFrame, intFrame}`
+   * material map of `createDoorGroup`, which pads short arrays. Default `false`.
+   */
+  splitFrame?: boolean;
   origin?: 'floor' | 'center';
   /**
    * Parts to emit (default `'all'`, the full door): `'frame'` is everything
@@ -352,7 +388,9 @@ export type WindowStyle =
   | 'awning'
   | 'hopper'
   | 'mullion-grid'
-  | 'arched';
+  | 'arched'
+  | 'round'
+  | 'corner-90';
 
 /** Options for `THREE.Architecture.WindowGeometry`. */
 export interface WindowOptions {
@@ -376,6 +414,20 @@ export interface WindowOptions {
   sillThickness?: number;
   /** Whether window lites include group-1 glazing panes (default `true`). */
   glazing?: boolean;
+  /**
+   * `'corner-90'` only: length of the return leg that runs back along `-Z`
+   * from the `+X` end (default `width`). The two butt-glazed panes meet
+   * without a corner post.
+   */
+  returnWidth?: number;
+  /**
+   * Split the frame / sash finish for clad windows: `+Z` (exterior) faces
+   * stay in group `0`, the rest move to group `3`. Pass 4 materials
+   * `[extFrame, glass, extFrame, intFrame]` (groups without a material are not
+   * drawn) or use the `{extFrame, intFrame}` material map of
+   * `createWindowGroup`, which pads short arrays. Default `false`.
+   */
+  splitFrame?: boolean;
   origin?: 'center' | 'sill';
 }
 
@@ -437,7 +489,7 @@ export interface ElevatorGroupOptions {
 
 /** Options for `THREE.Architecture.RailingGeometry`. */
 export interface RailingOptions {
-  style?: 'baluster' | 'horizontal-bar' | 'panel';
+  style?: 'baluster' | 'horizontal-bar' | 'panel' | 'cable';
   length?: number;
   height?: number;
   postSpacing?: number;
@@ -445,8 +497,56 @@ export interface RailingOptions {
   postSize?: number;
   railWidth?: number;
   railHeight?: number;
+  /** Horizontal infill members for `'horizontal-bar'` and `'cable'` (cable default: 76 mm max spacing). */
   horizontalBars?: number;
+  /**
+   * Polyline guard path `[[x, y, z], ...]` (2..128 points, meters). `y` is the
+   * walking surface under each point (stair nosing line, landing, balcony), so
+   * rails, infill and cables follow sloped stairs; dense points trace curved
+   * walls (a post at every vertex). Replaces `length` when given; points
+   * closer than `postSize` in plan merge (keeping the higher `y`), and the
+   * plan length is capped at 100 m. Detail is thinned uniformly to stay
+   * within ~40k vertices (with a TL211 warning).
+   */
+  path?: ReadonlyArray<readonly [number, number, number]>;
   origin?: 'floor' | 'center';
+}
+
+/** Cutout rectangle in the ceiling plane (`SlabGeometry` opening-compatible). */
+export interface CeilingCutout {
+  shape: 'rect';
+  x: number;
+  z: number;
+  width: number;
+  depth: number;
+}
+
+/** Options for `THREE.Architecture.createRecessedCove`. */
+export interface RecessedCoveOptions {
+  /** `'slot'` drywall reveal, `'shelf'` indirect cove with a hiding lip, or `'recessed-led'` aluminum LED channel. */
+  profile?: 'slot' | 'shelf' | 'recessed-led';
+  /** Run length along X (m, default `2.4`). */
+  length?: number;
+  /** Clear opening width in the ceiling (m; defaults `0.1` / `0.12` / `0.05`). */
+  width?: number;
+  /** Recess depth above the ceiling plane (m; defaults `0.1` / `0.15` / `0.035`). */
+  depth?: number;
+  /** `'shelf'` only: hidden ledge width beyond the opening on `+Z` (m, default `0.1`). */
+  shelfWidth?: number;
+}
+
+/** Options for `THREE.Architecture.createRecessedLinearChannel`. */
+export interface RecessedLinearChannelOptions {
+  /** Run length along X (m, default `1.2`). */
+  length?: number;
+  /** Inner channel width (m, default `0.06`). */
+  width?: number;
+  /** Channel depth above the ceiling plane (m, default `0.07`). */
+  depth?: number;
+  /** Plaster-in mud flange width on each side (m, default `0.03`; `0` for none). */
+  flange?: number;
+  /** Diffuser lens inset above the ceiling plane (m, default `0.008`). */
+  lensInset?: number;
 }
 
 /** Options for `THREE.Architecture.ColumnGeometry`. */
@@ -487,11 +587,15 @@ export interface ArchwayOptions {
 export function installArchitectureKit(threeNs: any, reg?: any): any {
   let __tlVDepth = 0;
   const _e0 = 'flush panel-1 panel-2 panel-4 panel-6 vision-lite half-lite french louvered arched';
-  const _e1 = 'swing slider barn pocket bifold';
+  const _e1 = 'swing slider barn pocket bifold bypass';
   const _e2 = 'left right bi-parting';
-  const _e3 = 'lever knob push-bar pull none';
+  const _e3 = 'lever knob push-bar pull edge-pull recessed-pull none';
   const _e4 = 'all frame leaves';
-  const _e5 = 'fixed picture single-hung double-hung slider casement awning hopper mullion-grid arched';
+  const _e5 = 'fixed picture single-hung double-hung slider casement awning hopper mullion-grid arched round corner-90';
+  const _k0 = 'style operation leaves hinge swingDirection trackPattern slideSide handle width height thickness includeFrame frameWidth frameDepth openFraction openAngleDeg glazing trimless returnGrille splitFrame origin part leafIndex';
+  const _k1 = 'style width height frameWidth frameDepth openFraction topOpenFraction trackPattern hinge leaves casing mullionsX cols mullionsY rows sill sillDepth sillThickness glazing returnWidth splitFrame origin';
+  const _d0 = {style: _e0, operation: _e1, hinge: 'left right', swingDirection: 'in out', slideSide: _e2, handle: _e3, origin: 'floor center', part: _e4};
+  const _d1 = {style: _e5, hinge: 'left right', origin: 'center sill'};
   // tslint:disable-next-line:no-any
   const vOpt = (ctor: string, o: unknown, keys: string, enums?: Record<string, string>, target?: any) => {
     if (__tlVDepth === 0) return reg?.validateKitOptions?.(ctor, o, keys, enums, target);
@@ -510,6 +614,23 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     } finally {
       __tlVDepth--;
     }
+  };
+  /** Value-level kit diagnostic on `target` (skipped inside rig helpers unless `force`). */
+  // tslint:disable-next-line:no-any
+  const kd = (target: any, symbol: string, message: string, force = false) => {
+    if ((__tlVDepth > 0 && !force) || !target || typeof target !== 'object') return;
+    const d = {code: 'TL211', severity: 'warning', symbol, message};
+    try {
+      const prev = Array.isArray(target.__tlKitDiags) ? target.__tlKitDiags : [];
+      if (prev.length < 32) {
+        Object.defineProperty(target, '__tlKitDiags', {value: [...prev, d], enumerable: false, configurable: true, writable: true});
+      }
+    } catch {}
+  };
+  /** `splitFrame` meshes need slot 3: pad short material arrays with slot 0. */
+  const pad4 = (m: unknown, on: boolean): unknown => {
+    if (!on || !Array.isArray(m) || m.length >= 4 || m.length === 0) return m;
+    return [m[0], m[1] ?? m[0], m[2] ?? m[0], m[0]];
   };
   if (!threeNs || !threeNs.BufferGeometry || !threeNs.BufferAttribute) {
     return null;
@@ -803,6 +924,51 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       uv: b.uv.slice(),
       idx: b.idx.slice(),
     };
+  }
+
+  /**
+   * Two-finish split (`splitFrame`): keeps exterior faces (geometric normal
+   * within 60 deg of `+Z`, or of `+X` too when `ax` is `'zx'`, or only `+X`
+   * for `'x'`) in group 0 and moves every other triangle of a group-0 part
+   * into a new group-3 buffer. Call it on parts in their closed, unrotated
+   * pose. Returns `[b]` when `on` is false.
+   */
+  function splitNz(b: RawBufs, on: boolean, ax: 'z' | 'x' | 'zx' = 'z'): RawBufs[] {
+    if (!on || (b.mat ?? 0) !== 0) return [b];
+    const out: RawBufs[] = [
+      {pos: [], nrm: [], uv: [], idx: [], mat: 0},
+      {pos: [], nrm: [], uv: [], idx: [], mat: 3},
+    ];
+    const maps = [new Map<number, number>(), new Map<number, number>()];
+    const p = b.pos;
+    for (let t = 0; t + 2 < b.idx.length; t += 3) {
+      const [a, c, e] = [b.idx[t], b.idx[t + 1], b.idx[t + 2]];
+      const ux = p[c * 3] - p[a * 3];
+      const uy = p[c * 3 + 1] - p[a * 3 + 1];
+      const vx = p[e * 3] - p[a * 3];
+      const vy = p[e * 3 + 1] - p[a * 3 + 1];
+      const nz = ux * vy - uy * vx;
+      const l = Math.hypot(
+        uy * (p[e * 3 + 2] - p[a * 3 + 2]) - (p[c * 3 + 2] - p[a * 3 + 2]) * vy,
+        (p[c * 3 + 2] - p[a * 3 + 2]) * vx - ux * (p[e * 3 + 2] - p[a * 3 + 2]),
+        nz,
+      );
+      const nx = uy * (p[e * 3 + 2] - p[a * 3 + 2]) - (p[c * 3 + 2] - p[a * 3 + 2]) * vy;
+      const k = (ax !== 'x' && nz > 0.5 * l) || (ax !== 'z' && nx > 0.5 * l) ? 0 : 1;
+      const o = out[k];
+      for (const v of [a, c, e]) {
+        let ni = maps[k].get(v);
+        if (ni === undefined) {
+          ni = o.pos.length / 3;
+          maps[k].set(v, ni);
+          o.pos.push(p[v * 3], p[v * 3 + 1], p[v * 3 + 2]);
+          o.nrm.push(b.nrm[v * 3], b.nrm[v * 3 + 1], b.nrm[v * 3 + 2]);
+          o.uv.push(b.uv[v * 2], b.uv[v * 2 + 1]);
+        }
+        o.idx.push(ni);
+      }
+    }
+    return out.filter((o) => o.idx.length > 0);
   }
 
   function buildBox(
@@ -4377,19 +4543,36 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   class DoorGeometry extends BufferGeometry {
     constructor(options: DoorOptions = {}) {
       super();
-      vOpt('DoorGeometry', options, 'style operation leaves hinge swingDirection trackPattern slideSide handle width height thickness includeFrame frameWidth frameDepth openFraction openAngleDeg glazing origin part leafIndex', {style: _e0, operation: _e1, hinge: 'left right', swingDirection: 'in out', slideSide: _e2, handle: _e3, origin: 'floor center', part: _e4}, this);
+      vOpt('DoorGeometry', options, _k0, _d0, this);
       const style: DoorStyle = options.style ?? 'panel-4';
       const operation: DoorOperation = options.operation ?? 'swing';
+      const isBypass = operation === 'bypass';
       const w = clamp(
-        num(options.width, operation === 'slider' ? 1.8 : 0.9),
+        num(options.width, operation === 'slider' || isBypass ? 1.8 : 0.9),
         0.4,
         8,
       );
       const h = clamp(num(options.height, 2.1), 1.0, 5);
-      const leafT = clamp(num(options.thickness, 0.045), 0.02, 0.2);
+      const leafT = clamp(
+        num(options.thickness, isBypass ? 0.035 : 0.045),
+        0.02,
+        0.2,
+      );
       const includeFrame = options.includeFrame !== false;
-      const fw = clamp(num(options.frameWidth, 0.075), 0.02, 0.3);
-      const fd = clamp(num(options.frameDepth, 0.2), leafT + 0.04, 1.0);
+      const trimless = options.trimless === true;
+      const returnGrille = options.returnGrille === true;
+      const split = options.splitFrame === true;
+      // Trimless openings swap the casing for a flush 12.5 mm jamb return.
+      const fw = trimless
+        ? 0.0125
+        : clamp(num(options.frameWidth, 0.075), 0.02, 0.3);
+      // Bypass panels: 2-3 staggered tracks must fit inside the frame depth.
+      const nBy = options.leaves === 3 ? 3 : 2;
+      const fdMin = isBypass ? nBy * leafT + (nBy - 1) * 0.012 + 0.02 : leafT + 0.04;
+      const fd = clamp(num(options.frameDepth, 0.2), fdMin, Math.max(1.0, fdMin));
+      if (isBypass && options.leaves != null && options.leaves !== 2 && options.leaves !== 3) {
+        kd(this, 'DoorGeometry.leaves', `bypass uses 2 or 3 leaves (got ${options.leaves})`);
+      }
       const hingeSide = options.hinge === 'right' ? 'right' : 'left';
       const swingDir = options.swingDirection === 'in' ? -1 : 1;
       const slideSide = options.slideSide ?? 'right';
@@ -4402,13 +4585,15 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       );
       const handleStyle: DoorHandleStyle =
         options.handle ??
-        (operation === 'slider' ||
-        operation === 'barn' ||
-        operation === 'pocket'
-          ? 'pull'
-          : operation === 'bifold'
-            ? 'knob'
-            : 'lever');
+        (operation === 'pocket'
+          ? 'edge-pull'
+          : isBypass
+            ? 'recessed-pull'
+            : operation === 'slider' || operation === 'barn'
+              ? 'pull'
+              : operation === 'bifold'
+                ? 'knob'
+                : 'lever');
       const origin = options.origin ?? 'floor';
 
       const hW = w * 0.5;
@@ -4417,9 +4602,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       // Owner of each part: -1 = stationary frame, k >= 0 = leaf k.
       const owners: number[] = [];
       const add = (owner: number, ...bufs: RawBufs[]) => {
-        for (const b of bufs) {
-          parts.push(b);
-          owners.push(owner);
+        for (const raw of bufs) {
+          // Leaves arrive pre-split (closed pose) from buildDoorLeaf.
+          for (const b of owner < 0 ? splitNz(raw, split) : [raw]) {
+            parts.push(b);
+            owners.push(owner);
+          }
         }
       };
       const yPivot = origin === 'center' ? -h * 0.5 : 0;
@@ -4716,6 +4904,30 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
                 ),
                 buildBox(hx, hy, zSurf + zSgn * 0.036, 0.018, 0.22, 0.016),
               );
+            } else if (handleStyle === 'edge-pull') {
+              // Flush edge pull: a thin plate on each face at the latch edge
+              // (the edge wrap is added once, below).
+              const ex = latchSign * (lhw - 0.016);
+              hwParts.push(
+                buildBox(ex, hy, zSurf + zSgn * 0.001, 0.028, 0.11, 0.002),
+              );
+            } else if (handleStyle === 'recessed-pull') {
+              // Recessed finger cup: a slim bezel ring proud of each face.
+              const rx = latchSign * Math.max(0, lhw - 0.08);
+              hwParts.push(
+                extrudeProfile(
+                  [
+                    [rx - 0.024, hy - 0.075],
+                    [rx + 0.024, hy - 0.075],
+                    [rx + 0.024, hy + 0.075],
+                    [rx - 0.024, hy + 0.075],
+                  ],
+                  [makeOpeningHoleCW(rx, hy - 0.063, 0.024, 0.126, false)],
+                  zSgn > 0 ? zSurf : zSurf - 0.0015,
+                  zSgn > 0 ? zSurf + 0.0015 : zSurf,
+                  'z',
+                ),
+              );
             } else if (handleStyle === 'knob') {
               const knob = revolveClosedProfile(
                 [
@@ -4757,8 +4969,56 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
               );
             }
           }
+          if (handleStyle === 'edge-pull') {
+            hwParts.push(
+              buildBox(
+                latchSign * (lhw + 0.0005),
+                hy,
+                0,
+                0.0008,
+                0.11,
+                lt + 0.006,
+              ),
+            );
+          }
         }
-        const out: RawBufs[] = [mergeRaw(leafParts)];
+        // Return-air transfer grille: bezel + louvers on both faces.
+        if (returnGrille && lw > 0.3 && lh > 0.6) {
+          const gw = Math.min(0.45, lw * 0.6);
+          const gh = Math.min(0.2, lh * 0.15);
+          const gy = yLeaf0 + Math.max(0.12, stileW * 1.2);
+          const nL = Math.max(2, Math.floor((gh - 0.03) / 0.022));
+          for (const zSgn of [-1, 1]) {
+            const z0 = zSgn > 0 ? lt * 0.5 + 3e-4 : -lt * 0.5 - 0.0033;
+            hwParts.push(
+              extrudeProfile(
+                [
+                  [-gw * 0.5, gy],
+                  [gw * 0.5, gy],
+                  [gw * 0.5, gy + gh],
+                  [-gw * 0.5, gy + gh],
+                ],
+                [makeOpeningHoleCW(0, gy + 0.015, gw - 0.03, gh - 0.03, false)],
+                z0,
+                z0 + 0.003,
+                'z',
+              ),
+            );
+            for (let k = 1; k <= nL; k++) {
+              hwParts.push(
+                buildBox(
+                  0,
+                  gy + 0.015 + ((gh - 0.03) * k) / (nL + 1),
+                  z0 + 0.0015,
+                  gw - 0.032,
+                  0.006,
+                  0.0024,
+                ),
+              );
+            }
+          }
+        }
+        const out: RawBufs[] = splitNz(mergeRaw(leafParts), split);
         if (glassParts.length > 0) out.push(tagRaw(mergeRaw(glassParts), 1));
         if (hwParts.length > 0) out.push(tagRaw(mergeRaw(hwParts), 2));
         return out;
@@ -4937,6 +5197,43 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
             add(k, tagRaw(wheel, 2));
           }
         }
+      } else if (isBypass) {
+        // Closet bypass: 2-3 overlapping panels, one top-track channel each
+        // (the staggered-rail layout of kit-interior's 'bypass-double'
+        // shower door), a floor guide, and per-panel slide metadata. A static
+        // `openFraction` slides only panel 0, so the opening really opens.
+        if (includeFrame) emitPortalFrame();
+        const n = nBy;
+        const trackH = 0.045;
+        const pitch = leafT + 0.012;
+        const zSpan = (n - 1) * pitch;
+        const overlap = Math.min(0.05, w * 0.04);
+        const pw = (w - 0.006 + (n - 1) * overlap) / n;
+        const step = pw - overlap;
+        const trackD = zSpan + leafT + 0.016;
+        add(
+          -1,
+          tagRaw(
+            buildBox(0, h - trackH * 0.5 - 2e-4, 0, w - 4e-4, trackH, trackD),
+            2,
+          ),
+          tagRaw(buildBox(0, 0.01, 0, 0.05, 0.02, trackD - 0.006), 2),
+        );
+        const y0 = 0.025;
+        const lh = h - trackH - 0.029;
+        for (let i = 0; i < n; i++) {
+          const x0 = -hW + 0.003 + pw * 0.5 + i * step;
+          const dir = x0 > 1e-9 ? -1 : 1;
+          const zMid = zSpan * 0.5 - i * pitch;
+          const off = i === 0 ? openFrac * step : 0;
+          const leaf = buildDoorLeaf(pw, lh, y0, leafT, -dir, 'none');
+          xformList(leaf, x0 + dir * off, 0, zMid);
+          add(i, ...leaf);
+          addLeaf('slide', x0, zMid, [dir, 0, 0], {
+            travel: r6(step),
+            offset: r6(off),
+          });
+        }
       } else if (operation === 'pocket') {
         const biPart = slideSide === 'bi-parting' || options.leaves === 2;
         const pDir = slideSide === 'left' ? -1 : 1;
@@ -5106,7 +5403,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         {
           style,
           operation,
-          leaves: options.leaves ?? 1,
+          leaves: isBypass ? nBy : (options.leaves ?? 1),
           hinge: hingeSide,
           handle: handleStyle,
           width: w,
@@ -5116,6 +5413,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           openFraction: openFrac,
           openAngleDeg: openDeg,
           glazing: hasGlazing,
+          trimless,
+          returnGrille,
+          splitFrame: split,
           ...(part === 'all'
             ? {}
             : {part, ...(oneLeaf ? {leafIndex: wantLeaf} : {})}),
@@ -5124,6 +5424,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       );
       const yDoorBase = origin === 'center' ? -h * 0.5 : 0;
       this.userData.frames = {
+        base: {position: [0, yDoorBase, 0], normal: [0, -1, 0], up: [0, 0, 1]},
         threshold: {position: [0, yDoorBase, 0], normal: [0, 0, 1], up: [0, 1, 0]},
         front: {position: [0, yDoorBase, leafT * 0.5], normal: [0, 0, 1], up: [0, 1, 0]},
         back: {position: [0, yDoorBase, -leafT * 0.5], normal: [0, 0, -1], up: [0, 1, 0]},
@@ -5136,10 +5437,15 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   class WindowGeometry extends BufferGeometry {
     constructor(options: WindowOptions = {}) {
       super();
-      vOpt('WindowGeometry', options, 'style width height frameWidth frameDepth openFraction topOpenFraction trackPattern hinge leaves casing mullionsX cols mullionsY rows sill sillDepth sillThickness glazing origin', {style: _e5, hinge: 'left right', origin: 'center sill'}, this);
+      vOpt('WindowGeometry', options, _k1, _d1, this);
       const style: WindowStyle = options.style ?? 'mullion-grid';
-      const w = clamp(num(options.width, 1.2), 0.3, 12);
-      const h = clamp(num(options.height, 1.4), 0.3, 12);
+      const isRound = style === 'round';
+      const isCorner = style === 'corner-90';
+      const w0 = clamp(num(options.width, 1.2), 0.3, 12);
+      const h0 = clamp(num(options.height, 1.4), 0.3, 12);
+      // Round (oculus) windows use the smaller of width / height as diameter.
+      const w = isRound ? Math.min(w0, h0) : w0;
+      const h = isRound ? w : h0;
       const fw = clamp(
         num(options.frameWidth, 0.065),
         0.02,
@@ -5149,13 +5455,16 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const openFrac = clamp(num(options.openFraction, 0), 0, 1);
       const topOpenFrac = clamp(num(options.topOpenFraction, 0), 0, 1);
       const hingeSide = options.hinge === 'right' ? 'right' : 'left';
-      const hasSill = options.sill !== false;
-      const hasCasing = Boolean(options.casing);
+      const hasSill = options.sill !== false && !isRound;
+      const hasCasing = Boolean(options.casing) && !isRound && !isCorner;
       const hasGlazing = options.glazing !== false;
+      const split = options.splitFrame === true;
       const origin = options.origin ?? 'sill';
 
       const hW = w * 0.5;
       const isArched = style === 'arched';
+      const retW = clamp(num(options.returnWidth, w), 0.3, 12);
+      const gt = Math.min(0.006, Math.max(0.002, fd * 0.35));
       const isOperableSash =
         style === 'single-hung' ||
         style === 'double-hung' ||
@@ -5182,8 +5491,102 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       );
 
       const parts: RawBufs[] = [];
+      // Parts split in their closed, unrotated pose (sashes before opening,
+      // corner legs with their own exterior axis); the rest split at the end.
+      const pre = new Set<RawBufs>();
+      const sp = (list: RawBufs[], ax: 'z' | 'x' | 'zx' = 'z'): RawBufs[] => {
+        const out = list.flatMap((b) => splitNz(b, split, ax));
+        for (const b of out) pre.add(b);
+        return out;
+      };
+      const ring = (r: number, cy: number): Pt2[] => {
+        const pts: Pt2[] = [];
+        for (let i = 0; i < 48; i++) {
+          const a = (TAU * i) / 48;
+          pts.push([r * Math.cos(a), cy + r * Math.sin(a)]);
+        }
+        return pts;
+      };
 
-      if (isOperableSash) {
+      if (isRound) {
+        // Oculus: circular frame ring + one round glazing disc.
+        const R = hW;
+        const rIn = Math.max(R * 0.3, R - fw);
+        parts.push(
+          extrudeProfile(ring(R, R), [ring(rIn, R)], -fd * 0.5, fd * 0.5, 'z'),
+        );
+        if (hasGlazing) {
+          parts.push(
+            tagRaw(
+              extrudeProfile(ring(rIn - 1e-3, R), [], -gt * 0.5, gt * 0.5, 'z'),
+              1,
+            ),
+          );
+        }
+      } else if (isCorner) {
+        // Butt-glazed 90 deg corner: X leg along +X (exterior +Z), return leg
+        // back along -Z from the +X end (exterior +X), no corner post.
+        const e = fd * 0.5;
+        // Plan L in (x, z), extruded along Y (profile v = -z).
+        const plan = (pts: ReadonlyArray<[number, number]>): Pt2[] =>
+          pts.map(([x, z]) => [x, -z] as Pt2);
+        const frameL = plan([
+          [-hW, e],
+          [hW + e, e],
+          [hW + e, -retW],
+          [hW - e, -retW],
+          [hW - e, -e],
+          [-hW, -e],
+        ]);
+        parts.push(
+          ...sp([extrudeProfile(frameL, [], h - fw, h, 'y'), extrudeProfile(frameL, [], 0, fw, 'y')], 'zx'),
+        );
+        const gy0 = fw + 2e-4;
+        const gy1 = h - fw - 2e-4;
+        parts.push(
+          buildBox(-hW + fw * 0.5, (gy0 + gy1) * 0.5, 0, fw, gy1 - gy0, fd),
+          ...sp([buildBox(hW, (gy0 + gy1) * 0.5, -retW + fw * 0.5, fd, gy1 - gy0, fw)], 'x'),
+        );
+        if (hasGlazing) {
+          const x0 = -hW + fw + 2e-4;
+          const x1 = hW + gt * 0.5;
+          const z0 = -retW + fw + 2e-4;
+          const z1 = -gt * 0.5 - 2e-4;
+          parts.push(
+            tagRaw(
+              mergeRaw([
+                buildBox((x0 + x1) * 0.5, (gy0 + gy1) * 0.5, 0, x1 - x0, gy1 - gy0 - 2e-4, gt),
+                buildBox(hW, (gy0 + gy1) * 0.5, (z0 + z1) * 0.5, gt, gy1 - gy0 - 2e-4, z1 - z0),
+              ]),
+              1,
+            ),
+          );
+        }
+        if (hasSill) {
+          const sD = clamp(num(options.sillDepth, fd + 0.07), fd + 0.02, 0.8);
+          const sT = clamp(num(options.sillThickness, 0.04), 0.015, 0.2);
+          const b0 = (sD - fd) * 0.35 - sD * 0.5;
+          const b1 = b0 + sD;
+          const xs = -hW - fw * 0.8;
+          const zEnd = -retW - fw * 0.8;
+          parts.push(
+            ...sp([extrudeProfile(
+              plan([
+                [xs, b1],
+                [hW + b1, b1],
+                [hW + b1, zEnd],
+                [hW + b0, zEnd],
+                [hW + b0, b0],
+                [xs, b0],
+              ]),
+              [],
+              -sT - 1e-4,
+              -1e-4,
+              'y',
+            )], 'zx'),
+          );
+        }
+      } else if (isOperableSash) {
         // Outer perimeter window frame with single clear opening, plus inset operable sash sub-solids!
         const outer: Pt2[] = [
           [-hW, 0],
@@ -5258,7 +5661,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           const zSpan = (solved.trackCount - 1) * (pThick + 0.005);
           for (const pan of solved.panels) {
             const zMid = zSpan * 0.5 - pan.track * (pThick + 0.005);
-            const sash = buildFramedLitePanel(
+            const sash = sp(buildFramedLitePanel(
               pan.w,
               clearH - 2 * clr,
               fw + clr,
@@ -5268,7 +5671,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
               cols,
               rows,
               hasGlazing,
-            );
+            ));
             xformList(sash, pan.cx, 0, 0);
             parts.push(...sash);
           }
@@ -5280,7 +5683,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           const ang = openFrac * ((72 * Math.PI) / 180);
           for (let k = 0; k < nLeaves; k++) {
             const rightHinged = nLeaves === 2 ? k === 1 : hingeSide === 'right';
-            const sash = buildFramedLitePanel(
+            const sash = sp(buildFramedLitePanel(
               sashW,
               sashH,
               fw + clr,
@@ -5290,7 +5693,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
               cols,
               rows,
               hasGlazing,
-            );
+            ));
             const cx =
               nLeaves === 2
                 ? (k === 0 ? -1 : 1) * (sashW * 0.5 + clr * 0.5)
@@ -5314,7 +5717,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           // 'awning' (top-hinged outward +Z) or 'hopper' (bottom-hinged inward -Z)
           const sashW = clearW - 2 * clr;
           const sashH = clearH - 2 * clr;
-          const sash = buildFramedLitePanel(
+          const sash = sp(buildFramedLitePanel(
             sashW,
             sashH,
             fw + clr,
@@ -5324,7 +5727,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
             cols,
             rows,
             hasGlazing,
-          );
+          ));
           const isAwning = style === 'awning';
           const tiltRad = -openFrac * (((isAwning ? 45 : 35) * Math.PI) / 180);
           if (Math.abs(tiltRad) > 1e-6) {
@@ -5380,7 +5783,6 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         const paneW = innerW / effCols;
         const paneH = innerH / effRows;
         const holes: Pt2[][] = [];
-        const gt = Math.min(0.006, Math.max(0.002, fd * 0.35));
 
         if (paneW > 0.015 && paneH > 0.015) {
           for (let r = 0; r < effRows; r++) {
@@ -5483,7 +5885,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         parts.push(casingFace, casingBack);
       }
 
-      if (hasSill) {
+      if (hasSill && !isCorner) {
         const sD = clamp(num(options.sillDepth, fd + 0.07), fd + 0.02, 0.8);
         const sT = clamp(num(options.sillThickness, 0.04), 0.015, 0.2);
         parts.push(
@@ -5491,7 +5893,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         );
       }
 
-      const {buf: merged, groups} = mergeGrouped(parts);
+      const {buf: merged, groups} = mergeGrouped(
+        parts.flatMap((b) => (pre.has(b) ? [b] : splitNz(b, split))),
+      );
       if (origin === 'center') xformRaw(merged, 0, -h * 0.5, 0);
 
       applyBuffers(
@@ -5508,13 +5912,22 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           sill: hasSill,
           casing: hasCasing,
           glazing: hasGlazing,
+          splitFrame: split,
+          ...(isCorner ? {returnWidth: retW} : {}),
         },
         groups,
       );
       const yWinBase = origin === 'center' ? -h * 0.5 : 0;
       this.userData.frames = {
+        base: {position: [0, yWinBase, 0], normal: [0, -1, 0], up: [0, 0, 1]},
         sill: {position: [0, yWinBase, 0], normal: [0, 0, 1], up: [0, 1, 0]},
         center: {position: [0, yWinBase + h * 0.5, 0], normal: [0, 0, 1], up: [0, 1, 0]},
+        ...(isCorner
+          ? {
+              corner: {position: [hW, yWinBase, 0], normal: [0.7071, 0, 0.7071], up: [0, 1, 0]},
+              return: {position: [hW, yWinBase + h * 0.5, -retW * 0.5], normal: [1, 0, 0], up: [0, 1, 0]},
+            }
+          : {}),
       };
     }
   }
@@ -5523,16 +5936,39 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   class RailingGeometry extends BufferGeometry {
     constructor(options: RailingOptions = {}) {
       super();
-      vOpt('RailingGeometry', options, 'style length height postSpacing balusterSpacing postSize railWidth railHeight horizontalBars origin', {style: 'baluster horizontal-bar panel', origin: 'floor center'}, this);
+      vOpt('RailingGeometry', options, 'style length height postSpacing balusterSpacing postSize railWidth railHeight horizontalBars path origin', {style: 'baluster horizontal-bar panel cable', origin: 'floor center'}, this);
       const style = options.style ?? 'baluster';
+      const isCable = style === 'cable';
       const len = clamp(num(options.length, 3.0), 0.3, 100);
       const h = clamp(num(options.height, 1.07), 0.4, 4);
       const postSp = clamp(num(options.postSpacing, 1.5), 0.3, 6);
       const balSp = clamp(num(options.balusterSpacing, 0.1), 0.05, 0.5);
+      // Polyline path: validated, finite points only (TL211 on bad input).
+      const raw = options.path as unknown;
+      const pts: Array<[number, number, number]> = [];
+      if (raw !== undefined) {
+        if (!Array.isArray(raw)) {
+          kd(this, 'RailingGeometry.path', 'path must be an array of [x, y, z]');
+        } else {
+          if (raw.length < 2 || raw.length > MAX_SEGS) {
+            kd(this, 'RailingGeometry.path', `path needs 2..${MAX_SEGS} points`);
+          }
+          let bad = false;
+          for (const q of raw.slice(0, MAX_SEGS)) {
+            if (Array.isArray(q) && q.length >= 3 && [0, 1, 2].every((i) => typeof q[i] === 'number' && Number.isFinite(q[i]))) {
+              pts.push([q[0], q[1], q[2]]);
+            } else {
+              bad = true;
+            }
+          }
+          if (bad) kd(this, 'RailingGeometry.path', 'non-finite path points skipped');
+        }
+      }
+      const hasPath = pts.length >= 2;
       const postSz = clamp(
         num(options.postSize, 0.05),
         0.02,
-        Math.min(0.3, len * 0.28),
+        hasPath ? 0.3 : Math.min(0.3, len * 0.28),
       );
       const railW = clamp(num(options.railWidth, 0.06), postSz, 0.35);
       const railH = clamp(
@@ -5543,10 +5979,154 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const origin = options.origin ?? 'floor';
 
       const hL = len * 0.5;
-      const maxBays = Math.max(1, Math.floor((len - postSz) / (postSz * 1.4)));
-      const bays = clamp(Math.ceil(len / postSp), 1, Math.min(64, maxBays));
-      const bayLen = (len - postSz) / bays;
       const parts: RawBufs[] = [];
+      // Merge points closer than postSize in plan (a vertical step keeps the
+      // higher y) and cap the total plan length at 100 m like `length`.
+      const path: Array<[number, number, number]> = [];
+      let total = 0;
+      for (const pt of pts) {
+        const last = path[path.length - 1];
+        if (!last) {
+          path.push([pt[0], pt[1], pt[2]]);
+          continue;
+        }
+        const d = Math.hypot(pt[0] - last[0], pt[2] - last[2]);
+        if (d <= postSz) {
+          last[1] = Math.max(last[1], pt[1]);
+          continue;
+        }
+        if (total + d > 100) {
+          const f = (100 - total) / d;
+          if (f * d > postSz) {
+            path.push([last[0] + (pt[0] - last[0]) * f, last[1] + (pt[1] - last[1]) * f, last[2] + (pt[2] - last[2]) * f]);
+          }
+          kd(this, 'RailingGeometry.path', 'path truncated at 100 m');
+          break;
+        }
+        total += d;
+        path.push([pt[0], pt[1], pt[2]]);
+      }
+      const collapsed = hasPath && path.length < 2;
+      if (collapsed) kd(this, 'RailingGeometry.path', 'path collapsed to < 2 points; using length');
+      const usePath = path.length >= 2 || isCable;
+      if (usePath && path.length < 2) {
+        path.length = 0;
+        path.push([-hL, 0, 0], [hL, 0, 0]);
+      }
+      let bays = 0;
+      if (usePath) {
+        const sBar = (
+          x0: number, x1: number, y0: number, y1: number, th: number, dep: number,
+        ) =>
+          extrudeProfile(
+            [
+              [x0, y0 - th * 0.5],
+              [x1, y1 - th * 0.5],
+              [x1, y1 + th * 0.5],
+              [x0, y0 + th * 0.5],
+            ],
+            [],
+            -dep * 0.5,
+            dep * 0.5,
+            'z',
+          );
+        const botClear = Math.min(0.09, h * 0.12);
+        const botRailH = railH * 0.75;
+        const y1o = h - railH - 2e-4;
+        // Cables: first cable 70 mm above the walking surface, every gap
+        // (including under the rail) <= 76 mm so a 4 in sphere cannot pass.
+        const cab0 = 0.07;
+        const y0o = isCable ? cab0 : botClear + botRailH + 2e-4;
+        const zone = Math.max(0.04, y1o - y0o);
+        const cabNeed = Math.max(2, Math.ceil(zone / 0.076));
+        let nBars = isCable
+          ? clampInt(options.horizontalBars, 2, 64, cabNeed)
+          : clampInt(options.horizontalBars, 2, 16, 5);
+        if (isCable && nBars < cabNeed) {
+          kd(this, 'RailingGeometry.horizontalBars', `cable gaps > 76 mm (need ${cabNeed})`);
+        }
+        const postH = Math.max(0.05, y1o);
+        // Plan bays, then fit posts + infill into a ~40k-vertex budget
+        // (24 vertices per member) by thinning uniformly, with a warning.
+        const segL: number[] = [];
+        for (let k = 0; k + 1 < path.length; k++) {
+          segL.push(Math.hypot(path[k + 1][0] - path[k][0], path[k + 1][2] - path[k][2]));
+        }
+        let ps = postSp;
+        const planBays = () => segL.map((L) => clamp(Math.ceil(L / ps), 1, Math.max(1, Math.floor(L / (postSz * 1.4)))));
+        let nbs = planBays();
+        const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
+        while (sum(nbs) + 1 > MAX_PICKETS && ps < 1e3) {
+          ps *= 1.25;
+          nbs = planBays();
+        }
+        if (ps > postSp) kd(this, 'RailingGeometry.postSpacing', `post spacing widened to ${r6(ps)} m`);
+        const B = sum(nbs);
+        const fixed = B + 1 + segL.length + (isCable ? 0 : B);
+        const per = (bay: number) =>
+          style === 'panel' ? 1 : style === 'baluster' ? Math.max(1, Math.floor(bay / balSp)) : nBars;
+        let want = 0;
+        segL.forEach((L, k) => (want += nbs[k] * per(L / nbs[k])));
+        const budget = Math.floor(40000 / 24);
+        let thin = 1;
+        if (fixed + want > budget) {
+          thin = Math.max(0, budget - fixed) / want;
+          if (style !== 'panel') nBars = Math.max(1, Math.floor(nBars * thin));
+          kd(this, 'RailingGeometry.path', `infill thinned to ${Math.round(thin * 100)}% (40k vertex budget); openings may exceed 4 in (102 mm): shorten the path or split the railing`);
+        }
+        const balSpEff = balSp / Math.max(thin, 1e-3);
+        const cabGap = zone / nBars;
+        for (let k = 0; k + 1 < path.length; k++) {
+          const [ax, ay, az] = path[k];
+          const [bx, by, bz] = path[k + 1];
+          const L = segL[k];
+          const m = (by - ay) / L;
+          const gy = (x: number) => ay + m * x;
+          const seg: RawBufs[] = [];
+          const nb = nbs[k];
+          const xs: number[] = [];
+          for (let j = 0; j <= nb; j++) xs.push((L * j) / nb);
+          // Each segment owns its start post; the last also owns its end post.
+          for (let j = 0; j < xs.length; j++) {
+            if (j === nb && k + 2 < path.length) continue;
+            seg.push(buildBox(xs[j], gy(xs[j]) + postH * 0.5, 0, postSz, postH, postSz));
+          }
+          const e = postSz * 0.5;
+          seg.push(sBar(-e, L + e, gy(-e) + h - railH * 0.5, gy(L + e) + h - railH * 0.5, railH, railW));
+          for (let j = 0; j < nb; j++) {
+            const xa = xs[j] + e + 2e-4;
+            const xb = xs[j + 1] - e - 2e-4;
+            if (xb - xa <= 0.02) continue;
+            bays++;
+            if (!isCable) {
+              seg.push(sBar(xa, xb, gy(xa) + botClear + botRailH * 0.5, gy(xb) + botClear + botRailH * 0.5, botRailH, postSz * 0.7));
+            }
+            if (style === 'panel') {
+              seg.push(tagRaw(sBar(xa + 0.015, xb - 0.015, gy(xa + 0.015) + (y0o + y1o) * 0.5, gy(xb - 0.015) + (y0o + y1o) * 0.5, Math.max(0.02, zone - 0.03), 0.014), 1));
+            } else if (style === 'baluster') {
+              const nBal = clamp(Math.floor((xb - xa) / balSpEff), 1, MAX_PICKETS);
+              const pSz = Math.min(0.018, postSz * 0.4);
+              const bh = Math.max(0.02, zone - Math.abs(m) * pSz - 4e-4);
+              for (let q = 1; q <= nBal; q++) {
+                const x = xa + ((xb - xa) * q) / (nBal + 1);
+                seg.push(buildBox(x, gy(x) + (y0o + y1o) * 0.5, 0, pSz, bh, pSz));
+              }
+            } else {
+              const d = isCable ? 0.005 : Math.min(0.016, zone / (nBars * 2.5));
+              for (let q = 0; q < nBars; q++) {
+                const yo = isCable ? cab0 + q * cabGap : y0o + (zone * (q + 1)) / (nBars + 1);
+                seg.push(sBar(xa, xb, gy(xa) + yo, gy(xb) + yo, d, d));
+              }
+            }
+          }
+          const th = Math.atan2(-(bz - az), bx - ax);
+          for (const b of seg) xformRaw(b, ax, 0, az, th, 0, 0);
+          parts.push(...seg);
+        }
+      } else {
+      const maxBays = Math.max(1, Math.floor((len - postSz) / (postSz * 1.4)));
+      bays = clamp(Math.ceil(len / postSp), 1, Math.min(64, maxBays));
+      const bayLen = (len - postSz) / bays;
 
       // Continuous top rail
       const yTopRailBot = h - railH;
@@ -5617,22 +6197,48 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           }
         }
       }
+      }
 
       const {buf: merged, groups} = mergeGrouped(parts);
-      if (origin === 'center') xformRaw(merged, 0, -h * 0.5, 0);
+      const yOff = origin === 'center' ? -h * 0.5 : 0;
+      if (yOff) xformRaw(merged, 0, yOff, 0);
 
+      let pathLen = len;
+      if (usePath) {
+        pathLen = 0;
+        for (let k = 0; k + 1 < path.length; k++) {
+          pathLen += Math.hypot(path[k + 1][0] - path[k][0], path[k + 1][2] - path[k][2]);
+        }
+      }
       applyBuffers(
         this,
         merged,
         'RailingGeometry',
         {
           style,
-          length: len,
+          length: r6(pathLen),
           height: h,
           bays,
+          ...(usePath ? {points: path.length} : {}),
         },
         groups,
       );
+      const p0 = usePath ? path[0] : [-hL, 0, 0];
+      const p1 = usePath ? path[path.length - 1] : [hL, 0, 0];
+      const pa = usePath ? path[1] : p1;
+      const pb = usePath ? path[path.length - 2] : p0;
+      const dir = (a: readonly number[], b: readonly number[]): [number, number, number] => {
+        const l = Math.hypot(b[0] - a[0], b[2] - a[2]) || 1;
+        return [r6((b[0] - a[0]) / l), 0, r6((b[2] - a[2]) / l)];
+      };
+      const d0 = dir(pa, p0);
+      // With an explicit `path`, `base` sits at the path start.
+      const bp = hasPath && !collapsed ? [p0[0], p0[1] + yOff, p0[2]] : [0, yOff, 0];
+      this.userData.frames = {
+        base: {position: bp, normal: [0, -1, 0], up: [0, 0, 1]},
+        start: {position: [p0[0], p0[1] + yOff, p0[2]], normal: d0, up: [0, 1, 0]},
+        end: {position: [p1[0], p1[1] + yOff, p1[2]], normal: dir(pb, p1), up: [0, 1, 0]},
+      };
     }
   }
 
@@ -5972,15 +6578,18 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
    * panels fold 76 deg (each follower panel is a child pivot toggled from its
    * lead panel), sliding leaves travel fully. Set `linkedLeaves: true` so
    * clicking any operable leaf on a multi-leaf door toggles every leaf in sync.
-   * `materials` may be a `Material`, a `[panel, glass, hardware]` array, or
-   * `{frame?, leaf?}` (and `options.frameMaterial` overrides `<name>_frame`).
+   * `materials` may be a `Material`, a `[panel, glass, hardware]` array,
+   * `{frame?, leaf?}`, or two-finish `{extFrame, intFrame, glass?, hardware?,
+   * leaf?}` (frame and leaves become `splitFrame` geometry with 4-slot
+   * `[extFrame, glass, hardware, intFrame]` materials); `options.frameMaterial`
+   * overrides `<name>_frame`. Bypass panels each get their own slide toggle.
    */
   function createDoorGroup(
     options: DoorGroupOptions = {},
     materials?: unknown,
     // tslint:disable-next-line:no-any THREE.Group from the host namespace.
   ): any {
-    return vGrp('createDoorGroup', options, 'style operation leaves hinge swingDirection trackPattern slideSide handle width height thickness includeFrame frameWidth frameDepth openFraction openAngleDeg glazing origin part leafIndex name duration frameMaterial linkedLeaves', {style: _e0, operation: _e1, hinge: 'left right', swingDirection: 'in out', slideSide: _e2, handle: _e3, origin: 'floor center', part: _e4}, () => {
+    return vGrp('createDoorGroup', options, _k0 + ' name duration frameMaterial linkedLeaves', _d0, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -5997,24 +6606,36 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const duration = clamp(num(opts.duration, 0.6), 0, 10);
     const initFrac =
       opts.openFraction != null ? clamp(num(opts.openFraction, 0), 0, 1) : 0;
-    const linked = opts.linkedLeaves === true;
+    const isBy = opts.operation === 'bypass';
+    // Bypass panels share an opening; linking them would swap or collide them.
+    const linked = opts.linkedLeaves === true && !isBy;
     const isPartMap =
       Boolean(materials) &&
       typeof materials === 'object' &&
       !Array.isArray(materials) &&
       !(materials as {isMaterial?: boolean}).isMaterial &&
       typeof (materials as {type?: unknown}).type !== 'string' &&
-      ('frame' in (materials as object) || 'leaf' in (materials as object));
-    const leafMaterials = isPartMap
-      ? (materials as {leaf?: unknown}).leaf
-      : materials;
+      ['frame', 'leaf', 'extFrame', 'intFrame'].some(
+        (k) => k in (materials as object),
+      );
+    const pm = (isPartMap ? materials : {}) as Record<string, unknown>;
+    // Two-finish frames: `{extFrame, intFrame, glass?, hardware?}`.
+    const two = isPartMap && ('extFrame' in pm || 'intFrame' in pm);
+    const ext = pm.extFrame ?? pm.intFrame;
+    const four = [ext, pm.glass ?? ext, pm.hardware ?? ext, pm.intFrame ?? ext];
+    const leafMaterials = isPartMap ? (two ? (pm.leaf ?? four) : pm.leaf) : materials;
     const frameMaterials =
       opts.frameMaterial !== undefined
         ? opts.frameMaterial
         : isPartMap
-          ? ((materials as {frame?: unknown; leaf?: unknown}).frame ??
-            (materials as {leaf?: unknown}).leaf)
+          ? two
+            ? four
+            : (pm.frame ?? pm.leaf)
           : materials;
+    const splitF = opts.splitFrame === true || (two && opts.frameMaterial === undefined);
+    const splitL = opts.splitFrame === true || (two && pm.leaf === undefined);
+    const frameMats = pad4(frameMaterials, splitF);
+    const leafMats = pad4(leafMaterials, splitL);
     const base: DoorOptions = {...opts, part: 'all', leafIndex: undefined};
     const mk = (
       geo: unknown,
@@ -6029,13 +6650,24 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       mesh.position.set(x, y, z);
       return mesh;
     };
-    const frameGeo = new DoorGeometry({...base, part: 'frame'});
+    const frameGeo = new DoorGeometry({...base, part: 'frame', splitFrame: splitF});
+    // Per-leaf initial fraction (bypass doors pose only panel 0).
+    const leafFrac = (lf: DoorLeafInfo): number =>
+      lf.motion === 'slide' && (lf.travel ?? 0) > 1e-9 && lf.offset != null
+        ? clamp(lf.offset / (lf.travel ?? 1), 0, 1)
+        : initFrac;
     const leaves = (frameGeo.userData.leaves || []) as DoorLeafInfo[];
     const root = new Group();
     root.name = name;
     root.userData.door = {leaves};
+    if (isBy && opts.linkedLeaves === true) {
+      kd(root, 'createDoorGroup.linkedLeaves', 'ignored for bypass', true);
+    }
+    if (isBy && opts.leaves != null && opts.leaves !== 2 && opts.leaves !== 3) {
+      kd(root, 'createDoorGroup.leaves', `bypass uses 2 or 3 leaves (got ${opts.leaves})`, true);
+    }
     if (frameGeo.index && frameGeo.index.count > 0) {
-      root.add(mk(frameGeo, `${name}_frame`, 0, 0, 0, frameMaterials));
+      root.add(mk(frameGeo, `${name}_frame`, 0, 0, 0, frameMats));
     }
     const closed: DoorOptions = {...base, openFraction: 0, openAngleDeg: 0};
     const quatY = (degs: number): number[] => {
@@ -6055,9 +6687,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         pivots[parent.index].add(pivot);
       } else {
         const slideOff =
-          lf.motion === 'slide' && initFrac > 0
-            ? (lf.travel ?? 0) * initFrac
-            : 0;
+          lf.motion === 'slide' ? (lf.travel ?? 0) * leafFrac(lf) : 0;
         pivot.position.set(
           r6(px + lf.axis[0] * slideOff),
           r6(py + lf.axis[1] * slideOff),
@@ -6076,21 +6706,27 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       }
       pivot.add(
         mk(
-          new DoorGeometry({...closed, part: 'leaves', leafIndex: lf.index}),
+          new DoorGeometry({
+            ...closed,
+            part: 'leaves',
+            leafIndex: lf.index,
+            splitFrame: splitL,
+          }),
           `${name}_leaf${lf.index}_mesh`,
           -px,
           -py,
           -pz,
-          leafMaterials,
+          leafMats,
         ),
       );
       pivots[lf.index] = pivot;
     }
-    const startsMostlyOpen = initFrac >= 0.5;
     const leafAction = (
       lf: DoorLeafInfo,
       targetName?: string,
     ): Record<string, unknown> => {
+      const f0 = leafFrac(lf);
+      const startsMostlyOpen = f0 >= 0.5;
       const baseAct: Record<string, unknown> = {
         action: 'toggleTransform',
         duration,
@@ -6103,7 +6739,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           ...baseAct,
           property: 'rotation',
           to: startsMostlyOpen ? closedQ : openQ,
-          ...(initFrac > 0 ? {from: startsMostlyOpen ? openQ : closedQ} : {}),
+          ...(f0 > 0 ? {from: startsMostlyOpen ? openQ : closedQ} : {}),
         };
       }
       const t = lf.travel ?? 0;
@@ -6113,7 +6749,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         ...baseAct,
         property: 'translation',
         to: startsMostlyOpen ? closedP : openP,
-        ...(initFrac > 0 ? {from: startsMostlyOpen ? openP : closedP} : {}),
+        ...(f0 > 0 ? {from: startsMostlyOpen ? openP : closedP} : {}),
       };
     };
     const leads = leaves.filter(
@@ -6151,14 +6787,147 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   });
   }
 
+  // --- 10b. Recessed ceiling lighting geometry (housing only, no lights) ---
+  // Origin is the ceiling finish plane (`y = 0`); the recess rises into the
+  // plenum (`+Y`) and runs along X. Group 0 is the housing, group 1 the LED
+  // strip / diffuser. `geometry.userData.cutout` is the ceiling hole as a
+  // `SlabGeometry`-compatible `{shape: 'rect', x, z, width, depth}`.
+  function finishRecess(
+    // tslint:disable-next-line:no-any
+    g: any,
+    parts: RawBufs[],
+    typeName: string,
+    params: Record<string, unknown>,
+    L: number,
+    cutDepth: number,
+  ) {
+    const {buf, groups} = mergeGrouped(parts);
+    applyBuffers(g, buf, typeName, params, groups);
+    g.userData.cutout = {shape: 'rect', x: 0, z: 0, width: r6(L), depth: r6(cutDepth)};
+    g.userData.frames = {
+      base: {position: [0, 0, 0], normal: [0, -1, 0], up: [1, 0, 0]},
+      start: {position: [r6(-L * 0.5), 0, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
+      end: {position: [r6(L * 0.5), 0, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+    };
+    return g;
+  }
+  /** (z, y) cross-section extruded along X over `[-L/2, L/2]`. */
+  const xSection = (zy: ReadonlyArray<[number, number]>, L: number) =>
+    extrudeProfile(
+      zy.map(([z, y]) => [-z, y] as Pt2),
+      [],
+      -L * 0.5,
+      L * 0.5,
+      'x',
+    );
+  /** Thin-walled U channel (open at `y = 0`), optional flanges at the mouth. */
+  const uChannel = (W: number, D: number, t: number, F: number, ft: number) => {
+    const a = W * 0.5;
+    const b = a + t;
+    return F > 1e-4
+      ? [
+          [-b - F, 0], [-a, 0], [-a, D], [a, D], [a, 0], [b + F, 0],
+          [b + F, ft], [b, ft], [b, D + t], [-b, D + t], [-b, ft], [-b - F, ft],
+        ] as Array<[number, number]>
+      : [[-b, 0], [-a, 0], [-a, D], [a, D], [a, 0], [b, 0], [b, D + t], [-b, D + t]] as Array<[number, number]>;
+  };
+
+  function createRecessedCove(
+    options: RecessedCoveOptions = {},
+    // tslint:disable-next-line:no-any
+  ): any {
+    const g = new BufferGeometry();
+    vOpt('createRecessedCove', options, 'profile length width depth shelfWidth', {profile: 'slot shelf recessed-led'}, g);
+    const o = options && typeof options === 'object' ? options : {};
+    const profile = o.profile === 'shelf' || o.profile === 'recessed-led' ? o.profile : 'slot';
+    const L = clamp(num(o.length, 2.4), 0.1, 30);
+    const isLed = profile === 'recessed-led';
+    const W = clamp(num(o.width, profile === 'shelf' ? 0.12 : isLed ? 0.05 : 0.1), 0.01, 1);
+    // The shelf profile needs room for its ledge, 35 mm lip and cove ceiling.
+    const D = clamp(num(o.depth, profile === 'shelf' ? 0.15 : isLed ? 0.035 : 0.1), profile === 'shelf' ? 0.08 : 0.01, 1);
+    const t = isLed ? 0.0015 : 0.0125;
+    const a = W * 0.5;
+    const Lc = L - 0.02;
+    const parts: RawBufs[] = [];
+    let S = 0;
+    if (profile === 'shelf') {
+      S = clamp(num(o.shelfWidth, 0.1), 0.03, 0.6);
+      const yL = Math.max(t + 0.01, D * 0.45);
+      const box = (z0: number, z1: number, y0: number, y1: number) =>
+        buildBox(0, (y0 + y1) * 0.5, (z0 + z1) * 0.5, L, y1 - y0, z1 - z0);
+      parts.push(
+        box(-a - t, -a, 0, D),
+        box(-a - t, a + S + t, D + 2e-4, D + t + 2e-4),
+        box(a + S, a + S + t, yL, D),
+        box(a, a + S - 2e-4, yL - t, yL),
+        box(a, a + t, 0, yL - t - 2e-4),
+        box(a, a + t, yL + 2e-4, yL + 0.035),
+        tagRaw(buildBox(0, yL + 0.0022, a + t + 0.02, Lc, 0.004, 0.012), 1),
+      );
+    } else {
+      parts.push(xSection(uChannel(W, D, t, 0, 0), L));
+      parts.push(
+        tagRaw(
+          isLed
+            ? buildBox(0, 0.0055, 0, Lc, 0.0015, W - 4e-4)
+            : buildBox(0, D - 0.0022, 0, Lc, 0.004, Math.min(0.012, W * 0.5)),
+          1,
+        ),
+      );
+    }
+    return finishRecess(
+      g,
+      parts,
+      'RecessedCoveGeometry',
+      {profile, length: L, width: W, depth: D, ...(S ? {shelfWidth: S} : {})},
+      L,
+      W + 2 * t,
+    );
+  }
+
+  function createRecessedLinearChannel(
+    options: RecessedLinearChannelOptions = {},
+    // tslint:disable-next-line:no-any
+  ): any {
+    const g = new BufferGeometry();
+    vOpt('createRecessedLinearChannel', options, 'length width depth flange lensInset', undefined, g);
+    const o = options && typeof options === 'object' ? options : {};
+    const L = clamp(num(o.length, 1.2), 0.1, 30);
+    const W = clamp(num(o.width, 0.06), 0.01, 0.5);
+    const D = clamp(num(o.depth, 0.07), 0.015, 0.5);
+    const F = clamp(num(o.flange, 0.03), 0, 0.15);
+    const inset = clamp(num(o.lensInset, 0.008), 0.001, D - 0.008);
+    const t = 0.0015;
+    const Lc = L - 0.004;
+    return finishRecess(
+      g,
+      [
+        xSection(uChannel(W, D, t, F, 0.0015), L),
+        tagRaw(
+          mergeRaw([
+            buildBox(0, inset + 0.001, 0, Lc, 0.002, W - 4e-4),
+            buildBox(0, D - 0.0022, 0, Lc, 0.004, W * 0.4),
+          ]),
+          1,
+        ),
+      ],
+      'RecessedLinearChannelGeometry',
+      {length: L, width: W, depth: D, flange: F, lensInset: inset},
+      L,
+      W + 2 * t,
+    );
+  }
+
   // --- 11. Window rigs (frame + pivoting / sliding operable sash groups) ---
+  // `materials`: a `Material`, `[frame, glass]`, `{frame?, sash?}`, or clad
+  // `{extFrame, intFrame, glass?, sash?}` (splits frame / sash finishes).
   let windowSeq = 0;
   function createWindowGroup(
     options: WindowGroupOptions = {},
     materials?: unknown,
     // tslint:disable-next-line:no-any THREE.Group from the host namespace.
   ): any {
-    return vGrp('createWindowGroup', options, 'style width height frameWidth frameDepth openFraction topOpenFraction trackPattern hinge leaves casing mullionsX cols mullionsY rows sill sillDepth sillThickness glazing origin name duration openAngleDeg frameMaterial linkedSashes', {style: _e5, hinge: 'left right', origin: 'center sill'}, () => {
+    return vGrp('createWindowGroup', options, _k1 + ' name duration openAngleDeg frameMaterial linkedSashes', _d1, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -6196,18 +6965,31 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       !Array.isArray(materials) &&
       !(materials as {isMaterial?: boolean}).isMaterial &&
       typeof (materials as {type?: unknown}).type !== 'string' &&
-      ('frame' in (materials as object) || 'sash' in (materials as object));
+      ['frame', 'sash', 'extFrame', 'intFrame'].some(
+        (k) => k in (materials as object),
+      );
+    const pm = (isPartMap ? materials : {}) as Record<string, unknown>;
+    // Clad two-finish frames: `{extFrame, intFrame, glass?}`.
+    const two = isPartMap && ('extFrame' in pm || 'intFrame' in pm);
+    const ext = pm.extFrame ?? pm.intFrame;
+    const four = [ext, pm.glass ?? ext, ext, pm.intFrame ?? ext];
     const sashMaterials = isPartMap
-      ? ((materials as {sash?: unknown; frame?: unknown}).sash ??
-        (materials as {frame?: unknown}).frame)
+      ? two
+        ? (pm.sash ?? four)
+        : (pm.sash ?? pm.frame)
       : materials;
     const frameMaterials =
       opts.frameMaterial !== undefined
         ? opts.frameMaterial
         : isPartMap
-          ? ((materials as {frame?: unknown; sash?: unknown}).frame ??
-            (materials as {sash?: unknown}).sash)
+          ? two
+            ? four
+            : (pm.frame ?? pm.sash)
           : materials;
+    const splitF = opts.splitFrame === true || (two && opts.frameMaterial === undefined);
+    const splitS = opts.splitFrame === true || (two && pm.sash === undefined);
+    const frameMats = pad4(frameMaterials, splitF);
+    const sashMats = pad4(sashMaterials, splitS);
 
     const toGeo = (
       parts: RawBufs[],
@@ -6254,9 +7036,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     root.userData.xr = {interact: 'window'};
 
     if (!isOperable) {
-      const geo = new WindowGeometry(opts);
+      const geo = new WindowGeometry({...opts, splitFrame: splitF});
       root.userData.window = {style, sashes: []};
-      root.add(mk(geo, `${name}_frame`, 0, 0, 0, frameMaterials));
+      root.add(mk(geo, `${name}_frame`, 0, 0, 0, frameMats));
       return root;
     }
 
@@ -6324,12 +7106,16 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     if (yOff !== 0) xformList(frameParts, 0, yOff, 0);
     root.add(
       mk(
-        toGeo(frameParts, 'WindowFrameGeometry', {style, width: w, height: h}),
+        toGeo(
+          frameParts.flatMap((b) => splitNz(b, splitF)),
+          'WindowFrameGeometry',
+          {style, width: w, height: h},
+        ),
         `${name}_frame`,
         0,
         0,
         0,
-        frameMaterials,
+        frameMats,
       ),
     );
 
@@ -6351,6 +7137,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       sashes.push(fullInfo);
       sashInitFracs.push(sInitFrac);
       const [px, py, pz] = info.pivot;
+      sashParts = sashParts.flatMap((b) => splitNz(b, splitS));
       xformList(sashParts, -px, -py + yOff, -pz);
       const pivot = new Group();
       pivot.name = `${name}_sash${idx}`;
@@ -6376,7 +7163,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           0,
           0,
           0,
-          sashMaterials,
+          sashMats,
         ),
       );
       root.add(pivot);
@@ -6937,6 +7724,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     createDoorGroup,
     createWindowGroup,
     createElevatorGroup,
+    createRecessedCove,
+    createRecessedLinearChannel,
     buildWallNetwork,
     WallGeometry,
     WallNetworkGeometry,

@@ -2609,6 +2609,384 @@ for (const [name, fn] of [
   );
 }
 
+// PR 2 additions: bypass doors, trimless / pocket returns, handle defaults,
+// return grilles, two-finish frames, round / corner windows, cable railings,
+// and recessed cove / linear channel geometry.
+{
+  console.log('\n--- Bypass, trimless, handles, clad frames, cable rails, coves ---');
+  // tslint:disable-next-line:no-any Geometry / glTF / metadata JSON.
+  type Json = any;
+  const triCount = (g: Json) => (g.index ? g.index.count / 3 : 0);
+  const bbox = (g: Json) => {
+    const p = g.getAttribute('position').array as Float32Array;
+    const lo = [Infinity, Infinity, Infinity];
+    const hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < p.length; i += 3) {
+      for (let c = 0; c < 3; c++) {
+        lo[c] = Math.min(lo[c], p[i + c]);
+        hi[c] = Math.max(hi[c], p[i + c]);
+      }
+    }
+    return {lo, hi};
+  };
+  const groupMats = (g: Json) => (g.groups || []).map((gr: Json) => gr.materialIndex);
+  const diagCodes = (o: Json) => ((o && o.__tlKitDiags) || []).map((d: Json) => `${d.code}:${d.symbol}`);
+
+  // 1. Bypass closet doors (2 and 3 panels).
+  for (const n of [2, 3]) {
+    const o = {operation: 'bypass', leaves: n, width: 1.8, style: 'flush'};
+    const all = new Arch.DoorGeometry(o);
+    const info = all.userData.leaves;
+    const frame = new Arch.DoorGeometry({...o, part: 'frame'});
+    const per = info.map((lf: Json) => new Arch.DoorGeometry({...o, part: 'leaves', leafIndex: lf.index}));
+    const zs = new Set(info.map((lf: Json) => lf.pivot[2]));
+    assert(
+      info.length === n &&
+        info.every((lf: Json) => lf.motion === 'slide' && lf.operation === 'bypass' && lf.travel > 0.5) &&
+        zs.size === n &&
+        triCount(frame) + per.reduce((a: number, g: Json) => a + triCount(g), 0) === triCount(all) &&
+        all.parameters.handle === 'recessed-pull' &&
+        bbox(all).lo[1] >= -1e-6,
+      `DoorGeometry bypass (${n} panels): staggered tracks, slide metadata, partition, recessed-pull default, grounded`,
+    );
+    per.forEach((g: Json, i: number) =>
+      auditGeometry(g, `DoorGeometry bypass ${n} leaf ${i}`, {expectWatertight: true}),
+    );
+    auditGeometry(frame, `DoorGeometry bypass ${n} frame + track + guide`, {expectWatertight: true});
+    const ajar = new Arch.DoorGeometry({...o, openFraction: 1}).userData.leaves;
+    assert(
+      Math.abs(ajar[0].offset - ajar[0].travel) < 1e-6 && ajar.slice(1).every((lf: Json) => lf.offset === 0),
+      `DoorGeometry bypass (${n}) static openFraction slides only panel 0 open`,
+    );
+  }
+  const bypassRig = Arch.createDoorGroup({operation: 'bypass', leaves: 3, width: 2.4, name: 'Closet3'});
+  const bpPivots = bypassRig.children.filter((c: Json) => /_leaf\d$/.test(c.name));
+  const bpScene = new Scene();
+  bpScene.add(bypassRig);
+  const bpGltf = parseGLB(sceneToGLB(bpScene)).gltf;
+  assert(
+    bpPivots.length === 3 &&
+      bpPivots.every(
+        (pv: Json) =>
+          pv.userData.xr?.interact === 'door' &&
+          pv.userData.interactivity?.onSelect?.[0]?.property === 'translation',
+      ) &&
+      bpGltf.extensionsUsed.includes('KHR_interactivity') &&
+      bpGltf.nodes.filter((nd: Json) => nd.extras?.interactivity).length === 3,
+    'createDoorGroup (bypass 3): every panel is an interact:door pivot with its own KHR_interactivity slide',
+  );
+  const bpAjar = Arch.createDoorGroup({operation: 'bypass', openFraction: 1, name: 'BpAjar'});
+  const bpA0 = bpAjar.children.find((c: Json) => c.name === 'BpAjar_leaf0');
+  const bpA1 = bpAjar.children.find((c: Json) => c.name === 'BpAjar_leaf1');
+  const bpInfo = bpAjar.userData.door.leaves;
+  assert(
+    Math.abs(bpA0.position.x - (bpInfo[0].pivot[0] + bpInfo[0].travel)) < 1e-5 &&
+      Math.abs(bpA1.position.x - bpInfo[1].pivot[0]) < 1e-5 &&
+      bpA0.userData.interactivity.onSelect[0].from !== undefined &&
+      bpA1.userData.interactivity.onSelect[0].from === undefined,
+    'createDoorGroup bypass openFraction poses only panel 0 and keeps the others closed',
+  );
+
+  // 2. Handle defaults by operation + explicit override + new handle geometry.
+  const handleOf = (o: Json) => new Arch.DoorGeometry(o).parameters.handle;
+  assert(
+    handleOf({}) === 'lever' &&
+      handleOf({operation: 'pocket'}) === 'edge-pull' &&
+      handleOf({operation: 'bypass'}) === 'recessed-pull' &&
+      handleOf({operation: 'slider'}) === 'pull' &&
+      handleOf({operation: 'barn'}) === 'pull' &&
+      handleOf({operation: 'bifold'}) === 'knob' &&
+      handleOf({operation: 'pocket', handle: 'pull'}) === 'pull' &&
+      handleOf({operation: 'swing', handle: 'recessed-pull'}) === 'recessed-pull',
+    'DoorHandleStyle defaults by operation (swing lever, pocket edge-pull, bypass recessed-pull, slider pull) and explicit handle wins',
+  );
+  for (const handle of ['edge-pull', 'recessed-pull']) {
+    const g = new Arch.DoorGeometry({handle, part: 'leaves', leafIndex: 0});
+    const none = new Arch.DoorGeometry({handle: 'none', part: 'leaves', leafIndex: 0});
+    assert(groupMats(g).includes(2) && triCount(g) > triCount(none), `DoorGeometry handle '${handle}' adds group-2 hardware`);
+    auditGeometry(g, `DoorGeometry swing leaf (${handle})`, {expectWatertight: true});
+  }
+  auditGeometry(
+    new Arch.DoorGeometry({operation: 'pocket', part: 'leaves', leafIndex: 0}),
+    'DoorGeometry pocket leaf (default edge-pull)',
+    {expectWatertight: true},
+  );
+
+  // 3. Trimless openings: flush drywall returns, pocket center slot.
+  const trimSwing = new Arch.DoorGeometry({trimless: true, part: 'frame', width: 0.9});
+  const cased = new Arch.DoorGeometry({part: 'frame', width: 0.9});
+  const tb = bbox(trimSwing);
+  assert(
+    Math.abs(tb.hi[0] - (0.45 + 0.0125)) < 1e-4 &&
+      Math.abs(tb.hi[1] - (2.1 + 0.0125)) < 1e-4 &&
+      bbox(cased).hi[0] > 0.5 &&
+      trimSwing.parameters.trimless === true,
+    'DoorGeometry trimless: no casing, 12.5 mm flush returns on jambs and head',
+  );
+  auditGeometry(trimSwing, 'DoorGeometry trimless swing returns', {expectWatertight: true});
+  const trimPocket = new Arch.DoorGeometry({operation: 'pocket', trimless: true, part: 'frame', slideSide: 'right'});
+  const tpPos = trimPocket.getAttribute('position').array as Float32Array;
+  let slotClear = true;
+  let strikeSolid = false;
+  for (let i = 0; i < tpPos.length; i += 3) {
+    const [x, y, z] = [tpPos[i], tpPos[i + 1], tpPos[i + 2]];
+    if (x > 0.45 && y < 2.0 && Math.abs(z) < 0.02) slotClear = false;
+    if (x < -0.45 && y < 2.0 && Math.abs(z) > 0.09) strikeSolid = true;
+  }
+  assert(
+    slotClear && strikeSolid && bbox(trimPocket).hi[0] < 0.45 + 0.013,
+    'DoorGeometry trimless pocket: full-depth 90 deg return on the strike side, center slot on the pocket side',
+  );
+  auditGeometry(trimPocket, 'DoorGeometry trimless pocket returns', {expectWatertight: true});
+  auditGeometry(
+    new Arch.DoorGeometry({operation: 'bypass', trimless: true, part: 'frame'}),
+    'DoorGeometry trimless bypass returns + track',
+    {expectWatertight: true},
+  );
+
+  // 4. Return-air grille.
+  const grille = new Arch.DoorGeometry({returnGrille: true, part: 'leaves', leafIndex: 0});
+  const plain = new Arch.DoorGeometry({part: 'leaves', leafIndex: 0});
+  assert(triCount(grille) > triCount(plain) + 100 && grille.parameters.returnGrille === true, 'DoorGeometry returnGrille adds louvered grille faces');
+  auditGeometry(grille, 'DoorGeometry leaf with returnGrille', {expectWatertight: true});
+
+  // 5. Two-finish frames (splitFrame / extFrame + intFrame material slots).
+  const splitDoor = new Arch.DoorGeometry({style: 'french', leaves: 2, width: 1.5, splitFrame: true});
+  const oneDoor = new Arch.DoorGeometry({style: 'french', leaves: 2, width: 1.5});
+  const extOk = (g: Json) => {
+    const p = g.getAttribute('position').array as Float32Array;
+    const ix = g.index.array;
+    const gr = g.groups.find((x: Json) => x.materialIndex === 0);
+    for (let t = gr.start; t < gr.start + gr.count; t += 3) {
+      const [a, b, c] = [ix[t] * 3, ix[t + 1] * 3, ix[t + 2] * 3];
+      const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+      const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+      const nz = ux * vy - uy * vx;
+      const l = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, nz);
+      if (!(nz > 0.49 * l)) return false;
+    }
+    return true;
+  };
+  assert(
+    groupMats(splitDoor).includes(3) && !groupMats(oneDoor).includes(3) && triCount(splitDoor) === triCount(oneDoor) && extOk(splitDoor),
+    'DoorGeometry splitFrame moves interior-facing frame / leaf faces to group 3 without changing the mesh',
+  );
+  const cladRig = Arch.createDoorGroup(
+    {operation: 'slider', style: 'french', name: 'Clad'},
+    {extFrame: new MeshStandardMaterial(), intFrame: new MeshStandardMaterial(), glass: new MeshStandardMaterial()},
+  );
+  const cladMeshes: Json[] = [];
+  cladRig.traverse((nd: Json) => nd.isMesh && cladMeshes.push(nd));
+  assert(
+    cladMeshes.length > 1 &&
+      cladMeshes.every((m: Json) => Array.isArray(m.material) && m.material.length === 4 && groupMats(m.geometry).includes(3)),
+    'createDoorGroup {extFrame, intFrame} assigns 4-slot two-finish materials to the frame and leaves',
+  );
+  const splitWin = new Arch.WindowGeometry({style: 'casement', splitFrame: true});
+  assert(groupMats(splitWin).includes(3) && extOk(splitWin), 'WindowGeometry splitFrame (clad window) emits an interior group 3');
+  const cladWin = Arch.createWindowGroup({style: 'double-hung', name: 'CladWin'}, {extFrame: new MeshStandardMaterial(), intFrame: new MeshStandardMaterial()});
+  const cwMeshes: Json[] = [];
+  cladWin.traverse((nd: Json) => nd.isMesh && cwMeshes.push(nd));
+  assert(
+    cwMeshes.length === 3 && cwMeshes.every((m: Json) => m.material.length === 4 && groupMats(m.geometry).includes(3)),
+    'createWindowGroup {extFrame, intFrame} splits frame and sash finishes',
+  );
+
+  // 6. Round and corner-90 windows.
+  const round = new Arch.WindowGeometry({style: 'round', width: 0.9, height: 1.4});
+  const rb = bbox(round);
+  assert(
+    Math.abs(rb.hi[0] - 0.45) < 1e-3 && Math.abs(rb.hi[1] - 0.9) < 1e-3 && rb.lo[1] > -1e-6 && groupMats(round).includes(1) && round.userData.frames.base,
+    'WindowGeometry round: oculus diameter = min(width, height), grounded at the sill, glazed',
+  );
+  auditGeometry(round, 'WindowGeometry round', {expectWatertight: true});
+  const corner = new Arch.WindowGeometry({style: 'corner-90', width: 1.6, returnWidth: 1.0, height: 1.2});
+  const cb = bbox(corner);
+  assert(
+    cb.lo[2] < -0.99 && cb.hi[0] > 0.8 && corner.userData.frames.corner && corner.parameters.returnWidth === 1.0 && groupMats(corner).includes(1),
+    'WindowGeometry corner-90: butt-glazed X leg + -Z return leg with corner frame',
+  );
+  auditGeometry(corner, 'WindowGeometry corner-90', {expectWatertight: true});
+  const roundRig = Arch.createWindowGroup({style: 'round', name: 'Oculus'});
+  assert(roundRig.userData.window.sashes.length === 0 && roundRig.children.length === 1, 'createWindowGroup round is a fixed frame rig');
+
+  // 7. Cable railings along polylines (straight, sloped stair, curved wall).
+  const cable = new Arch.RailingGeometry({style: 'cable', length: 3});
+  assert(cable.parameters.style === 'cable' && cable.userData.frames.base && cable.userData.frames.end, 'RailingGeometry cable (straight) exposes base/start/end frames');
+  auditGeometry(cable, 'RailingGeometry cable (straight)', {expectWatertight: true});
+  const stair = new Arch.RailingGeometry({style: 'cable', path: [[0, 0, 0], [2.8, 1.8, 0], [3.8, 1.8, 0]]});
+  const sb = bbox(stair);
+  assert(
+    Math.abs(sb.hi[1] - (1.8 + 1.07)) < 0.03 && sb.lo[1] > -1e-6 && stair.parameters.points === 3 && stair.userData.frames.end.position[1] === 1.8,
+    'RailingGeometry cable path follows the sloped stair + landing (rail top = walking surface + height)',
+  );
+  auditGeometry(stair, 'RailingGeometry cable (sloped stair path)', {expectWatertight: true});
+  const arc: Array<[number, number, number]> = [];
+  for (let i = 0; i <= 12; i++) {
+    const a = (Math.PI * i) / 24;
+    arc.push([3 * Math.cos(a), 0, -3 * Math.sin(a)]);
+  }
+  for (const style of ['cable', 'baluster', 'panel', 'horizontal-bar']) {
+    const g = new Arch.RailingGeometry({style, path: arc});
+    assert(g.getAttribute('position').count < 100000, `RailingGeometry ${style} curved path stays within the vertex limit`);
+    auditGeometry(g, `RailingGeometry ${style} (curved wall path)`, {expectWatertight: true});
+  }
+
+  // 8. Recessed cove / linear channel geometry + ceiling cutout rect.
+  for (const profile of ['slot', 'shelf', 'recessed-led']) {
+    const g = Arch.createRecessedCove({profile, length: 2});
+    const b = bbox(g);
+    const c = g.userData.cutout;
+    assert(
+      c.shape === 'rect' && c.width === 2 && c.depth > 0.02 && b.lo[1] > -1e-6 && groupMats(g).includes(1) && g.userData.frames.base && g.parameters.profile === profile,
+      `createRecessedCove (${profile}): geometry above the ceiling plane + cutout ${c.width}x${c.depth}`,
+    );
+    auditGeometry(g, `createRecessedCove (${profile})`, {expectWatertight: true});
+  }
+  const chan = Arch.createRecessedLinearChannel({length: 1.5, width: 0.05, flange: 0.02});
+  assert(
+    Math.abs(chan.userData.cutout.depth - 0.053) < 1e-6 && chan.userData.cutout.width === 1.5 && bbox(chan).lo[1] > -1e-6,
+    'createRecessedLinearChannel returns the ceiling cutout rect (channel + walls)',
+  );
+  auditGeometry(chan, 'createRecessedLinearChannel', {expectWatertight: true});
+  auditGeometry(Arch.createRecessedLinearChannel({flange: 0}), 'createRecessedLinearChannel (no flange)', {expectWatertight: true});
+  const slab = new Arch.SlabGeometry({width: 4, depth: 3, openings: [chan.userData.cutout]});
+  auditGeometry(slab, 'SlabGeometry with a recessed-channel cutout opening', {expectWatertight: true});
+
+  // 8b. Audit follow-ups: per-part finish split, padding, railing path guards.
+  const g0Tris = (g: Json) => {
+    const gr = (g.groups || []).find((x: Json) => x.materialIndex === 0);
+    return gr ? gr.count / 3 : 0;
+  };
+  const triNormals = (g: Json, mat: number) => {
+    const p = g.getAttribute('position').array as Float32Array;
+    const ix = g.index.array;
+    const out: Array<{n: number[]; c: number[]}> = [];
+    for (const gr of g.groups.filter((x: Json) => x.materialIndex === mat)) {
+      for (let t = gr.start; t < gr.start + gr.count; t += 3) {
+        const [a, b, c] = [ix[t] * 3, ix[t + 1] * 3, ix[t + 2] * 3];
+        const u = [p[b] - p[a], p[b + 1] - p[a + 1], p[b + 2] - p[a + 2]];
+        const v = [p[c] - p[a], p[c + 1] - p[a + 1], p[c + 2] - p[a + 2]];
+        const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        const l = Math.hypot(n[0], n[1], n[2]) || 1;
+        out.push({n: n.map((x) => x / l), c: [0, 1, 2].map((k) => (p[a + k] + p[b + k] + p[c + k]) / 3)});
+      }
+    }
+    return out;
+  };
+  const cornerSplit = new Arch.WindowGeometry({style: 'corner-90', width: 1.6, returnWidth: 1.0, splitFrame: true});
+  const retExt = triNormals(cornerSplit, 3).filter((t) => t.n[0] > 0.9 && t.c[0] > 0.8 + 0.06);
+  const retExt0 = triNormals(cornerSplit, 0).filter((t) => t.n[0] > 0.9 && t.c[0] > 0.8 + 0.06);
+  assert(retExt.length === 0 && retExt0.length > 0, `corner-90 splitFrame keeps the return leg's +X exterior faces in group 0 (${retExt.length} misfiled)`);
+  const casClosed = new Arch.WindowGeometry({style: 'casement', splitFrame: true});
+  const casOpen = new Arch.WindowGeometry({style: 'casement', splitFrame: true, openFraction: 1});
+  const awnOpen = new Arch.WindowGeometry({style: 'awning', splitFrame: true, openFraction: 1});
+  const awnClosed = new Arch.WindowGeometry({style: 'awning', splitFrame: true});
+  assert(
+    g0Tris(casOpen) === g0Tris(casClosed) && g0Tris(awnOpen) === g0Tris(awnClosed) && g0Tris(casOpen) > 0,
+    'splitFrame classifies open casement / awning sashes in their closed pose (exterior stays group 0)',
+  );
+  const m3 = [new MeshStandardMaterial(), new MeshStandardMaterial(), new MeshStandardMaterial()];
+  const padDoor = Arch.createDoorGroup({splitFrame: true, name: 'PadDoor'}, m3);
+  const padWin = Arch.createWindowGroup({style: 'casement', splitFrame: true, name: 'PadWin'}, m3.slice(0, 2));
+  const padMeshes: Json[] = [];
+  padDoor.traverse((nd: Json) => nd.isMesh && padMeshes.push(nd));
+  padWin.traverse((nd: Json) => nd.isMesh && padMeshes.push(nd));
+  assert(
+    padMeshes.length >= 4 && padMeshes.every((m: Json) => m.material.length === 4 && m.material[3] === m3[0]),
+    'createDoorGroup / createWindowGroup splitFrame pad short material arrays (slot 3 = slot 0)',
+  );
+  // Bypass: actual panel count, warnings, linkedLeaves ignored, track fits.
+  const by4 = new Arch.DoorGeometry({operation: 'bypass', leaves: 4} as Json);
+  const by3 = new Arch.DoorGeometry({operation: 'bypass', leaves: 3, frameDepth: 0.05, part: 'frame'});
+  const by3b = bbox(by3);
+  const byLinked = Arch.createDoorGroup({operation: 'bypass', leaves: 3, linkedLeaves: true, name: 'ByLinked'});
+  const byPiv = byLinked.children.filter((c: Json) => /_leaf\d$/.test(c.name));
+  assert(
+    by4.parameters.leaves === 2 && diagCodes(by4).includes('TL211:DoorGeometry.leaves') &&
+      new Arch.DoorGeometry({operation: 'bypass', leaves: 3}).parameters.leaves === 3 &&
+      by3b.hi[2] - by3b.lo[2] >= 3 * 0.035 + 2 * 0.012 + 0.016 - 1e-6 &&
+      byPiv.length === 3 && byPiv.every((pv: Json) => pv.userData.interactivity.onSelect.length === 1) &&
+      diagCodes(byLinked).includes('TL211:createDoorGroup.linkedLeaves'),
+    'Bypass reports its panel count, warns on leaves/linkedLeaves, and deepens the frame to fit the tracks',
+  );
+  const biPock = {operation: 'pocket', slideSide: 'bi-parting', width: 1.2};
+  const bp0 = bbox(new Arch.DoorGeometry({...biPock, part: 'leaves', leafIndex: 0}));
+  const bp1 = bbox(new Arch.DoorGeometry({...biPock, part: 'leaves', leafIndex: 1}));
+  assert(bp0.hi[0] < bp1.lo[0], `Bi-parting pocket edge pulls do not overlap (${(bp1.lo[0] - bp0.hi[0]).toFixed(4)} m gap)`);
+  // Railing path validation, caps, and frames.
+  const rNonArr = new Arch.RailingGeometry({path: 'abc'} as Json);
+  const rOne = new Arch.RailingGeometry({path: [[0, 0, 0]]});
+  const rNaN = new Arch.RailingGeometry({style: 'cable', path: [[0, 0, 0], [NaN, 0, 1], [2, 0, 0]]});
+  const rLong = new Arch.RailingGeometry({style: 'cable', path: [[0, 0, 0], [200, 0, 0]]});
+  assert(
+    diagCodes(rNonArr).includes('TL211:RailingGeometry.path') &&
+      diagCodes(rOne).includes('TL211:RailingGeometry.path') &&
+      diagCodes(rNaN).includes('TL211:RailingGeometry.path') && rNaN.parameters.points === 2 &&
+      diagCodes(rLong).includes('TL211:RailingGeometry.path') && rLong.parameters.length <= 100 + 1e-6,
+    'RailingGeometry path warns on non-array / too few / non-finite points and truncates paths over 100 m',
+  );
+  const dense: Array<[number, number, number]> = [];
+  for (let i = 0; i < 128; i++) dense.push([0.5 * i, 0, i % 2 ? 0.2 : 0]);
+  const rDense = new Arch.RailingGeometry({style: 'baluster', path: dense, postSpacing: 0.3, balusterSpacing: 0.05});
+  assert(
+    rDense.getAttribute('position').count <= 42000 && diagCodes(rDense).includes('TL211:RailingGeometry.path'),
+    `Dense railing path thins infill to the ~40k vertex budget with a warning (${rDense.getAttribute('position').count}v)`,
+  );
+  auditGeometry(rDense, 'RailingGeometry dense path (thinned)', {expectWatertight: true});
+  const rCol = new Arch.RailingGeometry({path: [[1, 0, 1], [1.01, 0.2, 1]], length: 2});
+  assert(
+    diagCodes(rCol).includes('TL211:RailingGeometry.path') && rCol.userData.frames.base.position.join() === '0,0,0' &&
+      ((rDense as Json).__tlKitDiags || []).some((d: Json) => /4 in \(102 mm\)/.test(d.message)),
+    'Collapsed railing path warns and centers base; thinning warning cites the 4 in opening rule',
+  );
+  const rPost = new Arch.RailingGeometry({path: [[0, 0, 0], [2, 0, 0]], length: 0.3, postSize: 0.2});
+  const rStep = new Arch.RailingGeometry({path: [[-1, 0, 0], [1, 0, 0], [1.01, 0.5, 0], [3, 0.5, 0]], origin: 'floor'});
+  assert(
+    Math.abs(bbox(rPost).hi[2] - 0.1) < 1e-4 &&
+      rStep.parameters.points === 3 && Math.abs(bbox(rStep).hi[1] - (0.5 + 1.07)) < 0.03 &&
+      rStep.userData.frames.base.position.join() === '-1,0,0',
+    'Railing path: postSize not clamped by length; vertical steps keep the higher y; base frame at the path start',
+  );
+  // Cable guard openings stay under the 4 in (101.6 mm) sphere rule.
+  for (const h of [0.9, 1.07, 2.0]) {
+    const cr = new Arch.RailingGeometry({style: 'cable', length: 2, height: h});
+    const p = cr.getAttribute('position').array as Float32Array;
+    const ys = new Set<number>();
+    for (let i = 0; i < p.length; i += 3) if (Math.abs(p[i + 2]) < 0.003) ys.add(Math.round(p[i + 1] * 1e5) / 1e5);
+    const lv = [...ys].sort((a, b) => a - b);
+    const edges = [0];
+    for (let i = 0; i + 1 < lv.length; i += 2) edges.push(lv[i], lv[i + 1]);
+    edges.push(h - Math.min(0.04, Math.min(0.2, h * 0.22)));
+    let maxGap = 0;
+    for (let i = 0; i + 1 < edges.length; i += 2) maxGap = Math.max(maxGap, edges[i + 1] - edges[i]);
+    assert(maxGap <= 0.1016 && lv.length >= 4, `Cable railing (h=${h}) max opening ${maxGap.toFixed(4)} m <= 0.1016 m`);
+  }
+  auditGeometry(Arch.createRecessedCove({profile: 'shelf', depth: 0.01}), 'createRecessedCove (shelf, min depth clamp)', {expectWatertight: true});
+
+  // 9. TL210 / TL211 validation of new options.
+  const badCove = Arch.createRecessedCove({profil: 'slot', profile: 'cove'} as Json);
+  const badDoor = new Arch.DoorGeometry({operation: 'bypas', handle: 'edge pull', trimles: true} as Json);
+  const badRail = new Arch.RailingGeometry({style: 'cables', paths: []} as Json);
+  const goodCodes = [
+    ...diagCodes(new Arch.DoorGeometry({operation: 'bypass', leaves: 3, trimless: true, returnGrille: true, splitFrame: true, handle: 'recessed-pull'})),
+    ...diagCodes(new Arch.WindowGeometry({style: 'corner-90', returnWidth: 1, splitFrame: true})),
+    ...diagCodes(new Arch.RailingGeometry({style: 'cable', path: [[0, 0, 0], [1, 0.5, 0]]})),
+    ...diagCodes(Arch.createRecessedLinearChannel({length: 1, width: 0.05, depth: 0.06, flange: 0.02, lensInset: 0.01})),
+    ...diagCodes(Arch.createRecessedCove({profile: 'shelf', shelfWidth: 0.12})),
+  ];
+  assert(
+    diagCodes(badCove).join() === 'TL210:createRecessedCove.profil,TL211:createRecessedCove.profile' &&
+      diagCodes(badDoor).includes('TL211:DoorGeometry.operation') &&
+      diagCodes(badDoor).includes('TL211:DoorGeometry.handle') &&
+      diagCodes(badDoor).includes('TL210:DoorGeometry.trimles') &&
+      diagCodes(badRail).includes('TL211:RailingGeometry.style') &&
+      diagCodes(badRail).includes('TL210:RailingGeometry.paths') &&
+      goodCodes.length === 0,
+    `New kit options validate via TL210/TL211 (valid usage clean: ${JSON.stringify(goodCodes)})`,
+  );
+}
+
 console.log(
   `\n🏆 kit-architecture Audit Results: ${passed} Passed, ${failed} Failed.`,
 );

@@ -33,7 +33,7 @@ This file provides high-signal context, architectural invariants, and authoring 
 | Add-on: `KHR_interactivity` VM, `lod`, 3D hotspots, solid section caps (`ThreeJsView` handles PBR Next, IBL, shadow maps, variants, decoders natively) | `<three-live>` | `three-live/studio` | `three-live-studio.min.js` |
 | Add-on: 2D `Shape`/`ExtrudeGeometry`, 3D `SweepGeometry` (`join: 'miter'\|'bevel'`, `uvGenerator: 'world'`)/`HelixGeometry`/`LoftGeometry`, `PatternInstancer` arrays, 3D `CSG` BSP Booleans, 3D stroke-font `TextGeometry` | `<three-live>` | `three-live/cad` | `three-live-cad.min.js` |
 | Domain Kit (a la carte): Parametric `THREE.Mechanical` gears, bevel gears, ISO bolts/nuts/washers, bearings, pillow blocks, couplers, springs | `<three-live>` / vanilla Three.js | `three-live/kits/mechanical` | `three-live-kit-mechanical.min.js` |
-| Domain Kit (a la carte): Parametric `THREE.Architecture` walls, wall networks (`WallNetworkGeometry`), slabs, stairs, roofs, 10-style doors & windows, interactive door/window/elevator rigs, railings, columns, archways | `<three-live>` / vanilla Three.js | `three-live/kits/architecture` | `three-live-kit-architecture.min.js` |
+| Domain Kit (a la carte): Parametric `THREE.Architecture` walls, wall networks (`WallNetworkGeometry`), slabs, stairs, roofs, 10-style doors (incl. closet bypass & trimless) & 12-style windows, interactive door/window/elevator rigs, cable/baluster railings on polyline paths, columns, archways, recessed cove & linear-channel housings | `<three-live>` / vanilla Three.js | `three-live/kits/architecture` | `three-live-kit-architecture.min.js` |
 | Domain Kit (a la carte): Parametric `THREE.Industrial` process pipes, valves, pumps, pallet racks, conveyors, ladders, catwalks, tanks | `<three-live>` / vanilla Three.js | `three-live/kits/industrial` | `three-live-kit-industrial.min.js` |
 | Domain Kit (a la carte): Parametric `THREE.Science` molecules, protein ribbons, crystal lattices, isosurfaces, streamlines, callouts | `<three-live>` / vanilla Three.js | `three-live/kits/science` | `three-live-kit-science.min.js` |
 | Domain Kit (a la carte): Parametric `THREE.Interior` cabinets, cabinet runs, vanities, showers, tubs, toilets, sinks, faucets, finish zones | `<three-live>` / vanilla Three.js | `three-live/kits/interior` | `three-live-kit-interior.min.js` |
@@ -167,21 +167,33 @@ Internal CI gzip ceilings are enforced in `scripts/build.js` (`reportSizes()`) a
             `spiral` with `turn`), `RoofGeometry` (`gable`, `hip`, `shed`,
             `mansard`, `gambrel`, `flat-parapet` with `openSides`; groups `0`
             weather surface, `1` soffit, `2` fascia / gable ends), `DoorGeometry`
-            (10 leaf styles, 5 operations `swing` / `slider` / `barn` / `pocket` /
-            `bifold`, handing & hardware; `part: 'frame' | 'leaves'` +
+            (10 leaf styles, 6 operations `swing` / `slider` / `barn` / `pocket` /
+            `bifold` / `bypass` (2-3 panel closet, top track + floor guide),
+            `trimless` (no casing, flush 12.5 mm jamb return across `frameDepth`, pocket split-jamb slot), `returnGrille`,
+            handles `lever` / `knob` / `push-bar` / `pull` / `edge-pull` /
+            `recessed-pull` defaulting by operation, `splitFrame` group `3`
+            interior finish; `part: 'frame' | 'leaves'` +
             `leafIndex` split rigs, hinge / slide metadata on
             `geometry.userData.leaves`), `createDoorGroup(options, materials)`
-            (frame mesh + `KHR_interactivity` leaf pivot groups; `frameMaterial`
-            or `{ frame, leaf }` materials, `linkedLeaves`, initial `openFraction`),
-            `WindowGeometry` (10 styles incl. `single-hung`, `double-hung`,
-            `slider` `OX`/`XO`/`XOX`/`OXXO`, `casement`, `awning`, `hopper`),
+            (frame mesh + `KHR_interactivity` leaf pivot groups; `frameMaterial`,
+            `{ frame, leaf }` or two-finish `{ extFrame, intFrame, glass }`
+            materials, `linkedLeaves`, initial `openFraction`),
+            `WindowGeometry` (12 styles incl. `single-hung`, `double-hung`,
+            `slider` `OX`/`XO`/`XOX`/`OXXO`, `casement`, `awning`, `hopper`,
+            `round` oculus, butt-glazed `corner-90` with `returnWidth`;
+            `splitFrame` clad finish),
             `createWindowGroup(options, materials)` (frame mesh + `KHR_interactivity`
-            sash pivots for casement, single/double-hung, slider, awning & hopper),
+            sash pivots for casement, single/double-hung, slider, awning & hopper;
+            `{ extFrame, intFrame }` clad materials),
             `createElevatorGroup(options, materials)` (optional shaft rails & hall
             call buttons + walkable moving cab `<name>_cab` + linked sliding doors +
             multi-floor `floors: [...]` buttons wired to `KHR_interactivity`),
-            `RailingGeometry`, `ColumnGeometry`, `ArchwayGeometry`,
-            `codeStairSpec(rise)`.
+            `RailingGeometry` (`baluster`, `horizontal-bar`, `panel`, `cable`;
+            `path: [[x, y, z], ...]` follows sloped stairs & curved walls),
+            `createRecessedCove({ profile: 'slot' | 'shelf' | 'recessed-led' })` /
+            `createRecessedLinearChannel(options)` (ceiling housings above
+            `y = 0`; `geometry.userData.cutout` is a `SlabGeometry` opening rect),
+            `ColumnGeometry`, `ArchwayGeometry`, `codeStairSpec(rise)`.
         -   `THREE.Industrial` (10): `PipeRunGeometry` (`size: 'DN50'`, 3D
             `waypoints` + bent elbows + flanges; frames `inlet`/`outlet`),
             `PipeFittingGeometry` (`elbow-90`, `elbow-45`, `tee`, `cross`,

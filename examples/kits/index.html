@@ -1885,7 +1885,8 @@ limitations under the License.
 
           if (orbit && viewerEl.viewer) {
             viewerEl.viewer.resize?.();
-            viewerEl.viewer.setInitialCamera(orbit.theta, orbit.phi);
+            // Catalog orbit.phi is an elevation; setInitialCamera takes the polar angle.
+            viewerEl.viewer.setInitialCamera(orbit.theta, 90 - orbit.phi);
             viewerEl.viewer.fitCameraToBounds?.(0.72);
             viewerEl.jumpCameraToGoal?.();
           }
@@ -2006,7 +2007,7 @@ limitations under the License.
           const v = currentItem.variants[currentVariantIdx];
           const orb = (v && v.orbit) || currentItem.orbit;
           viewerEl.viewer.resize?.();
-          viewerEl.viewer.setInitialCamera(orb.theta, orb.phi);
+          viewerEl.viewer.setInitialCamera(orb.theta, 90 - orb.phi);
           viewerEl.viewer.fitCameraToBounds?.(0.72);
           viewerEl.jumpCameraToGoal?.();
           viewerEl.viewer.render?.();

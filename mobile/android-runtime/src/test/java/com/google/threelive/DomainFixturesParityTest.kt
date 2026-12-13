@@ -87,7 +87,19 @@ class DomainFixturesParityTest {
     assertTrue(session.nodeIndexOf("A1_Stair_L") >= 0)
     assertTrue(session.nodeIndexOf("A1_Stair_Winder") >= 0)
     assertTrue(session.nodeIndexOf("A1_Stair_Spiral") >= 0)
+    assertTrue(session.nodeIndexOf("A1_StairwellCableRail") >= 0)
     assertEquals(4, session.cameraBookmarks.size)
+
+    val closetPanel = session.nodeIndexOf("A1_UpperCloset_leaf1")
+    assertTrue(closetPanel >= 0)
+    val closetBeforeX = session.nodeTransform(closetPanel)!!.translation[0]
+    session.dispatchSelect(closetPanel)
+    advance(session, 0.8)
+    val closetAfterX = session.nodeTransform(closetPanel)!!.translation[0]
+    assertTrue(
+      "Selecting A1_UpperCloset_leaf1 should slide the bypass panel",
+      abs(closetAfterX - closetBeforeX) > 0.5f,
+    )
 
     val doorLeaf = session.nodeIndexOf("A1_EntryDoor_leaf0")
     assertTrue(doorLeaf >= 0)
