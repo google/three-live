@@ -55,7 +55,6 @@ jobs:
           cp -R examples/* _site/
           cp dist/*.js dist/*.min.js dist/three-live-sandbox.html _site/dist/
           cp three-live/dist/*.min.js _site/dist/
-          cp xr-live/dist/*.js xr-live/dist/*.min.js _site/dist/
           touch _site/.nojekyll
           ls -la _site _site/three _site/xr _site/dist
 

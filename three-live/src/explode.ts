@@ -25,7 +25,7 @@ import {
   type ExplodedViewElementConfig,
   type ExplodeMode,
   type ExplodeOptions,
-} from '../../xr-live/src/plugins/exploded-view';
+} from './xr/plugins/exploded-view';
 import {registerPlugin} from './plugin';
 
 registerPlugin(explodedViewPlugin);

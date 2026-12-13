@@ -80,6 +80,31 @@
       "import": "./dist/three-xr.js",
       "require": "./dist/three-xr.cjs"
     },
+    "./xr-engine": {
+      "types": "./dist/three-live-xr.d.ts",
+      "import": "./dist/three-live-xr.js",
+      "require": "./dist/three-live-xr.cjs"
+    },
+    "./xr-sensors": {
+      "types": "./dist/three-live-xr-sensors.d.ts",
+      "import": "./dist/three-live-xr-sensors.js",
+      "require": "./dist/three-live-xr-sensors.cjs"
+    },
+    "./spatial": {
+      "types": "./dist/three-live-spatial.d.ts",
+      "import": "./dist/three-live-spatial.js",
+      "require": "./dist/three-live-spatial.cjs"
+    },
+    "./sim": {
+      "types": "./dist/three-live-sim.d.ts",
+      "import": "./dist/three-live-sim.js",
+      "require": "./dist/three-live-sim.cjs"
+    },
+    "./splat-webgpu": {
+      "types": "./dist/three-live-splat-webgpu.d.ts",
+      "import": "./dist/three-live-splat-webgpu.js",
+      "require": "./dist/three-live-splat-webgpu.cjs"
+    },
     "./convert": {
       "types": "./dist/three-convert.d.ts",
       "import": "./dist/three-convert.js",

@@ -21,7 +21,6 @@ const { execFileSync } = require('child_process');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const THREE_LIVE_DIR = path.join(ROOT_DIR, 'three-live');
-const XR_LIVE_DIR = path.join(ROOT_DIR, 'xr-live');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 
 let esbuild;
@@ -918,8 +917,7 @@ function buildThreeLive() {
     });
   }
 
-  // 11d. Domain Kits (a la carte, NOT included in three-live-full /
-  // xr-live-full):
+  // 11d. Domain Kits (a la carte, NOT included in three-live-full):
   // - three-live-kit-{mechanical,architecture,industrial,science,electronics}
   // (ESM, CJS, IIFE min)
   // - three-live-kits roll-up bundle (ESM, CJS, IIFE min)
@@ -948,6 +946,32 @@ function buildThreeLive() {
     ['src/kits.ts', 'three-live-kits', 'ThreeLiveKits'],
   ];
   for (const [entry, outBase, globalName] of kitTargets) {
+    for (const [format, ext] of [
+             ['esm', 'js'], ['cjs', 'cjs'], ['iife', 'min.js']]) {
+      buildTarget({
+        entryPoints: [path.join(THREE_LIVE_DIR, entry)],
+        bundle: true,
+        format,
+        ...(format === 'iife' ? {globalName} : {}),
+        minify: true,
+        target: 'es2020',
+        define: {'IS_DEV': 'false'},
+        outfile: path.join(tlDist, `${outBase}.${ext}`),
+      });
+    }
+  }
+
+  // 11e. Opt-in XR, Spatial, Sensors, Sim & WebGPU Splat plugin bundles
+  // attaching directly to <three-live> / <model-viewer> (breaking 2.0
+  // consolidation replacing the standalone xr-live package).
+  const xrPluginTargets = [
+    ['src/xr.ts', 'three-live-xr', 'ThreeLiveXR'],
+    ['src/xr-sensors.ts', 'three-live-xr-sensors', 'ThreeLiveXRSensors'],
+    ['src/xr-spatial.ts', 'three-live-spatial', 'ThreeLiveSpatial'],
+    ['src/xr-sim.ts', 'three-live-sim', 'ThreeLiveSim'],
+    ['src/xr-webgpu.ts', 'three-live-splat-webgpu', 'ThreeLiveSplatWebGPU'],
+  ];
+  for (const [entry, outBase, globalName] of xrPluginTargets) {
     for (const [format, ext] of [
              ['esm', 'js'], ['cjs', 'cjs'], ['iife', 'min.js']]) {
       buildTarget({
@@ -1239,6 +1263,9 @@ function buildThreeLive() {
   fs.writeFileSync(path.join(tlDist, 'three-live-tsl.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-lighting.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-pathtracer.d.ts'), rootDts);
+  for (const [, outBase] of xrPluginTargets) {
+    fs.writeFileSync(path.join(tlDist, `${outBase}.d.ts`), rootDts);
+  }
   fs.writeFileSync(
       path.join(tlDist, 'three-live-compiler-bundle.d.ts'), rootDts);
 
@@ -1336,6 +1363,11 @@ function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-tsl.min.js'),
       path.join(DIST_DIR, 'three-live-tsl.min.js'));
+  for (const [, outBase] of xrPluginTargets) {
+    fs.copyFileSync(
+        path.join(tlDist, `${outBase}.min.js`),
+        path.join(DIST_DIR, `${outBase}.min.js`));
+  }
   fs.copyFileSync(
       path.join(tlDist, 'three-live-full.min.js'),
       path.join(DIST_DIR, 'three-live-full.min.js'));
@@ -1408,270 +1440,6 @@ function buildThreeLive() {
   }
 }
 
-function buildXRLive() {
-  console.log('--> Building xr-live...');
-  const xrDist = path.join(XR_LIVE_DIR, 'dist');
-
-  // 1. xr-live (Standard <xr-live> with Three.js authoring)
-  buildTarget({
-    entryPoints: [path.join(XR_LIVE_DIR, 'src/bundle.ts')],
-    bundle: true,
-    format: 'esm',
-    minify: true,
-    target: 'es2020',
-    define: {'IS_DEV': 'false'},
-    outfile: path.join(xrDist, 'xr-live.js'),
-  });
-  buildTarget({
-    entryPoints: [path.join(XR_LIVE_DIR, 'src/bundle.ts')],
-    bundle: true,
-    format: 'cjs',
-    minify: true,
-    target: 'es2020',
-    define: {'IS_DEV': 'false'},
-    outfile: path.join(xrDist, 'xr-live.cjs'),
-  });
-  buildTarget({
-    entryPoints: [path.join(XR_LIVE_DIR, 'src/bundle.ts')],
-    bundle: true,
-    format: 'iife',
-    globalName: 'XRLive',
-    minify: true,
-    target: 'es2020',
-    define: {'IS_DEV': 'false'},
-    outfile: path.join(xrDist, 'xr-live.min.js'),
-  });
-
-  // 2. xr-live-viewer (Lean .glb/.usdz WebXR viewer without Three.js script
-  // compiler)
-  buildTarget({
-    entryPoints: [path.join(XR_LIVE_DIR, 'src/viewer.ts')],
-    bundle: true,
-    format: 'esm',
-    minify: true,
-    target: 'es2020',
-    define: {'IS_DEV': 'false'},
-    outfile: path.join(xrDist, 'xr-live-viewer.js'),
-  });
-  buildTarget({
-    entryPoints: [path.join(XR_LIVE_DIR, 'src/viewer.ts')],
-    bundle: true,
-    format: 'cjs',
-    minify: true,
-    target: 'es2020',
-    define: {'IS_DEV': 'false'},
-    outfile: path.join(xrDist, 'xr-live-viewer.cjs'),
-  });
-  buildTarget({
-    entryPoints: [path.join(XR_LIVE_DIR, 'src/viewer.ts')],
-    bundle: true,
-    format: 'iife',
-    globalName: 'XRLiveViewer',
-    minify: true,
-    target: 'es2020',
-    define: {'IS_DEV': 'false'},
-    outfile: path.join(xrDist, 'xr-live-viewer.min.js'),
-  });
-
-  // 3. xr-live-sensors (Hardware XR Sensors, Simulator & WebMCP Plugin)
-  buildTarget({
-    entryPoints: [path.join(XR_LIVE_DIR, 'src/sensors.ts')],
-    bundle: true,
-    format: 'esm',
-    minify: true,
-    target: 'es2020',
-    define: {'IS_DEV': 'false'},
-    outfile: path.join(xrDist, 'xr-live-sensors.js'),
-  });
-  buildTarget({
-    entryPoints: [path.join(XR_LIVE_DIR, 'src/sensors.ts')],
-    bundle: true,
-    format: 'cjs',
-    minify: true,
-    target: 'es2020',
-    define: {'IS_DEV': 'false'},
-    outfile: path.join(xrDist, 'xr-live-sensors.cjs'),
-  });
-  buildTarget({
-    entryPoints: [path.join(XR_LIVE_DIR, 'src/sensors.ts')],
-    bundle: true,
-    format: 'iife',
-    globalName: 'XRLiveSensors',
-    minify: true,
-    target: 'es2020',
-    define: {'IS_DEV': 'false'},
-    outfile: path.join(xrDist, 'xr-live-sensors.min.js'),
-  });
-
-  // 4. xr-live-spatial (optional spatial UX, world-understanding, splats & AI
-  // plugins)
-  for (const [format, ext] of [['esm', 'js'], ['cjs', 'cjs'], ['iife', 'min.js']]) {
-    buildTarget({
-      entryPoints: [path.join(XR_LIVE_DIR, 'src/plugins/index.ts')],
-      bundle: true,
-      format,
-      ...(format === 'iife' ? {globalName: 'XRLiveSpatial'} : {}),
-      minify: true,
-      target: 'es2020',
-      define: {'IS_DEV': 'false'},
-      outfile: path.join(xrDist, `xr-live-spatial.${ext}`),
-    });
-  }
-
-  // 4b. xr-live-sim (optional simulation plugins: character-controller,
-  // steering-agents, hit-zones, objectives, synth-audio)
-  for (const [format, ext] of [
-           ['esm', 'js'], ['cjs', 'cjs'], ['iife', 'min.js']]) {
-    buildTarget({
-      entryPoints: [path.join(XR_LIVE_DIR, 'src/sim/index.ts')],
-      bundle: true,
-      format,
-      ...(format === 'iife' ? {globalName: 'XRSim'} : {}),
-      minify: true,
-      target: 'es2020',
-      define: {'IS_DEV': 'false'},
-      outfile: path.join(xrDist, `xr-live-sim.${ext}`),
-    });
-  }
-
-  // 4c. xr-live-webgpu (optional WebGPU Gaussian Splatting compute & render
-  // accelerator)
-  for (const [format, ext] of [
-           ['esm', 'js'], ['cjs', 'cjs'], ['iife', 'min.js']]) {
-    buildTarget({
-      entryPoints: [path.join(XR_LIVE_DIR, 'src/webgpu.ts')],
-      bundle: true,
-      format,
-      ...(format === 'iife' ? {globalName: 'XRLiveWebGPU'} : {}),
-      minify: true,
-      target: 'es2020',
-      define: {'IS_DEV': 'false'},
-      outfile: path.join(xrDist, `xr-live-webgpu.${ext}`),
-    });
-  }
-
-  // 5. xr-live-full (All-in-One Kitchen Sink)
-  buildTarget({
-    entryPoints: [path.join(XR_LIVE_DIR, 'src/full.ts')],
-    bundle: true,
-    format: 'esm',
-    minify: true,
-    target: 'es2020',
-    define: {'IS_DEV': 'false'},
-    outfile: path.join(xrDist, 'xr-live-full.js'),
-  });
-  buildTarget({
-    entryPoints: [path.join(XR_LIVE_DIR, 'src/full.ts')],
-    bundle: true,
-    format: 'cjs',
-    minify: true,
-    target: 'es2020',
-    define: {'IS_DEV': 'false'},
-    outfile: path.join(xrDist, 'xr-live-full.cjs'),
-  });
-  buildTarget({
-    entryPoints: [path.join(XR_LIVE_DIR, 'src/full.ts')],
-    bundle: true,
-    format: 'iife',
-    globalName: 'XRLiveFull',
-    minify: true,
-    target: 'es2020',
-    banner: {js: `${FULL_LICENSE_BANNER}\nfunction __tl_iife(){`},
-    footer: {
-      js: ';return XRLiveFull;}var XRLiveFull=__tl_iife();if(typeof globalThis!=="undefined")globalThis.XRLiveFull=XRLiveFull;XRLiveFull&&XRLiveFull.setSandboxEngineSource&&XRLiveFull.setSandboxEngineSource("("+__tl_iife.toString()+")();");',
-    },
-    define: {'IS_DEV': 'false'},
-    outfile: path.join(xrDist, 'xr-live-full.min.js'),
-  });
-
-  const rootDts =
-      fs.readFileSync(path.join(ROOT_DIR, 'three-live.d.ts'), 'utf8');
-  fs.writeFileSync(path.join(xrDist, 'index.d.ts'), rootDts);
-  fs.writeFileSync(path.join(xrDist, 'xr-live-viewer.d.ts'), rootDts);
-  fs.writeFileSync(path.join(xrDist, 'xr-live-sensors.d.ts'), rootDts);
-  fs.writeFileSync(path.join(xrDist, 'xr-live-full.d.ts'), rootDts);
-  fs.writeFileSync(path.join(xrDist, 'xr-live-spatial.d.ts'), rootDts);
-  fs.writeFileSync(path.join(xrDist, 'xr-live-sim.d.ts'), rootDts);
-  fs.writeFileSync(path.join(xrDist, 'xr-live-webgpu.d.ts'), rootDts);
-
-  if (!fs.existsSync(DIST_DIR)) {
-    fs.mkdirSync(DIST_DIR, {recursive: true});
-  }
-  fs.copyFileSync(
-      path.join(xrDist, 'xr-live.min.js'),
-      path.join(DIST_DIR, 'xr-live.min.js'));
-  fs.copyFileSync(
-      path.join(xrDist, 'xr-live-viewer.min.js'),
-      path.join(DIST_DIR, 'xr-live-viewer.min.js'));
-  fs.copyFileSync(
-      path.join(xrDist, 'xr-live-sensors.min.js'),
-      path.join(DIST_DIR, 'xr-live-sensors.min.js'));
-  fs.copyFileSync(
-      path.join(xrDist, 'xr-live-full.min.js'),
-      path.join(DIST_DIR, 'xr-live-full.min.js'));
-  fs.copyFileSync(
-      path.join(xrDist, 'xr-live-spatial.min.js'),
-      path.join(DIST_DIR, 'xr-live-spatial.min.js'));
-  fs.copyFileSync(
-      path.join(xrDist, 'xr-live-sim.min.js'),
-      path.join(DIST_DIR, 'xr-live-sim.min.js'));
-  fs.copyFileSync(
-      path.join(xrDist, 'xr-live-webgpu.min.js'),
-      path.join(DIST_DIR, 'xr-live-webgpu.min.js'));
-
-  const sandboxHtmlSrc =
-      path.join(THREE_LIVE_DIR, 'src/three-live-sandbox.html');
-  fs.copyFileSync(sandboxHtmlSrc, path.join(xrDist, 'three-live-sandbox.html'));
-
-  const xrExampleDir = path.join(ROOT_DIR, 'examples/xr');
-  if (fs.existsSync(xrExampleDir)) {
-    fs.copyFileSync(
-        path.join(xrDist, 'xr-live.min.js'),
-        path.join(xrExampleDir, 'xr-live.min.js'));
-    fs.copyFileSync(
-        path.join(xrDist, 'xr-live-sensors.min.js'),
-        path.join(xrExampleDir, 'xr-live-sensors.min.js'));
-    fs.copyFileSync(
-        path.join(xrDist, 'xr-live-spatial.min.js'),
-        path.join(xrExampleDir, 'xr-live-spatial.min.js'));
-    fs.copyFileSync(
-        path.join(xrDist, 'xr-live-sim.min.js'),
-        path.join(xrExampleDir, 'xr-live-sim.min.js'));
-    fs.copyFileSync(
-        path.join(xrDist, 'xr-live-webgpu.min.js'),
-        path.join(xrExampleDir, 'xr-live-webgpu.min.js'));
-    fs.copyFileSync(
-        path.join(DIST_DIR, 'three-live-studio.min.js'),
-        path.join(xrExampleDir, 'three-live-studio.min.js'));
-    fs.copyFileSync(
-        path.join(DIST_DIR, 'three-live-lighting.min.js'),
-        path.join(xrExampleDir, 'three-live-lighting.min.js'));
-    fs.copyFileSync(
-        path.join(DIST_DIR, 'three-live-cad.min.js'),
-        path.join(xrExampleDir, 'three-live-cad.min.js'));
-    for (const kitBundle
-             of ['three-live-kit-mechanical.min.js',
-                 'three-live-kit-architecture.min.js',
-                 'three-live-kit-industrial.min.js',
-                 'three-live-kit-science.min.js',
-                 'three-live-kit-electronics.min.js',
-                 'three-live-kit-interior.min.js',
-                 'three-live-kits.min.js',
-    ]) {
-      fs.copyFileSync(
-          path.join(DIST_DIR, kitBundle), path.join(xrExampleDir, kitBundle));
-    }
-    fs.copyFileSync(
-        path.join(DIST_DIR, 'three-live-animation.min.js'),
-        path.join(xrExampleDir, 'three-live-animation.min.js'));
-    fs.copyFileSync(
-        path.join(DIST_DIR, 'three-live-tsl.min.js'),
-        path.join(xrExampleDir, 'three-live-tsl.min.js'));
-    fs.copyFileSync(
-        sandboxHtmlSrc, path.join(xrExampleDir, 'three-live-sandbox.html'));
-  }
-}
-
 /**
  * Prints raw and gzipped sizes for every published bundle and enforces internal
  * CI gzip ceilings to catch accidental bundle regressions.
@@ -1714,13 +1482,11 @@ function reportSizes() {
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
     {name: 'three-live-full.min.js', budgetKb: '445'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '440'},
-    {name: 'xr-live-viewer.min.js', budgetKb: '252'},
-    {name: 'xr-live.min.js', budgetKb: '336'},
-    {name: 'xr-live-sensors.min.js', budgetKb: '10'},
-    {name: 'xr-live-spatial.min.js', budgetKb: '70'},
-    {name: 'xr-live-sim.min.js', budgetKb: '30'},
-    {name: 'xr-live-webgpu.min.js', budgetKb: '13'},
-    {name: 'xr-live-full.min.js', budgetKb: '560'},
+    {name: 'three-live-xr.min.js', budgetKb: '32'},
+    {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
+    {name: 'three-live-spatial.min.js', budgetKb: '70'},
+    {name: 'three-live-sim.min.js', budgetKb: '30'},
+    {name: 'three-live-splat-webgpu.min.js', budgetKb: '13'},
   ];
   const failures = [];
   for (const f of files) {
@@ -1749,7 +1515,7 @@ function reportSizes() {
   }
   console.log('==============================================================================\n');
   // <three-live> never requests WebXR depth, so its bundles must not carry the
-  // depth-occlusion shader (installed only by <xr-live>).
+  // depth-occlusion shader (installed only by three-live-xr-sensors).
   for (const name
            of ['three-live-viewer.min.js',
                'three-live.min.js',
@@ -1761,13 +1527,11 @@ function reportSizes() {
       failures.push(`dist/${name} unexpectedly bundles WebXR depth occlusion`);
     }
   }
-  // Core <three-live> and <xr-live> viewer/author bundles must not carry
+  // Core <three-live> viewer/author bundles must not carry
   // shadowMapsPlugin unless studio, webgpu, or full is loaded.
   for (const name
            of ['three-live-viewer.min.js',
                'three-live.min.js',
-               'xr-live-viewer.min.js',
-               'xr-live.min.js',
   ]) {
     const filePath = path.join(DIST_DIR, name);
     if (fs.existsSync(filePath) &&
@@ -1781,9 +1545,6 @@ function reportSizes() {
            of ['three-live-viewer.min.js',
                'three-live.min.js',
                'three-live-full.min.js',
-               'xr-live-viewer.min.js',
-               'xr-live.min.js',
-               'xr-live-full.min.js',
   ]) {
     const filePath = path.join(DIST_DIR, name);
     if (fs.existsSync(filePath) &&
@@ -1797,8 +1558,6 @@ function reportSizes() {
            of ['three-live-viewer.min.js',
                'three-live.min.js',
                'three-live-studio.min.js',
-               'xr-live-viewer.min.js',
-               'xr-live.min.js',
   ]) {
     const filePath = path.join(DIST_DIR, name);
     if (fs.existsSync(filePath) &&
@@ -1817,9 +1576,6 @@ function reportSizes() {
                'three-live-cad.min.js',
                'three-live-full.min.js',
                'three-live-compiler-bundle.min.js',
-               'xr-live-viewer.min.js',
-               'xr-live.min.js',
-               'xr-live-full.min.js',
   ]) {
     const filePath = path.join(DIST_DIR, name);
     if (!fs.existsSync(filePath)) continue;
@@ -1909,19 +1665,6 @@ function testThreeLive() {
   }
 }
 
-function testXRLive() {
-  console.log('--> Testing xr-live...');
-  const testDir = path.join(XR_LIVE_DIR, 'tests');
-  const outDir = path.join(XR_LIVE_DIR, 'dist/tests');
-  const testFiles = fs.readdirSync(testDir).filter((f) => f.endsWith('_test.ts'));
-  for (const file of testFiles) {
-    runTestFile(
-      path.join(testDir, file),
-      path.join(outDir, file.replace(/\.ts$/, '.cjs'))
-    );
-  }
-}
-
 function testEvals() {
   const testDir = path.join(ROOT_DIR, 'evals', 'tests');
   if (!fs.existsSync(testDir)) return;
@@ -1939,25 +1682,19 @@ function testEvals() {
 const args = process.argv.slice(2);
 if (args.includes('--test-three-live') || args.includes('--test-core')) {
   testThreeLive();
-} else if (args.includes('--test-xr-live')) {
-  testXRLive();
 } else if (args.includes('--test-evals')) {
   testEvals();
 } else if (args.includes('--test')) {
   testThreeLive();
-  testXRLive();
   testEvals();
 } else if (args.includes('--three-live') || args.includes('--core')) {
   buildThreeLive();
-} else if (args.includes('--xr-live')) {
-  buildXRLive();
 } else {
   buildThreeLive();
-  buildXRLive();
   if (fs.existsSync(path.join(ROOT_DIR, 'scripts', 'build_llms_txt.js'))) {
     require('./build_llms_txt').generateLlmsFiles();
   }
   reportSizes();
   console.log(
-      '=== Successfully built all three-live and xr-live JS/TS packages! ===');
+      '=== Successfully built all three-live JS/TS packages! ===');
 }

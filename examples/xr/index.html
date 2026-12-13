@@ -407,7 +407,7 @@ limitations under the License.
       overflow: hidden;
     }
 
-    xr-live {
+    three-live {
       width: 100%;
       height: 100%;
       display: block;
@@ -954,10 +954,11 @@ limitations under the License.
       color: #fb7185;
     }
   </style>
-  <script src="./xr-live.min.js"></script>
-  <script src="./xr-live-sensors.min.js"></script>
-  <script src="./xr-live-spatial.min.js"></script>
-  <script src="./xr-live-sim.min.js"></script>
+  <script src="../dist/three-live.min.js"></script>
+  <script src="../dist/three-live-xr.min.js"></script>
+  <script src="../dist/three-live-xr-sensors.min.js"></script>
+  <script src="../dist/three-live-spatial.min.js"></script>
+  <script src="../dist/three-live-sim.min.js"></script>
   <script src="./three-live-studio.min.js"></script>
   <script src="./three-live-cad.min.js"></script>
   <script src="./three-live-kits.min.js"></script>
@@ -1265,8 +1266,8 @@ limitations under the License.
         </div>
       </div>
 
-      <!-- THE <xr-live> ELEMENT -->
-      <xr-live
+      <!-- THE <three-live> ELEMENT -->
+      <three-live
         id="xr-viewer"
         capabilities="all"
         camera-controls
@@ -1278,7 +1279,7 @@ limitations under the License.
         xr-hands="gestures"
         xr-simulator="living-room"
         sound-feedback>
-      </xr-live>
+      </three-live>
 
       <div
         class="spatial-ui-card"
