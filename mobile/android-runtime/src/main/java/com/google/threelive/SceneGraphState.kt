@@ -21,6 +21,18 @@ enum class TextureSlot {
   NORMAL,
   OCCLUSION,
   EMISSIVE,
+  CLEARCOAT,
+  CLEARCOAT_ROUGHNESS,
+  CLEARCOAT_NORMAL,
+  SHEEN_COLOR,
+  SHEEN_ROUGHNESS,
+  TRANSMISSION,
+  THICKNESS,
+  SPECULAR,
+  SPECULAR_COLOR,
+  IRIDESCENCE,
+  IRIDESCENCE_THICKNESS,
+  ANISOTROPY,
 }
 
 /** glTF 2.0 sampler + `KHR_texture_transform` state (`<model-viewer>` `Sampler` parity). */
@@ -206,8 +218,230 @@ class MaterialTextureSlots(initial: Map<TextureSlot, TextureState> = emptyMap())
           matSlots.setTexture(TextureSlot.NORMAL, parseSlot(MiniJson.asMap(m["normalTexture"])))
           matSlots.setTexture(TextureSlot.OCCLUSION, parseSlot(MiniJson.asMap(m["occlusionTexture"])))
           matSlots.setTexture(TextureSlot.EMISSIVE, parseSlot(MiniJson.asMap(m["emissiveTexture"])))
+          val exts = MiniJson.asMap(m["extensions"])
+          if (exts != null) {
+            MiniJson.asMap(exts["KHR_materials_clearcoat"])?.let { cc ->
+              matSlots.setTexture(TextureSlot.CLEARCOAT, parseSlot(MiniJson.asMap(cc["clearcoatTexture"])))
+              matSlots.setTexture(
+                TextureSlot.CLEARCOAT_ROUGHNESS,
+                parseSlot(MiniJson.asMap(cc["clearcoatRoughnessTexture"])),
+              )
+              matSlots.setTexture(
+                TextureSlot.CLEARCOAT_NORMAL,
+                parseSlot(MiniJson.asMap(cc["clearcoatNormalTexture"])),
+              )
+            }
+            MiniJson.asMap(exts["KHR_materials_sheen"])?.let { sh ->
+              matSlots.setTexture(TextureSlot.SHEEN_COLOR, parseSlot(MiniJson.asMap(sh["sheenColorTexture"])))
+              matSlots.setTexture(
+                TextureSlot.SHEEN_ROUGHNESS,
+                parseSlot(MiniJson.asMap(sh["sheenRoughnessTexture"])),
+              )
+            }
+            MiniJson.asMap(exts["KHR_materials_transmission"])?.let { tr ->
+              matSlots.setTexture(
+                TextureSlot.TRANSMISSION,
+                parseSlot(MiniJson.asMap(tr["transmissionTexture"])),
+              )
+            }
+            MiniJson.asMap(exts["KHR_materials_volume"])?.let { vol ->
+              matSlots.setTexture(TextureSlot.THICKNESS, parseSlot(MiniJson.asMap(vol["thicknessTexture"])))
+            }
+            MiniJson.asMap(exts["KHR_materials_specular"])?.let { sp ->
+              matSlots.setTexture(TextureSlot.SPECULAR, parseSlot(MiniJson.asMap(sp["specularTexture"])))
+              matSlots.setTexture(
+                TextureSlot.SPECULAR_COLOR,
+                parseSlot(MiniJson.asMap(sp["specularColorTexture"])),
+              )
+            }
+            MiniJson.asMap(exts["KHR_materials_iridescence"])?.let { ir ->
+              matSlots.setTexture(
+                TextureSlot.IRIDESCENCE,
+                parseSlot(MiniJson.asMap(ir["iridescenceTexture"])),
+              )
+              matSlots.setTexture(
+                TextureSlot.IRIDESCENCE_THICKNESS,
+                parseSlot(MiniJson.asMap(ir["iridescenceThicknessTexture"])),
+              )
+            }
+            MiniJson.asMap(exts["KHR_materials_anisotropy"])?.let { an ->
+              matSlots.setTexture(
+                TextureSlot.ANISOTROPY,
+                parseSlot(MiniJson.asMap(an["anisotropyTexture"])),
+              )
+            }
+          }
         }
         out.add(matSlots)
+      }
+      return out
+    }
+  }
+}
+
+/** Linear RGB triple for glTF 2.0 material extension color factors. */
+data class RgbColor(val r: Float = 0f, val g: Float = 0f, val b: Float = 0f) {
+  fun isFinite(): Boolean = r.isFinite() && g.isFinite() && b.isFinite()
+
+  fun toFloatArray(): FloatArray = floatArrayOf(r, g, b)
+}
+
+/** Khronos PBR Next material extension scalar and color properties (`<model-viewer>` `Material` parity). */
+data class MaterialExtensionsState(
+  val emissiveStrength: Float = 1f,
+  val clearcoatFactor: Float = 0f,
+  val clearcoatRoughnessFactor: Float = 0f,
+  val clearcoatNormalScale: Float = 1f,
+  val ior: Float = 1.5f,
+  val sheenColorFactor: RgbColor = RgbColor(0f, 0f, 0f),
+  val sheenRoughnessFactor: Float = 0f,
+  val transmissionFactor: Float = 0f,
+  val thicknessFactor: Float = 0f,
+  val attenuationDistance: Float = Float.POSITIVE_INFINITY,
+  val attenuationColor: RgbColor = RgbColor(1f, 1f, 1f),
+  val specularFactor: Float = 1f,
+  val specularColorFactor: RgbColor = RgbColor(1f, 1f, 1f),
+  val iridescenceFactor: Float = 0f,
+  val iridescenceIor: Float = 1.3f,
+  val iridescenceThicknessMinimum: Float = 100f,
+  val iridescenceThicknessMaximum: Float = 400f,
+  val anisotropyStrength: Float = 0f,
+  val anisotropyRotation: Float = 0f,
+) {
+  fun withEmissiveStrength(value: Float): MaterialExtensionsState =
+    if (value.isFinite() && value >= 0f) copy(emissiveStrength = value) else this
+
+  fun withClearcoatFactor(value: Float): MaterialExtensionsState =
+    if (value.isFinite()) copy(clearcoatFactor = value.coerceIn(0f, 1f)) else this
+
+  fun withClearcoatRoughnessFactor(value: Float): MaterialExtensionsState =
+    if (value.isFinite()) copy(clearcoatRoughnessFactor = value.coerceIn(0f, 1f)) else this
+
+  fun withClearcoatNormalScale(value: Float): MaterialExtensionsState =
+    if (value.isFinite()) copy(clearcoatNormalScale = value) else this
+
+  fun withIor(value: Float): MaterialExtensionsState =
+    if (value.isFinite() && value >= 0f) copy(ior = value) else this
+
+  fun withSheenColorFactor(rgb: RgbColor): MaterialExtensionsState =
+    if (rgb.isFinite()) copy(sheenColorFactor = rgb) else this
+
+  fun withSheenRoughnessFactor(value: Float): MaterialExtensionsState =
+    if (value.isFinite()) copy(sheenRoughnessFactor = value.coerceIn(0f, 1f)) else this
+
+  fun withTransmissionFactor(value: Float): MaterialExtensionsState =
+    if (value.isFinite()) copy(transmissionFactor = value.coerceIn(0f, 1f)) else this
+
+  fun withThicknessFactor(value: Float): MaterialExtensionsState =
+    if (value.isFinite() && value >= 0f) copy(thicknessFactor = value) else this
+
+  fun withAttenuationDistance(value: Float): MaterialExtensionsState =
+    if (!value.isNaN() && value > 0f) copy(attenuationDistance = value) else this
+
+  fun withAttenuationColor(rgb: RgbColor): MaterialExtensionsState =
+    if (rgb.isFinite()) copy(attenuationColor = rgb) else this
+
+  fun withSpecularFactor(value: Float): MaterialExtensionsState =
+    if (value.isFinite()) copy(specularFactor = value.coerceIn(0f, 1f)) else this
+
+  fun withSpecularColorFactor(rgb: RgbColor): MaterialExtensionsState =
+    if (rgb.isFinite()) copy(specularColorFactor = rgb) else this
+
+  fun withIridescenceFactor(value: Float): MaterialExtensionsState =
+    if (value.isFinite()) copy(iridescenceFactor = value.coerceIn(0f, 1f)) else this
+
+  fun withIridescenceIor(value: Float): MaterialExtensionsState =
+    if (value.isFinite() && value >= 0f) copy(iridescenceIor = value) else this
+
+  fun withIridescenceThicknessMinimum(value: Float): MaterialExtensionsState =
+    if (value.isFinite() && value >= 0f) copy(iridescenceThicknessMinimum = value) else this
+
+  fun withIridescenceThicknessMaximum(value: Float): MaterialExtensionsState =
+    if (value.isFinite() && value >= 0f) copy(iridescenceThicknessMaximum = value) else this
+
+  fun withAnisotropyStrength(value: Float): MaterialExtensionsState =
+    if (value.isFinite()) copy(anisotropyStrength = value.coerceIn(0f, 1f)) else this
+
+  fun withAnisotropyRotation(value: Float): MaterialExtensionsState =
+    if (value.isFinite()) copy(anisotropyRotation = value) else this
+
+  companion object {
+    private fun numFloat(v: Any?): Float? {
+      val d = (v as? Number)?.toDouble() ?: return null
+      return if (d.isFinite()) d.toFloat() else null
+    }
+
+    private fun parseRgb(raw: Any?, fallback: RgbColor): RgbColor {
+      val list = MiniJson.asList(raw) ?: return fallback
+      if (list.size < 3) return fallback
+      val r = numFloat(list[0]) ?: return fallback
+      val g = numFloat(list[1]) ?: return fallback
+      val b = numFloat(list[2]) ?: return fallback
+      return RgbColor(r, g, b)
+    }
+
+    /** Parses all 9 Khronos PBR Next material extensions from a single glTF material object. */
+    fun parseMaterial(mat: Map<String, Any?>): MaterialExtensionsState {
+      var state = MaterialExtensionsState()
+      val exts = MiniJson.asMap(mat["extensions"]) ?: return state
+      MiniJson.asMap(exts["KHR_materials_emissive_strength"])?.let { es ->
+        numFloat(es["emissiveStrength"])?.let { state = state.withEmissiveStrength(it) }
+      }
+      MiniJson.asMap(exts["KHR_materials_clearcoat"])?.let { cc ->
+        numFloat(cc["clearcoatFactor"])?.let { state = state.withClearcoatFactor(it) }
+        numFloat(cc["clearcoatRoughnessFactor"])?.let { state = state.withClearcoatRoughnessFactor(it) }
+        MiniJson.asMap(cc["clearcoatNormalTexture"])?.let { nt ->
+          numFloat(nt["scale"])?.let { state = state.withClearcoatNormalScale(it) }
+        }
+      }
+      MiniJson.asMap(exts["KHR_materials_ior"])?.let { iorExt ->
+        numFloat(iorExt["ior"])?.let { state = state.withIor(it) }
+      }
+      MiniJson.asMap(exts["KHR_materials_sheen"])?.let { sh ->
+        state = state.withSheenColorFactor(parseRgb(sh["sheenColorFactor"], state.sheenColorFactor))
+        numFloat(sh["sheenRoughnessFactor"])?.let { state = state.withSheenRoughnessFactor(it) }
+      }
+      MiniJson.asMap(exts["KHR_materials_transmission"])?.let { tr ->
+        numFloat(tr["transmissionFactor"])?.let { state = state.withTransmissionFactor(it) }
+      }
+      MiniJson.asMap(exts["KHR_materials_volume"])?.let { vol ->
+        numFloat(vol["thicknessFactor"])?.let { state = state.withThicknessFactor(it) }
+        numFloat(vol["attenuationDistance"])?.let { state = state.withAttenuationDistance(it) }
+        state = state.withAttenuationColor(parseRgb(vol["attenuationColor"], state.attenuationColor))
+      }
+      MiniJson.asMap(exts["KHR_materials_specular"])?.let { sp ->
+        numFloat(sp["specularFactor"])?.let { state = state.withSpecularFactor(it) }
+        state =
+          state.withSpecularColorFactor(parseRgb(sp["specularColorFactor"], state.specularColorFactor))
+      }
+      MiniJson.asMap(exts["KHR_materials_iridescence"])?.let { ir ->
+        numFloat(ir["iridescenceFactor"])?.let { state = state.withIridescenceFactor(it) }
+        numFloat(ir["iridescenceIor"])?.let { state = state.withIridescenceIor(it) }
+        numFloat(ir["iridescenceThicknessMinimum"])?.let {
+          state = state.withIridescenceThicknessMinimum(it)
+        }
+        numFloat(ir["iridescenceThicknessMaximum"])?.let {
+          state = state.withIridescenceThicknessMaximum(it)
+        }
+      }
+      MiniJson.asMap(exts["KHR_materials_anisotropy"])?.let { an ->
+        numFloat(an["anisotropyStrength"])?.let { state = state.withAnisotropyStrength(it) }
+        numFloat(an["anisotropyRotation"])?.let { state = state.withAnisotropyRotation(it) }
+      }
+      return state
+    }
+
+    /** Parses all 9 Khronos PBR Next material extensions across the glTF `materials` array. */
+    fun parseFromGltf(
+      root: Map<String, Any?>,
+      maxMaterials: Int = Int.MAX_VALUE,
+    ): MutableList<MaterialExtensionsState> {
+      val rawMats = MiniJson.asList(root["materials"]) ?: emptyList()
+      val limit = maxOf(0, minOf(rawMats.size, maxMaterials))
+      val out = ArrayList<MaterialExtensionsState>(limit)
+      for (i in 0 until limit) {
+        val m = MiniJson.asMap(rawMats[i])
+        out.add(if (m != null) parseMaterial(m) else MaterialExtensionsState())
       }
       return out
     }

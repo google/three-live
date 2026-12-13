@@ -1148,4 +1148,158 @@ final class NativeEventsTests: XCTestCase {
     XCTAssertTrue(session.selectVariant("Custom"))
     XCTAssertEqual(session.meshPrimitiveMaterial(meshIndex: 0, primitiveIndex: 0), 1)
   }
+
+  func testSceneGraphMaterialExtensionsParsingAndMutation() throws {
+    let textures: [[String: Any]] = (0..<12).map { i in ["name": "extTex\(i)", "source": 0] }
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "images": [["name": "img0", "uri": "ext.png"]],
+      "textures": textures,
+      "materials": [
+        [
+          "name": "PBRNext",
+          "emissiveFactor": [0.2, 0.4, 0.6],
+          "extensions": [
+            "KHR_materials_emissive_strength": ["emissiveStrength": 3.5],
+            "KHR_materials_clearcoat": [
+              "clearcoatFactor": 0.8,
+              "clearcoatRoughnessFactor": 0.15,
+              "clearcoatTexture": ["index": 0],
+              "clearcoatRoughnessTexture": ["index": 1],
+              "clearcoatNormalTexture": ["index": 2, "scale": 0.6],
+            ],
+            "KHR_materials_ior": ["ior": 1.7],
+            "KHR_materials_sheen": [
+              "sheenColorFactor": [0.9, 0.3, 0.2],
+              "sheenRoughnessFactor": 0.45,
+              "sheenColorTexture": ["index": 3],
+              "sheenRoughnessTexture": ["index": 4],
+            ],
+            "KHR_materials_transmission": [
+              "transmissionFactor": 0.85,
+              "transmissionTexture": ["index": 5],
+            ],
+            "KHR_materials_volume": [
+              "thicknessFactor": 1.2,
+              "attenuationDistance": 4.5,
+              "attenuationColor": [0.1, 0.8, 0.4],
+              "thicknessTexture": ["index": 6],
+            ],
+            "KHR_materials_specular": [
+              "specularFactor": 0.75,
+              "specularColorFactor": [0.6, 0.7, 0.8],
+              "specularTexture": ["index": 7],
+              "specularColorTexture": ["index": 8],
+            ],
+            "KHR_materials_iridescence": [
+              "iridescenceFactor": 0.9,
+              "iridescenceIor": 1.4,
+              "iridescenceThicknessMinimum": 120.0,
+              "iridescenceThicknessMaximum": 520.0,
+              "iridescenceTexture": ["index": 9],
+              "iridescenceThicknessTexture": ["index": 10],
+            ],
+            "KHR_materials_anisotropy": [
+              "anisotropyStrength": 0.65,
+              "anisotropyRotation": 0.785,
+              "anisotropyTexture": ["index": 11],
+            ],
+          ],
+        ]
+      ],
+      "meshes": [["primitives": [["material": 0]]]],
+      "nodes": [["name": "Sphere", "mesh": 0]],
+    ]
+
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    let em = try XCTUnwrap(session.materialEmissiveFactor(0))
+    XCTAssertEqual(em.x, 0.2, accuracy: 1e-5)
+    XCTAssertEqual(em.y, 0.4, accuracy: 1e-5)
+    XCTAssertEqual(em.z, 0.6, accuracy: 1e-5)
+
+    let ext = try XCTUnwrap(session.materialExtensions(for: 0))
+    XCTAssertEqual(ext.emissiveStrength, 3.5, accuracy: 1e-5)
+    XCTAssertEqual(ext.clearcoatFactor, 0.8, accuracy: 1e-5)
+    XCTAssertEqual(ext.clearcoatRoughnessFactor, 0.15, accuracy: 1e-5)
+    XCTAssertEqual(ext.clearcoatNormalScale, 0.6, accuracy: 1e-5)
+    XCTAssertEqual(ext.ior, 1.7, accuracy: 1e-5)
+    XCTAssertEqual(ext.sheenColorFactor.x, 0.9, accuracy: 1e-5)
+    XCTAssertEqual(ext.sheenRoughnessFactor, 0.45, accuracy: 1e-5)
+    XCTAssertEqual(ext.transmissionFactor, 0.85, accuracy: 1e-5)
+    XCTAssertEqual(ext.thicknessFactor, 1.2, accuracy: 1e-5)
+    XCTAssertEqual(ext.attenuationDistance, 4.5, accuracy: 1e-5)
+    XCTAssertEqual(ext.attenuationColor.y, 0.8, accuracy: 1e-5)
+    XCTAssertEqual(ext.specularFactor, 0.75, accuracy: 1e-5)
+    XCTAssertEqual(ext.specularColorFactor.z, 0.8, accuracy: 1e-5)
+    XCTAssertEqual(ext.iridescenceFactor, 0.9, accuracy: 1e-5)
+    XCTAssertEqual(ext.iridescenceIor, 1.4, accuracy: 1e-5)
+    XCTAssertEqual(ext.iridescenceThicknessMinimum, 120.0, accuracy: 1e-5)
+    XCTAssertEqual(ext.iridescenceThicknessMaximum, 520.0, accuracy: 1e-5)
+    XCTAssertEqual(ext.anisotropyStrength, 0.65, accuracy: 1e-5)
+    XCTAssertEqual(ext.anisotropyRotation, 0.785, accuracy: 1e-5)
+
+    // All 12 extension texture slots parsed.
+    let slots = try XCTUnwrap(session.materialTextureSlots(for: 0))
+    let expectedSlots: [XRTextureSlot] = [
+      .clearcoat, .clearcoatRoughness, .clearcoatNormal,
+      .sheenColor, .sheenRoughness, .transmission, .thickness,
+      .specular, .specularColor, .iridescence, .iridescenceThickness, .anisotropy,
+    ]
+    for (idx, slot) in expectedSlots.enumerated() {
+      XCTAssertEqual(slots.texture(for: slot)?.name, "extTex\(idx)")
+    }
+
+    // Live mutations + delegate delivery + NaN/invalid guards.
+    final class MaterialRecorder: XRLiveRuntimeSessionDelegate {
+      var last: XRMaterialState?
+      func materialChanged(_ materialIndex: Int, material: XRMaterialState) { last = material }
+    }
+    let rec = MaterialRecorder()
+    session.delegate = rec
+
+    session.setMaterialEmissiveFactor(SIMD3<Float>(1.0, 0.5, 0.0), materialIndex: 0)
+    session.setMaterialEmissiveStrength(5.0, materialIndex: 0)
+    session.setMaterialClearcoatFactor(0.4, materialIndex: 0)
+    session.setMaterialClearcoatRoughnessFactor(0.25, materialIndex: 0)
+    session.setMaterialClearcoatNormalScale(1.5, materialIndex: 0)
+    session.setMaterialIor(2.1, materialIndex: 0)
+    session.setMaterialSheenColorFactor(SIMD3<Float>(0.2, 0.8, 0.9), materialIndex: 0)
+    session.setMaterialSheenRoughnessFactor(0.3, materialIndex: 0)
+    session.setMaterialTransmissionFactor(0.5, materialIndex: 0)
+    session.setMaterialThicknessFactor(2.0, materialIndex: 0)
+    session.setMaterialAttenuationDistance(.infinity, materialIndex: 0)
+    session.setMaterialAttenuationColor(SIMD3<Float>(0.5, 0.6, 0.7), materialIndex: 0)
+    session.setMaterialSpecularFactor(0.9, materialIndex: 0)
+    session.setMaterialSpecularColorFactor(SIMD3<Float>(0.3, 0.4, 0.5), materialIndex: 0)
+    session.setMaterialIridescenceFactor(0.7, materialIndex: 0)
+    session.setMaterialIridescenceIor(1.6, materialIndex: 0)
+    session.setMaterialIridescenceThicknessMinimum(200.0, materialIndex: 0)
+    session.setMaterialIridescenceThicknessMaximum(600.0, materialIndex: 0)
+    session.setMaterialAnisotropyStrength(0.8, materialIndex: 0)
+    session.setMaterialAnisotropyRotation(-0.5, materialIndex: 0)
+
+    // Invalid NaN / negative inputs ignored.
+    session.setMaterialEmissiveStrength(.nan, materialIndex: 0)
+    session.setMaterialIor(-1.0, materialIndex: 0)
+    session.setMaterialAttenuationDistance(-2.0, materialIndex: 0)
+
+    let updated = try XCTUnwrap(rec.last)
+    XCTAssertEqual(updated.emissiveFactor.x, 1.0, accuracy: 1e-5)
+    XCTAssertEqual(updated.clearcoatFactor, 0.4, accuracy: 1e-5)
+    XCTAssertEqual(updated.extensions.emissiveStrength, 5.0, accuracy: 1e-5)
+    XCTAssertEqual(updated.extensions.clearcoatNormalScale, 1.5, accuracy: 1e-5)
+    XCTAssertEqual(updated.extensions.ior, 2.1, accuracy: 1e-5)
+    XCTAssertTrue(updated.extensions.attenuationDistance.isInfinite)
+    XCTAssertEqual(updated.extensions.iridescenceThicknessMaximum, 600.0, accuracy: 1e-5)
+    XCTAssertEqual(updated.extensions.anisotropyRotation, -0.5, accuracy: 1e-5)
+
+    // Cloned variant inherits extensions.
+    let clonedIdx = try XCTUnwrap(
+      session.createMaterialInstanceForVariant(
+        originalMaterialIndex: 0,
+        newMaterialName: "PBRNextClone",
+        variantName: "Alt"
+      ))
+    XCTAssertEqual(session.materialExtensions(for: clonedIdx), updated.extensions)
+  }
 }

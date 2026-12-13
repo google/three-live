@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import Foundation
+import simd
 
 /// Material texture slot matching `<model-viewer>` / glTF 2.0 `TextureInfo` slots.
 public enum XRTextureSlot: String, Sendable, CaseIterable, Hashable {
@@ -21,6 +22,18 @@ public enum XRTextureSlot: String, Sendable, CaseIterable, Hashable {
   case normal
   case occlusion
   case emissive
+  case clearcoat
+  case clearcoatRoughness
+  case clearcoatNormal
+  case sheenColor
+  case sheenRoughness
+  case transmission
+  case thickness
+  case specular
+  case specularColor
+  case iridescence
+  case iridescenceThickness
+  case anisotropy
 }
 
 /// glTF 2.0 sampler + `KHR_texture_transform` state (`<model-viewer>` `Sampler` parity).
@@ -275,9 +288,321 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
         matSlots.setTexture(parseSlot(XRJSON.object(m["normalTexture"])), for: .normal)
         matSlots.setTexture(parseSlot(XRJSON.object(m["occlusionTexture"])), for: .occlusion)
         matSlots.setTexture(parseSlot(XRJSON.object(m["emissiveTexture"])), for: .emissive)
+        if let exts = XRJSON.object(m["extensions"]) {
+          if let cc = XRJSON.object(exts["KHR_materials_clearcoat"]) {
+            matSlots.setTexture(parseSlot(XRJSON.object(cc["clearcoatTexture"])), for: .clearcoat)
+            matSlots.setTexture(
+              parseSlot(XRJSON.object(cc["clearcoatRoughnessTexture"])),
+              for: .clearcoatRoughness
+            )
+            matSlots.setTexture(
+              parseSlot(XRJSON.object(cc["clearcoatNormalTexture"])),
+              for: .clearcoatNormal
+            )
+          }
+          if let sh = XRJSON.object(exts["KHR_materials_sheen"]) {
+            matSlots.setTexture(parseSlot(XRJSON.object(sh["sheenColorTexture"])), for: .sheenColor)
+            matSlots.setTexture(
+              parseSlot(XRJSON.object(sh["sheenRoughnessTexture"])),
+              for: .sheenRoughness
+            )
+          }
+          if let tr = XRJSON.object(exts["KHR_materials_transmission"]) {
+            matSlots.setTexture(
+              parseSlot(XRJSON.object(tr["transmissionTexture"])),
+              for: .transmission
+            )
+          }
+          if let vol = XRJSON.object(exts["KHR_materials_volume"]) {
+            matSlots.setTexture(parseSlot(XRJSON.object(vol["thicknessTexture"])), for: .thickness)
+          }
+          if let sp = XRJSON.object(exts["KHR_materials_specular"]) {
+            matSlots.setTexture(parseSlot(XRJSON.object(sp["specularTexture"])), for: .specular)
+            matSlots.setTexture(
+              parseSlot(XRJSON.object(sp["specularColorTexture"])),
+              for: .specularColor
+            )
+          }
+          if let ir = XRJSON.object(exts["KHR_materials_iridescence"]) {
+            matSlots.setTexture(
+              parseSlot(XRJSON.object(ir["iridescenceTexture"])),
+              for: .iridescence
+            )
+            matSlots.setTexture(
+              parseSlot(XRJSON.object(ir["iridescenceThicknessTexture"])),
+              for: .iridescenceThickness
+            )
+          }
+          if let an = XRJSON.object(exts["KHR_materials_anisotropy"]) {
+            matSlots.setTexture(parseSlot(XRJSON.object(an["anisotropyTexture"])), for: .anisotropy)
+          }
+        }
       }
       result.append(matSlots)
     }
     return result
+  }
+}
+
+/// Khronos PBR Next material extension scalar and color properties (`<model-viewer>` `Material` parity).
+public struct XRMaterialExtensionsState: Sendable, Equatable {
+  public var emissiveStrength: Float
+  public var clearcoatFactor: Float
+  public var clearcoatRoughnessFactor: Float
+  public var clearcoatNormalScale: Float
+  public var ior: Float
+  public var sheenColorFactor: SIMD3<Float>
+  public var sheenRoughnessFactor: Float
+  public var transmissionFactor: Float
+  public var thicknessFactor: Float
+  public var attenuationDistance: Float
+  public var attenuationColor: SIMD3<Float>
+  public var specularFactor: Float
+  public var specularColorFactor: SIMD3<Float>
+  public var iridescenceFactor: Float
+  public var iridescenceIor: Float
+  public var iridescenceThicknessMinimum: Float
+  public var iridescenceThicknessMaximum: Float
+  public var anisotropyStrength: Float
+  public var anisotropyRotation: Float
+
+  public init(
+    emissiveStrength: Float = 1.0,
+    clearcoatFactor: Float = 0.0,
+    clearcoatRoughnessFactor: Float = 0.0,
+    clearcoatNormalScale: Float = 1.0,
+    ior: Float = 1.5,
+    sheenColorFactor: SIMD3<Float> = SIMD3<Float>(0, 0, 0),
+    sheenRoughnessFactor: Float = 0.0,
+    transmissionFactor: Float = 0.0,
+    thicknessFactor: Float = 0.0,
+    attenuationDistance: Float = .infinity,
+    attenuationColor: SIMD3<Float> = SIMD3<Float>(1, 1, 1),
+    specularFactor: Float = 1.0,
+    specularColorFactor: SIMD3<Float> = SIMD3<Float>(1, 1, 1),
+    iridescenceFactor: Float = 0.0,
+    iridescenceIor: Float = 1.3,
+    iridescenceThicknessMinimum: Float = 100.0,
+    iridescenceThicknessMaximum: Float = 400.0,
+    anisotropyStrength: Float = 0.0,
+    anisotropyRotation: Float = 0.0
+  ) {
+    self.emissiveStrength = emissiveStrength
+    self.clearcoatFactor = clearcoatFactor
+    self.clearcoatRoughnessFactor = clearcoatRoughnessFactor
+    self.clearcoatNormalScale = clearcoatNormalScale
+    self.ior = ior
+    self.sheenColorFactor = sheenColorFactor
+    self.sheenRoughnessFactor = sheenRoughnessFactor
+    self.transmissionFactor = transmissionFactor
+    self.thicknessFactor = thicknessFactor
+    self.attenuationDistance = attenuationDistance
+    self.attenuationColor = attenuationColor
+    self.specularFactor = specularFactor
+    self.specularColorFactor = specularColorFactor
+    self.iridescenceFactor = iridescenceFactor
+    self.iridescenceIor = iridescenceIor
+    self.iridescenceThicknessMinimum = iridescenceThicknessMinimum
+    self.iridescenceThicknessMaximum = iridescenceThicknessMaximum
+    self.anisotropyStrength = anisotropyStrength
+    self.anisotropyRotation = anisotropyRotation
+  }
+
+  private static func isFiniteVec3(_ v: SIMD3<Float>) -> Bool {
+    v.x.isFinite && v.y.isFinite && v.z.isFinite
+  }
+
+  private static func clampUnit(_ v: Float) -> Float {
+    min(1.0, max(0.0, v))
+  }
+
+  public mutating func setEmissiveStrength(_ value: Float) {
+    guard value.isFinite, value >= 0 else { return }
+    emissiveStrength = value
+  }
+
+  public mutating func setClearcoatFactor(_ value: Float) {
+    guard value.isFinite else { return }
+    clearcoatFactor = Self.clampUnit(value)
+  }
+
+  public mutating func setClearcoatRoughnessFactor(_ value: Float) {
+    guard value.isFinite else { return }
+    clearcoatRoughnessFactor = Self.clampUnit(value)
+  }
+
+  public mutating func setClearcoatNormalScale(_ value: Float) {
+    guard value.isFinite else { return }
+    clearcoatNormalScale = value
+  }
+
+  public mutating func setIor(_ value: Float) {
+    guard value.isFinite, value >= 0 else { return }
+    ior = value
+  }
+
+  public mutating func setSheenColorFactor(_ rgb: SIMD3<Float>) {
+    guard Self.isFiniteVec3(rgb) else { return }
+    sheenColorFactor = rgb
+  }
+
+  public mutating func setSheenRoughnessFactor(_ value: Float) {
+    guard value.isFinite else { return }
+    sheenRoughnessFactor = Self.clampUnit(value)
+  }
+
+  public mutating func setTransmissionFactor(_ value: Float) {
+    guard value.isFinite else { return }
+    transmissionFactor = Self.clampUnit(value)
+  }
+
+  public mutating func setThicknessFactor(_ value: Float) {
+    guard value.isFinite, value >= 0 else { return }
+    thicknessFactor = value
+  }
+
+  public mutating func setAttenuationDistance(_ value: Float) {
+    guard !value.isNaN, value > 0 else { return }
+    attenuationDistance = value
+  }
+
+  public mutating func setAttenuationColor(_ rgb: SIMD3<Float>) {
+    guard Self.isFiniteVec3(rgb) else { return }
+    attenuationColor = rgb
+  }
+
+  public mutating func setSpecularFactor(_ value: Float) {
+    guard value.isFinite else { return }
+    specularFactor = Self.clampUnit(value)
+  }
+
+  public mutating func setSpecularColorFactor(_ rgb: SIMD3<Float>) {
+    guard Self.isFiniteVec3(rgb) else { return }
+    specularColorFactor = rgb
+  }
+
+  public mutating func setIridescenceFactor(_ value: Float) {
+    guard value.isFinite else { return }
+    iridescenceFactor = Self.clampUnit(value)
+  }
+
+  public mutating func setIridescenceIor(_ value: Float) {
+    guard value.isFinite, value >= 0 else { return }
+    iridescenceIor = value
+  }
+
+  public mutating func setIridescenceThicknessMinimum(_ value: Float) {
+    guard value.isFinite, value >= 0 else { return }
+    iridescenceThicknessMinimum = value
+  }
+
+  public mutating func setIridescenceThicknessMaximum(_ value: Float) {
+    guard value.isFinite, value >= 0 else { return }
+    iridescenceThicknessMaximum = value
+  }
+
+  public mutating func setAnisotropyStrength(_ value: Float) {
+    guard value.isFinite else { return }
+    anisotropyStrength = Self.clampUnit(value)
+  }
+
+  public mutating func setAnisotropyRotation(_ value: Float) {
+    guard value.isFinite else { return }
+    anisotropyRotation = value
+  }
+
+  private static func parseRGB(_ raw: Any?, fallback: SIMD3<Float>) -> SIMD3<Float> {
+    guard let arr = XRJSON.array(raw), arr.count >= 3,
+      let r = XRJSON.number(arr[0]), r.isFinite,
+      let g = XRJSON.number(arr[1]), g.isFinite,
+      let b = XRJSON.number(arr[2]), b.isFinite
+    else { return fallback }
+    return SIMD3<Float>(Float(r), Float(g), Float(b))
+  }
+
+  /// Parses all 9 Khronos PBR Next material extensions from a single glTF material dictionary.
+  public static func parseMaterial(_ materialObject: [String: Any]) -> XRMaterialExtensionsState {
+    var state = XRMaterialExtensionsState()
+    guard let exts = XRJSON.object(materialObject["extensions"]) else { return state }
+
+    if let es = XRJSON.object(exts["KHR_materials_emissive_strength"]),
+      let v = XRJSON.number(es["emissiveStrength"])
+    {
+      state.setEmissiveStrength(Float(v))
+    }
+    if let cc = XRJSON.object(exts["KHR_materials_clearcoat"]) {
+      if let v = XRJSON.number(cc["clearcoatFactor"]) { state.setClearcoatFactor(Float(v)) }
+      if let v = XRJSON.number(cc["clearcoatRoughnessFactor"]) {
+        state.setClearcoatRoughnessFactor(Float(v))
+      }
+      if let nTex = XRJSON.object(cc["clearcoatNormalTexture"]),
+        let sc = XRJSON.number(nTex["scale"])
+      {
+        state.setClearcoatNormalScale(Float(sc))
+      }
+    }
+    if let iorExt = XRJSON.object(exts["KHR_materials_ior"]),
+      let v = XRJSON.number(iorExt["ior"])
+    {
+      state.setIor(Float(v))
+    }
+    if let sh = XRJSON.object(exts["KHR_materials_sheen"]) {
+      state.setSheenColorFactor(parseRGB(sh["sheenColorFactor"], fallback: state.sheenColorFactor))
+      if let v = XRJSON.number(sh["sheenRoughnessFactor"]) {
+        state.setSheenRoughnessFactor(Float(v))
+      }
+    }
+    if let tr = XRJSON.object(exts["KHR_materials_transmission"]),
+      let v = XRJSON.number(tr["transmissionFactor"])
+    {
+      state.setTransmissionFactor(Float(v))
+    }
+    if let vol = XRJSON.object(exts["KHR_materials_volume"]) {
+      if let v = XRJSON.number(vol["thicknessFactor"]) { state.setThicknessFactor(Float(v)) }
+      if let v = XRJSON.number(vol["attenuationDistance"]) {
+        state.setAttenuationDistance(Float(v))
+      }
+      state.setAttenuationColor(parseRGB(vol["attenuationColor"], fallback: state.attenuationColor))
+    }
+    if let sp = XRJSON.object(exts["KHR_materials_specular"]) {
+      if let v = XRJSON.number(sp["specularFactor"]) { state.setSpecularFactor(Float(v)) }
+      state.setSpecularColorFactor(
+        parseRGB(sp["specularColorFactor"], fallback: state.specularColorFactor)
+      )
+    }
+    if let ir = XRJSON.object(exts["KHR_materials_iridescence"]) {
+      if let v = XRJSON.number(ir["iridescenceFactor"]) { state.setIridescenceFactor(Float(v)) }
+      if let v = XRJSON.number(ir["iridescenceIor"]) { state.setIridescenceIor(Float(v)) }
+      if let v = XRJSON.number(ir["iridescenceThicknessMinimum"]) {
+        state.setIridescenceThicknessMinimum(Float(v))
+      }
+      if let v = XRJSON.number(ir["iridescenceThicknessMaximum"]) {
+        state.setIridescenceThicknessMaximum(Float(v))
+      }
+    }
+    if let an = XRJSON.object(exts["KHR_materials_anisotropy"]) {
+      if let v = XRJSON.number(an["anisotropyStrength"]) { state.setAnisotropyStrength(Float(v)) }
+      if let v = XRJSON.number(an["anisotropyRotation"]) { state.setAnisotropyRotation(Float(v)) }
+    }
+    return state
+  }
+
+  /// Parses all 9 Khronos PBR Next material extensions across the glTF `materials` array.
+  public static func parseFromGLTF(
+    _ root: [String: Any],
+    maxMaterials: Int? = nil
+  ) -> [XRMaterialExtensionsState] {
+    let rawMats = XRJSON.array(root["materials"]) ?? []
+    let limit = max(0, min(rawMats.count, maxMaterials ?? rawMats.count))
+    var out: [XRMaterialExtensionsState] = []
+    out.reserveCapacity(limit)
+    for raw in rawMats.prefix(limit) {
+      if let m = XRJSON.object(raw) {
+        out.append(parseMaterial(m))
+      } else {
+        out.append(XRMaterialExtensionsState())
+      }
+    }
+    return out
   }
 }

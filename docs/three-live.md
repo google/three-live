@@ -170,7 +170,15 @@ JavaScript configurators, hotspot managers, and AR launchers:
     `model.createVariant()`, `model.setMaterialToVariant()`,
     `model.updateVariantName()`, `model.deleteVariant()`, and
     `model.createMaterialInstanceForVariant()` (round-tripped via
-    `KHR_materials_variants` in `exportScene()`).
+    `KHR_materials_variants` in `exportScene()`). `Material` also exposes
+    `emissiveFactor` / `setEmissiveFactor()` and all 9 Khronos PBR Next material
+    extensions (`KHR_materials_emissive_strength`, `KHR_materials_clearcoat`,
+    `KHR_materials_ior`, `KHR_materials_sheen`, `KHR_materials_transmission`,
+    `KHR_materials_volume`, `KHR_materials_specular`,
+    `KHR_materials_iridescence`, `KHR_materials_anisotropy`, including all 12
+    extension `TextureInfo` slots), auto-upgrading `MeshStandardMaterial` to
+    `MeshPhysicalMaterial` on physical edits and round-tripping through
+    `exportScene()`.
 
     ```js
     // Switch a glTF KHR_materials_variants colorway (or USDZ VariantSet)

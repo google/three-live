@@ -84,8 +84,8 @@ async function main(): Promise<void> {
   );
 
   assert(
-    gzKb < 101,
-    `three-live-viewer.bundler.mjs is ultra-lean (< 101 KB gz, got ${gzKb.toFixed(1)} KB gz)`,
+    gzKb < 102,
+    `three-live-viewer.bundler.mjs is ultra-lean (< 102 KB gz, got ${gzKb.toFixed(1)} KB gz)`,
   );
   assert(
     /from\s*["']three["']/.test(code),
@@ -299,11 +299,14 @@ async function main(): Promise<void> {
         fs.writeFileSync(
           consumerTs,
           [
-            `import type {ModelViewerElement} from ${JSON.stringify(bundlerEntry)};`,
+            `import type {Material, ModelViewerElement, RGB} from ${JSON.stringify(bundlerEntry)};`,
             `const el: ModelViewerElement = document.createElement('model-viewer');`,
             `const src: string | null = el.src;`,
+            `const mat: Material | undefined = el.model?.materials[0];`,
+            `const ef: RGB | undefined = mat?.emissiveFactor;`,
+            `mat?.setClearcoatFactor(0.8); mat?.setIor(1.6); mat?.setAnisotropyRotation(0.5);`,
             `const badCheck: number = el.src;`, // intentional error proving el.src is NOT `any`
-            `export {src, badCheck};`,
+            `export {src, ef, badCheck};`,
           ].join('\n'),
         );
         const prog = ts.createProgram([consumerTs], {
