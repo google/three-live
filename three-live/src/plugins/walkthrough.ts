@@ -2750,7 +2750,7 @@ export class WalkthroughController {
     const eye = this.getEyePoint();
     if (!this.distanceCalibrated) {
       const probeD = Math.max(0.5, (viewer.bounds?.radius || 2) * 0.5);
-      viewer.setCamera(this.yawDeg, -this.pitchDeg, probeD);
+      viewer.setCamera(this.yawDeg, 90 + this.pitchDeg, probeD);
       viewer.jumpCameraToGoal?.();
       const orbit = viewer.getCameraOrbit?.();
       this.actualDistance =

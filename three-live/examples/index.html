@@ -1976,10 +1976,10 @@ for (let t = 0; t < 5; t++) {
       if (el.viewer) {
         if (presetId === "espresso") {
           el.viewer.setTarget(0.0, -0.04, 0.06);
-          el.viewer.setInitialCamera(34, 18, 2.55);
+          el.viewer.setInitialCamera(34, 72, 2.55);
         } else if (presetId === "spheres") {
           el.viewer.setTarget(0.02, 0.18, 0.10);
-          el.viewer.setInitialCamera(-150, 18, 1.55);
+          el.viewer.setInitialCamera(-150, 72, 1.55);
         }
         el.viewer.update(0);
         el.viewer.render();
@@ -2090,24 +2090,24 @@ for (let t = 0; t < 5; t++) {
 
         if (el.viewer) {
           if (presetId === "spheres") {
-            el.viewer.setOrbitLimits({ minPhi: 5, maxPhi: 65, minDistance: 0.45, maxDistance: 2.6 });
+            el.viewer.setOrbitLimits({ minPhi: 25, maxPhi: 85, minDistance: 0.45, maxDistance: 2.6 });
             el.viewer.setTarget(0.02, 0.18, 0.10);
-            el.viewer.setInitialCamera(-150, 18, 1.55);
+            el.viewer.setInitialCamera(-150, 72, 1.55);
             if (roomBuf) {
               el.viewer.setBackdropGLB(roomBuf, [-1.66, -0.50, 1.30]);
               arStatus.textContent = "3D Living Room loaded!";
             }
           } else if (presetId === "espresso") {
             el.viewer.setBackdropGLB(null);
-            el.viewer.setOrbitLimits({ minPhi: -85, maxPhi: 85, minDistance: 0.4, maxDistance: 25.0 });
+            el.viewer.setOrbitLimits({ minPhi: 5, maxPhi: 175, minDistance: 0.4, maxDistance: 25.0 });
             el.viewer.setTarget(0.0, -0.04, 0.06);
-            el.viewer.setInitialCamera(34, 18, 2.55);
+            el.viewer.setInitialCamera(34, 72, 2.55);
           } else {
             el.viewer.setBackdropGLB(null);
-            el.viewer.setOrbitLimits({ minPhi: -85, maxPhi: 85, minDistance: 0.4, maxDistance: 25.0 });
+            el.viewer.setOrbitLimits({ minPhi: 5, maxPhi: 175, minDistance: 0.4, maxDistance: 25.0 });
             el.viewer.customTarget = null;
             el.viewer.customDistance = false;
-            el.viewer.setInitialCamera(34, 20);
+            el.viewer.setInitialCamera(34, 70);
             if (el.viewer.meshes && el.viewer.meshes.length > 0) {
               const dist = el.viewer.bounds.radius * 2.5;
               el.viewer.targetDistance = dist;
@@ -2205,12 +2205,12 @@ for (let t = 0; t < 5; t++) {
   document.getElementById("btn-top").addEventListener("click", () => {
     el.autoRotate = false;
     syncSpinButton();
-    el.setCamera(0, 85);
+    el.setCamera(0, 0);
   });
   document.getElementById("btn-front").addEventListener("click", () => {
     el.autoRotate = false;
     syncSpinButton();
-    el.setCamera(0, 0);
+    el.setCamera(0, 90);
   });
   btnSpin.addEventListener("click", () => {
     el.autoRotate = !el.autoRotate;

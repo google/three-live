@@ -235,9 +235,10 @@ export function selectCamera(el: {viewer?: unknown}): SelectCamera {
   if (!o || !t || ![o.theta, o.phi, o.radius, t.x, t.y, t.z].every(Number.isFinite)) {
     return DEFAULT_SELECT_CAMERA;
   }
-  const flat = o.radius * Math.cos(o.phi);
+  // `phi` is the polar angle from +Y (model-viewer orbit semantics).
+  const flat = o.radius * Math.sin(o.phi);
   return {
-    eye: [t.x + flat * Math.sin(o.theta), t.y + o.radius * Math.sin(o.phi), t.z + flat * Math.cos(o.theta)],
+    eye: [t.x + flat * Math.sin(o.theta), t.y + o.radius * Math.cos(o.phi), t.z + flat * Math.cos(o.theta)],
     target: [t.x, t.y, t.z],
   };
 }

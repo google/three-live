@@ -853,6 +853,7 @@ async function runTests(): Promise<void> {
     // Verify renderComparisonSheetDataUrl disposes WebGL context via WEBGL_lose_context
     let lostCtx = false;
     let disposed = false;
+    let camArgs: number[] = [];
     class MockViewer {
       gl = {
         getExtension: (n: string) =>
@@ -868,7 +869,9 @@ async function runTests(): Promise<void> {
       loadModel() {}
       setFieldOfView() {}
       setTarget() {}
-      setInitialCamera() {}
+      setInitialCamera(theta: number, phi: number, dist: number) {
+        camArgs = [theta, phi, dist];
+      }
       update() {}
       render() {}
       dispose() {
@@ -911,6 +914,15 @@ async function runTests(): Promise<void> {
       assert(
         sheetUrl === 'data:image/jpeg;base64,/9j/4AAQ' && lostCtx && disposed,
         'renderComparisonSheetDataUrl composites 3-panel sheet and releases WebGL context immediately',
+      );
+      // Eye (0, 1.2, 3) looking at (0, 0.4, 0): theta 0, polar phi = acos(0.8 / |d|).
+      const expPhi = (Math.acos(0.8 / Math.hypot(0.8, 3)) * 180) / Math.PI;
+      assert(
+        camArgs.length === 3 &&
+          Math.abs(camArgs[0]) < 1e-6 &&
+          Math.abs(camArgs[1] - expPhi) < 1e-6 &&
+          Math.abs(camArgs[2] - Math.hypot(0.8, 3)) < 1e-6,
+        `renderComparisonSheetDataUrl passes the polar camera angle (got ${camArgs.join(', ')}, expected phi ${expPhi.toFixed(2)})`,
       );
     } finally {
       (globalThis as any).document = prevDoc;
