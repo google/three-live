@@ -420,44 +420,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     quality: String,
   ) {
     if (disposed) return
-    val normalizedMode = normalizeAmbientOcclusionMode(mode)
-    val normalizedQuality = normalizeAmbientOcclusionQuality(quality)
-    ambientOcclusionMode = normalizedMode
-    val clampedIntensity = (if (intensity.isFinite()) intensity else 1.0f).coerceIn(0f, 2f)
-    val clampedRadius = (if (radius.isFinite()) radius else 0.3f).coerceIn(0.05f, 1.5f)
-    val enabled = (normalizedMode == "gtao" || normalizedMode == "auto") && clampedIntensity > 0f
-    val aoQuality =
-      when (normalizedQuality) {
-        "low" -> com.google.android.filament.View.QualityLevel.LOW
-        "high" -> com.google.android.filament.View.QualityLevel.HIGH
-        else -> com.google.android.filament.View.QualityLevel.MEDIUM
-      }
-    val aoUpsampling =
-      if (normalizedQuality == "high") {
-        com.google.android.filament.View.QualityLevel.HIGH
-      } else {
-        com.google.android.filament.View.QualityLevel.LOW
-      }
-    val opts =
-      com.google.android.filament.View.AmbientOcclusionOptions().apply {
-        this.enabled = enabled
-        this.radius = clampedRadius
-        this.intensity = clampedIntensity
-        this.quality = aoQuality
-        this.lowPassFilter = com.google.android.filament.View.QualityLevel.HIGH
-        this.upsampling = aoUpsampling
-        this.resolution = if (normalizedQuality == "high") 1.0f else 0.5f
-        this.bentNormals = enabled
-      }
-    // Filament >= 1.59 exposes `aoType = AmbientOcclusionType.GTAO`; apply reflectively so
-    // Filament 1.56.0 continues compiling cleanly with SAO.
-    if (enabled) {
-      runCatching {
-        val field = opts.javaClass.getField("aoType")
-        val gtao = field.type.enumConstants?.firstOrNull { (it as? Enum<*>)?.name == "GTAO" }
-        if (gtao != null) field.set(opts, gtao)
-      }
-    }
+    ambientOcclusionMode = normalizeAmbientOcclusionMode(mode)
+    val opts = buildAmbientOcclusionOptions(mode, intensity, radius, quality)
     filamentView.ambientOcclusionOptions = opts
   }
 
@@ -509,7 +473,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         clear = true
         // Pre-tonemapped linear HDR so the active tone mapper + sRGB OETF outputs `srgb`.
         clearColor =
-          floatArrayOf(linearRgb[0], linearRgb[1], linearRgb[2], srgb.getOrElse(3) { 1f })
+          doubleArrayOf(
+            linearRgb[0].toDouble(),
+            linearRgb[1].toDouble(),
+            linearRgb[2].toDouble(),
+            srgb.getOrElse(3) { 1f }.toDouble(),
+          )
       }
   }
 
@@ -2271,6 +2240,54 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
 
     /** Lowercases and trims [mode]; unknown values fall back to `"off"` (matches web). */
+    /**
+     * Maps `ambient-occlusion*` attributes onto Filament's native screen-space AO. `"gtao"` and
+     * `"auto"` use Filament's GTAO (Filament >= 1.59), matching Web's GTAO; `"off"` and `"bake"`
+     * disable screen-space AO (baked vertex AO is rendered directly via `COLOR_0`). Quality maps
+     * to GTAO slice/step counts and AO buffer resolution (half-res except `"high"`, for mobile).
+     */
+    @JvmStatic
+    fun buildAmbientOcclusionOptions(
+      mode: String,
+      intensity: Float,
+      radius: Float,
+      quality: String,
+    ): com.google.android.filament.View.AmbientOcclusionOptions {
+      val normalizedMode = normalizeAmbientOcclusionMode(mode)
+      val normalizedQuality = normalizeAmbientOcclusionQuality(quality)
+      val clampedIntensity = (if (intensity.isFinite()) intensity else 1.0f).coerceIn(0f, 2f)
+      val clampedRadius = (if (radius.isFinite()) radius else 0.3f).coerceIn(0.05f, 1.5f)
+      val enabled = (normalizedMode == "gtao" || normalizedMode == "auto") && clampedIntensity > 0f
+      return com.google.android.filament.View.AmbientOcclusionOptions().apply {
+        this.enabled = enabled
+        this.aoType = com.google.android.filament.View.AmbientOcclusionOptions.AmbientOcclusionType.GTAO
+        this.radius = clampedRadius
+        this.intensity = clampedIntensity
+        this.quality =
+          when (normalizedQuality) {
+            "low" -> com.google.android.filament.View.QualityLevel.LOW
+            "high" -> com.google.android.filament.View.QualityLevel.HIGH
+            else -> com.google.android.filament.View.QualityLevel.MEDIUM
+          }
+        this.lowPassFilter = com.google.android.filament.View.QualityLevel.HIGH
+        this.upsampling =
+          if (normalizedQuality == "high") {
+            com.google.android.filament.View.QualityLevel.HIGH
+          } else {
+            com.google.android.filament.View.QualityLevel.LOW
+          }
+        this.resolution = if (normalizedQuality == "high") 1.0f else 0.5f
+        this.bentNormals = enabled
+        this.gtaoSampleSliceCount =
+          when (normalizedQuality) {
+            "low" -> 2
+            "high" -> 6
+            else -> 4
+          }
+        this.gtaoSampleStepsPerSlice = if (normalizedQuality == "high") 4 else 3
+      }
+    }
+
     internal fun normalizeAmbientOcclusionMode(mode: String): String {
       val m = mode.trim().lowercase()
       return if (m in AMBIENT_OCCLUSION_MODES) m else "off"
@@ -2501,6 +2518,65 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       return IntArray(6) { face -> face * faceBytes }
     }
 
+    /**
+     * Uploads one tightly packed 6-face `RGBA` `HALF` mip level of a cubemap (faces stored as
+     * consecutive layers, matching [studioCubemapFaceOffsets]).
+     *
+     * Filament >= 1.70 removed the `faceOffsets` cubemap overload, leaving the 3D-region
+     * `setImage`. Its JNI wrapper (`nSetImage3D`) shifts the region height by `level` a second
+     * time when sizing the buffer, so a full-face upload at `level > 0` under-sizes the
+     * descriptor and trips `FTexture::setImage`'s buffer-size precondition. Level 0 is unaffected
+     * and goes up in one call; other levels upload one row at a time (a 1-texel-high region is
+     * immune to the double shift).
+     */
+    internal fun uploadCubemapLevel(
+      engine: Engine,
+      texture: Texture,
+      level: Int,
+      buf: ByteBuffer,
+      size: Int,
+    ) {
+      val s = size.coerceAtLeast(1)
+      if (level == 0) {
+        texture.setImage(
+          engine,
+          0,
+          0,
+          0,
+          0,
+          s,
+          s,
+          6,
+          Texture.PixelBufferDescriptor(buf, Texture.Format.RGBA, Texture.Type.HALF),
+        )
+        return
+      }
+      val rowBytes = s * 8
+      val faceBytes = s * rowBytes
+      for (face in 0 until 6) {
+        for (y in 0 until s) {
+          val row = buf.duplicate()
+          row.position(face * faceBytes + y * rowBytes)
+          row.limit(face * faceBytes + (y + 1) * rowBytes)
+          texture.setImage(
+            engine,
+            level,
+            0,
+            y,
+            face,
+            s,
+            1,
+            1,
+            Texture.PixelBufferDescriptor(
+              row.slice().order(ByteOrder.nativeOrder()),
+              Texture.Format.RGBA,
+              Texture.Type.HALF,
+            ),
+          )
+        }
+      }
+    }
+
     @Suppress("DEPRECATION")
     private fun createStudioReflectionCubemap(engine: Engine): Texture {
       val baseSize = STUDIO_CUBEMAP_SIZE
@@ -2517,16 +2593,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         val size = (baseSize shr level).coerceAtLeast(1)
         val roughness = if (levels > 1) level.toFloat() / (levels - 1).toFloat() else 0f
         val buf = buildStudioCubemapLevelBuffer(size, roughness)
-        // Use the cubemap faceOffsets overload (nSetImageCubemap): Filament's 3D region JNI
-        // wrapper (nSetImage3D) shifts `height >> level` a second time when computing the
-        // PixelBufferDescriptor byte size for `level > 0`, which triggers a `setImage:372`
-        // buffer-overflow precondition panic in FTexture::setImage.
-        texture.setImage(
-          engine,
-          level,
-          Texture.PixelBufferDescriptor(buf, Texture.Format.RGBA, Texture.Type.HALF),
-          studioCubemapFaceOffsets(size),
-        )
+        uploadCubemapLevel(engine, texture, level, buf, size)
       }
       return texture
     }
@@ -2603,12 +2670,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         }
       }
       buf.rewind()
-      texture.setImage(
-        engine,
-        0,
-        Texture.PixelBufferDescriptor(buf, Texture.Format.RGBA, Texture.Type.HALF),
-        studioCubemapFaceOffsets(size),
-      )
+      uploadCubemapLevel(engine, texture, 0, buf, size)
       return texture
     }
 

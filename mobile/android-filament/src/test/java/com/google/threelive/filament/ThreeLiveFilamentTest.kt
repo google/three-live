@@ -272,6 +272,34 @@ class ThreeLiveFilamentTest {
   }
 
   @Test
+  fun ambientOcclusionGtaoUsesFilamentNativeGtao() {
+    val gtaoType =
+      com.google.android.filament.View.AmbientOcclusionOptions.AmbientOcclusionType.GTAO
+    val gtao = ThreeLiveFilamentRenderer.buildAmbientOcclusionOptions("gtao", 1f, 0.4f, "medium")
+    assertTrue(gtao.enabled)
+    assertEquals(gtaoType, gtao.aoType)
+    assertEquals(0.4f, gtao.radius, 1e-6f)
+    assertEquals(4, gtao.gtaoSampleSliceCount)
+    assertEquals(3, gtao.gtaoSampleStepsPerSlice)
+    assertEquals(0.5f, gtao.resolution, 1e-6f)
+
+    val auto = ThreeLiveFilamentRenderer.buildAmbientOcclusionOptions("auto", 1f, 0.3f, "high")
+    assertTrue(auto.enabled)
+    assertEquals(gtaoType, auto.aoType)
+    assertEquals(6, auto.gtaoSampleSliceCount)
+    assertEquals(1.0f, auto.resolution, 1e-6f)
+
+    val low = ThreeLiveFilamentRenderer.buildAmbientOcclusionOptions("gtao", 5f, 99f, "low")
+    assertEquals(2, low.gtaoSampleSliceCount)
+    assertEquals(2f, low.intensity, 1e-6f) // clamps like Web (0..2)
+    assertEquals(1.5f, low.radius, 1e-6f)
+
+    assertFalse(ThreeLiveFilamentRenderer.buildAmbientOcclusionOptions("off", 1f, 0.3f, "medium").enabled)
+    assertFalse(ThreeLiveFilamentRenderer.buildAmbientOcclusionOptions("bake", 1f, 0.3f, "medium").enabled)
+    assertFalse(ThreeLiveFilamentRenderer.buildAmbientOcclusionOptions("gtao", 0f, 0.3f, "medium").enabled)
+  }
+
+  @Test
   fun shadowMapsAndAmbientOcclusionHelpersMatchWebModes() {
     assertEquals("auto", ThreeLiveFilamentRenderer.normalizeShadowMapsMode("auto"))
     assertEquals("pcf", ThreeLiveFilamentRenderer.normalizeShadowMapsMode(" PCF "))
