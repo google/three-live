@@ -8622,7 +8622,7 @@ fn test_g6_science_bounded_grids_and_instanced_atoms() {
 }
 
 #[test]
-fn test_g7_host_adapters_asset_dir_e2e() {
+fn test_asset_splicing_fixtures_asset_dir_e2e() {
     use three_live_compiler::asset_resolver::{
         resolve_assets_from_dir, resolve_assets_in_glb_from_dir, AssetResolverLimits,
     };
@@ -8633,7 +8633,7 @@ fn test_g7_host_adapters_asset_dir_e2e() {
     let assets_dir = repo_root.join("evals").join("assets");
     let fixtures_dir = repo_root.join("evals").join("fixtures");
 
-    // 1. Fixture I2 + host-adapted URDF GLB (`urdf-6dof-arm.glb`) via lossless GLB splicing
+    // 1. Fixture I2 + vendored robot-arm GLB (`urdf-6dof-arm.glb`) via lossless GLB splicing
     let i2_script =
         std::fs::read_to_string(fixtures_dir.join("i2_conveyor_cell.js")).expect("read I2 fixture");
     let i2_base_glb = transcode_three_to_glb(&i2_script).expect("compile I2 GLB");
@@ -8671,7 +8671,7 @@ fn test_g7_host_adapters_asset_dir_e2e() {
         .expect("resolved I2 GLB round-trips cleanly");
     assert!(i2_parsed.meshes.len() >= 10);
 
-    // 2. Host-adapted tscircuit GLB (`tscircuit-mcu-board.glb`) via lossless GLB splicing
+    // 2. Vendored multi-layer PCB GLB (`tscircuit-mcu-board.glb`) via lossless GLB splicing
     let e1_script = r#"
         const base = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.01, 0.08), new THREE.MeshStandardMaterial());
         base.name = 'EnclosureBase';

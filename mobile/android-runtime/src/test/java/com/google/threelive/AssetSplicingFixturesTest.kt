@@ -26,10 +26,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Phase G7 cross-platform verification of host-side ecosystem adapters (URDF, tscircuit, PDB)
- * on Android (`XRLiveRuntimeSession` + `LayersController`).
+ * Cross-platform `AssetResolver` multi-node splicing tests using the vendored glTF fixtures in
+ * `evals/assets/` (articulated robot arm, multi-layer PCB), plus Science ribbon / instanced
+ * HETATM picking, on Android (`XRLiveRuntimeSession` + `LayersController`).
  */
-class HostAdaptersG7Test {
+class AssetSplicingFixturesTest {
 
   private fun loadResource(name: String): String {
     val stream =
@@ -40,7 +41,7 @@ class HostAdaptersG7Test {
   }
 
   @Test
-  fun g7UrdfResolvedInFixtureI2() {
+  fun robotArmGlbSplicedIntoFixtureI2() {
     val session = XRLiveRuntimeSession(loadResource("g7_urdf_resolved_i2.gltf.json"))
     session.start()
 
@@ -60,7 +61,7 @@ class HostAdaptersG7Test {
   }
 
   @Test
-  fun g7TscircuitResolvedInFixtureE1AndLayerIsolation() {
+  fun pcbGlbSplicedWithLayerIsolation() {
     val session = XRLiveRuntimeSession(loadResource("g7_tscircuit_resolved_e1.gltf.json"))
     session.start()
 
@@ -93,7 +94,7 @@ class HostAdaptersG7Test {
   }
 
   @Test
-  fun g7PdbAdaptedSceneRibbonAndHetatmInstancedPicking() {
+  fun scienceRibbonAndHetatmInstancedPicking() {
     val session = XRLiveRuntimeSession(loadResource("g7_pdb_scene.gltf.json"))
     session.start()
 
@@ -193,7 +194,7 @@ class HostAdaptersG7Test {
   }
 
   @Test
-  fun g7LiveAssetResolverMultiNodeSplicing() {
+  fun liveAssetResolverMultiNodeSplicing() {
     val assetsDir = findAssetsDir()
     val urdfBytes = File(assetsDir, "urdf-6dof-arm.glb").readBytes()
     val pcbBytes = File(assetsDir, "tscircuit-mcu-board.glb").readBytes()

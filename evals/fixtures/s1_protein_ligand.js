@@ -6,7 +6,8 @@
 // residue; beta strand: 3.3 A rise) with a bound HETATM ligand (ethanolamine, LIG 201).
 // Two protein representations (cartoon ribbon + C-alpha trace) live in separate layers.
 // Units: positions are authored in Angstroms; scale 0.1 maps 1 A -> 0.1 scene units (nm).
-// Not a real PDB entry: real structures need the host-side PDB/mmCIF adapter (Doc 2 P1).
+// Not a real PDB entry: real structures can be exported to glTF by molecular tools and
+// referenced via `userData.asset` (see docs/third-party-plugins.md).
 
 const ANGSTROM = 0.1; // scene units per Angstrom
 const ribbonMat = new THREE.MeshStandardMaterial({color: 0x38bdf8, metalness: 0.15, roughness: 0.42});

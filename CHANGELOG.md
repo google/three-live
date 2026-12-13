@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Removed
+
+-   **Host-side ecosystem adapters (`adapters/`):** removed `urdf-to-glb.mjs`, `tscircuit-to-glb.mjs`, `pdb-to-scene.mjs`, and `lib/glb-pack.mjs`. They were in-repo reimplementations of URDF, Circuit JSON, and PDB parsing rather than wrappers over the upstream tools. Export glTF 2.0 from the external tool and place it with `userData.asset` + `AssetResolver` (or CLI `--asset-dir`); [`docs/third-party-plugins.md`](docs/third-party-plugins.md) now documents the workflow, the `node.extras` conventions, and example tools (without third-party code). The vendored `urdf-6dof-arm.glb` / `tscircuit-mcu-board.glb` fixtures remain as `AssetResolver` splicing tests on Web, Rust, iOS, and Android.
+
 ### Added
 
 -   **Walkthrough indoor ergonomics:** wider default `walk-fov` (`52deg` → `70deg`, clamp raised to `100deg`) so the floor is visible ~2.4 m ahead; click-to-glide endpoints keep `PLAYER_RADIUS` + 12 cm wall clearance instead of parking against walls/cabinets; optional `max-glide-distance` (e.g. `4m`) for controlled hops; mouse wheel / trackpad steps 0.5 m forward/back in walk & fly mode (`wheel-move="false"` to disable).

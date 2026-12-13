@@ -140,15 +140,15 @@ $ claude mcp add three-live -- npx -y -p three-live three-live-cli --engine node
 
 ### 2. Build with watertight Parametric Domain Kits (vanilla Three.js or sandbox)
 
-Skip fragile primitive math for gears, cabinets, walls, stairs, piping,
-molecules, and PCBs. All 6 domain kits (`mechanical`, `architecture`,
+Skip fragile primitive math for gears, cabinets, walls, stairs, piping, and
+molecules. All 5 domain kits (`mechanical`, `architecture`,
 `industrial`, `science`, `interior`) work directly in standard
 Three.js apps **and** inside the sandbox—browse all styles live in the
 **[Domain Kits Catalog](https://google.github.io/three-live/kits/)**. For
-external robotics (URDF), electronics (tscircuit Circuit JSON), and structural
-biology (PDB / mmCIF / XYZ) pipelines without bloating client bundles, see the
-host-side CLI adapters in [`adapters/README.md`](adapters/README.md) (consumed
-via `userData.asset` + `AssetResolver` / `three-live-cli convert --asset-dir`):
+domains better served by external tools (robotics, electronics, BIM, molecular
+structures, photo-real vegetation), export glTF 2.0 from that tool and place it
+via `userData.asset` + `AssetResolver` / `three-live-cli convert --asset-dir`
+(see [`docs/third-party-plugins.md`](docs/third-party-plugins.md)):
 
 ```ts
 import * as THREE from 'three';
@@ -579,7 +579,7 @@ every npm subpath and script bundle):
     (`three-live/viewer`, `xr-live/viewer`), or embed the renderer-independent
     sandbox (`three-live/sandbox`, `three-live/r3f`) inside your own Three.js or
     React Three Fiber app.
-*   **Core 3D, CAD, procedural, animation, and domain kit plugins (`three-live`, 6 domain kits):** Optional feature modules
+*   **Core 3D, CAD, procedural, animation, and domain kit plugins (`three-live`, 5 domain kits):** Optional feature modules
     (`three-live/studio`, `three-live/cad`, `three-live/procedural`,
     `three-live/animation`, `three-live/ai`, and `three-live/tsl`, or combined
     in `three-live/full`) add `KHR_interactivity` behavior graphs, automatic
@@ -813,7 +813,7 @@ components, and LLM authoring workflows:
 | **[`docs/kits-gallery.md`](docs/kits-gallery.md)** | All developers & designers | Visual thumbnail catalog of watertight parametric constructors across `THREE.Mechanical`, `THREE.Architecture`, `THREE.Industrial`, `THREE.Science`, and `THREE.Interior` (plus [interactive 3D inspector](https://google.github.io/three-live/kits/)). |
 | **[`docs/cookbook.md`](docs/cookbook.md)** | All developers | Copy-pasteable Three.js recipes for e-commerce configurators, precision manipulation handles, Gemini Live spatial assistants, 3D spatial paint, CAD exploded views and measurements, magnetic snapping and persistent anchors, multi-user co-presence, and interactive training and simulation drills (`xr-live-sim`). |
 | **[`docs/llm-guide.md`](docs/llm-guide.md)** | LLMs and agents | Copy-paste system prompt snippet, canonical `userData.xr` and `userData.interactivity` schemas, strict `THREE.*` allowlist, scene quotas, and few-shot templates. |
-| **[`docs/third-party-plugins.md`](docs/third-party-plugins.md)** | Plugin & ecosystem authors | Third-party plugin and ecosystem integration contract: external GLB adapters, in-sandbox `registerPlugin` extensions on Three.js `r171`, `boa_engine`/Worker serialization rules, Rust kernel purity, and cross-platform parity. |
+| **[`docs/third-party-plugins.md`](docs/third-party-plugins.md)** | Plugin & ecosystem authors | Third-party plugin and ecosystem integration contract: external glTF export + `AssetResolver`, in-sandbox `registerPlugin` extensions on Three.js `r171`, `boa_engine`/Worker serialization rules, Rust kernel purity, and cross-platform parity. |
 | **[`AGENTS.md`](AGENTS.md)** | Coding agents | Repository rules, three-target cross-platform parity contract, package entry points, build and test commands, and security invariants. |
 | **[`skills/`](skills/)** | Agent skills | Progressive-disclosure `SKILL.md` skills for authoring scenes ([`three-live-authoring`](skills/three-live-authoring/SKILL.md)) and developing plugins ([`xr-live-plugin-dev`](skills/xr-live-plugin-dev/SKILL.md)). |
 | **[`llms.txt`](llms.txt) and [`llms-full.txt`](llms-full.txt)** | LLM context feeds | Single-file concise index (`llms.txt`) and complete concatenated reference (`llms-full.txt`) for LLM context windows. |

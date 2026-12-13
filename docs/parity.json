@@ -4063,21 +4063,21 @@
       }
     },
     {
-      "id": "feature:host-adapters-g7",
+      "id": "feature:asset-splicing-fixtures",
       "category": "asset",
-      "name": "Host-side ecosystem adapters (URDF, tscircuit Circuit JSON, PDB/mmCIF/XYZ) with multi-node GLB splicing via AssetResolver / CLI --asset-dir",
+      "name": "AssetResolver multi-node GLB splicing of externally produced glTF (articulated robot arm, multi-layer PCB) with preserved node.extras",
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/host_adapters_g7_test.ts"
+          "test": "three-live/tests/asset_splicing_fixtures_test.ts"
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/HostAdaptersG7Tests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/AssetSplicingFixturesTests.swift"
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/HostAdaptersG7Test.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/AssetSplicingFixturesTest.kt"
         }
       }
     },
