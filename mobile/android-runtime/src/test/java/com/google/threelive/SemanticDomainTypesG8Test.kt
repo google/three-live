@@ -29,7 +29,7 @@ class SemanticDomainTypesG8Test {
 
   @Test
   fun allSevenDomainTypesRegistered() {
-    val doc = SemanticSceneDocument("android_g8_types")
+    val doc = SemanticSceneDocument("android_g8_types", domainPacks = SemanticDomainTypePacks.all)
     val res = parse(doc.call("""{"op":"listTypes"}"""))
     assertEquals(true, res["ok"])
     val types = (MiniJson.asList(res["result"]) ?: emptyList()).map { it.toString() }.toSet()
@@ -49,7 +49,7 @@ class SemanticDomainTypesG8Test {
 
   @Test
   fun industrialPumpMoveUpdatesPipeRunScript() {
-    val doc = SemanticSceneDocument("android_g8_ind")
+    val doc = SemanticSceneDocument("android_g8_ind", domainPacks = SemanticDomainTypePacks.all)
     val r1 = parse(
       doc.call(
         """
@@ -91,7 +91,7 @@ class SemanticDomainTypesG8Test {
 
   @Test
   fun scienceRepresentationSwitchPreservesAtomIdsAndDatasetRoundTrips() {
-    val doc = SemanticSceneDocument("android_g8_sci")
+    val doc = SemanticSceneDocument("android_g8_sci", domainPacks = SemanticDomainTypePacks.all)
     val r1 = parse(
       doc.call(
         """
@@ -147,14 +147,14 @@ class SemanticDomainTypesG8Test {
 
     // Serialize -> load into isolated docB preserves dataset
     val serJson = parse(doc.call("""{"op":"serialize"}"""))["json"] as String
-    val docB = SemanticSceneDocument("android_g8_sci_b")
+    val docB = SemanticSceneDocument("android_g8_sci_b", domainPacks = SemanticDomainTypePacks.all)
     assertEquals(true, parse(docB.call(MiniJson.stringify(mapOf("op" to "load", "json" to serJson))))["ok"])
     assertTrue(docB.toScript().contains("A:HEM1:FE"))
   }
 
   @Test
   fun industrialValidationAndAtomicRollback() {
-    val doc = SemanticSceneDocument("android_g8_rollback")
+    val doc = SemanticSceneDocument("android_g8_rollback", domainPacks = SemanticDomainTypePacks.all)
     val r1 = parse(
       doc.call(
         """
@@ -195,7 +195,7 @@ class SemanticDomainTypesG8Test {
 
   @Test
   fun enumMaterialAndInjectionHardeningAndReverseAssociationOrder() {
-    val doc = SemanticSceneDocument("android_g8\nevil()\u2028")
+    val doc = SemanticSceneDocument("android_g8\nevil()\u2028", domainPacks = SemanticDomainTypePacks.all)
     val r1 = parse(
       doc.call(
         """

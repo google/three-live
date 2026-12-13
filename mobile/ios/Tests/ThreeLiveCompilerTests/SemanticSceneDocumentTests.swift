@@ -93,7 +93,10 @@ final class SemanticSceneDocumentTests: XCTestCase {
   }
 
   func testDomainTypesWindowResizeGearTeethAndCabinetAttachedTo() async throws {
-    let doc = SemanticSceneDocument(documentId: "n5_ios_doc")
+    let doc = try SemanticSceneDocument(
+      documentId: "n5_ios_doc",
+      domainPacks: SemanticDomainTypePacks.all
+    )
     let r1 = try parse(doc.call("""
       {
         "op": "apply",
@@ -140,5 +143,199 @@ final class SemanticSceneDocumentTests: XCTestCase {
     XCTAssertNotNil(session.nodeIndex(named: "gear_1"))
     XCTAssertNotNil(session.nodeIndex(named: "cab_1"))
     XCTAssertNotNil(session.nodeIndex(named: "cab_2"))
+  }
+
+  func testPluggableDomainPacksAndCoreIsolation() throws {
+    SemanticSceneDocument.clearDomainPacks()
+    defer { SemanticSceneDocument.clearDomainPacks() }
+
+    // 1. Default store exposes only core Layer 3 types and rejects Layer 4 types.
+    let coreDoc = SemanticSceneDocument(documentId: "ios_core_only")
+    let coreList = try parse(coreDoc.call("{\"op\":\"listTypes\"}"))
+    XCTAssertEqual(coreList["result"] as? [String], ["core.box", "core.cylinder", "core.group"])
+    let rej = try parse(coreDoc.call("""
+      {"op":"apply","baseRevision":0,"ops":[{"op":"addNode","node":{"id":"w1","type":"architecture.wall","props":{}}}]}
+      """))
+    XCTAssertEqual(rej["ok"] as? Bool, false)
+    XCTAssertEqual(rej["code"] as? String, "UNKNOWN_TYPE")
+
+    // 2. Selective single-pack opt-in.
+    let mechOnly = try SemanticSceneDocument(
+      documentId: "ios_mech_only",
+      domainPacks: [SemanticDomainTypePacks.mechanical]
+    )
+    let mechTypes = Set((try parse(mechOnly.call("{\"op\":\"listTypes\"}")))["result"] as? [String] ?? [])
+    XCTAssertTrue(mechTypes.contains("mechanical.spurGear"))
+    XCTAssertFalse(mechTypes.contains("architecture.wall"))
+    XCTAssertFalse(mechTypes.contains("industrial.pump"))
+
+    // 3. Custom third-party pack: enumValues, defaultMaterial, endpointRouted, emitScript.
+    let customPack = SemanticDomainPack(
+      name: "acme.custom",
+      types: [
+        SemanticSceneDocument.TypeDefinition(
+          type: "acme.conduit",
+          typeVersion: 1,
+          description: "Custom endpoint-routed conduit",
+          fields: [
+            SemanticSceneDocument.FieldSchema(
+              name: "grade",
+              kind: "string",
+              defaultValue: "std",
+              enumValues: ["std", "heavy"]
+            ),
+          ],
+          defaultMaterial: SemanticSceneDocument.DefaultMaterial(
+            color: 0x123456,
+            roughness: 0.25,
+            metalness: 0.8
+          ),
+          endpointRouted: true,
+          emitScript: { ctx in
+            let grade = ctx.props["grade"] as? String ?? "std"
+            return [
+              "const \(ctx.varName) = new THREE.Group(); \(ctx.varName).userData = {grade: \(SemanticSceneDocument.encodeJsonString(grade)), color: \(ctx.color), r: \(ctx.roughness), m: \(ctx.metalness)};"
+            ]
+          }
+        ),
+      ]
+    )
+    let customDoc = SemanticSceneDocument.core(documentId: "ios_custom")
+    try customDoc.registerDomainPack(customPack)
+    let desc = try parse(customDoc.call("{\"op\":\"describeType\",\"type\":\"acme.conduit\"}"))
+    let fields = (desc["result"] as? [String: Any])?["fields"] as? [[String: Any]]
+    XCTAssertEqual(fields?.first?["kind"] as? String, "enum")
+    XCTAssertEqual(fields?.first?["values"] as? [String], ["std", "heavy"])
+
+    let badEnum = try parse(customDoc.call("""
+      {"op":"apply","baseRevision":0,"ops":[{"op":"addNode","node":{"id":"c1","type":"acme.conduit","props":{"grade":"invalid"}}}]}
+      """))
+    XCTAssertEqual(badEnum["ok"] as? Bool, false)
+    XCTAssertEqual(badEnum["code"] as? String, "VALIDATION_ERROR")
+
+    let okAdd = try parse(customDoc.call("""
+      {"op":"apply","baseRevision":0,"ops":[
+        {"op":"addNode","node":{"id":"anchor","type":"core.box","props":{}}},
+        {"op":"addNode","node":{"id":"c1","type":"acme.conduit","props":{"grade":"heavy"},"transform":{"position":[9,8,7]},"relationships":[{"kind":"attachedTo","targetId":"anchor","childFrame":"start","parentFrame":"out"}]}}
+      ]}
+      """))
+    XCTAssertEqual(okAdd["ok"] as? Bool, true)
+    let script = customDoc.toScript()
+    XCTAssertTrue(script.contains("grade: \"heavy\""))
+    XCTAssertTrue(script.contains("r: 0.25, m: 0.8"))
+    XCTAssertTrue(script.contains("color: \(0x123456)"))
+    XCTAssertFalse(script.contains("THREE.Frames.attach"))
+    XCTAssertFalse(script.contains("position.set(9.0, 8.0, 7.0)"))
+    XCTAssertTrue(customDoc.unregisterType("  acme.conduit\u{FEFF} "))
+    XCTAssertFalse(customDoc.unregisterType("acme.conduit"))
+
+    // 4. Global registry: register, replace-in-place, core() isolation, unregister.
+    try SemanticSceneDocument.registerDomainPack(customPack)
+    try SemanticSceneDocument.registerDomainPack(
+      SemanticDomainPack(
+        name: "  acme.custom  ",
+        types: [
+          SemanticSceneDocument.TypeDefinition(
+            type: "acme.beacon",
+            typeVersion: 1,
+            description: "Replacement",
+            fields: []
+          ),
+        ]
+      )
+    )
+    XCTAssertEqual(SemanticSceneDocument.registeredDomainPackNames, ["acme.custom"])
+    let inherited = SemanticSceneDocument(documentId: "ios_inherits")
+    let isolated = SemanticSceneDocument.core(documentId: "ios_isolated")
+    let inhTypes = Set((try parse(inherited.call("{\"op\":\"listTypes\"}")))["result"] as? [String] ?? [])
+    let isoTypes = (try parse(isolated.call("{\"op\":\"listTypes\"}")))["result"] as? [String]
+    XCTAssertTrue(inhTypes.contains("acme.beacon"))
+    XCTAssertFalse(inhTypes.contains("acme.conduit"))
+    XCTAssertEqual(isoTypes, ["core.box", "core.cylinder", "core.group"])
+    XCTAssertTrue(SemanticSceneDocument.unregisterDomainPack(named: "acme.custom"))
+    XCTAssertFalse(SemanticSceneDocument.unregisterDomainPack(named: "acme.custom"))
+
+    // 5. Validation + atomic pack registration + 64-pack cap.
+    XCTAssertThrowsError(try SemanticSceneDocument.registerDomainPack(SemanticDomainPack(name: "   ", types: [])))
+    XCTAssertThrowsError(try SemanticSceneDocument.registerDomainPack(SemanticDomainPack(name: "bad\0name", types: [])))
+    XCTAssertThrowsError(
+      try SemanticSceneDocument.registerDomainPack(
+        SemanticDomainPack(name: String(repeating: "a", count: SemanticSceneDocument.maxDomainPackNameLength + 1), types: [])
+      )
+    )
+    XCTAssertThrowsError(
+      try SemanticSceneDocument(documentId: "ios_bad_init", domainPacks: [SemanticDomainPack(name: "", types: [])])
+    )
+    XCTAssertThrowsError(
+      try isolated.registerDomainPack(
+        SemanticDomainPack(
+          name: "partial",
+          types: [
+            SemanticSceneDocument.TypeDefinition(type: "partial.ok", typeVersion: 1, description: "ok", fields: []),
+            SemanticSceneDocument.TypeDefinition(type: "  ", typeVersion: 1, description: "bad", fields: []),
+          ]
+        )
+      )
+    )
+    let isoAfter = Set((try parse(isolated.call("{\"op\":\"listTypes\"}")))["result"] as? [String] ?? [])
+    XCTAssertFalse(isoAfter.contains("partial.ok"))
+
+    SemanticSceneDocument.clearDomainPacks()
+    for i in 0..<SemanticSceneDocument.maxDomainPacks {
+      try SemanticSceneDocument.registerDomainPack(SemanticDomainPack(name: "cap.pack.\(i)", types: []))
+    }
+    XCTAssertThrowsError(
+      try SemanticSceneDocument.registerDomainPack(SemanticDomainPack(name: "cap.pack.overflow", types: []))
+    )
+    XCTAssertNoThrow(
+      try SemanticSceneDocument.registerDomainPack(SemanticDomainPack(name: "cap.pack.0", types: []))
+    )
+
+    // registerAll(into:) loads all 11 standard domain types + 3 core = 14.
+    let fullDoc = SemanticSceneDocument.core(documentId: "ios_full")
+    SemanticDomainTypePacks.registerAll(into: fullDoc)
+    let fullTypes = (try parse(fullDoc.call("{\"op\":\"listTypes\"}")))["result"] as? [String] ?? []
+    XCTAssertEqual(fullTypes.count, 14)
+
+    // Atomic bulk global registration near 64-pack cap leaves zero partial registrations.
+    SemanticSceneDocument.clearDomainPacks()
+    for i in 0..<(SemanticSceneDocument.maxDomainPacks - 2) {
+      try SemanticSceneDocument.registerDomainPack(SemanticDomainPack(name: "bulk.pre.\(i)", types: []))
+    }
+    XCTAssertThrowsError(try SemanticDomainTypePacks.registerAllAsDefaults())
+    XCTAssertEqual(SemanticSceneDocument.registeredDomainPackNames.count, SemanticSceneDocument.maxDomainPacks - 2)
+
+    // Duplicate normalized type name in a single pack is rejected, and empty kind="enum" rejects strings.
+    XCTAssertThrowsError(
+      try isolated.registerDomainPack(
+        SemanticDomainPack(
+          name: "dup.pack",
+          types: [
+            SemanticSceneDocument.TypeDefinition(type: "dup.a", typeVersion: 1, description: "a", fields: []),
+            SemanticSceneDocument.TypeDefinition(type: "  dup.a  ", typeVersion: 1, description: "b", fields: []),
+          ]
+        )
+      )
+    )
+    try isolated.registerType(
+      SemanticSceneDocument.TypeDefinition(
+        type: "edge.emptyEnum",
+        typeVersion: 1,
+        description: "empty enum",
+        fields: [
+          SemanticSceneDocument.FieldSchema(name: "e", kind: "enum", defaultValue: "", enumValues: []),
+          SemanticSceneDocument.FieldSchema(name: "n", kind: "number", defaultValue: 1.0, enumValues: ["ignored"]),
+        ]
+      )
+    )
+    let edgeDesc = try parse(isolated.call("{\"op\":\"describeType\",\"type\":\"edge.emptyEnum\"}"))
+    let edgeFields = (edgeDesc["result"] as? [String: Any])?["fields"] as? [[String: Any]]
+    XCTAssertEqual(edgeFields?.first?["kind"] as? String, "enum")
+    XCTAssertEqual(edgeFields?.first?["values"] as? [String], [])
+    XCTAssertEqual(edgeFields?.last?["kind"] as? String, "number")
+    let emptyEnumRej = try parse(isolated.call("""
+      {"op":"apply","baseRevision":0,"ops":[{"op":"addNode","node":{"id":"e1","type":"edge.emptyEnum","props":{"e":"x"}}}]}
+      """))
+    XCTAssertEqual(emptyEnumRej["ok"] as? Bool, false)
   }
 }

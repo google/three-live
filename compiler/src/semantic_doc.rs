@@ -20,10 +20,16 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::{Arc, OnceLock, RwLock};
 
 pub const MAX_SEMANTIC_UNDO_DEPTH: usize = 32;
 pub const MAX_SEMANTIC_NODES: usize = 1024;
+pub const MAX_SEMANTIC_DOMAIN_PACKS: usize = 64;
+pub const MAX_SEMANTIC_DOMAIN_PACK_NAME_CHARS: usize = 128;
+pub const DEFAULT_SEMANTIC_MATERIAL: (u32, f64, f64) = (0x94a3b8, 0.5, 0.1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,22 +90,289 @@ pub struct SemanticDocumentJson {
     pub lighting_stale: bool,
 }
 
+/// Context passed to a registered [`SemanticScriptEmitter`] during `to_script()`.
+pub struct SemanticScriptContext<'a> {
+    pub id: &'a str,
+    pub node: &'a SemanticNode,
+    pub var_name: &'a str,
+    pub nodes: &'a BTreeMap<String, SemanticNode>,
+    pub vars: &'a BTreeMap<String, String>,
+    pub color: &'a Value,
+    pub roughness: f64,
+    pub metalness: f64,
+}
+
+/// Callback emitting Three.js construction statements for one semantic node.
+pub type SemanticScriptEmitter =
+    Arc<dyn Fn(&SemanticScriptContext<'_>, &mut Vec<String>) -> Result<(), String> + Send + Sync>;
+
 #[derive(Debug, Clone)]
 pub struct SemanticFieldDef {
-    pub name: &'static str,
-    pub kind: &'static str,
+    pub name: Cow<'static, str>,
+    pub kind: Cow<'static, str>,
     pub default: Value,
     pub min: Option<f64>,
     pub max: Option<f64>,
-    pub unit: Option<&'static str>,
+    pub unit: Option<Cow<'static, str>>,
+    pub enum_values: Vec<Cow<'static, str>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SemanticTypeDef {
-    pub node_type: &'static str,
+    pub node_type: Cow<'static, str>,
     pub type_version: u32,
-    pub description: &'static str,
+    pub description: Cow<'static, str>,
     pub fields: Vec<SemanticFieldDef>,
+    pub default_material: (u32, f64, f64),
+    pub endpoint_routed: bool,
+    pub emit_script: Option<SemanticScriptEmitter>,
+}
+
+impl fmt::Debug for SemanticTypeDef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SemanticTypeDef")
+            .field("node_type", &self.node_type)
+            .field("type_version", &self.type_version)
+            .field("description", &self.description)
+            .field("fields", &self.fields)
+            .field("default_material", &self.default_material)
+            .field("endpoint_routed", &self.endpoint_routed)
+            .field("has_emit_script", &self.emit_script.is_some())
+            .finish()
+    }
+}
+
+/// Named bundle of pluggable Layer 4 or third-party semantic node types.
+#[derive(Debug, Clone)]
+pub struct SemanticDomainPack {
+    pub name: String,
+    pub types: Vec<SemanticTypeDef>,
+}
+
+static SEMANTIC_DOMAIN_PACKS: OnceLock<RwLock<Vec<SemanticDomainPack>>> = OnceLock::new();
+
+fn domain_pack_registry() -> &'static RwLock<Vec<SemanticDomainPack>> {
+    SEMANTIC_DOMAIN_PACKS.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+fn trim_identifier(raw: &str) -> &str {
+    raw.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}')
+}
+
+fn validate_identifier(raw: &str, label: &str) -> Result<String, String> {
+    if raw.contains('\0') {
+        return Err(format!("{label} must not contain NUL bytes"));
+    }
+    let trimmed = trim_identifier(raw);
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_SEMANTIC_DOMAIN_PACK_NAME_CHARS {
+        return Err(format!(
+            "{label} must be 1..={MAX_SEMANTIC_DOMAIN_PACK_NAME_CHARS} characters"
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn normalize_domain_pack(pack: SemanticDomainPack) -> Result<SemanticDomainPack, String> {
+    let name = validate_identifier(&pack.name, "SemanticDomainPack.name")?;
+    let mut seen = BTreeSet::new();
+    let mut types = Vec::with_capacity(pack.types.len());
+    for mut t in pack.types {
+        let tn = validate_identifier(t.node_type.as_ref(), "SemanticTypeDef.node_type")?;
+        if !seen.insert(tn.clone()) {
+            return Err(format!("SemanticDomainPack '{name}': duplicate semantic type '{tn}'"));
+        }
+        if tn != t.node_type.as_ref() {
+            t.node_type = Cow::Owned(tn);
+        }
+        types.push(t);
+    }
+    Ok(SemanticDomainPack { name, types })
+}
+
+/// Atomically validates and registers (or replaces by `pack.name`) a batch of pluggable semantic
+/// domain-type packs globally. Either all packs are registered or none are.
+pub fn register_semantic_domain_packs(
+    packs_in: impl IntoIterator<Item = SemanticDomainPack>,
+) -> Result<(), String> {
+    let normalized: Vec<SemanticDomainPack> =
+        packs_in.into_iter().map(normalize_domain_pack).collect::<Result<_, _>>()?;
+    let mut packs = domain_pack_registry().write().unwrap_or_else(|p| p.into_inner());
+    let mut new_names = BTreeSet::new();
+    for p in &normalized {
+        if !packs.iter().any(|existing| existing.name == p.name) {
+            new_names.insert(p.name.as_str());
+        }
+    }
+    if packs.len() + new_names.len() > MAX_SEMANTIC_DOMAIN_PACKS {
+        return Err(format!(
+            "Cannot register {} new semantic domain pack(s): limit of {MAX_SEMANTIC_DOMAIN_PACKS} packs exceeded (currently {})",
+            new_names.len(),
+            packs.len()
+        ));
+    }
+    for norm in normalized {
+        if let Some(existing) = packs.iter_mut().find(|p| p.name == norm.name) {
+            *existing = norm;
+        } else {
+            packs.push(norm);
+        }
+    }
+    Ok(())
+}
+
+/// Registers (or replaces by `pack.name`) a pluggable semantic domain-type pack globally so
+/// subsequent [`SemanticDocumentStore::new`] instances include it automatically.
+pub fn register_semantic_domain_pack(pack: SemanticDomainPack) -> Result<(), String> {
+    register_semantic_domain_packs(std::iter::once(pack))
+}
+
+/// Removes a globally registered semantic domain pack by name. Returns `true` if removed.
+pub fn unregister_semantic_domain_pack(name: &str) -> bool {
+    let trimmed = trim_identifier(name);
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut packs = domain_pack_registry().write().unwrap_or_else(|p| p.into_inner());
+    let before = packs.len();
+    packs.retain(|p| p.name != trimmed);
+    packs.len() != before
+}
+
+/// Clears all globally registered semantic domain packs.
+pub fn clear_semantic_domain_packs() {
+    domain_pack_registry().write().unwrap_or_else(|p| p.into_inner()).clear();
+}
+
+/// Returns the names of all globally registered semantic domain packs in registration order.
+pub fn registered_semantic_domain_packs() -> Vec<String> {
+    domain_pack_registry()
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .map(|p| p.name.clone())
+        .collect()
+}
+
+/// Built-in core Layer 3 node types (`core.box`, `core.cylinder`, `core.group`).
+pub fn core_semantic_types() -> Vec<SemanticTypeDef> {
+    vec![
+        SemanticTypeDef {
+            node_type: Cow::Borrowed("core.box"),
+            type_version: 1,
+            description: Cow::Borrowed("Axis-aligned parametric box primitive"),
+            fields: vec![
+                SemanticFieldDef {
+                    name: Cow::Borrowed("width"),
+                    kind: Cow::Borrowed("number"),
+                    default: json!(1.0),
+                    min: Some(0.001),
+                    max: Some(100.0),
+                    unit: Some(Cow::Borrowed("m")),
+                    enum_values: Vec::new(),
+                },
+                SemanticFieldDef {
+                    name: Cow::Borrowed("height"),
+                    kind: Cow::Borrowed("number"),
+                    default: json!(1.0),
+                    min: Some(0.001),
+                    max: Some(100.0),
+                    unit: Some(Cow::Borrowed("m")),
+                    enum_values: Vec::new(),
+                },
+                SemanticFieldDef {
+                    name: Cow::Borrowed("depth"),
+                    kind: Cow::Borrowed("number"),
+                    default: json!(1.0),
+                    min: Some(0.001),
+                    max: Some(100.0),
+                    unit: Some(Cow::Borrowed("m")),
+                    enum_values: Vec::new(),
+                },
+            ],
+            default_material: DEFAULT_SEMANTIC_MATERIAL,
+            endpoint_routed: false,
+            emit_script: Some(Arc::new(|ctx, lines| {
+                let (n, v, color, rough, metal) =
+                    (ctx.node, ctx.var_name, ctx.color, ctx.roughness, ctx.metalness);
+                let w = n.props.get("width").and_then(|x| x.as_f64()).unwrap_or(1.0);
+                let h = n.props.get("height").and_then(|x| x.as_f64()).unwrap_or(1.0);
+                let d = n.props.get("depth").and_then(|x| x.as_f64()).unwrap_or(1.0);
+                lines.push(format!(
+                    "const {v} = new THREE.Mesh(new THREE.BoxGeometry({w}, {h}, {d}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
+                ));
+                Ok(())
+            })),
+        },
+        SemanticTypeDef {
+            node_type: Cow::Borrowed("core.cylinder"),
+            type_version: 1,
+            description: Cow::Borrowed("Parametric cylinder primitive"),
+            fields: vec![
+                SemanticFieldDef {
+                    name: Cow::Borrowed("radiusTop"),
+                    kind: Cow::Borrowed("number"),
+                    default: json!(0.5),
+                    min: Some(0.0),
+                    max: Some(100.0),
+                    unit: Some(Cow::Borrowed("m")),
+                    enum_values: Vec::new(),
+                },
+                SemanticFieldDef {
+                    name: Cow::Borrowed("radiusBottom"),
+                    kind: Cow::Borrowed("number"),
+                    default: json!(0.5),
+                    min: Some(0.0),
+                    max: Some(100.0),
+                    unit: Some(Cow::Borrowed("m")),
+                    enum_values: Vec::new(),
+                },
+                SemanticFieldDef {
+                    name: Cow::Borrowed("height"),
+                    kind: Cow::Borrowed("number"),
+                    default: json!(1.0),
+                    min: Some(0.001),
+                    max: Some(100.0),
+                    unit: Some(Cow::Borrowed("m")),
+                    enum_values: Vec::new(),
+                },
+                SemanticFieldDef {
+                    name: Cow::Borrowed("radialSegments"),
+                    kind: Cow::Borrowed("integer"),
+                    default: json!(24),
+                    min: Some(3.0),
+                    max: Some(128.0),
+                    unit: None,
+                    enum_values: Vec::new(),
+                },
+            ],
+            default_material: DEFAULT_SEMANTIC_MATERIAL,
+            endpoint_routed: false,
+            emit_script: Some(Arc::new(|ctx, lines| {
+                let (n, v, color, rough, metal) =
+                    (ctx.node, ctx.var_name, ctx.color, ctx.roughness, ctx.metalness);
+                let rt = n.props.get("radiusTop").and_then(|x| x.as_f64()).unwrap_or(0.5);
+                let rb = n.props.get("radiusBottom").and_then(|x| x.as_f64()).unwrap_or(0.5);
+                let h = n.props.get("height").and_then(|x| x.as_f64()).unwrap_or(1.0);
+                let segs = n.props.get("radialSegments").and_then(|x| x.as_i64()).unwrap_or(24);
+                lines.push(format!(
+                    "const {v} = new THREE.Mesh(new THREE.CylinderGeometry({rt}, {rb}, {h}, {segs}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
+                ));
+                Ok(())
+            })),
+        },
+        SemanticTypeDef {
+            node_type: Cow::Borrowed("core.group"),
+            type_version: 1,
+            description: Cow::Borrowed("Semantic grouping node"),
+            fields: Vec::new(),
+            default_material: DEFAULT_SEMANTIC_MATERIAL,
+            endpoint_routed: false,
+            emit_script: Some(Arc::new(|ctx, lines| {
+                lines.push(format!("const {} = new THREE.Group();", ctx.var_name));
+                Ok(())
+            })),
+        },
+    ]
 }
 
 pub struct SemanticDocumentStore {
@@ -110,533 +383,13 @@ pub struct SemanticDocumentStore {
 }
 
 impl SemanticDocumentStore {
-    pub fn new(document_id: impl Into<String>) -> Self {
+    /// Creates a pure Layer 3 store containing only core types (`core.box`, `core.cylinder`,
+    /// `core.group`), ignoring any globally registered domain packs.
+    pub fn new_core(document_id: impl Into<String>) -> Self {
         let mut registry = BTreeMap::new();
-        registry.insert(
-            "core.box".into(),
-            SemanticTypeDef {
-                node_type: "core.box",
-                type_version: 1,
-                description: "Axis-aligned parametric box primitive",
-                fields: vec![
-                    SemanticFieldDef {
-                        name: "width",
-                        kind: "number",
-                        default: json!(1.0),
-                        min: Some(0.001),
-                        max: Some(100.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "height",
-                        kind: "number",
-                        default: json!(1.0),
-                        min: Some(0.001),
-                        max: Some(100.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "depth",
-                        kind: "number",
-                        default: json!(1.0),
-                        min: Some(0.001),
-                        max: Some(100.0),
-                        unit: Some("m"),
-                    },
-                ],
-            },
-        );
-        registry.insert(
-            "core.cylinder".into(),
-            SemanticTypeDef {
-                node_type: "core.cylinder",
-                type_version: 1,
-                description: "Parametric cylinder primitive",
-                fields: vec![
-                    SemanticFieldDef {
-                        name: "radiusTop",
-                        kind: "number",
-                        default: json!(0.5),
-                        min: Some(0.0),
-                        max: Some(100.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "radiusBottom",
-                        kind: "number",
-                        default: json!(0.5),
-                        min: Some(0.0),
-                        max: Some(100.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "height",
-                        kind: "number",
-                        default: json!(1.0),
-                        min: Some(0.001),
-                        max: Some(100.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "radialSegments",
-                        kind: "integer",
-                        default: json!(24),
-                        min: Some(3.0),
-                        max: Some(128.0),
-                        unit: None,
-                    },
-                ],
-            },
-        );
-        registry.insert(
-            "core.group".into(),
-            SemanticTypeDef {
-                node_type: "core.group",
-                type_version: 1,
-                description: "Semantic grouping node",
-                fields: vec![],
-            },
-        );
-        registry.insert(
-            "mechanical.spurGear".into(),
-            SemanticTypeDef {
-                node_type: "mechanical.spurGear",
-                type_version: 1,
-                description: "Parametric involute spur gear",
-                fields: vec![
-                    SemanticFieldDef {
-                        name: "teeth",
-                        kind: "integer",
-                        default: json!(20),
-                        min: Some(6.0),
-                        max: Some(120.0),
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "module",
-                        kind: "number",
-                        default: json!(0.006),
-                        min: Some(0.001),
-                        max: Some(0.1),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "faceWidth",
-                        kind: "number",
-                        default: json!(0.02),
-                        min: Some(0.002),
-                        max: Some(0.5),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "boreRadius",
-                        kind: "number",
-                        default: json!(0.01),
-                        min: Some(0.0),
-                        max: Some(0.5),
-                        unit: Some("m"),
-                    },
-                ],
-            },
-        );
-        registry.insert(
-            "architecture.wall".into(),
-            SemanticTypeDef {
-                node_type: "architecture.wall",
-                type_version: 1,
-                description: "Parametric wall hosting openings via hostedBy",
-                fields: vec![
-                    SemanticFieldDef {
-                        name: "length",
-                        kind: "number",
-                        default: json!(4.0),
-                        min: Some(0.3),
-                        max: Some(50.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "height",
-                        kind: "number",
-                        default: json!(2.8),
-                        min: Some(0.5),
-                        max: Some(15.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "thickness",
-                        kind: "number",
-                        default: json!(0.2),
-                        min: Some(0.05),
-                        max: Some(1.5),
-                        unit: Some("m"),
-                    },
-                ],
-            },
-        );
-        registry.insert(
-            "architecture.window".into(),
-            SemanticTypeDef {
-                node_type: "architecture.window",
-                type_version: 1,
-                description: "Parametric window hosted by architecture.wall",
-                fields: vec![
-                    SemanticFieldDef {
-                        name: "width",
-                        kind: "number",
-                        default: json!(1.2192),
-                        min: Some(0.3),
-                        max: Some(6.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "height",
-                        kind: "number",
-                        default: json!(1.2192),
-                        min: Some(0.3),
-                        max: Some(4.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "sillHeight",
-                        kind: "number",
-                        default: json!(0.9),
-                        min: Some(0.0),
-                        max: Some(4.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "offsetX",
-                        kind: "number",
-                        default: json!(0.0),
-                        min: Some(-25.0),
-                        max: Some(25.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "style",
-                        kind: "string",
-                        default: json!("arched"),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "arch",
-                        kind: "string",
-                        default: json!("semicircular"),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                ],
-            },
-        );
-        registry.insert(
-            "interior.cabinet".into(),
-            SemanticTypeDef {
-                node_type: "interior.cabinet",
-                type_version: 1,
-                description: "Parametric kitchen/millwork cabinet",
-                fields: vec![
-                    SemanticFieldDef {
-                        name: "width",
-                        kind: "number",
-                        default: json!(0.8),
-                        min: Some(0.2),
-                        max: Some(2.4),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "height",
-                        kind: "number",
-                        default: json!(0.9),
-                        min: Some(0.3),
-                        max: Some(2.6),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "depth",
-                        kind: "number",
-                        default: json!(0.6),
-                        min: Some(0.2),
-                        max: Some(1.2),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "doors",
-                        kind: "integer",
-                        default: json!(2),
-                        min: Some(0.0),
-                        max: Some(4.0),
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "drawers",
-                        kind: "integer",
-                        default: json!(1),
-                        min: Some(0.0),
-                        max: Some(6.0),
-                        unit: None,
-                    },
-                ],
-            },
-        );
-        // --- Industrial (Phase G8) ---
-        registry.insert(
-            "industrial.pump".into(),
-            SemanticTypeDef {
-                node_type: "industrial.pump",
-                type_version: 1,
-                description: "Parametric centrifugal process pump",
-                fields: vec![
-                    SemanticFieldDef {
-                        name: "suctionSize",
-                        kind: "string",
-                        default: json!("DN80"),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "dischargeSize",
-                        kind: "string",
-                        default: json!("DN50"),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "motorPowerKw",
-                        kind: "number",
-                        default: json!(7.5),
-                        min: Some(0.5),
-                        max: Some(500.0),
-                        unit: Some("kW"),
-                    },
-                    SemanticFieldDef {
-                        name: "casingRadius",
-                        kind: "number",
-                        default: json!(0.18),
-                        min: Some(0.05),
-                        max: Some(1.5),
-                        unit: Some("m"),
-                    },
-                ],
-            },
-        );
-        registry.insert(
-            "industrial.valve".into(),
-            SemanticTypeDef {
-                node_type: "industrial.valve",
-                type_version: 1,
-                description: "Parametric process isolation/control valve",
-                fields: vec![
-                    SemanticFieldDef {
-                        name: "kind",
-                        kind: "string",
-                        default: json!("butterfly"),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "size",
-                        kind: "string",
-                        default: json!("DN50"),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "openFraction",
-                        kind: "number",
-                        default: json!(0.5),
-                        min: Some(0.0),
-                        max: Some(1.0),
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "includeActuator",
-                        kind: "boolean",
-                        default: json!(true),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                ],
-            },
-        );
-        registry.insert(
-            "industrial.pipeRun".into(),
-            SemanticTypeDef {
-                node_type: "industrial.pipeRun",
-                type_version: 1,
-                description: "Parametric process pipe run whose endpoints follow connected pump/valve frames",
-                fields: vec![
-                    SemanticFieldDef { name: "size", kind: "string", default: json!("DN50"), min: None, max: None, unit: None },
-                    SemanticFieldDef { name: "startPoint", kind: "vec3", default: json!([0.0, 0.4, 0.0]), min: None, max: None, unit: Some("m") },
-                    SemanticFieldDef { name: "endPoint", kind: "vec3", default: json!([1.5, 0.4, 0.0]), min: None, max: None, unit: Some("m") },
-                    SemanticFieldDef { name: "bendRadius", kind: "number", default: json!(0.15), min: Some(0.02), max: Some(2.0), unit: Some("m") },
-                    SemanticFieldDef { name: "flangedEnds", kind: "boolean", default: json!(true), min: None, max: None, unit: None },
-                ],
-            },
-        );
-        registry.insert(
-            "industrial.conveyor".into(),
-            SemanticTypeDef {
-                node_type: "industrial.conveyor",
-                type_version: 1,
-                description: "Parametric roller or belt conveyor",
-                fields: vec![
-                    SemanticFieldDef {
-                        name: "kind",
-                        kind: "string",
-                        default: json!("belt"),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "length",
-                        kind: "number",
-                        default: json!(3.0),
-                        min: Some(0.5),
-                        max: Some(30.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "width",
-                        kind: "number",
-                        default: json!(0.6),
-                        min: Some(0.15),
-                        max: Some(3.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "height",
-                        kind: "number",
-                        default: json!(0.82),
-                        min: Some(0.2),
-                        max: Some(3.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "sideGuides",
-                        kind: "boolean",
-                        default: json!(true),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                ],
-            },
-        );
-        // --- Science (Phase G8) ---
-        registry.insert(
-            "science.moleculeDataset".into(),
-            SemanticTypeDef {
-                node_type: "science.moleculeDataset",
-                type_version: 1,
-                description: "Molecular dataset anchor holding stable atom IDs shared across representations",
-                fields: vec![
-                    SemanticFieldDef { name: "preset", kind: "string", default: json!("ethanol"), min: None, max: None, unit: None },
-                    SemanticFieldDef { name: "structureId", kind: "string", default: json!("MOL-1"), min: None, max: None, unit: None },
-                    SemanticFieldDef { name: "scale", kind: "number", default: json!(0.1), min: Some(0.005), max: Some(5.0), unit: None },
-                ],
-            },
-        );
-        registry.insert(
-            "science.representation".into(),
-            SemanticTypeDef {
-                node_type: "science.representation",
-                type_version: 1,
-                description: "Switchable molecular representation preserving atom IDs",
-                fields: vec![
-                    SemanticFieldDef {
-                        name: "style",
-                        kind: "string",
-                        default: json!("ball-and-stick"),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "colorScheme",
-                        kind: "string",
-                        default: json!("cpk"),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "scale",
-                        kind: "number",
-                        default: json!(0.1),
-                        min: Some(0.005),
-                        max: Some(5.0),
-                        unit: None,
-                    },
-                ],
-            },
-        );
-        registry.insert(
-            "science.scalarField".into(),
-            SemanticTypeDef {
-                node_type: "science.scalarField",
-                type_version: 1,
-                description: "Parametric 3D scalar isosurface field",
-                fields: vec![
-                    SemanticFieldDef {
-                        name: "preset",
-                        kind: "string",
-                        default: json!("gyroid"),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "isoLevel",
-                        kind: "number",
-                        default: json!(0.0),
-                        min: Some(-10.0),
-                        max: Some(10.0),
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "resolution",
-                        kind: "integer",
-                        default: json!(14),
-                        min: Some(8.0),
-                        max: Some(48.0),
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "bounds",
-                        kind: "number",
-                        default: json!(1.0),
-                        min: Some(0.1),
-                        max: Some(20.0),
-                        unit: Some("m"),
-                    },
-                    SemanticFieldDef {
-                        name: "colormap",
-                        kind: "string",
-                        default: json!("viridis"),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                    SemanticFieldDef {
-                        name: "unit",
-                        kind: "string",
-                        default: json!(""),
-                        min: None,
-                        max: None,
-                        unit: None,
-                    },
-                ],
-            },
-        );
+        for def in core_semantic_types() {
+            registry.insert(def.node_type.to_string(), def);
+        }
         Self {
             doc: SemanticDocumentJson {
                 schema_version: 1,
@@ -651,71 +404,77 @@ impl SemanticDocumentStore {
         }
     }
 
+    /// Creates a store with core Layer 3 types plus any domain packs registered globally via
+    /// [`register_semantic_domain_pack`].
+    pub fn new(document_id: impl Into<String>) -> Self {
+        let mut store = Self::new_core(document_id);
+        let packs = domain_pack_registry().read().unwrap_or_else(|p| p.into_inner()).clone();
+        for pack in packs {
+            for def in pack.types {
+                store.registry.insert(def.node_type.to_string(), def);
+            }
+        }
+        store
+    }
+
+    /// Creates a store with core types, globally registered packs, and the explicit `packs`.
+    pub fn with_domain_packs(
+        document_id: impl Into<String>,
+        packs: impl IntoIterator<Item = SemanticDomainPack>,
+    ) -> Result<Self, String> {
+        let mut store = Self::new(document_id);
+        for pack in packs {
+            store.register_domain_pack(pack)?;
+        }
+        Ok(store)
+    }
+
+    /// Creates a store with only core types plus the explicit `packs` (ignoring global packs).
+    pub fn with_domain_packs_core(
+        document_id: impl Into<String>,
+        packs: impl IntoIterator<Item = SemanticDomainPack>,
+    ) -> Result<Self, String> {
+        let mut store = Self::new_core(document_id);
+        for pack in packs {
+            store.register_domain_pack(pack)?;
+        }
+        Ok(store)
+    }
+
+    /// Registers (or replaces) a single semantic node type definition on this store.
+    pub fn register_type(&mut self, mut def: SemanticTypeDef) -> Result<(), String> {
+        let tn = validate_identifier(def.node_type.as_ref(), "SemanticTypeDef.node_type")?;
+        if tn != def.node_type.as_ref() {
+            def.node_type = Cow::Owned(tn.clone());
+        }
+        self.registry.insert(tn, def);
+        Ok(())
+    }
+
+    /// Unregisters a node type definition from this store. Returns `true` if removed.
+    pub fn unregister_type(&mut self, type_name: &str) -> bool {
+        let trimmed = trim_identifier(type_name);
+        if trimmed.is_empty() {
+            return false;
+        }
+        self.registry.remove(trimmed).is_some()
+    }
+
+    /// Atomically validates and registers all type definitions in `pack` on this store.
+    pub fn register_domain_pack(&mut self, pack: SemanticDomainPack) -> Result<(), String> {
+        let normalized = normalize_domain_pack(pack)?;
+        for def in normalized.types {
+            self.registry.insert(def.node_type.to_string(), def);
+        }
+        Ok(())
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.doc.revision
+    }
+
     pub fn owns_node(&self, id: &str) -> bool {
         self.doc.nodes.contains_key(id)
-    }
-
-    fn enum_values_for(node_type: &str, field: &str) -> Option<&'static [&'static str]> {
-        match (node_type, field) {
-            ("architecture.window", "style") => {
-                Some(&["fixed", "casement", "double-hung", "arched"])
-            }
-            ("architecture.window", "arch") => {
-                Some(&["none", "semicircular", "segmental", "pointed"])
-            }
-            ("industrial.pump", "suctionSize")
-            | ("industrial.pump", "dischargeSize")
-            | ("industrial.valve", "size")
-            | ("industrial.pipeRun", "size") => {
-                Some(&["DN25", "DN40", "DN50", "DN80", "DN100", "DN150", "DN200"])
-            }
-            ("industrial.valve", "kind") => {
-                Some(&["gate-handwheel", "ball-lever", "butterfly", "pneumatic-control", "check"])
-            }
-            ("industrial.conveyor", "kind") => Some(&["roller", "belt"]),
-            ("science.moleculeDataset", "preset") => Some(&[
-                "water",
-                "methane",
-                "ammonia",
-                "co2",
-                "ethene",
-                "benzene",
-                "ethanol",
-                "cyclohexane",
-                "caffeine",
-            ]),
-            ("science.representation", "style") => {
-                Some(&["ball-and-stick", "space-filling", "licorice", "ribbon"])
-            }
-            ("science.representation", "colorScheme") => Some(&["cpk", "secondary", "spectrum"]),
-            ("science.scalarField", "preset") => Some(&[
-                "gyroid",
-                "schwarz-p",
-                "schwarz-d",
-                "pi-orbital",
-                "sp3-hybrid",
-                "dipole-potential",
-            ]),
-            ("science.scalarField", "colormap") => {
-                Some(&["viridis", "plasma", "turbo", "coolwarm", "plddt", "spectrum"])
-            }
-            _ => None,
-        }
-    }
-
-    fn default_material_for(node_type: &str) -> (u32, f64, f64) {
-        match node_type {
-            "architecture.wall" => (0xe8e4dc, 0.8, 0.0),
-            "architecture.window" => (0xf8fafc, 0.4, 0.1),
-            "interior.cabinet" => (0xb68b5e, 0.6, 0.05),
-            "industrial.pump" => (0x2563eb, 0.4, 0.65),
-            "industrial.valve" => (0xdc2626, 0.4, 0.6),
-            "industrial.pipeRun" => (0x94a3b8, 0.35, 0.75),
-            "industrial.conveyor" => (0x475569, 0.45, 0.6),
-            "science.representation" => (0xffffff, 0.38, 0.12),
-            "science.scalarField" => (0xffffff, 0.45, 0.1),
-            _ => (0x94a3b8, 0.5, 0.1),
-        }
     }
 
     fn validate_transform(t: &SemanticTransform) -> Result<(), String> {
@@ -768,14 +527,14 @@ impl SemanticDocumentStore {
     ) -> Result<Map<String, Value>, String> {
         let mut out = Map::new();
         for k in raw.keys() {
-            if !def.fields.iter().any(|f| f.name == k) {
+            if !def.fields.iter().any(|f| f.name.as_ref() == k) {
                 return Err(format!("Unknown property \"{k}\" for type \"{}\"", def.node_type));
             }
         }
         for f in &def.fields {
-            match raw.get(f.name) {
+            match raw.get(f.name.as_ref()) {
                 None => {
-                    out.insert(f.name.into(), f.default.clone());
+                    out.insert(f.name.to_string(), f.default.clone());
                 }
                 Some(v) => {
                     if f.kind == "number" || f.kind == "integer" {
@@ -800,14 +559,14 @@ impl SemanticDocumentStore {
                             }
                         }
                         out.insert(
-                            f.name.into(),
+                            f.name.to_string(),
                             if f.kind == "integer" { json!(val as i64) } else { json!(val) },
                         );
                     } else if f.kind == "boolean" {
                         let b = v
                             .as_bool()
                             .ok_or_else(|| format!("Property \"{}\" must be boolean", f.name))?;
-                        out.insert(f.name.into(), json!(b));
+                        out.insert(f.name.to_string(), json!(b));
                     } else if f.kind == "vec3" {
                         let arr = v.as_array().filter(|a| a.len() == 3).ok_or_else(|| {
                             format!("Property \"{}\" must be a finite [x, y, z] tuple", f.name)
@@ -819,22 +578,23 @@ impl SemanticDocumentStore {
                             })?;
                             nums.push(x);
                         }
-                        out.insert(f.name.into(), json!(nums));
+                        out.insert(f.name.to_string(), json!(nums));
                     } else if f.kind == "string" || f.kind == "enum" {
                         let s = v
                             .as_str()
                             .ok_or_else(|| format!("Property \"{}\" must be a string", f.name))?;
-                        if let Some(allowed) = Self::enum_values_for(def.node_type, f.name) {
-                            if !allowed.contains(&s) {
+                        if f.kind == "enum" || !f.enum_values.is_empty() {
+                            let allowed = &f.enum_values;
+                            if !allowed.iter().any(|a| a.as_ref() == s) {
                                 return Err(format!(
                                     "Property \"{}\" value \"{s}\" not in allowed enum {:?}",
                                     f.name, allowed
                                 ));
                             }
                         }
-                        out.insert(f.name.into(), json!(s));
+                        out.insert(f.name.to_string(), json!(s));
                     } else {
-                        out.insert(f.name.into(), v.clone());
+                        out.insert(f.name.to_string(), v.clone());
                     }
                 }
             }
@@ -892,59 +652,6 @@ impl SemanticDocumentStore {
         Ok(())
     }
 
-    fn extract_dataset_atom_ids(ds: &SemanticNode) -> Vec<String> {
-        if let Some(arr) =
-            ds.dataset.as_ref().and_then(|d| d.get("atoms")).and_then(|a| a.as_array())
-        {
-            if !arr.is_empty() {
-                return arr
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, a)| {
-                        if let Some(id) =
-                            a.get("id").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty())
-                        {
-                            return id.to_string();
-                        }
-                        let ch = a.get("chain").and_then(|v| v.as_str()).unwrap_or("A");
-                        let rn = a.get("resName").and_then(|v| v.as_str()).unwrap_or("MOL");
-                        let rs = a
-                            .get("resSeq")
-                            .and_then(|v| v.as_f64())
-                            .filter(|x| x.is_finite())
-                            .map(|x| x.round() as i64)
-                            .unwrap_or(1);
-                        let an = a
-                            .get("atomName")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string())
-                            .unwrap_or_else(|| {
-                                format!(
-                                    "{}{}",
-                                    a.get("element").and_then(|v| v.as_str()).unwrap_or("C"),
-                                    idx + 1
-                                )
-                            });
-                        format!("{ch}:{rn}{rs}:{an}")
-                    })
-                    .collect();
-            }
-        }
-        let preset = ds.props.get("preset").and_then(|v| v.as_str()).unwrap_or("ethanol");
-        let sid = ds.props.get("structureId").and_then(|v| v.as_str()).unwrap_or(&ds.id);
-        let count = match preset {
-            "water" | "co2" => 3,
-            "ammonia" => 4,
-            "methane" => 5,
-            "ethene" => 6,
-            "benzene" => 12,
-            "cyclohexane" => 18,
-            "caffeine" => 24,
-            _ => 9,
-        };
-        (1..=count).map(|i| format!("{sid}:{preset}:A{i}")).collect()
-    }
-
     pub fn to_script(&self) -> Result<String, String> {
         let mut lines = vec![format!(
             "// SemanticDocument \"{}\" rev={}",
@@ -952,7 +659,7 @@ impl SemanticDocumentStore {
             self.doc.revision
         )];
         let mut visited = BTreeSet::new();
-        let mut ordered = Vec::new();
+        let mut ordered: Vec<&str> = Vec::new();
         fn topo<'a>(
             id: &'a str,
             nodes: &'a BTreeMap<String, SemanticNode>,
@@ -965,8 +672,10 @@ impl SemanticDocumentStore {
             if let Some(n) = nodes.get(id) {
                 if let Some(rels) = &n.relationships {
                     for r in rels {
-                        if r.kind != "associatedWith" && nodes.contains_key(&r.target_id) {
-                            topo(r.target_id.as_str(), nodes, visited, ordered);
+                        if r.kind != "associatedWith" {
+                            if let Some((k, _)) = nodes.get_key_value(&r.target_id) {
+                                topo(k.as_str(), nodes, visited, ordered);
+                            }
                         }
                     }
                 }
@@ -976,14 +685,16 @@ impl SemanticDocumentStore {
         for id in self.doc.nodes.keys() {
             topo(id.as_str(), &self.doc.nodes, &mut visited, &mut ordered);
         }
-        let mut vars = BTreeMap::new();
+        let mut vars: BTreeMap<String, String> = BTreeMap::new();
         for (i, id) in ordered.iter().enumerate() {
-            vars.insert(*id, format!("n_{i}"));
+            vars.insert((*id).to_string(), format!("n_{i}"));
         }
         for id in &ordered {
             let n = &self.doc.nodes[*id];
             let v = &vars[*id];
-            let (def_col, def_rough, def_metal) = Self::default_material_for(&n.node_type);
+            let def = self.registry.get(&n.node_type);
+            let (def_col, def_rough, def_metal) =
+                def.map(|d| d.default_material).unwrap_or(DEFAULT_SEMANTIC_MATERIAL);
             let color = n
                 .material
                 .as_ref()
@@ -1002,363 +713,30 @@ impl SemanticDocumentStore {
                 .and_then(|m| m.get("metalness"))
                 .and_then(|x| x.as_f64())
                 .unwrap_or(def_metal);
-            match n.node_type.as_str() {
-                "core.box" => {
-                    let w = n.props.get("width").and_then(|x| x.as_f64()).unwrap_or(1.0);
-                    let h = n.props.get("height").and_then(|x| x.as_f64()).unwrap_or(1.0);
-                    let d = n.props.get("depth").and_then(|x| x.as_f64()).unwrap_or(1.0);
-                    lines.push(format!(
-                        "const {v} = new THREE.Mesh(new THREE.BoxGeometry({w}, {h}, {d}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
-                    ));
-                }
-                "core.cylinder" => {
-                    let rt = n.props.get("radiusTop").and_then(|x| x.as_f64()).unwrap_or(0.5);
-                    let rb = n.props.get("radiusBottom").and_then(|x| x.as_f64()).unwrap_or(0.5);
-                    let h = n.props.get("height").and_then(|x| x.as_f64()).unwrap_or(1.0);
-                    let segs = n.props.get("radialSegments").and_then(|x| x.as_i64()).unwrap_or(24);
-                    lines.push(format!(
-                        "const {v} = new THREE.Mesh(new THREE.CylinderGeometry({rt}, {rb}, {h}, {segs}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
-                    ));
-                }
-                "core.group" => {
-                    lines.push(format!("const {v} = new THREE.Group();"));
-                }
-                "mechanical.spurGear" => {
-                    let teeth = n.props.get("teeth").and_then(|x| x.as_i64()).unwrap_or(20);
-                    let module = n.props.get("module").and_then(|x| x.as_f64()).unwrap_or(0.006);
-                    let fw = n.props.get("faceWidth").and_then(|x| x.as_f64()).unwrap_or(0.02);
-                    let br = n.props.get("boreRadius").and_then(|x| x.as_f64()).unwrap_or(0.01);
-                    lines.push(format!(
-                        "const {v} = new THREE.Mesh(new THREE.Mechanical.SpurGearGeometry({{teeth: {teeth}, module: {module}, faceWidth: {fw}, boreRadius: {br}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
-                    ));
-                }
-                "architecture.wall" => {
-                    let len = n.props.get("length").and_then(|x| x.as_f64()).unwrap_or(4.0);
-                    let h = n.props.get("height").and_then(|x| x.as_f64()).unwrap_or(2.8);
-                    let t = n.props.get("thickness").and_then(|x| x.as_f64()).unwrap_or(0.2);
-                    let openings: Vec<Value> = self
-                        .doc
-                        .nodes
-                        .values()
-                        .filter(|c| {
-                            c.relationships.as_ref().map_or(false, |rs| {
-                                rs.iter().any(|r| r.kind == "hostedBy" && r.target_id == n.id)
-                            })
-                        })
-                        .map(|c| {
-                            let arch = c.props.get("arch").and_then(|x| x.as_str()).unwrap_or("none");
-                            let mut op = json!({
-                                "x": c.props.get("offsetX").and_then(|x| x.as_f64()).unwrap_or(0.0),
-                                "y": c.props.get("sillHeight").and_then(|x| x.as_f64()).unwrap_or(0.9),
-                                "width": c.props.get("width").and_then(|x| x.as_f64()).unwrap_or(1.2),
-                                "height": c.props.get("height").and_then(|x| x.as_f64()).unwrap_or(1.2),
-                            });
-                            if arch != "none" {
-                                op["arch"] = json!(arch);
-                            }
-                            op
-                        })
-                        .collect();
-                    lines.push(format!(
-                        "const {v} = new THREE.Mesh(new THREE.Architecture.WallGeometry({{length: {len}, height: {h}, thickness: {t}, openings: {}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));",
-                        Value::Array(openings)
-                    ));
-                }
-                "architecture.window" => {
-                    let w = n.props.get("width").and_then(|x| x.as_f64()).unwrap_or(1.2192);
-                    let h = n.props.get("height").and_then(|x| x.as_f64()).unwrap_or(1.2192);
-                    let style = n.props.get("style").and_then(|x| x.as_str()).unwrap_or("arched");
-                    lines.push(format!(
-                        "const {v} = new THREE.Mesh(new THREE.Architecture.WindowGeometry({{width: {w}, height: {h}, style: {}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));",
-                        serde_json::to_string(style).unwrap()
-                    ));
-                    if n.relationships
-                        .as_ref()
-                        .map_or(false, |rs| rs.iter().any(|r| r.kind == "hostedBy"))
-                    {
-                        let ox = n.props.get("offsetX").and_then(|x| x.as_f64()).unwrap_or(0.0);
-                        let sy = n.props.get("sillHeight").and_then(|x| x.as_f64()).unwrap_or(0.9);
-                        lines.push(format!("{v}.position.set({ox}, {sy}, 0);"));
-                    }
-                }
-                "interior.cabinet" => {
-                    let w = n.props.get("width").and_then(|x| x.as_f64()).unwrap_or(0.8);
-                    let h = n.props.get("height").and_then(|x| x.as_f64()).unwrap_or(0.9);
-                    let d = n.props.get("depth").and_then(|x| x.as_f64()).unwrap_or(0.6);
-                    let doors = n.props.get("doors").and_then(|x| x.as_i64()).unwrap_or(2);
-                    let drawers = n.props.get("drawers").and_then(|x| x.as_i64()).unwrap_or(1);
-                    lines.push(format!(
-                        "const {v} = new THREE.Mesh(new THREE.Interior.CabinetGeometry({{width: {w}, height: {h}, depth: {d}, doors: {doors}, drawers: {drawers}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
-                    ));
-                }
-                "industrial.pump" => {
-                    let suc = serde_json::to_string(
-                        n.props.get("suctionSize").and_then(|x| x.as_str()).unwrap_or("DN80"),
-                    )
-                    .unwrap();
-                    let dis = serde_json::to_string(
-                        n.props.get("dischargeSize").and_then(|x| x.as_str()).unwrap_or("DN50"),
-                    )
-                    .unwrap();
-                    let kw = n.props.get("motorPowerKw").and_then(|x| x.as_f64()).unwrap_or(7.5);
-                    let cr = n.props.get("casingRadius").and_then(|x| x.as_f64()).unwrap_or(0.18);
-                    lines.push(format!(
-                        "const {v} = new THREE.Mesh(new THREE.Industrial.CentrifugalPumpGeometry({{suctionSize: {suc}, dischargeSize: {dis}, motorPowerKw: {kw}, casingRadius: {cr}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
-                    ));
-                }
-                "industrial.valve" => {
-                    let kind = serde_json::to_string(
-                        n.props.get("kind").and_then(|x| x.as_str()).unwrap_or("butterfly"),
-                    )
-                    .unwrap();
-                    let size = serde_json::to_string(
-                        n.props.get("size").and_then(|x| x.as_str()).unwrap_or("DN50"),
-                    )
-                    .unwrap();
-                    let of = n.props.get("openFraction").and_then(|x| x.as_f64()).unwrap_or(0.5);
-                    let act =
-                        n.props.get("includeActuator").and_then(|x| x.as_bool()).unwrap_or(true);
-                    lines.push(format!(
-                        "const {v} = new THREE.Mesh(new THREE.Industrial.ValveGeometry({{kind: {kind}, size: {size}, openFraction: {of}, includeActuator: {act}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
-                    ));
-                }
-                "industrial.pipeRun" => {
-                    let size = serde_json::to_string(
-                        n.props.get("size").and_then(|x| x.as_str()).unwrap_or("DN50"),
-                    )
-                    .unwrap();
-                    let br = n.props.get("bendRadius").and_then(|x| x.as_f64()).unwrap_or(0.15);
-                    let fl = n.props.get("flangedEnds").and_then(|x| x.as_bool()).unwrap_or(true);
-                    let mut start_expr = n
-                        .props
-                        .get("startPoint")
-                        .cloned()
-                        .unwrap_or_else(|| json!([0.0, 0.4, 0.0]))
-                        .to_string();
-                    let mut end_expr = n
-                        .props
-                        .get("endPoint")
-                        .cloned()
-                        .unwrap_or_else(|| json!([1.5, 0.4, 0.0]))
-                        .to_string();
-                    let mut has_attached = false;
-                    if let Some(rels) = &n.relationships {
-                        for r in rels {
-                            if r.kind != "attachedTo" {
-                                continue;
-                            }
-                            if let Some(tv) = vars.get(r.target_id.as_str()) {
-                                let cf = r.child_frame.as_deref().unwrap_or("start");
-                                if cf == "start" || cf == "inlet" {
-                                    let fk = serde_json::to_string(
-                                        r.parent_frame.as_deref().unwrap_or("discharge"),
-                                    )
-                                    .unwrap();
-                                    start_expr = format!("(() => {{ scene.updateMatrixWorld(true); {tv}.updateMatrixWorld(true); const _f = {tv}.geometry?.userData?.frames?.[{fk}] ?? {tv}.userData?.frames?.[{fk}]; const _v = _f ? new THREE.Vector3(_f.position[0], _f.position[1], _f.position[2]) : new THREE.Vector3(0, 0, 0); _v.applyMatrix4({tv}.matrixWorld); return [_v.x, _v.y, _v.z]; }})()");
-                                    has_attached = true;
-                                } else if cf == "end" || cf == "outlet" {
-                                    let fk = serde_json::to_string(
-                                        r.parent_frame.as_deref().unwrap_or("inlet"),
-                                    )
-                                    .unwrap();
-                                    end_expr = format!("(() => {{ scene.updateMatrixWorld(true); {tv}.updateMatrixWorld(true); const _f = {tv}.geometry?.userData?.frames?.[{fk}] ?? {tv}.userData?.frames?.[{fk}]; const _v = _f ? new THREE.Vector3(_f.position[0], _f.position[1], _f.position[2]) : new THREE.Vector3(0, 0, 0); _v.applyMatrix4({tv}.matrixWorld); return [_v.x, _v.y, _v.z]; }})()");
-                                    has_attached = true;
-                                }
-                            }
-                        }
-                    }
-                    let parent_var = n
-                        .relationships
-                        .as_ref()
-                        .and_then(|rs| {
-                            rs.iter().find(|r| r.kind == "containedBy" || r.kind == "hostedBy")
-                        })
-                        .and_then(|c| vars.get(c.target_id.as_str()));
-                    let (l0, l1) = if has_attached {
-                        if let Some(pv) = parent_var {
-                            (
-                                format!("(() => {{ scene.updateMatrixWorld(true); {pv}.updateMatrixWorld(true); const _inv = {pv}.matrixWorld.clone().invert(); const _v = new THREE.Vector3({v}_p0[0], {v}_p0[1], {v}_p0[2]).applyMatrix4(_inv); return [_v.x, _v.y, _v.z]; }})()"),
-                                format!("(() => {{ scene.updateMatrixWorld(true); {pv}.updateMatrixWorld(true); const _inv = {pv}.matrixWorld.clone().invert(); const _v = new THREE.Vector3({v}_p1[0], {v}_p1[1], {v}_p1[2]).applyMatrix4(_inv); return [_v.x, _v.y, _v.z]; }})()"),
-                            )
-                        } else {
-                            (format!("{v}_p0"), format!("{v}_p1"))
-                        }
-                    } else {
-                        (format!("{v}_p0"), format!("{v}_p1"))
-                    };
-                    lines.push(format!("const {v}_p0 = {start_expr};"));
-                    lines.push(format!("const {v}_p1 = {end_expr};"));
-                    lines.push(format!("const {v}_wp = (() => {{ const a = {l0}, b = {l1}; const dx = Math.abs(b[0]-a[0]), dy = Math.abs(b[1]-a[1]), dz = Math.abs(b[2]-a[2]); const d = (dx>1e-4?1:0)+(dy>1e-4?1:0)+(dz>1e-4?1:0); if (d<=1) return (dx+dy+dz<1e-4)?[a,[a[0]+0.5,a[1],a[2]]]:[a,b]; const m=[a[0],b[1],a[2]]; return (dx>1e-4&&dz>1e-4)?[a,m,[b[0],b[1],a[2]],b]:[a,m,b]; }})();"));
-                    lines.push(format!(
-                        "const {v} = new THREE.Mesh(new THREE.Industrial.PipeRunGeometry({{size: {size}, waypoints: {v}_wp, bendRadius: {br}, flangedEnds: {fl}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
-                    ));
-                    lines.push(format!(
-                        "{v}.userData = {{endpoints: {{start: {v}_p0, end: {v}_p1}}}};"
-                    ));
-                }
-                "industrial.conveyor" => {
-                    let kind = serde_json::to_string(
-                        n.props.get("kind").and_then(|x| x.as_str()).unwrap_or("belt"),
-                    )
-                    .unwrap();
-                    let len = n.props.get("length").and_then(|x| x.as_f64()).unwrap_or(3.0);
-                    let w = n.props.get("width").and_then(|x| x.as_f64()).unwrap_or(0.6);
-                    let h = n.props.get("height").and_then(|x| x.as_f64()).unwrap_or(0.82);
-                    let sg = n.props.get("sideGuides").and_then(|x| x.as_bool()).unwrap_or(true);
-                    lines.push(format!(
-                        "const {v} = new THREE.Mesh(new THREE.Industrial.ConveyorGeometry({{kind: {kind}, length: {len}, width: {w}, height: {h}, sideGuides: {sg}}}), new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}}));"
-                    ));
-                }
-                "science.moleculeDataset" => {
-                    let atom_ids = Self::extract_dataset_atom_ids(n);
-                    lines.push(format!("const {v} = new THREE.Group();"));
-                    lines.push(format!(
-                        "{v}.userData = {};",
-                        json!({
-                            "structureId": n.props.get("structureId").and_then(|x| x.as_str()).unwrap_or("MOL-1"),
-                            "preset": n.props.get("preset").and_then(|x| x.as_str()).unwrap_or("ethanol"),
-                            "atomIds": atom_ids,
-                        })
-                    ));
-                }
-                "science.representation" => {
-                    let style =
-                        n.props.get("style").and_then(|x| x.as_str()).unwrap_or("ball-and-stick");
-                    let scheme =
-                        n.props.get("colorScheme").and_then(|x| x.as_str()).unwrap_or("cpk");
-                    let scale = n.props.get("scale").and_then(|x| x.as_f64()).unwrap_or(0.1);
-                    let ds = n.relationships.as_ref().and_then(|rs| {
-                        rs.iter().find_map(|r| {
-                            self.doc
-                                .nodes
-                                .get(&r.target_id)
-                                .filter(|t| t.node_type == "science.moleculeDataset")
-                        })
-                    });
-                    let atom_ids = ds.map(Self::extract_dataset_atom_ids).unwrap_or_default();
-                    let ds_id = ds.map(|d| d.id.as_str());
-                    if style == "ribbon" {
-                        let valid_vec3 = |val: &Value| -> Option<Value> {
-                            let arr = val.as_array().filter(|a| a.len() == 3)?;
-                            let nums: Option<Vec<f64>> =
-                                arr.iter().map(|x| x.as_f64().filter(|n| n.is_finite())).collect();
-                            nums.map(|v| json!(v))
-                        };
-                        let ca_pts: Vec<Value> = ds
-                            .and_then(|d| d.dataset.as_ref())
-                            .and_then(|d| d.get("caPoints"))
-                            .and_then(|v| v.as_array())
-                            .map(|arr| arr.iter().filter_map(valid_vec3).collect())
-                            .unwrap_or_default();
-                        let atom_pts: Vec<Value> = ds
-                            .and_then(|d| d.dataset.as_ref())
-                            .and_then(|d| d.get("atoms"))
-                            .and_then(|v| v.as_array())
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(|item| item.get("position").and_then(valid_vec3))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let pts = if ca_pts.len() >= 2 {
-                            ca_pts
-                        } else if atom_pts.len() >= 2 {
-                            atom_pts
-                        } else {
-                            vec![
-                                json!([-3, 0, 0]),
-                                json!([-1.5, 1.2, 0.8]),
-                                json!([0, 0.2, 1.6]),
-                                json!([1.5, -1.1, 0.8]),
-                                json!([3, 0, 0]),
-                            ]
-                        };
-                        let r_scheme = if scheme == "cpk" { "spectrum" } else { scheme };
-                        let mut opts =
-                            json!({"points": pts, "scale": scale, "colorScheme": r_scheme});
-                        if let Some(spans) = ds
-                            .and_then(|d| d.dataset.as_ref())
-                            .and_then(|d| d.get("spans"))
-                            .filter(|s| s.as_array().is_some_and(|a| !a.is_empty()))
-                        {
-                            opts["spans"] = spans.clone();
-                        }
-                        lines.push(format!(
-                            "const {v} = new THREE.Mesh(new THREE.Science.RibbonGeometry({opts}), new THREE.MeshStandardMaterial({{color: {color}, vertexColors: true, roughness: {rough}, metalness: {metal}}}));"
-                        ));
-                        lines.push(format!(
-                            "{v}.userData = Object.assign({v}.userData || {{}}, {});",
-                            json!({"style": "ribbon", "datasetId": ds_id, "atomIds": atom_ids})
-                        ));
-                    } else {
-                        let mut mol_opts = json!({
-                            "name": n.id,
-                            "style": style,
-                            "scale": scale,
-                            "sphereSegments": 10,
-                        });
-                        if let Some(layer) = &n.layer {
-                            mol_opts["layer"] = json!(layer);
-                        }
-                        if let Some(atoms) = ds
-                            .and_then(|d| d.dataset.as_ref())
-                            .and_then(|d| d.get("atoms"))
-                            .filter(|a| a.as_array().is_some_and(|x| !x.is_empty()))
-                        {
-                            mol_opts["atoms"] = atoms.clone();
-                            if let Some(bonds) =
-                                ds.and_then(|d| d.dataset.as_ref()).and_then(|d| d.get("bonds"))
-                            {
-                                mol_opts["bonds"] = bonds.clone();
-                            }
-                        } else {
-                            let preset = ds
-                                .and_then(|d| d.props.get("preset"))
-                                .and_then(|x| x.as_str())
-                                .unwrap_or("ethanol");
-                            mol_opts["preset"] = json!(preset);
-                        }
-                        lines.push(format!(
-                            "const {v}_mat = new THREE.MeshStandardMaterial({{color: {color}, roughness: {rough}, metalness: {metal}}});"
-                        ));
-                        lines.push(format!(
-                            "const {v} = THREE.Science.createMoleculeGroup({mol_opts}, {{atom: {v}_mat, bond: {v}_mat}});"
-                        ));
-                        lines.push(format!(
-                            "{v}.userData = Object.assign({v}.userData || {{}}, {});",
-                            json!({"style": style, "datasetId": ds_id, "atomIds": atom_ids})
-                        ));
-                    }
-                }
-                "science.scalarField" => {
-                    let preset = n.props.get("preset").and_then(|x| x.as_str()).unwrap_or("gyroid");
-                    let iso = n.props.get("isoLevel").and_then(|x| x.as_f64()).unwrap_or(0.0);
-                    let res = n.props.get("resolution").and_then(|x| x.as_i64()).unwrap_or(14);
-                    let bounds = n.props.get("bounds").and_then(|x| x.as_f64()).unwrap_or(1.0);
-                    let cm = n.props.get("colormap").and_then(|x| x.as_str()).unwrap_or("viridis");
-                    let unit = n.props.get("unit").and_then(|x| x.as_str()).unwrap_or("");
-                    let mut opts = json!({"preset": preset, "isoLevel": iso, "resolution": res, "bounds": bounds, "colormap": cm, "vertexColors": true});
-                    let mut sf_meta = json!({"colormap": cm});
-                    if !unit.is_empty() {
-                        opts["unit"] = json!(unit);
-                        sf_meta["unit"] = json!(unit);
-                    }
-                    lines.push(format!(
-                        "const {v} = new THREE.Mesh(new THREE.Science.IsoSurfaceGeometry({opts}), new THREE.MeshStandardMaterial({{color: {color}, vertexColors: true, roughness: {rough}, metalness: {metal}}}));"
-                    ));
-                    lines.push(format!("{v}.userData = {sf_meta};"));
-                }
-                other => {
-                    return Err(format!("No Rust script emitter for semantic type \"{other}\""))
-                }
-            }
+            let Some(emitter) = def.and_then(|d| d.emit_script.as_ref()) else {
+                return Err(format!(
+                    "No Rust script emitter for semantic type \"{}\"",
+                    n.node_type
+                ));
+            };
+            let ctx = SemanticScriptContext {
+                id,
+                node: n,
+                var_name: v.as_str(),
+                nodes: &self.doc.nodes,
+                vars: &vars,
+                color: &color,
+                roughness: rough,
+                metalness: metal,
+            };
+            emitter(&ctx, &mut lines)?;
             lines.push(format!("{v}.name = {};", serde_json::to_string(&n.id).unwrap()));
             let mut sem_ud = json!({"semanticId": n.id, "semanticType": n.node_type});
             if let Some(layer) = &n.layer {
                 sem_ud["layer"] = json!(layer);
             }
             lines.push(format!("{v}.userData = Object.assign({v}.userData || {{}}, {sem_ud});"));
-            let is_endpoint_routed = n.node_type == "industrial.pipeRun";
+            let is_endpoint_routed = def.is_some_and(|d| d.endpoint_routed);
             let has_attached_endpoints = is_endpoint_routed
                 && n.relationships
                     .as_ref()
@@ -1458,8 +836,9 @@ impl SemanticDocumentStore {
                         "typeVersion": d.type_version,
                         "description": d.description,
                         "fields": d.fields.iter().map(|f| {
-                            let enum_vals = Self::enum_values_for(d.node_type, f.name);
-                            let kind = if enum_vals.is_some() { "enum" } else { f.kind };
+                            let is_enum = f.kind == "enum"
+                                || (f.kind == "string" && !f.enum_values.is_empty());
+                            let kind = if is_enum { "enum" } else { f.kind.as_ref() };
                             let mut obj = json!({
                                 "name": f.name,
                                 "kind": kind,
@@ -1468,8 +847,8 @@ impl SemanticDocumentStore {
                                 "max": f.max,
                                 "unit": f.unit,
                             });
-                            if let Some(vals) = enum_vals {
-                                obj["values"] = json!(vals);
+                            if is_enum {
+                                obj["values"] = json!(&f.enum_values);
                             }
                             obj
                         }).collect::<Vec<_>>()
@@ -1683,7 +1062,7 @@ impl SemanticDocumentStore {
                         id.clone(),
                         SemanticNode {
                             id: id.clone(),
-                            node_type: def.node_type.into(),
+                            node_type: def.node_type.to_string(),
                             type_version: def.type_version,
                             props,
                             transform,
@@ -1824,5 +1203,321 @@ impl SemanticDocumentStore {
             "lightingStale": true,
             "changedIds": changed.into_iter().collect::<Vec<_>>()
         })
+    }
+}
+
+#[cfg(test)]
+mod pluggable_pack_tests {
+    use super::*;
+
+    struct ClearGuard;
+    impl Drop for ClearGuard {
+        fn drop(&mut self) {
+            clear_semantic_domain_packs();
+        }
+    }
+
+    #[test]
+    fn pluggable_domain_packs_and_core_isolation() {
+        let _guard = ClearGuard;
+        clear_semantic_domain_packs();
+
+        // 1. Default & new_core expose only core Layer 3 types.
+        let mut core = SemanticDocumentStore::new("core_only");
+        let list: Value = serde_json::from_str(&core.call(r#"{"op":"listTypes"}"#)).unwrap();
+        assert_eq!(list["result"], json!(["core.box", "core.cylinder", "core.group"]));
+
+        let rej: Value = serde_json::from_str(&core.call(
+            r#"{"op":"apply","baseRevision":0,"ops":[{"op":"addNode","node":{"id":"u1","type":"external.widget","props":{}}}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(rej["ok"], false);
+        assert_eq!(rej["code"], "UNKNOWN_TYPE");
+
+        // 2. Custom third-party pack with enum_values, default_material, endpoint_routed, emit_script.
+        let custom_pack = SemanticDomainPack {
+            name: "acme.custom".to_string(),
+            types: vec![SemanticTypeDef {
+                node_type: Cow::Borrowed("acme.conduit"),
+                type_version: 1,
+                description: Cow::Borrowed("Custom endpoint-routed conduit"),
+                fields: vec![SemanticFieldDef {
+                    name: Cow::Borrowed("grade"),
+                    kind: Cow::Borrowed("string"),
+                    default: json!("std"),
+                    min: None,
+                    max: None,
+                    unit: None,
+                    enum_values: vec![Cow::Borrowed("std"), Cow::Borrowed("heavy")],
+                }],
+                default_material: (0x123456, 0.25, 0.8),
+                endpoint_routed: true,
+                emit_script: Some(Arc::new(|ctx, lines| {
+                    let grade =
+                        ctx.node.props.get("grade").and_then(|v| v.as_str()).unwrap_or("std");
+                    lines.push(format!(
+                        "const {} = new THREE.Group(); {}.userData = {{grade: {}, color: {}, r: {}, m: {}}};",
+                        ctx.var_name,
+                        ctx.var_name,
+                        serde_json::to_string(grade).map_err(|e| e.to_string())?,
+                        ctx.color,
+                        ctx.roughness,
+                        ctx.metalness
+                    ));
+                    Ok(())
+                })),
+            }],
+        };
+
+        let mut custom =
+            SemanticDocumentStore::with_domain_packs("custom_doc", [custom_pack.clone()]).unwrap();
+        let desc: Value =
+            serde_json::from_str(&custom.call(r#"{"op":"describeType","type":"acme.conduit"}"#))
+                .unwrap();
+        assert_eq!(desc["result"]["fields"][0]["kind"], "enum");
+        assert_eq!(desc["result"]["fields"][0]["values"], json!(["std", "heavy"]));
+
+        let bad_enum: Value = serde_json::from_str(&custom.call(
+            r#"{"op":"apply","baseRevision":0,"ops":[{"op":"addNode","node":{"id":"c1","type":"acme.conduit","props":{"grade":"invalid"}}}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(bad_enum["ok"], false);
+        assert_eq!(bad_enum["code"], "VALIDATION_ERROR");
+
+        let ok_add: Value = serde_json::from_str(&custom.call(
+            r#"{"op":"apply","baseRevision":0,"ops":[
+                {"op":"addNode","node":{"id":"anchor","type":"core.box","props":{}}},
+                {"op":"addNode","node":{"id":"c1","type":"acme.conduit","props":{"grade":"heavy"},"relationships":[{"kind":"attachedTo","targetId":"anchor","childFrame":"start","parentFrame":"out"}]}}
+            ]}"#,
+        ))
+        .unwrap();
+        assert_eq!(ok_add["ok"], true);
+        let script = custom.to_script().unwrap();
+        assert!(script.contains(r#"grade: "heavy""#));
+        assert!(script.contains("r: 0.25, m: 0.8"));
+        assert!(script.contains(&format!("color: {}", 0x123456)));
+        assert!(!script.contains("THREE.Frames.attach"));
+        assert!(custom.unregister_type("acme.conduit"));
+        assert!(!custom.unregister_type("acme.conduit"));
+
+        // 3. Global registry: register, replace-in-place, new_core isolation, unregister.
+        register_semantic_domain_pack(custom_pack).unwrap();
+        register_semantic_domain_pack(SemanticDomainPack {
+            name: "  acme.custom  ".to_string(),
+            types: vec![SemanticTypeDef {
+                node_type: Cow::Borrowed("acme.beacon"),
+                type_version: 1,
+                description: Cow::Borrowed("Replacement type"),
+                fields: vec![],
+                default_material: DEFAULT_SEMANTIC_MATERIAL,
+                endpoint_routed: false,
+                emit_script: None,
+            }],
+        })
+        .unwrap();
+        assert_eq!(registered_semantic_domain_packs(), vec!["acme.custom".to_string()]);
+        let mut inherited = SemanticDocumentStore::new("inherits");
+        let mut isolated = SemanticDocumentStore::new_core("isolated");
+        let inh_list: Value =
+            serde_json::from_str(&inherited.call(r#"{"op":"listTypes"}"#)).unwrap();
+        let iso_list: Value =
+            serde_json::from_str(&isolated.call(r#"{"op":"listTypes"}"#)).unwrap();
+        assert!(inh_list["result"].as_array().unwrap().iter().any(|v| v == "acme.beacon"));
+        assert!(!inh_list["result"].as_array().unwrap().iter().any(|v| v == "acme.conduit"));
+        assert_eq!(iso_list["result"], json!(["core.box", "core.cylinder", "core.group"]));
+        assert!(unregister_semantic_domain_pack("acme.custom"));
+        assert!(!unregister_semantic_domain_pack("acme.custom"));
+
+        // 4. Validation rejections + atomic pack validation + MAX_SEMANTIC_DOMAIN_PACKS cap.
+        assert!(register_semantic_domain_pack(SemanticDomainPack {
+            name: "   ".to_string(),
+            types: vec![],
+        })
+        .is_err());
+        assert!(register_semantic_domain_pack(SemanticDomainPack {
+            name: "bad\0name".to_string(),
+            types: vec![],
+        })
+        .is_err());
+        assert!(register_semantic_domain_pack(SemanticDomainPack {
+            name: "a".repeat(MAX_SEMANTIC_DOMAIN_PACK_NAME_CHARS + 1),
+            types: vec![],
+        })
+        .is_err());
+        assert!(isolated
+            .register_domain_pack(SemanticDomainPack {
+                name: "partial".to_string(),
+                types: vec![
+                    SemanticTypeDef {
+                        node_type: Cow::Borrowed("partial.ok"),
+                        type_version: 1,
+                        description: Cow::Borrowed("ok"),
+                        fields: vec![],
+                        default_material: DEFAULT_SEMANTIC_MATERIAL,
+                        endpoint_routed: false,
+                        emit_script: None,
+                    },
+                    SemanticTypeDef {
+                        node_type: Cow::Borrowed("  "),
+                        type_version: 1,
+                        description: Cow::Borrowed("bad"),
+                        fields: vec![],
+                        default_material: DEFAULT_SEMANTIC_MATERIAL,
+                        endpoint_routed: false,
+                        emit_script: None,
+                    },
+                ],
+            })
+            .is_err());
+        let iso_after: Value =
+            serde_json::from_str(&isolated.call(r#"{"op":"listTypes"}"#)).unwrap();
+        assert!(!iso_after["result"].as_array().unwrap().iter().any(|v| v == "partial.ok"));
+
+        clear_semantic_domain_packs();
+        for i in 0..MAX_SEMANTIC_DOMAIN_PACKS {
+            register_semantic_domain_pack(SemanticDomainPack {
+                name: format!("cap.pack.{i}"),
+                types: vec![],
+            })
+            .unwrap();
+        }
+        assert!(register_semantic_domain_pack(SemanticDomainPack {
+            name: "cap.pack.overflow".to_string(),
+            types: vec![],
+        })
+        .is_err());
+        // Replacing an existing entry at capacity succeeds.
+        register_semantic_domain_pack(SemanticDomainPack {
+            name: "cap.pack.0".to_string(),
+            types: vec![],
+        })
+        .unwrap();
+
+        // 5. Audit hardening: atomic bulk registration near cap, duplicate type rejection,
+        //    trimmed unregister_type, empty kind="enum" rejection, with_domain_packs_core,
+        //    and endpoint_routed transform suppression.
+        clear_semantic_domain_packs();
+        for i in 0..(MAX_SEMANTIC_DOMAIN_PACKS - 2) {
+            register_semantic_domain_pack(SemanticDomainPack {
+                name: format!("bulk.pre.{i}"),
+                types: vec![],
+            })
+            .unwrap();
+        }
+        assert!(register_semantic_domain_packs([
+            SemanticDomainPack { name: "bulk.new.1".to_string(), types: vec![] },
+            SemanticDomainPack { name: "bulk.new.2".to_string(), types: vec![] },
+            SemanticDomainPack { name: "bulk.new.3".to_string(), types: vec![] },
+        ])
+        .is_err());
+        assert_eq!(registered_semantic_domain_packs().len(), MAX_SEMANTIC_DOMAIN_PACKS - 2);
+
+        // Duplicate normalized type name in a single pack is rejected.
+        assert!(isolated
+            .register_domain_pack(SemanticDomainPack {
+                name: "dup.pack".to_string(),
+                types: vec![
+                    SemanticTypeDef {
+                        node_type: Cow::Borrowed("dup.item"),
+                        type_version: 1,
+                        description: Cow::Borrowed("a"),
+                        fields: vec![],
+                        default_material: DEFAULT_SEMANTIC_MATERIAL,
+                        endpoint_routed: false,
+                        emit_script: None,
+                    },
+                    SemanticTypeDef {
+                        node_type: Cow::Borrowed("  dup.item  "),
+                        type_version: 1,
+                        description: Cow::Borrowed("b"),
+                        fields: vec![],
+                        default_material: DEFAULT_SEMANTIC_MATERIAL,
+                        endpoint_routed: false,
+                        emit_script: None,
+                    },
+                ],
+            })
+            .is_err());
+
+        // Empty kind="enum" rejects all strings; non-string enum_values do not coerce kind;
+        // endpoint_routed suppresses explicit transform when attachedTo; unregister_type trims.
+        let mut edge = SemanticDocumentStore::with_domain_packs_core(
+            "edge_doc",
+            [SemanticDomainPack {
+                name: "edge.pack".to_string(),
+                types: vec![SemanticTypeDef {
+                    node_type: Cow::Borrowed("edge.node"),
+                    type_version: 1,
+                    description: Cow::Borrowed("edge"),
+                    fields: vec![
+                        SemanticFieldDef {
+                            name: Cow::Borrowed("emptyEnum"),
+                            kind: Cow::Borrowed("enum"),
+                            default: json!(""),
+                            min: None,
+                            max: None,
+                            unit: None,
+                            enum_values: vec![],
+                        },
+                        SemanticFieldDef {
+                            name: Cow::Borrowed("count"),
+                            kind: Cow::Borrowed("number"),
+                            default: json!(1.0),
+                            min: None,
+                            max: None,
+                            unit: None,
+                            enum_values: vec![Cow::Borrowed("ignored")],
+                        },
+                    ],
+                    default_material: DEFAULT_SEMANTIC_MATERIAL,
+                    endpoint_routed: true,
+                    emit_script: Some(Arc::new(|ctx, lines| {
+                        lines.push(format!("const {} = new THREE.Group();", ctx.var_name));
+                        Ok(())
+                    })),
+                }],
+            }],
+        )
+        .unwrap();
+        let edge_desc: Value =
+            serde_json::from_str(&edge.call(r#"{"op":"describeType","type":"edge.node"}"#))
+                .unwrap();
+        assert_eq!(edge_desc["result"]["fields"][0]["kind"], "enum");
+        assert_eq!(edge_desc["result"]["fields"][0]["values"], json!([]));
+        assert_eq!(edge_desc["result"]["fields"][1]["kind"], "number");
+        let empty_enum_rej: Value = serde_json::from_str(&edge.call(
+            r#"{"op":"apply","baseRevision":0,"ops":[{"op":"addNode","node":{"id":"e1","type":"edge.node","props":{"emptyEnum":"anything"}}}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(empty_enum_rej["ok"], false);
+        assert!(edge.unregister_type("  edge.node\u{FEFF} "));
+
+        // Transform suppression for endpoint_routed node with attachedTo.
+        let mut routed = SemanticDocumentStore::new_core("routed_doc");
+        routed
+            .register_type(SemanticTypeDef {
+                node_type: Cow::Borrowed("edge.link"),
+                type_version: 1,
+                description: Cow::Borrowed("link"),
+                fields: vec![],
+                default_material: DEFAULT_SEMANTIC_MATERIAL,
+                endpoint_routed: true,
+                emit_script: Some(Arc::new(|ctx, lines| {
+                    lines.push(format!("const {} = new THREE.Group();", ctx.var_name));
+                    Ok(())
+                })),
+            })
+            .unwrap();
+        let ok_routed: Value = serde_json::from_str(&routed.call(
+            r#"{"op":"apply","baseRevision":0,"ops":[
+                {"op":"addNode","node":{"id":"a","type":"core.box","props":{}}},
+                {"op":"addNode","node":{"id":"l","type":"edge.link","props":{},"transform":{"position":[9,8,7]},"relationships":[{"kind":"attachedTo","targetId":"a","childFrame":"start","parentFrame":"out"}]}}
+            ]}"#,
+        ))
+        .unwrap();
+        assert_eq!(ok_routed["ok"], true);
+        let routed_script = routed.to_script().unwrap();
+        assert!(!routed_script.contains("position.set(9, 8, 7)"));
+        assert!(!routed_script.contains("THREE.Frames.attach"));
     }
 }

@@ -7490,8 +7490,32 @@ fn test_n4_semantic_document_protocol_and_compile() {
 }
 
 #[test]
+#[cfg(feature = "kits")]
 fn test_n5_semantic_domain_types_window_gear_cabinet() {
-    let mut doc = three_live_compiler::semantic_doc::SemanticDocumentStore::new("n5_rust_doc");
+    // Verify pure Layer 3 core store does not include Layer 4 domain types by default,
+    // and selective single-pack registration exposes only that pack.
+    let mut core = three_live_compiler::semantic_doc::SemanticDocumentStore::new_core("core_check");
+    let rej: serde_json::Value = serde_json::from_str(&core.call(
+        r#"{"op":"apply","baseRevision":0,"ops":[{"op":"addNode","node":{"id":"w","type":"architecture.wall","props":{}}}]}"#,
+    ))
+    .unwrap();
+    assert_eq!(rej["ok"], false);
+    assert_eq!(rej["code"], "UNKNOWN_TYPE");
+
+    let mut mech_only =
+        three_live_compiler::semantic_doc::SemanticDocumentStore::with_domain_packs(
+            "mech_only",
+            [three_live_compiler::semantic_domain_types::mechanical_pack()],
+        )
+        .unwrap();
+    let mech_types: serde_json::Value =
+        serde_json::from_str(&mech_only.call(r#"{"op":"listTypes"}"#)).unwrap();
+    let mech_arr = mech_types["result"].as_array().unwrap();
+    assert!(mech_arr.iter().any(|v| v == "mechanical.spurGear"));
+    assert!(!mech_arr.iter().any(|v| v == "architecture.wall"));
+
+    let mut doc =
+        three_live_compiler::semantic_domain_types::store_with_standard_domain_packs("n5_rust_doc");
     let r1: serde_json::Value = serde_json::from_str(&doc.call(
         r#"{
             "op": "apply",
@@ -8742,11 +8766,12 @@ fn test_asset_splicing_fixtures_asset_dir_e2e() {
 }
 
 #[test]
+#[cfg(feature = "kits")]
 fn test_g8_domain_semantic_types_compile_and_edit() {
-    use three_live_compiler::semantic_doc::SemanticDocumentStore;
+    use three_live_compiler::semantic_domain_types::store_with_standard_domain_packs;
 
-    // 1. All 10 Phase G8 domain semantic types are registered
-    let mut check_store = SemanticDocumentStore::new("rust_g8_types");
+    // 1. All 7 Phase G8 domain semantic types are registered when standard packs are opted in
+    let mut check_store = store_with_standard_domain_packs("rust_g8_types");
     let list_res: serde_json::Value =
         serde_json::from_str(&check_store.call(r#"{"op":"listTypes"}"#)).unwrap();
     let types = list_res["result"].as_array().unwrap();
@@ -8767,7 +8792,7 @@ fn test_g8_domain_semantic_types_compile_and_edit() {
     }
 
     // 2. Industrial: moving pump updates pipeRun start endpoint in compiled GLB
-    let mut ind = SemanticDocumentStore::new("rust_g8_ind");
+    let mut ind = store_with_standard_domain_packs("rust_g8_ind");
     let r1: serde_json::Value = serde_json::from_str(&ind.call(
         r#"{
             "op": "apply",
@@ -8852,7 +8877,7 @@ fn test_g8_domain_semantic_types_compile_and_edit() {
     assert!((p1_after[2] - p1_before[2]).abs() < 1e-4);
 
     // 3. Science: switching ball-and-stick -> ribbon preserves atomIds & datasetId
-    let mut sci = SemanticDocumentStore::new("rust_g8_sci");
+    let mut sci = store_with_standard_domain_packs("rust_g8_sci");
     let rs1: serde_json::Value = serde_json::from_str(&sci.call(
         r#"{
             "op": "apply",
@@ -8937,7 +8962,7 @@ fn test_g8_domain_semantic_types_compile_and_edit() {
 
     // 5. Audit hardening: reverse associatedWith does not invert DAG, attachedTo pipeRun
     //    stays in world alignment, documentId comment is sanitized, enum/material injection rejected.
-    let mut hard = SemanticDocumentStore::new("rust_g8\nevil()\u{2028}");
+    let mut hard = store_with_standard_domain_packs("rust_g8\nevil()\u{2028}");
     let rh: serde_json::Value = serde_json::from_str(&hard.call(
         r#"{
             "op": "apply",

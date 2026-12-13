@@ -53,6 +53,8 @@ pub mod scene;
 pub mod scene_link;
 #[cfg(feature = "boa")]
 pub mod semantic_doc;
+#[cfg(all(feature = "boa", feature = "kits"))]
+pub mod semantic_domain_types;
 #[cfg(feature = "boa")]
 pub mod sim;
 #[cfg(feature = "boa")]

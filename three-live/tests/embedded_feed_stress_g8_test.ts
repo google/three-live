@@ -41,6 +41,7 @@ import {
   ThreeLiveSandbox,
   validateSandboxWorkerMessage,
 } from '../src/sandbox';
+import {STANDARD_SEMANTIC_DOMAIN_PACKS} from '../src/kits/semantic-domain-types';
 import {SemanticDocumentStore} from '../src/semantic-document';
 import THREE_AUTHOR from '../src/three-author';
 import {ThreeJsView} from '../src/three-js-view';
@@ -313,7 +314,9 @@ async function main() {
 
   // 1. 20 concurrent SemanticDocumentStore instances (zero shared state)
   const docs = Array.from({length: INSTANCE_COUNT}, (_, i) => {
-    const store = new SemanticDocumentStore(`feed_doc_${i}`);
+    const store = new SemanticDocumentStore(`feed_doc_${i}`, {
+      domainPacks: STANDARD_SEMANTIC_DOMAIN_PACKS,
+    });
     const type =
       i % 3 === 0
         ? 'industrial.pump'
