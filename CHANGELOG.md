@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+-   **Doors with `auto-open-doors`:** clicking or pressing [E] on a door no longer opens it and immediately closes it again. Manual toggles take ownership of the door until you walk away, auto-open tracks each door's open state (door graphs toggle), and distances use the door's closed position so a swinging door doesn't read as "walked away".
 -   **Click-to-open doors in `ThreeJsView`:** `raycastFromScreenPoint()` returns the real glTF `nodeIndex` (not the mesh index), so `KHR_interactivity` `pointer/onSelect` on parent pivot nodes resolves again; Orbit-mode taps once more reach `plugin.onMeshSelect` (Walk mode already dispatches its own, so no double toggle). Regressed when `three-view.ts` was retired.
 -   **Walkthrough over a void:** hiding the floor layer or stepping off the site edge holds the walker at the last floor height instead of dropping to `bounds.min − 10 m`; leaving walk/fly mode restores the pre-walk orbit camera.
 -   `resetCamera()` returns to the authored `camera-target` (like `<model-viewer>`) and requests a render.
