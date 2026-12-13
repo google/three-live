@@ -1483,11 +1483,15 @@ export class ThreeLiveElement extends BaseElement {
         break;
 
       case 'environment-image':
-        v?.setEnvironmentImage(newVal).catch(() => {});
+        v?.setEnvironmentImage(newVal)
+          ?.then?.(() => this.fireEvent('environment-change'))
+          ?.catch?.(() => {});
         break;
 
       case 'skybox-image':
-        v?.setSkyboxImage?.(newVal)?.catch?.(() => {});
+        v?.setSkyboxImage?.(newVal)
+          ?.then?.(() => this.fireEvent('environment-change'))
+          ?.catch?.(() => {});
         break;
 
       case 'camera-controls': {
@@ -2188,6 +2192,12 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   protected fireEvent(type: string, detail?: unknown): void {
+    if (
+      typeof this.dispatchEvent !== 'function' ||
+      typeof CustomEvent === 'undefined'
+    ) {
+      return;
+    }
     this.dispatchEvent(
       new CustomEvent(type, {bubbles: true, composed: true, detail}),
     );
@@ -2245,10 +2255,15 @@ export class ThreeLiveElement extends BaseElement {
 
   public play(options?: {repetitions?: number; pingpong?: boolean}): void {
     this.viewer?.playAnimation(this.animationName || undefined, options);
+    const anims = this.viewer?.getAvailableAnimations?.();
+    if (!anims || anims.length > 0) {
+      this.fireEvent('play');
+    }
   }
 
   public pause(): void {
     this.viewer?.pauseAnimation();
+    this.fireEvent('pause');
   }
 
   /**
@@ -2806,7 +2821,11 @@ export class ThreeLiveElement extends BaseElement {
         this.selectVariant(initialVariant);
       }
 
-      this.fireEvent('load', {model: glbData});
+      this.fireEvent('load', {
+        model: glbData,
+        url: typeof model === 'string' ? model : (this.src ?? undefined),
+      });
+      this.fireEvent('environment-change');
       this.fireEvent('three-load', {
         model: glbData,
         source: typeof model === 'string' ? 'src' : 'model',
@@ -3966,13 +3985,19 @@ export class ThreeLiveElement extends BaseElement {
   } {
     if (!str) return {};
     const [p0, p1, p2] = str.trim().split(/\s+/);
+    const p2Lower = p2 ? p2.toLowerCase() : '';
+    const isAutoDist = p2Lower === 'auto';
     const isPct = Boolean(p2 && p2.endsWith('%'));
-    const rawDist = p2 && p2 !== 'auto' ? parseFloat(p2) : NaN;
+    const rawDist = p2 && !isAutoDist ? parseFloat(p2) : NaN;
     return {
-      theta: p0 && p0 !== 'auto' ? this.parseFieldOfView(p0) : undefined,
-      phi: p1 && p1 !== 'auto' ? this.parseFieldOfView(p1) : undefined,
+      theta: p0 && p0.toLowerCase() !== 'auto' ? this.parseFieldOfView(p0) : undefined,
+      phi: p1 && p1.toLowerCase() !== 'auto' ? this.parseFieldOfView(p1) : undefined,
       distance: !isPct && !isNaN(rawDist) ? rawDist : undefined,
-      distancePercent: isPct && !isNaN(rawDist) ? rawDist : undefined,
+      distancePercent: isAutoDist
+        ? 100
+        : isPct && !isNaN(rawDist)
+          ? rawDist
+          : undefined,
     };
   }
 

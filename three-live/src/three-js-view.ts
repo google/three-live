@@ -4354,7 +4354,35 @@ export class ThreeJsView implements WebSceneRenderer {
           metallicFactor: std.metalness,
           roughnessFactor: std.roughness,
           pbrMetallicRoughness: pbr,
-        });
+          getAlphaMode: (): 'OPAQUE' | 'MASK' | 'BLEND' =>
+            std.transparent ? 'BLEND' : std.alphaTest > 0 ? 'MASK' : 'OPAQUE',
+          setAlphaMode: (mode: 'OPAQUE' | 'MASK' | 'BLEND') => {
+            if (mode === 'BLEND') {
+              std.transparent = true;
+              std.alphaTest = 0;
+            } else if (mode === 'MASK') {
+              std.transparent = false;
+              if (!(std.alphaTest > 0)) std.alphaTest = 0.5;
+            } else {
+              std.transparent = false;
+              std.alphaTest = 0;
+            }
+            std.needsUpdate = true;
+            this.render();
+          },
+          getAlphaCutoff: (): number => std.alphaTest ?? 0,
+          setAlphaCutoff: (cutoff: number) => {
+            std.alphaTest = Math.max(0, Number(cutoff) || 0);
+            std.needsUpdate = true;
+            this.render();
+          },
+          getDoubleSided: (): boolean => std.side === THREE.DoubleSide,
+          setDoubleSided: (doubleSided: boolean) => {
+            std.side = doubleSided ? THREE.DoubleSide : THREE.FrontSide;
+            std.needsUpdate = true;
+            this.render();
+          },
+        } as (typeof out)[number]);
     }
     return out;
   }

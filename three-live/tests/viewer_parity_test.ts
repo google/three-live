@@ -856,6 +856,20 @@ async function run(): Promise<void> {
         !view.gltf?.extensionsUsed?.includes('KHR_texture_basisu'),
         'optional KHR_texture_basisu with fallback source strips extension cleanly when no KTX2Loader is registered',
       );
+      // Material alpha/sidedness setters on el.model.materials
+      const mats = view.getModelMaterials() as any[];
+      assert(mats.length >= 1, 'getMaterials returns at least 1 material');
+      const m0 = mats[0];
+      assert(m0.getAlphaMode() === 'OPAQUE', 'default alphaMode is OPAQUE');
+      m0.setAlphaMode('MASK');
+      m0.setAlphaCutoff(0.35);
+      assert(m0.getAlphaMode() === 'MASK' && Math.abs(m0.getAlphaCutoff() - 0.35) < 1e-5, 'setAlphaMode(MASK) & setAlphaCutoff(0.35) work');
+      m0.setAlphaMode('BLEND');
+      assert(m0.getAlphaMode() === 'BLEND', 'setAlphaMode(BLEND) works');
+      m0.setDoubleSided(true);
+      assert(m0.getDoubleSided() === true, 'setDoubleSided(true) works');
+      m0.setDoubleSided(false);
+      assert(m0.getDoubleSided() === false, 'setDoubleSided(false) works');
       view.dispose();
     }
   }
