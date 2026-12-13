@@ -727,6 +727,56 @@ async function run(): Promise<void> {
       );
       view.dispose();
     }
+
+    // 12. <model-viewer> environment-image="neutral" & "legacy" built-in keywords
+    {
+      const host = makeMockHost('env-keywords');
+      // Restrict capabilities to prove built-in keywords never require remote_content
+      host.setAttribute('capabilities', 'none');
+      const view = new ThreeJsView(host, makeMockCanvas(), {
+        autoStart: false,
+        environmentImage: 'legacy',
+      });
+      let loadCalls = 0;
+      (view as any).loadEquirectTexture = async () => {
+        loadCalls++;
+        throw new Error('should not fetch built-in environment keyword');
+      };
+      const fakeRenderer = (view as any).renderer;
+
+      await view.setEnvironmentImage('neutral');
+      assert(
+        loadCalls === 0 &&
+          view.environmentSource === 'neutral' &&
+          Math.abs(fakeRenderer.toneMappingExposure - 1.3) < 1e-6,
+        'setEnvironmentImage("neutral") uses built-in studio env with 1.3x COMMERCE_EXPOSURE and zero network fetch',
+      );
+
+      // Simulate an active custom environment, then switch to " LEGACY "
+      (view as any).hasCustomEnv = true;
+      (view as any).applyEffectiveExposure();
+      assert(
+        Math.abs(fakeRenderer.toneMappingExposure - 1.0) < 1e-6,
+        'custom environment disables COMMERCE_EXPOSURE compensation',
+      );
+      await view.setEnvironmentImage(' LEGACY ');
+      assert(
+        loadCalls === 0 &&
+          view.environmentSource === 'legacy' &&
+          !(view as any).hasCustomEnv &&
+          Math.abs(fakeRenderer.toneMappingExposure - 1.3) < 1e-6,
+        'setEnvironmentImage(" LEGACY ") clears custom env, normalizes to "legacy", and restores 1.3x COMMERCE_EXPOSURE',
+      );
+
+      await view.setEnvironmentImage('   ');
+      assert(
+        loadCalls === 0 &&
+          view.environmentSource === null &&
+          Math.abs(fakeRenderer.toneMappingExposure - 1.3) < 1e-6,
+        'whitespace-only environment-image clears to null built-in studio env without fetching',
+      );
+      view.dispose();
+    }
   }
 
   console.log(`=== Viewer Drop-In Parity tests: ${passed} passed, ${failed} failed ===`);
