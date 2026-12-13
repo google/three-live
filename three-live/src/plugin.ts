@@ -17,6 +17,7 @@
  * Provides extensible hooks across lifecycle, glTF parsing, shaders, and rendering.
  */
 
+import {SHARED_REGISTRY_KEY} from './brand';
 import type {
   CapabilityDeniedDetail,
   checkHostCapability,
@@ -691,8 +692,6 @@ export interface SplatGPUAccelerator {
   disposeCloud?(data: unknown): void;
   disposeViewer?(viewer: object): void;
 }
-
-const SHARED_REGISTRY_KEY = '__THREE_LIVE_REGISTRY__';
 
 export function getSharedRegistry(): SharedThreeLiveRegistry {
   const g = (typeof globalThis !== 'undefined' ? globalThis : {}) as Record<

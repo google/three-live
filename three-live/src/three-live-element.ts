@@ -95,6 +95,13 @@ import {
 } from './glb-utils';
 import {updateHotspotsForElement} from './hotspots';
 import {
+  BRAND_SLUG,
+  MODEL_VIEWER_ELEMENT_TAG,
+  PRIMARY_ELEMENT_TAG,
+  SHADOW_CLASS_PREFIX,
+  shadowClass,
+} from './brand';
+import {
   getRegisteredPlugins,
   getSharedRegistry,
   registerPlugin,
@@ -613,7 +620,7 @@ export class ThreeLiveElement extends BaseElement {
    * if that tag is not already defined in `customElements`. Returns `true` when
    * registered or already bound to a `ThreeLiveElement` subclass.
    */
-  static defineModelViewer(tagName = 'model-viewer'): boolean {
+  static defineModelViewer(tagName = MODEL_VIEWER_ELEMENT_TAG): boolean {
     if (typeof customElements === 'undefined') {
       return false;
     }
@@ -654,7 +661,9 @@ export class ThreeLiveElement extends BaseElement {
     getSharedRegistry().arProvider =
       typeof provider === 'function' ? {activateAR: provider} : provider;
     if (typeof document !== 'undefined') {
-      document.querySelectorAll('three-live').forEach((el) => {
+      document
+        .querySelectorAll(`${PRIMARY_ELEMENT_TAG}, ${MODEL_VIEWER_ELEMENT_TAG}`)
+        .forEach((el) => {
         if (el instanceof ThreeLiveElement) {
           el.updateARButtonVisibility();
         }
@@ -2553,11 +2562,11 @@ export class ThreeLiveElement extends BaseElement {
     const mount = this.uiRoot;
     let toast =
       (typeof mount.querySelector === 'function'
-        ? mount.querySelector<HTMLDivElement>('.three-live-toast')
-        : null) ?? this.querySelector<HTMLDivElement>('.three-live-toast');
+        ? mount.querySelector<HTMLDivElement>(`.${BRAND_SLUG}-toast`)
+        : null) ?? this.querySelector<HTMLDivElement>(`.${BRAND_SLUG}-toast`);
     if (!toast) {
       toast = document.createElement('div');
-      toast.className = 'three-live-toast';
+      toast.className = `${BRAND_SLUG}-toast`;
       toast.setAttribute?.('part', 'toast');
       if (!this.shadowRoot && toast.style) {
         toast.style.cssText =
@@ -2598,7 +2607,7 @@ export class ThreeLiveElement extends BaseElement {
     };
 
     if (!this.currentModel) {
-      failAR(new Error('No 3D model is loaded in <three-live>.'));
+      failAR(new Error(`No 3D model is loaded in <${PRIMARY_ELEMENT_TAG}>.`));
     }
 
     const arProvider = getSharedRegistry().arProvider;
@@ -2715,19 +2724,20 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   private ensureFocusRingStyle(): void {
+    const styleId = `${BRAND_SLUG}-a11y-style`;
     if (
       this.shadowRoot ||
       typeof document === 'undefined' ||
       !document.head ||
       typeof document.getElementById !== 'function' ||
-      document.getElementById('three-live-a11y-style')
+      document.getElementById(styleId)
     ) {
       return;
     }
     const style = document.createElement('style');
-    style.id = 'three-live-a11y-style';
+    style.id = styleId;
     style.textContent =
-      'three-live:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}';
+      `${PRIMARY_ELEMENT_TAG}:focus-visible,${MODEL_VIEWER_ELEMENT_TAG}:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}`;
     document.head.appendChild?.(style);
   }
 
@@ -2743,48 +2753,49 @@ export class ThreeLiveElement extends BaseElement {
     const root = this.shadowRoot ?? this.attachShadow({mode: 'open'});
     // Build the Shadow DOM tree strictly via DOM APIs (zero innerHTML) so
     // `require-trusted-types-for 'script'` is never violated.
+    const p = SHADOW_CLASS_PREFIX;
     const style = document.createElement('style');
     style.textContent =
       ':host{display:block;position:relative;overflow:hidden;box-sizing:border-box;contain:layout style;background-color:var(--poster-color,transparent)}' +
       ':host(:focus-visible){outline:2px solid #38bdf8;outline-offset:2px}' +
-      '.tl-stage{position:relative;width:100%;height:100%;box-sizing:border-box;overflow:hidden}' +
-      '.tl-canvas{display:block;width:100%;height:100%;margin:0;padding:0;border:0;outline:0;background:transparent;box-sizing:border-box}' +
-      '.tl-poster{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;object-fit:cover;background-color:var(--poster-color,transparent);transition:opacity .35s ease-out;pointer-events:none;z-index:1}' +
-      '.tl-progress-bar{position:absolute;left:0;top:0;width:100%;height:var(--progress-bar-height,5px);background-color:transparent;pointer-events:none;z-index:2;display:none;overflow:hidden}' +
-      '.tl-progress-fill{width:100%;height:100%;background-color:var(--progress-bar-color,rgba(0,0,0,.4));transform-origin:top left;transform:scaleX(0);transition:transform .12s linear}' +
-      '.three-live-ar-button{position:absolute;right:16px;bottom:16px;z-index:2;align-items:center;justify-content:center;margin:0;padding:8px 16px;background-color:rgba(15,23,42,.85);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:9999px;font:600 13px/1.2 system-ui,-apple-system,sans-serif;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 4px 12px rgba(0,0,0,.25);transition:transform .15s,background-color .15s}' +
-      '.three-live-ar-button:hover{background-color:rgba(30,41,59,.95);transform:scale(1.04)}' +
-      '.tl-overlay{position:absolute;inset:0;pointer-events:none;z-index:3;overflow:hidden}' +
-      '.tl-overlay ::slotted(*){pointer-events:auto}' +
-      '.tl-ui-root{position:absolute;inset:0;pointer-events:none;z-index:4;overflow:hidden}' +
-      '.tl-ui-root>*{pointer-events:auto}' +
-      '.three-live-toast{position:absolute;bottom:70px;left:50%;transform:translateX(-50%) translateY(10px);z-index:10;padding:10px 16px;background:rgba(15,23,42,.94);color:#f8fafc;border:1px solid rgba(56,189,248,.45);border-radius:14px;font:500 13px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 10px 25px rgba(0,0,0,.45);backdrop-filter:blur(12px);pointer-events:none;opacity:0;transition:opacity .25s,transform .25s;max-width:88%;text-align:center;white-space:normal;word-break:break-word}' +
+      `.${p}-stage{position:relative;width:100%;height:100%;box-sizing:border-box;overflow:hidden}` +
+      `.${p}-canvas{display:block;width:100%;height:100%;margin:0;padding:0;border:0;outline:0;background:transparent;box-sizing:border-box}` +
+      `.${p}-poster{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;object-fit:cover;background-color:var(--poster-color,transparent);transition:opacity .35s ease-out;pointer-events:none;z-index:1}` +
+      `.${p}-progress-bar{position:absolute;left:0;top:0;width:100%;height:var(--progress-bar-height,5px);background-color:transparent;pointer-events:none;z-index:2;display:none;overflow:hidden}` +
+      `.${p}-progress-fill{width:100%;height:100%;background-color:var(--progress-bar-color,rgba(0,0,0,.4));transform-origin:top left;transform:scaleX(0);transition:transform .12s linear}` +
+      `.${BRAND_SLUG}-ar-button{position:absolute;right:16px;bottom:16px;z-index:2;align-items:center;justify-content:center;margin:0;padding:8px 16px;background-color:rgba(15,23,42,.85);color:#fff;border:1px solid rgba(255,255,255,.15);border-radius:9999px;font:600 13px/1.2 system-ui,-apple-system,sans-serif;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 4px 12px rgba(0,0,0,.25);transition:transform .15s,background-color .15s}` +
+      `.${BRAND_SLUG}-ar-button:hover{background-color:rgba(30,41,59,.95);transform:scale(1.04)}` +
+      `.${p}-overlay{position:absolute;inset:0;pointer-events:none;z-index:3;overflow:hidden}` +
+      `.${p}-overlay ::slotted(*){pointer-events:auto}` +
+      `.${p}-ui-root{position:absolute;inset:0;pointer-events:none;z-index:4;overflow:hidden}` +
+      `.${p}-ui-root>*{pointer-events:auto}` +
+      `.${BRAND_SLUG}-toast{position:absolute;bottom:70px;left:50%;transform:translateX(-50%) translateY(10px);z-index:10;padding:10px 16px;background:rgba(15,23,42,.94);color:#f8fafc;border:1px solid rgba(56,189,248,.45);border-radius:14px;font:500 13px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 10px 25px rgba(0,0,0,.45);backdrop-filter:blur(12px);pointer-events:none;opacity:0;transition:opacity .25s,transform .25s;max-width:88%;text-align:center;white-space:normal;word-break:break-word}` +
       'slot[hidden]{display:none!important}';
     root.appendChild(style);
 
     const stage = document.createElement('div');
-    stage.className = 'tl-stage';
+    stage.className = shadowClass('stage');
     stage.setAttribute('part', 'stage');
 
     const progressBar = document.createElement('div');
-    progressBar.className = 'tl-progress-bar';
+    progressBar.className = shadowClass('progress-bar');
     progressBar.setAttribute('part', 'default-progress-bar');
     const progressFill = document.createElement('div');
-    progressFill.className = 'tl-progress-fill';
+    progressFill.className = shadowClass('progress-fill');
     progressBar.appendChild(progressFill);
     stage.appendChild(progressBar);
     this.progressBarEl = progressBar;
     this.progressFillEl = progressFill;
 
     // Spatial UI `<div slot="spatial">` cards are rasterized offscreen to 2D
-    // textures in `<xr-live>` and must not visually project over the canvas.
+    // textures when `three-live-xr` is loaded and must not visually project over the canvas.
     const spatialSlot = document.createElement('slot');
     spatialSlot.name = 'spatial';
     spatialSlot.hidden = true;
     stage.appendChild(spatialSlot);
 
     const overlay = document.createElement('div');
-    overlay.className = 'tl-overlay';
+    overlay.className = shadowClass('overlay');
     overlay.setAttribute('part', 'overlay');
     for (const slotName of [
       'poster',
@@ -2804,7 +2815,7 @@ export class ThreeLiveElement extends BaseElement {
     stage.appendChild(overlay);
 
     const uiRoot = document.createElement('div');
-    uiRoot.className = 'tl-ui-root';
+    uiRoot.className = shadowClass('ui-root');
     uiRoot.setAttribute('part', 'ui-root');
     stage.appendChild(uiRoot);
 
@@ -2854,7 +2865,7 @@ export class ThreeLiveElement extends BaseElement {
       typeof document.createElement === 'function'
     ) {
       const sr = document.createElement('span');
-      sr.className = 'three-live-sr-status';
+      sr.className = `${BRAND_SLUG}-sr-status`;
       sr.setAttribute?.('role', 'status');
       sr.setAttribute?.('aria-live', 'polite');
       sr.setAttribute?.('aria-atomic', 'true');
@@ -3080,7 +3091,7 @@ export class ThreeLiveElement extends BaseElement {
     }
     if (!this.posterEl) {
       this.posterEl = document.createElement('img');
-      this.posterEl.className = 'tl-poster';
+      this.posterEl.className = shadowClass('poster');
       this.posterEl.setAttribute?.('part', 'default-poster');
       this.posterEl.alt = this.getAttr('alt')?.trim() || '3D Scene Preview';
       if (!this.shadowRoot && this.posterEl.style) {
@@ -3098,7 +3109,7 @@ export class ThreeLiveElement extends BaseElement {
   private replaceCanvasForRehydration(): void {
     if (typeof document === 'undefined' || !this.canvas) return;
     const fresh = document.createElement('canvas');
-    fresh.className = 'tl-canvas';
+    fresh.className = shadowClass('canvas');
     fresh.setAttribute?.('part', 'canvas');
     if (fresh.style) {
       if (this.shadowRoot) {
@@ -3181,7 +3192,7 @@ export class ThreeLiveElement extends BaseElement {
         : null) ?? this.querySelector<HTMLCanvasElement>('canvas');
     if (!canvas) {
       canvas = document.createElement('canvas');
-      canvas.className = 'tl-canvas';
+      canvas.className = shadowClass('canvas');
       canvas.setAttribute?.('part', 'canvas');
       if (canvas.style) {
         if (this.shadowRoot) {
@@ -3478,7 +3489,7 @@ export class ThreeLiveElement extends BaseElement {
 
     if (!this.posterEl) {
       this.posterEl = document.createElement('img');
-      this.posterEl.className = 'tl-poster';
+      this.posterEl.className = shadowClass('poster');
       this.posterEl.setAttribute?.('part', 'default-poster');
       this.posterEl.alt = this.getAttr('alt')?.trim() || '3D Scene Preview';
       if (!this.shadowRoot && this.posterEl.style) {
@@ -3551,7 +3562,7 @@ export class ThreeLiveElement extends BaseElement {
     if (!this.arButton) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'three-live-ar-button';
+      btn.className = `${BRAND_SLUG}-ar-button`;
       btn.setAttribute('part', 'default-ar-button');
 
       // Build SVG icon and label via DOM APIs instead of innerHTML so
@@ -4002,15 +4013,15 @@ for (const existing of reg.plugins) wirePluginForElement(existing);
 })();
 if (
   typeof customElements !== 'undefined' &&
-  !customElements.get('three-live')
+  !customElements.get(PRIMARY_ELEMENT_TAG)
 ) {
-  customElements.define('three-live', ThreeLiveElement);
+  customElements.define(PRIMARY_ELEMENT_TAG, ThreeLiveElement);
 }
 
 /**
  * Registers `ThreeLiveElement` under `<model-viewer>` (or a custom tag name)
  * when that element name is not already registered.
  */
-export function defineModelViewer(tagName = 'model-viewer'): boolean {
+export function defineModelViewer(tagName = MODEL_VIEWER_ELEMENT_TAG): boolean {
   return ThreeLiveElement.defineModelViewer(tagName);
 }

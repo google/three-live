@@ -28,6 +28,7 @@
  */
 
 import {applyTextureTransform, textureTransformOf} from './accessor';
+import {LOG_PREFIX_LOWER} from './brand';
 import {compileInteractivityGraph} from './interactivity-compiler';
 import {
   configureSecurityLimits,
@@ -810,7 +811,7 @@ import {
 const unsupportedWarnings = new Set<string>();
 
 export function warnUnsupported(feature: string, fallback: string): void {
-  const msg = `[three-live] ${feature} is unsupported; degraded to ${fallback}.`;
+  const msg = `${LOG_PREFIX_LOWER} ${feature} is unsupported; degraded to ${fallback}.`;
   if (!unsupportedWarnings.has(msg)) {
     unsupportedWarnings.add(msg);
     if (typeof console !== 'undefined' && typeof console.warn === 'function') {

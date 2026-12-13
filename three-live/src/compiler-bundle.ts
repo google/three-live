@@ -12,6 +12,7 @@
  */
 
 // 1. Install UTF-8 & host polyfills BEFORE importing `three-author`.
+import {SHARED_REGISTRY_KEY} from './brand';
 import {
   allocateHostedPackToken,
   executeAiProtocolCall,
@@ -1337,7 +1338,7 @@ export function installSandboxHardening(
       Object.freeze(sharedRegistry.plugins);
     }
     Object.freeze(sharedRegistry);
-    Object.defineProperty(g, '__THREE_LIVE_REGISTRY__', {
+    Object.defineProperty(g, SHARED_REGISTRY_KEY, {
       value: sharedRegistry,
       writable: false,
       configurable: false,

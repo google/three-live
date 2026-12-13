@@ -25,6 +25,7 @@ import {
   CLIENT_SCRIPTS_DISABLED_ERROR,
   CLIENT_SCRIPTS_DISABLED_TOAST,
 } from './messages';
+import {SHARED_REGISTRY_KEY} from './brand';
 import {getSharedRegistry} from './plugin';
 import {makePngDeflater, type PngDeflater} from './png-deflate';
 import {decodeStoredPngRgba, type RawImage} from './raw-image';
@@ -563,6 +564,7 @@ export interface SandboxWorkerSourceOptions {
 interface SandboxWorkerConfig {
   readonly nonce: string;
   readonly engineSrc: string;
+  readonly registryKey: string;
   readonly allowedScriptUrl: string | null;
   readonly allowClientScripts: boolean;
   readonly revoked: readonly string[];
@@ -723,7 +725,7 @@ function sandboxWorkerMain(
   }
 
   if (Array.isArray(extInstallers)) {
-    const reg = scope.__THREE_LIVE_REGISTRY__;
+    const reg = scope[cfg.registryKey];
     for (let i = 0; i < extInstallers.length; i++) {
       if (typeof extInstallers[i] === 'function') {
         try {
@@ -1089,6 +1091,7 @@ export function buildSandboxWorkerSource(
   const cfg: SandboxWorkerConfig = {
     nonce,
     engineSrc,
+    registryKey: SHARED_REGISTRY_KEY,
     allowedScriptUrl,
     allowClientScripts,
     revoked: REVOKED_WORKER_GLOBALS,
