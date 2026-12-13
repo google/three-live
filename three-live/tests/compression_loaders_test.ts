@@ -80,7 +80,25 @@ function makeMockGltfLoader() {
   };
 }
 
+/** Locates `three-live/src` from the compiled test (`dist/tests`) or source. */
+function findSrcDir(): string {
+  const path = require('path');
+  const fs = require('fs');
+  for (const start of [__dirname, process.cwd()]) {
+    let dir = start;
+    for (let i = 0; i < 6; i++) {
+      const cand = path.join(dir, 'three-live', 'src', 'decoder-locations.ts');
+      if (fs.existsSync(cand)) return path.dirname(cand);
+      const local = path.join(dir, 'src', 'decoder-locations.ts');
+      if (fs.existsSync(local)) return path.dirname(local);
+      dir = path.dirname(dir);
+    }
+  }
+  throw new Error('three-live/src not found');
+}
+
 function resetStaticConfig() {
+  ThreeLiveElement.meshoptDecoderLocation = null;
   ThreeLiveElement.dracoDecoderPath = null;
   ThreeLiveElement.ktx2TranscoderPath = null;
   ThreeLiveElement.ktx2Loader = null;
@@ -153,6 +171,8 @@ async function run(): Promise<void> {
     // 3. Actionable errors when required extensions lack configured decoders
     {
       resetStaticConfig();
+      // `''` opts out of the default gstatic Draco decoder location.
+      ThreeLiveElement.dracoDecoderLocation = '';
       const mgr = new CompressionLoaderManager();
       const loader = makeMockGltfLoader();
       const host = makeMockHost('remote_content network');
@@ -171,7 +191,8 @@ async function run(): Promise<void> {
       }
       assert(
         dracoErr.includes('KHR_draco_mesh_compression') &&
-          dracoErr.includes('dracoDecoderPath'),
+          dracoErr.includes('dracoDecoderPath') &&
+          dracoErr.includes('dracoDecoderLocation'),
         'missing Draco config throws actionable diagnostic naming dracoDecoderPath',
       );
 
@@ -350,6 +371,305 @@ async function run(): Promise<void> {
       assert(
         ktx2Disposed === 1 && !mgr.hasActiveDracoLoader && !mgr.hasActiveKtx2Loader,
         'dispose() cleanly releases owned Draco and KTX2 loaders',
+      );
+    }
+    // 5. <model-viewer> v4.4.0 default decoder locations (D3)
+    const prevDoc = (globalThis as any).document;
+    {
+      resetStaticConfig();
+      const reg = (globalThis as any).__THREE_LIVE_REGISTRY__;
+      assert(
+        prevDoc !== undefined ||
+          (ThreeLiveElement.dracoDecoderLocation === '' &&
+            ThreeLiveElement.ktx2TranscoderLocation === ''),
+        'no CDN decoder defaults outside browser contexts (Node / headless tooling)',
+      );
+      const scripts: any[] = [];
+      (globalThis as any).document = prevDoc ?? {
+        createElement: () => ({}),
+        head: {appendChild: (n: any) => scripts.push(n)},
+      };
+      assert(
+        ThreeLiveElement.dracoDecoderLocation ===
+          'https://www.gstatic.com/draco/versioned/decoders/1.5.6/' &&
+          ThreeLiveElement.ktx2TranscoderLocation ===
+            'https://www.gstatic.com/basis-universal/versioned/1.50.0-three-r183/' &&
+          ThreeLiveElement.lottieLoaderLocation ===
+            'https://cdn.jsdelivr.net/npm/three@0.149.0/examples/jsm/loaders/LottieLoader.js' &&
+          ThreeLiveElement.meshoptDecoderLocation === null,
+        'static decoder locations default to the <model-viewer> v4.4.0 URLs',
+      );
+      ThreeLiveElement.dracoDecoderLocation = '/draco/';
+      assert(
+        ThreeLiveElement.dracoDecoderPath === '/draco/',
+        'dracoDecoderLocation is an alias of dracoDecoderPath',
+      );
+      resetStaticConfig();
+
+      // No statics: viewer-capability hosts wire the gstatic Draco decoder.
+      const allowed = makeMockHost('viewer');
+      const mgr = new CompressionLoaderManager();
+      const loader = makeMockGltfLoader();
+      mgr.prepareForGltf(
+        {extensionsRequired: ['KHR_draco_mesh_compression']},
+        loader as unknown as GLTFLoader,
+        {} as THREE.WebGLRenderer,
+        allowed,
+      );
+      const draco = loader.getWired().draco;
+      assert(
+        mgr.hasActiveDracoLoader &&
+          (draco?.decoderPath ===
+            'https://www.gstatic.com/draco/versioned/decoders/1.5.6/' ||
+            String(draco?.decoderPaths?.wasm || '').startsWith(
+              'https://www.gstatic.com/draco/',
+            )),
+        'with no statics, Draco loads from the default gstatic location',
+      );
+
+      // A <three-live> without remote_content gets a clear capability error.
+      let denied = '';
+      try {
+        new CompressionLoaderManager().prepareForGltf(
+          {extensionsRequired: ['KHR_draco_mesh_compression']},
+          makeMockGltfLoader() as unknown as GLTFLoader,
+          {} as THREE.WebGLRenderer,
+          makeMockHost('none'),
+        );
+      } catch (e: any) {
+        denied = String(e?.message || e);
+      }
+      assert(
+        denied.includes("Capability 'remote_content' denied") &&
+          denied.includes('www.gstatic.com'),
+        'sandboxed host blocks the default CDN Draco fetch with a capability error',
+      );
+
+      // Default KTX2Loader (registered by the viewer bundle) + default transcoder.
+      let transcoder = '';
+      class DefaultKTX2 {
+        setTranscoderPath(p: string) {
+          transcoder = p;
+          return this;
+        }
+        detectSupport() {
+          return this;
+        }
+        dispose() {}
+      }
+      const prevDefault = reg.ktx2DefaultLoader;
+      reg.ktx2DefaultLoader = () => Promise.resolve(DefaultKTX2);
+      try {
+        const mgr2 = new CompressionLoaderManager();
+        const loader2 = makeMockGltfLoader();
+        const gltf = {extensionsRequired: ['KHR_texture_basisu']};
+        assert(
+          mgr2.preload({asset: {version: '2.0'}}, allowed) === null,
+          'preload() is a no-op (null) for uncompressed glTF',
+        );
+        await mgr2.preload(gltf, allowed);
+        mgr2.prepareForGltf(
+          gltf,
+          loader2 as unknown as GLTFLoader,
+          {} as THREE.WebGLRenderer,
+          allowed,
+        );
+        assert(
+          mgr2.hasActiveKtx2Loader &&
+            loader2.getWired().ktx2 instanceof DefaultKTX2 &&
+            transcoder ===
+              'https://www.gstatic.com/basis-universal/versioned/1.50.0-three-r183/',
+          'with no statics, the default KTX2Loader uses the gstatic transcoder',
+        );
+
+        // A host-provided KTX2Loader instance keeps its own transcoder path.
+        transcoder = 'host';
+        ThreeLiveElement.ktx2Loader = new DefaultKTX2();
+        const mgr3 = new CompressionLoaderManager();
+        mgr3.prepareForGltf(
+          gltf,
+          makeMockGltfLoader() as unknown as GLTFLoader,
+          {} as THREE.WebGLRenderer,
+          makeMockHost('none'),
+        );
+        assert(
+          transcoder === 'host' && mgr3.hasActiveKtx2Loader,
+          'host ktx2Loader instances are not re-pointed at the default CDN',
+        );
+        ThreeLiveElement.ktx2Loader = null;
+
+        // Optional extensions on a sandboxed host skip the default CDN quietly.
+        const quiet = new CompressionLoaderManager();
+        let optionalErr = '';
+        try {
+          const g = {extensionsUsed: ['KHR_draco_mesh_compression', 'KHR_texture_basisu']};
+          await quiet.preload(g, makeMockHost('none'));
+          quiet.prepareForGltf(
+            g,
+            makeMockGltfLoader() as unknown as GLTFLoader,
+            {} as THREE.WebGLRenderer,
+            makeMockHost('none'),
+          );
+        } catch (e: any) {
+          optionalErr = String(e?.message || e);
+        }
+        assert(
+          optionalErr === '' && !quiet.hasActiveDracoLoader && !quiet.hasActiveKtx2Loader,
+          `optional Draco/KTX2 on a sandboxed host still loads (${optionalErr})`,
+        );
+        // ...but a host-set location is still enforced.
+        ThreeLiveElement.dracoDecoderLocation = 'https://cdn.example.com/draco/';
+        let explicitErr = '';
+        try {
+          quiet.prepareForGltf(
+            {extensionsUsed: ['KHR_draco_mesh_compression']},
+            makeMockGltfLoader() as unknown as GLTFLoader,
+            {} as THREE.WebGLRenderer,
+            makeMockHost('none'),
+          );
+        } catch (e: any) {
+          explicitErr = String(e?.message || e);
+        }
+        assert(explicitErr.includes('remote_content'), 'host-set Draco location is capability-checked');
+        ThreeLiveElement.dracoDecoderLocation = null as unknown as string;
+
+        mgr2.dispose();
+        // One shared default KTX2Loader for every view (no "Multiple active").
+        let constructed = 0;
+        let disposed = 0;
+        class CountingKTX2 {
+          constructor() {
+            constructed++;
+          }
+          setTranscoderPath() {
+            return this;
+          }
+          detectSupport() {
+            return this;
+          }
+          dispose() {
+            disposed++;
+          }
+        }
+        reg.ktx2DefaultLoader = () => Promise.resolve(CountingKTX2);
+        const mgrs = Array.from({length: 5}, () => new CompressionLoaderManager());
+        const wired = new Set<unknown>();
+        for (const m of mgrs) {
+          const l = makeMockGltfLoader();
+          await m.preload(gltf, allowed);
+          m.prepareForGltf(gltf, l as unknown as GLTFLoader, {} as THREE.WebGLRenderer, allowed);
+          wired.add(l.getWired().ktx2);
+        }
+        assert(constructed === 1 && wired.size === 1, `5 views share one default KTX2Loader (${constructed})`);
+        mgrs.slice(0, 4).forEach((m) => m.dispose());
+        assert(disposed === 0, 'shared KTX2Loader survives while a view still uses it');
+        mgrs[4].dispose();
+        assert(disposed === 1, 'shared KTX2Loader is disposed with the last view');
+
+        // meshoptDecoderLocation: script injection, per-URL cache, denial, optional failure.
+        if (!prevDoc) {
+          const meshGltf = {extensionsRequired: ['EXT_meshopt_compression']};
+          ThreeLiveElement.meshoptDecoderLocation = '/meshopt/decoder.js';
+          const fakeDecoder = {ready: Promise.resolve()};
+          const m1 = new CompressionLoaderManager();
+          const p1 = m1.preload(meshGltf, allowed);
+          (globalThis as any).MeshoptDecoder = fakeDecoder;
+          scripts[0]?.onload?.();
+          await p1;
+          const l1 = makeMockGltfLoader();
+          m1.prepareForGltf(meshGltf, l1 as unknown as GLTFLoader, {} as THREE.WebGLRenderer, allowed);
+          assert(
+            scripts.length === 1 && scripts[0].src === '/meshopt/decoder.js' && l1.getWired().meshopt === fakeDecoder,
+            'meshoptDecoderLocation injects the decoder script and wires MeshoptDecoder',
+          );
+          await new CompressionLoaderManager().preload(meshGltf, allowed);
+          assert(scripts.length === 1, 'the meshopt script loads once per URL');
+          m1.dispose();
+          assert((m1 as any).locationMeshopt === null, 'dispose() drops the cached meshopt decoder');
+
+          ThreeLiveElement.meshoptDecoderLocation = 'https://cdn.example.com/meshopt.js';
+          let meshDenied = '';
+          await new CompressionLoaderManager()
+            .preload(meshGltf, makeMockHost('none'))
+            ?.catch((e: any) => (meshDenied = String(e?.message || e)));
+          assert(meshDenied.includes('remote_content'), 'cross-origin meshoptDecoderLocation needs remote_content');
+
+          ThreeLiveElement.meshoptDecoderLocation = '/meshopt/missing.js';
+          const optional = new CompressionLoaderManager().preload(
+            {extensionsUsed: ['EXT_meshopt_compression']},
+            allowed,
+          );
+          scripts[scripts.length - 1]?.onerror?.();
+          let optionalMeshErr = '';
+          await optional?.catch((e: any) => (optionalMeshErr = String(e)));
+          assert(optionalMeshErr === '', 'optional meshopt script failure does not reject the load');
+          ThreeLiveElement.meshoptDecoderLocation = null;
+          delete (globalThis as any).MeshoptDecoder;
+        }
+      } finally {
+        reg.ktx2DefaultLoader = prevDefault;
+        (globalThis as any).document = prevDoc;
+      }
+    }
+
+    // 6. Zstandard stub used by the viewer's bundled KTX2Loader
+    {
+      const {ZSTDDecoder, ZSTD_UNAVAILABLE_MESSAGE} = await import('../src/zstd-stub');
+      const z = new ZSTDDecoder();
+      await z.init();
+      let msg = '';
+      try {
+        z.decode();
+      } catch (e: any) {
+        msg = String(e?.message || e);
+      }
+      assert(
+        msg === ZSTD_UNAVAILABLE_MESSAGE &&
+          msg.includes('ThreeLiveElement.ktx2Loader') &&
+          msg.includes('ModelViewerElement.ktx2TranscoderLocation') &&
+          msg.includes('raw (non-Basis) vkFormat'),
+        'zstd stub fails raw-vkFormat KTX2 with an actionable error',
+      );
+    }
+
+    // 7. THREE_LIVE_DEFAULT_DECODER_LOCATIONS=false compiles CDN defaults out
+    {
+      const path = require('path');
+      const {execFileSync} = require('child_process');
+      const srcDir = findSrcDir();
+      const build = (on: string) => {
+        // Run esbuild's JS API in a child Node process (it cannot be bundled).
+        const script =
+          `process.stdout.write(require('esbuild').buildSync({entryPoints:[${JSON.stringify(
+            path.join(srcDir, 'decoder-locations.ts'),
+          )}],bundle:true,format:'cjs',platform:'node',write:false,` +
+          `define:{THREE_LIVE_DEFAULT_DECODER_LOCATIONS:'${on}'}}).outputFiles[0].text)`;
+        const code = execFileSync(process.execPath, ['-e', script], {
+          cwd: path.dirname(srcDir),
+          encoding: 'utf8',
+        });
+        const mod = {exports: {} as any};
+        new Function('module', 'exports', 'require', code)(
+          mod,
+          mod.exports,
+          require,
+        );
+        return mod.exports;
+      };
+      const off = build('false');
+      const on = build('true');
+      assert(
+        off.DRACO_CDN === '' &&
+          off.KTX2_CDN === '' &&
+          off.LOTTIE_CDN === '' &&
+          on.DRACO_CDN.startsWith('https://www.gstatic.com/'),
+        'THREE_LIVE_DEFAULT_DECODER_LOCATIONS=false build has empty decoder defaults',
+      );
+      // The KTX2Loader rewrite must never land in the published dist/.
+      const fs = require('fs');
+      assert(
+        !fs.existsSync(path.join(srcDir, '..', 'dist', '.gen')),
+        'no generated files under three-live/dist/.gen',
       );
     }
   } finally {

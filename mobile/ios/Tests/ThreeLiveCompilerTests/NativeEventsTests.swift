@@ -128,6 +128,53 @@ final class NativeEventsTests: XCTestCase {
     XCTAssertEqual(absCam.distance, 3.0, accuracy: 1e-9)
   }
 
+  /// `min-field-of-view` / `max-field-of-view` clamp `field-of-view` (also before a load), like
+  /// `<model-viewer>`; unset limits keep the native 10…90° range.
+  func testFieldOfViewLimits() {
+    var cam = XROrbitCameraState()
+    XCTAssertEqual(cam.minimumFieldOfViewDeg, 10, accuracy: 1e-9)
+    XCTAssertEqual(cam.maximumFieldOfViewDeg, 90, accuracy: 1e-9)
+    cam.apply(XRCameraOptions(minFieldOfView: "90deg", maxFieldOfView: "100deg"))
+    XCTAssertEqual(cam.fieldOfViewDeg, 90, accuracy: 1e-9)
+    XCTAssertEqual(cam.minimumFieldOfViewDeg, 90, accuracy: 1e-9)
+    XCTAssertEqual(cam.maximumFieldOfViewDeg, 100, accuracy: 1e-9)
+    // A partial update keeps the limits set earlier.
+    cam.apply(XRCameraOptions(fieldOfView: "60deg"))
+    XCTAssertEqual(cam.fieldOfViewDeg, 90, accuracy: 1e-9)
+    cam.apply(XRCameraOptions(fieldOfView: "60deg", minFieldOfView: "10deg", maxFieldOfView: "30deg"))
+    XCTAssertEqual(cam.fieldOfViewDeg, 30, accuracy: 1e-9)
+  }
+
+  /// `zoom(keyPresses)` moves 10% closer per step and respects the distance limits.
+  func testZoomSteps() {
+    var cam = XROrbitCameraState()
+    cam.apply(XRCameraOptions(cameraOrbit: "0deg 90deg 4m"))
+    cam.setBounds(center: .zero, radius: 2)
+    cam.zoom(steps: 2, now: 0)
+    for _ in 0..<600 { _ = cam.step(dt: 1.0 / 60, now: 0) }
+    XCTAssertEqual(cam.distance, 4 * 0.81, accuracy: 1e-6)
+    cam.zoom(steps: -1, now: 0)
+    for _ in 0..<600 { _ = cam.step(dt: 1.0 / 60, now: 0) }
+    XCTAssertEqual(cam.distance, 4 * 0.81 * 1.1, accuracy: 1e-6)
+    // `zoom-sensitivity` scales zoom steps and pinch.
+    cam.apply(XRCameraOptions(cameraOrbit: "0deg 90deg 4m", zoomSensitivity: 2))
+    cam.setBounds(center: .zero, radius: 2)
+    cam.zoom(steps: 1, now: 0)
+    for _ in 0..<600 { _ = cam.step(dt: 1.0 / 60, now: 0) }
+    XCTAssertEqual(cam.distance, 4 * 0.81, accuracy: 1e-6)
+    cam.pinch(scale: 1.25, now: 0)
+    for _ in 0..<600 { _ = cam.step(dt: 1.0 / 60, now: 0) }
+    XCTAssertEqual(cam.distance, 4 * 0.81 / (1.25 * 1.25), accuracy: 1e-6)
+  }
+
+  /// `animation-crossfade-duration` (ms, default 300) → RealityKit transition seconds.
+  func testAnimationCrossfadeDuration() {
+    XCTAssertEqual(XRAnimationCrossfade.transitionDuration(nil), 0.3, accuracy: 1e-12)
+    XCTAssertEqual(XRAnimationCrossfade.transitionDuration("1000"), 1, accuracy: 1e-12)
+    XCTAssertEqual(XRAnimationCrossfade.transitionDuration("0"), 0, accuracy: 1e-12)
+    XCTAssertEqual(XRAnimationCrossfade.transitionDuration("bogus"), 0.3, accuracy: 1e-12)
+  }
+
   // MARK: Hand gestures (web makeTestHand vectors)
 
   private func hand(_ mode: String) -> XRHandJointMap {

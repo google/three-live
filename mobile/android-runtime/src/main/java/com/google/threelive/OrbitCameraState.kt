@@ -42,6 +42,11 @@ data class ThreeLiveCameraOptions(
   val autoRotateDelayMs: Long = 3000,
   val rotationPerSecond: String? = null,
   val distanceMode: String? = null,
+  /** `min-field-of-view` / `max-field-of-view` (`null` keeps the current limits; 10..90° by default). */
+  val minFieldOfView: String? = null,
+  val maxFieldOfView: String? = null,
+  /** `zoom-sensitivity` multiplier for pinch and [OrbitCameraState.zoom] (`null` keeps the current value, 1). */
+  val zoomSensitivity: Double? = null,
 )
 
 /** The `camera-change` detail: the same fields and rounding as the web viewer. */
@@ -76,8 +81,22 @@ class OrbitCameraState {
   var boundsRadius: Double = 1.0
     private set
 
-  /** Vertical field of view in degrees (10..90). */
+  /** Vertical field of view in degrees, clamped to [minimumFieldOfViewDeg]..[maximumFieldOfViewDeg]. */
   var fieldOfViewDeg: Double = 45.0
+    private set
+
+  /** `min-field-of-view` in degrees (10 when unset). */
+  var minimumFieldOfViewDeg: Double = 10.0
+    private set
+
+  /** `max-field-of-view` in degrees (90 when unset). */
+  var maximumFieldOfViewDeg: Double = 90.0
+    private set
+
+  private var requestedFieldOfViewDeg = 45.0
+
+  /** `zoom-sensitivity` (default 1). */
+  var zoomSensitivity: Double = 1.0
     private set
 
   /**
@@ -140,7 +159,13 @@ class OrbitCameraState {
     }
     autoRotateDelayMs = max(0L, options.autoRotateDelayMs)
     autoRotateSpeed = parseRotationPerSecond(options.rotationPerSecond)
-    parseFieldOfView(options.fieldOfView)?.let { fieldOfViewDeg = it.coerceIn(10.0, 90.0) }
+    parseFieldOfView(options.fieldOfView)?.let { requestedFieldOfViewDeg = it }
+    options.zoomSensitivity?.takeIf { it.isFinite() && it >= 0.0 }?.let { zoomSensitivity = it }
+    // Limits persist across partial option updates; only set values change them.
+    parseFieldOfView(options.minFieldOfView)?.let { minimumFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
+    parseFieldOfView(options.maxFieldOfView)?.let { maximumFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
+    maximumFieldOfViewDeg = maxOf(minimumFieldOfViewDeg, maximumFieldOfViewDeg)
+    fieldOfViewDeg = requestedFieldOfViewDeg.coerceIn(minimumFieldOfViewDeg, maximumFieldOfViewDeg)
     distanceMode =
       options.distanceMode?.trim()?.lowercase()?.takeIf {
         it == "absolute" || it == "relative" || it == "auto"
@@ -194,7 +219,15 @@ class OrbitCameraState {
   fun pinch(scaleFactor: Double, nowMs: Long) {
     if (!interactive || !scaleFactor.isFinite() || scaleFactor <= 0.0) return
     lastInteractionMs = nowMs
-    targetDistance = clampDistance(targetDistance / scaleFactor)
+    targetDistance = clampDistance(targetDistance / scaleFactor.pow(zoomSensitivity))
+  }
+
+  /** `<model-viewer>` `zoom(keyPresses)`: each step moves 10% closer (negative zooms out). */
+  fun zoom(steps: Double, nowMs: Long) {
+    if (!interactive || !steps.isFinite() || steps == 0.0) return
+    lastInteractionMs = nowMs
+    targetDistance =
+      clampDistance(targetDistance * (if (steps > 0) 0.9 else 1.1).pow(abs(steps) * zoomSensitivity))
   }
 
   /** Marks user interaction (e.g. a tap) so auto-rotate pauses for its delay. */

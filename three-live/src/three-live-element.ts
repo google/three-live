@@ -90,10 +90,16 @@ import {
   type GLBData,
   type HitDetail,
   type HostSceneLimits,
+  type RenderScaleDetail,
   type MeshDecoder,
   type OrbitLimits,
   type ToneMappingMode,
 } from './glb-utils';
+import {
+  defaultLottieLoaderLocation,
+  resolveDracoDecoderLocation,
+  resolveKtx2TranscoderLocation,
+} from './decoder-locations';
 import {updateHotspotsForElement} from './hotspots';
 import {
   BRAND_SLUG,
@@ -323,10 +329,77 @@ function inferImageMime(uri: string, headerMime?: string | null): string {
   return 'image/png';
 }
 
+/** Applies the `ModelViewerElement.mapURLs()` callback, if any. */
+function mapResourceUrl(url: string): string {
+  const map = getSharedRegistry().mapURL;
+  return map ? String(map(url)) : url;
+}
+
+/** `<model-viewer>` scene-graph classes for `instanceof` checks. */
+export class Model {}
+export class Material {}
+export class PBRMetallicRoughness {}
+
+/** Tags `ThreeLiveElement` is registered under as `<model-viewer>`. */
+const modelViewerTags = new Set<string>();
+
+/** Upstream `<model-viewer>` aria-label suffix with `camera-controls`. */
+const INTERACTION_PROMPT = '. Use mouse, touch or arrow keys to move.';
+
+/** Keeps only string values of an `a11y` map. */
+function sanitizeA11y(v: unknown): Record<string, string> | null {
+  if (!v || typeof v !== 'object') return null;
+  const out: Record<string, string> = {};
+  for (const [k, s] of Object.entries(v)) if (typeof s === 'string') out[k] = s;
+  return out;
+}
+
+const appliedConfigs = new WeakSet<object>();
+
+const DECODER_CONFIG_KEYS = [
+  'dracoDecoderLocation',
+  'ktx2TranscoderLocation',
+  'meshoptDecoderLocation',
+  'lottieLoaderLocation',
+] as const;
+
+/**
+ * Applies the documented `<model-viewer>` pre-configuration
+ * `self.ModelViewerElement = {dracoDecoderLocation, ...}` (a plain object set
+ * before the script loads) to the statics, like upstream `LoadingMixin`.
+ */
+function applyModelViewerGlobalConfig(): void {
+  const cfg = (globalThis as {ModelViewerElement?: unknown}).ModelViewerElement;
+  if (!cfg || typeof cfg !== 'object' || appliedConfigs.has(cfg)) return;
+  appliedConfigs.add(cfg);
+  const el = ThreeLiveElement as unknown as Record<string, unknown>;
+  for (const key of DECODER_CONFIG_KEYS) {
+    const value = (cfg as Record<string, unknown>)[key];
+    if (typeof value === 'string') el[key] = value;
+  }
+}
+
+/** Upstream `<model-viewer>` default `min-field-of-view` (degrees). */
+const DEFAULT_MIN_FOV_DEG = 12;
+/** Upstream `<model-viewer>` framed `field-of-view` / `max-field-of-view` (degrees). */
+const DEFAULT_FOV_DEG = 30;
+
+/** Upstream `<model-viewer>` `a11y` orientation key for an orbit (radians). */
+export function a11yOrientationKey(thetaRad: number, phiRad: number): string {
+  const tau = Math.PI * 2;
+  const quadrant =
+    (4 + Math.floor((((thetaRad % tau) + Math.PI / 4) / (Math.PI / 2)))) % 4;
+  const trient = Math.max(0, Math.min(2, Math.floor(phiRad / (Math.PI / 3))));
+  return (
+    ['upper-', '', 'lower-'][trient] +
+    ['front', 'right', 'back', 'left'][quadrant]
+  );
+}
+
 async function resolveGltfJsonToGLBData(
   input: ArrayBuffer | Uint8Array,
   baseUrl: string,
-  signal: AbortSignal,
+  init: RequestInit,
   checkRemote: (url: string) => boolean,
 ): Promise<GLBData> {
   const bytes =
@@ -351,13 +424,13 @@ async function resolveGltfJsonToGLBData(
       const d = decodeDataUriBytes(uri);
       return {bytes: d.bytes, contentType: d.mimeType ?? null};
     }
-    const abs = resolveUri(uri);
-    if (!uri.startsWith('blob:') && !checkRemote(abs)) {
+    const abs = mapResourceUrl(resolveUri(uri));
+    if (!abs.startsWith('blob:') && !checkRemote(abs)) {
       throw new Error(
         `Capability 'remote_content' denied for glTF resource "${sanitizeDiagnosticUrl(abs)}".`,
       );
     }
-    const res = await fetch(abs, {signal});
+    const res = await fetch(abs, init);
     if (!res.ok) {
       throw new Error(`Failed to fetch glTF resource "${abs}": HTTP ${res.status}`);
     }
@@ -604,7 +677,7 @@ export function getRegisteredPluginAttributes(): string[] {
 
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size section-plane section-gizmo section-cap section-cap-color cutaway'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema'.split(
       ' ',
     );
 
@@ -785,12 +858,15 @@ export class ThreeLiveElement extends BaseElement {
     }
     const existing = customElements.get(tagName);
     if (existing != null) {
+      modelViewerTags.add(tagName.toLowerCase());
       return (
         existing === ThreeLiveElement ||
         existing.prototype instanceof ThreeLiveElement
       );
     }
     customElements.define(tagName, class extends ThreeLiveElement {});
+    modelViewerTags.add(tagName.toLowerCase());
+    applyModelViewerGlobalConfig();
     return true;
   }
 
@@ -906,6 +982,98 @@ export class ThreeLiveElement extends BaseElement {
   static set meshoptDecoder(decoder: unknown) {
     getSharedRegistry().meshoptDecoder = decoder ?? null;
   }
+
+  /**
+   * `<model-viewer>` alias of `dracoDecoderPath`. Defaults to the gstatic
+   * Draco 1.5.6 decoder like `<model-viewer>` (empty when the build compiles
+   * CDN defaults out). Cross-origin locations need `remote_content`.
+   */
+  static get dracoDecoderLocation(): string {
+    return resolveDracoDecoderLocation();
+  }
+
+  static set dracoDecoderLocation(value: string) {
+    getSharedRegistry().dracoDecoderPath = value;
+  }
+
+  /**
+   * `<model-viewer>` alias of `ktx2TranscoderPath`. Defaults to the gstatic
+   * Basis transcoder; the viewer bundle builds a `KTX2Loader` from it when
+   * `ktx2Loader` is not set.
+   */
+  static get ktx2TranscoderLocation(): string {
+    return resolveKtx2TranscoderLocation();
+  }
+
+  static set ktx2TranscoderLocation(value: string) {
+    getSharedRegistry().ktx2TranscoderPath = value;
+  }
+
+  /**
+   * URL of a `meshopt_decoder.js` script loaded when a model uses
+   * `EXT_meshopt_compression` and no `meshoptDecoder` is set (no default).
+   */
+  static get meshoptDecoderLocation(): string | null {
+    return getSharedRegistry().meshoptDecoderLocation ?? null;
+  }
+
+  static set meshoptDecoderLocation(value: string | null) {
+    getSharedRegistry().meshoptDecoderLocation = value;
+  }
+
+  /** URL of Three.js `LottieLoader.js` for Lottie textures (upstream default). */
+  static get lottieLoaderLocation(): string {
+    return (
+      getSharedRegistry().lottieLoaderLocation ?? defaultLottieLoaderLocation()
+    );
+  }
+
+  static set lottieLoaderLocation(value: string) {
+    getSharedRegistry().lottieLoaderLocation = value;
+  }
+
+  /**
+   * Lowest render scale (0.25–1, default 0.5) the adaptive resolution
+   * controller may drop to while keeping frame rate. `1` turns it off.
+   */
+  static get minimumRenderScale(): number {
+    return getSharedRegistry().minimumRenderScale ?? 0.5;
+  }
+
+  static set minimumRenderScale(value: number) {
+    if (!Number.isFinite(value)) return;
+    if (value > 1 || value < 0.25) {
+      console.warn(
+        `<${MODEL_VIEWER_ELEMENT_TAG}> minimumRenderScale has been clamped to [0.25, 1].`,
+      );
+    }
+    getSharedRegistry().minimumRenderScale = Math.max(0.25, Math.min(1, value));
+  }
+
+  /**
+   * `<model-viewer>` glTF cache size. Accepted for compatibility: each
+   * element parses its own model, so there is no shared cache to size.
+   */
+  static get modelCacheSize(): number {
+    return getSharedRegistry().modelCacheSize ?? 5;
+  }
+
+  static set modelCacheSize(value: number) {
+    getSharedRegistry().modelCacheSize = value;
+  }
+
+  /**
+   * Passes every model resource URL (`src` and glTF buffers / images) through
+   * `callback` before it is fetched, like `<model-viewer>` `mapURLs()`.
+   * Capability checks apply to the returned URL.
+   */
+  static mapURLs(callback: ((url: string) => string) | null): void {
+    getSharedRegistry().mapURL = callback;
+  }
+
+  static Model = Model;
+  static Material = Material;
+  static PBRMetallicRoughness = PBRMetallicRoughness;
 
   protected defaultRendererName = 'auto';
   public viewer: ThreeView | null = null;
@@ -1027,6 +1195,13 @@ export class ThreeLiveElement extends BaseElement {
   private intersectionObserver: IntersectionObserver | null = null;
   private mutationObserver: MutationObserver | null = null;
   private isInViewport = true;
+  /**
+   * Viewport intersection for `modelIsVisible`, `false`
+   * until the first IntersectionObserver report like `<model-viewer>`
+   * (`true` where IntersectionObserver is unavailable).
+   */
+  private inViewportStrict = typeof IntersectionObserver === 'undefined';
+
   private visibilityChangeHandler: (() => void) | null = null;
   private evictedByPool = false;
   private contextLostSnapshot: {
@@ -1103,6 +1278,9 @@ export class ThreeLiveElement extends BaseElement {
       }
     }
 
+    applyModelViewerGlobalConfig();
+    this.syncSchema();
+    this.scheduleInteractionPrompt();
     for (const plugin of getRegisteredPlugins()) {
       plugin.onElementConnected?.(this);
     }
@@ -1274,8 +1452,15 @@ export class ThreeLiveElement extends BaseElement {
     this.unbindInteractionReveal();
     if (this.onKeyDownBound && typeof this.removeEventListener === 'function') {
       this.removeEventListener('keydown', this.onKeyDownBound);
+      for (const t of ['pointerdown', 'wheel', 'keydown']) {
+        this.removeEventListener(t, this.onUserInteractionBound!);
+      }
     }
     this.onKeyDownBound = null;
+    if (this.promptTimer) clearTimeout(this.promptTimer);
+    this.promptTimer = null;
+    this.schemaEl?.remove();
+    this.schemaEl = null;
     if (this.posterHideTimer) clearTimeout(this.posterHideTimer);
     this.posterHideTimer = null;
     if (this.srAnnounceTimer) clearTimeout(this.srAnnounceTimer);
@@ -1287,6 +1472,7 @@ export class ThreeLiveElement extends BaseElement {
     this.resizeObserver = null;
     this.intersectionObserver?.disconnect();
     this.intersectionObserver = null;
+    this.inViewportStrict = typeof IntersectionObserver === 'undefined';
     if (
       this.visibilityChangeHandler &&
       typeof document !== 'undefined' &&
@@ -1322,6 +1508,7 @@ export class ThreeLiveElement extends BaseElement {
         if (newVal && (this.isRevealed || !this.isConnectedEl || this.reveal === 'auto')) {
           this.loadModel(newVal).catch(() => {});
         }
+        this.syncSchema();
         break;
 
       case 'camera-target': {
@@ -1360,11 +1547,39 @@ export class ThreeLiveElement extends BaseElement {
         }
         break;
 
-      case 'field-of-view': {
-        const fov = this.parseFieldOfView(newVal);
-        if (v && fov !== undefined) v.setFieldOfView(fov);
+      case 'field-of-view':
+      case 'min-field-of-view':
+      case 'max-field-of-view':
+        v?.setFieldOfViewLimits?.(
+          this.getMinimumFieldOfView(),
+          this.getMaximumFieldOfView(),
+        );
+        v?.setFieldOfView(this.clampedFieldOfView());
         break;
-      }
+
+      case 'zoom-sensitivity':
+        v?.setZoomSensitivity?.(this.zoomSensitivity);
+        break;
+
+      case 'pan-sensitivity':
+        v?.setPanSensitivity?.(this.panSensitivity);
+        break;
+
+      case 'interaction-prompt':
+      case 'interaction-prompt-style':
+      case 'interaction-prompt-threshold':
+        this.scheduleInteractionPrompt();
+        break;
+
+      case 'a11y':
+        this._a11y = undefined;
+        this.syncAccessibility();
+        break;
+
+      case 'generate-schema':
+      case 'ios-src':
+        this.syncSchema();
+        break;
 
       case 'camera-fit-fill': {
         if (v) v.setCameraFitFill(this.parseCameraFitFill(newVal));
@@ -1379,6 +1594,7 @@ export class ThreeLiveElement extends BaseElement {
 
       case 'poster':
         this.updatePoster(newVal);
+        this.syncSchema();
         break;
 
       case 'reveal':
@@ -1399,6 +1615,7 @@ export class ThreeLiveElement extends BaseElement {
 
       case 'alt':
         this.syncAccessibility();
+        this.syncSchema();
         break;
 
       case 'camera-orbit':
@@ -1499,6 +1716,7 @@ export class ThreeLiveElement extends BaseElement {
         v?.setInteractive?.(interactive);
         this.syncTouchAction();
         this.syncAccessibility();
+        this.scheduleInteractionPrompt();
         break;
       }
 
@@ -1543,7 +1761,9 @@ export class ThreeLiveElement extends BaseElement {
         break;
 
       case 'animation-name':
-        if (v && newVal !== null) v.setAnimationName(newVal);
+        if (v && newVal !== null) {
+          v.setAnimationName(newVal, this.animationCrossfadeDuration / 1000);
+        }
         break;
 
       case 'variant-name':
@@ -1842,6 +2062,96 @@ export class ThreeLiveElement extends BaseElement {
     this.setAttr('orbit-sensitivity', val);
   }
 
+  /** Wheel / pinch zoom speed multiplier (default `1`). */
+  get zoomSensitivity(): number {
+    return this.getFloatAttr('zoom-sensitivity', 1);
+  }
+  set zoomSensitivity(val: number) {
+    this.setAttr('zoom-sensitivity', val);
+  }
+
+  /**
+   * Pan speed multiplier (default `1`). Kept for `<model-viewer>` parity;
+   * the viewer has no pan gesture yet.
+   */
+  get panSensitivity(): number {
+    return this.getFloatAttr('pan-sensitivity', 1);
+  }
+  set panSensitivity(val: number) {
+    this.setAttr('pan-sensitivity', val);
+  }
+
+  private _inputSensitivity = 1;
+
+  /** Global multiplier on all pointer input (default `1`, JS-only like `<model-viewer>`). */
+  get inputSensitivity(): number {
+    return this._inputSensitivity ?? 1;
+  }
+  set inputSensitivity(val: number) {
+    this._inputSensitivity = Number.isFinite(val) && val >= 0 ? val : 1;
+    this.viewer?.setInputSensitivity?.(this._inputSensitivity);
+  }
+
+  /** Sends credentials (cookies, auth) with model requests (`with-credentials`). */
+  get withCredentials(): boolean {
+    return this.getBoolAttr('with-credentials');
+  }
+  set withCredentials(val: boolean) {
+    this.setBoolAttr('with-credentials', val);
+  }
+
+  /** Idle time in ms before the interaction prompt appears (default `3000`). */
+  get interactionPromptThreshold(): number {
+    return this.getFloatAttr('interaction-prompt-threshold', 3000);
+  }
+  set interactionPromptThreshold(val: number) {
+    this.setAttr('interaction-prompt-threshold', val);
+  }
+
+  /** Animation crossfade time in ms when `animation-name` changes (default `300`). */
+  get animationCrossfadeDuration(): number {
+    const v = this.getFloatAttr('animation-crossfade-duration', 300);
+    return Number.isFinite(v) && v >= 0 ? v : 300;
+  }
+  set animationCrossfadeDuration(val: number) {
+    this.setAttr('animation-crossfade-duration', val);
+  }
+
+  /** Adds Schema.org `3DModel` JSON-LD for `src` to `<head>` (`generate-schema`). */
+  get generateSchema(): boolean {
+    return this.getBoolAttr('generate-schema');
+  }
+  set generateSchema(val: boolean) {
+    this.setBoolAttr('generate-schema', val);
+  }
+
+  private _a11y?: Record<string, string> | null;
+
+  /**
+   * Screen-reader strings keyed like `<model-viewer>` (`front`, `upper-left`,
+   * ..., `interaction-prompt`), as an object or the `a11y` JSON attribute.
+   */
+  get a11y(): Record<string, string> | null {
+    if (this._a11y === undefined) {
+      const raw = this.getAttr('a11y');
+      try {
+        this._a11y = raw ? sanitizeA11y(JSON.parse(raw)) : null;
+      } catch {
+        this._a11y = null;
+      }
+    }
+    return this._a11y ?? null;
+  }
+  set a11y(val: Record<string, string> | string | null) {
+    if (typeof val === 'string' || val == null) {
+      this.setAttr('a11y', val ?? null);
+      this._a11y = undefined;
+    } else {
+      this._a11y = sanitizeA11y(val);
+    }
+    this.syncAccessibility();
+  }
+
   /** Camera orbit damping decay constant in ms (default `100`). */
   get interpolationDecay(): number {
     return this.getFloatAttr('interpolation-decay', 100);
@@ -1853,6 +2163,11 @@ export class ThreeLiveElement extends BaseElement {
   /** `<model-viewer>` interaction prompt mode (`'auto' | 'none'`, default `'auto'`). */
   get interactionPrompt(): 'auto' | 'none' {
     return this.getAttr('interaction-prompt') === 'none' ? 'none' : 'auto';
+  }
+
+  /** `true` for elements registered under a `<model-viewer>` tag. */
+  private get isModelViewerTag(): boolean {
+    return modelViewerTags.has(String(this.localName ?? '').toLowerCase());
   }
   set interactionPrompt(val: 'auto' | 'none' | null) {
     this.setAttr('interaction-prompt', val);
@@ -1896,9 +2211,22 @@ export class ThreeLiveElement extends BaseElement {
     this.fireEvent('ar-status', error ? {status, error} : {status});
   }
 
-  /** `true` when the 3D model is loaded, revealed, and not covered by a poster. */
+  /**
+   * `true` when the 3D model is loaded, revealed, not covered by a poster,
+   * and the element is in (or near) the viewport.
+   */
   get modelIsVisible(): boolean {
-    return this.isModelLoaded && this.isRevealed && !this.posterForcedVisible;
+    return (
+      this.isModelLoaded &&
+      this.isRevealed &&
+      !this.posterForcedVisible &&
+      this.inViewportStrict
+    );
+  }
+
+  /** Resolved promise, for code written against `<model-viewer>`'s LitElement `updateComplete`. */
+  get updateComplete(): Promise<boolean> {
+    return Promise.resolve(true);
   }
 
   private syncModelVisibility(): void {
@@ -1906,6 +2234,7 @@ export class ThreeLiveElement extends BaseElement {
     if (visible !== this.lastEmittedVisibility) {
       this.lastEmittedVisibility = visible;
       this.fireEvent('model-visibility', {visible});
+      this.scheduleInteractionPrompt();
     }
   }
 
@@ -2241,12 +2570,21 @@ export class ThreeLiveElement extends BaseElement {
     ) => ReturnType<ThreeView['getModelMaterials']>[number] | null;
   } {
     const materials = this.viewer ? this.viewer.getModelMaterials() : [];
-    return {
-      materials,
-      getMaterialByName(name: string) {
-        return materials.find((m) => m.name === name) ?? null;
+    for (const m of materials) {
+      Object.setPrototypeOf(m, Material.prototype);
+      if (m.pbrMetallicRoughness && typeof m.pbrMetallicRoughness === 'object') {
+        Object.setPrototypeOf(m.pbrMetallicRoughness, PBRMetallicRoughness.prototype);
+      }
+    }
+    return Object.setPrototypeOf(
+      {
+        materials,
+        getMaterialByName(name: string) {
+          return materials.find((m) => m.name === name) ?? null;
+        },
       },
-    };
+      Model.prototype,
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -2458,7 +2796,133 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   public getFieldOfView(): number {
-    return this.viewer ? this.viewer.getFieldOfView() : 30;
+    return this.viewer ? this.viewer.getFieldOfView() : this.clampedFieldOfView();
+  }
+
+  /** `min-field-of-view` in degrees (default 12, like `<model-viewer>`). */
+  public getMinimumFieldOfView(): number {
+    return this.parseFieldOfView(this.getAttr('min-field-of-view')) ?? DEFAULT_MIN_FOV_DEG;
+  }
+
+  /** `max-field-of-view` in degrees (default `auto`: the framed 30). */
+  public getMaximumFieldOfView(): number {
+    return this.parseFieldOfView(this.getAttr('max-field-of-view')) ?? DEFAULT_FOV_DEG;
+  }
+
+  /** `field-of-view` (default 30) clamped to the min / max field of view. */
+  private clampedFieldOfView(): number {
+    const fov = this.parseFieldOfView(this.getAttr('field-of-view')) ?? DEFAULT_FOV_DEG;
+    return Math.max(
+      this.getMinimumFieldOfView(),
+      Math.min(this.getMaximumFieldOfView(), fov),
+    );
+  }
+
+  /** Width / height aspect that frames the loaded model (`<model-viewer>` parity). */
+  public getIdealAspect(): number {
+    return this.viewer?.getIdealAspect?.() ?? 1;
+  }
+
+  /**
+   * Recomputes camera framing after the model changed and resolves once a
+   * frame has rendered (`<model-viewer>` parity).
+   */
+  public async updateFraming(): Promise<void> {
+    const v = this.viewer;
+    if (!v) return;
+    v.resize();
+    v.updateFraming?.();
+    v.render();
+    this.updateHotspots();
+  }
+
+  /** Zooms in by `keyPresses` steps (negative zooms out), like pressing `+`. */
+  public zoom(keyPresses: number): void {
+    this.viewer?.zoom?.(keyPresses);
+  }
+
+  /** `true` when the model includes a baked (flat, transparent) ground shadow. */
+  public hasBakedShadow(): boolean {
+    return this.viewer?.hasBakedShadow?.() ?? false;
+  }
+
+  private promptTimer: ReturnType<typeof setTimeout> | null = null;
+  private userInteracted = false;
+  private promptEl: HTMLDivElement | null = null;
+
+  /** Shows the interaction prompt again after `interaction-prompt-threshold` ms. */
+  public resetInteractionPrompt(): void {
+    this.userInteracted = false;
+    this.scheduleInteractionPrompt();
+  }
+
+  /** (Re)arms or cancels the interaction prompt timer. */
+  private scheduleInteractionPrompt(): void {
+    if (this.promptTimer) clearTimeout(this.promptTimer);
+    this.promptTimer = null;
+    const cl = this.promptEl?.classList;
+    if (!cl) return;
+    cl.remove('visible');
+    cl.toggle('wiggle', this.interactionPromptStyle === 'wiggle');
+    if (
+      this.interactionPrompt !== 'auto' ||
+      // `<model-viewer>` shows the prompt by default; `<three-live>` keeps its
+      // previous look (no prompt) unless `interaction-prompt="auto"` is set.
+      (!this.isModelViewerTag && this.getAttr('interaction-prompt') === null) ||
+      !this.cameraControls ||
+      this.userInteracted ||
+      !this.modelIsVisible
+    ) {
+      return;
+    }
+    this.promptTimer = setTimeout(() => {
+      this.promptTimer = null;
+      cl.add('visible');
+    }, Math.max(0, this.interactionPromptThreshold || 0));
+  }
+
+  private onUserInteractionBound: (() => void) | null = null;
+
+  private schemaEl: HTMLScriptElement | null = null;
+
+  /** Adds, updates, or removes the `generate-schema` JSON-LD script. */
+  private syncSchema(): void {
+    if (typeof document === 'undefined' || !document.head) return;
+    const src = this.getAttr('src');
+    if (!this.generateSchema || !src || !this.isConnectedEl) {
+      this.schemaEl?.remove();
+      this.schemaEl = null;
+      return;
+    }
+    const encoding = [
+      {
+        '@type': 'MediaObject',
+        contentUrl: src,
+        encodingFormat: /\.gltf$/i.test(src.split(/[?#]/)[0])
+          ? 'model/gltf+json'
+          : 'model/gltf-binary',
+      },
+    ];
+    const iosSrc = this.getAttr('ios-src');
+    if (iosSrc) {
+      encoding.push({
+        '@type': 'MediaObject',
+        contentUrl: iosSrc,
+        encodingFormat: 'model/vnd.usdz+zip',
+      });
+    }
+    const el = (this.schemaEl ??= document.createElement('script'));
+    el.type = 'application/ld+json';
+    // Escape `<` so serialized snapshots (outerHTML / SSR) cannot close the
+    // script element early.
+    el.textContent = JSON.stringify({
+      '@context': 'http://schema.org/',
+      '@type': '3DModel',
+      image: this.getAttr('poster') ?? undefined,
+      name: this.getAttr('alt') ?? undefined,
+      encoding,
+    }).replace(/</g, '\\u003c');
+    if (!el.parentNode) document.head.appendChild(el);
   }
 
   /** Returns the loaded model's bounding-box dimensions in meters (`<model-viewer>` parity). */
@@ -2644,14 +3108,19 @@ export class ThreeLiveElement extends BaseElement {
     }
     try {
       let resolvedModel: GLBData | ArrayBuffer | ArrayBufferView;
+      const fetchInit: RequestInit = {
+        signal: current.signal,
+        credentials: this.withCredentials ? 'include' : 'same-origin',
+      };
       if (typeof model === 'string') {
-        if (!this.checkCapability('remote_content', 'src', {url: model})) {
+        const url = mapResourceUrl(model);
+        if (!this.checkCapability('remote_content', 'src', {url})) {
           throw new Error(
-            `Capability 'remote_content' or 'network' denied for src "${sanitizeDiagnosticUrl(model)}".`,
+            `Capability 'remote_content' or 'network' denied for src "${sanitizeDiagnosticUrl(url)}".`,
           );
         }
         this.updateProgress(0);
-        const response = await fetch(model, {signal: current.signal});
+        const response = await fetch(url, fetchInit);
         if (!response.ok) {
           throw new Error(`Failed to load "${model}": HTTP ${response.status}`);
         }
@@ -2696,7 +3165,7 @@ export class ThreeLiveElement extends BaseElement {
         glbData = await resolveGltfJsonToGLBData(
           resolvedModel as ArrayBuffer | Uint8Array,
           baseUrl,
-          current.signal,
+          fetchInit,
           (url) => this.checkCapability('remote_content', 'src', {url}),
         );
       } else {
@@ -2802,8 +3271,10 @@ export class ThreeLiveElement extends BaseElement {
         this.pendingRestoreSnapshot = null;
         this.applyViewerSnapshot(snap);
       }
+      this.fireEvent('before-render');
       this.viewer.render?.();
       this.isModelLoaded = true;
+      this.scheduleInteractionPrompt();
       this.updateProgress(1);
       if (!this.posterForcedVisible) {
         this.hidePoster();
@@ -3053,7 +3524,15 @@ export class ThreeLiveElement extends BaseElement {
       `.${p}-ui-root{position:absolute;inset:0;pointer-events:none;z-index:4;overflow:hidden}` +
       `.${p}-ui-root>*{pointer-events:auto}` +
       `.${BRAND_SLUG}-toast{position:absolute;bottom:70px;left:50%;transform:translateX(-50%) translateY(10px);z-index:10;padding:10px 16px;background:rgba(15,23,42,.94);color:#f8fafc;border:1px solid rgba(56,189,248,.45);border-radius:14px;font:500 13px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 10px 25px rgba(0,0,0,.45);backdrop-filter:blur(12px);pointer-events:none;opacity:0;transition:opacity .25s,transform .25s;max-width:88%;text-align:center;white-space:normal;word-break:break-word}` +
-      'slot[hidden]{display:none!important}';
+      'slot[hidden]{display:none!important}' +
+      'slot[name=ar-button]{display:var(--ar-button-display,contents)}' +
+      `.${p}-prompt{position:absolute;inset:0;display:var(--interaction-prompt-display,flex);align-items:center;justify-content:center;pointer-events:none;opacity:0;transition:opacity .3s;z-index:2}` +
+      `.${p}-prompt.visible{opacity:1}` +
+      `.${p}-prompt.wiggle>*{animation:${p}-wiggle 5s ease-in-out infinite}` +
+      `@keyframes ${p}-wiggle{0%,40%,100%{transform:none}10%,30%{transform:translateX(-24px)}20%{transform:translateX(24px)}}` +
+      `.${p}-prompt svg{filter:drop-shadow(0 0 2px rgba(0,0,0,.6))}` +
+      `.${p}-pan-target{position:absolute;left:50%;top:50%;transform:translate3d(-50%,-50%,0);opacity:0;transition:opacity .3s;pointer-events:none;z-index:2}` +
+      `.${p}-pan-target>slot>div{width:6px;height:6px;border-radius:6px;border:1px solid #fff;box-shadow:0 0 2px 1px rgba(0,0,0,.8)}`;
     root.appendChild(style);
 
     const stage = document.createElement('div');
@@ -3096,6 +3575,44 @@ export class ThreeLiveElement extends BaseElement {
     const defaultSlot = document.createElement('slot');
     overlay.appendChild(defaultSlot);
     stage.appendChild(overlay);
+
+    // `<model-viewer>` interaction prompt (`slot="interaction-prompt"`) and
+    // pan reticle (`slot="pan-target"`), both with small default content.
+    const panTarget = document.createElement('div');
+    panTarget.className = shadowClass('pan-target');
+    const panSlot = document.createElement('slot');
+    panSlot.name = 'pan-target';
+    panSlot.appendChild(document.createElement('div'));
+    panTarget.appendChild(panSlot);
+    stage.appendChild(panTarget);
+
+    const prompt = document.createElement('div');
+    prompt.className = shadowClass('prompt');
+    prompt.setAttribute('part', 'interaction-prompt');
+    const anim = document.createElement('div');
+    const promptSlot = document.createElement('slot');
+    promptSlot.name = 'interaction-prompt';
+    promptSlot.setAttribute('aria-hidden', 'true');
+    if (typeof document.createElementNS === 'function') {
+      // Material "touch_app" hand icon (Apache-2.0).
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('width', '36');
+      svg.setAttribute('height', '36');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('fill', '#fff');
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute(
+        'd',
+        'M9 11.24V7.5a2.5 2.5 0 0 1 5 0v3.74c1.21-.81 2-2.18 2-3.74C16 5.01 13.99 3 11.5 3S7 5.01 7 7.5c0 1.56.79 2.93 2 3.74zm9.84 4.63-4.54-2.26c-.17-.07-.35-.11-.54-.11H13v-6c0-.83-.67-1.5-1.5-1.5S10 6.67 10 7.5v10.74l-3.43-.72c-.08-.01-.15-.03-.24-.03-.31 0-.59.13-.79.33l-.79.8 4.94 4.94c.27.27.65.44 1.06.44h6.79c.75 0 1.33-.55 1.44-1.28l.75-5.27c.01-.07.02-.14.02-.2 0-.62-.38-1.16-.91-1.38z',
+      );
+      svg.appendChild(path);
+      promptSlot.appendChild(svg);
+    }
+    anim.appendChild(promptSlot);
+    prompt.appendChild(anim);
+    stage.appendChild(prompt);
+    this.promptEl = prompt;
 
     const uiRoot = document.createElement('div');
     uiRoot.className = shadowClass('ui-root');
@@ -3162,6 +3679,15 @@ export class ThreeLiveElement extends BaseElement {
     if (!this.onKeyDownBound && typeof this.addEventListener === 'function') {
       this.onKeyDownBound = (e: KeyboardEvent) => this.handleKeyDown(e);
       this.addEventListener('keydown', this.onKeyDownBound);
+      // Any user input on the element dismisses the interaction prompt.
+      const dismiss = (this.onUserInteractionBound = () => {
+        if (!this.cameraControls) return;
+        this.userInteracted = true;
+        this.scheduleInteractionPrompt();
+      });
+      for (const t of ['pointerdown', 'wheel', 'keydown']) {
+        this.addEventListener(t, dismiss, {passive: true});
+      }
     }
     this.ensureFocusableHotspots();
   }
@@ -3176,7 +3702,20 @@ export class ThreeLiveElement extends BaseElement {
       this.setAttribute('role', this.cameraControls ? 'application' : 'img');
     }
     const label = this.getAttr('alt')?.trim() || '3D model';
-    this.setAttribute('aria-label', label);
+    const a11y = this.a11y;
+    // Like `<model-viewer>`: with camera-controls, append the a11y override or
+    // (on `<model-viewer>` tags) the default prompt.
+    const prompt = !this.cameraControls
+      ? null
+      : a11y && 'interaction-prompt' in a11y
+        ? `. ${a11y['interaction-prompt']}`
+        : this.isModelViewerTag
+          ? INTERACTION_PROMPT
+          : null;
+    this.setAttribute(
+      'aria-label',
+      prompt !== null ? label.replace(/\.$/, '') + prompt : label,
+    );
     if (this.posterEl) {
       this.posterEl.alt = label;
     }
@@ -3206,10 +3745,12 @@ export class ThreeLiveElement extends BaseElement {
       if (!this.srStatusEl || !this.viewer) return;
       const orbit = this.viewer.getCameraOrbit?.();
       if (!orbit) return;
-      this.srStatusEl.textContent = describeCameraOrientation(
-        orbit.theta,
-        orbit.phi,
-      );
+      const a11y = this.a11y;
+      const key = a11yOrientationKey(orbit.theta, orbit.phi);
+      this.srStatusEl.textContent =
+        a11y && key in a11y
+          ? a11y[key]
+          : describeCameraOrientation(orbit.theta, orbit.phi);
     };
     if (this.srAnnounceTimer) {
       clearTimeout(this.srAnnounceTimer);
@@ -3551,7 +4092,11 @@ export class ThreeLiveElement extends BaseElement {
         const entry = entries[entries.length - 1];
         if (!entry) return;
         const visible = Boolean(entry.isIntersecting);
-        if (visible === this.isInViewport) return;
+        this.inViewportStrict = visible;
+        if (visible === this.isInViewport) {
+          this.syncModelVisibility();
+          return;
+        }
         this.isInViewport = visible;
         if (visible) {
           if (this.deferredLazyLoad && this.isRevealed) {
@@ -3565,9 +4110,11 @@ export class ThreeLiveElement extends BaseElement {
           }
         }
         this.syncLifecyclePause();
+        this.syncModelVisibility();
         this.fireEvent('three-visibility-change', {visible});
       },
-      {rootMargin: '100px', threshold: 0},
+      // `<model-viewer>` uses the real viewport intersection (no margin).
+      {rootMargin: '0px', threshold: 0},
     );
     try {
       this.intersectionObserver.observe(this);
@@ -3640,7 +4187,7 @@ export class ThreeLiveElement extends BaseElement {
       autoplay: this.autoplay,
       animationName: this.animationName || undefined,
       variantName: this.getAttr('variant-name') || undefined,
-      fieldOfView: this.parseFieldOfView(this.getAttr('field-of-view')),
+      fieldOfView: this.clampedFieldOfView(),
       cameraFitFill:
         this.parseCameraFitFill(this.getAttr('camera-fit-fill')) ?? undefined,
       cameraTarget: this.parseCameraTarget(this.getAttr('camera-target')),
@@ -3648,6 +4195,9 @@ export class ThreeLiveElement extends BaseElement {
       maxCameraOrbit: this.parseOrbitLimit(this.getAttr('max-camera-orbit')),
       onMeshClick: (hit: HitDetail) => {
         this.fireEvent('meshclick', hit);
+      },
+      onRenderScale: (detail: RenderScaleDetail) => {
+        this.fireEvent('render-scale', detail);
       },
       onCameraChange: (cam: CameraDetail) => {
         this.updateHotspots();
@@ -3698,6 +4248,13 @@ export class ThreeLiveElement extends BaseElement {
     vExt.setDisablePan?.(this.disablePan);
     vExt.setDisableTap?.(this.disableTap);
     vExt.setOrbitSensitivity?.(this.orbitSensitivity);
+    this.viewer.setZoomSensitivity?.(this.zoomSensitivity);
+    this.viewer.setFieldOfViewLimits?.(
+      this.getMinimumFieldOfView(),
+      this.getMaximumFieldOfView(),
+    );
+    this.viewer.setPanSensitivity?.(this.panSensitivity);
+    this.viewer.setInputSensitivity?.(this.inputSensitivity);
     vExt.setInterpolationDecay?.(this.interpolationDecay);
     this.viewer.setTouchAction?.(this.touchAction);
     this.viewer.cutawayEnabled = this.cutawayEnabled;
@@ -3933,7 +4490,9 @@ export class ThreeLiveElement extends BaseElement {
         : 'none';
     } else if (this.arButton) {
       this.syncARButtonLabel(this.arButton);
-      this.arButton.style.display = showAR ? 'flex' : 'none';
+      this.arButton.style.display = showAR
+        ? 'var(--ar-button-display,flex)'
+        : 'none';
     }
   }
 

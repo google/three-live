@@ -78,7 +78,46 @@ const DEFAULT_DEFINES = {
   'SECURITY_3D_SANDBOX_TIMEOUT_MS': '3000',
   'SECURITY_3D_MAX_SCRIPT_BYTES': '1048576',
   'SECURITY_3D_MAX_CONCURRENT_TASKS': '32',
+  // `<model-viewer>`-matching CDN decoder defaults (gstatic Draco / Basis,
+  // jsDelivr Lottie). Builds that must never contact a third-party CDN run
+  // with THREE_LIVE_DEFAULT_DECODER_LOCATIONS=false to compile them out.
+  'THREE_LIVE_DEFAULT_DECODER_LOCATIONS':
+    process.env.THREE_LIVE_DEFAULT_DECODER_LOCATIONS === 'false' ? 'false' : 'true',
 };
+
+/**
+ * Writes a copy of `KTX2Loader.js` that imports `src/zstd-stub.ts` instead of
+ * the ~17 KB gzip `zstddec` WASM decoder, which is only used for raw
+ * (non-Basis) vkFormat textures, and returns its path (cached per build).
+ *
+ * `esbuild.buildSync` cannot run plugins, so the rewrite is a generated file.
+ * It lives in `node_modules/.cache/three-live/` (never under the published
+ * `dist/`), and the build fails if the zstddec import was not replaced.
+ */
+let ktx2LoaderNoZstdPath = null;
+function getKtx2LoaderNoZstd(threeExamplesDir) {
+  if (ktx2LoaderNoZstdPath) return ktx2LoaderNoZstdPath;
+  const loadersDir = path.join(threeExamplesDir, 'jsm/loaders');
+  const src = path.join(loadersDir, 'KTX2Loader.js');
+  if (!fs.existsSync(src)) return null;
+  const stub = path.join(THREE_LIVE_DIR, 'src/zstd-stub.ts');
+  const original = fs.readFileSync(src, 'utf8');
+  const zstdImport = /from\s*(['"])\.\.\/libs\/zstddec\.module\.js\1/;
+  if (!zstdImport.test(original)) {
+    throw new Error(
+        'KTX2Loader.js no longer imports ../libs/zstddec.module.js; update ' +
+        'getKtx2LoaderNoZstd() in scripts/build.js so zstd stays stubbed.');
+  }
+  const code = original.replace(zstdImport, `from ${JSON.stringify(stub)}`)
+      .replace(/from\s*(['"])(\.\.?\/[^'"]+)\1/g, (_, _q, rel) =>
+        `from ${JSON.stringify(path.join(loadersDir, rel))}`);
+  const outDir = path.join(ROOT_DIR, 'node_modules/.cache/three-live');
+  fs.mkdirSync(outDir, {recursive: true});
+  const key = require('crypto').createHash('sha1').update(stub).digest('hex').slice(0, 8);
+  ktx2LoaderNoZstdPath = path.join(outDir, `KTX2Loader.no-zstd.${key}.js`);
+  fs.writeFileSync(ktx2LoaderNoZstdPath, code);
+  return ktx2LoaderNoZstdPath;
+}
 
 function buildTarget(options) {
   const outDir = path.dirname(options.outfile);
@@ -86,8 +125,13 @@ function buildTarget(options) {
     fs.mkdirSync(outDir, { recursive: true });
   }
 
+  const keepsThreeExternal =
+    Array.isArray(options.external) && options.external.includes('three');
   options.define = {
     ...DEFAULT_DEFINES,
+    // Viewer bundles that keep `three` external import the default
+    // KTX2Loader lazily instead of bundling it.
+    'THREE_LIVE_LAZY_KTX2': keepsThreeExternal ? 'true' : 'false',
     ...(options.format !== 'esm'
       ? {'import.meta.url': '"https://three-live.local/"'}
       : {}),
@@ -141,6 +185,9 @@ function buildTarget(options) {
       'three/src': threeSrcDir,
       ...(fs.existsSync(threeExamplesDir)
         ? {'three/examples': threeExamplesDir}
+        : {}),
+      ...(getKtx2LoaderNoZstd(threeExamplesDir)
+        ? {'three/examples/jsm/loaders/KTX2Loader.js': getKtx2LoaderNoZstd(threeExamplesDir)}
         : {}),
       ...(options.alias || {}),
     };
@@ -1052,9 +1099,16 @@ function buildThreeLive() {
         '  \'disable-pan\'?: boolean | string;',
         '  \'disable-tap\'?: boolean | string;',
         '  \'orbit-sensitivity\'?: number | string;',
+        '  \'zoom-sensitivity\'?: number | string;',
+        '  \'pan-sensitivity\'?: number | string;',
         '  \'touch-action\'?: TouchActionMode;',
         '  \'interaction-prompt\'?: \'auto\' | \'none\';',
         '  \'interaction-prompt-style\'?: \'wiggle\' | \'basic\';',
+        '  \'interaction-prompt-threshold\'?: number | string;',
+        '  a11y?: string;',
+        '  \'with-credentials\'?: boolean | string;',
+        '  \'generate-schema\'?: boolean | string;',
+        '  \'animation-crossfade-duration\'?: number | string;',
         '  bounds?: \'legacy\' | \'tight\';',
         '  \'environment-image\'?: string;',
         '  \'skybox-image\'?: string;',
@@ -1082,6 +1136,20 @@ function buildThreeLive() {
         '  static dracoDecoderPath: string | null;',
         '  static ktx2Loader: unknown;',
         '  static meshoptDecoder: unknown;',
+        '  static dracoDecoderLocation: string;',
+        '  static ktx2TranscoderLocation: string;',
+        '  static meshoptDecoderLocation: string | null;',
+        '  static lottieLoaderLocation: string;',
+        '  static minimumRenderScale: number;',
+        '  static modelCacheSize: number;',
+        '  static mapURLs(callback: ((url: string) => string) | null): void;',
+        '  static readonly Model: abstract new () => object;',
+        '  static readonly Material: abstract new () => object;',
+        '  static readonly PBRMetallicRoughness: abstract new () => object;',
+        '  static readonly Sampler: abstract new () => object;',
+        '  static readonly Texture: abstract new () => object;',
+        '  static readonly TextureInfo: abstract new () => object;',
+        '  static readonly Image: abstract new () => object;',
         '  static defineModelViewer(tagName?: string): boolean;',
         '  src: string | null;',
         '  alt: string | null;',
@@ -1099,6 +1167,15 @@ function buildThreeLive() {
         '  disablePan: boolean;',
         '  disableTap: boolean;',
         '  orbitSensitivity: number;',
+        '  zoomSensitivity: number;',
+        '  panSensitivity: number;',
+        '  inputSensitivity: number;',
+        '  withCredentials: boolean;',
+        '  interactionPromptThreshold: number;',
+        '  animationCrossfadeDuration: number;',
+        '  generateSchema: boolean;',
+        '  a11y: Record<string, string> | string | null;',
+        '  readonly updateComplete: Promise<boolean>;',
         '  touchAction: TouchActionMode;',
         '  interactionPrompt: \'auto\' | \'none\';',
         '  interactionPromptStyle: \'wiggle\' | \'basic\';',
@@ -1136,6 +1213,13 @@ function buildThreeLive() {
         '  getCameraOrbit(): {theta: number; phi: number; radius: number};',
         '  getCameraTarget(): {x: number; y: number; z: number};',
         '  getFieldOfView(): number;',
+        '  getMinimumFieldOfView(): number;',
+        '  getMaximumFieldOfView(): number;',
+        '  getIdealAspect(): number;',
+        '  updateFraming(): Promise<void>;',
+        '  zoom(keyPresses: number): void;',
+        '  hasBakedShadow(): boolean;',
+        '  resetInteractionPrompt(): void;',
         '  getDimensions(): {x: number; y: number; z: number};',
         '  getBoundingBoxCenter(): {x: number; y: number; z: number};',
         '  updateHotspot(config: {name: string; position?: string; normal?: string}): void;',
@@ -1618,9 +1702,9 @@ function reportSizes() {
   console.log('Asset                                      Raw Size     Gzip Size     Budget');
   console.log('------------------------------------------------------------------------------');
   const files = [
-    {name: 'three-live-viewer.min.js', budgetKb: '241'},
-    {name: 'three-live-webgpu.min.js', budgetKb: '340'},
-    {name: 'three-live.min.js', budgetKb: '335'},
+    {name: 'three-live-viewer.min.js', budgetKb: '253'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '344'},
+    {name: 'three-live.min.js', budgetKb: '341'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -1647,7 +1731,7 @@ function reportSizes() {
     {name: 'three-live-explode.min.js', budgetKb: '12'},
     {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
-    {name: 'three-live-full.min.js', budgetKb: '457'},
+    {name: 'three-live-full.min.js', budgetKb: '462'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '290'},
     {name: 'three-live-xr.min.js', budgetKb: '32'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},

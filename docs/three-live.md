@@ -74,7 +74,14 @@ bundles and entry points.
 | `kits` | `string` | `three-live`+ | A-la-carte domain kits loaded inside the script sandbox before the scene runs: `mechanical`, `architecture`, `industrial`, `science`, `interior`, or `all` (comma- or space-separated). Bundles are resolved next to `sandboxEngineSrc` (override with `ThreeLiveElement.sandboxKitSrcs`). |
 | `min-camera-orbit` | `string` | `three-live-viewer`+ | Lower bounds for camera orbit `"theta phi radius"` (e.g. `"-45deg 0deg 1m"` or `"auto 0deg auto"`). |
 | `max-camera-orbit` | `string` | `three-live-viewer`+ | Upper bounds for camera orbit (e.g. `"auto 90deg auto"` prevents orbiting beneath the ground plane). |
-| `field-of-view` | `string` | `three-live-viewer`+ | Vertical field of view angle (e.g. `"45deg"`, clamps between `10deg` and `90deg`). |
+| `field-of-view` | `string` | `three-live-viewer`+ | Vertical field of view angle (default `"30deg"`), clamped to `min-field-of-view` / `max-field-of-view` like `<model-viewer>`. |
+| `min-field-of-view` / `max-field-of-view` | `string` | `three-live-viewer`+ | Field-of-view limits (default `"12deg"` / `"auto"` = the framed `30deg`); set `max-field-of-view` for wider views. Read back with `getMinimumFieldOfView()` / `getMaximumFieldOfView()`. |
+| `zoom-sensitivity` / `pan-sensitivity` | `number` | `three-live-viewer`+ | Wheel/pinch zoom and pan speed multipliers (default `1`; `inputSensitivity` scales all input from JS). |
+| `interaction-prompt-threshold` | `number` | `three-live-viewer`+ | Idle milliseconds before the interaction prompt appears with `camera-controls` (default `3000`; `resetInteractionPrompt()` re-arms it; style with `--interaction-prompt-display` or `slot="interaction-prompt"`). |
+| `a11y` | `string` (JSON) | `three-live-viewer`+ | Screen-reader strings keyed `front`, `back`, `left`, `right`, `upper-*`, `lower-*`, `interaction-prompt`. |
+| `with-credentials` | `boolean` | `three-live-viewer`+ | Sends cookies / HTTP auth with model requests, including the `.gltf`'s buffer and image URIs (like `<model-viewer>`): only enable it for trusted models, since their sub-resource URLs receive your credentials. |
+| `generate-schema` | `boolean` | `three-live-viewer`+ | Adds Schema.org `3DModel` JSON-LD for `src` (and `ios-src`) to `<head>`. |
+| `animation-crossfade-duration` | `number` | `three-live-viewer`+ | Crossfade in milliseconds when `animation-name` changes (default `300`). |
 | `camera-fit-fill` | `number \| string` | `three-live-viewer`+ | Target viewport-fill fraction (`0.1`–`0.98`, percentage like `"72%"`, or `"auto"`) for perspective 8-corner AABB auto-framing whenever `camera-orbit` omits an explicit radius (respects FOV, aspect ratio, orbit angles, `camera-target`, and `boundsIgnore`). |
 | `selected-mesh` | `string` | `three-live-viewer`+ | Name of the sub-mesh to highlight. |
 | `camera-controls` | `boolean` | `three-live-viewer`+ | Enables interactive orbit/pan/zoom camera controls (disabled by default unless `camera-controls` is present, matching `<model-viewer>`). |

@@ -28,6 +28,11 @@ public struct XRCameraOptions: Sendable, Equatable {
   public var minCameraOrbit: String?
   public var maxCameraOrbit: String?
   public var fieldOfView: String?
+  /// `min-field-of-view` / `max-field-of-view` (`nil` keeps the current limits; 10…90° by default).
+  public var minFieldOfView: String?
+  public var maxFieldOfView: String?
+  /// `zoom-sensitivity` multiplier for pinch and `zoom(steps:)` (`nil` keeps the current value, 1).
+  public var zoomSensitivity: Double?
   public var cameraControls: Bool
   public var autoRotate: Bool
   public var autoRotateDelay: TimeInterval
@@ -39,7 +44,8 @@ public struct XRCameraOptions: Sendable, Equatable {
     cameraOrbit: String? = nil, cameraTarget: String? = nil, minCameraOrbit: String? = nil,
     maxCameraOrbit: String? = nil, fieldOfView: String? = nil, cameraControls: Bool = true,
     autoRotate: Bool = false, autoRotateDelay: TimeInterval = 3, rotationPerSecond: String? = nil,
-    distanceMode: String? = nil
+    distanceMode: String? = nil, minFieldOfView: String? = nil, maxFieldOfView: String? = nil,
+    zoomSensitivity: Double? = nil
   ) {
     self.cameraOrbit = cameraOrbit
     self.cameraTarget = cameraTarget
@@ -51,6 +57,9 @@ public struct XRCameraOptions: Sendable, Equatable {
     self.autoRotateDelay = autoRotateDelay
     self.rotationPerSecond = rotationPerSecond
     self.distanceMode = distanceMode
+    self.minFieldOfView = minFieldOfView
+    self.maxFieldOfView = maxFieldOfView
+    self.zoomSensitivity = zoomSensitivity
   }
 }
 
@@ -74,8 +83,15 @@ public struct XRCameraChange: Sendable, Equatable {
 public struct XROrbitCameraState: Sendable {
   public private(set) var boundsCenter = SIMD3<Double>(0, 0, 0)
   public private(set) var boundsRadius: Double = 1
-  /// Vertical field of view in degrees (10…90).
+  /// Vertical field of view in degrees, clamped to `minimumFieldOfViewDeg…maximumFieldOfViewDeg`.
   public private(set) var fieldOfViewDeg: Double = 45
+  /// `min-field-of-view` in degrees (10 when unset).
+  public private(set) var minimumFieldOfViewDeg: Double = 10
+  /// `max-field-of-view` in degrees (90 when unset).
+  public private(set) var maximumFieldOfViewDeg: Double = 90
+  private var requestedFieldOfViewDeg: Double = 45
+  /// `zoom-sensitivity` (default 1).
+  public private(set) var zoomSensitivity: Double = 1
   /// Distance framing mode: `"auto"` / `"relative"` (`2.5 × boundsRadius`) or `"absolute"` (`3.0m`).
   public private(set) var distanceMode: String = "auto"
   public var interactive = true
@@ -120,7 +136,13 @@ public struct XROrbitCameraState: Sendable {
     }
     autoRotateDelay = max(0, o.autoRotateDelay)
     autoRotateSpeed = Self.parseRotationPerSecond(o.rotationPerSecond)
-    if let f = Self.parseFieldOfView(o.fieldOfView) { fieldOfViewDeg = min(90, max(10, f)) }
+    if let f = Self.parseFieldOfView(o.fieldOfView) { requestedFieldOfViewDeg = f }
+    if let z = o.zoomSensitivity, z.isFinite, z >= 0 { zoomSensitivity = z }
+    // Limits persist across partial option updates; only set values change them.
+    if let v = Self.parseFieldOfView(o.minFieldOfView) { minimumFieldOfViewDeg = min(179, max(1, v)) }
+    if let v = Self.parseFieldOfView(o.maxFieldOfView) { maximumFieldOfViewDeg = min(179, max(1, v)) }
+    maximumFieldOfViewDeg = max(minimumFieldOfViewDeg, maximumFieldOfViewDeg)
+    fieldOfViewDeg = min(maximumFieldOfViewDeg, max(minimumFieldOfViewDeg, requestedFieldOfViewDeg))
     if let mode = o.distanceMode?.trimmingCharacters(in: .whitespaces).lowercased(),
       mode == "absolute" || mode == "relative" || mode == "auto"
     {
@@ -200,7 +222,15 @@ public struct XROrbitCameraState: Sendable {
   public mutating func pinch(scale: Double, now: TimeInterval) {
     guard interactive, scale.isFinite, scale > 0 else { return }
     lastInteraction = now
-    targetDistance = clampDistance(targetDistance / scale)
+    targetDistance = clampDistance(targetDistance / pow(scale, zoomSensitivity))
+  }
+
+  /// `<model-viewer>` `zoom(keyPresses)`: each step moves 10% closer (negative zooms out).
+  public mutating func zoom(steps: Double, now: TimeInterval) {
+    guard interactive, steps.isFinite, steps != 0 else { return }
+    lastInteraction = now
+    targetDistance = clampDistance(
+      targetDistance * pow(steps > 0 ? 0.9 : 1.1, abs(steps) * zoomSensitivity))
   }
 
   /// Marks an interaction (pauses auto-rotate for its delay).
