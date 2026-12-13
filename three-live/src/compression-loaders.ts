@@ -488,6 +488,38 @@ export class CompressionLoaderManager {
     this.activeMeshopt = true;
   }
 
+  /**
+   * Resolves a configured or default `KTX2Loader` instance for standalone KTX2
+   * texture loading (`el.createTexture(uri, 'image/ktx2')`).
+   */
+  public async resolveKtx2Loader(
+    renderer: THREE.WebGLRenderer,
+    host: unknown,
+    manualLoader?: unknown,
+    // tslint:disable-next-line:no-any
+  ): Promise<any> {
+    if (manualLoader) return manualLoader;
+    const reg = getSharedRegistry();
+    if (
+      !this.defaultKtx2 &&
+      !reg.ktx2Loader &&
+      !getDecoder('ktx2') &&
+      typeof reg.ktx2DefaultLoader === 'function' &&
+      resolveKtx2TranscoderLocation()
+    ) {
+      this.defaultKtx2 = await reg.ktx2DefaultLoader();
+    }
+    // tslint:disable-next-line:no-any
+    let captured: any = null;
+    this.wireKtx2(
+      true,
+      {setKTX2Loader: (inst: unknown) => (captured = inst)} as unknown as GLTFLoader,
+      renderer,
+      host,
+    );
+    return captured;
+  }
+
   public dispose(): void {
     this.ownedDracoLoader?.dispose();
     this.ownedDracoLoader = null;

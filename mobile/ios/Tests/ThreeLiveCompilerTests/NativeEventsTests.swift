@@ -966,4 +966,186 @@ final class NativeEventsTests: XCTestCase {
     XCTAssertTrue(session.detachAnimation("Wave", options: XRDetachAnimationOptions(fadeDuration: 0)))
     XCTAssertTrue(session.appendedAnimations.isEmpty)
   }
+
+  // MARK: PR 4a — Scene-graph textures, samplers & variant authoring
+
+  func testSceneGraphSamplersTexturesAndVariantAuthoring() throws {
+    // Sampler validation and KHR_texture_transform state.
+    var sampler = XRSamplerState()
+    XCTAssertEqual(sampler.minFilter, 9987)
+    XCTAssertEqual(sampler.magFilter, 9729)
+    XCTAssertEqual(sampler.wrapS, 10497)
+    XCTAssertEqual(sampler.wrapT, 10497)
+    XCTAssertFalse(sampler.hasTextureTransform)
+
+    XCTAssertTrue(sampler.setMinFilter(9728))
+    XCTAssertFalse(sampler.setMinFilter(12345))
+    XCTAssertEqual(sampler.minFilter, 9728)
+    XCTAssertTrue(sampler.setMagFilter(9728))
+    XCTAssertFalse(sampler.setMagFilter(9987))
+    XCTAssertTrue(sampler.setWrapS(33071))
+    XCTAssertTrue(sampler.setWrapT(33648))
+    XCTAssertFalse(sampler.setWrapS(999))
+    sampler.setRotation(0.25)
+    sampler.setScale(u: 2.0, v: 3.0)
+    sampler.setOffset(u: 0.1, v: 0.2)
+    XCTAssertTrue(sampler.hasTextureTransform)
+    sampler.setRotation(nil)
+    sampler.resetScale()
+    sampler.resetOffset()
+    XCTAssertFalse(sampler.hasTextureTransform)
+
+    // glTF parsing + runtime texture/sampler mutation + variant authoring lifecycle.
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "extensions": [
+        "KHR_materials_variants": [
+          "variants": [["name": "Purple"], ["name": "Gold"]]
+        ]
+      ],
+      "images": [
+        ["name": "albedo", "uri": "albedo.png", "mimeType": "image/png"],
+        ["name": "embedded", "bufferView": 0, "mimeType": "image/png"],
+      ],
+      "samplers": [
+        ["name": "s0", "minFilter": 9729, "magFilter": 9728, "wrapS": 33071, "wrapT": 33648]
+      ],
+      "textures": [
+        ["name": "tex0", "source": 0, "sampler": 0],
+        ["name": "tex1", "source": 1],
+      ],
+      "materials": [
+        [
+          "name": "MatA",
+          "pbrMetallicRoughness": [
+            "baseColorFactor": [1.0, 0.0, 0.0, 1.0],
+            "baseColorTexture": [
+              "index": 0,
+              "extensions": [
+                "KHR_texture_transform": [
+                  "rotation": 0.1,
+                  "offset": [0.2, 0.3],
+                  "scale": [0.4, 0.5],
+                ]
+              ],
+            ],
+          ],
+          "normalTexture": ["index": 1],
+        ],
+        [
+          "name": "MatB",
+          "pbrMetallicRoughness": ["baseColorFactor": [0.0, 0.0, 1.0, 1.0]],
+        ],
+      ],
+      "meshes": [
+        [
+          "primitives": [
+            [
+              "material": 0,
+              "extensions": [
+                "KHR_materials_variants": [
+                  "mappings": [
+                    ["material": 0, "variants": [0]],
+                    ["material": 1, "variants": [1]],
+                  ]
+                ]
+              ],
+            ]
+          ]
+        ]
+      ],
+      "nodes": [["name": "Box", "mesh": 0]],
+    ]
+
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    let slots0 = try XCTUnwrap(session.materialTextureSlots(for: 0))
+    let baseTex = try XCTUnwrap(slots0.texture(for: .baseColor))
+    XCTAssertEqual(baseTex.source.type, "external")
+    XCTAssertEqual(baseTex.source.uri, "albedo.png")
+    XCTAssertEqual(baseTex.sampler.minFilter, 9729)
+    XCTAssertEqual(baseTex.sampler.magFilter, 9728)
+    XCTAssertEqual(baseTex.sampler.wrapS, 33071)
+    XCTAssertEqual(baseTex.sampler.wrapT, 33648)
+    XCTAssertEqual(baseTex.sampler.rotation, 0.1, accuracy: 1e-6)
+    XCTAssertEqual(baseTex.sampler.offsetU, 0.2, accuracy: 1e-6)
+    XCTAssertEqual(baseTex.sampler.scaleV, 0.5, accuracy: 1e-6)
+    let normTex = try XCTUnwrap(slots0.texture(for: .normal))
+    XCTAssertEqual(normTex.source.type, "embedded")
+    XCTAssertEqual(normTex.source.bufferView, 0)
+
+    session.updateMaterialSampler(materialIndex: 0, slot: .baseColor) { s in
+      s.setRotation(0.5)
+    }
+    XCTAssertEqual(
+      session.materialTextureSlots(for: 0)?.texture(for: .baseColor)?.sampler.rotation ?? 0,
+      0.5,
+      accuracy: 1e-6
+    )
+    session.setMaterialTexture(nil, materialIndex: 0, slot: .normal)
+    XCTAssertNil(session.materialTextureSlots(for: 0)?.texture(for: .normal))
+
+    // Variant authoring lifecycle.
+    XCTAssertEqual(session.availableVariants, ["Purple", "Gold"])
+    XCTAssertTrue(session.hasVariant("Purple"))
+    XCTAssertTrue(session.materialHasVariant(materialIndex: 0, variantName: "Purple"))
+    XCTAssertTrue(session.materialIsActive(0))
+    XCTAssertFalse(session.materialIsActive(1))
+
+    // Collision returns nil.
+    XCTAssertNil(
+      session.createMaterialInstanceForVariant(
+        originalMaterialIndex: 0,
+        newMaterialName: "Dup",
+        variantName: "Purple"
+      ))
+
+    // Create variant + clone material + activate.
+    let clonedIdx = try XCTUnwrap(
+      session.createMaterialInstanceForVariant(
+        originalMaterialIndex: 0,
+        newMaterialName: "Emerald",
+        variantName: "Green",
+        activateVariant: true
+      ))
+    XCTAssertEqual(clonedIdx, 2)
+    XCTAssertEqual(session.materialName(clonedIdx), "Emerald")
+    XCTAssertEqual(session.activeVariantName, "Green")
+    XCTAssertTrue(session.materialIsActive(clonedIdx))
+    XCTAssertFalse(session.materialIsActive(0))
+    XCTAssertTrue(session.materialHasVariant(materialIndex: clonedIdx, variantName: "Green"))
+
+    // createVariant + duplicate no-op + setMaterialToVariant.
+    session.createVariant("Custom")
+    session.createVariant("Custom")
+    XCTAssertEqual(session.availableVariants, ["Purple", "Gold", "Green", "Custom"])
+    session.setMaterialToVariant(materialIndex: 1, targetVariantName: "Custom")
+    XCTAssertTrue(session.materialHasVariant(materialIndex: 1, variantName: "Custom"))
+
+    final class VariantRecorder: XRLiveRuntimeSessionDelegate {
+      var events: [String?] = []
+      func variantChanged(_ variantName: String?) { events.append(variantName) }
+    }
+    let variantRecorder = VariantRecorder()
+    session.delegate = variantRecorder
+
+    // Rename active variant & delete variant.
+    session.updateVariantName(from: "Green", to: "EmeraldVar")
+    XCTAssertEqual(session.activeVariantName, "EmeraldVar")
+    XCTAssertTrue(session.hasVariant("EmeraldVar"))
+    XCTAssertFalse(session.hasVariant("Green"))
+    XCTAssertEqual(variantRecorder.events, ["EmeraldVar"])
+
+    session.deleteVariant("Gold")
+    XCTAssertFalse(session.hasVariant("Gold"))
+    XCTAssertFalse(session.materialHasVariant(materialIndex: 1, variantName: "Gold"))
+    XCTAssertEqual(session.availableVariants, ["Purple", "EmeraldVar", "Custom"])
+
+    // Deleting the active variant notifies delegate with nil.
+    session.deleteVariant("EmeraldVar")
+    XCTAssertNil(session.activeVariantName)
+    XCTAssertEqual(variantRecorder.events, ["EmeraldVar", nil])
+
+    XCTAssertTrue(session.selectVariant("Custom"))
+    XCTAssertEqual(session.meshPrimitiveMaterial(meshIndex: 0, primitiveIndex: 0), 1)
+  }
 }

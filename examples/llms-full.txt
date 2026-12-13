@@ -1979,9 +1979,25 @@ JavaScript configurators, hotspot managers, and AR launchers:
     `repetitions`, `pingpong`, `stop`, `clampWhenFinished`) alongside the primary
     animation and fire `append-animation`, `detach-animation`, `loop`, and `finished`
     events (automatically cleared on `src` change or `dispose()`).
--   **Live Material Editing & `KHR_materials_variants`
-    (`viewer.model.materials`, `viewer.availableVariants`,
-    `viewer.variantName`):**
+-   **Live Scene Graph, Textures, Samplers & `KHR_materials_variants`
+    (`viewer.model`, `viewer.availableVariants`, `viewer.variantName`,
+    `viewer.originalGltfJson`):** All 7 `<model-viewer>` scene-graph classes
+    (`Model`, `Material`, `PBRMetallicRoughness`, `TextureInfo`, `Texture`,
+    `Sampler`, `Image`) are exposed as statics on `ThreeLiveElement` /
+    `ModelViewerElement` for `instanceof` checks. Create runtime textures with
+    `await viewer.createTexture(uri, type?)` (PNG/JPEG/WebP/KTX2),
+    `viewer.createVideoTexture(uri)`, `viewer.createCanvasTexture()`, and
+    `await viewer.createLottieTexture(uri, quality?)` (loads `LottieLoader`
+    from `ModelViewerElement.lottieLoaderLocation`, respecting `remote_content`
+    & `mapURLs()`), assign them to `pbrMetallicRoughness.baseColorTexture` /
+    `metallicRoughnessTexture` or `normalTexture` / `occlusionTexture` /
+    `emissiveTexture`, edit `Sampler` filters/wraps/`rotation`/`scale`/`offset`
+    (round-tripped via `KHR_texture_transform` in `exportScene()`), generate
+    thumbnails via `image.createThumbnail(w, h)`, and author variants via
+    `model.createVariant()`, `model.setMaterialToVariant()`,
+    `model.updateVariantName()`, `model.deleteVariant()`, and
+    `model.createMaterialInstanceForVariant()` (round-tripped via
+    `KHR_materials_variants` in `exportScene()`).
 
     ```js
     // Switch a glTF KHR_materials_variants colorway (or USDZ VariantSet)

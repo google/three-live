@@ -474,9 +474,18 @@ public final class XRLiveRuntimeSession {
   public private(set) var cameraBookmarks: [CameraBookmark] = []
 
   struct VariantMapping {
-    let material: Int
-    let variants: [Int]
+    var material: Int
+    var variants: [Int]
   }
+
+  private struct VariantEntry {
+    let id: Int
+    var name: String
+  }
+
+  private var variantEntries: [VariantEntry] = []
+  private var nextVariantId = 0
+  private var materialSlots: [XRMaterialTextureSlots] = []
 
   private var nodes: [NodeState] = []
   private var nodeInstanceCounts: [Int] = []
@@ -812,12 +821,16 @@ public final class XRLiveRuntimeSession {
     {
       // Keep variant indices aligned with mappings: unnamed variants get a `Variant_<i>` placeholder.
       for (i, rv) in rawVars.enumerated() {
+        let name: String
         if let vo = XRJSON.object(rv), let vName = XRJSON.string(vo["name"]), !vName.isEmpty {
-          availableVariants.append(vName)
+          name = vName
         } else {
-          availableVariants.append("Variant_\(i)")
+          name = "Variant_\(i)"
         }
+        variantEntries.append(VariantEntry(id: i, name: name))
       }
+      nextVariantId = rawVars.count
+      availableVariants = variantEntries.map { $0.name }
     }
 
     if let rawScenes = XRJSON.array(root["scenes"]), !rawScenes.isEmpty {
@@ -901,6 +914,13 @@ public final class XRLiveRuntimeSession {
         }
       }
       materials.append(mat)
+    }
+    materialSlots = XRMaterialTextureSlots.parseFromGLTF(
+      root,
+      maxMaterials: Self.maxSceneElements
+    )
+    while materialSlots.count < materials.count {
+      materialSlots.append(XRMaterialTextureSlots())
     }
 
     for raw in (XRJSON.array(root["meshes"]) ?? []).prefix(Self.maxSceneElements) {
@@ -1476,12 +1496,12 @@ public final class XRLiveRuntimeSession {
   @discardableResult
   public func selectVariant(_ name: String?) -> Bool {
     let isReset = name == nil || name == ""
-    let variantIdx: Int
+    let variantId: Int
     if isReset {
-      variantIdx = -1
+      variantId = -1
       activeVariantName = nil
-    } else if let name = name, let idx = availableVariants.firstIndex(of: name) {
-      variantIdx = idx
+    } else if let name = name, let entry = variantEntries.first(where: { $0.name == name }) {
+      variantId = entry.id
       activeVariantName = name
     } else {
       return false
@@ -1493,7 +1513,7 @@ public final class XRLiveRuntimeSession {
         var target = defMats[pi]
         if !isReset {
           for mp in primMaps[pi] {
-            if mp.variants.contains(variantIdx) {
+            if mp.variants.contains(variantId) {
               target = mp.material
               break
             }
@@ -1504,6 +1524,186 @@ public final class XRLiveRuntimeSession {
     }
     delegate?.variantChanged(activeVariantName)
     return true
+  }
+
+  /// Adds a new `KHR_materials_variants` variant name (no-op if empty or already present).
+  public func createVariant(_ name: String) {
+    guard !name.isEmpty, !variantEntries.contains(where: { $0.name == name }) else { return }
+    variantEntries.append(VariantEntry(id: nextVariantId, name: name))
+    nextVariantId += 1
+    availableVariants = variantEntries.map { $0.name }
+  }
+
+  /// Returns true if a variant with `name` exists on this model.
+  public func hasVariant(_ name: String) -> Bool {
+    variantEntries.contains { $0.name == name }
+  }
+
+  /// Renames an existing variant (updates `activeVariantName` if active).
+  public func updateVariantName(from currentName: String, to newName: String) {
+    guard !newName.isEmpty, currentName != newName, !hasVariant(newName),
+      let idx = variantEntries.firstIndex(where: { $0.name == currentName })
+    else { return }
+    variantEntries[idx].name = newName
+    availableVariants = variantEntries.map { $0.name }
+    if activeVariantName == currentName {
+      activeVariantName = newName
+      delegate?.variantChanged(newName)
+    }
+  }
+
+  /// Removes a variant from the model and all primitive mappings.
+  public func deleteVariant(_ name: String) {
+    guard let idx = variantEntries.firstIndex(where: { $0.name == name }) else { return }
+    let removedId = variantEntries[idx].id
+    variantEntries.remove(at: idx)
+    availableVariants = variantEntries.map { $0.name }
+    for mi in 0..<meshVariantMappings.count {
+      for pi in 0..<meshVariantMappings[mi].count {
+        meshVariantMappings[mi][pi] = meshVariantMappings[mi][pi].compactMap { mp in
+          let kept = mp.variants.filter { $0 != removedId }
+          return kept.isEmpty ? nil : VariantMapping(material: mp.material, variants: kept)
+        }
+      }
+    }
+    if activeVariantName == name {
+      activeVariantName = nil
+      delegate?.variantChanged(nil)
+    }
+  }
+
+  /// Maps primitives referencing `materialIndex` to `targetVariantName` (skips primitives already mapped).
+  public func setMaterialToVariant(materialIndex: Int, targetVariantName: String) {
+    guard materialIndex >= 0, materialIndex < materials.count,
+      let entry = variantEntries.first(where: { $0.name == targetVariantName })
+    else { return }
+    for mi in 0..<meshDefaultMaterials.count {
+      for pi in 0..<meshDefaultMaterials[mi].count {
+        let usesMaterial =
+          meshDefaultMaterials[mi][pi] == materialIndex
+          || meshVariantMappings[mi][pi].contains { $0.material == materialIndex }
+        let alreadyMapped = meshVariantMappings[mi][pi].contains { $0.variants.contains(entry.id) }
+        guard usesMaterial, !alreadyMapped else { continue }
+        if let existingIdx = meshVariantMappings[mi][pi].firstIndex(where: { $0.material == materialIndex }) {
+          meshVariantMappings[mi][pi][existingIdx].variants.append(entry.id)
+        } else {
+          meshVariantMappings[mi][pi].append(VariantMapping(material: materialIndex, variants: [entry.id]))
+        }
+      }
+    }
+  }
+
+  /// Clones `originalMaterialIndex` into a new material for `variantName`, returning the new material
+  /// index or `nil` if the material index is invalid or every matching primitive already maps `variantName`.
+  @discardableResult
+  public func createMaterialInstanceForVariant(
+    originalMaterialIndex: Int,
+    newMaterialName: String,
+    variantName: String,
+    activateVariant: Bool = true
+  ) -> Int? {
+    guard originalMaterialIndex >= 0, originalMaterialIndex < materials.count, !variantName.isEmpty
+    else { return nil }
+    var createdIndex: Int?
+    for mi in 0..<meshDefaultMaterials.count {
+      for pi in 0..<meshDefaultMaterials[mi].count {
+        let usesOriginal =
+          meshDefaultMaterials[mi][pi] == originalMaterialIndex
+          || meshVariantMappings[mi][pi].contains { $0.material == originalMaterialIndex }
+        guard usesOriginal else { continue }
+        if let existing = variantEntries.first(where: { $0.name == variantName }),
+          meshVariantMappings[mi][pi].contains(where: { $0.variants.contains(existing.id) })
+        {
+          continue
+        }
+        if !hasVariant(variantName) {
+          createVariant(variantName)
+        }
+        guard let entry = variantEntries.first(where: { $0.name == variantName }) else { continue }
+        let newIdx: Int
+        if let existingIdx = createdIndex {
+          newIdx = existingIdx
+        } else {
+          var cloned = materials[originalMaterialIndex]
+          cloned.name = newMaterialName
+          materials.append(cloned)
+          let clonedSlots =
+            originalMaterialIndex < materialSlots.count
+            ? materialSlots[originalMaterialIndex]
+            : XRMaterialTextureSlots()
+          materialSlots.append(clonedSlots)
+          newIdx = materials.count - 1
+          createdIndex = newIdx
+        }
+        meshVariantMappings[mi][pi].append(VariantMapping(material: newIdx, variants: [entry.id]))
+      }
+    }
+    if activateVariant, createdIndex != nil {
+      selectVariant(variantName)
+    }
+    return createdIndex
+  }
+
+  /// Returns true if `materialIndex` participates in `variantName`.
+  public func materialHasVariant(materialIndex: Int, variantName: String) -> Bool {
+    guard materialIndex >= 0, materialIndex < materials.count,
+      let entry = variantEntries.first(where: { $0.name == variantName })
+    else { return false }
+    for primMaps in meshVariantMappings {
+      for maps in primMaps {
+        if maps.contains(where: { $0.material == materialIndex && $0.variants.contains(entry.id) }) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  /// Returns true if `materialIndex` is currently active on at least one mesh primitive.
+  public func materialIsActive(_ materialIndex: Int) -> Bool {
+    guard materialIndex >= 0, materialIndex < materials.count else { return false }
+    return meshMaterials.contains { $0.contains(materialIndex) }
+  }
+
+  /// Returns the name of `materialIndex`, or `nil` if out of range.
+  public func materialName(_ materialIndex: Int) -> String? {
+    guard materialIndex >= 0, materialIndex < materials.count else { return nil }
+    return materials[materialIndex].name
+  }
+
+  /// Updates the name of `materialIndex`.
+  public func setMaterialName(_ materialIndex: Int, name: String) {
+    guard materialIndex >= 0, materialIndex < materials.count else { return }
+    materials[materialIndex].name = name
+  }
+
+  /// Returns the texture slot bindings for `materialIndex`, or `nil` if out of range.
+  public func materialTextureSlots(for materialIndex: Int) -> XRMaterialTextureSlots? {
+    guard materialIndex >= 0, materialIndex < materialSlots.count else { return nil }
+    return materialSlots[materialIndex]
+  }
+
+  /// Assigns or clears a texture slot on `materialIndex`.
+  public func setMaterialTexture(
+    _ texture: XRTextureState?,
+    materialIndex: Int,
+    slot: XRTextureSlot
+  ) {
+    guard materialIndex >= 0, materialIndex < materialSlots.count else { return }
+    materialSlots[materialIndex].setTexture(texture, for: slot)
+  }
+
+  /// Mutates the sampler of a bound texture slot on `materialIndex`.
+  public func updateMaterialSampler(
+    materialIndex: Int,
+    slot: XRTextureSlot,
+    _ update: (inout XRSamplerState) -> Void
+  ) {
+    guard materialIndex >= 0, materialIndex < materialSlots.count,
+      var tex = materialSlots[materialIndex].texture(for: slot)
+    else { return }
+    update(&tex.sampler)
+    materialSlots[materialIndex].setTexture(tex, for: slot)
   }
 
   /// The glTF mesh name (`meshes[nodes[index].mesh].name`) of node `index`, if any. Event

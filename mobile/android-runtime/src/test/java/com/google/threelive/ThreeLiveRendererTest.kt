@@ -981,6 +981,180 @@ class ThreeLiveRendererTest {
     assertNull(MaterialPicker.materialFromHit(nodeIndex = 99, sceneIndex = idx))
   }
 
+  @Test
+  fun sceneGraphSamplersTexturesAndVariantAuthoring() {
+    var sampler = SamplerState()
+    assertEquals(9987, sampler.minFilter)
+    assertEquals(9729, sampler.magFilter)
+    assertEquals(10497, sampler.wrapS)
+    assertEquals(10497, sampler.wrapT)
+    assertFalse(sampler.hasTextureTransform)
+
+    sampler = sampler.withMinFilter(9728).withMinFilter(12345)
+    assertEquals(9728, sampler.minFilter)
+    sampler = sampler.withMagFilter(9728).withMagFilter(9987)
+    assertEquals(9728, sampler.magFilter)
+    sampler = sampler.withWrapS(33071).withWrapT(33648).withWrapS(999)
+    assertEquals(33071, sampler.wrapS)
+    assertEquals(33648, sampler.wrapT)
+    sampler = sampler.withRotation(0.25).withScale(2.0, 3.0).withOffset(0.1, 0.2)
+    assertTrue(sampler.hasTextureTransform)
+    sampler = sampler.withRotation(null).withScale(null, null).withOffset(null, null)
+    assertFalse(sampler.hasTextureTransform)
+
+    val gltfJson =
+      """{
+        "asset": {"version": "2.0"},
+        "extensions": {
+          "KHR_materials_variants": {
+            "variants": [{"name": "Purple"}, {"name": "Gold"}]
+          }
+        },
+        "images": [
+          {"name": "albedo", "uri": "albedo.png", "mimeType": "image/png"},
+          {"name": "embedded", "bufferView": 0, "mimeType": "image/png"}
+        ],
+        "samplers": [
+          {"name": "s0", "minFilter": 9729, "magFilter": 9728, "wrapS": 33071, "wrapT": 33648}
+        ],
+        "textures": [
+          {"name": "tex0", "source": 0, "sampler": 0},
+          {"name": "tex1", "source": 1}
+        ],
+        "materials": [
+          {
+            "name": "MatA",
+            "pbrMetallicRoughness": {
+              "baseColorFactor": [1.0, 0.0, 0.0, 1.0],
+              "baseColorTexture": {
+                "index": 0,
+                "extensions": {
+                  "KHR_texture_transform": {
+                    "rotation": 0.1,
+                    "offset": [0.2, 0.3],
+                    "scale": [0.4, 0.5]
+                  }
+                }
+              }
+            },
+            "normalTexture": {"index": 1}
+          },
+          {
+            "name": "MatB",
+            "pbrMetallicRoughness": {"baseColorFactor": [0.0, 0.0, 1.0, 1.0]}
+          }
+        ],
+        "meshes": [
+          {
+            "primitives": [
+              {
+                "material": 0,
+                "extensions": {
+                  "KHR_materials_variants": {
+                    "mappings": [
+                      {"material": 0, "variants": [0]},
+                      {"material": 1, "variants": [1]}
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "nodes": [{"name": "Box", "mesh": 0}]
+      }"""
+
+    val session = XRLiveRuntimeSession.fromGlb(glbOf(gltfJson))
+    val baseTex = session.materialTextureSlots(0)?.texture(TextureSlot.BASE_COLOR)
+    assertNotNull(baseTex)
+    assertEquals("external", baseTex!!.source.type)
+    assertEquals("albedo.png", baseTex.source.uri)
+    assertEquals(9729, baseTex.sampler.minFilter)
+    assertEquals(9728, baseTex.sampler.magFilter)
+    assertEquals(33071, baseTex.sampler.wrapS)
+    assertEquals(33648, baseTex.sampler.wrapT)
+    assertEquals(0.1, baseTex.sampler.rotation, 1e-6)
+    assertEquals(0.2, baseTex.sampler.offsetU, 1e-6)
+    assertEquals(0.5, baseTex.sampler.scaleV, 1e-6)
+    val normTex = session.materialTextureSlots(0)?.texture(TextureSlot.NORMAL)
+    assertNotNull(normTex)
+    assertEquals("embedded", normTex!!.source.type)
+    assertEquals(0, normTex.source.bufferView)
+
+    session.updateMaterialSampler(0, TextureSlot.BASE_COLOR) { it.withRotation(0.5) }
+    assertEquals(
+      0.5,
+      session.materialTextureSlots(0)!!.texture(TextureSlot.BASE_COLOR)!!.sampler.rotation,
+      1e-6,
+    )
+    session.setMaterialTexture(0, TextureSlot.NORMAL, null)
+    assertNull(session.materialTextureSlots(0)!!.texture(TextureSlot.NORMAL))
+
+    // Variant authoring lifecycle.
+    assertEquals(listOf("Purple", "Gold"), session.availableVariants)
+    assertTrue(session.hasVariant("Purple"))
+    assertTrue(session.materialHasVariant(0, "Purple"))
+    assertTrue(session.materialIsActive(0))
+    assertFalse(session.materialIsActive(1))
+
+    // Collision returns null.
+    assertNull(session.createMaterialInstanceForVariant(0, "Dup", "Purple"))
+
+    // Create variant + clone material + activate.
+    val clonedIdx = session.createMaterialInstanceForVariant(0, "Emerald", "Green", true)
+    assertEquals(2, clonedIdx)
+    assertEquals("Emerald", session.materialName(2))
+    assertEquals("Green", session.activeVariantName)
+    assertTrue(session.materialIsActive(2))
+    assertFalse(session.materialIsActive(0))
+    assertTrue(session.materialHasVariant(2, "Green"))
+
+    // Cloned variant material exposes PBR getters.
+    val clonedColor = session.materialColor(2)!!
+    assertEquals(1.0f, clonedColor[0], 1e-5f)
+    assertEquals(0.0f, clonedColor[1], 1e-5f)
+    assertEquals(1.0f, session.materialMetallic(2), 1e-5f)
+    assertEquals(1.0f, session.materialRoughness(2), 1e-5f)
+    assertFalse(session.materialAlphaBlend(2))
+    assertEquals(0.5f, session.materialAlphaCutoff(2), 1e-5f)
+    assertEquals(3, session.materialEmissive(2)!!.size)
+
+    val variantEvents = ArrayList<String?>()
+    session.listener =
+      object : XRLiveRuntimeSession.Listener {
+        override fun onVariantChanged(variantName: String?) {
+          variantEvents.add(variantName)
+        }
+      }
+
+    // createVariant + duplicate no-op + setMaterialToVariant.
+    session.createVariant("Custom")
+    session.createVariant("Custom")
+    assertEquals(listOf("Purple", "Gold", "Green", "Custom"), session.availableVariants)
+    session.setMaterialToVariant(1, "Custom")
+    assertTrue(session.materialHasVariant(1, "Custom"))
+
+    // Rename active variant & delete variant.
+    session.updateVariantName("Green", "EmeraldVar")
+    assertEquals("EmeraldVar", session.activeVariantName)
+    assertTrue(session.hasVariant("EmeraldVar"))
+    assertFalse(session.hasVariant("Green"))
+    assertEquals("EmeraldVar", variantEvents.last())
+
+    session.deleteVariant("Gold")
+    assertFalse(session.hasVariant("Gold"))
+    assertFalse(session.materialHasVariant(1, "Gold"))
+    assertEquals(listOf("Purple", "EmeraldVar", "Custom"), session.availableVariants)
+
+    // Deleting the active variant notifies listener with null.
+    session.deleteVariant("EmeraldVar")
+    assertNull(session.activeVariantName)
+    assertNull(variantEvents.last())
+
+    assertTrue(session.selectVariant("Custom"))
+    assertEquals(1, session.meshPrimitiveMaterial(0, 0))
+  }
+
   private class FakeRenderer : ThreeLiveSceneRenderer {
     override var listener: ThreeLiveRendererListener? = null
     val visible = HashMap<Int, Boolean>()

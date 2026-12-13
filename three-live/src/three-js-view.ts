@@ -65,6 +65,7 @@ import {
   Quaternion as _T_Quaternion,
   Raycaster as _T_Raycaster,
   ReinhardToneMapping as _T_ReinhardToneMapping,
+  RepeatWrapping as _T_RepeatWrapping,
   SRGBColorSpace as _T_SRGBColorSpace,
   Scene as _T_Scene,
   ShaderMaterial as _T_ShaderMaterial,
@@ -75,6 +76,7 @@ import {
   VSMShadowMap as _T_VSMShadowMap,
   Vector2 as _T_Vector2,
   Vector3 as _T_Vector3,
+  VideoTexture as _T_VideoTexture,
   WebGLRenderTarget as _T_WebGLRenderTarget,
   WebGLRenderer as _T_WebGLRenderer,
 } from 'three';
@@ -121,6 +123,7 @@ const THREE = {
   Euler: _T_Euler,
   Raycaster: _T_Raycaster,
   ReinhardToneMapping: _T_ReinhardToneMapping,
+  RepeatWrapping: _T_RepeatWrapping,
   SRGBColorSpace: _T_SRGBColorSpace,
   Scene: _T_Scene,
   ShaderMaterial: _T_ShaderMaterial,
@@ -131,11 +134,17 @@ const THREE = {
   VSMShadowMap: _T_VSMShadowMap,
   Vector2: _T_Vector2,
   Vector3: _T_Vector3,
+  VideoTexture: _T_VideoTexture,
   WebGLRenderTarget: _T_WebGLRenderTarget,
   WebGLRenderer: _T_WebGLRenderer,
 };
 import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {type GLTF, GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {
+  Material as SceneGraphMaterial,
+  Model as SceneGraphModel,
+  Texture as SceneGraphTexture,
+} from './scene-graph';
 import {GroundedSkybox} from 'three/examples/jsm/objects/GroundedSkybox.js';
 import {parseSurfaceString} from './hotspots';
 import {parseGLBDataWithLoader} from './gltf-structured';
@@ -651,8 +660,12 @@ export class ThreeJsView implements WebSceneRenderer {
   private mixerLoopCb: ((ev: any) => void) | null = null;
   private threeClips: THREE.AnimationClip[] = [];
   private activeAction: THREE.AnimationAction | null = null;
-  // tslint:disable-next-line:no-any
-  private matCache = new Map<THREE.Material, any>();
+  private sceneModel: SceneGraphModel | null = null;
+  private sceneModelMeshArr: THREE.Mesh[] | null = null;
+  private activeVideoCount = 0;
+  private createdVideos = new Set<HTMLVideoElement>();
+  private createdTextures = new Set<THREE.Texture>();
+  private manualKtx2Loader: unknown = null;
   private playingAnimation = false;
   private animationName: string | null = null;
   private autoplay = false;
@@ -789,12 +802,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private _clearColor: [number, number, number, number] = [0, 0, 0, 0];
   private selectedMeshNames = new Set<string>();
   private variantName: string | null = null;
-  private availableVariants: string[] = [];
-  private gltfMaterials: THREE.Material[] = [];
-  private gltfVariantsExt: {
-    selectVariant?: (scene: THREE.Object3D, name: string | null) => Promise<void>;
-    variants?: string[];
-  } | null = null;
+  // tslint:disable-next-line:no-any
+  private gltfParser: any = null;
   private clippingPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
   private clippingActive = false;
   private readonly compressionLoaders = new CompressionLoaderManager();
@@ -1664,35 +1673,9 @@ export class ThreeJsView implements WebSceneRenderer {
             }
           }
 
-          // Variants (KHR_materials_variants if present in glTF JSON)
-          const rawVariants =
-            this.gltf?.extensions?.KHR_materials_variants?.variants;
-          this.availableVariants = Array.isArray(rawVariants)
-            ? rawVariants.map((v: {name?: string}, i: number) => v?.name || `Variant ${i}`)
-            : [];
-          this.gltfVariantsExt =
-            (gltfResult.userData as {gltfExtensions?: Record<string, unknown>})
-              ?.gltfExtensions?.KHR_materials_variants as typeof this.gltfVariantsExt ??
-            null;
-          const parser = (
-            gltfResult as unknown as {
-              parser?: {
-                getDependencies?: (type: string) => Promise<THREE.Material[]>;
-              };
-            }
-          ).parser;
-          this.gltfMaterials = [];
-          const materialsReady = parser?.getDependencies
-            ? parser
-                .getDependencies('material')
-                .then((mats) => {
-                  if (Array.isArray(mats)) this.gltfMaterials = mats;
-                })
-                .catch(() => {})
-            : Promise.resolve();
-          if (this.variantName) {
-            this.selectVariant(this.variantName);
-          }
+          // Variants & scene-graph materials (keep unused variant materials lazy).
+          // tslint:disable-next-line:no-any
+          this.gltfParser = (gltfResult as any).parser ?? null;
 
           // Toggle studio lights if scene defines active KHR_lights_punctual lights
           const rawKhrLights = this.gltf?.extensions?.KHR_lights_punctual?.lights;
@@ -1742,11 +1725,15 @@ export class ThreeJsView implements WebSceneRenderer {
           }
           this.applyDefaultEnvBalance(this.envDielec, this.dlEnvScale);
 
-          materialsReady.then(() => {
+          if (!this.destroyed) {
+            this.rebuildSceneModel();
+            if (this.variantName) {
+              this.selectVariant(this.variantName);
+            }
             this.render();
             this.requestRender();
-            resolve();
-          });
+          }
+          resolve();
         },
         (err) => {
           reject(err instanceof Error ? err : new Error(String(err)));
@@ -1851,8 +1838,31 @@ export class ThreeJsView implements WebSceneRenderer {
     this.threeClips = [];
     this.animations = [];
     this.applyDefaultEnvBalance(null, null, true);
-    this.gltfMaterials = [];
-    this.matCache.clear();
+    this.gltfParser = null;
+    this.sceneModel?.dispose();
+    this.sceneModel = null;
+    this.sceneModelMeshArr = null;
+    this.activeVideoCount = 0;
+    for (const v of this.createdVideos) {
+      try {
+        v.pause();
+        v.removeAttribute('src');
+        v.load?.();
+      } catch {
+        // Ignore mock video elements.
+      }
+    }
+    this.createdVideos.clear();
+    for (const t of this.createdTextures) {
+      try {
+        // tslint:disable-next-line:no-any
+        (t as any).animation?.destroy?.();
+        t.dispose?.();
+      } catch {
+        // Ignore mock texture cleanup errors.
+      }
+    }
+    this.createdTextures.clear();
     this.meshObjects = [];
     this.nodeObjects = [];
     this.meshes = [];
@@ -2939,6 +2949,7 @@ export class ThreeJsView implements WebSceneRenderer {
       return true;
     }
     if (this.mixer && this.playingAnimation) return true;
+    if (this.activeVideoCount > 0) return true;
     if (this.adaptiveExposure.enabled && !this.adaptiveExposure.settled) {
       return true;
     }
@@ -4599,7 +4610,7 @@ export class ThreeJsView implements WebSceneRenderer {
   public materialFromPoint(
     clientX: number,
     clientY: number,
-  ): ReturnType<ThreeJsView['getModelMaterials']>[number] | null {
+  ): SceneGraphMaterial | null {
     const raw = this.raycastRaw(clientX, clientY);
     if (!raw?.hit.face) return null;
     const {hit, mesh} = raw;
@@ -4607,8 +4618,7 @@ export class ThreeJsView implements WebSceneRenderer {
       ? mesh.material[hit.face.materialIndex ?? 0] ?? mesh.material[0]
       : mesh.material;
     if (!mat) return null;
-    this.getModelMaterials();
-    return this.matCache.get(mat) ?? null;
+    return this.getModel().findMaterialForThreeMaterial(mat);
   }
 
   private resolveSceneNode(target: string | number): THREE.Object3D | null {
@@ -5145,8 +5155,201 @@ export class ThreeJsView implements WebSceneRenderer {
   /** Wires an optional `KTX2Loader` directly into `GLTFLoader`. */
   // tslint:disable-next-line:no-any
   public setKTX2Loader(ktx2Loader: any): void {
+    this.manualKtx2Loader = ktx2Loader ?? null;
     this.loader.setKTX2Loader(ktx2Loader);
     this.compressionLoaders.markManualKtx2(Boolean(ktx2Loader));
+  }
+
+  /** Renders a `THREE.Texture` (including GPU-compressed KTX2) onto a 2D canvas. */
+  public rasterizeTextureToCanvas(
+    tex: THREE.Texture,
+    width: number,
+    height: number,
+  ): HTMLCanvasElement | null {
+    if (typeof document === 'undefined' || !this.renderer) return null;
+    const w = Math.max(1, Math.round(width));
+    const h = Math.max(1, Math.round(height));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext?.('2d');
+    if (!ctx) return null;
+    const rt = new THREE.WebGLRenderTarget(w, h);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        tMap: {value: tex},
+        uSrgb: {value: tex.colorSpace === THREE.SRGBColorSpace ? 1 : 0},
+      },
+      vertexShader:
+        'varying vec2 vUv;void main(){vUv=position.xy*.5+.5;gl_Position=vec4(position.xy,0.,1.);}',
+      fragmentShader:
+        'uniform sampler2D tMap;uniform float uSrgb;varying vec2 vUv;void main(){vec4 c=texture2D(tMap,vUv);if(uSrgb>.5)c.rgb=mix(pow(max(c.rgb,0.),vec3(1./2.4))*1.055-.055,c.rgb*12.92,step(c.rgb,vec3(.0031308)));gl_FragColor=c;}',
+      depthTest: false,
+      depthWrite: false,
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3),
+    );
+    const scene = new THREE.Scene();
+    scene.add(new THREE.Mesh(geo, mat));
+    const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const prevRt = this.renderer.getRenderTarget();
+    try {
+      this.renderer.setRenderTarget(rt);
+      this.renderer.render(scene, cam);
+      const buf = new Uint8Array(w * h * 4);
+      this.renderer.readRenderTargetPixels(rt, 0, 0, w, h, buf);
+      const imgData = ctx.createImageData(w, h);
+      if (tex.flipY) {
+        const row = w * 4;
+        for (let y = 0; y < h; y++) {
+          imgData.data.set(buf.subarray((h - 1 - y) * row, (h - y) * row), y * row);
+        }
+      } else {
+        imgData.data.set(buf);
+      }
+      ctx.putImageData(imgData, 0, 0);
+      return canvas;
+    } finally {
+      this.renderer.setRenderTarget(prevRt);
+      rt.dispose();
+      mat.dispose();
+      geo.dispose();
+    }
+  }
+
+  private wrapSceneTexture(
+    tex: THREE.Texture,
+    name: string,
+    uri?: string,
+  ): SceneGraphTexture {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    this.createdTextures.add(tex);
+    return new SceneGraphTexture(
+      () => {
+        if (!this.destroyed) {
+          this.render();
+          this.requestRender();
+        }
+      },
+      tex,
+      {
+        name,
+        imageMeta: {
+          uri,
+          rasterizeTexture: (t, w, h) => this.rasterizeTextureToCanvas(t, w, h),
+        },
+      },
+    );
+  }
+
+  /** Loads an image or KTX2 texture into a scene-graph `Texture` facade. */
+  public async createTextureFromUri(
+    uri: string,
+    mappedUri: string,
+    type: string | undefined,
+    withCredentials: boolean,
+    host: unknown,
+  ): Promise<SceneGraphTexture> {
+    const isKtx2 =
+      type === 'image/ktx2' || /\.ktx2(\?|#|$)/i.test(mappedUri);
+    let tex: THREE.Texture;
+    if (isKtx2) {
+      tex = await this.loadKTX2Texture(mappedUri, withCredentials, host);
+      tex.userData.mimeType = 'image/png';
+    } else {
+      const loader = new THREE.TextureLoader();
+      loader.setWithCredentials(withCredentials);
+      loader.setCrossOrigin(withCredentials ? 'use-credentials' : 'anonymous');
+      tex = await new Promise<THREE.Texture>((resolve, reject) =>
+        loader.load(mappedUri, resolve, undefined, reject),
+      );
+      tex.userData.mimeType = type || 'image/png';
+    }
+    tex.name = uri;
+    tex.flipY = false;
+    return this.wrapSceneTexture(tex, uri, uri);
+  }
+
+  /** Creates a looping muted `THREE.VideoTexture` wrapped in a scene-graph `Texture`. */
+  public createVideoTextureFromUri(
+    uri: string,
+    mappedUri: string,
+    withCredentials: boolean,
+  ): SceneGraphTexture {
+    const video = document.createElement('video');
+    video.crossOrigin = withCredentials ? 'use-credentials' : 'anonymous';
+    video.src = mappedUri;
+    video.muted = true;
+    video.playsInline = true;
+    video.loop = true;
+    try {
+      const p = video.play?.();
+      if (p && typeof (p as Promise<unknown>).catch === 'function') {
+        (p as Promise<unknown>).catch(() => {});
+      }
+    } catch {
+      // Ignore autoplay rejections in headless/restricted contexts.
+    }
+    this.createdVideos.add(video);
+    const tex = new THREE.VideoTexture(video);
+    tex.name = uri;
+    return this.wrapSceneTexture(tex, uri, uri);
+  }
+
+  /** Creates an HTML `<canvas>` texture wrapped in a scene-graph `Texture`. */
+  public createCanvasTexture(): SceneGraphTexture {
+    const canvas = document.createElement('canvas');
+    const tex = new THREE.CanvasTexture(canvas);
+    return this.wrapSceneTexture(tex, '');
+  }
+
+  /** Dynamically imports `LottieLoader` from `loaderUrl` and loads a Lottie texture. */
+  public async createLottieTextureFromUri(
+    uri: string,
+    mappedUri: string,
+    loaderUrl: string,
+    quality: number,
+    withCredentials: boolean,
+  ): Promise<SceneGraphTexture> {
+    // tslint:disable-next-line:no-any
+    const mod: any = await import(/* @vite-ignore */ loaderUrl);
+    const LottieCtor = mod?.LottieLoader ?? mod?.default;
+    if (typeof LottieCtor !== 'function') {
+      throw new Error(`LottieLoader not found at "${loaderUrl}".`);
+    }
+    const loader = new LottieCtor();
+    loader.setWithCredentials?.(withCredentials);
+    loader.setQuality?.(quality);
+    const tex = await new Promise<THREE.Texture>((resolve, reject) =>
+      loader.load(mappedUri, resolve, undefined, reject),
+    );
+    tex.name = uri;
+    return this.wrapSceneTexture(tex, uri, uri);
+  }
+
+  /** Loads a standalone `.ktx2` texture via the configured or default `KTX2Loader`. */
+  public async loadKTX2Texture(
+    uri: string,
+    withCredentials: boolean,
+    host: unknown,
+  ): Promise<THREE.Texture> {
+    const ktx2 = await this.compressionLoaders.resolveKtx2Loader(
+      this.renderer,
+      host,
+      this.manualKtx2Loader,
+    );
+    if (!ktx2 || typeof ktx2.load !== 'function') {
+      throw new Error('KTX2Loader is not available.');
+    }
+    ktx2.setWithCredentials?.(withCredentials);
+    return new Promise<THREE.Texture>((resolve, reject) =>
+      ktx2.load(uri, resolve, undefined, reject),
+    );
   }
 
   /** Diagnostic helper reporting whether lazy compression loaders were instantiated. */
@@ -5270,154 +5473,63 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.mixer) this.mixer.timeScale = clamped;
   }
 
+  private rebuildSceneModel(): SceneGraphModel {
+    this.sceneModel?.dispose();
+    this.activeVideoCount = 0;
+    this.sceneModel = new SceneGraphModel({
+      gltf: this.gltf,
+      meshes: this.meshObjects,
+      parser: this.gltfParser,
+      onUpdate: () => {
+        if (this.destroyed) return;
+        this.applyDefaultEnvBalance(this.envDielec, this.dlEnvScale);
+        this.render();
+        this.requestRender();
+      },
+      onVideoActiveChange: (delta) => {
+        this.activeVideoCount = Math.max(0, this.activeVideoCount + delta);
+        if (this.activeVideoCount > 0) this.requestRender();
+      },
+      onVariantStateChange: (name) => {
+        this.variantName = name;
+        (this.opts as {onVariantChange?: (n: string | null) => void}).onVariantChange?.(name);
+      },
+      rasterizeTexture: (t, w, h) => this.rasterizeTextureToCanvas(t, w, h),
+    });
+    this.sceneModelMeshArr = this.meshObjects;
+    return this.sceneModel;
+  }
+
+  public getModel(): SceneGraphModel {
+    if (!this.sceneModel || this.sceneModelMeshArr !== this.meshObjects) {
+      return this.rebuildSceneModel();
+    }
+    return this.sceneModel;
+  }
+
   public getAvailableVariants(): string[] {
-    return [...this.availableVariants];
+    return this.getModel().getAvailableVariants();
   }
 
   public getVariantName(): string | null {
     return this.variantName;
   }
 
-  public selectVariant(name: string | null): void {
-    this.variantName = name;
-    if (this.gltfVariantsExt?.selectVariant && this.modelRoot.children[0]) {
-      this.gltfVariantsExt
-        .selectVariant(this.modelRoot.children[0], name)
-        .then(() => {
-          if (this.destroyed) return;
-          this.applyDefaultEnvBalance(this.envDielec, this.dlEnvScale);
-          this.render();
-        })
-        .catch(() => {});
-    }
+  public whenVariantReady(): Promise<void> {
+    return this.sceneModel ? this.sceneModel.whenVariantReady() : Promise.resolve();
   }
 
-  public getModelMaterials(): Array<{
-    name: string;
-    index: number;
-    baseColorFactor?: number[];
-    metallicFactor?: number;
-    roughnessFactor?: number;
-    pbrMetallicRoughness: {
-      baseColorFactor: [number, number, number, number];
-      metallicFactor: number;
-      roughnessFactor: number;
-      setBaseColorFactor: (rgba: number[]) => void;
-      setMetallicFactor: (val: number) => void;
-      setRoughnessFactor: (val: number) => void;
-    };
-  }> {
-    const out: Array<{
-      name: string;
-      index: number;
-      baseColorFactor?: number[];
-      metallicFactor?: number;
-      roughnessFactor?: number;
-      pbrMetallicRoughness: {
-        baseColorFactor: [number, number, number, number];
-        metallicFactor: number;
-        roughnessFactor: number;
-        setBaseColorFactor: (rgba: number[]) => void;
-        setMetallicFactor: (val: number) => void;
-        setRoughnessFactor: (val: number) => void;
-      };
-    }> = [];
-    const seen = new Set<THREE.Material>();
-    const allMats: THREE.Material[] = [];
-    for (const m of this.meshObjects) {
-      const mats = Array.isArray(m.material) ? m.material : [m.material];
-      for (const mat of mats) {
-        if (!mat || seen.has(mat)) continue;
-        seen.add(mat);
-        allMats.push(mat);
-      }
+  public selectVariant(name: string | null): boolean {
+    const model = this.getModel();
+    if (name !== null && !model.hasVariant(name)) {
+      return false;
     }
-    if (this.gltfMaterials.length > allMats.length) {
-      for (const mat of this.gltfMaterials) {
-        if (allMats.length >= this.gltfMaterials.length) break;
-        if (!mat || seen.has(mat)) continue;
-        seen.add(mat);
-        allMats.push(mat);
-      }
-    }
-    let idx = 0;
-    for (const mat of allMats) {
-      const cached = this.matCache.get(mat);
-      if (cached) {
-        cached.index = idx++;
-        out.push(cached);
-        continue;
-      }
-      const std = mat as THREE.MeshStandardMaterial;
-      const dirty = () => {
-        std.needsUpdate = true;
-        this.render();
-      };
-      const pbr = {
-        get baseColorFactor(): [number, number, number, number] {
-          return std.color
-            ? [std.color.r, std.color.g, std.color.b, std.opacity ?? 1]
-            : [1, 1, 1, 1];
-        },
-        get metallicFactor(): number {
-          return std.metalness ?? 0;
-        },
-        get roughnessFactor(): number {
-          return std.roughness ?? 1;
-        },
-        setBaseColorFactor: (rgba: number[]) => {
-          if (!Array.isArray(rgba) || rgba.length < 3) return;
-          if (std.color) std.color.setRGB(rgba[0], rgba[1], rgba[2]);
-          if (rgba.length >= 4) {
-            std.opacity = rgba[3];
-            std.transparent = rgba[3] < 0.999;
-          }
-          dirty();
-        },
-        setMetallicFactor: (val: number) => {
-          std.metalness = Math.max(0, Math.min(1, Number(val) || 0));
-          dirty();
-        },
-        setRoughnessFactor: (val: number) => {
-          std.roughness = Math.max(0, Math.min(1, Number(val) || 0));
-          dirty();
-        },
-      };
-      const wrapper = {
-        name: mat.name || `material_${idx}`,
-        index: idx++,
-        get baseColorFactor() {
-          return std.color ? pbr.baseColorFactor : undefined;
-        },
-        get metallicFactor() {
-          return std.metalness;
-        },
-        get roughnessFactor() {
-          return std.roughness;
-        },
-        pbrMetallicRoughness: pbr,
-        getAlphaMode: (): 'OPAQUE' | 'MASK' | 'BLEND' =>
-          std.transparent ? 'BLEND' : std.alphaTest > 0 ? 'MASK' : 'OPAQUE',
-        setAlphaMode: (mode: 'OPAQUE' | 'MASK' | 'BLEND') => {
-          std.transparent = mode === 'BLEND';
-          std.alphaTest = mode === 'MASK' ? (std.alphaTest > 0 ? std.alphaTest : 0.5) : 0;
-          dirty();
-        },
-        getAlphaCutoff: (): number => std.alphaTest ?? 0,
-        setAlphaCutoff: (cutoff: number) => {
-          std.alphaTest = Math.max(0, Number(cutoff) || 0);
-          dirty();
-        },
-        getDoubleSided: (): boolean => std.side === THREE.DoubleSide,
-        setDoubleSided: (doubleSided: boolean) => {
-          std.side = doubleSided ? THREE.DoubleSide : THREE.FrontSide;
-          dirty();
-        },
-      } as (typeof out)[number];
-      this.matCache.set(mat, wrapper);
-      out.push(wrapper);
-    }
-    return out;
+    this.variantName = name;
+    return model.switchVariant(name);
+  }
+
+  public getModelMaterials(): SceneGraphMaterial[] {
+    return this.getModel().materials;
   }
 
   // tslint:disable-next-line:no-any
@@ -6191,7 +6303,11 @@ export class ThreeJsView implements WebSceneRenderer {
         visit(m.material);
       }
     }
-    for (const mat of this.gltfMaterials) visit(mat);
+    if (this.sceneModel) {
+      for (const m of this.sceneModel.materials) {
+        if (m.isLoaded) for (const tm of m._m) visit(tm);
+      }
+    }
   }
 
   public get shadowMaps(): ShadowMapsMode {

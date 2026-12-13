@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (273 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (281 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 273 | 0 | 0 |
-| iOS / visionOS | 202 | 0 | 71 |
-| Android | 202 | 0 | 71 |
+| Web | 281 | 0 | 0 |
+| iOS / visionOS | 206 | 0 | 75 |
+| Android | 206 | 0 | 75 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -110,6 +110,12 @@ None — all tracked features have full cross-platform parity.
 | `bundle:three-live-xr-sensors.min.js.ios` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
 | `bundle:three-live-xr.min.js.android` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
 | `bundle:three-live-xr.min.js.ios` | Web JS/TS distribution bundle packaging; native platforms link equivalent runtime modules directly. |
+| `method:createCanvasTexture.android` | DOM-only HTMLCanvasElement 2D canvas texture API; native apps draw into Android Canvas / Bitmap textures directly. |
+| `method:createCanvasTexture.ios` | DOM-only HTMLCanvasElement 2D canvas texture API; native apps draw into CGContext / Metal textures directly. |
+| `method:createLottieTexture.android` | DOM-only dynamic import of Three.js LottieLoader backed by HTMLCanvasElement; native apps use native Lottie renderers. |
+| `method:createLottieTexture.ios` | DOM-only dynamic import of Three.js LottieLoader backed by HTMLCanvasElement; native apps use native Lottie renderers. |
+| `method:createVideoTexture.android` | DOM-only HTMLVideoElement texture API; native apps bind SurfaceTexture / MediaPlayer streams to Filament materials directly. |
+| `method:createVideoTexture.ios` | DOM-only HTMLVideoElement texture API; native apps use RealityKit VideoMaterial / AVPlayer textures directly. |
 | `method:dismissPoster.android` | DOM poster overlay reveal helper; native apps manage placeholder views directly. |
 | `method:dismissPoster.ios` | DOM poster overlay reveal helper; native apps manage placeholder views directly. |
 | `method:exportScene.android` | Web DOM <model-viewer> Blob export API; native runtimes compile/export via Rust FFI. |
@@ -120,6 +126,8 @@ None — all tracked features have full cross-platform parity.
 | `method:getDimensions.ios` | Web DOM helper returning model bounding-box dimensions in meters for <model-viewer> parity. |
 | `method:hasBakedShadow.android` | Reports baked shadow meshes for the web contact-shadow pipeline; native renderers draw glTF shadow planes as authored and have no contact shadow to toggle. |
 | `method:hasBakedShadow.ios` | Reports baked shadow meshes for the web contact-shadow pipeline; native renderers draw glTF shadow planes as authored and have no contact shadow to toggle. |
+| `method:Image.createThumbnail.android` | DOM-only canvas-to-Blob Object URL thumbnail generator; native apps render Android Bitmap snapshots directly. |
+| `method:Image.createThumbnail.ios` | DOM-only canvas-to-Blob Object URL thumbnail generator; native apps render UIImage / CGImage snapshots directly. |
 | `method:interact.android` | Drives synthetic DOM touch PointerEvents and slotted finger overlays; native apps call XROrbitCameraState / OrbitCameraState drag, pinch and pan directly. |
 | `method:interact.ios` | Drives synthetic DOM touch PointerEvents and slotted finger overlays; native apps call XROrbitCameraState / OrbitCameraState drag, pinch and pan directly. |
 | `method:loadScriptFromSrc.android` | Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler. |

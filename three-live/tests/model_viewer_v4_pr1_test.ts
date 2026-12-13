@@ -254,10 +254,9 @@ async function run(): Promise<void> {
       ThreeLiveElement.minimumRenderScale = 0.5;
       ThreeLiveElement.modelCacheSize = 12;
       assert(ThreeLiveElement.modelCacheSize === 12, 'modelCacheSize round-trips');
-      for (const k of ['Model', 'Material', 'PBRMetallicRoughness']) {
+      for (const k of ['Model', 'Material', 'PBRMetallicRoughness', 'TextureInfo', 'Texture', 'Sampler', 'Image']) {
         assert(typeof (ThreeLiveElement as any)[k] === 'function', `ThreeLiveElement.${k} class static exists`);
       }
-      assert((ThreeLiveElement as any).Texture === undefined, 'Texture class waits for the texture API (PR 4a)');
 
       (globalThis as any).ModelViewerElement = {
         dracoDecoderLocation: '/self/draco/',

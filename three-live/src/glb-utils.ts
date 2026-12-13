@@ -257,6 +257,8 @@ export interface ViewOptions {
   onPanChange?: (active: boolean) => void;
   /** Called after an animation mixer step (keeps surface-pinned hotspots in sync). */
   onAnimationFrame?: () => void;
+  /** Called when the active material variant changes (create/rename/delete/switch). */
+  onVariantChange?: (name: string | null) => void;
 }
 
 /** `render-scale` event detail (`<model-viewer>` parity). */

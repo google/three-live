@@ -4728,7 +4728,7 @@
     {
       "id": "runtime:model-viewer-static-config",
       "category": "runtime",
-      "name": "ModelViewerElement statics (dracoDecoderLocation, ktx2TranscoderLocation, meshoptDecoderLocation, lottieLoaderLocation, self.ModelViewerElement pre-config, minimumRenderScale, modelCacheSize, mapURLs, Model / Material / PBRMetallicRoughness classes)",
+      "name": "ModelViewerElement statics (dracoDecoderLocation, ktx2TranscoderLocation, meshoptDecoderLocation, lottieLoaderLocation, self.ModelViewerElement pre-config, minimumRenderScale, modelCacheSize, mapURLs, Model / Material / PBRMetallicRoughness / TextureInfo / Texture / Sampler / Image classes)",
       "platforms": {
         "web": {
           "status": "supported",
@@ -5085,6 +5085,158 @@
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
           "notes": "AnimationBlendController.appendedAnimations and ThreeLiveFilamentRenderer.appendedAnimations track active blended clips and clear on model change."
+        }
+      }
+    },
+    {
+      "id": "method:createTexture",
+      "category": "method",
+      "name": "ThreeLiveElement.createTexture() (PNG/JPEG/WebP/KTX2)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr4a_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRTextureState / XRImageState / XRSamplerState and XRLiveRuntimeSession.setMaterialTexture / updateMaterialSampler manage runtime texture slots and samplers."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "TextureState / ImageState / SamplerState and XRLiveRuntimeSession.setMaterialTexture / updateMaterialSampler manage runtime texture slots and samplers."
+        }
+      }
+    },
+    {
+      "id": "method:createVideoTexture",
+      "category": "method",
+      "name": "ThreeLiveElement.createVideoTexture()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr4a_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:createCanvasTexture",
+      "category": "method",
+      "name": "ThreeLiveElement.createCanvasTexture()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr4a_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:createLottieTexture",
+      "category": "method",
+      "name": "ThreeLiveElement.createLottieTexture()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr4a_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:originalGltfJson",
+      "category": "runtime",
+      "name": "ThreeLiveElement.originalGltfJson",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr4a_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRLiveRuntimeSession initializes directly from the parsed glTF JSON dictionary."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "XRLiveRuntimeSession and GltfSceneIndex parse and expose the loaded glTF JSON root."
+        }
+      }
+    },
+    {
+      "id": "runtime:scene-graph-textures-samplers",
+      "category": "runtime",
+      "name": "Scene-graph TextureInfo, Texture, Sampler (glTF filters/wrap & KHR_texture_transform) & Image",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr4a_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRMaterialTextureSlots, XRSamplerState (glTF filter/wrap enums + rotation/scale/offset), XRImageState, and XRTextureState parse glTF metadata and support runtime updates."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "MaterialTextureSlots, SamplerState (glTF filter/wrap enums + rotation/scale/offset), ImageState, and TextureState parse glTF metadata and support runtime updates."
+        }
+      }
+    },
+    {
+      "id": "runtime:scene-graph-variant-authoring",
+      "category": "runtime",
+      "name": "Scene-graph variant authoring (createVariant, setMaterialToVariant, deleteVariant, updateVariantName, createMaterialInstanceForVariant, Material.hasVariant & KHR_materials_variants export)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr4a_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRLiveRuntimeSession supports createVariant, setMaterialToVariant, deleteVariant, updateVariantName, createMaterialInstanceForVariant, materialHasVariant, and materialIsActive."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "XRLiveRuntimeSession supports createVariant, setMaterialToVariant, deleteVariant, updateVariantName, createMaterialInstanceForVariant, materialHasVariant, and materialIsActive."
+        }
+      }
+    },
+    {
+      "id": "method:Image.createThumbnail",
+      "category": "method",
+      "name": "Image.createThumbnail(width, height)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr4a_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
         }
       }
     }
@@ -5657,6 +5809,38 @@
     "runtime:css-hotspot-opacity.android": {
       "kind": "permanent",
       "reason": "CSS custom properties (--min-hotspot-opacity / --max-hotspot-opacity) and :focus-within styling for Shadow DOM hotspot overlays; native SwiftUI/Compose overlays style opacity directly."
+    },
+    "method:createVideoTexture.ios": {
+      "kind": "permanent",
+      "reason": "DOM-only HTMLVideoElement texture API; native apps use RealityKit VideoMaterial / AVPlayer textures directly."
+    },
+    "method:createVideoTexture.android": {
+      "kind": "permanent",
+      "reason": "DOM-only HTMLVideoElement texture API; native apps bind SurfaceTexture / MediaPlayer streams to Filament materials directly."
+    },
+    "method:createCanvasTexture.ios": {
+      "kind": "permanent",
+      "reason": "DOM-only HTMLCanvasElement 2D canvas texture API; native apps draw into CGContext / Metal textures directly."
+    },
+    "method:createCanvasTexture.android": {
+      "kind": "permanent",
+      "reason": "DOM-only HTMLCanvasElement 2D canvas texture API; native apps draw into Android Canvas / Bitmap textures directly."
+    },
+    "method:createLottieTexture.ios": {
+      "kind": "permanent",
+      "reason": "DOM-only dynamic import of Three.js LottieLoader backed by HTMLCanvasElement; native apps use native Lottie renderers."
+    },
+    "method:createLottieTexture.android": {
+      "kind": "permanent",
+      "reason": "DOM-only dynamic import of Three.js LottieLoader backed by HTMLCanvasElement; native apps use native Lottie renderers."
+    },
+    "method:Image.createThumbnail.ios": {
+      "kind": "permanent",
+      "reason": "DOM-only canvas-to-Blob Object URL thumbnail generator; native apps render UIImage / CGImage snapshots directly."
+    },
+    "method:Image.createThumbnail.android": {
+      "kind": "permanent",
+      "reason": "DOM-only canvas-to-Blob Object URL thumbnail generator; native apps render Android Bitmap snapshots directly."
     }
   }
 }

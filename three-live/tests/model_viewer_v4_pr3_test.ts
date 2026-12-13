@@ -138,7 +138,7 @@ function makeTestView(opts: Record<string, unknown> = {}): {
 function attachMeshes(view: ThreeJsView, meshes: THREE.Mesh[]): void {
   const anyV = view as any;
   anyV.meshObjects = [];
-  anyV.matCache.clear();
+  anyV.sceneModel = null;
   for (let i = 0; i < meshes.length; i++) {
     const m = meshes[i];
     m.userData.__tlMeshIndex = i;

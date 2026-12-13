@@ -141,19 +141,39 @@ class XRLiveRuntimeSession(gltfJson: String) {
   /** Why the behavior graph was rejected (e.g. a safety limit), or `null`. */
   val interactivityError: String?
 
-  /** Ordered list of `KHR_materials_variants` variant names defined at the glTF root. */
+  /** Ordered list of `KHR_materials_variants` variant names defined on this model. */
   val availableVariants: List<String>
+    get() = variantEntries.map { it.name }
+
+  /** Total number of materials including dynamically cloned variant material instances. */
+  val totalMaterialCount: Int
+    get() = materialCount + clonedMaterials.size
 
   /** Currently selected `KHR_materials_variants` variant name, or `null` for default. */
   var activeVariantName: String? = null
     private set
 
-  private class VariantMapping(val material: Int, val variants: IntArray)
+  private class VariantMapping(val material: Int, val variants: MutableList<Int>)
+  private class VariantEntry(val id: Int, var name: String)
+  private class ClonedMaterial(
+    var name: String,
+    val baseColor: FloatArray,
+    val emissive: FloatArray,
+    val metallic: Float,
+    val roughness: Float,
+    val alphaCutoff: Float,
+    val alphaBlend: Boolean,
+  )
+
+  private val variantEntries = ArrayList<VariantEntry>()
+  private var nextVariantId = 0
+  private val clonedMaterials = ArrayList<ClonedMaterial>()
+  private val materialTextureSlots: MutableList<MaterialTextureSlots>
 
   private val nodeInstanceCounts: IntArray
   private val meshDefaultMaterials: Array<IntArray>
   private val meshActiveMaterials: Array<IntArray>
-  private val meshVariantMappings: Array<Array<Array<VariantMapping>>>
+  private val meshVariantMappings: Array<Array<MutableList<VariantMapping>>>
 
   // ---- Scene state ---------------------------------------------------------------------------
 
@@ -360,13 +380,12 @@ class XRLiveRuntimeSession(gltfJson: String) {
     val rawRootExts = MiniJson.asMap(root["extensions"])
     val rawVariantsExt = MiniJson.asMap(rawRootExts?.get("KHR_materials_variants"))
     val rawVariantList = MiniJson.asList(rawVariantsExt?.get("variants")) ?: emptyList()
-    val parsedVariants = ArrayList<String>(rawVariantList.size)
     // Keep variant indices aligned with mappings: unnamed variants get a `Variant_<i>` placeholder.
     for ((i, vObj) in rawVariantList.withIndex()) {
       val vName = MiniJson.asMap(vObj)?.get("name") as? String
-      parsedVariants.add(if (!vName.isNullOrEmpty()) vName else "Variant_$i")
+      variantEntries.add(VariantEntry(i, if (!vName.isNullOrEmpty()) vName else "Variant_$i"))
     }
-    availableVariants = parsedVariants
+    nextVariantId = rawVariantList.size
 
     val parsedBookmarks = ArrayList<CameraBookmark>()
     val rawScenes = MiniJson.asList(root["scenes"])
@@ -405,7 +424,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
       val prims = MiniJson.asList(mObj["primitives"]) ?: continue
       val defMats = IntArray(prims.size) { -1 }
       val actMats = IntArray(prims.size) { -1 }
-      val primMaps = Array(prims.size) { emptyArray<VariantMapping>() }
+      val primMaps = Array(prims.size) { ArrayList<VariantMapping>() as MutableList<VariantMapping> }
       for (pi in prims.indices) {
         val pObj = MiniJson.asMap(prims[pi]) ?: continue
         val matIdx = intIndex(pObj["material"])
@@ -415,17 +434,16 @@ class XRLiveRuntimeSession(gltfJson: String) {
         val khrVar = MiniJson.asMap(pExt?.get("KHR_materials_variants"))
         val rawMaps = MiniJson.asList(khrVar?.get("mappings"))
         if (rawMaps != null) {
-          val mapList = ArrayList<VariantMapping>(rawMaps.size)
           for (rm in rawMaps) {
             val rmObj = MiniJson.asMap(rm) ?: continue
             val mTarget = intIndex(rmObj["material"])
             val vIndicesRaw = MiniJson.asList(rmObj["variants"]) ?: continue
-            val vIndices = IntArray(vIndicesRaw.size) { intIndex(vIndicesRaw[it]) }
+            val vIndices = ArrayList<Int>(vIndicesRaw.size)
+            for (v in vIndicesRaw) vIndices.add(intIndex(v))
             if (mTarget >= 0) {
-              mapList.add(VariantMapping(mTarget, vIndices))
+              primMaps[pi].add(VariantMapping(mTarget, vIndices))
             }
           }
-          primMaps[pi] = mapList.toTypedArray()
         }
       }
       meshDefaultMaterials[mi] = defMats
@@ -476,6 +494,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
     materialEnvMapIntensity = arrayOfNulls(m)
     dirtyMaterial = BooleanArray(m)
     materialNames = Array(m) { "" }
+    materialTextureSlots = MaterialTextureSlots.parseFromGltf(root, maxMaterials = m)
+    while (materialTextureSlots.size < m) materialTextureSlots.add(MaterialTextureSlots())
     tslGraphs = arrayOfNulls(m)
     tslBuffers = arrayOfNulls(m)
     dirtyTsl = BooleanArray(m)
@@ -1045,28 +1065,51 @@ class XRLiveRuntimeSession(gltfJson: String) {
   }
 
   /** Returns a copy of a material's `baseColorFactor` (RGBA), or `null`. */
-  fun materialColor(materialIndex: Int): FloatArray? {
-    if (materialIndex !in 0 until materialCount) return null
-    return FloatArray(4) { baseColor[materialIndex * 4 + it].toFloat() }
-  }
+  fun materialColor(materialIndex: Int): FloatArray? =
+    when {
+      materialIndex in 0 until materialCount ->
+        FloatArray(4) { baseColor[materialIndex * 4 + it].toFloat() }
+      materialIndex in materialCount until totalMaterialCount ->
+        clonedMaterials[materialIndex - materialCount].baseColor.copyOf()
+      else -> null
+    }
 
   /** Returns a copy of a material's `emissiveFactor` (RGB), or `null`. */
-  fun materialEmissive(materialIndex: Int): FloatArray? {
-    if (materialIndex !in 0 until materialCount) return null
-    return FloatArray(3) { emissive[materialIndex * 3 + it].toFloat() }
-  }
+  fun materialEmissive(materialIndex: Int): FloatArray? =
+    when {
+      materialIndex in 0 until materialCount ->
+        FloatArray(3) { emissive[materialIndex * 3 + it].toFloat() }
+      materialIndex in materialCount until totalMaterialCount ->
+        clonedMaterials[materialIndex - materialCount].emissive.copyOf()
+      else -> null
+    }
 
   /** Returns a material's `metallicFactor`, or `NaN`. */
   fun materialMetallic(materialIndex: Int): Float =
-    if (materialIndex in 0 until materialCount) metallic[materialIndex].toFloat() else Float.NaN
+    when {
+      materialIndex in 0 until materialCount -> metallic[materialIndex].toFloat()
+      materialIndex in materialCount until totalMaterialCount ->
+        clonedMaterials[materialIndex - materialCount].metallic
+      else -> Float.NaN
+    }
 
   /** Returns a material's `roughnessFactor`, or `NaN`. */
   fun materialRoughness(materialIndex: Int): Float =
-    if (materialIndex in 0 until materialCount) roughness[materialIndex].toFloat() else Float.NaN
+    when {
+      materialIndex in 0 until materialCount -> roughness[materialIndex].toFloat()
+      materialIndex in materialCount until totalMaterialCount ->
+        clonedMaterials[materialIndex - materialCount].roughness
+      else -> Float.NaN
+    }
 
   /** Returns whether a material uses `alphaMode == "BLEND"`. */
   fun materialAlphaBlend(materialIndex: Int): Boolean =
-    materialIndex in 0 until materialCount && materialAlphaBlend[materialIndex]
+    when {
+      materialIndex in 0 until materialCount -> materialAlphaBlend[materialIndex]
+      materialIndex in materialCount until totalMaterialCount ->
+        clonedMaterials[materialIndex - materialCount].alphaBlend
+      else -> false
+    }
 
   /** Returns a material's `KHR_materials_clearcoat` clearcoat factor (`0` when absent). */
   fun materialClearcoat(materialIndex: Int): Float =
@@ -1206,13 +1249,13 @@ class XRLiveRuntimeSession(gltfJson: String) {
    */
   fun selectVariant(name: String?): Boolean {
     val isReset = name.isNullOrEmpty()
-    val variantIdx: Int
+    val variantId: Int
     if (isReset) {
-      variantIdx = -1
+      variantId = -1
       activeVariantName = null
     } else {
-      variantIdx = availableVariants.indexOf(name)
-      if (variantIdx < 0) return false
+      val entry = variantEntries.firstOrNull { it.name == name } ?: return false
+      variantId = entry.id
       activeVariantName = name
     }
     for (mi in meshActiveMaterials.indices) {
@@ -1223,7 +1266,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
         var target = defMats[pi]
         if (!isReset) {
           for (mp in primMaps[pi]) {
-            if (mp.variants.any { it == variantIdx }) {
+            if (mp.variants.any { it == variantId }) {
               target = mp.material
               break
             }
@@ -1234,6 +1277,184 @@ class XRLiveRuntimeSession(gltfJson: String) {
     }
     listener?.onVariantChanged(activeVariantName)
     return true
+  }
+
+  /** Adds a new `KHR_materials_variants` variant name (no-op if empty or already present). */
+  fun createVariant(name: String) {
+    if (name.isEmpty() || variantEntries.any { it.name == name }) return
+    variantEntries.add(VariantEntry(nextVariantId++, name))
+  }
+
+  /** Returns `true` if a variant named [name] exists on this model. */
+  fun hasVariant(name: String): Boolean = variantEntries.any { it.name == name }
+
+  /** Renames an existing variant (updates [activeVariantName] if active). */
+  fun updateVariantName(currentName: String, newName: String) {
+    if (newName.isEmpty() || currentName == newName || hasVariant(newName)) return
+    val entry = variantEntries.firstOrNull { it.name == currentName } ?: return
+    entry.name = newName
+    if (activeVariantName == currentName) {
+      activeVariantName = newName
+      listener?.onVariantChanged(newName)
+    }
+  }
+
+  /** Removes a variant from the model and all primitive mappings. */
+  fun deleteVariant(name: String) {
+    val idx = variantEntries.indexOfFirst { it.name == name }
+    if (idx < 0) return
+    val removedId = variantEntries.removeAt(idx).id
+    for (primMaps in meshVariantMappings) {
+      for (maps in primMaps) {
+        val it = maps.iterator()
+        while (it.hasNext()) {
+          val mp = it.next()
+          mp.variants.removeAll { v -> v == removedId }
+          if (mp.variants.isEmpty()) it.remove()
+        }
+      }
+    }
+    if (activeVariantName == name) {
+      activeVariantName = null
+      listener?.onVariantChanged(null)
+    }
+  }
+
+  /** Maps primitives referencing [materialIndex] to [targetVariantName] (skips already-mapped primitives). */
+  fun setMaterialToVariant(materialIndex: Int, targetVariantName: String) {
+    if (materialIndex !in 0 until totalMaterialCount) return
+    val entry = variantEntries.firstOrNull { it.name == targetVariantName } ?: return
+    for (mi in meshDefaultMaterials.indices) {
+      for (pi in meshDefaultMaterials[mi].indices) {
+        val usesMat =
+          meshDefaultMaterials[mi][pi] == materialIndex ||
+            meshVariantMappings[mi][pi].any { it.material == materialIndex }
+        val alreadyMapped = meshVariantMappings[mi][pi].any { entry.id in it.variants }
+        if (!usesMat || alreadyMapped) continue
+        val existing = meshVariantMappings[mi][pi].firstOrNull { it.material == materialIndex }
+        if (existing != null) existing.variants.add(entry.id)
+        else meshVariantMappings[mi][pi].add(VariantMapping(materialIndex, mutableListOf(entry.id)))
+      }
+    }
+  }
+
+  /**
+   * Clones [originalMaterialIndex] into a new material instance for [variantName], returning the
+   * new material index or `null` if invalid or if every matching primitive already maps [variantName].
+   */
+  fun createMaterialInstanceForVariant(
+    originalMaterialIndex: Int,
+    newMaterialName: String,
+    variantName: String,
+    activateVariant: Boolean = true,
+  ): Int? {
+    if (originalMaterialIndex !in 0 until totalMaterialCount || variantName.isEmpty()) return null
+    var createdIndex: Int? = null
+    for (mi in meshDefaultMaterials.indices) {
+      for (pi in meshDefaultMaterials[mi].indices) {
+        val usesOrig =
+          meshDefaultMaterials[mi][pi] == originalMaterialIndex ||
+            meshVariantMappings[mi][pi].any { it.material == originalMaterialIndex }
+        if (!usesOrig) continue
+        val existingEntry = variantEntries.firstOrNull { it.name == variantName }
+        if (existingEntry != null && meshVariantMappings[mi][pi].any { existingEntry.id in it.variants }) {
+          continue
+        }
+        if (!hasVariant(variantName)) createVariant(variantName)
+        val entry = variantEntries.firstOrNull { it.name == variantName } ?: continue
+        val newIdx =
+          createdIndex
+            ?: run {
+              val cloned =
+                if (originalMaterialIndex < materialCount) {
+                  ClonedMaterial(
+                    name = newMaterialName,
+                    baseColor = FloatArray(4) { baseColor[originalMaterialIndex * 4 + it].toFloat() },
+                    emissive = FloatArray(3) { emissive[originalMaterialIndex * 3 + it].toFloat() },
+                    metallic = metallic[originalMaterialIndex].toFloat(),
+                    roughness = roughness[originalMaterialIndex].toFloat(),
+                    alphaCutoff = alphaCutoff[originalMaterialIndex].toFloat(),
+                    alphaBlend = materialAlphaBlend[originalMaterialIndex],
+                  )
+                } else {
+                  val src = clonedMaterials[originalMaterialIndex - materialCount]
+                  ClonedMaterial(
+                    name = newMaterialName,
+                    baseColor = src.baseColor.copyOf(),
+                    emissive = src.emissive.copyOf(),
+                    metallic = src.metallic,
+                    roughness = src.roughness,
+                    alphaCutoff = src.alphaCutoff,
+                    alphaBlend = src.alphaBlend,
+                  )
+                }
+              clonedMaterials.add(cloned)
+              val clonedSlots =
+                materialTextureSlots.getOrNull(originalMaterialIndex)?.copy() ?: MaterialTextureSlots()
+              materialTextureSlots.add(clonedSlots)
+              (materialCount + clonedMaterials.size - 1).also { createdIndex = it }
+            }
+        meshVariantMappings[mi][pi].add(VariantMapping(newIdx, mutableListOf(entry.id)))
+      }
+    }
+    if (activateVariant && createdIndex != null) selectVariant(variantName)
+    return createdIndex
+  }
+
+  /** Returns `true` if [materialIndex] participates in [variantName]. */
+  fun materialHasVariant(materialIndex: Int, variantName: String): Boolean {
+    if (materialIndex !in 0 until totalMaterialCount) return false
+    val entry = variantEntries.firstOrNull { it.name == variantName } ?: return false
+    for (primMaps in meshVariantMappings) {
+      for (maps in primMaps) {
+        if (maps.any { it.material == materialIndex && entry.id in it.variants }) return true
+      }
+    }
+    return false
+  }
+
+  /** Returns `true` if [materialIndex] is currently active on at least one mesh primitive. */
+  fun materialIsActive(materialIndex: Int): Boolean {
+    if (materialIndex !in 0 until totalMaterialCount) return false
+    return meshActiveMaterials.any { prims -> prims.any { it == materialIndex } }
+  }
+
+  /** Returns the name of [materialIndex], or `null` when out of range. */
+  fun materialName(materialIndex: Int): String? =
+    when {
+      materialIndex in 0 until materialCount -> materialNames[materialIndex]
+      materialIndex in materialCount until totalMaterialCount ->
+        clonedMaterials[materialIndex - materialCount].name
+      else -> null
+    }
+
+  /** Updates the name of [materialIndex]. */
+  fun setMaterialName(materialIndex: Int, name: String) {
+    when {
+      materialIndex in 0 until materialCount -> materialNames[materialIndex] = name
+      materialIndex in materialCount until totalMaterialCount ->
+        clonedMaterials[materialIndex - materialCount].name = name
+    }
+  }
+
+  /** Returns the texture slots for [materialIndex], or `null` when out of range. */
+  fun materialTextureSlots(materialIndex: Int): MaterialTextureSlots? =
+    materialTextureSlots.getOrNull(materialIndex)
+
+  /** Assigns or clears a texture binding on [materialIndex] for [slot]. */
+  fun setMaterialTexture(materialIndex: Int, slot: TextureSlot, texture: TextureState?) {
+    materialTextureSlots.getOrNull(materialIndex)?.setTexture(slot, texture)
+  }
+
+  /** Updates the sampler of a bound texture on [materialIndex] for [slot]. */
+  fun updateMaterialSampler(
+    materialIndex: Int,
+    slot: TextureSlot,
+    update: (SamplerState) -> SamplerState,
+  ) {
+    val slots = materialTextureSlots.getOrNull(materialIndex) ?: return
+    val current = slots.texture(slot) ?: return
+    slots.setTexture(slot, current.copy(sampler = update(current.sampler)))
   }
 
   /**
@@ -1247,7 +1468,12 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   /** Returns a material's `alphaCutoff`, or `NaN`. */
   fun materialAlphaCutoff(materialIndex: Int): Float =
-    if (materialIndex in 0 until materialCount) alphaCutoff[materialIndex].toFloat() else Float.NaN
+    when {
+      materialIndex in 0 until materialCount -> alphaCutoff[materialIndex].toFloat()
+      materialIndex in materialCount until totalMaterialCount ->
+        clonedMaterials[materialIndex - materialCount].alphaCutoff
+      else -> Float.NaN
+    }
 
   /** Whether a lazy follower is currently catching up to its target. */
   fun isFollowing(nodeIndex: Int): Boolean = followStates.getOrNull(nodeIndex)?.following ?: false
