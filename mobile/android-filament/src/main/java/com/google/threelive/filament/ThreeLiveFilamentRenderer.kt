@@ -359,6 +359,21 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       val radius = Math.sqrt((h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).toDouble())
       orbit.setBounds(doubleArrayOf(c[0].toDouble(), c[1].toDouble(), c[2].toDouble()), radius)
     }
+    val idealAspect =
+      index.computeIdealAspect(
+        target = if (orbit.hasCustomTarget) orbit.turntablePivot else null,
+        radius = orbit.framingRadius,
+      )
+        ?: run {
+          val h = loaded.boundingBox.halfExtent
+          OrbitCameraState.computeIdealAspectFromBox(
+            h[0].toDouble(),
+            h[1].toDouble(),
+            h[2].toDouble(),
+            orbit.framingRadius,
+          )
+        }
+    orbit.setIdealAspect(idealAspect)
     val animCount = loaded.instance?.animator?.animationCount ?: 0
     playingAnimation = if (animCount > 0) -1 else null
     animationTime = 0.0
@@ -1109,9 +1124,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     orbit.eye(eye)
     orbit.target(target)
     camera.lookAt(eye[0], eye[1], eye[2], target[0], target[1], target[2], 0.0, 1.0, 0.0)
-    val aspect = viewportWidth.toDouble() / viewportHeight
+    val aspect = if (viewportHeight > 0) viewportWidth.toDouble() / viewportHeight else 1.0
     val far = Math.max(orbit.boundsRadius * 20, 100.0)
-    camera.setProjection(orbit.fieldOfViewDeg, aspect, 0.05, far, Camera.Fov.VERTICAL)
+    camera.setProjection(orbit.effectiveFieldOfViewDeg(aspect), aspect, 0.05, far, Camera.Fov.VERTICAL)
     camera.getModelMatrix(cameraWorld)
 
     advanceAnimation(dt)

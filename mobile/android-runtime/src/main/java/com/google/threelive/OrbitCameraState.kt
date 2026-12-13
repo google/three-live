@@ -18,12 +18,15 @@ package com.google.threelive
 
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.tan
 
 /**
  * Camera options using the same strings as the `<three-live>` attributes (`camera-orbit`,
@@ -88,6 +91,13 @@ class OrbitCameraState {
     private set
 
   /**
+   * Width / height aspect that frames the loaded model without horizontal clipping
+   * (`<model-viewer>` `ModelScene.idealAspect`), used by [effectiveFieldOfViewDeg].
+   */
+  var idealAspect: Double = 1.0
+    private set
+
+  /**
    * Vertical field of view in degrees (`<model-viewer>`'s default `30`), clamped to
    * [minimumFieldOfViewDeg]..[maximumFieldOfViewDeg].
    */
@@ -100,7 +110,7 @@ class OrbitCameraState {
 
   /**
    * `max-field-of-view` in degrees. Unset (`auto`) it is the framed default `30`, like
-   * `<model-viewer>` (which also widens it for narrow viewports by the ideal aspect).
+   * `<model-viewer>`; [effectiveFieldOfViewDeg] widens it on narrow viewports by [idealAspect].
    */
   var maximumFieldOfViewDeg: Double = DEFAULT_FOV_DEG
     private set
@@ -243,18 +253,58 @@ class OrbitCameraState {
   /**
    * Sets the scene bounds after a model loads and frames it like the web viewer: the initial orbit
    * radius (if any), else `105%` of [idealDistance], else `3.0m` when `distanceMode == "absolute"`,
-   * snapping the smoothed state.
+   * snapping the smoothed state. Pass [idealAspect] from [GltfSceneIndex.computeIdealAspect] or
+   * [computeIdealAspect] to widen the vertical field of view on narrow viewports like
+   * `<model-viewer>`.
    */
-  fun setBounds(center: DoubleArray, radius: Double) {
+  @JvmOverloads
+  fun setBounds(center: DoubleArray, radius: Double, idealAspect: Double = 1.0) {
     if (center.size >= 3 && center.all { it.isFinite() }) {
       boundsCenter = doubleArrayOf(center[0], center[1], center[2])
     }
     boundsRadius = if (radius.isFinite() && radius > 1e-6) radius else 1.0
+    this.idealAspect = if (idealAspect.isFinite() && idealAspect > 0.0) idealAspect else 1.0
     turntableRad = 0.0
     targetTheta = clampTheta(initialTheta ?: targetTheta)
     targetPhi = clampPhi(initialPhi ?: targetPhi)
     targetDistance = clampDistance(resolvedInitialDistance)
     snap()
+  }
+
+  /**
+   * Sets `<model-viewer>`'s `idealAspect` (width / height) for narrow-viewport vertical FOV
+   * widening; non-finite or non-positive values fall back to `1.0`.
+   */
+  fun setIdealAspect(value: Double) {
+    idealAspect = if (value.isFinite() && value > 0.0) value else 1.0
+  }
+
+  /** Whether an explicit `camera-target` is active. */
+  val hasCustomTarget: Boolean
+    get() = customTarget != null
+
+  /**
+   * Vertical field of view (degrees) widened for a viewport of [aspect] (width / height) so the
+   * framed model is not clipped horizontally, matching `<model-viewer>` `ModelScene.adjustedFoV`
+   * and the web viewer (`computeEffectiveFovDeg`):
+   * `2 * atan(tan(fieldOfViewDeg / 2) * max(1, idealAspect / aspect))`, capped at `120°` (or
+   * [fieldOfViewDeg] when an explicit `max-field-of-view` exceeds `120°`).
+   */
+  fun effectiveFieldOfViewDeg(aspect: Double): Double =
+    adjustedFieldOfViewDeg(fieldOfViewDeg, aspect)
+
+  /** [maximumFieldOfViewDeg] widened for a narrow viewport of [aspect] (width / height). */
+  fun effectiveMaximumFieldOfViewDeg(aspect: Double): Double =
+    adjustedFieldOfViewDeg(maximumFieldOfViewDeg, aspect)
+
+  private fun adjustedFieldOfViewDeg(fovDeg: Double, aspect: Double): Double {
+    val a = if (aspect.isFinite() && aspect > 0.0) max(0.01, aspect) else 1.0
+    val ideal = if (idealAspect.isFinite() && idealAspect > 0.0) idealAspect else 1.0
+    val scale = max(1.0, ideal / a)
+    if (scale <= 1.0) return fovDeg
+    val vertical = tan(Math.toRadians(fovDeg) / 2.0) * scale
+    val cap = min(179.0, max(120.0, fovDeg))
+    return min(cap, 2.0 * Math.toDegrees(atan(vertical)))
   }
 
   /** Jumps the smoothed state to the targets (no easing). */
@@ -405,8 +455,8 @@ class OrbitCameraState {
     val ux = -rz * fy
     val uy = rz * fx - rx * fz
     val uz = rx * fy
-    val tanHalf = Math.tan(Math.toRadians(fieldOfViewDeg) / 2)
     val a = if (aspect.isFinite() && aspect > 0) aspect else 1.0
+    val tanHalf = tan(Math.toRadians(effectiveFieldOfViewDeg(a)) / 2)
     val sx = ndcX * tanHalf * a
     val sy = ndcY * tanHalf
     var dx = fx + rx * sx + ux * sy
@@ -519,6 +569,81 @@ class OrbitCameraState {
     const val DEFAULT_MIN_FOV_DEG = 12.0
     /** `<model-viewer>` rotation-per-second `auto` (DEFAULT_ROTATION_SPEED), rad/s. */
     const val DEFAULT_ROTATION_SPEED = PI / 32
+
+    /**
+     * Computes `<model-viewer>`'s `idealAspect` (`ModelScene.updateFraming`) from flat world-space
+     * `[x0, y0, z0, ...]` [points] (mesh vertices or transformed AABB corners) about [center] for a
+     * framing sphere of [radius] at [framedFovDeg] (default 30°). Returns `1.0` when [points] is
+     * empty or degenerate.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun computeIdealAspect(
+      points: DoubleArray,
+      center: DoubleArray,
+      radius: Double,
+      framedFovDeg: Double = DEFAULT_FOV_DEG,
+    ): Double {
+      if (points.size < 3 || center.size < 3 || !radius.isFinite() || radius <= 1e-6) return 1.0
+      val cx = center[0]
+      val cy = center[1]
+      val cz = center[2]
+      if (!cx.isFinite() || !cy.isFinite() || !cz.isFinite()) return 1.0
+      val fov =
+        if (framedFovDeg.isFinite() && framedFovDeg > 0.0 && framedFovDeg < 180.0) framedFovDeg
+        else DEFAULT_FOV_DEG
+      val halfRad = Math.toRadians(fov) / 2.0
+      val tanHalf = tan(halfRad)
+      if (tanHalf <= 1e-6) return 1.0
+      val idealDist = radius / max(0.1, sin(halfRad))
+      var maxHorizTan = 0.0
+      var i = 0
+      while (i + 2 < points.size) {
+        val px = points[i]
+        val py = points[i + 1]
+        val pz = points[i + 2]
+        i += 3
+        if (!px.isFinite() || !py.isFinite() || !pz.isFinite()) continue
+        val denom = idealDist - abs(py - cy)
+        if (denom > 1e-4) {
+          val t = hypot(px - cx, pz - cz) / denom
+          if (t > maxHorizTan) maxHorizTan = t
+        }
+      }
+      return if (maxHorizTan > 0.0) maxHorizTan / tanHalf else 1.0
+    }
+
+    /**
+     * Computes `idealAspect` from a centered axis-aligned box's half-extents ([halfX], [halfY],
+     * [halfZ]) and framing [radius] (fallback when per-mesh geometry bounds are unavailable).
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun computeIdealAspectFromBox(
+      halfX: Double,
+      halfY: Double,
+      halfZ: Double,
+      radius: Double,
+      framedFovDeg: Double = DEFAULT_FOV_DEG,
+    ): Double {
+      val hx = abs(halfX)
+      val hy = abs(halfY)
+      val hz = abs(halfZ)
+      if (!hx.isFinite() || !hy.isFinite() || !hz.isFinite() || !radius.isFinite() || radius <= 1e-6) {
+        return 1.0
+      }
+      val fov =
+        if (framedFovDeg.isFinite() && framedFovDeg > 0.0 && framedFovDeg < 180.0) framedFovDeg
+        else DEFAULT_FOV_DEG
+      val halfRad = Math.toRadians(fov) / 2.0
+      val tanHalf = tan(halfRad)
+      if (tanHalf <= 1e-6) return 1.0
+      val idealDist = radius / max(0.1, sin(halfRad))
+      val denom = idealDist - hy
+      if (denom <= 1e-4) return 1.0
+      val maxHorizTan = hypot(hx, hz) / denom
+      return if (maxHorizTan > 0.0) maxHorizTan / tanHalf else 1.0
+    }
     /** Fixed framing distance for `distanceMode == "absolute"`. */
     private const val DEFAULT_DISTANCE = 3.0
     private const val PHI_LIMIT = PI * 0.48

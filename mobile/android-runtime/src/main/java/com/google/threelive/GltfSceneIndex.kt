@@ -572,6 +572,127 @@ class GltfSceneIndex(gltfJson: String) {
     return center to radius
   }
 
+  /**
+   * Computes `<model-viewer>`'s `idealAspect` (`ModelScene.updateFraming`) from the transformed
+   * bounding-box corners of all visible mesh nodes (excluding `boundsIgnore`, with an all-visible
+   * fallback). Returns `null` when no visible mesh declares `POSITION` accessor bounds.
+   */
+  @JvmOverloads
+  fun computeIdealAspect(
+    target: DoubleArray? = null,
+    radius: Double? = null,
+    framedFovDeg: Double = OrbitCameraState.DEFAULT_FOV_DEG,
+  ): Double? {
+    val corners = ArrayList<Double>()
+    val allCorners = ArrayList<Double>()
+    var minX = Double.POSITIVE_INFINITY
+    var minY = Double.POSITIVE_INFINITY
+    var minZ = Double.POSITIVE_INFINITY
+    var maxX = Double.NEGATIVE_INFINITY
+    var maxY = Double.NEGATIVE_INFINITY
+    var maxZ = Double.NEGATIVE_INFINITY
+    var allMinX = Double.POSITIVE_INFINITY
+    var allMinY = Double.POSITIVE_INFINITY
+    var allMinZ = Double.POSITIVE_INFINITY
+    var allMaxX = Double.NEGATIVE_INFINITY
+    var allMaxY = Double.NEGATIVE_INFINITY
+    var allMaxZ = Double.NEGATIVE_INFINITY
+    val chain = IntArray(64)
+    for (i in 0 until nodeCount) {
+      val mb = meshBounds.getOrNull(nodeMesh[i]) ?: continue
+      var cur = i
+      var depth = 0
+      var vis = true
+      var ignored = false
+      while (cur >= 0 && depth < chain.size) {
+        if (!nodeOwnVisible[cur]) {
+          vis = false
+          break
+        }
+        if (nodeBoundsIgnore[cur]) ignored = true
+        chain[depth++] = cur
+        cur = parents[cur]
+      }
+      if (!vis) continue
+      var world =
+        doubleArrayOf(
+          1.0, 0.0, 0.0, 0.0,
+          0.0, 1.0, 0.0, 0.0,
+          0.0, 0.0, 1.0, 0.0,
+          0.0, 0.0, 0.0, 1.0,
+        )
+      for (k in depth - 1 downTo 0) {
+        world = XRSpatialMath.mat4Multiply(world, nodeLocalMatrices[chain[k]], DoubleArray(16))
+      }
+      for (c in 0 until 8) {
+        val lx = if ((c and 1) != 0) mb[3] else mb[0]
+        val ly = if ((c and 2) != 0) mb[4] else mb[1]
+        val lz = if ((c and 4) != 0) mb[5] else mb[2]
+        val wx = world[0] * lx + world[4] * ly + world[8] * lz + world[12]
+        val wy = world[1] * lx + world[5] * ly + world[9] * lz + world[13]
+        val wz = world[2] * lx + world[6] * ly + world[10] * lz + world[14]
+        if (!wx.isFinite() || !wy.isFinite() || !wz.isFinite()) continue
+        allCorners.add(wx)
+        allCorners.add(wy)
+        allCorners.add(wz)
+        allMinX = minOf(allMinX, wx)
+        allMinY = minOf(allMinY, wy)
+        allMinZ = minOf(allMinZ, wz)
+        allMaxX = maxOf(allMaxX, wx)
+        allMaxY = maxOf(allMaxY, wy)
+        allMaxZ = maxOf(allMaxZ, wz)
+        if (!ignored) {
+          corners.add(wx)
+          corners.add(wy)
+          corners.add(wz)
+          minX = minOf(minX, wx)
+          minY = minOf(minY, wy)
+          minZ = minOf(minZ, wz)
+          maxX = maxOf(maxX, wx)
+          maxY = maxOf(maxY, wy)
+          maxZ = maxOf(maxZ, wz)
+        }
+      }
+    }
+    val pts = if (corners.isNotEmpty()) corners else allCorners
+    if (pts.isEmpty()) return null
+    val bMinX = if (corners.isNotEmpty()) minX else allMinX
+    val bMinY = if (corners.isNotEmpty()) minY else allMinY
+    val bMinZ = if (corners.isNotEmpty()) minZ else allMinZ
+    val bMaxX = if (corners.isNotEmpty()) maxX else allMaxX
+    val bMaxY = if (corners.isNotEmpty()) maxY else allMaxY
+    val bMaxZ = if (corners.isNotEmpty()) maxZ else allMaxZ
+    val hasTarget =
+      target != null &&
+        target.size >= 3 &&
+        target[0].isFinite() &&
+        target[1].isFinite() &&
+        target[2].isFinite()
+    val fc =
+      if (target != null && hasTarget) doubleArrayOf(target[0], target[1], target[2])
+      else doubleArrayOf((bMinX + bMaxX) * 0.5, (bMinY + bMaxY) * 0.5, (bMinZ + bMaxZ) * 0.5)
+    val pointArray = DoubleArray(pts.size) { pts[it] }
+    var maxDist = 0.0
+    var j = 0
+    while (j + 2 < pointArray.size) {
+      val d =
+        XRSpatialMath.len3(
+          pointArray[j] - fc[0],
+          pointArray[j + 1] - fc[1],
+          pointArray[j + 2] - fc[2],
+        )
+      if (d > maxDist) maxDist = d
+      j += 3
+    }
+    val defaultR =
+      if (hasTarget) Math.max(0.5, maxDist)
+      else Math.max(0.5, XRSpatialMath.len3(bMaxX - bMinX, bMaxY - bMinY, bMaxZ - bMinZ) * 0.5)
+    val r =
+      if (radius != null && radius.isFinite() && radius > 1e-6) Math.max(radius, maxDist)
+      else defaultR
+    return OrbitCameraState.computeIdealAspect(pointArray, fc, r, framedFovDeg)
+  }
+
   private fun isAncestorOrSelf(candidate: Int, node: Int): Boolean {
     var cur = node
     var depth = 0

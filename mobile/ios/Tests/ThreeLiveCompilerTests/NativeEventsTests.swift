@@ -230,6 +230,79 @@ final class NativeEventsTests: XCTestCase {
     XCTAssertEqual(cam.fieldOfViewDeg, 30, accuracy: 1e-9)
   }
 
+  /// Narrow viewports widen vertical FOV by `idealAspect / aspect` like `<model-viewer>`
+  /// (`ModelScene.adjustedFoV`) and the web viewer (`computeEffectiveFovDeg`), while landscape
+  /// viewports keep the un-widened FOV.
+  func testIdealAspectWidensVerticalFovOnNarrowViewports() {
+    let halfRad = 15.0 * Double.pi / 180.0
+    // Wide horizontal bar: 10 x 1 x 1 (half-extent 5, 0.5, 0.5).
+    let wideR = (25.0 + 0.25 + 0.25).squareRoot()
+    var wideCorners: [SIMD3<Double>] = []
+    for sx in [-5.0, 5.0] {
+      for sy in [-0.5, 0.5] {
+        for sz in [-0.5, 0.5] {
+          wideCorners.append(SIMD3<Double>(sx, sy, sz))
+        }
+      }
+    }
+    let expectedWide =
+      (hypot(5.0, 0.5) / (wideR / sin(halfRad) - 0.5)) / tan(halfRad)
+    let fromPoints = XROrbitCameraState.computeIdealAspect(
+      points: wideCorners, center: .zero, radius: wideR)
+    let fromBox = XROrbitCameraState.computeIdealAspectFromBox(
+      halfExtent: SIMD3<Double>(5, 0.5, 0.5), radius: wideR)
+    XCTAssertEqual(fromPoints, expectedWide, accuracy: 1e-9)
+    XCTAssertEqual(fromBox, expectedWide, accuracy: 1e-9)
+
+    var cam = XROrbitCameraState()
+    cam.setBounds(center: .zero, radius: wideR, idealAspect: fromPoints)
+    XCTAssertEqual(cam.idealAspect, expectedWide, accuracy: 1e-9)
+    // Portrait viewport (aspect 0.5 < idealAspect) widens vertical FOV per adjustedFoV.
+    let expectedPortrait =
+      2.0 * atan(tan(halfRad) * (expectedWide / 0.5)) * 180.0 / Double.pi
+    XCTAssertEqual(cam.effectiveFieldOfViewDeg(aspect: 0.5), expectedPortrait, accuracy: 1e-9)
+    XCTAssertEqual(
+      cam.effectiveMaximumFieldOfViewDeg(aspect: 0.5), expectedPortrait, accuracy: 1e-9)
+    XCTAssertGreaterThan(cam.effectiveFieldOfViewDeg(aspect: 0.5), 50.0)
+    // Landscape viewport (aspect 1.6 >= idealAspect) leaves vertical FOV unchanged.
+    XCTAssertEqual(cam.effectiveFieldOfViewDeg(aspect: 1.6), 30.0, accuracy: 1e-9)
+    // Extreme narrow viewport caps at 120 deg (matches web computeEffectiveFovDeg).
+    XCTAssertEqual(cam.effectiveFieldOfViewDeg(aspect: 0.05), 120.0, accuracy: 1e-9)
+    // viewportRay uses the widened vertical FOV in portrait.
+    cam.apply(XRCameraOptions(cameraOrbit: "0deg 90deg 5m"))
+    cam.snap()
+    let ray = cam.viewportRay(ndc: SIMD2<Double>(0, 1), aspect: 0.5)
+    let expectedTanHalf = tan(expectedPortrait * Double.pi / 360.0)
+    let expectedDirY = expectedTanHalf / (1.0 + expectedTanHalf * expectedTanHalf).squareRoot()
+    XCTAssertEqual(ray.direction.y, expectedDirY, accuracy: 1e-9)
+
+    // Tall thin tower (1 x 10 x 1): small idealAspect (~0.18), so portrait 0.5 does NOT widen.
+    let tallAspect = XROrbitCameraState.computeIdealAspectFromBox(
+      halfExtent: SIMD3<Double>(0.5, 5, 0.5), radius: wideR)
+    XCTAssertLessThan(tallAspect, 0.5)
+    cam.setBounds(center: .zero, radius: wideR, idealAspect: tallAspect)
+    XCTAssertEqual(cam.effectiveFieldOfViewDeg(aspect: 0.5), 30.0, accuracy: 1e-9)
+
+    // End-to-end glTF scene: sceneIdealAspect matches the formula and ignores boundsIgnore.
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "nodes": [
+        ["name": "WideBar", "mesh": 0],
+        ["name": "IgnoredFloor", "mesh": 1, "extras": ["boundsIgnore": true]],
+      ],
+      "meshes": [
+        ["primitives": [["attributes": ["POSITION": 0]]]],
+        ["primitives": [["attributes": ["POSITION": 1]]]],
+      ],
+      "accessors": [
+        ["componentType": 5126, "count": 8, "type": "VEC3", "min": [-5.0, -0.5, -0.5], "max": [5.0, 0.5, 0.5]],
+        ["componentType": 5126, "count": 8, "type": "VEC3", "min": [-50.0, -0.1, -50.0], "max": [50.0, 0.1, 50.0]],
+      ],
+    ]
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    XCTAssertEqual(session.sceneIdealAspect(), expectedWide, accuracy: 1e-6)
+  }
+
   /// `zoom(keyPresses)` moves 10% closer per step and respects the distance limits.
   func testZoomSteps() {
     var cam = XROrbitCameraState()

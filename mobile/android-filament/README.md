@@ -35,7 +35,8 @@ What it provides:
 - GLB rendering with a sun light, neutral ambient light, and an orbit camera
   that matches the web viewer (`OrbitCameraState`): drag to orbit, pinch to
   zoom, turntable auto-rotate about the camera target, `camera-change`
-  callbacks, and `<model-viewer>` default framing (`0deg 75deg 105%`, 30° FOV).
+  callbacks, and `<model-viewer>` default framing (`0deg 75deg 105%`, 30° FOV
+  with narrow-viewport `idealAspect` widening).
 - glTF node ↔ gltfio entity mapping, so `KHR_interactivity` transform,
   visibility, material-factor, `alphaCutoff` and animation changes from
   `ThreeLiveRuntimeBinding` show up on screen.

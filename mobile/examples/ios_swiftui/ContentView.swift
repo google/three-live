@@ -1054,7 +1054,9 @@
           from: SIMD3<Float>(Float(eye.x), Float(eye.y), Float(eye.z)),
           relativeTo: nil
         )
-        camera.camera.fieldOfViewInDegrees = Float(orbit.fieldOfViewDeg)
+        let size = arView?.bounds.size ?? .zero
+        let aspect = (size.width > 0 && size.height > 0) ? Double(size.width / size.height) : 1.0
+        camera.camera.fieldOfViewInDegrees = Float(orbit.effectiveFieldOfViewDeg(aspect: aspect))
         var mat = orbit.turntableMatrix
         let s = (modelScale.isFinite && modelScale > 0) ? modelScale : 1.0
         if abs(s - 1.0) > 1e-4 {
@@ -1135,7 +1137,7 @@
 
       let cameraAnchor = AnchorEntity(world: [0, 0, 0])
       let camera = PerspectiveCamera()
-      camera.camera.fieldOfViewInDegrees = 45.0
+      camera.camera.fieldOfViewInDegrees = Float(XROrbitCameraState.defaultFieldOfViewDeg)
       cameraAnchor.addChild(camera)
       arView.scene.addAnchor(cameraAnchor)
       context.coordinator.camera = camera
@@ -1222,6 +1224,12 @@
 
       if shouldSnapBounds {
         coordinator.orbit.setBounds(center: sceneBounds.center, radius: sceneBounds.radius)
+        if let session = runtimeSession?.session {
+          let ideal = session.sceneIdealAspect(
+            forTarget: coordinator.orbit.hasCustomTarget ? coordinator.orbit.turntablePivot : nil,
+            radius: coordinator.orbit.framingRadius)
+          coordinator.orbit.setIdealAspect(ideal)
+        }
       }
 
       coordinator.modelScale = modelScale

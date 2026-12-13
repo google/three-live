@@ -1552,6 +1552,74 @@ public final class XRLiveRuntimeSession {
     )
   }
 
+  /// Computes `<model-viewer>`'s `idealAspect` (`ModelScene.updateFraming`) from the transformed
+  /// bounding-box corners of all visible mesh nodes, excluding `boundsIgnore` (with an all-visible
+  /// fallback). Pass `target` when `camera-target` is set so the framing sphere and aspect are
+  /// measured about the camera target.
+  public func sceneIdealAspect(
+    forTarget target: SIMD3<Double>? = nil,
+    radius: Double? = nil,
+    framedFovDeg: Double = XROrbitCameraState.defaultFieldOfViewDeg
+  ) -> Double {
+    var corners: [SIMD3<Double>] = []
+    var allCorners: [SIMD3<Double>] = []
+    var bMin = SIMD3<Double>(repeating: .greatestFiniteMagnitude)
+    var bMax = SIMD3<Double>(repeating: -.greatestFiniteMagnitude)
+    var allMin = SIMD3<Double>(repeating: .greatestFiniteMagnitude)
+    var allMax = SIMD3<Double>(repeating: -.greatestFiniteMagnitude)
+    for i in 0..<nodes.count {
+      guard isEffectivelyVisible(i), let local = localBounds(forNode: i) else { continue }
+      let m = sceneMatrix(of: i)
+      let ignored = isBoundsIgnored(i)
+      for c in 0..<8 {
+        let lx = (c & 1) != 0 ? local.max.x : local.min.x
+        let ly = (c & 2) != 0 ? local.max.y : local.min.y
+        let lz = (c & 4) != 0 ? local.max.z : local.min.z
+        let w = m * SIMD4<Float>(lx, ly, lz, 1)
+        let p = SIMD3<Double>(Double(w.x), Double(w.y), Double(w.z))
+        guard p.x.isFinite && p.y.isFinite && p.z.isFinite else { continue }
+        allCorners.append(p)
+        allMin = simd_min(allMin, p)
+        allMax = simd_max(allMax, p)
+        if !ignored {
+          corners.append(p)
+          bMin = simd_min(bMin, p)
+          bMax = simd_max(bMax, p)
+        }
+      }
+    }
+    let pts = corners.isEmpty ? allCorners : corners
+    guard !pts.isEmpty else { return 1 }
+    let minPt = corners.isEmpty ? allMin : bMin
+    let maxPt = corners.isEmpty ? allMax : bMax
+    let validTarget: SIMD3<Double>?
+    if let t = target, t.x.isFinite && t.y.isFinite && t.z.isFinite {
+      validTarget = t
+    } else {
+      validTarget = nil
+    }
+    let fc = validTarget ?? ((minPt + maxPt) * 0.5)
+    var maxDist = 0.0
+    for p in pts {
+      let d = simd_length(p - fc)
+      if d > maxDist { maxDist = d }
+    }
+    let defaultR: Double
+    if validTarget != nil {
+      defaultR = max(0.5, maxDist)
+    } else {
+      defaultR = max(0.5, simd_length(maxPt - minPt) * 0.5)
+    }
+    let r: Double
+    if let rad = radius, rad.isFinite, rad > 1e-6 {
+      r = max(rad, maxDist)
+    } else {
+      r = defaultR
+    }
+    return XROrbitCameraState.computeIdealAspect(
+      points: pts, center: fc, radius: r, framedFovDeg: framedFovDeg)
+  }
+
   /// The local transform of node `index`.
   public func nodeTransform(at index: Int) -> XRNodeTransform? {
     guard index >= 0, index < nodes.count else { return nil }

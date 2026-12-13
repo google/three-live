@@ -469,12 +469,12 @@
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
-          "notes": "Native defaults match <model-viewer> and the web (30deg, clamped to min/max-field-of-view, default 12deg / framed 30deg); native max-field-of-view is not widened by the ideal aspect."
+          "notes": "Native defaults match <model-viewer> and the web (30deg, clamped to min/max-field-of-view, default 12deg / framed 30deg) and widen vertical FOV on narrow viewports via idealAspect / effectiveFieldOfViewDeg."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
-          "notes": "Native defaults match <model-viewer> and the web (30deg, clamped to min/max-field-of-view, default 12deg / framed 30deg); native max-field-of-view is not widened by the ideal aspect."
+          "notes": "Native defaults match <model-viewer> and the web (30deg, clamped to min/max-field-of-view, default 12deg / framed 30deg) and widen vertical FOV on narrow viewports via idealAspect / effectiveFieldOfViewDeg."
         }
       }
     },
@@ -4330,12 +4330,12 @@
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web) and widen vertical FOV on narrow viewports via idealAspect / effectiveFieldOfViewDeg; zoom moves the radius only (no zoom-by-FOV)."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web) and widen vertical FOV on narrow viewports via idealAspect / effectiveFieldOfViewDeg; zoom moves the radius only (no zoom-by-FOV)."
         }
       }
     },
@@ -4351,12 +4351,12 @@
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web) and widen vertical FOV on narrow viewports via idealAspect / effectiveFieldOfViewDeg; zoom moves the radius only (no zoom-by-FOV)."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web) and widen vertical FOV on narrow viewports via idealAspect / effectiveFieldOfViewDeg; zoom moves the radius only (no zoom-by-FOV)."
         }
       }
     },
@@ -4499,12 +4499,12 @@
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web) and widen vertical FOV on narrow viewports via idealAspect / effectiveFieldOfViewDeg; zoom moves the radius only (no zoom-by-FOV)."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web) and widen vertical FOV on narrow viewports via idealAspect / effectiveFieldOfViewDeg; zoom moves the radius only (no zoom-by-FOV)."
         }
       }
     },
@@ -4520,12 +4520,12 @@
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web) and widen vertical FOV on narrow viewports via idealAspect / effectiveFieldOfViewDeg; zoom moves the radius only (no zoom-by-FOV)."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
-          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web), but zoom moves the radius only (no zoom-by-FOV) and max-field-of-view is not widened by the ideal aspect."
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view with <model-viewer>'s defaults (12deg / framed 30deg, like the web) and widen vertical FOV on narrow viewports via idealAspect / effectiveFieldOfViewDeg; zoom moves the radius only (no zoom-by-FOV)."
         }
       }
     },
@@ -4577,10 +4577,14 @@
           "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "Exposed via XROrbitCameraState.idealAspect / computeIdealAspect and XRLiveRuntimeSession.sceneIdealAspect."
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "Exposed via OrbitCameraState.idealAspect / computeIdealAspect and GltfSceneIndex.computeIdealAspect."
         }
       }
     },
@@ -5200,14 +5204,6 @@
     "method:resetInteractionPrompt.android": {
       "kind": "permanent",
       "reason": "Re-arms the DOM interaction-prompt overlay; native apps draw their own onboarding hints."
-    },
-    "method:getIdealAspect.ios": {
-      "kind": "permanent",
-      "reason": "DOM layout helper for sizing the element box to the model; native views are sized by the host app layout."
-    },
-    "method:getIdealAspect.android": {
-      "kind": "permanent",
-      "reason": "DOM layout helper for sizing the element box to the model; native views are sized by the host app layout."
     },
     "method:updateFraming.ios": {
       "kind": "permanent",

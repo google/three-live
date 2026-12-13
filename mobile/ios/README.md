@@ -173,8 +173,9 @@ spring, orbit), `ManipulationHandles`, `WorldUnderstanding.unprojectDetection`,
 `<three-live>` attribute strings via `XRCameraOptions` and uses `<model-viewer>` defaults:
 `camera-orbit="0deg 75deg 105%"` (`%` radii relative to the ideal distance
 `framingRadius / sin(fov / 2)`, where `framingRadius = boundsRadius + |camera-target − center|`;
-`auto` = the default; `zoom = idealDistance / distance`), `field-of-view="30deg"`,
-`rotation-per-second="auto"` (π/32 rad/s), and a turntable (`turntableMatrix`) that spins the
+`auto` = the default; `zoom = idealDistance / distance`), `field-of-view="30deg"` (widened on
+narrow viewports via `idealAspect` / `effectiveFieldOfViewDeg(aspect:)`, matching `<model-viewer>`
+and Web), `rotation-per-second="auto"` (π/32 rad/s), and a turntable (`turntableMatrix`) that spins the
 model about `camera-target` (else the bounds center). `distanceMode: "absolute"` frames at a
 fixed `3m` instead.
 

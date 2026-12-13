@@ -79,7 +79,9 @@ ThreeCompiler.compile(script).use { glb ->
   `framingRadius / sin(fov / 2)`, where `framingRadius = boundsRadius +
   |camera-target − center|`; `auto` = the default; `zoom = idealDistance /
   distance`),
-  `field-of-view="30deg"`, `rotation-per-second="auto"` (π/32 rad/s), and a
+  `field-of-view="30deg"` (widened on narrow viewports via `idealAspect` /
+  `effectiveFieldOfViewDeg(aspect)`, matching `<model-viewer>` and Web),
+  `rotation-per-second="auto"` (π/32 rad/s), and a
   turntable that spins the model about `camera-target` (else the bounds
   center). `distanceMode = "absolute"` frames at a fixed `3m` instead.
 - **Node indices** are glTF indices. Native compiled GLBs use the same node

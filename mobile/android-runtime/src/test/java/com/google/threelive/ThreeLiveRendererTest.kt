@@ -288,6 +288,82 @@ class ThreeLiveRendererTest {
   }
 
   @Test
+  fun idealAspectWidensVerticalFovOnNarrowViewports() {
+    val halfRad = Math.toRadians(15.0)
+    // Wide horizontal bar: 10 x 1 x 1 (half-extent 5, 0.5, 0.5).
+    val wideR = Math.sqrt(25.0 + 0.25 + 0.25)
+    val corners = DoubleArray(8 * 3)
+    var idx = 0
+    for (sx in doubleArrayOf(-5.0, 5.0)) {
+      for (sy in doubleArrayOf(-0.5, 0.5)) {
+        for (sz in doubleArrayOf(-0.5, 0.5)) {
+          corners[idx++] = sx
+          corners[idx++] = sy
+          corners[idx++] = sz
+        }
+      }
+    }
+    val expectedWide =
+      (Math.hypot(5.0, 0.5) / (wideR / Math.sin(halfRad) - 0.5)) / Math.tan(halfRad)
+    val fromPoints =
+      OrbitCameraState.computeIdealAspect(corners, doubleArrayOf(0.0, 0.0, 0.0), wideR)
+    val fromBox = OrbitCameraState.computeIdealAspectFromBox(5.0, 0.5, 0.5, wideR)
+    assertEquals(expectedWide, fromPoints, 1e-9)
+    assertEquals(expectedWide, fromBox, 1e-9)
+
+    val cam = OrbitCameraState()
+    cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), wideR, fromPoints)
+    assertEquals(expectedWide, cam.idealAspect, 1e-9)
+    // Portrait viewport (aspect 0.5 < idealAspect) widens vertical FOV per adjustedFoV.
+    val expectedPortrait =
+      2.0 * Math.toDegrees(Math.atan(Math.tan(halfRad) * (expectedWide / 0.5)))
+    assertEquals(expectedPortrait, cam.effectiveFieldOfViewDeg(0.5), 1e-9)
+    assertEquals(expectedPortrait, cam.effectiveMaximumFieldOfViewDeg(0.5), 1e-9)
+    assertTrue(cam.effectiveFieldOfViewDeg(0.5) > 50.0)
+    // Landscape viewport (aspect 1.6 >= idealAspect) leaves vertical FOV unchanged.
+    assertEquals(30.0, cam.effectiveFieldOfViewDeg(1.6), 1e-9)
+    // Extreme narrow viewport caps at 120 deg (matches web computeEffectiveFovDeg).
+    assertEquals(120.0, cam.effectiveFieldOfViewDeg(0.05), 1e-9)
+    // viewportRay uses the widened vertical FOV in portrait.
+    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 5m"))
+    cam.snap()
+    val o = DoubleArray(3)
+    val d = DoubleArray(3)
+    cam.viewportRay(0.0, 1.0, 0.5, o, d)
+    val expectedTanHalf = Math.tan(Math.toRadians(expectedPortrait) / 2.0)
+    val expectedDirY = expectedTanHalf / Math.sqrt(1.0 + expectedTanHalf * expectedTanHalf)
+    assertEquals(expectedDirY, d[1], 1e-9)
+
+    // Tall thin tower (1 x 10 x 1): small idealAspect (~0.18), so portrait 0.5 does NOT widen.
+    val tallAspect = OrbitCameraState.computeIdealAspectFromBox(0.5, 5.0, 0.5, wideR)
+    assertTrue(tallAspect < 0.5)
+    cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), wideR, tallAspect)
+    assertEquals(30.0, cam.effectiveFieldOfViewDeg(0.5), 1e-9)
+
+    // End-to-end glTF scene: computeIdealAspect matches the formula and ignores boundsIgnore.
+    val wideJson =
+      """
+      {
+        "asset": { "version": "2.0" },
+        "nodes": [
+          { "name": "WideBar", "mesh": 0 },
+          { "name": "IgnoredFloor", "mesh": 1, "extras": { "boundsIgnore": true } }
+        ],
+        "meshes": [
+          { "primitives": [{ "attributes": { "POSITION": 0 } }] },
+          { "primitives": [{ "attributes": { "POSITION": 1 } }] }
+        ],
+        "accessors": [
+          { "componentType": 5126, "count": 8, "type": "VEC3", "min": [-5.0, -0.5, -0.5], "max": [5.0, 0.5, 0.5] },
+          { "componentType": 5126, "count": 8, "type": "VEC3", "min": [-50.0, -0.1, -50.0], "max": [50.0, 0.1, 50.0] }
+        ]
+      }
+      """.trimIndent()
+    val sceneIdx = GltfSceneIndex(wideJson)
+    assertEquals(expectedWide, sceneIdx.computeIdealAspect()!!, 1e-6)
+  }
+
+  @Test
   fun zoomStepsMoveTenPercentPerPress() {
     val cam = OrbitCameraState()
     cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 4m"))

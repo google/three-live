@@ -87,6 +87,9 @@ public struct XRCameraChange: Sendable, Equatable {
 public struct XROrbitCameraState: Sendable {
   public private(set) var boundsCenter = SIMD3<Double>(0, 0, 0)
   public private(set) var boundsRadius: Double = 1
+  /// Width / height aspect that frames the loaded model without horizontal clipping
+  /// (`<model-viewer>` `ModelScene.idealAspect`), used by `effectiveFieldOfViewDeg(aspect:)`.
+  public private(set) var idealAspect: Double = 1
   /// Vertical field of view in degrees (`<model-viewer>`'s default `30`), clamped to
   /// `minimumFieldOfViewDeg…maximumFieldOfViewDeg`.
   public private(set) var fieldOfViewDeg: Double = XROrbitCameraState.defaultFieldOfViewDeg
@@ -94,7 +97,8 @@ public struct XROrbitCameraState: Sendable {
   public private(set) var minimumFieldOfViewDeg: Double =
     XROrbitCameraState.defaultMinFieldOfViewDeg
   /// `max-field-of-view` in degrees. Unset (`auto`) it is the framed default `30`, like
-  /// `<model-viewer>` (which also widens it for narrow viewports by the ideal aspect).
+  /// `<model-viewer>`; `effectiveFieldOfViewDeg(aspect:)` widens it on narrow viewports by
+  /// `idealAspect`.
   public private(set) var maximumFieldOfViewDeg: Double = XROrbitCameraState.defaultFieldOfViewDeg
   private var requestedFieldOfViewDeg: Double = XROrbitCameraState.defaultFieldOfViewDeg
   /// `zoom-sensitivity` (default 1).
@@ -244,15 +248,115 @@ public struct XROrbitCameraState: Sendable {
   }
 
   /// Frames the scene after a load (initial orbit radius, else `105%` of `idealDistance`, else
-  /// `3.0m` when `distanceMode == "absolute"`) and snaps the easing.
-  public mutating func setBounds(center: SIMD3<Double>, radius: Double) {
+  /// `3.0m` when `distanceMode == "absolute"`) and snaps the easing. Pass `idealAspect` from
+  /// `XRLiveRuntimeSession.sceneIdealAspect` or `computeIdealAspect(...)` to widen the vertical
+  /// field of view on narrow viewports like `<model-viewer>`.
+  public mutating func setBounds(
+    center: SIMD3<Double>, radius: Double, idealAspect: Double? = nil
+  ) {
     if center.x.isFinite && center.y.isFinite && center.z.isFinite { boundsCenter = center }
     boundsRadius = (radius.isFinite && radius > 1e-6) ? radius : 1
+    if let aspect = idealAspect, aspect.isFinite, aspect > 0 {
+      self.idealAspect = aspect
+    } else {
+      self.idealAspect = 1
+    }
     turntable = 0
     targetTheta = clampTheta(initialTheta ?? targetTheta)
     targetPhi = clampPhi(initialPhi ?? targetPhi)
     targetDistance = clampDistance(resolvedInitialDistance)
     snap()
+  }
+
+  /// Sets `<model-viewer>`'s `idealAspect` (width / height) for narrow-viewport vertical FOV
+  /// widening; non-finite or non-positive values fall back to `1`.
+  public mutating func setIdealAspect(_ value: Double) {
+    idealAspect = (value.isFinite && value > 0) ? value : 1
+  }
+
+  /// Whether an explicit `camera-target` is active.
+  public var hasCustomTarget: Bool { customTarget != nil }
+
+  /// Vertical field of view (degrees) widened for a viewport of `aspect` (width / height) so the
+  /// framed model is not clipped horizontally, matching `<model-viewer>` `ModelScene.adjustedFoV`
+  /// and the web viewer (`computeEffectiveFovDeg`):
+  /// `2 * atan(tan(fieldOfViewDeg / 2) * max(1, idealAspect / aspect))`, capped at `120°` (or
+  /// `fieldOfViewDeg` when an explicit `max-field-of-view` exceeds `120°`).
+  public func effectiveFieldOfViewDeg(aspect: Double) -> Double {
+    adjustedFieldOfViewDeg(fieldOfViewDeg, aspect: aspect)
+  }
+
+  /// `maximumFieldOfViewDeg` widened for a narrow viewport of `aspect` (width / height).
+  public func effectiveMaximumFieldOfViewDeg(aspect: Double) -> Double {
+    adjustedFieldOfViewDeg(maximumFieldOfViewDeg, aspect: aspect)
+  }
+
+  private func adjustedFieldOfViewDeg(_ fovDeg: Double, aspect: Double) -> Double {
+    let a = (aspect.isFinite && aspect > 0) ? max(0.01, aspect) : 1.0
+    let ideal = (idealAspect.isFinite && idealAspect > 0) ? idealAspect : 1.0
+    let scale = max(1.0, ideal / a)
+    if scale <= 1.0 { return fovDeg }
+    let vertical = tan(fovDeg * .pi / 360) * scale
+    let cap = min(179.0, max(120.0, fovDeg))
+    return min(cap, 2 * atan(vertical) * 180 / .pi)
+  }
+
+  /// Computes `<model-viewer>`'s `idealAspect` (`ModelScene.updateFraming`) from world-space
+  /// `points` (mesh vertices or transformed AABB corners) about `center` for a framing sphere of
+  /// `radius` at `framedFovDeg` (default 30°). Returns `1` when `points` is empty or degenerate.
+  public static func computeIdealAspect(
+    points: [SIMD3<Double>],
+    center: SIMD3<Double>,
+    radius: Double,
+    framedFovDeg: Double = defaultFieldOfViewDeg
+  ) -> Double {
+    guard !points.isEmpty, radius.isFinite, radius > 1e-6 else { return 1 }
+    let fov =
+      (framedFovDeg.isFinite && framedFovDeg > 0 && framedFovDeg < 180)
+      ? framedFovDeg : defaultFieldOfViewDeg
+    let halfRad = fov * .pi / 360
+    let tanHalf = tan(halfRad)
+    guard tanHalf > 1e-6 else { return 1 }
+    let idealDist = radius / max(0.1, sin(halfRad))
+    var maxHorizTan = 0.0
+    for p in points {
+      guard p.x.isFinite && p.y.isFinite && p.z.isFinite else { continue }
+      let dx = p.x - center.x
+      let dy = p.y - center.y
+      let dz = p.z - center.z
+      let denom = idealDist - abs(dy)
+      if denom > 1e-4 {
+        let t = hypot(dx, dz) / denom
+        if t > maxHorizTan { maxHorizTan = t }
+      }
+    }
+    return maxHorizTan > 0 ? maxHorizTan / tanHalf : 1
+  }
+
+  /// Computes `idealAspect` from a centered axis-aligned box's `halfExtent` and framing `radius`
+  /// (fallback when per-mesh geometry bounds are unavailable).
+  public static func computeIdealAspectFromBox(
+    halfExtent: SIMD3<Double>,
+    radius: Double,
+    framedFovDeg: Double = defaultFieldOfViewDeg
+  ) -> Double {
+    let hx = abs(halfExtent.x)
+    let hy = abs(halfExtent.y)
+    let hz = abs(halfExtent.z)
+    guard hx.isFinite && hy.isFinite && hz.isFinite, radius.isFinite, radius > 1e-6 else {
+      return 1
+    }
+    let fov =
+      (framedFovDeg.isFinite && framedFovDeg > 0 && framedFovDeg < 180)
+      ? framedFovDeg : defaultFieldOfViewDeg
+    let halfRad = fov * .pi / 360
+    let tanHalf = tan(halfRad)
+    guard tanHalf > 1e-6 else { return 1 }
+    let idealDist = radius / max(0.1, sin(halfRad))
+    let denom = idealDist - hy
+    guard denom > 1e-4 else { return 1 }
+    let maxHorizTan = hypot(hx, hz) / denom
+    return maxHorizTan > 0 ? maxHorizTan / tanHalf : 1
   }
 
   /// Jumps the eased state to the targets.
@@ -362,8 +466,8 @@ public struct XROrbitCameraState: Sendable {
     var r = SIMD3<Double>(-f.z, 0, f.x)
     r = simd_length(r) > 1e-12 ? simd_normalize(r) : SIMD3<Double>(1, 0, 0)
     let u = simd_cross(r, f)
-    let tanHalf = tan(fieldOfViewDeg * .pi / 360)
     let a = (aspect.isFinite && aspect > 0) ? aspect : 1
+    let tanHalf = tan(effectiveFieldOfViewDeg(aspect: a) * .pi / 360)
     let d = simd_normalize(f + r * (ndc.x * tanHalf * a) + u * (ndc.y * tanHalf))
     return (o, d)
   }
