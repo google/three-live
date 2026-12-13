@@ -297,6 +297,7 @@ export async function buildSceneCorpus(sceneIds) {
   if (typeof kits.installFrames === 'function') kits.installFrames(THREE);
   kits.installArchitectureKit(THREE);
   kits.installInteriorKit(THREE);
+  kits.installLandscapeKit(THREE);
   kits.installMechanicalKit(THREE);
 
   const builders = {

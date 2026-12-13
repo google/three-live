@@ -491,7 +491,7 @@ assert(
     // registerStandardSemanticDomainPacks helper (per-store & global)
     const perStore = SemanticDocumentStore.createCore('helper_store');
     registerStandardSemanticDomainPacks(perStore);
-    assert(perStore.listTypes().length === 14, `Pluggable packs: 3 core + 11 domain types (got ${perStore.listTypes().length})`);
+    assert(perStore.listTypes().length === 17, `Pluggable packs: 3 core + 14 domain types (got ${perStore.listTypes().length})`);
 
     // (e) Validation rejections: blank, NUL, >128 chars, invalid type name (atomic), >64 cap
     let threwBlank = false;
@@ -541,8 +541,8 @@ assert(
     clearSemanticDomainPacks();
     registerStandardSemanticDomainPacks();
     assert(
-      new SemanticDocumentStore('global_std').listTypes().length === 14,
-      'Pluggable packs: global registerStandardSemanticDomainPacks() populates new stores with 14 types',
+      new SemanticDocumentStore('global_std').listTypes().length === 17,
+      'Pluggable packs: global registerStandardSemanticDomainPacks() populates new stores with 17 types',
     );
 
     // Defensive clone isolation + duplicate normalized type rejection + string-with-values enum parity
@@ -607,7 +607,7 @@ assert(
         'mobile/android-runtime/src/main/java/com/google/threelive/SemanticSceneDocument.kt',
       ];
       const forbidden =
-        /\b(mechanical|architecture|interior|industrial|science|semantic-domain-types|semantic_domain_types|SemanticDomainTypePacks)\b/i;
+        /\b(mechanical|architecture|interior|industrial|science|landscape|semantic-domain-types|semantic_domain_types|SemanticDomainTypePacks)\b/i;
       for (const rel of coreFiles) {
         const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
         // Exclude inline Rust #[cfg(test)] mod if present; core files themselves have zero kit refs

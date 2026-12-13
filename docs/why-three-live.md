@@ -167,9 +167,9 @@ Developers evaluating Three-Live usually ask two sharp questions first:
     `.usdz` export. `three-live-cli mcp` closes that gap without requiring a
     browser or GPU—giving agents headless multi-angle renders, reference-image
     silhouette diffs, geometric overlap/bounds checks, verified `.glb`/`.usdz`
-    export, and watertight parametric domain kits (`THREE.Mechanical`,
+    export, and parametric domain kits (`THREE.Mechanical`,
     `THREE.Architecture`, `THREE.Industrial`, `THREE.Science`,
-    `THREE.Interior`) so 500 lines of hallucinated trig
+    `THREE.Interior`, `THREE.Landscape`) so 500 lines of hallucinated trig
     become 20 lines of accurate geometry.
 
 ### Quick decision guide {#decision-guide}

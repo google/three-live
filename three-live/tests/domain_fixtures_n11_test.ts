@@ -28,6 +28,7 @@ import * as path from 'node:path';
 import {readAccessorAsFloat32} from '../src/accessor';
 import {industrialKitPlugin} from '../src/kit-industrial';
 import {interiorKitPlugin} from '../src/kit-interior';
+import {landscapeKitPlugin} from '../src/kit-landscape';
 import {mechanicalKitPlugin} from '../src/kit-mechanical';
 import {scienceKitPlugin} from '../src/kit-science';
 import {framesPlugin} from '../src/kits/frames';
@@ -50,7 +51,7 @@ function assert(cond: boolean, name: string, detail = ''): void {
   }
 }
 
-for (const p of [mechanicalKitPlugin, industrialKitPlugin, scienceKitPlugin, interiorKitPlugin, framesPlugin]) {
+for (const p of [mechanicalKitPlugin, industrialKitPlugin, scienceKitPlugin, interiorKitPlugin, landscapeKitPlugin, framesPlugin]) {
   // tslint:disable-next-line:no-any
   registerPlugin(p as any);
 }
@@ -123,8 +124,8 @@ function bakedTranslation(glb: Obj, nodeName: string): Array<{t: number; p: numb
   return [];
 }
 
-console.log('=== Running domain_fixtures_n11_test.ts (Phase N11 Fixtures: M2, I1, I2, S1, S2, N2) ===');
-assert(manifest.length === 6, `fixtures_n11.json defines 6 fixtures (got ${manifest.length})`);
+console.log('=== Running domain_fixtures_n11_test.ts (Phase N11 Fixtures: M2, I1, I2, S1, S2, N2, L1) ===');
+assert(manifest.length === 7, `fixtures_n11.json defines 7 fixtures (got ${manifest.length})`);
 
 for (const entry of manifest) {
   const src = fs.readFileSync(path.join(repoRoot, entry.fixture), 'utf8');
@@ -264,6 +265,37 @@ for (const entry of manifest) {
     assert(variants.includes('WarmWalnut') && variants.includes('SageMatte'), `N2: finish variants exported (${variants.join(', ')})`);
     assert((glb.gltf.scenes?.[0]?.extras?.bookmarks?.length ?? 0) === 3, 'N2: 3 camera bookmarks exported');
     assert((glb.gltf.extensions?.KHR_lights_punctual?.lights?.length ?? 0) >= 1, 'N2: cove light exported as a punctual light');
+  } else if (entry.id === 'L1') {
+    const seenGeoms = new Set<unknown>();
+    let uniqueVerts = 0;
+    let meshCount = 0;
+    scene.traverse((o: Obj) => {
+      if (o.isMesh || o.isInstancedMesh) {
+        meshCount++;
+        if (o.geometry && !seenGeoms.has(o.geometry)) {
+          seenGeoms.add(o.geometry);
+          uniqueVerts += o.geometry.attributes?.position?.count ?? 0;
+        }
+      }
+    });
+    assert(uniqueVerts < 100000 && meshCount < 1000, `L1: within strict limits (${uniqueVerts} verts, ${meshCount} meshes)`);
+    assert(
+      gNode('L1_Terrain')?.extras?.xr?.navigable === 'walkable' &&
+        gNode('L1_EntryPath')?.extras?.xr?.navigable === 'walkable',
+      'L1: terrain and entry path export xr.navigable = walkable',
+    );
+    const treeIds = [
+      ['L1_Tree_Spreading', 'tree/spreading'],
+      ['L1_Tree_Oval', 'tree/oval'],
+      ['L1_Tree_Columnar', 'tree/columnar'],
+      ['L1_Tree_Conifer', 'tree/conifer'],
+      ['L1_Tree_MultiStem', 'tree/multi-stem'],
+      ['L1_Tree_Palm', 'tree/palm'],
+    ];
+    assert(
+      treeIds.every(([n, id]) => gNode(n)?.extras?.asset?.id === id),
+      'L1: all 6 trees carry userData.asset swap hooks matching their habit',
+    );
   }
 }
 

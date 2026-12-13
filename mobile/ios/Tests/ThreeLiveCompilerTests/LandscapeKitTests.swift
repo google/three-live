@@ -1,0 +1,153 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import Foundation
+import XCTest
+
+@testable import ThreeLiveCompiler
+@testable import ThreeLiveRuntime
+
+/// Cross-platform parity tests for `kit-landscape` (`THREE.Landscape`) and its
+/// pluggable Layer 4 semantic domain pack (`SemanticDomainTypePacks.landscape`).
+final class LandscapeKitTests: XCTestCase {
+
+  private func parse(_ s: String) throws -> [String: Any] {
+    let data = try XCTUnwrap(s.data(using: .utf8))
+    return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+  }
+
+  private static let landscapeScript = """
+    const mat = new THREE.MeshStandardMaterial({ color: 0x6b8e4e, roughness: 0.85 });
+
+    const terrain = new THREE.Mesh(
+      new THREE.Landscape.TerrainGeometry({
+        width: 14,
+        depth: 12,
+        gradePoints: [[-7, 0, 6], [7, 0.8, -6]],
+        detail: 'low',
+      }),
+      mat
+    );
+    terrain.name = 'LandTerrain';
+    scene.add(terrain);
+
+    const wall = new THREE.Mesh(
+      new THREE.Landscape.RetainingWallGeometry({
+        path: [[-4, 0, 1], [0, 0.2, 1.4], [4, 0.4, 1]],
+        height: 0.8,
+        detail: 'low',
+      }),
+      mat
+    );
+    wall.name = 'LandWall';
+    scene.add(wall);
+
+    const walk = new THREE.Mesh(
+      new THREE.Landscape.PathGeometry({
+        path: [[0, 0, 5], [0, 0.3, 0], [0, 0.6, -5]],
+        width: 1.5,
+        curb: true,
+        detail: 'low',
+      }),
+      mat
+    );
+    walk.name = 'LandPath';
+    scene.add(walk);
+
+    const fence = new THREE.Mesh(
+      new THREE.Landscape.FenceGeometry({
+        path: [[-6, 0, 4], [-6, 0.5, -4]],
+        style: 'shiplap',
+        gradeMode: 'stepped',
+        detail: 'low',
+      }),
+      mat
+    );
+    fence.name = 'LandFence';
+    scene.add(fence);
+
+    const oak = THREE.Landscape.createTree({
+      habit: 'spreading',
+      height: 7.0,
+      spread: 6.5,
+      seed: 11,
+      detail: 'low',
+    });
+    oak.name = 'LandOak';
+    oak.position.set(-3, 0, -2);
+    scene.add(oak);
+
+    const ferns = THREE.Landscape.createPlantPatch({
+      kind: 'fern',
+      radius: 1.4,
+      count: 6,
+      seed: 12,
+      detail: 'low',
+    });
+    ferns.name = 'LandFerns';
+    ferns.position.set(3, 0, 2);
+    scene.add(ferns);
+    """
+
+  func testLandscapeKitCompilesAllConstructorsAndHelpers() async throws {
+    let glb = try await ThreeCompiler.compile(Self.landscapeScript)
+    XCTAssertGreaterThan(glb.count, 2000, "Compiled landscape GLB should be non-trivial")
+
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    session.start()
+    for name in ["LandTerrain", "LandWall", "LandPath", "LandFence", "LandOak", "LandFerns"] {
+      XCTAssertNotNil(session.nodeIndex(named: name), "Missing landscape node \(name)")
+    }
+  }
+
+  func testLandscapeSemanticPackRegistersAndCompiles() async throws {
+    let doc = try SemanticSceneDocument(
+      documentId: "ios_landscape_doc",
+      domainPacks: SemanticDomainTypePacks.all
+    )
+    let typesRes = try parse(doc.call("{\"op\":\"listTypes\"}"))
+    let types = Set(typesRes["result"] as? [String] ?? [])
+    for expected in ["landscape.tree", "landscape.plantPatch", "landscape.terrain"] {
+      XCTAssertTrue(types.contains(expected), "Missing semantic type \(expected)")
+    }
+
+    let applyRes = try parse(doc.call("""
+      {
+        "op": "apply",
+        "baseRevision": 0,
+        "ops": [
+          {"op": "addNode", "node": {"id": "yard", "type": "landscape.terrain", "props": {"width": 16, "depth": 14, "detail": "low"}}},
+          {"op": "addNode", "node": {"id": "oak", "type": "landscape.tree", "props": {"habit": "spreading", "height": 7.5, "spread": 6.5, "seed": 7, "detail": "low"}, "transform": {"position": [-3, 0, -2]}}},
+          {"op": "addNode", "node": {"id": "ferns", "type": "landscape.plantPatch", "props": {"kind": "fern", "radius": 1.4, "count": 6, "seed": 9, "detail": "low"}, "transform": {"position": [2.5, 0, 1.5]}}}
+        ]
+      }
+      """))
+    XCTAssertEqual(applyRes["ok"] as? Bool, true)
+
+    let script = doc.toScript()
+    XCTAssertTrue(script.contains("THREE.Landscape.createTree"))
+    XCTAssertTrue(script.contains("THREE.Landscape.createPlantPatch"))
+    XCTAssertTrue(script.contains("THREE.Landscape.TerrainGeometry"))
+
+    let glb = try await doc.compile()
+    XCTAssertGreaterThan(glb.count, 2000)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    session.start()
+    XCTAssertNotNil(session.nodeIndex(named: "yard"))
+    XCTAssertNotNil(session.nodeIndex(named: "oak"))
+    XCTAssertNotNil(session.nodeIndex(named: "ferns"))
+  }
+}

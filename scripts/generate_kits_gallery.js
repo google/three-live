@@ -420,6 +420,7 @@ async function renderThumbnails() {
   kits.installIndustrialKit(author.THREE);
   kits.installScienceKit(author.THREE);
   kits.installInteriorKit(author.THREE);
+  kits.installLandscapeKit(author.THREE);
 
   const onlyMissing = process.argv.includes('--only-missing');
   const domainArg = process.argv.find((a) => a.startsWith('--domain='));

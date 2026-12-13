@@ -149,12 +149,14 @@ fn main() {
             "../three-live/src/kit-industrial.ts",
             "../three-live/src/kit-science.ts",
             "../three-live/src/kit-interior.ts",
+            "../three-live/src/kit-landscape.ts",
             "../three-live/src/kits/frames.ts",
             "../three-live/src/kits/mechanical.ts",
             "../three-live/src/kits/architecture.ts",
             "../three-live/src/kits/industrial.ts",
             "../three-live/src/kits/science.ts",
             "../three-live/src/kits/interior.ts",
+            "../three-live/src/kits/landscape.ts",
             "assets/three-live-kits.min.js",
         ] {
             println!("cargo:rerun-if-changed={}", rel);

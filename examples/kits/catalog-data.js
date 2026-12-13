@@ -192,6 +192,29 @@ const DOMAINS = [
       },
     ],
   },
+  {
+    id: 'landscape',
+    namespace: 'Landscape',
+    title: 'Landscape & Site',
+    icon: '🌳',
+    accent: '#22c55e',
+    bundle: 'three-live-kit-landscape.min.js',
+    importPath: 'three-live/kits/landscape',
+    description:
+        '6 deterministic, Boa-safe site & vegetation elements: seeded gnarled trees across 6 botanical habits (with instanced foliage sprigs/fronds and AssetResolver swap hooks), instanced shrub/grass/fern/groundcover patches, walkable graded terrain heightfields, curved retaining walls with coping, sloped walkways with curbs, and stepped/raked fences.',
+    helpers: [
+      {
+        call: 'THREE.Landscape.createTree(options, materials?)',
+        summary:
+            'Instanced 3-tone foliage canopy + gnarled spline trunk with userData.asset = {id: "tree/<habit>"} swap hook',
+      },
+      {
+        call: 'THREE.Landscape.createPlantPatch(options, materials?)',
+        summary:
+            'Instanced shrub, grass, fern, or groundcover patch over a radius or polygon with optional elevationFn',
+      },
+    ],
+  },
 ];
 
 const
@@ -3678,6 +3701,280 @@ const
                 code: wrapScene([
                   'const geom = new THREE.Interior.FinishZoneGeometry({ pattern: "wainscoting", width: 2.6, height: 1.15, panels: 4 });',
                   'scene.add(new THREE.Mesh(geom, THREE.Interior.materials(geom, { cabinet_front: "satin-white", wood: "satin-white" })));',
+                ]),
+              },
+            ],
+          },
+
+          // =========================================================================
+          // 6. LANDSCAPE & SITE (6)
+          // =========================================================================
+          {
+            slug: 'landscape-tree',
+            domain: 'landscape',
+            ctor: 'TreeGeometry',
+            summary:
+                'Seeded gnarled spline trees across 6 botanical habits (spreading, oval, columnar, conifer, multi-stem, palm) with root flare, crown clearance & instanced foliage via createTree.',
+            tags: ['tree', 'oak', 'conifer', 'palm', 'vegetation', 'foliage', 'landscape'],
+            orbit: {theta: 32, phi: 16, zoom: 1.25},
+            variants: [
+              {
+                label: 'Spreading Oak (createTree)',
+                code: wrapScene([
+                  'const tree = THREE.Landscape.createTree({',
+                  '  habit: "spreading", height: 7.5, spread: 7.2, forkHeight: 0.30, crown: { clearHeight: 2.1 }, seed: 101, detail: "medium"',
+                  '});',
+                  'scene.add(tree);',
+                ]),
+              },
+              {
+                label: 'Conifer Evergreen',
+                code: wrapScene([
+                  'const tree = THREE.Landscape.createTree({',
+                  '  habit: "conifer", height: 9.5, spread: 3.9, seed: 404, detail: "medium"',
+                  '});',
+                  'scene.add(tree);',
+                ]),
+              },
+              {
+                label: 'Palm Tree',
+                code: wrapScene([
+                  'const tree = THREE.Landscape.createTree({',
+                  '  habit: "palm", height: 7.0, spread: 3.8, lean: [0.55, 0.2], seed: 606, detail: "medium"',
+                  '});',
+                  'scene.add(tree);',
+                ]),
+              },
+              {
+                label: 'Multi-Stem Courtyard Tree',
+                code: wrapScene([
+                  'const tree = THREE.Landscape.createTree({',
+                  '  habit: "multi-stem", height: 4.8, spread: 4.4, seed: 505, detail: "medium"',
+                  '});',
+                  'scene.add(tree);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'landscape-plant',
+            domain: 'landscape',
+            ctor: 'PlantGeometry',
+            summary:
+                'Shrub, ornamental grass, fern & groundcover morphologies with polygon/radius instanced beds via createPlantPatch.',
+            tags: ['shrub', 'grass', 'fern', 'groundcover', 'planting', 'foliage'],
+            orbit: {theta: 30, phi: 26, zoom: 1.25},
+            variants: [
+              {
+                label: 'Shrub Bed (createPlantPatch)',
+                code: wrapScene([
+                  'const patch = THREE.Landscape.createPlantPatch({',
+                  '  kind: "shrub", radius: 1.6, count: 8, height: 0.85, spread: 1.0, seed: 701, detail: "medium"',
+                  '});',
+                  'scene.add(patch);',
+                ]),
+              },
+              {
+                label: 'Ornamental Fountain Grass',
+                code: wrapScene([
+                  'const patch = THREE.Landscape.createPlantPatch({',
+                  '  kind: "grass", radius: 1.3, count: 10, height: 0.65, spread: 0.7, seed: 702, detail: "medium"',
+                  '});',
+                  'scene.add(patch);',
+                ]),
+              },
+              {
+                label: 'Woodland Fern Rosettes',
+                code: wrapScene([
+                  'const patch = THREE.Landscape.createPlantPatch({',
+                  '  kind: "fern", radius: 1.4, count: 9, height: 0.52, spread: 0.85, seed: 703, detail: "medium"',
+                  '});',
+                  'scene.add(patch);',
+                ]),
+              },
+              {
+                label: 'Groundcover Mat',
+                code: wrapScene([
+                  'const patch = THREE.Landscape.createPlantPatch({',
+                  '  kind: "groundcover", radius: 1.5, count: 14, height: 0.16, spread: 0.62, seed: 704, detail: "medium"',
+                  '});',
+                  'scene.add(patch);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'landscape-terrain',
+            domain: 'landscape',
+            ctor: 'TerrainGeometry',
+            summary:
+                'Walkable graded terrain from heightfields, spot gradePoints, or elevationFn with smooth +Y normals, UVs & perimeter earth skirt.',
+            tags: ['terrain', 'topography', 'grading', 'heightfield', 'site', 'lawn'],
+            orbit: {theta: 36, phi: 26, zoom: 1.25},
+            variants: [
+              {
+                label: 'Graded Lot from gradePoints',
+                code: wrapScene([
+                  'const grass = new THREE.MeshStandardMaterial({ color: 0x5c7c3e, roughness: 0.92 });',
+                  'const earth = new THREE.MeshStandardMaterial({ color: 0x5b4636, roughness: 0.95 });',
+                  'const terrain = new THREE.Mesh(',
+                  '  new THREE.Landscape.TerrainGeometry({',
+                  '    width: 12, depth: 10, skirtDepth: 0.7, detail: "medium",',
+                  '    gradePoints: [[-6, 0, 5], [6, 0.2, 5], [0, 0.7, 0], [-6, 1.5, -5], [6, 1.8, -5]]',
+                  '  }),',
+                  '  [grass, earth]',
+                  ');',
+                  'scene.add(terrain);',
+                ]),
+              },
+              {
+                label: 'Rolling Hillside (elevationFn)',
+                code: wrapScene([
+                  'const grass = new THREE.MeshStandardMaterial({ color: 0x4f7838, roughness: 0.9 });',
+                  'const earth = new THREE.MeshStandardMaterial({ color: 0x5a4738, roughness: 0.95 });',
+                  'const terrain = new THREE.Mesh(',
+                  '  new THREE.Landscape.TerrainGeometry({',
+                  '    width: 12, depth: 12, skirtDepth: 0.6, detail: "medium",',
+                  '    elevationFn: (x, z) => 0.65 * Math.sin(x * 0.45) * Math.cos(z * 0.4) + 0.08 * x',
+                  '  }),',
+                  '  [grass, earth]',
+                  ');',
+                  'scene.add(terrain);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'landscape-retaining-wall',
+            domain: 'landscape',
+            ctor: 'RetainingWallGeometry',
+            summary:
+                'Clamped-miter curved or stepped polyline retaining wall with projecting coping cap & optional sub-grade footing.',
+            tags: ['retaining-wall', 'hardscape', 'masonry', 'coping', 'terrace'],
+            orbit: {theta: 32, phi: 20, zoom: 1.22},
+            variants: [
+              {
+                label: 'Curved Wall with Coping',
+                code: wrapScene([
+                  'const wallMat = new THREE.MeshStandardMaterial({ color: 0x9b9488, roughness: 0.88 });',
+                  'const capMat = new THREE.MeshStandardMaterial({ color: 0xc8c1b6, roughness: 0.76 });',
+                  'const wall = new THREE.Mesh(',
+                  '  new THREE.Landscape.RetainingWallGeometry({',
+                  '    path: [[-3.5, 0, 0.4], [-1.2, 0.1, 0.9], [1.2, 0.2, 0.9], [3.5, 0.3, 0.3]],',
+                  '    height: [0.75, 1.1, 1.1, 0.75], thickness: 0.32, coping: true, copingHeight: 0.08, copingOverhang: 0.045',
+                  '  }),',
+                  '  [wallMat, capMat]',
+                  ');',
+                  'scene.add(wall);',
+                ]),
+              },
+              {
+                label: 'Stepped Concrete Seat Wall',
+                code: wrapScene([
+                  'const conc = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.85 });',
+                  'const wall = new THREE.Mesh(',
+                  '  new THREE.Landscape.RetainingWallGeometry({',
+                  '    path: [[-3, 0, -1], [0, 0, 0.6], [3, 0, -1]],',
+                  '    height: 0.55, thickness: 0.42, coping: false',
+                  '  }),',
+                  '  conc',
+                  ');',
+                  'scene.add(wall);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'landscape-path',
+            domain: 'landscape',
+            ctor: 'PathGeometry',
+            summary:
+                'Walkable sloped walkway or flaring driveway ribbon with arc-length UVs, drainage crown & optional raised curbs.',
+            tags: ['path', 'walkway', 'driveway', 'sidewalk', 'paver', 'curb', 'hardscape'],
+            orbit: {theta: 34, phi: 24, zoom: 1.25},
+            variants: [
+              {
+                label: 'Curved Walkway with Curbs',
+                code: wrapScene([
+                  'const paver = new THREE.MeshStandardMaterial({ color: 0xb6aea0, roughness: 0.84 });',
+                  'const curb = new THREE.MeshStandardMaterial({ color: 0x847e74, roughness: 0.86 });',
+                  'const walk = new THREE.Mesh(',
+                  '  new THREE.Landscape.PathGeometry({',
+                  '    path: [[0, 0, 4.0], [0.5, 0.2, 1.3], [-0.4, 0.45, -1.4], [0, 0.7, -4.0]],',
+                  '    width: [2.0, 1.5, 1.5, 1.9], thickness: 0.09, crown: 0.02, curb: true',
+                  '  }),',
+                  '  [paver, curb]',
+                  ');',
+                  'scene.add(walk);',
+                ]),
+              },
+              {
+                label: 'Flaring Gravel Driveway',
+                code: wrapScene([
+                  'const gravel = new THREE.MeshStandardMaterial({ color: 0xa8a29e, roughness: 0.94 });',
+                  'const drive = new THREE.Mesh(',
+                  '  new THREE.Landscape.PathGeometry({',
+                  '    path: [[0, 0, 4.5], [0, 0.35, 0], [0, 0.6, -4.5]],',
+                  '    width: [3.2, 3.0, 5.2], thickness: 0.1, crown: 0.03, curb: false',
+                  '  }),',
+                  '  gravel',
+                  ');',
+                  'scene.add(drive);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'landscape-fence',
+            domain: 'landscape',
+            ctor: 'FenceGeometry',
+            summary:
+                'Board, shiplap & picket fences with stepped (grade-closing skirt) or raked slope modes, posts & optional top cap.',
+            tags: ['fence', 'shiplap', 'picket', 'board', 'privacy', 'hardscape'],
+            orbit: {theta: 30, phi: 16, zoom: 1.22},
+            variants: [
+              {
+                label: 'Stepped Cedar Shiplap',
+                code: wrapScene([
+                  'const cedar = new THREE.MeshStandardMaterial({ color: 0xbc8554, roughness: 0.8 });',
+                  'const frame = new THREE.MeshStandardMaterial({ color: 0x4b423b, roughness: 0.85 });',
+                  'const fence = new THREE.Mesh(',
+                  '  new THREE.Landscape.FenceGeometry({',
+                  '    path: [[-3.6, 0, 0], [0, 0.35, 0], [3.6, 0.7, 0]],',
+                  '    style: "shiplap", gradeMode: "stepped", height: 1.8, postSpacing: 2.4, topCap: true',
+                  '  }),',
+                  '  [cedar, frame]',
+                  ');',
+                  'scene.add(fence);',
+                ]),
+              },
+              {
+                label: 'Raked Vertical Board Fence',
+                code: wrapScene([
+                  'const wood = new THREE.MeshStandardMaterial({ color: 0xa67c52, roughness: 0.85 });',
+                  'const post = new THREE.MeshStandardMaterial({ color: 0x6b4f35, roughness: 0.88 });',
+                  'const fence = new THREE.Mesh(',
+                  '  new THREE.Landscape.FenceGeometry({',
+                  '    path: [[-3.6, 0, 0], [0, 0.35, 0], [3.6, 0.7, 0]],',
+                  '    style: "board", gradeMode: "raked", height: 1.8, postSpacing: 2.4',
+                  '  }),',
+                  '  [wood, post]',
+                  ');',
+                  'scene.add(fence);',
+                ]),
+              },
+              {
+                label: 'White Picket Fence',
+                code: wrapScene([
+                  'const white = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.65 });',
+                  'const fence = new THREE.Mesh(',
+                  '  new THREE.Landscape.FenceGeometry({',
+                  '    path: [[-3.2, 0, 0], [3.2, 0, 0]],',
+                  '    style: "picket", gradeMode: "stepped", height: 1.1, postSpacing: 2.1',
+                  '  }),',
+                  '  white',
+                  ');',
+                  'scene.add(fence);',
                 ]),
               },
             ],

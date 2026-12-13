@@ -291,11 +291,11 @@ final class SemanticSceneDocumentTests: XCTestCase {
       try SemanticSceneDocument.registerDomainPack(SemanticDomainPack(name: "cap.pack.0", types: []))
     )
 
-    // registerAll(into:) loads all 11 standard domain types + 3 core = 14.
+    // registerAll(into:) loads all 14 standard domain types + 3 core = 17.
     let fullDoc = SemanticSceneDocument.core(documentId: "ios_full")
     SemanticDomainTypePacks.registerAll(into: fullDoc)
     let fullTypes = (try parse(fullDoc.call("{\"op\":\"listTypes\"}")))["result"] as? [String] ?? []
-    XCTAssertEqual(fullTypes.count, 14)
+    XCTAssertEqual(fullTypes.count, 17)
 
     // Atomic bulk global registration near 64-pack cap leaves zero partial registrations.
     SemanticSceneDocument.clearDomainPacks()

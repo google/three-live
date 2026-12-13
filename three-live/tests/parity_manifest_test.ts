@@ -146,11 +146,11 @@ for (const trait of traits) {
   assert(byId.has(`trait:${trait}`), `Canonical trait "${trait}" is missing from docs/parity.json (expected id "trait:${trait}")`);
 }
 
-for (const kit of ['mechanical', 'architecture', 'industrial', 'science', 'interior']) {
+for (const kit of ['mechanical', 'architecture', 'industrial', 'science', 'interior', 'landscape']) {
   assert(byId.has(`kit:${kit}`), `Domain kit "${kit}" is missing from docs/parity.json (expected id "kit:${kit}")`);
 }
 console.log(
-  `   [PASS] Code enumeration verified (${observedAttributes.length} attrs, ${bundles.length} bundles, ${traits.length} traits, 5 kits, all public methods)`,
+  `   [PASS] Code enumeration verified (${observedAttributes.length} attrs, ${bundles.length} bundles, ${traits.length} traits, 6 kits, all public methods)`,
 );
 
 // 3. Verify docs/parity.md is in sync with docs/parity.json

@@ -96,5 +96,28 @@
       "N2_CoveLightStrip",
       "N2_CoveLight"
     ]
+  },
+  {
+    "id": "L1",
+    "category": "landscape",
+    "title": "Front Yard with Six Trees, Plant Patches, and Grading",
+    "fixture": "evals/fixtures/l1_front_yard.js",
+    "prompt": "Build a graded front yard using THREE.Landscape at detail 'medium': TerrainGeometry from gradePoints, curved RetainingWallGeometry with coping, sloped PathGeometry walkway with curbs, stepped shiplap FenceGeometry, 6 instanced trees across all 6 habits via createTree, and 4 instanced plant patches (shrub, grass, fern, groundcover) via createPlantPatch.",
+    "expectedNodes": [
+      "L1_Terrain",
+      "L1_RetainingWall",
+      "L1_EntryPath",
+      "L1_SideFence",
+      "L1_Tree_Spreading",
+      "L1_Tree_Oval",
+      "L1_Tree_Columnar",
+      "L1_Tree_Conifer",
+      "L1_Tree_MultiStem",
+      "L1_Tree_Palm",
+      "L1_Patch_Shrubs",
+      "L1_Patch_Grass",
+      "L1_Patch_Ferns",
+      "L1_Patch_Groundcover"
+    ]
   }
 ]

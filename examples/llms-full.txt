@@ -407,6 +407,61 @@ shower.position.set(1.9, 0, -0.9);
 scene.add(shower);
 ```
 
+### Template 5: Residential Site & Landscaping (`THREE.Landscape`)
+
+Load `three-live-kit-landscape.min.js` (or `three-live/kits/landscape`, or the
+all-in-one `three-live-kits.min.js`) for deterministic, Boa-safe site grading,
+hardscape, and vegetation grounded at `y = 0` with `detail: 'low' | 'medium' | 'high'`
+and `maxTriangles` controls. Prefer `createTree` and `createPlantPatch` over raw
+`TreeGeometry` / `PlantGeometry` so foliage stays GPU-instanced well inside the
+100k vertex / 1,000 mesh scene limits:
+
+- **`TreeGeometry` / `createTree(options, materials?)`**: seeded gnarled spline
+  trunk with root flare, `habit: 'spreading' | 'oval' | 'columnar' | 'conifer' |
+  'multi-stem' | 'palm'`, `lean`, `forkHeight`, `crown: {clearHeight?, prune?}`,
+  and `userData.asset = {id: 'tree/<habit>', fit: 'contain', anchor: 'bottom'}`.
+- **`PlantGeometry` / `createPlantPatch(options, materials?)`**: `kind: 'shrub' |
+  'grass' | 'fern' | 'groundcover'`, instanced over `radius` or `polygon` with an
+  optional `elevationFn(x, z)`.
+- **`TerrainGeometry`**: walkable heightfield (`heights`, `gradePoints`, or
+  `elevationFn`), smooth `+Y` normals, UVs, and solid perimeter earth skirt.
+- **`RetainingWallGeometry`**, **`PathGeometry`** (walkable, optional `crown` &
+  `curb`), and **`FenceGeometry`** (`style: 'board' | 'shiplap' | 'picket'`,
+  `gradeMode: 'stepped' | 'raked'`).
+
+```js
+const terrain = new THREE.Mesh(
+  new THREE.Landscape.TerrainGeometry({
+    width: 24, depth: 18, skirtDepth: 0.65, detail: 'medium',
+    gradePoints: [[-12, 0, 9], [12, 0, 9], [-12, 1.1, -9], [12, 1.2, -9]],
+  }),
+  [
+    new THREE.MeshStandardMaterial({ color: 0x5c7c3e, roughness: 0.92 }),
+    new THREE.MeshStandardMaterial({ color: 0x5b4636, roughness: 0.95 }),
+  ],
+);
+scene.add(terrain);
+
+const oak = THREE.Landscape.createTree({
+  habit: 'spreading', height: 7.5, spread: 7.0, crown: { clearHeight: 2.1 }, seed: 101, detail: 'medium',
+});
+oak.position.set(-5.5, 0.5, -1.5);
+scene.add(oak);
+
+const ferns = THREE.Landscape.createPlantPatch({
+  kind: 'fern', radius: 2.0, count: 12, seed: 703, detail: 'medium',
+});
+ferns.position.set(-5.5, 0.5, -1.5);
+scene.add(ferns);
+```
+
+For photo-real vegetation assets authored outside the sandbox, `createTree` and
+`createPlantPatch` automatically emit `userData.asset` hooks so a trusted host
+can swap in glTF 2.0 models exported from external tools (for example,
+[EZ-Tree](https://github.com/dgreenheck/ez-tree) or [Blender](https://www.blender.org/) —
+listed as examples only, not endorsements) via `AssetResolver` (see
+[`docs/third-party-plugins.md`](third-party-plugins.md)).
+
 --------------------------------------------------------------------------------
 
 ## 5. Closed-Loop AI Agent Verification (`three-live-cli` & MCP Server)

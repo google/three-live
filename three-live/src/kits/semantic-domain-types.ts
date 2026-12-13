@@ -7,9 +7,9 @@
 /**
  * @fileoverview Layer 4 pluggable semantic domain-type packs for the first-party
  * parametric kits (`mechanical`, `architecture`, `interior`, `industrial`,
- * `science`). Kept separate from `semantic-document.ts` (Layer 3) so core
- * semantic document storage, transactions, and compilation have zero static
- * dependency on domain kits.
+ * `science`, `landscape`). Kept separate from `semantic-document.ts` (Layer 3)
+ * so core semantic document storage, transactions, and compilation have zero
+ * static dependency on domain kits.
  */
 
 import {
@@ -887,13 +887,200 @@ export const scienceSemanticPack: SemanticDomainPack = {
   types: createScienceSemanticTypes(),
 };
 
-/** All five first-party Layer 4 semantic domain-type packs. */
+/** Parametric semantic node types for the Landscape domain kit (`landscape.tree`, `plantPatch`, `terrain`). */
+export function createLandscapeSemanticTypes(): SemanticNodeTypeDefinition[] {
+  const treeHabits = ['spreading', 'oval', 'columnar', 'conifer', 'multi-stem', 'palm'] as const;
+  const plantKinds = ['shrub', 'grass', 'fern', 'groundcover'] as const;
+  const detailLevels = ['low', 'medium', 'high'] as const;
+  return [
+    {
+      type: 'landscape.tree',
+      typeVersion: 1,
+      description: 'Parametric seeded tree with instanced foliage (THREE.Landscape.createTree)',
+      fields: [
+        {name: 'habit', kind: 'enum', default: 'spreading', values: [...treeHabits]},
+        {name: 'height', kind: 'number', default: 8.0, min: 0.8, max: 40.0, unit: 'm'},
+        {name: 'spread', kind: 'number', default: 7.0, min: 0.3, max: 40.0, unit: 'm'},
+        {name: 'trunkDiameter', kind: 'number', default: 0.45, min: 0.03, max: 3.0, unit: 'm'},
+        {name: 'seed', kind: 'integer', default: 1, min: 1, max: 1000000},
+        {name: 'detail', kind: 'enum', default: 'medium', values: [...detailLevels]},
+        {name: 'foliage', kind: 'boolean', default: true},
+      ],
+      build(_ctx, node, THREE) {
+        const p = node.props as {
+          habit: string;
+          height: number;
+          spread: number;
+          trunkDiameter: number;
+          seed: number;
+          detail: string;
+          foliage: boolean;
+        };
+        return THREE.Landscape.createTree({
+          habit: p.habit,
+          height: p.height,
+          spread: p.spread,
+          trunkDiameter: p.trunkDiameter,
+          seed: p.seed,
+          detail: p.detail,
+          foliage: p.foliage,
+        });
+      },
+      emitScript(_ctx, node, v) {
+        const p = node.props as {
+          habit: string;
+          height: number;
+          spread: number;
+          trunkDiameter: number;
+          seed: number;
+          detail: string;
+          foliage: boolean;
+        };
+        const opts = {
+          habit: p.habit,
+          height: p.height,
+          spread: p.spread,
+          trunkDiameter: p.trunkDiameter,
+          seed: p.seed,
+          detail: p.detail,
+          foliage: p.foliage,
+        };
+        return `const ${v} = THREE.Landscape.createTree(${safeJsonForScript(opts)});`;
+      },
+    },
+    {
+      type: 'landscape.plantPatch',
+      typeVersion: 1,
+      description: 'Parametric instanced plant patch (THREE.Landscape.createPlantPatch)',
+      fields: [
+        {name: 'kind', kind: 'enum', default: 'shrub', values: [...plantKinds]},
+        {name: 'radius', kind: 'number', default: 1.5, min: 0.15, max: 50.0, unit: 'm'},
+        {name: 'height', kind: 'number', default: 0.85, min: 0.03, max: 6.0, unit: 'm'},
+        {name: 'spread', kind: 'number', default: 1.0, min: 0.05, max: 6.0, unit: 'm'},
+        {name: 'count', kind: 'integer', default: 8, min: 1, max: 1024},
+        {name: 'seed', kind: 'integer', default: 1, min: 1, max: 1000000},
+        {name: 'detail', kind: 'enum', default: 'medium', values: [...detailLevels]},
+      ],
+      build(_ctx, node, THREE) {
+        const p = node.props as {
+          kind: string;
+          radius: number;
+          height: number;
+          spread: number;
+          count: number;
+          seed: number;
+          detail: string;
+        };
+        return THREE.Landscape.createPlantPatch({
+          kind: p.kind,
+          radius: p.radius,
+          height: p.height,
+          spread: p.spread,
+          count: p.count,
+          seed: p.seed,
+          detail: p.detail,
+        });
+      },
+      emitScript(_ctx, node, v) {
+        const p = node.props as {
+          kind: string;
+          radius: number;
+          height: number;
+          spread: number;
+          count: number;
+          seed: number;
+          detail: string;
+        };
+        const opts = {
+          kind: p.kind,
+          radius: p.radius,
+          height: p.height,
+          spread: p.spread,
+          count: p.count,
+          seed: p.seed,
+          detail: p.detail,
+        };
+        return `const ${v} = THREE.Landscape.createPlantPatch(${safeJsonForScript(opts)});`;
+      },
+    },
+    {
+      type: 'landscape.terrain',
+      typeVersion: 1,
+      description: 'Parametric walkable terrain heightfield (THREE.Landscape.TerrainGeometry)',
+      fields: [
+        {name: 'width', kind: 'number', default: 20.0, min: 0.5, max: 500.0, unit: 'm'},
+        {name: 'depth', kind: 'number', default: 20.0, min: 0.5, max: 500.0, unit: 'm'},
+        {name: 'segmentsX', kind: 'integer', default: 24, min: 1, max: 128},
+        {name: 'segmentsZ', kind: 'integer', default: 24, min: 1, max: 128},
+        {name: 'skirtDepth', kind: 'number', default: 0.6, min: 0.0, max: 50.0, unit: 'm'},
+        {name: 'uvScale', kind: 'number', default: 2.0, min: 0.05, max: 100.0, unit: 'm'},
+        {name: 'detail', kind: 'enum', default: 'medium', values: [...detailLevels]},
+      ],
+      build(_ctx, node, THREE) {
+        const p = node.props as {
+          width: number;
+          depth: number;
+          segmentsX: number;
+          segmentsZ: number;
+          skirtDepth: number;
+          uvScale: number;
+          detail: string;
+        };
+        const geom = new THREE.Landscape.TerrainGeometry({
+          width: p.width,
+          depth: p.depth,
+          segmentsX: p.segmentsX,
+          segmentsZ: p.segmentsZ,
+          skirtDepth: p.skirtDepth,
+          uvScale: p.uvScale,
+          detail: p.detail,
+        });
+        const mat = new THREE.MeshStandardMaterial({
+          color: node.material?.color ?? 0x5c7a3e,
+          roughness: node.material?.roughness ?? 0.92,
+          metalness: node.material?.metalness ?? 0.0,
+        });
+        return new THREE.Mesh(geom, mat);
+      },
+      emitScript(_ctx, node, v) {
+        const p = node.props as {
+          width: number;
+          depth: number;
+          segmentsX: number;
+          segmentsZ: number;
+          skirtDepth: number;
+          uvScale: number;
+          detail: string;
+        };
+        const col = JSON.stringify(node.material?.color ?? 0x5c7a3e);
+        const opts = {
+          width: p.width,
+          depth: p.depth,
+          segmentsX: p.segmentsX,
+          segmentsZ: p.segmentsZ,
+          skirtDepth: p.skirtDepth,
+          uvScale: p.uvScale,
+          detail: p.detail,
+        };
+        return `const ${v} = new THREE.Mesh(new THREE.Landscape.TerrainGeometry(${safeJsonForScript(opts)}), new THREE.MeshStandardMaterial({color: ${col}, roughness: ${node.material?.roughness ?? 0.92}, metalness: ${node.material?.metalness ?? 0.0}}));`;
+      },
+    },
+  ];
+}
+
+export const landscapeSemanticPack: SemanticDomainPack = {
+  name: 'landscape',
+  types: createLandscapeSemanticTypes(),
+};
+
+/** All six first-party Layer 4 semantic domain-type packs. */
 export const STANDARD_SEMANTIC_DOMAIN_PACKS: readonly SemanticDomainPack[] = [
   mechanicalSemanticPack,
   architectureSemanticPack,
   interiorSemanticPack,
   industrialSemanticPack,
   scienceSemanticPack,
+  landscapeSemanticPack,
 ];
 
 /** Returns fresh definitions for all first-party Layer 4 domain semantic node types combined. */
@@ -904,11 +1091,12 @@ export function createDomainSemanticTypes(): SemanticNodeTypeDefinition[] {
     ...createInteriorSemanticTypes(),
     ...createIndustrialSemanticTypes(),
     ...createScienceSemanticTypes(),
+    ...createLandscapeSemanticTypes(),
   ];
 }
 
 /**
- * Atomically registers all five first-party Layer 4 semantic domain packs into
+ * Atomically registers all six first-party Layer 4 semantic domain packs into
  * `store` (when supplied) or globally via `registerSemanticDomainPacks()` so
  * subsequent `new SemanticDocumentStore(...)` instances include them
  * automatically.
