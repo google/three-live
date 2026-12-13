@@ -67,7 +67,7 @@ export const RESULTS_DIR = path.join(EVALS_DIR, 'results');
 
 /**
  * Unifies the Phase N2 (3) and Phase N11 (8) domain fixture prompt definitions
- * into the canonical 11-fixture evaluation suite (`M1, N1, A1, M2, I1, I2, S1, S2, E1, E2, N2`).
+ * into the canonical 9-fixture evaluation suite (`M1, N1, A1, M2, I1, I2, S1, S2, N2`).
  */
 export function loadFixturePrompts(rootDir = ROOT_DIR): PromptEntry[] {
   const promptsDir = path.join(rootDir, 'evals', 'prompts');
