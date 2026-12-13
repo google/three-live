@@ -142,7 +142,10 @@ export interface WebSceneRenderer {
 
   // Animations, variants & transforms
   getAvailableAnimations(): string[];
-  playAnimation(name?: string): void;
+  playAnimation(
+    name?: string,
+    options?: {repetitions?: number; pingpong?: boolean},
+  ): void;
   pauseAnimation(): void;
   setAnimationName(name: string | null): void;
   setAutoplay(enabled: boolean): void;

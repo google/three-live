@@ -1130,6 +1130,7 @@ function buildThreeLive() {
         '  updateHotspot(config: {name: string; position?: string; normal?: string}): void;',
         '  toDataURL(type?: string, encoderOptions?: number): string;',
         '  toBlob(options?: {mimeType?: string; qualityArgument?: number; idealAspect?: boolean}): Promise<Blob>;',
+        '  exportScene(options?: {binary?: boolean; trs?: boolean; onlyVisible?: boolean; maxTextureSize?: number}): Promise<Blob>;',
         '  activateAR(): Promise<{mode: ARMode | \'fallback-download\' | null; success: boolean; error?: Error}>;',
         '}',
         '',
