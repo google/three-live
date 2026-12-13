@@ -27,7 +27,7 @@ plugins {
   signing
 }
 
-val filamentVersion = "1.56.0"
+val filamentVersion = "1.75.1"
 val compiledMaterialsDir = layout.buildDirectory.dir("generated/filamentAssets")
 
 val compileFilamentMaterials by tasks.registering {
