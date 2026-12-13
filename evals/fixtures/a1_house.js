@@ -3,7 +3,8 @@
 //
 // Fixture A1 (Sanitized Multi-Storey Example House): multi-storey walls, slabs
 // with stairwell opening, gable roof, interactive door/window/elevator rigs,
-// named bookmarks, layers, and all 4 stair types (U-shape, L-shape, winder, spiral).
+// named bookmarks, layers, all 4 stair types (U-shape, L-shape, winder, spiral),
+// a trimless bypass closet, and a cable guard rail around the stairwell.
 
 const stuccoMat = new THREE.MeshStandardMaterial({
   color: 0xe8e4dc,
@@ -180,6 +181,31 @@ const lift = THREE.Architecture.createElevatorGroup(
 lift.position.set(4.2, 0, -2.8);
 lift.userData = {layer: 'stairs'};
 scene.add(lift);
+
+// Upper hall: trimless 2-panel bypass closet + cable guard around the stairwell
+const upperCloset = THREE.Architecture.createDoorGroup(
+  {name: 'A1_UpperCloset', operation: 'bypass', trimless: true, width: 1.8, height: 2.2},
+  trimMat,
+);
+upperCloset.position.set(-1.0, 2.8, -4.3);
+upperCloset.userData = {layer: 'upper'};
+scene.add(upperCloset);
+
+const stairwellRail = new THREE.Mesh(
+  new THREE.Architecture.RailingGeometry({
+    style: 'cable',
+    path: [
+      [-1.9, 0, -2.9],
+      [-1.9, 0, 0.5],
+      [-4.5, 0, 0.5],
+    ],
+  }),
+  roofMat,
+);
+stairwellRail.name = 'A1_StairwellCableRail';
+stairwellRail.position.set(0, 2.8, 0);
+stairwellRail.userData = {layer: 'upper'};
+scene.add(stairwellRail);
 
 scene.userData.bookmarks = [
   {name: 'approach', position: [0, 1.65, 11.5], target: [0, 2.0, 0]},

@@ -7245,6 +7245,8 @@ fn test_n2_domain_fixtures_compile_and_render() {
                 "A1_Stair_Spiral",
                 "A1_EntryDoor_leaf0",
                 "A1_HouseLift_cab",
+                "A1_UpperCloset_leaf1",
+                "A1_StairwellCableRail",
             ],
         ),
     ];
@@ -9099,5 +9101,134 @@ fn test_kit_rig_xr_interact_is_canonical_trait() {
             && interact_diags[0].message.contains("did you mean 'door'"),
         "unexpected interact diagnostic: {:?}",
         interact_diags[0]
+    );
+}
+
+#[test]
+fn test_architecture_bypass_trimless_clad_round_corner_cable_coves() {
+    // Rust/CLI parity for the kit-architecture additions (Web: kit_architecture_test.ts,
+    // iOS: ArchitectureDoorsWindowsRailingsTests.swift, Android: ArchitectureDoorsWindowsRailingsTest.kt).
+    let script = r#"
+        const mat = new THREE.MeshStandardMaterial({ color: 0xe7e5e4, roughness: 0.6 });
+        const metal = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.3 });
+        const closet = THREE.Architecture.createDoorGroup(
+          { name: 'PR2_Closet', operation: 'bypass', leaves: 3, width: 2.4, trimless: true },
+          [mat, mat, metal]
+        );
+        scene.add(closet);
+        const pocket = new THREE.Mesh(
+          new THREE.Architecture.DoorGeometry({ operation: 'pocket', trimless: true, returnGrille: true }),
+          [mat, mat, metal]
+        );
+        pocket.name = 'PR2_TrimlessPocket';
+        pocket.position.set(3, 0, 0);
+        scene.add(pocket);
+        const clad = THREE.Architecture.createWindowGroup(
+          { name: 'PR2_CladCasement', style: 'casement' },
+          { extFrame: metal, intFrame: mat }
+        );
+        clad.position.set(-3, 0.9, 0);
+        scene.add(clad);
+        const oculus = new THREE.Mesh(new THREE.Architecture.WindowGeometry({ style: 'round', width: 0.8 }), [mat, mat]);
+        oculus.name = 'PR2_Oculus';
+        oculus.position.set(-3, 2.6, 0);
+        scene.add(oculus);
+        const corner = new THREE.Mesh(
+          new THREE.Architecture.WindowGeometry({ style: 'corner-90', width: 1.4, returnWidth: 1.0 }),
+          [metal, mat]
+        );
+        corner.name = 'PR2_CornerWindow';
+        corner.position.set(5, 0.9, 0);
+        scene.add(corner);
+        const rail = new THREE.Mesh(
+          new THREE.Architecture.RailingGeometry({ style: 'cable', path: [[0, 0, 0], [2.6, 1.6, 0], [3.6, 1.6, 0]] }),
+          metal
+        );
+        rail.name = 'PR2_CableRail';
+        rail.position.set(0, 0, 2);
+        scene.add(rail);
+        const cove = THREE.Architecture.createRecessedCove({ profile: 'shelf', length: 2 });
+        const coveMesh = new THREE.Mesh(cove, [mat, mat]);
+        coveMesh.name = 'PR2_Cove';
+        coveMesh.position.set(0, 2.7, -1.5);
+        coveMesh.userData.cutout = cove.userData.cutout;
+        scene.add(coveMesh);
+        const chan = THREE.Architecture.createRecessedLinearChannel({ length: 1.2 });
+        const chanMesh = new THREE.Mesh(chan, [metal, mat]);
+        chanMesh.name = 'PR2_LinearChannel';
+        chanMesh.position.set(2, 2.7, -1.5);
+        chanMesh.userData.cutout = chan.userData.cutout;
+        scene.add(chanMesh);
+    "#;
+
+    let (_, diags) = three_live_compiler::validate_scene_source(script, "pr2_architecture.js");
+    let bad: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code == "TL210" || d.code == "TL211" || d.severity == "error")
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "PR2 architecture script must have zero errors/TL210/TL211, got: {:?}",
+        bad
+    );
+
+    let glb = transcode_three_to_glb(script).expect("PR2 architecture GLB must compile");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("valid glTF JSON");
+    let nodes = gltf["nodes"].as_array().expect("nodes array");
+    let node = |name: &str| {
+        nodes
+            .iter()
+            .find(|n| n["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("PR2 GLB missing node {}", name))
+    };
+    for expected in [
+        "PR2_Closet_frame",
+        "PR2_TrimlessPocket",
+        "PR2_Oculus",
+        "PR2_CornerWindow",
+        "PR2_CableRail",
+        "PR2_LinearChannel",
+    ] {
+        node(expected);
+    }
+    // Each bypass panel is an interact:door pivot with its own translation toggle.
+    for i in 0..3 {
+        let leaf = node(&format!("PR2_Closet_leaf{}", i));
+        assert_eq!(leaf["extras"]["xr"]["interact"].as_str(), Some("door"));
+        assert_eq!(
+            leaf["extras"]["interactivity"]["onSelect"][0]["property"].as_str(),
+            Some("translation"),
+            "bypass panel {} must slide",
+            i
+        );
+    }
+    assert!(
+        gltf["extensionsUsed"]
+            .as_array()
+            .map(|a| a.iter().any(|e| e.as_str() == Some("KHR_interactivity")))
+            .unwrap_or(false),
+        "PR2 GLB must use KHR_interactivity"
+    );
+    // Clad casement frame splits into exterior (group 0) + interior (group 3) primitives.
+    let mesh_idx = node("PR2_CladCasement_frame")["mesh"].as_u64().expect("frame mesh") as usize;
+    assert!(gltf["meshes"][mesh_idx]["primitives"].as_array().map(|p| p.len()).unwrap_or(0) >= 2);
+    // Recessed cove carries its SlabGeometry-compatible ceiling cutout rect.
+    let cutout = &node("PR2_Cove")["extras"]["cutout"];
+    assert_eq!(cutout["shape"].as_str(), Some("rect"));
+    assert!((cutout["width"].as_f64().unwrap_or(0.0) - 2.0).abs() < 1e-6);
+
+    // Invalid new enum values surface TL211 without panicking.
+    let bad_script = r#"
+        const g = new THREE.Architecture.DoorGeometry({ operation: 'bypas', handle: 'edge pull' });
+        scene.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial()));
+        scene.add(new THREE.Mesh(THREE.Architecture.createRecessedCove({ profile: 'cove' }), new THREE.MeshStandardMaterial()));
+    "#;
+    let (_, bad_diags) = three_live_compiler::validate_scene_source(bad_script, "pr2_bad.js");
+    assert!(
+        bad_diags.iter().filter(|d| d.code == "TL211").count() >= 3,
+        "Invalid bypass/handle/profile values must emit TL211, got: {:?}",
+        bad_diags
     );
 }

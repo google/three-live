@@ -98,7 +98,15 @@ final class DomainFixturesParityTests: XCTestCase {
     XCTAssertNotNil(session.nodeIndex(named: "A1_Stair_L"))
     XCTAssertNotNil(session.nodeIndex(named: "A1_Stair_Winder"))
     XCTAssertNotNil(session.nodeIndex(named: "A1_Stair_Spiral"))
+    XCTAssertNotNil(session.nodeIndex(named: "A1_StairwellCableRail"))
     XCTAssertEqual(session.cameraBookmarks.count, 4)
+
+    let closetPanel = try XCTUnwrap(session.nodeIndex(named: "A1_UpperCloset_leaf1"))
+    let closetBefore = try XCTUnwrap(session.nodeTransform(at: closetPanel)).translation.x
+    session.dispatchSelect(nodeIndex: closetPanel)
+    advance(session, seconds: 0.8)
+    let closetAfter = try XCTUnwrap(session.nodeTransform(at: closetPanel)).translation.x
+    XCTAssertGreaterThan(abs(closetAfter - closetBefore), 0.5, "A1_UpperCloset bypass panel should slide")
 
     let doorLeaf = try XCTUnwrap(session.nodeIndex(named: "A1_EntryDoor_leaf0"))
     let doorBefore = try XCTUnwrap(session.nodeTransform(at: doorLeaf)).rotation

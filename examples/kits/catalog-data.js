@@ -69,7 +69,7 @@ const DOMAINS = [
     bundle: 'three-live-kit-architecture.min.js',
     importPath: 'three-live/kits/architecture',
     description:
-        '10 watertight 2-manifold building, BIM & interior elements: walls with Roman/segmental/Gothic openings & moldings, auto-mitered wall networks (L/T/X junctions), floor slabs with stairwell/skylight cutouts, IBC stairs, 6 roof styles, 10-style doors across 5 operations, 10-style windows, guardrails, classical columns, and masonry archways.',
+        '10 watertight 2-manifold building, BIM & interior elements: walls with Roman/segmental/Gothic openings & moldings, auto-mitered wall networks (L/T/X junctions), floor slabs with stairwell/skylight cutouts, IBC stairs, 6 roof styles, 10-style doors across 6 operations (incl. closet bypass & trimless returns), 12-style windows (incl. round & corner-90), baluster/panel/cable guardrails along sloped & curved paths, classical columns, and masonry archways.',
     helpers: [
       {
         call: 'THREE.Architecture.codeStairSpec(totalRise, opts?)',
@@ -84,17 +84,27 @@ const DOMAINS = [
       {
         call: 'THREE.Architecture.createDoorGroup(options, materials?)',
         summary:
-            'Interactive door rig (stationary frame + KHR_interactivity swing/slide/bifold leaf pivots)',
+            'Interactive door rig (stationary frame + KHR_interactivity swing/slide/bifold/bypass leaf pivots; `{extFrame, intFrame}` two-finish materials)',
       },
       {
         call: 'THREE.Architecture.createWindowGroup(options, materials?)',
         summary:
-            'Interactive window rig (stationary frame + KHR_interactivity casement/hung/slider/awning/hopper sash pivots)',
+            'Interactive window rig (stationary frame + KHR_interactivity casement/hung/slider/awning/hopper sash pivots; `{extFrame, intFrame}` clad finishes)',
       },
       {
         call: 'THREE.Architecture.createElevatorGroup(options, materials?)',
         summary:
             'Interactive multi-floor elevator rig (shaft rails, walkable moving cab, linked sliding doors & floor buttons)',
+      },
+      {
+        call: 'THREE.Architecture.createRecessedCove(options)',
+        summary:
+            'Recessed ceiling cove housing (`slot`, `shelf`, `recessed-led`) above the ceiling plane; returns geometry with `userData.cutout` (SlabGeometry opening rect)',
+      },
+      {
+        call: 'THREE.Architecture.createRecessedLinearChannel(options)',
+        summary:
+            'Plaster-in recessed linear light channel with mud flanges + diffuser; returns geometry with `userData.cutout` (SlabGeometry opening rect)',
       },
     ],
   },
@@ -977,6 +987,35 @@ const
                   'scene.add(slab);',
                 ]),
               },
+              {
+                label: 'Ceiling Cutouts for Recessed Cove & Linear Channel',
+                // Housings rise above the ceiling plane: view from below.
+                orbit: {theta: 30, phi: -32, zoom: 1.2},
+                code: wrapScene([
+                  'const cove = THREE.Architecture.createRecessedCove({ profile: \"shelf\", length: 3.2 });',
+                  'const chan = THREE.Architecture.createRecessedLinearChannel({ length: 2.4, width: 0.06 });',
+                  'const ceilingMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.8 });',
+                  'const ledMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, emissive: 0xfde68a, emissiveIntensity: 2.0 });',
+                  'const slab = new THREE.Mesh(',
+                  '  new THREE.Architecture.SlabGeometry({',
+                  '    width: 4.4, depth: 3.2, thickness: 0.05, origin: \"top\",',
+                  '    openings: [',
+                  '      { ...cove.userData.cutout, z: -0.8 },',
+                  '      { ...chan.userData.cutout, z: 0.8 }',
+                  '    ]',
+                  '  }),',
+                  '  ceilingMat',
+                  ');',
+                  'slab.position.y = 0.05;',
+                  'scene.add(slab);',
+                  'const coveMesh = new THREE.Mesh(cove, [ceilingMat, ledMat]);',
+                  'coveMesh.position.set(0, 0.0, -0.8);',
+                  'scene.add(coveMesh);',
+                  'const chanMesh = new THREE.Mesh(chan, [new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.6, roughness: 0.3 }), ledMat]);',
+                  'chanMesh.position.set(0, 0.0, 0.8);',
+                  'scene.add(chanMesh);',
+                ]),
+              },
             ],
           },
           {
@@ -1138,7 +1177,7 @@ const
             domain: 'architecture',
             ctor: 'DoorGeometry',
             summary:
-                '10 leaf styles × 5 operations (swing, patio slider, barn, pocket & bifold) with hardware.',
+                '10 leaf styles × 6 operations (swing, patio slider, barn, pocket, bifold & closet bypass), trimless returns, two-finish frames & hardware.',
             tags: [
               'door', 'swing', 'barn', 'bifold', 'pocket', 'french', 'arched'
             ],
@@ -1223,6 +1262,49 @@ const
                   'scene.add(door);',
                 ]),
               },
+              {
+                label: 'Trimless 3-Panel Bypass Closet',
+                code: wrapScene([
+                  'const mat = new THREE.MeshStandardMaterial({ color: 0xe7e5e4, roughness: 0.6 });',
+                  'const door = new THREE.Mesh(',
+                  '  new THREE.Architecture.DoorGeometry({',
+                  '    style: \"flush\", operation: \"bypass\", leaves: 3, trimless: true, width: 2.4, height: 2.4, openFraction: 1, origin: \"center\"',
+                  '  }),',
+                  '  [mat, mat, new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.3 })]',
+                  ');',
+                  'scene.add(door);',
+                ]),
+              },
+              {
+                label: 'Trimless Pocket Door (Edge Pull + Return Grille)',
+                code: wrapScene([
+                  'const mat = new THREE.MeshStandardMaterial({ color: 0xf5f5f4, roughness: 0.55 });',
+                  'const door = new THREE.Mesh(',
+                  '  new THREE.Architecture.DoorGeometry({',
+                  '    style: \"flush\", operation: \"pocket\", trimless: true, returnGrille: true, width: 0.9, height: 2.1, openFraction: 0.3, origin: \"center\"',
+                  '  }),',
+                  '  [mat, mat, new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.8, roughness: 0.25 })]',
+                  ');',
+                  'scene.add(door);',
+                ]),
+              },
+              {
+                label: 'Clad French Slider (Two-Finish Frame)',
+                code: wrapScene([
+                  'const door = new THREE.Mesh(',
+                  '  new THREE.Architecture.DoorGeometry({',
+                  '    style: \"french\", operation: \"slider\", splitFrame: true, width: 2.0, height: 2.2, openFraction: 0.4, origin: \"center\"',
+                  '  }),',
+                  '  [',
+                  '    new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.8, roughness: 0.3 }),',
+                  '    new THREE.MeshStandardMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.35 }),',
+                  '    new THREE.MeshStandardMaterial({ color: 0x1f2937, metalness: 0.7 }),',
+                  '    new THREE.MeshStandardMaterial({ color: 0xfafaf9, roughness: 0.6 })',
+                  '  ]',
+                  ');',
+                  'scene.add(door);',
+                ]),
+              },
             ],
           },
           {
@@ -1230,7 +1312,7 @@ const
             domain: 'architecture',
             ctor: 'WindowGeometry',
             summary:
-                '10 window styles: arched fanlight, double-hung, casement, slider, awning, hopper & mullion grids.',
+                '12 window styles: arched fanlight, round oculus, butt-glazed corner-90, double-hung, casement, slider, awning, hopper & mullion grids.',
             tags: [
               'window', 'casement', 'double-hung', 'sash', 'mullion', 'arched'
             ],
@@ -1301,6 +1383,27 @@ const
                   'scene.add(win);',
                 ]),
               },
+              {
+                label: 'Round Oculus Window',
+                code: wrapScene([
+                  'const win = new THREE.Mesh(',
+                  '  new THREE.Architecture.WindowGeometry({ style: \"round\", width: 0.9, origin: \"center\" }),',
+                  '  [new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5 }), new THREE.MeshStandardMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.4 })]',
+                  ');',
+                  'scene.add(win);',
+                ]),
+              },
+              {
+                label: 'Butt-Glazed Corner-90 Window',
+                code: wrapScene([
+                  'const win = new THREE.Mesh(',
+                  '  new THREE.Architecture.WindowGeometry({ style: \"corner-90\", width: 1.6, returnWidth: 1.2, height: 1.3, origin: \"center\" }),',
+                  '  [new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.6, roughness: 0.35 }), new THREE.MeshStandardMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.4 })]',
+                  ');',
+                  'win.position.set(-0.3, 0, 0.5);',
+                  'scene.add(win);',
+                ]),
+              },
             ],
           },
           {
@@ -1308,7 +1411,7 @@ const
             domain: 'architecture',
             ctor: 'RailingGeometry',
             summary:
-                'IBC code-spaced vertical baluster, horizontal-bar & modern infill-panel guardrails.',
+                'IBC code-spaced baluster, horizontal-bar, infill-panel & cable guardrails along sloped / curved polyline paths.',
             tags: ['railing', 'balustrade', 'guardrail', 'handrail', 'balcony'],
             orbit: {theta: 28, phi: 20, zoom: 1.22},
             variants: [
@@ -1348,6 +1451,33 @@ const
                   '  }),',
                   '  mat',
                   ');',
+                  'scene.add(rail);',
+                ]),
+              },
+              {
+                label: 'Cable Rail on Stair + Landing',
+                code: wrapScene([
+                  'const mat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.6, roughness: 0.25 });',
+                  'const rail = new THREE.Mesh(',
+                  '  new THREE.Architecture.RailingGeometry({',
+                  '    style: \"cable\", path: [[-1.8, 0, 0], [0.8, 1.6, 0], [1.8, 1.6, 0]]',
+                  '  }),',
+                  '  mat',
+                  ');',
+                  'rail.position.y = -1.3;',
+                  'scene.add(rail);',
+                ]),
+              },
+              {
+                label: 'Curved Cable Rail',
+                code: wrapScene([
+                  'const mat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.55, roughness: 0.25 });',
+                  'const path = [];',
+                  'for (let i = 0; i <= 10; i++) {',
+                  '  const a = Math.PI * (0.15 + 0.7 * i / 10);',
+                  '  path.push([2.2 * Math.cos(a), 0, 1.2 - 2.2 * Math.sin(a)]);',
+                  '}',
+                  'const rail = new THREE.Mesh(new THREE.Architecture.RailingGeometry({ style: \"cable\", path, origin: \"center\" }), mat);',
                   'scene.add(rail);',
                 ]),
               },

@@ -257,7 +257,8 @@ function runChromeShard(chromeBin, tmpDir, shardIdx, shardSpecs) {
         if (el.viewer) {
           el.viewer.autoRotate = false;
           el.viewer.resize?.();
-          el.viewer.setInitialCamera(spec.orbit.theta, spec.orbit.phi);
+          // Catalog orbit.phi is an elevation; setInitialCamera takes the polar angle.
+          el.viewer.setInitialCamera(spec.orbit.theta, 90 - spec.orbit.phi);
           el.viewer.fitCameraToBounds?.(0.76);
           el.jumpCameraToGoal();
           for (let f = 0; f < 5; f++) {
