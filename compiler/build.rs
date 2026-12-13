@@ -43,7 +43,9 @@ fn main() {
             println!("cargo:rustc-cdylib-link-arg=-Wl,--version-script={}", compiler_lds.display());
         }
     }
+    println!("cargo:rerun-if-changed=../three-live/src/brand.ts");
     println!("cargo:rerun-if-changed=../three-live/src/constants.ts");
+    println!("cargo:rerun-if-changed=../three-live/src/plugin.ts");
     println!("cargo:rerun-if-changed=../three-live/src/compiler-bundle.ts");
     println!("cargo:rerun-if-changed=../three-live/src/compiler-polyfills.ts");
     println!("cargo:rerun-if-changed=../three-live/src/ai-protocol.ts");
@@ -63,6 +65,8 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/three-author-engine.min.js");
 
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR must be set by Cargo");
+    let repo_root = Path::new(&manifest_dir).join("..");
+    let esbuild_bin = find_esbuild(&repo_root);
     let dest_path = Path::new(&out_dir).join("three-author-engine.min.js");
 
     let entry_path = Path::new(&manifest_dir).join("../three-live/src/compiler-bundle.ts");
@@ -70,20 +74,13 @@ fn main() {
 
     let mut built_from_source = false;
     if entry_path.exists() {
-        let repo_root = Path::new(&manifest_dir).join("..");
         let headless_path = repo_root.join("three-live/src/three-headless.ts");
         let three_src_dir = env::var("THREE_SRC_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|_| repo_root.join("node_modules/three/src"));
         let three_examples_dir = repo_root.join("node_modules/three/examples");
-        if let Some(esbuild) = find_esbuild(&repo_root) {
-            let mut cmd = if esbuild.starts_with("npx ") {
-                let mut c = Command::new("npx");
-                c.arg("esbuild");
-                c
-            } else {
-                Command::new(&esbuild)
-            };
+        if let Some(ref esbuild) = esbuild_bin {
+            let mut cmd = esbuild_command(esbuild);
 
             cmd.arg(&entry_path)
                 .arg("--bundle")
@@ -140,6 +137,79 @@ fn main() {
                 vendored_path.display()
             );
         }
+    }
+
+    // Layer 4 domain kits bundle — compiled separately from `compiler-bundle.ts`
+    // and embedded only when the `kits` Cargo feature is enabled.
+    if env::var_os("CARGO_FEATURE_KITS").is_some() {
+        for rel in [
+            "../three-live/src/kits.ts",
+            "../three-live/src/kit-mechanical.ts",
+            "../three-live/src/kit-architecture.ts",
+            "../three-live/src/kit-industrial.ts",
+            "../three-live/src/kit-science.ts",
+            "../three-live/src/kit-interior.ts",
+            "../three-live/src/kits/frames.ts",
+            "../three-live/src/kits/mechanical.ts",
+            "../three-live/src/kits/architecture.ts",
+            "../three-live/src/kits/industrial.ts",
+            "../three-live/src/kits/science.ts",
+            "../three-live/src/kits/interior.ts",
+            "assets/three-live-kits.min.js",
+        ] {
+            println!("cargo:rerun-if-changed={}", rel);
+        }
+        let kits_dest = Path::new(&out_dir).join("three-live-kits.min.js");
+        let kits_entry = Path::new(&manifest_dir).join("../three-live/src/kits.ts");
+        let kits_vendored = Path::new(&manifest_dir).join("assets/three-live-kits.min.js");
+        let mut kits_built = false;
+        if kits_entry.exists() {
+            if let Some(ref esbuild) = esbuild_bin {
+                let status = esbuild_command(esbuild)
+                    .arg(&kits_entry)
+                    .arg("--bundle")
+                    .arg("--format=iife")
+                    .arg("--global-name=ThreeLiveKits")
+                    .arg("--preserve-symlinks")
+                    .arg("--loader:.ts=ts")
+                    .arg("--minify")
+                    .arg("--define:IS_DEV=false")
+                    .arg("--target=es2020")
+                    .arg(format!("--outfile={}", kits_dest.display()))
+                    .status();
+                if let Ok(st) = status {
+                    if st.success() {
+                        kits_built = true;
+                        if let Ok(content) = std::fs::read(&kits_dest) {
+                            let _ = std::fs::create_dir_all(kits_vendored.parent().unwrap());
+                            let _ = std::fs::write(&kits_vendored, content);
+                        }
+                    }
+                }
+            }
+        }
+        if !kits_built {
+            if kits_vendored.exists() {
+                std::fs::copy(&kits_vendored, &kits_dest)
+                    .expect("Failed to copy vendored three-live-kits.min.js to OUT_DIR");
+            } else {
+                panic!(
+                    "Could not compile three-live-kits.min.js from source and no vendored asset \
+                     found at {}. Build with `npm run build` or disable the `kits` feature.",
+                    kits_vendored.display()
+                );
+            }
+        }
+    }
+}
+
+fn esbuild_command(esbuild: &str) -> Command {
+    if esbuild.starts_with("npx ") {
+        let mut c = Command::new("npx");
+        c.arg("esbuild");
+        c
+    } else {
+        Command::new(esbuild)
     }
 }
 

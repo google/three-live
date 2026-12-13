@@ -20,6 +20,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -136,6 +137,108 @@ class ThreeCompilerBackendTest {
         "Expected actionable error naming libthree_live_compiler: ${e.message}",
         e.message?.contains("libthree_live_compiler") == true,
       )
+    }
+  }
+
+  @Test
+  fun pluggableCompilerExtensionRegistryValidatesForwardsAndSyncsOnBackendSwap() {
+    class RecordingExtBackend : ThreeCompilerBackend {
+      val registered = mutableListOf<CompilerExtension>()
+      val unregistered = mutableListOf<String>()
+      var clearedCount = 0
+      val defaultKitsHistory = mutableListOf<Boolean>()
+      val observedInCallback = mutableListOf<List<CompilerExtension>>()
+      var rejectNext = false
+
+      override suspend fun compileToGlb(script: String) = ByteArray(0)
+      override suspend fun compileToUsdz(script: String) = ByteArray(0)
+      override suspend fun glbToUsdz(glbBytes: ByteArray) = ByteArray(0)
+      override suspend fun aiCall(requestJson: String, usesEngine: Boolean) = "{}"
+      override fun registerExtension(extension: CompilerExtension) {
+        observedInCallback.add(ThreeCompiler.getRegisteredExtensions())
+        if (rejectNext) {
+          rejectNext = false
+          throw ThreeCompilerException("rejected by backend")
+        }
+        registered.add(extension)
+      }
+      override fun unregisterExtension(name: String): Boolean {
+        unregistered.add(name)
+        return true
+      }
+      override fun clearExtensions() { clearedCount++ }
+      override fun setDefaultKitsEnabled(enabled: Boolean) { defaultKitsHistory.add(enabled) }
+    }
+
+    try {
+      val b1 = RecordingExtBackend()
+      ThreeCompiler.setBackend(b1)
+      assertTrue(ThreeCompiler.isDefaultKitsEnabled())
+
+      // Validation errors
+      for ((badName, badScript) in listOf(
+        "   " to "1;",
+        "bad\u0000name" to "1;",
+        "a".repeat(129) to "1;",
+        "ok" to "   ",
+        "ok" to "var s = '\u0000';",
+      )) {
+        try {
+          ThreeCompiler.registerExtension(badName, badScript)
+          fail("Expected validation failure for name='$badName'")
+        } catch (_: ThreeCompilerException) {}
+      }
+      assertTrue(b1.registered.isEmpty())
+
+      // Trim (including Unicode whitespace) & replace-in-place; callback sees committed entry
+      ThreeCompiler.registerExtension("\u00A0acme ", "/* v1 */")
+      ThreeCompiler.registerExtension("acme", "/* v2 */")
+      assertEquals(listOf(CompilerExtension("acme", "/* v2 */")), ThreeCompiler.getRegisteredExtensions())
+      assertEquals(listOf(CompilerExtension("acme", "/* v2 */")), b1.observedInCallback.last())
+
+      // Rollback when backend rejects registration
+      b1.rejectNext = true
+      try {
+        ThreeCompiler.registerExtension("failing", "1;")
+        fail("Expected backend rejection")
+      } catch (_: ThreeCompilerException) {}
+      assertEquals(1, ThreeCompiler.getRegisteredExtensions().size)
+
+      // Toggle default kits and verify setBackend clears then replays state onto new backend
+      ThreeCompiler.setDefaultKitsEnabled(false)
+      assertFalse(ThreeCompiler.isDefaultKitsEnabled())
+      val b2 = RecordingExtBackend()
+      ThreeCompiler.setBackend(b2)
+      assertEquals(1, b2.clearedCount)
+      assertEquals(listOf(false), b2.defaultKitsHistory)
+      assertEquals(listOf(CompilerExtension("acme", "/* v2 */")), b2.registered)
+
+      // Enforce max extension count (64) while allowing in-place replacement at limit
+      ThreeCompiler.clearExtensions()
+      assertEquals(2, b2.clearedCount)
+      // Resetting back to defaults still syncs clear + defaultKits=true onto next backend
+      ThreeCompiler.setDefaultKitsEnabled(true)
+      val b3 = RecordingExtBackend()
+      ThreeCompiler.setBackend(b3)
+      assertEquals(1, b3.clearedCount)
+      assertEquals(listOf(true), b3.defaultKitsHistory)
+      assertTrue(b3.registered.isEmpty())
+      for (i in 0 until ThreeCompiler.MAX_EXTENSIONS) {
+        ThreeCompiler.registerExtension("ext-$i", "/* $i */")
+      }
+      ThreeCompiler.registerExtension("ext-0", "/* replaced */")
+      assertEquals(ThreeCompiler.MAX_EXTENSIONS, ThreeCompiler.getRegisteredExtensions().size)
+      try {
+        ThreeCompiler.registerExtension("ext-overflow", "/* x */")
+        fail("Expected max extension cap failure")
+      } catch (_: ThreeCompilerException) {}
+
+      assertTrue(ThreeCompiler.unregisterExtension("ext-0"))
+      assertEquals(ThreeCompiler.MAX_EXTENSIONS - 1, ThreeCompiler.getRegisteredExtensions().size)
+    } finally {
+      ThreeCompiler.clearExtensions()
+      ThreeCompiler.setDefaultKitsEnabled(true)
+      ThreeCompiler.setBackend(null)
     }
   }
 }

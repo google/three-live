@@ -352,6 +352,98 @@ pub unsafe extern "C" fn three_live_free_string(s: *mut c_char) {
     three_live_free_error(s);
 }
 
+unsafe fn read_bounded_c_str<'a>(
+    ptr: *const c_char,
+    label: &str,
+    max_bytes: usize,
+) -> Result<&'a str, String> {
+    if ptr.is_null() {
+        return Err(format!("{} must not be null", label));
+    }
+    let base = ptr as *const u8;
+    let limit = max_bytes.saturating_add(1);
+    let mut len = 0usize;
+    while len < limit && *base.add(len) != 0 {
+        len += 1;
+    }
+    if len > max_bytes {
+        return Err(format!("{} exceeds max {} bytes", label, max_bytes));
+    }
+    std::str::from_utf8(std::slice::from_raw_parts(base, len))
+        .map_err(|_| format!("{} is not valid UTF-8", label))
+}
+
+/// Registers (or replaces by `name`) a trusted JavaScript compiler extension / domain kit
+/// evaluated before `ThreeEngine.installSandboxHardening()`.
+///
+/// Returns `NULL` on success, or a newly allocated error string freed with `three_live_free_error`.
+///
+/// # Safety
+/// `name` and `script` must be valid null-terminated UTF-8 C strings (or null, returning an error).
+#[no_mangle]
+pub unsafe extern "C" fn three_live_register_extension(
+    name: *const c_char,
+    script: *const c_char,
+) -> *mut c_char {
+    let res = std::panic::catch_unwind(|| {
+        let name_str = read_bounded_c_str(
+            name,
+            "extension name",
+            crate::MAX_COMPILER_EXTENSION_NAME_CHARS * 4 + 256,
+        )?;
+        let script_str =
+            read_bounded_c_str(script, "extension script", crate::MAX_COMPILER_EXTENSION_BYTES)?;
+        crate::register_compiler_extension(name_str, script_str)
+    });
+    match res {
+        Ok(Ok(())) => std::ptr::null_mut(),
+        Ok(Err(msg)) => ThreeLiveGlbBuffer::with_error(&msg).error_msg,
+        Err(_) => ThreeLiveGlbBuffer::with_error("internal panic registering extension").error_msg,
+    }
+}
+
+/// Unregisters a custom compiler extension by `name`. Returns `1` if removed, `0` otherwise.
+///
+/// # Safety
+/// `name` must be a valid null-terminated UTF-8 C string or null.
+#[no_mangle]
+pub unsafe extern "C" fn three_live_unregister_extension(name: *const c_char) -> i32 {
+    std::panic::catch_unwind(|| {
+        let Ok(name_str) = read_bounded_c_str(
+            name,
+            "extension name",
+            crate::MAX_COMPILER_EXTENSION_NAME_CHARS * 4 + 256,
+        ) else {
+            return 0;
+        };
+        if crate::unregister_compiler_extension(name_str) {
+            1
+        } else {
+            0
+        }
+    })
+    .unwrap_or(0)
+}
+
+/// Clears all registered custom compiler extensions (does not change default-kits enablement).
+#[no_mangle]
+pub extern "C" fn three_live_clear_extensions() {
+    let _ = std::panic::catch_unwind(crate::clear_compiler_extensions);
+}
+
+/// Enables (`enabled != 0`) or disables (`enabled == 0`) automatic loading of the embedded
+/// Layer 4 standard kits bundle (`three-live-kits.min.js`) into new compiler realms.
+#[no_mangle]
+pub extern "C" fn three_live_set_default_kits_enabled(enabled: i32) {
+    let _ = std::panic::catch_unwind(|| crate::set_default_kits_enabled(enabled != 0));
+}
+
+/// Returns `1` if embedded Layer 4 standard kits are enabled by default, `0` otherwise.
+#[no_mangle]
+pub extern "C" fn three_live_get_default_kits_enabled() -> i32 {
+    std::panic::catch_unwind(|| if crate::default_kits_enabled() { 1 } else { 0 }).unwrap_or(0)
+}
+
 /// High-level struct-returning conversion for FFI callers (always runs under strict limits).
 pub fn three_live_convert(script: &str) -> ConversionResult {
     match with_strict_boa(|| transcode_three_to_glb(script)) {

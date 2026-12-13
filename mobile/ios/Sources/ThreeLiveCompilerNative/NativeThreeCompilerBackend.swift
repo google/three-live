@@ -119,6 +119,38 @@ public final class NativeThreeCompilerBackend: ThreeCompilerBackend, @unchecked 
     return work()
   }
 
+  public func registerExtension(_ ext: CompilerExtension) throws {
+    let cName = try ThreeCompiler.validateNullFreeUTF8(ext.name)
+    let cScript = try ThreeCompiler.validateNullFreeUTF8(ext.script)
+    let errPtr = cName.withUnsafeBufferPointer { nameBuf in
+      cScript.withUnsafeBufferPointer { scriptBuf in
+        three_live_register_extension(nameBuf.baseAddress, scriptBuf.baseAddress)
+      }
+    }
+    if let errPtr = errPtr {
+      let msg = String(cString: errPtr)
+      three_live_free_error(errPtr)
+      throw ThreeCompilerError.compilationFailed(msg)
+    }
+  }
+
+  public func unregisterExtension(named name: String) -> Bool {
+    guard let cName = try? ThreeCompiler.validateNullFreeUTF8(name) else {
+      return false
+    }
+    return cName.withUnsafeBufferPointer { ptr in
+      three_live_unregister_extension(ptr.baseAddress) != 0
+    }
+  }
+
+  public func clearExtensions() {
+    three_live_clear_extensions()
+  }
+
+  public func setDefaultKitsEnabled(_ enabled: Bool) {
+    three_live_set_default_kits_enabled(enabled ? 1 : 0)
+  }
+
   /// Takes ownership of a native `ThreeLiveBuffer`, converting it into a zero-copy `Data`.
   private static func takeOwnership(
     of result: ThreeLiveBuffer,

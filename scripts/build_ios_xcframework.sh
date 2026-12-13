@@ -339,7 +339,7 @@ if [[ "${BUILD_KERNELS}" == "1" ]]; then
 fi
 
 if [[ "${BUILD_COMPILER}" == "1" ]]; then
-    build_variant "boa" "${CARGO_LIB_NAME}" "${EXPORTED_SYMBOLS}" \
+    build_variant "boa,kits" "${CARGO_LIB_NAME}" "${EXPORTED_SYMBOLS}" \
         "three_live_compiler" "compiler" "${OUTPUT_XCFRAMEWORK}" ""
 fi
 

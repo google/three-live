@@ -27,6 +27,7 @@ include = [
     "exported_symbols_compiler.lds",
     "exported_symbols_kernels.lds",
     "assets/three-author-engine.min.js",
+    "assets/three-live-kits.min.js",
     "Cargo.toml",
 ]
 
@@ -68,7 +69,12 @@ getrandom = { version = "0.3", features = ["wasm_js"], optional = true }
 wasm-bindgen-test = "0.3"
 
 [features]
-default = ["cli", "boa"]
+default = ["cli", "boa", "kits"]
+# Embed the first-party Layer 4 domain kits bundle (`three-live-kits.min.js`) and
+# install it by default before sandbox hardening unless disabled via
+# `set_default_kits_enabled(false)`. Disable (`--no-default-features --features boa`)
+# for a zero-kit Layer 3 compiler.
+kits = []
 # Boa-free stateless C-ABI native geometry, texture, PNG, CRC32, and USDZ accelerators.
 kernels = []
 boa = [
@@ -81,8 +87,8 @@ boa = [
     "dep:getrandom",
 ]
 cli = ["boa", "dep:clap"]
-# Retained as a marker so existing `--features wasm` invocations keep working.
-wasm = ["boa"]
+# Retained as a marker so existing `--features wasm` invocations keep working with Layer 4 kits.
+wasm = ["boa", "kits"]
 jni = ["dep:jni"]
 
 [dev-dependencies]

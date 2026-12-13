@@ -762,4 +762,163 @@ final class ThreeCompilerTests: XCTestCase {
     let nativeGlb = try await ThreeCompiler.compile(Self.validScript)
     XCTAssertEqual(Array(nativeGlb.prefix(4)), Self.glbMagic)
   }
+
+  func testPluggableCompilerExtensionsRegistryAndNativeCompilation() async throws {
+    final class RecordingExtBackend: ThreeCompilerBackend, @unchecked Sendable {
+      private let lock = NSLock()
+      private var _registered: [CompilerExtension] = []
+      private var _unregistered: [String] = []
+      private var _cleared = 0
+      private var _defaultKits: [Bool] = []
+      private var _rejectNext = false
+      private var _observedInCallback: [[CompilerExtension]] = []
+
+      var registered: [CompilerExtension] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _registered
+      }
+      var observedInCallback: [[CompilerExtension]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _observedInCallback
+      }
+      var unregistered: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _unregistered
+      }
+      var cleared: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _cleared
+      }
+      var defaultKits: [Bool] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _defaultKits
+      }
+      func setRejectNext(_ v: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        _rejectNext = v
+      }
+
+      func compileToGLBSync(_ script: String) throws -> Data { Data() }
+      func compileToUSDZSync(_ script: String) throws -> Data { Data() }
+      func glbToUSDZSync(_ glbData: Data) throws -> Data { Data() }
+      func aiCall(_ request: String, onCompilerThread: Bool) async throws -> String { "{}" }
+      func registerExtension(_ ext: CompilerExtension) throws {
+        // Reentrant read must NOT deadlock and must observe the newly committed extension.
+        let snapshot = ThreeCompiler.registeredExtensions
+        lock.lock()
+        defer { lock.unlock() }
+        _observedInCallback.append(snapshot)
+        if _rejectNext {
+          _rejectNext = false
+          throw ThreeCompilerError.compilationFailed("rejected")
+        }
+        _registered.append(ext)
+      }
+      func unregisterExtension(named name: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        _unregistered.append(name)
+        return true
+      }
+      func clearExtensions() {
+        lock.lock()
+        defer { lock.unlock() }
+        _cleared += 1
+      }
+      func setDefaultKitsEnabled(_ enabled: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        _defaultKits.append(enabled)
+      }
+    }
+
+    defer {
+      ThreeCompiler.setBackend(nil)
+      ThreeCompiler.clearExtensions()
+      ThreeCompiler.setDefaultKitsEnabled(true)
+    }
+
+    // 1. Registry validation, replace-in-place, rollback, and setBackend sync.
+    let rec = RecordingExtBackend()
+    ThreeCompiler.setBackend(rec)
+    XCTAssertThrowsError(try ThreeCompiler.registerExtension(name: "  ", script: "1;"))
+    XCTAssertThrowsError(try ThreeCompiler.registerExtension(name: "bad\u{0}name", script: "1;"))
+    XCTAssertThrowsError(
+      try ThreeCompiler.registerExtension(name: String(repeating: "a", count: 129), script: "1;"))
+    XCTAssertThrowsError(try ThreeCompiler.registerExtension(name: "ok", script: "   "))
+    XCTAssertThrowsError(try ThreeCompiler.registerExtension(name: "ok", script: "var x='\u{0}';"))
+
+    try ThreeCompiler.registerExtension(name: " acme ", script: "/* v1 */")
+    try ThreeCompiler.registerExtension(name: "acme", script: "/* v2 */")
+    XCTAssertEqual(
+      ThreeCompiler.registeredExtensions,
+      [CompilerExtension(name: "acme", script: "/* v2 */")]
+    )
+    XCTAssertEqual(
+      rec.observedInCallback.last,
+      [CompilerExtension(name: "acme", script: "/* v2 */")]
+    )
+    rec.setRejectNext(true)
+    XCTAssertThrowsError(try ThreeCompiler.registerExtension(name: "fail", script: "1;"))
+    XCTAssertEqual(ThreeCompiler.registeredExtensions.count, 1)
+
+    ThreeCompiler.setDefaultKitsEnabled(false)
+    XCTAssertFalse(ThreeCompiler.defaultKitsEnabled)
+    let rec2 = RecordingExtBackend()
+    ThreeCompiler.setBackend(rec2)
+    XCTAssertEqual(rec2.cleared, 1)
+    XCTAssertEqual(rec2.defaultKits, [false])
+    XCTAssertEqual(rec2.registered, [CompilerExtension(name: "acme", script: "/* v2 */")])
+    XCTAssertTrue(ThreeCompiler.unregisterExtension(named: "acme"))
+    XCTAssertTrue(ThreeCompiler.registeredExtensions.isEmpty)
+    ThreeCompiler.clearExtensions()
+    XCTAssertEqual(rec2.cleared, 2)
+    // Restoring default state and swapping to a new backend still syncs clear + defaultKits=true.
+    ThreeCompiler.setDefaultKitsEnabled(true)
+    let rec3 = RecordingExtBackend()
+    ThreeCompiler.setBackend(rec3)
+    XCTAssertEqual(rec3.cleared, 1)
+    XCTAssertEqual(rec3.defaultKits, [true])
+    XCTAssertTrue(rec3.registered.isEmpty)
+
+    // 2. Native Rust+Boa backend end-to-end: disable default kits, register custom kit, compile.
+    ThreeCompiler.setBackend(nil)
+    ThreeCompiler.setDefaultKitsEnabled(false)
+    let mechScript = """
+      scene.add(new THREE.Mesh(
+        new THREE.Mechanical.SpurGearGeometry({ teeth: 12, module: 0.04, thickness: 0.05 }),
+        new THREE.MeshStandardMaterial()
+      ));
+      """
+    do {
+      _ = try await ThreeCompiler.compile(mechScript)
+      XCTFail("Expected THREE.Mechanical to fail when defaultKitsEnabled is false")
+    } catch {}
+
+    let customExt = """
+      ThreeEngine.registerExtension(function(T, reg) {
+        class TokenGeometry extends T.BoxGeometry {
+          constructor(s) { super(s || 0.2, 0.1, s || 0.2); }
+        }
+        if (!reg.authorNamespace) reg.authorNamespace = {};
+        reg.authorNamespace.CustomSwiftKit = { TokenGeometry };
+      }, 'custom-swift-kit');
+      """
+    try ThreeCompiler.registerExtension(name: "custom-swift-kit", script: customExt)
+    let customGlb = try await ThreeCompiler.compile(
+      "scene.add(new THREE.Mesh(new THREE.CustomSwiftKit.TokenGeometry(0.4), new THREE.MeshStandardMaterial()));"
+    )
+    XCTAssertEqual(Array(customGlb.prefix(4)), Self.glbMagic)
+
+    ThreeCompiler.clearExtensions()
+    ThreeCompiler.setDefaultKitsEnabled(true)
+    let restoredGlb = try await ThreeCompiler.compile(mechScript)
+    XCTAssertEqual(Array(restoredGlb.prefix(4)), Self.glbMagic)
+  }
 }

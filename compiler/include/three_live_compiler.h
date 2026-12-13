@@ -133,6 +133,37 @@ char* three_live_ai_call(const char* request);
  */
 void three_live_free_string(char* s);
 
+/**
+ * Registers (or replaces by `name`) a trusted JavaScript compiler extension / domain kit
+ * (e.g. `three-live-kit-interior.min.js` or a script calling `ThreeEngine.registerExtension(...)`)
+ * evaluated before `ThreeEngine.installSandboxHardening()`. Invalidates cached warm VMs across
+ * all threads.
+ *
+ * @param name Null-terminated UTF-8 extension name (1..128 Unicode scalars).
+ * @param script Null-terminated UTF-8 JavaScript source (<= 16 MiB).
+ * @return `NULL` on success, or an error string to be freed with `three_live_free_error`.
+ */
+char* three_live_register_extension(const char* name, const char* script);
+
+/**
+ * Removes a previously registered custom compiler extension by `name`.
+ *
+ * @return `1` if an extension was removed, `0` otherwise.
+ */
+int32_t three_live_unregister_extension(const char* name);
+
+/** Removes all registered custom compiler extensions without changing default-kits enablement. */
+void three_live_clear_extensions(void);
+
+/**
+ * Enables (`enabled != 0`) or disables (`enabled == 0`) automatic loading of the embedded Layer 4
+ * standard domain kits bundle in new compiler realms.
+ */
+void three_live_set_default_kits_enabled(int32_t enabled);
+
+/** Returns `1` if automatic loading of embedded Layer 4 standard domain kits is enabled, else `0`. */
+int32_t three_live_get_default_kits_enabled(void);
+
 #ifdef __cplusplus
 }
 #endif

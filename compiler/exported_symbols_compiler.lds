@@ -22,6 +22,11 @@
     three_live_free_error;
     three_live_ai_call;
     three_live_free_string;
+    three_live_register_extension;
+    three_live_unregister_extension;
+    three_live_clear_extensions;
+    three_live_set_default_kits_enabled;
+    three_live_get_default_kits_enabled;
     three_live_critical_free_buffer;
     Java_com_google_threelive_NativeThreeCompilerBackend_*;
     Java_com_google_threelive_ThreeCompiler_*;

@@ -91,8 +91,13 @@ _three_live_free_buffer
 _three_live_free_error
 _three_live_ai_call
 _three_live_free_string
+_three_live_register_extension
+_three_live_unregister_extension
+_three_live_clear_extensions
+_three_live_set_default_kits_enabled
+_three_live_get_default_kits_enabled
 "
-    ALLOWED_PREFIX="^(_three_live_compile|_three_live_compile_usdz|_three_live_compile_usdz_with_ao|_three_live_glb_to_usdz|_three_live_glb_to_usdz_with_ao|_three_live_free_buffer|_three_live_free_error|_three_live_ai_call|_three_live_free_string)$"
+    ALLOWED_PREFIX="^(_three_live_compile|_three_live_compile_usdz|_three_live_compile_usdz_with_ao|_three_live_glb_to_usdz|_three_live_glb_to_usdz_with_ao|_three_live_free_buffer|_three_live_free_error|_three_live_ai_call|_three_live_free_string|_three_live_register_extension|_three_live_unregister_extension|_three_live_clear_extensions|_three_live_set_default_kits_enabled|_three_live_get_default_kits_enabled)$"
     # A slice that is only a few KB means the Rust build silently produced a stub.
     MIN_LIB_BYTES=$((256 * 1024))
 fi

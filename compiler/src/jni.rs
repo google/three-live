@@ -62,7 +62,7 @@ pub unsafe extern "system" fn Java_com_google_threelive_ThreeLiveKernels_nativeT
 #[cfg(feature = "boa")]
 mod boa_jni {
     use jni::objects::{JByteArray, JByteBuffer, JClass, JString};
-    use jni::sys::{jbyteArray, jlong, jobject, jstring};
+    use jni::sys::{jboolean, jbyteArray, jlong, jobject, jstring, JNI_FALSE, JNI_TRUE};
     use jni::JNIEnv;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
@@ -403,6 +403,161 @@ mod boa_jni {
         request: JString<'local>,
     ) -> jstring {
         ai_call_impl(env, request)
+    }
+
+    fn read_checked_string_bounded(
+        env: &mut JNIEnv<'_>,
+        value: &JString<'_>,
+        label: &str,
+        max_bytes: usize,
+    ) -> Option<String> {
+        if value.is_null() {
+            let _ = env.throw_new(
+                "java/lang/IllegalArgumentException",
+                format!("{} must not be null", label),
+            );
+            return None;
+        }
+        match env.get_string(value) {
+            Ok(jstr) => {
+                // Reject oversized Modified UTF-8 before converting to Rust `String`
+                // (surrogate pairs can expand 4-byte UTF-8 to 6-byte MUTF-8, i.e. 1.5x).
+                let raw_len = jstr.to_bytes().len();
+                if raw_len > max_bytes.saturating_add(max_bytes / 2) {
+                    throw_compiler_error(
+                        env,
+                        &format!("{} ({} bytes) exceeds max {} bytes", label, raw_len, max_bytes),
+                    );
+                    return None;
+                }
+                let s: String = jstr.into();
+                if s.len() > max_bytes {
+                    throw_compiler_error(
+                        env,
+                        &format!("{} ({} bytes) exceeds max {} bytes", label, s.len(), max_bytes),
+                    );
+                    return None;
+                }
+                Some(s)
+            }
+            Err(e) => {
+                let _ = env.throw_new(
+                    "java/lang/IllegalArgumentException",
+                    format!("Invalid UTF-8 {}: {:?}", label, e),
+                );
+                None
+            }
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_google_threelive_NativeThreeCompilerBackend_nativeRegisterExtension<
+        'local,
+    >(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        name: JString<'local>,
+        script: JString<'local>,
+    ) {
+        let outer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(name_str) = read_checked_string_bounded(
+                &mut env,
+                &name,
+                "Extension name",
+                crate::MAX_COMPILER_EXTENSION_NAME_CHARS * 4 + 256,
+            ) else {
+                return;
+            };
+            let Some(script_str) = read_checked_string_bounded(
+                &mut env,
+                &script,
+                "Extension script",
+                crate::MAX_COMPILER_EXTENSION_BYTES,
+            ) else {
+                return;
+            };
+            if let Err(err) = crate::register_compiler_extension(name_str, script_str) {
+                throw_compiler_error(&mut env, &err);
+            }
+        }));
+        if outer.is_err() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                throw_compiler_error(&mut env, "Internal panic registering compiler extension");
+            }));
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_google_threelive_NativeThreeCompilerBackend_nativeUnregisterExtension<
+        'local,
+    >(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        name: JString<'local>,
+    ) -> jboolean {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if name.is_null() {
+                return JNI_FALSE;
+            }
+            let jstr = match env.get_string(&name) {
+                Ok(s) => s,
+                Err(_) => {
+                    let _ = env.exception_clear();
+                    return JNI_FALSE;
+                }
+            };
+            let max_raw = (crate::MAX_COMPILER_EXTENSION_NAME_CHARS * 4 + 256) * 2;
+            if jstr.to_bytes().len() > max_raw {
+                return JNI_FALSE;
+            }
+            let s: String = jstr.into();
+            if crate::unregister_compiler_extension(&s) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            }
+        }))
+        .unwrap_or(JNI_FALSE)
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_google_threelive_NativeThreeCompilerBackend_nativeClearExtensions<
+        'local,
+    >(
+        _env: JNIEnv<'local>,
+        _class: JClass<'local>,
+    ) {
+        let _ = std::panic::catch_unwind(crate::clear_compiler_extensions);
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_google_threelive_NativeThreeCompilerBackend_nativeSetDefaultKitsEnabled<
+        'local,
+    >(
+        _env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        enabled: jboolean,
+    ) {
+        let _ = std::panic::catch_unwind(|| crate::set_default_kits_enabled(enabled != JNI_FALSE));
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_google_threelive_NativeThreeCompilerBackend_nativeGetDefaultKitsEnabled<
+        'local,
+    >(
+        _env: JNIEnv<'local>,
+        _class: JClass<'local>,
+    ) -> jboolean {
+        std::panic::catch_unwind(
+            || {
+                if crate::default_kits_enabled() {
+                    JNI_TRUE
+                } else {
+                    JNI_FALSE
+                }
+            },
+        )
+        .unwrap_or(JNI_FALSE)
     }
 
     #[no_mangle]

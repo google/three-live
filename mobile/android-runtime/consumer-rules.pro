@@ -16,6 +16,9 @@
 -keep class com.google.threelive.ThreeCompiler {
     *;
 }
+-keep class com.google.threelive.CompilerExtension {
+    *;
+}
 -keep interface com.google.threelive.ThreeCompilerBackend {
     *;
 }
