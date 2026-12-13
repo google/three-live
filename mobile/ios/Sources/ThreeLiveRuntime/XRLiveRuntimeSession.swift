@@ -1718,7 +1718,9 @@ public final class XRLiveRuntimeSession {
     guard materialIndex >= 0, materialIndex < materials.count,
       rgb.x.isFinite, rgb.y.isFinite, rgb.z.isFinite
     else { return }
-    materials[materialIndex].emissive = SIMD3<Double>(Double(rgb.x), Double(rgb.y), Double(rgb.z))
+    let next = SIMD3<Double>(Double(rgb.x), Double(rgb.y), Double(rgb.z))
+    guard next != materials[materialIndex].emissive else { return }
+    materials[materialIndex].emissive = next
     dirtyMaterials.insert(materialIndex)
     flush()
   }
@@ -1735,7 +1737,9 @@ public final class XRLiveRuntimeSession {
     _ update: (inout XRMaterialExtensionsState) -> Void
   ) {
     guard materialIndex >= 0, materialIndex < materials.count else { return }
+    let prev = materials[materialIndex].extensions
     update(&materials[materialIndex].extensions)
+    guard materials[materialIndex].extensions != prev else { return }
     materials[materialIndex].clearcoat = Double(materials[materialIndex].extensions.clearcoatFactor)
     materials[materialIndex].clearcoatRoughness = Double(
       materials[materialIndex].extensions.clearcoatRoughnessFactor

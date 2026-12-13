@@ -1266,6 +1266,8 @@ class ThreeLiveRendererTest {
     }
 
     var lastEmissive: FloatArray? = null
+    var lastNotifiedIdx = -1
+    var notifyCount = 0
     session.listener =
       object : XRLiveRuntimeSession.Listener {
         override fun onMaterialChanged(
@@ -1276,6 +1278,8 @@ class ThreeLiveRendererTest {
           roughnessFactor: Float,
         ) {
           lastEmissive = emissiveFactor.copyOf()
+          lastNotifiedIdx = materialIndex
+          notifyCount++
         }
       }
 
@@ -1300,10 +1304,12 @@ class ThreeLiveRendererTest {
     session.setMaterialAnisotropyStrength(0, 0.8f)
     session.setMaterialAnisotropyRotation(0, -0.5f)
 
-    // Invalid NaN / negative inputs ignored.
+    // Invalid NaN / negative inputs ignored without firing listener.
+    val countBeforeInvalid = notifyCount
     session.setMaterialEmissiveStrength(0, Float.NaN)
     session.setMaterialIor(0, -1f)
     session.setMaterialAttenuationDistance(0, -2f)
+    assertEquals(countBeforeInvalid, notifyCount)
 
     assertEquals(1f, lastEmissive!![0], 1e-5f)
     assertEquals(0.4f, session.materialClearcoat(0), 1e-5f)
@@ -1315,10 +1321,17 @@ class ThreeLiveRendererTest {
     assertEquals(600f, updated.iridescenceThicknessMaximum, 1e-5f)
     assertEquals(-0.5f, updated.anisotropyRotation, 1e-5f)
 
-    // Cloned variant inherits extensions.
+    // Cloned variant inherits extensions and notifies listener on mutation.
     val clonedIdx = session.createMaterialInstanceForVariant(0, "PBRNextClone", "Alt")
     assertNotNull(clonedIdx)
     assertEquals(updated, session.materialExtensions(clonedIdx!!))
+    val countBeforeCloneEdit = notifyCount
+    session.setMaterialIor(clonedIdx, 1.9f)
+    assertEquals(countBeforeCloneEdit + 1, notifyCount)
+    assertEquals(clonedIdx, lastNotifiedIdx)
+    session.setMaterialEmissiveFactor(clonedIdx, 0.2f, 0.3f, 0.4f)
+    assertEquals(countBeforeCloneEdit + 2, notifyCount)
+    assertEquals(0.2f, lastEmissive!![0], 1e-5f)
   }
 
   private class FakeRenderer : ThreeLiveSceneRenderer {

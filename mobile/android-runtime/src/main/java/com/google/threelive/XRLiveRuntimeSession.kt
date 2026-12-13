@@ -1463,18 +1463,36 @@ class XRLiveRuntimeSession(gltfJson: String) {
     if (!r.isFinite() || !g.isFinite() || !b.isFinite()) return
     when {
       materialIndex in 0 until materialCount -> {
-        emissive[materialIndex * 3] = r.toDouble()
-        emissive[materialIndex * 3 + 1] = g.toDouble()
-        emissive[materialIndex * 3 + 2] = b.toDouble()
+        val rd = r.toDouble()
+        val gd = g.toDouble()
+        val bd = b.toDouble()
+        if (
+          emissive[materialIndex * 3] == rd &&
+            emissive[materialIndex * 3 + 1] == gd &&
+            emissive[materialIndex * 3 + 2] == bd
+        ) {
+          return
+        }
+        emissive[materialIndex * 3] = rd
+        emissive[materialIndex * 3 + 1] = gd
+        emissive[materialIndex * 3 + 2] = bd
         dirtyMaterial[materialIndex] = true
         anyDirty = true
         flush()
       }
       materialIndex in materialCount until totalMaterialCount -> {
         val c = clonedMaterials[materialIndex - materialCount]
+        if (c.emissive[0] == r && c.emissive[1] == g && c.emissive[2] == b) return
         c.emissive[0] = r
         c.emissive[1] = g
         c.emissive[2] = b
+        listener?.onMaterialChanged(
+          materialIndex,
+          c.baseColor.copyOf(),
+          c.emissive.copyOf(),
+          c.metallic,
+          c.roughness,
+        )
       }
     }
   }
@@ -1490,13 +1508,26 @@ class XRLiveRuntimeSession(gltfJson: String) {
   ) {
     val cur = materialExtensions.getOrNull(materialIndex) ?: return
     val next = update(cur)
+    if (next == cur) return
     materialExtensions[materialIndex] = next
-    if (materialIndex in 0 until materialCount) {
-      materialClearcoat[materialIndex] = next.clearcoatFactor
-      materialClearcoatRoughness[materialIndex] = next.clearcoatRoughnessFactor
-      dirtyMaterial[materialIndex] = true
-      anyDirty = true
-      flush()
+    when {
+      materialIndex in 0 until materialCount -> {
+        materialClearcoat[materialIndex] = next.clearcoatFactor
+        materialClearcoatRoughness[materialIndex] = next.clearcoatRoughnessFactor
+        dirtyMaterial[materialIndex] = true
+        anyDirty = true
+        flush()
+      }
+      materialIndex in materialCount until totalMaterialCount -> {
+        val c = clonedMaterials[materialIndex - materialCount]
+        listener?.onMaterialChanged(
+          materialIndex,
+          c.baseColor.copyOf(),
+          c.emissive.copyOf(),
+          c.metallic,
+          c.roughness,
+        )
+      }
     }
   }
 

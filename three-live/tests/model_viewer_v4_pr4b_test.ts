@@ -55,6 +55,7 @@ function makeUpgradeMaterial() {
   return (m: THREE.MeshStandardMaterial) => {
     const phys = new THREE.MeshPhysicalMaterial();
     THREE.MeshStandardMaterial.prototype.copy.call(phys, m);
+    phys.defines = {...(m.defines || {}), STANDARD: '', PHYSICAL: ''};
     phys.sheenRoughness = 0;
     return phys;
   };
@@ -171,6 +172,10 @@ async function main(): Promise<void> {
     const upgraded = mesh.material as THREE.MeshPhysicalMaterial;
     assert(upgraded !== std, 'mesh.material replaced on physical upgrade');
     assert(upgraded.isMeshPhysicalMaterial === true, 'upgraded to MeshPhysicalMaterial');
+    assert(
+      upgraded.defines?.PHYSICAL === '' && upgraded.defines?.STANDARD === '',
+      'upgraded MeshPhysicalMaterial preserves PHYSICAL and STANDARD shader defines',
+    );
     assert(near(upgraded.clearcoat, 0.75) && near(mat.clearcoatFactor, 0.75), 'clearcoat applied');
     assert(near(upgraded.metalness, 0.4) && near(upgraded.roughness, 0.6), 'PBR factors preserved');
     assert(near(upgraded.emissiveIntensity, 4.5), 'emissiveIntensity preserved');
@@ -195,19 +200,39 @@ async function main(): Promise<void> {
     );
   }
 
-  // 2. MeshBasicMaterial (unlit) is NOT upgraded to MeshPhysicalMaterial
+  // 2. MeshBasicMaterial (unlit) is NOT upgraded, gets no expando props, and emits no extension JSON
   {
+    let unlitUpdates = 0;
     const unlit = new THREE.MeshBasicMaterial({color: 0xffffff});
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), unlit);
+    const gltf = {asset: {version: '2.0'}, materials: [{name: 'Unlit', extensions: {KHR_materials_unlit: {}}}]};
     const model = new Model({
-      gltf: {asset: {version: '2.0'}, materials: [{name: 'Unlit'}]},
+      gltf,
       meshes: [mesh],
       gltfMaterials: [unlit],
-      onUpdate: () => {},
+      onUpdate: () => unlitUpdates++,
       upgradeMaterial: makeUpgradeMaterial(),
     });
-    model.materials[0].setClearcoatFactor(0.5);
+    const m = model.materials[0];
+    m.setClearcoatFactor(0.5);
+    m.setIor(1.8);
+    m.setEmissiveFactor([1, 0, 0]);
+    m.setEmissiveStrength(3);
+    const tex = makeCanvasTexture('unlit_cc');
+    m.clearcoatTexture.setTexture(tex);
     assert(mesh.material === unlit, 'MeshBasicMaterial not upgraded');
+    // tslint:disable-next-line:no-any
+    assert((unlit as any).clearcoat === undefined && (unlit as any).ior === undefined && (unlit as any).clearcoatMap === undefined, 'MeshBasicMaterial receives zero expando extension properties');
+    assert(m.clearcoatFactor === 0 && m.ior === 1.5, 'MeshBasicMaterial getters return glTF defaults');
+    const expUnlit = await model.exportToGltf(gltf, undefined);
+    assert(
+      !expUnlit.gltf.materials[0].extensions?.KHR_materials_clearcoat &&
+        !expUnlit.gltf.materials[0].extensions?.KHR_materials_ior &&
+        !expUnlit.gltf.materials[0].extensions?.KHR_materials_emissive_strength &&
+        Boolean(expUnlit.gltf.materials[0].extensions?.KHR_materials_unlit),
+      'MeshBasicMaterial does not emit physical/emissive extensions on export',
+    );
+    assert(unlitUpdates === 0, 'physical/emissive setters and extension textures on unlit do not trigger renders');
   }
 
   // 3. All 9 extensions: getters, setters, CSS colors, clamping, invalid guards, and 12 TextureInfo slots
@@ -509,6 +534,202 @@ async function main(): Promise<void> {
         legacyMock.iridescenceThicknessRange[1] === 600,
       'legacy iridescenceThicknessRange write fallback',
     );
+  }
+
+  // 6. Multi-material mesh ([std0, std1]) upgrade replaces only target slot & keeps findMaterialForThreeMaterial working
+  {
+    const std0 = new THREE.MeshStandardMaterial({name: 'Slot0'});
+    const std1 = new THREE.MeshStandardMaterial({name: 'Slot1'});
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), [std0, std1]);
+    const model = new Model({
+      gltf: {asset: {version: '2.0'}, materials: [{name: 'Slot0'}, {name: 'Slot1'}]},
+      meshes: [mesh],
+      gltfMaterials: [std0, std1],
+      onUpdate: () => {},
+      upgradeMaterial: makeUpgradeMaterial(),
+    });
+    model.materials[1].setIor(1.9);
+    const mats = mesh.material as THREE.Material[];
+    assert(mats[0] === std0, 'multi-material mesh leaves untouched slot 0 as MeshStandardMaterial');
+    assert(
+      mats[1] !== std1 && (mats[1] as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial === true,
+      'multi-material mesh upgrades slot 1 to MeshPhysicalMaterial',
+    );
+    assert(
+      (mats[1] as THREE.MeshPhysicalMaterial).defines?.PHYSICAL === '',
+      'multi-material upgraded slot has PHYSICAL define',
+    );
+    assert(
+      model.findMaterialForThreeMaterial(mats[1]) === model.materials[1],
+      'findMaterialForThreeMaterial resolves upgraded multi-material slot',
+    );
+  }
+
+  // 7. Variant switch + material upgrade + findMaterialForThreeMaterial(upgraded)
+  {
+    const std0 = new THREE.MeshStandardMaterial({name: 'Base'});
+    const std1 = new THREE.MeshStandardMaterial({name: 'Alt'});
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), std0);
+    mesh.userData = {__tlGltfMesh: 0, __tlGltfPrim: 0};
+    const gltf = {
+      asset: {version: '2.0'},
+      extensions: {KHR_materials_variants: {variants: [{name: 'V1'}]}},
+      materials: [{name: 'Base'}, {name: 'Alt'}],
+      meshes: [{
+        primitives: [{
+          material: 0,
+          extensions: {KHR_materials_variants: {mappings: [{material: 1, variants: [0]}]}},
+        }],
+      }],
+    };
+    const model = new Model({
+      gltf,
+      meshes: [mesh],
+      gltfMaterials: [std0, std1],
+      onUpdate: () => {},
+      upgradeMaterial: makeUpgradeMaterial(),
+    });
+    assert(model.switchVariant('V1') === true, 'switchVariant to V1');
+    assert(mesh.material === std1, 'mesh switched to Alt');
+    model.materials[1].setTransmissionFactor(0.7);
+    const upAlt = mesh.material as THREE.MeshPhysicalMaterial;
+    assert(upAlt !== std1 && upAlt.isMeshPhysicalMaterial === true, 'active variant material upgraded in place');
+    assert(model.findMaterialForThreeMaterial(upAlt) === model.materials[1], 'findMaterialForThreeMaterial resolves upgraded variant');
+  }
+
+  // 8. Post-clone mutation of original material does NOT leak into cloned variant; pre-clone texture deletion does NOT resurrect
+  {
+    const baseTex = new THREE.Texture();
+    const std0 = new THREE.MeshStandardMaterial({name: 'Orig', map: baseTex});
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), std0);
+    mesh.userData = {__tlGltfMesh: 0, __tlGltfPrim: 0};
+    const gltf = {
+      asset: {version: '2.0'},
+      textures: [{source: 0}],
+      images: [{uri: 'a.png'}],
+      materials: [{name: 'Orig', pbrMetallicRoughness: {baseColorTexture: {index: 0}}}],
+      meshes: [{primitives: [{material: 0}]}],
+    };
+    const assoc = new Map<object, {materials?: number; textures?: number}>([
+      [std0, {materials: 0}],
+      [baseTex, {textures: 0}],
+    ]);
+    const model = new Model({
+      gltf,
+      meshes: [mesh],
+      parser: {associations: assoc},
+      onUpdate: () => {},
+      upgradeMaterial: makeUpgradeMaterial(),
+    });
+    // Delete texture BEFORE cloning
+    model.materials[0].pbrMetallicRoughness.baseColorTexture.setTexture(null);
+    const clone = model.createMaterialInstanceForVariant(0, 'CloneClean', 'CleanVar', false)!;
+    assert(clone !== null, 'clone created after texture deletion');
+    // Mutate original AFTER cloning (should NOT leak into clone on export!)
+    model.materials[0].setClearcoatFactor(0.95);
+    model.materials[0].setEmissiveFactor([1, 0.2, 0.1]);
+
+    const exp = await model.exportToGltf(gltf, undefined);
+    assert(
+      exp.gltf.materials[0].extensions?.KHR_materials_clearcoat?.clearcoatFactor === 0.95,
+      'original material exports post-clone clearcoat',
+    );
+    assert(
+      !exp.gltf.materials[1].extensions?.KHR_materials_clearcoat &&
+        !exp.gltf.materials[1].emissiveFactor,
+      'post-clone original mutations do NOT leak into cloned variant on export',
+    );
+    assert(
+      exp.gltf.materials[1].pbrMetallicRoughness?.baseColorTexture === undefined,
+      'pre-clone baseColorTexture deletion is NOT resurrected on cloned variant export',
+    );
+  }
+
+  // 9. Clearcoat-only MeshPhysicalMaterial (sheen=0, sheenRoughness=1): sheenRoughnessFactor===0,
+  //    setSheenColorFactor keeps sheenRoughnessFactor===0, and resetting sheen prunes KHR_materials_sheen
+  {
+    const phys = new THREE.MeshPhysicalMaterial({name: 'CCOnly', clearcoat: 0.5});
+    assert(phys.sheen === 0 && phys.sheenRoughness === 1, 'Three.js default clearcoat-only has sheen=0, sheenRoughness=1');
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), phys);
+    const gltf = {
+      asset: {version: '2.0'},
+      extensionsUsed: ['KHR_materials_clearcoat'],
+      materials: [{name: 'CCOnly', extensions: {KHR_materials_clearcoat: {clearcoatFactor: 0.5}}}],
+    };
+    const model = new Model({gltf, meshes: [mesh], gltfMaterials: [phys], onUpdate: () => {}});
+    const m = model.materials[0];
+    assert(m.sheenRoughnessFactor === 0, 'clearcoat-only MeshPhysicalMaterial reports sheenRoughnessFactor === 0');
+    m.setSheenColorFactor([1, 0, 0]);
+    assert(
+      phys.sheen === 1 && m.sheenRoughnessFactor === 0 && phys.sheenRoughness === 0,
+      'setSheenColorFactor activates sheen=1 while keeping sheenRoughnessFactor === 0',
+    );
+    const expOn = await model.exportToGltf(gltf, undefined);
+    assert(
+      Boolean(expOn.gltf.materials[0].extensions?.KHR_materials_sheen) &&
+        expOn.gltf.extensionsUsed.includes('KHR_materials_sheen'),
+      'KHR_materials_sheen emitted while active',
+    );
+    // Reset sheen color back to [0,0,0] (roughness is already 0, no sheen textures) -> prunes KHR_materials_sheen!
+    m.setSheenColorFactor([0, 0, 0]);
+    const expOff = await model.exportToGltf(expOn.gltf, undefined);
+    assert(
+      !expOff.gltf.materials[0].extensions?.KHR_materials_sheen &&
+        !expOff.gltf.extensionsUsed.includes('KHR_materials_sheen'),
+      'resetting sheen back to defaults prunes KHR_materials_sheen from material & extensionsUsed',
+    );
+  }
+
+  // 10. 2-material extensionsUsed & extensionsRequired pruning + deleting empty arrays + preserving unmutated material extensions
+  {
+    const p0 = new THREE.MeshPhysicalMaterial({name: 'M0', clearcoat: 0.6});
+    const p1 = new THREE.MeshPhysicalMaterial({name: 'M1', clearcoat: 0.8});
+    const unmutated = new THREE.MeshStandardMaterial({name: 'M2'});
+    const gltf = {
+      asset: {version: '2.0'},
+      extensionsUsed: ['KHR_materials_clearcoat', 'KHR_materials_ior'],
+      extensionsRequired: ['KHR_materials_clearcoat'],
+      materials: [
+        {name: 'M0', extensions: {KHR_materials_clearcoat: {clearcoatFactor: 0.6}}},
+        {name: 'M1', extensions: {KHR_materials_clearcoat: {clearcoatFactor: 0.8}}},
+        {name: 'M2', extensions: {KHR_materials_ior: {ior: 1.7}}},
+      ],
+    };
+    const model = new Model({gltf, meshes: [], gltfMaterials: [p0, p1, unmutated], onUpdate: () => {}});
+    // Drop clearcoat on M0 only -> M1 still uses it, so extensionsUsed & extensionsRequired keep it
+    model.materials[0].setClearcoatFactor(0);
+    const expA = await model.exportToGltf(gltf, undefined);
+    assert(
+      !expA.gltf.materials[0].extensions?.KHR_materials_clearcoat &&
+        expA.gltf.materials[1].extensions?.KHR_materials_clearcoat?.clearcoatFactor === 0.8 &&
+        expA.gltf.extensionsUsed.includes('KHR_materials_clearcoat') &&
+        expA.gltf.extensionsRequired.includes('KHR_materials_clearcoat'),
+      '2-material export retains KHR_materials_clearcoat while M1 still uses it',
+    );
+    assert(
+      expA.gltf.materials[2].extensions?.KHR_materials_ior?.ior === 1.7,
+      'unmutated material pre-existing KHR_materials_ior preserved untouched',
+    );
+    // Drop clearcoat on M1 too -> extensionsRequired becomes empty and is deleted; KHR_materials_clearcoat pruned from extensionsUsed
+    model.materials[1].setClearcoatFactor(0);
+    const expB = await model.exportToGltf(expA.gltf, undefined);
+    assert(
+      !expB.gltf.extensionsUsed.includes('KHR_materials_clearcoat') &&
+        expB.gltf.extensionsUsed.includes('KHR_materials_ior') &&
+        expB.gltf.extensionsRequired === undefined,
+      'empty extensionsRequired deleted and KHR_materials_clearcoat pruned once both materials drop it',
+    );
+    // Also verify empty extensionsUsed is deleted when all managed extensions are removed
+    const pOnly = new THREE.MeshPhysicalMaterial({name: 'Only', ior: 1.8});
+    const gltfOnly = {
+      asset: {version: '2.0'},
+      extensionsUsed: ['KHR_materials_ior'],
+      materials: [{name: 'Only', extensions: {KHR_materials_ior: {ior: 1.8}}}],
+    };
+    const mOnly = new Model({gltf: gltfOnly, meshes: [], gltfMaterials: [pOnly], onUpdate: () => {}});
+    mOnly.materials[0].setIor(1.5);
+    const expEmpty = await mOnly.exportToGltf(gltfOnly, undefined);
+    assert(expEmpty.gltf.extensionsUsed === undefined, 'empty extensionsUsed array deleted per glTF 2.0 schema');
   }
 
   console.log(`PR 4b Material Extensions tests: ${passed} passed, ${failed} failed`);

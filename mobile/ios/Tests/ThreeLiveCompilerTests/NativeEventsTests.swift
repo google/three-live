@@ -1252,7 +1252,11 @@ final class NativeEventsTests: XCTestCase {
     // Live mutations + delegate delivery + NaN/invalid guards.
     final class MaterialRecorder: XRLiveRuntimeSessionDelegate {
       var last: XRMaterialState?
-      func materialChanged(_ materialIndex: Int, material: XRMaterialState) { last = material }
+      var count = 0
+      func materialChanged(_ materialIndex: Int, material: XRMaterialState) {
+        last = material
+        count += 1
+      }
     }
     let rec = MaterialRecorder()
     session.delegate = rec
@@ -1278,10 +1282,12 @@ final class NativeEventsTests: XCTestCase {
     session.setMaterialAnisotropyStrength(0.8, materialIndex: 0)
     session.setMaterialAnisotropyRotation(-0.5, materialIndex: 0)
 
-    // Invalid NaN / negative inputs ignored.
+    // Invalid NaN / negative inputs ignored without firing delegate.
+    let countBeforeInvalid = rec.count
     session.setMaterialEmissiveStrength(.nan, materialIndex: 0)
     session.setMaterialIor(-1.0, materialIndex: 0)
     session.setMaterialAttenuationDistance(-2.0, materialIndex: 0)
+    XCTAssertEqual(rec.count, countBeforeInvalid)
 
     let updated = try XCTUnwrap(rec.last)
     XCTAssertEqual(updated.emissiveFactor.x, 1.0, accuracy: 1e-5)
