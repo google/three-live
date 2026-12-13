@@ -358,12 +358,16 @@ async function runThreeViewTests() {
   });
 
   let threwMissingDraco = false;
+  // `''` opts out of the default (gstatic) Draco decoder location.
+  getSharedRegistry().dracoDecoderPath = '';
   try {
     parseGLB(dracoGlb);
   } catch (e: any) {
     threwMissingDraco = Boolean(
       e?.message?.includes('KHR_draco_mesh_compression'),
     );
+  } finally {
+    getSharedRegistry().dracoDecoderPath = null;
   }
   assert(
     threwMissingDraco,

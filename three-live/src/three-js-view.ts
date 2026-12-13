@@ -252,6 +252,8 @@ function inferRawNodeMobility(
 export {packGLBDataToArrayBuffer};
 
 const DEFAULT_FOV_DEG = 30;
+/** `<model-viewer>` `ZOOM_SENSITIVITY`: log field-of-view units per key press. */
+const ZOOM_STEP = 0.04;
 const DEFAULT_THETA = 0;
 // Polar angle from +Y zenith (matches <model-viewer> & THREE.Spherical.phi):
 // 0 = top pole (+Y), 75deg = 15deg above horizon, 90deg = horizon, 180deg = bottom pole (-Y).
@@ -551,6 +553,14 @@ export class ThreeJsView implements WebSceneRenderer {
   private disablePan = false;
   private disableTap = false;
   private orbitSensitivity = 1;
+  private zoomSensitivity = 1;
+  private panSensitivity = 1;
+  private inputSensitivity = 1;
+  private minFovDeg = 1;
+  /** `true` once the element sets min / max field of view (upstream zoom). */
+  private fovZoom = false;
+  private maxFovDeg = 179;
+  private lastRenderScaleKey = '';
   private interpolationDecay = 100;
   private dragging = false;
   private pointerDownX = 0;
@@ -1107,6 +1117,8 @@ export class ThreeJsView implements WebSceneRenderer {
     }
 
     // Lazily wire configured Draco / KTX2 / Meshopt decoders only when needed.
+    const decoders = this.compressionLoaders.preload(this.gltf, this.container);
+    if (decoders) await decoders;
     this.compressionLoaders.prepareForGltf(
       this.gltf,
       this.loader,
@@ -1750,9 +1762,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const h = Math.max(1, Math.round(rect.height || this.canvas.clientHeight || this.canvas.height || 150));
     this.lastCssWidth = w;
     this.lastCssHeight = h;
-    const dpr = this.getEffectiveDpr();
-    this.renderer.setPixelRatio(dpr);
-    this.renderer.setSize(w, h, false);
+    this.syncPixelRatio(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     if (
@@ -1785,6 +1795,43 @@ export class ThreeJsView implements WebSceneRenderer {
       this.maxDpr,
     );
     return Math.max(0.5, Math.min(baseDpr, baseDpr * this.dynamicDprScale));
+  }
+
+  /**
+   * Effective `<model-viewer>` `minimumRenderScale`: the adaptive controller
+   * steps 1 → 0.75 → 0.5, so values below 0.5 act as 0.5.
+   */
+  private minRenderScale(): number {
+    const v = getSharedRegistry().minimumRenderScale;
+    return typeof v === 'number' && Number.isFinite(v)
+      ? Math.max(0.5, Math.min(1, v))
+      : 0.5;
+  }
+
+  /**
+   * Applies the effective DPR and canvas size, then reports `render-scale`
+   * (on attach and whenever the rendered DPR changes, like `<model-viewer>`).
+   */
+  private syncPixelRatio(w = this.lastCssWidth, h = this.lastCssHeight): void {
+    const dpr = this.getEffectiveDpr();
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(w, h, false);
+    const key = String(dpr);
+    if (!this.opts.onRenderScale || key === this.lastRenderScaleKey) return;
+    this.lastRenderScaleKey = key;
+    const reportedDpr =
+      typeof window !== 'undefined' && window.devicePixelRatio
+        ? window.devicePixelRatio
+        : 1;
+    const base = Math.min(reportedDpr, this.maxDpr);
+    this.opts.onRenderScale({
+      reportedDpr,
+      renderedDpr: dpr,
+      minimumDpr: Math.min(base, Math.max(0.5, base * this.minRenderScale())),
+      pixelWidth: Math.ceil(w * dpr),
+      pixelHeight: Math.ceil(h * dpr),
+      reason: this.dynamicDprScale < 1 ? 'GPU throttling' : '',
+    });
   }
 
   /**
@@ -1824,11 +1871,10 @@ export class ThreeJsView implements WebSceneRenderer {
       this.fastFrameStreak = 0;
     }
 
+    nextScale = Math.max(nextScale, this.minRenderScale());
     if (nextScale !== this.dynamicDprScale) {
       this.dynamicDprScale = nextScale;
-      const dpr = this.getEffectiveDpr();
-      this.renderer.setPixelRatio(dpr);
-      this.renderer.setSize(this.lastCssWidth, this.lastCssHeight, false);
+      this.syncPixelRatio();
     }
     if (this.dynamicDprScale < 1.0) {
       this.renderedAtReducedDpr = true;
@@ -2771,8 +2817,7 @@ export class ThreeJsView implements WebSceneRenderer {
         ) {
           this.dynamicDprScale = 1.0;
           this.renderedAtReducedDpr = false;
-          this.renderer.setPixelRatio(this.getEffectiveDpr());
-          this.renderer.setSize(this.lastCssWidth, this.lastCssHeight, false);
+          this.syncPixelRatio();
         }
         if (this.rafId === null) {
           this.rafId = requestAnimationFrame(tick);
@@ -3100,6 +3145,200 @@ export class ThreeJsView implements WebSceneRenderer {
       Number.isFinite(sensitivity) && sensitivity >= 0 ? sensitivity : 1;
   }
 
+  /** Wheel / pinch zoom speed multiplier (`zoom-sensitivity`, default `1`). */
+  public setZoomSensitivity(sensitivity: number): void {
+    this.zoomSensitivity =
+      Number.isFinite(sensitivity) && sensitivity >= 0 ? sensitivity : 1;
+  }
+
+  /**
+   * Pan speed multiplier (`pan-sensitivity`, default `1`). Stored for
+   * `<model-viewer>` parity; `ThreeJsView` has no pan gesture yet.
+   */
+  public setPanSensitivity(sensitivity: number): void {
+    this.panSensitivity =
+      Number.isFinite(sensitivity) && sensitivity >= 0 ? sensitivity : 1;
+  }
+
+  public getPanSensitivity(): number {
+    return this.panSensitivity;
+  }
+
+  /** Global multiplier on all pointer input (`inputSensitivity`, default `1`). */
+  public setInputSensitivity(sensitivity: number): void {
+    this.inputSensitivity =
+      Number.isFinite(sensitivity) && sensitivity >= 0 ? sensitivity : 1;
+  }
+
+  public getInputSensitivity(): number {
+    return this.inputSensitivity;
+  }
+
+  /**
+   * `<model-viewer>` `min-field-of-view` / `max-field-of-view`: the range that
+   * zoom moves the field of view through, together with the orbit radius.
+   */
+  public setFieldOfViewLimits(minDeg: number, maxDeg: number): void {
+    const lo = Number.isFinite(minDeg) ? Math.max(1, Math.min(179, minDeg)) : 1;
+    const hi = Number.isFinite(maxDeg) ? Math.max(lo, Math.min(179, maxDeg)) : 179;
+    this.minFovDeg = lo;
+    this.maxFovDeg = hi;
+    this.fovZoom = true;
+  }
+
+  /**
+   * Zooms like `keyPresses` presses of `+` (negative zooms out), as
+   * `<model-viewer>` `zoom()` does. No-op without camera controls or with
+   * `disable-zoom`.
+   */
+  public zoom(keyPresses: number): void {
+    if (!this.interactive || this.disableZoom || !keyPresses) return;
+    this.zoomLog(-ZOOM_STEP * keyPresses * this.zoomSensitivity);
+  }
+
+  /**
+   * `<model-viewer>` `SmoothControls.adjustOrbit` zoom: `deltaZoom` (log
+   * field-of-view units, `> 0` zooms out) moves the field of view between
+   * the min / max field of view while the radius moves in step, reaching the
+   * minimum radius at `min-field-of-view` and returning to the framed
+   * distance at `max-field-of-view`. Past the max field of view (or without
+   * limits set) the radius scales by `exp(deltaZoom)` up to the orbit limit.
+   */
+  private zoomLog(deltaZoom: number): void {
+    deltaZoom *= this.inputSensitivity;
+    if (!deltaZoom || !Number.isFinite(deltaZoom)) return;
+    const r = this.targetDistance;
+    const out = deltaZoom > 0;
+    const fov = this.fovDeg;
+    const lo = Math.min(this.minFovDeg, fov);
+    const hi = Math.max(this.maxFovDeg, out ? 0 : fov);
+    if (
+      this.fovZoom &&
+      (out ? fov < this.maxFovDeg - 1e-6 : fov > this.minFovDeg + 1e-6)
+    ) {
+      const goal = out
+        ? this.clampDistance(Math.max(this.initialDistance, r))
+        : this.clampDistance(0);
+      const ratio =
+        (goal - r) /
+        (Math.log(out ? this.maxFovDeg : this.minFovDeg) - Math.log(fov));
+      const next = r + deltaZoom * (Number.isFinite(ratio) ? ratio : 0);
+      // Reach (never pass) the goal radius as the FOV reaches its limit.
+      this.targetDistance = this.clampDistance(
+        out ? Math.min(goal, next) : Math.max(goal, next),
+      );
+      this.setFieldOfView(
+        Math.max(lo, Math.min(hi, Math.exp(Math.log(fov) + deltaZoom))),
+      );
+    } else {
+      // Without field-of-view limits (bare ThreeJsView), or past them, zoom
+      // scales the radius: a 2x pinch halves it.
+      this.targetDistance = this.clampDistance(r * Math.exp(deltaZoom));
+    }
+    this.userAdjustedDistance = true;
+    this.pendingCameraChangeSource = 'user-interaction';
+    this.lastInteractTime = performance.now();
+    this.clearAutoRotateWakeTimer();
+    this.requestRender();
+  }
+
+  /** `<model-viewer>` `getIdealAspect()`: width/height that frames the model. */
+  public getIdealAspect(): number {
+    return this.idealAspect;
+  }
+
+  /**
+   * `<model-viewer>` `updateFraming()`: recomputes the bounds, bounding
+   * sphere and ideal aspect from the current (possibly transformed or edited)
+   * meshes, then re-frames the camera unless the user moved it.
+   */
+  public updateFraming(): void {
+    this.modelRoot.updateMatrixWorld(true);
+    const box = new THREE.Box3();
+    const ignored = (o: THREE.Object3D | null): boolean => {
+      for (; o && o !== this.modelRoot; o = o.parent) {
+        // tslint:disable-next-line:no-any
+        const ud = o.userData as any;
+        if (ud?.boundsIgnore === true || ud?.xr?.boundsIgnore === true) return true;
+      }
+      return false;
+    };
+    const meshes = this.meshObjects.filter((m) => !ignored(m));
+    for (const m of meshes) box.expandByObject(m);
+    if (box.isEmpty()) return;
+    const c = box.getCenter(new THREE.Vector3());
+    const v = new THREE.Vector3();
+    let maxSq = 0;
+    for (const m of meshes) {
+      visitMeshWorldVertices(m, (p) => {
+        maxSq = Math.max(maxSq, c.distanceToSquared(p));
+      }, v);
+    }
+    const radius = Math.max(
+      maxSq > 0 ? Math.sqrt(maxSq) : box.getBoundingSphere(new THREE.Sphere()).radius,
+      0.001,
+    );
+    this.bounds = {
+      min: [box.min.x, box.min.y, box.min.z],
+      max: [box.max.x, box.max.y, box.max.z],
+      center: [c.x, c.y, c.z],
+      radius,
+    };
+    const half = (DEFAULT_FOV_DEG * Math.PI) / 360;
+    const ideal = radius / Math.max(0.1, Math.sin(half));
+    let maxTan = 0;
+    for (const m of meshes) {
+      visitMeshWorldVertices(m, (p) => {
+        const denom = ideal - Math.abs(p.y - c.y);
+        if (denom > 1e-4) maxTan = Math.max(maxTan, Math.hypot(p.x - c.x, p.z - c.z) / denom);
+      }, v);
+    }
+    this.idealAspect = maxTan > 0 ? maxTan / Math.tan(half) : 1;
+    if (!this.userAdjustedDistance) {
+      const dist = this.clampDistance(this.computeDefaultAutoDistance());
+      this.initialDistance = this.currDistance = this.targetDistance = dist;
+    }
+    this.invalidateShadowMap();
+    this.updateCameraTransform();
+    this.requestRender();
+  }
+
+  /**
+   * `true` when the model contains a baked shadow, using `<model-viewer>`'s
+   * test: a flat (100:1) transparent mesh that spans the model's footprint on
+   * its floor (x/z) or back wall (x/y).
+   */
+  public hasBakedShadow(): boolean {
+    const box = new THREE.Box3();
+    const size = new THREE.Vector3();
+    const flat: THREE.Box3[] = [];
+    const model = new THREE.Box3();
+    for (const m of this.meshObjects) {
+      box.setFromObject(m).getSize(size);
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      if (
+        mats.every((mt) => (mt as THREE.Material | undefined)?.transparent) &&
+        Math.max(size.x, size.y, size.z) >= 100 * Math.min(size.x, size.y, size.z)
+      ) {
+        flat.push(box.clone());
+      } else {
+        model.union(box);
+      }
+    }
+    if (model.isEmpty()) return false;
+    const {min, max} = model;
+    model.getSize(size);
+    return flat.some(
+      (s) =>
+        (s.min.y < min.y + size.y / 100 &&
+          s.min.x <= min.x && s.max.x >= max.x &&
+          s.min.z <= min.z && s.max.z >= max.z) ||
+        (s.min.z < min.z + size.z / 100 &&
+          s.min.x <= min.x && s.max.x >= max.x &&
+          s.min.y <= min.y && s.max.y >= max.y),
+    );
+  }
+
   public setInterpolationDecay(decay: number): void {
     this.interpolationDecay =
       Number.isFinite(decay) && decay > 0 ? decay : 100;
@@ -3374,7 +3613,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public setFieldOfView(fovDeg: number): void {
-    this.fovDeg = Math.max(10, Math.min(120, fovDeg));
+    this.fovDeg = Math.max(1, Math.min(179, fovDeg));
     this.camera.fov = this.fovDeg;
     this.updateCameraTransform();
     this.requestRender();
@@ -4171,10 +4410,24 @@ export class ThreeJsView implements WebSceneRenderer {
     return !this.playingAnimation;
   }
 
-  public setAnimationName(name: string | null): void {
+  /**
+   * Selects the animation clip; while playing, `crossfadeSec > 0` crossfades
+   * from the current clip (`animation-crossfade-duration`).
+   */
+  public setAnimationName(name: string | null, crossfadeSec = 0): void {
     this.animationName = name;
     if (!name) return;
     if (this.playingAnimation) {
+      const prev = this.activeAction;
+      const clip = this.threeClips.find((c) => c.name === name);
+      const next = clip && this.mixer?.clipAction(clip);
+      if (crossfadeSec > 0 && prev && next && next !== prev) {
+        next.stop();
+        this.activeAction = null;
+        this.playAnimation(name);
+        prev.crossFadeTo(next, crossfadeSec, false);
+        return;
+      }
       this.playAnimation(name);
     } else if (this.mixer && this.threeClips.length > 0) {
       const clip = this.threeClips.find((c) => c.name === name);
@@ -5849,10 +6102,7 @@ export class ThreeJsView implements WebSceneRenderer {
         this.prevPinchDist > 1 &&
         dist > 1
       ) {
-        const ratio = this.prevPinchDist / dist;
-        this.targetDistance = this.clampDistance(this.targetDistance * ratio);
-        this.userAdjustedDistance = true;
-        this.pendingCameraChangeSource = 'user-interaction';
+        this.zoomLog(Math.log(this.prevPinchDist / dist) * this.zoomSensitivity);
       }
       this.prevPinchDist = dist;
       this.lastInteractTime =
@@ -5883,7 +6133,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.lastPointerY = e.clientY;
     if (this.gestureAxisLock === 'scroll') return;
 
-    const sens = 0.01 * this.orbitSensitivity;
+    const sens = 0.01 * this.orbitSensitivity * this.inputSensitivity;
     this.targetTheta = this.clampTheta(this.targetTheta - dx * sens);
     this.targetPhi = this.clampPhi(this.targetPhi - dy * sens);
     this.pendingCameraChangeSource = 'user-interaction';
@@ -5942,13 +6192,9 @@ export class ThreeJsView implements WebSceneRenderer {
   private handleWheel(e: WheelEvent): void {
     if (!this.interactive || this.disableZoom) return;
     e.preventDefault();
-    const factor = e.deltaY > 0 ? 1.1 : 0.9;
-    this.targetDistance = this.clampDistance(this.targetDistance * factor);
-    this.userAdjustedDistance = true;
-    this.pendingCameraChangeSource = 'user-interaction';
-    this.lastInteractTime = performance.now();
-    this.clearAutoRotateWakeTimer();
-    this.requestRender();
+    this.zoomLog(
+      ((e.deltaY * (e.deltaMode === 1 ? 18 : 1)) / 30) * ZOOM_STEP * this.zoomSensitivity,
+    );
   }
 }
 

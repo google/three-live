@@ -182,6 +182,56 @@ class ThreeLiveRendererTest {
   }
 
   @Test
+  fun fieldOfViewLimitsClampLikeModelViewer() {
+    val cam = OrbitCameraState()
+    assertEquals(10.0, cam.minimumFieldOfViewDeg, 1e-9)
+    assertEquals(90.0, cam.maximumFieldOfViewDeg, 1e-9)
+    cam.applyOptions(ThreeLiveCameraOptions(minFieldOfView = "90deg", maxFieldOfView = "100deg"))
+    assertEquals(90.0, cam.fieldOfViewDeg, 1e-9)
+    assertEquals(90.0, cam.minimumFieldOfViewDeg, 1e-9)
+    assertEquals(100.0, cam.maximumFieldOfViewDeg, 1e-9)
+    // A partial update keeps the limits set earlier.
+    cam.applyOptions(ThreeLiveCameraOptions(fieldOfView = "60deg"))
+    assertEquals(90.0, cam.fieldOfViewDeg, 1e-9)
+    cam.applyOptions(
+      ThreeLiveCameraOptions(fieldOfView = "60deg", minFieldOfView = "10deg", maxFieldOfView = "30deg")
+    )
+    assertEquals(30.0, cam.fieldOfViewDeg, 1e-9)
+  }
+
+  @Test
+  fun zoomStepsMoveTenPercentPerPress() {
+    val cam = OrbitCameraState()
+    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 4m"))
+    cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 2.0)
+    cam.zoom(2.0, 0)
+    repeat(600) { cam.step(1.0 / 60, 0) }
+    assertEquals(4.0 * 0.81, cam.distance, 1e-6)
+    cam.zoom(-1.0, 0)
+    repeat(600) { cam.step(1.0 / 60, 0) }
+    assertEquals(4.0 * 0.81 * 1.1, cam.distance, 1e-6)
+    // `zoom-sensitivity` scales zoom steps and pinch.
+    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 4m", zoomSensitivity = 2.0))
+    cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 2.0)
+    cam.zoom(1.0, 0)
+    repeat(600) { cam.step(1.0 / 60, 0) }
+    assertEquals(4.0 * 0.81, cam.distance, 1e-6)
+    cam.pinch(1.25, 0)
+    repeat(600) { cam.step(1.0 / 60, 0) }
+    assertEquals(4.0 * 0.81 / (1.25 * 1.25), cam.distance, 1e-6)
+  }
+
+  @Test
+  fun animationCrossfadeDurationAndWeight() {
+    assertEquals(300L, AnimationCrossfade.parseMillis(null))
+    assertEquals(1000L, AnimationCrossfade.parseMillis("1000"))
+    assertEquals(300L, AnimationCrossfade.parseMillis("bogus"))
+    assertEquals(0.5, AnimationCrossfade.weight(150.0, 300L), 1e-12)
+    assertEquals(1.0, AnimationCrossfade.weight(900.0, 300L), 1e-12)
+    assertEquals(1.0, AnimationCrossfade.weight(0.0, 0L), 1e-12)
+  }
+
+  @Test
   fun viewportRayCenterHitsTargetAndCornersSpreadByFov() {
     val cam = OrbitCameraState()
     cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 5m", fieldOfView = "90deg"))

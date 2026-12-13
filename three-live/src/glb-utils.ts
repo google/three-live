@@ -22,6 +22,10 @@
  */
 
 import {LOG_PREFIX_LOWER} from './brand';
+import {
+  resolveDracoDecoderLocation,
+  resolveKtx2TranscoderLocation,
+} from './decoder-locations';
 import {resolveNodeWorldMatrices} from './math';
 import {materializeRawImages, type RawImage} from './raw-image';
 import {
@@ -247,6 +251,18 @@ export interface ViewOptions {
   };
   onMeshClick?: (hit: HitDetail) => void;
   onCameraChange?: CameraChangeHandler;
+  /** `<model-viewer>` `render-scale` event detail whenever the drawn DPR changes. */
+  onRenderScale?: (detail: RenderScaleDetail) => void;
+}
+
+/** `render-scale` event detail (`<model-viewer>` parity). */
+export interface RenderScaleDetail {
+  reportedDpr: number;
+  renderedDpr: number;
+  minimumDpr: number;
+  pixelWidth: number;
+  pixelHeight: number;
+  reason: string;
 }
 
 /** Shadow map parameters parsed from `KHR_lights_punctual` or `sceneToCanvas3D` lights. */
@@ -401,9 +417,16 @@ export function parseGLB(input: ArrayBuffer | ArrayBufferView): GLBData {
   const reg = getSharedRegistry();
   const hasConfiguredDecoder = (kind: 'draco' | 'meshopt' | 'ktx2'): boolean => {
     if (getDecoder(kind)) return true;
-    if (kind === 'draco') return Boolean(reg.dracoDecoderPath?.trim());
-    if (kind === 'ktx2') return Boolean(reg.ktx2Loader);
-    if (kind === 'meshopt') return Boolean(reg.meshoptDecoder);
+    if (kind === 'draco') return Boolean(resolveDracoDecoderLocation());
+    if (kind === 'ktx2') {
+      return Boolean(
+        reg.ktx2Loader ||
+          (reg.ktx2DefaultLoader && resolveKtx2TranscoderLocation()),
+      );
+    }
+    if (kind === 'meshopt') {
+      return Boolean(reg.meshoptDecoder || reg.meshoptDecoderLocation?.trim());
+    }
     return false;
   };
   const extensionsRequired: string[] = jsonChunk.extensionsRequired || [];

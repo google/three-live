@@ -113,6 +113,9 @@
     public var onInteractivityEvent: ((String, String) -> Void)?
     /// Overrides the default `animation/start` handling (play `root.availableAnimations`).
     public var onAnimationStart: ((Int?, String?) -> Void)?
+    /// `animation-crossfade-duration` in milliseconds (default `"300"`): how long a newly started
+    /// animation blends in over the previous one.
+    public var animationCrossfadeDuration: String?
     /// Overrides the default `animation/stop` handling (`root.stopAllAnimations()`).
     public var onAnimationStop: (() -> Void)?
     /// Optional per-session capability policy override (`nil` falls back to `ThreeLiveCapabilities.defaultPolicy`).
@@ -997,7 +1000,10 @@
           resource = animation.repeat()
         }
         _ = pingpong
-        _ = root.playAnimation(resource, transitionDuration: 0.2, startsPaused: false)
+        _ = root.playAnimation(
+          resource,
+          transitionDuration: XRAnimationCrossfade.transitionDuration(animationCrossfadeDuration),
+          startsPaused: false)
       }
     }
 

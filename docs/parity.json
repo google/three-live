@@ -468,11 +468,13 @@
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift",
+          "notes": "Native keeps its 45deg default and 10-90deg range (web defaults 12-30deg, matching <model-viewer>); see attr:min-field-of-view debt."
         },
         "android": {
           "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt"
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "Native keeps its 45deg default and 10-90deg range (web defaults 12-30deg, matching <model-viewer>); see attr:min-field-of-view debt."
         }
       }
     },
@@ -4315,6 +4317,391 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
         }
       }
+    },
+    {
+      "id": "attr:min-field-of-view",
+      "category": "attribute",
+      "name": "<three-live min-field-of-view>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+        }
+      }
+    },
+    {
+      "id": "attr:max-field-of-view",
+      "category": "attribute",
+      "name": "<three-live max-field-of-view>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+        }
+      }
+    },
+    {
+      "id": "attr:pan-sensitivity",
+      "category": "attribute",
+      "name": "<three-live pan-sensitivity>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:zoom-sensitivity",
+      "category": "attribute",
+      "name": "<three-live zoom-sensitivity>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRCameraOptions / ThreeLiveCameraOptions zoomSensitivity scales pinch and zoom(steps:)."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "XRCameraOptions / ThreeLiveCameraOptions zoomSensitivity scales pinch and zoom(steps:)."
+        }
+      }
+    },
+    {
+      "id": "attr:with-credentials",
+      "category": "attribute",
+      "name": "<three-live with-credentials>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:interaction-prompt-threshold",
+      "category": "attribute",
+      "name": "<three-live interaction-prompt-threshold>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:a11y",
+      "category": "attribute",
+      "name": "<three-live a11y>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "attr:animation-crossfade-duration",
+      "category": "attribute",
+      "name": "<three-live animation-crossfade-duration>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "iOS XRLiveRealityKitSession.animationCrossfadeDuration and Android ThreeLiveFilamentRenderer.animationCrossfadeDurationMs crossfade clips (default 300 ms), set by the host on the session / renderer."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "iOS XRLiveRealityKitSession.animationCrossfadeDuration and Android ThreeLiveFilamentRenderer.animationCrossfadeDurationMs crossfade clips (default 300 ms), set by the host on the session / renderer."
+        }
+      }
+    },
+    {
+      "id": "attr:generate-schema",
+      "category": "attribute",
+      "name": "<three-live generate-schema>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:getMinimumFieldOfView",
+      "category": "method",
+      "name": "ThreeLiveElement.getMinimumFieldOfView()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+        }
+      }
+    },
+    {
+      "id": "method:getMaximumFieldOfView",
+      "category": "method",
+      "name": "ThreeLiveElement.getMaximumFieldOfView()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "Native XROrbitCameraState / OrbitCameraState clamp field-of-view to min/max-field-of-view, but keep their 45deg default and 10-90deg limits (web: 12deg / framed 30deg like <model-viewer>) and zoom moves the radius only; adopting the web defaults changes native framing, so it is a documented difference."
+        }
+      }
+    },
+    {
+      "id": "method:zoom",
+      "category": "method",
+      "name": "ThreeLiveElement.zoom()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XROrbitCameraState.zoom(steps:now:) / OrbitCameraState.zoom(steps, nowMs) move the radius 10% per step (scaled by zoomSensitivity); native zoom does not move the field of view."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "XROrbitCameraState.zoom(steps:now:) / OrbitCameraState.zoom(steps, nowMs) move the radius 10% per step (scaled by zoomSensitivity); native zoom does not move the field of view."
+        }
+      }
+    },
+    {
+      "id": "method:resetInteractionPrompt",
+      "category": "method",
+      "name": "ThreeLiveElement.resetInteractionPrompt()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:getIdealAspect",
+      "category": "method",
+      "name": "ThreeLiveElement.getIdealAspect()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:updateFraming",
+      "category": "method",
+      "name": "ThreeLiveElement.updateFraming()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:hasBakedShadow",
+      "category": "method",
+      "name": "ThreeLiveElement.hasBakedShadow()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:model-viewer-static-config",
+      "category": "runtime",
+      "name": "ModelViewerElement statics (dracoDecoderLocation, ktx2TranscoderLocation, meshoptDecoderLocation, lottieLoaderLocation, self.ModelViewerElement pre-config, minimumRenderScale, modelCacheSize, mapURLs, Model / Material / PBRMetallicRoughness classes)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:model-viewer-render-events",
+      "category": "runtime",
+      "name": "before-render and render-scale events, viewport-gated modelIsVisible, updateComplete",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:css-ar-button-display",
+      "category": "runtime",
+      "name": "--ar-button-display CSS custom property",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:css-interaction-prompt-display",
+      "category": "runtime",
+      "name": "--interaction-prompt-display CSS custom property",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:slot-pan-target",
+      "category": "runtime",
+      "name": "slot=\"pan-target\" (pan reticle)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
     }
   ],
   "exceptions": {
@@ -4765,6 +5152,118 @@
     "method:exportScene.android": {
       "kind": "permanent",
       "reason": "Web DOM <model-viewer> Blob export API; native runtimes compile/export via Rust FFI."
+    },
+    "attr:pan-sensitivity.ios": {
+      "kind": "permanent",
+      "reason": "Web pointer pan sensitivity multiplier for <model-viewer> drop-in parity."
+    },
+    "attr:pan-sensitivity.android": {
+      "kind": "permanent",
+      "reason": "Web pointer pan sensitivity multiplier for <model-viewer> drop-in parity."
+    },
+    "attr:with-credentials.ios": {
+      "kind": "permanent",
+      "reason": "Browser fetch credentials mode (cookies / HTTP auth) for cross-origin model requests; native apps own their URL sessions."
+    },
+    "attr:with-credentials.android": {
+      "kind": "permanent",
+      "reason": "Browser fetch credentials mode (cookies / HTTP auth) for cross-origin model requests; native apps own their URL sessions."
+    },
+    "attr:interaction-prompt-threshold.ios": {
+      "kind": "permanent",
+      "reason": "Delay for the DOM interaction-prompt overlay; native apps draw their own onboarding hints."
+    },
+    "attr:interaction-prompt-threshold.android": {
+      "kind": "permanent",
+      "reason": "Delay for the DOM interaction-prompt overlay; native apps draw their own onboarding hints."
+    },
+    "attr:a11y.ios": {
+      "kind": "permanent",
+      "reason": "Screen-reader strings for the DOM aria-label and live region; native apps use VoiceOver / TalkBack accessibility labels."
+    },
+    "attr:a11y.android": {
+      "kind": "permanent",
+      "reason": "Screen-reader strings for the DOM aria-label and live region; native apps use VoiceOver / TalkBack accessibility labels."
+    },
+    "attr:generate-schema.ios": {
+      "kind": "permanent",
+      "reason": "Writes Schema.org 3DModel JSON-LD into the HTML document <head> for search engines; no native equivalent."
+    },
+    "attr:generate-schema.android": {
+      "kind": "permanent",
+      "reason": "Writes Schema.org 3DModel JSON-LD into the HTML document <head> for search engines; no native equivalent."
+    },
+    "method:resetInteractionPrompt.ios": {
+      "kind": "permanent",
+      "reason": "Re-arms the DOM interaction-prompt overlay; native apps draw their own onboarding hints."
+    },
+    "method:resetInteractionPrompt.android": {
+      "kind": "permanent",
+      "reason": "Re-arms the DOM interaction-prompt overlay; native apps draw their own onboarding hints."
+    },
+    "method:getIdealAspect.ios": {
+      "kind": "permanent",
+      "reason": "DOM layout helper for sizing the element box to the model; native views are sized by the host app layout."
+    },
+    "method:getIdealAspect.android": {
+      "kind": "permanent",
+      "reason": "DOM layout helper for sizing the element box to the model; native views are sized by the host app layout."
+    },
+    "method:updateFraming.ios": {
+      "kind": "permanent",
+      "reason": "Re-frames the web camera after DOM-driven model changes; native renderers frame on every load through setBounds()."
+    },
+    "method:updateFraming.android": {
+      "kind": "permanent",
+      "reason": "Re-frames the web camera after DOM-driven model changes; native renderers frame on every load through setBounds()."
+    },
+    "method:hasBakedShadow.ios": {
+      "kind": "permanent",
+      "reason": "Reports baked shadow meshes for the web contact-shadow pipeline; native renderers draw glTF shadow planes as authored and have no contact shadow to toggle."
+    },
+    "method:hasBakedShadow.android": {
+      "kind": "permanent",
+      "reason": "Reports baked shadow meshes for the web contact-shadow pipeline; native renderers draw glTF shadow planes as authored and have no contact shadow to toggle."
+    },
+    "runtime:model-viewer-static-config.ios": {
+      "kind": "permanent",
+      "reason": "Configures browser CDN decoder fetches, URL mapping, and adaptive canvas resolution; native gltfio / RealityKit decoders are compiled in."
+    },
+    "runtime:model-viewer-static-config.android": {
+      "kind": "permanent",
+      "reason": "Configures browser CDN decoder fetches, URL mapping, and adaptive canvas resolution; native gltfio / RealityKit decoders are compiled in."
+    },
+    "runtime:model-viewer-render-events.ios": {
+      "kind": "permanent",
+      "reason": "DOM CustomEvents and LitElement lifecycle hooks of the web element; native apps observe load and render state through their own delegates."
+    },
+    "runtime:model-viewer-render-events.android": {
+      "kind": "permanent",
+      "reason": "DOM CustomEvents and LitElement lifecycle hooks of the web element; native apps observe load and render state through their own delegates."
+    },
+    "runtime:css-ar-button-display.ios": {
+      "kind": "permanent",
+      "reason": "CSS custom property styling the DOM AR button."
+    },
+    "runtime:css-ar-button-display.android": {
+      "kind": "permanent",
+      "reason": "CSS custom property styling the DOM AR button."
+    },
+    "runtime:css-interaction-prompt-display.ios": {
+      "kind": "permanent",
+      "reason": "CSS custom property styling the DOM interaction prompt."
+    },
+    "runtime:css-interaction-prompt-display.android": {
+      "kind": "permanent",
+      "reason": "CSS custom property styling the DOM interaction prompt."
+    },
+    "runtime:slot-pan-target.ios": {
+      "kind": "permanent",
+      "reason": "Shadow DOM slot replacing the web pan reticle."
+    },
+    "runtime:slot-pan-target.android": {
+      "kind": "permanent",
+      "reason": "Shadow DOM slot replacing the web pan reticle."
     }
   }
 }

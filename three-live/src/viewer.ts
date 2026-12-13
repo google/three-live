@@ -41,7 +41,11 @@ import {
   ThreeLiveElement,
   defineModelViewer,
 } from './three-live-element';
+import {KTX2Loader} from 'three/examples/jsm/loaders/KTX2Loader.js';
+import {getSharedRegistry} from './plugin';
 import {activateViewerAR, createGLBUSDZBlob} from './viewer-ar';
+
+declare const THREE_LIVE_LAZY_KTX2: boolean;
 
 const createThreeJsRenderer = (
   container: HTMLElement,
@@ -58,6 +62,17 @@ ThreeLiveElement.registerRenderer('webgl2', createThreeJsRenderer);
 // and auto-register `<model-viewer>` if not already defined.
 ThreeLiveElement.defaultCapabilities = CAPABILITIES_VIEWER;
 defineModelViewer();
+
+// Like `<model-viewer>`, decode KTX2 / Basis textures without host setup: a
+// KTX2Loader plus the default `ktx2TranscoderLocation`. Self-contained builds
+// bundle it with Zstandard stubbed out (see `zstd-stub.ts`); builds that keep
+// `three` external (`THREE_LIVE_LAZY_KTX2`) load it as a lazy chunk instead.
+getSharedRegistry().ktx2DefaultLoader = THREE_LIVE_LAZY_KTX2
+  ? () =>
+      import('three/examples/jsm/loaders/KTX2Loader.js').then(
+        (m) => m.KTX2Loader,
+      )
+  : () => Promise.resolve(KTX2Loader);
 
 // Register native mobile AR handoff (iOS Quick Look with runtime glbToUSDZ +
 // Android Scene Viewer) without pulling in WebXR or three-author.

@@ -622,8 +622,29 @@ export interface ThreeLiveAttributes {
   'min-camera-orbit'?: string;
   /** Upper bounds for camera orbit ("theta phi radius"). */
   'max-camera-orbit'?: string;
-  /** Vertical field of view angle (e.g. "45deg"). */
+  /**
+   * Vertical field of view angle (default "30deg"), clamped to
+   * `min-field-of-view` / `max-field-of-view` like `<model-viewer>`.
+   */
   'field-of-view'?: string;
+  /** Lowest field of view zoom can reach (default "12deg"). */
+  'min-field-of-view'?: string;
+  /** Highest field of view (default "auto", the framed 30deg). */
+  'max-field-of-view'?: string;
+  /** Wheel / pinch zoom speed multiplier (default 1). */
+  'zoom-sensitivity'?: number | string;
+  /** Pan speed multiplier (default 1). */
+  'pan-sensitivity'?: number | string;
+  /** Idle milliseconds before the interaction prompt appears (default 3000). */
+  'interaction-prompt-threshold'?: number | string;
+  /** JSON map of screen-reader strings (`front`, `upper-left`, ..., `interaction-prompt`). */
+  'a11y'?: string;
+  /** Send cookies / auth with model requests. */
+  'with-credentials'?: boolean | string;
+  /** Add Schema.org `3DModel` JSON-LD for `src` to `<head>`. */
+  'generate-schema'?: boolean | string;
+  /** Crossfade time in ms when `animation-name` changes (default 300). */
+  'animation-crossfade-duration'?: number | string;
   /** Viewport-fill target (0.1..0.98, e.g. "0.72" or "72%", or "auto") for perspective AABB auto-framing when `camera-orbit` has no explicit radius. */
   'camera-fit-fill'?: number | string;
   /** Sub-mesh name to highlight with interactive selection color. */

@@ -58,6 +58,7 @@ import com.google.android.filament.gltfio.FilamentInstance
 import com.google.android.filament.gltfio.Gltfio
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
+import com.google.threelive.AnimationCrossfade
 import com.google.threelive.CapturedFrame
 import com.google.threelive.GltfSceneIndex
 import com.google.threelive.MiniJson
@@ -174,6 +175,11 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   private var playingAnimation: Int? = null
   private var animationTime = 0.0
+  /** `animation-crossfade-duration` in milliseconds (default 300). */
+  var animationCrossfadeDurationMs: Long = AnimationCrossfade.DEFAULT_MS
+  private var fadeFromAnimation = -1
+  private var fadeFromTime = 0.0
+  private var fadeElapsedMs = 0.0
 
   private val dynamicMeshes = HashMap<Int, DynamicMesh>()
   private var nextDynamicId = 1
@@ -631,6 +637,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   override fun playAnimation(animationIndex: Int) {
     val count = asset?.instance?.animator?.animationCount ?: 0
     if (animationIndex >= count) return
+    val prev = playingAnimation
+    fadeFromAnimation =
+      if (prev != null && prev >= 0 && prev != animationIndex && animationCrossfadeDurationMs > 0) prev
+      else -1
+    fadeFromTime = animationTime
+    fadeElapsedMs = 0.0
     playingAnimation = animationIndex
     animationTime = 0.0
   }
@@ -1183,6 +1195,16 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       for (i in 0 until count) applyLooped(animator, i)
     } else if (index < count) {
       applyLooped(animator, index)
+      val from = fadeFromAnimation
+      if (from in 0 until count) {
+        fadeFromTime += dt
+        fadeElapsedMs += dt * 1000
+        val alpha = AnimationCrossfade.weight(fadeElapsedMs, animationCrossfadeDurationMs)
+        val d = animator.getAnimationDuration(from).toDouble()
+        val t = if (d > 1e-6) fadeFromTime % d else 0.0
+        animator.applyCrossFade(from, t.toFloat(), alpha.toFloat())
+        if (alpha >= 1.0) fadeFromAnimation = -1
+      }
     }
     animator.updateBoneMatrices()
   }

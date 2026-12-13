@@ -361,6 +361,22 @@ export interface SharedThreeLiveRegistry {
   /** Optional Meshopt decoder object (e.g. `MeshoptDecoder`) wired lazily into `GLTFLoader`. */
   meshoptDecoder?: unknown;
   /**
+   * Lazy default `KTX2Loader` class (`() => import(...)`) registered by the
+   * drop-in viewer bundles; used with `ktx2TranscoderLocation` when the host
+   * sets no `ktx2Loader`.
+   */
+  ktx2DefaultLoader?: () => Promise<unknown>;
+  /** `<model-viewer>` `meshoptDecoderLocation` (no default). */
+  meshoptDecoderLocation?: string | null;
+  /** `<model-viewer>` `lottieLoaderLocation` (`null` uses the default). */
+  lottieLoaderLocation?: string | null;
+  /** `<model-viewer>` `minimumRenderScale` (0.25–1, default 0.5). */
+  minimumRenderScale?: number;
+  /** `<model-viewer>` `modelCacheSize`. */
+  modelCacheSize?: number;
+  /** `<model-viewer>` `mapURLs()` callback applied to model resource URLs. */
+  mapURL?: ((url: string) => string) | null;
+  /**
    * Optional authoring constructors (`Path`, `Shape`, `ShapeGeometry`,
    * `ExtrudeGeometry`, `TextGeometry`, `CSG`, `IKSolver`) registered by
    * `cadPlugin` and `ikPlugin` and exposed on `THREE`.
