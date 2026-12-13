@@ -202,10 +202,14 @@
           "test": "three-live/tests/viewer_parity_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XROrbitCameraState.pan / OrbitCameraState.pan implement <model-viewer> panning (0.018 x pan-sensitivity x radius x fov / view height, clamped to the bounding sphere); ThreeLiveFilamentRenderer and the iOS example pan with two fingers."
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "XROrbitCameraState.pan / OrbitCameraState.pan implement <model-viewer> panning (0.018 x pan-sensitivity x radius x fov / view height, clamped to the bounding sphere); ThreeLiveFilamentRenderer and the iOS example pan with two fingers."
         }
       }
     },
@@ -4370,10 +4374,14 @@
           "test": "three-live/tests/model_viewer_v4_pr1_test.ts"
         },
         "ios": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XROrbitCameraState.pan / OrbitCameraState.pan implement <model-viewer> panning (0.018 x pan-sensitivity x radius x fov / view height, clamped to the bounding sphere); ThreeLiveFilamentRenderer and the iOS example pan with two fingers."
         },
         "android": {
-          "status": "gap"
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "XROrbitCameraState.pan / OrbitCameraState.pan implement <model-viewer> panning (0.018 x pan-sensitivity x radius x fov / view height, clamped to the bounding sphere); ThreeLiveFilamentRenderer and the iOS example pan with two fingers."
         }
       }
     },
@@ -4706,6 +4714,120 @@
           "status": "gap"
         }
       }
+    },
+    {
+      "id": "attr:orientation",
+      "category": "attribute",
+      "name": "<three-live orientation>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr2_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRCameraOptions / ThreeLiveCameraOptions orientation + scale (scale, then YXZ Euler) feed XROrbitCameraState.modelRootMatrix / OrbitCameraState.modelRootMatrix (used by ThreeLiveFilamentRenderer and the iOS example) and transform the bounding sphere without re-framing; native bounds use the transformed sphere (web: transformed box)."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "XRCameraOptions / ThreeLiveCameraOptions orientation + scale (scale, then YXZ Euler) feed XROrbitCameraState.modelRootMatrix / OrbitCameraState.modelRootMatrix (used by ThreeLiveFilamentRenderer and the iOS example) and transform the bounding sphere without re-framing; native bounds use the transformed sphere (web: transformed box)."
+        }
+      }
+    },
+    {
+      "id": "attr:scale",
+      "category": "attribute",
+      "name": "<three-live scale>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr2_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRCameraOptions / ThreeLiveCameraOptions orientation + scale (scale, then YXZ Euler) feed XROrbitCameraState.modelRootMatrix / OrbitCameraState.modelRootMatrix (used by ThreeLiveFilamentRenderer and the iOS example) and transform the bounding sphere without re-framing; native bounds use the transformed sphere (web: transformed box)."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "XRCameraOptions / ThreeLiveCameraOptions orientation + scale (scale, then YXZ Euler) feed XROrbitCameraState.modelRootMatrix / OrbitCameraState.modelRootMatrix (used by ThreeLiveFilamentRenderer and the iOS example) and transform the bounding sphere without re-framing; native bounds use the transformed sphere (web: transformed box)."
+        }
+      }
+    },
+    {
+      "id": "attr:skybox-height",
+      "category": "attribute",
+      "name": "<three-live skybox-height>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr2_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRCameraOptions / ThreeLiveCameraOptions skyboxHeight plus XRGroundedSkybox / GroundedSkybox build the same three.js GroundedSkybox mesh (radius 10x the bounding radius); hosts draw it with an unlit material of their skybox texture."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "XRCameraOptions / ThreeLiveCameraOptions skyboxHeight plus XRGroundedSkybox / GroundedSkybox build the same three.js GroundedSkybox mesh (radius 10x the bounding radius); hosts draw it with an unlit material of their skybox texture."
+        }
+      }
+    },
+    {
+      "id": "method:interact",
+      "category": "method",
+      "name": "ThreeLiveElement.interact()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr2_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:css-calc-env",
+      "category": "runtime",
+      "name": "calc() and env(window-scroll-y) in camera-orbit / camera-target / field-of-view (and limits)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr2_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:interact-stopped-event",
+      "category": "runtime",
+      "name": "interact-stopped event",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr2_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
     }
   ],
   "exceptions": {
@@ -5029,14 +5151,6 @@
       "kind": "permanent",
       "reason": "Web browser pointer/wheel gesture toggle for <model-viewer> drop-in parity."
     },
-    "attr:disable-pan.ios": {
-      "kind": "permanent",
-      "reason": "Web browser pointer pan toggle for <model-viewer> drop-in parity."
-    },
-    "attr:disable-pan.android": {
-      "kind": "permanent",
-      "reason": "Web browser pointer pan toggle for <model-viewer> drop-in parity."
-    },
     "attr:disable-tap.ios": {
       "kind": "permanent",
       "reason": "Web browser tap-pick toggle for <model-viewer> drop-in parity."
@@ -5157,14 +5271,6 @@
       "kind": "permanent",
       "reason": "Web DOM <model-viewer> Blob export API; native runtimes compile/export via Rust FFI."
     },
-    "attr:pan-sensitivity.ios": {
-      "kind": "permanent",
-      "reason": "Web pointer pan sensitivity multiplier for <model-viewer> drop-in parity."
-    },
-    "attr:pan-sensitivity.android": {
-      "kind": "permanent",
-      "reason": "Web pointer pan sensitivity multiplier for <model-viewer> drop-in parity."
-    },
     "attr:with-credentials.ios": {
       "kind": "permanent",
       "reason": "Browser fetch credentials mode (cookies / HTTP auth) for cross-origin model requests; native apps own their URL sessions."
@@ -5260,6 +5366,30 @@
     "runtime:slot-pan-target.android": {
       "kind": "permanent",
       "reason": "Shadow DOM slot replacing the web pan reticle."
+    },
+    "method:interact.ios": {
+      "kind": "permanent",
+      "reason": "Drives synthetic DOM touch PointerEvents and slotted finger overlays; native apps call XROrbitCameraState / OrbitCameraState drag, pinch and pan directly."
+    },
+    "method:interact.android": {
+      "kind": "permanent",
+      "reason": "Drives synthetic DOM touch PointerEvents and slotted finger overlays; native apps call XROrbitCameraState / OrbitCameraState drag, pinch and pan directly."
+    },
+    "runtime:css-calc-env.ios": {
+      "kind": "permanent",
+      "reason": "CSS math and page-scroll (env(window-scroll-y)) evaluation of DOM attributes; native hosts compute camera values in code."
+    },
+    "runtime:css-calc-env.android": {
+      "kind": "permanent",
+      "reason": "CSS math and page-scroll (env(window-scroll-y)) evaluation of DOM attributes; native hosts compute camera values in code."
+    },
+    "runtime:interact-stopped-event.ios": {
+      "kind": "permanent",
+      "reason": "DOM CustomEvent of the web interact() helper."
+    },
+    "runtime:interact-stopped-event.android": {
+      "kind": "permanent",
+      "reason": "DOM CustomEvent of the web interact() helper."
     }
   }
 }

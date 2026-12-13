@@ -623,7 +623,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   override fun sceneRootMatrix(out: FloatArray): Boolean {
     if (asset == null || out.size < 16) return false
-    orbit.turntableMatrix(out)
+    // Turntable after `orientation` / `scale` (OrbitCameraState.modelRootMatrix).
+    orbit.modelRootMatrix(out)
     val s = modelScale
     if (s.isFinite() && s > 0f && kotlin.math.abs(s - 1f) > 1e-4f) {
       out[0] *= s
@@ -1105,7 +1106,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       val tm = engine.transformManager
       val ri = tm.getInstance(a.root)
       if (ri != 0) {
-        orbit.turntableMatrix(rootMatrix)
+        orbit.modelRootMatrix(rootMatrix)
         val s = modelScale
         if (s.isFinite() && s > 0f && kotlin.math.abs(s - 1f) > 1e-4f) {
           rootMatrix[0] *= s
@@ -1856,6 +1857,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private inner class TouchHandler(context: Context) : View.OnTouchListener {
     private var lastX = 0f
     private var lastY = 0f
+    /** Two-finger focal point for `<model-viewer>`-style pan (NaN until two pointers are down). */
+    private var lastFocusX = Float.NaN
+    private var lastFocusY = Float.NaN
     private var captured = false
     private var longPressPick: ThreeLivePick? = null
 
@@ -1904,8 +1908,16 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
           lastY = event.y
           captured = listener?.onPointerDown(pointerAt(event.x, event.y)) == true
         }
-        MotionEvent.ACTION_POINTER_DOWN -> {
-          if (captured) {
+        MotionEvent.ACTION_POINTER_DOWN,
+        MotionEvent.ACTION_POINTER_UP -> {
+          // The focal point jumps when a finger joins or leaves; restart the pan from here.
+          lastFocusX = Float.NaN
+          if (event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.pointerCount == 2) {
+            val rem = if (event.actionIndex == 0) 1 else 0
+            lastX = event.getX(rem)
+            lastY = event.getY(rem)
+          }
+          if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && captured) {
             listener?.onPointerUp(pointerAt(event.x, event.y))
             captured = false
           }
@@ -1919,12 +1931,32 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
               (event.y - lastY).toDouble(),
               SystemClock.uptimeMillis(),
             )
+          } else if (event.pointerCount >= 2) {
+            var fx = 0f
+            var fy = 0f
+            for (i in 0 until event.pointerCount) {
+              fx += event.getX(i)
+              fy += event.getY(i)
+            }
+            fx /= event.pointerCount
+            fy /= event.pointerCount
+            if (!lastFocusX.isNaN()) {
+              orbit.pan(
+                (fx - lastFocusX).toDouble(),
+                (fy - lastFocusY).toDouble(),
+                v.height.toDouble(),
+                SystemClock.uptimeMillis(),
+              )
+            }
+            lastFocusX = fx
+            lastFocusY = fy
           }
           lastX = event.x
           lastY = event.y
         }
         MotionEvent.ACTION_UP,
         MotionEvent.ACTION_CANCEL -> {
+          lastFocusX = Float.NaN
           if (captured) listener?.onPointerUp(pointerAt(event.x, event.y))
           captured = false
           pointerDown = false

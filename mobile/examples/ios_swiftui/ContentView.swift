@@ -1033,6 +1033,7 @@
       var isDragging: Bool = false
       var isDraggingHandle: Bool = false
       var lastPanLocation: CGPoint = .zero
+      var lastPanTouches = 0
       var currentHeadPose = XRPose(position: SIMD3<Float>(0, 1.2, 3.5))
       var currentCameraTransform: simd_float4x4 = matrix_identity_float4x4
       var updateCancellable: Cancellable?
@@ -1057,7 +1058,8 @@
         let size = arView?.bounds.size ?? .zero
         let aspect = (size.width > 0 && size.height > 0) ? Double(size.width / size.height) : 1.0
         camera.camera.fieldOfViewInDegrees = Float(orbit.effectiveFieldOfViewDeg(aspect: aspect))
-        var mat = orbit.turntableMatrix
+        // Turntable after `orientation` / `scale`.
+        var mat = orbit.modelRootMatrix
         let s = (modelScale.isFinite && modelScale > 0) ? modelScale : 1.0
         if abs(s - 1.0) > 1e-4 {
           let scaleMat = simd_float4x4(
@@ -1094,14 +1096,23 @@
         case .began:
           isDragging = true
           lastPanLocation = location
+          lastPanTouches = recognizer.numberOfTouches
           isDraggingHandle = runtimeFeatures?.pointerDown(at: location, in: view) ?? false
         case .changed:
           if isDraggingHandle {
             runtimeFeatures?.pointerMove(at: location, in: view)
+          } else if recognizer.numberOfTouches != lastPanTouches {
+            // The centroid jumps when a finger joins or leaves; restart from here.
+            lastPanTouches = recognizer.numberOfTouches
           } else {
             let deltaX = Double(location.x - lastPanLocation.x)
             let deltaY = Double(location.y - lastPanLocation.y)
-            orbit.drag(dx: deltaX, dy: deltaY, now: now)
+            if recognizer.numberOfTouches >= 2 {
+              // `<model-viewer>`-style two-finger pan of the camera target.
+              orbit.pan(dx: deltaX, dy: deltaY, viewHeight: Double(view.bounds.height), now: now)
+            } else {
+              orbit.drag(dx: deltaX, dy: deltaY, now: now)
+            }
           }
           lastPanLocation = location
         case .ended, .cancelled, .failed:
@@ -1153,7 +1164,7 @@
         target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
       let pinch = UIPinchGestureRecognizer(
         target: context.coordinator, action: #selector(Coordinator.handlePinch(_:)))
-      pan.maximumNumberOfTouches = 1
+      pan.maximumNumberOfTouches = 2
       pan.delegate = context.coordinator
       pinch.delegate = context.coordinator
       arView.addGestureRecognizer(tap)

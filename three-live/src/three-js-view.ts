@@ -48,6 +48,7 @@ import {
   LoopPingPong as _T_LoopPingPong,
   LoopRepeat as _T_LoopRepeat,
   Material as _T_Material,
+  Euler as _T_Euler,
   Matrix4 as _T_Matrix4,
   Mesh as _T_Mesh,
   MeshStandardMaterial as _T_MeshStandardMaterial,
@@ -115,6 +116,7 @@ const THREE = {
   PerspectiveCamera: _T_PerspectiveCamera,
   Plane: _T_Plane,
   Quaternion: _T_Quaternion,
+  Euler: _T_Euler,
   Raycaster: _T_Raycaster,
   ReinhardToneMapping: _T_ReinhardToneMapping,
   SRGBColorSpace: _T_SRGBColorSpace,
@@ -132,6 +134,7 @@ const THREE = {
 };
 import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {type GLTF, GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {GroundedSkybox} from 'three/examples/jsm/objects/GroundedSkybox.js';
 import {parseGLBDataWithLoader} from './gltf-structured';
 import {
   AdaptiveExposureController,
@@ -252,8 +255,14 @@ function inferRawNodeMobility(
 export {packGLBDataToArrayBuffer};
 
 const DEFAULT_FOV_DEG = 30;
+/** `<model-viewer>` grounded skybox radius, in model bounding radii. */
+const GROUNDED_SKYBOX_SIZE = 10;
 /** `<model-viewer>` `ZOOM_SENSITIVITY`: log field-of-view units per key press. */
 const ZOOM_STEP = 0.04;
+/** `<model-viewer>` SmoothControls pan / tap constants. */
+const PAN_SENSITIVITY = 0.018;
+const TAP_DISTANCE = 2;
+const TAP_MS = 300;
 const DEFAULT_THETA = 0;
 // Polar angle from +Y zenith (matches <model-viewer> & THREE.Spherical.phi):
 // 0 = top pole (+Y), 75deg = 15deg above horizon, 90deg = horizon, 180deg = bottom pole (-Y).
@@ -570,6 +579,11 @@ export class ThreeJsView implements WebSceneRenderer {
   private panSensitivity = 1;
   private inputSensitivity = 1;
   private minFovDeg = 1;
+  private gltfRoot: THREE.Object3D | null = null;
+  private modelOrientation = [0, 0, 0];
+  private modelScale = [1, 1, 1];
+  private skyboxHeight = 0;
+  private groundedSkybox: THREE.Mesh | null = null;
   /** `true` once the element sets min / max field of view (upstream zoom). */
   private fovZoom = false;
   private maxFovDeg = 179;
@@ -585,6 +599,7 @@ export class ThreeJsView implements WebSceneRenderer {
     {x: number; y: number; pointerType: string}
   >();
   private prevPinchDist: number | null = null;
+  private wasMultiTouch = false;
   private touchActionMode = 'pan-y';
   private gestureAxisLock: 'none' | 'orbit' | 'scroll' = 'none';
   private rafId: number | null = null;
@@ -613,7 +628,18 @@ export class ThreeJsView implements WebSceneRenderer {
   private lastReportedTargetZ = NaN;
   private lastReportedFov = NaN;
   private lastReportedProjection: 'perspective' | 'orthographic' = 'perspective';
-  private pendingCameraChangeSource: 'user-interaction' | 'none' = 'none';
+  private pendingCameraChangeSource: 'user-interaction' | 'automatic' | 'none' =
+    'none';
+  /** `'automatic'` while `interact()` drives synthetic (altKey) touches. */
+  private inputSource: 'user-interaction' | 'automatic' = 'user-interaction';
+  /** `<model-viewer>` pan state: meters-per-pixel scale (0 = not panning). */
+  private panPerPixel = 0;
+  private panProj = [0, 0, 0, 0, 0];
+  private tapRecenter = false;
+  private pointerDownTime = 0;
+  /** Smoothed `camera-target` goal (tap-to-recenter). */
+  private targetGoal: number[] | null = null;
+  private onContextMenuBound!: (e: Event) => void;
 
   // Appearance state
   private exposure = 1.0;
@@ -971,6 +997,16 @@ export class ThreeJsView implements WebSceneRenderer {
       canvas.addEventListener('pointerup', this.onPointerUpBound);
       canvas.addEventListener('pointercancel', this.onPointerCancelBound);
       canvas.addEventListener('wheel', this.onWheelBound, {passive: false});
+      canvas.addEventListener(
+        'contextmenu',
+        (this.onContextMenuBound = (e: Event) => {
+          if (this.interactive && !this.disablePan) {
+            e.preventDefault();
+          } else if (this.disablePan) {
+            this.cancelActivePointers();
+          }
+        }),
+      );
     }
 
     this.resize();
@@ -1178,6 +1214,8 @@ export class ThreeJsView implements WebSceneRenderer {
             return;
           }
           const root = gltfResult.scene ?? new THREE.Group();
+          this.gltfRoot = root;
+          this.applyModelTransform();
           this.modelRoot.add(root);
           this.modelRoot.matrix.fromArray(this.modelRootMatrix);
           this.modelRoot.updateMatrixWorld(true);
@@ -1475,6 +1513,7 @@ export class ThreeJsView implements WebSceneRenderer {
           }
           this.modelRootMatrix.set(savedRoot);
           this.fitStudioKeyShadowBounds();
+          this.updateGroundedSkybox();
 
           // World matrices & initial transforms snapshot
           this.syncWorldMatrices();
@@ -1715,6 +1754,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     this.syntheticMeshMap.clear();
 
+    this.gltfRoot = null;
     for (let i = this.modelRoot.children.length - 1; i >= 0; i--) {
       const child = this.modelRoot.children[i];
       if (child === this.syntheticLocalRoot) continue;
@@ -2641,6 +2681,16 @@ export class ThreeJsView implements WebSceneRenderer {
     this.currTheta += (this.targetTheta - this.currTheta) * alpha;
     this.currPhi += (this.targetPhi - this.currPhi) * alpha;
     this.currDistance += (this.targetDistance - this.currDistance) * alpha;
+    const goal = this.targetGoal;
+    const tgt = this.customTarget;
+    if (goal && tgt) {
+      let d = 0;
+      for (let i = 0; i < 3; i++) {
+        tgt[i] += (goal[i] - tgt[i]) * alpha;
+        d += Math.abs(goal[i] - tgt[i]);
+      }
+      if (d < 1e-5) this.targetGoal = null;
+    }
     this.updateCameraTransform();
 
     const now =
@@ -2754,7 +2804,9 @@ export class ThreeJsView implements WebSceneRenderer {
    */
   public shouldContinueLoop(nowMs?: number): boolean {
     if (this.destroyed || this.paused) return false;
-    if (this.renderDirty || this.dragging || this.xrSessionActive) return true;
+    if (this.renderDirty || this.dragging || this.xrSessionActive || this.targetGoal) {
+      return true;
+    }
     if (
       Math.abs(this.targetTheta - this.currTheta) > 1e-4 ||
       Math.abs(this.targetPhi - this.currPhi) > 1e-4 ||
@@ -2927,9 +2979,12 @@ export class ThreeJsView implements WebSceneRenderer {
       this.canvas.removeEventListener('pointerup', this.onPointerUpBound);
       this.canvas.removeEventListener('pointercancel', this.onPointerCancelBound);
       this.canvas.removeEventListener('wheel', this.onWheelBound);
+      this.canvas.removeEventListener('contextmenu', this.onContextMenuBound);
     }
     this.activePointers.clear();
     this.prevPinchDist = null;
+    this.wasMultiTouch = false;
+    this.setPanning(false, false);
     if (this.daylightPmremTimer !== null) {
       clearTimeout(this.daylightPmremTimer);
       this.daylightPmremTimer = null;
@@ -2949,7 +3004,14 @@ export class ThreeJsView implements WebSceneRenderer {
     this.customEnvTarget = null;
     if (this.scene) this.scene.environment = null;
     this.environmentTexture = null;
+    if (this.groundedSkybox) {
+      this.scene?.remove(this.groundedSkybox);
+      this.groundedSkybox.geometry.dispose();
+      (this.groundedSkybox.material as THREE.Material).dispose();
+      this.groundedSkybox = null;
+    }
     this.customSkyboxTexture?.dispose();
+    this.customSkyboxTexture = null;
     this.disposeMeterPbos();
     this.meterTarget?.dispose();
     this.meterTarget = null;
@@ -3109,10 +3171,9 @@ export class ThreeJsView implements WebSceneRenderer {
       this.currDistance > 1e-6
         ? this.computeDefaultAutoDistance() / this.currDistance
         : 1;
-    const source: 'user-interaction' | 'none' =
-      this.dragging || this.pendingCameraChangeSource === 'user-interaction'
-        ? 'user-interaction'
-        : 'none';
+    const source = this.dragging
+      ? this.inputSource
+      : this.pendingCameraChangeSource;
     if (!this.dragging) {
       this.pendingCameraChangeSource = 'none';
     }
@@ -3194,6 +3255,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public setDisablePan(disabled: boolean): void {
     this.disablePan = Boolean(disabled);
+    if (this.disablePan) this.setPanning(false, false);
   }
 
   public setDisableTap(disabled: boolean): void {
@@ -3211,10 +3273,7 @@ export class ThreeJsView implements WebSceneRenderer {
       Number.isFinite(sensitivity) && sensitivity >= 0 ? sensitivity : 1;
   }
 
-  /**
-   * Pan speed multiplier (`pan-sensitivity`, default `1`). Stored for
-   * `<model-viewer>` parity; `ThreeJsView` has no pan gesture yet.
-   */
+  /** Pan speed multiplier (`pan-sensitivity`, default `1`). */
   public setPanSensitivity(sensitivity: number): void {
     this.panSensitivity =
       Number.isFinite(sensitivity) && sensitivity >= 0 ? sensitivity : 1;
@@ -3253,6 +3312,7 @@ export class ThreeJsView implements WebSceneRenderer {
    */
   public zoom(keyPresses: number): void {
     if (!this.interactive || this.disableZoom || !keyPresses) return;
+    this.inputSource = 'user-interaction';
     this.zoomLog(-ZOOM_STEP * keyPresses * this.zoomSensitivity);
   }
 
@@ -3296,10 +3356,152 @@ export class ThreeJsView implements WebSceneRenderer {
       this.targetDistance = this.clampDistance(r * Math.exp(deltaZoom));
     }
     this.userAdjustedDistance = true;
-    this.pendingCameraChangeSource = 'user-interaction';
+    this.pendingCameraChangeSource = this.inputSource;
     this.lastInteractTime = performance.now();
     this.clearAutoRotateWakeTimer();
     this.requestRender();
+  }
+
+  /**
+   * `<model-viewer>` tap-to-recenter: a quick tap (with pan and tap enabled)
+   * re-targets the camera on the tapped surface, or resets the target and
+   * zooms out on a miss. Off by default (`<three-live>` taps pick meshes).
+   */
+  public setTapRecenter(enabled: boolean): void {
+    this.tapRecenter = Boolean(enabled);
+  }
+
+  /**
+   * Pans the camera target by a screen-space drag of `dx`, `dy` CSS pixels
+   * (the `<model-viewer>` shift+arrow keyboard pan). No-op with `disable-pan`.
+   */
+  public pan(dx: number, dy: number): void {
+    if (!this.interactive || this.disablePan) return;
+    this.inputSource = 'user-interaction';
+    this.initPan();
+    this.movePan(dx, dy);
+    this.panPerPixel = 0;
+  }
+
+  private initPan(): void {
+    const t = this.currTheta;
+    const p = this.currPhi;
+    const h = this.canvas?.clientHeight || this.canvas?.height || 150;
+    this.panPerPixel = (PAN_SENSITIVITY * this.panSensitivity) / h;
+    this.panProj = [
+      -Math.cos(t),
+      -Math.cos(p) * Math.sin(t),
+      Math.sin(p),
+      Math.sin(t),
+      -Math.cos(p) * Math.cos(t),
+    ];
+  }
+
+  /** `SmoothControls.movePan`: moves the target, clamped to the bounding sphere. */
+  private movePan(dx: number, dy: number): void {
+    if (this.followTarget) return;
+    const k =
+      this.inputSensitivity *
+      this.currDistance *
+      this.computeEffectiveFovDeg() *
+      this.panPerPixel;
+    const [a, b, c, d, e] = this.panProj;
+    const {center, radius} = this.bounds;
+    const t = this.customTarget ?? center;
+    const v = [
+      t[0] + (a * dx + b * dy) * k - center[0],
+      t[1] + c * dy * k - center[1],
+      t[2] + (d * dx + e * dy) * k - center[2],
+    ];
+    const len = Math.hypot(v[0], v[1], v[2]);
+    const s = len > radius ? radius / len : 1;
+    if (!Number.isFinite(k) || !Number.isFinite(s)) return;
+    this.targetGoal = null;
+    this.customTarget = [
+      center[0] + v[0] * s,
+      center[1] + v[1] * s,
+      center[2] + v[2] * s,
+    ];
+    this.pendingCameraChangeSource = this.inputSource;
+    this.lastInteractTime =
+      typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.clearAutoRotateWakeTimer();
+    this.updateCameraTransform();
+    this.requestRender();
+  }
+
+  private canvasCenterHit(clientX?: number, clientY?: number): HitDetail | null {
+    const r = this.canvas?.getBoundingClientRect?.();
+    if (!r || !r.width || !r.height) return null;
+    return this.raycastFromScreenPoint(
+      clientX ?? r.left + r.width / 2,
+      clientY ?? r.top + r.height / 2,
+    );
+  }
+
+  /**
+   * `SmoothControls.resetRadius`: after a pan, moves the target onto the
+   * surface under the screen center and changes the radius to match, so the
+   * camera itself doesn't move.
+   */
+  private resetRadius(): void {
+    const hit = this.canvasCenterHit();
+    if (!hit || this.followTarget) return;
+    const t = this.customTarget ?? this.bounds.center;
+    const sp = Math.sin(this.currPhi);
+    const n = [
+      sp * Math.sin(this.currTheta),
+      Math.cos(this.currPhi),
+      sp * Math.cos(this.currTheta),
+    ];
+    const dr =
+      n[0] * (hit.hitPoint[0] - t[0]) +
+      n[1] * (hit.hitPoint[1] - t[1]) +
+      n[2] * (hit.hitPoint[2] - t[2]);
+    this.targetGoal = null;
+    this.customTarget = [t[0] + n[0] * dr, t[1] + n[1] * dr, t[2] + n[2] * dr];
+    this.currDistance = this.clampDistance(this.currDistance - dr);
+    this.targetDistance = this.clampDistance(this.targetDistance - dr);
+    this.userAdjustedDistance = true;
+    this.updateCameraTransform();
+    this.requestRender();
+  }
+
+  /** `SmoothControls.recenter`: tap re-targets the camera (see `setTapRecenter`). */
+  private recenter(e: PointerEvent): void {
+    if (this.followTarget) return;
+    if (
+      performance.now() > this.pointerDownTime + TAP_MS ||
+      Math.abs(e.clientX - this.pointerDownX) > TAP_DISTANCE ||
+      Math.abs(e.clientY - this.pointerDownY) > TAP_DISTANCE
+    ) {
+      return;
+    }
+    const hit = this.canvasCenterHit(e.clientX, e.clientY);
+    if (hit) {
+      this.customTarget ??= [...this.bounds.center];
+      this.targetGoal = [...hit.hitPoint];
+    } else {
+      this.targetGoal = null;
+      this.customTarget = this.initialCustomTarget
+        ? [...this.initialCustomTarget]
+        : null;
+      if (!this.disableZoom) {
+        this.targetDistance = this.clampDistance(this.initialDistance);
+        if (this.fovZoom) {
+          this.setFieldOfView(this.maxFovDeg);
+        }
+      }
+    }
+    this.pendingCameraChangeSource = this.inputSource;
+    this.updateCameraTransform();
+    this.requestRender();
+  }
+
+  private setPanning(start: boolean, show: boolean): void {
+    if (start) this.initPan();
+    else this.panPerPixel = 0;
+    this.opts?.onPanChange?.(start && show);
   }
 
   /** `<model-viewer>` `getIdealAspect()`: width/height that frames the model. */
@@ -3312,9 +3514,10 @@ export class ThreeJsView implements WebSceneRenderer {
    * sphere and ideal aspect from the current (possibly transformed or edited)
    * meshes, then re-frames the camera unless the user moved it.
    */
-  public updateFraming(): void {
+  public updateFraming(reframe = true): void {
     // Measure in the model's own frame, like a load: the turntable yaw (or an
-    // AR placement / rig shift) is restored afterwards.
+    // AR placement / rig shift) is restored afterwards while keeping
+    // `gltfRoot`'s `orientation` / `scale` intact.
     const savedRoot = new Float32Array(this.modelRootMatrix);
     this.modelRoot.matrix.identity();
     this.modelRoot.updateMatrixWorld(true);
@@ -3323,7 +3526,6 @@ export class ThreeJsView implements WebSceneRenderer {
       this.modelRoot.matrix.fromArray(savedRoot);
       this.modelRoot.updateMatrixWorld(true);
     };
-    const box = new THREE.Box3();
     const ignored = (o: THREE.Object3D | null): boolean => {
       for (; o && o !== this.modelRoot; o = o.parent) {
         // tslint:disable-next-line:no-any
@@ -3332,36 +3534,59 @@ export class ThreeJsView implements WebSceneRenderer {
       }
       return false;
     };
+    const allBox = new THREE.Box3();
+    for (const m of this.meshObjects) allBox.expandByObject(m);
     const meshes = this.meshObjects.filter((m) => !ignored(m));
-    for (const m of meshes) box.expandByObject(m);
+    const anyIgnored = meshes.length < this.meshObjects.length;
+    const box = anyIgnored ? new THREE.Box3() : allBox;
+    if (anyIgnored) {
+      for (const m of meshes) box.expandByObject(m);
+    }
+    const v = new THREE.Vector3();
+    const tightRadius = (
+      list: THREE.Mesh[],
+      center: THREE.Vector3,
+      fb: THREE.Box3,
+    ): number => {
+      let maxSq = 0;
+      for (const m of list) {
+        visitMeshWorldVertices(m, (p) => {
+          maxSq = Math.max(maxSq, center.distanceToSquared(p));
+        }, v);
+      }
+      return Math.max(
+        maxSq > 0 ? Math.sqrt(maxSq) : fb.getBoundingSphere(new THREE.Sphere()).radius,
+        0.001,
+      );
+    };
+    if (!allBox.isEmpty()) {
+      const allCenter = allBox.getCenter(new THREE.Vector3());
+      this.renderSphere = {
+        center: [allCenter.x, allCenter.y, allCenter.z],
+        radius: tightRadius(this.meshObjects, allCenter, allBox),
+      };
+    } else {
+      this.renderSphere = null;
+    }
     if (box.isEmpty()) {
       restoreRoot();
       return;
     }
     const c = box.getCenter(new THREE.Vector3());
+    const radius =
+      !anyIgnored && this.renderSphere
+        ? this.renderSphere.radius
+        : tightRadius(meshes, c, box);
     // Like <model-viewer>, the framing sphere is centered on the camera target.
     const tgt = this.customTarget;
     const fc = tgt ? new THREE.Vector3(tgt[0], tgt[1], tgt[2]) : c;
-    const v = new THREE.Vector3();
-    let maxSq = 0;
-    let maxFramingSq = 0;
-    for (const m of meshes) {
-      visitMeshWorldVertices(m, (p) => {
-        maxSq = Math.max(maxSq, c.distanceToSquared(p));
-        maxFramingSq = Math.max(maxFramingSq, fc.distanceToSquared(p));
-      }, v);
-    }
-    const radius = Math.max(
-      maxSq > 0 ? Math.sqrt(maxSq) : box.getBoundingSphere(new THREE.Sphere()).radius,
-      0.001,
-    );
     this.bounds = {
       min: [box.min.x, box.min.y, box.min.z],
       max: [box.max.x, box.max.y, box.max.z],
       center: [c.x, c.y, c.z],
       radius,
     };
-    this.framingRadius = tgt ? Math.max(Math.sqrt(maxFramingSq), 0.001) : null;
+    this.framingRadius = tgt ? tightRadius(meshes, fc, box) : null;
     const half = (DEFAULT_FOV_DEG * Math.PI) / 360;
     const ideal = (this.framingRadius ?? radius) / Math.max(0.1, Math.sin(half));
     let maxTan = 0;
@@ -3375,14 +3600,67 @@ export class ThreeJsView implements WebSceneRenderer {
     restoreRoot();
     // The pivot may have moved with the bounds center: rebuild a non-zero yaw.
     if (this.turntableRotation !== 0) this.lastAppliedTurntable = Number.NaN;
-    if (!this.userAdjustedDistance) {
+    if (reframe && !this.userAdjustedDistance) {
       const dist = this.clampDistance(this.computeDefaultInitialDistance());
       this.initialDistance = this.currDistance = this.targetDistance = dist;
     }
-    this.fitStudioKeyShadowBounds();
+    this.syncWorldMatrices();
+    this.updateGroundedSkybox();
+    this.fitShadowCastingLight();
     this.invalidateShadowMap();
     this.updateCameraTransform();
     this.requestRender();
+  }
+
+  /**
+   * `<model-viewer>` `orientation` (roll, pitch, yaw in radians) and `scale`
+   * of the model root, applied scale-first then as a YXZ Euler rotation like
+   * `ModelScene.applyTransform()`. Updates bounds and shadows but keeps the
+   * camera until `updateFraming()`, like upstream.
+   */
+  public setModelTransform(orientation: number[], scale: number[]): void {
+    this.modelOrientation = orientation;
+    this.modelScale = scale;
+    if (!this.gltfRoot) return;
+    this.applyModelTransform();
+    this.updateFraming(false);
+  }
+
+  private applyModelTransform(): void {
+    const r = this.gltfRoot;
+    if (!r) return;
+    const [roll, pitch, yaw] = this.modelOrientation;
+    r.quaternion.setFromEuler(new THREE.Euler(pitch, yaw, roll, 'YXZ'));
+    r.scale.fromArray(this.modelScale);
+    r.updateMatrix();
+  }
+
+  /** `<model-viewer>` `skybox-height`: projects the skybox onto a ground plane. */
+  public setSkyboxHeight(height: number): void {
+    this.skyboxHeight = Number.isFinite(height) && height > 0 ? height : 0;
+    this.updateGroundedSkybox();
+    this.requestRender();
+  }
+
+  private updateGroundedSkybox(): void {
+    const map = this.customSkyboxTexture;
+    const h = this.skyboxHeight;
+    const old = this.groundedSkybox;
+    if (old) {
+      this.scene.remove(old);
+      old.geometry.dispose();
+      (old.material as THREE.Material).dispose();
+      this.groundedSkybox = null;
+    }
+    if (!map || !h) {
+      if (map && this.scene.background === null) this.scene.background = map;
+      return;
+    }
+    const sky = new GroundedSkybox(map, h, GROUNDED_SKYBOX_SIZE * this.bounds.radius);
+    sky.position.set(this.bounds.center[0], this.bounds.min[1] + h, this.bounds.center[2]);
+    this.scene.add(sky);
+    this.groundedSkybox = sky;
+    this.scene.background = null;
   }
 
   /**
@@ -3534,6 +3812,7 @@ export class ThreeJsView implements WebSceneRenderer {
     y?: number,
     z?: number,
   ): void {
+    this.targetGoal = null;
     if (x === null) {
       this.customTarget = null;
     } else if (Array.isArray(x)) {
@@ -3705,6 +3984,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.targetTheta = this.initialTheta;
     this.targetPhi = this.initialPhi;
     this.targetDistance = this.initialDistance;
+    this.targetGoal = null;
     // Back to the authored `camera-target` (like <model-viewer>), not the
     // bounds center; `null` when none was set.
     this.customTarget = this.initialCustomTarget
@@ -3717,6 +3997,14 @@ export class ThreeJsView implements WebSceneRenderer {
     this.currTheta = this.targetTheta;
     this.currPhi = this.targetPhi;
     this.currDistance = this.targetDistance;
+    if (this.targetGoal) {
+      this.customTarget = [
+        this.targetGoal[0],
+        this.targetGoal[1],
+        this.targetGoal[2],
+      ];
+      this.targetGoal = null;
+    }
     this.updateCameraTransform();
     for (const plugin of getRegisteredPlugins()) {
       plugin.onUpdate?.(this, 0);
@@ -3825,6 +4113,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public setInteractive(interactive: boolean): void {
     this.interactive = interactive;
+    if (!interactive) this.setPanning(false, false);
   }
 
   public isInteractive(): boolean {
@@ -5883,11 +6172,12 @@ export class ThreeJsView implements WebSceneRenderer {
   private initDefaultEnvironment(): void {
     if (this.pmremGenerator) return;
     try {
-      this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-      this.defaultEnvTarget = this.pmremGenerator.fromScene(
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.defaultEnvTarget = pmrem.fromScene(
         new RoomEnvironment(),
         0.04,
       );
+      this.pmremGenerator = pmrem;
       if (!this.customEnvTarget && !this.hasCustomEnv && this.timeOfDay === null) {
         this.scene.environment = this.defaultEnvTarget.texture;
         if (this.meshObjects.length > 0) {
@@ -5905,6 +6195,35 @@ export class ThreeJsView implements WebSceneRenderer {
     } catch {
       // Fallback safely in minimal mock environments
     }
+  }
+
+  private applyCustomEnvTexture(tex: THREE.Texture, disposeInput: boolean): void {
+    const prevCustom = this.customEnvTarget;
+    this.hasCustomEnv = true;
+    if (this.pmremGenerator) {
+      this.customEnvTarget = this.pmremGenerator.fromEquirectangular(tex);
+      if (disposeInput) tex.dispose();
+      this.scene.environment = this.customEnvTarget.texture;
+    } else {
+      this.customEnvTarget = null;
+      this.scene.environment = tex;
+    }
+    this.environmentTexture = this.scene.environment;
+    this.applyDaylight();
+    prevCustom?.dispose();
+  }
+
+  private restoreDefaultEnv(): void {
+    const prevCustom = this.customEnvTarget;
+    this.customEnvTarget = null;
+    this.hasCustomEnv = false;
+    this.scene.environment =
+      this.timeOfDay !== null && this.daylightEnvTarget
+        ? this.daylightEnvTarget.texture
+        : (this.defaultEnvTarget?.texture ?? null);
+    this.environmentTexture = this.scene.environment;
+    this.applyDaylight();
+    prevCustom?.dispose();
   }
 
   public async setEnvironmentImage(
@@ -5935,16 +6254,13 @@ export class ThreeJsView implements WebSceneRenderer {
     await this.backendReadyPromise;
     if (this.destroyed || seq !== this.envLoadSeq) return;
     if (isEmpty || builtInKeyword) {
-      const prevCustom = this.customEnvTarget;
-      this.customEnvTarget = null;
-      this.hasCustomEnv = false;
-      this.scene.environment =
-        this.timeOfDay !== null && this.daylightEnvTarget
-          ? this.daylightEnvTarget.texture
-          : (this.defaultEnvTarget?.texture ?? null);
-      this.environmentTexture = this.scene.environment;
-      this.applyDaylight();
-      prevCustom?.dispose();
+      // `<model-viewer>` parity: when `environment-image` is unset (empty/null,
+      // not explicit `'neutral'`/`'legacy'`), fall back to `skybox-image` if set.
+      if (isEmpty && this.customSkyboxTexture) {
+        this.applyCustomEnvTexture(this.customSkyboxTexture, false);
+      } else {
+        this.restoreDefaultEnv();
+      }
       this.applyEffectiveExposure();
       this.render();
       return;
@@ -5954,19 +6270,7 @@ export class ThreeJsView implements WebSceneRenderer {
       tex.dispose();
       return;
     }
-    const prevCustom = this.customEnvTarget;
-    this.hasCustomEnv = true;
-    if (this.pmremGenerator) {
-      this.customEnvTarget = this.pmremGenerator.fromEquirectangular(tex);
-      tex.dispose();
-      this.scene.environment = this.customEnvTarget.texture;
-    } else {
-      this.customEnvTarget = null;
-      this.scene.environment = tex;
-    }
-    this.environmentTexture = this.scene.environment;
-    this.applyDaylight();
-    prevCustom?.dispose();
+    this.applyCustomEnvTexture(tex, true);
     this.applyEffectiveExposure();
     this.render();
   }
@@ -5975,7 +6279,8 @@ export class ThreeJsView implements WebSceneRenderer {
     src: string | HTMLImageElement | ImageBitmap | null,
   ): Promise<void> {
     const seq = ++this.skyboxLoadSeq;
-    if (!src) {
+    const isEmpty = !src || (typeof src === 'string' && !src.trim());
+    if (isEmpty) {
       this.customSkyboxTexture?.dispose();
       this.customSkyboxTexture = null;
       if (this.timeOfDay !== null) {
@@ -5993,6 +6298,10 @@ export class ThreeJsView implements WebSceneRenderer {
       this.scene.background =
         this.timeOfDay !== null ? this.daylightBgColor : null;
       this.skyboxTexture = null;
+      if (this.environmentSource === null) {
+        this.restoreDefaultEnv();
+      }
+      this.updateGroundedSkybox();
       this.applyEffectiveExposure();
       this.render();
       return;
@@ -6010,6 +6319,8 @@ export class ThreeJsView implements WebSceneRenderer {
     ) {
       return;
     }
+    await this.backendReadyPromise;
+    if (this.destroyed || seq !== this.skyboxLoadSeq) return;
     const tex = await this.loadEquirectTexture(src);
     if (this.destroyed || seq !== this.skyboxLoadSeq) {
       tex.dispose();
@@ -6023,6 +6334,10 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     this.scene.background = tex;
     this.skyboxTexture = tex;
+    if (this.environmentSource === null) {
+      this.applyCustomEnvTexture(tex, false);
+    }
+    this.updateGroundedSkybox();
     this.applyEffectiveExposure();
     this.render();
   }
@@ -6174,10 +6489,29 @@ export class ThreeJsView implements WebSceneRenderer {
     return Math.hypot(p2.x - p1.x, p2.y - p1.y);
   }
 
+  private cancelActivePointers(): void {
+    for (const pid of this.activePointers.keys()) {
+      try {
+        this.canvas?.releasePointerCapture?.(pid);
+      } catch {
+        // Ignore synthetic PointerEvents without active capture.
+      }
+    }
+    this.activePointers.clear();
+    this.prevPinchDist = null;
+    this.dragging = false;
+    this.gestureAxisLock = 'none';
+    this.wasMultiTouch = false;
+    this.setPanning(false, false);
+  }
+
   private handlePointerDown(e: PointerEvent): void {
     if (!this.interactive) return;
     const pid = typeof e.pointerId === 'number' ? e.pointerId : 0;
     const pType = e.pointerType || 'mouse';
+    if (this.activePointers.size > 1 && !this.activePointers.has(pid)) return;
+    this.inputSource =
+      e.altKey && pType === 'touch' ? 'automatic' : 'user-interaction';
     this.activePointers.set(pid, {x: e.clientX, y: e.clientY, pointerType: pType});
     try {
       this.canvas?.setPointerCapture?.(pid);
@@ -6186,14 +6520,26 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     if (this.activePointers.size === 1) {
       this.dragging = true;
+      this.wasMultiTouch = false;
       this.gestureAxisLock = 'none';
       this.prevPinchDist = null;
       this.pointerDownX = this.lastPointerX = e.clientX;
       this.pointerDownY = this.lastPointerY = e.clientY;
+      this.pointerDownTime = performance.now();
+      // `<model-viewer>`: right / ctrl / meta / shift mouse drags pan.
+      this.setPanning(
+        pType !== 'touch' &&
+          !this.disablePan &&
+          (e.button === 2 || e.ctrlKey || e.metaKey || e.shiftKey),
+        true,
+      );
     } else {
       this.dragging = true;
+      this.wasMultiTouch = true;
       this.gestureAxisLock = 'orbit';
       this.prevPinchDist = this.getFirstTwoPointerDistance();
+      // Two-finger gestures pinch-zoom and pan together.
+      this.setPanning(!this.disablePan && !this.disableZoom, !e.altKey);
     }
     this.lastInteractTime =
       typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -6205,12 +6551,22 @@ export class ThreeJsView implements WebSceneRenderer {
     if (!this.interactive) return;
     const pid = typeof e.pointerId === 'number' ? e.pointerId : 0;
     const pType = e.pointerType || 'mouse';
-    if (!this.activePointers.has(pid)) {
-      if (!this.dragging) return;
+    const prev = this.activePointers.get(pid);
+    if (!prev) return;
+    if (pType === 'mouse' && e.buttons === 0) {
+      this.cancelActivePointers();
+      return;
     }
     this.activePointers.set(pid, {x: e.clientX, y: e.clientY, pointerType: pType});
+    if (pType === 'touch') {
+      this.inputSource = e.altKey ? 'automatic' : 'user-interaction';
+    }
 
     if (this.activePointers.size >= 2) {
+      if (this.panPerPixel > 0) {
+        const n = this.activePointers.size;
+        this.movePan((e.clientX - prev.x) / n, (e.clientY - prev.y) / n);
+      }
       const dist = this.getFirstTwoPointerDistance();
       if (
         !this.disableZoom &&
@@ -6249,11 +6605,15 @@ export class ThreeJsView implements WebSceneRenderer {
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
     if (this.gestureAxisLock === 'scroll') return;
+    if (this.panPerPixel > 0) {
+      this.movePan(dx, dy);
+      return;
+    }
 
     const sens = 0.01 * this.orbitSensitivity * this.inputSensitivity;
     this.targetTheta = this.clampTheta(this.targetTheta - dx * sens);
     this.targetPhi = this.clampPhi(this.targetPhi - dy * sens);
-    this.pendingCameraChangeSource = 'user-interaction';
+    this.pendingCameraChangeSource = this.inputSource;
     this.lastInteractTime =
       typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.requestRender();
@@ -6268,6 +6628,9 @@ export class ThreeJsView implements WebSceneRenderer {
       // Ignore synthetic PointerEvents without active capture.
     }
     if (!hadPointer && !this.dragging) return;
+    // altKey marks `interact()` touches; re-targeting would drift the camera.
+    if (this.panPerPixel > 0 && !e.altKey) this.resetRadius();
+    this.setPanning(false, false);
 
     if (this.activePointers.size >= 2) {
       this.prevPinchDist = this.getFirstTwoPointerDistance();
@@ -6283,9 +6646,20 @@ export class ThreeJsView implements WebSceneRenderer {
       return;
     }
 
+    const multiTouch = this.wasMultiTouch;
+    this.wasMultiTouch = false;
     this.dragging = false;
     this.gestureAxisLock = 'none';
-    if (e.type !== 'pointercancel' && !this.disableTap) {
+    if (
+      !multiTouch &&
+      e.type !== 'pointercancel' &&
+      this.tapRecenter &&
+      !this.disablePan &&
+      !this.disableTap
+    ) {
+      this.recenter(e);
+    }
+    if (!multiTouch && e.type !== 'pointercancel' && !this.disableTap) {
       const dist = Math.hypot(
         e.clientX - this.pointerDownX,
         e.clientY - this.pointerDownY,
@@ -6309,6 +6683,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private handleWheel(e: WheelEvent): void {
     if (!this.interactive || this.disableZoom) return;
     e.preventDefault();
+    this.inputSource = 'user-interaction';
     this.zoomLog(
       ((e.deltaY * (e.deltaMode === 1 ? 18 : 1)) / 30) * ZOOM_STEP * this.zoomSensitivity,
     );

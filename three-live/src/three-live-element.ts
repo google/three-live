@@ -100,6 +100,12 @@ import {
   resolveDracoDecoderLocation,
   resolveKtx2TranscoderLocation,
 } from './decoder-locations';
+import {
+  evaluateCssTerms,
+  normalizeCssValue,
+  usesScroll,
+  type CssNumber,
+} from './css-expr';
 import {updateHotspotsForElement} from './hotspots';
 import {
   BRAND_SLUG,
@@ -341,6 +347,49 @@ function mapResourceUrl(url: string): string {
 export class Model {}
 export class Material {}
 export class PBRMetallicRoughness {}
+
+/** `<model-viewer>` `interact()` keyframed path (fractions of the element size). */
+export interface InteractPath {
+  initialValue: number;
+  keyframes: Array<{value: number; frames: number; ease?: (t: number) => number}>;
+}
+
+/** One `interact()` finger: horizontal and vertical paths. */
+export interface InteractFinger {
+  x: InteractPath;
+  y: InteractPath;
+}
+
+/** `<model-viewer>` `timeline()`: maps 0..1 through weighted, eased keyframes. */
+function fingerTimeline(p: InteractPath): (t: number) => number {
+  const k = p.keyframes ?? [];
+  const total = k.reduce((sum, f) => sum + f.frames, 0);
+  return (t) => {
+    t = Math.max(0, Math.min(1, t)) * total;
+    let v = p.initialValue;
+    for (const f of k) {
+      if (t <= f.frames) {
+        const u = f.frames > 0 ? t / f.frames : 1;
+        const e = f.ease ?? ((x: number) => (x < 0.5 ? 2 * x * x : -1 + (4 - 2 * x) * x));
+        return v + (f.value - v) * e(u);
+      }
+      t -= f.frames;
+      v = f.value;
+    }
+    return v;
+  };
+}
+
+/** Camera attributes that accept `env(window-scroll-y)`. */
+const SCROLL_ATTRS = [
+  'camera-orbit',
+  'camera-target',
+  'field-of-view',
+  'min-camera-orbit',
+  'max-camera-orbit',
+  'min-field-of-view',
+  'max-field-of-view',
+];
 
 /** Tags `ThreeLiveElement` is registered under as `<model-viewer>`. */
 const modelViewerTags = new Set<string>();
@@ -612,6 +661,12 @@ export interface ThreeLiveElement {
   skyboxImage: string | null;
   autoplay: boolean;
   animationName: string | null;
+  /** `<model-viewer>` model orientation (`"roll pitch yaw"`, default `"0 0 0"`). */
+  orientation: string;
+  /** `<model-viewer>` model scale (`"x y z"`, default `"1 1 1"`). */
+  scale: string;
+  /** `<model-viewer>` grounded skybox height (default `"0"`, off). */
+  skyboxHeight: string;
   /** Optional `three-live-lighting` (`lightingPlugin`) ambient occlusion properties. */
   ambientOcclusion?: AmbientOcclusionMode;
   ambientOcclusionIntensity?: number;
@@ -679,7 +734,7 @@ export function getRegisteredPluginAttributes(): string[] {
 
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
       ' ',
     );
 
@@ -1281,6 +1336,7 @@ export class ThreeLiveElement extends BaseElement {
     }
 
     applyModelViewerGlobalConfig();
+    this.syncScrollListener();
     this.syncSchema();
     this.scheduleInteractionPrompt();
     for (const plugin of getRegisteredPlugins()) {
@@ -1439,6 +1495,8 @@ export class ThreeLiveElement extends BaseElement {
 
   disconnectedCallback(): void {
     this.isConnectedEl = false;
+    this.interactStop?.(this.interactSource ?? 'none', 'pointercancel');
+    this.syncScrollListener();
     this.pluginAttrObserver?.disconnect();
     this.pluginAttrObserver = null;
     connectedThreeLiveElements.delete(this);
@@ -1504,6 +1562,11 @@ export class ThreeLiveElement extends BaseElement {
   ): void {
     if (oldVal === newVal) return;
     const v = this.viewer;
+    if (SCROLL_ATTRS.includes(name)) {
+      this.syncScrollListener();
+      // `<model-viewer>`: camera attribute changes cancel `interact()`.
+      if (this.interactSource) this.interactSource = 'none';
+    }
 
     switch (name) {
       case 'src':
@@ -1516,9 +1579,9 @@ export class ThreeLiveElement extends BaseElement {
       case 'camera-target': {
         if (!v) break;
         const raw = (newVal ?? '').trim().toLowerCase();
-        if (raw === '' || raw === 'auto') {
-          // Removing the attribute (or `camera-target="auto"`) returns the
-          // orbit pivot to the model's bounding-box center.
+        if (raw === '' || raw.split(/\s+/).every((p) => p === 'auto')) {
+          // Removing the attribute (or `camera-target="auto"` / `"auto auto auto"`)
+          // returns the orbit pivot to the model's bounding-box center.
           v.clearTarget();
           (v as {setInitialTarget?: (t: null) => void}).setInitialTarget?.(null);
           break;
@@ -1707,6 +1770,15 @@ export class ThreeLiveElement extends BaseElement {
           ?.catch?.(() => {});
         break;
 
+      case 'orientation':
+      case 'scale':
+        this.syncModelTransform();
+        break;
+
+      case 'skybox-height':
+        v?.setSkyboxHeight?.(this.parseSkyboxHeight());
+        break;
+
       case 'skybox-image':
         v?.setSkyboxImage?.(newVal)
           ?.then?.(() => this.fireEvent('environment-change'))
@@ -1838,7 +1910,7 @@ export class ThreeLiveElement extends BaseElement {
   // -------------------------------------------------------------------------
 
   protected getAttr(name: string): string | null {
-    return this.getAttribute(name);
+    return this.getAttribute?.(name) ?? null;
   }
   protected setAttr(name: string, val: string | number | null): void {
     if (val !== null) this.setAttribute(name, String(val));
@@ -2659,6 +2731,7 @@ export class ThreeLiveElement extends BaseElement {
       exportGltf = {...exportGltf, materials: clonedMats};
     }
 
+    exportGltf = this.withModelTransform({...glbData, gltf: exportGltf}).gltf;
     const packedBuf = packGLBDataToArrayBuffer({...glbData, gltf: exportGltf});
     if (options?.binary !== false) {
       return new Blob([packedBuf], {type: 'model/gltf-binary'});
@@ -3254,6 +3327,18 @@ export class ThreeLiveElement extends BaseElement {
       if (!this.viewer) return glbData;
       await this.viewer.loadGLBData(glbData, effectiveLimits);
       current.signal.throwIfAborted();
+      const targetAttr = this.getAttr('camera-target');
+      if (targetAttr && /\bauto\b/i.test(targetAttr)) {
+        const t = this.parseCameraTarget(targetAttr);
+        if (t) {
+          this.viewer.setTarget(t[0], t[1], t[2]);
+          (
+            this.viewer as unknown as {
+              setInitialTarget?: (t: [number, number, number]) => void;
+            }
+          ).setInitialTarget?.(t);
+        }
+      }
       this.currentModel = glbData;
       this.currentModelLimits = effectiveLimits;
       if (assetSummary) {
@@ -3384,7 +3469,7 @@ export class ThreeLiveElement extends BaseElement {
     try {
       this.setARStatus('session-started');
       const result = await arProvider.activateAR({
-        model: this.currentModel as any,
+        model: this.withModelTransform(this.currentModel) as any,
         iosSrc: rawIosSrc || undefined,
         glbUrl:
           typeof this.currentModel === 'string'
@@ -3424,7 +3509,9 @@ export class ThreeLiveElement extends BaseElement {
               this.currentModel instanceof Blob &&
               this.currentModel.type === 'model/vnd.usdz+zip'
                 ? this.currentModel
-                : arProvider.createUSDZBlob(this.currentModel);
+                : arProvider.createUSDZBlob(
+                    this.withModelTransform(this.currentModel),
+                  );
             const url = URL.createObjectURL(usdzBlob);
             const a = document.createElement('a');
             a.href = url;
@@ -3535,7 +3622,8 @@ export class ThreeLiveElement extends BaseElement {
       `@keyframes ${p}-wiggle{0%,40%,100%{transform:none}10%,30%{transform:translateX(-24px)}20%{transform:translateX(24px)}}` +
       `.${p}-prompt svg{filter:drop-shadow(0 0 2px rgba(0,0,0,.6))}` +
       `.${p}-pan-target{position:absolute;left:50%;top:50%;transform:translate3d(-50%,-50%,0);opacity:0;transition:opacity .3s;pointer-events:none;z-index:2}` +
-      `.${p}-pan-target>slot>div{width:6px;height:6px;border-radius:6px;border:1px solid #fff;box-shadow:0 0 2px 1px rgba(0,0,0,.8)}`;
+      `.${p}-pan-target>slot>div{width:6px;height:6px;border-radius:6px;border:1px solid #fff;box-shadow:0 0 2px 1px rgba(0,0,0,.8)}` +
+      `.${p}-finger{position:absolute;left:0;top:0;opacity:0;pointer-events:none;z-index:2}`;
     root.appendChild(style);
 
     const stage = document.createElement('div');
@@ -3588,6 +3676,18 @@ export class ThreeLiveElement extends BaseElement {
     panSlot.appendChild(document.createElement('div'));
     panTarget.appendChild(panSlot);
     stage.appendChild(panTarget);
+    this.panTargetEl = panTarget;
+    // `interact()` finger containers (`slot="finger0"` / `"finger1"`).
+    this.fingerEls = [0, 1].map((i) => {
+      const f = document.createElement('div');
+      f.className = shadowClass('finger');
+      const fs = document.createElement('slot');
+      fs.name = `finger${i}`;
+      fs.setAttribute('aria-hidden', 'true');
+      f.appendChild(fs);
+      stage.appendChild(f);
+      return f;
+    });
 
     const prompt = document.createElement('div');
     prompt.className = shadowClass('prompt');
@@ -3684,6 +3784,7 @@ export class ThreeLiveElement extends BaseElement {
       this.addEventListener('keydown', this.onKeyDownBound);
       // Any user input on the element dismisses the interaction prompt.
       const dismiss = (this.onUserInteractionBound = () => {
+        if (this.interactSource) this.interactSource = 'user-interaction';
         if (!this.cameraControls) return;
         this.userInteracted = true;
         this.scheduleInteractionPrompt();
@@ -3791,6 +3892,30 @@ export class ThreeLiveElement extends BaseElement {
     }
 
     if (!this.cameraControls || !this.viewer) return;
+    // `<model-viewer>`: shift+arrows pan 10px (`<three-live>`: fine orbit).
+    if (e.shiftKey && this.isModelViewerTag && !this.disablePan) {
+      let dx = 0;
+      let dy = 0;
+      switch (e.key) {
+        case 'ArrowUp':
+          dy = -10;
+          break;
+        case 'ArrowDown':
+          dy = 10;
+          break;
+        case 'ArrowLeft':
+          dx = -10;
+          break;
+        case 'ArrowRight':
+          dx = 10;
+          break;
+      }
+      if (dx || dy) {
+        e.preventDefault?.();
+        this.viewer.pan?.(dx, dy);
+        return;
+      }
+    }
     const fine = Boolean(e.shiftKey);
     const dTheta = fine ? 5 : 15;
     const dPhi = fine ? 3 : 10;
@@ -4202,6 +4327,10 @@ export class ThreeLiveElement extends BaseElement {
       onRenderScale: (detail: RenderScaleDetail) => {
         this.fireEvent('render-scale', detail);
       },
+      onPanChange: (active: boolean) => {
+        const st = this.panTargetEl?.style;
+        if (st) st.opacity = active ? '1' : '0';
+      },
       onCameraChange: (cam: CameraDetail) => {
         this.updateHotspots();
         for (const plugin of getRegisteredPlugins()) {
@@ -4258,6 +4387,7 @@ export class ThreeLiveElement extends BaseElement {
     );
     this.viewer.setPanSensitivity?.(this.panSensitivity);
     this.viewer.setInputSensitivity?.(this.inputSensitivity);
+    this.viewer.setTapRecenter?.(this.isModelViewerTag);
     vExt.setInterpolationDecay?.(this.interpolationDecay);
     this.viewer.setTouchAction?.(this.touchAction);
     this.viewer.cutawayEnabled = this.cutawayEnabled;
@@ -4265,6 +4395,8 @@ export class ThreeLiveElement extends BaseElement {
       this.viewer.setCameraProjection?.('orthographic');
     }
 
+    this.syncModelTransform();
+    this.viewer.setSkyboxHeight?.(this.parseSkyboxHeight());
     if (this.skyboxImage) {
       this.viewer.setSkyboxImage(this.skyboxImage).catch(() => {});
     }
@@ -4504,15 +4636,18 @@ export class ThreeLiveElement extends BaseElement {
     try {
       const parsed: CameraState = JSON.parse(cameraOrbitStr);
       this.viewer.setInitialCamera(
-        parsed.theta,
-        parsed.phi,
-        parsed.distance,
-        parsed.zoom,
+        Number.isFinite(parsed.theta) ? parsed.theta : undefined,
+        Number.isFinite(parsed.phi) ? parsed.phi : undefined,
+        Number.isFinite(parsed.distance) ? parsed.distance : undefined,
+        Number.isFinite(parsed.zoom) ? parsed.zoom : undefined,
       );
     } catch {
       const o = this.parseOrbitLimit(cameraOrbitStr);
       // <model-viewer>: an `auto` angle is the default orbit (0deg / 75deg).
-      const [a0, a1] = cameraOrbitStr.trim().toLowerCase().split(/\s+/);
+      const normalized = /calc\(|env\(|turn|cm|mm/i.test(cameraOrbitStr)
+        ? (normalizeCssValue(cameraOrbitStr) ?? cameraOrbitStr)
+        : cameraOrbitStr;
+      const [a0, a1] = normalized.trim().toLowerCase().split(/\s+/);
       if (a0 === 'auto') o.theta = 0;
       if (a1 === 'auto') o.phi = 75;
       if (
@@ -4550,6 +4685,205 @@ export class ThreeLiveElement extends BaseElement {
     }
   }
 
+  private panTargetEl: HTMLElement | null = null;
+  private fingerEls: HTMLElement[] = [];
+  /** `'automatic'` while `interact()` runs; set to the cancelling source. */
+  private interactSource: string | null = null;
+  private interactRafId: number | null = null;
+  private interactStop: ((source: string, type: string) => void) | null = null;
+
+  /**
+   * `<model-viewer>` `interact(duration, finger0, finger1?)`: drives one or
+   * two synthetic touch pointers (positions as fractions of the element size,
+   * keyframed with `initialValue` / `keyframes`) for `duration` ms, then fires
+   * `interact-stopped` with `{source: 'automatic'}`, or with the source that
+   * cancelled it (user input, camera attribute change, or disconnect).
+   */
+  interact(duration: number, finger0: InteractFinger, finger1?: InteractFinger): void {
+    const input = this.canvas;
+    if (this.interactSource === 'automatic') {
+      console.warn('interact() failed because an existing interaction is running.');
+      return;
+    }
+    if (this.interactStop) {
+      // A previous interaction was cancelled (e.g. by user input or attribute
+      // change) and its cleanup rAF has not run yet: finish it synchronously
+      // so two rAF loops never collide on the same pointerIds.
+      this.interactStop(this.interactSource ?? 'none', 'pointercancel');
+    }
+    if (!input || typeof PointerEvent !== 'function') return;
+    const tl = (finger1 ? [finger0, finger1] : [finger0]).map((f) => [
+      fingerTimeline(f.x),
+      fingerTimeline(f.y),
+    ]);
+    const rect = this.getBoundingClientRect?.() ?? {left: 0, top: 0, width: 0, height: 0};
+    const rectLeft = (rect as {left?: number; x?: number}).left ?? (rect as {x?: number}).x ?? 0;
+    const rectTop = (rect as {top?: number; y?: number}).top ?? (rect as {y?: number}).y ?? 0;
+    let start = performance.now();
+    let elapsed = 0;
+    let t = 0;
+    const send = (type: string) =>
+      tl.forEach(([fx, fy], i) => {
+        const x = rect.width * fx(t);
+        const y = rect.height * fy(t);
+        const st = this.fingerEls[i]?.style;
+        if (st) {
+          st.transform = `translateX(${x}px) translateY(${y}px)`;
+          st.opacity = type === 'pointerdown' ? '1' : type === 'pointermove' ? st.opacity : '0';
+        }
+        input.dispatchEvent(
+          new PointerEvent(type, {
+            pointerId: i - 5678,
+            pointerType: 'touch',
+            clientX: x + rectLeft,
+            clientY: y + rectTop,
+            // Flags synthetic (non-user) input, like <model-viewer>.
+            altKey: true,
+          }),
+        );
+      });
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') elapsed = performance.now() - start;
+      else start = performance.now() - elapsed;
+    };
+    const stop = (source: string, type: string) => {
+      if (this.interactStop !== stop) return;
+      this.interactStop = null;
+      if (this.interactRafId !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(this.interactRafId);
+        } else {
+          clearTimeout(this.interactRafId as unknown as ReturnType<typeof setTimeout>);
+        }
+        this.interactRafId = null;
+      }
+      this.interactSource = null;
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVis);
+      }
+      send(type);
+      this.fireEvent('interact-stopped', {source});
+    };
+    const move = () => {
+      this.interactRafId = null;
+      if (this.interactStop !== stop) return;
+      const src = this.interactSource ?? 'none';
+      if (src !== 'automatic' || !input.isConnected) {
+        stop(src, 'pointercancel');
+        return;
+      }
+      t = duration > 0 ? Math.min(1, (performance.now() - start) / duration) : 1;
+      send('pointermove');
+      if (t < 1) {
+        this.interactRafId = requestAnimationFrame(move);
+      } else {
+        stop(src, 'pointerup');
+      }
+    };
+    this.interactStop = stop;
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVis);
+    }
+    send('pointerdown');
+    this.interactSource = 'automatic';
+    this.interactRafId = requestAnimationFrame(move);
+  }
+
+  /**
+   * Returns `model` with `orientation` / `scale` baked into a new root node
+   * (for `exportScene()` and Quick Look USDZ / WebXR AR handoff; Scene Viewer
+   * launches hosted `glbUrl` directly), or `model` unchanged when the transform
+   * is identity or the model is not glTF data.
+   */
+  // tslint:disable-next-line:no-any
+  private withModelTransform<T>(model: T): T {
+    const t = this.modelTransform();
+    // tslint:disable-next-line:no-any
+    const g = (model as any)?.gltf;
+    if (!t || !g || !Array.isArray(g.scenes)) return model;
+    const [roll, pitch, yaw] = t.o;
+    // Quaternion of a YXZ Euler (pitch about X, yaw about Y, roll about Z).
+    const c1 = Math.cos(pitch / 2), s1 = Math.sin(pitch / 2);
+    const c2 = Math.cos(yaw / 2), s2 = Math.sin(yaw / 2);
+    const c3 = Math.cos(roll / 2), s3 = Math.sin(roll / 2);
+    const rotation = [
+      s1 * c2 * c3 + c1 * s2 * s3,
+      c1 * s2 * c3 - s1 * c2 * s3,
+      c1 * c2 * s3 - s1 * s2 * c3,
+      c1 * c2 * c3 + s1 * s2 * s3,
+    ];
+    const nodes = [...(g.nodes ?? [])];
+    const scenes = g.scenes.map((sc: {nodes?: number[]}) => {
+      nodes.push({name: 'model-transform', rotation, scale: t.s, children: sc.nodes ?? []});
+      return {...sc, nodes: [nodes.length - 1]};
+    });
+    return {...model, gltf: {...g, nodes, scenes}};
+  }
+
+  /** Parsed `orientation` / `scale`, or `null` when both are identity. */
+  private modelTransform(): {o: number[]; s: number[]} | null {
+    const o = evaluateCssTerms(this.getAttr('orientation') ?? '');
+    const sc = evaluateCssTerms(this.getAttr('scale') ?? '');
+    const num = (t: CssNumber | undefined, d: number) =>
+      t && Number.isFinite(t.n) ? t.n : d;
+    const r = {o: [0, 1, 2].map((i) => num(o[i], 0)), s: [0, 1, 2].map((i) => num(sc[i], 1))};
+    return r.o.some((x) => x) || r.s.some((x) => x !== 1) ? r : null;
+  }
+
+  /** `orientation` (roll pitch yaw, radians unless `deg`) and `scale` (x y z). */
+  private syncModelTransform(): void {
+    const t = this.modelTransform() ?? {o: [0, 0, 0], s: [1, 1, 1]};
+    this.viewer?.setModelTransform?.(t.o, t.s);
+  }
+
+  /** `skybox-height` in meters (`0` disables the grounded skybox). */
+  private parseSkyboxHeight(): number {
+    const t = evaluateCssTerms(this.getAttr('skybox-height') ?? '')[0];
+    return t && Number.isFinite(t.n) ? t.n : 0;
+  }
+
+  private onScrollBound: (() => void) | null = null;
+  private scrollRafId: number | null = null;
+
+  /**
+   * Re-applies `camera-orbit` / `camera-target` / `field-of-view` (and
+   * limits) on scroll while any of them uses `env(window-scroll-y)`.
+   */
+  private syncScrollListener(): void {
+    const needed =
+      this.isConnectedEl && SCROLL_ATTRS.some((a) => usesScroll(this.getAttr(a)));
+    if (needed === Boolean(this.onScrollBound) || typeof window === 'undefined') return;
+    if (needed) {
+      const applyScroll = () => {
+        this.scrollRafId = null;
+        for (const a of SCROLL_ATTRS) {
+          const val = this.getAttr(a);
+          if (usesScroll(val)) this.attributeChangedCallback(a, null, val);
+        }
+      };
+      this.onScrollBound = () => {
+        if (typeof requestAnimationFrame === 'function') {
+          if (this.scrollRafId !== null) return;
+          this.scrollRafId = requestAnimationFrame(applyScroll);
+        } else {
+          applyScroll();
+        }
+      };
+      window.addEventListener('scroll', this.onScrollBound, {passive: true});
+    } else {
+      window.removeEventListener('scroll', this.onScrollBound!);
+      this.onScrollBound = null;
+      if (this.scrollRafId !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(this.scrollRafId);
+        } else {
+          clearTimeout(this.scrollRafId as unknown as ReturnType<typeof setTimeout>);
+        }
+        this.scrollRafId = null;
+      }
+    }
+  }
+
   private parseOrbitLimit(str: string | null): {
     theta?: number;
     phi?: number;
@@ -4557,20 +4891,24 @@ export class ThreeLiveElement extends BaseElement {
     distancePercent?: number;
     distanceAuto?: boolean;
   } {
+    if (str && /calc\(|env\(|turn|cm|mm/i.test(str)) {
+      str = normalizeCssValue(str);
+    }
     if (!str) return {};
     const [p0, p1, p2] = str.trim().split(/\s+/);
     const p2Lower = p2 ? p2.toLowerCase() : '';
     const isAutoDist = p2Lower === 'auto';
     const isPct = Boolean(p2 && p2.endsWith('%'));
     const rawDist = p2 && !isAutoDist ? parseFloat(p2) : NaN;
+    const finiteDist = Number.isFinite(rawDist);
     return {
       theta: p0 && p0.toLowerCase() !== 'auto' ? this.parseFieldOfView(p0) : undefined,
       phi: p1 && p1.toLowerCase() !== 'auto' ? this.parseFieldOfView(p1) : undefined,
-      distance: !isPct && !isNaN(rawDist) ? rawDist : undefined,
+      distance: !isPct && finiteDist ? rawDist : undefined,
       // An 'auto' radius means "the default distance" (see `distanceAuto`).
       distancePercent: isAutoDist
         ? undefined
-        : isPct && !isNaN(rawDist)
+        : isPct && finiteDist
           ? rawDist
           : undefined,
       distanceAuto: isAutoDist,
@@ -4580,21 +4918,45 @@ export class ThreeLiveElement extends BaseElement {
   private parseCameraTarget(
     targetStr: string | null,
   ): [number, number, number] | undefined {
+    if (targetStr && /calc\(|env\(|cm|mm/i.test(targetStr)) {
+      targetStr = normalizeCssValue(targetStr);
+    }
     if (!targetStr) return undefined;
-    const parts = targetStr.trim().split(/\s+/).map(parseFloat);
-    return parts.length >= 3 && !parts.some(isNaN)
-      ? [parts[0], parts[1], parts[2]]
-      : undefined;
+    const rawParts = targetStr.trim().split(/\s+/);
+    if (rawParts.length < 3) return undefined;
+    if (rawParts.slice(0, 3).every((p) => p.toLowerCase() === 'auto')) {
+      return undefined;
+    }
+    const center =
+      (
+        this.viewer as unknown as {
+          bounds?: {center?: [number, number, number]};
+        } | null
+      )?.bounds?.center ?? [0, 0, 0];
+    const out: [number, number, number] = [0, 0, 0];
+    for (let i = 0; i < 3; i++) {
+      if (rawParts[i].toLowerCase() === 'auto') {
+        out[i] = center[i];
+      } else {
+        const n = parseFloat(rawParts[i]);
+        if (!Number.isFinite(n)) return undefined;
+        out[i] = n;
+      }
+    }
+    return out;
   }
 
   private parseFieldOfView(fovStr: string | null): number | undefined {
+    if (fovStr && /calc\(|env\(/i.test(fovStr)) {
+      fovStr = normalizeCssValue(fovStr);
+    }
     if (!fovStr) return undefined;
-    const v = parseFloat(fovStr);
-    return isNaN(v)
-      ? undefined
-      : fovStr.endsWith('rad')
-        ? (v * 180) / Math.PI
-        : v;
+    const s = fovStr.trim().toLowerCase();
+    const v = parseFloat(s);
+    if (!Number.isFinite(v)) return undefined;
+    if (s.endsWith('rad')) return (v * 180) / Math.PI;
+    if (s.endsWith('turn')) return v * 360;
+    return v;
   }
 
   private parseCameraFitFill(raw: string | null): number | null {
@@ -4854,6 +5216,9 @@ export class ThreeLiveElement extends BaseElement {
     ['arScale', 'auto'],
     ['arPlacement', 'floor'],
     ['outlineColor', '#38bdf8'],
+    ['orientation', '0 0 0'],
+    ['scale', '1 1 1'],
+    ['skyboxHeight', '0'],
   ] as const) {
     const a = kebab(p);
     def(

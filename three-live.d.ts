@@ -26,9 +26,13 @@ import type {
   AmbientOcclusionMode,
   AmbientOcclusionQuality,
   CameraState,
+  InteractFinger,
+  InteractPath,
   ShadowMapsMode,
   ThreeLiveElement,
 } from './three-live/src/three-live-element';
+
+export type {InteractFinger, InteractPath};
 import type {
   CameraDetail,
   GLBData,
@@ -606,8 +610,17 @@ export interface ThreeLiveAttributes {
    * capability; cross-origin URLs require `remote_content`.
    */
   'poster'?: string;
-  /** Uniform or per-axis scale multiplier ("x y z"). */
+  /**
+   * Per-axis model scale "x y z" (default "1 1 1"), applied before
+   * `orientation`, like `<model-viewer>`. Updates bounds and dimensions
+   * (not the camera framing; call `updateFraming()`), `exportScene()` and AR.
+   */
   'scale'?: string;
+  /**
+   * Model rotation "roll pitch yaw" (radians unless `deg`, default "0deg 0deg
+   * 0deg"), a YXZ Euler applied after `scale`, like `<model-viewer>`.
+   */
+  'orientation'?: string;
   /** Initial camera orbit angles and distance: "theta phi [radius]" (e.g. "0deg 75deg 3m") or JSON string. */
   'camera-orbit'?: string | CameraState;
   /** Orbit center coordinate "x y z", or "auto" (default) for the model's bounding-box center. */
@@ -669,6 +682,12 @@ export interface ThreeLiveAttributes {
   'environment-image'?: string;
   /** Visible background equirectangular skybox image URL. */
   'skybox-image'?: string;
+  /**
+   * Projects `skybox-image` onto a ground plane this far below the camera
+   * that took the photo (`"1.5m"`, unitless = meters; `0` / unset = off),
+   * like `<model-viewer>`.
+   */
+  'skybox-height'?: string;
   /** Ground contact shadow opacity (0.0 to 1.0). */
   'shadow-intensity'?: number | string;
   /** Radial Gaussian blur falloff of contact shadow (0.0 to 1.0). */
@@ -802,6 +821,7 @@ export interface ThreeLiveAttributes {
   ) => void;
   onmeshclick?: (e: CustomEvent<HitDetail>) => void;
   'oncamera-change'?: (e: CustomEvent<CameraDetail>) => void;
+  'oninteract-stopped'?: (e: CustomEvent<{source: string}>) => void;
   'onvariant-applied'?: (e: CustomEvent<{variantName: string | null}>) => void;
   'onassets-resolved'?: (
     e: CustomEvent<{resolved: readonly unknown[]; diagnostics: readonly unknown[]}>,

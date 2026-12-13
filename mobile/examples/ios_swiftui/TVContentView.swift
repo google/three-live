@@ -333,7 +333,7 @@
       let eye = SIMD3<Float>(orbit.eye)
       camera.look(at: SIMD3<Float>(orbit.target), from: eye, relativeTo: nil)
       applyFieldOfView()
-      pivot.setTransformMatrix(orbit.turntableMatrix, relativeTo: nil)
+      pivot.setTransformMatrix(orbit.modelRootMatrix, relativeTo: nil)
       orbitCameraTransform = camera.transformMatrix(relativeTo: nil)
       loaded?.step(dt: dt)
     }

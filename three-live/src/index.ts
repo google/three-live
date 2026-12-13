@@ -85,6 +85,8 @@ export {
   type AssetResolverLimits,
   type CameraState,
   type CapabilityDeniedDetail,
+  type InteractFinger,
+  type InteractPath,
   type SandboxLimits,
   type SandboxLimitsInput,
   type SandboxLimitsProfile,

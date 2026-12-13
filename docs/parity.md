@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (254 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (260 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 254 | 0 | 0 |
-| iOS / visionOS | 185 | 0 | 69 |
-| Android | 185 | 0 | 69 |
+| Web | 260 | 0 | 0 |
+| iOS / visionOS | 190 | 0 | 70 |
+| Android | 190 | 0 | 70 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -38,8 +38,6 @@ None — all tracked features have full cross-platform parity.
 | `attr:ar-scale.ios` | Web AR handoff attribute; native AR sessions control scale directly. |
 | `attr:bounds.android` | Web HTML attribute for <model-viewer> framing bounds parity. |
 | `attr:bounds.ios` | Web HTML attribute for <model-viewer> framing bounds parity. |
-| `attr:disable-pan.android` | Web browser pointer pan toggle for <model-viewer> drop-in parity. |
-| `attr:disable-pan.ios` | Web browser pointer pan toggle for <model-viewer> drop-in parity. |
 | `attr:disable-tap.android` | Web browser tap-pick toggle for <model-viewer> drop-in parity. |
 | `attr:disable-tap.ios` | Web browser tap-pick toggle for <model-viewer> drop-in parity. |
 | `attr:disable-zoom.android` | Web browser pointer/wheel gesture toggle for <model-viewer> drop-in parity. |
@@ -60,8 +58,6 @@ None — all tracked features have full cross-platform parity.
 | `attr:loading.ios` | Web DOM IntersectionObserver lazy-loading attribute for <model-viewer> drop-in parity. |
 | `attr:orbit-sensitivity.android` | Web pointer orbit sensitivity multiplier for <model-viewer> drop-in parity. |
 | `attr:orbit-sensitivity.ios` | Web pointer orbit sensitivity multiplier for <model-viewer> drop-in parity. |
-| `attr:pan-sensitivity.android` | Web pointer pan sensitivity multiplier for <model-viewer> drop-in parity. |
-| `attr:pan-sensitivity.ios` | Web pointer pan sensitivity multiplier for <model-viewer> drop-in parity. |
 | `attr:pathtrace-bounces.android` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
 | `attr:pathtrace-bounces.ios` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
 | `attr:pathtrace-idle-ms.android` | Opt-in Web-only path tracing attribute for three-gpu-pathtracer. |
@@ -124,6 +120,8 @@ None — all tracked features have full cross-platform parity.
 | `method:getDimensions.ios` | Web DOM helper returning model bounding-box dimensions in meters for <model-viewer> parity. |
 | `method:hasBakedShadow.android` | Reports baked shadow meshes for the web contact-shadow pipeline; native renderers draw glTF shadow planes as authored and have no contact shadow to toggle. |
 | `method:hasBakedShadow.ios` | Reports baked shadow meshes for the web contact-shadow pipeline; native renderers draw glTF shadow planes as authored and have no contact shadow to toggle. |
+| `method:interact.android` | Drives synthetic DOM touch PointerEvents and slotted finger overlays; native apps call XROrbitCameraState / OrbitCameraState drag, pinch and pan directly. |
+| `method:interact.ios` | Drives synthetic DOM touch PointerEvents and slotted finger overlays; native apps call XROrbitCameraState / OrbitCameraState drag, pinch and pan directly. |
 | `method:loadScriptFromSrc.android` | Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler. |
 | `method:loadScriptFromSrc.ios` | Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler. |
 | `method:renderPhoto.android` | Web-only offscreen path-traced photo capture helper; native Android captures snapshots via Filament. |
@@ -150,8 +148,12 @@ None — all tracked features have full cross-platform parity.
 | `runtime:cli-flags.ios` | Desktop/headless CLI flags have no mobile counterpart. |
 | `runtime:css-ar-button-display.android` | CSS custom property styling the DOM AR button. |
 | `runtime:css-ar-button-display.ios` | CSS custom property styling the DOM AR button. |
+| `runtime:css-calc-env.android` | CSS math and page-scroll (env(window-scroll-y)) evaluation of DOM attributes; native hosts compute camera values in code. |
+| `runtime:css-calc-env.ios` | CSS math and page-scroll (env(window-scroll-y)) evaluation of DOM attributes; native hosts compute camera values in code. |
 | `runtime:css-interaction-prompt-display.android` | CSS custom property styling the DOM interaction prompt. |
 | `runtime:css-interaction-prompt-display.ios` | CSS custom property styling the DOM interaction prompt. |
+| `runtime:interact-stopped-event.android` | DOM CustomEvent of the web interact() helper. |
+| `runtime:interact-stopped-event.ios` | DOM CustomEvent of the web interact() helper. |
 | `runtime:model-viewer-render-events.android` | DOM CustomEvents and LitElement lifecycle hooks of the web element; native apps observe load and render state through their own delegates. |
 | `runtime:model-viewer-render-events.ios` | DOM CustomEvents and LitElement lifecycle hooks of the web element; native apps observe load and render state through their own delegates. |
 | `runtime:model-viewer-static-config.android` | Configures browser CDN decoder fetches, URL mapping, and adaptive canvas resolution; native gltfio / RealityKit decoders are compiled in. |

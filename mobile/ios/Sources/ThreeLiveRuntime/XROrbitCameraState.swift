@@ -43,13 +43,23 @@ public struct XRCameraOptions: Sendable, Equatable {
   /// `"auto"` / `"relative"` (default distance `1.05 × boundsRadius / sin(fov / 2)`, like
   /// `<model-viewer>`) or `"absolute"` (`3.0m`, also the 100% reference for `%` radii and zoom).
   public var distanceMode: String?
+  /// `orientation` (`"roll pitch yaw"`, radians unless `deg`) and `scale` (`"x y z"`), applied to
+  /// the model like `<model-viewer>` (scale, then a YXZ Euler rotation). `nil` keeps identity.
+  public var orientation: String?
+  public var scale: String?
+  /// `pan-sensitivity` (`nil` keeps the current value, 1) and `disable-pan`.
+  public var panSensitivity: Double?
+  public var disablePan: Bool
+  /// `skybox-height` (`"1.5m"`; `nil` / `0` = no grounded skybox), see `XRGroundedSkybox`.
+  public var skyboxHeight: String?
 
   public init(
     cameraOrbit: String? = nil, cameraTarget: String? = nil, minCameraOrbit: String? = nil,
     maxCameraOrbit: String? = nil, fieldOfView: String? = nil, cameraControls: Bool = true,
     autoRotate: Bool = false, autoRotateDelay: TimeInterval = 3, rotationPerSecond: String? = nil,
     distanceMode: String? = nil, minFieldOfView: String? = nil, maxFieldOfView: String? = nil,
-    zoomSensitivity: Double? = nil
+    zoomSensitivity: Double? = nil, orientation: String? = nil, scale: String? = nil,
+    panSensitivity: Double? = nil, disablePan: Bool = false, skyboxHeight: String? = nil
   ) {
     self.cameraOrbit = cameraOrbit
     self.cameraTarget = cameraTarget
@@ -64,6 +74,11 @@ public struct XRCameraOptions: Sendable, Equatable {
     self.minFieldOfView = minFieldOfView
     self.maxFieldOfView = maxFieldOfView
     self.zoomSensitivity = zoomSensitivity
+    self.orientation = orientation
+    self.scale = scale
+    self.panSensitivity = panSensitivity
+    self.disablePan = disablePan
+    self.skyboxHeight = skyboxHeight
   }
 }
 
@@ -114,6 +129,18 @@ public struct XROrbitCameraState: Sendable {
   /// Model turntable angle (radians) about +Y through the camera target (`camera-target`, else
   /// `boundsCenter`), like `<model-viewer>`.
   public private(set) var turntable: Double = 0
+  /// `orientation` as (roll, pitch, yaw) radians and `scale` per axis.
+  public private(set) var modelOrientation = SIMD3<Double>(0, 0, 0)
+  public private(set) var modelScale = SIMD3<Double>(1, 1, 1)
+  /// `pan-sensitivity` (default 1) and `disable-pan`.
+  public private(set) var panSensitivity: Double = 1
+  public private(set) var disablePan = false
+  /// `skybox-height` in meters (0 = no grounded skybox).
+  public private(set) var skyboxHeight: Double = 0
+  /// Untransformed model bounds from `setBounds`; `boundsCenter` / `boundsRadius` include the
+  /// model transform.
+  private var rawBoundsCenter = SIMD3<Double>(0, 0, 0)
+  private var rawBoundsRadius: Double = 1
 
   private var targetTheta = XROrbitCameraState.defaultTheta
   private var targetPhi = XROrbitCameraState.defaultPhi
@@ -167,6 +194,14 @@ public struct XROrbitCameraState: Sendable {
     autoRotateSpeed = Self.parseRotationPerSecond(o.rotationPerSecond)
     if let f = Self.parseFieldOfView(o.fieldOfView) { requestedFieldOfViewDeg = f }
     if let z = o.zoomSensitivity, z.isFinite, z >= 0 { zoomSensitivity = z }
+    if let p = o.panSensitivity, p.isFinite, p >= 0 { panSensitivity = p }
+    disablePan = o.disablePan
+    skyboxHeight = o.skyboxHeight.flatMap { Self.parseMeters($0.trimmingCharacters(in: .whitespaces)) }
+      .map { max(0, $0) } ?? 0
+    modelOrientation = Self.parseOrientation(o.orientation)
+    modelScale = Self.parseScale(o.scale)
+    // Like `<model-viewer>`, a new transform updates the bounds but does not re-frame.
+    updateTransformedBounds()
     // Limits persist across partial option updates; only set values change them.
     if let v = Self.parseFieldOfView(o.minFieldOfView) { minimumFieldOfViewDeg = min(179, max(1, v)) }
     if let v = Self.parseFieldOfView(o.maxFieldOfView) { maximumFieldOfViewDeg = min(179, max(1, v)) }
@@ -254,8 +289,9 @@ public struct XROrbitCameraState: Sendable {
   public mutating func setBounds(
     center: SIMD3<Double>, radius: Double, idealAspect: Double? = nil
   ) {
-    if center.x.isFinite && center.y.isFinite && center.z.isFinite { boundsCenter = center }
-    boundsRadius = (radius.isFinite && radius > 1e-6) ? radius : 1
+    if center.x.isFinite && center.y.isFinite && center.z.isFinite { rawBoundsCenter = center }
+    rawBoundsRadius = (radius.isFinite && radius > 1e-6) ? radius : 1
+    updateTransformedBounds()
     if let aspect = idealAspect, aspect.isFinite, aspect > 0 {
       self.idealAspect = aspect
     } else {
@@ -391,6 +427,43 @@ public struct XROrbitCameraState: Sendable {
 
   /// Marks an interaction (pauses auto-rotate for its delay).
   public mutating func touch(now: TimeInterval) { lastInteraction = now }
+
+  /// `<model-viewer>` pan (two-finger drag): moves the target by a screen drag of `dx`, `dy`
+  /// points in a view `viewHeight` points tall, clamped to the bounding sphere. No-op with
+  /// `disablePan` or without camera controls.
+  public mutating func pan(dx: Double, dy: Double, viewHeight: Double, now: TimeInterval) {
+    guard interactive, !disablePan, followTarget == nil, dx.isFinite, dy.isFinite else { return }
+    lastInteraction = now
+    let h = (viewHeight.isFinite && viewHeight > 0) ? viewHeight : 150
+    let k = distance * fieldOfViewDeg * 0.018 * panSensitivity / h
+    // `phi` is elevation here; `<model-viewer>` uses the polar angle (π/2 − phi).
+    let cp = sin(phi)
+    let sp = cos(phi)
+    let st = sin(theta)
+    let ct = cos(theta)
+    let delta = SIMD3<Double>(-ct * dx - cp * st * dy, sp * dy, st * dx - cp * ct * dy) * k
+    var v = (customTarget ?? boundsCenter) + delta - boundsCenter
+    let len = simd_length(v)
+    if len > boundsRadius { v *= boundsRadius / len }
+    customTarget = boundsCenter + v
+  }
+
+  /// Column-major `orientation` / `scale` model matrix (scale, then YXZ Euler rotation).
+  public var modelTransformMatrix: simd_float4x4 {
+    Self.modelTransformMatrix(orientation: modelOrientation, scale: modelScale)
+  }
+
+  /// Model root matrix: the turntable applied after `orientation` / `scale`.
+  public var modelRootMatrix: simd_float4x4 { simd_mul(turntableMatrix, modelTransformMatrix) }
+
+  private mutating func updateTransformedBounds() {
+    let m = Self.modelTransformMatrix(orientation: modelOrientation, scale: modelScale)
+    let c = simd_mul(
+      m, SIMD4<Float>(Float(rawBoundsCenter.x), Float(rawBoundsCenter.y), Float(rawBoundsCenter.z), 1))
+    boundsCenter = SIMD3<Double>(Double(c.x), Double(c.y), Double(c.z))
+    let s = max(abs(modelScale.x), abs(modelScale.y), abs(modelScale.z))
+    boundsRadius = max(1e-6, rawBoundsRadius * (s > 0 ? s : 1))
+  }
 
   /// Eases toward the targets (12% per 60 Hz frame) and advances auto-rotate. Returns a change
   /// to report, or `nil`.
@@ -536,17 +609,29 @@ public struct XROrbitCameraState: Sendable {
 
   /// `"30deg"`, `"0.5rad"` or a bare number (degrees); `auto` / invalid → `nil`.
   public static func parseAngleDeg(_ s: String) -> Double? {
-    if s == "auto" { return nil }
-    if s.hasSuffix("rad") {
-      return Double(s.dropLast(3)).flatMap { $0.isFinite ? $0 * 180 / .pi : nil }
+    let t = s.lowercased()
+    if t == "auto" { return nil }
+    if t.hasSuffix("rad") {
+      return Double(t.dropLast(3)).flatMap { $0.isFinite ? $0 * 180 / .pi : nil }
     }
-    let body = s.hasSuffix("deg") ? String(s.dropLast(3)) : s
+    let body = t.hasSuffix("deg") ? String(t.dropLast(3)) : t
     return Double(body).flatMap { $0.isFinite ? $0 : nil }
   }
 
-  /// `"2.5m"` or a bare number.
+  /// `"2.5m"`, `"150cm"`, `"1500mm"` or a bare number.
   public static func parseMeters(_ s: String) -> Double? {
-    Double(s.hasSuffix("m") ? String(s.dropLast()) : s).flatMap { $0.isFinite ? $0 : nil }
+    let t = s.trimmingCharacters(in: .whitespaces).lowercased()
+    let v: Double?
+    if t.hasSuffix("cm") {
+      v = Double(t.dropLast(2)).map { $0 / 100 }
+    } else if t.hasSuffix("mm") {
+      v = Double(t.dropLast(2)).map { $0 / 1000 }
+    } else if t.hasSuffix("m") {
+      v = Double(t.dropLast(1))
+    } else {
+      v = Double(t)
+    }
+    return v.flatMap { $0.isFinite ? $0 : nil }
   }
 
   /// `min/max-camera-orbit` → (θ°, φ°, meters).
@@ -556,7 +641,7 @@ public struct XROrbitCameraState: Sendable {
     return (
       p.count > 0 ? parseAngleDeg(p[0]) : nil,
       p.count > 1 ? parseAngleDeg(p[1]) : nil,
-      p.count > 2 && p[2] != "auto" ? parseMeters(p[2]) : nil
+      p.count > 2 && p[2].lowercased() != "auto" ? parseMeters(p[2]) : nil
     )
   }
 
@@ -568,6 +653,53 @@ public struct XROrbitCameraState: Sendable {
       let z = parseMeters(p[2])
     else { return nil }
     return SIMD3<Double>(x, y, z)
+  }
+
+  /// `orientation` (`"roll pitch yaw"`): radians unless suffixed `deg` (the `<model-viewer>`
+  /// grammar), as (roll, pitch, yaw) radians.
+  public static func parseOrientation(_ s: String?) -> SIMD3<Double> {
+    let p = s.map(split) ?? []
+    func angle(_ i: Int) -> Double {
+      guard i < p.count else { return 0 }
+      let t = p[i].lowercased()
+      let v: Double? =
+        t.hasSuffix("deg")
+        ? Double(t.dropLast(3)).map { $0 * .pi / 180 }
+        : Double(t.hasSuffix("rad") ? String(t.dropLast(3)) : t)
+      return v.flatMap { $0.isFinite ? $0 : nil } ?? 0
+    }
+    return SIMD3<Double>(angle(0), angle(1), angle(2))
+  }
+
+  /// `scale` (`"x y z"`); missing or invalid components are 1.
+  public static func parseScale(_ s: String?) -> SIMD3<Double> {
+    let p = s.map(split) ?? []
+    func f(_ i: Int) -> Double { i < p.count ? (Double(p[i]).flatMap { $0.isFinite ? $0 : nil } ?? 1) : 1 }
+    return SIMD3<Double>(f(0), f(1), f(2))
+  }
+
+  /// Column-major model matrix for `orientation` (roll, pitch, yaw) and `scale`, matching
+  /// three.js `Euler(pitch, yaw, roll, 'YXZ')` applied after the scale.
+  public static func modelTransformMatrix(orientation o: SIMD3<Double>, scale s: SIMD3<Double>)
+    -> simd_float4x4
+  {
+    let a = cos(o.y)
+    let b = sin(o.y)
+    let c = cos(o.z)
+    let d = sin(o.z)
+    let e = cos(o.x)
+    let f = sin(o.x)
+    let ce = c * e
+    let cf = c * f
+    let de = d * e
+    let df = d * f
+    return simd_float4x4(
+      columns: (
+        SIMD4<Float>(Float((ce + df * b) * s.x), Float(a * f * s.x), Float((cf * b - de) * s.x), 0),
+        SIMD4<Float>(Float((de * b - cf) * s.y), Float(a * e * s.y), Float((df + ce * b) * s.y), 0),
+        SIMD4<Float>(Float(a * d * s.z), Float(-b * s.z), Float(a * c * s.z), 0),
+        SIMD4<Float>(0, 0, 0, 1)
+      ))
   }
 
   /// `field-of-view`.
