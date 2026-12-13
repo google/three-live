@@ -51,6 +51,7 @@ import {
   Matrix4 as _T_Matrix4,
   Mesh as _T_Mesh,
   MeshStandardMaterial as _T_MeshStandardMaterial,
+  NeutralToneMapping as _T_NeutralToneMapping,
   NoToneMapping as _T_NoToneMapping,
   Object3D as _T_Object3D,
   OrthographicCamera as _T_OrthographicCamera,
@@ -104,6 +105,7 @@ const THREE = {
   Matrix4: _T_Matrix4,
   Mesh: _T_Mesh,
   MeshStandardMaterial: _T_MeshStandardMaterial,
+  NeutralToneMapping: _T_NeutralToneMapping,
   NoToneMapping: _T_NoToneMapping,
   Object3D: _T_Object3D,
   OrthographicCamera: _T_OrthographicCamera,
@@ -267,14 +269,81 @@ function mapToneMappingToThree(mode: ToneMappingMode): THREE.ToneMapping {
       return THREE.AgXToneMapping;
     case 'neutral':
     default:
-      // NeutralToneMapping landed in Three.js r162; fall back to AgX on r161.
-      const neutralKey = 'NeutralToneMapping';
-      return (
-        ((THREE as Record<string, unknown>)[neutralKey] as
-          | THREE.ToneMapping
-          | undefined) ?? THREE.AgXToneMapping
-      );
+      return THREE.NeutralToneMapping ?? THREE.AgXToneMapping;
   }
+}
+
+function visitMeshWorldVertices(
+  mesh: THREE.Mesh,
+  visitor: (v: THREE.Vector3) => void,
+  v = new THREE.Vector3(),
+): boolean {
+  const pos = mesh.geometry?.getAttribute?.('position');
+  if (!pos || pos.count === 0) return false;
+  const emit = () => {
+    if (Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)) {
+      visitor(v);
+    }
+  };
+  const skinned = Boolean(
+    (mesh as unknown as {isSkinnedMesh?: boolean; skeleton?: unknown})
+      .isSkinnedMesh &&
+      (mesh as unknown as {skeleton?: unknown}).skeleton &&
+      mesh.geometry.getAttribute('skinIndex') &&
+      mesh.geometry.getAttribute('skinWeight'),
+  );
+  const posed =
+    (skinned || Boolean(mesh.morphTargetInfluences?.length)) &&
+    typeof mesh.getVertexPosition === 'function';
+  const readPos = (i: number) => {
+    if (posed) mesh.getVertexPosition(i, v);
+    else v.fromBufferAttribute(pos, i);
+  };
+  const inst = mesh as THREE.InstancedMesh;
+  if (inst.isInstancedMesh) {
+    const count = inst.count ?? 0;
+    if (count <= 0) return true;
+    const im = new THREE.Matrix4();
+    const wm = new THREE.Matrix4();
+    const lb = count * pos.count > 100_000 ? new THREE.Box3() : null;
+    if (lb) {
+      for (let i = 0; i < pos.count; i++) {
+        readPos(i);
+        if (Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z)) {
+          lb.expandByPoint(v);
+        }
+      }
+      if (lb.isEmpty()) return true;
+    }
+    for (let k = 0; k < count; k++) {
+      inst.getMatrixAt(k, im);
+      wm.multiplyMatrices(mesh.matrixWorld, im);
+      if (lb) {
+        for (let c = 0; c < 8; c++) {
+          v.set(
+            c & 1 ? lb.max.x : lb.min.x,
+            c & 2 ? lb.max.y : lb.min.y,
+            c & 4 ? lb.max.z : lb.min.z,
+          ).applyMatrix4(wm);
+          emit();
+        }
+      } else {
+        for (let i = 0; i < pos.count; i++) {
+          readPos(i);
+          v.applyMatrix4(wm);
+          emit();
+        }
+      }
+    }
+    return true;
+  }
+
+  for (let i = 0; i < pos.count; i++) {
+    readPos(i);
+    v.applyMatrix4(mesh.matrixWorld);
+    emit();
+  }
+  return true;
 }
 
 export class ThreeJsView implements WebSceneRenderer {
@@ -376,6 +445,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private pmremGenerator: THREE.PMREMGenerator | null = null;
   private defaultEnvTarget: THREE.WebGLRenderTarget | null = null;
   private customEnvTarget: THREE.WebGLRenderTarget | null = null;
+  private hasCustomEnv = false;
   private customSkyboxTexture: THREE.Texture | null = null;
   private envLoadSeq = 0;
   private skyboxLoadSeq = 0;
@@ -711,7 +781,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const configureRendererState = () => {
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
       this.renderer.toneMapping = mapToneMappingToThree(this.toneMappingMode);
-      this.renderer.toneMappingExposure = this.exposure;
+      this.applyEffectiveExposure();
       this.renderer.shadowMap.enabled =
         this.shadowMapsMode !== 'off' &&
         (this.shadowMapsMode === 'pcf' ||
@@ -1116,6 +1186,8 @@ export class ThreeJsView implements WebSceneRenderer {
             return false;
           };
           let meshIdx = 0;
+          let anyBoundsIgnored = false;
+          const scratchVert = new THREE.Vector3();
 
           root.traverse((obj) => {
             if ((obj as THREE.Mesh).isMesh) {
@@ -1188,9 +1260,24 @@ export class ThreeJsView implements WebSceneRenderer {
                 ],
                 _lastTransform: new Float32Array(transform),
               });
-              allBox.expandByObject(m);
-              if (!isBoundsIgnored(m)) {
-                box.expandByObject(m);
+              const ignoredForBounds = isBoundsIgnored(m);
+              if (ignoredForBounds) anyBoundsIgnored = true;
+              if (
+                !visitMeshWorldVertices(
+                  m,
+                  (v) => {
+                    allBox.expandByPoint(v);
+                    if (!ignoredForBounds) {
+                      box.expandByPoint(v);
+                    }
+                  },
+                  scratchVert,
+                )
+              ) {
+                allBox.expandByObject(m);
+                if (!ignoredForBounds) {
+                  box.expandByObject(m);
+                }
               }
               meshIdx++;
             }
@@ -1198,12 +1285,58 @@ export class ThreeJsView implements WebSceneRenderer {
           this.buildMeshBVHs();
           this.invalidateShadowMap();
 
-          const effectiveBox = !box.isEmpty() ? box : allBox;
+          const useFilteredBounds = !box.isEmpty();
+          const effectiveBox = useFilteredBounds ? box : allBox;
+          const computeTightSphereRadius = (
+            center: THREE.Vector3,
+            onlyUnignored: boolean,
+            fallbackBox: THREE.Box3,
+          ): number => {
+            let maxDistSq = 0;
+            let visitedAny = false;
+            const fbBox = new THREE.Box3();
+            for (const m of this.meshObjects) {
+              if (onlyUnignored && isBoundsIgnored(m)) continue;
+              if (
+                visitMeshWorldVertices(
+                  m,
+                  (v) => {
+                    visitedAny = true;
+                    const dSq = center.distanceToSquared(v);
+                    if (dSq > maxDistSq) maxDistSq = dSq;
+                  },
+                  scratchVert,
+                )
+              ) {
+                continue;
+              }
+              fbBox.setFromObject(m);
+              if (!fbBox.isEmpty()) {
+                visitedAny = true;
+                for (let c = 0; c < 8; c++) {
+                  scratchVert.set(
+                    c & 1 ? fbBox.max.x : fbBox.min.x,
+                    c & 2 ? fbBox.max.y : fbBox.min.y,
+                    c & 4 ? fbBox.max.z : fbBox.min.z,
+                  );
+                  const dSq = center.distanceToSquared(scratchVert);
+                  if (dSq > maxDistSq) maxDistSq = dSq;
+                }
+              }
+            }
+            if (visitedAny) {
+              return Math.max(Math.sqrt(maxDistSq), 0.001);
+            }
+            const fallbackSphere = fallbackBox.getBoundingSphere(new THREE.Sphere());
+            return Math.max(fallbackSphere.radius, 0.001);
+          };
+
           if (!allBox.isEmpty()) {
-            const allSphere = allBox.getBoundingSphere(new THREE.Sphere());
+            const allCenter = new THREE.Vector3();
+            allBox.getCenter(allCenter);
             this.renderSphere = {
-              center: [allSphere.center.x, allSphere.center.y, allSphere.center.z],
-              radius: Math.max(allSphere.radius, 0.001),
+              center: [allCenter.x, allCenter.y, allCenter.z],
+              radius: computeTightSphereRadius(allCenter, false, allBox),
             };
           } else {
             this.renderSphere = null;
@@ -1211,13 +1344,15 @@ export class ThreeJsView implements WebSceneRenderer {
           if (!effectiveBox.isEmpty()) {
             const center = new THREE.Vector3();
             effectiveBox.getCenter(center);
-            const sphere = new THREE.Sphere();
-            effectiveBox.getBoundingSphere(sphere);
+            const reuseRenderRadius =
+              this.renderSphere !== null && (!anyBoundsIgnored || !useFilteredBounds);
             this.bounds = {
               min: [effectiveBox.min.x, effectiveBox.min.y, effectiveBox.min.z],
               max: [effectiveBox.max.x, effectiveBox.max.y, effectiveBox.max.z],
               center: [center.x, center.y, center.z],
-              radius: Math.max(sphere.radius, 0.001),
+              radius: reuseRenderRadius
+                ? this.renderSphere!.radius
+                : computeTightSphereRadius(center, useFilteredBounds, effectiveBox),
             };
           } else {
             this.bounds = {
@@ -2362,7 +2497,7 @@ export class ThreeJsView implements WebSceneRenderer {
       if (!this.adaptiveExposure.settled) {
         const res = this.adaptiveExposure.step(dt);
         this.exposure = res.exposure;
-        this.renderer.toneMappingExposure = res.exposure;
+        this.applyEffectiveExposure();
       }
     }
   }
@@ -3005,7 +3140,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     const halfFovRad = ((this.fovDeg || DEFAULT_FOV_DEG) * Math.PI) / 360;
     const sinHalfFov = Math.max(0.1, Math.sin(halfFovRad));
-    return (this.bounds.radius * 0.9) / sinHalfFov;
+    return this.bounds.radius / sinHalfFov;
   }
 
   public computeFitDistance(
@@ -4240,10 +4375,24 @@ export class ThreeJsView implements WebSceneRenderer {
 
   // ---- Appearance & Lighting ----
 
+  private applyEffectiveExposure(): void {
+    // Match <model-viewer> v4 COMMERCE_EXPOSURE (1.3×) when Khronos PBR Neutral
+    // tone mapping is paired with the default studio environment (disabled under
+    // custom HDR/skybox, procedural daylight, or adaptive eye-adaptation).
+    const compensate =
+      this.toneMappingMode === 'neutral' &&
+      !this.hasCustomEnv &&
+      !this.skyboxTexture &&
+      this.timeOfDay === null &&
+      !this.adaptiveExposure.enabled;
+    this.renderer.toneMappingExposure =
+      this.exposure * (compensate ? 1.3 : 1.0);
+  }
+
   public setExposure(exposure: number | 'auto'): void {
     this.adaptiveExposure.setMode(parseExposureValue(exposure, 1.0));
     this.exposure = this.adaptiveExposure.currentExposure;
-    this.renderer.toneMappingExposure = this.exposure;
+    this.applyEffectiveExposure();
     this.requestRender();
   }
 
@@ -4426,6 +4575,7 @@ export class ThreeJsView implements WebSceneRenderer {
   public setToneMapping(mode: ToneMappingMode | string): void {
     this.toneMappingMode = normalizeToneMapping(mode);
     this.renderer.toneMapping = mapToneMappingToThree(this.toneMappingMode);
+    this.applyEffectiveExposure();
     this.requestRender();
   }
 
@@ -4436,6 +4586,7 @@ export class ThreeJsView implements WebSceneRenderer {
   public setTimeOfDay(value: string | number | null): void {
     this.timeOfDay = parseTimeOfDay(value);
     this.applyDaylight();
+    this.applyEffectiveExposure();
     this.requestRender();
   }
 
@@ -5234,6 +5385,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (!src) {
       this.customEnvTarget?.dispose();
       this.customEnvTarget = null;
+      this.hasCustomEnv = false;
       this.scene.environment =
         this.timeOfDay !== null && this.daylightEnvTarget
           ? this.daylightEnvTarget.texture
@@ -5244,6 +5396,7 @@ export class ThreeJsView implements WebSceneRenderer {
       } else if (!this.daylightEnvTarget) {
         this.scheduleDaylightPmremBake();
       }
+      this.applyEffectiveExposure();
       this.render();
       return;
     }
@@ -5253,6 +5406,7 @@ export class ThreeJsView implements WebSceneRenderer {
       return;
     }
     this.customEnvTarget?.dispose();
+    this.hasCustomEnv = true;
     if (this.pmremGenerator) {
       this.customEnvTarget = this.pmremGenerator.fromEquirectangular(tex);
       tex.dispose();
@@ -5265,6 +5419,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.timeOfDay === null) {
       this.scene.environmentIntensity = 1;
     }
+    this.applyEffectiveExposure();
     this.render();
   }
 
@@ -5290,6 +5445,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.scene.background =
         this.timeOfDay !== null ? this.daylightBgColor : null;
       this.skyboxTexture = null;
+      this.applyEffectiveExposure();
       this.render();
       return;
     }
@@ -5319,6 +5475,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     this.scene.background = tex;
     this.skyboxTexture = tex;
+    this.applyEffectiveExposure();
     this.render();
   }
 

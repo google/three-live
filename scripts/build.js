@@ -1607,7 +1607,7 @@ function reportSizes() {
   console.log('Asset                                      Raw Size     Gzip Size     Budget');
   console.log('------------------------------------------------------------------------------');
   const files = [
-    {name: 'three-live-viewer.min.js', budgetKb: '238'},
+    {name: 'three-live-viewer.min.js', budgetKb: '239'},
     {name: 'three-live-webgpu.min.js', budgetKb: '340'},
     {name: 'three-live.min.js', budgetKb: '324'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},

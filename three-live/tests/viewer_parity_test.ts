@@ -561,7 +561,7 @@ async function run(): Promise<void> {
       view.jumpCameraToGoal();
       const pctOrbit = view.getCameraOrbit();
       const expectedAutoDist =
-        (view.bounds.radius * 0.9) / Math.sin((30 * Math.PI) / 360);
+        view.bounds.radius / Math.sin((30 * Math.PI) / 360);
       assert(
         Math.abs(pctOrbit.radius - expectedAutoDist * 1.05) < 1e-3,
         'percentage camera-orbit radius (105%) scales FOV-aware auto-frame distance instead of meters',
@@ -622,6 +622,110 @@ async function run(): Promise<void> {
         ThreeLiveElement.dracoDecoderPath = prevDraco;
       }
       assert(dracoParsed, 'parseGLB permits KHR_draco_mesh_compression when dracoDecoderPath is configured');
+    }
+
+    // 11. NeutralToneMapping + COMMERCE_EXPOSURE (1.3x) + pose-accurate morph-target bounds
+    {
+      const THREE = await import('three');
+      const view = new ThreeJsView(makeMockHost('fidelity'), makeMockCanvas(), {
+        autoStart: false,
+      });
+      const fakeRenderer = (view as any).renderer;
+      assert(
+        fakeRenderer.toneMapping === THREE.NeutralToneMapping,
+        `ThreeJsView defaults to NeutralToneMapping (${THREE.NeutralToneMapping}), got ${fakeRenderer.toneMapping}`,
+      );
+      assert(
+        view.getExposure() === 1 &&
+          Math.abs(fakeRenderer.toneMappingExposure - 1.3) < 1e-6,
+        `NeutralToneMapping with default studio env applies 1.3x COMMERCE_EXPOSURE (got ${fakeRenderer.toneMappingExposure})`,
+      );
+      view.setToneMapping('aces');
+      assert(
+        fakeRenderer.toneMapping === THREE.ACESFilmicToneMapping &&
+          Math.abs(fakeRenderer.toneMappingExposure - 1.0) < 1e-6,
+        'switching toneMapping to aces disables COMMERCE_EXPOSURE compensation',
+      );
+      view.setToneMapping('neutral');
+      assert(
+        fakeRenderer.toneMapping === THREE.NeutralToneMapping &&
+          Math.abs(fakeRenderer.toneMappingExposure - 1.3) < 1e-6,
+        'switching back to neutral restores 1.3x COMMERCE_EXPOSURE compensation',
+      );
+      view.setTimeOfDay('noon');
+      assert(
+        Math.abs(fakeRenderer.toneMappingExposure - 1.0) < 1e-6,
+        'daylight timeOfDay disables studio COMMERCE_EXPOSURE compensation',
+      );
+      view.setTimeOfDay(null);
+      assert(
+        Math.abs(fakeRenderer.toneMappingExposure - 1.3) < 1e-6,
+        'clearing timeOfDay restores studio COMMERCE_EXPOSURE compensation',
+      );
+      view.setExposure('auto');
+      assert(
+        Math.abs(fakeRenderer.toneMappingExposure - view.getExposure()) < 1e-6,
+        'adaptive exposure ("auto") disables studio COMMERCE_EXPOSURE multiplier',
+      );
+      view.setExposure(1.0);
+      assert(
+        Math.abs(fakeRenderer.toneMappingExposure - 1.3) < 1e-6,
+        'returning from auto to fixed exposure restores studio COMMERCE_EXPOSURE compensation',
+      );
+
+      // Pose-accurate morph-target bounds + tight vertex bounding sphere:
+      // Octahedron of radius 1 (vertices at +/-1 on each axis, so tight vertex sphere
+      // radius is 1.0, whereas AABB circumscribed sphere would be sqrt(3) ≈ 1.732),
+      // with an unused morph target (+50 delta) that inflates GLTFLoader geometry.boundingBox.
+      const octPositions = new Float32Array([
+        1, 0, 0,  -1, 0, 0,  0, 1, 0,
+        0, -1, 0,  0, 0, 1,  0, 0, -1,
+      ]);
+      const morphDeltas = new Float32Array([
+        50, 0, 0,  -50, 0, 0,  0, 50, 0,
+        0, -50, 0,  0, 0, 50,  0, 0, -50,
+      ]);
+      const {packGLBDataToArrayBuffer} = await import('../src/glb-utils');
+      const binBuf = new ArrayBuffer(octPositions.byteLength + morphDeltas.byteLength);
+      new Float32Array(binBuf, 0, octPositions.length).set(octPositions);
+      new Float32Array(binBuf, octPositions.byteLength, morphDeltas.length).set(morphDeltas);
+      const morphGlbTri = packGLBDataToArrayBuffer({
+        gltf: {
+          asset: {version: '2.0'},
+          scene: 0,
+          scenes: [{nodes: [0]}],
+          nodes: [{mesh: 0}],
+          meshes: [{
+            weights: [0],
+            primitives: [{
+              mode: 4,
+              attributes: {POSITION: 0},
+              targets: [{POSITION: 1}],
+            }],
+          }],
+          buffers: [{byteLength: binBuf.byteLength}],
+          bufferViews: [
+            {buffer: 0, byteOffset: 0, byteLength: octPositions.byteLength},
+            {buffer: 0, byteOffset: octPositions.byteLength, byteLength: morphDeltas.byteLength},
+          ],
+          accessors: [
+            {bufferView: 0, componentType: 5126, count: 6, type: 'VEC3', min: [-1, -1, -1], max: [1, 1, 1]},
+            {bufferView: 1, componentType: 5126, count: 6, type: 'VEC3', min: [-50, -50, -50], max: [50, 50, 50]},
+          ],
+        },
+        bin: binBuf,
+      });
+      await view.loadGLB(morphGlbTri);
+      assert(
+        Math.abs(view.bounds.max[0] - 1) < 1e-4 &&
+          Math.abs(view.bounds.min[0] + 1) < 1e-4,
+        `morph-target bounds ignore unused +50 morph deltas (got min=${view.bounds.min[0]}, max=${view.bounds.max[0]})`,
+      );
+      assert(
+        Math.abs(view.bounds.radius - 1.0) < 1e-4,
+        `tight vertex bounding sphere radius is 1.0 instead of AABB corner sqrt(3) (got ${view.bounds.radius.toFixed(4)})`,
+      );
+      view.dispose();
     }
   }
 

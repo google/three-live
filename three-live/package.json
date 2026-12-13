@@ -254,7 +254,7 @@
     }
   },
   "peerDependencies": {
-    "three": ">=0.160.0"
+    "three": ">=0.162.0"
   },
   "peerDependenciesMeta": {
     "three": {
