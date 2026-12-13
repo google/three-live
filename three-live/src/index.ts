@@ -18,6 +18,7 @@
  * and custom element (ThreeLiveElement) without three-author.
  */
 
+import {installWebGLScreenSpaceAO} from './gtao';
 import {getSharedRegistry} from './plugin';
 import {authorScriptRunner, THREE} from './three-author';
 import {sceneToGLB} from './three-convert';
@@ -33,6 +34,9 @@ import {
   isWebXRSupported,
   type ARCapabilities,
 } from './three-xr';
+
+// Real-time GTAO for `ambient-occlusion="gtao" | "auto"` (WebGL GTAOPass).
+installWebGLScreenSpaceAO();
 
 // Register upstream Three.js renderer (WebGPURenderer with auto WebGL2 fallback on r171+)
 const createThreeJsRenderer = (

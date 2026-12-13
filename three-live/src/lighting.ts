@@ -7,9 +7,11 @@
 /**
  * @fileoverview Cross-platform baked AO lighting add-on (`three-live/lighting`).
  *
- * Real-time web GTAO is now provided upstream by Three.js (`GTAOPass` /
- * `three/tsl` `ao()`). This entry point retains `AOBaker` for cross-platform
- * adaptive-subdivision baked vertex AO (USDZ / mobile).
+ * Real-time web GTAO (`ambient-occlusion="gtao"`) ships in `three-live` /
+ * `three-live-full` (Three.js `GTAOPass`, see `gtao.ts`) and
+ * `three-live-webgpu` (`three/tsl` `ao()`, see `webgpu-gtao.ts`). This entry
+ * point provides `AOBaker` for cross-platform adaptive-subdivision baked
+ * vertex AO (USDZ / mobile).
  */
 
 import {

@@ -170,6 +170,7 @@ import {
 } from './math';
 import {
   checkPluginCapability,
+  getSharedRegistry,
   getRegisteredPlugins,
   registerPlugin,
   type ThreeLivePlugin,
@@ -537,6 +538,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private readonly compressionLoaders = new CompressionLoaderManager();
   private readonly contactShadow = new StudioContactShadow();
   private readonly postProcessing = new ThreePostProcessingController();
+  /** Whether screen-space AO was applied in the most recent mono frame. */
+  private lastAOApplied = false;
   private overrideSectionPlane: {
     normal: readonly [number, number, number];
     constant: number;
@@ -2185,6 +2188,31 @@ export class ThreeJsView implements WebSceneRenderer {
           this.projMatrix.set(renderCam.projectionMatrix.elements);
           mat4Multiply(vp, this.projMatrix, activeView);
         }
+        // Screen-space AO (`ambient-occlusion`): multiplied into the scene
+        // pass before contact shadows / outlines / bloom. Mono only.
+        if (!xrOverride && !this.stereoSBS && !this.xrSessionActive) {
+          const ssao = getSharedRegistry().screenSpaceAO;
+          if (ssao) {
+            const dbW =
+              (this.gl as WebGL2RenderingContext | null)?.drawingBufferWidth ||
+              this.canvas?.width ||
+              vpW;
+            const dbH =
+              (this.gl as WebGL2RenderingContext | null)?.drawingBufferHeight ||
+              this.canvas?.height ||
+              vpH;
+            this.lastAOApplied = ssao.render({
+              viewer: this,
+              renderer: this.renderer,
+              scene: this.scene,
+              camera: renderCam,
+              width: dbW,
+              height: dbH,
+            });
+          } else {
+            this.lastAOApplied = false;
+          }
+        }
         this.contactShadow.render(
           this.renderer,
           renderCam,
@@ -2593,6 +2621,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.compressionLoaders.dispose();
     this.contactShadow.dispose();
     this.postProcessing.dispose();
+    getSharedRegistry().screenSpaceAO?.dispose?.(this);
     this.pmremGenerator?.dispose();
     for (const plugin of getRegisteredPlugins()) {
       // tslint:disable-next-line:no-any
@@ -3785,6 +3814,11 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public getActiveOutlineCount(): number {
     return this.postProcessing.activeOutlineCount;
+  }
+
+  /** Whether screen-space AO (`ambient-occlusion`) ran in the last mono frame. */
+  public isAmbientOcclusionActive(): boolean {
+    return this.lastAOApplied;
   }
 
   public getActiveBloom(): BloomTraitOptions | null {

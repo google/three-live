@@ -552,7 +552,7 @@ export * from './three-live/src/webgpu';
 export * from './three-live/src/tsl';
 /** Optional targeted glTF sub-node scene editing & constraint add-on (`three-live/edits`, `three-live-edits.min.js`). */
 export * from './three-live/src/edits';
-/** Optional studio lighting add-on (`three-live/lighting`, `three-live-lighting.min.js`): WebGL2/WebGPU GTAO & cross-platform BVH vertex AO baker. */
+/** Optional studio lighting add-on (`three-live/lighting`, `three-live-lighting.min.js`): cross-platform BVH vertex AO baker (real-time GTAO is built into `three-live`, `three-live-full`, and `three-live-webgpu`). */
 export * from './three-live/src/lighting';
 export {
   buildFlatBVH,
@@ -701,7 +701,7 @@ export interface ThreeLiveAttributes {
   'shadow-maps'?: ShadowMapsMode | string;
   /** Directional shadow-map resolution (`512`–`4096`, or `'auto'`: 1024, or 2048 for scenes larger than 8 m radius). */
   'shadow-map-size'?: number | 'auto' | string;
-  /** `three-live-lighting` / `lightingPlugin`: ambient occlusion mode (`'off'`, `'gtao'`, `'bake'`, or `'auto'`). */
+  /** Real-time screen-space AO (`three-live`, `three-live-full`, `three-live-webgpu`): `'gtao'`, `'auto'` (desktop only), `'bake'` (baked vertex AO for export), or `'off'` (default). */
   'ambient-occlusion'?: AmbientOcclusionMode | string;
   /** `three-live-pathtracer`: progressive path tracing mode (`'off' | 'idle' | 'always'`, default `'off'`). */
   'pathtrace'?: 'off' | 'idle' | 'always';
@@ -713,11 +713,11 @@ export interface ThreeLiveAttributes {
   'pathtrace-idle-ms'?: number | string;
   /** `three-live-pathtracer`: internal resolution multiplier (`0.25..2.0`, default `1.0`). */
   'pathtrace-scale'?: number | string;
-  /** `three-live-lighting`: ambient occlusion strength (`0.0` to `2.0`, default `1.0`). */
+  /** Screen-space AO strength (`0.0` to `2.0`, default `1.0`). */
   'ambient-occlusion-intensity'?: number | string;
-  /** `three-live-lighting`: world-space AO sampling radius in meters or `'auto'` (default `'auto'`). */
+  /** World-space AO sampling radius in meters or `'auto'` (default: `clamp(0.08 * sceneRadius, 0.05, 1.5)`). */
   'ambient-occlusion-radius'?: number | 'auto' | string;
-  /** `three-live-lighting`: GTAO quality preset (`'low'`, `'medium'`, or `'high'`, default `'medium'`). */
+  /** GTAO quality: `'low'` (half-res, 8 samples), `'medium'` (default, full-res, 12), `'high'` (full-res, 16). */
   'ambient-occlusion-quality'?: AmbientOcclusionQuality | string;
   /** `three-live-walkthrough`: triangle count threshold above which untagged meshes auto-degrade to OBB collision (`10000` default; `0` disables). */
   'collision-max-mesh-tris'?: number | string;

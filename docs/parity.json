@@ -1119,7 +1119,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/web_renderer_conformance_test.ts"
+          "test": "three-live/tests/screen_space_ao_test.ts"
         },
         "ios": {
           "status": "supported",
@@ -1138,7 +1138,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/web_renderer_conformance_test.ts"
+          "test": "three-live/tests/screen_space_ao_test.ts"
         },
         "ios": {
           "status": "supported",
@@ -1157,7 +1157,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/web_renderer_conformance_test.ts"
+          "test": "three-live/tests/screen_space_ao_test.ts"
         },
         "ios": {
           "status": "supported",
@@ -1176,7 +1176,7 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/web_renderer_conformance_test.ts"
+          "test": "three-live/tests/screen_space_ao_test.ts"
         },
         "ios": {
           "status": "supported",
@@ -4285,11 +4285,11 @@
     },
     "attr:section-cap-color.ios": {
       "kind": "permanent",
-      "reason": "Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poch\u00e9 cap coloring (recorded in docs/xr-spatial-parity.md)."
+      "reason": "Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md)."
     },
     "attr:section-cap-color.android": {
       "kind": "permanent",
-      "reason": "Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poch\u00e9 cap coloring (recorded in docs/xr-spatial-parity.md)."
+      "reason": "Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md)."
     },
     "bundle:three-live-webgpu.min.js.ios": {
       "kind": "permanent",
