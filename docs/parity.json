@@ -392,7 +392,7 @@
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift"
         },
         "android": {
           "status": "supported",
@@ -430,7 +430,7 @@
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift"
         },
         "android": {
           "status": "supported",
@@ -449,7 +449,7 @@
         },
         "ios": {
           "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift"
         },
         "android": {
           "status": "supported",

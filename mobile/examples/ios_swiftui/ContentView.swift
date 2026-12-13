@@ -83,7 +83,7 @@
 
     private var currentCameraOptions: XRCameraOptions {
       let autoRot = isArPreviewMode ? arAutoRotate : (renderedMode == .threeLive)
-      let initialOrbit = renderedMode == .threeLive ? "23deg 20deg" : "34deg 20deg"
+      let initialOrbit = renderedMode == .threeLive ? "23deg 70deg" : "34deg 70deg"
       return XRCameraOptions(
         cameraOrbit: initialOrbit,
         fieldOfView: "45deg",

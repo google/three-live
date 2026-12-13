@@ -181,7 +181,7 @@
         _ = entity.playAnimation(animation.repeat())
       }
       cameraOptions = XRCameraOptions(
-        cameraOrbit: mode == .threeLive ? "23deg 20deg" : "34deg 20deg",
+        cameraOrbit: mode == .threeLive ? "23deg 70deg" : "34deg 70deg",
         fieldOfView: "45deg",
         autoRotate: mode == .threeLive,
         autoRotateDelay: 1.5

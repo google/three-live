@@ -55,7 +55,7 @@ ThreeLiveFilament.install()
 // In a screen:
 val renderer = ThreeLiveRenderers.current()!!.create(context)
 setContentView(renderer.createView(context))
-renderer.setCameraOptions(ThreeLiveCameraOptions(cameraOrbit = "30deg 15deg 3m", autoRotate = true))
+renderer.setCameraOptions(ThreeLiveCameraOptions(cameraOrbit = "30deg 75deg 3m", autoRotate = true))
 
 ThreeCompiler.compile(script).use { glb ->
     renderer.load(glb.byteBuffer)

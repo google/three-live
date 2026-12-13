@@ -61,21 +61,28 @@ class ThreeLiveRendererTest {
   }
 
   @Test
-  fun cameraOrbitFramesSceneAndEyeUsesElevation() {
+  fun cameraOrbitUsesPolarPhiLikeModelViewer() {
     val cam = OrbitCameraState()
-    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "90deg 0deg 4m"))
+    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "90deg 90deg 4m"))
     cam.setBounds(doubleArrayOf(0.0, 1.0, 0.0), 1.0)
     val eye = cam.eye()
-    // θ = 90° puts the eye on +X at elevation 0, 4 m from the bounds center.
+    // θ = 90°, φ = 90° (polar, level) puts the eye on +X, 4 m from the bounds center.
     assertEquals(4.0, eye[0], 1e-9)
     assertEquals(1.0, eye[1], 1e-9)
     assertEquals(0.0, eye[2], 1e-9)
     val change = cam.pollChange()!!
     assertEquals(90, change.theta)
-    assertEquals(0, change.phi)
+    assertEquals(90, change.phi)
     assertEquals(4.0, change.distance, 1e-9)
     assertEquals(0.63, change.zoom, 1e-9)
-    assertEquals("90deg 0deg 4.0m", change.orbit)
+    assertEquals("90deg 90deg 4.0m", change.orbit)
+
+    // φ = 0 (polar) looks straight down: clamped to the 0.48π elevation cap.
+    val top = OrbitCameraState()
+    top.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 0deg 4m"))
+    top.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
+    assertEquals(Math.PI * 0.48, top.phi, 1e-6)
+    assertEquals(4, top.pollChange()!!.phi) // 90° − 86.4°
   }
 
   @Test
@@ -91,7 +98,7 @@ class ThreeLiveRendererTest {
     assertEquals(1.0, cam.distance, 1e-6)
 
     cam.applyOptions(
-      ThreeLiveCameraOptions(minCameraOrbit = "-10deg -5deg 3m", maxCameraOrbit = "10deg 5deg 4m")
+      ThreeLiveCameraOptions(minCameraOrbit = "-10deg 85deg 3m", maxCameraOrbit = "10deg 95deg 4m")
     )
     cam.drag(-1e6, -1e6, 0)
     repeat(600) { cam.step(1.0 / 60, 0) }
@@ -177,7 +184,7 @@ class ThreeLiveRendererTest {
   @Test
   fun viewportRayCenterHitsTargetAndCornersSpreadByFov() {
     val cam = OrbitCameraState()
-    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 0deg 5m", fieldOfView = "90deg"))
+    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 5m", fieldOfView = "90deg"))
     cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
     val o = DoubleArray(3)
     val d = DoubleArray(3)
