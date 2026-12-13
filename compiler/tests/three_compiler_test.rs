@@ -8492,13 +8492,7 @@ fn test_g5_motion_helpers_and_breadboard_primitives() {
         "G5 GLB must bake composed Mechanical.motion animation"
     );
     let nodes = gltf["nodes"].as_array().expect("nodes array");
-    for expected in [
-        "G5_Gear1",
-        "G5_Gear2",
-        "G5_Crank",
-        "G5_Rod",
-        "G5_Slider",
-    ] {
+    for expected in ["G5_Gear1", "G5_Gear2", "G5_Crank", "G5_Rod", "G5_Slider"] {
         assert!(
             nodes.iter().any(|n| n["name"].as_str() == Some(expected)),
             "G5 GLB missing expected node {}",
