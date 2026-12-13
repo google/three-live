@@ -976,6 +976,16 @@ public final class XRLiveRuntimeSession {
     if let firstDur = animationClipDurations.first, firstDur > 0 {
       animationDuration = firstDur
     }
+    let blendClips = animationNames.enumerated().map { idx, rawName in
+      XRAnimationBlendController.ClipDescriptor(
+        name: rawName ?? "animation_\(idx)",
+        duration: idx < animationClipDurations.count ? animationClipDurations[idx] : 0.0
+      )
+    }
+    animationBlend.setAvailableClips(blendClips)
+    if let firstName = blendClips.first?.name {
+      animationBlend.setPrimaryAnimation(firstName)
+    }
   }
 
   private func loadGraph(_ root: [String: Any]) {
@@ -1136,6 +1146,35 @@ public final class XRLiveRuntimeSession {
   public private(set) var animationCurrentTime: Double = 0.0
   public private(set) var animationDuration: Double = 0.0
   public private(set) var animationTimeScale: Double = 1.0
+  /// Cross-platform animation blending controller (`<model-viewer>` `appendAnimation`/`detachAnimation`).
+  public var animationBlend = XRAnimationBlendController()
+  /// Cross-platform hotspot registry (`<model-viewer>` `queryHotspot`/`updateHotspot`/`data-surface`).
+  public var hotspots = XRHotspotRegistry()
+  /// Names of currently appended (blended) animation clips.
+  public var appendedAnimations: [String] { animationBlend.appendedAnimations }
+
+  /// Blends an additional animation clip on top of the primary animation.
+  @discardableResult
+  public func appendAnimation(
+    _ name: String,
+    options: XRAppendAnimationOptions = XRAppendAnimationOptions()
+  ) -> Bool {
+    animationBlend.appendAnimation(name, options: options)
+  }
+
+  /// Detaches a previously appended animation clip.
+  @discardableResult
+  public func detachAnimation(
+    _ name: String,
+    options: XRDetachAnimationOptions = XRDetachAnimationOptions()
+  ) -> Bool {
+    animationBlend.detachAnimation(name, options: options)
+  }
+
+  /// Resolves the active glTF material for a raycast-picked node (`materialFromPoint` parity).
+  public func material(forNode nodeIndex: Int, primitiveIndex: Int = 0) -> XRMaterialPickResult? {
+    XRMaterialPicker.materialFromHit(nodeIndex: nodeIndex, primitiveIndex: primitiveIndex, in: self)
+  }
   /// Number of glTF animation clips declared in `animations[]`.
   public var animationCount: Int { animationNames.count }
   /// Duration in seconds of glTF animation clip `index` (from sampler input accessor `max[0]`).
@@ -1868,6 +1907,9 @@ public final class XRLiveRuntimeSession {
       let next = animationCurrentTime + min(dt, 0.25) * animationTimeScale
       let wrapped = next.truncatingRemainder(dividingBy: animationDuration)
       animationCurrentTime = wrapped < 0 ? wrapped + animationDuration : wrapped
+    }
+    if dt.isFinite && dt > 0 && !animationBlend.layers.isEmpty {
+      _ = animationBlend.step(dt: min(dt, 0.25))
     }
     startIfNeeded()
     evalCount = 0

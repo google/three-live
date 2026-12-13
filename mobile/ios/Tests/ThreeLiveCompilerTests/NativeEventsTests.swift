@@ -810,4 +810,160 @@ final class NativeEventsTests: XCTestCase {
         transcript: String(repeating: "y", count: 5000)
       ).count, 4000)
   }
+
+  // MARK: PR 3 — Annotations, surface pinning, material picking & animation blending
+
+  func testAnimationBlendAppendDetachFadeAndModelReset() {
+    var blend = XRAnimationBlendController()
+    blend.setAvailableClips([
+      .init(name: "Idle", duration: 2.0),
+      .init(name: "Punch", duration: 1.0),
+      .init(name: "Wave", duration: 1.5),
+    ])
+    blend.setPrimaryAnimation("Idle")
+    XCTAssertTrue(blend.isPaused)
+    XCTAssertTrue(blend.appendedAnimations.isEmpty)
+
+    // Unknown or primary clip cannot be appended.
+    XCTAssertFalse(blend.appendAnimation("DoesNotExist"))
+    XCTAssertFalse(blend.appendAnimation("Idle"))
+
+    // Appending unpauses and registers once (no duplicate entries).
+    XCTAssertTrue(
+      blend.appendAnimation(
+        "Punch",
+        options: XRAppendAnimationOptions(repetitions: 1, weight: 0.75, fadeDuration: 0.5)
+      ))
+    XCTAssertFalse(blend.isPaused)
+    XCTAssertEqual(blend.appendedAnimations, ["Punch"])
+    XCTAssertTrue(blend.appendAnimation("Wave", options: XRAppendAnimationOptions(pingpong: true)))
+    XCTAssertEqual(blend.appendedAnimations, ["Punch", "Wave"])
+
+    // Fade-in progresses over fadeDuration.
+    _ = blend.step(dt: 0.25)
+    let punchLayer = blend.layers.first { $0.name == "Punch" }!
+    XCTAssertEqual(punchLayer.effectiveWeight, 0.375, accuracy: 1e-6)
+
+    // Finite repetition completes, drops out of appendedAnimations, and stays clamped at final frame.
+    let finished = blend.step(dt: 0.8)
+    XCTAssertEqual(finished, ["Punch"])
+    XCTAssertEqual(blend.appendedAnimations, ["Wave"])
+    let clampedPunch = blend.layers.first { $0.name == "Punch" }!
+    XCTAssertTrue(clampedPunch.clamped)
+    XCTAssertEqual(XRAnimationBlendController.sampleTime(for: clampedPunch), 1.0, accuracy: 1e-6)
+    XCTAssertTrue(blend.detachAnimation("Punch", options: XRDetachAnimationOptions(fadeDuration: 0)))
+
+    // Unclamped finite repetition removes itself from layers upon finishing.
+    XCTAssertTrue(
+      blend.appendAnimation(
+        "Punch",
+        options: XRAppendAnimationOptions(repetitions: 1, clampWhenFinished: false)
+      ))
+    XCTAssertEqual(blend.step(dt: 1.1), ["Punch"])
+    XCTAssertNil(blend.layers.first { $0.name == "Punch" })
+
+    // Re-appending a running layer with finite repetitions plays from current completedLoops.
+    let waveBefore = blend.layers.first { $0.name == "Wave" }!
+    XCTAssertEqual(waveBefore.completedLoops, 1)
+    XCTAssertTrue(
+      blend.appendAnimation(
+        "Wave",
+        options: XRAppendAnimationOptions(repetitions: 1, pingpong: true, timeScale: 2.0, warpDuration: 0.5, relativeWarp: true)
+      ))
+    _ = blend.step(dt: 0.25)
+    let waveWarping = blend.layers.first { $0.name == "Wave" }!
+    XCTAssertEqual(waveWarping.timeScale, 1.5, accuracy: 1e-6)
+    XCTAssertEqual(blend.appendedAnimations, ["Wave"])
+
+    // Detach with fade removes from appendedAnimations immediately and fades out.
+    XCTAssertTrue(blend.detachAnimation("Wave", options: XRDetachAnimationOptions(fadeDuration: 0.4)))
+    XCTAssertTrue(blend.appendedAnimations.isEmpty)
+    XCTAssertEqual(blend.layers.count, 1)
+    _ = blend.step(dt: 0.5)
+    XCTAssertTrue(blend.layers.isEmpty)
+
+    // Loading a new model clears appendedAnimations.
+    XCTAssertTrue(blend.appendAnimation("Punch"))
+    blend.setAvailableClips([])
+    XCTAssertTrue(blend.appendedAnimations.isEmpty)
+  }
+
+  func testHotspotSurfaceQueryAndMaterialPicker() throws {
+    // Parse 8-number and 9-number upstream surface strings; reject invalid ones.
+    let s8 = try XCTUnwrap(XRHotspotSurface.parse("0 0 1 2 3 0.25 0.5 0.25"))
+    XCTAssertEqual(s8.modelIndex, 0)
+    XCTAssertEqual(s8.tri, SIMD3<Int>(1, 2, 3))
+    XCTAssertEqual(s8.serialize(), "0 0 1 2 3 0.250 0.500 0.250")
+    let s9 = try XCTUnwrap(XRHotspotSurface.parse("1 2 0 4 5 6 0.1 0.2 0.7"))
+    XCTAssertEqual(s9.modelIndex, 1)
+    XCTAssertEqual(s9.meshIndex, 2)
+    XCTAssertNil(XRHotspotSurface.parse("0 0 1 2"))
+    XCTAssertNil(XRHotspotSurface.parse("-1 0 1 2 3 0.3 0.3 0.4"))
+
+    // Round-trip barycentric surfaceFromPoint -> evaluate on animated/deformed vertices.
+    let p0 = SIMD3<Double>(0, 0, 0)
+    let p1 = SIMD3<Double>(2, 0, 0)
+    let p2 = SIMD3<Double>(0, 2, 0)
+    let hitSurf = try XCTUnwrap(
+      XRHotspotSurface.fromHit(
+        meshIndex: 0, primitiveIndex: 0, v0: 0, v1: 1, v2: 2,
+        p0: p0, p1: p1, p2: p2, localHitPoint: SIMD3<Double>(0.5, 0.5, 0)
+      ))
+    let restEval = hitSurf.evaluate(p0: p0, p1: p1, p2: p2)
+    XCTAssertEqual(restEval.position.x, 0.5, accuracy: 1e-6)
+    XCTAssertEqual(restEval.position.y, 0.5, accuracy: 1e-6)
+    XCTAssertEqual(restEval.normal.z, 1.0, accuracy: 1e-6)
+    // Shift vertices by +1 on Z (simulating skinning/morph animation).
+    let animEval = hitSurf.evaluate(
+      p0: p0 + SIMD3<Double>(0, 0, 1),
+      p1: p1 + SIMD3<Double>(0, 0, 1),
+      p2: p2 + SIMD3<Double>(0, 0, 1)
+    )
+    XCTAssertEqual(animEval.position.z, 1.0, accuracy: 1e-6)
+
+    // Hotspot registry: queryHotspot, updateHotspot, facingCamera.
+    var reg = XRHotspotRegistry()
+    XCTAssertNil(reg.queryHotspot("missing", cameraPosition: SIMD3<Double>(0, 0, 3), project: { _ in nil }))
+    reg.register(XRHotspotRecord(name: "hotspot-1", position: SIMD3<Double>(0, 0, 0.5), normal: SIMD3<Double>(0, 0, 1)))
+    let front = try XCTUnwrap(
+      reg.queryHotspot(
+        "hotspot-1",
+        cameraPosition: SIMD3<Double>(0, 0, 3),
+        project: { _ in SIMD3<Double>(150, 75, 0.5) }
+      ))
+    XCTAssertTrue(front.facingCamera)
+    XCTAssertEqual(front.positionString, "0.0m 0.0m 0.5m")
+    reg.updateHotspot(name: "hotspot-1", surface: hitSurf)
+    let pinned = try XCTUnwrap(
+      reg.queryHotspot(
+        "hotspot-1",
+        cameraPosition: SIMD3<Double>(0, 0, -3),
+        project: { _ in SIMD3<Double>(150, 75, 0.5) },
+        evaluateSurface: { $0.evaluate(p0: p0, p1: p1, p2: p2) }
+      ))
+    XCTAssertFalse(pinned.facingCamera)
+
+    // Material picking & animation blending via XRLiveRuntimeSession.
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "nodes": [["name": "Box", "mesh": 0]],
+      "meshes": [["primitives": [["material": 1]]]],
+      "materials": [
+        ["pbrMetallicRoughness": ["baseColorFactor": [1.0, 0.0, 0.0, 1.0]]],
+        ["pbrMetallicRoughness": ["baseColorFactor": [0.0, 1.0, 0.0, 1.0]]],
+      ],
+      "animations": [["name": "Idle"], ["name": "Wave"]],
+    ]
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    let picked = try XCTUnwrap(session.material(forNode: 0, primitiveIndex: 0))
+    XCTAssertEqual(picked.materialIndex, 1)
+    XCTAssertEqual(picked.material.baseColorFactor.y, 1.0, accuracy: 1e-6)
+    XCTAssertNil(session.material(forNode: 99))
+    XCTAssertFalse(session.appendAnimation("Idle"))
+    XCTAssertTrue(session.appendAnimation("Wave", options: XRAppendAnimationOptions(weight: 0.5)))
+    XCTAssertEqual(session.appendedAnimations, ["Wave"])
+    session.step(dt: 0.1)
+    XCTAssertTrue(session.detachAnimation("Wave", options: XRDetachAnimationOptions(fadeDuration: 0)))
+    XCTAssertTrue(session.appendedAnimations.isEmpty)
+  }
 }

@@ -49,6 +49,7 @@ import {
   LoopRepeat as _T_LoopRepeat,
   Material as _T_Material,
   Euler as _T_Euler,
+  Matrix3 as _T_Matrix3,
   Matrix4 as _T_Matrix4,
   Mesh as _T_Mesh,
   MeshStandardMaterial as _T_MeshStandardMaterial,
@@ -103,6 +104,7 @@ const THREE = {
   LoopPingPong: _T_LoopPingPong,
   LoopRepeat: _T_LoopRepeat,
   Material: _T_Material,
+  Matrix3: _T_Matrix3,
   Matrix4: _T_Matrix4,
   Mesh: _T_Mesh,
   MeshStandardMaterial: _T_MeshStandardMaterial,
@@ -135,6 +137,7 @@ const THREE = {
 import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {type GLTF, GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {GroundedSkybox} from 'three/examples/jsm/objects/GroundedSkybox.js';
+import {parseSurfaceString} from './hotspots';
 import {parseGLBDataWithLoader} from './gltf-structured';
 import {
   AdaptiveExposureController,
@@ -364,6 +367,132 @@ function visitMeshWorldVertices(
   return true;
 }
 
+const _triA = new THREE.Vector3();
+const _triB = new THREE.Vector3();
+const _triC = new THREE.Vector3();
+const _triP = new THREE.Vector3();
+const _triN = new THREE.Vector3();
+const _normMat = new THREE.Matrix3();
+const _pickUv = new THREE.Vector2();
+const _projM4 = new THREE.Matrix4();
+
+interface BlendState {
+  a: string[];
+  m: Array<{name: string; loopMode: THREE.AnimationActionLoopStyles; repetitionCount: number}>;
+  f: Set<THREE.AnimationAction>;
+}
+const _blendMap = new WeakMap<object, BlendState>();
+const getBlend = (v: object): BlendState => {
+  let b = _blendMap.get(v);
+  if (!b) {
+    b = {a: [], m: [], f: new Set()};
+    _blendMap.set(v, b);
+  }
+  return b;
+};
+const dropBlend = (b: BlendState, name: string): void => {
+  const ai = b.a.indexOf(name);
+  if (ai !== -1) b.a.splice(ai, 1);
+  const mi = b.m.findIndex((x) => x.name === name);
+  if (mi !== -1) b.m.splice(mi, 1);
+};
+const syncPlay = (
+  v: {activeAction: THREE.AnimationAction | null; playingAnimation: boolean},
+  b: BlendState | undefined,
+): void => {
+  if (b) {
+    for (const a of b.f) {
+      if (!a.isRunning()) {
+        a.stop();
+        b.f.delete(a);
+      }
+    }
+  }
+  if (!v.activeAction?.isRunning() && (!b || (!b.a.length && !b.f.size))) {
+    v.playingAnimation = false;
+  }
+};
+
+const applyNorm = (v: THREE.Vector3, m: THREE.Matrix4): THREE.Vector3 =>
+  v.applyNormalMatrix(_normMat.getNormalMatrix(m)).normalize();
+
+const isEffectivelyVisible = (o: THREE.Object3D): boolean => {
+  for (let cur: THREE.Object3D | null = o; cur; cur = cur.parent) {
+    if (!cur.visible) return false;
+  }
+  return true;
+};
+
+const getCanvasRect = (
+  canvas: HTMLCanvasElement | undefined,
+): {left: number; top: number; width: number; height: number} => {
+  const r = canvas?.getBoundingClientRect?.();
+  return {
+    left: r?.left ?? 0,
+    top: r?.top ?? 0,
+    width: r?.width || canvas?.width || 300,
+    height: r?.height || canvas?.height || 150,
+  };
+};
+
+const syncModelRoot = (
+  root: THREE.Object3D | undefined,
+  mat: Float32Array | undefined,
+): void => {
+  if (!root || !mat) return;
+  root.matrix.fromArray(mat);
+  root.updateMatrixWorld(true);
+};
+
+const readTriVerts = (mesh: THREE.Mesh, a: number, b: number, c: number): boolean => {
+  const pos = mesh.geometry?.attributes?.position;
+  if (!pos || a >= pos.count || b >= pos.count || c >= pos.count) return false;
+  const gvp = (mesh as unknown as {getVertexPosition?: (i: number, v: THREE.Vector3) => void}).getVertexPosition;
+  const rd = (i: number, v: THREE.Vector3) =>
+    typeof gvp === 'function' ? gvp.call(mesh, i, v) : v.fromBufferAttribute(pos, i);
+  rd(a, _triA);
+  rd(b, _triB);
+  rd(c, _triC);
+  return true;
+};
+
+const toNum = (v: unknown): number =>
+  typeof v === 'string' ? parseFloat(v) : typeof v === 'number' ? v : NaN;
+
+const parseDur = (v: unknown, t: number, fb: number): number => {
+  if (typeof v === 'boolean') return v ? t : 0;
+  const s = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  if (s === 'true') return t;
+  if (s === 'false') return 0;
+  const n = toNum(v);
+  return Number.isFinite(n) ? Math.max(0, n) : fb;
+};
+
+const resolveBlend = (
+  v: {
+    mixer: THREE.AnimationMixer | null;
+    threeClips: THREE.AnimationClip[];
+    animationName: string | null;
+    activeAction: THREE.AnimationAction | null;
+  },
+  name: string,
+): {b: BlendState; clip: THREE.AnimationClip; action: THREE.AnimationAction; name: string} | null => {
+  if (!v.mixer) return null;
+  const primary = v.animationName ?? v.activeAction?.getClip?.()?.name ?? null;
+  const targetName = name || primary || '';
+  if (!targetName || targetName === primary) return null;
+  let clip: THREE.AnimationClip | null = null;
+  for (let i = v.threeClips.length - 1; i >= 0; i--) {
+    if (v.threeClips[i].name === targetName) {
+      clip = v.threeClips[i];
+      break;
+    }
+  }
+  if (!clip) return null;
+  const action = v.mixer.existingAction(clip) ?? v.mixer.clipAction(clip);
+  return {b: getBlend(v), clip, action, name: targetName};
+};
+
 export class ThreeJsView implements WebSceneRenderer {
   public static registerPlugin(plugin: ThreeLivePlugin): void {
     registerPlugin(plugin);
@@ -519,8 +648,11 @@ export class ThreeJsView implements WebSceneRenderer {
   private xrLightProbe: THREE.LightProbe;
   private mixer: THREE.AnimationMixer | null = null;
   private mixerFinishedHandler: ((ev: any) => void) | null = null;
+  private mixerLoopCb: ((ev: any) => void) | null = null;
   private threeClips: THREE.AnimationClip[] = [];
   private activeAction: THREE.AnimationAction | null = null;
+  // tslint:disable-next-line:no-any
+  private matCache = new Map<THREE.Material, any>();
   private playingAnimation = false;
   private animationName: string | null = null;
   private autoplay = false;
@@ -1222,7 +1354,10 @@ export class ThreeJsView implements WebSceneRenderer {
 
           // Collect node associations from GLTFLoader so nodeIndex & worldMatrices
           // align 1:1 with `gltf.nodes` (required by LodController, InteractivityVM, etc.).
-          const associations: Map<THREE.Object3D, {nodes?: number; meshes?: number}> | undefined =
+          const associations: Map<
+            THREE.Object3D,
+            {nodes?: number; meshes?: number; primitives?: number}
+          > | undefined =
             // tslint:disable-next-line:no-any GLTFParser is untyped in three's d.ts.
             (gltfResult as any).parser?.associations;
           const nodeCount = Array.isArray(this.gltf?.nodes)
@@ -1312,12 +1447,9 @@ export class ThreeJsView implements WebSceneRenderer {
               m.userData.__tlMeshIndex = meshIdx;
               const assoc = associations?.get(m);
               const parentAssoc = m.parent ? associations?.get(m.parent) : undefined;
-              const gltfNodeIndex =
-                typeof assoc?.nodes === 'number'
-                  ? assoc.nodes
-                  : typeof parentAssoc?.nodes === 'number'
-                    ? parentAssoc.nodes
-                    : meshIdx;
+              m.userData.__tlGltfMesh = assoc?.meshes ?? parentAssoc?.meshes ?? meshIdx;
+              m.userData.__tlGltfPrim = assoc?.primitives ?? 0;
+              const gltfNodeIndex = assoc?.nodes ?? parentAssoc?.nodes ?? meshIdx;
               const gltfNode =
                 Array.isArray(this.gltf?.nodes) &&
                 gltfNodeIndex >= 0 &&
@@ -1526,23 +1658,7 @@ export class ThreeJsView implements WebSceneRenderer {
             channels: [],
           }));
           if (this.threeClips.length > 0) {
-            this.mixer = new THREE.AnimationMixer(root);
-            this.mixerFinishedHandler = (ev: any) => {
-              if (ev?.action === this.activeAction) {
-                this.playingAnimation = false;
-                this.container?.dispatchEvent?.(
-                  new CustomEvent('finished', {
-                    bubbles: true,
-                    composed: true,
-                    detail: {
-                      action: ev.action,
-                      direction: ev.direction ?? 1,
-                    },
-                  }),
-                );
-              }
-            };
-            this.mixer.addEventListener('finished', this.mixerFinishedHandler);
+            this.initMixer(root);
             if (this.autoplay) {
               this.playAnimation(this.animationName ?? undefined);
             }
@@ -1717,6 +1833,10 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public clearScene(): void {
     if (this.mixer) {
+      if (this.mixerLoopCb) {
+        this.mixer.removeEventListener('loop', this.mixerLoopCb);
+        this.mixerLoopCb = null;
+      }
       if (this.mixerFinishedHandler) {
         this.mixer.removeEventListener('finished', this.mixerFinishedHandler);
         this.mixerFinishedHandler = null;
@@ -1726,11 +1846,13 @@ export class ThreeJsView implements WebSceneRenderer {
       this.mixer = null;
     }
     this.activeAction = null;
+    _blendMap.delete(this);
     this.playingAnimation = false;
     this.threeClips = [];
     this.animations = [];
     this.applyDefaultEnvBalance(null, null, true);
     this.gltfMaterials = [];
+    this.matCache.clear();
     this.meshObjects = [];
     this.nodeObjects = [];
     this.meshes = [];
@@ -2710,11 +2832,13 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.mixer && this.playingAnimation) {
       this.mixer.timeScale = this.animationTimeScale;
       this.mixer.update(dt);
+      syncPlay(this as unknown as {activeAction: THREE.AnimationAction | null; playingAnimation: boolean}, _blendMap.get(this));
       this.animationCurrentTimeSec = this.activeAction
         ? this.activeAction.time
         : this.mixer.time;
       this.syncWorldMatrices();
       this.invalidateShadowMap();
+      this.opts?.onAnimationFrame?.();
     }
 
     for (const plugin of getRegisteredPlugins()) {
@@ -4228,13 +4352,8 @@ export class ThreeJsView implements WebSceneRenderer {
   public projectPointToScreen(
     worldPos: [number, number, number],
     surfaceNormal?: [number, number, number],
-  ): {x: number; y: number; visible: boolean} | null {
-    const rect =
-      typeof this.canvas?.getBoundingClientRect === 'function'
-        ? this.canvas.getBoundingClientRect()
-        : {width: this.canvas?.width || 300, height: this.canvas?.height || 150};
-    const w = rect.width || this.canvas?.width || 300;
-    const h = rect.height || this.canvas?.height || 150;
+  ): {x: number; y: number; z: number; visible: boolean} | null {
+    const {width: w, height: h} = getCanvasRect(this.canvas);
 
     let px = worldPos[0];
     let py = worldPos[1];
@@ -4242,21 +4361,17 @@ export class ThreeJsView implements WebSceneRenderer {
     let nx = surfaceNormal ? surfaceNormal[0] : 0;
     let ny = surfaceNormal ? surfaceNormal[1] : 0;
     let nz = surfaceNormal ? surfaceNormal[2] : 0;
-    if (Math.abs(this.turntableRotation) > 1e-6 && this.modelRoot) {
-      this.modelRoot.matrix.fromArray(this.modelRootMatrix);
-      this.modelRoot.updateMatrixWorld(true);
-      const pVec = new THREE.Vector3(px, py, pz).applyMatrix4(
-        this.modelRoot.matrixWorld,
-      );
-      px = pVec.x;
-      py = pVec.y;
-      pz = pVec.z;
+    if (this.modelRoot) {
+      syncModelRoot(this.modelRoot, this.modelRootMatrix);
+      _triP.set(px, py, pz).applyMatrix4(this.modelRoot.matrixWorld);
+      px = _triP.x;
+      py = _triP.y;
+      pz = _triP.z;
       if (surfaceNormal) {
-        const nVec = new THREE.Vector3(nx, ny, nz)
-          .transformDirection(this.modelRoot.matrixWorld);
-        nx = nVec.x;
-        ny = nVec.y;
-        nz = nVec.z;
+        applyNorm(_triN.set(nx, ny, nz), this.modelRoot.matrixWorld);
+        nx = _triN.x;
+        ny = _triN.y;
+        nz = _triN.z;
       }
     }
 
@@ -4271,32 +4386,26 @@ export class ThreeJsView implements WebSceneRenderer {
         ? this.orthoCamera
         : this.camera;
     if (activeCam) {
-      const v = new THREE.Vector3(px, py, pz);
-      v.project(activeCam);
-      ndcX = v.x;
-      ndcY = v.y;
-      ndcZ = v.z;
+      _triP.set(px, py, pz).project(activeCam);
+      ndcX = _triP.x;
+      ndcY = _triP.y;
+      ndcZ = _triP.z;
       eyeX = activeCam.position.x;
       eyeY = activeCam.position.y;
       eyeZ = activeCam.position.z;
     } else {
-      const vp = mat4Create();
-      mat4Multiply(vp, this.projMatrix, this.viewMatrix);
-      const cx = vp[0] * px + vp[4] * py + vp[8] * pz + vp[12];
-      const cy = vp[1] * px + vp[5] * py + vp[9] * pz + vp[13];
-      const cz = vp[2] * px + vp[6] * py + vp[10] * pz + vp[14];
-      const cw = vp[3] * px + vp[7] * py + vp[11] * pz + vp[15];
-      if (cw <= 0) {
-        return {x: 0, y: 0, visible: false};
-      }
-      ndcX = cx / cw;
-      ndcY = cy / cw;
-      ndcZ = cz / cw;
+      _triP.set(px, py, pz).applyMatrix4(_projM4.fromArray(this.viewMatrix));
+      if (_triP.z >= 0) return {x: 0, y: 0, z: 1, visible: false};
+      _triP.applyMatrix4(_projM4.fromArray(this.projMatrix));
+      ndcX = _triP.x;
+      ndcY = _triP.y;
+      ndcZ = _triP.z;
       const c = this.followTarget ?? this.customTarget ?? this.bounds?.center ?? [0, 0, 0];
-      const sinPhi = (this.currDistance ?? 3) * Math.sin(this.currPhi ?? DEFAULT_PHI);
-      eyeX = c[0] + sinPhi * Math.sin(this.currTheta ?? 0);
-      eyeY = c[1] + (this.currDistance ?? 3) * Math.cos(this.currPhi ?? DEFAULT_PHI);
-      eyeZ = c[2] + sinPhi * Math.cos(this.currTheta ?? 0);
+      const d = this.currDistance ?? 3, ph = this.currPhi ?? DEFAULT_PHI, th = this.currTheta ?? 0;
+      const s = d * Math.sin(ph);
+      eyeX = c[0] + s * Math.sin(th);
+      eyeY = c[1] + d * Math.cos(ph);
+      eyeZ = c[2] + s * Math.cos(th);
     }
 
     let visible = ndcZ >= -1 && ndcZ <= 1;
@@ -4304,29 +4413,32 @@ export class ThreeJsView implements WebSceneRenderer {
       const vx = eyeX - px;
       const vy = eyeY - py;
       const vz = eyeZ - pz;
-      if (vx * nx + vy * ny + vz * nz <= 0) {
+      if (vx * nx + vy * ny + vz * nz < 0) {
         visible = false;
       }
     }
     return {
       x: (ndcX * 0.5 + 0.5) * w,
       y: (-ndcY * 0.5 + 0.5) * h,
+      z: ndcZ,
       visible,
     };
   }
 
   // ---- Picking & Selection ----
 
-  public raycastFromScreenPoint(clientX: number, clientY: number): HitDetail | null {
-    const rect =
-      typeof this.canvas.getBoundingClientRect === 'function'
-        ? this.canvas.getBoundingClientRect()
-        : {left: 0, top: 0, width: this.canvas.width || 300, height: this.canvas.height || 150};
-    const w = rect.width || this.canvas.width || 300;
-    const h = rect.height || this.canvas.height || 150;
-    const mappedX = this.mapStereoPickX(clientX - rect.left, w);
-    const ndcX = (mappedX / w) * 2 - 1;
-    const ndcY = -((clientY - rect.top) / h) * 2 + 1;
+  private raycastRaw(clientX: number, clientY: number): {
+    hit: THREE.Intersection;
+    mesh: THREE.Mesh;
+    meshIndex: number;
+    rect: {left: number; top: number; width: number; height: number};
+  } | null {
+    const rect = getCanvasRect(this.canvas);
+    const mappedX = this.mapStereoPickX(clientX - rect.left, rect.width);
+    const ndcX = (mappedX / rect.width) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+
+    syncModelRoot(this.modelRoot, this.modelRootMatrix);
 
     this.applySectionPlaneFromElement();
     const activeSection = this.overrideSectionPlane ?? resolveSectionPlane(this);
@@ -4341,8 +4453,10 @@ export class ThreeJsView implements WebSceneRenderer {
       this.cameraProjection === 'orthographic' && this.orthoCamera
         ? this.orthoCamera
         : this.camera;
-    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), pickCam);
-    const visibleMeshes = this.meshObjects.filter((m) => m.visible);
+    this.raycaster.setFromCamera(_pickUv.set(ndcX, ndcY), pickCam);
+    const visibleMeshes = this.meshObjects.filter(
+      (m) => isEffectivelyVisible(m) && !m.userData?.noHit,
+    );
     const rawHits = this.raycaster.intersectObjects(visibleMeshes, false);
     const hits = clipActive
       ? rawHits.filter((h) => this.clippingPlane.distanceToPoint(h.point) >= 0)
@@ -4350,18 +4464,37 @@ export class ThreeJsView implements WebSceneRenderer {
     if (hits.length === 0) return null;
 
     const hit = hits[0];
-    const m = hit.object as THREE.Mesh;
+    const mesh = hit.object as THREE.Mesh;
     const meshIndex =
-      typeof m.userData.__tlMeshIndex === 'number'
-        ? m.userData.__tlMeshIndex
-        : this.meshObjects.indexOf(m);
+      typeof mesh.userData.__tlMeshIndex === 'number'
+        ? mesh.userData.__tlMeshIndex
+        : this.meshObjects.indexOf(mesh);
+    return {hit, mesh, meshIndex, rect};
+  }
+
+  public raycastFromScreenPoint(clientX: number, clientY: number): HitDetail | null {
+    const raw = this.raycastRaw(clientX, clientY);
+    if (!raw) return null;
+    const {hit, mesh: m, meshIndex, rect} = raw;
     const normal = hit.face
-      ? hit.face.normal.clone().transformDirection(m.matrixWorld)
+      ? applyNorm(hit.face.normal.clone(), m.matrixWorld)
       : new THREE.Vector3(0, 1, 0);
+
+    let modelPoint: [number, number, number] | undefined;
+    let modelNormal: [number, number, number] | undefined;
+    if (this.modelRoot) {
+      const inv = this.tmpMat4.copy(this.modelRoot.matrixWorld).invert();
+      _triP.copy(hit.point).applyMatrix4(inv);
+      applyNorm(_triN.copy(normal), inv);
+      modelPoint = [_triP.x, _triP.y, _triP.z];
+      modelNormal = [_triN.x, _triN.y, _triN.z];
+    }
 
     const extras = sanitizeSelectionExtras(m.userData);
     const instanceId =
-      typeof hit.instanceId === 'number' && Number.isInteger(hit.instanceId) && hit.instanceId >= 0
+      typeof hit.instanceId === 'number' &&
+      Number.isInteger(hit.instanceId) &&
+      hit.instanceId >= 0
         ? hit.instanceId
         : undefined;
     const rawInstanceIds = m.userData?.instanceIds;
@@ -4388,7 +4521,94 @@ export class ThreeJsView implements WebSceneRenderer {
       ...(extras ? {extras} : {}),
       ...(instanceId !== undefined ? {instanceId} : {}),
       ...(instanceTag !== undefined ? {instanceTag} : {}),
+      // Internal model-space hit & UV metadata for `<model-viewer>` positionAndNormalFromPoint.
+      ...({
+        modelPoint,
+        modelNormal,
+        uv: hit.uv ? [hit.uv.x, hit.uv.y] : null,
+      } as object),
     };
+  }
+
+  public surfaceFromPoint(clientX: number, clientY: number): string | null {
+    const raw = this.raycastRaw(clientX, clientY);
+    if (!raw?.hit.face) return null;
+    const {hit, mesh, meshIndex} = raw;
+    const {a, b, c} = hit.face;
+    if (!readTriVerts(mesh, a, b, c)) return null;
+    _triP.copy(hit.point);
+    mesh.worldToLocal(_triP);
+    _triN.copy(_triC).sub(_triA);
+    _triB.sub(_triA);
+    _triP.sub(_triA);
+    const d00 = _triN.dot(_triN);
+    const d01 = _triN.dot(_triB);
+    const d02 = _triN.dot(_triP);
+    const d11 = _triB.dot(_triB);
+    const d12 = _triB.dot(_triP);
+    const denom = d00 * d11 - d01 * d01;
+    if (!denom) return null;
+    const wC = (d11 * d02 - d01 * d12) / denom;
+    const wB = (d00 * d12 - d01 * d02) / denom;
+    const wA = 1 - wB - wC;
+    if (!Number.isFinite(wA + wB + wC)) return null;
+    const gm = typeof mesh.userData.__tlGltfMesh === 'number' ? mesh.userData.__tlGltfMesh : meshIndex;
+    const gp = typeof mesh.userData.__tlGltfPrim === 'number' ? mesh.userData.__tlGltfPrim : 0;
+    return `${gm} ${gp} ${a} ${b} ${c} ${wA.toFixed(3)} ${wB.toFixed(3)} ${wC.toFixed(3)}`;
+  }
+
+  public evaluateSurfaceHotspot(surface: string): {
+    position: [number, number, number];
+    normal: [number, number, number];
+  } | null {
+    const p = parseSurfaceString(surface);
+    if (!p || p.modelIndex !== 0) return null;
+    const hasGltfIdx = this.meshObjects.some((m) => typeof m.userData.__tlGltfMesh === 'number');
+    const mesh =
+      this.meshObjects.find(
+        (m) =>
+          m.userData.__tlGltfMesh === p.meshIndex &&
+          (m.userData.__tlGltfPrim ?? 0) === p.primitiveIndex,
+      ) ?? (!hasGltfIdx && p.primitiveIndex === 0 ? this.meshObjects[p.meshIndex] : undefined);
+    if (!mesh) return null;
+    syncModelRoot(this.modelRoot, this.modelRootMatrix);
+    if (!readTriVerts(mesh, p.tri[0], p.tri[1], p.tri[2])) return null;
+    const [w0, w1, w2] = p.bary;
+    _triP
+      .set(
+        _triA.x * w0 + _triB.x * w1 + _triC.x * w2,
+        _triA.y * w0 + _triB.y * w1 + _triC.y * w2,
+        _triA.z * w0 + _triB.z * w1 + _triC.z * w2,
+      );
+    mesh.localToWorld(_triP);
+    _triN.copy(_triB).sub(_triA).cross(_triC.sub(_triA));
+    if (_triN.lengthSq() > 1e-12) _triN.normalize();
+    else _triN.set(0, 1, 0);
+    applyNorm(_triN, mesh.matrixWorld);
+    if (this.modelRoot) {
+      const inv = this.tmpMat4.copy(this.modelRoot.matrixWorld).invert();
+      _triP.applyMatrix4(inv);
+      applyNorm(_triN, inv);
+    }
+    return {
+      position: [_triP.x, _triP.y, _triP.z],
+      normal: [_triN.x, _triN.y, _triN.z],
+    };
+  }
+
+  public materialFromPoint(
+    clientX: number,
+    clientY: number,
+  ): ReturnType<ThreeJsView['getModelMaterials']>[number] | null {
+    const raw = this.raycastRaw(clientX, clientY);
+    if (!raw?.hit.face) return null;
+    const {hit, mesh} = raw;
+    const mat = Array.isArray(mesh.material)
+      ? mesh.material[hit.face.materialIndex ?? 0] ?? mesh.material[0]
+      : mesh.material;
+    if (!mat) return null;
+    this.getModelMaterials();
+    return this.matCache.get(mat) ?? null;
   }
 
   private resolveSceneNode(target: string | number): THREE.Object3D | null {
@@ -4713,6 +4933,37 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.threeClips.map((c) => c.name);
   }
 
+  private initMixer(root: THREE.Object3D): void {
+    this.mixer = new THREE.AnimationMixer(root);
+    const emit = (type: string, detail: object) =>
+      this.container?.dispatchEvent?.(
+        new CustomEvent(type, {bubbles: true, composed: true, detail}),
+      );
+    // tslint:disable-next-line:no-any
+    this.mixerLoopCb = (ev: any) => {
+      const b = _blendMap.get(this);
+      const clip = ev?.action?.getClip?.();
+      const name: string = clip?.name ?? '';
+      const idx = b ? b.m.findIndex((m) => m.name === name) : -1;
+      if (b && idx !== -1 && ev?.action) {
+        const m = b.m.splice(idx, 1)[0];
+        ev.action.stop().setLoop(m.loopMode, m.repetitionCount).play();
+      }
+      emit('loop', {count: ev?.action?._loopCount ?? 0, name, uuid: clip?.uuid ?? ''});
+    };
+    // tslint:disable-next-line:no-any
+    this.mixerFinishedHandler = (ev: any) => {
+      const b = _blendMap.get(this);
+      const clipName: string = ev?.action?.getClip?.()?.name ?? '';
+      if (b && clipName && b.a.includes(clipName)) dropBlend(b, clipName);
+      else if (ev?.action !== this.activeAction) return;
+      syncPlay(this as unknown as {activeAction: THREE.AnimationAction | null; playingAnimation: boolean}, b);
+      emit('finished', {action: ev.action, direction: ev.direction ?? 1});
+    };
+    this.mixer.addEventListener('loop', this.mixerLoopCb);
+    this.mixer.addEventListener('finished', this.mixerFinishedHandler);
+  }
+
   public playAnimation(
     name?: string,
     options?: {repetitions?: number; pingpong?: boolean},
@@ -4723,12 +4974,18 @@ export class ThreeJsView implements WebSceneRenderer {
       : this.threeClips[0];
     if (!clip) return;
     this.activeAction?.stop();
-    this.activeAction = this.mixer.clipAction(clip);
+    const act = (this.activeAction = this.mixer.clipAction(clip));
+    const b = _blendMap.get(this);
+    if (b) {
+      b.f.delete(act);
+      dropBlend(b, clip.name);
+    }
+    act.stopFading().stopWarping();
     const reps = options?.repetitions;
     if (reps !== undefined && Number.isFinite(reps)) {
       if (reps <= 0) {
-        this.playingAnimation = false;
-        this.activeAction.stop();
+        act.stop();
+        if (!b || (!b.a.length && !b.f.size)) this.playingAnimation = false;
         return;
       }
       const count = Math.floor(reps);
@@ -4737,22 +4994,124 @@ export class ThreeJsView implements WebSceneRenderer {
         : count === 1
           ? THREE.LoopOnce
           : THREE.LoopRepeat;
-      this.activeAction.clampWhenFinished = true;
-      this.activeAction.setLoop(mode, count);
-      this.activeAction.reset();
+      act.clampWhenFinished = true;
+      act.setLoop(mode, count).reset();
       if (this.animationTimeScale < 0 && clip.duration > 0) {
-        this.activeAction.time = clip.duration;
+        act.time = clip.duration;
       }
     } else {
-      this.activeAction.clampWhenFinished = false;
-      this.activeAction.setLoop(
+      act.clampWhenFinished = false;
+      act.setLoop(
         options?.pingpong ? THREE.LoopPingPong : THREE.LoopRepeat,
         Infinity,
       );
     }
-    this.activeAction.play();
+    act.play();
     this.playingAnimation = true;
     this.requestRender();
+  }
+
+  public getAppendedAnimations(): string[] {
+    return [...(_blendMap.get(this)?.a ?? [])];
+  }
+
+  public appendAnimation(
+    name: string,
+    options?: {
+      pingpong?: boolean;
+      pingPong?: boolean;
+      repetitions?: number | string | null;
+      weight?: number | string;
+      timeScale?: number | string;
+      fade?: boolean | number | string;
+      warp?: boolean | number | string;
+      relativeWarp?: boolean;
+      time?: number | string | null;
+      stop?: boolean;
+      clampWhenFinished?: boolean;
+      modelIndex?: number;
+    },
+  ): boolean {
+    const res = resolveBlend(this as unknown as Parameters<typeof resolveBlend>[0], name);
+    if (!res) return false;
+    const {b, clip, action, name: targetName} = res;
+    const opts = options ?? {};
+    const r = toNum(opts.repetitions);
+    const reps = Number.isFinite(r) ? Math.max(1, Math.floor(r)) : Infinity;
+    const loopMode: THREE.AnimationActionLoopStyles =
+      opts.pingpong || opts.pingPong
+        ? THREE.LoopPingPong
+        : reps === 1
+          ? THREE.LoopOnce
+          : THREE.LoopRepeat;
+    const w = toNum(opts.weight);
+    const ts = toNum(opts.timeScale);
+    const t = toNum(opts.time);
+    const timeScale = Number.isFinite(ts) && ts >= 0 ? ts : 1;
+    const fadeSec = parseDur(opts.fade, 1.25, 0);
+    const warpSec = parseDur(opts.warp, 1.25, 0);
+
+    if (
+      (Boolean(opts.repetitions) || 'pingpong' in opts || 'pingPong' in opts) &&
+      b.a.includes(targetName) &&
+      !opts.stop &&
+      !b.m.some((m) => m.name === targetName)
+    ) {
+      b.m.push({name: targetName, loopMode, repetitionCount: reps});
+    }
+
+    b.f.delete(action);
+    const prevScale = action.timeScale;
+    if (opts.stop) action.stop();
+    if (Number.isFinite(t)) action.time = Math.min(Math.max(t, 0), clip.duration);
+    if (fadeSec > 0) {
+      action.enabled = true;
+      action.paused = false;
+      action.fadeIn(fadeSec);
+    } else {
+      action.stopFading();
+      action.weight = Number.isFinite(w) && w >= 0 && w <= 1 ? w : 1;
+    }
+    if (warpSec > 0) {
+      action.warp((opts.relativeWarp ?? true) ? prevScale : 0, timeScale, warpSec);
+    } else {
+      action.stopWarping();
+      action.timeScale = timeScale;
+    }
+    if (!action.isRunning()) {
+      if (clip.duration > 0 && action.time >= clip.duration) action.stop();
+      action.setLoop(loopMode, reps);
+      action.paused = false;
+      action.enabled = true;
+      action.clampWhenFinished = opts.clampWhenFinished ?? true;
+      action.play();
+    }
+    if (!b.a.includes(targetName)) b.a.push(targetName);
+    this.playingAnimation = true;
+    this.requestRender();
+    return true;
+  }
+
+  public detachAnimation(
+    name: string,
+    options?: {fade?: boolean | number | string; modelIndex?: number},
+  ): boolean {
+    const res = resolveBlend(this as unknown as Parameters<typeof resolveBlend>[0], name);
+    if (!res) return false;
+    const {b, action, name: targetName} = res;
+    const fadeSec = parseDur(options?.fade, 1.5, 1.5);
+    if (fadeSec > 0 && action.isRunning()) {
+      action.fadeOut(fadeSec);
+      b.f.add(action);
+      this.playingAnimation = true;
+    } else {
+      action.stop();
+      b.f.delete(action);
+    }
+    dropBlend(b, targetName);
+    syncPlay(this as unknown as {activeAction: THREE.AnimationAction | null; playingAnimation: boolean}, b);
+    this.requestRender();
+    return true;
   }
 
   /** Smoothly cross-fades to a named glTF animation clip via `THREE.AnimationMixer`. */
@@ -4833,9 +5192,14 @@ export class ThreeJsView implements WebSceneRenderer {
     } else if (this.mixer && this.threeClips.length > 0) {
       const clip = this.threeClips.find((c) => c.name === name);
       if (clip) {
-        if (this.activeAction) this.activeAction.stop();
-        this.activeAction = this.mixer.clipAction(clip);
-        this.activeAction.reset();
+        this.activeAction?.stop();
+        const act = (this.activeAction = this.mixer.clipAction(clip));
+        const b = _blendMap.get(this);
+        if (b) {
+          b.f.delete(act);
+          dropBlend(b, clip.name);
+        }
+        act.stopFading().stopWarping().reset();
         this.animationCurrentTimeSec = 0;
       }
     }
@@ -4865,6 +5229,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.mixer.timeScale = prevScale;
     this.syncWorldMatrices();
     this.invalidateShadowMap();
+    this.opts?.onAnimationFrame?.();
   }
 
   /** Returns the current animation playback time in seconds (`<model-viewer>` parity). */
@@ -4977,78 +5342,80 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     let idx = 0;
     for (const mat of allMats) {
-        const std = mat as THREE.MeshStandardMaterial;
-        const pbr = {
-          get baseColorFactor(): [number, number, number, number] {
-            return std.color
-              ? [std.color.r, std.color.g, std.color.b, std.opacity ?? 1]
-              : [1, 1, 1, 1];
-          },
-          get metallicFactor(): number {
-            return std.metalness ?? 0;
-          },
-          get roughnessFactor(): number {
-            return std.roughness ?? 1;
-          },
-          setBaseColorFactor: (rgba: number[]) => {
-            if (!Array.isArray(rgba) || rgba.length < 3) return;
-            if (std.color) std.color.setRGB(rgba[0], rgba[1], rgba[2]);
-            if (rgba.length >= 4) {
-              std.opacity = rgba[3];
-              std.transparent = rgba[3] < 0.999;
-            }
-            std.needsUpdate = true;
-            this.render();
-          },
-          setMetallicFactor: (val: number) => {
-            std.metalness = Math.max(0, Math.min(1, Number(val) || 0));
-            std.needsUpdate = true;
-            this.render();
-          },
-          setRoughnessFactor: (val: number) => {
-            std.roughness = Math.max(0, Math.min(1, Number(val) || 0));
-            std.needsUpdate = true;
-            this.render();
-          },
-        };
-        out.push({
-          name: mat.name || `material_${idx}`,
-          index: idx++,
-          baseColorFactor: std.color
+      const cached = this.matCache.get(mat);
+      if (cached) {
+        cached.index = idx++;
+        out.push(cached);
+        continue;
+      }
+      const std = mat as THREE.MeshStandardMaterial;
+      const dirty = () => {
+        std.needsUpdate = true;
+        this.render();
+      };
+      const pbr = {
+        get baseColorFactor(): [number, number, number, number] {
+          return std.color
             ? [std.color.r, std.color.g, std.color.b, std.opacity ?? 1]
-            : undefined,
-          metallicFactor: std.metalness,
-          roughnessFactor: std.roughness,
-          pbrMetallicRoughness: pbr,
-          getAlphaMode: (): 'OPAQUE' | 'MASK' | 'BLEND' =>
-            std.transparent ? 'BLEND' : std.alphaTest > 0 ? 'MASK' : 'OPAQUE',
-          setAlphaMode: (mode: 'OPAQUE' | 'MASK' | 'BLEND') => {
-            if (mode === 'BLEND') {
-              std.transparent = true;
-              std.alphaTest = 0;
-            } else if (mode === 'MASK') {
-              std.transparent = false;
-              if (!(std.alphaTest > 0)) std.alphaTest = 0.5;
-            } else {
-              std.transparent = false;
-              std.alphaTest = 0;
-            }
-            std.needsUpdate = true;
-            this.render();
-          },
-          getAlphaCutoff: (): number => std.alphaTest ?? 0,
-          setAlphaCutoff: (cutoff: number) => {
-            std.alphaTest = Math.max(0, Number(cutoff) || 0);
-            std.needsUpdate = true;
-            this.render();
-          },
-          getDoubleSided: (): boolean => std.side === THREE.DoubleSide,
-          setDoubleSided: (doubleSided: boolean) => {
-            std.side = doubleSided ? THREE.DoubleSide : THREE.FrontSide;
-            std.needsUpdate = true;
-            this.render();
-          },
-        } as (typeof out)[number]);
+            : [1, 1, 1, 1];
+        },
+        get metallicFactor(): number {
+          return std.metalness ?? 0;
+        },
+        get roughnessFactor(): number {
+          return std.roughness ?? 1;
+        },
+        setBaseColorFactor: (rgba: number[]) => {
+          if (!Array.isArray(rgba) || rgba.length < 3) return;
+          if (std.color) std.color.setRGB(rgba[0], rgba[1], rgba[2]);
+          if (rgba.length >= 4) {
+            std.opacity = rgba[3];
+            std.transparent = rgba[3] < 0.999;
+          }
+          dirty();
+        },
+        setMetallicFactor: (val: number) => {
+          std.metalness = Math.max(0, Math.min(1, Number(val) || 0));
+          dirty();
+        },
+        setRoughnessFactor: (val: number) => {
+          std.roughness = Math.max(0, Math.min(1, Number(val) || 0));
+          dirty();
+        },
+      };
+      const wrapper = {
+        name: mat.name || `material_${idx}`,
+        index: idx++,
+        get baseColorFactor() {
+          return std.color ? pbr.baseColorFactor : undefined;
+        },
+        get metallicFactor() {
+          return std.metalness;
+        },
+        get roughnessFactor() {
+          return std.roughness;
+        },
+        pbrMetallicRoughness: pbr,
+        getAlphaMode: (): 'OPAQUE' | 'MASK' | 'BLEND' =>
+          std.transparent ? 'BLEND' : std.alphaTest > 0 ? 'MASK' : 'OPAQUE',
+        setAlphaMode: (mode: 'OPAQUE' | 'MASK' | 'BLEND') => {
+          std.transparent = mode === 'BLEND';
+          std.alphaTest = mode === 'MASK' ? (std.alphaTest > 0 ? std.alphaTest : 0.5) : 0;
+          dirty();
+        },
+        getAlphaCutoff: (): number => std.alphaTest ?? 0,
+        setAlphaCutoff: (cutoff: number) => {
+          std.alphaTest = Math.max(0, Number(cutoff) || 0);
+          dirty();
+        },
+        getDoubleSided: (): boolean => std.side === THREE.DoubleSide,
+        setDoubleSided: (doubleSided: boolean) => {
+          std.side = doubleSided ? THREE.DoubleSide : THREE.FrontSide;
+          dirty();
+        },
+      } as (typeof out)[number];
+      this.matCache.set(mat, wrapper);
+      out.push(wrapper);
     }
     return out;
   }
@@ -5084,6 +5451,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     this.syncWorldMatrices();
     this.invalidateShadowMap();
+    this.opts?.onAnimationFrame?.();
   }
 
   // ---- Mobility, Shadow-Map Caching & Optional three-mesh-bvh ----

@@ -140,9 +140,18 @@ JavaScript configurators, hotspot managers, and AR launchers:
     fires `interact-stopped`.
 -   **AR Status & Activation:** `viewer.canActivateAR` (boolean getter), `await
     viewer.activateAR()`
--   **Surface Raycasting:** `viewer.positionAndNormalFromPoint(pixelX, pixelY)`
-    returns `{ position: { x, y, z, toString() }, normal: { x, y, z, toString()
-    } } | null`
+-   **Surface Raycasting & Picking:** `viewer.positionAndNormalFromPoint(pixelX, pixelY)`
+    returns `{ position: { x, y, z, toString() }, normal: { x, y, z, toString() },
+    uv: { u, v, toString() } | null } | null`; `viewer.surfaceFromPoint(pixelX, pixelY)`
+    returns a barycentric surface pin string (`"mesh prim v0 v1 v2 w0 w1 w2"`) for
+    `data-surface` on hotspots; `viewer.materialFromPoint(pixelX, pixelY)` returns
+    the matching `Material` wrapper from `viewer.model.materials` (or `null`).
+-   **Animation Blending:** `viewer.appendAnimation(name, options?)`,
+    `viewer.detachAnimation(name, options?)`, and `viewer.appendedAnimations`
+    blend additional clips (with `weight`, `fade`, `warp`, `timeScale`, `time`,
+    `repetitions`, `pingpong`, `stop`, `clampWhenFinished`) alongside the primary
+    animation and fire `append-animation`, `detach-animation`, `loop`, and `finished`
+    events (automatically cleared on `src` change or `dispose()`).
 -   **Live Material Editing & `KHR_materials_variants`
     (`viewer.model.materials`, `viewer.availableVariants`,
     `viewer.variantName`):**
@@ -215,7 +224,11 @@ culling:
 ```
 
 Update a hotspot dynamically at runtime using `viewer.updateHotspot({ name,
-position, normal })`.
+position, normal, surface })`, pin hotspots to animated/skinned/morphed surfaces
+via `data-surface` (from `viewer.surfaceFromPoint(x, y)`), inspect live coordinates
+with `viewer.queryHotspot(name)`, and customize occluded/visible opacity with
+`--min-hotspot-opacity` (default `0.25`) and `--max-hotspot-opacity` (default `1`;
+focused hotspots stay at `--max-hotspot-opacity` via `:focus-within`).
 
 ### PBR Rendering, Tone Mapping, Post-Processing & Lighting Extensions
 

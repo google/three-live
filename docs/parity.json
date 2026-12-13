@@ -4828,6 +4828,170 @@
           "status": "gap"
         }
       }
+    },
+    {
+      "id": "method:queryHotspot",
+      "category": "method",
+      "name": "ThreeLiveElement.queryHotspot()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr3_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRHotspotRegistry.queryHotspot returns position, normal, canvasPosition and facingCamera for static and surface-pinned hotspots."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "HotspotRegistry.queryHotspot returns position, normal, canvasPosition and facingCamera for static and surface-pinned hotspots."
+        }
+      }
+    },
+    {
+      "id": "method:surfaceFromPoint",
+      "category": "method",
+      "name": "ThreeLiveElement.surfaceFromPoint()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr3_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRHotspotSurface.fromHit / parse / serialize / evaluate compute and evaluate <model-viewer> barycentric triangle surface pins on static, morphed, or skinned vertices."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "HotspotSurface.fromHit / parse / serialize / evaluate compute and evaluate <model-viewer> barycentric triangle surface pins on static, morphed, or skinned vertices."
+        }
+      }
+    },
+    {
+      "id": "method:materialFromPoint",
+      "category": "method",
+      "name": "ThreeLiveElement.materialFromPoint()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr3_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRMaterialPicker.materialFromHit resolves picked node/primitive hits to the active XRLiveRuntimeSession material state."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "MaterialPicker.materialFromHit and ThreeLiveFilamentRenderer.materialFromNode resolve picked node/primitive hits to GltfSceneIndex materials."
+        }
+      }
+    },
+    {
+      "id": "method:appendAnimation",
+      "category": "method",
+      "name": "ThreeLiveElement.appendAnimation()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr3_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRAnimationBlendController.appendAnimation blends clips with weight, fade, timeScale, repetitions, pingpong, and clampWhenFinished."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "AnimationBlendController.appendAnimation and ThreeLiveFilamentRenderer.appendAnimation blend clips via Filament Animator.applyCrossFade."
+        }
+      }
+    },
+    {
+      "id": "method:detachAnimation",
+      "category": "method",
+      "name": "ThreeLiveElement.detachAnimation()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr3_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRAnimationBlendController.detachAnimation removes blended layers immediately or with linear fade-out."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "AnimationBlendController.detachAnimation and ThreeLiveFilamentRenderer.detachAnimation remove blended layers immediately or with fade-out."
+        }
+      }
+    },
+    {
+      "id": "runtime:hotspot-surface-pinning",
+      "category": "runtime",
+      "name": "data-surface barycentric hotspot pinning on animated/skinned/morphed meshes",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr3_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRHotspotSurface evaluates barycentric positions and normals from live triangle vertices."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "HotspotSurface evaluates barycentric positions and normals from live triangle vertices."
+        }
+      }
+    },
+    {
+      "id": "runtime:css-hotspot-opacity",
+      "category": "runtime",
+      "name": "--min-hotspot-opacity, --max-hotspot-opacity & :focus-within visibility",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr3_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:appended-animations",
+      "category": "runtime",
+      "name": "appendedAnimations getter & append-animation / detach-animation events",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr3_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRAnimationBlendController.appendedAnimations tracks active blended clips and clears on model change."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "AnimationBlendController.appendedAnimations and ThreeLiveFilamentRenderer.appendedAnimations track active blended clips and clear on model change."
+        }
+      }
     }
   ],
   "exceptions": {
@@ -5390,6 +5554,14 @@
     "runtime:interact-stopped-event.android": {
       "kind": "permanent",
       "reason": "DOM CustomEvent of the web interact() helper."
+    },
+    "runtime:css-hotspot-opacity.ios": {
+      "kind": "permanent",
+      "reason": "CSS custom properties (--min-hotspot-opacity / --max-hotspot-opacity) and :focus-within styling for Shadow DOM hotspot overlays; native SwiftUI/Compose overlays style opacity directly."
+    },
+    "runtime:css-hotspot-opacity.android": {
+      "kind": "permanent",
+      "reason": "CSS custom properties (--min-hotspot-opacity / --max-hotspot-opacity) and :focus-within styling for Shadow DOM hotspot overlays; native SwiftUI/Compose overlays style opacity directly."
     }
   }
 }

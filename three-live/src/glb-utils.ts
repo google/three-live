@@ -255,6 +255,8 @@ export interface ViewOptions {
   onRenderScale?: (detail: RenderScaleDetail) => void;
   /** `<model-viewer>` pan reticle: `true` while a user pan gesture is active. */
   onPanChange?: (active: boolean) => void;
+  /** Called after an animation mixer step (keeps surface-pinned hotspots in sync). */
+  onAnimationFrame?: () => void;
 }
 
 /** `render-scale` event detail (`<model-viewer>` parity). */
