@@ -1148,6 +1148,15 @@ export class WalkthroughController {
   private currentEyeHeight = 1.65;
   private walkSpeed = DEFAULT_WALK_SPEED;
   private walkFov: number | null = DEFAULT_WALK_FOV;
+  /** Height of the last walkable surface stood on (void-hover fallback). */
+  private lastGroundY: number | null = null;
+  /** Orbit camera captured on entering walk/fly, restored on exit. */
+  private savedOrbit: {
+    target: [number, number, number] | null;
+    thetaDeg: number;
+    phiDeg: number;
+    distance: number;
+  } | null = null;
   private maxGlideDistance: number | null = null;
   private savedFov: number | null = null;
   private jumpSpeed = 4.6;
@@ -2051,6 +2060,7 @@ export class WalkthroughController {
         viewer,
       );
       if (gHit) {
+        this.lastGroundY = gHit.point[1];
         const diff = gHit.point[1] - this.footPos[1];
         if (Math.abs(diff) > 1e-4) {
           this.footPos[1] += diff * Math.min(1, Math.max(0.35, dt * 16));
@@ -2061,6 +2071,14 @@ export class WalkthroughController {
         return false;
       }
       if (this.gravity <= 0) return false;
+      // Nothing walkable anywhere below (floor layer hidden via `layers-ui`,
+      // walked off the edge of the site, hole in the model): hold height
+      // instead of free-falling to the safety floor under the scene.
+      if (!this.hasWalkableBelow(viewer, meshes)) {
+        this.standingMesh = null;
+        this.standingLocalFoot = null;
+        return false;
+      }
       this.grounded = false;
       this.standingMesh = null;
       this.standingLocalFoot = null;
@@ -2110,6 +2128,19 @@ export class WalkthroughController {
       this.recordStandingPlatform(gHit, viewer);
       return true;
     }
+    // Airborne over a void (e.g. jumped off an edge, floor hidden mid-air):
+    // level out at the last floor height rather than sinking under the scene.
+    if (
+      !gHit &&
+      this.lastGroundY !== null &&
+      nextY <= this.lastGroundY &&
+      !this.hasWalkableBelow(viewer, meshes)
+    ) {
+      this.footPos[1] = this.lastGroundY;
+      this.vy = 0;
+      this.grounded = true;
+      return true;
+    }
     // Clamp safety floor below scene bounds so open edges never drop to -Infinity
     const minFloorY = (viewer?.bounds?.min?.[1] ?? 0) - 10;
     if (nextY <= minFloorY) {
@@ -2120,6 +2151,23 @@ export class WalkthroughController {
     }
     this.footPos[1] = nextY;
     return true;
+  }
+
+  /** True when any visible walkable surface lies below the feet (down to under the scene). */
+  private hasWalkableBelow(viewer: any, meshes: ReadonlyArray<any>): boolean {
+    const minY = (viewer?.bounds?.min?.[1] ?? this.footPos[1] - 50) - 1;
+    const startY = this.footPos[1] + STEP_HEIGHT;
+    const range = Math.max(STEP_HEIGHT + STEP_DROP, startY - minY);
+    return (
+      raycastWalkthroughScene(
+        meshes,
+        [this.footPos[0], startY, this.footPos[2]],
+        [0, -1, 0],
+        range,
+        'walkable',
+        viewer,
+      ) !== null
+    );
   }
 
   private static doorKey(target: WalkthroughInteractTarget): string {
@@ -2582,6 +2630,18 @@ export class WalkthroughController {
       if (this.savedInteractive === null && typeof v.isInteractive === 'function') {
         this.savedInteractive = v.isInteractive();
       }
+      if (this.savedOrbit === null) {
+        const orbit = v.getCameraOrbit?.();
+        if (orbit && [orbit.theta, orbit.phi, orbit.radius].every(Number.isFinite)) {
+          const t = v.getTarget?.();
+          this.savedOrbit = {
+            target: Array.isArray(t) ? [t[0], t[1], t[2]] : null,
+            thetaDeg: orbit.theta * RAD2DEG,
+            phiDeg: orbit.phi * RAD2DEG,
+            distance: orbit.radius,
+          };
+        }
+      }
       v.setInteractive?.(false);
       if (this.walkFov !== null && typeof v.setFieldOfView === 'function') {
         if (this.savedFov === null && typeof v.getFieldOfView === 'function') {
@@ -2625,7 +2685,20 @@ export class WalkthroughController {
         v.setInteractive?.(this.savedInteractive);
         this.savedInteractive = null;
       }
+      // Return to the orbit view the user left, so Orbit is never stranded at
+      // a walk pose (e.g. underneath the scene after a fall).
+      const o = this.savedOrbit;
+      if (o) {
+        if (o.target) v.setTarget?.(o.target[0], o.target[1], o.target[2]);
+        else if (typeof v.clearTarget === 'function') v.clearTarget();
+        else v.setTarget?.(null);
+        v.setCamera?.(o.thetaDeg, o.phiDeg, o.distance);
+        v.jumpCameraToGoal?.();
+        v.render?.();
+      }
     }
+    this.savedOrbit = null;
+    this.lastGroundY = null;
   }
 
   private applyPoseToViewer(viewer: any): void {
