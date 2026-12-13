@@ -152,7 +152,7 @@ export interface WebSceneRenderer {
   evaluateAnimation(timeSec: number): void;
   getAvailableVariants(): string[];
   getVariantName(): string | null;
-  selectVariant(name: string | null): void;
+  selectVariant(name: string | null): boolean | void;
   getModelMaterials(): Array<{
     name: string;
     index: number;
@@ -160,6 +160,8 @@ export interface WebSceneRenderer {
     metallicFactor?: number;
     roughnessFactor?: number;
   }>;
+  // tslint:disable-next-line:no-any
+  getModel?(): any;
   // tslint:disable-next-line:no-any
   updateMeshTransforms(transforms: any): void;
 

@@ -2732,7 +2732,12 @@ async function runThreeViewTests() {
       clearcoat: 1.0,
     });
     inactiveVariantMat.userData = {envMapIntensity: 1.75};
-    (envView as any).gltfMaterials.push(userMat, inactiveVariantMat);
+    const envModel = envView.getModel();
+    const Ctor = envModel.materials[0].constructor as any;
+    envModel.materials.push(
+      new Ctor({onUpdate: () => {}}, envModel.materials.length, false, new Map(), new Set([userMat]), 'userMat', () => null),
+      new Ctor({onUpdate: () => {}}, envModel.materials.length + 1, false, new Map(), new Set([inactiveVariantMat]), 'inactiveVar', () => null),
+    );
 
     (envView as any).defaultEnvTarget = {texture: fakeEnvTex2, dispose() {}};
     (envView as any).applyDaylight();

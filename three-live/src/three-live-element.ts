@@ -101,6 +101,21 @@ import {
   resolveKtx2TranscoderLocation,
 } from './decoder-locations';
 import {
+  Image,
+  Material,
+  Model,
+  PBRMetallicRoughness,
+  Sampler,
+  Texture,
+  TextureInfo,
+  type AlphaMode,
+  type MagFilter,
+  type MinFilter,
+  type Vector2D,
+  type Vector2DInterface,
+  type WrapMode,
+} from './scene-graph';
+import {
   evaluateCssTerms,
   normalizeCssValue,
   usesScroll,
@@ -347,10 +362,22 @@ function mapResourceUrl(url: string): string {
   return map ? String(map(url)) : url;
 }
 
-/** `<model-viewer>` scene-graph classes for `instanceof` checks. */
-export class Model {}
-export class Material {}
-export class PBRMetallicRoughness {}
+/** Re-export `<model-viewer>` scene-graph classes for `instanceof` checks. */
+export {
+  Image,
+  Material,
+  Model,
+  PBRMetallicRoughness,
+  Sampler,
+  Texture,
+  TextureInfo,
+  type AlphaMode,
+  type MagFilter,
+  type MinFilter,
+  type Vector2D,
+  type Vector2DInterface,
+  type WrapMode,
+};
 
 /** `<model-viewer>` `interact()` keyframed path (fractions of the element size). */
 export interface InteractPath {
@@ -1157,6 +1184,10 @@ export class ThreeLiveElement extends BaseElement {
   static Model = Model;
   static Material = Material;
   static PBRMetallicRoughness = PBRMetallicRoughness;
+  static TextureInfo = TextureInfo;
+  static Texture = Texture;
+  static Sampler = Sampler;
+  static Image = Image;
 
   protected defaultRendererName = 'auto';
   public viewer: ThreeView | null = null;
@@ -1201,6 +1232,9 @@ export class ThreeLiveElement extends BaseElement {
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   /** Host scene limits to apply when `currentModel` is (re)loaded. */
   private currentModelLimits: HostSceneLimits | undefined = undefined;
+  // tslint:disable-next-line:no-any
+  private _originalGltfJson: Record<string, any> | null = null;
+  private _syncingVariant = false;
   private _assetResolver?: AssetBytesResolver | null;
   private _assetResolverLimits?: AssetResolverLimits | null;
   private _lastAssetResolution: {
@@ -1577,6 +1611,7 @@ export class ThreeLiveElement extends BaseElement {
     this.toastTimer = null;
     this.viewer?.destroy();
     this.viewer = null;
+    this._originalGltfJson = null;
     this.isModelLoaded = false;
     this.deferredLazyLoad = false;
     this.syncModelVisibility();
@@ -1868,7 +1903,7 @@ export class ThreeLiveElement extends BaseElement {
         break;
 
       case 'variant-name':
-        if (v) this.selectVariant(newVal);
+        if (v && !this._syncingVariant) this.selectVariant(newVal);
         break;
 
       case 'auto-rotate':
@@ -2515,36 +2550,123 @@ export class ThreeLiveElement extends BaseElement {
 
   selectVariant(name: string | null): boolean {
     if (!this.viewer) return false;
-    const applied = this.viewer.selectVariant(name);
+    const applied = this.viewer.selectVariant(name) !== false;
     if (applied) {
-      this.fireEvent('variant-applied', {
-        variantName: this.viewer.getVariantName(),
+      const ready =
+        (this.viewer as {whenVariantReady?: () => Promise<void>}).whenVariantReady?.() ??
+        Promise.resolve();
+      ready.then(() => {
+        this.fireEvent('variant-applied', {
+          variantName: this.viewer?.getVariantName() ?? null,
+        });
       });
     }
     return applied;
   }
 
-  get model(): {
-    materials: ReturnType<ThreeView['getModelMaterials']>;
-    getMaterialByName: (
-      name: string,
-    ) => ReturnType<ThreeView['getModelMaterials']>[number] | null;
-  } {
-    const materials = this.viewer ? this.viewer.getModelMaterials() : [];
-    const tag = (o: unknown, C: {prototype: object}) =>
-      o && typeof o === 'object' && !(o instanceof C) && Object.setPrototypeOf(o, C.prototype);
-    for (const m of materials) {
-      tag(m, Material);
-      tag(m.pbrMetallicRoughness, PBRMetallicRoughness);
+  /** Deep copy of the loaded glTF JSON as loaded (null if no model is loaded). */
+  // tslint:disable-next-line:no-any
+  get originalGltfJson(): Record<string, any> | null {
+    if (this._originalGltfJson) return this._originalGltfJson;
+    // tslint:disable-next-line:no-any
+    const raw = (this.viewer as {gltf?: any} | null)?.gltf;
+    if (raw) {
+      this._originalGltfJson = JSON.parse(JSON.stringify(raw));
+      return this._originalGltfJson;
     }
-    return Object.setPrototypeOf(
-      {
-        materials,
-        getMaterialByName(name: string) {
-          return materials.find((m) => m.name === name) ?? null;
-        },
-      },
-      Model.prototype,
+    return null;
+  }
+
+  get model(): Model {
+    const live = (this.viewer as {getModel?: () => Model} | null)?.getModel?.();
+    if (live) return live;
+    const m = new Model();
+    if (this.viewer) {
+      m.materials.push(...(this.viewer.getModelMaterials() as unknown as Material[]));
+    }
+    return m;
+  }
+
+  private assertUrlAllowed(url: string, feature: string, isScript = false): string {
+    const mapped = isScript ? url.trim() : mapResourceUrl(url);
+    if (isScript) {
+      if (!mapped) {
+        throw new Error('Set ModelViewerElement.lottieLoaderLocation before calling createLottieTexture().');
+      }
+      const isRel = isSameOriginRelativeUrl(mapped);
+      if ((!isRel && !/^https?:\/\//i.test(mapped)) || (isRel && !/\.m?js(\?|#|$)/i.test(mapped))) {
+        throw new Error(`Disallowed ${feature} URL "${sanitizeDiagnosticUrl(mapped)}".`);
+      }
+      if (!isRel && !this.checkCapability('remote_content', feature, {url: mapped})) {
+        throw new Error(`Capability 'remote_content' denied for ${feature} "${sanitizeDiagnosticUrl(mapped)}".`);
+      }
+      return mapped;
+    }
+    if (!isNonNetworkUrl(mapped) && !this.checkCapability('remote_content', feature, {url: mapped})) {
+      throw new Error(`Capability 'remote_content' denied for ${feature} "${sanitizeDiagnosticUrl(mapped)}".`);
+    }
+    return mapped;
+  }
+
+  /** Creates a scene-graph `Texture` from an image or KTX2 URI (`<model-viewer>` parity). */
+  public async createTexture(
+    uri: string,
+    type?: string,
+  ): Promise<Texture | null> {
+    const mapped = this.assertUrlAllowed(uri, 'createTexture');
+    // tslint:disable-next-line:no-any
+    const v = this.viewer as any;
+    if (!v?.createTextureFromUri) return null;
+    return v.createTextureFromUri(
+      uri,
+      mapped,
+      type ?? inferImageMime(mapped),
+      this.withCredentials,
+      this,
+    );
+  }
+
+  /** Creates a looping muted `VideoTexture` wrapped as a scene-graph `Texture` (`<model-viewer>` parity). */
+  public createVideoTexture(uri: string): Texture {
+    const mapped = this.assertUrlAllowed(uri, 'createVideoTexture');
+    // tslint:disable-next-line:no-any
+    const v = this.viewer as any;
+    if (!v?.createVideoTextureFromUri) {
+      throw new Error('Viewer is not initialized.');
+    }
+    return v.createVideoTextureFromUri(uri, mapped, this.withCredentials);
+  }
+
+  /** Creates an HTML `<canvas>` texture wrapped as a scene-graph `Texture` (`<model-viewer>` parity). */
+  public createCanvasTexture(): Texture {
+    // tslint:disable-next-line:no-any
+    const v = this.viewer as any;
+    if (!v?.createCanvasTexture) {
+      throw new Error('Viewer is not initialized.');
+    }
+    return v.createCanvasTexture();
+  }
+
+  /** Dynamically loads `LottieLoader` from `lottieLoaderLocation` and returns a Lottie `Texture`. */
+  public async createLottieTexture(
+    uri: string,
+    quality = 1,
+  ): Promise<Texture | null> {
+    const mapped = this.assertUrlAllowed(uri, 'createLottieTexture');
+    const loaderUrl = this.assertUrlAllowed(
+      ThreeLiveElement.lottieLoaderLocation,
+      'lottieLoader',
+      true,
+    );
+    // tslint:disable-next-line:no-any
+    const v = this.viewer as any;
+    if (!v?.createLottieTextureFromUri) return null;
+    return v.createLottieTextureFromUri(
+      uri,
+      mapped,
+      loaderUrl,
+      quality,
+      this.withCredentials,
     );
   }
 
@@ -2618,34 +2740,21 @@ export class ThreeLiveElement extends BaseElement {
               throw new Error('Current model cannot be exported as glTF/GLB.');
             })();
 
-    // Sync any runtime PBR edits from el.model.materials onto a shallow clone.
-    let exportGltf = glbData.gltf;
-    const liveMats = (
-      this.viewer as {getModelMaterials?: () => any[]} | null
-    )?.getModelMaterials?.();
-    if (
-      Array.isArray(liveMats) &&
-      liveMats.length > 0 &&
-      Array.isArray(exportGltf?.materials)
-    ) {
-      const clonedMats = exportGltf.materials.map((m: any, i: number) => {
-        const live = liveMats[i]?.pbrMetallicRoughness;
-        if (!live || !m) return m;
-        return {
-          ...m,
-          pbrMetallicRoughness: {
-            ...(m.pbrMetallicRoughness || {}),
-            baseColorFactor: live.baseColorFactor,
-            metallicFactor: live.metallicFactor,
-            roughnessFactor: live.roughnessFactor,
-          },
-        };
-      });
-      exportGltf = {...exportGltf, materials: clonedMats};
-    }
-
-    exportGltf = this.withModelTransform({...glbData, gltf: exportGltf}).gltf;
-    const packedBuf = packGLBDataToArrayBuffer({...glbData, gltf: exportGltf});
+    // Sync live scene-graph material/texture/sampler/variant edits into a cloned glTF+BIN.
+    const synced = await this.model.exportToGltf(
+      glbData.gltf,
+      glbData.bin,
+      options?.maxTextureSize,
+    );
+    const exportGltf = this.withModelTransform({
+      ...glbData,
+      gltf: synced.gltf,
+    }).gltf;
+    const packedBuf = packGLBDataToArrayBuffer({
+      ...glbData,
+      gltf: exportGltf,
+      bin: synced.bin,
+    });
     if (options?.binary !== false) {
       return new Blob([packedBuf], {type: 'model/gltf-binary'});
     }
@@ -3135,6 +3244,7 @@ export class ThreeLiveElement extends BaseElement {
     current: AbortController,
   ): Promise<GLBData | undefined> {
     current.signal.throwIfAborted();
+    this._originalGltfJson = null;
     if (!this.viewer) {
       this.currentModel = model;
       this.currentModelLimits = limits;
@@ -3298,6 +3408,9 @@ export class ThreeLiveElement extends BaseElement {
         }
       }
       this.currentModel = glbData;
+      this._originalGltfJson = glbData.gltf
+        ? JSON.parse(JSON.stringify(glbData.gltf))
+        : null;
       this.currentModelLimits = effectiveLimits;
       if (assetSummary) {
         this._lastAssetResolution = assetSummary;
@@ -4277,6 +4390,11 @@ export class ThreeLiveElement extends BaseElement {
       onPanChange: (active: boolean) => {
         const st = this.panTargetEl?.style;
         if (st) st.opacity = active ? '1' : '0';
+      },
+      onVariantChange: (name: string | null) => {
+        this._syncingVariant = true;
+        this.setAttr('variant-name', name);
+        this._syncingVariant = false;
       },
       onAnimationFrame: () => {
         if (this.hasSurfaceHotspots) {

@@ -33,6 +33,21 @@ import type {
 } from './three-live/src/three-live-element';
 
 export type {InteractFinger, InteractPath};
+export {
+  Image,
+  Material,
+  Model,
+  PBRMetallicRoughness,
+  Sampler,
+  Texture,
+  TextureInfo,
+  type AlphaMode,
+  type MagFilter,
+  type MinFilter,
+  type Vector2D,
+  type Vector2DInterface,
+  type WrapMode,
+} from './three-live/src/scene-graph';
 import type {
   CameraDetail,
   GLBData,
