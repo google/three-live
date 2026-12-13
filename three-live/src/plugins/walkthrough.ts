@@ -1204,6 +1204,23 @@ export class WalkthroughController {
   // Proximity auto-open door state (key -> original target for faithful close dispatch)
   private autoOpenAccum = 0;
   private readonly autoOpenedDoors = new Map<string, WalkthroughInteractTarget>();
+  /**
+   * Doors the user clicked / pressed [E] on. Auto-open leaves them alone until
+   * the walker leaves their zone, so a manual toggle is never undone by the
+   * proximity logic on the next tick.
+   */
+  private readonly manualDoors = new Set<string>();
+  /**
+   * Closed-state center of each door, used for auto-open distances so a door
+   * swinging open (its slab center moving ~0.5 m) doesn't read as "walker
+   * moved away" and auto-close itself.
+   */
+  private readonly doorAnchors = new Map<string, [number, number, number]>();
+  /**
+   * Believed open state per door. `pointer/onSelect` door graphs toggle, so
+   * auto-open must only fire on closed doors and auto-close on open ones.
+   */
+  private readonly doorOpen = new Map<string, boolean>();
 
   // Optional HUD reticle / interact prompt & click-to-glide floor ring
   private hudEl: HTMLElement | null = null;
@@ -1525,6 +1542,9 @@ export class WalkthroughController {
     this.standingMesh = null;
     this.standingLocalFoot = null;
     this.autoOpenedDoors.clear();
+    this.manualDoors.clear();
+    this.doorAnchors.clear();
+    this.doorOpen.clear();
     if (!this.customBookmarks) {
       this.bookmarks = extractWalkthroughBookmarks(
         viewer?.gltf,
@@ -1988,6 +2008,9 @@ export class WalkthroughController {
     this.keys.clear();
     this.activeTouches.clear();
     this.autoOpenedDoors.clear();
+    this.manualDoors.clear();
+    this.doorAnchors.clear();
+    this.doorOpen.clear();
   }
 
   private getEyePoint(): [number, number, number] {
@@ -2181,15 +2204,14 @@ export class WalkthroughController {
     target: WalkthroughInteractTarget,
     fromAutoOpen = false,
   ): void {
-    if (
-      !fromAutoOpen &&
-      this.autoOpenRadius > 0 &&
-      target.kind === 'door' &&
-      target.hit.distance <= this.autoOpenRadius * 1.5
-    ) {
+    if (target.kind === 'door') {
       const k = WalkthroughController.doorKey(target);
-      if (this.autoOpenedDoors.has(k)) this.autoOpenedDoors.delete(k);
-      else this.autoOpenedDoors.set(k, target);
+      this.doorOpen.set(k, !this.doorOpen.get(k));
+      if (!fromAutoOpen && this.autoOpenRadius > 0) {
+        // The user takes ownership of this door until they walk away from it.
+        this.autoOpenedDoors.delete(k);
+        this.manualDoors.add(k);
+      }
     }
     const detail = {
       meshName: target.hit.meshName,
@@ -2242,10 +2264,12 @@ export class WalkthroughController {
       const cz = (b[2] + b[5]) * 0.5;
       const wm = getMeshWorldMatrix(mesh, viewer);
       const wp = transformPointMat4(wm, [cx, cy, cz]);
-      const dist = Math.hypot(wp[0] - eye[0], wp[1] - eye[1], wp[2] - eye[2]);
-      if (dist > this.autoOpenRadius * 1.65) continue;
+      const liveDist = Math.hypot(wp[0] - eye[0], wp[1] - eye[1], wp[2] - eye[2]);
+      // +1 m slack: an open door's slab center can sit well away from its
+      // closed position; the anchor below gives the real distance.
+      if (liveDist > this.autoOpenRadius * 1.65 + 1) continue;
       const fakeHit: WalkthroughRayHit = {
-        distance: dist,
+        distance: liveDist,
         point: wp,
         normal: [0, 0, 1],
         meshName: String(mesh.name ?? ''),
@@ -2257,16 +2281,32 @@ export class WalkthroughController {
       const target = findInteractiveTarget(fakeHit, viewer.gltf);
       if (!target || target.kind !== 'door') continue;
       const key = WalkthroughController.doorKey(target);
+      let anchor = this.doorAnchors.get(key);
+      if (!anchor) {
+        anchor = [wp[0], wp[1], wp[2]];
+        this.doorAnchors.set(key, anchor);
+      }
+      const dist = Math.hypot(anchor[0] - eye[0], anchor[1] - eye[1], anchor[2] - eye[2]);
+      if (dist > this.autoOpenRadius * 1.65) continue;
       const prev = seenTargets.get(key);
       if (!prev || dist < prev.dist) {
         seenTargets.set(key, {dist, target});
+      }
+    }
+    // Release manual ownership once the walker has left the door's zone.
+    for (const key of Array.from(this.manualDoors)) {
+      const entry = seenTargets.get(key);
+      if (!entry || entry.dist > this.autoOpenRadius * 1.5) {
+        this.manualDoors.delete(key);
       }
     }
     // Open doors entered within radius
     for (const [key, entry] of seenTargets) {
       if (
         entry.dist <= this.autoOpenRadius &&
-        !this.autoOpenedDoors.has(key)
+        !this.autoOpenedDoors.has(key) &&
+        !this.manualDoors.has(key) &&
+        !this.doorOpen.get(key)
       ) {
         this.autoOpenedDoors.set(key, entry.target);
         this.dispatchInteract(viewer, entry.target, true);
@@ -2277,7 +2317,9 @@ export class WalkthroughController {
       const entry = seenTargets.get(key);
       if (!entry || entry.dist > this.autoOpenRadius * 1.5) {
         this.autoOpenedDoors.delete(key);
-        this.dispatchInteract(viewer, entry?.target ?? savedTarget, true);
+        if (this.doorOpen.get(key)) {
+          this.dispatchInteract(viewer, entry?.target ?? savedTarget, true);
+        }
       }
     }
   }

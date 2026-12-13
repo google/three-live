@@ -840,6 +840,48 @@ check(
     `auto-open-doors fires close once past 1.5x radius with preserved meshName (${autoEvents[1]?.detail?.meshName})`,
   );
 
+  // Clicking / [E] on a door inside the auto-open zone toggles it exactly once:
+  // auto-open must not undo the manual toggle on the next ticks (the
+  // house_model "door opens then immediately closes" bug).
+  {
+    const clickHost = makeMockHost(
+      {navigation: 'walkthrough', 'camera-start': '0 0 3.2', 'auto-open-doors': '1.6m'},
+      glbMeshes,
+      6,
+    );
+    clickHost.viewer.gltf = gltf;
+    clickHost.viewer.worldMatrices = worldMatrices;
+    walkthroughPlugin.onElementConnected!(clickHost.host);
+    walkthroughPlugin.onLoadModel!(clickHost.viewer);
+    const interacts = () =>
+      clickHost.events.filter((e) => e.type === 'walkthrough-interact').length;
+    walkthroughPlugin.onUpdate!(clickHost.viewer, 0.15);
+    // Walk in: auto-open fires once.
+    clickHost.host.teleportTo!(0, 0, 1.0);
+    walkthroughPlugin.onUpdate!(clickHost.viewer, 0.15);
+    check(interacts() === 1, 'auto-open opens the door once on approach');
+    // User clicks the (open) door to close it while standing in the zone.
+    const t1 = clickHost.host.interact!();
+    for (let i = 0; i < 8; i++) walkthroughPlugin.onUpdate!(clickHost.viewer, 0.15);
+    check(
+      t1 !== null && interacts() === 2,
+      `manual toggle inside the zone is not undone by auto-open (interacts=${interacts()})`,
+    );
+    // Click again to reopen: still exactly one more toggle, none from auto logic.
+    clickHost.host.interact!();
+    for (let i = 0; i < 8; i++) walkthroughPlugin.onUpdate!(clickHost.viewer, 0.15);
+    check(interacts() === 3, `second manual toggle sticks (interacts=${interacts()})`);
+    // Walking away leaves a manually opened door alone (no surprise close).
+    clickHost.host.teleportTo!(0, 0, 3.2);
+    for (let i = 0; i < 4; i++) walkthroughPlugin.onUpdate!(clickHost.viewer, 0.15);
+    check(interacts() === 3, 'leaving does not auto-close a door the user opened');
+    // Coming back: door is believed open, so auto-open does not toggle it shut.
+    clickHost.host.teleportTo!(0, 0, 1.0);
+    for (let i = 0; i < 4; i++) walkthroughPlugin.onUpdate!(clickHost.viewer, 0.15);
+    check(interacts() === 3, 'approaching an already-open door does not toggle it closed');
+    walkthroughPlugin.onElementDisconnected!(clickHost.host);
+  }
+
   // Verify findInteractiveTarget returns null for non-interactive floor mesh
   const nonInterHit = raycastWalkthroughScene(
     glbMeshes,
