@@ -1054,7 +1054,9 @@ function classifyInteractKind(
   name: string,
   meta: any,
 ): WalkthroughInteractKind {
-  const hint = String(meta?.xr?.interact ?? meta?.interact ?? '').toLowerCase();
+  const hint = String(meta?.xr?.interact ?? meta?.interact ?? '')
+    .trim()
+    .toLowerCase();
   if (hint === 'door' || meta?.door) return 'door';
   if (hint === 'window' || meta?.window) return 'window';
   if (hint === 'drawer' || meta?.drawer) return 'drawer';

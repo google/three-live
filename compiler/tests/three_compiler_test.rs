@@ -9043,3 +9043,36 @@ fn test_read_glb_expands_ext_mesh_gpu_instancing() {
         assert!((m[0] - 1.0).abs() < 1e-4 && (m[15] - 1.0).abs() < 1e-6);
     }
 }
+
+#[test]
+fn test_kit_rig_xr_interact_is_canonical_trait() {
+    // `userData.xr.interact` (kit door/window/drawer/elevator rigs, read by the
+    // walkthrough) must not be reported as an unknown XR key (TL201).
+    let script = r#"
+        scene.add(THREE.Architecture.createDoorGroup({ name: 'TestDoor' }));
+        const win = THREE.Architecture.createWindowGroup({ name: 'TestWindow', style: 'double-hung' });
+        win.position.set(2, 1, 0);
+        scene.add(win);
+        const cab = THREE.Interior.createCabinetGroup({ name: 'TestCabinet', drawers: 2, doors: 1 });
+        cab.position.set(0, 0, 2);
+        scene.add(cab);
+        const elev = THREE.Architecture.createElevatorGroup({ name: 'TestElevator', floors: [0, 3.0] });
+        elev.position.set(3, 0, 2);
+        scene.add(elev);
+        const bad = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+        bad.name = 'BadInteract';
+        bad.userData.xr = { interact: 'dor' };
+        scene.add(bad);
+    "#;
+    let (scene_opt, diags) = three_live_compiler::validate_scene_source(script, "test_interact.js");
+    assert!(scene_opt.is_some(), "scene should extract: {:?}", diags);
+    let interact_diags: Vec<_> =
+        diags.iter().filter(|d| d.code == "TL201" && d.message.contains("interact")).collect();
+    assert_eq!(interact_diags.len(), 1, "only the typo should warn: {:?}", interact_diags);
+    assert!(
+        interact_diags[0].message.contains("BadInteract")
+            && interact_diags[0].message.contains("did you mean 'door'"),
+        "unexpected interact diagnostic: {:?}",
+        interact_diags[0]
+    );
+}

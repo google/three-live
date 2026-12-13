@@ -302,6 +302,12 @@ data class XRLiveNodeTraits(
   val lod: XRLodTrait? = null,
   /** `"walkable"` or `"blocked"` when authored via `navigable`. */
   val navigable: String? = null,
+  /**
+   * Walkthrough interaction kind (`"door"`, `"window"`, `"drawer"`, or `"elevator"`) from
+   * `userData.xr.interact` on kit rigs; hosts use it to build `WalkthroughBoxCollider`s. Other
+   * values parse to `null`.
+   */
+  val interact: String? = null,
   /** Explicit multi-user `shared-room` transform sync flag (`null` inherits grabbable default). */
   val sync: Boolean? = null,
   /** `"none"` when the node must not receive pointer events. */
@@ -1115,6 +1121,19 @@ object XRLiveSceneCoreHelper {
     return XRAnchorPersistTrait(id = id, persist = true)
   }
 
+  /** Canonical `userData.xr.interact` kinds (the web walkthrough's specific classifications). */
+  @JvmStatic val INTERACT_KINDS: List<String> = listOf("door", "window", "drawer", "elevator")
+
+  /**
+   * Port of `parseInteract()`: case-insensitive canonical kind, otherwise `null` (the web
+   * walkthrough still treats other truthy values as a generic interactive target).
+   */
+  @JvmStatic
+  fun parseInteract(raw: Any?): String? {
+    val k = (raw as? String)?.trim()?.lowercase() ?: return null
+    return if (k in INTERACT_KINDS) k else null
+  }
+
   /** Port of `parseNavigable()`. */
   @JvmStatic
   fun parseNavigable(raw: Any?): String? {
@@ -1607,6 +1626,7 @@ object XRLiveSceneCoreHelper {
       ik = parseIK(xr["ik"] ?: sc["ik"]),
       lod = parseLod(xr["lod"] ?: sc["lod"]),
       navigable = parseNavigable(xr["navigable"] ?: sc["navigable"]),
+      interact = parseInteract(xr["interact"]),
       sync = (xr["sync"] as? Boolean) ?: (MiniJson.asMap(sc["sync"])?.get("enabled") as? Boolean),
       pointerEvents = if (xr["pointerEvents"] == "none") "none" else null,
       schemaVersion =
