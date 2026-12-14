@@ -5731,6 +5731,25 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
         }
       }
+    },
+    {
+      "id": "feature:trusted-host-limits",
+      "category": "feature",
+      "name": "Per-element el.sandboxLimits (Web) & trusted compileTrusted(limitsProfile) FFI/JNI (iOS/Android) with fail-closed strict defaults",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/phase2a_trusted_limits_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
+        }
+      }
     }
   ],
   "exceptions": {

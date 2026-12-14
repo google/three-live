@@ -37,6 +37,20 @@ public final class NativeThreeCompilerBackend: ThreeCompilerBackend, @unchecked 
     }
   }
 
+  public func compileTrustedToGLBSync(
+    _ script: String,
+    limits: ThreeCompilerLimitsProfile
+  ) throws -> Data {
+    let cScript = try ThreeCompiler.validateNullFreeUTF8(script)
+    let profile = limits.rawValue
+    return try ThreeCompiler.performOnCompilerThread {
+      let result = cScript.withUnsafeBufferPointer { ptr in
+        three_live_compile_trusted(ptr.baseAddress, profile)
+      }
+      return try Self.takeOwnership(of: result, operation: "compileTrusted")
+    }
+  }
+
   public func compileToUSDZSync(_ script: String) throws -> Data {
     let cScript = try ThreeCompiler.validateNullFreeUTF8(script)
     return try ThreeCompiler.performOnCompilerThread {
@@ -44,6 +58,20 @@ public final class NativeThreeCompilerBackend: ThreeCompilerBackend, @unchecked 
         three_live_compile_usdz(ptr.baseAddress)
       }
       return try Self.takeOwnership(of: result, operation: "compileUSDZ")
+    }
+  }
+
+  public func compileTrustedToUSDZSync(
+    _ script: String,
+    limits: ThreeCompilerLimitsProfile
+  ) throws -> Data {
+    let cScript = try ThreeCompiler.validateNullFreeUTF8(script)
+    let profile = limits.rawValue
+    return try ThreeCompiler.performOnCompilerThread {
+      let result = cScript.withUnsafeBufferPointer { ptr in
+        three_live_compile_usdz_trusted(ptr.baseAddress, profile)
+      }
+      return try Self.takeOwnership(of: result, operation: "compileUSDZTrusted")
     }
   }
 

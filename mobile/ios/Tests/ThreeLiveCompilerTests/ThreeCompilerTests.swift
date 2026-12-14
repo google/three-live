@@ -940,4 +940,32 @@ final class ThreeCompilerTests: XCTestCase {
     let glb = try await ThreeCompiler.compile(probeScript)
     XCTAssertEqual(Array(glb.prefix(4)), Self.glbMagic)
   }
+
+  func testTrustedLimitsProfileAllowsLargerLocalScenesWhileDefaultStaysStrict() async throws {
+    ThreeCompiler.setBackend(nil)
+    let bigScript = """
+      const geo = new THREE.SphereGeometry(1, 350, 350);
+      const mat = new THREE.MeshStandardMaterial({ color: 0x336699 });
+      scene.add(new THREE.Mesh(geo, mat));
+      """
+    // Default compile() stays hard-pinned to strict and rejects >100k vertices
+    do {
+      _ = try await ThreeCompiler.compile(bigScript)
+      XCTFail("Expected default ThreeCompiler.compile to enforce strict 100k vertex cap")
+    } catch {}
+
+    // Trusted compileTrusted(..., limits: .web) succeeds for trusted local scenes
+    let glb = try await ThreeCompiler.compileTrusted(bigScript, limits: .web)
+    XCTAssertEqual(Array(glb.prefix(4)), Self.glbMagic)
+
+    // Subsequent default compile() on the SAME warm thread must tighten back to strict
+    do {
+      _ = try await ThreeCompiler.compile(bigScript)
+      XCTFail("Expected warm compiler VM to tighten back to strict after compileTrusted(.web)")
+    } catch {}
+
+    let smallScript = "scene.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial()));"
+    let usdz = try await ThreeCompiler.compileUSDZTrusted(smallScript, limits: .web)
+    XCTAssertEqual(Array(usdz.prefix(4)), [0x50, 0x4B, 0x03, 0x04])
+  }
 }

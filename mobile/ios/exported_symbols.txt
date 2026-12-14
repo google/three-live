@@ -16,7 +16,9 @@
 # in mobile/ios/Sources/ThreeLiveCompilerC/include/ThreeLiveCompiler.h (disjoint from
 # ThreeLiveKernels.xcframework).
 _three_live_compile
+_three_live_compile_trusted
 _three_live_compile_usdz
+_three_live_compile_usdz_trusted
 _three_live_compile_usdz_with_ao
 _three_live_glb_to_usdz
 _three_live_glb_to_usdz_with_ao

@@ -24,6 +24,25 @@ fn with_strict_boa<R>(f: impl FnOnce() -> R) -> R {
         with_engine_kind(JsEngineKind::Boa, || with_limits(CompilerLimits::strict(), f))
     })
 }
+
+#[inline]
+fn resolve_trusted_limits_profile(limits_profile: u8) -> Result<CompilerLimits, String> {
+    match limits_profile {
+        0 => Ok(CompilerLimits::strict()),
+        1 => Ok(CompilerLimits::web()),
+        2 => Ok(CompilerLimits::studio()),
+        _ => Err(format!(
+            "Invalid trusted limits_profile ({limits_profile}); expected 0 (strict), 1 (web), or 2 (studio)"
+        )),
+    }
+}
+
+#[inline]
+fn with_trusted_boa<R>(limits: CompilerLimits, f: impl FnOnce() -> R) -> R {
+    crate::constants::with_asset_dir(None, || {
+        with_engine_kind(JsEngineKind::Boa, || with_limits(limits, f))
+    })
+}
 use crate::{
     transcode_glb_to_usdz, transcode_glb_to_usdz_with_ao, transcode_three_to_glb,
     transcode_three_to_usdz, transcode_three_to_usdz_with_ao, ConversionResult, UsdzAoMode,
@@ -100,7 +119,14 @@ impl ThreeLiveGlbBuffer {
 /// # Safety
 /// `script` must be a valid, null-terminated C string.
 unsafe fn borrow_script<'a>(script: *const c_char) -> Result<&'a str, ThreeLiveGlbBuffer> {
-    let max_scan = SECURITY_3D_MAX_SCRIPT_BYTES + 1;
+    borrow_script_with_limit(script, SECURITY_3D_MAX_SCRIPT_BYTES)
+}
+
+unsafe fn borrow_script_with_limit<'a>(
+    script: *const c_char,
+    max_bytes: usize,
+) -> Result<&'a str, ThreeLiveGlbBuffer> {
+    let max_scan = max_bytes.saturating_add(1);
     let base = script as *const u8;
     let mut len = 0usize;
     while len < max_scan {
@@ -109,10 +135,15 @@ unsafe fn borrow_script<'a>(script: *const c_char) -> Result<&'a str, ThreeLiveG
         }
         len += 1;
     }
-    if len > SECURITY_3D_MAX_SCRIPT_BYTES {
+    if len > max_bytes {
+        let label = if max_bytes == SECURITY_3D_MAX_SCRIPT_BYTES {
+            "SECURITY_3D_MAX_SCRIPT_BYTES"
+        } else {
+            "max_script_bytes"
+        };
         return Err(ThreeLiveGlbBuffer::with_error(&format!(
-            "Script length (>= {}) exceeds SECURITY_3D_MAX_SCRIPT_BYTES ({})",
-            len, SECURITY_3D_MAX_SCRIPT_BYTES
+            "Script length (>= {}) exceeds {} ({})",
+            len, label, max_bytes
         )));
     }
     let raw = std::slice::from_raw_parts(base, len);
@@ -144,6 +175,74 @@ pub unsafe extern "C" fn three_live_compile(script: *const c_char) -> ThreeLiveG
     })
     .unwrap_or_else(|_| {
         ThreeLiveGlbBuffer::with_error("Internal compiler panic caught safely at FFI boundary")
+    })
+}
+
+/// Compiles a trusted local Three.js scene script into a binary GLB wire buffer
+/// using the requested `limits_profile` (`0` = strict, `1` = web, `2` = studio).
+///
+/// Existing `three_live_compile` remains hard-pinned to `strict` for untrusted inputs.
+///
+/// # Safety
+/// `script` must be a valid, null-terminated C string or null.
+#[no_mangle]
+pub unsafe extern "C" fn three_live_compile_trusted(
+    script: *const c_char,
+    limits_profile: u8,
+) -> ThreeLiveGlbBuffer {
+    std::panic::catch_unwind(|| {
+        if script.is_null() {
+            return ThreeLiveGlbBuffer::with_error("Null script pointer provided");
+        }
+        let limits = match resolve_trusted_limits_profile(limits_profile) {
+            Ok(l) => l,
+            Err(err) => return ThreeLiveGlbBuffer::with_error(&err),
+        };
+        let script_str = match borrow_script_with_limit(script, limits.max_script_bytes) {
+            Ok(s) => s,
+            Err(buf) => return buf,
+        };
+
+        match with_trusted_boa(limits, || transcode_three_to_glb(script_str)) {
+            Ok(bytes) => ThreeLiveGlbBuffer::from_vec(bytes),
+            Err(err) => ThreeLiveGlbBuffer::with_error(&err),
+        }
+    })
+    .unwrap_or_else(|_| {
+        ThreeLiveGlbBuffer::with_error("Internal compiler panic caught safely at FFI boundary")
+    })
+}
+
+/// Compiles a trusted local Three.js scene script directly into a binary USDZ wire buffer
+/// using the requested `limits_profile` (`0` = strict, `1` = web, `2` = studio).
+///
+/// # Safety
+/// `script` must be a valid, null-terminated C string or null.
+#[no_mangle]
+pub unsafe extern "C" fn three_live_compile_usdz_trusted(
+    script: *const c_char,
+    limits_profile: u8,
+) -> ThreeLiveBuffer {
+    std::panic::catch_unwind(|| {
+        if script.is_null() {
+            return ThreeLiveBuffer::with_error("Null script pointer provided");
+        }
+        let limits = match resolve_trusted_limits_profile(limits_profile) {
+            Ok(l) => l,
+            Err(err) => return ThreeLiveBuffer::with_error(&err),
+        };
+        let script_str = match borrow_script_with_limit(script, limits.max_script_bytes) {
+            Ok(s) => s,
+            Err(buf) => return buf,
+        };
+
+        match with_trusted_boa(limits, || transcode_three_to_usdz(script_str)) {
+            Ok(bytes) => ThreeLiveBuffer::from_vec(bytes),
+            Err(err) => ThreeLiveBuffer::with_error(&err),
+        }
+    })
+    .unwrap_or_else(|_| {
+        ThreeLiveBuffer::with_error("Internal compiler panic caught safely at FFI boundary")
     })
 }
 
@@ -760,6 +859,71 @@ mod tests {
             three_live_free_buffer(pre_glb.data, pre_glb.capacity);
             three_live_free_buffer(pre_off.data, pre_off.capacity);
             three_live_free_buffer(pre_auto.data, pre_auto.capacity);
+        }
+    }
+
+    #[test]
+    fn test_ffi_compile_trusted_limits_profiles() {
+        // Scene with ~125k vertices (> 100k strict cap, < 500k web cap)
+        let big_script = CString::new(
+            r#"
+            const geo = new THREE.SphereGeometry(1, 350, 350);
+            const mat = new THREE.MeshStandardMaterial({ color: 0x336699 });
+            scene.add(new THREE.Mesh(geo, mat));
+            "#,
+        )
+        .unwrap();
+        let small_script = CString::new(
+            "scene.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial()));",
+        )
+        .unwrap();
+
+        unsafe {
+            // 1. Default FFI remains hard-pinned to strict and rejects >100k vertices
+            let strict_default = three_live_compile(big_script.as_ptr());
+            assert!(!strict_default.error_msg.is_null(), "three_live_compile must stay strict");
+            three_live_free_error(strict_default.error_msg);
+
+            // 2. Trusted FFI with profile 0 (strict) also rejects >100k vertices
+            let strict_trusted = three_live_compile_trusted(big_script.as_ptr(), 0);
+            assert!(!strict_trusted.error_msg.is_null(), "profile 0 must enforce strict cap");
+            three_live_free_error(strict_trusted.error_msg);
+
+            // 3. Trusted FFI with profile 1 (web) compiles >100k vertices cleanly
+            let web_trusted = three_live_compile_trusted(big_script.as_ptr(), 1);
+            assert!(
+                web_trusted.error_msg.is_null(),
+                "profile 1 (web) should allow 125k verts: {:?}",
+                if web_trusted.error_msg.is_null() {
+                    String::new()
+                } else {
+                    std::ffi::CStr::from_ptr(web_trusted.error_msg).to_string_lossy().into_owned()
+                }
+            );
+            assert!(web_trusted.len > 4);
+            let web_bytes = slice::from_raw_parts(web_trusted.data, web_trusted.len);
+            assert_eq!(&web_bytes[0..4], b"glTF");
+            three_live_free_buffer(web_trusted.data, web_trusted.capacity);
+
+            // 3b. Subsequent strict compile on the SAME warm thread must tighten back down and reject >100k verts
+            let strict_after_web = three_live_compile(big_script.as_ptr());
+            assert!(
+                !strict_after_web.error_msg.is_null(),
+                "warm VM must tighten back to strict after a trusted web compile"
+            );
+            three_live_free_error(strict_after_web.error_msg);
+
+            // 4. Invalid profile fails closed
+            let bad = three_live_compile_trusted(small_script.as_ptr(), 99);
+            assert!(!bad.error_msg.is_null(), "invalid profile must fail closed");
+            three_live_free_error(bad.error_msg);
+
+            // 5. Trusted USDZ compiles cleanly with web profile
+            let usdz = three_live_compile_usdz_trusted(small_script.as_ptr(), 1);
+            assert!(usdz.error_msg.is_null());
+            let usdz_bytes = slice::from_raw_parts(usdz.data, usdz.len);
+            assert_eq!(&usdz_bytes[0..4], b"PK\x03\x04");
+            three_live_free_buffer(usdz.data, usdz.capacity);
         }
     }
 }
