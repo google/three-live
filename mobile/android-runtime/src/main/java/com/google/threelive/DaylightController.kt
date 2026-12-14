@@ -391,5 +391,82 @@ class DaylightController {
         a[2] + (b[2] - a[2]) * u,
       )
     }
+
+    /** Normalized per-channel RGB UltraHDR gainmap metadata matching Web `rgbe-env.ts` & iOS. */
+    data class UltraHDRGainMapMetadata(
+      val gainMapMin: List<Double>,
+      val gainMapMax: List<Double>,
+      val gamma: List<Double>,
+      val offsetSDR: List<Double>,
+      val offsetHDR: List<Double>,
+      val hdrCapacityMin: Double,
+      val hdrCapacityMax: Double,
+      val baseRenditionIsHDR: Boolean,
+    )
+
+    /** Parses Adobe `hdrgm:` XMP metadata (attribute, scalar element, or RGB `<rdf:Seq>`). */
+    fun parseUltraHDRGainMapXmp(xmp: String): UltraHDRGainMapMetadata? {
+      if (!xmp.contains("hdrgm:")) return null
+      fun toRgb(vals: List<Double>?, fb: Double): List<Double> =
+        if (vals.isNullOrEmpty()) listOf(fb, fb, fb)
+        else listOf(vals[0], vals.getOrElse(1) { vals[0] }, vals.getOrElse(2) { vals.getOrElse(1) { vals[0] } })
+      // Pair(present, parsedValuesOrNullIfMalformed)
+      fun field(name: String): Pair<Boolean, List<Double>?> {
+        val am = Regex("""(?:^|\s)hdrgm:$name\s*=\s*(["'])([^"']*)\1""").find(xmp)
+        if (am != null) {
+          val v = am.groupValues[2].trim().toDoubleOrNull()
+          return true to if (v != null && v.isFinite()) listOf(v) else null
+        }
+        if (!xmp.contains("</hdrgm:$name>")) return false to null
+        val em = Regex("""<hdrgm:$name(?:\s[^>]*[^/>])?>([\s\S]*?)</hdrgm:$name>""").find(xmp)
+          ?: return false to null
+        val body = em.groupValues[1]
+        val li = Regex("""<rdf:li\b[^>]*>([^<]*)</rdf:li>""").findAll(body).take(3).map { it.groupValues[1] }.toList()
+        val tokens = if (li.isNotEmpty()) li else listOf(body)
+        val nums = tokens.map { it.trim().toDoubleOrNull() }
+        return true to if (nums.all { it != null && it.isFinite() }) nums.filterNotNull() else null
+      }
+      val rawMax = field("GainMapMax").second ?: return null
+      val (hasGam, rawGam) = field("Gamma")
+      if (hasGam && rawGam == null) return null
+      val gMax = toRgb(rawMax, 0.0)
+      val gamma = toRgb(rawGam, 1.0)
+      if (gamma.any { it <= 0.0 }) return null
+      val baseHdr = Regex(
+        """(?:^|\s)hdrgm:BaseRenditionIsHDR\s*=\s*(["'])true\1|<hdrgm:BaseRenditionIsHDR(?:\s[^>]*[^/>])?>\s*true\s*</hdrgm:BaseRenditionIsHDR>""",
+        RegexOption.IGNORE_CASE,
+      ).containsMatchIn(xmp)
+      return UltraHDRGainMapMetadata(
+        gainMapMin = toRgb(field("GainMapMin").second, 0.0),
+        gainMapMax = gMax,
+        gamma = gamma,
+        offsetSDR = toRgb(field("OffsetSDR").second, 1.0 / 64.0),
+        offsetHDR = toRgb(field("OffsetHDR").second, 1.0 / 64.0),
+        hdrCapacityMin = field("HDRCapacityMin").second?.firstOrNull() ?: 0.0,
+        hdrCapacityMax = field("HDRCapacityMax").second?.firstOrNull() ?: max(gMax[0], max(gMax[1], gMax[2])),
+        baseRenditionIsHDR = baseHdr,
+      )
+    }
+
+    /** Linear-space UltraHDR channel recovery matching Web `reconstructUltraHDR` / ISO 21496-1. */
+    fun reconstructUltraHDRChannel(
+      sdrSrgb: Double,
+      gainSample: Double,
+      gainMapMin: Double,
+      gainMapMax: Double,
+      gamma: Double,
+      offsetSDR: Double,
+      offsetHDR: Double,
+      weight: Double = 1.0,
+    ): Double {
+      val s = clamp01(sdrSrgb)
+      val lin = if (s <= 0.04045) s / 12.92 else ((s + 0.055) / 1.055).pow(2.4)
+      if (weight == 0.0) return lin
+      val g = clamp01(gainSample)
+      val logRec = if (gamma == 1.0) g else g.pow(1.0 / max(gamma, 1e-6))
+      val logBoost = min(24.0, max(-24.0, (gainMapMin * (1.0 - logRec) + gainMapMax * logRec) * weight))
+      val hdr = (lin + offsetSDR) * 2.0.pow(logBoost) - offsetHDR
+      return if (hdr.isFinite()) min(65504.0, max(0.0, hdr)) else if (hdr > 0.0) 65504.0 else 0.0
+    }
   }
 }

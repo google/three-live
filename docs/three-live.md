@@ -96,8 +96,8 @@ bundles and entry points.
 | `sandbox` | `string` | `three-live`+ | Mandatory sandbox mode (`"worker"` or `"iframe"`). Default: `"worker"`. |
 | `allow-client-scripts` | `boolean` | `three-live`+ | Explicit opt-in allowing client-modified script strings via `executeScript()` or inline `<script>`. |
 | `exposure` | `number` | `three-live-viewer`+ | Linear exposure applied to all lighting before tone mapping, like model-viewer (default: `1.0`). |
-| `environment-image` | `string` | `three-live-studio` | Equirectangular `.hdr`/`.pic` radiance map or LDR environment image for ambient reflections and SH irradiance. |
-| `skybox-image` | `string` | `three-live-studio` | Visible background equirectangular skybox image URL rendered behind the 3D scene. |
+| `environment-image` | `string` | `three-live-viewer`+ | Built-in `"neutral"` (default) or `"legacy"` studio IBL, equirectangular `.hdr` (RGBE), UltraHDR gainmap `.jpg`, or LDR environment image. |
+| `skybox-image` | `string` | `three-live-viewer`+ | Visible background equirectangular skybox image URL (`.hdr`, UltraHDR gainmap `.jpg`, or LDR) rendered behind the 3D scene (also used as IBL when `environment-image` is unset). |
 | `skybox-height` | `string` | `three-live-viewer`+ | Projects `skybox-image` onto the ground (`"1.5m"`: how high the camera that took the photo was; `0` / unset = off), like `<model-viewer>`. |
 | `shadow-intensity` | `number` | `three-live`+ | Ground contact shadow opacity from `0.0` (off) to `1.0` (default: `0.7`). |
 | `shadow-softness` | `number` | `three-live`+ | Radial Gaussian blur falloff of contact shadow from `0.0` (hard) to `1.0` (soft). |

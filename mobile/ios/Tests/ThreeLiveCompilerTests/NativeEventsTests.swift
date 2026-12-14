@@ -1428,6 +1428,23 @@ final class NativeEventsTests: XCTestCase {
     XCTAssertEqual(session.studioEnvironmentMode, "neutral")
     XCTAssertNil(session.defaultStudioDielectricEnv)
 
+    let uhdr = try XCTUnwrap(
+      DaylightController.parseUltraHDRGainMapXmp(
+        "<rdf:Description hdrgm:Version=\"1.0\" hdrgm:GainMapMax=\"2.0\" hdrgm:Gamma=\"1\" hdrgm:OffsetSDR=\"0\" hdrgm:OffsetHDR=\"0\" hdrgm:BaseRenditionIsHDR=\"False\">true</rdf:Description>"
+      ))
+    XCTAssertEqual(uhdr.gainMapMax.x, 2.0, accuracy: 1e-6)
+    XCTAssertFalse(uhdr.baseRenditionIsHDR)
+    let uhdrRgb = try XCTUnwrap(
+      DaylightController.parseUltraHDRGainMapXmp(
+        "<rdf:Description><hdrgm:GainMapMax><rdf:Seq><rdf:li>1</rdf:li><rdf:li>2</rdf:li><rdf:li>3</rdf:li></rdf:Seq></hdrgm:GainMapMax></rdf:Description>"
+      ))
+    XCTAssertEqual(uhdrRgb.gainMapMax, SIMD3<Double>(1.0, 2.0, 3.0))
+    XCTAssertEqual(
+      DaylightController.reconstructUltraHDRChannel(
+        sdrSrgb: 1.0, gainSample: 1.0, gainMapMin: 0.0, gainMapMax: 2.0, gamma: 1.0,
+        offsetSDR: 0.0, offsetHDR: 0.0),
+      4.0, accuracy: 1e-5)
+
     session.xrEnvironment = true
     XCTAssertTrue(session.xrEnvironment)
 

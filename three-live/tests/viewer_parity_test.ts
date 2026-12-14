@@ -18,10 +18,15 @@ import * as THREE from 'three';
 import {parseHotspotVector, updateHotspotsForElement} from '../src/hotspots';
 import {getSharedRegistry} from '../src/plugin';
 import {
+  extractUltraHDR,
   floatToHalf,
   isHdrUrl,
+  isJpegUrl,
   isRGBEBuffer,
+  parseGainMapXmp,
+  parseIso21496Metadata,
   parseRGBEBuffer,
+  reconstructUltraHDR,
 } from '../src/rgbe-env';
 import {sceneToGLB} from '../src/three-convert';
 import {ThreeJsView} from '../src/three-js-view';
@@ -874,6 +879,211 @@ async function run(): Promise<void> {
       assert(
         disposedStudioTargets === 2 && (view as any).pmremGenerator === null,
         `dispose() releases both neutral and legacy PMREM targets and nulls pmremGenerator (got ${disposedStudioTargets})`,
+      );
+    }
+
+    // 12b. UltraHDR gainmap JPEG parsing (XMP scalar + RGB rdf:Seq, ISO 21496-1, MPF, GContainer, EOI) & linear recovery
+    {
+      assert(
+        isJpegUrl('https://cdn.example.com/spruit_HDR.jpg?v=1') &&
+          isJpegUrl('env.JPEG#hash') &&
+          isJpegUrl('data:image/jpeg;base64,/9j/') &&
+          !isJpegUrl('https://cdn.example.com/sky.png?ref=a.jpg') &&
+          !isJpegUrl('https://cdn.example.com/sky.webp#a.jpg') &&
+          !isJpegUrl('env.hdr') &&
+          !isJpegUrl('env.png'),
+        'isJpegUrl classifies JPEG URLs and data URIs accurately without matching query/fragment',
+      );
+      const noCrossBase = parseGainMapXmp(
+        '<rdf:Description hdrgm:GainMapMax="4" hdrgm:BaseRenditionIsHDR="False">true</rdf:Description>',
+      );
+      assert(
+        noCrossBase !== null && noCrossBase.baseRenditionIsHDR === false,
+        'BaseRenditionIsHDR attribute does not bleed into element body text',
+      );
+      const selfClose = parseGainMapXmp(
+        '<rdf:Description><hdrgm:GainMapMax a="1"/><hdrgm:GainMapMax>4</hdrgm:GainMapMax></rdf:Description>',
+      );
+      assert(
+        selfClose !== null && selfClose.gainMapMax[0] === 4,
+        'parseGainMapXmp skips self-closing tags and rejects malformed gamma/quotes',
+      );
+      assert(
+        parseGainMapXmp('<rdf:Description hdrgm:GainMapMax="4\'"/>') === null &&
+          parseGainMapXmp('<rdf:Description hdrgm:GainMapMax="4" hdrgm:Gamma="abc"/>') === null,
+        'parseGainMapXmp rejects mismatched quotes and non-numeric gamma',
+      );
+      const scalarMeta = parseGainMapXmp(
+        '<rdf:Description hdrgm:Version="1.0" hdrgm:GainMapMin="0" hdrgm:GainMapMax="15.9993" hdrgm:Gamma="1" hdrgm:OffsetSDR="0.015625" hdrgm:OffsetHDR="0.015625" hdrgm:HDRCapacityMin="0" hdrgm:HDRCapacityMax="15.9993" hdrgm:BaseRenditionIsHDR="False"/>',
+      );
+      assert(
+        scalarMeta !== null &&
+          Math.abs(scalarMeta.gainMapMax[0] - 15.9993) < 1e-4 &&
+          Math.abs(scalarMeta.offsetSDR[2] - 1 / 64) < 1e-6 &&
+          scalarMeta.baseRenditionIsHDR === false,
+        'parseGainMapXmp parses scalar attribute-form hdrgm metadata',
+      );
+      const rgbMeta = parseGainMapXmp(
+        '<rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/"><hdrgm:GainMapMax><rdf:Seq><rdf:li>2</rdf:li><rdf:li>3</rdf:li><rdf:li>4</rdf:li></rdf:Seq></hdrgm:GainMapMax><hdrgm:Gamma><rdf:Seq><rdf:li>1</rdf:li><rdf:li>2</rdf:li><rdf:li>1</rdf:li></rdf:Seq></hdrgm:Gamma></rdf:Description>',
+      );
+      assert(
+        rgbMeta !== null &&
+          rgbMeta.gainMapMax[0] === 2 &&
+          rgbMeta.gainMapMax[1] === 3 &&
+          rgbMeta.gainMapMax[2] === 4 &&
+          rgbMeta.gamma[1] === 2 &&
+          rgbMeta.hdrCapacityMax === 4,
+        'parseGainMapXmp parses per-channel RGB <rdf:Seq> elements and defaults capacityMax',
+      );
+      assert(
+        parseGainMapXmp('<rdf:Description hdrgm:GainMapMax="2" hdrgm:Gamma="0"/>') === null,
+        'parseGainMapXmp rejects non-positive gamma',
+      );
+      // ISO 21496-1 final (1-channel, per-field denominator = 61 bytes)
+      const isoBuf = new Uint8Array(61);
+      const dv = new DataView(isoBuf.buffer);
+      dv.setUint16(0, 0, false); // min_version
+      dv.setUint16(2, 0, false); // writer_version
+      dv.setUint8(4, 0x00); // 1-channel, per-field denominators
+      const writeU = (o: number, n: number, d: number) => { dv.setUint32(o, n, false); dv.setUint32(o + 4, d, false); };
+      const writeS = (o: number, n: number, d: number) => { dv.setInt32(o, n, false); dv.setUint32(o + 4, d, false); };
+      writeU(5, 0, 1); // base headroom 0
+      writeU(13, 6, 1); // alt headroom 6
+      writeS(21, -1, 2); // gainMapMin -0.5
+      writeS(29, 6, 1); // gainMapMax 6
+      writeU(37, 2, 1); // gamma 2
+      writeS(45, 1, 64); // offsetBase
+      writeS(53, 1, 64); // offsetAlt
+      const isoMeta = parseIso21496Metadata(isoBuf);
+      assert(
+        isoMeta !== null &&
+          isoMeta.gainMapMin[0] === -0.5 &&
+          isoMeta.gainMapMax[0] === 6 &&
+          isoMeta.gamma[0] === 2 &&
+          isoMeta.hdrCapacityMax === 6 &&
+          !isoMeta.baseRenditionIsHDR,
+        'parseIso21496Metadata parses final ISO 21496-1 1-channel payload',
+      );
+      // ISO 21496-1 draft common-denominator (1-channel = 37 bytes)
+      const isoDraft = new Uint8Array(37);
+      const ddv = new DataView(isoDraft.buffer);
+      ddv.setUint8(4, 0x08); // use_common_denominator
+      ddv.setUint32(5, 100, false); // common denom
+      ddv.setUint32(9, 0, false); // base 0
+      ddv.setUint32(13, 400, false); // alt 4
+      ddv.setInt32(17, 0, false); // min 0
+      ddv.setInt32(21, 400, false); // max 4
+      ddv.setUint32(25, 100, false); // gamma 1
+      ddv.setInt32(29, 0, false); // offsetBase
+      ddv.setInt32(33, 0, false); // offsetAlt
+      const draftMeta = parseIso21496Metadata(isoDraft);
+      assert(
+        draftMeta !== null && draftMeta.gainMapMax[0] === 4 && draftMeta.gamma[0] === 1,
+        'parseIso21496Metadata parses draft common-denominator payload',
+      );
+      // Synthetic GContainer UltraHDR JPEG extraction + LDR fast-reject
+      const enc = new TextEncoder();
+      const mkSeg = (marker: number, payload: Uint8Array) => {
+        const out = new Uint8Array(4 + payload.length);
+        out[0] = 0xff; out[1] = marker;
+        out[2] = ((payload.length + 2) >> 8) & 0xff;
+        out[3] = (payload.length + 2) & 0xff;
+        out.set(payload, 4);
+        return out;
+      };
+      const concat = (...parts: Uint8Array[]) => {
+        const total = parts.reduce((s, p) => s + p.length, 0);
+        const out = new Uint8Array(total);
+        let o = 0;
+        for (const p of parts) { out.set(p, o); o += p.length; }
+        return out;
+      };
+      const gmXmp = enc.encode('http://ns.adobe.com/xap/1.0/\0<rdf:Description hdrgm:Version="1.0" hdrgm:GainMapMax="3.5" hdrgm:HDRCapacityMax="3.5"/>');
+      const gmJpg = concat(new Uint8Array([0xff, 0xd8]), mkSeg(0xe1, gmXmp), new Uint8Array([0xff, 0xd9]));
+      const priXmp = enc.encode(`http://ns.adobe.com/xap/1.0/\0<Container:Directory><Container:Item Item:Semantic="Primary" Item:Mime="image/jpeg"/><Container:Item Item:Semantic="GainMap" Item:Mime="image/jpeg" Item:Length="${gmJpg.length}"/></Container:Directory>`);
+      const priJpg = concat(new Uint8Array([0xff, 0xd8]), mkSeg(0xe1, priXmp), new Uint8Array([0xff, 0xda, 0x00, 0x02, 0x11, 0xff, 0xd9]));
+      const extracted = extractUltraHDR(concat(priJpg, gmJpg));
+      assert(
+        extracted !== null &&
+          extracted.primary.byteLength === priJpg.length &&
+          extracted.gainMap.byteLength === gmJpg.length &&
+          extracted.metadata.gainMapMax[0] === 3.5,
+        'extractUltraHDR splits GContainer primary and gainmap JPEGs and parses gainmap XMP',
+      );
+      const ldrOnly = new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0x00, 0x02, 0x00, 0xff, 0xd9]);
+      assert(extractUltraHDR(ldrOnly) === null, 'extractUltraHDR fast-rejects standard LDR JPEG');
+      // Multi-image MPF: [primary(MPF), thumbnail(no hdrgm), >4KB padding + stray FF D8, gainmap(hdrgm)]
+      const mpfPri = concat(new Uint8Array([0xff, 0xd8]), mkSeg(0xe2, enc.encode('MPF\0II*\0')), new Uint8Array([0xff, 0xda, 0x00, 0x02, 0x22, 0xff, 0xd9]));
+      const thumb = new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0x00, 0x02, 0x33, 0xff, 0xd9]);
+      const gap = new Uint8Array(5000);
+      gap[100] = 0xff; gap[101] = 0xd8; gap[102] = 0x12; // stray SOI in non-JPEG gap
+      const multiEx = extractUltraHDR(concat(mpfPri, thumb, gap, gmJpg));
+      assert(
+        multiEx !== null && multiEx.gainMap.byteLength === gmJpg.length && multiEx.metadata.gainMapMax[0] === 3.5,
+        'extractUltraHDR skips intermediate thumbnail, >4KB gap, and stray SOI to locate GainMap',
+      );
+      // Future ISO 21496-1 writer_version=1 ignores reserved flag bits 0x08 / 0x04
+      const isoFuture = isoBuf.slice();
+      const fdv = new DataView(isoFuture.buffer);
+      fdv.setUint16(2, 1, false); // writer_version = 1
+      fdv.setUint8(4, 0x0c); // reserved bits 0x08 | 0x04
+      const futureMeta = parseIso21496Metadata(isoFuture);
+      assert(
+        futureMeta !== null && !futureMeta.baseRenditionIsHDR && futureMeta.gainMapMax[0] === 6,
+        'parseIso21496Metadata ignores reserved flag bits when writer_version > 0',
+      );
+      // weight=0 returns linear SDR directly without offsetSDR - offsetHDR shift
+      const pxZeroW = reconstructUltraHDR(
+        new Uint8Array([0, 255, 0, 255]),
+        new Uint8Array([255, 255, 0, 255]),
+        1,
+        1,
+        {gainMapMin: [0, 0, 0], gainMapMax: [2, 2, 2], gamma: [1, 1, 1], offsetSDR: [0.5, 0.5, 0.5], offsetHDR: [0, 0, 0], hdrCapacityMin: 2, hdrCapacityMax: 2, baseRenditionIsHDR: false},
+      );
+      assert(
+        pxZeroW[0] === 0 && pxZeroW[1] === 0x3c00,
+        'reconstructUltraHDR with weight=0 outputs exact linear SDR without offset shift',
+      );
+      // Linear-space reconstruction + extreme logBoost clamping to HALF_MAX (0x7bff)
+      const px = reconstructUltraHDR(
+        new Uint8Array([255, 0, 255, 255]),
+        new Uint8Array([255, 255, 0, 255]),
+        1,
+        1,
+        {
+          gainMapMin: [0, 0, 0],
+          gainMapMax: [2, 2, 2000],
+          gamma: [1, 1, 1],
+          offsetSDR: [0, 0, 0],
+          offsetHDR: [0, 0, 0],
+          hdrCapacityMin: 0,
+          hdrCapacityMax: 2,
+          baseRenditionIsHDR: false,
+        },
+      );
+      const pxSat = reconstructUltraHDR(
+        new Uint8Array([255, 255, 255, 255]),
+        new Uint8Array([255, 255, 255, 255]),
+        1,
+        1,
+        {
+          gainMapMin: [0, 0, 0],
+          gainMapMax: [2000, 15.9993, 0],
+          gamma: [1, 1, 1],
+          offsetSDR: [1 / 64, 1 / 64, 0],
+          offsetHDR: [1 / 64, 1 / 64, 0],
+          hdrCapacityMin: 0,
+          hdrCapacityMax: 16,
+          baseRenditionIsHDR: false,
+        },
+      );
+      assert(
+        px[0] === 0x4400 && px[1] === 0x0000 && px[2] === 0x3c00 && px[3] === 0x3c00,
+        `reconstructUltraHDR computes exact linear half-float HDR (${px[0].toString(16)}, ${px[1].toString(16)}, ${px[2].toString(16)})`,
+      );
+      assert(
+        pxSat[0] === 0x7bff && pxSat[1] === 0x7bff && pxSat[2] === 0x3c00,
+        'reconstructUltraHDR saturates extreme gainMapMax cleanly to HALF_MAX (0x7bff)',
       );
     }
 

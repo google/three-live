@@ -373,4 +373,116 @@ public final class DaylightController {
     let u = Float(clamp01(t))
     return a + (b - a) * u
   }
+
+  // MARK: - UltraHDR Gain Map (Adobe XMP `hdrgm:` 1.0 parity with Web)
+
+  /// Normalized UltraHDR gainmap parameters matching Web `rgbe-env.ts`.
+  public struct UltraHDRGainMapMetadata: Equatable, Sendable {
+    public let gainMapMin: SIMD3<Double>
+    public let gainMapMax: SIMD3<Double>
+    public let gamma: SIMD3<Double>
+    public let offsetSDR: SIMD3<Double>
+    public let offsetHDR: SIMD3<Double>
+    public let hdrCapacityMin: Double
+    public let hdrCapacityMax: Double
+    public let baseRenditionIsHDR: Bool
+
+    public init(
+      gainMapMin: SIMD3<Double>, gainMapMax: SIMD3<Double>, gamma: SIMD3<Double>,
+      offsetSDR: SIMD3<Double>, offsetHDR: SIMD3<Double>,
+      hdrCapacityMin: Double, hdrCapacityMax: Double, baseRenditionIsHDR: Bool
+    ) {
+      self.gainMapMin = gainMapMin
+      self.gainMapMax = gainMapMax
+      self.gamma = gamma
+      self.offsetSDR = offsetSDR
+      self.offsetHDR = offsetHDR
+      self.hdrCapacityMin = hdrCapacityMin
+      self.hdrCapacityMax = hdrCapacityMax
+      self.baseRenditionIsHDR = baseRenditionIsHDR
+    }
+  }
+
+  /// Parses Adobe `hdrgm:` XMP metadata (attribute, scalar element, or RGB `<rdf:Seq>`).
+  public static func parseUltraHDRGainMapXmp(_ xmp: String) -> UltraHDRGainMapMetadata? {
+    guard xmp.contains("hdrgm:") else { return nil }
+    let fullRange = NSRange(xmp.startIndex..., in: xmp)
+    func toVec3(_ vals: [Double]) -> SIMD3<Double> {
+      let a = vals[0]
+      let b = vals.count > 1 ? vals[1] : a
+      let c = vals.count > 2 ? vals[2] : b
+      return SIMD3<Double>(a, b, c)
+    }
+    // Returns .none when absent, .some(nil) when malformed, .some([Double]) when valid.
+    func field(_ name: String) -> [Double]?? {
+      let attrPat = "(?:^|\\s)hdrgm:\(name)\\s*=\\s*([\"'])([^\"']*)\\1"
+      if let re = try? NSRegularExpression(pattern: attrPat),
+        let m = re.firstMatch(in: xmp, range: fullRange),
+        let r = Range(m.range(at: 2), in: xmp)
+      {
+        let s = xmp[r].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let v = Double(s), v.isFinite else { return .some(nil) }
+        return .some([v])
+      }
+      guard xmp.contains("</hdrgm:\(name)>") else { return .none }
+      let elPat = "<hdrgm:\(name)(?:\\s[^>]*[^/>])?>([\\s\\S]*?)</hdrgm:\(name)>"
+      guard let elRe = try? NSRegularExpression(pattern: elPat),
+        let em = elRe.firstMatch(in: xmp, range: fullRange),
+        let br = Range(em.range(at: 1), in: xmp)
+      else { return .none }
+      let body = String(xmp[br])
+      let liRe = try? NSRegularExpression(pattern: "<rdf:li\\b[^>]*>([^<]*)</rdf:li>")
+      let liMatches = liRe?.matches(in: body, range: NSRange(body.startIndex..., in: body)) ?? []
+      let rawTokens: [String] = liMatches.isEmpty
+        ? [body]
+        : liMatches.prefix(3).compactMap { Range($0.range(at: 1), in: body).map { String(body[$0]) } }
+      var parsed: [Double] = []
+      for tok in rawTokens {
+        guard let v = Double(tok.trimmingCharacters(in: .whitespacesAndNewlines)), v.isFinite else {
+          return .some(nil)
+        }
+        parsed.append(v)
+      }
+      return parsed.isEmpty ? .some(nil) : .some(parsed)
+    }
+    guard let rawMaxOpt = field("GainMapMax"), let rawMax = rawMaxOpt else { return nil }
+    let rawGamOpt = field("Gamma")
+    if case .some(nil) = rawGamOpt { return nil }
+    let gMax = toVec3(rawMax)
+    let gamma = (rawGamOpt ?? nil).map(toVec3) ?? SIMD3<Double>(repeating: 1.0)
+    guard gamma.x > 0 && gamma.y > 0 && gamma.z > 0 else { return nil }
+    let gMin = (field("GainMapMin") ?? nil).map(toVec3) ?? SIMD3<Double>(repeating: 0.0)
+    let offSdr = (field("OffsetSDR") ?? nil).map(toVec3) ?? SIMD3<Double>(repeating: 1.0 / 64.0)
+    let offHdr = (field("OffsetHDR") ?? nil).map(toVec3) ?? SIMD3<Double>(repeating: 1.0 / 64.0)
+    let capMin = (field("HDRCapacityMin") ?? nil)?.first ?? 0.0
+    let capMax = (field("HDRCapacityMax") ?? nil)?.first ?? max(gMax.x, max(gMax.y, gMax.z))
+    let basePat = "(?:^|\\s)hdrgm:BaseRenditionIsHDR\\s*=\\s*([\"'])true\\1|<hdrgm:BaseRenditionIsHDR(?:\\s[^>]*[^/>])?>\\s*true\\s*</hdrgm:BaseRenditionIsHDR>"
+    let baseHdr = xmp.range(of: basePat, options: [.regularExpression, .caseInsensitive]) != nil
+    return UltraHDRGainMapMetadata(
+      gainMapMin: gMin,
+      gainMapMax: gMax,
+      gamma: gamma,
+      offsetSDR: offSdr,
+      offsetHDR: offHdr,
+      hdrCapacityMin: capMin,
+      hdrCapacityMax: capMax,
+      baseRenditionIsHDR: baseHdr
+    )
+  }
+
+  /// Linear-space UltraHDR channel recovery matching Web `reconstructUltraHDR` / ISO 21496-1.
+  public static func reconstructUltraHDRChannel(
+    sdrSrgb: Double, gainSample: Double,
+    gainMapMin: Double, gainMapMax: Double, gamma: Double,
+    offsetSDR: Double, offsetHDR: Double, weight: Double = 1.0
+  ) -> Double {
+    let s = clamp01(sdrSrgb)
+    let lin = s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
+    if weight == 0.0 { return lin }
+    let g = clamp01(gainSample)
+    let logRec = gamma == 1.0 ? g : pow(g, 1.0 / max(gamma, 1e-6))
+    let logBoost = min(24.0, max(-24.0, (gainMapMin * (1.0 - logRec) + gainMapMax * logRec) * weight))
+    let hdr = (lin + offsetSDR) * pow(2.0, logBoost) - offsetHDR
+    return min(65504.0, max(0.0, hdr.isFinite ? hdr : (hdr > 0 ? 65504.0 : 0.0)))
+  }
 }

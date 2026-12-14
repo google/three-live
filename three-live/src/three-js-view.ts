@@ -211,7 +211,7 @@ import {CompressionLoaderManager} from './compression-loaders';
 import {StudioContactShadow} from './contact-shadow';
 import {ThreePostProcessingController} from './postprocessing';
 import type {RendererBounds, WebSceneRenderer} from './renderer-adapter';
-import {tryLoadRGBETexture} from './rgbe-env';
+import {tryLoadEnvironmentTexture} from './rgbe-env';
 import {resolveSectionPlane} from './section-plane';
 import {
   createThreeRendererBackend,
@@ -7488,10 +7488,18 @@ export class ThreeJsView implements WebSceneRenderer {
     src: string | HTMLImageElement | ImageBitmap,
   ): Promise<THREE.Texture> {
     if (typeof src === 'string') {
-      const hdrTex = await tryLoadRGBETexture(src);
-      if (hdrTex) {
-        return hdrTex;
+      const withCreds = Boolean(
+        this.container?.hasAttribute?.('with-credentials') &&
+          this.container?.getAttribute?.('with-credentials') !== 'false',
+      );
+      const envTex = await tryLoadEnvironmentTexture(src, withCreds);
+      if (envTex) {
+        return envTex;
       }
+      this.textureLoader.setWithCredentials?.(withCreds);
+      this.textureLoader.setCrossOrigin?.(
+        withCreds ? 'use-credentials' : 'anonymous',
+      );
       return new Promise<THREE.Texture>((resolve, reject) => {
         this.textureLoader.load(
           src,
