@@ -119,7 +119,168 @@ function getKtx2LoaderNoZstd(threeExamplesDir) {
   return ktx2LoaderNoZstdPath;
 }
 
+/**
+ * Post-esbuild minification pass for `minify: true` outputs, run on a
+ * worker_threads pool (`scripts/post-minify-worker.js`) in parallel with the
+ * remaining esbuild builds:
+ *   1. Compacts three-live's inline GLSL (`scripts/glsl-minify.js`).
+ *   2. Re-minifies with terser (safe options: `compress.passes: 2`, `mangle`,
+ *      no `unsafe*`), which saves ~9 KB gz on `three-live-viewer.min.js`
+ *      over esbuild alone.
+ * Each step is skipped (with a warning) when its tool (`terser` /
+ * `typescript`) cannot be resolved, so builds never break without them.
+ * Debug switches: THREE_LIVE_NO_TERSER=1, THREE_LIVE_NO_GLSL_MINIFY=1,
+ * THREE_LIVE_POST_MINIFY_JOBS=<n>.
+ * Targets passed with `postMinify: false` (bundles embedded in the Rust
+ * compiler's Boa engine) are left exactly as esbuild emits them.
+ */
+const postMinify = {
+  pool: null,
+  pending: [],
+  startedAt: 0,
+  nextJobId: 1,
+  // Set once terser has re-minified the bundles (selects size budgets).
+  terserApplied: false,
+};
+
+function failPostMinifyEntry(entry, error) {
+  entry.dead = true;
+  for (const {file, resolve} of entry.callbacks.values()) {
+    resolve({ok: false, file, error});
+  }
+  entry.callbacks.clear();
+}
+
+async function abortPostMinify() {
+  const pool = postMinify.pool;
+  postMinify.pool = null;
+  postMinify.pending = [];
+  if (!pool) return;
+  await Promise.allSettled(pool.workers.map((w) => w.worker.terminate()));
+}
+
+function initPostMinify() {
+  if (postMinify.pool !== null) return postMinify.pool;
+  postMinify.pool = false;
+  let terserPath = null;
+  if (process.env.THREE_LIVE_NO_TERSER !== '1') {
+    try {
+      terserPath = require.resolve('terser', {paths: [ROOT_DIR]});
+    } catch (e) {
+      console.warn('WARNING: `terser` not found; skipping the terser post-minify pass ' +
+          '(run `npm install` for smaller bundles).');
+    }
+  }
+  let glslPairs = [];
+  if (process.env.THREE_LIVE_NO_GLSL_MINIFY !== '1') {
+    const pairs = require('./glsl-minify').collectGlslTemplates(
+        path.join(THREE_LIVE_DIR, 'src'), ROOT_DIR);
+    if (pairs === null) {
+      console.warn('WARNING: `typescript` not found; skipping inline GLSL compaction.');
+    } else {
+      glslPairs = pairs;
+    }
+  }
+  if (!terserPath && glslPairs.length === 0) return false;
+  let Worker;
+  try {
+    ({Worker} = require('worker_threads'));
+  } catch (e) {
+    console.warn('WARNING: worker_threads unavailable; skipping post-minify pass.');
+    return false;
+  }
+  const os = require('os');
+  const cpus = typeof os.availableParallelism === 'function' ?
+      os.availableParallelism() : os.cpus().length;
+  const jobs = Math.max(1,
+      parseInt(process.env.THREE_LIVE_POST_MINIFY_JOBS, 10) || Math.min(cpus, 8));
+  const workerFile = path.join(__dirname, 'post-minify-worker.js');
+  const workers = [];
+  for (let i = 0; i < jobs; i++) {
+    const worker = new Worker(workerFile, {workerData: {terserPath, glslPairs}});
+    const entry = {worker, load: 0, dead: false, callbacks: new Map()};
+    worker.on('message', (msg) => {
+      const pending = entry.callbacks.get(msg.id);
+      entry.callbacks.delete(msg.id);
+      if (pending) pending.resolve(msg);
+    });
+    worker.on('error', (err) => {
+      failPostMinifyEntry(entry, String(err && err.stack || err));
+    });
+    worker.on('exit', (code) => {
+      if (code !== 0 || entry.callbacks.size > 0) {
+        failPostMinifyEntry(entry, `post-minify worker exited unexpectedly (code ${code})`);
+      } else {
+        entry.dead = true;
+      }
+    });
+    workers.push(entry);
+  }
+  postMinify.pool = {workers, terser: Boolean(terserPath), glsl: glslPairs.length > 0};
+  postMinify.startedAt = Date.now();
+  return postMinify.pool;
+}
+
+function schedulePostMinify(options) {
+  const pool = initPostMinify();
+  if (!pool) return;
+  const file = path.resolve(options.outfile);
+  const size = fs.statSync(file).size;
+  const alive = pool.workers.filter((w) => !w.dead);
+  if (alive.length === 0) {
+    postMinify.pending.push(
+        Promise.resolve({ok: false, file, error: 'post-minify worker pool crashed'}));
+    return;
+  }
+  // Jobs are handed out eagerly (least-loaded worker by bytes) so workers keep
+  // going while the main thread is blocked in esbuild.buildSync.
+  const entry = alive.reduce((a, b) => (b.load < a.load ? b : a));
+  entry.load += size;
+  const id = postMinify.nextJobId++;
+  const banner = options.banner && options.banner.js ? options.banner.js : '';
+  const leadingComment = /^\/\*[\s\S]*?\*\//.exec(banner);
+  postMinify.pending.push(new Promise((resolve) => {
+    entry.callbacks.set(id, {file, resolve});
+    entry.worker.postMessage({
+      id,
+      file,
+      format: options.format || 'iife',
+      preamble: leadingComment ? leadingComment[0] : '',
+      terser: pool.terser,
+    });
+  }));
+}
+
+/** Waits for all scheduled post-minify jobs; must run before dist/ copies. */
+async function flushPostMinify() {
+  const pool = postMinify.pool;
+  if (!pool) return;
+  const pending = postMinify.pending;
+  postMinify.pending = [];
+  postMinify.pool = null;
+  let results;
+  try {
+    results = await Promise.all(pending);
+  } finally {
+    await Promise.allSettled(pool.workers.map((w) => w.worker.terminate()));
+  }
+  const failures = results.filter((r) => !r.ok);
+  if (failures.length > 0) {
+    for (const f of failures) console.error(`post-minify failed for ${f.file}:\n${f.error}`);
+    throw new Error(`post-minify pass failed for ${failures.length} file(s)`);
+  }
+  postMinify.terserApplied = pool.terser;
+  const before = results.reduce((a, r) => a + r.before, 0);
+  const after = results.reduce((a, r) => a + r.after, 0);
+  const passes = [pool.terser && 'terser', pool.glsl && 'GLSL'].filter(Boolean).join(' + ');
+  console.log(`--> Post-minify (${passes}): ` +
+      `${results.length} files, ${(before / 1024).toFixed(0)} -> ${(after / 1024).toFixed(0)} KB raw ` +
+      `(${pool.workers.length} workers, ${((Date.now() - postMinify.startedAt) / 1000).toFixed(1)} s)`);
+}
+
 function buildTarget(options) {
+  const runPostMinify = options.minify && options.postMinify !== false;
+  delete options.postMinify;
   const outDir = path.dirname(options.outfile);
   if (!fs.existsSync(outDir)) {
     fs.mkdirSync(outDir, { recursive: true });
@@ -232,6 +393,7 @@ function buildTarget(options) {
     }
     execFileSync(ESBUILD_BIN, args, { stdio: 'inherit' });
   }
+  if (runPostMinify) schedulePostMinify(options);
 }
 
 /**
@@ -272,7 +434,7 @@ function writeSandboxDeclarations(tlDist, fallbackDts) {
   }
 }
 
-function buildThreeLive() {
+async function buildThreeLive() {
   console.log('--> Building three-live...');
   const tlDist = path.join(THREE_LIVE_DIR, 'dist');
 
@@ -421,6 +583,8 @@ function buildThreeLive() {
     target: 'es2020',
     banner: {js: FULL_LICENSE_BANNER},
     define: compilerDefines,
+    // Embedded in the Rust compiler (Boa): keep esbuild's output as-is.
+    postMinify: false,
     outfile: path.join(tlDist, 'three-live-compiler-bundle.js'),
   });
   buildTarget({
@@ -431,6 +595,8 @@ function buildThreeLive() {
     target: 'es2020',
     banner: {js: FULL_LICENSE_BANNER},
     define: compilerDefines,
+    // Embedded in the Rust compiler (Boa): keep esbuild's output as-is.
+    postMinify: false,
     outfile: path.join(tlDist, 'three-live-compiler-bundle.cjs'),
   });
   const compilerBundleMin =
@@ -444,6 +610,8 @@ function buildThreeLive() {
     target: 'es2020',
     banner: {js: FULL_LICENSE_BANNER},
     define: compilerDefines,
+    // Embedded in the Rust compiler (Boa): keep esbuild's output as-is.
+    postMinify: false,
     outfile: compilerBundleMin,
   });
   const engineJs = path.join(tlDist, 'three-author-engine.js');
@@ -991,12 +1159,6 @@ function buildThreeLive() {
         define: {'IS_DEV': 'false', 'import.meta.url': '"https://three-live.local/"'},
         outfile: path.join(tlDist, `${outBase}.${ext}`),
       });
-      if (format === 'esm') {
-        const out = fs.readFileSync(path.join(tlDist, `${outBase}.${ext}`), 'utf8');
-        if (/import\.meta\.url/.test(out)) {
-          throw new Error(`${outBase}.${ext} must not reference import.meta.url (bundler worker resolution)`);
-        }
-      }
     }
   }
 
@@ -1089,6 +1251,9 @@ function buildThreeLive() {
         minify: true,
         target: 'es2020',
         define: {'IS_DEV': 'false'},
+        // Kits also run inside the Rust compiler (Boa) and are serialized via
+        // Function.prototype.toString(): keep esbuild's output as-is.
+        postMinify: false,
         outfile: path.join(tlDist, `${outBase}.${ext}`),
       });
     }
@@ -1904,6 +2069,16 @@ function buildThreeLive() {
   fs.writeFileSync(
       path.join(tlDist, 'three-live-compiler-bundle.d.ts'), rootDts);
 
+  // Every bundle must be final before post-build assertions or dist/ copies.
+  await flushPostMinify();
+
+  for (const outBase of ['three-live-pathtracer-webgpu', 'three-live-pathtracer-webgl']) {
+    const out = fs.readFileSync(path.join(tlDist, `${outBase}.js`), 'utf8');
+    if (/import\.meta\.url/.test(out)) {
+      throw new Error(`${outBase}.js must not reference import.meta.url (bundler worker resolution)`);
+    }
+  }
+
   // Sync to root dist/ and examples
   if (!fs.existsSync(DIST_DIR)) {
     fs.mkdirSync(DIST_DIR, { recursive: true });
@@ -2091,9 +2266,9 @@ function reportSizes() {
   console.log('Asset                                      Raw Size     Gzip Size     Budget');
   console.log('------------------------------------------------------------------------------');
   const files = [
-    {name: 'three-live-viewer.min.js', budgetKb: '292'},
-    {name: 'three-live-webgpu.min.js', budgetKb: '384'},
-    {name: 'three-live.min.js', budgetKb: '384'},
+    {name: 'three-live-viewer.min.js', budgetKb: '284', noTerserBudgetKb: '292'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '374', noTerserBudgetKb: '384'},
+    {name: 'three-live.min.js', budgetKb: '372', noTerserBudgetKb: '384'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -2125,7 +2300,7 @@ function reportSizes() {
     {name: 'three-live-explode.min.js', budgetKb: '12'},
     {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
-    {name: 'three-live-full.min.js', budgetKb: '506'},
+    {name: 'three-live-full.min.js', budgetKb: '485', noTerserBudgetKb: '506'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '290'},
     {name: 'three-live-xr.min.js', budgetKb: '33'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
@@ -2134,11 +2309,16 @@ function reportSizes() {
     {name: 'three-live-splat-webgpu.min.js', budgetKb: '13'},
   ];
   const failures = [];
+  if (!postMinify.terserApplied) {
+    console.log('(terser post-pass did not run: using the esbuild-only budgets)');
+  }
   for (const f of files) {
     const filePath = path.join(DIST_DIR, f.name);
     const label = `dist/${f.name}`;
+    const budgetKb = !postMinify.terserApplied && f.noTerserBudgetKb ?
+        f.noTerserBudgetKb : f.budgetKb;
     // Kept as a string so the label matches the README text exactly.
-    const budgetLabel = `< ${f.budgetKb} KB gz`;
+    const budgetLabel = `< ${budgetKb} KB gz`;
     if (!fs.existsSync(filePath)) {
       console.log(`${label.padEnd(42)} ${'MISSING'.padStart(9)}     ${''.padStart(9)}     ${budgetLabel}`);
       failures.push(`${label} was not built`);
@@ -2149,7 +2329,7 @@ function reportSizes() {
     const gzKbValue = gz.length / 1024;
     const rawKb = (raw.length / 1024).toFixed(1).padStart(6) + ' KB';
     const gzKb = gzKbValue.toFixed(1).padStart(6) + ' KB';
-    const overBudget = gzKbValue >= parseFloat(f.budgetKb);
+    const overBudget = gzKbValue >= parseFloat(budgetKb);
     console.log(
         `${label.padEnd(42)} ${rawKb}     ${gzKb}     ${budgetLabel}` +
         (overBudget ? '  OVER BUDGET' : ''));
@@ -2332,13 +2512,22 @@ if (args.includes('--test-three-live') || args.includes('--test-core')) {
   testThreeLive();
   testEvals();
 } else if (args.includes('--three-live') || args.includes('--core')) {
-  buildThreeLive();
+  buildThreeLive().catch(async (e) => {
+    await abortPostMinify();
+    console.error(e);
+    process.exit(1);
+  });
 } else {
-  buildThreeLive();
-  if (fs.existsSync(path.join(ROOT_DIR, 'scripts', 'build_llms_txt.js'))) {
-    require('./build_llms_txt').generateLlmsFiles();
-  }
-  reportSizes();
-  console.log(
-      '=== Successfully built all three-live JS/TS packages! ===');
+  buildThreeLive().then(() => {
+    if (fs.existsSync(path.join(ROOT_DIR, 'scripts', 'build_llms_txt.js'))) {
+      require('./build_llms_txt').generateLlmsFiles();
+    }
+    reportSizes();
+    console.log(
+        '=== Successfully built all three-live JS/TS packages! ===');
+  }).catch(async (e) => {
+    await abortPostMinify();
+    console.error(e);
+    process.exit(1);
+  });
 }

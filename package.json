@@ -294,6 +294,7 @@
     "@types/three": "0.187.0",
     "esbuild": "^0.28.2",
     "oidn-webgpu": "0.6.2",
+    "terser": "^5.51.4",
     "three": "0.187.0",
     "three-gpu-pathtracer": "0.0.31",
     "three-gpu-pathtracer-webgl": "npm:three-gpu-pathtracer@0.0.28",

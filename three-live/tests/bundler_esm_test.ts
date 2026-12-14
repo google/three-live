@@ -83,9 +83,19 @@ async function main(): Promise<void> {
     `   ℹ️  three-live-viewer.bundler.mjs: ${(code.length / 1024).toFixed(1)} KB raw, ${gzKb.toFixed(1)} KB gz`,
   );
 
+  // scripts/build.js re-minifies with terser when it is installed (skipped
+  // with a warning otherwise, e.g. in mirrors without devDependencies).
+  let hasTerser = false;
+  try {
+    createRequire(path.join(root, 'package.json')).resolve('terser');
+    hasTerser = process.env.THREE_LIVE_NO_TERSER !== '1';
+  } catch {
+    hasTerser = false;
+  }
+  const bundlerBudgetKb = hasTerser ? 122 : 126;
   assert(
-    gzKb < 126,
-    `three-live-viewer.bundler.mjs is ultra-lean (< 126 KB gz, got ${gzKb.toFixed(1)} KB gz)`,
+    gzKb < bundlerBudgetKb,
+    `three-live-viewer.bundler.mjs is ultra-lean (< ${bundlerBudgetKb} KB gz, got ${gzKb.toFixed(1)} KB gz)`,
   );
   assert(
     /from\s*["']three["']/.test(code),
