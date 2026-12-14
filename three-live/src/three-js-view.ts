@@ -64,6 +64,7 @@ import {
   PerspectiveCamera as _T_PerspectiveCamera,
   PointLight as _T_PointLight,
   Plane as _T_Plane,
+  PropertyBinding as _T_PropertyBinding,
   Quaternion as _T_Quaternion,
   Raycaster as _T_Raycaster,
   ReinhardToneMapping as _T_ReinhardToneMapping,
@@ -867,8 +868,10 @@ export class ThreeJsView implements WebSceneRenderer {
       durationSec: number;
       easing: string;
       running: boolean;
+      targetNodeMasks: Array<readonly [number, number]>;
     }
   >();
+  private clipNodeMaskCache = new WeakMap<THREE.AnimationClip, Array<readonly [number, number]>>();
   private sceneModel: SceneGraphModel | null = null;
   private sceneModelMeshArr: THREE.Mesh[] | null = null;
   private activeVideoCount = 0;
@@ -3255,9 +3258,11 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.hasAnyMixer() && this.playingAnimation) {
       const extras = vPr5(this).em;
       if (this.mixer) {
+        const preClips = this.collectActiveMixerClips();
         this.mixer.timeScale = this.animationTimeScale;
         this.mixer.update(dt);
         syncPlay(this as unknown as {activeAction: THREE.AnimationAction | null; playingAnimation: boolean}, _blendMap.get(this));
+        this.syncClipsToGltf(preClips);
       }
       let extraRunning = false;
       for (const em of extras) {
@@ -4790,7 +4795,9 @@ export class ThreeJsView implements WebSceneRenderer {
   public stepXRUpdate(dtSec = 1 / 60): void {
     let moved = false;
     if (this.hasAnyMixer() && this.playingAnimation) {
+      const preClips = this.mixer ? this.collectActiveMixerClips() : [];
       this.mixer?.update(dtSec);
+      if (preClips.length > 0) this.syncClipsToGltf(preClips);
       for (const em of vPr5(this).em) em.mx?.update(dtSec);
       moved = true;
     }
@@ -5479,11 +5486,168 @@ export class ThreeJsView implements WebSceneRenderer {
     this.mixer.addEventListener('finished', this.mixerFinishedHandler);
   }
 
+  private resolveClipNodeMasks(
+    clip: THREE.AnimationClip,
+    clipIdx: number,
+  ): Array<readonly [number, number]> {
+    const nodes = this.nodeObjects;
+    if (!Array.isArray(nodes) || nodes.length === 0) return [];
+    const cached = this.clipNodeMaskCache?.get(clip);
+    if (cached) return cached;
+    const masks = new Map<number, number>();
+    const addMask = (idx: number, bit: number) => {
+      if (bit && idx >= 0 && idx < nodes.length) {
+        masks.set(idx, (masks.get(idx) ?? 0) | bit);
+      }
+    };
+    const pathBit = (p: string | undefined): number => {
+      if (p === 'translation' || p === 'position') return 1;
+      if (p === 'rotation' || p === 'quaternion') return 2;
+      if (p === 'scale') return 4;
+      return 0;
+    };
+    const gAnims = this.gltf?.animations;
+    const gAnim =
+      Array.isArray(gAnims) && clipIdx >= 0 && clipIdx < gAnims.length
+        ? gAnims[clipIdx]
+        : Array.isArray(gAnims) && clip.name
+          ? gAnims.find((a: {name?: string}) => a?.name === clip.name)
+          : undefined;
+    if (Array.isArray(gAnim?.channels)) {
+      for (const ch of gAnim.channels) {
+        const n = ch?.target?.node;
+        const bit = pathBit(ch?.target?.path);
+        if (typeof n === 'number' && bit) {
+          addMask(n, bit);
+        }
+      }
+    }
+    if (masks.size === 0 && Array.isArray(clip.tracks)) {
+      for (const tr of clip.tracks) {
+        const parsed = _T_PropertyBinding?.parseTrackName?.(tr.name);
+        const bit = pathBit(parsed?.propertyName);
+        if (!bit) continue;
+        const rawNode = parsed?.nodeName ?? '';
+        if (!rawNode) continue;
+        const leafName = rawNode.includes('/') ? rawNode.slice(rawNode.lastIndexOf('/') + 1) : rawNode;
+        for (let i = 0; i < nodes.length; i++) {
+          const obj = nodes[i];
+          if (!obj) continue;
+          const sanitized =
+            obj.name && _T_PropertyBinding?.sanitizeNodeName
+              ? _T_PropertyBinding.sanitizeNodeName(obj.name)
+              : obj.name;
+          if (
+            obj.name === rawNode ||
+            obj.name === leafName ||
+            sanitized === rawNode ||
+            sanitized === leafName ||
+            obj.uuid === rawNode
+          ) {
+            addMask(i, bit);
+          }
+        }
+      }
+    }
+    const result = Array.from(masks.entries());
+    this.clipNodeMaskCache?.set(clip, result);
+    return result;
+  }
+
+  private collectActiveMixerClips(): THREE.AnimationClip[] {
+    const seen = new Set<THREE.AnimationClip>();
+    const activeClip = this.activeAction?.getClip?.();
+    if (activeClip) seen.add(activeClip);
+    const blended = _blendMap.get(this);
+    if (blended) {
+      for (const bName of blended.a) {
+        for (let i = this.threeClips.length - 1; i >= 0; i--) {
+          if (this.threeClips[i]?.name === bName) {
+            seen.add(this.threeClips[i]!);
+            break;
+          }
+        }
+      }
+      for (const act of blended.f) {
+        const fc = act?.getClip?.();
+        if (fc) seen.add(fc);
+      }
+    }
+    return Array.from(seen);
+  }
+
+  private syncClipsToGltf(clips: readonly THREE.AnimationClip[]): void {
+    for (let i = 0; i < clips.length; i++) {
+      const clip = clips[i]!;
+      this.syncNodeTransformsToGltf(
+        this.resolveClipNodeMasks(clip, this.threeClips.indexOf(clip)),
+      );
+    }
+  }
+
+  /**
+   * Mirrors animated `nodeObjects[i]` local TRS channels back into
+   * `this.gltf.nodes[i]` so `interactivity.ts`'s `resolveNodeWorldMatrices(gltf)`
+   * never snaps `toggleAnimation` / `AnimationMixer` poses back when another
+   * node's `toggleTransform` fires, while preserving any non-animated TRS
+   * channels on the same node.
+   */
+  private syncNodeTransformsToGltf(
+    nodeMasks: ReadonlyArray<readonly [number, number]>,
+  ): void {
+    const gNodes = this.gltf?.nodes;
+    const nodes = this.nodeObjects;
+    if (!Array.isArray(gNodes) || !Array.isArray(nodes) || nodeMasks.length === 0) return;
+    let tmpPos: THREE.Vector3 | null = null;
+    let tmpQuat: THREE.Quaternion | null = null;
+    let tmpScale: THREE.Vector3 | null = null;
+    const ensureTmp = () => {
+      if (!tmpPos) {
+        tmpPos = new THREE.Vector3();
+        tmpQuat = new THREE.Quaternion();
+        tmpScale = new THREE.Vector3();
+      }
+    };
+    for (let i = 0; i < nodeMasks.length; i++) {
+      const [idx, mask] = nodeMasks[i]!;
+      if (!mask) continue;
+      const obj = nodes[idx];
+      const gn = gNodes[idx];
+      if (!obj || !gn) continue;
+      if (!obj.matrixAutoUpdate) {
+        if ((mask & 7) !== 7) {
+          ensureTmp();
+          obj.matrix.decompose(tmpPos!, tmpQuat!, tmpScale!);
+          if (!(mask & 1)) obj.position.copy(tmpPos!);
+          if (!(mask & 2)) obj.quaternion.copy(tmpQuat!);
+          if (!(mask & 4)) obj.scale.copy(tmpScale!);
+        }
+        obj.matrixAutoUpdate = true;
+      }
+      if (gn.matrix) {
+        if ((mask & 7) !== 7 && Array.isArray(gn.matrix) && gn.matrix.length === 16) {
+          ensureTmp();
+          this.tmpMat4.fromArray(gn.matrix).decompose(tmpPos!, tmpQuat!, tmpScale!);
+          if (!(mask & 1)) gn.translation = [tmpPos!.x, tmpPos!.y, tmpPos!.z];
+          if (!(mask & 2)) gn.rotation = [tmpQuat!.x, tmpQuat!.y, tmpQuat!.z, tmpQuat!.w];
+          if (!(mask & 4)) gn.scale = [tmpScale!.x, tmpScale!.y, tmpScale!.z];
+        }
+        delete gn.matrix;
+      }
+      if (mask & 1) gn.translation = [obj.position.x, obj.position.y, obj.position.z];
+      if (mask & 2) {
+        gn.rotation = [obj.quaternion.x, obj.quaternion.y, obj.quaternion.z, obj.quaternion.w];
+      }
+      if (mask & 4) gn.scale = [obj.scale.x, obj.scale.y, obj.scale.z];
+    }
+  }
+
   private stepClampedAnimations(dtSec: number): boolean {
     if (!this.mixer || !this.clampedAnims?.size || !Number.isFinite(dtSec) || dtSec < 0) {
       return false;
     }
     let anyActive = false;
+    const touchedMasks = new Map<number, number>();
     for (const st of this.clampedAnims.values()) {
       if (!st.running) continue;
       anyActive = true;
@@ -5509,9 +5673,15 @@ export class ThreeJsView implements WebSceneRenderer {
       st.action.paused = true;
       st.action.setEffectiveWeight(1);
       st.action.time = eu * (st.clip.duration || 0);
+      for (const [idx, mask] of st.targetNodeMasks) {
+        touchedMasks.set(idx, (touchedMasks.get(idx) ?? 0) | mask);
+      }
     }
     if (anyActive) {
       this.mixer.update(0);
+      if (touchedMasks.size > 0) {
+        this.syncNodeTransformsToGltf(Array.from(touchedMasks.entries()));
+      }
     }
     return anyActive;
   }
@@ -5576,6 +5746,7 @@ export class ThreeJsView implements WebSceneRenderer {
             durationSec: durSec,
             easing: options.easing || 'linear',
             running: true,
+            targetNodeMasks: this.resolveClipNodeMasks(clip, clipIdx),
           };
           this.clampedAnims.set(key, st);
         } else {
@@ -6062,6 +6233,12 @@ export class ThreeJsView implements WebSceneRenderer {
     this.playingAnimation = state.playing && running;
     // Pose every mixer at its restored time without advancing it.
     this.mixer?.update(0);
+    const restoredClip = this.activeAction?.getClip?.();
+    if (restoredClip) {
+      this.syncNodeTransformsToGltf(
+        this.resolveClipNodeMasks(restoredClip, this.threeClips.indexOf(restoredClip)),
+      );
+    }
     for (const em of extras) em.mx?.update(0);
     this.syncWorldMatrices?.();
     this.invalidateShadowMap?.();
@@ -6141,6 +6318,7 @@ export class ThreeJsView implements WebSceneRenderer {
       return a;
     };
     if (this.clampedAnims?.size && this.mixer) {
+      const evalMasks = new Map<number, number>();
       for (const st of this.clampedAnims.values()) {
         const clipDur = st.clip.duration > 0 ? st.clip.duration : 1;
         st.u = Math.max(0, Math.min(1, clamped / clipDur));
@@ -6148,11 +6326,21 @@ export class ThreeJsView implements WebSceneRenderer {
         st.action.enabled = true;
         st.action.paused = true;
         st.action.time = clamped;
+        for (const [idx, mask] of st.targetNodeMasks) {
+          evalMasks.set(idx, (evalMasks.get(idx) ?? 0) | mask);
+        }
       }
       this.mixer.update(0);
+      if (evalMasks.size > 0) this.syncNodeTransformsToGltf(Array.from(evalMasks.entries()));
       updated = true;
     }
     this.activeAction = scrub(this.mixer, this.threeClips, this.activeAction, undefined);
+    const scrubbedClip = this.activeAction?.getClip?.();
+    if (scrubbedClip) {
+      this.syncNodeTransformsToGltf(
+        this.resolveClipNodeMasks(scrubbedClip, this.threeClips.indexOf(scrubbedClip)),
+      );
+    }
     for (const em of vPr5(this).em) {
       em.ac = scrub(em.mx, em.cl, em.ac, em.an);
     }

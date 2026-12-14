@@ -21,6 +21,7 @@ import {
 import {
   daylightSkyRadiance,
   fillEquirect,
+  makeFloatDataTexture,
   studioRadiance,
 } from '../src/pathtracer-core/environment';
 import {
@@ -389,6 +390,19 @@ assert(cfg.scale === 0.5, 'scale parsed');
   const bg = new Float32Array(16 * 16 * 4);
   for (let i = 0; i < 256; i++) bg.set(i < 128 ? [0.045, 0.045, 0.045, 1] : [0, 0, 0, 0], i * 4);
   assert(approx(computeAutoExposure(bg, 16, 16), 4, 0.05), 'auto-exposure ignores alpha-0 background pixels');
+
+  // 4d. makeFloatDataTexture preserves isDataTexture on .clone() (three-gpu-pathtracer preprocessEnvMap)
+  const floatTex = makeFloatDataTexture(THREE.Texture, new Float32Array(4 * 4 * 4), 4, 4, true);
+  const clonedTex = floatTex.clone();
+  const floatTex2 = makeFloatDataTexture(THREE.Texture, new Float32Array(4 * 4 * 4), 4, 4, false);
+  assert(
+    floatTex.isDataTexture === true &&
+      clonedTex.isDataTexture === true &&
+      clonedTex instanceof THREE.Texture &&
+      floatTex.constructor === floatTex2.constructor &&
+      floatTex.constructor !== THREE.Texture,
+    'makeFloatDataTexture preserves isDataTexture across .clone() via cached subclass prototype',
+  );
 }
 
 // 5. Backend registry validation

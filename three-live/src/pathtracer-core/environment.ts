@@ -40,6 +40,31 @@ export const LINEAR_SRGB_COLOR_SPACE = 'srgb-linear';
 // tslint:disable-next-line:no-any Texture constructor from the host's three.js copy.
 export type TextureCtor = new (...args: any[]) => any;
 
+const floatDataTextureClasses = new WeakMap<TextureCtor, TextureCtor>();
+
+function getFloatDataTextureClass(TextureClass: TextureCtor): TextureCtor {
+  let Sub = floatDataTextureClasses.get(TextureClass);
+  if (!Sub) {
+    try {
+      // Putting `isDataTexture = true` on a subclass prototype ensures that
+      // `envMap.clone()` (`new this.constructor().copy(this)` inside
+      // `three-gpu-pathtracer`'s `preprocessEnvMap()`) preserves
+      // `isDataTexture === true` instead of creating a plain `THREE.Texture`
+      // that fails WebGL2 `texSubImage2D`.
+      Sub = class FloatDataTexture extends TextureClass {};
+      Object.defineProperty(Sub.prototype, 'isDataTexture', {
+        value: true,
+        writable: true,
+        configurable: true,
+      });
+    } catch {
+      Sub = TextureClass;
+    }
+    floatDataTextureClasses.set(TextureClass, Sub);
+  }
+  return Sub;
+}
+
 /** Wraps raw RGBA float pixels in a host `THREE.Texture` that behaves as a `DataTexture`. */
 export function makeFloatDataTexture(
   TextureClass: TextureCtor,
@@ -49,9 +74,12 @@ export function makeFloatDataTexture(
   equirect: boolean,
   // tslint:disable-next-line:no-any
 ): any {
-  const tex = new TextureClass();
+  const FloatDataTexture = getFloatDataTextureClass(TextureClass);
+  const tex = new FloatDataTexture();
   tex.image = {data, width, height};
-  tex.isDataTexture = true;
+  if (tex.isDataTexture !== true) {
+    tex.isDataTexture = true;
+  }
   tex.type = FLOAT_TYPE;
   tex.format = RGBA_FORMAT;
   tex.flipY = false;

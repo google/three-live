@@ -556,6 +556,65 @@ class XRLiveRuntimeSessionTest {
   }
 
   @Test
+  fun toggleAnimationProgressPersistsAcrossToggleTransformClick() {
+    val gltf =
+      """{"asset":{"version":"2.0"},"extensionsUsed":["KHR_interactivity"],
+      "animations":[{"name":"GarageOpen","channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],"samplers":[{"input":0,"output":1}]}],
+      "accessors":[
+        {"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[0.4]},
+        {"componentType":5126,"count":2,"type":"VEC3"}
+      ],
+      "nodes":[
+        {"name":"GD1_panel0","translation":[0,0.25,0]},
+        {"name":"Entry1_leaf0","rotation":[0,0,0,1]}
+      ],
+      "extensions":{"KHR_interactivity":{"graphs":[{
+        "declarations":[
+          {"op":"variable/get"},{"op":"math/not"},{"op":"variable/set"},
+          {"op":"animation/start"},{"op":"flow/branch"},{"op":"pointer/onSelect"},
+          {"op":"pointer/interpolate"}
+        ],
+        "variables":[
+          {"id":"__anim_tog_0_0","type":"bool","value":false},
+          {"id":"__toggle_1_0","type":"bool","value":false}
+        ],
+        "nodes":[
+          {"declaration":0,"configuration":{"variable":0}},
+          {"declaration":1,"values":{"a":{"node":0,"socket":"value"}}},
+          {"declaration":2,"configuration":{"variable":0},"values":{"value":{"node":1,"socket":"value"}},"flows":{"out":{"node":5}}},
+          {"declaration":3,"configuration":{"animation":"GarageOpen","clamp":true,"duration":0.4,"easing":"easeInOut"},"values":{"speed":{"value":1}}},
+          {"declaration":3,"configuration":{"animation":"GarageOpen","clamp":true,"duration":0.4,"easing":"easeInOut"},"values":{"speed":{"value":-1}}},
+          {"declaration":4,"values":{"condition":{"node":0,"socket":"value"}},"flows":{"true":{"node":3},"false":{"node":4}}},
+          {"declaration":5,"configuration":{"nodeIndex":0},"flows":{"out":{"node":2}}},
+          {"declaration":0,"configuration":{"variable":1}},
+          {"declaration":1,"values":{"a":{"node":7,"socket":"value"}}},
+          {"declaration":2,"configuration":{"variable":1},"values":{"value":{"node":8,"socket":"value"}},"flows":{"out":{"node":12}}},
+          {"declaration":6,"configuration":{"pointer":"/nodes/1/rotation"},"values":{"value":{"value":[0,0.70710678,0,0.70710678]},"duration":{"value":0.1}}},
+          {"declaration":6,"configuration":{"pointer":"/nodes/1/rotation"},"values":{"value":{"value":[0,0,0,1]},"duration":{"value":0.1}}},
+          {"declaration":4,"values":{"condition":{"node":7,"socket":"value"}},"flows":{"true":{"node":10},"false":{"node":11}}},
+          {"declaration":5,"configuration":{"nodeIndex":1},"flows":{"out":{"node":9}}}
+        ]
+      }]}}}"""
+    val s = XRLiveRuntimeSession(gltf)
+    val r = Recorder()
+    s.listener = r
+    val head = XRPose()
+    s.start()
+    s.dispatchSelect(0)
+    repeat(5) { s.step(0.1, head) }
+    assertEquals(1.0, s.clampedAnimationProgress("GarageOpen") ?: -1.0, 1e-3)
+    r.transforms.clear()
+    // Click a separate toggleTransform door: clamped animation must remain at progress=1.0
+    // and no spurious nodeTransformChanged callback may fire for animated node 0.
+    s.dispatchSelect(1)
+    repeat(3) { s.step(0.1, head) }
+    assertEquals(1.0, s.clampedAnimationProgress("GarageOpen") ?: -1.0, 1e-3)
+    assertTrue(r.transforms.any { it.first == 1 })
+    assertTrue(r.transforms.none { it.first == 0 })
+    assertTrue(kotlin.math.abs(s.nodeTransform(1)!!.rotation[1]) > 0.5f)
+  }
+
+  @Test
   fun cycleMaterialColorAdvancesThroughColors() {
     val (s, r) = session()
     s.dispatchSelect(2)
