@@ -27,6 +27,7 @@ import {compileInteractivityGraph} from './interactivity-compiler';
 import {mat4DecomposeTRS as decomposeMat4ToTRS} from './math';
 import {getSharedRegistry} from './plugin';
 import {encodeRgbaToPngDataUri} from './png-encode';
+import {decodeStoredPngRgba, encodeStoredPngBytes} from './raw-image';
 import type {
   InstancedMesh,
   Material,
@@ -3883,6 +3884,7 @@ function formatIndicesArray(
 export function generateUSDAFromMeshes(
   meshes: USDAMeshData[],
   lights?: USDALightData[],
+  options?: {includeAnchoringProperties?: boolean},
 ): string {
   const rawShadowLights: USDALightData[] =
     lights ??
@@ -3965,8 +3967,13 @@ export function generateUSDAFromMeshes(
   }
 
   let rootAnchorAttrs = '';
-  if (rootAnchorPlane) {
-    rootAnchorAttrs = `uniform token preliminary:anchoring:type = "plane"\nuniform token preliminary:planeAnchoring:alignment = "${rootAnchorPlane}"\n`;
+  const anchorPlane =
+    options?.includeAnchoringProperties === false
+      ? null
+      : rootAnchorPlane ??
+        (options?.includeAnchoringProperties === true ? 'horizontal' : null);
+  if (anchorPlane) {
+    rootAnchorAttrs = `uniform token preliminary:anchoring:type = "plane"\nuniform token preliminary:planeAnchoring:alignment = "${anchorPlane}"\n`;
   }
 
   let usda = `#usda 1.0
@@ -4591,9 +4598,34 @@ export function buildUSDZZip(entries: ZipEntry[]): Uint8Array {
 // 7. High-Level Conversion APIs
 // =========================================================================
 
-function packMeshesToUSDZ(meshes: USDAMeshData[]): Uint8Array {
+function downscaleStoredPngIfNeeded(png: Uint8Array, maxTex?: number): Uint8Array {
+  if (!maxTex || !Number.isFinite(maxTex) || maxTex <= 0) return png;
+  const cap = Math.max(16, Math.floor(maxTex));
+  const dec = decodeStoredPngRgba(png, 16384);
+  if (!dec || (dec.width <= cap && dec.height <= cap)) return png;
+  const sc = cap / Math.max(dec.width, dec.height);
+  const dw = Math.max(1, Math.round(dec.width * sc)), dh = Math.max(1, Math.round(dec.height * sc));
+  const data = new Uint8Array(dw * dh * 4);
+  for (let y = 0; y < dh; y++) {
+    const py = Math.min(dec.height - 1, Math.floor(((y + 0.5) * dec.height) / dh));
+    for (let x = 0; x < dw; x++) {
+      const px = Math.min(dec.width - 1, Math.floor(((x + 0.5) * dec.width) / dw));
+      const si = (py * dec.width + px) * 4;
+      data.set(dec.data.subarray(si, si + 4), (y * dw + x) * 4);
+    }
+  }
+  return encodeStoredPngBytes({width: dw, height: dh, data});
+}
+
+function packMeshesToUSDZ(
+  meshes: USDAMeshData[],
+  options?: USDZOptions,
+): Uint8Array {
   const entries: ZipEntry[] = [
-    {filename: 'model.usda', data: encodeUtf8(generateUSDAFromMeshes(meshes))},
+    {
+      filename: 'model.usda',
+      data: encodeUtf8(generateUSDAFromMeshes(meshes, undefined, options)),
+    },
   ];
   const seenFiles = new Set<string>(['model.usda']);
   const stack: USDAMeshData[] = [...meshes];
@@ -4602,7 +4634,10 @@ function packMeshesToUSDZ(meshes: USDAMeshData[]): Uint8Array {
     for (const tex of m.textures || []) {
       if (tex?.file && tex.data?.byteLength && !seenFiles.has(tex.file)) {
         seenFiles.add(tex.file);
-        entries.push({filename: tex.file, data: tex.data});
+        entries.push({
+          filename: tex.file,
+          data: downscaleStoredPngIfNeeded(tex.data, options?.maxTextureSize),
+        });
       }
     }
     if (m.children) {
@@ -4628,6 +4663,14 @@ export interface USDZOptions extends ConvertAnimOptions {
   ambientOcclusionIntensity?: number;
   /** World-space AO radius in meters (`0.05..10`), or `'auto'` for `0.08 * sceneRadius`. */
   ambientOcclusionRadius?: number | 'auto';
+  /**
+   * When `true` (floor placement), emits `preliminary:anchoring:type = "plane"`
+   * and `preliminary:planeAnchoring:alignment = "horizontal"` on `/Root`.
+   * When `false` (wall placement), omits anchoring properties.
+   */
+  includeAnchoringProperties?: boolean;
+  /** Maximum texture width/height in pixels (`ar-usdz-max-texture-size`). */
+  maxTextureSize?: number;
 }
 
 function shouldAutoBakeUSDZ(options?: USDZOptions): boolean {
@@ -4652,7 +4695,7 @@ export function sceneToUSDZ(scene: Scene, options?: USDZOptions): Uint8Array {
       radius: options?.ambientOcclusionRadius,
     });
   }
-  return packMeshesToUSDZ(meshes);
+  return packMeshesToUSDZ(meshes, options);
 }
 
 /**
@@ -4671,7 +4714,7 @@ export function glbToUSDZ(
       radius: options?.ambientOcclusionRadius,
     });
   }
-  return packMeshesToUSDZ(meshes);
+  return packMeshesToUSDZ(meshes, options);
 }
 
 /**
@@ -4690,7 +4733,10 @@ export function generateUSDZ(
 /**
  * Creates an in-memory browser Blob with MIME type `model/vnd.usdz+zip`.
  */
-export function createUSDZBlob(source: SceneOrGLBSource): Blob {
-  const usdzBytes = generateUSDZ(source);
+export function createUSDZBlob(
+  source: SceneOrGLBSource,
+  options?: USDZOptions,
+): Blob {
+  const usdzBytes = generateUSDZ(source, options);
   return new Blob([usdzBytes], {type: 'model/vnd.usdz+zip'});
 }

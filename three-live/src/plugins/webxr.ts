@@ -24,89 +24,98 @@
 import type {ThreeLivePlugin} from '../plugin';
 
 interface XRPluginState {
-  lightProbe: any | null;
+  lp: any | null;
+  req: boolean;
+  tr: 'tracking' | 'not-tracking';
+  nf: number;
+  host: any | null;
 }
 
-const sessionStates = new WeakMap<object, XRPluginState>();
+const states = new WeakMap<object, XRPluginState>();
+const vStates = new WeakMap<object, XRPluginState>();
+
+const wantEnv = (el: any): boolean =>
+  !el || typeof el !== 'object' || typeof el.hasAttribute !== 'function'
+    ? true
+    : el.hasAttribute('xr-environment')
+      ? el.getAttribute('xr-environment') !== 'false'
+      : Boolean(el.xrEnvironment);
+
+const setTracking = (st: XRPluginState, status: 'tracking' | 'not-tracking') => {
+  if (st.tr === status) return;
+  st.tr = status;
+  st.host?.setAttribute?.('ar-tracking', status);
+  if (typeof CustomEvent !== 'undefined') {
+    st.host?.dispatchEvent?.(
+      new CustomEvent('ar-tracking', {bubbles: true, composed: true, detail: {status}}),
+    );
+  }
+};
 
 export const webxrPlugin: ThreeLivePlugin = {
   name: 'webxr-suite',
 
   onConfigureXRSessionInit(element: any, sessionInit: XRSessionInit): void {
-    const optional = new Set<string>(sessionInit.optionalFeatures || []);
-    optional.add('hit-test');
-    optional.add('light-estimation');
+    const opt = new Set<string>(sessionInit.optionalFeatures || []);
+    opt.add('hit-test');
+    if (wantEnv(element)) opt.add('light-estimation');
+    else opt.delete('light-estimation');
 
-    // Only bind custom user-provided [slot="ar-overlay"] here; WebXRSessionManager
-    // provides a dedicated transparent HUD overlay when none is specified.
-    const customOverlayRoot =
-      element?.querySelector?.('[slot="ar-overlay"]') || null;
-
-    if (customOverlayRoot) {
-      optional.add('dom-overlay');
-      (sessionInit as any).domOverlay = {root: customOverlayRoot};
-      customOverlayRoot.addEventListener?.('beforexrselect', (e: Event) => {
-        e.preventDefault();
-      });
+    const overlay = element?.querySelector?.('[slot="ar-overlay"]') || null;
+    if (overlay) {
+      opt.add('dom-overlay');
+      (sessionInit as any).domOverlay = {root: overlay};
+      overlay.addEventListener?.('beforexrselect', (e: Event) => e.preventDefault());
     }
-    sessionInit.optionalFeatures = Array.from(optional);
+    sessionInit.optionalFeatures = Array.from(opt);
   },
 
   onXRFrame(view: any, session: any, frame: any, refSpace: any): void {
     if (!view || !session || !frame || !refSpace) return;
+    let st = states.get(session);
+    if (!st) {
+      st = {lp: null, req: false, tr: 'tracking', nf: 0, host: view.container ?? null};
+      states.set(session, st);
+      vStates.set(view, st);
+      st.host?.setAttribute?.('ar-tracking', 'tracking');
+    } else if (!st.host && view.container) {
+      st.host = view.container;
+    }
 
-    let state = sessionStates.get(session);
-    if (!state) {
-      state = {lightProbe: null};
-      sessionStates.set(session, state);
-
-      if (typeof session.requestLightProbe === 'function') {
-        session
-          .requestLightProbe()
-          .then((probe: any) => {
-            if (state && probe) state.lightProbe = probe;
-          })
-          .catch(() => {});
+    if (typeof frame.getViewerPose === 'function') {
+      if (!frame.getViewerPose(refSpace)) {
+        if (++st.nf > 30) setTracking(st, 'not-tracking');
+      } else {
+        st.nf = 0;
+        if (st.tr === 'not-tracking') setTracking(st, 'tracking');
       }
     }
 
-    if (state.lightProbe && typeof frame.getLightEstimate === 'function') {
-      const estimate = frame.getLightEstimate(state.lightProbe);
-      if (estimate) {
-        const dir = estimate.primaryLightDirection;
-        const intensity = estimate.primaryLightIntensity;
-        if (dir && intensity && Array.isArray(view.lights)) {
-          let dirLight = view.lights.find((l: any) => l.type === 'directional');
-          if (!dirLight) {
-            dirLight = {
-              type: 'directional',
-              direction: [0.5, 1.0, 0.8],
-              color: [1, 1, 1],
-              intensity: 1.0,
-            };
-            view.lights.push(dirLight);
-          }
-          dirLight.direction = [dir.x, dir.y, dir.z];
-          // The real-world light estimate is in world space; never rotate it
-          // with the placed model (`modelRootMatrix`).
-          dirLight.worldSpace = true;
-          const maxChannel = Math.max(
-            intensity.x,
-            intensity.y,
-            intensity.z,
-            0.001,
-          );
-          dirLight.color = [
-            intensity.x / maxChannel,
-            intensity.y / maxChannel,
-            intensity.z / maxChannel,
-          ];
-          dirLight.intensity = maxChannel;
-        }
-        if (estimate.sphericalHarmonicsCoefficients) {
-          view.setEnvironmentSH?.(estimate.sphericalHarmonicsCoefficients);
-        }
-      }
+    if (!wantEnv(st.host)) return;
+    if (!st.req && typeof session.requestLightProbe === 'function') {
+      st.req = true;
+      session.requestLightProbe().then((p: any) => { if (p) st!.lp = p; }).catch(() => {});
     }
+    const est = st.lp && typeof frame.getLightEstimate === 'function' ? frame.getLightEstimate(st.lp) : null;
+    if (!est) return;
+    const dir = est.primaryLightDirection, inten = est.primaryLightIntensity;
+    if (dir && inten && Array.isArray(view.lights)) {
+      let l = view.lights.find((x: any) => x.type === 'directional');
+      if (!l) view.lights.push((l = {type: 'directional', direction: [0.5, 1, 0.8], color: [1, 1, 1], intensity: 1}));
+      l.direction = [dir.x, dir.y, dir.z];
+      l.worldSpace = true;
+      const mx = Math.max(inten.x, inten.y, inten.z, 0.001);
+      l.color = [inten.x / mx, inten.y / mx, inten.z / mx];
+      l.intensity = mx;
+    }
+    if (est.sphericalHarmonicsCoefficients) {
+      view.setEnvironmentSH?.(est.sphericalHarmonicsCoefficients);
+    }
+  },
+
+  onXRSessionEnd(view: any): void {
+    if (!view || typeof view !== 'object') return;
+    (vStates.get(view)?.host ?? view.container)?.removeAttribute?.('ar-tracking');
+    vStates.delete(view);
   },
 };

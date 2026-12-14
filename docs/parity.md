@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (282 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (292 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 282 | 0 | 0 |
-| iOS / visionOS | 207 | 0 | 75 |
-| Android | 207 | 0 | 75 |
+| Web | 292 | 0 | 0 |
+| iOS / visionOS | 211 | 0 | 81 |
+| Android | 211 | 0 | 81 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -132,6 +132,12 @@ None — all tracked features have full cross-platform parity.
 | `method:interact.ios` | Drives synthetic DOM touch PointerEvents and slotted finger overlays; native apps call XROrbitCameraState / OrbitCameraState drag, pinch and pan directly. |
 | `method:loadScriptFromSrc.android` | Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler. |
 | `method:loadScriptFromSrc.ios` | Browser fetch helper for script-src URLs; native apps compile script strings via ThreeCompiler. |
+| `method:prepareUSDZ.android` | Browser Blob Object URL helper for Safari AR Quick Look handoff; Android AR uses ARCore / Scene Viewer glTF directly. |
+| `method:prepareUSDZ.ios` | Browser Blob Object URL helper for Safari AR Quick Look handoff; native iOS uses QuickLookHelper / compileToUSDZ directly. |
+| `method:registerEffectComposer.android` | Browser Three.js EffectComposer post-processing hook (@google/model-viewer-effects); native Android apps configure Filament post-processing directly. |
+| `method:registerEffectComposer.ios` | Browser Three.js EffectComposer post-processing hook (@google/model-viewer-effects); native iOS apps configure RealityKit / Metal post-processing directly. |
+| `method:registerRenderer.android` | Browser custom WebGL/Canvas external renderer hook; native Android embeds custom Filament/Vulkan renderers directly. |
+| `method:registerRenderer.ios` | Browser custom WebGL/Canvas external renderer hook; native iOS embeds custom Metal/RealityKit renderers directly. |
 | `method:renderPhoto.android` | Web-only offscreen path-traced photo capture helper; native Android captures snapshots via Filament. |
 | `method:renderPhoto.ios` | Web-only offscreen path-traced photo capture helper; native iOS captures snapshots via RealityKit/ARView. |
 | `method:resetInteractionPrompt.android` | Re-arms the DOM interaction-prompt overlay; native apps draw their own onboarding hints. |
@@ -144,6 +150,10 @@ None — all tracked features have full cross-platform parity.
 | `method:toBlob.ios` | HTMLCanvasElement Blob snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS). |
 | `method:toDataURL.android` | HTMLCanvasElement snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS). |
 | `method:toDataURL.ios` | HTMLCanvasElement snapshot API; native apps use RendererFrameSource (Android) and ARViewFrameSource (iOS). |
+| `method:unregisterEffectComposer.android` | Browser Three.js EffectComposer teardown hook; native Android apps manage Filament post-processing directly. |
+| `method:unregisterEffectComposer.ios` | Browser Three.js EffectComposer teardown hook; native iOS apps manage RealityKit / Metal post-processing directly. |
+| `method:unregisterRenderer.android` | Browser custom WebGL/Canvas external renderer teardown hook; native Android manages Filament/Vulkan renderers directly. |
+| `method:unregisterRenderer.ios` | Browser custom WebGL/Canvas external renderer teardown hook; native iOS manages Metal/RealityKit renderers directly. |
 | `method:updateARButtonVisibility.android` | DOM AR button visibility helper; native apps control native AR UI. |
 | `method:updateARButtonVisibility.ios` | DOM AR button visibility helper; native apps control native AR UI. |
 | `method:updateFraming.android` | Re-frames the web camera after DOM-driven model changes; native renderers frame on every load through setBounds(). |
@@ -168,6 +178,8 @@ None — all tracked features have full cross-platform parity.
 | `runtime:model-viewer-render-events.ios` | DOM CustomEvents and LitElement lifecycle hooks of the web element; native apps observe load and render state through their own delegates. |
 | `runtime:model-viewer-static-config.android` | Configures browser CDN decoder fetches, URL mapping, and adaptive canvas resolution; native gltfio / RealityKit decoders are compiled in. |
 | `runtime:model-viewer-static-config.ios` | Configures browser CDN decoder fetches, URL mapping, and adaptive canvas resolution; native gltfio / RealityKit decoders are compiled in. |
+| `runtime:quick-look-button-tapped.android` | iOS Safari AR Quick Look HTML anchor message event (_apple_ar_quicklook_button_tapped); not applicable on Android. |
+| `runtime:quick-look-button-tapped.ios` | iOS Safari AR Quick Look HTML anchor message event (_apple_ar_quicklook_button_tapped); native iOS apps handle ARQL / QLPreviewController delegates directly. |
 | `runtime:slot-pan-target.android` | Shadow DOM slot replacing the web pan reticle. |
 | `runtime:slot-pan-target.ios` | Shadow DOM slot replacing the web pan reticle. |
 | `runtime:walkthrough-pointer-lock.android` | Pointer Lock is a desktop web browser API; Android uses touch drag look and attached-keyboard controls. |

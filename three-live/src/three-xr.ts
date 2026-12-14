@@ -694,7 +694,12 @@ export class WebXRSessionManager {
         (view as any)?.stepXRUpdate?.(dt);
 
         const pose = frame.getViewerPose(refSpace);
-        if (!pose) return;
+        if (!pose) {
+          for (const plugin of registeredPlugins) {
+            plugin.onXRFrame?.(view, session, frame, refSpace);
+          }
+          return;
+        }
 
         const fv = pose.views?.[0];
         if (!hasPreview && fv?.transform) {

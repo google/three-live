@@ -1170,6 +1170,113 @@ public final class XRLiveRuntimeSession {
   public var animationBlend = XRAnimationBlendController()
   /// Cross-platform hotspot registry (`<model-viewer>` `queryHotspot`/`updateHotspot`/`data-surface`).
   public var hotspots = XRHotspotRegistry()
+  /// Loaded `<extra-model>` entries (`<model-viewer>` v4.4.0 multi-model parity).
+  public private(set) var extraModels: [XRExtraModelSpec] = []
+  /// True when an extra-model transform changed and combined bounds have not been flushed yet.
+  public private(set) var boundsAndShadowDirty: Bool = false
+  /// Optional maximum texture dimension for USDZ export (`ar-usdz-max-texture-size`).
+  public private(set) var arUsdzMaxTextureSize: Int? = nil
+  /// Whether AR environment lighting estimation is requested (`xr-environment`).
+  public var xrEnvironment: Bool = false
+  /// Current AR tracking state (`ar-tracking` parity).
+  public private(set) var arTrackingStatus: XRARTrackingStatus = .tracking
+  /// Callback invoked on AR tracking state transitions (`tracking` <-> `not-tracking`).
+  public var onARTrackingChanged: ((XRARTrackingStatus) -> Void)?
+  /// Callback invoked when `<extra-model>` entries are added, updated, or removed.
+  public var onExtraModelChanged: ((Int, XRExtraModelSpec?) -> Void)?
+
+  /// Appends an `<extra-model>` spec and returns its 1-based model index (`0` = primary).
+  @discardableResult
+  public func addExtraModel(_ spec: XRExtraModelSpec) -> Int {
+    extraModels.append(spec)
+    boundsAndShadowDirty = true
+    let modelIndex = extraModels.count
+    onExtraModelChanged?(modelIndex, spec)
+    return modelIndex
+  }
+
+  /// Removes an `<extra-model>` spec by `id`.
+  @discardableResult
+  public func removeExtraModel(id: String) -> Bool {
+    guard let idx = extraModels.firstIndex(where: { $0.id == id }) else { return false }
+    extraModels.remove(at: idx)
+    boundsAndShadowDirty = true
+    onExtraModelChanged?(idx + 1, nil)
+    return true
+  }
+
+  /// Dynamically updates an `<extra-model>`'s transform/animation/background attributes without
+  /// synchronously recomputing bounds (marks `boundsAndShadowDirty = true`).
+  @discardableResult
+  public func updateExtraModel(
+    id: String,
+    offset: SIMD3<Double>? = nil,
+    orientation: SIMD3<Double>? = nil,
+    scale: SIMD3<Double>? = nil,
+    animationName: String?? = nil,
+    background: Bool? = nil
+  ) -> Bool {
+    guard let idx = extraModels.firstIndex(where: { $0.id == id }) else { return false }
+    if let o = offset { extraModels[idx].offset = o }
+    if let r = orientation { extraModels[idx].orientation = r }
+    if let s = scale { extraModels[idx].scale = s }
+    if let a = animationName { extraModels[idx].animationName = a }
+    if let b = background { extraModels[idx].background = b }
+    boundsAndShadowDirty = true
+    onExtraModelChanged?(idx + 1, extraModels[idx])
+    return true
+  }
+
+  /// Flushes `boundsAndShadowDirty` and returns combined world AABB across primary and all
+  /// non-`background` extra models.
+  public func combinedBounds(
+    primaryMin: SIMD3<Double>,
+    primaryMax: SIMD3<Double>
+  ) -> (min: SIMD3<Double>, max: SIMD3<Double>) {
+    boundsAndShadowDirty = false
+    var lo = primaryMin
+    var hi = primaryMax
+    for em in extraModels where !em.background {
+      let wb = em.worldBounds()
+      lo = simd_min(lo, wb.min)
+      hi = simd_max(hi, wb.max)
+    }
+    return (lo, hi)
+  }
+
+  /// Longest animation duration across the primary model and all `<extra-model>` entries.
+  public var combinedAnimationDuration: Double {
+    let extraMax = extraModels.map(\.animationDuration).max() ?? 0.0
+    return max(animationDuration, extraMax)
+  }
+
+  /// Transforms a hotspot position/normal by the `<extra-model>` transform at `modelIndex` (`1..N`).
+  public func transformHotspot(
+    _ position: SIMD3<Double>,
+    normal: SIMD3<Double>,
+    modelIndex: Int
+  ) -> (position: SIMD3<Double>, normal: SIMD3<Double>) {
+    let idx = modelIndex - 1
+    guard idx >= 0 && idx < extraModels.count else { return (position, normal) }
+    let em = extraModels[idx]
+    return (em.transformPoint(position), em.transformNormal(normal))
+  }
+
+  /// Sets `ar-usdz-max-texture-size` (clamped to `>= 16`, or `nil` for `'auto'`).
+  public func setARUsdzMaxTextureSize(_ maxSize: Int?) {
+    if let s = maxSize, s > 0 {
+      arUsdzMaxTextureSize = max(16, s)
+    } else {
+      arUsdzMaxTextureSize = nil
+    }
+  }
+
+  /// Updates AR tracking status and notifies `onARTrackingChanged` on transitions.
+  public func setARTrackingStatus(_ status: XRARTrackingStatus) {
+    guard arTrackingStatus != status else { return }
+    arTrackingStatus = status
+    onARTrackingChanged?(status)
+  }
   /// Names of currently appended (blended) animation clips.
   public var appendedAnimations: [String] { animationBlend.appendedAnimations }
 
@@ -4009,5 +4116,95 @@ public final class XRLiveRuntimeSession {
     for i in mats where i < materials.count {
       d.materialChanged(i, material: Self.publicMaterial(materials[i]))
     }
+  }
+}
+
+/// AR tracking state (`<model-viewer>` `ar-tracking` parity).
+public enum XRARTrackingStatus: String, Sendable, Equatable {
+  case tracking = "tracking"
+  case notTracking = "not-tracking"
+}
+
+/// Declarative `<extra-model>` specification (`<model-viewer>` v4.4.0 multi-model parity).
+public struct XRExtraModelSpec: Sendable, Equatable {
+  public let id: String
+  public var src: String
+  /// Offset in meters (`x, y, z`).
+  public var offset: SIMD3<Double>
+  /// Orientation in radians (`roll, pitch, yaw`, YXZ Euler order).
+  public var orientation: SIMD3<Double>
+  /// Non-uniform or uniform scale factor (`sx, sy, sz`).
+  public var scale: SIMD3<Double>
+  public var animationName: String?
+  public var animationDuration: Double
+  /// When `true`, excluded from combined framing/bounds/shadows and AR USDZ export.
+  public var background: Bool
+  public var localBoundsMin: SIMD3<Double>
+  public var localBoundsMax: SIMD3<Double>
+
+  public init(
+    id: String,
+    src: String,
+    offset: SIMD3<Double> = .zero,
+    orientation: SIMD3<Double> = .zero,
+    scale: SIMD3<Double> = SIMD3<Double>(1, 1, 1),
+    animationName: String? = nil,
+    animationDuration: Double = 0.0,
+    background: Bool = false,
+    localBoundsMin: SIMD3<Double> = SIMD3<Double>(-0.5, -0.5, -0.5),
+    localBoundsMax: SIMD3<Double> = SIMD3<Double>(0.5, 0.5, 0.5)
+  ) {
+    self.id = id
+    self.src = src
+    self.offset = offset
+    self.orientation = orientation
+    self.scale = scale
+    self.animationName = animationName
+    self.animationDuration = max(0.0, animationDuration)
+    self.background = background
+    self.localBoundsMin = localBoundsMin
+    self.localBoundsMax = localBoundsMax
+  }
+
+  /// Quaternion matching `<model-viewer>` YXZ Euler (`roll, pitch, yaw`).
+  public var quaternion: simd_quatd {
+    let roll = orientation.x
+    let pitch = orientation.y
+    let yaw = orientation.z
+    let c1 = cos(pitch * 0.5), s1 = sin(pitch * 0.5)
+    let c2 = cos(yaw * 0.5), s2 = sin(yaw * 0.5)
+    let c3 = cos(roll * 0.5), s3 = sin(roll * 0.5)
+    return simd_quatd(
+      ix: s1 * c2 * c3 + c1 * s2 * s3,
+      iy: c1 * s2 * c3 - s1 * c2 * s3,
+      iz: c1 * c2 * s3 - s1 * s2 * c3,
+      r: c1 * c2 * c3 + s1 * s2 * s3
+    )
+  }
+
+  public func transformPoint(_ p: SIMD3<Double>) -> SIMD3<Double> {
+    quaternion.act(p * scale) + offset
+  }
+
+  public func transformNormal(_ n: SIMD3<Double>) -> SIMD3<Double> {
+    let rotated = quaternion.act(n)
+    let len = simd_length(rotated)
+    return len > 1e-12 ? (rotated / len) : SIMD3<Double>(0, 1, 0)
+  }
+
+  public func worldBounds() -> (min: SIMD3<Double>, max: SIMD3<Double>) {
+    var lo = SIMD3<Double>(.infinity, .infinity, .infinity)
+    var hi = SIMD3<Double>(-.infinity, -.infinity, -.infinity)
+    for mask in 0..<8 {
+      let corner = SIMD3<Double>(
+        (mask & 1) != 0 ? localBoundsMax.x : localBoundsMin.x,
+        (mask & 2) != 0 ? localBoundsMax.y : localBoundsMin.y,
+        (mask & 4) != 0 ? localBoundsMax.z : localBoundsMin.z
+      )
+      let wp = transformPoint(corner)
+      lo = simd_min(lo, wp)
+      hi = simd_max(hi, wp)
+    }
+    return (lo, hi)
   }
 }

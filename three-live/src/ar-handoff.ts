@@ -26,6 +26,10 @@ export interface QuickLookOptions {
   checkoutSubtitle?: string;
   price?: string;
   host?: unknown;
+  /** Optional pre-created persistent `<a>` element (for iOS Quick Look banner message events). */
+  anchor?: HTMLAnchorElement;
+  /** Optional `download` filename (e.g. `'model.usdz'` for blob USDZ URLs). */
+  download?: string;
 }
 
 export interface SceneViewerOptions {
@@ -176,12 +180,40 @@ export function launchQuickLook(
   }
 
   if (hashParams.length > 0) {
-    url += `#${hashParams.join('&')}`;
+    const hashIdx = url.indexOf('#');
+    const existingHash = hashIdx >= 0 ? url.slice(hashIdx + 1) : '';
+    const existingParts = existingHash ? existingHash.split('&').filter(Boolean) : [];
+    const merged = [...existingParts];
+    for (const p of hashParams) {
+      if (!merged.includes(p)) merged.push(p);
+    }
+    const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+    url = `${base}#${merged.join('&')}`;
   }
 
-  const anchor = document.createElement('a');
+  const reusedAnchor = Boolean(options.anchor);
+  const anchor = options.anchor ?? document.createElement('a');
   anchor.setAttribute('rel', 'ar');
   anchor.setAttribute('href', url);
+  if (options.download) {
+    anchor.setAttribute('download', options.download);
+  } else if (reusedAnchor) {
+    anchor.removeAttribute?.('download');
+  }
+
+  // Wire iOS 16+ AR Quick Look banner tap callback (`quick-look-button-tapped`).
+  const hostTarget = options.host as {dispatchEvent?: (ev: Event) => boolean; shadowRoot?: ShadowRoot | null} | undefined;
+  let onMessage: ((event: Event) => void) | null = null;
+  if (!reusedAnchor && hostTarget?.dispatchEvent) {
+    onMessage = (event: Event) => {
+      if ((event as MessageEvent).data === '_apple_ar_quicklook_button_tapped') {
+        hostTarget.dispatchEvent!(
+          new CustomEvent('quick-look-button-tapped', {bubbles: true, composed: true}),
+        );
+      }
+    };
+    anchor.addEventListener?.('message', onMessage);
+  }
 
   // iOS Safari requires a child <img> element inside <a rel="ar"> to trigger Quick Look
   const img = document.createElement('img');
@@ -189,10 +221,27 @@ export function launchQuickLook(
   img.style.display = 'none';
   anchor.appendChild(img);
 
-  document.body.appendChild(anchor);
+  if (!reusedAnchor) {
+    document.body.appendChild(anchor);
+  } else if (!anchor.isConnected) {
+    anchor.style.display = 'none';
+    (hostTarget?.shadowRoot ?? document.body)?.appendChild(anchor);
+  }
   anchor.click();
+  if (reusedAnchor) {
+    try {
+      anchor.removeChild(img);
+    } catch {
+      // Ignore mock DOM cleanup errors.
+    }
+    if (shouldRevoke) {
+      URL.revokeObjectURL(url.split('#')[0]);
+    }
+    return;
+  }
 
   const cleanupTimer = setTimeout(() => {
+    if (onMessage) anchor.removeEventListener?.('message', onMessage);
     if (typeof document !== 'undefined' && document.body) {
       try {
         document.body.removeChild(anchor);
@@ -214,7 +263,7 @@ export function createSceneViewerIntent(
   glbUrl: string,
   options: SceneViewerOptions = {},
 ): string {
-  const safeGlbUrl = sanitizeSceneViewerUrl(glbUrl, true);
+  const safeGlbUrl = sanitizeSceneViewerUrl(glbUrl, true).split('#')[0];
   const mode = options.mode || 'ar_preferred';
   const params = new URLSearchParams({
     file: safeGlbUrl,

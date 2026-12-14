@@ -84,20 +84,43 @@ export function resolveHotspotPose(
 ): {
   position: [number, number, number];
   normal: [number, number, number];
+  modelIndex?: number;
 } | null {
+  const rawModelIdx = el.getAttribute?.('data-model-index');
+  const parsedIdx =
+    rawModelIdx != null && rawModelIdx.trim() !== ''
+      ? parseInt(rawModelIdx, 10)
+      : NaN;
+  const modelIndex =
+    Number.isInteger(parsedIdx) && parsedIdx >= 0 ? parsedIdx : undefined;
+
   const surface = el.getAttribute?.('data-surface');
   if (surface && typeof viewer?.evaluateSurfaceHotspot === 'function') {
-    const res = viewer.evaluateSurfaceHotspot(surface);
+    const res = viewer.evaluateSurfaceHotspot(surface, modelIndex);
     if (res) return res;
   }
   const pos = parseHotspotVector(el.getAttribute?.('data-position') ?? null);
   const normal: [number, number, number] =
     parseHotspotVector(el.getAttribute?.('data-normal') ?? null) ?? [0, 1, 0];
-  if (pos) return {position: pos, normal};
-  if ((el.getAttribute?.('slot') ?? '').startsWith('hotspot') && !surface) {
-    return {position: [0, 0, 0], normal};
+  const basePose = pos
+    ? {position: pos, normal}
+    : (el.getAttribute?.('slot') ?? '').startsWith('hotspot') && !surface
+      ? {position: [0, 0, 0] as [number, number, number], normal}
+      : null;
+  if (!basePose) return null;
+  if (
+    modelIndex !== undefined &&
+    modelIndex > 0 &&
+    typeof viewer?.transformHotspotForModel === 'function'
+  ) {
+    const xformed = viewer.transformHotspotForModel(
+      basePose.position,
+      basePose.normal,
+      modelIndex,
+    );
+    return {...xformed, modelIndex};
   }
-  return null;
+  return modelIndex !== undefined ? {...basePose, modelIndex} : basePose;
 }
 
 export function updateHotspotsForElement(

@@ -180,6 +180,8 @@ class HotspotRecord(
   var position: DoubleArray = doubleArrayOf(0.0, 0.0, 0.0),
   var normal: DoubleArray = doubleArrayOf(0.0, 1.0, 0.0),
   var surface: HotspotSurface? = null,
+  /** Optional `<model-viewer>` `data-model-index` override (`0` = primary, `1..N` = `<extra-model>`). */
+  var modelIndex: Int? = null,
 )
 
 /** Native registry mirroring `<model-viewer>` `updateHotspot` and `queryHotspot`. */
@@ -193,19 +195,27 @@ class HotspotRegistry {
   }
 
   /**
-   * Updates position, normal, or surface on an existing hotspot. Passing `surface = null` clears
-   * surface pinning just like `<model-viewer>` `updateHotspot`.
+   * Updates position, normal, surface, or `data-model-index` on an existing hotspot. Passing
+   * `surface = null` clears surface pinning just like `<model-viewer>` `updateHotspot`.
    */
   fun updateHotspot(
     name: String,
     position: DoubleArray? = null,
     normal: DoubleArray? = null,
     surface: HotspotSurface? = null,
+    modelIndex: Int? = null,
   ) {
     val rec = records[name] ?: return
     if (position != null) rec.position = position.copyOf()
     if (normal != null) rec.normal = normal.copyOf()
     rec.surface = surface
+    if (modelIndex != null && modelIndex >= 0) rec.modelIndex = modelIndex
+  }
+
+  /** Resolves the effective model index (`data-model-index` overrides 8-number `data-surface`). */
+  fun resolvedModelIndex(name: String): Int {
+    val rec = records[name] ?: return 0
+    return rec.modelIndex ?: rec.surface?.modelIndex ?: 0
   }
 
   fun remove(name: String) {
@@ -217,17 +227,24 @@ class HotspotRegistry {
     cameraPosition: DoubleArray,
     project: (DoubleArray) -> DoubleArray?,
     evaluateSurface: ((HotspotSurface) -> Pair<DoubleArray, DoubleArray>?)? = null,
+    transformForModel: ((Int, DoubleArray, DoubleArray) -> Pair<DoubleArray, DoubleArray>)? = null,
   ): HotspotData? {
     val rec = records[name] ?: return null
+    val resolvedIndex = rec.modelIndex ?: rec.surface?.modelIndex ?: 0
     var pos = rec.position
     var norm = rec.normal
     val surf = rec.surface
     if (surf != null && evaluateSurface != null) {
-      val eval = evaluateSurface(surf)
+      val coerced = if (surf.modelIndex == resolvedIndex) surf else surf.copy(modelIndex = resolvedIndex)
+      val eval = evaluateSurface(coerced)
       if (eval != null) {
         pos = eval.first
         norm = eval.second
       }
+    } else if (surf == null && resolvedIndex > 0 && transformForModel != null) {
+      val transformed = transformForModel(resolvedIndex, pos, norm)
+      pos = transformed.first
+      norm = transformed.second
     }
     val canvasPos = project(pos) ?: return null
     if (canvasPos.size < 3 || !canvasPos[0].isFinite() || !canvasPos[1].isFinite()) return null

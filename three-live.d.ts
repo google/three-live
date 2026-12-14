@@ -26,13 +26,29 @@ import type {
   AmbientOcclusionMode,
   AmbientOcclusionQuality,
   CameraState,
+  EffectComposerInterface,
+  ExternalRendererCamera,
+  ExternalRendererFramingInfo,
+  ExtraModelChangedDetail,
+  ExtraModelElement,
   InteractFinger,
   InteractPath,
+  RendererInterface,
   ShadowMapsMode,
   ThreeLiveElement,
 } from './three-live/src/three-live-element';
 
-export type {InteractFinger, InteractPath};
+export type {
+  EffectComposerInterface,
+  ExternalRendererCamera,
+  ExternalRendererFramingInfo,
+  ExtraModelChangedDetail,
+  ExtraModelElement,
+  InteractFinger,
+  InteractPath,
+  RendererInterface,
+};
+export {defineExtraModel} from './three-live/src/extra-model';
 export {
   Image,
   Material,
@@ -775,6 +791,10 @@ export interface ThreeLiveAttributes {
   'ar-scale'?: 'auto' | 'fixed';
   /** Controls whether the model is placed on horizontal surfaces ("floor") or vertical surfaces ("wall"). */
   'ar-placement'?: 'floor' | 'wall';
+  /** Maximum embedded texture width/height in pixels for generated USDZ exports (`prepareUSDZ()` / Quick Look). */
+  'ar-usdz-max-texture-size'?: number | string;
+  /** `three-live-xr`: enables WebXR real-world light estimation (`light-estimation`) during AR sessions. */
+  'xr-environment'?: boolean | string;
   /**
    * Mandatory isolation level for procedural scripts. Defaults to `'worker'`,
    * which runs the script in a dedicated Web Worker with network, storage and
@@ -1247,6 +1267,10 @@ export interface USDZOptions extends ConvertAnimOptions {
   ambientOcclusionIntensity?: number;
   /** World-space AO radius in meters (`0.05..10`), or `'auto'` for `0.08 * sceneRadius`. */
   ambientOcclusionRadius?: number | 'auto';
+  /** When `true` (floor placement), emits horizontal plane anchoring attributes; when `false` (wall), omits them. */
+  includeAnchoringProperties?: boolean;
+  /** Maximum texture width/height in pixels (`ar-usdz-max-texture-size`). */
+  maxTextureSize?: number;
 }
 /** Compiles a Three-Live JS script into an Apple 64-byte aligned `.usdz` `Uint8Array`. */
 export declare function compileToUSDZ(
@@ -1293,6 +1317,16 @@ export declare function installSandboxHardening(
   options?: SandboxHardeningOptions,
 ): void;
 
+/** JSX/HTML attributes for `<extra-model>` child elements inside `<three-live>` or `<model-viewer>`. */
+export interface ExtraModelAttributes {
+  src?: string;
+  offset?: string;
+  orientation?: string;
+  scale?: string;
+  'animation-name'?: string;
+  background?: boolean | string;
+}
+
 /**
  * Drop-in `<model-viewer>` compatibility alias for `ThreeLiveElement`
  * (registered automatically by `three-live/viewer` or via `defineModelViewer()`).
@@ -1307,12 +1341,14 @@ declare global {
     interface IntrinsicElements {
       'three-live': ThreeLiveAttributes;
       'model-viewer': ModelViewerAttributes;
+      'extra-model': ExtraModelAttributes;
     }
   }
 
   interface HTMLElementTagNameMap {
     'three-live': ThreeLiveElement;
     'model-viewer': ModelViewerElement;
+    'extra-model': ExtraModelElement;
     'xr-anchor': XRAnchorElement;
   }
 }

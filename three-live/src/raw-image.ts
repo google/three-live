@@ -135,8 +135,8 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(s);
 }
 
-/** Encodes RGBA8 pixels as a stored-DEFLATE PNG `data:` URI (lossless). */
-export function encodeStoredPngDataUri(image: RawImage): string {
+/** Encodes RGBA8 pixels as raw stored-DEFLATE PNG bytes (lossless). */
+export function encodeStoredPngBytes(image: RawImage): Uint8Array {
   const {width: w, height: h, data} = image;
   const stride = 1 + w * 4;
   const rawLen = stride * h;
@@ -188,7 +188,12 @@ export function encodeStoredPngDataUri(image: RawImage): string {
   dv.setUint32(wp, 0);
   dv.setUint32(wp + 4, 0x49454e44);
   dv.setUint32(wp + 8, 0xae426082);
-  return `data:image/png;base64,${toBase64(png)}`;
+  return png;
+}
+
+/** Encodes RGBA8 pixels as a stored-DEFLATE PNG `data:` URI (lossless). */
+export function encodeStoredPngDataUri(image: RawImage): string {
+  return `data:image/png;base64,${toBase64(encodeStoredPngBytes(image))}`;
 }
 
 /** Minimal shape shared with `GLBData` (kept local to avoid an import cycle). */

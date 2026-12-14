@@ -5260,6 +5260,192 @@
           "status": "gap"
         }
       }
+    },
+    {
+      "id": "attr:ar-usdz-max-texture-size",
+      "category": "attribute",
+      "name": "<three-live ar-usdz-max-texture-size>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr5_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRLiveRuntimeSession.arUsdzMaxTextureSize / setARUsdzMaxTextureSize caps USDZ export texture dimensions."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "XRLiveRuntimeSession.arUsdzMaxTextureSize / setARUsdzMaxTextureSize tracks max USDZ texture cap."
+        }
+      }
+    },
+    {
+      "id": "attr:xr-environment",
+      "category": "attribute",
+      "name": "<three-live xr-environment> (three-live-xr plugin)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr5_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRLiveRuntimeSession.xrEnvironment toggles ARKit environment texturing / light estimation."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "XRLiveRuntimeSession.xrEnvironment toggles ARCore Environmental HDR light estimation."
+        }
+      }
+    },
+    {
+      "id": "runtime:extra-model",
+      "category": "runtime",
+      "name": "<extra-model> multi-model composition (src, offset, orientation, scale, animation-name, background, extraModels, extra-model-changed, combined bounds/duration, data-model-index)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr5_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRExtraModelSpec, XRLiveRuntimeSession.addExtraModel/removeExtraModel/updateExtraModel/combinedBounds/combinedAnimationDuration/transformHotspot, and XRHotspotSurface modelIndex binding."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "ExtraModelSpec, XRLiveRuntimeSession.addExtraModel/removeExtraModel/updateExtraModel/combinedBounds/combinedAnimationDuration/transformHotspot, and HotspotSurface modelIndex binding."
+        }
+      }
+    },
+    {
+      "id": "runtime:ar-tracking",
+      "category": "runtime",
+      "name": "ar-tracking event & attribute (tracking / not-tracking, three-live-xr plugin)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr5_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRARTrackingStatus, XRLiveRuntimeSession.arTrackingStatus / setARTrackingStatus / onARTrackingChanged."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "ARTrackingStatus, XRLiveRuntimeSession.arTrackingStatus / setARTrackingStatus / onARTrackingChanged."
+        }
+      }
+    },
+    {
+      "id": "method:prepareUSDZ",
+      "category": "method",
+      "name": "prepareUSDZ()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr5_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "runtime:quick-look-button-tapped",
+      "category": "runtime",
+      "name": "quick-look-button-tapped CustomEvent",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr5_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:registerEffectComposer",
+      "category": "method",
+      "name": "registerEffectComposer(effectComposer)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr5_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:unregisterEffectComposer",
+      "category": "method",
+      "name": "unregisterEffectComposer()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr5_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:registerRenderer",
+      "category": "method",
+      "name": "registerRenderer(renderer)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr5_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "method:unregisterRenderer",
+      "category": "method",
+      "name": "unregisterRenderer()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr5_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
     }
   ],
   "exceptions": {
@@ -5862,6 +6048,54 @@
     "method:Image.createThumbnail.android": {
       "kind": "permanent",
       "reason": "DOM-only canvas-to-Blob Object URL thumbnail generator; native apps render Android Bitmap snapshots directly."
+    },
+    "method:prepareUSDZ.ios": {
+      "kind": "permanent",
+      "reason": "Browser Blob Object URL helper for Safari AR Quick Look handoff; native iOS uses QuickLookHelper / compileToUSDZ directly."
+    },
+    "method:prepareUSDZ.android": {
+      "kind": "permanent",
+      "reason": "Browser Blob Object URL helper for Safari AR Quick Look handoff; Android AR uses ARCore / Scene Viewer glTF directly."
+    },
+    "runtime:quick-look-button-tapped.ios": {
+      "kind": "permanent",
+      "reason": "iOS Safari AR Quick Look HTML anchor message event (_apple_ar_quicklook_button_tapped); native iOS apps handle ARQL / QLPreviewController delegates directly."
+    },
+    "runtime:quick-look-button-tapped.android": {
+      "kind": "permanent",
+      "reason": "iOS Safari AR Quick Look HTML anchor message event (_apple_ar_quicklook_button_tapped); not applicable on Android."
+    },
+    "method:registerEffectComposer.ios": {
+      "kind": "permanent",
+      "reason": "Browser Three.js EffectComposer post-processing hook (@google/model-viewer-effects); native iOS apps configure RealityKit / Metal post-processing directly."
+    },
+    "method:registerEffectComposer.android": {
+      "kind": "permanent",
+      "reason": "Browser Three.js EffectComposer post-processing hook (@google/model-viewer-effects); native Android apps configure Filament post-processing directly."
+    },
+    "method:unregisterEffectComposer.ios": {
+      "kind": "permanent",
+      "reason": "Browser Three.js EffectComposer teardown hook; native iOS apps manage RealityKit / Metal post-processing directly."
+    },
+    "method:unregisterEffectComposer.android": {
+      "kind": "permanent",
+      "reason": "Browser Three.js EffectComposer teardown hook; native Android apps manage Filament post-processing directly."
+    },
+    "method:registerRenderer.ios": {
+      "kind": "permanent",
+      "reason": "Browser custom WebGL/Canvas external renderer hook; native iOS embeds custom Metal/RealityKit renderers directly."
+    },
+    "method:registerRenderer.android": {
+      "kind": "permanent",
+      "reason": "Browser custom WebGL/Canvas external renderer hook; native Android embeds custom Filament/Vulkan renderers directly."
+    },
+    "method:unregisterRenderer.ios": {
+      "kind": "permanent",
+      "reason": "Browser custom WebGL/Canvas external renderer teardown hook; native iOS manages Metal/RealityKit renderers directly."
+    },
+    "method:unregisterRenderer.android": {
+      "kind": "permanent",
+      "reason": "Browser custom WebGL/Canvas external renderer teardown hook; native Android manages Filament/Vulkan renderers directly."
     }
   }
 }
