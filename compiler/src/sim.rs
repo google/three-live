@@ -309,6 +309,7 @@ fn compile_sim_scene(source_bytes: &[u8], is_glb: bool) -> Result<SceneGraph, St
     if script.contains("AnimationClip")
         || script.contains("toggleAnimation")
         || script.contains("playAnimation")
+        || script.contains("sectional")
     {
         if let Ok(glb) = crate::transcode_three_to_glb(&script) {
             if let Ok(sg) = read_glb(&glb) {

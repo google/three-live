@@ -2699,6 +2699,44 @@ class XRLiveRuntimeSessionTest {
     assertEquals(0.5, r2.animationEvaluations.last().third, 1e-4)
   }
 
+  @Test
+  fun phase4SectionalDoorToggleAnimationClipAndSharedPanelTrigger() {
+    val gltf =
+      """
+      {"nodes": [{"name": "GarageMain_panel0"}, {"name": "GarageMain_panel1"}],
+       "animations": [{"name": "GarageMain_sectionalToggle"}],
+       "extensions": {"KHR_interactivity": {
+         "variables": [{"id": "__anim_tog_0_0", "type": "bool", "value": false}],
+         "nodes": [
+           {"op": "pointer/onSelect", "configuration": {"nodeIndex": 0}, "flows": {"out": {"node": 4}}},
+           {"op": "pointer/onSelect", "configuration": {"nodeIndex": 1}, "flows": {"out": {"node": 4}}},
+           {"op": "variable/get", "configuration": {"variable": 0}},
+           {"op": "math/not", "values": {"a": {"node": 2, "socket": "value"}}},
+           {"op": "variable/set", "configuration": {"variable": 0},
+            "values": {"value": {"node": 3, "socket": "value"}},
+            "flows": {"out": {"node": 5}}},
+           {"op": "flow/branch", "values": {"condition": {"node": 2, "socket": "value"}},
+            "flows": {"true": {"node": 6}, "false": {"node": 7}}},
+           {"op": "animation/start",
+            "configuration": {"animation": "GarageMain_sectionalToggle", "clamp": true, "duration": 1.0, "easing": "easeInOut"},
+            "values": {"speed": {"value": 1.0}}},
+           {"op": "animation/start",
+            "configuration": {"animation": "GarageMain_sectionalToggle", "clamp": true, "duration": 1.0, "easing": "easeInOut"},
+            "values": {"speed": {"value": -1.0}}}
+         ]}}}
+      """.trimIndent()
+    val (s, _) = session(gltf)
+    s.setAnimationDuration(1.0)
+    // Click panel 0 -> opens to 1.0
+    s.dispatchSelect(0)
+    repeat(5) { s.step(0.25, XRPose()) }
+    assertEquals(1.0, s.clampedAnimationProgress("GarageMain_sectionalToggle")!!, 1e-4)
+    // Click panel 1 -> shares toggle state and closes back to 0.0
+    s.dispatchSelect(1)
+    repeat(5) { s.step(0.25, XRPose()) }
+    assertEquals(0.0, s.clampedAnimationProgress("GarageMain_sectionalToggle")!!, 1e-4)
+  }
+
   private fun glbOf(json: String): ByteBuffer {
     val jsonBytes = json.toByteArray(Charsets.UTF_8)
     val paddedLen = (jsonBytes.size + 3) and -4

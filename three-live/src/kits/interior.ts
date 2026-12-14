@@ -411,6 +411,8 @@ export interface CabinetRunOptions {
   /** Automatic right wall-scribe filler strip width in meters (`0` disables, clamped `0..0.4`). */
   scribeRight?: number;
   align?: 'center' | 'left';
+  /** Single seamless run-length toe-kick plinth across contiguous base cabinets (no per-cabinet seams). */
+  continuousToeKick?: boolean;
   duration?: number;
   linkedDoors?: boolean;
 }
@@ -426,6 +428,10 @@ export interface VanityMirrorOptions {
   frame?: 'none' | 'thin-metal' | 'wood' | 'beveled';
   /** Rear perimeter LED glow strip on `'emissive'` slot. */
   backlit?: boolean;
+  /** Forward-facing perimeter frosted LED strip on `'emissive'` slot inset from mirror edge. */
+  frontLit?: boolean;
+  /** Recess the mirror / medicine cabinet body into the wall plane so only slim trim/glass protrudes. */
+  recessed?: boolean;
   /** Deeper box cabinet with shelves (and hinged interactive mirror door in `createVanityGroup`). */
   medicineCabinet?: boolean;
   width?: number;
@@ -3066,7 +3072,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         [lx0 + sideD, zFront],
         [lx0, zFront],
       ];
-      if (kickH > 0.005) {
+      if (kickH > 0.005 && opts.baseStyle !== 'none') {
         const kPoly: [number, number][] = [
           [lx0 + 0.002, zBack + 0.002],
           [lx1 - 0.002, zBack + 0.002],
@@ -3143,7 +3149,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         [lx0 + wingD, zFront],
         [lx0, zFront],
       ];
-      if (kickH > 0.005) {
+      if (kickH > 0.005 && opts.baseStyle !== 'none') {
         const kOff = 0.06;
         const kPoly: [number, number][] = [
           [lx0 + 0.002, zBack + 0.002],
@@ -4331,15 +4337,31 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     let maxTop = num(opts.height, defH, 0.2, 3.0);
     let maxDepth = num(opts.depth, defD, 0.18, 1.8);
     const ctSpans: Array<{x0: number; x1: number}> = [];
+    const tkSpans: Array<{x0: number; x1: number}> = [];
     const cornerWings: Array<{x0: number; x1: number; zFront: number}> = [];
     let spanStart = startX;
     let spanHasAny = false;
+    let tkStart = startX;
+    let tkHasAny = false;
+    const useContTk =
+      opts.continuousToeKick === true &&
+      runType !== 'upper' &&
+      runType !== 'bridge' &&
+      runType !== 'floating' &&
+      opts.baseStyle !== 'none' &&
+      opts.baseStyle !== 'legs' &&
+      opts.baseStyle !== 'tapered-legs';
+    const contTkH = num(opts.toeKickHeight, 0.102, 0.02, 0.35);
+    const contTkD = num(opts.toeKickDepth, 0.076, 0, maxDepth * 0.45);
 
     for (let i = 0; i < modsList.length; i++) {
       const m = (modsList[i] || {}) as CabinetRunModuleSpec;
       const mw = widths[i];
       const kind = (m as {kind?: string}).kind ?? 'cabinet';
       if (kind === 'gap') {
+        if (tkHasAny && curX - tkStart > 0.02) tkSpans.push({x0: tkStart, x1: curX});
+        tkStart = curX + mw;
+        tkHasAny = false;
         const g = m as {kind: 'gap'; width: number; splitCountertop?: boolean};
         if (g.splitCountertop) {
           if (spanHasAny && curX - spanStart > 0.02) ctSpans.push({x0: spanStart, x1: curX});
@@ -4359,10 +4381,14 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           slot: 'cabinet_front',
         });
         spanHasAny = true;
+        tkHasAny = true;
         curX += mw;
         continue;
       }
       if (kind === 'end-panel') {
+        if (tkHasAny && curX - tkStart > 0.02) tkSpans.push({x0: tkStart, x1: curX});
+        tkStart = curX + mw;
+        tkHasAny = false;
         const eh = num(m.height, maxTop, 0.15, 3.0);
         parts.push({
           buf: rawBox(curX + 0.0005, curX + mw - 0.0005, 0, eh, -maxDepth * 0.5, maxDepth * 0.5 + 0.02),
@@ -4383,11 +4409,11 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         width: mw,
         height: cm.height ?? opts.height,
         depth: cm.depth ?? opts.depth,
-        toeKickHeight: cm.toeKickHeight ?? opts.toeKickHeight,
+        toeKickHeight: useContTk ? contTkH : (cm.toeKickHeight ?? opts.toeKickHeight),
         toeKickDepth: cm.toeKickDepth ?? opts.toeKickDepth,
         construction: cm.construction ?? opts.construction,
         overlay: cm.overlay ?? opts.overlay,
-        baseStyle: cm.baseStyle ?? opts.baseStyle,
+        baseStyle: useContTk ? 'none' : (cm.baseStyle ?? opts.baseStyle),
         doorStyle: cm.doorStyle ?? opts.doorStyle,
         stilesWidth: cm.stilesWidth ?? opts.stilesWidth,
         hardware: cm.hardware ?? opts.hardware,
@@ -4409,9 +4435,23 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         cornerWings.push({x0: curX, x1: curX + wingD, zFront: -res.depth * 0.5 + armZ});
       }
       spanHasAny = true;
+      tkHasAny = true;
       curX += mw;
     }
     if (spanHasAny && curX - spanStart > 0.02) ctSpans.push({x0: spanStart, x1: curX});
+    if (tkHasAny && curX - tkStart > 0.02) tkSpans.push({x0: tkStart, x1: curX});
+    if (useContTk && contTkH > 0.005) {
+      const kZ1 = opts.baseStyle === 'plinth' ? maxDepth * 0.5 - 0.01 : maxDepth * 0.5 - contTkD;
+      const kZ0 = runType === 'island' ? -maxDepth * 0.5 + (opts.baseStyle === 'plinth' ? 0.01 : contTkD) : -maxDepth * 0.5;
+      if (kZ1 - kZ0 > 0.02) {
+        for (const sp of tkSpans) {
+          parts.push({
+            buf: rawBox(sp.x0 + 0.001, sp.x1 - 0.001, 0, contTkH - 0.0005, kZ0, kZ1, 1, 1, true, true),
+            slot: 'cabinet_box',
+          });
+        }
+      }
+    }
 
     const wantCt =
       opts.countertop !== false &&
@@ -4466,7 +4506,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
   class CabinetRunGeometry extends BufferGeometryBase {
     constructor(opts: CabinetRunOptions = {}) {
       super();
-      vOpt('CabinetRunGeometry', opts, 'name modules legs type height depth toeKickHeight toeKickDepth construction overlay baseStyle doorStyle stilesWidth hardware doorHardware drawerHardware knobShape barProfile hardwareLength hardwarePosition endPanels crownMolding lightRail countertop fillerWidth scribeLeft scribeRight align duration linkedDoors', {type: _e6, construction: _e3, overlay: _e4, baseStyle: _e7, doorStyle: _e1, hardware: _e0, doorHardware: _e0, drawerHardware: _e0, knobShape: _e5, barProfile: 'round square', hardwarePosition: _e8, endPanels: _e2, align: 'center left'}, this);
+      vOpt('CabinetRunGeometry', opts, 'name modules legs type height depth toeKickHeight toeKickDepth construction overlay baseStyle doorStyle stilesWidth hardware doorHardware drawerHardware knobShape barProfile hardwareLength hardwarePosition endPanels crownMolding lightRail countertop fillerWidth scribeLeft scribeRight align continuousToeKick duration linkedDoors', {type: _e6, construction: _e3, overlay: _e4, baseStyle: _e7, doorStyle: _e1, hardware: _e0, doorHardware: _e0, drawerHardware: _e0, knobShape: _e5, barProfile: 'round square', hardwarePosition: _e8, endPanels: _e2, align: 'center left'}, this);
       const rawMods: readonly CabinetRunModuleSpec[] =
         Array.isArray(opts.modules) && opts.modules.length > 0
           ? opts.modules.slice(0, MAX_MODS)
@@ -4576,20 +4616,72 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     backlit: boolean,
     medicineCabinet: boolean,
     segs = 24,
+    frontLit = false,
+    recessed = false,
   ): void {
     const cy = y0 + mH * 0.5;
-    const zBack = zWall + 0.002;
-    if (backlit) {
+    const totalMirrorThick = medicineCabinet
+      ? Math.max(0.08, mD)
+      : frame === 'none'
+        ? Math.max(0.008, Math.min(0.016, mD))
+        : frame === 'beveled'
+          ? 0.014
+          : Math.max(0.016, mD) + 0.006;
+    const recessShift = recessed ? Math.max(0, totalMirrorThick - 0.014) : 0;
+    const zBack = zWall + 0.002 - recessShift;
+    const emitFrontLedBand = (zFace: number, inset: number, bandW: number, bandShape: VanityMirrorShape = shape) => {
+      const ow = Math.max(0.06, mW - inset * 2);
+      const oh = Math.max(0.06, mH - inset * 2);
+      const iw = Math.max(0.02, ow - bandW * 2);
+      const ih = Math.max(0.02, oh - bandW * 2);
+      if (bandShape === 'rect') {
+        const ox0 = cx - ow * 0.5,
+          ox1 = cx + ow * 0.5;
+        const oy0 = cy - oh * 0.5,
+          oy1 = cy + oh * 0.5;
+        parts.push({buf: rawBox(ox0, ox1, oy1 - bandW, oy1, zFace, zFace + 0.002), slot: 'emissive'});
+        parts.push({buf: rawBox(ox0, ox1, oy0, oy0 + bandW, zFace, zFace + 0.002), slot: 'emissive'});
+        parts.push({buf: rawBox(ox0, ox0 + bandW, oy0 + bandW, oy1 - bandW, zFace, zFace + 0.002), slot: 'emissive'});
+        parts.push({buf: rawBox(ox1 - bandW, ox1, oy0 + bandW, oy1 - bandW, zFace, zFace + 0.002), slot: 'emissive'});
+      } else {
+        // Build perimeter frosted LED ring strip along the mirror silhouette
+        const outerL = makeMirrorLoopXY(cx, cy, ow, oh, bandShape, segs);
+        const innerL = makeMirrorLoopXY(cx, cy, iw, ih, bandShape, segs);
+        const n = Math.min(outerL.length, innerL.length);
+        for (let i = 0; i < n; i++) {
+          const j = (i + 1) % n;
+          const [ox0, oy0] = outerL[i];
+          const [ox1, oy1] = outerL[j];
+          const [ix0, iy0] = innerL[i];
+          const [ix1, iy1] = innerL[j];
+          parts.push({
+            buf: rawExtrudedPolyXY(
+              [
+                [ox0, oy0],
+                [ox1, oy1],
+                [ix1, iy1],
+                [ix0, iy0],
+              ],
+              zFace,
+              zFace + 0.002,
+            ),
+            slot: 'emissive',
+          });
+        }
+      }
+    };
+    if (backlit && !recessed) {
       const haloLoop = makeMirrorLoopXY(cx, cy, Math.max(0.08, mW - 0.03), Math.max(0.08, mH - 0.03), shape, segs);
       parts.push({buf: rawExtrudedPolyXY(haloLoop, zBack, zBack + 0.01), slot: 'emissive'});
     }
-    const zBody0 = backlit ? zBack + 0.011 : zBack;
+    const zBody0 = backlit && !recessed ? zBack + 0.011 : zBack;
     if (medicineCabinet) {
       // Deeper cabinet surround box behind reflective mirror front
       const cabD = Math.max(0.08, mD);
       const boxT = 0.014;
       parts.push({buf: rawBox(cx - mW * 0.5, cx + mW * 0.5, y0, y0 + mH, zBody0, zBody0 + cabD - 0.018), slot: 'cabinet_box'});
       const zFront0 = zBody0 + cabD - 0.017;
+      let zGlassFront = zFront0 + 0.016;
       if (frame !== 'none') {
         const fw = frame === 'wood' ? 0.028 : 0.012;
         parts.push({
@@ -4600,11 +4692,16 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           buf: rawBox(cx - mW * 0.5 + fw, cx + mW * 0.5 - fw, y0 + fw, y0 + mH - fw, zFront0 + 0.013, zFront0 + 0.018),
           slot: 'glass',
         });
+        zGlassFront = zFront0 + 0.018;
       } else {
         parts.push({
           buf: rawBox(cx - mW * 0.5, cx + mW * 0.5, y0, y0 + mH, zFront0, zFront0 + 0.016),
           slot: 'glass',
         });
+      }
+      if (frontLit) {
+        const inset = frame === 'wood' ? 0.044 : frame === 'thin-metal' ? 0.028 : 0.024;
+        emitFrontLedBand(zGlassFront + 0.0005, inset, 0.014, 'rect');
       }
       // Subtle finger pull tab at bottom center
       parts.push({
@@ -4615,14 +4712,16 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       return;
     }
     const zFront0 = zBody0;
+    let zGlassFront = zFront0 + Math.max(0.008, Math.min(0.016, mD));
     if (frame === 'none') {
       const gLoop = makeMirrorLoopXY(cx, cy, mW, mH, shape, segs);
-      parts.push({buf: rawExtrudedPolyXY(gLoop, zFront0, zFront0 + Math.max(0.008, Math.min(0.016, mD))), slot: 'glass'});
+      parts.push({buf: rawExtrudedPolyXY(gLoop, zFront0, zGlassFront), slot: 'glass'});
     } else if (frame === 'beveled') {
       const backLoop = makeMirrorLoopXY(cx, cy, mW, mH, shape, segs);
       const innerLoop = makeMirrorLoopXY(cx, cy, Math.max(0.06, mW - 0.036), Math.max(0.06, mH - 0.036), shape, segs);
       parts.push({buf: rawExtrudedPolyXY(backLoop, zFront0, zFront0 + 0.008), slot: 'glass'});
       parts.push({buf: rawExtrudedPolyXY(innerLoop, zFront0 + 0.009, zFront0 + 0.014), slot: 'glass'});
+      zGlassFront = zFront0 + 0.014;
     } else {
       const fw = frame === 'wood' ? 0.032 : 0.012;
       const frameSlot = frame === 'wood' ? 'cabinet_box' : 'mirror_frame';
@@ -4631,6 +4730,11 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const fDepth = Math.max(0.016, mD);
       parts.push({buf: rawExtrudedPolyXY(outerLoop, zFront0, zFront0 + fDepth), slot: frameSlot});
       parts.push({buf: rawExtrudedPolyXY(innerLoop, zFront0 + fDepth + 0.001, zFront0 + fDepth + 0.006), slot: 'glass'});
+      zGlassFront = zFront0 + fDepth + 0.006;
+    }
+    if (frontLit) {
+      const inset = frame === 'wood' ? 0.048 : frame === 'thin-metal' ? 0.028 : 0.024;
+      emitFrontLedBand(zGlassFront + 0.0005, inset, 0.014);
     }
   }
 
@@ -4756,16 +4860,18 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const mFrame = mo.frame ?? (mo.backlit ? 'none' : 'thin-metal');
       const mCount = intNum(mo.count, 1, 1, 2);
       const mBacklit = mo.backlit === true;
+      const mFrontLit = mo.frontLit === true;
+      const mRecessed = mo.recessed === true;
       const mMedCab = mo.medicineCabinet === true;
       if (mCount === 2) {
         const pairXs = basins === 2 ? basinXs : [-w * 0.25, w * 0.25];
         const singleW = num(mo.width, Math.min(w * 0.43, mShape === 'round' ? mH : w * 0.43), 0.28, w * 0.48);
         for (const mx of pairXs) {
-          emitMirrorParts(parts, mx, mY0, -d * 0.5, singleW, mH, mD, mShape, mFrame, mBacklit, mMedCab);
+          emitMirrorParts(parts, mx, mY0, -d * 0.5, singleW, mH, mD, mShape, mFrame, mBacklit, mMedCab, 24, mFrontLit, mRecessed);
         }
       } else {
         const singleW = num(mo.width, mShape === 'round' ? Math.min(w * 0.92, mH) : w * 0.94, 0.30, w * 1.05);
-        emitMirrorParts(parts, 0, mY0, -d * 0.5, singleW, mH, mD, mShape, mFrame, mBacklit, mMedCab);
+        emitMirrorParts(parts, 0, mY0, -d * 0.5, singleW, mH, mD, mShape, mFrame, mBacklit, mMedCab, 24, mFrontLit, mRecessed);
       }
     }
     return {yCtTop, bsH, basinXs};
@@ -8032,7 +8138,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         [lx0 + wingD, zFront],
         [lx0, zFront],
       ];
-      if (kickH > 0.005) {
+      if (kickH > 0.005 && opts.baseStyle !== 'none') {
         const kOff = 0.06;
         const kPoly: [number, number][] = [
           [lx0 + 0.002, zBack + 0.002],
@@ -8401,7 +8507,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     materialSpec?: unknown,
     // tslint:disable-next-line:no-any
   ): any {
-    return vGrp('createCabinetRunGroup', options, 'name modules legs type height depth toeKickHeight toeKickDepth construction overlay baseStyle doorStyle stilesWidth hardware doorHardware drawerHardware knobShape barProfile hardwareLength hardwarePosition endPanels crownMolding lightRail countertop fillerWidth scribeLeft scribeRight align duration linkedDoors', {type: _e6, construction: _e3, overlay: _e4, baseStyle: _e7, doorStyle: _e1, hardware: _e0, doorHardware: _e0, drawerHardware: _e0, knobShape: _e5, barProfile: 'round square', hardwarePosition: _e8, endPanels: _e2, align: 'center left'}, () => {
+    return vGrp('createCabinetRunGroup', options, 'name modules legs type height depth toeKickHeight toeKickDepth construction overlay baseStyle doorStyle stilesWidth hardware doorHardware drawerHardware knobShape barProfile hardwareLength hardwarePosition endPanels crownMolding lightRail countertop fillerWidth scribeLeft scribeRight align continuousToeKick duration linkedDoors', {type: _e6, construction: _e3, overlay: _e4, baseStyle: _e7, doorStyle: _e1, hardware: _e0, doorHardware: _e0, drawerHardware: _e0, knobShape: _e5, barProfile: 'round square', hardwarePosition: _e8, endPanels: _e2, align: 'center left'}, () => {
     const Group = threeNs.Group;
     const Mesh = threeNs.Mesh;
     if (typeof Group !== 'function' || typeof Mesh !== 'function') {
@@ -8449,15 +8555,31 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     let maxDepth = num(opts.depth, defD, 0.18, 1.8);
     const staticParts: TaggedPart[] = [];
     const ctSpans: Array<{x0: number; x1: number}> = [];
+    const tkSpans: Array<{x0: number; x1: number}> = [];
     const cornerWings: Array<{x0: number; x1: number; zFront: number}> = [];
     let spanStart = startX;
     let spanHasAny = false;
+    let tkStart = startX;
+    let tkHasAny = false;
+    const useContTk =
+      opts.continuousToeKick === true &&
+      runType !== 'upper' &&
+      runType !== 'bridge' &&
+      runType !== 'floating' &&
+      opts.baseStyle !== 'none' &&
+      opts.baseStyle !== 'legs' &&
+      opts.baseStyle !== 'tapered-legs';
+    const contTkH = num(opts.toeKickHeight, 0.102, 0.02, 0.35);
+    const contTkD = num(opts.toeKickDepth, 0.076, 0, maxDepth * 0.45);
 
     for (let i = 0; i < modsList.length; i++) {
       const m = (modsList[i] || {}) as CabinetRunModuleSpec;
       const mw = widths[i];
       const kind = (m as {kind?: string}).kind ?? 'cabinet';
       if (kind === 'gap') {
+        if (tkHasAny && curX - tkStart > 0.02) tkSpans.push({x0: tkStart, x1: curX});
+        tkStart = curX + mw;
+        tkHasAny = false;
         if ((m as {splitCountertop?: boolean}).splitCountertop) {
           if (spanHasAny && curX - spanStart > 0.02) ctSpans.push({x0: spanStart, x1: curX});
           spanStart = curX + mw;
@@ -8476,10 +8598,14 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           slot: 'cabinet_front',
         });
         spanHasAny = true;
+        tkHasAny = true;
         curX += mw;
         continue;
       }
       if (kind === 'end-panel') {
+        if (tkHasAny && curX - tkStart > 0.02) tkSpans.push({x0: tkStart, x1: curX});
+        tkStart = curX + mw;
+        tkHasAny = false;
         const eh = num(m.height, maxTop, 0.15, 3.0);
         staticParts.push({
           buf: rawBox(curX + 0.0005, curX + mw - 0.0005, 0, eh, -maxDepth * 0.5, maxDepth * 0.5 + 0.02),
@@ -8502,11 +8628,11 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
           width: mw - 0.001,
           height: cm.height ?? opts.height,
           depth: cm.depth ?? opts.depth,
-          toeKickHeight: cm.toeKickHeight ?? opts.toeKickHeight,
+          toeKickHeight: useContTk ? contTkH : (cm.toeKickHeight ?? opts.toeKickHeight),
           toeKickDepth: cm.toeKickDepth ?? opts.toeKickDepth,
           construction: cm.construction ?? opts.construction,
           overlay: cm.overlay ?? opts.overlay,
-          baseStyle: cm.baseStyle ?? opts.baseStyle,
+          baseStyle: useContTk ? 'none' : (cm.baseStyle ?? opts.baseStyle),
           doorStyle: cm.doorStyle ?? opts.doorStyle,
           stilesWidth: cm.stilesWidth ?? opts.stilesWidth,
           hardware: cm.hardware ?? opts.hardware,
@@ -8536,9 +8662,23 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         cornerWings.push({x0: curX, x1: curX + wingD, zFront: -md * 0.5 + armZ});
       }
       spanHasAny = true;
+      tkHasAny = true;
       curX += mw;
     }
     if (spanHasAny && curX - spanStart > 0.02) ctSpans.push({x0: spanStart, x1: curX});
+    if (tkHasAny && curX - tkStart > 0.02) tkSpans.push({x0: tkStart, x1: curX});
+    if (useContTk && contTkH > 0.005) {
+      const kZ1 = opts.baseStyle === 'plinth' ? maxDepth * 0.5 - 0.01 : maxDepth * 0.5 - contTkD;
+      const kZ0 = runType === 'island' ? -maxDepth * 0.5 + (opts.baseStyle === 'plinth' ? 0.01 : contTkD) : -maxDepth * 0.5;
+      if (kZ1 - kZ0 > 0.02) {
+        for (const sp of tkSpans) {
+          staticParts.push({
+            buf: rawBox(sp.x0 + 0.001, sp.x1 - 0.001, 0, contTkH - 0.0005, kZ0, kZ1, 1, 1, true, true),
+            slot: 'cabinet_box',
+          });
+        }
+      }
+    }
 
     const wantCt =
       opts.countertop !== false &&
@@ -8756,7 +8896,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
       const mY0 = upperMeta.yCtTop + upperMeta.bsH + mGap;
       const mFrame = mo.frame ?? 'thin-metal';
       const mCount = intNum(mo.count, 1, 1, 2);
-      const zWall = -d * 0.5 + 0.002;
+      const zWall = -d * 0.5 + 0.002 - (mo.recessed ? Math.max(0.01, mD - 0.018) : 0);
       const pairXs = mCount === 2 ? (basins === 2 ? upperMeta.basinXs : [-w * 0.25, w * 0.25]) : [0];
       const singleW =
         mCount === 2
@@ -8769,14 +8909,14 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const x0 = mx - singleW * 0.5,
           x1 = mx + singleW * 0.5;
         const cabZ1 = zWall + mD - 0.018;
-        if (mo.backlit) {
+        if (mo.backlit && !mo.recessed) {
           staticParts.push({
             buf: rawBox(x0 + 0.015, x1 - 0.015, mY0 + 0.015, mY0 + mH - 0.015, zWall, zWall + 0.008),
             slot: 'emissive',
           });
         }
         // Hollow medicine cabinet box (sides, top, bottom, back, 2 interior glass shelves)
-        const cz0 = mo.backlit ? zWall + 0.009 : zWall;
+        const cz0 = mo.backlit && !mo.recessed ? zWall + 0.009 : zWall;
         staticParts.push({buf: rawBox(x0, x0 + bt, mY0, mY0 + mH, cz0, cabZ1), slot: 'cabinet_box'});
         staticParts.push({buf: rawBox(x1 - bt, x1, mY0, mY0 + mH, cz0, cabZ1), slot: 'cabinet_box'});
         staticParts.push({buf: rawBox(x0 + bt + sep, x1 - bt - sep, mY0, mY0 + bt, cz0, cabZ1), slot: 'cabinet_box'});
@@ -8791,6 +8931,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
         const hingeX = r6(rightHinged ? x1 - 0.002 : x0 + 0.002);
         const hingeZ = r6(cabZ1 + 0.002);
         const dParts: TaggedPart[] = [];
+        let zDoorFace = 0.015;
         if (mFrame !== 'none') {
           const fw = mFrame === 'wood' ? 0.026 : 0.012;
           dParts.push({
@@ -8801,8 +8942,23 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
             buf: rawBox(x0 - hingeX + fw, x1 - hingeX - fw, mY0 + fw, mY0 + mH - fw, 0.013, 0.018),
             slot: 'glass',
           });
+          zDoorFace = 0.018;
         } else {
           dParts.push({buf: rawBox(x0 - hingeX, x1 - hingeX, mY0, mY0 + mH, 0, 0.015), slot: 'glass'});
+        }
+        if (mo.frontLit) {
+          const ins = mFrame === 'wood' ? 0.042 : mFrame === 'thin-metal' ? 0.026 : 0.022;
+          const bw = 0.014;
+          const fx0 = x0 - hingeX + ins,
+            fx1 = x1 - hingeX - ins;
+          const fy0 = mY0 + ins,
+            fy1 = mY0 + mH - ins;
+          if (fx1 - fx0 > bw * 2.5 && fy1 - fy0 > bw * 2.5) {
+            dParts.push({buf: rawBox(fx0, fx1, fy1 - bw, fy1, zDoorFace + 0.0005, zDoorFace + 0.0025), slot: 'emissive'});
+            dParts.push({buf: rawBox(fx0, fx1, fy0, fy0 + bw, zDoorFace + 0.0005, zDoorFace + 0.0025), slot: 'emissive'});
+            dParts.push({buf: rawBox(fx0, fx0 + bw, fy0 + bw, fy1 - bw, zDoorFace + 0.0005, zDoorFace + 0.0025), slot: 'emissive'});
+            dParts.push({buf: rawBox(fx1 - bw, fx1, fy0 + bw, fy1 - bw, zDoorFace + 0.0005, zDoorFace + 0.0025), slot: 'emissive'});
+          }
         }
         const doorName = `${vName}_mirrorDoor${mi}`;
         const doorG = new BufferGeometryBase();

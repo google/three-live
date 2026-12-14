@@ -2728,6 +2728,10 @@ function serializeScene(
     };
     collectClips((scene as any).animations);
     collectClips(options?.animations);
+    for (const obj of nodeObjects) {
+      collectClips((obj as any)?.animations);
+      collectClips((obj as any)?.userData?.animations);
+    }
 
     if (rawClips.length > 0 && nodeObjects.length > 0) {
       const nodeByName = new Map<string, number>();

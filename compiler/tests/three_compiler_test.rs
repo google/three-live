@@ -10107,3 +10107,106 @@ fn test_phase3_declarative_light_roles_and_mood_render() {
         "--mood night sky ({night_sky}) must be darker than --mood noon sky ({noon_sky})"
     );
 }
+
+#[test]
+#[cfg(feature = "kits")]
+fn test_phase4_kit_architecture_and_interior_polish() {
+    use three_live_compiler::{simulate_scenario_from_source, SimAction};
+
+    let script = r#"
+        // 1. Cable railing with 90-deg corner & stair slope transition
+        const rail = new THREE.Mesh(
+            new THREE.Architecture.RailingGeometry({
+                style: 'cable',
+                path: [[0, 0, 0], [2.4, 0, 0], [2.4, 0, 2.0], [4.4, -1.0, 2.0]],
+                postSpacing: 1.5,
+            }),
+            new THREE.MeshStandardMaterial({ color: 0x333333 })
+        );
+        rail.name = 'DeckRailing';
+        scene.add(rail);
+
+        // 2. Dual-finish smooth circular oculus window spanning wallDepth
+        const oculus = THREE.Architecture.createWindowGroup({
+            name: 'OculusWin',
+            style: 'round',
+            width: 1.4,
+            wallDepth: 0.28,
+            exteriorFinish: 0x22252a,
+            interiorFinish: 0xd8c3a5,
+        });
+        oculus.position.set(-4, 1.5, 0);
+        scene.add(oculus);
+
+        // 3. Sectional overhead roll-up garage door
+        const garage = THREE.Architecture.createDoorGroup({
+            name: 'GarageMain',
+            operation: 'sectional',
+            style: 'vision-lite',
+            width: 4.8,
+            height: 2.2,
+            sections: 4,
+            duration: 1.0,
+        });
+        garage.position.set(0, 0, -4);
+        scene.add(garage);
+
+        // 4. Vanity with frontLit + recessed medicine cabinet
+        const vanity = THREE.Interior.createVanityGroup({
+            name: 'BathVanity',
+            width: 1.2,
+            mirror: { medicineCabinet: true, frontLit: true, recessed: true },
+        });
+        vanity.position.set(5, 0, 0);
+        scene.add(vanity);
+
+        // 5. Cabinet run with continuousToeKick
+        const cabRun = THREE.Interior.createCabinetRunGroup({
+            name: 'KitchenRun',
+            continuousToeKick: true,
+            modules: [
+                { width: 0.6, fronts: [{ type: 'doors', count: 2 }] },
+                { width: 0.9, fronts: [{ type: 'drawer', height: 0.18 }, { type: 'doors', count: 2 }] },
+            ],
+        });
+        cabRun.position.set(5, 0, -4);
+        scene.add(cabRun);
+    "#;
+
+    let glb = transcode_three_to_glb(script).expect("Phase 4 GLB compile");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("valid glTF JSON");
+    let anims = gltf["animations"].as_array().expect("GLB must include sectional AnimationClip");
+    assert!(
+        anims.iter().any(|a| a["name"].as_str() == Some("GarageMain_sectionalToggle")),
+        "missing GarageMain_sectionalToggle clip in GLB"
+    );
+
+    let usdz = three_live_compiler::transcode_three_to_usdz(script).expect("Phase 4 USDZ compile");
+    assert!(usdz.len() > 2000 && &usdz[0..2] == b"PK");
+
+    // Simulate clicking GarageMain_panel0 -> lifts overhead along track via toggleAnimation!
+    let select_garage = SimAction {
+        at: 0.1,
+        action_type: "select".to_string(),
+        target: Some("GarageMain_panel0".to_string()),
+        factor: 1.0,
+        direction: None,
+        dx: 0.0,
+        dz: 0.0,
+        duration: None,
+        jump: false,
+        event_id: None,
+        amount: None,
+    };
+    let (rep, _) =
+        simulate_scenario_from_source(script.as_bytes(), false, 1.5, &[select_garage], &[])
+            .expect("sectional door simulation");
+    let p0 = rep.bodies.iter().find(|b| b.name == "GarageMain_panel0").expect("GarageMain_panel0");
+    assert!(
+        p0.final_translation[1] > 1.8,
+        "sectional panel0 should lift overhead (> 1.8m), got {:?}",
+        p0.final_translation
+    );
+}
