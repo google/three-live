@@ -67,14 +67,19 @@ final class LandscapeKitTests: XCTestCase {
     walk.name = 'LandPath';
     scene.add(walk);
 
+    const fenceGeo = new THREE.Landscape.FenceGeometry({
+      path: [[-6, 0, 4], [-6, 0.5, -4]],
+      style: 'shiplap',
+      orientation: 'vertical',
+      gradeMode: 'stepped',
+      postSide: 'back',
+      postEmbedDepth: 0.3,
+      skirtHeight: 0.16,
+      detail: 'low',
+    });
     const fence = new THREE.Mesh(
-      new THREE.Landscape.FenceGeometry({
-        path: [[-6, 0, 4], [-6, 0.5, -4]],
-        style: 'shiplap',
-        gradeMode: 'stepped',
-        detail: 'low',
-      }),
-      mat
+      fenceGeo,
+      THREE.Landscape.materials(fenceGeo, { boards: 0x8b6b4a, posts: 0x2c2e30, skirt: 0x5c4835 })
     );
     fence.name = 'LandFence';
     scene.add(fence);
@@ -83,7 +88,7 @@ final class LandscapeKitTests: XCTestCase {
       habit: 'spreading',
       height: 7.0,
       spread: 6.5,
-      crown: { leafSize: 0.14 },
+      crown: { leafSize: 0.14, clearZones: [{ minX: 1.0, maxX: 5.0, clearHeight: 5.0 }] },
       seed: 11,
       detail: 'low',
     });
@@ -111,6 +116,21 @@ final class LandscapeKitTests: XCTestCase {
     session.start()
     for name in ["LandTerrain", "LandWall", "LandPath", "LandFence", "LandOak", "LandFerns"] {
       XCTAssertNotNil(session.nodeIndex(named: name), "Missing landscape node \(name)")
+    }
+
+    // Verify vertical shiplap fence with skirtHeight emits 3 primitives (boards, posts, skirt)
+    if let jsonLen = glb.count >= 20 ? Int(glb.subdata(in: 12..<16).withUnsafeBytes { $0.load(as: UInt32.self) }) : nil,
+       glb.count >= 20 + jsonLen,
+       let gltf = try JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jsonLen))) as? [String: Any],
+       let nodes = gltf["nodes"] as? [[String: Any]],
+       let meshes = gltf["meshes"] as? [[String: Any]],
+       let fenceNode = nodes.first(where: { ($0["name"] as? String) == "LandFence" }),
+       let meshIdx = fenceNode["mesh"] as? Int,
+       meshIdx < meshes.count,
+       let prims = meshes[meshIdx]["primitives"] as? [[String: Any]] {
+      XCTAssertEqual(prims.count, 3, "Vertical shiplap fence with skirtHeight should emit 3 primitives")
+    } else {
+      XCTFail("Unable to inspect LandFence primitives in compiled GLB")
     }
   }
 

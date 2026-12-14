@@ -77,10 +77,12 @@ final class FurnitureKitTests: XCTestCase {
     scene.add(rug);
 
     const lamp = THREE.Furniture.createLampGroup({ name: 'FurnLamp', mount: 'table', detail: 'low' });
-    lamp.position.set(-4.3, 0.56, -0.6);
-    scene.add(lamp);
+    THREE.Frames.attach(lamp, 'base', ns, 'top');
 
-    const planter = THREE.Furniture.createPlanter({ name: 'FurnPlanter', plant: 'shrub', detail: 'low' });
+    const planter = THREE.Furniture.createPlanter(
+      { name: 'FurnPlanter', plant: { kind: 'shrub', detail: 'low' }, detail: 'low' },
+      { ceramic: 0xeae5dc, bark: 0x5a4230, foliage: 0x2f5e32 }
+    );
     planter.position.set(1.8, 0, -2.5);
     scene.add(planter);
     """
@@ -96,6 +98,35 @@ final class FurnitureKitTests: XCTestCase {
       "FurnDesk", "FurnStool", "FurnCredenza", "FurnRug", "FurnLamp", "FurnPlanter",
     ] {
       XCTAssertNotNil(session.nodeIndex(named: name), "Missing furniture node \(name)")
+    }
+
+    // Verify FurnLamp stays upright via Frames.attach and FurnPlanter forwarded green foliage + brown bark
+    if let jsonLen = glb.count >= 20 ? Int(glb.subdata(in: 12..<16).withUnsafeBytes { $0.load(as: UInt32.self) }) : nil,
+       glb.count >= 20 + jsonLen,
+       let gltf = try JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jsonLen))) as? [String: Any],
+       let nodes = gltf["nodes"] as? [[String: Any]],
+       let meshes = gltf["meshes"] as? [[String: Any]],
+       let materials = gltf["materials"] as? [[String: Any]] {
+      if let lampNode = nodes.first(where: { ($0["name"] as? String) == "FurnLamp" }),
+         let rot = lampNode["rotation"] as? [Double], rot.count == 4 {
+        let upY = 1.0 - 2.0 * (rot[0] * rot[0] + rot[2] * rot[2])
+        XCTAssertGreaterThan(upY, 0.99, "FurnLamp must remain upright when attached via Frames.attach")
+      }
+      if let plantNode = nodes.first(where: { ($0["name"] as? String) == "FurnPlanter_plant" }),
+         let meshIdx = plantNode["mesh"] as? Int, meshIdx < meshes.count,
+         let prims = meshes[meshIdx]["primitives"] as? [[String: Any]], prims.count == 2,
+         let fMat = prims[0]["material"] as? Int, let bMat = prims[1]["material"] as? Int,
+         let fPbr = materials[fMat]["pbrMetallicRoughness"] as? [String: Any],
+         let bPbr = materials[bMat]["pbrMetallicRoughness"] as? [String: Any],
+         let fCol = fPbr["baseColorFactor"] as? [Double], fCol.count >= 3,
+         let bCol = bPbr["baseColorFactor"] as? [Double], bCol.count >= 3 {
+        XCTAssertGreaterThan(fCol[1], fCol[0] * 2.0, "FurnPlanter foliage should be green (0x2f5e32)")
+        XCTAssertGreaterThan(bCol[0], bCol[1] * 1.5, "FurnPlanter bark should be brown (0x5a4230)")
+      } else {
+        XCTFail("Unable to inspect FurnPlanter_plant materials in compiled GLB")
+      }
+    } else {
+      XCTFail("Unable to parse compiled furniture GLB JSON")
     }
   }
 

@@ -7522,6 +7522,137 @@ fn test_furniture_kit_and_semantic_pack() {
 }
 
 #[test]
+#[cfg(feature = "kits")]
+fn test_phase1b_landscape_and_furniture_followups() {
+    let script = r#"
+        const fenceGeo = new THREE.Landscape.FenceGeometry({
+            path: [[0, 0, 0], [6, 0.9, 0]],
+            style: 'shiplap',
+            orientation: 'vertical',
+            gradeMode: 'stepped',
+            postSide: 'back',
+            postEmbedDepth: 0.35,
+            skirtHeight: 0.16,
+            detail: 'low',
+        });
+        const fence = new THREE.Mesh(
+            fenceGeo,
+            THREE.Landscape.materials(fenceGeo, { boards: 0x8b6b4a, posts: 0x2c2e30, skirt: 0x5c4835 })
+        );
+        fence.name = 'VerticalShiplapFence';
+        scene.add(fence);
+
+        const oak = THREE.Landscape.createTree({
+            habit: 'spreading',
+            height: 9.0,
+            spread: 7.5,
+            forkHeight: 0.24,
+            crown: {
+                clearHeight: 2.0,
+                clearZones: [{ minX: 1.0, maxX: 5.5, clearHeight: 6.2, keepFraction: 0.25, minKeepHeight: 3.0 }],
+                leafSize: 0.14,
+            },
+            seed: 42,
+            detail: 'low',
+        });
+        oak.name = 'ZonedOak';
+        scene.add(oak);
+
+        const ns = THREE.Furniture.createNightstandGroup({ name: 'BedsideStand', height: 0.58, detail: 'low' });
+        ns.position.set(-3, 0, 0);
+        scene.add(ns);
+
+        const lamp = THREE.Furniture.createLampGroup({ name: 'AttachedLamp', mount: 'table', height: 0.45, detail: 'low' });
+        THREE.Frames.attach(lamp, 'base', ns, 'top');
+
+        const planter = THREE.Furniture.createPlanter(
+            { name: 'CustomPlanter', plant: { kind: 'shrub', detail: 'low' }, detail: 'low' },
+            { ceramic: 0xeae5dc, bark: 0x5a4230, foliage: 0x2f5e32 }
+        );
+        planter.position.set(3, 0, 0);
+        scene.add(planter);
+    "#;
+    let glb = transcode_three_to_glb(script).expect("Phase 1b script compilation failed");
+    assert!(glb.len() > 2000 && &glb[0..4] == b"glTF");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("valid glTF JSON");
+
+    let nodes = gltf["nodes"].as_array().expect("nodes array");
+    for expected in
+        ["VerticalShiplapFence", "ZonedOak", "BedsideStand", "AttachedLamp", "CustomPlanter"]
+    {
+        assert!(
+            nodes.iter().any(|n| n["name"].as_str() == Some(expected)),
+            "Missing expected Phase 1b node '{expected}'"
+        );
+    }
+
+    // Verify VerticalShiplapFence has 3 primitives (boards, posts, skirt)
+    let fence_node =
+        nodes.iter().find(|n| n["name"].as_str() == Some("VerticalShiplapFence")).unwrap();
+    let fence_mesh_idx = fence_node["mesh"].as_u64().unwrap() as usize;
+    let fence_prims = gltf["meshes"][fence_mesh_idx]["primitives"].as_array().unwrap();
+    assert_eq!(
+        fence_prims.len(),
+        3,
+        "VerticalShiplapFence with skirtHeight must emit 3 primitives"
+    );
+
+    // Verify AttachedLamp is upright (no 180-deg flip from old +Y base normal!)
+    let lamp_node = nodes.iter().find(|n| n["name"].as_str() == Some("AttachedLamp")).unwrap();
+    if let Some(rot) = lamp_node["rotation"].as_array() {
+        let qx = rot[0].as_f64().unwrap_or(0.0);
+        let qy = rot[1].as_f64().unwrap_or(0.0);
+        let qz = rot[2].as_f64().unwrap_or(0.0);
+        let qw = rot[3].as_f64().unwrap_or(1.0);
+        // Up vector Y component = 1 - 2*(qx^2 + qz^2)
+        let up_y = 1.0 - 2.0 * (qx * qx + qz * qz);
+        assert!(
+            up_y > 0.99,
+            "AttachedLamp flipped upside down! quat=[{qx},{qy},{qz},{qw}], up_y={up_y}"
+        );
+    }
+    if let Some(t) = lamp_node["translation"].as_array() {
+        let ty = t[1].as_f64().unwrap_or(0.0);
+        assert!(
+            (ty - 0.58).abs() < 0.02,
+            "AttachedLamp should sit at nightstand top y=0.58, got {ty}"
+        );
+    }
+
+    // Verify CustomPlanter forwarded distinct hex colors (not default beige 0xd8d1c4!)
+    let plant_node = nodes
+        .iter()
+        .find(|n| n["name"].as_str() == Some("CustomPlanter_plant"))
+        .expect("Missing CustomPlanter_plant node");
+    let plant_mesh_idx = plant_node["mesh"].as_u64().unwrap() as usize;
+    let plant_prims = gltf["meshes"][plant_mesh_idx]["primitives"].as_array().unwrap();
+    assert_eq!(
+        plant_prims.len(),
+        2,
+        "Shrub planter plant should have 2 primitives (foliage, bark)"
+    );
+    let foliage_mat_idx = plant_prims[0]["material"].as_u64().unwrap() as usize;
+    let bark_mat_idx = plant_prims[1]["material"].as_u64().unwrap() as usize;
+    let foliage_rgb = gltf["materials"][foliage_mat_idx]["pbrMetallicRoughness"]["baseColorFactor"]
+        .as_array()
+        .unwrap();
+    let bark_rgb = gltf["materials"][bark_mat_idx]["pbrMetallicRoughness"]["baseColorFactor"]
+        .as_array()
+        .unwrap();
+    // 0x2f5e32 -> green channel strictly dominates red & blue; 0x5a4230 -> red channel strictly dominates green & blue
+    assert!(
+        foliage_rgb[1].as_f64().unwrap() > foliage_rgb[0].as_f64().unwrap() * 2.0,
+        "Planter foliage must be green (0x2f5e32), got {foliage_rgb:?}"
+    );
+    assert!(
+        bark_rgb[0].as_f64().unwrap() > bark_rgb[1].as_f64().unwrap() * 1.5,
+        "Planter bark must be brown (0x5a4230), got {bark_rgb:?}"
+    );
+}
+
+#[test]
 fn test_g1_kit_and_xr_diagnostics() {
     let script = r#"
         const mat = new THREE.MeshStandardMaterial({ color: 0x94a3b8 });

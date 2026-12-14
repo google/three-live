@@ -245,7 +245,7 @@ Internal CI gzip ceilings are enforced in `scripts/build.js` (`reportSizes()`) a
         -   `THREE.Landscape` (6 + 2 helpers): `TreeGeometry` / `createTree`
             (seeded gnarled spline trunk with root flare, `habit: 'spreading' |
             'oval' | 'columnar' | 'conifer' | 'multi-stem' | 'palm'`, `lean`,
-            `forkHeight`, `crown: {clearHeight?, prune?, leafSize?}`, instanced leaf sprigs/
+            `forkHeight`, `crown: {clearHeight?, prune?, clearZones?, leafSize?}`, instanced leaf sprigs/
             fronds, `detail`/`maxTriangles`, `userData.asset = {id: 'tree/<habit>',
             fit: 'contain', anchor: 'bottom'}`), `PlantGeometry` /
             `createPlantPatch` (`shrub`, `grass`, `fern`, `groundcover`, instanced
@@ -253,7 +253,10 @@ Internal CI gzip ceilings are enforced in `scripts/build.js` (`reportSizes()`) a
             (`heights`, `gradePoints`, `elevationFn`, walkable, perimeter earth
             skirt), `RetainingWallGeometry` (curved polyline wall with coping),
             `PathGeometry` (walkable sloped walkway/driveway with curbs & crown),
-            `FenceGeometry` (`board`, `shiplap`, `picket`; `stepped` or `raked`).
+            `FenceGeometry` (`board`, `shiplap` with `orientation: 'horizontal' |
+            'vertical'`, `picket`; `stepped` or `raked`, `postSide: 'center' |
+            'back' | 'front'`, `postEmbedDepth`, `skirtHeight`), plus named-slot
+            `THREE.Landscape.materials(geo, spec)`.
         -   `THREE.Furniture` (12 + 5 helpers): `SofaGeometry` (`straight`, `l-left`,
             `l-right`, `daybed`), `LoungeChairGeometry` (`armchair`, `accent`,
             `chaise` + optional `ottoman`), `BedGeometry` (`twin`..`cal-king`,

@@ -66,6 +66,12 @@ export type PlantKind = 'shrub' | 'grass' | 'fern' | 'groundcover';
 /** Fence panel style for `FenceGeometry`. */
 export type FenceStyle = 'board' | 'shiplap' | 'picket';
 
+/** Board orientation for `FenceGeometry` (`style: 'shiplap'`). */
+export type FenceOrientation = 'horizontal' | 'vertical';
+
+/** Post & rail placement relative to fence boards (`FenceGeometry`). */
+export type FencePostSide = 'center' | 'back' | 'front';
+
 /** How a fence follows sloped terrain along its polyline path. */
 export type FenceGradeMode = 'stepped' | 'raked';
 
@@ -97,12 +103,28 @@ export interface TreePruneBounds {
   maxZ?: number;
 }
 
+/** Local-space zone-scoped crown raise (e.g. clear a house-facing roofline while keeping street-side limbs low). */
+export interface TreeClearZone {
+  minX?: number;
+  maxX?: number;
+  minZ?: number;
+  maxZ?: number;
+  /** Minimum clearance height in meters within this XZ zone. */
+  clearHeight: number;
+  /** Optional fraction `0..1` of foliage sprays kept between `minKeepHeight` and `clearHeight` for dappled transparency (default `0`). */
+  keepFraction?: number;
+  /** Optional lower floor in meters when `keepFraction > 0` (default `0`). */
+  minKeepHeight?: number;
+}
+
 /** Canopy shaping & clearance controls for `TreeGeometry` / `createTree`. */
 export interface TreeCrownOptions {
   /** Minimum clearance height in meters below the lower canopy edge. */
   clearHeight?: number;
   /** Optional local-space bounding box pruning branches and foliage. */
   prune?: TreePruneBounds;
+  /** Optional zone-scoped crown raises (clear a roofline on one side while preserving low limbs elsewhere). */
+  clearZones?: ReadonlyArray<TreeClearZone>;
   /**
    * Target physical leaflet length in meters for broadleaf habits (`0.04..0.55`,
    * default `0.18`, auto-scaled down on compact trees with `spread < 1.5`).
@@ -242,6 +264,14 @@ export interface FenceOptions {
   /** Fence polyline `[[x, z], ...]` or `[[x, y, z], ...]`. */
   path?: ReadonlyArray<readonly [number, number] | readonly [number, number, number]>;
   style?: FenceStyle;
+  /** Plank orientation for `style: 'shiplap'` (`'horizontal'` default or `'vertical'` with solid opaque backing). */
+  orientation?: FenceOrientation;
+  /** Placement of posts & horizontal rails relative to boards (`'center'` default, `'back'`, or `'front'`). */
+  postSide?: FencePostSide;
+  /** Embedment depth in meters below path `y` for posts so sloped/stepped runs never float (default `0`). */
+  postEmbedDepth?: number;
+  /** Optional continuous bottom skirt board height in meters on its own `'skirt'` material slot (default `0`). */
+  skirtHeight?: number;
   gradeMode?: FenceGradeMode;
   height?: number;
   postSpacing?: number;
@@ -334,6 +364,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
   const HABIT_ENUM = 'spreading oval columnar conifer multi-stem palm';
   const PLANT_ENUM = 'shrub grass fern groundcover';
   const FENCE_STYLE_ENUM = 'board shiplap picket';
+  const FENCE_ORIENT_ENUM = 'horizontal vertical';
+  const FENCE_POST_SIDE_ENUM = 'center back front';
   const FENCE_GRADE_ENUM = 'stepped raked';
 
   const TREE_KEYS = 'habit height spread trunkDiameter forkHeight lean gnarl rootFlare limbs crown foliage seed detail maxTriangles';
@@ -342,7 +374,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
   const TERRAIN_KEYS = 'width depth segmentsX segmentsZ heights gradePoints elevationFn skirtDepth uvScale detail maxTriangles';
   const WALL_KEYS = 'path height thickness coping copingHeight copingOverhang footingDepth uvScale detail maxTriangles';
   const PATH_KEYS = 'path width thickness crown curb curbWidth curbHeight uvScale detail maxTriangles';
-  const FENCE_KEYS = 'path style gradeMode height postSpacing postSize boardWidth boardGap thickness topCap detail maxTriangles';
+  const FENCE_KEYS = 'path style orientation postSide postEmbedDepth skirtHeight gradeMode height postSpacing postSize boardWidth boardGap thickness topCap detail maxTriangles';
 
   const num = (v: unknown, fb: number): number => {
     const n = v == null ? NaN : Number(v);
@@ -1134,10 +1166,30 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     clampedByBudget: boolean;
   }
 
+  interface NormalizedClearZone {
+    minX?: number;
+    maxX?: number;
+    minZ?: number;
+    maxZ?: number;
+    clearHeight: number;
+    keepFraction: number;
+    minKeepHeight: number;
+  }
+
+  const inClearZoneXZ = (p: V3, z: NormalizedClearZone): boolean => {
+    if (z.minX !== undefined && p[0] < z.minX) return false;
+    if (z.maxX !== undefined && p[0] > z.maxX) return false;
+    if (z.minZ !== undefined && p[2] < z.minZ) return false;
+    if (z.maxZ !== undefined && p[2] > z.maxZ) return false;
+    return true;
+  };
+
   const prunePoint = (
     p: V3,
     clearHeight: number | null,
     prune: TreePruneBounds | null,
+    clearZones: NormalizedClearZone[] | null = null,
+    rng?: () => number,
   ): boolean => {
     if (clearHeight !== null && p[1] < clearHeight) return false;
     if (prune) {
@@ -1147,6 +1199,18 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       if (prune.maxY !== undefined && p[1] > prune.maxY) return false;
       if (prune.minZ !== undefined && p[2] < prune.minZ) return false;
       if (prune.maxZ !== undefined && p[2] > prune.maxZ) return false;
+    }
+    if (clearZones && clearZones.length > 0) {
+      for (let i = 0; i < clearZones.length; i++) {
+        const z = clearZones[i];
+        if (!inClearZoneXZ(p, z)) continue;
+        if (p[1] < z.clearHeight) {
+          if (z.keepFraction > 0 && p[1] >= z.minKeepHeight && rng && rng() < z.keepFraction) {
+            continue;
+          }
+          return false;
+        }
+      }
     }
     return true;
   };
@@ -1268,6 +1332,37 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       opts.crown && opts.crown.prune && typeof opts.crown.prune === 'object'
         ? opts.crown.prune
         : null;
+    const clearZones: NormalizedClearZone[] | null =
+      opts.crown && Array.isArray(opts.crown.clearZones) && opts.crown.clearZones.length > 0
+        ? opts.crown.clearZones
+            .filter(
+              (z): z is TreeClearZone =>
+                Boolean(z && typeof z === 'object' && typeof z.clearHeight === 'number' && Number.isFinite(z.clearHeight)),
+            )
+            .map((z) => {
+              const ch = clamp(z.clearHeight, 0, height * 0.95);
+              return {
+                minX: typeof z.minX === 'number' && Number.isFinite(z.minX) ? z.minX : undefined,
+                maxX: typeof z.maxX === 'number' && Number.isFinite(z.maxX) ? z.maxX : undefined,
+                minZ: typeof z.minZ === 'number' && Number.isFinite(z.minZ) ? z.minZ : undefined,
+                maxZ: typeof z.maxZ === 'number' && Number.isFinite(z.maxZ) ? z.maxZ : undefined,
+                clearHeight: ch,
+                keepFraction: clamp(num(z.keepFraction, 0), 0, 1),
+                minKeepHeight: clamp(num(z.minKeepHeight, 0), 0, ch),
+              };
+            })
+        : null;
+    const zoneClearAt = (p: V3): number | null => {
+      if (!clearZones) return null;
+      let maxH: number | null = null;
+      for (let i = 0; i < clearZones.length; i++) {
+        const z = clearZones[i];
+        if (inClearZoneXZ(p, z) && z.keepFraction === 0) {
+          if (maxH === null || z.clearHeight > maxH) maxH = z.clearHeight;
+        }
+      }
+      return maxH;
+    };
     const defaultLeafSize = clamp(Math.min(0.18, spread * 0.14), 0.04, 0.18);
     const leafSize =
       opts.crown && typeof opts.crown.leafSize === 'number' && Number.isFinite(opts.crown.leafSize)
@@ -1333,7 +1428,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         if (clearHeight !== null && p[1] < clearHeight - scaleVal * 0.35) return;
         p = [p[0], minLeafY, p[2]];
       }
-      if (!prunePoint(p, clearHeight, prune)) return;
+      if (!prunePoint(p, clearHeight, prune, clearZones, rng)) return;
       const yaw = dirHint ? Math.atan2(dirHint[0], dirHint[2]) + (rng() - 0.5) * 1.1 : rng() * TAU;
       const pitch = (rng() - 0.5) * 0.7;
       const roll = (rng() - 0.5) * 0.7;
@@ -1358,11 +1453,23 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       segs: number,
       steps: number,
       liftEnd = 0,
-    ): {pts: V3[]; tip: V3; tipDir: V3; pruned: boolean} => {
+    ): {pts: V3[]; tip: V3; tipDir: V3; pruned: boolean; tipRadius: number} => {
       let d = v3Norm(dir);
-      // Gently bias direction upward when starting below clearHeight instead of collapsing points onto a flat plane.
-      if (clearHeight !== null && start[1] + d[1] * len < clearHeight && d[1] < 0.35) {
-        const minUp = clamp((clearHeight - start[1]) / Math.max(0.4, len), 0.12, 0.78);
+      // Bias direction upward when starting or reaching below global clearHeight or a strict clearZone.
+      const midEst: V3 = [start[0] + d[0] * len * 0.5, start[1] + d[1] * len * 0.5, start[2] + d[2] * len * 0.5];
+      const estTip: V3 = [start[0] + d[0] * len, start[1] + d[1] * len, start[2] + d[2] * len];
+      const zS = zoneClearAt(start);
+      const zM = zoneClearAt(midEst);
+      const zT = zoneClearAt(estTip);
+      let zClear: number | null = zS;
+      if (zM !== null && (zClear === null || zM > zClear)) zClear = zM;
+      if (zT !== null && (zClear === null || zT > zClear)) zClear = zT;
+      const effClear =
+        clearHeight !== null && zClear !== null
+          ? Math.max(clearHeight, zClear)
+          : clearHeight ?? zClear;
+      if (effClear !== null && start[1] + d[1] * len < effClear) {
+        const minUp = clamp((effClear - start[1]) / Math.max(0.4, len), 0.14, 0.95);
         d = v3Norm([d[0], Math.max(d[1], minUp), d[2]]);
       }
       const side = v3Norm(v3Cross(d, Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
@@ -1370,20 +1477,31 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const c1 = (rng() - 0.5) * crook * len * 0.38;
       const c2 = (rng() - 0.5) * crook * len * 0.32;
       const u1 = (rng() - 0.4) * crook * len * 0.24;
-      const rawP3 = v3Add(v3Add(start, v3Scale(d, len)), [0, liftEnd, 0]);
+      let rawP3 = v3Add(v3Add(start, v3Scale(d, len)), [0, liftEnd, 0]);
+      // Prevent bare woody limbs from poking below a strict (keepFraction===0) clearZone ceiling.
+      const tipZoneClear = zoneClearAt(rawP3);
+      if (tipZoneClear !== null && rawP3[1] < tipZoneClear) {
+        if (start[1] + len * 0.92 < tipZoneClear) {
+          return {pts: [start, start], tip: start, tipDir: d, pruned: true, tipRadius: rStart};
+        }
+        rawP3 = [rawP3[0], tipZoneClear + 0.08, rawP3[2]];
+      }
       const p3 = clipPointFromStart(start, rawP3, prune);
       if (!p3 || v3Len(v3Sub(p3, start)) < 0.05) {
-        return {pts: [start, start], tip: start, tipDir: d, pruned: true};
+        return {pts: [start, start], tip: start, tipDir: d, pruned: true, tipRadius: rStart};
       }
       const effScale = clamp(v3Len(v3Sub(p3, start)) / Math.max(0.05, v3Len(v3Sub(rawP3, start))), 0.1, 1);
+      const wasClipped = effScale < 0.98;
       const rawP1 = v3Add(v3Add(v3Add(start, v3Scale(d, len * 0.36 * effScale)), v3Scale(side, c1 * effScale)), v3Scale(up, u1 * effScale));
       const rawP2 = v3Add(v3Add(v3Add(start, v3Scale(d, len * 0.72 * effScale)), v3Scale(side, c2 * effScale)), v3Scale(up, (u1 * 0.5 + liftEnd * 0.4) * effScale));
       const p1 = clipPointFromStart(start, rawP1, prune) ?? v3Add(start, v3Scale(v3Sub(p3, start), 0.36));
       const p2 = clipPointFromStart(start, rawP2, prune) ?? v3Add(start, v3Scale(v3Sub(p3, start), 0.72));
       const pts: V3[] = [start, p1, p2, p3];
-      const res = addSplineTube(barkBuilder, 0, pts, rStart, rEnd, segs, steps);
+      // Taper clipped leaders smoothly into slender tips instead of terminating as blunt stubs.
+      const effREnd = wasClipped ? Math.min(rEnd, Math.max(0.008, rStart * 0.22)) : rEnd;
+      const res = addSplineTube(barkBuilder, 0, pts, rStart, effREnd, segs, steps);
       branchCount++;
-      return {pts, tip: res.tipPos, tipDir: res.tipDir, pruned: false};
+      return {pts, tip: res.tipPos, tipDir: res.tipDir, pruned: false, tipRadius: effREnd};
     };
 
     const customLimbs = Array.isArray(opts.limbs) && opts.limbs.length > 0 ? opts.limbs : null;
@@ -1436,7 +1554,15 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
             crownBase[1] + tier * height * 0.015,
             crownBase[2] + Math.cos(yaw) * trunkR * 0.35,
           ];
-          if (prunePoint(pos, clearHeight, prune)) {
+          const outerPos: V3 = [
+            pos[0] + Math.sin(yaw) * lenScale * 0.65,
+            pos[1] - Math.sin(pitch) * lenScale * 0.26,
+            pos[2] + Math.cos(yaw) * lenScale * 0.65,
+          ];
+          if (
+            prunePoint(pos, clearHeight, prune, clearZones, rng) &&
+            prunePoint(outerPos, clearHeight, prune, clearZones, rng)
+          ) {
             instances.push({
               pos,
               quat: qFromEulerYXZ(yaw, pitch, roll),
@@ -1508,9 +1634,9 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         if (branchCount >= maxBranches || len < 0.12) return;
         const segs = order === 1 ? limbSegs : twigSegs;
         const steps = order === 1 ? limbSteps : twigSteps;
-        const r1 = Math.max(0.01, r0 * (order === maxOrder ? 0.42 : 0.62));
+        const r1 = Math.max(0.006, r0 * (order === maxOrder ? 0.24 : 0.56));
         const lift = habit === 'spreading' ? len * 0.12 : habit === 'columnar' ? len * 0.2 : len * 0.08;
-        const {pts, tip, tipDir, pruned} = growLimbSpline(start, dir, len, r0, r1, limbGnarl, segs, steps, lift);
+        const {pts, tip, tipDir, pruned, tipRadius} = growLimbSpline(start, dir, len, r0, r1, limbGnarl, segs, steps, lift);
         if (pruned) return;
 
         if (order >= maxOrder) {
@@ -1589,16 +1715,21 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
             tipDir[1] * cA + (perp[1] * Math.cos(phi) + bitan[1] * Math.sin(phi)) * sA,
             tipDir[2] * cA + (perp[2] * Math.cos(phi) + bitan[2] * Math.sin(phi)) * sA,
           ];
-          // Encourage upward phototropism (stronger if below clearHeight)
+        // Encourage upward phototropism (stronger if below global clearHeight or a strict clearZone)
+          const zSpawn = zoneClearAt(spawnPt);
+          const effSpawnClear =
+            clearHeight !== null && zSpawn !== null
+              ? Math.max(clearHeight, zSpawn)
+              : clearHeight ?? zSpawn;
           const upBias =
             habit === 'columnar'
               ? 0.45
-              : clearHeight !== null && spawnPt[1] < clearHeight + 0.5
-                ? 0.5
+              : effSpawnClear !== null && spawnPt[1] < effSpawnClear + 0.5
+                ? 0.55
                 : 0.18;
           childDir = v3Norm([childDir[0], childDir[1] + upBias, childDir[2]]);
           const childLen = len * (0.58 + 0.18 * rng());
-          const childR = Math.max(0.012, lerp(r0, r1, spawnT) * 0.72);
+          const childR = Math.max(0.006, lerp(r0, tipRadius, spawnT) * 0.72);
           growBranchRecursive(spawnPt, childDir, childLen, childR, order + 1, maxOrder, withFoliage, limbGnarl);
         }
       };
@@ -1777,7 +1908,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     }
 
     const frames: Record<string, {position: V3; normal: V3; up: V3}> = {
-      base: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+      base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
       trunkTop: {position: [trunkTopPos[0], trunkTopPos[1], trunkTopPos[2]], normal: [0, 1, 0], up: [0, 0, 1]},
       canopyCenter: {position: [cx, cy, cz], normal: [0, 1, 0], up: [0, 0, 1]},
       canopyTop: {position: [cx, maxY, cz], normal: [0, 1, 0], up: [0, 0, 1]},
@@ -1852,6 +1983,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       }
       out.applyTo(this);
       this.userData = {
+        materialSlots: data.foliage && data.instances.length > 0 ? ['bark', 'foliage'] : ['bark'],
         frames: data.frames,
         asset: {id: 'tree/' + data.habit, fit: 'contain', anchor: 'bottom'},
       };
@@ -2177,8 +2309,9 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const res = buildPlantBuilder(opts);
       res.builder.applyTo(this);
       this.userData = {
+        materialSlots: res.kind === 'shrub' ? ['foliage', 'bark'] : ['foliage'],
         frames: {
-          base: {position: [0, 0, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
           top: {position: [0, res.height, 0], normal: [0, 1, 0], up: [0, 0, 1]},
         },
         asset: {id: 'plant/' + res.kind, fit: 'contain', anchor: 'bottom'},
@@ -2391,7 +2524,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const baseY = elevFn ? num(elevFn(cx, cz), polyYAvg) : polyYAvg;
       grp.userData = {
         frames: {
-          base: {position: [cx, baseY, cz], normal: [0, 1, 0], up: [0, 0, 1]},
+          base: {position: [cx, baseY, cz], normal: [0, -1, 0], up: [0, 0, 1]},
           top: {position: [cx, baseY + res.height, cz], normal: [0, 1, 0], up: [0, 0, 1]},
         },
         asset: {id: 'plant/' + res.kind, fit: 'contain', anchor: 'bottom'},
@@ -2655,9 +2788,10 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     b.applyTo(this);
     const centerY = evalY(segX * 0.5, segZ * 0.5, 0, 0);
     this.userData = {
+      materialSlots: skirtDepth > 0 ? ['surface', 'skirt'] : ['surface'],
       xr: {navigable: 'walkable'},
       frames: {
-        base: {position: [0, centerY, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+        base: {position: [0, centerY, 0], normal: [0, -1, 0], up: [0, 0, 1]},
         minCorner: {position: [-width * 0.5, gridY[0], -depth * 0.5], normal: [0, 1, 0], up: [0, 0, 1]},
         maxCorner: {position: [width * 0.5, gridY[rows * cols - 1], depth * 0.5], normal: [0, 1, 0], up: [0, 0, 1]},
       },
@@ -2886,8 +3020,9 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     b.applyTo(this);
     const midIdx = Math.floor(n / 2);
     this.userData = {
+      materialSlots: coping ? ['wall', 'coping'] : ['wall'],
       frames: {
-        base: {position: [pts[midIdx][0], pts[midIdx][1], pts[midIdx][2]], normal: [0, 1, 0], up: [0, 0, 1]},
+        base: {position: [pts[midIdx][0], pts[midIdx][1], pts[midIdx][2]], normal: [0, -1, 0], up: [0, 0, 1]},
         start: {position: [pts[0][0], pts[0][1], pts[0][2]], normal: [0, 1, 0], up: [0, 0, 1]},
         end: {position: [pts[n - 1][0], pts[n - 1][1], pts[n - 1][2]], normal: [0, 1, 0], up: [0, 0, 1]},
         top: {position: [pts[midIdx][0], pts[midIdx][1] + heights[midIdx], pts[midIdx][2]], normal: [0, 1, 0], up: [0, 0, 1]},
@@ -2978,9 +3113,10 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     b.applyTo(this);
     const midIdx = Math.floor(n / 2);
     this.userData = {
+      materialSlots: curb ? ['surface', 'curb'] : ['surface'],
       xr: {navigable: 'walkable'},
       frames: {
-        base: {position: [pts[midIdx][0], pts[midIdx][1], pts[midIdx][2]], normal: [0, 1, 0], up: [0, 0, 1]},
+        base: {position: [pts[midIdx][0], pts[midIdx][1], pts[midIdx][2]], normal: [0, -1, 0], up: [0, 0, 1]},
         start: {position: [pts[0][0], pts[0][1] + thickness, pts[0][2]], normal: [0, 1, 0], up: [0, 0, 1]},
         end: {position: [pts[n - 1][0], pts[n - 1][1] + thickness, pts[n - 1][2]], normal: [0, 1, 0], up: [0, 0, 1]},
         top: {position: [pts[midIdx][0], pts[midIdx][1] + thickness + crown, pts[midIdx][2]], normal: [0, 1, 0], up: [0, 0, 1]},
@@ -3003,7 +3139,13 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         'THREE.Landscape.FenceGeometry',
         opts,
         FENCE_KEYS,
-        {style: FENCE_STYLE_ENUM, gradeMode: FENCE_GRADE_ENUM, detail: DETAIL_ENUM},
+        {
+          style: FENCE_STYLE_ENUM,
+          orientation: FENCE_ORIENT_ENUM,
+          postSide: FENCE_POST_SIDE_ENUM,
+          gradeMode: FENCE_GRADE_ENUM,
+          detail: DETAIL_ENUM,
+        },
         this,
       );
 
@@ -3011,13 +3153,19 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     const styleRaw = opts.style;
     const style: FenceStyle =
       styleRaw === 'board' || styleRaw === 'shiplap' || styleRaw === 'picket' ? styleRaw : 'board';
+    const orientation: FenceOrientation = opts.orientation === 'vertical' ? 'vertical' : 'horizontal';
+    const postSide: FencePostSide =
+      opts.postSide === 'back' || opts.postSide === 'front' ? opts.postSide : 'center';
+    const postEmbedDepth = clamp(num(opts.postEmbedDepth, 0), 0, 1.5);
     const gradeMode: FenceGradeMode = opts.gradeMode === 'raked' ? 'raked' : 'stepped';
     const detail = detailVal(opts.detail);
     const height = clamp(num(opts.height, style === 'picket' ? 1.1 : 1.8), 0.4, 4.0);
+    const skirtHeight = clamp(num(opts.skirtHeight, 0), 0, height * 0.4);
+    const hasSkirtSlot = skirtHeight > 1e-4;
     const postSpacing = clamp(num(opts.postSpacing, 2.4), 0.5, 5.0);
     const postSize = clamp(num(opts.postSize, 0.1), 0.04, 0.3);
     const defBW = style === 'picket' ? 0.09 : 0.14;
-    const defGap = style === 'picket' ? 0.06 : style === 'shiplap' ? 0.012 : 0.006;
+    const defGap = style === 'picket' ? 0.06 : style === 'shiplap' ? 0.01 : 0.006;
     const boardWidth = clamp(num(opts.boardWidth, defBW), 0.03, 0.4);
     const boardGap = clamp(num(opts.boardGap, defGap), 0, 0.3);
     const thickness = clamp(num(opts.thickness, 0.025), 0.008, 0.1);
@@ -3033,7 +3181,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       b: V3;
       horizLen: number;
       ax: V3; // horizontal unit along bay
-      az: V3; // horizontal unit right normal
+      az: V3; // horizontal unit right normal (+az = front/owner side)
     }
     const postPoints: V3[] = [pts[0]];
     const bays: Bay[] = [];
@@ -3055,8 +3203,19 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       }
     }
 
-    const b = createBuilder(2); // 0 = boards/pickets, 1 = posts/rails/cap/skirt
+    // Group 0 = boards/pickets, 1 = posts/rails/cap/backing, 2 = skirt (when skirtHeight > 0)
+    const b = createBuilder(hasSkirtSlot ? 3 : 2);
+    const skirtMatIdx = hasSkirtSlot ? 2 : 1;
     const halfP = postSize * 0.5;
+    // Lateral placement offsets along bay.az:
+    // - 'center': posts sit on centerline (lat=0), bays inset between posts
+    // - 'back': continuous board face on centerline (lat=0), posts & rails strictly on -az
+    // - 'front': continuous board face on centerline (lat=0), posts & rails strictly on +az
+    const postLatSign = postSide === 'front' ? 1 : postSide === 'back' ? -1 : 0;
+    const boardMaxHalfT = Math.max(thickness * 0.5, hasSkirtSlot ? thickness * 0.56 : 0);
+    const postLatOff = postLatSign * (boardMaxHalfT + halfP + 0.002);
+    const cleanFaceSign = postSide === 'front' ? -1 : 1;
+    const isVertShiplap = style === 'shiplap' && orientation === 'vertical';
     let clampedByBudget = false;
     let totalMembers = 0;
 
@@ -3103,8 +3262,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     const postsCount = Math.min(postPoints.length, MAX_BOARDS);
     const postTris = postsCount * 12;
     const estBoardCountPerBay =
-      style === 'shiplap'
-        ? Math.max(1, Math.floor(height / (boardWidth + boardGap)))
+      style === 'shiplap' && !isVertShiplap
+        ? Math.max(1, Math.floor((height - skirtHeight) / (boardWidth + boardGap)))
         : Math.max(1, Math.floor(postSpacing / (boardWidth + boardGap)));
     const estTotalBoards = estBoardCountPerBay * bays.length;
     const simplifyBoards =
@@ -3116,19 +3275,35 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     }
 
     // 1. Posts (group 1)
+    const postTopPad = topCap && postSide !== 'center' ? -0.001 : 0.04;
     for (let i = 0; i < postsCount; i++) {
       const p = postPoints[i];
-      // For stepped fences, post top covers the taller adjacent bay
-      let topY = p[1] + height + 0.04;
+      // For stepped fences, post top covers the taller adjacent bay and base extends to lower adjacent bay + postEmbedDepth
+      let topY = p[1] + height + postTopPad;
+      let botY = p[1] - postEmbedDepth;
       if (gradeMode === 'stepped') {
-        if (i > 0) topY = Math.max(topY, Math.max(bays[i - 1].a[1], bays[i - 1].b[1]) + height + 0.04);
-        if (i < bays.length) topY = Math.max(topY, Math.max(bays[i].a[1], bays[i].b[1]) + height + 0.04);
+        if (i > 0) {
+          topY = Math.max(topY, Math.max(bays[i - 1].a[1], bays[i - 1].b[1]) + height + postTopPad);
+          botY = Math.min(botY, Math.min(bays[i - 1].a[1], bays[i - 1].b[1]) - postEmbedDepth);
+        }
+        if (i < bays.length) {
+          topY = Math.max(topY, Math.max(bays[i].a[1], bays[i].b[1]) + height + postTopPad);
+          botY = Math.min(botY, Math.min(bays[i].a[1], bays[i].b[1]) - postEmbedDepth);
+        }
       }
       const bayRef = bays[Math.min(i, bays.length - 1)];
-      const hPost = topY - p[1];
+      let postAz: V3 = bayRef.az;
+      let postDist = postLatOff;
+      if (postSide !== 'center' && i > 0 && i < bays.length) {
+        const avgAz = v3Norm(v3Add(bays[i - 1].az, bays[i].az), bayRef.az);
+        const dotAz = Math.max(0.45, avgAz[0] * bayRef.az[0] + avgAz[2] * bayRef.az[2]);
+        postAz = avgAz;
+        postDist = postLatOff / dotAz;
+      }
+      const hPost = Math.max(0.05, topY - botY);
       b.addOrientedBox(
         1,
-        [p[0], p[1] + hPost * 0.5, p[2]],
+        [p[0] + postAz[0] * postDist, botY + hPost * 0.5, p[2] + postAz[2] * postDist],
         bayRef.ax,
         [0, 1, 0],
         bayRef.az,
@@ -3140,11 +3315,11 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       totalMembers++;
     }
 
-    // 2. Bays (boards/pickets in group 0, rails/skirt/cap in group 1)
+    // 2. Bays (boards/pickets in group 0, rails/cap/backing in group 1, skirt in skirtMatIdx)
     for (let bi = 0; bi < bays.length; bi++) {
       const bay = bays[bi];
-      if (bay.horizLen <= postSize + 0.01) continue;
-      const inset = Math.min(halfP, bay.horizLen * 0.45);
+      if (postSide === 'center' && bay.horizLen <= postSize + 0.01) continue;
+      const inset = postSide === 'center' ? Math.min(halfP, bay.horizLen * 0.45) : 0;
       const clearLen = Math.max(0.01, bay.horizLen - 2 * inset);
       const pA: V3 = [bay.a[0] + bay.ax[0] * inset, bay.a[1], bay.a[2] + bay.ax[2] * inset];
       const pB: V3 = [bay.b[0] - bay.ax[0] * inset, bay.b[1], bay.b[2] - bay.ax[2] * inset];
@@ -3153,54 +3328,86 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const yHigh = Math.max(bay.a[1], bay.b[1]);
       const aBase = gradeMode === 'stepped' ? yHigh : bay.a[1];
       const bBase = gradeMode === 'stepped' ? yHigh : bay.b[1];
+      const aBoardBase = aBase + skirtHeight;
+      const bBoardBase = bBase + skirtHeight;
+      const boardSpanH = Math.max(0.05, height - skirtHeight);
       const aTop = aBase + height;
       const bTop = bBase + height;
+      const boardLat = postSide === 'center' ? thickness * 0.25 : 0;
 
-      // Stepped grade-closing base skirt (group 1): clean closed triangular prism wedge (zero degenerate faces)
+      // Stepped grade-closing base wedge (skirtMatIdx): clean closed triangular prism (zero degenerate faces)
       if (gradeMode === 'stepped' && yHigh - yLow > 0.02) {
-        const sHT = thickness * 0.65;
+        const sHT = hasSkirtSlot ? thickness * 0.54 : thickness * 0.65;
+        const sLat = hasSkirtSlot ? boardLat : 0;
         const aIsLow = bay.a[1] < bay.b[1];
         const lowP = aIsLow ? pA : pB;
         const highP = aIsLow ? pB : pA;
-        const fL0: V3 = [lowP[0] + bay.az[0] * sHT, yLow, lowP[2] + bay.az[2] * sHT];
-        const fL1: V3 = [lowP[0] + bay.az[0] * sHT, yHigh, lowP[2] + bay.az[2] * sHT];
-        const fH: V3 = [highP[0] + bay.az[0] * sHT, yHigh, highP[2] + bay.az[2] * sHT];
-        const bL0: V3 = [lowP[0] - bay.az[0] * sHT, yLow, lowP[2] - bay.az[2] * sHT];
-        const bL1: V3 = [lowP[0] - bay.az[0] * sHT, yHigh, lowP[2] - bay.az[2] * sHT];
-        const bH: V3 = [highP[0] - bay.az[0] * sHT, yHigh, highP[2] - bay.az[2] * sHT];
+        const fOff = sLat + sHT;
+        const bOff = sLat - sHT;
+        const fL0: V3 = [lowP[0] + bay.az[0] * fOff, yLow, lowP[2] + bay.az[2] * fOff];
+        const fL1: V3 = [lowP[0] + bay.az[0] * fOff, yHigh, lowP[2] + bay.az[2] * fOff];
+        const fH: V3 = [highP[0] + bay.az[0] * fOff, yHigh, highP[2] + bay.az[2] * fOff];
+        const bL0: V3 = [lowP[0] + bay.az[0] * bOff, yLow, lowP[2] + bay.az[2] * bOff];
+        const bL1: V3 = [lowP[0] + bay.az[0] * bOff, yHigh, lowP[2] + bay.az[2] * bOff];
+        const bH: V3 = [highP[0] + bay.az[0] * bOff, yHigh, highP[2] + bay.az[2] * bOff];
         if (aIsLow) {
-          b.addTri(1, fL0, fH, fL1);
-          b.addTri(1, bH, bL0, bL1);
-          b.addQuad(1, fL1, fH, bH, bL1);
-          b.addQuad(1, bL0, bH, fH, fL0);
-          b.addQuad(1, bL0, fL0, fL1, bL1);
+          b.addTri(skirtMatIdx, fL0, fH, fL1);
+          b.addTri(skirtMatIdx, bH, bL0, bL1);
+          b.addQuad(skirtMatIdx, fL1, fH, bH, bL1);
+          b.addQuad(skirtMatIdx, bL0, bH, fH, fL0);
+          b.addQuad(skirtMatIdx, bL0, fL0, fL1, bL1);
         } else {
-          b.addTri(1, fH, fL0, fL1);
-          b.addTri(1, bL0, bH, bL1);
-          b.addQuad(1, fH, fL1, bL1, bH);
-          b.addQuad(1, bH, bL0, fL0, fH);
-          b.addQuad(1, fL0, bL0, bL1, fL1);
+          b.addTri(skirtMatIdx, fH, fL0, fL1);
+          b.addTri(skirtMatIdx, bL0, bH, bL1);
+          b.addQuad(skirtMatIdx, fH, fL1, bL1, bH);
+          b.addQuad(skirtMatIdx, bH, bL0, fL0, fH);
+          b.addQuad(skirtMatIdx, fL0, bL0, bL1, fL1);
         }
       }
 
-      // Horizontal rails (group 1)
+      // Optional continuous bottom skirt board (group 2 = 'skirt', 2mm proud of boards to clear TL308)
+      if (hasSkirtSlot) {
+        addSlopedPanel(
+          skirtMatIdx,
+          pA,
+          pB,
+          bay.az,
+          aBase,
+          aBoardBase,
+          bBase,
+          bBoardBase,
+          thickness * 0.56,
+          boardLat,
+        );
+      }
+
+      // Horizontal framing rails (group 1)
       const railH = 0.065;
       const railHalfT = Math.min(halfP * 0.65, 0.028);
-      if (style === 'picket' || style === 'board') {
-        const railFracs = style === 'picket' ? [0.22, 0.78] : [0.16, 0.5, 0.84];
+      const railLat =
+        postSide === 'center'
+          ? -thickness * 0.55
+          : postLatSign * (boardMaxHalfT + railHalfT + 0.003);
+      const rInset = postSide === 'center' ? 0 : Math.min(halfP, bay.horizLen * 0.45);
+      const rA: V3 =
+        rInset > 0 ? [bay.a[0] + bay.ax[0] * rInset, bay.a[1], bay.a[2] + bay.ax[2] * rInset] : pA;
+      const rB: V3 =
+        rInset > 0 ? [bay.b[0] - bay.ax[0] * rInset, bay.b[1], bay.b[2] - bay.ax[2] * rInset] : pB;
+      if (style === 'picket' || style === 'board' || isVertShiplap) {
+        const railFracs = style === 'picket' || isVertShiplap ? [0.24, 0.78] : [0.16, 0.5, 0.84];
         for (let r = 0; r < railFracs.length; r++) {
           const rf = railFracs[r];
           addSlopedPanel(
             1,
-            pA,
-            pB,
+            rA,
+            rB,
             bay.az,
-            aBase + height * rf - railH * 0.5,
-            aBase + height * rf + railH * 0.5,
-            bBase + height * rf - railH * 0.5,
-            bBase + height * rf + railH * 0.5,
+            aBoardBase + boardSpanH * rf - railH * 0.5,
+            aBoardBase + boardSpanH * rf + railH * 0.5,
+            bBoardBase + boardSpanH * rf - railH * 0.5,
+            bBoardBase + boardSpanH * rf + railH * 0.5,
             railHalfT,
-            -thickness * 0.55,
+            railLat,
           );
         }
       }
@@ -3208,6 +3415,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       // Top cap rail (group 1)
       if (topCap) {
         const capH = 0.04;
+        const capHalfT = postSide === 'center' ? halfP * 1.15 : (thickness + postSize) * 0.5 + 0.008;
+        const capLat = postSide === 'center' ? 0 : postLatSign * (postSize * 0.5);
         addSlopedPanel(
           1,
           pA,
@@ -3217,17 +3426,36 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
           aTop + capH,
           bTop,
           bTop + capH,
-          halfP * 1.15,
+          capHalfT,
+          capLat,
         );
       }
 
       // Boards / planks / pickets (group 0)
-      if (style === 'shiplap') {
-        // Dark shadow backing panel (group 1)
-        addSlopedPanel(1, pA, pB, bay.az, aBase, aTop, bBase, bTop, thickness * 0.25, -thickness * 0.3);
+      if (style === 'shiplap' && !isVertShiplap) {
+        // Horizontal shiplap: non-overlapping solid shadow backing (group 1) + horizontal planks (group 0)
+        const shLat = postSide === 'center' ? thickness * 0.2 : 0;
+        const backHT = thickness * 0.22;
+        const plankHT = thickness * 0.27;
+        const backLat = shLat - cleanFaceSign * (thickness * 0.28);
+        const plankLat = shLat + cleanFaceSign * (thickness * 0.23);
+        addSlopedPanel(
+          1,
+          pA,
+          pB,
+          bay.az,
+          aBoardBase,
+          aTop,
+          bBoardBase,
+          bTop,
+          backHT,
+          backLat,
+        );
         const pitch = boardWidth + boardGap;
-        const rows = simplifyBoards ? Math.max(2, Math.min(4, Math.floor(height / pitch))) : Math.max(1, Math.floor((height + boardGap) / pitch));
-        const rowH = (height - (rows - 1) * boardGap) / rows;
+        const rows = simplifyBoards
+          ? Math.max(2, Math.min(4, Math.floor(boardSpanH / pitch)))
+          : Math.max(1, Math.floor((boardSpanH + boardGap) / pitch));
+        const rowH = (boardSpanH - (rows - 1) * boardGap) / rows;
         for (let r = 0; r < rows && totalMembers < MAX_BOARDS * 2; r++) {
           const yOff = r * (rowH + boardGap);
           addSlopedPanel(
@@ -3235,18 +3463,55 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
             pA,
             pB,
             bay.az,
-            aBase + yOff,
-            aBase + yOff + rowH,
-            bBase + yOff,
-            bBase + yOff + rowH,
-            thickness * 0.5,
-            thickness * 0.2,
+            aBoardBase + yOff,
+            aBoardBase + yOff + rowH,
+            bBoardBase + yOff,
+            bBoardBase + yOff + rowH,
+            plankHT,
+            plankLat,
           );
           totalMembers++;
         }
+      } else if (isVertShiplap) {
+        // Vertical opaque shiplap: non-overlapping continuous solid backing (group 1) behind proud vertical boards (group 0).
+        // Zero overlap along az eliminates TL308 coplanar z-fighting while keeping the fence 100% opaque.
+        const backHT = thickness * 0.22;
+        const boardHT = thickness * 0.27;
+        const backLat = boardLat - cleanFaceSign * (thickness * 0.28);
+        const faceLat = boardLat + cleanFaceSign * (thickness * 0.23);
+        addSlopedPanel(1, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, backHT, backLat);
+        if (simplifyBoards) {
+          addSlopedPanel(0, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, boardHT, faceLat);
+        } else {
+          const grooveGap = Math.max(boardGap, 0.004);
+          const pitch = boardWidth + grooveGap;
+          const count = Math.max(1, Math.floor((clearLen + grooveGap) / pitch));
+          const actualW = (clearLen - (count - 1) * grooveGap) / count;
+          for (let k = 0; k < count && totalMembers < MAX_BOARDS * 2; k++) {
+            const frac0 = (k * (actualW + grooveGap)) / clearLen;
+            const frac1 = (k * (actualW + grooveGap) + actualW) / clearLen;
+            const midFrac = (frac0 + frac1) * 0.5;
+            const y0 = lerp(aBoardBase, bBoardBase, midFrac);
+            const y1 = lerp(aTop, bTop, midFrac);
+            const cx = lerp(pA[0], pB[0], midFrac) + bay.az[0] * faceLat;
+            const cz = lerp(pA[2], pB[2], midFrac) + bay.az[2] * faceLat;
+            b.addOrientedBox(
+              0,
+              [cx, (y0 + y1) * 0.5, cz],
+              bay.ax,
+              [0, 1, 0],
+              bay.az,
+              actualW * 0.5,
+              (y1 - y0) * 0.5,
+              boardHT,
+              1,
+            );
+            totalMembers++;
+          }
+        }
       } else if (style === 'board') {
         if (simplifyBoards) {
-          addSlopedPanel(0, pA, pB, bay.az, aBase, aTop, bBase, bTop, thickness * 0.5, thickness * 0.25);
+          addSlopedPanel(0, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, thickness * 0.5, boardLat);
         } else {
           const pitch = boardWidth + boardGap;
           const count = Math.max(1, Math.floor((clearLen + boardGap) / pitch));
@@ -3255,10 +3520,10 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
             const frac0 = (k * (actualW + boardGap)) / clearLen;
             const frac1 = (k * (actualW + boardGap) + actualW) / clearLen;
             const midFrac = (frac0 + frac1) * 0.5;
-            const y0 = lerp(aBase, bBase, midFrac);
+            const y0 = lerp(aBoardBase, bBoardBase, midFrac);
             const y1 = lerp(aTop, bTop, midFrac);
-            const cx = lerp(pA[0], pB[0], midFrac) + bay.az[0] * (thickness * 0.25);
-            const cz = lerp(pA[2], pB[2], midFrac) + bay.az[2] * (thickness * 0.25);
+            const cx = lerp(pA[0], pB[0], midFrac) + bay.az[0] * boardLat;
+            const cz = lerp(pA[2], pB[2], midFrac) + bay.az[2] * boardLat;
             b.addOrientedBox(
               0,
               [cx, (y0 + y1) * 0.5, cz],
@@ -3280,14 +3545,14 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         const count = simplifyBoards ? Math.max(2, Math.min(rawCount, Math.max(2, Math.floor(rawCount * 0.55)))) : rawCount;
         const step = clearLen / count;
         const pW = Math.min(boardWidth, step * 0.72);
-        const tipH = Math.min(pW * 0.65, height * 0.14);
+        const tipH = Math.min(pW * 0.65, boardSpanH * 0.14);
         for (let k = 0; k < count && totalMembers < MAX_BOARDS * 2; k++) {
           const midFrac = (k + 0.5) / count;
-          const y0 = lerp(aBase, bBase, midFrac) + 0.04;
+          const y0 = lerp(aBoardBase, bBoardBase, midFrac) + (hasSkirtSlot ? 0 : 0.04);
           const y1 = lerp(aTop, bTop, midFrac);
           const bodyTop = Math.max(y0 + 0.05, y1 - tipH);
-          const cx = lerp(pA[0], pB[0], midFrac) + bay.az[0] * (thickness * 0.25);
-          const cz = lerp(pA[2], pB[2], midFrac) + bay.az[2] * (thickness * 0.25);
+          const cx = lerp(pA[0], pB[0], midFrac) + bay.az[0] * boardLat;
+          const cz = lerp(pA[2], pB[2], midFrac) + bay.az[2] * boardLat;
           b.addOrientedBox(
             0,
             [cx, (y0 + bodyTop) * 0.5, cz],
@@ -3320,8 +3585,9 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     b.applyTo(this);
     const midIdx = Math.floor(pts.length / 2);
     this.userData = {
+      materialSlots: hasSkirtSlot ? ['boards', 'posts', 'skirt'] : ['boards', 'posts'],
       frames: {
-        base: {position: [pts[midIdx][0], pts[midIdx][1], pts[midIdx][2]], normal: [0, 1, 0], up: [0, 0, 1]},
+        base: {position: [pts[midIdx][0], pts[midIdx][1], pts[midIdx][2]], normal: [0, -1, 0], up: [0, 0, 1]},
         start: {position: [pts[0][0], pts[0][1], pts[0][2]], normal: [0, 1, 0], up: [0, 0, 1]},
         end: {position: [pts[pts.length - 1][0], pts[pts.length - 1][1], pts[pts.length - 1][2]], normal: [0, 1, 0], up: [0, 0, 1]},
         top: {position: [pts[midIdx][0], pts[midIdx][1] + height, pts[midIdx][2]], normal: [0, 1, 0], up: [0, 0, 1]},
@@ -3333,6 +3599,98 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     }
   }
 
+  // Resolve slot-keyed materials matching `geo.userData.materialSlots` (mirrors THREE.Furniture.materials).
+  // tslint:disable-next-line:no-any
+  const materials = (geo: any, spec?: Record<string, unknown> | any): any => {
+    const slots: string[] = Array.isArray(geo?.userData?.materialSlots) ? geo.userData.materialSlots : [];
+    const fallback = (slot: string) => {
+      const col =
+        slot === 'bark' ? 0x6c5846 :
+        slot === 'foliage' ? 0x5c8a45 :
+        slot === 'surface' ? 0x6a8348 :
+        slot === 'skirt' ? 0x2c2c2c :
+        slot === 'wall' ? 0x8d887e :
+        slot === 'coping' || slot === 'curb' ? 0xb8b2a6 :
+        slot === 'boards' ? 0x8e6b48 :
+        slot === 'posts' ? 0x4a423a : 0x888888;
+      return new MeshStandardMaterial({color: col, roughness: 0.86, metalness: 0.0});
+    };
+    // tslint:disable-next-line:no-any
+    const lookupFinishPreset = (name: string): any => {
+      for (const nsKey of ['Interior', 'Furniture']) {
+        // tslint:disable-next-line:no-any
+        let ns: any = reg?.authorNamespace?.[nsKey];
+        if (!ns) {
+          try {
+            if (nsKey in threeNs) ns = threeNs[nsKey];
+          } catch {
+            ns = undefined;
+          }
+        }
+        const presets = ns && ns.FINISH_PRESETS;
+        if (presets && Object.prototype.hasOwnProperty.call(presets, name)) {
+          return presets[name];
+        }
+      }
+      return undefined;
+    };
+    // tslint:disable-next-line:no-any
+    const coerceMat = (v: any, slot: string): any => {
+      if (v === undefined || v === null) return fallback(slot);
+      if (typeof v === 'object' && v.isMaterial) return v;
+      if (typeof v === 'number') {
+        return new MeshStandardMaterial({color: v, roughness: 0.86, metalness: 0.0});
+      }
+      if (typeof v === 'string') {
+        const p = lookupFinishPreset(v);
+        if (p) {
+          return new MeshStandardMaterial({
+            color: p.color,
+            roughness: p.roughness ?? 0.86,
+            metalness: p.metalness ?? 0.0,
+          });
+        }
+        return new MeshStandardMaterial({color: v, roughness: 0.86, metalness: 0.0});
+      }
+      if (typeof v === 'object' && !Array.isArray(v)) {
+        return new MeshStandardMaterial({roughness: 0.86, metalness: 0.0, ...v});
+      }
+      return fallback(slot);
+    };
+    const MAT_OPT_KEYS = ['color', 'map', 'roughness', 'metalness', 'side', 'opacity', 'transparent', 'emissive', 'normalMap', 'roughnessMap'];
+    // tslint:disable-next-line:no-any
+    const isSingleMatOpts = (obj: any): boolean =>
+      obj &&
+      typeof obj === 'object' &&
+      !Array.isArray(obj) &&
+      !obj.isMaterial &&
+      slots.every((s) => !Object.prototype.hasOwnProperty.call(obj, s)) &&
+      MAT_OPT_KEYS.some((k) => Object.prototype.hasOwnProperty.call(obj, k));
+
+    if (slots.length === 0) {
+      if (Array.isArray(spec)) return spec.length > 0 ? coerceMat(spec[0], 'surface') : fallback('surface');
+      return spec !== undefined && spec !== null ? coerceMat(spec, 'surface') : fallback('surface');
+    }
+    if (Array.isArray(spec)) {
+      if (spec.length === 0) {
+        const out = slots.map((s) => fallback(s));
+        return out.length === 1 ? out[0] : out;
+      }
+      const out = slots.map((s, i) => coerceMat(spec[i] ?? spec[spec.length - 1], s));
+      return out.length === 1 ? out[0] : out;
+    }
+    if (spec && typeof spec === 'object' && !spec.isMaterial && !isSingleMatOpts(spec)) {
+      const out = slots.map((s) => coerceMat(spec[s], s));
+      return out.length === 1 ? out[0] : out;
+    }
+    if (spec !== undefined && spec !== null) {
+      const m = coerceMat(spec, slots[0]);
+      return slots.length === 1 ? m : slots.map(() => m);
+    }
+    const out = slots.map((s) => fallback(s));
+    return out.length === 1 ? out[0] : out;
+  };
+
   const Landscape = {
     MAX_LAND_POINTS: MAX_POINTS,
     MAX_LAND_SEGMENTS: MAX_SEGS,
@@ -3340,6 +3698,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     MAX_LAND_BOARDS: MAX_BOARDS,
     MAX_LAND_BRANCHES: MAX_BRANCHES,
     MAX_LAND_TRIANGLES: MAX_TRIS,
+    materials,
     TreeGeometry,
     createTree,
     PlantGeometry,

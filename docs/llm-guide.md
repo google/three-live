@@ -426,7 +426,7 @@ and `maxTriangles` controls. Prefer `createTree` and `createPlantPatch` over raw
 
 - **`TreeGeometry` / `createTree(options, materials?)`**: seeded gnarled spline
   trunk with root flare, `habit: 'spreading' | 'oval' | 'columnar' | 'conifer' |
-  'multi-stem' | 'palm'`, `lean`, `forkHeight`, `crown: {clearHeight?, prune?, leafSize?}`,
+  'multi-stem' | 'palm'`, `lean`, `forkHeight`, `crown: {clearHeight?, prune?, clearZones?, leafSize?}`,
   and `userData.asset = {id: 'tree/<habit>', fit: 'contain', anchor: 'bottom'}`.
 - **`PlantGeometry` / `createPlantPatch(options, materials?)`**: `kind: 'shrub' |
   'grass' | 'fern' | 'groundcover'`, instanced over `radius` or `polygon` with an
@@ -435,7 +435,9 @@ and `maxTriangles` controls. Prefer `createTree` and `createPlantPatch` over raw
   `elevationFn`), smooth `+Y` normals, UVs, and solid perimeter earth skirt.
 - **`RetainingWallGeometry`**, **`PathGeometry`** (walkable, optional `crown` &
   `curb`), and **`FenceGeometry`** (`style: 'board' | 'shiplap' | 'picket'`,
-  `gradeMode: 'stepped' | 'raked'`).
+  `orientation: 'horizontal' | 'vertical'` on `'shiplap'`, `gradeMode: 'stepped' |
+  'raked'`, `postSide: 'center' | 'back' | 'front'`, `postEmbedDepth`,
+  `skirtHeight`), plus named-slot **`THREE.Landscape.materials(geo, spec)`**.
 
 ```js
 const terrain = new THREE.Mesh(

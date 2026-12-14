@@ -673,5 +673,278 @@ console.log('=== Running kit_landscape_test.ts (THREE.Landscape Kit Audit) ===')
   check(wallHigh.index.count > wallMed.index.count, 'RetainingWallGeometry detail=high subdivides curved polylines');
 }
 
+// =========================================================================
+// 11. Phase 1b: base normals, materialSlots + Landscape.materials(),
+//     vertical opaque shiplap / postSide / postEmbedDepth / skirtHeight,
+//     and createTree crown.clearZones + clipped limb tip taper
+// =========================================================================
+{
+  // 11a. Base frame normals are [0, -1, 0] and materialSlots match geometry.groups
+  const allLandscapeGeoms = [
+    {label: 'TreeGeometry', g: new L.TreeGeometry({detail: 'low'}), expectedSlots: ['bark', 'foliage']},
+    {label: 'PlantGeometry(shrub)', g: new L.PlantGeometry({kind: 'shrub', detail: 'low'}), expectedSlots: ['foliage', 'bark']},
+    {label: 'PlantGeometry(fern)', g: new L.PlantGeometry({kind: 'fern', detail: 'low'}), expectedSlots: ['foliage']},
+    {label: 'TerrainGeometry', g: new L.TerrainGeometry({width: 6, depth: 6, detail: 'low'}), expectedSlots: ['surface', 'skirt']},
+    {label: 'RetainingWallGeometry', g: new L.RetainingWallGeometry({path: [[0, 0, 0], [4, 0, 0]], detail: 'low'}), expectedSlots: ['wall', 'coping']},
+    {label: 'PathGeometry', g: new L.PathGeometry({path: [[0, 0, 0], [0, 0, 4]], curb: true, detail: 'low'}), expectedSlots: ['surface', 'curb']},
+    {label: 'FenceGeometry(default)', g: new L.FenceGeometry({path: [[0, 0, 0], [4, 0, 0]], detail: 'low'}), expectedSlots: ['boards', 'posts']},
+  ];
+  for (const {label, g, expectedSlots} of allLandscapeGeoms) {
+    const base = g.userData?.frames?.base;
+    check(
+      Array.isArray(base?.normal) && base.normal[0] === 0 && base.normal[1] === -1 && base.normal[2] === 0,
+      `${label} base.normal is [0, -1, 0]`,
+      JSON.stringify(base?.normal),
+    );
+    check(
+      JSON.stringify(g.userData?.materialSlots) === JSON.stringify(expectedSlots),
+      `${label} userData.materialSlots === ${JSON.stringify(expectedSlots)}`,
+      JSON.stringify(g.userData?.materialSlots),
+    );
+  }
+
+  // Group helpers also have base.normal = [0, -1, 0] and attach upright via Frames.attach
+  const treeGrp = L.createTree({habit: 'spreading', detail: 'low'});
+  const patchGrp = L.createPlantPatch({kind: 'grass', count: 4, detail: 'low'});
+  check(
+    JSON.stringify(treeGrp.userData?.frames?.base?.normal) === JSON.stringify([0, -1, 0]),
+    'createTree base.normal is [0, -1, 0]',
+  );
+  check(
+    JSON.stringify(patchGrp.userData?.frames?.base?.normal) === JSON.stringify([0, -1, 0]),
+    'createPlantPatch base.normal is [0, -1, 0]',
+  );
+  const groundProxy = new T.Object3D();
+  groundProxy.userData.frames = {top: {position: [1, 0.5, -2], normal: [0, 1, 0], up: [0, 0, 1]}};
+  T.Frames.attach(treeGrp, 'base', groundProxy, 'top');
+  const treeUp = new T.Vector3(0, 1, 0).applyQuaternion(treeGrp.quaternion);
+  check(treeUp.y > 0.999, `Frames.attach(tree, 'base', ground, 'top') keeps tree upright (up.y=${treeUp.y})`);
+
+  // 11b. THREE.Landscape.materials(geo, spec) maps named slots cleanly
+  check(typeof L.materials === 'function', 'THREE.Landscape.materials is exported');
+  const customBoards = new T.MeshStandardMaterial({color: 0x8b6b4a, roughness: 0.8});
+  const customPosts = new T.MeshStandardMaterial({color: 0x2c2e30, roughness: 0.6});
+  const customSkirt = new T.MeshStandardMaterial({color: 0x5c4835, roughness: 0.85});
+  const vFence = new L.FenceGeometry({
+    path: [[0, 0, 0], [6, 0.9, 0]],
+    style: 'shiplap',
+    orientation: 'vertical',
+    gradeMode: 'stepped',
+    postSide: 'back',
+    postEmbedDepth: 0.35,
+    skirtHeight: 0.16,
+    height: 1.8,
+    postSpacing: 2.0,
+    detail: 'medium',
+  });
+  assertValidGeometry(vFence, 'FenceGeometry(vertical-shiplap-back-skirt)');
+  check(
+    JSON.stringify(vFence.userData?.materialSlots) === JSON.stringify(['boards', 'posts', 'skirt']),
+    'FenceGeometry with skirtHeight exposes 3 materialSlots [boards, posts, skirt]',
+    JSON.stringify(vFence.userData?.materialSlots),
+  );
+  check(vFence.groups.length === 3, `FenceGeometry with skirtHeight has 3 groups (got ${vFence.groups.length})`);
+  const mappedMats = L.materials(vFence, {boards: customBoards, posts: customPosts, skirt: customSkirt});
+  check(
+    Array.isArray(mappedMats) && mappedMats.length === 3 && mappedMats[0] === customBoards && mappedMats[1] === customPosts && mappedMats[2] === customSkirt,
+    'THREE.Landscape.materials maps named fence slots in exact group order',
+  );
+  // Default fallback, hex color, CSS hex string (strict proxy safe), plain material options, & empty array
+  const defaultMats = L.materials(vFence, {boards: 0x775533, posts: '#222222'});
+  check(
+    Array.isArray(defaultMats) && defaultMats.length === 3 && defaultMats[0].color.getHex() === 0x775533 && defaultMats[1].color.getHex() === 0x222222,
+    'THREE.Landscape.materials supports hex colors, CSS strings (strict-proxy safe), and default slot fallbacks',
+  );
+  const singleOptsMats = L.materials(vFence, {color: 0x446633, roughness: 0.9});
+  check(
+    Array.isArray(singleOptsMats) && singleOptsMats.length === 3 && singleOptsMats[0].color.getHex() === 0x446633,
+    'THREE.Landscape.materials handles plain {color, roughness} single-material options',
+  );
+  const emptyArrMats = L.materials(vFence, []);
+  check(
+    Array.isArray(emptyArrMats) && emptyArrMats.length === 3 && emptyArrMats[0].color.getHex() !== 0xffffff,
+    'THREE.Landscape.materials([]) falls back to per-slot defaults instead of white',
+  );
+
+  // 90-degree corner vertical shiplap fence with postSide='back' keeps mitered corner post behind boards
+  const cornerFence = new L.FenceGeometry({
+    path: [[0, 0, 0], [4, 0, 0], [4, 0, 4]],
+    style: 'shiplap',
+    orientation: 'vertical',
+    postSide: 'back',
+    skirtHeight: 0.14,
+    detail: 'medium',
+  });
+  assertValidGeometry(cornerFence, 'FenceGeometry(90deg-corner-vertical-shiplap)');
+
+  // Verify postEmbedDepth extends fence below lowest grade y = 0
+  vFence.computeBoundingBox();
+  check(
+    vFence.boundingBox.min.y <= -0.34,
+    `FenceGeometry postEmbedDepth=0.35 embeds posts below y=0 (min.y=${vFence.boundingBox.min.y.toFixed(3)})`,
+  );
+
+  // Verify postSide='back' vs 'front' mirrors post/rail overhang on opposite Z sides
+  const vFenceFront = new L.FenceGeometry({
+    path: [[0, 0, 0], [6, 0.9, 0]],
+    style: 'shiplap',
+    orientation: 'vertical',
+    gradeMode: 'stepped',
+    postSide: 'front',
+    postEmbedDepth: 0.35,
+    skirtHeight: 0.16,
+    height: 1.8,
+    postSpacing: 2.0,
+    detail: 'medium',
+  });
+  assertValidGeometry(vFenceFront, 'FenceGeometry(vertical-shiplap-front-skirt)');
+  vFenceFront.computeBoundingBox();
+  check(
+    vFence.boundingBox.min.z < -vFence.boundingBox.max.z && vFenceFront.boundingBox.max.z > -vFenceFront.boundingBox.min.z,
+    'FenceGeometry postSide=back extends toward -Z and postSide=front extends toward +Z',
+    `back=[${vFence.boundingBox.min.z.toFixed(3)}, ${vFence.boundingBox.max.z.toFixed(3)}] front=[${vFenceFront.boundingBox.min.z.toFixed(3)}, ${vFenceFront.boundingBox.max.z.toFixed(3)}]`,
+  );
+
+  // Verify raked vertical shiplap + skirt + center postSide also builds cleanly
+  const rakedVertFence = new L.FenceGeometry({
+    path: [[0, 0, 0], [5, 0.8, 0]],
+    style: 'shiplap',
+    orientation: 'vertical',
+    gradeMode: 'raked',
+    postSide: 'center',
+    skirtHeight: 0.14,
+    detail: 'low',
+  });
+  assertValidGeometry(rakedVertFence, 'FenceGeometry(raked-vertical-shiplap)');
+  check(rakedVertFence.groups.length === 3, 'Raked vertical shiplap with skirt has 3 groups');
+
+  // Verify backward-compatible 2-slot output when skirtHeight === 0
+  const noSkirtFence = new L.FenceGeometry({
+    path: [[0, 0, 0], [4, 0, 0]],
+    style: 'shiplap',
+    orientation: 'vertical',
+    detail: 'low',
+  });
+  assertValidGeometry(noSkirtFence, 'FenceGeometry(vertical-shiplap-no-skirt)');
+  check(noSkirtFence.groups.length === 2, 'Vertical shiplap without skirt keeps 2 groups');
+
+  // Verify TL211 on invalid orientation / postSide
+  clearAuthorDiagnostics();
+  new L.FenceGeometry({path: [[0, 0, 0], [4, 0, 0]], orientation: 'diagonal', postSide: 'sideways'} as any);
+  const fDiags = getAuthorDiagnostics();
+  check(
+    fDiags.filter((d) => d.code === 'TL211').length >= 2,
+    'Invalid FenceGeometry orientation & postSide emit TL211 diagnostics',
+  );
+  clearAuthorDiagnostics();
+
+  // 11c. createTree crown.clearZones raises only the specified zone & keeps opposite side low
+  const baseTree = L.createTree({
+    habit: 'spreading',
+    height: 10,
+    spread: 8,
+    forkHeight: 0.22,
+    crown: {clearHeight: 2.0},
+    seed: 42,
+    detail: 'medium',
+  });
+  const zonedTree = L.createTree({
+    habit: 'spreading',
+    height: 10,
+    spread: 8,
+    forkHeight: 0.22,
+    crown: {
+      clearHeight: 2.0,
+      clearZones: [{minX: 0.8, maxX: 6.0, clearHeight: 7.0}],
+    },
+    seed: 42,
+    detail: 'medium',
+  });
+  const dappledTree = L.createTree({
+    habit: 'spreading',
+    height: 10,
+    spread: 8,
+    forkHeight: 0.22,
+    crown: {
+      clearHeight: 2.0,
+      clearZones: [{minX: 0.8, maxX: 6.0, clearHeight: 7.0, keepFraction: 0.45, minKeepHeight: 3.0}],
+    },
+    seed: 42,
+    detail: 'medium',
+  });
+
+  // tslint:disable-next-line:no-any
+  function collectSprigCenters(tree: any): Array<{x: number; y: number; z: number}> {
+    const out: Array<{x: number; y: number; z: number}> = [];
+    for (const c of tree.children || []) {
+      if (c.isInstancedMesh && c.instanceMatrix?.array) {
+        const arr = c.instanceMatrix.array;
+        for (let i = 0; i < c.count; i++) {
+          out.push({x: arr[i * 16 + 12], y: arr[i * 16 + 13], z: arr[i * 16 + 14]});
+        }
+      }
+    }
+    return out;
+  }
+
+  const baseSprigs = collectSprigCenters(baseTree);
+  const zonedSprigs = collectSprigCenters(zonedTree);
+  const dappledSprigs = collectSprigCenters(dappledTree);
+
+  const baseLowInZone = baseSprigs.filter((p) => p.x >= 0.8 && p.y < 6.5).length;
+  const zonedLowInZone = zonedSprigs.filter((p) => p.x >= 0.8 && p.y < 6.5).length;
+  const zonedLowOpposite = zonedSprigs.filter((p) => p.x <= -0.8 && p.y < 6.5).length;
+  const dappledMidInZone = dappledSprigs.filter((p) => p.x >= 0.8 && p.y >= 2.8 && p.y < 6.8).length;
+
+  check(baseLowInZone >= 10, `Baseline tree has low sprigs in x>=0.8 zone (got ${baseLowInZone})`);
+  check(
+    zonedLowInZone === 0,
+    `clearZones clears low foliage in x>=0.8 below clearHeight=7.0 (got ${zonedLowInZone})`,
+  );
+  check(
+    zonedLowOpposite >= 10,
+    `clearZones preserves low foliage on non-cleared side x<=-0.8 (got ${zonedLowOpposite})`,
+  );
+  check(
+    dappledMidInZone > 0 && dappledMidInZone < baseLowInZone,
+    `clearZones keepFraction retains partial dappled sprays in [3.0, 7.0] (got ${dappledMidInZone} vs baseline ${baseLowInZone})`,
+  );
+
+  // Verify bare woody limbs also respect strict clearZone (no bare sticks poking into x>=1.2, y<6.0)
+  // tslint:disable-next-line:no-any
+  const zonedTrunk = zonedTree.children.find((c: any) => !c.isInstancedMesh && c.geometry?.attributes?.position);
+  let bareLimbVertsInZone = 0;
+  if (zonedTrunk) {
+    const pArr = zonedTrunk.geometry.attributes.position.array;
+    for (let i = 0; i < pArr.length; i += 3) {
+      if (pArr[i] >= 1.2 && pArr[i] <= 6.0 && pArr[i + 1] >= 1.0 && pArr[i + 1] < 6.0) {
+        bareLimbVertsInZone++;
+      }
+    }
+  }
+  check(
+    bareLimbVertsInZone === 0,
+    `Strict clearZone prevents bare woody limbs poking into x>=1.2, y<6.0 (got ${bareLimbVertsInZone} verts)`,
+  );
+
+  // Clipped limb tip taper: aggressively pruned tree builds valid geometry and exports cleanly
+  const prunedTreeGeo = new L.TreeGeometry({
+    habit: 'spreading',
+    height: 9,
+    spread: 8,
+    crown: {prune: {maxX: 1.1}, clearZones: [{minX: 0.5, clearHeight: 5.0}]},
+    seed: 99,
+    detail: 'medium',
+  });
+  assertValidGeometry(prunedTreeGeo, 'TreeGeometry(pruned+clearZones)');
+
+  // Verify Phase 1b scene compiles cleanly via sceneToGLB with zero errors
+  const p1bScene = new T.Scene();
+  p1bScene.add(new T.Mesh(vFence, L.materials(vFence, {boards: customBoards, posts: customPosts, skirt: customSkirt})));
+  p1bScene.add(zonedTree);
+  const p1bGlb = sceneToGLB(p1bScene);
+  check(p1bGlb.byteLength > 2000, `Phase 1b landscape scene exports valid GLB (${p1bGlb.byteLength} B)`);
+}
+
 console.log(`\n=== kit_landscape_test.ts: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) process.exit(1);

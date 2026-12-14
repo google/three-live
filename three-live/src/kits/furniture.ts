@@ -1522,7 +1522,7 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
     meta: {
       piece: string;
       assetId?: string | null;
-      frames: Record<string, {position: [number, number, number]; normal: [number, number, number]; tangent: [number, number, number]}>;
+      frames: Record<string, {position: [number, number, number]; normal: [number, number, number]; up: [number, number, number]}>;
       clearanceMargins: {front: number; back: number; left: number; right: number; top: number};
       extra?: Record<string, unknown>;
       keepFloating?: boolean;
@@ -1694,7 +1694,7 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
     // Adjust frames by yShift (except `base`, which stays at y = 0)
     const framesOut: Record<
       string,
-      {position: [number, number, number]; normal: [number, number, number]; tangent: [number, number, number]}
+      {position: [number, number, number]; normal: [number, number, number]; up: [number, number, number]}
     > = {};
     for (const [fk, fv] of Object.entries(meta.frames)) {
       framesOut[fk] = {
@@ -1704,11 +1704,11 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
           r6(fv.position[2]),
         ],
         normal: fv.normal,
-        tangent: fv.tangent,
+        up: fv.up,
       };
     }
     if (!framesOut.base) {
-      framesOut.base = {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]};
+      framesOut.base = {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]};
     }
 
     const cm = meta.clearanceMargins;
@@ -1976,9 +1976,13 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
     }
     const baseParams: Record<string, unknown> = def
       ? {color: def.color, metalness: def.metalness, roughness: def.roughness}
-      : spec && typeof spec === 'object'
-        ? {...(spec as Record<string, unknown>)}
-        : {color: 0xd8d1c4, roughness: 0.7, metalness: 0};
+      : typeof spec === 'number'
+        ? {color: spec, roughness: 0.7, metalness: 0}
+        : typeof spec === 'string' && spec.startsWith('#')
+          ? {color: spec, roughness: 0.7, metalness: 0}
+          : spec && typeof spec === 'object'
+            ? {...(spec as Record<string, unknown>)}
+            : {color: 0xd8d1c4, roughness: 0.7, metalness: 0};
 
     if (def) {
       if (def.clearcoat !== undefined) baseParams.clearcoat = def.clearcoat;
@@ -2336,11 +2340,11 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
         piece: 'sofa',
         assetId: typeof opts.assetId === 'string' && opts.assetId ? opts.assetId : 'furniture/sofa',
         frames: {
-          base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          seat: {position: [0, seatH, (seatZ0 + seatZ1) * 0.5], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          back: {position: [0, h * 0.5, -hd], normal: [0, 0, -1], tangent: [1, 0, 0]},
-          leftArm: {position: [-hw + armW * 0.5, armTopY, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          rightArm: {position: [hw - armW * 0.5, armTopY, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          seat: {position: [0, seatH, (seatZ0 + seatZ1) * 0.5], normal: [0, 1, 0], up: [0, 0, 1]},
+          back: {position: [0, h * 0.5, -hd], normal: [0, 0, -1], up: [0, 1, 0]},
+          leftArm: {position: [-hw + armW * 0.5, armTopY, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          rightArm: {position: [hw - armW * 0.5, armTopY, 0], normal: [0, 1, 0], up: [0, 0, 1]},
         },
         clearanceMargins: {front: 0.90, back: 0.05, left: 0.15, right: 0.15, top: 0.90},
         extra: {seats, shape, arms, back, legs},
@@ -2442,9 +2446,9 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
           piece: 'lounge-chair',
           assetId: typeof opts.assetId === 'string' && opts.assetId ? opts.assetId : 'furniture/chaise',
           frames: {
-            base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-            seat: {position: [0, seatH + 0.06, (hingeZ + hd) * 0.5], normal: [0, 1, 0], tangent: [0, 0, 1]},
-            back: {position: [0, topH * 0.5, -hd], normal: [0, 0, -1], tangent: [1, 0, 0]},
+            base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+            seat: {position: [0, seatH + 0.06, (hingeZ + hd) * 0.5], normal: [0, 1, 0], up: [0, 0, 1]},
+            back: {position: [0, topH * 0.5, -hd], normal: [0, 0, -1], up: [0, 1, 0]},
           },
           clearanceMargins: {front: 0.45, back: 0.25, left: 0.45, right: 0.45, top: 0.85},
           extra: {type, reclineDeg},
@@ -2547,9 +2551,9 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
         piece: 'lounge-chair',
         assetId: typeof opts.assetId === 'string' && opts.assetId ? opts.assetId : 'furniture/lounge-chair',
         frames: {
-          base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          seat: {position: [0, seatH, 0.04], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          back: {position: [0, h * 0.5, -hd], normal: [0, 0, -1], tangent: [1, 0, 0]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          seat: {position: [0, seatH, 0.04], normal: [0, 1, 0], up: [0, 0, 1]},
+          back: {position: [0, h * 0.5, -hd], normal: [0, 0, -1], up: [0, 1, 0]},
         },
         clearanceMargins: {front: opts.ottoman ? 0.45 : 0.75, back: 0.10, left: 0.20, right: 0.20, top: 0.90},
         extra: {type, arms, legs, reclineDeg, ottoman: Boolean(opts.ottoman)},
@@ -2748,11 +2752,11 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
         piece: 'bed',
         assetId: typeof opts.assetId === 'string' && opts.assetId ? opts.assetId : 'furniture/bed',
         frames: {
-          base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          mattressTop: {position: [0, mattY1, (mattZ0 + mattZ1) * 0.5], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          headboardBack: {position: [0, hbActualH * 0.5, -hl], normal: [0, 0, -1], tangent: [1, 0, 0]},
-          leftSide: {position: [-hw, 0, -hl + 0.30], normal: [-1, 0, 0], tangent: [0, 0, 1]},
-          rightSide: {position: [hw, 0, -hl + 0.30], normal: [1, 0, 0], tangent: [0, 0, 1]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          mattressTop: {position: [0, mattY1, (mattZ0 + mattZ1) * 0.5], normal: [0, 1, 0], up: [0, 0, 1]},
+          headboardBack: {position: [0, hbActualH * 0.5, -hl], normal: [0, 0, -1], up: [0, 1, 0]},
+          leftSide: {position: [-hw, 0, -hl + 0.30], normal: [-1, 0, 0], up: [0, 1, 0]},
+          rightSide: {position: [hw, 0, -hl + 0.30], normal: [1, 0, 0], up: [0, 1, 0]},
         },
         clearanceMargins: {front: 0.76, back: 0.02, left: 0.76, right: 0.76, top: 0.90},
         extra: {size, frame, headboard, legs, bedding},
@@ -2843,10 +2847,10 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
         assetId: typeof opts.assetId === 'string' && opts.assetId ? opts.assetId : 'furniture/nightstand',
         keepFloating: base === 'floating',
         frames: {
-          base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          top: {position: [0, h, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          back: {position: [0, h * 0.5, -hd], normal: [0, 0, -1], tangent: [1, 0, 0]},
-          front: {position: [0, h * 0.5, hd], normal: [0, 0, 1], tangent: [1, 0, 0]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          top: {position: [0, h, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          back: {position: [0, h * 0.5, -hd], normal: [0, 0, -1], up: [0, 1, 0]},
+          front: {position: [0, h * 0.5, hd], normal: [0, 0, 1], up: [0, 1, 0]},
         },
         clearanceMargins: {front: 0.60, back: 0.02, left: 0.05, right: 0.05, top: 0.80},
         extra: {storage, base, frontStyle, hardware},
@@ -2992,13 +2996,13 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
         piece: 'table',
         assetId: typeof opts.assetId === 'string' && opts.assetId ? opts.assetId : defaultAsset,
         frames: {
-          base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          top: {position: [0, h, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          underTop: {position: [0, underY - apronH, 0], normal: [0, -1, 0], tangent: [0, 0, 1]},
-          northEdge: {position: [0, h, -hd], normal: [0, 0, -1], tangent: [1, 0, 0]},
-          southEdge: {position: [0, h, hd], normal: [0, 0, 1], tangent: [1, 0, 0]},
-          eastEdge: {position: [hw, h, 0], normal: [1, 0, 0], tangent: [0, 0, 1]},
-          westEdge: {position: [-hw, h, 0], normal: [-1, 0, 0], tangent: [0, 0, 1]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          top: {position: [0, h, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          underTop: {position: [0, underY - apronH, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          northEdge: {position: [0, h, -hd], normal: [0, 0, -1], up: [0, 1, 0]},
+          southEdge: {position: [0, h, hd], normal: [0, 0, 1], up: [0, 1, 0]},
+          eastEdge: {position: [hw, h, 0], normal: [1, 0, 0], up: [0, 1, 0]},
+          westEdge: {position: [-hw, h, 0], normal: [-1, 0, 0], up: [0, 1, 0]},
         },
         clearanceMargins: {front: cMargin, back: cMargin, left: cMargin, right: cMargin, top: 0.85},
         extra: {topShape, base, apron, lowerShelf},
@@ -3236,9 +3240,9 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
               ? 'furniture/desk-chair'
               : 'furniture/chair',
         frames: {
-          base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          seat: {position: [0, seatH, 0.02], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          back: {position: [0, h * 0.55, backZ], normal: [0, 0, -1], tangent: [1, 0, 0]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          seat: {position: [0, seatH, 0.02], normal: [0, 1, 0], up: [0, 0, 1]},
+          back: {position: [0, h * 0.55, backZ], normal: [0, 0, -1], up: [0, 1, 0]},
         },
         clearanceMargins: {front: 0.45, back: 0.30, left: 0.10, right: 0.10, top: 0.90},
         extra: {base, back, arms, seat},
@@ -3384,10 +3388,10 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
         piece: 'desk',
         assetId: typeof opts.assetId === 'string' && opts.assetId ? opts.assetId : 'furniture/desk',
         frames: {
-          base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          top: {position: [0, h, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          kneeCenter: {position: [0, underY - 0.02, 0.08], normal: [0, -1, 0], tangent: [0, 0, 1]},
-          back: {position: [0, h * 0.5, -hd], normal: [0, 0, -1], tangent: [1, 0, 0]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          top: {position: [0, h, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          kneeCenter: {position: [0, underY - 0.02, 0.08], normal: [0, -1, 0], up: [0, 0, 1]},
+          back: {position: [0, h * 0.5, -hd], normal: [0, 0, -1], up: [0, 1, 0]},
         },
         clearanceMargins: {front: 0.90, back: 0.05, left: 0.10, right: 0.10, top: 0.90},
         extra: {base, drawers, modestyPanel, returnSide},
@@ -3518,9 +3522,9 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
         piece: 'stool',
         assetId: typeof opts.assetId === 'string' && opts.assetId ? opts.assetId : 'furniture/stool',
         frames: {
-          base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          seat: {position: [0, seatH, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          footrest: {position: [0, footY, hd * 0.85], normal: [0, 1, 0], tangent: [0, 0, 1]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          seat: {position: [0, seatH, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          footrest: {position: [0, footY, hd * 0.85], normal: [0, 1, 0], up: [0, 0, 1]},
         },
         clearanceMargins: {front: 0.40, back: 0.35, left: 0.12, right: 0.12, top: 0.90},
         extra: {height: seatH, base, seatShape, back, footrest},
@@ -3628,10 +3632,10 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
         assetId: typeof opts.assetId === 'string' && opts.assetId ? opts.assetId : 'furniture/credenza',
         keepFloating: base === 'floating',
         frames: {
-          base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          top: {position: [0, h, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          back: {position: [0, h * 0.5, -hd], normal: [0, 0, -1], tangent: [1, 0, 0]},
-          front: {position: [0, h * 0.5, hd], normal: [0, 0, 1], tangent: [1, 0, 0]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          top: {position: [0, h, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          back: {position: [0, h * 0.5, -hd], normal: [0, 0, -1], up: [0, 1, 0]},
+          front: {position: [0, h * 0.5, hd], normal: [0, 0, 1], up: [0, 1, 0]},
         },
         clearanceMargins: {front: 0.65, back: 0.02, left: 0.05, right: 0.05, top: 0.90},
         extra: {bays, layout, base, frontStyle, hardware},
@@ -3694,8 +3698,8 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
         assetId: typeof opts.assetId === 'string' && opts.assetId ? opts.assetId : 'furniture/rug',
         walkable: true,
         frames: {
-          base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          top: {position: [0, thickness, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          top: {position: [0, thickness, 0], normal: [0, 1, 0], up: [0, 0, 1]},
         },
         clearanceMargins: {front: 0, back: 0, left: 0, right: 0, top: 0},
         extra: {shape, border, fringe},
@@ -3900,9 +3904,9 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
         piece: 'lamp',
         assetId: typeof opts.assetId === 'string' && opts.assetId ? opts.assetId : 'furniture/lamp',
         frames: {
-          base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          bulb: {position: built.bulbPos, normal: [0, -1, 0], tangent: [0, 0, 1]},
-          shadeCenter: {position: built.shadePos, normal: [0, 1, 0], tangent: [0, 0, 1]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          bulb: {position: built.bulbPos, normal: [0, -1, 0], up: [0, 0, 1]},
+          shadeCenter: {position: built.shadePos, normal: [0, 1, 0], up: [0, 0, 1]},
         },
         clearanceMargins: {front: 0.10, back: 0.10, left: 0.10, right: 0.10, top: 0.20},
         extra: {mount: built.mount, shade: built.shade, base: built.base, lit: built.lit},
@@ -4063,9 +4067,9 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
         piece: 'planter',
         assetId: typeof opts.assetId === 'string' && opts.assetId ? opts.assetId : 'furniture/planter',
         frames: {
-          base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          plantMount: {position: [0, soilY, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-          rim: {position: [0, potY1, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
+          base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+          plantMount: {position: [0, soilY, 0], normal: [0, 1, 0], up: [0, 0, 1]},
+          rim: {position: [0, potY1, 0], normal: [0, 1, 0], up: [0, 0, 1]},
         },
         clearanceMargins: {front: 0.12, back: 0.12, left: 0.12, right: 0.12, top: 0.80},
         extra: {shape, stand, saucer, soil, openingRadius: r6(Math.min(w, d) * 0.5 - wallT)},
@@ -4202,8 +4206,8 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
     }
 
     root.userData.frames = {
-      base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-      top: {position: [0, r6(th), 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
+      base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+      top: {position: [0, r6(th), 0], normal: [0, 1, 0], up: [0, 0, 1]},
     };
     // Combined clearance AABB enclosing table + placed chair footprint + walk-around margin
     const cHalf = Math.max(cMeta.width as number, cDepth) * 0.5;
@@ -4321,24 +4325,52 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
             });
 
         const MatCtor = threeNs.MeshStandardMaterial;
+        const specObj =
+          materialSpec &&
+          typeof materialSpec === 'object' &&
+          !Array.isArray(materialSpec) &&
+          !(materialSpec as {isMaterial?: boolean}).isMaterial
+            ? (materialSpec as Record<string, unknown>)
+            : null;
+        const resolvePlantMat = (val: unknown, defaults?: Record<string, unknown>) => {
+          if (val === undefined || val === null) return undefined;
+          if (isMaterialInstance(val)) return val;
+          if (typeof val === 'string' || typeof val === 'number') {
+            return createMaterial(val as FurnitureFinishPreset | number, defaults);
+          }
+          if (typeof val === 'object') {
+            return createMaterial(
+              defaults ? {...defaults, ...(val as Record<string, unknown>)} : val,
+            );
+          }
+          return undefined;
+        };
+        const userBark = specObj ? resolvePlantMat(specObj.bark ?? specObj.stem) : undefined;
+        const userLeaf = specObj
+          ? resolvePlantMat(specObj.foliage ?? specObj.leaves, {side: threeNs.DoubleSide ?? 2})
+          : undefined;
         const barkMat =
-          typeof MatCtor === 'function'
+          userBark ??
+          (typeof MatCtor === 'function'
             ? new MatCtor({color: 0x625447, roughness: 0.92})
-            : undefined;
+            : undefined);
         const leafColor =
           typeof pSpec.foliageColor === 'number' ? pSpec.foliageColor : 0x526e44;
         const leafMat =
-          typeof MatCtor === 'function'
+          userLeaf ??
+          (typeof MatCtor === 'function'
             ? new MatCtor({color: leafColor, roughness: 0.82, side: threeNs.DoubleSide ?? 2})
-            : undefined;
+            : undefined);
 
         const plantSlots: string[] = Array.isArray(plantGeo.userData?.materialSlots)
           ? plantGeo.userData.materialSlots
           : [];
         const plantMats =
-          plantSlots.length > 0
+          plantSlots.length > 1
             ? plantSlots.map((s) => (s === 'bark' || s === 'stem' ? barkMat : leafMat))
-            : leafMat;
+            : plantSlots.length === 1
+              ? (plantSlots[0] === 'bark' || plantSlots[0] === 'stem' ? barkMat : leafMat)
+              : leafMat;
 
         const plantMesh = new Mesh(plantGeo, plantMats);
         plantMesh.name = `${name}_plant`;
@@ -4420,9 +4452,9 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
       assetId: null,
       omitClearance: true,
       frames: {
-        base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-        bulb: {position: built.bulbPos, normal: [0, -1, 0], tangent: [0, 0, 1]},
-        shadeCenter: {position: built.shadePos, normal: [0, 1, 0], tangent: [0, 0, 1]},
+        base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+        bulb: {position: built.bulbPos, normal: [0, -1, 0], up: [0, 0, 1]},
+        shadeCenter: {position: built.shadePos, normal: [0, 1, 0], up: [0, 0, 1]},
       },
       clearanceMargins: {front: 0.10, back: 0.10, left: 0.10, right: 0.10, top: 0.20},
       extra: {mount: built.mount, shade: built.shade, base: built.base, lit},
@@ -4458,7 +4490,7 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
           assetId: null,
           omitClearance: true,
           keepFloating: true,
-          frames: {base: {position: bulbPos, normal: [0, 1, 0], tangent: [0, 0, 1]}},
+          frames: {base: {position: bulbPos, normal: [0, -1, 0], up: [0, 0, 1]}},
           clearanceMargins: {front: 0, back: 0, left: 0, right: 0, top: 0},
         },
       );
@@ -4534,7 +4566,7 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
       assetId: null,
       omitClearance: true,
       keepFloating: true,
-      frames: {base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]}},
+      frames: {base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]}},
       clearanceMargins: {front: 0, back: 0, left: 0, right: 0, top: 0},
     });
     const m = new Mesh(g, resolveGroupMat(g, matSpec));
@@ -4699,10 +4731,10 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
     }
 
     root.userData.frames = {
-      base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-      top: {position: [0, r6(h), 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-      back: {position: [0, r6(h * 0.5), r6(-hd)], normal: [0, 0, -1], tangent: [1, 0, 0]},
-      front: {position: [0, r6(h * 0.5), r6(hd)], normal: [0, 0, 1], tangent: [1, 0, 0]},
+      base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+      top: {position: [0, r6(h), 0], normal: [0, 1, 0], up: [0, 0, 1]},
+      back: {position: [0, r6(h * 0.5), r6(-hd)], normal: [0, 0, -1], up: [0, 1, 0]},
+      front: {position: [0, r6(h * 0.5), r6(hd)], normal: [0, 0, 1], up: [0, 1, 0]},
     };
     root.userData.clearance = {
       min: [r6(-hw - 0.05), 0, r6(-hd - 0.02)],
@@ -4851,10 +4883,10 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
     root.add(buildSubMesh(carcassParts, `${name}_carcass`, materialSpec));
 
     root.userData.frames = {
-      base: {position: [0, 0, 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-      top: {position: [0, r6(h), 0], normal: [0, 1, 0], tangent: [0, 0, 1]},
-      back: {position: [0, r6(h * 0.5), r6(-hd)], normal: [0, 0, -1], tangent: [1, 0, 0]},
-      front: {position: [0, r6(h * 0.5), r6(hd)], normal: [0, 0, 1], tangent: [1, 0, 0]},
+      base: {position: [0, 0, 0], normal: [0, -1, 0], up: [0, 0, 1]},
+      top: {position: [0, r6(h), 0], normal: [0, 1, 0], up: [0, 0, 1]},
+      back: {position: [0, r6(h * 0.5), r6(-hd)], normal: [0, 0, -1], up: [0, 1, 0]},
+      front: {position: [0, r6(h * 0.5), r6(hd)], normal: [0, 0, 1], up: [0, 1, 0]},
     };
     root.userData.clearance = {
       min: [r6(-hw - 0.05), 0, r6(-hd - 0.02)],
