@@ -232,6 +232,11 @@
       "import": "./dist/three-live-lighting.js",
       "require": "./dist/three-live-lighting.cjs"
     },
+    "./meshopt": {
+      "types": "./dist/three-live-meshopt.d.ts",
+      "import": "./dist/three-live-meshopt.js",
+      "require": "./dist/three-live-meshopt.cjs"
+    },
     "./walkthrough": {
       "types": "./dist/three-live-walkthrough.d.ts",
       "import": "./dist/three-live-walkthrough.js",
