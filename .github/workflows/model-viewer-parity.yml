@@ -104,7 +104,7 @@ jobs:
           echo "OFFICIAL_THREE_DIR=${DEPS_DIR}/node_modules/three" >> "${GITHUB_ENV}"
           echo "MV_EFFECTS_DIR=${DEPS_DIR}/node_modules/@google/model-viewer-effects/dist" >> "${GITHUB_ENV}"
 
-      - name: Run 112-spec Upstream Mocha Behavioral Suite
+      - name: Run 113-spec Upstream Mocha Behavioral Suite
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/parity-reports"
@@ -158,7 +158,13 @@ jobs:
           }
           const golden = read('golden-results.json');
           if (golden) {
-            lines.push(`- **Golden A/B Render-Fidelity Sweep:** ${golden.compared}/${golden.total} scenes | Avg MAE **${golden.avgMae}/255** | Avg Silhouette IoU **${golden.avgIou}%**`);
+            const sanityArr = Array.isArray(golden.sanity) ? golden.sanity : [];
+            const sanityPass = sanityArr.filter((s) => s.pass).length;
+            const sanitySuffix = sanityArr.length ? ` | Sanity **${sanityPass}/${sanityArr.length}**` : '';
+            lines.push(`- **Golden A/B Render-Fidelity Sweep:** ${golden.compared}/${golden.total} scenes | Avg MAE **${golden.avgMae}/255** | Avg Silhouette IoU **${golden.avgIou}%**${sanitySuffix}`);
+            for (const s of sanityArr.filter((x) => !x.pass)) {
+              lines.push(`  - FAIL sanity \`${s.label}\`: MAE=${s.mae ?? 'missing'} (${s.op} ${s.limit})`);
+            }
           }
           const effects = read('effects-results.json');
           if (effects) {

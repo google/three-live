@@ -4880,7 +4880,10 @@ export class ThreeLiveElement extends BaseElement {
     this.syncModelTransform();
     this.viewer.setSkyboxHeight?.(this.parseSkyboxHeight());
     if (this.skyboxImage) {
-      this.viewer.setSkyboxImage(this.skyboxImage).catch(() => {});
+      this.viewer
+        .setSkyboxImage(this.skyboxImage)
+        .then(() => this.fireEvent('environment-change'))
+        .catch(() => {});
     }
 
     const cameraOrbitStr = this.getAttr('camera-orbit');

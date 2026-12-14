@@ -508,6 +508,54 @@ export function extractUltraHDR(buffer: ArrayBuffer | Uint8Array): ExtractedUltr
   return fb && p0.meta ? {primary, gainMap: fb, metadata: p0.meta} : null;
 }
 
+function getSrgbLut(): Float32Array {
+  return (_srgbLut ??= Float32Array.from({length: 256}, (_, i) => {
+    const s = i / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  }));
+}
+
+function srgbRgbaToHalf(rgba: Uint8Array | Uint8ClampedArray, n: number): Uint16Array {
+  const srgb = getSrgbLut();
+  const out = new Uint16Array(n);
+  for (let i = 0; i < n; i += 4) {
+    out[i] = floatToHalf(srgb[rgba[i]]);
+    out[i + 1] = floatToHalf(srgb[rgba[i + 1]]);
+    out[i + 2] = floatToHalf(srgb[rgba[i + 2]]);
+    out[i + 3] = HALF_ONE;
+  }
+  return out;
+}
+
+/**
+ * Converts an LDR sRGB skybox image into a linear `HalfFloatType`
+ * equirectangular `DataTexture` so Three.js `WebGLBackground` applies active
+ * `toneMapping` and `toneMappingExposure` identically to `<model-viewer>`'s
+ * `HDRJPGLoader` (Three.js skips tone mapping on `SRGBColorSpace` backgrounds).
+ */
+export function srgbImageToLinearHalfTexture(img: unknown): DataTexture | null {
+  if (!img || typeof document === 'undefined') return null;
+  const src = img as {naturalWidth?: number; naturalHeight?: number; width?: number; height?: number};
+  const w = src.naturalWidth || src.width || 0;
+  const h = src.naturalHeight || src.height || 0;
+  if (!w || !h || w > MAX_ENV_DIM || h > MAX_ENV_DIM || w * h > MAX_ENV_DIM * 4096) return null;
+  const canvas = document.createElement('canvas');
+  try {
+    canvas.width = w;
+    canvas.height = h;
+    const ctx =
+      canvas.getContext('2d', {willReadFrequently: true, colorSpace: 'srgb'}) ??
+      canvas.getContext('2d', {willReadFrequently: true});
+    if (!ctx) return null;
+    ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
+    return makeHdrDataTexture(srgbRgbaToHalf(ctx.getImageData(0, 0, w, h).data, w * h * 4), w, h);
+  } catch {
+    return null;
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
 /**
  * Reconstructs linear IEEE-754 half-float RGBA pixels from decoded 8-bit sRGB
  * SDR and gainmap RGBA buffers matching Adobe Gain Map 1.0 / ISO 21496-1 /
@@ -526,23 +574,11 @@ export function reconstructUltraHDR(
       sdr.length < n || gm.length < n) {
     throw new Error(`Invalid UltraHDR: ${w}x${h}`);
   }
-  if (!_srgbLut) {
-    _srgbLut = Float32Array.from({length: 256}, (_, i) => {
-      const s = i / 255;
-      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-    });
-  }
-  const srgb = _srgbLut;
-  const out = new Uint16Array(n);
   if (meta.baseRenditionIsHDR || meta.hdrCapacityMax <= meta.hdrCapacityMin) {
-    for (let i = 0; i < n; i += 4) {
-      out[i] = floatToHalf(srgb[sdr[i]]);
-      out[i + 1] = floatToHalf(srgb[sdr[i + 1]]);
-      out[i + 2] = floatToHalf(srgb[sdr[i + 2]]);
-      out[i + 3] = HALF_ONE;
-    }
-    return out;
+    return srgbRgbaToHalf(sdr, n);
   }
+  const srgb = getSrgbLut();
+  const out = new Uint16Array(n);
   const [b0, b1, b2] = [0, 1, 2].map((c) => {
     const mn = meta.gainMapMin[c], mx = meta.gainMapMax[c], g = Math.max(meta.gamma[c], 1e-6);
     return Float32Array.from({length: 256}, (_, i) => {

@@ -211,7 +211,10 @@ import {CompressionLoaderManager} from './compression-loaders';
 import {StudioContactShadow} from './contact-shadow';
 import {ThreePostProcessingController} from './postprocessing';
 import type {RendererBounds, WebSceneRenderer} from './renderer-adapter';
-import {tryLoadEnvironmentTexture} from './rgbe-env';
+import {
+  srgbImageToLinearHalfTexture,
+  tryLoadEnvironmentTexture,
+} from './rgbe-env';
 import {resolveSectionPlane} from './section-plane';
 import {
   createThreeRendererBackend,
@@ -7576,7 +7579,6 @@ export class ThreeJsView implements WebSceneRenderer {
       this.defaultEnvTarget = this.bakeBuiltInEnv('neutral');
       if (!this.customEnvTarget && !this.hasCustomEnv && this.timeOfDay === null) {
         this.scene.environment = this.getActiveDefaultEnvTexture();
-        this.environmentTexture = this.scene.environment;
         if (this.meshObjects.length > 0 || vPr5(this).em.length > 0) {
           this.applyDaylight();
         }
@@ -7736,10 +7738,20 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     await this.backendReadyPromise;
     if (this.destroyed || seq !== this.skyboxLoadSeq) return;
-    const tex = await this.loadEquirectTexture(src);
+    let tex = await this.loadEquirectTexture(src);
     if (this.destroyed || seq !== this.skyboxLoadSeq) {
       tex.dispose();
       return;
+    }
+    // Match `<model-viewer>` skybox tone mapping & exposure: Three.js skips
+    // tone mapping on `SRGBColorSpace` scene backgrounds, whereas upstream
+    // `HDRJPGLoader` supplies linear `HalfFloatType` textures for LDR skyboxes.
+    if (tex.colorSpace === THREE.SRGBColorSpace && tex.image) {
+      const linearTex = srgbImageToLinearHalfTexture(tex.image);
+      if (linearTex) {
+        tex.dispose();
+        tex = linearTex;
+      }
     }
     this.customSkyboxTexture?.dispose();
     this.customSkyboxTexture = tex;
