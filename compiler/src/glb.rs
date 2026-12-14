@@ -982,6 +982,88 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         }
     }
 
+    // 5. Keyframe animation clips (`gltf["animations"]`)
+    let mut animations = Vec::new();
+    if let Some(anims) = gltf["animations"].as_array() {
+        for (ai, anim) in anims.iter().enumerate() {
+            let name = anim["name"]
+                .as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("Animation_{}", ai));
+            let samplers = anim["samplers"].as_array().cloned().unwrap_or_default();
+            let mut channels = Vec::new();
+            let mut duration = 0.0f32;
+            if let Some(chs) = anim["channels"].as_array() {
+                for ch in chs {
+                    let Some(samp_idx) = ch["sampler"].as_u64().map(|v| v as usize) else {
+                        continue;
+                    };
+                    let Some(samp) = samplers.get(samp_idx) else {
+                        continue;
+                    };
+                    let Some(target_node) = ch["target"]["node"].as_u64().map(|v| v as usize)
+                    else {
+                        continue;
+                    };
+                    if target_node >= nodes.len() {
+                        continue;
+                    }
+                    let (path, comps) = match ch["target"]["path"].as_str() {
+                        Some("translation") => (crate::scene::AnimationPath::Translation, 3usize),
+                        Some("rotation") => (crate::scene::AnimationPath::Rotation, 4usize),
+                        Some("scale") => (crate::scene::AnimationPath::Scale, 3usize),
+                        _ => continue,
+                    };
+                    let Some(in_acc) = samp["input"].as_u64().map(|v| v as usize) else {
+                        continue;
+                    };
+                    let Some(out_acc) = samp["output"].as_u64().map(|v| v as usize) else {
+                        continue;
+                    };
+                    let times = read_acc_f32(in_acc, 1);
+                    let values = read_acc_f32(out_acc, comps);
+                    let is_cubic = samp["interpolation"].as_str() == Some("CUBICSPLINE");
+                    let expected_vals = times
+                        .len()
+                        .checked_mul(comps)
+                        .and_then(|v| v.checked_mul(if is_cubic { 3 } else { 1 }))
+                        .unwrap_or(usize::MAX);
+                    if times.is_empty()
+                        || values.len() < expected_vals
+                        || times.iter().any(|t| !t.is_finite())
+                        || times.windows(2).any(|w| w[1] < w[0])
+                    {
+                        continue;
+                    }
+                    if let Some(&last_t) = times.last() {
+                        if last_t.is_finite() && last_t > duration {
+                            duration = last_t;
+                        }
+                    }
+                    let flat_vals = if is_cubic {
+                        // Extract keyframe values (middle tuple of each [inTangent, value, outTangent] triple).
+                        let mut v = Vec::with_capacity(times.len() * comps);
+                        for k in 0..times.len() {
+                            let base = (k * 3 + 1) * comps;
+                            v.extend_from_slice(&values[base..base + comps]);
+                        }
+                        v
+                    } else {
+                        values[..times.len() * comps].to_vec()
+                    };
+                    channels.push(crate::scene::AnimationChannel3D {
+                        target_node,
+                        path,
+                        times,
+                        values: flat_vals,
+                        step: samp["interpolation"].as_str() == Some("STEP"),
+                    });
+                }
+            }
+            animations.push(crate::scene::AnimationClip3D { name, duration, channels });
+        }
+    }
+
     Ok(SceneGraph {
         meshes,
         materials,
@@ -995,5 +1077,6 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             .map(|_| gltf["extensions"]["KHR_materials_variants"].clone()),
         nodes,
         diagnostics: Vec::new(),
+        animations,
     })
 }

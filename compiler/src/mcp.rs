@@ -1393,6 +1393,7 @@ fn call_tool_bake_textures(args: &Value) -> Value {
         show_grid: true,
         show_annotations: false,
         label_override: None,
+        ..Default::default()
     };
     let render = |p: Option<std::sync::Arc<crate::ai_texture::TexturePack>>| {
         with_texture_pack(p, || crate::validate_three_script(&script))
@@ -1854,6 +1855,7 @@ fn call_tool_render(args: &Value) -> Value {
             show_grid: grid,
             show_annotations: annotations,
             label_override: None,
+            ..Default::default()
         };
         let (out_w, out_h, rgba) = render_scene_rgba_filtered(&scene, &opts, &slice_filter);
         match encode_png_rgba(out_w, out_h, &rgba) {
@@ -2518,6 +2520,7 @@ fn call_tool_from_image(args: &Value) -> Value {
                     show_grid: true,
                     show_annotations: true,
                     label_override: None,
+                    ..Default::default()
                 };
                 let (w, h, rgba) = render_scene_rgba(&scene, &opts);
                 if let Ok(png) = encode_png_rgba_compressed(w, h, &rgba) {

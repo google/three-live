@@ -36,6 +36,7 @@
     enum AnimationRequest {
       case start(index: Int?, name: String?)
       case stop
+      case evaluate(index: Int?, name: String?, timeSec: Double)
     }
 
     var transforms: [(Int, XRNodeTransform)] = []
@@ -66,6 +67,10 @@
 
     func animationStop() {
       animations.append(.stop)
+    }
+
+    func animationEvaluate(index: Int?, name: String?, timeSec: Double) {
+      animations.append(.evaluate(index: index, name: name, timeSec: timeSec))
     }
   }
 
@@ -118,6 +123,9 @@
     public var animationCrossfadeDuration: String?
     /// Overrides the default `animation/stop` handling (`root.stopAllAnimations()`).
     public var onAnimationStop: (() -> Void)?
+    /// Overrides the default clamped animation scrubbing (`animation/start` with `clamp: true`).
+    public var onAnimationEvaluate: ((Int?, String?, Double) -> Void)?
+    private var clampedControllers: [String: AnimationPlaybackController] = [:]
     /// Optional per-session capability policy override (`nil` falls back to `ThreeLiveCapabilities.defaultPolicy`).
     public var capabilities: ThreeLiveCapabilities? {
       didSet { capabilityGuard.reset() }
@@ -937,12 +945,42 @@
             playAnimation(index: index, name: name)
           }
         case .stop:
+          clampedControllers.removeAll()
           if let handler = onAnimationStop {
             handler()
           } else {
             root.stopAllAnimations(recursive: true)
           }
+        case .evaluate(let index, let name, let timeSec):
+          if let handler = onAnimationEvaluate {
+            handler(index, name, timeSec)
+          } else {
+            evaluateClampedAnimation(index: index, name: name, timeSec: timeSec)
+          }
         }
+      }
+    }
+
+    private func evaluateClampedAnimation(index: Int?, name: String?, timeSec: Double) {
+      let key = name ?? (index.map { "#\($0)" } ?? "__default__")
+      if let controller = clampedControllers[key] {
+        controller.time = max(0.0, timeSec)
+        return
+      }
+      let available = root.availableAnimations
+      var chosen: AnimationResource?
+      if let i = index, i >= 0, i < available.count {
+        chosen = available[i]
+      } else if let name = name {
+        chosen = available.first { $0.definition.name == name }
+      }
+      if let animation = chosen {
+        let controller = root.playAnimation(
+          animation,
+          transitionDuration: 0,
+          startsPaused: true)
+        controller.time = max(0.0, timeSec)
+        clampedControllers[key] = controller
       }
     }
 

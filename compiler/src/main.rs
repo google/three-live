@@ -382,6 +382,18 @@ enum Commands {
         #[arg(long)]
         explode: Option<f32>,
 
+        /// Time-of-day mood preset (dawn, morning, noon, golden-hour, dusk, night) or hour (0..24)
+        #[arg(long, alias = "time-of-day")]
+        mood: Option<String>,
+
+        /// Compass sun azimuth in degrees for `--mood` lighting (default 145)
+        #[arg(long, default_value_t = 145.0)]
+        sun_azimuth: f64,
+
+        /// Daylight-dependent lamp switching mode (auto, all-punctual, on, off)
+        #[arg(long, default_value = "auto")]
+        daylight_lamps: String,
+
         /// Explode layout mode (`radial`, `axial-x`, `axial-y`, `axial-z`, `hierarchical`)
         #[arg(long, default_value = "radial")]
         explode_mode: String,
@@ -1061,6 +1073,7 @@ fn run_textures(command: TextureCommands) {
                 show_grid: true,
                 show_annotations: true,
                 label_override: None,
+                ..Default::default()
             };
             let (w, h, rgba) = three_live_compiler::render::render_scene_rgba(&scene, &opts);
             let png = three_live_compiler::render::encode_png_rgba_compressed(w, h, &rgba)?;
@@ -1462,7 +1475,11 @@ fn run(command: Commands) {
             explode,
             explode_mode,
             explode_scale,
+            mood,
+            sun_azimuth,
+            daylight_lamps,
         } => {
+            let lamps_mode = three_live_compiler::DaylightLampsMode::parse(&daylight_lamps);
             let asset_dir = three_live_compiler::active_asset_dir();
             let slice_filter = RenderSliceFilter {
                 clip_x,
@@ -1526,6 +1543,25 @@ fn run(command: Commands) {
             }
             if let Some(factor) = explode {
                 apply_explode(&mut scene, factor, &explode_mode, explode_scale);
+            }
+            if let Some(ref m) = mood {
+                let m_trim = m.trim().to_ascii_lowercase();
+                if !m_trim.is_empty() && !matches!(m_trim.as_str(), "off" | "none" | "false") {
+                    if let Some((lit_scene, _)) = three_live_compiler::apply_daylight_to_scene(
+                        &scene,
+                        m,
+                        sun_azimuth,
+                        lamps_mode,
+                    ) {
+                        scene = lit_scene;
+                    } else {
+                        eprintln!(
+                            "Error: unrecognized --mood value {:?} (expected dawn, morning, noon, golden-hour, dusk, night, off, or hour 0..24)",
+                            m
+                        );
+                        std::process::exit(1);
+                    }
+                }
             }
 
             let render_view: RenderViewMode = view.into();
@@ -1677,6 +1713,16 @@ fn run(command: Commands) {
                             if let Some(factor) = explode {
                                 apply_explode(&mut s, factor, &explode_mode, explode_scale);
                             }
+                            if let Some(ref m) = mood {
+                                if let Some((lit, _)) = three_live_compiler::apply_daylight_to_scene(
+                                    &s,
+                                    m,
+                                    sun_azimuth,
+                                    lamps_mode,
+                                ) {
+                                    s = lit;
+                                }
+                            }
                             (t, s)
                         } else {
                             (0.0, scene.clone())
@@ -1758,6 +1804,7 @@ fn run(command: Commands) {
                     show_grid: grid,
                     show_annotations: annotations,
                     label_override: None,
+                    ..Default::default()
                 };
                 let (out_w, out_h, rgba) = render_scene_rgba_filtered(&scene, &opts, &slice_filter);
                 let png = match encode_png_rgba(out_w, out_h, &rgba) {
@@ -2096,6 +2143,7 @@ fn run(command: Commands) {
                             show_grid: true,
                             show_annotations: true,
                             label_override: None,
+                            ..Default::default()
                         };
                         let (w, h, rgba) = render_scene_rgba(&scene, &opts);
                         encode_png_rgba(w, h, &rgba)

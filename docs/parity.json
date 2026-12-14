@@ -5750,6 +5750,44 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeCompilerBackendTest.kt"
         }
       }
+    },
+    {
+      "id": "feature:toggle-animation",
+      "category": "feature",
+      "name": "One-shot forward/reverse clamp-at-end animation toggle (toggleAnimation & playAnimation clamp/speed/duration/easing)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/phase3_motion_moods_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:declarative-light-roles",
+      "category": "feature",
+      "name": "Declarative lightRole / emissiveRole XR traits with automatic dusk/night modulation & CLI --mood lighting",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/phase3_motion_moods_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+        }
+      }
     }
   ],
   "exceptions": {

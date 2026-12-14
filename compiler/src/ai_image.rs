@@ -722,6 +722,7 @@ fn render_visual_turn_sheets(
             show_grid: true,
             show_annotations: true,
             label_override: None,
+            ..Default::default()
         };
         let (qw, qh, qrgba) = crate::render::render_scene_rgba(&scene, &opts);
         let png = crate::render::encode_png_rgba_compressed(qw, qh, &qrgba)?;

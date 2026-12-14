@@ -89,10 +89,43 @@ export class ThreeInteractivityRuntime {
   private mixer: any = null;
   // tslint:disable-next-line:no-any
   private activeAction: any = null;
+  private readonly clampedAnims = new Map<
+    string,
+    {
+      // tslint:disable-next-line:no-any
+      clip: any;
+      // tslint:disable-next-line:no-any
+      action: any;
+      u: number;
+      targetU: number;
+      durationSec: number;
+      easing: string;
+      running: boolean;
+    }
+  >();
+  private readonly lastSyncedNodeTRS: Array<{
+    t?: number[];
+    r?: number[];
+    s?: number[];
+  }> = [];
   private disposed = false;
 
   constructor(binding: ThreeInteractivityBinding, graph: InteractivityGraph) {
     this.binding = binding;
+
+    // Snapshot initial glTF node TRS so `syncToThree()` only writes TRS fields
+    // that the interactivity VM actually mutated (preserving AnimationMixer tracks).
+    const initNodes = binding.gltf?.nodes;
+    if (Array.isArray(initNodes)) {
+      for (let i = 0; i < initNodes.length; i++) {
+        const gn = initNodes[i];
+        this.lastSyncedNodeTRS.push({
+          t: Array.isArray(gn?.translation) ? gn.translation.slice(0, 3) : undefined,
+          r: Array.isArray(gn?.rotation) ? gn.rotation.slice(0, 4) : undefined,
+          s: Array.isArray(gn?.scale) ? gn.scale.slice(0, 3) : undefined,
+        });
+      }
+    }
 
     if (
       binding.THREE &&
@@ -121,25 +154,93 @@ export class ThreeInteractivityRuntime {
           }
         },
       },
-      playAnimation: (name?: string) => {
+      playAnimation: (
+        name?: string,
+        options?: {
+          clamp?: boolean;
+          speed?: number;
+          duration?: number;
+          easing?: string;
+        },
+      ) => {
         if (!this.mixer || !binding.animations?.length) return;
-        const clip = name
-          ? binding.animations.find((a) => a?.name === name) ??
-            binding.animations[0]
-          : binding.animations[0];
+        let clipIdx = -1;
+        if (typeof name === 'string' && name.length > 0) {
+          clipIdx = binding.animations.findIndex((a) => a?.name === name);
+          if (clipIdx < 0 && /^#\d+$/.test(name)) {
+            const parsed = Number(name.slice(1));
+            if (parsed >= 0 && parsed < binding.animations.length) {
+              clipIdx = parsed;
+            }
+          }
+          if (clipIdx < 0 && options?.clamp) return;
+        }
+        if (clipIdx < 0) clipIdx = 0;
+        const clip = binding.animations[clipIdx];
         if (!clip) return;
+        const clipKey = clip.name || `#${clipIdx}`;
+        if (options?.clamp) {
+          const dir = (options.speed ?? 1) < 0 ? -1 : 1;
+          const speedMag = Math.max(1e-4, Math.abs(options.speed ?? 1));
+          const durSec =
+            options.duration && options.duration > 0
+              ? options.duration
+              : Math.max(1e-4, (clip.duration || 1) / speedMag);
+          let st = this.clampedAnims.get(clipKey);
+          if (!st) {
+            const act = this.mixer.clipAction(clip);
+            act.enabled = true;
+            act.paused = true;
+            act.setEffectiveWeight(1);
+            act.play();
+            st = {
+              clip,
+              action: act,
+              u: dir < 0 ? 1 : 0,
+              targetU: dir > 0 ? 1 : 0,
+              durationSec: durSec,
+              easing: options.easing || 'linear',
+              running: true,
+            };
+            this.clampedAnims.set(clipKey, st);
+          } else {
+            st.targetU = dir > 0 ? 1 : 0;
+            st.durationSec = durSec;
+            st.easing = options.easing || st.easing;
+            st.running = true;
+          }
+          return;
+        }
+        this.clampedAnims.delete(clipKey);
         this.activeAction?.stop?.();
         this.activeAction = this.mixer.clipAction(clip);
+        this.activeAction.paused = false;
         this.activeAction.reset().play();
       },
       pauseAnimation: () => {
         if (this.activeAction) {
           this.activeAction.paused = true;
         }
+        for (const st of this.clampedAnims.values()) {
+          st.running = false;
+        }
       },
       evaluateAnimation: (time: number) => {
+        const clampedT = Number.isFinite(time) ? Math.max(0, time) : 0;
+        if (this.clampedAnims.size > 0 && this.mixer) {
+          for (const st of this.clampedAnims.values()) {
+            const clipDur = st.clip?.duration > 0 ? st.clip.duration : 1;
+            st.u = Math.max(0, Math.min(1, clampedT / clipDur));
+            st.running = false;
+            st.action.enabled = true;
+            st.action.paused = true;
+            st.action.time = clampedT;
+          }
+          this.mixer.update(0);
+          return;
+        }
         if (this.mixer && Number.isFinite(time)) {
-          this.mixer.setTime(time);
+          this.mixer.setTime(clampedT);
         }
       },
       render: () => {
@@ -164,8 +265,36 @@ export class ThreeInteractivityRuntime {
   public tick(dt: number): void {
     if (this.disposed || !Number.isFinite(dt) || dt < 0) return;
     this.vm.tick(dt);
+    const clampedDt = Math.min(dt, 0.25);
+    let hasClamped = false;
+    for (const st of this.clampedAnims.values()) {
+      if (st.running) {
+        const step = clampedDt / Math.max(1e-4, st.durationSec);
+        if (st.targetU > st.u) {
+          st.u = Math.min(st.targetU, st.u + step);
+        } else if (st.targetU < st.u) {
+          st.u = Math.max(st.targetU, st.u - step);
+        }
+        if (Math.abs(st.u - st.targetU) <= 1e-6) {
+          st.u = st.targetU;
+          st.running = false;
+        }
+        const eu =
+          st.easing === 'easeInOut'
+            ? st.u * st.u * (3 - 2 * st.u)
+            : st.easing === 'easeOut'
+              ? 1 - (1 - st.u) * (1 - st.u)
+              : st.easing === 'easeIn'
+                ? st.u * st.u
+                : st.u;
+        st.action.enabled = true;
+        st.action.paused = true;
+        st.action.time = eu * (st.clip.duration || 0);
+        hasClamped = true;
+      }
+    }
     if (this.mixer) {
-      this.mixer.update(Math.min(dt, 0.25));
+      this.mixer.update(hasClamped && !this.activeAction?.isRunning?.() ? 0 : clampedDt);
     }
     this.syncToThree();
   }
@@ -270,29 +399,49 @@ export class ThreeInteractivityRuntime {
 
   /** Synchronizes glTF node/material mutations from `InteractivityVM` to Three.js. */
   public syncToThree(): void {
+    const vecChanged = (
+      prev: number[] | undefined,
+      cur: unknown,
+      len: number,
+    ): cur is number[] => {
+      if (!Array.isArray(cur) || cur.length < len) return false;
+      if (!prev || prev.length < len) return true;
+      for (let k = 0; k < len; k++) {
+        if (prev[k] !== cur[k]) return true;
+      }
+      return false;
+    };
     const gNodes = this.binding.gltf?.nodes;
     if (Array.isArray(gNodes)) {
       for (let i = 0; i < gNodes.length; i++) {
         const gn = gNodes[i];
         const obj = this.binding.nodes[i];
         if (!gn || !obj) continue;
-        if (Array.isArray(gn.translation) && gn.translation.length >= 3) {
+        let cached = this.lastSyncedNodeTRS[i];
+        if (!cached) {
+          cached = {};
+          this.lastSyncedNodeTRS[i] = cached;
+        }
+        if (vecChanged(cached.t, gn.translation, 3)) {
           obj.position.set(
             gn.translation[0],
             gn.translation[1],
             gn.translation[2],
           );
+          cached.t = gn.translation.slice(0, 3);
         }
-        if (Array.isArray(gn.rotation) && gn.rotation.length >= 4) {
+        if (vecChanged(cached.r, gn.rotation, 4)) {
           obj.quaternion.set(
             gn.rotation[0],
             gn.rotation[1],
             gn.rotation[2],
             gn.rotation[3],
           );
+          cached.r = gn.rotation.slice(0, 4);
         }
-        if (Array.isArray(gn.scale) && gn.scale.length >= 3) {
+        if (vecChanged(cached.s, gn.scale, 3)) {
           obj.scale.set(gn.scale[0], gn.scale[1], gn.scale[2]);
+          cached.s = gn.scale.slice(0, 3);
         }
         const vis =
           gn.extensions?.KHR_node_visibility?.visible ?? gn.visible ?? true;

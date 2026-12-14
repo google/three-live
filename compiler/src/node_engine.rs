@@ -1852,5 +1852,6 @@ fn decode_packed_scene_graph(
         variants,
         nodes,
         diagnostics,
+        animations: Vec::new(),
     })
 }

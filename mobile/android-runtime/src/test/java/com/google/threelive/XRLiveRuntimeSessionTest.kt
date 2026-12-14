@@ -378,6 +378,7 @@ class XRLiveRuntimeSessionTest {
     val materials = ArrayList<Pair<Int, List<Float>>>()
     val events = ArrayList<Pair<String, String>>()
     val animations = ArrayList<String>()
+    val animationEvaluations = ArrayList<Triple<Int, String?, Double>>()
 
     override fun onNodeTransformChanged(
       nodeIndex: Int,
@@ -408,6 +409,10 @@ class XRLiveRuntimeSessionTest {
 
     override fun onAnimation(start: Boolean, animationIndex: Int, animationName: String?) {
       animations.add("$start:$animationIndex:$animationName")
+    }
+
+    override fun onAnimationEvaluate(animationIndex: Int, animationName: String?, timeSec: Double) {
+      animationEvaluations.add(Triple(animationIndex, animationName, timeSec))
     }
   }
 
@@ -2624,6 +2629,74 @@ class XRLiveRuntimeSessionTest {
     s.step(0.1, XRPose())
     assertEquals(0.1f, latestTime, 1e-4f)
     assertTrue(tslCallbackCount >= 3)
+  }
+
+  @Test
+  fun phase3ClampedToggleAnimationForwardReverseClamp() {
+    val gltf =
+      """
+      {"nodes": [{"name": "GarageDoor"}],
+       "animations": [{"name": "DoorOpen"}],
+       "extensions": {"KHR_interactivity": {
+         "variables": [{"id": "__tog", "type": "bool", "value": false}],
+         "nodes": [
+           {"op": "pointer/onSelect", "configuration": {"nodeIndex": 0}, "flows": {"out": {"node": 3}}},
+           {"op": "variable/get", "configuration": {"variable": 0}},
+           {"op": "math/not", "values": {"a": {"node": 1, "socket": "value"}}},
+           {"op": "variable/set", "configuration": {"variable": 0},
+            "values": {"value": {"node": 2, "socket": "value"}},
+            "flows": {"out": {"node": 4}}},
+           {"op": "flow/branch", "values": {"condition": {"node": 1, "socket": "value"}},
+            "flows": {"true": {"node": 5}, "false": {"node": 6}}},
+           {"op": "animation/start",
+            "configuration": {"animation": "DoorOpen", "clamp": true, "duration": 1.0, "easing": "linear"},
+            "values": {"speed": {"value": 1.0}}},
+           {"op": "animation/start",
+            "configuration": {"animation": "DoorOpen", "clamp": true, "duration": 1.0, "easing": "linear"},
+            "values": {"speed": {"value": -1.0}}}
+         ]}}}
+      """.trimIndent()
+    val (s, r) = session(gltf)
+    s.setAnimationDuration(2.0)
+
+    s.dispatchSelect(0)
+    assertTrue("clamped animations scrub via onAnimationEvaluate", r.animations.isEmpty())
+    s.step(0.25, XRPose())
+    s.step(0.25, XRPose())
+    assertEquals(0.5, s.clampedAnimationProgress("DoorOpen")!!, 1e-4)
+    assertEquals(1.0, r.animationEvaluations.last().third, 1e-4)
+
+    // Mid-flight reverse
+    s.dispatchSelect(0)
+    s.step(0.25, XRPose())
+    assertEquals(0.25, s.clampedAnimationProgress("DoorOpen")!!, 1e-4)
+    s.step(0.25, XRPose())
+    s.step(0.25, XRPose())
+    assertEquals(0.0, s.clampedAnimationProgress("DoorOpen")!!, 1e-4)
+
+    // Forward clamp at end without looping
+    s.dispatchSelect(0)
+    repeat(6) { s.step(0.25, XRPose()) }
+    assertEquals(1.0, s.clampedAnimationProgress("DoorOpen")!!, 1e-4)
+    assertEquals(2.0, r.animationEvaluations.last().third, 1e-4)
+
+    // animation/resetAt scrubs clamped pose without emitting onAnimation(false)
+    val resetGltf =
+      """
+      {"nodes": [{"name": "Door"}],
+       "animations": [{"name": "Open"}],
+       "extensions": {"KHR_interactivity": {"nodes": [
+         {"op": "pointer/onSelect", "configuration": {"nodeIndex": 0}, "flows": {"out": {"node": 1}}},
+         {"op": "animation/start", "configuration": {"animation": "Open", "clamp": true, "duration": 1.0}, "flows": {"out": {"node": 2}}},
+         {"op": "animation/resetAt", "values": {"time": {"value": 0.5}}}
+       ]}}}
+      """.trimIndent()
+    val (s2, r2) = session(resetGltf)
+    s2.setAnimationDuration(2.0)
+    s2.dispatchSelect(0)
+    assertTrue("animation/resetAt on clamped clip must not emit onAnimation(false)", r2.animations.isEmpty())
+    assertEquals(0.25, s2.clampedAnimationProgress("Open")!!, 1e-4)
+    assertEquals(0.5, r2.animationEvaluations.last().third, 1e-4)
   }
 
   private fun glbOf(json: String): ByteBuffer {

@@ -193,4 +193,27 @@ final class DaylightControllerTests: XCTestCase {
     XCTAssertEqual(glassMat?.envMapIntensity ?? -1, 1.45, accuracy: 1e-4)
     XCTAssertNil(session.material(at: 1)?.envMapIntensity)
   }
+
+  func testPhase3DeclarativeLightAndEmissiveRoles() {
+    let interior = XRLiveTraitParser.normalize(
+      ["lightRole": "interior", "duskThreshold": 12] as [String: Any])
+    XCTAssertEqual(interior?.lighting?.role, "interior-lamp")
+    XCTAssertEqual(interior?.lighting?.duskThreshold ?? -1, 12.0, accuracy: 1e-6)
+
+    let exterior = XRLiveTraitParser.normalize([
+      "emissiveRole": "exterior-night",
+      "emissivePeak": 2.8,
+    ] as [String: Any])
+    XCTAssertEqual(exterior?.lighting?.role, "exterior-lamp")
+    XCTAssertEqual(exterior?.lighting?.emissivePeak ?? -1, 2.8, accuracy: 1e-6)
+
+    let task = XRLiveTraitParser.normalize(["lightRole": "task"] as [String: Any])
+    XCTAssertEqual(task?.lighting?.role, "task")
+    XCTAssertEqual(
+      DaylightController.evaluateLampFactor(elevationDeg: 75.0, mode: .auto, trait: task?.lighting),
+      0.0, accuracy: 1e-4)
+    XCTAssertEqual(
+      DaylightController.evaluateLampFactor(elevationDeg: -10.0, mode: .auto, trait: task?.lighting),
+      1.0, accuracy: 1e-4)
+  }
 }

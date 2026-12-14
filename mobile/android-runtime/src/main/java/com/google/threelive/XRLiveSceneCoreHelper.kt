@@ -1619,7 +1619,7 @@ object XRLiveSceneCoreHelper {
       boundsIgnore = xr["boundsIgnore"] == true || sc["boundsIgnore"] == true,
       collider = parseCollider(xr["collider"] ?: sc["collider"]),
       mobility = parseMobility(xr["mobility"] ?: sc["mobility"]),
-      lighting = parseLighting(xr["lighting"] ?: sc["lighting"]),
+      lighting = parseLightingFromXR(xr, sc),
       anchorPersist = anchorPersist,
       bloom = parseBloom(xr["bloom"] ?: sc["bloom"]),
       outline = parseOutline(xr["outline"] ?: sc["outline"]),
@@ -1679,25 +1679,62 @@ object XRLiveSceneCoreHelper {
     return "static"
   }
 
+  private fun normalizeLightingRole(raw: Any?): String? {
+    val s = (raw as? String)?.trim()?.lowercase() ?: return null
+    return when (s) {
+      "interior", "interior-lamp", "interior_lamp" -> "interior-lamp"
+      "exterior", "exterior-night", "exterior_night", "exterior-lamp", "exterior_lamp" ->
+        "exterior-lamp"
+      "task" -> "task"
+      "accent" -> "accent"
+      "sun" -> "sun"
+      else -> null
+    }
+  }
+
+  private fun defaultLightingParams(role: String): Triple<Double, Double, Double> =
+    when (role) {
+      "interior-lamp" -> Triple(10.0, 12.0, 2.5)
+      "exterior-lamp" -> Triple(2.0, 8.0, 3.0)
+      "task" -> Triple(16.0, 10.0, 2.0)
+      "accent" -> Triple(6.0, 12.0, 1.8)
+      "sun" -> Triple(0.0, 12.0, 0.0)
+      else -> Triple(10.0, 12.0, 2.5)
+    }
+
   private fun parseLighting(raw: Any?): XRLightingTrait? {
     val m = MiniJson.asMap(raw) ?: return null
-    val rawRole = (m["role"] as? String)?.trim()?.lowercase() ?: ""
-    val role =
-      when (rawRole) {
-        "interior-lamp", "exterior-lamp", "accent", "sun" -> rawRole
-        else -> "interior-lamp"
-      }
-    val defaultDusk =
-      when (role) {
-        "interior-lamp" -> 10.0
-        "exterior-lamp" -> 2.0
-        else -> 0.0
-      }
+    val role = normalizeLightingRole(m["role"]) ?: "interior-lamp"
+    val (defaultDusk, defaultFade, defaultPeak) = defaultLightingParams(role)
     val duskThreshold = clampNum(m["duskThreshold"], -30.0, 45.0, defaultDusk)
-    val fadeWidth = clampNum(m["fadeWidth"], 0.5, 45.0, 12.0)
-    val emissivePeak = clampNum(m["emissivePeak"], 0.0, 20.0, 2.5)
+    val fadeWidth = clampNum(m["fadeWidth"], 0.5, 45.0, defaultFade)
+    val emissivePeak = clampNum(m["emissivePeak"], 0.0, 20.0, defaultPeak)
     val targetMesh =
       (m["targetMesh"] as? String)?.takeIf { it.isNotEmpty() }?.take(256)
+    return XRLightingTrait(
+      role = role,
+      duskThreshold = duskThreshold,
+      fadeWidth = fadeWidth,
+      emissivePeak = emissivePeak,
+      targetMesh = targetMesh,
+    )
+  }
+
+  private fun parseLightingFromXR(
+    xr: Map<String, Any?>,
+    sc: Map<String, Any?>,
+  ): XRLightingTrait? {
+    parseLighting(xr["lighting"] ?: sc["lighting"])?.let { return it }
+    val role =
+      normalizeLightingRole(xr["lightRole"] ?: sc["lightRole"])
+        ?: normalizeLightingRole(xr["emissiveRole"] ?: sc["emissiveRole"])
+        ?: return null
+    val (defaultDusk, defaultFade, defaultPeak) = defaultLightingParams(role)
+    val duskThreshold = clampNum(xr["duskThreshold"] ?: sc["duskThreshold"], -30.0, 45.0, defaultDusk)
+    val fadeWidth = clampNum(xr["fadeWidth"] ?: sc["fadeWidth"], 0.5, 45.0, defaultFade)
+    val emissivePeak = clampNum(xr["emissivePeak"] ?: sc["emissivePeak"], 0.0, 20.0, defaultPeak)
+    val targetMesh =
+      ((xr["targetMesh"] ?: sc["targetMesh"]) as? String)?.takeIf { it.isNotEmpty() }?.take(256)
     return XRLightingTrait(
       role = role,
       duskThreshold = duskThreshold,

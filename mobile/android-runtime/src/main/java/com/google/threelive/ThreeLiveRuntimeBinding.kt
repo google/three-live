@@ -184,6 +184,16 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
           renderer.stopAnimation()
         }
       }
+
+      override fun onAnimationEvaluate(
+        animationIndex: Int,
+        animationName: String?,
+        timeSec: Double,
+      ) {
+        if (animationIndex >= 0) {
+          renderer.evaluateAnimation(animationIndex, timeSec)
+        }
+      }
     }
 
   private val rendererListener =

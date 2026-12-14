@@ -666,9 +666,16 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     return true
   }
 
+  private val clampedAnimationTimes = LinkedHashMap<Int, Double>()
+
   override fun playAnimation(animationIndex: Int) {
     val count = asset?.instance?.animator?.animationCount ?: 0
     if (animationIndex >= count) return
+    if (animationIndex >= 0) {
+      clampedAnimationTimes.remove(animationIndex)
+    } else {
+      clampedAnimationTimes.clear()
+    }
     val prev = playingAnimation
     fadeFromAnimation =
       if (prev != null && prev >= 0 && prev != animationIndex && animationCrossfadeDurationMs > 0) prev
@@ -688,7 +695,21 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   override fun stopAnimation() {
     playingAnimation = null
+    clampedAnimationTimes.clear()
     animationBlend.clear()
+  }
+
+  override fun evaluateAnimation(animationIndex: Int, timeSec: Double) {
+    val animator = asset?.instance?.animator ?: return
+    val count = animator.animationCount
+    if (animationIndex < 0 || animationIndex >= count || !timeSec.isFinite()) return
+    val t = Math.max(0.0, timeSec)
+    clampedAnimationTimes[animationIndex] = t
+    if (playingAnimation == animationIndex) {
+      playingAnimation = null
+    }
+    animator.applyAnimation(animationIndex, t.toFloat())
+    animator.updateBoneMatrices()
   }
 
   /** Names of currently appended (blended) animation clips (`<model-viewer>` parity). */
@@ -1251,7 +1272,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private fun advanceAnimation(dt: Double) {
     val index = playingAnimation
     val hasBlends = animationBlend.layers.isNotEmpty()
-    if (index == null && !hasBlends) return
+    if (index == null && !hasBlends && clampedAnimationTimes.isEmpty()) return
     val animator = asset?.instance?.animator ?: return
     val count = animator.animationCount
     val blendedIndices =
@@ -1304,6 +1325,13 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
             val alpha = (1.0 - layer.effectiveWeight).coerceIn(0.0, 1.0).toFloat()
             animator.applyCrossFade(layer.clipIndex, sampleT, alpha)
           }
+        }
+      }
+    }
+    if (clampedAnimationTimes.isNotEmpty()) {
+      for ((cIdx, cTime) in clampedAnimationTimes) {
+        if (cIdx in 0 until count) {
+          animator.applyAnimation(cIdx, cTime.toFloat())
         }
       }
     }

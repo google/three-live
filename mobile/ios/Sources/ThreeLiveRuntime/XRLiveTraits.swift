@@ -905,28 +905,66 @@ public enum XRLiveTraitParser {
     return "static"
   }
 
+  /// Normalizes canonical or shorthand lighting role names (`interior` -> `interior-lamp`,
+  /// `exterior-night` -> `exterior-lamp`, `task`, `accent`, `sun`).
+  public static func normalizeLightingRole(_ raw: Any?) -> String? {
+    guard let s = XRJSON.string(raw) else { return nil }
+    switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "interior", "interior-lamp", "interior_lamp":
+      return "interior-lamp"
+    case "exterior", "exterior-night", "exterior_night", "exterior-lamp", "exterior_lamp":
+      return "exterior-lamp"
+    case "task":
+      return "task"
+    case "accent":
+      return "accent"
+    case "sun":
+      return "sun"
+    default:
+      return nil
+    }
+  }
+
+  private static func defaultLightingParams(for role: String) -> (Double, Double, Double) {
+    switch role {
+    case "interior-lamp": return (10.0, 12.0, 2.5)
+    case "exterior-lamp": return (2.0, 8.0, 3.0)
+    case "task": return (16.0, 10.0, 2.0)
+    case "accent": return (6.0, 12.0, 1.8)
+    case "sun": return (0.0, 12.0, 0.0)
+    default: return (10.0, 12.0, 2.5)
+    }
+  }
+
   /// Normalizes `userData.xr.lighting` into an `XRLiveLighting` struct.
   public static func parseLighting(_ raw: Any?) -> XRLiveLighting? {
     guard let r = raw as? [String: Any] else { return nil }
-    let rawRole = (XRJSON.string(r["role"]) ?? "")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .lowercased()
-    let role: String
-    switch rawRole {
-    case "interior-lamp", "exterior-lamp", "accent", "sun":
-      role = rawRole
-    default:
-      role = "interior-lamp"
-    }
-    let defaultDusk: Double
-    switch role {
-    case "interior-lamp": defaultDusk = 10.0
-    case "exterior-lamp": defaultDusk = 2.0
-    default: defaultDusk = 0.0
-    }
+    let role = normalizeLightingRole(r["role"]) ?? "interior-lamp"
+    let (defaultDusk, defaultFade, defaultPeak) = defaultLightingParams(for: role)
     let duskThreshold = XRJSON.clampNum(r["duskThreshold"], -30.0, 45.0, defaultDusk)
-    let fadeWidth = XRJSON.clampNum(r["fadeWidth"], 0.5, 45.0, 12.0)
-    let emissivePeak = XRJSON.clampNum(r["emissivePeak"], 0.0, 20.0, 2.5)
+    let fadeWidth = XRJSON.clampNum(r["fadeWidth"], 0.5, 45.0, defaultFade)
+    let emissivePeak = XRJSON.clampNum(r["emissivePeak"], 0.0, 20.0, defaultPeak)
+    let targetMesh = XRJSON.shortString(r["targetMesh"], max: 256)
+    return XRLiveLighting(
+      role: role,
+      duskThreshold: duskThreshold,
+      fadeWidth: fadeWidth,
+      emissivePeak: emissivePeak,
+      targetMesh: targetMesh)
+  }
+
+  /// Parses lighting mood metadata from an `xr` object, accepting nested `lighting`
+  /// or shorthand `lightRole` / `emissiveRole`.
+  public static func parseLightingFromXR(_ r: [String: Any]) -> XRLiveLighting? {
+    if let nested = parseLighting(r["lighting"]) {
+      return nested
+    }
+    guard let role = normalizeLightingRole(r["lightRole"]) ?? normalizeLightingRole(r["emissiveRole"])
+    else { return nil }
+    let (defaultDusk, defaultFade, defaultPeak) = defaultLightingParams(for: role)
+    let duskThreshold = XRJSON.clampNum(r["duskThreshold"], -30.0, 45.0, defaultDusk)
+    let fadeWidth = XRJSON.clampNum(r["fadeWidth"], 0.5, 45.0, defaultFade)
+    let emissivePeak = XRJSON.clampNum(r["emissivePeak"], 0.0, 20.0, defaultPeak)
     let targetMesh = XRJSON.shortString(r["targetMesh"], max: 256)
     return XRLiveLighting(
       role: role,
@@ -1717,7 +1755,7 @@ public enum XRLiveTraitParser {
     out.boundsIgnore = XRJSON.bool(r["boundsIgnore"]) == true
     out.collider = parseCollider(r["collider"])
     out.mobility = parseMobility(r["mobility"])
-    out.lighting = parseLighting(r["lighting"])
+    out.lighting = parseLightingFromXR(r)
     out.bloom = parseBloom(r["bloom"])
     out.outline = parseOutline(r["outline"])
     out.ik = parseIK(r["ik"])
@@ -1792,6 +1830,12 @@ public enum XRLiveTraitParser {
     }
     if let sock = gather("snapSocket") { r["snapSocket"] = sock }
     if let lt = gather("lighting") { r["lighting"] = lt }
+    if let lr = gather("lightRole") { r["lightRole"] = lr }
+    if let er = gather("emissiveRole") { r["emissiveRole"] = er }
+    if let dt = gather("duskThreshold") { r["duskThreshold"] = dt }
+    if let fw = gather("fadeWidth") { r["fadeWidth"] = fw }
+    if let ep = gather("emissivePeak") { r["emissivePeak"] = ep }
+    if let tm = gather("targetMesh") { r["targetMesh"] = tm }
     if let gz = gather("gaze") {
       r["gaze"] = gz
     } else if let gz = d["gaze"] {
