@@ -512,4 +512,128 @@ test('audit regressions: daybed cushioned width, short lamp clamping, TL210/TL21
   assert.strictEqual(assetIds.filter((id: string) => id === 'furniture/planter').length, 1, 'Planter should emit exactly 1 pot asset hook');
 });
 
+test('Phase 1b: base frames use normal [0,-1,0] & up key (never tangent), Frames.attach mounts upright, createPlanter forwards bark/foliage', () => {
+  // 1. All 12 constructors expose base.normal = [0, -1, 0] and use `up`, never `tangent`
+  const geoms = [
+    new F.SofaGeometry({detail: 'low'}),
+    new F.LoungeChairGeometry({detail: 'low'}),
+    new F.BedGeometry({detail: 'low'}),
+    new F.NightstandGeometry({detail: 'low'}),
+    new F.TableGeometry({detail: 'low'}),
+    new F.ChairGeometry({detail: 'low'}),
+    new F.DeskGeometry({detail: 'low'}),
+    new F.StoolGeometry({detail: 'low'}),
+    new F.CredenzaGeometry({detail: 'low'}),
+    new F.RugGeometry({detail: 'low'}),
+    new F.LampGeometry({detail: 'low'}),
+    new F.PlanterGeometry({detail: 'low'}),
+  ];
+  for (const g of geoms) {
+    const frames = g.userData?.frames || {};
+    assert.deepStrictEqual(
+      frames.base?.normal,
+      [0, -1, 0],
+      `Expected base.normal [0,-1,0] on ${g.userData?.asset?.id || 'furniture'}`,
+    );
+    for (const [fname, f] of Object.entries(frames)) {
+      // tslint:disable-next-line:no-any
+      const frame = f as any;
+      assert.strictEqual(frame.tangent, undefined, `Frame "${fname}" must use 'up', not 'tangent'`);
+      assert.ok(Array.isArray(frame.up) && frame.up.length === 3, `Frame "${fname}" missing 'up' vector`);
+    }
+  }
+
+  // 2. Frames.attach(lamp, 'base', nightstand, 'top') keeps lamp upright (identity rotation)
+  const nsGeo = new F.NightstandGeometry({height: 0.58, detail: 'low'});
+  const nsMesh = new T.Mesh(nsGeo, F.materials(nsGeo));
+  nsMesh.position.set(2, 0, -1);
+  const lampGroup = F.createLampGroup({mount: 'table', height: 0.5, detail: 'low'});
+  T.Frames.attach(lampGroup, 'base', nsMesh, 'top');
+  assert.strictEqual(lampGroup.parent, nsMesh, 'Default Frames.attach should reparent lamp onto nightstand');
+  assert.ok(Math.abs(lampGroup.position.x) < 1e-4, `Lamp local X mismatch: ${lampGroup.position.x}`);
+  assert.ok(Math.abs(lampGroup.position.y - 0.58) < 1e-3, `Lamp local Y mismatch: ${lampGroup.position.y}`);
+  assert.ok(Math.abs(lampGroup.position.z) < 1e-4, `Lamp local Z mismatch: ${lampGroup.position.z}`);
+  // Check local +Y maps to world +Y (not flipped upside down!)
+  const upVec = new T.Vector3(0, 1, 0).applyQuaternion(lampGroup.quaternion);
+  assert.ok(upVec.y > 0.999, `Lamp flipped upside down! upVec.y = ${upVec.y}`);
+
+  // Also test reparent: false preserves world coordinates + upright orientation
+  const lampWorld = F.createLampGroup({mount: 'table', height: 0.5, detail: 'low'});
+  T.Frames.attach(lampWorld, 'base', nsMesh, 'top', {reparent: false});
+  assert.ok(Math.abs(lampWorld.position.x - 2) < 1e-4, `World lamp X mismatch: ${lampWorld.position.x}`);
+  assert.ok(Math.abs(lampWorld.position.y - 0.58) < 1e-3, `World lamp Y mismatch: ${lampWorld.position.y}`);
+  assert.ok(Math.abs(lampWorld.position.z - -1) < 1e-4, `World lamp Z mismatch: ${lampWorld.position.z}`);
+  const upVecWorld = new T.Vector3(0, 1, 0).applyQuaternion(lampWorld.quaternion);
+  assert.ok(upVecWorld.y > 0.999, `World-attached lamp flipped upside down! upVecWorld.y = ${upVecWorld.y}`);
+
+  // 3. Frames.attach(plant, 'base', planter, 'plantMount') keeps plant upright
+  const planterGeo = new F.PlanterGeometry({height: 0.45, detail: 'low'});
+  const planterMesh = new T.Mesh(planterGeo, F.materials(planterGeo));
+  const plantGeo = new T.Landscape.PlantGeometry({kind: 'shrub', detail: 'low'});
+  const plantMesh = new T.Mesh(plantGeo, T.Landscape.materials(plantGeo));
+  T.Frames.attach(plantMesh, 'base', planterMesh, 'plantMount');
+  const plantUp = new T.Vector3(0, 1, 0).applyQuaternion(plantMesh.quaternion);
+  assert.ok(plantUp.y > 0.999, `Plant attached to planter flipped! plantUp.y = ${plantUp.y}`);
+
+  // 4. Horizontal wall attachment keeps sofa upright (world +Y preserved)
+  const sofaGeo = new F.SofaGeometry({detail: 'low'});
+  const sofaMesh = new T.Mesh(sofaGeo, F.materials(sofaGeo));
+  const wallProxy = new T.Object3D();
+  wallProxy.userData.frames = {
+    face: {position: [0, 0, -3], normal: [0, 0, 1], up: [0, 1, 0]},
+  };
+  T.Frames.attach(sofaMesh, 'back', wallProxy, 'face');
+  const sofaUp = new T.Vector3(0, 1, 0).applyQuaternion(sofaMesh.quaternion);
+  assert.ok(sofaUp.y > 0.999, `Wall-attached sofa rolled sideways! sofaUp.y = ${sofaUp.y}`);
+
+  // 5. createPlanter forwards caller bark/foliage and stem/leaves materials to plant & tree
+  const customBark = new T.MeshStandardMaterial({color: 0x5c4033, roughness: 0.9});
+  const customFoliage = new T.MeshStandardMaterial({color: 0x2f5e32, roughness: 0.75});
+  const customCeramic = new T.MeshStandardMaterial({color: 0xeae5dc, roughness: 0.45});
+  const shrubPlanter = F.createPlanter(
+    {name: 'CustomShrubPlanter', plant: {kind: 'shrub', detail: 'low'}, detail: 'low'},
+    {ceramic: customCeramic, bark: customBark, foliage: customFoliage},
+  );
+  // tslint:disable-next-line:no-any
+  const shrubChild = shrubPlanter.children.find((c: any) => c.name === 'CustomShrubPlanter_plant');
+  assert.ok(shrubChild, 'Expected shrub plant mesh inside planter');
+  assert.ok(Array.isArray(shrubChild.material), 'Shrub mesh should receive [foliage, bark] material array');
+  assert.strictEqual(shrubChild.material[0], customFoliage, 'Shrub slot 0 (foliage) must use caller foliage material');
+  assert.strictEqual(shrubChild.material[1], customBark, 'Shrub slot 1 (bark) must use caller bark material');
+
+  const treePlanter = F.createPlanter(
+    {name: 'CustomTreePlanter', plant: {habit: 'multi-stem', height: 1.6, spread: 0.9, detail: 'low'}, detail: 'low'},
+    {stem: customBark, leaves: customFoliage},
+  );
+  // tslint:disable-next-line:no-any
+  const treeChild = treePlanter.children.find((c: any) => c.name === 'CustomTreePlanter_plant');
+  assert.ok(treeChild && Array.isArray(treeChild.material), 'Expected multi-stem tree mesh with [bark, foliage] materials inside planter');
+  assert.strictEqual(treeChild.material[0], customBark, 'Tree planter slot 0 (bark) must use caller stem/bark material');
+  assert.strictEqual(treeChild.material[1], customFoliage, 'Tree planter slot 1 (foliage) must use caller leaves/foliage material');
+
+  // 6. Audit regression: hex numbers (including 0x000000) & plain {color, roughness} objects resolve exact colors + DoubleSide foliage
+  const hexPlanter = F.createPlanter(
+    {name: 'HexPlanter', plant: {kind: 'shrub', detail: 'low'}, detail: 'low'},
+    {ceramic: 0xeae5dc, bark: 0x5a4230, foliage: 0x2f5e32},
+  );
+  // tslint:disable-next-line:no-any
+  const hexPot = hexPlanter.children.find((c: any) => c.name === 'HexPlanter_pot');
+  // tslint:disable-next-line:no-any
+  const hexPlant = hexPlanter.children.find((c: any) => c.name === 'HexPlanter_plant');
+  assert.strictEqual(hexPot.material[0].color.getHex(), 0xeae5dc, 'Hex ceramic color must not fall back to default beige');
+  assert.strictEqual(hexPlant.material[0].color.getHex(), 0x2f5e32, 'Hex foliage color must be preserved');
+  assert.strictEqual(hexPlant.material[0].side, T.DoubleSide, 'Hex foliage material must preserve DoubleSide');
+  assert.strictEqual(hexPlant.material[1].color.getHex(), 0x5a4230, 'Hex bark color must be preserved');
+
+  const objPlanter = F.createPlanter(
+    {name: 'ObjPlanter', plant: {kind: 'shrub', detail: 'low'}, detail: 'low'},
+    {bark: 0x000000, foliage: {color: 0x3b6e3c, roughness: 0.78}},
+  );
+  // tslint:disable-next-line:no-any
+  const objPlant = objPlanter.children.find((c: any) => c.name === 'ObjPlanter_plant');
+  assert.strictEqual(objPlant.material[0].color.getHex(), 0x3b6e3c, 'Plain options object foliage color must be preserved');
+  assert.strictEqual(objPlant.material[0].side, T.DoubleSide, 'Plain options object foliage must default to DoubleSide');
+  assert.strictEqual(objPlant.material[1].color.getHex(), 0x000000, 'Black 0x000000 bark color must not be dropped as falsy');
+});
+
 console.log(`All ${passed} kit-furniture tests passed!`);

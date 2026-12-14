@@ -55,6 +55,37 @@ class FurnitureKitTest {
     assertTrue("Expected furniture/bed asset hook in compiled furniture fixture", gltfJson.contains("furniture/bed"))
     assertTrue("Expected clearance metadata in compiled furniture fixture", gltfJson.contains("clearance"))
     assertTrue("Expected KHR_interactivity for credenza/nightstand/lamp rigs", gltfJson.contains("KHR_interactivity"))
+
+    // Verify FurnLamp attached to FurnNightstand via Frames.attach stays upright (no 180-deg flip)
+    val gltf = parse(gltfJson)
+    val nodes = MiniJson.asList(gltf["nodes"]) ?: emptyList()
+    val meshes = MiniJson.asList(gltf["meshes"]) ?: emptyList()
+    val materials = MiniJson.asList(gltf["materials"]) ?: emptyList()
+    val lampNode = nodes.mapNotNull { MiniJson.asObject(it) }.firstOrNull { it["name"] == "FurnLamp" }
+    val rot = MiniJson.asList(lampNode?.get("rotation"))
+    if (rot != null && rot.size == 4) {
+      val qx = (rot[0] as? Number)?.toDouble() ?: 0.0
+      val qz = (rot[2] as? Number)?.toDouble() ?: 0.0
+      val upY = 1.0 - 2.0 * (qx * qx + qz * qz)
+      assertTrue("FurnLamp must remain upright when attached via Frames.attach (upY=$upY)", upY > 0.99)
+    }
+
+    // Verify FurnPlanter_plant forwarded caller hex colors (green foliage 0x2f5e32, brown bark 0x5a4230)
+    val plantNode = nodes.mapNotNull { MiniJson.asObject(it) }.firstOrNull { it["name"] == "FurnPlanter_plant" }
+    val plantMeshIdx = (plantNode?.get("mesh") as? Number)?.toInt() ?: -1
+    assertTrue("FurnPlanter_plant should reference a valid mesh", plantMeshIdx in meshes.indices)
+    val plantPrims = MiniJson.asList(MiniJson.asObject(meshes[plantMeshIdx])?.get("primitives")) ?: emptyList()
+    assertEquals("FurnPlanter_plant shrub should have 2 primitives (foliage, bark)", 2, plantPrims.size)
+    val fMatIdx = (MiniJson.asObject(plantPrims[0])?.get("material") as? Number)?.toInt() ?: -1
+    val bMatIdx = (MiniJson.asObject(plantPrims[1])?.get("material") as? Number)?.toInt() ?: -1
+    val fColor = MiniJson.asList(MiniJson.asObject(MiniJson.asObject(materials[fMatIdx])?.get("pbrMetallicRoughness"))?.get("baseColorFactor")) ?: emptyList()
+    val bColor = MiniJson.asList(MiniJson.asObject(MiniJson.asObject(materials[bMatIdx])?.get("pbrMetallicRoughness"))?.get("baseColorFactor")) ?: emptyList()
+    val fR = (fColor.getOrNull(0) as? Number)?.toDouble() ?: 0.0
+    val fG = (fColor.getOrNull(1) as? Number)?.toDouble() ?: 0.0
+    val bR = (bColor.getOrNull(0) as? Number)?.toDouble() ?: 0.0
+    val bG = (bColor.getOrNull(1) as? Number)?.toDouble() ?: 0.0
+    assertTrue("FurnPlanter foliage must be green (0x2f5e32), got R=$fR G=$fG", fG > fR * 2.0)
+    assertTrue("FurnPlanter bark must be brown (0x5a4230), got R=$bR G=$bG", bR > bG * 1.5)
   }
 
   @Test
