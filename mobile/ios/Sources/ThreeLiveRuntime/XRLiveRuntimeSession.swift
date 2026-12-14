@@ -103,6 +103,9 @@ public struct XRMaterialState: Sendable, Equatable {
   public var clearcoatRoughnessFactor: Float
   /// Optional explicit per-material IBL intensity (`materials[i].extras.envMapIntensity`).
   public var envMapIntensity: Float?
+  /// Khronos PBR Next material extension properties (emissive strength, clearcoat, IOR, sheen,
+  /// transmission, volume, specular, iridescence, anisotropy).
+  public var extensions: XRMaterialExtensionsState
 
   public init(
     baseColorFactor: SIMD4<Float>,
@@ -113,7 +116,8 @@ public struct XRMaterialState: Sendable, Equatable {
     alphaBlend: Bool = false,
     clearcoatFactor: Float = 0,
     clearcoatRoughnessFactor: Float = 0,
-    envMapIntensity: Float? = nil
+    envMapIntensity: Float? = nil,
+    extensions: XRMaterialExtensionsState = XRMaterialExtensionsState()
   ) {
     self.baseColorFactor = baseColorFactor
     self.metallicFactor = metallicFactor
@@ -124,6 +128,7 @@ public struct XRMaterialState: Sendable, Equatable {
     self.clearcoatFactor = clearcoatFactor
     self.clearcoatRoughnessFactor = clearcoatRoughnessFactor
     self.envMapIntensity = envMapIntensity
+    self.extensions = extensions
   }
 }
 
@@ -419,6 +424,7 @@ public final class XRLiveRuntimeSession {
     var alphaBlend = false
     var clearcoat = 0.0
     var clearcoatRoughness = 0.0
+    var extensions = XRMaterialExtensionsState()
     var envMapIntensity: Double?
     var tslGraph: XRTslValidatedGraph?
     var tslBuffer: [Float]?
@@ -889,16 +895,10 @@ public final class XRLiveRuntimeSession {
         mat.emissive = SIMD3<Double>(e[0], e[1], e[2])
         mat.alphaCutoff = XRJSON.number(m["alphaCutoff"]).flatMap { $0.isFinite ? $0 : nil } ?? 0.5
         mat.alphaBlend = XRJSON.string(m["alphaMode"]) == "BLEND"
-        if let exts = XRJSON.object(m["extensions"]),
-          let cc = XRJSON.object(exts["KHR_materials_clearcoat"])
-        {
-          mat.clearcoat =
-            XRJSON.number(cc["clearcoatFactor"]).flatMap { $0.isFinite ? max(0.0, $0) : nil } ?? 0.0
-          mat.clearcoatRoughness =
-            XRJSON.number(cc["clearcoatRoughnessFactor"]).flatMap {
-              $0.isFinite ? max(0.0, $0) : nil
-            } ?? 0.0
-        }
+        let parsedExts = XRMaterialExtensionsState.parseMaterial(m)
+        mat.extensions = parsedExts
+        mat.clearcoat = Double(parsedExts.clearcoatFactor)
+        mat.clearcoatRoughness = Double(parsedExts.clearcoatRoughnessFactor)
         if let extras = XRJSON.object(m["extras"]) {
           if let envInt = XRJSON.number(extras["envMapIntensity"]), envInt.isFinite {
             mat.envMapIntensity = max(0.0, envInt)
@@ -1704,6 +1704,128 @@ public final class XRLiveRuntimeSession {
     else { return }
     update(&tex.sampler)
     materialSlots[materialIndex].setTexture(tex, for: slot)
+  }
+
+  /// Returns the RGB `emissiveFactor` of `materialIndex`, or `nil` if out of range.
+  public func materialEmissiveFactor(_ materialIndex: Int) -> SIMD3<Float>? {
+    guard materialIndex >= 0, materialIndex < materials.count else { return nil }
+    let e = materials[materialIndex].emissive
+    return SIMD3<Float>(Float(e.x), Float(e.y), Float(e.z))
+  }
+
+  /// Updates the RGB `emissiveFactor` of `materialIndex` and notifies the delegate.
+  public func setMaterialEmissiveFactor(_ rgb: SIMD3<Float>, materialIndex: Int) {
+    guard materialIndex >= 0, materialIndex < materials.count,
+      rgb.x.isFinite, rgb.y.isFinite, rgb.z.isFinite
+    else { return }
+    let next = SIMD3<Double>(Double(rgb.x), Double(rgb.y), Double(rgb.z))
+    guard next != materials[materialIndex].emissive else { return }
+    materials[materialIndex].emissive = next
+    dirtyMaterials.insert(materialIndex)
+    flush()
+  }
+
+  /// Returns the Khronos PBR Next extension state for `materialIndex`, or `nil` if out of range.
+  public func materialExtensions(for materialIndex: Int) -> XRMaterialExtensionsState? {
+    guard materialIndex >= 0, materialIndex < materials.count else { return nil }
+    return materials[materialIndex].extensions
+  }
+
+  /// Mutates Khronos PBR Next material extension properties for `materialIndex` and notifies the delegate.
+  public func updateMaterialExtensions(
+    materialIndex: Int,
+    _ update: (inout XRMaterialExtensionsState) -> Void
+  ) {
+    guard materialIndex >= 0, materialIndex < materials.count else { return }
+    let prev = materials[materialIndex].extensions
+    update(&materials[materialIndex].extensions)
+    guard materials[materialIndex].extensions != prev else { return }
+    materials[materialIndex].clearcoat = Double(materials[materialIndex].extensions.clearcoatFactor)
+    materials[materialIndex].clearcoatRoughness = Double(
+      materials[materialIndex].extensions.clearcoatRoughnessFactor
+    )
+    dirtyMaterials.insert(materialIndex)
+    flush()
+  }
+
+  public func setMaterialEmissiveStrength(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setEmissiveStrength(value) }
+  }
+
+  public func setMaterialClearcoatFactor(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setClearcoatFactor(value) }
+  }
+
+  public func setMaterialClearcoatRoughnessFactor(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setClearcoatRoughnessFactor(value) }
+  }
+
+  public func setMaterialClearcoatNormalScale(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setClearcoatNormalScale(value) }
+  }
+
+  public func setMaterialIor(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setIor(value) }
+  }
+
+  public func setMaterialSheenColorFactor(_ rgb: SIMD3<Float>, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setSheenColorFactor(rgb) }
+  }
+
+  public func setMaterialSheenRoughnessFactor(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setSheenRoughnessFactor(value) }
+  }
+
+  public func setMaterialTransmissionFactor(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setTransmissionFactor(value) }
+  }
+
+  public func setMaterialThicknessFactor(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setThicknessFactor(value) }
+  }
+
+  public func setMaterialAttenuationDistance(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setAttenuationDistance(value) }
+  }
+
+  public func setMaterialAttenuationColor(_ rgb: SIMD3<Float>, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setAttenuationColor(rgb) }
+  }
+
+  public func setMaterialSpecularFactor(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setSpecularFactor(value) }
+  }
+
+  public func setMaterialSpecularColorFactor(_ rgb: SIMD3<Float>, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setSpecularColorFactor(rgb) }
+  }
+
+  public func setMaterialIridescenceFactor(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setIridescenceFactor(value) }
+  }
+
+  public func setMaterialIridescenceIor(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setIridescenceIor(value) }
+  }
+
+  public func setMaterialIridescenceThicknessMinimum(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) {
+      $0.setIridescenceThicknessMinimum(value)
+    }
+  }
+
+  public func setMaterialIridescenceThicknessMaximum(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) {
+      $0.setIridescenceThicknessMaximum(value)
+    }
+  }
+
+  public func setMaterialAnisotropyStrength(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setAnisotropyStrength(value) }
+  }
+
+  public func setMaterialAnisotropyRotation(_ value: Float, materialIndex: Int) {
+    updateMaterialExtensions(materialIndex: materialIndex) { $0.setAnisotropyRotation(value) }
   }
 
   /// The glTF mesh name (`meshes[nodes[index].mesh].name`) of node `index`, if any. Event
@@ -3847,7 +3969,8 @@ public final class XRLiveRuntimeSession {
       alphaBlend: m.alphaBlend,
       clearcoatFactor: Float(m.clearcoat),
       clearcoatRoughnessFactor: Float(m.clearcoatRoughness),
-      envMapIntensity: m.envMapIntensity.map { Float($0) }
+      envMapIntensity: m.envMapIntensity.map { Float($0) },
+      extensions: m.extensions
     )
   }
 

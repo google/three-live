@@ -24,19 +24,75 @@ export type AlphaMode = 'OPAQUE' | 'MASK' | 'BLEND';
 export type MinFilter = 9728 | 9729 | 9984 | 9985 | 9986 | 9987;
 export type MagFilter = 9728 | 9729;
 export type WrapMode = 33071 | 33648 | 10497;
+export type RGB = [number, number, number];
 export type RGBA = [number, number, number, number];
 export interface Vector2DInterface { u: number; v: number; }
 export interface Vector2D extends Vector2DInterface { toString(): string; }
-export type TextureSlot = 'baseColor' | 'metallicRoughness' | 'normal' | 'occlusion' | 'emissive';
+export type TextureSlot =
+  | 'baseColor' | 'metallicRoughness' | 'normal' | 'occlusion' | 'emissive'
+  | 'clearcoat' | 'clearcoatRoughness' | 'clearcoatNormal'
+  | 'sheenColor' | 'sheenRoughness' | 'transmission' | 'thickness'
+  | 'specular' | 'specularColor' | 'iridescence' | 'iridescenceThickness' | 'anisotropy';
 export type TextureRasterizer = (tex: THREE.Texture, w: number, h: number) => HTMLCanvasElement | null;
 
 // Contiguous Three.js r187 enum offsets: wrap 1000..1002, filter 1003..1008.
 const W: readonly WrapMode[] = [10497, 33071, 33648];
 const F: readonly MinFilter[] = [9728, 9984, 9986, 9729, 9985, 9987];
-const SLOT_PROPS: Record<TextureSlot, readonly string[]> = {
+const KHR = 'KHR_materials_';
+const EXT_SUFS = 'emissive_strength,clearcoat,ior,sheen,transmission,volume,specular,iridescence,anisotropy'.split(',');
+// [slot, extIdx (-1=core), flags (1=sRGB, 2=setsSheen), threePropOverride?]
+const MAT_TEX: ReadonlyArray<readonly [TextureSlot, number, number?, string?]> = [
+  ['normal', -1, 0], ['occlusion', -1, 0, 'aoMap'], ['emissive', -1, 1],
+  ['clearcoat', 1], ['clearcoatRoughness', 1], ['clearcoatNormal', 1],
+  ['sheenColor', 3, 3], ['sheenRoughness', 3, 2],
+  ['transmission', 4], ['thickness', 5],
+  ['specular', 6, 0, 'specularIntensityMap'], ['specularColor', 6, 1],
+  ['iridescence', 7], ['iridescenceThickness', 7], ['anisotropy', 8],
+];
+const SLOT_PROPS: Record<string, readonly string[]> = {
   baseColor: ['map'], metallicRoughness: ['metalnessMap', 'roughnessMap'],
-  normal: ['normalMap'], occlusion: ['aoMap'], emissive: ['emissiveMap'],
 };
+// bit 0 = sRGB, bit 1 = setsSheen, bit 2 = physical extension
+const SLOT_FL: Record<string, number> = {baseColor: 1};
+for (const [s, ei, fl = 0, tp] of MAT_TEX) {
+  SLOT_PROPS[s] = [tp ?? `${s}Map`];
+  SLOT_FL[s] = fl | (ei >= 0 ? 4 : 0);
+}
+// [prop, def, mode, extIdx, threePropOverride?]
+// mode: 0=[0,1] phys, 1=>=0 std, 2=>=0 phys, 3=finite phys, 4=>0|Inf phys, 5=sheen [0,1] phys,
+//       6=clearcoatNormalScale Vector2, 7=iridescenceThicknessMin, 8=iridescenceThicknessMax
+const SCALARS: ReadonlyArray<readonly [string, number, number, number, string?]> = [
+  ['emissiveStrength', 1, 1, 0, 'emissiveIntensity'],
+  ['clearcoatFactor', 0, 0, 1],
+  ['clearcoatRoughnessFactor', 0, 0, 1],
+  ['clearcoatNormalScale', 1, 6, 1],
+  ['ior', 1.5, 2, 2],
+  ['sheenRoughnessFactor', 0, 5, 3],
+  ['transmissionFactor', 0, 0, 4],
+  ['thicknessFactor', 0, 2, 5],
+  ['attenuationDistance', Infinity, 4, 5],
+  ['specularFactor', 1, 0, 6, 'specularIntensity'],
+  ['iridescenceFactor', 0, 0, 7],
+  ['iridescenceIor', 1.3, 2, 7, 'iridescenceIOR'],
+  ['iridescenceThicknessMinimum', 100, 7, 7],
+  ['iridescenceThicknessMaximum', 400, 8, 7],
+  ['anisotropyStrength', 0, 0, 8, 'anisotropy'],
+  ['anisotropyRotation', 0, 3, 8],
+];
+// [prop, defVal (0=[0,0,0], 1=[1,1,1]), extIdx, setsSheen?]
+const COLORS: ReadonlyArray<readonly [string, number, number, number?]> = [
+  ['emissiveFactor', 0, -1],
+  ['sheenColorFactor', 0, 3, 1],
+  ['attenuationColor', 1, 5],
+  ['specularColorFactor', 1, 6],
+];
+const threeKey = (p: string, ov?: string) => ov ?? p.replace('Factor', '');
+const setterKey = (p: string) => `set${p[0].toUpperCase()}${p.slice(1)}`;
+const validRgb = (v: unknown): v is RGB | number[] | string =>
+  typeof v === 'string' ? !!v : Array.isArray(v) && v.length > 2 && (+v[0] * 0 + +v[1] * 0 + +v[2] * 0) === 0;
+const rgbDiff = (a: RGB, b: number): boolean => a[0] !== b || a[1] !== b || a[2] !== b;
+// tslint:disable-next-line:no-any
+const isStdMat = (m: any): boolean => Boolean(m && (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial));
 
 const v2 = (u: number, v: number): Vector2D => ({u, v, toString() { return `${this.u} ${this.v}`; }});
 const applyAll = (s: Set<THREE.MeshStandardMaterial>, fn: (m: THREE.MeshStandardMaterial) => void, u: () => void) => {
@@ -204,13 +260,14 @@ export class TextureInfo {
   private _s: TextureSlot;
   private _m: Set<THREE.MeshStandardMaterial>;
   private _c: TextureInfoContext;
+  private _up?: () => void;
   private _tf?: [number, number, number, number, number];
   private _vg = 0;
   private _vl = false;
   private _la: {removeEventListener?: (e: string, cb: () => void) => void} | null = null;
 
-  constructor(c: TextureInfoContext, s: TextureSlot, init: Texture | null, m: Set<THREE.MeshStandardMaterial>) {
-    this._c = c; this._s = s; this._m = m; this._tx = init;
+  constructor(c: TextureInfoContext, s: TextureSlot, init: Texture | null, m: Set<THREE.MeshStandardMaterial>, up?: () => void) {
+    this._c = c; this._s = s; this._m = m; this._tx = init; this._up = up;
     if (init) {
       const t = init._t;
       if (t.rotation || t.repeat.x !== 1 || t.repeat.y !== 1 || t.offset.x || t.offset.y) {
@@ -222,12 +279,15 @@ export class TextureInfo {
   get texture(): Texture | null { return this._tx; }
 
   setTexture(tx: Texture | null): void {
+    const fl = SLOT_FL[this._s] || 0;
+    if ((fl & 4) && !isStdMat(this._m.values().next().value)) return;
     this._stop();
     this._tx = tx;
     this._d = true;
     const t = tx ? tx._t : null;
     if (t) {
-      t.colorSpace = (this._s === 'baseColor' || this._s === 'emissive' ? 'srgb' : '') as THREE.ColorSpace;
+      if (fl & 4) this._up?.();
+      t.colorSpace = (fl & 1 ? 'srgb' : '') as THREE.ColorSpace;
       if (this._tf && !t.rotation && t.repeat.x === 1 && t.repeat.y === 1 && !t.offset.x && !t.offset.y) {
         t.rotation = this._tf[0];
         t.repeat.set(this._tf[1], this._tf[2]);
@@ -253,7 +313,13 @@ export class TextureInfo {
     }
     applyAll(this._m, (mat) => {
       // tslint:disable-next-line:no-any
-      for (const p of SLOT_PROPS[this._s]) (mat as any)[p] = t;
+      const a = mat as any;
+      if ((fl & 4) && !a.isMeshStandardMaterial && !a.isMeshPhysicalMaterial) return;
+      for (const p of SLOT_PROPS[this._s]) a[p] = t;
+      if (t && (fl & 2)) {
+        if (!(a.sheen > 0)) a.sheenRoughness = 0;
+        a.sheen = 1;
+      }
     }, this._c.onUpdate);
   }
 
@@ -304,12 +370,73 @@ export class PBRMetallicRoughness {
 
 export interface VariantData { name: string; index: number; }
 type TexWrapFn = (t: THREE.Texture | null | undefined) => Texture | null;
+type UpgradeSetFn = (set: Set<THREE.MeshStandardMaterial>) => void;
+
+export interface Material {
+  readonly normalTexture: TextureInfo;
+  readonly occlusionTexture: TextureInfo;
+  readonly emissiveTexture: TextureInfo;
+  readonly emissiveFactor: RGB;
+  setEmissiveFactor(rgb: RGB | number[] | string): void;
+  readonly emissiveStrength: number;
+  setEmissiveStrength(emissiveStrength: number): void;
+  readonly clearcoatFactor: number;
+  readonly clearcoatRoughnessFactor: number;
+  readonly clearcoatTexture: TextureInfo;
+  readonly clearcoatRoughnessTexture: TextureInfo;
+  readonly clearcoatNormalTexture: TextureInfo;
+  readonly clearcoatNormalScale: number;
+  setClearcoatFactor(clearcoatFactor: number): void;
+  setClearcoatRoughnessFactor(clearcoatRoughnessFactor: number): void;
+  setClearcoatNormalScale(clearcoatNormalScale: number): void;
+  readonly ior: number;
+  setIor(ior: number): void;
+  readonly sheenColorFactor: RGB;
+  readonly sheenColorTexture: TextureInfo;
+  readonly sheenRoughnessFactor: number;
+  readonly sheenRoughnessTexture: TextureInfo;
+  setSheenColorFactor(rgb: RGB | number[] | string): void;
+  setSheenRoughnessFactor(roughness: number): void;
+  readonly transmissionFactor: number;
+  readonly transmissionTexture: TextureInfo;
+  setTransmissionFactor(transmission: number): void;
+  readonly thicknessFactor: number;
+  readonly thicknessTexture: TextureInfo;
+  readonly attenuationDistance: number;
+  readonly attenuationColor: RGB;
+  setThicknessFactor(thickness: number): void;
+  setAttenuationDistance(attenuationDistance: number): void;
+  setAttenuationColor(rgb: RGB | number[] | string): void;
+  readonly specularFactor: number;
+  readonly specularTexture: TextureInfo;
+  readonly specularColorFactor: RGB;
+  readonly specularColorTexture: TextureInfo;
+  setSpecularFactor(specularFactor: number): void;
+  setSpecularColorFactor(rgb: RGB | number[] | string): void;
+  readonly iridescenceFactor: number;
+  readonly iridescenceTexture: TextureInfo;
+  readonly iridescenceIor: number;
+  readonly iridescenceThicknessMinimum: number;
+  readonly iridescenceThicknessMaximum: number;
+  readonly iridescenceThicknessTexture: TextureInfo;
+  setIridescenceFactor(iridescence: number): void;
+  setIridescenceIor(ior: number): void;
+  setIridescenceThicknessMinimum(thicknessMin: number): void;
+  setIridescenceThicknessMaximum(thicknessMax: number): void;
+  readonly anisotropyStrength: number;
+  readonly anisotropyRotation: number;
+  readonly anisotropyTexture: TextureInfo;
+  setAnisotropyStrength(strength: number): void;
+  setAnisotropyRotation(rotation: number): void;
+}
 
 export class Material {
   /** @internal */ _m: Set<THREE.MeshStandardMaterial>;
   /** @internal */ _vi = new Set<number>();
   /** @internal */ _a: boolean;
   /** @internal */ _si?: number;
+  /** @internal */ _ed = 0;
+  /** @internal */ _xt: Partial<Record<TextureSlot, TextureInfo>> = {};
   private _c: TextureInfoContext;
   private _mv: Map<string, VariantData>;
   private _i: number;
@@ -317,31 +444,33 @@ export class Material {
   private _l?: () => Promise<THREE.Material>;
   private _lp?: Promise<void>;
   private _w: TexWrapFn;
+  private _up?: UpgradeSetFn;
   private _pbr!: PBRMetallicRoughness;
-  private _nt!: TextureInfo;
-  private _ot!: TextureInfo;
-  private _et!: TextureInfo;
 
   constructor(
     c: TextureInfoContext, i: number, a: boolean, mv: Map<string, VariantData>,
-    m: Set<THREE.MeshStandardMaterial>, n: string, w: TexWrapFn, l?: () => Promise<THREE.Material>,
+    m: Set<THREE.MeshStandardMaterial>, n: string, w: TexWrapFn,
+    l?: () => Promise<THREE.Material>, up?: UpgradeSetFn,
   ) {
-    this._c = c; this._i = i; this._a = a; this._mv = mv; this._m = m; this._n = n; this._w = w;
+    this._c = c; this._i = i; this._a = a; this._mv = mv; this._m = m; this._n = n; this._w = w; this._up = up;
     if (l && m.size === 0) this._l = l;
     else this._init();
   }
 
   private _init(): void {
-    const p = this._p;
+    // tslint:disable-next-line:no-any
+    const p = this._p as any;
     this._pbr = new PBRMetallicRoughness(this._c, this._m, this._w(p?.map), this._w(p?.metalnessMap ?? p?.roughnessMap));
-    this._nt = new TextureInfo(this._c, 'normal', this._w(p?.normalMap), this._m);
-    this._ot = new TextureInfo(this._c, 'occlusion', this._w(p?.aoMap), this._m);
-    this._et = new TextureInfo(this._c, 'emissive', this._w(p?.emissiveMap), this._m);
+    const up = () => this._phys();
+    for (const [slot] of MAT_TEX) {
+      this._xt[slot] = new TextureInfo(this._c, slot, this._w(p?.[SLOT_PROPS[slot][0]]), this._m, up);
+    }
   }
 
-  private get _p(): THREE.MeshStandardMaterial | undefined { return this._m.values().next().value; }
-  private _ok(): void { if (this._l) throw new Error(`Material "${this._n}" unloaded; call ensureLoaded().`); }
-  private _set(fn: (m: THREE.MeshStandardMaterial) => void): void { this._ok(); applyAll(this._m, fn, this._c.onUpdate); }
+  /** @internal */ get _p(): THREE.MeshStandardMaterial | undefined { return this._m.values().next().value; }
+  /** @internal */ _ok(): void { if (this._l) throw new Error(`Material "${this._n}" unloaded; call ensureLoaded().`); }
+  /** @internal */ _phys(): void { this._up?.(this._m); }
+  /** @internal */ _set(fn: (m: THREE.MeshStandardMaterial) => void): void { this._ok(); applyAll(this._m, fn, this._c.onUpdate); }
 
   get index(): number { return this._i; }
   get name(): string { return this._n; }
@@ -372,9 +501,6 @@ export class Material {
   }
 
   get pbrMetallicRoughness(): PBRMetallicRoughness { this._ok(); return this._pbr; }
-  get normalTexture(): TextureInfo { this._ok(); return this._nt; }
-  get occlusionTexture(): TextureInfo { this._ok(); return this._ot; }
-  get emissiveTexture(): TextureInfo { this._ok(); return this._et; }
   get baseColorFactor(): RGBA | undefined { this._ok(); return this._p?.color ? this._pbr.baseColorFactor : undefined; }
   get metallicFactor(): number { this._ok(); return this._pbr.metallicFactor; }
   get roughnessFactor(): number { this._ok(); return this._pbr.roughnessFactor; }
@@ -402,8 +528,77 @@ export class Material {
 
   /** @internal */
   dispose(): void {
-    if (!this._l) { this._pbr?.dispose(); this._nt?.dispose(); this._ot?.dispose(); this._et?.dispose(); }
+    if (!this._l) {
+      this._pbr?.dispose();
+      for (const k in this._xt) this._xt[k as TextureSlot]?.dispose();
+    }
   }
+}
+
+// tslint:disable-next-line:no-any
+const mp: any = Material.prototype;
+const defG = (k: string, get: (this: Material) => unknown) =>
+  Object.defineProperty(mp, k, {configurable: true, enumerable: true, get});
+
+for (const [slot] of MAT_TEX) defG(`${slot}Texture`, function() { this._ok(); return this._xt[slot]!; });
+
+for (const [prop, def, mode, ei, ov] of SCALARS) {
+  const tp = threeKey(prop, ov);
+  defG(prop, function() {
+    this._ok();
+    // tslint:disable-next-line:no-any
+    const m = this._p as any;
+    if (!isStdMat(m)) return def;
+    return mode === 6 ? (m.clearcoatNormalScale?.x ?? def)
+      : mode > 6 ? (m[tp] ?? m.iridescenceThicknessRange?.[mode - 7] ?? def)
+      : mode === 5 ? (m.sheen > 0 ? (m[tp] ?? def) : def)
+      : (m[tp] ?? def);
+  });
+  mp[setterKey(prop)] = function(this: Material, v: number): void {
+    this._ok();
+    const n = +v;
+    if (mode === 4 ? !(n > 0) : !Number.isFinite(n) || ((mode === 1 || mode === 2 || mode > 6) && n < 0)) return;
+    if (!isStdMat(this._p)) return;
+    const val = mode === 0 || mode === 5 ? Math.max(0, Math.min(1, n)) : n;
+    if (mode !== 1) this._phys();
+    this._ed |= 2 << ei;
+    this._set((mat) => {
+      // tslint:disable-next-line:no-any
+      const a = mat as any;
+      if (!isStdMat(a)) return;
+      if (mode === 6) a.clearcoatNormalScale?.set ? a.clearcoatNormalScale.set(val, val) : (a.clearcoatNormalScale = {x: val, y: val});
+      else if (mode > 6 && !(tp in a) && a.iridescenceThicknessRange) a.iridescenceThicknessRange[mode - 7] = val;
+      else { a[tp] = val; if (mode === 5) a.sheen = 1; }
+    });
+  };
+}
+
+for (const [prop, d, ei, setsSheen] of COLORS) {
+  const tp = threeKey(prop);
+  defG(prop, function() {
+    this._ok();
+    // tslint:disable-next-line:no-any
+    const m = this._p as any;
+    const c = isStdMat(m) ? m[tp] : null;
+    return c ? [c.r, c.g, c.b] : [d, d, d];
+  });
+  mp[setterKey(prop)] = function(this: Material, rgb: RGB | number[] | string): void {
+    this._ok();
+    if (!validRgb(rgb) || !isStdMat(this._p)) return;
+    if (ei >= 0) this._phys();
+    this._ed |= ei < 0 ? 1 : 2 << ei;
+    this._set((mat) => {
+      // tslint:disable-next-line:no-any
+      const a = mat as any;
+      if (!isStdMat(a)) return;
+      if (!a[tp] && a.color?.clone) a[tp] = a.color.clone();
+      if (a[tp]) Array.isArray(rgb) ? a[tp].setRGB(+rgb[0], +rgb[1], +rgb[2]) : a[tp].set(rgb);
+      if (setsSheen) {
+        if (!(a.sheen > 0)) a.sheenRoughness = 0;
+        a.sheen = 1;
+      }
+    });
+  };
 }
 
 interface PrimRec {
@@ -416,6 +611,7 @@ export interface ModelBuildContext {
   gltf: any; meshes: THREE.Mesh[]; gltfMaterials?: THREE.Material[]; parser?: any;
   onUpdate: () => void; onVideoActiveChange?: (d: number) => void;
   onVariantStateChange?: (n: string | null) => void; rasterizeTexture?: TextureRasterizer;
+  upgradeMaterial?: (m: THREE.MeshStandardMaterial) => THREE.MeshPhysicalMaterial;
 }
 
 export class Model {
@@ -432,11 +628,36 @@ export class Model {
   private _vseq = 0;
   private _vp: Promise<void> = Promise.resolve();
   private _r?: TextureRasterizer;
+  private _um?: (m: THREE.MeshStandardMaterial) => THREE.MeshPhysicalMaterial;
+
+  private _upMat: UpgradeSetFn = (set) => {
+    if (!this._um) return;
+    const assoc = this._pa?.associations;
+    for (const old of Array.from(set)) {
+      // tslint:disable-next-line:no-any
+      const a = old as any;
+      if (!a?.isMeshStandardMaterial || a.isMeshPhysicalMaterial) continue;
+      const phys = this._um(old);
+      set.delete(old);
+      set.add(phys);
+      for (const p of this._p) {
+        if (p.mesh.material === old) p.mesh.material = phys;
+        else if (Array.isArray(p.mesh.material)) {
+          for (let k = 0; k < p.mesh.material.length; k++) {
+            if (p.mesh.material[k] === old) p.mesh.material[k] = phys;
+          }
+        }
+      }
+      const ref = assoc?.get?.(old);
+      if (ref) assoc.set(phys, ref);
+      old.dispose?.();
+    }
+  };
 
   constructor(b?: ModelBuildContext) {
     if (!b) { this._c = {onUpdate: () => {}}; this._w = () => null; return; }
     this._c = {onUpdate: b.onUpdate, onVideoActiveChange: b.onVideoActiveChange};
-    this._pa = b.parser; this._vc = b.onVariantStateChange; this._r = b.rasterizeTexture;
+    this._pa = b.parser; this._vc = b.onVariantStateChange; this._r = b.rasterizeTexture; this._um = b.upgradeMaterial;
     const gltf = b.gltf, assoc = b.parser?.associations, gMats = b.gltfMaterials ?? [], tCache = new Map<THREE.Texture, Texture>();
 
     this._w = (tex) => {
@@ -490,13 +711,14 @@ export class Model {
         this._c, i, active.has(i), this._v, s,
         rawMats[i]?.name ?? s.values().next().value?.name ?? '', this._w,
         s.size === 0 && typeof b.parser?.getDependency === 'function' ? () => b.parser.getDependency('material', i) : undefined,
+        this._upMat,
       ));
     }
     for (const mesh of b.meshes) {
       for (const tm of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
         if (!tm || seen.has(tm)) continue;
         seen.add(tm);
-        this.materials.push(new Material(this._c, this.materials.length, true, this._v, new Set([tm as THREE.MeshStandardMaterial]), tm.name || 'Default', this._w));
+        this.materials.push(new Material(this._c, this.materials.length, true, this._v, new Set([tm as THREE.MeshStandardMaterial]), tm.name || 'Default', this._w, undefined, this._upMat));
       }
     }
 
@@ -577,8 +799,12 @@ export class Model {
           c.name = newMaterialName + (src._m.size > 1 ? `_inst${k++}` : '');
           cloned.add(c);
         }
-        created = new Material(this._c, this.materials.length, false, this._v, cloned, newMaterialName, this._w);
+        created = new Material(this._c, this.materials.length, false, this._v, cloned, newMaterialName, this._w, undefined, this._upMat);
         created._si = src._si ?? src.index;
+        created._ed = src._ed;
+        created.pbrMetallicRoughness.baseColorTexture._d = src.pbrMetallicRoughness.baseColorTexture._d;
+        created.pbrMetallicRoughness.metallicRoughnessTexture._d = src.pbrMetallicRoughness.metallicRoughnessTexture._d;
+        for (const [slot] of MAT_TEX) if (src._xt[slot]?._d && created._xt[slot]) created._xt[slot]!._d = true;
         this.materials.push(created);
       }
       created._vi.add(vd.index);
@@ -683,12 +909,33 @@ export class Model {
       return tIdx;
     };
 
-    const outMats = Array.isArray(gltf.materials) ? [...gltf.materials] : [];
+    const writeTex = async (
+      // tslint:disable-next-line:no-any
+      parent: any, key: string, info: TextureInfo | undefined, scale?: number,
+    ): Promise<boolean> => {
+      if (!parent || !info) return false;
+      const tx = info.texture;
+      if (!tx) { if (info._d) delete parent[key]; return false; }
+      const idx = await resolveTex(tx);
+      if (idx === null) return false;
+      const slot = parent[key] && typeof parent[key] === 'object' ? {...parent[key], index: idx} : {index: idx};
+      if (scale !== undefined) {
+        if (scale !== 1) slot.scale = scale;
+        else delete slot.scale;
+      }
+      const s = tx.sampler, {u: ou, v: ov} = s.offset, {u: su, v: sv} = s.scale, rot = s.rotation;
+      setExt(slot, 'KHR_texture_transform', rot || ou || ov || su !== 1 || sv !== 1 ? {offset: [ou, ov], rotation: rot, scale: [su, sv]} : null);
+      parent[key] = slot;
+      return true;
+    };
+
+    const origMats = Array.isArray(gltf.materials) ? gltf.materials : [];
+    const outMats = [...origMats];
     for (let i = 0; i < this.materials.length; i++) {
       const mat = this.materials[i];
       if (mat.isLoaded === false) await mat.ensureLoaded();
       const matIdx = typeof mat.index === 'number' ? mat.index : i;
-      const baseMat = outMats[matIdx] ?? (mat._si != null ? outMats[mat._si] : null);
+      const baseMat = origMats[matIdx] ?? (mat._si != null ? origMats[mat._si] : null);
       const o = baseMat ? JSON.parse(JSON.stringify(baseMat)) : {};
       if (mat.name) o.name = mat.name;
       const pbr = mat.pbrMetallicRoughness;
@@ -700,23 +947,46 @@ export class Model {
           roughnessFactor: pbr.roughnessFactor,
         };
       }
-      for (const [parent, key, info] of [
-        [o.pbrMetallicRoughness, 'baseColorTexture', pbr?.baseColorTexture],
-        [o.pbrMetallicRoughness, 'metallicRoughnessTexture', pbr?.metallicRoughnessTexture],
-        [o, 'normalTexture', mat.normalTexture],
-        [o, 'occlusionTexture', mat.occlusionTexture],
-        [o, 'emissiveTexture', mat.emissiveTexture],
-      ] as const) {
-        if (!parent || !info) continue;
-        const tx = info.texture;
-        if (!tx) { if (info._d) delete parent[key]; continue; }
-        const idx = await resolveTex(tx);
-        if (idx === null) continue;
-        const slot = parent[key] && typeof parent[key] === 'object' ? {...parent[key], index: idx} : {index: idx};
-        const s = tx.sampler, {u: ou, v: ov} = s.offset, {u: su, v: sv} = s.scale, rot = s.rotation;
-        setExt(slot, 'KHR_texture_transform', rot || ou || ov || su !== 1 || sv !== 1 ? {offset: [ou, ov], rotation: rot, scale: [su, sv]} : null);
-        parent[key] = slot;
+      await writeTex(o.pbrMetallicRoughness, 'baseColorTexture', pbr?.baseColorTexture);
+      await writeTex(o.pbrMetallicRoughness, 'metallicRoughnessTexture', pbr?.metallicRoughnessTexture);
+      if (mat._xt) {
+        for (const [slot, e] of MAT_TEX) if (e < 0) await writeTex(o, `${slot}Texture`, mat._xt[slot]);
+        const ef = mat.emissiveFactor;
+        if (rgbDiff(ef, 0)) o.emissiveFactor = ef;
+        else if (mat._ed & 1) delete o.emissiveFactor;
+
+        for (let ei = 0; ei < EXT_SUFS.length; ei++) {
+          const extName = KHR + EXT_SUFS[ei];
+          // tslint:disable-next-line:no-any
+          const ex: any = o.extensions?.[extName] ? {...o.extensions[extName]} : {};
+          let active = false;
+          let dirty = Boolean(mat._ed & (2 << ei));
+          for (const [slot, e] of MAT_TEX) {
+            if (e !== ei) continue;
+            const ti = mat._xt[slot];
+            if (ti?._d) dirty = true;
+            if (await writeTex(ex, `${slot}Texture`, ti, slot === 'clearcoatNormal' ? mat.clearcoatNormalScale : undefined)) active = true;
+          }
+          for (const [prop, def, mode, e] of SCALARS) {
+            if (e !== ei || mode === 6) continue;
+            // tslint:disable-next-line:no-any
+            const v = (mat as any)[prop] as number;
+            if (v !== def) active = true;
+            if (mode === 4 && !Number.isFinite(v)) delete ex[prop];
+            else ex[prop] = v;
+          }
+          for (const [prop, d, e] of COLORS) {
+            if (e !== ei) continue;
+            // tslint:disable-next-line:no-any
+            const v = (mat as any)[prop] as RGB;
+            if (rgbDiff(v, d)) active = true;
+            ex[prop] = v;
+          }
+          if (active) setExt(o, extName, ex);
+          else if (dirty) setExt(o, extName, null);
+        }
       }
+
       if (typeof mat.getAlphaMode === 'function') {
         const mode = mat.getAlphaMode();
         if (mode !== 'OPAQUE' || o.alphaMode) o.alphaMode = mode;
@@ -734,8 +1004,14 @@ export class Model {
     const vars = Array.from(this._v.values()).sort((a, b) => a.index - b.index);
     const reIdx = new Map(vars.map((v, i) => [v.index, i]));
     setExt(gltf, 'KHR_materials_variants', vars.length ? {variants: vars.map((v) => ({name: v.name}))} : null);
-    if (!vars.length && Array.isArray(gltf.extensionsUsed)) {
-      gltf.extensionsUsed = gltf.extensionsUsed.filter((e: string) => e !== 'KHR_materials_variants');
+    for (const k of ['extensionsUsed', 'extensionsRequired'] as const) {
+      if (!Array.isArray(gltf[k])) continue;
+      gltf[k] = gltf[k].filter((e: string) =>
+        e === 'KHR_materials_variants'
+          ? vars.length > 0
+          : !EXT_SUFS.some((s) => KHR + s === e) || outMats.some((m) => m?.extensions?.[e]),
+      );
+      if (!gltf[k].length) delete gltf[k];
     }
 
     for (const p of this._p) {

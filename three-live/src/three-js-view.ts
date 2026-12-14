@@ -52,6 +52,7 @@ import {
   Matrix3 as _T_Matrix3,
   Matrix4 as _T_Matrix4,
   Mesh as _T_Mesh,
+  MeshPhysicalMaterial as _T_MeshPhysicalMaterial,
   MeshStandardMaterial as _T_MeshStandardMaterial,
   NeutralToneMapping as _T_NeutralToneMapping,
   NoToneMapping as _T_NoToneMapping,
@@ -109,6 +110,7 @@ const THREE = {
   Matrix3: _T_Matrix3,
   Matrix4: _T_Matrix4,
   Mesh: _T_Mesh,
+  MeshPhysicalMaterial: _T_MeshPhysicalMaterial,
   MeshStandardMaterial: _T_MeshStandardMaterial,
   NeutralToneMapping: _T_NeutralToneMapping,
   NoToneMapping: _T_NoToneMapping,
@@ -5495,6 +5497,23 @@ export class ThreeJsView implements WebSceneRenderer {
         (this.opts as {onVariantChange?: (n: string | null) => void}).onVariantChange?.(name);
       },
       rasterizeTexture: (t, w, h) => this.rasterizeTextureToCanvas(t, w, h),
+      upgradeMaterial: (m) => {
+        const phys = new _T_MeshPhysicalMaterial();
+        _T_MeshStandardMaterial.prototype.copy.call(phys, m);
+        phys.defines = {...(m.defines || {}), STANDARD: '', PHYSICAL: ''};
+        phys.sheenRoughness = 0;
+        const oe = this.originalEmissives.get(m);
+        if (oe !== undefined) {
+          this.originalEmissives.delete(m);
+          this.originalEmissives.set(phys, oe);
+        }
+        const oi = this.originalEmissiveIntensities.get(m);
+        if (oi !== undefined) {
+          this.originalEmissiveIntensities.delete(m);
+          this.originalEmissiveIntensities.set(phys, oi);
+        }
+        return phys;
+      },
     });
     this.sceneModelMeshArr = this.meshObjects;
     return this.sceneModel;

@@ -5224,6 +5224,27 @@
       }
     },
     {
+      "id": "runtime:scene-graph-material-extensions",
+      "category": "runtime",
+      "name": "Scene-graph Material emissiveFactor & all 9 Khronos PBR Next material extensions (emissive_strength, clearcoat, ior, sheen, transmission, volume, specular, iridescence, anisotropy) + exportScene() round-trip",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr4b_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "XRMaterialExtensionsState, XRTextureSlot (all 12 extension slots), XRMaterialState.extensions, and XRLiveRuntimeSession emissive & 9-extension getters/setters with glTF parsing."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "MaterialExtensionsState, TextureSlot (all 12 extension slots), and XRLiveRuntimeSession emissive & 9-extension getters/setters with glTF parsing."
+        }
+      }
+    },
+    {
       "id": "method:Image.createThumbnail",
       "category": "method",
       "name": "Image.createThumbnail(width, height)",

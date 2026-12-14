@@ -1155,6 +1155,185 @@ class ThreeLiveRendererTest {
     assertEquals(1, session.meshPrimitiveMaterial(0, 0))
   }
 
+  @Test
+  fun sceneGraphMaterialExtensionsParsingAndMutation() {
+    val texturesJson = (0 until 12).joinToString(",") { """{"name":"extTex$it","source":0}""" }
+    val json =
+      """{
+      "asset":{"version":"2.0"},
+      "images":[{"name":"img0","uri":"ext.png"}],
+      "textures":[$texturesJson],
+      "materials":[{
+        "name":"PBRNext",
+        "emissiveFactor":[0.2,0.4,0.6],
+        "extensions":{
+          "KHR_materials_emissive_strength":{"emissiveStrength":3.5},
+          "KHR_materials_clearcoat":{
+            "clearcoatFactor":0.8,
+            "clearcoatRoughnessFactor":0.15,
+            "clearcoatTexture":{"index":0},
+            "clearcoatRoughnessTexture":{"index":1},
+            "clearcoatNormalTexture":{"index":2,"scale":0.6}
+          },
+          "KHR_materials_ior":{"ior":1.7},
+          "KHR_materials_sheen":{
+            "sheenColorFactor":[0.9,0.3,0.2],
+            "sheenRoughnessFactor":0.45,
+            "sheenColorTexture":{"index":3},
+            "sheenRoughnessTexture":{"index":4}
+          },
+          "KHR_materials_transmission":{
+            "transmissionFactor":0.85,
+            "transmissionTexture":{"index":5}
+          },
+          "KHR_materials_volume":{
+            "thicknessFactor":1.2,
+            "attenuationDistance":4.5,
+            "attenuationColor":[0.1,0.8,0.4],
+            "thicknessTexture":{"index":6}
+          },
+          "KHR_materials_specular":{
+            "specularFactor":0.75,
+            "specularColorFactor":[0.6,0.7,0.8],
+            "specularTexture":{"index":7},
+            "specularColorTexture":{"index":8}
+          },
+          "KHR_materials_iridescence":{
+            "iridescenceFactor":0.9,
+            "iridescenceIor":1.4,
+            "iridescenceThicknessMinimum":120.0,
+            "iridescenceThicknessMaximum":520.0,
+            "iridescenceTexture":{"index":9},
+            "iridescenceThicknessTexture":{"index":10}
+          },
+          "KHR_materials_anisotropy":{
+            "anisotropyStrength":0.65,
+            "anisotropyRotation":0.785,
+            "anisotropyTexture":{"index":11}
+          }
+        }
+      }],
+      "meshes":[{"primitives":[{"material":0}]}],
+      "nodes":[{"name":"Sphere","mesh":0}]
+    }"""
+
+    val session = XRLiveRuntimeSession.fromGlb(glbOf(json))
+    val em = session.materialEmissive(0)
+    assertNotNull(em)
+    assertEquals(0.2f, em!![0], 1e-5f)
+    assertEquals(0.4f, em[1], 1e-5f)
+    assertEquals(0.6f, em[2], 1e-5f)
+
+    val ext = session.materialExtensions(0)!!
+    assertEquals(3.5f, ext.emissiveStrength, 1e-5f)
+    assertEquals(0.8f, ext.clearcoatFactor, 1e-5f)
+    assertEquals(0.15f, ext.clearcoatRoughnessFactor, 1e-5f)
+    assertEquals(0.6f, ext.clearcoatNormalScale, 1e-5f)
+    assertEquals(1.7f, ext.ior, 1e-5f)
+    assertEquals(0.9f, ext.sheenColorFactor.r, 1e-5f)
+    assertEquals(0.45f, ext.sheenRoughnessFactor, 1e-5f)
+    assertEquals(0.85f, ext.transmissionFactor, 1e-5f)
+    assertEquals(1.2f, ext.thicknessFactor, 1e-5f)
+    assertEquals(4.5f, ext.attenuationDistance, 1e-5f)
+    assertEquals(0.8f, ext.attenuationColor.g, 1e-5f)
+    assertEquals(0.75f, ext.specularFactor, 1e-5f)
+    assertEquals(0.8f, ext.specularColorFactor.b, 1e-5f)
+    assertEquals(0.9f, ext.iridescenceFactor, 1e-5f)
+    assertEquals(1.4f, ext.iridescenceIor, 1e-5f)
+    assertEquals(120f, ext.iridescenceThicknessMinimum, 1e-5f)
+    assertEquals(520f, ext.iridescenceThicknessMaximum, 1e-5f)
+    assertEquals(0.65f, ext.anisotropyStrength, 1e-5f)
+    assertEquals(0.785f, ext.anisotropyRotation, 1e-5f)
+
+    val slots = session.materialTextureSlots(0)!!
+    val expectedSlots =
+      listOf(
+        TextureSlot.CLEARCOAT,
+        TextureSlot.CLEARCOAT_ROUGHNESS,
+        TextureSlot.CLEARCOAT_NORMAL,
+        TextureSlot.SHEEN_COLOR,
+        TextureSlot.SHEEN_ROUGHNESS,
+        TextureSlot.TRANSMISSION,
+        TextureSlot.THICKNESS,
+        TextureSlot.SPECULAR,
+        TextureSlot.SPECULAR_COLOR,
+        TextureSlot.IRIDESCENCE,
+        TextureSlot.IRIDESCENCE_THICKNESS,
+        TextureSlot.ANISOTROPY,
+      )
+    expectedSlots.forEachIndexed { idx, slot ->
+      assertEquals("extTex$idx", slots.texture(slot)?.name)
+    }
+
+    var lastEmissive: FloatArray? = null
+    var lastNotifiedIdx = -1
+    var notifyCount = 0
+    session.listener =
+      object : XRLiveRuntimeSession.Listener {
+        override fun onMaterialChanged(
+          materialIndex: Int,
+          baseColorFactor: FloatArray,
+          emissiveFactor: FloatArray,
+          metallicFactor: Float,
+          roughnessFactor: Float,
+        ) {
+          lastEmissive = emissiveFactor.copyOf()
+          lastNotifiedIdx = materialIndex
+          notifyCount++
+        }
+      }
+
+    session.setMaterialEmissiveFactor(0, 1f, 0.5f, 0f)
+    session.setMaterialEmissiveStrength(0, 5f)
+    session.setMaterialClearcoatFactor(0, 0.4f)
+    session.setMaterialClearcoatRoughnessFactor(0, 0.25f)
+    session.setMaterialClearcoatNormalScale(0, 1.5f)
+    session.setMaterialIor(0, 2.1f)
+    session.setMaterialSheenColorFactor(0, 0.2f, 0.8f, 0.9f)
+    session.setMaterialSheenRoughnessFactor(0, 0.3f)
+    session.setMaterialTransmissionFactor(0, 0.5f)
+    session.setMaterialThicknessFactor(0, 2f)
+    session.setMaterialAttenuationDistance(0, Float.POSITIVE_INFINITY)
+    session.setMaterialAttenuationColor(0, 0.5f, 0.6f, 0.7f)
+    session.setMaterialSpecularFactor(0, 0.9f)
+    session.setMaterialSpecularColorFactor(0, 0.3f, 0.4f, 0.5f)
+    session.setMaterialIridescenceFactor(0, 0.7f)
+    session.setMaterialIridescenceIor(0, 1.6f)
+    session.setMaterialIridescenceThicknessMinimum(0, 200f)
+    session.setMaterialIridescenceThicknessMaximum(0, 600f)
+    session.setMaterialAnisotropyStrength(0, 0.8f)
+    session.setMaterialAnisotropyRotation(0, -0.5f)
+
+    // Invalid NaN / negative inputs ignored without firing listener.
+    val countBeforeInvalid = notifyCount
+    session.setMaterialEmissiveStrength(0, Float.NaN)
+    session.setMaterialIor(0, -1f)
+    session.setMaterialAttenuationDistance(0, -2f)
+    assertEquals(countBeforeInvalid, notifyCount)
+
+    assertEquals(1f, lastEmissive!![0], 1e-5f)
+    assertEquals(0.4f, session.materialClearcoat(0), 1e-5f)
+    val updated = session.materialExtensions(0)!!
+    assertEquals(5f, updated.emissiveStrength, 1e-5f)
+    assertEquals(1.5f, updated.clearcoatNormalScale, 1e-5f)
+    assertEquals(2.1f, updated.ior, 1e-5f)
+    assertTrue(updated.attenuationDistance.isInfinite())
+    assertEquals(600f, updated.iridescenceThicknessMaximum, 1e-5f)
+    assertEquals(-0.5f, updated.anisotropyRotation, 1e-5f)
+
+    // Cloned variant inherits extensions and notifies listener on mutation.
+    val clonedIdx = session.createMaterialInstanceForVariant(0, "PBRNextClone", "Alt")
+    assertNotNull(clonedIdx)
+    assertEquals(updated, session.materialExtensions(clonedIdx!!))
+    val countBeforeCloneEdit = notifyCount
+    session.setMaterialIor(clonedIdx, 1.9f)
+    assertEquals(countBeforeCloneEdit + 1, notifyCount)
+    assertEquals(clonedIdx, lastNotifiedIdx)
+    session.setMaterialEmissiveFactor(clonedIdx, 0.2f, 0.3f, 0.4f)
+    assertEquals(countBeforeCloneEdit + 2, notifyCount)
+    assertEquals(0.2f, lastEmissive!![0], 1e-5f)
+  }
+
   private class FakeRenderer : ThreeLiveSceneRenderer {
     override var listener: ThreeLiveRendererListener? = null
     val visible = HashMap<Int, Boolean>()

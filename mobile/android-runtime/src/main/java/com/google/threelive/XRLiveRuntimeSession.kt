@@ -169,6 +169,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private var nextVariantId = 0
   private val clonedMaterials = ArrayList<ClonedMaterial>()
   private val materialTextureSlots: MutableList<MaterialTextureSlots>
+  private val materialExtensions: MutableList<MaterialExtensionsState>
 
   private val nodeInstanceCounts: IntArray
   private val meshDefaultMaterials: Array<IntArray>
@@ -496,6 +497,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
     materialNames = Array(m) { "" }
     materialTextureSlots = MaterialTextureSlots.parseFromGltf(root, maxMaterials = m)
     while (materialTextureSlots.size < m) materialTextureSlots.add(MaterialTextureSlots())
+    materialExtensions = MaterialExtensionsState.parseFromGltf(root, maxMaterials = m)
+    while (materialExtensions.size < m) materialExtensions.add(MaterialExtensionsState())
     tslGraphs = arrayOfNulls(m)
     tslBuffers = arrayOfNulls(m)
     dirtyTsl = BooleanArray(m)
@@ -512,13 +515,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
       if (ef != null) for (k in 0 until 3) emissive[i * 3 + k] = numOr(ef.getOrNull(k), 0.0)
       alphaCutoff[i] = numOr(mat["alphaCutoff"], 0.5)
       materialAlphaBlend[i] = MiniJson.asString(mat["alphaMode"]) == "BLEND"
-      val mExts = MiniJson.asMap(mat["extensions"])
-      val ccExt = MiniJson.asMap(mExts?.get("KHR_materials_clearcoat"))
-      if (ccExt != null) {
-        materialClearcoat[i] = maxOf(0f, numOr(ccExt["clearcoatFactor"], 0.0).toFloat())
-        materialClearcoatRoughness[i] =
-          maxOf(0f, numOr(ccExt["clearcoatRoughnessFactor"], 0.0).toFloat())
-      }
+      materialClearcoat[i] = materialExtensions[i].clearcoatFactor
+      materialClearcoatRoughness[i] = materialExtensions[i].clearcoatRoughnessFactor
       val mExtras = MiniJson.asMap(mat["extras"])
       val rawEnvInt = MiniJson.asFiniteDouble(mExtras?.get("envMapIntensity"))
       if (rawEnvInt != null) {
@@ -1113,11 +1111,11 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   /** Returns a material's `KHR_materials_clearcoat` clearcoat factor (`0` when absent). */
   fun materialClearcoat(materialIndex: Int): Float =
-    if (materialIndex in 0 until materialCount) materialClearcoat[materialIndex] else 0f
+    materialExtensions.getOrNull(materialIndex)?.clearcoatFactor ?: 0f
 
   /** Returns a material's `KHR_materials_clearcoat` clearcoat roughness factor (`0` when absent). */
   fun materialClearcoatRoughness(materialIndex: Int): Float =
-    if (materialIndex in 0 until materialCount) materialClearcoatRoughness[materialIndex] else 0f
+    materialExtensions.getOrNull(materialIndex)?.clearcoatRoughnessFactor ?: 0f
 
   /** Returns a material's explicit `extras.envMapIntensity`, or `null` when absent. */
   fun materialEnvMapIntensity(materialIndex: Int): Float? =
@@ -1392,6 +1390,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
               val clonedSlots =
                 materialTextureSlots.getOrNull(originalMaterialIndex)?.copy() ?: MaterialTextureSlots()
               materialTextureSlots.add(clonedSlots)
+              val clonedExts =
+                materialExtensions.getOrNull(originalMaterialIndex) ?: MaterialExtensionsState()
+              materialExtensions.add(clonedExts)
               (materialCount + clonedMaterials.size - 1).also { createdIndex = it }
             }
         meshVariantMappings[mi][pi].add(VariantMapping(newIdx, mutableListOf(entry.id)))
@@ -1456,6 +1457,136 @@ class XRLiveRuntimeSession(gltfJson: String) {
     val current = slots.texture(slot) ?: return
     slots.setTexture(slot, current.copy(sampler = update(current.sampler)))
   }
+
+  /** Updates the RGB `emissiveFactor` of [materialIndex] and notifies [listener]. */
+  fun setMaterialEmissiveFactor(materialIndex: Int, r: Float, g: Float, b: Float) {
+    if (!r.isFinite() || !g.isFinite() || !b.isFinite()) return
+    when {
+      materialIndex in 0 until materialCount -> {
+        val rd = r.toDouble()
+        val gd = g.toDouble()
+        val bd = b.toDouble()
+        if (
+          emissive[materialIndex * 3] == rd &&
+            emissive[materialIndex * 3 + 1] == gd &&
+            emissive[materialIndex * 3 + 2] == bd
+        ) {
+          return
+        }
+        emissive[materialIndex * 3] = rd
+        emissive[materialIndex * 3 + 1] = gd
+        emissive[materialIndex * 3 + 2] = bd
+        dirtyMaterial[materialIndex] = true
+        anyDirty = true
+        flush()
+      }
+      materialIndex in materialCount until totalMaterialCount -> {
+        val c = clonedMaterials[materialIndex - materialCount]
+        if (c.emissive[0] == r && c.emissive[1] == g && c.emissive[2] == b) return
+        c.emissive[0] = r
+        c.emissive[1] = g
+        c.emissive[2] = b
+        listener?.onMaterialChanged(
+          materialIndex,
+          c.baseColor.copyOf(),
+          c.emissive.copyOf(),
+          c.metallic,
+          c.roughness,
+        )
+      }
+    }
+  }
+
+  /** Returns the Khronos PBR Next material extension state for [materialIndex], or `null` if out of range. */
+  fun materialExtensions(materialIndex: Int): MaterialExtensionsState? =
+    materialExtensions.getOrNull(materialIndex)
+
+  /** Mutates Khronos PBR Next material extension properties for [materialIndex] and notifies [listener]. */
+  fun updateMaterialExtensions(
+    materialIndex: Int,
+    update: (MaterialExtensionsState) -> MaterialExtensionsState,
+  ) {
+    val cur = materialExtensions.getOrNull(materialIndex) ?: return
+    val next = update(cur)
+    if (next == cur) return
+    materialExtensions[materialIndex] = next
+    when {
+      materialIndex in 0 until materialCount -> {
+        materialClearcoat[materialIndex] = next.clearcoatFactor
+        materialClearcoatRoughness[materialIndex] = next.clearcoatRoughnessFactor
+        dirtyMaterial[materialIndex] = true
+        anyDirty = true
+        flush()
+      }
+      materialIndex in materialCount until totalMaterialCount -> {
+        val c = clonedMaterials[materialIndex - materialCount]
+        listener?.onMaterialChanged(
+          materialIndex,
+          c.baseColor.copyOf(),
+          c.emissive.copyOf(),
+          c.metallic,
+          c.roughness,
+        )
+      }
+    }
+  }
+
+  fun setMaterialEmissiveStrength(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withEmissiveStrength(value) }
+
+  fun setMaterialClearcoatFactor(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withClearcoatFactor(value) }
+
+  fun setMaterialClearcoatRoughnessFactor(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withClearcoatRoughnessFactor(value) }
+
+  fun setMaterialClearcoatNormalScale(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withClearcoatNormalScale(value) }
+
+  fun setMaterialIor(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withIor(value) }
+
+  fun setMaterialSheenColorFactor(materialIndex: Int, r: Float, g: Float, b: Float) =
+    updateMaterialExtensions(materialIndex) { it.withSheenColorFactor(RgbColor(r, g, b)) }
+
+  fun setMaterialSheenRoughnessFactor(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withSheenRoughnessFactor(value) }
+
+  fun setMaterialTransmissionFactor(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withTransmissionFactor(value) }
+
+  fun setMaterialThicknessFactor(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withThicknessFactor(value) }
+
+  fun setMaterialAttenuationDistance(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withAttenuationDistance(value) }
+
+  fun setMaterialAttenuationColor(materialIndex: Int, r: Float, g: Float, b: Float) =
+    updateMaterialExtensions(materialIndex) { it.withAttenuationColor(RgbColor(r, g, b)) }
+
+  fun setMaterialSpecularFactor(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withSpecularFactor(value) }
+
+  fun setMaterialSpecularColorFactor(materialIndex: Int, r: Float, g: Float, b: Float) =
+    updateMaterialExtensions(materialIndex) { it.withSpecularColorFactor(RgbColor(r, g, b)) }
+
+  fun setMaterialIridescenceFactor(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withIridescenceFactor(value) }
+
+  fun setMaterialIridescenceIor(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withIridescenceIor(value) }
+
+  fun setMaterialIridescenceThicknessMinimum(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withIridescenceThicknessMinimum(value) }
+
+  fun setMaterialIridescenceThicknessMaximum(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withIridescenceThicknessMaximum(value) }
+
+  fun setMaterialAnisotropyStrength(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withAnisotropyStrength(value) }
+
+  fun setMaterialAnisotropyRotation(materialIndex: Int, value: Float) =
+    updateMaterialExtensions(materialIndex) { it.withAnisotropyRotation(value) }
 
   /**
    * Reads a whitelisted glTF pointer (same rules as the VM). Returns a [Double], [Boolean] or
