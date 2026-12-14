@@ -52,7 +52,7 @@ class LandscapeKitTest {
     assertTrue("Expected plant/fern asset hook in compiled landscape fixture", gltfJson.contains("plant/fern"))
     assertTrue("Expected walkable navigable metadata in compiled landscape fixture", gltfJson.contains("walkable"))
 
-    // Verify vertical shiplap fence with skirtHeight emits 3 primitives (boards, posts, skirt)
+    // Verify vertical shiplap fence with skirtHeight emits 4 primitives (boards, posts, skirt, backing)
     val gltf = parse(gltfJson)
     val nodes = MiniJson.asList(gltf["nodes"]) ?: emptyList()
     val meshes = MiniJson.asList(gltf["meshes"]) ?: emptyList()
@@ -60,7 +60,7 @@ class LandscapeKitTest {
     val fenceMeshIdx = (fenceNode?.get("mesh") as? Number)?.toInt() ?: -1
     assertTrue("LandFence should reference a valid mesh", fenceMeshIdx in meshes.indices)
     val fencePrims = MiniJson.asList(MiniJson.asMap(meshes[fenceMeshIdx])?.get("primitives")) ?: emptyList()
-    assertEquals("Vertical shiplap fence with skirtHeight should have 3 primitives", 3, fencePrims.size)
+    assertEquals("Vertical shiplap fence with skirtHeight should have 4 primitives (boards, posts, skirt, backing)", 4, fencePrims.size)
   }
 
   @Test

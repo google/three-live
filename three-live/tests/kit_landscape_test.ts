@@ -17,6 +17,7 @@ import * as assert from 'assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import {AOBaker} from '../src/ao-baker';
 import {parseGLB} from '../src/glb-utils';
 import {installLandscapeKit, landscapeKitPlugin} from '../src/kit-landscape';
 import {framesPlugin} from '../src/kits/frames';
@@ -725,6 +726,7 @@ console.log('=== Running kit_landscape_test.ts (THREE.Landscape Kit Audit) ===')
   const customBoards = new T.MeshStandardMaterial({color: 0x8b6b4a, roughness: 0.8});
   const customPosts = new T.MeshStandardMaterial({color: 0x2c2e30, roughness: 0.6});
   const customSkirt = new T.MeshStandardMaterial({color: 0x5c4835, roughness: 0.85});
+  const customBacking = new T.MeshStandardMaterial({color: 0x1a1816, roughness: 0.95});
   const vFence = new L.FenceGeometry({
     path: [[0, 0, 0], [6, 0.9, 0]],
     style: 'shiplap',
@@ -739,30 +741,60 @@ console.log('=== Running kit_landscape_test.ts (THREE.Landscape Kit Audit) ===')
   });
   assertValidGeometry(vFence, 'FenceGeometry(vertical-shiplap-back-skirt)');
   check(
-    JSON.stringify(vFence.userData?.materialSlots) === JSON.stringify(['boards', 'posts', 'skirt']),
-    'FenceGeometry with skirtHeight exposes 3 materialSlots [boards, posts, skirt]',
+    JSON.stringify(vFence.userData?.materialSlots) === JSON.stringify(['boards', 'posts', 'skirt', 'backing']),
+    'FenceGeometry shiplap with skirtHeight exposes 4 materialSlots [boards, posts, skirt, backing]',
     JSON.stringify(vFence.userData?.materialSlots),
   );
-  check(vFence.groups.length === 3, `FenceGeometry with skirtHeight has 3 groups (got ${vFence.groups.length})`);
+  check(vFence.groups.length === 4, `FenceGeometry shiplap with skirtHeight has 4 groups (got ${vFence.groups.length})`);
+  // When 'backing' is omitted, Landscape.materials() defaults it to 'posts' for backwards compatibility.
   const mappedMats = L.materials(vFence, {boards: customBoards, posts: customPosts, skirt: customSkirt});
   check(
-    Array.isArray(mappedMats) && mappedMats.length === 3 && mappedMats[0] === customBoards && mappedMats[1] === customPosts && mappedMats[2] === customSkirt,
-    'THREE.Landscape.materials maps named fence slots in exact group order',
+    Array.isArray(mappedMats) &&
+      mappedMats.length === 4 &&
+      mappedMats[0] === customBoards &&
+      mappedMats[1] === customPosts &&
+      mappedMats[2] === customSkirt &&
+      mappedMats[3] === customPosts,
+    'THREE.Landscape.materials defaults omitted shiplap backing slot to posts material',
+  );
+  // Explicit 'backing' material maps independently to group 3 (shadow groove).
+  const backingMats = L.materials(vFence, {
+    boards: customBoards,
+    posts: customPosts,
+    skirt: customSkirt,
+    backing: customBacking,
+  });
+  check(
+    Array.isArray(backingMats) && backingMats.length === 4 && backingMats[3] === customBacking,
+    'THREE.Landscape.materials assigns explicit backing material to shiplap groove slot',
+  );
+  // Positional 3-element array [boards, posts, skirt] defaults 4th backing slot to posts (index 1).
+  const posArrMats = L.materials(vFence, [customBoards, customPosts, customSkirt]);
+  check(
+    Array.isArray(posArrMats) && posArrMats.length === 4 && posArrMats[3] === customPosts,
+    'THREE.Landscape.materials positional array defaults omitted backing to posts',
+  );
+  // Horizontal shiplap without skirt exposes ['boards', 'posts', 'backing'] (3 groups)
+  const hShiplap = new L.FenceGeometry({path: [[0, 0, 0], [4, 0, 0]], style: 'shiplap', detail: 'medium'});
+  check(
+    JSON.stringify(hShiplap.userData?.materialSlots) === JSON.stringify(['boards', 'posts', 'backing']) &&
+      hShiplap.groups.length === 3,
+    'Horizontal shiplap FenceGeometry exposes 3 materialSlots [boards, posts, backing]',
   );
   // Default fallback, hex color, CSS hex string (strict proxy safe), plain material options, & empty array
   const defaultMats = L.materials(vFence, {boards: 0x775533, posts: '#222222'});
   check(
-    Array.isArray(defaultMats) && defaultMats.length === 3 && defaultMats[0].color.getHex() === 0x775533 && defaultMats[1].color.getHex() === 0x222222,
+    Array.isArray(defaultMats) && defaultMats.length === 4 && defaultMats[0].color.getHex() === 0x775533 && defaultMats[1].color.getHex() === 0x222222 && defaultMats[3].color.getHex() === 0x222222,
     'THREE.Landscape.materials supports hex colors, CSS strings (strict-proxy safe), and default slot fallbacks',
   );
   const singleOptsMats = L.materials(vFence, {color: 0x446633, roughness: 0.9});
   check(
-    Array.isArray(singleOptsMats) && singleOptsMats.length === 3 && singleOptsMats[0].color.getHex() === 0x446633,
+    Array.isArray(singleOptsMats) && singleOptsMats.length === 4 && singleOptsMats[0].color.getHex() === 0x446633,
     'THREE.Landscape.materials handles plain {color, roughness} single-material options',
   );
   const emptyArrMats = L.materials(vFence, []);
   check(
-    Array.isArray(emptyArrMats) && emptyArrMats.length === 3 && emptyArrMats[0].color.getHex() !== 0xffffff,
+    Array.isArray(emptyArrMats) && emptyArrMats.length === 4 && emptyArrMats[0].color.getHex() !== 0xffffff,
     'THREE.Landscape.materials([]) falls back to per-slot defaults instead of white',
   );
 
@@ -816,9 +848,9 @@ console.log('=== Running kit_landscape_test.ts (THREE.Landscape Kit Audit) ===')
     detail: 'low',
   });
   assertValidGeometry(rakedVertFence, 'FenceGeometry(raked-vertical-shiplap)');
-  check(rakedVertFence.groups.length === 3, 'Raked vertical shiplap with skirt has 3 groups');
+  check(rakedVertFence.groups.length === 4, 'Raked vertical shiplap with skirt has 4 groups (boards, posts, skirt, backing)');
 
-  // Verify backward-compatible 2-slot output when skirtHeight === 0
+  // Verify shiplap without skirt exposes 3 groups (boards, posts, backing), while non-shiplap keeps 2
   const noSkirtFence = new L.FenceGeometry({
     path: [[0, 0, 0], [4, 0, 0]],
     style: 'shiplap',
@@ -826,7 +858,13 @@ console.log('=== Running kit_landscape_test.ts (THREE.Landscape Kit Audit) ===')
     detail: 'low',
   });
   assertValidGeometry(noSkirtFence, 'FenceGeometry(vertical-shiplap-no-skirt)');
-  check(noSkirtFence.groups.length === 2, 'Vertical shiplap without skirt keeps 2 groups');
+  check(noSkirtFence.groups.length === 3, 'Vertical shiplap without skirt has 3 groups (boards, posts, backing)');
+  const boardNoSkirtFence = new L.FenceGeometry({
+    path: [[0, 0, 0], [4, 0, 0]],
+    style: 'board',
+    detail: 'low',
+  });
+  check(boardNoSkirtFence.groups.length === 2, 'Non-shiplap board fence without skirt keeps 2 groups');
 
   // Verify TL211 on invalid orientation / postSide
   clearAuthorDiagnostics();
@@ -940,10 +978,128 @@ console.log('=== Running kit_landscape_test.ts (THREE.Landscape Kit Audit) ===')
 
   // Verify Phase 1b scene compiles cleanly via sceneToGLB with zero errors
   const p1bScene = new T.Scene();
-  p1bScene.add(new T.Mesh(vFence, L.materials(vFence, {boards: customBoards, posts: customPosts, skirt: customSkirt})));
+  p1bScene.add(new T.Mesh(vFence, L.materials(vFence, {boards: customBoards, posts: customPosts, skirt: customSkirt, backing: customBacking})));
   p1bScene.add(zonedTree);
   const p1bGlb = sceneToGLB(p1bScene);
   check(p1bGlb.byteLength > 2000, `Phase 1b landscape scene exports valid GLB (${p1bGlb.byteLength} B)`);
+
+  // 12. Landscape polish: detail:'low' lushness + crown.density, forkHeight/lean at fork, sprig cache
+  const oakMed = L.createTree({habit: 'spreading', height: 15, spread: 13, seed: 101, detail: 'medium'});
+  const oakLow = L.createTree({habit: 'spreading', height: 15, spread: 13, seed: 101, detail: 'low'});
+  const oakLowSparse = L.createTree({
+    habit: 'spreading',
+    height: 15,
+    spread: 13,
+    crown: {density: 0.35},
+    seed: 101,
+    detail: 'low',
+  });
+  const oakLowDense = L.createTree({
+    habit: 'spreading',
+    height: 15,
+    spread: 13,
+    crown: {density: 1.8},
+    seed: 101,
+    detail: 'low',
+  });
+  const countSprigs = (tree: any): number =>
+    (tree.children || []).reduce((acc: number, c: any) => acc + (c.isInstancedMesh ? c.count : 0), 0);
+  const countDrawTris = (tree: any): number =>
+    (tree.children || []).reduce((acc: number, c: any) => {
+      if (!c.isInstancedMesh) return acc;
+      const idx = c.geometry?.index?.count ?? 0;
+      return acc + (idx / 3) * c.count;
+    }, 0);
+  const medTris = countDrawTris(oakMed);
+  const lowTris = countDrawTris(oakLow);
+  const lowSprigs = countSprigs(oakLow);
+  const sparseSprigs = countSprigs(oakLowSparse);
+  const denseSprigs = countSprigs(oakLowDense);
+  check(
+    lowSprigs >= 90 && lowTris < medTris * 0.7 && lowTris > medTris * 0.18,
+    `detail:'low' 15m oak stays lush (${lowSprigs} sprigs, ${Math.round(lowTris)} vs ${Math.round(medTris)} draw tris)`,
+  );
+  check(
+    sparseSprigs < lowSprigs && lowSprigs < denseSprigs,
+    `crown.density scales foliage count monotonically (sparse=${sparseSprigs} < default=${lowSprigs} < dense=${denseSprigs})`,
+  );
+
+  // forkHeight < 0.28 on spreading habit is honored directly, and lean applies at fork height
+  const lowForkOak = L.createTree({
+    habit: 'spreading',
+    height: 16.0,
+    spread: 12.0,
+    forkHeight: 0.14,
+    lean: [-1.1, 0.35],
+    gnarl: 0.1,
+    seed: 7,
+    detail: 'low',
+  });
+  const trunkTop = lowForkOak.userData?.frames?.trunkTop?.position;
+  check(
+    Array.isArray(trunkTop) && Math.abs(trunkTop[1] - 16.0 * 0.14) < 0.15,
+    `spreading forkHeight=0.14 places trunkTop at ~2.24m (got ${trunkTop?.[1]?.toFixed(3)})`,
+  );
+  check(
+    Array.isArray(trunkTop) && Math.abs(trunkTop[0] - -1.1) < 0.15 && Math.abs(trunkTop[2] - 0.35) < 0.15,
+    `spreading lean=[-1.1, 0.35] applies directly at crown fork (got [${trunkTop?.[0]?.toFixed(3)}, ${trunkTop?.[2]?.toFixed(3)}])`,
+  );
+
+  // createTree caches/reuses sprig BufferGeometry for matching (habit, detail, localLeafLen) across seeds
+  const oakSeedA = L.createTree({habit: 'spreading', height: 12, spread: 10, seed: 11, detail: 'low'});
+  const oakSeedB = L.createTree({habit: 'spreading', height: 12, spread: 10, seed: 22, detail: 'low'});
+  const oakBroadLeaf = L.createTree({
+    habit: 'spreading',
+    height: 12,
+    spread: 10,
+    crown: {leafSize: 0.38},
+    seed: 22,
+    detail: 'low',
+  });
+  const firstFolGeo = (tree: any) => tree.children.find((c: any) => c.isInstancedMesh)?.geometry;
+  check(
+    firstFolGeo(oakSeedA) && firstFolGeo(oakSeedA) === firstFolGeo(oakSeedB),
+    'createTree shares cached sprig BufferGeometry across seeds with matching (habit, detail, localLeafLen)',
+  );
+  check(
+    firstFolGeo(oakBroadLeaf) && firstFolGeo(oakBroadLeaf) !== firstFolGeo(oakSeedA),
+    'createTree uses a distinct sprig BufferGeometry when leafSize changes',
+  );
+
+  // Audit regressions: shared sprig cache survives dispose() eviction, AOBaker does not poison cache, and bare leaning tree clamps canopyCenter
+  const cachedGeoBeforeDispose = firstFolGeo(oakSeedA);
+  const aoScene = new T.Scene();
+  const oakForAO = L.createTree({habit: 'spreading', height: 12, spread: 10, seed: 44, detail: 'low'});
+  aoScene.add(oakForAO);
+  AOBaker.bake(aoScene, {samples: 4, maxEdgeLength: 0});
+  const oakAfterAO = L.createTree({habit: 'spreading', height: 12, spread: 10, seed: 55, detail: 'low'});
+  check(
+    firstFolGeo(oakAfterAO) === cachedGeoBeforeDispose &&
+      !cachedGeoBeforeDispose.getAttribute?.('color') &&
+      Boolean(firstFolGeo(oakForAO)?.getAttribute?.('color')),
+    'AOBaker clones __sharedSprigTemplate before baking vertex colors so cached sprig template stays unpoisoned',
+  );
+  cachedGeoBeforeDispose.dispose?.();
+  const oakAfterDispose = L.createTree({habit: 'spreading', height: 12, spread: 10, seed: 33, detail: 'low'});
+  check(
+    firstFolGeo(oakAfterDispose) && firstFolGeo(oakAfterDispose) !== cachedGeoBeforeDispose,
+    'Disposing a cached sprig BufferGeometry evicts it so future createTree calls get a fresh geometry',
+  );
+  const bareLeaning = L.createTree({
+    habit: 'spreading',
+    height: 10,
+    forkHeight: 0.08,
+    lean: [10, 0],
+    foliage: false,
+    seed: 5,
+    detail: 'low',
+  });
+  const bareTT = bareLeaning.userData?.frames?.trunkTop?.position;
+  const bareCC = bareLeaning.userData?.frames?.canopyCenter?.position;
+  check(
+    Array.isArray(bareTT) && Array.isArray(bareCC) && Math.abs(bareCC[0] - bareTT[0]) < 1e-4,
+    'Bare foliage:false leaning tree aligns canopyCenter.x with clamped trunkTop.x',
+  );
 }
 
 console.log(`\n=== kit_landscape_test.ts: ${passed} passed, ${failed} failed ===`);

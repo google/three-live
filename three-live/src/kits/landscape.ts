@@ -132,6 +132,12 @@ export interface TreeCrownOptions {
    * volume scales via sprig instance count.
    */
   leafSize?: number;
+  /**
+   * Independent foliage fullness multiplier (`0.2..2.5`, default `1.0`).
+   * Scales foliage cluster density cleanly at any `detail` level (e.g. keeping
+   * `detail: 'low'` background trees lush without inflating branch tessellation).
+   */
+  density?: number;
 }
 
 /** Options for `THREE.Landscape.TreeGeometry` and `THREE.Landscape.createTree`. */
@@ -142,7 +148,7 @@ export interface TreeOptions {
   trunkDiameter?: number;
   /** Fraction `0.08..0.9` of height where primary scaffold branches emerge. */
   forkHeight?: number;
-  /** Trunk lean offset in meters (`[dx, dz]` or scalar `dx`). */
+  /** Trunk lean offset in meters (`[dx, dz]` or scalar `dx`) at the trunk top / crown fork. */
   lean?: number | readonly [number, number];
   /** Organic trunk/branch sinuosity (`0..1`). */
   gnarl?: number;
@@ -1062,7 +1068,9 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     const golden = 2.399963229728653;
     const spreadR = 0.52;
     const subR = spreadR * 0.34;
-    const lowBoost = detail === 'low' ? 1.12 : 1.0;
+    // Compensate fewer leaflets per sprig at detail:'low' with slightly broader leaflets
+    // so background canopies stay visually full at low triangle cost.
+    const lowBoost = detail === 'low' ? 1.32 : 1.0;
     for (let i = 0; i < count; i++) {
       const sub = i % 4;
       const subA = sub * 1.5707963 + 0.4;
@@ -1157,7 +1165,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
   interface TreeBuildData {
     habit: TreeHabit;
     barkBuilder: MeshBuilder;
-    protoBuilder: MeshBuilder;
+    protoBuilder: MeshBuilder | null;
+    sprigCacheKey: string;
     instances: FoliageInstance[];
     frames: Record<string, {position: V3; normal: V3; up: V3}>;
     height: number;
@@ -1311,6 +1320,10 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
           : clamp(height * 0.055, 0.12, 1.4);
     const trunkDiameter = clamp(num(opts.trunkDiameter, defaultDiam), 0.03, 3.0);
     const trunkR = trunkDiameter * 0.5;
+    const hasExplicitFork =
+      opts.forkHeight !== undefined &&
+      opts.forkHeight !== null &&
+      Number.isFinite(Number(opts.forkHeight));
     const forkHeight = clamp(num(opts.forkHeight, defaultFork[habit]), 0.08, 0.9);
     const gnarl = clamp(num(opts.gnarl, defaultGnarl[habit]), 0, 1);
     const rootFlare = clamp(num(opts.rootFlare, habit === 'palm' ? 1.35 : 1.65), 1, 2.5);
@@ -1368,6 +1381,10 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       opts.crown && typeof opts.crown.leafSize === 'number' && Number.isFinite(opts.crown.leafSize)
         ? clamp(opts.crown.leafSize, 0.04, 0.55)
         : defaultLeafSize;
+    const crownDensity =
+      opts.crown && typeof opts.crown.density === 'number' && Number.isFinite(opts.crown.density)
+        ? clamp(opts.crown.density, 0.2, 2.5)
+        : 1.0;
     // Keep broadleaf sprig instances at a realistic bounded physical scale (~0.30..1.15 m)
     // so large mature trees scale canopy volume by sprig COUNT, not giant leaves.
     const sprigNominalScale =
@@ -1541,7 +1558,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       );
       const crownBase = v3Add(trunkTopPos, [0, height * 0.045, 0]);
       if (foliage) {
-        const frondCount = Math.round(clamp((detail === 'low' ? 11 : detail === 'high' ? 20 : 15), 6, 26));
+        const baseFronds = detail === 'low' ? 12 : detail === 'high' ? 20 : 15;
+        const frondCount = Math.round(clamp(baseFronds * crownDensity, 6, 26));
         const frondLen = clamp(spread * 0.54, height * 0.2, height * 0.65);
         for (let i = 0; i < frondCount; i++) {
           const tier = i < frondCount * 0.38 ? 0 : i < frondCount * 0.78 ? 1 : 2;
@@ -1606,11 +1624,16 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
           const br0 = Math.max(0.015, trunkR * (1 - t * 0.78) * 0.36);
           const {pts, tip, pruned} = growLimbSpline(origin, dir, bLen, br0, br0 * 0.28, gnarl * 0.5, twigSegs, 3, -bLen * 0.08 * (1 - wf));
           if (pruned) continue;
-          const padScale = clamp(spread * 0.44 * (1 - wf * 0.45), 0.5, 3.0);
+          const padScale = clamp(spread * 0.44 * (1 - wf * 0.45), 0.5, 3.0) * (detail === 'low' ? 1.12 : 1.0);
           // Place overlapping needle-spray pads along the bough + tip
-          addFoliageCluster(evalCatmullRom(pts, 0.36), padScale * 0.88, dir, wf > 0.65 ? 1 : 0);
+          if (crownDensity >= 0.55) {
+            addFoliageCluster(evalCatmullRom(pts, 0.36), padScale * 0.88, dir, wf > 0.65 ? 1 : 0);
+          }
           addFoliageCluster(evalCatmullRom(pts, 0.7), padScale * 0.96, dir, wf > 0.55 ? 2 : 1);
           addFoliageCluster(tip, padScale, dir, wf > 0.45 ? 2 : 1);
+          if (crownDensity > 1.35) {
+            addFoliageCluster(evalCatmullRom(pts, 0.52), padScale * 0.92, dir, wf > 0.55 ? 2 : 1);
+          }
         }
       }
       // Apical leader crown tuft
@@ -1641,23 +1664,39 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
 
         if (order >= maxOrder) {
           if (withFoliage) {
-            const clusterBase = sprigNominalScale;
+            const lowScaleBoost = detail === 'low' && !forBakedGeometry ? 1.12 : 1.0;
+            const clusterBase = sprigNominalScale * lowScaleBoost;
             addFoliageCluster(tip, clusterBase, tipDir);
-            addFoliageCluster(evalCatmullRom(pts, 0.62), clusterBase * 0.9, tipDir);
-            const extraClouds = forBakedGeometry
+            if (crownDensity >= 0.4) {
+              addFoliageCluster(evalCatmullRom(pts, 0.62), clusterBase * 0.9, tipDir);
+            }
+            // At detail:'low', maxOrder drops from 3->2 (~3x fewer terminal twigs), so compensate
+            // per-tip cloud count & radial fill so background trees remain lush at low tri cost.
+            const rawExtra = forBakedGeometry
               ? detail === 'low'
-                ? 0
-                : 1
+                ? Math.min(2, Math.max(0, Math.round(0.6 * crownDensity)))
+                : Math.min(3, Math.max(0, Math.round(1.0 * crownDensity)))
               : Math.min(
-                  detail === 'low' ? 5 : detail === 'high' ? 10 : 8,
-                  Math.round((detail === 'low' ? 2 : detail === 'high' ? 5 : 3.5) * crownCloudFactor),
+                  detail === 'low' ? 14 : detail === 'high' ? 16 : 12,
+                  Math.max(
+                    0,
+                    Math.round(
+                      (detail === 'low' ? 5.5 : detail === 'high' ? 5.0 : 3.5) *
+                        crownCloudFactor *
+                        crownDensity,
+                    ),
+                  ),
                 );
-            for (let k = 0; k < extraClouds; k++) {
+            for (let k = 0; k < rawExtra; k++) {
               const ang = k * 2.399963229728653 + rng() * 0.85;
-              const frac = (k + 0.5) / Math.max(1, extraClouds);
-              const rad = clusterBase * (0.48 + 0.82 * Math.sqrt(frac));
+              const frac = (k + 0.5) / Math.max(1, rawExtra);
+              const radMult = detail === 'low' ? 0.96 : 0.82;
+              const rad = clusterBase * (0.48 + radMult * Math.sqrt(frac));
               const dy = (rng() - 0.32) * rad * 0.58;
-              const anchor = k % 3 === 2 ? evalCatmullRom(pts, 0.58 + rng() * 0.32) : tip;
+              const anchor =
+                k % 3 === 2
+                  ? evalCatmullRom(pts, (detail === 'low' ? 0.38 : 0.58) + rng() * 0.42)
+                  : tip;
               const offPos: V3 = [
                 anchor[0] + Math.cos(ang) * rad,
                 anchor[1] + dy,
@@ -1669,16 +1708,19 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
           return;
         }
 
-        // Mid-branch foliage on secondary limbs for lush interior canopy depth
-        if (withFoliage && order >= 2) {
+        // Mid-branch foliage on secondary limbs (and order-1 boughs at detail:'low') for lush interior canopy depth
+        if (withFoliage && (order >= 2 || (detail === 'low' && order === 1 && !forBakedGeometry))) {
           const clusterBase = sprigNominalScale * 0.92;
-          addFoliageCluster(evalCatmullRom(pts, 0.72), clusterBase, tipDir);
+          if (crownDensity >= 0.45) {
+            addFoliageCluster(evalCatmullRom(pts, 0.72), clusterBase, tipDir);
+          }
           if (!forBakedGeometry) {
-            const midCount = crownCloudFactor > 1.7 ? 2 : 1;
+            const baseMid = crownCloudFactor > 1.7 ? 2 : 1;
+            const midCount = Math.min(4, Math.max(0, Math.round(baseMid * crownDensity)));
             for (let k = 0; k < midCount; k++) {
               const ang = rng() * TAU;
               const rad = clusterBase * (0.45 + 0.45 * rng());
-              const anchor = evalCatmullRom(pts, 0.52 + k * 0.28);
+              const anchor = evalCatmullRom(pts, 0.48 + (k / Math.max(1, midCount)) * 0.38);
               addFoliageCluster(
                 [anchor[0] + Math.cos(ang) * rad, anchor[1] + (rng() - 0.25) * rad * 0.45, anchor[2] + Math.sin(ang) * rad],
                 clusterBase * (0.82 + 0.26 * rng()),
@@ -1741,19 +1783,36 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         const stemOff = isMulti ? trunkR * 0.65 : 0;
         const startPt: V3 = [Math.cos(stemAz) * stemOff, 0, Math.sin(stemAz) * stemOff];
         const stemTopH = isMulti
-          ? height * (0.34 + 0.14 * rng())
+          ? hasExplicitFork
+            ? baseForkY
+            : height * (0.34 + 0.14 * rng())
           : habit === 'columnar'
             ? height * 0.82
             : habit === 'oval'
-              ? height * 0.58
-              : Math.max(baseForkY, height * 0.28);
+              ? hasExplicitFork
+                ? baseForkY
+                : height * 0.58
+              : baseForkY;
         const topSpread = isMulti ? spread * 0.16 : 0;
-        const midWiggleX = (rng() - 0.5) * gnarl * height * 0.1;
-        const midWiggleZ = (rng() - 0.5) * gnarl * height * 0.1;
+        const wiggleScale = Math.min(height, stemTopH * 2.5) * 0.1;
+        const midWiggleX = (rng() - 0.5) * gnarl * wiggleScale;
+        const midWiggleZ = (rng() - 0.5) * gnarl * wiggleScale;
+        // Apply `lean` directly at the crown fork (`stemTopH`) for spreading/oval/multi-stem
+        // broadleaf trunks (clamped against stemTopH so low forks stay physically plausible);
+        // columnar trunks reach ~82% of height so scale proportionally along the leader.
+        const forkMaxLean = Math.min(height * 0.6, Math.max(0.25, stemTopH * 1.6));
+        const stemLeanX =
+          habit === 'columnar'
+            ? leanX * (stemTopH / height)
+            : clamp(leanX, -forkMaxLean, forkMaxLean);
+        const stemLeanZ =
+          habit === 'columnar'
+            ? leanZ * (stemTopH / height)
+            : clamp(leanZ, -forkMaxLean, forkMaxLean);
         const topPt: V3 = [
-          leanX * (stemTopH / height) + Math.cos(stemAz) * topSpread,
+          stemLeanX + Math.cos(stemAz) * topSpread,
           stemTopH,
-          leanZ * (stemTopH / height) + Math.sin(stemAz) * topSpread,
+          stemLeanZ + Math.sin(stemAz) * topSpread,
         ];
         const pts: V3[] = [
           startPt,
@@ -1854,17 +1913,39 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       }
     }
 
-    // Compute foliage prototype
-    const protoBuilder =
-      habit === 'palm'
+    // Compute foliage prototype (with per-install cache key for instanced `createTree` reuse)
+    const qLeafBin = Math.round(localLeafLen * 100);
+    const qLeafLen = qLeafBin / 100;
+    const sprigCacheKey = `${habit}|${leafDetail}|${
+      habit === 'palm' || habit === 'conifer' ? 0 : qLeafBin
+    }`;
+    const protoSeed = forBakedGeometry
+      ? seed
+      : (() => {
+          let h = 2166136261 >>> 0;
+          for (let i = 0; i < sprigCacheKey.length; i++) {
+            h ^= sprigCacheKey.charCodeAt(i);
+            h = Math.imul(h, 16777619) >>> 0;
+          }
+          return h || 1;
+        })();
+    const canReuseCachedSprig = !forBakedGeometry && typeof InstancedMesh === 'function' && sprigGeomCache.has(sprigCacheKey);
+    const protoBuilder = canReuseCachedSprig
+      ? null
+      : habit === 'palm'
         ? buildPalmFrondProto(leafDetail)
         : habit === 'conifer'
-          ? buildNeedleSprayProto(leafDetail, seed)
-          : buildLeafSprigProto(leafDetail, seed, localLeafLen, forBakedGeometry);
+          ? buildNeedleSprayProto(leafDetail, protoSeed)
+          : buildLeafSprigProto(
+              leafDetail,
+              protoSeed,
+              forBakedGeometry ? localLeafLen : qLeafLen,
+              forBakedGeometry,
+            );
 
     // If building baked single BufferGeometry (`TreeGeometry`) or enforcing tight maxTriangles,
     // trim instance count deterministically if needed so triangle count stays within budget.
-    if (forBakedGeometry && foliage && instances.length > 0) {
+    if (forBakedGeometry && foliage && instances.length > 0 && protoBuilder) {
       const barkTris = barkBuilder.triCount();
       const protoTris = Math.max(1, protoBuilder.triCount());
       const defaultMaxBaked = detail === 'low' ? 2200 : detail === 'high' ? 14000 : 6500;
@@ -1901,9 +1982,9 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       cy /= instances.length;
       cz /= instances.length;
     } else {
-      cx = leanX;
-      cy = height * 0.65;
-      cz = leanZ;
+      cx = trunkTopPos[0];
+      cy = Math.max(trunkTopPos[1], height * 0.65);
+      cz = trunkTopPos[2];
       maxY = height;
     }
 
@@ -1918,6 +1999,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       habit,
       barkBuilder,
       protoBuilder,
+      sprigCacheKey,
       instances,
       frames,
       height,
@@ -1926,6 +2008,13 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       clampedByBudget,
     };
   };
+
+  // Bounded per-install cache of shared instanced foliage sprig BufferGeometries
+  // keyed by (habit, leafDetail, quantized localLeafLen) so multi-tree scenes
+  // deduplicate foliage vertex buffers cleanly without leaking across sandboxes.
+  const SPRIG_CACHE_MAX = 32;
+  // tslint:disable-next-line:no-any
+  const sprigGeomCache = new Map<string, any>();
 
   // Append a MeshBuilder bucket transformed by (pos, quat, scale) into another builder.
   const appendTransformedBucket = (
@@ -1974,7 +2063,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       // Copy bark into group 0
       appendTransformedBucket(out, 0, data.barkBuilder.buckets[0], [0, 0, 0], [0, 0, 0, 1], [1, 1, 1]);
       // Bake foliage sprigs into group 1
-      if (data.foliage && data.instances.length > 0) {
+      if (data.foliage && data.instances.length > 0 && data.protoBuilder) {
         const protoBk = data.protoBuilder.buckets[0];
         for (let i = 0; i < data.instances.length; i++) {
           const inst = data.instances[i];
@@ -2032,8 +2121,41 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       grp.add(trunkMesh);
 
       if (data.foliage && data.instances.length > 0) {
-        const protoGeom = new BufferGeometry();
-        data.protoBuilder.applyTo(protoGeom);
+        // tslint:disable-next-line:no-any
+        let protoGeom: any = null;
+        if (typeof InstancedMesh === 'function') {
+          protoGeom = sprigGeomCache.get(data.sprigCacheKey) ?? null;
+          if (!protoGeom && data.protoBuilder) {
+            protoGeom = new BufferGeometry();
+            data.protoBuilder.applyTo(protoGeom);
+            // Tag as shared template so AOBaker clones before mutating vertex colors/subdivision,
+            // and evict from cache if a caller explicitly disposes the geometry.
+            protoGeom.userData = {...(protoGeom.userData || {}), __sharedSprigTemplate: true};
+            const cacheKey = data.sprigCacheKey;
+            const origDispose = protoGeom.dispose;
+            if (typeof origDispose === 'function') {
+              try {
+                Object.defineProperty(protoGeom, 'dispose', {
+                  configurable: true,
+                  writable: true,
+                  value() {
+                    if (sprigGeomCache.get(cacheKey) === protoGeom) {
+                      sprigGeomCache.delete(cacheKey);
+                    }
+                    return origDispose.call(this);
+                  },
+                });
+              } catch {
+                // Non-extensible sandbox geometry instances still share safely.
+              }
+            }
+            if (sprigGeomCache.size >= SPRIG_CACHE_MAX) {
+              const oldest = sprigGeomCache.keys().next().value;
+              if (oldest !== undefined) sprigGeomCache.delete(oldest);
+            }
+            sprigGeomCache.set(cacheKey, protoGeom);
+          }
+        }
 
         // Split instances into up to 3 tone buckets for natural canopy depth.
         const toneBuckets: FoliageInstance[][] = [[], [], []];
@@ -2053,7 +2175,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
               : !Array.isArray(userFol) && userFol
                 ? userFol
                 : new MeshStandardMaterial({color: pal.tones[t], roughness: 0.78, metalness: 0.0});
-          if (typeof InstancedMesh === 'function') {
+          if (typeof InstancedMesh === 'function' && protoGeom) {
             const instMesh = new InstancedMesh(protoGeom, mat, list.length);
             instMesh.name = toneNames[t];
             for (let i = 0; i < list.length; i++) {
@@ -2062,7 +2184,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
             }
             if (instMesh.instanceMatrix) instMesh.instanceMatrix.needsUpdate = true;
             grp.add(instMesh);
-          } else {
+          } else if (data.protoBuilder) {
             // Fallback if InstancedMesh is unavailable in a minimal mock.
             const baked = createBuilder(1);
             for (let i = 0; i < list.length; i++) {
@@ -3203,9 +3325,11 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       }
     }
 
-    // Group 0 = boards/pickets, 1 = posts/rails/cap/backing, 2 = skirt (when skirtHeight > 0)
-    const b = createBuilder(hasSkirtSlot ? 3 : 2);
+    // Group 0 = boards/pickets, 1 = posts/rails/cap, optional skirt (2), optional shiplap backing (2 or 3)
+    const hasBackingSlot = style === 'shiplap';
+    const b = createBuilder(2 + (hasSkirtSlot ? 1 : 0) + (hasBackingSlot ? 1 : 0));
     const skirtMatIdx = hasSkirtSlot ? 2 : 1;
+    const backingMatIdx = hasBackingSlot ? (hasSkirtSlot ? 3 : 2) : 1;
     const halfP = postSize * 0.5;
     // Lateral placement offsets along bay.az:
     // - 'center': posts sit on centerline (lat=0), bays inset between posts
@@ -3433,14 +3557,14 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
 
       // Boards / planks / pickets (group 0)
       if (style === 'shiplap' && !isVertShiplap) {
-        // Horizontal shiplap: non-overlapping solid shadow backing (group 1) + horizontal planks (group 0)
+        // Horizontal shiplap: non-overlapping solid shadow backing (backingMatIdx) + horizontal planks (group 0)
         const shLat = postSide === 'center' ? thickness * 0.2 : 0;
         const backHT = thickness * 0.22;
         const plankHT = thickness * 0.27;
         const backLat = shLat - cleanFaceSign * (thickness * 0.28);
         const plankLat = shLat + cleanFaceSign * (thickness * 0.23);
         addSlopedPanel(
-          1,
+          backingMatIdx,
           pA,
           pB,
           bay.az,
@@ -3473,13 +3597,13 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
           totalMembers++;
         }
       } else if (isVertShiplap) {
-        // Vertical opaque shiplap: non-overlapping continuous solid backing (group 1) behind proud vertical boards (group 0).
+        // Vertical opaque shiplap: non-overlapping continuous solid backing (backingMatIdx) behind proud vertical boards (group 0).
         // Zero overlap along az eliminates TL308 coplanar z-fighting while keeping the fence 100% opaque.
         const backHT = thickness * 0.22;
         const boardHT = thickness * 0.27;
         const backLat = boardLat - cleanFaceSign * (thickness * 0.28);
         const faceLat = boardLat + cleanFaceSign * (thickness * 0.23);
-        addSlopedPanel(1, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, backHT, backLat);
+        addSlopedPanel(backingMatIdx, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, backHT, backLat);
         if (simplifyBoards) {
           addSlopedPanel(0, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, boardHT, faceLat);
         } else {
@@ -3584,8 +3708,11 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
 
     b.applyTo(this);
     const midIdx = Math.floor(pts.length / 2);
+    const fenceSlots = ['boards', 'posts'];
+    if (hasSkirtSlot) fenceSlots.push('skirt');
+    if (hasBackingSlot) fenceSlots.push('backing');
     this.userData = {
-      materialSlots: hasSkirtSlot ? ['boards', 'posts', 'skirt'] : ['boards', 'posts'],
+      materialSlots: fenceSlots,
       frames: {
         base: {position: [pts[midIdx][0], pts[midIdx][1], pts[midIdx][2]], normal: [0, -1, 0], up: [0, 0, 1]},
         start: {position: [pts[0][0], pts[0][1], pts[0][2]], normal: [0, 1, 0], up: [0, 0, 1]},
@@ -3612,7 +3739,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         slot === 'wall' ? 0x8d887e :
         slot === 'coping' || slot === 'curb' ? 0xb8b2a6 :
         slot === 'boards' ? 0x8e6b48 :
-        slot === 'posts' ? 0x4a423a : 0x888888;
+        slot === 'posts' ? 0x4a423a :
+        slot === 'backing' ? 0x26221e : 0x888888;
       return new MeshStandardMaterial({color: col, roughness: 0.86, metalness: 0.0});
     };
     // tslint:disable-next-line:no-any
@@ -3676,11 +3804,28 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         const out = slots.map((s) => fallback(s));
         return out.length === 1 ? out[0] : out;
       }
-      const out = slots.map((s, i) => coerceMat(spec[i] ?? spec[spec.length - 1], s));
+      const postsIdx = slots.indexOf('posts');
+      const out = slots.map((s, i) => {
+        const raw =
+          spec[i] !== undefined
+            ? spec[i]
+            : s === 'backing' && postsIdx >= 0 && spec[postsIdx] !== undefined
+              ? spec[postsIdx]
+              : spec[spec.length - 1];
+        return coerceMat(raw, s);
+      });
       return out.length === 1 ? out[0] : out;
     }
     if (spec && typeof spec === 'object' && !spec.isMaterial && !isSingleMatOpts(spec)) {
-      const out = slots.map((s) => coerceMat(spec[s], s));
+      const hasOwn = Object.prototype.hasOwnProperty;
+      const out = slots.map((s) => {
+        const raw = hasOwn.call(spec, s)
+          ? spec[s]
+          : s === 'backing' && hasOwn.call(spec, 'posts')
+            ? spec.posts
+            : undefined;
+        return coerceMat(raw, s);
+      });
       return out.length === 1 ? out[0] : out;
     }
     if (spec !== undefined && spec !== null) {
