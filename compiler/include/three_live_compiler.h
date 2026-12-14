@@ -48,6 +48,25 @@ typedef ThreeLiveGlbBuffer ThreeLiveBuffer;
  */
 ThreeLiveGlbBuffer three_live_compile(const char* script);
 
+/** Trusted local limits profile codes for `three_live_compile*_trusted`. */
+#define THREE_LIVE_LIMITS_STRICT 0u
+#define THREE_LIVE_LIMITS_WEB 1u
+#define THREE_LIVE_LIMITS_STUDIO 2u
+
+/**
+ * Compiles a trusted local Three.js scene script into a binary GLB wire buffer using the
+ * requested limits profile (`THREE_LIVE_LIMITS_STRICT` = 0, `WEB` = 1, or `STUDIO` = 2).
+ *
+ * Untrusted inputs must continue calling `three_live_compile` (hard-pinned to strict).
+ */
+ThreeLiveGlbBuffer three_live_compile_trusted(const char* script, uint8_t limits_profile);
+
+/**
+ * Compiles a trusted local Three.js scene script directly into a binary USDZ wire buffer using
+ * the requested limits profile (`THREE_LIVE_LIMITS_STRICT` = 0, `WEB` = 1, or `STUDIO` = 2).
+ */
+ThreeLiveBuffer three_live_compile_usdz_trusted(const char* script, uint8_t limits_profile);
+
 /**
  * Compiles a procedural Three.js scene script directly into a binary USDZ wire buffer.
  *
