@@ -325,6 +325,159 @@ test('createDiningSet uses InstancedMesh and places all chairs cleanly', () => {
   const roundDs = F.createDiningSet({name: 'RoundDining', table: {topShape: 'round', width: 1.2}, chairCount: 4, detail: 'low'});
   const roundInst = roundDs.children.find((c: any) => c.isInstancedMesh);
   assert.ok(roundInst && roundInst.count === 4);
+
+  // Full under-table tuck (tuck=1.0) insets armless chair center under tabletop (~4cm backrest clearance)
+  const tucked = F.createDiningSet({
+    name: 'TuckedDining',
+    table: {width: 1.8, depth: 0.95, height: 0.75},
+    chair: {arms: 'none', depth: 0.52},
+    chairCount: 4,
+    tuck: 1.0,
+    detail: 'low',
+  });
+  const untucked = F.createDiningSet({
+    name: 'UntuckedDining',
+    table: {width: 1.8, depth: 0.95, height: 0.75},
+    chair: {arms: 'none', depth: 0.52},
+    chairCount: 4,
+    tuck: 0.0,
+    detail: 'low',
+  });
+  const tuckedInst = tucked.children.find((c: any) => c.isInstancedMesh);
+  const untuckedInst = untucked.children.find((c: any) => c.isInstancedMesh);
+  const tuckedZ = Math.abs(tuckedInst.instanceMatrix.array[14]);
+  const untuckedZ = Math.abs(untuckedInst.instanceMatrix.array[14]);
+  assert.ok(
+    tuckedZ < 0.95 * 0.5 - 0.10,
+    `tuck=1.0 armless chair center must tuck well under tabletop edge (|z|=${tuckedZ.toFixed(3)} vs edge 0.475)`,
+  );
+  assert.ok(
+    untuckedZ > 0.95 * 0.5 + 0.52 * 0.5 + 0.20,
+    `tuck=0.0 chair stays pulled out cleanly (|z|=${untuckedZ.toFixed(3)})`,
+  );
+
+  // Armed chairs at tuck=1.0 must stop outside the tabletop/apron instead of clipping arms into apron
+  const armedTucked = F.createDiningSet({
+    name: 'ArmedTuckedDining',
+    table: {width: 1.8, depth: 0.95, height: 0.75, apron: true},
+    chair: {arms: 'open', depth: 0.52},
+    chairCount: 4,
+    tuck: 1.0,
+    detail: 'low',
+  });
+  const armedInst = armedTucked.children.find((c: any) => c.isInstancedMesh);
+  const armedZ = Math.abs(armedInst.instanceMatrix.array[14]);
+  assert.ok(
+    armedZ > tuckedZ + 0.20,
+    `Armed chair at tuck=1.0 must clear table apron (armed |z|=${armedZ.toFixed(3)} > armless ${tuckedZ.toFixed(3)})`,
+  );
+
+  // Round pedestal table at tuck=1.0 clears solid pedestal footR (0.33m) and adjacent chairs cleanly
+  const roundTucked = F.createDiningSet({
+    name: 'RoundTucked',
+    table: {topShape: 'round', width: 1.1, base: 'pedestal'},
+    chair: {arms: 'none', width: 0.48, depth: 0.52},
+    chairCount: 4,
+    tuck: 1.0,
+    detail: 'low',
+  });
+  const rtInst = roundTucked.children.find((c: any) => c.isInstancedMesh);
+  const rtR = Math.hypot(rtInst.instanceMatrix.array[12], rtInst.instanceMatrix.array[14]);
+  assert.ok(
+    rtR - 0.52 * 0.5 >= 0.33,
+    `Round pedestal table tuck=1.0 front legs must clear footR=0.33m (front r=${(rtR - 0.26).toFixed(3)})`,
+  );
+
+  // Audit regressions: edge-crossing scan catches single-segment solid/mesh/tall-crest backrests
+  // and armed chairs on low tables without piercing the tabletop.
+  for (const [label, tOpts, cOpts] of [
+    ['solid-back', {width: 1.8, depth: 0.95, height: 0.75}, {back: 'solid', height: 0.82, depth: 0.52}],
+    ['mesh-back', {width: 1.8, depth: 0.95, height: 0.75}, {back: 'mesh', height: 0.90, depth: 0.52}],
+    ['tall-crest', {width: 1.8, depth: 0.95, height: 0.75}, {back: 'crest', height: 0.96, depth: 0.52}],
+    ['low-table-arms', {width: 1.6, depth: 0.90, height: 0.58, apron: true}, {arms: 'open', depth: 0.52}],
+  ] as const) {
+    const s = F.createDiningSet({name: `Edge_${label}`, table: tOpts, chair: cOpts, chairCount: 4, tuck: 1.0, detail: 'low'});
+    const ci = s.children.find((c: any) => c.isInstancedMesh);
+    const cz = Math.abs(ci.instanceMatrix.array[14]);
+    const edgeZ = (tOpts.depth as number) * 0.5;
+    if (label === 'low-table-arms') {
+      assert.ok(cz > edgeZ + 0.10, `${label}: armrests must not pierce low tabletop (|z|=${cz.toFixed(3)})`);
+    } else {
+      assert.ok(
+        cz < edgeZ - 0.10 && cz > edgeZ - 0.24,
+        `${label}: backrest must tuck cleanly ~4cm clear of edge (|z|=${cz.toFixed(3)}, edge=${edgeZ})`,
+      );
+    }
+  }
+
+  // 6-chair & 8-chair rectangular dining sets at tuck=1.0 must have zero corner chair overlap
+  for (const [tw, count] of [[1.8, 6], [2.2, 8]] as const) {
+    const s = F.createDiningSet({
+      name: `NoOverlap_${count}`,
+      table: {width: tw, depth: 0.95, height: 0.75},
+      chair: {arms: 'none', width: 0.48, depth: 0.52},
+      chairCount: count,
+      tuck: 1.0,
+      detail: 'low',
+    });
+    const ci = s.children.find((c: any) => c.isInstancedMesh);
+    const boxes: Array<[number, number, number, number]> = [];
+    for (let i = 0; i < ci.count; i++) {
+      const m = ci.instanceMatrix.array;
+      const px = m[i * 16 + 12];
+      const pz = m[i * 16 + 14];
+      const isEnd = Math.abs(m[i * 16]) < 0.5; // rotated ±90 deg
+      const hx = (isEnd ? 0.52 : 0.48) * 0.5;
+      const hz = (isEnd ? 0.48 : 0.52) * 0.5;
+      boxes.push([px - hx, px + hx, pz - hz, pz + hz]);
+    }
+    for (let a = 0; a < boxes.length; a++) {
+      for (let b = a + 1; b < boxes.length; b++) {
+        const ox = Math.min(boxes[a][1], boxes[b][1]) - Math.max(boxes[a][0], boxes[b][0]);
+        const oz = Math.min(boxes[a][3], boxes[b][3]) - Math.max(boxes[a][2], boxes[b][2]);
+        assert.ok(
+          ox <= 0.005 || oz <= 0.005,
+          `${count}-chair rect tuck=1.0 chairs ${a}&${b} overlap by (${ox.toFixed(3)}, ${oz.toFixed(3)})`,
+        );
+      }
+    }
+  }
+
+  // Elongated oval dining set at tuck=1.0 tucks under tabletop without adjacent chair collision
+  const ovalSet = F.createDiningSet({
+    name: 'OvalTucked',
+    table: {topShape: 'oval', width: 2.0, depth: 0.95, height: 0.75, base: 'four-leg'},
+    chair: {arms: 'none', width: 0.48, depth: 0.52},
+    chairCount: 6,
+    tuck: 1.0,
+    detail: 'low',
+  });
+  const ovalInst = ovalSet.children.find((c: any) => c.isInstancedMesh);
+  const ovalMinYAxisR = Math.min(
+    ...[0, 1, 2, 3, 4, 5].map((i) =>
+      Math.hypot(ovalInst.instanceMatrix.array[i * 16 + 12], ovalInst.instanceMatrix.array[i * 16 + 14]),
+    ),
+  );
+  assert.ok(
+    ovalMinYAxisR < 0.95 * 0.5 + 0.10,
+    `Elongated oval tuck=1.0 must tuck cleanly instead of over-constraining by min(tw,td) (minR=${ovalMinYAxisR.toFixed(3)})`,
+  );
+
+  // Table with lowerShelf keeps tucked chair front legs cleanly outside shelf
+  const shelfSet = F.createDiningSet({
+    name: 'ShelfDining',
+    table: {width: 1.8, depth: 0.95, height: 0.75, lowerShelf: true},
+    chair: {arms: 'none', width: 0.48, depth: 0.52},
+    chairCount: 4,
+    tuck: 1.0,
+    detail: 'low',
+  });
+  const shelfInst = shelfSet.children.find((c: any) => c.isInstancedMesh);
+  const shelfZ = Math.abs(shelfInst.instanceMatrix.array[14]);
+  assert.ok(
+    shelfZ - 0.52 * 0.5 >= 0.95 * 0.38,
+    `lowerShelf dining table must keep chair front legs outside shelf (frontZ=${(shelfZ - 0.26).toFixed(3)})`,
+  );
 });
 
 test('interactive rigs (createCredenzaGroup, createNightstandGroup, createLampGroup) emit valid KHR_interactivity', () => {

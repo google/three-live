@@ -7593,15 +7593,15 @@ fn test_phase1b_landscape_and_furniture_followups() {
         );
     }
 
-    // Verify VerticalShiplapFence has 3 primitives (boards, posts, skirt)
+    // Verify VerticalShiplapFence has 4 primitives (boards, posts, skirt, backing)
     let fence_node =
         nodes.iter().find(|n| n["name"].as_str() == Some("VerticalShiplapFence")).unwrap();
     let fence_mesh_idx = fence_node["mesh"].as_u64().unwrap() as usize;
     let fence_prims = gltf["meshes"][fence_mesh_idx]["primitives"].as_array().unwrap();
     assert_eq!(
         fence_prims.len(),
-        3,
-        "VerticalShiplapFence with skirtHeight must emit 3 primitives"
+        4,
+        "VerticalShiplapFence with skirtHeight must emit 4 primitives"
     );
 
     // Verify AttachedLamp is upright (no 180-deg flip from old +Y base normal!)
@@ -10767,4 +10767,118 @@ fn test_phase5b_planar_mirror_schema_glb_usdz() {
         "Out-of-range planarMirror fields must emit TL202, got {:?}",
         bad_scene.diagnostics
     );
+}
+
+#[test]
+#[cfg(feature = "kits")]
+fn test_kit_landscape_and_furniture_polish_e2e() {
+    use three_live_compiler::{
+        transcode_three_to_glb, transcode_three_to_usdz, validate_three_script,
+    };
+
+    let script = r#"
+        // 1. Vertical shiplap fence with independent dark 'backing' slot
+        const fGeo = new THREE.Landscape.FenceGeometry({
+            path: [[0, 0, 0], [4, 0, 0]],
+            style: 'shiplap',
+            orientation: 'vertical',
+            postSide: 'back',
+            skirtHeight: 0.15,
+            detail: 'medium',
+        });
+        const fMats = THREE.Landscape.materials(fGeo, {
+            boards: 0x9b9890,
+            posts: 0x9b9890,
+            skirt: 0x706d66,
+            backing: 0x1e1d1b,
+        });
+        if (fGeo.userData.materialSlots.length !== 4 || fGeo.userData.materialSlots[3] !== 'backing') {
+            throw new Error('Expected 4 shiplap slots ending with backing: ' + JSON.stringify(fGeo.userData.materialSlots));
+        }
+        const fence = new THREE.Mesh(fGeo, fMats);
+        fence.name = 'ShiplapFence';
+        scene.add(fence);
+
+        // 2. Full under-table dining tuck
+        const ds = THREE.Furniture.createDiningSet({
+            name: 'PatioDining',
+            table: { width: 1.8, depth: 0.95, height: 0.75 },
+            chair: { arms: 'none', depth: 0.52 },
+            chairCount: 4,
+            tuck: 1.0,
+            detail: 'low',
+        });
+        ds.position.set(0, 0, 3);
+        const chairs = ds.children.find(c => c.isInstancedMesh);
+        if (!chairs || Math.abs(chairs.instanceMatrix.array[14]) >= 0.40) {
+            throw new Error('Expected tuck=1.0 dining chair center under tabletop, got z=' + chairs?.instanceMatrix?.array?.[14]);
+        }
+        scene.add(ds);
+
+        // 3. Trees: detail:'low' + crown.density + forkHeight<0.28 + fork lean + sprig geometry cache
+        const oak1 = THREE.Landscape.createTree({
+            habit: 'spreading',
+            height: 15,
+            spread: 12,
+            forkHeight: 0.15,
+            lean: [-1.1, 0.3],
+            gnarl: 0.08,
+            crown: { density: 1.2 },
+            seed: 11,
+            detail: 'low',
+        });
+        const oak2 = THREE.Landscape.createTree({
+            habit: 'spreading',
+            height: 15,
+            spread: 12,
+            forkHeight: 0.15,
+            crown: { density: 1.0 },
+            seed: 22,
+            detail: 'low',
+        });
+        oak1.position.set(-5, 0, -4);
+        oak2.position.set(5, 0, -4);
+        const tt = oak1.userData.frames.trunkTop.position;
+        if (Math.abs(tt[1] - 15 * 0.15) > 0.2 || Math.abs(tt[0] - (-1.1)) > 0.2) {
+            throw new Error('Unexpected trunkTop for forkHeight=0.15 lean=-1.1: ' + JSON.stringify(tt));
+        }
+        const g1 = oak1.children.find(c => c.isInstancedMesh)?.geometry;
+        const g2 = oak2.children.find(c => c.isInstancedMesh)?.geometry;
+        if (!g1 || g1 !== g2) {
+            throw new Error('Expected cached sprig BufferGeometry reuse across createTree calls');
+        }
+        scene.add(oak1, oak2);
+    "#;
+
+    let validated = validate_three_script(script).expect("validate_three_script kit polish");
+    assert!(
+        !validated.diagnostics.iter().any(|d| d.severity == "error"),
+        "Unexpected errors: {:?}",
+        validated.diagnostics
+    );
+    let glb = transcode_three_to_glb(script).expect("transcode_three_to_glb kit polish");
+    assert!(glb.len() > 4096, "Expected non-trivial GLB output");
+    // Verify ShiplapFence exported 4 distinct primitives (boards, posts, skirt, backing) with distinct backing material
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("parse kit polish GLB JSON");
+    let nodes = gltf["nodes"].as_array().expect("nodes array");
+    let meshes = gltf["meshes"].as_array().expect("meshes array");
+    let fence_node = nodes
+        .iter()
+        .find(|n| n["name"].as_str() == Some("ShiplapFence"))
+        .expect("ShiplapFence node");
+    let fence_mesh_idx = fence_node["mesh"].as_u64().expect("ShiplapFence mesh idx") as usize;
+    let fence_prims = meshes[fence_mesh_idx]["primitives"].as_array().expect("ShiplapFence prims");
+    assert_eq!(
+        fence_prims.len(),
+        4,
+        "ShiplapFence must export 4 primitives (boards, posts, skirt, backing)"
+    );
+    assert_ne!(
+        fence_prims[1]["material"], fence_prims[3]["material"],
+        "ShiplapFence backing primitive must have its own darker material distinct from posts"
+    );
+    let usdz = transcode_three_to_usdz(script).expect("transcode_three_to_usdz kit polish");
+    assert!(usdz.len() > 4096, "Expected non-trivial USDZ output");
 }

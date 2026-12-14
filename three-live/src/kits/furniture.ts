@@ -4131,14 +4131,125 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
 
     const chairGeo = new ChairGeometry(chairOpts);
     const cMeta = chairGeo.userData.furniture;
+    const cWidth = cMeta.width as number;
     const cDepth = cMeta.depth as number;
-    // Distance from table edge to chair center (smaller when tucked in)
-    const offset = cDepth * 0.5 + 0.24 * (1 - tuck) - 0.14 * tuck;
+    // Compute full under-table tuck (`tuck = 1.0`) from the chair's front-most
+    // geometry intersecting the tabletop/apron collision band (scanning triangle
+    // edges so tall single-segment backrest/armrest boxes & cylinders are never
+    // missed), plus 4 cm clearance and table-base / neighbor non-overlap guards.
+    const underTopY =
+      (tableGeo.userData?.frames?.underTop?.position?.[1] as number | undefined) ??
+      (th - 0.04);
+    const posArr = chairGeo.attributes?.position?.array as ArrayLike<number> | undefined;
+    const idxArr = chairGeo.index?.array as ArrayLike<number> | undefined;
+    let blockingZ = -Infinity;
+    if (posArr && posArr.length >= 3) {
+      const bandMinY = underTopY - 0.015;
+      const bandMaxY = th + 0.025;
+      const testEdge = (ia: number, ib: number) => {
+        const a3 = ia * 3;
+        const b3 = ib * 3;
+        const ya = posArr[a3 + 1];
+        const yb = posArr[b3 + 1];
+        const za = posArr[a3 + 2];
+        const zb = posArr[b3 + 2];
+        if (ya >= bandMinY && ya <= bandMaxY && za > blockingZ) blockingZ = za;
+        if (yb >= bandMinY && yb <= bandMaxY && zb > blockingZ) blockingZ = zb;
+        const dy = yb - ya;
+        if (Math.abs(dy) > 1e-6) {
+          if ((ya < bandMinY && yb > bandMinY) || (yb < bandMinY && ya > bandMinY)) {
+            const zc = za + ((bandMinY - ya) / dy) * (zb - za);
+            if (zc > blockingZ) blockingZ = zc;
+          }
+          if ((ya < bandMaxY && yb > bandMaxY) || (yb < bandMaxY && ya > bandMaxY)) {
+            const zc = za + ((bandMaxY - ya) / dy) * (zb - za);
+            if (zc > blockingZ) blockingZ = zc;
+          }
+        }
+      };
+      if (idxArr && idxArr.length >= 3) {
+        for (let i = 0; i + 2 < idxArr.length; i += 3) {
+          const i0 = idxArr[i];
+          const i1 = idxArr[i + 1];
+          const i2 = idxArr[i + 2];
+          testEdge(i0, i1);
+          testEdge(i1, i2);
+          testEdge(i2, i0);
+        }
+      } else {
+        const vCount = Math.floor(posArr.length / 3);
+        for (let i = 0; i + 2 < vCount; i += 3) {
+          testEdge(i, i + 1);
+          testEdge(i + 1, i + 2);
+          testEdge(i + 2, i);
+        }
+      }
+    } else {
+      blockingZ = -cDepth * 0.5 + 0.06;
+    }
+    if (!Number.isFinite(blockingZ)) {
+      // Chair fits completely below the apron (e.g. low backrest/stool).
+      blockingZ = -cDepth * 0.5;
+    }
+    const maxOffset = cDepth * 0.5 + 0.24;
+    const chairBlockOffset = blockingZ + 0.04;
+    const effMin = Math.min(tw, td);
+    const tBase = tMeta.base as string | undefined;
+    const hasLowerShelf = Boolean(tMeta.lowerShelf) && tBase !== 'drum';
+    const footR =
+      tBase === 'drum'
+        ? clamp(effMin * 0.30, 0.12, 0.42)
+        : tBase === 'pedestal' || tBase === 'double-pedestal'
+          ? clamp(effMin * 0.30, 0.16, 0.36)
+          : 0.0;
 
     // Compute per-chair world placements [x, z, yaw] (chair faces +Z toward table center)
     const placements: Array<[number, number, number]> = [];
     if (chairCount > 0) {
       if (topShape === 'round' || topShape === 'oval') {
+        // Guard against central drum / pedestal foot plinth / lowerShelf and opposite chairs.
+        let minRadialOffset = Math.max(chairBlockOffset, (cDepth - effMin) * 0.5 + 0.02);
+        if (footR > 0) {
+          minRadialOffset = Math.max(minRadialOffset, footR + cDepth * 0.5 + 0.03 - effMin * 0.5);
+        }
+        if (hasLowerShelf) {
+          // Lower shelf spans w*0.80 x d*0.76 -> keep chair front legs cleanly outside shelf.
+          minRadialOffset = Math.max(
+            minRadialOffset,
+            Math.max(tw * 0.40 - tw * 0.5, td * 0.38 - td * 0.5) + cDepth * 0.5 + 0.03,
+          );
+        }
+        // Exact ellipse adjacent-chair non-overlap check (works for both circles & elongated ovals).
+        if (chairCount >= 3) {
+          const minPairDist = cWidth + 0.04;
+          const pairMinDistAt = (off: number): number => {
+            const rx = tw * 0.5 + off;
+            const rz = td * 0.5 + off;
+            let best = Infinity;
+            for (let i = 0; i < chairCount; i++) {
+              const a0 = (i / chairCount) * TAU;
+              const a1 = (((i + 1) % chairCount) / chairCount) * TAU;
+              const d = Math.hypot(
+                (Math.cos(a1) - Math.cos(a0)) * rx,
+                (Math.sin(a1) - Math.sin(a0)) * rz,
+              );
+              if (d < best) best = d;
+            }
+            return best;
+          };
+          if (pairMinDistAt(minRadialOffset) < minPairDist) {
+            let lo = minRadialOffset;
+            let hi = Math.max(maxOffset, minRadialOffset + cWidth * chairCount * 0.25);
+            for (let it = 0; it < 14; it++) {
+              const mid = (lo + hi) * 0.5;
+              if (pairMinDistAt(mid) < minPairDist) lo = mid;
+              else hi = mid;
+            }
+            minRadialOffset = hi;
+          }
+        }
+        const minOffset = Math.min(maxOffset, minRadialOffset);
+        const offset = maxOffset + (minOffset - maxOffset) * tuck;
         const rx = tw * 0.5 + offset;
         const rz = td * 0.5 + offset;
         for (let i = 0; i < chairCount; i++) {
@@ -4155,18 +4266,68 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
         const sideTotal = chairCount - endCount;
         const northN = Math.ceil(sideTotal / 2);
         const southN = Math.floor(sideTotal / 2);
-        const sideSpan = Math.max(0.4, tw - 0.28);
+        const maxSideN = Math.max(northN, southN);
+
+        let sideMinOff = Math.max(chairBlockOffset, (cDepth - td) * 0.5 + 0.02);
+        let endMinOff = Math.max(chairBlockOffset, (cDepth - tw) * 0.5 + 0.02);
+        if (hasLowerShelf) {
+          sideMinOff = Math.max(sideMinOff, td * 0.38 + cDepth * 0.5 + 0.03 - td * 0.5);
+          endMinOff = Math.max(endMinOff, tw * 0.40 + cDepth * 0.5 + 0.03 - tw * 0.5);
+        }
+        if (tBase === 'drum' || tBase === 'pedestal') {
+          sideMinOff = Math.max(sideMinOff, footR + cDepth * 0.5 + 0.03 - td * 0.5);
+          endMinOff = Math.max(endMinOff, footR + cDepth * 0.5 + 0.03 - tw * 0.5);
+        } else if (tBase === 'double-pedestal') {
+          const pedX = tw > 1.1 ? tw * 0.27 : 0;
+          sideMinOff = Math.max(sideMinOff, footR + cDepth * 0.5 + 0.03 - td * 0.5);
+          endMinOff = Math.max(endMinOff, pedX + footR + cDepth * 0.5 + 0.03 - tw * 0.5);
+        } else if (tBase === 'trestle') {
+          const legX = tw * 0.5 - Math.min(0.28, tw * 0.18);
+          sideMinOff = Math.max(sideMinOff, 0.05 + cDepth * 0.5 + 0.03 - td * 0.5);
+          endMinOff = Math.max(endMinOff, legX + 0.04 + cDepth * 0.5 + 0.03 - tw * 0.5);
+        } else if (tBase === 'sled') {
+          const legX = tw * 0.5 - Math.min(0.18, tw * 0.12);
+          endMinOff = Math.max(endMinOff, legX + 0.03 + cDepth * 0.5 + 0.03 - tw * 0.5);
+        }
+
+        const sideOffset = maxOffset + (Math.min(maxOffset, sideMinOff) - maxOffset) * tuck;
+        let endOffset = maxOffset + (Math.min(maxOffset, endMinOff) - maxOffset) * tuck;
+        let sideSpan = Math.max(0.4, tw - 0.28);
+
+        // Guard corner side chairs vs end chairs against interpenetration when both are tucked.
+        if (useEnds && maxSideN > 0) {
+          const sideFrontZ = td * 0.5 + sideOffset - cDepth * 0.5;
+          if (sideFrontZ < cWidth * 0.5 + 0.03) {
+            const outerFrac = maxSideN === 1 ? 0 : (maxSideN - 1) / (2 * maxSideN);
+            const endFrontX = tw * 0.5 + endOffset - cDepth * 0.5;
+            const availOuterX = endFrontX - cWidth * 0.5 - 0.03;
+            const curOuterX = outerFrac * sideSpan;
+            if (curOuterX > availOuterX) {
+              const minSpanForNeighbors = maxSideN > 1 ? maxSideN * (cWidth + 0.04) : 0;
+              const targetSpan = outerFrac > 0 ? availOuterX / outerFrac : 0;
+              if (targetSpan >= minSpanForNeighbors) {
+                sideSpan = Math.max(0.2, targetSpan);
+              } else {
+                sideSpan = Math.max(0.2, Math.min(sideSpan, minSpanForNeighbors));
+                const finalOuterX = outerFrac * sideSpan;
+                const reqEndFrontX = finalOuterX + cWidth * 0.5 + 0.03;
+                endOffset = Math.max(endOffset, reqEndFrontX + cDepth * 0.5 - tw * 0.5);
+              }
+            }
+          }
+        }
+
         for (let i = 0; i < northN; i++) {
           const x = northN === 1 ? 0 : -sideSpan * 0.5 + ((i + 0.5) / northN) * sideSpan;
-          placements.push([x, -(td * 0.5 + offset), 0]); // faces +Z
+          placements.push([x, -(td * 0.5 + sideOffset), 0]); // faces +Z
         }
         for (let i = 0; i < southN; i++) {
           const x = southN === 1 ? 0 : -sideSpan * 0.5 + ((i + 0.5) / southN) * sideSpan;
-          placements.push([x, td * 0.5 + offset, PI]); // faces -Z
+          placements.push([x, td * 0.5 + sideOffset, PI]); // faces -Z
         }
         if (useEnds) {
-          placements.push([-(tw * 0.5 + offset), 0, PI * 0.5]); // faces +X
-          placements.push([tw * 0.5 + offset, 0, -PI * 0.5]); // faces -X
+          placements.push([-(tw * 0.5 + endOffset), 0, PI * 0.5]); // faces +X
+          placements.push([tw * 0.5 + endOffset, 0, -PI * 0.5]); // faces -X
         }
       }
     }

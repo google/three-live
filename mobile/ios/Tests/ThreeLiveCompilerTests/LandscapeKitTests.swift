@@ -118,7 +118,7 @@ final class LandscapeKitTests: XCTestCase {
       XCTAssertNotNil(session.nodeIndex(named: name), "Missing landscape node \(name)")
     }
 
-    // Verify vertical shiplap fence with skirtHeight emits 3 primitives (boards, posts, skirt)
+    // Verify vertical shiplap fence with skirtHeight emits 4 primitives (boards, posts, skirt, backing)
     if let jsonLen = glb.count >= 20 ? Int(glb.subdata(in: 12..<16).withUnsafeBytes { $0.load(as: UInt32.self) }) : nil,
        glb.count >= 20 + jsonLen,
        let gltf = try JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jsonLen))) as? [String: Any],
@@ -128,7 +128,7 @@ final class LandscapeKitTests: XCTestCase {
        let meshIdx = fenceNode["mesh"] as? Int,
        meshIdx < meshes.count,
        let prims = meshes[meshIdx]["primitives"] as? [[String: Any]] {
-      XCTAssertEqual(prims.count, 3, "Vertical shiplap fence with skirtHeight should emit 3 primitives")
+      XCTAssertEqual(prims.count, 4, "Vertical shiplap fence with skirtHeight should emit 4 primitives (boards, posts, skirt, backing)")
     } else {
       XCTFail("Unable to inspect LandFence primitives in compiled GLB")
     }

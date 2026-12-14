@@ -1553,13 +1553,19 @@ export function installAOBakerExtension(
       if (pa) totalVerts += pa.count;
     }
 
-    // Clone shared geometries before mutating per-instance world-space AO so
-    // two meshes sharing one BoxGeometry get distinct corner shading.
+    // Clone shared geometries (or shared kit sprig templates) before mutating
+    // per-instance world-space AO so distinct meshes / cached templates stay isolated.
     let subdividedMeshes = 0;
     for (const item of meshes) {
       let geo = item.mesh.geometry;
-      if (seenGeos.has(geo) && typeof geo.clone === 'function') {
+      if (
+        (seenGeos.has(geo) || Boolean(geo?.userData?.__sharedSprigTemplate)) &&
+        typeof geo.clone === 'function'
+      ) {
         geo = geo.clone();
+        if (geo.userData && '__sharedSprigTemplate' in geo.userData) {
+          geo.userData = {...geo.userData, __sharedSprigTemplate: false};
+        }
         item.mesh.geometry = geo;
       }
       seenGeos.add(geo);
