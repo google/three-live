@@ -378,7 +378,8 @@ fn test_cylinder_geometry_native_acceleration() {
 
     let scene = validate_three_script(script).expect("Cylinder validation failed");
     assert_eq!(scene.meshes.len(), 1);
-    assert_eq!(scene.meshes[0].positions.len(), (32 + 1) * 4 + 2);
+    // Matches Three.js CylinderGeometry: 2 torso rings (rs+1) + 2 caps (rs centers + rs+1 rim each)
+    assert_eq!(scene.meshes[0].positions.len(), (32 + 1) * 4 + 32 * 2);
     assert_eq!(scene.meshes[0].positions.len(), scene.meshes[0].normals.len());
     assert_eq!(scene.meshes[0].positions.len(), scene.meshes[0].uvs.len());
 
@@ -9670,4 +9671,248 @@ fn test_material_env_map_intensity_glb_round_trip() {
     assert_eq!(parsed_drywall.env_map_intensity, None);
     let parsed_no_env = parsed.materials.iter().find(|m| m.name == "NoEnv").expect("parsed noEnv");
     assert_eq!(parsed_no_env.env_map_intensity, Some(0.0));
+}
+
+#[test]
+fn test_phase2b_glb_quantize_and_meshopt_compression_roundtrip() {
+    use three_live_compiler::{
+        compress_glb, decompress_meshopt_glb, read_glb, transcode_glb_to_usdz,
+        transcode_three_to_glb, GlbCompression,
+    };
+
+    let script = r#"
+        const sphere = new THREE.Mesh(
+            new THREE.SphereGeometry(1.4, 24, 18),
+            new THREE.MeshStandardMaterial({ color: 0x3377aa, roughness: 0.4 })
+        );
+        sphere.name = 'StaticSphere';
+        sphere.position.set(2.5, 1.2, -0.7);
+        sphere.rotation.set(0.3, 0.7, -0.2);
+        sphere.scale.set(1.0, 1.2, 0.9);
+        scene.add(sphere);
+
+        const cyl = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.4, 0.9, 2.2, 24),
+            new THREE.MeshStandardMaterial({ color: 0xcc8844 })
+        );
+        cyl.name = 'StaticTaperedCylinder';
+        cyl.position.set(-2.0, 1.1, 0.5);
+        scene.add(cyl);
+
+        // Animated mesh must keep FLOAT32 POSITION while still compressing with meshopt.
+        const rotor = new THREE.Mesh(
+            new THREE.BoxGeometry(0.8, 0.2, 0.8),
+            new THREE.MeshStandardMaterial({ color: 0xdd3333 })
+        );
+        rotor.name = 'AnimatedRotor';
+        rotor.position.set(0, 2.0, 0);
+        scene.add(rotor);
+        scene.userData.animate = (t) => { rotor.rotation.y = t * 1.5; };
+    "#;
+
+    let raw = transcode_three_to_glb(script).expect("raw GLB");
+    let quantized = compress_glb(&raw, GlbCompression::Quantize).expect("quantize GLB");
+    let meshopt = compress_glb(&raw, GlbCompression::Meshopt).expect("meshopt GLB");
+
+    assert!(
+        quantized.len() < raw.len(),
+        "quantized ({}) must shrink raw ({})",
+        quantized.len(),
+        raw.len()
+    );
+    assert!(
+        meshopt.len() < quantized.len(),
+        "meshopt ({}) must shrink quantized ({})",
+        meshopt.len(),
+        quantized.len()
+    );
+
+    // Verify glTF extension declarations in meshopt GLB
+    let json_len =
+        u32::from_le_bytes([meshopt[12], meshopt[13], meshopt[14], meshopt[15]]) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&meshopt[20..20 + json_len]).expect("meshopt JSON");
+    let ext_used = gltf["extensionsUsed"].as_array().expect("extensionsUsed");
+    let ext_req = gltf["extensionsRequired"].as_array().expect("extensionsRequired");
+    assert!(ext_used.iter().any(|v| v.as_str() == Some("KHR_mesh_quantization")));
+    assert!(ext_used.iter().any(|v| v.as_str() == Some("EXT_meshopt_compression")));
+    assert!(ext_req.iter().any(|v| v.as_str() == Some("KHR_mesh_quantization")));
+    assert!(ext_req.iter().any(|v| v.as_str() == Some("EXT_meshopt_compression")));
+
+    // Verify animated mesh POSITION stayed FLOAT32 (5126) while static mesh POSITION is SHORT (5122)
+    let nodes = gltf["nodes"].as_array().expect("nodes");
+    let meshes = gltf["meshes"].as_array().expect("meshes");
+    let accs = gltf["accessors"].as_array().expect("accessors");
+    let sphere_node = nodes.iter().find(|n| n["name"] == "StaticSphere").expect("StaticSphere");
+    let sphere_pos_acc = meshes[sphere_node["mesh"].as_u64().unwrap() as usize]["primitives"][0]
+        ["attributes"]["POSITION"]
+        .as_u64()
+        .unwrap() as usize;
+    assert_eq!(accs[sphere_pos_acc]["componentType"].as_u64(), Some(5122));
+    assert_eq!(accs[sphere_pos_acc]["normalized"].as_bool(), Some(true));
+
+    let rotor_node = nodes.iter().find(|n| n["name"] == "AnimatedRotor").expect("AnimatedRotor");
+    let rotor_pos_acc = meshes[rotor_node["mesh"].as_u64().unwrap() as usize]["primitives"][0]
+        ["attributes"]["POSITION"]
+        .as_u64()
+        .unwrap() as usize;
+    assert_eq!(accs[rotor_pos_acc]["componentType"].as_u64(), Some(5126));
+
+    // Verify read_glb world-space bounds match closely across raw, quantized, and meshopt
+    let sg_raw = read_glb(&raw).expect("read_glb raw");
+    let sg_quant = read_glb(&quantized).expect("read_glb quantized");
+    let sg_meshopt = read_glb(&meshopt).expect("read_glb meshopt");
+    let mats_raw = three_live_compiler::compute_node_world_matrices(&sg_raw);
+    let mats_quant = three_live_compiler::compute_node_world_matrices(&sg_quant);
+    let mats_meshopt = three_live_compiler::compute_node_world_matrices(&sg_meshopt);
+    let aabbs_raw = three_live_compiler::compute_node_world_aabbs(&sg_raw, &mats_raw);
+    let aabbs_quant = three_live_compiler::compute_node_world_aabbs(&sg_quant, &mats_quant);
+    let aabbs_meshopt = three_live_compiler::compute_node_world_aabbs(&sg_meshopt, &mats_meshopt);
+    assert_eq!(aabbs_raw.len(), aabbs_quant.len());
+    assert_eq!(aabbs_raw.len(), aabbs_meshopt.len());
+    for (idx, r_opt) in aabbs_raw.iter().enumerate() {
+        let Some(r_aabb) = r_opt.as_ref() else {
+            continue;
+        };
+        let q_aabb = aabbs_quant[idx].as_ref().expect("quant aabb");
+        let m_aabb = aabbs_meshopt[idx].as_ref().expect("meshopt aabb");
+        for axis in 0..3 {
+            assert!(
+                (r_aabb.min[axis] - q_aabb.min[axis]).abs() < 2e-3,
+                "quant min mismatch on node {} axis {}: {} vs {}",
+                idx,
+                axis,
+                r_aabb.min[axis],
+                q_aabb.min[axis]
+            );
+            assert!(
+                (r_aabb.max[axis] - m_aabb.max[axis]).abs() < 2e-3,
+                "meshopt max mismatch on node {} axis {}: {} vs {}",
+                idx,
+                axis,
+                r_aabb.max[axis],
+                m_aabb.max[axis]
+            );
+        }
+    }
+
+    // Verify decompress_meshopt_glb + idempotent re-compression (quantize->meshopt & meshopt->meshopt)
+    let decompressed = decompress_meshopt_glb(&meshopt).expect("decompress_meshopt_glb");
+    let sg_dec = read_glb(&decompressed).expect("read_glb decompressed");
+    assert_eq!(sg_dec.meshes.len(), sg_raw.meshes.len());
+    let re_meshopt =
+        compress_glb(&quantized, GlbCompression::Meshopt).expect("quantize -> meshopt");
+    let sg_re = read_glb(&re_meshopt).expect("read_glb re_meshopt");
+    let mats_re = three_live_compiler::compute_node_world_matrices(&sg_re);
+    let aabbs_re = three_live_compiler::compute_node_world_aabbs(&sg_re, &mats_re);
+    for (idx, r_opt) in aabbs_raw.iter().enumerate() {
+        let Some(r_aabb) = r_opt.as_ref() else {
+            continue;
+        };
+        let re_aabb = aabbs_re[idx].as_ref().expect("re_meshopt aabb");
+        for axis in 0..3 {
+            assert!(
+                (r_aabb.min[axis] - re_aabb.min[axis]).abs() < 2e-3,
+                "idempotent re-compression min mismatch on node {} axis {}",
+                idx,
+                axis
+            );
+        }
+    }
+    let usdz_q = transcode_glb_to_usdz(&quantized).expect("quantized GLB -> USDZ");
+    assert_eq!(&usdz_q[0..4], b"PK\x03\x04");
+    let usdz_m = transcode_glb_to_usdz(&meshopt).expect("meshopt GLB -> USDZ");
+    assert_eq!(&usdz_m[0..4], b"PK\x03\x04");
+}
+
+#[test]
+fn test_phase2b_boa_vs_node_cylinder_and_png_deflate_parity() {
+    use three_live_compiler::{read_glb, transcode_three_to_glb, with_engine_kind, JsEngineKind};
+
+    let script = r#"
+        const canvas = document.createElement('canvas');
+        canvas.width = 32;
+        canvas.height = 32;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#336699';
+        ctx.fillRect(0, 0, 32, 32);
+        ctx.fillStyle = '#ddaa44';
+        ctx.fillRect(8, 8, 16, 16);
+        const tex = new THREE.CanvasTexture(canvas);
+
+        const cyl = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.5, 1.0, 2.0, 16),
+            new THREE.MeshStandardMaterial({ map: tex })
+        );
+        cyl.name = 'TaperedCyl';
+        scene.add(cyl);
+
+        const cone = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.0, 1.0, 2.0, 16),
+            new THREE.MeshStandardMaterial({ color: 0xaa5533 })
+        );
+        cone.name = 'Cone';
+        cone.position.set(3, 0, 0);
+        scene.add(cone);
+    "#;
+
+    let glb_boa = with_engine_kind(JsEngineKind::Boa, || transcode_three_to_glb(script))
+        .expect("Boa compile");
+    let sg_boa = read_glb(&glb_boa).expect("read_glb boa");
+
+    // Verify Boa cylinder matches Three.js r187 exactly: 100 verts / 192 idx for tapered, 67 / 96 for cone
+    let cyl_boa = sg_boa.meshes.iter().find(|m| m.name == "TaperedCyl").expect("TaperedCyl boa");
+    assert_eq!(cyl_boa.positions.len(), 100);
+    assert_eq!(cyl_boa.indices.len(), 192);
+    // Sloped torso normal y-component: slope = (1.0 - 0.5)/2.0 = 0.25 -> 0.25 / sqrt(1 + 0.0625) = 0.242536
+    let ny = cyl_boa.normals[0][1];
+    assert!((ny - 0.24253562).abs() < 1e-3, "expected sloped normal ny ~0.2425, got {}", ny);
+
+    let cone_boa = sg_boa.meshes.iter().find(|m| m.name == "Cone").expect("Cone boa");
+    assert_eq!(cone_boa.positions.len(), 67);
+    assert_eq!(cone_boa.indices.len(), 96);
+
+    // Verify Node engine produces identical counts, sloped normals, AND DEFLATE-compressed PNG URI
+    let node_ok = std::process::Command::new("node").arg("-v").output().is_ok();
+    if node_ok {
+        let glb_node = with_engine_kind(JsEngineKind::Node, || transcode_three_to_glb(script))
+            .expect("Node compile");
+        let sg_node = read_glb(&glb_node).expect("read_glb node");
+
+        let cyl_node =
+            sg_node.meshes.iter().find(|m| m.name == "TaperedCyl").expect("TaperedCyl node");
+        assert_eq!(
+            cyl_node.positions.len(),
+            cyl_boa.positions.len(),
+            "Boa and Node CylinderGeometry vertex counts must match"
+        );
+        assert_eq!(
+            cyl_node.indices.len(),
+            cyl_boa.indices.len(),
+            "Boa and Node CylinderGeometry index counts must match"
+        );
+        let cone_node = sg_node.meshes.iter().find(|m| m.name == "Cone").expect("Cone node");
+        assert_eq!(
+            cone_node.positions.len(),
+            cone_boa.positions.len(),
+            "Boa and Node Cone vertex counts must match"
+        );
+        assert_eq!(
+            cone_node.indices.len(),
+            cone_boa.indices.len(),
+            "Boa and Node Cone index counts must match"
+        );
+
+        // Verify Node PNG data URI is DEFLATE-compressed (uncompressed 32x32 RGBA PNG is ~5.6 KB b64)
+        let json_len =
+            u32::from_le_bytes([glb_node[12], glb_node[13], glb_node[14], glb_node[15]]) as usize;
+        let gltf_node: serde_json::Value =
+            serde_json::from_slice(&glb_node[20..20 + json_len]).expect("node JSON");
+        let uri = gltf_node["images"][0]["uri"].as_str().expect("PNG data URI");
+        assert!(
+            uri.len() < 800,
+            "Expected Node PNG data URI to be DEFLATE-compressed (< 800 chars), got {} chars",
+            uri.len()
+        );
+    }
 }

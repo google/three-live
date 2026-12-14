@@ -2005,6 +2005,25 @@ class XRLiveRuntimeSessionTest {
     val triDec = MeshoptDecoder.decodeBuffer(triEnc, 6, 2, "TRIANGLES")
     assertArrayEquals(triRaw, triDec)
 
+    // P1.1 cross-platform golden interop: decode streams produced by Rust `meshopt.rs` encoder
+    fun fromHex(hex: String): ByteArray =
+      ByteArray(hex.length / 2) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+    val rustOctEnc =
+      fromHex(
+        "a0013c3f000004fefea92c010fff0000fe04fefea9aa0000000000000000000000000000000000000000000000000000000000007f007f00"
+      )
+    val rustOctExp = fromHex("7f00000081000000007f00000081000000007f000000810049494a000059a500")
+    assertArrayEquals(
+      rustOctExp,
+      MeshoptDecoder.decodeBuffer(rustOctEnc, 8, 4, "ATTRIBUTES", "OCTAHEDRAL"),
+    )
+    val rustTriEnc = fromHex("e1fe1e001e5e0e021ef006007687566778a9866589689801690000")
+    val rustTriExp =
+      fromHex(
+        "000003000100010003000400010004000200020004000500040003000600040006000700040007000500050007000800"
+      )
+    assertArrayEquals(rustTriExp, MeshoptDecoder.decodeBuffer(rustTriEnc, 24, 2, "TRIANGLES"))
+
     val exp =
       ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(0, (-1 shl 24) or 1).array()
     MeshoptDecoder.applyFilter(exp, 1, 4, "EXPONENTIAL")

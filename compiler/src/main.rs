@@ -63,6 +63,26 @@ enum Format {
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
+enum CliGlbCompression {
+    /// Uncompressed float32 glTF 2.0 (default).
+    None,
+    /// Quantize mesh attributes (`KHR_mesh_quantization`) and narrow indices to u16.
+    Quantize,
+    /// Quantize mesh attributes + `EXT_meshopt_compression` (smallest GLB).
+    Meshopt,
+}
+
+impl From<CliGlbCompression> for three_live_compiler::GlbCompression {
+    fn from(c: CliGlbCompression) -> Self {
+        match c {
+            CliGlbCompression::None => Self::None,
+            CliGlbCompression::Quantize => Self::Quantize,
+            CliGlbCompression::Meshopt => Self::Meshopt,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
 enum DiagnosticFormat {
     Text,
     Json,
@@ -264,6 +284,10 @@ enum Commands {
         /// Skip baking `animate(t)` / `scene.userData.animate` into glTF animation tracks
         #[arg(long)]
         no_bake_animations: bool,
+
+        /// GLB geometry compression mode (none, quantize, or meshopt)
+        #[arg(long, value_enum, default_value_t = CliGlbCompression::None)]
+        compress: CliGlbCompression,
     },
 
     /// Validate Three.js script or HTML file and report compiler/schema/spatial/a11y diagnostics
@@ -1078,7 +1102,8 @@ fn run_textures(command: TextureCommands) {
 fn run(command: Commands) {
     match command {
         Commands::Textures { command } => run_textures(command),
-        Commands::Convert { input, output, format, no_bake_animations } => {
+        Commands::Convert { input, output, format, no_bake_animations, compress } => {
+            let glb_compression: three_live_compiler::GlbCompression = compress.into();
             let asset_dir = three_live_compiler::active_asset_dir();
             let input_bytes = match fs::read(&input) {
                 Ok(b) => b,
@@ -1141,10 +1166,23 @@ fn run(command: Commands) {
                         }
                     },
                     Format::Glb => {
-                        if asset_dir.is_none() {
-                            println!("Input is already GLB; nothing to convert.");
+                        if glb_compression != three_live_compiler::GlbCompression::None {
+                            match three_live_compiler::compress_glb(
+                                &resolved_input,
+                                glb_compression,
+                            ) {
+                                Ok(bytes) => (bytes, "glb"),
+                                Err(err) => {
+                                    eprintln!("GLB compression error: {}", err);
+                                    std::process::exit(1);
+                                }
+                            }
+                        } else {
+                            if asset_dir.is_none() {
+                                println!("Input is already GLB; nothing to convert.");
+                            }
+                            (resolved_input, "glb")
                         }
-                        (resolved_input, "glb")
                     }
                 }
             } else {
@@ -1167,7 +1205,16 @@ fn run(command: Commands) {
                         &script,
                         !no_bake_animations,
                     ) {
-                        Ok(bytes) => (maybe_resolve_glb(bytes), "glb"),
+                        Ok(bytes) => {
+                            let resolved = maybe_resolve_glb(bytes);
+                            match three_live_compiler::compress_glb(&resolved, glb_compression) {
+                                Ok(compressed) => (compressed, "glb"),
+                                Err(err) => {
+                                    eprintln!("GLB compression error: {}", err);
+                                    std::process::exit(1);
+                                }
+                            }
+                        }
                         Err(err) => {
                             eprintln!("Transcoding error: {}", err);
                             std::process::exit(1);

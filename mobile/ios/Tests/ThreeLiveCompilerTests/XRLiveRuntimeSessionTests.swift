@@ -2106,6 +2106,35 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     let triDec = try MeshoptDecoder.decodeBuffer(triEnc, count: 6, byteStride: 2, mode: "TRIANGLES")
     XCTAssertEqual(triDec, triRaw)
 
+    // P1.1 cross-platform golden interop: decode streams produced by Rust `meshopt.rs` encoder
+    func fromHex(_ hex: String) -> Data {
+      var out = Data()
+      var i = hex.startIndex
+      while i < hex.endIndex {
+        let next = hex.index(i, offsetBy: 2)
+        out.append(UInt8(hex[i..<next], radix: 16)!)
+        i = next
+      }
+      return out
+    }
+    let rustOctEnc = fromHex(
+      "a0013c3f000004fefea92c010fff0000fe04fefea9aa0000000000000000000000000000000000000000000000000000000000007f007f00"
+    )
+    let rustOctExp = fromHex("7f00000081000000007f00000081000000007f000000810049494a000059a500")
+    XCTAssertEqual(
+      try MeshoptDecoder.decodeBuffer(
+        rustOctEnc, count: 8, byteStride: 4, mode: "ATTRIBUTES", filter: "OCTAHEDRAL"),
+      rustOctExp
+    )
+    let rustTriEnc = fromHex("e1fe1e001e5e0e021ef006007687566778a9866589689801690000")
+    let rustTriExp = fromHex(
+      "000003000100010003000400010004000200020004000500040003000600040006000700040007000500050007000800"
+    )
+    XCTAssertEqual(
+      try MeshoptDecoder.decodeBuffer(rustTriEnc, count: 24, byteStride: 2, mode: "TRIANGLES"),
+      rustTriExp
+    )
+
     var exp = Data([1, 0, 0, 0xFF])  // (-1 << 24) | 1 LE
     MeshoptDecoder.applyFilter(&exp, count: 1, byteStride: 4, filter: "EXPONENTIAL")
     let bits =

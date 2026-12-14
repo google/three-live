@@ -36,11 +36,14 @@ pub mod geometry;
 #[cfg(feature = "boa")]
 pub mod glb;
 #[cfg(feature = "boa")]
+pub mod glb_compress;
+#[cfg(feature = "boa")]
 pub mod gym;
 pub mod kernels;
 pub mod material_preset;
 #[cfg(feature = "boa")]
 pub mod mcp;
+pub mod meshopt;
 #[cfg(all(feature = "boa", not(target_arch = "wasm32")))]
 pub mod node_engine;
 #[cfg(feature = "boa")]
@@ -92,6 +95,7 @@ mod boa_api {
         MAX_COMPILER_EXTENSION_NAME_CHARS, MAX_TOTAL_COMPILER_EXTENSION_BYTES,
     };
     pub use crate::glb::read_glb;
+    pub use crate::glb_compress::{compress_glb, decompress_meshopt_glb, GlbCompression};
     pub use crate::mcp::*;
     pub use crate::reference::{
         compare_scene_to_reference, decode_reference_image, encode_rgba_png_data_url,
@@ -306,6 +310,18 @@ pub fn transcode_three_to_glb_with_options(
     with_three_engine(|engine| engine.compile_glb_with_options(script, false))
 }
 
+/// Evaluates a Three.js script and compiles to GLB with optional built-in compression
+/// (`GlbCompression::None`, `GlbCompression::Quantize`, or `GlbCompression::Meshopt`).
+#[cfg(feature = "boa")]
+pub fn transcode_three_to_glb_with_compression(
+    script: &str,
+    bake_animations: bool,
+    compression: crate::glb_compress::GlbCompression,
+) -> Result<Vec<u8>, String> {
+    let raw = transcode_three_to_glb_with_options(script, bake_animations)?;
+    crate::glb_compress::compress_glb(&raw, compression)
+}
+
 /// Validates a Three.js script without serializing full GLB buffers.
 #[cfg(feature = "boa")]
 pub fn validate_three_script(script: &str) -> Result<SceneGraph, String> {
@@ -400,15 +416,16 @@ pub fn transcode_glb_to_usdz(glb: &[u8]) -> Result<Vec<u8>, String> {
 /// optionally baking static vertex ambient occlusion into `primvars:displayColor`.
 #[cfg(feature = "boa")]
 pub fn transcode_glb_to_usdz_with_ao(glb: &[u8], ao: UsdzAoOptions) -> Result<Vec<u8>, String> {
+    let decoded = crate::glb_compress::decompress_meshopt_glb(glb)?;
     #[cfg(not(target_arch = "wasm32"))]
     if active_engine_kind() == JsEngineKind::Node {
-        return crate::node_engine::glb_to_usdz_with_ao(glb, ao);
+        return crate::node_engine::glb_to_usdz_with_ao(&decoded, ao);
     }
     #[cfg(target_arch = "wasm32")]
     if active_engine_kind() == JsEngineKind::Node {
         return Err("--engine node is unavailable on WebAssembly targets".to_string());
     }
-    with_three_engine(|engine| engine.glb_to_usdz_with_ao(glb, ao))
+    with_three_engine(|engine| engine.glb_to_usdz_with_ao(&decoded, ao))
 }
 
 /// Returns `true` when `source` or `filename` looks like an HTML document containing
