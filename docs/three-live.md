@@ -363,6 +363,49 @@ focused hotspots stay at `--max-hotspot-opacity` via `:focus-within`).
         in both Boa and `ThreeLiveKernels` C-ABI v1 kernel #25) on Android,
         iOS/visionOS, and CLI.
 
+### Path-Traced Photos (`three-live/pathtracer`, Web-only)
+
+Load the orchestrator plus at least one backend; WebGPU is tried first and
+falls back to WebGL, then to a raster snapshot (unless `strict: true`):
+
+```html
+<script src="three-live.min.js"></script>
+<script src="three-live-pathtracer.min.js"></script>
+<script src="three-live-pathtracer-webgpu.min.js"></script> <!-- preferred -->
+<script src="three-live-pathtracer-webgl.min.js"></script>  <!-- fallback + idle mode -->
+```
+
+```js
+const blob = await el.renderPhoto({width: 1920, height: 1080, samples: 128});
+// Or, with diagnostics and live previews:
+const res = await ThreeLivePathTracer.renderPhotoResult(el.viewer, {
+  samples: 128, backend: 'auto', denoise: true, exposure: 'auto',
+  onPreview: (canvas, {sample}) => preview.replaceWith(canvas),
+});
+console.log(res.backend, res.denoiser, res.exposure, res.stats);
+```
+
+Each photo runs in a reversible scene session: raster-only helpers
+(hemisphere/ambient fills, sky dome, `ShaderMaterial` overlays, lines) are
+hidden, PMREM environments are replaced by a physical equirect (custom
+`environment-image`, `time-of-day` sky, or a studio softbox), planar mirrors
+use their physical material, and animation/auto-rotate are frozen. Afterwards
+the session reverts what it changed, including tangents, indices and BVHs the
+tracers attach to geometries (a BVH build may reorder existing triangle
+indices, which is visually lossless); values the host changed mid-session are
+left alone. Photos on one viewer are serialized and suspend idle mode.
+Interiors are auto-exposed (background pixels excluded) and denoised (OIDN on
+WebGPU when configured, falling back to an edge-aware À-Trous filter guided by
+albedo/normal/depth). `transparent: true` keeps escaped rays transparent.
+
+`pathtrace="idle"` uses the WebGL backend: once the camera settles, the scene is
+prepared and traced progressively; any camera move or host edit hands the frame
+straight back to the rasterizer. BVHs build on the main thread (WebGPU photos
+can use a host-supplied `BVHWorker` via `registerWebGPUPathTracerBackend()`),
+so very large scenes may hitch briefly when tracing starts. The path tracer
+is a permanent Web-only feature; iOS/visionOS and Android use RealityKit and
+Filament rendering.
+
 ### Animations: Rigid-Body TRS, Skeletal/Morph & Inverse Kinematics (IK)
 
 -   **Rigid-Body Keyframe Animations (`three-live-viewer`+):** Node translation,

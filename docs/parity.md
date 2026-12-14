@@ -8,13 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 <!-- PARITY:START -->
 <!-- Auto-generated from docs/parity.json by scripts/sync_parity_doc.mjs. Do not edit by hand. -->
 
-Source of truth: [`docs/parity.json`](parity.json) (314 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
+Source of truth: [`docs/parity.json`](parity.json) (316 tracked features across attributes, bundles, public element methods, traits, domain kits, and runtime capabilities). Enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
-| Web | 314 | 0 | 0 |
-| iOS / visionOS | 233 | 0 | 81 |
-| Android | 233 | 0 | 81 |
+| Web | 316 | 0 | 0 |
+| iOS / visionOS | 233 | 0 | 83 |
+| Android | 233 | 0 | 83 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -86,6 +86,10 @@ None — all tracked features have full cross-platform parity.
 | `attr:touch-action.ios` | CSS touch-action gesture policy for browser page scroll coordination; native gesture recognizers handle scroll disambiguation. |
 | `attr:with-credentials.android` | Browser fetch credentials mode (cookies / HTTP auth) for cross-origin model requests; native apps own their URL sessions. |
 | `attr:with-credentials.ios` | Browser fetch credentials mode (cookies / HTTP auth) for cross-origin model requests; native apps own their URL sessions. |
+| `bundle:three-live-pathtracer-webgl.min.js.android` | Opt-in WebGL backend (three-gpu-pathtracer 0.0.28 WebGLPathTracer) for the Web-only path tracer; native Android uses Filament. |
+| `bundle:three-live-pathtracer-webgl.min.js.ios` | Opt-in WebGL backend (three-gpu-pathtracer 0.0.28 WebGLPathTracer) for the Web-only path tracer; native iOS/visionOS uses RealityKit. |
+| `bundle:three-live-pathtracer-webgpu.min.js.android` | Opt-in WebGPU backend (three/webgpu + three-gpu-pathtracer/webgpu) for the Web-only path tracer; native Android uses Filament. |
+| `bundle:three-live-pathtracer-webgpu.min.js.ios` | Opt-in WebGPU backend (three/webgpu + three-gpu-pathtracer/webgpu) for the Web-only path tracer; native iOS/visionOS uses RealityKit. |
 | `bundle:three-live-pathtracer.min.js.android` | Opt-in Web-only wrapper over upstream three-gpu-pathtracer; native Android uses Filament. |
 | `bundle:three-live-pathtracer.min.js.ios` | Opt-in Web-only wrapper over upstream three-gpu-pathtracer; native iOS/visionOS uses RealityKit. |
 | `bundle:three-live-r3f.min.js.android` | React Three Fiber adapter for web React apps; native platforms use ThreeLiveView (Android) / ThreeLiveRealityKit (iOS) instead of React. |

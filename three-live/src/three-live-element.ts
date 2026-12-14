@@ -2706,6 +2706,32 @@ export class ThreeLiveElement extends BaseElement {
     this.setAttr('shadow-maps', val);
   }
 
+  /** Resolves once a lost WebGL context is restored and the model reloaded. */
+  private waitForContextRecovery(lost: unknown, timeoutMs: number): Promise<void> {
+    return new Promise((resolve) => {
+      if (this.viewer && this.viewer !== lost && (!this.currentModel || this.isModelLoaded)) {
+        resolve();
+        return;
+      }
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.removeEventListener('load', onLoad);
+        this.removeEventListener('three-context-restored', onRestored);
+        resolve();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      const onLoad = () => finish();
+      const onRestored = () => {
+        if (!this.currentModel || this.isModelLoaded) finish();
+      };
+      this.addEventListener('load', onLoad);
+      this.addEventListener('three-context-restored', onRestored);
+    });
+  }
+
   /**
    * Renders an on-demand studio photo using `three-live-pathtracer` when loaded,
    * falling back to a raster canvas snapshot unless `options.strict === true`.
@@ -2715,7 +2741,22 @@ export class ThreeLiveElement extends BaseElement {
   ): Promise<Blob> {
     const fn = getSharedRegistry().renderPhoto;
     if (typeof fn === 'function') {
-      return fn(this.viewer, options);
+      const viewer = this.viewer;
+      try {
+        return await fn(viewer, options);
+      } catch (err) {
+        // A crashing WebGPU path tracer can take the GPU process (and this
+        // element's WebGL context) down; once the viewer is rebuilt, retry
+        // once on the WebGL backend.
+        // An explicit `backend: 'webgpu'` request is not silently downgraded.
+        if (!(err as {contextLost?: boolean})?.contextLost || options['backend'] === 'webgpu') throw err;
+        await this.waitForContextRecovery(viewer, 20000);
+        if (!this.viewer || this.viewer === viewer) throw err;
+        await (this.viewer as {whenTexturesReady?: (ms?: number) => Promise<void>}).whenTexturesReady?.(5000);
+        // Let the restored orbit/camera snapshot apply before the retry captures it.
+        await new Promise((r) => setTimeout(r, 100));
+        return fn(this.viewer, {...options, backend: 'webgl'});
+      }
     }
     if (options['strict']) {
       throw new Error(

@@ -16,96 +16,87 @@
  * @fileoverview Opt-in Web Path Tracer plugin (`three-live/pathtracer`,
  * `three-live-pathtracer.min.js`).
  *
- * Thin declarative wrapper over upstream `three-gpu-pathtracer`
- * (`WebGLPathTracer`) directly driving `ThreeJsView`'s live `THREE.Scene`,
- * `THREE.Camera`, and `THREE.WebGLRenderer`:
+ * Backend-agnostic orchestrator over upstream `three-gpu-pathtracer`:
  *
- * - 60 fps interactive `ThreeJsView` rasterizer while orbiting, walking,
- *   animating, or editing; seamlessly converges via `WebGLPathTracer` once
- *   idle `>= pathtrace-idle-ms` and halts completely at `pathtrace-samples`
- *   (`0%` idle GPU).
- * - Imperative `el.renderPhoto(options)` tiled offscreen snapshot API with
- *   hard TDR/security caps and graceful raster fallback.
- * - Strictly a la carte and Web-only (`0 B` on core/full bundles).
+ * - `el.renderPhoto()` / `renderPhotoResult()`: WebGPU `WebGPUPathTracer`
+ *   (light tree with emissive-triangle sampling, optional OIDN denoiser) with
+ *   automatic fallback to the legacy WebGL `WebGLPathTracer`, a reversible
+ *   physically based scene session, auto-exposure and a G-buffer guided
+ *   À-Trous denoiser. Non-blocking, abortable, progressive previews.
+ * - `<three-live pathtrace="idle">`: 60 fps raster while interacting, then
+ *   converges with the WebGL backend once idle and halts at
+ *   `pathtrace-samples` (0% idle GPU).
+ *
+ * Backends ship as separate a la carte bundles
+ * (`three-live-pathtracer-webgpu.min.js`, `three-live-pathtracer-webgl.min.js`)
+ * or can be registered from npm via `registerWebGPUPathTracerBackend()` /
+ * `registerPathTracerBackend()`. Web-only (`0 B` on core bundles).
  */
 
 import {getSharedRegistry, type ThreeLivePlugin} from '../plugin';
+import {
+  registerPathTracerBackend,
+  registerWebGPUPathTracerBackend,
+  resolvePathTracerBackend,
+  resolveWebGPUPathTracerBackend,
+  type OidnDenoiserConfig,
+  type WebGLPathTracerConstructor,
+  type WebGLPathTracerLike,
+  type WebGPUPathTracerBackend,
+  type WebGPUPathTracerLike,
+} from '../pathtracer-core/backend-registry';
+import {
+  DEFAULT_PT_BOUNCES,
+  DEFAULT_PT_MAX_LIGHTS,
+  DEFAULT_PT_SAMPLES,
+  MAX_PT_BOUNCES,
+  MAX_PT_RESOLUTION,
+  MAX_PT_SAMPLES,
+  renderPhoto,
+  renderPhotoResult,
+  type PathTraceBackendName,
+  type PathTracedPhoto,
+  type PathTraceProgressDetail,
+  type RenderPhotoOptions,
+  disposeWebGLPathTracer,
+} from '../pathtracer-core/photo';
+import {isPhotoActive, onPhotoStart} from '../pathtracer-core/coordination';
+import {
+  beginSceneSession,
+  disposeSessionCaches,
+  photoCameraOf,
+  sharedTexturesOf,
+  type SceneSession,
+} from '../pathtracer-core/scene-session';
+
+export {
+  DEFAULT_PT_BOUNCES,
+  DEFAULT_PT_MAX_LIGHTS,
+  DEFAULT_PT_SAMPLES,
+  MAX_PT_BOUNCES,
+  MAX_PT_RESOLUTION,
+  MAX_PT_SAMPLES,
+  registerPathTracerBackend,
+  registerWebGPUPathTracerBackend,
+  renderPhoto,
+  renderPhotoResult,
+  resolvePathTracerBackend,
+  resolveWebGPUPathTracerBackend,
+  type OidnDenoiserConfig,
+  type PathTraceBackendName,
+  type PathTracedPhoto,
+  type PathTraceProgressDetail,
+  type RenderPhotoOptions,
+  type WebGLPathTracerConstructor,
+  type WebGLPathTracerLike,
+  type WebGPUPathTracerBackend,
+  type WebGPUPathTracerLike,
+};
 
 export type PathTraceMode = 'off' | 'idle' | 'always';
 
-export const MAX_PT_SAMPLES = 1024;
-export const MAX_PT_BOUNCES = 8;
-export const MAX_PT_RESOLUTION = 2048;
-export const DEFAULT_PT_SAMPLES = 64;
-export const DEFAULT_PT_BOUNCES = 5;
 export const DEFAULT_PT_IDLE_MS = 250;
 export const DEFAULT_PT_SCALE = 1.0;
-
-export interface PathTraceProgressDetail {
-  readonly sample: number;
-  readonly maxSamples: number;
-  readonly converged: boolean;
-  readonly elapsedMs: number;
-}
-
-export interface RenderPhotoOptions {
-  width?: number;
-  height?: number;
-  samples?: number;
-  bounces?: number;
-  aperture?: number;
-  focusDistance?: number | 'auto';
-  transparent?: boolean;
-  format?: 'png' | 'webp';
-  strict?: boolean;
-  onProgress?: (detail: PathTraceProgressDetail) => void;
-}
-
-/** Minimal duck-typed contract satisfied by `three-gpu-pathtracer`'s `WebGLPathTracer`. */
-export interface WebGLPathTracerLike {
-  bounces?: number;
-  renderScale?: number;
-  samples?: number;
-  tiles?: {set(x: number, y: number): void};
-  setScene(scene: unknown, camera: unknown): void;
-  updateCamera?(): void;
-  updateLights?(): void;
-  updateEnvironment?(): void;
-  updateMaterials?(): void;
-  reset?(): void;
-  renderSample(): void;
-  dispose?(): void;
-}
-
-export type WebGLPathTracerConstructor = new (
-  renderer: unknown,
-) => WebGLPathTracerLike;
-
-let registeredBackend: WebGLPathTracerConstructor | null = null;
-
-/** Registers `WebGLPathTracer` from `three-gpu-pathtracer` explicitly. */
-export function registerPathTracerBackend(
-  ctor: WebGLPathTracerConstructor | null,
-): void {
-  registeredBackend = ctor;
-}
-
-/** Resolves the registered or global `WebGLPathTracer` constructor, if loaded. */
-export function resolvePathTracerBackend(): WebGLPathTracerConstructor | null {
-  if (registeredBackend) return registeredBackend;
-  if (typeof globalThis !== 'undefined') {
-    const g = globalThis as Record<string, unknown>;
-    const direct = g['WebGLPathTracer'];
-    if (typeof direct === 'function') {
-      return direct as WebGLPathTracerConstructor;
-    }
-    const ns = g['ThreeGpuPathtracer'] as Record<string, unknown> | undefined;
-    if (ns && typeof ns['WebGLPathTracer'] === 'function') {
-      return ns['WebGLPathTracer'] as WebGLPathTracerConstructor;
-    }
-  }
-  return null;
-}
 
 function clamp(v: number, lo: number, hi: number, fb: number): number {
   const n = Number(v);
@@ -140,12 +131,7 @@ export function readPathTracerConfig(host: HTMLElement | null): PathTracerConfig
     bounces: Math.round(
       clamp(Number(get('pathtrace-bounces')), 1, MAX_PT_BOUNCES, DEFAULT_PT_BOUNCES),
     ),
-    idleMs: clamp(
-      Number(get('pathtrace-idle-ms')),
-      0,
-      5000,
-      DEFAULT_PT_IDLE_MS,
-    ),
+    idleMs: clamp(Number(get('pathtrace-idle-ms')), 0, 5000, DEFAULT_PT_IDLE_MS),
     scale: clamp(Number(get('pathtrace-scale')), 0.25, 2.0, DEFAULT_PT_SCALE),
   };
 }
@@ -153,11 +139,16 @@ export function readPathTracerConfig(host: HTMLElement | null): PathTracerConfig
 interface ViewerPathTraceState {
   tracer: WebGLPathTracerLike | null;
   sceneBound: boolean;
+  session: SceneSession | null;
   lastActivityMs: number;
   traceStartMs: number;
   sampleCount: number;
   converged: boolean;
   lastCameraSig: string;
+  /** Set after `setScene` failed; cleared by the next model load / clear. */
+  disabled: boolean;
+  /** Undoes the idle `requestRender` interception. */
+  unhookRequestRender: (() => void) | null;
 }
 
 const viewerStates = new WeakMap<object, ViewerPathTraceState>();
@@ -169,11 +160,14 @@ function getState(viewer: object): ViewerPathTraceState {
     s = {
       tracer: null,
       sceneBound: false,
+      session: null,
       lastActivityMs: now,
       traceStartMs: now,
       sampleCount: 0,
       converged: false,
       lastCameraSig: '',
+      disabled: false,
+      unhookRequestRender: null,
     };
     viewerStates.set(viewer, s);
   }
@@ -193,6 +187,7 @@ function cameraSignature(viewer: any): string {
     cam.quaternion.z.toFixed(4),
     cam.quaternion.w.toFixed(4),
     String(cam.fov ?? ''),
+    String(cam.aspect ?? ''),
   ].join(',');
 }
 
@@ -214,6 +209,77 @@ function hostOf(viewer: any): HTMLElement | null {
   return (parent ?? c) as HTMLElement;
 }
 
+/** Ends the idle-mode scene session so the rasterizer sees the original scene. */
+function endIdleSession(s: ViewerPathTraceState): void {
+  const unhook = s.unhookRequestRender;
+  s.unhookRequestRender = null;
+  unhook?.();
+  if (s.session) {
+    const session = s.session;
+    s.session = null;
+    session.restore();
+  }
+  s.sceneBound = false;
+}
+
+// tslint:disable-next-line:no-any
+function disposeIdleTracer(viewer: any, s: ViewerPathTraceState): void {
+  const tracer = s.tracer;
+  s.tracer = null;
+  disposeWebGLPathTracer(tracer, sharedTexturesOf(viewer));
+}
+
+/**
+ * While an idle session is active, any host `requestRender()` (scene edits,
+ * material/env changes, animation, outlines) means the traced image is stale:
+ * end the session so the edit shows immediately and tracing restarts after
+ * the idle delay.
+ */
+// tslint:disable-next-line:no-any
+function hookRequestRender(viewer: any, s: ViewerPathTraceState, mode: PathTraceMode): void {
+  if (typeof viewer.requestRender !== 'function') return;
+  const had = Object.prototype.hasOwnProperty.call(viewer, 'requestRender');
+  const prev = viewer.requestRender;
+  let live = true;
+  const hook = function (this: unknown, ...args: unknown[]) {
+    // Stale (unhooked while another wrapper sat on top): pass through only.
+    if (live) {
+      if (mode === 'always') {
+        // No idle delay to wait for: refresh in place instead of rebuilding.
+        s.tracer?.updateMaterials?.();
+        s.tracer?.updateLights?.();
+        s.tracer?.reset?.();
+        s.sampleCount = 0;
+        s.converged = false;
+      } else {
+        endIdleSession(s);
+        const t = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        s.lastActivityMs = t;
+        s.sampleCount = 0;
+        s.converged = false;
+      }
+    }
+    return prev.apply(viewer, args);
+  };
+  viewer.requestRender = hook;
+  s.unhookRequestRender = () => {
+    live = false;
+    if (viewer.requestRender !== hook) return;
+    if (had) viewer.requestRender = prev;
+    else delete viewer.requestRender;
+  };
+}
+
+// Photos own the scene while they run: stand idle mode down first.
+onPhotoStart((viewer) => {
+  const s = viewerStates.get(viewer);
+  if (!s) return;
+  endIdleSession(s);
+  s.sampleCount = 0;
+  s.converged = false;
+  s.lastCameraSig = '';
+});
+
 /** Resets accumulated samples for `viewer` (e.g. after camera/light/scene edits). */
 export function resetPathTracer(viewer: object): void {
   const s = getState(viewer);
@@ -233,11 +299,8 @@ export function syncPathTracerScene(
   const s = getState(viewer);
   if (!s.tracer || !s.sceneBound) return;
   if (kind === 'all') {
-    // tslint:disable-next-line:no-any
-    const v = viewer as any;
-    if (v?.scene && v?.camera) {
-      s.tracer.setScene(v.scene, v.camera);
-    }
+    // Rebuild the session + BVH from the (possibly edited) live scene.
+    endIdleSession(s);
   } else if (kind === 'lights') {
     s.tracer.updateLights?.();
   } else if (kind === 'environment') {
@@ -254,17 +317,27 @@ export function stepPathTracer(viewer: any, nowMs?: number): PathTraceProgressDe
   if (!viewer || viewer.backendName !== 'threejs' || !viewer.renderer || !viewer.scene || !viewer.camera) {
     return null;
   }
+  // The progressive idle mode drives the legacy WebGL backend on the viewer's
+  // own WebGLRenderer; WebGPU viewers use `renderPhoto()` instead.
+  if (viewer.isWebGPURenderer) return null;
+  // A photo session is active: never touch the scene or compare signatures.
+  if (isPhotoActive(viewer)) return null;
+  const s0 = viewerStates.get(viewer);
   if (viewer.xrSessionActive || viewer.playingAnimation) {
+    if (s0) endIdleSession(s0);
     resetPathTracer(viewer);
     return null;
   }
 
   const host = hostOf(viewer);
   const cfg = readPathTracerConfig(host);
-  if (cfg.mode === 'off') return null;
+  if (cfg.mode === 'off') {
+    if (s0) endIdleSession(s0);
+    return null;
+  }
 
   const ctor = resolvePathTracerBackend();
-  if (!ctor) return null;
+  if (!ctor || s0?.disabled) return null;
 
   const now =
     nowMs ?? (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -276,9 +349,14 @@ export function stepPathTracer(viewer: any, nowMs?: number): PathTraceProgressDe
     s.traceStartMs = now;
     s.sampleCount = 0;
     s.converged = false;
+    if (cfg.mode === 'idle') {
+      // Hand the frame back to the rasterizer immediately.
+      endIdleSession(s);
+      s.tracer?.reset?.();
+      return null;
+    }
     s.tracer?.updateCamera?.();
     s.tracer?.reset?.();
-    if (cfg.mode === 'idle') return null;
   }
 
   if (cfg.mode === 'idle' && now - s.lastActivityMs < cfg.idleMs) {
@@ -292,23 +370,64 @@ export function stepPathTracer(viewer: any, nowMs?: number): PathTraceProgressDe
       maxSamples: cfg.samples,
       converged: true,
       elapsedMs: Math.max(0, now - s.traceStartMs),
+      backend: 'webgl',
     };
   }
 
   if (!s.tracer) {
     s.tracer = new ctor(viewer.renderer);
     s.sceneBound = false;
+    // Never rasterize the session-modified scene (dark flash) or fade: the
+    // last raster frame stays on screen until the first traced sample.
+    s.tracer.rasterizeScene = false;
+    s.tracer.minSamples = 1;
+    s.tracer.fadeDuration = 0;
+    s.tracer.renderDelay = 0;
+    s.tracer.dynamicLowRes = false;
   }
   s.tracer.bounces = cfg.bounces;
+  s.tracer.transmissiveBounces = Math.max(8, cfg.bounces);
   s.tracer.renderScale = cfg.scale;
   s.tracer.tiles?.set(2, 2);
   if (!s.sceneBound) {
-    s.tracer.setScene(viewer.scene, viewer.camera);
+    if (s.session) endIdleSession(s);
+    try {
+      s.session = beginSceneSession(viewer, {
+        width: viewer.canvas?.width || 1,
+        height: viewer.canvas?.height || 1,
+        backend: 'webgl',
+        maxLights: DEFAULT_PT_MAX_LIGHTS,
+        flattenInstances: true,
+        resize: false,
+        pauseRaster: 'render',
+      });
+      s.tracer.setScene(viewer.scene, photoCameraOf(viewer));
+    } catch (err) {
+      // Restore the scene, drop the tracer and stop retrying every frame.
+      endIdleSession(s);
+      disposeIdleTracer(viewer, s);
+      s.disabled = true;
+      if (typeof console !== 'undefined') {
+        console.warn('[three-live-pathtracer] idle path tracing disabled after a scene build failure.', err);
+      }
+      return null;
+    }
     s.sceneBound = true;
     s.traceStartMs = now;
+    hookRequestRender(viewer, s, cfg.mode);
   }
 
-  s.tracer.renderSample();
+  try {
+    s.tracer.renderSample();
+  } catch (err) {
+    endIdleSession(s);
+    disposeIdleTracer(viewer, s);
+    s.disabled = true;
+    if (typeof console !== 'undefined') {
+      console.warn('[three-live-pathtracer] idle path tracing disabled after a render failure.', err);
+    }
+    return null;
+  }
   s.sampleCount =
     typeof s.tracer.samples === 'number' && s.tracer.samples > s.sampleCount
       ? Math.floor(s.tracer.samples)
@@ -320,91 +439,13 @@ export function stepPathTracer(viewer: any, nowMs?: number): PathTraceProgressDe
     maxSamples: cfg.samples,
     converged: s.converged,
     elapsedMs: Math.max(0, now - s.traceStartMs),
+    backend: 'webgl',
   };
 
   if (host && typeof host.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
     host.dispatchEvent(new CustomEvent('three-pathtrace-progress', {detail}));
   }
   return detail;
-}
-
-/**
- * On-demand tiled studio photo render (`el.renderPhoto(options)`).
- * Falls back gracefully to raster canvas capture when `three-gpu-pathtracer`
- * is unavailable unless `options.strict === true`.
- */
-export async function renderPhoto(
-  // tslint:disable-next-line:no-any
-  viewer: any,
-  options: RenderPhotoOptions = {},
-): Promise<Blob> {
-  const width = Math.round(clamp(options.width ?? 1280, 64, MAX_PT_RESOLUTION, 1280));
-  const height = Math.round(clamp(options.height ?? 720, 64, MAX_PT_RESOLUTION, 720));
-  const samples = Math.round(
-    clamp(options.samples ?? DEFAULT_PT_SAMPLES, 1, MAX_PT_SAMPLES, DEFAULT_PT_SAMPLES),
-  );
-  const bounces = Math.round(
-    clamp(options.bounces ?? DEFAULT_PT_BOUNCES, 1, MAX_PT_BOUNCES, DEFAULT_PT_BOUNCES),
-  );
-  const mime = options.format === 'webp' ? 'image/webp' : 'image/png';
-
-  const ctor = resolvePathTracerBackend();
-  if (!ctor || !viewer?.renderer || !viewer?.scene || !viewer?.camera) {
-    if (options.strict) {
-      throw new Error(
-        'renderPhoto() requires ThreeJsView and three-gpu-pathtracer (call registerPathTracerBackend(WebGLPathTracer)).',
-      );
-    }
-    return captureCanvasBlob(viewer?.canvas, mime);
-  }
-
-  const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  const prevWidth = viewer.canvas?.width || width;
-  const prevHeight = viewer.canvas?.height || height;
-  const tracer = new ctor(viewer.renderer);
-  try {
-    viewer.renderer.setSize?.(width, height, false);
-    if (viewer.camera && typeof viewer.camera.aspect === 'number') {
-      viewer.camera.aspect = width / height;
-      viewer.camera.updateProjectionMatrix?.();
-    }
-    tracer.bounces = bounces;
-    tracer.renderScale = 1.0;
-    const tileDiv = width > 1280 || height > 720 ? 4 : 2;
-    tracer.tiles?.set(tileDiv, tileDiv);
-    tracer.setScene(viewer.scene, viewer.camera);
-    for (let i = 1; i <= samples; i++) {
-      tracer.renderSample();
-      options.onProgress?.({
-        sample: i,
-        maxSamples: samples,
-        converged: i === samples,
-        elapsedMs: Math.max(
-          0,
-          (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs,
-        ),
-      });
-    }
-    return await captureCanvasBlob(viewer.canvas, mime);
-  } finally {
-    tracer.dispose?.();
-    viewer.renderer.setSize?.(prevWidth, prevHeight, false);
-    viewer.resize?.();
-    viewer.render?.();
-  }
-}
-
-async function captureCanvasBlob(
-  canvas: HTMLCanvasElement | undefined,
-  mime: string,
-): Promise<Blob> {
-  if (canvas && typeof canvas.toBlob === 'function') {
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), mime),
-    );
-    if (blob) return blob;
-  }
-  return new Blob([], {type: mime});
 }
 
 /** Optional `ThreeLivePlugin` registering progressive path tracing & `renderPhoto`. */
@@ -420,7 +461,8 @@ export const pathTracerPlugin: ThreeLivePlugin = {
 
   onLoadModel(viewer) {
     const s = getState(viewer);
-    s.sceneBound = false;
+    endIdleSession(s);
+    s.disabled = false;
     resetPathTracer(viewer);
   },
 
@@ -431,8 +473,9 @@ export const pathTracerPlugin: ThreeLivePlugin = {
   needsContinuousFrame(viewer) {
     const host = hostOf(viewer);
     const cfg = readPathTracerConfig(host);
-    if (cfg.mode === 'off' || !resolvePathTracerBackend()) return false;
+    if (cfg.mode === 'off' || !resolvePathTracerBackend() || isPhotoActive(viewer)) return false;
     const s = viewerStates.get(viewer);
+    if (s?.disabled) return false;
     return !s || !s.converged;
   },
 
@@ -443,9 +486,9 @@ export const pathTracerPlugin: ThreeLivePlugin = {
   onClearScene(viewer) {
     const s = viewerStates.get(viewer);
     if (s) {
-      s.tracer?.dispose?.();
-      s.tracer = null;
-      s.sceneBound = false;
+      endIdleSession(s);
+      disposeIdleTracer(viewer, s);
+      s.disabled = false;
       s.sampleCount = 0;
       s.converged = false;
     }
@@ -454,10 +497,11 @@ export const pathTracerPlugin: ThreeLivePlugin = {
   onDispose(viewer) {
     const s = viewerStates.get(viewer);
     if (s) {
-      s.tracer?.dispose?.();
-      s.tracer = null;
+      endIdleSession(s);
+      disposeIdleTracer(viewer, s);
       viewerStates.delete(viewer);
     }
+    disposeSessionCaches(viewer);
   },
 };
 
