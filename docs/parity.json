@@ -5788,6 +5788,25 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
         }
       }
+    },
+    {
+      "id": "feature:kit-architecture-interior-polish",
+      "category": "feature",
+      "name": "Surgical kit-architecture & kit-interior polish (railing corner/slope posts, dual-finish smooth circular windows, sectional overhead doors, frontLit/recessed mirrors, continuousToeKick)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/phase4_kit_polish_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ThreeCompilerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
+        }
+      }
     }
   ],
   "exceptions": {

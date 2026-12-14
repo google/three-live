@@ -968,4 +968,53 @@ final class ThreeCompilerTests: XCTestCase {
     let usdz = try await ThreeCompiler.compileUSDZTrusted(smallScript, limits: .web)
     XCTAssertEqual(Array(usdz.prefix(4)), [0x50, 0x4B, 0x03, 0x04])
   }
+
+  func testPhase4KitArchitectureAndInteriorPolishCompileAndToggle() async throws {
+    ThreeCompiler.setBackend(nil)
+    let script = """
+      const rail = new THREE.Mesh(
+        new THREE.Architecture.RailingGeometry({
+          style: 'cable',
+          path: [[0, 0, 0], [2.4, 0, 0], [2.4, 0, 2.0], [4.4, -1.0, 2.0]],
+        }),
+        new THREE.MeshStandardMaterial({ color: 0x333333 })
+      );
+      scene.add(rail);
+      const oculus = THREE.Architecture.createWindowGroup({
+        name: 'OculusWin', style: 'round', width: 1.4, wallDepth: 0.28,
+        exteriorFinish: 0x22252a, interiorFinish: 0xd8c3a5
+      });
+      scene.add(oculus);
+      const garage = THREE.Architecture.createDoorGroup({
+        name: 'GarageMain', operation: 'sectional', style: 'vision-lite',
+        width: 4.8, height: 2.2, sections: 4, duration: 1.0
+      });
+      scene.add(garage);
+      const vanity = THREE.Interior.createVanityGroup({
+        name: 'BathVanity', width: 1.2,
+        mirror: { medicineCabinet: true, frontLit: true, recessed: true }
+      });
+      scene.add(vanity);
+      const run = THREE.Interior.createCabinetRunGroup({
+        name: 'KitchenRun', continuousToeKick: true,
+        modules: [{ width: 0.6 }, { width: 0.9 }]
+      });
+      scene.add(run);
+      """
+    let glb = try await ThreeCompiler.compile(script)
+    XCTAssertEqual(Array(glb.prefix(4)), Self.glbMagic)
+    guard let session = XRLiveRuntimeSession(glbData: glb) else {
+      XCTFail("Expected XRLiveRuntimeSession to load compiled Phase 4 GLB")
+      return
+    }
+    let panelIdx = session.nodeIndex(named: "GarageMain_panel0")
+    XCTAssertNotNil(panelIdx, "Expected GarageMain_panel0 node")
+    if let idx = panelIdx {
+      session.dispatchSelect(nodeIndex: idx)
+      for _ in 0..<5 { session.step(dt: 0.25) }
+      XCTAssertEqual(
+        session.clampedAnimationProgress(named: "GarageMain_sectionalToggle") ?? -1,
+        1.0, accuracy: 1e-3)
+    }
+  }
 }

@@ -273,7 +273,8 @@ export type DoorOperation =
   | 'barn'
   | 'pocket'
   | 'bifold'
-  | 'bypass';
+  | 'bypass'
+  | 'sectional';
 
 /**
  * Door hardware trim style. Defaults by operation: `swing` -> `lever`,
@@ -337,6 +338,12 @@ export interface DoorOptions {
   part?: 'all' | 'frame' | 'leaves';
   /** With `part: 'leaves'`, emit only leaf `geometry.userData.leaves[leafIndex]`. */
   leafIndex?: number;
+  /** `'sectional'` only: number of stacked horizontal roll-up panels (`3..8`, default `4`). */
+  sections?: number;
+  /** `'sectional'` only: overhead 90° track elbow radius in meters (`0.15..0.5`, default `0.30`). */
+  trackRadius?: number;
+  /** `'sectional'` only: headroom above the door header for tracks & torsion bar (`0.25..1.2`, default `0.35`). */
+  headroom?: number;
 }
 
 /** Hinge / slide metadata of one door leaf (`DoorGeometry.userData.leaves`). */
@@ -428,6 +435,17 @@ export interface WindowOptions {
    * `createWindowGroup`, which pads short arrays. Default `false`.
    */
   splitFrame?: boolean;
+  /**
+   * Optional full wall depth (`> frameDepth`): emits flush exterior (`+Z`, group 0)
+   * and interior (`-Z`, group 3) jamb return liners spanning `[-wallDepth/2, +wallDepth/2]`.
+   */
+  wallDepth?: number;
+  /** Optional exterior finish (`THREE.Material`, hex number, or CSS color) — auto-enables `splitFrame`. */
+  exteriorFinish?: unknown;
+  /** Optional interior finish (`THREE.Material`, hex number, or CSS color) — auto-enables `splitFrame`. */
+  interiorFinish?: unknown;
+  /** Circular/arched curve smoothness (`16..128`, default `64` for `style: 'round'`). */
+  segments?: number;
   origin?: 'center' | 'sill';
 }
 
@@ -587,13 +605,13 @@ export interface ArchwayOptions {
 export function installArchitectureKit(threeNs: any, reg?: any): any {
   let __tlVDepth = 0;
   const _e0 = 'flush panel-1 panel-2 panel-4 panel-6 vision-lite half-lite french louvered arched';
-  const _e1 = 'swing slider barn pocket bifold bypass';
+  const _e1 = 'swing slider barn pocket bifold bypass sectional';
   const _e2 = 'left right bi-parting';
   const _e3 = 'lever knob push-bar pull edge-pull recessed-pull none';
   const _e4 = 'all frame leaves';
   const _e5 = 'fixed picture single-hung double-hung slider casement awning hopper mullion-grid arched round corner-90';
-  const _k0 = 'style operation leaves hinge swingDirection trackPattern slideSide handle width height thickness includeFrame frameWidth frameDepth openFraction openAngleDeg glazing trimless returnGrille splitFrame origin part leafIndex';
-  const _k1 = 'style width height frameWidth frameDepth openFraction topOpenFraction trackPattern hinge leaves casing mullionsX cols mullionsY rows sill sillDepth sillThickness glazing returnWidth splitFrame origin';
+  const _k0 = 'style operation leaves hinge swingDirection trackPattern slideSide handle width height thickness includeFrame frameWidth frameDepth openFraction openAngleDeg glazing trimless returnGrille splitFrame origin part leafIndex sections trackRadius headroom';
+  const _k1 = 'style width height frameWidth frameDepth openFraction topOpenFraction trackPattern hinge leaves casing mullionsX cols mullionsY rows sill sillDepth sillThickness glazing returnWidth splitFrame wallDepth exteriorFinish interiorFinish segments origin';
   const _d0 = {style: _e0, operation: _e1, hinge: 'left right', swingDirection: 'in out', slideSide: _e2, handle: _e3, origin: 'floor center', part: _e4};
   const _d1 = {style: _e5, hinge: 'left right', origin: 'center sill'};
   // tslint:disable-next-line:no-any
@@ -4547,12 +4565,16 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const style: DoorStyle = options.style ?? 'panel-4';
       const operation: DoorOperation = options.operation ?? 'swing';
       const isBypass = operation === 'bypass';
+      const isSectional = operation === 'sectional';
       const w = clamp(
-        num(options.width, operation === 'slider' || isBypass ? 1.8 : 0.9),
+        num(
+          options.width,
+          isSectional ? 2.7 : operation === 'slider' || isBypass ? 1.8 : 0.9,
+        ),
         0.4,
         8,
       );
-      const h = clamp(num(options.height, 2.1), 1.0, 5);
+      const h = clamp(num(options.height, isSectional ? 2.2 : 2.1), 1.0, 5);
       const leafT = clamp(
         num(options.thickness, isBypass ? 0.035 : 0.045),
         0.02,
@@ -4568,6 +4590,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         : clamp(num(options.frameWidth, 0.075), 0.02, 0.3);
       // Bypass panels: 2-3 staggered tracks must fit inside the frame depth.
       const nBy = options.leaves === 3 ? 3 : 2;
+      const nSections = clampInt(options.sections, 3, 8, 4);
+      const secTrackR = clamp(num(options.trackRadius, 0.30), 0.15, 0.50);
+      const secHeadroom = clamp(num(options.headroom, 0.35), 0.25, 1.2);
       const fdMin = isBypass ? nBy * leafT + (nBy - 1) * 0.012 + 0.02 : leafT + 0.04;
       const fd = clamp(num(options.frameDepth, 0.2), fdMin, Math.max(1.0, fdMin));
       if (isBypass && options.leaves != null && options.leaves !== 2 && options.leaves !== 3) {
@@ -4585,15 +4610,17 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       );
       const handleStyle: DoorHandleStyle =
         options.handle ??
-        (operation === 'pocket'
-          ? 'edge-pull'
-          : isBypass
-            ? 'recessed-pull'
-            : operation === 'slider' || operation === 'barn'
-              ? 'pull'
-              : operation === 'bifold'
-                ? 'knob'
-                : 'lever');
+        (isSectional
+          ? 'none'
+          : operation === 'pocket'
+            ? 'edge-pull'
+            : isBypass
+              ? 'recessed-pull'
+              : operation === 'slider' || operation === 'barn'
+                ? 'pull'
+                : operation === 'bifold'
+                  ? 'knob'
+                  : 'lever');
       const origin = options.origin ?? 'floor';
 
       const hW = w * 0.5;
@@ -5059,7 +5086,154 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         add(-1, extrudeProfile(portal, [], -fd * 0.5, fd * 0.5, 'z'));
       };
 
-      if (operation === 'slider') {
+      if (isSectional) {
+        if (includeFrame) {
+          const fOuter: Pt2[] = [
+            [-hW - fw, 0],
+            [hW + fw, 0],
+            [hW + fw, h + fw],
+            [-hW - fw, h + fw],
+          ];
+          const fHole = makeOpeningHoleCW(0, 0, w, h, false);
+          add(-1, extrudeProfile(fOuter, [fHole], -fd * 0.5, fd * 0.5, 'z'));
+        }
+        const zClosed = -fd * 0.5 + leafT * 0.5 + 0.01;
+        // Start the 90-deg curve at y = h (inside headroom) so every closed panel sits strictly vertical
+        // with zero tilt/double-rotation even for high section counts or large trackRadius.
+        const R = Math.min(secTrackR, Math.max(0.15, secHeadroom));
+        const yArc = h;
+        const zCenter = zClosed - R;
+        const arcLen = Math.PI * 0.5 * R;
+        const horizLen = h + 0.25;
+        // Stationary interior steel vertical + 90-deg curved + horizontal overhead tracks & torsion bar
+        // All 3 track segments share centerline (trZ, yArc, yArc + R) with 0 mm step/gap.
+        const trackParts: RawBufs[] = [];
+        const trW = 0.036;
+        const trD = 0.048;
+        const trZ = zClosed - leafT * 0.5 - trD * 0.5 - 0.004;
+        const trZCenter = trZ - R;
+        for (const side of [-1, 1]) {
+          const tx = side * (hW + trW * 0.5 + 0.005);
+          // Vertical rail up to y = yArc
+          trackParts.push(buildBox(tx, yArc * 0.5, trZ, trW, yArc, trD));
+          // Curved 90-deg elbow rail seamlessly joining vertical rail (am=0) to horizontal rail (am=PI/2)
+          const elbowSegs = 8;
+          for (let ei = 0; ei < elbowSegs; ei++) {
+            const a0 = (Math.PI * 0.5 * ei) / elbowSegs;
+            const a1 = (Math.PI * 0.5 * (ei + 1)) / elbowSegs;
+            const am = (a0 + a1) * 0.5;
+            const segH = R * (a1 - a0) + 0.004;
+            const sb = buildBox(0, 0, 0, trW, segH, trD);
+            xformRawX(sb, tx, yArc + R * Math.sin(am), trZCenter + R * Math.cos(am), -am, 0, 0);
+            trackParts.push(sb);
+          }
+          // Overhead horizontal rail aligned exactly at y = yArc + R, starting at z = trZCenter
+          trackParts.push(
+            buildBox(tx, yArc + R, trZCenter - horizLen * 0.5, trW, trD, horizLen),
+          );
+          // Ceiling hanger strap near back of overhead track
+          trackParts.push(
+            buildBox(
+              tx,
+              yArc + R + 0.14,
+              trZCenter - horizLen * 0.85,
+              0.025,
+              0.24,
+              0.025,
+            ),
+          );
+        }
+        // Torsion spring bar above header
+        trackParts.push(
+          buildBox(0, h + Math.min(0.14, R * 0.45), trZ, w + 0.16, 0.032, 0.032),
+        );
+        add(-1, tagRaw(mergeRaw(trackParts), 2));
+
+        // N stacked sectional panels (index 0 = bottom, N-1 = top)
+        const panelH = h / nSections;
+        const revealGap = 0.004;
+        const clearW = Math.max(0.2, w - 0.008);
+        const effPanelH = Math.max(0.08, panelH - revealGap);
+        const topGlazed =
+          hasGlazing &&
+          (style === 'vision-lite' || style === 'half-lite' || style === 'french');
+        const evalTrack = (s: number): {y: number; z: number; rx: number} => {
+          if (s <= yArc) {
+            return {y: s, z: zClosed, rx: 0};
+          }
+          if (s <= yArc + arcLen) {
+            const th = (s - yArc) / R;
+            return {
+              y: yArc + R * Math.sin(th),
+              z: zCenter + R * Math.cos(th),
+              rx: -th,
+            };
+          }
+          return {
+            y: yArc + R,
+            z: zCenter - (s - yArc - arcLen),
+            rx: -Math.PI * 0.5,
+          };
+        };
+        const totalTravel = h + arcLen * 0.5 + 0.05;
+        for (let k = 0; k < nSections; k++) {
+          const pParts: RawBufs[] = [];
+          const gParts: RawBufs[] = [];
+          const isTop = k === nSections - 1;
+          if (topGlazed && isTop && clearW > 0.6 && effPanelH > 0.25) {
+            const nLites = clampInt(Math.round(clearW / 0.65), 2, 6, 4);
+            const stile = Math.min(0.08, clearW / (nLites * 4));
+            const rail = Math.min(0.075, effPanelH * 0.22);
+            const liteW = (clearW - stile * (nLites + 1)) / nLites;
+            const liteH = Math.max(0.06, effPanelH - rail * 2);
+            const outerP: Pt2[] = [
+              [-clearW * 0.5, -effPanelH * 0.5],
+              [clearW * 0.5, -effPanelH * 0.5],
+              [clearW * 0.5, effPanelH * 0.5],
+              [-clearW * 0.5, effPanelH * 0.5],
+            ];
+            const holesP: Pt2[][] = [];
+            for (let li = 0; li < nLites; li++) {
+              const lx = -clearW * 0.5 + stile + li * (liteW + stile) + liteW * 0.5;
+              holesP.push(makeOpeningHoleCW(lx, -liteH * 0.5, liteW, liteH, false));
+              gParts.push(buildBox(lx, 0, 0, liteW - 0.002, liteH - 0.002, 0.006));
+            }
+            pParts.push(extrudeProfile(outerP, holesP, -leafT * 0.5, leafT * 0.5, 'z'));
+          } else {
+            pParts.push(buildBox(0, 0, 0, clearW, effPanelH, leafT));
+            // Subtle architectural raised/recessed stile rib on exterior face
+            if (style !== 'flush' && effPanelH > 0.22) {
+              const nBays = clampInt(Math.round(clearW / 0.85), 2, 6, 3);
+              const bw = (clearW - 0.14 * (nBays + 1)) / nBays;
+              if (bw > 0.16) {
+                for (let bi = 0; bi < nBays; bi++) {
+                  const bx = -clearW * 0.5 + 0.14 + bi * (bw + 0.14) + bw * 0.5;
+                  pParts.push(
+                    buildBox(bx, 0, leafT * 0.5 + 0.004, bw, effPanelH - 0.10, 0.008),
+                  );
+                }
+              }
+            }
+          }
+          const leafOut: RawBufs[] = splitNz(mergeRaw(pParts), split);
+          if (gParts.length > 0) leafOut.push(tagRaw(mergeRaw(gParts), 1));
+          const sClosed = (k + 0.5) * panelH;
+          const pose = evalTrack(sClosed + openFrac * totalTravel);
+          for (const b of leafOut) {
+            xformRawX(b, 0, pose.y, pose.z, pose.rx, 0, 0);
+          }
+          add(k, ...leafOut);
+          leafInfo.push({
+            index: leafInfo.length,
+            operation,
+            motion: 'slide',
+            pivot: [0, r6(yPivot + sClosed), r6(zClosed)],
+            axis: [0, 1, 0],
+            travel: r6(totalTravel),
+            offset: r6(openFrac * totalTravel),
+          });
+        }
+      } else if (operation === 'slider') {
         const sillH = 0.025;
         if (includeFrame) {
           const fOuter: Pt2[] = [
@@ -5403,7 +5577,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         {
           style,
           operation,
-          leaves: isBypass ? nBy : (options.leaves ?? 1),
+          leaves: isSectional ? nSections : isBypass ? nBy : (options.leaves ?? 1),
+          ...(isSectional ? {sections: nSections, trackRadius: Math.min(secTrackR, Math.max(0.15, secHeadroom))} : {}),
           hinge: hingeSide,
           handle: handleStyle,
           width: w,
@@ -5458,7 +5633,16 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const hasSill = options.sill !== false && !isRound;
       const hasCasing = Boolean(options.casing) && !isRound && !isCorner;
       const hasGlazing = options.glazing !== false;
-      const split = options.splitFrame === true;
+      const wallD =
+        options.wallDepth !== undefined
+          ? clamp(num(options.wallDepth, fd), fd, 1.5)
+          : fd;
+      const split =
+        options.splitFrame === true ||
+        options.exteriorFinish !== undefined ||
+        options.interiorFinish !== undefined ||
+        (!isCorner && wallD > fd + 1e-4);
+      const roundSegs = clampInt(options.segments, 16, 128, 64);
       const origin = options.origin ?? 'sill';
 
       const hW = w * 0.5;
@@ -5501,8 +5685,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       };
       const ring = (r: number, cy: number): Pt2[] => {
         const pts: Pt2[] = [];
-        for (let i = 0; i < 48; i++) {
-          const a = (TAU * i) / 48;
+        for (let i = 0; i < roundSegs; i++) {
+          const a = (TAU * i) / roundSegs;
           pts.push([r * Math.cos(a), cy + r * Math.sin(a)]);
         }
         return pts;
@@ -5752,9 +5936,10 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         if (isArched) {
           const archR = Math.min(hW, h * 0.45);
           const spY = h - archR;
+          const archSegs = Math.max(12, Math.round(roundSegs * 0.5));
           outer.push([hW, spY]);
-          for (let i = 1; i < 14; i++) {
-            const a = (Math.PI * i) / 14;
+          for (let i = 1; i < archSegs; i++) {
+            const a = (Math.PI * i) / archSegs;
             outer.push([hW * Math.cos(a), spY + archR * Math.sin(a)]);
           }
           outer.push([-hW, spY]);
@@ -5818,7 +6003,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
             const s0 = clamp((yBase - yCenter) / fanRy, 0, 0.85);
             const a0 = Math.asin(s0);
             const fanPts: Pt2[] = [];
-            const arcSegs = 12;
+            const arcSegs = Math.max(12, Math.round(roundSegs * 0.5));
             for (let i = 0; i <= arcSegs; i++) {
               const a = Math.PI - a0 - ((Math.PI - 2 * a0) * i) / arcSegs;
               fanPts.push([fanRx * Math.cos(a), yCenter + fanRy * Math.sin(a)]);
@@ -5851,6 +6036,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         const cw = fw * 0.85;
         const ct = 0.016;
         const cBot = 2e-4;
+        const cSpan = Math.max(fd, wallD);
         const casingFace = hasSill
           ? extrudeProfile(
               [
@@ -5864,8 +6050,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
                 [-hW - cw, h + cw],
               ],
               [],
-              fd * 0.5 + 2e-4,
-              fd * 0.5 + 2e-4 + ct,
+              cSpan * 0.5 + 2e-4,
+              cSpan * 0.5 + 2e-4 + ct,
               'z',
             )
           : extrudeProfile(
@@ -5876,12 +6062,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
                 [-hW - cw, h + cw],
               ],
               [makeOpeningHoleCW(0, 0, w, h, false)],
-              fd * 0.5 + 2e-4,
-              fd * 0.5 + 2e-4 + ct,
+              cSpan * 0.5 + 2e-4,
+              cSpan * 0.5 + 2e-4 + ct,
               'z',
             );
         const casingBack = cloneRaw(casingFace);
-        xformRaw(casingBack, 0, 0, -(fd + 4e-4 + ct));
+        xformRaw(casingBack, 0, 0, -(cSpan + 4e-4 + ct));
         parts.push(casingFace, casingBack);
       }
 
@@ -5891,6 +6077,75 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         parts.push(
           buildBox(0, -sT * 0.5 - 1e-4, (sD - fd) * 0.35, w + fw * 1.6, sT, sD),
         );
+      }
+
+      // Dual exterior (+Z, group 0) / interior (-Z, group 3) wall-depth jamb return liners
+      if (wallD > fd + 1e-4 && !isCorner) {
+        const retT = 0.014;
+        const zExt0 = fd * 0.5;
+        const zExt1 = wallD * 0.5;
+        const zInt0 = -wallD * 0.5;
+        const zInt1 = -fd * 0.5;
+        if (isRound) {
+          const R = hW;
+          const rIn = Math.max(R * 0.3, R - retT);
+          const extRet = extrudeProfile(ring(R, R), [ring(rIn, R)], zExt0, zExt1, 'z');
+          const intRet = tagRaw(
+            extrudeProfile(ring(R, R), [ring(rIn, R)], zInt0, zInt1, 'z'),
+            3,
+          );
+          pre.add(extRet);
+          pre.add(intRet);
+          parts.push(extRet, intRet);
+        } else if (isArched) {
+          const archR = Math.min(hW, h * 0.45);
+          const spY = h - archR;
+          const archSegs = Math.max(12, Math.round(roundSegs * 0.5));
+          const outerRet: Pt2[] = [[-hW, 0], [hW, 0], [hW, spY]];
+          for (let i = 1; i < archSegs; i++) {
+            const a = (Math.PI * i) / archSegs;
+            outerRet.push([hW * Math.cos(a), spY + archR * Math.sin(a)]);
+          }
+          outerRet.push([-hW, spY]);
+          const inHW = Math.max(0.02, hW - retT);
+          const inArchR = Math.max(0.02, archR - retT);
+          const holeRet: Pt2[] = [[-inHW, retT], [-inHW, spY]];
+          for (let i = archSegs - 1; i >= 1; i--) {
+            const a = (Math.PI * i) / archSegs;
+            holeRet.push([inHW * Math.cos(a), spY + inArchR * Math.sin(a)]);
+          }
+          holeRet.push([inHW, spY], [inHW, retT]);
+          const extRet = extrudeProfile(outerRet, [holeRet], zExt0, zExt1, 'z');
+          const intRet = tagRaw(
+            extrudeProfile(outerRet, [holeRet], zInt0, zInt1, 'z'),
+            3,
+          );
+          pre.add(extRet);
+          pre.add(intRet);
+          parts.push(extRet, intRet);
+        } else {
+          const outerRet: Pt2[] = [
+            [-hW, 0],
+            [hW, 0],
+            [hW, h],
+            [-hW, h],
+          ];
+          const holeRet = makeOpeningHoleCW(
+            0,
+            retT,
+            Math.max(0.04, w - 2 * retT),
+            Math.max(0.04, h - 2 * retT),
+            false,
+          );
+          const extRet = extrudeProfile(outerRet, [holeRet], zExt0, zExt1, 'z');
+          const intRet = tagRaw(
+            extrudeProfile(outerRet, [holeRet], zInt0, zInt1, 'z'),
+            3,
+          );
+          pre.add(extRet);
+          pre.add(intRet);
+          parts.push(extRet, intRet);
+        }
       }
 
       const {buf: merged, groups} = mergeGrouped(
@@ -5913,6 +6168,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           casing: hasCasing,
           glazing: hasGlazing,
           splitFrame: split,
+          wallDepth: wallD,
+          ...(isRound ? {segments: roundSegs} : {}),
           ...(isCorner ? {returnWidth: retW} : {}),
         },
         groups,
@@ -6014,7 +6271,36 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         path.push([-hL, 0, 0], [hL, 0, 0]);
       }
       let bays = 0;
+      let cornerPosts = 0;
+      let transitionPosts = 0;
       if (usePath) {
+        // Detect sharp horizontal corners (`dotH < 0.94`) & slope transitions (`|m_k - m_{k-1}| > 0.03`)
+        // at interior vertices so cable/horizontal rails always terminate cleanly at a structural post.
+        const segDirH: Array<[number, number]> = [];
+        const segSlope: number[] = [];
+        for (let k = 0; k + 1 < path.length; k++) {
+          const dx = path[k + 1][0] - path[k][0];
+          const dy = path[k + 1][1] - path[k][1];
+          const dz = path[k + 1][2] - path[k][2];
+          const lenH = Math.max(1e-6, Math.hypot(dx, dz));
+          segDirH.push([dx / lenH, dz / lenH]);
+          segSlope.push(dy / lenH);
+        }
+        const isCornerVert: boolean[] = new Array(path.length).fill(false);
+        const isTransitionVert: boolean[] = new Array(path.length).fill(false);
+        for (let vi = 1; vi + 1 < path.length; vi++) {
+          const d0 = segDirH[vi - 1];
+          const d1 = segDirH[vi];
+          const dotH = d0[0] * d1[0] + d0[1] * d1[1];
+          if (dotH < 0.94) {
+            isCornerVert[vi] = true;
+            cornerPosts++;
+          }
+          if (Math.abs(segSlope[vi] - segSlope[vi - 1]) > 0.03) {
+            isTransitionVert[vi] = true;
+            transitionPosts++;
+          }
+        }
         const sBar = (
           x0: number, x1: number, y0: number, y1: number, th: number, dep: number,
         ) =>
@@ -6061,8 +6347,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           nbs = planBays();
         }
         if (ps > postSp) kd(this, 'RailingGeometry.postSpacing', `post spacing widened to ${r6(ps)} m`);
+        const capCount = isCornerVert.filter((c, idx) => c || isTransitionVert[idx]).length;
         const B = sum(nbs);
-        const fixed = B + 1 + segL.length + (isCable ? 0 : B);
+        const fixed = B + 1 + capCount + segL.length + (isCable ? 0 : B);
         const per = (bay: number) =>
           style === 'panel' ? 1 : style === 'baluster' ? Math.max(1, Math.floor(bay / balSp)) : nBars;
         let want = 0;
@@ -6087,15 +6374,38 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           const xs: number[] = [];
           for (let j = 0; j <= nb; j++) xs.push((L * j) / nb);
           // Each segment owns its start post; the last also owns its end post.
+          // Sharp horizontal corners (`dotH < 0.94`) & slope transitions always get a
+          // structural post + miter cap so cables/bars never kink mid-span.
           for (let j = 0; j < xs.length; j++) {
             if (j === nb && k + 2 < path.length) continue;
-            seg.push(buildBox(xs[j], gy(xs[j]) + postH * 0.5, 0, postSz, postH, postSz));
+            const vertIdx = j === 0 ? k : j === nb ? k + 1 : -1;
+            const isCorner = vertIdx > 0 && isCornerVert[vertIdx];
+            const isTrans = vertIdx > 0 && isTransitionVert[vertIdx];
+            const pW = isCorner ? postSz * 1.15 : postSz;
+            seg.push(buildBox(xs[j], gy(xs[j]) + postH * 0.5, 0, pW, postH, pW));
+            if (isCorner || isTrans) {
+              // Slightly inset miter fill cap at rail height so angled top rails join cleanly with zero Z-fighting
+              const capW = Math.max(0.01, Math.max(pW, railW) - 6e-4);
+              const capH = Math.max(0.008, railH - 6e-4);
+              seg.push(
+                buildBox(
+                  xs[j],
+                  gy(xs[j]) + h - railH * 0.5,
+                  0,
+                  capW,
+                  capH,
+                  capW,
+                ),
+              );
+            }
           }
           const e = postSz * 0.5;
+          const eStart = isCornerVert[k] ? postSz * 0.575 : e;
+          const eEnd = isCornerVert[k + 1] ? postSz * 0.575 : e;
           seg.push(sBar(-e, L + e, gy(-e) + h - railH * 0.5, gy(L + e) + h - railH * 0.5, railH, railW));
           for (let j = 0; j < nb; j++) {
-            const xa = xs[j] + e + 2e-4;
-            const xb = xs[j + 1] - e - 2e-4;
+            const xa = xs[j] + (j === 0 ? eStart : e) + 2e-4;
+            const xb = xs[j + 1] - (j === nb - 1 ? eEnd : e) - 2e-4;
             if (xb - xa <= 0.02) continue;
             bays++;
             if (!isCable) {
@@ -6219,7 +6529,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           length: r6(pathLen),
           height: h,
           bays,
-          ...(usePath ? {points: path.length} : {}),
+          ...(usePath ? {points: path.length, cornerPosts, transitionPosts} : {}),
         },
         groups,
       );
@@ -6607,6 +6917,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const initFrac =
       opts.openFraction != null ? clamp(num(opts.openFraction, 0), 0, 1) : 0;
     const isBy = opts.operation === 'bypass';
+    const isSec = opts.operation === 'sectional';
     // Bypass panels share an opening; linking them would swap or collide them.
     const linked = opts.linkedLeaves === true && !isBy;
     const isPartMap =
@@ -6668,6 +6979,116 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     }
     if (frameGeo.index && frameGeo.index.count > 0) {
       root.add(mk(frameGeo, `${name}_frame`, 0, 0, 0, frameMats));
+    }
+    if (isSec) {
+      const secDur = clamp(num(opts.duration, 2.2), 0.1, 20);
+      const secW = clamp(num(opts.width, 2.7), 0.4, 8);
+      const secH = clamp(num(opts.height, 2.2), 1.0, 5);
+      const secLeafT = clamp(num(opts.thickness, 0.045), 0.02, 0.2);
+      const secFd = clamp(num(opts.frameDepth, 0.2), secLeafT + 0.04, 1.0);
+      const nSec = clampInt(opts.sections, 3, 8, 4);
+      const secHead = clamp(num(opts.headroom, 0.35), 0.25, 1.2);
+      const secR = Math.min(clamp(num(opts.trackRadius, 0.30), 0.15, 0.50), Math.max(0.15, secHead));
+      const zClosed = -secFd * 0.5 + secLeafT * 0.5 + 0.01;
+      const yArc = secH;
+      const zCenter = zClosed - secR;
+      const arcLen = Math.PI * 0.5 * secR;
+      const panelH = secH / nSec;
+      const totalTravel = secH + arcLen * 0.5 + 0.05;
+      const yOff = opts.origin === 'center' ? -secH * 0.5 : 0;
+      const evalTrack = (s: number): {y: number; z: number; rx: number} => {
+        if (s <= yArc) return {y: s, z: zClosed, rx: 0};
+        if (s <= yArc + arcLen) {
+          const th = (s - yArc) / secR;
+          return {
+            y: yArc + secR * Math.sin(th),
+            z: zCenter + secR * Math.cos(th),
+            rx: -th,
+          };
+        }
+        return {y: yArc + secR, z: zCenter - (s - yArc - arcLen), rx: -Math.PI * 0.5};
+      };
+      const clipName = `${name}_sectionalToggle`;
+      const closedBase: DoorOptions = {...base, openFraction: 0, openAngleDeg: 0};
+      const samples = 17;
+      const times: number[] = [];
+      for (let si = 0; si < samples; si++) {
+        times.push((si / (samples - 1)) * secDur);
+      }
+      // tslint:disable-next-line:no-any
+      const tracks: any[] = [];
+      const VecTrack = threeNs.VectorKeyframeTrack;
+      const QuatTrack = threeNs.QuaternionKeyframeTrack;
+      const AnimClip = threeNs.AnimationClip;
+      const panelNames: string[] = [];
+      for (let k = 0; k < nSec; k++) {
+        const sClosed = (k + 0.5) * panelH;
+        const initPose = evalTrack(sClosed + initFrac * totalTravel);
+        const panelGroup = new Group();
+        const pName = `${name}_panel${k}`;
+        panelGroup.name = pName;
+        panelNames.push(pName);
+        panelGroup.position.set(0, r6(yOff + initPose.y), r6(initPose.z));
+        if (Math.abs(initPose.rx) > 1e-6) {
+          const sh = Math.sin(initPose.rx * 0.5);
+          const ch = Math.cos(initPose.rx * 0.5);
+          if (typeof panelGroup.quaternion?.set === 'function') {
+            panelGroup.quaternion.set(sh, 0, 0, ch);
+          } else if (panelGroup.rotation) {
+            panelGroup.rotation.x = initPose.rx;
+          }
+        }
+        const pGeo = new DoorGeometry({
+          ...closedBase,
+          part: 'leaves',
+          leafIndex: k,
+          splitFrame: splitL,
+        });
+        panelGroup.add(
+          mk(pGeo, `${pName}_mesh`, 0, r6(-(yOff + sClosed)), r6(-zClosed), leafMats),
+        );
+        panelGroup.userData.xr = {interact: 'door'};
+        panelGroup.userData.interactivity = {
+          onSelect: [
+            {
+              action: 'toggleAnimation',
+              clip: clipName,
+              duration: secDur,
+              easing: 'easeInOut',
+            },
+          ],
+        };
+        root.add(panelGroup);
+
+        if (typeof VecTrack === 'function' && typeof QuatTrack === 'function') {
+          const posVals: number[] = [];
+          const quatVals: number[] = [];
+          for (let si = 0; si < samples; si++) {
+            const u = si / (samples - 1);
+            const p = evalTrack(sClosed + u * totalTravel);
+            posVals.push(0, r6(yOff + p.y), r6(p.z));
+            quatVals.push(r6(Math.sin(p.rx * 0.5)), 0, 0, r6(Math.cos(p.rx * 0.5)));
+          }
+          tracks.push(
+            new VecTrack(`${pName}.position`, times, posVals),
+            new QuatTrack(`${pName}.quaternion`, times, quatVals),
+          );
+        }
+      }
+      if (typeof AnimClip === 'function' && tracks.length > 0) {
+        const clip = new AnimClip(clipName, secDur, tracks);
+        root.animations = [clip];
+      }
+      root.userData.sectional = {
+        sections: nSec,
+        panelHeight: r6(panelH),
+        width: secW,
+        height: secH,
+        trackRadius: secR,
+        clipName,
+        panels: panelNames,
+      };
+      return root;
     }
     const closed: DoorOptions = {...base, openFraction: 0, openAngleDeg: 0};
     const quatY = (degs: number): number[] => {
@@ -6965,28 +7386,58 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       !Array.isArray(materials) &&
       !(materials as {isMaterial?: boolean}).isMaterial &&
       typeof (materials as {type?: unknown}).type !== 'string' &&
-      ['frame', 'sash', 'extFrame', 'intFrame'].some(
+      ['frame', 'sash', 'extFrame', 'intFrame', 'glass'].some(
         (k) => k in (materials as object),
       );
     const pm = (isPartMap ? materials : {}) as Record<string, unknown>;
-    // Clad two-finish frames: `{extFrame, intFrame, glass?}`.
-    const two = isPartMap && ('extFrame' in pm || 'intFrame' in pm);
-    const ext = pm.extFrame ?? pm.intFrame;
-    const four = [ext, pm.glass ?? ext, ext, pm.intFrame ?? ext];
-    const sashMaterials = isPartMap
-      ? two
-        ? (pm.sash ?? four)
-        : (pm.sash ?? pm.frame)
-      : materials;
+    const resolveFinish = (v: unknown): unknown => {
+      if (v === undefined || v === null) return undefined;
+      if (typeof v === 'object' && ((v as {isMaterial?: boolean}).isMaterial || typeof (v as {type?: unknown}).type === 'string')) {
+        return v;
+      }
+      if ((typeof v === 'number' || typeof v === 'string') && typeof threeNs.MeshStandardMaterial === 'function') {
+        return new threeNs.MeshStandardMaterial({color: v, roughness: 0.45});
+      }
+      return v;
+    };
+    const optExt = resolveFinish(opts.exteriorFinish);
+    const optInt = resolveFinish(opts.interiorFinish);
+    // Clad two-finish frames: `{extFrame, intFrame, glass?}` or `opts.exteriorFinish` / `opts.interiorFinish`.
+    const two =
+      (isPartMap && ('extFrame' in pm || 'intFrame' in pm)) ||
+      optExt !== undefined ||
+      optInt !== undefined;
+    const ext = optExt ?? pm.extFrame ?? optInt ?? pm.intFrame;
+    const intF = optInt ?? pm.intFrame ?? ext;
+    const defaultGlass =
+      typeof threeNs.MeshStandardMaterial === 'function'
+        ? new threeNs.MeshStandardMaterial({
+            color: 0xb8d8e8,
+            transparent: true,
+            opacity: 0.35,
+            roughness: 0.08,
+            metalness: 0.05,
+          })
+        : ext;
+    const glassMat =
+      pm.glass ??
+      (Array.isArray(materials) ? materials[1] : undefined) ??
+      defaultGlass;
+    const four = [ext, glassMat, ext, intF];
+    const sashMaterials = two
+      ? (pm.sash ?? four)
+      : isPartMap
+        ? (pm.sash ?? pm.frame)
+        : materials;
     const frameMaterials =
       opts.frameMaterial !== undefined
         ? opts.frameMaterial
-        : isPartMap
-          ? two
-            ? four
-            : (pm.frame ?? pm.sash)
-          : materials;
-    const splitF = opts.splitFrame === true || (two && opts.frameMaterial === undefined);
+        : two
+          ? four
+          : isPartMap
+            ? (pm.frame ?? pm.sash)
+            : materials;
+    const splitF = opts.splitFrame === true || (two && opts.frameMaterial === undefined) || (opts.wallDepth !== undefined && num(opts.wallDepth, fd) > fd + 1e-4);
     const splitS = opts.splitFrame === true || (two && pm.sash === undefined);
     const frameMats = pad4(frameMaterials, splitF);
     const sashMats = pad4(sashMaterials, splitS);
@@ -7045,6 +7496,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const hW = w * 0.5;
     const clearW = Math.max(0.08, w - 2 * fw);
     const clearH = Math.max(0.08, h - 2 * fw);
+    const wallD =
+      opts.wallDepth !== undefined ? clamp(num(opts.wallDepth, fd), fd, 1.5) : fd;
     const frameParts: RawBufs[] = [
       extrudeProfile(
         [
@@ -7059,10 +7512,36 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         'z',
       ),
     ];
+    const preFrame = new Set<RawBufs>();
+    if (wallD > fd + 1e-4) {
+      const retT = 0.014;
+      const outerRet: Pt2[] = [
+        [-hW, 0],
+        [hW, 0],
+        [hW, h],
+        [-hW, h],
+      ];
+      const holeRet = makeOpeningHoleCW(
+        0,
+        retT,
+        Math.max(0.04, w - 2 * retT),
+        Math.max(0.04, h - 2 * retT),
+        false,
+      );
+      const extRet = extrudeProfile(outerRet, [holeRet], fd * 0.5, wallD * 0.5, 'z');
+      const intRet = tagRaw(
+        extrudeProfile(outerRet, [holeRet], -wallD * 0.5, -fd * 0.5, 'z'),
+        3,
+      );
+      preFrame.add(extRet);
+      preFrame.add(intRet);
+      frameParts.push(extRet, intRet);
+    }
     if (hasCasing) {
       const cw = fw * 0.85;
       const ct = 0.016;
       const cBot = 2e-4;
+      const cSpan = Math.max(fd, wallD);
       const cf = hasSill
         ? extrudeProfile(
             [
@@ -7076,8 +7555,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
               [-hW - cw, h + cw],
             ],
             [],
-            fd * 0.5 + 2e-4,
-            fd * 0.5 + 2e-4 + ct,
+            cSpan * 0.5 + 2e-4,
+            cSpan * 0.5 + 2e-4 + ct,
             'z',
           )
         : extrudeProfile(
@@ -7088,12 +7567,12 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
               [-hW - cw, h + cw],
             ],
             [makeOpeningHoleCW(0, 0, w, h, false)],
-            fd * 0.5 + 2e-4,
-            fd * 0.5 + 2e-4 + ct,
+            cSpan * 0.5 + 2e-4,
+            cSpan * 0.5 + 2e-4 + ct,
             'z',
           );
       const cb = cloneRaw(cf);
-      xformRaw(cb, 0, 0, -(fd + 4e-4 + ct));
+      xformRaw(cb, 0, 0, -(cSpan + 4e-4 + ct));
       frameParts.push(cf, cb);
     }
     if (hasSill) {
@@ -7107,9 +7586,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     root.add(
       mk(
         toGeo(
-          frameParts.flatMap((b) => splitNz(b, splitF)),
+          frameParts.flatMap((b) => (preFrame.has(b) ? [b] : splitNz(b, splitF))),
           'WindowFrameGeometry',
-          {style, width: w, height: h},
+          {style, width: w, height: h, wallDepth: wallD},
         ),
         `${name}_frame`,
         0,
