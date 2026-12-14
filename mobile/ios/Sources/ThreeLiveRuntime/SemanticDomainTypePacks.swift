@@ -17,7 +17,7 @@
 import Foundation
 
 /// Layer 4 pluggable semantic domain-type packs for the first-party parametric kits
-/// (`mechanical`, `architecture`, `interior`, `industrial`, `science`, `landscape`).
+/// (`mechanical`, `architecture`, `interior`, `industrial`, `science`, `landscape`, `furniture`).
 ///
 /// Kept separate from `SemanticSceneDocument` (Layer 3) so core semantic document storage,
 /// transactions, and script generation have zero static dependency on domain kits.
@@ -669,7 +669,376 @@ public enum SemanticDomainTypePacks {
     ]
   )
 
-  /// All six first-party Layer 4 semantic domain-type packs.
+  /// Furniture domain kit semantic pack (12 `furniture.*` types).
+  public static let furniture: SemanticDomainPack = {
+    let detailEnum = ["low", "medium", "high"]
+    let caseBases = ["legs", "tapered-legs", "sled", "plinth", "floating"]
+    let caseFronts = ["slab", "shaker", "fluted", "slatted", "glass", "recessed-pull"]
+    let caseHw = ["none", "knob", "bar", "edge", "recessed"]
+
+    func meshType(
+      _ type: String,
+      _ ctor: String,
+      _ description: String,
+      _ defaultMat: DefaultMaterial,
+      _ fields: [FieldSchema],
+      _ buildOpts: @escaping ([String: Any]) -> [String: Any]
+    ) -> TypeDefinition {
+      TypeDefinition(
+        type: type,
+        typeVersion: 1,
+        description: description,
+        fields: fields,
+        defaultMaterial: defaultMat,
+        endpointRouted: false,
+        emitScript: { ctx in
+          let v = ctx.varName
+          let opts = buildOpts(ctx.props)
+          return [
+            "const \(v)_g = new THREE.Furniture.\(ctor)(\(SemanticSceneDocument.encodeJson(opts)));",
+            "const \(v) = new THREE.Mesh(\(v)_g, THREE.Furniture.materials(\(v)_g));",
+          ]
+        }
+      )
+    }
+
+    return SemanticDomainPack(
+      name: "furniture",
+      types: [
+        meshType(
+          "furniture.sofa", "SofaGeometry",
+          "Parametric sofa / sectional / daybed (THREE.Furniture.SofaGeometry)",
+          DefaultMaterial(color: 0xd8d1c4, roughness: 0.90, metalness: 0.0),
+          [
+            FieldSchema(name: "seats", kind: "integer", defaultValue: 3, min: 1, max: 4, unit: nil),
+            FieldSchema(name: "width", kind: "number", defaultValue: 2.18, min: 0.72, max: 4.2, unit: "m"),
+            FieldSchema(name: "depth", kind: "number", defaultValue: 0.92, min: 0.65, max: 1.35, unit: "m"),
+            FieldSchema(name: "height", kind: "number", defaultValue: 0.82, min: 0.55, max: 1.15, unit: "m"),
+            FieldSchema(name: "shape", kind: "string", defaultValue: "straight", min: nil, max: nil, unit: nil, enumValues: ["straight", "l-left", "l-right", "daybed"]),
+            FieldSchema(name: "arms", kind: "string", defaultValue: "track", min: nil, max: nil, unit: nil, enumValues: ["track", "rolled", "sloped", "none"]),
+            FieldSchema(name: "back", kind: "string", defaultValue: "cushioned", min: nil, max: nil, unit: nil, enumValues: ["cushioned", "tight", "tufted", "low"]),
+            FieldSchema(name: "legs", kind: "string", defaultValue: "tapered", min: nil, max: nil, unit: nil, enumValues: ["tapered", "straight", "sled", "plinth"]),
+            FieldSchema(name: "throwPillows", kind: "integer", defaultValue: 2, min: 0, max: 4, unit: nil),
+            FieldSchema(name: "detail", kind: "string", defaultValue: "medium", min: nil, max: nil, unit: nil, enumValues: detailEnum),
+          ]
+        ) { p in
+          [
+            "seats": Int(XRJSON.number(p["seats"]) ?? 3),
+            "width": XRJSON.number(p["width"]) ?? 2.18,
+            "depth": XRJSON.number(p["depth"]) ?? 0.92,
+            "height": XRJSON.number(p["height"]) ?? 0.82,
+            "shape": p["shape"] as? String ?? "straight",
+            "arms": p["arms"] as? String ?? "track",
+            "back": p["back"] as? String ?? "cushioned",
+            "legs": p["legs"] as? String ?? "tapered",
+            "throwPillows": Int(XRJSON.number(p["throwPillows"]) ?? 2),
+            "detail": p["detail"] as? String ?? "medium",
+          ]
+        },
+        meshType(
+          "furniture.loungeChair", "LoungeChairGeometry",
+          "Parametric armchair, accent lounge chair, or chaise lounger (THREE.Furniture.LoungeChairGeometry)",
+          DefaultMaterial(color: 0xd8d1c4, roughness: 0.88, metalness: 0.0),
+          [
+            FieldSchema(name: "type", kind: "string", defaultValue: "armchair", min: nil, max: nil, unit: nil, enumValues: ["armchair", "accent", "chaise"]),
+            FieldSchema(name: "width", kind: "number", defaultValue: 0.84, min: 0.58, max: 1.25, unit: "m"),
+            FieldSchema(name: "depth", kind: "number", defaultValue: 0.86, min: 0.65, max: 2.35, unit: "m"),
+            FieldSchema(name: "height", kind: "number", defaultValue: 0.82, min: 0.55, max: 1.12, unit: "m"),
+            FieldSchema(name: "arms", kind: "string", defaultValue: "track", min: nil, max: nil, unit: nil, enumValues: ["track", "wood-open", "sloped", "none"]),
+            FieldSchema(name: "legs", kind: "string", defaultValue: "tapered", min: nil, max: nil, unit: nil, enumValues: ["tapered", "straight", "sled", "swivel"]),
+            FieldSchema(name: "reclineDeg", kind: "number", defaultValue: 14.0, min: 6.0, max: 65.0, unit: "deg"),
+            FieldSchema(name: "ottoman", kind: "boolean", defaultValue: false, min: nil, max: nil, unit: nil),
+            FieldSchema(name: "detail", kind: "string", defaultValue: "medium", min: nil, max: nil, unit: nil, enumValues: detailEnum),
+          ]
+        ) { p in
+          [
+            "type": p["type"] as? String ?? "armchair",
+            "width": XRJSON.number(p["width"]) ?? 0.84,
+            "depth": XRJSON.number(p["depth"]) ?? 0.86,
+            "height": XRJSON.number(p["height"]) ?? 0.82,
+            "arms": p["arms"] as? String ?? "track",
+            "legs": p["legs"] as? String ?? "tapered",
+            "reclineDeg": XRJSON.number(p["reclineDeg"]) ?? 14.0,
+            "ottoman": XRJSON.bool(p["ottoman"]) ?? false,
+            "detail": p["detail"] as? String ?? "medium",
+          ]
+        },
+        meshType(
+          "furniture.bed", "BedGeometry",
+          "Parametric bed with platform/panel/upholstered/canopy frame and bedding (THREE.Furniture.BedGeometry)",
+          DefaultMaterial(color: 0xebe8e1, roughness: 0.92, metalness: 0.0),
+          [
+            FieldSchema(name: "size", kind: "string", defaultValue: "queen", min: nil, max: nil, unit: nil, enumValues: ["twin", "full", "queen", "king", "cal-king"]),
+            FieldSchema(name: "frame", kind: "string", defaultValue: "platform", min: nil, max: nil, unit: nil, enumValues: ["platform", "panel", "upholstered", "canopy"]),
+            FieldSchema(name: "headboard", kind: "string", defaultValue: "panel", min: nil, max: nil, unit: nil, enumValues: ["panel", "upholstered", "slatted", "tufted", "wingback", "none"]),
+            FieldSchema(name: "legs", kind: "string", defaultValue: "recessed", min: nil, max: nil, unit: nil, enumValues: ["recessed", "tapered", "straight", "plinth"]),
+            FieldSchema(name: "headboardHeight", kind: "number", defaultValue: 1.12, min: 0.65, max: 2.4, unit: "m"),
+            FieldSchema(name: "footboard", kind: "boolean", defaultValue: false, min: nil, max: nil, unit: nil),
+            FieldSchema(name: "bedding", kind: "boolean", defaultValue: true, min: nil, max: nil, unit: nil),
+            FieldSchema(name: "pillows", kind: "integer", defaultValue: 2, min: 0, max: 4, unit: nil),
+            FieldSchema(name: "detail", kind: "string", defaultValue: "medium", min: nil, max: nil, unit: nil, enumValues: detailEnum),
+          ]
+        ) { p in
+          [
+            "size": p["size"] as? String ?? "queen",
+            "frame": p["frame"] as? String ?? "platform",
+            "headboard": p["headboard"] as? String ?? "panel",
+            "legs": p["legs"] as? String ?? "recessed",
+            "headboardHeight": XRJSON.number(p["headboardHeight"]) ?? 1.12,
+            "footboard": XRJSON.bool(p["footboard"]) ?? false,
+            "bedding": XRJSON.bool(p["bedding"]) ?? true,
+            "pillows": Int(XRJSON.number(p["pillows"]) ?? 2),
+            "detail": p["detail"] as? String ?? "medium",
+          ]
+        },
+        meshType(
+          "furniture.nightstand", "NightstandGeometry",
+          "Parametric bedside table / nightstand with top anchor frame (THREE.Furniture.NightstandGeometry)",
+          DefaultMaterial(color: 0xc8ae88, roughness: 0.54, metalness: 0.0),
+          [
+            FieldSchema(name: "width", kind: "number", defaultValue: 0.56, min: 0.32, max: 0.95, unit: "m"),
+            FieldSchema(name: "depth", kind: "number", defaultValue: 0.44, min: 0.28, max: 0.70, unit: "m"),
+            FieldSchema(name: "height", kind: "number", defaultValue: 0.56, min: 0.35, max: 0.85, unit: "m"),
+            FieldSchema(name: "storage", kind: "string", defaultValue: "two-drawer", min: nil, max: nil, unit: nil, enumValues: ["drawer", "two-drawer", "drawer-shelf", "open-shelf", "door"]),
+            FieldSchema(name: "base", kind: "string", defaultValue: "tapered-legs", min: nil, max: nil, unit: nil, enumValues: caseBases),
+            FieldSchema(name: "frontStyle", kind: "string", defaultValue: "slab", min: nil, max: nil, unit: nil, enumValues: caseFronts),
+            FieldSchema(name: "hardware", kind: "string", defaultValue: "bar", min: nil, max: nil, unit: nil, enumValues: caseHw),
+            FieldSchema(name: "detail", kind: "string", defaultValue: "medium", min: nil, max: nil, unit: nil, enumValues: detailEnum),
+          ]
+        ) { p in
+          [
+            "width": XRJSON.number(p["width"]) ?? 0.56,
+            "depth": XRJSON.number(p["depth"]) ?? 0.44,
+            "height": XRJSON.number(p["height"]) ?? 0.56,
+            "storage": p["storage"] as? String ?? "two-drawer",
+            "base": p["base"] as? String ?? "tapered-legs",
+            "frontStyle": p["frontStyle"] as? String ?? "slab",
+            "hardware": p["hardware"] as? String ?? "bar",
+            "detail": p["detail"] as? String ?? "medium",
+          ]
+        },
+        meshType(
+          "furniture.table", "TableGeometry",
+          "Parametric dining, coffee, side, or console table (THREE.Furniture.TableGeometry)",
+          DefaultMaterial(color: 0x7a573e, roughness: 0.48, metalness: 0.0),
+          [
+            FieldSchema(name: "width", kind: "number", defaultValue: 1.80, min: 0.30, max: 4.20, unit: "m"),
+            FieldSchema(name: "depth", kind: "number", defaultValue: 0.95, min: 0.25, max: 2.20, unit: "m"),
+            FieldSchema(name: "height", kind: "number", defaultValue: 0.75, min: 0.26, max: 1.15, unit: "m"),
+            FieldSchema(name: "topShape", kind: "string", defaultValue: "rectangle", min: nil, max: nil, unit: nil, enumValues: ["rectangle", "round", "oval", "racetrack"]),
+            FieldSchema(name: "base", kind: "string", defaultValue: "four-leg", min: nil, max: nil, unit: nil, enumValues: ["four-leg", "tapered-leg", "pedestal", "double-pedestal", "trestle", "sled", "drum"]),
+            FieldSchema(name: "apron", kind: "boolean", defaultValue: true, min: nil, max: nil, unit: nil),
+            FieldSchema(name: "lowerShelf", kind: "boolean", defaultValue: false, min: nil, max: nil, unit: nil),
+            FieldSchema(name: "detail", kind: "string", defaultValue: "medium", min: nil, max: nil, unit: nil, enumValues: detailEnum),
+          ]
+        ) { p in
+          [
+            "width": XRJSON.number(p["width"]) ?? 1.80,
+            "depth": XRJSON.number(p["depth"]) ?? 0.95,
+            "height": XRJSON.number(p["height"]) ?? 0.75,
+            "topShape": p["topShape"] as? String ?? "rectangle",
+            "base": p["base"] as? String ?? "four-leg",
+            "apron": XRJSON.bool(p["apron"]) ?? true,
+            "lowerShelf": XRJSON.bool(p["lowerShelf"]) ?? false,
+            "detail": p["detail"] as? String ?? "medium",
+          ]
+        },
+        meshType(
+          "furniture.chair", "ChairGeometry",
+          "Parametric dining or swivel/caster desk chair (THREE.Furniture.ChairGeometry)",
+          DefaultMaterial(color: 0xc8ae88, roughness: 0.56, metalness: 0.0),
+          [
+            FieldSchema(name: "width", kind: "number", defaultValue: 0.48, min: 0.36, max: 0.72, unit: "m"),
+            FieldSchema(name: "depth", kind: "number", defaultValue: 0.52, min: 0.38, max: 0.72, unit: "m"),
+            FieldSchema(name: "height", kind: "number", defaultValue: 0.82, min: 0.62, max: 1.18, unit: "m"),
+            FieldSchema(name: "base", kind: "string", defaultValue: "four-leg", min: nil, max: nil, unit: nil, enumValues: ["four-leg", "tapered-leg", "cantilever", "sled", "swivel", "caster-5star"]),
+            FieldSchema(name: "back", kind: "string", defaultValue: "crest", min: nil, max: nil, unit: nil, enumValues: ["crest", "spindle", "slat", "solid", "wishbone", "mesh"]),
+            FieldSchema(name: "arms", kind: "string", defaultValue: "none", min: nil, max: nil, unit: nil, enumValues: ["none", "open", "closed", "t-arm"]),
+            FieldSchema(name: "seat", kind: "string", defaultValue: "upholstered", min: nil, max: nil, unit: nil, enumValues: ["upholstered", "wood", "molded"]),
+            FieldSchema(name: "detail", kind: "string", defaultValue: "medium", min: nil, max: nil, unit: nil, enumValues: detailEnum),
+          ]
+        ) { p in
+          [
+            "width": XRJSON.number(p["width"]) ?? 0.48,
+            "depth": XRJSON.number(p["depth"]) ?? 0.52,
+            "height": XRJSON.number(p["height"]) ?? 0.82,
+            "base": p["base"] as? String ?? "four-leg",
+            "back": p["back"] as? String ?? "crest",
+            "arms": p["arms"] as? String ?? "none",
+            "seat": p["seat"] as? String ?? "upholstered",
+            "detail": p["detail"] as? String ?? "medium",
+          ]
+        },
+        meshType(
+          "furniture.desk", "DeskGeometry",
+          "Parametric work desk (panel, four-leg, trestle, pedestal, standing) (THREE.Furniture.DeskGeometry)",
+          DefaultMaterial(color: 0x7a573e, roughness: 0.50, metalness: 0.0),
+          [
+            FieldSchema(name: "width", kind: "number", defaultValue: 1.50, min: 0.80, max: 2.60, unit: "m"),
+            FieldSchema(name: "depth", kind: "number", defaultValue: 0.74, min: 0.48, max: 1.15, unit: "m"),
+            FieldSchema(name: "height", kind: "number", defaultValue: 0.75, min: 0.64, max: 1.25, unit: "m"),
+            FieldSchema(name: "base", kind: "string", defaultValue: "panel", min: nil, max: nil, unit: nil, enumValues: ["four-leg", "panel", "trestle", "sled", "pedestal-left", "pedestal-right", "pedestal-both", "standing"]),
+            FieldSchema(name: "drawers", kind: "integer", defaultValue: 0, min: 0, max: 3, unit: nil),
+            FieldSchema(name: "modestyPanel", kind: "boolean", defaultValue: false, min: nil, max: nil, unit: nil),
+            FieldSchema(name: "returnSide", kind: "string", defaultValue: "none", min: nil, max: nil, unit: nil, enumValues: ["none", "left", "right"]),
+            FieldSchema(name: "detail", kind: "string", defaultValue: "medium", min: nil, max: nil, unit: nil, enumValues: detailEnum),
+          ]
+        ) { p in
+          [
+            "width": XRJSON.number(p["width"]) ?? 1.50,
+            "depth": XRJSON.number(p["depth"]) ?? 0.74,
+            "height": XRJSON.number(p["height"]) ?? 0.75,
+            "base": p["base"] as? String ?? "panel",
+            "drawers": Int(XRJSON.number(p["drawers"]) ?? 0),
+            "modestyPanel": XRJSON.bool(p["modestyPanel"]) ?? false,
+            "returnSide": p["returnSide"] as? String ?? "none",
+            "detail": p["detail"] as? String ?? "medium",
+          ]
+        },
+        meshType(
+          "furniture.stool", "StoolGeometry",
+          "Parametric counter, bar, or low stool (THREE.Furniture.StoolGeometry)",
+          DefaultMaterial(color: 0x525964, roughness: 0.40, metalness: 0.50),
+          [
+            FieldSchema(name: "height", kind: "number", defaultValue: 0.66, min: 0.36, max: 0.90, unit: "m"),
+            FieldSchema(name: "base", kind: "string", defaultValue: "pedestal", min: nil, max: nil, unit: nil, enumValues: ["pedestal", "four-leg", "tapered-leg", "sled"]),
+            FieldSchema(name: "seatShape", kind: "string", defaultValue: "round", min: nil, max: nil, unit: nil, enumValues: ["round", "saddle", "square"]),
+            FieldSchema(name: "back", kind: "string", defaultValue: "low", min: nil, max: nil, unit: nil, enumValues: ["none", "low", "mid"]),
+            FieldSchema(name: "footrest", kind: "string", defaultValue: "ring", min: nil, max: nil, unit: nil, enumValues: ["ring", "rail", "none"]),
+            FieldSchema(name: "cushion", kind: "boolean", defaultValue: true, min: nil, max: nil, unit: nil),
+            FieldSchema(name: "detail", kind: "string", defaultValue: "medium", min: nil, max: nil, unit: nil, enumValues: detailEnum),
+          ]
+        ) { p in
+          [
+            "height": XRJSON.number(p["height"]) ?? 0.66,
+            "base": p["base"] as? String ?? "pedestal",
+            "seatShape": p["seatShape"] as? String ?? "round",
+            "back": p["back"] as? String ?? "low",
+            "footrest": p["footrest"] as? String ?? "ring",
+            "cushion": XRJSON.bool(p["cushion"]) ?? true,
+            "detail": p["detail"] as? String ?? "medium",
+          ]
+        },
+        meshType(
+          "furniture.credenza", "CredenzaGeometry",
+          "Parametric credenza / sideboard / media console (THREE.Furniture.CredenzaGeometry)",
+          DefaultMaterial(color: 0xc8ae88, roughness: 0.54, metalness: 0.0),
+          [
+            FieldSchema(name: "width", kind: "number", defaultValue: 1.80, min: 0.90, max: 3.20, unit: "m"),
+            FieldSchema(name: "depth", kind: "number", defaultValue: 0.46, min: 0.30, max: 0.68, unit: "m"),
+            FieldSchema(name: "height", kind: "number", defaultValue: 0.76, min: 0.45, max: 1.05, unit: "m"),
+            FieldSchema(name: "bays", kind: "integer", defaultValue: 3, min: 2, max: 6, unit: nil),
+            FieldSchema(name: "layout", kind: "string", defaultValue: "doors", min: nil, max: nil, unit: nil, enumValues: ["doors", "drawers", "doors-center-drawers", "doors-open-shelf"]),
+            FieldSchema(name: "base", kind: "string", defaultValue: "tapered-legs", min: nil, max: nil, unit: nil, enumValues: caseBases),
+            FieldSchema(name: "frontStyle", kind: "string", defaultValue: "fluted", min: nil, max: nil, unit: nil, enumValues: caseFronts),
+            FieldSchema(name: "hardware", kind: "string", defaultValue: "bar", min: nil, max: nil, unit: nil, enumValues: caseHw),
+            FieldSchema(name: "detail", kind: "string", defaultValue: "medium", min: nil, max: nil, unit: nil, enumValues: detailEnum),
+          ]
+        ) { p in
+          [
+            "width": XRJSON.number(p["width"]) ?? 1.80,
+            "depth": XRJSON.number(p["depth"]) ?? 0.46,
+            "height": XRJSON.number(p["height"]) ?? 0.76,
+            "bays": Int(XRJSON.number(p["bays"]) ?? 3),
+            "layout": p["layout"] as? String ?? "doors",
+            "base": p["base"] as? String ?? "tapered-legs",
+            "frontStyle": p["frontStyle"] as? String ?? "fluted",
+            "hardware": p["hardware"] as? String ?? "bar",
+            "detail": p["detail"] as? String ?? "medium",
+          ]
+        },
+        meshType(
+          "furniture.rug", "RugGeometry",
+          "Parametric grounded walkable area rug (THREE.Furniture.RugGeometry)",
+          DefaultMaterial(color: 0x9a8f80, roughness: 0.96, metalness: 0.0),
+          [
+            FieldSchema(name: "width", kind: "number", defaultValue: 2.40, min: 0.50, max: 8.00, unit: "m"),
+            FieldSchema(name: "depth", kind: "number", defaultValue: 1.70, min: 0.40, max: 8.00, unit: "m"),
+            FieldSchema(name: "thickness", kind: "number", defaultValue: 0.016, min: 0.005, max: 0.045, unit: "m"),
+            FieldSchema(name: "shape", kind: "string", defaultValue: "rectangle", min: nil, max: nil, unit: nil, enumValues: ["rectangle", "round", "oval", "runner"]),
+            FieldSchema(name: "border", kind: "boolean", defaultValue: true, min: nil, max: nil, unit: nil),
+            FieldSchema(name: "fringe", kind: "boolean", defaultValue: false, min: nil, max: nil, unit: nil),
+            FieldSchema(name: "detail", kind: "string", defaultValue: "medium", min: nil, max: nil, unit: nil, enumValues: detailEnum),
+          ]
+        ) { p in
+          [
+            "width": XRJSON.number(p["width"]) ?? 2.40,
+            "depth": XRJSON.number(p["depth"]) ?? 1.70,
+            "thickness": XRJSON.number(p["thickness"]) ?? 0.016,
+            "shape": p["shape"] as? String ?? "rectangle",
+            "border": XRJSON.bool(p["border"]) ?? true,
+            "fringe": XRJSON.bool(p["fringe"]) ?? false,
+            "detail": p["detail"] as? String ?? "medium",
+          ]
+        },
+        meshType(
+          "furniture.lamp", "LampGeometry",
+          "Parametric freestanding table, floor, arc, or desk lamp (THREE.Furniture.LampGeometry)",
+          DefaultMaterial(color: 0xfbf5e8, roughness: 0.65, metalness: 0.0),
+          [
+            FieldSchema(name: "mount", kind: "string", defaultValue: "table", min: nil, max: nil, unit: nil, enumValues: ["table", "floor", "arc", "desk"]),
+            FieldSchema(name: "height", kind: "number", defaultValue: 0.56, min: 0.24, max: 2.60, unit: "m"),
+            FieldSchema(name: "shadeRadius", kind: "number", defaultValue: 0.16, min: 0.055, max: 0.42, unit: "m"),
+            FieldSchema(name: "shade", kind: "string", defaultValue: "drum", min: nil, max: nil, unit: nil, enumValues: ["drum", "empire", "dome", "globe", "lantern", "cone", "cylinder"]),
+            FieldSchema(name: "base", kind: "string", defaultValue: "ceramic-vase", min: nil, max: nil, unit: nil, enumValues: ["ceramic-vase", "column", "tripod", "weighted-disc", "block"]),
+            FieldSchema(name: "lit", kind: "boolean", defaultValue: true, min: nil, max: nil, unit: nil),
+            FieldSchema(name: "detail", kind: "string", defaultValue: "medium", min: nil, max: nil, unit: nil, enumValues: detailEnum),
+          ]
+        ) { p in
+          [
+            "mount": p["mount"] as? String ?? "table",
+            "height": XRJSON.number(p["height"]) ?? 0.56,
+            "shadeRadius": XRJSON.number(p["shadeRadius"]) ?? 0.16,
+            "shade": p["shade"] as? String ?? "drum",
+            "base": p["base"] as? String ?? "ceramic-vase",
+            "lit": XRJSON.bool(p["lit"]) ?? true,
+            "detail": p["detail"] as? String ?? "medium",
+          ]
+        },
+        TypeDefinition(
+          type: "furniture.planter",
+          typeVersion: 1,
+          description: "Parametric planter container delegating optional foliage to THREE.Landscape (THREE.Furniture.createPlanter)",
+          fields: [
+            FieldSchema(name: "diameter", kind: "number", defaultValue: 0.38, min: 0.14, max: 1.40, unit: "m"),
+            FieldSchema(name: "height", kind: "number", defaultValue: 0.42, min: 0.14, max: 1.20, unit: "m"),
+            FieldSchema(name: "shape", kind: "string", defaultValue: "cylinder", min: nil, max: nil, unit: nil, enumValues: ["cylinder", "tapered", "bowl", "cube", "trough", "fluted"]),
+            FieldSchema(name: "stand", kind: "string", defaultValue: "none", min: nil, max: nil, unit: nil, enumValues: ["none", "wood-cross", "metal-ring", "legs"]),
+            FieldSchema(name: "saucer", kind: "boolean", defaultValue: false, min: nil, max: nil, unit: nil),
+            FieldSchema(name: "soil", kind: "boolean", defaultValue: true, min: nil, max: nil, unit: nil),
+            FieldSchema(name: "plant", kind: "string", defaultValue: "none", min: nil, max: nil, unit: nil, enumValues: ["none", "shrub", "fern", "grass", "groundcover", "asset"]),
+            FieldSchema(name: "detail", kind: "string", defaultValue: "medium", min: nil, max: nil, unit: nil, enumValues: detailEnum),
+          ],
+          defaultMaterial: DefaultMaterial(color: 0xe5e3dc, roughness: 0.44, metalness: 0.0),
+          endpointRouted: false,
+          emitScript: { ctx in
+            let p = ctx.props
+            let v = ctx.varName
+            let plant = p["plant"] as? String ?? "none"
+            var opts: [String: Any] = [
+              "diameter": XRJSON.number(p["diameter"]) ?? 0.38,
+              "height": XRJSON.number(p["height"]) ?? 0.42,
+              "shape": p["shape"] as? String ?? "cylinder",
+              "stand": p["stand"] as? String ?? "none",
+              "saucer": XRJSON.bool(p["saucer"]) ?? false,
+              "soil": XRJSON.bool(p["soil"]) ?? true,
+              "detail": p["detail"] as? String ?? "medium",
+            ]
+            if plant != "none" {
+              opts["plant"] = plant
+              return ["const \(v) = THREE.Furniture.createPlanter(\(SemanticSceneDocument.encodeJson(opts)));"]
+            }
+            return [
+              "const \(v)_g = new THREE.Furniture.PlanterGeometry(\(SemanticSceneDocument.encodeJson(opts)));",
+              "const \(v) = new THREE.Mesh(\(v)_g, THREE.Furniture.materials(\(v)_g));",
+            ]
+          }
+        ),
+      ]
+    )
+  }()
+
+  /// All seven first-party Layer 4 semantic domain-type packs.
   public static let all: [SemanticDomainPack] = [
     mechanical,
     architecture,
@@ -677,9 +1046,10 @@ public enum SemanticDomainTypePacks {
     industrial,
     science,
     landscape,
+    furniture,
   ]
 
-  /// Registers all six first-party Layer 4 semantic domain packs onto a single document instance.
+  /// Registers all seven first-party Layer 4 semantic domain packs onto a single document instance.
   public static func registerAll(into document: SemanticSceneDocument) {
     for pack in all {
       do {
@@ -690,7 +1060,7 @@ public enum SemanticDomainTypePacks {
     }
   }
 
-  /// Atomically registers all six first-party Layer 4 semantic domain packs globally so subsequent
+  /// Atomically registers all seven first-party Layer 4 semantic domain packs globally so subsequent
   /// `SemanticSceneDocument(documentId:)` instances include them automatically.
   public static func registerAllAsDefaults() throws {
     try SemanticSceneDocument.registerDomainPacks(all)

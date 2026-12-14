@@ -303,15 +303,15 @@ function runEvalsHarnessTests(): void {
   );
 
   const fixturePrompts = loadFixturePrompts(ROOT_DIR);
-  const expectedFixtureIds = ['M1', 'N1', 'A1', 'M2', 'I1', 'I2', 'S1', 'S2', 'N2', 'L1'];
+  const expectedFixtureIds = ['M1', 'N1', 'A1', 'M2', 'I1', 'I2', 'S1', 'S2', 'N2', 'L1', 'F1'];
   const actualFixtureIds = fixturePrompts.map((p) => p.id);
   assert(
-    fixturePrompts.length === 10 &&
+    fixturePrompts.length === 11 &&
       expectedFixtureIds.every((id) => actualFixtureIds.includes(id)) &&
       fixturePrompts.every(
         (p) => typeof p.fixture === 'string' && fs.existsSync(path.resolve(ROOT_DIR, p.fixture)),
       ),
-    `loadFixturePrompts unifies all 10 N2+N11 fixtures (${actualFixtureIds.join(', ')}) with existing .js files`,
+    `loadFixturePrompts unifies all 11 N2+N11 fixtures (${actualFixtureIds.join(', ')}) with existing .js files`,
   );
 
   const fixtureMock: ScriptEvalResult = {

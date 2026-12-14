@@ -1592,6 +1592,25 @@
       }
     },
     {
+      "id": "bundle:three-live-kit-furniture.min.js",
+      "category": "bundle",
+      "name": "three-live-kit-furniture.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_furniture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/FurnitureKitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/FurnitureKitTest.kt"
+        }
+      }
+    },
+    {
       "id": "bundle:three-live-kits.min.js",
       "category": "bundle",
       "name": "three-live-kits.min.js",
@@ -3676,6 +3695,25 @@
       }
     },
     {
+      "id": "kit:furniture",
+      "category": "kit",
+      "name": "THREE.Furniture",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_furniture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/FurnitureKitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/FurnitureKitTest.kt"
+        }
+      }
+    },
+    {
       "id": "runtime:compiled-wall-networks-and-sweeps",
       "category": "runtime",
       "name": "Mitered sweeps & WallNetworkGeometry",
@@ -4236,6 +4274,234 @@
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/LandscapeKitTest.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:semantic-furniture-sofa",
+      "category": "runtime",
+      "name": "Semantic node type: furniture.sofa",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_furniture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/FurnitureKitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/FurnitureKitTest.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:semantic-furniture-loungeChair",
+      "category": "runtime",
+      "name": "Semantic node type: furniture.loungeChair",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_furniture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/FurnitureKitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/FurnitureKitTest.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:semantic-furniture-bed",
+      "category": "runtime",
+      "name": "Semantic node type: furniture.bed",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_furniture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/FurnitureKitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/FurnitureKitTest.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:semantic-furniture-nightstand",
+      "category": "runtime",
+      "name": "Semantic node type: furniture.nightstand",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_furniture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/FurnitureKitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/FurnitureKitTest.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:semantic-furniture-table",
+      "category": "runtime",
+      "name": "Semantic node type: furniture.table",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_furniture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/FurnitureKitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/FurnitureKitTest.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:semantic-furniture-chair",
+      "category": "runtime",
+      "name": "Semantic node type: furniture.chair",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_furniture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/FurnitureKitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/FurnitureKitTest.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:semantic-furniture-desk",
+      "category": "runtime",
+      "name": "Semantic node type: furniture.desk",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_furniture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/FurnitureKitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/FurnitureKitTest.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:semantic-furniture-stool",
+      "category": "runtime",
+      "name": "Semantic node type: furniture.stool",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_furniture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/FurnitureKitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/FurnitureKitTest.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:semantic-furniture-credenza",
+      "category": "runtime",
+      "name": "Semantic node type: furniture.credenza",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_furniture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/FurnitureKitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/FurnitureKitTest.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:semantic-furniture-rug",
+      "category": "runtime",
+      "name": "Semantic node type: furniture.rug",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_furniture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/FurnitureKitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/FurnitureKitTest.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:semantic-furniture-lamp",
+      "category": "runtime",
+      "name": "Semantic node type: furniture.lamp",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_furniture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/FurnitureKitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/FurnitureKitTest.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:semantic-furniture-planter",
+      "category": "runtime",
+      "name": "Semantic node type: furniture.planter",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/kit_furniture_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/FurnitureKitTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/FurnitureKitTest.kt"
         }
       }
     },

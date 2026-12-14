@@ -215,6 +215,44 @@ const DOMAINS = [
       },
     ],
   },
+  {
+    id: 'furniture',
+    namespace: 'Furniture',
+    title: 'Furniture & Furnishings',
+    icon: '🛋️',
+    accent: '#f59e0b',
+    bundle: 'three-live-kit-furniture.min.js',
+    importPath: 'three-live/kits/furniture',
+    description:
+        '12 grounded (y=0) residential & commercial furniture constructors with orthogonal style/arm/leg/base/cushion options, shared kit-interior finish presets, userData.frames attachment anchors, userData.clearance architectural boxes, and userData.asset swap hooks: sofas, lounge chairs & chaises, beds, nightstands, tables, chairs, desks, stools, credenzas, walkable rugs, lamps, and container-only planters.',
+    helpers: [
+      {
+        call: 'THREE.Furniture.materials(geom, slotMap?)',
+        summary:
+            'Resolves semantic slots (upholstery, wood, top, metal, hardware, bedding, rug, shade, ceramic) with shared kit-interior & textile presets',
+      },
+      {
+        call: 'THREE.Furniture.createDiningSet(options, materials?)',
+        summary:
+            'Table + instanced perimeter chairs (EXT_mesh_gpu_instancing) with configurable tuck',
+      },
+      {
+        call: 'THREE.Furniture.createPlanter(options, materials?)',
+        summary:
+            'Grounded planter delegating optional foliage to THREE.Landscape when loaded, else an AssetResolver slot',
+      },
+      {
+        call: 'THREE.Furniture.createLampGroup(options, materials?)',
+        summary:
+            'Lamp mesh + optional PointLight with KHR_interactivity tap-to-toggle switch',
+      },
+      {
+        call: 'THREE.Furniture.createCredenzaGroup / createNightstandGroup',
+        summary:
+            'Interactive storage rigs with KHR_interactivity hinged doors and sliding drawers',
+      },
+    ],
+  },
 ];
 
 const
@@ -3975,6 +4013,429 @@ const
                   '  white',
                   ');',
                   'scene.add(fence);',
+                ]),
+              },
+            ],
+          },
+          // =========================================================================
+          // 7. FURNITURE & FURNISHINGS (12)
+          // =========================================================================
+          {
+            slug: 'furniture-sofa',
+            domain: 'furniture',
+            ctor: 'SofaGeometry',
+            summary:
+                'Grounded 1–4 seat sofas, L-sectionals & daybeds with independent arm, back, leg & throw-pillow options.',
+            tags: ['sofa', 'couch', 'sectional', 'daybed', 'living room', 'upholstery'],
+            orbit: {theta: 32, phi: 18, zoom: 1.24},
+            variants: [
+              {
+                label: '3-Seat Linen Track Sofa',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.SofaGeometry({',
+                  '  seats: 3, shape: "straight", arms: "track", back: "cushioned", legs: "tapered", throwPillows: 2',
+                  '});',
+                  'const sofa = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  upholstery: "linen-oat", wood: "walnut", accent_fabric: "velvet-sage"',
+                  '}));',
+                  'scene.add(sofa);',
+                ]),
+              },
+              {
+                label: 'L-Sectional Tufted Sofa',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.SofaGeometry({',
+                  '  seats: 3, shape: "l-right", arms: "rolled", back: "tufted", legs: "sled", throwPillows: 3',
+                  '});',
+                  'const sofa = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  upholstery: "boucle-cream", wood: "white-oak", metal: "brushed-brass", accent_fabric: "velvet-terracotta"',
+                  '}));',
+                  'scene.add(sofa);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'furniture-lounge-chair',
+            domain: 'furniture',
+            ctor: 'LoungeChairGeometry',
+            summary:
+                'Pitched armchairs, wood-frame accent chairs (with optional ottoman), and reclined outdoor teak chaise loungers.',
+            tags: ['lounge', 'armchair', 'accent chair', 'chaise', 'ottoman', 'balcony'],
+            orbit: {theta: 35, phi: 20, zoom: 1.24},
+            variants: [
+              {
+                label: 'Wood-Frame Accent Chair + Ottoman',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.LoungeChairGeometry({',
+                  '  type: "accent", arms: "wood-open", legs: "tapered", ottoman: true, throwPillow: true',
+                  '});',
+                  'const chair = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  upholstery: "boucle-cream", wood: "white-oak", accent_fabric: "velvet-terracotta"',
+                  '}));',
+                  'scene.add(chair);',
+                ]),
+              },
+              {
+                label: 'Outdoor Teak Chaise Lounger',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.LoungeChairGeometry({',
+                  '  type: "chaise", reclineDeg: 35',
+                  '});',
+                  'const chaise = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  wood: "teak", upholstery: "linen-white", accent_fabric: "velvet-sage"',
+                  '}));',
+                  'scene.add(chaise);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'furniture-bed',
+            domain: 'furniture',
+            ctor: 'BedGeometry',
+            summary:
+                'Twin through Cal-King beds with platform, panel, upholstered & canopy frames, 6 headboards, and articulated bedding.',
+            tags: ['bed', 'bedroom', 'platform', 'canopy', 'headboard', 'mattress'],
+            orbit: {theta: 34, phi: 24, zoom: 1.25},
+            variants: [
+              {
+                label: 'Queen Slatted Platform Bed',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.BedGeometry({',
+                  '  size: "queen", frame: "platform", headboard: "slatted", legs: "recessed", bedding: true, pillows: 2, bolster: true, throwBlanket: true',
+                  '});',
+                  'const bed = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  wood: "white-oak", bedding: "linen-white", accent_fabric: "velvet-sage"',
+                  '}));',
+                  'scene.add(bed);',
+                ]),
+              },
+              {
+                label: 'King Canopy Wingback Bed',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.BedGeometry({',
+                  '  size: "king", frame: "canopy", headboard: "wingback", legs: "straight", bedding: true, pillows: 4',
+                  '});',
+                  'const bed = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  wood: "walnut", upholstery: "linen-oat", bedding: "linen-white", accent_fabric: "velvet-terracotta"',
+                  '}));',
+                  'scene.add(bed);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'furniture-nightstand',
+            domain: 'furniture',
+            ctor: 'NightstandGeometry',
+            summary:
+                'Bedside tables with drawer, shelf & door storage, stylized fronts, hardware, and a top frame for lamp attachment.',
+            tags: ['nightstand', 'bedside', 'bedroom', 'drawer', 'table'],
+            orbit: {theta: 30, phi: 20, zoom: 1.24},
+            variants: [
+              {
+                label: 'Two-Drawer Oak Nightstand',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.NightstandGeometry({',
+                  '  storage: "two-drawer", base: "tapered-legs", frontStyle: "fluted", hardware: "bar"',
+                  '});',
+                  'const ns = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  wood: "white-oak", top: "honed-marble", hardware: "brushed-brass"',
+                  '}));',
+                  'scene.add(ns);',
+                ]),
+              },
+              {
+                label: 'Drawer + Open Shelf Nightstand',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.NightstandGeometry({',
+                  '  storage: "drawer-shelf", base: "sled", frontStyle: "recessed-pull"',
+                  '});',
+                  'const ns = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  wood: "maple-interior", top: "white-oak", metal: "brushed-nickel"',
+                  '}));',
+                  'scene.add(ns);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'furniture-table',
+            domain: 'furniture',
+            ctor: 'TableGeometry',
+            summary:
+                'Dining, coffee, side & console tables combining 4 top shapes, 4 edge profiles, and 7 base styles with architectural clearance.',
+            tags: ['table', 'dining table', 'coffee table', 'side table', 'pedestal', 'trestle'],
+            orbit: {theta: 32, phi: 22, zoom: 1.24},
+            variants: [
+              {
+                label: 'Walnut Tapered-Leg Dining Table',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.TableGeometry({',
+                  '  width: 1.9, depth: 0.96, height: 0.75, topShape: "rectangle", base: "tapered-leg", apron: true',
+                  '});',
+                  'const tbl = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  top: "walnut", wood: "walnut"',
+                  '}));',
+                  'scene.add(tbl);',
+                ]),
+              },
+              {
+                label: 'Oval Marble Pedestal Coffee Table',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.TableGeometry({',
+                  '  width: 1.3, depth: 0.7, height: 0.4, topShape: "oval", base: "pedestal"',
+                  '});',
+                  'const tbl = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  top: "honed-marble", wood: "white-oak"',
+                  '}));',
+                  'scene.add(tbl);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'furniture-chair',
+            domain: 'furniture',
+            ctor: 'ChairGeometry',
+            summary:
+                'Dining side chairs (crest, spindle, wishbone, cantilever) and ergonomic swivel/caster-5star desk chairs.',
+            tags: ['chair', 'dining chair', 'desk chair', 'office', 'wishbone', 'swivel'],
+            orbit: {theta: 34, phi: 20, zoom: 1.24},
+            variants: [
+              {
+                label: 'Oak Wishbone Dining Chair',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.ChairGeometry({',
+                  '  base: "tapered-leg", back: "wishbone", seat: "upholstered"',
+                  '});',
+                  'const chair = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  wood: "white-oak", upholstery: "linen-oat"',
+                  '}));',
+                  'scene.add(chair);',
+                ]),
+              },
+              {
+                label: '5-Star Ergonomic Desk Chair',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.ChairGeometry({',
+                  '  base: "caster-5star", back: "mesh", arms: "t-arm", seat: "upholstered"',
+                  '});',
+                  'const chair = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  metal: "brushed-nickel", upholstery: "wool-taupe"',
+                  '}));',
+                  'scene.add(chair);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'furniture-desk',
+            domain: 'furniture',
+            ctor: 'DeskGeometry',
+            summary:
+                'Home-office and executive desks across 8 base types (panel, pedestal, trestle, standing) with drawers, grommet & L-return.',
+            tags: ['desk', 'office', 'study', 'standing desk', 'workstation'],
+            orbit: {theta: 32, phi: 22, zoom: 1.24},
+            variants: [
+              {
+                label: 'Oak Panel-Leg Desk',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.DeskGeometry({',
+                  '  width: 1.5, depth: 0.74, height: 0.75, base: "panel", drawers: 2, grommet: true',
+                  '});',
+                  'const desk = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  top: "white-oak", wood: "maple-interior", metal: "brushed-brass"',
+                  '}));',
+                  'scene.add(desk);',
+                ]),
+              },
+              {
+                label: 'Height-Adjustable Standing Desk',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.DeskGeometry({',
+                  '  width: 1.6, depth: 0.76, height: 1.04, base: "standing", grommet: true',
+                  '});',
+                  'const desk = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  top: "white-oak", metal: "brushed-nickel"',
+                  '}));',
+                  'scene.add(desk);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'furniture-stool',
+            domain: 'furniture',
+            ctor: 'StoolGeometry',
+            summary:
+                'Counter, bar & low stools with pedestal, leg & sled bases, round/saddle/square seats, backrest lip, and footrest ring.',
+            tags: ['stool', 'counter stool', 'bar stool', 'kitchen island'],
+            orbit: {theta: 32, phi: 18, zoom: 1.24},
+            variants: [
+              {
+                label: 'Pedestal Counter Stool',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.StoolGeometry({',
+                  '  height: 0.66, base: "pedestal", seatShape: "round", back: "low", footrest: "ring", cushion: true',
+                  '});',
+                  'const stool = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  metal: "brushed-nickel", upholstery: "cognac-leather"',
+                  '}));',
+                  'scene.add(stool);',
+                ]),
+              },
+              {
+                label: 'Oak Saddle Bar Stool',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.StoolGeometry({',
+                  '  height: 0.76, base: "tapered-leg", seatShape: "saddle", back: "none", footrest: "rail", cushion: false',
+                  '});',
+                  'const stool = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  wood: "white-oak"',
+                  '}));',
+                  'scene.add(stool);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'furniture-credenza',
+            domain: 'furniture',
+            ctor: 'CredenzaGeometry',
+            summary:
+                '2–6 bay credenzas & media consoles with doors, drawers, open shelves, fluted/shaker/glass fronts, and interactive rig support.',
+            tags: ['credenza', 'sideboard', 'media console', 'storage', 'living room'],
+            orbit: {theta: 28, phi: 18, zoom: 1.24},
+            variants: [
+              {
+                label: 'Fluted Walnut + Marble Credenza',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.CredenzaGeometry({',
+                  '  width: 1.8, depth: 0.46, height: 0.76, bays: 3, layout: "doors", base: "tapered-legs", frontStyle: "fluted", hardware: "bar"',
+                  '});',
+                  'const cred = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  wood: "walnut", top: "honed-marble", hardware: "brushed-brass"',
+                  '}));',
+                  'scene.add(cred);',
+                ]),
+              },
+              {
+                label: 'Glass-Door Media Console',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.CredenzaGeometry({',
+                  '  width: 1.9, depth: 0.45, height: 0.68, bays: 3, layout: "doors-open-shelf", base: "sled", frontStyle: "glass", hardware: "knob"',
+                  '});',
+                  'const cred = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  wood: "white-oak", top: "white-oak", metal: "brushed-nickel", hardware: "brushed-brass"',
+                  '}));',
+                  'scene.add(cred);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'furniture-rug',
+            domain: 'furniture',
+            ctor: 'RugGeometry',
+            summary:
+                'Grounded walkable beveled area rugs in rectangle, round, oval & runner shapes with optional contrasting border and fringe.',
+            tags: ['rug', 'carpet', 'runner', 'textile', 'walkable'],
+            orbit: {theta: 28, phi: 42, zoom: 1.24},
+            variants: [
+              {
+                label: 'Bordered Wool Area Rug',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.RugGeometry({',
+                  '  width: 2.6, depth: 1.8, shape: "rectangle", border: true, fringe: true',
+                  '});',
+                  'const rug = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  rug: "wool-taupe", rug_border: "linen-white"',
+                  '}));',
+                  'scene.add(rug);',
+                ]),
+              },
+              {
+                label: 'Round Woven Rug',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.RugGeometry({',
+                  '  width: 2.0, depth: 2.0, shape: "round", border: true',
+                  '});',
+                  'const rug = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  rug: "canvas-sand", rug_border: "velvet-sage"',
+                  '}));',
+                  'scene.add(rug);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'furniture-lamp',
+            domain: 'furniture',
+            ctor: 'LampGeometry',
+            summary:
+                'Freestanding table, floor, arc & desk lamps with 7 shade silhouettes, 5 base types, and switchable createLampGroup PointLight.',
+            tags: ['lamp', 'table lamp', 'floor lamp', 'arc lamp', 'lantern', 'lighting'],
+            orbit: {theta: 32, phi: 18, zoom: 1.24},
+            variants: [
+              {
+                label: 'Terracotta Ceramic Table Lamp',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.LampGeometry({',
+                  '  mount: "table", shade: "drum", base: "ceramic-vase", lit: true',
+                  '});',
+                  'const lamp = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  ceramic: "terracotta", metal: "brushed-brass", shade: "washi-paper"',
+                  '}));',
+                  'scene.add(lamp);',
+                ]),
+              },
+              {
+                label: 'Arc Floor Lamp',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.LampGeometry({',
+                  '  mount: "arc", shade: "dome", lit: true',
+                  '});',
+                  'const lamp = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  ceramic: "honed-marble", metal: "brushed-brass"',
+                  '}));',
+                  'scene.add(lamp);',
+                ]),
+              },
+            ],
+          },
+          {
+            slug: 'furniture-planter',
+            domain: 'furniture',
+            ctor: 'PlanterGeometry',
+            summary:
+                'Container-only planters (cylinder, tapered, bowl, cube, trough, fluted) with stands, soil disc & plantMount frame delegating foliage to THREE.Landscape.',
+            tags: ['planter', 'pot', 'ceramic', 'plant', 'biophilia'],
+            orbit: {theta: 32, phi: 22, zoom: 1.24},
+            variants: [
+              {
+                label: 'Fluted Ceramic Planter on Oak Stand',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.PlanterGeometry({',
+                  '  diameter: 0.4, height: 0.42, shape: "fluted", stand: "wood-cross", soil: true',
+                  '});',
+                  'const pot = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  ceramic: "porcelain-matte-white", wood: "white-oak"',
+                  '}));',
+                  'scene.add(pot);',
+                ]),
+              },
+              {
+                label: 'Terrazzo Tapered Planter + Saucer',
+                code: wrapScene([
+                  'const g = new THREE.Furniture.PlanterGeometry({',
+                  '  diameter: 0.42, height: 0.44, shape: "tapered", saucer: true, soil: true',
+                  '});',
+                  'const pot = new THREE.Mesh(g, THREE.Furniture.materials(g, {',
+                  '  ceramic: "terrazzo"',
+                  '}));',
+                  'scene.add(pot);',
                 ]),
               },
             ],

@@ -1016,6 +1016,10 @@ function buildThreeLive() {
       'src/kit-landscape.ts', 'three-live-kit-landscape',
       'ThreeLiveKitLandscape'
     ],
+    [
+      'src/kit-furniture.ts', 'three-live-kit-furniture',
+      'ThreeLiveKitFurniture'
+    ],
     ['src/kits.ts', 'three-live-kits', 'ThreeLiveKits'],
   ];
   for (const [entry, outBase, globalName] of kitTargets) {
@@ -1970,7 +1974,8 @@ function reportSizes() {
     {name: 'three-live-kit-science.min.js', budgetKb: '38'},
     {name: 'three-live-kit-interior.min.js', budgetKb: '52'},
     {name: 'three-live-kit-landscape.min.js', budgetKb: '20'},
-    {name: 'three-live-kits.min.js', budgetKb: '176'},
+    {name: 'three-live-kit-furniture.min.js', budgetKb: '29'},
+    {name: 'three-live-kits.min.js', budgetKb: '204'},
     {name: 'three-live-procedural.min.js', budgetKb: '32'},
     {name: 'three-live-animation.min.js', budgetKb: '12'},
     {name: 'three-live-ai.min.js', budgetKb: '35'},

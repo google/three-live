@@ -12,7 +12,9 @@
 
 import {
   framesPlugin,
+  furnitureKitPlugin,
   industrialKitPlugin,
+  installFurnitureKit,
   installIndustrialKit,
   installInteriorKit,
   installLandscapeKit,
@@ -30,6 +32,7 @@ registerPlugin(framesPlugin);
 registerPlugin(industrialKitPlugin);
 registerPlugin(interiorKitPlugin);
 registerPlugin(landscapeKitPlugin);
+registerPlugin(furnitureKitPlugin);
 registerPlugin(mechanicalKitPlugin);
 
 let passed = 0;
@@ -60,6 +63,7 @@ for (const [label, installer, nsKey] of [
   ['installIndustrialKit', installIndustrialKit, 'Industrial'],
   ['installInteriorKit', installInteriorKit, 'Interior'],
   ['installLandscapeKit', installLandscapeKit, 'Landscape'],
+  ['installFurnitureKit', installFurnitureKit, 'Furniture'],
   ['installMechanicalKit', installMechanicalKit, 'Mechanical'],
 ] as const) {
   const fn = new Function(`return (${installer.toString()});`)();

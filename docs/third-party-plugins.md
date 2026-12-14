@@ -75,7 +75,7 @@ These are examples of tools that can produce glTF 2.0 for this workflow. They ar
 - **CAD / BIM:** [FreeCAD](https://www.freecad.org/), [Blender](https://www.blender.org/), IFC tools such as [IfcOpenShell](https://ifcopenshell.org/) and [ifc-lite](https://github.com/LTplus-AG/ifc-lite)
 - **Vegetation:** [EZ-Tree](https://github.com/dgreenheck/ez-tree) (for lightweight in-sandbox editable trees and plants, use `THREE.Landscape` — its `createTree` and `createPlantPatch` helpers set `userData.asset` swap hooks so external glTF 2.0 models can replace them via `AssetResolver`)
 - **Molecular:** [Mol*](https://molstar.org/), [NGL](https://github.com/nglviewer/ngl)
-- **Asset libraries:** [Poly Haven](https://polyhaven.com/models), [Amazon Berkeley Objects](https://amazon-berkeley-objects.s3.amazonaws.com/index.html)
+- **Asset libraries:** [Poly Haven](https://polyhaven.com/models), [Amazon Berkeley Objects](https://amazon-berkeley-objects.s3.amazonaws.com/index.html) (for lightweight in-sandbox editable furniture, use `THREE.Furniture` — every piece sets `userData.asset = {id: 'furniture/<piece>', fit: 'contain', anchor: 'bottom'}` and `userData.clearance` so vendor or catalog glTF 2.0 models can replace them via `AssetResolver`)
 
 ---
 

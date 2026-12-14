@@ -22,7 +22,7 @@ import com.google.threelive.SemanticSceneDocument.TypeDefinition
 
 /**
  * Layer 4 pluggable semantic domain-type packs for the first-party parametric kits (`mechanical`,
- * `architecture`, `interior`, `industrial`, `science`, `landscape`).
+ * `architecture`, `interior`, `industrial`, `science`, `landscape`, `furniture`).
  *
  * Kept separate from [SemanticSceneDocument] (Layer 3) so core semantic document storage,
  * transactions, and script generation have zero static dependency on domain kits.
@@ -661,21 +661,391 @@ object SemanticDomainTypePacks {
       ),
     )
 
-  /** All six first-party Layer 4 semantic domain-type packs. */
+  /** Furniture domain kit semantic pack (12 `furniture.*` types). */
+  @JvmField
+  val furniture: SemanticDomainPack = run {
+    val detailEnum = listOf("low", "medium", "high")
+    val caseBases = listOf("legs", "tapered-legs", "sled", "plinth", "floating")
+    val caseFronts = listOf("slab", "shaker", "fluted", "slatted", "glass", "recessed-pull")
+    val caseHw = listOf("none", "knob", "bar", "edge", "recessed")
+
+    fun meshType(
+      type: String,
+      ctor: String,
+      description: String,
+      defaultMat: DefaultMaterial,
+      fields: List<FieldSchema>,
+      buildOpts: (Map<String, Any?>) -> LinkedHashMap<String, Any?>,
+    ): TypeDefinition =
+      TypeDefinition(
+        type = type,
+        typeVersion = 1,
+        description = description,
+        fields = fields,
+        defaultMaterial = defaultMat,
+        endpointRouted = false,
+        emitScript = { ctx ->
+          val v = ctx.varName
+          val opts = buildOpts(ctx.props)
+          listOf(
+            "const ${v}_g = new THREE.Furniture.$ctor(${MiniJson.stringify(opts)});",
+            "const $v = new THREE.Mesh(${v}_g, THREE.Furniture.materials(${v}_g));",
+          )
+        },
+      )
+
+    SemanticDomainPack(
+      name = "furniture",
+      types = listOf(
+        meshType(
+          "furniture.sofa", "SofaGeometry",
+          "Parametric sofa / sectional / daybed (THREE.Furniture.SofaGeometry)",
+          DefaultMaterial(0xd8d1c4, 0.90, 0.0),
+          listOf(
+            FieldSchema("seats", "integer", 3, 1.0, 4.0),
+            FieldSchema("width", "number", 2.18, 0.72, 4.2, "m"),
+            FieldSchema("depth", "number", 0.92, 0.65, 1.35, "m"),
+            FieldSchema("height", "number", 0.82, 0.55, 1.15, "m"),
+            FieldSchema("shape", "string", "straight", enumValues = listOf("straight", "l-left", "l-right", "daybed")),
+            FieldSchema("arms", "string", "track", enumValues = listOf("track", "rolled", "sloped", "none")),
+            FieldSchema("back", "string", "cushioned", enumValues = listOf("cushioned", "tight", "tufted", "low")),
+            FieldSchema("legs", "string", "tapered", enumValues = listOf("tapered", "straight", "sled", "plinth")),
+            FieldSchema("throwPillows", "integer", 2, 0.0, 4.0),
+            FieldSchema("detail", "string", "medium", enumValues = detailEnum),
+          ),
+        ) { p ->
+          linkedMapOf(
+            "seats" to ((p["seats"] as? Number)?.toInt() ?: 3),
+            "width" to ((p["width"] as? Number)?.toDouble() ?: 2.18),
+            "depth" to ((p["depth"] as? Number)?.toDouble() ?: 0.92),
+            "height" to ((p["height"] as? Number)?.toDouble() ?: 0.82),
+            "shape" to (p["shape"] as? String ?: "straight"),
+            "arms" to (p["arms"] as? String ?: "track"),
+            "back" to (p["back"] as? String ?: "cushioned"),
+            "legs" to (p["legs"] as? String ?: "tapered"),
+            "throwPillows" to ((p["throwPillows"] as? Number)?.toInt() ?: 2),
+            "detail" to (p["detail"] as? String ?: "medium"),
+          )
+        },
+        meshType(
+          "furniture.loungeChair", "LoungeChairGeometry",
+          "Parametric armchair, accent lounge chair, or chaise lounger (THREE.Furniture.LoungeChairGeometry)",
+          DefaultMaterial(0xd8d1c4, 0.88, 0.0),
+          listOf(
+            FieldSchema("type", "string", "armchair", enumValues = listOf("armchair", "accent", "chaise")),
+            FieldSchema("width", "number", 0.84, 0.58, 1.25, "m"),
+            FieldSchema("depth", "number", 0.86, 0.65, 2.35, "m"),
+            FieldSchema("height", "number", 0.82, 0.55, 1.12, "m"),
+            FieldSchema("arms", "string", "track", enumValues = listOf("track", "wood-open", "sloped", "none")),
+            FieldSchema("legs", "string", "tapered", enumValues = listOf("tapered", "straight", "sled", "swivel")),
+            FieldSchema("reclineDeg", "number", 14.0, 6.0, 65.0, "deg"),
+            FieldSchema("ottoman", "boolean", false),
+            FieldSchema("detail", "string", "medium", enumValues = detailEnum),
+          ),
+        ) { p ->
+          linkedMapOf(
+            "type" to (p["type"] as? String ?: "armchair"),
+            "width" to ((p["width"] as? Number)?.toDouble() ?: 0.84),
+            "depth" to ((p["depth"] as? Number)?.toDouble() ?: 0.86),
+            "height" to ((p["height"] as? Number)?.toDouble() ?: 0.82),
+            "arms" to (p["arms"] as? String ?: "track"),
+            "legs" to (p["legs"] as? String ?: "tapered"),
+            "reclineDeg" to ((p["reclineDeg"] as? Number)?.toDouble() ?: 14.0),
+            "ottoman" to ((p["ottoman"] as? Boolean) ?: false),
+            "detail" to (p["detail"] as? String ?: "medium"),
+          )
+        },
+        meshType(
+          "furniture.bed", "BedGeometry",
+          "Parametric bed with platform/panel/upholstered/canopy frame and bedding (THREE.Furniture.BedGeometry)",
+          DefaultMaterial(0xebe8e1, 0.92, 0.0),
+          listOf(
+            FieldSchema("size", "string", "queen", enumValues = listOf("twin", "full", "queen", "king", "cal-king")),
+            FieldSchema("frame", "string", "platform", enumValues = listOf("platform", "panel", "upholstered", "canopy")),
+            FieldSchema("headboard", "string", "panel", enumValues = listOf("panel", "upholstered", "slatted", "tufted", "wingback", "none")),
+            FieldSchema("legs", "string", "recessed", enumValues = listOf("recessed", "tapered", "straight", "plinth")),
+            FieldSchema("headboardHeight", "number", 1.12, 0.65, 2.4, "m"),
+            FieldSchema("footboard", "boolean", false),
+            FieldSchema("bedding", "boolean", true),
+            FieldSchema("pillows", "integer", 2, 0.0, 4.0),
+            FieldSchema("detail", "string", "medium", enumValues = detailEnum),
+          ),
+        ) { p ->
+          linkedMapOf(
+            "size" to (p["size"] as? String ?: "queen"),
+            "frame" to (p["frame"] as? String ?: "platform"),
+            "headboard" to (p["headboard"] as? String ?: "panel"),
+            "legs" to (p["legs"] as? String ?: "recessed"),
+            "headboardHeight" to ((p["headboardHeight"] as? Number)?.toDouble() ?: 1.12),
+            "footboard" to ((p["footboard"] as? Boolean) ?: false),
+            "bedding" to ((p["bedding"] as? Boolean) ?: true),
+            "pillows" to ((p["pillows"] as? Number)?.toInt() ?: 2),
+            "detail" to (p["detail"] as? String ?: "medium"),
+          )
+        },
+        meshType(
+          "furniture.nightstand", "NightstandGeometry",
+          "Parametric bedside table / nightstand with top anchor frame (THREE.Furniture.NightstandGeometry)",
+          DefaultMaterial(0xc8ae88, 0.54, 0.0),
+          listOf(
+            FieldSchema("width", "number", 0.56, 0.32, 0.95, "m"),
+            FieldSchema("depth", "number", 0.44, 0.28, 0.70, "m"),
+            FieldSchema("height", "number", 0.56, 0.35, 0.85, "m"),
+            FieldSchema("storage", "string", "two-drawer", enumValues = listOf("drawer", "two-drawer", "drawer-shelf", "open-shelf", "door")),
+            FieldSchema("base", "string", "tapered-legs", enumValues = caseBases),
+            FieldSchema("frontStyle", "string", "slab", enumValues = caseFronts),
+            FieldSchema("hardware", "string", "bar", enumValues = caseHw),
+            FieldSchema("detail", "string", "medium", enumValues = detailEnum),
+          ),
+        ) { p ->
+          linkedMapOf(
+            "width" to ((p["width"] as? Number)?.toDouble() ?: 0.56),
+            "depth" to ((p["depth"] as? Number)?.toDouble() ?: 0.44),
+            "height" to ((p["height"] as? Number)?.toDouble() ?: 0.56),
+            "storage" to (p["storage"] as? String ?: "two-drawer"),
+            "base" to (p["base"] as? String ?: "tapered-legs"),
+            "frontStyle" to (p["frontStyle"] as? String ?: "slab"),
+            "hardware" to (p["hardware"] as? String ?: "bar"),
+            "detail" to (p["detail"] as? String ?: "medium"),
+          )
+        },
+        meshType(
+          "furniture.table", "TableGeometry",
+          "Parametric dining, coffee, side, or console table (THREE.Furniture.TableGeometry)",
+          DefaultMaterial(0x7a573e, 0.48, 0.0),
+          listOf(
+            FieldSchema("width", "number", 1.80, 0.30, 4.20, "m"),
+            FieldSchema("depth", "number", 0.95, 0.25, 2.20, "m"),
+            FieldSchema("height", "number", 0.75, 0.26, 1.15, "m"),
+            FieldSchema("topShape", "string", "rectangle", enumValues = listOf("rectangle", "round", "oval", "racetrack")),
+            FieldSchema("base", "string", "four-leg", enumValues = listOf("four-leg", "tapered-leg", "pedestal", "double-pedestal", "trestle", "sled", "drum")),
+            FieldSchema("apron", "boolean", true),
+            FieldSchema("lowerShelf", "boolean", false),
+            FieldSchema("detail", "string", "medium", enumValues = detailEnum),
+          ),
+        ) { p ->
+          linkedMapOf(
+            "width" to ((p["width"] as? Number)?.toDouble() ?: 1.80),
+            "depth" to ((p["depth"] as? Number)?.toDouble() ?: 0.95),
+            "height" to ((p["height"] as? Number)?.toDouble() ?: 0.75),
+            "topShape" to (p["topShape"] as? String ?: "rectangle"),
+            "base" to (p["base"] as? String ?: "four-leg"),
+            "apron" to ((p["apron"] as? Boolean) ?: true),
+            "lowerShelf" to ((p["lowerShelf"] as? Boolean) ?: false),
+            "detail" to (p["detail"] as? String ?: "medium"),
+          )
+        },
+        meshType(
+          "furniture.chair", "ChairGeometry",
+          "Parametric dining or swivel/caster desk chair (THREE.Furniture.ChairGeometry)",
+          DefaultMaterial(0xc8ae88, 0.56, 0.0),
+          listOf(
+            FieldSchema("width", "number", 0.48, 0.36, 0.72, "m"),
+            FieldSchema("depth", "number", 0.52, 0.38, 0.72, "m"),
+            FieldSchema("height", "number", 0.82, 0.62, 1.18, "m"),
+            FieldSchema("base", "string", "four-leg", enumValues = listOf("four-leg", "tapered-leg", "cantilever", "sled", "swivel", "caster-5star")),
+            FieldSchema("back", "string", "crest", enumValues = listOf("crest", "spindle", "slat", "solid", "wishbone", "mesh")),
+            FieldSchema("arms", "string", "none", enumValues = listOf("none", "open", "closed", "t-arm")),
+            FieldSchema("seat", "string", "upholstered", enumValues = listOf("upholstered", "wood", "molded")),
+            FieldSchema("detail", "string", "medium", enumValues = detailEnum),
+          ),
+        ) { p ->
+          linkedMapOf(
+            "width" to ((p["width"] as? Number)?.toDouble() ?: 0.48),
+            "depth" to ((p["depth"] as? Number)?.toDouble() ?: 0.52),
+            "height" to ((p["height"] as? Number)?.toDouble() ?: 0.82),
+            "base" to (p["base"] as? String ?: "four-leg"),
+            "back" to (p["back"] as? String ?: "crest"),
+            "arms" to (p["arms"] as? String ?: "none"),
+            "seat" to (p["seat"] as? String ?: "upholstered"),
+            "detail" to (p["detail"] as? String ?: "medium"),
+          )
+        },
+        meshType(
+          "furniture.desk", "DeskGeometry",
+          "Parametric work desk (panel, four-leg, trestle, pedestal, standing) (THREE.Furniture.DeskGeometry)",
+          DefaultMaterial(0x7a573e, 0.50, 0.0),
+          listOf(
+            FieldSchema("width", "number", 1.50, 0.80, 2.60, "m"),
+            FieldSchema("depth", "number", 0.74, 0.48, 1.15, "m"),
+            FieldSchema("height", "number", 0.75, 0.64, 1.25, "m"),
+            FieldSchema("base", "string", "panel", enumValues = listOf("four-leg", "panel", "trestle", "sled", "pedestal-left", "pedestal-right", "pedestal-both", "standing")),
+            FieldSchema("drawers", "integer", 0, 0.0, 3.0),
+            FieldSchema("modestyPanel", "boolean", false),
+            FieldSchema("returnSide", "string", "none", enumValues = listOf("none", "left", "right")),
+            FieldSchema("detail", "string", "medium", enumValues = detailEnum),
+          ),
+        ) { p ->
+          linkedMapOf(
+            "width" to ((p["width"] as? Number)?.toDouble() ?: 1.50),
+            "depth" to ((p["depth"] as? Number)?.toDouble() ?: 0.74),
+            "height" to ((p["height"] as? Number)?.toDouble() ?: 0.75),
+            "base" to (p["base"] as? String ?: "panel"),
+            "drawers" to ((p["drawers"] as? Number)?.toInt() ?: 0),
+            "modestyPanel" to ((p["modestyPanel"] as? Boolean) ?: false),
+            "returnSide" to (p["returnSide"] as? String ?: "none"),
+            "detail" to (p["detail"] as? String ?: "medium"),
+          )
+        },
+        meshType(
+          "furniture.stool", "StoolGeometry",
+          "Parametric counter, bar, or low stool (THREE.Furniture.StoolGeometry)",
+          DefaultMaterial(0x525964, 0.40, 0.50),
+          listOf(
+            FieldSchema("height", "number", 0.66, 0.36, 0.90, "m"),
+            FieldSchema("base", "string", "pedestal", enumValues = listOf("pedestal", "four-leg", "tapered-leg", "sled")),
+            FieldSchema("seatShape", "string", "round", enumValues = listOf("round", "saddle", "square")),
+            FieldSchema("back", "string", "low", enumValues = listOf("none", "low", "mid")),
+            FieldSchema("footrest", "string", "ring", enumValues = listOf("ring", "rail", "none")),
+            FieldSchema("cushion", "boolean", true),
+            FieldSchema("detail", "string", "medium", enumValues = detailEnum),
+          ),
+        ) { p ->
+          linkedMapOf(
+            "height" to ((p["height"] as? Number)?.toDouble() ?: 0.66),
+            "base" to (p["base"] as? String ?: "pedestal"),
+            "seatShape" to (p["seatShape"] as? String ?: "round"),
+            "back" to (p["back"] as? String ?: "low"),
+            "footrest" to (p["footrest"] as? String ?: "ring"),
+            "cushion" to ((p["cushion"] as? Boolean) ?: true),
+            "detail" to (p["detail"] as? String ?: "medium"),
+          )
+        },
+        meshType(
+          "furniture.credenza", "CredenzaGeometry",
+          "Parametric credenza / sideboard / media console (THREE.Furniture.CredenzaGeometry)",
+          DefaultMaterial(0xc8ae88, 0.54, 0.0),
+          listOf(
+            FieldSchema("width", "number", 1.80, 0.90, 3.20, "m"),
+            FieldSchema("depth", "number", 0.46, 0.30, 0.68, "m"),
+            FieldSchema("height", "number", 0.76, 0.45, 1.05, "m"),
+            FieldSchema("bays", "integer", 3, 2.0, 6.0),
+            FieldSchema("layout", "string", "doors", enumValues = listOf("doors", "drawers", "doors-center-drawers", "doors-open-shelf")),
+            FieldSchema("base", "string", "tapered-legs", enumValues = caseBases),
+            FieldSchema("frontStyle", "string", "fluted", enumValues = caseFronts),
+            FieldSchema("hardware", "string", "bar", enumValues = caseHw),
+            FieldSchema("detail", "string", "medium", enumValues = detailEnum),
+          ),
+        ) { p ->
+          linkedMapOf(
+            "width" to ((p["width"] as? Number)?.toDouble() ?: 1.80),
+            "depth" to ((p["depth"] as? Number)?.toDouble() ?: 0.46),
+            "height" to ((p["height"] as? Number)?.toDouble() ?: 0.76),
+            "bays" to ((p["bays"] as? Number)?.toInt() ?: 3),
+            "layout" to (p["layout"] as? String ?: "doors"),
+            "base" to (p["base"] as? String ?: "tapered-legs"),
+            "frontStyle" to (p["frontStyle"] as? String ?: "fluted"),
+            "hardware" to (p["hardware"] as? String ?: "bar"),
+            "detail" to (p["detail"] as? String ?: "medium"),
+          )
+        },
+        meshType(
+          "furniture.rug", "RugGeometry",
+          "Parametric grounded walkable area rug (THREE.Furniture.RugGeometry)",
+          DefaultMaterial(0x9a8f80, 0.96, 0.0),
+          listOf(
+            FieldSchema("width", "number", 2.40, 0.50, 8.00, "m"),
+            FieldSchema("depth", "number", 1.70, 0.40, 8.00, "m"),
+            FieldSchema("thickness", "number", 0.016, 0.005, 0.045, "m"),
+            FieldSchema("shape", "string", "rectangle", enumValues = listOf("rectangle", "round", "oval", "runner")),
+            FieldSchema("border", "boolean", true),
+            FieldSchema("fringe", "boolean", false),
+            FieldSchema("detail", "string", "medium", enumValues = detailEnum),
+          ),
+        ) { p ->
+          linkedMapOf(
+            "width" to ((p["width"] as? Number)?.toDouble() ?: 2.40),
+            "depth" to ((p["depth"] as? Number)?.toDouble() ?: 1.70),
+            "thickness" to ((p["thickness"] as? Number)?.toDouble() ?: 0.016),
+            "shape" to (p["shape"] as? String ?: "rectangle"),
+            "border" to ((p["border"] as? Boolean) ?: true),
+            "fringe" to ((p["fringe"] as? Boolean) ?: false),
+            "detail" to (p["detail"] as? String ?: "medium"),
+          )
+        },
+        meshType(
+          "furniture.lamp", "LampGeometry",
+          "Parametric freestanding table, floor, arc, or desk lamp (THREE.Furniture.LampGeometry)",
+          DefaultMaterial(0xfbf5e8, 0.65, 0.0),
+          listOf(
+            FieldSchema("mount", "string", "table", enumValues = listOf("table", "floor", "arc", "desk")),
+            FieldSchema("height", "number", 0.56, 0.24, 2.60, "m"),
+            FieldSchema("shadeRadius", "number", 0.16, 0.055, 0.42, "m"),
+            FieldSchema("shade", "string", "drum", enumValues = listOf("drum", "empire", "dome", "globe", "lantern", "cone", "cylinder")),
+            FieldSchema("base", "string", "ceramic-vase", enumValues = listOf("ceramic-vase", "column", "tripod", "weighted-disc", "block")),
+            FieldSchema("lit", "boolean", true),
+            FieldSchema("detail", "string", "medium", enumValues = detailEnum),
+          ),
+        ) { p ->
+          linkedMapOf(
+            "mount" to (p["mount"] as? String ?: "table"),
+            "height" to ((p["height"] as? Number)?.toDouble() ?: 0.56),
+            "shadeRadius" to ((p["shadeRadius"] as? Number)?.toDouble() ?: 0.16),
+            "shade" to (p["shade"] as? String ?: "drum"),
+            "base" to (p["base"] as? String ?: "ceramic-vase"),
+            "lit" to ((p["lit"] as? Boolean) ?: true),
+            "detail" to (p["detail"] as? String ?: "medium"),
+          )
+        },
+        TypeDefinition(
+          type = "furniture.planter",
+          typeVersion = 1,
+          description = "Parametric planter container delegating optional foliage to THREE.Landscape (THREE.Furniture.createPlanter)",
+          fields = listOf(
+            FieldSchema("diameter", "number", 0.38, 0.14, 1.40, "m"),
+            FieldSchema("height", "number", 0.42, 0.14, 1.20, "m"),
+            FieldSchema("shape", "string", "cylinder", enumValues = listOf("cylinder", "tapered", "bowl", "cube", "trough", "fluted")),
+            FieldSchema("stand", "string", "none", enumValues = listOf("none", "wood-cross", "metal-ring", "legs")),
+            FieldSchema("saucer", "boolean", false),
+            FieldSchema("soil", "boolean", true),
+            FieldSchema("plant", "string", "none", enumValues = listOf("none", "shrub", "fern", "grass", "groundcover", "asset")),
+            FieldSchema("detail", "string", "medium", enumValues = detailEnum),
+          ),
+          defaultMaterial = DefaultMaterial(0xe5e3dc, 0.44, 0.0),
+          endpointRouted = false,
+          emitScript = { ctx ->
+            val p = ctx.props
+            val v = ctx.varName
+            val plant = p["plant"] as? String ?: "none"
+            val opts = linkedMapOf<String, Any?>(
+              "diameter" to ((p["diameter"] as? Number)?.toDouble() ?: 0.38),
+              "height" to ((p["height"] as? Number)?.toDouble() ?: 0.42),
+              "shape" to (p["shape"] as? String ?: "cylinder"),
+              "stand" to (p["stand"] as? String ?: "none"),
+              "saucer" to ((p["saucer"] as? Boolean) ?: false),
+              "soil" to ((p["soil"] as? Boolean) ?: true),
+              "detail" to (p["detail"] as? String ?: "medium"),
+            )
+            if (plant != "none") {
+              opts["plant"] = plant
+              listOf("const $v = THREE.Furniture.createPlanter(${MiniJson.stringify(opts)});")
+            } else {
+              listOf(
+                "const ${v}_g = new THREE.Furniture.PlanterGeometry(${MiniJson.stringify(opts)});",
+                "const $v = new THREE.Mesh(${v}_g, THREE.Furniture.materials(${v}_g));",
+              )
+            }
+          },
+        ),
+      ),
+    )
+  }
+
+  /** All seven first-party Layer 4 semantic domain-type packs. */
   @JvmField
   val all: List<SemanticDomainPack> =
     java.util.Collections.unmodifiableList(
-      listOf(mechanical, architecture, interior, industrial, science, landscape)
+      listOf(mechanical, architecture, interior, industrial, science, landscape, furniture)
     )
 
-  /** Registers all six first-party Layer 4 domain packs onto a single [SemanticSceneDocument]. */
+  /** Registers all seven first-party Layer 4 domain packs onto a single [SemanticSceneDocument]. */
   @JvmStatic
   fun registerAll(document: SemanticSceneDocument) {
     for (pack in all) document.registerDomainPack(pack)
   }
 
   /**
-   * Atomically registers all six first-party Layer 4 domain packs globally so subsequent
+   * Atomically registers all seven first-party Layer 4 domain packs globally so subsequent
    * `SemanticSceneDocument(documentId)` instances include them automatically.
    */
   @JvmStatic

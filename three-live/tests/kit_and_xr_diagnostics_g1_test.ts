@@ -16,6 +16,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import {architectureKitPlugin} from '../src/kit-architecture';
+import {furnitureKitPlugin} from '../src/kit-furniture';
 import {industrialKitPlugin} from '../src/kit-industrial';
 import {interiorKitPlugin} from '../src/kit-interior';
 import {landscapeKitPlugin} from '../src/kit-landscape';
@@ -34,6 +35,7 @@ for (const p of [
   scienceKitPlugin,
   interiorKitPlugin,
   landscapeKitPlugin,
+  furnitureKitPlugin,
   framesPlugin,
 ]) {
   // tslint:disable-next-line:no-any
@@ -270,7 +272,7 @@ test('create*Group rig helpers do not emit spurious inner TL210 warnings and sti
   );
 });
 
-test('all 10 domain fixtures (M1-N2, L1) compile with zero TL202/TL210/TL211 warnings', () => {
+test('all 11 domain fixtures (M1-N2, L1, F1) compile with zero TL202/TL210/TL211 warnings', () => {
   let repoRoot = process.env['THREE_LIVE_REPO_ROOT'] || __dirname;
   while (!fs.existsSync(path.join(repoRoot, 'evals/prompts/fixtures_n11.json'))) {
     const parent = path.dirname(repoRoot);
@@ -289,7 +291,7 @@ test('all 10 domain fixtures (M1-N2, L1) compile with zero TL202/TL210/TL211 war
     ),
   ] as Array<{id: string; fixture: string}>;
 
-  assert.strictEqual(manifests.length, 10);
+  assert.strictEqual(manifests.length, 11);
   for (const entry of manifests) {
     clearAuthorDiagnostics();
     const src = fs.readFileSync(path.join(repoRoot, entry.fixture), 'utf8');

@@ -298,6 +298,7 @@ export async function buildSceneCorpus(sceneIds) {
   kits.installArchitectureKit(THREE);
   kits.installInteriorKit(THREE);
   kits.installLandscapeKit(THREE);
+  kits.installFurnitureKit(THREE);
   kits.installMechanicalKit(THREE);
 
   const builders = {
