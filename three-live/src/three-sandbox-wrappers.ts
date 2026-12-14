@@ -1370,6 +1370,7 @@ export class SafeDataTexture extends RawThree.DataTexture {
     );
     this.avgColor = encoded.avgColor;
     (this as any).source = encoded.uri;
+    (this as any)._autoEncodedUri = encoded.uri;
     this.userData = {...this.userData, sourceUri: encoded.uri};
   }
 }

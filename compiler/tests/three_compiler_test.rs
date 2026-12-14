@@ -10210,3 +10210,495 @@ fn test_phase4_kit_architecture_and_interior_polish() {
         p0.final_translation
     );
 }
+
+#[test]
+fn test_phase5a_parallel_ao_node_vs_boa_parity_and_bounce() {
+    use three_live_compiler::ao_bake::compute_vertex_ao_native_with_limits;
+    use three_live_compiler::constants::{with_engine_kind, JsEngineKind};
+    use three_live_compiler::glb::read_glb;
+    use three_live_compiler::{transcode_three_to_glb, validate_three_script};
+
+    // 1. Multi-threaded parallel BVH AO (> 256 query vertices triggers std::thread::scope)
+    let occ_pos: Vec<f32> = vec![
+        -2.0, 0.0, -2.0, 2.0, 0.0, -2.0, 2.0, 0.0, 2.0, -2.0, 0.0, 2.0, // floor
+        -2.0, 0.0, -2.0, 2.0, 0.0, -2.0, 2.0, 2.0, -2.0, -2.0, 2.0, -2.0, // back wall
+    ];
+    let occ_idx: Vec<u32> = vec![0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7];
+    let mut q_pos = Vec::with_capacity(600 * 3);
+    let mut q_norm = Vec::with_capacity(600 * 3);
+    for i in 0..600 {
+        let z = -1.95 + (i as f32 / 599.0) * 3.90;
+        q_pos.extend_from_slice(&[0.0, 0.0, z]);
+        q_norm.extend_from_slice(&[0.0, 1.0, 0.0]);
+    }
+    let ao_a = compute_vertex_ao_native_with_limits(
+        &occ_pos, &occ_idx, &q_pos, &q_norm, 32, 0.8, 0.005, 1000, 1000,
+    );
+    let ao_b = compute_vertex_ao_native_with_limits(
+        &occ_pos, &occ_idx, &q_pos, &q_norm, 32, 0.8, 0.005, 1000, 1000,
+    );
+    assert_eq!(ao_a, ao_b, "Parallel Rust BVH AO must be bit-for-bit deterministic");
+    assert!(ao_a[0] < 0.72, "Wall crease vertex must be occluded, got {}", ao_a[0]);
+    assert!(ao_a[599] > 0.95, "Open floor vertex must be unoccluded, got {}", ao_a[599]);
+
+    // 2. End-to-end --engine node deferred parallel Rust AO parity vs --engine boa (standard + bounce)
+    let script = r#"
+        const floor = new THREE.Mesh(
+            new THREE.BoxGeometry(4, 0.1, 4, 4, 1, 4),
+            new THREE.MeshStandardMaterial({ color: 0xffffff })
+        );
+        floor.name = 'Floor';
+        floor.position.set(0, -0.05, 0);
+
+        const wallA = new THREE.Mesh(
+            new THREE.BoxGeometry(4, 2, 0.1),
+            new THREE.MeshStandardMaterial({ color: 0xffffff })
+        );
+        wallA.name = 'WallA';
+        wallA.position.set(0, 1, -2);
+
+        const wallB = new THREE.Mesh(
+            new THREE.BoxGeometry(0.1, 2, 4),
+            new THREE.MeshStandardMaterial({ color: 0xffffff })
+        );
+        wallB.name = 'WallB';
+        wallB.position.set(-2, 1, 0);
+
+        const cornerCube = new THREE.Mesh(
+            new THREE.BoxGeometry(0.4, 0.4, 0.4),
+            new THREE.MeshStandardMaterial({ color: 0xffffff })
+        );
+        cornerCube.name = 'CornerCube';
+        cornerCube.position.set(-1.55, 0.2, -1.55);
+
+        const openCube = new THREE.Mesh(
+            new THREE.BoxGeometry(0.4, 0.4, 0.4),
+            new THREE.MeshStandardMaterial({ color: 0xffffff })
+        );
+        openCube.name = 'OpenCube';
+        openCube.position.set(1.5, 0.2, 1.5);
+
+        scene.add(floor, wallA, wallB, cornerCube, openCube);
+        const receipt = THREE.AOBaker.bake(scene, {
+            samples: 24,
+            radius: 1.0,
+            maxEdgeLength: 0.8,
+            maxSubdivisionLevels: 2,
+        });
+        if (receipt.usedNativeKernel !== true || receipt.meshCount !== 5) {
+            throw new Error('Expected native AO kernel under --engine node: ' + JSON.stringify(receipt));
+        }
+    "#;
+
+    let avg_r = |cols: &[[f32; 3]]| -> f32 {
+        cols.iter().map(|c| c[0]).sum::<f32>() / (cols.len().max(1) as f32)
+    };
+
+    let boa_raw = with_engine_kind(JsEngineKind::Boa, || validate_three_script(script))
+        .expect("boa validate_three_script");
+    let node_raw = with_engine_kind(JsEngineKind::Node, || validate_three_script(script))
+        .expect("node validate_three_script");
+
+    let boa_corner = avg_r(&boa_raw.meshes.iter().find(|m| m.name == "CornerCube").unwrap().colors);
+    let node_corner =
+        avg_r(&node_raw.meshes.iter().find(|m| m.name == "CornerCube").unwrap().colors);
+    let node_open = avg_r(&node_raw.meshes.iter().find(|m| m.name == "OpenCube").unwrap().colors);
+    assert!(
+        node_corner < node_open - 0.1,
+        "Node deferred parallel AO must darken CornerCube ({node_corner:.3}) vs OpenCube ({node_open:.3})"
+    );
+    assert!(
+        (boa_corner - node_corner).abs() < 0.05,
+        "Node deferred Rust AO ({node_corner:.3}) should match Boa native AO ({boa_corner:.3})"
+    );
+
+    let node_glb = with_engine_kind(JsEngineKind::Node, || transcode_three_to_glb(script))
+        .expect("node transcode_three_to_glb");
+    // Verify temporary __tlAOTarget marker was stripped from exported GLB JSON.
+    let json_len = u32::from_le_bytes(node_glb[12..16].try_into().unwrap()) as usize;
+    let glb_json_str = std::str::from_utf8(&node_glb[20..20 + json_len]).unwrap();
+    assert!(
+        !glb_json_str.contains("__tlAOTarget"),
+        "Internal __tlAOTarget marker must be stripped from exported GLB; json={}",
+        &glb_json_str[..glb_json_str.len().min(1500)]
+    );
+    let parsed = read_glb(&node_glb).expect("read_glb node AO");
+    let parsed_corner =
+        avg_r(&parsed.meshes.iter().find(|m| m.name == "CornerCube").unwrap().colors);
+    let parsed_open = avg_r(&parsed.meshes.iter().find(|m| m.name == "OpenCube").unwrap().colors);
+    assert!(
+        parsed_corner < parsed_open - 0.1,
+        "Node GLB COLOR_0 must preserve parallel Rust AO ({parsed_corner:.3} vs {parsed_open:.3})"
+    );
+
+    // 3. Verify 1-bounce emissive irradiance works via deferred parallel Rust path on --engine node
+    let bounce_script = r#"
+        const floor = new THREE.Mesh(
+            new THREE.PlaneGeometry(2, 2, 2, 2),
+            new THREE.MeshStandardMaterial({ color: 0xd0d0d0 })
+        );
+        floor.rotation.x = -Math.PI / 2;
+        floor.name = 'Floor';
+        const cove = new THREE.Mesh(
+            new THREE.PlaneGeometry(2, 2, 1, 1),
+            new THREE.MeshStandardMaterial({
+                color: 0x333333,
+                emissive: new THREE.Color(1.0, 0.6, 0.2),
+                emissiveIntensity: 2.0,
+            })
+        );
+        cove.rotation.x = Math.PI / 2;
+        cove.position.y = 0.45;
+        cove.name = 'Cove';
+        scene.add(floor, cove);
+        THREE.AOBaker.bake(scene, {
+            bounce: true,
+            samples: 24,
+            radius: 2.0,
+            maxEdgeLength: 0,
+            sunColor: [0, 0, 0],
+            skyColor: [0, 0, 0],
+            bounceIntensity: 1.0,
+            emissiveBoost: 1.5,
+        });
+    "#;
+    let bounce_glb = with_engine_kind(JsEngineKind::Node, || transcode_three_to_glb(bounce_script))
+        .expect("node bounce glb");
+    let bounce_parsed = read_glb(&bounce_glb).expect("read bounce glb");
+    let floor_cols = &bounce_parsed.meshes.iter().find(|m| m.name == "Floor").unwrap().colors;
+    let mean_r: f32 = floor_cols.iter().map(|c| c[0]).sum::<f32>() / floor_cols.len() as f32;
+    let mean_b: f32 = floor_cols.iter().map(|c| c[2]).sum::<f32>() / floor_cols.len() as f32;
+    assert!(
+        mean_r > mean_b + 0.1,
+        "Warm emissive cove bounce under --engine node must tint floor warm (R={mean_r:.3}, B={mean_b:.3})"
+    );
+
+    // 4. Security: user scripts cannot invoke ThreeEngine.setDeferredNativeAO under --engine node
+    let attack = r#"
+        ThreeEngine.setDeferredNativeAO(false);
+    "#;
+    let attack_res = with_engine_kind(JsEngineKind::Node, || validate_three_script(attack));
+    assert!(
+        attack_res.is_err(),
+        "User script must not be allowed to call ThreeEngine.setDeferredNativeAO"
+    );
+}
+
+#[test]
+fn test_phase5a_spatial_lint_tl309_floating_and_tl310_walkable_steps() {
+    use three_live_compiler::spatial_lint::build_validation_report;
+    use three_live_compiler::validate_three_script;
+
+    // 1. TL309 positive: single floating prop + multi-part floating table group above sloped/raised floor
+    let floating_script = r#"
+        const deck = new THREE.Mesh(
+            new THREE.BoxGeometry(8, 0.2, 8),
+            new THREE.MeshStandardMaterial({ color: 0xb0a090 })
+        );
+        deck.name = 'PatioDeck';
+        deck.position.set(0, 0.4, 0); // top surface at y = 0.50m
+        deck.userData.xr = { navigable: 'walkable' };
+        scene.add(deck);
+
+        // Floating single crate 0.25m above deck top (min_y = 0.75m)
+        const crate = new THREE.Mesh(
+            new THREE.BoxGeometry(0.6, 0.6, 0.6),
+            new THREE.MeshStandardMaterial({ color: 0xc28a4b })
+        );
+        crate.name = 'FloatingCrate';
+        crate.position.set(-2.0, 1.05, 0);
+        scene.add(crate);
+
+        // Floating multi-part table (legs + tabletop touching each other, hovering 0.20m above deck)
+        const tblGroup = new THREE.Group();
+        tblGroup.name = 'FloatingTableGroup';
+        const leg = new THREE.Mesh(
+            new THREE.BoxGeometry(0.1, 0.7, 0.1),
+            new THREE.MeshStandardMaterial({ color: 0x6b4f35 })
+        );
+        leg.name = 'FloatingTableLeg';
+        leg.position.set(2.0, 1.05, 0); // min_y = 0.70m -> 0.20m above deck
+        const top = new THREE.Mesh(
+            new THREE.BoxGeometry(1.0, 0.08, 0.8),
+            new THREE.MeshStandardMaterial({ color: 0x8b6f47 })
+        );
+        top.name = 'FloatingTableTop';
+        top.position.set(2.0, 1.44, 0); // touches leg top (1.40m)
+        tblGroup.add(leg, top);
+        scene.add(tblGroup);
+
+        // Valid grounded table + lamp resting on it -> must NOT emit TL309
+        const okTable = new THREE.Mesh(
+            new THREE.BoxGeometry(1.0, 0.75, 0.8),
+            new THREE.MeshStandardMaterial({ color: 0x775533 })
+        );
+        okTable.name = 'GroundedTable';
+        okTable.position.set(0, 0.5 + 0.375, 2.0);
+        const okLamp = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.12, 0.14, 0.4, 12),
+            new THREE.MeshStandardMaterial({ color: 0xe2e8f0 })
+        );
+        okLamp.name = 'TableLamp';
+        okLamp.position.set(0, 0.5 + 0.75 + 0.2, 2.0);
+        scene.add(okTable, okLamp);
+
+        // Valid wall + wall-mounted cabinet -> must NOT emit TL309
+        const wall = new THREE.Mesh(
+            new THREE.BoxGeometry(4, 2.6, 0.2),
+            new THREE.MeshStandardMaterial({ color: 0xd8d4ce })
+        );
+        wall.name = 'BackWall';
+        wall.position.set(0, 0.5 + 1.3, -3.5);
+        const wallCab = new THREE.Mesh(
+            new THREE.BoxGeometry(0.8, 0.7, 0.35),
+            new THREE.MeshStandardMaterial({ color: 0x475569 })
+        );
+        wallCab.name = 'UpperCabinet';
+        wallCab.position.set(0, 0.5 + 1.6, -3.22); // touches wall at z = -3.4
+        scene.add(wall, wallCab);
+
+        // Intentionally floating orbiting drone -> must NOT emit TL309
+        const drone = new THREE.Mesh(
+            new THREE.SphereGeometry(0.2, 12, 8),
+            new THREE.MeshStandardMaterial({ color: 0x38bdf8 })
+        );
+        drone.name = 'OrbitDrone';
+        drone.position.set(0, 1.8, 0);
+        drone.userData.xr = { orbit: { radius: 1.5, speed: 0.5 } };
+        scene.add(drone);
+    "#;
+    let floating_scene = validate_three_script(floating_script).expect("execute floating_script");
+    let report = build_validation_report("floating.js", 1.0, Some(&floating_scene), vec![]);
+    let tl309_nodes: Vec<&str> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "TL309")
+        .filter_map(|d| d.node.as_deref())
+        .collect();
+    assert!(
+        tl309_nodes.contains(&"FloatingCrate"),
+        "TL309 must flag FloatingCrate, got {:?}",
+        tl309_nodes
+    );
+    assert!(
+        tl309_nodes.iter().any(|n| n.starts_with("FloatingTable")),
+        "TL309 must flag floating multi-part table assembly, got {:?}",
+        tl309_nodes
+    );
+    assert!(
+        !tl309_nodes.contains(&"GroundedTable")
+            && !tl309_nodes.contains(&"TableLamp")
+            && !tl309_nodes.contains(&"UpperCabinet")
+            && !tl309_nodes.contains(&"OrbitDrone"),
+        "TL309 must not produce false positives on grounded, wall-mounted, or orbiting nodes: {:?}",
+        tl309_nodes
+    );
+
+    // 2. TL310 positive: impassable 0.55m step drop between adjacent walkable slabs with no stairs
+    let broken_step_script = r#"
+        const lowerWalk = new THREE.Mesh(
+            new THREE.BoxGeometry(3, 0.1, 3),
+            new THREE.MeshStandardMaterial({ color: 0x94a3b8 })
+        );
+        lowerWalk.name = 'LowerWalkway';
+        lowerWalk.position.set(-1.55, -0.05, 0); // top y = 0.0m
+        lowerWalk.userData.xr = { navigable: 'walkable' };
+
+        const upperPorch = new THREE.Mesh(
+            new THREE.BoxGeometry(3, 0.1, 3),
+            new THREE.MeshStandardMaterial({ color: 0xa8927a })
+        );
+        upperPorch.name = 'UpperPorch';
+        upperPorch.position.set(1.55, 0.50, 0); // top y = 0.55m -> 0.55m vertical drop, 0.10m horiz gap
+        upperPorch.userData.xr = { navigable: 'walkable' };
+        scene.add(lowerWalk, upperPorch);
+    "#;
+    let broken_scene =
+        validate_three_script(broken_step_script).expect("execute broken_step_script");
+    let broken_report = build_validation_report("broken_step.js", 1.0, Some(&broken_scene), vec![]);
+    let tl310: Vec<_> = broken_report.diagnostics.iter().filter(|d| d.code == "TL310").collect();
+    assert_eq!(
+        tl310.len(),
+        1,
+        "Expected 1 TL310 warning for 0.55m impassable walkable step gap, got {:?}",
+        tl310
+    );
+    assert!(tl310[0].message.contains("0.550m"), "Unexpected TL310 message: {}", tl310[0].message);
+
+    // 3. TL310 negative: bridged by valid 0.18m risers -> ZERO TL310 warnings
+    let valid_stairs_script = r#"
+        const lower = new THREE.Mesh(
+            new THREE.BoxGeometry(3, 0.1, 3),
+            new THREE.MeshStandardMaterial({ color: 0x94a3b8 })
+        );
+        lower.name = 'LowerFloor';
+        lower.position.set(-2.0, -0.05, 0); // top y = 0.0, x in [-3.5, -0.5]
+        lower.userData.xr = { navigable: 'walkable' };
+        scene.add(lower);
+
+        for (let i = 1; i <= 3; i++) {
+            const tread = new THREE.Mesh(
+                new THREE.BoxGeometry(0.32, 0.05, 1.4),
+                new THREE.MeshStandardMaterial({ color: 0xb8a080 })
+            );
+            tread.name = 'StairTread_' + i;
+            tread.position.set(-0.5 + (i - 0.5) * 0.30, i * 0.18 - 0.025, 0);
+            tread.userData.xr = { navigable: 'walkable' };
+            scene.add(tread);
+        }
+
+        const upper = new THREE.Mesh(
+            new THREE.BoxGeometry(3, 0.1, 3),
+            new THREE.MeshStandardMaterial({ color: 0xa8927a })
+        );
+        upper.name = 'UpperLanding';
+        upper.position.set(1.9, 0.72 - 0.05, 0); // top y = 0.72, x in [0.4, 3.4]
+        upper.userData.xr = { navigable: 'walkable' };
+        scene.add(upper);
+    "#;
+    let stairs_scene =
+        validate_three_script(valid_stairs_script).expect("execute valid_stairs_script");
+    let stairs_report =
+        build_validation_report("valid_stairs.js", 1.0, Some(&stairs_scene), vec![]);
+    let stairs_tl310: Vec<_> =
+        stairs_report.diagnostics.iter().filter(|d| d.code == "TL310").collect();
+    assert!(
+        stairs_tl310.is_empty(),
+        "Valid 0.18m stair risers connecting lower and upper floors must emit 0 TL310 warnings, got {:?}",
+        stairs_tl310
+    );
+
+    // 4. TL310 negative: guarded deck with railing barrier along drop-off -> ZERO TL310 warnings
+    let guarded_script = r#"
+        const yard = new THREE.Mesh(
+            new THREE.BoxGeometry(3, 0.1, 3),
+            new THREE.MeshStandardMaterial({ color: 0x5a7a42 })
+        );
+        yard.name = 'YardGround';
+        yard.position.set(-1.55, -0.05, 0);
+        yard.userData.xr = { navigable: 'walkable' };
+
+        const deck = new THREE.Mesh(
+            new THREE.BoxGeometry(3, 0.1, 3),
+            new THREE.MeshStandardMaterial({ color: 0x9b7a54 })
+        );
+        deck.name = 'RaisedDeck';
+        deck.position.set(1.55, 0.75, 0); // top y = 0.80m
+        deck.userData.xr = { navigable: 'walkable' };
+
+        const railing = new THREE.Mesh(
+            new THREE.BoxGeometry(0.08, 1.05, 3.0),
+            new THREE.MeshStandardMaterial({ color: 0x334155 })
+        );
+        railing.name = 'DeckRailing';
+        railing.position.set(0.05, 0.80 + 0.525, 0);
+        scene.add(yard, deck, railing);
+    "#;
+    let guarded_scene = validate_three_script(guarded_script).expect("execute guarded_script");
+    let guarded_report = build_validation_report("guarded.js", 1.0, Some(&guarded_scene), vec![]);
+    let guarded_tl310: Vec<_> =
+        guarded_report.diagnostics.iter().filter(|d| d.code == "TL310").collect();
+    assert!(
+        guarded_tl310.is_empty(),
+        "Guarded deck drop-off with railing must emit 0 TL310 warnings, got {:?}",
+        guarded_tl310
+    );
+
+    // 5. TL310 negative: sloped ADA ramp connecting y=0.0m to y=0.72m -> ZERO TL310 warnings
+    let ramp_script = r#"
+        const lower = new THREE.Mesh(
+            new THREE.BoxGeometry(3, 0.1, 3),
+            new THREE.MeshStandardMaterial({ color: 0x94a3b8 })
+        );
+        lower.name = 'LowerWalkway';
+        lower.position.set(-3.0, -0.05, 0); // x in [-4.5, -1.5], top y = 0.0
+        lower.userData.xr = { navigable: 'walkable' };
+
+        const rampGeo = new THREE.BufferGeometry();
+        // Sloped quad from x=-1.5 (y=0.0) to x=+1.5 (y=0.72), width z in [-0.7, 0.7]
+        rampGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
+            -1.5, 0.00, -0.7,
+             1.5, 0.72, -0.7,
+             1.5, 0.72,  0.7,
+            -1.5, 0.00,  0.7,
+        ]), 3));
+        rampGeo.setIndex([0, 2, 1, 0, 3, 2]);
+        rampGeo.computeVertexNormals();
+        const ramp = new THREE.Mesh(rampGeo, new THREE.MeshStandardMaterial({ color: 0xb0a090 }));
+        ramp.name = 'AccessRamp';
+        ramp.userData.xr = { navigable: 'walkable' };
+
+        const upper = new THREE.Mesh(
+            new THREE.BoxGeometry(3, 0.1, 3),
+            new THREE.MeshStandardMaterial({ color: 0xa8927a })
+        );
+        upper.name = 'UpperEntryPorch';
+        upper.position.set(3.0, 0.67, 0); // x in [1.5, 4.5], top y = 0.72
+        upper.userData.xr = { navigable: 'walkable' };
+        scene.add(lower, ramp, upper);
+    "#;
+    let ramp_scene = validate_three_script(ramp_script).expect("execute ramp_script");
+    let ramp_report = build_validation_report("ramp.js", 1.0, Some(&ramp_scene), vec![]);
+    let ramp_tl310: Vec<_> = ramp_report.diagnostics.iter().filter(|d| d.code == "TL310").collect();
+    assert!(
+        ramp_tl310.is_empty(),
+        "Continuous sloped ADA ramp bridging 0.72m rise must emit 0 TL310 warnings, got {:?}",
+        ramp_tl310
+    );
+
+    // 6. TL309 audit regressions: word-boundary names (`PatioChair`, `LivingRoomSofa`),
+    //    floating table with a lamp on top, and negative-scale mirrored floor.
+    let audit_script = r#"
+        const floor = new THREE.Mesh(
+            new THREE.BoxGeometry(10, 0.2, 10),
+            new THREE.MeshStandardMaterial({ color: 0xb0a090 })
+        );
+        floor.name = 'MirroredPatioFloor';
+        floor.scale.x = -1; // negative determinant!
+        floor.position.set(0, -0.1, 0); // top y = 0.0
+
+        const chair = new THREE.Mesh(
+            new THREE.BoxGeometry(0.6, 0.8, 0.6),
+            new THREE.MeshStandardMaterial({ color: 0xc28a4b })
+        );
+        chair.name = 'PatioChair'; // contains 'patio' but head is 'chair' -> NOT a floor!
+        chair.position.set(-2.5, 0.65, 0); // min_y = 0.25m floating
+
+        const sofa = new THREE.Mesh(
+            new THREE.BoxGeometry(1.8, 0.8, 0.8),
+            new THREE.MeshStandardMaterial({ color: 0x64748b })
+        );
+        sofa.name = 'LivingRoomSofa'; // contains 'room' but head is 'sofa' -> NOT exempt!
+        sofa.position.set(0, 0.65, 0); // min_y = 0.25m floating
+
+        const floatTbl = new THREE.Mesh(
+            new THREE.BoxGeometry(1.0, 0.7, 0.8),
+            new THREE.MeshStandardMaterial({ color: 0x7c5c3e })
+        );
+        floatTbl.name = 'DiningTable';
+        floatTbl.position.set(2.5, 0.60, 0); // min_y = 0.25m floating
+        const topLight = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.1, 0.1, 0.3, 8),
+            new THREE.MeshStandardMaterial({ color: 0xfef3c7 })
+        );
+        topLight.name = 'TableLight'; // exempt word 'light' on top must NOT exempt DiningTable
+        topLight.position.set(2.5, 0.95 + 0.15, 0);
+
+        scene.add(floor, chair, sofa, floatTbl, topLight);
+    "#;
+    let audit_scene = validate_three_script(audit_script).expect("execute audit_script");
+    let audit_report = build_validation_report("audit_tl309.js", 1.0, Some(&audit_scene), vec![]);
+    let audit_tl309: Vec<&str> = audit_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "TL309")
+        .filter_map(|d| d.node.as_deref())
+        .collect();
+    assert!(
+        audit_tl309.contains(&"PatioChair")
+            && audit_tl309.contains(&"LivingRoomSofa")
+            && audit_tl309.contains(&"DiningTable"),
+        "TL309 must catch PatioChair, LivingRoomSofa, and DiningTable over mirrored floor, got {:?}",
+        audit_tl309
+    );
+}

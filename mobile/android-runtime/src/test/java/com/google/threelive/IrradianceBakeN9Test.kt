@@ -67,4 +67,41 @@ class IrradianceBakeN9Test {
     assertTrue(night.isNight)
     assertTrue(night.sunIntensity < noon.sunIntensity)
   }
+
+  @Test
+  fun walkableAndGroundedSceneMetadataPreservedForSpatialValidation() {
+    val gltfJson =
+      """
+      {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1]}],
+        "nodes": [
+          {
+            "name": "WalkableDeck",
+            "mesh": 0,
+            "extras": {"xr": {"navigable": "walkable"}}
+          },
+          {
+            "name": "GroundedCrate",
+            "mesh": 1,
+            "translation": [0.0, 0.3, 0.0],
+            "extras": {"xr": {"anchor": "floor"}}
+          }
+        ],
+        "meshes": [
+          {"name": "DeckMesh", "primitives": [{"attributes": {"POSITION": 0, "COLOR_0": 1}}]},
+          {"name": "CrateMesh", "primitives": [{"attributes": {"POSITION": 0, "COLOR_0": 1}}]}
+        ]
+      }
+      """
+        .trimIndent()
+
+    val session = XRLiveRuntimeSession(gltfJson)
+    assertEquals(2, session.nodeCount)
+    assertTrue(session.nodeHasMesh(0))
+    assertTrue(session.nodeHasMesh(1))
+    assertEquals(0, session.nodeIndexOf("WalkableDeck"))
+    assertEquals(1, session.nodeIndexOf("GroundedCrate"))
+  }
 }

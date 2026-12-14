@@ -98,6 +98,8 @@ let ctxGlobal = null;
 let useDontContextify = false;
 let InnerU8 = null;
 let setLimitsFn = null;
+let setDeferredAoFn = null;
+let takeDeferredAoFn = null;
 let wrapIsolatedScript = null;
 let scrubGlobals = null;
 let extractRawScript = null;
@@ -282,6 +284,7 @@ function packScenes(rawScenes) {
       interactivity_events_json: typeof n.interactivity_events_json === 'string' ? n.interactivity_events_json : null,
       interactivity_raw_json: typeof n.interactivity_raw_json === 'string' ? n.interactivity_raw_json : null,
       visible: typeof n.visible === 'boolean' ? n.visible : null,
+      ao_target: Boolean(n.ao_target),
       cast_shadow: typeof n.cast_shadow === 'boolean' ? n.cast_shadow : (typeof n.shadow_cast === 'boolean' ? n.shadow_cast : null),
       receive_shadow: typeof n.receive_shadow === 'boolean' ? n.receive_shadow : (typeof n.shadow_receive === 'boolean' ? n.shadow_receive : null),
     })) : [];
@@ -413,6 +416,8 @@ function handleRequest(req, bin) {
     vm.runInContext(initCode, ctx, { filename: 'three-author-engine.min.js' });
     InnerU8 = ctxGlobal.Uint8Array;
     setLimitsFn = typeof ctxGlobal.__three_live_set_limits__ === 'function' ? ctxGlobal.__three_live_set_limits__ : null;
+    setDeferredAoFn = typeof ctxGlobal.__three_live_set_deferred_ao__ === 'function' ? ctxGlobal.__three_live_set_deferred_ao__ : null;
+    takeDeferredAoFn = typeof ctxGlobal.__three_live_take_deferred_ao__ === 'function' ? ctxGlobal.__three_live_take_deferred_ao__ : null;
     const te = ctxGlobal.ThreeEngine;
     if (!te || typeof te.installSandboxHardening !== 'function') {
       throw new Error('ThreeEngine is missing from embedded compiler bundle');
@@ -474,7 +479,14 @@ function handleRequest(req, bin) {
 
   try {
     if (op === 'execute') {
-      evalIsolated(req.script, t0, execMs);
+      let deferredAo = null;
+      if (setDeferredAoFn) setDeferredAoFn(true);
+      try {
+        evalIsolated(req.script, t0, execMs);
+        deferredAo = takeDeferredAoFn ? takeDeferredAoFn() : null;
+      } finally {
+        if (setDeferredAoFn) setDeferredAoFn(false);
+      }
       const rem = remainingMs(t0, execMs, 'SECURITY_3D_EXECUTION_CEILING_MS');
       let raw;
       try {
@@ -493,13 +505,20 @@ function handleRequest(req, bin) {
       }
       const packed = packScenes([raw]);
       poisoned = safeScrub();
-      writeFrame({ ok: true, scenes: packed.scenes, lookups: reqLookups, poisoned }, packed.bin);
+      writeFrame({ ok: true, scenes: packed.scenes, deferredAo, lookups: reqLookups, poisoned }, packed.bin);
       return;
     }
 
     if (op === 'execute_time_series_probed') {
       const seriesMs = transcodeMs * 3;
-      evalIsolated(req.script, t0, execMs);
+      let deferredAo = null;
+      if (setDeferredAoFn) setDeferredAoFn(true);
+      try {
+        evalIsolated(req.script, t0, execMs);
+        deferredAo = takeDeferredAoFn ? takeDeferredAoFn() : null;
+      } finally {
+        if (setDeferredAoFn) setDeferredAoFn(false);
+      }
       let timeVarying;
       try {
         timeVarying = Boolean(probeScript.runInContext(ctx, {
@@ -545,14 +564,21 @@ function handleRequest(req, bin) {
       const packed = packScenes(raws);
       poisoned = safeScrub();
       writeFrame(
-        { ok: true, scenes: packed.scenes, timeVarying, lookups: reqLookups, poisoned },
+        { ok: true, scenes: packed.scenes, deferredAo, timeVarying, lookups: reqLookups, poisoned },
         packed.bin,
       );
       return;
     }
 
     if (op === 'compile_glb') {
-      evalIsolated(req.script, t0, execMs);
+      let deferredAo = null;
+      if (setDeferredAoFn) setDeferredAoFn(true);
+      try {
+        evalIsolated(req.script, t0, execMs);
+        deferredAo = takeDeferredAoFn ? takeDeferredAoFn() : null;
+      } finally {
+        if (setDeferredAoFn) setDeferredAoFn(false);
+      }
       let glbVal;
       try {
         glbVal = serializeGlbScript.runInContext(ctx, {
@@ -572,7 +598,7 @@ function handleRequest(req, bin) {
         throw new Error(`3D GLB compilation time (${elapsed.toFixed(1)} ms) exceeded SECURITY_3D_TRANSCODE_CEILING_MS (${transcodeMs} ms)`);
       }
       poisoned = safeScrub();
-      writeFrame({ ok: true, lookups: reqLookups, poisoned }, out);
+      writeFrame({ ok: true, deferredAo, lookups: reqLookups, poisoned }, out);
       return;
     }
 
@@ -1244,9 +1270,21 @@ fn check_script_len(script: &str, lim: CompilerLimits) -> Result<(), String> {
 // Public entry points (dispatched from `lib.rs` when `JsEngineKind::Node`)
 // =========================================================================
 
+fn extract_ao_targets(raw: &Value) -> Vec<bool> {
+    raw.get("nodes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|n| n.get("ao_target").and_then(Value::as_bool).unwrap_or(false))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn execute(script: &str) -> Result<SceneGraph, String> {
     let lim = active_limits();
     check_script_len(script, lim)?;
+    let deadline = Instant::now() + Duration::from_millis(lim.execution_ceiling_ms);
     let hdr = json!({
         "op": "execute",
         "script": script,
@@ -1267,7 +1305,20 @@ pub fn execute(script: &str) -> Result<SceneGraph, String> {
         .and_then(Value::as_array)
         .and_then(|a| a.first())
         .ok_or_else(|| "Node worker response missing scene graph".to_string())?;
-    decode_packed_scene_graph(scenes, &resp.bin, lim)
+    let mut graph = decode_packed_scene_graph(scenes, &resp.bin, lim)?;
+    if let Some(ao_req) =
+        resp.header.get("deferredAo").and_then(crate::ao_bake::DeferredNativeAoRequest::from_json)
+    {
+        let targets = extract_ao_targets(scenes);
+        crate::ao_bake::bake_scene_graph_ao_parallel(
+            &mut graph,
+            &ao_req,
+            &targets,
+            lim,
+            Some(deadline),
+        )?;
+    }
+    Ok(graph)
 }
 
 pub fn execute_time_series(
@@ -1284,6 +1335,7 @@ pub fn execute_time_series_probed(
     let lim = active_limits();
     check_script_len(script, lim)?;
     let series_ms = lim.transcode_ceiling_ms.saturating_mul(3);
+    let deadline = Instant::now() + Duration::from_millis(series_ms);
     let times: Vec<f64> =
         if sample_times_sec.is_empty() { vec![0.0] } else { sample_times_sec.to_vec() };
     let hdr = json!({
@@ -1295,6 +1347,8 @@ pub fn execute_time_series_probed(
     });
     let resp = call_worker(hdr, &[], lim, "SECURITY_3D_TRANSCODE_CEILING_MS", series_ms, true)?;
     let time_varying = resp.header.get("timeVarying").and_then(Value::as_bool).unwrap_or(false);
+    let deferred_ao =
+        resp.header.get("deferredAo").and_then(crate::ao_bake::DeferredNativeAoRequest::from_json);
     let scenes_val = resp
         .header
         .get("scenes")
@@ -1304,12 +1358,38 @@ pub fn execute_time_series_probed(
     for s in scenes_val {
         graphs.push(decode_packed_scene_graph(s, &resp.bin, lim)?);
     }
+    // Bake deferred AO once on the rest-pose frame (matching Boa) and propagate baked
+    // vertex colors to subsequent time frames.
+    if let (Some(ref ao_req), Some(first_raw)) = (deferred_ao, scenes_val.first()) {
+        if let Some(first_g) = graphs.first_mut() {
+            let targets = extract_ao_targets(first_raw);
+            crate::ao_bake::bake_scene_graph_ao_parallel(
+                first_g,
+                ao_req,
+                &targets,
+                lim,
+                Some(deadline),
+            )?;
+        }
+        let baked_colors: Vec<Vec<[f32; 3]>> =
+            graphs[0].meshes.iter().map(|m| m.colors.clone()).collect();
+        for g in graphs.iter_mut().skip(1) {
+            for (mi, mesh) in g.meshes.iter_mut().enumerate() {
+                if let Some(cols) = baked_colors.get(mi) {
+                    if cols.len() == mesh.positions.len() {
+                        mesh.colors = cols.clone();
+                    }
+                }
+            }
+        }
+    }
     Ok((graphs, time_varying))
 }
 
 pub fn compile_glb(script: &str) -> Result<Vec<u8>, String> {
     let lim = active_limits();
     check_script_len(script, lim)?;
+    let deadline = Instant::now() + Duration::from_millis(lim.transcode_ceiling_ms);
     let hdr = json!({
         "op": "compile_glb",
         "script": script,
@@ -1331,7 +1411,20 @@ pub fn compile_glb(script: &str) -> Result<Vec<u8>, String> {
             lim.max_heap_bytes
         ));
     }
-    Ok(crate::glb_compress::recompress_glb_png_uris(resp.bin))
+    let glb_bytes = if let Some(ao_req) =
+        resp.header.get("deferredAo").and_then(crate::ao_bake::DeferredNativeAoRequest::from_json)
+    {
+        crate::ao_bake::bake_glb_ao_parallel(
+            resp.bin,
+            &ao_req,
+            lim.max_indices / 3,
+            lim.max_vertices,
+            Some(deadline),
+        )?
+    } else {
+        resp.bin
+    };
+    Ok(crate::glb_compress::recompress_glb_png_uris(glb_bytes))
 }
 
 pub fn compile_usdz_with_ao(script: &str, ao: UsdzAoOptions) -> Result<Vec<u8>, String> {

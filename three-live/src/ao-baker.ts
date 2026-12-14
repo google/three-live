@@ -106,6 +106,10 @@ export function installAOBakerExtension(
   const BINS = 8;
   const EPS = 1e-8;
   const TWO_PI = Math.PI * 2;
+  let deferNativeAO = false;
+  let pendingNativeAO: Record<string, unknown> | null = null;
+  // tslint:disable-next-line:no-any
+  const lastDeferredTargets = new Set<any>();
   const isColliderOnly = (raw: unknown): boolean =>
     typeof raw === 'string' && /^(only|proxy|invisible)$/i.test(raw.trim());
   const isDynamicMobilityNode = (node: any): boolean => {
@@ -554,7 +558,7 @@ export function installAOBakerExtension(
         const invZ = dz !== 0 ? 1 / dz : dz >= 0 ? 1e30 : -1e30;
 
         if (
-          aabbDist(nodeBounds, 0, ox, oy, oz, invX, invY, invZ, 0, rad) >= 1e29
+          aabbDist(nodeBounds, 0, ox, oy, oz, invX, invY, invZ, 1e-5, rad) >= 1e29
         ) {
           continue;
         }
@@ -594,7 +598,7 @@ export function installAOBakerExtension(
               const bv = (dx * qvx + dy * qvy + dz * qvz) * invDet;
               if (bv < 0 || bu + bv > 1) continue;
               const t = (e2x * qvx + e2y * qvy + e2z * qvz) * invDet;
-              if (t > 0 && t < bestT) {
+              if (t > 1e-5 && t < bestT) {
                 bestT = t;
                 hit = true;
               }
@@ -611,7 +615,7 @@ export function installAOBakerExtension(
               invX,
               invY,
               invZ,
-              0,
+              1e-5,
               bestT,
             );
             const dR = aabbDist(
@@ -623,7 +627,7 @@ export function installAOBakerExtension(
               invX,
               invY,
               invZ,
-              0,
+              1e-5,
               bestT,
             );
             if (dL < 1e29 && dR < 1e29) {
@@ -1617,6 +1621,157 @@ export function installAOBakerExtension(
       };
     }
 
+    if (deferNativeAO) {
+      // Clear any stale `__tlAOTarget` flags from an earlier bake() call (even on other subtrees).
+      for (const prev of lastDeferredTargets) {
+        if (prev?.userData && '__tlAOTarget' in prev.userData) {
+          try {
+            delete prev.userData.__tlAOTarget;
+          } catch {}
+        }
+      }
+      lastDeferredTargets.clear();
+      const clearTargets = (node: any) => {
+        if (!node || typeof node !== 'object') return;
+        if (node.userData && '__tlAOTarget' in node.userData) {
+          try {
+            delete node.userData.__tlAOTarget;
+          } catch {}
+        }
+        if (Array.isArray(node.children)) {
+          for (const c of node.children) clearTargets(c);
+        }
+      };
+      clearTargets(scene);
+
+      // Verify every selected mesh can be tagged; if a frozen userData prevents tagging,
+      // roll back cleanly and fall through to synchronous JS AO baking.
+      let canDeferAll = true;
+      for (const e of extracted) {
+        if (!e.mesh.userData || typeof e.mesh.userData !== 'object') {
+          try {
+            e.mesh.userData = {};
+          } catch {
+            canDeferAll = false;
+            break;
+          }
+        }
+        try {
+          e.mesh.userData.__tlAOTarget = 1;
+          if (e.mesh.userData.__tlAOTarget !== 1) {
+            canDeferAll = false;
+            break;
+          }
+          lastDeferredTargets.add(e.mesh);
+        } catch {
+          canDeferAll = false;
+          break;
+        }
+      }
+
+      if (!canDeferAll) {
+        for (const prev of lastDeferredTargets) {
+          try {
+            delete prev.userData.__tlAOTarget;
+          } catch {}
+        }
+        lastDeferredTargets.clear();
+      } else {
+        for (const e of extracted) {
+          const geo = e.mesh.geometry;
+          const vc = e.vCount;
+          const existingCol = geo.getAttribute?.('color');
+          let baseCol: Float32Array;
+          if (geo._aoBaseColor instanceof Float32Array && geo._aoBaseColor.length >= vc * 3) {
+            baseCol = new Float32Array(vc * 3);
+            baseCol.set(geo._aoBaseColor.subarray(0, vc * 3));
+          } else if (existingCol && existingCol.array && existingCol.count >= vc) {
+            const stride = existingCol.itemSize === 4 ? 4 : 3;
+            baseCol = new Float32Array(vc * 3);
+            const src = existingCol.array as ArrayLike<number>;
+            for (let i = 0; i < vc; i++) {
+              baseCol[i * 3] = src[i * stride];
+              baseCol[i * 3 + 1] = src[i * stride + 1];
+              baseCol[i * 3 + 2] = src[i * stride + 2];
+            }
+            geo._aoBaseColor = baseCol.slice();
+          } else {
+            baseCol = new Float32Array(vc * 3);
+            baseCol.fill(1);
+            geo._aoBaseColor = null;
+          }
+          const BA =
+            threeNs?.BufferAttribute ?? geo.getAttribute?.('position')?.constructor;
+          geo.setAttribute(
+            'color',
+            typeof BA === 'function' && BA !== Object
+              ? new BA(baseCol, 3)
+              : {array: baseCol, itemSize: 3, count: vc},
+          );
+          const mats = Array.isArray(e.mesh.material)
+            ? e.mesh.material
+            : [e.mesh.material];
+          for (const mat of mats) {
+            if (mat && typeof mat === 'object') {
+              mat.vertexColors = true;
+            }
+          }
+        }
+
+        if (scene && typeof scene === 'object') {
+          if (!scene.userData || typeof scene.userData !== 'object') {
+            try {
+              scene.userData = {};
+            } catch {}
+          }
+          try {
+            if (scene.userData && typeof scene.userData === 'object') {
+              scene.userData.__tlAOBaked = true;
+            }
+          } catch {}
+        }
+
+        const maxAllowedTris = allowTrustedLimits ? MAX_TRUSTED_TRIS : MAX_TRIS;
+        const rayBias = clampNum(
+          options.bias,
+          1e-5,
+          radius * 0.25,
+          Math.max(0.002, radius * 0.01),
+        );
+        const sunDir = options.sunDirection ?? [0.45, 0.82, 0.35];
+        const sunCol = options.sunColor ?? [1.0, 0.96, 0.88];
+        const skyCol = options.skyColor ?? [0.45, 0.62, 0.85];
+        pendingNativeAO = {
+          samples,
+          radius,
+          intensity,
+          bias: rayBias,
+          bounce,
+          bounceIntensity: clampNum(options.bounceIntensity, 0, 2, 0.75),
+          sunDirection: [Number(sunDir[0]) || 0, Number(sunDir[1]) || 0, Number(sunDir[2]) || 0],
+          sunColor: [Number(sunCol[0]) || 0, Number(sunCol[1]) || 0, Number(sunCol[2]) || 0],
+          skyColor: [Number(skyCol[0]) || 0, Number(skyCol[1]) || 0, Number(skyCol[2]) || 0],
+          emissiveBoost: clampNum(options.emissiveBoost, 0, 4, 1.0),
+          maxTriangles:
+            typeof options.maxTriangles === 'number' &&
+            Number.isFinite(options.maxTriangles) &&
+            options.maxTriangles >= 1
+              ? Math.min(maxAllowedTris, Math.floor(options.maxTriangles))
+              : null,
+        };
+        return {
+          meshCount: extracted.length,
+          vertexCount: flatVertCount,
+          triangleCount: Math.floor(flatIdxCount / 3),
+          subdividedMeshes,
+          usedNativeKernel: true,
+          averageAO: 1,
+          bakeMs: Math.max(0, Date.now() - t0),
+          bounceEnabled: bounce,
+        };
+      }
+    }
+
     const allPos = new Float32Array(flatVertCount * 3);
     const allNorm = new Float32Array(flatVertCount * 3);
     const allIdx = new Uint32Array(flatIdxCount);
@@ -1842,6 +1997,19 @@ export function installAOBakerExtension(
     computeVertexAO,
     subdivideGeometryAdaptive,
     extractWorldMeshData,
+    setDeferredNativeAO(enabled: boolean) {
+      deferNativeAO = Boolean(enabled);
+      if (!deferNativeAO) {
+        pendingNativeAO = null;
+        lastDeferredTargets.clear();
+      }
+    },
+    takeDeferredNativeAO(): Record<string, unknown> | null {
+      const req = pendingNativeAO;
+      pendingNativeAO = null;
+      lastDeferredTargets.clear();
+      return req;
+    },
   };
 }
 
