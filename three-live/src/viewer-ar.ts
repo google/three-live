@@ -52,6 +52,7 @@ export async function activateViewerAR(
     arScale?: 'auto' | 'fixed';
     arPlacement?: 'floor' | 'wall';
     arUsdzMaxTextureSize?: number;
+    prepareUSDZ?: () => Promise<string>;
     quickLookOptions?: QuickLookOptions;
   },
 ): Promise<ARLaunchResult> {
@@ -109,6 +110,14 @@ export async function activateViewerAR(
           })
         ) {
           launchQuickLook(options.iosSrc, qlOptions);
+          return {mode: 'quick-look', success: true};
+        }
+      }
+
+      if (typeof options.prepareUSDZ === 'function') {
+        const objectUrl = await options.prepareUSDZ();
+        if (objectUrl) {
+          launchQuickLook(objectUrl, {...qlOptions, download: 'model.usdz', revokeUrl: true});
           return {mode: 'quick-look', success: true};
         }
       }

@@ -651,7 +651,9 @@ async function main(): Promise<void> {
     view.evaluateAnimation(0.6);
     assert(near(view.getCurrentTime(), 0.6), `evaluateAnimation scrubs extra model mixer (got ${view.getCurrentTime()})`);
     view.setTimeScale(2.5);
-    assert(view.extraModels[0].mixer.timeScale === 2.5, 'setTimeScale updates extra model mixers');
+    view.update(0.1);
+    assert(near(view.getCurrentTime(), 0.85, 0.02), `setTimeScale advances extra model mixer at 2.5x (got ${view.getCurrentTime()})`);
+    view.setTimeScale(1);
 
     // Hotspot data-model-index attachment (surface override + static transform)
     const surfaceHotspot = makeMockElement('button');
@@ -825,7 +827,6 @@ async function main(): Promise<void> {
 
     const cappedUsdz = glbToUSDZ(packGLBDataToArrayBuffer(texturedGlb), {
       includeAnchoringProperties: false,
-      maxTextureSize: 16,
     });
     const cappedEntries = readUsdzEntries(cappedUsdz);
     const cappedUsda = Buffer.from(cappedEntries.get('model.usda')!).toString('utf8');
@@ -834,19 +835,15 @@ async function main(): Promise<void> {
         !cappedUsda.includes('preliminary:planeAnchoring:alignment'),
       'glbToUSDZ with includeAnchoringProperties=false (wall) omits anchoring attributes',
     );
-    const cappedTexEntry = [...cappedEntries.entries()].find(([k]) => k.endsWith('.png'));
-    const cappedDec = cappedTexEntry ? decodeStoredPngRgba(cappedTexEntry[1], 4096) : null;
-    assert(
-      cappedDec?.width === 16 && cappedDec?.height === 8,
-      `ar-usdz-max-texture-size=16 downscales 64x32 PNG to 16x8 (got ${cappedDec?.width}x${cappedDec?.height})`,
-    );
 
-    // ThreeLiveElement.prepareUSDZ() + caching + revocation + hash + ar-scale="fixed"
+    // ThreeLiveElement.prepareUSDZ(): plain blob: URL (no #hash), forwards maxTextureSize to exportToGltf,
+    // does NOT prematurely revoke caller's URL on attribute changes (matching upstream ar.ts)
     const prevReg = getSharedRegistry().arProvider;
     const prevCreate = URL.createObjectURL;
     const prevRevoke = URL.revokeObjectURL;
     const createdBlobs = new Map<string, Blob>();
     const revokedUrls: string[] = [];
+    const seenMaxTex: Array<number | undefined> = [];
     let blobSeq = 0;
     let createUsdzCalls = 0;
 
@@ -881,15 +878,17 @@ async function main(): Promise<void> {
         isModelLoaded: true,
         isConnectedEl: true,
         currentModel: texturedGlb,
-        preparedUsdzCache: null,
-        preparedUsdzUrls: new Set<string>(),
         viewer: {
           destroy: () => {},
+          hasPrimaryModel: () => true,
           getModels: () => [new THREE.Group()],
           getExtraModelExportEntries: () => [],
           getExtraModels: () => [],
           getModel: () => ({
-            exportToGltf: async (gltf: any, bin: Uint8Array) => ({gltf, bin}),
+            exportToGltf: async (gltf: any, bin: Uint8Array, maxTex?: number) => {
+              seenMaxTex.push(maxTex);
+              return {gltf, bin};
+            },
           }),
         },
         getAttr: (k: string) => attrs.get(k) ?? null,
@@ -920,43 +919,40 @@ async function main(): Promise<void> {
 
       const u1 = await el.prepareUSDZ();
       assert(
-        u1.startsWith('blob:') && u1.endsWith('#custom=banner.html&allowsContentScaling=0'),
-        `prepareUSDZ preserves src hash and appends allowsContentScaling=0 (got ${u1})`,
+        u1.startsWith('blob:') && !u1.includes('#'),
+        `prepareUSDZ returns a clean blob: URL without #hash (got ${u1})`,
       );
-      assert(createUsdzCalls === 1, 'prepareUSDZ compiles USDZ once on first call');
+      assert(createUsdzCalls === 1 && seenMaxTex[0] === 16, 'prepareUSDZ forwards ar-usdz-max-texture-size=16 to exportToGltf');
 
-      const u2 = await el.prepareUSDZ();
-      assert(createUsdzCalls === 1 && u2.startsWith('blob:'), 'prepareUSDZ reuses cached Blob on repeated call');
-
-      const blob1 = createdBlobs.get(u1.split('#')[0])!;
+      const blob1 = createdBlobs.get(u1)!;
       const entries1 = readUsdzEntries(new Uint8Array(await blob1.arrayBuffer()));
       const usda1 = Buffer.from(entries1.get('model.usda')!).toString('utf8');
       assert(usda1.includes('preliminary:anchoring:type = "plane"'), 'prepareUSDZ floor includes plane anchoring');
       assert(usda1.includes('xformOp:orient'), 'prepareUSDZ applies element orientation transform');
 
-      // Changing ar-placement invalidates cache & revokes prior URLs
+      // Changing ar-placement does NOT revoke caller-owned URLs prematurely
       el.setAttribute('ar-placement', 'wall');
-      assert(revokedUrls.length === 2, `cache invalidation revokes prior USDZ URLs (got ${revokedUrls.length})`);
+      assert(revokedUrls.length === 0, 'prepareUSDZ does not prematurely revoke caller-owned URL on attribute change');
 
-      const u3 = await el.prepareUSDZ();
-      assert(createUsdzCalls === 2, 'prepareUSDZ recompiles after ar-placement change');
-      const blob3 = createdBlobs.get(u3.split('#')[0])!;
-      const entries3 = readUsdzEntries(new Uint8Array(await blob3.arrayBuffer()));
-      const usda3 = Buffer.from(entries3.get('model.usda')!).toString('utf8');
-      assert(!usda3.includes('preliminary:anchoring:type'), 'prepareUSDZ wall omits plane anchoring');
-
-      // disconnectedCallback revokes remaining tracked URLs
+      const u2 = await el.prepareUSDZ();
+      assert(createUsdzCalls === 2 && u2 !== u1, 'prepareUSDZ generates fresh USDZ blob reflecting updated ar-placement');
+      const blob2 = createdBlobs.get(u2)!;
+      const entries2 = readUsdzEntries(new Uint8Array(await blob2.arrayBuffer()));
+      const usda2 = Buffer.from(entries2.get('model.usda')!).toString('utf8');
+      assert(!usda2.includes('preliminary:anchoring:type'), 'prepareUSDZ wall omits plane anchoring');
       el.disconnectedCallback();
-      assert(revokedUrls.length === 3, 'disconnectedCallback revokes tracked prepared USDZ URLs');
     } finally {
       getSharedRegistry().arProvider = prevReg;
       (URL as any).createObjectURL = prevCreate;
       (URL as any).revokeObjectURL = prevRevoke;
     }
 
-    // quick-look-button-tapped via launchQuickLook anchor message listener
+    // quick-look-button-tapped + srcHash + allowsContentScaling=0 + revokeUrl via launchQuickLook
     const prevDoc = (globalThis as any).document;
+    const prevRevoke2 = URL.revokeObjectURL;
+    const qlRevoked: string[] = [];
     try {
+      (URL as any).revokeObjectURL = (u: string) => qlRevoked.push(u);
       const host = makeMockElement('model-viewer');
       host.setAttribute('capabilities', 'all');
       host.checkCapability = () => true;
@@ -968,13 +964,16 @@ async function main(): Promise<void> {
         createElement: (tag: string) => (tag === 'a' ? anchor : makeMockElement(tag)),
         body: makeMockElement('body'),
       };
-      launchQuickLook('https://example.com/shoe.usdz#callToAction=Buy', {
+      launchQuickLook('blob:https://example.com/prepared-usdz-1', {
         allowScale: false,
+        srcHash: 'custom=path-to-banner.html',
+        revokeUrl: true,
         host,
       });
       assert(
-        anchor.getAttribute('href') === 'https://example.com/shoe.usdz#callToAction=Buy&allowsContentScaling=0',
-        `launchQuickLook merges hash without duplicate # (got ${anchor.getAttribute('href')})`,
+        anchor.getAttribute('href') ===
+          'blob:https://example.com/prepared-usdz-1#custom=path-to-banner.html&allowsContentScaling=0',
+        `launchQuickLook merges srcHash and allowsContentScaling=0 on blob URL (got ${anchor.getAttribute('href')})`,
       );
       anchor.dispatchEvent({type: 'message', data: 'unrelated'} as unknown as Event);
       assert(tappedCount === 0, 'unrelated anchor message does not fire quick-look-button-tapped');
@@ -982,6 +981,7 @@ async function main(): Promise<void> {
       assert(tappedCount === 1, '_apple_ar_quicklook_button_tapped fires quick-look-button-tapped');
     } finally {
       (globalThis as any).document = prevDoc;
+      (URL as any).revokeObjectURL = prevRevoke2;
     }
   }
 
@@ -1165,7 +1165,289 @@ async function main(): Promise<void> {
     view.syncPixelRatio(1024, 768);
     assert(extCalls.includes('resize:1024x768'), 'syncPixelRatio forwards resize to external renderer');
     el.unregisterRenderer();
-    assert(extCalls.includes('dispose'), 'unregisterRenderer calls external renderer.dispose()');
+    const disposeCount = extCalls.filter((c) => c === 'dispose').length;
+    assert(disposeCount === 1, `unregisterRenderer calls external renderer.dispose() exactly once (got ${disposeCount})`);
+  }
+
+  // -------------------------------------------------------------------------
+  // 7. Regression tests for P0 / P1 / P2 audit findings
+  // -------------------------------------------------------------------------
+  {
+    // P0-1: materialFromPoint prioritizes exact object identity across primary & extra models
+    {
+      const primaryMat0 = {index: 0, name: 'Primary0'};
+      const extraMat0 = {index: 0, name: 'Extra0'};
+      // tslint:disable-next-line:no-any
+      const el: any = Object.create(ThreeLiveElement.prototype);
+      Object.assign(el, {
+        viewer: {
+          materialFromPoint: () => extraMat0,
+          getModel: () => ({materials: [primaryMat0]}),
+          getExtraModels: () => [{materials: [extraMat0]}],
+        },
+      });
+      const picked = el.materialFromPoint(100, 100);
+      assert(
+        picked === extraMat0 && picked !== primaryMat0,
+        'P0-1: materialFromPoint returns extra-model material at index 0 instead of primary materials[0]',
+      );
+    }
+
+    // P0-3: loadExtraModels async race disposes stale load
+    {
+      const view = makeHeadlessView();
+      const disposedRoots: THREE.Object3D[] = [];
+      view.disposeObjectSubtree = (o: THREE.Object3D) => disposedRoots.push(o);
+      let resolveFirst!: () => void;
+      let call = 0;
+      view.compressionLoaders = {
+        preload: async () => {
+          if (++call === 1) await new Promise<void>((r) => { resolveFirst = r; });
+        },
+        prepareForGltf: () => {},
+      };
+      view.loader = {
+        parse(_buf: ArrayBuffer, _p: string, onLoad: (r: any) => void) {
+          const g = new THREE.Group();
+          g.name = `Root_${call}`;
+          onLoad({scene: g, animations: [], parser: {associations: new Map()}});
+        },
+      };
+      const p1 = view.loadExtraModels([{glb: makeMinimalGLB(), url: 'slow.glb'}], true);
+      const p2 = view.loadExtraModels([{glb: makeMinimalGLB(), url: 'fast.glb'}], true);
+      await p2;
+      resolveFirst();
+      await p1;
+      assert(
+        view.getModels().length === 1 && view.extraUrls[0] === 'fast.glb',
+        `P0-3: superseding loadExtraModels wins race (models=${view.getModels().length}, url=${view.extraUrls[0]})`,
+      );
+    }
+
+    // P1-3: background extra-model excluded from prepareUSDZ when src is null
+    {
+      const prevReg = getSharedRegistry().arProvider;
+      try {
+        getSharedRegistry().arProvider = {
+          ...prevReg,
+          createUSDZBlob: (src: any, opts?: any) => createUSDZBlob(src, opts),
+          activateAR: prevReg?.activateAR ?? (async () => ({mode: null, success: false})),
+        };
+        // tslint:disable-next-line:no-any
+        const el: any = Object.create(ThreeLiveElement.prototype);
+        const bgGlb = makeMinimalGLB();
+        Object.assign(el, {
+          isModelLoaded: true,
+          currentModel: bgGlb,
+          viewer: {
+            hasPrimaryModel: () => false,
+            getModels: () => [new THREE.Group()],
+            getExtraModelExportEntries: (includeBg: boolean) => (includeBg ? [{glb: bgGlb}] : []),
+            getExtraModels: () => [{materials: []}],
+          },
+          getAttr: () => null,
+          querySelectorAll: () => [],
+        });
+        let rejected = false;
+        try {
+          await el.prepareUSDZ();
+        } catch {
+          rejected = true;
+        }
+        assert(rejected, 'P1-3: prepareUSDZ does not export background-only extra model as primary when src is null');
+      } finally {
+        getSharedRegistry().arProvider = prevReg;
+      }
+    }
+
+    // P1-4: mergeGLBModels remaps Draco/KTX2/WebP/variants/instancing/meshopt, data-URI buffers, strips camera/lights
+    {
+      const dataBuf = Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer).toString('base64');
+      const glb1: GLBData = {
+        gltf: {
+          asset: {version: '2.0'},
+          extensionsUsed: ['KHR_materials_variants', 'KHR_lights_punctual'],
+          extensions: {KHR_materials_variants: {variants: [{name: 'Red'}]}},
+          buffers: [{uri: `data:application/octet-stream;base64,${dataBuf}`, byteLength: 36}],
+          bufferViews: [{buffer: 0, byteOffset: 0, byteLength: 36}],
+          accessors: [{bufferView: 0, componentType: 5126, count: 3, type: 'VEC3'}],
+          images: [{bufferView: 0, mimeType: 'image/png'}],
+          textures: [{source: 0}],
+          materials: [{name: 'M0'}],
+          meshes: [{primitives: [{attributes: {POSITION: 0}, material: 0}]}],
+          nodes: [{mesh: 0, camera: 0, extensions: {KHR_lights_punctual: {light: 0}}}],
+          scenes: [{nodes: [0]}],
+          scene: 0,
+        },
+        bin: new ArrayBuffer(0),
+      };
+      const glb2: GLBData = {
+        gltf: {
+          asset: {version: '2.0'},
+          extensionsUsed: [
+            'KHR_draco_mesh_compression',
+            'KHR_texture_basisu',
+            'EXT_texture_webp',
+            'KHR_materials_variants',
+            'EXT_mesh_gpu_instancing',
+            'EXT_meshopt_compression',
+          ],
+          extensions: {KHR_materials_variants: {variants: [{name: 'Red'}, {name: 'Blue'}]}},
+          buffers: [{byteLength: 16}],
+          bufferViews: [{buffer: 0, byteOffset: 0, byteLength: 16, extensions: {EXT_meshopt_compression: {buffer: 0, byteOffset: 4, byteLength: 12}}}],
+          accessors: [{bufferView: 0, componentType: 5126, count: 1, type: 'VEC3'}],
+          images: [{bufferView: 0, mimeType: 'image/ktx2'}],
+          textures: [{extensions: {KHR_texture_basisu: {source: 0}, EXT_texture_webp: {source: 0}}}],
+          materials: [{name: 'M1'}],
+          meshes: [{
+            primitives: [{
+              attributes: {POSITION: 0},
+              material: 0,
+              extensions: {
+                KHR_draco_mesh_compression: {bufferView: 0, attributes: {POSITION: 0}},
+                KHR_materials_variants: {mappings: [{material: 0, variants: [0, 1]}]},
+              },
+            }],
+          }],
+          nodes: [{mesh: 0, extensions: {EXT_mesh_gpu_instancing: {attributes: {TRANSLATION: 0}}}}],
+          scenes: [{nodes: [0]}],
+          scene: 0,
+        },
+        bin: new Uint8Array(16).buffer,
+      };
+      const merged = mergeGLBModels([{glb: glb1}, {glb: glb2}]);
+      const g = merged.gltf;
+      assert(merged.bin instanceof ArrayBuffer, 'P0-2: mergeGLBModels returns ArrayBuffer bin');
+      assert(g.bufferViews[1].extensions.EXT_meshopt_compression.byteOffset === 40, `P1-4: EXT_meshopt_compression byteOffset rebased (got ${g.bufferViews[1].extensions.EXT_meshopt_compression.byteOffset})`);
+      assert(g.textures[1].extensions.KHR_texture_basisu.source === 1 && g.textures[1].extensions.EXT_texture_webp.source === 1, 'P1-4: KTX2/WebP texture source rebased');
+      assert(g.meshes[1].primitives[0].extensions.KHR_draco_mesh_compression.bufferView === 1, 'P1-4: Draco bufferView rebased');
+      assert(
+        g.extensions.KHR_materials_variants.variants.length === 2 &&
+          g.meshes[1].primitives[0].extensions.KHR_materials_variants.mappings[0].material === 1 &&
+          g.meshes[1].primitives[0].extensions.KHR_materials_variants.mappings[0].variants.join(',') === '0,1',
+        'P1-4: KHR_materials_variants merged & remapped',
+      );
+      assert(g.nodes[1].extensions.EXT_mesh_gpu_instancing.attributes.TRANSLATION === 1, 'P1-4: EXT_mesh_gpu_instancing attributes rebased');
+      assert(g.nodes[0].camera === undefined && g.nodes[0].extensions === undefined, 'P1-4: dangling camera & KHR_lights_punctual stripped');
+    }
+
+    // P1-6: setARStatus('not-presenting') removes ar-tracking attribute
+    {
+      // tslint:disable-next-line:no-any
+      const el: any = Object.create(ThreeLiveElement.prototype);
+      const attrs = new Map<string, string>([['ar-tracking', 'tracking']]);
+      Object.assign(el, {
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        removeAttribute: (k: string) => attrs.delete(k),
+        fireEvent: () => {},
+      });
+      el.setARStatus('not-presenting');
+      assert(!attrs.has('ar-tracking'), 'P1-6: setARStatus("not-presenting") clears ar-tracking attribute');
+    }
+
+    // P1-7: externalRenderer viewMatrix does NOT double-add bounds.center
+    {
+      const view = makeHeadlessView();
+      view.bounds = {min: [9, 0, 0], max: [11, 2, 2], center: [10, 1, 1], radius: 2};
+      view.camera.position.set(10, 1, 6);
+      view.camera.lookAt(10, 1, 1);
+      view.camera.updateMatrix();
+      let seenX = NaN;
+      view.setExternalRenderer({
+        load: async () => ({framedRadius: 2, fieldOfViewAspect: 1}),
+        render: (cam) => { seenX = cam.viewMatrix[12]; },
+        resize: () => {},
+      });
+      view.render();
+      assert(near(seenX, 10), `P1-7: externalRenderer viewMatrix[12] is camera x=10, not double-offset 20 (got ${seenX})`);
+    }
+
+    // P1-8: replacing externalRenderer while viewer is null disposes previous renderer once
+    {
+      // tslint:disable-next-line:no-any
+      const el: any = Object.create(ThreeLiveElement.prototype);
+      el.viewer = null;
+      let d1 = 0, d2 = 0;
+      const r1: RendererInterface = {load: async () => ({framedRadius: 1, fieldOfViewAspect: 1}), render() {}, resize() {}, dispose: () => { d1++; }};
+      const r2: RendererInterface = {load: async () => ({framedRadius: 1, fieldOfViewAspect: 1}), render() {}, resize() {}, dispose: () => { d2++; }};
+      el.registerRenderer(r1);
+      el.registerRenderer(r2);
+      el.unregisterRenderer();
+      assert(d1 === 1 && d2 === 1, `P1-8: viewer-null replace & unregister disposes each renderer once (d1=${d1}, d2=${d2})`);
+    }
+
+    // P1-9: setEffectComposer(null) restores render target & autoClear; composer suppresses built-in outlines/bloom
+    {
+      const view = makeHeadlessView();
+      let rtCalls = 0, outlineCalls = 0, bloomCalls = 0;
+      view.renderer.autoClear = false;
+      view.renderer.setRenderTarget = (t: unknown) => { if (t === null) rtCalls++; };
+      view.postProcessing.renderOutlines = () => { outlineCalls++; };
+      view.postProcessing.renderBloom = () => { bloomCalls++; };
+      view.setEffectComposer({render() {}});
+      view.render();
+      assert(outlineCalls === 0 && bloomCalls === 0, 'P1-9: EffectComposer skips built-in renderOutlines and renderBloom');
+      view.setEffectComposer(null);
+      assert(rtCalls >= 1 && view.renderer.autoClear === true, 'P1-9: setEffectComposer(null) restores render target & autoClear');
+    }
+
+    // P1-10: LoopOnce primary finishing does NOT freeze running extra-model animation, and setAutoplay(true) works on extra-only clips
+    {
+      const view = makeHeadlessView();
+      const g0 = new THREE.Group(), g1 = new THREE.Group();
+      const c0 = new THREE.AnimationClip('short', 0.1, [new THREE.VectorKeyframeTrack('.position', [0, 0.1], [0, 0, 0, 1, 0, 0])]);
+      const c1 = new THREE.AnimationClip('long', 2.0, [new THREE.VectorKeyframeTrack('.position', [0, 2.0], [0, 0, 0, 2, 0, 0])]);
+      const c2 = new THREE.AnimationClip('alt', 3.0, [new THREE.VectorKeyframeTrack('.position', [0, 3.0], [0, 0, 0, 3, 0, 0])]);
+      view.gltfRoot = g0;
+      view.modelRoot.add(g0);
+      view.threeClips = [c0];
+      view.mixer = new THREE.AnimationMixer(g0);
+      view.loader = {
+        parse(_b: ArrayBuffer, _p: string, onLoad: (r: any) => void) {
+          onLoad({scene: g1, animations: [c1, c2], parser: {associations: new Map()}});
+        },
+      };
+      await view.loadExtraModels([{glb: makeMinimalGLB(), url: 'long.glb', animationName: '1'}], false);
+      // Numeric animation-name="1" picks clip index 1 ('alt', duration 3.0)
+      view.playAnimation(undefined, {repetitions: 1, modelIndex: 0});
+      view.playAnimation(undefined, {modelIndex: 1});
+      assert(near(view.getDuration(), 3.0), `P2: numeric animation-name="1" selects second clip (dur=${view.getDuration()})`);
+      // Advance past primary 0.1s clip; extra model loop should keep playingAnimation === true
+      view.update(0.1);
+      view.update(0.1);
+      assert(view.playingAnimation === true, 'P1-10: LoopOnce primary completion does not freeze running extra-model animation');
+
+      // setAutoplay(true) with 0 primary clips starts extra-model animation
+      view.threeClips = [];
+      view.mixer = null;
+      view.activeAction = null;
+      view.playingAnimation = false;
+      view.setAutoplay(true);
+      assert(view.playingAnimation === true, 'P1-10: setAutoplay(true) starts extra-model animation when primary has no clips');
+    }
+
+    // P1-11: data-model-index="0" transforms static hotspots when src == null and first extra model is at index 0
+    {
+      const view = makeHeadlessView();
+      view.loader = {
+        parse(_b: ArrayBuffer, _p: string, onLoad: (r: any) => void) {
+          const g = new THREE.Group();
+          const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+          g.add(m);
+          onLoad({scene: g, animations: [], parser: {associations: new Map()}});
+        },
+      };
+      await view.loadExtraModels([{glb: makeMinimalGLB(), url: 'only-extra.glb', offset: '7 2 0'}], true);
+      const hs = makeMockElement('button');
+      hs.setAttribute('data-model-index', '0');
+      hs.setAttribute('data-position', '0m 0m 0m');
+      hs.setAttribute('data-normal', '0m 1m 0m');
+      const pose = resolveHotspotPose(hs, view);
+      assert(
+        pose !== null && near(pose.position[0], 7) && near(pose.position[1], 2),
+        `P1-11: data-model-index="0" transforms static hotspot when src==null (got ${pose?.position.join(',')})`,
+      );
+    }
   }
 
   console.log(`Model-Viewer v4.4.0 Parity PR 5 tests: ${passed} passed, ${failed} failed`);

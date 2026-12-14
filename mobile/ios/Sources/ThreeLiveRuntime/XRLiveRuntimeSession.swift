@@ -4160,7 +4160,7 @@ public struct XRExtraModelSpec: Sendable, Equatable {
     self.orientation = orientation
     self.scale = scale
     self.animationName = animationName
-    self.animationDuration = max(0.0, animationDuration)
+    self.animationDuration = (animationDuration.isFinite && animationDuration > 0.0) ? animationDuration : 0.0
     self.background = background
     self.localBoundsMin = localBoundsMin
     self.localBoundsMax = localBoundsMax
@@ -4187,7 +4187,12 @@ public struct XRExtraModelSpec: Sendable, Equatable {
   }
 
   public func transformNormal(_ n: SIMD3<Double>) -> SIMD3<Double> {
-    let rotated = quaternion.act(n)
+    let invScaled = SIMD3<Double>(
+      abs(scale.x) > 1e-12 ? (n.x / scale.x) : n.x,
+      abs(scale.y) > 1e-12 ? (n.y / scale.y) : n.y,
+      abs(scale.z) > 1e-12 ? (n.z / scale.z) : n.z
+    )
+    let rotated = quaternion.act(invScaled)
     let len = simd_length(rotated)
     return len > 1e-12 ? (rotated / len) : SIMD3<Double>(0, 1, 0)
   }

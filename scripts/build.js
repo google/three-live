@@ -1991,7 +1991,7 @@ function reportSizes() {
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
     {name: 'three-live-full.min.js', budgetKb: '486'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '290'},
-    {name: 'three-live-xr.min.js', budgetKb: '34'},
+    {name: 'three-live-xr.min.js', budgetKb: '33'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
     {name: 'three-live-spatial.min.js', budgetKb: '70'},
     {name: 'three-live-sim.min.js', budgetKb: '30'},

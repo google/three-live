@@ -30,25 +30,24 @@ import type {
   ExternalRendererCamera,
   ExternalRendererFramingInfo,
   ExtraModelChangedDetail,
-  ExtraModelElement,
   InteractFinger,
   InteractPath,
   RendererInterface,
   ShadowMapsMode,
   ThreeLiveElement,
 } from './three-live/src/three-live-element';
+import type {ExtraModelElement} from './three-live/src/extra-model';
 
 export type {
   EffectComposerInterface,
   ExternalRendererCamera,
   ExternalRendererFramingInfo,
   ExtraModelChangedDetail,
-  ExtraModelElement,
   InteractFinger,
   InteractPath,
   RendererInterface,
 };
-export {defineExtraModel} from './three-live/src/extra-model';
+export {ExtraModelElement, defineExtraModel} from './three-live/src/extra-model';
 export {
   Image,
   Material,

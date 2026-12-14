@@ -27,7 +27,6 @@ import {compileInteractivityGraph} from './interactivity-compiler';
 import {mat4DecomposeTRS as decomposeMat4ToTRS} from './math';
 import {getSharedRegistry} from './plugin';
 import {encodeRgbaToPngDataUri} from './png-encode';
-import {decodeStoredPngRgba, encodeStoredPngBytes} from './raw-image';
 import type {
   InstancedMesh,
   Material,
@@ -4598,25 +4597,6 @@ export function buildUSDZZip(entries: ZipEntry[]): Uint8Array {
 // 7. High-Level Conversion APIs
 // =========================================================================
 
-function downscaleStoredPngIfNeeded(png: Uint8Array, maxTex?: number): Uint8Array {
-  if (!maxTex || !Number.isFinite(maxTex) || maxTex <= 0) return png;
-  const cap = Math.max(16, Math.floor(maxTex));
-  const dec = decodeStoredPngRgba(png, 16384);
-  if (!dec || (dec.width <= cap && dec.height <= cap)) return png;
-  const sc = cap / Math.max(dec.width, dec.height);
-  const dw = Math.max(1, Math.round(dec.width * sc)), dh = Math.max(1, Math.round(dec.height * sc));
-  const data = new Uint8Array(dw * dh * 4);
-  for (let y = 0; y < dh; y++) {
-    const py = Math.min(dec.height - 1, Math.floor(((y + 0.5) * dec.height) / dh));
-    for (let x = 0; x < dw; x++) {
-      const px = Math.min(dec.width - 1, Math.floor(((x + 0.5) * dec.width) / dw));
-      const si = (py * dec.width + px) * 4;
-      data.set(dec.data.subarray(si, si + 4), (y * dw + x) * 4);
-    }
-  }
-  return encodeStoredPngBytes({width: dw, height: dh, data});
-}
-
 function packMeshesToUSDZ(
   meshes: USDAMeshData[],
   options?: USDZOptions,
@@ -4634,10 +4614,7 @@ function packMeshesToUSDZ(
     for (const tex of m.textures || []) {
       if (tex?.file && tex.data?.byteLength && !seenFiles.has(tex.file)) {
         seenFiles.add(tex.file);
-        entries.push({
-          filename: tex.file,
-          data: downscaleStoredPngIfNeeded(tex.data, options?.maxTextureSize),
-        });
+        entries.push({filename: tex.file, data: tex.data});
       }
     }
     if (m.children) {

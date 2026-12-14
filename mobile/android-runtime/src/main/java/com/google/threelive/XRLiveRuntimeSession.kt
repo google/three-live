@@ -3962,7 +3962,7 @@ class ExtraModelSpec(
 ) {
   val offset: DoubleArray = offset.copyOf(3)
   val orientation: DoubleArray = orientation.copyOf(3)
-  val scale: DoubleArray = scale.copyOf(3)
+  val scale: DoubleArray = DoubleArray(3) { i -> if (i < scale.size) scale[i] else 1.0 }
   val animationDuration: Double = if (animationDuration.isFinite() && animationDuration > 0.0) animationDuration else 0.0
   val localBoundsMin: DoubleArray = localBoundsMin.copyOf(3)
   val localBoundsMax: DoubleArray = localBoundsMax.copyOf(3)
@@ -4008,7 +4008,10 @@ class ExtraModelSpec(
   }
 
   fun transformNormal(n: DoubleArray): DoubleArray {
-    val r = rotateVec(quaternion(), n[0], n[1], n[2])
+    val nx = if (Math.abs(scale[0]) > 1e-12) n[0] / scale[0] else n[0]
+    val ny = if (Math.abs(scale[1]) > 1e-12) n[1] / scale[1] else n[1]
+    val nz = if (Math.abs(scale[2]) > 1e-12) n[2] / scale[2] else n[2]
+    val r = rotateVec(quaternion(), nx, ny, nz)
     val len = Math.sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2])
     return if (len > 1e-12) doubleArrayOf(r[0] / len, r[1] / len, r[2] / len) else doubleArrayOf(0.0, 1.0, 0.0)
   }

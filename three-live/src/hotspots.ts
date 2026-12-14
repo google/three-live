@@ -110,7 +110,7 @@ export function resolveHotspotPose(
   if (!basePose) return null;
   if (
     modelIndex !== undefined &&
-    modelIndex > 0 &&
+    modelIndex >= 0 &&
     typeof viewer?.transformHotspotForModel === 'function'
   ) {
     const xformed = viewer.transformHotspotForModel(

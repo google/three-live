@@ -1968,13 +1968,13 @@ JavaScript configurators, hotspot managers, and AR launchers:
     element size; style the fingers with `slot="finger0"` / `"finger1"`) and
     fires `interact-stopped`.
 -   **AR Status, USDZ Preparation & Activation:** `viewer.canActivateAR` (boolean getter),
-    `await viewer.prepareUSDZ()` (returns a cached USDZ `blob:` URL respecting
-    `orientation`/`scale`, `ar-placement`, `ar-usdz-max-texture-size`, `src` hash
-    parameters, and `#allowsContentScaling=0` for `ar-scale="fixed"`, auto-revoked
-    on transform/src change and disconnect), `quick-look-button-tapped` event on
+    `await viewer.prepareUSDZ()` (returns a USDZ `blob:` URL respecting
+    `orientation`/`scale`, `ar-placement`, and `ar-usdz-max-texture-size`; caller
+    revokes via `URL.revokeObjectURL()`), `quick-look-button-tapped` event on
     Safari AR Quick Look banner taps, `xr-environment` & `ar-tracking`
     (`{ status: 'tracking' | 'not-tracking' }`) via `three-live-xr`, and
-    `await viewer.activateAR()`.
+    `await viewer.activateAR()` (merging `src` hash + `#allowsContentScaling=0`
+    for `ar-scale="fixed"` on Quick Look).
 -   **Multi-Model Composition (`<extra-model>`):** Nest one or more
     `<extra-model src="..." offset="0m 0m 0m" orientation="0deg 0deg 0deg" scale="1 1 1" animation-name="..." background>`
     children inside `<three-live>` or `<model-viewer>` to compose multiple glTF

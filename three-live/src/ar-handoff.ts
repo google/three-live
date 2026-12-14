@@ -30,6 +30,10 @@ export interface QuickLookOptions {
   anchor?: HTMLAnchorElement;
   /** Optional `download` filename (e.g. `'model.usdz'` for blob USDZ URLs). */
   download?: string;
+  /** Optional URL hash fragment copied from the source `src` (without leading `#`). */
+  srcHash?: string;
+  /** When `true`, revokes the passed `blob:` URL after launching Quick Look. */
+  revokeUrl?: boolean;
 }
 
 export interface SceneViewerOptions {
@@ -129,7 +133,7 @@ export function launchQuickLook(
   }
 
   let url: string;
-  let shouldRevoke = false;
+  let shouldRevoke = Boolean(options.revokeUrl);
 
   if (typeof usdzBlobOrUrl === 'string') {
     url = sanitizeQuickLookUrl(usdzBlobOrUrl);
@@ -179,14 +183,14 @@ export function launchQuickLook(
     hashParams.push(`price=${encodeURIComponent(options.price)}`);
   }
 
-  if (hashParams.length > 0) {
-    const hashIdx = url.indexOf('#');
-    const existingHash = hashIdx >= 0 ? url.slice(hashIdx + 1) : '';
-    const existingParts = existingHash ? existingHash.split('&').filter(Boolean) : [];
-    const merged = [...existingParts];
-    for (const p of hashParams) {
-      if (!merged.includes(p)) merged.push(p);
-    }
+  const hashIdx = url.indexOf('#');
+  const existing = hashIdx >= 0 ? url.slice(hashIdx + 1).split('&').filter(Boolean) : [];
+  const srcParts = options.srcHash ? options.srcHash.replace(/^#/, '').split('&').filter(Boolean) : [];
+  const merged = [...existing];
+  for (const p of [...srcParts, ...hashParams]) {
+    if (!merged.includes(p)) merged.push(p);
+  }
+  if (merged.length > 0) {
     const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
     url = `${base}#${merged.join('&')}`;
   }
