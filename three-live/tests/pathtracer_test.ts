@@ -15,9 +15,11 @@
 import * as THREE from 'three';
 import {evaluateDaylightState} from '../src/daylight';
 import {
+  registerPathTracerBVHWorker,
   registerWebGPUPathTracerBackend,
   resolveWebGPUPathTracerBackend,
 } from '../src/pathtracer-core/backend-registry';
+import {canUseBVHWorker, createBVHWorker} from '../src/pathtracer-core/bvh-workers';
 import {
   daylightSkyRadiance,
   fillEquirect,
@@ -732,6 +734,177 @@ async function runAsyncTests() {
       bigErr = String((e as Error).message);
     }
     assert(/exceeds/.test(bigErr), 'oversized Content-Length is rejected before downloading');
+  }
+
+  // Off-main-thread BVH builds: feature detection, photo + idle worker paths.
+  {
+    const g = globalThis as unknown as {Worker?: unknown};
+    const hadWorker = 'Worker' in g;
+    const prevWorker = g.Worker;
+    g.Worker = class {};
+    let created = 0;
+    let disposed = 0;
+    class ReadyWorker {
+      _workerPromise = Promise.resolve();
+      constructor() {
+        created++;
+      }
+      generate() {
+        return Promise.resolve({});
+      }
+      dispose() {
+        disposed++;
+      }
+    }
+    class BlockedWorker {
+      _workerPromise = Promise.reject(new Error('CSP worker-src'));
+      constructor() {
+        this._workerPromise.catch(() => {});
+      }
+      dispose() {}
+    }
+    class HangingWorker {
+      _workerPromise = new Promise(() => {});
+      dispose() {}
+    }
+    assert((await canUseBVHWorker(ReadyWorker)) === true && disposed === 1, 'BVH worker probe passes and disposes its probe worker');
+    assert((await canUseBVHWorker(ReadyWorker)) === true && created === 1, 'a verified BVH worker class is not re-probed');
+    assert((await canUseBVHWorker(BlockedWorker)) === false, 'a CSP-blocked BVH worker falls back (probe false)');
+    assert((await canUseBVHWorker(HangingWorker, 30)) === false, 'a BVH worker that never starts times out to the main thread');
+    // Timeouts aren't cached as hard failures (a slow first start may succeed later).
+    let slowReady!: () => void;
+    class SlowWorker {
+      _workerPromise = new Promise<void>((r) => (slowReady = r));
+      dispose() {}
+    }
+    const slow1 = await createBVHWorker(SlowWorker, 20);
+    const slowP = createBVHWorker(SlowWorker, 1000);
+    slowReady();
+    assert(slow1 === null && (await slowP) instanceof SlowWorker, 'BVH worker start timeouts are retried, not cached');
+    assert((await createBVHWorker(null)) === null, 'no registered worker class -> main-thread build');
+    const w = await createBVHWorker(ReadyWorker);
+    assert(w instanceof ReadyWorker && created === 2, 'createBVHWorker returns a ready instance');
+
+    // Photo: the legacy tracer builds via setSceneAsync with the worker.
+    let asyncBuilds = 0;
+    let syncBuilds = 0;
+    let workerSet: unknown = null;
+    class AsyncTracer extends MockWebGLPathTracer {
+      setBVHWorker(wk: unknown) {
+        workerSet = wk;
+      }
+      async setSceneAsync(scene: unknown, camera: unknown) {
+        await new Promise((r) => setTimeout(r, 5));
+        asyncBuilds++;
+        super.setScene(scene, camera);
+      }
+      override setScene(scene: unknown, camera: unknown) {
+        syncBuilds++;
+        super.setScene(scene, camera);
+      }
+    }
+    registerPathTracerBackend(AsyncTracer);
+    registerPathTracerBVHWorker(ReadyWorker);
+    const before = disposed;
+    const r1 = await renderPhotoResult(mockViewer, {width: 64, height: 64, samples: 2, backend: 'webgl'});
+    assert(r1.backend === 'webgl' && asyncBuilds === 1 && syncBuilds === 0 && workerSet instanceof ReadyWorker, 'photo builds the BVH in the worker');
+    assert(disposed === before + 1, 'photo disposes its BVH worker');
+    registerPathTracerBVHWorker(BlockedWorker);
+    await renderPhotoResult(mockViewer, {width: 64, height: 64, samples: 2, backend: 'webgl'});
+    assert(syncBuilds === 1, 'photo falls back to the synchronous build when workers are blocked');
+
+    // A hung worker build (upstream never settles) times out and the photo
+    // rebuilds synchronously on a fresh tracer instead of hanging the lock.
+    class HungTracer extends AsyncTracer {
+      override setSceneAsync(): Promise<void> {
+        return new Promise(() => {});
+      }
+    }
+    registerPathTracerBackend(HungTracer);
+    registerPathTracerBVHWorker(ReadyWorker);
+    const hungStart = Date.now();
+    const rHung = await renderPhotoResult(mockViewer, {width: 64, height: 64, samples: 2, backend: 'webgl', timeoutMs: 1000});
+    assert(
+      rHung.backend === 'webgl' && syncBuilds === 2 && Date.now() - hungStart < 5000,
+      `hung worker build times out and falls back to a synchronous build (backend=${rHung.backend}, sync=${syncBuilds}, ms=${Date.now() - hungStart}, errs=${rHung.fallbackErrors})`,
+    );
+    const acHung = new AbortController();
+    setTimeout(() => acHung.abort(), 20);
+    let hungAborted = false;
+    try {
+      await renderPhotoResult(mockViewer, {width: 64, height: 64, samples: 2, backend: 'webgl', signal: acHung.signal});
+    } catch (e) {
+      hungAborted = (e as Error).name === 'AbortError';
+    }
+    assert(hungAborted, 'abort during a worker build rejects promptly');
+    registerPathTracerBackend(AsyncTracer);
+
+    // Idle: no samples while the worker build is in flight; a stale build is discarded.
+    registerPathTracerBVHWorker(ReadyWorker);
+    pathTracerPlugin.onClearScene?.(mockViewer as never);
+    asyncBuilds = 0;
+    const t0 = 900000;
+    mockViewer.camera.position.x = 7;
+    stepPathTracer(mockViewer, t0);
+    assert(stepPathTracer(mockViewer, t0 + 1000) === null, 'idle: build starts, no sample yet');
+    assert(stepPathTracer(mockViewer, t0 + 1016) === null, 'idle: still building');
+    await new Promise((r) => setTimeout(r, 30));
+    const d = stepPathTracer(mockViewer, t0 + 1100);
+    assert(Boolean(d) && d!.sample === 1 && asyncBuilds === 1, 'idle: samples start once the worker build lands');
+    mockViewer.camera.position.x = 8; // camera move ends the session mid-trace
+    stepPathTracer(mockViewer, t0 + 1200);
+    stepPathTracer(mockViewer, t0 + 2500); // new build begins
+    mockViewer.camera.position.x = 9; // ...and is invalidated before it lands
+    stepPathTracer(mockViewer, t0 + 2510);
+    await new Promise((r) => setTimeout(r, 30));
+    assert(stepPathTracer(mockViewer, t0 + 2520) === null, 'idle: a build for an ended session is discarded');
+
+    // Clearing the scene mid-build (worker build never settles) must not
+    // wedge idle mode: the next model builds and traces normally.
+    registerPathTracerBackend(HungTracer);
+    pathTracerPlugin.onClearScene?.(mockViewer as never);
+    mockViewer.camera.position.x = 10;
+    stepPathTracer(mockViewer, t0 + 3000);
+    stepPathTracer(mockViewer, t0 + 4500); // hung build starts
+    await new Promise((r) => setTimeout(r, 10));
+    const disposedBefore = disposed;
+    pathTracerPlugin.onClearScene?.(mockViewer as never); // load another model
+    assert(disposed === disposedBefore + 1, 'clearing mid-build terminates the BVH worker');
+    registerPathTracerBackend(AsyncTracer);
+    asyncBuilds = 0;
+    mockViewer.camera.position.x = 11;
+    stepPathTracer(mockViewer, t0 + 5000);
+    stepPathTracer(mockViewer, t0 + 6500);
+    await new Promise((r) => setTimeout(r, 30));
+    const d2 = stepPathTracer(mockViewer, t0 + 6600);
+    assert(Boolean(d2) && asyncBuilds === 1, 'idle mode recovers after a scene clear during a hung build');
+
+    // Cancelled while the worker is still starting: it's disposed once up.
+    let startReady!: () => void;
+    let slowDisposed = 0;
+    class SlowStartWorker {
+      _workerPromise = new Promise<void>((r) => (startReady = r));
+      generate() {
+        return Promise.resolve({});
+      }
+      dispose() {
+        slowDisposed++;
+      }
+    }
+    registerPathTracerBVHWorker(SlowStartWorker);
+    pathTracerPlugin.onClearScene?.(mockViewer as never);
+    mockViewer.camera.position.x = 12;
+    stepPathTracer(mockViewer, t0 + 7000);
+    stepPathTracer(mockViewer, t0 + 8500); // build begins, worker starting
+    pathTracerPlugin.onClearScene?.(mockViewer as never); // cancel during startup
+    startReady();
+    await new Promise((r) => setTimeout(r, 10));
+    assert(slowDisposed === 1, 'a worker started for a cancelled build is disposed (no leak)');
+    pathTracerPlugin.onClearScene?.(mockViewer as never);
+    registerPathTracerBVHWorker(null);
+    registerPathTracerBackend(MockWebGLPathTracer);
+    if (hadWorker) g.Worker = prevWorker;
+    else delete g.Worker;
   }
 
   // Graceful fallback when backend is absent vs strict: true

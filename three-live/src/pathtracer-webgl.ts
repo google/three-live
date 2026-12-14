@@ -24,9 +24,12 @@
 
 // @ts-ignore npm alias `three-gpu-pathtracer-webgl` -> `three-gpu-pathtracer@0.0.28`.
 import {WebGLPathTracer} from 'three-gpu-pathtracer-webgl';
-import {registerPathTracerBackend} from './pathtracer-core/backend-registry';
+import {registerPathTracerBackend, registerPathTracerBVHWorker} from './pathtracer-core/backend-registry';
+import {InlineMeshBVHWorker} from './pathtracer-core/inline-bvh-worker';
 
 // tslint:disable-next-line:no-any Untyped upstream class.
 registerPathTracerBackend(WebGLPathTracer as any);
+// Scene BVHs build in an inline (blob:) worker when the page allows it.
+registerPathTracerBVHWorker(InlineMeshBVHWorker);
 
-export {WebGLPathTracer};
+export {InlineMeshBVHWorker, WebGLPathTracer};

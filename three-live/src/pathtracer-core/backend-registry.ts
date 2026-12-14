@@ -49,6 +49,10 @@ export interface WebGLPathTracerLike {
   updateMaterials?(): void;
   reset?(): void;
   renderSample(): void;
+  /** Legacy backend: worker for `setSceneAsync` BVH builds. */
+  setBVHWorker?(worker: unknown): void;
+  /** Legacy backend: builds the scene BVH in the registered worker. */
+  setSceneAsync?(scene: unknown, camera: unknown, options?: unknown): Promise<unknown>;
   dispose?(): void;
 }
 
@@ -115,9 +119,18 @@ export interface WebGPUPathTracerBackend {
   readonly BVHWorker?: any;
 }
 
+/**
+ * A `GenerateMeshBVHWorker`-compatible class (three-mesh-bvh): `new Ctor()`,
+ * `generate(geometry, options) -> Promise<MeshBVH>`, `dispose()`.
+ */
+// tslint:disable-next-line:no-any
+export type BVHWorkerConstructor = new () => any;
+
 interface PathTracerBackendSlots {
   webgl: WebGLPathTracerConstructor | null;
   webgpu: WebGPUPathTracerBackend | null;
+  /** BVH worker class for the legacy WebGL backend (photos + idle mode). */
+  webglBVHWorker?: BVHWorkerConstructor | null;
 }
 
 function slots(): PathTracerBackendSlots {
@@ -135,6 +148,19 @@ export function registerPathTracerBackend(
   ctor: WebGLPathTracerConstructor | null,
 ): void {
   slots().webgl = ctor;
+}
+
+/**
+ * Registers the BVH worker class the legacy WebGL backend builds scene BVHs
+ * with (off the main thread); `null` builds on the main thread.
+ */
+export function registerPathTracerBVHWorker(ctor: BVHWorkerConstructor | null): void {
+  slots().webglBVHWorker = typeof ctor === 'function' ? ctor : null;
+}
+
+/** The registered WebGL-backend BVH worker class, if any. */
+export function resolvePathTracerBVHWorker(): BVHWorkerConstructor | null {
+  return slots().webglBVHWorker ?? null;
 }
 
 /** Registers the WebGPU path tracer backend (`three-gpu-pathtracer/webgpu`). */

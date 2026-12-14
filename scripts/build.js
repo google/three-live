@@ -965,9 +965,19 @@ function buildThreeLive() {
         ...(format === 'esm' ? {external: ['three', 'three/*']} : {}),
         minify: true,
         target: 'es2020',
-        define: {'IS_DEV': 'false'},
+        // three-mesh-bvh's (overridden) worker loaders reference
+        // `new URL('./x.worker.js', import.meta.url)`; bundlers (webpack,
+        // Vite) would try to resolve those next to dist/. The inline worker
+        // never uses them, so pin import.meta.url to a literal.
+        define: {'IS_DEV': 'false', 'import.meta.url': '"https://three-live.local/"'},
         outfile: path.join(tlDist, `${outBase}.${ext}`),
       });
+      if (format === 'esm') {
+        const out = fs.readFileSync(path.join(tlDist, `${outBase}.${ext}`), 'utf8');
+        if (/import\.meta\.url/.test(out)) {
+          throw new Error(`${outBase}.${ext} must not reference import.meta.url (bundler worker resolution)`);
+        }
+      }
     }
   }
 
@@ -2055,8 +2065,8 @@ function reportSizes() {
     {name: 'three-live-walkthrough.min.js', budgetKb: '17'},
     {name: 'three-live-lighting.min.js', budgetKb: '18'},
     {name: 'three-live-pathtracer.min.js', budgetKb: '21'},
-    {name: 'three-live-pathtracer-webgpu.min.js', budgetKb: '420'},
-    {name: 'three-live-pathtracer-webgl.min.js', budgetKb: '145'},
+    {name: 'three-live-pathtracer-webgpu.min.js', budgetKb: '460'},
+    {name: 'three-live-pathtracer-webgl.min.js', budgetKb: '185'},
     {name: 'three-live-layers.min.js', budgetKb: '4'},
     {name: 'three-live-section.min.js', budgetKb: '4'},
     {name: 'three-live-explode.min.js', budgetKb: '12'},

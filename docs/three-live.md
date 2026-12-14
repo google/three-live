@@ -423,9 +423,12 @@ await el.renderPhoto({oidn: false});                 // per photo: skip OIDN
 
 `pathtrace="idle"` uses the WebGL backend: once the camera settles, the scene is
 prepared and traced progressively; any camera move or host edit hands the frame
-straight back to the rasterizer. BVHs build on the main thread (WebGPU photos
-can use a host-supplied `BVHWorker` via `registerWebGPUPathTracerBackend()`),
-so very large scenes may hitch briefly when tracing starts. The path tracer
+straight back to the rasterizer. Scene BVHs build in a background worker
+(three-mesh-bvh's worker, inlined in the backend bundles and started from a
+`blob:` URL), so starting a trace no longer blocks the page for seconds on
+large scenes; only a short geometry-merge step stays on the main thread. Pages
+whose CSP blocks `blob:` workers (or engines that can't parse the ES2022
+worker, e.g. Safari < 16.4) transparently fall back to main-thread builds. The path tracer
 is a permanent Web-only feature; iOS/visionOS and Android use RealityKit and
 Filament rendering.
 
