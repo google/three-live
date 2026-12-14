@@ -11177,3 +11177,81 @@ fn test_toggle_transform_preopened_initial_state_parity() {
         combo2.translation, combo2.rotation
     );
 }
+
+#[test]
+fn test_toggle_animation_survives_toggle_transform_click_parity() {
+    use three_live_compiler::{SimAction, SimStepper};
+
+    let script = r#"
+        const garage = THREE.Architecture.createDoorGroup({
+            name: 'GD1',
+            operation: 'sectional',
+            style: 'flush',
+            width: 4.8,
+            height: 2.2,
+            sections: 4,
+            duration: 0.4,
+        });
+        const entry = THREE.Architecture.createDoorGroup({
+            name: 'Entry1',
+            operation: 'swing',
+            width: 0.9,
+            height: 2.1,
+            duration: 0.1,
+        });
+        entry.position.set(5, 0, 0);
+        scene.add(garage, entry);
+    "#;
+
+    let glb = transcode_three_to_glb(script).expect("compile garage + entry door scene");
+    let mk_select = |at: f64, target: &str| SimAction {
+        at,
+        action_type: "select".to_string(),
+        target: Some(target.to_string()),
+        factor: 1.0,
+        direction: None,
+        dx: 0.0,
+        dz: 0.0,
+        duration: None,
+        jump: false,
+        event_id: None,
+        amount: None,
+    };
+    let find_node = |snap: &three_live_compiler::SceneGraph, name: &str| {
+        snap.nodes
+            .iter()
+            .find(|n| n.name == name)
+            .unwrap_or_else(|| panic!("Missing node {name}"))
+            .clone()
+    };
+
+    let mut stepper = SimStepper::new(&glb, true).expect("SimStepper loads GLB");
+    let open_garage = vec![mk_select(0.05, "GD1_panel0")];
+    stepper.advance(45, &open_garage);
+    let snap_open = stepper.snapshot();
+    let p0_open = find_node(&snap_open, "GD1_panel0");
+    assert!(
+        p0_open.translation[1] > 1.5,
+        "Expected GD1_panel0 to rise overhead when opened, got {:?}",
+        p0_open.translation
+    );
+
+    // Click separate toggleTransform swing door; garage door panel must retain its open pose with 0.000m drift.
+    let toggle_entry = vec![mk_select(0.80, "Entry1_leaf0")];
+    stepper.advance(75, &toggle_entry);
+    let snap_after = stepper.snapshot();
+    let p0_after = find_node(&snap_after, "GD1_panel0");
+    let entry_after = find_node(&snap_after, "Entry1_leaf0");
+    assert!(
+        (p0_after.translation[1] - p0_open.translation[1]).abs() < 1e-4
+            && (p0_after.translation[2] - p0_open.translation[2]).abs() < 1e-4,
+        "Garage panel drifted after toggleTransform click: before={:?} after={:?}",
+        p0_open.translation,
+        p0_after.translation
+    );
+    assert!(
+        entry_after.rotation[1].abs() > 0.3,
+        "Entry1_leaf0 should have rotated open, got {:?}",
+        entry_after.rotation
+    );
+}

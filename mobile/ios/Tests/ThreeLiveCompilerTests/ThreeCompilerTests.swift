@@ -1077,4 +1077,64 @@ final class ThreeCompilerTests: XCTestCase {
     XCTAssertEqual(abs(try XCTUnwrap(session.nodeTransform(at: doorIdx)).rotation.imag.y), expectedSin, accuracy: 1e-3)
     XCTAssertEqual(try XCTUnwrap(session.nodeTransform(at: boxIdx)).scale.x, 2.0, accuracy: 1e-3)
   }
+
+  func testToggleAnimationStatePersistsAcrossToggleTransformClick() async throws {
+    ThreeCompiler.setBackend(nil)
+    let script = """
+      const panel = new THREE.Mesh(
+        new THREE.BoxGeometry(2.0, 0.5, 0.05),
+        new THREE.MeshStandardMaterial({ color: 0xd8d5cf })
+      );
+      panel.name = 'GD1_panel0';
+      panel.position.set(0, 0.25, 0);
+      panel.userData.interactivity = {
+        onSelect: [{ action: 'toggleAnimation', clip: 'GarageOpen', duration: 0.4, easing: 'easeInOut' }]
+      };
+      const entry = new THREE.Mesh(
+        new THREE.BoxGeometry(0.9, 2.1, 0.04),
+        new THREE.MeshStandardMaterial({ color: 0x8b6b4a })
+      );
+      entry.name = 'Entry1_leaf0';
+      entry.position.set(3, 1.05, 0);
+      entry.userData.interactivity = {
+        onSelect: [{
+          action: 'toggleTransform', property: 'rotation',
+          from: [0, 0, 0, 1], to: [0, Math.SQRT1_2, 0, Math.SQRT1_2], duration: 0.1
+        }]
+      };
+      const clip = new THREE.AnimationClip('GarageOpen', 0.4, [
+        new THREE.VectorKeyframeTrack('GD1_panel0.position', [0, 0.4], [0, 0.25, 0, 0, 2.25, -1.2])
+      ]);
+      scene.animations = [clip];
+      scene.add(panel, entry);
+      """
+    let glb = try await ThreeCompiler.compile(script)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    final class TransformRecorder: XRLiveRuntimeSessionDelegate {
+      var changedNodes: [Int] = []
+      func nodeTransformChanged(_ nodeIndex: Int, transform: XRNodeTransform) {
+        changedNodes.append(nodeIndex)
+      }
+    }
+    let recorder = TransformRecorder()
+    session.delegate = recorder
+    session.start()
+
+    let panelIdx = try XCTUnwrap(session.nodeIndex(named: "GD1_panel0"))
+    let entryIdx = try XCTUnwrap(session.nodeIndex(named: "Entry1_leaf0"))
+
+    session.dispatchSelect(nodeIndex: panelIdx)
+    for _ in 0..<5 { session.step(dt: 0.1) }
+    XCTAssertEqual(session.clampedAnimationProgress(named: "GarageOpen") ?? -1, 1.0, accuracy: 1e-3)
+    recorder.changedNodes.removeAll()
+
+    // Clicking a separate toggleTransform door must neither reset clamped animation progress
+    // nor emit a spurious nodeTransformChanged callback for the animated garage panel.
+    session.dispatchSelect(nodeIndex: entryIdx)
+    for _ in 0..<3 { session.step(dt: 0.1) }
+    XCTAssertEqual(session.clampedAnimationProgress(named: "GarageOpen") ?? -1, 1.0, accuracy: 1e-3)
+    XCTAssertTrue(recorder.changedNodes.contains(entryIdx))
+    XCTAssertFalse(recorder.changedNodes.contains(panelIdx))
+    XCTAssertGreaterThan(abs(try XCTUnwrap(session.nodeTransform(at: entryIdx)).rotation.imag.y), 0.5)
+  }
 }

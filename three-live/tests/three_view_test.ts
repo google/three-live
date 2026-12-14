@@ -2870,6 +2870,133 @@ async function runThreeViewTests() {
     autoView.dispose();
   }
 
+  // 28. Clamped toggleAnimation pose persists across subsequent toggleTransform clicks (0.000 m drift)
+  {
+    const {interactivityPlugin} = await import('../src/plugins/interactivity');
+    registerPlugin(interactivityPlugin);
+    const animScene = new THREE.Scene();
+    const garage = new THREE.Group();
+    garage.name = 'GarageRig';
+    const panel = new THREE.Mesh(
+      new THREE.BoxGeometry(2.0, 0.5, 0.05),
+      new THREE.MeshStandardMaterial({color: 0xd8d5cf}),
+    );
+    panel.name = 'GD1_Section_0';
+    panel.position.set(0, 0.25, 0);
+    panel.userData.interactivity = {
+      onSelect: [{action: 'toggleAnimation', clip: 'GarageOpen', duration: 0.5, easing: 'easeInOut'}],
+    };
+    garage.add(panel);
+    const clip = new THREE.AnimationClip('GarageOpen', 0.5, [
+      new THREE.VectorKeyframeTrack('GD1_Section_0.position', [0, 0.5], [0, 0.25, 0, 0, 2.25, -1.2]),
+      new THREE.QuaternionKeyframeTrack(
+        'GD1_Section_0.quaternion',
+        [0, 0.5],
+        [0, 0, 0, 1, -Math.SQRT1_2, 0, 0, Math.SQRT1_2],
+      ),
+    ]);
+    garage.animations = [clip];
+
+    const swingDoor = new THREE.Mesh(
+      new THREE.BoxGeometry(0.9, 2.1, 0.04),
+      new THREE.MeshStandardMaterial({color: 0x8b6b4a}),
+    );
+    swingDoor.name = 'EntryDoor';
+    swingDoor.position.set(3, 1.05, 0);
+    swingDoor.userData.interactivity = {
+      onSelect: [
+        {
+          action: 'toggleTransform',
+          property: 'rotation',
+          from: [0, 0, 0, 1],
+          to: [0, Math.SQRT1_2, 0, Math.SQRT1_2],
+          duration: 0,
+        },
+      ],
+    };
+    animScene.add(garage, swingDoor);
+
+    const animGlb = parseGLB(animScene.toGLB());
+    const view = new ThreeView(mockCanvas, mockCanvas, {autoStart: false} as any);
+    await view.loadGLBData(animGlb);
+
+    const gNodes = view.gltf.nodes as Array<{name?: string; translation?: number[]; rotation?: number[]}>;
+    const panelNodeIdx = gNodes.findIndex((n) => n.name === 'GD1_Section_0');
+    const doorNodeIdx = gNodes.findIndex((n) => n.name === 'EntryDoor');
+    const panelMeshIdx = view.meshes.findIndex((m) => m.nodeIndex === panelNodeIdx);
+    const doorMeshIdx = view.meshes.findIndex((m) => m.nodeIndex === doorNodeIdx);
+
+    // Click garage panel -> start clamped toggleAnimation & step to fully open (u = 1)
+    interactivityPlugin.onMeshSelect?.(view as any, {meshIndex: panelMeshIdx, nodeIndex: panelNodeIdx});
+    (view as any).stepClampedAnimations(0.55);
+    (view as any).syncWorldMatrices();
+    const openPosY = (view as any).nodeObjects[panelNodeIdx].position.y;
+    const openGltfY = gNodes[panelNodeIdx].translation?.[1] ?? 0;
+
+    // Now click the separate toggleTransform door (which runs interactivity.ts flushSync -> resolveNodeWorldMatrices(gltf))
+    interactivityPlugin.onMeshSelect?.(view as any, {meshIndex: doorMeshIdx, nodeIndex: doorNodeIdx});
+    interactivityPlugin.onUpdate?.(view as any, 0.05);
+    (view as any).syncMeshesToThree([0, 0, 5], false);
+
+    const afterPosY = (view as any).nodeObjects[panelNodeIdx].position.y;
+    const afterWmY = view.worldMatrices[panelNodeIdx]?.[13] ?? 0;
+    const doorRotY = gNodes[doorNodeIdx].rotation?.[1] ?? 0;
+    assert(
+      Math.abs(openPosY - 2.25) < 1e-3 &&
+        Math.abs(openGltfY - 2.25) < 1e-3 &&
+        Math.abs(afterPosY - openPosY) < 1e-4 &&
+        Math.abs(afterWmY - 2.25) < 1e-3 &&
+        Math.abs(doorRotY - Math.SQRT1_2) < 1e-3,
+      `Clamped toggleAnimation pose persists (0.000m drift) after toggleTransform click on another door (openY=${openPosY.toFixed(3)}, gltfY=${openGltfY.toFixed(3)}, afterY=${afterPosY.toFixed(3)}, wmY=${afterWmY.toFixed(3)}, doorRotY=${doorRotY.toFixed(3)})`,
+    );
+
+    // Also verify single-channel translation clip does not clobber a rotation toggleTransform on the same node
+    const comboScene = new THREE.Scene();
+    const comboMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({color: 0x88aa88}),
+    );
+    comboMesh.name = 'ComboPanel';
+    comboMesh.userData.interactivity = {
+      onSelect: [
+        {
+          action: 'toggleTransform',
+          property: 'rotation',
+          from: [0, 0, 0, 1],
+          to: [0, Math.SQRT1_2, 0, Math.SQRT1_2],
+          duration: 0,
+        },
+      ],
+    };
+    comboScene.animations = [
+      new THREE.AnimationClip('LiftOnly', 0.5, [
+        new THREE.VectorKeyframeTrack('ComboPanel.position', [0, 0.5], [0, 0, 0, 0, 1.5, 0]),
+      ]),
+    ];
+    comboScene.add(comboMesh);
+    const comboView = new ThreeView(mockCanvas, mockCanvas, {autoStart: false} as any);
+    await comboView.loadGLBData(parseGLB(comboScene.toGLB()));
+    const cNodes = comboView.gltf.nodes as Array<{name?: string; translation?: number[]; rotation?: number[]}>;
+    const cIdx = cNodes.findIndex((n) => n.name === 'ComboPanel');
+    const cMeshIdx = comboView.meshes.findIndex((m) => m.nodeIndex === cIdx);
+    // Rotate via toggleTransform (sets obj.matrixAutoUpdate = false on mesh)
+    interactivityPlugin.onMeshSelect?.(comboView as any, {meshIndex: cMeshIdx, nodeIndex: cIdx});
+    interactivityPlugin.onUpdate?.(comboView as any, 0.05);
+    (comboView as any).syncMeshesToThree([0, 0, 5], false);
+    // Now run translation-only clamped animation on the same node
+    comboView.playAnimation('LiftOnly', {clamp: true, duration: 0.25, speed: 1});
+    (comboView as any).stepClampedAnimations(0.3);
+    (comboView as any).syncWorldMatrices();
+    const cTransY = cNodes[cIdx].translation?.[1] ?? 0;
+    const cRotY = cNodes[cIdx].rotation?.[1] ?? 0;
+    assert(
+      Math.abs(cTransY - 1.5) < 1e-3 && Math.abs(cRotY - Math.SQRT1_2) < 1e-3,
+      `Single-channel translation clip preserves toggleTransform rotation on the same node (y=${cTransY.toFixed(3)}, rotY=${cRotY.toFixed(3)})`,
+    );
+    comboView.dispose();
+    view.dispose();
+  }
+
   console.log(
     `\n🏆 three-view Test Results: ${passed} Passed, ${failed} Failed.`,
   );
