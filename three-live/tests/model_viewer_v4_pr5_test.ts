@@ -1097,23 +1097,60 @@ async function main(): Promise<void> {
     });
 
     const composerCalls: string[] = [];
+    let boundScene: {queueRender?: () => void} | null = null;
+    let lastUpdateStyle: boolean | undefined;
     const composer: EffectComposerInterface = {
       setRenderer: () => composerCalls.push('setRenderer'),
-      setMainScene: () => composerCalls.push('setMainScene'),
+      setMainScene: (s) => {
+        boundScene = s as {queueRender?: () => void};
+        composerCalls.push('setMainScene');
+      },
       setMainCamera: () => composerCalls.push('setMainCamera'),
-      setSize: (w, h) => composerCalls.push(`setSize:${w}x${h}`),
+      setSize: (w, h, updateStyle) => {
+        lastUpdateStyle = updateStyle;
+        composerCalls.push(`setSize:${w}x${h}`);
+      },
       beforeRender: () => composerCalls.push('beforeRender'),
-      render: () => composerCalls.push('render'),
+      render: () => {
+        view.renderer.toneMapping = 0; // simulate postRender overwriting toneMapping
+        composerCalls.push('render');
+      },
     };
+
+    // `@google/model-viewer-effects` locates `Symbol('renderer')` on the prototype chain.
+    let proto: object | null = el;
+    let rendererSym: symbol | undefined;
+    while (proto && !rendererSym) {
+      rendererSym = Object.getOwnPropertySymbols(proto).find((s) => s.description === 'renderer');
+      proto = Object.getPrototypeOf(proto);
+    }
+    assert(
+      rendererSym !== undefined &&
+        (el as unknown as Record<symbol, {threeRenderer: unknown}>)[rendererSym]?.threeRenderer ===
+          view.renderer,
+      'Symbol("renderer") exposes {threeRenderer} for @google/model-viewer-effects',
+    );
 
     el.registerEffectComposer(composer);
     assert(
       composerCalls.includes('setRenderer') &&
         composerCalls.includes('setMainScene') &&
         composerCalls.includes('setMainCamera') &&
-        composerCalls.includes('setSize:640x480'),
-      `registerEffectComposer initializes renderer/scene/camera/size (${composerCalls.join(',')})`,
+        composerCalls.includes('setSize:640x480') &&
+        lastUpdateStyle === false &&
+        typeof boundScene?.queueRender === 'function',
+      `registerEffectComposer initializes renderer/scene.queueRender/camera/size (${composerCalls.join(',')})`,
     );
+
+    let reqRenderCalls = 0;
+    const origReqRender = view.requestRender;
+    view.requestRender = () => {
+      reqRenderCalls++;
+      origReqRender.call(view);
+    };
+    boundScene!.queueRender!();
+    view.requestRender = origReqRender;
+    assert(reqRenderCalls === 1, 'scene.queueRender() triggers view.requestRender()');
 
     view.render();
     assert(
@@ -1124,9 +1161,16 @@ async function main(): Promise<void> {
     );
 
     view.syncPixelRatio(800, 600);
-    assert(composerCalls.includes('setSize:800x600'), 'syncPixelRatio forwards resize to EffectComposer');
+    assert(
+      composerCalls.includes('setSize:800x600') && lastUpdateStyle === false,
+      'syncPixelRatio forwards resize (updateStyle=false) to EffectComposer',
+    );
 
     el.unregisterEffectComposer();
+    assert(
+      view.renderer.toneMapping !== 0,
+      'unregisterEffectComposer restores configured renderer.toneMapping',
+    );
     view.render();
     assert(view.renderer.renderCalls === 1, 'unregisterEffectComposer restores standard renderer.render()');
 

@@ -1,0 +1,182 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Model-Viewer v4 Parity (Nightly)
+
+on:
+  schedule:
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+    inputs:
+      run_golden:
+        description: 'Run full Golden A/B render-fidelity sweep vs @google/model-viewer'
+        type: boolean
+        default: true
+      run_effects:
+        description: 'Run live @google/model-viewer-effects integration + A/B suite'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned google/model-viewer commit for reproducible shared-assets fixtures.
+  MV_UPSTREAM_SHA: '13c3c9821c9f97b1901ed2956f4e16b9f2477dbc'
+  MV_NPM_VERSION: '4.4.0'
+  MV_EFFECTS_NPM_VERSION: '1.5.0'
+
+jobs:
+  parity:
+    name: Headless Chrome Parity (Mocha + Golden A/B + Effects)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout three-live
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.x'
+
+      - name: Install dependencies and build bundles
+        run: |
+          set -euo pipefail
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Verify headless Chrome is available
+        run: |
+          set -euo pipefail
+          CHROME="$(command -v google-chrome || command -v chromium || true)"
+          if [[ -z "${CHROME}" ]]; then
+            echo "::error::No Chrome/Chromium binary found on runner."
+            exit 1
+          fi
+          echo "Using Chrome: ${CHROME}"
+          "${CHROME}" --version
+          echo "CHROME_BIN=${CHROME}" >> "${GITHUB_ENV}"
+
+      - name: Fetch upstream model-viewer shared-assets (sparse checkout)
+        run: |
+          set -euo pipefail
+          UPSTREAM_DIR="${RUNNER_TEMP}/upstream-model-viewer"
+          rm -rf "${UPSTREAM_DIR}"
+          git init -q "${UPSTREAM_DIR}"
+          git -C "${UPSTREAM_DIR}" remote add origin https://github.com/google/model-viewer.git
+          git -C "${UPSTREAM_DIR}" config core.sparseCheckout true
+          echo "packages/shared-assets/" > "${UPSTREAM_DIR}/.git/info/sparse-checkout"
+          git -C "${UPSTREAM_DIR}" fetch --depth=1 --filter=blob:none origin "${MV_UPSTREAM_SHA}"
+          git -C "${UPSTREAM_DIR}" checkout -q FETCH_HEAD
+          echo "MV_UPSTREAM_DIR=${UPSTREAM_DIR}" >> "${GITHUB_ENV}"
+
+      - name: Install official @google/model-viewer and @google/model-viewer-effects
+        if: github.event_name != 'workflow_dispatch' || inputs.run_golden || inputs.run_effects
+        run: |
+          set -euo pipefail
+          DEPS_DIR="${RUNNER_TEMP}/mv-parity-deps"
+          rm -rf "${DEPS_DIR}"
+          mkdir -p "${DEPS_DIR}"
+          cd "${DEPS_DIR}"
+          npm init -y >/dev/null 2>&1
+          npm install --no-audit --no-fund --legacy-peer-deps \
+            "@google/model-viewer@${MV_NPM_VERSION}" \
+            "@google/model-viewer-effects@${MV_EFFECTS_NPM_VERSION}"
+          echo "OFFICIAL_MV_DIR=${DEPS_DIR}/node_modules/@google/model-viewer/dist" >> "${GITHUB_ENV}"
+          echo "OFFICIAL_THREE_DIR=${DEPS_DIR}/node_modules/three" >> "${GITHUB_ENV}"
+          echo "MV_EFFECTS_DIR=${DEPS_DIR}/node_modules/@google/model-viewer-effects/dist" >> "${GITHUB_ENV}"
+
+      - name: Run 112-spec Upstream Mocha Behavioral Suite
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/parity-reports"
+          node scripts/test-model-viewer-mocha-e2e.mjs \
+            --upstream-dir "${MV_UPSTREAM_DIR}" \
+            --chrome "${CHROME_BIN}" \
+            --out "${RUNNER_TEMP}/parity-reports/mocha-results.json"
+
+      - name: Run Golden A/B Render-Fidelity Sweep
+        if: github.event_name != 'workflow_dispatch' || inputs.run_golden
+        run: |
+          set -euo pipefail
+          node scripts/test-model-viewer-golden-e2e.mjs \
+            --upstream-dir "${MV_UPSTREAM_DIR}" \
+            --official-mv-dir "${OFFICIAL_MV_DIR}" \
+            --chrome "${CHROME_BIN}" \
+            --out "${RUNNER_TEMP}/parity-reports/golden-results.json"
+
+      - name: Run @google/model-viewer-effects Live Integration + A/B Suite
+        if: github.event_name != 'workflow_dispatch' || inputs.run_effects
+        run: |
+          set -euo pipefail
+          node scripts/test-model-viewer-effects-e2e.mjs \
+            --effects-dir "${MV_EFFECTS_DIR}" \
+            --upstream-dir "${MV_UPSTREAM_DIR}" \
+            --official-mv-dir "${OFFICIAL_MV_DIR}" \
+            --official-three-dir "${OFFICIAL_THREE_DIR}" \
+            --chrome "${CHROME_BIN}" \
+            --out "${RUNNER_TEMP}/parity-reports/effects-results.json"
+
+      - name: Publish Parity Summary
+        if: always()
+        run: |
+          set -euo pipefail
+          node - <<'EOF'
+          const fs = require('fs');
+          const path = require('path');
+          const dir = path.join(process.env.RUNNER_TEMP, 'parity-reports');
+          const lines = ['## Model-Viewer v4 Parity Summary', ''];
+          const read = (f) => {
+            const p = path.join(dir, f);
+            return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null;
+          };
+          const mocha = read('mocha-results.json');
+          if (mocha && Array.isArray(mocha.results)) {
+            const pass = mocha.results.filter((r) => r.pass).length;
+            lines.push(`- **Upstream Mocha Behavioral Suite:** ${pass}/${mocha.results.length} passed`);
+            for (const f of mocha.results.filter((r) => !r.pass)) {
+              lines.push(`  - FAIL \`[${f.suite}] ${f.name}\`: ${f.error}`);
+            }
+          }
+          const golden = read('golden-results.json');
+          if (golden) {
+            lines.push(`- **Golden A/B Render-Fidelity Sweep:** ${golden.compared}/${golden.total} scenes | Avg MAE **${golden.avgMae}/255** | Avg Silhouette IoU **${golden.avgIou}%**`);
+          }
+          const effects = read('effects-results.json');
+          if (effects) {
+            lines.push(`- **\`@google/model-viewer-effects\` E2E:** ${effects.passed}/${effects.total} passed (LuminanceFormat shim: ${Boolean(effects.bundler?.usedLuminanceFormatShim)})`);
+            if (effects.ab) {
+              for (const [k, v] of Object.entries(effects.ab)) {
+                lines.push(`  - A/B \`${k}\`: MAE=${v.mae}/255, IoU=${v.iou}%`);
+              }
+            }
+          }
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+          EOF
+
+      - name: Upload parity report artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: model-viewer-parity-reports
+          path: ${{ runner.temp }}/parity-reports/*.json
+          if-no-files-found: ignore
+          retention-days: 14
