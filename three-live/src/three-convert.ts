@@ -4325,16 +4325,102 @@ interpolation = "vertex"
     return body;
   };
 
+  interface ProtoBucket {
+    indices: USDAMeshData['indices'];
+    normals: USDAMeshData['normals'];
+    uvs: USDAMeshData['uvs'];
+    colors: USDAMeshData['colors'];
+    materialName: string | undefined;
+    castShadow: boolean | undefined;
+    count: number;
+    sample: USDAMeshData;
+    protoName?: string;
+  }
+  const protoByPos = new Map<USDAMeshData['positions'], ProtoBucket[]>();
+  const isInstEligible = (n: USDAMeshData): boolean =>
+    !n.isXform &&
+    n.positions.length > 0 &&
+    !(n.children && n.children.length > 0) &&
+    !n.xrTraits &&
+    !n.timeSamples;
+  const findOrInsertProto = (n: USDAMeshData, create: boolean): ProtoBucket | undefined => {
+    let list = protoByPos.get(n.positions);
+    if (list) {
+      for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        if (
+          b.indices === n.indices &&
+          b.normals === n.normals &&
+          b.uvs === n.uvs &&
+          b.colors === n.colors &&
+          b.materialName === n.materialName &&
+          b.castShadow === n.castShadow
+        ) {
+          return b;
+        }
+      }
+    }
+    if (!create) return undefined;
+    const entry: ProtoBucket = {
+      indices: n.indices,
+      normals: n.normals,
+      uvs: n.uvs,
+      colors: n.colors,
+      materialName: n.materialName,
+      castShadow: n.castShadow,
+      count: 0,
+      sample: n,
+    };
+    if (!list) {
+      list = [entry];
+      protoByPos.set(n.positions, list);
+    } else {
+      list.push(entry);
+    }
+    return entry;
+  };
+  {
+    const countStack: USDAMeshData[] = [];
+    for (let i = meshes.length - 1; i >= 0; i--) countStack.push(meshes[i]);
+    while (countStack.length > 0) {
+      const n = countStack.pop()!;
+      if (isInstEligible(n)) {
+        findOrInsertProto(n, true)!.count++;
+      } else if (n.children && n.children.length > 0) {
+        for (let i = n.children.length - 1; i >= 0; i--) countStack.push(n.children[i]);
+      }
+    }
+  }
+  const sharedProtos: ProtoBucket[] = [];
+  protoByPos.forEach((list) => {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].count >= 2) {
+        list[i].protoName = `Proto_${sharedProtos.length}`;
+        sharedProtos.push(list[i]);
+      }
+    }
+  });
+
   type EmitTask =
     | {close: true}
     | {close?: false; node: USDAMeshData; siblings: Set<string>};
-  const rootSiblings = new Set<string>();
+  const rootSiblings = new Set<string>(sharedProtos.length > 0 ? ['_Prototypes'] : []);
   const emitStack: EmitTask[] = [];
   for (let i = meshes.length - 1; i >= 0; i--) {
     emitStack.push({node: meshes[i], siblings: rootSiblings});
   }
 
   const usdaChunks: string[] = [usda];
+  if (sharedProtos.length > 0) {
+    usdaChunks.push(`class "_Prototypes"\n{\n`);
+    for (let i = 0; i < sharedProtos.length; i++) {
+      const pb = sharedProtos[i];
+      usdaChunks.push(
+        `def Xform "${pb.protoName}"\n{\ndef Mesh "Mesh" (\nprepend apiSchemas = ["MaterialBindingAPI"]\n)\n{\n${formatMeshBody(pb.sample)}}\n}\n`,
+      );
+    }
+    usdaChunks.push(`}\n`);
+  }
   let primIdx = 0;
   while (emitStack.length > 0) {
     const item = emitStack.pop()!;
@@ -4378,10 +4464,18 @@ interpolation = "vertex"
         emitStack.push({node: kids[i], siblings: childSiblings});
       }
     } else {
-      const meta = formatPrimMeta(node.xrTraits, true, node.invisible);
-      usdaChunks.push(
-        `def Mesh "${safeName}"${meta.header}\n{\n${meta.body}${formatXformOps(node)}${formatMeshBody(node)}${meta.tail}}\n`,
-      );
+      const pb = isInstEligible(node) ? findOrInsertProto(node, false) : undefined;
+      if (pb?.protoName) {
+        const visLine = node.invisible ? 'uniform token visibility = "invisible"\n' : '';
+        usdaChunks.push(
+          `def Xform "${safeName}" (\ninstanceable = true\nprepend references = </Root/_Prototypes/${pb.protoName}>\n)\n{\n${visLine}${formatXformOps(node)}}\n`,
+        );
+      } else {
+        const meta = formatPrimMeta(node.xrTraits, true, node.invisible);
+        usdaChunks.push(
+          `def Mesh "${safeName}"${meta.header}\n{\n${meta.body}${formatXformOps(node)}${formatMeshBody(node)}${meta.tail}}\n`,
+        );
+      }
     }
   }
   usda = usdaChunks.join('');

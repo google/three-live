@@ -1251,6 +1251,31 @@ async function runTests() {
     );
   }
 
+  // Test: USD scenegraph instancing deduplicates repeated InstancedMesh geometry
+  {
+    const instScene = new Scene();
+    const instGeo = new BoxGeometry(0.4, 0.4, 0.4);
+    const instMat = new MeshStandardMaterial({color: 0x44aa55});
+    const inst = new InstancedMesh(instGeo, instMat, 12);
+    inst.name = 'LeafSprigs';
+    for (let i = 0; i < 12; i++) {
+      const m = new THREE.Matrix4().makeTranslation(i * 0.6, 0.2, 0);
+      inst.setMatrixAt(i, m);
+    }
+    instScene.add(inst);
+    const instUsda = generateUSDA(instScene);
+    const protoCount = (instUsda.match(/def Xform "Proto_\d+"/g) || []).length;
+    const refCount = (instUsda.match(/instanceable = true/g) || []).length;
+    const pointsCount = (instUsda.match(/point3f\[\] points =/g) || []).length;
+    assert(
+      instUsda.includes('class "_Prototypes"') &&
+        protoCount === 1 &&
+        refCount === 12 &&
+        pointsCount === 1,
+      `generateUSDA uses USD scenegraph instancing for InstancedMesh (protos=${protoCount}, refs=${refCount}, pointsArrays=${pointsCount})`,
+    );
+  }
+
   // Summary
   console.log(`\n========================================`);
   console.log(`Tests finished: ${passed} passed, ${failed} failed`);
