@@ -155,7 +155,7 @@ struct NodeSimState {
     visible: bool,
     destroyed: bool,
     grounded: bool,
-    toggle_active: bool,
+    toggle_states: HashMap<String, bool>,
     color_cycle_idx: usize,
     // XR traits
     xr: Value,
@@ -1900,7 +1900,7 @@ fn build_node_sim_state(node: &SceneNode, scene: &SceneGraph) -> NodeSimState {
         visible: node.visible,
         destroyed: false,
         grounded,
-        toggle_active: false,
+        toggle_states: HashMap::new(),
         color_cycle_idx: 0,
         xr,
         interactivity: node.interactivity.clone(),
@@ -2087,25 +2087,148 @@ fn dispatch_interactivity_entry(
             }
         }
         "toggleTransform" => {
-            states[target_idx].toggle_active = !states[target_idx].toggle_active;
-            let active = states[target_idx].toggle_active;
-            // Documented form `{ property: 'rotation' | 'scale' | 'translation', to }`.
+            // Documented form `{ property: 'rotation' | 'scale' | 'translation', from?, to }`
+            // plus shorthand `{ rotation | scale | position | translation, from? }`.
             let prop = match obj.get("property").and_then(|v| v.as_str()) {
                 Some("rotation") => "rotation",
                 Some("scale") => "scale",
+                Some("translation") | Some("position") => "translation",
+                _ if obj.get("rotation").is_some() => "rotation",
+                _ if obj.get("scale").is_some() => "scale",
                 _ => "translation",
             };
             let prop_to = |p: &str| if prop == p { obj.get("to") } else { None };
-            if let Some(pos_val) = obj
+            let prop_from = |p: &str| if prop == p { obj.get("from") } else { None };
+            let raw_norm_quat_val = |v: &Value| -> Option<[f64; 4]> {
+                let arr = v.as_array()?;
+                if arr.len() < 4 {
+                    return None;
+                }
+                let q = [arr[0].as_f64()?, arr[1].as_f64()?, arr[2].as_f64()?, arr[3].as_f64()?];
+                if !q.iter().all(|c| c.is_finite()) {
+                    return None;
+                }
+                let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+                if !len.is_finite() || len < 1e-8 {
+                    None
+                } else {
+                    Some([q[0] / len, q[1] / len, q[2] / len, q[3] / len])
+                }
+            };
+            let norm_q32 = |q: [f32; 4]| -> Option<[f64; 4]> {
+                let q = [q[0] as f64, q[1] as f64, q[2] as f64, q[3] as f64];
+                if !q.iter().all(|c| c.is_finite()) {
+                    return None;
+                }
+                let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+                if !len.is_finite() || len < 1e-8 {
+                    None
+                } else {
+                    Some([q[0] / len, q[1] / len, q[2] / len, q[3] / len])
+                }
+            };
+            let raw_vec3_val = |v: &Value| -> Option<[f64; 3]> {
+                let arr = v.as_array()?;
+                if arr.len() < 3 {
+                    return None;
+                }
+                let p = [arr[0].as_f64()?, arr[1].as_f64()?, arr[2].as_f64()?];
+                if p.iter().all(|c| c.is_finite()) {
+                    Some(p)
+                } else {
+                    None
+                }
+            };
+            let dist3 = |a: [f64; 3], b: [f64; 3]| -> f64 {
+                let dx = a[0] - b[0];
+                let dy = a[1] - b[1];
+                let dz = a[2] - b[2];
+                (dx * dx + dy * dy + dz * dz).sqrt()
+            };
+            let to_json_for_key = obj
+                .get("rotation")
+                .or_else(|| obj.get("scale"))
+                .or_else(|| obj.get("position"))
+                .or_else(|| obj.get("translation"))
+                .or_else(|| obj.get("to"));
+            let toggle_key = format!(
+                "{}:{}:{}",
+                prop,
+                obj.get("from").map(|v| v.to_string()).unwrap_or_default(),
+                to_json_for_key.map(|v| v.to_string()).unwrap_or_default(),
+            );
+            let base_t = states[target_idx].base_translation;
+            let base_s = states[target_idx].base_scale;
+            let base_r = states[target_idx].base_rotation;
+            let entry = states[target_idx].toggle_states.entry(toggle_key).or_insert_with(|| {
+                if let Some(from_val) = prop_from("rotation") {
+                    let qf = raw_norm_quat_val(from_val);
+                    let qt = obj
+                        .get("rotation")
+                        .or_else(|| prop_to("rotation"))
+                        .map_or_else(|| norm_q32(base_r), raw_norm_quat_val);
+                    if let (Some(qi), Some(qf), Some(qt)) = (norm_q32(base_r), qf, qt) {
+                        let dot_f = (qi[0] * qf[0] + qi[1] * qf[1] + qi[2] * qf[2] + qi[3] * qf[3])
+                            .abs()
+                            .min(1.0);
+                        let dot_t = (qi[0] * qt[0] + qi[1] * qt[1] + qi[2] * qt[2] + qi[3] * qt[3])
+                            .abs()
+                            .min(1.0);
+                        dot_t.acos() < dot_f.acos() - 1e-4
+                    } else {
+                        false
+                    }
+                } else if let Some(from_val) = prop_from("scale") {
+                    let v0 = [base_s[0] as f64, base_s[1] as f64, base_s[2] as f64];
+                    let vf = raw_vec3_val(from_val);
+                    let vt = obj
+                        .get("scale")
+                        .or_else(|| prop_to("scale"))
+                        .map_or(Some(v0), raw_vec3_val);
+                    if let (Some(vf), Some(vt)) = (vf, vt) {
+                        let d_from = dist3(v0, vf);
+                        let d_to = dist3(v0, vt);
+                        d_to < d_from - 1e-5 * d_from.max(1e-3)
+                    } else {
+                        false
+                    }
+                } else if let Some(from_val) = prop_from("translation") {
+                    let v0 = [base_t[0] as f64, base_t[1] as f64, base_t[2] as f64];
+                    let vf = raw_vec3_val(from_val);
+                    let vt = obj
+                        .get("position")
+                        .or_else(|| obj.get("translation"))
+                        .or_else(|| prop_to("translation"))
+                        .map_or(Some(v0), raw_vec3_val);
+                    if let (Some(vf), Some(vt)) = (vf, vt) {
+                        let d_from = dist3(v0, vf);
+                        let d_to = dist3(v0, vt);
+                        d_to < d_from - 1e-5 * d_from.max(1e-3)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            });
+            *entry = !*entry;
+            let active = *entry;
+            if obj
                 .get("position")
                 .or_else(|| obj.get("translation"))
                 .or_else(|| prop_to("translation"))
+                .or_else(|| prop_from("translation"))
+                .is_some()
             {
-                let target_pos = if active {
-                    parse_vec3(pos_val, states[target_idx].base_translation)
-                } else {
-                    states[target_idx].base_translation
-                };
+                let to_pos = obj
+                    .get("position")
+                    .or_else(|| obj.get("translation"))
+                    .or_else(|| prop_to("translation"))
+                    .map(|v| parse_vec3(v, base_t))
+                    .unwrap_or(base_t);
+                let from_pos =
+                    prop_from("translation").map(|v| parse_vec3(v, base_t)).unwrap_or(base_t);
+                let target_pos = if active { to_pos } else { from_pos };
                 schedule_vec3_tween(
                     target_idx,
                     TweenProperty::Translation,
@@ -2116,12 +2239,19 @@ fn dispatch_interactivity_entry(
                     tweens,
                 );
             }
-            if let Some(scl_val) = obj.get("scale").or_else(|| prop_to("scale")) {
-                let target_scl = if active {
-                    parse_vec3(scl_val, states[target_idx].base_scale)
-                } else {
-                    states[target_idx].base_scale
-                };
+            if obj
+                .get("scale")
+                .or_else(|| prop_to("scale"))
+                .or_else(|| prop_from("scale"))
+                .is_some()
+            {
+                let to_scl = obj
+                    .get("scale")
+                    .or_else(|| prop_to("scale"))
+                    .map(|v| parse_vec3(v, base_s))
+                    .unwrap_or(base_s);
+                let from_scl = prop_from("scale").map(|v| parse_vec3(v, base_s)).unwrap_or(base_s);
+                let target_scl = if active { to_scl } else { from_scl };
                 schedule_vec3_tween(
                     target_idx,
                     TweenProperty::Scale,
@@ -2132,12 +2262,23 @@ fn dispatch_interactivity_entry(
                     tweens,
                 );
             }
-            if let Some(rot_val) = obj.get("rotation").or_else(|| prop_to("rotation")) {
-                let target_rot = if active {
-                    parse_rot_quat(rot_val, states[target_idx].base_rotation)
-                } else {
-                    states[target_idx].base_rotation
-                };
+            if obj
+                .get("rotation")
+                .or_else(|| prop_to("rotation"))
+                .or_else(|| prop_from("rotation"))
+                .is_some()
+            {
+                let to_rot = obj
+                    .get("rotation")
+                    .or_else(|| prop_to("rotation"))
+                    .map(|v| parse_rot_quat(v, base_r))
+                    .unwrap_or(base_r);
+                let from_rot =
+                    prop_from("rotation").map(|v| parse_rot_quat(v, base_r)).unwrap_or(base_r);
+                let target_rot = if active { to_rot } else { from_rot };
+                tweens.retain(|t| {
+                    !(t.node_idx == target_idx && t.property == TweenProperty::Rotation)
+                });
                 if duration <= 1e-6 {
                     states[target_idx].rotation = target_rot;
                 } else {

@@ -487,6 +487,75 @@ class XRLiveRuntimeSessionTest {
   }
 
   @Test
+  fun toggleTransformPreOpenedClosesOnFirstSelect() {
+    // Compiled KHR_interactivity graph emitted by interactivity-compiler.ts for a pre-opened
+    // translation node (z=0.35, from=[0,0,0], to=[0,0,0.4]) and pre-opened rotation node
+    // (rot.y=sin(42.5°), from=[0,0,0,1], to=[0,sin(42.5°),0,cos(42.5°)]), where __toggle_* starts true.
+    val sOpen = kotlin.math.sin(85.0 * Math.PI / 360.0)
+    val cOpen = kotlin.math.cos(85.0 * Math.PI / 360.0)
+    val gltf =
+      """{"asset":{"version":"2.0"},"extensionsUsed":["KHR_interactivity"],
+      "nodes":[
+        {"name":"PreOpenDrawer","translation":[0,0,0.35]},
+        {"name":"PreOpenDoor","rotation":[0,${-sOpen},0,${-cOpen}]},
+        {"name":"PreExpandedBox","scale":[1.9,1.9,1.9]}
+      ],
+      "extensions":{"KHR_interactivity":{"graphs":[{
+        "declarations":[
+          {"op":"variable/get"},{"op":"math/not"},{"op":"variable/set"},
+          {"op":"pointer/interpolate"},{"op":"flow/branch"},{"op":"pointer/onSelect"}
+        ],
+        "variables":[
+          {"id":"__toggle_0_0","type":"bool","value":true},
+          {"id":"__toggle_1_0","type":"bool","value":true},
+          {"id":"__toggle_2_0","type":"bool","value":true}
+        ],
+        "nodes":[
+          {"declaration":0,"configuration":{"variable":0}},
+          {"declaration":1,"values":{"a":{"node":0,"socket":"value"}}},
+          {"declaration":2,"configuration":{"variable":0},"values":{"value":{"node":1,"socket":"value"}},"flows":{"out":{"node":5}}},
+          {"declaration":3,"configuration":{"pointer":"/nodes/0/translation"},"values":{"value":{"value":[0,0,0.4]},"duration":{"value":0.1}}},
+          {"declaration":3,"configuration":{"pointer":"/nodes/0/translation"},"values":{"value":{"value":[0,0,0]},"duration":{"value":0.1}}},
+          {"declaration":4,"values":{"condition":{"node":0,"socket":"value"}},"flows":{"true":{"node":3},"false":{"node":4}}},
+          {"declaration":5,"configuration":{"nodeIndex":0},"flows":{"out":{"node":2}}},
+          {"declaration":0,"configuration":{"variable":1}},
+          {"declaration":1,"values":{"a":{"node":7,"socket":"value"}}},
+          {"declaration":2,"configuration":{"variable":1},"values":{"value":{"node":8,"socket":"value"}},"flows":{"out":{"node":12}}},
+          {"declaration":3,"configuration":{"pointer":"/nodes/1/rotation"},"values":{"value":{"value":[0,$sOpen,0,$cOpen]},"duration":{"value":0.1}}},
+          {"declaration":3,"configuration":{"pointer":"/nodes/1/rotation"},"values":{"value":{"value":[0,0,0,1]},"duration":{"value":0.1}}},
+          {"declaration":4,"values":{"condition":{"node":7,"socket":"value"}},"flows":{"true":{"node":10},"false":{"node":11}}},
+          {"declaration":5,"configuration":{"nodeIndex":1},"flows":{"out":{"node":9}}},
+          {"declaration":0,"configuration":{"variable":2}},
+          {"declaration":1,"values":{"a":{"node":14,"socket":"value"}}},
+          {"declaration":2,"configuration":{"variable":2},"values":{"value":{"node":15,"socket":"value"}},"flows":{"out":{"node":19}}},
+          {"declaration":3,"configuration":{"pointer":"/nodes/2/scale"},"values":{"value":{"value":[2,2,2]},"duration":{"value":0.1}}},
+          {"declaration":3,"configuration":{"pointer":"/nodes/2/scale"},"values":{"value":{"value":[1,1,1]},"duration":{"value":0.1}}},
+          {"declaration":4,"values":{"condition":{"node":14,"socket":"value"}},"flows":{"true":{"node":17},"false":{"node":18}}},
+          {"declaration":5,"configuration":{"nodeIndex":2},"flows":{"out":{"node":16}}}
+        ]
+      }]}}}"""
+    val s = XRLiveRuntimeSession(gltf)
+    val head = XRPose()
+    s.start()
+    // Click 1 closes pre-opened drawer, door, and expanded box back to `from`.
+    s.dispatchSelect(0)
+    s.dispatchSelect(1)
+    s.dispatchSelect(2)
+    repeat(4) { s.step(0.05, head) }
+    assertArrayEquals(floatArrayOf(0f, 0f, 0f), s.nodeTransform(0)!!.translation, 1e-4f)
+    assertEquals(0f, s.nodeTransform(1)!!.rotation[1], 1e-4f)
+    assertArrayEquals(floatArrayOf(1f, 1f, 1f), s.nodeTransform(2)!!.scale, 1e-4f)
+    // Click 2 re-opens all three back to `to`.
+    s.dispatchSelect(0)
+    s.dispatchSelect(1)
+    s.dispatchSelect(2)
+    repeat(4) { s.step(0.05, head) }
+    assertArrayEquals(floatArrayOf(0f, 0f, 0.4f), s.nodeTransform(0)!!.translation, 1e-4f)
+    assertEquals(sOpen.toFloat(), kotlin.math.abs(s.nodeTransform(1)!!.rotation[1]), 1e-4f)
+    assertArrayEquals(floatArrayOf(2f, 2f, 2f), s.nodeTransform(2)!!.scale, 1e-4f)
+  }
+
+  @Test
   fun cycleMaterialColorAdvancesThroughColors() {
     val (s, r) = session()
     s.dispatchSelect(2)

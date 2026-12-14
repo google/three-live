@@ -783,6 +783,129 @@ console.log('=== Running KHR_interactivity Plugin Tests ===');
       Math.abs(closedR1) < 1e-3,
     `Linked sibling toggleTransform clicks on leaf0 then leaf1 open and close both leaves in lockstep (${openR0.toFixed(2)},${openR1.toFixed(2)} -> ${closedR0.toFixed(2)},${closedR1.toFixed(2)})`,
   );
+
+  // Pre-opened toggleTransform nodes (translation, rotation incl. -q double-cover, scale) initialize __toggle to true
+  // so Click 1 closes back to `from` without reversing `from`/`to`, and Click 2 re-opens to `to`.
+  const preScene = new THREE.Scene();
+  const sOpen = Math.sin((85 * Math.PI) / 360);
+  const cOpen = Math.cos((85 * Math.PI) / 360);
+  const preDrawer = new THREE.Mesh(
+    new THREE.BoxGeometry(0.5, 0.2, 0.4),
+    new THREE.MeshStandardMaterial({color: 0xcccccc}),
+  );
+  preDrawer.name = 'PreOpenDrawer';
+  preDrawer.position.set(0, 0, 0.35);
+  preDrawer.userData.interactivity = {
+    onSelect: [{action: 'toggleTransform', property: 'translation', from: [0, 0, 0], to: [0, 0, 0.4], duration: 0}],
+  };
+  const preDoor = new THREE.Mesh(
+    new THREE.BoxGeometry(0.9, 2.1, 0.04),
+    new THREE.MeshStandardMaterial({color: 0xbb9977}),
+  );
+  preDoor.name = 'PreOpenDoor';
+  // Negated quaternion (-q) represents the exact same rotation as +q (double-cover).
+  preDoor.quaternion.set(0, -sOpen, 0, -cOpen);
+  preDoor.userData.interactivity = {
+    onSelect: [{action: 'toggleTransform', property: 'rotation', from: [0, 0, 0, 1], to: [0, sOpen, 0, cOpen], duration: 0}],
+  };
+  const preScale = new THREE.Mesh(
+    new THREE.BoxGeometry(0.3, 0.3, 0.3),
+    new THREE.MeshStandardMaterial({color: 0x33aa66}),
+  );
+  preScale.name = 'PreExpandedBox';
+  preScale.scale.set(1.9, 1.9, 1.9);
+  preScale.userData.interactivity = {
+    onSelect: [{action: 'toggleTransform', property: 'scale', from: [1, 1, 1], to: [2, 2, 2], duration: 0}],
+  };
+  const midDoor = new THREE.Mesh(
+    new THREE.BoxGeometry(0.5, 0.5, 0.1),
+    new THREE.MeshStandardMaterial({color: 0x888888}),
+  );
+  midDoor.name = 'MidpointDrawer';
+  midDoor.position.set(0, 0, 0.2);
+  midDoor.userData.interactivity = {
+    onSelect: [{action: 'toggleTransform', property: 'translation', from: [0, 0, 0], to: [0, 0, 0.4], duration: 0}],
+  };
+  const revDoor = new THREE.Mesh(
+    new THREE.BoxGeometry(0.5, 0.5, 0.1),
+    new THREE.MeshStandardMaterial({color: 0x666666}),
+  );
+  revDoor.name = 'ReversedAlreadyOpen';
+  revDoor.position.set(0, 0, 0.38);
+  revDoor.userData.interactivity = {
+    // Reversed from/to (like createDoorGroup's startsMostlyOpen): initial pos is closer to `from`, so Click 1 still moves to `to` (0)!
+    onSelect: [{action: 'toggleTransform', property: 'translation', from: [0, 0, 0.4], to: [0, 0, 0], duration: 0}],
+  };
+  const badQuatNode = new THREE.Mesh(
+    new THREE.BoxGeometry(0.2, 0.2, 0.2),
+    new THREE.MeshStandardMaterial({color: 0x999999}),
+  );
+  badQuatNode.name = 'BadQuatNode';
+  badQuatNode.quaternion.set(0, sOpen, 0, cOpen);
+  badQuatNode.userData.interactivity = {
+    onSelect: [{action: 'toggleTransform', property: 'rotation', from: [0, 0, 0, 0], to: [0, sOpen, 0, cOpen], duration: 0}],
+  };
+  const badVecNode = new THREE.Mesh(
+    new THREE.BoxGeometry(0.2, 0.2, 0.2),
+    new THREE.MeshStandardMaterial({color: 0x999999}),
+  );
+  badVecNode.name = 'BadVecNode';
+  badVecNode.position.set(0, 0, 0.4);
+  badVecNode.userData.interactivity = {
+    onSelect: [{action: 'toggleTransform', property: 'translation', from: [null, 0, 0], to: [0, 0, 0.4], duration: 0}],
+  };
+  preScene.add(preDrawer, preDoor, preScale, midDoor, revDoor, badQuatNode, badVecNode);
+
+  const preGlb = sceneToGLB(preScene);
+  const preParsed = parseGLB(preGlb);
+  const preGraph =
+    preParsed.gltf.extensions?.KHR_interactivity?.graphs?.[0] ??
+    preParsed.gltf.extensions?.KHR_interactivity;
+  const varVal = (nodeName: string) => {
+    const nIdx = preParsed.gltf.nodes.findIndex((n: {name?: string}) => n.name === nodeName);
+    return preGraph?.variables?.find((v: {id?: string}) => v.id === `__toggle_${nIdx}_0`)?.value;
+  };
+  assert(
+    varVal('PreOpenDrawer') === true &&
+      varVal('PreOpenDoor') === true &&
+      varVal('PreExpandedBox') === true &&
+      varVal('MidpointDrawer') === false &&
+      varVal('ReversedAlreadyOpen') === false &&
+      varVal('BadQuatNode') === false &&
+      varVal('BadVecNode') === false,
+    'toggleTransform initializes __toggle to true iff initial transform is closer to toVal than fromVal (safe against -q, midpoints, and malformed arrays)',
+  );
+
+  const preViewer = createMockViewerFromGLBData(preParsed);
+  const clickNode = (nodeName: string) => {
+    const nIdx = preParsed.gltf.nodes.findIndex((n: {name?: string}) => n.name === nodeName);
+    const mIdx = preViewer.meshes.findIndex((m: {nodeIndex?: number}) => m.nodeIndex === nIdx);
+    interactivityPlugin.onMeshSelect?.(preViewer, {meshIndex: mIdx, nodeIndex: nIdx});
+    interactivityPlugin.onUpdate?.(preViewer, 0.05);
+    return preViewer.gltf.nodes[nIdx];
+  };
+  const d1 = clickNode('PreOpenDrawer');
+  const r1 = clickNode('PreOpenDoor');
+  const s1 = clickNode('PreExpandedBox');
+  const mid1 = clickNode('MidpointDrawer');
+  const rev1 = clickNode('ReversedAlreadyOpen');
+  assert(
+    Math.abs((d1.translation?.[2] ?? 1) - 0) < 1e-4 &&
+      Math.abs((r1.rotation?.[1] ?? 1) - 0) < 1e-4 &&
+      Math.abs((s1.scale?.[0] ?? 0) - 1) < 1e-4 &&
+      Math.abs((mid1.translation?.[2] ?? 0) - 0.4) < 1e-4 &&
+      Math.abs((rev1.translation?.[2] ?? 1) - 0) < 1e-4,
+    'Click 1 closes pre-opened translation/rotation/scale nodes (and keeps midpoint & reversed from/to behavior)',
+  );
+  const d2 = clickNode('PreOpenDrawer');
+  const r2 = clickNode('PreOpenDoor');
+  const s2 = clickNode('PreExpandedBox');
+  assert(
+    Math.abs((d2.translation?.[2] ?? 0) - 0.4) < 1e-4 &&
+      Math.abs((r2.rotation?.[1] ?? 0) - sOpen) < 1e-4 &&
+      Math.abs((s2.scale?.[0] ?? 0) - 2) < 1e-4,
+    'Click 2 re-opens pre-opened translation/rotation/scale nodes back to `to`',
+  );
 }
 
 console.log(

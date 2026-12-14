@@ -1017,4 +1017,64 @@ final class ThreeCompilerTests: XCTestCase {
         1.0, accuracy: 1e-3)
     }
   }
+
+  func testToggleTransformPreOpenedClosesOnFirstSelect() async throws {
+    ThreeCompiler.setBackend(nil)
+    let script = """
+      const sOpen = Math.sin((85 * Math.PI) / 360);
+      const cOpen = Math.cos((85 * Math.PI) / 360);
+      const mat = new THREE.MeshStandardMaterial({ color: 0xcccccc });
+
+      const drawer = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.2, 0.4), mat);
+      drawer.name = 'PreOpenDrawer';
+      drawer.position.set(0, 0, 0.35);
+      drawer.userData.interactivity = {
+        onSelect: [{ action: 'toggleTransform', property: 'translation', from: [0, 0, 0], to: [0, 0, 0.4], duration: 0.1 }]
+      };
+
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.1, 0.04), mat);
+      door.name = 'PreOpenDoor';
+      door.quaternion.set(0, -sOpen, 0, -cOpen);
+      door.userData.interactivity = {
+        onSelect: [{ action: 'toggleTransform', property: 'rotation', from: [0, 0, 0, 1], to: [0, sOpen, 0, cOpen], duration: 0.1 }]
+      };
+
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), mat);
+      box.name = 'PreExpandedBox';
+      box.scale.set(1.9, 1.9, 1.9);
+      box.userData.interactivity = {
+        onSelect: [{ action: 'toggleTransform', property: 'scale', from: [1, 1, 1], to: [2, 2, 2], duration: 0.1 }]
+      };
+
+      scene.add(drawer, door, box);
+      """
+    let glb = try await ThreeCompiler.compile(script)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    session.start()
+
+    let drawerIdx = try XCTUnwrap(session.nodeIndex(named: "PreOpenDrawer"))
+    let doorIdx = try XCTUnwrap(session.nodeIndex(named: "PreOpenDoor"))
+    let boxIdx = try XCTUnwrap(session.nodeIndex(named: "PreExpandedBox"))
+
+    // Click 1 closes all 3 back to `from` without callers reversing from/to.
+    session.dispatchSelect(nodeIndex: drawerIdx)
+    session.dispatchSelect(nodeIndex: doorIdx)
+    session.dispatchSelect(nodeIndex: boxIdx)
+    for _ in 0..<4 { session.step(dt: 0.05) }
+
+    XCTAssertEqual(try XCTUnwrap(session.nodeTransform(at: drawerIdx)).translation.z, 0.0, accuracy: 1e-3)
+    XCTAssertEqual(try XCTUnwrap(session.nodeTransform(at: doorIdx)).rotation.imag.y, 0.0, accuracy: 1e-3)
+    XCTAssertEqual(try XCTUnwrap(session.nodeTransform(at: boxIdx)).scale.x, 1.0, accuracy: 1e-3)
+
+    // Click 2 re-opens all 3 back to `to`.
+    session.dispatchSelect(nodeIndex: drawerIdx)
+    session.dispatchSelect(nodeIndex: doorIdx)
+    session.dispatchSelect(nodeIndex: boxIdx)
+    for _ in 0..<4 { session.step(dt: 0.05) }
+
+    let expectedSin = Float(sin(85.0 * Double.pi / 360.0))
+    XCTAssertEqual(try XCTUnwrap(session.nodeTransform(at: drawerIdx)).translation.z, 0.4, accuracy: 1e-3)
+    XCTAssertEqual(abs(try XCTUnwrap(session.nodeTransform(at: doorIdx)).rotation.imag.y), expectedSin, accuracy: 1e-3)
+    XCTAssertEqual(try XCTUnwrap(session.nodeTransform(at: boxIdx)).scale.x, 2.0, accuracy: 1e-3)
+  }
 }
