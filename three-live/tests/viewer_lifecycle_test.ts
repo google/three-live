@@ -372,6 +372,13 @@ async function run(): Promise<void> {
         assert(events.some((e) => e.type === 'three-context-lost'), 'fires three-context-lost');
 
         // WebGL context restored recreates viewer, reloads currentModel, restores camera
+        const viewerProto = Object.getPrototypeOf(prevViewer) as {loadGLBData: (...a: unknown[]) => Promise<void>};
+        const origLoadGLB = viewerProto.loadGLBData;
+        let restoreLoads = 0;
+        viewerProto.loadGLBData = function (this: unknown, ...a: unknown[]) {
+          restoreLoads++;
+          return origLoadGLB.apply(this, a);
+        };
         canvasRef.dispatchEvent({type: 'webglcontextrestored'});
         assert(events.some((e) => e.type === 'three-context-restored'), 'fires three-context-restored synchronously');
         // Wait for async GLB reload inside recoverFromContextRestore
@@ -379,8 +386,17 @@ async function run(): Promise<void> {
           if (el.viewer && el.viewer.meshes.length === 1 && el.viewer.getCameraOrbit().radius > 4) break;
           await new Promise((r) => setTimeout(r, 20));
         }
+        // Let any (buggy) second concurrent reload land before counting.
+        await new Promise((r) => setTimeout(r, 200));
+        viewerProto.loadGLBData = origLoadGLB;
         assert(el.viewer !== null && el.viewer !== prevViewer, 'recreates ThreeJsView on restore');
         assert(el.viewer!.meshes.length === 1, 'reloads currentModel meshes on restore');
+        assert(restoreLoads === 1, `context restore reloads the model exactly once (got ${restoreLoads})`);
+        let modelRoots = 0;
+        el.viewer!.scene.traverse((o: {isMesh?: boolean}) => {
+          if (o.isMesh) modelRoots++;
+        });
+        assert(modelRoots === 1, `context restore does not duplicate the model (got ${modelRoots} meshes)`);
         const restoredOrbit = el.viewer!.getCameraOrbit();
         assert(
           approx(restoredOrbit.theta, (60 * Math.PI) / 180, 0.05) &&
