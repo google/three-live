@@ -2052,6 +2052,30 @@ async function runThreeViewTests() {
 
     const fView = new ThreeView(capContainer, capCanvas, {autoStart: false});
     await fView.loadGLBData(parseGLB(scene.toGLB()));
+
+    // Overlapping loads (context-restore reloads, rapid src swaps): only the
+    // newest load's model root may land; a superseded parse is discarded.
+    {
+      const raceView = new ThreeView(capContainer, capCanvas, {autoStart: false});
+      const glbA = parseGLB(scene.toGLB());
+      const glbB = parseGLB(scene.toGLB());
+      await Promise.all([raceView.loadGLBData(glbA), raceView.loadGLBData(glbB)]);
+      let houses = 0;
+      raceView.scene.traverse((o) => {
+        if (o.name === 'House') houses++;
+      });
+      assert(houses === 1, `concurrent loadGLBData keeps a single model root (got ${houses})`);
+      // clearScene() (e.g. src removed) cancels an in-flight parse.
+      const pending = raceView.loadGLBData(parseGLB(scene.toGLB()));
+      raceView.clearScene();
+      await pending;
+      let afterClear = 0;
+      raceView.scene.traverse((o) => {
+        if (o.name === 'House') afterClear++;
+      });
+      assert(afterClear === 0, `clearScene cancels an in-flight model load (got ${afterClear})`);
+      raceView.destroy();
+    }
     assert(
       fView.bounds.radius < 2.5 &&
         Math.abs(fView.bounds.center[0]) < 1e-4 &&

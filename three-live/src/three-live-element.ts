@@ -4773,7 +4773,9 @@ export class ThreeLiveElement extends BaseElement {
     this.viewer?.destroy?.();
     this.viewer = null;
     try {
-      this.initViewer();
+      // The model is reloaded below (then the saved camera re-applied), so
+      // initViewer() must not start a second concurrent load of it.
+      this.initViewer({skipModelLoad: true});
     } catch {
       // No renderer registered (e.g., isolated unit test without renderer).
       this.fireEvent('three-context-restored', {originalEvent});
@@ -4790,7 +4792,8 @@ export class ThreeLiveElement extends BaseElement {
 
     if (model) {
       const load = this.beginLoad();
-      this.loadModelInto(model, limits, load)
+      // Tracked so whenReady() / updateComplete callers wait for the reload.
+      this.trackLoad(this.loadModelInto(model, limits, load))
         .then(() => {
           applySavedState();
         })
@@ -4801,7 +4804,7 @@ export class ThreeLiveElement extends BaseElement {
     this.fireEvent('three-context-restored', {originalEvent});
   }
 
-  private initViewer(): void {
+  private initViewer(opts: {skipModelLoad?: boolean} = {}): void {
     if (!this.canvas) return;
 
     const viewOpts = {
@@ -4936,7 +4939,7 @@ export class ThreeLiveElement extends BaseElement {
     if (pr5.ec) this.viewer.setEffectComposer?.(pr5.ec as EffectComposerInterface);
     if (pr5.er) this.viewer.setExternalRenderer?.(pr5.er as RendererInterface);
 
-    if (this.currentModel) {
+    if (this.currentModel && !opts.skipModelLoad) {
       this.loadModelWithLimits(this.currentModel, this.currentModelLimits);
     }
   }

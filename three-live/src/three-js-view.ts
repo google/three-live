@@ -896,6 +896,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private autoRotateWakeTimer: ReturnType<typeof setTimeout> | null = null;
   private lastFrameTime = 0;
   private destroyed = false;
+  /** Bumped per model load; a superseded in-flight parse must not add its root. */
+  private glbLoadGeneration = 0;
   private frameErrorWarned = false;
   private dynamicDprScale = 1.0;
   private renderTimeEmaMs = 0;
@@ -1393,7 +1395,10 @@ export class ThreeJsView implements WebSceneRenderer {
     glbData: GLBData,
     limits?: HostSceneLimits,
   ): Promise<void> {
+    // clearScene() also bumps the generation (cancelling in-flight parses);
+    // capture ours after it.
     this.clearScene();
+    const generation = ++this.glbLoadGeneration;
     this.gltf = glbData.gltf ?? null;
 
     // Enforce HostSceneLimits (e.g. SANDBOX_HOST_SCENE_LIMITS) before GPU upload
@@ -1454,6 +1459,9 @@ export class ThreeJsView implements WebSceneRenderer {
     // Lazily wire configured Draco / KTX2 / Meshopt decoders only when needed.
     const decoders = this.compressionLoaders.preload(this.gltf, this.container);
     if (decoders) await decoders;
+    // A newer load (or clearScene) ran while decoders loaded: `this.gltf` is
+    // no longer ours, so stop before touching loader state or pendingLoadPromise.
+    if (generation !== this.glbLoadGeneration) return;
     this.compressionLoaders.prepareForGltf(
       this.gltf,
       this.loader,
@@ -1496,6 +1504,14 @@ export class ThreeJsView implements WebSceneRenderer {
       ).then(
         (gltfResult) => {
           if (this.destroyed) {
+            resolve();
+            return;
+          }
+          if (generation !== this.glbLoadGeneration) {
+            // A newer load (or clearScene) started while this one was parsing
+            // (rapid `src` swaps, context-restore reloads, src removal): drop
+            // this never-rendered result instead of adding a second model root.
+            if (gltfResult.scene) this.disposeDiscardedRoot(gltfResult.scene);
             resolve();
             return;
           }
@@ -1906,6 +1922,11 @@ export class ThreeJsView implements WebSceneRenderer {
           resolve();
         },
         (err) => {
+          // A superseded load's failure must not fail the current one.
+          if (generation !== this.glbLoadGeneration) {
+            resolve();
+            return;
+          }
           reject(err instanceof Error ? err : new Error(String(err)));
         },
       );
@@ -1968,6 +1989,28 @@ export class ThreeJsView implements WebSceneRenderer {
     this.backdropMeshes = [];
   }
 
+  /**
+   * Disposes a parsed-but-never-added model root, including its textures and
+   * decoded ImageBitmaps (nothing is shared: each parse has its own parser).
+   */
+  private disposeDiscardedRoot(root: THREE.Object3D): void {
+    const textures = new Set<THREE.Texture>();
+    root.traverse((o) => {
+      const mats = (o as THREE.Mesh).material;
+      for (const m of Array.isArray(mats) ? mats : mats ? [mats] : []) {
+        for (const v of Object.values(m as unknown as Record<string, unknown>)) {
+          if ((v as THREE.Texture | null)?.isTexture) textures.add(v as THREE.Texture);
+        }
+      }
+    });
+    this.disposeObjectSubtree(root);
+    for (const t of textures) {
+      t.dispose();
+      const img = t.image as {close?: () => void} | null;
+      if (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap) img.close?.();
+    }
+  }
+
   private disposeObjectSubtree(root: THREE.Object3D): void {
     root.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
@@ -1989,6 +2032,8 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public clearScene(): void {
+    // Cancels any in-flight model parse so it can't land after the clear.
+    this.glbLoadGeneration++;
     if (this.mixer) {
       if (this.mixerLoopCb) {
         this.mixer.removeEventListener('loop', this.mixerLoopCb);
