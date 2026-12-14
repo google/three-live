@@ -419,6 +419,7 @@ export const xrEnginePlugin: ThreeLivePlugin = {
     'xr-hands',
     'xr-simulator',
     'xr-profile',
+    'xr-environment',
     'sound-feedback',
     'shared-room-voice',
     'webmcp',
@@ -523,6 +524,14 @@ export const xrEnginePlugin: ThreeLivePlugin = {
       },
       set(this: any, value: XRProfile) {
         this.setAttribute?.('xr-profile', value);
+      },
+    },
+    xrEnvironment: {
+      get(this: any): boolean {
+        return getBoolAttr(this, 'xr-environment');
+      },
+      set(this: any, value: boolean) {
+        setBoolAttr(this, 'xr-environment', Boolean(value));
       },
     },
     soundFeedback: {

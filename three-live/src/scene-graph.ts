@@ -876,7 +876,11 @@ export class Model {
     const wSamp = (s: Sampler) => ({minFilter: s.minFilter, magFilter: s.magFilter, wrapS: s.wrapS, wrapT: s.wrapT});
 
     const resolveTex = async (tx: Texture): Promise<number | null> => {
-      if (typeof tx._gi === 'number' && gltf.textures?.[tx._gi]) {
+      // tslint:disable-next-line:no-any
+      const img = tx._t.image as any;
+      const sw = Number(img?.videoWidth || img?.width || 256), sh = Number(img?.videoHeight || img?.height || 256);
+      const needsDownscale = Number.isFinite(maxTex) && maxTex > 0 && Math.max(sw, sh) > maxTex;
+      if (typeof tx._gi === 'number' && gltf.textures?.[tx._gi] && !needsDownscale) {
         if (tx.sampler._d && !patchedSamplers.has(tx._gi)) {
           patchedSamplers.add(tx._gi);
           gltf.textures[tx._gi] = {
@@ -888,9 +892,6 @@ export class Model {
       }
       const hit = newTexIdx.get(tx._t);
       if (hit !== undefined) return hit;
-      // tslint:disable-next-line:no-any
-      const img = tx._t.image as any;
-      const sw = Number(img?.videoWidth || img?.width || 256), sh = Number(img?.videoHeight || img?.height || 256);
       const sc = Number.isFinite(maxTex) && maxTex > 0 ? Math.min(1, maxTex / Math.max(sw, sh, 1)) : 1;
       const mime = tx._t.userData?.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/png';
       const c = toCanvas(tx._t, sw * sc, sh * sc, this._r);

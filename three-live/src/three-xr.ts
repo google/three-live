@@ -547,6 +547,9 @@ export class WebXRSessionManager {
         reticle = null;
       }
       (view as any)?.setXRSessionActive?.(false);
+      for (const plugin of registeredPlugins) {
+        plugin.onXRSessionEnd?.(view);
+      }
       rmOverlay();
       this.s = null;
       this.placed = false;
@@ -694,7 +697,12 @@ export class WebXRSessionManager {
         (view as any)?.stepXRUpdate?.(dt);
 
         const pose = frame.getViewerPose(refSpace);
-        if (!pose) return;
+        if (!pose) {
+          for (const plugin of registeredPlugins) {
+            plugin.onXRFrame?.(view, session, frame, refSpace);
+          }
+          return;
+        }
 
         const fv = pose.views?.[0];
         if (!hasPreview && fv?.transform) {
@@ -915,6 +923,14 @@ export async function activateAR(
           })
         ) {
           launchQuickLook(options.iosSrc, qlOptions);
+          return {mode: 'quick-look', success: true};
+        }
+      }
+      const prep = (options as {prepareUSDZ?: () => Promise<string>}).prepareUSDZ;
+      if (typeof prep === 'function') {
+        const objectUrl = await prep();
+        if (objectUrl) {
+          launchQuickLook(objectUrl, {...qlOptions, download: 'model.usdz', revokeUrl: true});
           return {mode: 'quick-look', success: true};
         }
       }

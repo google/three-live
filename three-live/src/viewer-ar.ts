@@ -29,14 +29,15 @@ import {
 } from './ar-handoff';
 import type {GLBData} from './glb-utils';
 import {checkPluginCapability} from './plugin';
-import {glbToUSDZ} from './three-convert';
+import {glbToUSDZ, type USDZOptions} from './three-convert';
 import type {ARLaunchOptions, ARLaunchResult, ARMode} from './three-live-element';
 
 /** Converts a loaded `.glb` / `GLBData` into an in-memory `model/vnd.usdz+zip` Blob. */
 export function createGLBUSDZBlob(
   model: GLBData | ArrayBuffer | ArrayBufferView,
+  options?: USDZOptions,
 ): Blob {
-  const bytes = glbToUSDZ(model);
+  const bytes = glbToUSDZ(model, options);
   return new Blob([bytes as BlobPart], {type: 'model/vnd.usdz+zip'});
 }
 
@@ -50,6 +51,9 @@ export async function activateViewerAR(
     element?: unknown;
     arScale?: 'auto' | 'fixed';
     arPlacement?: 'floor' | 'wall';
+    arUsdzMaxTextureSize?: number;
+    prepareUSDZ?: () => Promise<string>;
+    quickLookOptions?: QuickLookOptions;
   },
 ): Promise<ARLaunchResult> {
   const quickLook = isQuickLookSupported();
@@ -84,7 +88,12 @@ export async function activateViewerAR(
 
   const qlOptions: QuickLookOptions = {
     host: options.element,
-    allowScale: options.arScale === 'fixed' ? false : undefined,
+    ...options.quickLookOptions,
+    allowScale: options.arScale === 'fixed' ? false : options.quickLookOptions?.allowScale,
+  };
+  const usdzOpts: USDZOptions = {
+    includeAnchoringProperties: options.arPlacement !== 'wall',
+    maxTextureSize: options.arUsdzMaxTextureSize,
   };
   const svOptions: SceneViewerOptions = {
     host: options.element,
@@ -105,11 +114,19 @@ export async function activateViewerAR(
         }
       }
 
+      if (typeof options.prepareUSDZ === 'function') {
+        const objectUrl = await options.prepareUSDZ();
+        if (objectUrl) {
+          launchQuickLook(objectUrl, {...qlOptions, download: 'model.usdz', revokeUrl: true});
+          return {mode: 'quick-look', success: true};
+        }
+      }
+
       if (
         options.model instanceof Blob &&
         options.model.type === 'model/vnd.usdz+zip'
       ) {
-        launchQuickLook(options.model, qlOptions);
+        launchQuickLook(options.model, {...qlOptions, download: 'model.usdz'});
         return {mode: 'quick-look', success: true};
       }
 
@@ -132,14 +149,18 @@ export async function activateViewerAR(
           throw new Error(`Failed to fetch GLB for Quick Look: HTTP ${res.status}`);
         }
         const buf = await res.arrayBuffer();
-        launchQuickLook(createGLBUSDZBlob(buf), qlOptions);
+        launchQuickLook(createGLBUSDZBlob(buf, usdzOpts), {
+          ...qlOptions,
+          download: 'model.usdz',
+        });
         return {mode: 'quick-look', success: true};
       }
 
       const usdzBlob = createGLBUSDZBlob(
         options.model as GLBData | ArrayBuffer | ArrayBufferView,
+        usdzOpts,
       );
-      launchQuickLook(usdzBlob, qlOptions);
+      launchQuickLook(usdzBlob, {...qlOptions, download: 'model.usdz'});
       return {mode: 'quick-look', success: true};
     }
 

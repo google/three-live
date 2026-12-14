@@ -195,6 +195,153 @@ class XRLiveRuntimeSession(gltfJson: String) {
   var animationDuration: Double = 0.0
     private set
 
+  /** Cross-platform hotspot registry (`<model-viewer>` `queryHotspot`/`updateHotspot`/`data-surface`). */
+  val hotspots = HotspotRegistry()
+
+  private val _extraModels = ArrayList<ExtraModelSpec>()
+
+  /** Loaded `<extra-model>` entries (`<model-viewer>` v4.4.0 multi-model parity). */
+  val extraModels: List<ExtraModelSpec>
+    get() = _extraModels.toList()
+
+  /** True when an extra-model transform changed and combined bounds have not been flushed yet. */
+  var boundsAndShadowDirty: Boolean = false
+    private set
+
+  /** Optional maximum texture dimension for USDZ export (`ar-usdz-max-texture-size`). */
+  var arUsdzMaxTextureSize: Int? = null
+    private set
+
+  /** Whether AR environment lighting estimation is requested (`xr-environment`). */
+  var xrEnvironment: Boolean = false
+
+  /** Current AR tracking state (`ar-tracking` parity). */
+  var arTrackingStatus: ARTrackingStatus = ARTrackingStatus.TRACKING
+    private set
+
+  /** Callback invoked on AR tracking state transitions (`tracking` <-> `not-tracking`). */
+  var onARTrackingChanged: ((ARTrackingStatus) -> Unit)? = null
+
+  /** Callback invoked when `<extra-model>` entries are added, updated, or removed. */
+  var onExtraModelChanged: ((Int, ExtraModelSpec?) -> Unit)? = null
+
+  /** Appends an `<extra-model>` spec and returns its 1-based model index (`0` = primary). */
+  fun addExtraModel(spec: ExtraModelSpec): Int {
+    _extraModels.add(spec)
+    boundsAndShadowDirty = true
+    val modelIndex = _extraModels.size
+    onExtraModelChanged?.invoke(modelIndex, spec)
+    return modelIndex
+  }
+
+  /** Removes an `<extra-model>` spec by [id]. */
+  fun removeExtraModel(id: String): Boolean {
+    val idx = _extraModels.indexOfFirst { it.id == id }
+    if (idx < 0) return false
+    _extraModels.removeAt(idx)
+    boundsAndShadowDirty = true
+    onExtraModelChanged?.invoke(idx + 1, null)
+    return true
+  }
+
+  /**
+   * Dynamically updates an `<extra-model>`'s transform/animation/background attributes without
+   * synchronously recomputing bounds (marks [boundsAndShadowDirty] = `true`).
+   */
+  fun updateExtraModel(
+    id: String,
+    offset: DoubleArray? = null,
+    orientation: DoubleArray? = null,
+    scale: DoubleArray? = null,
+    animationName: String? = null,
+    clearAnimationName: Boolean = false,
+    background: Boolean? = null,
+  ): Boolean {
+    val idx = _extraModels.indexOfFirst { it.id == id }
+    if (idx < 0) return false
+    val cur = _extraModels[idx]
+    val next =
+      ExtraModelSpec(
+        id = cur.id,
+        src = cur.src,
+        offset = if (offset != null && offset.size >= 3) offset.copyOf(3) else cur.offset.copyOf(),
+        orientation =
+          if (orientation != null && orientation.size >= 3) orientation.copyOf(3)
+          else cur.orientation.copyOf(),
+        scale = if (scale != null && scale.size >= 3) scale.copyOf(3) else cur.scale.copyOf(),
+        animationName =
+          when {
+            clearAnimationName -> null
+            animationName != null -> animationName
+            else -> cur.animationName
+          },
+        animationDuration = cur.animationDuration,
+        background = background ?: cur.background,
+        localBoundsMin = cur.localBoundsMin.copyOf(),
+        localBoundsMax = cur.localBoundsMax.copyOf(),
+      )
+    _extraModels[idx] = next
+    boundsAndShadowDirty = true
+    onExtraModelChanged?.invoke(idx + 1, next)
+    return true
+  }
+
+  /**
+   * Flushes [boundsAndShadowDirty] and returns combined world AABB (`min to max`) across primary
+   * and all non-`background` extra models.
+   */
+  fun combinedBounds(
+    primaryMin: DoubleArray,
+    primaryMax: DoubleArray,
+  ): Pair<DoubleArray, DoubleArray> {
+    boundsAndShadowDirty = false
+    val lo = doubleArrayOf(primaryMin[0], primaryMin[1], primaryMin[2])
+    val hi = doubleArrayOf(primaryMax[0], primaryMax[1], primaryMax[2])
+    for (em in _extraModels) {
+      if (em.background) continue
+      val (emin, emax) = em.worldBounds()
+      for (k in 0 until 3) {
+        if (emin[k] < lo[k]) lo[k] = emin[k]
+        if (emax[k] > hi[k]) hi[k] = emax[k]
+      }
+    }
+    return lo to hi
+  }
+
+  /** Longest animation duration across the primary model and all `<extra-model>` entries. */
+  val combinedAnimationDuration: Double
+    get() {
+      var maxDur = animationDuration
+      for (em in _extraModels) {
+        if (em.animationDuration > maxDur) maxDur = em.animationDuration
+      }
+      return maxDur
+    }
+
+  /** Transforms a hotspot position/normal by the `<extra-model>` transform at [modelIndex] (`1..N`). */
+  fun transformHotspot(
+    position: DoubleArray,
+    normal: DoubleArray,
+    modelIndex: Int,
+  ): Pair<DoubleArray, DoubleArray> {
+    val idx = modelIndex - 1
+    if (idx < 0 || idx >= _extraModels.size) return position.copyOf() to normal.copyOf()
+    val em = _extraModels[idx]
+    return em.transformPoint(position) to em.transformNormal(normal)
+  }
+
+  /** Sets `ar-usdz-max-texture-size` (clamped to `>= 16`, or `null` for `'auto'`). */
+  fun setARUsdzMaxTextureSize(maxSize: Int?) {
+    arUsdzMaxTextureSize = if (maxSize != null && maxSize > 0) Math.max(16, maxSize) else null
+  }
+
+  /** Updates AR tracking status and notifies [onARTrackingChanged] on transitions. */
+  fun setARTrackingStatus(status: ARTrackingStatus) {
+    if (arTrackingStatus == status) return
+    arTrackingStatus = status
+    onARTrackingChanged?.invoke(status)
+  }
+
   /** Named camera bookmarks parsed from `scenes[scene].extras.bookmarks`. */
   val cameraBookmarks: List<CameraBookmark>
 
@@ -3791,5 +3938,100 @@ class XRLiveRuntimeSession(gltfJson: String) {
         q[3] = 1.0
       }
     }
+  }
+}
+
+/** AR tracking state (`<model-viewer>` `ar-tracking` parity). */
+enum class ARTrackingStatus(val wireValue: String) {
+  TRACKING("tracking"),
+  NOT_TRACKING("not-tracking"),
+}
+
+/** Declarative `<extra-model>` specification (`<model-viewer>` v4.4.0 multi-model parity). */
+class ExtraModelSpec(
+  val id: String,
+  val src: String,
+  offset: DoubleArray = doubleArrayOf(0.0, 0.0, 0.0),
+  orientation: DoubleArray = doubleArrayOf(0.0, 0.0, 0.0),
+  scale: DoubleArray = doubleArrayOf(1.0, 1.0, 1.0),
+  val animationName: String? = null,
+  animationDuration: Double = 0.0,
+  val background: Boolean = false,
+  localBoundsMin: DoubleArray = doubleArrayOf(-0.5, -0.5, -0.5),
+  localBoundsMax: DoubleArray = doubleArrayOf(0.5, 0.5, 0.5),
+) {
+  val offset: DoubleArray = offset.copyOf(3)
+  val orientation: DoubleArray = orientation.copyOf(3)
+  val scale: DoubleArray = DoubleArray(3) { i -> if (i < scale.size) scale[i] else 1.0 }
+  val animationDuration: Double = if (animationDuration.isFinite() && animationDuration > 0.0) animationDuration else 0.0
+  val localBoundsMin: DoubleArray = localBoundsMin.copyOf(3)
+  val localBoundsMax: DoubleArray = localBoundsMax.copyOf(3)
+
+  /** Quaternion `[x, y, z, w]` matching `<model-viewer>` YXZ Euler (`roll, pitch, yaw`). */
+  fun quaternion(): DoubleArray {
+    val roll = orientation[0]
+    val pitch = orientation[1]
+    val yaw = orientation[2]
+    val c1 = Math.cos(pitch * 0.5)
+    val s1 = Math.sin(pitch * 0.5)
+    val c2 = Math.cos(yaw * 0.5)
+    val s2 = Math.sin(yaw * 0.5)
+    val c3 = Math.cos(roll * 0.5)
+    val s3 = Math.sin(roll * 0.5)
+    return doubleArrayOf(
+      s1 * c2 * c3 + c1 * s2 * s3,
+      c1 * s2 * c3 - s1 * c2 * s3,
+      c1 * c2 * s3 - s1 * s2 * c3,
+      c1 * c2 * c3 + s1 * s2 * s3,
+    )
+  }
+
+  private fun rotateVec(q: DoubleArray, vx: Double, vy: Double, vz: Double): DoubleArray {
+    val qx = q[0]
+    val qy = q[1]
+    val qz = q[2]
+    val qw = q[3]
+    val tx = 2.0 * (qy * vz - qz * vy)
+    val ty = 2.0 * (qz * vx - qx * vz)
+    val tz = 2.0 * (qx * vy - qy * vx)
+    return doubleArrayOf(
+      vx + qw * tx + (qy * tz - qz * ty),
+      vy + qw * ty + (qz * tx - qx * tz),
+      vz + qw * tz + (qx * ty - qy * tx),
+    )
+  }
+
+  fun transformPoint(p: DoubleArray): DoubleArray {
+    val q = quaternion()
+    val r = rotateVec(q, p[0] * scale[0], p[1] * scale[1], p[2] * scale[2])
+    return doubleArrayOf(r[0] + offset[0], r[1] + offset[1], r[2] + offset[2])
+  }
+
+  fun transformNormal(n: DoubleArray): DoubleArray {
+    val nx = if (Math.abs(scale[0]) > 1e-12) n[0] / scale[0] else n[0]
+    val ny = if (Math.abs(scale[1]) > 1e-12) n[1] / scale[1] else n[1]
+    val nz = if (Math.abs(scale[2]) > 1e-12) n[2] / scale[2] else n[2]
+    val r = rotateVec(quaternion(), nx, ny, nz)
+    val len = Math.sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2])
+    return if (len > 1e-12) doubleArrayOf(r[0] / len, r[1] / len, r[2] / len) else doubleArrayOf(0.0, 1.0, 0.0)
+  }
+
+  fun worldBounds(): Pair<DoubleArray, DoubleArray> {
+    val lo = doubleArrayOf(Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY)
+    val hi = doubleArrayOf(Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY)
+    for (mask in 0 until 8) {
+      val corner =
+        doubleArrayOf(
+          if ((mask and 1) != 0) localBoundsMax[0] else localBoundsMin[0],
+          if ((mask and 2) != 0) localBoundsMax[1] else localBoundsMin[1],
+          if ((mask and 4) != 0) localBoundsMax[2] else localBoundsMin[2],
+        )
+      val wp = transformPoint(corner)
+      for (k in 0 until 3) {
+        if (wp[k] < lo[k]) lo[k] = wp[k]
+        if (wp[k] > hi[k]) hi[k] = wp[k]
+      }
+    }
+    return lo to hi
   }
 }

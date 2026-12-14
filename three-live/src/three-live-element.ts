@@ -122,6 +122,14 @@ import {
   type CssNumber,
 } from './css-expr';
 import {
+  ExtraModelElement,
+  defineExtraModel,
+  eulerYXZToQuat,
+  getElPr5,
+  mergeGLBModels,
+  type ExtraModelChangedDetail,
+} from './extra-model';
+import {
   findHotspotElements,
   resolveHotspotPose,
   updateHotspotsForElement,
@@ -149,7 +157,14 @@ import {
   type WebRendererFactory,
   type WebSceneRenderer,
 } from './renderer-adapter';
-import type {ThreeJsView as ThreeView} from './three-js-view';
+import type {
+  EffectComposerInterface,
+  ExternalRendererCamera,
+  ExternalRendererFramingInfo,
+  ExtraModelLoadSpec,
+  RendererInterface,
+  ThreeJsView as ThreeView,
+} from './three-js-view';
 import {
   getWebGLContextBudgetManager,
   type WebGLContextClient,
@@ -216,12 +231,36 @@ export function describeCameraOrientation(
   return `Viewing ${side}`;
 }
 
+export {
+  ExtraModelElement,
+  defineExtraModel,
+  type ExtraModelChangedDetail,
+};
+export type {
+  EffectComposerInterface,
+  ExternalRendererCamera,
+  ExternalRendererFramingInfo,
+  RendererInterface,
+};
+
 export interface ARLaunchOptions {
   model: any;
   iosSrc?: string;
   glbUrl?: string;
   view?: ThreeView;
+  element?: unknown;
   preferredModes?: ARMode[];
+  arScale?: 'auto' | 'fixed';
+  arPlacement?: 'floor' | 'wall';
+  arUsdzMaxTextureSize?: number;
+  prepareUSDZ?: () => Promise<string>;
+  quickLookOptions?: {
+    anchor?: HTMLAnchorElement;
+    download?: string;
+    srcHash?: string;
+    revokeUrl?: boolean;
+    allowScale?: boolean;
+  };
   webXROptions?: {
     onExit?: () => void;
     onError?: (error: Error) => void;
@@ -236,7 +275,7 @@ export interface ARLaunchResult {
 
 export interface ARProvider {
   activateAR(options: ARLaunchOptions): Promise<ARLaunchResult>;
-  createUSDZBlob?(model: any): Blob;
+  createUSDZBlob?(model: any, options?: any): Blob;
 }
 
 export interface ScriptExecutionCallbacks {
@@ -785,9 +824,186 @@ export function getRegisteredPluginAttributes(): string[] {
   return Array.from(pluginObservedAttrs);
 }
 
+const getActiveExtras = (el: {querySelectorAll?: (s: string) => ArrayLike<unknown>}): ExtraModelElement[] =>
+  typeof el.querySelectorAll === 'function'
+    ? (Array.from(el.querySelectorAll('extra-model')) as ExtraModelElement[]).filter((m) => Boolean(m.src))
+    : [];
+
+const extrasChanged = (el: object, next: ExtraModelElement[]): boolean => {
+  const st = getElPr5(el);
+  return next.length !== st.els.length || next.some((m, i) => m !== st.els[i] || (m.src ?? '') !== st.srcs[i]);
+};
+
+const recordExtras = (el: object, list: ExtraModelElement[]): void => {
+  const st = getElPr5(el);
+  st.els = list;
+  st.srcs = list.map((m) => m.src ?? '');
+};
+
+const getARAnchor = (el: ThreeLiveElement & {shadowRoot?: ShadowRoot | null}): HTMLAnchorElement | undefined => {
+  if (typeof document === 'undefined') return undefined;
+  const st = getElPr5(el);
+  if (!st.a) {
+    const a = (st.a = document.createElement('a'));
+    a.style.display = 'none';
+    st.am = (ev: Event) => {
+      if ((ev as MessageEvent).data === '_apple_ar_quicklook_button_tapped') {
+        // tslint:disable-next-line:no-any
+        (el as any).fireEvent('quick-look-button-tapped');
+      }
+    };
+    a.addEventListener?.('message', st.am);
+    (el.shadowRoot ?? el).appendChild?.(a);
+  }
+  return st.a;
+};
+
+// tslint:disable-next-line:no-any
+const fetchExtraSpecs = async (el: any, extraEls: ExtraModelElement[], signal: AbortSignal): Promise<ExtraModelLoadSpec[]> => {
+  const init: RequestInit = {signal, credentials: el.withCredentials ? 'include' : 'same-origin'};
+  return Promise.all(
+    extraEls.map(async (m) => {
+      const rawSrc = m.src!, url = mapResourceUrl(rawSrc);
+      if (!el.checkCapability('remote_content', 'extra-model', {url})) {
+        throw new Error(`Capability 'remote_content' denied for "${sanitizeDiagnosticUrl(url)}".`);
+      }
+      const res = await fetch(url, init);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = await res.arrayBuffer();
+      signal.throwIfAborted();
+      const glb = isJsonGltfBuffer(buf)
+        ? await resolveGltfJsonToGLBData(buf, rawSrc, init, (u) => el.checkCapability('remote_content', 'extra-model', {url: u}))
+        : toGLBData(buf);
+      return {glb, url: rawSrc, offset: m.offset, orientation: m.orientation, scale: m.scale, animationName: m.animationName, background: m.background};
+    }),
+  );
+};
+
+// tslint:disable-next-line:no-any
+const syncExtras = async (el: any, emitLoad: boolean): Promise<void> => {
+  const st = getElPr5(el);
+  if (!el.viewer || (el.src && st.lp)) return;
+  st.ab?.abort();
+  const tok = ++st.tk;
+  const els = getActiveExtras(el);
+  recordExtras(el, els);
+  if (!el.src && !els.length) {
+    el.viewer.clearScene();
+    el.currentModel = el._originalGltfJson = null;
+    el.isModelLoaded = false;
+    el.syncModelVisibility();
+    el.syncSchema();
+    return;
+  }
+  const ctrl = (st.ab = new AbortController());
+  try {
+    const specs = await fetchExtraSpecs(el, els, ctrl.signal);
+    if (tok !== st.tk || !el.viewer) return;
+    const clearP = !el.src;
+    const ws = await el.viewer.loadExtraModels?.(specs, clearP);
+    if (tok !== st.tk || !el.viewer) return;
+    ws?.forEach((w: Model, i: number) => { if (els[i]) els[i].model = w; });
+    if (clearP && specs.length) {
+      el.currentModel = specs[0].glb;
+      el._originalGltfJson = specs[0].glb.gltf ? JSON.parse(JSON.stringify(specs[0].glb.gltf)) : null;
+    }
+    await el.viewer.whenTexturesReady?.();
+    if (tok !== st.tk || !el.viewer) return;
+    el.fireEvent('before-render');
+    el.viewer.render?.();
+    el.isModelLoaded = true;
+    if (!el.posterForcedVisible) el.hidePoster();
+    el.syncModelVisibility();
+    el.updateHotspots();
+    el.syncSchema();
+    if (emitLoad) el.fireEvent('load', {model: el.currentModel, url: el.src || els[0]?.src || undefined});
+  } catch (err: unknown) {
+    if (tok === st.tk && !ctrl.signal.aborted) {
+      el.fireEvent('error', {type: 'loadfailure', sourceError: err});
+    }
+  } finally {
+    if (st.ab === ctrl) st.ab = null;
+  }
+};
+
+// tslint:disable-next-line:no-any
+const onExtraChanged = (el: any, ev: Event): void => {
+  const {target, detail: d} = ev as CustomEvent<ExtraModelChangedDetail>;
+  const m = target as ExtraModelElement | null;
+  if (!m) return;
+  if (d?.srcChanged) { el.trackLoad(syncExtras(el, true)).catch(() => {}); return; }
+  const idx = getActiveExtras(el).indexOf(m);
+  if (idx < 0) return;
+  const mi = (el.viewer?.hasPrimaryModel?.() ?? Boolean(el.src)) ? idx + 1 : idx;
+  el.viewer?.updateModelTransforms?.(mi, d?.offset ?? m.offset, d?.orientation ?? m.orientation, d?.scale ?? m.scale, d?.background ?? m.background);
+  el.viewer?.setExtraModelAnimation?.(mi, d?.animationName ?? m.animationName);
+  el.updateHotspots();
+};
+
+// tslint:disable-next-line:no-any
+const loadExtRenderer = async (el: any): Promise<void> => {
+  const st = getElPr5(el);
+  const ext = st.er as RendererInterface | null;
+  if (!ext) return;
+  el.updateProgress(0);
+  const info = await ext.load((p) => el.updateProgress(p));
+  if (st.er !== ext || !el.viewer) return;
+  el.viewer.applyExternalRendererFraming?.(info);
+  el.fireEvent('before-render');
+  el.viewer.render?.();
+  el.isModelLoaded = true;
+  el.updateProgress(1);
+  if (!el.posterForcedVisible) el.hidePoster();
+  el.syncModelVisibility();
+  el.fireEvent('load', {url: el.src ?? undefined});
+};
+
+// tslint:disable-next-line:no-any
+const buildExportGLB = async (el: any, maxTex?: number, includeBg = true): Promise<GLBData> => {
+  const extras = el.viewer?.getExtraModelExportEntries?.(includeBg) ?? [];
+  const hasPrimary = Boolean(el.currentModel) && (
+    typeof el.viewer?.hasPrimaryModel === 'function'
+      ? el.viewer.hasPrimaryModel()
+      : (Boolean(el.src) || !extras.length)
+  );
+  const toBuf = (b: Uint8Array | ArrayBuffer | undefined): ArrayBuffer => {
+    if (b instanceof Uint8Array) {
+      const c = new Uint8Array(b.byteLength);
+      c.set(b);
+      return c.buffer;
+    }
+    return b ?? new ArrayBuffer(0);
+  };
+  const list: Array<{glb: GLBData; offset?: [number, number, number]; orientation?: [number, number, number]; scale?: [number, number, number]}> = [];
+  if (hasPrimary && el.currentModel) {
+    const raw = el.currentModel;
+    const glbData: GLBData = raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)
+      ? toGLBData(raw)
+      : typeof raw === 'object' && 'gltf' in raw
+        ? (raw as GLBData)
+        : (() => { throw new Error('Current model cannot be exported as glTF/GLB.'); })();
+    const synced = await el.model.exportToGltf(glbData.gltf, glbData.bin, maxTex);
+    const t = el.modelTransform();
+    if (!extras.length) {
+      return {...glbData, gltf: el.withModelTransform({...glbData, gltf: synced.gltf}).gltf, bin: toBuf(synced.bin)};
+    }
+    list.push({
+      glb: {...glbData, gltf: synced.gltf, bin: toBuf(synced.bin)},
+      orientation: t?.o as [number, number, number] | undefined,
+      scale: t?.s as [number, number, number] | undefined,
+    });
+  }
+  for (const ex of extras) {
+    const synced = await ex.model.exportToGltf(ex.glb.gltf, ex.glb.bin, maxTex);
+    list.push({glb: {...ex.glb, gltf: synced.gltf, bin: toBuf(synced.bin)}, offset: ex.offset, orientation: ex.orientation, scale: ex.scale});
+  }
+  if (!list.length) throw new Error(`No 3D model is loaded in <${PRIMARY_ELEMENT_TAG}>.`);
+  return mergeGLBModels(list);
+};
+
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
       ' ',
     );
 
@@ -1374,6 +1590,11 @@ export class ThreeLiveElement extends BaseElement {
     this.isConnectedEl = true;
     connectedThreeLiveElements.add(this);
     this.syncPluginAttributeObserver();
+    const pr5 = getElPr5(this);
+    if (!pr5.cb && typeof this.addEventListener === 'function') {
+      pr5.cb = (ev: Event) => onExtraChanged(this, ev);
+      this.addEventListener('extra-model-changed', pr5.cb);
+    }
     this.setupDOM();
     this.setupAccessibility();
     this.setupResizeObserver();
@@ -1410,6 +1631,10 @@ export class ThreeLiveElement extends BaseElement {
     const scriptSrc = this.getAttribute('script-src');
     if (src) {
       this.loadModel(src).catch(() => {});
+    } else if (getElPr5(this).er) {
+      loadExtRenderer(this).catch(() => {});
+    } else if (getActiveExtras(this).length > 0) {
+      this.trackLoad(syncExtras(this, true)).catch(() => {});
     } else if (scriptSrc) {
       this.scheduleScriptSrc(scriptSrc);
     } else {
@@ -1556,6 +1781,21 @@ export class ThreeLiveElement extends BaseElement {
 
   disconnectedCallback(): void {
     this.isConnectedEl = false;
+    const pr5 = getElPr5(this);
+    pr5.ab?.abort();
+    pr5.ab = null;
+    if (pr5.cb && typeof this.removeEventListener === 'function') {
+      this.removeEventListener('extra-model-changed', pr5.cb);
+      pr5.cb = null;
+    }
+    if (pr5.a) {
+      if (pr5.am) {
+        pr5.a.removeEventListener?.('message', pr5.am);
+        pr5.am = null;
+      }
+      pr5.a.remove?.();
+      pr5.a = null;
+    }
     this.interactStop?.(this.interactSource ?? 'none', 'pointercancel');
     this.syncScrollListener();
     this.pluginAttrObserver?.disconnect();
@@ -1634,6 +1874,21 @@ export class ThreeLiveElement extends BaseElement {
       case 'src':
         if (newVal && (this.isRevealed || !this.isConnectedEl || this.reveal === 'auto')) {
           this.loadModel(newVal).catch(() => {});
+        } else if (!newVal) {
+          this.beginLoad().abort();
+          const pr5 = getElPr5(this);
+          pr5.ab?.abort();
+          pr5.lp = false;
+          if (getActiveExtras(this).length > 0) {
+            this.trackLoad(syncExtras(this, true)).catch(() => {});
+          } else {
+            this.viewer?.clearScene();
+            this.currentModel = null;
+            this._originalGltfJson = null;
+            this.isModelLoaded = false;
+            recordExtras(this, []);
+            this.syncModelVisibility();
+          }
         }
         this.syncSchema();
         break;
@@ -1835,6 +2090,11 @@ export class ThreeLiveElement extends BaseElement {
       case 'orientation':
       case 'scale':
         this.syncModelTransform();
+        break;
+
+      case 'ar-placement':
+      case 'ar-scale':
+      case 'ar-usdz-max-texture-size':
         break;
 
       case 'skybox-height':
@@ -2252,6 +2512,9 @@ export class ThreeLiveElement extends BaseElement {
     this._arStatus = status;
     if (typeof this.setAttribute === 'function') {
       this.setAttribute('ar-status', status);
+    }
+    if (status === 'not-presenting') {
+      this.removeAttribute?.('ar-tracking');
     }
     this.fireEvent('ar-status', error ? {status, error} : {status});
   }
@@ -2674,7 +2937,7 @@ export class ThreeLiveElement extends BaseElement {
   // Public Imperative API
   // -------------------------------------------------------------------------
 
-  public play(options?: {repetitions?: number; pingpong?: boolean}): void {
+  public play(options?: {repetitions?: number; pingpong?: boolean; modelIndex?: number}): void {
     this.viewer?.playAnimation(this.animationName || undefined, options);
     const anims = this.viewer?.getAvailableAnimations?.();
     if (!anims || anims.length > 0) {
@@ -2685,6 +2948,79 @@ export class ThreeLiveElement extends BaseElement {
   public pause(): void {
     this.viewer?.pauseAnimation();
     this.fireEvent('pause');
+  }
+
+  get extraModels(): Model[] {
+    return this.viewer?.getExtraModels?.() ?? [];
+  }
+
+  get arUsdzMaxTextureSize(): number {
+    const raw = this.getAttr('ar-usdz-max-texture-size');
+    const n = raw && raw.trim().toLowerCase() !== 'auto' ? parseInt(raw, 10) : NaN;
+    return Number.isFinite(n) && n > 0 ? Math.max(16, n) : Infinity;
+  }
+
+  set arUsdzMaxTextureSize(value: number | string | null) {
+    const n = value == null || value === '' || String(value).trim().toLowerCase() === 'auto'
+      ? NaN
+      : Number(value);
+    if (Number.isFinite(n) && n > 0) {
+      this.setAttribute('ar-usdz-max-texture-size', String(Math.max(16, Math.floor(n))));
+    } else {
+      this.removeAttribute('ar-usdz-max-texture-size');
+    }
+  }
+
+  public registerEffectComposer(effectComposer: EffectComposerInterface): void {
+    getElPr5(this).ec = effectComposer;
+    this.viewer?.setEffectComposer?.(effectComposer);
+  }
+
+  public unregisterEffectComposer(): void {
+    getElPr5(this).ec = null;
+    this.viewer?.setEffectComposer?.(null);
+  }
+
+  public registerRenderer(renderer: RendererInterface): void {
+    const pr5 = getElPr5(this);
+    const prev = pr5.er as RendererInterface | null;
+    pr5.er = renderer;
+    if (this.viewer) {
+      this.viewer.setExternalRenderer?.(renderer);
+      if (this.isConnectedEl) loadExtRenderer(this).catch(() => {});
+    } else if (prev && prev !== renderer) {
+      prev.dispose?.();
+    }
+  }
+
+  public unregisterRenderer(): void {
+    const pr5 = getElPr5(this);
+    const prev = pr5.er as RendererInterface | null;
+    pr5.er = null;
+    if (this.viewer) this.viewer.setExternalRenderer?.(null);
+    else prev?.dispose?.();
+  }
+
+  private getOrCreateARAnchor(): HTMLAnchorElement | undefined {
+    return getARAnchor(this);
+  }
+
+  public async prepareUSDZ(): Promise<string> {
+    if (this.inflightLoads?.size) await Promise.allSettled([...this.inflightLoads]);
+    if (!this.isModelLoaded) {
+      if (this.src) await this.loadModel(this.src);
+      else if (getActiveExtras(this).length > 0) await syncExtras(this, true);
+    }
+    if (!this.currentModel && !this.extraModels.length) return '';
+    const reg = getSharedRegistry();
+    const createUsdz = reg.arProvider?.createUSDZBlob ?? reg.xrSceneConverter?.createUSDZBlob;
+    if (typeof createUsdz !== 'function') throw new Error('USDZ exporter not bundled.');
+
+    const maxTex = this.arUsdzMaxTextureSize;
+    const cap = Number.isFinite(maxTex) ? maxTex : undefined;
+    const merged = await buildExportGLB(this, cap, false);
+    const blob = createUsdz(merged, {includeAnchoringProperties: this.arPlacement !== 'wall', maxTextureSize: cap});
+    return URL.createObjectURL(blob!);
   }
 
   /** Names of currently appended (blended) animations (`<model-viewer>` parity). */
@@ -2727,34 +3063,8 @@ export class ThreeLiveElement extends BaseElement {
     onlyVisible?: boolean;
     maxTextureSize?: number;
   }): Promise<Blob> {
-    const model = this.currentModel;
-    if (!model) {
-      throw new Error(`No 3D model is loaded in <${PRIMARY_ELEMENT_TAG}>.`);
-    }
-    const glbData: GLBData =
-      model instanceof ArrayBuffer || ArrayBuffer.isView(model)
-        ? toGLBData(model)
-        : typeof model === 'object' && 'gltf' in model
-          ? (model as GLBData)
-          : (() => {
-              throw new Error('Current model cannot be exported as glTF/GLB.');
-            })();
-
-    // Sync live scene-graph material/texture/sampler/variant edits into a cloned glTF+BIN.
-    const synced = await this.model.exportToGltf(
-      glbData.gltf,
-      glbData.bin,
-      options?.maxTextureSize,
-    );
-    const exportGltf = this.withModelTransform({
-      ...glbData,
-      gltf: synced.gltf,
-    }).gltf;
-    const packedBuf = packGLBDataToArrayBuffer({
-      ...glbData,
-      gltf: exportGltf,
-      bin: synced.bin,
-    });
+    const merged = await buildExportGLB(this, options?.maxTextureSize, true);
+    const packedBuf = packGLBDataToArrayBuffer(merged);
     if (options?.binary !== false) {
       return new Blob([packedBuf], {type: 'model/gltf-binary'});
     }
@@ -2986,7 +3296,7 @@ export class ThreeLiveElement extends BaseElement {
   /** Adds, updates, or removes the `generate-schema` JSON-LD script. */
   private syncSchema(): void {
     if (typeof document === 'undefined' || !document.head) return;
-    const src = this.getAttr('src');
+    const src = this.getAttr('src') || getActiveExtras(this)[0]?.src || null;
     if (!this.generateSchema || !src || !this.isConnectedEl) {
       this.schemaEl?.remove();
       this.schemaEl = null;
@@ -3030,6 +3340,7 @@ export class ThreeLiveElement extends BaseElement {
     z: number;
     toString(): string;
   } {
+    this.viewer?.updateBoundingBoxAndShadowIfDirty?.();
     const b = this.viewer?.bounds;
     if (!b || !b.min || !b.max) return vec3WithUnits(0, 0, 0);
     return vec3WithUnits(
@@ -3046,6 +3357,7 @@ export class ThreeLiveElement extends BaseElement {
     z: number;
     toString(): string;
   } {
+    this.viewer?.updateBoundingBoxAndShadowIfDirty?.();
     const c = this.viewer?.bounds?.center;
     if (!c) return vec3WithUnits(0, 0, 0);
     return vec3WithUnits(c[0], c[1], c[2]);
@@ -3090,12 +3402,14 @@ export class ThreeLiveElement extends BaseElement {
     position: {x: number; y: number; z: number; toString(): string};
     normal: {x: number; y: number; z: number; toString(): string};
     uv: {u: number; v: number; toString(): string} | null;
+    modelIndex?: number;
   } | null {
     const hit = this.viewer?.raycastFromScreenPoint(pixelX, pixelY);
     if (!hit) return null;
     const h = hit as HitDetail & {
       modelPoint?: [number, number, number];
       modelNormal?: [number, number, number];
+      modelIndex?: number;
       uv?: [number, number] | null;
     };
     const [px, py, pz] = h.modelPoint || hit.hitPoint || (hit as any).point;
@@ -3104,6 +3418,7 @@ export class ThreeLiveElement extends BaseElement {
       position: vec3WithUnits(px, py, pz),
       normal: vec3WithUnits(nx, ny, nz),
       uv: h.uv ? vec2UV(h.uv[0], h.uv[1]) : null,
+      ...(typeof h.modelIndex === 'number' ? {modelIndex: h.modelIndex} : {}),
     };
   }
 
@@ -3118,7 +3433,13 @@ export class ThreeLiveElement extends BaseElement {
     const hitMat = this.viewer?.materialFromPoint?.(pixelX, pixelY);
     if (!hitMat) return null;
     const mats = this.model.materials;
-    return mats.find((m) => m === hitMat || m.index === hitMat.index) ?? null;
+    const exactPrimary = mats.find((m) => m === hitMat);
+    if (exactPrimary) return exactPrimary;
+    for (const em of this.extraModels) {
+      const exactExtra = em.materials.find((m) => m === hitMat);
+      if (exactExtra) return exactExtra;
+    }
+    return mats.find((m) => m.index === hitMat.index) ?? null;
   }
 
   public queryHotspot(name: string): {
@@ -3245,11 +3566,19 @@ export class ThreeLiveElement extends BaseElement {
   ): Promise<GLBData | undefined> {
     current.signal.throwIfAborted();
     this._originalGltfJson = null;
+    if (getElPr5(this).er) {
+      await loadExtRenderer(this);
+      return undefined;
+    }
     if (!this.viewer) {
       this.currentModel = model;
       this.currentModelLimits = limits;
       return undefined;
     }
+    const pr5 = getElPr5(this);
+    pr5.ab?.abort();
+    pr5.ab = null;
+    pr5.lp = true;
     try {
       let resolvedModel: GLBData | ArrayBuffer | ArrayBufferView;
       const fetchInit: RequestInit = {
@@ -3395,6 +3724,16 @@ export class ThreeLiveElement extends BaseElement {
       if (!this.viewer) return glbData;
       await this.viewer.loadGLBData(glbData, effectiveLimits);
       current.signal.throwIfAborted();
+      // Load any connected `<extra-model>` children together in the same load cycle.
+      const extraEls = getActiveExtras(this);
+      if (extraEls.length > 0) {
+        const specs = await fetchExtraSpecs(this, extraEls, current.signal);
+        current.signal.throwIfAborted();
+        const wrappers = await this.viewer.loadExtraModels?.(specs, false);
+        wrappers?.forEach((w, i) => { if (extraEls[i]) extraEls[i].model = w; });
+      }
+      recordExtras(this, extraEls);
+      pr5.lp = false;
       const targetAttr = this.getAttr('camera-target');
       if (targetAttr && /\bauto\b/i.test(targetAttr)) {
         const t = this.parseCameraTarget(targetAttr);
@@ -3462,6 +3801,7 @@ export class ThreeLiveElement extends BaseElement {
       });
       return glbData;
     } catch (err: any) {
+      pr5.lp = false;
       if (!current.signal.aborted) {
         this._lastAssetResolution = null;
         this.emitError(err, 'load');
@@ -3539,18 +3879,29 @@ export class ThreeLiveElement extends BaseElement {
 
     try {
       this.setARStatus('session-started');
+      const heroUrl =
+        typeof this.currentModel === 'string'
+          ? this.currentModel
+          : (this.getAttr('src') || getActiveExtras(this)[0]?.src || undefined);
+      const hi = heroUrl ? heroUrl.indexOf('#') : -1;
+      const srcHash = hi >= 0 ? heroUrl!.slice(hi + 1) : undefined;
       const result = await arProvider.activateAR({
         model: this.withModelTransform(this.currentModel) as any,
         iosSrc: rawIosSrc || undefined,
-        glbUrl:
-          typeof this.currentModel === 'string'
-            ? this.currentModel
-            : (this.getAttr('src') || undefined),
+        glbUrl: heroUrl,
         view: this.viewer || undefined,
         element: this,
         preferredModes: preferredModes.length > 0 ? preferredModes : undefined,
         arScale: this.arScale,
         arPlacement: this.arPlacement,
+        arUsdzMaxTextureSize: Number.isFinite(this.arUsdzMaxTextureSize)
+          ? this.arUsdzMaxTextureSize
+          : undefined,
+        prepareUSDZ: () => this.prepareUSDZ(),
+        quickLookOptions: {
+          anchor: getARAnchor(this),
+          srcHash,
+        },
         webXROptions: {
           onExit: () => {
             this.activeXRSession = null;
@@ -3576,14 +3927,11 @@ export class ThreeLiveElement extends BaseElement {
           this.checkCapability('external_handoff', 'quick-look-download')
         ) {
           try {
-            const usdzBlob =
+            const url =
               this.currentModel instanceof Blob &&
               this.currentModel.type === 'model/vnd.usdz+zip'
-                ? this.currentModel
-                : arProvider.createUSDZBlob(
-                    this.withModelTransform(this.currentModel),
-                  );
-            const url = URL.createObjectURL(usdzBlob);
+                ? URL.createObjectURL(this.currentModel)
+                : await this.prepareUSDZ();
             const a = document.createElement('a');
             a.href = url;
             a.download = 'three_live_model.usdz';
@@ -4255,6 +4603,10 @@ export class ThreeLiveElement extends BaseElement {
         this.syncHotspotSlots();
         this.updateARButtonVisibility();
         this.ensureFocusableHotspots();
+        const extraEls = getActiveExtras(this);
+        if (extrasChanged(this, extraEls)) {
+          this.trackLoad(syncExtras(this, true)).catch(() => {});
+        }
         if (this.viewer) {
           this.updateHotspots();
         }
@@ -4263,7 +4615,13 @@ export class ThreeLiveElement extends BaseElement {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['data-position', 'data-normal', 'data-surface', 'slot'],
+        attributeFilter: [
+          'data-position',
+          'data-normal',
+          'data-surface',
+          'data-model-index',
+          'slot',
+        ],
       });
     }
   }
@@ -4476,9 +4834,17 @@ export class ThreeLiveElement extends BaseElement {
       this.applyCameraOrbit(cameraOrbitStr);
     }
 
+    const pr5 = getElPr5(this);
+    if (pr5.ec) this.viewer.setEffectComposer?.(pr5.ec as EffectComposerInterface);
+    if (pr5.er) this.viewer.setExternalRenderer?.(pr5.er as RendererInterface);
+
     if (this.currentModel) {
       this.loadModelWithLimits(this.currentModel, this.currentModelLimits);
     }
+  }
+
+  private syncExtraModels(emitLoad: boolean): Promise<void> {
+    return this.trackLoad(syncExtras(this, emitLoad));
   }
 
   private setupResizeObserver(): void {
@@ -4872,16 +5238,7 @@ export class ThreeLiveElement extends BaseElement {
     const g = (model as any)?.gltf;
     if (!t || !g || !Array.isArray(g.scenes)) return model;
     const [roll, pitch, yaw] = t.o;
-    // Quaternion of a YXZ Euler (pitch about X, yaw about Y, roll about Z).
-    const c1 = Math.cos(pitch / 2), s1 = Math.sin(pitch / 2);
-    const c2 = Math.cos(yaw / 2), s2 = Math.sin(yaw / 2);
-    const c3 = Math.cos(roll / 2), s3 = Math.sin(roll / 2);
-    const rotation = [
-      s1 * c2 * c3 + c1 * s2 * s3,
-      c1 * s2 * c3 - s1 * c2 * s3,
-      c1 * c2 * s3 - s1 * s2 * c3,
-      c1 * c2 * c3 + s1 * s2 * s3,
-    ];
+    const rotation = eulerYXZToQuat(roll, pitch, yaw);
     const nodes = [...(g.nodes ?? [])];
     const scenes = g.scenes.map((sc: {nodes?: number[]}) => {
       nodes.push({name: 'model-transform', rotation, scale: t.s, children: sc.nodes ?? []});

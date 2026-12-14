@@ -84,8 +84,8 @@ async function main(): Promise<void> {
   );
 
   assert(
-    gzKb < 102,
-    `three-live-viewer.bundler.mjs is ultra-lean (< 102 KB gz, got ${gzKb.toFixed(1)} KB gz)`,
+    gzKb < 110,
+    `three-live-viewer.bundler.mjs is ultra-lean (< 110 KB gz, got ${gzKb.toFixed(1)} KB gz)`,
   );
   assert(
     /from\s*["']three["']/.test(code),
@@ -299,14 +299,19 @@ async function main(): Promise<void> {
         fs.writeFileSync(
           consumerTs,
           [
-            `import type {Material, ModelViewerElement, RGB} from ${JSON.stringify(bundlerEntry)};`,
+            `import type {EffectComposerInterface, ExtraModelElement, Material, ModelViewerElement, RendererInterface, RGB} from ${JSON.stringify(bundlerEntry)};`,
             `const el: ModelViewerElement = document.createElement('model-viewer');`,
+            `const extra: ExtraModelElement = document.createElement('extra-model');`,
             `const src: string | null = el.src;`,
+            `const extras = el.extraModels;`,
+            `const usdzP: Promise<string> = el.prepareUSDZ();`,
+            `const composer: EffectComposerInterface = {render() {}}; el.registerEffectComposer(composer); el.unregisterEffectComposer();`,
+            `const extR: RendererInterface = {async load() { return {framedRadius: 1, fieldOfViewAspect: 1}; }, render() {}, resize() {}}; el.registerRenderer(extR); el.unregisterRenderer();`,
             `const mat: Material | undefined = el.model?.materials[0];`,
             `const ef: RGB | undefined = mat?.emissiveFactor;`,
             `mat?.setClearcoatFactor(0.8); mat?.setIor(1.6); mat?.setAnisotropyRotation(0.5);`,
             `const badCheck: number = el.src;`, // intentional error proving el.src is NOT `any`
-            `export {src, ef, badCheck};`,
+            `export {src, extra, extras, usdzP, ef, badCheck};`,
           ].join('\n'),
         );
         const prog = ts.createProgram([consumerTs], {

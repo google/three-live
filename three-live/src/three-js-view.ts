@@ -165,6 +165,7 @@ import {
   parseTimeOfDay,
   type DaylightLampsMode,
 } from './daylight';
+import {parseExtraVec3} from './extra-model';
 import {
   doesCutawaySuppressShadow,
   getDecoder,
@@ -504,6 +505,115 @@ const resolveBlend = (
   return {b: getBlend(v), clip, action, name: targetName};
 };
 
+export interface EffectComposerInterface {
+  setRenderer?(renderer: unknown): void;
+  setMainScene?(scene: unknown): void;
+  setMainCamera?(camera: unknown): void;
+  setSize?(width: number, height: number): void;
+  beforeRender?(time: number, delta: number): void;
+  render(deltaTime?: number): void;
+}
+
+export interface ExternalRendererFramingInfo {
+  framedRadius: number;
+  fieldOfViewAspect: number;
+}
+
+export interface ExternalRendererCamera {
+  viewMatrix: number[];
+  projectionMatrix: number[];
+}
+
+export interface RendererInterface {
+  load(progressCallback: (progress: number) => void): Promise<ExternalRendererFramingInfo>;
+  render(camera: ExternalRendererCamera): void;
+  resize(width: number, height: number): void;
+  dispose?(): void;
+}
+
+export interface ExtraModelLoadSpec {
+  glb: GLBData;
+  url: string;
+  offset?: string | null;
+  orientation?: string | null;
+  scale?: string | null;
+  animationName?: string | null;
+  background?: boolean;
+}
+
+interface ExtraModelRuntimeEntry {
+  r: THREE.Object3D;
+  ms: THREE.Mesh[];
+  // tslint:disable-next-line:no-any
+  g: any;
+  // tslint:disable-next-line:no-any
+  p: any;
+  m: SceneGraphModel | null;
+  mx: THREE.AnimationMixer | null;
+  cl: THREE.AnimationClip[];
+  ac: THREE.AnimationAction | null;
+  an: string | null;
+  bg: boolean;
+  o: [number, number, number];
+  ro: [number, number, number];
+  s: [number, number, number];
+  gb: GLBData;
+}
+
+interface ViewPr5State {
+  pm: THREE.Mesh[];
+  em: ExtraModelRuntimeEntry[];
+  ec: EffectComposerInterface | null;
+  er: RendererInterface | null;
+  et: number;
+  lg: number;
+}
+
+const _vPr5 = new WeakMap<object, ViewPr5State>();
+const vPr5 = (v: object): ViewPr5State => {
+  let s = _vPr5.get(v);
+  if (!s) {
+    s = {pm: [], em: [], ec: null, er: null, et: 0, lg: 0};
+    _vPr5.set(v, s);
+  }
+  return s;
+};
+
+const isGlassMesh = (m: THREE.Mesh): boolean => {
+  const mats = Array.isArray(m.material) ? m.material : [m.material];
+  return mats.length > 0 && mats.every((mt) => Boolean((mt as THREE.Material)?.transparent));
+};
+
+const pickAnimClip = (
+  clips: THREE.AnimationClip[],
+  name: string | null | undefined,
+): THREE.AnimationClip | undefined => {
+  if (!clips.length) return undefined;
+  if (name != null && name !== '') {
+    const byName = clips.find((c) => c.name === name);
+    if (byName) return byName;
+    const idx = Number(name);
+    if (Number.isInteger(idx) && idx >= 0 && idx < clips.length) return clips[idx];
+  }
+  return clips[0];
+};
+
+const clearExtraEntries = (v: ThreeJsView, disposeSubtree: (o: THREE.Object3D) => void): void => {
+  const st = vPr5(v);
+  for (const em of st.em) {
+    if (em.mx) { em.mx.stopAllAction(); em.mx.uncacheRoot(em.mx.getRoot()); }
+    em.m?.dispose();
+    em.r.parent?.remove(em.r);
+    disposeSubtree(em.r);
+  }
+  st.em = [];
+};
+
+const viewPxSize = (v: ThreeJsView, dpr: number, w: number, h: number): [number, number] => [
+  Math.ceil(w * dpr),
+  Math.ceil(h * dpr),
+];
+
 export class ThreeJsView implements WebSceneRenderer {
   public static registerPlugin(plugin: ThreeLivePlugin): void {
     registerPlugin(plugin);
@@ -727,6 +837,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private inputSensitivity = 1;
   private minFovDeg = 1;
   private gltfRoot: THREE.Object3D | null = null;
+  public extraUrls: string[] = [];
+  public boundsAndShadowDirty = false;
   private modelOrientation = [0, 0, 0];
   private modelScale = [1, 1, 1];
   private skyboxHeight = 0;
@@ -1449,13 +1561,10 @@ export class ThreeJsView implements WebSceneRenderer {
           root.traverse((obj) => {
             if ((obj as THREE.Mesh).isMesh) {
               const m = obj as THREE.Mesh;
-              const mats = Array.isArray(m.material) ? m.material : [m.material];
-              const isGlassOnly =
-                mats.length > 0 &&
-                mats.every((mt) => Boolean(mt && (mt as THREE.Material).transparent));
-              m.castShadow = this.renderer.shadowMap.enabled && !isGlassOnly;
+              m.castShadow = this.renderer.shadowMap.enabled && !isGlassMesh(m);
               m.receiveShadow = this.renderer.shadowMap.enabled;
               m.userData.__tlMeshIndex = meshIdx;
+              m.userData.__tlModelIndex = 0;
               const assoc = associations?.get(m);
               const parentAssoc = m.parent ? associations?.get(m.parent) : undefined;
               m.userData.__tlGltfMesh = assoc?.meshes ?? parentAssoc?.meshes ?? meshIdx;
@@ -1536,6 +1645,7 @@ export class ThreeJsView implements WebSceneRenderer {
               meshIdx++;
             }
           });
+          vPr5(this).pm = [...this.meshObjects];
           this.buildMeshBVHs();
           this.invalidateShadowMap();
 
@@ -1866,6 +1976,12 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     this.createdTextures.clear();
     this.meshObjects = [];
+    const pr5 = vPr5(this);
+    pr5.pm = [];
+    pr5.lg++;
+    clearExtraEntries(this, (o) => this.disposeObjectSubtree(o));
+    this.extraUrls = [];
+    this.boundsAndShadowDirty = false;
     this.nodeObjects = [];
     this.meshes = [];
     this.renderSphere = null;
@@ -2026,6 +2142,10 @@ export class ThreeJsView implements WebSceneRenderer {
     const dpr = this.getEffectiveDpr();
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
+    const [pxW, pxH] = viewPxSize(this, dpr, w, h);
+    const pr5 = vPr5(this);
+    pr5.ec?.setSize?.(pxW, pxH);
+    pr5.er?.resize?.(pxW, pxH);
     const key = String(dpr);
     if (!this.opts.onRenderScale || key === this.lastRenderScaleKey) return;
     this.lastRenderScaleKey = key;
@@ -2541,6 +2661,21 @@ export class ThreeJsView implements WebSceneRenderer {
   }): void {
     if (this.destroyed || this.backendReady === false) return;
 
+    if (this.boundsAndShadowDirty) this.updateBoundingBoxAndShadowIfDirty?.();
+
+    const pr5 = vPr5(this);
+    if (!xrOverride && !this.stereoSBS && pr5.er) {
+      if (this.camera) {
+        this.updateCameraTransform();
+        this.camera.updateMatrix();
+        pr5.er.render({
+          viewMatrix: Array.from(this.camera.matrix.elements),
+          projectionMatrix: Array.from(this.camera.projectionMatrix.elements),
+        });
+      }
+      return;
+    }
+
     // Desktop Side-by-Side Stereo (two half-width passes)
     if (!xrOverride && this.stereoSBS) {
       const fullW = Math.max(2, this.canvas?.width || 2);
@@ -2684,7 +2819,18 @@ export class ThreeJsView implements WebSceneRenderer {
         if (this.daylightSkyDome?.visible) {
           this.daylightSkyDome.position.copy(renderCam.position);
         }
-        this.renderer.render(this.scene, renderCam);
+        const useComposer = !xrOverride && !this.stereoSBS && Boolean(pr5.ec);
+        if (useComposer) {
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          const deltaMs = pr5.et > 0 ? Math.max(0, now - pr5.et) : 16;
+          pr5.et = now;
+          pr5.ec!.beforeRender?.(now, deltaMs);
+          pr5.ec!.render(deltaMs);
+        } else {
+          this.renderer.setRenderTarget?.(null);
+          if (!xrOverride) this.renderer.autoClear = true;
+          this.renderer.render(this.scene, renderCam);
+        }
         // On WebGPURenderer, Three.js switches `renderCam.coordinateSystem` to
         // WebGPUCoordinateSystem ([0, 1] NDC Z) inside `render()`, updating
         // `renderCam.projectionMatrix`. Sync `projMatrix` / `vp` immediately so
@@ -2727,19 +2873,21 @@ export class ThreeJsView implements WebSceneRenderer {
           this.bounds,
           this.meshObjects.length > 0,
           Boolean(xrOverride?.isAR),
-          Boolean(this.mixer && this.playingAnimation),
+          Boolean(this.hasAnyMixer() && this.playingAnimation),
         );
-        this.postProcessing.renderOutlines(
-          this,
-          this.renderer,
-          renderCam,
-          vpW,
-          vpH,
-          (entry) =>
-            (entry.object3d ??
-              this.syntheticMeshMap.get(entry)?.obj) as THREE.Mesh | undefined,
-          this.clippingActive ? [this.clippingPlane] : null,
-        );
+        if (!useComposer) {
+          this.postProcessing.renderOutlines(
+            this,
+            this.renderer,
+            renderCam,
+            vpW,
+            vpH,
+            (entry) =>
+              (entry.object3d ??
+                this.syntheticMeshMap.get(entry)?.obj) as THREE.Mesh | undefined,
+            this.clippingActive ? [this.clippingPlane] : null,
+          );
+        }
       } finally {
         if (xrOverride) {
           this.renderer.autoClear = prevAutoClear;
@@ -2779,7 +2927,7 @@ export class ThreeJsView implements WebSceneRenderer {
       );
     }
 
-    if (this.renderer) {
+    if (this.renderer && !( !xrOverride && !this.stereoSBS && pr5.ec )) {
       // Restore clean Three.js state after raw WebGL2 plugins finish.
       this.renderer.resetState?.();
       const bloomW =
@@ -2841,13 +2989,24 @@ export class ThreeJsView implements WebSceneRenderer {
       }
     }
 
-    if (this.mixer && this.playingAnimation) {
-      this.mixer.timeScale = this.animationTimeScale;
-      this.mixer.update(dt);
-      syncPlay(this as unknown as {activeAction: THREE.AnimationAction | null; playingAnimation: boolean}, _blendMap.get(this));
-      this.animationCurrentTimeSec = this.activeAction
-        ? this.activeAction.time
-        : this.mixer.time;
+    if (this.hasAnyMixer() && this.playingAnimation) {
+      const extras = vPr5(this).em;
+      if (this.mixer) {
+        this.mixer.timeScale = this.animationTimeScale;
+        this.mixer.update(dt);
+        syncPlay(this as unknown as {activeAction: THREE.AnimationAction | null; playingAnimation: boolean}, _blendMap.get(this));
+      }
+      let extraRunning = false;
+      for (const em of extras) {
+        if (em.mx) {
+          em.mx.timeScale = this.animationTimeScale;
+          em.mx.update(dt);
+          if (em.ac?.isRunning?.()) extraRunning = true;
+        }
+      }
+      if (!this.playingAnimation && extraRunning) this.playingAnimation = true;
+      else if (!this.mixer && !extraRunning && extras.some((e) => Boolean(e.ac))) this.playingAnimation = false;
+      this.animationCurrentTimeSec = this.getCurrentTime();
       this.syncWorldMatrices();
       this.invalidateShadowMap();
       this.opts?.onAnimationFrame?.();
@@ -2892,7 +3051,7 @@ export class ThreeJsView implements WebSceneRenderer {
         Math.abs(this.targetTheta - this.currTheta) > 1e-4 ||
         Math.abs(this.targetPhi - this.currPhi) > 1e-4 ||
         Math.abs(this.targetDistance - this.currDistance) > 1e-4 ||
-        Boolean(this.mixer && this.playingAnimation);
+        Boolean(this.hasAnyMixer() && this.playingAnimation);
       this.recordRenderDurationForDpr(elapsedMs, interactive);
     }
   }
@@ -2950,7 +3109,7 @@ export class ThreeJsView implements WebSceneRenderer {
     ) {
       return true;
     }
-    if (this.mixer && this.playingAnimation) return true;
+    if (this.hasAnyMixer() && this.playingAnimation) return true;
     if (this.activeVideoCount > 0) return true;
     if (this.adaptiveExposure.enabled && !this.adaptiveExposure.settled) {
       return true;
@@ -3063,7 +3222,7 @@ export class ThreeJsView implements WebSceneRenderer {
           Math.abs(this.targetTheta - this.currTheta) <= 1e-4 &&
           Math.abs(this.targetPhi - this.currPhi) <= 1e-4 &&
           Math.abs(this.targetDistance - this.currDistance) <= 1e-4 &&
-          !(this.mixer && this.playingAnimation)
+          !(this.hasAnyMixer() && this.playingAnimation)
         ) {
           this.dynamicDprScale = 1.0;
           this.renderedAtReducedDpr = false;
@@ -3108,6 +3267,10 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.destroyed) return;
     this.destroyed = true;
     this.stop();
+    const pr5 = vPr5(this);
+    pr5.er?.dispose?.();
+    pr5.er = null;
+    pr5.ec = null;
     this.clearScene();
     this.clearBackdrop();
     if (typeof this.canvas?.removeEventListener === 'function') {
@@ -4353,8 +4516,9 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public stepXRUpdate(dtSec = 1 / 60): void {
-    if (this.mixer && this.playingAnimation) {
-      this.mixer.update(dtSec);
+    if (this.hasAnyMixer() && this.playingAnimation) {
+      this.mixer?.update(dtSec);
+      for (const em of vPr5(this).em) em.mx?.update(dtSec);
       this.syncWorldMatrices();
     }
     for (const plugin of getRegisteredPlugins()) {
@@ -4493,10 +4657,15 @@ export class ThreeJsView implements WebSceneRenderer {
       ? applyNorm(hit.face.normal.clone(), m.matrixWorld)
       : new THREE.Vector3(0, 1, 0);
 
+    const modelIndex =
+      typeof m.userData.__tlModelIndex === 'number'
+        ? m.userData.__tlModelIndex
+        : 0;
     let modelPoint: [number, number, number] | undefined;
     let modelNormal: [number, number, number] | undefined;
-    if (this.modelRoot) {
-      const inv = this.tmpMat4.copy(this.modelRoot.matrixWorld).invert();
+    const targetObj = this.getModels()[modelIndex] ?? this.modelRoot;
+    if (targetObj) {
+      const inv = this.tmpMat4.copy(targetObj.matrixWorld).invert();
       _triP.copy(hit.point).applyMatrix4(inv);
       applyNorm(_triN.copy(normal), inv);
       modelPoint = [_triP.x, _triP.y, _triP.z];
@@ -4538,6 +4707,7 @@ export class ThreeJsView implements WebSceneRenderer {
       ...({
         modelPoint,
         modelNormal,
+        modelIndex,
         uv: hit.uv ? [hit.uv.x, hit.uv.y] : null,
       } as object),
     };
@@ -4567,22 +4737,36 @@ export class ThreeJsView implements WebSceneRenderer {
     if (!Number.isFinite(wA + wB + wC)) return null;
     const gm = typeof mesh.userData.__tlGltfMesh === 'number' ? mesh.userData.__tlGltfMesh : meshIndex;
     const gp = typeof mesh.userData.__tlGltfPrim === 'number' ? mesh.userData.__tlGltfPrim : 0;
-    return `${gm} ${gp} ${a} ${b} ${c} ${wA.toFixed(3)} ${wB.toFixed(3)} ${wC.toFixed(3)}`;
+    const mi = typeof mesh.userData.__tlModelIndex === 'number' ? mesh.userData.__tlModelIndex : 0;
+    const base = `${gm} ${gp} ${a} ${b} ${c} ${wA.toFixed(3)} ${wB.toFixed(3)} ${wC.toFixed(3)}`;
+    return mi > 0 ? `${mi} ${base}` : base;
   }
 
-  public evaluateSurfaceHotspot(surface: string): {
+  public evaluateSurfaceHotspot(
+    surface: string,
+    modelIndexOverride?: number | null,
+  ): {
     position: [number, number, number];
     normal: [number, number, number];
+    modelIndex: number;
   } | null {
     const p = parseSurfaceString(surface);
-    if (!p || p.modelIndex !== 0) return null;
-    const hasGltfIdx = this.meshObjects.some((m) => typeof m.userData.__tlGltfMesh === 'number');
+    if (!p) return null;
+    const mi =
+      typeof modelIndexOverride === 'number' && Number.isInteger(modelIndexOverride) && modelIndexOverride >= 0
+        ? modelIndexOverride
+        : p.modelIndex;
+    const modelMeshes = this.meshObjects.filter(
+      (m) => (m.userData.__tlModelIndex ?? 0) === mi,
+    );
+    if (modelMeshes.length === 0) return null;
+    const hasGltfIdx = modelMeshes.some((m) => typeof m.userData.__tlGltfMesh === 'number');
     const mesh =
-      this.meshObjects.find(
+      modelMeshes.find(
         (m) =>
           m.userData.__tlGltfMesh === p.meshIndex &&
           (m.userData.__tlGltfPrim ?? 0) === p.primitiveIndex,
-      ) ?? (!hasGltfIdx && p.primitiveIndex === 0 ? this.meshObjects[p.meshIndex] : undefined);
+      ) ?? (!hasGltfIdx && p.primitiveIndex === 0 ? modelMeshes[p.meshIndex] : undefined);
     if (!mesh) return null;
     syncModelRoot(this.modelRoot, this.modelRootMatrix);
     if (!readTriVerts(mesh, p.tri[0], p.tri[1], p.tri[2])) return null;
@@ -4606,6 +4790,29 @@ export class ThreeJsView implements WebSceneRenderer {
     return {
       position: [_triP.x, _triP.y, _triP.z],
       normal: [_triN.x, _triN.y, _triN.z],
+      modelIndex: mi,
+    };
+  }
+
+  public transformHotspotForModel(
+    pos: [number, number, number],
+    normal: [number, number, number],
+    modelIndex: number,
+  ): {
+    position: [number, number, number];
+    normal: [number, number, number];
+  } {
+    if (!Number.isInteger(modelIndex) || modelIndex < 0) {
+      return {position: pos, normal};
+    }
+    const target = this.getModels()[modelIndex];
+    if (!target || (modelIndex === 0 && this.gltfRoot)) return {position: pos, normal};
+    target.updateMatrix();
+    _triP.set(pos[0], pos[1], pos[2]).applyMatrix4(target.matrix);
+    applyNorm(_triN.set(normal[0], normal[1], normal[2]), target.matrix);
+    return {
+      position: [_triP.x, _triP.y, _triP.z],
+      normal: [_triN.x, _triN.y, _triN.z],
     };
   }
 
@@ -4620,7 +4827,17 @@ export class ThreeJsView implements WebSceneRenderer {
       ? mesh.material[hit.face.materialIndex ?? 0] ?? mesh.material[0]
       : mesh.material;
     if (!mat) return null;
-    return this.getModel().findMaterialForThreeMaterial(mat);
+    const pr5 = vPr5(this);
+    const primaryHit =
+      !pr5.em.length || this.gltfRoot || pr5.pm.length
+        ? this.getModel().findMaterialForThreeMaterial(mat)
+        : null;
+    if (primaryHit) return primaryHit;
+    for (const em of this.getExtraModels()) {
+      const extraHit = em.findMaterialForThreeMaterial(mat);
+      if (extraHit) return extraHit;
+    }
+    return null;
   }
 
   private resolveSceneNode(target: string | number): THREE.Object3D | null {
@@ -4942,7 +5159,15 @@ export class ThreeJsView implements WebSceneRenderer {
   // ---- Animations, Variants & Transforms ----
 
   public getAvailableAnimations(): string[] {
-    return this.threeClips.map((c) => c.name);
+    const names = this.threeClips.map((c) => c.name);
+    for (const em of vPr5(this).em) {
+      for (const c of em.cl) names.push(c.name);
+    }
+    return names;
+  }
+
+  private hasAnyMixer(): boolean {
+    return Boolean(this.mixer) || vPr5(this).em.some((e) => Boolean(e.mx));
   }
 
   private initMixer(root: THREE.Object3D): void {
@@ -4978,49 +5203,65 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public playAnimation(
     name?: string,
-    options?: {repetitions?: number; pingpong?: boolean},
+    options?: {repetitions?: number; pingpong?: boolean; modelIndex?: number},
   ): void {
-    if (!this.mixer || this.threeClips.length === 0) return;
-    const clip = name
-      ? this.threeClips.find((c) => c.name === name) ?? this.threeClips[0]
-      : this.threeClips[0];
-    if (!clip) return;
-    this.activeAction?.stop();
-    const act = (this.activeAction = this.mixer.clipAction(clip));
-    const b = _blendMap.get(this);
-    if (b) {
-      b.f.delete(act);
-      dropBlend(b, clip.name);
-    }
-    act.stopFading().stopWarping();
+    const targetIdx = typeof options?.modelIndex === 'number' ? options.modelIndex : null;
     const reps = options?.repetitions;
-    if (reps !== undefined && Number.isFinite(reps)) {
-      if (reps <= 0) {
-        act.stop();
-        if (!b || (!b.a.length && !b.f.size)) this.playingAnimation = false;
-        return;
+    const stopZero = reps !== undefined && Number.isFinite(reps) && reps <= 0;
+    const run = (
+      mixer: THREE.AnimationMixer | null,
+      clips: THREE.AnimationClip[],
+      clipName: string | null | undefined,
+      prev: THREE.AnimationAction | null,
+      isPrimary: boolean,
+    ): THREE.AnimationAction | null => {
+      if (!mixer || !clips.length) return prev;
+      const clip = pickAnimClip(clips, clipName)!;
+      prev?.stop();
+      const act = mixer.clipAction(clip);
+      if (isPrimary) {
+        this.activeAction = act;
+        const b = _blendMap.get(this);
+        if (b) { b.f.delete(act); dropBlend(b, clip.name); }
       }
-      const count = Math.floor(reps);
-      const mode = options?.pingpong
-        ? THREE.LoopPingPong
-        : count === 1
-          ? THREE.LoopOnce
-          : THREE.LoopRepeat;
-      act.clampWhenFinished = true;
-      act.setLoop(mode, count).reset();
-      if (this.animationTimeScale < 0 && clip.duration > 0) {
-        act.time = clip.duration;
+      act.stopFading().stopWarping();
+      if (stopZero) { act.stop(); return act; }
+      if (reps !== undefined && Number.isFinite(reps)) {
+        const c = Math.floor(reps);
+        act.clampWhenFinished = true;
+        act.setLoop(options?.pingpong ? _T_LoopPingPong : c === 1 ? _T_LoopOnce : _T_LoopRepeat, c).reset();
+        if (this.animationTimeScale < 0 && clip.duration > 0) act.time = clip.duration;
+      } else {
+        act.clampWhenFinished = false;
+        act.setLoop(options?.pingpong ? _T_LoopPingPong : _T_LoopRepeat, Infinity);
       }
-    } else {
-      act.clampWhenFinished = false;
-      act.setLoop(
-        options?.pingpong ? THREE.LoopPingPong : THREE.LoopRepeat,
-        Infinity,
-      );
+      act.play();
+      return act;
+    };
+
+    const hasP = Boolean(this.gltfRoot);
+    let started = false;
+    if ((targetIdx === null || (hasP && targetIdx === 0)) && this.mixer && this.threeClips.length) {
+      const act = run(this.mixer, this.threeClips, name, this.activeAction, true);
+      if (act && !stopZero) started = true;
     }
-    act.play();
-    this.playingAnimation = true;
-    this.requestRender();
+    const extras = vPr5(this).em;
+    for (let i = 0; i < extras.length; i++) {
+      const em = extras[i];
+      if (targetIdx !== null && targetIdx !== (hasP ? i + 1 : i)) continue;
+      if (!em.mx || !em.cl.length) continue;
+      em.ac = run(em.mx, em.cl, em.an ?? name, em.ac, false);
+      if (em.ac && !stopZero) started = true;
+    }
+    if (started) { this.playingAnimation = true; this.requestRender(); }
+    else if (stopZero) {
+      const b = _blendMap.get(this);
+      const anyRunning =
+        Boolean(this.activeAction?.isRunning?.()) ||
+        Boolean(b && (b.a.length || b.f.size)) ||
+        extras.some((e) => Boolean(e.ac?.isRunning?.()));
+      if (!anyRunning) this.playingAnimation = false;
+    }
   }
 
   public getAppendedAnimations(): string[] {
@@ -5412,7 +5653,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public setAutoplay(enabled: boolean): void {
     this.autoplay = enabled;
-    if (enabled && this.threeClips.length > 0) {
+    if (enabled && this.hasAnyMixer()) {
       this.playAnimation(this.animationName ?? undefined);
     } else if (!enabled) {
       this.pauseAnimation();
@@ -5422,16 +5663,32 @@ export class ThreeJsView implements WebSceneRenderer {
   public evaluateAnimation(timeSec: number): void {
     const clamped = Number.isFinite(timeSec) ? Math.max(0, timeSec) : 0;
     this.animationCurrentTimeSec = clamped;
-    if (!this.mixer || this.threeClips.length === 0) return;
-    if (!this.activeAction) {
-      this.activeAction = this.mixer.clipAction(this.threeClips[0]);
-      this.activeAction.play();
+    let updated = false;
+    const scrub = (
+      mixer: THREE.AnimationMixer | null,
+      clips: THREE.AnimationClip[],
+      act: THREE.AnimationAction | null,
+      name: string | null | undefined,
+    ): THREE.AnimationAction | null => {
+      if (!mixer || !clips.length) return act;
+      const a = act ?? (() => {
+        const x = mixer.clipAction(pickAnimClip(clips, name)!);
+        x.play();
+        return x;
+      })();
+      const prev = mixer.timeScale;
+      mixer.timeScale = 1;
+      a.time = clamped;
+      mixer.update(0);
+      mixer.timeScale = prev;
+      updated = true;
+      return a;
+    };
+    this.activeAction = scrub(this.mixer, this.threeClips, this.activeAction, undefined);
+    for (const em of vPr5(this).em) {
+      em.ac = scrub(em.mx, em.cl, em.ac, em.an);
     }
-    const prevScale = this.mixer.timeScale;
-    this.mixer.timeScale = 1;
-    this.activeAction.time = clamped;
-    this.mixer.update(0);
-    this.mixer.timeScale = prevScale;
+    if (!updated) return;
     this.syncWorldMatrices();
     this.invalidateShadowMap();
     this.opts?.onAnimationFrame?.();
@@ -5439,8 +5696,14 @@ export class ThreeJsView implements WebSceneRenderer {
 
   /** Returns the current animation playback time in seconds (`<model-viewer>` parity). */
   public getCurrentTime(): number {
-    if (this.activeAction) return this.activeAction.time;
-    return this.animationCurrentTimeSec;
+    let maxT = this.activeAction ? this.activeAction.time : 0;
+    const extras = vPr5(this).em;
+    for (const em of extras) {
+      if (em.ac && em.ac.time > maxT) maxT = em.ac.time;
+    }
+    return maxT > 0 || this.activeAction || extras.some((e) => Boolean(e.ac))
+      ? maxT
+      : this.animationCurrentTimeSec;
   }
 
   /** Scrubs the active animation clip to `timeSec` seconds without jumping on resume. */
@@ -5455,10 +5718,15 @@ export class ThreeJsView implements WebSceneRenderer {
     this.render();
   }
 
-  /** Returns the active animation clip duration in seconds (0 if no clip). */
+  /** Returns the longest active animation clip duration across all loaded models (0 if none). */
   public getDuration(): number {
-    const clip = this.activeAction?.getClip?.() ?? this.threeClips[0];
-    return clip && Number.isFinite(clip.duration) ? clip.duration : 0;
+    let maxDur = 0;
+    const check = (c?: THREE.AnimationClip) => {
+      if (c && Number.isFinite(c.duration) && c.duration > maxDur) maxDur = c.duration;
+    };
+    check(this.activeAction?.getClip?.() ?? this.threeClips[0]);
+    for (const em of vPr5(this).em) check(em.ac?.getClip?.() ?? em.cl[0]);
+    return maxDur;
   }
 
   /** Returns the animation playback speed multiplier (`[-10, 10]`, default `1`). */
@@ -5473,15 +5741,38 @@ export class ThreeJsView implements WebSceneRenderer {
       : 1;
     this.animationTimeScale = clamped;
     if (this.mixer) this.mixer.timeScale = clamped;
+    for (const em of vPr5(this).em) {
+      if (em.mx) em.mx.timeScale = clamped;
+    }
   }
 
   private rebuildSceneModel(): SceneGraphModel {
     this.sceneModel?.dispose();
     this.activeVideoCount = 0;
-    this.sceneModel = new SceneGraphModel({
-      gltf: this.gltf,
-      meshes: this.meshObjects,
-      parser: this.gltfParser,
+    const pm = vPr5(this).pm;
+    const primaryMeshes = pm.length ? pm : this.meshObjects;
+    this.sceneModel = this.createSceneGraphModelFor(
+      this.gltf,
+      primaryMeshes,
+      this.gltfParser,
+      true,
+    );
+    this.sceneModelMeshArr = primaryMeshes;
+    return this.sceneModel;
+  }
+
+  private createSceneGraphModelFor(
+    // tslint:disable-next-line:no-any
+    gltf: any,
+    meshes: THREE.Mesh[],
+    // tslint:disable-next-line:no-any
+    parser: any,
+    trackVariants: boolean,
+  ): SceneGraphModel {
+    return new SceneGraphModel({
+      gltf,
+      meshes,
+      parser,
       onUpdate: () => {
         if (this.destroyed) return;
         this.applyDefaultEnvBalance(this.envDielec, this.dlEnvScale);
@@ -5493,6 +5784,7 @@ export class ThreeJsView implements WebSceneRenderer {
         if (this.activeVideoCount > 0) this.requestRender();
       },
       onVariantStateChange: (name) => {
+        if (!trackVariants) return;
         this.variantName = name;
         (this.opts as {onVariantChange?: (n: string | null) => void}).onVariantChange?.(name);
       },
@@ -5515,15 +5807,245 @@ export class ThreeJsView implements WebSceneRenderer {
         return phys;
       },
     });
-    this.sceneModelMeshArr = this.meshObjects;
-    return this.sceneModel;
   }
 
   public getModel(): SceneGraphModel {
-    if (!this.sceneModel || this.sceneModelMeshArr !== this.meshObjects) {
+    const pm = vPr5(this).pm;
+    const primaryMeshes = pm.length ? pm : this.meshObjects;
+    if (!this.sceneModel || this.sceneModelMeshArr !== primaryMeshes) {
       return this.rebuildSceneModel();
     }
     return this.sceneModel;
+  }
+
+  // ---- Multi-Model (<extra-model>) & Extensibility Hooks ----
+
+  public hasPrimaryModel(): boolean {
+    return Boolean(this.gltfRoot);
+  }
+
+  public getModels(): THREE.Object3D[] {
+    const extras = vPr5(this).em.map((e) => e.r);
+    return this.gltfRoot ? [this.gltfRoot, ...extras] : extras;
+  }
+
+  public getExtraModels(): SceneGraphModel[] {
+    return vPr5(this).em.map(
+      (em) => (em.m ??= this.createSceneGraphModelFor(em.g, em.ms, em.p, false)),
+    );
+  }
+
+  public getExtraModelExportEntries(includeBg = true) {
+    const models = this.getExtraModels();
+    return vPr5(this).em
+      .map((em, i) => ({
+        glb: em.gb,
+        model: models[i],
+        offset: [...em.o] as [number, number, number],
+        orientation: [...em.ro] as [number, number, number],
+        scale: [...em.s] as [number, number, number],
+        background: em.bg,
+      }))
+      .filter((e) => includeBg || !e.background);
+  }
+
+  public async loadExtraModels(
+    specs: ExtraModelLoadSpec[],
+    clearPrimary = false,
+  ): Promise<SceneGraphModel[]> {
+    const pr5 = vPr5(this);
+    const gen = ++pr5.lg;
+    if (clearPrimary) {
+      this.clearScene();
+      pr5.lg = gen;
+    } else {
+      clearExtraEntries(this, (o) => this.disposeObjectSubtree(o));
+      this.meshObjects = [...pr5.pm];
+    }
+    this.extraUrls = specs.map((s) => s.url);
+    if (!specs.length) {
+      if (!clearPrimary && this.meshObjects.length) {
+        this.buildMeshBVHs();
+        this.updateFraming(true);
+      }
+      return [];
+    }
+
+    const baseIdx = this.gltfRoot ? 1 : 0;
+    let meshIdx = this.meshObjects.length;
+    const loaded: ExtraModelRuntimeEntry[] = [];
+    const abortLoaded = () => {
+      for (const em of loaded) {
+        if (em.mx) { em.mx.stopAllAction(); em.mx.uncacheRoot(em.mx.getRoot()); }
+        em.r.parent?.remove(em.r);
+        this.disposeObjectSubtree(em.r);
+      }
+    };
+
+    for (let i = 0; i < specs.length; i++) {
+      const spec = specs[i], modelIndex = baseIdx + i;
+      this.sanitizeGltfExternalUris(spec.glb);
+      await this.compressionLoaders.preload(spec.glb.gltf, this.container);
+      if (this.destroyed || gen !== pr5.lg) { abortLoaded(); return []; }
+      this.compressionLoaders.prepareForGltf(spec.glb.gltf, this.loader, this.renderer, this.container);
+      const res = await parseGLBDataWithLoader(this.loader, spec.glb);
+      if (this.destroyed || gen !== pr5.lg) {
+        if (res?.scene) this.disposeObjectSubtree(res.scene);
+        abortLoaded();
+        return [];
+      }
+
+      const root = res.scene ?? new _T_Group();
+      const offset = parseExtraVec3(spec.offset, 0);
+      const orientation = parseExtraVec3(spec.orientation, 0);
+      const scale = parseExtraVec3(spec.scale, 1, true);
+      const background = Boolean(spec.background);
+      root.position.set(offset[0], offset[1], offset[2]);
+      root.quaternion.setFromEuler(new _T_Euler(orientation[1], orientation[2], orientation[0], 'YXZ'));
+      root.scale.set(scale[0], scale[1], scale[2]);
+      root.userData.boundsIgnore = background;
+      this.modelRoot.add(root);
+      root.updateMatrixWorld(true);
+
+      // tslint:disable-next-line:no-any
+      const parser = (res as any).parser ?? null;
+      const assocMap = parser?.associations;
+      const meshes: THREE.Mesh[] = [];
+      let localIdx = 0;
+      root.traverse((obj) => {
+        if (!(obj as THREE.Mesh).isMesh) return;
+        const m = obj as THREE.Mesh;
+        m.castShadow = !background && this.renderer.shadowMap.enabled && !isGlassMesh(m);
+        m.receiveShadow = this.renderer.shadowMap.enabled;
+        m.userData.__tlMeshIndex = meshIdx++;
+        m.userData.__tlModelIndex = modelIndex;
+        const a = assocMap?.get(m) ?? (m.parent ? assocMap?.get(m.parent) : undefined);
+        m.userData.__tlGltfMesh = a?.meshes ?? localIdx++;
+        m.userData.__tlGltfPrim = a?.primitives ?? 0;
+        meshes.push(m);
+        this.meshObjects.push(m);
+      });
+
+      const clips = res.animations ?? [];
+      const mixer = clips.length ? new _T_AnimationMixer(root) : null;
+      if (mixer) mixer.timeScale = this.animationTimeScale;
+      const entry: ExtraModelRuntimeEntry = {
+        r: root, ms: meshes, g: spec.glb.gltf ?? null, p: parser, m: null, mx: mixer, cl: clips,
+        ac: null, an: spec.animationName ?? null, bg: background,
+        o: offset, ro: orientation, s: scale, gb: spec.glb,
+      };
+      loaded.push(entry);
+      pr5.em.push(entry);
+      if (mixer && (this.autoplay || this.playingAnimation)) {
+        const clip = pickAnimClip(clips, entry.an)!;
+        (entry.ac = mixer.clipAction(clip)).play();
+        this.playingAnimation = true;
+      }
+    }
+
+    this.buildMeshBVHs();
+    this.boundsAndShadowDirty = false;
+    this.updateFraming(true);
+    return this.getExtraModels();
+  }
+
+  public updateModelTransforms(
+    modelIndex: number,
+    offset?: string | null,
+    orientation?: string | null,
+    scale?: string | null,
+    background?: boolean,
+  ): void {
+    const model = this.getModels()[modelIndex];
+    if (!model) return;
+    const entry = vPr5(this).em[this.gltfRoot ? modelIndex - 1 : modelIndex];
+    if (offset != null) {
+      const o = parseExtraVec3(offset, 0);
+      model.position.set(o[0], o[1], o[2]);
+      if (entry) entry.o = o;
+    }
+    if (orientation != null) {
+      const r = parseExtraVec3(orientation, 0);
+      model.quaternion.setFromEuler(new _T_Euler(r[1], r[2], r[0], 'YXZ'));
+      if (entry) entry.ro = r;
+    }
+    if (scale != null) {
+      const s = parseExtraVec3(scale, 1, true);
+      model.scale.set(s[0], s[1], s[2]);
+      if (entry) entry.s = s;
+    }
+    if (background !== undefined) {
+      model.userData.boundsIgnore = background;
+      if (entry) {
+        entry.bg = background;
+        for (const m of entry.ms) m.castShadow = !background && this.renderer.shadowMap.enabled && !isGlassMesh(m);
+      }
+    }
+    model.updateMatrixWorld(true);
+    this.boundsAndShadowDirty = true;
+    this.requestRender();
+  }
+
+  public updateBoundingBoxAndShadowIfDirty(): void {
+    if (!this.boundsAndShadowDirty) return;
+    this.boundsAndShadowDirty = false;
+    this.updateFraming(false);
+  }
+
+  public setExtraModelAnimation(modelIndex: number, animationName: string | null): void {
+    const entry = vPr5(this).em[this.gltfRoot ? modelIndex - 1 : modelIndex];
+    if (!entry) return;
+    entry.an = animationName;
+    if (!entry.mx || !entry.cl.length) return;
+    const clip = pickAnimClip(entry.cl, animationName)!;
+    entry.ac?.stop();
+    entry.ac = entry.mx.clipAction(clip);
+    if (this.playingAnimation) {
+      entry.ac.reset().play();
+      this.requestRender();
+    }
+  }
+
+  public setEffectComposer(composer: EffectComposerInterface | null): void {
+    const pr5 = vPr5(this);
+    pr5.ec = composer;
+    pr5.et = 0;
+    if (composer) {
+      composer.setRenderer?.(this.renderer);
+      composer.setMainCamera?.(this.camera);
+      composer.setMainScene?.(this.scene);
+      const [w, h] = viewPxSize(this, this.getEffectiveDpr(), this.lastCssWidth || this.canvas?.width || 300, this.lastCssHeight || this.canvas?.height || 150);
+      composer.setSize?.(w, h);
+    } else if (this.renderer) {
+      this.renderer.setRenderTarget?.(null);
+      this.renderer.autoClear = true;
+    }
+    this.requestRender();
+  }
+
+  public setExternalRenderer(renderer: RendererInterface | null): void {
+    const pr5 = vPr5(this);
+    if (pr5.er && pr5.er !== renderer) pr5.er.dispose?.();
+    pr5.er = renderer;
+    if (renderer) {
+      const [w, h] = viewPxSize(this, this.getEffectiveDpr(), this.lastCssWidth || this.canvas?.width || 300, this.lastCssHeight || this.canvas?.height || 150);
+      renderer.resize(w, h);
+    }
+    this.requestRender();
+  }
+
+  public applyExternalRendererFraming(info: ExternalRendererFramingInfo): void {
+    const r = Math.max(0.001, Number(info?.framedRadius) || 1);
+    this.bounds = {min: [-r, -r, -r], max: [r, r, r], center: [0, 0, 0], radius: r};
+    this.idealAspect = Number(info?.fieldOfViewAspect) || 1;
+    this.framingRadius = r;
+    if (!this.userAdjustedDistance) {
+      this.initialDistance = this.currDistance = this.targetDistance = this.clampDistance(
+        this.computeDefaultInitialDistance(),
+      );
+    }
+    this.updateCameraTransform();
+    this.requestRender();
   }
 
   public getAvailableVariants(): string[] {

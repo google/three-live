@@ -1918,6 +1918,8 @@ bundles and entry points.
 | `ar-modes` | `string` | `three-live-viewer`+ | Space-delimited AR modes: `quick-look`, `scene-viewer`, `webxr`. |
 | `ar-scale` | `string` | `three-live-viewer`+ | Controls whether the model can be scaled in AR: `"auto"` (default) or `"fixed"`. |
 | `ar-placement` | `string` | `three-live-viewer`+ | Controls AR surface placement mode: `"floor"` (default) or `"wall"`. |
+| `ar-usdz-max-texture-size` | `number` | `three-live-viewer`+ | Caps embedded texture dimensions (px) in generated USDZ exports (`prepareUSDZ()` / Quick Look). |
+| `xr-environment` | `boolean` | `three-live-xr` | Enables WebXR `light-estimation` during AR sessions (`ar-tracking` event fires on pose tracking changes). |
 | `script-src` | `string` | `three-live`+ | URL or path to a server-generated procedural Three.js scene script. |
 | `sandbox` | `string` | `three-live`+ | Mandatory sandbox mode (`"worker"` or `"iframe"`). Default: `"worker"`. |
 | `allow-client-scripts` | `boolean` | `three-live`+ | Explicit opt-in allowing client-modified script strings via `executeScript()` or inline `<script>`. |
@@ -1965,8 +1967,27 @@ JavaScript configurators, hotspot managers, and AR launchers:
     `{initialValue, keyframes: [{frames, value, ease?}]}` in fractions of the
     element size; style the fingers with `slot="finger0"` / `"finger1"`) and
     fires `interact-stopped`.
--   **AR Status & Activation:** `viewer.canActivateAR` (boolean getter), `await
-    viewer.activateAR()`
+-   **AR Status, USDZ Preparation & Activation:** `viewer.canActivateAR` (boolean getter),
+    `await viewer.prepareUSDZ()` (returns a USDZ `blob:` URL respecting
+    `orientation`/`scale`, `ar-placement`, and `ar-usdz-max-texture-size`; caller
+    revokes via `URL.revokeObjectURL()`), `quick-look-button-tapped` event on
+    Safari AR Quick Look banner taps, `xr-environment` & `ar-tracking`
+    (`{ status: 'tracking' | 'not-tracking' }`) via `three-live-xr`, and
+    `await viewer.activateAR()` (merging `src` hash + `#allowsContentScaling=0`
+    for `ar-scale="fixed"` on Quick Look).
+-   **Multi-Model Composition (`<extra-model>`):** Nest one or more
+    `<extra-model src="..." offset="0m 0m 0m" orientation="0deg 0deg 0deg" scale="1 1 1" animation-name="..." background>`
+    children inside `<three-live>` or `<model-viewer>` to compose multiple glTF
+    models with independent transforms, `AnimationMixer`s (synced `duration` /
+    `currentTime` / `play()` / `pause()`), combined framing/shadow bounds
+    (excluding `background` models, flushed lazily on render or `getDimensions()`),
+    `viewer.extraModels`, `extra-model-changed` events, and `data-model-index` on
+    slotted hotspots.
+-   **Effects Composer & External Renderer Hooks:**
+    `viewer.registerEffectComposer(composer)` / `unregisterEffectComposer()`
+    (compatible with `@google/model-viewer-effects`) and
+    `viewer.registerRenderer(renderer)` / `unregisterRenderer()` for custom
+    rendering pipelines.
 -   **Surface Raycasting & Picking:** `viewer.positionAndNormalFromPoint(pixelX, pixelY)`
     returns `{ position: { x, y, z, toString() }, normal: { x, y, z, toString() },
     uv: { u, v, toString() } | null } | null`; `viewer.surfaceFromPoint(pixelX, pixelY)`

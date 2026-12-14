@@ -1334,6 +1334,123 @@ class ThreeLiveRendererTest {
     assertEquals(0.2f, lastEmissive!![0], 1e-5f)
   }
 
+  @Test
+  fun extraModelsARExtrasAndHotspotModelIndex() {
+    val glb = glbOf("""{"asset":{"version":"2.0"},"nodes":[{"name":"Root"}]}""")
+    val session = XRLiveRuntimeSession.fromGlb(glb)!!
+
+    val changedIndices = ArrayList<Int>()
+    session.onExtraModelChanged = { idx, _ -> changedIndices.add(idx) }
+
+    val idx1 =
+      session.addExtraModel(
+        ExtraModelSpec(
+          id = "horse",
+          src = "Horse.glb",
+          offset = doubleArrayOf(5.0, 0.0, 0.0),
+          orientation = doubleArrayOf(0.0, 0.0, Math.PI / 2.0),
+          scale = doubleArrayOf(1.0, 1.0, 1.0),
+          animationName = "horse_A_",
+          animationDuration = 1.2,
+        )
+      )
+    assertEquals(1, idx1)
+    assertEquals(1, session.extraModels.size)
+    assertTrue(session.boundsAndShadowDirty)
+    assertEquals(1.2, session.combinedAnimationDuration, 1e-6)
+
+    // Background extra model is excluded from combined bounds.
+    val idx2 =
+      session.addExtraModel(
+        ExtraModelSpec(
+          id = "bg",
+          src = "Backdrop.glb",
+          offset = doubleArrayOf(100.0, 0.0, 0.0),
+          background = true,
+        )
+      )
+    assertEquals(2, idx2)
+    val (_, max1) =
+      session.combinedBounds(
+        doubleArrayOf(-0.5, -0.5, -0.5),
+        doubleArrayOf(0.5, 0.5, 0.5),
+      )
+    assertFalse(session.boundsAndShadowDirty)
+    assertEquals(5.5, max1[0], 1e-5)
+
+    // Dynamic transform update marks bounds dirty until flushed.
+    assertTrue(session.updateExtraModel("horse", offset = doubleArrayOf(10.0, 0.0, 0.0)))
+    assertTrue(session.boundsAndShadowDirty)
+    val (_, max2) =
+      session.combinedBounds(
+        doubleArrayOf(-0.5, -0.5, -0.5),
+        doubleArrayOf(0.5, 0.5, 0.5),
+      )
+    assertFalse(session.boundsAndShadowDirty)
+    assertEquals(10.5, max2[0], 1e-5)
+
+    // data-model-index overrides legacy 8-number data-surface modelIndex 0 and transforms static hotspots.
+    val legacySurface = HotspotSurface.parse("0 0 0 1 2 0.3 0.3 0.4")!!
+    assertEquals(0, legacySurface.modelIndex)
+    session.hotspots.register(
+      HotspotRecord(name = "hotspot-extra", surface = legacySurface, modelIndex = 1)
+    )
+    assertEquals(1, session.hotspots.resolvedModelIndex("hotspot-extra"))
+    var evaluatedModelIndex = -1
+    session.hotspots.queryHotspot(
+      name = "hotspot-extra",
+      cameraPosition = doubleArrayOf(10.0, 0.0, 5.0),
+      project = { doubleArrayOf(100.0, 100.0, 0.5) },
+      evaluateSurface = { surf ->
+        evaluatedModelIndex = surf.modelIndex
+        doubleArrayOf(10.0, 0.0, 0.0) to doubleArrayOf(0.0, 0.0, 1.0)
+      },
+    )
+    assertEquals(1, evaluatedModelIndex)
+
+    session.hotspots.register(
+      HotspotRecord(
+        name = "hotspot-static",
+        position = doubleArrayOf(0.0, 0.0, 1.0),
+        normal = doubleArrayOf(0.0, 0.0, 1.0),
+        modelIndex = 1,
+      )
+    )
+    val staticData =
+      session.hotspots.queryHotspot(
+        name = "hotspot-static",
+        cameraPosition = doubleArrayOf(15.0, 0.0, 0.0),
+        project = { doubleArrayOf(200.0, 100.0, 0.5) },
+        transformForModel = { mi, p, n -> session.transformHotspot(p, n, mi) },
+      )!!
+    // 90 deg yaw rotates (0,0,1) -> (1,0,0), plus offset (10,0,0) => (11,0,0)
+    assertEquals(11.0, staticData.position[0], 1e-5)
+    assertTrue(staticData.facingCamera)
+
+    // Remove extra model.
+    assertTrue(session.removeExtraModel("horse"))
+    assertEquals(1, session.extraModels.size)
+    assertTrue(changedIndices.isNotEmpty())
+
+    // AR extras: arUsdzMaxTextureSize, xrEnvironment, arTrackingStatus transitions.
+    session.setARUsdzMaxTextureSize(1024)
+    assertEquals(1024, session.arUsdzMaxTextureSize)
+    session.setARUsdzMaxTextureSize(4)
+    assertEquals(16, session.arUsdzMaxTextureSize)
+    session.setARUsdzMaxTextureSize(null)
+    assertNull(session.arUsdzMaxTextureSize)
+
+    session.xrEnvironment = true
+    assertTrue(session.xrEnvironment)
+
+    val trackingEvents = ArrayList<ARTrackingStatus>()
+    session.onARTrackingChanged = { trackingEvents.add(it) }
+    session.setARTrackingStatus(ARTrackingStatus.NOT_TRACKING)
+    session.setARTrackingStatus(ARTrackingStatus.NOT_TRACKING) // duplicate ignored
+    session.setARTrackingStatus(ARTrackingStatus.TRACKING)
+    assertEquals(listOf(ARTrackingStatus.NOT_TRACKING, ARTrackingStatus.TRACKING), trackingEvents)
+  }
+
   private class FakeRenderer : ThreeLiveSceneRenderer {
     override var listener: ThreeLiveRendererListener? = null
     val visible = HashMap<Int, Boolean>()

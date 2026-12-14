@@ -1308,4 +1308,116 @@ final class NativeEventsTests: XCTestCase {
       ))
     XCTAssertEqual(session.materialExtensions(for: clonedIdx), updated.extensions)
   }
+
+  // MARK: PR 5 — Extra models, AR extras & hotspot data-model-index
+
+  func testExtraModelsARExtrasAndHotspotModelIndex() throws {
+    let gltf: [String: Any] = ["asset": ["version": "2.0"], "nodes": [["name": "Root"]]]
+    let session = XRLiveRuntimeSession(gltf: gltf)
+
+    var changedIndices: [Int] = []
+    session.onExtraModelChanged = { idx, _ in changedIndices.append(idx) }
+
+    let idx1 = session.addExtraModel(
+      XRExtraModelSpec(
+        id: "horse",
+        src: "Horse.glb",
+        offset: SIMD3<Double>(5, 0, 0),
+        orientation: SIMD3<Double>(0, 0, Double.pi / 2),
+        scale: SIMD3<Double>(1, 1, 1),
+        animationName: "horse_A_",
+        animationDuration: 1.2
+      ))
+    XCTAssertEqual(idx1, 1)
+    XCTAssertEqual(session.extraModels.count, 1)
+    XCTAssertTrue(session.boundsAndShadowDirty)
+    XCTAssertEqual(session.combinedAnimationDuration, 1.2, accuracy: 1e-6)
+
+    // Background extra model is excluded from combined bounds.
+    let idx2 = session.addExtraModel(
+      XRExtraModelSpec(
+        id: "bg",
+        src: "Backdrop.glb",
+        offset: SIMD3<Double>(100, 0, 0),
+        background: true
+      ))
+    XCTAssertEqual(idx2, 2)
+    let bounds1 = session.combinedBounds(
+      primaryMin: SIMD3<Double>(-0.5, -0.5, -0.5),
+      primaryMax: SIMD3<Double>(0.5, 0.5, 0.5)
+    )
+    XCTAssertFalse(session.boundsAndShadowDirty)
+    XCTAssertEqual(bounds1.max.x, 5.5, accuracy: 1e-5)
+
+    // Dynamic transform update marks bounds dirty until flushed.
+    XCTAssertTrue(session.updateExtraModel(id: "horse", offset: SIMD3<Double>(10, 0, 0)))
+    XCTAssertTrue(session.boundsAndShadowDirty)
+    let bounds2 = session.combinedBounds(
+      primaryMin: SIMD3<Double>(-0.5, -0.5, -0.5),
+      primaryMax: SIMD3<Double>(0.5, 0.5, 0.5)
+    )
+    XCTAssertFalse(session.boundsAndShadowDirty)
+    XCTAssertEqual(bounds2.max.x, 10.5, accuracy: 1e-5)
+
+    // data-model-index overrides legacy 8-number data-surface modelIndex 0 and transforms static hotspots.
+    let legacySurface = try XCTUnwrap(XRHotspotSurface.parse("0 0 0 1 2 0.3 0.3 0.4"))
+    XCTAssertEqual(legacySurface.modelIndex, 0)
+    session.hotspots.register(
+      XRHotspotRecord(name: "hotspot-extra", surface: legacySurface, modelIndex: 1)
+    )
+    XCTAssertEqual(session.hotspots.resolvedModelIndex(for: "hotspot-extra"), 1)
+    var evaluatedModelIndex = -1
+    _ = session.hotspots.queryHotspot(
+      "hotspot-extra",
+      cameraPosition: SIMD3<Double>(10, 0, 5),
+      project: { _ in SIMD3<Double>(100, 100, 0.5) },
+      evaluateSurface: { surf in
+        evaluatedModelIndex = surf.modelIndex
+        return (SIMD3<Double>(10, 0, 0), SIMD3<Double>(0, 0, 1))
+      }
+    )
+    XCTAssertEqual(evaluatedModelIndex, 1)
+
+    session.hotspots.register(
+      XRHotspotRecord(
+        name: "hotspot-static",
+        position: SIMD3<Double>(0, 0, 1),
+        normal: SIMD3<Double>(0, 0, 1),
+        modelIndex: 1
+      )
+    )
+    let staticData = try XCTUnwrap(
+      session.hotspots.queryHotspot(
+        "hotspot-static",
+        cameraPosition: SIMD3<Double>(15, 0, 0),
+        project: { _ in SIMD3<Double>(200, 100, 0.5) },
+        transformForModel: { mi, p, n in session.transformHotspot(p, normal: n, modelIndex: mi) }
+      ))
+    // 90 deg yaw rotates (0,0,1) -> (1,0,0), plus offset (10,0,0) => (11,0,0)
+    XCTAssertEqual(staticData.position.x, 11.0, accuracy: 1e-5)
+    XCTAssertTrue(staticData.facingCamera)
+
+    // Remove extra model.
+    XCTAssertTrue(session.removeExtraModel(id: "horse"))
+    XCTAssertEqual(session.extraModels.count, 1)
+    XCTAssertFalse(changedIndices.isEmpty)
+
+    // AR extras: arUsdzMaxTextureSize, xrEnvironment, arTrackingStatus transitions.
+    session.setARUsdzMaxTextureSize(1024)
+    XCTAssertEqual(session.arUsdzMaxTextureSize, 1024)
+    session.setARUsdzMaxTextureSize(4)
+    XCTAssertEqual(session.arUsdzMaxTextureSize, 16)
+    session.setARUsdzMaxTextureSize(nil)
+    XCTAssertNil(session.arUsdzMaxTextureSize)
+
+    session.xrEnvironment = true
+    XCTAssertTrue(session.xrEnvironment)
+
+    var trackingEvents: [XRARTrackingStatus] = []
+    session.onARTrackingChanged = { trackingEvents.append($0) }
+    session.setARTrackingStatus(.notTracking)
+    session.setARTrackingStatus(.notTracking) // duplicate ignored
+    session.setARTrackingStatus(.tracking)
+    XCTAssertEqual(trackingEvents, [.notTracking, .tracking])
+  }
 }

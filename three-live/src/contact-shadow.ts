@@ -519,10 +519,19 @@ export class StudioContactShadow {
     this.shadowCamera.matrixWorldNeedsUpdate = false;
     this.shadowCamera.matrixWorldInverse.copy(this.shadowCamera.matrixWorld).invert();
 
-    // Temporarily hide non-modelRoot siblings of rootScene during depth bake
+    // Temporarily hide non-modelRoot siblings and `boundsIgnore` children (e.g.
+    // `<extra-model background>`) during depth bake.
     const hiddenSiblings: Array<{obj: THREE.Object3D; prev: boolean}> = [];
     for (const child of rootScene.children) {
       if (child !== modelRoot && child.visible) {
+        hiddenSiblings.push({obj: child, prev: child.visible});
+        child.visible = false;
+      }
+    }
+    for (const child of modelRoot.children) {
+      // tslint:disable-next-line:no-any
+      const ud = child.userData as any;
+      if (child.visible && (ud?.boundsIgnore === true || ud?.xr?.boundsIgnore === true)) {
         hiddenSiblings.push({obj: child, prev: child.visible});
         child.visible = false;
       }

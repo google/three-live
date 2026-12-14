@@ -164,17 +164,21 @@ public struct XRHotspotRecord: Sendable, Equatable {
   public var position: SIMD3<Double>
   public var normal: SIMD3<Double>
   public var surface: XRHotspotSurface?
+  /// Optional `<model-viewer>` `data-model-index` override (`0` = primary, `1..N` = `<extra-model>`).
+  public var modelIndex: Int?
 
   public init(
     name: String,
     position: SIMD3<Double> = .zero,
     normal: SIMD3<Double> = SIMD3<Double>(0, 1, 0),
-    surface: XRHotspotSurface? = nil
+    surface: XRHotspotSurface? = nil,
+    modelIndex: Int? = nil
   ) {
     self.name = name
     self.position = position
     self.normal = normal
     self.surface = surface
+    self.modelIndex = modelIndex
   }
 }
 
@@ -190,19 +194,27 @@ public struct XRHotspotRegistry: Sendable, Equatable {
     }
   }
 
-  /// Updates position, normal, or surface on an existing hotspot. Passing `surface: nil` clears
-  /// surface pinning just like `<model-viewer>` `updateHotspot`.
+  /// Updates position, normal, surface, or `data-model-index` on an existing hotspot. Passing
+  /// `surface: nil` clears surface pinning just like `<model-viewer>` `updateHotspot`.
   public mutating func updateHotspot(
     name: String,
     position: SIMD3<Double>? = nil,
     normal: SIMD3<Double>? = nil,
-    surface: XRHotspotSurface? = nil
+    surface: XRHotspotSurface? = nil,
+    modelIndex: Int? = nil
   ) {
     guard var record = hotspots[name] else { return }
     if let p = position { record.position = p }
     if let n = normal { record.normal = n }
     record.surface = surface
+    if let mi = modelIndex, mi >= 0 { record.modelIndex = mi }
     hotspots[name] = record
+  }
+
+  /// Resolves the effective model index (`data-model-index` overrides 8-number `data-surface`).
+  public func resolvedModelIndex(for name: String) -> Int {
+    guard let record = hotspots[name] else { return 0 }
+    return record.modelIndex ?? record.surface?.modelIndex ?? 0
   }
 
   public mutating func remove(name: String) {
@@ -214,14 +226,29 @@ public struct XRHotspotRegistry: Sendable, Equatable {
     _ name: String,
     cameraPosition: SIMD3<Double>,
     project: (SIMD3<Double>) -> SIMD3<Double>?,
-    evaluateSurface: ((XRHotspotSurface) -> (position: SIMD3<Double>, normal: SIMD3<Double>)?)? = nil
+    evaluateSurface: ((XRHotspotSurface) -> (position: SIMD3<Double>, normal: SIMD3<Double>)?)? = nil,
+    transformForModel: ((Int, SIMD3<Double>, SIMD3<Double>) -> (position: SIMD3<Double>, normal: SIMD3<Double>))? = nil
   ) -> XRHotspotData? {
     guard let record = hotspots[name] else { return nil }
+    let resolvedIndex = record.modelIndex ?? record.surface?.modelIndex ?? 0
     var pos = record.position
     var norm = record.normal
-    if let surf = record.surface, let eval = evaluateSurface?(surf) {
-      pos = eval.position
-      norm = eval.normal
+    if let surf = record.surface {
+      let coerced = XRHotspotSurface(
+        modelIndex: resolvedIndex,
+        meshIndex: surf.meshIndex,
+        primitiveIndex: surf.primitiveIndex,
+        tri: surf.tri,
+        bary: surf.bary
+      )
+      if let eval = evaluateSurface?(coerced) {
+        pos = eval.position
+        norm = eval.normal
+      }
+    } else if resolvedIndex > 0, let xform = transformForModel {
+      let transformed = xform(resolvedIndex, pos, norm)
+      pos = transformed.position
+      norm = transformed.normal
     }
     guard let canvasPos = project(pos), canvasPos.x.isFinite, canvasPos.y.isFinite else {
       return nil
