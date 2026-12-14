@@ -60,6 +60,7 @@ import {
   DiagnosticRawShaderMaterial,
   DiagnosticShaderMaterial,
   getAuthorDiagnostics,
+  OPTIONAL_PLUGIN_NAMESPACES,
   recordAuthorDiagnostic,
   suggestClosestSymbol,
   ThreeLiveUnsupportedAPIError,
@@ -1349,6 +1350,9 @@ export const THREE: any = new Proxy(threeExports, {
     if (prop in target) return (target as Record<PropertyKey, unknown>)[prop];
     if (ext && prop in ext) {
       return ext[prop];
+    }
+    if (OPTIONAL_PLUGIN_NAMESPACES.has(prop)) {
+      return undefined;
     }
     const browserHint = UNSUPPORTED_BROWSER_APIS[prop];
     if (browserHint) {

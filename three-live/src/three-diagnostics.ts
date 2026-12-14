@@ -420,6 +420,30 @@ const REFLECTION_PROPS = new Set<string>([
   '__proto__',
 ]);
 
+/**
+ * Optional plugin/kit namespaces that may or may not be loaded in a given
+ * compiler or Web Worker sandbox. Probing them (e.g. `if (THREE.AOBaker)`)
+ * returns `undefined` cleanly instead of throwing fatal `TL110`, so the same
+ * script runs identically across CLI, browser sandbox, iOS, and Android.
+ */
+export const OPTIONAL_PLUGIN_NAMESPACES: ReadonlySet<string> = new Set([
+  'AOBaker',
+  'Mechanical',
+  'Architecture',
+  'Industrial',
+  'Science',
+  'Interior',
+  'Landscape',
+  'Furniture',
+  'Frames',
+  'ProceduralTexture',
+  'IKSolver',
+  'TSL',
+  'MeshStandardNodeMaterial',
+  'MeshPhysicalNodeMaterial',
+  'CSG',
+]);
+
 export interface ThreeDiagnosticsProxyOptions {
   /**
    * When `true` (default), accessing an unknown `THREE.*` symbol (`TL110`) or
@@ -479,7 +503,7 @@ export function wrapThreeNamespaceWithDiagnostics<
       if (prop in obj) {
         return Reflect.get(obj, prop, receiver);
       }
-      if (REFLECTION_PROPS.has(prop)) {
+      if (REFLECTION_PROPS.has(prop) || OPTIONAL_PLUGIN_NAMESPACES.has(prop)) {
         return undefined;
       }
       const browserHint = UNSUPPORTED_BROWSER_APIS[prop];

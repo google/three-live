@@ -126,4 +126,57 @@ class CompiledFeaturesParityTest {
       0.05f,
     )
   }
+
+  @Test
+  fun nonMeshPivotPointerOnSelectNotifiesTransformListenerOnDescendantClick() {
+    val gltf = """
+      {
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_interactivity"],
+        "extensions": {
+          "KHR_interactivity": {
+            "graphs": [{
+              "declarations": [
+                {"op": "pointer/onSelect"},
+                {"op": "pointer/set"}
+              ],
+              "nodes": [
+                {"declaration": 0, "configuration": {"nodeIndex": {"value": [0]}}, "flows": {"out": {"node": 1}}},
+                {"declaration": 1, "configuration": {"pointer": {"value": ["/nodes/0/rotation"]}}, "values": {"value": {"value": [0.0, 0.70710678, 0.0, 0.70710678]}}}
+              ],
+              "variables": [],
+              "events": []
+            }],
+            "graph": 0
+          }
+        },
+        "nodes": [
+          {"name": "NonMeshPivot", "children": [1]},
+          {"name": "ChildLeaf", "mesh": 0}
+        ],
+        "meshes": [{"primitives": [{"material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1]}}]
+      }
+    """.trimIndent()
+    val session = XRLiveRuntimeSession(gltf)
+    val changedNodes = mutableListOf<Int>()
+    session.listener = object : XRLiveRuntimeSession.Listener {
+      override fun onNodeTransformChanged(
+        nodeIndex: Int,
+        translation: FloatArray,
+        rotation: FloatArray,
+        scale: FloatArray,
+      ) {
+        changedNodes.add(nodeIndex)
+      }
+    }
+    session.start()
+    val leafIdx = session.nodeIndexOf("ChildLeaf")
+    val pivotIdx = session.nodeIndexOf("NonMeshPivot")
+    assertTrue(leafIdx >= 0 && pivotIdx >= 0)
+    session.dispatchSelect(leafIdx)
+    assertTrue("Clicking descendant ChildLeaf must notify transform listener for NonMeshPivot", changedNodes.contains(pivotIdx))
+    val pivotRot = session.nodeTransform(pivotIdx)!!.rotation
+    assertTrue("NonMeshPivot should rotate ~90 deg around Y", abs(pivotRot[1]) > 0.65f)
+  }
 }

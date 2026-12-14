@@ -932,6 +932,10 @@ export class ThreeJsView implements WebSceneRenderer {
   private pendingLoadPromise: Promise<void> = Promise.resolve();
   private meshObjects: THREE.Mesh[] = [];
   private nodeObjects: Array<THREE.Object3D | null> = [];
+  private syncOrder: Array<
+    {kind: 'nonMesh'; nodeIdx: number} | {kind: 'mesh'; meshIdx: number}
+  > = [];
+  private lastNodeWorldMatrices: Array<Float32Array | null> = [];
   private syntheticMeshMap = new Map<object, SyntheticMeshRecord>();
   private originalEmissives = new Map<THREE.Material, THREE.Color>();
   private meshMobilities = new Map<THREE.Mesh, MobilityMode>();
@@ -1646,6 +1650,32 @@ export class ThreeJsView implements WebSceneRenderer {
             }
           });
           vPr5(this).pm = [...this.meshObjects];
+          const meshIdxByObj = new Map<THREE.Object3D, number>();
+          for (let mi = 0; mi < this.meshes.length; mi++) {
+            const mo = this.meshes[mi]?.object3d as THREE.Object3D | undefined;
+            if (mo) meshIdxByObj.set(mo, mi);
+          }
+          const order: Array<
+            {kind: 'nonMesh'; nodeIdx: number} | {kind: 'mesh'; meshIdx: number}
+          > = [];
+          root.traverse((obj) => {
+            const mi = meshIdxByObj.get(obj);
+            if (mi !== undefined) {
+              order.push({kind: 'mesh', meshIdx: mi});
+              return;
+            }
+            const assoc = associations?.get(obj);
+            if (
+              assoc &&
+              typeof assoc.nodes === 'number' &&
+              assoc.nodes >= 0 &&
+              assoc.nodes < nodeCount &&
+              this.nodeObjects[assoc.nodes] === obj
+            ) {
+              order.push({kind: 'nonMesh', nodeIdx: assoc.nodes});
+            }
+          });
+          this.syncOrder = order;
           this.buildMeshBVHs();
           this.invalidateShadowMap();
 
@@ -1983,6 +2013,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.extraUrls = [];
     this.boundsAndShadowDirty = false;
     this.nodeObjects = [];
+    this.syncOrder = [];
+    this.lastNodeWorldMatrices = [];
     this.meshes = [];
     this.renderSphere = null;
     this.worldMatrices = [];
@@ -2534,19 +2566,13 @@ export class ThreeJsView implements WebSceneRenderer {
 
     const seenSynthetic = new Set<object>();
     let anyTransformChanged = false;
+    let anyVisibilityChanged = false;
 
-    for (let i = 0; i < this.meshes.length; i++) {
-      const entry = this.meshes[i];
-      if (!entry) continue;
-      const obj = entry.object3d as THREE.Mesh | undefined;
-
-      if (!obj) {
-        this.syncSyntheticMesh(entry, seenSynthetic, eyePos);
-        continue;
-      }
-
-      // Apply external mutations to `entry.transform` (from XRTraitSystem,
-      // XRHeightfieldPhysics, exploded-view, magnetic-snap, etc.).
+    const syncMeshTransform = (
+      // tslint:disable-next-line:no-any
+      entry: any,
+      obj: THREE.Mesh,
+    ) => {
       const tr = entry.transform as Float32Array | undefined;
       const lastTr = entry._lastTransform as Float32Array | undefined;
       if (tr && tr.length === 16 && (!lastTr || matsDiffer(tr, lastTr))) {
@@ -2558,9 +2584,12 @@ export class ThreeJsView implements WebSceneRenderer {
               .multiply(this.tmpMat4B.fromArray(tr));
         if (obj.parent) {
           obj.parent.updateMatrixWorld(false);
-          const invParent = this.tmpMat4B.copy(obj.parent.matrixWorld).invert();
+          const det = obj.parent.matrixWorld.determinant();
           obj.matrixAutoUpdate = false;
-          obj.matrix.copy(invParent).multiply(desiredWorld);
+          if (Math.abs(det) > 1e-12) {
+            const invParent = this.tmpMat4B.copy(obj.parent.matrixWorld).invert();
+            obj.matrix.copy(invParent).multiply(desiredWorld);
+          }
           obj.matrixWorld.copy(desiredWorld);
         } else {
           obj.matrixAutoUpdate = false;
@@ -2577,7 +2606,76 @@ export class ThreeJsView implements WebSceneRenderer {
         }
         anyTransformChanged = true;
       }
+    };
 
+    // Unified pre-order (parent-before-child) transform sync across BOTH non-mesh
+    // scene-graph nodes (pivots, empties, sockets, multi-prim groups) AND mesh nodes.
+    // Guarantees every ancestor's matrixWorld is current before any descendant computes
+    // `inv(parent.matrixWorld) * desiredWorld`, eliminating double-transforms on mixed
+    // mesh <-> non-mesh hierarchies.
+    const syncedMeshIndices = new Set<number>();
+    const order = this.syncOrder || [];
+    for (let k = 0; k < order.length; k++) {
+      const step = order[k];
+      if (step.kind === 'mesh') {
+        const entry = this.meshes[step.meshIdx];
+        const obj = entry?.object3d as THREE.Mesh | undefined;
+        if (entry && obj) {
+          syncMeshTransform(entry, obj);
+          syncedMeshIndices.add(step.meshIdx);
+        }
+        continue;
+      }
+      const nodeIdx = step.nodeIdx;
+      const obj = this.nodeObjects[nodeIdx];
+      const wm = this.worldMatrices[nodeIdx];
+      if (!obj || !wm || wm.length !== 16) continue;
+      const lastWm = this.lastNodeWorldMatrices[nodeIdx];
+      if (!lastWm || matsDiffer(wm, lastWm)) {
+        const desiredWorld = this.tmpMat4
+          .copy(this.modelRoot.matrixWorld)
+          .multiply(this.tmpMat4B.fromArray(wm));
+        if (obj.parent) {
+          obj.parent.updateMatrixWorld(false);
+          const det = obj.parent.matrixWorld.determinant();
+          if (Math.abs(det) > 1e-12) {
+            const invParent = this.tmpMat4B.copy(obj.parent.matrixWorld).invert();
+            const localMat = this.tmpMat4B.copy(invParent).multiply(desiredWorld);
+            localMat.decompose(obj.position, obj.quaternion, obj.scale);
+            obj.updateMatrixWorld(true);
+          } else {
+            obj.matrixWorld.copy(desiredWorld);
+          }
+        } else {
+          desiredWorld.decompose(obj.position, obj.quaternion, obj.scale);
+          obj.updateMatrixWorld(true);
+        }
+        if (lastWm) {
+          lastWm.set(wm);
+        } else {
+          this.lastNodeWorldMatrices[nodeIdx] = new Float32Array(wm);
+        }
+        anyTransformChanged = true;
+      }
+    }
+
+    for (let i = 0; i < this.meshes.length; i++) {
+      const entry = this.meshes[i];
+      if (!entry) continue;
+      const obj = entry.object3d as THREE.Mesh | undefined;
+
+      if (!obj) {
+        this.syncSyntheticMesh(entry, seenSynthetic, eyePos);
+        continue;
+      }
+
+      // Sync any mesh entry not already processed in `this.syncOrder`.
+      if (!syncedMeshIndices.has(i)) {
+        syncMeshTransform(entry, obj);
+      }
+
+      const prevVis = obj.visible;
+      const prevCast = obj.castShadow;
       let vis = entry.visible !== false;
       if (vis && this.cutawayEnabled) {
         const worldEls = obj.matrixWorld.elements;
@@ -2597,6 +2695,9 @@ export class ThreeJsView implements WebSceneRenderer {
         }
       }
       obj.visible = vis;
+      if (obj.visible !== prevVis || obj.castShadow !== prevCast) {
+        anyVisibilityChanged = true;
+      }
     }
 
     // Dispose synthetic meshes removed from `this.meshes`.
@@ -2604,10 +2705,11 @@ export class ThreeJsView implements WebSceneRenderer {
       if (!seenSynthetic.has(entry)) {
         this.disposeSyntheticRecord(rec);
         this.syntheticMeshMap.delete(entry);
+        anyVisibilityChanged = true;
       }
     }
 
-    if (anyTransformChanged) {
+    if (anyTransformChanged || anyVisibilityChanged) {
       this.invalidateShadowMap();
     }
   }
@@ -7423,6 +7525,9 @@ export class ThreeJsView implements WebSceneRenderer {
         (m) => new Float32Array(m.matrixWorld.elements),
       );
     }
+    this.lastNodeWorldMatrices = this.worldMatrices.map((m) =>
+      m ? new Float32Array(m) : null,
+    );
 
     for (let i = 0; i < this.meshObjects.length; i++) {
       const m = this.meshObjects[i];

@@ -19,6 +19,7 @@ use crate::glb::read_glb;
 use crate::scene::{SceneGraph, SceneNode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// Fixed simulation timestep (`dt = 1/60 s`).
 pub const SIM_DT_SEC: f64 = 1.0 / 60.0;
@@ -130,6 +131,7 @@ enum TweenProperty {
 #[derive(Debug, Clone)]
 struct NodeSimState {
     name: String,
+    parent: Option<usize>,
     base_translation: [f32; 3],
     base_rotation: [f32; 4],
     base_scale: [f32; 3],
@@ -459,6 +461,7 @@ struct SimLoopState {
     explode_factor: f32,
     scenario_state: String,
     snapshots: Vec<(f64, SceneGraph)>,
+    khr_vars: HashMap<usize, Value>,
     /// Last simulated tick.
     tick: usize,
 }
@@ -564,6 +567,22 @@ fn init_sim_loop(
             }
         }
     }
+    let mut khr_vars: HashMap<usize, Value> = working_scene
+        .interactivity
+        .as_ref()
+        .and_then(|k| k.get("graphs"))
+        .and_then(|g| g.as_array())
+        .and_then(|a| a.first())
+        .and_then(|g0| g0.get("variables"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .map(|(i, v)| (i, v.get("value").cloned().unwrap_or(Value::Bool(false))))
+                .collect()
+        })
+        .unwrap_or_default();
+
     // Also check root glTF `KHR_interactivity` graph for `.glb` scenes without raw node
     // interactivity.
     if states.iter().all(|s| s.interactivity.is_none()) {
@@ -575,6 +594,7 @@ fn init_sim_loop(
                 &mut states,
                 &mut tweens,
                 &mut triggered_events,
+                &mut khr_vars,
             );
         }
     }
@@ -596,6 +616,7 @@ fn init_sim_loop(
         explode_factor,
         scenario_state,
         snapshots,
+        khr_vars,
         tick: 0,
     }
 }
@@ -621,6 +642,7 @@ fn advance_sim_loop(
     let mut explode_factor = st.explode_factor;
     let mut scenario_state = std::mem::take(&mut st.scenario_state);
     let mut snapshots = std::mem::take(&mut st.snapshots);
+    let mut khr_vars = std::mem::take(&mut st.khr_vars);
 
     for tick in (start_tick + 1)..=to_tick {
         let t_prev = ((tick - 1) as f64) / 60.0;
@@ -734,39 +756,52 @@ fn advance_sim_loop(
                         Some(t) if !t.trim().is_empty() && t.trim() != "*" => {
                             find_node_index(&states, t).into_iter().collect()
                         }
-                        _ => (0..states.len())
-                            .filter(|&i| {
-                                states[i]
-                                    .interactivity
-                                    .as_ref()
-                                    .and_then(|v| v.get("onSelect"))
-                                    .is_some()
-                            })
-                            .collect(),
+                        _ => {
+                            let mut indices: Vec<usize> = (0..states.len())
+                                .filter(|&i| {
+                                    states[i]
+                                        .interactivity
+                                        .as_ref()
+                                        .and_then(|v| v.get("onSelect"))
+                                        .is_some()
+                                })
+                                .collect();
+                            if indices.is_empty() {
+                                if let Some(root_inter) = working_scene.interactivity.as_ref() {
+                                    indices =
+                                        collect_khr_select_target_nodes(root_inter, states.len());
+                                }
+                            }
+                            indices
+                        }
                     };
                     for idx in target_indices {
                         triggered_events.push(format!("select:{}", states[idx].name));
-                        if let Some(inter) = states[idx].interactivity.clone() {
-                            if let Some(on_sel) = inter.get("onSelect") {
-                                dispatch_interactivity_entry(
-                                    idx,
-                                    "onSelect",
-                                    on_sel,
-                                    &mut states,
-                                    &mut working_scene,
-                                    &mut tweens,
-                                    &mut triggered_events,
-                                    0,
-                                );
-                            }
+                        if let Some(on_sel) = states[idx]
+                            .interactivity
+                            .as_ref()
+                            .and_then(|v| v.get("onSelect"))
+                            .cloned()
+                        {
+                            dispatch_interactivity_entry(
+                                idx,
+                                "onSelect",
+                                &on_sel,
+                                &mut states,
+                                &mut working_scene,
+                                &mut tweens,
+                                &mut triggered_events,
+                                0,
+                            );
                         } else if let Some(root_inter) = working_scene.interactivity.clone() {
                             dispatch_gltf_khr_interactivity(
                                 &root_inter,
-                                "event/onSelect",
+                                "pointer/onSelect",
                                 Some(idx),
                                 &mut states,
                                 &mut tweens,
                                 &mut triggered_events,
+                                &mut khr_vars,
                             );
                         }
                     }
@@ -1357,6 +1392,7 @@ fn advance_sim_loop(
     st.explode_factor = explode_factor;
     st.scenario_state = scenario_state;
     st.snapshots = snapshots;
+    st.khr_vars = khr_vars;
     st.tick = st.tick.max(to_tick);
 }
 
@@ -1786,6 +1822,7 @@ fn build_node_sim_state(node: &SceneNode, scene: &SceneGraph) -> NodeSimState {
 
     NodeSimState {
         name: node.name.clone(),
+        parent: node.parent,
         base_translation: node.translation,
         base_rotation: node.rotation,
         base_scale: node.scale,
@@ -2122,7 +2159,137 @@ fn dispatch_custom_event(
     }
 }
 
-/// Evaluates basic `KHR_interactivity` behavior graphs from `.glb` files.
+fn khr_is_select_op(op: &str) -> bool {
+    matches!(op, "pointer/onSelect" | "event/onSelect" | "scene/onSelect")
+}
+
+fn khr_node_op<'a>(gnode: &'a Value, decls: &'a [Value]) -> &'a str {
+    if let Some(op) = gnode.get("op").and_then(|v| v.as_str()) {
+        return op;
+    }
+    let decl_idx = gnode.get("declaration").and_then(|v| v.as_u64()).unwrap_or(u64::MAX) as usize;
+    decls.get(decl_idx).and_then(|d| d.get("op")).and_then(|v| v.as_str()).unwrap_or("")
+}
+
+fn khr_read_cfg_u64(gnode: &Value, key: &str) -> Option<u64> {
+    let raw = gnode.get("configuration").and_then(|c| c.get(key))?;
+    if let Some(v) = raw.as_u64() {
+        return Some(v);
+    }
+    let inner = raw.get("value")?;
+    inner.as_u64().or_else(|| inner.as_array().and_then(|a| a.first()).and_then(|v| v.as_u64()))
+}
+
+fn khr_read_cfg_str<'a>(gnode: &'a Value, key: &str) -> Option<&'a str> {
+    let raw = gnode.get("configuration").and_then(|c| c.get(key))?;
+    if let Some(s) = raw.as_str() {
+        return Some(s);
+    }
+    let inner = raw.get("value")?;
+    inner.as_str().or_else(|| inner.as_array().and_then(|a| a.first()).and_then(|v| v.as_str()))
+}
+
+fn khr_is_ancestor(hit_idx: usize, target_idx: usize, states: &[NodeSimState]) -> bool {
+    let mut cur = Some(hit_idx);
+    let mut depth = 0;
+    while let Some(i) = cur {
+        if i == target_idx {
+            return true;
+        }
+        if depth >= 128 || i >= states.len() {
+            break;
+        }
+        cur = states[i].parent;
+        depth += 1;
+    }
+    false
+}
+
+fn collect_khr_select_target_nodes(khr: &Value, node_count: usize) -> Vec<usize> {
+    let Some(g0) = khr.get("graphs").and_then(|g| g.as_array()).and_then(|a| a.first()) else {
+        return Vec::new();
+    };
+    let Some(nodes) = g0.get("nodes").and_then(|n| n.as_array()) else {
+        return Vec::new();
+    };
+    let decls =
+        g0.get("declarations").and_then(|d| d.as_array()).map(|v| v.as_slice()).unwrap_or(&[]);
+    let mut out: Vec<usize> = Vec::new();
+    for gnode in nodes {
+        if !khr_is_select_op(khr_node_op(gnode, decls)) {
+            continue;
+        }
+        let target =
+            khr_read_cfg_u64(gnode, "nodeIndex").or_else(|| khr_read_cfg_u64(gnode, "node"));
+        if let Some(t) = target {
+            let idx = t as usize;
+            if idx < node_count && !out.contains(&idx) {
+                out.push(idx);
+            }
+        }
+    }
+    out
+}
+
+fn khr_resolve_var_idx(gnode: &Value, vars_meta: &[Value]) -> Option<usize> {
+    if let Some(idx) = khr_read_cfg_u64(gnode, "variable").or_else(|| khr_read_cfg_u64(gnode, "id"))
+    {
+        return Some(idx as usize);
+    }
+    let name = khr_read_cfg_str(gnode, "variable").or_else(|| khr_read_cfg_str(gnode, "id"))?;
+    if let Ok(parsed) = name.parse::<usize>() {
+        return Some(parsed);
+    }
+    vars_meta.iter().position(|v| {
+        v.get("id").and_then(|x| x.as_str()) == Some(name)
+            || v.get("name").and_then(|x| x.as_str()) == Some(name)
+    })
+}
+
+fn khr_eval_value(
+    gnode: &Value,
+    sock: &str,
+    nodes: &[Value],
+    decls: &[Value],
+    vars_meta: &[Value],
+    khr_vars: &HashMap<usize, Value>,
+    depth: usize,
+) -> Option<Value> {
+    if depth > 16 {
+        return None;
+    }
+    let binding = gnode.get("values").and_then(|v| v.get(sock))?;
+    if let Some(src_idx) = binding.get("node").and_then(|v| v.as_u64()).map(|v| v as usize) {
+        let src = nodes.get(src_idx)?;
+        let src_op = khr_node_op(src, decls);
+        if src_op == "variable/get" {
+            let var_idx = khr_resolve_var_idx(src, vars_meta)?;
+            return khr_vars.get(&var_idx).cloned();
+        }
+        if src_op == "math/not" {
+            let a = khr_eval_value(src, "a", nodes, decls, vars_meta, khr_vars, depth + 1)?;
+            return Some(Value::Bool(!khr_unwrap_bool(&a)));
+        }
+        return None;
+    }
+    binding.get("value").cloned().or_else(|| Some(binding.clone()))
+}
+
+fn khr_unwrap_bool(v: &Value) -> bool {
+    v.as_bool()
+        .or_else(|| v.as_array().and_then(|a| a.first()).and_then(|x| x.as_bool()))
+        .or_else(|| v.as_f64().map(|n| n != 0.0))
+        .or_else(|| v.as_array().and_then(|a| a.first()).and_then(|x| x.as_f64()).map(|n| n != 0.0))
+        .unwrap_or(false)
+}
+
+fn khr_unwrap_f64(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_array().and_then(|a| a.first()).and_then(|x| x.as_f64()))
+}
+
+/// Evaluates `KHR_interactivity` behavior graphs from `.glb` files, matching
+/// `pointer/onSelect | event/onSelect | scene/onSelect` and walking parent
+/// ancestors identically to Web (`InteractivityVM`), iOS, and Android.
 fn dispatch_gltf_khr_interactivity(
     khr: &Value,
     event_op: &str,
@@ -2130,47 +2297,36 @@ fn dispatch_gltf_khr_interactivity(
     states: &mut [NodeSimState],
     tweens: &mut Vec<ActiveTween>,
     triggered_events: &mut Vec<String>,
+    khr_vars: &mut HashMap<usize, Value>,
 ) {
-    let Some(nodes) = khr
-        .get("graphs")
-        .and_then(|g| g.as_array())
-        .and_then(|a| a.first())
-        .and_then(|g0| g0.get("nodes"))
-        .and_then(|n| n.as_array())
-    else {
+    let Some(g0) = khr.get("graphs").and_then(|g| g.as_array()).and_then(|a| a.first()) else {
         return;
     };
+    let Some(nodes) = g0.get("nodes").and_then(|n| n.as_array()) else {
+        return;
+    };
+    let decls =
+        g0.get("declarations").and_then(|d| d.as_array()).map(|v| v.as_slice()).unwrap_or(&[]);
+    let vars_meta =
+        g0.get("variables").and_then(|v| v.as_array()).map(|v| v.as_slice()).unwrap_or(&[]);
+    let want_select = khr_is_select_op(event_op);
+
     for gnode in nodes {
-        let decl_idx =
-            gnode.get("declaration").and_then(|v| v.as_u64()).unwrap_or(u64::MAX) as usize;
-        let op = khr
-            .get("graphs")
-            .and_then(|g| g.as_array())
-            .and_then(|a| a.first())
-            .and_then(|g0| g0.get("declarations"))
-            .and_then(|d| d.as_array())
-            .and_then(|da| da.get(decl_idx))
-            .and_then(|d| d.get("op"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if op != event_op {
+        let op = khr_node_op(gnode, decls);
+        let op_matches = if want_select { khr_is_select_op(op) } else { op == event_op };
+        if !op_matches {
             continue;
         }
         if let Some(sel_idx) = selected_node {
-            if let Some(cfg_node) = gnode
-                .get("configuration")
-                .and_then(|c| c.get("nodeIndex"))
-                .and_then(|n| n.get("value"))
-                .and_then(|v| v.as_array())
-                .and_then(|a| a.first())
-                .and_then(|v| v.as_u64())
-            {
-                if (cfg_node as usize) != sel_idx {
+            let cfg_node =
+                khr_read_cfg_u64(gnode, "nodeIndex").or_else(|| khr_read_cfg_u64(gnode, "node"));
+            if let Some(target_idx) = cfg_node {
+                if !khr_is_ancestor(sel_idx, target_idx as usize, states) {
                     continue;
                 }
             }
         }
-        let Some(next_idx) = gnode
+        let Some(start_next) = gnode
             .get("flows")
             .and_then(|f| f.get("out"))
             .and_then(|o| o.get("node"))
@@ -2179,64 +2335,144 @@ fn dispatch_gltf_khr_interactivity(
         else {
             continue;
         };
-        if let Some(act_node) = nodes.get(next_idx) {
-            let ptr = act_node
-                .get("configuration")
-                .and_then(|c| c.get("pointer"))
-                .and_then(|p| p.get("value"))
-                .and_then(|v| v.as_array())
-                .and_then(|a| a.first())
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            // Pointer format: `/nodes/{idx}/translation` | `/nodes/{idx}/rotation` |
-            // `/nodes/{idx}/scale`
-            let parts: Vec<&str> = ptr.split('/').collect();
-            if parts.len() >= 4 && parts[1] == "nodes" {
-                if let Ok(target_idx) = parts[2].parse::<usize>() {
-                    if target_idx < states.len() {
-                        let prop_name = parts[3];
-                        let dur = act_node
-                            .get("values")
-                            .and_then(|v| v.get("duration"))
-                            .and_then(|d| d.get("value"))
-                            .and_then(|a| a.as_array())
-                            .and_then(|a| a.first())
-                            .and_then(|x| x.as_f64())
-                            .unwrap_or(0.5);
-                        if let Some(val_arr) = act_node
-                            .get("values")
-                            .and_then(|v| v.get("b").or_else(|| v.get("value")))
-                            .and_then(|b| b.get("value"))
+
+        let mut stack: Vec<usize> = vec![start_next];
+        let mut steps = 0usize;
+        while let Some(cur_idx) = stack.pop() {
+            if steps >= 64 {
+                break;
+            }
+            steps += 1;
+            let Some(act_node) = nodes.get(cur_idx) else {
+                continue;
+            };
+            let act_op = khr_node_op(act_node, decls);
+            let push_flow = |node_val: &Value, sock: &str, stk: &mut Vec<usize>| {
+                if let Some(next) = node_val
+                    .get("flows")
+                    .and_then(|f| f.get(sock))
+                    .and_then(|o| o.get("node"))
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize)
+                {
+                    stk.push(next);
+                }
+            };
+
+            match act_op {
+                "flow/branch" => {
+                    let cond =
+                        khr_eval_value(act_node, "condition", nodes, decls, vars_meta, khr_vars, 0)
+                            .map(|v| khr_unwrap_bool(&v))
+                            .unwrap_or(false);
+                    push_flow(act_node, if cond { "true" } else { "false" }, &mut stack);
+                }
+                "flow/sequence" => {
+                    if let Some(flows_obj) = act_node.get("flows").and_then(|f| f.as_object()) {
+                        let mut keys: Vec<&String> = flows_obj.keys().collect();
+                        keys.sort_by_key(|k| {
+                            (k.parse::<usize>().ok().unwrap_or(usize::MAX), (*k).as_str())
+                        });
+                        for k in keys.into_iter().rev() {
+                            push_flow(act_node, k, &mut stack);
+                        }
+                    }
+                }
+                "variable/set" => {
+                    if let Some(var_idx) = khr_resolve_var_idx(act_node, vars_meta) {
+                        if let Some(val) =
+                            khr_eval_value(act_node, "value", nodes, decls, vars_meta, khr_vars, 0)
                         {
-                            triggered_events.push(format!(
-                                "khr:{}:{}:{}",
-                                event_op, prop_name, states[target_idx].name
-                            ));
-                            if prop_name == "translation" {
-                                let to = parse_vec3(val_arr, states[target_idx].translation);
-                                schedule_vec3_tween(
-                                    target_idx,
-                                    TweenProperty::Translation,
-                                    states[target_idx].translation,
-                                    to,
-                                    dur,
-                                    states,
-                                    tweens,
-                                );
-                            } else if prop_name == "scale" {
-                                let to = parse_vec3(val_arr, states[target_idx].scale);
-                                schedule_vec3_tween(
-                                    target_idx,
-                                    TweenProperty::Scale,
-                                    states[target_idx].scale,
-                                    to,
-                                    dur,
-                                    states,
-                                    tweens,
-                                );
+                            khr_vars.insert(var_idx, val);
+                        }
+                    }
+                    push_flow(act_node, "out", &mut stack);
+                }
+                "pointer/set" | "pointer/interpolate" | _ => {
+                    let ptr = khr_read_cfg_str(act_node, "pointer").unwrap_or("");
+                    let parts: Vec<&str> = ptr.split('/').collect();
+                    if parts.len() >= 4 && parts[1] == "nodes" {
+                        if let Ok(target_idx) = parts[2].parse::<usize>() {
+                            if target_idx < states.len() {
+                                let prop_name = parts[3];
+                                let is_vis_ptr = prop_name == "visible"
+                                    || (prop_name == "extensions"
+                                        && parts.get(4) == Some(&"KHR_node_visibility")
+                                        && parts.get(5) == Some(&"visible"));
+                                let dur = if act_op == "pointer/set" {
+                                    0.0
+                                } else {
+                                    khr_eval_value(
+                                        act_node, "duration", nodes, decls, vars_meta, khr_vars, 0,
+                                    )
+                                    .and_then(|v| khr_unwrap_f64(&v))
+                                    .unwrap_or(0.5)
+                                };
+                                let raw_val = khr_eval_value(
+                                    act_node, "value", nodes, decls, vars_meta, khr_vars, 0,
+                                )
+                                .or_else(|| {
+                                    khr_eval_value(
+                                        act_node, "b", nodes, decls, vars_meta, khr_vars, 0,
+                                    )
+                                });
+                                if let Some(val_v) = raw_val {
+                                    let log_prop = if is_vis_ptr { "visible" } else { prop_name };
+                                    triggered_events.push(format!(
+                                        "khr:{}:{}:{}",
+                                        op, log_prop, states[target_idx].name
+                                    ));
+                                    if prop_name == "translation" {
+                                        let to = parse_vec3(&val_v, states[target_idx].translation);
+                                        schedule_vec3_tween(
+                                            target_idx,
+                                            TweenProperty::Translation,
+                                            states[target_idx].translation,
+                                            to,
+                                            dur,
+                                            states,
+                                            tweens,
+                                        );
+                                    } else if prop_name == "scale" {
+                                        let to = parse_vec3(&val_v, states[target_idx].scale);
+                                        schedule_vec3_tween(
+                                            target_idx,
+                                            TweenProperty::Scale,
+                                            states[target_idx].scale,
+                                            to,
+                                            dur,
+                                            states,
+                                            tweens,
+                                        );
+                                    } else if prop_name == "rotation" {
+                                        let to =
+                                            parse_rot_quat(&val_v, states[target_idx].rotation);
+                                        tweens.retain(|t| {
+                                            !(t.node_idx == target_idx
+                                                && t.property == TweenProperty::Rotation)
+                                        });
+                                        if dur <= 1e-6 {
+                                            states[target_idx].rotation = to;
+                                        } else {
+                                            tweens.push(ActiveTween {
+                                                node_idx: target_idx,
+                                                property: TweenProperty::Rotation,
+                                                from: states[target_idx].rotation,
+                                                to,
+                                                elapsed: 0.0,
+                                                duration: dur,
+                                            });
+                                        }
+                                    } else if is_vis_ptr {
+                                        states[target_idx].visible = khr_unwrap_bool(&val_v);
+                                    }
+                                }
                             }
                         }
                     }
+                    // Push "done" before "out" on LIFO stack so "out" executes first.
+                    push_flow(act_node, "done", &mut stack);
+                    push_flow(act_node, "out", &mut stack);
                 }
             }
         }
@@ -2339,6 +2575,7 @@ fn schedule_vec3_tween(
     states: &mut [NodeSimState],
     tweens: &mut Vec<ActiveTween>,
 ) {
+    tweens.retain(|t| !(t.node_idx == node_idx && t.property == property));
     if duration <= 1e-6 {
         match property {
             TweenProperty::Translation => states[node_idx].translation = to,
@@ -2450,42 +2687,48 @@ fn aabb_overlaps(pos_a: [f32; 3], ext_a: [f32; 3], pos_b: [f32; 3], ext_b: [f32;
 }
 
 fn parse_vec3(val: &Value, fallback: [f32; 3]) -> [f32; 3] {
-    if let Some(arr) = val.as_array() {
-        if arr.len() >= 3 {
-            return [
-                arr[0].as_f64().unwrap_or(fallback[0] as f64) as f32,
-                arr[1].as_f64().unwrap_or(fallback[1] as f64) as f32,
-                arr[2].as_f64().unwrap_or(fallback[2] as f64) as f32,
-            ];
-        }
+    let arr = match val.as_array() {
+        Some(a) if a.len() == 1 && a[0].is_array() => a[0].as_array().unwrap(),
+        Some(a) => a,
+        None => return fallback,
+    };
+    if arr.len() >= 3 {
+        return [
+            arr[0].as_f64().unwrap_or(fallback[0] as f64) as f32,
+            arr[1].as_f64().unwrap_or(fallback[1] as f64) as f32,
+            arr[2].as_f64().unwrap_or(fallback[2] as f64) as f32,
+        ];
     }
     fallback
 }
 
 fn parse_rot_quat(val: &Value, fallback: [f32; 4]) -> [f32; 4] {
-    if let Some(arr) = val.as_array() {
-        if arr.len() == 4 {
-            return normalize_quat([
-                arr[0].as_f64().unwrap_or(0.0) as f32,
-                arr[1].as_f64().unwrap_or(0.0) as f32,
-                arr[2].as_f64().unwrap_or(0.0) as f32,
-                arr[3].as_f64().unwrap_or(1.0) as f32,
-            ]);
-        } else if arr.len() == 3 {
-            // Euler XYZ (radians) -> Quaternion
-            let rx = (arr[0].as_f64().unwrap_or(0.0) as f32) * 0.5;
-            let ry = (arr[1].as_f64().unwrap_or(0.0) as f32) * 0.5;
-            let rz = (arr[2].as_f64().unwrap_or(0.0) as f32) * 0.5;
-            let (sx, cx) = rx.sin_cos();
-            let (sy, cy) = ry.sin_cos();
-            let (sz, cz) = rz.sin_cos();
-            return normalize_quat([
-                sx * cy * cz + cx * sy * sz,
-                cx * sy * cz - sx * cy * sz,
-                cx * cy * sz + sx * sy * cz,
-                cx * cy * cz - sx * sy * sz,
-            ]);
-        }
+    let arr = match val.as_array() {
+        Some(a) if a.len() == 1 && a[0].is_array() => a[0].as_array().unwrap(),
+        Some(a) => a,
+        None => return fallback,
+    };
+    if arr.len() == 4 {
+        return normalize_quat([
+            arr[0].as_f64().unwrap_or(0.0) as f32,
+            arr[1].as_f64().unwrap_or(0.0) as f32,
+            arr[2].as_f64().unwrap_or(0.0) as f32,
+            arr[3].as_f64().unwrap_or(1.0) as f32,
+        ]);
+    } else if arr.len() == 3 {
+        // Euler XYZ (radians) -> Quaternion
+        let rx = (arr[0].as_f64().unwrap_or(0.0) as f32) * 0.5;
+        let ry = (arr[1].as_f64().unwrap_or(0.0) as f32) * 0.5;
+        let rz = (arr[2].as_f64().unwrap_or(0.0) as f32) * 0.5;
+        let (sx, cx) = rx.sin_cos();
+        let (sy, cy) = ry.sin_cos();
+        let (sz, cz) = rz.sin_cos();
+        return normalize_quat([
+            sx * cy * cz + cx * sy * sz,
+            cx * sy * cz - sx * cy * sz,
+            cx * cy * sz + sx * sy * cz,
+            cx * cy * cz - sx * sy * sz,
+        ]);
     }
     fallback
 }

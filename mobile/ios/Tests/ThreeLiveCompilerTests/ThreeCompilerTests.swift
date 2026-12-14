@@ -921,4 +921,23 @@ final class ThreeCompilerTests: XCTestCase {
     let restoredGlb = try await ThreeCompiler.compile(mechScript)
     XCTAssertEqual(Array(restoredGlb.prefix(4)), Self.glbMagic)
   }
+
+  func testOptionalPluginNamespaceProbeDoesNotThrowTL110() async throws {
+    ThreeCompiler.setBackend(nil)
+    ThreeCompiler.setDefaultKitsEnabled(false)
+    defer { ThreeCompiler.setDefaultKitsEnabled(true) }
+
+    let probeScript = """
+      const hasAO = Boolean(THREE.AOBaker);
+      const hasLand = Boolean(THREE.Landscape);
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({ color: hasAO || hasLand ? 0x228833 : 0x336699 })
+      );
+      box.name = 'ProbeBox';
+      scene.add(box);
+      """
+    let glb = try await ThreeCompiler.compile(probeScript)
+    XCTAssertEqual(Array(glb.prefix(4)), Self.glbMagic)
+  }
 }
