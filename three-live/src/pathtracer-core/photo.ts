@@ -25,14 +25,23 @@
 
 import {
   resolvePathTracerBackend,
+  resolvePathTracerBVHWorker,
   resolveWebGPUPathTracerBackend,
   type OidnDenoiserConfig,
   type WebGLPathTracerConstructor,
+  type WebGLPathTracerLike,
   type WebGPUPathTracerBackend,
 } from './backend-registry';
 import {canUseGpuPostPipeline, PhotoPostPipeline} from './denoise';
 import {makeFloatDataTexture} from './environment';
 import {compositeLinearToSrgb8, computeAutoExposure, TONE_NEUTRAL} from './exposure';
+import {
+  BVH_BUILD_TIMEOUT_MS,
+  BVHBuildInterrupted,
+  canUseBVHWorker,
+  createBVHWorker,
+  raceBuild,
+} from './bvh-workers';
 import {runExclusivePhoto} from './coordination';
 import {
   beginSceneSession,
@@ -308,27 +317,60 @@ export function disposeWebGLPathTracer(tracer: any, foreign: Iterable<any> = [])
 
 async function traceWebGL(ctx: TraceContext, Ctor: WebGLPathTracerConstructor): Promise<TraceOutcome> {
   const {viewer, cfg} = ctx;
-  const tracer = new Ctor(viewer.renderer);
+  let tracer = new Ctor(viewer.renderer);
   const useTexture = Boolean(ctx.pipeline);
-  try {
-    tracer.bounces = cfg.bounces;
-    tracer.transmissiveBounces = Math.max(8, cfg.bounces);
-    tracer.renderScale = 1;
+  let bvhWorker: any = null;
+  const disposeWorker = () => {
+    try {
+      bvhWorker?.dispose?.();
+    } catch {}
+    bvhWorker = null;
+  };
+  const configure = (t: WebGLPathTracerLike) => {
+    t.bounces = cfg.bounces;
+    t.transmissiveBounces = Math.max(8, cfg.bounces);
+    t.renderScale = 1;
     const tileDiv = cfg.width > 1280 || cfg.height > 720 ? 4 : 2;
-    tracer.tiles?.set(tileDiv, tileDiv);
-    tracer.renderDelay = 0;
-    tracer.minSamples = 1;
-    tracer.fadeDuration = 0;
-    tracer.dynamicLowRes = false;
-    tracer.rasterizeScene = false;
-    tracer.synchronizeRenderSize = true;
-    tracer.multipleImportanceSampling = true;
-    tracer.renderToCanvas = !useTexture;
-    // `setSceneAsync` requires a BVH worker (`setBVHWorker`); the synchronous
-    // build is the portable default for the legacy backend.
+    t.tiles?.set(tileDiv, tileDiv);
+    t.renderDelay = 0;
+    t.minSamples = 1;
+    t.fadeDuration = 0;
+    t.dynamicLowRes = false;
+    t.rasterizeScene = false;
+    t.synchronizeRenderSize = true;
+    t.multipleImportanceSampling = true;
+    t.renderToCanvas = !useTexture;
+  };
+  try {
+    configure(tracer);
+    // Build the BVH in a worker when one can start on this page (no
+    // main-thread hitch); otherwise fall back to the synchronous build.
     ctx.emit(0, 'webgl', 'building');
     await yieldFrame();
-    tracer.setScene(viewer.scene, photoCameraOf(viewer));
+    bvhWorker = tracer.setSceneAsync && tracer.setBVHWorker ? await createBVHWorker(resolvePathTracerBVHWorker()) : null;
+    if (bvhWorker) {
+      try {
+        tracer.setBVHWorker!(bvhWorker);
+        await raceBuild(tracer.setSceneAsync!(viewer.scene, photoCameraOf(viewer)), {
+          signal: ctx.options.signal,
+          timeoutMs: Math.min(BVH_BUILD_TIMEOUT_MS, cfg.timeoutMs),
+        });
+      } catch (err) {
+        if (err instanceof BVHBuildInterrupted && err.reason === 'aborted') throw abortError();
+        // Hung/dead worker or failed async build: the tracer's generator is
+        // left mid-build, so rebuild synchronously on a fresh tracer.
+        disposeWorker();
+        disposeWebGLPathTracer(tracer, sharedTexturesOf(viewer));
+        tracer = new Ctor(viewer.renderer);
+        configure(tracer);
+        tracer.setScene(viewer.scene, photoCameraOf(viewer));
+      }
+      // The worker is only needed for the build.
+      disposeWorker();
+      if (ctx.options.signal?.aborted) throw abortError();
+    } else {
+      tracer.setScene(viewer.scene, photoCameraOf(viewer));
+    }
     const attemptStart = now();
     let last = 0;
     let progressAt = now();
@@ -363,9 +405,13 @@ async function traceWebGL(ctx: TraceContext, Ctor: WebGLPathTracerConstructor): 
       canvasOnly: !texture,
       samples: last,
       oidn: false,
-      dispose: () => disposeWebGLPathTracer(tracer, sharedTexturesOf(viewer)),
+      dispose: () => {
+        disposeWorker();
+        disposeWebGLPathTracer(tracer, sharedTexturesOf(viewer));
+      },
     };
   } catch (err) {
+    disposeWorker();
     disposeWebGLPathTracer(tracer, sharedTexturesOf(viewer));
     throw err;
   }
@@ -385,6 +431,12 @@ async function traceWebGPU(ctx: TraceContext, be: WebGPUPathTracerBackend): Prom
   const rts = new Map<number, any>();
   let lost: string | null = null;
   const cleanup = () => {
+    // Upstream dispose() doesn't abort an in-flight setScene: abort it so
+    // worker BVHs can't be written onto host geometries after the scene
+    // session restored them (its finally also terminates the workers).
+    try {
+      pt?._sceneAbortController?.abort?.();
+    } catch {}
     try {
       pt?.dispose?.();
     } catch {}
@@ -421,7 +473,9 @@ async function traceWebGPU(ctx: TraceContext, be: WebGPUPathTracerBackend): Prom
     pt.renderScale = 1;
     pt.synchronizeRenderSize = false;
     pt.setSize?.(cfg.width, cfg.height);
-    if (be.BVHWorker) pt.setBVHWorker?.(be.BVHWorker);
+    // Off-main-thread BVH builds when blob: workers can start on this page.
+    const useWorkers = Boolean(be.BVHWorker && pt.setBVHWorker && (await canUseBVHWorker(be.BVHWorker)));
+    if (useWorkers) pt.setBVHWorker!(be.BVHWorker);
     // Per-photo partial configs merge over the registered config (undefined
     // keys never clobber it); `oidn: false` opts out.
     const perPhoto = ctx.options.oidn
@@ -470,7 +524,25 @@ async function traceWebGPU(ctx: TraceContext, be: WebGPUPathTracerBackend): Prom
     const hostCam = photoCameraOf(viewer);
     const cam = typeof hostCam?.clone === 'function' ? hostCam.clone() : hostCam;
     cam?.updateMatrixWorld?.(true);
-    await pt.setScene(viewer.scene, cam);
+    try {
+      await raceBuild(pt.setScene(viewer.scene, cam), {
+        signal: ctx.options.signal,
+        timeoutMs: useWorkers ? Math.min(BVH_BUILD_TIMEOUT_MS, cfg.timeoutMs) : cfg.timeoutMs,
+      });
+    } catch (err) {
+      if (err instanceof BVHBuildInterrupted && err.reason === 'aborted') throw abortError();
+      if (!useWorkers || lost) throw err;
+      // A per-call BVH worker failed to start or hung (the probe only
+      // verifies one): retry with main-thread BVH builds. A new setScene
+      // supersedes (aborts) the stuck one upstream.
+      pt.setBVHWorker!(null);
+      try {
+        await raceBuild(pt.setScene(viewer.scene, cam), {signal: ctx.options.signal, timeoutMs: cfg.timeoutMs});
+      } catch (err2) {
+        if (err2 instanceof BVHBuildInterrupted && err2.reason === 'aborted') throw abortError();
+        throw err2;
+      }
+    }
     const attemptStart = now();
     let last = 0;
     let lastPreviewAt = 0;

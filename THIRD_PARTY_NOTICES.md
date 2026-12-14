@@ -50,6 +50,10 @@ copyright lines below):
 | [oidn-webgpu](https://github.com/pissang/oidn-webgpu) | `0.6.2` | WebGPU | Copyright (c) 2024 pissang |
 | [@petamoriken/float16](https://github.com/petamoriken/float16) (via oidn-webgpu) | `3.9.3` | WebGPU | Copyright (c) 2017-2025 Kenta Moriuchi |
 
+Both backend bundles also inline three-mesh-bvh's pre-built BVH worker script
+(`generateMeshBVH.bundled.worker.js`, three-mesh-bvh `0.10.1` with three.js
+`r185` included; both MIT, copyrights above), started from a Blob URL.
+
 `oidn-webgpu`'s TZA weight-file parser (`lib/tza.js`, bundled in the WebGPU
 backend) is derived from Intel Open Image Denoise: Copyright 2018 Intel
 Corporation, licensed under the Apache License, Version 2.0

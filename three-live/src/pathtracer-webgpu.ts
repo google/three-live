@@ -24,7 +24,7 @@
  * guided HDR weights (`rt_hdr_alb_nrm.tza`, 1.8 MB, Apache-2.0) are fetched
  * from jsDelivr on the first denoised photo, SHA-256 verified and cached for
  * the page; self-host them via `configureWebGPUPathTracerDenoiser()`. Geometry BVHs
- * build on the main thread unless the host registers a `BVHWorker`.
+ * build in an inline blob: worker (main thread if a CSP blocks it).
  */
 
 // @ts-ignore Resolved from the `three` package exports at bundle time.
@@ -44,6 +44,7 @@ import {
   OIDN_WEIGHTS_VERSION,
   SMALL_OIDN_WEIGHTS_URL,
 } from './pathtracer-core/oidn-weights';
+import {InlineMeshBVHWorker} from './pathtracer-core/inline-bvh-worker';
 
 const oidnLoader = createOidnWeightsLoader({
   // tslint:disable-next-line:no-any oidn-webgpu's typed device param.
@@ -71,6 +72,8 @@ registerWebGPUPathTracerBackend({
   HalfFloatType,
   OIDNDenoiser,
   oidn: DEFAULT_OIDN_CONFIG,
+  // Geometry BVHs build in inline (blob:) workers when the page allows it.
+  BVHWorker: InlineMeshBVHWorker,
 });
 
 /**
@@ -101,5 +104,6 @@ export {
   OIDN_WEIGHTS_VERSION,
   OIDNDenoiser,
   SMALL_OIDN_WEIGHTS_URL,
+  InlineMeshBVHWorker,
   WebGPUPathTracer,
 };

@@ -60,6 +60,28 @@ import {
   type RenderPhotoOptions,
   disposeWebGLPathTracer,
 } from '../pathtracer-core/photo';
+import {resolvePathTracerBVHWorker} from '../pathtracer-core/backend-registry';
+import {BVHBuildInterrupted, createBVHWorker, raceBuild} from '../pathtracer-core/bvh-workers';
+
+/**
+ * Idle builds keep the last raster frame frozen, so give up on a hung worker
+ * sooner than photos do, scaled for huge scenes (~2 s per million triangles
+ * on slow machines, with 2x headroom).
+ */
+const IDLE_BVH_BUILD_MIN_TIMEOUT_MS = 30000;
+const IDLE_BVH_BUILD_MS_PER_MTRI = 4000;
+
+// tslint:disable-next-line:no-any
+function idleBuildTimeoutMs(scene: any): number {
+  let tris = 0;
+  scene?.traverseVisible?.((o: any) => {
+    const g = o?.isMesh ? o.geometry : null;
+    if (!g) return;
+    const n = g.index ? g.index.count : g.attributes?.position?.count ?? 0;
+    tris += (n / 3) * (o.isInstancedMesh ? Math.max(1, o.count | 0) : 1);
+  });
+  return Math.max(IDLE_BVH_BUILD_MIN_TIMEOUT_MS, (tris / 1e6) * IDLE_BVH_BUILD_MS_PER_MTRI);
+}
 import {isPhotoActive, onPhotoStart} from '../pathtracer-core/coordination';
 import {
   beginSceneSession,
@@ -149,6 +171,20 @@ interface ViewerPathTraceState {
   disabled: boolean;
   /** Undoes the idle `requestRender` interception. */
   unhookRequestRender: (() => void) | null;
+  /** In-flight worker BVH build (no samples until it lands). */
+  building: Promise<void> | null;
+  /** Bumped per build; a build finishing for an ended session is discarded. */
+  buildToken: number;
+  // tslint:disable-next-line:no-any three-mesh-bvh worker instance.
+  bvhWorker: any;
+  /** `false` once workers proved unavailable (CSP / hung): build synchronously. */
+  workerOk: boolean | null;
+  /** Cancels the in-flight build (its upstream promise may never settle). */
+  cancelBuild: (() => void) | null;
+  /** 'always' mode: host edits arrived during the build; refresh when it lands. */
+  dirtyDuringBuild: boolean;
+  // tslint:disable-next-line:no-any The viewer (to dispose shared-texture-aware).
+  viewer: any;
 }
 
 const viewerStates = new WeakMap<object, ViewerPathTraceState>();
@@ -168,6 +204,13 @@ function getState(viewer: object): ViewerPathTraceState {
       lastCameraSig: '',
       disabled: false,
       unhookRequestRender: null,
+      building: null,
+      buildToken: 0,
+      bvhWorker: null,
+      workerOk: null,
+      cancelBuild: null,
+      dirtyDuringBuild: false,
+      viewer,
     };
     viewerStates.set(viewer, s);
   }
@@ -211,6 +254,11 @@ function hostOf(viewer: any): HTMLElement | null {
 
 /** Ends the idle-mode scene session so the rasterizer sees the original scene. */
 function endIdleSession(s: ViewerPathTraceState): void {
+  // A worker build in flight is cancelled by disposing its tracer + worker:
+  // the terminated worker's promise never settles, so its results (texture
+  // atlas, env CDF, lights) can never land on the shared renderer later,
+  // e.g. in the middle of a photo.
+  if (s.building) disposeIdleTracer(s.viewer, s);
   const unhook = s.unhookRequestRender;
   s.unhookRequestRender = null;
   unhook?.();
@@ -226,6 +274,16 @@ function endIdleSession(s: ViewerPathTraceState): void {
 function disposeIdleTracer(viewer: any, s: ViewerPathTraceState): void {
   const tracer = s.tracer;
   s.tracer = null;
+  s.buildToken++;
+  s.building = null;
+  s.dirtyDuringBuild = false;
+  const cancel = s.cancelBuild;
+  s.cancelBuild = null;
+  cancel?.();
+  try {
+    s.bvhWorker?.dispose?.();
+  } catch {}
+  s.bvhWorker = null;
   disposeWebGLPathTracer(tracer, sharedTexturesOf(viewer));
 }
 
@@ -244,7 +302,10 @@ function hookRequestRender(viewer: any, s: ViewerPathTraceState, mode: PathTrace
   const hook = function (this: unknown, ...args: unknown[]) {
     // Stale (unhooked while another wrapper sat on top): pass through only.
     if (live) {
-      if (mode === 'always') {
+      if (mode === 'always' && s.building) {
+        // Don't cancel the build: refresh materials/lights once it lands.
+        s.dirtyDuringBuild = true;
+      } else if (mode === 'always' && s.sceneBound) {
         // No idle delay to wait for: refresh in place instead of rebuilding.
         s.tracer?.updateMaterials?.();
         s.tracer?.updateLights?.();
@@ -297,8 +358,14 @@ export function syncPathTracerScene(
   kind: 'all' | 'lights' | 'environment' | 'materials' = 'all',
 ): void {
   const s = getState(viewer);
-  if (!s.tracer || !s.sceneBound) return;
-  if (kind === 'all') {
+  if (!s.tracer || (!s.sceneBound && !s.building)) return;
+  if (s.building && kind !== 'all' && readPathTracerConfig(hostOf(viewer)).mode === 'always') {
+    // Continuous light/material/env syncs (e.g. a time-of-day slider) must
+    // not starve the build: refresh once it lands.
+    s.dirtyDuringBuild = true;
+    return;
+  }
+  if (kind === 'all' || s.building) {
     // Rebuild the session + BVH from the (possibly edited) live scene.
     endIdleSession(s);
   } else if (kind === 'lights') {
@@ -309,6 +376,95 @@ export function syncPathTracerScene(
     s.tracer.updateMaterials?.();
   }
   resetPathTracer(viewer);
+}
+
+/**
+ * Builds the idle scene BVH in a worker (no main-thread hitch). The session
+ * is active (raster paused) meanwhile; if it ends before the build lands
+ * (camera move, host edit, photo), the result is discarded and the next idle
+ * period rebuilds. Falls back to the synchronous build if workers can't start.
+ */
+// tslint:disable-next-line:no-any
+function startWorkerBuild(viewer: any, s: ViewerPathTraceState, mode: PathTraceMode, WorkerCtor: any): void {
+  const token = ++s.buildToken;
+  const session = s.session;
+  const tracer = s.tracer!;
+  const stale = () => token !== s.buildToken || s.session !== session || s.tracer !== tracer;
+  let cancel!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => reject(new BVHBuildInterrupted('cancelled'));
+  });
+  cancelled.catch(() => {});
+  s.cancelBuild = cancel;
+  // Edits during the build cancel it (idle) or are refreshed after it ('always').
+  hookRequestRender(viewer, s, mode);
+  let p: Promise<void> | null = null;
+  p = (async () => {
+    if (!s.bvhWorker) {
+      const starting = createBVHWorker(WorkerCtor);
+      let w: any = null;
+      try {
+        w = await raceBuild(starting, {cancelled});
+      } catch (err) {
+        // Cancelled while the worker was starting: dispose it once it's up.
+        starting.then((x: any) => x?.dispose?.(), () => {});
+        throw err;
+      }
+      if (stale()) {
+        w?.dispose?.();
+        return;
+      }
+      s.bvhWorker = w;
+    }
+    if (!s.bvhWorker) {
+      s.workerOk = false;
+      tracer.setScene(viewer.scene, photoCameraOf(viewer));
+    } else {
+      tracer.setBVHWorker!(s.bvhWorker);
+      try {
+        await raceBuild(tracer.setSceneAsync!(viewer.scene, photoCameraOf(viewer)), {
+          cancelled,
+          timeoutMs: idleBuildTimeoutMs(viewer.scene),
+        });
+        s.workerOk = true;
+      } catch (err) {
+        if (err instanceof BVHBuildInterrupted && err.reason === 'cancelled') return;
+        // Hung or dead worker: the tracer's generator is stuck mid-build.
+        // Drop both; the next idle period rebuilds synchronously.
+        s.workerOk = false;
+        if (!stale()) {
+          endIdleSession(s);
+          disposeIdleTracer(viewer, s);
+        }
+        if (err instanceof BVHBuildInterrupted) return;
+        throw err;
+      }
+    }
+    if (stale()) return;
+    s.sceneBound = true;
+    s.traceStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (s.dirtyDuringBuild) {
+      s.dirtyDuringBuild = false;
+      tracer.updateMaterials?.();
+      tracer.updateLights?.();
+      tracer.updateEnvironment?.();
+      tracer.reset?.();
+    }
+  })()
+    .catch((err) => {
+      if (stale()) return;
+      endIdleSession(s);
+      disposeIdleTracer(viewer, s);
+      s.disabled = true;
+      if (typeof console !== 'undefined') {
+        console.warn('[three-live-pathtracer] idle path tracing disabled after a scene build failure.', err);
+      }
+    })
+    .finally(() => {
+      if (s.building === p) s.building = null;
+      if (s.cancelBuild === cancel) s.cancelBuild = null;
+    });
+  s.building = p;
 }
 
 /** Advances at most one progressive path-tracing sample when eligible. */
@@ -389,8 +545,13 @@ export function stepPathTracer(viewer: any, nowMs?: number): PathTraceProgressDe
   s.tracer.transmissiveBounces = Math.max(8, cfg.bounces);
   s.tracer.renderScale = cfg.scale;
   s.tracer.tiles?.set(2, 2);
+  // A worker BVH build is in flight: keep the last raster frame on screen.
+  if (s.building) return null;
+
   if (!s.sceneBound) {
     if (s.session) endIdleSession(s);
+    const WorkerCtor = resolvePathTracerBVHWorker();
+    const useWorker = Boolean(WorkerCtor && s.workerOk !== false && s.tracer.setSceneAsync && s.tracer.setBVHWorker);
     try {
       s.session = beginSceneSession(viewer, {
         width: viewer.canvas?.width || 1,
@@ -401,6 +562,10 @@ export function stepPathTracer(viewer: any, nowMs?: number): PathTraceProgressDe
         resize: false,
         pauseRaster: 'render',
       });
+      if (useWorker) {
+        startWorkerBuild(viewer, s, cfg.mode, WorkerCtor);
+        return null;
+      }
       s.tracer.setScene(viewer.scene, photoCameraOf(viewer));
     } catch (err) {
       // Restore the scene, drop the tracer and stop retrying every frame.
