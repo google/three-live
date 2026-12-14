@@ -1331,7 +1331,7 @@ pub fn compile_glb(script: &str) -> Result<Vec<u8>, String> {
             lim.max_heap_bytes
         ));
     }
-    Ok(resp.bin)
+    Ok(crate::glb_compress::recompress_glb_png_uris(resp.bin))
 }
 
 pub fn compile_usdz_with_ao(script: &str, ao: UsdzAoOptions) -> Result<Vec<u8>, String> {

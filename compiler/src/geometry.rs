@@ -288,7 +288,8 @@ pub fn generate_sphere(
     NativeGeometry { positions, normals, uvs, indices }
 }
 
-/// Generates a Cylinder geometry using native trigonometric rings and caps.
+/// Generates a Cylinder geometry matching Three.js `CylinderGeometry` vertex layout,
+/// sloped torso normals, degenerate cone triangle skipping, and per-segment cap centers.
 pub fn generate_cylinder(
     radius_top: f32,
     radius_bottom: f32,
@@ -297,6 +298,11 @@ pub fn generate_cylinder(
 ) -> NativeGeometry {
     let radial_segments = radial_segments.clamp(3, 2048);
     let half_height = height / 2.0;
+    let slope = if height.abs() > 1e-8 && height.is_finite() {
+        (radius_bottom - radius_top) / height
+    } else {
+        0.0
+    };
 
     let mut positions = Vec::new();
     let mut normals = Vec::new();
@@ -318,9 +324,20 @@ pub fn generate_cylinder(
             positions.push(py);
             positions.push(radius * cos_theta);
 
-            normals.push(sin_theta);
-            normals.push(0.0);
-            normals.push(cos_theta);
+            let nlen = (sin_theta * sin_theta + slope * slope + cos_theta * cos_theta).sqrt();
+            if nlen > 1e-8 && nlen.is_finite() {
+                normals.push(sin_theta / nlen);
+                normals.push(slope / nlen);
+                normals.push(cos_theta / nlen);
+            } else if slope.is_finite() && slope.abs() > 1e8 {
+                normals.push(0.0);
+                normals.push(slope.signum());
+                normals.push(0.0);
+            } else {
+                normals.push(sin_theta);
+                normals.push(0.0);
+                normals.push(cos_theta);
+            }
 
             uvs.push(u);
             uvs.push(1.0 - v);
@@ -333,70 +350,61 @@ pub fn generate_cylinder(
         let c = x + radial_segments as u32 + 2;
         let d = x + 1;
 
-        indices.push(a);
-        indices.push(b);
-        indices.push(d);
-        indices.push(b);
-        indices.push(c);
-        indices.push(d);
+        if radius_top > 0.0 {
+            indices.push(a);
+            indices.push(b);
+            indices.push(d);
+        }
+        if radius_bottom > 0.0 {
+            indices.push(b);
+            indices.push(c);
+            indices.push(d);
+        }
     }
+
+    let mut push_cap = |top: bool, radius: f32| {
+        let sign = if top { 1.0f32 } else { -1.0f32 };
+        let center_start = (positions.len() / 3) as u32;
+        for _ in 0..radial_segments {
+            positions.extend_from_slice(&[0.0, half_height * sign, 0.0]);
+            normals.extend_from_slice(&[0.0, sign, 0.0]);
+            uvs.extend_from_slice(&[0.5, 0.5]);
+        }
+        let rim_start = (positions.len() / 3) as u32;
+        for x in 0..=radial_segments {
+            let u = x as f32 / radial_segments as f32;
+            let theta = u * std::f32::consts::TAU;
+            let sin_theta = theta.sin();
+            let cos_theta = theta.cos();
+
+            positions.extend_from_slice(&[
+                radius * sin_theta,
+                half_height * sign,
+                radius * cos_theta,
+            ]);
+            normals.extend_from_slice(&[0.0, sign, 0.0]);
+            uvs.extend_from_slice(&[cos_theta * 0.5 + 0.5, sin_theta * 0.5 * sign + 0.5]);
+        }
+        for x in 0..radial_segments as u32 {
+            let c = center_start + x;
+            let i = rim_start + x;
+            if top {
+                indices.push(i);
+                indices.push(i + 1);
+                indices.push(c);
+            } else {
+                indices.push(i + 1);
+                indices.push(i);
+                indices.push(c);
+            }
+        }
+    };
 
     if radius_top > 0.0 {
-        let center_idx = (positions.len() / 3) as u32;
-        positions.extend_from_slice(&[0.0, half_height, 0.0]);
-        normals.extend_from_slice(&[0.0, 1.0, 0.0]);
-        uvs.extend_from_slice(&[0.5, 0.5]);
-
-        let rim_start = (positions.len() / 3) as u32;
-        for x in 0..=radial_segments {
-            let u = x as f32 / radial_segments as f32;
-            let theta = u * std::f32::consts::TAU;
-            let sin_theta = theta.sin();
-            let cos_theta = theta.cos();
-
-            positions.extend_from_slice(&[
-                radius_top * sin_theta,
-                half_height,
-                radius_top * cos_theta,
-            ]);
-            normals.extend_from_slice(&[0.0, 1.0, 0.0]);
-            uvs.extend_from_slice(&[cos_theta * 0.5 + 0.5, sin_theta * 0.5 + 0.5]);
-        }
-
-        for x in 0..radial_segments as u32 {
-            indices.push(center_idx);
-            indices.push(rim_start + x);
-            indices.push(rim_start + x + 1);
-        }
+        push_cap(true, radius_top);
     }
-
     if radius_bottom > 0.0 {
-        let center_idx = (positions.len() / 3) as u32;
-        positions.extend_from_slice(&[0.0, -half_height, 0.0]);
-        normals.extend_from_slice(&[0.0, -1.0, 0.0]);
-        uvs.extend_from_slice(&[0.5, 0.5]);
-
-        let rim_start = (positions.len() / 3) as u32;
-        for x in 0..=radial_segments {
-            let u = x as f32 / radial_segments as f32;
-            let theta = u * std::f32::consts::TAU;
-            let sin_theta = theta.sin();
-            let cos_theta = theta.cos();
-
-            positions.extend_from_slice(&[
-                radius_bottom * sin_theta,
-                -half_height,
-                radius_bottom * cos_theta,
-            ]);
-            normals.extend_from_slice(&[0.0, -1.0, 0.0]);
-            uvs.extend_from_slice(&[cos_theta * 0.5 + 0.5, 1.0 - (sin_theta * 0.5 + 0.5)]);
-        }
-
-        for x in 0..radial_segments as u32 {
-            indices.push(center_idx);
-            indices.push(rim_start + x + 1);
-            indices.push(rim_start + x);
-        }
+        push_cap(false, radius_bottom);
     }
 
     NativeGeometry { positions, normals, uvs, indices }

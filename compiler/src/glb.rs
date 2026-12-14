@@ -239,6 +239,102 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
     let buffer_views = gltf["bufferViews"].as_array().cloned().unwrap_or_default();
     let accessors = gltf["accessors"].as_array().cloned().unwrap_or_default();
 
+    // Pre-decode any EXT_meshopt_compression / KHR_meshopt_compression bufferViews with a
+    // cumulative decoded byte ceiling to prevent multi-bufferView amplification DoS.
+    let mut decoded_meshopt_bvs: std::collections::HashMap<usize, Vec<u8>> =
+        std::collections::HashMap::new();
+    let max_total_meshopt_bytes = crate::constants::active_limits()
+        .max_heap_bytes
+        .max(crate::meshopt::MAX_MESHOPT_BUFFER_BYTES);
+    let mut total_meshopt_bytes = 0usize;
+    for (bv_idx, bv) in buffer_views.iter().enumerate() {
+        let Some(ext) = bv.get("extensions").and_then(|e| {
+            e.get("EXT_meshopt_compression").or_else(|| e.get("KHR_meshopt_compression"))
+        }) else {
+            continue;
+        };
+        let buf_idx = ext.get("buffer").and_then(|v| v.as_u64()).ok_or_else(|| {
+            format!("EXT_meshopt_compression: missing/invalid buffer on bufferView[{}]", bv_idx)
+        })?;
+        if buf_idx != 0 {
+            return Err(format!(
+                "EXT_meshopt_compression: unsupported buffer index {} on bufferView[{}]",
+                buf_idx, bv_idx
+            ));
+        }
+        let off = match ext.get("byteOffset") {
+            None => 0usize,
+            Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| {
+                format!("EXT_meshopt_compression: invalid byteOffset on bufferView[{}]", bv_idx)
+            })?,
+        };
+        let len = ext
+            .get("byteLength")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| {
+                format!(
+                    "EXT_meshopt_compression: missing/invalid byteLength on bufferView[{}]",
+                    bv_idx
+                )
+            })?;
+        let count = ext
+            .get("count")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| {
+                format!("EXT_meshopt_compression: missing/invalid count on bufferView[{}]", bv_idx)
+            })?;
+        let stride = ext
+            .get("byteStride")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| {
+                format!(
+                    "EXT_meshopt_compression: missing/invalid byteStride on bufferView[{}]",
+                    bv_idx
+                )
+            })?;
+        let mode = ext.get("mode").and_then(|v| v.as_str()).ok_or_else(|| {
+            format!("EXT_meshopt_compression: missing/invalid mode on bufferView[{}]", bv_idx)
+        })?;
+        let filter = match ext.get("filter") {
+            None => "NONE",
+            Some(v) => v.as_str().ok_or_else(|| {
+                format!("EXT_meshopt_compression: invalid filter on bufferView[{}]", bv_idx)
+            })?,
+        };
+        let decoded_len = count
+            .checked_mul(stride)
+            .ok_or_else(|| "SecurityError: EXT_meshopt_compression size overflow".to_string())?;
+        total_meshopt_bytes = total_meshopt_bytes
+            .checked_add(decoded_len)
+            .filter(|&n| n <= max_total_meshopt_bytes)
+            .ok_or_else(|| {
+                format!(
+                    "SecurityError: cumulative EXT_meshopt_compression decoded bytes exceed limit ({})",
+                    max_total_meshopt_bytes
+                )
+            })?;
+        let end = off.checked_add(len).filter(|&e| e <= bin_slice.len()).ok_or_else(|| {
+            format!("EXT_meshopt_compression: bufferView[{}] out of bounds", bv_idx)
+        })?;
+        let decoded =
+            crate::meshopt::decode_buffer(&bin_slice[off..end], count, stride, mode, filter)?;
+        decoded_meshopt_bvs.insert(bv_idx, decoded);
+    }
+
+    let bv_slice = |bv_idx: usize| -> Option<&[u8]> {
+        if let Some(dec) = decoded_meshopt_bvs.get(&bv_idx) {
+            return Some(dec.as_slice());
+        }
+        let bv = buffer_views.get(bv_idx)?;
+        let bv_offset = usize::try_from(bv["byteOffset"].as_u64().unwrap_or(0)).ok()?;
+        let bv_len = usize::try_from(bv["byteLength"].as_u64().unwrap_or(0)).ok()?;
+        let end = bv_offset.checked_add(bv_len)?;
+        bin_slice.get(bv_offset..end)
+    };
+
     let read_acc_f32 = |acc_idx: usize, comps: usize| -> Vec<f32> {
         let Some(acc) = accessors.get(acc_idx) else {
             return Vec::new();
@@ -249,30 +345,38 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         let Some(bv) = buffer_views.get(bv_idx) else {
             return Vec::new();
         };
+        let Some(data) = bv_slice(bv_idx) else {
+            return Vec::new();
+        };
         let count = usize::try_from(acc["count"].as_u64().unwrap_or(0)).unwrap_or(0);
         let max_verts = crate::constants::active_limits().max_vertices;
         if count == 0 || count > max_verts {
             return Vec::new();
         }
-        let bv_offset =
-            usize::try_from(bv["byteOffset"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX);
+        let Some(comp_type) = acc["componentType"].as_u64() else {
+            return Vec::new();
+        };
+        let csize = match comp_type {
+            5120 | 5121 => 1usize,
+            5122 | 5123 => 2usize,
+            5125 | 5126 => 4usize,
+            _ => return Vec::new(),
+        };
+        let normalized = acc["normalized"].as_bool().unwrap_or(false);
         let acc_offset =
             usize::try_from(acc["byteOffset"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX);
-        let elem_bytes = comps * 4;
+        let elem_bytes = comps * csize;
         let stride =
             bv["byteStride"].as_u64().and_then(|v| usize::try_from(v).ok()).unwrap_or(elem_bytes);
         if stride < elem_bytes {
             return Vec::new();
         }
-        let Some(start) = bv_offset.checked_add(acc_offset) else {
-            return Vec::new();
-        };
         let Some(last_elem_off) =
-            (count - 1).checked_mul(stride).and_then(|d| start.checked_add(d))
+            (count - 1).checked_mul(stride).and_then(|d| acc_offset.checked_add(d))
         else {
             return Vec::new();
         };
-        if last_elem_off.checked_add(elem_bytes).is_none_or(|end| end > bin_slice.len()) {
+        if last_elem_off.checked_add(elem_bytes).is_none_or(|end| end > data.len()) {
             return Vec::new();
         }
         let Some(out_cap) = count.checked_mul(comps) else {
@@ -280,15 +384,47 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         };
         let mut out = Vec::with_capacity(out_cap);
         for i in 0..count {
-            let elem_off = start + i * stride;
+            let elem_off = acc_offset + i * stride;
             for c in 0..comps {
-                let o = elem_off + c * 4;
-                let v = f32::from_le_bytes([
-                    bin_slice[o],
-                    bin_slice[o + 1],
-                    bin_slice[o + 2],
-                    bin_slice[o + 3],
-                ]);
+                let o = elem_off + c * csize;
+                let v = match comp_type {
+                    5120 => {
+                        let x = (data[o] as i8) as f32;
+                        if normalized {
+                            (x / 127.0).max(-1.0)
+                        } else {
+                            x
+                        }
+                    }
+                    5121 => {
+                        let x = data[o] as f32;
+                        if normalized {
+                            x / 255.0
+                        } else {
+                            x
+                        }
+                    }
+                    5122 => {
+                        let x = i16::from_le_bytes([data[o], data[o + 1]]) as f32;
+                        if normalized {
+                            (x / 32767.0).max(-1.0)
+                        } else {
+                            x
+                        }
+                    }
+                    5123 => {
+                        let x = u16::from_le_bytes([data[o], data[o + 1]]) as f32;
+                        if normalized {
+                            x / 65535.0
+                        } else {
+                            x
+                        }
+                    }
+                    5125 => {
+                        u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]) as f32
+                    }
+                    _ => f32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]),
+                };
                 out.push(sanitize_finite(v, 0.0));
             }
         }
@@ -302,7 +438,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         let Some(bv_idx) = acc["bufferView"].as_u64().map(|v| v as usize) else {
             return Vec::new();
         };
-        let Some(bv) = buffer_views.get(bv_idx) else {
+        let Some(data) = bv_slice(bv_idx) else {
             return Vec::new();
         };
         let count = usize::try_from(acc["count"].as_u64().unwrap_or(0)).unwrap_or(0);
@@ -310,24 +446,21 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         if count == 0 || count > max_indices {
             return Vec::new();
         }
-        let comp_type = acc["componentType"].as_u64().unwrap_or(5125) as u32;
+        let Some(comp_type) = acc["componentType"].as_u64() else {
+            return Vec::new();
+        };
         let elem_bytes = match comp_type {
             5121 => 1usize,
             5123 => 2usize,
             5125 => 4usize,
             _ => return Vec::new(),
         };
-        let bv_offset =
-            usize::try_from(bv["byteOffset"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX);
         let acc_offset =
             usize::try_from(acc["byteOffset"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX);
-        let Some(start) = bv_offset.checked_add(acc_offset) else {
-            return Vec::new();
-        };
         if count
             .checked_mul(elem_bytes)
-            .and_then(|n| start.checked_add(n))
-            .is_none_or(|end| end > bin_slice.len())
+            .and_then(|n| acc_offset.checked_add(n))
+            .is_none_or(|end| end > data.len())
         {
             return Vec::new();
         }
@@ -335,28 +468,28 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         match comp_type {
             5121 => {
                 for i in 0..count {
-                    if let Some(&b) = bin_slice.get(start + i) {
+                    if let Some(&b) = data.get(acc_offset + i) {
                         out.push(b as u32);
                     }
                 }
             }
             5123 => {
                 for i in 0..count {
-                    let o = start + i * 2;
-                    if o + 2 <= bin_slice.len() {
-                        out.push(u16::from_le_bytes([bin_slice[o], bin_slice[o + 1]]) as u32);
+                    let o = acc_offset + i * 2;
+                    if o + 2 <= data.len() {
+                        out.push(u16::from_le_bytes([data[o], data[o + 1]]) as u32);
                     }
                 }
             }
             _ => {
                 for i in 0..count {
-                    let o = start + i * 4;
-                    if o + 4 <= bin_slice.len() {
+                    let o = acc_offset + i * 4;
+                    if o + 4 <= data.len() {
                         out.push(u32::from_le_bytes([
-                            bin_slice[o],
-                            bin_slice[o + 1],
-                            bin_slice[o + 2],
-                            bin_slice[o + 3],
+                            data[o],
+                            data[o + 1],
+                            data[o + 2],
+                            data[o + 3],
                         ]));
                     }
                 }
@@ -654,52 +787,8 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         }
     }
 
-    // Reads a float or normalized-integer accessor as `comps`-wide f32 tuples.
-    let read_acc_any = |acc_idx: usize, comps: usize| -> Vec<f32> {
-        let Some(acc) = accessors.get(acc_idx) else {
-            return Vec::new();
-        };
-        let ctype = acc["componentType"].as_u64().unwrap_or(5126);
-        if ctype == 5126 {
-            return read_acc_f32(acc_idx, comps);
-        }
-        let Some(bv) = acc["bufferView"].as_u64().and_then(|v| buffer_views.get(v as usize)) else {
-            return Vec::new();
-        };
-        let (elem, norm): (usize, fn(&[u8]) -> f32) = match ctype {
-            5120 => (1, |b| (b[0] as i8 as f32 / 127.0).max(-1.0)),
-            5121 => (1, |b| b[0] as f32 / 255.0),
-            5122 => (2, |b| (i16::from_le_bytes([b[0], b[1]]) as f32 / 32767.0).max(-1.0)),
-            5123 => (2, |b| u16::from_le_bytes([b[0], b[1]]) as f32 / 65535.0),
-            _ => return Vec::new(),
-        };
-        let count = usize::try_from(acc["count"].as_u64().unwrap_or(0)).unwrap_or(0);
-        if count == 0 || count > crate::constants::active_limits().max_vertices {
-            return Vec::new();
-        }
-        let start = usize::try_from(bv["byteOffset"].as_u64().unwrap_or(0))
-            .unwrap_or(usize::MAX)
-            .saturating_add(
-                usize::try_from(acc["byteOffset"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX),
-            );
-        let stride = bv["byteStride"]
-            .as_u64()
-            .and_then(|v| usize::try_from(v).ok())
-            .unwrap_or(elem * comps)
-            .max(elem * comps);
-        let mut out = Vec::with_capacity(count * comps);
-        for i in 0..count {
-            let base = start.saturating_add(i.saturating_mul(stride));
-            if base.saturating_add(elem * comps) > bin_slice.len() {
-                return Vec::new();
-            }
-            for c in 0..comps {
-                let o = base + c * elem;
-                out.push(norm(&bin_slice[o..o + elem]));
-            }
-        }
-        out
-    };
+    // Reads a float or integer accessor (honoring glTF `normalized` & meshopt decoding) as f32.
+    let read_acc_any = |acc_idx: usize, comps: usize| -> Vec<f32> { read_acc_f32(acc_idx, comps) };
     let read_gpu_instancing = |attrs: &serde_json::Value| -> Vec<f32> {
         let read = |key: &str, comps: usize| {
             attrs[key].as_u64().map(|idx| read_acc_any(idx as usize, comps)).unwrap_or_default()

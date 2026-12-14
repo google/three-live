@@ -509,11 +509,16 @@ export class SafeCylinderGeometry extends RawThree.CylinderGeometry {
         native.indices,
       );
       this.clearGroups();
-      this.addGroup(0, effRs * 6, 0);
-      if (radiusTop > 0) this.addGroup(effRs * 6, effRs * 3, 1);
+      const torsoCount =
+        ((radiusTop > 0 ? 1 : 0) + (radiusBottom > 0 ? 1 : 0)) * effRs * 3;
+      this.addGroup(0, torsoCount, 0);
+      let capStart = torsoCount;
+      if (radiusTop > 0) {
+        this.addGroup(capStart, effRs * 3, 1);
+        capStart += effRs * 3;
+      }
       if (radiusBottom > 0) {
-        const botStart = radiusTop > 0 ? effRs * 9 : effRs * 6;
-        this.addGroup(botStart, effRs * 3, 2);
+        this.addGroup(capStart, effRs * 3, 2);
       }
       return;
     }

@@ -411,6 +411,8 @@ export interface ConvertAnimOptions {
   animations?: ReadonlyArray<unknown>;
   /** Optional sink populated with `TL112`–`TL114` lowering diagnostics from the scene audit. */
   diagnosticsOut?: LoweringDiagnostic[];
+  /** Optional GLB attribute quantization mode (`'none'` default, or `'quantize'` for `KHR_mesh_quantization`). */
+  compress?: 'none' | 'quantize';
 }
 
 let lastConversionDiagnostics: LoweringDiagnostic[] = [];
@@ -950,7 +952,9 @@ function serializeScene(
   const accessors: any[] = [];
   const meshes: any[] = [];
   const nodes: any[] = [];
+  const quantizeGlb = options?.compress === 'quantize';
   const nodeExtensionsUsed = new Set<string>();
+  const nodeExtensionsRequired = new Set<string>();
   const nodeObjects: Object3D[] = [];
   const materials: any[] = [];
   const matMap = new Map<Material, number>();
@@ -1471,8 +1475,13 @@ function serializeScene(
     count: number,
     min?: number[],
     max?: number[],
+    normalized?: boolean,
+    byteStride?: number,
   ): number {
     const bvIdx = addBufferData(typedArray, target);
+    if (byteStride !== undefined) {
+      bufferViews[bvIdx].byteStride = byteStride;
+    }
     const accIdx = accessors.length;
     const acc: any = {
       bufferView: bvIdx,
@@ -1481,6 +1490,7 @@ function serializeScene(
       count,
       type,
     };
+    if (normalized) acc.normalized = true;
     if (min) acc.min = min;
     if (max) acc.max = max;
     accessors.push(acc);
@@ -1885,8 +1895,65 @@ function serializeScene(
                 ((attr.array as ArrayLike<number>).length / comps) | 0,
               );
               if (cnt >= vertexCount) {
+                const f32 = sanitizeF32(attr.array, vertexCount, comps);
+                if (quantizeGlb && name === 'NORMAL' && comps === 3) {
+                  const q = new Int8Array(vertexCount * 4);
+                  for (let i = 0; i < vertexCount; i++) {
+                    const nx = f32[i * 3]!;
+                    const ny = f32[i * 3 + 1]!;
+                    const nz = f32[i * 3 + 2]!;
+                    const len = Math.hypot(nx, ny, nz);
+                    const s = len > 1e-8 ? 127 / len : 0;
+                    q[i * 4] = len > 1e-8 ? Math.max(-127, Math.min(127, Math.round(nx * s))) : 0;
+                    q[i * 4 + 1] = len > 1e-8 ? Math.max(-127, Math.min(127, Math.round(ny * s))) : 0;
+                    q[i * 4 + 2] = len > 1e-8 ? Math.max(-127, Math.min(127, Math.round(nz * s))) : 127;
+                    q[i * 4 + 3] = 0;
+                  }
+                  baseAttributes![name] = addAccessor(
+                    q,
+                    'VEC3',
+                    34962,
+                    5120,
+                    vertexCount,
+                    undefined,
+                    undefined,
+                    true,
+                    4,
+                  );
+                  nodeExtensionsUsed.add('KHR_mesh_quantization');
+                  nodeExtensionsRequired.add('KHR_mesh_quantization');
+                  return;
+                }
+                if (quantizeGlb && name === 'TEXCOORD_0' && comps === 2) {
+                  let inUnit = true;
+                  for (let i = 0; i < f32.length; i++) {
+                    const v = f32[i]!;
+                    if (v < 0 || v > 1) {
+                      inUnit = false;
+                      break;
+                    }
+                  }
+                  if (inUnit) {
+                    const q = new Uint16Array(vertexCount * 2);
+                    for (let i = 0; i < f32.length; i++) {
+                      q[i] = Math.max(0, Math.min(65535, Math.round(f32[i]! * 65535)));
+                    }
+                    baseAttributes![name] = addAccessor(
+                      q,
+                      'VEC2',
+                      34962,
+                      5123,
+                      vertexCount,
+                      undefined,
+                      undefined,
+                      true,
+                      4,
+                    );
+                    return;
+                  }
+                }
                 baseAttributes![name] = addAccessor(
-                  sanitizeF32(attr.array, vertexCount, comps),
+                  f32,
                   comps === 2 ? 'VEC2' : 'VEC3',
                   34962,
                   5126,
@@ -1909,6 +1976,7 @@ function serializeScene(
         if (hasIndices) {
           idxCount = Math.floor(geo.index!.count);
           const rawIdx = geo.index!.array as ArrayLike<number>;
+          let maxIdx = 0;
           for (let i = 0; i < idxCount; i++) {
             const idx = rawIdx[i];
             if (
@@ -1921,8 +1989,17 @@ function serializeScene(
                 `Vertex index out of bounds: index ${idx} >= vertex_count ${vertexCount}`,
               );
             }
+            if (idx > maxIdx) maxIdx = idx;
           }
-          if (rawIdx instanceof Uint32Array && rawIdx.length === idxCount) {
+          if (quantizeGlb && maxIdx <= 65534) {
+            if (rawIdx instanceof Uint16Array && rawIdx.length === idxCount) {
+              idxTyped = rawIdx;
+            } else {
+              idxTyped = new Uint16Array(idxCount);
+              for (let i = 0; i < idxCount; i++) idxTyped[i] = rawIdx[i];
+            }
+            idxCompType = 5123;
+          } else if (rawIdx instanceof Uint32Array && rawIdx.length === idxCount) {
             idxTyped = rawIdx;
             idxCompType = 5125;
           } else if (
@@ -2009,6 +2086,36 @@ function serializeScene(
             for (let k = 0; k < 3; k++) {
               const v = cSrc[i * cStep + k]! * cNorm;
               colorArr[i * 3 + k] = Number.isFinite(v) ? Math.max(0, v) : 1;
+            }
+          }
+          if (quantizeGlb) {
+            let inUnit = true;
+            for (let i = 0; i < colorArr.length; i++) {
+              if (colorArr[i]! > 1) {
+                inUnit = false;
+                break;
+              }
+            }
+            if (inUnit) {
+              const q = new Uint8Array(vertexCount * 4);
+              for (let i = 0; i < vertexCount; i++) {
+                q[i * 4] = Math.round(colorArr[i * 3]! * 255);
+                q[i * 4 + 1] = Math.round(colorArr[i * 3 + 1]! * 255);
+                q[i * 4 + 2] = Math.round(colorArr[i * 3 + 2]! * 255);
+                q[i * 4 + 3] = 0;
+              }
+              sharedColorAcc = addAccessor(
+                q,
+                'VEC3',
+                34962,
+                5121,
+                vertexCount,
+                undefined,
+                undefined,
+                true,
+                4,
+              );
+              return sharedColorAcc;
             }
           }
           sharedColorAcc = addAccessor(
@@ -2807,6 +2914,9 @@ function serializeScene(
           ],
         }
       : {}),
+    ...(nodeExtensionsRequired.size > 0
+      ? {extensionsRequired: [...nodeExtensionsRequired]}
+      : {}),
     ...(interactivityExt ||
     variantNames.length > 0 ||
     audioEmitters.length > 0 ||
@@ -3147,8 +3257,17 @@ export function extractMeshesFromGLB(
     const bvOff = Number(bv.byteOffset ?? 0);
     const bvLen = Number(bv.byteLength ?? 0);
     const accOff = Number(acc.byteOffset ?? 0);
-    const stride = bv.byteStride ? Number(bv.byteStride) : elemSize;
-    if (stride < elemSize || bvOff < 0 || accOff < 0 || bvLen < 0) {
+    const stride = bv.byteStride !== undefined ? Number(bv.byteStride) : elemSize;
+    if (
+      !Number.isFinite(stride) ||
+      !Number.isFinite(bvOff) ||
+      !Number.isFinite(accOff) ||
+      !Number.isFinite(bvLen) ||
+      stride < elemSize ||
+      bvOff < 0 ||
+      accOff < 0 ||
+      bvLen < 0
+    ) {
       throw new Error(`Invalid bufferView bounds on accessor ${accessorIndex}`);
     }
     const needed = count === 0 ? 0 : (count - 1) * stride + elemSize;
@@ -3183,6 +3302,51 @@ export function extractMeshesFromGLB(
     };
   }
 
+  function decodeFloatAccessor(
+    accessorIndex: number,
+    comps: number,
+  ): {acc: any; values: Float32Array} {
+    const {acc, buffer} = getBufferSlice(accessorIndex);
+    if (typeComps(acc.type) !== comps) {
+      throw new Error(
+        `Accessor ${accessorIndex} has type ${acc.type} (expected ${comps} components)`,
+      );
+    }
+    const count = Math.floor(Number(acc.count ?? 0));
+    const total = count * comps;
+    const ct = Number(acc.componentType ?? 5126);
+    if (ct === 5126) {
+      return {acc, values: new Float32Array(buffer, 0, total)};
+    }
+    const norm = acc.normalized === true;
+    const out = new Float32Array(total);
+    if (ct === 5120) {
+      const src = new Int8Array(buffer, 0, total);
+      for (let i = 0; i < total; i++) {
+        out[i] = norm ? Math.max(-1, src[i]! / 127) : src[i]!;
+      }
+    } else if (ct === 5121) {
+      const src = new Uint8Array(buffer, 0, total);
+      for (let i = 0; i < total; i++) {
+        out[i] = norm ? src[i]! / 255 : src[i]!;
+      }
+    } else if (ct === 5122) {
+      const src = new Int16Array(buffer, 0, total);
+      for (let i = 0; i < total; i++) {
+        out[i] = norm ? Math.max(-1, src[i]! / 32767) : src[i]!;
+      }
+    } else if (ct === 5123) {
+      const src = new Uint16Array(buffer, 0, total);
+      for (let i = 0; i < total; i++) {
+        out[i] = norm ? src[i]! / 65535 : src[i]!;
+      }
+    } else if (ct === 5125) {
+      const src = new Uint32Array(buffer, 0, total);
+      for (let i = 0; i < total; i++) out[i] = src[i]!;
+    }
+    return {acc, values: out};
+  }
+
   function extractPrimitives(
     meshIdx: number,
     instanceName: string,
@@ -3203,20 +3367,21 @@ export function extractMeshesFromGLB(
           `GLB exceeds maximum allowed primitives (${extractedMeshes}/${securityLimits.maxMeshes})`,
         );
       }
-      const {acc: posAcc, buffer: posBuf} = getBufferSlice(posAccIdx);
+      const {acc: posAcc, values: positions} = decodeFloatAccessor(posAccIdx, 3);
       extractedVertices += posAcc.count;
       if (extractedVertices > securityLimits.maxVertices) {
         throw new Error(
           `GLB exceeds maximum allowed vertices (${extractedVertices}/${securityLimits.maxVertices})`,
         );
       }
-      const positions = new Float32Array(posBuf, 0, posAcc.count * 3);
 
       let normals: Float32Array | undefined;
       const normAccIdx = prim.attributes?.NORMAL;
       if (normAccIdx !== undefined) {
-        const {acc: normAcc, buffer: normBuf} = getBufferSlice(normAccIdx);
-        const rawNormals = new Float32Array(normBuf, 0, normAcc.count * 3);
+        const {acc: normAcc, values: rawNormals} = decodeFloatAccessor(
+          normAccIdx,
+          3,
+        );
         normals = new Float32Array(rawNormals.length);
         for (let i = 0; i < normAcc.count; i++) {
           const nx = rawNormals[i * 3];
@@ -3232,8 +3397,8 @@ export function extractMeshesFromGLB(
       let uvs: Float32Array | undefined;
       const uvAccIdx = prim.attributes?.TEXCOORD_0;
       if (uvAccIdx !== undefined) {
-        const {acc: uvAcc, buffer: uvBuf} = getBufferSlice(uvAccIdx);
-        uvs = new Float32Array(uvBuf, 0, uvAcc.count * 2);
+        const {values: decodedUvs} = decodeFloatAccessor(uvAccIdx, 2);
+        uvs = decodedUvs;
         // USD has one `st` primvar per mesh, so bake the material's
         // `KHR_texture_transform` into it (same rule as `ThreeView`).
         const uvXform = materialTextureTransform(materials[prim.material]);
