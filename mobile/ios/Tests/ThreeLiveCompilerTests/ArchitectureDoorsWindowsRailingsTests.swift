@@ -43,9 +43,10 @@ final class ArchitectureDoorsWindowsRailingsTests: XCTestCase {
         [mat, mat, metal]
       );
       scene.add(closet);
+      const pocketGeo = new THREE.Architecture.DoorGeometry({ operation: 'pocket', trimless: true, returnGrille: true });
       const pocket = new THREE.Mesh(
-        new THREE.Architecture.DoorGeometry({ operation: 'pocket', trimless: true, returnGrille: true }),
-        [mat, mat, metal]
+        pocketGeo,
+        THREE.Architecture.materials(pocketGeo, { frame: mat, hardware: metal })
       );
       pocket.name = 'PR2_TrimlessPocket';
       pocket.position.set(3, 0, 0);
@@ -116,5 +117,82 @@ final class ArchitectureDoorsWindowsRailingsTests: XCTestCase {
     let cutout = try XCTUnwrap(session.nodeExtras(at: coveIdx)?["cutout"] as? [String: Any])
     XCTAssertEqual(cutout["shape"] as? String, "rect")
     XCTAssertEqual((cutout["width"] as? NSNumber)?.doubleValue ?? 0, 2.0, accuracy: 1e-6)
+  }
+
+  func testFlushPocketTrackRevealAndGolaCabinetParity() async throws {
+    let script = """
+      const mat = new THREE.MeshStandardMaterial({ color: 0xe7e5e4, roughness: 0.6 });
+      const blackHw = new THREE.MeshStandardMaterial({ color: 0x18181b, metalness: 0.85, roughness: 0.35 });
+      const closet = THREE.Architecture.createDoorGroup(
+        { name: 'PR2_Closet', operation: 'bypass', leaves: 2, width: 1.8, trimless: true },
+        { frame: mat, leaf: mat, hardware: blackHw }
+      );
+      scene.add(closet);
+      const flushPocket = THREE.Architecture.createDoorGroup(
+        { name: 'PR2_FlushPocket', operation: 'pocket', width: 0.9144, pocketRecess: 'flush', trimless: true },
+        { frame: mat, leaf: mat, hardware: blackHw }
+      );
+      flushPocket.position.set(2.5, 0, 0);
+      scene.add(flushPocket);
+      const golaGeo = new THREE.Interior.CabinetGeometry({ type: 'base', width: 0.9, doorStyle: 'gola', hardware: 'none' });
+      const golaCab = new THREE.Mesh(
+        golaGeo,
+        THREE.Interior.materials(golaGeo, { cabinet_front: 'matte-white', hardware: 'matte-black' })
+      );
+      golaCab.name = 'PR2_GolaCab';
+      golaCab.position.set(-2.5, 0, 0);
+      scene.add(golaCab);
+      """
+
+    let glb = try await ThreeCompiler.compile(script)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    session.start()
+
+    // Flush pocket door slides the full leaf width (~0.9104m) rather than 88% proud (~0.801m).
+    let fpLeaf = try XCTUnwrap(session.nodeIndex(named: "PR2_FlushPocket_leaf0"))
+    let fpBefore = try XCTUnwrap(session.nodeTransform(at: fpLeaf)).translation
+    session.dispatchSelect(nodeIndex: fpLeaf)
+    advance(session, seconds: 0.8)
+    let fpAfter = try XCTUnwrap(session.nodeTransform(at: fpLeaf)).translation
+    XCTAssertGreaterThan(abs(fpAfter.x - fpBefore.x), 0.89, "Flush pocket leaf should retract full width")
+
+    // Verify PR2_Closet_frame emits 2 primitives (frame + satin clear aluminum track),
+    // PR2_FlushPocket_frame emits 2 primitives (frame + trimless reveal), and PR2_GolaCab has no matte-black bleed.
+    if let jsonLen = glb.count >= 20 ? Int(glb.subdata(in: 12..<16).withUnsafeBytes { $0.load(as: UInt32.self) }) : nil,
+       glb.count >= 20 + jsonLen,
+       let gltf = try JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jsonLen))) as? [String: Any],
+       let nodes = gltf["nodes"] as? [[String: Any]],
+       let meshes = gltf["meshes"] as? [[String: Any]],
+       let mats = gltf["materials"] as? [[String: Any]],
+       let closetFrame = nodes.first(where: { ($0["name"] as? String) == "PR2_Closet_frame" }),
+       let cfIdx = closetFrame["mesh"] as? Int,
+       let cfPrims = meshes[cfIdx]["primitives"] as? [[String: Any]],
+       let fpFrame = nodes.first(where: { ($0["name"] as? String) == "PR2_FlushPocket_frame" }),
+       let fpIdx = fpFrame["mesh"] as? Int,
+       let fpPrims = meshes[fpIdx]["primitives"] as? [[String: Any]],
+       let golaNode = nodes.first(where: { ($0["name"] as? String) == "PR2_GolaCab" }),
+       let golaIdx = golaNode["mesh"] as? Int,
+       let golaPrims = meshes[golaIdx]["primitives"] as? [[String: Any]] {
+      XCTAssertEqual(cfPrims.count, 2, "PR2_Closet_frame should emit 2 primitives (frame + satin track)")
+      XCTAssertEqual(fpPrims.count, 2, "PR2_FlushPocket_frame should emit 2 primitives (frame + trimless reveal)")
+      if let trackMatIdx = cfPrims[1]["material"] as? Int, trackMatIdx < mats.count,
+         let pbr = mats[trackMatIdx]["pbrMetallicRoughness"] as? [String: Any],
+         let baseColor = pbr["baseColorFactor"] as? [NSNumber], let r = baseColor.first?.doubleValue {
+        let met = (pbr["metallicFactor"] as? NSNumber)?.doubleValue ?? 1.0
+        XCTAssertLessThanOrEqual(met, 0.35, "Bypass track should default to low-metalness satin clear aluminum")
+        XCTAssertGreaterThan(r, 0.45, "Bypass track should default to bright clear aluminum")
+      } else {
+        XCTFail("Unable to inspect PR2_Closet_frame track PBR material")
+      }
+      for prim in golaPrims {
+        if let mi = prim["material"] as? Int, mi < mats.count,
+           let pbr = mats[mi]["pbrMetallicRoughness"] as? [String: Any],
+           let baseColor = pbr["baseColorFactor"] as? [NSNumber], let r = baseColor.first?.doubleValue {
+          XCTAssertGreaterThan(r, 0.12, "PR2_GolaCab reveal channel must not inherit matte-black hardware")
+        }
+      }
+    } else {
+      XCTFail("Unable to inspect PR2_Closet_frame / PR2_FlushPocket_frame / PR2_GolaCab primitives in GLB")
+    }
   }
 }

@@ -1430,6 +1430,73 @@ assert(
       Boolean(hexTileMat.map && herrTileMat.map),
       'hex-mosaic-tile and herringbone-tile attach ProceduralTexture maps',
     );
+
+    // Gola shadow channels use dedicated 'reveal' slot decoupled from matte-black 'hardware'
+    const golaBase = new Interior.CabinetGeometry({
+      type: 'base',
+      width: 0.9,
+      doorStyle: 'gola',
+      hardware: 'none',
+    });
+    const golaUpper = new Interior.CabinetGeometry({
+      type: 'upper',
+      width: 0.9,
+      height: 0.85,
+      doorStyle: 'gola',
+      hardware: 'none',
+      hardwarePosition: 'bottom',
+    });
+    const golaSlots = (golaBase.userData?.materialSlots ?? []) as string[];
+    const golaUpperSlots = (golaUpper.userData?.materialSlots ?? []) as string[];
+    const golaRevIdx = golaSlots.indexOf('reveal');
+    const golaDefMats = Interior.materials(golaBase, {
+      cabinet_front: 'matte-white',
+      cabinet_box: 'matte-white',
+      hardware: 'matte-black',
+    });
+    const golaOverrideMats = Interior.materials(golaBase, {
+      cabinet_front: 'white-oak',
+      reveal: 'brushed-nickel',
+    });
+    const golaChannelAliasMats = Interior.materials(golaBase, {
+      cabinet_front: 'matte-white',
+      channel: 'warm-gray',
+    });
+    assert(
+      golaRevIdx >= 0 &&
+        !golaSlots.includes('hardware') &&
+        golaUpperSlots.includes('reveal') &&
+        !golaUpperSlots.includes('hardware') &&
+        golaDefMats[golaRevIdx]?.color?.getHex() === 0x7a756e &&
+        golaOverrideMats[golaRevIdx]?.name === 'brushed-nickel' &&
+        golaOverrideMats[golaRevIdx]?.metalness >= 0.7 &&
+        golaChannelAliasMats[golaRevIdx]?.color?.getHex() === 0x9c968e,
+      'CabinetGeometry gola routes shadow channel to dedicated reveal slot with soft bounce-lit default and reveal/channel overrides',
+    );
+    auditGeometry(golaUpper, 'CabinetGeometry upper bottom-pull gola with reveal slot');
+
+    // Audit regressions: VanityGeometry, ClosetSystemGeometry, createCabinetGroup & gola+bar keep reveal decoupled
+    const golaVanity = new Interior.VanityGeometry({width: 1.2, doorStyle: 'gola', hardware: 'none'});
+    const golaCloset = new Interior.ClosetSystemGeometry({width: 1.8, doorStyle: 'gola', hardware: 'none'});
+    const golaWithBar = new Interior.CabinetGeometry({width: 0.75, doorStyle: 'gola', hardware: 'bar'});
+    const golaGrp = Interior.createCabinetGroup(
+      {name: 'GolaRig', width: 0.8, doorStyle: 'gola', hardware: 'none'},
+      {cabinet_front: 'matte-white', hardware: 'matte-black'},
+    );
+    const vSlots = (golaVanity.userData?.materialSlots ?? []) as string[];
+    const cSlots = (golaCloset.userData?.materialSlots ?? []) as string[];
+    const wbSlots = (golaWithBar.userData?.materialSlots ?? []) as string[];
+    assert(
+      vSlots.includes('reveal') &&
+        !vSlots.includes('hardware') &&
+        cSlots.includes('reveal') &&
+        !cSlots.includes('hardware') &&
+        wbSlots.includes('reveal') &&
+        wbSlots.includes('hardware') &&
+        golaGrp.children.length >= 2,
+      'VanityGeometry, ClosetSystemGeometry, createCabinetGroup, and gola+bar all route shadow channels to reveal cleanly',
+    );
+    auditGeometry(golaWithBar, 'CabinetGeometry gola + bar hardware');
   }
 }
 

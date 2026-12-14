@@ -323,9 +323,14 @@ export interface DoorOptions {
   /**
    * Split the frame and leaf finish in two: faces pointing to the exterior
    * (`+Z`) stay in group `0`, every other frame / leaf face moves to group
-   * `3`. Pass 4 materials `[extFrame, glass, hardware, intFrame]` (groups
-   * without a material are not drawn), or use the `{extFrame, intFrame}`
-   * material map of `createDoorGroup`, which pads short arrays. Default `false`.
+   * `3`. Material group slots are `0: frame/extFrame`, `1: glass`,
+   * `2: hardware`, `3: intFrame` (when `splitFrame: true`), `4: track`
+   * (`bypass` / `sectional` overhead tracks & floor guides), and `5: reveal`
+   * (`recessed-pull` cup backing & trimless `pocket` split-jamb slot / header
+   * groove). Use `THREE.Architecture.materials(geo, spec)` or `createDoorGroup`
+   * with a named material map `{frame, leaf, extFrame, intFrame, glass,
+   * hardware, track, reveal}` so all emitted slots receive sensible defaults.
+   * Default `false`.
    */
   splitFrame?: boolean;
   origin?: 'floor' | 'center';
@@ -344,6 +349,17 @@ export interface DoorOptions {
   trackRadius?: number;
   /** `'sectional'` only: headroom above the door header for tracks & torsion bar (`0.25..1.2`, default `0.35`). */
   headroom?: number;
+  /**
+   * `'pocket'` only: `'proud'` leaves 12% of the leaf exposed when open
+   * (default, `0.88` travel); `'flush'` retracts 100% into the pocket (`1.0`
+   * travel) for flush pop-out edge-pull installations.
+   */
+  pocketRecess?: 'proud' | 'flush';
+  /**
+   * `'pocket'` only: fraction of leaf width traveled into the pocket when open
+   * (`0.5..1.0`, default `1.0` when `pocketRecess === 'flush'`, else `0.88`).
+   */
+  pocketTravelFraction?: number;
 }
 
 /** Hinge / slide metadata of one door leaf (`DoorGeometry.userData.leaves`). */
@@ -610,9 +626,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   const _e3 = 'lever knob push-bar pull edge-pull recessed-pull none';
   const _e4 = 'all frame leaves';
   const _e5 = 'fixed picture single-hung double-hung slider casement awning hopper mullion-grid arched round corner-90';
-  const _k0 = 'style operation leaves hinge swingDirection trackPattern slideSide handle width height thickness includeFrame frameWidth frameDepth openFraction openAngleDeg glazing trimless returnGrille splitFrame origin part leafIndex sections trackRadius headroom';
+  const _k0 = 'style operation leaves hinge swingDirection trackPattern slideSide handle width height thickness includeFrame frameWidth frameDepth openFraction openAngleDeg glazing trimless returnGrille splitFrame origin part leafIndex sections trackRadius headroom pocketRecess pocketTravelFraction';
   const _k1 = 'style width height frameWidth frameDepth openFraction topOpenFraction trackPattern hinge leaves casing mullionsX cols mullionsY rows sill sillDepth sillThickness glazing returnWidth splitFrame wallDepth exteriorFinish interiorFinish segments origin';
-  const _d0 = {style: _e0, operation: _e1, hinge: 'left right', swingDirection: 'in out', slideSide: _e2, handle: _e3, origin: 'floor center', part: _e4};
+  const _d0 = {style: _e0, operation: _e1, hinge: 'left right', swingDirection: 'in out', slideSide: _e2, handle: _e3, origin: 'floor center', part: _e4, pocketRecess: 'proud flush'};
   const _d1 = {style: _e5, hinge: 'left right', origin: 'center sill'};
   // tslint:disable-next-line:no-any
   const vOpt = (ctor: string, o: unknown, keys: string, enums?: Record<string, string>, target?: any) => {
@@ -649,6 +665,133 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
   const pad4 = (m: unknown, on: boolean): unknown => {
     if (!on || !Array.isArray(m) || m.length >= 4 || m.length === 0) return m;
     return [m[0], m[1] ?? m[0], m[2] ?? m[0], m[0]];
+  };
+  const isArchMatInstance = (v: unknown): boolean =>
+    Boolean(v) &&
+    typeof v === 'object' &&
+    ((v as {isMaterial?: boolean}).isMaterial === true ||
+      typeof (v as {type?: unknown}).type === 'string');
+  const parseArchHex = (v: unknown, fallback: number): number => {
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (v && typeof v === 'object' && typeof (v as {getHex?: unknown}).getHex === 'function') {
+      const hx = (v as {getHex: () => number}).getHex();
+      if (typeof hx === 'number' && Number.isFinite(hx)) return hx;
+    }
+    if (typeof v === 'string') {
+      const s = v.trim();
+      const m6 = /^#?([0-9a-f]{6})$/i.exec(s);
+      if (m6) return parseInt(m6[1], 16);
+      const m3 = /^#?([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(s);
+      if (m3) return parseInt(`${m3[1]}${m3[1]}${m3[2]}${m3[2]}${m3[3]}${m3[3]}`, 16);
+    }
+    return fallback;
+  };
+  // tslint:disable-next-line:no-any
+  const makeArchMat = (spec: unknown, defColor: number, defRough = 0.65, defMetal = 0.0, defExtra?: Record<string, unknown>): any => {
+    if (isArchMatInstance(spec)) return spec;
+    const MatCtor = threeNs.MeshStandardMaterial;
+    if (typeof MatCtor !== 'function') return spec;
+    if (typeof spec === 'number' || typeof spec === 'string' || (spec && typeof spec === 'object' && typeof (spec as {getHex?: unknown}).getHex === 'function')) {
+      return new MatCtor({color: parseArchHex(spec, defColor), roughness: defRough, metalness: defMetal, ...defExtra});
+    }
+    if (spec && typeof spec === 'object' && !Array.isArray(spec)) {
+      const s = spec as Record<string, unknown>;
+      const params: Record<string, unknown> = {roughness: defRough, metalness: defMetal, ...defExtra, ...s};
+      params.color = s.color != null ? parseArchHex(s.color, defColor) : defColor;
+      return new MatCtor(params);
+    }
+    return new MatCtor({color: defColor, roughness: defRough, metalness: defMetal, ...defExtra});
+  };
+  // Slot-aware material builder preserving PBR defaults (transparent glass,
+  // metallic hardware, satin clear-aluminum track, soft bounce-lit reveal).
+  // tslint:disable-next-line:no-any
+  const makeArchSlotMat = (slot: string, spec?: unknown): any => {
+    if (slot === 'track') return makeArchMat(spec, 0xc8ccd0, 0.42, 0.25);
+    if (slot === 'reveal') return makeArchMat(spec, 0x76726c, 0.82, 0.0);
+    if (slot === 'glass') {
+      return makeArchMat(spec, 0x9bd0e8, 0.08, 0.05, {transparent: true, opacity: 0.22});
+    }
+    if (slot === 'hardware') return makeArchMat(spec, 0x383c42, 0.35, 0.65);
+    return makeArchMat(spec, 0xe7e5e4, 0.6, 0.0);
+  };
+  const defaultTrackMat = () => makeArchSlotMat('track');
+  const defaultRevealMat = () => makeArchSlotMat('reveal');
+  const defaultArchSlotMat = (slot: string) => makeArchSlotMat(slot);
+  /**
+   * Resolves a material spec (named slot map `{frame, glass, hardware, intFrame,
+   * track, reveal}`, positional array, hex/CSS color, or `THREE.Material`) into
+   * an ordered `THREE.Material[]` matching `geom.userData.materialSlots` (or
+   * inferred from `geom.groups` when `materialSlots` is absent, e.g. split-frame
+   * `WindowGeometry`).
+   */
+  // tslint:disable-next-line:no-any
+  const archMaterials = (geom: any, spec?: unknown): any[] => {
+    let slots: string[];
+    if (Array.isArray(geom?.userData?.materialSlots) && geom.userData.materialSlots.length > 0) {
+      slots = geom.userData.materialSlots;
+    } else {
+      let mx = 2;
+      if (Array.isArray(geom?.groups)) {
+        for (const gr of geom.groups) {
+          const mi = gr?.materialIndex ?? 0;
+          if (mi > mx) mx = mi;
+        }
+      }
+      const splitFlag = Boolean(geom?.parameters?.splitFrame);
+      slots = [splitFlag ? 'extFrame' : 'frame', 'glass', 'hardware', 'intFrame', 'track', 'reveal'].slice(
+        0,
+        Math.max(3, mx + 1),
+      );
+    }
+    if (spec == null) {
+      return slots.map((s) => defaultArchSlotMat(s));
+    }
+    if (
+      isArchMatInstance(spec) ||
+      typeof spec === 'number' ||
+      typeof spec === 'string' ||
+      (typeof spec === 'object' && typeof (spec as {getHex?: unknown}).getHex === 'function')
+    ) {
+      const m = makeArchMat(spec, 0xe7e5e4, 0.6, 0.0);
+      return slots.map(() => m);
+    }
+    if (Array.isArray(spec)) {
+      const base = spec[0] != null ? makeArchSlotMat(slots[0], spec[0]) : undefined;
+      return slots.map((s, i) => {
+        if (spec[i] != null) return makeArchSlotMat(s, spec[i]);
+        if (s === 'track' || s === 'reveal') return defaultArchSlotMat(s);
+        return base ?? defaultArchSlotMat(s);
+      });
+    }
+    if (typeof spec === 'object') {
+      const rec = spec as Record<string, unknown>;
+      const hasOwn = (k: string) => Object.prototype.hasOwnProperty.call(rec, k) && rec[k] != null;
+      const hasAnyKey = (k: string) => Object.prototype.hasOwnProperty.call(rec, k);
+      const mapKeys = ['frame', 'leaf', 'extFrame', 'intFrame', 'glass', 'hardware', 'track', 'reveal'];
+      const isMap = mapKeys.some(hasAnyKey) || slots.some(hasAnyKey);
+      if (!isMap) {
+        const m = makeArchMat(rec, 0xe7e5e4, 0.6, 0.0);
+        return slots.map(() => m);
+      }
+      const cache = new Map<string, unknown>();
+      const getSlot = (s: string) => {
+        if (cache.has(s)) return cache.get(s);
+        let raw: unknown;
+        if (hasOwn(s)) raw = rec[s];
+        else if (s === 'extFrame') {
+          raw = hasOwn('frame') ? rec.frame : hasOwn('leaf') ? rec.leaf : hasOwn('intFrame') ? rec.intFrame : undefined;
+        } else if (s === 'frame') {
+          raw = hasOwn('extFrame') ? rec.extFrame : hasOwn('leaf') ? rec.leaf : undefined;
+        } else if (s === 'intFrame') {
+          raw = hasOwn('frame') ? rec.frame : hasOwn('extFrame') ? rec.extFrame : hasOwn('leaf') ? rec.leaf : undefined;
+        }
+        const m = raw != null ? makeArchSlotMat(s, raw) : defaultArchSlotMat(s);
+        cache.set(s, m);
+        return m;
+      };
+      return slots.map((s) => getSlot(s));
+    }
+    return slots.map((s) => defaultArchSlotMat(s));
   };
   if (!threeNs || !threeNs.BufferGeometry || !threeNs.BufferAttribute) {
     return null;
@@ -4601,6 +4744,13 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const hingeSide = options.hinge === 'right' ? 'right' : 'left';
       const swingDir = options.swingDirection === 'in' ? -1 : 1;
       const slideSide = options.slideSide ?? 'right';
+      const pocketRecessVal: 'proud' | 'flush' =
+        options.pocketRecess === 'flush' ? 'flush' : 'proud';
+      const pocketTravelVal = clamp(
+        num(options.pocketTravelFraction, pocketRecessVal === 'flush' ? 1.0 : 0.88),
+        0.5,
+        1.0,
+      );
       const openFrac = clamp(num(options.openFraction, 0), 0, 1);
       const hasExplicitAngle = options.openAngleDeg != null;
       const openDeg = clamp(
@@ -4703,6 +4853,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         const leafParts: RawBufs[] = [];
         const glassParts: RawBufs[] = [];
         const hwParts: RawBufs[] = [];
+        const revealParts: RawBufs[] = [];
 
         if (
           style === 'panel-1' ||
@@ -4939,7 +5090,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
                 buildBox(ex, hy, zSurf + zSgn * 0.001, 0.028, 0.11, 0.002),
               );
             } else if (handleStyle === 'recessed-pull') {
-              // Recessed finger cup: a slim bezel ring proud of each face.
+              // Recessed finger cup: slim bezel ring (hardware group 2) +
+              // recessed cup interior plate (reveal group 5).
               const rx = latchSign * Math.max(0, lhw - 0.08);
               hwParts.push(
                 extrudeProfile(
@@ -4954,6 +5106,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
                   zSgn > 0 ? zSurf + 0.0015 : zSurf,
                   'z',
                 ),
+              );
+              revealParts.push(
+                buildBox(rx, hy, zSurf + zSgn * 0.0005, 0.0236, 0.1256, 0.0006),
               );
             } else if (handleStyle === 'knob') {
               const knob = revolveClosedProfile(
@@ -5048,6 +5203,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         const out: RawBufs[] = splitNz(mergeRaw(leafParts), split);
         if (glassParts.length > 0) out.push(tagRaw(mergeRaw(glassParts), 1));
         if (hwParts.length > 0) out.push(tagRaw(mergeRaw(hwParts), 2));
+        if (revealParts.length > 0) out.push(tagRaw(mergeRaw(revealParts), 5));
         return out;
       };
 
@@ -5147,7 +5303,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         trackParts.push(
           buildBox(0, h + Math.min(0.14, R * 0.45), trZ, w + 0.16, 0.032, 0.032),
         );
-        add(-1, tagRaw(mergeRaw(trackParts), 2));
+        add(-1, tagRaw(mergeRaw(trackParts), 4));
 
         // N stacked sectional panels (index 0 = bottom, N-1 = top)
         const panelH = h / nSections;
@@ -5389,9 +5545,9 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           -1,
           tagRaw(
             buildBox(0, h - trackH * 0.5 - 2e-4, 0, w - 4e-4, trackH, trackD),
-            2,
+            4,
           ),
-          tagRaw(buildBox(0, 0.01, 0, 0.05, 0.02, trackD - 0.006), 2),
+          tagRaw(buildBox(0, 0.01, 0, 0.05, 0.02, trackD - 0.006), 4),
         );
         const y0 = 0.025;
         const lh = h - trackH - 0.029;
@@ -5416,6 +5572,10 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           add(-1, buildBox(0, h + fw * 0.5, 0, w + 2 * fw, fw, fd));
           const cheekT = Math.max(0.015, (fd - leafT - 0.012) * 0.5);
           const zCheek = fd * 0.5 - cheekT * 0.5;
+          const zInner = zCheek - cheekT * 0.5;
+          const linerT = 0.002;
+          const emitSplitLiner = trimless && zInner - linerT - 4e-4 > leafT * 0.5 + 0.001;
+          const zLiner = zInner - linerT * 0.5 - 2e-4;
           for (const side of [-1, 1]) {
             const jx = side * (hW + fw * 0.5);
             const isSplit = biPart || side === pDir;
@@ -5425,23 +5585,45 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
                 buildBox(jx, h * 0.5 - 2e-4, zCheek, fw, h - 4e-4, cheekT),
                 buildBox(jx, h * 0.5 - 2e-4, -zCheek, fw, h - 4e-4, cheekT),
               );
+              if (emitSplitLiner) {
+                add(
+                  -1,
+                  tagRaw(
+                    buildBox(jx, h * 0.5 - 0.002, zLiner, fw - 4e-4, h - 0.006, linerT),
+                    5,
+                  ),
+                  tagRaw(
+                    buildBox(jx, h * 0.5 - 0.002, -zLiner, fw - 4e-4, h - 0.006, linerT),
+                    5,
+                  ),
+                );
+              }
             } else {
               add(-1, buildBox(jx, h * 0.5 - 2e-4, 0, fw, h - 4e-4, fd));
             }
           }
+          // Trimless pocket overhead header track groove reveal strip
+          if (trimless) {
+            const grooveD = Math.min(leafT + 0.008, Math.max(leafT, zInner * 1.9));
+            add(
+              -1,
+              tagRaw(buildBox(0, h - 0.002, 0, Math.max(0.05, w - 8e-4), 0.0036, grooveD), 5),
+            );
+          }
         }
         const nLeaves = biPart ? 2 : 1;
         const lw = nLeaves === 2 ? hW - 0.002 : w - 0.004;
+        const pocketTravel = lw * pocketTravelVal;
         for (let k = 0; k < nLeaves; k++) {
           const dir = nLeaves === 2 ? (k === 0 ? -1 : 1) : pDir;
           const xClosed = nLeaves === 2 ? dir * (lw * 0.5 + 0.001) : 0;
-          const xSlide = xClosed + dir * openFrac * lw * 0.88;
+          const xSlide = xClosed + dir * openFrac * pocketTravel;
           const leaf = buildDoorLeaf(lw, h - 0.008, 0.004, leafT, -dir, 'none');
           xformList(leaf, xSlide, 0, 0);
           add(k, ...leaf);
           addLeaf('slide', xClosed, 0, [dir, 0, 0], {
-            travel: r6(lw * 0.88),
-            offset: r6(openFrac * lw * 0.88),
+            travel: r6(pocketTravel),
+            offset: r6(openFrac * pocketTravel),
           });
         }
       } else if (operation === 'bifold') {
@@ -5570,6 +5752,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       const {buf: merged, groups} = mergeGrouped(kept);
       if (origin === 'center') xformRaw(merged, 0, -h * 0.5, 0);
 
+      const maxDoorMat = groups.reduce((mx, gr) => Math.max(mx, gr.mat), 0);
       applyBuffers(
         this,
         merged,
@@ -5579,6 +5762,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           operation,
           leaves: isSectional ? nSections : isBypass ? nBy : (options.leaves ?? 1),
           ...(isSectional ? {sections: nSections, trackRadius: Math.min(secTrackR, Math.max(0.15, secHeadroom))} : {}),
+          ...(operation === 'pocket' ? {pocketRecess: pocketRecessVal, pocketTravelFraction: pocketTravelVal} : {}),
           hinge: hingeSide,
           handle: handleStyle,
           width: w,
@@ -5597,6 +5781,14 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
         },
         groups,
       );
+      this.userData.materialSlots = [
+        split ? 'extFrame' : 'frame',
+        'glass',
+        'hardware',
+        'intFrame',
+        'track',
+        'reveal',
+      ].slice(0, Math.max(1, maxDoorMat + 1));
       const yDoorBase = origin === 'center' ? -h * 0.5 : 0;
       this.userData.frames = {
         base: {position: [0, yDoorBase, 0], normal: [0, -1, 0], up: [0, 0, 1]},
@@ -6926,27 +7118,102 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       !Array.isArray(materials) &&
       !(materials as {isMaterial?: boolean}).isMaterial &&
       typeof (materials as {type?: unknown}).type !== 'string' &&
-      ['frame', 'leaf', 'extFrame', 'intFrame'].some(
-        (k) => k in (materials as object),
+      ['frame', 'leaf', 'extFrame', 'intFrame', 'glass', 'hardware', 'track', 'reveal'].some(
+        (k) =>
+          Object.prototype.hasOwnProperty.call(materials as object, k) &&
+          (materials as Record<string, unknown>)[k] != null,
       );
     const pm = (isPartMap ? materials : {}) as Record<string, unknown>;
-    // Two-finish frames: `{extFrame, intFrame, glass?, hardware?}`.
-    const two = isPartMap && ('extFrame' in pm || 'intFrame' in pm);
-    const ext = pm.extFrame ?? pm.intFrame;
-    const four = [ext, pm.glass ?? ext, pm.hardware ?? ext, pm.intFrame ?? ext];
-    const leafMaterials = isPartMap ? (two ? (pm.leaf ?? four) : pm.leaf) : materials;
+    const hasPm = (k: string) => isPartMap && Object.prototype.hasOwnProperty.call(pm, k) && pm[k] != null;
+    const ownPm = (k: string) => (hasPm(k) ? pm[k] : undefined);
+    // Two-finish frames: `{extFrame, intFrame, glass?, hardware?, track?, reveal?}`.
+    const two = hasPm('extFrame') || hasPm('intFrame');
+    const normSlot = (slot: string, v: unknown) =>
+      v == null || Array.isArray(v) || isArchMatInstance(v)
+        ? v
+        : makeArchSlotMat(slot, v);
+    const ext = normSlot('frame', ownPm('extFrame') ?? ownPm('intFrame'));
+    const pmGlass = normSlot('glass', ownPm('glass'));
+    const pmHw = normSlot('hardware', ownPm('hardware'));
+    const pmInt = normSlot('frame', ownPm('intFrame'));
+    const pmTrack = hasPm('track') ? makeArchSlotMat('track', ownPm('track')) : undefined;
+    const pmReveal = hasPm('reveal') ? makeArchSlotMat('reveal', ownPm('reveal')) : undefined;
+    let lazyGlass: unknown;
+    let lazyTrack: unknown;
+    let lazyReveal: unknown;
+    const getGlassMat = () => pmGlass ?? (lazyGlass ?? (lazyGlass = defaultArchSlotMat('glass')));
+    const getTrackMat = () => pmTrack ?? (lazyTrack ?? (lazyTrack = defaultTrackMat()));
+    const getRevealMat = () => pmReveal ?? (lazyReveal ?? (lazyReveal = defaultRevealMat()));
+    const four = [ext, pmGlass ?? ext, pmHw ?? ext, pmInt ?? ext];
+    const leafMaterials = isPartMap
+      ? two
+        ? (normSlot('frame', ownPm('leaf')) ?? four)
+        : normSlot('frame', ownPm('leaf') ?? ownPm('frame'))
+      : materials;
     const frameMaterials =
       opts.frameMaterial !== undefined
         ? opts.frameMaterial
         : isPartMap
           ? two
             ? four
-            : (pm.frame ?? pm.leaf)
+            : normSlot('frame', ownPm('frame') ?? ownPm('leaf'))
           : materials;
     const splitF = opts.splitFrame === true || (two && opts.frameMaterial === undefined);
-    const splitL = opts.splitFrame === true || (two && pm.leaf === undefined);
-    const frameMats = pad4(frameMaterials, splitF);
-    const leafMats = pad4(leafMaterials, splitL);
+    const splitL = opts.splitFrame === true || (two && !hasPm('leaf'));
+    // tslint:disable-next-line:no-any
+    const resolveDoorMats = (geo: any, rawMat: unknown, splitOn: boolean): unknown => {
+      let mx = 0;
+      let hasGlassGrp = false;
+      if (Array.isArray(geo?.groups)) {
+        for (const gr of geo.groups) {
+          const mi = gr?.materialIndex ?? 0;
+          if (mi > mx) mx = mi;
+          if (mi === 1) hasGlassGrp = true;
+        }
+      }
+      if (rawMat == null) {
+        if (isPartMap && (pmGlass != null || pmHw != null || pmTrack != null || pmReveal != null)) {
+          return archMaterials(geo, pm);
+        }
+        return rawMat;
+      }
+      if (Array.isArray(rawMat)) {
+        if (rawMat.length === 0) return rawMat;
+        const needLen = Math.max(rawMat.length, splitOn ? 4 : 0, mx + 1);
+        const hasSparseHole = rawMat.some((m) => m == null);
+        if (needLen <= rawMat.length && !hasSparseHole && pmTrack === undefined && pmReveal === undefined) {
+          return rawMat;
+        }
+        const out = rawMat.slice();
+        const b0 = out[0] ?? defaultArchSlotMat('frame');
+        for (let i = 0; i < out.length; i++) {
+          if (out[i] == null) {
+            if (i === 4) out[i] = getTrackMat();
+            else if (i === 5) out[i] = getRevealMat();
+            else out[i] = b0;
+          }
+        }
+        while (out.length < needLen) {
+          const idx = out.length;
+          if (idx === 4) out.push(getTrackMat());
+          else if (idx === 5) out.push(getRevealMat());
+          else out.push(b0);
+        }
+        if (pmTrack !== undefined && out.length > 4) out[4] = pmTrack;
+        if (pmReveal !== undefined && out.length > 5) out[5] = pmReveal;
+        return out;
+      }
+      if (!isPartMap) return rawMat;
+      if (!splitOn && mx < 4 && pmGlass == null && pmHw == null && pmTrack === undefined && pmReveal === undefined) {
+        return rawMat;
+      }
+      const needLen = Math.max(splitOn ? 4 : 3, mx + 1);
+      const out = [rawMat, hasGlassGrp ? getGlassMat() : (pmGlass ?? rawMat), pmHw ?? rawMat];
+      if (needLen > 3) out.push(pmInt ?? rawMat);
+      if (needLen > 4) out.push(getTrackMat());
+      if (needLen > 5) out.push(getRevealMat());
+      return out;
+    };
     const base: DoorOptions = {...opts, part: 'all', leafIndex: undefined};
     const mk = (
       geo: unknown,
@@ -6962,6 +7229,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       return mesh;
     };
     const frameGeo = new DoorGeometry({...base, part: 'frame', splitFrame: splitF});
+    const frameMats = resolveDoorMats(frameGeo, frameMaterials, splitF);
     // Per-leaf initial fraction (bypass doors pose only panel 0).
     const leafFrac = (lf: DoorLeafInfo): number =>
       lf.motion === 'slide' && (lf.travel ?? 0) > 1e-9 && lf.offset != null
@@ -7045,7 +7313,14 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           splitFrame: splitL,
         });
         panelGroup.add(
-          mk(pGeo, `${pName}_mesh`, 0, r6(-(yOff + sClosed)), r6(-zClosed), leafMats),
+          mk(
+            pGeo,
+            `${pName}_mesh`,
+            0,
+            r6(-(yOff + sClosed)),
+            r6(-zClosed),
+            resolveDoorMats(pGeo, leafMaterials, splitL),
+          ),
         );
         panelGroup.userData.xr = {interact: 'door'};
         panelGroup.userData.interactivity = {
@@ -7125,19 +7400,20 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
           pivot.rotation.y = (initDeg * Math.PI) / 180;
         }
       }
+      const leafGeo = new DoorGeometry({
+        ...closed,
+        part: 'leaves',
+        leafIndex: lf.index,
+        splitFrame: splitL,
+      });
       pivot.add(
         mk(
-          new DoorGeometry({
-            ...closed,
-            part: 'leaves',
-            leafIndex: lf.index,
-            splitFrame: splitL,
-          }),
+          leafGeo,
           `${name}_leaf${lf.index}_mesh`,
           -px,
           -py,
           -pz,
-          leafMats,
+          resolveDoorMats(leafGeo, leafMaterials, splitL),
         ),
       );
       pivots[lf.index] = pivot;
@@ -8200,6 +8476,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     MAX_ARCH_SEGMENTS: MAX_SEGS,
     MAX_ARCH_WALLS: MAX_WALLS,
     codeStairSpec,
+    materials: archMaterials,
     createDoorGroup,
     createWindowGroup,
     createElevatorGroup,

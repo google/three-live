@@ -2985,6 +2985,209 @@ for (const [name, fn] of [
       goodCodes.length === 0,
     `New kit options validate via TL210/TL211 (valid usage clean: ${JSON.stringify(goodCodes)})`,
   );
+
+  // 10. Flush pocket travel, dedicated track (group 4) & reveal (group 5) slots, and Architecture.materials.
+  {
+    const wPocket = 0.9144;
+    const lwPocket = wPocket - 0.004;
+    const proudPocket = new Arch.DoorGeometry({operation: 'pocket', width: wPocket, openFraction: 1});
+    const flushPocket = new Arch.DoorGeometry({
+      operation: 'pocket',
+      width: wPocket,
+      pocketRecess: 'flush',
+      openFraction: 1,
+    });
+    const customPocket = new Arch.DoorGeometry({
+      operation: 'pocket',
+      width: wPocket,
+      pocketTravelFraction: 0.96,
+      openFraction: 1,
+    });
+    assert(
+      Math.abs(proudPocket.userData.leaves[0].travel - lwPocket * 0.88) < 1e-4 &&
+        Math.abs(flushPocket.userData.leaves[0].travel - lwPocket) < 1e-4 &&
+        Math.abs(flushPocket.userData.leaves[0].offset - lwPocket) < 1e-4 &&
+        Math.abs(customPocket.userData.leaves[0].travel - lwPocket * 0.96) < 1e-4 &&
+        flushPocket.parameters.pocketRecess === 'flush' &&
+        flushPocket.parameters.pocketTravelFraction === 1,
+      'DoorGeometry pocket supports pocketRecess:flush (1.0 travel) and custom pocketTravelFraction while defaulting to 0.88 proud',
+    );
+    const flushRig = Arch.createDoorGroup({
+      name: 'FlushPocketRig',
+      operation: 'pocket',
+      width: wPocket,
+      pocketRecess: 'flush',
+      trimless: true,
+    });
+    const flushLeafAct = flushRig.children
+      .find((c: Json) => c.name === 'FlushPocketRig_leaf0')
+      ?.userData?.interactivity?.onSelect?.[0];
+    assert(
+      flushLeafAct && Math.abs(flushLeafAct.to[0] - lwPocket) < 1e-4,
+      'createDoorGroup pocket with pocketRecess:flush slides the full leaf width in KHR_interactivity',
+    );
+    const badPocket = new Arch.DoorGeometry({operation: 'pocket', pocketRecess: 'deep'} as Json);
+    assert(
+      diagCodes(badPocket).includes('TL211:DoorGeometry.pocketRecess'),
+      'Invalid DoorGeometry pocketRecess emits TL211 diagnostic',
+    );
+
+    // Bypass track + floor guide use group 4 ('track'), decoupled from group 2 ('hardware')
+    const byFrame = new Arch.DoorGeometry({operation: 'bypass', leaves: 2, width: 1.8, part: 'frame'});
+    const byLeaf = new Arch.DoorGeometry({operation: 'bypass', leaves: 2, width: 1.8, part: 'leaves', leafIndex: 0});
+    const secFrame = new Arch.DoorGeometry({operation: 'sectional', width: 2.7, part: 'frame'});
+    const trimPocketFrame = new Arch.DoorGeometry({operation: 'pocket', trimless: true, part: 'frame'});
+    assert(
+      groupMats(byFrame).includes(4) &&
+        !groupMats(byFrame).includes(2) &&
+        groupMats(secFrame).includes(4) &&
+        groupMats(byLeaf).includes(2) &&
+        groupMats(byLeaf).includes(5) &&
+        groupMats(trimPocketFrame).includes(5),
+      'DoorGeometry emits group 4 (track) on bypass/sectional and group 5 (reveal) on recessed-pull & trimless pocket',
+    );
+    auditGeometry(byFrame, 'DoorGeometry bypass frame with track slot 4', {expectWatertight: true});
+    auditGeometry(byLeaf, 'DoorGeometry bypass leaf with recessed-pull reveal slot 5', {expectWatertight: true});
+    auditGeometry(trimPocketFrame, 'DoorGeometry trimless pocket frame with reveal slot/groove', {expectWatertight: true});
+
+    // Architecture.materials & createDoorGroup provide satin low-metalness clear aluminum track default & soft reveal default
+    const blackHw = new MeshStandardMaterial({color: 0x18181b, roughness: 0.35, metalness: 0.85});
+    const whiteDoor = new MeshStandardMaterial({color: 0xf4f4f2, roughness: 0.6, metalness: 0.0});
+    const customTrack = new MeshStandardMaterial({color: 0xb0b8c0, roughness: 0.38, metalness: 0.2});
+    const customReveal = new MeshStandardMaterial({color: 0x625e58, roughness: 0.85, metalness: 0.0});
+    const byAll = new Arch.DoorGeometry({operation: 'bypass', leaves: 2, width: 1.8});
+    const resolvedDef = Arch.materials(byAll, {frame: whiteDoor, hardware: blackHw});
+    const resolvedCustom = Arch.materials(byAll, {
+      frame: whiteDoor,
+      hardware: blackHw,
+      track: customTrack,
+      reveal: customReveal,
+    });
+    assert(
+      Array.isArray(resolvedDef) &&
+        resolvedDef.length === 6 &&
+        resolvedDef[0] === whiteDoor &&
+        resolvedDef[2] === blackHw &&
+        resolvedDef[4] !== blackHw &&
+        resolvedDef[4].metalness <= 0.35 &&
+        resolvedDef[4].color.getHex() === 0xc8ccd0 &&
+        resolvedDef[5].color.getHex() === 0x76726c &&
+        resolvedCustom[4] === customTrack &&
+        resolvedCustom[5] === customReveal,
+      'THREE.Architecture.materials defaults track to satin clear aluminum and reveal to soft shadow while honoring overrides',
+    );
+
+    const byRigStyled = Arch.createDoorGroup(
+      {name: 'ByStyled', operation: 'bypass', leaves: 2, width: 1.8},
+      {frame: whiteDoor, leaf: whiteDoor, hardware: blackHw},
+    );
+    const byFrameMesh = byRigStyled.children.find((c: Json) => c.name === 'ByStyled_frame');
+    const byLeafMesh = byRigStyled.children
+      .find((c: Json) => c.name === 'ByStyled_leaf0')
+      ?.children?.[0];
+    assert(
+      Array.isArray(byFrameMesh?.material) &&
+        byFrameMesh.material[4]?.color?.getHex() === 0xc8ccd0 &&
+        Array.isArray(byLeafMesh?.material) &&
+        byLeafMesh.material[5]?.color?.getHex() === 0x76726c,
+      'createDoorGroup auto-assigns satin clear aluminum track & soft reveal cup on bypass doors even with matte-black hardware',
+    );
+    const doorPolishScene = new Scene();
+    doorPolishScene.add(byRigStyled);
+    doorPolishScene.add(
+      new Mesh(trimPocketFrame, Arch.materials(trimPocketFrame, {frame: whiteDoor, reveal: customReveal})),
+    );
+    const dpGltf = parseGLB(sceneToGLB(doorPolishScene)).gltf;
+    const byFrameNode = dpGltf.nodes.find((n: Json) => n.name === 'ByStyled_frame');
+    const byFramePrims = dpGltf.meshes[byFrameNode.mesh].primitives;
+    assert(
+      byFramePrims.length === 2 && byFramePrims[0].material !== byFramePrims[1].material,
+      'Compiled bypass door frame emits 2 distinct glTF primitives (frame + satin aluminum track)',
+    );
+
+    // Audit regressions: bi-parting & left flush pocket, clamping, origin:center, sectional track, slot PBR defaults & split WindowGeometry
+    const biPocket = new Arch.DoorGeometry({
+      operation: 'pocket',
+      slideSide: 'bi-parting',
+      width: 1.6,
+      pocketRecess: 'flush',
+      trimless: true,
+      origin: 'center',
+      openFraction: 1,
+    });
+    const biLw = 0.8 - 0.002;
+    const leftFlush = new Arch.DoorGeometry({
+      operation: 'pocket',
+      slideSide: 'left',
+      width: 0.9,
+      pocketRecess: 'flush',
+      openFraction: 1,
+    });
+    const clampedLo = new Arch.DoorGeometry({operation: 'pocket', pocketTravelFraction: 0.1});
+    const clampedHi = new Arch.DoorGeometry({operation: 'pocket', pocketTravelFraction: 1.5});
+    const clampedNaN = new Arch.DoorGeometry({operation: 'pocket', pocketTravelFraction: Number.NaN});
+    assert(
+      biPocket.userData.leaves.length === 2 &&
+        Math.abs(biPocket.userData.leaves[0].travel - biLw) < 1e-4 &&
+        Math.abs(biPocket.userData.leaves[1].travel - biLw) < 1e-4 &&
+        leftFlush.userData.leaves[0].axis[0] === -1 &&
+        Math.abs(leftFlush.userData.leaves[0].offset - (0.9 - 0.004)) < 1e-4 &&
+        clampedLo.parameters.pocketTravelFraction === 0.5 &&
+        clampedHi.parameters.pocketTravelFraction === 1 &&
+        clampedNaN.parameters.pocketTravelFraction === 0.88,
+      'Bi-parting, left-side, origin:center, and clamped/NaN pocketTravelFraction work accurately',
+    );
+    auditGeometry(biPocket, 'DoorGeometry bi-parting trimless flush pocket (origin:center)', {expectWatertight: true});
+
+    const secRig = Arch.createDoorGroup(
+      {name: 'SecTrackRig', operation: 'sectional', width: 2.7},
+      {frame: whiteDoor, leaf: whiteDoor, hardware: blackHw},
+    );
+    const secFrameMesh = secRig.children.find((c: Json) => c.name === 'SecTrackRig_frame');
+    assert(
+      Array.isArray(secFrameMesh?.material) && secFrameMesh.material[4]?.color?.getHex() === 0xc8ccd0,
+      'createDoorGroup sectional assigns satin clear aluminum track material to slot 4',
+    );
+
+    // Slot-aware PBR defaults on hex/3-digit/THREE.Color/null specs + splitFrame WindowGeometry
+    const hexMats = Arch.materials(byAll, {
+      frame: '#fff',
+      glass: '#9bd0e8',
+      hardware: new THREE.Color(0x18181b),
+      track: null,
+      reveal: null,
+    });
+    const splitWin = new Arch.WindowGeometry({style: 'casement', splitFrame: true});
+    const splitWinMats = Arch.materials(splitWin, {extFrame: '#222', intFrame: '#eee', glass: '#aaddff'});
+    const glazedPartRig = Arch.createDoorGroup(
+      {name: 'FrenchPart', style: 'french'},
+      {frame: whiteDoor, leaf: whiteDoor, hardware: blackHw},
+    );
+    const frenchLeafMesh = glazedPartRig.children.find((c: Json) => c.name === 'FrenchPart_leaf0')?.children?.[0];
+    const emptyArrRig = Arch.createDoorGroup({name: 'EmptyArr', operation: 'bypass'}, []);
+    const sparseArrRig = Arch.createDoorGroup({name: 'SparseArr', operation: 'bypass'}, [whiteDoor, undefined, blackHw]);
+    const sparseFrameMesh = sparseArrRig.children.find((c: Json) => c.name === 'SparseArr_frame');
+    assert(
+      hexMats[0]?.color?.getHex() === 0xffffff &&
+        hexMats[1]?.transparent === true &&
+        hexMats[2]?.color?.getHex() === 0x18181b &&
+        hexMats[2]?.metalness >= 0.5 &&
+        hexMats[4]?.color?.getHex() === 0xc8ccd0 &&
+        hexMats[5]?.color?.getHex() === 0x76726c &&
+        splitWinMats.length === 4 &&
+        splitWinMats[0]?.color?.getHex() === 0x222222 &&
+        splitWinMats[3]?.color?.getHex() === 0xeeeeee &&
+        splitWinMats[1]?.transparent === true &&
+        Array.isArray(frenchLeafMesh?.material) &&
+        frenchLeafMesh.material[1]?.transparent === true &&
+        Array.isArray(emptyArrRig.children.find((c: Json) => c.name === 'EmptyArr_frame')?.material) &&
+        emptyArrRig.children.find((c: Json) => c.name === 'EmptyArr_frame').material.length === 0 &&
+        Array.isArray(sparseFrameMesh?.material) &&
+        sparseFrameMesh.material[1] === whiteDoor &&
+        sparseFrameMesh.material[4]?.color?.getHex() === 0xc8ccd0,
+      'Architecture.materials and createDoorGroup preserve slot PBR defaults (transparent glass, metallic hw, null fallback, 3-digit hex, THREE.Color, split WindowGeometry, sparse arrays)',
+    );
+  }
 }
 
 console.log(
