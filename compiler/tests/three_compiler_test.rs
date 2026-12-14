@@ -7653,6 +7653,126 @@ fn test_phase1b_landscape_and_furniture_followups() {
 }
 
 #[test]
+fn test_phase1_sim_khr_pointer_on_select_ancestor_and_visibility() {
+    use three_live_compiler::sim::{simulate_scenario_from_source, SimAction};
+
+    let script = r#"
+        // P0.2: probing optional plugin namespaces should not throw TL110
+        const hasAO = Boolean(THREE.AOBaker);
+        const pivot = new THREE.Group();
+        pivot.name = 'DoorPivot';
+        pivot.position.set(1, 0, 0);
+        pivot.userData.interactivity = {
+            onSelect: [{
+                action: 'toggleTransform',
+                property: 'rotation',
+                from: [0, 0, 0, 1],
+                to: [0, Math.SQRT1_2, 0, Math.SQRT1_2],
+                duration: 0.25,
+            }],
+        };
+        const leaf = new THREE.Mesh(
+            new THREE.BoxGeometry(0.9, 2.0, 0.05),
+            new THREE.MeshStandardMaterial({ color: hasAO ? 0x8b5a2b : 0x775533 })
+        );
+        leaf.name = 'DoorLeaf';
+        leaf.position.set(0.45, 1.0, 0);
+        pivot.add(leaf);
+        scene.add(pivot);
+
+        const lamp = new THREE.Mesh(
+            new THREE.SphereGeometry(0.15, 8, 8),
+            new THREE.MeshStandardMaterial({ color: 0xffe4a0 })
+        );
+        lamp.name = 'ToggleLamp';
+        lamp.userData.interactivity = {
+            onSelect: [{
+                action: 'toggleVisibility',
+            }],
+        };
+        scene.add(lamp);
+    "#;
+    let glb = transcode_three_to_glb(script).expect("Phase 1 sim scene compile failed");
+
+    // 1. Click descendant DoorLeaf at t=0.05s -> parent DoorPivot pointer/onSelect must fire & rotate to ~90 deg yaw
+    //    Click ToggleLamp at t=0.05s -> visibility toggles false via KHR_node_visibility
+    //    Click DoorLeaf again at t=0.55s -> DoorPivot toggles back to identity!
+    let actions = vec![
+        SimAction {
+            action_type: "select".to_string(),
+            at: 0.05,
+            duration: None,
+            target: Some("DoorLeaf".to_string()),
+            factor: 0.0,
+            event_id: None,
+            amount: None,
+            direction: None,
+            dx: 0.0,
+            dz: 0.0,
+            jump: false,
+        },
+        SimAction {
+            action_type: "select".to_string(),
+            at: 0.05,
+            duration: None,
+            target: Some("ToggleLamp".to_string()),
+            factor: 0.0,
+            event_id: None,
+            amount: None,
+            direction: None,
+            dx: 0.0,
+            dz: 0.0,
+            jump: false,
+        },
+        SimAction {
+            action_type: "select".to_string(),
+            at: 0.55,
+            duration: None,
+            target: Some("DoorLeaf".to_string()),
+            factor: 0.0,
+            event_id: None,
+            amount: None,
+            direction: None,
+            dx: 0.0,
+            dz: 0.0,
+            jump: false,
+        },
+    ];
+    let (report, snapshots) =
+        simulate_scenario_from_source(&glb, true, 1.0, &actions, &[27, 57]).expect("sim failed");
+    assert!(
+        report.triggered_events.iter().any(|e| e.contains("pointer/onSelect:rotation:DoorPivot")),
+        "Expected pointer/onSelect on ancestor DoorPivot when clicking descendant DoorLeaf, got {:?}",
+        report.triggered_events
+    );
+    assert!(
+        report.triggered_events.iter().any(|e| e.contains("pointer/onSelect:visible:ToggleLamp")),
+        "Expected pointer/onSelect visibility toggle on ToggleLamp, got {:?}",
+        report.triggered_events
+    );
+
+    // At t=0.45s (tick 27, after first click), DoorPivot should be rotated ~90 deg around Y (qy ~ 0.7071) & ToggleLamp hidden
+    let snap1 = &snapshots[0].1;
+    let pivot1 = snap1.nodes.iter().find(|n| n.name == "DoorPivot").expect("DoorPivot in snap1");
+    assert!(
+        pivot1.rotation[1].abs() > 0.65,
+        "DoorPivot should be rotated ~90 deg at t=0.45s, got quat={:?}",
+        pivot1.rotation
+    );
+    let lamp1 = snap1.nodes.iter().find(|n| n.name == "ToggleLamp").expect("ToggleLamp in snap1");
+    assert!(!lamp1.visible, "ToggleLamp should be hidden after first click");
+
+    // At t=0.95s (tick 57, after second click), DoorPivot should have toggled back to closed (qy ~ 0)
+    let snap2 = &snapshots[1].1;
+    let pivot2 = snap2.nodes.iter().find(|n| n.name == "DoorPivot").expect("DoorPivot in snap2");
+    assert!(
+        pivot2.rotation[1].abs() < 0.05,
+        "DoorPivot should toggle back to identity at t=0.95s, got quat={:?}",
+        pivot2.rotation
+    );
+}
+
+#[test]
 fn test_g1_kit_and_xr_diagnostics() {
     let script = r#"
         const mat = new THREE.MeshStandardMaterial({ color: 0x94a3b8 });

@@ -341,6 +341,16 @@ export class InteractivityVM {
     pointer: string,
     value: InteractivityValue,
   ) => boolean;
+  /** Optional listener invoked when KHR_interactivity mutates any node's TRS (mesh or non-mesh). */
+  public onNodeTransformChange?: (
+    nodeIndex: number,
+    trs: {
+      translation: number[];
+      rotation: number[];
+      scale: number[];
+      worldMatrix?: Float32Array;
+    },
+  ) => void;
 
   constructor(
     // tslint:disable-next-line:no-any
@@ -374,6 +384,7 @@ export class InteractivityVM {
     let evalCount = 0;
     let forDepth = 0;
     let transformsDirty = false;
+    const dirtyTransformNodes = new Set<number>();
     let visibilityDirty = false;
     let renderDirty = false;
 
@@ -528,6 +539,7 @@ export class InteractivityVM {
           const initTr = viewer?.initialNodeTransforms?.[idx];
           if (initTr) initTr[prop[0]] = [...next];
           transformsDirty = true;
+          dirtyTransformNodes.add(idx);
           return true;
         }
         if (prop === 'weights') {
@@ -782,6 +794,28 @@ export class InteractivityVM {
               mesh.transform.set(wm[mesh.nodeIndex]);
               mat3NormalFromMat4(mesh.normalMatrix, mesh.transform);
             }
+          }
+        }
+        if (dirtyTransformNodes.size > 0) {
+          const dirty = Array.from(dirtyTransformNodes);
+          dirtyTransformNodes.clear();
+          const gNodes = gltf?.nodes;
+          for (const idx of dirty) {
+            const gn = Array.isArray(gNodes) ? gNodes[idx] : undefined;
+            const info = {
+              translation: Array.isArray(gn?.translation)
+                ? [num(gn.translation[0]), num(gn.translation[1]), num(gn.translation[2])]
+                : [0, 0, 0],
+              rotation: Array.isArray(gn?.rotation)
+                ? [num(gn.rotation[0]), num(gn.rotation[1]), num(gn.rotation[2]), num(gn.rotation[3], 1)]
+                : [0, 0, 0, 1],
+              scale: Array.isArray(gn?.scale)
+                ? [num(gn.scale[0], 1), num(gn.scale[1], 1), num(gn.scale[2], 1)]
+                : [1, 1, 1],
+              worldMatrix: idx >= 0 && idx < wm.length ? wm[idx] : undefined,
+            };
+            this.onNodeTransformChange?.(idx, info);
+            viewer?.onNodeTransformChange?.(idx, info);
           }
         }
       }
@@ -1212,6 +1246,9 @@ export class InteractivityVM {
       waitAll.clear();
       throttles.clear();
       multiGates.clear();
+      dirtyTransformNodes.clear();
+      transformsDirty = false;
+      this.onNodeTransformChange = undefined;
     };
   }
 }

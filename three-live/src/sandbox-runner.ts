@@ -402,12 +402,20 @@ const SANDBOX_KIT_NAMES: readonly string[] = [
   'industrial',
   'science',
   'interior',
+  'landscape',
+  'furniture',
 ];
+
+/** Optional add-on authoring bundles loadable via `kits` (not part of `three-live-kits.min.js`). */
+const SANDBOX_ADDON_BUNDLES: Readonly<Record<string, {file: string; namespace: string}>> = {
+  lighting: {file: 'three-live-lighting.min.js', namespace: 'AOBaker'},
+};
 
 /**
  * Normalizes a `kits` attribute value (comma- or space-separated) or list into
- * unique lowercase kit names. `all` subsumes every individual kit. Unknown
- * names are kept so the sandbox can reject them with a clear error.
+ * unique lowercase kit names. `all` subsumes every individual domain kit (while
+ * preserving optional add-ons like `lighting`). Unknown names are kept so the
+ * sandbox can reject them with a clear error.
  */
 export function parseSandboxKits(
   raw: string | readonly string[] | null | undefined,
@@ -423,8 +431,9 @@ export function parseSandboxKits(
 }
 
 /**
- * Overrides the IIFE bundle URL for one domain kit (`architecture`, ..., or
- * `all`). Pass `null` to fall back to deriving it next to the engine bundle.
+ * Overrides the IIFE bundle URL for one domain kit (`architecture`, ...,
+ * `landscape`, `furniture`, `lighting`, or `all`). Pass `null` to fall back to
+ * deriving it next to the engine bundle.
  */
 export function setSandboxKitSrc(name: string, src: string | null): void {
   const reg = getSharedRegistry();
@@ -441,17 +450,23 @@ export function getSandboxKitSrc(
   engineSrcOverride?: string | null,
 ): string | null {
   const key = name.trim().toLowerCase();
-  if (key !== 'all' && SANDBOX_KIT_NAMES.indexOf(key) < 0) return null;
+  const addon = Object.prototype.hasOwnProperty.call(SANDBOX_ADDON_BUNDLES, key)
+    ? SANDBOX_ADDON_BUNDLES[key]
+    : null;
+  if (key !== 'all' && SANDBOX_KIT_NAMES.indexOf(key) < 0 && !addon) return null;
   const configured = getSharedRegistry().sandboxKitSrcs?.[key];
   if (configured) return configured;
   const engineSrc = engineSrcOverride || getSandboxEngineSrc();
   if (!engineSrc || !isAllowedSandboxEngineUrl(engineSrc)) return null;
   const engineUrl = new URL(engineSrc, getBaseHref());
   if (engineUrl.protocol === 'blob:') return null;
-  return new URL(
-    key === 'all' ? 'three-live-kits.min.js' : `three-live-kit-${key}.min.js`,
-    engineUrl,
-  ).href;
+  const file =
+    key === 'all'
+      ? 'three-live-kits.min.js'
+      : addon
+        ? addon.file
+        : `three-live-kit-${key}.min.js`;
+  return new URL(file, engineUrl).href;
 }
 
 /**
@@ -467,11 +482,16 @@ function resolveSandboxKitSrcs(
   const srcs: string[] = [];
   for (const name of parseSandboxKits(kits)) {
     const isAll = name === 'all';
-    if (!isAll && SANDBOX_KIT_NAMES.indexOf(name) < 0) {
+    const addon = Object.prototype.hasOwnProperty.call(SANDBOX_ADDON_BUNDLES, name)
+      ? SANDBOX_ADDON_BUNDLES[name]
+      : null;
+    if (!isAll && SANDBOX_KIT_NAMES.indexOf(name) < 0 && !addon) {
       throw new Error(`SecurityError: Unknown domain kit "${name}".`);
     }
-    // `architecture` -> `Architecture`, the namespace the kit installs.
-    if (
+    // `architecture` -> `Architecture`, `lighting` -> `AOBaker`.
+    if (addon) {
+      if (hostNs[addon.namespace]) continue;
+    } else if (
       (isAll ? SANDBOX_KIT_NAMES : [name]).every(
         (n) => hostNs[n[0].toUpperCase() + n.slice(1)],
       )

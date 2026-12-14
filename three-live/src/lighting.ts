@@ -21,9 +21,22 @@ import {
   bakeUsdzMeshesAO,
   installAOBakerExtension,
 } from './ao-baker';
-import {getSharedRegistry} from './plugin';
+import {
+  getSharedRegistry,
+  registerWorkerExtensionInstaller,
+} from './plugin';
 
-getSharedRegistry().bakeUsdzMeshesAO = bakeUsdzMeshesAO;
+const reg = getSharedRegistry();
+reg.bakeUsdzMeshesAO = bakeUsdzMeshesAO;
+registerWorkerExtensionInstaller(installAOBakerExtension);
+const threeNs =
+  reg.threeNamespace ??
+  (typeof globalThis !== 'undefined'
+    ? (globalThis as Record<string, unknown>)['THREE']
+    : undefined);
+if (threeNs) {
+  installAOBakerExtension(threeNs, reg);
+}
 
 if (typeof globalThis !== 'undefined') {
   (globalThis as Record<string, unknown>)['__tlLightingInstalled'] = true;
