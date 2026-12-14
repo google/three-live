@@ -2243,7 +2243,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private fun applyMaterialEnvBalance(daylightAmbientIntensity: Float?) {
     val index = sceneIndex ?: return
     val hasSceneLights = index.punctualLights.any { it.intensity > 0f }
-    val defaultDielec = if (hasSceneLights) 0.32f else 0.56f
+    val defaultDielec: Float? =
+      if (hasSceneLights) 0.32f else if (index.isAuthoredAsset) 0.56f else null
     val dielecEnv: Float? =
       if (daylightAmbientIntensity == null && index.sceneEnvironmentIntensity == null) {
         defaultDielec

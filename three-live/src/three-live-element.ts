@@ -3026,21 +3026,40 @@ export class ThreeLiveElement extends BaseElement {
     return this.viewer?.getExtraModels?.() ?? [];
   }
 
-  get arUsdzMaxTextureSize(): number {
+  get arUsdzMaxTextureSize(): string {
     const raw = this.getAttr('ar-usdz-max-texture-size');
-    const n = raw && raw.trim().toLowerCase() !== 'auto' ? parseInt(raw, 10) : NaN;
-    return Number.isFinite(n) && n > 0 ? Math.max(16, n) : Infinity;
+    const trimmed = raw?.trim();
+    return trimmed && trimmed.toLowerCase() !== 'auto' ? trimmed : 'auto';
   }
 
-  set arUsdzMaxTextureSize(value: number | string | null) {
-    const n = value == null || value === '' || String(value).trim().toLowerCase() === 'auto'
-      ? NaN
-      : Number(value);
-    if (Number.isFinite(n) && n > 0) {
-      this.setAttribute('ar-usdz-max-texture-size', String(Math.max(16, Math.floor(n))));
-    } else {
-      this.removeAttribute('ar-usdz-max-texture-size');
+  set arUsdzMaxTextureSize(value: string | number | null | undefined) {
+    if (value == null) {
+      this.setAttr('ar-usdz-max-texture-size', null);
+      return;
     }
+    if (typeof value === 'number') {
+      this.setAttr('ar-usdz-max-texture-size', Number.isFinite(value) ? String(value) : null);
+      return;
+    }
+    const trimmed = String(value).trim();
+    this.setAttr(
+      'ar-usdz-max-texture-size',
+      !trimmed || trimmed.toLowerCase() === 'auto' ? null : trimmed,
+    );
+  }
+
+  /**
+   * Resolves `arUsdzMaxTextureSize` to a numeric pixel cap for USDZ export
+   * (`undefined` = uncapped / `'auto'`). Matches upstream `<model-viewer>`
+   * `ar.ts` (non-numeric values uncapped, finite numbers clamped to `>= 16`),
+   * intentionally using `Number` + `Math.trunc` instead of `parseInt` so
+   * scientific notation (e.g. `'1e3'`) resolves numerically and `''`/`.5`/
+   * `'Infinity'` never leak `NaN` into texture resizing.
+   */
+  private resolveArUsdzMaxTextureSize(): number | undefined {
+    const num = Number(this.arUsdzMaxTextureSize);
+    if (!Number.isFinite(num)) return undefined;
+    return Math.max(16, Math.trunc(num));
   }
 
   public get [$mvRenderer](): {threeRenderer: unknown} {
@@ -3092,10 +3111,12 @@ export class ThreeLiveElement extends BaseElement {
     const createUsdz = reg.arProvider?.createUSDZBlob ?? reg.xrSceneConverter?.createUSDZBlob;
     if (typeof createUsdz !== 'function') throw new Error('USDZ exporter not bundled.');
 
-    const maxTex = this.arUsdzMaxTextureSize;
-    const cap = Number.isFinite(maxTex) ? maxTex : undefined;
+    const cap = this.resolveArUsdzMaxTextureSize();
     const merged = await buildExportGLB(this, cap, false);
-    const blob = createUsdz(merged, {includeAnchoringProperties: this.arPlacement !== 'wall', maxTextureSize: cap});
+    const blob = createUsdz(merged, {
+      includeAnchoringProperties: this.arPlacement !== 'wall',
+      ...(cap !== undefined ? {maxTextureSize: cap} : {}),
+    });
     return URL.createObjectURL(blob!);
   }
 
@@ -3970,9 +3991,7 @@ export class ThreeLiveElement extends BaseElement {
         preferredModes: preferredModes.length > 0 ? preferredModes : undefined,
         arScale: this.arScale,
         arPlacement: this.arPlacement,
-        arUsdzMaxTextureSize: Number.isFinite(this.arUsdzMaxTextureSize)
-          ? this.arUsdzMaxTextureSize
-          : undefined,
+        arUsdzMaxTextureSize: this.resolveArUsdzMaxTextureSize(),
         prepareUSDZ: () => this.prepareUSDZ(),
         quickLookOptions: {
           anchor: getARAnchor(this),
@@ -4902,7 +4921,10 @@ export class ThreeLiveElement extends BaseElement {
     this.syncModelTransform();
     this.viewer.setSkyboxHeight?.(this.parseSkyboxHeight());
     if (this.skyboxImage) {
-      this.viewer.setSkyboxImage(this.skyboxImage).catch(() => {});
+      this.viewer
+        .setSkyboxImage(this.skyboxImage)
+        .then(() => this.fireEvent('environment-change'))
+        .catch(() => {});
     }
 
     const cameraOrbitStr = this.getAttr('camera-orbit');

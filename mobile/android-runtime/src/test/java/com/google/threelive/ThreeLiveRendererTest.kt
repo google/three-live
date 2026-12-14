@@ -1435,10 +1435,45 @@ class ThreeLiveRendererTest {
     // AR extras: arUsdzMaxTextureSize, xrEnvironment, arTrackingStatus transitions.
     session.setARUsdzMaxTextureSize(1024)
     assertEquals(1024, session.arUsdzMaxTextureSize)
+    assertEquals("1024", session.arUsdzMaxTextureSizeString)
     session.setARUsdzMaxTextureSize(4)
     assertEquals(16, session.arUsdzMaxTextureSize)
+    session.setARUsdzMaxTextureSize(0)
+    assertEquals(16, session.arUsdzMaxTextureSize)
+    session.setARUsdzMaxTextureSize(-10)
+    assertEquals(16, session.arUsdzMaxTextureSize)
+    session.setARUsdzMaxTextureSize("512.9")
+    assertEquals(512, session.arUsdzMaxTextureSize)
+    session.setARUsdzMaxTextureSize("1024px")
+    assertNull(session.arUsdzMaxTextureSize)
+    assertEquals("auto", session.arUsdzMaxTextureSizeString)
+    session.setARUsdzMaxTextureSize("auto")
+    assertNull(session.arUsdzMaxTextureSize)
     session.setARUsdzMaxTextureSize(null)
     assertNull(session.arUsdzMaxTextureSize)
+
+    session.setStudioEnvironmentMode(" LEGACY ")
+    assertEquals("legacy", session.studioEnvironmentMode)
+    session.setStudioEnvironmentMode("neutral")
+    assertEquals("neutral", session.studioEnvironmentMode)
+
+    val uhdr = DaylightController.parseUltraHDRGainMapXmp(
+      """<rdf:Description hdrgm:Version="1.0" hdrgm:GainMapMax="2.0" hdrgm:Gamma="1" hdrgm:OffsetSDR="0" hdrgm:OffsetHDR="0" hdrgm:BaseRenditionIsHDR="False">true</rdf:Description>"""
+    )!!
+    assertEquals(listOf(2.0, 2.0, 2.0), uhdr.gainMapMax)
+    assertFalse(uhdr.baseRenditionIsHDR)
+    val uhdrRgb = DaylightController.parseUltraHDRGainMapXmp(
+      """<rdf:Description><hdrgm:GainMapMax><rdf:Seq><rdf:li>1</rdf:li><rdf:li>2</rdf:li><rdf:li>3</rdf:li></rdf:Seq></hdrgm:GainMapMax></rdf:Description>"""
+    )!!
+    assertEquals(listOf(1.0, 2.0, 3.0), uhdrRgb.gainMapMax)
+    assertEquals(
+      4.0,
+      DaylightController.reconstructUltraHDRChannel(
+        sdrSrgb = 1.0, gainSample = 1.0, gainMapMin = 0.0, gainMapMax = 2.0, gamma = 1.0,
+        offsetSDR = 0.0, offsetHDR = 0.0,
+      ),
+      1e-5,
+    )
 
     session.xrEnvironment = true
     assertTrue(session.xrEnvironment)

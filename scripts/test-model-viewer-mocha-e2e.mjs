@@ -16,7 +16,7 @@
  */
 
 /**
- * @fileoverview Expanded 112-spec Headless-Chrome `google/model-viewer` v4.4.0
+ * @fileoverview Expanded 113-spec Headless-Chrome `google/model-viewer` v4.4.0
  * Behavioral Parity Suite (derived from all 14 upstream feature & scene-graph
  * spec files). Mirrors upstream default gstatic Draco/Basis CDN URLs from local
  * `node_modules/three` via CDP Fetch interception so default-CDN tests run
@@ -126,6 +126,12 @@ function buildExpandedMochaHtml() {
       });
     }
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitEvent = (el, type, ms = 6000, pred = () => true) => new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error(type + ' timeout')), ms);
+      const fn = (e) => { if (pred(e)) { clearTimeout(t); el.removeEventListener(type, fn); res(e); } };
+      el.addEventListener(type, fn);
+    });
+    const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     function mount(host, attrs = {}) {
       const el = document.createElement('model-viewer');
       for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
@@ -412,6 +418,59 @@ function buildExpandedMochaHtml() {
       el.removeAttribute('environment-image');
       el.removeAttribute('skybox-image');
       await sleep(150);
+    });
+
+    await spec('environment-spec', 'neutral vs legacy studio IBL produce distinct environments and UltraHDR .jpg decodes to HDR', async (host) => {
+      const halfToFloat = (h) => {
+        const e = (h >> 10) & 0x1f, m = h & 0x3ff;
+        if (e === 0) return (m / 1024) * 2 ** -14;
+        if (e === 31) return m ? NaN : Infinity;
+        return (1 + m / 1024) * 2 ** (e - 15);
+      };
+      const peakHalf = (u16) => {
+        let mx = 0;
+        for (let i = 0; i < u16.length; i += 4) {
+          const r = halfToFloat(u16[i]), g = halfToFloat(u16[i + 1]), b = halfToFloat(u16[i + 2]);
+          if (r > mx) mx = r; if (g > mx) mx = g; if (b > mx) mx = b;
+        }
+        return mx;
+      };
+      const el = mount(host, {src: '/assets/models/reflective-sphere.gltf', 'environment-image': 'neutral'});
+      await waitLoad(el);
+      await raf();
+      const neutralShot = el.toDataURL('image/png');
+      const legacyEv = waitEvent(el, 'environment-change', 4000);
+      el.setAttribute('environment-image', 'legacy');
+      await legacyEv;
+      await raf();
+      const legacyShot = el.toDataURL('image/png');
+      assert(neutralShot !== legacyShot, 'environment-image="legacy" produces distinct render from "neutral"');
+      assert(el.viewer?.environmentTexture?.name === 'legacy', 'legacy env texture named "legacy"');
+
+      // Remove explicit environment-image so skybox-image exercises UltraHDR skybox + IBL fallback.
+      const clearEv = waitEvent(el, 'environment-change', 4000);
+      el.removeAttribute('environment-image');
+      await clearEv;
+      const uhdrEv = waitEvent(el, 'environment-change', 8000, () => Boolean(el.viewer?.skyboxTexture));
+      el.setAttribute('skybox-image', '/assets/environments/spruit_sunrise_1k_HDR.jpg');
+      await uhdrEv;
+      await raf();
+      const skyTex = el.viewer && el.viewer.skyboxTexture;
+      assert(skyTex && skyTex.type === 1016 && skyTex.colorSpace === 'srgb-linear',
+        'UltraHDR gainmap JPEG decodes to linear HalfFloatType (1016), got ' + skyTex?.type + '/' + skyTex?.colorSpace);
+      const hdrPeak = peakHalf(skyTex.image.data);
+      assert(hdrPeak > 10.0, 'UltraHDR gainmap recovers true HDR radiance > 10.0, got ' + hdrPeak.toFixed(2));
+      assert(el.viewer?.environmentTexture?.name !== 'neutral' && el.viewer?.environmentTexture?.name !== 'legacy',
+        'UltraHDR skybox populates fallback IBL environment');
+
+      const ldrEv = waitEvent(el, 'environment-change', 8000, () => Boolean(el.viewer?.skyboxTexture && el.viewer.skyboxTexture !== skyTex));
+      el.setAttribute('skybox-image', '/assets/environments/spruit_sunrise_1k_LDR.jpg');
+      await ldrEv;
+      await raf();
+      const ldrTex = el.viewer && el.viewer.skyboxTexture;
+      const ldrPeak = ldrTex?.type === 1016 && ldrTex.image?.data ? peakHalf(ldrTex.image.data) : 1.0;
+      assert(ldrTex && ldrTex.colorSpace === 'srgb-linear' && ldrPeak <= 1.01,
+        'LDR skybox is linearized for tone-mapping parity with peak <= 1.0, got ' + ldrPeak.toFixed(2));
     });
 
     await spec('environment-spec', 'tone-mapping attribute supports neutral, aces, agx, reinhard, none, commerce', async (host) => {
@@ -808,12 +867,6 @@ function buildExpandedMochaHtml() {
 
     // ===================== PR 2 specs =====================
     const near = (a, b, eps = 1e-3) => Math.abs(a - b) <= eps;
-    const waitEvent = (el, type, ms = 6000, pred = () => true) => new Promise((res, rej) => {
-      const t = setTimeout(() => rej(new Error(type + ' timeout')), ms);
-      const fn = (e) => { if (pred(e)) { clearTimeout(t); el.removeEventListener(type, fn); res(e); } };
-      el.addEventListener(type, fn);
-    });
-    const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const dims = (el) => { const d = el.getDimensions(); return [d.x, d.y, d.z]; };
     const fingerPath = (x0, x1, y0, y1) => ({
       x: {initialValue: x0, keyframes: [{frames: 1, value: x1}]},
@@ -1871,7 +1924,10 @@ function buildExpandedMochaHtml() {
         'ar-usdz-max-texture-size': '256',
       });
       await waitLoad(el);
-      assert(el.arUsdzMaxTextureSize === 256, 'arUsdzMaxTextureSize=256');
+      assert(el.arUsdzMaxTextureSize === '256', 'arUsdzMaxTextureSize="256"');
+      el.removeAttribute('ar-usdz-max-texture-size');
+      assert(el.arUsdzMaxTextureSize === 'auto', 'default arUsdzMaxTextureSize="auto"');
+      el.setAttribute('ar-usdz-max-texture-size', '256');
       const u = new URL(await el.prepareUSDZ());
       try {
         assert(u.protocol === 'blob:', 'blob protocol');

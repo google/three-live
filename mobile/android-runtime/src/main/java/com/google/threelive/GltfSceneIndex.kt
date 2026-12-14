@@ -112,6 +112,9 @@ class GltfSceneIndex(gltfJson: String) {
   /** Explicit non-default `asset.extras.environmentIntensity`, or `null`. */
   val sceneEnvironmentIntensity: Float?
 
+  /** True when `asset.generator == "ThreeLiveConvert"` (retains balanced diffuse IBL). */
+  val isAuthoredAsset: Boolean
+
   /** Validated `extras.tsl` graphs per material (`null` when absent or invalid). */
   val materialTslGraphs: List<TslValidatedGraph?>
 
@@ -251,7 +254,9 @@ class GltfSceneIndex(gltfJson: String) {
     val matClearcoatRoughness = FloatArray(materials.size)
     val matEnvMapIntensity = arrayOfNulls<Float>(materials.size)
     val matTsl = ArrayList<TslValidatedGraph?>(materials.size)
-    val rootAssetExtras = MiniJson.asMap(MiniJson.asMap(root["asset"])?.get("extras"))
+    val rootAsset = MiniJson.asMap(root["asset"])
+    isAuthoredAsset = MiniJson.asString(rootAsset?.get("generator")) == "ThreeLiveConvert"
+    val rootAssetExtras = MiniJson.asMap(rootAsset?.get("extras"))
     val rawSceneEnv = MiniJson.asFiniteDouble(rootAssetExtras?.get("environmentIntensity"))
     sceneEnvironmentIntensity =
       if (rawSceneEnv != null && kotlin.math.abs(rawSceneEnv - 1.0) > 1e-4) {

@@ -1057,12 +1057,12 @@
     /// Re-evaluates per-material `extras.envMapIntensity` and clearcoat glass IBL balance
     /// across all bound entities, dimming glazing reflections naturally at dusk/night.
     public func applyMaterialEnvBalance(daylightAmbientIntensity: Float?) {
-      let defaultDielec: Float = session.usesDefaultStudioLights ? 0.56 : 0.32
+      let defaultDielec: Float? = session.defaultStudioDielectricEnv
       let dielecEnv: Float? =
         (daylightAmbientIntensity == nil && session.sceneEnvironmentIntensity == nil)
         ? defaultDielec : nil
       let sceneEnv: Float =
-        daylightAmbientIntensity ?? session.sceneEnvironmentIntensity ?? defaultDielec
+        daylightAmbientIntensity ?? session.sceneEnvironmentIntensity ?? defaultDielec ?? 1.0
       for mIdx in 0..<session.materialCount {
         guard let state = session.material(at: mIdx) else { continue }
         guard state.envMapIntensity != nil || state.clearcoatFactor > 0 || state.alphaBlend else {

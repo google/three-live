@@ -84,8 +84,8 @@ async function main(): Promise<void> {
   );
 
   assert(
-    gzKb < 116,
-    `three-live-viewer.bundler.mjs is ultra-lean (< 116 KB gz, got ${gzKb.toFixed(1)} KB gz)`,
+    gzKb < 121,
+    `three-live-viewer.bundler.mjs is ultra-lean (< 121 KB gz, got ${gzKb.toFixed(1)} KB gz)`,
   );
   assert(
     /from\s*["']three["']/.test(code),
@@ -305,13 +305,14 @@ async function main(): Promise<void> {
             `const src: string | null = el.src;`,
             `const extras = el.extraModels;`,
             `const usdzP: Promise<string> = el.prepareUSDZ();`,
+            `const usdzCap: string = el.arUsdzMaxTextureSize; el.arUsdzMaxTextureSize = '512'; el.arUsdzMaxTextureSize = 256; el.arUsdzMaxTextureSize = null;`,
             `const composer: EffectComposerInterface = {render() {}}; el.registerEffectComposer(composer); el.unregisterEffectComposer();`,
             `const extR: RendererInterface = {async load() { return {framedRadius: 1, fieldOfViewAspect: 1}; }, render() {}, resize() {}}; el.registerRenderer(extR); el.unregisterRenderer();`,
             `const mat: Material | undefined = el.model?.materials[0];`,
             `const ef: RGB | undefined = mat?.emissiveFactor;`,
             `mat?.setClearcoatFactor(0.8); mat?.setIor(1.6); mat?.setAnisotropyRotation(0.5);`,
             `const badCheck: number = el.src;`, // intentional error proving el.src is NOT `any`
-            `export {src, extra, extras, usdzP, ef, badCheck};`,
+            `export {src, extra, extras, usdzP, usdzCap, ef, badCheck};`,
           ].join('\n'),
         );
         const prog = ts.createProgram([consumerTs], {

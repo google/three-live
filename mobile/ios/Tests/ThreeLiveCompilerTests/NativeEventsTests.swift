@@ -1405,10 +1405,45 @@ final class NativeEventsTests: XCTestCase {
     // AR extras: arUsdzMaxTextureSize, xrEnvironment, arTrackingStatus transitions.
     session.setARUsdzMaxTextureSize(1024)
     XCTAssertEqual(session.arUsdzMaxTextureSize, 1024)
+    XCTAssertEqual(session.arUsdzMaxTextureSizeString, "1024")
     session.setARUsdzMaxTextureSize(4)
     XCTAssertEqual(session.arUsdzMaxTextureSize, 16)
+    session.setARUsdzMaxTextureSize(0)
+    XCTAssertEqual(session.arUsdzMaxTextureSize, 16)
+    session.setARUsdzMaxTextureSize(-10)
+    XCTAssertEqual(session.arUsdzMaxTextureSize, 16)
+    session.setARUsdzMaxTextureSize(string: "512.9")
+    XCTAssertEqual(session.arUsdzMaxTextureSize, 512)
+    session.setARUsdzMaxTextureSize(string: "1024px")
+    XCTAssertNil(session.arUsdzMaxTextureSize)
+    XCTAssertEqual(session.arUsdzMaxTextureSizeString, "auto")
+    session.setARUsdzMaxTextureSize(string: "auto")
+    XCTAssertNil(session.arUsdzMaxTextureSize)
     session.setARUsdzMaxTextureSize(nil)
     XCTAssertNil(session.arUsdzMaxTextureSize)
+
+    session.setStudioEnvironmentMode(" LEGACY ")
+    XCTAssertEqual(session.studioEnvironmentMode, "legacy")
+    session.setStudioEnvironmentMode("neutral")
+    XCTAssertEqual(session.studioEnvironmentMode, "neutral")
+    XCTAssertNil(session.defaultStudioDielectricEnv)
+
+    let uhdr = try XCTUnwrap(
+      DaylightController.parseUltraHDRGainMapXmp(
+        "<rdf:Description hdrgm:Version=\"1.0\" hdrgm:GainMapMax=\"2.0\" hdrgm:Gamma=\"1\" hdrgm:OffsetSDR=\"0\" hdrgm:OffsetHDR=\"0\" hdrgm:BaseRenditionIsHDR=\"False\">true</rdf:Description>"
+      ))
+    XCTAssertEqual(uhdr.gainMapMax.x, 2.0, accuracy: 1e-6)
+    XCTAssertFalse(uhdr.baseRenditionIsHDR)
+    let uhdrRgb = try XCTUnwrap(
+      DaylightController.parseUltraHDRGainMapXmp(
+        "<rdf:Description><hdrgm:GainMapMax><rdf:Seq><rdf:li>1</rdf:li><rdf:li>2</rdf:li><rdf:li>3</rdf:li></rdf:Seq></hdrgm:GainMapMax></rdf:Description>"
+      ))
+    XCTAssertEqual(uhdrRgb.gainMapMax, SIMD3<Double>(1.0, 2.0, 3.0))
+    XCTAssertEqual(
+      DaylightController.reconstructUltraHDRChannel(
+        sdrSrgb: 1.0, gainSample: 1.0, gainMapMin: 0.0, gainMapMax: 2.0, gamma: 1.0,
+        offsetSDR: 0.0, offsetHDR: 0.0),
+      4.0, accuracy: 1e-5)
 
     session.xrEnvironment = true
     XCTAssertTrue(session.xrEnvironment)
