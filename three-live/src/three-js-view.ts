@@ -435,6 +435,76 @@ const syncPlay = (
   }
 };
 
+/** One mixer action's playback, by clip index (names may repeat or be empty). */
+export interface AnimationActionState {
+  clip: number;
+  time: number;
+  loop: number;
+  repetitions: number;
+  clampWhenFinished: boolean;
+  /** Completed loop count (repetition progress / ping-pong phase). */
+  loopCount: number;
+  paused: boolean;
+  enabled: boolean;
+  timeScale: number;
+  weight: number;
+}
+
+/** Mixer playback for the primary model and each extra model. */
+export interface AnimationPlaybackState {
+  primary: AnimationActionState | null;
+  extras: Array<AnimationActionState | null>;
+  /** Identity of the extra models at capture (count + clip names). */
+  extrasKey: string;
+  playing: boolean;
+  timeScale: number;
+}
+
+const extrasKeyOf = (extras: Array<{cl: THREE.AnimationClip[]}>): string =>
+  extras.map((e) => e.cl.map((c) => c.name).join(',')).join('|');
+
+const snapAction = (
+  act: THREE.AnimationAction | null | undefined,
+  clips: THREE.AnimationClip[],
+): AnimationActionState | null => {
+  if (!act) return null;
+  const clip = clips.indexOf(act.getClip());
+  if (clip < 0) return null;
+  return {
+    clip,
+    time: act.time,
+    loop: act.loop,
+    repetitions: act.repetitions,
+    clampWhenFinished: act.clampWhenFinished,
+    loopCount: (act as unknown as {_loopCount?: number})._loopCount ?? -1,
+    paused: act.paused,
+    enabled: act.enabled,
+    timeScale: act.timeScale,
+    weight: act.weight,
+  };
+};
+
+const applyActionSnap = (
+  mixer: THREE.AnimationMixer,
+  clips: THREE.AnimationClip[],
+  s: AnimationActionState,
+): THREE.AnimationAction | null => {
+  const clip = clips[s.clip];
+  if (!clip) return null;
+  const act = mixer.clipAction(clip);
+  act.stopFading().stopWarping();
+  act.setLoop(s.loop as THREE.AnimationActionLoopStyles, s.repetitions);
+  act.clampWhenFinished = s.clampWhenFinished;
+  act.timeScale = s.timeScale;
+  act.weight = s.weight;
+  act.play();
+  act.time = s.time;
+  if (s.loopCount >= 0) (act as unknown as {_loopCount: number})._loopCount = s.loopCount;
+  act.enabled = s.enabled;
+  act.paused = s.paused;
+  return act;
+};
+
 const applyNorm = (v: THREE.Vector3, m: THREE.Matrix4): THREE.Vector3 =>
   v.applyNormalMatrix(_normMat.getNormalMatrix(m)).normalize();
 
@@ -5933,6 +6003,69 @@ export class ThreeJsView implements WebSceneRenderer {
         st.running = false;
       }
     }
+  }
+
+  /** Name of the clip bound to the primary animation action (`null` if none). */
+  public getActiveAnimationName(): string | null {
+    return this.activeAction?.getClip?.()?.name ?? null;
+  }
+
+  /**
+   * Captures primary + extra-model mixer playback (clip index, time, loop
+   * mode, repetition progress, paused/finished) so a rebuilt viewer can
+   * resume exactly (WebGL context restore, pool eviction). Clamped
+   * interactivity animations and appended blend layers are not captured.
+   */
+  public captureAnimationState(): AnimationPlaybackState | null {
+    const extras = vPr5(this).em;
+    if (!this.threeClips.length && !extras.some((e) => e.cl.length)) return null;
+    return {
+      primary: snapAction(this.activeAction, this.threeClips),
+      extras: extras.map((e) => snapAction(e.ac, e.cl)),
+      extrasKey: extrasKeyOf(extras),
+      playing: this.playingAnimation,
+      timeScale: this.animationTimeScale,
+    };
+  }
+
+  /** Re-applies {@link captureAnimationState} output to the loaded model(s). */
+  public restoreAnimationState(state: AnimationPlaybackState | null | undefined): void {
+    if (!state) return;
+    this.setTimeScale(state.timeScale);
+    let running = false;
+    const primaryClip = state.primary ? this.threeClips[state.primary.clip] : undefined;
+    // A clamped (interactivity) animation started during the reload owns the
+    // clip's shared action; don't clobber it.
+    const clampedKey = primaryClip ? primaryClip.name || `#${state.primary!.clip}` : '';
+    if (this.mixer && state.primary && primaryClip && !this.clampedAnims?.has(clampedKey)) {
+      const prev = this.activeAction;
+      const act = applyActionSnap(this.mixer, this.threeClips, state.primary);
+      if (act) {
+        if (prev && prev !== act) prev.stop();
+        this.activeAction = act;
+        running = running || act.isRunning();
+      }
+    }
+    const extras = vPr5(this).em;
+    // Extras are matched by position: skip if <extra-model>s changed meanwhile.
+    const sameExtras = state.extrasKey === extrasKeyOf(extras);
+    (sameExtras ? state.extras : []).forEach((snap, i) => {
+      const em = extras[i];
+      if (!em?.mx || !snap || !em.cl[snap.clip]) return;
+      const act = applyActionSnap(em.mx, em.cl, snap);
+      if (act) {
+        if (em.ac && em.ac !== act) em.ac.stop();
+        em.ac = act;
+        running = running || act.isRunning();
+      }
+    });
+    this.playingAnimation = state.playing && running;
+    // Pose every mixer at its restored time without advancing it.
+    this.mixer?.update(0);
+    for (const em of extras) em.mx?.update(0);
+    this.syncWorldMatrices?.();
+    this.invalidateShadowMap?.();
+    this.requestRender();
   }
 
   public isAnimationPaused(): boolean {

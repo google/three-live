@@ -289,6 +289,29 @@ export interface ScriptExecutionHandle {
   terminate: () => void;
 }
 
+/** Viewer state carried across a viewer rebuild (context restore, pool eviction). */
+interface ViewerSnapshot {
+  orbit?: {theta: number; phi: number; radius: number};
+  target?: [number, number, number] | null;
+  selectedMeshes?: string[];
+  variantName?: string | null;
+  /** Field of view in degrees (JS-set FOV has no attribute to re-derive it from). */
+  fieldOfView?: number;
+  /** `field-of-view` / min / max attributes at capture time; if changed, attributes win. */
+  fovAttrs?: string;
+  /** Mixer playback (`ThreeJsView.captureAnimationState()`). */
+  animation?: unknown;
+  /** `animation-name` / `autoplay` at capture time; if they changed, attributes win. */
+  animationAttr?: string | null;
+  autoplay?: boolean;
+  /** Only this load may consume the snapshot (a superseding load must not). */
+  forLoad?: AbortController;
+  /** Playback speed (JS-only state, always carried over). */
+  timeScale?: number;
+  /** `play()` was called while evicted: start playback after the restore. */
+  wantPlay?: boolean;
+}
+
 /**
  * Mandatory sandbox mode for procedural script execution.
  *
@@ -1565,18 +1588,8 @@ export class ThreeLiveElement extends BaseElement {
 
   private visibilityChangeHandler: (() => void) | null = null;
   private evictedByPool = false;
-  private contextLostSnapshot: {
-    orbit?: {theta: number; phi: number; radius: number};
-    target?: [number, number, number] | null;
-    selectedMeshes?: string[];
-    variantName?: string | null;
-  } | null = null;
-  private pendingRestoreSnapshot: {
-    orbit?: {theta: number; phi: number; radius: number};
-    target?: [number, number, number] | null;
-    selectedMeshes?: string[];
-    variantName?: string | null;
-  } | null = null;
+  private contextLostSnapshot: ViewerSnapshot | null = null;
+  private pendingRestoreSnapshot: ViewerSnapshot | null = null;
   private _poolClient?: WebGLContextClient;
   private getPoolClient(): WebGLContextClient {
     return (this._poolClient ??= {
@@ -3010,6 +3023,7 @@ export class ThreeLiveElement extends BaseElement {
   // -------------------------------------------------------------------------
 
   public play(options?: {repetitions?: number; pingpong?: boolean; modelIndex?: number}): void {
+    this.dropPendingPlayback('play');
     this.viewer?.playAnimation(this.animationName || undefined, options);
     const anims = this.viewer?.getAvailableAnimations?.();
     if (!anims || anims.length > 0) {
@@ -3018,6 +3032,7 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   public pause(): void {
+    this.dropPendingPlayback('stop');
     this.viewer?.pauseAnimation();
     this.fireEvent('pause');
   }
@@ -3208,6 +3223,7 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   set currentTime(timeSec: number) {
+    this.dropPendingPlayback('stop');
     (
       this.viewer as {setCurrentTime?: (t: number) => void} | null
     )?.setCurrentTime?.(timeSec);
@@ -3228,6 +3244,7 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   set timeScale(scale: number) {
+    this.dropPendingPlayback({timeScale: Number.isFinite(scale) ? Math.max(-10, Math.min(10, scale)) : 1});
     (
       this.viewer as {setTimeScale?: (s: number) => void} | null
     )?.setTimeScale?.(scale);
@@ -3312,6 +3329,25 @@ export class ThreeLiveElement extends BaseElement {
   /** `max-field-of-view` in degrees (default `auto`: the framed 30). */
   public getMaximumFieldOfView(): number {
     return this.parseFieldOfView(this.getAttr('max-field-of-view')) ?? DEFAULT_FOV_DEG;
+  }
+
+  private fovAttrsKey(): string {
+    return [this.getAttr('field-of-view'), this.getAttr('min-field-of-view'), this.getAttr('max-field-of-view')].join('|');
+  }
+
+  /**
+   * Playback API calls while evicted (no viewer) are the page's latest intent:
+   * drop the saved playback so the rehydrated model follows them / autoplay.
+   */
+  private dropPendingPlayback(change: 'play' | 'stop' | {timeScale: number}): void {
+    const snap = this.viewer ? null : this.pendingRestoreSnapshot;
+    if (!snap) return;
+    if (typeof change === 'object') {
+      snap.timeScale = change.timeScale;
+      return;
+    }
+    snap.animation = undefined;
+    snap.wantPlay = change === 'play';
   }
 
   /** `field-of-view` (default 30) clamped to the min / max field of view. */
@@ -3861,11 +3897,6 @@ export class ThreeLiveElement extends BaseElement {
       await this.viewer.whenTexturesReady?.();
       current.signal.throwIfAborted();
       if (!this.viewer) return;
-      if (this.pendingRestoreSnapshot) {
-        const snap = this.pendingRestoreSnapshot;
-        this.pendingRestoreSnapshot = null;
-        this.applyViewerSnapshot(snap);
-      }
       this.fireEvent('before-render');
       this.viewer.render?.();
       this.isModelLoaded = true;
@@ -3885,6 +3916,17 @@ export class ThreeLiveElement extends BaseElement {
       const initialVariant = this.getAttr('variant-name');
       if (initialVariant) {
         this.selectVariant(initialVariant);
+      }
+      // A viewer rebuild (context restore / pool rehydrate) restores its saved
+      // selection, variant, camera and playback over the attribute defaults,
+      // still before 'load' so page handlers get the final word.
+      if (this.pendingRestoreSnapshot) {
+        const snap = this.pendingRestoreSnapshot;
+        this.pendingRestoreSnapshot = null;
+        if (!snap.forLoad || snap.forLoad === current) {
+          this.applyViewerSnapshot(snap);
+          this.viewer.render?.();
+        }
       }
 
       this.fireEvent('load', {
@@ -4462,16 +4504,22 @@ export class ThreeLiveElement extends BaseElement {
     }
   }
 
-  private captureViewerSnapshot(): {
-    orbit?: {theta: number; phi: number; radius: number};
-    target?: [number, number, number] | null;
-    selectedMeshes?: string[];
-    variantName?: string | null;
-  } | null {
+  private captureViewerSnapshot(): ViewerSnapshot | null {
     const v = this.viewer;
     if (!v) return null;
     const orbit = v.getCameraOrbit?.();
+    const av = v as {
+      captureAnimationState?: () => unknown;
+      getFieldOfView?: () => number;
+      getTimeScale?: () => number;
+    };
     return {
+      timeScale: av.getTimeScale?.(),
+      animation: av.captureAnimationState?.() ?? undefined,
+      animationAttr: this.getAttr('animation-name'),
+      autoplay: this.hasAttribute('autoplay'),
+      fieldOfView: av.getFieldOfView?.(),
+      fovAttrs: this.fovAttrsKey(),
       orbit: orbit
         ? {theta: orbit.theta, phi: orbit.phi, radius: orbit.radius}
         : undefined,
@@ -4483,14 +4531,7 @@ export class ThreeLiveElement extends BaseElement {
     };
   }
 
-  private applyViewerSnapshot(
-    saved: {
-      orbit?: {theta: number; phi: number; radius: number};
-      target?: [number, number, number] | null;
-      selectedMeshes?: string[];
-      variantName?: string | null;
-    } | null,
-  ): void {
+  private applyViewerSnapshot(saved: ViewerSnapshot | null): void {
     const v = this.viewer;
     if (!v || !saved) return;
     if (saved.target) {
@@ -4510,6 +4551,34 @@ export class ThreeLiveElement extends BaseElement {
     if (saved.selectedMeshes && saved.selectedMeshes.length > 0) {
       v.setSelectedMeshes?.(saved.selectedMeshes);
     }
+    const vf = v as {setFieldOfView?: (deg: number) => void};
+    if (
+      typeof saved.fieldOfView === 'number' &&
+      Number.isFinite(saved.fieldOfView) &&
+      saved.fovAttrs === this.fovAttrsKey()
+    ) {
+      vf.setFieldOfView?.(
+        Math.max(this.getMinimumFieldOfView(), Math.min(this.getMaximumFieldOfView(), saved.fieldOfView)),
+      );
+    }
+    const va = v as {
+      restoreAnimationState?: (s: unknown) => void;
+      setTimeScale?: (s: number) => void;
+    };
+    const anim = saved.animation as {timeScale?: number} | undefined;
+    // Playback speed is JS-only state: always carry it over.
+    const speed = typeof saved.timeScale === 'number' ? saved.timeScale : anim?.timeScale;
+    if (typeof speed === 'number' && Number.isFinite(speed)) va.setTimeScale?.(speed);
+    // Attribute changes made while the viewer was gone (pool eviction) win:
+    // the reload already applied the new `animation-name` / `autoplay`.
+    if (
+      anim &&
+      saved.animationAttr === this.getAttr('animation-name') &&
+      saved.autoplay === this.hasAttribute('autoplay')
+    ) {
+      va.restoreAnimationState?.(saved.animation);
+    }
+    if (saved.wantPlay) v.playAnimation?.(this.animationName || undefined);
     v.requestRender?.();
   }
 
@@ -4629,6 +4698,10 @@ export class ThreeLiveElement extends BaseElement {
       this.initViewer();
     } catch {
       return;
+    }
+    // Only the rehydrate load may consume the snapshot, not a later src swap.
+    if (this.currentModel && this.pendingRestoreSnapshot && this.loadController) {
+      this.pendingRestoreSnapshot.forLoad = this.loadController;
     }
     if (!this.currentModel && this.pendingRestoreSnapshot) {
       const snap = this.pendingRestoreSnapshot;
@@ -4765,7 +4838,9 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   private recoverFromContextRestore(originalEvent: Event): void {
-    const saved = this.contextLostSnapshot;
+    // The old viewer's JS state survives GL loss: re-capture so API changes
+    // made while the context was lost (play/pause/seek/camera) aren't undone.
+    const saved = this.captureViewerSnapshot() ?? this.contextLostSnapshot;
     this.contextLostSnapshot = null;
     const model = this.currentModel;
     const limits = this.currentModelLimits;
@@ -4792,10 +4867,13 @@ export class ThreeLiveElement extends BaseElement {
 
     if (model) {
       const load = this.beginLoad();
+      // Applied inside loadModelInto() once the model is loaded and before
+      // 'load' fires, so page 'load' handlers still get the final word.
+      this.pendingRestoreSnapshot = saved ? {...saved, forLoad: load} : null;
       // Tracked so whenReady() / updateComplete callers wait for the reload.
       this.trackLoad(this.loadModelInto(model, limits, load))
         .then(() => {
-          applySavedState();
+          this.viewer?.render();
         })
         .catch(() => {});
     } else {
