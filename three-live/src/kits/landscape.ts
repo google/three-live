@@ -11,7 +11,7 @@
  * Self-contained, deterministic, Boa-safe `BufferGeometry` constructors and
  * instanced scene helpers for outdoor sites, grading, hardscape, and vegetation:
  * - `TreeGeometry` / `createTree` (6 botanical habits, gnarled spline trunk with
- *   root flare, `crown: {clearHeight?, prune?}`, instanced foliage sprigs/fronds,
+ *   root flare, `crown: {clearHeight?, prune?, leafSize?}`, instanced foliage sprigs/fronds,
  *   and `userData.asset = {id: 'tree/<habit>', fit: 'contain', anchor: 'bottom'}`)
  * - `PlantGeometry` / `createPlantPatch` (`shrub`, `grass`, `fern`, `groundcover`,
  *   instanced over a radius or polygon with optional terrain grade callback)
@@ -103,6 +103,13 @@ export interface TreeCrownOptions {
   clearHeight?: number;
   /** Optional local-space bounding box pruning branches and foliage. */
   prune?: TreePruneBounds;
+  /**
+   * Target physical leaflet length in meters for broadleaf habits (`0.04..0.55`,
+   * default `0.18`, auto-scaled down on compact trees with `spread < 1.5`).
+   * Keeps real-world leaf proportions constant across tree sizes while canopy
+   * volume scales via sprig instance count.
+   */
+  leafSize?: number;
 }
 
 /** Options for `THREE.Landscape.TreeGeometry` and `THREE.Landscape.createTree`. */
@@ -942,6 +949,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     length: number,
     width: number,
     cup: number,
+    softCrownNormals = false,
   ) => {
     const qx = quat[0], qy = quat[1], qz = quat[2], qw = quat[3];
     const x2 = qx + qx, y2 = qy + qy, z2 = qz + qz;
@@ -973,7 +981,20 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     for (let side = 1; side >= -1; side -= 2) {
       for (let i = 0; i < 6; i++) {
         bk.pos.push(px[i], py[i], pz[i]);
-        bk.norm.push(nx * side, ny * side, nz * side);
+        if (softCrownNormals) {
+          let snx = px[i] * 0.65 + nx * side * 0.42;
+          let sny = py[i] * 0.65 + 0.56 + ny * side * 0.42;
+          let snz = pz[i] * 0.65 + nz * side * 0.42;
+          const snl = Math.sqrt(snx * snx + sny * sny + snz * snz);
+          if (snl > 1e-8) {
+            snx /= snl; sny /= snl; snz /= snl;
+          } else {
+            snx = 0; sny = 1; snz = 0;
+          }
+          bk.norm.push(snx, sny, snz);
+        } else {
+          bk.norm.push(nx * side, ny * side, nz * side);
+        }
         bk.uv.push(LEAF_UV[i * 2], LEAF_UV[i * 2 + 1]);
       }
     }
@@ -985,25 +1006,48 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     );
   };
 
-  // Build unit leaf-sprig prototype (~1 m diameter) for broadleaf trees.
-  const buildLeafSprigProto = (detail: 'low' | 'medium' | 'high', seed: number): MeshBuilder => {
+  // Build unit leaf-sprig prototype (~1 m diameter) of sub-clustered small cupped
+  // ovate leaflets so real-world leaf proportions stay crisp on large trees.
+  const buildLeafSprigProto = (
+    detail: 'low' | 'medium' | 'high',
+    seed: number,
+    localLeafLen: number,
+    forBakedGeometry: boolean,
+  ): MeshBuilder => {
     const rng = createRng(seed * 7919 + 17);
-    const count = detail === 'low' ? 6 : detail === 'high' ? 16 : 11;
+    const count = forBakedGeometry
+      ? detail === 'low'
+        ? 8
+        : detail === 'high'
+          ? 20
+          : 14
+      : detail === 'low'
+        ? 18
+        : detail === 'high'
+          ? 44
+          : 34;
     const b = createBuilder(1);
     const golden = 2.399963229728653;
+    const spreadR = 0.52;
+    const subR = spreadR * 0.34;
+    const lowBoost = detail === 'low' ? 1.12 : 1.0;
     for (let i = 0; i < count; i++) {
+      const sub = i % 4;
+      const subA = sub * 1.5707963 + 0.4;
       const frac = (i + 0.5) / count;
-      const yaw = i * golden + (rng() - 0.5) * 0.45;
-      const pitch = lerp(-0.55, 0.45, frac) + (rng() - 0.5) * 0.28;
-      const roll = (rng() - 0.5) * 0.65;
+      const a = i * golden + (rng() - 0.5) * 0.62;
+      const elev = (rng() - 0.36) * 1.18;
+      const dist = spreadR * (0.12 + 0.64 * Math.sqrt(frac));
+      const ox = Math.cos(subA) * subR + Math.cos(a) * Math.cos(elev) * dist;
+      const oy = ((sub % 2) - 0.5) * spreadR * 0.16 + Math.sin(elev) * dist * 0.54;
+      const oz = Math.sin(subA) * subR + Math.sin(a) * Math.cos(elev) * dist;
+      const yaw = a + (rng() - 0.5) * 1.1;
+      const pitch = (rng() - 0.42) * 0.92;
+      const roll = (rng() - 0.5) * 0.95;
       const q = qFromEulerYXZ(yaw, pitch, roll);
-      const rad = 0.08 + 0.16 * Math.sqrt(frac);
-      const ox = Math.sin(yaw) * rad;
-      const oz = Math.cos(yaw) * rad;
-      const oy = (frac - 0.45) * 0.24;
-      const len = (0.34 + 0.18 * rng()) * (detail === 'low' ? 1.25 : 1.0);
-      const wid = len * (0.62 + 0.18 * rng());
-      addCuppedLeaflet(b, 0, [ox, oy, oz], q, len, wid, len * 0.09);
+      const len = localLeafLen * lowBoost * (0.72 + 0.56 * rng());
+      const wid = len * (0.60 + 0.18 * rng());
+      addCuppedLeaflet(b, 0, [ox, oy, oz], q, len, wid, wid * 0.22, true);
     }
     return b;
   };
@@ -1224,6 +1268,19 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       opts.crown && opts.crown.prune && typeof opts.crown.prune === 'object'
         ? opts.crown.prune
         : null;
+    const defaultLeafSize = clamp(Math.min(0.18, spread * 0.14), 0.04, 0.18);
+    const leafSize =
+      opts.crown && typeof opts.crown.leafSize === 'number' && Number.isFinite(opts.crown.leafSize)
+        ? clamp(opts.crown.leafSize, 0.04, 0.55)
+        : defaultLeafSize;
+    // Keep broadleaf sprig instances at a realistic bounded physical scale (~0.30..1.15 m)
+    // so large mature trees scale canopy volume by sprig COUNT, not giant leaves.
+    const sprigNominalScale =
+      habit === 'columnar'
+        ? clamp(spread * 0.32, 0.30, 0.92)
+        : clamp(0.45 + spread * 0.06, 0.45, 1.15);
+    const localLeafLen = clamp(leafSize / sprigNominalScale, 0.06, 0.38);
+    const crownCloudFactor = clamp(spread / 5.5, 0.55, 2.6);
 
     const maxTriangles =
       typeof opts.maxTriangles === 'number' && Number.isFinite(opts.maxTriangles)
@@ -1458,21 +1515,51 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
 
         if (order >= maxOrder) {
           if (withFoliage) {
-            const clusterBase = clamp(spread * (habit === 'columnar' ? 0.34 : 0.22), 0.4, 2.6);
+            const clusterBase = sprigNominalScale;
             addFoliageCluster(tip, clusterBase, tipDir);
-            addFoliageCluster(evalCatmullRom(pts, 0.65), clusterBase * 0.88, tipDir);
-            if (detail !== 'low') {
-              const sideOff = v3Norm(v3Cross(tipDir, [0, 1, 0]), [1, 0, 0]);
-              addFoliageCluster(v3Add(tip, v3Scale(sideOff, clusterBase * 0.32)), clusterBase * 0.8, tipDir);
+            addFoliageCluster(evalCatmullRom(pts, 0.62), clusterBase * 0.9, tipDir);
+            const extraClouds = forBakedGeometry
+              ? detail === 'low'
+                ? 0
+                : 1
+              : Math.min(
+                  detail === 'low' ? 5 : detail === 'high' ? 10 : 8,
+                  Math.round((detail === 'low' ? 2 : detail === 'high' ? 5 : 3.5) * crownCloudFactor),
+                );
+            for (let k = 0; k < extraClouds; k++) {
+              const ang = k * 2.399963229728653 + rng() * 0.85;
+              const frac = (k + 0.5) / Math.max(1, extraClouds);
+              const rad = clusterBase * (0.48 + 0.82 * Math.sqrt(frac));
+              const dy = (rng() - 0.32) * rad * 0.58;
+              const anchor = k % 3 === 2 ? evalCatmullRom(pts, 0.58 + rng() * 0.32) : tip;
+              const offPos: V3 = [
+                anchor[0] + Math.cos(ang) * rad,
+                anchor[1] + dy,
+                anchor[2] + Math.sin(ang) * rad,
+              ];
+              addFoliageCluster(offPos, clusterBase * (0.78 + 0.32 * rng()), tipDir);
             }
           }
           return;
         }
 
-        // Mid-branch foliage on secondary limbs for lush density
+        // Mid-branch foliage on secondary limbs for lush interior canopy depth
         if (withFoliage && order >= 2) {
-          const clusterBase = clamp(spread * 0.2, 0.38, 2.2);
-          addFoliageCluster(evalCatmullRom(pts, 0.72), clusterBase * 0.85, tipDir);
+          const clusterBase = sprigNominalScale * 0.92;
+          addFoliageCluster(evalCatmullRom(pts, 0.72), clusterBase, tipDir);
+          if (!forBakedGeometry) {
+            const midCount = crownCloudFactor > 1.7 ? 2 : 1;
+            for (let k = 0; k < midCount; k++) {
+              const ang = rng() * TAU;
+              const rad = clusterBase * (0.45 + 0.45 * rng());
+              const anchor = evalCatmullRom(pts, 0.52 + k * 0.28);
+              addFoliageCluster(
+                [anchor[0] + Math.cos(ang) * rad, anchor[1] + (rng() - 0.25) * rad * 0.45, anchor[2] + Math.sin(ang) * rad],
+                clusterBase * (0.82 + 0.26 * rng()),
+                tipDir,
+              );
+            }
+          }
         }
 
         const subCount =
@@ -1642,7 +1729,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         ? buildPalmFrondProto(leafDetail)
         : habit === 'conifer'
           ? buildNeedleSprayProto(leafDetail, seed)
-          : buildLeafSprigProto(leafDetail, seed);
+          : buildLeafSprigProto(leafDetail, seed, localLeafLen, forBakedGeometry);
 
     // If building baked single BufferGeometry (`TreeGeometry`) or enforcing tight maxTriangles,
     // trim instance count deterministically if needed so triangle count stays within budget.

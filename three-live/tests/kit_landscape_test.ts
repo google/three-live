@@ -183,6 +183,84 @@ console.log('=== Running kit_landscape_test.ts (THREE.Landscape Kit Audit) ===')
   check(minLeafY >= 3.15, `createTree crown.clearHeight lifts foliage >= 3.2m (minY=${minLeafY.toFixed(2)})`);
   check(maxLeafX <= 2.25, `createTree crown.prune clips foliage X <= 2.2m (maxX=${maxLeafX.toFixed(2)})`);
 
+  // Real-world leaf proportions stay bounded on large trees (canopy scales via sprig count, not giant leaves)
+  const smallOak = L.createTree({habit: 'spreading', height: 4.5, spread: 4.0, seed: 31, detail: 'medium'});
+  const largeOak = L.createTree({habit: 'spreading', height: 14.0, spread: 13.0, seed: 31, detail: 'medium'});
+  const inspectTreeSprigs = (grp: any) => {
+    let count = 0;
+    let maxScale = 0;
+    let protoTris = 0;
+    const mat4 = new THREE.Matrix4();
+    const posV = new THREE.Vector3();
+    const quatV = new THREE.Quaternion();
+    const scaleV = new THREE.Vector3();
+    grp.traverse((o: any) => {
+      if (!o.isInstancedMesh) return;
+      count += o.count;
+      if (o.geometry?.index) protoTris = Math.max(protoTris, o.geometry.index.count / 3);
+      for (let i = 0; i < o.count; i++) {
+        o.getMatrixAt(i, mat4);
+        mat4.decompose(posV, quatV, scaleV);
+        const s = Math.max(scaleV.x, scaleV.y, scaleV.z);
+        if (s > maxScale) maxScale = s;
+      }
+    });
+    return {count, maxScale, protoTris};
+  };
+  const smStats = inspectTreeSprigs(smallOak);
+  const lgStats = inspectTreeSprigs(largeOak);
+  check(
+    lgStats.maxScale <= 1.65,
+    `Large oak (spread=13m) keeps sprig scale bounded (maxScale=${lgStats.maxScale.toFixed(2)} <= 1.65)`,
+  );
+  check(
+    lgStats.count > smStats.count * 1.4,
+    `Large oak scales canopy volume by sprig count (large=${lgStats.count} > 1.4 * small=${smStats.count})`,
+  );
+  check(
+    lgStats.protoTris >= 200,
+    `Medium instanced broadleaf sprig has dense multi-leaflet prototype (${lgStats.protoTris} tris >= 200)`,
+  );
+
+  // Explicit crown.leafSize scales leaflet geometry cleanly (fine vs broad leaves)
+  const fineLeafTree = L.createTree({
+    habit: 'spreading',
+    height: 10,
+    spread: 9,
+    crown: {leafSize: 0.08},
+    seed: 17,
+    detail: 'medium',
+  });
+  const broadLeafTree = L.createTree({
+    habit: 'spreading',
+    height: 10,
+    spread: 9,
+    crown: {leafSize: 0.36},
+    seed: 17,
+    detail: 'medium',
+  });
+  const protoExtent = (grp: any): number => {
+    let ext = 0;
+    grp.traverse((o: any) => {
+      if (!o.isInstancedMesh || !o.geometry) return;
+      o.geometry.computeBoundingBox();
+      const bb = o.geometry.boundingBox;
+      if (bb) {
+        const dx = bb.max.x - bb.min.x;
+        const dy = bb.max.y - bb.min.y;
+        const dz = bb.max.z - bb.min.z;
+        ext = Math.max(ext, Math.hypot(dx, dy, dz));
+      }
+    });
+    return ext;
+  };
+  const fineExt = protoExtent(fineLeafTree);
+  const broadExt = protoExtent(broadLeafTree);
+  check(
+    broadExt > fineExt * 1.12,
+    `crown.leafSize controls broadleaf leaflet scale cleanly (broad=${broadExt.toFixed(3)} > fine=${fineExt.toFixed(3)})`,
+  );
+
   // Custom named-object limbs + foliage: false
   const bareCustom = new L.TreeGeometry({
     habit: 'spreading',

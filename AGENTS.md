@@ -245,7 +245,7 @@ Internal CI gzip ceilings are enforced in `scripts/build.js` (`reportSizes()`) a
         -   `THREE.Landscape` (6 + 2 helpers): `TreeGeometry` / `createTree`
             (seeded gnarled spline trunk with root flare, `habit: 'spreading' |
             'oval' | 'columnar' | 'conifer' | 'multi-stem' | 'palm'`, `lean`,
-            `forkHeight`, `crown: {clearHeight?, prune?}`, instanced leaf sprigs/
+            `forkHeight`, `crown: {clearHeight?, prune?, leafSize?}`, instanced leaf sprigs/
             fronds, `detail`/`maxTriangles`, `userData.asset = {id: 'tree/<habit>',
             fit: 'contain', anchor: 'bottom'}`), `PlantGeometry` /
             `createPlantPatch` (`shrub`, `grass`, `fern`, `groundcover`, instanced

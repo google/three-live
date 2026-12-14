@@ -83,6 +83,7 @@ final class LandscapeKitTests: XCTestCase {
       habit: 'spreading',
       height: 7.0,
       spread: 6.5,
+      crown: { leafSize: 0.14 },
       seed: 11,
       detail: 'low',
     });
