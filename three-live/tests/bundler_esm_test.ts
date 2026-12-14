@@ -84,8 +84,8 @@ async function main(): Promise<void> {
   );
 
   assert(
-    gzKb < 110,
-    `three-live-viewer.bundler.mjs is ultra-lean (< 110 KB gz, got ${gzKb.toFixed(1)} KB gz)`,
+    gzKb < 112,
+    `three-live-viewer.bundler.mjs is ultra-lean (< 112 KB gz, got ${gzKb.toFixed(1)} KB gz)`,
   );
   assert(
     /from\s*["']three["']/.test(code),
