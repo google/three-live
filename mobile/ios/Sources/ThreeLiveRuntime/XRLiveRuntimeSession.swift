@@ -1287,11 +1287,38 @@ public final class XRLiveRuntimeSession {
 
   /// Sets `ar-usdz-max-texture-size` (clamped to `>= 16`, or `nil` for `'auto'`).
   public func setARUsdzMaxTextureSize(_ maxSize: Int?) {
-    if let s = maxSize, s > 0 {
+    if let s = maxSize {
       arUsdzMaxTextureSize = max(16, s)
     } else {
       arUsdzMaxTextureSize = nil
     }
+  }
+
+  /// Sets `ar-usdz-max-texture-size` from a `<model-viewer>` string value
+  /// (`"auto"` / non-numeric / non-finite -> `nil`; finite numeric -> clamped `>= 16`).
+  public func setARUsdzMaxTextureSize(string raw: String?) {
+    let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if trimmed.isEmpty || trimmed.lowercased() == "auto" {
+      arUsdzMaxTextureSize = nil
+      return
+    }
+    if let num = Double(trimmed), num.isFinite {
+      let truncated = num.rounded(.towardZero)
+      if truncated <= 16.0 {
+        arUsdzMaxTextureSize = 16
+      } else if truncated >= Double(Int32.max) {
+        arUsdzMaxTextureSize = Int(Int32.max)
+      } else {
+        arUsdzMaxTextureSize = Int(truncated)
+      }
+    } else {
+      arUsdzMaxTextureSize = nil
+    }
+  }
+
+  /// String representation matching `<model-viewer>` (`"auto"` when uncapped).
+  public var arUsdzMaxTextureSizeString: String {
+    arUsdzMaxTextureSize.map(String.init) ?? "auto"
   }
 
   /// Updates AR tracking status and notifies `onARTrackingChanged` on transitions.

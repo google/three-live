@@ -910,12 +910,40 @@ async function main(): Promise<void> {
         fireEvent: () => {},
       });
 
-      assert(el.arUsdzMaxTextureSize === 16, 'arUsdzMaxTextureSize getter parses attribute');
-      el.arUsdzMaxTextureSize = 512;
-      assert(attrs.get('ar-usdz-max-texture-size') === '512', 'arUsdzMaxTextureSize setter writes attribute');
+      assert(el.arUsdzMaxTextureSize === '16', 'arUsdzMaxTextureSize getter returns string attribute');
+      el.arUsdzMaxTextureSize = '512';
+      assert(attrs.get('ar-usdz-max-texture-size') === '512' && el.arUsdzMaxTextureSize === '512', 'arUsdzMaxTextureSize setter accepts string');
+      el.arUsdzMaxTextureSize = 256;
+      assert(attrs.get('ar-usdz-max-texture-size') === '256' && el.arUsdzMaxTextureSize === '256', 'arUsdzMaxTextureSize setter accepts number and reflects string');
       el.arUsdzMaxTextureSize = 'auto';
-      assert(!attrs.has('ar-usdz-max-texture-size') && el.arUsdzMaxTextureSize === Infinity, 'arUsdzMaxTextureSize="auto" clears cap');
-      el.arUsdzMaxTextureSize = 16;
+      assert(!attrs.has('ar-usdz-max-texture-size') && el.arUsdzMaxTextureSize === 'auto', 'arUsdzMaxTextureSize="auto" returns "auto"');
+      el.arUsdzMaxTextureSize = null;
+      assert(!attrs.has('ar-usdz-max-texture-size') && el.arUsdzMaxTextureSize === 'auto', 'arUsdzMaxTextureSize=null resets to "auto"');
+      el.arUsdzMaxTextureSize = Infinity;
+      assert(el.arUsdzMaxTextureSize === 'auto', 'arUsdzMaxTextureSize=Infinity resets to "auto"');
+      el.arUsdzMaxTextureSize = '8';
+      assert(el.arUsdzMaxTextureSize === '8', 'arUsdzMaxTextureSize preserves raw string reflection');
+      assert((el as any).resolveArUsdzMaxTextureSize() === 16, 'resolveArUsdzMaxTextureSize clamps numeric values < 16 to 16');
+      el.arUsdzMaxTextureSize = '0';
+      assert((el as any).resolveArUsdzMaxTextureSize() === 16, 'resolveArUsdzMaxTextureSize clamps 0 to 16 matching upstream');
+      el.arUsdzMaxTextureSize = '1024px';
+      assert((el as any).resolveArUsdzMaxTextureSize() === undefined, 'resolveArUsdzMaxTextureSize treats non-numeric string as uncapped');
+      el.arUsdzMaxTextureSize = '1e3';
+      assert((el as any).resolveArUsdzMaxTextureSize() === 1000, 'resolveArUsdzMaxTextureSize resolves scientific notation numerically');
+      el.setAttribute('ar-usdz-max-texture-size', 'AUTO');
+      assert(el.arUsdzMaxTextureSize === 'auto' && (el as any).resolveArUsdzMaxTextureSize() === undefined, 'ar-usdz-max-texture-size="AUTO" normalizes to "auto"');
+      el.arUsdzMaxTextureSize = -10;
+      assert(el.arUsdzMaxTextureSize === '-10' && (el as any).resolveArUsdzMaxTextureSize() === 16, 'negative arUsdzMaxTextureSize clamps to 16');
+      el.arUsdzMaxTextureSize = '  1024.9  ';
+      assert(el.arUsdzMaxTextureSize === '1024.9' && (el as any).resolveArUsdzMaxTextureSize() === 1024, 'whitespace-padded float truncates cleanly');
+      el.arUsdzMaxTextureSize = Number.NaN;
+      assert(el.arUsdzMaxTextureSize === 'auto', 'NaN resets arUsdzMaxTextureSize to "auto"');
+      el.arUsdzMaxTextureSize = 'auto';
+      const uAuto = await el.prepareUSDZ();
+      assert(seenMaxTex[seenMaxTex.length - 1] === undefined && uAuto.startsWith('blob:'), 'prepareUSDZ forwards undefined cap when arUsdzMaxTextureSize="auto"');
+      createUsdzCalls = 0;
+      seenMaxTex.length = 0;
+      el.arUsdzMaxTextureSize = '16';
 
       const u1 = await el.prepareUSDZ();
       assert(

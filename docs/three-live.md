@@ -90,7 +90,7 @@ bundles and entry points.
 | `ar-modes` | `string` | `three-live-viewer`+ | Space-delimited AR modes: `quick-look`, `scene-viewer`, `webxr`. |
 | `ar-scale` | `string` | `three-live-viewer`+ | Controls whether the model can be scaled in AR: `"auto"` (default) or `"fixed"`. |
 | `ar-placement` | `string` | `three-live-viewer`+ | Controls AR surface placement mode: `"floor"` (default) or `"wall"`. |
-| `ar-usdz-max-texture-size` | `number` | `three-live-viewer`+ | Caps embedded texture dimensions (px) in generated USDZ exports (`prepareUSDZ()` / Quick Look). |
+| `ar-usdz-max-texture-size` | `string` | `three-live-viewer`+ | Caps embedded texture dimensions (px) in generated USDZ exports (`prepareUSDZ()` / Quick Look): `"auto"` (default, uncapped) or a numeric string (clamped to `>= 16`). |
 | `xr-environment` | `boolean` | `three-live-xr` | Enables WebXR `light-estimation` during AR sessions (`ar-tracking` event fires on pose tracking changes). |
 | `script-src` | `string` | `three-live`+ | URL or path to a server-generated procedural Three.js scene script. |
 | `sandbox` | `string` | `three-live`+ | Mandatory sandbox mode (`"worker"` or `"iframe"`). Default: `"worker"`. |

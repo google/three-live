@@ -1871,7 +1871,10 @@ function buildExpandedMochaHtml() {
         'ar-usdz-max-texture-size': '256',
       });
       await waitLoad(el);
-      assert(el.arUsdzMaxTextureSize === 256, 'arUsdzMaxTextureSize=256');
+      assert(el.arUsdzMaxTextureSize === '256', 'arUsdzMaxTextureSize="256"');
+      el.removeAttribute('ar-usdz-max-texture-size');
+      assert(el.arUsdzMaxTextureSize === 'auto', 'default arUsdzMaxTextureSize="auto"');
+      el.setAttribute('ar-usdz-max-texture-size', '256');
       const u = new URL(await el.prepareUSDZ());
       try {
         assert(u.protocol === 'blob:', 'blob protocol');

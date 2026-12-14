@@ -351,8 +351,31 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   /** Sets `ar-usdz-max-texture-size` (clamped to `>= 16`, or `null` for `'auto'`). */
   fun setARUsdzMaxTextureSize(maxSize: Int?) {
-    arUsdzMaxTextureSize = if (maxSize != null && maxSize > 0) Math.max(16, maxSize) else null
+    arUsdzMaxTextureSize = if (maxSize != null) Math.max(16, maxSize) else null
   }
+
+  /**
+   * Sets `ar-usdz-max-texture-size` from a `<model-viewer>` string value
+   * (`"auto"` / non-numeric / non-finite -> `null`; finite numeric -> clamped `>= 16`).
+   */
+  fun setARUsdzMaxTextureSize(raw: String) {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.equals("auto", ignoreCase = true)) {
+      arUsdzMaxTextureSize = null
+      return
+    }
+    val num = trimmed.toDoubleOrNull()
+    arUsdzMaxTextureSize = if (num != null && num.isFinite()) {
+      val truncated = if (num >= 0.0) Math.floor(num) else Math.ceil(num)
+      Math.max(16, Math.min(truncated, Int.MAX_VALUE.toDouble()).toInt())
+    } else {
+      null
+    }
+  }
+
+  /** String representation matching `<model-viewer>` (`"auto"` when uncapped). */
+  val arUsdzMaxTextureSizeString: String
+    get() = arUsdzMaxTextureSize?.toString() ?: "auto"
 
   /** Updates AR tracking status and notifies [onARTrackingChanged] on transitions. */
   fun setARTrackingStatus(status: ARTrackingStatus) {
