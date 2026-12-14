@@ -925,6 +925,25 @@ function buildThreeLive() {
     });
   }
 
+  // 10g2. three-live-meshopt (ESM, CJS, IIFE min): optional self-contained
+  // offline EXT_meshopt_compression / KHR_meshopt_compression Web decoder
+  for (const [format, ext, globalName] of [
+    ['esm', 'js', undefined],
+    ['cjs', 'cjs', undefined],
+    ['iife', 'min.js', 'ThreeLiveMeshopt'],
+  ]) {
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, 'src/meshopt.ts')],
+      bundle: true,
+      format,
+      globalName,
+      minify: true,
+      target: 'es2020',
+      define: {'IS_DEV': 'false'},
+      outfile: path.join(tlDist, `three-live-meshopt.${ext}`),
+    });
+  }
+
   // 10h. three-live-pathtracer (ESM, CJS, IIFE min): a la carte Web path tracer
   // wrapper over upstream `three-gpu-pathtracer` on `ThreeJsView`
   for (const [format, ext, globalName] of [
@@ -1803,6 +1822,36 @@ function buildThreeLive() {
   fs.writeFileSync(path.join(tlDist, 'three-live-measure.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-tsl.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-lighting.d.ts'), rootDts);
+  fs.writeFileSync(
+    path.join(tlDist, 'three-live-meshopt.d.ts'),
+    [
+      'export type MeshoptMode = "ATTRIBUTES" | "TRIANGLES" | "INDICES";',
+      'export type MeshoptFilter = "NONE" | "OCTAHEDRAL" | "QUATERNION" | "EXPONENTIAL" | "COLOR";',
+      'export interface MeshoptGLBContainer { bin: ArrayBuffer | ArrayBufferView; }',
+      'export interface OfflineMeshoptDecoder {',
+      '  readonly ready: Promise<void>;',
+      '  readonly supported: boolean;',
+      '  readonly isReady: boolean;',
+      '  useWorkers(count: number): void;',
+      '  decodeVertexBuffer(target: Uint8Array, count: number, size: number, source: Uint8Array, filter?: MeshoptFilter): void;',
+      '  decodeIndexBuffer(target: Uint8Array, count: number, size: number, source: Uint8Array): void;',
+      '  decodeIndexSequence(target: Uint8Array, count: number, size: number, source: Uint8Array): void;',
+      '  decodeGltfBuffer(target: Uint8Array, count: number, size: number, source: Uint8Array, mode: MeshoptMode, filter?: MeshoptFilter): void;',
+      '  decodeGltfBufferAsync(count: number, size: number, source: Uint8Array, mode: MeshoptMode, filter?: MeshoptFilter): Promise<Uint8Array>;',
+      '  decodeBufferViews(gltf: any, glb: MeshoptGLBContainer): boolean;',
+      '  decodePrimitive(gltf: unknown, primitive: unknown, bin: ArrayBuffer): void;',
+      '}',
+      'export interface EnableOfflineMeshoptOptions { force?: boolean; workers?: number; }',
+      'export declare const MeshoptDecoder: any;',
+      'export declare const offlineMeshoptDecoder: OfflineMeshoptDecoder;',
+      'export declare function decodeMeshoptBufferViews(gltf: any, glb: MeshoptGLBContainer): boolean;',
+      'export declare function enableOfflineMeshoptDecoder(options?: EnableOfflineMeshoptOptions): Promise<OfflineMeshoptDecoder>;',
+      'export declare function disableOfflineMeshoptDecoder(): void;',
+      'export declare function isOfflineMeshoptDecoderEnabled(): boolean;',
+      'export default offlineMeshoptDecoder;',
+      '',
+    ].join('\n'),
+  );
   fs.writeFileSync(path.join(tlDist, 'three-live-pathtracer.d.ts'), rootDts);
   // The backend bundles only register themselves; declare their real exports.
   fs.writeFileSync(
@@ -1921,6 +1970,9 @@ function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-lighting.min.js'),
       path.join(DIST_DIR, 'three-live-lighting.min.js'));
+  fs.copyFileSync(
+      path.join(tlDist, 'three-live-meshopt.min.js'),
+      path.join(DIST_DIR, 'three-live-meshopt.min.js'));
   fs.copyFileSync(
       path.join(tlDist, 'three-live-pathtracer.min.js'),
       path.join(DIST_DIR, 'three-live-pathtracer.min.js'));
@@ -2054,6 +2106,7 @@ function reportSizes() {
     {name: 'three-live-sandbox-engine.min.js', budgetKb: '150'},
     {name: 'three-live-walkthrough.min.js', budgetKb: '17'},
     {name: 'three-live-lighting.min.js', budgetKb: '18'},
+    {name: 'three-live-meshopt.min.js', budgetKb: '12'},
     {name: 'three-live-pathtracer.min.js', budgetKb: '21'},
     {name: 'three-live-pathtracer-webgpu.min.js', budgetKb: '420'},
     {name: 'three-live-pathtracer-webgl.min.js', budgetKb: '145'},

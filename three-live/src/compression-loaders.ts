@@ -53,6 +53,7 @@ import {
 const EXT_DRACO = 'KHR_draco_mesh_compression';
 const EXT_KTX2 = 'KHR_texture_basisu';
 const EXT_MESHOPT = 'EXT_meshopt_compression';
+const KHR_MESHOPT = 'KHR_meshopt_compression';
 
 export interface CompressionExtensionUsage {
   readonly usesDraco: boolean;
@@ -77,13 +78,13 @@ export function detectCompressionExtensions(gltf: any): CompressionExtensionUsag
   );
   const requiresDraco = req.has(EXT_DRACO);
   const requiresKtx2 = req.has(EXT_KTX2);
-  const requiresMeshopt = req.has(EXT_MESHOPT);
+  const requiresMeshopt = req.has(EXT_MESHOPT) || req.has(KHR_MESHOPT);
   return {
     usesDraco: requiresDraco || used.has(EXT_DRACO),
     requiresDraco,
     usesKtx2: requiresKtx2 || used.has(EXT_KTX2),
     requiresKtx2,
-    usesMeshopt: requiresMeshopt || used.has(EXT_MESHOPT),
+    usesMeshopt: requiresMeshopt || used.has(EXT_MESHOPT) || used.has(KHR_MESHOPT),
     requiresMeshopt,
   };
 }
@@ -214,6 +215,8 @@ export class CompressionLoaderManager {
   private defaultKtx2: any = null;
   /** `MeshoptDecoder` loaded from `meshoptDecoderLocation` by {@link preload}. */
   private locationMeshopt: unknown = null;
+  /** Registered meshopt decoder whose `.ready` promise rejected (skip wiring on optional extensions). */
+  private failedMeshopt: unknown = null;
 
   public get hasActiveDracoLoader(): boolean {
     return this.activeDraco;
@@ -262,20 +265,37 @@ export class CompressionLoaderManager {
       typeof reg.ktx2DefaultLoader === 'function' &&
       Boolean(resolveKtx2TranscoderLocation());
     const url = reg.meshoptDecoderLocation?.trim();
+    // tslint:disable-next-line:no-any
+    const registeredMeshopt = (reg.meshoptDecoder ?? getDecoder('meshopt')) as any;
+    const needMeshoptReady =
+      usage.usesMeshopt &&
+      !this.hasManualMeshopt &&
+      Boolean(registeredMeshopt?.ready) &&
+      registeredMeshopt?.isReady !== true;
     const needMeshopt =
       usage.usesMeshopt &&
       Boolean(url) &&
       !this.locationMeshopt &&
       !this.hasManualMeshopt &&
-      !reg.meshoptDecoder &&
-      !getDecoder('meshopt');
-    if (!needKtx2 && !needMeshopt) return null;
+      !registeredMeshopt;
+    if (!needKtx2 && !needMeshopt && !needMeshoptReady) return null;
     return (async () => {
       if (needKtx2) {
         try {
           this.defaultKtx2 = await reg.ktx2DefaultLoader!();
         } catch (err) {
           if (usage.requiresKtx2) throw err;
+        }
+      }
+      if (needMeshoptReady) {
+        try {
+          await registeredMeshopt.ready;
+          if (this.failedMeshopt === registeredMeshopt) {
+            this.failedMeshopt = null;
+          }
+        } catch (err) {
+          this.failedMeshopt = registeredMeshopt;
+          if (usage.requiresMeshopt) throw err;
         }
       }
       if (needMeshopt) {
@@ -316,11 +336,16 @@ export class CompressionLoaderManager {
       this.wireKtx2(usage.requiresKtx2, loader, renderer, host);
     }
     if (usage.usesMeshopt && !this.hasManualMeshopt) {
-      this.wireMeshopt(
-        usage.requiresMeshopt,
-        reg.meshoptDecoder ?? getDecoder('meshopt') ?? this.locationMeshopt ?? null,
-        loader,
-      );
+      const candidate =
+        reg.meshoptDecoder ?? getDecoder('meshopt') ?? this.locationMeshopt ?? null;
+      const effectiveDecoder =
+        candidate && candidate === this.failedMeshopt ? null : candidate;
+      const reqList = Array.isArray(gltf?.extensionsRequired) ? gltf.extensionsRequired : [];
+      const extLabel =
+        reqList.includes(KHR_MESHOPT) && !reqList.includes(EXT_MESHOPT)
+          ? KHR_MESHOPT
+          : EXT_MESHOPT;
+      this.wireMeshopt(usage.requiresMeshopt, effectiveDecoder, loader, extLabel);
     }
     return usage;
   }
@@ -475,13 +500,16 @@ export class CompressionLoaderManager {
     // tslint:disable-next-line:no-any
     decoder: any,
     loader: GLTFLoader,
+    extLabel: string = EXT_MESHOPT,
   ): void {
-    if (!decoder) {
+    if (!decoder || decoder.supported === false) {
       if (required) {
         throw new Error(
-          `Model requires ${EXT_MESHOPT}. Set ThreeLiveElement.meshoptDecoder = MeshoptDecoder, ModelViewerElement.meshoptDecoderLocation = "<meshopt_decoder.js URL>", or attach one via viewer.setMeshoptDecoder().`,
+          `Model requires ${extLabel}. Import 'three-live/meshopt' (or load three-live-meshopt.min.js) for offline decoding, set ThreeLiveElement.meshoptDecoder = MeshoptDecoder, set ModelViewerElement.meshoptDecoderLocation = "<meshopt_decoder.js URL>", or attach one via viewer.setMeshoptDecoder().`,
         );
       }
+      loader.setMeshoptDecoder(null as never);
+      this.activeMeshopt = false;
       return;
     }
     loader.setMeshoptDecoder(decoder);
@@ -530,6 +558,7 @@ export class CompressionLoaderManager {
     this.releaseShared();
     this.defaultKtx2 = null;
     this.locationMeshopt = null;
+    this.failedMeshopt = null;
     this.activeDraco = false;
     this.activeKtx2 = false;
     this.activeMeshopt = false;
