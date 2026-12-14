@@ -15,7 +15,7 @@
  * and verified against `three-live/tests/fixtures/image_cases.json`.
  */
 
-import {checkPluginCapability} from '../plugin';
+import {checkPluginCapability, getSharedRegistry} from '../plugin';
 import {
   type AIChatContentPart,
   type AIChatMessage,
@@ -990,9 +990,12 @@ export async function compileFromImage(
         model: null,
       };
     }
-    if (new TextEncoder().encode(candidate).length > MAX_SCRIPT_BYTES) {
+    const maxScriptBytes =
+      (el.sandboxLimits ?? getSharedRegistry().sandboxLimits)?.maxScriptBytes ??
+      MAX_SCRIPT_BYTES;
+    if (new TextEncoder().encode(candidate).length > maxScriptBytes) {
       return {
-        err: 'The generated script exceeds the 1 MB script limit.',
+        err: `The generated script exceeds the ${maxScriptBytes}-byte script limit.`,
         warn: [],
         model: null,
       };

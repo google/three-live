@@ -241,4 +241,53 @@ class ThreeCompilerBackendTest {
       ThreeCompiler.setBackend(null)
     }
   }
+
+  @Test
+  fun compileTrustedForwardsLimitsProfileAndCustomBackendFailsClosed() = runBlocking {
+    val seenProfiles = mutableListOf<CompilerLimitsProfile>()
+    val trustedBackend = object : ThreeCompilerBackend {
+      override suspend fun compileToGlb(script: String): ByteArray = byteArrayOf(0x67, 0x6C, 0x54, 0x46)
+      override suspend fun compileTrustedToGlb(script: String, limits: CompilerLimitsProfile): ByteArray {
+        seenProfiles.add(limits)
+        return byteArrayOf(0x67, 0x6C, 0x54, 0x46)
+      }
+      override suspend fun compileToUsdz(script: String): ByteArray = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
+      override suspend fun compileTrustedToUsdz(script: String, limits: CompilerLimitsProfile): ByteArray {
+        seenProfiles.add(limits)
+        return byteArrayOf(0x50, 0x4B, 0x03, 0x04)
+      }
+      override suspend fun glbToUsdz(glbBytes: ByteArray): ByteArray = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
+      override suspend fun aiCall(requestJson: String, usesEngine: Boolean): String = "{}"
+    }
+    val strictOnlyBackend = object : ThreeCompilerBackend {
+      override suspend fun compileToGlb(script: String): ByteArray = byteArrayOf(0x67, 0x6C, 0x54, 0x46)
+      override suspend fun compileToUsdz(script: String): ByteArray = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
+      override suspend fun glbToUsdz(glbBytes: ByteArray): ByteArray = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
+      override suspend fun aiCall(requestJson: String, usesEngine: Boolean): String = "{}"
+    }
+    try {
+      ThreeCompiler.setBackend(trustedBackend)
+      val glb = ThreeCompiler.compileTrustedToBytes("scene.add(x);", CompilerLimitsProfile.WEB)
+      assertEquals(4, glb.size)
+      ThreeCompiler.compileTrusted("scene.add(x);", CompilerLimitsProfile.STUDIO).use { buf ->
+        assertEquals(4, buf.size)
+      }
+      val usdz = ThreeCompiler.compileTrustedToUsdz("scene.add(x);", CompilerLimitsProfile.STRICT)
+      assertEquals(4, usdz.size)
+      assertEquals(
+        listOf(CompilerLimitsProfile.WEB, CompilerLimitsProfile.STUDIO, CompilerLimitsProfile.STRICT),
+        seenProfiles,
+      )
+
+      // Custom backend without trusted override delegates STRICT cleanly and fails closed on WEB/STUDIO
+      ThreeCompiler.setBackend(strictOnlyBackend)
+      assertEquals(4, ThreeCompiler.compileTrustedToBytes("scene.add(x);", CompilerLimitsProfile.STRICT).size)
+      try {
+        ThreeCompiler.compileTrustedToBytes("scene.add(x);", CompilerLimitsProfile.WEB)
+        fail("Expected custom backend without trusted override to fail closed on WEB profile")
+      } catch (_: ThreeCompilerException) {}
+    } finally {
+      ThreeCompiler.setBackend(null)
+    }
+  }
 }

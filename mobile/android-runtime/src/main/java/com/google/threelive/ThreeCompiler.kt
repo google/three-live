@@ -22,6 +22,18 @@ import java.nio.ByteBuffer
 class ThreeCompilerException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
+ * Trusted local compiler resource-limit profile for [ThreeCompiler.compileTrusted].
+ *
+ * Existing [ThreeCompiler.compile] / [ThreeCompiler.compileToBytes] / [ThreeCompiler.compileToUsdz]
+ * entry points remain hard-pinned to [STRICT] so untrusted scripts cannot raise their own quotas.
+ */
+enum class CompilerLimitsProfile(val code: Int) {
+  STRICT(0),
+  WEB(1),
+  STUDIO(2),
+}
+
+/**
  * A trusted host-supplied JavaScript extension bundle (e.g. a Layer 4 domain kit such as
  * `three-live-kit-interior.min.js` or a script invoking `ThreeEngine.registerExtension(...)`)
  * evaluated into each compiler JS realm before `ThreeEngine.installSandboxHardening()`.
@@ -43,6 +55,17 @@ interface ThreeCompilerBackend {
   /** Compiles a Three.js scene script into binary GLB wire bytes. */
   @Throws(ThreeCompilerException::class) suspend fun compileToGlb(script: String): ByteArray
 
+  /** Compiles a trusted local Three.js scene script into binary GLB wire bytes with explicit limits. */
+  @Throws(ThreeCompilerException::class)
+  suspend fun compileTrustedToGlb(script: String, limits: CompilerLimitsProfile): ByteArray =
+    if (limits == CompilerLimitsProfile.STRICT) {
+      compileToGlb(script)
+    } else {
+      throw ThreeCompilerException(
+        "Active ThreeCompilerBackend does not support trusted limits profile $limits"
+      )
+    }
+
   /**
    * Compiles a Three.js scene script into an [AutoCloseable] [GlbBuffer] suitable for native
    * renderers such as Filament.
@@ -55,8 +78,24 @@ interface ThreeCompilerBackend {
   suspend fun compileToGlbBuffer(script: String): GlbBuffer =
     GlbBuffer.fromByteArray(compileToGlb(script))
 
+  /** Compiles a trusted local Three.js scene script into a [GlbBuffer] with explicit limits. */
+  @Throws(ThreeCompilerException::class)
+  suspend fun compileTrustedToGlbBuffer(script: String, limits: CompilerLimitsProfile): GlbBuffer =
+    GlbBuffer.fromByteArray(compileTrustedToGlb(script, limits))
+
   /** Compiles a Three.js scene script into an Apple 64-byte aligned binary USDZ archive. */
   @Throws(ThreeCompilerException::class) suspend fun compileToUsdz(script: String): ByteArray
+
+  /** Compiles a trusted local Three.js scene script into a USDZ archive with explicit limits. */
+  @Throws(ThreeCompilerException::class)
+  suspend fun compileTrustedToUsdz(script: String, limits: CompilerLimitsProfile): ByteArray =
+    if (limits == CompilerLimitsProfile.STRICT) {
+      compileToUsdz(script)
+    } else {
+      throw ThreeCompilerException(
+        "Active ThreeCompilerBackend does not support trusted limits profile $limits"
+      )
+    }
 
   /** Transcodes binary GLB wire bytes into an Apple 64-byte aligned binary USDZ archive. */
   @Throws(ThreeCompilerException::class) suspend fun glbToUsdz(glbBytes: ByteArray): ByteArray
@@ -482,6 +521,45 @@ object ThreeCompiler {
   ): ByteArray {
     requireScriptsCapability(capabilities, onCapabilityDenied)
     return requireBackend().compileToGlb(script)
+  }
+
+  /**
+   * Compiles a trusted local Three.js script into a [GlbBuffer] using an explicit
+   * [CompilerLimitsProfile] ([CompilerLimitsProfile.STRICT], [CompilerLimitsProfile.WEB], or
+   * [CompilerLimitsProfile.STUDIO]).
+   *
+   * Only call this for trusted local/first-party scripts; untrusted content must use [compile].
+   */
+  suspend fun compileTrusted(
+    script: String,
+    limits: CompilerLimitsProfile = CompilerLimitsProfile.STRICT,
+    capabilities: ThreeLiveCapabilities? = null,
+    onCapabilityDenied: CapabilityDeniedListener? = null,
+  ): GlbBuffer {
+    requireScriptsCapability(capabilities, onCapabilityDenied)
+    return requireBackend().compileTrustedToGlbBuffer(script, limits)
+  }
+
+  /** Compiles a trusted local Three.js script into GLB [ByteArray] using an explicit limits profile. */
+  suspend fun compileTrustedToBytes(
+    script: String,
+    limits: CompilerLimitsProfile = CompilerLimitsProfile.STRICT,
+    capabilities: ThreeLiveCapabilities? = null,
+    onCapabilityDenied: CapabilityDeniedListener? = null,
+  ): ByteArray {
+    requireScriptsCapability(capabilities, onCapabilityDenied)
+    return requireBackend().compileTrustedToGlb(script, limits)
+  }
+
+  /** Compiles a trusted local Three.js script into USDZ [ByteArray] using an explicit limits profile. */
+  suspend fun compileTrustedToUsdz(
+    script: String,
+    limits: CompilerLimitsProfile = CompilerLimitsProfile.STRICT,
+    capabilities: ThreeLiveCapabilities? = null,
+    onCapabilityDenied: CapabilityDeniedListener? = null,
+  ): ByteArray {
+    requireScriptsCapability(capabilities, onCapabilityDenied)
+    return requireBackend().compileTrustedToUsdz(script, limits)
   }
 
   /** Compiles a Three.js script into an Apple 64-byte aligned binary `.usdz` archive. */

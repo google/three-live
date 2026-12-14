@@ -162,6 +162,12 @@ export interface EditSceneResult {
 export interface AIEditableElement {
   allowClientScripts?: boolean;
   sandbox?: string;
+  /** Per-element trusted-host sandbox limits override (JS-only, never HTML attribute). */
+  readonly sandboxLimits?: Readonly<{
+    maxScriptBytes?: number;
+    timeoutMs?: number;
+    [k: string]: unknown;
+  }> | null;
   /** Domain kits requested by the host element's `kits` attribute. */
   scriptKits?: readonly string[];
   selectedMesh?: string | null;
@@ -743,6 +749,14 @@ export function dryRunCompile(
       } catch {}
       fn();
     };
+    const effectiveLimits =
+      el.sandboxLimits ?? getSharedRegistry().sandboxLimits ?? null;
+    const dryRunTimeoutMs = Math.max(
+      DRY_RUN_TIMEOUT_MS,
+      (typeof effectiveLimits?.timeoutMs === 'number'
+        ? effectiveLimits.timeoutMs
+        : 0) + 2000,
+    );
     const onAbort = () =>
       finish(() => reject(signal?.reason ?? new Error('editScene aborted')));
     const timer = setTimeout(
@@ -750,11 +764,11 @@ export function dryRunCompile(
         finish(() =>
           reject(
             new Error(
-              `Scene did not finish compiling within ${DRY_RUN_TIMEOUT_MS} ms.`,
+              `Scene did not finish compiling within ${dryRunTimeoutMs} ms.`,
             ),
           ),
         ),
-      DRY_RUN_TIMEOUT_MS,
+      dryRunTimeoutMs,
     );
     if (signal?.aborted) return onAbort();
     signal?.addEventListener('abort', onAbort, {once: true});
@@ -776,6 +790,7 @@ export function dryRunCompile(
         {
           allowClientScripts: true,
           kits: el.scriptKits?.length ? el.scriptKits : undefined,
+          ...(effectiveLimits ? {limits: effectiveLimits} : {}),
         },
       ),
     ).then(
@@ -938,12 +953,15 @@ export async function editScene(
       if (signal.aborted) throw signal.reason;
       const edited = applySceneEdit(maskedSource, reply);
       code = unmaskDataUris(edited.code, dataUris);
+      const maxScriptBytes =
+        (el.sandboxLimits ?? getSharedRegistry().sandboxLimits)?.maxScriptBytes ??
+        MAX_SCRIPT_BYTES;
       if (edited.searchError) {
         error = edited.searchError;
       } else if (!code) {
         error = 'The model reply did not contain a scene script.';
-      } else if (new TextEncoder().encode(code).length > MAX_SCRIPT_BYTES) {
-        error = 'The generated script exceeds the 1 MB script limit.';
+      } else if (new TextEncoder().encode(code).length > maxScriptBytes) {
+        error = `The generated script exceeds the ${maxScriptBytes}-byte script limit.`;
       } else {
         try {
           const res = await dryRunCompile(el, code, signal);

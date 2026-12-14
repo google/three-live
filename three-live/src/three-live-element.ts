@@ -1077,6 +1077,29 @@ export class ThreeLiveElement extends BaseElement {
     getSharedRegistry().sandboxIframeSrc = value;
   }
 
+  private _sandboxLimits: Readonly<SandboxLimits> | null = null;
+
+  /**
+   * Per-element fail-closed resource quotas for this `<three-live>` element's
+   * sandbox workers (`'strict'`, `'web'`, `'studio'`, or positive finite
+   * overrides; `null` falls back to `ThreeLiveElement.sandboxLimits` or strict
+   * defaults). JS-only — deliberately not exposed as an HTML attribute so
+   * untrusted markup cannot raise its own quotas.
+   */
+  get sandboxLimits(): Readonly<SandboxLimits> | null {
+    return this._sandboxLimits;
+  }
+
+  set sandboxLimits(value: SandboxLimitsInput | null) {
+    this._sandboxLimits =
+      value === null ? null : resolveSandboxLimits(value);
+  }
+
+  /** Effective trusted-host sandbox limits: per-element override, else static page-wide default. */
+  private getEffectiveSandboxLimits(): Readonly<SandboxLimits> | null {
+    return this._sandboxLimits ?? ThreeLiveElement.sandboxLimits;
+  }
+
   /**
    * Page-wide fail-closed resource quotas for `<three-live>` sandbox workers
    * (`'strict'`, `'web'`, `'studio'`, or positive finite overrides; `null`
@@ -1568,7 +1591,11 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   connectedCallback(): void {
-    for (const prop of ['capabilities', 'allowClientScripts'] as const) {
+    for (const prop of [
+      'capabilities',
+      'allowClientScripts',
+      'sandboxLimits',
+    ] as const) {
       if (Object.prototype.hasOwnProperty.call(this, prop)) {
         const selfRec = this as unknown as Record<string, unknown>;
         const val = selfRec[prop];
@@ -5470,7 +5497,7 @@ export class ThreeLiveElement extends BaseElement {
           return;
         }
         const hostLimits =
-          ThreeLiveElement.sandboxLimits ?? SANDBOX_HOST_SCENE_LIMITS;
+          this.getEffectiveSandboxLimits() ?? SANDBOX_HOST_SCENE_LIMITS;
         const callbacks: ScriptExecutionCallbacks = {
           onModelReady: (model) => {
             this.loadModelWithLimits(model, hostLimits, current).then(
@@ -5545,13 +5572,16 @@ export class ThreeLiveElement extends BaseElement {
         return Promise.reject(error);
       }
       const kits = this.scriptKits;
+      const limits = this.getEffectiveSandboxLimits();
       return runner.executeUrl(
         src,
         this.sandbox,
         callbacks,
-        kits.length > 0
-          ? {kits, transferMode: 'structured'}
-          : {transferMode: 'structured'},
+        {
+          ...(kits.length > 0 ? {kits} : {}),
+          ...(limits ? {limits} : {}),
+          transferMode: 'structured',
+        },
       );
     });
   }
@@ -5571,10 +5601,12 @@ export class ThreeLiveElement extends BaseElement {
       this.emitError(error, 'security');
       return Promise.reject(error);
     }
+    const limits = this.getEffectiveSandboxLimits();
     return this.runWithScriptRunner((runner, callbacks) =>
       runner.execute(script, this.sandbox, callbacks, {
         allowClientScripts: true,
         kits: this.scriptKits,
+        ...(limits ? {limits} : {}),
         transferMode: 'structured',
       }),
     );

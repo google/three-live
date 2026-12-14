@@ -62,7 +62,7 @@ pub unsafe extern "system" fn Java_com_google_threelive_ThreeLiveKernels_nativeT
 #[cfg(feature = "boa")]
 mod boa_jni {
     use jni::objects::{JByteArray, JByteBuffer, JClass, JString};
-    use jni::sys::{jboolean, jbyteArray, jlong, jobject, jstring, JNI_FALSE, JNI_TRUE};
+    use jni::sys::{jboolean, jbyteArray, jint, jlong, jobject, jstring, JNI_FALSE, JNI_TRUE};
     use jni::JNIEnv;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
@@ -92,24 +92,52 @@ mod boa_jni {
     }
 
     fn read_checked_script(env: &mut JNIEnv<'_>, script: &JString<'_>) -> Option<String> {
+        read_checked_script_with_limit(env, script, crate::constants::SECURITY_3D_MAX_SCRIPT_BYTES)
+    }
+
+    fn read_checked_script_with_limit(
+        env: &mut JNIEnv<'_>,
+        script: &JString<'_>,
+        max_bytes: usize,
+    ) -> Option<String> {
         if script.is_null() {
             let _ = env.throw_new("java/lang/IllegalArgumentException", "Script must not be null");
             return None;
         }
         match env.get_string(script) {
             Ok(jstr) => {
-                if jstr.to_bytes().len() > crate::constants::SECURITY_3D_MAX_SCRIPT_BYTES {
+                let label = if max_bytes == crate::constants::SECURITY_3D_MAX_SCRIPT_BYTES {
+                    "SECURITY_3D_MAX_SCRIPT_BYTES"
+                } else {
+                    "max_script_bytes"
+                };
+                // Reject oversized Modified UTF-8 before converting to Rust UTF-8 String
+                // (surrogate pairs expand 4->6 bytes and NUL expands 1->2 bytes, at most 2x).
+                let raw_len = jstr.to_bytes().len();
+                if raw_len > max_bytes.saturating_mul(2) {
                     throw_compiler_error(
                         env,
                         &format!(
-                            "Script length ({} bytes) exceeds SECURITY_3D_MAX_SCRIPT_BYTES ({})",
-                            jstr.to_bytes().len(),
-                            crate::constants::SECURITY_3D_MAX_SCRIPT_BYTES
+                            "Script length ({} bytes) exceeds {} ({})",
+                            raw_len, label, max_bytes
                         ),
                     );
                     return None;
                 }
-                Some(jstr.into())
+                let s: String = jstr.into();
+                if s.len() > max_bytes {
+                    throw_compiler_error(
+                        env,
+                        &format!(
+                            "Script length ({} bytes) exceeds {} ({})",
+                            s.len(),
+                            label,
+                            max_bytes
+                        ),
+                    );
+                    return None;
+                }
+                Some(s)
             }
             Err(e) => {
                 let _ = env.throw_new(
@@ -121,24 +149,49 @@ mod boa_jni {
         }
     }
 
+    fn resolve_trusted_limits_profile(
+        env: &mut JNIEnv<'_>,
+        limits_profile: jint,
+    ) -> Option<crate::constants::CompilerLimits> {
+        match limits_profile {
+            0 => Some(crate::constants::CompilerLimits::strict()),
+            1 => Some(crate::constants::CompilerLimits::web()),
+            2 => Some(crate::constants::CompilerLimits::studio()),
+            _ => {
+                throw_compiler_error(
+                    env,
+                    &format!(
+                        "Invalid trusted limitsProfile ({limits_profile}); expected 0 (STRICT), 1 (WEB), or 2 (STUDIO)"
+                    ),
+                );
+                None
+            }
+        }
+    }
+
     fn with_strict_boa<R>(f: impl FnOnce() -> R) -> R {
+        with_trusted_boa(crate::constants::CompilerLimits::strict(), f)
+    }
+
+    fn with_trusted_boa<R>(limits: crate::constants::CompilerLimits, f: impl FnOnce() -> R) -> R {
         crate::constants::with_engine_kind(crate::constants::JsEngineKind::Boa, || {
-            crate::constants::with_limits(crate::constants::CompilerLimits::strict(), || {
-                crate::constants::with_asset_dir(None, f)
-            })
+            crate::constants::with_limits(limits, || crate::constants::with_asset_dir(None, f))
         })
     }
 
-    fn compile_to_direct_buffer_impl<'local>(
+    fn compile_to_direct_buffer_with_limits<'local>(
         mut env: JNIEnv<'local>,
         script: JString<'local>,
+        limits: crate::constants::CompilerLimits,
     ) -> jobject {
         let outer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let Some(script_str) = read_checked_script(&mut env, &script) else {
+            let Some(script_str) =
+                read_checked_script_with_limit(&mut env, &script, limits.max_script_bytes)
+            else {
                 return std::ptr::null_mut();
             };
 
-            match with_strict_boa(|| crate::transcode_three_to_glb(&script_str)) {
+            match with_trusted_boa(limits, || crate::transcode_three_to_glb(&script_str)) {
                 Ok(bytes) => {
                     if bytes.is_empty() {
                         throw_compiler_error(&mut env, "Compilation produced empty GLB output");
@@ -183,6 +236,17 @@ mod boa_jni {
                 std::ptr::null_mut()
             }
         }
+    }
+
+    fn compile_to_direct_buffer_impl<'local>(
+        env: JNIEnv<'local>,
+        script: JString<'local>,
+    ) -> jobject {
+        compile_to_direct_buffer_with_limits(
+            env,
+            script,
+            crate::constants::CompilerLimits::strict(),
+        )
     }
 
     fn bytes_result_to_jbytearray(
@@ -446,6 +510,91 @@ mod boa_jni {
                     format!("Invalid UTF-8 {}: {:?}", label, e),
                 );
                 None
+            }
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_google_threelive_NativeThreeCompilerBackend_nativeCompileTrustedToDirectBuffer<
+        'local,
+    >(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        script: JString<'local>,
+        limits_profile: jint,
+    ) -> jobject {
+        let outer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(limits) = resolve_trusted_limits_profile(&mut env, limits_profile) else {
+                return std::ptr::null_mut();
+            };
+            compile_to_direct_buffer_with_limits(env, script, limits)
+        }));
+        match outer {
+            Ok(ptr) => ptr,
+            Err(_) => std::ptr::null_mut(),
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_google_threelive_NativeThreeCompilerBackend_nativeCompileTrustedToByteArray<
+        'local,
+    >(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        script: JString<'local>,
+        limits_profile: jint,
+    ) -> jbyteArray {
+        let outer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(limits) = resolve_trusted_limits_profile(&mut env, limits_profile) else {
+                return std::ptr::null_mut();
+            };
+            let Some(script_str) =
+                read_checked_script_with_limit(&mut env, &script, limits.max_script_bytes)
+            else {
+                return std::ptr::null_mut();
+            };
+            let res = with_trusted_boa(limits, || crate::transcode_three_to_glb(&script_str));
+            bytes_result_to_jbytearray(&mut env, res, "Compilation produced empty GLB output")
+        }));
+        match outer {
+            Ok(arr) => arr,
+            Err(_) => {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    throw_compiler_error(&mut env, "3D Transcoder encountered an internal panic");
+                }));
+                std::ptr::null_mut()
+            }
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_google_threelive_NativeThreeCompilerBackend_nativeCompileTrustedToUsdz<
+        'local,
+    >(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        script: JString<'local>,
+        limits_profile: jint,
+    ) -> jbyteArray {
+        let outer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(limits) = resolve_trusted_limits_profile(&mut env, limits_profile) else {
+                return std::ptr::null_mut();
+            };
+            let Some(script_str) =
+                read_checked_script_with_limit(&mut env, &script, limits.max_script_bytes)
+            else {
+                return std::ptr::null_mut();
+            };
+            let res = with_trusted_boa(limits, || crate::transcode_three_to_usdz(&script_str));
+            bytes_result_to_jbytearray(&mut env, res, "Compilation produced empty USDZ output")
+        }));
+        match outer {
+            Ok(arr) => arr,
+            Err(_) => {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    throw_compiler_error(&mut env, "3D Transcoder encountered an internal panic");
+                }));
+                std::ptr::null_mut()
             }
         }
     }

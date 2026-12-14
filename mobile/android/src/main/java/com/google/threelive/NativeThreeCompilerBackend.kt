@@ -62,6 +62,18 @@ object NativeThreeCompilerBackend : ThreeCompilerBackend, NativeLibraryBackedCom
 
   @JvmStatic
   @Throws(ThreeCompilerException::class)
+  external fun nativeCompileTrustedToDirectBuffer(script: String, limitsProfile: Int): ByteBuffer
+
+  @JvmStatic
+  @Throws(ThreeCompilerException::class)
+  external fun nativeCompileTrustedToByteArray(script: String, limitsProfile: Int): ByteArray
+
+  @JvmStatic
+  @Throws(ThreeCompilerException::class)
+  external fun nativeCompileTrustedToUsdz(script: String, limitsProfile: Int): ByteArray
+
+  @JvmStatic
+  @Throws(ThreeCompilerException::class)
   external fun nativeGlbToUsdz(glbBytes: ByteArray): ByteArray
 
   @JvmStatic external fun nativeFreeDirectBuffer(address: Long, capacity: Long)
@@ -105,6 +117,40 @@ object NativeThreeCompilerBackend : ThreeCompilerBackend, NativeLibraryBackedCom
     withContext(compilerDispatcher) {
       checkNativeLibraryLoaded()
       nativeCompileToUsdz(script)
+    }
+
+  override suspend fun compileTrustedToGlbBuffer(
+    script: String,
+    limits: CompilerLimitsProfile,
+  ): GlbBuffer =
+    withContext(compilerDispatcher) {
+      checkNativeLibraryLoaded()
+      val buffer = nativeCompileTrustedToDirectBuffer(script, limits.code)
+      val capacity = buffer.capacity().toLong()
+      GlbBuffer.fromNativeDirectBuffer(
+        buffer,
+        extractDirectAddress(buffer),
+        capacity,
+        NativeThreeCompilerBackend::nativeFreeDirectBuffer,
+      )
+    }
+
+  override suspend fun compileTrustedToGlb(
+    script: String,
+    limits: CompilerLimitsProfile,
+  ): ByteArray =
+    withContext(compilerDispatcher) {
+      checkNativeLibraryLoaded()
+      nativeCompileTrustedToByteArray(script, limits.code)
+    }
+
+  override suspend fun compileTrustedToUsdz(
+    script: String,
+    limits: CompilerLimitsProfile,
+  ): ByteArray =
+    withContext(compilerDispatcher) {
+      checkNativeLibraryLoaded()
+      nativeCompileTrustedToUsdz(script, limits.code)
     }
 
   override suspend fun glbToUsdz(glbBytes: ByteArray): ByteArray =

@@ -54,6 +54,16 @@ public struct CompilerExtension: Sendable, Equatable {
   }
 }
 
+/// Trusted local compiler resource-limit profile for `ThreeCompiler.compileTrusted(...)`.
+///
+/// Existing `ThreeCompiler.compile(...)` / `compileUSDZ(...)` entry points remain hard-pinned
+/// to `.strict` so untrusted scripts cannot raise their own quotas.
+public enum ThreeCompilerLimitsProfile: UInt8, Sendable, Equatable {
+  case strict = 0
+  case web = 1
+  case studio = 2
+}
+
 /// Pluggable compiler backend SPI for `ThreeCompiler`.
 ///
 /// Host applications that already embed a JavaScript engine (such as Boa, JavaScriptCore, or
@@ -67,11 +77,27 @@ public protocol ThreeCompilerBackend: Sendable {
   /// Synchronously compiles a Three.js scene script into binary GLB `Data`.
   func compileToGLBSync(_ script: String) throws -> Data
 
+  /// Synchronously compiles a trusted local Three.js scene script into binary GLB `Data`
+  /// using the specified `ThreeCompilerLimitsProfile`.
+  func compileTrustedToGLBSync(_ script: String, limits: ThreeCompilerLimitsProfile) throws -> Data
+
   /// Asynchronously compiles a Three.js scene script into binary GLB `Data`.
   func compileToGLB(_ script: String) async throws -> Data
 
+  /// Asynchronously compiles a trusted local Three.js scene script into binary GLB `Data`
+  /// using the specified `ThreeCompilerLimitsProfile`.
+  func compileTrustedToGLB(_ script: String, limits: ThreeCompilerLimitsProfile) async throws -> Data
+
   /// Synchronously compiles a Three.js scene script into 64-byte aligned binary USDZ `Data`.
   func compileToUSDZSync(_ script: String) throws -> Data
+
+  /// Synchronously compiles a trusted local Three.js scene script into binary USDZ `Data`
+  /// using the specified `ThreeCompilerLimitsProfile`.
+  func compileTrustedToUSDZSync(_ script: String, limits: ThreeCompilerLimitsProfile) throws -> Data
+
+  /// Asynchronously compiles a trusted local Three.js scene script into binary USDZ `Data`
+  /// using the specified `ThreeCompilerLimitsProfile`.
+  func compileTrustedToUSDZ(_ script: String, limits: ThreeCompilerLimitsProfile) async throws -> Data
 
   /// Synchronously compiles a Three.js scene script into 64-byte aligned binary USDZ `Data`,
   /// optionally auto-baking static vertex AO into `primvars:displayColor`.
@@ -139,6 +165,48 @@ extension ThreeCompilerBackend {
   public func compileToGLB(_ script: String) async throws -> Data {
     try await ThreeCompiler.offloadToCompilerThread {
       try compileToGLBSync(script)
+    }
+  }
+
+  public func compileTrustedToGLBSync(
+    _ script: String,
+    limits: ThreeCompilerLimitsProfile
+  ) throws -> Data {
+    if limits == .strict {
+      return try compileToGLBSync(script)
+    }
+    throw ThreeCompilerError.compilationFailed(
+      "Active ThreeCompilerBackend does not support trusted limits profile '\(limits)'"
+    )
+  }
+
+  public func compileTrustedToGLB(
+    _ script: String,
+    limits: ThreeCompilerLimitsProfile
+  ) async throws -> Data {
+    try await ThreeCompiler.offloadToCompilerThread {
+      try compileTrustedToGLBSync(script, limits: limits)
+    }
+  }
+
+  public func compileTrustedToUSDZSync(
+    _ script: String,
+    limits: ThreeCompilerLimitsProfile
+  ) throws -> Data {
+    if limits == .strict {
+      return try compileToUSDZSync(script)
+    }
+    throw ThreeCompilerError.compilationFailed(
+      "Active ThreeCompilerBackend does not support trusted limits profile '\(limits)'"
+    )
+  }
+
+  public func compileTrustedToUSDZ(
+    _ script: String,
+    limits: ThreeCompilerLimitsProfile
+  ) async throws -> Data {
+    try await ThreeCompiler.offloadToCompilerThread {
+      try compileTrustedToUSDZSync(script, limits: limits)
     }
   }
 
@@ -631,6 +699,35 @@ public enum ThreeCompiler {
     return try await requireBackend().compileToGLB(script)
   }
 
+  /// Compiles a trusted local Three.js scene script into binary GLB `Data` with an explicit
+  /// `ThreeCompilerLimitsProfile` (`.strict`, `.web`, or `.studio`).
+  ///
+  /// Only call this for trusted first-party or local scripts; untrusted content must use
+  /// `compile(_:)` which stays hard-pinned to `.strict`.
+  public static func compileTrusted(
+    _ script: String,
+    limits: ThreeCompilerLimitsProfile = .strict,
+    capabilities: ThreeLiveCapabilities? = nil,
+    onCapabilityDenied: (@Sendable (CapabilityDeniedEvent) -> Void)? = nil
+  ) async throws -> Data {
+    try requireScriptsCapability(capabilities, onCapabilityDenied: onCapabilityDenied)
+    _ = try validateNullFreeUTF8(script)
+    return try await requireBackend().compileTrustedToGLB(script, limits: limits)
+  }
+
+  /// Compiles a trusted local Three.js scene script into binary USDZ `Data` with an explicit
+  /// `ThreeCompilerLimitsProfile`.
+  public static func compileUSDZTrusted(
+    _ script: String,
+    limits: ThreeCompilerLimitsProfile = .strict,
+    capabilities: ThreeLiveCapabilities? = nil,
+    onCapabilityDenied: (@Sendable (CapabilityDeniedEvent) -> Void)? = nil
+  ) async throws -> Data {
+    try requireScriptsCapability(capabilities, onCapabilityDenied: onCapabilityDenied)
+    _ = try validateNullFreeUTF8(script)
+    return try await requireBackend().compileTrustedToUSDZ(script, limits: limits)
+  }
+
   /// Convenience alias for `compile(_:)` matching `compileUSDZ(_:)`.
   public static func compileGLB(
     _ script: String,
@@ -680,6 +777,30 @@ public enum ThreeCompiler {
     try requireScriptsCapability(capabilities, onCapabilityDenied: onCapabilityDenied)
     _ = try validateNullFreeUTF8(script)
     return try requireBackend().compileToGLBSync(script)
+  }
+
+  /// Synchronous trusted-local GLB compilation entry point with an explicit `ThreeCompilerLimitsProfile`.
+  public static func compileTrustedSync(
+    _ script: String,
+    limits: ThreeCompilerLimitsProfile = .strict,
+    capabilities: ThreeLiveCapabilities? = nil,
+    onCapabilityDenied: ((CapabilityDeniedEvent) -> Void)? = nil
+  ) throws -> Data {
+    try requireScriptsCapability(capabilities, onCapabilityDenied: onCapabilityDenied)
+    _ = try validateNullFreeUTF8(script)
+    return try requireBackend().compileTrustedToGLBSync(script, limits: limits)
+  }
+
+  /// Synchronous trusted-local USDZ compilation entry point with an explicit `ThreeCompilerLimitsProfile`.
+  public static func compileUSDZTrustedSync(
+    _ script: String,
+    limits: ThreeCompilerLimitsProfile = .strict,
+    capabilities: ThreeLiveCapabilities? = nil,
+    onCapabilityDenied: ((CapabilityDeniedEvent) -> Void)? = nil
+  ) throws -> Data {
+    try requireScriptsCapability(capabilities, onCapabilityDenied: onCapabilityDenied)
+    _ = try validateNullFreeUTF8(script)
+    return try requireBackend().compileTrustedToUSDZSync(script, limits: limits)
   }
 
   /// Convenience alias for `compileSync(_:)` matching `compileUSDZSync(_:)`.
