@@ -21,10 +21,14 @@
 //! bake up to `100,000` vertices in milliseconds instead of running a tight
 //! ray-tracing loop inside Boa's non-JIT interpreter.
 
-use crate::constants::{active_limits, CompilerLimits};
+use crate::constants::active_limits;
+#[cfg(feature = "boa")]
+use crate::constants::CompilerLimits;
 #[cfg(test)]
 use crate::constants::{SECURITY_3D_MAX_INDICES, SECURITY_3D_MAX_VERTICES};
+#[cfg(feature = "boa")]
 use crate::scene::SceneGraph;
+#[cfg(feature = "boa")]
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -1398,802 +1402,269 @@ pub fn register_native_ao_callables(context: &mut Context) -> JsResult<()> {
     Ok(())
 }
 
-/// Deferred native Rust AO request recorded by `--engine node` when a script invokes
-/// `THREE.AOBaker.bake(scene, options)`. Runs in parallel across CPU cores in Rust without
-/// exposing any host-realm JS functions inside `node:vm`.
-#[derive(Debug, Clone)]
-pub struct DeferredNativeAoRequest {
-    pub samples: u32,
-    pub radius: f32,
-    pub intensity: f32,
-    pub bias: f32,
-    pub bounce: bool,
-    pub bounce_intensity: f32,
-    pub sun_dir: [f32; 3],
-    pub sun_color: [f32; 3],
-    pub sky_color: [f32; 3],
-    pub emissive_boost: f32,
-    pub max_triangles: Option<usize>,
-}
+#[cfg(feature = "boa")]
+mod deferred_ao {
+    use super::*;
 
-impl DeferredNativeAoRequest {
-    pub fn from_json(val: &Value) -> Option<Self> {
-        let obj = val.as_object()?;
-        let num = |k: &str, fb: f32| -> f32 {
-            obj.get(k)
-                .and_then(Value::as_f64)
-                .map(|v| v as f32)
-                .filter(|v| v.is_finite())
-                .unwrap_or(fb)
-        };
-        let vec3 = |k: &str, fb: [f32; 3]| -> [f32; 3] {
-            let Some(arr) = obj.get(k).and_then(Value::as_array) else {
-                return fb;
+    /// Deferred native Rust AO request recorded by `--engine node` when a script invokes
+    /// `THREE.AOBaker.bake(scene, options)`. Runs in parallel across CPU cores in Rust without
+    /// exposing any host-realm JS functions inside `node:vm`.
+    #[derive(Debug, Clone)]
+    pub struct DeferredNativeAoRequest {
+        pub samples: u32,
+        pub radius: f32,
+        pub intensity: f32,
+        pub bias: f32,
+        pub bounce: bool,
+        pub bounce_intensity: f32,
+        pub sun_dir: [f32; 3],
+        pub sun_color: [f32; 3],
+        pub sky_color: [f32; 3],
+        pub emissive_boost: f32,
+        pub max_triangles: Option<usize>,
+    }
+
+    impl DeferredNativeAoRequest {
+        pub fn from_json(val: &Value) -> Option<Self> {
+            let obj = val.as_object()?;
+            let num = |k: &str, fb: f32| -> f32 {
+                obj.get(k)
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(fb)
             };
-            if arr.len() < 3 {
-                return fb;
-            }
-            [
-                arr[0].as_f64().map(|v| v as f32).filter(|v| v.is_finite()).unwrap_or(fb[0]),
-                arr[1].as_f64().map(|v| v as f32).filter(|v| v.is_finite()).unwrap_or(fb[1]),
-                arr[2].as_f64().map(|v| v as f32).filter(|v| v.is_finite()).unwrap_or(fb[2]),
-            ]
-        };
-        let samples = (num("samples", 32.0).round() as i64).clamp(4, 128) as u32;
-        let radius = num("radius", 0.6).clamp(0.05, 10.0);
-        let intensity = num("intensity", 1.0).clamp(0.0, 2.0);
-        let bias = num("bias", (radius * 0.01).max(0.002)).clamp(1e-5, radius * 0.25);
-        let bounce = obj.get("bounce").and_then(Value::as_bool).unwrap_or(false);
-        let bounce_intensity = num("bounceIntensity", 0.75).clamp(0.0, 2.0);
-        let emissive_boost = num("emissiveBoost", 1.0).clamp(0.0, 4.0);
-        let max_triangles = obj
-            .get("maxTriangles")
-            .and_then(Value::as_u64)
-            .filter(|&n| n >= 1)
-            .map(|n| (n as usize).min(MAX_TRUSTED_BVH_TRIANGLES));
-        Some(Self {
-            samples,
-            radius,
-            intensity,
-            bias,
-            bounce,
-            bounce_intensity,
-            sun_dir: vec3("sunDirection", [0.45, 0.82, 0.35]),
-            sun_color: vec3("sunColor", [1.0, 0.96, 0.88]),
-            sky_color: vec3("skyColor", [0.45, 0.62, 0.85]),
-            emissive_boost,
-            max_triangles,
-        })
-    }
-}
-
-#[inline]
-fn transform_normal_mat4(m: &[f32; 16], n: [f32; 3]) -> [f32; 3] {
-    let c0 = [m[0], m[1], m[2]];
-    let c1 = [m[4], m[5], m[6]];
-    let c2 = [m[8], m[9], m[10]];
-    let k0 = [
-        c1[1] * c2[2] - c1[2] * c2[1],
-        c1[2] * c2[0] - c1[0] * c2[2],
-        c1[0] * c2[1] - c1[1] * c2[0],
-    ];
-    let k1 = [
-        c2[1] * c0[2] - c2[2] * c0[1],
-        c2[2] * c0[0] - c2[0] * c0[2],
-        c2[0] * c0[1] - c2[1] * c0[0],
-    ];
-    let k2 = [
-        c0[1] * c1[2] - c0[2] * c1[1],
-        c0[2] * c1[0] - c0[0] * c1[2],
-        c0[0] * c1[1] - c0[1] * c1[0],
-    ];
-    let det = c0[0] * k0[0] + c0[1] * k0[1] + c0[2] * k0[2];
-    let sign = if det < 0.0 { -1.0f32 } else { 1.0f32 };
-    let nx = (k0[0] * n[0] + k1[0] * n[1] + k2[0] * n[2]) * sign;
-    let ny = (k0[1] * n[0] + k1[1] * n[1] + k2[1] * n[2]) * sign;
-    let nz = (k0[2] * n[0] + k1[2] * n[1] + k2[2] * n[2]) * sign;
-    let len = (nx * nx + ny * ny + nz * nz).sqrt();
-    if len > 1e-8 && len.is_finite() {
-        [nx / len, ny / len, nz / len]
-    } else {
-        [0.0, 1.0, 0.0]
-    }
-}
-
-fn compute_fallback_vertex_normals(pos: &[[f32; 3]], idx: &[u32]) -> Vec<[f32; 3]> {
-    let mut acc = vec![[0.0f32; 3]; pos.len()];
-    for tri in idx.chunks_exact(3) {
-        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-        if i0 >= pos.len() || i1 >= pos.len() || i2 >= pos.len() {
-            continue;
-        }
-        let a = pos[i0];
-        let b = pos[i1];
-        let c = pos[i2];
-        let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-        let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-        let nx = e1[1] * e2[2] - e1[2] * e2[1];
-        let ny = e1[2] * e2[0] - e1[0] * e2[2];
-        let nz = e1[0] * e2[1] - e1[1] * e2[0];
-        for vi in [i0, i1, i2] {
-            acc[vi][0] += nx;
-            acc[vi][1] += ny;
-            acc[vi][2] += nz;
+            let vec3 = |k: &str, fb: [f32; 3]| -> [f32; 3] {
+                let Some(arr) = obj.get(k).and_then(Value::as_array) else {
+                    return fb;
+                };
+                if arr.len() < 3 {
+                    return fb;
+                }
+                [
+                    arr[0].as_f64().map(|v| v as f32).filter(|v| v.is_finite()).unwrap_or(fb[0]),
+                    arr[1].as_f64().map(|v| v as f32).filter(|v| v.is_finite()).unwrap_or(fb[1]),
+                    arr[2].as_f64().map(|v| v as f32).filter(|v| v.is_finite()).unwrap_or(fb[2]),
+                ]
+            };
+            let samples = (num("samples", 32.0).round() as i64).clamp(4, 128) as u32;
+            let radius = num("radius", 0.6).clamp(0.05, 10.0);
+            let intensity = num("intensity", 1.0).clamp(0.0, 2.0);
+            let bias = num("bias", (radius * 0.01).max(0.002)).clamp(1e-5, radius * 0.25);
+            let bounce = obj.get("bounce").and_then(Value::as_bool).unwrap_or(false);
+            let bounce_intensity = num("bounceIntensity", 0.75).clamp(0.0, 2.0);
+            let emissive_boost = num("emissiveBoost", 1.0).clamp(0.0, 4.0);
+            let max_triangles = obj
+                .get("maxTriangles")
+                .and_then(Value::as_u64)
+                .filter(|&n| n >= 1)
+                .map(|n| (n as usize).min(MAX_TRUSTED_BVH_TRIANGLES));
+            Some(Self {
+                samples,
+                radius,
+                intensity,
+                bias,
+                bounce,
+                bounce_intensity,
+                sun_dir: vec3("sunDirection", [0.45, 0.82, 0.35]),
+                sun_color: vec3("sunColor", [1.0, 0.96, 0.88]),
+                sky_color: vec3("skyColor", [0.45, 0.62, 0.85]),
+                emissive_boost,
+                max_triangles,
+            })
         }
     }
-    for n in &mut acc {
-        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+
+    #[inline]
+    fn transform_normal_mat4(m: &[f32; 16], n: [f32; 3]) -> [f32; 3] {
+        let c0 = [m[0], m[1], m[2]];
+        let c1 = [m[4], m[5], m[6]];
+        let c2 = [m[8], m[9], m[10]];
+        let k0 = [
+            c1[1] * c2[2] - c1[2] * c2[1],
+            c1[2] * c2[0] - c1[0] * c2[2],
+            c1[0] * c2[1] - c1[1] * c2[0],
+        ];
+        let k1 = [
+            c2[1] * c0[2] - c2[2] * c0[1],
+            c2[2] * c0[0] - c2[0] * c0[2],
+            c2[0] * c0[1] - c2[1] * c0[0],
+        ];
+        let k2 = [
+            c0[1] * c1[2] - c0[2] * c1[1],
+            c0[2] * c1[0] - c0[0] * c1[2],
+            c0[0] * c1[1] - c0[1] * c1[0],
+        ];
+        let det = c0[0] * k0[0] + c0[1] * k0[1] + c0[2] * k0[2];
+        let sign = if det < 0.0 { -1.0f32 } else { 1.0f32 };
+        let nx = (k0[0] * n[0] + k1[0] * n[1] + k2[0] * n[2]) * sign;
+        let ny = (k0[1] * n[0] + k1[1] * n[1] + k2[1] * n[2]) * sign;
+        let nz = (k0[2] * n[0] + k1[2] * n[1] + k2[2] * n[2]) * sign;
+        let len = (nx * nx + ny * ny + nz * nz).sqrt();
         if len > 1e-8 && len.is_finite() {
-            n[0] /= len;
-            n[1] /= len;
-            n[2] /= len;
+            [nx / len, ny / len, nz / len]
         } else {
-            *n = [0.0, 1.0, 0.0];
+            [0.0, 1.0, 0.0]
         }
     }
-    acc
-}
 
-/// Applies a deferred native Rust parallel BVH AO / 1-bounce irradiance bake directly onto
-/// a decoded `SceneGraph` (used by `--engine node` `execute` / `execute_time_series`).
-pub fn bake_scene_graph_ao_parallel(
-    scene: &mut SceneGraph,
-    req: &DeferredNativeAoRequest,
-    ao_targets: &[bool],
-    lim: CompilerLimits,
-    deadline: Option<Instant>,
-) -> Result<(), String> {
-    if !ao_targets.iter().any(|&b| b) {
-        return Ok(());
-    }
-    let world_matrices = crate::spatial_lint::compute_node_world_matrices(scene);
-    let mut seen_meshes = std::collections::HashSet::new();
-
-    struct TargetMeshSpan {
-        mesh_idx: usize,
-        vert_offset: usize,
-        vert_count: usize,
-    }
-
-    let max_tris = req
-        .max_triangles
-        .unwrap_or(lim.max_indices / 3)
-        .min(lim.max_indices / 3)
-        .min(MAX_TRUSTED_BVH_TRIANGLES);
-    let max_verts = lim.max_vertices;
-
-    let mut targets: Vec<TargetMeshSpan> = Vec::new();
-    let mut all_pos: Vec<f32> = Vec::new();
-    let mut all_norm: Vec<f32> = Vec::new();
-    let mut all_idx: Vec<u32> = Vec::new();
-    let mut tri_albedo: Vec<f32> = Vec::new();
-    let mut tri_emissive: Vec<f32> = Vec::new();
-
-    for (ni, node) in scene.nodes.iter().enumerate() {
-        if !ao_targets.get(ni).copied().unwrap_or(false) {
-            continue;
-        }
-        let Some(mi) = node.mesh else {
-            continue;
-        };
-        if !seen_meshes.insert(mi) {
-            continue;
-        }
-        let Some(mesh) = scene.meshes.get(mi) else {
-            continue;
-        };
-        let vc = mesh.positions.len();
-        if vc == 0 || (all_pos.len() / 3).saturating_add(vc) > max_verts {
-            continue;
-        }
-        let world = world_matrices.get(ni).copied().unwrap_or([
-            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-        ]);
-        let local_idx: Vec<u32> =
-            if mesh.indices.is_empty() { (0..vc as u32).collect() } else { mesh.indices.clone() };
-        if local_idx.len() < 3 {
-            continue;
-        }
-        let fallback_norms;
-        let norms: &[[f32; 3]] = if mesh.normals.len() >= vc {
-            &mesh.normals[..vc]
-        } else {
-            fallback_norms = compute_fallback_vertex_normals(&mesh.positions, &local_idx);
-            &fallback_norms
-        };
-
-        let vert_offset = all_pos.len() / 3;
-        all_pos.reserve(vc * 3);
-        all_norm.reserve(vc * 3);
-        for vi in 0..vc {
-            let wp = crate::spatial_lint::mat4_transform_point(&world, mesh.positions[vi]);
-            let wn = transform_normal_mat4(&world, norms[vi]);
-            all_pos.extend_from_slice(&wp);
-            all_norm.extend_from_slice(&wn);
-        }
-        let tri_count = local_idx.len() / 3;
-        for t in 0..tri_count {
-            if all_idx.len() / 3 >= max_tris {
-                break;
-            }
-            let i0 = local_idx[t * 3] as usize;
-            let i1 = local_idx[t * 3 + 1] as usize;
-            let i2 = local_idx[t * 3 + 2] as usize;
-            if i0 < vc && i1 < vc && i2 < vc {
-                all_idx.push((vert_offset + i0) as u32);
-                all_idx.push((vert_offset + i1) as u32);
-                all_idx.push((vert_offset + i2) as u32);
-                if req.bounce {
-                    let tri_start = t * 3;
-                    let mat_idx = mesh
-                        .groups
-                        .iter()
-                        .find(|g| tri_start >= g.start && tri_start < g.start + g.count)
-                        .and_then(|g| g.material_index)
-                        .or(mesh.material_index);
-                    let (alb, em) = mat_idx
-                        .and_then(|idx| scene.materials.get(idx))
-                        .map(|m| {
-                            ([m.base_color[0], m.base_color[1], m.base_color[2]], m.emissive_factor)
-                        })
-                        .unwrap_or(([0.8, 0.8, 0.8], [0.0, 0.0, 0.0]));
-                    tri_albedo.extend_from_slice(&alb);
-                    tri_emissive.extend_from_slice(&em);
-                }
-            }
-        }
-        targets.push(TargetMeshSpan { mesh_idx: mi, vert_offset, vert_count: vc });
-    }
-
-    if targets.is_empty() || all_idx.len() < 3 {
-        return Ok(());
-    }
-
-    if req.bounce {
-        let packed = compute_vertex_irradiance_native_with_deadline(
-            &all_pos,
-            &all_idx,
-            &tri_albedo,
-            &tri_emissive,
-            &all_pos,
-            &all_norm,
-            req.samples,
-            req.radius,
-            req.bias,
-            req.sun_dir,
-            req.sun_color,
-            req.sky_color,
-            req.bounce_intensity,
-            req.emissive_boost,
-            max_tris,
-            max_verts,
-            deadline,
-        )?;
-        for span in targets {
-            let mesh = &mut scene.meshes[span.mesh_idx];
-            let has_base = mesh.colors.len() >= span.vert_count;
-            let mut baked = Vec::with_capacity(span.vert_count);
-            for i in 0..span.vert_count {
-                let q = span.vert_offset + i;
-                let raw_ao = packed.get(q * 4).copied().unwrap_or(1.0);
-                let f = (1.0 - req.intensity * (1.0 - raw_ao)).clamp(0.0, 1.0);
-                let ir = packed.get(q * 4 + 1).copied().unwrap_or(0.0);
-                let ig = packed.get(q * 4 + 2).copied().unwrap_or(0.0);
-                let ib = packed.get(q * 4 + 3).copied().unwrap_or(0.0);
-                let cr = (f * 0.5 + ir).clamp(0.04, 1.0);
-                let cg = (f * 0.5 + ig).clamp(0.04, 1.0);
-                let cb = (f * 0.5 + ib).clamp(0.04, 1.0);
-                if has_base {
-                    let base = mesh.colors[i];
-                    baked.push([
-                        (base[0] * cr).min(1.0),
-                        (base[1] * cg).min(1.0),
-                        (base[2] * cb).min(1.0),
-                    ]);
-                } else {
-                    baked.push([cr, cg, cb]);
-                }
-            }
-            mesh.colors = baked;
-        }
-    } else {
-        let ao = compute_vertex_ao_native_with_deadline(
-            &all_pos,
-            &all_idx,
-            &all_pos,
-            &all_norm,
-            req.samples,
-            req.radius,
-            req.bias,
-            max_tris,
-            max_verts,
-            deadline,
-        )?;
-        for span in targets {
-            let mesh = &mut scene.meshes[span.mesh_idx];
-            let has_base = mesh.colors.len() >= span.vert_count;
-            let mut baked = Vec::with_capacity(span.vert_count);
-            for i in 0..span.vert_count {
-                let raw_ao = ao.get(span.vert_offset + i).copied().unwrap_or(1.0);
-                let f = (1.0 - req.intensity * (1.0 - raw_ao)).clamp(0.0, 1.0);
-                if has_base {
-                    let base = mesh.colors[i];
-                    baked.push([base[0] * f, base[1] * f, base[2] * f]);
-                } else {
-                    baked.push([f, f, f]);
-                }
-            }
-            mesh.colors = baked;
-        }
-    }
-    Ok(())
-}
-
-fn gltf_node_local_mat4(node: &Value) -> [f32; 16] {
-    if let Some(arr) = node.get("matrix").and_then(Value::as_array) {
-        if arr.len() == 16 {
-            let mut m = [0.0f32; 16];
-            for (i, slot) in m.iter_mut().enumerate() {
-                *slot = arr[i].as_f64().unwrap_or(if i % 5 == 0 { 1.0 } else { 0.0 }) as f32;
-            }
-            return m;
-        }
-    }
-    let read_arr = |k: &str, def: &[f32]| -> Vec<f32> {
-        let mut out = def.to_vec();
-        if let Some(a) = node.get(k).and_then(Value::as_array) {
-            for (i, slot) in out.iter_mut().enumerate() {
-                if let Some(v) = a.get(i).and_then(Value::as_f64) {
-                    if v.is_finite() {
-                        *slot = v as f32;
-                    }
-                }
-            }
-        }
-        out
-    };
-    let t = read_arr("translation", &[0.0, 0.0, 0.0]);
-    let r = read_arr("rotation", &[0.0, 0.0, 0.0, 1.0]);
-    let s = read_arr("scale", &[1.0, 1.0, 1.0]);
-    crate::spatial_lint::mat4_from_trs(
-        [t[0], t[1], t[2]],
-        [r[0], r[1], r[2], r[3]],
-        [s[0], s[1], s[2]],
-    )
-}
-
-fn read_gltf_accessor_f32_vec3(
-    gltf: &Value,
-    bin: &[u8],
-    acc_idx: usize,
-    max_elems: usize,
-    allow_quantized_byte: bool,
-) -> Option<Vec<[f32; 3]>> {
-    let acc = gltf.get("accessors")?.as_array()?.get(acc_idx)?;
-    if acc.get("type")?.as_str()? != "VEC3" {
-        return None;
-    }
-    let comp = acc.get("componentType")?.as_u64()?;
-    let elem_bytes = match comp {
-        5126 => 12usize,
-        5120 if allow_quantized_byte => 3usize,
-        _ => return None,
-    };
-    let count = acc.get("count")?.as_u64()? as usize;
-    if count > max_elems {
-        return None;
-    }
-    if count == 0 {
-        return Some(Vec::new());
-    }
-    let bv_idx = acc.get("bufferView")?.as_u64()? as usize;
-    let bv = gltf.get("bufferViews")?.as_array()?.get(bv_idx)?;
-    let bv_off = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let acc_off = acc.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let default_stride = if comp == 5120 { 4usize } else { 12usize };
-    let stride =
-        bv.get("byteStride").and_then(Value::as_u64).unwrap_or(default_stride as u64) as usize;
-    if stride < elem_bytes {
-        return None;
-    }
-    let start = bv_off.checked_add(acc_off)?;
-    let last_end = start.checked_add((count - 1).checked_mul(stride)?)?.checked_add(elem_bytes)?;
-    if last_end > bin.len() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(count);
-    for i in 0..count {
-        let off = start + i * stride;
-        if comp == 5126 {
-            let x = f32::from_le_bytes(bin[off..off + 4].try_into().ok()?);
-            let y = f32::from_le_bytes(bin[off + 4..off + 8].try_into().ok()?);
-            let z = f32::from_le_bytes(bin[off + 8..off + 12].try_into().ok()?);
-            out.push([x, y, z]);
-        } else {
-            let x = ((bin[off] as i8) as f32 / 127.0).clamp(-1.0, 1.0);
-            let y = ((bin[off + 1] as i8) as f32 / 127.0).clamp(-1.0, 1.0);
-            let z = ((bin[off + 2] as i8) as f32 / 127.0).clamp(-1.0, 1.0);
-            out.push([x, y, z]);
-        }
-    }
-    Some(out)
-}
-
-fn read_gltf_accessor_indices(
-    gltf: &Value,
-    bin: &[u8],
-    acc_idx: usize,
-    max_elems: usize,
-) -> Option<Vec<u32>> {
-    let acc = gltf.get("accessors")?.as_array()?.get(acc_idx)?;
-    let comp = acc.get("componentType")?.as_u64()?;
-    let count = acc.get("count")?.as_u64()? as usize;
-    if count > max_elems {
-        return None;
-    }
-    if count == 0 {
-        return Some(Vec::new());
-    }
-    let bv_idx = acc.get("bufferView")?.as_u64()? as usize;
-    let bv = gltf.get("bufferViews")?.as_array()?.get(bv_idx)?;
-    let bv_off = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let acc_off = acc.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let elem = match comp {
-        5121 => 1usize,
-        5123 => 2usize,
-        5125 => 4usize,
-        _ => return None,
-    };
-    let stride = bv.get("byteStride").and_then(Value::as_u64).unwrap_or(elem as u64) as usize;
-    if stride < elem {
-        return None;
-    }
-    let start = bv_off.checked_add(acc_off)?;
-    let last_end = start.checked_add((count - 1).checked_mul(stride)?)?.checked_add(elem)?;
-    if last_end > bin.len() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(count);
-    for i in 0..count {
-        let off = start + i * stride;
-        let v = match comp {
-            5121 => bin[off] as u32,
-            5123 => u16::from_le_bytes([bin[off], bin[off + 1]]) as u32,
-            5125 => u32::from_le_bytes(bin[off..off + 4].try_into().ok()?),
-            _ => return None,
-        };
-        out.push(v);
-    }
-    Some(out)
-}
-
-/// Applies a deferred native Rust parallel BVH AO / 1-bounce irradiance bake directly onto
-/// a GLB binary's `COLOR_0` accessors in-place (used by `--engine node` `compile_glb`) and
-/// strips temporary `extras.__tlAOTarget` flags.
-pub fn bake_glb_ao_parallel(
-    glb: Vec<u8>,
-    req: &DeferredNativeAoRequest,
-    max_tris: usize,
-    max_verts: usize,
-    deadline: Option<Instant>,
-) -> Result<Vec<u8>, String> {
-    if glb.len() < 20 || &glb[0..4] != b"glTF" {
-        return Ok(glb);
-    }
-    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-    if &glb[16..20] != b"JSON" || 20 + json_len > glb.len() {
-        return Ok(glb);
-    }
-    let mut gltf: Value = serde_json::from_slice(&glb[20..20 + json_len])
-        .map_err(|e| format!("Failed to parse GLB JSON for deferred native AO: {}", e))?;
-    let bin_hdr = 20 + json_len;
-    if bin_hdr + 8 > glb.len() || &glb[bin_hdr + 4..bin_hdr + 8] != b"BIN\0" {
-        return Ok(glb);
-    }
-    let bin_len = u32::from_le_bytes(glb[bin_hdr..bin_hdr + 4].try_into().unwrap()) as usize;
-    let bin_start = bin_hdr + 8;
-    let bin_end = (bin_start + bin_len).min(glb.len());
-    let mut bin = glb[bin_start..bin_end].to_vec();
-
-    let node_count = gltf.get("nodes").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
-    if node_count == 0 {
-        return Ok(glb);
-    }
-
-    // Compute world matrices across glTF scene node hierarchy.
-    let ident = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-    let mut world_mats = vec![ident; node_count];
-    let mut visited = vec![false; node_count];
-    let mut stack: Vec<(usize, [f32; 16])> = Vec::new();
-    let default_scene = gltf.get("scene").and_then(Value::as_u64).unwrap_or(0) as usize;
-    if let Some(roots) = gltf
-        .get("scenes")
-        .and_then(Value::as_array)
-        .and_then(|s| s.get(default_scene))
-        .and_then(|s| s.get("nodes"))
-        .and_then(Value::as_array)
-    {
-        for r in roots {
-            if let Some(ri) = r.as_u64().map(|v| v as usize).filter(|&i| i < node_count) {
-                stack.push((ri, ident));
-            }
-        }
-    }
-    if let Some(nodes_arr) = gltf.get("nodes").and_then(Value::as_array) {
-        while let Some((ni, parent_m)) = stack.pop() {
-            if visited[ni] {
+    fn compute_fallback_vertex_normals(pos: &[[f32; 3]], idx: &[u32]) -> Vec<[f32; 3]> {
+        let mut acc = vec![[0.0f32; 3]; pos.len()];
+        for tri in idx.chunks_exact(3) {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if i0 >= pos.len() || i1 >= pos.len() || i2 >= pos.len() {
                 continue;
             }
-            visited[ni] = true;
-            let local = gltf_node_local_mat4(&nodes_arr[ni]);
-            let wm = crate::spatial_lint::mat4_mul(&parent_m, &local);
-            world_mats[ni] = wm;
-            if let Some(children) = nodes_arr[ni].get("children").and_then(Value::as_array) {
-                for c in children {
-                    if let Some(ci) = c.as_u64().map(|v| v as usize).filter(|&i| i < node_count) {
-                        stack.push((ci, wm));
-                    }
-                }
+            let a = pos[i0];
+            let b = pos[i1];
+            let c = pos[i2];
+            let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let nx = e1[1] * e2[2] - e1[2] * e2[1];
+            let ny = e1[2] * e2[0] - e1[0] * e2[2];
+            let nz = e1[0] * e2[1] - e1[1] * e2[0];
+            for vi in [i0, i1, i2] {
+                acc[vi][0] += nx;
+                acc[vi][1] += ny;
+                acc[vi][2] += nz;
             }
         }
-        // Fallback for any disconnected nodes.
-        for ni in 0..node_count {
-            if !visited[ni] {
-                world_mats[ni] = gltf_node_local_mat4(&nodes_arr[ni]);
-            }
-        }
-    }
-
-    // Collect target nodes and strip internal `__tlAOTarget` extras marker.
-    let mut target_nodes: Vec<(usize, usize)> = Vec::new();
-    let mut stripped_any = false;
-    if let Some(nodes_arr) = gltf.get_mut("nodes").and_then(Value::as_array_mut) {
-        for (ni, node) in nodes_arr.iter_mut().enumerate() {
-            let mut is_target = false;
-            if let Some(extras) = node.get_mut("extras").and_then(Value::as_object_mut) {
-                if let Some(v) = extras.remove("__tlAOTarget") {
-                    stripped_any = true;
-                    is_target =
-                        v.as_i64() == Some(1) || v.as_u64() == Some(1) || v.as_bool() == Some(true);
-                }
-            }
-            if node.get("extras").and_then(Value::as_object).map(|o| o.is_empty()).unwrap_or(false)
-            {
-                if let Some(obj) = node.as_object_mut() {
-                    obj.remove("extras");
-                }
-            }
-            if is_target {
-                if let Some(mi) = node.get("mesh").and_then(Value::as_u64).map(|v| v as usize) {
-                    target_nodes.push((ni, mi));
-                }
-            }
-        }
-    }
-    if let Some(meshes_arr) = gltf.get_mut("meshes").and_then(Value::as_array_mut) {
-        for mesh in meshes_arr.iter_mut() {
-            if let Some(extras) = mesh.get_mut("extras").and_then(Value::as_object_mut) {
-                if extras.remove("__tlAOTarget").is_some() {
-                    stripped_any = true;
-                }
-            }
-            if mesh.get("extras").and_then(Value::as_object).map(|o| o.is_empty()).unwrap_or(false)
-            {
-                if let Some(obj) = mesh.as_object_mut() {
-                    obj.remove("extras");
-                }
-            }
-        }
-    }
-
-    if target_nodes.is_empty() && !stripped_any {
-        return Ok(glb);
-    }
-
-    let tri_cap =
-        req.max_triangles.unwrap_or(max_tris).min(max_tris).min(MAX_TRUSTED_BVH_TRIANGLES);
-    let max_idx_elems = tri_cap.saturating_mul(3);
-
-    struct ColorPatchTarget {
-        color_acc: usize,
-        vert_offset: usize,
-        vert_count: usize,
-    }
-
-    let mut patch_targets: Vec<ColorPatchTarget> = Vec::new();
-    let mut seen_vertex_bufs: std::collections::HashMap<(usize, usize), usize> =
-        std::collections::HashMap::new();
-    let mut all_pos: Vec<f32> = Vec::new();
-    let mut all_norm: Vec<f32> = Vec::new();
-    let mut all_idx: Vec<u32> = Vec::new();
-    let mut tri_albedo: Vec<f32> = Vec::new();
-    let mut tri_emissive: Vec<f32> = Vec::new();
-
-    for (ni, mi) in target_nodes {
-        let Some(prims) = gltf
-            .get("meshes")
-            .and_then(Value::as_array)
-            .and_then(|m| m.get(mi))
-            .and_then(|m| m.get("primitives"))
-            .and_then(Value::as_array)
-        else {
-            continue;
-        };
-        let world = world_mats[ni];
-
-        // Pre-collect union of triangle indices per pos_acc so fallback normals cover all
-        // primitives of multi-material meshes.
-        let mut union_indices_by_pos: std::collections::HashMap<usize, Vec<u32>> =
-            std::collections::HashMap::new();
-        for prim in prims {
-            if prim.get("mode").and_then(Value::as_u64).unwrap_or(4) != 4 {
-                continue;
-            }
-            let Some(attrs) = prim.get("attributes").and_then(Value::as_object) else {
-                continue;
-            };
-            let Some(pos_acc) = attrs.get("POSITION").and_then(Value::as_u64).map(|v| v as usize)
-            else {
-                continue;
-            };
-            if attrs.get("NORMAL").is_some() {
-                continue;
-            }
-            if let Some(idx_acc) = prim.get("indices").and_then(Value::as_u64).map(|v| v as usize) {
-                if let Some(v) = read_gltf_accessor_indices(&gltf, &bin, idx_acc, max_idx_elems) {
-                    union_indices_by_pos.entry(pos_acc).or_default().extend_from_slice(&v);
-                }
-            }
-        }
-
-        for prim in prims {
-            if prim.get("mode").and_then(Value::as_u64).unwrap_or(4) != 4 {
-                continue;
-            }
-            let Some(attrs) = prim.get("attributes").and_then(Value::as_object) else {
-                continue;
-            };
-            let Some(pos_acc) = attrs.get("POSITION").and_then(Value::as_u64).map(|v| v as usize)
-            else {
-                continue;
-            };
-            let norm_acc = attrs.get("NORMAL").and_then(Value::as_u64).map(|v| v as usize);
-            let col_acc = attrs.get("COLOR_0").and_then(Value::as_u64).map(|v| v as usize);
-
-            let Some(positions) =
-                read_gltf_accessor_f32_vec3(&gltf, &bin, pos_acc, max_verts, false)
-            else {
-                continue;
-            };
-            let vc = positions.len();
-            if vc == 0 {
-                continue;
-            }
-            let local_idx = if let Some(idx_acc) =
-                prim.get("indices").and_then(Value::as_u64).map(|v| v as usize)
-            {
-                match read_gltf_accessor_indices(&gltf, &bin, idx_acc, max_idx_elems) {
-                    Some(v) => v,
-                    None => continue,
-                }
+        for n in &mut acc {
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            if len > 1e-8 && len.is_finite() {
+                n[0] /= len;
+                n[1] /= len;
+                n[2] /= len;
             } else {
+                *n = [0.0, 1.0, 0.0];
+            }
+        }
+        acc
+    }
+
+    /// Applies a deferred native Rust parallel BVH AO / 1-bounce irradiance bake directly onto
+    /// a decoded `SceneGraph` (used by `--engine node` `execute` / `execute_time_series`).
+    pub fn bake_scene_graph_ao_parallel(
+        scene: &mut SceneGraph,
+        req: &DeferredNativeAoRequest,
+        ao_targets: &[bool],
+        lim: CompilerLimits,
+        deadline: Option<Instant>,
+    ) -> Result<(), String> {
+        if !ao_targets.iter().any(|&b| b) {
+            return Ok(());
+        }
+        let world_matrices = crate::spatial_lint::compute_node_world_matrices(scene);
+        let mut seen_meshes = std::collections::HashSet::new();
+
+        struct TargetMeshSpan {
+            mesh_idx: usize,
+            vert_offset: usize,
+            vert_count: usize,
+        }
+
+        let max_tris = req
+            .max_triangles
+            .unwrap_or(lim.max_indices / 3)
+            .min(lim.max_indices / 3)
+            .min(MAX_TRUSTED_BVH_TRIANGLES);
+        let max_verts = lim.max_vertices;
+
+        let mut targets: Vec<TargetMeshSpan> = Vec::new();
+        let mut all_pos: Vec<f32> = Vec::new();
+        let mut all_norm: Vec<f32> = Vec::new();
+        let mut all_idx: Vec<u32> = Vec::new();
+        let mut tri_albedo: Vec<f32> = Vec::new();
+        let mut tri_emissive: Vec<f32> = Vec::new();
+
+        for (ni, node) in scene.nodes.iter().enumerate() {
+            if !ao_targets.get(ni).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(mi) = node.mesh else {
+                continue;
+            };
+            if !seen_meshes.insert(mi) {
+                continue;
+            }
+            let Some(mesh) = scene.meshes.get(mi) else {
+                continue;
+            };
+            let vc = mesh.positions.len();
+            if vc == 0 || (all_pos.len() / 3).saturating_add(vc) > max_verts {
+                continue;
+            }
+            let world = world_matrices.get(ni).copied().unwrap_or([
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ]);
+            let local_idx: Vec<u32> = if mesh.indices.is_empty() {
                 (0..vc as u32).collect()
+            } else {
+                mesh.indices.clone()
             };
             if local_idx.len() < 3 {
                 continue;
             }
-
-            let vert_offset = if let Some(&existing_off) = seen_vertex_bufs.get(&(ni, pos_acc)) {
-                if let Some(ca) = col_acc {
-                    patch_targets.push(ColorPatchTarget {
-                        color_acc: ca,
-                        vert_offset: existing_off,
-                        vert_count: vc,
-                    });
-                }
-                existing_off
+            let fallback_norms;
+            let norms: &[[f32; 3]] = if mesh.normals.len() >= vc {
+                &mesh.normals[..vc]
             } else {
-                if (all_pos.len() / 3).saturating_add(vc) > max_verts {
-                    continue;
-                }
-                let norms = norm_acc
-                    .and_then(|na| read_gltf_accessor_f32_vec3(&gltf, &bin, na, max_verts, true))
-                    .filter(|n| n.len() >= vc)
-                    .unwrap_or_else(|| {
-                        let fallback_idx = union_indices_by_pos
-                            .get(&pos_acc)
-                            .map(|v| v.as_slice())
-                            .filter(|s| s.len() >= 3)
-                            .unwrap_or(&local_idx);
-                        compute_fallback_vertex_normals(&positions, fallback_idx)
-                    });
-                let off = all_pos.len() / 3;
-                all_pos.reserve(vc * 3);
-                all_norm.reserve(vc * 3);
-                for vi in 0..vc {
-                    let wp = crate::spatial_lint::mat4_transform_point(&world, positions[vi]);
-                    let wn = transform_normal_mat4(&world, norms[vi]);
-                    all_pos.extend_from_slice(&wp);
-                    all_norm.extend_from_slice(&wn);
-                }
-                seen_vertex_bufs.insert((ni, pos_acc), off);
-                if let Some(ca) = col_acc {
-                    patch_targets.push(ColorPatchTarget {
-                        color_acc: ca,
-                        vert_offset: off,
-                        vert_count: vc,
-                    });
-                }
-                off
+                fallback_norms = compute_fallback_vertex_normals(&mesh.positions, &local_idx);
+                &fallback_norms
             };
 
-            let (alb, em) = if req.bounce {
-                let mat = prim.get("material").and_then(Value::as_u64).and_then(|idx| {
-                    gltf.get("materials")
-                        .and_then(Value::as_array)
-                        .and_then(|a| a.get(idx as usize))
-                });
-                let base_col = mat
-                    .and_then(|m| m.get("pbrMetallicRoughness"))
-                    .and_then(|p| p.get("baseColorFactor"))
-                    .and_then(Value::as_array)
-                    .filter(|a| a.len() >= 3)
-                    .map(|a| {
-                        [
-                            a[0].as_f64().unwrap_or(0.8) as f32,
-                            a[1].as_f64().unwrap_or(0.8) as f32,
-                            a[2].as_f64().unwrap_or(0.8) as f32,
-                        ]
-                    })
-                    .unwrap_or([0.8, 0.8, 0.8]);
-                let em_strength = mat
-                    .and_then(|m| m.get("extensions"))
-                    .and_then(|e| e.get("KHR_materials_emissive_strength"))
-                    .and_then(|e| e.get("emissiveStrength"))
-                    .and_then(Value::as_f64)
-                    .map(|v| v as f32)
-                    .filter(|v| v.is_finite() && *v >= 0.0)
-                    .unwrap_or(1.0);
-                let em_fac = mat
-                    .and_then(|m| m.get("emissiveFactor"))
-                    .and_then(Value::as_array)
-                    .filter(|a| a.len() >= 3)
-                    .map(|a| {
-                        [
-                            a[0].as_f64().unwrap_or(0.0) as f32 * em_strength,
-                            a[1].as_f64().unwrap_or(0.0) as f32 * em_strength,
-                            a[2].as_f64().unwrap_or(0.0) as f32 * em_strength,
-                        ]
-                    })
-                    .unwrap_or([0.0, 0.0, 0.0]);
-                (base_col, em_fac)
-            } else {
-                ([0.8, 0.8, 0.8], [0.0, 0.0, 0.0])
-            };
-
-            for tri in local_idx.chunks_exact(3) {
-                if all_idx.len() / 3 >= tri_cap {
+            let vert_offset = all_pos.len() / 3;
+            all_pos.reserve(vc * 3);
+            all_norm.reserve(vc * 3);
+            for vi in 0..vc {
+                let wp = crate::spatial_lint::mat4_transform_point(&world, mesh.positions[vi]);
+                let wn = transform_normal_mat4(&world, norms[vi]);
+                all_pos.extend_from_slice(&wp);
+                all_norm.extend_from_slice(&wn);
+            }
+            let tri_count = local_idx.len() / 3;
+            for t in 0..tri_count {
+                if all_idx.len() / 3 >= max_tris {
                     break;
                 }
-                let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                let i0 = local_idx[t * 3] as usize;
+                let i1 = local_idx[t * 3 + 1] as usize;
+                let i2 = local_idx[t * 3 + 2] as usize;
                 if i0 < vc && i1 < vc && i2 < vc {
                     all_idx.push((vert_offset + i0) as u32);
                     all_idx.push((vert_offset + i1) as u32);
                     all_idx.push((vert_offset + i2) as u32);
                     if req.bounce {
+                        let tri_start = t * 3;
+                        let mat_idx = mesh
+                            .groups
+                            .iter()
+                            .find(|g| tri_start >= g.start && tri_start < g.start + g.count)
+                            .and_then(|g| g.material_index)
+                            .or(mesh.material_index);
+                        let (alb, em) = mat_idx
+                            .and_then(|idx| scene.materials.get(idx))
+                            .map(|m| {
+                                (
+                                    [m.base_color[0], m.base_color[1], m.base_color[2]],
+                                    m.emissive_factor,
+                                )
+                            })
+                            .unwrap_or(([0.8, 0.8, 0.8], [0.0, 0.0, 0.0]));
                         tri_albedo.extend_from_slice(&alb);
                         tri_emissive.extend_from_slice(&em);
                     }
                 }
             }
+            targets.push(TargetMeshSpan { mesh_idx: mi, vert_offset, vert_count: vc });
         }
-    }
 
-    if !patch_targets.is_empty() && all_idx.len() >= 3 {
-        let baked_ao;
-        let baked_irr;
+        if targets.is_empty() || all_idx.len() < 3 {
+            return Ok(());
+        }
+
         if req.bounce {
-            baked_irr = compute_vertex_irradiance_native_with_deadline(
+            let packed = compute_vertex_irradiance_native_with_deadline(
                 &all_pos,
                 &all_idx,
                 &tri_albedo,
@@ -2208,13 +1679,39 @@ pub fn bake_glb_ao_parallel(
                 req.sky_color,
                 req.bounce_intensity,
                 req.emissive_boost,
-                tri_cap,
+                max_tris,
                 max_verts,
                 deadline,
             )?;
-            baked_ao = Vec::new();
+            for span in targets {
+                let mesh = &mut scene.meshes[span.mesh_idx];
+                let has_base = mesh.colors.len() >= span.vert_count;
+                let mut baked = Vec::with_capacity(span.vert_count);
+                for i in 0..span.vert_count {
+                    let q = span.vert_offset + i;
+                    let raw_ao = packed.get(q * 4).copied().unwrap_or(1.0);
+                    let f = (1.0 - req.intensity * (1.0 - raw_ao)).clamp(0.0, 1.0);
+                    let ir = packed.get(q * 4 + 1).copied().unwrap_or(0.0);
+                    let ig = packed.get(q * 4 + 2).copied().unwrap_or(0.0);
+                    let ib = packed.get(q * 4 + 3).copied().unwrap_or(0.0);
+                    let cr = (f * 0.5 + ir).clamp(0.04, 1.0);
+                    let cg = (f * 0.5 + ig).clamp(0.04, 1.0);
+                    let cb = (f * 0.5 + ib).clamp(0.04, 1.0);
+                    if has_base {
+                        let base = mesh.colors[i];
+                        baked.push([
+                            (base[0] * cr).min(1.0),
+                            (base[1] * cg).min(1.0),
+                            (base[2] * cb).min(1.0),
+                        ]);
+                    } else {
+                        baked.push([cr, cg, cb]);
+                    }
+                }
+                mesh.colors = baked;
+            }
         } else {
-            baked_ao = compute_vertex_ao_native_with_deadline(
+            let ao = compute_vertex_ao_native_with_deadline(
                 &all_pos,
                 &all_idx,
                 &all_pos,
@@ -2222,150 +1719,694 @@ pub fn bake_glb_ao_parallel(
                 req.samples,
                 req.radius,
                 req.bias,
-                tri_cap,
+                max_tris,
                 max_verts,
                 deadline,
             )?;
-            baked_irr = Vec::new();
+            for span in targets {
+                let mesh = &mut scene.meshes[span.mesh_idx];
+                let has_base = mesh.colors.len() >= span.vert_count;
+                let mut baked = Vec::with_capacity(span.vert_count);
+                for i in 0..span.vert_count {
+                    let raw_ao = ao.get(span.vert_offset + i).copied().unwrap_or(1.0);
+                    let f = (1.0 - req.intensity * (1.0 - raw_ao)).clamp(0.0, 1.0);
+                    if has_base {
+                        let base = mesh.colors[i];
+                        baked.push([base[0] * f, base[1] * f, base[2] * f]);
+                    } else {
+                        baked.push([f, f, f]);
+                    }
+                }
+                mesh.colors = baked;
+            }
+        }
+        Ok(())
+    }
+
+    fn gltf_node_local_mat4(node: &Value) -> [f32; 16] {
+        if let Some(arr) = node.get("matrix").and_then(Value::as_array) {
+            if arr.len() == 16 {
+                let mut m = [0.0f32; 16];
+                for (i, slot) in m.iter_mut().enumerate() {
+                    *slot = arr[i].as_f64().unwrap_or(if i % 5 == 0 { 1.0 } else { 0.0 }) as f32;
+                }
+                return m;
+            }
+        }
+        let read_arr = |k: &str, def: &[f32]| -> Vec<f32> {
+            let mut out = def.to_vec();
+            if let Some(a) = node.get(k).and_then(Value::as_array) {
+                for (i, slot) in out.iter_mut().enumerate() {
+                    if let Some(v) = a.get(i).and_then(Value::as_f64) {
+                        if v.is_finite() {
+                            *slot = v as f32;
+                        }
+                    }
+                }
+            }
+            out
+        };
+        let t = read_arr("translation", &[0.0, 0.0, 0.0]);
+        let r = read_arr("rotation", &[0.0, 0.0, 0.0, 1.0]);
+        let s = read_arr("scale", &[1.0, 1.0, 1.0]);
+        crate::spatial_lint::mat4_from_trs(
+            [t[0], t[1], t[2]],
+            [r[0], r[1], r[2], r[3]],
+            [s[0], s[1], s[2]],
+        )
+    }
+
+    fn read_gltf_accessor_f32_vec3(
+        gltf: &Value,
+        bin: &[u8],
+        acc_idx: usize,
+        max_elems: usize,
+        allow_quantized_byte: bool,
+    ) -> Option<Vec<[f32; 3]>> {
+        let acc = gltf.get("accessors")?.as_array()?.get(acc_idx)?;
+        if acc.get("type")?.as_str()? != "VEC3" {
+            return None;
+        }
+        let comp = acc.get("componentType")?.as_u64()?;
+        let elem_bytes = match comp {
+            5126 => 12usize,
+            5120 if allow_quantized_byte => 3usize,
+            _ => return None,
+        };
+        let count = acc.get("count")?.as_u64()? as usize;
+        if count > max_elems {
+            return None;
+        }
+        if count == 0 {
+            return Some(Vec::new());
+        }
+        let bv_idx = acc.get("bufferView")?.as_u64()? as usize;
+        let bv = gltf.get("bufferViews")?.as_array()?.get(bv_idx)?;
+        let bv_off = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let acc_off = acc.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let default_stride = if comp == 5120 { 4usize } else { 12usize };
+        let stride =
+            bv.get("byteStride").and_then(Value::as_u64).unwrap_or(default_stride as u64) as usize;
+        if stride < elem_bytes {
+            return None;
+        }
+        let start = bv_off.checked_add(acc_off)?;
+        let last_end =
+            start.checked_add((count - 1).checked_mul(stride)?)?.checked_add(elem_bytes)?;
+        if last_end > bin.len() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let off = start + i * stride;
+            if comp == 5126 {
+                let x = f32::from_le_bytes(bin[off..off + 4].try_into().ok()?);
+                let y = f32::from_le_bytes(bin[off + 4..off + 8].try_into().ok()?);
+                let z = f32::from_le_bytes(bin[off + 8..off + 12].try_into().ok()?);
+                out.push([x, y, z]);
+            } else {
+                let x = ((bin[off] as i8) as f32 / 127.0).clamp(-1.0, 1.0);
+                let y = ((bin[off + 1] as i8) as f32 / 127.0).clamp(-1.0, 1.0);
+                let z = ((bin[off + 2] as i8) as f32 / 127.0).clamp(-1.0, 1.0);
+                out.push([x, y, z]);
+            }
+        }
+        Some(out)
+    }
+
+    fn read_gltf_accessor_indices(
+        gltf: &Value,
+        bin: &[u8],
+        acc_idx: usize,
+        max_elems: usize,
+    ) -> Option<Vec<u32>> {
+        let acc = gltf.get("accessors")?.as_array()?.get(acc_idx)?;
+        let comp = acc.get("componentType")?.as_u64()?;
+        let count = acc.get("count")?.as_u64()? as usize;
+        if count > max_elems {
+            return None;
+        }
+        if count == 0 {
+            return Some(Vec::new());
+        }
+        let bv_idx = acc.get("bufferView")?.as_u64()? as usize;
+        let bv = gltf.get("bufferViews")?.as_array()?.get(bv_idx)?;
+        let bv_off = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let acc_off = acc.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let elem = match comp {
+            5121 => 1usize,
+            5123 => 2usize,
+            5125 => 4usize,
+            _ => return None,
+        };
+        let stride = bv.get("byteStride").and_then(Value::as_u64).unwrap_or(elem as u64) as usize;
+        if stride < elem {
+            return None;
+        }
+        let start = bv_off.checked_add(acc_off)?;
+        let last_end = start.checked_add((count - 1).checked_mul(stride)?)?.checked_add(elem)?;
+        if last_end > bin.len() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let off = start + i * stride;
+            let v = match comp {
+                5121 => bin[off] as u32,
+                5123 => u16::from_le_bytes([bin[off], bin[off + 1]]) as u32,
+                5125 => u32::from_le_bytes(bin[off..off + 4].try_into().ok()?),
+                _ => return None,
+            };
+            out.push(v);
+        }
+        Some(out)
+    }
+
+    /// Applies a deferred native Rust parallel BVH AO / 1-bounce irradiance bake directly onto
+    /// a GLB binary's `COLOR_0` accessors in-place (used by `--engine node` `compile_glb`) and
+    /// strips temporary `extras.__tlAOTarget` flags.
+    pub fn bake_glb_ao_parallel(
+        glb: Vec<u8>,
+        req: &DeferredNativeAoRequest,
+        max_tris: usize,
+        max_verts: usize,
+        deadline: Option<Instant>,
+    ) -> Result<Vec<u8>, String> {
+        if glb.len() < 20 || &glb[0..4] != b"glTF" {
+            return Ok(glb);
+        }
+        let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        if &glb[16..20] != b"JSON" || 20 + json_len > glb.len() {
+            return Ok(glb);
+        }
+        let mut gltf: Value = serde_json::from_slice(&glb[20..20 + json_len])
+            .map_err(|e| format!("Failed to parse GLB JSON for deferred native AO: {}", e))?;
+        let bin_hdr = 20 + json_len;
+        if bin_hdr + 8 > glb.len() || &glb[bin_hdr + 4..bin_hdr + 8] != b"BIN\0" {
+            return Ok(glb);
+        }
+        let bin_len = u32::from_le_bytes(glb[bin_hdr..bin_hdr + 4].try_into().unwrap()) as usize;
+        let bin_start = bin_hdr + 8;
+        let bin_end = (bin_start + bin_len).min(glb.len());
+        let mut bin = glb[bin_start..bin_end].to_vec();
+
+        let node_count = gltf.get("nodes").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
+        if node_count == 0 {
+            return Ok(glb);
         }
 
-        let mut patched_accs = std::collections::HashSet::new();
-        for tgt in patch_targets {
-            if !patched_accs.insert(tgt.color_acc) {
-                continue;
-            }
-            let Some(acc) =
-                gltf.get("accessors").and_then(Value::as_array).and_then(|a| a.get(tgt.color_acc))
-            else {
-                continue;
-            };
-            let comp = acc.get("componentType").and_then(Value::as_u64).unwrap_or(0);
-            let acc_type = acc.get("type").and_then(Value::as_str).unwrap_or("");
-            if acc_type != "VEC3" || (comp != 5126 && comp != 5121 && comp != 5123) {
-                continue;
-            }
-            let elem_bytes = match comp {
-                5126 => 12usize,
-                5121 => 3usize,
-                5123 => 6usize,
-                _ => continue,
-            };
-            let default_stride = match comp {
-                5126 => 12usize,
-                5121 => 4usize,
-                5123 => 6usize,
-                _ => continue,
-            };
-            let Some(bv_idx) = acc.get("bufferView").and_then(Value::as_u64).map(|v| v as usize)
-            else {
-                continue;
-            };
-            let Some(bv) =
-                gltf.get("bufferViews").and_then(Value::as_array).and_then(|a| a.get(bv_idx))
-            else {
-                continue;
-            };
-            let bv_off = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let acc_off = acc.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let stride =
-                bv.get("byteStride").and_then(Value::as_u64).unwrap_or(default_stride as u64)
-                    as usize;
-            if stride < elem_bytes {
-                continue;
-            }
-            let Some(start) = bv_off.checked_add(acc_off) else {
-                continue;
-            };
-            let count = (acc.get("count").and_then(Value::as_u64).unwrap_or(0) as usize)
-                .min(tgt.vert_count);
-            for i in 0..count {
-                let Some(off) = start.checked_add(i.saturating_mul(stride)) else {
-                    break;
-                };
-                if off + elem_bytes > bin.len() {
-                    break;
+        // Compute world matrices across glTF scene node hierarchy.
+        let ident =
+            [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let mut world_mats = vec![ident; node_count];
+        let mut visited = vec![false; node_count];
+        let mut stack: Vec<(usize, [f32; 16])> = Vec::new();
+        let default_scene = gltf.get("scene").and_then(Value::as_u64).unwrap_or(0) as usize;
+        if let Some(roots) = gltf
+            .get("scenes")
+            .and_then(Value::as_array)
+            .and_then(|s| s.get(default_scene))
+            .and_then(|s| s.get("nodes"))
+            .and_then(Value::as_array)
+        {
+            for r in roots {
+                if let Some(ri) = r.as_u64().map(|v| v as usize).filter(|&i| i < node_count) {
+                    stack.push((ri, ident));
                 }
-                let (br, bg, bb) = match comp {
-                    5126 => (
-                        f32::from_le_bytes(bin[off..off + 4].try_into().unwrap()),
-                        f32::from_le_bytes(bin[off + 4..off + 8].try_into().unwrap()),
-                        f32::from_le_bytes(bin[off + 8..off + 12].try_into().unwrap()),
-                    ),
-                    5121 => (
-                        bin[off] as f32 / 255.0,
-                        bin[off + 1] as f32 / 255.0,
-                        bin[off + 2] as f32 / 255.0,
-                    ),
-                    5123 => (
-                        u16::from_le_bytes([bin[off], bin[off + 1]]) as f32 / 65535.0,
-                        u16::from_le_bytes([bin[off + 2], bin[off + 3]]) as f32 / 65535.0,
-                        u16::from_le_bytes([bin[off + 4], bin[off + 5]]) as f32 / 65535.0,
-                    ),
-                    _ => break,
+            }
+        }
+        if let Some(nodes_arr) = gltf.get("nodes").and_then(Value::as_array) {
+            while let Some((ni, parent_m)) = stack.pop() {
+                if visited[ni] {
+                    continue;
+                }
+                visited[ni] = true;
+                let local = gltf_node_local_mat4(&nodes_arr[ni]);
+                let wm = crate::spatial_lint::mat4_mul(&parent_m, &local);
+                world_mats[ni] = wm;
+                if let Some(children) = nodes_arr[ni].get("children").and_then(Value::as_array) {
+                    for c in children {
+                        if let Some(ci) = c.as_u64().map(|v| v as usize).filter(|&i| i < node_count)
+                        {
+                            stack.push((ci, wm));
+                        }
+                    }
+                }
+            }
+            // Fallback for any disconnected nodes.
+            for ni in 0..node_count {
+                if !visited[ni] {
+                    world_mats[ni] = gltf_node_local_mat4(&nodes_arr[ni]);
+                }
+            }
+        }
+
+        // Collect target nodes and strip internal `__tlAOTarget` extras marker.
+        let mut target_nodes: Vec<(usize, usize)> = Vec::new();
+        let mut stripped_any = false;
+        if let Some(nodes_arr) = gltf.get_mut("nodes").and_then(Value::as_array_mut) {
+            for (ni, node) in nodes_arr.iter_mut().enumerate() {
+                let mut is_target = false;
+                if let Some(extras) = node.get_mut("extras").and_then(Value::as_object_mut) {
+                    if let Some(v) = extras.remove("__tlAOTarget") {
+                        stripped_any = true;
+                        is_target = v.as_i64() == Some(1)
+                            || v.as_u64() == Some(1)
+                            || v.as_bool() == Some(true);
+                    }
+                }
+                if node
+                    .get("extras")
+                    .and_then(Value::as_object)
+                    .map(|o| o.is_empty())
+                    .unwrap_or(false)
+                {
+                    if let Some(obj) = node.as_object_mut() {
+                        obj.remove("extras");
+                    }
+                }
+                if is_target {
+                    if let Some(mi) = node.get("mesh").and_then(Value::as_u64).map(|v| v as usize) {
+                        target_nodes.push((ni, mi));
+                    }
+                }
+            }
+        }
+        if let Some(meshes_arr) = gltf.get_mut("meshes").and_then(Value::as_array_mut) {
+            for mesh in meshes_arr.iter_mut() {
+                if let Some(extras) = mesh.get_mut("extras").and_then(Value::as_object_mut) {
+                    if extras.remove("__tlAOTarget").is_some() {
+                        stripped_any = true;
+                    }
+                }
+                if mesh
+                    .get("extras")
+                    .and_then(Value::as_object)
+                    .map(|o| o.is_empty())
+                    .unwrap_or(false)
+                {
+                    if let Some(obj) = mesh.as_object_mut() {
+                        obj.remove("extras");
+                    }
+                }
+            }
+        }
+
+        if target_nodes.is_empty() && !stripped_any {
+            return Ok(glb);
+        }
+
+        let tri_cap =
+            req.max_triangles.unwrap_or(max_tris).min(max_tris).min(MAX_TRUSTED_BVH_TRIANGLES);
+        let max_idx_elems = tri_cap.saturating_mul(3);
+
+        struct ColorPatchTarget {
+            color_acc: usize,
+            vert_offset: usize,
+            vert_count: usize,
+        }
+
+        let mut patch_targets: Vec<ColorPatchTarget> = Vec::new();
+        let mut seen_vertex_bufs: std::collections::HashMap<(usize, usize), usize> =
+            std::collections::HashMap::new();
+        let mut all_pos: Vec<f32> = Vec::new();
+        let mut all_norm: Vec<f32> = Vec::new();
+        let mut all_idx: Vec<u32> = Vec::new();
+        let mut tri_albedo: Vec<f32> = Vec::new();
+        let mut tri_emissive: Vec<f32> = Vec::new();
+
+        for (ni, mi) in target_nodes {
+            let Some(prims) = gltf
+                .get("meshes")
+                .and_then(Value::as_array)
+                .and_then(|m| m.get(mi))
+                .and_then(|m| m.get("primitives"))
+                .and_then(Value::as_array)
+            else {
+                continue;
+            };
+            let world = world_mats[ni];
+
+            // Pre-collect union of triangle indices per pos_acc so fallback normals cover all
+            // primitives of multi-material meshes.
+            let mut union_indices_by_pos: std::collections::HashMap<usize, Vec<u32>> =
+                std::collections::HashMap::new();
+            for prim in prims {
+                if prim.get("mode").and_then(Value::as_u64).unwrap_or(4) != 4 {
+                    continue;
+                }
+                let Some(attrs) = prim.get("attributes").and_then(Value::as_object) else {
+                    continue;
                 };
-                let q = tgt.vert_offset + i;
-                let (nr, ng, nb) = if req.bounce {
-                    let raw_ao = baked_irr.get(q * 4).copied().unwrap_or(1.0);
-                    let f = (1.0 - req.intensity * (1.0 - raw_ao)).clamp(0.0, 1.0);
-                    let ir = baked_irr.get(q * 4 + 1).copied().unwrap_or(0.0);
-                    let ig = baked_irr.get(q * 4 + 2).copied().unwrap_or(0.0);
-                    let ib = baked_irr.get(q * 4 + 3).copied().unwrap_or(0.0);
-                    let cr = (f * 0.5 + ir).clamp(0.04, 1.0);
-                    let cg = (f * 0.5 + ig).clamp(0.04, 1.0);
-                    let cb = (f * 0.5 + ib).clamp(0.04, 1.0);
-                    ((br * cr).min(1.0), (bg * cg).min(1.0), (bb * cb).min(1.0))
+                let Some(pos_acc) =
+                    attrs.get("POSITION").and_then(Value::as_u64).map(|v| v as usize)
+                else {
+                    continue;
+                };
+                if attrs.get("NORMAL").is_some() {
+                    continue;
+                }
+                if let Some(idx_acc) =
+                    prim.get("indices").and_then(Value::as_u64).map(|v| v as usize)
+                {
+                    if let Some(v) = read_gltf_accessor_indices(&gltf, &bin, idx_acc, max_idx_elems)
+                    {
+                        union_indices_by_pos.entry(pos_acc).or_default().extend_from_slice(&v);
+                    }
+                }
+            }
+
+            for prim in prims {
+                if prim.get("mode").and_then(Value::as_u64).unwrap_or(4) != 4 {
+                    continue;
+                }
+                let Some(attrs) = prim.get("attributes").and_then(Value::as_object) else {
+                    continue;
+                };
+                let Some(pos_acc) =
+                    attrs.get("POSITION").and_then(Value::as_u64).map(|v| v as usize)
+                else {
+                    continue;
+                };
+                let norm_acc = attrs.get("NORMAL").and_then(Value::as_u64).map(|v| v as usize);
+                let col_acc = attrs.get("COLOR_0").and_then(Value::as_u64).map(|v| v as usize);
+
+                let Some(positions) =
+                    read_gltf_accessor_f32_vec3(&gltf, &bin, pos_acc, max_verts, false)
+                else {
+                    continue;
+                };
+                let vc = positions.len();
+                if vc == 0 {
+                    continue;
+                }
+                let local_idx = if let Some(idx_acc) =
+                    prim.get("indices").and_then(Value::as_u64).map(|v| v as usize)
+                {
+                    match read_gltf_accessor_indices(&gltf, &bin, idx_acc, max_idx_elems) {
+                        Some(v) => v,
+                        None => continue,
+                    }
                 } else {
-                    let raw_ao = baked_ao.get(q).copied().unwrap_or(1.0);
-                    let f = (1.0 - req.intensity * (1.0 - raw_ao)).clamp(0.0, 1.0);
-                    (br * f, bg * f, bb * f)
+                    (0..vc as u32).collect()
                 };
-                match comp {
-                    5126 => {
-                        bin[off..off + 4].copy_from_slice(&nr.to_le_bytes());
-                        bin[off + 4..off + 8].copy_from_slice(&ng.to_le_bytes());
-                        bin[off + 8..off + 12].copy_from_slice(&nb.to_le_bytes());
+                if local_idx.len() < 3 {
+                    continue;
+                }
+
+                let vert_offset = if let Some(&existing_off) = seen_vertex_bufs.get(&(ni, pos_acc))
+                {
+                    if let Some(ca) = col_acc {
+                        patch_targets.push(ColorPatchTarget {
+                            color_acc: ca,
+                            vert_offset: existing_off,
+                            vert_count: vc,
+                        });
                     }
-                    5121 => {
-                        bin[off] = (nr.clamp(0.0, 1.0) * 255.0).round() as u8;
-                        bin[off + 1] = (ng.clamp(0.0, 1.0) * 255.0).round() as u8;
-                        bin[off + 2] = (nb.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    existing_off
+                } else {
+                    if (all_pos.len() / 3).saturating_add(vc) > max_verts {
+                        continue;
                     }
-                    5123 => {
-                        let r16 = (nr.clamp(0.0, 1.0) * 65535.0).round() as u16;
-                        let g16 = (ng.clamp(0.0, 1.0) * 65535.0).round() as u16;
-                        let b16 = (nb.clamp(0.0, 1.0) * 65535.0).round() as u16;
-                        bin[off..off + 2].copy_from_slice(&r16.to_le_bytes());
-                        bin[off + 2..off + 4].copy_from_slice(&g16.to_le_bytes());
-                        bin[off + 4..off + 6].copy_from_slice(&b16.to_le_bytes());
+                    let norms = norm_acc
+                        .and_then(|na| {
+                            read_gltf_accessor_f32_vec3(&gltf, &bin, na, max_verts, true)
+                        })
+                        .filter(|n| n.len() >= vc)
+                        .unwrap_or_else(|| {
+                            let fallback_idx = union_indices_by_pos
+                                .get(&pos_acc)
+                                .map(|v| v.as_slice())
+                                .filter(|s| s.len() >= 3)
+                                .unwrap_or(&local_idx);
+                            compute_fallback_vertex_normals(&positions, fallback_idx)
+                        });
+                    let off = all_pos.len() / 3;
+                    all_pos.reserve(vc * 3);
+                    all_norm.reserve(vc * 3);
+                    for vi in 0..vc {
+                        let wp = crate::spatial_lint::mat4_transform_point(&world, positions[vi]);
+                        let wn = transform_normal_mat4(&world, norms[vi]);
+                        all_pos.extend_from_slice(&wp);
+                        all_norm.extend_from_slice(&wn);
                     }
-                    _ => {}
+                    seen_vertex_bufs.insert((ni, pos_acc), off);
+                    if let Some(ca) = col_acc {
+                        patch_targets.push(ColorPatchTarget {
+                            color_acc: ca,
+                            vert_offset: off,
+                            vert_count: vc,
+                        });
+                    }
+                    off
+                };
+
+                let (alb, em) = if req.bounce {
+                    let mat = prim.get("material").and_then(Value::as_u64).and_then(|idx| {
+                        gltf.get("materials")
+                            .and_then(Value::as_array)
+                            .and_then(|a| a.get(idx as usize))
+                    });
+                    let base_col = mat
+                        .and_then(|m| m.get("pbrMetallicRoughness"))
+                        .and_then(|p| p.get("baseColorFactor"))
+                        .and_then(Value::as_array)
+                        .filter(|a| a.len() >= 3)
+                        .map(|a| {
+                            [
+                                a[0].as_f64().unwrap_or(0.8) as f32,
+                                a[1].as_f64().unwrap_or(0.8) as f32,
+                                a[2].as_f64().unwrap_or(0.8) as f32,
+                            ]
+                        })
+                        .unwrap_or([0.8, 0.8, 0.8]);
+                    let em_strength = mat
+                        .and_then(|m| m.get("extensions"))
+                        .and_then(|e| e.get("KHR_materials_emissive_strength"))
+                        .and_then(|e| e.get("emissiveStrength"))
+                        .and_then(Value::as_f64)
+                        .map(|v| v as f32)
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                        .unwrap_or(1.0);
+                    let em_fac = mat
+                        .and_then(|m| m.get("emissiveFactor"))
+                        .and_then(Value::as_array)
+                        .filter(|a| a.len() >= 3)
+                        .map(|a| {
+                            [
+                                a[0].as_f64().unwrap_or(0.0) as f32 * em_strength,
+                                a[1].as_f64().unwrap_or(0.0) as f32 * em_strength,
+                                a[2].as_f64().unwrap_or(0.0) as f32 * em_strength,
+                            ]
+                        })
+                        .unwrap_or([0.0, 0.0, 0.0]);
+                    (base_col, em_fac)
+                } else {
+                    ([0.8, 0.8, 0.8], [0.0, 0.0, 0.0])
+                };
+
+                for tri in local_idx.chunks_exact(3) {
+                    if all_idx.len() / 3 >= tri_cap {
+                        break;
+                    }
+                    let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                    if i0 < vc && i1 < vc && i2 < vc {
+                        all_idx.push((vert_offset + i0) as u32);
+                        all_idx.push((vert_offset + i1) as u32);
+                        all_idx.push((vert_offset + i2) as u32);
+                        if req.bounce {
+                            tri_albedo.extend_from_slice(&alb);
+                            tri_emissive.extend_from_slice(&em);
+                        }
+                    }
                 }
             }
         }
-    }
 
-    // Re-frame GLB with cleaned JSON and patched BIN chunk.
-    let mut new_json = serde_json::to_vec(&gltf)
-        .map_err(|e| format!("Failed to serialize GLB JSON after deferred native AO: {}", e))?;
-    while new_json.len() % 4 != 0 {
-        new_json.push(b' ');
+        if !patch_targets.is_empty() && all_idx.len() >= 3 {
+            let baked_ao;
+            let baked_irr;
+            if req.bounce {
+                baked_irr = compute_vertex_irradiance_native_with_deadline(
+                    &all_pos,
+                    &all_idx,
+                    &tri_albedo,
+                    &tri_emissive,
+                    &all_pos,
+                    &all_norm,
+                    req.samples,
+                    req.radius,
+                    req.bias,
+                    req.sun_dir,
+                    req.sun_color,
+                    req.sky_color,
+                    req.bounce_intensity,
+                    req.emissive_boost,
+                    tri_cap,
+                    max_verts,
+                    deadline,
+                )?;
+                baked_ao = Vec::new();
+            } else {
+                baked_ao = compute_vertex_ao_native_with_deadline(
+                    &all_pos,
+                    &all_idx,
+                    &all_pos,
+                    &all_norm,
+                    req.samples,
+                    req.radius,
+                    req.bias,
+                    tri_cap,
+                    max_verts,
+                    deadline,
+                )?;
+                baked_irr = Vec::new();
+            }
+
+            let mut patched_accs = std::collections::HashSet::new();
+            for tgt in patch_targets {
+                if !patched_accs.insert(tgt.color_acc) {
+                    continue;
+                }
+                let Some(acc) = gltf
+                    .get("accessors")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.get(tgt.color_acc))
+                else {
+                    continue;
+                };
+                let comp = acc.get("componentType").and_then(Value::as_u64).unwrap_or(0);
+                let acc_type = acc.get("type").and_then(Value::as_str).unwrap_or("");
+                if acc_type != "VEC3" || (comp != 5126 && comp != 5121 && comp != 5123) {
+                    continue;
+                }
+                let elem_bytes = match comp {
+                    5126 => 12usize,
+                    5121 => 3usize,
+                    5123 => 6usize,
+                    _ => continue,
+                };
+                let default_stride = match comp {
+                    5126 => 12usize,
+                    5121 => 4usize,
+                    5123 => 6usize,
+                    _ => continue,
+                };
+                let Some(bv_idx) =
+                    acc.get("bufferView").and_then(Value::as_u64).map(|v| v as usize)
+                else {
+                    continue;
+                };
+                let Some(bv) =
+                    gltf.get("bufferViews").and_then(Value::as_array).and_then(|a| a.get(bv_idx))
+                else {
+                    continue;
+                };
+                let bv_off = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let acc_off = acc.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let stride =
+                    bv.get("byteStride").and_then(Value::as_u64).unwrap_or(default_stride as u64)
+                        as usize;
+                if stride < elem_bytes {
+                    continue;
+                }
+                let Some(start) = bv_off.checked_add(acc_off) else {
+                    continue;
+                };
+                let count = (acc.get("count").and_then(Value::as_u64).unwrap_or(0) as usize)
+                    .min(tgt.vert_count);
+                for i in 0..count {
+                    let Some(off) = start.checked_add(i.saturating_mul(stride)) else {
+                        break;
+                    };
+                    if off + elem_bytes > bin.len() {
+                        break;
+                    }
+                    let (br, bg, bb) = match comp {
+                        5126 => (
+                            f32::from_le_bytes(bin[off..off + 4].try_into().unwrap()),
+                            f32::from_le_bytes(bin[off + 4..off + 8].try_into().unwrap()),
+                            f32::from_le_bytes(bin[off + 8..off + 12].try_into().unwrap()),
+                        ),
+                        5121 => (
+                            bin[off] as f32 / 255.0,
+                            bin[off + 1] as f32 / 255.0,
+                            bin[off + 2] as f32 / 255.0,
+                        ),
+                        5123 => (
+                            u16::from_le_bytes([bin[off], bin[off + 1]]) as f32 / 65535.0,
+                            u16::from_le_bytes([bin[off + 2], bin[off + 3]]) as f32 / 65535.0,
+                            u16::from_le_bytes([bin[off + 4], bin[off + 5]]) as f32 / 65535.0,
+                        ),
+                        _ => break,
+                    };
+                    let q = tgt.vert_offset + i;
+                    let (nr, ng, nb) = if req.bounce {
+                        let raw_ao = baked_irr.get(q * 4).copied().unwrap_or(1.0);
+                        let f = (1.0 - req.intensity * (1.0 - raw_ao)).clamp(0.0, 1.0);
+                        let ir = baked_irr.get(q * 4 + 1).copied().unwrap_or(0.0);
+                        let ig = baked_irr.get(q * 4 + 2).copied().unwrap_or(0.0);
+                        let ib = baked_irr.get(q * 4 + 3).copied().unwrap_or(0.0);
+                        let cr = (f * 0.5 + ir).clamp(0.04, 1.0);
+                        let cg = (f * 0.5 + ig).clamp(0.04, 1.0);
+                        let cb = (f * 0.5 + ib).clamp(0.04, 1.0);
+                        ((br * cr).min(1.0), (bg * cg).min(1.0), (bb * cb).min(1.0))
+                    } else {
+                        let raw_ao = baked_ao.get(q).copied().unwrap_or(1.0);
+                        let f = (1.0 - req.intensity * (1.0 - raw_ao)).clamp(0.0, 1.0);
+                        (br * f, bg * f, bb * f)
+                    };
+                    match comp {
+                        5126 => {
+                            bin[off..off + 4].copy_from_slice(&nr.to_le_bytes());
+                            bin[off + 4..off + 8].copy_from_slice(&ng.to_le_bytes());
+                            bin[off + 8..off + 12].copy_from_slice(&nb.to_le_bytes());
+                        }
+                        5121 => {
+                            bin[off] = (nr.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            bin[off + 1] = (ng.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            bin[off + 2] = (nb.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        }
+                        5123 => {
+                            let r16 = (nr.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                            let g16 = (ng.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                            let b16 = (nb.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                            bin[off..off + 2].copy_from_slice(&r16.to_le_bytes());
+                            bin[off + 2..off + 4].copy_from_slice(&g16.to_le_bytes());
+                            bin[off + 4..off + 6].copy_from_slice(&b16.to_le_bytes());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        // Re-frame GLB with cleaned JSON and patched BIN chunk.
+        let mut new_json = serde_json::to_vec(&gltf)
+            .map_err(|e| format!("Failed to serialize GLB JSON after deferred native AO: {}", e))?;
+        while new_json.len() % 4 != 0 {
+            new_json.push(b' ');
+        }
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let total_len = 12 + 8 + new_json.len() + 8 + bin.len();
+        let mut out = Vec::with_capacity(total_len);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total_len as u32).to_le_bytes());
+        out.extend_from_slice(&(new_json.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"JSON");
+        out.extend_from_slice(&new_json);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"BIN\0");
+        out.extend_from_slice(&bin);
+        Ok(out)
     }
-    while bin.len() % 4 != 0 {
-        bin.push(0);
-    }
-    let total_len = 12 + 8 + new_json.len() + 8 + bin.len();
-    let mut out = Vec::with_capacity(total_len);
-    out.extend_from_slice(b"glTF");
-    out.extend_from_slice(&2u32.to_le_bytes());
-    out.extend_from_slice(&(total_len as u32).to_le_bytes());
-    out.extend_from_slice(&(new_json.len() as u32).to_le_bytes());
-    out.extend_from_slice(b"JSON");
-    out.extend_from_slice(&new_json);
-    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
-    out.extend_from_slice(b"BIN\0");
-    out.extend_from_slice(&bin);
-    Ok(out)
 }
+
+#[cfg(feature = "boa")]
+pub use deferred_ao::*;
 
 #[cfg(test)]
 mod tests {
