@@ -79,12 +79,22 @@ export interface WebGPUPathTracerLike {
   dispose?(): void;
 }
 
-/** Optional OIDN denoiser wiring (`oidn-webgpu` + weights are host supplied). */
+/**
+ * OIDN denoiser wiring. The WebGPU backend bundle registers a complete
+ * default (bundled `oidn-webgpu` + pinned, hash-verified CDN weights); a
+ * partial config (e.g. only a self-hosted `auxWeightsUrl`) is merged over it.
+ */
 export interface OidnDenoiserConfig {
-  // tslint:disable-next-line:no-any `initUNetFromURL` from `oidn-webgpu`.
-  readonly initUNetFromURL: (...args: any[]) => unknown;
-  readonly auxWeightsUrl: string;
+  /** `initUNetFromURL(url, {device}, options)` (`oidn-webgpu` 0.6 contract). */
+  // tslint:disable-next-line:no-any
+  readonly initUNetFromURL?: (...args: any[]) => unknown;
+  /** Guided HDR weights (`rt_hdr_alb_nrm*.tza`). */
+  readonly auxWeightsUrl?: string;
   readonly colorWeightsUrl?: string;
+  /** Max OIDN tile edge in pixels (`null`/unset keeps oidn-webgpu defaults). */
+  readonly maxTileSize?: number | null;
+  /** Starts downloading `url` early so it overlaps tracing (optional). */
+  readonly prefetch?: (url: string) => Promise<void>;
 }
 
 /** Everything needed to run `WebGPUPathTracer` on an offscreen `WebGPURenderer`. */
