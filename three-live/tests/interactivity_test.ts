@@ -908,6 +908,108 @@ console.log('=== Running KHR_interactivity Plugin Tests ===');
   );
 }
 
+{
+  // Viewer rebuild (context restore / pool rehydrate): exportState/importState
+  // carries variables, flow counters and scene pointer writes (an opened
+  // door stays open) and never lands on a different graph.
+  const makeDoorGltf = () => ({
+    asset: {version: '2.0'},
+    nodes: [{name: 'Door', translation: [0, 0, 0]}],
+    extensions: {
+      KHR_interactivity: {
+        declarations: [
+          {op: 'event/onStart'},
+          {op: 'pointer/set'},
+          {op: 'event/receive'},
+          {op: 'variable/set'},
+          {op: 'pointer/set'},
+          {op: 'flow/doN'},
+        ],
+        variables: [{id: 'open', type: 'bool', value: false}],
+        nodes: [
+          {declaration: 0, flows: {out: {node: 1}}},
+          {declaration: 1, configuration: {pointer: '/nodes/0/translation'}, values: {value: {value: [0, 0, 0]}}},
+          {declaration: 2, configuration: {event: 'open'}, flows: {out: {node: 5}}},
+          {declaration: 3, configuration: {variable: 'open'}, values: {value: {value: true}}, flows: {out: {node: 4}}},
+          {declaration: 4, configuration: {pointer: '/nodes/0/translation'}, values: {value: {value: [0, 0, 1]}}},
+          {declaration: 5, values: {n: {value: 5}}, flows: {out: {node: 3}}},
+        ],
+      },
+    },
+  });
+  const g1 = makeDoorGltf();
+  const v1 = createMockViewerFromGLBData({gltf: g1, bin: new ArrayBuffer(0)});
+  sendInteractivityEvent(v1, 'open');
+  const vm1 = getInteractivityVM(v1)!;
+  const exported = vm1.exportState();
+  const varsBefore = new Map(exported.vars);
+  assert(varsBefore.get('open') === true && g1.nodes[0].translation[2] === 1, 'door opened before the rebuild');
+  const snap = interactivityPlugin.captureViewerState!(v1) as {vm: unknown};
+  assert(JSON.parse(JSON.stringify(snap)) !== null && Boolean(snap.vm), 'plugin state is plain, cloneable data');
+
+  const g2 = makeDoorGltf();
+  const v2 = createMockViewerFromGLBData({gltf: g2, bin: new ArrayBuffer(0)}); // onStart closes
+  assert(g2.nodes[0].translation[2] === 0, 'rebuilt viewer starts closed (onStart)');
+  interactivityPlugin.restoreViewerState!(v2, JSON.parse(JSON.stringify(snap)));
+  const vm2 = getInteractivityVM(v2)!;
+  const after = new Map(vm2.exportState().vars);
+  const doN = new Map(vm2.exportState().doN);
+  assert(g2.nodes[0].translation[2] === 1 && after.get('open') === true, 'restore replays the door pointer write + variable');
+  assert(doN.get(5) === 1, 'restore carries flow/doN counters');
+
+  // Different graph: state is ignored.
+  const g3 = makeDoorGltf();
+  g3.extensions.KHR_interactivity.nodes.pop();
+  g3.extensions.KHR_interactivity.nodes[2] = {declaration: 2, configuration: {event: 'open'}, flows: {out: {node: 3}}};
+  const v3 = createMockViewerFromGLBData({gltf: g3, bin: new ArrayBuffer(0)});
+  interactivityPlugin.restoreViewerState!(v3, snap);
+  assert(g3.nodes[0].translation[2] === 0, 'state from a different graph is not applied');
+
+  // Same op sequence with different variable defaults: different graphKey -> ignored.
+  const g3b = makeDoorGltf();
+  (g3b.extensions.KHR_interactivity.variables[0] as any).value = true;
+  const v3b = createMockViewerFromGLBData({gltf: g3b, bin: new ArrayBuffer(0)});
+  interactivityPlugin.restoreViewerState!(v3b, snap);
+  assert(g3b.nodes[0].translation[2] === 0, 'graphKey distinguishes config/variable changes');
+
+  // Lossless clone preserves undefined, NaN, and +/-Infinity without JSON corruption.
+  const specialSnap = vm1.exportState();
+  const withSpecial = {
+    ...specialSnap,
+    vars: [
+      ...specialSnap.vars,
+      ['u', undefined],
+      ['n', NaN],
+      ['posInf', Infinity],
+      ['negInf', -Infinity],
+    ] as Array<[string | number, any]>,
+  };
+  vm2.importState(withSpecial);
+  const varsAfterSpecial = new Map(vm2.exportState().vars);
+  assert(
+    varsAfterSpecial.has('u') &&
+      varsAfterSpecial.get('u') === undefined &&
+      Number.isNaN(varsAfterSpecial.get('n')) &&
+      varsAfterSpecial.get('posInf') === Infinity &&
+      varsAfterSpecial.get('negInf') === -Infinity,
+    'importState/exportState preserves undefined, NaN, and +/-Infinity losslessly',
+  );
+
+  // Malformed or over-cap importState is rejected atomically without clearing live state.
+  const beforeBad = vm2.exportState();
+  vm2.importState({...beforeBad, vars: 'not-an-array'} as any);
+  vm2.importState({...beforeBad, tweens: [{pointer: '/nodes/0/translation', done: {node: 999}}]} as any);
+  vm2.importState({
+    ...beforeBad,
+    writes: Array.from({length: 5000}, (_, i) => [`/nodes/${i}/translation`, [0, 0, 0]]),
+  } as any);
+  const afterBad = new Map(vm2.exportState().vars);
+  assert(
+    afterBad.get('open') === true && afterBad.get('posInf') === Infinity,
+    'malformed or over-cap importState is an atomic no-op',
+  );
+}
+
 console.log(
   `\n=== KHR_interactivity Tests Summary: ${passed} passed, ${failed} failed ===`,
 );

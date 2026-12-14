@@ -128,6 +128,19 @@ export interface ThreeLivePlugin {
   onContextRestored?(gl: WebGL2RenderingContext, viewer: any): void;
   onDestroy?(gl: WebGL2RenderingContext, viewer: any): void;
   onDispose?(viewer: any): void;
+  /**
+   * Captures plugin runtime state for `viewer` before `<three-live>` rebuilds
+   * it (WebGL context restore, context-pool eviction). Return plain,
+   * structured-cloneable data, or `undefined` for nothing to keep.
+   */
+  // tslint:disable-next-line:no-any
+  captureViewerState?(viewer: any): unknown;
+  /**
+   * Re-applies {@link captureViewerState} output to the rebuilt viewer once
+   * the same model has reloaded (after `onLoadModel`, before `'load'`).
+   */
+  // tslint:disable-next-line:no-any
+  restoreViewerState?(viewer: any, state: unknown): void;
 }
 
 /**

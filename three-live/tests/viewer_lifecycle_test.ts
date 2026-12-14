@@ -483,6 +483,73 @@ async function run(): Promise<void> {
           `restores camera orbit after context loss (got ${restoredOrbit.toString()})`,
         );
 
+        // Plugin state + clamped animation survive context restore, dropPendingPlayback,
+        // and animation-name/autoplay attribute changes while evicted.
+        let pluginCaptured = 0;
+        let pluginRestoredValue: unknown = null;
+        const statePlugin = {
+          name: '__test_restore_state_plugin__',
+          captureViewerState: () => {
+            pluginCaptured++;
+            return {doorOpen: true};
+          },
+          restoreViewerState: (_v: unknown, st: unknown) => {
+            pluginRestoredValue = st;
+          },
+        };
+        registerPlugin(statePlugin);
+        try {
+          const vAny = el.viewer as any;
+          vAny.playAnimation(el.availableAnimations[0], {clamp: true, duration: 1});
+          for (let i = 0; i < 4; i++) vAny.stepFrame(0.1);
+          const uBefore = vAny.clampedAnims.get(el.availableAnimations[0])?.u ?? 0;
+          assert(uBefore > 0.3, `clamped anim advanced before context loss (u=${uBefore})`);
+
+          // Context restore calls plugin capture/restoreViewerState and keeps clamped anim.
+          const viewer4 = el.viewer;
+          canvasRef.dispatchEvent({type: 'webglcontextlost', preventDefault: () => {}});
+          canvasRef.dispatchEvent({type: 'webglcontextrestored'});
+          for (let i = 0; i < 30; i++) {
+            if (el.viewer && el.viewer !== viewer4 && el.viewer.meshes.length === 1) break;
+            await new Promise((r) => setTimeout(r, 20));
+          }
+          await new Promise((r) => setTimeout(r, 100));
+          const uAfterCtx = (el.viewer as any).clampedAnims.get(el.availableAnimations[0])?.u ?? 0;
+          assert(
+            pluginCaptured >= 1 &&
+              (pluginRestoredValue as {doorOpen?: boolean} | null)?.doorOpen === true &&
+              approx(uAfterCtx, uBefore, 1e-2),
+            `context restore invokes plugin state hooks and preserves clamped pose (u=${uAfterCtx})`,
+          );
+
+          // Pool eviction + pause() while evicted preserves clamped pose with running=false.
+          elAny.evictFromContextPool();
+          el.pause();
+          elAny.rehydrateFromContextPool();
+          await waitViewer();
+          const stAfterPause = (el.viewer as any).clampedAnims.get(el.availableAnimations[0]);
+          assert(
+            Boolean(stAfterPause) && approx(stAfterPause.u, uBefore, 1e-2) && stAfterPause.running === false,
+            `pause() while evicted keeps clamped pose paused (u=${stAfterPause?.u}, running=${stAfterPause?.running})`,
+          );
+
+          // Pool eviction + autoplay attribute change while evicted still preserves clamped pose.
+          elAny.evictFromContextPool();
+          el.setAttribute('autoplay', '');
+          elAny.rehydrateFromContextPool();
+          await waitViewer();
+          const stAfterAttr = (el.viewer as any).clampedAnims.get(el.availableAnimations[0]);
+          assert(
+            Boolean(stAfterAttr) && approx(stAfterAttr.u, uBefore, 1e-2),
+            `attribute change while evicted preserves clamped pose (u=${stAfterAttr?.u})`,
+          );
+          el.removeAttribute('autoplay');
+        } finally {
+          const plugins = getSharedRegistry().plugins;
+          const idx = plugins.findIndex((p) => p.name === statePlugin.name);
+          if (idx >= 0) plugins.splice(idx, 1);
+        }
+
         el.disconnectedCallback();
       } finally {
         (globalThis as any).IntersectionObserver = origIO;

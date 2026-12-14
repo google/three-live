@@ -523,6 +523,102 @@ async function run(): Promise<void> {
     view.dispose();
   }
 
+  // 5b. Viewer rebuild: clamped (interactivity-style) + appended animations round-trip
+  {
+    const makeClip = (name: string, dur: number) =>
+      new THREE.AnimationClip(name, dur, [
+        new THREE.VectorKeyframeTrack('Rig.position', [0, dur], [0, 0, 0, 1, 0, 0]),
+      ]);
+    const build = () => {
+      const {view} = makeTestView({});
+      const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+      m.name = 'Rig';
+      attachMeshes(view, [m]);
+      const anyV = view as any;
+      anyV.threeClips = [makeClip('Idle', 2.0), makeClip('Door', 1.0), makeClip('Wave', 1.0)];
+      anyV.initMixer(anyV.modelRoot);
+      return {view, anyV};
+    };
+    const a = build();
+    a.anyV.playAnimation('Door', {clamp: true, duration: 1});
+    a.view.stepFrame(0.1);
+    a.view.stepFrame(0.1);
+    a.view.stepFrame(0.1);
+    a.view.setAnimationName('Idle');
+    a.anyV.appendAnimation('Wave', {weight: 0.6, timeScale: 2, repetitions: 3});
+    const st = a.anyV.captureAnimationState();
+    const door = a.anyV.clampedAnims.get('Door');
+    assert(st.clamped.length === 1 && near(st.clamped[0].u, door.u) && st.clamped[0].targetU === 1, 'captures clamped progress');
+    assert(st.appended.length === 1 && near(st.appended[0].action.weight, 0.6), 'captures appended layer');
+
+    const b = build();
+    b.view.setAnimationName('Idle');
+    b.anyV.restoreAnimationState(st);
+    const door2 = b.anyV.clampedAnims.get('Door');
+    assert(Boolean(door2) && near(door2.u, door.u) && door2.targetU === 1 && door2.running === door.running, 'restores clamped progress + target');
+    assert(near(door2.action.time, door.action.time, 1e-3), 'restored clamped pose time matches');
+    const wave2 = b.anyV.mixer.existingAction(b.anyV.threeClips[2]);
+    assert(
+      b.anyV.getAppendedAnimations().join(',') === 'Wave' && near(wave2.weight, 0.6) && near(wave2.timeScale, 2),
+      'restores appended layer (weight, speed)',
+    );
+
+    // A clamped animation started by onStart during the reload is replaced.
+    const c = build();
+    c.anyV.playAnimation('Door', {clamp: true, duration: 1, speed: -1});
+    c.anyV.restoreAnimationState({...st, clamped: []});
+    assert(c.anyV.clampedAnims.size === 0, 'restore drops clamped state not in the snapshot');
+
+    // Clamped + appended referencing the same clip: clamped wins (appended does not unpause it).
+    const d = build();
+    const sameClipSt = {
+      ...st,
+      appended: [{action: {clip: 1, time: 0.2, paused: false, weight: 0.8, timeScale: 1, loop: THREE.LoopRepeat, repetitions: Infinity, clampWhenFinished: false, zeroSlopeAtStart: true, zeroSlopeAtEnd: true}}],
+    };
+    d.anyV.restoreAnimationState(sameClipSt);
+    const doorD = d.anyV.clampedAnims.get('Door');
+    assert(
+      Boolean(doorD) && doorD.action.paused === true && d.anyV.getAppendedAnimations().length === 0,
+      'appended restore skips clips owned by clamped animations',
+    );
+
+    // skipPrimary preserves the reloaded primary clip & playing flag while restoring clamped + appended.
+    const e = build();
+    e.view.playAnimation('Idle');
+    assert(e.anyV.playingAnimation === true && e.anyV.activeAction?.getClip().name === 'Idle', 'pre-condition: Idle playing');
+    e.anyV.restoreAnimationState({...st, primary: null, playing: false}, {skipPrimary: true});
+    assert(
+      e.anyV.playingAnimation === true &&
+        e.anyV.activeAction?.getClip().name === 'Idle' &&
+        e.anyV.clampedAnims.has('Door') &&
+        e.anyV.getAppendedAnimations().join(',') === 'Wave',
+      'skipPrimary keeps new primary clip + playing state while restoring clamped and appended layers',
+    );
+
+    // !skipPrimary with null primary stops any active primary action left over from onStart.
+    const f = build();
+    f.view.playAnimation('Idle');
+    f.anyV.restoreAnimationState({...st, primary: null, playing: false});
+    assert(f.anyV.activeAction === null && f.anyV.playingAnimation === false, 'null primary stops leftover activeAction');
+
+    // Duplicate clip names in appended capture match resolveBlend (last clip wins).
+    const g = build();
+    g.anyV.threeClips = [makeClip('Idle', 2.0), makeClip('Dup', 1.0), makeClip('Dup', 3.0)];
+    g.anyV.initMixer(g.anyV.modelRoot);
+    g.view.setAnimationName('Idle');
+    g.anyV.appendAnimation('Dup', {weight: 0.7});
+    const stG = g.anyV.captureAnimationState();
+    assert(stG.appended.length === 1 && stG.appended[0].action.clip === 2, 'appended capture picks last clip for duplicate names');
+
+    a.view.dispose();
+    b.view.dispose();
+    c.view.dispose();
+    d.view.dispose();
+    e.view.dispose();
+    f.view.dispose();
+    g.view.dispose();
+  }
+
   // 6. Audit regression suite (P0/P1/P2 fixes)
   {
     const {view} = makeTestView();
