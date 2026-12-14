@@ -106,6 +106,15 @@ async function run(): Promise<void> {
     box.name = 'HeroBox';
     scene.add(box);
     const glb = sceneToGLB(scene);
+    // Same scene with a baked `animate(t)` clip, for playback-restore checks.
+    const animScene = new THREE.Scene();
+    const animBox = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    animBox.name = 'HeroBox';
+    animScene.add(animBox);
+    animScene.userData.animate = (t: number) => {
+      animBox.rotation.y = t;
+    };
+    const animGlb = sceneToGLB(animScene);
 
     // 1. Demand-driven RAF sleeps when idle and wakes on mutations
     {
@@ -340,7 +349,7 @@ async function run(): Promise<void> {
       try {
         const el = new TestEl();
         el.connectedCallback();
-        await el.loadModel(glb);
+        await el.loadModel(animGlb);
         assert(el.viewer !== null, 'viewer created on connectedCallback');
         assert(ioCallback !== null, 'IntersectionObserver registered');
 
@@ -355,6 +364,13 @@ async function run(): Promise<void> {
         // Back on screen resumes viewer
         ioCallback!([{isIntersecting: true}]);
         assert(!el.viewer!.isPaused(), 'onscreen IntersectionObserver resumes viewer');
+
+        // Animation playback state to carry across the restore: paused, scrubbed, 2x speed.
+        assert(el.availableAnimations.length === 1, 'baked animate(t) clip available');
+        el.play();
+        el.pause();
+        el.timeScale = 2;
+        el.currentTime = 1.25;
 
         // WebGL context lost calls preventDefault() and pauses
         el.viewer!.setCamera(60, 20, 4.5);
@@ -397,6 +413,63 @@ async function run(): Promise<void> {
           if (o.isMesh) modelRoots++;
         });
         assert(modelRoots === 1, `context restore does not duplicate the model (got ${modelRoots} meshes)`);
+        assert(
+          el.paused && approx(el.currentTime, 1.25, 1e-3) && el.timeScale === 2,
+          `context restore keeps paused animation time + speed (paused=${el.paused}, t=${el.currentTime}, speed=${el.timeScale})`,
+        );
+
+        // A playing animation keeps playing across a second loss/restore.
+        el.play();
+        const viewer2 = el.viewer;
+        canvasRef.dispatchEvent({type: 'webglcontextlost', preventDefault: () => {}});
+        canvasRef.dispatchEvent({type: 'webglcontextrestored'});
+        for (let i = 0; i < 30; i++) {
+          if (el.viewer && el.viewer !== viewer2 && el.viewer.meshes.length === 1) break;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        await new Promise((r) => setTimeout(r, 100));
+        assert(el.viewer !== viewer2 && !el.paused, 'context restore resumes a playing animation');
+
+        // API changes made while the context is lost survive the restore.
+        const viewer3 = el.viewer;
+        canvasRef.dispatchEvent({type: 'webglcontextlost', preventDefault: () => {}});
+        el.pause();
+        el.currentTime = 0.5;
+        canvasRef.dispatchEvent({type: 'webglcontextrestored'});
+        for (let i = 0; i < 30; i++) {
+          if (el.viewer && el.viewer !== viewer3 && el.viewer.meshes.length === 1) break;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        await new Promise((r) => setTimeout(r, 100));
+        assert(
+          el.viewer !== viewer3 && el.paused && approx(el.currentTime, 0.5, 1e-3),
+          `pause/seek during context loss survive the restore (paused=${el.paused}, t=${el.currentTime})`,
+        );
+
+        // Pool eviction + rehydrate carries playback too; API calls while
+        // evicted are the page's latest intent and win over the snapshot.
+        const elAny = el as unknown as {
+          evictFromContextPool: () => void;
+          rehydrateFromContextPool: () => void;
+        };
+        const waitViewer = async () => {
+          for (let i = 0; i < 40; i++) {
+            if (el.viewer && el.viewer.meshes.length === 1 && el.loaded) break;
+            await new Promise((r) => setTimeout(r, 20));
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        };
+        el.play();
+        elAny.evictFromContextPool();
+        const evictedOk = el.viewer === null;
+        elAny.rehydrateFromContextPool();
+        await waitViewer();
+        assert(evictedOk && el.viewer !== null && !el.paused, 'pool rehydrate resumes a playing animation');
+        elAny.evictFromContextPool();
+        el.pause();
+        elAny.rehydrateFromContextPool();
+        await waitViewer();
+        assert(el.viewer !== null && el.paused, 'pause() while evicted wins over the saved playing state');
         const restoredOrbit = el.viewer!.getCameraOrbit();
         assert(
           approx(restoredOrbit.theta, (60 * Math.PI) / 180, 0.05) &&
