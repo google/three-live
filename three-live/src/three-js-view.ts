@@ -509,7 +509,7 @@ export interface EffectComposerInterface {
   setRenderer?(renderer: unknown): void;
   setMainScene?(scene: unknown): void;
   setMainCamera?(camera: unknown): void;
-  setSize?(width: number, height: number): void;
+  setSize?(width: number, height: number, updateStyle?: boolean): void;
   beforeRender?(time: number, delta: number): void;
   render(deltaTime?: number): void;
 }
@@ -2144,7 +2144,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.renderer.setSize(w, h, false);
     const [pxW, pxH] = viewPxSize(this, dpr, w, h);
     const pr5 = vPr5(this);
-    pr5.ec?.setSize?.(pxW, pxH);
+    pr5.ec?.setSize?.(pxW, pxH, false);
     pr5.er?.resize?.(pxW, pxH);
     const key = String(dpr);
     if (!this.opts.onRenderScale || key === this.lastRenderScaleKey) return;
@@ -2829,6 +2829,7 @@ export class ThreeJsView implements WebSceneRenderer {
         } else {
           this.renderer.setRenderTarget?.(null);
           if (!xrOverride) this.renderer.autoClear = true;
+          this.renderer.toneMapping = mapToneMappingToThree(this.toneMappingMode);
           this.renderer.render(this.scene, renderCam);
         }
         // On WebGPURenderer, Three.js switches `renderCam.coordinateSystem` to
@@ -6011,14 +6012,16 @@ export class ThreeJsView implements WebSceneRenderer {
     pr5.ec = composer;
     pr5.et = 0;
     if (composer) {
+      (this.scene as {queueRender?: () => void}).queueRender ??= () => this.requestRender();
       composer.setRenderer?.(this.renderer);
       composer.setMainCamera?.(this.camera);
       composer.setMainScene?.(this.scene);
       const [w, h] = viewPxSize(this, this.getEffectiveDpr(), this.lastCssWidth || this.canvas?.width || 300, this.lastCssHeight || this.canvas?.height || 150);
-      composer.setSize?.(w, h);
+      composer.setSize?.(w, h, false);
     } else if (this.renderer) {
       this.renderer.setRenderTarget?.(null);
       this.renderer.autoClear = true;
+      this.renderer.toneMapping = mapToneMappingToThree(this.toneMappingMode);
     }
     this.requestRender();
   }
