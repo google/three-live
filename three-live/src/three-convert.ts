@@ -173,6 +173,19 @@ export interface XRMeshTraits {
       };
   /** Excludes this node from auto-framing, shadow frustum, AR scale, & explode radius. */
   boundsIgnore?: boolean;
+  /** Opt-in real-time off-axis planar reflection mirror (`{ resolution, roughness, maxDistance }`). */
+  planarMirror?:
+    | boolean
+    | {
+        enabled?: boolean;
+        resolution?: number;
+        roughness?: number;
+        maxDistance?: number;
+        normal?: [number, number, number];
+        tint?: string;
+        samples?: number;
+        clipBias?: number;
+      };
   /**
    * Collision proxy mode for walkthrough, ray queries, and mobile physics:
    * `true` (default triangle mesh), `false` (decorative, ignored), `'box'` /

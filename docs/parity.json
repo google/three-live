@@ -3201,6 +3201,25 @@
       }
     },
     {
+      "id": "trait:planarMirror",
+      "category": "trait",
+      "name": "userData.xr.planarMirror",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/planar_mirror_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/PlanarMirrorControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/PlanarMirrorControllerTest.kt"
+        }
+      }
+    },
+    {
       "id": "trait:navigable",
       "category": "trait",
       "name": "userData.xr.navigable",
@@ -5824,6 +5843,25 @@
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/IrradianceBakeN9Test.kt"
+        }
+      }
+    },
+    {
+      "id": "feature:planar-mirror",
+      "category": "feature",
+      "name": "Opt-in real-time off-axis planar reflection mirrors (userData.xr.planarMirror) with oblique near-plane clip & automatic PMREM fallback",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/planar_mirror_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/PlanarMirrorControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/PlanarMirrorControllerTest.kt"
         }
       }
     }

@@ -167,6 +167,7 @@ import {
   type DaylightLampsMode,
 } from './daylight';
 import {parseExtraVec3} from './extra-model';
+import {PlanarMirrorController} from './planar-mirror';
 import {
   doesCutawaySuppressShadow,
   getDecoder,
@@ -766,6 +767,7 @@ export class ThreeJsView implements WebSceneRenderer {
     trait: LightingTraitOptions;
   }> = [];
   private originalEmissiveIntensities = new Map<THREE.Material, number>();
+  private planarMirrors = new PlanarMirrorController();
   private xrEstimateDirLight: THREE.DirectionalLight;
   private xrLightProbe: THREE.LightProbe;
   private mixer: THREE.AnimationMixer | null = null;
@@ -1842,6 +1844,7 @@ export class ThreeJsView implements WebSceneRenderer {
             );
           this.studioLights.visible = !this.hasSceneLights;
           this.collectSceneLights(root);
+          this.planarMirrors?.collectFromScene(root, this.gltf);
           this.applyDaylight();
           this.fitShadowCastingLight();
 
@@ -2040,6 +2043,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.sceneLightEntries = [];
     this.selfTaggedFixtureEntries = [];
     this.clampedAnims?.clear();
+    this.planarMirrors?.dispose();
     this.hasSceneLights = false;
     this.selectedMeshNames.clear();
     this.contactShadow.invalidate();
@@ -2934,6 +2938,20 @@ export class ThreeJsView implements WebSceneRenderer {
         this.renderer.resetState?.();
         if (this.daylightSkyDome?.visible) {
           this.daylightSkyDome.position.copy(renderCam.position);
+        }
+        if (this.planarMirrors && this.planarMirrors.count > 0) {
+          this.planarMirrors.render(
+            this.renderer,
+            this.scene,
+            renderCam,
+            Boolean(
+              xrOverride ||
+                this.xrSessionActive ||
+                this.stereoSBS ||
+                this.renderer?.xr?.isPresenting,
+            ),
+            this.backendType === 'webgpu',
+          );
         }
         const useComposer = !xrOverride && !this.stereoSBS && Boolean(pr5.ec);
         if (useComposer) {

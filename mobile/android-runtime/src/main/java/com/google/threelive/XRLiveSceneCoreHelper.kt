@@ -239,6 +239,17 @@ data class XRLightingTrait(
   val targetMesh: String? = null,
 )
 
+/** Normalized `userData.xr.planarMirror` options for opt-in real-time planar reflections. */
+data class XRPlanarMirrorTrait(
+  val resolution: Int = 512,
+  val roughness: Double = 0.04,
+  val maxDistance: Double = 8.0,
+  val normal: List<Double> = listOf(0.0, 0.0, 1.0),
+  val tint: String = "#ffffff",
+  val samples: Int = 4,
+  val clipBias: Double = 0.003,
+)
+
 /**
  * Declarative spatial traits parsed from a compiled `.glb` node's `extras.xr` and
  * `extensions.ANDROID_xr_scenecore` metadata.
@@ -295,6 +306,8 @@ data class XRLiveNodeTraits(
   val mobility: String? = null,
   /** Physical time-of-day & dusk lamp switching metadata (`userData.xr.lighting`). */
   val lighting: XRLightingTrait? = null,
+  /** Opt-in real-time off-axis planar mirror metadata (`userData.xr.planarMirror`). */
+  val planarMirror: XRPlanarMirrorTrait? = null,
   val anchorPersist: XRAnchorPersistTrait? = null,
   val bloom: XRBloomTrait? = null,
   val outline: XROutlineTrait? = null,
@@ -411,6 +424,8 @@ interface SceneCoreComponentApplier<EntityT> {
   fun onAttachIK(entity: EntityT, node: XRLiveNodeTraits) {}
 
   fun onAttachLod(entity: EntityT, node: XRLiveNodeTraits) {}
+
+  fun onAttachPlanarMirror(entity: EntityT, node: XRLiveNodeTraits) {}
 
   fun onAttachSync(entity: EntityT, node: XRLiveNodeTraits) {}
 }
@@ -650,6 +665,7 @@ object XRLiveSceneCoreHelper {
     if (trait.outline != null) applier.onAttachOutline(entity, trait)
     if (trait.ik != null) applier.onAttachIK(entity, trait)
     if (trait.lod != null) applier.onAttachLod(entity, trait)
+    if (trait.planarMirror != null) applier.onAttachPlanarMirror(entity, trait)
     if (trait.sync == true) applier.onAttachSync(entity, trait)
   }
 
@@ -1620,6 +1636,7 @@ object XRLiveSceneCoreHelper {
       collider = parseCollider(xr["collider"] ?: sc["collider"]),
       mobility = parseMobility(xr["mobility"] ?: sc["mobility"]),
       lighting = parseLightingFromXR(xr, sc),
+      planarMirror = parsePlanarMirror(xr["planarMirror"] ?: sc["planarMirror"]),
       anchorPersist = anchorPersist,
       bloom = parseBloom(xr["bloom"] ?: sc["bloom"]),
       outline = parseOutline(xr["outline"] ?: sc["outline"]),
@@ -1741,6 +1758,32 @@ object XRLiveSceneCoreHelper {
       fadeWidth = fadeWidth,
       emissivePeak = emissivePeak,
       targetMesh = targetMesh,
+    )
+  }
+
+  /** Parses `userData.xr.planarMirror` (`true` or `{ resolution, roughness, maxDistance, ... }`). */
+  @JvmStatic
+  fun parsePlanarMirror(raw: Any?): XRPlanarMirrorTrait? {
+    if (raw == null || raw == false) return null
+    if (raw == true) return XRPlanarMirrorTrait()
+    val r = MiniJson.asMap(raw) ?: return null
+    if (r["enabled"] == false) return null
+    var normal = listOf(0.0, 0.0, 1.0)
+    val n = finiteVec3(r["normal"])
+    if (n != null) {
+      val len = Math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])
+      if (len > 1e-6) {
+        normal = listOf(n[0] / len, n[1] / len, n[2] / len)
+      }
+    }
+    return XRPlanarMirrorTrait(
+      resolution = Math.round(clampNum(r["resolution"], 64.0, 2048.0, 512.0)).toInt(),
+      roughness = clampNum(r["roughness"], 0.0, 1.0, 0.04),
+      maxDistance = clampNum(r["maxDistance"], 0.5, 100.0, 8.0),
+      normal = normal,
+      tint = safeHexColor(r["tint"], "#ffffff"),
+      samples = Math.round(clampNum(r["samples"], 0.0, 8.0, 4.0)).toInt(),
+      clipBias = clampNum(r["clipBias"], 0.0, 0.1, 0.003),
     )
   }
 
