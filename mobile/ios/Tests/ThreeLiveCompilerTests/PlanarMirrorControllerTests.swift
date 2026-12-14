@@ -253,4 +253,138 @@ final class PlanarMirrorControllerTests: XCTestCase {
     ctrl.register(surfaces: many)
     XCTAssertEqual(ctrl.mirrorCount, PlanarMirrorController.maxMirrorsPerScene)
   }
+
+  func testKooimaProjectionDirtyCacheAndMaxBounces() {
+    let parsed = XRLiveTraitParser.parsePlanarMirror([
+      "resolution": 256,
+      "maxDistance": 10.0,
+      "maxBounces": 2,
+      "dirtyThreshold": 0.01,
+      "anisotropy": 8,
+    ] as [String: Any])
+    XCTAssertEqual(parsed?.maxBounces, 2)
+    XCTAssertEqual(parsed?.dirtyThreshold ?? 0, 0.01, accuracy: 1e-6)
+    XCTAssertEqual(parsed?.anisotropy, 8)
+
+    let pa = SIMD3<Double>(-1, 0, 0)
+    let pb = SIMD3<Double>(1, 0, 0)
+    let pc = SIMD3<Double>(-1, 2, 0)
+    let eye = SIMD3<Double>(0.2, 1.0, 3.0)
+    guard
+      let kooima = PlanarMirrorController.computeKooimaMirrorCamera(
+        eyePosition: eye, pa: pa, pb: pb, pc: pc, clipBias: 0.003, far: 100.0,
+        depthZeroToOne: true)
+    else {
+      return XCTFail("Expected Kooima camera for front-facing eye")
+    }
+    XCTAssertEqual(kooima.eye.z, -3.0, accuracy: 1e-6)
+    XCTAssertEqual(kooima.near, 3.003, accuracy: 1e-5)
+
+    // Corners project onto [0, 1] x [0, 1] UV space
+    let uvA = kooima.textureMatrix * SIMD4<Double>(pa.x, pa.y, pa.z, 1)
+    XCTAssertEqual(uvA.x / uvA.w, 1.0, accuracy: 1e-5)
+    XCTAssertEqual(uvA.y / uvA.w, 0.0, accuracy: 1e-5)
+    let uvC = kooima.textureMatrix * SIMD4<Double>(pc.x, pc.y, pc.z, 1)
+    XCTAssertEqual(uvC.x / uvC.w, 1.0, accuracy: 1e-5)
+    XCTAssertEqual(uvC.y / uvC.w, 1.0, accuracy: 1e-5)
+
+    // Back-facing eye returns nil
+    XCTAssertNil(
+      PlanarMirrorController.computeKooimaMirrorCamera(
+        eyePosition: SIMD3<Double>(0, 1, -1), pa: pa, pb: pb, pc: pc))
+
+    // Two facing mirrors with maxBounces: 2 + dirty cache + invalidate()
+    let opts = XRLivePlanarMirror(
+      resolution: 256, roughness: 0.04, maxDistance: 10.0,
+      maxBounces: 2, dirtyThreshold: 0.01, anisotropy: 4)
+    let ctrl = PlanarMirrorController()
+    ctrl.register(surfaces: [
+      PlanarMirrorSurface(
+        id: "MirrorA",
+        options: opts,
+        worldCenter: SIMD3<Double>(0, 1, -2),
+        worldNormal: SIMD3<Double>(0, 0, 1),
+        quad: PlanarMirrorQuad(
+          pa: SIMD3<Double>(-1, 0, -2),
+          pb: SIMD3<Double>(1, 0, -2),
+          pc: SIMD3<Double>(-1, 2, -2)
+        )
+      ),
+      PlanarMirrorSurface(
+        id: "MirrorB",
+        options: opts,
+        worldCenter: SIMD3<Double>(0, 1, 2),
+        worldNormal: SIMD3<Double>(0, 0, -1),
+        quad: PlanarMirrorQuad(
+          pa: SIMD3<Double>(1, 0, 2),
+          pb: SIMD3<Double>(-1, 0, 2),
+          pc: SIMD3<Double>(1, 2, 2)
+        )
+      ),
+    ])
+
+    let f = 1.0 / tan(Double.pi / 6.0)
+    let proj01 = simd_double4x4(columns: (
+      SIMD4<Double>(f, 0, 0, 0),
+      SIMD4<Double>(0, f, 0, 0),
+      SIMD4<Double>(0, 0, -100.0 / 99.9, -1),
+      SIMD4<Double>(0, 0, -10.0 / 99.9, 0)
+    ))
+
+    let frame1 = ctrl.evaluateFrame(
+      cameraPosition: SIMD3<Double>(0, 1, 0),
+      cameraForward: SIMD3<Double>(0, 0, -1),
+      cameraUp: SIMD3<Double>(0, 1, 0),
+      projection: proj01
+    )
+    XCTAssertEqual(frame1.count, 4, "2 Pass-1 + 2 Pass-2 states")
+    XCTAssertEqual(ctrl.lastActiveCount, 2)
+    XCTAssertEqual(ctrl.lastRenderedCount, 4)
+    XCTAssertEqual(frame1[0].passIndex, 1)
+    XCTAssertEqual(frame1[0].siblingMode, .pmremFallback)
+    XCTAssertTrue(frame1[0].shouldRedraw)
+    XCTAssertEqual(frame1[2].passIndex, 2)
+    XCTAssertEqual(frame1[2].siblingMode, .pass1Reflection)
+    XCTAssertTrue(frame1[2].shouldRedraw)
+
+    // Rotation only -> eye-translation dirty cache hit (0 redraws!)
+    let frame2 = ctrl.evaluateFrame(
+      cameraPosition: SIMD3<Double>(0, 1, 0),
+      cameraForward: SIMD3<Double>(0.3, 0, -0.95),
+      cameraUp: SIMD3<Double>(0, 1, 0),
+      projection: proj01
+    )
+    XCTAssertEqual(ctrl.lastActiveCount, 2)
+    XCTAssertEqual(ctrl.lastRenderedCount, 0)
+    XCTAssertTrue(frame2.allSatisfy { !$0.shouldRedraw })
+
+    // Explicit invalidate() forces redraw
+    ctrl.invalidate()
+    _ = ctrl.evaluateFrame(
+      cameraPosition: SIMD3<Double>(0, 1, 0),
+      cameraForward: SIMD3<Double>(0.3, 0, -0.95),
+      cameraUp: SIMD3<Double>(0, 1, 0),
+      projection: proj01
+    )
+    XCTAssertEqual(ctrl.lastRenderedCount, 4)
+
+    // Backwards-compatible Codable decoding with omitted v2 fields + USD customData round-trip
+    let legacyJson = Data(
+      ##"{"resolution":256,"roughness":0.05,"maxDistance":7.0,"normal":[0,0,1],"tint":"#ffffff","samples":4,"clipBias":0.003}"##
+        .utf8)
+    let decoded = try? JSONDecoder().decode(XRLivePlanarMirror.self, from: legacyJson)
+    XCTAssertEqual(decoded?.maxBounces, 1)
+    XCTAssertEqual(decoded?.dirtyThreshold ?? 0, 0.002, accuracy: 1e-6)
+    XCTAssertEqual(decoded?.anisotropy, 4)
+
+    let usdV2 = XRLiveTraitParser.normalize(usdCustomData: [
+      "planarMirrorResolution": 512,
+      "planarMirrorMaxBounces": 2,
+      "planarMirrorDirtyThreshold": 0.05,
+      "planarMirrorAnisotropy": 8,
+    ] as [String: Any])
+    XCTAssertEqual(usdV2?.planarMirror?.maxBounces, 2)
+    XCTAssertEqual(usdV2?.planarMirror?.dirtyThreshold ?? 0, 0.05, accuracy: 1e-6)
+    XCTAssertEqual(usdV2?.planarMirror?.anisotropy, 8)
+  }
 }

@@ -30,6 +30,16 @@ enum class PlanarMirrorFallbackReason {
   DEGENERATE,
 }
 
+/**
+ * How sibling mirrors should be rendered while capturing a planar mirror pass. Sibling mirrors are
+ * NEVER hidden to a hole: Pass 1 swaps siblings to their PMREM fallback material, and optional
+ * Pass 2 (`maxBounces: 2`) keeps siblings displaying their Pass-1 reflection textures.
+ */
+enum class PlanarMirrorSiblingMode {
+  PMREM_FALLBACK,
+  PASS1_REFLECTION,
+}
+
 /** Result of evaluating whether a planar mirror should render live or use PMREM fallback. */
 data class PlanarMirrorGateResult(
   val active: Boolean,
@@ -61,6 +71,60 @@ data class PlanarMirrorReflectedPose(
   }
 }
 
+/** World-space front-face corners of a planar mirror quad (`cross(pb - pa, pc - pa)` faces outward). */
+data class PlanarMirrorQuad(
+  val pa: DoubleArray,
+  val pb: DoubleArray,
+  val pc: DoubleArray,
+) {
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is PlanarMirrorQuad) return false
+    return pa.contentEquals(other.pa) && pb.contentEquals(other.pb) && pc.contentEquals(other.pc)
+  }
+
+  override fun hashCode(): Int {
+    var result = pa.contentHashCode()
+    result = 31 * result + pb.contentHashCode()
+    result = 31 * result + pc.contentHashCode()
+    return result
+  }
+}
+
+/** Off-axis Kooima virtual camera matrices and frustum distances for a mirror quad. */
+data class PlanarMirrorKooimaCamera(
+  val eye: DoubleArray,
+  val viewMatrix: DoubleArray,
+  val projectionMatrix: DoubleArray,
+  val textureMatrix: DoubleArray,
+  val near: Double,
+  val far: Double,
+  val distanceToPlane: Double,
+) {
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is PlanarMirrorKooimaCamera) return false
+    return eye.contentEquals(other.eye) &&
+      viewMatrix.contentEquals(other.viewMatrix) &&
+      projectionMatrix.contentEquals(other.projectionMatrix) &&
+      textureMatrix.contentEquals(other.textureMatrix) &&
+      near == other.near &&
+      far == other.far &&
+      distanceToPlane == other.distanceToPlane
+  }
+
+  override fun hashCode(): Int {
+    var result = eye.contentHashCode()
+    result = 31 * result + viewMatrix.contentHashCode()
+    result = 31 * result + projectionMatrix.contentHashCode()
+    result = 31 * result + textureMatrix.contentHashCode()
+    result = 31 * result + near.hashCode()
+    result = 31 * result + far.hashCode()
+    result = 31 * result + distanceToPlane.hashCode()
+    return result
+  }
+}
+
 /** Registered planar mirror surface tracked by [PlanarMirrorController]. */
 data class PlanarMirrorSurface(
   val id: String,
@@ -68,6 +132,7 @@ data class PlanarMirrorSurface(
   val worldCenter: DoubleArray,
   val worldNormal: DoubleArray,
   val visible: Boolean = true,
+  val quad: PlanarMirrorQuad? = null,
 ) {
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -76,7 +141,8 @@ data class PlanarMirrorSurface(
       options == other.options &&
       worldCenter.contentEquals(other.worldCenter) &&
       worldNormal.contentEquals(other.worldNormal) &&
-      visible == other.visible
+      visible == other.visible &&
+      quad == other.quad
   }
 
   override fun hashCode(): Int {
@@ -85,6 +151,7 @@ data class PlanarMirrorSurface(
     result = 31 * result + worldCenter.contentHashCode()
     result = 31 * result + worldNormal.contentHashCode()
     result = 31 * result + visible.hashCode()
+    result = 31 * result + (quad?.hashCode() ?: 0)
     return result
   }
 }
@@ -96,6 +163,10 @@ data class PlanarMirrorPassState(
   val gate: PlanarMirrorGateResult,
   val reflectedPose: PlanarMirrorReflectedPose? = null,
   val obliqueProjection: DoubleArray? = null,
+  val kooimaCamera: PlanarMirrorKooimaCamera? = null,
+  val shouldRedraw: Boolean = false,
+  val siblingMode: PlanarMirrorSiblingMode = PlanarMirrorSiblingMode.PMREM_FALLBACK,
+  val passIndex: Int = 1,
 ) {
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -109,7 +180,11 @@ data class PlanarMirrorPassState(
       options == other.options &&
       gate == other.gate &&
       reflectedPose == other.reflectedPose &&
-      projEq
+      projEq &&
+      kooimaCamera == other.kooimaCamera &&
+      shouldRedraw == other.shouldRedraw &&
+      siblingMode == other.siblingMode &&
+      passIndex == other.passIndex
   }
 
   override fun hashCode(): Int {
@@ -118,6 +193,10 @@ data class PlanarMirrorPassState(
     result = 31 * result + gate.hashCode()
     result = 31 * result + (reflectedPose?.hashCode() ?: 0)
     result = 31 * result + (obliqueProjection?.contentHashCode() ?: 0)
+    result = 31 * result + (kooimaCamera?.hashCode() ?: 0)
+    result = 31 * result + shouldRedraw.hashCode()
+    result = 31 * result + siblingMode.hashCode()
+    result = 31 * result + passIndex
     return result
   }
 }
@@ -128,13 +207,32 @@ data class PlanarMirrorPassState(
  *
  * - Zero per-frame cost when no planar mirrors are registered ([isDormant] == `true`).
  * - Caps registered mirrors per scene at [MAX_MIRRORS_PER_SCENE] (`8`) to bound GPU memory.
- * - Provides column-major Householder reflection matrices, reflected camera poses, Eric Lengyel
- *   oblique near-plane projection clipping (supporting both Filament/Vulkan `[0, 1]` and OpenGL
- *   `[-1, 1]` NDC Z), and automatic PMREM fallback gating.
+ * - Provides Kooima mirror-quad off-axis projection (supporting both Filament/Vulkan `[0, 1]` and
+ *   OpenGL `[-1, 1]` NDC Z), Householder reflection matrices, Eric Lengyel oblique near-plane
+ *   fallback, eye-translation dirty caching (`dirtyThreshold` + [invalidate]), sibling PMREM
+ *   fallback handling, and optional depth-separated `maxBounces: 2` pass scheduling.
  */
 class PlanarMirrorController {
+  private class MirrorCacheEntry {
+    var hasRendered: Boolean = false
+    var bounceReady: Boolean = false
+    var lastEyeX: Double = Double.NaN
+    var lastEyeY: Double = Double.NaN
+    var lastEyeZ: Double = Double.NaN
+    var lastQuad: PlanarMirrorQuad? = null
+    var lastFar: Double = Double.NaN
+    var lastSceneRevision: Int = 0
+    var lastPeerMask: Int = 0
+    var lastKooima: PlanarMirrorKooimaCamera? = null
+  }
+
   private val surfaces = mutableListOf<PlanarMirrorSurface>()
+  private val cache = mutableListOf<MirrorCacheEntry>()
   private var lastPassStates: List<PlanarMirrorPassState> = emptyList()
+  private var sceneRevision: Int = 1
+  private var lastVisibilityMask: Int = -1
+  private var _lastActiveCount: Int = 0
+  private var _lastRenderedCount: Int = 0
 
   val mirrorCount: Int
     get() = surfaces.size
@@ -145,15 +243,37 @@ class PlanarMirrorController {
   val passStates: List<PlanarMirrorPassState>
     get() = lastPassStates
 
+  /** Number of unique mirrors displaying live reflections on the last evaluated frame. */
+  val lastActiveCount: Int
+    get() = _lastActiveCount
+
+  /** Number of passes with `shouldRedraw == true` on the last evaluated frame. */
+  val lastRenderedCount: Int
+    get() = _lastRenderedCount
+
+  /** Marks all cached mirror reflections dirty so the next [evaluateFrame] schedules redraws. */
+  fun invalidate() {
+    sceneRevision++
+  }
+
   fun register(newSurfaces: List<PlanarMirrorSurface>) {
     surfaces.clear()
     surfaces.addAll(newSurfaces.take(MAX_MIRRORS_PER_SCENE))
+    cache.clear()
+    repeat(surfaces.size) { cache.add(MirrorCacheEntry()) }
     lastPassStates = emptyList()
+    lastVisibilityMask = -1
+    _lastActiveCount = 0
+    _lastRenderedCount = 0
   }
 
   fun clear() {
     surfaces.clear()
+    cache.clear()
     lastPassStates = emptyList()
+    lastVisibilityMask = -1
+    _lastActiveCount = 0
+    _lastRenderedCount = 0
   }
 
   /**
@@ -167,9 +287,12 @@ class PlanarMirrorController {
     projection: DoubleArray,
     isStereoXR: Boolean = false,
     depthZeroToOne: Boolean = true,
+    farPlane: Double = 100.0,
   ): List<PlanarMirrorPassState> {
     if (surfaces.isEmpty()) {
       lastPassStates = emptyList()
+      _lastActiveCount = 0
+      _lastRenderedCount = 0
       return emptyList()
     }
     require(cameraPosition.size >= 3) { "cameraPosition must have >= 3 elements" }
@@ -177,8 +300,24 @@ class PlanarMirrorController {
     require(cameraUp.size >= 3) { "cameraUp must have >= 3 elements" }
     require(projection.size >= 16) { "projection must have >= 16 elements" }
 
-    val out = ArrayList<PlanarMirrorPassState>(surfaces.size)
-    for (surface in surfaces) {
+    var visibilityMask = 0
+    for (i in surfaces.indices) {
+      if (surfaces[i].visible) visibilityMask = visibilityMask or (1 shl i)
+    }
+    if (lastVisibilityMask != -1 && visibilityMask != lastVisibilityMask) {
+      sceneRevision++
+    }
+    lastVisibilityMask = visibilityMask
+
+    val out = ArrayList<PlanarMirrorPassState>(surfaces.size * 2)
+    val activeIndices = ArrayList<Int>(surfaces.size)
+    var activeMask = 0
+    var anyPass1Redrew = false
+    var renderedCount = 0
+
+    // Pass 1: Evaluate all surfaces with sibling PMREM fallback mode.
+    for (i in surfaces.indices) {
+      val surface = surfaces[i]
       val gate =
         evaluateGate(
           cameraPosition = cameraPosition,
@@ -189,9 +328,25 @@ class PlanarMirrorController {
           isStereoXR = isStereoXR,
         )
       if (!gate.active) {
+        cache[i].bounceReady = false
+        cache[i].lastPeerMask = 0
         out.add(PlanarMirrorPassState(surface.id, surface.options, gate))
         continue
       }
+
+      val kooima =
+        surface.quad?.let { q ->
+          computeKooimaMirrorCamera(
+            eyePosition = cameraPosition,
+            pa = q.pa,
+            pb = q.pb,
+            pc = q.pc,
+            clipBias = surface.options.clipBias,
+            far = farPlane,
+            depthZeroToOne = depthZeroToOne,
+          )
+        }
+
       val pose =
         computeReflectedCameraTransform(
           cameraPosition = cameraPosition,
@@ -210,8 +365,99 @@ class PlanarMirrorController {
           clipBias = surface.options.clipBias,
           depthZeroToOne = depthZeroToOne,
         )
-      out.add(PlanarMirrorPassState(surface.id, surface.options, gate, pose, oblique))
+
+      val entry = cache[i]
+      val eyeDelta =
+        if (entry.hasRendered) {
+          val dx = cameraPosition[0] - entry.lastEyeX
+          val dy = cameraPosition[1] - entry.lastEyeY
+          val dz = cameraPosition[2] - entry.lastEyeZ
+          sqrt(dx * dx + dy * dy + dz * dz)
+        } else {
+          Double.POSITIVE_INFINITY
+        }
+      val isDirty =
+        !entry.hasRendered ||
+          kooima == null ||
+          surface.options.dirtyThreshold <= 0.0 ||
+          eyeDelta >= surface.options.dirtyThreshold ||
+          entry.lastSceneRevision != sceneRevision ||
+          entry.lastQuad != surface.quad ||
+          abs(farPlane - entry.lastFar) > 1e-3
+
+      val effectiveKooima = if (isDirty) kooima else (entry.lastKooima ?: kooima)
+      if (isDirty) {
+        entry.hasRendered = true
+        entry.bounceReady = false
+        entry.lastEyeX = cameraPosition[0]
+        entry.lastEyeY = cameraPosition[1]
+        entry.lastEyeZ = cameraPosition[2]
+        entry.lastQuad =
+          surface.quad?.let { q ->
+            PlanarMirrorQuad(q.pa.copyOf(), q.pb.copyOf(), q.pc.copyOf())
+          }
+        entry.lastFar = farPlane
+        entry.lastSceneRevision = sceneRevision
+        entry.lastKooima = kooima
+        anyPass1Redrew = true
+        renderedCount++
+      }
+
+      out.add(
+        PlanarMirrorPassState(
+          id = surface.id,
+          options = surface.options,
+          gate = gate,
+          reflectedPose = pose,
+          obliqueProjection = oblique,
+          kooimaCamera = effectiveKooima,
+          shouldRedraw = isDirty,
+          siblingMode = PlanarMirrorSiblingMode.PMREM_FALLBACK,
+          passIndex = 1,
+        )
+      )
+      activeIndices.add(i)
+      activeMask = activeMask or (1 shl i)
     }
+
+    // Pass 2: Optional depth-separated maxBounces: 2 passes when >= 2 mirrors are active.
+    if (activeIndices.size >= 2) {
+      for (idx in activeIndices) {
+        val surface = surfaces[idx]
+        if (surface.options.maxBounces < 2) continue
+        val pass1 = out[idx]
+        val entry = cache[idx]
+        val peerChanged = entry.lastPeerMask != activeMask
+        val needsPass2 =
+          anyPass1Redrew || !entry.bounceReady || peerChanged || pass1.kooimaCamera == null
+        if (needsPass2) {
+          entry.bounceReady = true
+          entry.lastPeerMask = activeMask
+          renderedCount++
+        }
+        out.add(
+          PlanarMirrorPassState(
+            id = surface.id,
+            options = surface.options,
+            gate = pass1.gate,
+            reflectedPose = pass1.reflectedPose,
+            obliqueProjection = pass1.obliqueProjection,
+            kooimaCamera = pass1.kooimaCamera,
+            shouldRedraw = needsPass2,
+            siblingMode = PlanarMirrorSiblingMode.PASS1_REFLECTION,
+            passIndex = 2,
+          )
+        )
+      }
+    } else {
+      for (idx in activeIndices) {
+        cache[idx].lastPeerMask = activeMask
+        cache[idx].bounceReady = false
+      }
+    }
+
+    _lastActiveCount = activeIndices.size
+    _lastRenderedCount = renderedCount
     lastPassStates = out
     return out
   }
@@ -219,6 +465,175 @@ class PlanarMirrorController {
   companion object {
     /** Maximum planar mirrors tracked per scene to bound GPU render-target memory. */
     const val MAX_MIRRORS_PER_SCENE = 8
+
+    private val BIAS_MATRIX =
+      doubleArrayOf(
+        0.5, 0.0, 0.0, 0.0,
+        0.0, 0.5, 0.0, 0.0,
+        0.0, 0.0, 0.5, 0.0,
+        0.5, 0.5, 0.5, 1.0,
+      )
+
+    private fun mulMat4ColMajor(a: DoubleArray, b: DoubleArray): DoubleArray {
+      val out = DoubleArray(16)
+      for (col in 0 until 4) {
+        val b0 = b[col * 4]
+        val b1 = b[col * 4 + 1]
+        val b2 = b[col * 4 + 2]
+        val b3 = b[col * 4 + 3]
+        out[col * 4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3
+        out[col * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3
+        out[col * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3
+        out[col * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3
+      }
+      return out
+    }
+
+    /**
+     * Computes a Kooima generalized off-axis perspective camera for a mirror quad `(pa, pb, pc)`
+     * where `normalize(cross(pb - pa, pc - pa))` is the outward mirror normal `N`.
+     */
+    @JvmStatic
+    fun computeKooimaMirrorCamera(
+      eyePosition: DoubleArray,
+      pa: DoubleArray,
+      pb: DoubleArray,
+      pc: DoubleArray,
+      clipBias: Double = 0.003,
+      far: Double = 100.0,
+      depthZeroToOne: Boolean = true,
+    ): PlanarMirrorKooimaCamera? {
+      require(eyePosition.size >= 3) { "eyePosition must have >= 3 elements" }
+      require(pa.size >= 3 && pb.size >= 3 && pc.size >= 3) { "quad corners must have >= 3 elements" }
+
+      val ux = pb[0] - pa[0]
+      val uy = pb[1] - pa[1]
+      val uz = pb[2] - pa[2]
+      val vx = pc[0] - pa[0]
+      val vy = pc[1] - pa[1]
+      val vz = pc[2] - pa[2]
+
+      var nx = uy * vz - uz * vy
+      var ny = uz * vx - ux * vz
+      var nz = ux * vy - uy * vx
+      val nLen = sqrt(nx * nx + ny * ny + nz * nz)
+      if (!nLen.isFinite() || nLen < 1e-8) return null
+      nx /= nLen
+      ny /= nLen
+      nz /= nLen
+
+      val d = (eyePosition[0] - pa[0]) * nx + (eyePosition[1] - pa[1]) * ny + (eyePosition[2] - pa[2]) * nz
+      if (!d.isFinite() || d <= 1e-4) return null
+
+      val pex = eyePosition[0] - 2.0 * d * nx
+      val pey = eyePosition[1] - 2.0 * d * ny
+      val pez = eyePosition[2] - 2.0 * d * nz
+
+      val vDotN = vx * nx + vy * ny + vz * nz
+      var vux = vx - vDotN * nx
+      var vuy = vy - vDotN * ny
+      var vuz = vz - vDotN * nz
+      val vuLen = sqrt(vux * vux + vuy * vuy + vuz * vuz)
+      if (!vuLen.isFinite() || vuLen < 1e-8) return null
+      vux /= vuLen
+      vuy /= vuLen
+      vuz /= vuLen
+
+      val vnx = -nx
+      val vny = -ny
+      val vnz = -nz
+
+      var vrx = vuy * vnz - vuz * vny
+      var vry = vuz * vnx - vux * vnz
+      var vrz = vux * vny - vuy * vnx
+      val vrLen = sqrt(vrx * vrx + vry * vry + vrz * vrz)
+      if (!vrLen.isFinite() || vrLen < 1e-8) return null
+      vrx /= vrLen
+      vry /= vrLen
+      vrz /= vrLen
+
+      val pdx = pb[0] + pc[0] - pa[0]
+      val pdy = pb[1] + pc[1] - pa[1]
+      val pdz = pb[2] + pc[2] - pa[2]
+      val corners =
+        arrayOf(
+          doubleArrayOf(pa[0] - pex, pa[1] - pey, pa[2] - pez),
+          doubleArrayOf(pb[0] - pex, pb[1] - pey, pb[2] - pez),
+          doubleArrayOf(pc[0] - pex, pc[1] - pey, pc[2] - pez),
+          doubleArrayOf(pdx - pex, pdy - pey, pdz - pez),
+        )
+
+      val safeBias = if (clipBias.isFinite()) max(0.0, clipBias) else 0.0
+      val near = max(0.01, d + safeBias)
+      val effFar = if (far.isFinite() && far > near + 0.05) far else near + 50.0
+      val scale = near / d
+
+      var minR = Double.POSITIVE_INFINITY
+      var maxR = Double.NEGATIVE_INFINITY
+      var minU = Double.POSITIVE_INFINITY
+      var maxU = Double.NEGATIVE_INFINITY
+      for (c in corners) {
+        val cr = c[0] * vrx + c[1] * vry + c[2] * vrz
+        val cu = c[0] * vux + c[1] * vuy + c[2] * vuz
+        if (cr < minR) minR = cr
+        if (cr > maxR) maxR = cr
+        if (cu < minU) minU = cu
+        if (cu > maxU) maxU = cu
+      }
+
+      val l = minR * scale
+      val r = maxR * scale
+      val b = minU * scale
+      val t = maxU * scale
+      if (!(r - l > 1e-6) || !(t - b > 1e-6)) return null
+
+      val viewMatrix =
+        doubleArrayOf(
+          vrx,
+          vux,
+          vnx,
+          0.0,
+          vry,
+          vuy,
+          vny,
+          0.0,
+          vrz,
+          vuz,
+          vnz,
+          0.0,
+          -(vrx * pex + vry * pey + vrz * pez),
+          -(vux * pex + vuy * pey + vuz * pez),
+          -(vnx * pex + vny * pey + vnz * pez),
+          1.0,
+        )
+
+      val invRL = 1.0 / (r - l)
+      val invTB = 1.0 / (t - b)
+      val invFN = 1.0 / (effFar - near)
+      val projectionMatrix = DoubleArray(16)
+      projectionMatrix[0] = 2.0 * near * invRL
+      projectionMatrix[5] = 2.0 * near * invTB
+      projectionMatrix[8] = (r + l) * invRL
+      projectionMatrix[9] = (t + b) * invTB
+      projectionMatrix[10] =
+        if (depthZeroToOne) -effFar * invFN else -(effFar + near) * invFN
+      projectionMatrix[11] = -1.0
+      projectionMatrix[14] =
+        if (depthZeroToOne) -(effFar * near) * invFN else -(2.0 * effFar * near) * invFN
+
+      val pv = mulMat4ColMajor(projectionMatrix, viewMatrix)
+      val textureMatrix = mulMat4ColMajor(BIAS_MATRIX, pv)
+
+      return PlanarMirrorKooimaCamera(
+        eye = doubleArrayOf(pex, pey, pez),
+        viewMatrix = viewMatrix,
+        projectionMatrix = projectionMatrix,
+        textureMatrix = textureMatrix,
+        near = near,
+        far = effFar,
+        distanceToPlane = d,
+      )
+    }
 
     /**
      * Builds the 4x4 column-major Householder reflection matrix across `(planePoint, planeNormal)`.

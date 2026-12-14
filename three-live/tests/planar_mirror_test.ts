@@ -26,6 +26,7 @@ import {
   PlanarMirrorController,
   applyObliqueClipPlane,
   buildPlanarReflectionMatrix,
+  computeKooimaMirrorCamera,
   computeReflectedCameraTransform,
   evaluatePlanarMirrorGate,
 } from '../src/planar-mirror';
@@ -467,9 +468,270 @@ function runTests() {
 
     // validateXRTraits checks invalid normal & tint
     const badMirror = validateXRTraits({
-      planarMirror: {normal: [0, 0, 0], tint: 'not-a-color'},
+      planarMirror: {normal: [0, 0, 0], tint: 'not-a-color', maxBounces: 5, dirtyThreshold: 2, anisotropy: 32},
     });
-    assert.ok(badMirror.filter((i) => i.code === 'TL202').length >= 2);
+    assert.ok(badMirror.filter((i) => i.code === 'TL202').length >= 5);
+  }
+
+  // 7. Kooima mirror-quad off-axis projection, mipmaps + anisotropy, eye-translation dirty cache,
+  //    sibling PMREM fallback (never hidden!), and optional depth-separated maxBounces: 2.
+  {
+    const def = parsePlanarMirror(true)!;
+    assert.equal(def.maxBounces, 1);
+    assert.equal(def.dirtyThreshold, 0.002);
+    assert.equal(def.anisotropy, 4);
+
+    const clamped = parsePlanarMirror({maxBounces: 9, dirtyThreshold: 1.5, anisotropy: 64})!;
+    assert.equal(clamped.maxBounces, 2);
+    assert.equal(clamped.dirtyThreshold, 0.5);
+    assert.equal(clamped.anisotropy, 16);
+
+    // Kooima projection math: mirror in z=0 plane, x in [-1, 1], y in [0, 2], outward normal +Z
+    const pa: [number, number, number] = [-1, 0, 0];
+    const pb: [number, number, number] = [1, 0, 0];
+    const pc: [number, number, number] = [-1, 2, 0];
+    const pd: [number, number, number] = [1, 2, 0];
+    const eye: [number, number, number] = [0.2, 1.0, 3.0];
+
+    const kGl = computeKooimaMirrorCamera(eye, pa, pb, pc, 0.003, 100, false)!;
+    assert.ok(kGl, 'Kooima camera must succeed for front-facing eye');
+    assert.ok(Math.abs(kGl.eye[0] - 0.2) < 1e-6);
+    assert.ok(Math.abs(kGl.eye[1] - 1.0) < 1e-6);
+    assert.ok(Math.abs(kGl.eye[2] - -3.0) < 1e-6);
+    assert.ok(Math.abs(kGl.near - 3.003) < 1e-5);
+
+    // Quad corners map cleanly to [0, 1] x [0, 1] UV bounds (100% RT utilization)
+    const uvOf = (mat: Float32Array, p: [number, number, number]): [number, number] => {
+      const c = transformPoint4(mat, p);
+      return [c[0] / c[3], c[1] / c[3]];
+    };
+    const [uA, vA] = uvOf(kGl.textureMatrix, pa);
+    const [uB, vB] = uvOf(kGl.textureMatrix, pb);
+    const [uC, vC] = uvOf(kGl.textureMatrix, pc);
+    const [uD, vD] = uvOf(kGl.textureMatrix, pd);
+    assert.ok(Math.abs(uA - 1) < 1e-5 && Math.abs(vA - 0) < 1e-5, `pa UV=${uA},${vA}`);
+    assert.ok(Math.abs(uB - 0) < 1e-5 && Math.abs(vB - 0) < 1e-5, `pb UV=${uB},${vB}`);
+    assert.ok(Math.abs(uC - 1) < 1e-5 && Math.abs(vC - 1) < 1e-5, `pc UV=${uC},${vC}`);
+    assert.ok(Math.abs(uD - 0) < 1e-5 && Math.abs(vD - 1) < 1e-5, `pd UV=${uD},${vD}`);
+
+    // Reflected ray alignment: a room point Q along the reflected ray from eye through mirror M
+    // must project to the EXACT same UV as M!
+    const M: [number, number, number] = [0.5, 1.3, 0.0];
+    const Q: [number, number, number] = [
+      kGl.eye[0] + 2 * (M[0] - kGl.eye[0]),
+      kGl.eye[1] + 2 * (M[1] - kGl.eye[1]),
+      kGl.eye[2] + 2 * (M[2] - kGl.eye[2]),
+    ];
+    const [uM, vM] = uvOf(kGl.textureMatrix, M);
+    const [uQ, vQ] = uvOf(kGl.textureMatrix, Q);
+    assert.ok(Math.abs(uM - uQ) < 1e-5 && Math.abs(vM - vQ) < 1e-5, 'Reflected point must match mirror UV');
+
+    // Hardware near clip plane sits at z = +clipBias (both OpenGL [-1,1] and WebGPU/Metal [0,1])
+    const pvGl = mul4(kGl.projectionMatrix, kGl.viewMatrix);
+    const atPlaneGl = transformPoint4(pvGl, [0, 1, 0]);
+    assert.ok(atPlaneGl[2] / atPlaneGl[3] < -1.0, 'OpenGL clipBias clips exact mirror plane');
+    const inFrontGl = transformPoint4(pvGl, [0, 1, 0.05]);
+    assert.ok(inFrontGl[2] / inFrontGl[3] > -1.0 && inFrontGl[2] / inFrontGl[3] < 1.0);
+
+    const k01 = computeKooimaMirrorCamera(eye, pa, pb, pc, 0.003, 100, true)!;
+    const pv01 = mul4(k01.projectionMatrix, k01.viewMatrix);
+    const atPlane01 = transformPoint4(pv01, [0, 1, 0]);
+    assert.ok(atPlane01[2] / atPlane01[3] < 0.0, 'Zero-to-one clipBias clips exact mirror plane');
+    const inFront01 = transformPoint4(pv01, [0, 1, 0.05]);
+    assert.ok(inFront01[2] / inFront01[3] > 0.0 && inFront01[2] / inFront01[3] < 1.0);
+
+    // Back-facing eye returns null
+    assert.equal(computeKooimaMirrorCamera([0, 1, -1], pa, pb, pc), null);
+
+    // Two facing mirrors with maxBounces: 2 -> verify mipmaps/anisotropy, sibling PMREM fallback
+    // (never hidden!), Pass 2 ping-pong reflections, and eye-translation dirty cache!
+    const room = new THREE.Scene();
+    const matA = new THREE.MeshStandardMaterial({metalness: 1, roughness: 0.03});
+    const matB = new THREE.MeshStandardMaterial({metalness: 1, roughness: 0.03});
+    const mirrorA = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 2.0), matA);
+    mirrorA.name = 'MirrorA';
+    mirrorA.position.set(0, 1, -2);
+    mirrorA.userData.xr = {
+      planarMirror: {resolution: 256, maxDistance: 10, maxBounces: 2, dirtyThreshold: 0.01, anisotropy: 8},
+    };
+    const mirrorB = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 2.0), matB);
+    mirrorB.name = 'MirrorB';
+    mirrorB.position.set(0, 1, 2);
+    mirrorB.rotation.y = Math.PI; // faces -Z toward MirrorA
+    mirrorB.userData.xr = {
+      planarMirror: {resolution: 256, maxDistance: 10, maxBounces: 2, dirtyThreshold: 0.01, anisotropy: 8},
+    };
+    room.add(mirrorA, mirrorB);
+    room.updateMatrixWorld(true);
+
+    const cam = new THREE.PerspectiveCamera(50, 1, 0.1, 50);
+    cam.position.set(0, 1, 0); // between both mirrors, facing MirrorA
+    cam.lookAt(0, 1, -2);
+    cam.updateMatrixWorld(true);
+
+    interface PassLog {
+      rt: any;
+      visA: boolean;
+      visB: boolean;
+      isOrigA: boolean;
+      isOrigB: boolean;
+    }
+    const passLogs: PassLog[] = [];
+    let currentRt: any = null;
+    const gl2Mock = {
+      capabilities: {isWebGL2: true, maxRenderbufferSize: 4096, getMaxAnisotropy: () => 4},
+      extensions: {has: () => true},
+      xr: {enabled: false},
+      shadowMap: {autoUpdate: true},
+      getRenderTarget: () => currentRt,
+      setRenderTarget: (rt: any) => {
+        currentRt = rt;
+      },
+      clear: () => {},
+      render: () => {
+        passLogs.push({
+          rt: currentRt,
+          visA: mirrorA.visible,
+          visB: mirrorB.visible,
+          isOrigA: mirrorA.material === matA,
+          isOrigB: mirrorB.material === matB,
+        });
+      },
+    } as any;
+
+    const ctrl2 = new PlanarMirrorController();
+    assert.equal(ctrl2.collectFromScene(room), 2);
+    assert.equal(ctrl2.render(gl2Mock, room, cam), 2);
+    assert.equal(ctrl2.lastActiveCount, 2);
+    assert.equal(ctrl2.lastRenderedCount, 4, 'Pass 1 (2) + Pass 2 (2) = 4 offscreen renders');
+    assert.equal(passLogs.length, 4);
+
+    // Mipmaps + anisotropy verified on allocated WebGL2 render target
+    const rtA1 = passLogs[0]!.rt;
+    assert.equal(rtA1.texture.generateMipmaps, true);
+    assert.equal(rtA1.texture.minFilter, THREE.LinearMipmapLinearFilter);
+    assert.equal(rtA1.texture.anisotropy, 4, 'Anisotropy clamped to maxAnisotropy=4');
+
+    // Pass 1: self hidden, sibling VISIBLE with original PMREM fallback material (never hidden!)
+    assert.equal(passLogs[0]!.visA, false);
+    assert.equal(passLogs[0]!.visB, true, 'Sibling B must stay visible during Pass 1');
+    assert.equal(passLogs[0]!.isOrigB, true, 'Sibling B must use PMREM originalMaterial during Pass 1');
+    assert.equal(passLogs[1]!.visB, false);
+    assert.equal(passLogs[1]!.visA, true, 'Sibling A must stay visible during Pass 1');
+    assert.equal(passLogs[1]!.isOrigA, true, 'Sibling A must use PMREM originalMaterial during Pass 1');
+
+    // Pass 2: renders into distinct bounceTargets with sibling VISIBLE showing Pass-1 mirror material
+    assert.notEqual(passLogs[2]!.rt, passLogs[0]!.rt, 'Pass 2 must render into distinct bounceTarget');
+    assert.equal(passLogs[2]!.visA, false);
+    assert.equal(passLogs[2]!.visB, true);
+    assert.equal(passLogs[2]!.isOrigB, false, 'Sibling B displays Pass-1 reflection during Pass 2');
+    assert.equal(passLogs[3]!.visB, false);
+    assert.equal(passLogs[3]!.visA, true);
+    assert.equal(passLogs[3]!.isOrigA, false, 'Sibling A displays Pass-1 reflection during Pass 2');
+
+    // Frame 2: rotate camera in place (zero eye translation) -> dirty cache HIT (0 renders!)
+    cam.lookAt(0.5, 1.2, -2);
+    cam.updateMatrixWorld(true);
+    assert.equal(ctrl2.render(gl2Mock, room, cam), 2);
+    assert.equal(ctrl2.lastActiveCount, 2);
+    assert.equal(ctrl2.lastRenderedCount, 0, 'Rotation-only must hit eye-translation dirty cache');
+
+    // Sub-threshold translation (< 0.01 m) -> still cache HIT
+    cam.position.set(0.004, 1, 0);
+    cam.updateMatrixWorld(true);
+    assert.equal(ctrl2.render(gl2Mock, room, cam), 2);
+    assert.equal(ctrl2.lastRenderedCount, 0);
+
+    // Explicit invalidate() -> forces redraw even without camera translation
+    ctrl2.invalidate();
+    assert.equal(ctrl2.render(gl2Mock, room, cam), 2);
+    assert.equal(ctrl2.lastRenderedCount, 4);
+
+    // Eye translation >= dirtyThreshold -> redraws
+    cam.position.set(0.1, 1, 0);
+    cam.updateMatrixWorld(true);
+    assert.equal(ctrl2.render(gl2Mock, room, cam), 2);
+    assert.equal(ctrl2.lastRenderedCount, 4);
+
+    // Audit regression: sibling visibility toggle invalidates Pass 1 & bounceReady
+    mirrorB.visible = false;
+    assert.equal(ctrl2.render(gl2Mock, room, cam), 1);
+    assert.equal(ctrl2.lastRenderedCount, 1, 'Hiding sibling must invalidate remaining mirror Pass 1');
+    mirrorB.visible = true;
+    assert.equal(ctrl2.render(gl2Mock, room, cam), 2);
+    assert.equal(ctrl2.lastRenderedCount, 4, 'Re-showing sibling must refresh Pass 1 + Pass 2');
+
+    // Audit regression: differing dirtyThresholds (A hits cache, B redraws Pass 1 -> A keeps cached textureMatrix!)
+    const matA2 = new THREE.MeshStandardMaterial({metalness: 1, roughness: 0.03});
+    const matB2 = new THREE.MeshStandardMaterial({metalness: 1, roughness: 0.03});
+    const mA2 = new THREE.Mesh(new THREE.BoxGeometry(1.5, 2.0, 0.04), matA2); // thin slab -> front face at z=+0.02
+    mA2.position.set(0, 1, -2);
+    mA2.scale.set(-1, 1, 1); // mirrored scale!
+    mA2.userData.xr = {
+      planarMirror: {resolution: 128, maxDistance: 10, maxBounces: 2, dirtyThreshold: 0.25},
+    };
+    const mB2 = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 2.0), matB2);
+    mB2.position.set(0, 1, 2);
+    mB2.rotation.y = Math.PI;
+    mB2.userData.xr = {
+      planarMirror: {resolution: 128, maxDistance: 10, maxBounces: 1, dirtyThreshold: 0.002},
+    };
+    const room2 = new THREE.Scene();
+    room2.add(mA2, mB2);
+    room2.updateMatrixWorld(true);
+    const camMix = new THREE.PerspectiveCamera(50, 1, 0.1, 50);
+    camMix.position.set(0, 1, 0);
+    camMix.lookAt(0, 1, -2);
+    camMix.updateMatrixWorld(true);
+    const ctrlMix = new PlanarMirrorController();
+    assert.equal(ctrlMix.collectFromScene(room2), 2);
+    assert.equal(ctrlMix.render(gl2Mock, room2, camMix), 2);
+    // mA2 has maxBounces: 2, mB2 has maxBounces: 1 -> 2 Pass-1 + 1 Pass-2 = 3 renders
+    assert.equal(ctrlMix.lastRenderedCount, 3);
+    const savedTexMatA = new Float32Array((mA2.material as THREE.ShaderMaterial).uniforms.uTextureMatrix.value.elements);
+    // Translate 0.1 m (< mA2 dirtyThreshold 0.25, >= mB2 dirtyThreshold 0.002)
+    camMix.position.set(0.1, 1, 0);
+    camMix.updateMatrixWorld(true);
+    assert.equal(ctrlMix.render(gl2Mock, room2, camMix), 2);
+    assert.equal(ctrlMix.lastRenderedCount, 2, 'mB2 Pass-1 + mA2 Pass-2 = 2 renders');
+    const afterTexMatA = (mA2.material as THREE.ShaderMaterial).uniforms.uTextureMatrix.value.elements;
+    for (let i = 0; i < 16; i++) {
+      assert.ok(Math.abs(afterTexMatA[i]! - savedTexMatA[i]!) < 1e-6, 'Pass-2 must preserve cached Pass-1 textureMatrix on cache hit');
+    }
+
+    // Audit regression: dirtyThreshold: 0 always redraws, and throw mid-render restores visibility/target cleanly
+    const mZero = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial());
+    mZero.position.set(0, 1, -1);
+    mZero.userData.xr = {planarMirror: {resolution: 128, maxDistance: 10, dirtyThreshold: 0}};
+    const sZero = new THREE.Scene();
+    sZero.add(mZero);
+    sZero.updateMatrixWorld(true);
+    const ctrlZero = new PlanarMirrorController();
+    ctrlZero.collectFromScene(sZero);
+    assert.equal(ctrlZero.render(gl2Mock, sZero, camMix), 1);
+    assert.equal(ctrlZero.lastRenderedCount, 1);
+    assert.equal(ctrlZero.render(gl2Mock, sZero, camMix), 1);
+    assert.equal(ctrlZero.lastRenderedCount, 1, 'dirtyThreshold=0 must redraw every frame');
+    let threw = false;
+    const throwingMock = {
+      ...gl2Mock,
+      render: () => {
+        throw new Error('simulated WebGL context lost');
+      },
+    } as any;
+    try {
+      ctrlZero.render(throwingMock, sZero, camMix);
+    } catch {
+      threw = true;
+    }
+    assert.equal(threw, true);
+    assert.equal(mZero.visible, true, 'finally block must restore mirror visibility after render throw');
+    ctrlZero.dispose();
+    ctrlMix.dispose();
+
+    ctrl2.dispose();
+    assert.equal(mirrorA.material, matA);
+    assert.equal(mirrorB.material, matB);
   }
 
   console.log('planar_mirror_test: ALL PASSED');

@@ -14,15 +14,20 @@
 
 /**
  * @fileoverview Opt-in real-time off-axis planar reflection mirrors
- * (`userData.xr.planarMirror = { resolution, roughness, maxDistance }`).
+ * (`userData.xr.planarMirror = { resolution, roughness, maxDistance, maxBounces, dirtyThreshold, anisotropy }`).
  *
  * - Zero cost (no render targets allocated, no per-frame work) when a scene
  *   contains no `planarMirror` meshes.
- * - Uses Householder planar reflection + Eric Lengyel oblique near-plane
- *   clipping with MSAA offscreen `WebGLRenderTarget` (bounded by a 64 MB VRAM
- *   budget across the scene) and automatic PMREM fallback when out of range
- *   (`distance > maxDistance`), back-facing, orthographic, stereo WebXR, or
- *   on unsupported render paths (e.g. WebGPURenderer raw-GLSL fallback).
+ * - Uses Kooima mirror-quad off-axis frustum projection (exact near plane on
+ *   the mirror quad + `clipBias`, full render-target utilization, zero culling
+ *   inversion) with automatic fallback to Householder reflection + Eric Lengyel
+ *   oblique near-plane clipping for non-planar/degenerate meshes.
+ * - Allocates mipmapped + anisotropic MSAA offscreen `WebGLRenderTarget`s on
+ *   WebGL2 (bounded by a 64 MB aggregate VRAM budget across the scene), skips
+ *   redundant passes via an eye-translation dirty cache (`dirtyThreshold`),
+ *   swaps sibling mirrors to their PMREM fallback material during Pass 1
+ *   (never hiding siblings to a black hole), and optionally executes a
+ *   depth-separated Pass 2 ping-pong reflection when `maxBounces: 2`.
  */
 
 import {
@@ -31,6 +36,7 @@ import {
   FrontSide,
   HalfFloatType,
   LinearFilter,
+  LinearMipmapLinearFilter,
   type Material,
   Matrix4,
   type Mesh,
@@ -48,6 +54,7 @@ const THREE = {
   FrontSide,
   HalfFloatType,
   LinearFilter,
+  LinearMipmapLinearFilter,
   Matrix4,
   PerspectiveCamera,
   ShaderMaterial,
@@ -83,6 +90,9 @@ function parsePlanarMirrorConfig(raw: unknown): PlanarMirrorOptions | null {
       tint: '#ffffff',
       samples: 4,
       clipBias: 0.003,
+      maxBounces: 1,
+      dirtyThreshold: 0.002,
+      anisotropy: 4,
     };
   }
   if (typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -116,6 +126,9 @@ function parsePlanarMirrorConfig(raw: unknown): PlanarMirrorOptions | null {
     tint,
     samples: Math.round(clampMirrorNum(r.samples, 0, 8, 4)),
     clipBias: clampMirrorNum(r.clipBias, 0, 0.1, 0.003),
+    maxBounces: Math.round(clampMirrorNum(r.maxBounces, 1, 2, 1)) === 2 ? 2 : 1,
+    dirtyThreshold: clampMirrorNum(r.dirtyThreshold, 0, 0.5, 0.002),
+    anisotropy: Math.round(clampMirrorNum(r.anisotropy, 1, 16, 4)),
   };
 }
 
@@ -192,6 +205,200 @@ export interface ReflectedCameraPose {
   readonly position: [number, number, number];
   readonly target: [number, number, number];
   readonly up: [number, number, number];
+}
+
+/** World-space front-face corners of a planar mirror quad (`cross(pb - pa, pc - pa)` faces outward). */
+export interface KooimaMirrorQuad {
+  readonly pa: [number, number, number];
+  readonly pb: [number, number, number];
+  readonly pc: [number, number, number];
+}
+
+/** Off-axis Kooima virtual camera matrices and frustum distances for a mirror quad. */
+export interface KooimaMirrorCameraResult {
+  readonly eye: [number, number, number];
+  readonly viewMatrix: Float32Array;
+  readonly projectionMatrix: Float32Array;
+  readonly textureMatrix: Float32Array;
+  readonly near: number;
+  readonly far: number;
+  readonly distanceToPlane: number;
+}
+
+function mulMat4ColMajor(a: ArrayLike<number>, b: ArrayLike<number>): Float32Array {
+  const out = new Float32Array(16);
+  for (let col = 0; col < 4; col++) {
+    const b0 = b[col * 4]!;
+    const b1 = b[col * 4 + 1]!;
+    const b2 = b[col * 4 + 2]!;
+    const b3 = b[col * 4 + 3]!;
+    out[col * 4] = a[0]! * b0 + a[4]! * b1 + a[8]! * b2 + a[12]! * b3;
+    out[col * 4 + 1] = a[1]! * b0 + a[5]! * b1 + a[9]! * b2 + a[13]! * b3;
+    out[col * 4 + 2] = a[2]! * b0 + a[6]! * b1 + a[10]! * b2 + a[14]! * b3;
+    out[col * 4 + 3] = a[3]! * b0 + a[7]! * b1 + a[11]! * b2 + a[15]! * b3;
+  }
+  return out;
+}
+
+/**
+ * Computes a Kooima generalized off-axis perspective camera for a planar mirror
+ * quad defined by world-space front-face corners `(pa, pb, pc)` where
+ * `normalize((pb - pa) x (pc - pa))` is the outward mirror normal `N`.
+ *
+ * The virtual eye sits at the reflection of `eyePos` across the mirror plane
+ * looking through the quad along `+N`. Its right-handed basis `(vr, vu, vn)`
+ * preserves standard front-face winding (no culling inversion), places the
+ * hardware near clip plane directly on the mirror plane (+ `clipBias`) with
+ * full depth precision, and utilizes 100% of the offscreen render target across
+ * the mirror quad.
+ *
+ * Supports both OpenGL/WebGL NDC Z `[-1, 1]` (`depthZeroToOne = false`) and
+ * WebGPU/Metal/Vulkan NDC Z `[0, 1]` (`depthZeroToOne = true`).
+ */
+export function computeKooimaMirrorCamera(
+  eyePos: readonly [number, number, number],
+  pa: readonly [number, number, number],
+  pb: readonly [number, number, number],
+  pc: readonly [number, number, number],
+  clipBias = 0.003,
+  far = 100,
+  depthZeroToOne = false,
+): KooimaMirrorCameraResult | null {
+  const ux = pb[0] - pa[0];
+  const uy = pb[1] - pa[1];
+  const uz = pb[2] - pa[2];
+  const vx = pc[0] - pa[0];
+  const vy = pc[1] - pa[1];
+  const vz = pc[2] - pa[2];
+
+  // Outward mirror normal N = normalize(u x v)
+  let nx = uy * vz - uz * vy;
+  let ny = uz * vx - ux * vz;
+  let nz = ux * vy - uy * vx;
+  const nLen = Math.hypot(nx, ny, nz);
+  if (!Number.isFinite(nLen) || nLen < 1e-8) return null;
+  nx /= nLen;
+  ny /= nLen;
+  nz /= nLen;
+
+  // Signed distance from real eye to mirror plane along +N
+  const d = (eyePos[0] - pa[0]) * nx + (eyePos[1] - pa[1]) * ny + (eyePos[2] - pa[2]) * nz;
+  if (!Number.isFinite(d) || d <= 1e-4) return null;
+
+  // Reflected virtual eye behind the mirror plane
+  const pex = eyePos[0] - 2 * d * nx;
+  const pey = eyePos[1] - 2 * d * ny;
+  const pez = eyePos[2] - 2 * d * nz;
+
+  // Right-handed orthonormal virtual camera frame looking along +N (-vn = +N)
+  // vu = normalize(v - dot(v, N) * N), vn = -N, vr = normalize(vu x vn)
+  const vDotN = vx * nx + vy * ny + vz * nz;
+  let vux = vx - vDotN * nx;
+  let vuy = vy - vDotN * ny;
+  let vuz = vz - vDotN * nz;
+  const vuLen = Math.hypot(vux, vuy, vuz);
+  if (!Number.isFinite(vuLen) || vuLen < 1e-8) return null;
+  vux /= vuLen;
+  vuy /= vuLen;
+  vuz /= vuLen;
+
+  const vnx = -nx;
+  const vny = -ny;
+  const vnz = -nz;
+
+  let vrx = vuy * vnz - vuz * vny;
+  let vry = vuz * vnx - vux * vnz;
+  let vrz = vux * vny - vuy * vnx;
+  const vrLen = Math.hypot(vrx, vry, vrz);
+  if (!Number.isFinite(vrLen) || vrLen < 1e-8) return null;
+  vrx /= vrLen;
+  vry /= vrLen;
+  vrz /= vrLen;
+
+  // 4 quad corners relative to virtual eye pe
+  const pdx = pb[0] + pc[0] - pa[0];
+  const pdy = pb[1] + pc[1] - pa[1];
+  const pdz = pb[2] + pc[2] - pa[2];
+
+  const corners: Array<[number, number, number]> = [
+    [pa[0] - pex, pa[1] - pey, pa[2] - pez],
+    [pb[0] - pex, pb[1] - pey, pb[2] - pez],
+    [pc[0] - pex, pc[1] - pey, pc[2] - pez],
+    [pdx - pex, pdy - pey, pdz - pez],
+  ];
+
+  const near = Math.max(0.01, d + Math.max(0, Number.isFinite(clipBias) ? clipBias : 0));
+  const effFar = Number.isFinite(far) && far > near + 0.05 ? far : near + 50.0;
+  const scale = near / d;
+
+  let minR = Infinity;
+  let maxR = -Infinity;
+  let minU = Infinity;
+  let maxU = -Infinity;
+  for (const c of corners) {
+    const cr = c[0] * vrx + c[1] * vry + c[2] * vrz;
+    const cu = c[0] * vux + c[1] * vuy + c[2] * vuz;
+    if (cr < minR) minR = cr;
+    if (cr > maxR) maxR = cr;
+    if (cu < minU) minU = cu;
+    if (cu > maxU) maxU = cu;
+  }
+
+  const l = minR * scale;
+  const r = maxR * scale;
+  const b = minU * scale;
+  const t = maxU * scale;
+  if (!(r - l > 1e-6) || !(t - b > 1e-6)) return null;
+
+  // Column-major view matrix (world -> virtual camera)
+  const viewMatrix = new Float32Array([
+    vrx,
+    vux,
+    vnx,
+    0,
+    vry,
+    vuy,
+    vny,
+    0,
+    vrz,
+    vuz,
+    vnz,
+    0,
+    -(vrx * pex + vry * pey + vrz * pez),
+    -(vux * pex + vuy * pey + vuz * pez),
+    -(vnx * pex + vny * pey + vnz * pez),
+    1,
+  ]);
+
+  // Column-major off-axis perspective frustum
+  const invRL = 1 / (r - l);
+  const invTB = 1 / (t - b);
+  const invFN = 1 / (effFar - near);
+  const projectionMatrix = new Float32Array(16);
+  projectionMatrix[0] = 2 * near * invRL;
+  projectionMatrix[5] = 2 * near * invTB;
+  projectionMatrix[8] = (r + l) * invRL;
+  projectionMatrix[9] = (t + b) * invTB;
+  projectionMatrix[10] = depthZeroToOne
+    ? -effFar * invFN
+    : -(effFar + near) * invFN;
+  projectionMatrix[11] = -1;
+  projectionMatrix[14] = depthZeroToOne
+    ? -(effFar * near) * invFN
+    : -(2 * effFar * near) * invFN;
+
+  const pv = mulMat4ColMajor(projectionMatrix, viewMatrix);
+  const textureMatrix = mulMat4ColMajor(BIAS_MATRIX_ARR, pv);
+
+  return {
+    eye: [pex, pey, pez],
+    viewMatrix,
+    projectionMatrix,
+    textureMatrix,
+    near,
+    far: effFar,
+    distanceToPlane: d,
+  };
 }
 
 /**
@@ -468,19 +675,142 @@ export function evaluatePlanarMirrorGate(
   };
 }
 
+interface LocalMirrorQuad {
+  readonly pa: Vector3;
+  readonly pb: Vector3;
+  readonly pc: Vector3;
+  readonly center: Vector3;
+}
+
+/**
+ * Projects a mirror mesh's local geometry onto an orthonormal basis around
+ * `localNormal` to recover its front-face quad corners `(pa, pb, pc)` and
+ * surface center. Returns `null` if the mesh has no usable 2D surface extent.
+ */
+function extractLocalMirrorQuad(mesh: Mesh, localNormal: Vector3): LocalMirrorQuad | null {
+  const geom = mesh.geometry as
+    | {
+        attributes?: {position?: {count: number; getX(i: number): number; getY(i: number): number; getZ(i: number): number}};
+        boundingBox?: {min: Vector3; max: Vector3} | null;
+        computeBoundingBox?: () => void;
+      }
+    | undefined;
+  if (!geom) return null;
+
+  const n = localNormal.clone();
+  if (n.lengthSq() < 1e-12) return null;
+  n.normalize();
+
+  const ref = Math.abs(n.y) < 0.99 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+  const u = new THREE.Vector3().crossVectors(ref, n).normalize();
+  const v = new THREE.Vector3().crossVectors(n, u).normalize();
+
+  let uMin = Infinity;
+  let uMax = -Infinity;
+  let vMin = Infinity;
+  let vMax = -Infinity;
+  let nMax = -Infinity;
+  let count = 0;
+
+  const pos = geom.attributes?.position;
+  if (pos && pos.count >= 3 && typeof pos.getX === 'function') {
+    for (let i = 0; i < pos.count; i++) {
+      const px = pos.getX(i);
+      const py = pos.getY(i);
+      const pz = pos.getZ(i);
+      if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) continue;
+      const pu = px * u.x + py * u.y + pz * u.z;
+      const pv = px * v.x + py * v.y + pz * v.z;
+      const pn = px * n.x + py * n.y + pz * n.z;
+      if (pu < uMin) uMin = pu;
+      if (pu > uMax) uMax = pu;
+      if (pv < vMin) vMin = pv;
+      if (pv > vMax) vMax = pv;
+      if (pn > nMax) nMax = pn;
+      count++;
+    }
+  } else {
+    if (!geom.boundingBox && typeof geom.computeBoundingBox === 'function') {
+      geom.computeBoundingBox();
+    }
+    const bb = geom.boundingBox;
+    if (bb) {
+      const xs = [bb.min.x, bb.max.x];
+      const ys = [bb.min.y, bb.max.y];
+      const zs = [bb.min.z, bb.max.z];
+      for (const px of xs) {
+        for (const py of ys) {
+          for (const pz of zs) {
+            if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) continue;
+            const pu = px * u.x + py * u.y + pz * u.z;
+            const pv = px * v.x + py * v.y + pz * v.z;
+            const pn = px * n.x + py * n.y + pz * n.z;
+            if (pu < uMin) uMin = pu;
+            if (pu > uMax) uMax = pu;
+            if (pv < vMin) vMin = pv;
+            if (pv > vMax) vMax = pv;
+            if (pn > nMax) nMax = pn;
+            count++;
+          }
+        }
+      }
+    }
+  }
+
+  if (count < 3 || !(uMax - uMin > 1e-5) || !(vMax - vMin > 1e-5) || !Number.isFinite(nMax)) {
+    return null;
+  }
+
+  const makePt = (su: number, sv: number, sn: number) =>
+    new THREE.Vector3(
+      su * u.x + sv * v.x + sn * n.x,
+      su * u.y + sv * v.y + sn * n.y,
+      su * u.z + sv * v.z + sn * n.z,
+    );
+
+  return {
+    pa: makePt(uMin, vMin, nMax),
+    pb: makePt(uMax, vMin, nMax),
+    pc: makePt(uMin, vMax, nMax),
+    center: makePt(0.5 * (uMin + uMax), 0.5 * (vMin + vMax), nMax),
+  };
+}
+
 interface MirrorRecord {
   readonly mesh: Mesh;
   readonly options: PlanarMirrorOptions;
   readonly originalMaterial: Material | Material[];
   readonly localNormal: Vector3;
+  readonly localQuad: LocalMirrorQuad | null;
   readonly tintColor: Color;
   readonly fallbackColor: Color;
   readonly side: Side;
   renderTarget: WebGLRenderTarget | null;
+  bounceTarget: WebGLRenderTarget | null;
   mirrorMaterial: ShaderMaterial | null;
   textureMatrix: Matrix4;
   usingMirrorMat: boolean;
   vramBytes: number;
+  bounceVramBytes: number;
+  // Dirty-cache state (eye-translation + quad transform + scene revision)
+  hasRendered: boolean;
+  bounceReady: boolean;
+  lastEyeX: number;
+  lastEyeY: number;
+  lastEyeZ: number;
+  lastCamFar: number;
+  lastSceneRevision: number;
+  lastQuadSig: string;
+  lastPeerMask: number;
+  lastKooima: KooimaMirrorCameraResult | null;
+  // Per-frame scratch populated during Pass 1 for optional Pass 2 reuse
+  frameKooima: KooimaMirrorCameraResult | null;
+  frameQuadSig: string;
+  frameDistFade: number;
+  frameWorldNormal: Vector3;
+  frameMirrorCenter: [number, number, number];
+  frameMirrorNormal: [number, number, number];
+  frameRenderedPass1: boolean;
 }
 
 const BIAS_MATRIX = new THREE.Matrix4().set(
@@ -489,6 +819,8 @@ const BIAS_MATRIX = new THREE.Matrix4().set(
   0.0, 0.0, 0.5, 0.5,
   0.0, 0.0, 0.0, 1.0,
 );
+
+const BIAS_MATRIX_ARR = new Float32Array(BIAS_MATRIX.elements);
 
 const MIRROR_VERT_SHADER = /* glsl */ `
 uniform mat4 uTextureMatrix;
@@ -549,6 +881,9 @@ void main() {
 export class PlanarMirrorController {
   private mirrors: MirrorRecord[] = [];
   private _lastActiveCount = 0;
+  private _lastRenderedCount = 0;
+  private sceneRevision = 1;
+  private lastVisibilityMask = -1;
   private allocatedVramBytes = 0;
   private readonly virtualCamera = new THREE.PerspectiveCamera();
   private readonly tmpWorldPos = new THREE.Vector3();
@@ -558,6 +893,13 @@ export class PlanarMirrorController {
   private readonly tmpCamUp = new THREE.Vector3();
   private readonly tmpTarget = new THREE.Vector3();
   private readonly tmpUp = new THREE.Vector3();
+  private readonly tmpPA = new THREE.Vector3();
+  private readonly tmpPB = new THREE.Vector3();
+  private readonly tmpPC = new THREE.Vector3();
+  private readonly tmpPD = new THREE.Vector3();
+  private readonly tmpEdgeU = new THREE.Vector3();
+  private readonly tmpEdgeV = new THREE.Vector3();
+  private readonly tmpCross = new THREE.Vector3();
 
   public get count(): number {
     return this.mirrors.length;
@@ -567,8 +909,23 @@ export class PlanarMirrorController {
     return this.mirrors.length === 0;
   }
 
+  /** Number of mirrors displaying live planar reflections on the last frame (including cache hits). */
   public get lastActiveCount(): number {
     return this._lastActiveCount;
+  }
+
+  /** Number of offscreen reflection render passes actually executed on the last frame. */
+  public get lastRenderedCount(): number {
+    return this._lastRenderedCount;
+  }
+
+  /**
+   * Marks all cached mirror reflections dirty so the next `render()` redraws
+   * them even if the camera eye has not translated. Call on scene transforms,
+   * animations, material/variant swaps, or daylight/mood updates.
+   */
+  public invalidate(): void {
+    this.sceneRevision++;
   }
 
   /**
@@ -618,27 +975,70 @@ export class PlanarMirrorController {
         fallbackColor.copy(matColor).multiplyScalar(0.75);
       }
       const side: Side = singleMat?.side ?? THREE.FrontSide;
+      const localNormal = new THREE.Vector3(
+        opts.normal[0],
+        opts.normal[1],
+        opts.normal[2],
+      ).normalize();
+      const localQuad = extractLocalMirrorQuad(mesh, localNormal);
 
       this.mirrors.push({
         mesh,
         options: opts,
         originalMaterial: mesh.material,
-        localNormal: new THREE.Vector3(
-          opts.normal[0],
-          opts.normal[1],
-          opts.normal[2],
-        ).normalize(),
+        localNormal,
+        localQuad,
         tintColor: new THREE.Color(opts.tint),
         fallbackColor,
         side,
         renderTarget: null,
+        bounceTarget: null,
         mirrorMaterial: null,
         textureMatrix: new THREE.Matrix4(),
         usingMirrorMat: false,
         vramBytes: 0,
+        bounceVramBytes: 0,
+        hasRendered: false,
+        bounceReady: false,
+        lastEyeX: NaN,
+        lastEyeY: NaN,
+        lastEyeZ: NaN,
+        lastCamFar: NaN,
+        lastSceneRevision: 0,
+        lastQuadSig: '',
+        lastPeerMask: 0,
+        lastKooima: null,
+        frameKooima: null,
+        frameQuadSig: '',
+        frameDistFade: 1,
+        frameWorldNormal: new THREE.Vector3(0, 0, 1),
+        frameMirrorCenter: [0, 0, 0],
+        frameMirrorNormal: [0, 0, 1],
+        frameRenderedPass1: false,
       });
     });
     return this.mirrors.length;
+  }
+
+  private createMirrorRenderTarget(
+    res: number,
+    samples: number,
+    isWebGL2: boolean,
+    hasHalfFloatRender: boolean,
+    anisotropy: number,
+  ): WebGLRenderTarget {
+    const rt = new THREE.WebGLRenderTarget(res, res, {
+      minFilter: isWebGL2 ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      generateMipmaps: isWebGL2,
+      type: hasHalfFloatRender ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      samples,
+    });
+    if (rt.texture) {
+      rt.texture.generateMipmaps = isWebGL2;
+      rt.texture.anisotropy = anisotropy;
+    }
+    return rt;
   }
 
   private ensureMirrorResources(
@@ -664,12 +1064,20 @@ export class PlanarMirrorController {
     let samples = isWebGL2 ? rec.options.samples : 0;
     if (res > 1024 && samples > 4) samples = 4;
 
+    const rawMaxAniso =
+      typeof renderer?.capabilities?.getMaxAnisotropy === 'function'
+        ? Number(renderer.capabilities.getMaxAnisotropy())
+        : 1;
+    const maxAniso = Number.isFinite(rawMaxAniso) && rawMaxAniso >= 1 ? Math.floor(rawMaxAniso) : 1;
+    const anisotropy = isWebGL2 ? Math.min(rec.options.anisotropy, maxAniso) : 1;
+
     const bpp = hasHalfFloatRender ? 8 : 4;
+    const mipMult = isWebGL2 ? 1.34 : 1.0;
     const estimateBytes = (r: number, s: number) =>
-      r * r * (bpp + Math.max(1, s) * (bpp + 4));
+      Math.ceil(r * r * (bpp * mipMult + Math.max(1, s) * (bpp + 4)));
 
     let est = estimateBytes(res, samples);
-    while (this.allocatedVramBytes + est > MAX_PLANAR_MIRROR_VRAM_BYTES && res > 128) {
+    while (this.allocatedVramBytes + est > MAX_PLANAR_MIRROR_VRAM_BYTES && (samples > 0 || res > 128)) {
       if (samples > 0) {
         samples = 0;
       } else {
@@ -682,12 +1090,45 @@ export class PlanarMirrorController {
     }
 
     try {
-      rec.renderTarget = new THREE.WebGLRenderTarget(res, res, {
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-        type: hasHalfFloatRender ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      rec.renderTarget = this.createMirrorRenderTarget(
+        res,
         samples,
-      });
+        isWebGL2,
+        hasHalfFloatRender,
+        anisotropy,
+      );
+      rec.vramBytes = est;
+      this.allocatedVramBytes += est;
+
+      // Optional Pass-2 ping-pong target when maxBounces === 2 and VRAM budget permits.
+      if (rec.options.maxBounces >= 2) {
+        let bounceRes = res;
+        let bounceSamples = samples;
+        let bounceEst = estimateBytes(bounceRes, bounceSamples);
+        while (
+          this.allocatedVramBytes + bounceEst > MAX_PLANAR_MIRROR_VRAM_BYTES &&
+          (bounceSamples > 0 || bounceRes > 128)
+        ) {
+          if (bounceSamples > 0) {
+            bounceSamples = 0;
+          } else {
+            bounceRes = Math.max(128, Math.floor(bounceRes / 2));
+          }
+          bounceEst = estimateBytes(bounceRes, bounceSamples);
+        }
+        if (this.allocatedVramBytes + bounceEst <= MAX_PLANAR_MIRROR_VRAM_BYTES) {
+          rec.bounceTarget = this.createMirrorRenderTarget(
+            bounceRes,
+            bounceSamples,
+            isWebGL2,
+            hasHalfFloatRender,
+            anisotropy,
+          );
+          rec.bounceVramBytes = bounceEst;
+          this.allocatedVramBytes += bounceEst;
+        }
+      }
+
       rec.mirrorMaterial = new THREE.ShaderMaterial({
         uniforms: {
           tDiffuse: {value: rec.renderTarget.texture},
@@ -703,17 +1144,98 @@ export class PlanarMirrorController {
         fragmentShader: MIRROR_FRAG_SHADER,
         side: rec.side,
       });
-      rec.vramBytes = est;
-      this.allocatedVramBytes += est;
       return true;
     } catch {
+      if (rec.vramBytes > 0) {
+        this.allocatedVramBytes = Math.max(0, this.allocatedVramBytes - rec.vramBytes);
+      }
+      if (rec.bounceVramBytes > 0) {
+        this.allocatedVramBytes = Math.max(0, this.allocatedVramBytes - rec.bounceVramBytes);
+      }
       rec.renderTarget?.dispose();
       rec.renderTarget = null;
+      rec.bounceTarget?.dispose();
+      rec.bounceTarget = null;
       rec.mirrorMaterial?.dispose();
       rec.mirrorMaterial = null;
       rec.vramBytes = 0;
+      rec.bounceVramBytes = 0;
       return false;
     }
+  }
+
+  private configureVirtualCameraForRecord(
+    rec: MirrorRecord,
+    perspCam: PerspectiveCamera,
+    camPosArr: readonly [number, number, number],
+    camFwdArr: readonly [number, number, number],
+    camUpArr: readonly [number, number, number],
+    depthZeroToOne: boolean,
+    kooimaOverride?: KooimaMirrorCameraResult | null,
+  ): void {
+    this.virtualCamera.layers.mask = perspCam.layers.mask;
+    const k = kooimaOverride !== undefined ? kooimaOverride : rec.frameKooima;
+    if (k) {
+      this.virtualCamera.near = k.near;
+      this.virtualCamera.far = k.far;
+      this.virtualCamera.matrixAutoUpdate = false;
+      this.virtualCamera.matrixWorldAutoUpdate = false;
+      this.virtualCamera.matrixWorldInverse.fromArray(k.viewMatrix);
+      this.virtualCamera.matrixWorld.copy(this.virtualCamera.matrixWorldInverse).invert();
+      this.virtualCamera.matrix.copy(this.virtualCamera.matrixWorld);
+      this.virtualCamera.matrixWorld.decompose(
+        this.virtualCamera.position,
+        this.virtualCamera.quaternion,
+        this.virtualCamera.scale,
+      );
+      this.virtualCamera.projectionMatrix.fromArray(k.projectionMatrix);
+      this.virtualCamera.projectionMatrixInverse
+        .copy(this.virtualCamera.projectionMatrix)
+        .invert();
+      rec.textureMatrix.fromArray(k.textureMatrix);
+      return;
+    }
+
+    // Legacy fallback when the mesh lacks a planar 2D quad extent.
+    const pose = computeReflectedCameraTransform(
+      camPosArr,
+      camFwdArr,
+      camUpArr,
+      rec.frameMirrorCenter,
+      rec.frameMirrorNormal,
+    );
+    this.virtualCamera.matrixAutoUpdate = true;
+    this.virtualCamera.matrixWorldAutoUpdate = true;
+    this.virtualCamera.fov = perspCam.fov;
+    this.virtualCamera.aspect = perspCam.aspect;
+    this.virtualCamera.near = perspCam.near;
+    this.virtualCamera.far = perspCam.far;
+    this.virtualCamera.zoom = perspCam.zoom;
+    this.virtualCamera.position.set(pose.position[0], pose.position[1], pose.position[2]);
+    this.tmpUp.set(pose.up[0], pose.up[1], pose.up[2]);
+    this.virtualCamera.up.copy(this.tmpUp);
+    this.tmpTarget.set(pose.target[0], pose.target[1], pose.target[2]);
+    this.virtualCamera.lookAt(this.tmpTarget);
+    this.virtualCamera.updateMatrixWorld(true);
+    this.virtualCamera.updateProjectionMatrix();
+
+    const oblique = applyObliqueClipPlane(
+      this.virtualCamera.projectionMatrix.elements,
+      this.virtualCamera.matrixWorldInverse.elements,
+      rec.frameMirrorCenter,
+      rec.frameMirrorNormal,
+      rec.options.clipBias,
+      depthZeroToOne,
+    );
+    this.virtualCamera.projectionMatrix.fromArray(oblique);
+    this.virtualCamera.projectionMatrixInverse
+      .copy(this.virtualCamera.projectionMatrix)
+      .invert();
+
+    rec.textureMatrix
+      .copy(BIAS_MATRIX)
+      .multiply(this.virtualCamera.projectionMatrix)
+      .multiply(this.virtualCamera.matrixWorldInverse);
   }
 
   private restoreAllOriginalMaterials(): void {
@@ -740,6 +1262,7 @@ export class PlanarMirrorController {
     depthZeroToOne = false,
   ): number {
     this._lastActiveCount = 0;
+    this._lastRenderedCount = 0;
     if (this.mirrors.length === 0) return 0;
     if (
       !renderer ||
@@ -749,7 +1272,7 @@ export class PlanarMirrorController {
       return 0;
     }
 
-    // Orthographic cameras cannot use perspective oblique clipping; fall back cleanly to PMREM.
+    // Orthographic cameras cannot use perspective off-axis reflection; fall back cleanly to PMREM.
     const perspCam = camera as PerspectiveCamera;
     if (!perspCam.isPerspectiveCamera) {
       this.restoreAllOriginalMaterials();
@@ -780,17 +1303,59 @@ export class PlanarMirrorController {
     const prevXrEnabled = renderer.xr?.enabled;
     const prevShadowAuto = renderer.shadowMap?.autoUpdate;
 
-    // Save visibility of all mirrors so we never recursively reflect mirrors into each other.
     const savedVis = this.mirrors.map((m) => m.mesh.visible);
     const effectiveVis = this.mirrors.map((m) => isEffectivelyVisible(m.mesh));
+    let visibilityMask = 0;
+    for (let i = 0; i < effectiveVis.length; i++) {
+      if (effectiveVis[i]) visibilityMask |= 1 << i;
+    }
+    if (this.lastVisibilityMask !== -1 && visibilityMask !== this.lastVisibilityMask) {
+      this.sceneRevision++;
+    }
+    this.lastVisibilityMask = visibilityMask;
+    const activeIndices: number[] = [];
+    const dirtyPass1: boolean[] = new Array<boolean>(this.mirrors.length).fill(false);
+    let activeMask = 0;
     let touchedRenderer = false;
 
     try {
+      // Phase 0: Gate all mirrors, compute world quads & Kooima cameras, evaluate dirty cache.
       for (let i = 0; i < this.mirrors.length; i++) {
         const rec = this.mirrors[i]!;
+        rec.frameRenderedPass1 = false;
+        rec.frameKooima = null;
         rec.mesh.updateWorldMatrix(true, false);
-        this.tmpWorldPos.setFromMatrixPosition(rec.mesh.matrixWorld);
         transformNormalCofactor(rec.mesh.matrixWorld, rec.localNormal, this.tmpWorldNormal);
+
+        let quadSig = '';
+        let kooima: KooimaMirrorCameraResult | null = null;
+        if (rec.localQuad) {
+          this.tmpWorldPos.copy(rec.localQuad.center).applyMatrix4(rec.mesh.matrixWorld);
+          this.tmpPA.copy(rec.localQuad.pa).applyMatrix4(rec.mesh.matrixWorld);
+          this.tmpPB.copy(rec.localQuad.pb).applyMatrix4(rec.mesh.matrixWorld);
+          this.tmpPC.copy(rec.localQuad.pc).applyMatrix4(rec.mesh.matrixWorld);
+
+          // Ensure cross(pb - pa, pc - pa) aligns with +worldNormal even under mirrored scales.
+          this.tmpEdgeU.subVectors(this.tmpPB, this.tmpPA);
+          this.tmpEdgeV.subVectors(this.tmpPC, this.tmpPA);
+          this.tmpCross.crossVectors(this.tmpEdgeU, this.tmpEdgeV);
+          if (this.tmpCross.dot(this.tmpWorldNormal) < 0) {
+            this.tmpPD.copy(this.tmpPB).add(this.tmpPC).sub(this.tmpPA);
+            const swapX = this.tmpPA.x;
+            const swapY = this.tmpPA.y;
+            const swapZ = this.tmpPA.z;
+            this.tmpPA.copy(this.tmpPB);
+            this.tmpPB.set(swapX, swapY, swapZ);
+            this.tmpPC.copy(this.tmpPD);
+          }
+
+          quadSig =
+            `${Math.round(this.tmpPA.x * 1e4)},${Math.round(this.tmpPA.y * 1e4)},${Math.round(this.tmpPA.z * 1e4)}|` +
+            `${Math.round(this.tmpPB.x * 1e4)},${Math.round(this.tmpPB.y * 1e4)},${Math.round(this.tmpPB.z * 1e4)}|` +
+            `${Math.round(this.tmpPC.x * 1e4)},${Math.round(this.tmpPC.y * 1e4)},${Math.round(this.tmpPC.z * 1e4)}`;
+        } else {
+          this.tmpWorldPos.setFromMatrixPosition(rec.mesh.matrixWorld);
+        }
 
         const mirrorPosArr: [number, number, number] = [
           this.tmpWorldPos.x,
@@ -817,66 +1382,21 @@ export class PlanarMirrorController {
             rec.mesh.material = rec.originalMaterial;
             rec.usingMirrorMat = false;
           }
+          rec.bounceReady = false;
+          rec.lastPeerMask = 0;
           continue;
         }
 
-        const pose = computeReflectedCameraTransform(
-          camPosArr,
-          camFwdArr,
-          camUpArr,
-          mirrorPosArr,
-          mirrorNormArr,
-        );
-
-        this.virtualCamera.fov = perspCam.fov;
-        this.virtualCamera.aspect = perspCam.aspect;
-        this.virtualCamera.near = perspCam.near;
-        this.virtualCamera.far = perspCam.far;
-        this.virtualCamera.zoom = perspCam.zoom;
-        this.virtualCamera.layers.mask = perspCam.layers.mask;
-        this.virtualCamera.position.set(
-          pose.position[0],
-          pose.position[1],
-          pose.position[2],
-        );
-        this.tmpUp.set(pose.up[0], pose.up[1], pose.up[2]);
-        this.virtualCamera.up.copy(this.tmpUp);
-        this.tmpTarget.set(pose.target[0], pose.target[1], pose.target[2]);
-        this.virtualCamera.lookAt(this.tmpTarget);
-        this.virtualCamera.updateMatrixWorld(true);
-        this.virtualCamera.updateProjectionMatrix();
-
-        const oblique = applyObliqueClipPlane(
-          this.virtualCamera.projectionMatrix.elements,
-          this.virtualCamera.matrixWorldInverse.elements,
-          mirrorPosArr,
-          mirrorNormArr,
-          rec.options.clipBias,
-          depthZeroToOne,
-        );
-        this.virtualCamera.projectionMatrix.fromArray(oblique);
-        this.virtualCamera.projectionMatrixInverse
-          .copy(this.virtualCamera.projectionMatrix)
-          .invert();
-
-        // Projected reflection UV matrix: Bias * P_virtual * V_virtual
-        rec.textureMatrix
-          .copy(BIAS_MATRIX)
-          .multiply(this.virtualCamera.projectionMatrix)
-          .multiply(this.virtualCamera.matrixWorldInverse);
-
-        // Hide all planar mirrors during reflection render pass.
-        touchedRenderer = true;
-        for (const m of this.mirrors) m.mesh.visible = false;
-        if (renderer.xr) renderer.xr.enabled = false;
-        if (renderer.shadowMap) renderer.shadowMap.autoUpdate = false;
-
-        renderer.setRenderTarget(rec.renderTarget);
-        renderer.clear?.();
-        renderer.render(scene, this.virtualCamera);
-
-        for (let k = 0; k < this.mirrors.length; k++) {
-          this.mirrors[k]!.mesh.visible = savedVis[k]!;
+        if (rec.localQuad) {
+          kooima = computeKooimaMirrorCamera(
+            camPosArr,
+            [this.tmpPA.x, this.tmpPA.y, this.tmpPA.z],
+            [this.tmpPB.x, this.tmpPB.y, this.tmpPB.z],
+            [this.tmpPC.x, this.tmpPC.y, this.tmpPC.z],
+            rec.options.clipBias,
+            perspCam.far,
+            depthZeroToOne,
+          );
         }
 
         const fadeStart = rec.options.maxDistance * 0.85;
@@ -890,16 +1410,173 @@ export class PlanarMirrorController {
                     Math.max(1e-4, rec.options.maxDistance - fadeStart),
               );
 
-        const mat = rec.mirrorMaterial!;
-        mat.uniforms.uDistFade.value = distFade;
-        mat.uniforms.uRoughness.value = rec.options.roughness;
-        mat.uniforms.uWorldNormal.value.copy(this.tmpWorldNormal);
-        if (!rec.usingMirrorMat) {
-          rec.mesh.material = mat;
-          rec.usingMirrorMat = true;
-        }
-        this._lastActiveCount++;
+        rec.frameKooima = kooima;
+        rec.frameQuadSig = quadSig;
+        rec.frameDistFade = distFade;
+        rec.frameWorldNormal.copy(this.tmpWorldNormal);
+        rec.frameMirrorCenter = mirrorPosArr;
+        rec.frameMirrorNormal = mirrorNormArr;
+
+        // Eye-translation dirty check: Kooima depends only on eye position, quad corners, far, and scene revision.
+        // Legacy fallback also depends on camera orientation/FOV, so always redraw when kooima is null.
+        const eyeDelta = rec.hasRendered
+          ? Math.hypot(
+              camPosArr[0] - rec.lastEyeX,
+              camPosArr[1] - rec.lastEyeY,
+              camPosArr[2] - rec.lastEyeZ,
+            )
+          : Infinity;
+        const isDirty =
+          !rec.hasRendered ||
+          !kooima ||
+          rec.options.dirtyThreshold <= 0 ||
+          eyeDelta >= rec.options.dirtyThreshold ||
+          rec.lastSceneRevision !== this.sceneRevision ||
+          rec.lastQuadSig !== quadSig ||
+          Math.abs(perspCam.far - rec.lastCamFar) > 1e-3;
+
+        dirtyPass1[i] = isDirty;
+        activeIndices.push(i);
+        activeMask |= 1 << i;
       }
+
+      if (activeIndices.length === 0) {
+        return 0;
+      }
+
+      // Phase 1: Render Pass 1 for every dirty active mirror.
+      // Swap all mirrors to their original PMREM material (NEVER hide sibling mirrors to a hole!)
+      // and hide only the mirror currently being rendered.
+      let anyPass1Rendered = false;
+      for (const idx of activeIndices) {
+        if (!dirtyPass1[idx]) continue;
+        if (!touchedRenderer) {
+          touchedRenderer = true;
+          if (renderer.xr) renderer.xr.enabled = false;
+          if (renderer.shadowMap) renderer.shadowMap.autoUpdate = false;
+        }
+        // Ensure all siblings display PMREM fallback during Pass 1.
+        this.restoreAllOriginalMaterials();
+
+        const rec = this.mirrors[idx]!;
+        this.configureVirtualCameraForRecord(
+          rec,
+          perspCam,
+          camPosArr,
+          camFwdArr,
+          camUpArr,
+          depthZeroToOne,
+        );
+
+        rec.mesh.visible = false;
+        renderer.setRenderTarget(rec.renderTarget);
+        renderer.clear?.();
+        renderer.render(scene, this.virtualCamera);
+        rec.mesh.visible = savedVis[idx]!;
+
+        rec.hasRendered = true;
+        rec.bounceReady = false;
+        rec.frameRenderedPass1 = true;
+        rec.lastEyeX = camPosArr[0];
+        rec.lastEyeY = camPosArr[1];
+        rec.lastEyeZ = camPosArr[2];
+        rec.lastCamFar = perspCam.far;
+        rec.lastSceneRevision = this.sceneRevision;
+        rec.lastQuadSig = rec.frameQuadSig;
+        rec.lastKooima = rec.frameKooima;
+        this._lastRenderedCount++;
+        anyPass1Rendered = true;
+      }
+
+      // Update uniforms and bind Pass-1 reflection materials on all active mirrors.
+      for (const idx of activeIndices) {
+        const rec = this.mirrors[idx]!;
+        const mat = rec.mirrorMaterial!;
+        mat.uniforms.tDiffuse.value = rec.renderTarget!.texture;
+        mat.uniforms.uTexelSize.value = 1.0 / Math.max(1, rec.renderTarget!.width);
+        mat.uniforms.uDistFade.value = rec.frameDistFade;
+        mat.uniforms.uRoughness.value = rec.options.roughness;
+        mat.uniforms.uWorldNormal.value.copy(rec.frameWorldNormal);
+        rec.mesh.material = mat;
+        rec.usingMirrorMat = true;
+      }
+
+      // Phase 2: Optional depth-separated maxBounces: 2 ping-pong pass when >= 2 mirrors are active.
+      // Sibling mirrors stay visible with their Pass-1 reflection materials while each 2-bounce
+      // mirror renders into its dedicated `bounceTarget` (zero WebGL feedback loop).
+      if (activeIndices.length >= 2) {
+        for (const idx of activeIndices) {
+          const rec = this.mirrors[idx]!;
+          if (rec.options.maxBounces < 2 || !rec.bounceTarget) continue;
+          const peerChanged = rec.lastPeerMask !== activeMask;
+          const needsPass2 =
+            anyPass1Rendered || !rec.bounceReady || peerChanged || !rec.frameKooima;
+          if (!needsPass2) continue;
+
+          if (!touchedRenderer) {
+            touchedRenderer = true;
+            if (renderer.xr) renderer.xr.enabled = false;
+            if (renderer.shadowMap) renderer.shadowMap.autoUpdate = false;
+          }
+
+          // Re-configure virtualCamera using the cached Pass-1 Kooima camera on cache hit so
+          // `rec.textureMatrix` remains locked to `rec.renderTarget` for siblings and fallback.
+          const pass2Kooima = dirtyPass1[idx]
+            ? rec.frameKooima
+            : (rec.lastKooima ?? rec.frameKooima);
+          this.configureVirtualCameraForRecord(
+            rec,
+            perspCam,
+            camPosArr,
+            camFwdArr,
+            camUpArr,
+            depthZeroToOne,
+            pass2Kooima,
+          );
+
+          // Keep all active siblings bound to their Pass-1 `renderTarget.texture` during Pass 2.
+          for (const k of activeIndices) {
+            const sib = this.mirrors[k]!;
+            sib.mirrorMaterial!.uniforms.tDiffuse.value = sib.renderTarget!.texture;
+            sib.mirrorMaterial!.uniforms.uTexelSize.value =
+              1.0 / Math.max(1, sib.renderTarget!.width);
+            sib.mesh.material = sib.mirrorMaterial!;
+            sib.usingMirrorMat = true;
+          }
+
+          rec.mesh.visible = false;
+          renderer.setRenderTarget(rec.bounceTarget);
+          renderer.clear?.();
+          renderer.render(scene, this.virtualCamera);
+          rec.mesh.visible = savedVis[idx]!;
+
+          rec.bounceReady = true;
+          rec.lastPeerMask = activeMask;
+          this._lastRenderedCount++;
+        }
+
+        // Bind final bounce textures for mirrors that completed Pass 2.
+        for (const idx of activeIndices) {
+          const rec = this.mirrors[idx]!;
+          if (rec.options.maxBounces >= 2 && rec.bounceTarget && rec.bounceReady) {
+            rec.mirrorMaterial!.uniforms.tDiffuse.value = rec.bounceTarget.texture;
+            rec.mirrorMaterial!.uniforms.uTexelSize.value =
+              1.0 / Math.max(1, rec.bounceTarget.width);
+          }
+        }
+      } else {
+        // Only 1 mirror active: ensure Pass-1 texture is bound and clear stale peer mask.
+        for (const idx of activeIndices) {
+          const rec = this.mirrors[idx]!;
+          rec.lastPeerMask = activeMask;
+          rec.bounceReady = false;
+          rec.mirrorMaterial!.uniforms.tDiffuse.value = rec.renderTarget!.texture;
+          rec.mirrorMaterial!.uniforms.uTexelSize.value =
+            1.0 / Math.max(1, rec.renderTarget!.width);
+        }
+      }
+
+      this._lastActiveCount = activeIndices.length;
     } finally {
       if (touchedRenderer) {
         for (let k = 0; k < this.mirrors.length; k++) {
@@ -919,6 +1596,8 @@ export class PlanarMirrorController {
 
   public dispose(): void {
     this._lastActiveCount = 0;
+    this._lastRenderedCount = 0;
+    this.lastVisibilityMask = -1;
     this.allocatedVramBytes = 0;
     for (const rec of this.mirrors) {
       if (rec.usingMirrorMat) {
@@ -927,9 +1606,14 @@ export class PlanarMirrorController {
       }
       rec.renderTarget?.dispose();
       rec.renderTarget = null;
+      rec.bounceTarget?.dispose();
+      rec.bounceTarget = null;
       rec.mirrorMaterial?.dispose();
       rec.mirrorMaterial = null;
       rec.vramBytes = 0;
+      rec.bounceVramBytes = 0;
+      rec.hasRendered = false;
+      rec.bounceReady = false;
     }
     this.mirrors = [];
   }

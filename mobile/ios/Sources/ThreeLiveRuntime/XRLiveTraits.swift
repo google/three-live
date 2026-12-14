@@ -807,6 +807,12 @@ public struct XRLivePlanarMirror: Codable, Equatable, Sendable {
   public let samples: Int
   /// Oblique near-plane clip bias in meters (`0...0.1`, default `0.003`).
   public let clipBias: Double
+  /// Maximum inter-mirror reflection bounces (`1...2`, default `1`).
+  public let maxBounces: Int
+  /// Minimum eye translation distance in meters before re-rendering a static mirror (`0...0.5`, default `0.002`).
+  public let dirtyThreshold: Double
+  /// Anisotropic filtering level for mipmapped reflection targets (`1...16`, default `4`).
+  public let anisotropy: Int
 
   public init(
     resolution: Int = 512,
@@ -815,7 +821,10 @@ public struct XRLivePlanarMirror: Codable, Equatable, Sendable {
     normal: SIMD3<Double> = SIMD3<Double>(0, 0, 1),
     tint: String = "#ffffff",
     samples: Int = 4,
-    clipBias: Double = 0.003
+    clipBias: Double = 0.003,
+    maxBounces: Int = 1,
+    dirtyThreshold: Double = 0.002,
+    anisotropy: Int = 4
   ) {
     let nLen = simd_length(normal)
     self.resolution = Int(XRJSON.clampNum(Double(resolution), 64, 2048, 512).rounded())
@@ -825,6 +834,30 @@ public struct XRLivePlanarMirror: Codable, Equatable, Sendable {
     self.tint = XRJSON.safeHexColor(tint, fallback: "#ffffff")
     self.samples = Int(XRJSON.clampNum(Double(samples), 0, 8, 4).rounded())
     self.clipBias = XRJSON.clampNum(clipBias, 0.0, 0.1, 0.003)
+    self.maxBounces = Int(XRJSON.clampNum(Double(maxBounces), 1, 2, 1).rounded())
+    self.dirtyThreshold = XRJSON.clampNum(dirtyThreshold, 0.0, 0.5, 0.002)
+    self.anisotropy = Int(XRJSON.clampNum(Double(anisotropy), 1, 16, 4).rounded())
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case resolution, roughness, maxDistance, normal, tint, samples, clipBias
+    case maxBounces, dirtyThreshold, anisotropy
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      resolution: try c.decodeIfPresent(Int.self, forKey: .resolution) ?? 512,
+      roughness: try c.decodeIfPresent(Double.self, forKey: .roughness) ?? 0.04,
+      maxDistance: try c.decodeIfPresent(Double.self, forKey: .maxDistance) ?? 8.0,
+      normal: try c.decodeIfPresent(SIMD3<Double>.self, forKey: .normal) ?? SIMD3<Double>(0, 0, 1),
+      tint: try c.decodeIfPresent(String.self, forKey: .tint) ?? "#ffffff",
+      samples: try c.decodeIfPresent(Int.self, forKey: .samples) ?? 4,
+      clipBias: try c.decodeIfPresent(Double.self, forKey: .clipBias) ?? 0.003,
+      maxBounces: try c.decodeIfPresent(Int.self, forKey: .maxBounces) ?? 1,
+      dirtyThreshold: try c.decodeIfPresent(Double.self, forKey: .dirtyThreshold) ?? 0.002,
+      anisotropy: try c.decodeIfPresent(Int.self, forKey: .anisotropy) ?? 4
+    )
   }
 }
 
@@ -1035,7 +1068,10 @@ public enum XRLiveTraitParser {
       normal: normal,
       tint: XRJSON.safeHexColor(r["tint"], fallback: "#ffffff"),
       samples: Int(XRJSON.clampNum(r["samples"], 0, 8, 4).rounded()),
-      clipBias: XRJSON.clampNum(r["clipBias"], 0.0, 0.1, 0.003)
+      clipBias: XRJSON.clampNum(r["clipBias"], 0.0, 0.1, 0.003),
+      maxBounces: Int(XRJSON.clampNum(r["maxBounces"], 1, 2, 1).rounded()),
+      dirtyThreshold: XRJSON.clampNum(r["dirtyThreshold"], 0.0, 0.5, 0.002),
+      anisotropy: Int(XRJSON.clampNum(r["anisotropy"], 1, 16, 4).rounded())
     )
   }
 
