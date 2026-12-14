@@ -306,6 +306,8 @@ interface ViewerSnapshot {
   autoplay?: boolean;
   /** Only this load may consume the snapshot (a superseding load must not). */
   forLoad?: AbortController;
+  /** Per-plugin runtime state (`ThreeLivePlugin.captureViewerState`). */
+  plugins?: Record<string, unknown>;
   /** Playback speed (JS-only state, always carried over). */
   timeScale?: number;
   /** `play()` was called while evicted: start playback after the restore. */
@@ -3337,7 +3339,9 @@ export class ThreeLiveElement extends BaseElement {
 
   /**
    * Playback API calls while evicted (no viewer) are the page's latest intent:
-   * drop the saved playback so the rehydrated model follows them / autoplay.
+   * drop the saved primary/extra playback so the rehydrated model follows them
+   * / autoplay, while preserving clamped interactivity animations and appended
+   * blend layers so they stay in sync with restored plugin state.
    */
   private dropPendingPlayback(change: 'play' | 'stop' | {timeScale: number}): void {
     const snap = this.viewer ? null : this.pendingRestoreSnapshot;
@@ -3346,7 +3350,24 @@ export class ThreeLiveElement extends BaseElement {
       snap.timeScale = change.timeScale;
       return;
     }
-    snap.animation = undefined;
+    const anim = snap.animation as {
+      timeScale?: number;
+      clamped?: Array<{running: boolean}>;
+      appended?: unknown[];
+    } | undefined;
+    if (anim && (anim.clamped?.length || anim.appended?.length)) {
+      snap.animation = {
+        primary: null,
+        extras: [],
+        extrasKey: '',
+        playing: false,
+        timeScale: snap.timeScale ?? anim.timeScale ?? 1,
+        clamped: anim.clamped?.map((c) => (change === 'stop' ? {...c, running: false} : c)),
+        appended: anim.appended,
+      };
+    } else {
+      snap.animation = undefined;
+    }
     snap.wantPlay = change === 'play';
   }
 
@@ -4513,7 +4534,18 @@ export class ThreeLiveElement extends BaseElement {
       getFieldOfView?: () => number;
       getTimeScale?: () => number;
     };
+    let plugins: Record<string, unknown> | undefined;
+    for (const plugin of getRegisteredPlugins()) {
+      if (typeof plugin.captureViewerState !== 'function') continue;
+      try {
+        const st = plugin.captureViewerState(v);
+        if (st !== undefined) (plugins ??= {})[plugin.name] = st;
+      } catch {
+        // A failing plugin must not block the snapshot.
+      }
+    }
     return {
+      plugins,
       timeScale: av.getTimeScale?.(),
       animation: av.captureAnimationState?.() ?? undefined,
       animationAttr: this.getAttr('animation-name'),
@@ -4562,23 +4594,34 @@ export class ThreeLiveElement extends BaseElement {
       );
     }
     const va = v as {
-      restoreAnimationState?: (s: unknown) => void;
+      restoreAnimationState?: (s: unknown, options?: {skipPrimary?: boolean}) => void;
       setTimeScale?: (s: number) => void;
     };
     const anim = saved.animation as {timeScale?: number} | undefined;
     // Playback speed is JS-only state: always carry it over.
     const speed = typeof saved.timeScale === 'number' ? saved.timeScale : anim?.timeScale;
     if (typeof speed === 'number' && Number.isFinite(speed)) va.setTimeScale?.(speed);
-    // Attribute changes made while the viewer was gone (pool eviction) win:
-    // the reload already applied the new `animation-name` / `autoplay`.
-    if (
-      anim &&
-      saved.animationAttr === this.getAttr('animation-name') &&
-      saved.autoplay === this.hasAttribute('autoplay')
-    ) {
-      va.restoreAnimationState?.(saved.animation);
+    // Attribute changes made while the viewer was gone (pool eviction) win for
+    // primary playback, while clamped interactivity animations and non-conflicting
+    // appended layers still restore so they stay in sync with plugin state.
+    if (anim) {
+      const sameAttrs =
+        saved.animationAttr === this.getAttr('animation-name') &&
+        saved.autoplay === this.hasAttribute('autoplay');
+      va.restoreAnimationState?.(saved.animation, sameAttrs ? undefined : {skipPrimary: true});
     }
     if (saved.wantPlay) v.playAnimation?.(this.animationName || undefined);
+    if (saved.plugins) {
+      for (const plugin of getRegisteredPlugins()) {
+        const st = saved.plugins[plugin.name];
+        if (st === undefined || typeof plugin.restoreViewerState !== 'function') continue;
+        try {
+          plugin.restoreViewerState(v, st);
+        } catch {
+          // Keep restoring the rest.
+        }
+      }
+    }
     v.requestRender?.();
   }
 

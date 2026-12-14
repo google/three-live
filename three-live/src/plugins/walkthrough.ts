@@ -1552,6 +1552,40 @@ export class WalkthroughController {
     }
   }
 
+  /**
+   * Door bookkeeping for a viewer rebuild (context restore / pool rehydrate):
+   * the interactivity VM restores doors as they were, so the believed
+   * open/closed state and closed-state anchors must survive too. Auto-opened
+   * doors come back as manual (their saved hit targets reference old meshes),
+   * so proximity logic never toggles them the wrong way.
+   */
+  public exportDoorState(): {
+    open: Array<[string, boolean]>;
+    manual: string[];
+    anchors: Array<[string, [number, number, number]]>;
+  } {
+    return {
+      open: [...this.doorOpen],
+      manual: [...new Set([...this.manualDoors, ...this.autoOpenedDoors.keys()])],
+      anchors: [...this.doorAnchors].map(([k, v]) => [k, [v[0], v[1], v[2]]] as [string, [number, number, number]]),
+    };
+  }
+
+  public importDoorState(st: ReturnType<WalkthroughController['exportDoorState']> | null | undefined): void {
+    if (!st || this.disposed) return;
+    this.doorOpen.clear();
+    for (const [k, v] of st.open ?? []) if (typeof k === 'string') this.doorOpen.set(k, Boolean(v));
+    this.manualDoors.clear();
+    for (const k of st.manual ?? []) if (typeof k === 'string') this.manualDoors.add(k);
+    this.autoOpenedDoors.clear();
+    this.doorAnchors.clear();
+    for (const [k, v] of st.anchors ?? []) {
+      if (typeof k === 'string' && Array.isArray(v) && v.length === 3 && v.every(Number.isFinite)) {
+        this.doorAnchors.set(k, [v[0], v[1], v[2]]);
+      }
+    }
+  }
+
   /** Called when a scene finishes loading on `viewer`. */
   public onModelLoaded(viewer: any): void {
     if (this.disposed) return;
@@ -3350,6 +3384,12 @@ export const walkthroughPlugin: ThreeLivePlugin = {
   },
   onLoadModel(viewer: any): void {
     controllerForViewer(viewer)?.onModelLoaded(viewer);
+  },
+  captureViewerState(viewer: any): unknown {
+    return controllerForViewer(viewer)?.exportDoorState();
+  },
+  restoreViewerState(viewer: any, state: unknown): void {
+    controllerForViewer(viewer)?.importDoorState(state as never);
   },
   onUpdate(viewer: any, dt: number): void {
     controllerForViewer(viewer)?.step(viewer, dt);

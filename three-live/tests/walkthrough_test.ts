@@ -908,6 +908,51 @@ check(
     clickHost.host.teleportTo!(0, 0, 1.0);
     for (let i = 0; i < 4; i++) walkthroughPlugin.onUpdate!(clickHost.viewer, 0.15);
     check(interacts() === 3, 'approaching an already-open door does not toggle it closed');
+
+    // Viewer rebuild (context restore / pool rehydrate): captureViewerState +
+    // restoreViewerState carries doorOpen, manualDoors (and promotes any
+    // autoOpenedDoors to manual), and doorAnchors across onModelLoaded.
+    const doorSnap = walkthroughPlugin.captureViewerState!(clickHost.viewer) as {
+      open: Array<[string, boolean]>;
+      manual: string[];
+      anchors: Array<[string, [number, number, number]]>;
+    };
+    walkthroughPlugin.onLoadModel!(clickHost.viewer); // simulates fresh viewer clearing door maps
+    walkthroughPlugin.restoreViewerState!(clickHost.viewer, JSON.parse(JSON.stringify(doorSnap)));
+    const doorSnapAfter = walkthroughPlugin.captureViewerState!(clickHost.viewer) as typeof doorSnap;
+    check(
+      doorSnap.open.length > 0 &&
+        doorSnapAfter.open.length === doorSnap.open.length &&
+        doorSnapAfter.open.every(([, v]) => v === true) &&
+        doorSnapAfter.manual.length === doorSnap.manual.length &&
+        doorSnapAfter.anchors.length === doorSnap.anchors.length,
+      'walkthroughPlugin capture/restoreViewerState preserves doorOpen, manual, and doorAnchors',
+    );
+    // Standing next to the restored open door must not auto-toggle it closed.
+    for (let i = 0; i < 4; i++) walkthroughPlugin.onUpdate!(clickHost.viewer, 0.15);
+    check(interacts() === 3, 'restored open door is not toggled shut on approach');
+
+    // Auto-opened door is promoted to manual across rebuild (old hit targets are disposed).
+    const autoOnlyHost = makeMockHost(
+      {navigation: 'walkthrough', 'camera-start': '0 0 3.2', 'auto-open-doors': '1.6m'},
+      glbMeshes,
+      6,
+    );
+    autoOnlyHost.viewer.gltf = gltf;
+    autoOnlyHost.viewer.worldMatrices = worldMatrices;
+    walkthroughPlugin.onElementConnected!(autoOnlyHost.host);
+    walkthroughPlugin.onLoadModel!(autoOnlyHost.viewer);
+    autoOnlyHost.host.teleportTo!(0, 0, 1.0);
+    walkthroughPlugin.onUpdate!(autoOnlyHost.viewer, 0.15);
+    walkthroughPlugin.onUpdate!(autoOnlyHost.viewer, 0.15);
+    const autoSnap = walkthroughPlugin.captureViewerState!(autoOnlyHost.viewer) as typeof doorSnap;
+    walkthroughPlugin.onLoadModel!(autoOnlyHost.viewer);
+    walkthroughPlugin.restoreViewerState!(autoOnlyHost.viewer, autoSnap);
+    check(
+      autoSnap.manual.length >= 1 && autoSnap.open.some(([, v]) => v === true),
+      'auto-opened door is saved as manual across rebuild so proximity never mis-toggles it',
+    );
+    walkthroughPlugin.onElementDisconnected!(autoOnlyHost.host);
     walkthroughPlugin.onElementDisconnected!(clickHost.host);
   }
 

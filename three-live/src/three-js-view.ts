@@ -459,7 +459,36 @@ export interface AnimationPlaybackState {
   extrasKey: string;
   playing: boolean;
   timeScale: number;
+  /** Clamped (0..1 driven, e.g. interactivity door) animations by clip index. */
+  clamped?: ClampedAnimState[];
+  /** Appended blend layers (`appendAnimation`) by clip index. */
+  appended?: AppendedAnimState[];
 }
+
+/** A clamped animation's progress (`playAnimation(name, {clamp: true})`). */
+export interface ClampedAnimState {
+  clip: number;
+  u: number;
+  targetU: number;
+  durationSec: number;
+  easing: string;
+  running: boolean;
+}
+
+/** An appended blend layer's action state plus its repetition override. */
+export interface AppendedAnimState {
+  action: AnimationActionState;
+  mode?: {loopMode: number; repetitionCount: number};
+}
+
+const easeU = (easing: string, u: number): number =>
+  easing === 'easeInOut'
+    ? u * u * (3 - 2 * u)
+    : easing === 'easeOut'
+      ? 1 - (1 - u) * (1 - u)
+      : easing === 'easeIn'
+        ? u * u
+        : u;
 
 const extrasKeyOf = (extras: Array<{cl: THREE.AnimationClip[]}>): string =>
   extras.map((e) => e.cl.map((c) => c.name).join(',')).join('|');
@@ -6182,55 +6211,165 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   /**
-   * Captures primary + extra-model mixer playback (clip index, time, loop
-   * mode, repetition progress, paused/finished) so a rebuilt viewer can
-   * resume exactly (WebGL context restore, pool eviction). Clamped
-   * interactivity animations and appended blend layers are not captured.
+   * Captures primary + extra-model mixer playback, clamped interactivity
+   * animations, and appended blend layers so a rebuilt viewer can resume
+   * accurately across WebGL context restore and pool eviction. Mid-fade
+   * appended layers restore at their captured weight; fading-out and finished
+   * `LoopOnce` layers are omitted.
    */
   public captureAnimationState(): AnimationPlaybackState | null {
     const extras = vPr5(this).em;
     if (!this.threeClips.length && !extras.some((e) => e.cl.length)) return null;
+    const clamped: ClampedAnimState[] = [];
+    for (const st of this.clampedAnims?.values() ?? []) {
+      const clip = this.threeClips.indexOf(st.clip);
+      if (clip < 0) continue;
+      clamped.push({
+        clip,
+        u: st.u,
+        targetU: st.targetU,
+        durationSec: st.durationSec,
+        easing: st.easing,
+        running: st.running,
+      });
+    }
+    const appended: AppendedAnimState[] = [];
+    const b = _blendMap.get(this);
+    for (const name of b?.a ?? []) {
+      // Match `resolveBlend`, which searches backwards when clip names collide.
+      let clip: THREE.AnimationClip | undefined;
+      for (let i = this.threeClips.length - 1; i >= 0; i--) {
+        if (this.threeClips[i].name === name) {
+          clip = this.threeClips[i];
+          break;
+        }
+      }
+      const action = clip && this.mixer ? this.mixer.existingAction(clip) : null;
+      const snap = snapAction(action, this.threeClips);
+      if (!snap) continue;
+      const m = b!.m.find((x) => x.name === name);
+      appended.push({action: snap, mode: m ? {loopMode: m.loopMode, repetitionCount: m.repetitionCount} : undefined});
+    }
     return {
       primary: snapAction(this.activeAction, this.threeClips),
       extras: extras.map((e) => snapAction(e.ac, e.cl)),
       extrasKey: extrasKeyOf(extras),
       playing: this.playingAnimation,
       timeScale: this.animationTimeScale,
+      clamped,
+      appended,
     };
   }
 
   /** Re-applies {@link captureAnimationState} output to the loaded model(s). */
-  public restoreAnimationState(state: AnimationPlaybackState | null | undefined): void {
+  public restoreAnimationState(
+    state: AnimationPlaybackState | null | undefined,
+    options?: {skipPrimary?: boolean},
+  ): void {
     if (!state) return;
-    this.setTimeScale(state.timeScale);
+    const skipPrimary = Boolean(options?.skipPrimary);
+    if (!skipPrimary) this.setTimeScale(state.timeScale);
     let running = false;
-    const primaryClip = state.primary ? this.threeClips[state.primary.clip] : undefined;
-    // A clamped (interactivity) animation started during the reload owns the
-    // clip's shared action; don't clobber it.
-    const clampedKey = primaryClip ? primaryClip.name || `#${state.primary!.clip}` : '';
-    if (this.mixer && state.primary && primaryClip && !this.clampedAnims?.has(clampedKey)) {
-      const prev = this.activeAction;
-      const act = applyActionSnap(this.mixer, this.threeClips, state.primary);
-      if (act) {
-        if (prev && prev !== act) prev.stop();
-        this.activeAction = act;
+    // Clamped animations (e.g. an interactivity door held open): re-create the
+    // driven action at its saved progress; a running one resumes towards its target.
+    if (state.clamped && this.clampedAnims) {
+      // Replace clamped state wholesale (e.g. drop an onStart-initiated one).
+      const keep = new Set(state.clamped.map((cs) => {
+        const c = this.threeClips[cs.clip];
+        return c ? c.name || `#${cs.clip}` : '';
+      }));
+      for (const [key, st] of [...this.clampedAnims]) {
+        if (!keep.has(key)) {
+          st.action.stop();
+          this.clampedAnims.delete(key);
+        }
+      }
+    }
+    for (const cs of state.clamped ?? []) {
+      const clip = this.threeClips[cs.clip];
+      if (!clip || !this.mixer) continue;
+      if (skipPrimary && this.animationName && this.animationName === clip.name && clip === this.activeAction?.getClip()) continue;
+      if (!this.clampedAnims) this.clampedAnims = new Map();
+      const key = clip.name || `#${cs.clip}`;
+      const action = this.mixer.clipAction(clip);
+      action.stopFading().stopWarping();
+      action.enabled = true;
+      action.paused = true;
+      action.setEffectiveWeight(1);
+      action.play();
+      action.time = easeU(cs.easing, cs.u) * (clip.duration || 0);
+      this.clampedAnims.set(key, {
+        clip,
+        action,
+        u: cs.u,
+        targetU: cs.targetU,
+        durationSec: cs.durationSec,
+        easing: cs.easing,
+        running: cs.running,
+      });
+      if (this.activeAction === action) this.activeAction = null;
+    }
+    const extras = vPr5(this).em;
+    if (!skipPrimary) {
+      const primaryClip = state.primary ? this.threeClips[state.primary.clip] : undefined;
+      // A clamped (interactivity) animation owns the clip's shared action; don't clobber it.
+      const clampedKey = primaryClip ? primaryClip.name || `#${state.primary!.clip}` : '';
+      if (this.mixer && state.primary && primaryClip && !this.clampedAnims?.has(clampedKey)) {
+        const prev = this.activeAction;
+        const act = applyActionSnap(this.mixer, this.threeClips, state.primary);
+        if (act) {
+          if (prev && prev !== act) prev.stop();
+          this.activeAction = act;
+          running = running || act.isRunning();
+        }
+      } else if (!state.primary && this.activeAction) {
+        this.activeAction.stop();
+        this.activeAction = null;
+      }
+      // Extras are matched by position: skip if <extra-model>s changed meanwhile.
+      const sameExtras = state.extrasKey === extrasKeyOf(extras);
+      (sameExtras ? state.extras : []).forEach((snap, i) => {
+        const em = extras[i];
+        if (!em?.mx) return;
+        if (!snap || !em.cl[snap.clip]) {
+          if (em.ac) {
+            em.ac.stop();
+            em.ac = null;
+          }
+          return;
+        }
+        const act = applyActionSnap(em.mx, em.cl, snap);
+        if (act) {
+          if (em.ac && em.ac !== act) em.ac.stop();
+          em.ac = act;
+          running = running || act.isRunning();
+        }
+      });
+    }
+    // Appended blend layers.
+    if (this.mixer && state.appended?.length) {
+      const b = getBlend(this);
+      for (const ap of state.appended) {
+        const clip = this.threeClips[ap.action.clip];
+        if (!clip || clip === this.activeAction?.getClip()) continue;
+        if (this.clampedAnims?.has(clip.name || `#${ap.action.clip}`)) continue;
+        const act = applyActionSnap(this.mixer, this.threeClips, ap.action);
+        if (!act) continue;
+        b.f.delete(act);
+        if (!b.a.includes(clip.name)) b.a.push(clip.name);
+        if (ap.mode && !b.m.some((m) => m.name === clip.name)) {
+          b.m.push({
+            name: clip.name,
+            loopMode: ap.mode.loopMode as THREE.AnimationActionLoopStyles,
+            repetitionCount: ap.mode.repetitionCount,
+          });
+        }
         running = running || act.isRunning();
       }
     }
-    const extras = vPr5(this).em;
-    // Extras are matched by position: skip if <extra-model>s changed meanwhile.
-    const sameExtras = state.extrasKey === extrasKeyOf(extras);
-    (sameExtras ? state.extras : []).forEach((snap, i) => {
-      const em = extras[i];
-      if (!em?.mx || !snap || !em.cl[snap.clip]) return;
-      const act = applyActionSnap(em.mx, em.cl, snap);
-      if (act) {
-        if (em.ac && em.ac !== act) em.ac.stop();
-        em.ac = act;
-        running = running || act.isRunning();
-      }
-    });
-    this.playingAnimation = state.playing && running;
+    if (!skipPrimary) {
+      this.playingAnimation = state.playing && running;
+    }
     // Pose every mixer at its restored time without advancing it.
     this.mixer?.update(0);
     const restoredClip = this.activeAction?.getClip?.();

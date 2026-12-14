@@ -336,6 +336,15 @@ export class InteractivityVM {
   ) => void;
   public readonly tick: (dt: number) => void;
   public readonly dispose: () => void;
+  /**
+   * Plain, cloneable snapshot of the graph's runtime state (variables, node
+   * outputs, flow-control counters, in-flight tweens/delays) plus the last
+   * value written to each scene pointer, for carrying a door's open state etc.
+   * across a viewer rebuild.
+   */
+  public readonly exportState: () => InteractivityVMState;
+  /** Restores {@link exportState} output (replays scene pointer writes). */
+  public readonly importState: (state: InteractivityVMState) => void;
   public readonly readScenePointer: (pointer: string) => InteractivityValue;
   public readonly writeScenePointer: (
     pointer: string,
@@ -387,6 +396,8 @@ export class InteractivityVM {
     const dirtyTransformNodes = new Set<number>();
     let visibilityDirty = false;
     let renderDirty = false;
+    /** Last value per written scene pointer (bounded), for state snapshots. */
+    const pointerWrites = new Map<string, InteractivityValue>();
 
     rawVars.forEach((v, i) => {
       if (!v || typeof v !== 'object') return;
@@ -518,7 +529,7 @@ export class InteractivityVM {
       return undefined;
     };
 
-    const writePtr = (pointer: string, value: InteractivityValue): boolean => {
+    const writePtrRaw = (pointer: string, value: InteractivityValue): boolean => {
       const s = parseSafeGltfPointer(pointer)?.segments;
       if (!s) return false;
       if (s[0] === 'nodes' && Array.isArray(gltf?.nodes)) {
@@ -622,6 +633,19 @@ export class InteractivityVM {
         }
       }
       return false;
+    };
+
+    const MAX_RECORDED_WRITES = 4096;
+    const writePtr = (pointer: string, value: InteractivityValue): boolean => {
+      const ok = writePtrRaw(pointer, value);
+      if (ok) {
+        pointerWrites.delete(pointer);
+        pointerWrites.set(pointer, cloneVal(value));
+        if (pointerWrites.size > MAX_RECORDED_WRITES) {
+          pointerWrites.delete(pointerWrites.keys().next().value as string);
+        }
+      }
+      return ok;
     };
 
     const resolvePtr = (
@@ -1155,6 +1179,119 @@ export class InteractivityVM {
     this.readScenePointer = readPtr;
     this.writeScenePointer = writePtr;
 
+    // Identity of the whole graph (structure + configs + variables), so state
+    // never lands on a different graph with the same op sequence.
+    let graphKey = '';
+    try {
+      const json = JSON.stringify(graph);
+      let h = 0x811c9dc5;
+      for (let i = 0; i < json.length; i++) h = Math.imul(h ^ json.charCodeAt(i), 0x01000193) >>> 0;
+      graphKey = `${json.length}:${h.toString(16)}`;
+    } catch {
+      graphKey = `${nodes.length}:${nodes.map((n) => getOp(n)).join(',')}`;
+    }
+    // Lossless copies: values are primitives (incl. undefined/NaN/Infinity)
+    // or number arrays, which JSON would corrupt.
+    const copyTarget = (t: unknown) =>
+      t && typeof t === 'object' ? ({...(t as object)} as InteractivityFlowTarget) : (t as undefined);
+    const copyTween = (tw: ActiveTween): ActiveTween => ({
+      ...tw,
+      from: cloneVal(tw.from),
+      to: cloneVal(tw.to),
+      done: copyTarget(tw.done),
+    });
+    const copyDelay = (dl: ActiveDelay): ActiveDelay => ({...dl, done: copyTarget(dl.done)});
+    const validTarget = (t: unknown) =>
+      t === undefined ||
+      (t !== null && typeof t === 'object' && Number.isInteger((t as {node?: unknown}).node) &&
+        (t as {node: number}).node >= 0 && (t as {node: number}).node < nodes.length);
+    const isEntries = (a: unknown): a is unknown[][] => Array.isArray(a) && a.every((e) => Array.isArray(e) && e.length === 2);
+
+    this.exportState = (): InteractivityVMState => ({
+      v: 1,
+      vars: [...vars.entries()].map(([k, val]) => [k, cloneVal(val)] as [string | number, InteractivityValue]),
+      outputs: [...outputs.entries()].map(([k, rec]) => {
+        const out: Record<string, InteractivityValue> = {};
+        for (const [sock, val] of Object.entries(rec)) out[sock] = cloneVal(val);
+        return [k, out] as [number, Record<string, InteractivityValue>];
+      }),
+      doN: [...doNCounts.entries()],
+      waitAll: [...waitAll.entries()].map(([k, set]) => [k, [...set]] as [number, string[]]),
+      throttles: [...throttles.entries()],
+      multiGates: [...multiGates.entries()],
+      tweens: tweens.map(copyTween),
+      delays: delays.map(copyDelay),
+      nextDelayId,
+      elapsed,
+      writes: [...pointerWrites.entries()].map(([ptr, val]) => [ptr, cloneVal(val)] as [string, InteractivityValue]),
+      graphKey,
+    });
+
+    this.importState = (st: InteractivityVMState) => {
+      // Validate everything up front, then commit (never leave a half-cleared VM).
+      if (!st || st.v !== 1 || st.graphKey !== graphKey) return;
+      if (
+        !isEntries(st.vars) || !isEntries(st.outputs) || !isEntries(st.doN) || !isEntries(st.waitAll) ||
+        !isEntries(st.throttles) || !isEntries(st.multiGates) || !isEntries(st.writes) ||
+        !Array.isArray(st.tweens) || !Array.isArray(st.delays)
+      ) {
+        return;
+      }
+      if (
+        st.vars.length > MAX_VARIABLES * 2 ||
+        st.tweens.length > MAX_ACTIVE_TWEENS ||
+        st.delays.length > MAX_ACTIVE_DELAYS ||
+        st.writes.length > MAX_RECORDED_WRITES
+      ) {
+        return;
+      }
+      const nodeIdxOk = (k: unknown) => Number.isInteger(k) && (k as number) >= 0 && (k as number) < nodes.length;
+      const tw = st.tweens as ActiveTween[];
+      const dl = st.delays as ActiveDelay[];
+      if (
+        !tw.every((t) => t && typeof t === 'object' && validTarget(t.done) && Number.isFinite(t.dur) && Number.isFinite(t.elapsed)) ||
+        !dl.every((d) => d && typeof d === 'object' && validTarget(d.done) && nodeIdxOk(d.nodeIdx) && Number.isFinite(d.rem)) ||
+        !st.outputs.every(([k]) => nodeIdxOk(k)) ||
+        !st.writes.every(([ptr]) => typeof ptr === 'string')
+      ) {
+        return;
+      }
+      vars.clear();
+      for (const [k, val] of st.vars as Array<[string | number, InteractivityValue]>) {
+        if (typeof k === 'string' && FORBIDDEN_SEGMENTS.has(k)) continue;
+        if (typeof k !== 'string' && typeof k !== 'number') continue;
+        vars.set(k, cloneVal(val));
+      }
+      outputs.clear();
+      for (const [k, rec] of st.outputs as Array<[number, Record<string, InteractivityValue>]>) {
+        const out = Object.create(null) as Record<string, InteractivityValue>;
+        for (const [sock, val] of Object.entries(rec ?? {})) {
+          if (!FORBIDDEN_SEGMENTS.has(sock)) out[sock] = cloneVal(val);
+        }
+        outputs.set(k, out);
+      }
+      doNCounts.clear();
+      for (const [k, c] of st.doN as Array<[number, number]>) if (nodeIdxOk(k)) doNCounts.set(k, Number(c) || 0);
+      waitAll.clear();
+      for (const [k, arr] of st.waitAll as Array<[number, string[]]>) {
+        if (nodeIdxOk(k) && Array.isArray(arr)) waitAll.set(k, new Set(arr.filter((x) => typeof x === 'string')));
+      }
+      throttles.clear();
+      for (const [k, t] of st.throttles as Array<[number, number]>) if (nodeIdxOk(k)) throttles.set(k, Number(t));
+      multiGates.clear();
+      for (const [k, g] of st.multiGates as Array<[number, number]>) if (nodeIdxOk(k)) multiGates.set(k, Number(g) || 0);
+      tweens.length = 0;
+      tweens.push(...tw.map(copyTween));
+      delays.length = 0;
+      delays.push(...dl.map(copyDelay));
+      nextDelayId = Math.max(nextDelayId, Number(st.nextDelayId) || 1);
+      elapsed = Number.isFinite(st.elapsed) ? st.elapsed : 0;
+      // Replay scene pointer writes (node TRS, visibility, materials, ...)
+      // over whatever onStart set during the reload.
+      for (const [ptr, val] of st.writes as Array<[string, InteractivityValue]>) writePtr(ptr, cloneVal(val));
+      flushSync();
+    };
+
     this.fireOnStart = () => {
       nodes.forEach((n) => {
         if (getOp(n) === 'event/onStart') followFlow(n.flows?.['out']);
@@ -1286,6 +1423,25 @@ export class InteractivityVM {
   }
 }
 
+/** Serialized {@link InteractivityVM} runtime state. */
+export interface InteractivityVMState {
+  readonly v: 1;
+  readonly vars: Array<[string | number, InteractivityValue]>;
+  readonly outputs: Array<[number, Record<string, InteractivityValue>]>;
+  readonly doN: Array<[number, number]>;
+  readonly waitAll: Array<[number, string[]]>;
+  readonly throttles: Array<[number, number]>;
+  readonly multiGates: Array<[number, number]>;
+  readonly tweens: unknown[];
+  readonly delays: unknown[];
+  readonly nextDelayId: number;
+  readonly elapsed: number;
+  /** Last value written per scene pointer, in write order. */
+  readonly writes: Array<[string, InteractivityValue]>;
+  /** Graph identity (FNV-1a hash + length of serialized graph) so state never lands on another graph. */
+  readonly graphKey: string;
+}
+
 const viewerVMs = new WeakMap<object, InteractivityVM>();
 const viewerOrbitElapsed = new WeakMap<object, number>();
 
@@ -1400,6 +1556,22 @@ export const interactivityPlugin: ThreeLivePlugin & {
     const vm = new InteractivityVM(viewer, gltf, graph);
     viewerVMs.set(viewer, vm);
     vm.fireOnStart();
+  },
+
+  // tslint:disable-next-line:no-any
+  captureViewerState(viewer: any): unknown {
+    const vm = viewerVMs.get(viewer);
+    const orbit = viewerOrbitElapsed.get(viewer);
+    if (!vm && orbit === undefined) return undefined;
+    return {vm: vm?.exportState(), orbit};
+  },
+
+  // tslint:disable-next-line:no-any
+  restoreViewerState(viewer: any, state: unknown): void {
+    const st = state as {vm?: InteractivityVMState; orbit?: number} | null;
+    if (!st) return;
+    if (st.vm) viewerVMs.get(viewer)?.importState(st.vm);
+    if (typeof st.orbit === 'number' && Number.isFinite(st.orbit)) viewerOrbitElapsed.set(viewer, st.orbit);
   },
 
   // tslint:disable-next-line:no-any
