@@ -2643,6 +2643,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           'cycleMaterialColor',
           'playAnimation',
           'stopAnimation',
+          'toggleAnimation',
           'sendEvent',
         ]);
         const inspectActionList = (list: unknown, triggerName: string) => {
@@ -2657,7 +2658,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
               pushDiag(
                 'TL201',
                 `Unrecognized action '${actionKind}' in userData.interactivity.${triggerName} on node '${nodeLabel}'.`,
-                'Supported interactivity actions: interpolate, toggleTransform, setProperty, toggleVisibility, cycleMaterialColor, playAnimation, stopAnimation, sendEvent.',
+                'Supported interactivity actions: interpolate, toggleTransform, setProperty, toggleVisibility, cycleMaterialColor, playAnimation, stopAnimation, toggleAnimation, sendEvent.',
                 nodeLabel,
               );
             }

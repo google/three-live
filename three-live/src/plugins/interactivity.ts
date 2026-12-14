@@ -1073,11 +1073,44 @@ export class InteractivityVM {
             const ref = inp('animation') ?? readCfg(node, 'animation') ?? readCfg(node, 'clipName');
             const name =
               typeof ref === 'number'
-                ? viewer?.animations?.[ref]?.name ?? gltf?.animations?.[ref]?.name
+                ? (viewer?.animations?.[ref]?.name ||
+                    gltf?.animations?.[ref]?.name ||
+                    `#${ref}`)
                 : typeof ref === 'string'
                   ? ref
                   : undefined;
-            viewer?.playAnimation?.(name);
+            const rawSpeed = inp('speed') ?? readCfg(node, 'speed');
+            const speed =
+              typeof rawSpeed === 'number' && Number.isFinite(rawSpeed)
+                ? rawSpeed
+                : undefined;
+            const clamp =
+              readCfg(node, 'clamp') === true || inp('clamp') === true;
+            const rawDur = inp('duration') ?? readCfg(node, 'duration');
+            const duration =
+              typeof rawDur === 'number' &&
+              Number.isFinite(rawDur) &&
+              rawDur > 0
+                ? rawDur
+                : undefined;
+            const rawEase = readCfg(node, 'easing');
+            const easing =
+              typeof rawEase === 'string' && rawEase ? rawEase : undefined;
+            if (
+              clamp ||
+              (speed !== undefined && speed !== 1) ||
+              duration !== undefined ||
+              easing !== undefined
+            ) {
+              viewer?.playAnimation?.(name, {
+                clamp,
+                speed,
+                duration,
+                easing,
+              });
+            } else {
+              viewer?.playAnimation?.(name);
+            }
             renderDirty = true;
             pushOut();
             break;

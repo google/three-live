@@ -1779,6 +1779,7 @@ impl ThreeEngine {
             variants,
             nodes,
             diagnostics,
+            animations: Vec::new(),
         })
     }
 

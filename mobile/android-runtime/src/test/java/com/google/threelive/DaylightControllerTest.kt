@@ -250,4 +250,36 @@ class DaylightControllerTest {
     assertEquals(1.45f, session.materialEnvMapIntensity(0)!!, 1e-4f)
     assertNull(session.materialEnvMapIntensity(1))
   }
+
+  @Test
+  fun phase3DeclarativeLightAndEmissiveRoles() {
+    val gltfJson =
+      """
+      {
+        "asset": { "version": "2.0" },
+        "nodes": [
+          { "name": "Pendant", "extras": { "xr": { "lightRole": "interior", "duskThreshold": 12 } } },
+          { "name": "Sconce", "extras": { "xr": { "emissiveRole": "exterior-night", "emissivePeak": 2.8 } } },
+          { "name": "DeskLamp", "extras": { "xr": { "lightRole": "task" } } }
+        ]
+      }
+      """.trimIndent()
+    val traits = XRLiveSceneCoreHelper.parseNodeTraits(MiniJson.parseObjectOrNull(gltfJson)!!)
+    assertEquals(3, traits.size)
+    assertEquals("interior-lamp", traits[0].lighting?.role)
+    assertEquals(12.0, traits[0].lighting!!.duskThreshold, 1e-6)
+    assertEquals("exterior-lamp", traits[1].lighting?.role)
+    assertEquals(2.8, traits[1].lighting!!.emissivePeak, 1e-6)
+    assertEquals("task", traits[2].lighting?.role)
+    assertEquals(
+      0.0f,
+      DaylightController.evaluateLampFactor(75.0, DaylightLampsMode.AUTO, traits[2].lighting),
+      1e-4f,
+    )
+    assertEquals(
+      1.0f,
+      DaylightController.evaluateLampFactor(-10.0, DaylightLampsMode.AUTO, traits[2].lighting),
+      1e-4f,
+    )
+  }
 }

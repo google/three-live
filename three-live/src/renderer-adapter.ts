@@ -144,7 +144,14 @@ export interface WebSceneRenderer {
   getAvailableAnimations(): string[];
   playAnimation(
     name?: string,
-    options?: {repetitions?: number; pingpong?: boolean},
+    options?: {
+      repetitions?: number;
+      pingpong?: boolean;
+      speed?: number;
+      clamp?: boolean;
+      duration?: number;
+      easing?: 'linear' | 'easeInOut' | 'easeOut' | 'easeIn';
+    },
   ): void;
   pauseAnimation(): void;
   setAnimationName(name: string | null): void;

@@ -2489,6 +2489,7 @@ fn test_phase3_headless_pbr_rasterizer_quad_png_and_gif() {
         show_grid: true,
         show_annotations: true,
         label_override: None,
+        ..Default::default()
     };
     let (qw, qh, quad_rgba) = render_scene_rgba(&scene, &quad_opts);
     assert_eq!(qw, 256);
@@ -6762,6 +6763,7 @@ fn test_interior_kit_kitchen_and_bath_compile_export_and_render() {
         show_grid: false,
         show_annotations: false,
         label_override: None,
+        ..Default::default()
     };
     let (w, h, rgba) = three_live_compiler::render_scene_rgba(&scene, &opts);
     assert_eq!((w, h), (256, 256));
@@ -7280,6 +7282,7 @@ fn test_n2_domain_fixtures_compile_and_render() {
             show_grid: false,
             show_annotations: false,
             label_override: None,
+            ..Default::default()
         };
         let (w, h, rgba) = three_live_compiler::render_scene_rgba(&scene, &opts);
         assert_eq!((w, h), (128, 128));
@@ -7410,6 +7413,7 @@ fn test_n11_domain_fixtures_compile_and_render() {
             show_grid: false,
             show_annotations: false,
             label_override: None,
+            ..Default::default()
         };
         let (w, h, rgba) = three_live_compiler::render_scene_rgba(&scene, &opts);
         assert_eq!((w, h), (128, 128));
@@ -9915,4 +9919,191 @@ fn test_phase2b_boa_vs_node_cylinder_and_png_deflate_parity() {
             uri.len()
         );
     }
+}
+
+#[test]
+fn test_phase3_toggle_animation_sim_forward_reverse_clamp() {
+    use three_live_compiler::{simulate_scenario_from_source, SimAction};
+
+    let script = r#"
+        const door = new THREE.Mesh(
+            new THREE.BoxGeometry(2, 2, 0.1),
+            new THREE.MeshStandardMaterial({ color: 0xdddddd })
+        );
+        door.name = 'GarageDoor';
+        door.position.set(0, 0, 0);
+        door.userData.interactivity = {
+            onSelect: [{ action: 'toggleAnimation', clip: 'DoorOpen', duration: 1.0, easing: 'linear' }]
+        };
+        scene.add(door);
+
+        const track = new THREE.VectorKeyframeTrack('GarageDoor.position', [0, 2], [
+            0, 0, 0,
+            0, 2, 0
+        ]);
+        const clip = new THREE.AnimationClip('DoorOpen', 2, [track]);
+        scene.animations.push(clip);
+    "#;
+
+    let select_at = |at: f64| SimAction {
+        at,
+        action_type: "select".to_string(),
+        target: Some("GarageDoor".to_string()),
+        factor: 1.0,
+        direction: None,
+        dx: 0.0,
+        dz: 0.0,
+        duration: None,
+        jump: false,
+        event_id: None,
+        amount: None,
+    };
+
+    // 1. Midpoint forward after 0.5s
+    let (rep_mid, _) =
+        simulate_scenario_from_source(script.as_bytes(), false, 0.6, &[select_at(0.1)], &[])
+            .expect("sim midpoint");
+    let mid_y = rep_mid
+        .bodies
+        .iter()
+        .find(|b| b.name == "GarageDoor")
+        .expect("GarageDoor")
+        .final_translation[1];
+    assert!((mid_y - 1.0).abs() < 0.08, "expected midpoint y~=1.0, got {mid_y}");
+
+    // 2. Mid-flight reversal: click at 0.1s, reverse at 0.6s, inspect at 0.85s (y~=0.5)
+    let (rep_rev, _) = simulate_scenario_from_source(
+        script.as_bytes(),
+        false,
+        0.85,
+        &[select_at(0.1), select_at(0.6)],
+        &[],
+    )
+    .expect("sim mid-flight reverse");
+    let rev_y = rep_rev
+        .bodies
+        .iter()
+        .find(|b| b.name == "GarageDoor")
+        .expect("GarageDoor")
+        .final_translation[1];
+    assert!((rev_y - 0.5).abs() < 0.08, "expected smooth reverse y~=0.5, got {rev_y}");
+
+    // 3. Reversed clip finishes and clamps at 0.0
+    let (rep_closed, _) = simulate_scenario_from_source(
+        script.as_bytes(),
+        false,
+        1.5,
+        &[select_at(0.1), select_at(0.6)],
+        &[],
+    )
+    .expect("sim closed clamp");
+    let closed_y = rep_closed
+        .bodies
+        .iter()
+        .find(|b| b.name == "GarageDoor")
+        .expect("GarageDoor")
+        .final_translation[1];
+    assert!(closed_y.abs() < 0.02, "expected clamped closed y=0.0, got {closed_y}");
+
+    // 4. Forward clip runs past 1.0s and clamps at end (y=2.0), never loops back
+    let (rep_open, _) =
+        simulate_scenario_from_source(script.as_bytes(), false, 2.5, &[select_at(0.1)], &[])
+            .expect("sim open clamp");
+    let open_y = rep_open
+        .bodies
+        .iter()
+        .find(|b| b.name == "GarageDoor")
+        .expect("GarageDoor")
+        .final_translation[1];
+    assert!((open_y - 2.0).abs() < 0.02, "expected clamped open y=2.0, got {open_y}");
+}
+
+#[test]
+fn test_phase3_declarative_light_roles_and_mood_render() {
+    use three_live_compiler::daylight::{apply_daylight_to_scene, DaylightLampsMode};
+    use three_live_compiler::{render_scene_rgba, RenderOptions, RenderViewMode};
+
+    let script = r#"
+        const wall = new THREE.Mesh(
+            new THREE.BoxGeometry(4, 3, 0.2),
+            new THREE.MeshStandardMaterial({ color: 0xd8d2c8, roughness: 0.85 })
+        );
+        wall.name = 'Wall';
+        wall.position.set(0, 1.5, -1);
+        scene.add(wall);
+
+        const lamp = new THREE.PointLight(0xffcf87, 4.0, 12);
+        lamp.name = 'InteriorPendant';
+        lamp.position.set(0, 2.2, 0.5);
+        lamp.userData.xr = { lightRole: 'interior' };
+        scene.add(lamp);
+
+        const bulb = new THREE.Mesh(
+            new THREE.SphereGeometry(0.25, 12, 8),
+            new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffc878, emissiveIntensity: 0.2 })
+        );
+        bulb.name = 'PorchSconceBulb';
+        bulb.position.set(0, 1.5, 0.2);
+        bulb.userData.xr = { emissiveRole: 'exterior-night', emissivePeak: 3.0 };
+        scene.add(bulb);
+    "#;
+
+    let glb = transcode_three_to_glb(script).expect("transcode_three_to_glb");
+    let scene = three_live_compiler::glb::read_glb(&glb).expect("read_glb");
+
+    let (noon_scene, noon_state) =
+        apply_daylight_to_scene(&scene, "noon", 145.0, DaylightLampsMode::Auto)
+            .expect("apply_daylight noon");
+    let (night_scene, night_state) =
+        apply_daylight_to_scene(&scene, "night", 145.0, DaylightLampsMode::Auto)
+            .expect("apply_daylight night");
+
+    assert!(noon_state.sun_intensity > night_state.sun_intensity);
+
+    let noon_lamp =
+        noon_scene.lights.iter().find(|l| l.light_type == "point").expect("noon point lamp");
+    let night_lamp =
+        night_scene.lights.iter().find(|l| l.light_type == "point").expect("night point lamp");
+    assert!(
+        noon_lamp.intensity < 0.05 && night_lamp.intensity > 3.5,
+        "interior lamp should dim at noon ({}) and shine at night ({})",
+        noon_lamp.intensity,
+        night_lamp.intensity
+    );
+
+    let bulb_emissive = |sc: &three_live_compiler::scene::SceneGraph| -> f32 {
+        let node = sc.nodes.iter().find(|n| n.name == "PorchSconceBulb").expect("bulb node");
+        let mi = node.mesh.expect("bulb mesh");
+        let mat_i = sc.meshes[mi].material_index.expect("bulb material");
+        sc.materials[mat_i].emissive_factor[0]
+    };
+    assert!(
+        bulb_emissive(&night_scene) > 2.5 && bulb_emissive(&noon_scene) < 0.05,
+        "emissiveRole bulb should glow at night ({}) and dim at noon ({})",
+        bulb_emissive(&night_scene),
+        bulb_emissive(&noon_scene)
+    );
+
+    let noon_opts = RenderOptions {
+        width: 96,
+        height: 96,
+        view: RenderViewMode::Front,
+        show_grid: false,
+        show_annotations: false,
+        mood: Some("noon".to_string()),
+        ..Default::default()
+    };
+    let dusk_opts = RenderOptions { mood: Some("dusk".to_string()), ..noon_opts.clone() };
+    let (_, _, rgba_noon) = render_scene_rgba(&scene, &noon_opts);
+    let (_, _, rgba_dusk) = render_scene_rgba(&scene, &dusk_opts);
+    let night_opts = RenderOptions { mood: Some("night".to_string()), ..noon_opts.clone() };
+    let (_, _, rgba_night) = render_scene_rgba(&scene, &night_opts);
+    assert_ne!(rgba_noon, rgba_dusk, "--mood dusk must visibly differ from --mood noon");
+    // Top sky corner at night must be visibly darker than at noon
+    let noon_sky = rgba_noon[0] as u32 + rgba_noon[1] as u32 + rgba_noon[2] as u32;
+    let night_sky = rgba_night[0] as u32 + rgba_night[1] as u32 + rgba_night[2] as u32;
+    assert!(
+        night_sky < noon_sky,
+        "--mood night sky ({night_sky}) must be darker than --mood noon sky ({noon_sky})"
+    );
 }

@@ -31,6 +31,7 @@ private final class Recorder: XRLiveRuntimeSessionDelegate {
   var events: [(String, String)] = []
   var animationStarts: [(Int?, String?)] = []
   var animationStops = 0
+  var animationEvaluations: [(Int?, String?, Double)] = []
 
   func nodeTransformChanged(_ nodeIndex: Int, transform: XRNodeTransform) {
     transforms[nodeIndex] = transform
@@ -54,6 +55,10 @@ private final class Recorder: XRLiveRuntimeSessionDelegate {
 
   func animationStop() {
     animationStops += 1
+  }
+
+  func animationEvaluate(index: Int?, name: String?, timeSec: Double) {
+    animationEvaluations.append((index, name, timeSec))
   }
 }
 
@@ -442,6 +447,72 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     XCTAssertTrue(s.isVisible(0), "delay still pending")
     s.step(dt: 0.25)
     XCTAssertFalse(s.isVisible(0), "delay fired")
+  }
+
+  func testPhase3ClampedToggleAnimationForwardReverseClamp() {
+    let (s, r) = session(
+      #"""
+      {"nodes": [{"name": "GarageDoor"}],
+       "animations": [{"name": "DoorOpen"}],
+       "extensions": {"KHR_interactivity": {
+         "variables": [{"id": "__tog", "type": "bool", "value": false}],
+         "nodes": [
+           {"op": "pointer/onSelect", "configuration": {"nodeIndex": 0}, "flows": {"out": {"node": 3}}},
+           {"op": "variable/get", "configuration": {"variable": 0}},
+           {"op": "math/not", "values": {"a": {"node": 1, "socket": "value"}}},
+           {"op": "variable/set", "configuration": {"variable": 0},
+            "values": {"value": {"node": 2, "socket": "value"}},
+            "flows": {"out": {"node": 4}}},
+           {"op": "flow/branch", "values": {"condition": {"node": 1, "socket": "value"}},
+            "flows": {"true": {"node": 5}, "false": {"node": 6}}},
+           {"op": "animation/start",
+            "configuration": {"animation": "DoorOpen", "clamp": true, "duration": 1.0, "easing": "linear"},
+            "values": {"speed": {"value": 1.0}}},
+           {"op": "animation/start",
+            "configuration": {"animation": "DoorOpen", "clamp": true, "duration": 1.0, "easing": "linear"},
+            "values": {"speed": {"value": -1.0}}}
+         ]}}}
+      """#)
+    s.setAnimationDuration(2.0)
+
+    // Click 1: forward 0 -> 0.5 over 0.5s
+    s.dispatchSelect(nodeIndex: 0)
+    XCTAssertEqual(r.animationStarts.count, 0, "clamped animations scrub via animationEvaluate without looping animationStart")
+    s.step(dt: 0.25)
+    s.step(dt: 0.25)
+    XCTAssertEqual(s.clampedAnimationProgress(named: "DoorOpen") ?? -1, 0.5, accuracy: 1e-4)
+    XCTAssertEqual(r.animationEvaluations.last?.2 ?? -1, 1.0, accuracy: 1e-4)
+
+    // Click 2 mid-flight: smoothly reverses from 0.5 -> 0.25 -> 0.0 and clamps
+    s.dispatchSelect(nodeIndex: 0)
+    s.step(dt: 0.25)
+    XCTAssertEqual(s.clampedAnimationProgress(named: "DoorOpen") ?? -1, 0.25, accuracy: 1e-4)
+    s.step(dt: 0.25)
+    s.step(dt: 0.25)
+    XCTAssertEqual(s.clampedAnimationProgress(named: "DoorOpen") ?? -1, 0.0, accuracy: 1e-4)
+
+    // Click 3: runs to 1.0 and clamps at end without looping
+    s.dispatchSelect(nodeIndex: 0)
+    for _ in 0..<6 { s.step(dt: 0.25) }
+    XCTAssertEqual(s.clampedAnimationProgress(named: "DoorOpen") ?? -1, 1.0, accuracy: 1e-4)
+    XCTAssertEqual(r.animationEvaluations.last?.2 ?? -1, 2.0, accuracy: 1e-4)
+
+    // animation/resetAt scrubs clamped pose without firing animationStop
+    let (s2, r2) = session(
+      #"""
+      {"nodes": [{"name": "Door"}],
+       "animations": [{"name": "Open"}],
+       "extensions": {"KHR_interactivity": {"nodes": [
+         {"op": "pointer/onSelect", "configuration": {"nodeIndex": 0}, "flows": {"out": {"node": 1}}},
+         {"op": "animation/start", "configuration": {"animation": "Open", "clamp": true, "duration": 1.0}, "flows": {"out": {"node": 2}}},
+         {"op": "animation/resetAt", "values": {"time": {"value": 0.5}}}
+       ]}}}
+      """#)
+    s2.setAnimationDuration(2.0)
+    s2.dispatchSelect(nodeIndex: 0)
+    XCTAssertEqual(r2.animationStops, 0, "animation/resetAt on clamped clip must not emit animationStop")
+    XCTAssertEqual(s2.clampedAnimationProgress(named: "Open") ?? -1, 0.25, accuracy: 1e-4)
+    XCTAssertEqual(r2.animationEvaluations.last?.2 ?? -1, 0.5, accuracy: 1e-4)
   }
 
   func testForbiddenAndOutOfRangePointersAreRejected() {

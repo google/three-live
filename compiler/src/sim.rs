@@ -108,6 +108,19 @@ pub struct SimulationReport {
     pub bodies: Vec<SimNodeReport>,
 }
 
+/// Active keyframe animation clip playback state (supports clamped forward/reverse toggle
+/// and easing for `toggleAnimation` / `animation/start`).
+#[derive(Debug, Clone)]
+struct ActiveClipAnim {
+    clip_idx: usize,
+    u: f64,
+    target_u: f64,
+    duration_sec: f64,
+    easing: String,
+    clamp: bool,
+    running: bool,
+}
+
 /// Active property interpolation tween on a node or material.
 #[derive(Debug, Clone)]
 struct ActiveTween {
@@ -293,6 +306,16 @@ fn compile_sim_scene(source_bytes: &[u8], is_glb: bool) -> Result<SceneGraph, St
     if html_diags.iter().any(|d| d.severity == "error") {
         return Err(html_diags[0].message.clone());
     }
+    if script.contains("AnimationClip")
+        || script.contains("toggleAnimation")
+        || script.contains("playAnimation")
+    {
+        if let Ok(glb) = crate::transcode_three_to_glb(&script) {
+            if let Ok(sg) = read_glb(&glb) {
+                return Ok(sg);
+            }
+        }
+    }
     crate::validate_three_script(&script)
 }
 
@@ -455,6 +478,7 @@ struct SimLoopState {
     states: Vec<NodeSimState>,
     objectives: Vec<ObjectiveState>,
     tweens: Vec<ActiveTween>,
+    clip_anims: Vec<ActiveClipAnim>,
     triggered_events: Vec<String>,
     audio_cues_fired: Vec<String>,
     score: i64,
@@ -583,6 +607,7 @@ fn init_sim_loop(
         })
         .unwrap_or_default();
 
+    let mut clip_anims: Vec<ActiveClipAnim> = Vec::new();
     // Also check root glTF `KHR_interactivity` graph for `.glb` scenes without raw node
     // interactivity.
     if states.iter().all(|s| s.interactivity.is_none()) {
@@ -591,8 +616,10 @@ fn init_sim_loop(
                 &root_inter,
                 "event/onStart",
                 None,
+                &working_scene.animations,
                 &mut states,
                 &mut tweens,
+                &mut clip_anims,
                 &mut triggered_events,
                 &mut khr_vars,
             );
@@ -610,6 +637,7 @@ fn init_sim_loop(
         states,
         objectives,
         tweens,
+        clip_anims,
         triggered_events,
         audio_cues_fired,
         score,
@@ -636,6 +664,7 @@ fn advance_sim_loop(
     let mut states = std::mem::take(&mut st.states);
     let mut objectives = std::mem::take(&mut st.objectives);
     let mut tweens = std::mem::take(&mut st.tweens);
+    let mut clip_anims = std::mem::take(&mut st.clip_anims);
     let mut triggered_events = std::mem::take(&mut st.triggered_events);
     let mut audio_cues_fired = std::mem::take(&mut st.audio_cues_fired);
     let mut score = st.score;
@@ -798,8 +827,10 @@ fn advance_sim_loop(
                                 &root_inter,
                                 "pointer/onSelect",
                                 Some(idx),
+                                &working_scene.animations,
                                 &mut states,
                                 &mut tweens,
+                                &mut clip_anims,
                                 &mut triggered_events,
                                 &mut khr_vars,
                             );
@@ -903,6 +934,40 @@ fn advance_sim_loop(
             }
         }
         tweens.retain(|tw| tw.elapsed + 1e-9 < tw.duration);
+
+        // 3b. Step active keyframe animation clips (`toggleAnimation` / `animation/start`).
+        for anim in clip_anims.iter_mut() {
+            if !anim.running {
+                continue;
+            }
+            let Some(clip) = working_scene.animations.get(anim.clip_idx) else {
+                anim.running = false;
+                continue;
+            };
+            let step = SIM_DT_SEC / anim.duration_sec.max(1e-4);
+            if anim.clamp {
+                if anim.target_u > anim.u {
+                    anim.u = (anim.u + step).min(anim.target_u);
+                } else if anim.target_u < anim.u {
+                    anim.u = (anim.u - step).max(anim.target_u);
+                }
+                if (anim.u - anim.target_u).abs() <= 1e-6 {
+                    anim.u = anim.target_u;
+                    anim.running = false;
+                }
+            } else {
+                let dir = if anim.target_u < 0.5 { -1.0 } else { 1.0 };
+                anim.u = (anim.u + dir * step).rem_euclid(1.0);
+            }
+            let eu = match anim.easing.as_str() {
+                "easeInOut" => anim.u * anim.u * (3.0 - 2.0 * anim.u),
+                "easeOut" => 1.0 - (1.0 - anim.u) * (1.0 - anim.u),
+                "easeIn" => anim.u * anim.u,
+                _ => anim.u,
+            };
+            let sample_t = (eu * (clip.duration as f64)) as f32;
+            apply_animation_clip_at(clip, sample_t, &mut states);
+        }
 
         // 4. Step `userData.xr.orbit` trajectories.
         let snapshot_names_positions: Vec<(String, [f32; 3])> =
@@ -1386,6 +1451,7 @@ fn advance_sim_loop(
     st.states = states;
     st.objectives = objectives;
     st.tweens = tweens;
+    st.clip_anims = clip_anims;
     st.triggered_events = triggered_events;
     st.audio_cues_fired = audio_cues_fired;
     st.score = score;
@@ -2270,6 +2336,23 @@ fn khr_eval_value(
             let a = khr_eval_value(src, "a", nodes, decls, vars_meta, khr_vars, depth + 1)?;
             return Some(Value::Bool(!khr_unwrap_bool(&a)));
         }
+        if src_op == "math/add" {
+            let a = khr_eval_value(src, "a", nodes, decls, vars_meta, khr_vars, depth + 1)
+                .and_then(|v| khr_unwrap_f64(&v))?;
+            let b = khr_eval_value(src, "b", nodes, decls, vars_meta, khr_vars, depth + 1)
+                .and_then(|v| khr_unwrap_f64(&v))?;
+            return serde_json::Number::from_f64(a + b).map(Value::Number);
+        }
+        if src_op == "math/rem" {
+            let a = khr_eval_value(src, "a", nodes, decls, vars_meta, khr_vars, depth + 1)
+                .and_then(|v| khr_unwrap_f64(&v))?;
+            let b = khr_eval_value(src, "b", nodes, decls, vars_meta, khr_vars, depth + 1)
+                .and_then(|v| khr_unwrap_f64(&v))?;
+            if b.abs() <= 1e-12 {
+                return serde_json::Number::from_f64(0.0).map(Value::Number);
+            }
+            return serde_json::Number::from_f64(a % b).map(Value::Number);
+        }
         return None;
     }
     binding.get("value").cloned().or_else(|| Some(binding.clone()))
@@ -2287,15 +2370,86 @@ fn khr_unwrap_f64(v: &Value) -> Option<f64> {
     v.as_f64().or_else(|| v.as_array().and_then(|a| a.first()).and_then(|x| x.as_f64()))
 }
 
+fn apply_animation_clip_at(
+    clip: &crate::scene::AnimationClip3D,
+    time_sec: f32,
+    states: &mut [NodeSimState],
+) {
+    use crate::scene::AnimationPath;
+    for ch in &clip.channels {
+        let Some(node_st) = states.get_mut(ch.target_node) else {
+            continue;
+        };
+        if ch.times.is_empty() {
+            continue;
+        }
+        let comps = match ch.path {
+            AnimationPath::Translation | AnimationPath::Scale => 3usize,
+            AnimationPath::Rotation => 4usize,
+        };
+        if ch.values.len() < ch.times.len() * comps {
+            continue;
+        }
+        let (i0, i1, alpha) = if time_sec <= ch.times[0] || ch.times.len() == 1 {
+            (0usize, 0usize, 0.0f32)
+        } else if time_sec >= *ch.times.last().unwrap() {
+            let last = ch.times.len() - 1;
+            (last, last, 0.0f32)
+        } else {
+            let pos = ch.times.partition_point(|&t| t <= time_sec);
+            let i0 = pos.saturating_sub(1);
+            let i1 = pos.min(ch.times.len() - 1);
+            let span = (ch.times[i1] - ch.times[i0]).max(1e-6);
+            let a = if ch.step { 0.0 } else { ((time_sec - ch.times[i0]) / span).clamp(0.0, 1.0) };
+            (i0, i1, a)
+        };
+        let b0 = i0 * comps;
+        let b1 = i1 * comps;
+        match ch.path {
+            AnimationPath::Translation => {
+                for k in 0..3 {
+                    node_st.translation[k] =
+                        ch.values[b0 + k] + (ch.values[b1 + k] - ch.values[b0 + k]) * alpha;
+                }
+            }
+            AnimationPath::Scale => {
+                for k in 0..3 {
+                    node_st.scale[k] =
+                        ch.values[b0 + k] + (ch.values[b1 + k] - ch.values[b0 + k]) * alpha;
+                }
+            }
+            AnimationPath::Rotation => {
+                let mut q0 =
+                    [ch.values[b0], ch.values[b0 + 1], ch.values[b0 + 2], ch.values[b0 + 3]];
+                let mut q1 =
+                    [ch.values[b1], ch.values[b1 + 1], ch.values[b1 + 2], ch.values[b1 + 3]];
+                let dot = q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3];
+                if dot < 0.0 {
+                    for c in &mut q1 {
+                        *c = -*c;
+                    }
+                }
+                for k in 0..4 {
+                    q0[k] = q0[k] + (q1[k] - q0[k]) * alpha;
+                }
+                node_st.rotation = normalize_quat(q0);
+            }
+        }
+    }
+}
+
 /// Evaluates `KHR_interactivity` behavior graphs from `.glb` files, matching
 /// `pointer/onSelect | event/onSelect | scene/onSelect` and walking parent
 /// ancestors identically to Web (`InteractivityVM`), iOS, and Android.
+#[allow(clippy::too_many_arguments)]
 fn dispatch_gltf_khr_interactivity(
     khr: &Value,
     event_op: &str,
     selected_node: Option<usize>,
+    animations: &[crate::scene::AnimationClip3D],
     states: &mut [NodeSimState],
     tweens: &mut Vec<ActiveTween>,
+    clip_anims: &mut Vec<ActiveClipAnim>,
     triggered_events: &mut Vec<String>,
     khr_vars: &mut HashMap<usize, Value>,
 ) {
@@ -2384,6 +2538,118 @@ fn dispatch_gltf_khr_interactivity(
                             khr_eval_value(act_node, "value", nodes, decls, vars_meta, khr_vars, 0)
                         {
                             khr_vars.insert(var_idx, val);
+                        }
+                    }
+                    push_flow(act_node, "out", &mut stack);
+                }
+                "animation/start" => {
+                    let anim_ref =
+                        khr_eval_value(act_node, "animation", nodes, decls, vars_meta, khr_vars, 0)
+                            .or_else(|| {
+                                act_node
+                                    .get("configuration")
+                                    .and_then(|c| c.get("animation").or_else(|| c.get("clipName")))
+                                    .and_then(|v| v.get("value").or(Some(v)))
+                                    .cloned()
+                            });
+                    let clip_idx = match anim_ref {
+                        Some(Value::Number(ref n)) => n
+                            .as_u64()
+                            .map(|u| u as usize)
+                            .or_else(|| {
+                                n.as_f64()
+                                    .filter(|f| f.is_finite() && *f >= 0.0 && f.fract() == 0.0)
+                                    .map(|f| f as usize)
+                            })
+                            .filter(|&i| i < animations.len()),
+                        Some(Value::String(ref name)) => {
+                            animations.iter().position(|c| c.name == *name)
+                        }
+                        _ => (!animations.is_empty()).then_some(0),
+                    };
+                    if let Some(ci) = clip_idx {
+                        let speed =
+                            khr_eval_value(act_node, "speed", nodes, decls, vars_meta, khr_vars, 0)
+                                .and_then(|v| khr_unwrap_f64(&v))
+                                .or_else(|| {
+                                    act_node
+                                        .get("configuration")
+                                        .and_then(|c| c.get("speed"))
+                                        .and_then(|v| v.get("value").or(Some(v)))
+                                        .and_then(khr_unwrap_f64)
+                                })
+                                .unwrap_or(1.0);
+                        let clamp = act_node
+                            .get("configuration")
+                            .and_then(|c| c.get("clamp"))
+                            .and_then(|v| v.get("value").or(Some(v)))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let dur_opt = khr_eval_value(
+                            act_node, "duration", nodes, decls, vars_meta, khr_vars, 0,
+                        )
+                        .and_then(|v| khr_unwrap_f64(&v))
+                        .or_else(|| {
+                            act_node
+                                .get("configuration")
+                                .and_then(|c| c.get("duration"))
+                                .and_then(|v| v.get("value").or(Some(v)))
+                                .and_then(khr_unwrap_f64)
+                        })
+                        .filter(|&d| d.is_finite() && d > 0.0);
+                        let easing =
+                            khr_read_cfg_str(act_node, "easing").unwrap_or("linear").to_string();
+                        let dir = if speed < 0.0 { -1.0 } else { 1.0 };
+                        let speed_mag = speed.abs().max(1e-4);
+                        let clip_dur = if animations[ci].duration > 1e-4 {
+                            animations[ci].duration as f64
+                        } else {
+                            1.0
+                        };
+                        let duration_sec = dur_opt.unwrap_or(clip_dur / speed_mag).max(1e-4);
+                        let target_u = if dir > 0.0 { 1.0 } else { 0.0 };
+                        triggered_events.push(format!(
+                            "khr:{}:animation/{}:{}",
+                            op,
+                            if dir > 0.0 { "forward" } else { "reverse" },
+                            animations[ci].name
+                        ));
+                        if let Some(existing) = clip_anims.iter_mut().find(|a| a.clip_idx == ci) {
+                            existing.target_u = target_u;
+                            existing.duration_sec = duration_sec;
+                            existing.easing = easing;
+                            existing.clamp = clamp;
+                            existing.running = true;
+                        } else {
+                            clip_anims.push(ActiveClipAnim {
+                                clip_idx: ci,
+                                u: if dir < 0.0 { 1.0 } else { 0.0 },
+                                target_u,
+                                duration_sec,
+                                easing,
+                                clamp,
+                                running: true,
+                            });
+                        }
+                    }
+                    push_flow(act_node, "out", &mut stack);
+                }
+                "animation/stop" | "animation/resetAt" => {
+                    let reset_t = if act_op == "animation/resetAt" {
+                        khr_eval_value(act_node, "time", nodes, decls, vars_meta, khr_vars, 0)
+                            .and_then(|v| khr_unwrap_f64(&v))
+                            .unwrap_or(0.0) as f32
+                    } else {
+                        -1.0
+                    };
+                    for anim in clip_anims.iter_mut() {
+                        anim.running = false;
+                        if reset_t >= 0.0 {
+                            if let Some(clip) = animations.get(anim.clip_idx) {
+                                anim.u = ((reset_t as f64) / (clip.duration as f64).max(1e-4))
+                                    .clamp(0.0, 1.0);
+                                apply_animation_clip_at(clip, reset_t, states);
+                            }
                         }
                     }
                     push_flow(act_node, "out", &mut stack);

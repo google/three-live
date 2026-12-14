@@ -53,6 +53,33 @@ pub struct SceneGraph {
     /// Compiler, fallback, schema, and spatial diagnostics collected during evaluation.
     #[serde(default)]
     pub diagnostics: Vec<Diagnostic>,
+    /// Keyframe animation clips parsed from glTF `animations`.
+    #[serde(default)]
+    pub animations: Vec<AnimationClip3D>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum AnimationPath {
+    Translation,
+    Rotation,
+    Scale,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnimationChannel3D {
+    pub target_node: usize,
+    pub path: AnimationPath,
+    pub times: Vec<f32>,
+    pub values: Vec<f32>,
+    #[serde(default)]
+    pub step: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AnimationClip3D {
+    pub name: String,
+    pub duration: f32,
+    pub channels: Vec<AnimationChannel3D>,
 }
 
 /// One glTF node: a local transform, an optional mesh, and XR traits.

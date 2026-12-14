@@ -1389,8 +1389,20 @@ export interface NormalizedXRTraits {
   lighting?: LightingTraitOptions;
 }
 
-/** Canonical `userData.xr.lighting.role` values. */
-export type LightingRole = 'interior-lamp' | 'exterior-lamp' | 'accent' | 'sun';
+/** Canonical `userData.xr.lighting.role` / `lightRole` / `emissiveRole` values. */
+export type LightingRole =
+  | 'interior-lamp'
+  | 'exterior-lamp'
+  | 'task'
+  | 'accent'
+  | 'sun';
+
+/** Shorthand role names accepted by `userData.xr.lightRole` / `emissiveRole`. */
+export type LightingRoleInput =
+  | LightingRole
+  | 'interior'
+  | 'exterior-night'
+  | 'exterior';
 
 /** Normalized `userData.xr.lighting` options for daylight-dependent fixtures. */
 export interface LightingTraitOptions {
@@ -1405,30 +1417,89 @@ export interface LightingTraitOptions {
   readonly targetMesh?: string;
 }
 
-const LIGHTING_ROLES = new Set<LightingRole>([
-  'interior-lamp',
-  'exterior-lamp',
-  'accent',
-  'sun',
-]);
+/** Normalizes canonical or shorthand lighting role names (`interior` -> `interior-lamp`, `exterior-night` -> `exterior-lamp`, etc.). */
+export function normalizeLightingRole(raw: unknown): LightingRole | null {
+  if (typeof raw !== 'string') return null;
+  switch (raw.trim().toLowerCase()) {
+    case 'interior':
+    case 'interior-lamp':
+    case 'interior_lamp':
+      return 'interior-lamp';
+    case 'exterior':
+    case 'exterior-night':
+    case 'exterior_night':
+    case 'exterior-lamp':
+    case 'exterior_lamp':
+      return 'exterior-lamp';
+    case 'task':
+      return 'task';
+    case 'accent':
+      return 'accent';
+    case 'sun':
+      return 'sun';
+    default:
+      return null;
+  }
+}
+
+function defaultLightingParams(role: LightingRole): {
+  duskThreshold: number;
+  fadeWidth: number;
+  emissivePeak: number;
+} {
+  switch (role) {
+    case 'interior-lamp':
+      return {duskThreshold: 10, fadeWidth: 12, emissivePeak: 2.5};
+    case 'exterior-lamp':
+      return {duskThreshold: 2, fadeWidth: 8, emissivePeak: 3.0};
+    case 'task':
+      return {duskThreshold: 16, fadeWidth: 10, emissivePeak: 2.0};
+    case 'accent':
+      return {duskThreshold: 6, fadeWidth: 12, emissivePeak: 1.8};
+    case 'sun':
+      return {duskThreshold: 0, fadeWidth: 12, emissivePeak: 0};
+  }
+}
 
 /** Parses a `userData.xr.lighting` trait, returning `null` when absent or malformed. */
 export function parseLightingTrait(raw: unknown): LightingTraitOptions | null {
   const r = asRecord(raw);
   if (!r) return null;
-  const rawRole =
-    typeof r['role'] === 'string' ? r['role'].trim().toLowerCase() : '';
-  const role: LightingRole = LIGHTING_ROLES.has(rawRole as LightingRole)
-    ? (rawRole as LightingRole)
-    : 'interior-lamp';
-  const defaultDusk =
-    role === 'interior-lamp' ? 10 : role === 'exterior-lamp' ? 2 : 0;
+  const role: LightingRole =
+    normalizeLightingRole(r['role']) ?? 'interior-lamp';
+  const defs = defaultLightingParams(role);
   const targetMesh = shortString(r['targetMesh'], 256);
   return {
     role,
-    duskThreshold: clampNum(r['duskThreshold'], -30, 45, defaultDusk),
-    fadeWidth: clampNum(r['fadeWidth'], 0.5, 45, 12),
-    emissivePeak: clampNum(r['emissivePeak'], 0, 20, 2.5),
+    duskThreshold: clampNum(r['duskThreshold'], -30, 45, defs.duskThreshold),
+    fadeWidth: clampNum(r['fadeWidth'], 0.5, 45, defs.fadeWidth),
+    emissivePeak: clampNum(r['emissivePeak'], 0, 20, defs.emissivePeak),
+    ...(targetMesh ? {targetMesh} : {}),
+  };
+}
+
+/**
+ * Parses lighting mood metadata from an `xr` trait object, accepting either
+ * nested `xr.lighting` or shorthand `xr.lightRole` / `xr.emissiveRole`.
+ */
+export function parseLightingFromXR(
+  xrRaw: unknown,
+): LightingTraitOptions | null {
+  const r = asRecord(xrRaw);
+  if (!r) return null;
+  const nested = parseLightingTrait(r['lighting']);
+  if (nested) return nested;
+  const role =
+    normalizeLightingRole(r['lightRole']) ??
+    normalizeLightingRole(r['emissiveRole']);
+  if (!role) return null;
+  const defs = defaultLightingParams(role);
+  const targetMesh = shortString(r['targetMesh'], 256);
+  return {
+    role,
+    duskThreshold: clampNum(r['duskThreshold'], -30, 45, defs.duskThreshold),
+    fadeWidth: clampNum(r['fadeWidth'], 0.5, 45, defs.fadeWidth),
+    emissivePeak: clampNum(r['emissivePeak'], 0, 20, defs.emissivePeak),
     ...(targetMesh ? {targetMesh} : {}),
   };
 }
@@ -1706,7 +1777,7 @@ export function normalizeXRTraits(raw: unknown): NormalizedXRTraits | null {
   if (collider !== undefined) out.collider = collider;
   const mobility = parseMobilityMode(r['mobility']);
   if (mobility) out.mobility = mobility;
-  const lighting = parseLightingTrait(r['lighting']);
+  const lighting = parseLightingFromXR(r);
   if (lighting) out.lighting = lighting;
   const navigable = parseNavigable(
     r['navigable'] ??
@@ -2127,6 +2198,13 @@ const CANONICAL_XR_KEYS: ReadonlySet<string> = new Set([
   'rigidBody',
   'joint',
   'collidable',
+  'lighting',
+  'lightRole',
+  'emissiveRole',
+  'duskThreshold',
+  'fadeWidth',
+  'emissivePeak',
+  'targetMesh',
   'material',
   'traits',
   'schemaVersion',
@@ -2550,6 +2628,21 @@ export function validateXRTraits(
           : 'Supported userData.xr traits include: grab, scale, billboard, follow, anchor, physics, orbit, handles, particles, holdToAsk, audio, dimensions, snapTo, snapSocket, gaze, explode, cutaway, navigable, interact, text, bloom, outline, ik, character, agent, integrity, zone, spawner, objective, audioCues, collidable.',
       );
     }
+  }
+
+  if (r['lightRole'] !== undefined && normalizeLightingRole(r['lightRole']) === null) {
+    pushDiag(
+      'TL202',
+      `userData.xr.lightRole on node '${nodeName}' has unsupported value ${JSON.stringify(r['lightRole'])}.`,
+      "Supported lightRole values: 'interior', 'interior-lamp', 'exterior', 'exterior-night', 'exterior-lamp', 'task', 'accent', 'sun'.",
+    );
+  }
+  if (r['emissiveRole'] !== undefined && normalizeLightingRole(r['emissiveRole']) === null) {
+    pushDiag(
+      'TL202',
+      `userData.xr.emissiveRole on node '${nodeName}' has unsupported value ${JSON.stringify(r['emissiveRole'])}.`,
+      "Supported emissiveRole values: 'interior', 'interior-lamp', 'exterior', 'exterior-night', 'exterior-lamp', 'task', 'accent', 'sun'.",
+    );
   }
 
   if (r['interact'] !== undefined && parseInteract(r['interact']) === null) {

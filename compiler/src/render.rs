@@ -42,6 +42,13 @@ pub struct RenderOptions {
     pub show_grid: bool,
     pub show_annotations: bool,
     pub label_override: Option<String>,
+    /// Optional time-of-day mood preset (`dawn`, `morning`, `noon`, `golden-hour`, `dusk`,
+    /// `night`, or numeric hour `0..24`) applied via `daylight::apply_daylight_to_scene`.
+    pub mood: Option<String>,
+    /// Compass sun azimuth in degrees (default `145.0`).
+    pub sun_azimuth_deg: f64,
+    /// Policy for automatic daylight-dependent lamp switching (`auto`, `all-punctual`, `on`, `off`).
+    pub daylight_lamps: crate::daylight::DaylightLampsMode,
 }
 
 impl Default for RenderOptions {
@@ -53,6 +60,9 @@ impl Default for RenderOptions {
             show_grid: false,
             show_annotations: false,
             label_override: None,
+            mood: None,
+            sun_azimuth_deg: 145.0,
+            daylight_lamps: crate::daylight::DaylightLampsMode::Auto,
         }
     }
 }
@@ -430,13 +440,27 @@ fn shade_pbr_ext(
     let diffuse_albedo =
         [base[0] * (1.0 - metallic), base[1] * (1.0 - metallic), base[2] * (1.0 - metallic)];
 
-    // Hemisphere ambient fill (sky +Z/+Y cool blue-white, ground warm slate)
+    // Hemisphere ambient fill (use physical hemisphere light from --mood/daylight when present)
     let hemi_t = (0.5 * (n[1] + 1.0)).clamp(0.0, 1.0);
-    let sky_amb = [0.38f32, 0.44, 0.54];
-    let gnd_amb = [0.16f32, 0.18, 0.22];
-    let amb_scale = if lights.is_empty() { 0.85 } else { 0.45 };
+    let hemi_light = lights.iter().find(|l| l.light_type == "hemisphere");
+    let (sky_amb, gnd_amb, amb_scale, headlight) = if let Some(hl) = hemi_light {
+        let hi = hl.intensity.clamp(0.0, 2.0);
+        let gnd = hl.ground_color.unwrap_or([0.08, 0.08, 0.10]);
+        (
+            [hl.color[0] * 0.42 * hi, hl.color[1] * 0.42 * hi, hl.color[2] * 0.42 * hi],
+            [gnd[0] * 0.30 * hi, gnd[1] * 0.30 * hi, gnd[2] * 0.30 * hi],
+            1.0f32,
+            0.05 * hi * n_dot_v,
+        )
+    } else {
+        (
+            [0.38f32, 0.44, 0.54],
+            [0.16f32, 0.18, 0.22],
+            if lights.is_empty() { 0.85 } else { 0.45 },
+            0.28 * n_dot_v,
+        )
+    };
     let mut lo = [0.0f32; 3];
-    let headlight = 0.28 * n_dot_v;
     for c in 0..3 {
         let env = gnd_amb[c] + hemi_t * (sky_amb[c] - gnd_amb[c]) + headlight;
         // Metallic environment reflection approximation so metals aren't black
@@ -844,6 +868,33 @@ impl RasterBuffer {
         Self { w, h, color, depth: vec![f32::INFINITY; w * h], cov: Vec::new() }
     }
 
+    fn new_with_sky_gradient(
+        w: usize,
+        h: usize,
+        zenith: [f32; 3],
+        ground: [f32; 3],
+        intensity: f32,
+    ) -> Self {
+        let mut color = vec![[0u8, 0, 0, 255]; w * h];
+        let scale = intensity.clamp(0.05, 1.5);
+        let to_srgb = |v: f32| -> u8 {
+            let c = (v * scale).clamp(0.0, 1.0);
+            let s = if c <= 0.0031308 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+            (s.clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        for y in 0..h {
+            let t = y as f32 / (h.max(1) as f32);
+            let r = to_srgb(zenith[0] * (1.0 - t) + ground[0] * t);
+            let g = to_srgb(zenith[1] * (1.0 - t) + ground[1] * t);
+            let b = to_srgb(zenith[2] * (1.0 - t) + ground[2] * t);
+            let row = &mut color[y * w..(y + 1) * w];
+            for px in row {
+                *px = [r, g, b, 255];
+            }
+        }
+        Self { w, h, color, depth: vec![f32::INFINITY; w * h], cov: Vec::new() }
+    }
+
     #[inline]
     fn blend_pixel(&mut self, x: usize, y: usize, z: f32, rgba: [u8; 4]) {
         if x >= self.w || y >= self.h {
@@ -1202,7 +1253,17 @@ fn render_viewport_impl(
     // 2x2 SSAA
     let ss_w = w * 2;
     let ss_h = h * 2;
-    let mut ss_buf = RasterBuffer::new_with_studio_gradient(ss_w, ss_h);
+    let mut ss_buf = if let Some(hl) = scene.lights.iter().find(|l| l.light_type == "hemisphere") {
+        RasterBuffer::new_with_sky_gradient(
+            ss_w,
+            ss_h,
+            hl.color,
+            hl.ground_color.unwrap_or([0.08, 0.08, 0.10]),
+            hl.intensity,
+        )
+    } else {
+        RasterBuffer::new_with_studio_gradient(ss_w, ss_h)
+    };
     if want_mask {
         ss_buf.cov = vec![false; ss_w * ss_h];
     }
@@ -2154,6 +2215,15 @@ pub fn render_scene_rgba_filtered(
     opts: &RenderOptions,
     filter: &RenderSliceFilter,
 ) -> (u32, u32, Vec<u8>) {
+    let mood_owned = opts.mood.as_deref().and_then(|m| {
+        crate::daylight::apply_daylight_to_scene(
+            scene,
+            m,
+            opts.sun_azimuth_deg,
+            opts.daylight_lamps,
+        )
+    });
+    let scene = mood_owned.as_ref().map(|(s, _)| s).unwrap_or(scene);
     if opts.view == RenderViewMode::Quad {
         let cell_w = (opts.width / 2).max(128);
         let cell_h = (opts.height / 2).max(128);
@@ -2912,6 +2982,7 @@ mod slice_filter_tests {
             show_grid: false,
             show_annotations: false,
             label_override: None,
+            ..Default::default()
         };
         let filter_roof =
             RenderSliceFilter { layers: vec!["roof".to_string()], ..Default::default() };

@@ -181,6 +181,31 @@ export interface XRMeshTraits {
   collider?: boolean | 'box' | 'capsule' | 'only';
   /** Marks a mesh as walkable or blocked for parabolic teleportation (`spatial-locomotion`). */
   navigable?: boolean | 'walkable' | 'blocked';
+  /** Declarative lighting mood role for lights (`interior`, `exterior-night`, `task`, `accent`, `sun`). */
+  lightRole?:
+    | 'interior'
+    | 'exterior-night'
+    | 'task'
+    | 'accent'
+    | 'interior-lamp'
+    | 'exterior-lamp'
+    | 'sun';
+  /** Declarative emissive mood role for self-lit meshes (`interior`, `exterior-night`, `task`, `accent`). */
+  emissiveRole?:
+    | 'interior'
+    | 'exterior-night'
+    | 'task'
+    | 'accent'
+    | 'interior-lamp'
+    | 'exterior-lamp';
+  /** Optional physical time-of-day / dusk lamp configuration. */
+  lighting?: {
+    role?: string;
+    duskThreshold?: number;
+    fadeWidth?: number;
+    emissivePeak?: number;
+    targetMesh?: string;
+  };
   /** Walkthrough rig kind (set by kit door/window/cabinet/elevator rigs). */
   interact?: 'door' | 'window' | 'drawer' | 'elevator';
   /** Syncs node transform & ownership lease across `shared-room` peers (default `true` for grabbable nodes). */
@@ -1784,7 +1809,8 @@ function serializeScene(
                     ],
                   }
                 : {}),
-        ...(shadowSpec ? {nodeIndex: nodes.length, shadow: shadowSpec} : {}),
+        ...(isPunctual ? {nodeIndex: nodes.length} : {}),
+        ...(shadowSpec ? {shadow: shadowSpec} : {}),
       });
       if (isPunctual) {
         pendingKhrLights.push({

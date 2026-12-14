@@ -299,6 +299,8 @@ public protocol XRLiveRuntimeSessionDelegate: AnyObject {
   func interactivityEvent(id: String, payloadJSON: String)
   /// The graph executed `animation/start` for a glTF animation index and / or name.
   func animationStart(index: Int?, name: String?)
+  /// Clamped forward/reverse animation (`toggleAnimation`) evaluated at `timeSec`.
+  func animationEvaluate(index: Int?, name: String?, timeSec: Double)
   /// The graph executed `animation/stop` (or `animation/resetAt`).
   func animationStop()
   /// The active `KHR_materials_variants` variant changed (`nil` when reset to default).
@@ -311,8 +313,22 @@ extension XRLiveRuntimeSessionDelegate {
   public func materialChanged(_ materialIndex: Int, material: XRMaterialState) {}
   public func interactivityEvent(id: String, payloadJSON: String) {}
   public func animationStart(index: Int?, name: String?) {}
+  public func animationEvaluate(index: Int?, name: String?, timeSec: Double) {}
   public func animationStop() {}
   public func variantChanged(_ variantName: String?) {}
+}
+
+/// Live clamped forward/reverse animation state driven by `toggleAnimation` / `animation/start(clamp: true)`.
+public struct XRLiveClampedAnimationState: Equatable, Sendable {
+  public let index: Int?
+  public let name: String
+  public var progress: Double
+  public var targetProgress: Double
+  public var duration: Double
+  public var clipDuration: Double
+  public var easing: String
+  public var running: Bool
+  public var evaluatedTime: Double
 }
 
 // MARK: - Session
@@ -1166,6 +1182,13 @@ public final class XRLiveRuntimeSession {
   public private(set) var animationCurrentTime: Double = 0.0
   public private(set) var animationDuration: Double = 0.0
   public private(set) var animationTimeScale: Double = 1.0
+  /// Independent clamped animation tracks (P1.2 `toggleAnimation` / `playAnimation(clamp: true)`).
+  public private(set) var clampedAnimations: [String: XRLiveClampedAnimationState] = [:]
+
+  /// Normalized `[0, 1]` progress of a clamped animation clip, or `nil` if not started.
+  public func clampedAnimationProgress(named name: String) -> Double? {
+    clampedAnimations[name]?.progress
+  }
   /// Cross-platform animation blending controller (`<model-viewer>` `appendAnimation`/`detachAnimation`).
   public var animationBlend = XRAnimationBlendController()
   /// Cross-platform hotspot registry (`<model-viewer>` `queryHotspot`/`updateHotspot`/`data-surface`).
@@ -2340,6 +2363,37 @@ public final class XRLiveRuntimeSession {
     if dt.isFinite && dt > 0 && !animationBlend.layers.isEmpty {
       _ = animationBlend.step(dt: min(dt, 0.25))
     }
+    if dt.isFinite && dt > 0 && !clampedAnimations.isEmpty {
+      let clampedDt = min(dt, 0.25)
+      for key in Array(clampedAnimations.keys) {
+        guard var st = clampedAnimations[key], st.running else { continue }
+        let stepAmt = clampedDt / max(1e-4, st.duration)
+        if st.targetProgress > st.progress {
+          st.progress = min(st.targetProgress, st.progress + stepAmt)
+        } else if st.targetProgress < st.progress {
+          st.progress = max(st.targetProgress, st.progress - stepAmt)
+        }
+        if abs(st.progress - st.targetProgress) <= 1e-6 {
+          st.progress = st.targetProgress
+          st.running = false
+        }
+        let eu: Double
+        switch st.easing {
+        case "easeInOut":
+          eu = st.progress * st.progress * (3.0 - 2.0 * st.progress)
+        case "easeOut":
+          let inv = 1.0 - st.progress
+          eu = 1.0 - inv * inv
+        case "easeIn":
+          eu = st.progress * st.progress
+        default:
+          eu = st.progress
+        }
+        st.evaluatedTime = eu * st.clipDuration
+        clampedAnimations[key] = st
+        delegate?.animationEvaluate(index: st.index, name: st.name, timeSec: st.evaluatedTime)
+      }
+    }
     startIfNeeded()
     evalCount = 0
     tick(dt)
@@ -3150,13 +3204,123 @@ public final class XRLiveRuntimeSession {
         default:
           break
         }
+        let clipDur: Double
         if let idx = index, idx >= 0, idx < animationClipDurations.count, animationClipDurations[idx] > 0 {
-          setAnimationDuration(animationClipDurations[idx])
+          clipDur = animationClipDurations[idx]
+          setAnimationDuration(clipDur)
+        } else {
+          clipDur = animationDuration > 0 ? animationDuration : 1.0
         }
-        delegate?.animationStart(index: index, name: name)
+        let isClamp: Bool
+        if case .bool(true)? = cfgNum("clamp") {
+          isClamp = true
+        } else if case .bool(true)? = inp("clamp") {
+          isClamp = true
+        } else {
+          isClamp = false
+        }
+        if isClamp {
+          let speedVal: Double
+          if case .number(let s)? = inp("speed"), s.isFinite {
+            speedVal = s
+          } else if case .number(let s)? = cfgNum("speed"), s.isFinite {
+            speedVal = s
+          } else {
+            speedVal = 1.0
+          }
+          let durOverride: Double?
+          if case .number(let d)? = inp("duration"), d.isFinite, d > 0 {
+            durOverride = d
+          } else if case .number(let d)? = cfgNum("duration"), d.isFinite, d > 0 {
+            durOverride = d
+          } else {
+            durOverride = nil
+          }
+          let easing: String
+          if case .string(let e)? = cfgNum("easing"), !e.isEmpty {
+            easing = e
+          } else {
+            easing = "linear"
+          }
+          let dir = speedVal < 0 ? -1.0 : 1.0
+          let speedMag = max(1e-4, abs(speedVal))
+          let durSec = max(1e-4, durOverride ?? (clipDur / speedMag))
+          if let idx = index, idx >= 0 {
+            let key = name ?? "#\(idx)"
+            if var existing = clampedAnimations[key] {
+              existing.targetProgress = dir > 0 ? 1.0 : 0.0
+              existing.duration = durSec
+              existing.easing = easing
+              existing.running = true
+              clampedAnimations[key] = existing
+            } else {
+              let startU = dir < 0 ? 1.0 : 0.0
+              clampedAnimations[key] = XRLiveClampedAnimationState(
+                index: idx,
+                name: key,
+                progress: startU,
+                targetProgress: dir > 0 ? 1.0 : 0.0,
+                duration: durSec,
+                clipDuration: clipDur,
+                easing: easing,
+                running: true,
+                evaluatedTime: startU * clipDur)
+            }
+            if let st = clampedAnimations[key] {
+              delegate?.animationEvaluate(index: st.index, name: st.name, timeSec: st.evaluatedTime)
+            }
+          } else if animationNames.isEmpty, let n = name {
+            if var existing = clampedAnimations[n] {
+              existing.targetProgress = dir > 0 ? 1.0 : 0.0
+              existing.duration = durSec
+              existing.easing = easing
+              existing.running = true
+              clampedAnimations[n] = existing
+            } else {
+              let startU = dir < 0 ? 1.0 : 0.0
+              clampedAnimations[n] = XRLiveClampedAnimationState(
+                index: nil,
+                name: n,
+                progress: startU,
+                targetProgress: dir > 0 ? 1.0 : 0.0,
+                duration: durSec,
+                clipDuration: clipDur,
+                easing: easing,
+                running: true,
+                evaluatedTime: startU * clipDur)
+            }
+            if let st = clampedAnimations[n] {
+              delegate?.animationEvaluate(index: st.index, name: st.name, timeSec: st.evaluatedTime)
+            }
+          }
+        } else {
+          let key = name ?? (index.map { "#\($0)" } ?? "__default__")
+          clampedAnimations.removeValue(forKey: key)
+          delegate?.animationStart(index: index, name: name)
+        }
         pushOut()
       case "animation/stop", "animation/resetAt":
-        delegate?.animationStop()
+        let hadClamped = !clampedAnimations.isEmpty
+        for key in Array(clampedAnimations.keys) {
+          if var st = clampedAnimations[key] {
+            st.running = false
+            if node.op == "animation/resetAt" {
+              let t: Double
+              if case .number(let n)? = inp("time"), n.isFinite {
+                t = max(0.0, n)
+              } else {
+                t = 0.0
+              }
+              st.progress = max(0.0, min(1.0, t / max(1e-4, st.clipDuration)))
+              st.evaluatedTime = t
+              delegate?.animationEvaluate(index: st.index, name: st.name, timeSec: t)
+            }
+            clampedAnimations[key] = st
+          }
+        }
+        if node.op == "animation/stop" || !hadClamped {
+          delegate?.animationStop()
+        }
         pushOut()
       case "event/send", "customEvent/send":
         let id = resolveEventId(cfgNum("event") ?? cfgNum("id"))

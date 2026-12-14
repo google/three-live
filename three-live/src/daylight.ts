@@ -24,21 +24,56 @@
 
 import type {LightingRole, LightingTraitOptions} from './xr-trait-schema';
 
+function normalizeRawLightingRole(raw: unknown): LightingRole | null {
+  if (typeof raw !== 'string') return null;
+  switch (raw.trim().toLowerCase()) {
+    case 'interior':
+    case 'interior-lamp':
+    case 'interior_lamp':
+      return 'interior-lamp';
+    case 'exterior':
+    case 'exterior-night':
+    case 'exterior_night':
+    case 'exterior-lamp':
+    case 'exterior_lamp':
+      return 'exterior-lamp';
+    case 'task':
+      return 'task';
+    case 'accent':
+      return 'accent';
+    case 'sun':
+      return 'sun';
+    default:
+      return null;
+  }
+}
+
+function defaultRawLightingParams(role: LightingRole): {
+  duskThreshold: number;
+  fadeWidth: number;
+  emissivePeak: number;
+} {
+  switch (role) {
+    case 'interior-lamp':
+      return {duskThreshold: 10, fadeWidth: 12, emissivePeak: 2.5};
+    case 'exterior-lamp':
+      return {duskThreshold: 2, fadeWidth: 8, emissivePeak: 3.0};
+    case 'task':
+      return {duskThreshold: 16, fadeWidth: 10, emissivePeak: 2.0};
+    case 'accent':
+      return {duskThreshold: 6, fadeWidth: 12, emissivePeak: 1.8};
+    case 'sun':
+      return {duskThreshold: 0, fadeWidth: 12, emissivePeak: 0};
+  }
+}
+
 /** Lightweight zero-dependency parser for `userData.xr.lighting` traits. */
 export function parseRawLightingTrait(raw: unknown): LightingTraitOptions | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  const rawRole =
-    typeof r['role'] === 'string' ? r['role'].trim().toLowerCase() : '';
   const role: LightingRole =
-    rawRole === 'interior-lamp' ||
-    rawRole === 'exterior-lamp' ||
-    rawRole === 'accent' ||
-    rawRole === 'sun'
-      ? rawRole
-      : 'interior-lamp';
-  const defaultDusk =
-    role === 'interior-lamp' ? 10 : role === 'exterior-lamp' ? 2 : 0;
+    normalizeRawLightingRole(r['role']) ?? 'interior-lamp';
+  const defs = defaultRawLightingParams(role);
   const clamp = (v: unknown, lo: number, hi: number, fb: number): number => {
     const n = typeof v === 'number' && Number.isFinite(v) ? v : fb;
     return n < lo ? lo : n > hi ? hi : n;
@@ -49,9 +84,43 @@ export function parseRawLightingTrait(raw: unknown): LightingTraitOptions | null
       : undefined;
   return {
     role,
-    duskThreshold: clamp(r['duskThreshold'], -30, 45, defaultDusk),
-    fadeWidth: clamp(r['fadeWidth'], 0.5, 45, 12),
-    emissivePeak: clamp(r['emissivePeak'], 0, 20, 2.5),
+    duskThreshold: clamp(r['duskThreshold'], -30, 45, defs.duskThreshold),
+    fadeWidth: clamp(r['fadeWidth'], 0.5, 45, defs.fadeWidth),
+    emissivePeak: clamp(r['emissivePeak'], 0, 20, defs.emissivePeak),
+    ...(targetMesh ? {targetMesh} : {}),
+  };
+}
+
+/**
+ * Parses lighting mood metadata from an `xr` trait object (`extras.xr` or
+ * `userData.xr`), accepting either nested `xr.lighting` or shorthand
+ * `xr.lightRole` / `xr.emissiveRole`.
+ */
+export function parseRawLightingFromXR(
+  xrRaw: unknown,
+): LightingTraitOptions | null {
+  if (!xrRaw || typeof xrRaw !== 'object' || Array.isArray(xrRaw)) return null;
+  const r = xrRaw as Record<string, unknown>;
+  const nested = parseRawLightingTrait(r['lighting']);
+  if (nested) return nested;
+  const role =
+    normalizeRawLightingRole(r['lightRole']) ??
+    normalizeRawLightingRole(r['emissiveRole']);
+  if (!role) return null;
+  const defs = defaultRawLightingParams(role);
+  const clamp = (v: unknown, lo: number, hi: number, fb: number): number => {
+    const n = typeof v === 'number' && Number.isFinite(v) ? v : fb;
+    return n < lo ? lo : n > hi ? hi : n;
+  };
+  const targetMesh =
+    typeof r['targetMesh'] === 'string' && r['targetMesh'].length > 0
+      ? r['targetMesh'].slice(0, 256)
+      : undefined;
+  return {
+    role,
+    duskThreshold: clamp(r['duskThreshold'], -30, 45, defs.duskThreshold),
+    fadeWidth: clamp(r['fadeWidth'], 0.5, 45, defs.fadeWidth),
+    emissivePeak: clamp(r['emissivePeak'], 0, 20, defs.emissivePeak),
     ...(targetMesh ? {targetMesh} : {}),
   };
 }

@@ -160,6 +160,7 @@ import {
   evaluateLampFactor,
   evaluateMaterialEnvIntensity,
   parseDaylightLampsMode,
+  parseRawLightingFromXR,
   parseRawLightingTrait,
   parseSunAzimuth,
   parseTimeOfDay,
@@ -772,6 +773,18 @@ export class ThreeJsView implements WebSceneRenderer {
   private mixerLoopCb: ((ev: any) => void) | null = null;
   private threeClips: THREE.AnimationClip[] = [];
   private activeAction: THREE.AnimationAction | null = null;
+  private clampedAnims = new Map<
+    string,
+    {
+      clip: THREE.AnimationClip;
+      action: THREE.AnimationAction;
+      u: number;
+      targetU: number;
+      durationSec: number;
+      easing: string;
+      running: boolean;
+    }
+  >();
   private sceneModel: SceneGraphModel | null = null;
   private sceneModelMeshArr: THREE.Mesh[] | null = null;
   private activeVideoCount = 0;
@@ -2026,6 +2039,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.originalEmissiveIntensities.clear();
     this.sceneLightEntries = [];
     this.selfTaggedFixtureEntries = [];
+    this.clampedAnims?.clear();
     this.hasSceneLights = false;
     this.selectedMeshNames.clear();
     this.contactShadow.invalidate();
@@ -3114,6 +3128,12 @@ export class ThreeJsView implements WebSceneRenderer {
       this.invalidateShadowMap();
       this.opts?.onAnimationFrame?.();
     }
+    if (this.stepClampedAnimations(dt)) {
+      this.syncWorldMatrices();
+      this.invalidateShadowMap();
+      this.requestRender();
+      this.opts?.onAnimationFrame?.();
+    }
 
     for (const plugin of getRegisteredPlugins()) {
       plugin.onUpdate?.(this, dt);
@@ -3154,7 +3174,7 @@ export class ThreeJsView implements WebSceneRenderer {
         Math.abs(this.targetTheta - this.currTheta) > 1e-4 ||
         Math.abs(this.targetPhi - this.currPhi) > 1e-4 ||
         Math.abs(this.targetDistance - this.currDistance) > 1e-4 ||
-        Boolean(this.hasAnyMixer() && this.playingAnimation);
+        Boolean(this.hasAnyMixer() && (this.playingAnimation || this.hasRunningClampedAnim()));
       this.recordRenderDurationForDpr(elapsedMs, interactive);
     }
   }
@@ -3212,7 +3232,7 @@ export class ThreeJsView implements WebSceneRenderer {
     ) {
       return true;
     }
-    if (this.hasAnyMixer() && this.playingAnimation) return true;
+    if (this.hasAnyMixer() && (this.playingAnimation || this.hasRunningClampedAnim())) return true;
     if (this.activeVideoCount > 0) return true;
     if (this.adaptiveExposure.enabled && !this.adaptiveExposure.settled) {
       return true;
@@ -4619,11 +4639,17 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public stepXRUpdate(dtSec = 1 / 60): void {
+    let moved = false;
     if (this.hasAnyMixer() && this.playingAnimation) {
       this.mixer?.update(dtSec);
       for (const em of vPr5(this).em) em.mx?.update(dtSec);
-      this.syncWorldMatrices();
+      moved = true;
     }
+    if (this.stepClampedAnimations(dtSec)) {
+      this.invalidateShadowMap();
+      moved = true;
+    }
+    if (moved) this.syncWorldMatrices();
     for (const plugin of getRegisteredPlugins()) {
       plugin.onUpdate?.(this, dtSec);
     }
@@ -5304,10 +5330,115 @@ export class ThreeJsView implements WebSceneRenderer {
     this.mixer.addEventListener('finished', this.mixerFinishedHandler);
   }
 
+  private stepClampedAnimations(dtSec: number): boolean {
+    if (!this.mixer || !this.clampedAnims?.size || !Number.isFinite(dtSec) || dtSec < 0) {
+      return false;
+    }
+    let anyActive = false;
+    for (const st of this.clampedAnims.values()) {
+      if (!st.running) continue;
+      anyActive = true;
+      const step = dtSec / Math.max(1e-4, st.durationSec);
+      if (st.targetU > st.u) {
+        st.u = Math.min(st.targetU, st.u + step);
+      } else if (st.targetU < st.u) {
+        st.u = Math.max(st.targetU, st.u - step);
+      }
+      if (Math.abs(st.u - st.targetU) <= 1e-6) {
+        st.u = st.targetU;
+        st.running = false;
+      }
+      const eu =
+        st.easing === 'easeInOut'
+          ? st.u * st.u * (3 - 2 * st.u)
+          : st.easing === 'easeOut'
+            ? 1 - (1 - st.u) * (1 - st.u)
+            : st.easing === 'easeIn'
+              ? st.u * st.u
+              : st.u;
+      st.action.enabled = true;
+      st.action.paused = true;
+      st.action.setEffectiveWeight(1);
+      st.action.time = eu * (st.clip.duration || 0);
+    }
+    if (anyActive) {
+      this.mixer.update(0);
+    }
+    return anyActive;
+  }
+
+  private hasRunningClampedAnim(): boolean {
+    if (!this.clampedAnims) return false;
+    for (const st of this.clampedAnims.values()) {
+      if (st.running) return true;
+    }
+    return false;
+  }
+
   public playAnimation(
     name?: string,
-    options?: {repetitions?: number; pingpong?: boolean; modelIndex?: number},
+    options?: {
+      repetitions?: number;
+      pingpong?: boolean;
+      modelIndex?: number;
+      speed?: number;
+      clamp?: boolean;
+      duration?: number;
+      easing?: 'linear' | 'easeInOut' | 'easeOut' | 'easeIn';
+    },
   ): void {
+    if (options?.clamp && this.mixer && this.threeClips.length) {
+      let clipIdx = -1;
+      if (typeof name === 'string' && name.length > 0) {
+        clipIdx = this.threeClips.findIndex((c) => c.name === name);
+        if (clipIdx < 0 && /^#\d+$/.test(name)) {
+          const parsed = Number(name.slice(1));
+          if (parsed >= 0 && parsed < this.threeClips.length) clipIdx = parsed;
+        }
+        if (clipIdx < 0) return;
+      } else {
+        clipIdx = 0;
+      }
+      const clip = this.threeClips[clipIdx];
+      if (clip) {
+        if (!this.clampedAnims) this.clampedAnims = new Map();
+        const key = clip.name || `#${clipIdx}`;
+        const dir = (options.speed ?? 1) < 0 ? -1 : 1;
+        const speedMag = Math.max(1e-4, Math.abs(options.speed ?? 1));
+        const durSec =
+          options.duration !== undefined &&
+          Number.isFinite(options.duration) &&
+          options.duration > 0
+            ? options.duration
+            : Math.max(1e-4, (clip.duration || 1) / speedMag);
+        let st = this.clampedAnims.get(key);
+        if (!st) {
+          const act = this.mixer.clipAction(clip);
+          act.stopFading().stopWarping();
+          act.enabled = true;
+          act.paused = true;
+          act.setEffectiveWeight(1);
+          act.play();
+          st = {
+            clip,
+            action: act,
+            u: dir < 0 ? 1 : 0,
+            targetU: dir > 0 ? 1 : 0,
+            durationSec: durSec,
+            easing: options.easing || 'linear',
+            running: true,
+          };
+          this.clampedAnims.set(key, st);
+        } else {
+          st.targetU = dir > 0 ? 1 : 0;
+          st.durationSec = durSec;
+          if (options.easing) st.easing = options.easing;
+          st.running = true;
+        }
+        this.requestRender();
+        return;
+      }
+    }
     const targetIdx = typeof options?.modelIndex === 'number' ? options.modelIndex : null;
     const reps = options?.repetitions;
     const stopZero = reps !== undefined && Number.isFinite(reps) && reps <= 0;
@@ -5320,8 +5451,13 @@ export class ThreeJsView implements WebSceneRenderer {
     ): THREE.AnimationAction | null => {
       if (!mixer || !clips.length) return prev;
       const clip = pickAnimClip(clips, clipName)!;
+      if (isPrimary && this.clampedAnims) {
+        const cIdx = clips.indexOf(clip);
+        this.clampedAnims.delete(clip.name || `#${Math.max(0, cIdx)}`);
+      }
       prev?.stop();
       const act = mixer.clipAction(clip);
+      act.paused = false;
       if (isPrimary) {
         this.activeAction = act;
         const b = _blendMap.get(this);
@@ -5713,10 +5849,15 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public pauseAnimation(): void {
     this.playingAnimation = false;
+    if (this.clampedAnims) {
+      for (const st of this.clampedAnims.values()) {
+        st.running = false;
+      }
+    }
   }
 
   public isAnimationPaused(): boolean {
-    return !this.playingAnimation;
+    return !this.playingAnimation && !this.hasRunningClampedAnim();
   }
 
   /**
@@ -5787,6 +5928,18 @@ export class ThreeJsView implements WebSceneRenderer {
       updated = true;
       return a;
     };
+    if (this.clampedAnims?.size && this.mixer) {
+      for (const st of this.clampedAnims.values()) {
+        const clipDur = st.clip.duration > 0 ? st.clip.duration : 1;
+        st.u = Math.max(0, Math.min(1, clamped / clipDur));
+        st.running = false;
+        st.action.enabled = true;
+        st.action.paused = true;
+        st.action.time = clamped;
+      }
+      this.mixer.update(0);
+      updated = true;
+    }
     this.activeAction = scrub(this.mixer, this.threeClips, this.activeAction, undefined);
     for (const em of vPr5(this).em) {
       em.ac = scrub(em.mx, em.cl, em.ac, em.an);
@@ -6548,13 +6701,16 @@ export class ThreeJsView implements WebSceneRenderer {
     this.selfTaggedFixtureEntries = [];
     this.originalEmissiveIntensities.clear();
 
-    // Build fallback lookup from glTF nodes[].extras.xr.lighting by node name
+    // Build fallback lookup from glTF nodes[].extras.xr (lighting / lightRole / emissiveRole) by node name
     const gltfLightingByName = new Map<string, LightingTraitOptions>();
     const rawNodes = Array.isArray(this.gltf?.nodes) ? this.gltf.nodes : [];
     for (const n of rawNodes) {
-      const trait = parseRawLightingTrait(
-        n?.extras?.xr?.lighting ?? n?.extensions?.ANDROID_xr_scenecore?.lighting,
-      );
+      const trait =
+        parseRawLightingFromXR(n?.extras?.xr) ??
+        parseRawLightingFromXR(n?.extensions?.ANDROID_xr_scenecore) ??
+        parseRawLightingTrait(
+          n?.extras?.xr?.lighting ?? n?.extensions?.ANDROID_xr_scenecore?.lighting,
+        );
       if (trait && typeof n?.name === 'string' && n.name.length > 0) {
         gltfLightingByName.set(n.name, trait);
       }
@@ -6582,8 +6738,8 @@ export class ThreeJsView implements WebSceneRenderer {
       const light = obj as THREE.Light;
       if (light.isLight) {
         const directTrait =
-          parseRawLightingTrait(obj.userData?.xr?.lighting) ??
-          parseRawLightingTrait(obj.parent?.userData?.xr?.lighting) ??
+          parseRawLightingFromXR(obj.userData?.xr) ??
+          parseRawLightingFromXR(obj.parent?.userData?.xr) ??
           (obj.name ? gltfLightingByName.get(obj.name) ?? null : null) ??
           (obj.parent?.name
             ? gltfLightingByName.get(obj.parent.name) ?? null
@@ -6602,7 +6758,7 @@ export class ThreeJsView implements WebSceneRenderer {
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh) {
         const meshTrait =
-          parseRawLightingTrait(mesh.userData?.xr?.lighting) ??
+          parseRawLightingFromXR(mesh.userData?.xr) ??
           (mesh.name ? gltfLightingByName.get(mesh.name) ?? null : null);
         if (meshTrait && meshTrait.role !== 'sun') {
           this.selfTaggedFixtureEntries.push({mesh, trait: meshTrait});

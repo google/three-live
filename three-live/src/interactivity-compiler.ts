@@ -359,11 +359,87 @@ export function compileInteractivityGraph(
           };
           entries.push(setIdx);
         } else if (kind === 'playAnimation') {
+          const playCfg: Record<string, unknown> = {
+            animation: act.animation ?? act.clip ?? act.clipName ?? 0,
+          };
+          if (act.clamp === true) playCfg.clamp = true;
+          if (
+            typeof act.duration === 'number' &&
+            Number.isFinite(act.duration) &&
+            act.duration > 0
+          ) {
+            playCfg.duration = act.duration;
+          }
+          if (typeof act.easing === 'string' && act.easing) {
+            playCfg.easing = act.easing;
+          }
+          const speedVal =
+            typeof act.speed === 'number' && Number.isFinite(act.speed)
+              ? act.speed
+              : undefined;
           entries.push(
             addNode('animation/start', {
-              configuration: {animation: act.animation ?? act.clip ?? 0},
+              configuration: playCfg,
+              ...(speedVal !== undefined
+                ? {values: {speed: {value: speedVal}}}
+                : {}),
             }),
           );
+        } else if (kind === 'toggleAnimation') {
+          const animRef = act.animation ?? act.clip ?? act.clipName ?? 0;
+          const speedMag =
+            typeof act.speed === 'number' &&
+            Number.isFinite(act.speed) &&
+            Math.abs(act.speed) > 1e-6
+              ? Math.abs(act.speed)
+              : 1;
+          const durOpt =
+            typeof act.duration === 'number' &&
+            Number.isFinite(act.duration) &&
+            act.duration > 0
+              ? act.duration
+              : undefined;
+          const easeOpt =
+            typeof act.easing === 'string' && act.easing
+              ? act.easing
+              : undefined;
+          const baseCfg: Record<string, unknown> = {
+            animation: animRef,
+            clamp: true,
+            ...(durOpt !== undefined ? {duration: durOpt} : {}),
+            ...(easeOpt !== undefined ? {easing: easeOpt} : {}),
+          };
+          const animToggleKey = `anim:${String(animRef)}`;
+          let varIdx = toggleVarMap.get(animToggleKey);
+          if (varIdx === undefined) {
+            varIdx = addVar(`__anim_tog_${nodeIdx}_${aIdx}`, 'bool', false);
+            toggleVarMap.set(animToggleKey, varIdx);
+          }
+          const getIdx = addNode('variable/get', {
+            configuration: {variable: varIdx},
+          });
+          const notIdx = addNode('math/not', {values: {a: link(getIdx)}});
+          const fwdIdx = addNode('animation/start', {
+            configuration: {...baseCfg},
+            values: {speed: {value: speedMag}},
+          });
+          const revIdx = addNode('animation/start', {
+            configuration: {...baseCfg},
+            values: {speed: {value: -speedMag}},
+          });
+          const setIdx = addNode('variable/set', {
+            configuration: {variable: varIdx},
+            values: {value: link(notIdx)},
+          });
+          graphNodes[setIdx].flows = {
+            out: {
+              node: addNode('flow/branch', {
+                values: {condition: link(getIdx)},
+                flows: {true: {node: fwdIdx}, false: {node: revIdx}},
+              }),
+            },
+          };
+          entries.push(setIdx);
         } else if (kind === 'stopAnimation') {
           entries.push(addNode('animation/stop'));
         } else if (kind === 'sendEvent') {

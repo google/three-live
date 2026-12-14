@@ -87,6 +87,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
      */
     fun onAnimation(start: Boolean, animationIndex: Int, animationName: String?) {}
 
+    /** Clamped forward/reverse animation (`toggleAnimation`) evaluated at [timeSec]. */
+    fun onAnimationEvaluate(animationIndex: Int, animationName: String?, timeSec: Double) {}
+
     /** The active `KHR_materials_variants` variant changed (`null` when reset to default). */
     fun onVariantChanged(variantName: String?) {}
 
@@ -96,6 +99,19 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   /** Snapshot of a node's local transform. */
   class NodeTransform(val translation: FloatArray, val rotation: FloatArray, val scale: FloatArray)
+
+  /** Clamped forward/reverse animation playback state (`toggleAnimation` / `animation/start(clamp=true)`). */
+  data class ClampedAnimationState(
+    val index: Int,
+    val name: String,
+    var progress: Double,
+    var targetProgress: Double,
+    var duration: Double,
+    val clipDuration: Double,
+    var easing: String,
+    var running: Boolean,
+    var evaluatedTime: Double,
+  )
 
   /** Named camera bookmark parsed from glTF `scenes[i].extras.bookmarks`. */
   data class CameraBookmark(
@@ -194,6 +210,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val animationClipDurations: DoubleArray
   var animationDuration: Double = 0.0
     private set
+  val clampedAnimations: MutableMap<String, ClampedAnimationState> = LinkedHashMap()
+
+  fun clampedAnimationProgress(name: String): Double? = clampedAnimations[name]?.progress
 
   /** Cross-platform hotspot registry (`<model-viewer>` `queryHotspot`/`updateHotspot`/`data-surface`). */
   val hotspots = HotspotRegistry()
@@ -976,6 +995,34 @@ class XRLiveRuntimeSession(gltfJson: String) {
       val next = animationCurrentTime + Math.min(dtSeconds, 0.25) * animationTimeScale
       val wrapped = next % animationDuration
       animationCurrentTime = if (wrapped < 0.0) wrapped + animationDuration else wrapped
+    }
+    if (dtSeconds.isFinite() && dtSeconds > 0.0 && clampedAnimations.isNotEmpty()) {
+      val clampedDt = Math.min(dtSeconds, 0.25)
+      for (st in clampedAnimations.values) {
+        if (!st.running) continue
+        val stepAmt = clampedDt / Math.max(1e-4, st.duration)
+        if (st.targetProgress > st.progress) {
+          st.progress = Math.min(st.targetProgress, st.progress + stepAmt)
+        } else if (st.targetProgress < st.progress) {
+          st.progress = Math.max(st.targetProgress, st.progress - stepAmt)
+        }
+        if (Math.abs(st.progress - st.targetProgress) <= 1e-6) {
+          st.progress = st.targetProgress
+          st.running = false
+        }
+        val eu =
+          when (st.easing) {
+            "easeInOut" -> st.progress * st.progress * (3.0 - 2.0 * st.progress)
+            "easeOut" -> {
+              val inv = 1.0 - st.progress
+              1.0 - inv * inv
+            }
+            "easeIn" -> st.progress * st.progress
+            else -> st.progress
+          }
+        st.evaluatedTime = eu * st.clipDuration
+        listener?.onAnimationEvaluate(st.index, st.name, st.evaluatedTime)
+      }
     }
     ensureStarted()
     guard { tickVm(dtSeconds) }
@@ -2739,15 +2786,83 @@ class XRLiveRuntimeSession(gltfJson: String) {
               is String -> ref.also { index = animationNames.indexOf(it) }
               else -> null
             }
-          if (index in animationClipDurations.indices && animationClipDurations[index] > 0.0) {
-            setAnimationDuration(animationClipDurations[index])
+          val clipDur =
+            if (index in animationClipDurations.indices && animationClipDurations[index] > 0.0) {
+              setAnimationDuration(animationClipDurations[index])
+              animationClipDurations[index]
+            } else if (animationDuration > 0.0) {
+              animationDuration
+            } else {
+              1.0
+            }
+          val isClamp = readCfg(node, "clamp") == true || inp("clamp") == true
+          if (isClamp) {
+            val rawSpeed = inp("speed") ?: readCfg(node, "speed")
+            val speedVal = if (rawSpeed is Double && rawSpeed.isFinite()) rawSpeed else 1.0
+            val rawDur = inp("duration") ?: readCfg(node, "duration")
+            val durOverride =
+              if (rawDur is Double && rawDur.isFinite() && rawDur > 0.0) rawDur else null
+            val easing = (readCfg(node, "easing") as? String)?.takeIf { it.isNotEmpty() } ?: "linear"
+            val dir = if (speedVal < 0.0) -1.0 else 1.0
+            val speedMag = Math.max(1e-4, Math.abs(speedVal))
+            val durSec = Math.max(1e-4, durOverride ?: (clipDur / speedMag))
+            val resolvedKey: String? =
+              if (index >= 0) {
+                name ?: "#$index"
+              } else if (animationNames.isEmpty() && name != null) {
+                name
+              } else {
+                null
+              }
+            if (resolvedKey != null) {
+              val existing = clampedAnimations[resolvedKey]
+              if (existing != null) {
+                existing.targetProgress = if (dir > 0.0) 1.0 else 0.0
+                existing.duration = durSec
+                existing.easing = easing
+                existing.running = true
+              } else {
+                val startU = if (dir < 0.0) 1.0 else 0.0
+                clampedAnimations[resolvedKey] =
+                  ClampedAnimationState(
+                    index = index,
+                    name = resolvedKey,
+                    progress = startU,
+                    targetProgress = if (dir > 0.0) 1.0 else 0.0,
+                    duration = durSec,
+                    clipDuration = clipDur,
+                    easing = easing,
+                    running = true,
+                    evaluatedTime = startU * clipDur,
+                  )
+              }
+              val st = clampedAnimations[resolvedKey]
+              if (st != null) {
+                listener?.onAnimationEvaluate(st.index, st.name, st.evaluatedTime)
+              }
+            }
+          } else {
+            val key = name ?: if (index >= 0) "#$index" else "__default__"
+            clampedAnimations.remove(key)
+            listener?.onAnimation(true, index, name)
           }
-          listener?.onAnimation(true, index, name)
           pushOut()
         }
         "animation/stop",
         "animation/resetAt" -> {
-          listener?.onAnimation(false, -1, null)
+          val hadClamped = clampedAnimations.isNotEmpty()
+          for (st in clampedAnimations.values) {
+            st.running = false
+            if (node.op == "animation/resetAt") {
+              val t = Math.max(0.0, (inp("time") as? Double)?.takeIf { it.isFinite() } ?: 0.0)
+              st.progress = Math.max(0.0, Math.min(1.0, t / Math.max(1e-4, st.clipDuration)))
+              st.evaluatedTime = t
+              listener?.onAnimationEvaluate(st.index, st.name, t)
+            }
+          }
+          if (node.op == "animation/stop" || !hadClamped) {
+            listener?.onAnimation(false, -1, null)
+          }
           pushOut()
         }
         "event/send",

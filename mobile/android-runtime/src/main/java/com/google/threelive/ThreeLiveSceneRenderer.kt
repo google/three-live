@@ -175,6 +175,9 @@ interface ThreeLiveSceneRenderer {
   /** Stops animation playback. */
   fun stopAnimation() {}
 
+  /** Evaluates a specific animation clip at an explicit clamped [timeSec] pose (P1.2 `toggleAnimation`). */
+  fun evaluateAnimation(animationIndex: Int, timeSec: Double) {}
+
   /**
    * Adds a world-space triangle mesh used by spatial features (handles, paint strokes, particles).
    * [positions] and [normals] are xyz triples, [color] is sRGB RGBA (like Three.js hex colors).
