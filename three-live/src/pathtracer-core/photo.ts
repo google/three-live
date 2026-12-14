@@ -56,6 +56,8 @@ export const DEFAULT_PT_MAX_LIGHTS = 32;
 const STALL_MS = 30000;
 /** Max wait for OIDN (weights download + inference) once sampling finished. */
 const DENOISE_TIMEOUT_MS = 120000;
+/** Max wait for OIDN's first tile after sampling (weights fetch is capped at 30 s). */
+const DENOISE_START_TIMEOUT_MS = 45000;
 const HALF_FLOAT_TYPE = 1016;
 
 export type PathTraceBackendName = 'webgpu' | 'webgl' | 'raster';
@@ -95,8 +97,12 @@ export interface RenderPhotoOptions {
   maxLights?: number;
   /** Proxy small emissive fixtures as point lights (legacy WebGL backend only). */
   emissiveLights?: boolean;
-  /** OIDN weights for the WebGPU backend (overrides the registered config). */
-  oidn?: OidnDenoiserConfig;
+  /**
+   * OIDN for the WebGPU backend: a partial config merged over the registered
+   * default (e.g. `{auxWeightsUrl: '/weights/rt_hdr_alb_nrm.tza'}`), or `false`
+   * to use the À-Trous denoiser instead.
+   */
+  oidn?: OidnDenoiserConfig | false;
   /** Aborts the render (rejects with an `AbortError`). */
   signal?: AbortSignal;
   /** Hard wall-clock cap per backend attempt (default 10 minutes). */
@@ -416,11 +422,20 @@ async function traceWebGPU(ctx: TraceContext, be: WebGPUPathTracerBackend): Prom
     pt.synchronizeRenderSize = false;
     pt.setSize?.(cfg.width, cfg.height);
     if (be.BVHWorker) pt.setBVHWorker?.(be.BVHWorker);
-    const oidnCfg = ctx.options.oidn ?? be.oidn;
-    let useOidn = Boolean(cfg.denoise && be.OIDNDenoiser && oidnCfg && pt.setDenoiser);
+    // Per-photo partial configs merge over the registered config (undefined
+    // keys never clobber it); `oidn: false` opts out.
+    const perPhoto = ctx.options.oidn
+      ? Object.fromEntries(Object.entries(ctx.options.oidn).filter(([, v]) => v !== undefined))
+      : {};
+    const oidnCfg = ctx.options.oidn === false ? null : ({...be.oidn, ...perPhoto} as OidnDenoiserConfig);
+    let useOidn = Boolean(
+      cfg.denoise && be.OIDNDenoiser && pt.setDenoiser && oidnCfg?.initUNetFromURL && oidnCfg?.auxWeightsUrl,
+    );
     let denoiseFailed = false;
     let denoiseProgressAt = 0;
     if (useOidn) {
+      // Overlap the weights download with tracing (only ready after sampling otherwise).
+      oidnCfg!.prefetch?.(oidnCfg!.auxWeightsUrl!).catch(() => {});
       denoiser = new be.OIDNDenoiser!({...oidnCfg});
       denoiser.addEventListener?.('error', (e: any) => {
         denoiseFailed = true;
@@ -482,7 +497,10 @@ async function traceWebGPU(ctx: TraceContext, be: WebGPUPathTracerBackend): Prom
         // OIDN failed (e.g. weights 404/CORS) or is taking too long: keep the
         // finished accumulation and denoise with À-Trous instead.
         if (!samplesDoneAt) samplesDoneAt = now();
-        if (denoiseFailed || now() - Math.max(samplesDoneAt, denoiseProgressAt) > DENOISE_TIMEOUT_MS) {
+        // Before OIDN's first tile (download / prepare) allow less time than
+        // between tiles, so an unreachable weights host can't stall photos.
+        const limit = denoiseProgressAt ? DENOISE_TIMEOUT_MS : DENOISE_START_TIMEOUT_MS;
+        if (denoiseFailed || now() - Math.max(samplesDoneAt, denoiseProgressAt) > limit) {
           useOidn = false;
           break;
         }

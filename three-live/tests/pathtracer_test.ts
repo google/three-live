@@ -34,6 +34,7 @@ import {
   TONE_NEUTRAL,
 } from '../src/pathtracer-core/exposure';
 import {isPhotoActive} from '../src/pathtracer-core/coordination';
+import {createOidnWeightsLoader, DEFAULT_OIDN_WEIGHTS_URL, OIDN_WEIGHTS_SHA256} from '../src/pathtracer-core/oidn-weights';
 import {disposeWebGLPathTracer, halfToFloat32, isViewerContextLost, PathTracerContextLostError, renderPhotoResult} from '../src/pathtracer-core/photo';
 import {beginSceneSession} from '../src/pathtracer-core/scene-session';
 import {
@@ -659,6 +660,78 @@ async function runAsyncTests() {
     assert(pathTracerPlugin.needsContinuousFrame?.(iv as never) === false, 'idle mode disabled after a build failure');
     registerPathTracerBackend(MockWebGLPathTracer);
     pathTracerPlugin.onDispose?.(iv as never);
+  }
+
+  // OIDN weights: HTTP errors fail, pinned hashes are verified, bytes cached per URL.
+  {
+    const hexToBuf = (hex: string) => new Uint8Array(hex.match(/../g)!.map((h) => parseInt(h, 16))).buffer;
+    let fetches = 0;
+    let digestHex = OIDN_WEIGHTS_SHA256[DEFAULT_OIDN_WEIGHTS_URL];
+    const unets: Array<[number, unknown]> = [];
+    const loader = createOidnWeightsLoader({
+      initUNetFromBuffer: async (buf, backend) => {
+        unets.push([buf.byteLength, backend]);
+        return {ok: true};
+      },
+      fetch: async (url: string) => {
+        fetches++;
+        if (url.endsWith('404.tza')) return new Response('nope', {status: 404});
+        return new Response(new Uint8Array(1234));
+      },
+      digest: async () => hexToBuf(digestHex),
+    });
+    const dev = {device: 'gpu'};
+    const u1 = await loader.initUNetFromURL(DEFAULT_OIDN_WEIGHTS_URL, dev, {hdr: true});
+    await loader.initUNetFromURL(DEFAULT_OIDN_WEIGHTS_URL, dev, {hdr: true});
+    assert(Boolean((u1 as {ok?: boolean}).ok) && fetches === 1 && unets.length === 2 && unets[0][0] === 1234 && unets[0][1] === dev, 'OIDN weights download once, verified, and feed initUNetFromBuffer');
+    let httpErr = '';
+    try {
+      await loader.initUNetFromURL('https://example.test/404.tza');
+    } catch (e) {
+      httpErr = String((e as Error).message);
+    }
+    assert(/HTTP 404/.test(httpErr), 'OIDN weights reject HTTP errors (oidn-webgpu does not)');
+    const bad = createOidnWeightsLoader({
+      initUNetFromBuffer: async () => ({}),
+      fetch: async () => new Response(new Uint8Array(10)),
+      digest: async () => hexToBuf('00'.repeat(32)),
+    });
+    let shaErr = '';
+    try {
+      await bad.initUNetFromURL(DEFAULT_OIDN_WEIGHTS_URL);
+    } catch (e) {
+      shaErr = String((e as Error).message);
+    }
+    assert(/SHA-256 mismatch/.test(shaErr) && !bad.cache.has(DEFAULT_OIDN_WEIGHTS_URL), 'tampered default weights are rejected and not cached');
+    digestHex = '11'.repeat(32);
+    const self = await loader.initUNetFromURL('/weights/rt_hdr_alb_nrm.tza');
+    assert(Boolean((self as {ok?: boolean}).ok), 'self-hosted weights skip the pinned-hash check');
+    // A black-holed download times out, rejects and is evicted for retry.
+    let aborted = false;
+    const hang = createOidnWeightsLoader({
+      initUNetFromBuffer: async () => ({}),
+      fetch: (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_, rej) => init?.signal?.addEventListener('abort', () => { aborted = true; rej(new Error('aborted')); })),
+      timeoutMs: 30,
+    });
+    let toErr = '';
+    try {
+      await hang.initUNetFromURL('https://example.test/slow.tza');
+    } catch (e) {
+      toErr = String((e as Error).message);
+    }
+    assert(/timed out/.test(toErr) && aborted && !hang.cache.has('https://example.test/slow.tza'), 'stalled OIDN weights download times out, aborts and is not cached');
+    const huge = createOidnWeightsLoader({
+      initUNetFromBuffer: async () => ({}),
+      fetch: async () => new Response(new Uint8Array(4), {headers: {'content-length': String(64 * 1024 * 1024)}}),
+    });
+    let bigErr = '';
+    try {
+      await huge.initUNetFromURL('https://example.test/huge.tza');
+    } catch (e) {
+      bigErr = String((e as Error).message);
+    }
+    assert(/exceeds/.test(bigErr), 'oversized Content-Length is rejected before downloading');
   }
 
   // Graceful fallback when backend is absent vs strict: true
