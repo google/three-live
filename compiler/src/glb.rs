@@ -545,6 +545,22 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
             let occlusion_strength =
                 m["occlusionTexture"]["strength"].as_f64().unwrap_or(1.0) as f32;
             let alpha_blend = m["alphaMode"].as_str() == Some("BLEND");
+            let clearcoat = m["extensions"]["KHR_materials_clearcoat"]["clearcoatFactor"]
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| (v as f32).clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+            let clearcoat_roughness = m["extensions"]["KHR_materials_clearcoat"]
+                ["clearcoatRoughnessFactor"]
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| (v as f32).clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+            let transmission = m["extensions"]["KHR_materials_transmission"]["transmissionFactor"]
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| (v as f32).clamp(0.0, 1.0))
+                .unwrap_or(0.0);
             let env_map_intensity = m["extras"]["envMapIntensity"]
                 .as_f64()
                 .filter(|v| v.is_finite())
@@ -567,6 +583,9 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 emissive_texture,
                 occlusion_texture,
                 occlusion_strength,
+                clearcoat,
+                clearcoat_roughness,
+                transmission,
                 alpha_blend,
                 env_map_intensity,
                 tsl,
@@ -977,6 +996,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     outer_cone_angle,
                     node_index,
                     shadow,
+                    decay: None,
                 });
             }
         }
@@ -1078,5 +1098,9 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
         nodes,
         diagnostics: Vec::new(),
         animations,
+        moods: gltf["asset"]["extras"]["xr"]["moods"]
+            .as_object()
+            .map(|_| gltf["asset"]["extras"]["xr"]["moods"].clone()),
+        exposure: None,
     })
 }

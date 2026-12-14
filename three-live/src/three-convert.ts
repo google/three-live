@@ -23,6 +23,7 @@ import {
   materialTextureTransform,
   textureTransformOf,
 } from './accessor';
+import {parseMoodCatalog} from './daylight';
 import {compileInteractivityGraph} from './interactivity-compiler';
 import {mat4DecomposeTRS as decomposeMat4ToTRS} from './math';
 import {getSharedRegistry} from './plugin';
@@ -3194,6 +3195,9 @@ function serializeScene(
   const aoBaked = Boolean(
     (scene as {userData?: {__tlAOBaked?: boolean}}).userData?.__tlAOBaked,
   );
+  const rawSceneMoods = (scene as {userData?: {xr?: {moods?: unknown}}}).userData?.xr?.moods;
+  const parsedMoods = parseMoodCatalog(rawSceneMoods);
+  const hasSceneMoods = Object.keys(parsedMoods).length > 0;
   const gltf: any = {
     asset: {
       version: '2.0',
@@ -3202,6 +3206,7 @@ function serializeScene(
         environmentIntensity: envIntensity,
         ...(lights.length > 0 ? {lights} : {}),
         ...(aoBaked ? {threeLiveAOBaked: true} : {}),
+        ...(hasSceneMoods ? {xr: {moods: parsedMoods}} : {}),
       },
     },
     scenes: [

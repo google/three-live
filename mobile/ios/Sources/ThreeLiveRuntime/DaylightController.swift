@@ -23,7 +23,74 @@ public enum DaylightLampsMode: String, Equatable, Sendable {
   case off = "off"
 }
 
-/// Evaluated physical solar & sky lighting state for a given hour + azimuth.
+/// Declarative lighting mood preset overriding physical time-of-day defaults
+/// (custom dusk/twilight sky & sun colors, punctual light decay, ground bounce
+/// toggle, glass reflection attenuation, lamp/emissive scaling, and exposure).
+public struct MoodPreset: Equatable, Sendable {
+  public var name: String?
+  public var timeOfDay: Double?
+  public var sunAzimuth: Double?
+  public var daylightLamps: DaylightLampsMode?
+  public var sunColor: SIMD3<Float>?
+  public var skyZenithColor: SIMD3<Float>?
+  public var skyHorizonColor: SIMD3<Float>?
+  public var groundColor: SIMD3<Float>?
+  public var sunIntensity: Float?
+  public var sunIntensityScale: Float?
+  public var ambientIntensity: Float?
+  public var ambientScale: Float?
+  public var hemisphereIntensity: Float?
+  public var bounceOff: Bool?
+  public var lightDecay: Float?
+  public var lampIntensityScale: Float?
+  public var emissiveScale: Float?
+  public var glassEnvAttenuation: Float?
+  public var exposure: Float?
+
+  public init(
+    name: String? = nil,
+    timeOfDay: Double? = nil,
+    sunAzimuth: Double? = nil,
+    daylightLamps: DaylightLampsMode? = nil,
+    sunColor: SIMD3<Float>? = nil,
+    skyZenithColor: SIMD3<Float>? = nil,
+    skyHorizonColor: SIMD3<Float>? = nil,
+    groundColor: SIMD3<Float>? = nil,
+    sunIntensity: Float? = nil,
+    sunIntensityScale: Float? = nil,
+    ambientIntensity: Float? = nil,
+    ambientScale: Float? = nil,
+    hemisphereIntensity: Float? = nil,
+    bounceOff: Bool? = nil,
+    lightDecay: Float? = nil,
+    lampIntensityScale: Float? = nil,
+    emissiveScale: Float? = nil,
+    glassEnvAttenuation: Float? = nil,
+    exposure: Float? = nil
+  ) {
+    self.name = name
+    self.timeOfDay = timeOfDay
+    self.sunAzimuth = sunAzimuth
+    self.daylightLamps = daylightLamps
+    self.sunColor = sunColor
+    self.skyZenithColor = skyZenithColor
+    self.skyHorizonColor = skyHorizonColor
+    self.groundColor = groundColor
+    self.sunIntensity = sunIntensity
+    self.sunIntensityScale = sunIntensityScale
+    self.ambientIntensity = ambientIntensity
+    self.ambientScale = ambientScale
+    self.hemisphereIntensity = hemisphereIntensity
+    self.bounceOff = bounceOff
+    self.lightDecay = lightDecay
+    self.lampIntensityScale = lampIntensityScale
+    self.emissiveScale = emissiveScale
+    self.glassEnvAttenuation = glassEnvAttenuation
+    self.exposure = exposure
+  }
+}
+
+/// Evaluated physical solar & sky lighting state for a given hour + azimuth + optional mood preset.
 public struct DaylightState: Equatable, Sendable {
   public let hour: Double
   public let sunAzimuthDeg: Double
@@ -36,6 +103,13 @@ public struct DaylightState: Equatable, Sendable {
   public let skyHorizonColor: SIMD3<Float>
   public let groundColor: SIMD3<Float>
   public let ambientIntensity: Float
+  public let hemisphereIntensity: Float
+  public let bounceOff: Bool
+  public let lightDecay: Float?
+  public let lampIntensityScale: Float
+  public let emissiveScale: Float
+  public let glassEnvAttenuation: Float
+  public let exposure: Float?
 }
 
 /// Cross-platform physical time-of-day solar model and daylight-dependent lamp
@@ -45,10 +119,14 @@ public final class DaylightController {
   public private(set) var timeOfDay: Double?
   public private(set) var sunAzimuthDeg: Double = 145.0
   public private(set) var daylightLamps: DaylightLampsMode = .auto
+  public private(set) var sceneMoods: [String: MoodPreset] = [:]
+  public private(set) var activeMood: MoodPreset?
+  private var activeMoodRaw: String?
 
   public static let presets: [String: Double] = [
     "dawn": 6.0,
     "morning": 9.0,
+    "day": 12.0,
     "noon": 12.0,
     "golden-hour": 17.5,
     "golden_hour": 17.5,
@@ -61,42 +139,141 @@ public final class DaylightController {
 
   public func setTimeOfDay(_ value: String?) {
     timeOfDay = Self.parseTimeOfDay(value)
+    if timeOfDay == nil {
+      activeMood = nil
+      activeMoodRaw = nil
+    } else if var m = activeMood {
+      m.timeOfDay = nil
+      activeMood = m
+    }
   }
 
   public func setTimeOfDay(hour: Double?) {
     guard let h = hour, h.isFinite else {
       timeOfDay = nil
+      activeMood = nil
+      activeMoodRaw = nil
       return
     }
     timeOfDay = ((h.truncatingRemainder(dividingBy: 24.0)) + 24.0)
       .truncatingRemainder(dividingBy: 24.0)
+    if var m = activeMood {
+      m.timeOfDay = nil
+      activeMood = m
+    }
+  }
+
+  public func setSceneMoods(_ moods: [String: MoodPreset]) {
+    var normalized: [String: MoodPreset] = [:]
+    for k in moods.keys.sorted() {
+      let key = Self.normalizeMoodKey(k)
+      if key.isEmpty || key == "off" || key == "none" || key == "false" { continue }
+      if normalized[key] == nil && normalized.count >= 32 { break }
+      normalized[key] = moods[k]
+    }
+    sceneMoods = normalized
+    if let raw = activeMoodRaw {
+      setMood(raw)
+    }
+  }
+
+  public func loadSceneMoods(fromGLTFJSON root: [String: Any]) {
+    if let asset = root["asset"] as? [String: Any],
+      let extras = asset["extras"] as? [String: Any],
+      let xr = extras["xr"] as? [String: Any],
+      let moodsRaw = xr["moods"] as? [String: Any]
+    {
+      setSceneMoods(Self.parseMoodCatalog(moodsRaw))
+    } else {
+      setSceneMoods([:])
+    }
+  }
+
+  public func setMood(_ value: String?) {
+    activeMoodRaw = value
+    guard let raw = value else {
+      activeMood = nil
+      timeOfDay = nil
+      return
+    }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if trimmed.isEmpty || trimmed == "off" || trimmed == "none" || trimmed == "false" {
+      activeMood = nil
+      timeOfDay = nil
+      return
+    }
+    guard let preset = Self.parseMoodPreset(raw, catalog: sceneMoods) else {
+      activeMood = nil
+      timeOfDay = nil
+      return
+    }
+    activeMood = preset
+    if let h = preset.timeOfDay {
+      timeOfDay = h
+    } else if timeOfDay == nil {
+      timeOfDay = 12.0
+    }
+  }
+
+  public func setMood(_ preset: MoodPreset?) {
+    activeMoodRaw = nil
+    guard let preset = preset else {
+      activeMood = nil
+      timeOfDay = nil
+      return
+    }
+    activeMood = preset
+    if let h = preset.timeOfDay {
+      timeOfDay = h
+    } else if timeOfDay == nil {
+      timeOfDay = 12.0
+    }
+  }
+
+  public var availableMoods: [String] {
+    var out = ["dawn", "morning", "day", "noon", "golden-hour", "dusk", "night"]
+    for k in sceneMoods.keys.sorted() where !out.contains(k) {
+      out.append(k)
+    }
+    return out
   }
 
   public func setSunAzimuth(_ deg: Double) {
     sunAzimuthDeg = Self.parseSunAzimuth(deg, fallback: 145.0)
+    if var m = activeMood {
+      m.sunAzimuth = nil
+      activeMood = m
+    }
   }
 
   public func setDaylightLamps(_ mode: DaylightLampsMode) {
     daylightLamps = mode
+    if var m = activeMood {
+      m.daylightLamps = nil
+      activeMood = m
+    }
   }
 
   public func setDaylightLamps(_ raw: String?) {
-    daylightLamps = Self.parseDaylightLampsMode(raw)
+    setDaylightLamps(Self.parseDaylightLampsMode(raw))
   }
 
   /// Evaluates the current solar/sky state, or `nil` when `timeOfDay` is off.
   public func evaluate() -> DaylightState? {
     guard let h = timeOfDay else { return nil }
-    return Self.evaluateDaylightState(hour: h, sunAzimuthDeg: sunAzimuthDeg)
+    return Self.evaluateDaylightState(
+      hour: h, sunAzimuthDeg: sunAzimuthDeg, preset: activeMood)
   }
 
-  /// Computes the lamp intensity multiplier (`0..1`) for a punctual light node.
+  /// Computes the lamp intensity multiplier (`0..10`) for a punctual light node.
   public func lampFactorFor(_ trait: XRLiveLighting?) -> Float {
     guard let state = evaluate() else { return 1.0 }
-    return Self.evaluateLampFactor(
+    let mode = activeMood?.daylightLamps ?? daylightLamps
+    let factor = Self.evaluateLampFactor(
       elevationDeg: state.elevationDeg,
-      mode: daylightLamps,
+      mode: mode,
       trait: trait)
+    return trait?.role == "sun" ? factor : factor * state.lampIntensityScale
   }
 
   /// Computes target `emissiveIntensity` per mesh name across tagged fixtures.
@@ -104,14 +281,15 @@ public final class DaylightController {
     fixtures: [(nodeName: String, trait: XRLiveLighting)]
   ) -> [String: Float] {
     guard let state = evaluate() else { return [:] }
+    let mode = activeMood?.daylightLamps ?? daylightLamps
     var out: [String: Float] = [:]
     for (nodeName, trait) in fixtures {
       if trait.role == "sun" { continue }
       let factor = Self.evaluateLampFactor(
         elevationDeg: state.elevationDeg,
-        mode: daylightLamps,
+        mode: mode,
         trait: trait)
-      let emissive = factor * Float(trait.emissivePeak)
+      let emissive = factor * Float(trait.emissivePeak) * state.emissiveScale
       let target = trait.targetMesh ?? nodeName
       if emissive > (out[target] ?? 0) {
         out[target] = emissive
@@ -146,16 +324,176 @@ public final class DaylightController {
     }
   }
 
+  private static func srgbToLinear(_ c: Double) -> Float {
+    let x = clamp01(c)
+    let lin = x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+    return Float(lin)
+  }
+
+  private static func normalizeMoodKey(_ raw: String) -> String {
+    let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    var out = ""
+    var prevDash = false
+    for ch in lower {
+      if ch.isWhitespace || ch == "_" || ch == "-" {
+        if !prevDash && !out.isEmpty {
+          out.append("-")
+          prevDash = true
+        }
+      } else {
+        out.append(ch)
+        prevDash = false
+      }
+    }
+    if out.hasSuffix("-") { out.removeLast() }
+    return out
+  }
+
+  /// Parses `#rgb` / `#rrggbb` hex (sRGB -> linear) or 3-element linear RGB array.
+  public static func parseMoodColor(_ raw: Any?) -> SIMD3<Float>? {
+    if let s = raw as? String {
+      var hex = s.trimmingCharacters(in: .whitespacesAndNewlines)
+      if hex.hasPrefix("#") { hex.removeFirst() }
+      let chars = Array(hex)
+      guard chars.allSatisfy({ $0.isHexDigit }) else { return nil }
+      if chars.count == 3 {
+        guard let r = UInt8(String([chars[0], chars[0]]), radix: 16),
+          let g = UInt8(String([chars[1], chars[1]]), radix: 16),
+          let b = UInt8(String([chars[2], chars[2]]), radix: 16)
+        else { return nil }
+        return SIMD3<Float>(
+          srgbToLinear(Double(r) / 255.0),
+          srgbToLinear(Double(g) / 255.0),
+          srgbToLinear(Double(b) / 255.0))
+      }
+      if chars.count == 6 {
+        guard let r = UInt8(String(chars[0..<2]), radix: 16),
+          let g = UInt8(String(chars[2..<4]), radix: 16),
+          let b = UInt8(String(chars[4..<6]), radix: 16)
+        else { return nil }
+        return SIMD3<Float>(
+          srgbToLinear(Double(r) / 255.0),
+          srgbToLinear(Double(g) / 255.0),
+          srgbToLinear(Double(b) / 255.0))
+      }
+      return nil
+    }
+    if let arr = raw as? [Any], arr.count >= 3 {
+      guard let r = XRJSON.number(arr[0]),
+        let g = XRJSON.number(arr[1]),
+        let b = XRJSON.number(arr[2]),
+        r.isFinite, g.isFinite, b.isFinite
+      else { return nil }
+      return SIMD3<Float>(
+        Float(max(0.0, min(10.0, r))),
+        Float(max(0.0, min(10.0, g))),
+        Float(max(0.0, min(10.0, b))))
+    }
+    return nil
+  }
+
+  private static func parseMoodDict(_ dict: [String: Any], fallbackName: String? = nil) -> MoodPreset {
+    func num(_ a: String, _ b: String) -> Double? {
+      guard let d = XRJSON.number(dict[a] ?? dict[b]), d.isFinite else { return nil }
+      return d
+    }
+    func clampF(_ a: String, _ b: String, _ lo: Double, _ hi: Double) -> Float? {
+      num(a, b).map { Float(max(lo, min(hi, $0))) }
+    }
+    let name: String? = {
+      if let s = dict["name"] as? String {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { return String(t.prefix(64)) }
+      }
+      return fallbackName.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64)) }
+    }()
+    let timeOfDay: Double? = {
+      if dict["timeOfDay"] != nil || dict["time_of_day"] != nil {
+        let raw = dict["timeOfDay"] ?? dict["time_of_day"]
+        if let s = raw as? String { return parseTimeOfDay(s) }
+        if let d = num("timeOfDay", "time_of_day") {
+          return ((d.truncatingRemainder(dividingBy: 24.0)) + 24.0)
+            .truncatingRemainder(dividingBy: 24.0)
+        }
+        return nil
+      }
+      if let n = name { return presets[normalizeMoodKey(n)] }
+      return nil
+    }()
+    let bounceOff: Bool? = XRJSON.bool(dict["bounceOff"] ?? dict["bounce_off"])
+    let lamps: DaylightLampsMode? = ((dict["daylightLamps"] ?? dict["daylight_lamps"]) as? String)
+      .map { parseDaylightLampsMode($0) }
+    return MoodPreset(
+      name: name,
+      timeOfDay: timeOfDay,
+      sunAzimuth: num("sunAzimuth", "sun_azimuth").map { parseSunAzimuth($0) },
+      daylightLamps: lamps,
+      sunColor: parseMoodColor(dict["sunColor"] ?? dict["sun_color"]),
+      skyZenithColor: parseMoodColor(dict["skyZenithColor"] ?? dict["sky_zenith_color"]),
+      skyHorizonColor: parseMoodColor(dict["skyHorizonColor"] ?? dict["sky_horizon_color"]),
+      groundColor: parseMoodColor(dict["groundColor"] ?? dict["ground_color"]),
+      sunIntensity: clampF("sunIntensity", "sun_intensity", 0.0, 20.0),
+      sunIntensityScale: clampF("sunIntensityScale", "sun_intensity_scale", 0.0, 5.0),
+      ambientIntensity: clampF("ambientIntensity", "ambient_intensity", 0.0, 5.0),
+      ambientScale: clampF("ambientScale", "ambient_scale", 0.0, 5.0),
+      hemisphereIntensity: clampF("hemisphereIntensity", "hemisphere_intensity", 0.0, 5.0),
+      bounceOff: bounceOff,
+      lightDecay: clampF("lightDecay", "light_decay", 0.0, 4.0),
+      lampIntensityScale: clampF("lampIntensityScale", "lamp_intensity_scale", 0.0, 10.0),
+      emissiveScale: clampF("emissiveScale", "emissive_scale", 0.0, 10.0),
+      glassEnvAttenuation: clampF("glassEnvAttenuation", "glass_env_attenuation", 0.0, 2.0),
+      exposure: clampF("exposure", "exposure", 0.1, 4.0))
+  }
+
+  public static func parseMoodCatalog(_ raw: [String: Any]) -> [String: MoodPreset] {
+    var out: [String: MoodPreset] = [:]
+    for k in raw.keys.sorted() {
+      let key = normalizeMoodKey(k)
+      if key.isEmpty || key == "off" || key == "none" || key == "false" { continue }
+      guard let dict = raw[k] as? [String: Any] else { continue }
+      if out[key] == nil && out.count >= 32 { break }
+      out[key] = parseMoodDict(dict, fallbackName: k)
+    }
+    return out
+  }
+
+  public static func parseMoodPreset(
+    _ raw: String?,
+    catalog: [String: MoodPreset]? = nil
+  ) -> MoodPreset? {
+    guard let raw = raw else { return nil }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return nil }
+    let lower = trimmed.lowercased()
+    if lower == "off" || lower == "none" || lower == "false" { return nil }
+    if trimmed.hasPrefix("{") && trimmed.hasSuffix("}") {
+      guard let data = trimmed.data(using: .utf8),
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+      else { return nil }
+      if let todStr = (obj["timeOfDay"] ?? obj["time_of_day"]) as? String {
+        let t = todStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if t == "off" || t == "none" || t == "false" { return nil }
+      }
+      return parseMoodDict(obj)
+    }
+    let key = normalizeMoodKey(trimmed)
+    if let hit = catalog?[key] { return hit }
+    guard let hour = parseTimeOfDay(trimmed) else { return nil }
+    return MoodPreset(name: key, timeOfDay: hour)
+  }
+
   public static func evaluateDaylightState(
     hour rawHour: Double,
-    sunAzimuthDeg rawAzimuthDeg: Double = 145.0
+    sunAzimuthDeg rawAzimuthDeg: Double = 145.0,
+    preset: MoodPreset? = nil
   ) -> DaylightState {
+    let effectiveHour = preset?.timeOfDay ?? rawHour
     let hour =
-      rawHour.isFinite
-      ? ((rawHour.truncatingRemainder(dividingBy: 24.0)) + 24.0)
+      effectiveHour.isFinite
+      ? ((effectiveHour.truncatingRemainder(dividingBy: 24.0)) + 24.0)
         .truncatingRemainder(dividingBy: 24.0)
       : 12.0
-    let sunAzimuthDeg = parseSunAzimuth(rawAzimuthDeg)
+    let sunAzimuthDeg = parseSunAzimuth(preset?.sunAzimuth ?? rawAzimuthDeg)
     let elevationDeg = 75.0 * sin(((hour - 6.0) / 12.0) * .pi)
     let elRad = elevationDeg * .pi / 180.0
     let azRad = sunAzimuthDeg * .pi / 180.0
@@ -189,13 +527,13 @@ public final class DaylightController {
     let goldenSun = SIMD3<Float>(1.0, 0.62, 0.30)
     let moonColor = SIMD3<Float>(0.55, 0.68, 0.92)
     let daySunColor = lerpRgb(noonSun, goldenSun, horizonWarmth)
-    let sunColor = lerpRgb(moonColor, daySunColor, smoothstep(-6.0, -1.0, elevationDeg))
-    let sunIntensity = Float(dayT > 0.0 ? 0.12 + 2.68 * pow(dayT, 0.85) : 0.12)
+    let baseSunColor = lerpRgb(moonColor, daySunColor, smoothstep(-6.0, -1.0, elevationDeg))
+    let baseSunIntensity = Float(dayT > 0.0 ? 0.12 + 2.68 * pow(dayT, 0.85) : 0.12)
 
     let nightZenith = SIMD3<Float>(0.04, 0.06, 0.14)
     let twilightZenith = SIMD3<Float>(0.22, 0.30, 0.52)
     let dayZenith = SIMD3<Float>(0.32, 0.58, 0.92)
-    let skyZenithColor = lerpRgb(
+    let baseSkyZenith = lerpRgb(
       lerpRgb(nightZenith, dayZenith, smoothstep(-8.0, 22.0, elevationDeg)),
       twilightZenith,
       twilightPeak * 0.6)
@@ -203,16 +541,30 @@ public final class DaylightController {
     let nightHorizon = SIMD3<Float>(0.07, 0.09, 0.16)
     let twilightHorizon = SIMD3<Float>(0.92, 0.52, 0.32)
     let dayHorizon = SIMD3<Float>(0.76, 0.86, 0.96)
-    let skyHorizonColor = lerpRgb(
+    let baseSkyHorizon = lerpRgb(
       lerpRgb(nightHorizon, dayHorizon, smoothstep(-8.0, 22.0, elevationDeg)),
       twilightHorizon,
       twilightPeak * 0.85)
 
     let nightGround = SIMD3<Float>(0.05, 0.05, 0.07)
     let dayGround = SIMD3<Float>(0.32, 0.30, 0.28)
-    let groundColor = lerpRgb(nightGround, dayGround, smoothstep(-8.0, 20.0, elevationDeg))
+    let baseGround = lerpRgb(nightGround, dayGround, smoothstep(-8.0, 20.0, elevationDeg))
+    let baseAmbient = Float(0.12 + 0.88 * smoothstep(-10.0, 20.0, elevationDeg))
 
-    let ambientIntensity = Float(0.12 + 0.88 * smoothstep(-10.0, 20.0, elevationDeg))
+    let bounceOff = preset?.bounceOff ?? false
+    let sunColor = preset?.sunColor ?? baseSunColor
+    let sunIntensity = (preset?.sunIntensity ?? baseSunIntensity) * (preset?.sunIntensityScale ?? 1.0)
+    let skyZenithColor = preset?.skyZenithColor ?? baseSkyZenith
+    let skyHorizonColor = preset?.skyHorizonColor ?? baseSkyHorizon
+    let groundColor = preset?.groundColor ?? (bounceOff ? SIMD3<Float>(0, 0, 0) : baseGround)
+    let ambientIntensity = (preset?.ambientIntensity ?? baseAmbient) * (preset?.ambientScale ?? 1.0)
+    let hemisphereIntensity =
+      preset?.hemisphereIntensity ?? (bounceOff ? 0.0 : 0.9 * ambientIntensity)
+    let lightDecay = preset?.lightDecay
+    let lampIntensityScale = preset?.lampIntensityScale ?? 1.0
+    let emissiveScale = preset?.emissiveScale ?? 1.0
+    let glassEnvAttenuation = preset?.glassEnvAttenuation ?? 1.0
+    let exposure = preset?.exposure
 
     return DaylightState(
       hour: hour,
@@ -225,7 +577,14 @@ public final class DaylightController {
       skyZenithColor: skyZenithColor,
       skyHorizonColor: skyHorizonColor,
       groundColor: groundColor,
-      ambientIntensity: ambientIntensity)
+      ambientIntensity: ambientIntensity,
+      hemisphereIntensity: hemisphereIntensity,
+      bounceOff: bounceOff,
+      lightDecay: lightDecay,
+      lampIntensityScale: lampIntensityScale,
+      emissiveScale: emissiveScale,
+      glassEnvAttenuation: glassEnvAttenuation,
+      exposure: exposure)
   }
 
   public static func evaluateLampFactor(
@@ -305,21 +664,24 @@ public final class DaylightController {
     origEnvMapIntensity: Float = 1.0,
     explicitEnvMapIntensity: Float? = nil,
     dielecEnv: Float? = nil,
-    daylightAmbientIntensity: Float? = nil
+    daylightAmbientIntensity: Float? = nil,
+    glassEnvAttenuation: Float = 1.0
   ) -> Float? {
     let dlScale: Float? = daylightAmbientIntensity.flatMap {
-      $0.isFinite ? Float(clamp01(Double($0))) : nil
+      $0.isFinite ? Float(max(0.0, min(5.0, Double($0)))) : nil
     }
+    let glassAtten: Float =
+      glassEnvAttenuation.isFinite ? Float(max(0.0, min(2.0, Double(glassEnvAttenuation)))) : 1.0
     if let explicit = explicitEnvMapIntensity, explicit.isFinite {
       let base = max(0.0, explicit)
-      return dlScale.map { base * $0 } ?? base
+      return dlScale.map { base * $0 * glassAtten } ?? base
     }
     let orig = origEnvMapIntensity.isFinite ? max(0.0, origEnvMapIntensity) : 1.0
     let cc = clearcoat.isFinite ? Float(clamp01(Double(clearcoat))) : 0.0
     let isGlass = isReflectiveClearcoatGlass(
       transparent: transparent, clearcoat: cc, roughness: roughness)
     if let dl = dlScale {
-      return isGlass ? orig * (1.0 + 0.35 * cc) * dl : nil
+      return isGlass ? orig * (1.0 + 0.35 * cc) * dl * glassAtten : nil
     }
     if let dEnv = dielecEnv, dEnv.isFinite {
       let metal = metallic.isFinite ? Float(clamp01(Double(metallic))) : 0.0
@@ -348,7 +710,7 @@ public final class DaylightController {
     let target = targetEnvIntensity.isFinite ? max(0.0, targetEnvIntensity) : 0.0
     let sceneEnv = sceneEnvIntensity.isFinite ? max(0.20, sceneEnvIntensity) : 0.56
     let dlScale = daylightAmbientIntensity.flatMap {
-      $0.isFinite ? Float(clamp01(Double($0))) : nil
+      $0.isFinite ? Float(max(0.0, min(5.0, Double($0)))) : nil
     } ?? 1.0
     let effClearcoat = Float(clamp01(Double(cc * min(1.0, target))))
     let ratio = min(2.0, target / sceneEnv)

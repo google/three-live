@@ -479,6 +479,10 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     filamentView.dynamicResolutionOptions = dyn
   }
 
+  private var nodeLightingTraits: Map<Int, com.google.threelive.XRLightingTrait> = emptyMap()
+  private var lightingFixtures: List<Pair<String, com.google.threelive.XRLightingTrait>> = emptyList()
+  private val daylightEmissiveMaterials = HashSet<Int>()
+
   private fun applyPostprocessingTraits(glb: ByteBuffer) {
     val traits =
       try {
@@ -486,12 +490,27 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       } catch (e: RuntimeException) {
         emptyList()
       }
+    val lMap = HashMap<Int, com.google.threelive.XRLightingTrait>()
+    val fixtures = ArrayList<Pair<String, com.google.threelive.XRLightingTrait>>()
+    for (t in traits) {
+      val lt = t.lighting ?: continue
+      lMap[t.nodeIndex] = lt
+      if (t.name.isNotEmpty() || lt.targetMesh != null) {
+        fixtures.add(t.name to lt)
+      }
+    }
+    nodeLightingTraits = lMap
+    lightingFixtures = fixtures
+    daylightEmissiveMaterials.clear()
     val bloomTrait =
       traits.mapNotNull { it.bloom }.filter { it.enabled }.maxByOrNull { it.strength }
     if (bloomTrait != null) {
       setBloomOptions(true, bloomTrait.strength.toFloat())
     } else {
       setBloomOptions(false, 0f)
+    }
+    if (daylightController.timeOfDay != null) {
+      applyDaylight()
     }
   }
 
@@ -1456,6 +1475,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
 
     envBalancedMaterials.clear()
+    daylightController.setSceneMoods(index.sceneMoods)
     applyDaylight()
   }
 
@@ -1529,13 +1549,23 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     }
     if (index == null) return
+    val daylightState = if (timeOfDayActive) daylightController.evaluate() else null
+    val decayScale =
+      daylightState?.lightDecay?.takeIf { it.isFinite() }?.let { dec ->
+        Math.pow(2.0, (2.0 - dec).toDouble()).toFloat().coerceIn(0.35f, 2.5f)
+      } ?: 1f
     for (pl in index.punctualLights) {
       val entity = nodeEntities.getOrElse(pl.nodeIndex) { 0 }
       if (entity == 0) continue
       val li = lm.getInstance(entity)
       if (li == 0) continue
+      val trait = nodeLightingTraits[pl.nodeIndex]
+      val lampFactor = if (timeOfDayActive) daylightController.lampFactorFor(trait) else 1f
       // Calibrate Three.js KHR_lights_punctual intensities against Filament's Sunny-16 exposure.
-      lm.setIntensity(li, filamentLightIntensity(pl.type, pl.intensity))
+      lm.setIntensity(li, filamentLightIntensity(pl.type, pl.intensity * lampFactor))
+      if (pl.range > 0f && (pl.type == "point" || pl.type == "spot")) {
+        lm.setFalloff(li, pl.range * decayScale)
+      }
       val sh = pl.shadow
       val isCaster =
         !shadowsDisabled && sh?.cast == true && shadowLights.any { it.nodeIndex == pl.nodeIndex }
@@ -1963,6 +1993,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     entityToNode.clear()
     hiddenEntities.clear()
     materialInstances = emptyArray()
+    nodeLightingTraits = emptyMap()
+    lightingFixtures = emptyList()
+    daylightEmissiveMaterials.clear()
   }
 
   // ---- Touch input -----------------------------------------------------------------------------
@@ -2160,6 +2193,18 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     applyDaylight()
   }
 
+  /** Sets declarative `mood` (named preset, scene-authored mood, JSON object, or `"off"`). */
+  fun setMood(value: String?) {
+    daylightController.setMood(value)
+    applyDaylight()
+  }
+
+  /** Sets declarative `mood` directly from a [com.google.threelive.MoodPreset]. */
+  fun setMood(preset: com.google.threelive.MoodPreset?) {
+    daylightController.setMood(preset)
+    applyDaylight()
+  }
+
   /** Sets `sun-azimuth` (`0..360` degrees) and refreshes Filament directional sun if active. */
   fun setSunAzimuth(deg: Double) {
     daylightController.setSunAzimuth(deg)
@@ -2198,9 +2243,17 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       daylightSkybox = null
       daylightSkyTexture?.let { engine.destroyTexture(it) }
       daylightSkyTexture = null
+      if (!adaptiveExposureController.enabled) {
+        camera.setExposure(16f, 1f / 125f, 100f)
+      }
       applyMaterialEnvBalance(null)
+      applyDaylightEmissives(false)
       applyShadowLightState()
       return
+    }
+    if (!adaptiveExposureController.enabled) {
+      val exp = state.exposure?.takeIf { it.isFinite() }?.coerceIn(0.1f, 4.0f) ?: 1.0f
+      camera.setExposure(16f, 1f / 125f, 100f * exp)
     }
     if (sunInst != 0) {
       lm.setColor(sunInst, state.sunColor[0], state.sunColor[1], state.sunColor[2])
@@ -2219,7 +2272,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         state.skyZenithColor[1],
         state.skyZenithColor[2],
       )
-      lm.setIntensity(fillInst, FILL_LUX * state.ambientIntensity)
+      lm.setIntensity(fillInst, FILL_LUX * (state.hemisphereIntensity / 0.9f))
     }
     indirectLight.intensity = AMBIENT_LUX * state.ambientIntensity
     val nextTex = createDaylightSkyCubemap(engine, state)
@@ -2229,8 +2282,49 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     daylightSkyTexture?.let { engine.destroyTexture(it) }
     daylightSkybox = nextSkybox
     daylightSkyTexture = nextTex
-    applyMaterialEnvBalance(state.ambientIntensity)
+    applyMaterialEnvBalance(state.ambientIntensity, state.glassEnvAttenuation)
+    applyDaylightEmissives(true)
     applyShadowLightState()
+  }
+
+  private fun applyDaylightEmissives(active: Boolean) {
+    val index = sceneIndex ?: return
+    val targets =
+      if (active && lightingFixtures.isNotEmpty()) {
+        daylightController.computeTargetMeshEmissives(lightingFixtures)
+      } else {
+        emptyMap()
+      }
+    val updatedMats = HashSet<Int>()
+    if (targets.isNotEmpty()) {
+      for (node in 0 until index.nodeCount) {
+        val name = index.nodeNames.getOrNull(node) ?: continue
+        val boost = targets[name] ?: continue
+        for (m in index.materialsOfNode(node)) {
+          val orig = index.materialEmissive.getOrNull(m) ?: continue
+          val er = (if (orig[0] > 1e-4f) orig[0] else 1f) * boost
+          val eg = (if (orig[1] > 1e-4f) orig[1] else 0.9f) * boost
+          val eb = (if (orig[2] > 1e-4f) orig[2] else 0.7f) * boost
+          for (mi in materialInstances.getOrNull(m) ?: continue) {
+            if (mi.material.hasParameter("emissiveFactor")) {
+              mi.setParameter("emissiveFactor", er, eg, eb)
+            }
+          }
+          updatedMats.add(m)
+        }
+      }
+    }
+    for (m in daylightEmissiveMaterials) {
+      if (m in updatedMats) continue
+      val orig = index.materialEmissive.getOrNull(m) ?: continue
+      for (mi in materialInstances.getOrNull(m) ?: continue) {
+        if (mi.material.hasParameter("emissiveFactor")) {
+          mi.setParameter("emissiveFactor", orig[0], orig[1], orig[2])
+        }
+      }
+    }
+    daylightEmissiveMaterials.clear()
+    daylightEmissiveMaterials.addAll(updatedMats)
   }
 
   private val envBalancedMaterials = HashSet<Int>()
@@ -2240,7 +2334,10 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
    * `MaterialInstance`s for glossy clearcoat glass and explicit `extras.envMapIntensity`
    * overrides, dimming reflections smoothly at dusk/night in daylight mode.
    */
-  private fun applyMaterialEnvBalance(daylightAmbientIntensity: Float?) {
+  private fun applyMaterialEnvBalance(
+    daylightAmbientIntensity: Float?,
+    glassEnvAttenuation: Float = 1.0f,
+  ) {
     val index = sceneIndex ?: return
     val hasSceneLights = index.punctualLights.any { it.intensity > 0f }
     val defaultDielec: Float? =
@@ -2266,6 +2363,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
           explicitEnvMapIntensity = explicitEnv,
           dielecEnv = dielecEnv,
           daylightAmbientIntensity = daylightAmbientIntensity,
+          glassEnvAttenuation = glassEnvAttenuation,
         )
       if (targetEnv != null) {
         envBalancedMaterials.add(m)

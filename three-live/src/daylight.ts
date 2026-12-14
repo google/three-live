@@ -128,10 +128,11 @@ export function parseRawLightingFromXR(
 /** Host mode for automatic dusk/daylight lamp switching. */
 export type DaylightLampsMode = 'auto' | 'all-punctual' | 'on' | 'off';
 
-/** Named presets accepted by the `time-of-day` attribute. */
+/** Named presets accepted by `time-of-day` and `mood` attributes. */
 export const TIME_OF_DAY_PRESETS: Readonly<Record<string, number>> = {
   dawn: 6.0,
   morning: 9.0,
+  day: 12.0,
   noon: 12.0,
   'golden-hour': 17.5,
   golden_hour: 17.5,
@@ -140,7 +141,82 @@ export const TIME_OF_DAY_PRESETS: Readonly<Record<string, number>> = {
   night: 22.5,
 };
 
-/** Evaluated physical solar & sky lighting state for a given hour + azimuth. */
+/**
+ * Declarative lighting mood preset overriding physical time-of-day defaults
+ * (custom dusk/twilight sky & sun colors, punctual light decay, ground bounce
+ * toggle, glass reflection attenuation, lamp/emissive scaling, and exposure).
+ *
+ * Mirrored identically in Rust (`compiler/src/daylight.rs`), Swift
+ * (`DaylightController.swift`), and Kotlin (`DaylightController.kt`).
+ */
+export interface MoodPreset {
+  /** Optional preset name (e.g. `'dusk'`, `'evening'`, `'golden-hour'`). */
+  readonly name?: string;
+  /** Base time-of-day hour in `[0, 24)` (`null` means inherit active `timeOfDay`). */
+  readonly timeOfDay?: number | null;
+  /** Optional compass sun azimuth override in `[0, 360)`. */
+  readonly sunAzimuth?: number;
+  /** Optional lamp-switching policy override (`auto | all-punctual | on | off`). */
+  readonly daylightLamps?: DaylightLampsMode;
+  /** Linear RGB directional sun/moon color override. */
+  readonly sunColor?: readonly [number, number, number];
+  /** Linear RGB sky zenith color override. */
+  readonly skyZenithColor?: readonly [number, number, number];
+  /** Linear RGB sky horizon color override. */
+  readonly skyHorizonColor?: readonly [number, number, number];
+  /** Linear RGB ground hemisphere bounce color override. */
+  readonly groundColor?: readonly [number, number, number];
+  /** Direct directional light intensity override (`0..20`). */
+  readonly sunIntensity?: number;
+  /** Multiplier applied to directional light intensity (`0..5`, default `1`). */
+  readonly sunIntensityScale?: number;
+  /** Direct ambient / IBL intensity override (`0..5`). */
+  readonly ambientIntensity?: number;
+  /** Multiplier applied to ambient / IBL intensity (`0..5`, default `1`). */
+  readonly ambientScale?: number;
+  /** Direct hemisphere fill intensity override (`0..5`). */
+  readonly hemisphereIntensity?: number;
+  /** When `true`, zeros ground bounce color & hemisphere fill (unless explicitly overridden). */
+  readonly bounceOff?: boolean;
+  /** Punctual lamp distance decay override (`0..4`; `null`/omitted keeps authored decay). */
+  readonly lightDecay?: number;
+  /** Multiplier applied to modulated punctual lamp intensities (`0..10`, default `1`). */
+  readonly lampIntensityScale?: number;
+  /** Multiplier applied to modulated emissive fixture intensities (`0..10`, default `1`). */
+  readonly emissiveScale?: number;
+  /** Multiplier applied to clearcoat glass / explicit `envMapIntensity` (`0..2`, default `1`). */
+  readonly glassEnvAttenuation?: number;
+  /** Optional tone-mapping exposure override (`0.1..4`). */
+  readonly exposure?: number;
+}
+
+/** Input accepted by `setMood(...)` / `scene.userData.xr.moods[name]`. */
+export interface MoodPresetInput {
+  name?: string;
+  timeOfDay?: string | number | null;
+  sunAzimuth?: number;
+  daylightLamps?: DaylightLampsMode | string;
+  sunColor?: readonly [number, number, number] | string;
+  skyZenithColor?: readonly [number, number, number] | string;
+  skyHorizonColor?: readonly [number, number, number] | string;
+  groundColor?: readonly [number, number, number] | string;
+  sunIntensity?: number;
+  sunIntensityScale?: number;
+  ambientIntensity?: number;
+  ambientScale?: number;
+  hemisphereIntensity?: number;
+  bounceOff?: boolean;
+  lightDecay?: number;
+  lampIntensityScale?: number;
+  emissiveScale?: number;
+  glassEnvAttenuation?: number;
+  exposure?: number;
+}
+
+/** Named scene-authored mood catalog (`scene.userData.xr.moods`). */
+export type MoodCatalog = Readonly<Record<string, MoodPreset>>;
+
+/** Evaluated physical solar & sky lighting state for a given hour + azimuth + optional mood overrides. */
 export interface DaylightState {
   /** Normalized hour in `[0, 24)`. */
   readonly hour: number;
@@ -162,8 +238,22 @@ export interface DaylightState {
   readonly skyHorizonColor: readonly [number, number, number];
   /** Linear RGB ground bounce color for hemisphere ambient. */
   readonly groundColor: readonly [number, number, number];
-  /** Ambient / IBL intensity multiplier (`0.12..1.0`). */
+  /** Ambient / IBL intensity multiplier (`0..5`). */
   readonly ambientIntensity: number;
+  /** Hemisphere sky/ground bounce intensity (`0..5`, default `0.9 * ambientIntensity`, or `0` when `bounceOff`). */
+  readonly hemisphereIntensity: number;
+  /** True when ground bounce fill is disabled by the active mood preset. */
+  readonly bounceOff: boolean;
+  /** Optional punctual lamp distance decay override (`0..4`, or `null` to preserve authored decay). */
+  readonly lightDecay: number | null;
+  /** Multiplier for modulated punctual lamp intensities (`0..10`, default `1`). */
+  readonly lampIntensityScale: number;
+  /** Multiplier for modulated emissive fixture intensities (`0..10`, default `1`). */
+  readonly emissiveScale: number;
+  /** Multiplier for reflective clearcoat glass / explicit `envMapIntensity` (`0..2`, default `1`). */
+  readonly glassEnvAttenuation: number;
+  /** Optional tone-mapping exposure override (`0.1..4`, or `null` to preserve host exposure). */
+  readonly exposure: number | null;
 }
 
 function clamp01(x: number): number {
@@ -228,16 +318,260 @@ export function parseDaylightLampsMode(raw: unknown): DaylightLampsMode {
   return 'auto';
 }
 
+function srgbToLinear(c: number): number {
+  const x = clamp01(c);
+  return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+}
+
+const HEX_RGB_RE = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+/** Parses a hex color (`#rgb` / `#rrggbb`, sRGB -> linear) or linear `[r, g, b]` tuple. */
+export function parseMoodColor(raw: unknown): [number, number, number] | undefined {
+  if (typeof raw === 'string') {
+    const m = HEX_RGB_RE.exec(raw.trim());
+    if (!m) return undefined;
+    const hex = m[1]!;
+    if (hex.length === 3) {
+      const r = parseInt(hex[0]! + hex[0]!, 16) / 255;
+      const g = parseInt(hex[1]! + hex[1]!, 16) / 255;
+      const b = parseInt(hex[2]! + hex[2]!, 16) / 255;
+      return [srgbToLinear(r), srgbToLinear(g), srgbToLinear(b)];
+    }
+    const r = parseInt(hex.slice(0, 2), 16) / 255;
+    const g = parseInt(hex.slice(2, 4), 16) / 255;
+    const b = parseInt(hex.slice(4, 6), 16) / 255;
+    return [srgbToLinear(r), srgbToLinear(g), srgbToLinear(b)];
+  }
+  if (
+    Array.isArray(raw) &&
+    raw.length >= 3 &&
+    typeof raw[0] === 'number' &&
+    typeof raw[1] === 'number' &&
+    typeof raw[2] === 'number'
+  ) {
+    const r = raw[0];
+    const g = raw[1];
+    const b = raw[2];
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      const clampC = (v: number) => (v < 0 ? 0 : v > 10 ? 10 : v);
+      return [clampC(r), clampC(g), clampC(b)];
+    }
+  }
+  return undefined;
+}
+
+function normalizeMoodKey(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function clampRange(raw: unknown, lo: number, hi: number): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+  return raw < lo ? lo : raw > hi ? hi : raw;
+}
+
+function parseMoodObject(
+  obj: Record<string, unknown>,
+  fallbackName?: string,
+): MoodPreset {
+  const rawName =
+    typeof obj['name'] === 'string' && obj['name'].trim().length > 0
+      ? obj['name'].trim().slice(0, 64)
+      : fallbackName;
+  let timeOfDay: number | null | undefined;
+  if (obj['timeOfDay'] !== undefined) {
+    timeOfDay = parseTimeOfDay(obj['timeOfDay']);
+  } else if (obj['time_of_day'] !== undefined) {
+    timeOfDay = parseTimeOfDay(obj['time_of_day']);
+  } else if (rawName) {
+    const norm = normalizeMoodKey(rawName);
+    if (Object.prototype.hasOwnProperty.call(TIME_OF_DAY_PRESETS, norm)) {
+      timeOfDay = TIME_OF_DAY_PRESETS[norm];
+    }
+  }
+  const rawAz = obj['sunAzimuth'] ?? obj['sun_azimuth'];
+  const sunAzimuth =
+    typeof rawAz === 'number' && Number.isFinite(rawAz)
+      ? parseSunAzimuth(rawAz)
+      : undefined;
+  const rawLamps = obj['daylightLamps'] ?? obj['daylight_lamps'];
+  const daylightLamps =
+    typeof rawLamps === 'string' ? parseDaylightLampsMode(rawLamps) : undefined;
+  const sunColor = parseMoodColor(obj['sunColor'] ?? obj['sun_color']);
+  const skyZenithColor = parseMoodColor(
+    obj['skyZenithColor'] ?? obj['sky_zenith_color'],
+  );
+  const skyHorizonColor = parseMoodColor(
+    obj['skyHorizonColor'] ?? obj['sky_horizon_color'],
+  );
+  const groundColor = parseMoodColor(obj['groundColor'] ?? obj['ground_color']);
+  const sunIntensity = clampRange(
+    obj['sunIntensity'] ?? obj['sun_intensity'],
+    0,
+    20,
+  );
+  const sunIntensityScale = clampRange(
+    obj['sunIntensityScale'] ?? obj['sun_intensity_scale'],
+    0,
+    5,
+  );
+  const ambientIntensity = clampRange(
+    obj['ambientIntensity'] ?? obj['ambient_intensity'],
+    0,
+    5,
+  );
+  const ambientScale = clampRange(
+    obj['ambientScale'] ?? obj['ambient_scale'],
+    0,
+    5,
+  );
+  const hemisphereIntensity = clampRange(
+    obj['hemisphereIntensity'] ?? obj['hemisphere_intensity'],
+    0,
+    5,
+  );
+  const rawBounceOff = obj['bounceOff'] ?? obj['bounce_off'];
+  const bounceOff = typeof rawBounceOff === 'boolean' ? rawBounceOff : undefined;
+  const lightDecay = clampRange(obj['lightDecay'] ?? obj['light_decay'], 0, 4);
+  const lampIntensityScale = clampRange(
+    obj['lampIntensityScale'] ?? obj['lamp_intensity_scale'],
+    0,
+    10,
+  );
+  const emissiveScale = clampRange(
+    obj['emissiveScale'] ?? obj['emissive_scale'],
+    0,
+    10,
+  );
+  const glassEnvAttenuation = clampRange(
+    obj['glassEnvAttenuation'] ?? obj['glass_env_attenuation'],
+    0,
+    2,
+  );
+  const exposure = clampRange(obj['exposure'], 0.1, 4);
+
+  return {
+    ...(rawName ? {name: rawName} : {}),
+    ...(timeOfDay !== undefined ? {timeOfDay} : {}),
+    ...(sunAzimuth !== undefined ? {sunAzimuth} : {}),
+    ...(daylightLamps !== undefined ? {daylightLamps} : {}),
+    ...(sunColor ? {sunColor} : {}),
+    ...(skyZenithColor ? {skyZenithColor} : {}),
+    ...(skyHorizonColor ? {skyHorizonColor} : {}),
+    ...(groundColor ? {groundColor} : {}),
+    ...(sunIntensity !== undefined ? {sunIntensity} : {}),
+    ...(sunIntensityScale !== undefined ? {sunIntensityScale} : {}),
+    ...(ambientIntensity !== undefined ? {ambientIntensity} : {}),
+    ...(ambientScale !== undefined ? {ambientScale} : {}),
+    ...(hemisphereIntensity !== undefined ? {hemisphereIntensity} : {}),
+    ...(bounceOff !== undefined ? {bounceOff} : {}),
+    ...(lightDecay !== undefined ? {lightDecay} : {}),
+    ...(lampIntensityScale !== undefined ? {lampIntensityScale} : {}),
+    ...(emissiveScale !== undefined ? {emissiveScale} : {}),
+    ...(glassEnvAttenuation !== undefined ? {glassEnvAttenuation} : {}),
+    ...(exposure !== undefined ? {exposure} : {}),
+  };
+}
+
+/**
+ * Parses a scene-authored mood catalog (`scene.userData.xr.moods` /
+ * `gltf.asset.extras.xr.moods`), capping at 32 presets and normalizing keys.
+ */
+export function parseMoodCatalog(raw: unknown): MoodCatalog {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, MoodPreset> = {};
+  let uniqueCount = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = normalizeMoodKey(k);
+    if (!key || key === 'off' || key === 'none' || key === 'false') continue;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+    const isNew = !Object.prototype.hasOwnProperty.call(out, key);
+    if (isNew && uniqueCount >= 32) break;
+    out[key] = parseMoodObject(v as Record<string, unknown>, k.trim().slice(0, 64));
+    if (isNew) uniqueCount++;
+  }
+  return out;
+}
+
+function parseMoodObjectOrDisable(
+  obj: Record<string, unknown>,
+): MoodPreset | null {
+  const rawTod = obj['timeOfDay'] ?? obj['time_of_day'];
+  if (typeof rawTod === 'string') {
+    const t = rawTod.trim().toLowerCase();
+    if (t === 'off' || t === 'none' || t === 'false') return null;
+  }
+  const parsed = parseMoodObject(obj);
+  if (rawTod === null) {
+    if (Object.keys(parsed).length <= (parsed.name ? 2 : 1)) return null;
+  }
+  return parsed;
+}
+
+/**
+ * Resolves a mood specifier (preset name, numeric hour, JSON object string, or
+ * `MoodPresetInput` object) against an optional scene-authored `MoodCatalog`
+ * and the built-in solar presets. Returns `null` when mood is `'off'` / invalid.
+ */
+export function parseMoodPreset(
+  raw: unknown,
+  catalog?: MoodCatalog | null,
+): MoodPreset | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    const h = parseTimeOfDay(raw);
+    return h === null ? null : {timeOfDay: h};
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return parseMoodObjectOrDisable(raw as Record<string, unknown>);
+  }
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'off' || lower === 'none' || lower === 'false') return null;
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const json = JSON.parse(trimmed);
+      if (json && typeof json === 'object' && !Array.isArray(json)) {
+        return parseMoodObjectOrDisable(json as Record<string, unknown>);
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  const key = normalizeMoodKey(trimmed);
+  if (catalog && Object.prototype.hasOwnProperty.call(catalog, key)) {
+    return catalog[key]!;
+  }
+  const hour = parseTimeOfDay(trimmed);
+  if (hour === null) return null;
+  return {name: key, timeOfDay: hour};
+}
+
 /**
  * Evaluates physical solar elevation, direction, color temperature, sky colors,
- * and ambient IBL intensity for a given normalized hour and compass azimuth.
+ * ambient IBL intensity, and optional declarative mood preset overrides.
  */
 export function evaluateDaylightState(
   rawHour: number,
   rawAzimuthDeg = 145,
+  preset?: MoodPreset | null,
 ): DaylightState {
-  const hour = Number.isFinite(rawHour) ? ((rawHour % 24) + 24) % 24 : 12;
-  const sunAzimuthDeg = parseSunAzimuth(rawAzimuthDeg);
+  const effectiveHour =
+    preset?.timeOfDay !== undefined && preset.timeOfDay !== null
+      ? preset.timeOfDay
+      : rawHour;
+  const hour = Number.isFinite(effectiveHour)
+    ? ((effectiveHour % 24) + 24) % 24
+    : 12;
+  const sunAzimuthDeg = parseSunAzimuth(
+    preset?.sunAzimuth !== undefined ? preset.sunAzimuth : rawAzimuthDeg,
+  );
   const elevationDeg = 75 * Math.sin(((hour - 6) / 12) * Math.PI);
   const elRad = (elevationDeg * Math.PI) / 180;
   const azRad = (sunAzimuthDeg * Math.PI) / 180;
@@ -270,14 +604,18 @@ export function evaluateDaylightState(
   const goldenSun: [number, number, number] = [1.0, 0.62, 0.3];
   const moonColor: [number, number, number] = [0.55, 0.68, 0.92];
   const daySunColor = lerpRgb(noonSun, goldenSun, horizonWarmth);
-  const sunColor = lerpRgb(moonColor, daySunColor, smoothstep(-6, -1, elevationDeg));
-  const sunIntensity =
+  const baseSunColor = lerpRgb(
+    moonColor,
+    daySunColor,
+    smoothstep(-6, -1, elevationDeg),
+  );
+  const baseSunIntensity =
     dayT > 0 ? 0.12 + 2.68 * Math.pow(dayT, 0.85) : 0.12;
 
   const nightZenith: [number, number, number] = [0.04, 0.06, 0.14];
   const twilightZenith: [number, number, number] = [0.22, 0.3, 0.52];
   const dayZenith: [number, number, number] = [0.32, 0.58, 0.92];
-  const skyZenithColor = lerpRgb(
+  const baseSkyZenith = lerpRgb(
     lerpRgb(nightZenith, dayZenith, smoothstep(-8, 22, elevationDeg)),
     twilightZenith,
     twilightPeak * 0.6,
@@ -286,7 +624,7 @@ export function evaluateDaylightState(
   const nightHorizon: [number, number, number] = [0.07, 0.09, 0.16];
   const twilightHorizon: [number, number, number] = [0.92, 0.52, 0.32];
   const dayHorizon: [number, number, number] = [0.76, 0.86, 0.96];
-  const skyHorizonColor = lerpRgb(
+  const baseSkyHorizon = lerpRgb(
     lerpRgb(nightHorizon, dayHorizon, smoothstep(-8, 22, elevationDeg)),
     twilightHorizon,
     twilightPeak * 0.85,
@@ -294,13 +632,65 @@ export function evaluateDaylightState(
 
   const nightGround: [number, number, number] = [0.05, 0.05, 0.07];
   const dayGround: [number, number, number] = [0.32, 0.3, 0.28];
-  const groundColor = lerpRgb(
+  const baseGround = lerpRgb(
     nightGround,
     dayGround,
     smoothstep(-8, 20, elevationDeg),
   );
 
-  const ambientIntensity = 0.12 + 0.88 * smoothstep(-10, 20, elevationDeg);
+  const baseAmbient = 0.12 + 0.88 * smoothstep(-10, 20, elevationDeg);
+
+  // Apply declarative mood preset overrides consistently across platforms.
+  const bounceOff = Boolean(preset?.bounceOff);
+  const sunColor: [number, number, number] = preset?.sunColor
+    ? [preset.sunColor[0], preset.sunColor[1], preset.sunColor[2]]
+    : baseSunColor;
+  const sunScale =
+    preset?.sunIntensityScale !== undefined ? preset.sunIntensityScale : 1;
+  const sunIntensity =
+    (preset?.sunIntensity !== undefined
+      ? preset.sunIntensity
+      : baseSunIntensity) * sunScale;
+  const skyZenithColor: [number, number, number] = preset?.skyZenithColor
+    ? [
+        preset.skyZenithColor[0],
+        preset.skyZenithColor[1],
+        preset.skyZenithColor[2],
+      ]
+    : baseSkyZenith;
+  const skyHorizonColor: [number, number, number] = preset?.skyHorizonColor
+    ? [
+        preset.skyHorizonColor[0],
+        preset.skyHorizonColor[1],
+        preset.skyHorizonColor[2],
+      ]
+    : baseSkyHorizon;
+  const groundColor: [number, number, number] = preset?.groundColor
+    ? [preset.groundColor[0], preset.groundColor[1], preset.groundColor[2]]
+    : bounceOff
+      ? [0, 0, 0]
+      : baseGround;
+  const ambientScale =
+    preset?.ambientScale !== undefined ? preset.ambientScale : 1;
+  const ambientIntensity =
+    (preset?.ambientIntensity !== undefined
+      ? preset.ambientIntensity
+      : baseAmbient) * ambientScale;
+  const hemisphereIntensity =
+    preset?.hemisphereIntensity !== undefined
+      ? preset.hemisphereIntensity
+      : bounceOff
+        ? 0
+        : 0.9 * ambientIntensity;
+  const lightDecay =
+    preset?.lightDecay !== undefined ? preset.lightDecay : null;
+  const lampIntensityScale =
+    preset?.lampIntensityScale !== undefined ? preset.lampIntensityScale : 1;
+  const emissiveScale =
+    preset?.emissiveScale !== undefined ? preset.emissiveScale : 1;
+  const glassEnvAttenuation =
+    preset?.glassEnvAttenuation !== undefined ? preset.glassEnvAttenuation : 1;
+  const exposure = preset?.exposure !== undefined ? preset.exposure : null;
 
   return {
     hour,
@@ -314,6 +704,13 @@ export function evaluateDaylightState(
     skyHorizonColor,
     groundColor,
     ambientIntensity,
+    hemisphereIntensity,
+    bounceOff,
+    lightDecay,
+    lampIntensityScale,
+    emissiveScale,
+    glassEnvAttenuation,
+    exposure,
   };
 }
 
@@ -431,20 +828,24 @@ export function evaluateMaterialEnvIntensity(
   explicitEnv: number | null,
   dielecEnv: number | null,
   daylightAmbient: number | null,
+  glassEnvAttenuation = 1,
 ): number | null {
   const dl =
     daylightAmbient !== null && Number.isFinite(daylightAmbient)
-      ? clamp01(daylightAmbient)
+      ? Math.max(0, Math.min(5, daylightAmbient))
       : null;
+  const glassAtten = Number.isFinite(glassEnvAttenuation)
+    ? Math.max(0, Math.min(2, glassEnvAttenuation))
+    : 1;
   if (explicitEnv !== null && Number.isFinite(explicitEnv)) {
     const base = explicitEnv > 0 ? explicitEnv : 0;
-    return dl !== null ? base * dl : base;
+    return dl !== null ? base * dl * glassAtten : base;
   }
   const orig = Number.isFinite(origEnv) ? Math.max(0, origEnv) : 1;
   const cc = Number.isFinite(clearcoat) ? clamp01(clearcoat) : 0;
   const isGlass = isReflectiveClearcoatGlass(transparent, cc, roughness);
   if (dl !== null) {
-    return isGlass ? orig * (1 + 0.35 * cc) * dl : null;
+    return isGlass ? orig * (1 + 0.35 * cc) * dl * glassAtten : null;
   }
   if (dielecEnv !== null && Number.isFinite(dielecEnv)) {
     const metal = Number.isFinite(metallic) ? clamp01(metallic) : 0;

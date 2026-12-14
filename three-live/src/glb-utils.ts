@@ -221,6 +221,8 @@ export interface ViewOptions {
   exposureSpeed?: number;
   /** Physical time-of-day (`0..24`, named preset, or `'off'`). */
   timeOfDay?: string | number | null;
+  /** Declarative lighting mood preset (name, hour, JSON string, or MoodPresetInput). */
+  mood?: string | number | Record<string, unknown> | null;
   /** Solar compass azimuth in degrees (`0..360`, default `145`). */
   sunAzimuth?: number;
   /** Daylight-dependent lamp switching mode (`'auto' | 'all-punctual' | 'on' | 'off'`). */

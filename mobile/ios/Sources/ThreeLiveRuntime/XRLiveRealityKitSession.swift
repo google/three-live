@@ -211,6 +211,7 @@
     public init(session: XRLiveRuntimeSession, root: Entity) {
       self.session = session
       self.root = root
+      self.daylightController.setSceneMoods(session.sceneMoods)
       session.delegate = collector
       bindEntities()
       applyMaterialEnvBalance(daylightAmbientIntensity: nil)
@@ -484,6 +485,18 @@
       applyDaylight()
     }
 
+    /// Updates declarative `mood` (named built-in or scene-authored preset, JSON object, or `"off"`).
+    public func setMood(_ value: String?) {
+      daylightController.setMood(value)
+      applyDaylight()
+    }
+
+    /// Updates declarative `mood` directly from a structured `MoodPreset`.
+    public func setMood(_ preset: MoodPreset?) {
+      daylightController.setMood(preset)
+      applyDaylight()
+    }
+
     /// Updates `sun-azimuth` (`0..360` degrees) and refreshes the RealityKit rig if active.
     public func setSunAzimuth(_ deg: Double) {
       daylightController.setSunAzimuth(deg)
@@ -507,16 +520,18 @@
       guard let state = daylightController.evaluate() else {
         installStudioLights(exposure: exp)
         applyMaterialEnvBalance(daylightAmbientIntensity: nil)
+        applyDaylightEmissives(active: false)
         return
       }
       #if !os(visionOS)
         root.findEntity(named: "ThreeLiveStudioLights")?.removeFromParent()
         let container = Entity()
         container.name = "ThreeLiveStudioLights"
-        let scale = max(0.0, exp.isFinite ? exp : 1.0)
+        let effectiveExp = state.exposure ?? exp
+        let scale = max(0.0, effectiveExp.isFinite ? effectiveExp : 1.0)
 
         let sun = DirectionalLight()
-        sun.light.intensity = max(120, state.sunIntensity * 900) * scale
+        sun.light.intensity = max(0, state.sunIntensity * 900) * scale
         sun.light.color = XRPlatformColor(
           red: Self.srgbComponent(state.sunColor.x),
           green: Self.srgbComponent(state.sunColor.y),
@@ -529,15 +544,68 @@
         sun.look(at: [0, 0, 0], from: sunPos, relativeTo: container)
         container.addChild(sun)
 
-        let hemiFill = DirectionalLight()
-        hemiFill.light.intensity = 240 * state.ambientIntensity * scale
-        hemiFill.light.color = XRPlatformColor(
-          red: Self.srgbComponent(state.skyZenithColor.x),
-          green: Self.srgbComponent(state.skyZenithColor.y),
-          blue: Self.srgbComponent(state.skyZenithColor.z),
-          alpha: 1.0)
-        hemiFill.look(at: [0, 0, 0], from: [0, 5, 0], relativeTo: container)
-        container.addChild(hemiFill)
+        if state.hemisphereIntensity > 0 {
+          let hemiFill = DirectionalLight()
+          hemiFill.light.intensity = 240 * (state.hemisphereIntensity / 0.9) * scale
+          hemiFill.light.color = XRPlatformColor(
+            red: Self.srgbComponent(state.skyZenithColor.x),
+            green: Self.srgbComponent(state.skyZenithColor.y),
+            blue: Self.srgbComponent(state.skyZenithColor.z),
+            alpha: 1.0)
+          hemiFill.look(at: [0, 0, 0], from: [0, 5, 0], relativeTo: container)
+          container.addChild(hemiFill)
+        }
+
+        // Instantiate authored punctual lamps modulated by daylightController.lampFactorFor
+        // (including mood lampIntensityScale & daylightLamps mode), within RealityKit's light budget.
+        let punctualBudget = state.hemisphereIntensity > 0 ? 6 : 7
+        let orderedPunctuals = Array(
+          session.punctualLights.filter { $0.type == "point" || $0.type == "spot" }
+            .prefix(punctualBudget))
+        for lightDef in orderedPunctuals {
+          let trait = lightDef.nodeIndex.flatMap { session.traits(at: $0)?.lighting }
+          let factor = daylightController.lampFactorFor(trait)
+          let effectiveIntensity = max(0, lightDef.intensity * factor)
+          if effectiveIntensity <= 1e-4 { continue }
+          let color = XRPlatformColor(
+            red: Self.srgbComponent(lightDef.color.x),
+            green: Self.srgbComponent(lightDef.color.y),
+            blue: Self.srgbComponent(lightDef.color.z),
+            alpha: 1.0)
+          let decayScale: Float = {
+            guard let decay = state.lightDecay, decay.isFinite else { return 1.0 }
+            // RealityKit lights use quadratic falloff; soften/tighten effective attenuation radius.
+            return max(0.35, min(2.5, pow(2.0, 2.0 - decay)))
+          }()
+          if lightDef.type == "spot" {
+            let spot = SpotLight()
+            spot.light.intensity = effectiveIntensity * 600 * scale
+            spot.light.color = color
+            spot.light.innerAngleInDegrees = lightDef.innerConeAngle * 180 / .pi
+            spot.light.outerAngleInDegrees = lightDef.outerConeAngle * 180 / .pi
+            if lightDef.range > 0 {
+              spot.light.attenuationRadius = lightDef.range * decayScale
+            }
+            let target = lightDef.position + lightDef.direction
+            let rawFwd = target - lightDef.position
+            let fwd =
+              simd_length_squared(rawFwd) > 1e-6
+              ? simd_normalize(rawFwd) : SIMD3<Float>(0, -1, 0)
+            let up: SIMD3<Float> =
+              abs(fwd.y) > 0.99 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(0, 1, 0)
+            spot.look(at: target, from: lightDef.position, upVector: up, relativeTo: container)
+            container.addChild(spot)
+          } else {
+            let pt = PointLight()
+            pt.light.intensity = effectiveIntensity * 600 * scale
+            pt.light.color = color
+            if lightDef.range > 0 {
+              pt.light.attenuationRadius = lightDef.range * decayScale
+            }
+            pt.position = lightDef.position
+            container.addChild(pt)
+          }
+        }
 
         if let skyDome = Self.makeDaylightSkyDomeEntity(state: state) {
           container.addChild(skyDome)
@@ -545,7 +613,38 @@
 
         root.addChild(container)
       #endif
-      applyMaterialEnvBalance(daylightAmbientIntensity: state.ambientIntensity)
+      applyMaterialEnvBalance(
+        daylightAmbientIntensity: state.ambientIntensity,
+        glassEnvAttenuation: state.glassEnvAttenuation)
+      applyDaylightEmissives(active: true)
+    }
+
+    private func applyDaylightEmissives(active: Bool) {
+      var fixtures: [(nodeName: String, trait: XRLiveLighting)] = []
+      for idx in 0..<session.nodeCount {
+        guard let lighting = session.traits(at: idx)?.lighting else { continue }
+        let name = session.nodeName(at: idx) ?? ""
+        if !name.isEmpty || lighting.targetMesh != nil {
+          fixtures.append((nodeName: name, trait: lighting))
+        }
+      }
+      if fixtures.isEmpty { return }
+      let targets = active ? daylightController.computeTargetMeshEmissives(fixtures: fixtures) : [:]
+      for (nodeName, trait) in fixtures {
+        let targetName = trait.targetMesh ?? nodeName
+        if !targetName.isEmpty,
+          let modelEntity = root.findEntity(named: targetName) as? ModelEntity,
+          var modelComp = modelEntity.model
+        {
+          let intensity = targets[targetName] ?? 0
+          modelComp.materials = modelComp.materials.map { mat in
+            guard var pbr = mat as? PhysicallyBasedMaterial else { return mat }
+            pbr.emissiveIntensity = intensity
+            return pbr
+          }
+          modelEntity.model = modelComp
+        }
+      }
     }
 
     #if !os(visionOS)
@@ -1056,7 +1155,10 @@
 
     /// Re-evaluates per-material `extras.envMapIntensity` and clearcoat glass IBL balance
     /// across all bound entities, dimming glazing reflections naturally at dusk/night.
-    public func applyMaterialEnvBalance(daylightAmbientIntensity: Float?) {
+    public func applyMaterialEnvBalance(
+      daylightAmbientIntensity: Float?,
+      glassEnvAttenuation: Float = 1.0
+    ) {
       let defaultDielec: Float? = session.defaultStudioDielectricEnv
       let dielecEnv: Float? =
         (daylightAmbientIntensity == nil && session.sceneEnvironmentIntensity == nil)
@@ -1075,7 +1177,8 @@
           clearcoat: state.clearcoatFactor,
           explicitEnvMapIntensity: state.envMapIntensity,
           dielecEnv: dielecEnv,
-          daylightAmbientIntensity: daylightAmbientIntensity)
+          daylightAmbientIntensity: daylightAmbientIntensity,
+          glassEnvAttenuation: glassEnvAttenuation)
         if targetEnv != nil {
           envBalancedMaterials.insert(mIdx)
         } else if envBalancedMaterials.remove(mIdx) == nil {

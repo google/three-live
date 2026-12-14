@@ -54,6 +54,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../three-live/src/three-diagnostics.ts");
     println!("cargo:rerun-if-changed=../three-live/src/three-sandbox-wrappers.ts");
     println!("cargo:rerun-if-changed=../three-live/src/three-convert.ts");
+    println!("cargo:rerun-if-changed=../three-live/src/daylight.ts");
     println!("cargo:rerun-if-changed=../three-live/src/three-view.ts");
     println!("cargo:rerun-if-changed=../three-live/src/xr-trait-schema.ts");
     println!("cargo:rerun-if-changed=../three-live/src/xr-sim-schema.ts");

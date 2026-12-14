@@ -491,6 +491,8 @@ public final class XRLiveRuntimeSession {
 
   /// Explicit non-default scene `asset.extras.environmentIntensity` when authored, else `nil`.
   public private(set) var sceneEnvironmentIntensity: Float?
+  /// Scene-authored declarative mood catalog (`asset.extras.xr.moods`).
+  public private(set) var sceneMoods: [String: MoodPreset] = [:]
 
   /// True when the loaded glTF was exported by `ThreeLiveConvert` (retains balanced diffuse IBL).
   public private(set) var isAuthoredAsset: Bool = false
@@ -906,12 +908,18 @@ public final class XRLiveRuntimeSession {
 
     if let asset = XRJSON.object(root["asset"]) {
       isAuthoredAsset = XRJSON.string(asset["generator"]) == "ThreeLiveConvert"
-      if let assetExtras = XRJSON.object(asset["extras"]),
-        let envInt = XRJSON.number(assetExtras["environmentIntensity"]),
-        envInt.isFinite,
-        abs(envInt - 1.0) > 1e-4
-      {
-        sceneEnvironmentIntensity = Float(max(0.0, envInt))
+      if let assetExtras = XRJSON.object(asset["extras"]) {
+        if let envInt = XRJSON.number(assetExtras["environmentIntensity"]),
+          envInt.isFinite,
+          abs(envInt - 1.0) > 1e-4
+        {
+          sceneEnvironmentIntensity = Float(max(0.0, envInt))
+        }
+        if let xrObj = XRJSON.object(assetExtras["xr"]),
+          let moodsObj = XRJSON.object(xrObj["moods"])
+        {
+          sceneMoods = DaylightController.parseMoodCatalog(moodsObj)
+        }
       }
     }
 

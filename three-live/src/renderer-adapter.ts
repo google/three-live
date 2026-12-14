@@ -183,6 +183,9 @@ export interface WebSceneRenderer {
   isAdaptiveExposureEnabled?(): boolean;
   setTimeOfDay?(value: string | number | null): void;
   getTimeOfDay?(): number | null;
+  setMood?(value: string | number | Record<string, unknown> | null): void;
+  getMood?(): string | null;
+  getAvailableMoods?(): string[];
   setSunAzimuth?(deg: number): void;
   getSunAzimuth?(): number;
   setDaylightLamps?(mode: 'auto' | 'all-punctual' | 'on' | 'off'): void;

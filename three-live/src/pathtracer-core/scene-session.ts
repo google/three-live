@@ -198,13 +198,18 @@ function buildEnvironment(viewer: any, Tex: TextureCtor | undefined): {tex: any;
       : cachedEnv(hdrCache, viewer, `hdr:${src.uuid ?? ''}:${src.version ?? 0}`, () => toPathTraceableEquirect(Tex, src));
     if (t) return {tex: t, kind: 'hdr'};
   }
-  // 2. Time-of-day daylight sky.
-  const tod = viewer.timeOfDay;
+  // 2. Time-of-day / declarative mood daylight sky.
+  const moodPreset = viewer.getActiveMoodPreset?.() ?? viewer.activeMoodPreset ?? null;
+  const tod =
+    moodPreset?.timeOfDay !== undefined && moodPreset.timeOfDay !== null
+      ? moodPreset.timeOfDay
+      : viewer.timeOfDay;
   if (typeof tod === 'number' && Number.isFinite(tod)) {
-    const az = Number(viewer.sunAzimuth ?? 145);
-    const key = `day:${tod.toFixed(3)}:${az.toFixed(2)}`;
+    const az = Number(moodPreset?.sunAzimuth ?? viewer.sunAzimuth ?? 145);
+    const moodSig = moodPreset ? JSON.stringify(moodPreset) : '';
+    const key = `day:${tod.toFixed(3)}:${az.toFixed(2)}:${moodSig}`;
     const tex = cachedEnv(envCache, viewer, key, () => {
-      const state = evaluateDaylightState(tod, az);
+      const state = evaluateDaylightState(tod, az, moodPreset);
       return makeFloatDataTexture(Tex, fillEquirect(256, 128, (x, y, z) => daylightSkyRadiance(x, y, z, state)), 256, 128, true);
     });
     return {tex, kind: 'daylight'};

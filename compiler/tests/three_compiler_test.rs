@@ -11255,3 +11255,103 @@ fn test_toggle_animation_survives_toggle_transform_click_parity() {
         entry_after.rotation
     );
 }
+
+#[test]
+fn test_declarative_mood_presets_parity() {
+    use three_live_compiler::{
+        apply_daylight_to_scene, evaluate_daylight_state_with_mood, parse_mood_preset,
+        render_scene_rgba_filtered, transcode_three_to_glb, DaylightLampsMode, RenderOptions,
+        RenderSliceFilter, RenderViewMode,
+    };
+
+    let script = r#"
+        scene.userData.xr = {
+            moods: {
+                dusk: {
+                    timeOfDay: 18.4,
+                    skyHorizonColor: '#c46438',
+                    bounceOff: true,
+                    lightDecay: 1.5,
+                    lampIntensityScale: 1.8,
+                    emissiveScale: 1.5,
+                    glassEnvAttenuation: 0.25,
+                    exposure: 1.15
+                }
+            }
+        };
+        const glassMat = new THREE.MeshPhysicalMaterial({
+            color: 0xffffff,
+            transparent: true,
+            opacity: 0.3,
+            roughness: 0.03,
+            clearcoat: 1.0
+        });
+        glassMat.userData.envMapIntensity = 1.45;
+        const win = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 0.05), glassMat);
+        win.name = 'LivingWindow';
+        const shade = new THREE.Mesh(
+            new THREE.SphereGeometry(0.15, 8, 8),
+            new THREE.MeshStandardMaterial({ color: 0xfff0d0, emissive: 0xffc870, emissiveIntensity: 0.5 })
+        );
+        shade.name = 'PendantShade';
+        shade.userData.xr = { emissiveRole: 'interior', emissivePeak: 2.0 };
+        const lamp = new THREE.PointLight(0xffcf90, 2.0, 10, 2.0);
+        lamp.position.set(0, 2.4, 0);
+        lamp.userData.xr = { lightRole: 'interior', targetMesh: 'PendantShade', emissivePeak: 2.0 };
+        scene.add(win, shade, lamp);
+    "#;
+
+    let glb = transcode_three_to_glb(script).expect("compile scene with moods");
+    let graph = three_live_compiler::read_glb(&glb).expect("read_glb parses moods");
+    assert!(graph.moods.is_some(), "GLB round-trips asset.extras.xr.moods into SceneGraph.moods");
+
+    let (lit_dusk, state) = apply_daylight_to_scene(&graph, "dusk", 145.0, DaylightLampsMode::Auto)
+        .expect("apply scene-authored dusk mood");
+    assert!((state.hour - 18.4).abs() < 1e-6);
+    assert!(state.bounce_off);
+    assert_eq!(state.hemisphere_intensity, 0.0);
+    assert_eq!(state.ground_color, [0.0, 0.0, 0.0]);
+    assert_eq!(state.light_decay, Some(1.5));
+    assert!((state.lamp_intensity_scale - 1.8).abs() < 1e-5);
+    assert!((state.emissive_scale - 1.5).abs() < 1e-5);
+    assert!((state.glass_env_attenuation - 0.25).abs() < 1e-5);
+    assert_eq!(state.exposure, Some(1.15));
+    let hemi = lit_dusk.lights.iter().find(|l| l.light_type == "hemisphere").expect(
+        "bounceOff=true retains zero-intensity hemisphere light to suppress studio fallback",
+    );
+    assert_eq!(hemi.intensity, 0.0);
+    assert_eq!(lit_dusk.exposure, Some(1.15));
+    let point = lit_dusk.lights.iter().find(|l| l.light_type == "point").expect("point lamp");
+    assert_eq!(point.decay, Some(1.5));
+    assert!(
+        point.intensity > 2.5,
+        "lampIntensityScale boosts dusk lamp intensity: {}",
+        point.intensity
+    );
+    let glass_mat = lit_dusk.materials.iter().find(|m| m.clearcoat >= 0.5).expect("glass mat");
+    assert!(
+        glass_mat.env_map_intensity.unwrap_or(99.0) < 0.3,
+        "glassEnvAttenuation dims glass env_map_intensity: {:?}",
+        glass_mat.env_map_intensity
+    );
+
+    // Inline JSON mood override also works via --mood without scene catalog
+    let inline = parse_mood_preset(
+        r#"{"timeOfDay":"night","bounceOff":true,"sunColor":[0.5,0.6,0.9]}"#,
+        None,
+    )
+    .expect("inline JSON mood parses");
+    let inline_state = evaluate_daylight_state_with_mood(12.0, 145.0, Some(&inline));
+    assert!((inline_state.hour - 22.5).abs() < 1e-6 && inline_state.bounce_off);
+
+    // Headless render with custom dusk mood succeeds cleanly
+    let opts = RenderOptions {
+        width: 128,
+        height: 128,
+        view: RenderViewMode::Camera,
+        mood: Some("dusk".to_string()),
+        ..Default::default()
+    };
+    let (w, h, rgba) = render_scene_rgba_filtered(&graph, &opts, &RenderSliceFilter::default());
+    assert_eq!((w, h, rgba.len()), (128, 128, 128 * 128 * 4));
+}

@@ -399,6 +399,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   /** Explicit non-default `asset.extras.environmentIntensity`, or `null`. */
   val sceneEnvironmentIntensity: Float?
+  /** Scene-authored declarative mood catalog (`asset.extras.xr.moods`). */
+  val sceneMoods: Map<String, MoodPreset>
 
   private val baseColor: DoubleArray
   private val emissive: DoubleArray
@@ -683,6 +685,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
       } else {
         null
       }
+    val assetXr = MiniJson.asMap(assetExtras?.get("xr"))
+    val rawMoods = MiniJson.asMap(assetXr?.get("moods"))
+    sceneMoods = if (rawMoods != null) DaylightController.parseMoodCatalog(rawMoods) else emptyMap()
     baseColor = DoubleArray(m * 4) { 1.0 }
     emissive = DoubleArray(m * 3)
     metallic = DoubleArray(m) { 1.0 }

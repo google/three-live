@@ -56,6 +56,12 @@ pub struct SceneGraph {
     /// Keyframe animation clips parsed from glTF `animations`.
     #[serde(default)]
     pub animations: Vec<AnimationClip3D>,
+    /// Scene-authored declarative mood preset catalog (`asset.extras.xr.moods`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moods: Option<serde_json::Value>,
+    /// Optional tone-mapping exposure multiplier applied by `--mood` presets (`0.1..=4.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -394,6 +400,9 @@ pub struct Light3D {
     pub node_index: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<LightShadowConfig>,
+    /// Optional distance decay exponent (`0..4`; `None` uses default quadratic falloff).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decay: Option<f32>,
 }
 
 impl Default for Light3D {
@@ -410,6 +419,7 @@ impl Default for Light3D {
             outer_cone_angle: 0.0,
             node_index: None,
             shadow: None,
+            decay: None,
         }
     }
 }

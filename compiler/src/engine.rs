@@ -1700,6 +1700,7 @@ impl ThreeEngine {
                                 outer_cone_angle,
                                 node_index,
                                 shadow,
+                                decay: None,
                             });
                         }
                     }
@@ -1747,6 +1748,14 @@ impl ThreeEngine {
         )
         .filter(|v| v.is_object());
 
+        let moods = read_json_field(
+            &scene_obj,
+            "moods_json",
+            MAX_INTERACTIVITY_JSON_BYTES,
+            &mut self.context,
+        )
+        .filter(|v| v.is_object());
+
         let mut diagnostics: Vec<Diagnostic> = scene_obj
             .get(js_string!("diagnostics_json"), &mut self.context)
             .ok()
@@ -1780,6 +1789,8 @@ impl ThreeEngine {
             nodes,
             diagnostics,
             animations: Vec::new(),
+            moods,
+            exposure: None,
         })
     }
 

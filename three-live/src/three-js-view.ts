@@ -166,11 +166,17 @@ import {
   evaluateLampFactor,
   evaluateMaterialEnvIntensity,
   parseDaylightLampsMode,
+  parseMoodCatalog,
+  parseMoodPreset,
   parseRawLightingFromXR,
   parseRawLightingTrait,
   parseSunAzimuth,
   parseTimeOfDay,
+  TIME_OF_DAY_PRESETS,
   type DaylightLampsMode,
+  type MoodCatalog,
+  type MoodPreset,
+  type MoodPresetInput,
 } from './daylight';
 import {parseExtraVec3} from './extra-model';
 import {PlanarMirrorController} from './planar-mirror';
@@ -867,11 +873,17 @@ export class ThreeJsView implements WebSceneRenderer {
   private timeOfDay: number | null = null;
   private sunAzimuth = 145;
   private daylightLamps: DaylightLampsMode = 'auto';
+  private sceneMoods: MoodCatalog = {};
+  private activeMoodRaw: string | number | MoodPresetInput | null = null;
+  private activeMoodPreset: MoodPreset | null = null;
+  private activeMoodExposure: number | null = null;
   private dlEnvScale: number | null = null;
+  private dlGlassAtten = 1;
   private envDielec: number | null = null;
   private sceneLightEntries: Array<{
     light: THREE.Light;
     originalIntensity: number;
+    originalDecay: number | null;
     trait: LightingTraitOptions | null;
   }> = [];
   private selfTaggedFixtureEntries: Array<{
@@ -1161,6 +1173,20 @@ export class ThreeJsView implements WebSceneRenderer {
     this.timeOfDay = parseTimeOfDay(opts.timeOfDay);
     this.sunAzimuth = parseSunAzimuth(opts.sunAzimuth, 145);
     this.daylightLamps = parseDaylightLampsMode(opts.daylightLamps);
+    if (opts.mood !== undefined && opts.mood !== null) {
+      this.activeMoodRaw = opts.mood as string | number | MoodPresetInput;
+      this.activeMoodPreset = parseMoodPreset(this.activeMoodRaw, this.sceneMoods);
+      if (this.activeMoodPreset) {
+        if (
+          this.activeMoodPreset.timeOfDay !== undefined &&
+          this.activeMoodPreset.timeOfDay !== null
+        ) {
+          this.timeOfDay = this.activeMoodPreset.timeOfDay;
+        } else if (this.timeOfDay === null) {
+          this.timeOfDay = 12;
+        }
+      }
+    }
     this.toneMappingMode = normalizeToneMapping(opts.toneMapping ?? 'neutral');
     this.shadowIntensity = opts.shadowIntensity ?? 0;
     this.shadowSoftness = opts.shadowSoftness ?? 1;
@@ -1973,9 +1999,27 @@ export class ThreeJsView implements WebSceneRenderer {
                 typeof l?.intensity === 'number' ? l.intensity > 0 : true,
             );
           this.studioLights.visible = !this.hasSceneLights;
+          this.sceneMoods = parseMoodCatalog(this.gltf?.asset?.extras?.xr?.moods);
+          if (this.activeMoodRaw !== null) {
+            this.activeMoodPreset = parseMoodPreset(this.activeMoodRaw, this.sceneMoods);
+            if (this.activeMoodPreset) {
+              if (
+                this.activeMoodPreset.timeOfDay !== undefined &&
+                this.activeMoodPreset.timeOfDay !== null
+              ) {
+                this.timeOfDay = this.activeMoodPreset.timeOfDay;
+              } else if (this.timeOfDay === null) {
+                this.timeOfDay = 12;
+              }
+            } else {
+              this.activeMoodExposure = null;
+              this.timeOfDay = null;
+            }
+          }
           this.collectSceneLights(root);
           this.planarMirrors?.collectFromScene(root, this.gltf);
           this.applyDaylight();
+          this.applyEffectiveExposure();
           this.fitShadowCastingLight();
 
           // Frame camera if user hasn't manually set distance, or re-resolve a
@@ -2200,6 +2244,9 @@ export class ThreeJsView implements WebSceneRenderer {
     this.hasDynamicMeshes = false;
     this.clearMeshBVHs();
     this.originalEmissiveIntensities.clear();
+    this.sceneMoods = {};
+    this.activeMoodPreset = null;
+    this.activeMoodExposure = null;
     this.sceneLightEntries = [];
     this.selfTaggedFixtureEntries = [];
     this.clampedAnims?.clear();
@@ -7008,11 +7055,16 @@ export class ThreeJsView implements WebSceneRenderer {
       (isBuiltInEnv || !this.skyboxTexture) &&
       this.timeOfDay === null &&
       !this.adaptiveExposure.enabled;
+    const baseExposure =
+      !this.adaptiveExposure.enabled && this.activeMoodExposure !== null
+        ? this.activeMoodExposure
+        : this.exposure;
     this.renderer.toneMappingExposure =
-      this.exposure * (compensate ? 1.3 : 1.0);
+      baseExposure * (compensate ? 1.3 : 1.0);
   }
 
   public setExposure(exposure: number | 'auto'): void {
+    this.activeMoodExposure = null;
     this.adaptiveExposure.setMode(parseExposureValue(exposure, 1.0));
     this.exposure = this.adaptiveExposure.currentExposure;
     this.applyEffectiveExposure();
@@ -7208,6 +7260,14 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public setTimeOfDay(value: string | number | null): void {
     this.timeOfDay = parseTimeOfDay(value);
+    if (this.timeOfDay === null) {
+      this.activeMoodPreset = null;
+      this.activeMoodRaw = null;
+    } else if (this.activeMoodPreset) {
+      // Explicit timeOfDay change moves the solar hour while keeping other mood overrides.
+      const {timeOfDay: _ignored, ...rest} = this.activeMoodPreset;
+      this.activeMoodPreset = rest;
+    }
     this.applyDaylight();
     this.applyEffectiveExposure();
     this.requestRender();
@@ -7217,8 +7277,72 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.timeOfDay;
   }
 
+  /**
+   * Applies a declarative lighting mood preset (named built-in or scene-authored
+   * preset from `scene.userData.xr.moods`, numeric hour, JSON object string,
+   * `MoodPresetInput` object, or `'off'`/`null` to restore authored lighting).
+   */
+  public setMood(value: string | number | MoodPresetInput | null): void {
+    this.activeMoodRaw = value ?? null;
+    if (
+      value === null ||
+      value === undefined ||
+      (typeof value === 'string' &&
+        ['', 'off', 'none', 'false'].includes(value.trim().toLowerCase()))
+    ) {
+      this.activeMoodPreset = null;
+      this.timeOfDay = null;
+    } else {
+      const preset = parseMoodPreset(value, this.sceneMoods);
+      this.activeMoodPreset = preset;
+      if (!preset) {
+        this.timeOfDay = null;
+      } else if (preset.timeOfDay !== undefined && preset.timeOfDay !== null) {
+        this.timeOfDay = preset.timeOfDay;
+      } else if (this.timeOfDay === null) {
+        this.timeOfDay = 12;
+      }
+    }
+    this.applyDaylight();
+    this.applyEffectiveExposure();
+    this.requestRender();
+  }
+
+  public getMood(): string | null {
+    if (this.activeMoodPreset?.name) return this.activeMoodPreset.name;
+    if (typeof this.activeMoodRaw === 'string') {
+      const t = this.activeMoodRaw.trim();
+      return t && !['off', 'none', 'false'].includes(t.toLowerCase()) ? t : null;
+    }
+    return this.activeMoodPreset ? 'custom' : null;
+  }
+
+  public getActiveMoodPreset(): MoodPreset | null {
+    return this.activeMoodPreset;
+  }
+
+  public getAvailableMoods(): string[] {
+    const names = new Set<string>([
+      'dawn',
+      'morning',
+      'day',
+      'noon',
+      'golden-hour',
+      'dusk',
+      'night',
+    ]);
+    for (const k of Object.keys(this.sceneMoods)) {
+      names.add(k);
+    }
+    return Array.from(names);
+  }
+
   public setSunAzimuth(deg: number): void {
     this.sunAzimuth = parseSunAzimuth(deg, 145);
+    if (this.activeMoodPreset && this.activeMoodPreset.sunAzimuth !== undefined) {
+      const {sunAzimuth: _ignored, ...rest} = this.activeMoodPreset;
+      this.activeMoodPreset = rest;
+    }
     if (this.timeOfDay !== null) {
       this.applyDaylight();
       this.requestRender();
@@ -7231,6 +7355,10 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public setDaylightLamps(mode: DaylightLampsMode): void {
     this.daylightLamps = parseDaylightLampsMode(mode);
+    if (this.activeMoodPreset && this.activeMoodPreset.daylightLamps !== undefined) {
+      const {daylightLamps: _ignored, ...rest} = this.activeMoodPreset;
+      this.activeMoodPreset = rest;
+    }
     if (this.timeOfDay !== null) {
       this.applyDaylight();
       this.requestRender();
@@ -7289,9 +7417,14 @@ export class ThreeJsView implements WebSceneRenderer {
           (obj.parent?.name
             ? gltfLightingByName.get(obj.parent.name) ?? null
             : null);
+        const rawDecay = (light as unknown as {decay?: unknown}).decay;
         this.sceneLightEntries.push({
           light,
           originalIntensity: light.intensity,
+          originalDecay:
+            typeof rawDecay === 'number' && Number.isFinite(rawDecay)
+              ? rawDecay
+              : null,
           trait: directTrait,
         });
         if (directTrait?.targetMesh) {
@@ -7391,6 +7524,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private applyDaylight(): void {
     if (this.timeOfDay === null) {
       this.dlEnvScale = null;
+      this.dlGlassAtten = 1;
+      this.activeMoodExposure = null;
       this.daylightGroup.visible = false;
       if (this.daylightSkyDome) {
         this.daylightSkyDome.visible = false;
@@ -7443,6 +7578,9 @@ export class ThreeJsView implements WebSceneRenderer {
       }
       for (const entry of this.sceneLightEntries) {
         entry.light.intensity = entry.originalIntensity;
+        if (entry.originalDecay !== null) {
+          (entry.light as unknown as {decay: number}).decay = entry.originalDecay;
+        }
       }
       for (const [mat, orig] of this.originalEmissiveIntensities) {
         (mat as THREE.MeshStandardMaterial).emissiveIntensity = orig;
@@ -7450,8 +7588,15 @@ export class ThreeJsView implements WebSceneRenderer {
       return;
     }
 
-    const state = evaluateDaylightState(this.timeOfDay, this.sunAzimuth);
+    const state = evaluateDaylightState(
+      this.timeOfDay,
+      this.sunAzimuth,
+      this.activeMoodPreset,
+    );
+    const lampsMode = this.activeMoodPreset?.daylightLamps ?? this.daylightLamps;
     this.dlEnvScale = state.ambientIntensity;
+    this.dlGlassAtten = state.glassEnvAttenuation;
+    this.activeMoodExposure = state.exposure;
     this.studioLights.visible = false;
     this.daylightGroup.visible = true;
 
@@ -7492,7 +7637,7 @@ export class ThreeJsView implements WebSceneRenderer {
       state.groundColor[1],
       state.groundColor[2],
     );
-    this.daylightHemi.intensity = 0.9 * state.ambientIntensity;
+    this.daylightHemi.intensity = state.hemisphereIntensity;
     this.scene.environmentIntensity = state.ambientIntensity;
     if (!this.customEnvTarget && !this.hasCustomEnv && this.daylightEnvTarget) {
       this.scene.environment = this.daylightEnvTarget.texture;
@@ -7547,7 +7692,12 @@ export class ThreeJsView implements WebSceneRenderer {
       this.daylightGroup.remove(this.daylightSkyDome);
     }
     this.scheduleDaylightPmremBake();
-    this.applyDefaultEnvBalance(null, state.ambientIntensity);
+    this.applyDefaultEnvBalance(
+      null,
+      state.ambientIntensity,
+      false,
+      state.glassEnvAttenuation,
+    );
 
     const meshByName = new Map<string, THREE.Mesh>();
     for (const m of this.meshObjects) {
@@ -7567,16 +7717,35 @@ export class ThreeJsView implements WebSceneRenderer {
     };
 
     for (const entry of this.sceneLightEntries) {
+      const isSun = entry.trait?.role === 'sun';
+      const lightObj = entry.light as unknown as {
+        isPointLight?: boolean;
+        isSpotLight?: boolean;
+        decay?: number;
+      };
+      const isPunctual =
+        Boolean(lightObj.isPointLight || lightObj.isSpotLight) ||
+        entry.originalDecay !== null;
+      const isLamp = !isSun && (isPunctual || Boolean(entry.trait));
       const factor = evaluateLampFactor(
         state.elevationDeg,
-        this.daylightLamps,
+        lampsMode,
         entry.trait,
       );
-      entry.light.intensity = entry.originalIntensity * factor;
+      entry.light.intensity = isLamp
+        ? entry.originalIntensity * factor * state.lampIntensityScale
+        : entry.originalIntensity * factor;
+      if (entry.originalDecay !== null && !isSun) {
+        lightObj.decay =
+          state.lightDecay !== null ? state.lightDecay : entry.originalDecay;
+      }
       if (entry.trait?.targetMesh) {
         const target = meshByName.get(entry.trait.targetMesh);
         if (target) {
-          bumpMeshEmissive(target, factor * entry.trait.emissivePeak);
+          bumpMeshEmissive(
+            target,
+            factor * entry.trait.emissivePeak * state.emissiveScale,
+          );
         }
       }
     }
@@ -7584,10 +7753,13 @@ export class ThreeJsView implements WebSceneRenderer {
     for (const fixture of this.selfTaggedFixtureEntries) {
       const factor = evaluateLampFactor(
         state.elevationDeg,
-        this.daylightLamps,
+        lampsMode,
         fixture.trait,
       );
-      bumpMeshEmissive(fixture.mesh, factor * fixture.trait.emissivePeak);
+      bumpMeshEmissive(
+        fixture.mesh,
+        factor * fixture.trait.emissivePeak * state.emissiveScale,
+      );
     }
 
     for (const [mat] of this.originalEmissiveIntensities) {
@@ -7611,6 +7783,7 @@ export class ThreeJsView implements WebSceneRenderer {
     dielecEnv: number | null,
     daylightScale: number | null = null,
     detachAll = false,
+    glassEnvAttenuation: number = this.dlGlassAtten,
   ): void {
     this.envDielec = detachAll ? null : dielecEnv;
     const envTex = detachAll ? null : (this.scene.environment ?? null);
@@ -7639,6 +7812,7 @@ export class ThreeJsView implements WebSceneRenderer {
             expInt,
             dielecEnv,
             daylightScale,
+            glassEnvAttenuation,
           )
         : null;
       if (target !== null && envTex) {

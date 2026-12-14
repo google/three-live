@@ -282,4 +282,82 @@ class DaylightControllerTest {
       1e-4f,
     )
   }
+
+  @Test
+  fun declarativeMoodPresetsParity() {
+    val gltfJson =
+      """
+      {
+        "asset": {
+          "version": "2.0",
+          "extras": {
+            "xr": {
+              "moods": {
+                "dusk": {
+                  "timeOfDay": 18.4,
+                  "skyHorizonColor": "#c46438",
+                  "bounceOff": true,
+                  "lightDecay": 1.5,
+                  "lampIntensityScale": 1.8,
+                  "emissiveScale": 1.5,
+                  "glassEnvAttenuation": 0.25,
+                  "exposure": 1.15
+                }
+              }
+            }
+          }
+        }
+      }
+      """.trimIndent()
+    val index = GltfSceneIndex(gltfJson)
+    val session = XRLiveRuntimeSession(gltfJson)
+    assertNotNull(index.sceneMoods["dusk"])
+    assertNotNull(session.sceneMoods["dusk"])
+
+    val ctrl = DaylightController()
+    ctrl.setSceneMoods(index.sceneMoods)
+    ctrl.setMood("dusk")
+    val state = ctrl.evaluate()!!
+    assertEquals(18.4, state.hour, 1e-6)
+    assertTrue(state.bounceOff)
+    assertEquals(0.0f, state.hemisphereIntensity, 1e-6f)
+    assertEquals(0.0f, state.groundColor[0], 1e-6f)
+    assertEquals(1.5f, state.lightDecay!!, 1e-5f)
+    assertEquals(1.8f, state.lampIntensityScale, 1e-5f)
+    assertEquals(1.5f, state.emissiveScale, 1e-5f)
+    assertEquals(0.25f, state.glassEnvAttenuation, 1e-5f)
+    assertEquals(1.15f, state.exposure!!, 1e-5f)
+    assertTrue(state.skyHorizonColor[0] > 0.5f)
+
+    val fullGlass =
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent = true,
+        metallic = 0f,
+        roughness = 0.03f,
+        clearcoat = 1.0f,
+        explicitEnvMapIntensity = 1.45f,
+        daylightAmbientIntensity = 0.6f,
+        glassEnvAttenuation = 1.0f,
+      )!!
+    val attenGlass =
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent = true,
+        metallic = 0f,
+        roughness = 0.03f,
+        clearcoat = 1.0f,
+        explicitEnvMapIntensity = 1.45f,
+        daylightAmbientIntensity = 0.6f,
+        glassEnvAttenuation = 0.25f,
+      )!!
+    assertEquals(fullGlass * 0.25f, attenGlass, 1e-5f)
+
+    ctrl.setMood("""{"timeOfDay":"day","bounceOff":true,"glassEnvAttenuation":0.4}""")
+    val jsonState = ctrl.evaluate()!!
+    assertEquals(12.0, jsonState.hour, 1e-6)
+    assertTrue(jsonState.bounceOff)
+    assertEquals(0.4f, jsonState.glassEnvAttenuation, 1e-5f)
+
+    ctrl.setMood("off")
+    assertNull(ctrl.evaluate())
+  }
 }

@@ -90,6 +90,13 @@ import type {
   XRSimulatorRoom,
 } from './three-live/src/xr';
 
+export {
+  type MoodCatalog,
+  type MoodPreset,
+  type MoodPresetInput,
+  parseMoodCatalog,
+  parseMoodPreset,
+} from './three-live/src/daylight';
 export * from './three-live/src/core';
 export {
   architectureKitPlugin,
@@ -799,8 +806,10 @@ export interface ThreeLiveAttributes {
   'exposure-max'?: number | string;
   /** Adaptive exposure speed (`0.1..10.0`, default: `1.5`). */
   'exposure-speed'?: number | string;
-  /** Physical time-of-day (`0..24`, `'dawn' | 'morning' | 'noon' | 'golden-hour' | 'dusk' | 'night' | 'off'`). */
+  /** Physical time-of-day (`0..24`, `'dawn' | 'morning' | 'day' | 'noon' | 'golden-hour' | 'dusk' | 'night' | 'off'`). */
   'time-of-day'?: number | string;
+  /** Declarative mood preset name (built-in or scene-authored `scene.userData.xr.moods`), numeric hour, inline JSON preset, or `'off'`. */
+  'mood'?: string;
   /** Solar compass azimuth in degrees (`0..360`, default `145`). */
   'sun-azimuth'?: number | string;
   /** Daylight-dependent lamp switching mode (`'auto' | 'all-punctual' | 'on' | 'off'`, default `'auto'`). */
