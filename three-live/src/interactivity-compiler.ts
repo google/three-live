@@ -178,6 +178,73 @@ export function compileInteractivityGraph(
     return (typeof g?.mesh === 'number' ? gltfMeshes[g.mesh]?.primitives?.[0]?.material : 0) ?? 0;
   };
 
+  function isCloserToToVal(
+    prop: 'translation' | 'rotation' | 'scale',
+    initVal: unknown,
+    fromVal: unknown,
+    toVal: unknown,
+  ): boolean {
+    if (!Array.isArray(initVal) || !Array.isArray(fromVal) || !Array.isArray(toVal)) {
+      return false;
+    }
+    if (prop === 'rotation') {
+      if (initVal.length < 4 || fromVal.length < 4 || toVal.length < 4) return false;
+      const normQ = (q: unknown[]): [number, number, number, number] | null => {
+        const [x, y, z, w] = q;
+        if (
+          typeof x !== 'number' ||
+          typeof y !== 'number' ||
+          typeof z !== 'number' ||
+          typeof w !== 'number' ||
+          !Number.isFinite(x) ||
+          !Number.isFinite(y) ||
+          !Number.isFinite(z) ||
+          !Number.isFinite(w)
+        ) {
+          return null;
+        }
+        const len = Math.hypot(x, y, z, w);
+        if (!Number.isFinite(len) || len < 1e-8) return null;
+        return [x / len, y / len, z / len, w / len];
+      };
+      const qi = normQ(initVal);
+      const qf = normQ(fromVal);
+      const qt = normQ(toVal);
+      if (!qi || !qf || !qt) return false;
+      // Geodesic half-angle distance in radians (handles q vs -q double-cover & tiny angles).
+      const dotF = Math.min(
+        1,
+        Math.abs(qi[0] * qf[0] + qi[1] * qf[1] + qi[2] * qf[2] + qi[3] * qf[3]),
+      );
+      const dotT = Math.min(
+        1,
+        Math.abs(qi[0] * qt[0] + qi[1] * qt[1] + qi[2] * qt[2] + qi[3] * qt[3]),
+      );
+      return Math.acos(dotT) < Math.acos(dotF) - 1e-4;
+    }
+    if (initVal.length < 3 || fromVal.length < 3 || toVal.length < 3) return false;
+    const isVec3 = (v: unknown[]): v is number[] =>
+      typeof v[0] === 'number' &&
+      typeof v[1] === 'number' &&
+      typeof v[2] === 'number' &&
+      Number.isFinite(v[0]) &&
+      Number.isFinite(v[1]) &&
+      Number.isFinite(v[2]);
+    if (!isVec3(initVal) || !isVec3(fromVal) || !isVec3(toVal)) return false;
+    const distFrom = Math.hypot(
+      initVal[0] - fromVal[0],
+      initVal[1] - fromVal[1],
+      initVal[2] - fromVal[2],
+    );
+    const distTo = Math.hypot(
+      initVal[0] - toVal[0],
+      initVal[1] - toVal[1],
+      initVal[2] - toVal[2],
+    );
+    if (!Number.isFinite(distFrom) || !Number.isFinite(distTo)) return false;
+    return distTo < distFrom - 1e-5 * Math.max(1e-3, distFrom);
+  }
+
   for (let nodeIdx = 0; nodeIdx < gltfNodes.length; nodeIdx++) {
     const gNode = gltfNodes[nodeIdx];
     const inter = gNode?.extras?.interactivity;
@@ -220,7 +287,8 @@ export function compileInteractivityGraph(
           const toggleKey = `${tIdx}:${prop}:${JSON.stringify(fromVal)}:${JSON.stringify(toVal)}`;
           let varIdx = toggleVarMap.get(toggleKey);
           if (varIdx === undefined) {
-            varIdx = addVar(`__toggle_${nodeIdx}_${aIdx}`, 'bool', false);
+            const initActive = isCloserToToVal(prop, def, fromVal, toVal);
+            varIdx = addVar(`__toggle_${nodeIdx}_${aIdx}`, 'bool', initActive);
             toggleVarMap.set(toggleKey, varIdx);
           }
           const getIdx = addNode('variable/get', {

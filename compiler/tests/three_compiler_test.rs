@@ -11001,3 +11001,179 @@ fn test_kit_door_and_cabinet_polish_e2e() {
         .expect("transcode_three_to_usdz door/cabinet polish");
     assert!(usdz.len() > 4096, "Expected non-trivial USDZ output");
 }
+
+#[test]
+fn test_toggle_transform_preopened_initial_state_parity() {
+    use three_live_compiler::{SimAction, SimStepper};
+
+    let script = r#"
+        const sOpen = Math.sin((85 * Math.PI) / 360);
+        const cOpen = Math.cos((85 * Math.PI) / 360);
+        const mat = new THREE.MeshStandardMaterial({ color: 0xcccccc });
+
+        const drawer = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.2, 0.4), mat);
+        drawer.name = 'PreOpenDrawer';
+        drawer.position.set(0, 0, 0.35);
+        drawer.userData.interactivity = {
+            onSelect: [{ action: 'toggleTransform', property: 'translation', from: [0, 0, 0], to: [0, 0, 0.4], duration: 0.1 }]
+        };
+
+        const door = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.1, 0.04), mat);
+        door.name = 'PreOpenDoor';
+        // Negated quaternion (-q) represents the exact same rotation as +q.
+        door.quaternion.set(0, -sOpen, 0, -cOpen);
+        door.userData.interactivity = {
+            onSelect: [{ action: 'toggleTransform', property: 'rotation', from: [0, 0, 0, 1], to: [0, sOpen, 0, cOpen], duration: 0.1 }]
+        };
+
+        const box = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), mat);
+        box.name = 'PreExpandedBox';
+        box.scale.set(1.9, 1.9, 1.9);
+        box.userData.interactivity = {
+            onSelect: [{ action: 'toggleTransform', property: 'scale', from: [1, 1, 1], to: [2, 2, 2], duration: 0.1 }]
+        };
+
+        scene.add(drawer, door, box);
+    "#;
+
+    let glb = transcode_three_to_glb(script).expect("compile pre-opened toggleTransform scene");
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("parse GLB JSON");
+    let graph = &gltf["extensions"]["KHR_interactivity"]["graphs"][0];
+    let vars = graph["variables"].as_array().expect("KHR_interactivity variables");
+    assert!(
+        vars.len() >= 3 && vars.iter().all(|v| v["value"].as_bool() == Some(true)),
+        "Expected all 3 pre-opened toggle variables to initialize to true, got {:?}",
+        vars
+    );
+
+    // Run SimStepper: Click 1 closes all 3 back to `from`; Click 2 re-opens all 3 back to `to`.
+    let mk_select = |at: f64, target: &str| SimAction {
+        at,
+        action_type: "select".to_string(),
+        target: Some(target.to_string()),
+        factor: 1.0,
+        direction: None,
+        dx: 0.0,
+        dz: 0.0,
+        duration: None,
+        jump: false,
+        event_id: None,
+        amount: None,
+    };
+    let mut stepper = SimStepper::new(&glb, true).expect("SimStepper loads GLB");
+    let click1 = vec![
+        mk_select(0.05, "PreOpenDrawer"),
+        mk_select(0.05, "PreOpenDoor"),
+        mk_select(0.05, "PreExpandedBox"),
+    ];
+    stepper.advance(30, &click1);
+    let snap1 = stepper.snapshot();
+    let find_node = |snap: &three_live_compiler::SceneGraph, name: &str| {
+        snap.nodes
+            .iter()
+            .find(|n| n.name == name)
+            .unwrap_or_else(|| panic!("Missing node {name}"))
+            .clone()
+    };
+    let d1 = find_node(&snap1, "PreOpenDrawer");
+    let r1 = find_node(&snap1, "PreOpenDoor");
+    let s1 = find_node(&snap1, "PreExpandedBox");
+    assert!(
+        d1.translation[2].abs() < 1e-3,
+        "Click 1 should close PreOpenDrawer to z=0, got {:?}",
+        d1.translation
+    );
+    assert!(
+        r1.rotation[1].abs() < 1e-3,
+        "Click 1 should close PreOpenDoor to rot.y=0, got {:?}",
+        r1.rotation
+    );
+    assert!(
+        (s1.scale[0] - 1.0).abs() < 1e-3,
+        "Click 1 should shrink PreExpandedBox to scale=1, got {:?}",
+        s1.scale
+    );
+
+    let click2 = vec![
+        mk_select(0.55, "PreOpenDrawer"),
+        mk_select(0.55, "PreOpenDoor"),
+        mk_select(0.55, "PreExpandedBox"),
+    ];
+    stepper.advance(60, &click2);
+    let snap2 = stepper.snapshot();
+    let d2 = find_node(&snap2, "PreOpenDrawer");
+    let r2 = find_node(&snap2, "PreOpenDoor");
+    let s2 = find_node(&snap2, "PreExpandedBox");
+    assert!(
+        (d2.translation[2] - 0.4).abs() < 1e-3,
+        "Click 2 should re-open PreOpenDrawer to z=0.4, got {:?}",
+        d2.translation
+    );
+    let expected_ry = (85.0_f32 * std::f32::consts::PI / 360.0).sin();
+    assert!(
+        (r2.rotation[1].abs() - expected_ry).abs() < 1e-3,
+        "Click 2 should re-open PreOpenDoor to |rot.y|≈{expected_ry}, got {:?}",
+        r2.rotation
+    );
+    assert!(
+        (s2.scale[0] - 2.0).abs() < 1e-3,
+        "Click 2 should re-expand PreExpandedBox to scale=2, got {:?}",
+        s2.scale
+    );
+
+    // Also exercise raw JS mode (`is_glb = false`), which runs sim.rs's fallback extras.interactivity
+    // `"toggleTransform"` handler (including shorthand rotation + multi-action node + exact midpoint).
+    let raw_script = r#"
+        const sOpen = Math.sin((85 * Math.PI) / 360);
+        const cOpen = Math.cos((85 * Math.PI) / 360);
+        const mat = new THREE.MeshStandardMaterial({ color: 0xcccccc });
+
+        const combo = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), mat);
+        combo.name = 'PreOpenCombo';
+        combo.position.set(0, 0, 0.35);
+        combo.quaternion.set(0, -sOpen, 0, -cOpen);
+        combo.userData.interactivity = {
+            onSelect: [
+                { action: 'toggleTransform', property: 'translation', from: [0, 0, 0], to: [0, 0, 0.4], duration: 0.1 },
+                { action: 'toggleTransform', rotation: [0, sOpen, 0, cOpen], from: [0, 0, 0, 1], duration: 0.1 }
+            ]
+        };
+
+        const mid = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), mat);
+        mid.name = 'ExactMidpoint';
+        mid.position.set(0, 0, 0.25);
+        mid.userData.interactivity = {
+            onSelect: [{ action: 'toggleTransform', property: 'translation', from: [0, 0, 0.4], to: [0, 0, 0.1], duration: 0.1 }]
+        };
+
+        scene.add(combo, mid);
+    "#;
+    let mut raw_stepper =
+        SimStepper::new(raw_script.as_bytes(), false).expect("SimStepper loads raw JS scene");
+    let raw_c1 = vec![mk_select(0.05, "PreOpenCombo"), mk_select(0.05, "ExactMidpoint")];
+    raw_stepper.advance(30, &raw_c1);
+    let r_snap1 = raw_stepper.snapshot();
+    let combo1 = find_node(&r_snap1, "PreOpenCombo");
+    let mid1 = find_node(&r_snap1, "ExactMidpoint");
+    assert!(
+        combo1.translation[2].abs() < 1e-3 && combo1.rotation[1].abs() < 1e-3,
+        "Raw-JS multi-action pre-opened node should close BOTH translation and shorthand rotation on Click 1: pos={:?} rot={:?}",
+        combo1.translation, combo1.rotation
+    );
+    assert!(
+        (mid1.translation[2] - 0.1).abs() < 1e-3,
+        "Exact midpoint in f32 should stay init_active=false and move to `to` (0.1), got {:?}",
+        mid1.translation
+    );
+    let raw_c2 = vec![mk_select(0.55, "PreOpenCombo")];
+    raw_stepper.advance(60, &raw_c2);
+    let combo2 = find_node(&raw_stepper.snapshot(), "PreOpenCombo");
+    assert!(
+        (combo2.translation[2] - 0.4).abs() < 1e-3
+            && (combo2.rotation[1].abs() - expected_ry).abs() < 1e-3,
+        "Raw-JS multi-action node should re-open BOTH translation and rotation on Click 2: pos={:?} rot={:?}",
+        combo2.translation, combo2.rotation
+    );
+}
