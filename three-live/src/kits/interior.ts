@@ -55,6 +55,7 @@ export type InteriorMaterialSlot =
   | 'countertop'
   | 'backsplash'
   | 'hardware'
+  | 'reveal'
   | 'glass'
   | 'mirror_frame'
   | 'mirror_glass'
@@ -98,6 +99,7 @@ export type InteriorFinishPreset =
   | 'matte-white'
   | 'satin-white'
   | 'warm-gray'
+  | 'shadow-reveal'
   | 'charcoal'
   | 'sage-green'
   | 'navy'
@@ -2450,10 +2452,10 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     if (style === 'gola' && fy1 - fy0 > 0.08) {
       const chH = 0.018;
       if (pullAtBottom) {
-        parts.push({buf: rawBox(fx0, fx1, fy0, fy0 + chH - sep, z0 - 0.016, z0 - sep), slot: 'hardware'});
+        parts.push({buf: rawBox(fx0, fx1, fy0, fy0 + chH - sep, z0 - 0.016, z0 - sep), slot: 'reveal'});
         fy0 += chH;
       } else {
-        parts.push({buf: rawBox(fx0, fx1, fy1 - chH + sep, fy1, z0 - 0.016, z0 - sep), slot: 'hardware'});
+        parts.push({buf: rawBox(fx0, fx1, fy1 - chH + sep, fy1, z0 - 0.016, z0 - sep), slot: 'reveal'});
         fy1 -= chH;
       }
     }
@@ -7616,6 +7618,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     'matte-white': Object.freeze({color: 0xe4e6ea, metalness: 0.0, roughness: 0.55}),
     'satin-white': Object.freeze({color: 0xe8eaee, metalness: 0.0, roughness: 0.34}),
     'warm-gray': Object.freeze({color: 0x9c968e, metalness: 0.0, roughness: 0.52}),
+    'shadow-reveal': Object.freeze({color: 0x7a756e, metalness: 0.0, roughness: 0.78}),
     'charcoal': Object.freeze({color: 0x30343b, metalness: 0.0, roughness: 0.52}),
     'sage-green': Object.freeze({color: 0x7d9282, metalness: 0.0, roughness: 0.50}),
     'navy': Object.freeze({color: 0x24344d, metalness: 0.0, roughness: 0.48}),
@@ -7681,6 +7684,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     cabinet_box: ['cabinet_front'],
     cabinet_interior: ['cabinet_box', 'cabinet_front'],
     toe_kick: ['cabinet_box', 'cabinet_front'],
+    reveal: ['channel'],
     backsplash: ['countertop', 'tile'],
     mirror_frame: ['hardware', 'metal', 'cabinet_box'],
     mirror_glass: ['glass'],
@@ -7702,6 +7706,7 @@ export function installInteriorKit(threeNs: any, reg?: any): any {
     countertop: 'white-quartz',
     backsplash: 'white-ceramic-tile',
     hardware: 'matte-black',
+    reveal: 'shadow-reveal',
     glass: 'clear-glass',
     mirror_frame: 'matte-black',
     mirror_glass: 'mirror',

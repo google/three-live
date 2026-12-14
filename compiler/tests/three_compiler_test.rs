@@ -9512,9 +9512,10 @@ fn test_architecture_bypass_trimless_clad_round_corner_cable_coves() {
           [mat, mat, metal]
         );
         scene.add(closet);
+        const pocketGeo = new THREE.Architecture.DoorGeometry({ operation: 'pocket', trimless: true, returnGrille: true });
         const pocket = new THREE.Mesh(
-          new THREE.Architecture.DoorGeometry({ operation: 'pocket', trimless: true, returnGrille: true }),
-          [mat, mat, metal]
+          pocketGeo,
+          THREE.Architecture.materials(pocketGeo, { frame: mat, hardware: metal })
         );
         pocket.name = 'PR2_TrimlessPocket';
         pocket.position.set(3, 0, 0);
@@ -10880,5 +10881,123 @@ fn test_kit_landscape_and_furniture_polish_e2e() {
         "ShiplapFence backing primitive must have its own darker material distinct from posts"
     );
     let usdz = transcode_three_to_usdz(script).expect("transcode_three_to_usdz kit polish");
+    assert!(usdz.len() > 4096, "Expected non-trivial USDZ output");
+}
+
+#[test]
+fn test_kit_door_and_cabinet_polish_e2e() {
+    let script = r#"
+        const white = new THREE.MeshStandardMaterial({ color: 0xf4f4f2, roughness: 0.6, metalness: 0.0 });
+        const oak = new THREE.MeshStandardMaterial({ color: 0xc8ae88, roughness: 0.55, metalness: 0.0 });
+        const blackHw = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.35, metalness: 0.85 });
+
+        // 1. Flush full-recess trimless pocket door rig
+        const flushPocket = THREE.Architecture.createDoorGroup(
+            { name: 'FlushPocket', operation: 'pocket', width: 0.9144, pocketRecess: 'flush', trimless: true },
+            { frame: white, leaf: oak, hardware: blackHw }
+        );
+        const leafTravel = flushPocket.userData.door.leaves[0].travel;
+        if (Math.abs(leafTravel - (0.9144 - 0.004)) > 1e-3) {
+            throw new Error('Expected full flush pocket travel ~0.9104m, got ' + leafTravel);
+        }
+        scene.add(flushPocket);
+
+        // 2. Bypass closet rig with matte-black hardware -> satin clear aluminum track & soft reveal cup
+        const bypassCloset = THREE.Architecture.createDoorGroup(
+            { name: 'BypassCloset', operation: 'bypass', leaves: 2, width: 1.8 },
+            { frame: white, leaf: white, hardware: blackHw }
+        );
+        bypassCloset.position.set(2.5, 0, 0);
+        scene.add(bypassCloset);
+
+        // 3. Handleless gola cabinet -> soft reveal channel decoupled from matte-black hardware
+        const golaGeo = new THREE.Interior.CabinetGeometry({
+            type: 'base',
+            width: 0.9,
+            doorStyle: 'gola',
+            hardware: 'none',
+        });
+        if (!golaGeo.userData.materialSlots.includes('reveal') || golaGeo.userData.materialSlots.includes('hardware')) {
+            throw new Error('Expected gola CabinetGeometry to emit reveal slot instead of hardware: ' + JSON.stringify(golaGeo.userData.materialSlots));
+        }
+        const golaCab = new THREE.Mesh(
+            golaGeo,
+            THREE.Interior.materials(golaGeo, { cabinet_front: 'matte-white', cabinet_box: 'matte-white', hardware: 'matte-black' })
+        );
+        golaCab.name = 'GolaCab';
+        golaCab.position.set(-2.5, 0, 0);
+        scene.add(golaCab);
+    "#;
+
+    let validated =
+        validate_three_script(script).expect("validate_three_script door/cabinet polish");
+    assert!(
+        !validated.diagnostics.iter().any(|d| d.severity == "error"),
+        "Unexpected errors: {:?}",
+        validated.diagnostics
+    );
+    let glb = transcode_three_to_glb(script).expect("transcode_three_to_glb door/cabinet polish");
+    assert!(glb.len() > 4096, "Expected non-trivial GLB output");
+
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("parse door/cabinet polish GLB");
+    let nodes = gltf["nodes"].as_array().expect("nodes");
+    let meshes = gltf["meshes"].as_array().expect("meshes");
+    let mats = gltf["materials"].as_array().expect("materials");
+
+    // Verify BypassCloset_frame exports 2 primitives (frame + satin clear-aluminum track)
+    let by_frame = nodes
+        .iter()
+        .find(|n| n["name"].as_str() == Some("BypassCloset_frame"))
+        .expect("BypassCloset_frame node");
+    let by_prims = meshes[by_frame["mesh"].as_u64().unwrap() as usize]["primitives"]
+        .as_array()
+        .expect("BypassCloset_frame prims");
+    assert_eq!(
+        by_prims.len(),
+        2,
+        "BypassCloset_frame must emit 2 primitives (frame + satin aluminum track)"
+    );
+    let track_mat_idx = by_prims[1]["material"].as_u64().unwrap() as usize;
+    let track_pbr = &mats[track_mat_idx]["pbrMetallicRoughness"];
+    let track_met = track_pbr["metallicFactor"].as_f64().unwrap_or(1.0);
+    let track_r = track_pbr["baseColorFactor"][0].as_f64().unwrap_or(0.0);
+    assert!(
+        track_met <= 0.35 && track_r > 0.45,
+        "Bypass track must default to bright low-metalness satin aluminum (met={track_met}, r={track_r})"
+    );
+
+    // Verify FlushPocket_frame exports 2 primitives (trimless frame + reveal slot/groove)
+    let fp_frame = nodes
+        .iter()
+        .find(|n| n["name"].as_str() == Some("FlushPocket_frame"))
+        .expect("FlushPocket_frame node");
+    let fp_prims = meshes[fp_frame["mesh"].as_u64().unwrap() as usize]["primitives"]
+        .as_array()
+        .expect("FlushPocket_frame prims");
+    assert_eq!(
+        fp_prims.len(),
+        2,
+        "Trimless FlushPocket_frame must emit 2 primitives (frame + reveal slot/groove)"
+    );
+
+    // Verify GolaCab has NO matte-black (very dark < 0.05 linear) material
+    let gola_node =
+        nodes.iter().find(|n| n["name"].as_str() == Some("GolaCab")).expect("GolaCab node");
+    let gola_prims = meshes[gola_node["mesh"].as_u64().unwrap() as usize]["primitives"]
+        .as_array()
+        .expect("GolaCab prims");
+    for prim in gola_prims {
+        let mi = prim["material"].as_u64().unwrap() as usize;
+        let r = mats[mi]["pbrMetallicRoughness"]["baseColorFactor"][0].as_f64().unwrap_or(1.0);
+        assert!(
+            r > 0.12,
+            "GolaCab reveal channel must not inherit matte-black hardware (linear r={r})"
+        );
+    }
+
+    let usdz = three_live_compiler::transcode_three_to_usdz(script)
+        .expect("transcode_three_to_usdz door/cabinet polish");
     assert!(usdz.len() > 4096, "Expected non-trivial USDZ output");
 }
