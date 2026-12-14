@@ -791,6 +791,43 @@ public struct XRLiveLighting: Codable, Equatable, Sendable {
   }
 }
 
+/// Normalized `userData.xr.planarMirror` options for opt-in off-axis planar reflections.
+public struct XRLivePlanarMirror: Codable, Equatable, Sendable {
+  /// Offscreen reflection texture resolution in pixels (`64...2048`, default `512`).
+  public let resolution: Int
+  /// Surface roughness controlling reflection attenuation/blur (`0...1`, default `0.04`).
+  public let roughness: Double
+  /// Maximum camera distance in meters before automatic PMREM fallback (`0.5...100`, default `8.0`).
+  public let maxDistance: Double
+  /// Unit outward normal in node-local space (default `(0, 0, 1)`).
+  public let normal: SIMD3<Double>
+  /// Hex tint multiplier (`#rrggbb`, default `#ffffff`).
+  public let tint: String
+  /// MSAA sample count for offscreen reflection pass (`0...8`, default `4`).
+  public let samples: Int
+  /// Oblique near-plane clip bias in meters (`0...0.1`, default `0.003`).
+  public let clipBias: Double
+
+  public init(
+    resolution: Int = 512,
+    roughness: Double = 0.04,
+    maxDistance: Double = 8.0,
+    normal: SIMD3<Double> = SIMD3<Double>(0, 0, 1),
+    tint: String = "#ffffff",
+    samples: Int = 4,
+    clipBias: Double = 0.003
+  ) {
+    let nLen = simd_length(normal)
+    self.resolution = Int(XRJSON.clampNum(Double(resolution), 64, 2048, 512).rounded())
+    self.roughness = XRJSON.clampNum(roughness, 0.0, 1.0, 0.04)
+    self.maxDistance = XRJSON.clampNum(maxDistance, 0.5, 100.0, 8.0)
+    self.normal = (nLen.isFinite && nLen > 1e-6) ? (normal / nLen) : SIMD3<Double>(0, 0, 1)
+    self.tint = XRJSON.safeHexColor(tint, fallback: "#ffffff")
+    self.samples = Int(XRJSON.clampNum(Double(samples), 0, 8, 4).rounded())
+    self.clipBias = XRJSON.clampNum(clipBias, 0.0, 0.1, 0.003)
+  }
+}
+
 /// Canonical, fully-normalized trait set for one glTF node (`NormalizedXRTraits` in TS).
 public struct XRLiveNodeTraits: Codable, Sendable, Equatable {
   /// `"1-hand"` or `"2-hand"`.
@@ -831,6 +868,8 @@ public struct XRLiveNodeTraits: Codable, Sendable, Equatable {
   public var mobility: String?
   /// Physical time-of-day & dusk lamp switching metadata (`userData.xr.lighting`).
   public var lighting: XRLiveLighting?
+  /// Opt-in real-time off-axis planar mirror metadata (`userData.xr.planarMirror`).
+  public var planarMirror: XRLivePlanarMirror?
   public var anchorPersist: XRLiveAnchorPersist?
   public var bloom: XRLiveBloom?
   public var outline: XRLiveOutline?
@@ -862,6 +901,7 @@ public struct XRLiveNodeTraits: Codable, Sendable, Equatable {
       && gaze == nil && explode == nil && cutaway == nil && !boundsIgnore && collider == nil
       && mobility == nil
       && lighting == nil
+      && planarMirror == nil
       && anchorPersist == nil && bloom == nil
       && outline == nil
       && ik == nil && lod == nil && navigable == nil && interact == nil && sync == nil
@@ -972,6 +1012,31 @@ public enum XRLiveTraitParser {
       fadeWidth: fadeWidth,
       emissivePeak: emissivePeak,
       targetMesh: targetMesh)
+  }
+
+  /// Parses `userData.xr.planarMirror` (`true` or `{ resolution, roughness, maxDistance, ... }`).
+  public static func parsePlanarMirror(_ raw: Any?) -> XRLivePlanarMirror? {
+    if let b = XRJSON.bool(raw) {
+      return b ? XRLivePlanarMirror() : nil
+    }
+    guard let r = XRJSON.object(raw) else { return nil }
+    if XRJSON.bool(r["enabled"]) == false { return nil }
+    var normal = SIMD3<Double>(0, 0, 1)
+    if let v = XRJSON.finiteVec3(r["normal"]) {
+      let len = simd_length(v)
+      if len > 1e-6 {
+        normal = v / len
+      }
+    }
+    return XRLivePlanarMirror(
+      resolution: Int(XRJSON.clampNum(r["resolution"], 64, 2048, 512).rounded()),
+      roughness: XRJSON.clampNum(r["roughness"], 0.0, 1.0, 0.04),
+      maxDistance: XRJSON.clampNum(r["maxDistance"], 0.5, 100.0, 8.0),
+      normal: normal,
+      tint: XRJSON.safeHexColor(r["tint"], fallback: "#ffffff"),
+      samples: Int(XRJSON.clampNum(r["samples"], 0, 8, 4).rounded()),
+      clipBias: XRJSON.clampNum(r["clipBias"], 0.0, 0.1, 0.003)
+    )
   }
 
   /// Normalizes `userData.xr.collider` into `"false"`, `"true"`, `"box"`, `"capsule"`, or `"only"`.
@@ -1756,6 +1821,7 @@ public enum XRLiveTraitParser {
     out.collider = parseCollider(r["collider"])
     out.mobility = parseMobility(r["mobility"])
     out.lighting = parseLightingFromXR(r)
+    out.planarMirror = parsePlanarMirror(r["planarMirror"])
     out.bloom = parseBloom(r["bloom"])
     out.outline = parseOutline(r["outline"])
     out.ik = parseIK(r["ik"])
@@ -1868,6 +1934,11 @@ public enum XRLiveTraitParser {
       r["lod"] = ld
     } else if let ld = d["lod"] {
       r["lod"] = ld
+    }
+    if let pm = gather("planarMirror") {
+      r["planarMirror"] = pm
+    } else if let pm = d["planarMirror"] {
+      r["planarMirror"] = pm
     }
     return normalize(r)
   }

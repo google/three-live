@@ -1387,6 +1387,61 @@ export interface NormalizedXRTraits {
   collidable?: true;
   /** Physical time-of-day & dusk lamp switching metadata (`userData.xr.lighting`). */
   lighting?: LightingTraitOptions;
+  /** Opt-in real-time off-axis planar reflection mirror (`userData.xr.planarMirror`). */
+  planarMirror?: PlanarMirrorOptions;
+}
+
+/** Normalized `userData.xr.planarMirror` options for real-time off-axis planar reflections. */
+export interface PlanarMirrorOptions {
+  /** Offscreen reflection render-target resolution in pixels (`64..2048`, default `512`). */
+  readonly resolution: number;
+  /** Surface roughness controlling reflection attenuation/blur (`0..1`, default `0.04`). */
+  readonly roughness: number;
+  /** Maximum camera distance in meters before automatic PMREM fallback (`0.5..100`, default `8.0`). */
+  readonly maxDistance: number;
+  /** Unit outward normal in node-local space (default `[0, 0, 1]`). */
+  readonly normal: TraitVec3;
+  /** Hex tint multiplier applied to the reflected image (default `'#ffffff'`). */
+  readonly tint: string;
+  /** MSAA sample count for offscreen reflection pass (`0..8`, default `4`). */
+  readonly samples: number;
+  /** Oblique near-plane clip bias in meters (`0..0.1`, default `0.003`). */
+  readonly clipBias: number;
+}
+
+/** Parses `userData.xr.planarMirror` (`true` or `{ resolution, roughness, maxDistance, ... }`). */
+export function parsePlanarMirror(raw: unknown): PlanarMirrorOptions | null {
+  if (!raw) return null;
+  if (raw === true) {
+    return {
+      resolution: 512,
+      roughness: 0.04,
+      maxDistance: 8.0,
+      normal: [0, 0, 1],
+      tint: '#ffffff',
+      samples: 4,
+      clipBias: 0.003,
+    };
+  }
+  const r = asRecord(raw);
+  if (!r || r['enabled'] === false) return null;
+  let normal: TraitVec3 = [0, 0, 1];
+  if (isFiniteVec3(r['normal'])) {
+    const [nx, ny, nz] = r['normal'];
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-6) {
+      normal = [nx / len, ny / len, nz / len];
+    }
+  }
+  return {
+    resolution: Math.round(clampNum(r['resolution'], 64, 2048, 512)),
+    roughness: clampNum(r['roughness'], 0, 1, 0.04),
+    maxDistance: clampNum(r['maxDistance'], 0.5, 100, 8.0),
+    normal,
+    tint: safeHexColor(r['tint'], '#ffffff'),
+    samples: Math.round(clampNum(r['samples'], 0, 8, 4)),
+    clipBias: clampNum(r['clipBias'], 0, 0.1, 0.003),
+  };
 }
 
 /** Canonical `userData.xr.lighting.role` / `lightRole` / `emissiveRole` values. */
@@ -1779,6 +1834,8 @@ export function normalizeXRTraits(raw: unknown): NormalizedXRTraits | null {
   if (mobility) out.mobility = mobility;
   const lighting = parseLightingFromXR(r);
   if (lighting) out.lighting = lighting;
+  const planarMirror = parsePlanarMirror(r['planarMirror']);
+  if (planarMirror) out.planarMirror = planarMirror;
   const navigable = parseNavigable(
     r['navigable'] ??
       (r['walkable'] !== undefined
@@ -1932,6 +1989,12 @@ export function buildXRSceneCoreExtension(
     };
   }
   if (typeof n.sync === 'boolean') comp['sync'] = {enabled: n.sync};
+  if (n.planarMirror) {
+    comp['planarMirror'] = {
+      ...n.planarMirror,
+      normal: [...n.planarMirror.normal],
+    };
+  }
   for (const ext of XR_TRAIT_EXTENSIONS) ext.sceneCore(n, comp);
   return comp;
 }
@@ -1978,6 +2041,7 @@ export function flattenXRTraitsForUsd(
   }
   if (n.physics) out['physics'] = n.physics;
   if (n.orbit) put('orbit', n.orbit);
+  if (n.planarMirror) put('planarMirror', n.planarMirror);
   if (n.handles) {
     out['handles'] = true;
     put('handles', n.handles);
@@ -2205,6 +2269,7 @@ const CANONICAL_XR_KEYS: ReadonlySet<string> = new Set([
   'fadeWidth',
   'emissivePeak',
   'targetMesh',
+  'planarMirror',
   'material',
   'traits',
   'schemaVersion',
@@ -2969,6 +3034,41 @@ export function validateXRTraits(
     if (Array.isArray(lodObj['ratios'])) {
       for (let i = 0; i < Math.min(7, lodObj['ratios'].length); i++) {
         checkRange(`lod.ratios[${i}]`, lodObj['ratios'][i], 0.05, 1);
+      }
+    }
+  }
+  const mirrorObj = asRecord(r['planarMirror']);
+  if (mirrorObj && mirrorObj['enabled'] !== false) {
+    checkRange('planarMirror.resolution', mirrorObj['resolution'], 64, 2048);
+    checkRange('planarMirror.roughness', mirrorObj['roughness'], 0, 1);
+    checkRange('planarMirror.maxDistance', mirrorObj['maxDistance'], 0.5, 100);
+    checkRange('planarMirror.samples', mirrorObj['samples'], 0, 8);
+    checkRange('planarMirror.clipBias', mirrorObj['clipBias'], 0, 0.1);
+    if (mirrorObj['normal'] !== undefined) {
+      const nv = mirrorObj['normal'];
+      const okVec =
+        isFiniteVec3(nv) && Math.hypot(nv[0], nv[1], nv[2]) > 1e-6;
+      if (!okVec) {
+        pushDiag(
+          'TL202',
+          `userData.xr.planarMirror.normal on node '${nodeName}' must be a non-zero finite [x, y, z] vector.`,
+          'Use a unit outward normal such as [0, 0, 1].',
+        );
+      }
+    }
+    if (mirrorObj['tint'] !== undefined) {
+      const rawTint =
+        typeof mirrorObj['tint'] === 'string' ? mirrorObj['tint'].trim() : '';
+      if (
+        rawTint.length === 0 ||
+        rawTint.length > 16 ||
+        !/^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawTint)
+      ) {
+        pushDiag(
+          'TL202',
+          `userData.xr.planarMirror.tint on node '${nodeName}' must be a #rgb or #rrggbb hex color string.`,
+          'Use a hex color such as "#ffffff" or "#e8f0ff".',
+        );
       }
     }
   }

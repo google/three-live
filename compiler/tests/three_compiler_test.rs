@@ -10702,3 +10702,69 @@ fn test_phase5a_spatial_lint_tl309_floating_and_tl310_walkable_steps() {
         audit_tl309
     );
 }
+
+#[test]
+fn test_phase5b_planar_mirror_schema_glb_usdz() {
+    use three_live_compiler::{
+        transcode_three_to_glb, transcode_three_to_usdz, validate_three_script,
+    };
+
+    let script = r#"
+        const mirror = new THREE.Mesh(
+            new THREE.PlaneGeometry(1.4, 2.0),
+            new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1.0, roughness: 0.04 })
+        );
+        mirror.name = 'VanityMirror';
+        mirror.position.set(0, 1.2, -1.5);
+        mirror.userData.xr = {
+            planarMirror: {
+                resolution: 512,
+                roughness: 0.04,
+                maxDistance: 8.0,
+                tint: '#f8fafc',
+                samples: 4,
+            }
+        };
+        scene.add(mirror);
+    "#;
+
+    let scene = validate_three_script(script).expect("validate_three_script planarMirror");
+    assert!(
+        !scene.diagnostics.iter().any(|d| d.code == "TL201" || d.code == "TL202"),
+        "Valid userData.xr.planarMirror must emit zero TL201/TL202 warnings, got {:?}",
+        scene.diagnostics
+    );
+
+    let glb = transcode_three_to_glb(script).expect("transcode_three_to_glb planarMirror");
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let glb_json = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
+    assert!(
+        glb_json.contains("\"planarMirror\""),
+        "GLB JSON must preserve userData.xr.planarMirror metadata"
+    );
+
+    let usdz = transcode_three_to_usdz(script).expect("transcode_three_to_usdz planarMirror");
+    assert!(usdz.len() > 256, "USDZ export with planarMirror trait must succeed");
+    // Inspect uncompressed USDA payload inside USDZ archive for flattened planarMirror customData
+    let usda_text = String::from_utf8_lossy(&usdz);
+    assert!(
+        usda_text.contains("planarMirrorResolution") && usda_text.contains("planarMirrorTint"),
+        "USDZ customData must preserve flattened planarMirror attributes"
+    );
+
+    // Verify out-of-range planarMirror fields emit TL202 diagnostic
+    let bad_script = r#"
+        const bad = new THREE.Mesh(
+            new THREE.PlaneGeometry(1, 1),
+            new THREE.MeshStandardMaterial({ color: 0xffffff })
+        );
+        bad.userData.xr = { planarMirror: { resolution: 16, roughness: 2.5, normal: [0, 0, 0] } };
+        scene.add(bad);
+    "#;
+    let bad_scene = validate_three_script(bad_script).expect("validate bad planarMirror");
+    assert!(
+        bad_scene.diagnostics.iter().any(|d| d.code == "TL202"),
+        "Out-of-range planarMirror fields must emit TL202, got {:?}",
+        bad_scene.diagnostics
+    );
+}
