@@ -121,6 +121,20 @@ function getHost(): ThreeLiveHostContractV1 | undefined {
   return capturedHost ?? getInternalHost();
 }
 
+let setDeferredNativeAOImpl: ((enabled: boolean) => void) | null = null;
+let takeDeferredNativeAOImpl: (() => Record<string, unknown> | null) | null =
+  null;
+// Bootstrap host-only deferred AO hooks: captured by trusted host runtimes (Node)
+// before calling `installSandboxHardening()`, which deletes and permanently locks them.
+g['__three_live_set_deferred_ao__'] = (enabled: boolean) => {
+  assertNotInUserScript('__three_live_set_deferred_ao__');
+  setDeferredNativeAOImpl?.(Boolean(enabled));
+};
+g['__three_live_take_deferred_ao__'] = () => {
+  assertNotInUserScript('__three_live_take_deferred_ao__');
+  return takeDeferredNativeAOImpl ? takeDeferredNativeAOImpl() : null;
+};
+
 function ensureHostedAuthorGlobals(): void {
   if (typeof g['THREE'] === 'undefined') {
     g['THREE'] = THREE;
@@ -139,7 +153,9 @@ function ensureHostedAuthorGlobals(): void {
     ) => readonly [Uint8Array, Uint8Array];
   };
 
-  installAOBakerExtension(THREE, getSharedRegistry());
+  const aoExt = installAOBakerExtension(THREE, getSharedRegistry());
+  setDeferredNativeAOImpl = aoExt.setDeferredNativeAO;
+  takeDeferredNativeAOImpl = aoExt.takeDeferredNativeAO;
   getSharedRegistry().bakeUsdzMeshesAO = bakeUsdzMeshesAO;
 
   if (typeof g['__three_live_reset_scene__'] !== 'function') {
@@ -158,6 +174,7 @@ function ensureHostedAuthorGlobals(): void {
 
     const resetFn = () => {
       clearAuthorWarnings();
+      takeDeferredNativeAOImpl?.();
       delete g['__three_live_sim_time_ms__'];
       delete g['__three_live_raf_cb__'];
       delete g['__three_live_in_step__'];
@@ -308,6 +325,28 @@ function resetSceneInternal(): void {
   } else if (typeof g['__three_live_reset_scene__'] === 'function') {
     g['__three_live_reset_scene__']();
   }
+}
+
+/** Enables/disables deferred native Rust AO baking (host-only, blocked after hardening). */
+export function setDeferredNativeAO(enabled: boolean): void {
+  assertNotInUserScript('ThreeEngine.setDeferredNativeAO');
+  if (sandboxHardened) {
+    throw new EvalError(
+      'SecurityError: ThreeEngine.setDeferredNativeAO cannot be invoked after installSandboxHardening()',
+    );
+  }
+  setDeferredNativeAOImpl?.(Boolean(enabled));
+}
+
+/** Consumes and returns any pending deferred native AO request (host-only, blocked after hardening). */
+export function takeDeferredNativeAO(): Record<string, unknown> | null {
+  assertNotInUserScript('ThreeEngine.takeDeferredNativeAO');
+  if (sandboxHardened) {
+    throw new EvalError(
+      'SecurityError: ThreeEngine.takeDeferredNativeAO cannot be invoked after installSandboxHardening()',
+    );
+  }
+  return takeDeferredNativeAOImpl ? takeDeferredNativeAOImpl() : null;
 }
 
 /** Resets `globalThis.scene`, `camera`, `animate`, and non-baseline globals. */
@@ -1078,16 +1117,22 @@ export function installSandboxHardening(
       configurable: false,
     });
   } catch {}
-  try {
-    delete g['__three_live_set_limits__'];
-  } catch {}
-  try {
-    Object.defineProperty(g, '__three_live_set_limits__', {
-      value: undefined,
-      writable: false,
-      configurable: false,
-    });
-  } catch {}
+  for (const bootstrapKey of [
+    '__three_live_set_limits__',
+    '__three_live_set_deferred_ao__',
+    '__three_live_take_deferred_ao__',
+  ]) {
+    try {
+      delete g[bootstrapKey];
+    } catch {}
+    try {
+      Object.defineProperty(g, bootstrapKey, {
+        value: undefined,
+        writable: false,
+        configurable: false,
+      });
+    } catch {}
+  }
 
   // tslint:disable-next-line:no-any
   const freezeObjAndProto = (obj: any): void => {

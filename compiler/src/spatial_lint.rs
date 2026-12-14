@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Automated 3D Spatial, Frustum, Grounding, Lighting, and Accessibility Linter (`TL301–TL307`,
-//! `TL601–TL606`).
+//! Automated 3D Spatial, Frustum, Grounding, Walkability, Lighting, and Accessibility Linter
+//! (`TL301–TL310`, `TL601–TL606`).
 
 use crate::scene::{CameraConfig, Diagnostic, SceneGraph};
 use serde::{Deserialize, Serialize};
@@ -1548,6 +1548,24 @@ pub fn build_validation_report(
     // TL308: Coplanar same-facing face overlap across the whole hierarchy (z-fighting)
     lint_coplanar_face_overlap(scene, &world_matrices, &effective_vis, &mut diagnostics);
 
+    // TL309: Floating grounded props above walkable/terrain surfaces
+    lint_floating_grounded_props(
+        scene,
+        &world_matrices,
+        &node_aabbs,
+        &effective_vis,
+        &mut diagnostics,
+    );
+
+    // TL310: Walkable-surface step-continuity / impassable step-height gaps
+    lint_walkable_step_continuity(
+        scene,
+        &world_matrices,
+        &node_aabbs,
+        &effective_vis,
+        &mut diagnostics,
+    );
+
     // TL307: Ground Plane Alignment (y = 0.0)
     if scene_aabb.is_valid() {
         let min_y = scene_aabb.min[1];
@@ -1844,6 +1862,1268 @@ fn lint_coplanar_face_overlap(
             line: None,
             column: None,
             hint: None,
+        });
+    }
+}
+
+const TL309_CONTACT_EPS: f32 = 0.035;
+const TL309_MIN_GAP: f32 = 0.04;
+const TL309_MAX_GAP: f32 = 2.0;
+const TL309_MAX_TRIS: usize = 500_000;
+const TL309_MAX_NODES: usize = 2048;
+const TL309_MAX_DIAGNOSTICS: usize = 20;
+
+const TL310_MAX_STEP_HEIGHT: f32 = 0.245;
+const TL310_MAX_STEP_DIAG_GAP: f32 = 1.50;
+const TL310_CONNECT_HORIZ: f32 = 0.40;
+const TL310_SEAM_HORIZ: f32 = 0.35;
+const TL310_MIN_PATCH_AREA: f32 = 0.04;
+const TL310_MAX_TRIS: usize = 500_000;
+const TL310_MAX_PATCHES: usize = 2048;
+const TL310_MAX_DIAGNOSTICS: usize = 20;
+
+#[inline]
+fn mat4_det3x3(m: &[f32; 16]) -> f32 {
+    m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2])
+        + m[8] * (m[1] * m[6] - m[5] * m[2])
+}
+
+struct UpwardTri {
+    a: [f32; 3],
+    b: [f32; 3],
+    c: [f32; 3],
+    min_x: f32,
+    max_x: f32,
+    min_z: f32,
+    max_z: f32,
+    min_y: f32,
+    node: usize,
+}
+
+fn node_display_name(scene: &SceneGraph, i: usize) -> String {
+    if let Some(n) = scene.nodes.get(i) {
+        if !n.name.is_empty() {
+            return n.name.clone();
+        }
+        if let Some(mi) = n.mesh {
+            if let Some(m) = scene.meshes.get(mi) {
+                if !m.name.is_empty() {
+                    return m.name.clone();
+                }
+            }
+        }
+    } else if let Some(m) = scene.meshes.get(i) {
+        if !m.name.is_empty() {
+            return m.name.clone();
+        }
+    }
+    format!("Node_{}", i)
+}
+
+fn node_has_walkable_trait_or_ancestor(scene: &SceneGraph, mut idx: usize) -> bool {
+    if scene.nodes.is_empty() {
+        return scene
+            .meshes
+            .get(idx)
+            .and_then(|m| m.xr_normalized.as_ref().or(m.xr_traits.as_ref()))
+            .and_then(|v| v.as_object())
+            .and_then(|o| o.get("navigable"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.eq_ignore_ascii_case("walkable"))
+            .unwrap_or(false);
+    }
+    let mut visited = [usize::MAX; 32];
+    let mut hops = 0usize;
+    while hops < visited.len() {
+        if visited[..hops].contains(&idx) {
+            break;
+        }
+        visited[hops] = idx;
+        let Some(node) = scene.nodes.get(idx) else {
+            break;
+        };
+        if node
+            .xr_normalized
+            .as_ref()
+            .or(node.xr_traits.as_ref())
+            .and_then(|v| v.as_object())
+            .and_then(|o| o.get("navigable"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.eq_ignore_ascii_case("walkable"))
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        match node.parent {
+            Some(p) if p < scene.nodes.len() => {
+                idx = p;
+                hops += 1;
+            }
+            _ => break,
+        }
+    }
+    false
+}
+
+/// Splits an identifier like `PatioChair_01`, `LivingRoomSofa`, or `front-porch-slab` into
+/// lowercase alphanumeric word tokens along separators and camelCase/PascalCase boundaries.
+fn split_identifier_words(name: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = name.chars().collect();
+    for i in 0..chars.len() {
+        let ch = chars[i];
+        if !ch.is_ascii_alphanumeric() {
+            if !cur.is_empty() {
+                words.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        let prev = if i > 0 { Some(chars[i - 1]) } else { None };
+        let next = chars.get(i + 1).copied();
+        let split_before = if cur.is_empty() {
+            false
+        } else if let Some(p) = prev {
+            (p.is_ascii_lowercase() && ch.is_ascii_uppercase())
+                || (p.is_ascii_alphabetic() && ch.is_ascii_digit())
+                || (p.is_ascii_digit() && ch.is_ascii_alphabetic())
+                || (p.is_ascii_uppercase()
+                    && ch.is_ascii_uppercase()
+                    && next.map(|n| n.is_ascii_lowercase()).unwrap_or(false))
+        } else {
+            false
+        };
+        if split_before && !cur.is_empty() {
+            words.push(std::mem::take(&mut cur));
+        }
+        cur.push(ch.to_ascii_lowercase());
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+fn words_contain_any(words: &[String], candidates: &[&str]) -> bool {
+    words.iter().any(|w| candidates.iter().any(|c| w == c))
+}
+
+fn head_noun_word(words: &[String]) -> Option<&str> {
+    const TRAILING_MODIFIERS: &[&str] = &[
+        "north", "south", "east", "west", "left", "right", "front", "back", "rear", "side",
+        "upper", "lower", "top", "bottom", "main", "mid", "middle", "center", "inner", "outer",
+        "mesh", "node", "group", "part", "piece", "section", "segment", "surface", "zone", "base",
+        "a", "b", "c", "d", "l", "r", "n", "s", "e", "w",
+    ];
+    for w in words.iter().rev() {
+        if w.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if TRAILING_MODIFIERS.contains(&w.as_str()) {
+            continue;
+        }
+        return Some(w.as_str());
+    }
+    words.last().map(|s| s.as_str())
+}
+
+fn is_walkable_surface_name(name: &str) -> bool {
+    const NON_WALKABLE_NOUNS: &[&str] = &[
+        "chair",
+        "chairs",
+        "sofa",
+        "couch",
+        "table",
+        "desk",
+        "bench",
+        "stool",
+        "stools",
+        "lamp",
+        "light",
+        "lights",
+        "railing",
+        "rail",
+        "rails",
+        "baluster",
+        "balusters",
+        "post",
+        "posts",
+        "fence",
+        "gate",
+        "wall",
+        "walls",
+        "door",
+        "window",
+        "swing",
+        "umbrella",
+        "planter",
+        "pot",
+        "grill",
+        "cushion",
+        "pillow",
+        "rug",
+        "mat",
+        "mower",
+        "bike",
+        "car",
+        "heater",
+        "box",
+        "crate",
+        "prop",
+        "cube",
+        "sphere",
+        "cylinder",
+        "sign",
+        "tree",
+        "shrub",
+        "bush",
+        "plant",
+        "hedge",
+        "furniture",
+        "cabinet",
+        "shelf",
+        "bed",
+        "ottoman",
+        "lounger",
+        "umbrella",
+        "canopy",
+        "pergola",
+        "roof",
+        "ceiling",
+        "stringer",
+        "handrail",
+        "newel",
+        "riser",
+        "skirt",
+    ];
+    const WALKABLE_NOUNS: &[&str] = &[
+        "floor",
+        "floors",
+        "ground",
+        "terrain",
+        "slab",
+        "slabs",
+        "deck",
+        "decking",
+        "patio",
+        "porch",
+        "terrace",
+        "lawn",
+        "yard",
+        "sidewalk",
+        "walkway",
+        "driveway",
+        "road",
+        "pavement",
+        "paver",
+        "pavers",
+        "landing",
+        "stair",
+        "stairs",
+        "staircase",
+        "step",
+        "steps",
+        "tread",
+        "treads",
+        "ramp",
+        "platform",
+        "stage",
+        "bridge",
+        "threshold",
+        "plaza",
+        "courtyard",
+        "path",
+        "pathway",
+        "balcony",
+        "veranda",
+        "stoop",
+        "walk",
+    ];
+    let words = split_identifier_words(name);
+    if words.is_empty() || words_contain_any(&words, NON_WALKABLE_NOUNS) {
+        return false;
+    }
+    head_noun_word(&words).map(|h| WALKABLE_NOUNS.contains(&h)).unwrap_or(false)
+}
+
+fn is_stair_or_ramp_name(name: &str) -> bool {
+    const NON_WALKABLE_NOUNS: &[&str] = &[
+        "railing",
+        "rail",
+        "rails",
+        "baluster",
+        "balusters",
+        "post",
+        "posts",
+        "handrail",
+        "newel",
+        "stringer",
+        "wall",
+        "lamp",
+        "light",
+        "chair",
+        "table",
+        "sign",
+    ];
+    let words = split_identifier_words(name);
+    if words.is_empty() || words_contain_any(&words, NON_WALKABLE_NOUNS) {
+        return false;
+    }
+    words_contain_any(
+        &words,
+        &["stair", "stairs", "staircase", "step", "steps", "tread", "treads", "landing", "ramp"],
+    )
+}
+
+fn is_exempt_from_tl309(scene: &SceneGraph, ni: usize, name: &str) -> bool {
+    let xr = if !scene.nodes.is_empty() {
+        scene.nodes.get(ni).and_then(|n| n.xr_normalized.as_ref().or(n.xr_traits.as_ref()))
+    } else {
+        scene.meshes.get(ni).and_then(|m| m.xr_normalized.as_ref().or(m.xr_traits.as_ref()))
+    };
+    if let Some(obj) = xr.and_then(|v| v.as_object()) {
+        if obj.contains_key("orbit")
+            || obj.contains_key("follow")
+            || obj.contains_key("billboard")
+            || obj.contains_key("particles")
+            || obj.contains_key("zone")
+        {
+            return true;
+        }
+        let anchor_str = match obj.get("anchor") {
+            Some(serde_json::Value::String(s)) => Some(s.as_str()),
+            Some(serde_json::Value::Object(a)) => a.get("target").and_then(|t| t.as_str()),
+            _ => None,
+        };
+        if let Some(a) = anchor_str {
+            if a.eq_ignore_ascii_case("wall")
+                || a.eq_ignore_ascii_case("ceiling")
+                || a.eq_ignore_ascii_case("vertical")
+            {
+                return true;
+            }
+        }
+    }
+    let words = split_identifier_words(name);
+    if words.is_empty() {
+        return false;
+    }
+    // Check head noun + explicit aerial/wall/ceiling/environment words on word boundaries only,
+    // so compound furniture names like `LivingRoomSofa` or `DesignerChair` are never exempted.
+    const ALWAYS_EXEMPT_WORDS: &[&str] = &[
+        "sky",
+        "skybox",
+        "skydome",
+        "backdrop",
+        "environment",
+        "cloud",
+        "clouds",
+        "sun",
+        "moon",
+        "star",
+        "stars",
+        "sconce",
+        "pendant",
+        "chandelier",
+        "ceiling",
+        "roof",
+        "soffit",
+        "fascia",
+        "gutter",
+        "canopy",
+        "awning",
+        "beam",
+        "rafter",
+        "joist",
+        "truss",
+        "lintel",
+        "header",
+        "window",
+        "curtain",
+        "curtains",
+        "blind",
+        "blinds",
+        "painting",
+        "artwork",
+        "plaque",
+        "foliage",
+        "leaf",
+        "leaves",
+        "crown",
+        "branch",
+        "branches",
+        "twig",
+        "bulb",
+        "vent",
+        "duct",
+        "pipe",
+        "wire",
+        "cable",
+        "shutter",
+        "cornice",
+    ];
+    const HEAD_EXEMPT_WORDS: &[&str] = &[
+        "mirror",
+        "sign",
+        "signage",
+        "light",
+        "lights",
+        "fixture",
+        "hood",
+        "room",
+        "shell",
+        "enclosure",
+        "interior",
+        "exterior",
+        "scene",
+        "stage",
+    ];
+    if words_contain_any(&words, ALWAYS_EXEMPT_WORDS) {
+        return true;
+    }
+    head_noun_word(&words).map(|h| HEAD_EXEMPT_WORDS.contains(&h)).unwrap_or(false)
+}
+
+#[inline]
+fn tri_height_at_xz(tri: &UpwardTri, x: f32, z: f32) -> Option<f32> {
+    if x < tri.min_x - 1e-4 || x > tri.max_x + 1e-4 || z < tri.min_z - 1e-4 || z > tri.max_z + 1e-4
+    {
+        return None;
+    }
+    let ax = tri.a[0];
+    let az = tri.a[2];
+    let bx = tri.b[0];
+    let bz = tri.b[2];
+    let cx = tri.c[0];
+    let cz = tri.c[2];
+    let v0x = bx - ax;
+    let v0z = bz - az;
+    let v1x = cx - ax;
+    let v1z = cz - az;
+    let det = v0x * v1z - v1x * v0z;
+    if det.abs() < 1e-8 {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    let px = x - ax;
+    let pz = z - az;
+    let u = (px * v1z - v1x * pz) * inv_det;
+    let v = (v0x * pz - px * v0z) * inv_det;
+    let w = 1.0 - u - v;
+    if u >= -1e-4 && v >= -1e-4 && w >= -1e-4 {
+        Some(w * tri.a[1] + u * tri.b[1] + v * tri.c[1])
+    } else {
+        None
+    }
+}
+
+fn highest_support_below(
+    tris: &[UpwardTri],
+    aabb: &WorldAABB,
+    exclude_nodes: &[usize],
+) -> Option<(f32, usize)> {
+    let cx = 0.5 * (aabb.min[0] + aabb.max[0]);
+    let cz = 0.5 * (aabb.min[2] + aabb.max[2]);
+    let dx = (aabb.max[0] - aabb.min[0]) * 0.47;
+    let dz = (aabb.max[2] - aabb.min[2]) * 0.47;
+    let samples = [
+        (cx, cz),
+        (cx - dx, cz - dz),
+        (cx + dx, cz - dz),
+        (cx - dx, cz + dz),
+        (cx + dx, cz + dz),
+        (cx - dx, cz),
+        (cx + dx, cz),
+        (cx, cz - dz),
+        (cx, cz + dz),
+    ];
+    let max_allowed_y = aabb.min[1] + 0.025;
+    let mut best: Option<(f32, usize)> = None;
+    for tri in tris {
+        if tri.min_y > max_allowed_y
+            || tri.max_x < aabb.min[0] - 1e-4
+            || tri.min_x > aabb.max[0] + 1e-4
+            || tri.max_z < aabb.min[2] - 1e-4
+            || tri.min_z > aabb.max[2] + 1e-4
+        {
+            continue;
+        }
+        if exclude_nodes.contains(&tri.node) {
+            continue;
+        }
+        for &(sx, sz) in &samples {
+            if let Some(y) = tri_height_at_xz(tri, sx, sz) {
+                if y <= max_allowed_y && best.map(|(by, _)| y > by).unwrap_or(true) {
+                    best = Some((y, tri.node));
+                }
+            }
+        }
+    }
+    best
+}
+
+fn aabbs_touch(a: &WorldAABB, b: &WorldAABB, eps: f32) -> bool {
+    a.min[0] - eps <= b.max[0]
+        && a.max[0] + eps >= b.min[0]
+        && a.min[1] - eps <= b.max[1]
+        && a.max[1] + eps >= b.min[1]
+        && a.min[2] - eps <= b.max[2]
+        && a.max[2] + eps >= b.min[2]
+}
+
+fn node_has_zone_trait(scene: &SceneGraph, ni: usize) -> bool {
+    let xr = if !scene.nodes.is_empty() {
+        scene.nodes.get(ni).and_then(|n| n.xr_normalized.as_ref().or(n.xr_traits.as_ref()))
+    } else {
+        scene.meshes.get(ni).and_then(|m| m.xr_normalized.as_ref().or(m.xr_traits.as_ref()))
+    };
+    xr.and_then(|v| v.as_object()).map(|o| o.contains_key("zone")).unwrap_or(false)
+}
+
+/// `TL309`: Detects floating grounded props (single meshes or multi-part furniture/prop
+/// connected components) hovering above a walkable/terrain/floor surface beneath their XZ
+/// footprint without physical contact with any supporting surface or grounded assembly.
+fn lint_floating_grounded_props(
+    scene: &SceneGraph,
+    world_matrices: &[[f32; 16]],
+    node_aabbs: &[Option<WorldAABB>],
+    effective_vis: &[bool],
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let node_len = if !scene.nodes.is_empty() { scene.nodes.len() } else { scene.meshes.len() };
+    if node_len < 2 || node_len > TL309_MAX_NODES {
+        return;
+    }
+
+    let is_opaque_mesh = |mi: usize| -> bool {
+        scene
+            .meshes
+            .get(mi)
+            .and_then(|m| m.material_index)
+            .and_then(|mat_idx| scene.materials.get(mat_idx))
+            .map(|mat| mat.base_color[3] >= 0.95 && mat.transmission < 0.1 && !mat.alpha_blend)
+            .unwrap_or(true)
+    };
+
+    // 1. Collect upward-facing triangles from walkable/terrain/floor surfaces.
+    let mut is_support_node = vec![false; node_len];
+    let mut support_tris: Vec<UpwardTri> = Vec::new();
+    let mut tri_budget = TL309_MAX_TRIS;
+
+    let mut has_named_or_explicit_support = false;
+    for i in 0..node_len {
+        if !effective_vis.get(i).copied().unwrap_or(true) {
+            continue;
+        }
+        let mesh_idx = if !scene.nodes.is_empty() { scene.nodes[i].mesh } else { Some(i) };
+        let Some(mi) = mesh_idx else {
+            continue;
+        };
+        if !is_opaque_mesh(mi) {
+            continue;
+        }
+        let name = node_display_name(scene, i);
+        if node_has_walkable_trait_or_ancestor(scene, i) || is_walkable_surface_name(&name) {
+            has_named_or_explicit_support = true;
+            break;
+        }
+    }
+
+    for i in 0..node_len {
+        if !effective_vis.get(i).copied().unwrap_or(true) {
+            continue;
+        }
+        let Some(aabb) = node_aabbs.get(i).and_then(|a| *a) else {
+            continue;
+        };
+        let mesh_idx = if !scene.nodes.is_empty() { scene.nodes[i].mesh } else { Some(i) };
+        let Some(mi) = mesh_idx else {
+            continue;
+        };
+        let Some(mesh) = scene.meshes.get(mi) else {
+            continue;
+        };
+        if mesh.positions.is_empty() || !is_opaque_mesh(mi) {
+            continue;
+        }
+        let name = node_display_name(scene, i);
+        let sz = aabb.size();
+        // Only fall back to a broad ground slab heuristic when no named/walkable surface exists
+        // and the slab is a large flat plane anchored near y = 0.
+        let fallback_ground_slab = !has_named_or_explicit_support
+            && sz[1] <= 0.35
+            && sz[0] * sz[2] >= 16.0
+            && aabb.min[1] >= -0.5
+            && aabb.max[1] <= 0.25;
+        let is_support = node_has_walkable_trait_or_ancestor(scene, i)
+            || is_walkable_surface_name(&name)
+            || fallback_ground_slab;
+        if !is_support {
+            continue;
+        }
+        is_support_node[i] = true;
+
+        let Some(world) = world_matrices.get(i) else {
+            continue;
+        };
+        let winding_sign = if mat4_det3x3(world) < 0.0 { -1.0 } else { 1.0 };
+        let tri_count =
+            if mesh.indices.is_empty() { mesh.positions.len() / 3 } else { mesh.indices.len() / 3 };
+        if tri_count > tri_budget {
+            continue;
+        }
+        tri_budget -= tri_count;
+        for t in 0..tri_count {
+            let vert = |k: usize| -> Option<[f32; 3]> {
+                let vi = if mesh.indices.is_empty() {
+                    t * 3 + k
+                } else {
+                    *mesh.indices.get(t * 3 + k)? as usize
+                };
+                mesh.positions.get(vi).map(|p| mat4_transform_point(world, *p))
+            };
+            let (Some(a), Some(b), Some(c)) = (vert(0), vert(1), vert(2)) else {
+                continue;
+            };
+            let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let nx = (e1[1] * e2[2] - e1[2] * e2[1]) * winding_sign;
+            let ny = (e1[2] * e2[0] - e1[0] * e2[2]) * winding_sign;
+            let nz = (e1[0] * e2[1] - e1[1] * e2[0]) * winding_sign;
+            let len = (nx * nx + ny * ny + nz * nz).sqrt();
+            if len <= 1e-7 || ny / len <= 0.65 {
+                continue;
+            }
+            support_tris.push(UpwardTri {
+                a,
+                b,
+                c,
+                min_x: a[0].min(b[0]).min(c[0]),
+                max_x: a[0].max(b[0]).max(c[0]),
+                min_z: a[2].min(b[2]).min(c[2]),
+                max_z: a[2].max(b[2]).max(c[2]),
+                min_y: a[1].min(b[1]).min(c[1]),
+                node: i,
+            });
+        }
+    }
+
+    if support_tris.is_empty() {
+        return;
+    }
+
+    // 2. Collect visible non-zone mesh nodes (including glass/transparent furniture surfaces so
+    //    items resting on a glass table remain grounded) for 3D AABB contact-graph grounding.
+    struct ActiveNode {
+        ni: usize,
+        aabb: WorldAABB,
+        name: String,
+        is_support: bool,
+        is_opaque: bool,
+        exempt: bool,
+    }
+    let mut active: Vec<ActiveNode> = Vec::new();
+    for i in 0..node_len {
+        if !effective_vis.get(i).copied().unwrap_or(true) || node_has_zone_trait(scene, i) {
+            continue;
+        }
+        let Some(aabb) = node_aabbs.get(i).and_then(|a| *a) else {
+            continue;
+        };
+        let mesh_idx = if !scene.nodes.is_empty() { scene.nodes[i].mesh } else { Some(i) };
+        let Some(mi) = mesh_idx else {
+            continue;
+        };
+        let is_opaque = is_opaque_mesh(mi);
+        let name = node_display_name(scene, i);
+        let exempt = is_exempt_from_tl309(scene, i, &name);
+        active.push(ActiveNode {
+            ni: i,
+            aabb,
+            name,
+            is_support: is_support_node[i],
+            is_opaque,
+            exempt,
+        });
+    }
+
+    let n = active.len();
+    if n < 2 {
+        return;
+    }
+
+    // Build adjacency via X-axis sweep-and-prune.
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| {
+        active[a].aabb.min[0]
+            .partial_cmp(&active[b].aabb.min[0])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for ai in 0..n {
+        let u = order[ai];
+        let u_max_x = active[u].aabb.max[0] + TL309_CONTACT_EPS;
+        for &v in &order[ai + 1..] {
+            if active[v].aabb.min[0] > u_max_x {
+                break;
+            }
+            if aabbs_touch(&active[u].aabb, &active[v].aabb, TL309_CONTACT_EPS) {
+                adj[u].push(v);
+                adj[v].push(u);
+            }
+        }
+    }
+
+    // 3. Seed grounded nodes and flood-fill through physical contact graph.
+    let mut grounded = vec![false; n];
+    let mut queue = std::collections::VecDeque::new();
+    for (idx, node) in active.iter().enumerate() {
+        let on_support = node.is_support
+            || highest_support_below(&support_tris, &node.aabb, &[node.ni])
+                .map(|(sy, _)| (node.aabb.min[1] - sy).abs() <= TL309_CONTACT_EPS)
+                .unwrap_or(false);
+        if on_support {
+            grounded[idx] = true;
+            queue.push_back(idx);
+        }
+    }
+    while let Some(u) = queue.pop_front() {
+        for &v in &adj[u] {
+            if !grounded[v] {
+                grounded[v] = true;
+                queue.push_back(v);
+            }
+        }
+    }
+
+    // 4. Inspect each remaining ungrounded connected component.
+    let mut visited = vec![false; n];
+    let mut emitted = 0usize;
+    for start in 0..n {
+        if grounded[start] || visited[start] {
+            continue;
+        }
+        let mut comp_indices = Vec::new();
+        let mut stack = vec![start];
+        visited[start] = true;
+        while let Some(u) = stack.pop() {
+            comp_indices.push(u);
+            for &v in &adj[u] {
+                if !grounded[v] && !visited[v] {
+                    visited[v] = true;
+                    stack.push(v);
+                }
+            }
+        }
+
+        let mut comp_aabb = WorldAABB::empty();
+        let mut exclude_nis = Vec::with_capacity(comp_indices.len());
+        let mut rep_idx: Option<usize> = None;
+        for &idx in &comp_indices {
+            comp_aabb.union(&active[idx].aabb);
+            exclude_nis.push(active[idx].ni);
+            if active[idx].is_opaque
+                && rep_idx.map(|r| active[idx].aabb.min[1] < active[r].aabb.min[1]).unwrap_or(true)
+            {
+                rep_idx = Some(idx);
+            }
+        }
+        let Some(rep_idx) = rep_idx else {
+            continue;
+        };
+        // Only exempt the component if the bottom-most representative mesh (or all opaque parts)
+        // is exempt, so a `TableLamp` sitting on a floating `DiningTable` does not mask the table.
+        if active[rep_idx].exempt
+            || comp_indices
+                .iter()
+                .filter(|&&idx| active[idx].is_opaque)
+                .all(|&idx| active[idx].exempt)
+        {
+            continue;
+        }
+        if !comp_aabb.is_valid() || comp_aabb.diagonal() < 0.03 {
+            continue;
+        }
+
+        if let Some((support_y, support_ni)) =
+            highest_support_below(&support_tris, &comp_aabb, &exclude_nis)
+        {
+            let gap = comp_aabb.min[1] - support_y;
+            if gap > TL309_MIN_GAP && gap < TL309_MAX_GAP {
+                emitted += 1;
+                if emitted > TL309_MAX_DIAGNOSTICS {
+                    break;
+                }
+                let prop_name = &active[rep_idx].name;
+                let surf_name = node_display_name(scene, support_ni);
+                diagnostics.push(Diagnostic {
+                    code: "TL309".to_string(),
+                    severity: "warning".to_string(),
+                    message: format!(
+                        "Grounded prop '{}' floats {:.3}m above supporting surface '{}' (base y = {:.3}m, surface y = {:.3}m).",
+                        prop_name, gap, surf_name, comp_aabb.min[1], support_y
+                    ),
+                    node: Some(prop_name.clone()),
+                    line: None,
+                    column: None,
+                    hint: Some(format!(
+                        "Lower '{}' by {:.3}m so its base rests cleanly on '{}'.",
+                        prop_name, gap, surf_name
+                    )),
+                });
+            }
+        }
+    }
+}
+
+struct WalkablePatch {
+    node: usize,
+    y: f32,
+    min_x: f32,
+    max_x: f32,
+    min_z: f32,
+    max_z: f32,
+}
+
+#[inline]
+fn rect_horiz_dist(a: &WalkablePatch, b: &WalkablePatch) -> f32 {
+    let gx = (a.min_x.max(b.min_x) - a.max_x.min(b.max_x)).max(0.0);
+    let gz = (a.min_z.max(b.min_z) - a.max_z.min(b.max_z)).max(0.0);
+    (gx * gx + gz * gz).sqrt()
+}
+
+#[inline]
+fn rect_overlap_area(a: &WalkablePatch, b: &WalkablePatch) -> f32 {
+    let ox = (a.max_x.min(b.max_x) - a.min_x.max(b.min_x)).max(0.0);
+    let oz = (a.max_z.min(b.max_z) - a.min_z.max(b.min_z)).max(0.0);
+    ox * oz
+}
+
+/// Inserts a point-set's XZ bounds and area into an elevation band map.
+#[allow(clippy::too_many_arguments)]
+fn add_band_bounds(
+    bands: &mut std::collections::BTreeMap<i64, (f32, f32, f32, f32, f32, f32)>,
+    y_val: f32,
+    min_x: f32,
+    max_x: f32,
+    min_z: f32,
+    max_z: f32,
+    area: f32,
+) {
+    let y_band = (y_val / 0.02).round() as i64;
+    let entry = bands.entry(y_band).or_insert((
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        0.0,
+        0.0,
+    ));
+    entry.0 = entry.0.min(min_x);
+    entry.1 = entry.1.max(max_x);
+    entry.2 = entry.2.min(min_z);
+    entry.3 = entry.3.max(max_z);
+    entry.4 += area;
+    entry.5 += y_val * area;
+}
+
+/// Computes the XZ bounding box of the intersection of triangle `(a, b, c)` with the slab
+/// `y in [y_lo, y_hi]` so sloped ramps produce contiguous climbable elevation slices.
+fn tri_slice_xz_bounds(
+    a: [f32; 3],
+    b: [f32; 3],
+    c: [f32; 3],
+    y_lo: f32,
+    y_hi: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    let verts = [a, b, c];
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_z = f32::INFINITY;
+    let mut max_z = f32::NEG_INFINITY;
+    let mut count = 0usize;
+    let mut push_xz = |x: f32, z: f32| {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_z = min_z.min(z);
+        max_z = max_z.max(z);
+        count += 1;
+    };
+    for p in verts {
+        if p[1] >= y_lo - 1e-4 && p[1] <= y_hi + 1e-4 {
+            push_xz(p[0], p[2]);
+        }
+    }
+    let edges = [(a, b), (b, c), (c, a)];
+    for &(p0, p1) in &edges {
+        let dy = p1[1] - p0[1];
+        if dy.abs() < 1e-6 {
+            continue;
+        }
+        for &yc in &[y_lo, y_hi] {
+            let t = (yc - p0[1]) / dy;
+            if (-1e-4..=1.0 + 1e-4).contains(&t) {
+                let tc = t.clamp(0.0, 1.0);
+                push_xz(p0[0] + tc * (p1[0] - p0[0]), p0[2] + tc * (p1[2] - p0[2]));
+            }
+        }
+    }
+    if count >= 2 {
+        Some((min_x, max_x, min_z, max_z))
+    } else {
+        None
+    }
+}
+
+fn seam_is_guarded(a: &WalkablePatch, b: &WalkablePatch, barriers: &[WorldAABB]) -> bool {
+    let hi_y = a.y.max(b.y);
+    let ox_lo = a.min_x.max(b.min_x);
+    let ox_hi = a.max_x.min(b.max_x);
+    let oz_lo = a.min_z.max(b.min_z);
+    let oz_hi = a.max_z.min(b.max_z);
+    let overlap_x = (ox_hi - ox_lo).max(0.0);
+    let overlap_z = (oz_hi - oz_lo).max(0.0);
+
+    // Determine seam corridor box and primary edge axis to measure barrier coverage.
+    let (seam_min_x, seam_max_x, seam_min_z, seam_max_z, axis_along, edge_lo, edge_hi) =
+        if overlap_x >= overlap_z && overlap_x > 0.05 {
+            // Seam runs along X; patches meet along Z.
+            let z_edge = if a.max_z <= b.min_z + 0.05 {
+                0.5 * (a.max_z + b.min_z)
+            } else if b.max_z <= a.min_z + 0.05 {
+                0.5 * (b.max_z + a.min_z)
+            } else {
+                0.5 * (oz_lo + oz_hi)
+            };
+            (ox_lo, ox_hi, z_edge - 0.18, z_edge + 0.18, 0usize, ox_lo, ox_hi)
+        } else if overlap_z > 0.05 {
+            // Seam runs along Z; patches meet along X.
+            let x_edge = if a.max_x <= b.min_x + 0.05 {
+                0.5 * (a.max_x + b.min_x)
+            } else if b.max_x <= a.min_x + 0.05 {
+                0.5 * (b.max_x + a.min_x)
+            } else {
+                0.5 * (ox_lo + ox_hi)
+            };
+            (x_edge - 0.18, x_edge + 0.18, oz_lo, oz_hi, 2usize, oz_lo, oz_hi)
+        } else {
+            // Corner-adjacent patches: any valid barrier touching the corner corridor suffices.
+            let cx = 0.5 * (ox_lo + ox_hi);
+            let cz = 0.5 * (oz_lo + oz_hi);
+            return barriers.iter().any(|bar| {
+                bar.max[1] >= hi_y + 0.50
+                    && bar.min[1] <= hi_y + 1.35
+                    && bar.max[0] >= cx - 0.25
+                    && bar.min[0] <= cx + 0.25
+                    && bar.max[2] >= cz - 0.25
+                    && bar.min[2] <= cz + 0.25
+            });
+        };
+
+    let edge_len = (edge_hi - edge_lo).max(1e-4);
+    let mut intervals: Vec<(f32, f32)> = Vec::new();
+    for bar in barriers {
+        let valid_wall_or_rail =
+            (bar.size()[1] >= 0.55 && bar.min[1] <= hi_y + 0.25 && bar.max[1] >= hi_y + 0.50)
+                || (bar.size()[1] >= 0.03
+                    && bar.min[1] >= hi_y + 0.45
+                    && bar.min[1] <= hi_y + 1.35
+                    && bar.max[1] >= hi_y + 0.55);
+        if !valid_wall_or_rail {
+            continue;
+        }
+        if bar.max[0] < seam_min_x
+            || bar.min[0] > seam_max_x
+            || bar.max[2] < seam_min_z
+            || bar.min[2] > seam_max_z
+        {
+            continue;
+        }
+        let lo = bar.min[axis_along].max(edge_lo);
+        let hi = bar.max[axis_along].min(edge_hi);
+        if hi > lo {
+            intervals.push((lo, hi));
+        }
+    }
+    if intervals.is_empty() {
+        return false;
+    }
+    intervals.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut covered = 0.0f32;
+    let mut cur_lo = intervals[0].0;
+    let mut cur_hi = intervals[0].1;
+    for (lo, hi) in intervals.into_iter().skip(1) {
+        if lo <= cur_hi {
+            cur_hi = cur_hi.max(hi);
+        } else {
+            covered += cur_hi - cur_lo;
+            cur_lo = lo;
+            cur_hi = hi;
+        }
+    }
+    covered += cur_hi - cur_lo;
+    covered / edge_len >= 0.40
+}
+
+/// `TL310`: Detects impassable vertical step-height gaps (`> 0.245m` and `< 1.50m`) between
+/// horizontally adjacent walkable surfaces that are not bridged by climbable stair treads or a
+/// ramp (and not separated by an intentional guard wall/railing).
+fn lint_walkable_step_continuity(
+    scene: &SceneGraph,
+    world_matrices: &[[f32; 16]],
+    node_aabbs: &[Option<WorldAABB>],
+    effective_vis: &[bool],
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    use std::collections::BTreeMap;
+
+    let node_len = if !scene.nodes.is_empty() { scene.nodes.len() } else { scene.meshes.len() };
+    if node_len == 0 {
+        return;
+    }
+
+    let mut has_explicit_walkable = false;
+    for i in 0..node_len {
+        if effective_vis.get(i).copied().unwrap_or(true)
+            && node_has_walkable_trait_or_ancestor(scene, i)
+        {
+            has_explicit_walkable = true;
+            break;
+        }
+    }
+
+    let mut is_walkable_node = vec![false; node_len];
+    let mut patches: Vec<WalkablePatch> = Vec::new();
+    let mut tri_budget = TL310_MAX_TRIS;
+
+    for i in 0..node_len {
+        if patches.len() >= TL310_MAX_PATCHES {
+            break;
+        }
+        if !effective_vis.get(i).copied().unwrap_or(true) {
+            continue;
+        }
+        let mesh_idx = if !scene.nodes.is_empty() { scene.nodes[i].mesh } else { Some(i) };
+        let Some(mi) = mesh_idx else {
+            continue;
+        };
+        let Some(mesh) = scene.meshes.get(mi) else {
+            continue;
+        };
+        if mesh.positions.is_empty() {
+            continue;
+        }
+        let name = node_display_name(scene, i);
+        let explicit = node_has_walkable_trait_or_ancestor(scene, i);
+        let stair_or_ramp = is_stair_or_ramp_name(&name);
+        let walkable = if has_explicit_walkable {
+            explicit || stair_or_ramp
+        } else {
+            is_walkable_surface_name(&name)
+        };
+        if !walkable {
+            continue;
+        }
+        is_walkable_node[i] = true;
+
+        let Some(world) = world_matrices.get(i) else {
+            continue;
+        };
+        let winding_sign = if mat4_det3x3(world) < 0.0 { -1.0 } else { 1.0 };
+        let tri_count =
+            if mesh.indices.is_empty() { mesh.positions.len() / 3 } else { mesh.indices.len() / 3 };
+        if tri_count > tri_budget {
+            continue;
+        }
+        tri_budget -= tri_count;
+
+        // Bucket upward-facing triangles by 2 cm elevation bands (slicing sloped ramp triangles
+        // into <= 0.14m elevation steps so continuous ADA ramps bridge cleanly).
+        let mut bands: BTreeMap<i64, (f32, f32, f32, f32, f32, f32)> = BTreeMap::new();
+        for t in 0..tri_count {
+            let vert = |k: usize| -> Option<[f32; 3]> {
+                let vi = if mesh.indices.is_empty() {
+                    t * 3 + k
+                } else {
+                    *mesh.indices.get(t * 3 + k)? as usize
+                };
+                mesh.positions.get(vi).map(|p| mat4_transform_point(world, *p))
+            };
+            let (Some(a), Some(b), Some(c)) = (vert(0), vert(1), vert(2)) else {
+                continue;
+            };
+            let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let nx = (e1[1] * e2[2] - e1[2] * e2[1]) * winding_sign;
+            let ny = (e1[2] * e2[0] - e1[0] * e2[2]) * winding_sign;
+            let nz = (e1[0] * e2[1] - e1[1] * e2[0]) * winding_sign;
+            let len = (nx * nx + ny * ny + nz * nz).sqrt();
+            if len <= 1e-7 || ny / len <= 0.70 {
+                continue;
+            }
+            let area = len * 0.5;
+            let y_min = a[1].min(b[1]).min(c[1]);
+            let y_max = a[1].max(b[1]).max(c[1]);
+            let y_span = y_max - y_min;
+            if y_span > 0.04 {
+                let steps = ((y_span / 0.14).ceil() as usize).clamp(2, 32);
+                let step_h = y_span / (steps as f32);
+                let slice_area = (area / (steps as f32)).max(TL310_MIN_PATCH_AREA);
+                for s in 0..steps {
+                    let y_lo = y_min + (s as f32) * step_h;
+                    let y_hi = y_min + ((s + 1) as f32) * step_h;
+                    if let Some((sx0, sx1, sz0, sz1)) = tri_slice_xz_bounds(a, b, c, y_lo, y_hi) {
+                        add_band_bounds(
+                            &mut bands,
+                            0.5 * (y_lo + y_hi),
+                            sx0,
+                            sx1,
+                            sz0,
+                            sz1,
+                            slice_area,
+                        );
+                    }
+                }
+            } else {
+                let avg_y = (a[1] + b[1] + c[1]) * (1.0 / 3.0);
+                add_band_bounds(
+                    &mut bands,
+                    avg_y,
+                    a[0].min(b[0]).min(c[0]),
+                    a[0].max(b[0]).max(c[0]),
+                    a[2].min(b[2]).min(c[2]),
+                    a[2].max(b[2]).max(c[2]),
+                    area,
+                );
+            }
+        }
+        for (_, (min_x, max_x, min_z, max_z, area_sum, y_area_sum)) in bands {
+            if patches.len() >= TL310_MAX_PATCHES {
+                break;
+            }
+            if area_sum < TL310_MIN_PATCH_AREA {
+                continue;
+            }
+            patches.push(WalkablePatch {
+                node: i,
+                y: y_area_sum / area_sum,
+                min_x,
+                max_x,
+                min_z,
+                max_z,
+            });
+        }
+    }
+
+    let p_len = patches.len();
+    if p_len < 2 {
+        return;
+    }
+
+    // Collect non-walkable guard barriers (walls, railings, and horizontal top rails) to avoid
+    // false positives on guarded balcony/deck edges.
+    let mut barriers: Vec<WorldAABB> = Vec::new();
+    for i in 0..node_len {
+        if is_walkable_node[i] || !effective_vis.get(i).copied().unwrap_or(true) {
+            continue;
+        }
+        let Some(aabb) = node_aabbs.get(i).and_then(|a| *a) else {
+            continue;
+        };
+        let mesh_idx = if !scene.nodes.is_empty() { scene.nodes[i].mesh } else { Some(i) };
+        if mesh_idx.is_none() {
+            continue;
+        }
+        if aabb.size()[1] >= 0.03 && aabb.size()[0].max(aabb.size()[2]) >= 0.08 {
+            barriers.push(aabb);
+        }
+    }
+
+    // Union-Find over climbable step transitions (dy <= 0.245m, horiz <= 0.40m).
+    let mut parent: Vec<usize> = (0..p_len).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for i in 0..p_len {
+        for j in (i + 1)..p_len {
+            if (patches[i].y - patches[j].y).abs() <= TL310_MAX_STEP_HEIGHT
+                && rect_horiz_dist(&patches[i], &patches[j]) <= TL310_CONNECT_HORIZ
+            {
+                let ri = find(&mut parent, i);
+                let rj = find(&mut parent, j);
+                if ri != rj {
+                    parent[ri] = rj;
+                }
+            }
+        }
+    }
+
+    // Find the best (smallest dy) impassable seam per disconnected component pair.
+    let mut best_seams: BTreeMap<(usize, usize), (usize, usize, f32, f32)> = BTreeMap::new();
+    for i in 0..p_len {
+        for j in (i + 1)..p_len {
+            let ci = find(&mut parent, i);
+            let cj = find(&mut parent, j);
+            if ci == cj {
+                continue;
+            }
+            let a = &patches[i];
+            let b = &patches[j];
+            let dy = (a.y - b.y).abs();
+            if dy <= TL310_MAX_STEP_HEIGHT || dy >= TL310_MAX_STEP_DIAG_GAP {
+                continue;
+            }
+            let horiz = rect_horiz_dist(a, b);
+            if horiz > TL310_SEAM_HORIZ {
+                continue;
+            }
+            // Skip overhanging surfaces whose XZ rectangles are mostly stacked over one another.
+            let a_rect = ((a.max_x - a.min_x).max(0.0) * (a.max_z - a.min_z).max(0.0)).max(1e-6);
+            let b_rect = ((b.max_x - b.min_x).max(0.0) * (b.max_z - b.min_z).max(0.0)).max(1e-6);
+            if rect_overlap_area(a, b) >= 0.50 * a_rect.min(b_rect) {
+                continue;
+            }
+            // Skip guarded drop-offs separated by a wall or railing along >= 40% of the seam.
+            if seam_is_guarded(a, b, &barriers) {
+                continue;
+            }
+
+            let key = (ci.min(cj), ci.max(cj));
+            let replace = best_seams
+                .get(&key)
+                .map(|&(pi, pj, prev_dy, _)| {
+                    dy < prev_dy - 1e-4 || ((dy - prev_dy).abs() <= 1e-4 && (i, j) < (pi, pj))
+                })
+                .unwrap_or(true);
+            if replace {
+                best_seams.insert(key, (i, j, dy, horiz));
+            }
+        }
+    }
+
+    let mut seams: Vec<(usize, usize, f32, f32)> = best_seams.into_values().collect();
+    seams.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    for (i, j, dy, horiz) in seams.into_iter().take(TL310_MAX_DIAGNOSTICS) {
+        let name_a = node_display_name(scene, patches[i].node);
+        let name_b = node_display_name(scene, patches[j].node);
+        diagnostics.push(Diagnostic {
+            code: "TL310".to_string(),
+            severity: "warning".to_string(),
+            message: format!(
+                "Walkable surfaces '{}' (y = {:.3}m) and '{}' (y = {:.3}m) have an impassable {:.3}m vertical step gap (> 0.24m max walkable step) within {:.2}m horizontally.",
+                name_a, patches[i].y, name_b, patches[j].y, dy, horiz
+            ),
+            node: Some(name_a.clone()),
+            line: None,
+            column: None,
+            hint: Some(format!(
+                "Add connecting stair treads (riser <= 0.20m) or a ramp between '{}' and '{}', or align their floor elevations.",
+                name_a, name_b
+            )),
         });
     }
 }

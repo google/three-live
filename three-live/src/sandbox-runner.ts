@@ -999,7 +999,7 @@ function sandboxWorkerMain(
           THREE.SceneQuotaValidator.validate(scene);
         }
         if (STRUCTURED && typeof scene.toCanvas3D === 'function') {
-          const data = scene.toCanvas3D();
+          const data = scene.toCanvas3D({rawImages: true});
           const rawBin = data.bin;
           const binBuffer =
             rawBin instanceof ArrayBuffer
@@ -1010,15 +1010,61 @@ function sandboxWorkerMain(
                     rawBin.byteOffset + rawBin.byteLength,
                   )
                 : new ArrayBuffer(0);
-          // Hand Three-Live's own stored PNG data URIs over as raw RGBA8 so
-          // the host can upload them synchronously as DataTextures.
+          // Hand procedural RGBA8 textures straight over as transferable ArrayBuffers
+          // without PNG/Base64 round-trips; also decode any remaining stored PNG URIs.
           const transfer: ArrayBuffer[] = [binBuffer];
+          const transferSet = new Set<ArrayBuffer>([binBuffer]);
+          const pushTransfer = (ab: ArrayBuffer) => {
+            if (!transferSet.has(ab)) {
+              transferSet.add(ab);
+              transfer.push(ab);
+            }
+          };
           const rawImages: Array<{
             index: number;
             width: number;
             height: number;
             data: ArrayBuffer;
           }> = [];
+          const preRaw = Array.isArray(data.rawImages) ? data.rawImages : null;
+          if (preRaw) {
+            for (let ii = 0; ii < preRaw.length; ii++) {
+              const entry = preRaw[ii];
+              if (!entry || !entry.data) continue;
+              const pxData = entry.data;
+              let buf: ArrayBuffer | null = null;
+              if (pxData instanceof ArrayBuffer) {
+                buf = pxData;
+              } else if (ArrayBuffer.isView(pxData)) {
+                if (
+                  pxData.buffer instanceof ArrayBuffer &&
+                  pxData.byteOffset === 0 &&
+                  pxData.byteLength === pxData.buffer.byteLength &&
+                  !transferSet.has(pxData.buffer)
+                ) {
+                  buf = pxData.buffer;
+                } else {
+                  const copy = new Uint8Array(pxData.byteLength);
+                  copy.set(
+                    new Uint8Array(
+                      pxData.buffer,
+                      pxData.byteOffset,
+                      pxData.byteLength,
+                    ),
+                  );
+                  buf = copy.buffer;
+                }
+              }
+              if (!buf) continue;
+              rawImages.push({
+                index: ii,
+                width: entry.width,
+                height: entry.height,
+                data: buf,
+              });
+              pushTransfer(buf);
+            }
+          }
           const imgs = data.gltf && data.gltf.images;
           if (Array.isArray(imgs) && decodeStoredPng && typeof atob === 'function') {
             for (let ii = 0; ii < imgs.length; ii++) {

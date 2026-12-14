@@ -5807,6 +5807,25 @@
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRLiveRuntimeSessionTest.kt"
         }
       }
+    },
+    {
+      "id": "feature:parallel-ao-and-zero-copy-export",
+      "category": "feature",
+      "name": "Multi-threaded parallel Rust BVH AO (--engine node & native), zero-copy structured GLB staging & direct rawImages transfer",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/phase5a_export_ao_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/IrradianceBakeN9Tests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/IrradianceBakeN9Test.kt"
+        }
+      }
     }
   ],
   "exceptions": {

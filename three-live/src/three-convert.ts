@@ -438,6 +438,12 @@ export interface ConvertAnimOptions {
   diagnosticsOut?: LoweringDiagnostic[];
   /** Optional GLB attribute quantization mode (`'none'` default, or `'quantize'` for `KHR_mesh_quantization`). */
   compress?: 'none' | 'quantize';
+  /**
+   * When true, emit raw RGBA8 pixel buffers in `GLBData.rawImages` for
+   * procedural `DataTexture` / virtual `CanvasTexture` images instead of
+   * round-tripping through stored PNG + Base64 data URIs (`transferMode: 'structured'`).
+   */
+  rawImages?: boolean;
 }
 
 let lastConversionDiagnostics: LoweringDiagnostic[] = [];
@@ -813,7 +819,7 @@ function assertFloatAttr(raw: unknown): ArrayLike<number> {
 function sanitizeF32(raw: unknown, count: number, comps: number): Float32Array {
   const src = assertFloatAttr(raw);
   const n = count * comps;
-  if (src instanceof Float32Array && src.length === n) {
+  if (src instanceof Float32Array && src.length >= n) {
     let ok = true;
     for (let i = 0; i < n; i++) {
       if (!Number.isFinite(src[i])) {
@@ -821,7 +827,7 @@ function sanitizeF32(raw: unknown, count: number, comps: number): Float32Array {
         break;
       }
     }
-    if (ok) return src;
+    if (ok) return src.length === n ? src : src.subarray(0, n);
   }
   const out = new Float32Array(n);
   for (let i = 0, lim = Math.min(n, src.length); i < lim; i++) {
@@ -968,7 +974,7 @@ function serializeScene(
   if (needsMatrixWorld) {
     scene.updateMatrixWorld?.(true);
   }
-  const buffers: Uint8Array[] = [];
+  let binBuf = new Uint8Array(65536);
   let byteOffset = 0;
   let totalMeshes = 0;
   let totalVertices = 0;
@@ -978,13 +984,17 @@ function serializeScene(
   const meshes: any[] = [];
   const nodes: any[] = [];
   const quantizeGlb = options?.compress === 'quantize';
+  const emitRawImages = Boolean(options?.rawImages);
   const nodeExtensionsUsed = new Set<string>();
   const nodeExtensionsRequired = new Set<string>();
   const nodeObjects: Object3D[] = [];
   const materials: any[] = [];
   const matMap = new Map<Material, number>();
   let defaultMatIdx: number | null = null;
-  const images: Array<{uri: string}> = [];
+  const images: Array<Record<string, unknown>> = [];
+  const rawImagesOut: Array<{width: number; height: number; data: Uint8Array} | undefined> = [];
+  const rawImageCache = new Map<unknown, Map<string, number>>();
+  let rawImageBytes = 0;
   const samplers: Array<Record<string, number>> = [];
   const textures: Array<{sampler: number; source: number}> = [];
   const imageLookup = new Map<string, number>();
@@ -1048,17 +1058,224 @@ function serializeScene(
       xf: unknown = t,
     ): Record<string, unknown> | undefined => {
       if (!t) return undefined;
+      let rawImgIdx: number | undefined;
+      const userSourceUri =
+        typeof t === 'object' &&
+        typeof t.userData?.sourceUri === 'string' &&
+        t.userData.sourceUri.length > 0
+          ? t.userData.sourceUri
+          : '';
+      const isAutoDataUri = Boolean(
+        userSourceUri && typeof t === 'object' && t._autoEncodedUri === userSourceUri,
+      );
+      const hasExplicitUri =
+        typeof t === 'string' ||
+        (typeof t === 'object' &&
+          (Boolean(t._ms) ||
+            (Boolean(userSourceUri) && !isAutoDataUri) ||
+            typeof t.image === 'string'));
+      if (
+        emitRawImages &&
+        !hasExplicitUri &&
+        typeof t === 'object' &&
+        t.image &&
+        typeof t.image === 'object'
+      ) {
+        const img = t.image;
+        const maxTexDim = securityLimits.maxTextureDimension;
+        const getCachedRaw = (key: string): number | undefined =>
+          rawImageCache.get(img)?.get(key);
+        const setCachedRaw = (key: string, idx: number): void => {
+          let sub = rawImageCache.get(img);
+          if (!sub) {
+            sub = new Map<string, number>();
+            rawImageCache.set(img, sub);
+          }
+          sub.set(key, idx);
+        };
+        if (
+          (img._data instanceof Uint8Array || img._data instanceof Uint8ClampedArray) &&
+          Number.isInteger(img._bw) &&
+          Number.isInteger(img._bh) &&
+          img._bw > 0 &&
+          img._bh > 0 &&
+          img._bw <= maxTexDim &&
+          img._bh <= maxTexDim &&
+          img._data.byteLength >= img._bw * img._bh * 4
+        ) {
+          const w = Number(img.width ?? img._bw);
+          const h = Number(img.height ?? img._bh);
+          if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+            return undefined;
+          }
+          if (w > maxTexDim || h > maxTexDim) {
+            throw new Error(
+              `Texture dimensions exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${maxTexDim})`,
+            );
+          }
+          // VirtualCanvas._data is already top-down (matching HTMLCanvasElement and
+          // VirtualCanvas.toDataURL -> glTF top-left origin), so default flipY=true
+          // copies rows in order and only explicit flipY=false vertically inverts.
+          const invertCanvasY = t.flipY === false;
+          const curVer = Number(img._ver ?? 0);
+          const cacheKey = `vc|${invertCanvasY ? 1 : 0}|${curVer}`;
+          let cached = getCachedRaw(cacheKey);
+          if (cached === undefined) {
+            const maxTextures = securityLimits.maxTextures;
+            if (images.length >= maxTextures) {
+              throw new Error(
+                `Scene exceeds SECURITY_3D_MAX_TEXTURES (${maxTextures})`,
+              );
+            }
+            const bw = img._bw as number;
+            const bh = img._bh as number;
+            const rowBytes = bw * 4;
+            const byteLen = bh * rowBytes;
+            if (rawImageBytes + byteLen > securityLimits.maxHeapBytes) {
+              throw new Error(
+                `Raw texture payload (${rawImageBytes + byteLen} bytes) exceeds SECURITY_3D_MAX_HEAP_BYTES (${securityLimits.maxHeapBytes})`,
+              );
+            }
+            rawImageBytes += byteLen;
+            const copy = new Uint8Array(byteLen);
+            if (invertCanvasY) {
+              for (let y = 0; y < bh; y++) {
+                const srcOff = (bh - 1 - y) * rowBytes;
+                copy.set(img._data.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
+              }
+            } else {
+              copy.set(img._data.subarray(0, byteLen));
+            }
+            cached = images.length;
+            images.push({
+              mimeType: 'image/png',
+              extras: {threeLiveRawImage: true},
+            });
+            rawImagesOut[cached] = {width: bw, height: bh, data: copy};
+            setCachedRaw(cacheKey, cached);
+          }
+          rawImgIdx = cached;
+        } else if (
+          img.data &&
+          typeof img.data.length === 'number' &&
+          img.data.length > 0 &&
+          !t.isData3DTexture &&
+          !t.isDataArrayTexture &&
+          !t.isCompressedTexture
+        ) {
+          const w = Math.floor(Number(img.width ?? 0));
+          const h = Math.floor(Number(img.height ?? 0));
+          if (w > maxTexDim || h > maxTexDim) {
+            throw new Error(
+              `Texture dimensions exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${maxTexDim})`,
+            );
+          }
+          if (w > 0 && h > 0) {
+            const buf = img.data as ArrayLike<number>;
+            const nPx = w * h;
+            const f = Number(t.format) || 1023;
+            const ch =
+              f === 1021 || f === 1024 || f === 1028 || buf.length === nPx
+                ? 1
+                : f === 1025 || f === 1030 || buf.length === nPx * 2
+                  ? 2
+                  : f === 1022 || buf.length === nPx * 3
+                    ? 3
+                    : 4;
+            if (buf.length < nPx * ch) {
+              return undefined;
+            }
+            const flipY = Boolean(t.flipY);
+            const curVer = Number(t._sig ?? 0);
+            const typeKey = Number(t.type ?? 0);
+            const cacheKey = `dt|${flipY ? 1 : 0}|${f}|${typeKey}|${w}x${h}|${curVer}`;
+            // Only cache SafeDataTexture instances that track mutations via `_sig` > 0.
+            const canCache = curVer > 0;
+            const cachedRaw = canCache ? getCachedRaw(cacheKey) : undefined;
+            if (cachedRaw !== undefined) {
+              rawImgIdx = cachedRaw;
+            } else {
+              const maxTextures = securityLimits.maxTextures;
+              if (images.length >= maxTextures) {
+                throw new Error(
+                  `Scene exceeds SECURITY_3D_MAX_TEXTURES (${maxTextures})`,
+                );
+              }
+              const byteLen = nPx * 4;
+              if (rawImageBytes + byteLen > securityLimits.maxHeapBytes) {
+                throw new Error(
+                  `Raw texture payload (${rawImageBytes + byteLen} bytes) exceeds SECURITY_3D_MAX_HEAP_BYTES (${securityLimits.maxHeapBytes})`,
+                );
+              }
+              rawImageBytes += byteLen;
+              const isFloat =
+                t.type === 1015 ||
+                t.type === 1016 ||
+                buf instanceof Float32Array ||
+                buf instanceof Float64Array;
+              const toByte = (v: number): number => {
+                if (!Number.isFinite(v)) return 0;
+                const x = isFloat ? v * 255 : v;
+                return x > 0 ? (x < 255 ? (x + 0.5) | 0 : 255) : 0;
+              };
+              const rgba = new Uint8Array(byteLen);
+              if (
+                !isFloat &&
+                ch === 4 &&
+                f !== 1021 &&
+                f !== 1025 &&
+                f !== 1030 &&
+                (buf instanceof Uint8Array || buf instanceof Uint8ClampedArray) &&
+                buf.length >= byteLen &&
+                !flipY
+              ) {
+                rgba.set(buf.subarray(0, byteLen));
+              } else {
+                for (let py = 0; py < h; py++) {
+                  const dstY = flipY ? h - 1 - py : py;
+                  for (let px = 0; px < w; px++) {
+                    const srcPx = py * w + px;
+                    const o = (dstY * w + px) * 4;
+                    const i = srcPx * ch;
+                    const r = f === 1021 ? 255 : toByte(buf[i] ?? 0);
+                    rgba[o] = r;
+                    rgba[o + 1] = ch >= 3 || f === 1030 ? toByte(buf[i + 1] ?? 0) : r;
+                    rgba[o + 2] = ch >= 3 ? toByte(buf[i + 2] ?? 0) : f === 1030 ? 0 : r;
+                    rgba[o + 3] =
+                      ch === 4
+                        ? toByte(buf[i + 3] ?? 255)
+                        : f === 1021
+                          ? toByte(buf[i] ?? 255)
+                          : f === 1025
+                            ? toByte(buf[i + 1] ?? 255)
+                            : 255;
+                  }
+                }
+              }
+              rawImgIdx = images.length;
+              images.push({
+                mimeType: 'image/png',
+                extras: {threeLiveRawImage: true},
+              });
+              rawImagesOut[rawImgIdx] = {width: w, height: h, data: rgba};
+              if (canCache) setCachedRaw(cacheKey, rawImgIdx);
+            }
+          }
+        }
+      }
       let raw =
-        typeof t === 'string'
-          ? t
-          : typeof t.source === 'string'
-            ? t.source
-            : typeof t.userData?.sourceUri === 'string'
-              ? t.userData.sourceUri
-              : typeof t.image === 'string'
-                ? t.image
-                : '';
-      if (!raw && typeof t === 'object' && t.image && typeof t.image === 'object') {
+        rawImgIdx !== undefined
+          ? ''
+          : typeof t === 'string'
+            ? t
+            : typeof t.source === 'string'
+              ? t.source
+              : typeof t.userData?.sourceUri === 'string'
+                ? t.userData.sourceUri
+                : typeof t.image === 'string'
+                  ? t.image
+                  : '';
+      if (rawImgIdx === undefined && !raw && typeof t === 'object' && t.image && typeof t.image === 'object') {
         const img = t.image;
         const maxTexDim = securityLimits.maxTextureDimension;
         if (typeof img.toDataURL === 'function') {
@@ -1101,43 +1318,49 @@ function serializeScene(
                   : f === 1022 || buf.length === nPx * 3
                     ? 3
                     : 4;
-            const isFloat =
-              t.type === 1015 ||
-              t.type === 1016 ||
-              buf instanceof Float32Array ||
-              buf instanceof Float64Array;
-            const toByte = (v: number): number => {
-              if (!Number.isFinite(v)) return 0;
-              const x = isFloat && v <= 1 ? v * 255 : v;
-              return x > 0 ? (x < 255 ? (x + 0.5) | 0 : 255) : 0;
-            };
-            const rgba = new Uint8Array(nPx * 4);
-            for (let px = 0, o = 0; px < nPx; px++, o += 4) {
-              const i = px * ch;
-              const r = f === 1021 ? 255 : toByte(buf[i] ?? 0);
-              rgba[o] = r;
-              rgba[o + 1] = ch >= 3 || f === 1030 ? toByte(buf[i + 1] ?? 0) : r;
-              rgba[o + 2] = ch >= 3 ? toByte(buf[i + 2] ?? 0) : f === 1030 ? 0 : r;
-              rgba[o + 3] =
-                ch === 4
-                  ? toByte(buf[i + 3] ?? 255)
-                  : f === 1021
-                    ? toByte(buf[i] ?? 255)
-                    : f === 1025
-                      ? toByte(buf[i + 1] ?? 255)
-                      : 255;
+            if (buf.length >= nPx * ch) {
+              const isFloat =
+                t.type === 1015 ||
+                t.type === 1016 ||
+                buf instanceof Float32Array ||
+                buf instanceof Float64Array;
+              const toByte = (v: number): number => {
+                if (!Number.isFinite(v)) return 0;
+                const x = isFloat ? v * 255 : v;
+                return x > 0 ? (x < 255 ? (x + 0.5) | 0 : 255) : 0;
+              };
+              const rgba = new Uint8Array(nPx * 4);
+              for (let px = 0, o = 0; px < nPx; px++, o += 4) {
+                const i = px * ch;
+                const r = f === 1021 ? 255 : toByte(buf[i] ?? 0);
+                rgba[o] = r;
+                rgba[o + 1] = ch >= 3 || f === 1030 ? toByte(buf[i + 1] ?? 0) : r;
+                rgba[o + 2] = ch >= 3 ? toByte(buf[i + 2] ?? 0) : f === 1030 ? 0 : r;
+                rgba[o + 3] =
+                  ch === 4
+                    ? toByte(buf[i + 3] ?? 255)
+                    : f === 1021
+                      ? toByte(buf[i] ?? 255)
+                      : f === 1025
+                        ? toByte(buf[i + 1] ?? 255)
+                        : 255;
+              }
+              raw = encodeRgbaToPngDataUri(
+                rgba,
+                w,
+                h,
+                Boolean(t.flipY),
+                t.colorSpace === 'srgb-linear',
+                maxTexDim,
+              ).uri;
             }
-            raw = encodeRgbaToPngDataUri(
-              rgba,
-              w,
-              h,
-              Boolean(t.flipY),
-              t.colorSpace === 'srgb-linear',
-              maxTexDim,
-            ).uri;
           }
         }
       }
+      let imgIdx: number;
+      if (rawImgIdx !== undefined) {
+        imgIdx = rawImgIdx;
+      } else {
       if (!raw) return undefined;
       const maxUriBytes = Math.max(
         6 * 1024 * 1024,
@@ -1235,8 +1458,8 @@ function serializeScene(
           `Disallowed texture URI scheme or path traversal: ${JSON.stringify(preview)}`,
         );
       }
-      let imgIdx = imageLookup.get(s);
-      if (imgIdx === undefined) {
+      let foundImgIdx = imageLookup.get(s);
+      if (foundImgIdx === undefined) {
         const maxTextures = securityLimits.maxTextures;
         if (images.length >= maxTextures) {
           throw new Error(
@@ -1252,9 +1475,11 @@ function serializeScene(
             packed = (compressFn as (u: string) => string)(s) || s;
           }
         }
-        imgIdx = images.length;
+        foundImgIdx = images.length;
         images.push({uri: packed});
-        imageLookup.set(s, imgIdx);
+        imageLookup.set(s, foundImgIdx);
+      }
+      imgIdx = foundImgIdx;
       }
       // One sampler per distinct wrap pair; one texture per (image, sampler).
       const wraps = xf as {wrapS?: unknown; wrapT?: unknown} | null;
@@ -1298,7 +1523,11 @@ function serializeScene(
     const mrSrc = mMaps['roughnessMap'] || mMaps['metalnessMap'];
     const mrTex = addTex(pk?.mrUri || mrSrc, mrSrc);
     if (mrTex) pbr.metallicRoughnessTexture = mrTex;
-    const avg = (m.map as any)?.avgColor;
+    const mapObj = m.map as any;
+    const avg =
+      emitRawImages && mapObj?.isCanvasTexture && !mapObj._ms && !mapObj._cs
+        ? undefined
+        : mapObj?.avgColor;
     if (Array.isArray(avg) && avg.length >= 3) {
       matExtras.avgColor = [
         finUsd(avg[0], 1),
@@ -1477,9 +1706,17 @@ function serializeScene(
       typedArray.byteLength,
     );
     const paddedLength = align4(bytes.byteLength);
-    const paddedBytes = new Uint8Array(paddedLength);
-    paddedBytes.set(bytes);
-    buffers.push(paddedBytes);
+    const nextOffset = byteOffset + paddedLength;
+    if (nextOffset > binBuf.byteLength) {
+      let nextCap = binBuf.byteLength;
+      while (nextCap < nextOffset) nextCap *= 2;
+      const grown = new Uint8Array(nextCap);
+      grown.set(binBuf.subarray(0, byteOffset));
+      binBuf = grown;
+    }
+    // Snapshot immediately into `binBuf` (zero per-accessor `paddedBytes` allocations
+    // AND immune to TOCTOU/animateFn post-validation buffer mutations).
+    binBuf.set(bytes, byteOffset);
 
     const bvIndex = bufferViews.length;
     bufferViews.push({
@@ -1488,7 +1725,7 @@ function serializeScene(
       byteLength: bytes.byteLength,
       target,
     });
-    byteOffset += paddedLength;
+    byteOffset = nextOffset;
     return bvIndex;
   }
 
@@ -1860,17 +2097,33 @@ function serializeScene(
         }
 
         const posArr = sanitizeF32(posAttr.array, vertexCount, 3);
-        const min = [Infinity, Infinity, Infinity];
-        const max = [-Infinity, -Infinity, -Infinity];
-        for (let i = 0; i < vertexCount * 3; i++) {
-          const v = posArr[i];
-          const k = i % 3;
-          if (v < min[k]) min[k] = v;
-          if (v > max[k]) max[k] = v;
+        let minX = Infinity;
+        let minY = Infinity;
+        let minZ = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        let maxZ = -Infinity;
+        for (let i = 0, len = vertexCount * 3; i < len; i += 3) {
+          const x = posArr[i]!;
+          const y = posArr[i + 1]!;
+          const z = posArr[i + 2]!;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z;
+          if (z > maxZ) maxZ = z;
         }
-        for (let k = 0; k < 3; k++) {
-          if (!Number.isFinite(min[k])) min[k] = max[k] = 0;
-        }
+        const min = [
+          Number.isFinite(minX) ? minX : 0,
+          Number.isFinite(minY) ? minY : 0,
+          Number.isFinite(minZ) ? minZ : 0,
+        ];
+        const max = [
+          Number.isFinite(maxX) ? maxX : 0,
+          Number.isFinite(maxY) ? maxY : 0,
+          Number.isFinite(maxZ) ? maxZ : 0,
+        ];
 
         type GltfPrimitive = {
           attributes: Record<string, number>;
@@ -2101,17 +2354,43 @@ function serializeScene(
         const ensureColorAcc = (): number => {
           if (sharedColorAcc !== null) return sharedColorAcc;
           const cSrc = colAttr!.array as ArrayLike<number>;
-          const cNorm =
-            cSrc instanceof Uint8Array
-              ? 1 / 255
-              : cSrc instanceof Uint16Array
-                ? 1 / 65535
-                : 1;
-          const colorArr = new Float32Array(vertexCount * 3);
-          for (let i = 0; i < vertexCount; i++) {
-            for (let k = 0; k < 3; k++) {
-              const v = cSrc[i * cStep + k]! * cNorm;
-              colorArr[i * 3 + k] = Number.isFinite(v) ? Math.max(0, v) : 1;
+          const nCols = vertexCount * 3;
+          let colorArr: Float32Array;
+          if (
+            cSrc instanceof Float32Array &&
+            cStep === 3 &&
+            cSrc.length >= nCols
+          ) {
+            let clean = true;
+            for (let i = 0; i < nCols; i++) {
+              const v = cSrc[i]!;
+              if (!Number.isFinite(v) || v < 0) {
+                clean = false;
+                break;
+              }
+            }
+            if (clean) {
+              colorArr = cSrc.length === nCols ? cSrc : cSrc.subarray(0, nCols);
+            } else {
+              colorArr = new Float32Array(nCols);
+              for (let i = 0; i < nCols; i++) {
+                const v = cSrc[i]!;
+                colorArr[i] = Number.isFinite(v) ? Math.max(0, v) : 1;
+              }
+            }
+          } else {
+            const cNorm =
+              cSrc instanceof Uint8Array
+                ? 1 / 255
+                : cSrc instanceof Uint16Array
+                  ? 1 / 65535
+                  : 1;
+            colorArr = new Float32Array(nCols);
+            for (let i = 0; i < vertexCount; i++) {
+              for (let k = 0; k < 3; k++) {
+                const v = cSrc[i * cStep + k]! * cNorm;
+                colorArr[i * 3 + k] = Number.isFinite(v) ? Math.max(0, v) : 1;
+              }
             }
           }
           if (quantizeGlb) {
@@ -2978,19 +3257,18 @@ function serializeScene(
       : {}),
   };
 
-  const bin = new Uint8Array(byteOffset);
-  let offset = 0;
-  for (const b of buffers) {
-    bin.set(b, offset);
-    offset += b.byteLength;
-  }
+  const bin =
+    byteOffset === binBuf.byteLength
+      ? binBuf.buffer
+      : binBuf.buffer.slice(0, byteOffset);
 
   return [
     {
       gltf,
-      bin: bin.buffer,
+      bin,
       lights,
       environmentIntensity: envIntensity,
+      ...(rawImagesOut.length > 0 ? {rawImages: rawImagesOut} : {}),
     },
     nodeObjects,
   ];

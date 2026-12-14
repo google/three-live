@@ -368,9 +368,9 @@ export class Scene extends RawThree.Scene {
   // Quota enforcement lives here rather than in the renderer because these
   // three methods are the only way a scene leaves the authoring sandbox. The
   // renderer is not on the path taken by the script runner.
-  public toCanvas3D(): GLBData {
+  public toCanvas3D(options?: ConvertAnimOptions): GLBData {
     SceneQuotaValidator.validate(this);
-    return sceneToCanvas3D(this as any);
+    return sceneToCanvas3D(this as any, options);
   }
 
   public toGLB(): Uint8Array {
@@ -2266,6 +2266,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         interactivity_events_json:
           interEvents.length > 0 ? JSON.stringify(interEvents) : null,
         interactivity_raw_json: inter ? JSON.stringify(inter) : null,
+        ...(node.userData?.__tlAOTarget === 1 ? {ao_target: true} : {}),
         ...(hasXR ? serializeXRForCompiler(safeXR) : {}),
         ...(isInstanced
           ? {

@@ -66,4 +66,43 @@ final class IrradianceBakeN9Tests: XCTestCase {
     let jsonStr = String(data: glb.subdata(in: 20..<(20 + jsonLen)), encoding: .utf8) ?? ""
     XCTAssertTrue(jsonStr.contains("COLOR_0"), "Expected baked COLOR_0 irradiance attribute in GLB")
   }
+
+  func testParallelNativeAOBakeOver256VerticesAndWalkableSceneCompile() async throws {
+    let script = """
+      const floor = new THREE.Mesh(
+        new THREE.PlaneGeometry(4, 4, 20, 20),
+        new THREE.MeshStandardMaterial({ color: 0xffffff })
+      );
+      floor.rotation.x = -Math.PI / 2;
+      floor.name = 'WalkableFloor';
+      floor.userData.xr = { navigable: 'walkable' };
+      scene.add(floor);
+
+      const wall = new THREE.Mesh(
+        new THREE.BoxGeometry(4, 2, 0.2),
+        new THREE.MeshStandardMaterial({ color: 0xffffff })
+      );
+      wall.position.set(0, 1, -2);
+      wall.name = 'BackWall';
+      scene.add(wall);
+
+      const receipt = THREE.AOBaker.bake(scene, {
+        samples: 16,
+        radius: 1.0,
+        maxEdgeLength: 0,
+      });
+      if (receipt.vertexCount < 300 || receipt.usedNativeKernel !== true) {
+        throw new Error('Expected parallel native AO over >256 verts: ' + JSON.stringify(receipt));
+      }
+      """
+
+    let glb = try await ThreeCompiler.compile(script)
+    XCTAssertGreaterThan(glb.count, 500)
+    let jsonLen = Int(
+      glb.withUnsafeBytes { $0.load(fromByteOffset: 12, as: UInt32.self).littleEndian }
+    )
+    let jsonStr = String(data: glb.subdata(in: 20..<(20 + jsonLen)), encoding: .utf8) ?? ""
+    XCTAssertTrue(jsonStr.contains("COLOR_0"), "Expected COLOR_0 from parallel native AO kernel")
+    XCTAssertFalse(jsonStr.contains("__tlAOTarget"), "Internal AO marker must never leak to GLB")
+  }
 }
