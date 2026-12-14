@@ -470,6 +470,12 @@ async function run(): Promise<void> {
         elAny.rehydrateFromContextPool();
         await waitViewer();
         assert(el.viewer !== null && el.paused, 'pause() while evicted wins over the saved playing state');
+        elAny.evictFromContextPool();
+        el.timeScale = 3;
+        el.play();
+        elAny.rehydrateFromContextPool();
+        await waitViewer();
+        assert(el.viewer !== null && !el.paused && el.timeScale === 3, 'play() + timeScale while evicted apply after rehydrate');
         const restoredOrbit = el.viewer!.getCameraOrbit();
         assert(
           approx(restoredOrbit.theta, (60 * Math.PI) / 180, 0.05) &&

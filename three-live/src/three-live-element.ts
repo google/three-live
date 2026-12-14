@@ -306,6 +306,10 @@ interface ViewerSnapshot {
   autoplay?: boolean;
   /** Only this load may consume the snapshot (a superseding load must not). */
   forLoad?: AbortController;
+  /** Playback speed (JS-only state, always carried over). */
+  timeScale?: number;
+  /** `play()` was called while evicted: start playback after the restore. */
+  wantPlay?: boolean;
 }
 
 /**
@@ -3019,7 +3023,7 @@ export class ThreeLiveElement extends BaseElement {
   // -------------------------------------------------------------------------
 
   public play(options?: {repetitions?: number; pingpong?: boolean; modelIndex?: number}): void {
-    this.dropPendingPlayback();
+    this.dropPendingPlayback('play');
     this.viewer?.playAnimation(this.animationName || undefined, options);
     const anims = this.viewer?.getAvailableAnimations?.();
     if (!anims || anims.length > 0) {
@@ -3028,7 +3032,7 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   public pause(): void {
-    this.dropPendingPlayback();
+    this.dropPendingPlayback('stop');
     this.viewer?.pauseAnimation();
     this.fireEvent('pause');
   }
@@ -3219,7 +3223,7 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   set currentTime(timeSec: number) {
-    this.dropPendingPlayback();
+    this.dropPendingPlayback('stop');
     (
       this.viewer as {setCurrentTime?: (t: number) => void} | null
     )?.setCurrentTime?.(timeSec);
@@ -3240,7 +3244,7 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   set timeScale(scale: number) {
-    this.dropPendingPlayback(Number.isFinite(scale) ? Math.max(-10, Math.min(10, scale)) : 1);
+    this.dropPendingPlayback({timeScale: Number.isFinite(scale) ? Math.max(-10, Math.min(10, scale)) : 1});
     (
       this.viewer as {setTimeScale?: (s: number) => void} | null
     )?.setTimeScale?.(scale);
@@ -3335,14 +3339,15 @@ export class ThreeLiveElement extends BaseElement {
    * Playback API calls while evicted (no viewer) are the page's latest intent:
    * drop the saved playback so the rehydrated model follows them / autoplay.
    */
-  private dropPendingPlayback(timeScale?: number): void {
+  private dropPendingPlayback(change: 'play' | 'stop' | {timeScale: number}): void {
     const snap = this.viewer ? null : this.pendingRestoreSnapshot;
-    if (!snap?.animation) return;
-    if (typeof timeScale === 'number') {
-      (snap.animation as {timeScale?: number}).timeScale = timeScale;
+    if (!snap) return;
+    if (typeof change === 'object') {
+      snap.timeScale = change.timeScale;
       return;
     }
     snap.animation = undefined;
+    snap.wantPlay = change === 'play';
   }
 
   /** `field-of-view` (default 30) clamped to the min / max field of view. */
@@ -4503,8 +4508,13 @@ export class ThreeLiveElement extends BaseElement {
     const v = this.viewer;
     if (!v) return null;
     const orbit = v.getCameraOrbit?.();
-    const av = v as {captureAnimationState?: () => unknown; getFieldOfView?: () => number};
+    const av = v as {
+      captureAnimationState?: () => unknown;
+      getFieldOfView?: () => number;
+      getTimeScale?: () => number;
+    };
     return {
+      timeScale: av.getTimeScale?.(),
       animation: av.captureAnimationState?.() ?? undefined,
       animationAttr: this.getAttr('animation-name'),
       autoplay: this.hasAttribute('autoplay'),
@@ -4557,7 +4567,8 @@ export class ThreeLiveElement extends BaseElement {
     };
     const anim = saved.animation as {timeScale?: number} | undefined;
     // Playback speed is JS-only state: always carry it over.
-    if (anim && Number.isFinite(anim.timeScale)) va.setTimeScale?.(anim.timeScale!);
+    const speed = typeof saved.timeScale === 'number' ? saved.timeScale : anim?.timeScale;
+    if (typeof speed === 'number' && Number.isFinite(speed)) va.setTimeScale?.(speed);
     // Attribute changes made while the viewer was gone (pool eviction) win:
     // the reload already applied the new `animation-name` / `autoplay`.
     if (
@@ -4567,6 +4578,7 @@ export class ThreeLiveElement extends BaseElement {
     ) {
       va.restoreAnimationState?.(saved.animation);
     }
+    if (saved.wantPlay) v.playAnimation?.(this.animationName || undefined);
     v.requestRender?.();
   }
 
