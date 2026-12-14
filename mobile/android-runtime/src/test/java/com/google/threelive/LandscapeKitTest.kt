@@ -56,10 +56,10 @@ class LandscapeKitTest {
     val gltf = parse(gltfJson)
     val nodes = MiniJson.asList(gltf["nodes"]) ?: emptyList()
     val meshes = MiniJson.asList(gltf["meshes"]) ?: emptyList()
-    val fenceNode = nodes.mapNotNull { MiniJson.asObject(it) }.firstOrNull { it["name"] == "LandFence" }
+    val fenceNode = nodes.mapNotNull { MiniJson.asMap(it) }.firstOrNull { it["name"] == "LandFence" }
     val fenceMeshIdx = (fenceNode?.get("mesh") as? Number)?.toInt() ?: -1
     assertTrue("LandFence should reference a valid mesh", fenceMeshIdx in meshes.indices)
-    val fencePrims = MiniJson.asList(MiniJson.asObject(meshes[fenceMeshIdx])?.get("primitives")) ?: emptyList()
+    val fencePrims = MiniJson.asList(MiniJson.asMap(meshes[fenceMeshIdx])?.get("primitives")) ?: emptyList()
     assertEquals("Vertical shiplap fence with skirtHeight should have 3 primitives", 3, fencePrims.size)
   }
 

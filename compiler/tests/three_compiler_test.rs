@@ -7579,7 +7579,9 @@ fn test_phase1b_landscape_and_furniture_followups() {
         serde_json::from_slice(&glb[20..20 + json_len]).expect("valid glTF JSON");
 
     let nodes = gltf["nodes"].as_array().expect("nodes array");
-    for expected in ["VerticalShiplapFence", "ZonedOak", "BedsideStand", "AttachedLamp", "CustomPlanter"] {
+    for expected in
+        ["VerticalShiplapFence", "ZonedOak", "BedsideStand", "AttachedLamp", "CustomPlanter"]
+    {
         assert!(
             nodes.iter().any(|n| n["name"].as_str() == Some(expected)),
             "Missing expected Phase 1b node '{expected}'"
@@ -7587,19 +7589,18 @@ fn test_phase1b_landscape_and_furniture_followups() {
     }
 
     // Verify VerticalShiplapFence has 3 primitives (boards, posts, skirt)
-    let fence_node = nodes
-        .iter()
-        .find(|n| n["name"].as_str() == Some("VerticalShiplapFence"))
-        .unwrap();
+    let fence_node =
+        nodes.iter().find(|n| n["name"].as_str() == Some("VerticalShiplapFence")).unwrap();
     let fence_mesh_idx = fence_node["mesh"].as_u64().unwrap() as usize;
     let fence_prims = gltf["meshes"][fence_mesh_idx]["primitives"].as_array().unwrap();
-    assert_eq!(fence_prims.len(), 3, "VerticalShiplapFence with skirtHeight must emit 3 primitives");
+    assert_eq!(
+        fence_prims.len(),
+        3,
+        "VerticalShiplapFence with skirtHeight must emit 3 primitives"
+    );
 
     // Verify AttachedLamp is upright (no 180-deg flip from old +Y base normal!)
-    let lamp_node = nodes
-        .iter()
-        .find(|n| n["name"].as_str() == Some("AttachedLamp"))
-        .unwrap();
+    let lamp_node = nodes.iter().find(|n| n["name"].as_str() == Some("AttachedLamp")).unwrap();
     if let Some(rot) = lamp_node["rotation"].as_array() {
         let qx = rot[0].as_f64().unwrap_or(0.0);
         let qy = rot[1].as_f64().unwrap_or(0.0);
@@ -7607,11 +7608,17 @@ fn test_phase1b_landscape_and_furniture_followups() {
         let qw = rot[3].as_f64().unwrap_or(1.0);
         // Up vector Y component = 1 - 2*(qx^2 + qz^2)
         let up_y = 1.0 - 2.0 * (qx * qx + qz * qz);
-        assert!(up_y > 0.99, "AttachedLamp flipped upside down! quat=[{qx},{qy},{qz},{qw}], up_y={up_y}");
+        assert!(
+            up_y > 0.99,
+            "AttachedLamp flipped upside down! quat=[{qx},{qy},{qz},{qw}], up_y={up_y}"
+        );
     }
     if let Some(t) = lamp_node["translation"].as_array() {
         let ty = t[1].as_f64().unwrap_or(0.0);
-        assert!((ty - 0.58).abs() < 0.02, "AttachedLamp should sit at nightstand top y=0.58, got {ty}");
+        assert!(
+            (ty - 0.58).abs() < 0.02,
+            "AttachedLamp should sit at nightstand top y=0.58, got {ty}"
+        );
     }
 
     // Verify CustomPlanter forwarded distinct hex colors (not default beige 0xd8d1c4!)
@@ -7621,7 +7628,11 @@ fn test_phase1b_landscape_and_furniture_followups() {
         .expect("Missing CustomPlanter_plant node");
     let plant_mesh_idx = plant_node["mesh"].as_u64().unwrap() as usize;
     let plant_prims = gltf["meshes"][plant_mesh_idx]["primitives"].as_array().unwrap();
-    assert_eq!(plant_prims.len(), 2, "Shrub planter plant should have 2 primitives (foliage, bark)");
+    assert_eq!(
+        plant_prims.len(),
+        2,
+        "Shrub planter plant should have 2 primitives (foliage, bark)"
+    );
     let foliage_mat_idx = plant_prims[0]["material"].as_u64().unwrap() as usize;
     let bark_mat_idx = plant_prims[1]["material"].as_u64().unwrap() as usize;
     let foliage_rgb = gltf["materials"][foliage_mat_idx]["pbrMetallicRoughness"]["baseColorFactor"]
