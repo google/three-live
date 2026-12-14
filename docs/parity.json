@@ -1865,6 +1865,40 @@
       }
     },
     {
+      "id": "bundle:three-live-pathtracer-webgpu.min.js",
+      "category": "bundle",
+      "name": "three-live-pathtracer-webgpu.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/pathtracer_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-pathtracer-webgl.min.js",
+      "category": "bundle",
+      "name": "three-live-pathtracer-webgl.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/pathtracer_test.ts"
+        },
+        "ios": {
+          "status": "gap"
+        },
+        "android": {
+          "status": "gap"
+        }
+      }
+    },
+    {
       "id": "attr:pathtrace",
       "category": "attribute",
       "name": "<three-live pathtrace>",
@@ -6122,6 +6156,22 @@
     "bundle:three-live-pathtracer.min.js.android": {
       "kind": "permanent",
       "reason": "Opt-in Web-only wrapper over upstream three-gpu-pathtracer; native Android uses Filament."
+    },
+    "bundle:three-live-pathtracer-webgpu.min.js.ios": {
+      "kind": "permanent",
+      "reason": "Opt-in WebGPU backend (three/webgpu + three-gpu-pathtracer/webgpu) for the Web-only path tracer; native iOS/visionOS uses RealityKit."
+    },
+    "bundle:three-live-pathtracer-webgpu.min.js.android": {
+      "kind": "permanent",
+      "reason": "Opt-in WebGPU backend (three/webgpu + three-gpu-pathtracer/webgpu) for the Web-only path tracer; native Android uses Filament."
+    },
+    "bundle:three-live-pathtracer-webgl.min.js.ios": {
+      "kind": "permanent",
+      "reason": "Opt-in WebGL backend (three-gpu-pathtracer 0.0.28 WebGLPathTracer) for the Web-only path tracer; native iOS/visionOS uses RealityKit."
+    },
+    "bundle:three-live-pathtracer-webgl.min.js.android": {
+      "kind": "permanent",
+      "reason": "Opt-in WebGL backend (three-gpu-pathtracer 0.0.28 WebGLPathTracer) for the Web-only path tracer; native Android uses Filament."
     },
     "attr:pathtrace.ios": {
       "kind": "permanent",

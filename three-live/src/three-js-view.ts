@@ -62,6 +62,7 @@ import {
   PCFSoftShadowMap as _T_PCFSoftShadowMap,
   PMREMGenerator as _T_PMREMGenerator,
   PerspectiveCamera as _T_PerspectiveCamera,
+  PointLight as _T_PointLight,
   Plane as _T_Plane,
   Quaternion as _T_Quaternion,
   Raycaster as _T_Raycaster,
@@ -120,6 +121,7 @@ const THREE = {
   PCFSoftShadowMap: _T_PCFSoftShadowMap,
   PMREMGenerator: _T_PMREMGenerator,
   PerspectiveCamera: _T_PerspectiveCamera,
+  PointLight: _T_PointLight,
   Plane: _T_Plane,
   Quaternion: _T_Quaternion,
   Euler: _T_Euler,
@@ -630,6 +632,8 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public readonly backendName = 'threejs';
+  /** Host three.js classes for a la carte plugins (avoids a second three copy). */
+  public readonly three = THREE;
   public readonly supportsInstanceOffsets = true;
   public canvas: HTMLCanvasElement;
   public container: HTMLElement;
@@ -716,6 +720,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private defaultEnvTarget: THREE.WebGLRenderTarget | null = null;
   private customEnvTarget: THREE.WebGLRenderTarget | null = null;
   private hasCustomEnv = false;
+  private customEnvSource: THREE.Texture | null = null;
   private customSkyboxTexture: THREE.Texture | null = null;
   private envLoadSeq = 0;
   private skyboxLoadSeq = 0;
@@ -7504,6 +7509,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private applyCustomEnvTexture(tex: THREE.Texture, disposeInput: boolean): void {
     const prevCustom = this.customEnvTarget;
     this.hasCustomEnv = true;
+    // Equirect source (CPU image data survives `dispose()`) for path tracers.
+    this.customEnvSource = tex;
     if (this.pmremGenerator) {
       this.customEnvTarget = this.pmremGenerator.fromEquirectangular(tex);
       if (disposeInput) tex.dispose();
@@ -7521,6 +7528,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const prevCustom = this.customEnvTarget;
     this.customEnvTarget = null;
     this.hasCustomEnv = false;
+    this.customEnvSource = null;
     this.scene.environment =
       this.timeOfDay !== null && this.daylightEnvTarget
         ? this.daylightEnvTarget.texture

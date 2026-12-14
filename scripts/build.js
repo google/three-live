@@ -153,7 +153,7 @@ function buildTarget(options) {
   const isHeadlessOnly =
     /compiler-bundle\.ts$|three-author\.ts$|three-convert\.ts$|three-headless\.ts$|three-sandbox-wrappers\.ts$|three-diagnostics\.ts$|three_headless_compat_test\.ts$|\/kit-/.test(entryPath);
   const isWebGPUEntry =
-    /webgpu-viewer\.ts$|three_webgpu_.*_test\.ts$/.test(entryPath) &&
+    /webgpu-viewer\.ts$|pathtracer-webgpu\.ts$|three_webgpu_.*_test\.ts$/.test(entryPath) &&
     !process.env.THREE_SRC_DIR &&
     fs.existsSync(threeWebgpuEntry);
   const useOfficialWebModule =
@@ -942,6 +942,33 @@ function buildThreeLive() {
       define: {'IS_DEV': 'false'},
       outfile: path.join(tlDist, `three-live-pathtracer.${ext}`),
     });
+  }
+
+  // 10i. Optional path tracer backends (a la carte, auto-register on load):
+  // WebGPU (`three/webgpu` + three-gpu-pathtracer/webgpu + three-mesh-bvh)
+  // and legacy WebGL (three-gpu-pathtracer@0.0.28 `WebGLPathTracer`). The ESM
+  // outputs keep `three` / `three/*` external so bundlers deduplicate Three.js;
+  // the IIFE outputs are self-contained for <script> use.
+  for (const [entry, outBase, globalName] of [
+    ['src/pathtracer-webgpu.ts', 'three-live-pathtracer-webgpu', 'ThreeLivePathTracerWebGPU'],
+    ['src/pathtracer-webgl.ts', 'three-live-pathtracer-webgl', 'ThreeLivePathTracerWebGL'],
+  ]) {
+    for (const [format, ext, gName] of [
+      ['esm', 'js', undefined],
+      ['iife', 'min.js', globalName],
+    ]) {
+      buildTarget({
+        entryPoints: [path.join(THREE_LIVE_DIR, entry)],
+        bundle: true,
+        format,
+        globalName: gName,
+        ...(format === 'esm' ? {external: ['three', 'three/*']} : {}),
+        minify: true,
+        target: 'es2020',
+        define: {'IS_DEV': 'false'},
+        outfile: path.join(tlDist, `${outBase}.${ext}`),
+      });
+    }
   }
 
   // 11. three-live-animation (ESM, CJS, IIFE min)
@@ -1776,6 +1803,32 @@ function buildThreeLive() {
   fs.writeFileSync(path.join(tlDist, 'three-live-tsl.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-lighting.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-pathtracer.d.ts'), rootDts);
+  // The backend bundles only register themselves; declare their real exports.
+  fs.writeFileSync(
+    path.join(tlDist, 'three-live-pathtracer-webgpu.d.ts'),
+    [
+      '/** OIDN weights for the WebGPU path tracer backend (never bundled). */',
+      'export interface OidnDenoiserConfig {',
+      '  readonly initUNetFromURL: (...args: any[]) => unknown;',
+      '  readonly auxWeightsUrl: string;',
+      '  readonly colorWeightsUrl?: string;',
+      '}',
+      '/** Sets (or clears) the default OIDN weights used by WebGPU photos. */',
+      'export declare function configureWebGPUPathTracerDenoiser(oidn: OidnDenoiserConfig | null): void;',
+      '/** Upstream `three-gpu-pathtracer/webgpu` classes registered by this bundle. */',
+      'export declare const WebGPUPathTracer: any;',
+      'export declare const OIDNDenoiser: any;',
+      '',
+    ].join('\n'),
+  );
+  fs.writeFileSync(
+    path.join(tlDist, 'three-live-pathtracer-webgl.d.ts'),
+    [
+      '/** Upstream `three-gpu-pathtracer@0.0.28` `WebGLPathTracer` registered by this bundle. */',
+      'export declare const WebGLPathTracer: any;',
+      '',
+    ].join('\n'),
+  );
   for (const [, outBase] of xrPluginTargets) {
     fs.writeFileSync(path.join(tlDist, `${outBase}.d.ts`), rootDts);
   }
@@ -1861,6 +1914,9 @@ function buildThreeLive() {
   fs.copyFileSync(
       path.join(tlDist, 'three-live-pathtracer.min.js'),
       path.join(DIST_DIR, 'three-live-pathtracer.min.js'));
+  for (const name of ['three-live-pathtracer-webgpu.min.js', 'three-live-pathtracer-webgl.min.js']) {
+    fs.copyFileSync(path.join(tlDist, name), path.join(DIST_DIR, name));
+  }
   fs.copyFileSync(
       path.join(tlDist, 'three-live-layers.min.js'),
       path.join(DIST_DIR, 'three-live-layers.min.js'));
@@ -1988,7 +2044,9 @@ function reportSizes() {
     {name: 'three-live-sandbox-engine.min.js', budgetKb: '150'},
     {name: 'three-live-walkthrough.min.js', budgetKb: '17'},
     {name: 'three-live-lighting.min.js', budgetKb: '18'},
-    {name: 'three-live-pathtracer.min.js', budgetKb: '12'},
+    {name: 'three-live-pathtracer.min.js', budgetKb: '21'},
+    {name: 'three-live-pathtracer-webgpu.min.js', budgetKb: '380'},
+    {name: 'three-live-pathtracer-webgl.min.js', budgetKb: '145'},
     {name: 'three-live-layers.min.js', budgetKb: '4'},
     {name: 'three-live-section.min.js', budgetKb: '4'},
     {name: 'three-live-explode.min.js', budgetKb: '12'},

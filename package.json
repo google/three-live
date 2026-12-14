@@ -236,6 +236,14 @@
       "import": "./three-live/dist/three-live-pathtracer.js",
       "require": "./three-live/dist/three-live-pathtracer.cjs"
     },
+    "./pathtracer-webgpu": {
+      "types": "./three-live/dist/three-live-pathtracer-webgpu.d.ts",
+      "import": "./three-live/dist/three-live-pathtracer-webgpu.js"
+    },
+    "./pathtracer-webgl": {
+      "types": "./three-live/dist/three-live-pathtracer-webgl.d.ts",
+      "import": "./three-live/dist/three-live-pathtracer-webgl.js"
+    },
     "./layers": {
       "types": "./three-live/dist/three-live-layers.d.ts",
       "import": "./three-live/dist/three-live-layers.js",
@@ -281,6 +289,9 @@
     "@types/three": "0.187.0",
     "esbuild": "^0.28.2",
     "three": "0.187.0",
+    "three-gpu-pathtracer": "0.0.31",
+    "three-gpu-pathtracer-webgl": "npm:three-gpu-pathtracer@0.0.28",
+    "three-mesh-bvh": "0.10.1",
     "typescript": "^5.3.3"
   }
 }
