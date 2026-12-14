@@ -492,6 +492,25 @@ public final class XRLiveRuntimeSession {
   /// Explicit non-default scene `asset.extras.environmentIntensity` when authored, else `nil`.
   public private(set) var sceneEnvironmentIntensity: Float?
 
+  /// True when the loaded glTF was exported by `ThreeLiveConvert` (retains balanced diffuse IBL).
+  public private(set) var isAuthoredAsset: Bool = false
+
+  /// Built-in studio IBL mode (`"neutral"` default or `"legacy"`, matching `<model-viewer>`).
+  public private(set) var studioEnvironmentMode: String = "neutral"
+
+  /// Updates the built-in studio IBL preset (`"legacy"` or `"neutral"`).
+  public func setStudioEnvironmentMode(_ mode: String?) {
+    let norm = mode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    studioEnvironmentMode = norm == "legacy" ? "legacy" : "neutral"
+  }
+
+  /// Default dielectric studio IBL attenuation (`0.32` with scene lights, `0.56` for authored
+  /// `ThreeLiveConvert` assets, `nil` for external glTFs matching `<model-viewer>`'s 1.0 IBL).
+  public var defaultStudioDielectricEnv: Float? {
+    if !usesDefaultStudioLights { return 0.32 }
+    return isAuthoredAsset ? 0.56 : nil
+  }
+
   /// Named camera bookmarks parsed from `scenes[scene].extras.bookmarks`.
   public private(set) var cameraBookmarks: [CameraBookmark] = []
 
@@ -885,13 +904,15 @@ public final class XRLiveRuntimeSession {
       }
     }
 
-    if let asset = XRJSON.object(root["asset"]),
-      let assetExtras = XRJSON.object(asset["extras"]),
-      let envInt = XRJSON.number(assetExtras["environmentIntensity"]),
-      envInt.isFinite,
-      abs(envInt - 1.0) > 1e-4
-    {
-      sceneEnvironmentIntensity = Float(max(0.0, envInt))
+    if let asset = XRJSON.object(root["asset"]) {
+      isAuthoredAsset = XRJSON.string(asset["generator"]) == "ThreeLiveConvert"
+      if let assetExtras = XRJSON.object(asset["extras"]),
+        let envInt = XRJSON.number(assetExtras["environmentIntensity"]),
+        envInt.isFinite,
+        abs(envInt - 1.0) > 1e-4
+      {
+        sceneEnvironmentIntensity = Float(max(0.0, envInt))
+      }
     }
 
     for (mIdx, raw) in (XRJSON.array(root["materials"]) ?? []).prefix(Self.maxSceneElements)

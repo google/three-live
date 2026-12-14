@@ -775,7 +775,106 @@ async function run(): Promise<void> {
           Math.abs(fakeRenderer.toneMappingExposure - 1.3) < 1e-6,
         'whitespace-only environment-image clears to null built-in studio env without fetching',
       );
+
+      // Verify distinct neutral vs legacy PMREM baking, caching, skybox exposure parity, and disposal
+      const baked: string[] = [];
+      let disposedStudioTargets = 0;
+      const neutralTex = {isTexture: true, name: 'baked-neutral'};
+      const legacyTex = {isTexture: true, name: 'baked-legacy'};
+      const skyTex = {isTexture: true, name: 'baked-daylight'};
+      (view as any).defaultEnvTarget = null;
+      (view as any).legacyEnvTarget = null;
+      (view as any).pmremGenerator = {
+        fromScene: (scene: any, sigma: number) => {
+          if (scene.name !== 'NeutralEnvironment' && scene.name !== 'LegacyEnvironment') {
+            return {texture: skyTex, dispose: () => {}};
+          }
+          baked.push(`${scene.name}@${sigma}`);
+          // Validate upstream EnvironmentScene structure & positions
+          const pointLights = scene.children.filter((c: any) => c.isPointLight);
+          const meshes = scene.children.filter((c: any) => c.isMesh);
+          if (scene.name === 'LegacyEnvironment') {
+            assert(pointLights.length === 1 && pointLights[0].intensity === 500, 'legacy env uses 500-intensity point light');
+            assert(meshes.length === 13, 'legacy env has room + 6 boxes + 6 area lights');
+          } else {
+            assert(pointLights.length === 1 && pointLights[0].intensity === 400, 'neutral env uses 400-intensity point light');
+            assert(meshes.length === 14, 'neutral env has room + 6 boxes + 7 area lights');
+          }
+          assert(scene.position.y === -3.5, 'studio env shifts y = -3.5 matching upstream');
+          return {
+            texture: scene.name === 'LegacyEnvironment' ? legacyTex : neutralTex,
+            dispose: () => { disposedStudioTargets++; },
+          };
+        },
+        dispose: () => {},
+      };
+      (view as any).defaultEnvTarget = (view as any).bakeBuiltInEnv('neutral');
+      await view.setEnvironmentImage('neutral');
+      assert(
+        view.environmentTexture === neutralTex && baked.length === 1 && baked[0] === 'NeutralEnvironment@0.04',
+        'neutral keyword uses NeutralEnvironment baked at sigma=0.04',
+      );
+      await view.setEnvironmentImage('legacy');
+      assert(
+        view.environmentTexture === legacyTex && baked.length === 2 && baked[1] === 'LegacyEnvironment@0.04',
+        'legacy keyword lazily bakes distinct LegacyEnvironment at sigma=0.04',
+      );
+      await view.setEnvironmentImage('neutral');
+      await view.setEnvironmentImage('legacy');
+      assert(
+        baked.length === 2 && view.environmentTexture === legacyTex,
+        'switching between neutral and legacy reuses cached PMREM targets',
+      );
+      // Explicit neutral/legacy preserves COMMERCE_EXPOSURE even when skybox is present
+      (view as any).skyboxTexture = {isTexture: true};
+      (view as any).applyEffectiveExposure();
+      assert(
+        Math.abs(fakeRenderer.toneMappingExposure - 1.3) < 1e-6,
+        'explicit environment-image="legacy" keeps 1.3x COMMERCE_EXPOSURE alongside skybox',
+      );
+      // External glTF gets clean model-viewer IBL (1.0 intensity, 0 studio key light, no wasted shadow cast);
+      // ThreeLiveConvert authored glTF retains balanced 0.56 IBL + 0.25 key light.
+      (view as any).gltf = {asset: {version: '2.0', generator: 'Khronos glTF Blender I/O'}};
+      (view as any).hasSceneLights = false;
+      (view as any).renderer.shadowMap.enabled = true;
+      (view as any).applyDaylight();
+      assert(
+        Math.abs((view as any).scene.environmentIntensity - 1.0) < 1e-6 &&
+          (view as any).studioKeyLight.intensity === 0 &&
+          (view as any).studioKeyLight.castShadow === false &&
+          view.environmentTexture === legacyTex &&
+          (view.environmentTexture as any).name === 'legacy',
+        'external glTF uses 1.0 IBL intensity, 0 extra studio key light (castShadow=false), and preserves legacy env',
+      );
+      // Denied remote_content fetch preserves existing environmentSource ("legacy")
+      await view.setEnvironmentImage('https://blocked.example.com/env.hdr');
+      assert(
+        view.environmentSource === 'legacy',
+        'capability-denied environment-image preserves prior environmentSource',
+      );
+      (view as any).gltf = {asset: {version: '2.0', generator: 'ThreeLiveConvert'}};
+      (view as any).applyDaylight();
+      assert(
+        Math.abs((view as any).scene.environmentIntensity - 0.56) < 1e-6 &&
+          Math.abs((view as any).studioKeyLight.intensity - 0.25) < 1e-6 &&
+          (view as any).studioKeyLight.castShadow === true,
+        'ThreeLiveConvert authored glTF retains balanced 0.56 IBL and 0.25 studio key light',
+      );
+      // clearScene resets stale this.gltf so subsequent scenes are not misclassified
+      (view as any).clearScene();
+      assert((view as any).gltf === null, 'clearScene() clears stale this.gltf');
+      // Disabling time-of-day restores legacy env rather than reverting to neutral
+      view.setTimeOfDay('noon');
+      view.setTimeOfDay('off');
+      assert(
+        view.environmentTexture === legacyTex,
+        'turning daylight off preserves active legacy studio environment',
+      );
       view.dispose();
+      assert(
+        disposedStudioTargets === 2 && (view as any).pmremGenerator === null,
+        `dispose() releases both neutral and legacy PMREM targets and nulls pmremGenerator (got ${disposedStudioTargets})`,
+      );
     }
 
     // 13. JSON .gltf loading (data: URI + relative .bin) + optional KHR_texture_basisu fallback

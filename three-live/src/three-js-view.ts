@@ -140,7 +140,10 @@ const THREE = {
   WebGLRenderTarget: _T_WebGLRenderTarget,
   WebGLRenderer: _T_WebGLRenderer,
 };
-import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {
+  createStudioEnvironmentScene,
+  type StudioEnvironmentMode,
+} from './environment-scene';
 import {type GLTF, GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
   Material as SceneGraphMaterial,
@@ -714,6 +717,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private loader: GLTFLoader;
   private pmremGenerator: THREE.PMREMGenerator | null = null;
   private defaultEnvTarget: THREE.WebGLRenderTarget | null = null;
+  private legacyEnvTarget: THREE.WebGLRenderTarget | null = null;
   private customEnvTarget: THREE.WebGLRenderTarget | null = null;
   private hasCustomEnv = false;
   private customSkyboxTexture: THREE.Texture | null = null;
@@ -1188,9 +1192,9 @@ export class ThreeJsView implements WebSceneRenderer {
     this.camera = new THREE.PerspectiveCamera(this.fovDeg, 1, 0.01, 1000);
     this.xrCamera.matrixAutoUpdate = false;
 
-    // Default studio lighting + PMREM RoomEnvironment (matches PBR IBL).
-    // Once PMREM RoomEnvironment initializes, hemi/fill dial down to avoid
-    // double-lighting washout while preserving studioKeyLight for shadows.
+    // Default studio lighting + PMREM neutral/legacy EnvironmentScene (matches
+    // <model-viewer> PBR IBL). Once PMREM initializes, analytical fill lights
+    // dial down to avoid double-lighting washout.
     this.studioLights = new THREE.Group();
     this.studioHemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
     this.studioHemiLight.position.set(0, 10, 0);
@@ -1996,6 +2000,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.threeClips = [];
     this.animations = [];
     this.applyDefaultEnvBalance(null, null, true);
+    this.gltf = null;
     this.gltfParser = null;
     this.sceneModel?.dispose();
     this.sceneModel = null;
@@ -3441,6 +3446,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.daylightSkyMat = null;
     this.defaultEnvTarget?.dispose();
     this.defaultEnvTarget = null;
+    this.legacyEnvTarget?.dispose();
+    this.legacyEnvTarget = null;
     this.customEnvTarget?.dispose();
     this.customEnvTarget = null;
     if (this.scene) this.scene.environment = null;
@@ -3461,6 +3468,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.postProcessing.dispose();
     getSharedRegistry().screenSpaceAO?.dispose?.(this);
     this.pmremGenerator?.dispose();
+    this.pmremGenerator = null;
     for (const plugin of getRegisteredPlugins()) {
       // tslint:disable-next-line:no-any
       plugin.onDestroy?.(this.gl as any, this);
@@ -6142,6 +6150,7 @@ export class ThreeJsView implements WebSceneRenderer {
         this.buildMeshBVHs();
         this.updateFraming(true);
       }
+      if (this.studioLights && this.daylightGroup) this.applyDaylight();
       return [];
     }
 
@@ -6219,6 +6228,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
     this.buildMeshBVHs();
     this.boundsAndShadowDirty = false;
+    if (this.studioLights && this.daylightGroup) this.applyDaylight();
     this.updateFraming(true);
     return this.getExtraModels();
   }
@@ -6473,12 +6483,16 @@ export class ThreeJsView implements WebSceneRenderer {
 
   private applyEffectiveExposure(): void {
     // Match <model-viewer> v4 COMMERCE_EXPOSURE (1.3×) when Khronos PBR Neutral
-    // tone mapping is paired with the default studio environment (disabled under
-    // custom HDR/skybox, procedural daylight, or adaptive eye-adaptation).
+    // tone mapping is paired with the built-in studio environment
+    // (`neutral`, `legacy`, or unset without skybox), disabled under custom
+    // HDR/skybox IBL, procedural daylight, or adaptive eye-adaptation.
+    const isBuiltInEnv =
+      this.environmentSource === 'neutral' ||
+      this.environmentSource === 'legacy';
     const compensate =
       this.toneMappingMode === 'neutral' &&
       !this.hasCustomEnv &&
-      !this.skyboxTexture &&
+      (isBuiltInEnv || !this.skyboxTexture) &&
       this.timeOfDay === null &&
       !this.adaptiveExposure.enabled;
     this.renderer.toneMappingExposure =
@@ -6875,24 +6889,38 @@ export class ThreeJsView implements WebSceneRenderer {
         this.daylightPmremTimer = null;
       }
       if (!this.customEnvTarget && !this.hasCustomEnv) {
-        this.scene.environment = this.defaultEnvTarget?.texture ?? null;
+        this.scene.environment = this.getActiveDefaultEnvTexture();
         this.environmentTexture = this.scene.environment;
       }
       // ThreeLiveConvert serializes Three.js's default `scene.environmentIntensity = 1`
-      // even when untouched. Treat only non-default values as explicit overrides; for
-      // default bright RoomEnvironment IBL, attenuate diffuse dielectrics so white
-      // surfaces retain crisp form shading & cast shadows while keeping metals and
-      // glossy clearcoat glass bright.
+      // even when untouched. Treat only non-default values as explicit overrides.
+      // For `ThreeLiveConvert` scenes, scenes with embedded lights, or explicit
+      // directional shadow-map modes (`pcf`/`pcss`), retain balanced diffuse IBL
+      // attenuation and a subtle 0.25 studio key light so architectural surfaces
+      // keep crisp form shading & cast shadows. For standard external glTFs
+      // without scene lights, match `<model-viewer>` directly: full 1.0 IBL
+      // intensity and zero extra analytical directional light (ground contact
+      // shadows are rendered independently by StudioContactShadow).
       const assetEnvInt = this.gltf?.asset?.extras?.environmentIntensity;
       const hasExplicitEnvInt =
         typeof assetEnvInt === 'number' &&
         Number.isFinite(assetEnvInt) &&
         Math.abs(assetEnvInt - 1) > 1e-4;
-      const dielecEnv = hasExplicitEnvInt || this.customEnvTarget || this.hasCustomEnv
-        ? null
-        : this.hasSceneLights
-          ? 0.32
-          : 0.56;
+      const useAuthoredBalance = this.usesAuthoredStudioBalance();
+      if (this.pmremGenerator) {
+        this.studioKeyLight.intensity = useAuthoredBalance ? 0.25 : 0;
+        this.studioKeyLight.castShadow =
+          this.renderer.shadowMap.enabled && this.studioKeyLight.intensity > 0;
+      }
+      const dielecEnv =
+        hasExplicitEnvInt ||
+        this.customEnvTarget ||
+        this.hasCustomEnv ||
+        !useAuthoredBalance
+          ? null
+          : this.hasSceneLights
+            ? 0.32
+            : 0.56;
       this.scene.environmentIntensity = hasExplicitEnvInt
         ? Math.max(0, assetEnvInt)
         : dielecEnv ?? 1;
@@ -7128,6 +7156,13 @@ export class ThreeJsView implements WebSceneRenderer {
         if (m.isLoaded) for (const tm of m._m) visit(tm);
       }
     }
+    for (const em of vPr5(this).em) {
+      if (em.m) {
+        for (const m of em.m.materials) {
+          if (m.isLoaded) for (const tm of m._m) visit(tm);
+        }
+      }
+    }
   }
 
   public get shadowMaps(): ShadowMapsMode {
@@ -7141,6 +7176,9 @@ export class ThreeJsView implements WebSceneRenderer {
         : 'auto';
     if (this.shadowMapsMode === next) return;
     this.shadowMapsMode = next;
+    if (this.timeOfDay === null) {
+      this.applyDaylight();
+    }
     this.syncShadowState();
   }
 
@@ -7371,7 +7409,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.renderer.shadowMap.type = targetType;
 
     for (const light of [this.studioKeyLight, this.daylightSun]) {
-      light.castShadow = enabled;
+      light.castShadow =
+        light === this.studioKeyLight ? enabled && light.intensity > 0 : enabled;
       light.shadow.radius = radius;
       light.shadow.blurSamples = blurSamples;
       if (shaderDirty && light.shadow.map) {
@@ -7473,31 +7512,95 @@ export class ThreeJsView implements WebSceneRenderer {
     return tex;
   }
 
-  private initDefaultEnvironment(): void {
-    if (this.pmremGenerator) return;
+  private usesAuthoredStudioBalance(): boolean {
+    if (this.hasSceneLights) return true;
+    if (this.shadowMapsMode === 'pcf' || this.shadowMapsMode === 'pcss') {
+      return true;
+    }
+    const extras = vPr5(this).em;
+    if (
+      this.gltf?.asset?.generator === 'ThreeLiveConvert' ||
+      extras.some((e) => e.g?.asset?.generator === 'ThreeLiveConvert')
+    ) {
+      return true;
+    }
+    return this.gltf === null && this.gltfRoot === null && extras.length === 0;
+  }
+
+  private bakeBuiltInEnv(
+    mode: StudioEnvironmentMode,
+  ): THREE.WebGLRenderTarget | null {
+    if (this.destroyed || !this.pmremGenerator) return null;
+    const env = createStudioEnvironmentScene(mode);
     try {
-      const pmrem = new THREE.PMREMGenerator(this.renderer);
-      this.defaultEnvTarget = pmrem.fromScene(
-        new RoomEnvironment(),
-        0.04,
+      const target = this.pmremGenerator.fromScene(env.scene, 0.04);
+      if (target?.texture) target.texture.name = mode;
+      return target;
+    } finally {
+      env.dispose();
+    }
+  }
+
+  private getActiveDefaultEnvTexture(): THREE.Texture | null {
+    if (this.environmentSource === 'legacy') {
+      if (!this.legacyEnvTarget && !this.destroyed && this.pmremGenerator) {
+        try {
+          this.legacyEnvTarget = this.bakeBuiltInEnv('legacy');
+        } catch {
+          // Fallback safely in minimal mock environments
+        }
+      }
+      return (
+        this.legacyEnvTarget?.texture ??
+        this.defaultEnvTarget?.texture ??
+        null
       );
+    }
+    return this.defaultEnvTarget?.texture ?? null;
+  }
+
+  private initDefaultEnvironment(): void {
+    if (this.destroyed || this.pmremGenerator) return;
+    let pmrem: THREE.PMREMGenerator | null = null;
+    try {
+      pmrem = new THREE.PMREMGenerator(this.renderer);
       this.pmremGenerator = pmrem;
+      this.defaultEnvTarget = this.bakeBuiltInEnv('neutral');
       if (!this.customEnvTarget && !this.hasCustomEnv && this.timeOfDay === null) {
-        this.scene.environment = this.defaultEnvTarget.texture;
-        if (this.meshObjects.length > 0) {
+        this.scene.environment = this.getActiveDefaultEnvTexture();
+        this.environmentTexture = this.scene.environment;
+        if (this.meshObjects.length > 0 || vPr5(this).em.length > 0) {
           this.applyDaylight();
         }
       } else if (!this.customEnvTarget && !this.hasCustomEnv && this.timeOfDay !== null) {
         this.scheduleDaylightPmremBake();
       }
-      // RoomEnvironment PMREM provides full studio IBL; dial down analytical
-      // studio fill lights so PBR assets match <model-viewer> contrast while
-      // keeping studioKeyLight active for shadow casting.
-      this.studioHemiLight.intensity = 0;
-      this.studioFillLight.intensity = 0;
-      this.studioKeyLight.intensity = 0.25;
+      // Studio PMREM provides full IBL; dial down analytical studio fill lights
+      // only when a studio PMREM target was actually baked.
+      if (this.defaultEnvTarget || this.legacyEnvTarget) {
+        this.studioHemiLight.intensity = 0;
+        this.studioFillLight.intensity = 0;
+        this.studioKeyLight.intensity = this.usesAuthoredStudioBalance()
+          ? 0.25
+          : 0;
+        this.studioKeyLight.castShadow =
+          this.renderer.shadowMap.enabled && this.studioKeyLight.intensity > 0;
+      }
     } catch {
-      // Fallback safely in minimal mock environments
+      this.defaultEnvTarget?.dispose();
+      this.defaultEnvTarget = null;
+      this.legacyEnvTarget?.dispose();
+      this.legacyEnvTarget = null;
+      if (!this.customEnvTarget && !this.hasCustomEnv && this.timeOfDay === null) {
+        this.scene.environment = null;
+        this.environmentTexture = null;
+      }
+      this.pmremGenerator = null;
+      try {
+        pmrem?.dispose();
+      } catch {
+        // Ignore cleanup failure in mock environments
+      }
     }
   }
 
@@ -7524,7 +7627,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.scene.environment =
       this.timeOfDay !== null && this.daylightEnvTarget
         ? this.daylightEnvTarget.texture
-        : (this.defaultEnvTarget?.texture ?? null);
+        : this.getActiveDefaultEnvTexture();
     this.environmentTexture = this.scene.environment;
     this.applyDaylight();
     prevCustom?.dispose();
@@ -7539,7 +7642,6 @@ export class ThreeJsView implements WebSceneRenderer {
     const builtInKeyword: 'neutral' | 'legacy' | null =
       lower === 'neutral' || lower === 'legacy' ? lower : null;
     const isEmpty = !src || (typeof src === 'string' && !trimmed);
-    this.environmentSource = isEmpty ? null : builtInKeyword ?? src;
     if (
       !isEmpty &&
       !builtInKeyword &&
@@ -7555,6 +7657,7 @@ export class ThreeJsView implements WebSceneRenderer {
     ) {
       return;
     }
+    this.environmentSource = isEmpty ? null : builtInKeyword ?? src;
     await this.backendReadyPromise;
     if (this.destroyed || seq !== this.envLoadSeq) return;
     if (isEmpty || builtInKeyword) {

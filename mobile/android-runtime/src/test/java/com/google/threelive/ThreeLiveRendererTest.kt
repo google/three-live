@@ -1452,6 +1452,11 @@ class ThreeLiveRendererTest {
     session.setARUsdzMaxTextureSize(null)
     assertNull(session.arUsdzMaxTextureSize)
 
+    session.setStudioEnvironmentMode(" LEGACY ")
+    assertEquals("legacy", session.studioEnvironmentMode)
+    session.setStudioEnvironmentMode("neutral")
+    assertEquals("neutral", session.studioEnvironmentMode)
+
     session.xrEnvironment = true
     assertTrue(session.xrEnvironment)
 

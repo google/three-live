@@ -1422,6 +1422,12 @@ final class NativeEventsTests: XCTestCase {
     session.setARUsdzMaxTextureSize(nil)
     XCTAssertNil(session.arUsdzMaxTextureSize)
 
+    session.setStudioEnvironmentMode(" LEGACY ")
+    XCTAssertEqual(session.studioEnvironmentMode, "legacy")
+    session.setStudioEnvironmentMode("neutral")
+    XCTAssertEqual(session.studioEnvironmentMode, "neutral")
+    XCTAssertNil(session.defaultStudioDielectricEnv)
+
     session.xrEnvironment = true
     XCTAssertTrue(session.xrEnvironment)
 

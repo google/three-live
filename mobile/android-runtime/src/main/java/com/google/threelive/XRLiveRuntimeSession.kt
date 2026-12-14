@@ -231,6 +231,16 @@ class XRLiveRuntimeSession(gltfJson: String) {
   var arUsdzMaxTextureSize: Int? = null
     private set
 
+  /** Built-in studio IBL mode (`"neutral"` default or `"legacy"`, matching `<model-viewer>`). */
+  var studioEnvironmentMode: String = "neutral"
+    private set
+
+  /** Updates the built-in studio IBL preset (`"legacy"` or `"neutral"`). */
+  fun setStudioEnvironmentMode(mode: String?) {
+    studioEnvironmentMode =
+      if (mode?.trim()?.equals("legacy", ignoreCase = true) == true) "legacy" else "neutral"
+  }
+
   /** Whether AR environment lighting estimation is requested (`xr-environment`). */
   var xrEnvironment: Boolean = false
 
