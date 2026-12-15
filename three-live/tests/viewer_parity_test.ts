@@ -16,6 +16,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as THREE from 'three';
 import {parseHotspotVector, updateHotspotsForElement} from '../src/hotspots';
+import {installLightingRuntime} from '../src/lighting-runtime';
 import {getSharedRegistry} from '../src/plugin';
 import {
   extractUltraHDR,
@@ -39,6 +40,8 @@ import {
 } from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
 import {activateViewerAR, createGLBUSDZBlob} from '../src/viewer-ar';
+
+installLightingRuntime();
 
 let passed = 0;
 let failed = 0;

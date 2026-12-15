@@ -31,7 +31,7 @@ import {
   type PlanarMirrorThreeDeps,
   type ReflectedCameraPose,
 } from './planar-mirror-core';
-import {getSharedRegistry} from './plugin';
+import {getSharedRegistry, wakeLiveViewers} from './plugin';
 
 /**
  * Registers the `PlanarMirrorController` factory on the shared cross-bundle
@@ -42,6 +42,7 @@ export function installPlanarMirrors(): void {
   if (!reg.createPlanarMirrorController) {
     reg.createPlanarMirrorController = (threeDeps) =>
       new PlanarMirrorControllerCore(threeDeps as PlanarMirrorThreeDeps);
+    wakeLiveViewers();
   }
 }
 

@@ -474,10 +474,13 @@ async function main(): Promise<void> {
     }
 
     // 6. Built-IIFE late-load composition smoke test with mangled bundles:
-    //    viewer + mirrors + xr + sim + assets + pathtracer + explode + walkthrough + three-live
+    //    viewer + lighting + postprocessing + mirrors + studio + xr + sim + assets + pathtracer + explode + walkthrough + three-live
     const iifeSequence = [
       'dist/three-live-viewer.min.js',
+      'dist/three-live-lighting.min.js',
+      'dist/three-live-postprocessing.min.js',
       'dist/three-live-mirrors.min.js',
+      'dist/three-live-studio.min.js',
       'dist/three-live-xr.min.js',
       'dist/three-live-sim.min.js',
       'dist/three-live-assets.min.js',
@@ -491,7 +494,7 @@ async function main(): Promise<void> {
     );
     assert(
       missingIife.length === 0,
-      `all 9 IIFE composition bundles exist in dist/ (missing: ${missingIife.join(', ') || 'none'})`,
+      `all ${iifeSequence.length} IIFE composition bundles exist in dist/ (missing: ${missingIife.join(', ') || 'none'})`,
     );
 
     if (missingIife.length === 0) {
@@ -606,7 +609,7 @@ async function main(): Promise<void> {
       }
       assert(
         compositionErr === null,
-        `late-load IIFE composition (viewer + mirrors + xr + sim + assets + pathtracer + explode + walkthrough + three-live) executes with 0 errors${compositionErr ? ': ' + String(compositionErr) : ''}`,
+        `late-load IIFE composition (viewer + mirrors + lighting + postprocessing + studio + xr + sim + assets + pathtracer + explode + walkthrough + three-live) executes with 0 errors${compositionErr ? ': ' + String(compositionErr) : ''}`,
       );
 
       assert(
@@ -619,17 +622,20 @@ async function main(): Promise<void> {
       const reg = sandbox.__THREE_LIVE_REGISTRY__;
       assert(
         typeof reg?.createPlanarMirrorController === 'function' &&
+          typeof reg?.createPostProcessingController === 'function' &&
+          typeof reg?.lightingRuntimeHost?.applyDaylight === 'function' &&
+          typeof reg?.interactivityTrsSync?.syncClips === 'function' &&
           typeof reg?.xrViewHost?.renderXRView === 'function' &&
           typeof reg?.syntheticMeshHost?.sync === 'function' &&
           typeof reg?.stereoViewHost?.renderStereo === 'function' &&
           typeof reg?.followHost?.follow === 'function' &&
           typeof reg?.scriptHost?.executeScript === 'function' &&
           typeof reg?.assetHook?.isResolved === 'function',
-        'late-load IIFE composition wires all 7 shared registry hooks cleanly across mangled bundles',
+        'late-load IIFE composition wires all 10 shared registry hooks cleanly across mangled bundles',
       );
 
       const pluginNames = (reg?.plugins || []).map((p: any) => p.name);
-      for (const pName of ['pathtracer', 'xr-live-exploded-view', 'three-live-walkthrough']) {
+      for (const pName of ['khr-interactivity', 'pathtracer', 'xr-live-exploded-view', 'three-live-walkthrough']) {
         assert(
           pluginNames.includes(pName),
           `late-load plugin "${pName}" registered in shared registry`,

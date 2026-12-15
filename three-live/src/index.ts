@@ -19,7 +19,9 @@
  */
 
 import {installWebGLScreenSpaceAO} from './gtao';
+import {installLightingRuntime} from './lighting-runtime';
 import {installPlanarMirrors} from './mirrors';
+import {installPostProcessing} from './postprocessing-plugin';
 import {getSharedRegistry} from './plugin';
 import {installScriptHost} from './script-host';
 import {installFollowHost} from './view-xr-hosts';
@@ -40,8 +42,12 @@ import {
 
 // Real-time GTAO for `ambient-occlusion="gtao" | "auto"` (WebGL GTAOPass).
 installWebGLScreenSpaceAO();
+// Procedural daylight, declarative mood presets, and adaptive exposure.
+installLightingRuntime();
 // Real-time off-axis planar reflection mirrors (`userData.xr.planarMirror`).
 installPlanarMirrors();
+// Dual-Kawase bloom and inverted-hull silhouette outlines (`bloom`, `outline`).
+installPostProcessing();
 
 // Register upstream Three.js renderer (WebGPURenderer with auto WebGL2 fallback on r171+)
 const createThreeJsRenderer = (

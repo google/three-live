@@ -20,7 +20,12 @@
  */
 
 import {mat3NormalFromMat4, resolveNodeWorldMatrices} from '../math';
-import {getRegisteredPlugins, type ThreeLivePlugin} from '../plugin';
+import {
+  getRegisteredPlugins,
+  getSharedRegistry,
+  type InteractivityTrsSyncHost,
+  type ThreeLivePlugin,
+} from '../plugin';
 import {parseOrbit} from '../xr-trait-schema';
 function quatSlerp(
   out: [number, number, number, number] | Float32Array | number[],
@@ -1533,6 +1538,193 @@ export function sendInteractivityEvent(
   return true;
 }
 
+const clipNodeMaskCacheByNodes = /*#__PURE__*/ new WeakMap<
+  object,
+  WeakMap<object, Array<readonly [number, number]>>
+>();
+
+function trsPathBit(p: string | undefined): number {
+  if (p === 'translation' || p === 'position') return 1;
+  if (p === 'rotation' || p === 'quaternion') return 2;
+  if (p === 'scale') return 4;
+  return 0;
+}
+
+// tslint:disable-next-line:no-any
+function resolveClipNodeMasks(
+  gltf: any,
+  nodes: ReadonlyArray<any>,
+  clip: any,
+  clipIdx: number,
+  T: Record<string, any>,
+): Array<readonly [number, number]> {
+  if (!clip || !Array.isArray(nodes) || nodes.length === 0) return [];
+  let perNodes = clipNodeMaskCacheByNodes.get(nodes);
+  if (perNodes) {
+    const cached = perNodes.get(clip);
+    if (cached) return cached;
+  } else {
+    perNodes = new WeakMap();
+    clipNodeMaskCacheByNodes.set(nodes, perNodes);
+  }
+  const masks = new Map<number, number>();
+  const addMask = (idx: number, bit: number) => {
+    if (bit && idx >= 0 && idx < nodes.length) {
+      masks.set(idx, (masks.get(idx) ?? 0) | bit);
+    }
+  };
+  const gAnims = gltf?.animations;
+  const gAnim =
+    Array.isArray(gAnims) && clipIdx >= 0 && clipIdx < gAnims.length
+      ? gAnims[clipIdx]
+      : Array.isArray(gAnims) && clip.name
+        ? gAnims.find((a: {name?: string}) => a?.name === clip.name)
+        : undefined;
+  if (Array.isArray(gAnim?.channels)) {
+    for (const ch of gAnim.channels) {
+      const n = ch?.target?.node;
+      const bit = trsPathBit(ch?.target?.path);
+      if (typeof n === 'number' && bit) addMask(n, bit);
+    }
+  }
+  const propBinding = T.PropertyBinding;
+  if (masks.size === 0 && Array.isArray(clip.tracks)) {
+    for (const tr of clip.tracks) {
+      const parsed = propBinding?.parseTrackName?.(tr.name);
+      const bit = trsPathBit(parsed?.propertyName);
+      if (!bit) continue;
+      const rawNode = parsed?.nodeName ?? '';
+      if (!rawNode) continue;
+      const leafName = rawNode.includes('/')
+        ? rawNode.slice(rawNode.lastIndexOf('/') + 1)
+        : rawNode;
+      for (let i = 0; i < nodes.length; i++) {
+        const obj = nodes[i];
+        if (!obj) continue;
+        const sanitized =
+          obj.name && propBinding?.sanitizeNodeName
+            ? propBinding.sanitizeNodeName(obj.name)
+            : obj.name;
+        if (
+          obj.name === rawNode ||
+          obj.name === leafName ||
+          sanitized === rawNode ||
+          sanitized === leafName ||
+          obj.uuid === rawNode
+        ) {
+          addMask(i, bit);
+        }
+      }
+    }
+  }
+  const result = Array.from(masks.entries());
+  perNodes.set(clip, result);
+  return result;
+}
+
+const interactivityTrsSyncHostImpl: InteractivityTrsSyncHost = {
+  collectActiveClips(activeAction, threeClips, blended) {
+    // tslint:disable-next-line:no-any
+    const seen = new Set<any>();
+    const activeClip = activeAction?.getClip?.();
+    if (activeClip) seen.add(activeClip);
+    if (blended) {
+      for (const bName of blended.a) {
+        for (let i = threeClips.length - 1; i >= 0; i--) {
+          if (threeClips[i]?.name === bName) {
+            seen.add(threeClips[i]);
+            break;
+          }
+        }
+      }
+      for (const act of blended.f) {
+        const fc = act?.getClip?.();
+        if (fc) seen.add(fc);
+      }
+    }
+    return Array.from(seen);
+  },
+
+  syncClips(gltf, nodes, threeClips, clips, tmpMat4, T) {
+    const gNodes = gltf?.nodes;
+    if (!Array.isArray(gNodes) || !Array.isArray(nodes) || !clips.length) return;
+    const merged = new Map<number, number>();
+    for (let i = 0; i < clips.length; i++) {
+      const clip = clips[i];
+      if (!clip) continue;
+      const masks = resolveClipNodeMasks(
+        gltf,
+        nodes,
+        clip,
+        threeClips.indexOf(clip),
+        T,
+      );
+      for (let j = 0; j < masks.length; j++) {
+        const [idx, mask] = masks[j]!;
+        if (mask) merged.set(idx, (merged.get(idx) ?? 0) | mask);
+      }
+    }
+    if (merged.size === 0) return;
+    // tslint:disable-next-line:no-any
+    let tmpPos: any = null;
+    // tslint:disable-next-line:no-any
+    let tmpQuat: any = null;
+    // tslint:disable-next-line:no-any
+    let tmpScale: any = null;
+    const ensureTmp = () => {
+      if (!tmpPos) {
+        tmpPos = new T.Vector3();
+        tmpQuat = new T.Quaternion();
+        tmpScale = new T.Vector3();
+      }
+    };
+    for (const [idx, mask] of merged.entries()) {
+      const obj = nodes[idx];
+      const gn = gNodes[idx];
+      if (!obj || !gn) continue;
+      if (!obj.matrixAutoUpdate) {
+        if ((mask & 7) !== 7) {
+          ensureTmp();
+          obj.matrix.decompose(tmpPos, tmpQuat, tmpScale);
+          if (!(mask & 1)) obj.position.copy(tmpPos);
+          if (!(mask & 2)) obj.quaternion.copy(tmpQuat);
+          if (!(mask & 4)) obj.scale.copy(tmpScale);
+        }
+        obj.matrixAutoUpdate = true;
+      }
+      if (gn.matrix) {
+        if ((mask & 7) !== 7 && Array.isArray(gn.matrix) && gn.matrix.length === 16) {
+          ensureTmp();
+          tmpMat4.fromArray(gn.matrix).decompose(tmpPos, tmpQuat, tmpScale);
+          if (!(mask & 1)) gn.translation = [tmpPos.x, tmpPos.y, tmpPos.z];
+          if (!(mask & 2)) gn.rotation = [tmpQuat.x, tmpQuat.y, tmpQuat.z, tmpQuat.w];
+          if (!(mask & 4)) gn.scale = [tmpScale.x, tmpScale.y, tmpScale.z];
+        }
+        delete gn.matrix;
+      }
+      if (mask & 1) gn.translation = [obj.position.x, obj.position.y, obj.position.z];
+      if (mask & 2) {
+        gn.rotation = [obj.quaternion.x, obj.quaternion.y, obj.quaternion.z, obj.quaternion.w];
+      }
+      if (mask & 4) gn.scale = [obj.scale.x, obj.scale.y, obj.scale.z];
+    }
+  },
+};
+
+/**
+ * Installs the `interactivityTrsSync` runtime hook on `getSharedRegistry()` so
+ * `ThreeJsView` mirrors animated TRS channels back into `gltf.nodes` whenever
+ * `KHR_interactivity` is loaded (idempotent).
+ */
+export function installInteractivityTrsSync(): void {
+  const reg = getSharedRegistry();
+  if (!reg.interactivityTrsSync) {
+    reg.interactivityTrsSync = interactivityTrsSyncHostImpl;
+  }
+}
+
+installInteractivityTrsSync();
+
 /**
  * Khronos glTF 2.0 `KHR_interactivity` Runtime Plugin for Three-Live.
  */
@@ -1543,6 +1735,10 @@ export const interactivityPlugin: ThreeLivePlugin & {
   name: 'khr-interactivity',
   sendInteractivityEvent,
   getInteractivityVM,
+
+  onRegister(): void {
+    installInteractivityTrsSync();
+  },
 
   // tslint:disable-next-line:no-any
   onLoadModel(viewer: any, gltf: any): void {

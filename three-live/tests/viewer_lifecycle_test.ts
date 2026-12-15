@@ -13,11 +13,14 @@
 // limitations under the License.
 
 import * as THREE from 'three';
+import {installLightingRuntime} from '../src/lighting-runtime';
 import {getSharedRegistry, registerPlugin} from '../src/plugin';
 import {Model as SceneGraphModel} from '../src/scene-graph';
 import {sceneToGLB} from '../src/three-convert';
 import {ThreeJsView} from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
+
+installLightingRuntime();
 
 let passed = 0;
 let failed = 0;

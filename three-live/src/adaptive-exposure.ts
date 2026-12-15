@@ -22,9 +22,19 @@
  * RealityKit.
  */
 
-export const ADAPTIVE_EXPOSURE_DEFAULT_MIN = 0.35;
-export const ADAPTIVE_EXPOSURE_DEFAULT_MAX = 2.5;
-export const ADAPTIVE_EXPOSURE_DEFAULT_SPEED = 1.5;
+import {
+  ADAPTIVE_EXPOSURE_DEFAULT_MAX,
+  ADAPTIVE_EXPOSURE_DEFAULT_MIN,
+  ADAPTIVE_EXPOSURE_DEFAULT_SPEED,
+  parseExposureValue,
+} from './constants';
+
+export {
+  ADAPTIVE_EXPOSURE_DEFAULT_MAX,
+  ADAPTIVE_EXPOSURE_DEFAULT_MIN,
+  ADAPTIVE_EXPOSURE_DEFAULT_SPEED,
+  parseExposureValue,
+};
 export const ADAPTIVE_EXPOSURE_TARGET_KEY = 0.18;
 export const ADAPTIVE_EXPOSURE_SETTLE_EPS = 0.002;
 
@@ -46,28 +56,6 @@ function clamp(v: number, lo: number, hi: number): number {
 
 function srgbToLinear(c: number): number {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-}
-
-/**
- * Parses an `exposure` attribute value (`number | 'auto'`).
- * Returns `'auto'` for `"auto"`, a non-negative finite number for numeric
- * values, or `fallback` (`1.0`) when absent/invalid.
- */
-export function parseExposureValue(
-  raw: unknown,
-  fallback = 1.0,
-): number | 'auto' {
-  if (typeof raw === 'string') {
-    const s = raw.trim().toLowerCase();
-    if (s === 'auto') return 'auto';
-    if (!s) return fallback;
-    const n = Number(s);
-    return Number.isFinite(n) ? Math.max(0, n) : fallback;
-  }
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    return Math.max(0, raw);
-  }
-  return fallback;
 }
 
 /**

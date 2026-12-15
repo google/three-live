@@ -32,7 +32,9 @@ import {
   type SceneViewerOptions,
 } from './ar-handoff';
 import {parseHotspotVector, updateHotspotsForElement} from './hotspots';
+import {installLightingRuntime} from './lighting-runtime';
 import {installPlanarMirrors} from './mirrors';
+import {installPostProcessing} from './postprocessing-plugin';
 import {
   getSharedRegistry,
   registerPlugin,
@@ -211,7 +213,9 @@ export function registerWebGPURenderer(): void {
     registerPlugin(webgpuTslViewerPlugin);
   }
   installWebGPUScreenSpaceAO();
+  installLightingRuntime();
   installPlanarMirrors();
+  installPostProcessing();
 
   // Always register as the `'webgpu'` backend on the shared registry so
   // `<three-live renderer="webgpu">` uses WebGPURenderer even when loaded after

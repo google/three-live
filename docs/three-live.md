@@ -369,8 +369,33 @@ focused hotspots stay at `--max-hotspot-opacity` via `:focus-within`).
         `three-live-webgpu`. In the lean `three-live-viewer` bundle, authored
         `planarMirror` meshes fall back cleanly to standard PMREM environment
         reflections; load the opt-in `three-live-mirrors.min.js` add-on
-        (`import 'three-live/mirrors'`, ~5 KB gz) alongside
-        `three-live-viewer` to enable real-time off-axis planar reflections.
+        (`import 'three-live/mirrors'`, ~7.8 KB gz, zero bundled Three.js)
+        alongside `three-live-viewer` to enable real-time off-axis planar
+        reflections.
+
+    -   **Procedural Daylight, Moods & Adaptive Exposure (`three-live/lighting`):**
+        `time-of-day`, `sun-azimuth`, `daylight-lamps`, declarative `mood`
+        presets (`scene.userData.xr.moods`), and `exposure="auto"` eye
+        adaptation are bundled automatically in `three-live`, `three-live-full`,
+        and `three-live-webgpu` (via the lightweight `lighting-runtime` host,
+        without `AOBaker`). In the lean `three-live-viewer` bundle, static
+        numeric `exposure` and `<model-viewer>` IBL/skybox lighting work out of
+        the box while daylight/mood/auto-exposure calls store pending state and
+        activate automatically if `three-live-lighting.min.js`
+        (`import 'three-live/lighting'`, zero bundled Three.js) loads later —
+        even after initial model load.
+
+    -   **Post-Processing (`three-live/postprocessing`):** Dual-Kawase 3-mip
+        `bloom` (`bloom`, `bloom-threshold`, `bloom-radius`, `userData.xr.bloom`)
+        and inverted-hull silhouette `outline` / `outline-selected` passes are
+        bundled automatically in `three-live`, `three-live-full`, and
+        `three-live-webgpu`. In the lean `three-live-viewer` bundle, load the
+        opt-in `three-live-postprocessing.min.js` add-on
+        (`import 'three-live/postprocessing'`, ~5.6 KB gz, zero bundled
+        Three.js) to enable built-in bloom & silhouette outlines (activating
+        lazily even after initial model load; `@google/model-viewer-effects`
+        `registerEffectComposer()` works natively in `three-live-viewer`
+        without this add-on).
 
 ### Path-Traced Photos (`three-live/pathtracer`, Web-only)
 

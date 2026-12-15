@@ -547,6 +547,143 @@ export interface SharedThreeLiveRegistry {
    * `three-live/assets`. Absent in `three-live-viewer`.
    */
   assetHook?: AssetElementHook;
+  /**
+   * Optional `KHR_interactivity` TRS sync hook installed by
+   * `plugins/interactivity.ts` (`three-live/studio`, `three-live-full`) so
+   * `AnimationMixer` / clamped `toggleAnimation` poses are mirrored back into
+   * `gltf.nodes` when `toggleTransform` fires without bloating `three-live-viewer`.
+   */
+  interactivityTrsSync?: InteractivityTrsSyncHost;
+  /**
+   * Optional procedural daylight, declarative mood presets, and adaptive
+   * exposure host installed by `lighting-runtime.ts` (`three-live/lighting`,
+   * `three-live`, `three-live-full`, `three-live-webgpu`). Absent in lean
+   * `three-live-viewer`, where static exposure & standard IBL work normally and
+   * pending daylight/mood/auto-exposure settings activate automatically if the
+   * plugin loads later.
+   */
+  lightingRuntimeHost?: LightingRuntimeHost;
+  /**
+   * Optional post-processing controller factory (`bloom`, `outline`,
+   * `outline-selected`) installed by `three-live/postprocessing` (and eagerly
+   * bundled in `three-live`, `three-live-full`, and `three-live-webgpu`).
+   * Absent in lean `three-live-viewer`, activating lazily if loaded later.
+   */
+  // tslint:disable-next-line:no-any
+  createPostProcessingController?: (threeDeps?: Record<string, any>) => PostProcessingControllerLike;
+  /**
+   * Bound render-waker callbacks registered by live `ThreeJsView` instances so
+   * late-loaded visual plugins (`lighting`, `postprocessing`, `mirrors`) wake
+   * idle viewers immediately without waiting for user input.
+   */
+  liveViewerWakers?: Set<() => void>;
+}
+
+/** Shared cross-bundle hook syncing animated glTF node TRS back into `gltf.nodes`. */
+export interface InteractivityTrsSyncHost {
+  // tslint:disable-next-line:no-any
+  collectActiveClips(
+    activeAction: any,
+    threeClips: readonly any[],
+    blended?: {a: readonly string[]; f: ReadonlySet<any>} | null,
+  ): any[];
+  // tslint:disable-next-line:no-any
+  syncClips(
+    gltf: any,
+    nodeObjects: ReadonlyArray<any>,
+    threeClips: readonly any[],
+    clips: readonly any[],
+    tmpMat4: any,
+    three: Record<string, any>,
+  ): void;
+}
+
+/** Shared cross-bundle host for procedural daylight, mood presets, and adaptive exposure. */
+export interface LightingRuntimeHost {
+  // tslint:disable-next-line:no-any
+  syncLateLoad(viewer: any, three: Record<string, any>, deferApply?: boolean): void;
+  // tslint:disable-next-line:no-any
+  onLoadModel(viewer: any, root: any, three: Record<string, any>): void;
+  // tslint:disable-next-line:no-any
+  onClearScene(viewer: any): void;
+  // tslint:disable-next-line:no-any
+  onDispose(viewer: any): void;
+  // tslint:disable-next-line:no-any
+  setExposure(viewer: any, exposure: number | 'auto'): void;
+  // tslint:disable-next-line:no-any
+  setAdaptiveExposureConfig(viewer: any, config: {min?: number; max?: number; speed?: number}): void;
+  // tslint:disable-next-line:no-any
+  isAdaptiveExposureEnabled(viewer: any): boolean;
+  // tslint:disable-next-line:no-any
+  needsAdaptiveExposureFrame(viewer: any): boolean;
+  // tslint:disable-next-line:no-any
+  stepAdaptiveExposure(viewer: any, dt: number, three: Record<string, any>): void;
+  // tslint:disable-next-line:no-any
+  setTimeOfDay(viewer: any, value: string | number | null, three: Record<string, any>): void;
+  // tslint:disable-next-line:no-any
+  setMood(viewer: any, value: any, three: Record<string, any>): void;
+  // tslint:disable-next-line:no-any
+  getMood(viewer: any): string | null;
+  // tslint:disable-next-line:no-any
+  getActiveMoodPreset(viewer: any): any | null;
+  // tslint:disable-next-line:no-any
+  getAvailableMoods(viewer: any): string[];
+  // tslint:disable-next-line:no-any
+  setSunAzimuth(viewer: any, deg: number, three: Record<string, any>): void;
+  // tslint:disable-next-line:no-any
+  setDaylightLamps(viewer: any, mode: any, three: Record<string, any>): void;
+  // tslint:disable-next-line:no-any
+  applyDaylight(viewer: any, three: Record<string, any>): void;
+  // tslint:disable-next-line:no-any
+  deactivateDaylight(viewer: any): boolean;
+  // tslint:disable-next-line:no-any
+  onShadowMapSizeChanged(viewer: any, size: number, three?: Record<string, any>): void;
+  // tslint:disable-next-line:no-any
+  syncShadowState(
+    viewer: any,
+    enabled: boolean,
+    radius: number,
+    blurSamples: number,
+    shaderDirty: boolean,
+  ): void;
+  // tslint:disable-next-line:no-any
+  updateSkyDomePosition(viewer: any, cameraPos: any): void;
+  // tslint:disable-next-line:no-any
+  getDaylightEnvTexture(viewer: any): any | null;
+  // tslint:disable-next-line:no-any
+  getAdaptiveExposure(viewer: any): any | null;
+  // tslint:disable-next-line:no-any
+  onPmremReady(viewer: any, three: Record<string, any>): void;
+  // tslint:disable-next-line:no-any
+  onSkyboxChanged(viewer: any, hasCustomSkybox: boolean, three: Record<string, any>): void;
+}
+
+/** Minimal runtime interface for `ThreePostProcessingController` across bundles. */
+export interface PostProcessingControllerLike {
+  readonly activeOutlineCount: number;
+  readonly hasPulsingOutline: boolean;
+  // tslint:disable-next-line:no-any
+  readonly activeBloom: any | null;
+  // tslint:disable-next-line:no-any
+  renderOutlines(
+    viewer: any,
+    renderer: any,
+    camera: any,
+    vpWidth: number,
+    vpHeight: number,
+    resolveSourceObject: (entry: any) => any,
+    clippingPlanes: any[] | null,
+  ): number;
+  // tslint:disable-next-line:no-any
+  renderBloom(
+    viewer: any,
+    renderer: any,
+    width: number,
+    height: number,
+    bypass: boolean,
+  ): any | null;
+  clearScene(): void;
+  dispose(): void;
 }
 
 /** Shared cross-bundle script & sandbox-limits host for `ThreeLiveElement`. */
@@ -921,6 +1058,22 @@ export function getSharedRegistry(): SharedThreeLiveRegistry {
 }
 
 export const registeredPlugins: ThreeLivePlugin[] = getSharedRegistry().plugins;
+
+/**
+ * Schedules a fresh render frame on every live `ThreeJsView` instance so
+ * late-loaded visual plugins activate immediately even on idle viewers.
+ */
+export function wakeLiveViewers(): void {
+  const wakers = getSharedRegistry().liveViewerWakers;
+  if (!wakers || wakers.size === 0) return;
+  for (const wake of wakers) {
+    try {
+      wake();
+    } catch {
+      // Ignore disposed or headless viewer errors during late-load wakeup.
+    }
+  }
+}
 
 /**
  * Registers a self-contained installer function that extends `THREE` and the

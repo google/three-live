@@ -22,12 +22,26 @@ import {
   installAOBakerExtension,
 } from './ao-baker';
 import {
+  AdaptiveExposureController,
+  evaluateDaylightState,
+  evaluateLampFactor,
+  installLightingRuntime,
+  parseMoodCatalog,
+  parseMoodPreset,
+  parseTimeOfDay,
+  type AdaptiveExposureConfig,
+  type MoodCatalog,
+  type MoodPreset,
+  type MoodPresetInput,
+} from './lighting-runtime';
+import {
   getSharedRegistry,
   registerWorkerExtensionInstaller,
 } from './plugin';
 
 const reg = getSharedRegistry();
 reg.bakeUsdzMeshesAO = bakeUsdzMeshesAO;
+installLightingRuntime();
 registerWorkerExtensionInstaller(installAOBakerExtension);
 const threeNs =
   reg.threeNamespace ??
@@ -80,8 +94,19 @@ export const LIGHTING_BAKE_PRESETS = {
 
 export {
   AOBaker,
+  AdaptiveExposureController,
   bakeUsdzMeshesAO,
+  evaluateDaylightState,
+  evaluateLampFactor,
   installAOBakerExtension,
+  installLightingRuntime,
+  parseMoodCatalog,
+  parseMoodPreset,
+  parseTimeOfDay,
   type AOBakeOptions,
   type AOBakeResult,
+  type AdaptiveExposureConfig,
+  type MoodCatalog,
+  type MoodPreset,
+  type MoodPresetInput,
 };

@@ -16,6 +16,7 @@ import {
   HOST_BLOOM_DEFAULT_RADIUS,
   HOST_BLOOM_DEFAULT_THRESHOLD,
 } from '../src/constants';
+import {getSharedRegistry} from '../src/plugin';
 import {
   computeOutlineClipOffset,
   evaluateKawaseBloom,
@@ -25,6 +26,7 @@ import {
   resolveMeshOutline,
   resolveViewerBloom,
 } from '../src/postprocessing';
+import {installPostProcessing} from '../src/postprocessing-plugin';
 import {sceneToGLB} from '../src/three-convert';
 import {ThreeJsView} from '../src/three-js-view';
 import * as THREE from 'three';
@@ -294,6 +296,57 @@ async function run(): Promise<void> {
     view.clearScene();
     assert(view.getActiveOutlineCount() === 0, 'clearScene resets active outlines');
     view.dispose();
+
+    // 7. Lean viewer graceful no-op before plugin loads + late-load activation after loadGLB
+    const reg = getSharedRegistry();
+    const savedFactory = reg.createPostProcessingController;
+    delete reg.createPostProcessingController;
+    try {
+      const lateContainer = makeMockContainer({
+        'outline-selected': '',
+        'outline-color': '#38bdf8',
+        bloom: '0.55',
+      });
+      const lateView = new ThreeJsView(lateContainer, makeMockCanvas());
+      await lateView.loadGLB(glb);
+      lateView.setSelectedMeshes(['HeroCube']);
+      lateView.render();
+      assert(
+        lateView.getActiveOutlineCount() === 0 && lateView.getActiveBloom() === null,
+        'lean viewer without postprocessing plugin safely no-ops bloom & outline without throwing',
+      );
+      assert(
+        lateView.getSelectedMeshes().includes('HeroCube'),
+        'lean viewer still retains selection state before postprocessing loads',
+      );
+
+      // Idle viewer should automatically wake when postprocessing plugin loads late
+      (lateView as any).renderDirty = false;
+      assert(
+        (lateView as any).renderDirty === false,
+        'idle lean viewer starts clean before postprocessing late-load wakeup',
+      );
+
+      // Late-load plugin AFTER construction and AFTER initial model load
+      installPostProcessing();
+      assert(
+        (lateView as any).renderDirty === true,
+        'installPostProcessing() automatically wakes idle ThreeJsView instances',
+      );
+      lateView.render();
+      assert(
+        lateView.getActiveOutlineCount() === 1,
+        'late-loaded three-live/postprocessing activates silhouette outline for pre-selected mesh',
+      );
+      assert(
+        lateView.getActiveBloom() !== null &&
+          approx(lateView.getActiveBloom()!.strength, 0.55),
+        'late-loaded three-live/postprocessing activates pending host bloom="0.55"',
+      );
+      lateView.dispose();
+    } finally {
+      reg.createPostProcessingController = savedFactory;
+    }
   }
 
   console.log(`Post-processing tests: ${passed} passed, ${failed} failed`);

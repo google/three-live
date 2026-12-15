@@ -52,3 +52,116 @@ export function parseNumericAttr(v: string | null, fallback: number): number {
   const n = t ? Number(t) : NaN;
   return Number.isFinite(n) ? n : fallback;
 }
+
+export const ADAPTIVE_EXPOSURE_DEFAULT_MIN = 0.35;
+export const ADAPTIVE_EXPOSURE_DEFAULT_MAX = 2.5;
+export const ADAPTIVE_EXPOSURE_DEFAULT_SPEED = 1.5;
+
+/**
+ * Parses an `exposure` attribute value (`number | 'auto'`).
+ * Returns `'auto'` for `"auto"`, a non-negative finite number for numeric
+ * values, or `fallback` (`1.0`) when absent/invalid.
+ */
+export function parseExposureValue(
+  raw: unknown,
+  fallback = 1.0,
+): number | 'auto' {
+  if (typeof raw === 'string') {
+    const s = raw.trim().toLowerCase();
+    if (s === 'auto') return 'auto';
+    if (!s) return fallback;
+    const n = Number(s);
+    return Number.isFinite(n) ? Math.max(0, n) : fallback;
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(0, raw);
+  }
+  return fallback;
+}
+
+/** Host `<three-live daylight-lamps="...">` mode. */
+export type DaylightLampsMode = 'auto' | 'all-punctual' | 'on' | 'off';
+
+/** Parses `sun-azimuth` into `[0, 360)` degrees (default `145`). */
+export function parseSunAzimuth(raw: unknown, fallback = 145): number {
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return ((n % 360) + 360) % 360;
+}
+
+/** Parses `daylight-lamps` mode (`auto | all-punctual | on | off`, default `'auto'`). */
+export function parseDaylightLampsMode(raw: unknown): DaylightLampsMode {
+  if (typeof raw !== 'string') return 'auto';
+  const s = raw.trim().toLowerCase();
+  if (s === 'all-punctual' || s === 'on' || s === 'off' || s === 'auto') {
+    return s;
+  }
+  return 'auto';
+}
+
+/**
+ * Returns true for glossy transparent architectural glazing (`transparent`,
+ * `clearcoat >= 0.5`, `roughness <= 0.15`), excluding matte/frosted glass.
+ * Mirrored identically in `DaylightController.swift` and `DaylightController.kt`.
+ */
+export function isReflectiveClearcoatGlass(
+  transparent: boolean,
+  clearcoat: number,
+  roughness: number,
+): boolean {
+  return (
+    transparent &&
+    Number.isFinite(clearcoat) &&
+    clearcoat >= 0.5 &&
+    Number.isFinite(roughness) &&
+    roughness <= 0.15
+  );
+}
+
+/**
+ * Evaluates whether a PBR material should receive an independent per-material
+ * PMREM `envMap` intensity (decoupled from `scene.environmentIntensity`), and
+ * returns the target `envMapIntensity` or `null` to inherit scene ambient IBL.
+ *
+ * Mirrored identically in `DaylightController.swift` and `DaylightController.kt`.
+ */
+export function evaluateMaterialEnvIntensity(
+  transparent: boolean,
+  metallic: number,
+  roughness: number,
+  clearcoat: number,
+  origEnv: number,
+  explicitEnv: number | null,
+  dielecEnv: number | null,
+  daylightAmbient: number | null,
+  glassEnvAttenuation = 1,
+): number | null {
+  const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+  const dl =
+    daylightAmbient !== null && Number.isFinite(daylightAmbient)
+      ? Math.max(0, Math.min(5, daylightAmbient))
+      : null;
+  const glassAtten = Number.isFinite(glassEnvAttenuation)
+    ? Math.max(0, Math.min(2, glassEnvAttenuation))
+    : 1;
+  if (explicitEnv !== null && Number.isFinite(explicitEnv)) {
+    const base = explicitEnv > 0 ? explicitEnv : 0;
+    return dl !== null ? base * dl * glassAtten : base;
+  }
+  const orig = Number.isFinite(origEnv) ? Math.max(0, origEnv) : 1;
+  const cc = Number.isFinite(clearcoat) ? clamp01(clearcoat) : 0;
+  const isGlass = isReflectiveClearcoatGlass(transparent, cc, roughness);
+  if (dl !== null) {
+    return isGlass ? orig * (1 + 0.35 * cc) * dl * glassAtten : null;
+  }
+  if (dielecEnv !== null && Number.isFinite(dielecEnv)) {
+    const metal = Number.isFinite(metallic) ? clamp01(metallic) : 0;
+    if (!transparent && metal > 0.1) {
+      return orig * (dielecEnv + (1.05 - dielecEnv) * Math.pow(metal, 0.65));
+    }
+    if (isGlass) {
+      return orig * Math.max(dielecEnv, 1 + 0.35 * cc);
+    }
+  }
+  return null;
+}
