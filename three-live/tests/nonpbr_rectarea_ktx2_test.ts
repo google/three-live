@@ -54,13 +54,38 @@ function assert(cond: unknown, msg: string): void {
   }
 }
 
-function makeFakeKtx2Bytes(width: number, height: number, extraLen = 0): Uint8Array {
-  const buf = new Uint8Array(80 + extraLen);
+/**
+ * Minimal structurally valid KHR_texture_basisu KTX2 container (ETC1S /
+ * BasisLZ, 1 mip level, 2D). `opts` overrides header fields for negative tests.
+ */
+function makeFakeKtx2Bytes(
+  width: number,
+  height: number,
+  extraLen = 0,
+  opts: {vkFormat?: number; faceCount?: number; colorModel?: number; scheme?: number} = {},
+): Uint8Array {
+  const levelIndexLen = 24;
+  const dfdOff = 80 + levelIndexLen;
+  const dfdLen = 44;
+  const dataOff = dfdOff + dfdLen;
+  const buf = new Uint8Array(dataOff + extraLen);
   const magic = [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a];
   for (let i = 0; i < 12; i++) buf[i] = magic[i]!;
   const dv = new DataView(buf.buffer);
+  dv.setUint32(12, opts.vkFormat ?? 0, true); // VK_FORMAT_UNDEFINED
+  dv.setUint32(16, 1, true); // typeSize
   dv.setUint32(20, width, true);
   dv.setUint32(24, height, true);
+  dv.setUint32(36, opts.faceCount ?? 1, true);
+  dv.setUint32(40, 1, true); // levelCount
+  dv.setUint32(44, opts.scheme ?? 1, true); // BasisLZ
+  dv.setUint32(48, dfdOff, true);
+  dv.setUint32(52, dfdLen, true);
+  dv.setUint32(80, dataOff, true); // level 0 byteOffset (low 32 bits)
+  dv.setUint32(88, extraLen, true); // level 0 byteLength (low 32 bits)
+  dv.setUint32(dfdOff, dfdLen, true); // dfdTotalSize
+  dv.setUint32(dfdOff + 8, 2 | (40 << 16), true); // version 2, block size 40
+  buf[dfdOff + 12] = opts.colorModel ?? 163; // KHR_DF_MODEL_ETC1S
   return buf;
 }
 
@@ -70,7 +95,7 @@ console.log('=== Testing Phase C4: Non-PBR Materials, RectAreaLight, & KTX2 ==='
 {
   const normRes = validateTslGraph(buildNormalMaterialTslGraph());
   assert(normRes.ok, 'buildNormalMaterialTslGraph passes validateTslGraph');
-  const toonRes = validateTslGraph(buildToonMaterialTslGraph([0.2, 0.6, 0.9], 4, [1, 2, 1]));
+  const toonRes = validateTslGraph(buildToonMaterialTslGraph([0.2, 0.6, 0.9], [0.2, 0.5, 0.8, 1.0], [1, 2, 1]));
   assert(toonRes.ok, 'buildToonMaterialTslGraph passes validateTslGraph');
 }
 
@@ -99,12 +124,12 @@ console.log('=== Testing Phase C4: Non-PBR Materials, RectAreaLight, & KTX2 ==='
 
   const diags = auditSceneForLowering(scene);
   assert(
-    !diags.some((d) => d.symbol === 'MeshNormalMaterial'),
-    'MeshNormalMaterial does not emit TL113 warning',
+    diags.some((d) => d.code === 'TL113' && d.symbol === 'MeshNormalMaterial'),
+    'MeshNormalMaterial emits a TL113 approximation note (view-space normals are not representable)',
   );
   assert(
-    !diags.some((d) => d.symbol === 'MeshToonMaterial'),
-    'Single-light grayscale gradientMap MeshToonMaterial does not emit TL113 warning',
+    diags.some((d) => d.code === 'TL113' && d.symbol === 'MeshToonMaterial'),
+    'MeshToonMaterial always emits a TL113 approximation note',
   );
   assert(
     diags.some((d) => d.code === 'TL113' && d.symbol === 'MeshMatcapMaterial'),
@@ -139,13 +164,15 @@ console.log('=== Testing Phase C4: Non-PBR Materials, RectAreaLight, & KTX2 ==='
   assert(validateTslGraph(toonMatGltf.extras.tsl).ok, 'Exported MeshToonMaterial extras.tsl is valid');
   assert(
     toonMatGltf.pbrMetallicRoughness.roughnessFactor === 1 &&
-      toonMatGltf.pbrMetallicRoughness.metalnessFactor === 0,
+      toonMatGltf.pbrMetallicRoughness.metallicFactor === 0 &&
+      toonMatGltf.pbrMetallicRoughness.metalnessFactor === undefined,
     'MeshToonMaterial PBR fallback uses roughness=1.0, metalness=0.0',
   );
-  const bandsNode = toonMatGltf.extras.tsl.nodes.find(
-    (n: any) => n.op === 'const' && n.type === 'float' && n.value?.[0] === 4,
+  // Uniform 128/255 gradientMap: every band is the same texel value.
+  const gradConst = toonMatGltf.extras.tsl.nodes.find(
+    (n: any) => n.op === 'const' && n.type === 'float' && Math.abs((n.value?.[0] ?? 0) - 128 / 255) < 1e-4,
   );
-  assert(Boolean(bandsNode), 'MeshToonMaterial derives 4 bands from gradientMap width=4');
+  assert(Boolean(gradConst), 'MeshToonMaterial samples the real gradientMap texel values');
 
   // Portability 'three-live' skips portable COLOR_0 normal bake
   const glbNative = sceneToGLB(scene, {portability: 'three-live'});
@@ -180,11 +207,13 @@ console.log('=== Testing Phase C4: Non-PBR Materials, RectAreaLight, & KTX2 ==='
   assert(Array.isArray(khrLights) && khrLights.length === 1, 'RectAreaLight emits KHR_lights_punctual light');
   const rl = khrLights[0];
   assert(rl.type === 'spot', 'RectAreaLight lowers to KHR_lights_punctual spot');
-  const expectedFlux = 2.0 * 4.0 * 2.0 * Math.PI;
+  // Three.js: RectAreaLight.power = L*w*h*PI, SpotLight.power = PI*I => I = L*w*h.
+  const expectedFlux = 2.0 * 4.0 * 2.0;
   assert(
     Math.abs(rl.intensity - expectedFlux) < 1e-3,
     `RectAreaLight flux-matched intensity = ${expectedFlux.toFixed(3)} (got ${rl.intensity})`,
   );
+  assert(rl.extras?.rectAreaLight?.luminance === 2.0, 'RectAreaLight stores the original luminance');
   assert(
     Math.abs(rl.spot.innerConeAngle - 0.25 * Math.PI) < 1e-4 &&
       Math.abs(rl.spot.outerConeAngle - 0.48 * Math.PI) < 1e-4,
@@ -239,7 +268,7 @@ console.log('=== Testing Phase C4: Non-PBR Materials, RectAreaLight, & KTX2 ==='
   );
   assert(
     !(gltf.extensionsRequired || []).includes('KHR_texture_basisu'),
-    'KTX2 keeps KHR_texture_basisu out of extensionsRequired for universal viewers',
+    'KTX2 with a fallback keeps KHR_texture_basisu out of extensionsRequired',
   );
   const tex0 = gltf.textures[0];
   assert(
@@ -260,6 +289,18 @@ console.log('=== Testing Phase C4: Non-PBR Materials, RectAreaLight, & KTX2 ==='
   compNoFb.userData = {ktx2Bytes: makeFakeKtx2Bytes(64, 64, 16)};
   sceneNoFb.add(new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial({map: compNoFb})));
   const glbNoFb = sceneToGLB(sceneNoFb);
+  const gltfNoFb = parseGLB(glbNoFb, {skipRequiredDecoderCheck: true}).gltf;
+  assert(
+    (gltfNoFb.extensionsRequired || []).includes('KHR_texture_basisu') &&
+      gltfNoFb.textures[0].source === undefined,
+    'KTX2 without a fallback lists KHR_texture_basisu in extensionsRequired (PARITY-10)',
+  );
+  assert(
+    auditSceneForLowering(sceneNoFb).some(
+      (d) => d.code === 'TL114' && d.symbol === 'KHR_texture_basisu.required',
+    ),
+    'KTX2 without a fallback emits a glTF TL114 extensionsRequired note',
+  );
   generateUSDA(glbNoFb);
   assert(
     getLastConversionDiagnostics().some((d) => d.symbol === 'KHR_texture_basisu'),
@@ -271,13 +312,14 @@ console.log('=== Testing Phase C4: Non-PBR Materials, RectAreaLight, & KTX2 ==='
   const compBigDim: any = new THREE.CompressedTexture([], 8192, 8192);
   compBigDim.userData = {ktx2Bytes: makeFakeKtx2Bytes(8192, 8192, 16)};
   sceneBigDim.add(new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial({map: compBigDim})));
-  let threwDim = false;
-  try {
-    sceneToGLB(sceneBigDim);
-  } catch (e) {
-    threwDim = String(e).includes('SECURITY_3D_MAX_TEXTURE_DIMENSION');
-  }
-  assert(threwDim, 'KTX2 exceeding maxTextureDimension is rejected');
+  const bigDimGltf = parseGLB(sceneToGLB(sceneBigDim)).gltf;
+  assert(
+    !(bigDimGltf.textures?.length) &&
+      getLastConversionDiagnostics().some(
+        (d) => d.code === 'TL114' && d.symbol === 'KTX2' && d.message.includes('SECURITY_3D_MAX_TEXTURE_DIMENSION'),
+      ),
+    'KTX2 exceeding maxTextureDimension is skipped with TL114 instead of aborting (SHADE-24)',
+  );
 
   // Oversized KTX2 byte length rejected
   configureSecurityLimits({maxKtx2TextureBytes: 128});
@@ -285,14 +327,15 @@ console.log('=== Testing Phase C4: Non-PBR Materials, RectAreaLight, & KTX2 ==='
   const compBigBytes: any = new THREE.CompressedTexture([], 64, 64);
   compBigBytes.userData = {ktx2Bytes: makeFakeKtx2Bytes(64, 64, 200)};
   sceneBigBytes.add(new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial({map: compBigBytes})));
-  let threwBytes = false;
-  try {
-    sceneToGLB(sceneBigBytes);
-  } catch (e) {
-    threwBytes = String(e).includes('maxKtx2TextureBytes');
-  }
+  const bigBytesGltf = parseGLB(sceneToGLB(sceneBigBytes)).gltf;
+  const bigBytesDiag = getLastConversionDiagnostics().some(
+    (d) => d.code === 'TL114' && d.symbol === 'KTX2' && d.message.includes('maxKtx2TextureBytes'),
+  );
   configureSecurityLimits(undefined);
-  assert(threwBytes, 'KTX2 exceeding maxKtx2TextureBytes is rejected');
+  assert(
+    !(bigBytesGltf.textures?.length) && bigBytesDiag,
+    'KTX2 exceeding maxKtx2TextureBytes is skipped with TL114 instead of aborting (SHADE-24)',
+  );
 
   // FallbackDataUri security checks (null byte rejection)
   const sceneBadFb = new Scene();
@@ -317,8 +360,10 @@ console.log('=== Testing Phase C4: Non-PBR Materials, RectAreaLight, & KTX2 ==='
     new Mesh(new BoxGeometry(1, 1, 1), new MeshToonMaterial({color: 0xff6600, gradientMap: redGrad})),
   );
   assert(
-    !auditSceneForLowering(sceneRedGrad).some((d) => d.symbol === 'MeshToonMaterial'),
-    '1-channel RedFormat gradientMap does not trigger false-positive multi-color TL113',
+    !auditSceneForLowering(sceneRedGrad).some(
+      (d) => d.symbol === 'MeshToonMaterial' && d.message.includes('multi-color'),
+    ),
+    '1-channel RedFormat gradientMap does not trigger a false-positive multi-color TL113 note',
   );
 
   // WebGL2 TSL shader patching on MeshBasicMaterial (guarded beginnormal_vertex) avoids undeclared objectNormal & double COLOR_0 multiply

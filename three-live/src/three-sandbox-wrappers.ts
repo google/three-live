@@ -1046,6 +1046,9 @@ export class SafeShaderMaterial extends SafeMeshStandardMaterial {
     this.uniforms = u;
     this.vertexShader = String(params.vertexShader ?? '');
     this.fragmentShader = String(params.fragmentShader ?? '');
+    // Three.js ShaderMaterial defines (not MeshStandardMaterial's `STANDARD`).
+    this.defines =
+      params.defines && typeof params.defines === 'object' ? {...params.defines} : {};
     if (params.blending !== undefined) {
       this.blending = params.blending;
     }

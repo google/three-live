@@ -296,7 +296,7 @@ export interface LightGpu {
   outerConeAngle?: number;
   nodeIndex?: number;
   shadow?: LightShadowGpu;
-  rectAreaLight?: {width: number; height: number};
+  rectAreaLight?: {width: number; height: number; luminance?: number};
   worldSpace?: boolean;
 }
 
@@ -360,7 +360,19 @@ export function getDecoder(type: string): MeshDecoder | undefined {
   return decoders.get(type.toLowerCase());
 }
 
-export function parseGLB(input: ArrayBuffer | ArrayBufferView): GLBData {
+export interface ParseGLBOptions {
+  /**
+   * Skip the `extensionsRequired` decoder gate. Only for structural consumers
+   * that never decode the compressed payloads (e.g. GLB -> USDA conversion,
+   * which omits KTX2 textures with a TL114 diagnostic).
+   */
+  readonly skipRequiredDecoderCheck?: boolean;
+}
+
+export function parseGLB(
+  input: ArrayBuffer | ArrayBufferView,
+  opts?: ParseGLBOptions,
+): GLBData {
   const buffer = ArrayBuffer.isView(input)
     ? input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength)
     : input;
@@ -445,7 +457,11 @@ export function parseGLB(input: ArrayBuffer | ArrayBufferView): GLBData {
     ['KHR_meshopt_compression', 'meshopt'],
     ['KHR_texture_basisu', 'ktx2'],
   ] as const) {
-    if (extensionsRequired.includes(ext) && !hasConfiguredDecoder(kind)) {
+    if (
+      !opts?.skipRequiredDecoderCheck &&
+      extensionsRequired.includes(ext) &&
+      !hasConfiguredDecoder(kind)
+    ) {
       throw new Error(
         `Model requires ${ext}. Register a decoder via ThreeLiveElement.registerDecoder('${kind}', decoder).`,
       );
@@ -568,7 +584,13 @@ export function extractKhrLights(
       Number.isFinite(ra.height) &&
       ra.height > 0
     ) {
-      out.rectAreaLight = {width: ra.width, height: ra.height};
+      out.rectAreaLight = {
+        width: ra.width,
+        height: ra.height,
+        ...(typeof ra.luminance === 'number' && Number.isFinite(ra.luminance) && ra.luminance >= 0
+          ? {luminance: ra.luminance}
+          : {}),
+      };
     }
     lights.push(out);
   };
@@ -620,12 +642,13 @@ export function isGLBData(val: unknown): val is GLBData {
  */
 export function toGLBData(
   input: GLBData | ArrayBuffer | ArrayBufferView,
+  opts?: ParseGLBOptions,
 ): GLBData {
   if (isGLBData(input)) {
     return input;
   }
   if (input instanceof ArrayBuffer || ArrayBuffer.isView(input)) {
-    return parseGLB(input);
+    return parseGLB(input, opts);
   }
   throw new TypeError(
     'Invalid 3D model input: expected GLBData ({ gltf, bin }) or binary GLB (ArrayBuffer / ArrayBufferView).',

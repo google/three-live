@@ -226,23 +226,28 @@ export function bakeTslFallbackPbr(
     let hasEm = false;
     let hasRough = false;
     let hasMet = false;
-    const total = N * N;
+    // SHADE-23: average over the visible hemisphere of a unit sphere seen along
+    // +Z, weighted by its projected (screen) area: dA_screen = cos(t) sin(t) dt dp.
+    // Positions lie on the sphere (position == normal).
+    let total = 0;
 
     for (let iy = 0; iy < N; iy++) {
       const v = (iy + 0.5) / N;
       const theta = v * Math.PI * 0.5; // 0..pi/2 from normal toward grazing angle
       const sinT = Math.sin(theta);
       const cosT = Math.cos(theta);
+      const w = sinT * cosT;
       for (let ix = 0; ix < N; ix++) {
         const u = (ix + 0.5) / N;
         const phi = u * Math.PI * 2;
         const nx = sinT * Math.cos(phi);
         const ny = sinT * Math.sin(phi);
         const nz = cosT;
+        total += w;
         const ev = evaluateTslGraphCpu(graph, {
           uv: [u, v],
-          positionLocal: [u * 2 - 1, (1 - v) * 2 - 1, 0],
-          positionWorld: [u * 2 - 1, (1 - v) * 2 - 1, 0],
+          positionLocal: [nx, ny, nz],
+          positionWorld: [nx, ny, nz],
           normalLocal: [nx, ny, nz],
           normalWorld: [nx, ny, nz],
           viewDirection: [0, 0, 1],
@@ -251,24 +256,24 @@ export function bakeTslFallbackPbr(
         if (ev.color || ev.opacity !== undefined) {
           hasCol = true;
           const rgb = ev.color ?? [baseColor[0], baseColor[1], baseColor[2]];
-          sumR += Math.max(0, Math.min(1, rgb[0]));
-          sumG += Math.max(0, Math.min(1, rgb[1]));
-          sumB += Math.max(0, Math.min(1, rgb[2]));
-          sumA += Math.max(0, Math.min(1, ev.opacity ?? baseColor[3]));
+          sumR += w * Math.max(0, Math.min(1, rgb[0]));
+          sumG += w * Math.max(0, Math.min(1, rgb[1]));
+          sumB += w * Math.max(0, Math.min(1, rgb[2]));
+          sumA += w * Math.max(0, Math.min(1, ev.opacity ?? baseColor[3]));
         }
         if (ev.emissive) {
           hasEm = true;
-          sumER += Math.max(0, Math.min(1, ev.emissive[0]));
-          sumEG += Math.max(0, Math.min(1, ev.emissive[1]));
-          sumEB += Math.max(0, Math.min(1, ev.emissive[2]));
+          sumER += w * Math.max(0, Math.min(1, ev.emissive[0]));
+          sumEG += w * Math.max(0, Math.min(1, ev.emissive[1]));
+          sumEB += w * Math.max(0, Math.min(1, ev.emissive[2]));
         }
         if (ev.roughness !== undefined) {
           hasRough = true;
-          sumRough += Math.max(0, Math.min(1, ev.roughness));
+          sumRough += w * Math.max(0, Math.min(1, ev.roughness));
         }
         if (ev.metalness !== undefined) {
           hasMet = true;
-          sumMet += Math.max(0, Math.min(1, ev.metalness));
+          sumMet += w * Math.max(0, Math.min(1, ev.metalness));
         }
       }
     }

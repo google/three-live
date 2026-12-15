@@ -401,7 +401,7 @@ export interface USDALightData {
   innerConeAngle?: number;
   outerConeAngle?: number;
   shadow?: LightShadowGpu;
-  rectAreaLight?: {width: number; height: number};
+  rectAreaLight?: {width: number; height: number; luminance?: number};
   orientation?: [number, number, number, number];
 }
 
@@ -758,6 +758,67 @@ function extractKtx2Info(
   return {bytes, width, height};
 }
 
+/**
+ * SHADE-13 / SHADE-24: validates a KTX2 container against the
+ * `KHR_texture_basisu` requirements and the security limits. Returns a reason
+ * string when the payload must not be exported as `KHR_texture_basisu`.
+ */
+function ktx2BasisuIssue(info: {bytes: Uint8Array; width: number; height: number}): string | null {
+  const b = info.bytes;
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const u32 = (o: number) => dv.getUint32(o, true);
+  if (b.byteLength > securityLimits.maxKtx2TextureBytes) {
+    return `payload of ${b.byteLength} bytes exceeds maxKtx2TextureBytes (${securityLimits.maxKtx2TextureBytes})`;
+  }
+  const maxDim = securityLimits.maxTextureDimension;
+  const {width, height} = info;
+  if (width <= 0 || height <= 0) return `invalid dimensions ${width}x${height}`;
+  if (width > maxDim || height > maxDim) {
+    return `dimensions ${width}x${height} exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${maxDim})`;
+  }
+  if (u32(12) !== 0) return `vkFormat ${u32(12)} is not VK_FORMAT_UNDEFINED (not a Basis Universal payload)`;
+  if (u32(28) !== 0) return 'pixelDepth must be 0 (3D textures are unsupported)';
+  if (u32(32) !== 0) return 'layerCount must be 0 (array textures are unsupported)';
+  if (u32(36) !== 1) return `faceCount ${u32(36)} must be 1 (cube maps are unsupported)`;
+  if (width % 4 !== 0 || height % 4 !== 0) {
+    return `dimensions ${width}x${height} must be multiples of 4 for KHR_texture_basisu`;
+  }
+  const levelCount = u32(40);
+  const fullChain = Math.floor(Math.log2(Math.max(width, height))) + 1;
+  if (levelCount !== 1 && levelCount !== fullChain) {
+    return `levelCount ${levelCount} must be 1 or a full mip chain (${fullChain})`;
+  }
+  if (80 + levelCount * 24 > b.byteLength) return 'truncated level index';
+  const scheme = u32(44);
+  const dfdOff = u32(48);
+  const dfdLen = u32(52);
+  if (dfdLen < 28 || dfdOff + dfdLen > b.byteLength) return 'missing or truncated data format descriptor';
+  const colorModel = b[dfdOff + 12];
+  if (colorModel === 163) {
+    if (scheme !== 1) return `ETC1S payloads must use BasisLZ supercompression (scheme ${scheme})`;
+  } else if (colorModel === 166) {
+    if (scheme !== 0 && scheme !== 2) return `UASTC payloads must use no or Zstandard supercompression (scheme ${scheme})`;
+  } else {
+    return `DFD color model ${colorModel} is neither ETC1S/BasisLZ (163) nor UASTC (166)`;
+  }
+  for (let i = 0; i < levelCount; i++) {
+    const u64 = (o: number) => u32(o) + u32(o + 4) * 4294967296;
+    const off = u64(80 + i * 24);
+    const len = u64(88 + i * 24);
+    if (off + len > b.byteLength) return `mip level ${i} lies outside the file`;
+  }
+  return null;
+}
+
+/** Whether a KTX2 `CompressedTexture` carries a PNG/JPEG/WebP fallback. */
+// tslint:disable-next-line:no-any
+function ktx2HasFallback(tex: any): boolean {
+  const uri = typeof tex?.userData?.fallbackDataUri === 'string' ? tex.userData.fallbackDataUri.trim() : '';
+  if (uri && /^data:image\/(png|jpeg|jpg|webp)(;|,)/i.test(uri)) return true;
+  const rgba = tex?.userData?.fallbackRgba;
+  return Boolean(rgba && typeof rgba === 'object' && rgba.data && rgba.width > 0 && rgba.height > 0);
+}
+
 const UNSUPPORTED_TEXTURE_FLAGS: ReadonlyArray<[string, string]> = [
   ['isData3DTexture', 'Data3DTexture'],
   ['isDataArrayTexture', 'DataArrayTexture'],
@@ -900,6 +961,10 @@ export function auditSceneForLowering(
 
   const visited = new Set<object>();
   const seenAuditSkins = new Set<unknown>();
+  // SHADE-10: when nothing animates the scene, no uniform can advance, so
+  // conventional time-uniform names keep their static values.
+  const sceneHasProceduralAnimate =
+    resolveProceduralAnimate(scene, {...options, bakeAnimations: true}) !== null;
   // Pre-count directional/punctual lights so MeshToonMaterial can emit a multi-light TL113 note.
   let sceneLightCount = 0;
   {
@@ -1088,6 +1153,8 @@ export function auditSceneForLowering(
             materialLabel: m.name || nodeName || sym,
             maxSourceChars: securityLimits.maxGlslSourceChars,
             maxUnroll: securityLimits.maxGlslUnroll,
+            defines: m.defines,
+            ...(sceneHasProceduralAnimate ? {} : {timeUniformNames: []}),
           });
           if (res?.ok) {
             push({
@@ -1098,6 +1165,63 @@ export function auditSceneForLowering(
               message: `Transpiled GLSL ${sym}${nodeName ? ` on '${nodeName}'` : ''} to cross-platform THREE.TSL.`,
               hint: 'Author THREE.TSL node materials directly for full live uniform control.',
             });
+            const glslNotes: string[] = Array.isArray(res.notes) ? res.notes : [];
+            for (let ni = 0; ni < glslNotes.length; ni++) {
+              const note = glslNotes[ni];
+              push({
+                code: 'TL115',
+                severity: 'warning',
+                symbol: `${sym}.note${ni}`,
+                nodeName,
+                message: `GLSL ${sym}${nodeName ? ` on '${nodeName}'` : ''}: ${note}`,
+                hint: 'Author THREE.TSL node materials directly for exact control.',
+              });
+            }
+            // SHADE-16: name the lossy portable fallbacks that accompany extras.tsl.
+            const portableFallbacks =
+              (options?.portability ?? 'portable') === 'portable' &&
+              options?.bakeStaticShadersToTexture !== false;
+            if (res.hasPosition) {
+              push({
+                code: 'TL115',
+                severity: 'warning',
+                symbol: `${sym}.displacement`,
+                nodeName,
+                message: `GLSL ${sym}${nodeName ? ` on '${nodeName}'` : ''} vertex displacement is carried only by extras.tsl outputs.position (three-live / Filament runtimes); plain glTF viewers render the undisplaced mesh, and the USDZ UsdPreviewSurface displacement keeps only the component along the normal (RealityKit ignores it).`,
+                hint: 'Bake the deformation into geometry (or morph targets) when external viewers must show it.',
+              });
+            }
+            if (portableFallbacks && res.usesTime) {
+              push({
+                code: 'TL115',
+                severity: 'warning',
+                symbol: `${sym}.timeFallback`,
+                nodeName,
+                message: `GLSL ${sym}${nodeName ? ` on '${nodeName}'` : ''} is time-varying; the portable glTF fallback texture/factor is frozen at t = 0.`,
+                hint: 'Viewers that evaluate extras.tsl animate it; others show the first frame.',
+              });
+            }
+            const reach = res.validated?.fragmentReachable;
+            const viewDependent =
+              Array.isArray(res.graph?.nodes) &&
+              res.graph.nodes.some(
+                (n: {op?: string; name?: string}, i: number) =>
+                  (!reach || reach[i] === 1) &&
+                  ((n.op === 'builtin' && n.name !== 'uv' && n.name !== 'time') ||
+                    n.op === 'fresnel' ||
+                    n.op === 'triplanar' ||
+                    n.op === 'bumpFromHeight'),
+              );
+            if (portableFallbacks && viewDependent) {
+              push({
+                code: 'TL115',
+                severity: 'warning',
+                symbol: `${sym}.probeFallback`,
+                nodeName,
+                message: `GLSL ${sym}${nodeName ? ` on '${nodeName}'` : ''} depends on view direction / normals / position; the portable glTF fallback averages it into a single baseColorFactor.`,
+                hint: 'Viewers that evaluate extras.tsl render it exactly; others show the hemisphere-averaged color.',
+              });
+            }
           } else {
             push({
               code: 'TL117',
@@ -1158,16 +1282,26 @@ export function auditSceneForLowering(
             }
           }
         }
-        if (hasMultiColorGrad || sceneLightCount > 1) {
-          push({
-            code: 'TL113',
-            severity: 'warning',
-            symbol: 'MeshToonMaterial',
-            nodeName,
-            message: `MeshToonMaterial${nodeName ? ` on '${nodeName}'` : ''} lowered to quantized TSL band shading (single key light; custom multi-color gradientMap/multi-light approximated).`,
-            hint: 'Use THREE.TSL for custom multi-color ramp shading or multi-light cel shaders.',
-          });
-        }
+        // SHADE-14: the toon ramp modulates the albedo of a lit material, so
+        // the renderer's own Lambert term still applies: always approximate.
+        const gmLinear = Number(m.gradientMap?.magFilter ?? 1003) !== 1003;
+        push({
+          code: 'TL113',
+          severity: 'warning',
+          symbol: 'MeshToonMaterial',
+          nodeName,
+          message: `MeshToonMaterial${nodeName ? ` on '${nodeName}'` : ''} is approximated: the Three.js gradient ramp (${m.gradientMap ? 'gradientMap .r texels, nearest-sampled' : 'two tones 0.7 / 1.0 with the edge at N.L = 0.4'}) of a single key light modulates the albedo of a lit PBR material${hasMultiColorGrad ? '; multi-color gradientMap channels other than red are ignored' : ''}${sceneLightCount > 1 ? '; additional lights do not use the ramp' : ''}${gmLinear ? '; linear gradientMap filtering is sampled as nearest' : ''}.`,
+          hint: 'Use THREE.TSL for exact cel shading.',
+        });
+      } else if (m.isMeshNormalMaterial || mType === 'MeshNormalMaterial') {
+        push({
+          code: 'TL113',
+          severity: 'warning',
+          symbol: 'MeshNormalMaterial',
+          nodeName,
+          message: `MeshNormalMaterial${nodeName ? ` on '${nodeName}'` : ''} is approximated with world-space normals (Three.js shows view-space normals, which glTF/USDZ cannot express); the portable COLOR_0 fallback bakes the static world-space normal color.`,
+          hint: 'Use a THREE.TSL node material for camera-dependent normal visualisation.',
+        });
       } else if (NON_PBR_MATERIAL_TYPES.has(mType)) {
         push({
           code: 'TL113',
@@ -1184,7 +1318,28 @@ export function auditSceneForLowering(
         if (!tex || typeof tex !== 'object') continue;
         for (const [flag, sym] of UNSUPPORTED_TEXTURE_FLAGS) {
           if (tex[flag] || tex.type === sym) {
-            if (flag === 'isCompressedTexture' && extractKtx2Info(tex)) {
+            const ktxAudit = flag === 'isCompressedTexture' ? extractKtx2Info(tex) : null;
+            if (ktxAudit) {
+              const issue = ktx2BasisuIssue(ktxAudit);
+              if (issue) {
+                push({
+                  code: 'TL114',
+                  severity: 'warning',
+                  symbol: 'KTX2',
+                  nodeName,
+                  message: `KTX2 texture on '${slot}'${nodeName ? ` of '${nodeName}'` : ''} is not a valid KHR_texture_basisu payload (${issue}); it is skipped${ktx2HasFallback(tex) ? ' and only its fallback image is exported' : ''}.`,
+                  hint: 'Encode with Basis Universal (ETC1S/BasisLZ or UASTC), 2D, dimensions multiples of 4, 1 or full mip levels.',
+                });
+              } else if (!ktx2HasFallback(tex)) {
+                push({
+                  code: 'TL114',
+                  severity: 'warning',
+                  symbol: 'KHR_texture_basisu.required',
+                  nodeName,
+                  message: `KTX2 texture on '${slot}'${nodeName ? ` of '${nodeName}'` : ''} has no PNG/JPEG fallback, so KHR_texture_basisu is listed in extensionsRequired; viewers without Basis Universal support will refuse the asset.`,
+                  hint: 'Provide userData.fallbackDataUri or userData.fallbackRgba for universal viewers.',
+                });
+              }
               continue;
             }
             push({
@@ -1324,6 +1479,21 @@ export function auditSceneForLowering(
     }
   }
   return out;
+}
+
+/**
+ * SHADE-12 / ANIM-9: Three.js defines `RectAreaLight.power = L * w * h * PI`
+ * and `SpotLight.power = PI * I`, so the flux-matched KHR_lights_punctual spot
+ * intensity (candela) is `I = L * w * h` -- also the on-axis luminous
+ * intensity of a Lambertian rectangular emitter. Returns the factor applied to
+ * `light.intensity` (1 for every other light type).
+ */
+// tslint:disable-next-line:no-any Dynamic Three.js light objects.
+function rectAreaSpotFactor(light: any): number {
+  if (!light || !(light.isRectAreaLight || light.type === 'RectAreaLight')) return 1;
+  const w = Math.max(1e-3, finUsd(light.width, 10));
+  const h = Math.max(1e-3, finUsd(light.height, 10));
+  return w * h;
 }
 
 function srgbCh(c: number): number {
@@ -1533,6 +1703,8 @@ function serializeScene(
 ): [GLBData, Object3D[]] {
   const loweringDiags = auditSceneForLowering(scene, options);
   lastConversionDiagnostics = loweringDiags;
+  const sceneHasProceduralAnimate =
+    resolveProceduralAnimate(scene, {...options, bakeAnimations: true}) !== null;
   if (options?.diagnosticsOut) {
     options.diagnosticsOut.push(...loweringDiags);
   }
@@ -1708,67 +1880,57 @@ function serializeScene(
       const ktxInfo = typeof t === 'object' ? extractKtx2Info(t) : null;
       if (ktxInfo) {
         const maxDim = securityLimits.maxTextureDimension;
-        const maxKtxBytes = securityLimits.maxKtx2TextureBytes;
-        if (ktxInfo.bytes.byteLength > maxKtxBytes) {
-          throw new Error(
-            `KTX2 texture size (${ktxInfo.bytes.byteLength} bytes) exceeds maxKtx2TextureBytes (${maxKtxBytes} bytes)`,
-          );
-        }
-        if (
-          ktxInfo.width <= 0 ||
-          ktxInfo.height <= 0 ||
-          ktxInfo.width > maxDim ||
-          ktxInfo.height > maxDim
-        ) {
-          throw new Error(
-            `KTX2 texture dimensions (${ktxInfo.width}x${ktxInfo.height}) exceed SECURITY_3D_MAX_TEXTURE_DIMENSION (${maxDim})`,
-          );
-        }
-        // Content-addressed deduplication by (byteLength, FNV-1a hash) + byte equality
-        let kh = 0x811c9dc5;
-        const kb = ktxInfo.bytes;
-        const step = Math.max(1, Math.floor(kb.byteLength / 1024));
-        for (let i = 0; i < kb.byteLength; i += step) {
-          kh = Math.imul(kh ^ kb[i]!, 0x01000193) >>> 0;
-        }
-        const ktxHashKey = `${kb.byteLength}:${kh}`;
+        // SHADE-13/24: payloads that are not valid KHR_texture_basisu (or
+        // exceed the security limits) are skipped (TL114 from the audit) and
+        // only the optional PNG/JPEG fallback is exported; never abort.
+        const ktxUsable = ktx2BasisuIssue(ktxInfo) === null;
         let ktxImgIdx: number | undefined;
-        const ktxBucket = ktx2ImageLookup.get(ktxHashKey);
-        if (ktxBucket) {
-          for (const entry of ktxBucket) {
-            if (entry.bytes.byteLength === kb.byteLength) {
-              let eq = true;
-              for (let i = 0; i < kb.byteLength; i++) {
-                if (entry.bytes[i] !== kb[i]) {
-                  eq = false;
+        if (ktxUsable) {
+          // Content-addressed deduplication by (byteLength, FNV-1a hash) + byte equality
+          let kh = 0x811c9dc5;
+          const kb = ktxInfo.bytes;
+          const step = Math.max(1, Math.floor(kb.byteLength / 1024));
+          for (let i = 0; i < kb.byteLength; i += step) {
+            kh = Math.imul(kh ^ kb[i]!, 0x01000193) >>> 0;
+          }
+          const ktxHashKey = `${kb.byteLength}:${kh}`;
+          const ktxBucket = ktx2ImageLookup.get(ktxHashKey);
+          if (ktxBucket) {
+            for (const entry of ktxBucket) {
+              if (entry.bytes.byteLength === kb.byteLength) {
+                let eq = true;
+                for (let i = 0; i < kb.byteLength; i++) {
+                  if (entry.bytes[i] !== kb[i]) {
+                    eq = false;
+                    break;
+                  }
+                }
+                if (eq) {
+                  ktxImgIdx = entry.imgIdx;
                   break;
                 }
               }
-              if (eq) {
-                ktxImgIdx = entry.imgIdx;
-                break;
-              }
             }
           }
-        }
-        if (ktxImgIdx === undefined) {
-          if (images.length >= securityLimits.maxTextures) {
-            throw new Error(
-              `Scene exceeds SECURITY_3D_MAX_TEXTURES (${securityLimits.maxTextures})`,
-            );
+          if (ktxImgIdx === undefined) {
+            if (images.length >= securityLimits.maxTextures) {
+              throw new Error(
+                `Scene exceeds SECURITY_3D_MAX_TEXTURES (${securityLimits.maxTextures})`,
+              );
+            }
+            if (rawImageBytes + kb.byteLength > securityLimits.maxHeapBytes) {
+              throw new Error(
+                `KTX2 payload (${rawImageBytes + kb.byteLength} bytes) exceeds SECURITY_3D_MAX_HEAP_BYTES (${securityLimits.maxHeapBytes})`,
+              );
+            }
+            rawImageBytes += kb.byteLength;
+            const bvIdx = addBufferData(kb, 0);
+            ktxImgIdx = images.length;
+            images.push({bufferView: bvIdx, mimeType: 'image/ktx2'});
+            const nextBucket = ktxBucket ?? [];
+            nextBucket.push({bytes: kb, imgIdx: ktxImgIdx});
+            if (!ktxBucket) ktx2ImageLookup.set(ktxHashKey, nextBucket);
           }
-          if (rawImageBytes + kb.byteLength > securityLimits.maxHeapBytes) {
-            throw new Error(
-              `KTX2 payload (${rawImageBytes + kb.byteLength} bytes) exceeds SECURITY_3D_MAX_HEAP_BYTES (${securityLimits.maxHeapBytes})`,
-            );
-          }
-          rawImageBytes += kb.byteLength;
-          const bvIdx = addBufferData(kb, 0);
-          ktxImgIdx = images.length;
-          images.push({bufferView: bvIdx, mimeType: 'image/ktx2'});
-          const nextBucket = ktxBucket ?? [];
-          nextBucket.push({bytes: kb, imgIdx: ktxImgIdx});
-          if (!ktxBucket) ktx2ImageLookup.set(ktxHashKey, nextBucket);
         }
         // Optional PNG fallback for universal viewers & USDZ (`fallbackDataUri` or `fallbackRgba`)
         let fallbackImgIdx: number | undefined;
@@ -1912,7 +2074,8 @@ function serializeScene(
           samplers.push({magFilter: 9729, minFilter: 9987, wrapS, wrapT});
           samplerLookup.set(sampKey, sampIdx);
         }
-        const texKey = `ktx2|${ktxImgIdx}|${fallbackImgIdx ?? -1}|${sampIdx}`;
+        if (!ktxUsable && fallbackImgIdx === undefined) return undefined;
+        const texKey = `ktx2|${ktxImgIdx ?? -1}|${fallbackImgIdx ?? -1}|${sampIdx}`;
         let texIdx = textureLookup.get(texKey);
         if (texIdx === undefined) {
           const maxGltfTex = securityLimits.maxTextures * 4;
@@ -1925,11 +2088,16 @@ function serializeScene(
           textures.push({
             sampler: sampIdx,
             ...(fallbackImgIdx !== undefined ? {source: fallbackImgIdx} : {}),
-            extensions: {KHR_texture_basisu: {source: ktxImgIdx}},
+            ...(ktxUsable ? {extensions: {KHR_texture_basisu: {source: ktxImgIdx}}} : {}),
           });
           textureLookup.set(texKey, texIdx);
         }
-        nodeExtensionsUsed.add('KHR_texture_basisu');
+        if (ktxUsable) {
+          nodeExtensionsUsed.add('KHR_texture_basisu');
+          // PARITY-10 / SHADE-13: without a fallback `source` the extension
+          // MUST be listed in extensionsRequired (KHR_texture_basisu spec).
+          if (fallbackImgIdx === undefined) nodeExtensionsRequired.add('KHR_texture_basisu');
+        }
         const info: Record<string, unknown> = {index: texIdx};
         const uvXform = textureTransformOf(xf);
         if (uvXform) {
@@ -2476,6 +2644,8 @@ function serializeScene(
           materialLabel: m.name || m.type || 'ShaderMaterial',
           maxSourceChars: securityLimits.maxGlslSourceChars,
           maxUnroll: securityLimits.maxGlslUnroll,
+          defines: (m as any).defines,
+          ...(sceneHasProceduralAnimate ? {} : {timeUniformNames: []}),
         });
         if (res?.ok && res.graph) {
           matExtras.tsl = res.graph;
@@ -2498,7 +2668,7 @@ function serializeScene(
           pbr.roughnessFactor = loweredNonPbr.roughness;
         }
         if (typeof loweredNonPbr.metalness === 'number') {
-          pbr.metalnessFactor = loweredNonPbr.metalness;
+          pbr.metallicFactor = loweredNonPbr.metalness;
         }
       }
     }
@@ -2811,6 +2981,7 @@ function serializeScene(
     rectWidth?: number;
     rectHeight?: number;
     rectIntensity?: number;
+    rectLuminance?: number;
   }> = [];
 
   // Normalize both real Three.js r161 PascalCase light types ('DirectionalLight')
@@ -3143,8 +3314,9 @@ function serializeScene(
         Math.max(0, Math.min(1, finUsd(anyObj.color?.b, 1))),
       ];
       const rawIntensity = Math.max(0, finUsd(anyObj.intensity, 1));
+      // SHADE-12: flux-matched spot intensity I = L * w * h (see rectAreaSpotFactor).
       const lightIntensity = isRectArea
-        ? Math.min(1e6, rawIntensity * rectWidth * rectHeight * Math.PI)
+        ? Math.min(1e12, rawIntensity * rectWidth * rectHeight)
         : rawIntensity;
       // For RectAreaLight, local -Z in world space is -(column 2 of matrixWorld)
       const raDirX = me ? -me[8] : 0;
@@ -3189,7 +3361,9 @@ function serializeScene(
                 : {}),
         ...(isPunctual ? {nodeIndex: nodes.length} : {}),
         ...(shadowSpec ? {shadow: shadowSpec} : {}),
-        ...(isRectArea ? {rectAreaLight: {width: rectWidth, height: rectHeight}} : {}),
+        ...(isRectArea
+          ? {rectAreaLight: {width: rectWidth, height: rectHeight, luminance: rawIntensity}}
+          : {}),
       });
       if (isPunctual) {
         pendingKhrLights.push({
@@ -3216,6 +3390,7 @@ function serializeScene(
                 rectWidth,
                 rectHeight,
                 rectIntensity: lightIntensity,
+                rectLuminance: rawIntensity,
               }
             : {}),
         });
@@ -3802,13 +3977,40 @@ function serializeScene(
             if (normalFallbackColorAcc === null) {
               const nArr = sanitizeF32(geo.attributes.normal.array, vertexCount, 3);
               const nc = new Float32Array(vertexCount * 3);
+              // SHADE-15: match the extras.tsl graph: world-space normals (via
+              // the cofactor of the node's world 3x3) and an sRGB decode, since
+              // Three.js writes n * 0.5 + 0.5 to the framebuffer unconverted.
+              const we = (obj as any).matrixWorld?.elements;
+              const m3 =
+                Array.isArray(we) || ArrayBuffer.isView(we)
+                  ? [we[0], we[1], we[2], we[4], we[5], we[6], we[8], we[9], we[10]].map((v) =>
+                      Number.isFinite(v) ? Number(v) : 0,
+                    )
+                  : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+              // Columns a=(m0,m1,m2), b=(m3,m4,m5), c=(m6,m7,m8); cofactor
+              // columns are b x c, c x a, a x b (normal matrix up to scale).
+              const cx = (p: number, q: number) => [
+                m3[p + 1]! * m3[q + 2]! - m3[p + 2]! * m3[q + 1]!,
+                m3[p + 2]! * m3[q]! - m3[p]! * m3[q + 2]!,
+                m3[p]! * m3[q + 1]! - m3[p + 1]! * m3[q]!,
+              ];
+              const c0 = cx(3, 6);
+              const c1 = cx(6, 0);
+              const c2 = cx(0, 3);
+              // det = a . (b x c); the normal matrix is cofactor / det.
+              const detSign = m3[0]! * c0[0]! + m3[1]! * c0[1]! + m3[2]! * c0[2]! < 0 ? -1 : 1;
+              const dec = (v: number) =>
+                v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
               for (let vi = 0; vi < vertexCount; vi++) {
                 const b = vi * 3;
-                const nx = nArr[b]!, ny = nArr[b + 1]!, nz = nArr[b + 2]!;
-                const len = Math.hypot(nx, ny, nz) || 1;
-                nc[b] = (nx / len) * 0.5 + 0.5;
-                nc[b + 1] = (ny / len) * 0.5 + 0.5;
-                nc[b + 2] = (nz / len) * 0.5 + 0.5;
+                const ox = nArr[b]!, oy = nArr[b + 1]!, oz = nArr[b + 2]!;
+                const nx = c0[0]! * ox + c1[0]! * oy + c2[0]! * oz;
+                const ny = c0[1]! * ox + c1[1]! * oy + c2[1]! * oz;
+                const nz = c0[2]! * ox + c1[2]! * oy + c2[2]! * oz;
+                const len = (Math.hypot(nx, ny, nz) || 1) * detSign;
+                nc[b] = dec(Math.min(1, Math.max(0, (nx / len) * 0.5 + 0.5)));
+                nc[b + 1] = dec(Math.min(1, Math.max(0, (ny / len) * 0.5 + 0.5)));
+                nc[b + 2] = dec(Math.min(1, Math.max(0, (nz / len) * 0.5 + 0.5)));
               }
               normalFallbackColorAcc = addAccessor(nc, 'VEC3', 34962, 5126, vertexCount);
             }
@@ -4179,7 +4381,11 @@ function serializeScene(
       const khrExtras: Record<string, unknown> = {};
       if (p.shadowSpec) khrExtras.shadow = p.shadowSpec;
       if (p.isRectArea && p.rectWidth && p.rectHeight) {
-        khrExtras.rectAreaLight = {width: p.rectWidth, height: p.rectHeight};
+        khrExtras.rectAreaLight = {
+          width: p.rectWidth,
+          height: p.rectHeight,
+          ...(p.rectLuminance !== undefined ? {luminance: p.rectLuminance} : {}),
+        };
       }
       khrLights.push({
         name: p.obj.name || `Light_${khrIdx}`,
@@ -4568,6 +4774,8 @@ function serializeScene(
       clampUsd(l?.color?.r, 0, 1, 1),
       clampUsd(l?.color?.g, 0, 1, 1),
       clampUsd(l?.color?.b, 0, 1, 1),
+      // ANIM-9: exported-intensity factor at rest (RectAreaLight: w * h).
+      rectAreaSpotFactor(l),
     ]);
 
     // Phase C8a: Track fixed-topology meshes for procedural vertex deformation baking
@@ -5104,13 +5312,18 @@ function serializeScene(
           const ls = savedLights[l];
           if (!lo || !ls) continue;
           const li = Math.max(0, finUsd(lo.intensity, 1));
+          const liFactor = rectAreaSpotFactor(lo);
           let lit = lightIntTracks[l];
-          if (!lit && Math.abs(li - ls[0]!) > 1e-3) {
+          if (
+            !lit &&
+            (Math.abs(li - ls[0]!) > 1e-3 || Math.abs(liFactor - ls[4]!) > 1e-6 * ls[4]!)
+          ) {
             lit = new Float32Array(numSteps);
-            for (let k = 0; k < step; k++) lit[k] = ls[0]!;
+            for (let k = 0; k < step; k++) lit[k] = ls[0]! * ls[4]!;
             lightIntTracks[l] = lit;
           }
-          if (lit) lit[step] = li;
+          // ANIM-9: same conversion as the static KHR_lights_punctual intensity.
+          if (lit) lit[step] = li * liFactor;
 
           const lr = clampUsd(lo.color?.r, 0, 1, 1),
             lg = clampUsd(lo.color?.g, 0, 1, 1),
@@ -6359,7 +6572,11 @@ function serializeScene(
             if (lIdx === undefined) continue;
             if (propPath === 'intensity' && valsRaw.length >= nKeys) {
               const valsArr = new Float32Array(nKeys);
-              for (let k = 0; k < nKeys; k++) valsArr[k] = Math.max(0, finUsd(valsRaw[k], 1));
+              // ANIM-9: same conversion as the static KHR_lights_punctual intensity.
+              const intFactor = rectAreaSpotFactor(nodeObjects[nodeIdx]);
+              for (let k = 0; k < nKeys; k++) {
+                valsArr[k] = Math.max(0, finUsd(valsRaw[k], 1)) * intFactor;
+              }
               const packed = maybeCubic(valsArr, 1, false);
               const input = buildTimesAcc();
               const output = addAccessor(packed.arr, 'SCALAR', 0, 5126, packed.count);
@@ -9869,11 +10086,16 @@ interpolation = "vertex"
       }
       const lightHeader = schemas ? ` (\nprepend apiSchemas = ${schemas}\n)` : '';
       const shadowEnableLine = hasShd ? `bool inputs:shadow:enable = 1\n` : '';
-      // Recover per-area radiance for USD RectLight (since GLB spot multiplied by width*height*PI)
+      // USD RectLight intensity is the emitter luminance (Three.js
+      // RectAreaLight.intensity). Prefer the stored original; otherwise undo the
+      // glTF flux-matched spot conversion I = L * w * h (SHADE-12).
       const usdIntensity =
         isRect && l.rectAreaLight
-          ? (l.intensity ?? 1) /
-            Math.max(1e-6, l.rectAreaLight.width * l.rectAreaLight.height * Math.PI)
+          ? typeof l.rectAreaLight.luminance === 'number' &&
+            Number.isFinite(l.rectAreaLight.luminance)
+            ? Math.max(0, l.rectAreaLight.luminance)
+            : (l.intensity ?? 1) /
+              Math.max(1e-6, l.rectAreaLight.width * l.rectAreaLight.height)
           : (l.intensity ?? 1);
       usda += `def ${primType} "${lName}"${lightHeader}\n{\ncolor3f inputs:color = ${f3(cr, cg, cb)}\nfloat inputs:intensity = ${formatNum(usdIntensity)}\n${shadowEnableLine}${shapingLines}${xformLines}}\n`;
     }
@@ -9903,7 +10125,11 @@ export function generateUSDA(
     const meshes = extractMeshesFromScene(source as Scene, options);
     return generateUSDAFromMeshes(meshes);
   }
-  const glb = toGLBData(source as GLBData | ArrayBuffer | ArrayBufferView);
+  // USDA conversion never decodes KTX2 (it omits KHR_texture_basisu textures
+  // with TL114), so a required-but-undecodable extension must not block it.
+  const glb = toGLBData(source as GLBData | ArrayBuffer | ArrayBufferView, {
+    skipRequiredDecoderCheck: true,
+  });
   const meshes = extractMeshesFromGLB(glb);
   return generateUSDAFromMeshes(meshes);
 }
@@ -10132,7 +10358,7 @@ export function glbToUSDZ(
   glbOrBuffer: GLBData | ArrayBuffer | ArrayBufferView,
   options?: USDZOptions,
 ): Uint8Array {
-  const glbData = toGLBData(glbOrBuffer);
+  const glbData = toGLBData(glbOrBuffer, {skipRequiredDecoderCheck: true});
   const meshes = extractMeshesFromGLB(glbData);
   const alreadyBaked = Boolean(glbData.gltf?.asset?.extras?.threeLiveAOBaked);
   if (shouldAutoBakeUSDZ(options) && !alreadyBaked) {

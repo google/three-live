@@ -138,7 +138,7 @@ import {
 } from './three-sandbox-wrappers';
 import {type GLBData} from './glb-utils';
 import {installTslExtension} from './tsl/author';
-import {bakeTslFallbackPbr} from './tsl/bake';
+import {bakeTslFallbackPbr, classifyTslGraphForBake} from './tsl/bake';
 import {compileGlslToTsl, hasTranspilableGlslSource} from './tsl/from-glsl';
 import {lowerNonPbrMaterialToTsl} from './tsl/presets';
 import {serializeTslToUsda} from './tsl/usdz';
@@ -1988,6 +1988,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
               materialLabel: mat.name || sym,
               maxSourceChars: securityLimits.maxGlslSourceChars,
               maxUnroll: securityLimits.maxGlslUnroll,
+              defines: m.defines,
             });
             if (res.ok) {
               tslGraph = res.graph as unknown as Record<string, unknown>;
@@ -1999,6 +2000,35 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
                 message: `Transpiled GLSL ${sym} '${mat.name || sym}' to cross-platform THREE.TSL.`,
                 hint: 'Author THREE.TSL node materials directly for full live uniform control.',
               });
+              // SHADE-16: name the lossy portable fallbacks.
+              const bakeMode = classifyTslGraphForBake(res.validated).mode;
+              const lossy: string[] = [
+                ...(res.hasPosition
+                  ? ['vertex displacement is carried only by extras.tsl outputs.position (plain glTF viewers render the undisplaced mesh; USDZ keeps only the normal component and RealityKit ignores it)']
+                  : []),
+                ...(res.usesTime ? ['the portable fallback texture/factor is frozen at t = 0'] : []),
+                ...(bakeMode === 'factor-probe' && res.graph.nodes.some((n) => n.op === 'builtin' && n.name !== 'uv' && n.name !== 'time')
+                  ? ['the view/normal/position-dependent shading is averaged into a single portable baseColorFactor']
+                  : []),
+              ];
+              for (let li = 0; li < lossy.length; li++) {
+                recordAuthorDiagnostic({
+                  code: 'TL115',
+                  severity: 'warning',
+                  symbol: `${sym}.fallback${li}`,
+                  message: `GLSL ${sym} '${mat.name || sym}': ${lossy[li]}.`,
+                  hint: 'Viewers that evaluate extras.tsl render the shader exactly.',
+                });
+              }
+              for (let ni = 0; ni < res.notes.length; ni++) {
+                recordAuthorDiagnostic({
+                  code: 'TL115',
+                  severity: 'warning',
+                  symbol: `${sym}.note${ni}`,
+                  message: `GLSL ${sym} '${mat.name || sym}': ${res.notes[ni]}`,
+                  hint: 'Author THREE.TSL node materials directly for exact control.',
+                });
+              }
               const baked = bakeTslFallbackPbr(res.graph, res.validated, {
                 baseColor: matBaseColor,
                 baseRoughness: matRoughness,

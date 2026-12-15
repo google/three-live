@@ -98,6 +98,33 @@ class GlslToTslParityTest {
       )
     assertNotNull(pos)
     assertEquals(1.25f, pos!![1], 1e-3f)
+
+    // The CPU reference refuses graphs it cannot evaluate exactly (world-space builtins).
+    val worldJson =
+      """
+      {
+        "version": 1,
+        "nodes": [
+          { "op": "builtin", "type": "vec3", "name": "positionWorld" },
+          { "op": "const", "type": "vec3", "value": [0.0, 1.0, 0.0] },
+          { "op": "add", "type": "vec3", "args": [0, 1] }
+        ],
+        "outputs": { "position": 2 }
+      }
+      """
+        .trimIndent()
+    val (worldGraph, worldFailure) =
+      TslMaterialCompiler.validateDetailed(MiniJson.parse(worldJson), "WorldDisp")
+    assertNull("Expected valid TSL graph, got $worldFailure", worldFailure)
+    assertNull(
+      TslMaterialCompiler.evaluateVertexPosition(
+        worldGraph!!,
+        worldGraph.createDefaultBuffer(),
+        posX = 1f,
+        posY = 0f,
+        posZ = 0f,
+      )
+    )
   }
 
   @Test

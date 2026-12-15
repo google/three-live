@@ -1238,7 +1238,20 @@ object TslMaterialCompiler {
     return TslEvaluatedFactors(col, op, em, rgh, met)
   }
 
-  /** Evaluates vertex-stage `outputs.position` on CPU for cross-platform displacement parity. */
+  /**
+   * Ops / builtins the vertex CPU evaluator cannot reproduce exactly (world-space builtins need
+   * the model matrix; the 3D / cellular / triplanar noises are not ported from `cpu.ts`).
+   */
+  private val UNSUPPORTED_VERTEX_CPU_OPS =
+    setOf("simplexNoise3D", "voronoi2D", "triplanar", "fresnel", "bumpFromHeight")
+  private val UNSUPPORTED_VERTEX_CPU_BUILTINS =
+    setOf("positionWorld", "normalWorld", "viewDirection", "vertexColor", "instanceIndex")
+
+  /**
+   * Evaluates vertex-stage `outputs.position` on CPU (local-space builtins, uniforms, time and the
+   * scalar op set of `cpu.ts`). Returns `null` for graphs it cannot evaluate exactly instead of
+   * silently diverging from the Web evaluator (SHADE-17).
+   */
   fun evaluateVertexPosition(
     graph: TslValidatedGraph,
     buf68: FloatArray,
@@ -1252,6 +1265,13 @@ object TslMaterialCompiler {
     uvY: Float = 0f,
   ): FloatArray? {
     val posOut = graph.outputs["position"] ?: return null
+    for (i in graph.nodes.indices) {
+      if (!graph.vertexReachable[i]) continue
+      val n = graph.nodes[i]
+      if (n.op in UNSUPPORTED_VERTEX_CPU_OPS) return null
+      val b = n.builtin
+      if (n.op == "builtin" && b != null && b in UNSUPPORTED_VERTEX_CPU_BUILTINS) return null
+    }
     val regs = Array(graph.nodes.size) { FloatArray(4) }
     val timeWrapped = safeMod(buf68.getOrElse(64) { 0f }, TIME_PERIOD_SEC)
     fun comp(idx: Int, c: Int, srcTy: String): Float =
@@ -1273,14 +1293,12 @@ object TslMaterialCompiler {
         "const" -> n.value?.copyInto(dst, 0, 0, min(n.value.size, 4))
         "builtin" ->
           when (n.builtin) {
-            "positionLocal",
-            "positionWorld" -> {
+            "positionLocal" -> {
               dst[0] = posX
               dst[1] = posY
               dst[2] = posZ
             }
-            "normalLocal",
-            "normalWorld" -> {
+            "normalLocal" -> {
               dst[0] = normX
               dst[1] = normY
               dst[2] = normZ
@@ -1288,12 +1306,6 @@ object TslMaterialCompiler {
             "uv" -> {
               dst[0] = uvX
               dst[1] = uvY
-            }
-            "vertexColor" -> {
-              dst[0] = 1f
-              dst[1] = 1f
-              dst[2] = 1f
-              dst[3] = 1f
             }
             "time" -> dst[0] = timeWrapped
             else -> {}
@@ -1417,10 +1429,7 @@ object TslMaterialCompiler {
           for (c in 0 until ar) dp += regs[a1][c] * regs[a0][c]
           for (c in 0 until ar) dst[c] = regs[a0][c] - 2f * dp * regs[a1][c]
         }
-        "simplexNoise2D",
-        "voronoi2D" -> dst[0] = simplexNoise2D(regs[a0][0], regs[a0][1])
-        "simplexNoise3D",
-        "triplanar" -> dst[0] = simplexNoise2D(regs[a0][0] + regs[a0][2] * 0.37f, regs[a0][1])
+        "simplexNoise2D" -> dst[0] = simplexNoise2D(regs[a0][0], regs[a0][1])
         "checker" ->
           dst[0] = if (safeMod(floor(regs[a0][0]) + floor(regs[a0][1]), 2f) >= 1f) 1f else 0f
         "hueShift" -> {

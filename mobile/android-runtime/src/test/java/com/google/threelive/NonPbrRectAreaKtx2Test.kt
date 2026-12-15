@@ -36,9 +36,9 @@ class NonPbrRectAreaKtx2Test {
                 "name": "StudioSoftbox",
                 "type": "spot",
                 "color": [1.0, 0.87, 0.67],
-                "intensity": 50.265,
+                "intensity": 16.0,
                 "spot": { "innerConeAngle": 0.7854, "outerConeAngle": 1.508 },
-                "extras": { "rectAreaLight": { "width": 4.0, "height": 2.0 } }
+                "extras": { "rectAreaLight": { "width": 4.0, "height": 2.0, "luminance": 2.0 } }
               }
             ]
           }

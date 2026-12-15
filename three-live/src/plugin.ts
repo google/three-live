@@ -496,6 +496,8 @@ export interface SharedThreeLiveRegistry {
     readonly materialLabel?: string;
     readonly maxSourceChars?: number;
     readonly maxUnroll?: number;
+    readonly defines?: Readonly<Record<string, unknown>>;
+    readonly timeUniformNames?: readonly string[];
   }) => any;
   /**
    * Optional portable static PBR texture baker / 16x16 mean-color prober for

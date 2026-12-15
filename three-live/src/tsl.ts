@@ -33,6 +33,7 @@ import {
 } from './plugin';
 import {installTslExtension, type TSLNodeLike} from './tsl/author';
 import {bakeTslFallbackPbr} from './tsl/bake';
+import {lowerNonPbrMaterialToTsl} from './tsl/presets';
 import {compileGlslToTsl} from './tsl/from-glsl';
 import {patchThreeMaterialShaderWithTsl} from './tsl/glsl';
 import {
@@ -157,6 +158,9 @@ export const tslPlugin: ThreeLivePlugin & {
     reg.tslUsdzSerializer = serializeTslToUsda;
     if (!reg.glslToTsl) reg.glslToTsl = compileGlslToTsl;
     if (!reg.tslPbrBaker) reg.tslPbrBaker = bakeTslFallbackPbr;
+    if (!reg.tslNonPbrLowerer) {
+      reg.tslNonPbrLowerer = lowerNonPbrMaterialToTsl as unknown as typeof reg.tslNonPbrLowerer;
+    }
     const threeNs =
       reg.threeNamespace ??
       (typeof globalThis !== 'undefined'
