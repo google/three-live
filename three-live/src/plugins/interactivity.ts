@@ -24,7 +24,9 @@ import {
   getRegisteredPlugins,
   getSharedRegistry,
   type InteractivityTrsSyncHost,
+  registerPlugin,
   type ThreeLivePlugin,
+  wakeLiveViewers,
 } from '../plugin';
 import {parseOrbit} from '../xr-trait-schema';
 function quatSlerp(
@@ -1508,6 +1510,8 @@ function stepViewerOrbits(viewer: any, dt: number): void {
   }
 }
 
+let delegatingVM = false;
+
 /**
  * Returns the active `InteractivityVM` bound to `viewer` (or a `<three-live>` /
  * `<xr-live>` element).
@@ -1515,11 +1519,32 @@ function stepViewerOrbits(viewer: any, dt: number): void {
 // tslint:disable-next-line:no-any
 export function getInteractivityVM(viewerOrElement: any): InteractivityVM | undefined {
   if (!viewerOrElement || typeof viewerOrElement !== 'object') return undefined;
-  return (
+  const local =
     viewerVMs.get(viewerOrElement) ||
     viewerVMs.get(viewerOrElement.viewer) ||
-    viewerVMs.get(viewerOrElement._view)
-  );
+    viewerVMs.get(viewerOrElement._view);
+  if (local) return local;
+  // Delegate to the canonical cross-bundle registered plugin when another
+  // bundle (e.g. `three-live-webgpu`, `three-live-studio`, or `three-live-full`)
+  // registered `khr-interactivity` first with its own module-local WeakMap.
+  const registered = getRegisteredPlugins().find(
+    (p) => p.name === interactivityPlugin.name,
+  ) as {getInteractivityVM?: (v: unknown) => InteractivityVM | undefined} | undefined;
+  if (
+    !delegatingVM &&
+    registered &&
+    registered !== interactivityPlugin &&
+    typeof registered.getInteractivityVM === 'function' &&
+    registered.getInteractivityVM !== getInteractivityVM
+  ) {
+    delegatingVM = true;
+    try {
+      return registered.getInteractivityVM(viewerOrElement);
+    } finally {
+      delegatingVM = false;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -1799,9 +1824,38 @@ export const interactivityPlugin: ThreeLivePlugin & {
   },
 
   // tslint:disable-next-line:no-any
+  onClearScene(viewer: any): void {
+    if (!viewer || typeof viewer !== 'object') return;
+    viewerVMs.get(viewer)?.dispose();
+    viewerVMs.delete(viewer);
+    viewerOrbitElapsed.delete(viewer);
+  },
+
+  // tslint:disable-next-line:no-any
   onDestroy(_gl: WebGL2RenderingContext, viewer: any): void {
     viewerVMs.get(viewer)?.dispose();
     viewerVMs.delete(viewer);
     viewerOrbitElapsed.delete(viewer);
   },
 };
+
+/**
+ * Registers the `KHR_interactivity` runtime plugin (`khr-interactivity`) and
+ * its animated-TRS sync hook on the shared cross-bundle registry (idempotent
+ * across `three-live/webgpu`, `three-live/interactivity`, `three-live/studio`,
+ * and `three-live/full`), waking any idle live viewers.
+ */
+export function installInteractivity(): void {
+  const reg = getSharedRegistry();
+  const installedTrs = !reg.interactivityTrsSync;
+  if (installedTrs) installInteractivityTrsSync();
+  const installedPlugin = !getRegisteredPlugins().some(
+    (p) => p.name === interactivityPlugin.name,
+  );
+  if (installedPlugin) {
+    registerPlugin(interactivityPlugin);
+  }
+  if (installedTrs || installedPlugin) {
+    wakeLiveViewers();
+  }
+}

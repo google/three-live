@@ -12,8 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  createThreeInteractivityRuntime,
+  installInteractivity,
+  ThreeInteractivityRuntime,
+} from '../src/interactivity';
 import {mat3NormalFromMat4, mat4Create, resolveNodeWorldMatrices} from '../src/math';
-import {registerPlugin} from '../src/plugin';
+import {getRegisteredPlugins, getSharedRegistry, registerPlugin} from '../src/plugin';
+import {ThreeJsView} from '../src/three-js-view';
 import {
   getInteractivityVM,
   interactivityPlugin,
@@ -1008,6 +1016,214 @@ console.log('=== Running KHR_interactivity Plugin Tests ===');
     afterBad.get('open') === true && afterBad.get('posInf') === Infinity,
     'malformed or over-cap importState is an atomic no-op',
   );
+}
+
+// =========================================================================
+// Standalone `three-live/interactivity` bundle, idempotent install,
+// cross-bundle getInteractivityVM delegation & late-load ThreeJsView wiring
+// =========================================================================
+console.log('\n--- Test: Standalone three-live/interactivity plugin & WebGPU/viewer parity ---');
+{
+  const reg = getSharedRegistry();
+  // Idempotent installInteractivity() never duplicates khr-interactivity plugin
+  installInteractivity();
+  installInteractivity();
+  const matches = getRegisteredPlugins().filter((p) => p.name === 'khr-interactivity');
+  assert(matches.length === 1, 'installInteractivity() registers khr-interactivity idempotently');
+  assert(
+    Boolean(reg.interactivityTrsSync),
+    'installInteractivity() installs interactivityTrsSync hook on shared registry',
+  );
+  assert(
+    typeof ThreeInteractivityRuntime === 'function' &&
+      typeof createThreeInteractivityRuntime === 'function',
+    'three-live/interactivity re-exports ThreeInteractivityRuntime adapter',
+  );
+
+  // Late-load activation: guard against mid-parse hydration, flush posed clamped anim TRS,
+  // avoid re-entrant double render(), wake live viewers, and verify cycle-safe cross-bundle delegation.
+  const setPlugins = (next: typeof reg.plugins) => {
+    reg.plugins.splice(0, reg.plugins.length, ...next);
+  };
+  const savedPlugins = reg.plugins.slice();
+  const savedTrsSync = reg.interactivityTrsSync;
+  const mockCanvas = {
+    width: 300,
+    height: 150,
+    clientWidth: 300,
+    clientHeight: 150,
+    style: {},
+    getContext: () => null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    getBoundingClientRect: () => ({left: 0, top: 0, width: 300, height: 150}),
+  } as any;
+  const view = new ThreeJsView(mockCanvas, mockCanvas, {autoStart: false});
+  const playedAnims: Array<{name?: string; opts?: any; trsAtStart?: number[]}> = [];
+  (view as any).playAnimation = (name?: string, opts?: any) => {
+    playedAnims.push({name, opts, trsAtStart: (view as any).gltf?.nodes?.[0]?.translation?.slice()});
+  };
+  (view as any).animations = [{name: 'GarageOpen'}];
+  const posedClip = {name: 'GarageOpen', tracks: [{name: 'Door.position'}]};
+  (view as any).threeClips = [posedClip];
+  (view as any).nodeObjects = [
+    {
+      name: 'Door',
+      matrixAutoUpdate: true,
+      position: {x: 1.25, y: 0, z: 0},
+      quaternion: {x: 0, y: 0, z: 0, w: 1},
+      scale: {x: 1, y: 1, z: 1},
+    },
+  ];
+  (view as any).clampedAnims = new Map([['GarageOpen', {clip: posedClip, running: false}]]);
+  (view as any).gltf = {
+    nodes: [{name: 'Door', translation: [0, 0, 0]}],
+    animations: [{name: 'GarageOpen'}],
+    extensions: {
+      KHR_interactivity: {
+        declarations: [{op: 'event/onStart'}, {op: 'animation/start'}],
+        nodes: [
+          {declaration: 0, flows: {out: {node: 1, socket: 'in'}}},
+          {declaration: 1, values: {animation: {value: 0}, speed: {value: 1}, clamp: {value: true}}},
+        ],
+      },
+    },
+  };
+  let woken = false;
+  const origReqRender = view.requestRender.bind(view);
+  (view as any).requestRender = () => {
+    woken = true;
+    origReqRender();
+  };
+  try {
+    // 1) Mid-parse guard: gltf present WITHOUT gltfRoot/modelReady must NOT hydrate or fire onStart.
+    view.render();
+    assert(
+      getInteractivityVM(view) === undefined && playedAnims.length === 0,
+      'mid-parse glTF (no gltfRoot/modelReady) does not prematurely hydrate khr-interactivity',
+    );
+
+    // 2) Mark model ready without plugin -> still no VM.
+    (view as any).gltfRoot = {isObject3D: true};
+    (view as any).modelReady = true;
+    setPlugins(savedPlugins.filter((p) => p.name !== 'khr-interactivity'));
+    delete reg.interactivityTrsSync;
+    view.render();
+    assert(
+      getInteractivityVM(view) === undefined && playedAnims.length === 0,
+      'without khr-interactivity registered, ThreeJsView has no VM',
+    );
+
+    // 3) Late installInteractivity() wakes viewer, restores TRS sync, flushes posed clamped anim TRS
+    //    into gltf.nodes BEFORE onStart, and hydrates immediately without re-entrant draw.
+    let drawCount = 0;
+    const spyPlugin = {name: '__interactivity_draw_spy', onBeforeDrawScene: () => { drawCount++; }} as any;
+    reg.plugins.push(spyPlugin);
+    installInteractivity();
+    assert(woken === true, 'late installInteractivity() wakes live idle viewers');
+    assert(Boolean(reg.interactivityTrsSync), 'late installInteractivity() restores interactivityTrsSync');
+    assert(drawCount === 0, 'late installInteractivity() suppresses synchronous GPU draw during wakeup');
+    assert(
+      getInteractivityVM(view) !== undefined &&
+        playedAnims.length === 1 &&
+        playedAnims[0]!.name === 'GarageOpen' &&
+        playedAnims[0]!.trsAtStart?.[0] === 1.25,
+      'late-registered khr-interactivity flushes posed clamped TRS into gltf.nodes and runs event/onStart + animation/start',
+    );
+    // Subsequent render runs exactly once and must NOT re-fire onStart.
+    view.render();
+    assert(
+      playedAnims.length === 1 && drawCount === 1,
+      'subsequent render after late hydration runs once and fires onStart only once',
+    );
+
+    // 4) Direct late registration (bypassing viewerWaker) + render() hydrates with zero nested double draw.
+    interactivityPlugin.onClearScene?.(view);
+    (view as any).loadedModelPlugins = new WeakSet();
+    playedAnims.length = 0;
+    drawCount = 0;
+    view.render();
+    assert(
+      playedAnims.length === 1 && drawCount === 1,
+      'late hydration triggered inside render() prevents re-entrant double draw pass',
+    );
+
+    // 5) Cross-bundle delegation + cycle safety (wrapped clone & reciprocal wrapper never overflow).
+    const foreignViewer = {tag: 'foreign'};
+    const fakeVm = {id: 'canonical-vm'} as any;
+    setPlugins([
+      {
+        name: 'khr-interactivity',
+        getInteractivityVM: (v: unknown) => (v === foreignViewer ? fakeVm : undefined),
+      } as any,
+    ]);
+    assert(
+      getInteractivityVM(foreignViewer) === fakeVm,
+      'getInteractivityVM() delegates to canonical cross-bundle khr-interactivity plugin',
+    );
+    setPlugins([{...interactivityPlugin}]);
+    assert(
+      getInteractivityVM({tag: 'missing'}) === undefined,
+      'getInteractivityVM() guards against cloned-plugin self-reference recursion',
+    );
+    setPlugins([
+      {
+        name: 'khr-interactivity',
+        getInteractivityVM: (v: unknown) => getInteractivityVM(v),
+      } as any,
+    ]);
+    assert(
+      getInteractivityVM({tag: 'cycle'}) === undefined,
+      'getInteractivityVM() guards against reciprocal cross-bundle delegation cycles',
+    );
+
+    // 6) onClearScene disposes VM cleanly.
+    setPlugins([interactivityPlugin]);
+    interactivityPlugin.onClearScene?.(view);
+    assert(getInteractivityVM(view) === undefined, 'onClearScene() disposes active InteractivityVM');
+  } finally {
+    setPlugins(savedPlugins);
+    reg.interactivityTrsSync = savedTrsSync;
+    view.dispose();
+  }
+
+  // Built-bundle checks: standalone interactivity bundles zero Three.js; webgpu includes VM; viewer stays lean.
+  let repoRoot = __dirname;
+  for (let i = 0; i < 6; i++) {
+    if (fs.existsSync(path.join(repoRoot, 'scripts/build.js'))) break;
+    repoRoot = path.dirname(repoRoot);
+  }
+  const interMin = path.join(repoRoot, 'dist/three-live-interactivity.min.js');
+  if (fs.existsSync(interMin)) {
+    const code = fs.readFileSync(interMin, 'utf8');
+    assert(
+      code.includes('khr-interactivity') && code.includes('animation/start'),
+      'dist/three-live-interactivity.min.js contains khr-interactivity runtime & animation/start',
+    );
+    assert(
+      !code.includes('WebGLRenderer') &&
+        !code.includes('WebGPURenderer') &&
+        !code.includes('WGSLNodeBuilder') &&
+        !code.includes('BufferGeometry'),
+      'dist/three-live-interactivity.min.js bundles zero Three.js code',
+    );
+  }
+  const webgpuMin = path.join(repoRoot, 'dist/three-live-webgpu.min.js');
+  if (fs.existsSync(webgpuMin)) {
+    const code = fs.readFileSync(webgpuMin, 'utf8');
+    assert(
+      code.includes('khr-interactivity') && code.includes('animation/start'),
+      'dist/three-live-webgpu.min.js includes KHR_interactivity VM out of the box',
+    );
+  }
+  const viewerMin = path.join(repoRoot, 'dist/three-live-viewer.min.js');
+  if (fs.existsSync(viewerMin)) {
+    const code = fs.readFileSync(viewerMin, 'utf8');
+    assert(
+      !code.includes('MAX_GRAPH_NODES'),
+      'dist/three-live-viewer.min.js stays lean without bundling InteractivityVM',
+    );
+  }
 }
 
 console.log(

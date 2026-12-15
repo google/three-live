@@ -480,6 +480,7 @@ async function main(): Promise<void> {
       'dist/three-live-lighting.min.js',
       'dist/three-live-postprocessing.min.js',
       'dist/three-live-mirrors.min.js',
+      'dist/three-live-interactivity.min.js',
       'dist/three-live-studio.min.js',
       'dist/three-live-xr.min.js',
       'dist/three-live-sim.min.js',
@@ -609,7 +610,7 @@ async function main(): Promise<void> {
       }
       assert(
         compositionErr === null,
-        `late-load IIFE composition (viewer + mirrors + lighting + postprocessing + studio + xr + sim + assets + pathtracer + explode + walkthrough + three-live) executes with 0 errors${compositionErr ? ': ' + String(compositionErr) : ''}`,
+        `late-load IIFE composition (viewer + mirrors + lighting + postprocessing + interactivity + studio + xr + sim + assets + pathtracer + explode + walkthrough + three-live) executes with 0 errors${compositionErr ? ': ' + String(compositionErr) : ''}`,
       );
 
       assert(
@@ -636,9 +637,10 @@ async function main(): Promise<void> {
 
       const pluginNames = (reg?.plugins || []).map((p: any) => p.name);
       for (const pName of ['khr-interactivity', 'pathtracer', 'xr-live-exploded-view', 'three-live-walkthrough']) {
+        const count = pluginNames.filter((n: string) => n === pName).length;
         assert(
-          pluginNames.includes(pName),
-          `late-load plugin "${pName}" registered in shared registry`,
+          pName === 'khr-interactivity' ? count === 1 : count >= 1,
+          `late-load plugin "${pName}" registered ${pName === 'khr-interactivity' ? 'exactly once' : ''} in shared registry (count=${count})`,
         );
       }
 

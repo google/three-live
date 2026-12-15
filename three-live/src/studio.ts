@@ -23,14 +23,15 @@
  * and Section Caps.
  */
 
-import {registerPlugin} from './plugin';
 import {
   getInteractivityVM,
+  installInteractivity,
   interactivityPlugin,
   InteractivityVM,
   parseSafeGltfPointer,
   sendInteractivityEvent,
 } from './plugins/interactivity';
+import {registerPlugin} from './plugin';
 import {
   decimateGeometry,
   getLodController,
@@ -52,7 +53,7 @@ import {
   sectionCapsPlugin,
 } from './plugins/section-caps';
 
-registerPlugin(interactivityPlugin);
+installInteractivity();
 registerPlugin(lodPlugin);
 registerPlugin(sectionCapsPlugin);
 
@@ -62,6 +63,7 @@ export {
   getInteractivityVM,
   getLodController,
   getSectionCapMesh,
+  installInteractivity,
   installLodExtension,
   interactivityPlugin,
   InteractivityVM,

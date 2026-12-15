@@ -295,5 +295,26 @@ console.log('=== Three WebGPU TSL Shaders & Hydrator Tests ===');
   tslPlugin.onClearScene?.(glViewer);
 }
 
+// 4. Standalone `three-live/webgpu` registers KHR_interactivity runtime plugin + TRS sync idempotently
+{
+  const reg = getSharedRegistry();
+  const savedPlugins = reg.plugins.slice();
+  const savedTrsSync = reg.interactivityTrsSync;
+  try {
+    reg.plugins.splice(0, reg.plugins.length, ...savedPlugins.filter((p) => p.name !== 'khr-interactivity'));
+    delete reg.interactivityTrsSync;
+    registerWebGPURenderer();
+    registerWebGPURenderer();
+    const matches = reg.plugins.filter((p) => p.name === 'khr-interactivity');
+    assert(
+      matches.length === 1 && Boolean(reg.interactivityTrsSync),
+      'registerWebGPURenderer() installs khr-interactivity plugin (idempotently) and interactivityTrsSync hook',
+    );
+  } finally {
+    reg.plugins.splice(0, reg.plugins.length, ...savedPlugins);
+    reg.interactivityTrsSync = savedTrsSync;
+  }
+}
+
 console.log(`\nResults: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
