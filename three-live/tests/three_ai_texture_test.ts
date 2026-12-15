@@ -645,10 +645,8 @@ async function deflaterTests(workerSrc: string): Promise<void> {
   const posView =
     a.json.accessors[a.json.meshes[0].primitives[0].attributes.POSITION]
       .bufferView;
-  const srcUri: string = a.json.images[0].uri;
-  const imgA = decodeRgbaPng(
-    new Uint8Array(Buffer.from(srcUri.split(',')[1], 'base64')),
-  );
+  // sceneToGLB already stores (uncompressed) PNGs as BIN bufferViews.
+  const imgA = decodeRgbaPng(new Uint8Array(a.view(a.json.images[0].bufferView)));
   const imgB = decodeRgbaPng(b.view(b.json.images[0].bufferView));
   assert(
     out.length < glb.length / 2 &&

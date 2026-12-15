@@ -2290,6 +2290,65 @@ mod html_lint {
         }
 
         #[test]
+        fn test_textured_bark_keeps_vertex_ao_and_bufferview_images() {
+            let script = r#"
+            const bark = new THREE.MeshStandardMaterial({
+              ...THREE.ProceduralTexture.wood({ color: 0x6b4a32, scale: 6, seed: 3, normalStrength: 0 }),
+              roughness: 0.9,
+            });
+            const tree = THREE.Landscape.createTree(
+              { habit: 'oval', height: 6, foliage: false, seed: 21, detail: 'low' },
+              { bark }
+            );
+            tree.name = 'TexturedOak';
+            scene.add(tree);
+            "#;
+            let glb = transcode_three_to_glb(script).expect("textured bark compiles");
+            let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+            let json_bytes = &glb[20..20 + json_len];
+            let gltf: serde_json::Value = serde_json::from_slice(json_bytes).unwrap();
+            assert!(
+                !String::from_utf8_lossy(json_bytes).contains("data:image/"),
+                "GLB JSON must not embed base64 image URIs"
+            );
+            let bin = &glb[28 + json_len..];
+            let images = gltf["images"].as_array().expect("images");
+            assert!(!images.is_empty());
+            for im in images {
+                assert!(im.get("uri").is_none());
+                assert_eq!(im["mimeType"], "image/png");
+                let bv = &gltf["bufferViews"][im["bufferView"].as_u64().unwrap() as usize];
+                let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize;
+                assert_eq!(off % 4, 0, "image bufferView must be 4-byte aligned");
+                assert_eq!(&bin[off..off + 4], &[0x89, b'P', b'N', b'G']);
+            }
+            let nodes = gltf["nodes"].as_array().unwrap();
+            let trunk = nodes
+                .iter()
+                .find(|n| n["name"] == "Trunk" && n["mesh"].is_u64())
+                .expect("Trunk node");
+            let prim = &gltf["meshes"][trunk["mesh"].as_u64().unwrap() as usize]["primitives"][0];
+            assert!(
+                prim["attributes"]["COLOR_0"].is_u64(),
+                "textured bark keeps COLOR_0 vertex AO"
+            );
+            let mat = &gltf["materials"][prim["material"].as_u64().unwrap() as usize];
+            assert!(mat["pbrMetallicRoughness"]["baseColorTexture"].is_object());
+
+            // Scene-graph readers (USDZ packaging, software renderer) resolve bufferView images.
+            let sg = crate::glb::read_glb(&glb).expect("read_glb");
+            assert!(sg.materials.iter().any(|m| m
+                .base_color_texture
+                .as_deref()
+                .is_some_and(|u| u.starts_with("data:image/png;base64,"))));
+
+            let usdz = transcode_three_to_usdz(script).expect("textured bark USDZ");
+            let usda = String::from_utf8_lossy(&usdz);
+            assert!(usda.contains("primvars:displayOcclusion"), "USDZ carries bark vertex AO");
+            assert!(usda.contains("VertexOcclusionReader.outputs:result"));
+        }
+
+        #[test]
         fn test_c7_glsl_shader_material_to_tsl_and_texture_bake() {
             let script = r#"
                 const stripeMat = new THREE.ShaderMaterial({

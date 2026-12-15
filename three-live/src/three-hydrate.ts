@@ -446,6 +446,13 @@ export function hydrateGLBDataToThree(
     }
     const normalMap = getTexture(gm.normalTexture, false);
     if (normalMap) params.normalMap = normalMap;
+    const aoMap = getTexture(gm.occlusionTexture, false);
+    if (aoMap) {
+      params.aoMap = aoMap;
+      if (typeof gm.occlusionTexture?.strength === 'number') {
+        params.aoMapIntensity = gm.occlusionTexture.strength;
+      }
+    }
     const emissiveMap = getTexture(gm.emissiveTexture, true);
     if (emissiveMap) params.emissiveMap = emissiveMap;
 

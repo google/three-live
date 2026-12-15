@@ -570,6 +570,19 @@ fn test_three_author_universal_chaining_proxy() {
     assert!(!glb.is_empty());
 }
 
+/// Returns `(mimeType, bytes)` for GLB image `idx`, which the exporter stores as a BIN `bufferView`.
+fn glb_image_bytes(glb: &[u8], gltf: &serde_json::Value, idx: usize) -> (String, Vec<u8>) {
+    let img = &gltf["images"][idx];
+    assert!(img.get("uri").is_none(), "images[{idx}] should be a bufferView image: {img}");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let bin = &glb[28 + json_len..];
+    let bv =
+        &gltf["bufferViews"][img["bufferView"].as_u64().expect("images[].bufferView") as usize];
+    let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let len = bv["byteLength"].as_u64().expect("byteLength") as usize;
+    (img["mimeType"].as_str().unwrap_or_default().to_string(), bin[off..off + len].to_vec())
+}
+
 fn verify_usdz_alignment(zip: &[u8]) -> usize {
     assert!(zip.len() >= 30, "ZIP buffer too small");
     let mut offset = 0;
@@ -3389,8 +3402,9 @@ fn test_data_texture_glb_usdz_and_headless_render() {
     let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
     let gltf: serde_json::Value =
         serde_json::from_slice(&glb[20..20 + json_len]).expect("Valid GLB JSON chunk");
-    let uri = gltf["images"][0]["uri"].as_str().expect("images[0].uri present");
-    assert!(uri.starts_with("data:image/png;base64,"), "Expected inline PNG data URI, got {}", uri);
+    let (mime, png) = glb_image_bytes(&glb, &gltf, 0);
+    assert_eq!(mime, "image/png", "Expected embedded PNG bufferView image");
+    assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
     assert_eq!(gltf["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"], 0);
 
     let usdz = three_live_compiler::transcode_three_to_usdz(script)
@@ -3623,8 +3637,9 @@ fn test_canvas_texture_virtual_2d_context_glb_usdz_and_render() {
     let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
     let gltf: serde_json::Value =
         serde_json::from_slice(&glb[20..20 + json_len]).expect("Valid GLB JSON chunk");
-    let uri = gltf["images"][0]["uri"].as_str().expect("images[0].uri present");
-    assert!(uri.starts_with("data:image/png;base64,"));
+    let (mime, png) = glb_image_bytes(&glb, &gltf, 0);
+    assert_eq!(mime, "image/png");
+    assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
 
     let usdz = three_live_compiler::transcode_three_to_usdz(script)
         .expect("USDZ compilation with THREE.CanvasTexture should succeed");
@@ -7204,10 +7219,13 @@ fn test_interior_pr5_appliances_lighting_millwork_and_tiles_compile_export() {
         closet.position.set(0, 0, -2.5);
         scene.add(closet);
 
-        // Verify all 5 new interior tile & terrazzo procedural presets run in Boa
-        for (const p of ['subwayTile', 'stackedTile', 'herringbone', 'hexTile', 'terrazzo']) {
+        // Verify interior tile, terrazzo, and bark procedural presets run in Boa
+        for (const p of ['subwayTile', 'stackedTile', 'herringbone', 'hexTile', 'terrazzo', 'bark']) {
             const set = THREE.ProceduralTexture[p]({ size: 32 });
             if (!set || !set.map) throw new Error('missing preset ' + p);
+            if (p === 'bark' && set.aoMap !== set.roughnessMap) {
+                throw new Error('bark must share orm as aoMap');
+            }
         }
     "#;
     let glb =
@@ -7216,6 +7234,51 @@ fn test_interior_pr5_appliances_lighting_millwork_and_tiles_compile_export() {
     let usdz = three_live_compiler::transcode_three_to_usdz(script)
         .expect("Interior PR5 modern home scene USDZ should succeed");
     assert!(usdz.len() > 10000 && &usdz[0..2] == b"PK");
+
+    // Verify bark exports shared occlusionTexture == metallicRoughnessTexture (zero extra PNG),
+    // carries KHR_texture_transform on repeat, and encodes real non-255 cavity AO in orm.R.
+    let bark_script = r#"
+        const maps = THREE.ProceduralTexture.bark({ size: 32, seed: 3, repeat: [3, 2] });
+        if (maps.aoMap !== maps.roughnessMap || maps.aoMap !== maps.metalnessMap) {
+            throw new Error('bark aoMap must alias ORM texture');
+        }
+        const orm = maps.aoMap.image._data;
+        let lo = 255, hi = 0;
+        for (let i = 0; i < orm.length; i += 4) { if (orm[i] < lo) lo = orm[i]; if (orm[i] > hi) hi = orm[i]; }
+        if (!(lo < 140 && hi > 235)) throw new Error('expected bark cavity AO range, got ' + lo + '..' + hi);
+        const mat = new THREE.MeshStandardMaterial(maps);
+        mat.name = 'BarkPresetMat';
+        scene.add(new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.2, 0.4), mat));
+        const decl = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), new THREE.MeshStandardMaterial({ color: 0xffffff }));
+        decl.material.name = 'BarkDeclMat';
+        decl.userData.xr = { material: { preset: 'bark', size: 32, seed: 3, repeat: [3, 2] } };
+        scene.add(decl);
+    "#;
+    let bark_glb = transcode_three_to_glb(bark_script).expect("bark GLB should succeed");
+    let json_len = u32::from_le_bytes(bark_glb[12..16].try_into().unwrap()) as usize;
+    let gltf: serde_json::Value = serde_json::from_slice(&bark_glb[20..20 + json_len]).unwrap();
+    for mname in ["BarkPresetMat", "BarkDeclMat"] {
+        let bark_mat = gltf["materials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == mname)
+            .unwrap_or_else(|| panic!("{mname} must be exported"));
+        let occ_idx = bark_mat["occlusionTexture"]["index"].as_u64();
+        let mr_idx = bark_mat["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"].as_u64();
+        assert!(
+            occ_idx.is_some() && occ_idx == mr_idx,
+            "{mname} occlusionTexture ({occ_idx:?}) must share metallicRoughnessTexture ({mr_idx:?})"
+        );
+        assert_eq!(
+            bark_mat["occlusionTexture"]["extensions"]["KHR_texture_transform"]["scale"],
+            serde_json::json!([3, 2])
+        );
+    }
+    assert_eq!(gltf["images"].as_array().unwrap().len(), 3, "bark must emit exactly 3 images");
+    let bark_usdz = three_live_compiler::transcode_three_to_usdz(bark_script)
+        .expect("bark USDZ should succeed");
+    assert!(bark_usdz.len() > 200 && &bark_usdz[0..2] == b"PK");
 }
 
 #[test]
@@ -9918,16 +9981,18 @@ fn test_phase2b_boa_vs_node_cylinder_and_png_deflate_parity() {
             "Boa and Node Cone index counts must match"
         );
 
-        // Verify Node PNG data URI is DEFLATE-compressed (uncompressed 32x32 RGBA PNG is ~5.6 KB b64)
+        // Verify the Node PNG is DEFLATE-compressed and moved into BIN (uncompressed 32x32 RGBA
+        // PNG is ~4.2 KB)
         let json_len =
             u32::from_le_bytes([glb_node[12], glb_node[13], glb_node[14], glb_node[15]]) as usize;
         let gltf_node: serde_json::Value =
             serde_json::from_slice(&glb_node[20..20 + json_len]).expect("node JSON");
-        let uri = gltf_node["images"][0]["uri"].as_str().expect("PNG data URI");
+        let (mime, png) = glb_image_bytes(&glb_node, &gltf_node, 0);
+        assert_eq!(mime, "image/png");
         assert!(
-            uri.len() < 800,
-            "Expected Node PNG data URI to be DEFLATE-compressed (< 800 chars), got {} chars",
-            uri.len()
+            png.len() < 600,
+            "Expected Node PNG to be DEFLATE-compressed (< 600 bytes), got {} bytes",
+            png.len()
         );
     }
 }
@@ -10858,13 +10923,43 @@ fn test_kit_landscape_and_furniture_polish_e2e() {
         if (!g1 || g1 !== g2) {
             throw new Error('Expected cached sprig BufferGeometry reuse across createTree calls');
         }
-        scene.add(oak1, oak2);
+        // 4. General trunk realism: diameter-aware segs, metric integer barkUvScale, upward flare normals, neutral COLOR_0 AO
+        const hero = THREE.Landscape.createTree({
+            habit: 'spreading',
+            height: 12,
+            trunkDiameter: 1.2,
+            rootFlare: 1.85,
+            barkUvScale: 0.9,
+            foliage: false,
+            seed: 12,
+            detail: 'medium',
+        });
+        hero.name = 'HeroTrunkTree';
+        const hTrunk = hero.children.find(c => c.name === 'Trunk');
+        const hGeo = hTrunk.geometry;
+        const hUv = hGeo.attributes.uv.array;
+        const hN = hGeo.attributes.normal.array;
+        const hC = hGeo.attributes.color?.array;
+        let hSegs = 0;
+        for (let j = 1; j < 40; j++) { if (Math.abs(hUv[j * 2 + 1]) > 1e-6) { hSegs = j - 1; break; } }
+        if (hSegs < 16) throw new Error('Expected diameter-aware trunkSegs >= 16, got ' + hSegs);
+        const hUMax = hUv[hSegs * 2];
+        if (hUMax < 3 || Math.abs(hUMax - Math.round(hUMax)) > 1e-5) {
+            throw new Error('Expected seamless integer metric uReps >= 3, got ' + hUMax);
+        }
+        let nySum = 0;
+        for (let j = 0; j < hSegs; j++) nySum += hN[j * 3 + 1];
+        if (nySum / hSegs <= 0.08) throw new Error('Expected upward-tilted flare normals');
+        if (!hC || !hTrunk.material.vertexColors || hC[0] >= 0.7 || Math.abs(hC[0] - hC[1]) > 1e-6 || Math.abs(hC[1] - hC[2]) > 1e-6) {
+            throw new Error('Expected neutral grayscale basal vertex-color AO');
+        }
+        scene.add(oak1, oak2, hero);
     "#;
 
     let validated = validate_three_script(script).expect("validate_three_script kit polish");
     assert!(
-        !validated.diagnostics.iter().any(|d| d.severity == "error"),
-        "Unexpected errors: {:?}",
+        !validated.diagnostics.iter().any(|d| d.severity == "error" || d.code == "TL211"),
+        "Unexpected errors or unknown-key warnings: {:?}",
         validated.diagnostics
     );
     let glb = transcode_three_to_glb(script).expect("transcode_three_to_glb kit polish");
@@ -10889,6 +10984,17 @@ fn test_kit_landscape_and_furniture_polish_e2e() {
     assert_ne!(
         fence_prims[1]["material"], fence_prims[3]["material"],
         "ShiplapFence backing primitive must have its own darker material distinct from posts"
+    );
+    // Verify HeroTrunkTree's Trunk primitive exports COLOR_0 neutral basal AO into GLB
+    let hero_node = nodes
+        .iter()
+        .find(|n| n["name"].as_str() == Some("HeroTrunkTree"))
+        .expect("HeroTrunkTree node");
+    let hero_child_idx = hero_node["children"][0].as_u64().expect("Trunk child") as usize;
+    let hero_mesh_idx = nodes[hero_child_idx]["mesh"].as_u64().expect("Trunk mesh") as usize;
+    assert!(
+        meshes[hero_mesh_idx]["primitives"][0]["attributes"]["COLOR_0"].is_number(),
+        "HeroTrunkTree Trunk must export COLOR_0 vertex AO in GLB"
     );
     let usdz = transcode_three_to_usdz(script).expect("transcode_three_to_usdz kit polish");
     assert!(usdz.len() > 4096, "Expected non-trivial USDZ output");

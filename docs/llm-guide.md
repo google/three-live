@@ -428,6 +428,9 @@ and `maxTriangles` controls. Prefer `createTree` and `createPlantPatch` over raw
   trunk with root flare, `habit: 'spreading' | 'oval' | 'columnar' | 'conifer' |
   'multi-stem' | 'palm'`, `lean`, `forkHeight`, `crown: {clearHeight?, prune?, clearZones?, leafSize?}`,
   and `userData.asset = {id: 'tree/<habit>', fit: 'contain', anchor: 'bottom'}`.
+  A custom `materials.bark` (for example `{...THREE.ProceduralTexture.wood()}`)
+  keeps the trunk's baked vertex AO automatically; you do not need
+  `vertexColors: true`. Set `bark.userData.vertexAO = false` to turn it off.
 - **`PlantGeometry` / `createPlantPatch(options, materials?)`**: `kind: 'shrub' |
   'grass' | 'fern' | 'groundcover'`, instanced over `radius` or `polygon` with an
   optional `elevationFn(x, z)`.
