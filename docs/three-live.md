@@ -341,7 +341,10 @@ focused hotspots stay at `--max-hotspot-opacity` via `:focus-within`).
         enable real-time Ground-Truth Ambient Occlusion in `three-live`,
         `three-live-full`, and `three-live-webgpu`: Three.js `GTAOPass`
         (normal/depth G-buffer → GTAO → Poisson denoise) on WebGL, and
-        `three/tsl` `ao()` on WebGPU and its WebGL2 fallback. The occlusion is
+        `three/tsl` `depthPass()` → `ao()` → depth-guided `denoise()` on
+        WebGPU and its WebGL2 fallback. Every AO pass refreshes on each
+        `render()` call, so same-tick re-renders (supersampled captures,
+        teleport-and-snapshot) never reuse the previous camera's AO. The occlusion is
         multiplied into the frame right after the scene pass (before contact
         shadows, outlines, and bloom); points, lines, and transparent or
         transmissive materials are excluded so glass doesn't occlude what's

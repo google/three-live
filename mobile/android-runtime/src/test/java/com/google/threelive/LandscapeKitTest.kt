@@ -61,6 +61,17 @@ class LandscapeKitTest {
     assertTrue("LandFence should reference a valid mesh", fenceMeshIdx in meshes.indices)
     val fencePrims = MiniJson.asList(MiniJson.asMap(meshes[fenceMeshIdx])?.get("primitives")) ?: emptyList()
     assertEquals("Vertical shiplap fence with skirtHeight should have 4 primitives (boards, posts, skirt, backing)", 4, fencePrims.size)
+
+    // Verify LandOak Trunk emits neutral vertex-color AO (COLOR_0) with barkUvScale enabled
+    val nodeMaps = nodes.mapNotNull { MiniJson.asMap(it) }
+    val oakNode = nodeMaps.firstOrNull { it["name"] == "LandOak" }
+    val oakChildren = (MiniJson.asList(oakNode?.get("children")) ?: emptyList()).mapNotNull { (it as? Number)?.toInt() }
+    val trunkNode = oakChildren.mapNotNull { idx -> if (idx in nodeMaps.indices) nodeMaps[idx] else null }.firstOrNull { it["name"] == "Trunk" }
+    val trunkMeshIdx = (trunkNode?.get("mesh") as? Number)?.toInt() ?: -1
+    assertTrue("LandOak Trunk should reference a valid mesh", trunkMeshIdx in meshes.indices)
+    val trunkPrims = MiniJson.asList(MiniJson.asMap(meshes[trunkMeshIdx])?.get("primitives")) ?: emptyList()
+    val trunkAttrs = MiniJson.asMap(MiniJson.asMap(trunkPrims.firstOrNull())?.get("attributes")) ?: emptyMap()
+    assertTrue("LandOak Trunk primitive should emit COLOR_0 vertex-color AO", trunkAttrs.containsKey("COLOR_0"))
   }
 
   @Test

@@ -1039,17 +1039,18 @@ mod tests {
         assert!(lookups[0].hit);
         let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
         let gltf: Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+        let bin = &glb[28 + json_len..];
         let mut dims = Vec::new();
         for im in gltf["images"].as_array().unwrap() {
-            let uri = im["uri"].as_str().unwrap();
-            let png = crate::render::decode_base64_str(
-                uri.strip_prefix("data:image/png;base64,").unwrap(),
-                usize::MAX,
-            )
-            .unwrap();
+            // Images are embedded in the BIN chunk as bufferViews (no base64 data: URIs).
+            assert!(im.get("uri").is_none(), "image should be a bufferView: {im}");
+            assert_eq!(im["mimeType"], "image/png");
+            let bv = &gltf["bufferViews"][im["bufferView"].as_u64().unwrap() as usize];
+            let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize;
+            let png = &bin[off..off + bv["byteLength"].as_u64().unwrap() as usize];
             // Compressed (not a stored first DEFLATE block): already-packed PNGs are left alone.
-            assert!(crate::render::recompress_stored_png(&png).is_none());
-            let img = crate::reference::decode_png(&png).unwrap();
+            assert!(crate::render::recompress_stored_png(png).is_none());
+            let img = crate::reference::decode_png(png).unwrap();
             dims.push(img.width);
         }
         dims.sort();

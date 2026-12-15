@@ -49,6 +49,7 @@ import {
   resolveNodeWorldMatrices,
 } from './math';
 import {getSharedRegistry} from './plugin';
+import {embedGltfDataUriImages} from './glb-image-embed';
 import {encodeRgbaToPngDataUri} from './png-encode';
 import type {
   InstancedMesh,
@@ -7760,7 +7761,11 @@ export function sceneToGLB(
   scene: Scene,
   options?: ConvertAnimOptions,
 ): Uint8Array {
-  const {gltf, bin} = sceneToCanvas3D(scene, options);
+  const canvas3d = sceneToCanvas3D(scene, options);
+  // Base64 `data:image/*` URIs -> BIN-chunk bufferView images (~25% smaller).
+  const embedded = embedGltfDataUriImages(canvas3d.gltf, new Uint8Array(canvas3d.bin));
+  const gltf = embedded.gltf;
+  const bin = embedded.bin;
   const jsonStr = JSON.stringify(gltf);
   const jsonBytes = encodeUtf8(jsonStr);
   const jsonPadding = (4 - (jsonBytes.byteLength % 4)) % 4;
@@ -9756,9 +9761,43 @@ export function generateUSDAFromMeshes(
       textures?: Array<USDAMeshTexture | undefined>;
       tslGraph?: unknown;
       useDisplayColor?: boolean;
+      useVertexOcclusion?: boolean;
       materialAnim?: USDAMaterialTimeSamples;
     }
   >();
+  // Neutral (grayscale) COLOR_0 on textured meshes is baked vertex AO (e.g.
+  // `createTree` bark). UsdPreviewSurface cannot multiply a diffuse texture by
+  // a primvar, so it is exported as `primvars:displayOcclusion` → `occlusion`.
+  const vertexAOCache = new Map<Float32Array, Float32Array | null>();
+  const neutralVertexAO = (colors: Float32Array): Float32Array | null => {
+    let ao = vertexAOCache.get(colors);
+    if (ao !== undefined) return ao;
+    ao = new Float32Array(colors.length / 3);
+    let occluded = false;
+    for (let i = 0; i < ao.length; i++) {
+      const r = colors[i * 3]!;
+      const g = colors[i * 3 + 1]!;
+      const b = colors[i * 3 + 2]!;
+      if (Math.abs(r - g) > 0.02 || Math.abs(g - b) > 0.02 || Math.abs(r - b) > 0.02) {
+        ao = null;
+        break;
+      }
+      const v = Math.min(1, Math.max(0, (r + g + b) / 3));
+      if (v < 0.999) occluded = true;
+      ao[i] = v;
+    }
+    if (ao && !occluded) ao = null;
+    vertexAOCache.set(colors, ao);
+    return ao;
+  };
+  const meshVertexAO = (m: USDAMeshData): Float32Array | null =>
+    m.colors &&
+    m.positions &&
+    m.colors.length === m.positions.length &&
+    m.textures?.[0] &&
+    !m.textures?.[4]
+      ? neutralVertexAO(m.colors)
+      : null;
 
   let maxTimeCode = 0;
   const bumpTime = (arr?: number[]) => {
@@ -9816,9 +9855,11 @@ export function generateUSDAFromMeshes(
       const hasVCol = Boolean(
         m.colors && m.colors.length === m.positions.length && !m.textures?.[0],
       );
+      const hasVAO = meshVertexAO(m) !== null;
       const existingMat = materialsMap.get(matName);
       if (!existingMat) {
         materialsMap.set(matName, {
+          useVertexOcclusion: hasVAO,
           color: m.color || [1, 1, 1],
           roughness: m.roughness ?? 0.5,
           metallic: m.metallic ?? 0.0,
@@ -9834,6 +9875,7 @@ export function generateUSDAFromMeshes(
         });
       } else {
         if (hasVCol) existingMat.useDisplayColor = true;
+        if (hasVAO) existingMat.useVertexOcclusion = true;
         if (m.materialAnim && !existingMat.materialAnim) {
           existingMat.materialAnim = m.materialAnim;
         }
@@ -10100,8 +10142,11 @@ ${rootAnchorAttrs}${skeletonDefs}${MORPH_SKEL_PLACEHOLDER}def Scope "Materials"
     if (nt) {
       extraInputs += `normal3f inputs:normal${conn('NormalTexture', 'rgb')}\n`;
     }
+    const useVAO = Boolean(matProps.useVertexOcclusion && dt && !ot);
     if (ot) {
       extraInputs += `float inputs:occlusion${conn('OcclusionTexture', 'r')}\n`;
+    } else if (useVAO) {
+      extraInputs += `float inputs:occlusion${conn('VertexOcclusionReader', 'result')}\n`;
     }
     let texShaders = '';
     if (dt || mrt || nt || et || ot) {
@@ -10134,6 +10179,9 @@ ${rootAnchorAttrs}${skeletonDefs}${MORPH_SKEL_PLACEHOLDER}def Scope "Materials"
     }
     if (useVCol) {
       texShaders += `def Shader "DisplayColorReader"\n{\nuniform token info:id = "UsdPrimvarReader_float3"\nstring inputs:varname = "displayColor"\nfloat3 inputs:fallback = ${f3(r, g, b)}\nfloat3 outputs:result\n}\n`;
+    }
+    if (useVAO) {
+      texShaders += `def Shader "VertexOcclusionReader"\n{\nuniform token info:id = "UsdPrimvarReader_float"\nstring inputs:varname = "displayOcclusion"\nfloat inputs:fallback = 1\nfloat outputs:result\n}\n`;
     }
     let pbrInputs = `${diffuseLine}\n${mrLines}\n${extraInputs}`;
     const tslUsd =
@@ -10330,6 +10378,7 @@ def Scope "Meshes"
     geomBody: string;
   }
   const meshGeomStrCache = new Map<USDAMeshData['positions'], CachedMeshGeomStr>();
+  const vertexAOStrCache = new Map<Float32Array, string>();
 
   const formatMeshBody = (mesh: USDAMeshData): string => {
     const cached = meshGeomStrCache.get(mesh.positions);
@@ -10402,6 +10451,17 @@ interpolation = "vertex"
         colors: mesh.colors,
         geomBody: body,
       });
+    }
+    const vao = meshVertexAO(mesh);
+    if (vao) {
+      let aoStr = vertexAOStrCache.get(vao);
+      if (aoStr === undefined) {
+        const parts = new Array<string>(vao.length);
+        for (let i = 0; i < vao.length; i++) parts[i] = formatNum(vao[i]!);
+        aoStr = `float[] primvars:displayOcclusion = [${parts.join(', ')}] (\ninterpolation = "vertex"\n)\n`;
+        vertexAOStrCache.set(vao, aoStr);
+      }
+      body += aoStr;
     }
     const matBinding = sanitizeUsdIdentifier(
       mesh.materialName,

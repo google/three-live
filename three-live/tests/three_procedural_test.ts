@@ -1267,13 +1267,14 @@ function runProceduralTests(): void {
     'herringbone',
     'hexTile',
     'terrazzo',
+    'bark',
   ];
   assert(
     Boolean(PT) &&
       Object.isFrozen(PT) &&
       JSON.stringify(PT.presets) === JSON.stringify(PRESETS) &&
       PRESETS.every((p) => typeof PT[p] === 'function'),
-    'THREE.ProceduralTexture exposes 20 frozen preset factories',
+    'THREE.ProceduralTexture exposes 21 frozen preset factories',
   );
 
   // Byte-identical parity with the Rust kernels (compiler/src/material_preset.rs
@@ -1307,8 +1308,9 @@ function runProceduralTests(): void {
     [1148535115, 1932108236, 2503758469],
     [3795243846, 562294213, 26565061],
     [3285246919, 2819087971, 4232698287],
+    [867345037, 558541436, 3920655910],
   ];
-  const PARITY_SCALES = [8, 8, 10, 3, 1, 8, 4, 8, 32, 12, 4, 8, 8, 4, 8, 8, 8, 8, 8, 6];
+  const PARITY_SCALES = [8, 8, 10, 3, 1, 8, 4, 8, 32, 12, 4, 8, 8, 4, 8, 8, 8, 8, 8, 6, 12];
   PRESETS.forEach((name, kind) => {
     const r = PT[name]({
       size: 64,
@@ -1324,15 +1326,107 @@ function runProceduralTests(): void {
       fnv1a(r.normalMap.image._data),
       fnv1a(r.roughnessMap.image._data),
     ];
+    const orm = r.roughnessMap.image._data as Uint8Array;
+    let aoOk = true;
+    if (kind < 20) {
+      for (let i = 0; i < orm.length; i += 4) if (orm[i] !== 255) { aoOk = false; break; }
+      aoOk = aoOk && r.aoMap === undefined;
+    } else {
+      let lo = 255, hi = 0;
+      for (let i = 0; i < orm.length; i += 4) { if (orm[i] < lo) lo = orm[i]; if (orm[i] > hi) hi = orm[i]; }
+      aoOk = r.aoMap === r.roughnessMap && lo < 140 && hi > 235;
+    }
     assert(
       JSON.stringify(got) === JSON.stringify(PARITY_HASHES[kind]) &&
         r.roughnessMap === r.metalnessMap &&
+        aoOk &&
         r.map.flipY === false &&
         r.map.colorSpace === 'srgb' &&
         r.normalMap.colorSpace === 'srgb-linear',
       `ProceduralTexture.${name} JS kernels match the Rust kernels byte-for-byte (${got.join(',')})`,
     );
   });
+
+  // Bark preset: species-neutral grayscale invariance, safe outward normals,
+  // packed orm.R shared as aoMap (zero extra GLB image), repeat dedupe, and
+  // declarative materializePreset aoMap lifecycle.
+  {
+    const bark = PT.bark({size: 256, scale: 12, seed: 1, color: 0x808080, color2: 0x2e2e2e});
+    const alb = bark.map.image._data as Uint8Array;
+    const nrm = bark.normalMap.image._data as Uint8Array;
+    const orm = bark.roughnessMap.image._data as Uint8Array;
+    let maxChDiff = 0;
+    let minNz = 255;
+    let aoMin = 255;
+    let aoMax = 0;
+    let nonZeroMetal = 0;
+    for (let i = 0; i < alb.length; i += 4) {
+      const d = Math.max(Math.abs(alb[i] - alb[i + 1]), Math.abs(alb[i] - alb[i + 2]));
+      if (d > maxChDiff) maxChDiff = d;
+      if (nrm[i + 2] < minNz) minNz = nrm[i + 2];
+      if (orm[i] < aoMin) aoMin = orm[i];
+      if (orm[i] > aoMax) aoMax = orm[i];
+      if (orm[i + 2] !== 0) nonZeroMetal++;
+    }
+    const barkRep = PT.bark({size: 32, seed: 3, repeat: [3, 2]});
+    const barkS1 = PT.bark({size: 16, scale: 1, seed: 0xffffffff});
+    const barkScene = new Scene();
+    barkScene.add(new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial(PT.bark({size: 16, seed: 2, repeat: [3, 2]}))));
+    const bg = sceneToCanvas3D(barkScene).gltf;
+    const bm = bg.materials[0];
+    const barkFlatScene = new Scene();
+    const barkFlat = PT.bark({size: 16, seed: 2, normalStrength: 0});
+    barkFlatScene.add(new Mesh(new BoxGeometry(1, 1, 1), new MeshStandardMaterial(barkFlat)));
+    const bfg = sceneToCanvas3D(barkFlatScene).gltf;
+    assert(
+      maxChDiff === 0 &&
+        minNz > 140 &&
+        aoMin < 120 &&
+        aoMax > 240 &&
+        nonZeroMetal === 0 &&
+        bark.aoMap === bark.roughnessMap &&
+        bark.aoMap === bark.metalnessMap &&
+        barkRep.aoMap === barkRep.roughnessMap &&
+        barkRep.aoMap.repeat.x === 3 &&
+        barkRep.aoMap.repeat.y === 2 &&
+        barkS1.map.image._data.length === 16 * 16 * 4 &&
+        bm.occlusionTexture !== undefined &&
+        bm.occlusionTexture.index === bm.pbrMetallicRoughness.metallicRoughnessTexture.index &&
+        JSON.stringify(bm.occlusionTexture.extensions?.KHR_texture_transform) === JSON.stringify({scale: [3, 2]}) &&
+        bg.images.length === 3 &&
+        barkFlat.normalMap === undefined &&
+        barkFlat.aoMap === barkFlat.roughnessMap &&
+        bfg.images.length === 2 &&
+        bfg.materials[0].occlusionTexture?.index === bfg.materials[0].pbrMetallicRoughness.metallicRoughnessTexture.index,
+      `ProceduralTexture.bark is neutral (diff=${maxChDiff}), safe normals (minNz=${minNz}), cavity AO (${aoMin}..${aoMax}), and shares orm/aoMap (images=${bg.images.length})`,
+    );
+    // materializePreset: attaches aoMap for bark, clears owned aoMap when switching to wood,
+    // attaches on wood -> bark, preserves caller-owned aoMap, and splits shared material cleanly.
+    const ms = new Scene();
+    const shared = new MeshStandardMaterial({color: 0xffffff});
+    const mBark = new Mesh(new BoxGeometry(1, 1, 1), shared);
+    mBark.userData.xr = {material: {preset: 'bark', size: 16, seed: 1}};
+    const mWood = new Mesh(new BoxGeometry(1, 1, 1), shared);
+    mWood.userData.xr = {material: {preset: 'wood', size: 16, seed: 1}};
+    const customAo = PT.grid({size: 16}).map;
+    const keepAoMat = new MeshStandardMaterial({aoMap: customAo});
+    const mKeep = new Mesh(new BoxGeometry(1, 1, 1), keepAoMat);
+    mKeep.userData.xr = {material: {preset: 'bark', size: 16, seed: 1}};
+    ms.add(mBark, mWood, mKeep);
+    ms.updateMatrixWorld(true);
+    const hadBarkAo = (mBark.material as any).aoMap === (mBark.material as any).roughnessMap && Boolean((mBark.material as any).aoMap);
+    const woodSplitClean = mWood.material !== mBark.material && !(mWood.material as any).aoMap;
+    const keptCustomAo = keepAoMat.aoMap === customAo;
+    mBark.userData.xr = {material: {preset: 'wood', size: 16, seed: 2}};
+    mWood.userData.xr = {material: {preset: 'bark', size: 16, seed: 3}};
+    ms.updateMatrixWorld(true);
+    const clearedOwnedAo = !(mBark.material as any).aoMap;
+    const attachedOnWoodToBark = (mWood.material as any).aoMap === (mWood.material as any).roughnessMap && Boolean((mWood.material as any).aoMap);
+    assert(
+      hadBarkAo && woodSplitClean && keptCustomAo && clearedOwnedAo && attachedOnWoodToBark,
+      'userData.xr.material manages bark aoMap ownership cleanly across split, switch, and explicit aoMap',
+    );
+  }
 
   // Parameter canonicalization: odd checker/brick/fabric scales round up to even
   // (seamless tiling), sizes clamp to 16..512, and junk input never throws.
