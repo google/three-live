@@ -398,4 +398,67 @@ class WalkthroughControllerTest {
     assertEquals(1, fovEvents.size)
     assertEquals(60.0, fovEvents[0]!!, 1e-6)
   }
+
+  @Test
+  fun quantizedAccessorBoundsAndWalkthroughColliders() {
+    // 1. glTF 2.0 §3.7.2.1 de-normalization parity (5120/5121/5122/5123/5125 + signed clamp).
+    assertEquals(1.0, GltfSceneIndex.denormalizeAccessorValue(127.0, 5120, true), 1e-6)
+    assertEquals(-1.0, GltfSceneIndex.denormalizeAccessorValue(-128.0, 5120, true), 1e-6)
+    assertEquals(1.0, GltfSceneIndex.denormalizeAccessorValue(255.0, 5121, true), 1e-6)
+    assertEquals(1.0, GltfSceneIndex.denormalizeAccessorValue(32767.0, 5122, true), 1e-6)
+    assertEquals(-1.0, GltfSceneIndex.denormalizeAccessorValue(-32767.0, 5122, true), 1e-6)
+    assertEquals(-1.0, GltfSceneIndex.denormalizeAccessorValue(-32768.0, 5122, true), 1e-6)
+    assertEquals(1.0, GltfSceneIndex.denormalizeAccessorValue(65535.0, 5123, true), 1e-6)
+    assertEquals(1.0, GltfSceneIndex.denormalizeAccessorValue(4_294_967_295.0, 5125, true), 1e-6)
+    assertEquals(32767.0, GltfSceneIndex.denormalizeAccessorValue(32767.0, 5122, false), 1e-6)
+
+    // 2. KHR_mesh_quantization room: normalized INT16 unit cube with raw integer min/max ±32767
+    //    scaled into meters by node TRS (floor top y=0, ceiling bottom y=2.6, 1.4m doorway at z=-2).
+    val gltfJson =
+      """
+      {
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_mesh_quantization"],
+        "accessors": [{
+          "componentType": 5122,
+          "normalized": true,
+          "type": "VEC3",
+          "count": 8,
+          "min": [-32767, -32767, -32767],
+          "max": [32767, 32767, 32767]
+        }],
+        "meshes": [{"name": "QUnitCube", "primitives": [{"attributes": {"POSITION": 0}}]}],
+        "nodes": [
+          {"name": "QFloor", "mesh": 0, "translation": [0.0, -0.1, 0.0], "scale": [8.0, 0.1, 8.0]},
+          {"name": "QCeiling", "mesh": 0, "translation": [0.0, 2.7, 0.0], "scale": [8.0, 0.1, 8.0]},
+          {"name": "QWallL", "mesh": 0, "translation": [-2.2, 1.3, -2.0], "scale": [1.5, 1.3, 0.1]},
+          {"name": "QWallR", "mesh": 0, "translation": [2.2, 1.3, -2.0], "scale": [1.5, 1.3, 0.1]},
+          {"name": "QDecorNoCollide", "mesh": 0, "translation": [0.0, 1.0, -2.0], "scale": [0.5, 1.0, 0.1], "extras": {"xr": {"collider": "none"}}},
+          {"name": "__internal_helper", "mesh": 0, "translation": [0.0, 1.0, -2.0], "scale": [0.5, 1.0, 0.1]}
+        ],
+        "scenes": [{"nodes": [0, 1, 2, 3, 4, 5]}],
+        "scene": 0
+      }
+      """.trimIndent()
+    val index = GltfSceneIndex(gltfJson)
+    val mb = index.meshBounds[0]!!
+    assertEquals(-1.0, mb[0], 1e-4)
+    assertEquals(1.0, mb[4], 1e-4)
+    val sceneBounds = index.computeSceneBounds()!!
+    assertTrue("sceneBounds must not be inflated 32767x (${sceneBounds.second})", sceneBounds.second < 20.0)
+
+    val session = XRLiveRuntimeSession(gltfJson)
+    val wt = WalkthroughController(session = session)
+    val added = wt.addCollidersFromSceneIndex(index)
+    assertEquals(4, added)
+    wt.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH)
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0)
+    wt.setKeyDown("w", true)
+    repeat(45) { wt.step(0.05) }
+    wt.setKeyDown("w", false)
+    assertEquals(0.0, wt.pose.y, 0.02)
+    assertFalse(wt.pose.crouching)
+    assertEquals(wt.config.eyeHeight, wt.pose.eyeHeight, 0.05)
+    assertTrue("Walker should pass cleanly through 1.4m quantized doorway (z=${wt.pose.z})", wt.pose.z < -2.4)
+  }
 }

@@ -13,7 +13,7 @@
  * deterministic GPU resource disposal.
  */
 
-import {materialTextureTransform} from './accessor';
+import {denormalizeAccessorValue, materialTextureTransform} from './accessor';
 import {extractKhrLights, type GLBData, toGLBData} from './glb-utils';
 import {
   createThreeInteractivityRuntime,
@@ -92,7 +92,7 @@ function readTypedAccessor(
   gltf: any,
   bin: ArrayBuffer,
   accessorIndex: number,
-): {array: ArrayBufferView & {length: number}; itemSize: number; normalized: boolean} | null {
+): {array: ArrayBufferView & {length: number}; itemSize: number; normalized: boolean; componentType: number} | null {
   const acc = gltf?.accessors?.[accessorIndex];
   if (!acc || typeof acc.count !== 'number' || acc.count < 0) return null;
   const itemSize = TYPE_COMPONENTS[acc.type] ?? 0;
@@ -135,14 +135,27 @@ function readTypedAccessor(
       return null;
   }
 
-  const byteLength = totalComponents * bpe;
-  if (byteOffset < 0 || byteOffset + byteLength > bin.byteLength) {
+  const elemBytes = itemSize * bpe;
+  const byteStride = bv.byteStride || 0;
+  if (byteStride > 0 && byteStride < elemBytes) {
+    return null;
+  }
+  const byteLength =
+    acc.count === 0
+      ? 0
+      : byteStride > 0
+        ? (acc.count - 1) * byteStride + elemBytes
+        : totalComponents * bpe;
+  const bvEnd =
+    typeof bv.byteLength === 'number'
+      ? Math.min(bin.byteLength, (bv.byteOffset || 0) + bv.byteLength)
+      : bin.byteLength;
+  if (byteOffset < 0 || byteOffset + byteLength > bvEnd) {
     return null;
   }
 
   // Copy into a tightly-packed typed array when interleaved or unaligned;
   // otherwise create a zero-copy view directly over `bin`.
-  const byteStride = bv.byteStride || 0;
   let array: ArrayBufferView & {length: number};
   if (byteStride > 0 && byteStride !== itemSize * bpe) {
     const out = new Ctor(totalComponents);
@@ -180,7 +193,21 @@ function readTypedAccessor(
     array = new Ctor(bin.slice(byteOffset, byteOffset + byteLength));
   }
 
-  return {array, itemSize, normalized: Boolean(acc.normalized)};
+  return {array, itemSize, normalized: Boolean(acc.normalized), componentType: Number(acc.componentType)};
+}
+
+function typedAccToF32(acc: {
+  array: ArrayBufferView & {length: number};
+  normalized: boolean;
+  componentType: number;
+}): Float32Array {
+  if (acc.array instanceof Float32Array) return acc.array;
+  const src = acc.array as unknown as ArrayLike<number>;
+  const out = new Float32Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    out[i] = denormalizeAccessorValue(src[i], acc.componentType, acc.normalized);
+  }
+  return out;
 }
 
 function applySampler(
@@ -594,31 +621,31 @@ export function hydrateGLBDataToThree(
           const scl = new THREE.Vector3(1, 1, 1);
           const m4 = new THREE.Matrix4();
           const col = new THREE.Color();
+          const tF32 = tAcc ? typedAccToF32(tAcc) : null;
+          const rF32 = rAcc ? typedAccToF32(rAcc) : null;
+          const sF32 = sAcc ? typedAccToF32(sAcc) : null;
+          const cF32 = cAcc ? typedAccToF32(cAcc) : null;
           for (let k = 0; k < count; k++) {
-            if (tAcc) {
-              const a = tAcc.array as Float32Array;
-              pos.set(a[k * 3], a[k * 3 + 1], a[k * 3 + 2]);
+            if (tF32) {
+              pos.set(tF32[k * 3], tF32[k * 3 + 1], tF32[k * 3 + 2]);
             } else {
               pos.set(0, 0, 0);
             }
-            if (rAcc) {
-              const a = rAcc.array as Float32Array;
-              quat.set(a[k * 4], a[k * 4 + 1], a[k * 4 + 2], a[k * 4 + 3]);
+            if (rF32) {
+              quat.set(rF32[k * 4], rF32[k * 4 + 1], rF32[k * 4 + 2], rF32[k * 4 + 3]);
             } else {
               quat.identity();
             }
-            if (sAcc) {
-              const a = sAcc.array as Float32Array;
-              scl.set(a[k * 3], a[k * 3 + 1], a[k * 3 + 2]);
+            if (sF32) {
+              scl.set(sF32[k * 3], sF32[k * 3 + 1], sF32[k * 3 + 2]);
             } else {
               scl.set(1, 1, 1);
             }
             m4.compose(pos, quat, scl);
             inst.setMatrixAt(k, m4);
-            if (cAcc && typeof inst.setColorAt === 'function') {
-              const a = cAcc.array as Float32Array;
+            if (cF32 && cAcc && typeof inst.setColorAt === 'function') {
               const stride = cAcc.itemSize;
-              col.setRGB(a[k * stride], a[k * stride + 1], a[k * stride + 2]);
+              col.setRGB(cF32[k * stride], cF32[k * stride + 1], cF32[k * stride + 2]);
               inst.setColorAt(k, col);
             }
           }
@@ -828,14 +855,8 @@ export function hydrateGLBDataToThree(
         if (!targetObj.name) {
           targetObj.name = `__tl_node_${targetNodeIdx}`;
         }
-        const times =
-          timesAcc.array instanceof Float32Array
-            ? timesAcc.array
-            : Float32Array.from(timesAcc.array as unknown as ArrayLike<number>);
-        const vals =
-          valsAcc.array instanceof Float32Array
-            ? valsAcc.array
-            : Float32Array.from(valsAcc.array as unknown as ArrayLike<number>);
+        const times = typedAccToF32(timesAcc);
+        const vals = typedAccToF32(valsAcc);
 
         if (path === 'translation' && THREE.VectorKeyframeTrack) {
           tracks.push(

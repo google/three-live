@@ -396,4 +396,72 @@ final class WalkthroughControllerTests: XCTestCase {
     XCTAssertEqual(fovEvents.count, 1)
     XCTAssertEqual(fovEvents[0], 60.0)
   }
+
+  func testQuantizedAccessorBoundsAndWalkthroughColliders() {
+    // 1. glTF 2.0 §3.7.2.1 de-normalization parity (5120/5121/5122/5123/5125 + signed clamp).
+    XCTAssertEqual(XRLiveRuntimeSession.denormalizeAccessorValue(127, componentType: 5120, normalized: true), 1.0, accuracy: 1e-6)
+    XCTAssertEqual(XRLiveRuntimeSession.denormalizeAccessorValue(-128, componentType: 5120, normalized: true), -1.0, accuracy: 1e-6)
+    XCTAssertEqual(XRLiveRuntimeSession.denormalizeAccessorValue(255, componentType: 5121, normalized: true), 1.0, accuracy: 1e-6)
+    XCTAssertEqual(XRLiveRuntimeSession.denormalizeAccessorValue(32767, componentType: 5122, normalized: true), 1.0, accuracy: 1e-6)
+    XCTAssertEqual(XRLiveRuntimeSession.denormalizeAccessorValue(-32767, componentType: 5122, normalized: true), -1.0, accuracy: 1e-6)
+    XCTAssertEqual(XRLiveRuntimeSession.denormalizeAccessorValue(-32768, componentType: 5122, normalized: true), -1.0, accuracy: 1e-6)
+    XCTAssertEqual(XRLiveRuntimeSession.denormalizeAccessorValue(65535, componentType: 5123, normalized: true), 1.0, accuracy: 1e-6)
+    XCTAssertEqual(XRLiveRuntimeSession.denormalizeAccessorValue(4_294_967_295, componentType: 5125, normalized: true), 1.0, accuracy: 1e-6)
+    XCTAssertEqual(XRLiveRuntimeSession.denormalizeAccessorValue(32767, componentType: 5122, normalized: false), 32767.0, accuracy: 1e-6)
+
+    // 2. KHR_mesh_quantization room: normalized INT16 unit cube with raw integer min/max ±32767
+    //    scaled into meters by node TRS (floor top y=0, ceiling bottom y=2.6, 1.4m doorway at z=-2).
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "extensionsUsed": ["KHR_mesh_quantization"],
+      "accessors": [
+        [
+          "componentType": 5122,
+          "normalized": true,
+          "type": "VEC3",
+          "count": 8,
+          "min": [-32767, -32767, -32767],
+          "max": [32767, 32767, 32767],
+        ]
+      ],
+      "meshes": [
+        ["name": "QUnitCube", "primitives": [["attributes": ["POSITION": 0]]]]
+      ],
+      "nodes": [
+        ["name": "QFloor", "mesh": 0, "translation": [0.0, -0.1, 0.0], "scale": [8.0, 0.1, 8.0]],
+        ["name": "QCeiling", "mesh": 0, "translation": [0.0, 2.7, 0.0], "scale": [8.0, 0.1, 8.0]],
+        ["name": "QWallL", "mesh": 0, "translation": [-2.2, 1.3, -2.0], "scale": [1.5, 1.3, 0.1]],
+        ["name": "QWallR", "mesh": 0, "translation": [2.2, 1.3, -2.0], "scale": [1.5, 1.3, 0.1]],
+        [
+          "name": "QDecorNoCollide",
+          "mesh": 0,
+          "translation": [0.0, 1.0, -2.0],
+          "scale": [0.5, 1.0, 0.1],
+          "extras": ["xr": ["collider": false]],
+        ],
+      ],
+      "scenes": [["nodes": [0, 1, 2, 3, 4]]],
+      "scene": 0,
+    ]
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    guard let local = session.localBounds(forNode: 0) else {
+      return XCTFail("Expected de-normalized localBounds for quantized node")
+    }
+    XCTAssertEqual(Double(local.min.x), -1.0, accuracy: 1e-4)
+    XCTAssertEqual(Double(local.max.y), 1.0, accuracy: 1e-4)
+    XCTAssertLessThan(session.sceneBounds.radius, 20.0, "sceneBounds must not be inflated 32767x")
+
+    let wt = WalkthroughController(session: session)
+    let added = wt.addColliders(from: session)
+    XCTAssertEqual(added, 4, "Should skip xr.collider == false node")
+    wt.setNavigationMode(.walkthrough)
+    wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0)
+    wt.setKeyDown("w", true)
+    for _ in 0..<45 { wt.step(dt: 0.05) }
+    wt.setKeyDown("w", false)
+    XCTAssertEqual(wt.pose.position.y, 0.0, accuracy: 0.02)
+    XCTAssertFalse(wt.pose.crouching)
+    XCTAssertEqual(wt.pose.eyeHeight, wt.config.eyeHeight, accuracy: 0.05)
+    XCTAssertLessThan(wt.pose.position.z, -2.4)
+  }
 }

@@ -11445,3 +11445,174 @@ fn test_directional_shadow_normal_bias_and_no_vsm_parity() {
         "read_glb must clamp normalBias to 0.2, got {parsed_nb}"
     );
 }
+
+#[test]
+fn test_quantized_glb_dequantized_bounds_and_fence_backing() {
+    use three_live_compiler::asset_resolver::{list_assets_in_dir, AssetListFilter};
+    use three_live_compiler::glb::denormalize_accessor_value;
+    use three_live_compiler::{compress_glb, read_glb, GlbCompression};
+
+    // 1. glTF 2.0 §3.7.2.1 de-normalization parity across all integer component types.
+    assert!((denormalize_accessor_value(127.0, 5120, true) - 1.0).abs() < 1e-6);
+    assert_eq!(denormalize_accessor_value(-128.0, 5120, true), -1.0);
+    assert!((denormalize_accessor_value(255.0, 5121, true) - 1.0).abs() < 1e-6);
+    assert!((denormalize_accessor_value(32767.0, 5122, true) - 1.0).abs() < 1e-6);
+    assert!((denormalize_accessor_value(-32767.0, 5122, true) + 1.0).abs() < 1e-6);
+    assert_eq!(denormalize_accessor_value(-32768.0, 5122, true), -1.0);
+    assert!((denormalize_accessor_value(65535.0, 5123, true) - 1.0).abs() < 1e-6);
+    assert!((denormalize_accessor_value(4_294_967_295.0, 5125, true) - 1.0).abs() < 1e-6);
+    assert_eq!(denormalize_accessor_value(32767.0, 5122, false), 32767.0);
+
+    // 2. Compile a metric room (floor top y=0, ceiling bottom y=2.6, 16x3x16m total) and quantize.
+    let room_script = r#"
+        const mat = new THREE.MeshStandardMaterial({ color: 0xcccccc });
+        const floor = new THREE.Mesh(new THREE.BoxGeometry(16, 0.2, 16), mat);
+        floor.name = 'QFloor';
+        floor.position.set(0, -0.1, 0);
+        scene.add(floor);
+        const ceil = new THREE.Mesh(new THREE.BoxGeometry(16, 0.2, 16), mat);
+        ceil.name = 'QCeiling';
+        ceil.position.set(0, 2.7, 0);
+        scene.add(ceil);
+        const drop = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), mat);
+        drop.name = 'QDrop';
+        drop.position.set(0, 1.0, 0);
+        drop.userData = { xr: { physics: 'dynamic' } };
+        scene.add(drop);
+    "#;
+    let raw_glb = transcode_three_to_glb(room_script).expect("compile room");
+    let q_glb = compress_glb(&raw_glb, GlbCompression::Quantize).expect("quantize room");
+    let q_jlen = u32::from_le_bytes(q_glb[12..16].try_into().unwrap()) as usize;
+    let q_gltf: serde_json::Value =
+        serde_json::from_slice(&q_glb[20..20 + q_jlen]).expect("parse quantized JSON");
+    assert!(
+        q_gltf["extensionsUsed"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some("KHR_mesh_quantization"))),
+        "quantized GLB must declare KHR_mesh_quantization"
+    );
+    let has_norm_i16_pos = q_gltf["meshes"].as_array().unwrap().iter().any(|m| {
+        m["primitives"].as_array().unwrap().iter().any(|p| {
+            let ai = p["attributes"]["POSITION"].as_u64().unwrap() as usize;
+            let acc = &q_gltf["accessors"][ai];
+            acc["componentType"].as_u64() == Some(5122)
+                && acc["normalized"].as_bool() == Some(true)
+                && acc["max"]
+                    .as_array()
+                    .and_then(|v| v[0].as_f64())
+                    .is_some_and(|x| x.abs() > 1000.0)
+        })
+    });
+    assert!(has_norm_i16_pos, "expected normalized INT16 POSITION with raw integer min/max");
+
+    // read_glb must de-normalize back to metric coordinates (not 32767x inflated).
+    let sg = read_glb(&q_glb).expect("read_glb quantized");
+    let mut wmin = [f32::INFINITY; 3];
+    let mut wmax = [f32::NEG_INFINITY; 3];
+    for node in &sg.nodes {
+        let Some(mi) = node.mesh else { continue };
+        let mesh = &sg.meshes[mi];
+        let s = node.scale;
+        let t = node.translation;
+        for p in &mesh.positions {
+            // Quantized normalized local coordinates stay in [-1, 1] (non-quantized in [-8, 8]).
+            assert!(
+                p[0].abs() <= 1.01 && p[1].abs() <= 1.01 && p[2].abs() <= 1.01,
+                "de-normalized quantized local position unexpectedly out of [-1, 1]: {p:?}"
+            );
+            for a in 0..3 {
+                let w = p[a] * s[a] + t[a];
+                wmin[a] = wmin[a].min(w);
+                wmax[a] = wmax[a].max(w);
+            }
+        }
+    }
+    assert!((wmax[0] - wmin[0] - 16.0).abs() < 0.05, "width expected ~16m, got {wmin:?}..{wmax:?}");
+    assert!(
+        (wmax[1] - wmin[1] - 3.0).abs() < 0.05,
+        "height expected ~3.0m, got {wmin:?}..{wmax:?}"
+    );
+    assert!((wmax[2] - wmin[2] - 16.0).abs() < 0.05, "depth expected ~16m, got {wmin:?}..{wmax:?}");
+
+    // asset_resolver::list_assets_in_dir must de-normalize quantized accessor.min/max.
+    let tmp_dir = std::env::temp_dir().join(format!("tl_quant_asset_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("mkdir tmp");
+    std::fs::write(tmp_dir.join("qroom.glb"), &q_glb).expect("write qroom.glb");
+    let listing =
+        list_assets_in_dir(&tmp_dir, &AssetListFilter { query: None, category: None, limit: None })
+            .expect("list_assets_in_dir");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let sz = listing.assets[0].size.expect("quantized asset size");
+    assert!(
+        (sz[0] - 16.0).abs() < 0.05 && (sz[1] - 3.0).abs() < 0.05 && (sz[2] - 16.0).abs() < 0.05,
+        "asset_resolver must report metric bounds (~[16, 3, 16]), not 32767x: {sz:?}"
+    );
+
+    // sim.rs consumes read_glb and keeps dynamic body grounded in meters (not 32767x inflated).
+    let (rep, snaps) =
+        three_live_compiler::sim::simulate_scenario_from_source(&q_glb, true, 0.15, &[], &[0])
+            .expect("sim quantized GLB");
+    assert!(rep.ticks_simulated >= 1, "expected simulated ticks");
+    let final_sg = &snaps.last().expect("final snapshot").1;
+    let drop_node = final_sg.nodes.iter().find(|n| n.name == "QDrop").expect("QDrop node");
+    assert!(
+        drop_node.translation[1] >= -0.2 && drop_node.translation[1] <= 1.5,
+        "QDrop must stay at metric height, got {:?}",
+        drop_node.translation
+    );
+
+    // 3. FenceGeometry vertical shiplap backing slot emits ONLY board-facing groove face (2 tris/bay).
+    let fence_script = r#"
+        for (const [name, postSide] of [['FenceBack', 'back'], ['FenceFront', 'front']]) {
+            const g = new THREE.Landscape.FenceGeometry({
+                path: [[0, 0, 0], [4, 0, 0]],
+                style: 'shiplap',
+                orientation: 'vertical',
+                postSide,
+                height: 1.8,
+                thickness: 0.04,
+                postSpacing: 2.0,
+                detail: 'medium',
+            });
+            const m = new THREE.Mesh(g, THREE.Landscape.materials(g, {
+                boards: 0xc2b9ac,
+                posts: 0xc2b9ac,
+                backing: 0x201e1c,
+            }));
+            m.name = name;
+            scene.add(m);
+        }
+    "#;
+    let f_glb = transcode_three_to_glb(fence_script).expect("compile shiplap fences");
+    let f_sg = read_glb(&f_glb).expect("read_glb shiplap fences");
+    for (name, clean_sign) in [("FenceBack", 1.0f32), ("FenceFront", -1.0f32)] {
+        let node = f_sg.nodes.iter().find(|n| n.name == name).expect("fence node");
+        let mesh = &f_sg.meshes[node.mesh.expect("fence mesh idx")];
+        // Material groups: [0=boards, 1=posts, 2=backing]
+        assert_eq!(mesh.groups.len(), 3, "{name} should have 3 groups [boards, posts, backing]");
+        let backing_grp = &mesh.groups[2];
+        assert_eq!(
+            backing_grp.count, 12,
+            "{name} backing group should have exactly 4 tris (12 indices = 2 tris/bay), got {}",
+            backing_grp.count
+        );
+        let start = backing_grp.start as usize;
+        let count = backing_grp.count as usize;
+        for tri in mesh.indices[start..start + count].chunks_exact(3) {
+            let p0 = mesh.positions[tri[0] as usize];
+            let p1 = mesh.positions[tri[1] as usize];
+            let p2 = mesh.positions[tri[2] as usize];
+            let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+            let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+            let nx = e1[1] * e2[2] - e1[2] * e2[1];
+            let ny = e1[2] * e2[0] - e1[0] * e2[2];
+            let nz = e1[0] * e2[1] - e1[1] * e2[0];
+            let nl = (nx * nx + ny * ny + nz * nz).sqrt();
+            assert!(
+                nl > 1e-6 && (nz / nl) * clean_sign > 0.99,
+                "{name} backing tri must face boards (sign={clean_sign}), got n=({nx},{ny},{nz})"
+            );
+        }
+    }
+}

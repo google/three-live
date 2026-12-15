@@ -5,14 +5,25 @@
  */
 
 import * as assert from 'assert';
-import {readAccessorAsFloat32} from '../src/accessor';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as RawThree from 'three';
+import {
+  decodeBufferAttributeToFloat32,
+  decodeIndexAttribute,
+  denormalizeAccessorValue,
+  readAccessorAsFloat32,
+} from '../src/accessor';
+import {installAOBakerExtension} from '../src/ao-baker';
+import {resolveAssetsInGlb} from '../src/asset-resolver';
+import {decimateGeometry} from '../src/plugins/lod';
 import {installArchitectureKit} from '../src/kit-architecture';
 import {mat3NormalFromMat4, mat4Create, resolveNodeWorldMatrices} from '../src/math';
 import {getRegisteredPlugins, registerPlugin} from '../src/plugin';
 import {interactivityPlugin} from '../src/plugins/interactivity';
 import {THREE} from '../src/three-author';
 import {sceneToGLB} from '../src/three-convert';
-import {parseGLB} from '../src/glb-utils';
+import {packGLBDataToArrayBuffer, parseGLB} from '../src/glb-utils';
 import {
   computeCameraPoseFromEye,
   extractWalkthroughBookmarks,
@@ -1738,4 +1749,441 @@ check(
   walkthroughPlugin.onElementDisconnected!(host);
 }
 
-console.log(`\n🏆 walkthrough_test: ${passed} assertions passed.`);
+// =========================================================================
+// Test: KHR_mesh_quantization de-normalization & de-interleaving (Web P0)
+// =========================================================================
+{
+  console.log('\n[Test] KHR_mesh_quantization CPU primitive decoding, Walkthrough, AO, LOD & AssetResolver');
+
+  // 1. denormalizeAccessorValue covers all glTF 2.0 §3.7.2.1 integer types & clamps signed min.
+  check(
+    Math.abs(denormalizeAccessorValue(127, 5120, true) - 1) < 1e-6 &&
+      denormalizeAccessorValue(-128, 5120, true) === -1 &&
+      Math.abs(denormalizeAccessorValue(255, 5121, true) - 1) < 1e-6 &&
+      Math.abs(denormalizeAccessorValue(32767, 5122, true) - 1) < 1e-6 &&
+      Math.abs(denormalizeAccessorValue(-32767, 5122, true) - -1) < 1e-6 &&
+      denormalizeAccessorValue(-32768, 5122, true) === -1 &&
+      Math.abs(denormalizeAccessorValue(65535, 5123, true) - 1) < 1e-6 &&
+      Math.abs(denormalizeAccessorValue(4294967295, 5125, true) - 1) < 1e-6 &&
+      denormalizeAccessorValue(32767, 5122, false) === 32767,
+    'denormalizeAccessorValue matches glTF 2.0 §3.7.2.1 for 5120/5121/5122/5123/5125 and normalized:false',
+  );
+
+  // 2. decodeBufferAttributeToFloat32: zero-copy Float32 fast path, subarray trimming,
+  //    normalized Int16/Int8/Uint16/Uint8, stride-8 InterleavedBufferAttribute, cache invalidation.
+  const f32Arr = new Float32Array([1, 2, 3, 4, 5, 6]);
+  const f32Attr = new RawThree.BufferAttribute(f32Arr, 3, false);
+  check(
+    decodeBufferAttributeToFloat32(f32Attr) === f32Arr,
+    'decodeBufferAttributeToFloat32 returns contiguous non-normalized Float32Array zero-copy',
+  );
+  const bigF32 = new Float32Array([1, 2, 3, 99, 99, 99]);
+  const trimmed = decodeBufferAttributeToFloat32({
+    array: bigF32,
+    itemSize: 3,
+    count: 1,
+    normalized: false,
+  });
+  check(
+    trimmed !== null && trimmed.buffer === bigF32.buffer && trimmed.length === 3 && trimmed[2] === 3,
+    'decodeBufferAttributeToFloat32 trims oversized Float32Array zero-copy to count*itemSize',
+  );
+
+  const i16Attr = new RawThree.BufferAttribute(
+    new Int16Array([32767, -32767, -32768, 16384, 0, -16384]),
+    3,
+    true,
+  );
+  const decI16 = decodeBufferAttributeToFloat32(i16Attr)!;
+  check(
+    decI16 instanceof Float32Array &&
+      decI16.length === 6 &&
+      Math.abs(decI16[0] - 1) < 1e-5 &&
+      Math.abs(decI16[1] - -1) < 1e-5 &&
+      decI16[2] === -1 &&
+      Math.abs(decI16[3] - 0.5) < 1e-4 &&
+      decodeBufferAttributeToFloat32(i16Attr) === decI16,
+    'decodeBufferAttributeToFloat32 de-normalizes Int16 normalized attribute and caches via WeakMap',
+  );
+  // Version bump invalidates cache.
+  (i16Attr.array as Int16Array)[0] = 0;
+  i16Attr.needsUpdate = true;
+  const decI16v2 = decodeBufferAttributeToFloat32(i16Attr)!;
+  check(
+    decI16v2 !== decI16 && decI16v2[0] === 0,
+    'decodeBufferAttributeToFloat32 invalidates cache on attribute version bump',
+  );
+
+  // InterleavedBufferAttribute (stride = 4 Int16 = 8 bytes, matching compiler --compress=quantize).
+  const ibData = new RawThree.InterleavedBuffer(
+    new Int16Array([-32767, 0, 32767, 12345, 32767, 16384, -32768, -9999]),
+    4,
+  );
+  const ibAttr = new RawThree.InterleavedBufferAttribute(ibData, 3, 0, true);
+  const decIb = decodeBufferAttributeToFloat32(ibAttr)!;
+  check(
+    decIb.length === 6 &&
+      Math.abs(decIb[0] - -1) < 1e-5 &&
+      decIb[1] === 0 &&
+      Math.abs(decIb[2] - 1) < 1e-5 &&
+      Math.abs(decIb[3] - 1) < 1e-5 &&
+      Math.abs(decIb[4] - 0.5) < 1e-4 &&
+      decIb[5] === -1,
+    'decodeBufferAttributeToFloat32 de-interleaves and de-normalizes stride-8 Int16 InterleavedBufferAttribute',
+  );
+
+  // Duck-typed normalized attributes without getX/getY/getZ (fallback path).
+  const duckNorm = decodeBufferAttributeToFloat32({
+    array: new Int8Array([127, -128, 0]),
+    itemSize: 3,
+    count: 1,
+    normalized: true,
+  })!;
+  const duckUv = decodeBufferAttributeToFloat32({
+    array: new Uint16Array([0, 65535]),
+    itemSize: 2,
+    count: 1,
+    normalized: true,
+  })!;
+  check(
+    Math.abs(duckNorm[0] - 1) < 1e-5 &&
+      duckNorm[1] === -1 &&
+      duckUv[0] === 0 &&
+      Math.abs(duckUv[1] - 1) < 1e-5,
+    'decodeBufferAttributeToFloat32 handles duck-typed normalized Int8/Uint16 without getX',
+  );
+
+  // Interleaved index attribute unpacking.
+  const idxIb = new RawThree.InterleavedBufferAttribute(
+    new RawThree.InterleavedBuffer(new Uint16Array([0, 99, 1, 99, 2, 99]), 2),
+    1,
+    0,
+    false,
+  );
+  const decIdx = decodeIndexAttribute(idxIb)!;
+  check(
+    decIdx.length === 3 && decIdx[0] === 0 && decIdx[1] === 1 && decIdx[2] === 2,
+    'decodeIndexAttribute unpacks interleaved index attributes cleanly',
+  );
+
+  // Verify ThreeJsView uses decodeBufferAttributeToFloat32 / decodeIndexAttribute (not raw ?.array).
+  const tjvPath = fs.existsSync(path.resolve(__dirname, '../src/three-js-view.ts'))
+    ? path.resolve(__dirname, '../src/three-js-view.ts')
+    : path.resolve(__dirname, '../../src/three-js-view.ts');
+  const tjvSrc = fs.readFileSync(tjvPath, 'utf8');
+  check(
+    tjvSrc.includes('positions: decodeBufferAttributeToFloat32(posAttr)') &&
+      tjvSrc.includes('normals: decodeBufferAttributeToFloat32(normAttr)') &&
+      tjvSrc.includes('uvs: decodeBufferAttributeToFloat32(uvAttr)') &&
+      tjvSrc.includes('indices: decodeIndexAttribute(indexAttr)'),
+    'ThreeJsView decodes position/normal/uv/index attributes before populating this.meshes[].primitives',
+  );
+
+  // 3. Helper: quantize a unit [-1, 1]^3 BoxGeometry into stride-8 normalized Int16
+  //    (identical to compiler --compress=quantize) and wrap into a scaled mesh node.
+  const makeQuantizedBoxMesh = (
+    name: string,
+    sx: number,
+    sy: number,
+    sz: number,
+    tx: number,
+    ty: number,
+    tz: number,
+    passRawArrayForDefenseInDepth: boolean,
+  ) => {
+    const src = new RawThree.BoxGeometry(2, 2, 2); // [-1, 1]^3
+    const srcPos = src.getAttribute('position');
+    const srcNorm = src.getAttribute('normal');
+    const vc = srcPos.count;
+    const packed = new Int16Array(vc * 4);
+    const nPacked = new Int8Array(vc * 4);
+    for (let i = 0; i < vc; i++) {
+      packed[i * 4] = Math.round(srcPos.getX(i) * 32767);
+      packed[i * 4 + 1] = Math.round(srcPos.getY(i) * 32767);
+      packed[i * 4 + 2] = Math.round(srcPos.getZ(i) * 32767);
+      packed[i * 4 + 3] = 0;
+      nPacked[i * 4] = Math.round(srcNorm.getX(i) * 127);
+      nPacked[i * 4 + 1] = Math.round(srcNorm.getY(i) * 127);
+      nPacked[i * 4 + 2] = Math.round(srcNorm.getZ(i) * 127);
+      nPacked[i * 4 + 3] = 0;
+    }
+    const qGeo = new RawThree.BufferGeometry();
+    const posAttr = new RawThree.InterleavedBufferAttribute(
+      new RawThree.InterleavedBuffer(packed, 4),
+      3,
+      0,
+      true,
+    );
+    const normAttr = new RawThree.InterleavedBufferAttribute(
+      new RawThree.InterleavedBuffer(nPacked, 4),
+      3,
+      0,
+      true,
+    );
+    qGeo.setAttribute('position', posAttr);
+    qGeo.setAttribute('normal', normAttr);
+    qGeo.setIndex(src.getIndex()!);
+    const wm = new Float32Array([
+      sx, 0, 0, 0,
+      0, sy, 0, 0,
+      0, 0, sz, 0,
+      tx, ty, tz, 1,
+    ]);
+    const obj3d = new RawThree.Mesh(qGeo);
+    obj3d.scale.set(sx, sy, sz);
+    obj3d.position.set(tx, ty, tz);
+    obj3d.updateMatrixWorld(true);
+    return {
+      name,
+      visible: true,
+      isPluginMesh: false,
+      extras: {},
+      object3d: obj3d,
+      worldMatrix: wm,
+      transform: wm,
+      primitives: [
+        {
+          positions: passRawArrayForDefenseInDepth
+            ? posAttr.array
+            : decodeBufferAttributeToFloat32(posAttr),
+          normals: decodeBufferAttributeToFloat32(normAttr),
+          indices: decodeIndexAttribute(qGeo.getIndex()),
+        },
+      ],
+    };
+  };
+
+  for (const rawMode of [false, true]) {
+    const label = rawMode ? 'raw-array defense-in-depth' : 'ThreeJsView decoded';
+    // Floor top at y=0, ceiling bottom at y=2.6, 1.4m doorway at z=-2 (x in [-0.7, +0.7]).
+    const qMeshes = [
+      makeQuantizedBoxMesh('QFloor', 8, 0.1, 8, 0, -0.1, 0, rawMode),
+      makeQuantizedBoxMesh('QCeiling', 8, 0.1, 8, 0, 2.7, 0, rawMode),
+      makeQuantizedBoxMesh('QWallL', 1.5, 1.3, 0.1, -2.2, 1.3, -2.0, rawMode),
+      makeQuantizedBoxMesh('QWallR', 1.5, 1.3, 0.1, 2.2, 1.3, -2.0, rawMode),
+    ];
+    const qDown = raycastWalkthroughScene(qMeshes, [0, 1.0, 0], [0, -1, 0], 5);
+    const qUp = raycastWalkthroughScene(qMeshes, [0, 0.2, 0], [0, 1, 0], 5);
+    check(
+      qDown !== null &&
+        Math.abs(qDown.point[1] - 0) < 0.005 &&
+        qUp !== null &&
+        Math.abs(qUp.point[1] - 2.6) < 0.005,
+      `Walkthrough raycast on quantized room (${label}) hits floor y=0 and ceiling y=2.6`,
+    );
+
+    const {host: qHost, viewer: qViewer} = makeMockHost(
+      {navigation: 'walkthrough', 'camera-start': '0 0 0 0 0'},
+      qMeshes,
+      8,
+    );
+    walkthroughPlugin.onElementConnected!(qHost);
+    const qCtrl = qHost.walkthroughController!;
+    qCtrl.teleportTo(0, 0, 0, 0, 0);
+    for (let i = 0; i < 30; i++) {
+      qCtrl.moveBy(qViewer, 0, 0, -0.1, 1 / 30);
+      walkthroughPlugin.onUpdate!(qViewer, 1 / 30);
+    }
+    const qPose = qCtrl.getPose();
+    check(
+      Math.abs(qPose.position[1]) < 0.02 &&
+        !qPose.crouching &&
+        Math.abs(qPose.eyeHeight - 1.65) < 0.05 &&
+        qPose.position[2] < -2.4,
+      `Walkthrough stepping on quantized room (${label}) stays standing at y≈0 and passes 1.4m doorway (y=${qPose.position[1].toFixed(3)}, z=${qPose.position[2].toFixed(2)}, crouch=${qPose.crouching})`,
+    );
+    walkthroughPlugin.onElementDisconnected!(qHost);
+  }
+
+  // 4. ao-baker.ts handles quantized InterleavedBufferAttribute POSITION + Int8 NORMAL + Uint8 COLOR_0.
+  const aoExt = installAOBakerExtension(RawThree);
+  const aoMeshWrap = makeQuantizedBoxMesh('QAOBox', 0.5, 0.5, 0.5, 0, 0.5, 0, false);
+  const aoGeo = aoMeshWrap.object3d.geometry;
+  const aoVc = aoGeo.getAttribute('position').count;
+  const u8Colors = new Uint8Array(aoVc * 3);
+  u8Colors.fill(128); // ~0.502 once de-normalized
+  aoGeo.setAttribute('color', new RawThree.BufferAttribute(u8Colors, 3, true));
+  const extracted = aoExt.extractWorldMeshData(aoGeo, aoMeshWrap.transform);
+  let maxAbsW = 0;
+  for (let i = 0; i < extracted.wPos.length; i++) {
+    maxAbsW = Math.max(maxAbsW, Math.abs(extracted.wPos[i]));
+  }
+  const sub = aoExt.subdivideGeometryAdaptive(aoGeo, aoMeshWrap.transform, 2.0, 2, 1000);
+  check(
+    maxAbsW > 0.99 && maxAbsW < 1.01 && sub === false,
+    `ao-baker decodes quantized InterleavedBufferAttribute to metric bounds (maxAbs=${maxAbsW.toFixed(3)}, no spurious 32767x subdivision)`,
+  );
+  // Bake AO and confirm Uint8 normalized COLOR_0 (128 -> 0.502) isn't treated as 128.0.
+  const aoScene = new RawThree.Scene();
+  const aoMesh = new RawThree.Mesh(aoGeo, new RawThree.MeshStandardMaterial());
+  aoMesh.scale.set(0.5, 0.5, 0.5);
+  aoMesh.position.set(0, 0.5, 0);
+  aoMesh.updateMatrixWorld(true);
+  aoScene.add(aoMesh);
+  aoExt.bakeSceneAO(aoScene, {samples: 8, intensity: 0.5, subdivide: false});
+  const bakedCol = aoGeo.getAttribute('color');
+  check(
+    bakedCol &&
+      bakedCol.array instanceof Float32Array &&
+      bakedCol.array[0] > 0.05 &&
+      bakedCol.array[0] <= 0.52,
+    `ao-baker de-normalizes Uint8 COLOR_0 during AO baking (r=${bakedCol?.array?.[0]?.toFixed(3)})`,
+  );
+
+  // 5. lod.ts decimateGeometry handles normalized InterleavedBufferAttribute & Int16BufferAttribute.
+  const lodSphere = new RawThree.SphereGeometry(1, 10, 8);
+  const lsPos = lodSphere.getAttribute('position');
+  const lsI16 = new Int16Array(lsPos.count * 4);
+  for (let i = 0; i < lsPos.count; i++) {
+    lsI16[i * 4] = Math.round(lsPos.getX(i) * 32767);
+    lsI16[i * 4 + 1] = Math.round(lsPos.getY(i) * 32767);
+    lsI16[i * 4 + 2] = Math.round(lsPos.getZ(i) * 32767);
+  }
+  const qLodGeo = new RawThree.BufferGeometry();
+  qLodGeo.setAttribute(
+    'position',
+    new RawThree.InterleavedBufferAttribute(new RawThree.InterleavedBuffer(lsI16, 4), 3, 0, true),
+  );
+  qLodGeo.setIndex(lodSphere.getIndex()!);
+  const decLod = decimateGeometry(qLodGeo, 0.5) as any;
+  const decLodPos = decLod.attributes?.position?.array as Float32Array;
+  let maxLodAbs = 0;
+  for (let i = 0; i < decLodPos.length; i++) {
+    maxLodAbs = Math.max(maxLodAbs, Math.abs(decLodPos[i]));
+  }
+  // Also test Int16BufferAttribute (subclass of BufferAttribute) without truncating floats to ints.
+  const tightI16 = new Int16Array(lsPos.count * 3);
+  for (let i = 0; i < lsPos.count; i++) {
+    tightI16[i * 3] = Math.round(lsPos.getX(i) * 32767);
+    tightI16[i * 3 + 1] = Math.round(lsPos.getY(i) * 32767);
+    tightI16[i * 3 + 2] = Math.round(lsPos.getZ(i) * 32767);
+  }
+  const subLodGeo = new RawThree.BufferGeometry();
+  subLodGeo.setAttribute('position', new RawThree.Int16BufferAttribute(tightI16, 3, true));
+  subLodGeo.setIndex(lodSphere.getIndex()!);
+  const decSub = decimateGeometry(subLodGeo, 0.5) as any;
+  const decSubPos = decSub.attributes?.position?.array;
+  const hasFractional = Array.from(decSubPos as Float32Array).some(
+    (v) => Math.abs(v) > 0.05 && Math.abs(v - Math.round(v)) > 0.05,
+  );
+  // Trigger actual adaptive subdivision on a quantized unpatched Three.js BufferGeometry
+  // (verifies P1: setIndex receives a real BufferAttribute with Uint16Array/Uint32Array, not raw array).
+  const subTestGeo = makeQuantizedBoxMesh('QSubBox', 1.5, 1.5, 1.5, 0, 0, 0, false).object3d.geometry;
+  const subMat = new Float32Array([1.5, 0, 0, 0, 0, 1.5, 0, 0, 0, 0, 1.5, 0, 0, 0, 0, 1]);
+  const didSub = aoExt.subdivideGeometryAdaptive(subTestGeo, subMat, 1.0, 1, 2000);
+  const subIdx = subTestGeo.getIndex();
+  const subPos = subTestGeo.getAttribute('position');
+  check(
+    didSub === true &&
+      subPos?.array instanceof Float32Array &&
+      subIdx?.isBufferAttribute === true &&
+      (subIdx.array instanceof Uint16Array || subIdx.array instanceof Uint32Array),
+    'ao-baker subdivideGeometryAdaptive emits Float32 positions and a real integer index BufferAttribute',
+  );
+
+  // Also test Float32BufferAttribute + 2-level typed subclass on decimateGeometry (P1 regression:
+  // index buffer MUST stay Uint16Array/Uint32Array, NEVER converted to Float32Array!).
+  class SubInt16Attr extends RawThree.Int16BufferAttribute {}
+  const f32Dec = decimateGeometry(new RawThree.SphereGeometry(1, 10, 8), 0.5) as any;
+  const twoLvlGeo = new RawThree.BufferGeometry();
+  twoLvlGeo.setAttribute('position', new SubInt16Attr(tightI16, 3, true));
+  twoLvlGeo.setIndex(lodSphere.getIndex()!);
+  const twoLvlDec = decimateGeometry(twoLvlGeo, 0.5) as any;
+  check(
+    (f32Dec.index?.array instanceof Uint16Array || f32Dec.index?.array instanceof Uint32Array) &&
+      twoLvlDec.attributes?.position?.array instanceof Float32Array &&
+      (twoLvlDec.index?.array instanceof Uint16Array || twoLvlDec.index?.array instanceof Uint32Array),
+    'lod.ts decimateGeometry resolves root BufferAttribute (keeps integer index on Float32BufferAttribute and Float32 pos on 2-level Int16 subclass)',
+  );
+
+  // Empty index attribute stays empty (not treated as unindexed) and plain Array is trimmed.
+  const emptyIdx = decodeIndexAttribute({array: new Uint16Array(0), count: 0});
+  const trimmedArrIdx = decodeIndexAttribute({array: [0, 1, 2, 9, 9], count: 3});
+  check(
+    emptyIdx !== null &&
+      emptyIdx.length === 0 &&
+      trimmedArrIdx !== null &&
+      trimmedArrIdx.length === 3 &&
+      trimmedArrIdx[2] === 2,
+    'decodeIndexAttribute preserves empty index buffers and trims oversized plain arrays',
+  );
+
+  check(
+    decLodPos instanceof Float32Array &&
+      maxLodAbs > 0.5 &&
+      maxLodAbs <= 1.01 &&
+      decSubPos instanceof Float32Array &&
+      hasFractional,
+    `lod.ts decimateGeometry outputs metric Float32Array for quantized Interleaved & Int16BufferAttribute (maxAbs=${maxLodAbs.toFixed(3)})`,
+  );
+}
+
+// 6. Async check: asset-resolver.ts de-normalizes quantized POSITION accessor.min/max during fit.
+(async () => {
+  const placeholderScene = new THREE.Scene();
+  const ph = new THREE.Mesh(
+    new THREE.BoxGeometry(4, 4, 4),
+    new THREE.MeshStandardMaterial(),
+  );
+  ph.name = 'PH';
+  ph.userData = {asset: {id: 'props/qbox', fit: 'contain', anchor: 'center'}};
+  placeholderScene.add(ph);
+  const baseGlb = sceneToGLB(placeholderScene);
+
+  // Quantized asset GLB: unit [-1, 1]^3 encoded as normalized Int16 with raw integer min/max.
+  const qBin = new ArrayBuffer(24);
+  const dv = new DataView(qBin);
+  const pts: Array<[number, number, number]> = [
+    [-32767, -32767, -32767],
+    [32767, -32767, 0],
+    [0, 32767, 32767],
+  ];
+  for (let i = 0; i < 3; i++) {
+    dv.setInt16(i * 8, pts[i][0], true);
+    dv.setInt16(i * 8 + 2, pts[i][1], true);
+    dv.setInt16(i * 8 + 4, pts[i][2], true);
+    dv.setInt16(i * 8 + 6, 0, true);
+  }
+  const qAssetBuf = packGLBDataToArrayBuffer({
+    gltf: {
+      asset: {version: '2.0'},
+      extensionsUsed: ['KHR_mesh_quantization'],
+      extensionsRequired: ['KHR_mesh_quantization'],
+      scene: 0,
+      scenes: [{nodes: [0]}],
+      nodes: [{name: 'QAsset', mesh: 0}],
+      meshes: [{primitives: [{attributes: {POSITION: 0}}]}],
+      buffers: [{byteLength: 24}],
+      bufferViews: [{buffer: 0, byteOffset: 0, byteLength: 24, byteStride: 8}],
+      accessors: [
+        {
+          bufferView: 0,
+          componentType: 5122,
+          normalized: true,
+          count: 3,
+          type: 'VEC3',
+          min: [-32767, -32767, -32767],
+          max: [32767, 32767, 32767],
+        },
+      ],
+    },
+    bin: qBin,
+  });
+  const res = await resolveAssetsInGlb(baseGlb, async () => new Uint8Array(qAssetBuf));
+  const phNode = res.model.gltf.nodes?.find((n: any) => n?.name === 'PH');
+  const fitChildIdx = phNode?.children?.[0];
+  const fitChild = typeof fitChildIdx === 'number' ? res.model.gltf.nodes?.[fitChildIdx] : null;
+  const s = fitChild?.scale ?? [1, 1, 1];
+  check(
+    res.resolved.length === 1 &&
+      res.diagnostics.length === 0 &&
+      Math.abs(s[0] - 2) < 0.01 &&
+      Math.abs(s[1] - 2) < 0.01 &&
+      Math.abs(s[2] - 2) < 0.01,
+    `asset-resolver fits quantized Int16 normalized [-1,1]^3 asset into 4m box at scale≈2.0, not 2/32767 (scale=${JSON.stringify(s)}, resolved=${res.resolved.length}, diags=${JSON.stringify(res.diagnostics)})`,
+  );
+  console.log(`\n🏆 walkthrough_test: ${passed} assertions passed.`);
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

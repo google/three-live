@@ -610,6 +610,24 @@ public final class XRLiveRuntimeSession {
 
   // MARK: Initialization
 
+  /// De-normalizes a glTF 2.0 (§3.7.2.1) integer accessor value (e.g. `KHR_mesh_quantization`
+  /// `accessor.min`/`max` when `normalized == true`).
+  public static func denormalizeAccessorValue(
+    _ value: Double,
+    componentType: Int?,
+    normalized: Bool
+  ) -> Double {
+    guard normalized, let ct = componentType else { return value }
+    switch ct {
+    case 5120: return Swift.max(value / 127.0, -1.0)      // BYTE (Int8)
+    case 5121: return value / 255.0                        // UNSIGNED_BYTE (Uint8)
+    case 5122: return Swift.max(value / 32767.0, -1.0)     // SHORT (Int16)
+    case 5123: return value / 65535.0                      // UNSIGNED_SHORT (Uint16)
+    case 5125: return value / 4_294_967_295.0              // UNSIGNED_INT (Uint32)
+    default: return value
+    }
+  }
+
   /// Creates a session from a parsed glTF JSON root (`nodes`, `meshes`, `materials`,
   /// `animations`, `extensions.KHR_interactivity`).
   public init(gltf root: [String: Any]) {
@@ -1021,10 +1039,24 @@ public final class XRLiveRuntimeSession {
           let minArr = XRJSON.array(acc["min"]), minArr.count >= 3,
           let maxArr = XRJSON.array(acc["max"]), maxArr.count >= 3
         {
-          let mn = Self.doubles(minArr, defaults: [-0.08, -0.08, -0.08])
-          let mx = Self.doubles(maxArr, defaults: [0.08, 0.08, 0.08])
-          let pMin = SIMD3<Float>(Float(mn[0]), Float(mn[1]), Float(mn[2]))
-          let pMax = SIMD3<Float>(Float(mx[0]), Float(mx[1]), Float(mx[2]))
+          let compType = XRJSON.number(acc["componentType"]).flatMap { Int(exactly: $0) }
+          let isNorm = XRJSON.bool(acc["normalized"]) == true
+          let mn = (0..<3).map { k -> Double in
+            if let v = XRJSON.number(minArr[k]), v.isFinite {
+              return Self.denormalizeAccessorValue(v, componentType: compType, normalized: isNorm)
+            }
+            return -0.08
+          }
+          let mx = (0..<3).map { k -> Double in
+            if let v = XRJSON.number(maxArr[k]), v.isFinite {
+              return Self.denormalizeAccessorValue(v, componentType: compType, normalized: isNorm)
+            }
+            return 0.08
+          }
+          let rawMin = SIMD3<Float>(Float(mn[0]), Float(mn[1]), Float(mn[2]))
+          let rawMax = SIMD3<Float>(Float(mx[0]), Float(mx[1]), Float(mx[2]))
+          let pMin = simd_min(rawMin, rawMax)
+          let pMax = simd_max(rawMin, rawMax)
           if let existing = bounds {
             bounds = (min: simd_min(existing.min, pMin), max: simd_max(existing.max, pMax))
           } else {

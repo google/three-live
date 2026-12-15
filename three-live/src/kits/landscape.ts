@@ -3355,6 +3355,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       bY1: number,
       halfT: number,
       latOff = 0,
+      frontMatIdx = matIdx,
+      backMatIdx = matIdx,
     ) => {
       const fOff = latOff + halfT;
       const bOff = latOff - halfT;
@@ -3369,9 +3371,9 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const len = Math.hypot(pB[0] - pA[0], pB[2] - pA[2]);
       const hAvg = ((aY1 - aY0) + (bY1 - bY0)) * 0.5;
       // Front (+az)
-      b.addQuad(matIdx, af0, bf0, bf1, af1, [0, 0], [len, 0], [len, hAvg], [0, hAvg]);
+      b.addQuad(frontMatIdx, af0, bf0, bf1, af1, [0, 0], [len, 0], [len, hAvg], [0, hAvg]);
       // Back (-az)
-      b.addQuad(matIdx, bb0, ab0, ab1, bb1, [0, 0], [len, 0], [len, hAvg], [0, hAvg]);
+      b.addQuad(backMatIdx, bb0, ab0, ab1, bb1, [0, 0], [len, 0], [len, hAvg], [0, hAvg]);
       // Top (+Y)
       b.addQuad(matIdx, af1, bf1, bb1, ab1, [0, 0], [len, 0], [len, halfT * 2], [0, halfT * 2]);
       // Bottom (-Y)
@@ -3439,7 +3441,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       totalMembers++;
     }
 
-    // 2. Bays (boards/pickets in group 0, rails/cap/backing in group 1, skirt in skirtMatIdx)
+    // 2. Bays (boards/pickets & shiplap backing back/edges in group 0, rails/cap in group 1, skirt in skirtMatIdx, shiplap groove face in backingMatIdx)
     for (let bi = 0; bi < bays.length; bi++) {
       const bay = bays[bi];
       if (postSide === 'center' && bay.horizLen <= postSize + 0.01) continue;
@@ -3557,14 +3559,15 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
 
       // Boards / planks / pickets (group 0)
       if (style === 'shiplap' && !isVertShiplap) {
-        // Horizontal shiplap: non-overlapping solid shadow backing (backingMatIdx) + horizontal planks (group 0)
+        // Horizontal shiplap: non-overlapping solid backing — only the board-facing groove face
+        // receives backingMatIdx so the neighbor-facing back side and edges stay in group 0 (boards).
         const shLat = postSide === 'center' ? thickness * 0.2 : 0;
         const backHT = thickness * 0.22;
         const plankHT = thickness * 0.27;
         const backLat = shLat - cleanFaceSign * (thickness * 0.28);
         const plankLat = shLat + cleanFaceSign * (thickness * 0.23);
         addSlopedPanel(
-          backingMatIdx,
+          0,
           pA,
           pB,
           bay.az,
@@ -3574,6 +3577,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
           bTop,
           backHT,
           backLat,
+          cleanFaceSign > 0 ? backingMatIdx : 0,
+          cleanFaceSign < 0 ? backingMatIdx : 0,
         );
         const pitch = boardWidth + boardGap;
         const rows = simplifyBoards
@@ -3597,13 +3602,27 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
           totalMembers++;
         }
       } else if (isVertShiplap) {
-        // Vertical opaque shiplap: non-overlapping continuous solid backing (backingMatIdx) behind proud vertical boards (group 0).
+        // Vertical opaque shiplap: non-overlapping continuous solid backing behind proud vertical boards (group 0).
+        // Only the board-facing groove face uses backingMatIdx so the neighbor-facing back side and edges match group 0.
         // Zero overlap along az eliminates TL308 coplanar z-fighting while keeping the fence 100% opaque.
         const backHT = thickness * 0.22;
         const boardHT = thickness * 0.27;
         const backLat = boardLat - cleanFaceSign * (thickness * 0.28);
         const faceLat = boardLat + cleanFaceSign * (thickness * 0.23);
-        addSlopedPanel(backingMatIdx, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, backHT, backLat);
+        addSlopedPanel(
+          0,
+          pA,
+          pB,
+          bay.az,
+          aBoardBase,
+          aTop,
+          bBoardBase,
+          bTop,
+          backHT,
+          backLat,
+          cleanFaceSign > 0 ? backingMatIdx : 0,
+          cleanFaceSign < 0 ? backingMatIdx : 0,
+        );
         if (simplifyBoards) {
           addSlopedPanel(0, pA, pB, bay.az, aBoardBase, aTop, bBoardBase, bTop, boardHT, faceLat);
         } else {

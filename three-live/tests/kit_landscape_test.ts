@@ -781,6 +781,85 @@ console.log('=== Running kit_landscape_test.ts (THREE.Landscape Kit Audit) ===')
       hShiplap.groups.length === 3,
     'Horizontal shiplap FenceGeometry exposes 3 materialSlots [boards, posts, backing]',
   );
+  // Verify shiplap 'backing' slot ONLY contains the board-facing groove face (2 tris/bay),
+  // leaving the neighbor-facing back face and all 4 edges in group 0 ('boards').
+  for (const orient of ['vertical', 'horizontal'] as const) {
+    for (const postSide of ['back', 'front', 'center'] as const) {
+      const f = new L.FenceGeometry({
+        path: [[0, 0, 0], [4, 0, 0]], // +X => bay.az = (0, 0, +1), 2 bays at postSpacing=2
+        style: 'shiplap',
+        orientation: orient,
+        postSide,
+        height: 1.8,
+        thickness: 0.04,
+        postSpacing: 2.0,
+        detail: 'medium',
+      });
+      const slots: string[] = f.userData?.materialSlots ?? [];
+      const backingIdx = slots.indexOf('backing');
+      const backingGrp = f.groups.find((g: any) => g.materialIndex === backingIdx);
+      const boardsGrp = f.groups.find((g: any) => g.materialIndex === 0);
+      const posArr = f.attributes.position.array as Float32Array;
+      const idxArr = f.index.array as Uint16Array | Uint32Array;
+      const cleanSign = postSide === 'front' ? -1 : 1;
+      const expectedBackingTris = 2 * 2; // 1 groove quad (2 tris) per bay * 2 bays
+      let allFaceBoards = true;
+      let grooveZ = NaN;
+      for (let t = 0; t < backingGrp.count; t += 3) {
+        const i0 = idxArr[backingGrp.start + t] * 3;
+        const i1 = idxArr[backingGrp.start + t + 1] * 3;
+        const i2 = idxArr[backingGrp.start + t + 2] * 3;
+        grooveZ = (posArr[i0 + 2] + posArr[i1 + 2] + posArr[i2 + 2]) / 3;
+        const e1x = posArr[i1] - posArr[i0], e1y = posArr[i1 + 1] - posArr[i0 + 1], e1z = posArr[i1 + 2] - posArr[i0 + 2];
+        const e2x = posArr[i2] - posArr[i0], e2y = posArr[i2 + 1] - posArr[i0 + 1], e2z = posArr[i2 + 2] - posArr[i0 + 2];
+        const nx = e1y * e2z - e1z * e2y;
+        const ny = e1z * e2x - e1x * e2z;
+        const nz = e1x * e2y - e1y * e2x;
+        const nl = Math.hypot(nx, ny, nz);
+        if (nl < 1e-8 || (nz / nl) * cleanSign < 0.99) allFaceBoards = false;
+      }
+      // Verify the neighbor-facing back face of the backing panel (2 * backHT behind groove face)
+      // is emitted in group 0 (boards), NOT in 'backing'.
+      const expectedOuterBackZ = grooveZ - cleanSign * (2 * 0.04 * 0.22);
+      let backFaceInBoardsTris = 0;
+      for (let t = 0; t < boardsGrp.count; t += 3) {
+        const i0 = idxArr[boardsGrp.start + t] * 3;
+        const i1 = idxArr[boardsGrp.start + t + 1] * 3;
+        const i2 = idxArr[boardsGrp.start + t + 2] * 3;
+        const zAvg = (posArr[i0 + 2] + posArr[i1 + 2] + posArr[i2 + 2]) / 3;
+        if (Math.abs(zAvg - expectedOuterBackZ) > 0.002) continue;
+        const e1x = posArr[i1] - posArr[i0], e1y = posArr[i1 + 1] - posArr[i0 + 1], e1z = posArr[i1 + 2] - posArr[i0 + 2];
+        const e2x = posArr[i2] - posArr[i0], e2y = posArr[i2 + 1] - posArr[i0 + 1], e2z = posArr[i2 + 2] - posArr[i0 + 2];
+        const nz = e1x * e2y - e1y * e2x;
+        const nl = Math.hypot(e1y * e2z - e1z * e2y, e1z * e2x - e1x * e2z, nz);
+        if (nl > 1e-8 && (nz / nl) * -cleanSign > 0.99) backFaceInBoardsTris++;
+      }
+      check(
+        backingGrp &&
+          backingGrp.count === expectedBackingTris * 3 &&
+          allFaceBoards &&
+          backFaceInBoardsTris === expectedBackingTris,
+        `Shiplap (${orient}, postSide=${postSide}) puts only board-facing groove face in backing (tris=${backingGrp?.count / 3}) and neighbor-facing back face in boards (tris=${backFaceInBoardsTris})`,
+      );
+    }
+  }
+  // Also verify raked vertical shiplap with skirtHeight + detail:'low' keeps backing strictly 2 tris/bay facing boards.
+  const rakedLow = new L.FenceGeometry({
+    path: [[0, 0, 0], [4, 0.5, 0]],
+    style: 'shiplap',
+    orientation: 'vertical',
+    postSide: 'back',
+    gradeMode: 'raked',
+    skirtHeight: 0.16,
+    postSpacing: 2.0,
+    detail: 'low',
+  });
+  const rlBacking = rakedLow.groups.find((g: any) => g.materialIndex === 3);
+  check(
+    rlBacking && rlBacking.count === 12,
+    `Raked detail:low vertical shiplap with skirt emits exactly 4 backing groove tris (got ${rlBacking ? rlBacking.count / 3 : 0})`,
+  );
+
   // Default fallback, hex color, CSS hex string (strict proxy safe), plain material options, & empty array
   const defaultMats = L.materials(vFence, {boards: 0x775533, posts: '#222222'});
   check(

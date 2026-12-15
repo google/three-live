@@ -1149,7 +1149,7 @@ object XRLiveSceneCoreHelper {
    */
   @JvmStatic
   fun parseInteract(raw: Any?): String? {
-    val k = (raw as? String)?.trim()?.lowercase() ?: return null
+    val k = (raw as? String)?.trim()?.lowercase(java.util.Locale.US) ?: return null
     return if (k in INTERACT_KINDS) k else null
   }
 
@@ -1654,11 +1654,12 @@ object XRLiveSceneCoreHelper {
     )
   }
 
-  private fun parseCollider(raw: Any?): String? {
+  @JvmStatic
+  fun parseCollider(raw: Any?): String? {
     return when (raw) {
       is Boolean -> if (raw) "true" else "false"
       is String ->
-        when (raw.trim().lowercase()) {
+        when (raw.trim().lowercase(java.util.Locale.US)) {
           "false", "none", "off" -> "false"
           "true", "mesh" -> "true"
           "box", "obb" -> "box"

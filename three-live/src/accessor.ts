@@ -31,6 +31,242 @@ const COMPONENT_SIZE: Record<number, number> = {
 };
 
 /**
+ * De-normalizes a glTF 2.0 (§3.7.2.1) integer accessor scalar (e.g.
+ * `KHR_mesh_quantization` vertex components or `accessor.min`/`max` when
+ * `normalized === true`).
+ */
+export function denormalizeAccessorValue(
+  value: number,
+  componentType: number | undefined,
+  normalized: boolean | undefined,
+): number {
+  if (!normalized) return value;
+  switch (componentType) {
+    case 5120: // BYTE (Int8)
+      return Math.max(value / 127, -1);
+    case 5121: // UNSIGNED_BYTE (Uint8)
+      return value / 255;
+    case 5122: // SHORT (Int16)
+      return Math.max(value / 32767, -1);
+    case 5123: // UNSIGNED_SHORT (Uint16)
+      return value / 65535;
+    case 5125: // UNSIGNED_INT (Uint32)
+      return value / 4294967295;
+    default:
+      return value;
+  }
+}
+
+function denormalizeByTypedArray(v: number, arr: ArrayLike<number>): number {
+  const name = (arr as {constructor?: {name?: string}}).constructor?.name;
+  switch (name) {
+    case 'Int8Array':
+      return Math.max(v / 127, -1);
+    case 'Uint8Array':
+    case 'Uint8ClampedArray':
+      return v / 255;
+    case 'Int16Array':
+      return Math.max(v / 32767, -1);
+    case 'Uint16Array':
+      return v / 65535;
+    case 'Int32Array':
+      return Math.max(v / 2147483647, -1);
+    case 'Uint32Array':
+      return v / 4294967295;
+    default:
+      return v;
+  }
+}
+
+const decodedAttrCache = /* @__PURE__ */ new WeakMap<
+  object,
+  {
+    version: number;
+    raw: ArrayLike<number> | undefined;
+    normalized: boolean;
+    itemSize: number;
+    stride: number;
+    offset: number;
+    data: Float32Array;
+  }
+>();
+
+const decodedIndexCache = /* @__PURE__ */ new WeakMap<
+  object,
+  {
+    version: number;
+    raw: ArrayLike<number> | undefined;
+    stride: number;
+    offset: number;
+    data: Uint32Array;
+  }
+>();
+
+/**
+ * Unpacks a Three.js `BufferAttribute` or `InterleavedBufferAttribute` into a
+ * tightly packed, de-normalized `Float32Array` for CPU geometry consumers
+ * (walkthrough collision, section caps, AO baking, LOD, picking).
+ *
+ * Tightly packed, non-normalized `Float32Array` attributes are returned
+ * zero-copy. Normalized integer (`KHR_mesh_quantization`), interleaved
+ * (`byteStride`), Float16, and non-Float32 attributes are unpacked via
+ * `getX/Y/Z/W` (with typed-array de-normalization fallback) and cached in a
+ * `WeakMap` invalidated on `version`, layout, or backing-array change.
+ */
+export function decodeBufferAttributeToFloat32(
+  // tslint:disable-next-line:no-any Accepts Three.js BufferAttribute / InterleavedBufferAttribute / duck-typed attributes.
+  attr: any,
+): Float32Array | null {
+  if (!attr || typeof attr !== 'object') return null;
+  const rawArr: ArrayLike<number> | undefined = attr.array ?? attr.data?.array;
+  const isInterleaved = attr.isInterleavedBufferAttribute === true;
+  const normalized = attr.normalized === true;
+  const isFloat16 = attr.isFloat16BufferAttribute === true;
+  const isF32 =
+    rawArr instanceof Float32Array ||
+    (rawArr as {constructor?: {name?: string}} | undefined)?.constructor?.name === 'Float32Array';
+  const itemSize = Number(attr.itemSize ?? 0);
+  const count =
+    attr.count !== undefined
+      ? Number(attr.count)
+      : rawArr && itemSize > 0 && !isInterleaved
+        ? Math.floor(rawArr.length / itemSize)
+        : 0;
+  if (!Number.isInteger(itemSize) || itemSize <= 0 || !Number.isInteger(count) || count < 0) {
+    return isF32 && !normalized && !isInterleaved && !isFloat16 ? (rawArr as Float32Array) : null;
+  }
+  const total = count * itemSize;
+  if (!normalized && !isInterleaved && !isFloat16 && isF32) {
+    const f32 = rawArr as Float32Array;
+    if (f32.length === total) return f32;
+    if (f32.length > total) return f32.subarray(0, total);
+    return null;
+  }
+  if (count === 0) return new Float32Array(0);
+  const ver = isInterleaved
+    ? Number(attr.data?.version ?? attr.version ?? 0)
+    : Number(attr.version ?? 0);
+  const stride = isInterleaved ? Number(attr.data?.stride ?? itemSize) : itemSize;
+  const offset = isInterleaved ? Number(attr.offset ?? 0) : 0;
+  const cached = decodedAttrCache.get(attr);
+  if (
+    cached &&
+    cached.version === ver &&
+    cached.raw === rawArr &&
+    cached.normalized === normalized &&
+    cached.itemSize === itemSize &&
+    cached.stride === stride &&
+    cached.offset === offset &&
+    cached.data.length === total
+  ) {
+    return cached.data;
+  }
+  const out = new Float32Array(total);
+  const hasGetX = typeof attr.getX === 'function';
+  const hasGetY = typeof attr.getY === 'function';
+  const hasGetZ = typeof attr.getZ === 'function';
+  const hasGetW = typeof attr.getW === 'function';
+  // Three.js BufferAttribute/InterleavedBufferAttribute.getX..W apply
+  // MathUtils.denormalize() when normalized === true and decode Float16.
+  if (
+    hasGetX &&
+    (itemSize === 1 ||
+      (itemSize === 2 && hasGetY) ||
+      (itemSize === 3 && hasGetY && hasGetZ) ||
+      (itemSize === 4 && hasGetY && hasGetZ && hasGetW))
+  ) {
+    for (let i = 0; i < count; i++) {
+      const o = i * itemSize;
+      out[o] = attr.getX(i);
+      if (itemSize > 1) out[o + 1] = attr.getY(i);
+      if (itemSize > 2) out[o + 2] = attr.getZ(i);
+      if (itemSize > 3) out[o + 3] = attr.getW(i);
+    }
+  } else if (typeof attr.getComponent === 'function') {
+    for (let i = 0; i < count; i++) {
+      const o = i * itemSize;
+      for (let c = 0; c < itemSize; c++) {
+        out[o + c] = attr.getComponent(i, c);
+      }
+    }
+  } else if (rawArr && !isFloat16) {
+    if (
+      !Number.isInteger(stride) ||
+      stride < itemSize ||
+      !Number.isInteger(offset) ||
+      offset < 0 ||
+      offset + (count - 1) * stride + itemSize > rawArr.length
+    ) {
+      return null;
+    }
+    for (let i = 0; i < count; i++) {
+      const src = offset + i * stride;
+      const dst = i * itemSize;
+      for (let c = 0; c < itemSize; c++) {
+        const v = rawArr[src + c];
+        out[dst + c] = normalized ? denormalizeByTypedArray(v, rawArr) : v;
+      }
+    }
+  } else {
+    return null;
+  }
+  decodedAttrCache.set(attr, {version: ver, raw: rawArr, normalized, itemSize, stride, offset, data: out});
+  return out;
+}
+
+/**
+ * Unpacks a Three.js geometry index attribute to a tightly packed array
+ * (zero-copy for contiguous `BufferAttribute`, cached `Uint32Array` unpack for
+ * interleaved attributes).
+ */
+export function decodeIndexAttribute(
+  // tslint:disable-next-line:no-any Accepts Three.js BufferAttribute / InterleavedBufferAttribute / duck-typed index.
+  attr: any,
+): ArrayLike<number> | null {
+  if (!attr || typeof attr !== 'object') return null;
+  const rawArr = attr.array ?? attr.data?.array;
+  const count = Number(attr.count ?? rawArr?.length ?? 0);
+  if (!Number.isInteger(count) || count < 0) return null;
+  if (count === 0) return new Uint32Array(0);
+  const isInterleaved = attr.isInterleavedBufferAttribute === true;
+  if (!isInterleaved && rawArr) {
+    if (rawArr.length === count) return rawArr;
+    if (rawArr.length > count) {
+      if (typeof rawArr.subarray === 'function') return rawArr.subarray(0, count);
+      if (typeof rawArr.slice === 'function') return rawArr.slice(0, count);
+    }
+    return null;
+  }
+  const ver = Number(attr.data?.version ?? attr.version ?? 0);
+  const stride = isInterleaved ? Number(attr.data?.stride ?? 1) : 1;
+  const offset = isInterleaved ? Number(attr.offset ?? 0) : 0;
+  const cached = decodedIndexCache.get(attr);
+  if (
+    cached &&
+    cached.version === ver &&
+    cached.raw === rawArr &&
+    cached.stride === stride &&
+    cached.offset === offset &&
+    cached.data.length === count
+  ) {
+    return cached.data;
+  }
+  const out = new Uint32Array(count);
+  if (typeof attr.getX === 'function') {
+    for (let i = 0; i < count; i++) out[i] = attr.getX(i);
+  } else if (rawArr) {
+    if (!Number.isInteger(stride) || stride < 1 || !Number.isInteger(offset) || offset < 0 || offset + (count - 1) * stride >= rawArr.length) {
+      return null;
+    }
+    for (let i = 0; i < count; i++) out[i] = rawArr[offset + i * stride];
+  } else {
+    return null;
+  }
+  decodedIndexCache.set(attr, {version: ver, raw: rawArr, stride, offset, data: out});
+  return out;
+}
+
+/**
  * Reads `comps` components per element of a glTF accessor as `Float32Array`,
  * honoring `componentType`, `normalized` (glTF dequantization rules, as used
  * by `KHR_mesh_quantization` / gltfpack), and the bufferView `byteStride`.

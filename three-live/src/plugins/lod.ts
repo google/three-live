@@ -264,6 +264,138 @@ export function installLodExtension(threeNs?: any, reg?: any): any {
     };
   }
 
+  /** De-normalizes and de-interleaves a BufferAttribute (glTF 2.0 §3.7.2.1). */
+  // tslint:disable-next-line:no-any Accepts Three.js / Interleaved / duck-typed BufferAttribute.
+  function decodeAttrToF32Local(attr: any, expectedItemSize: number): Float32Array | null {
+    if (!attr || typeof attr !== 'object') return null;
+    const raw: ArrayLike<number> | undefined = attr.array ?? attr.data?.array;
+    const isInterleaved = attr.isInterleavedBufferAttribute === true;
+    const normalized = attr.normalized === true;
+    const isFloat16 = attr.isFloat16BufferAttribute === true;
+    const itemSize = Number(attr.itemSize ?? expectedItemSize);
+    const count = Number(attr.count ?? 0);
+    if (!Number.isInteger(itemSize) || itemSize <= 0 || !Number.isInteger(count) || count <= 0) {
+      return null;
+    }
+    const total = count * itemSize;
+    const isF32 =
+      raw instanceof Float32Array ||
+      (raw as {constructor?: {name?: string}} | undefined)?.constructor?.name === 'Float32Array';
+    if (!normalized && !isInterleaved && !isFloat16 && isF32) {
+      const f32 = raw as Float32Array;
+      return f32.length === total ? f32 : f32.length > total ? f32.subarray(0, total) : null;
+    }
+    const out = new Float32Array(total);
+    if (
+      typeof attr.getX === 'function' &&
+      (itemSize === 1 ||
+        (itemSize === 2 && typeof attr.getY === 'function') ||
+        (itemSize === 3 && typeof attr.getY === 'function' && typeof attr.getZ === 'function') ||
+        (itemSize === 4 &&
+          typeof attr.getY === 'function' &&
+          typeof attr.getZ === 'function' &&
+          typeof attr.getW === 'function'))
+    ) {
+      for (let i = 0; i < count; i++) {
+        const o = i * itemSize;
+        out[o] = attr.getX(i);
+        if (itemSize > 1) out[o + 1] = attr.getY(i);
+        if (itemSize > 2) out[o + 2] = attr.getZ(i);
+        if (itemSize > 3) out[o + 3] = attr.getW(i);
+      }
+      return out;
+    }
+    if (!raw || isFloat16) return null;
+    const stride = isInterleaved ? Number(attr.data?.stride ?? itemSize) : itemSize;
+    const offset = isInterleaved ? Number(attr.offset ?? 0) : 0;
+    if (
+      !Number.isInteger(stride) ||
+      stride < itemSize ||
+      !Number.isInteger(offset) ||
+      offset < 0 ||
+      offset + (count - 1) * stride + itemSize > raw.length
+    ) {
+      return null;
+    }
+    const tName = (raw as {constructor?: {name?: string}}).constructor?.name;
+    for (let i = 0; i < count; i++) {
+      const s = offset + i * stride;
+      const d = i * itemSize;
+      for (let c = 0; c < itemSize; c++) {
+        let v = raw[s + c];
+        if (normalized) {
+          if (tName === 'Int8Array') v = Math.max(v / 127, -1);
+          else if (tName === 'Uint8Array' || tName === 'Uint8ClampedArray') v /= 255;
+          else if (tName === 'Int16Array') v = Math.max(v / 32767, -1);
+          else if (tName === 'Uint16Array') v /= 65535;
+          else if (tName === 'Int32Array') v = Math.max(v / 2147483647, -1);
+          else if (tName === 'Uint32Array') v /= 4294967295;
+        }
+        out[d + c] = v;
+      }
+    }
+    return out;
+  }
+
+  // tslint:disable-next-line:no-any
+  function decodeIndexLocal(idxAttr: any): ArrayLike<number> | undefined {
+    if (!idxAttr || typeof idxAttr !== 'object') return undefined;
+    const raw = idxAttr.array ?? idxAttr.data?.array;
+    const count = Number(idxAttr.count ?? raw?.length ?? 0);
+    if (!Number.isInteger(count) || count < 0) return undefined;
+    if (count === 0) return new Uint32Array(0);
+    if (idxAttr.isInterleavedBufferAttribute !== true && raw) {
+      if (raw.length === count) return raw;
+      if (raw.length > count) {
+        if (typeof raw.subarray === 'function') return raw.subarray(0, count);
+        if (typeof raw.slice === 'function') return raw.slice(0, count);
+      }
+      return undefined;
+    }
+    const out = new Uint32Array(count);
+    if (typeof idxAttr.getX === 'function') {
+      for (let i = 0; i < count; i++) out[i] = idxAttr.getX(i);
+      return out;
+    }
+    if (raw) {
+      const stride = Number(idxAttr.data?.stride ?? 1);
+      const offset = Number(idxAttr.offset ?? 0);
+      if (stride >= 1 && offset >= 0 && offset + (count - 1) * stride < raw.length) {
+        for (let i = 0; i < count; i++) out[i] = raw[offset + i * stride];
+        return out;
+      }
+    }
+    return undefined;
+  }
+
+  /** Resolves the base BufferAttribute constructor (avoiding Interleaved and typed subclasses). */
+  // tslint:disable-next-line:no-any
+  function resolveBACtorLocal(ns: any, geom: any): any {
+    if (typeof ns?.BufferAttribute === 'function') return ns.BufferAttribute;
+    const candidates = [
+      geom?.attributes?.position,
+      geom?.attributes?.normal,
+      geom?.attributes?.uv,
+      geom?.index,
+    ];
+    for (const attr of candidates) {
+      if (!attr || attr.isInterleavedBufferAttribute) continue;
+      let base = attr.constructor;
+      if (typeof base !== 'function' || base === Object) continue;
+      let sup = Object.getPrototypeOf(base);
+      while (
+        typeof sup === 'function' &&
+        sup !== Function.prototype &&
+        typeof sup.prototype?.getX === 'function'
+      ) {
+        base = sup;
+        sup = Object.getPrototypeOf(base);
+      }
+      return base;
+    }
+    return null;
+  }
+
   /**
    * Simplifies a `BufferGeometry` to approximately `ratio` (`0.05..1.0`) of its
    * original triangle count via fast spatial vertex-grid clustering, preserving
@@ -272,13 +404,18 @@ export function installLodExtension(threeNs?: any, reg?: any): any {
   // tslint:disable-next-line:no-any Accepts ThreeAuthor or duck-typed BufferGeometry.
   function decimateGeometryLocal(geom: any, ratio: number): any {
     const posAttr = geom?.attributes?.position;
-    if (!posAttr || !posAttr.array || posAttr.count < 3) return geom;
+    if (!posAttr || !(posAttr.array || posAttr.data?.array || typeof posAttr.getX === 'function') || posAttr.count < 3) return geom;
     const r = clampLocal(ratio, 0.05, 1, 0.5);
-    const pos = posAttr.array as Float32Array;
     const vCount = posAttr.count;
-    const norm = geom.attributes?.normal?.array as Float32Array | undefined;
-    const uv = geom.attributes?.uv?.array as Float32Array | undefined;
-    const srcIdx = geom.index?.array as Uint16Array | Uint32Array | undefined;
+    const pos = decodeAttrToF32Local(posAttr, 3);
+    if (!pos || pos.length < vCount * 3) return geom;
+    const normAttr = geom.attributes?.normal;
+    const normDecoded = normAttr && normAttr.count >= vCount ? decodeAttrToF32Local(normAttr, 3) : null;
+    const norm = normDecoded && normDecoded.length >= vCount * 3 ? normDecoded : undefined;
+    const uvAttr = geom.attributes?.uv;
+    const uvDecoded = uvAttr && uvAttr.count >= vCount ? decodeAttrToF32Local(uvAttr, 2) : null;
+    const uv = uvDecoded && uvDecoded.length >= vCount * 2 ? uvDecoded : undefined;
+    const srcIdx = decodeIndexLocal(geom.index);
     const triCount = Math.floor((srcIdx ? srcIdx.length : vCount) / 3);
     if (triCount < 1) return geom;
 
@@ -474,23 +611,27 @@ export function installLodExtension(threeNs?: any, reg?: any): any {
     // tslint:disable-next-line:no-any Resolve BufferGeometry & BufferAttribute ctors.
     const BGCtor: any = ns?.BufferGeometry ?? geom.constructor;
     // tslint:disable-next-line:no-any
-    const BACtor: any = ns?.BufferAttribute ?? posAttr.constructor;
+    const BACtor: any = resolveBACtorLocal(ns, geom);
+    const mkAttr = (arr: Float32Array | Uint16Array | Uint32Array, itemSize: number) =>
+      typeof BACtor === 'function'
+        ? new BACtor(arr, itemSize)
+        : {array: arr, itemSize, count: Math.floor(arr.length / itemSize)};
     const outGeom = new BGCtor();
-    outGeom.setAttribute('position', new BACtor(res.pos, 3));
+    outGeom.setAttribute('position', mkAttr(res.pos, 3));
     if (res.norm) {
-      outGeom.setAttribute('normal', new BACtor(res.norm, 3));
+      outGeom.setAttribute('normal', mkAttr(res.norm, 3));
     }
     if (res.uv) {
-      outGeom.setAttribute('uv', new BACtor(res.uv, 2));
+      outGeom.setAttribute('uv', mkAttr(res.uv, 2));
     }
     const indexArray =
       res.vertCount > 65535
         ? new Uint32Array(finalTris)
         : new Uint16Array(finalTris);
     if (typeof outGeom.setIndex === 'function') {
-      outGeom.setIndex(new BACtor(indexArray, 1));
+      outGeom.setIndex(mkAttr(indexArray, 1));
     } else {
-      outGeom.index = new BACtor(indexArray, 1);
+      outGeom.index = mkAttr(indexArray, 1);
     }
     return outGeom;
   }
@@ -670,7 +811,7 @@ export function installLodExtension(threeNs?: any, reg?: any): any {
       return;
     }
     const posAttr = node.geometry?.attributes?.position;
-    if (!posAttr || !posAttr.array || posAttr.count < 3) return;
+    if (!posAttr || !(posAttr.array || posAttr.data?.array || typeof posAttr.getX === 'function') || posAttr.count < 3) return;
 
     const lod = parseLodLocal(node.userData.xr.lod);
     if (!lod || lod.levels.length < 2) {
