@@ -1145,7 +1145,13 @@ export class ThreeJsView implements WebSceneRenderer {
   private onPointerMoveBound: (e: PointerEvent) => void;
   private onPointerUpBound: (e: PointerEvent) => void;
   private onPointerCancelBound: (e: PointerEvent) => void;
+  private onPointerLeaveBound: (e: PointerEvent) => void;
   private onWheelBound: (e: WheelEvent) => void;
+  /** glTF node under the hovering (mouse / pen) pointer, or -1. */
+  private hoverNodeIndex = -1;
+  // tslint:disable-next-line:no-any
+  private hoverGltf: any = null;
+  private lastHoverRaycastMs = -Infinity;
 
   public get clearColor(): [number, number, number, number] {
     return this._clearColor;
@@ -1408,6 +1414,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.onPointerMoveBound = (e) => this.handlePointerMove(e);
     this.onPointerUpBound = (e) => this.handlePointerUp(e);
     this.onPointerCancelBound = (e) => this.handlePointerUp(e);
+    this.onPointerLeaveBound = () => this.setHoverNode(-1);
     this.onWheelBound = (e) => this.handleWheel(e);
 
     if (typeof canvas.addEventListener === 'function') {
@@ -1415,6 +1422,7 @@ export class ThreeJsView implements WebSceneRenderer {
       canvas.addEventListener('pointermove', this.onPointerMoveBound);
       canvas.addEventListener('pointerup', this.onPointerUpBound);
       canvas.addEventListener('pointercancel', this.onPointerCancelBound);
+      canvas.addEventListener('pointerleave', this.onPointerLeaveBound);
       canvas.addEventListener('wheel', this.onWheelBound, {passive: false});
       canvas.addEventListener(
         'contextmenu',
@@ -3264,6 +3272,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.canvas.removeEventListener('pointermove', this.onPointerMoveBound);
       this.canvas.removeEventListener('pointerup', this.onPointerUpBound);
       this.canvas.removeEventListener('pointercancel', this.onPointerCancelBound);
+      this.canvas.removeEventListener('pointerleave', this.onPointerLeaveBound);
       this.canvas.removeEventListener('wheel', this.onWheelBound);
       this.canvas.removeEventListener('contextmenu', this.onContextMenuBound);
     }
@@ -7730,8 +7739,56 @@ export class ThreeJsView implements WebSceneRenderer {
     this.requestRender();
   }
 
+  /**
+   * Hover raycast for plugins implementing `onMeshHover` (KHR_interactivity
+   * `pointer/onHoverIn|Out`): mouse / pen only, never while a pointer is down,
+   * throttled to ~30 Hz. Fires out (previous node) then in (new node).
+   */
+  private updateHover(e: PointerEvent): void {
+    const pType = e.pointerType || 'mouse';
+    if (pType === 'touch' || this.disableTap) return;
+    if (this.activePointers.size > 0 || this.dragging) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - this.lastHoverRaycastMs < 33) return;
+    this.lastHoverRaycastMs = now;
+    this.hydrateLateInteractivity?.();
+    if (this.destroyed) return;
+    if (!this.hoverPlugins().length) {
+      this.setHoverNode(-1);
+      return;
+    }
+    const hit = this.raycastFromScreenPoint(e.clientX, e.clientY);
+    this.setHoverNode(hit && typeof hit.nodeIndex === 'number' ? hit.nodeIndex : -1);
+  }
+
+  private hoverPlugins(): ThreeLivePlugin[] {
+    return getRegisteredPlugins().filter(
+      (p) => typeof p.onMeshHover === 'function' && (p.wantsMeshHover?.(this) ?? true),
+    );
+  }
+
+  private setHoverNode(nodeIndex: number): void {
+    if (this.hoverGltf !== this.gltf) {
+      // New model: the previous hover target no longer exists.
+      this.hoverGltf = this.gltf;
+      this.hoverNodeIndex = -1;
+    }
+    const prev = this.hoverNodeIndex;
+    if (prev === nodeIndex) return;
+    this.hoverNodeIndex = nodeIndex;
+    const plugins = this.hoverPlugins();
+    for (const plugin of plugins) {
+      if (prev >= 0) plugin.onMeshHover?.(this, prev, false);
+      if (this.destroyed) return;
+      if (nodeIndex >= 0) plugin.onMeshHover?.(this, nodeIndex, true);
+      if (this.destroyed) return;
+    }
+    if (plugins.length) this.requestRender();
+  }
+
   private handlePointerMove(e: PointerEvent): void {
     if (!this.interactive) return;
+    this.updateHover(e);
     const pid = typeof e.pointerId === 'number' ? e.pointerId : 0;
     const pType = e.pointerType || 'mouse';
     const prev = this.activePointers.get(pid);

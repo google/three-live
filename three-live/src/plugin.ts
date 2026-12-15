@@ -54,6 +54,14 @@ export interface ThreeLivePlugin {
   onSceneLoaded?(viewer: any): void;
   onClearScene?(viewer: any): void;
   onMeshSelect?(viewer: any, hit: any): void;
+  /**
+   * Desktop pointer (mouse / pen) hover entered (`hovered` true) or left glTF
+   * node `nodeIndex`. Dispatched by `ThreeJsView` from throttled `pointermove`
+   * raycasts (out for the previous node, then in for the new one).
+   */
+  onMeshHover?(viewer: any, nodeIndex: number, hovered: boolean): void;
+  /** Whether `viewer` needs hover raycasts for this plugin (default `true`). */
+  wantsMeshHover?(viewer: any): boolean;
   onResolveShader?(
     primitiveDef: any,
     materialDef: any,

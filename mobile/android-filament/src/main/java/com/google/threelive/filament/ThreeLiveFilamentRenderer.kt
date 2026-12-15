@@ -322,6 +322,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     )
     sv.setOnTouchListener(TouchHandler(context))
+    sv.setOnHoverListener(HoverHandler())
     surfaceView = sv
     return sv
   }
@@ -2104,6 +2105,32 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   // ---- Touch input -----------------------------------------------------------------------------
 
   /** Orbit drag, pinch zoom, tap pick, long press, and pointer capture for spatial features. */
+  /** Mouse / stylus hover: throttled picks reported through [ThreeLiveRendererListener.onHover]. */
+  private inner class HoverHandler : View.OnHoverListener {
+    private var lastPickMs = 0L
+    private var exitSeq = 0
+
+    override fun onHover(v: View, event: MotionEvent): Boolean {
+      if (disposed) return false
+      when (event.actionMasked) {
+        MotionEvent.ACTION_HOVER_ENTER,
+        MotionEvent.ACTION_HOVER_MOVE -> {
+          val now = SystemClock.uptimeMillis()
+          if (now - lastPickMs >= 33) {
+            lastPickMs = now
+            val seq = exitSeq
+            pick(event.x, event.y) { hit -> if (seq == exitSeq) listener?.onHover(hit) }
+          }
+        }
+        MotionEvent.ACTION_HOVER_EXIT -> {
+          exitSeq++
+          listener?.onHover(null)
+        }
+      }
+      return false
+    }
+  }
+
   private inner class TouchHandler(context: Context) : View.OnTouchListener {
     private var lastX = 0f
     private var lastY = 0f

@@ -467,6 +467,14 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private var eventDepth = 0
   private var started = false
   private var evalCount = 0
+  private var evalAborts = 0
+
+  /**
+   * Value-socket memo. Spec: output value sockets retain their values until a node with flow
+   * sockets executes, so it is cleared before every flow node runs (covers `variable/set` and
+   * `pointer/set`).
+   */
+  private val memo = HashMap<String, Any?>()
   private var forDepth = 0
 
   // ---- Traits --------------------------------------------------------------------------------
@@ -983,7 +991,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
     val graphs = MiniJson.asList(ext?.get("graphs"))
     val graph =
       if (graphs != null) {
-        MiniJson.asMap(graphs.getOrNull(Math.max(0, intIndex(ext?.get("graph") ?: 0.0))))
+        // An invalid (e.g. negative) `graph` index means "no graph", like Web, iOS and Rust.
+        MiniJson.asMap(graphs.getOrNull(intIndex(ext?.get("graph") ?: 0.0)))
       } else {
         ext
       }
@@ -2577,20 +2586,38 @@ class XRLiveRuntimeSession(gltfJson: String) {
     return if (b.hasLiteral) cloneVal(b.literal) ?: fb else fb
   }
 
+  /**
+   * Evaluates output [sock] of value node [nodeIdx] (memoized per flow-node execution). Hitting
+   * [MAX_EVAL_DEPTH] / [MAX_EVALS_PER_INVOCATION] or a value cycle throws [EvalAbort], which aborts
+   * the executing flow node instead of substituting defaults; cap failures are never memoized.
+   */
   private fun evalSocket(nodeIdx: Int, sock: String): Any? {
-    if (nodeIdx !in gnodes.indices || visited[nodeIdx] || evalDepth > 128) return null
-    if (++evalCount > MAX_EVALS_PER_INVOCATION) return null
+    if (nodeIdx !in gnodes.indices) return null
     val node = gnodes[nodeIdx]
     if (node.isEventLike) return cloneVal(outputs[nodeIdx]?.get(sock))
+    val key = "$nodeIdx:$sock"
+    if (memo.containsKey(key)) return cloneVal(memo[key])
+    if (visited[nodeIdx]) throw EvalAbort("value cycle")
+    if (evalDepth >= MAX_EVAL_DEPTH) throw EvalAbort("MAX_EVAL_DEPTH")
+    if (++evalCount > MAX_EVALS_PER_INVOCATION) throw EvalAbort("MAX_EVALS_PER_INVOCATION")
     visited[nodeIdx] = true
     evalDepth++
     try {
-      return evalOp(nodeIdx, node, sock)
+      val result = evalOp(nodeIdx, node, sock)
+      memo[key] = cloneVal(result)
+      return result
     } finally {
       visited[nodeIdx] = false
       evalDepth--
     }
   }
+
+  /** Thrown when a value evaluation hits a cap or a value cycle (aborts the flow node). */
+  private class EvalAbort(val reason: String) : RuntimeException(reason, null, false, false)
+
+  /** Number of flow nodes aborted because a value evaluation hit a cap or a value cycle. */
+  val evalAbortCount: Int
+    get() = evalAborts
 
   private fun evalOp(nodeIdx: Int, node: GNode, sock: String): Any? {
     val op = node.op
@@ -2674,8 +2701,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
           }
         }
         "quatFromAxisAngle" -> {
-          val axRaw = inp("a", inp("axis", doubleArrayOf(0.0, 1.0, 0.0)))
-          val angle = num(inp("b", inp("angle", 0.0)), 0.0)
+          // Spec sockets are `axis` / `angle`; `a` / `b` are legacy aliases.
+          val axRaw = inp("axis", inp("a", doubleArrayOf(0.0, 1.0, 0.0)))
+          val angle = num(inp("angle", inp("b", 0.0)), 0.0)
           val ax = if (axRaw is DoubleArray && axRaw.size >= 3) numD(axRaw[0], 0.0) else 0.0
           val ay = if (axRaw is DoubleArray && axRaw.size >= 3) numD(axRaw[1], 1.0) else 1.0
           val az = if (axRaw is DoubleArray && axRaw.size >= 3) numD(axRaw[2], 0.0) else 0.0
@@ -2821,20 +2849,25 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   private fun followFlow(start: Flow?, budget: IntArray = IntArray(1)) {
     if (start == null) return
-    val queue = ArrayDeque<Flow>()
-    queue.addLast(start)
-    while (queue.isNotEmpty() && budget[0] < MAX_STEPS_PER_INVOCATION) {
+    // Depth-first (spec `flow/sequence`: each output's subgraph completes before the next output
+    // fires): a LIFO stack where each node's output flows are pushed in reverse activation order.
+    val stack = ArrayList<Flow>()
+    stack.add(start)
+    while (stack.isNotEmpty() && budget[0] < MAX_STEPS_PER_INVOCATION) {
       budget[0]++
-      val cur = queue.removeFirst()
+      val cur = stack.removeAt(stack.size - 1)
       if (cur.node !in gnodes.indices) continue
       val nodeIdx = cur.node
       val node = gnodes[nodeIdx]
+      memo.clear()
       val inSock = cur.socket ?: "in"
+      val pending = ArrayList<Flow>(2)
       fun inp(name: String, fb: Any? = null): Any? = readIn(nodeIdx, name, fb)
       fun enqueue(f: Flow?) {
-        if (f != null && queue.size + budget[0] < MAX_STEPS_PER_INVOCATION) queue.addLast(f)
+        if (f != null) pending.add(f)
       }
       fun pushOut(sock: String = "out") = enqueue(node.flows[sock])
+      try {
       when (node.op) {
         "flow/branch" -> pushOut(if (bool(inp("condition", false))) "true" else "false")
         "flow/sequence" -> for (k in node.sequenceKeys) pushOut(k)
@@ -3000,12 +3033,16 @@ class XRLiveRuntimeSession(gltfJson: String) {
           val target = inp("value", inp("target"))
           val dur = Math.max(0.0, num(inp("duration", readCfg(node, "duration") ?: 0.3), 0.3))
           val tgt = ptr?.let { parseTarget(it) }
+          var outFired = false
           if (ptr != null && tgt != null && target != null) {
             val curVal = inp("from") ?: readTarget(tgt)
             if (curVal != null) {
               if (dur <= 0) {
                 writeTarget(tgt, target)
+                // Spec: `out` fires when started, `done` on completion.
+                pushOut()
                 pushOut("done")
+                outFired = true
               } else {
                 addTween(
                   makeTween(
@@ -3023,7 +3060,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
               }
             }
           }
-          pushOut()
+          if (!outFired) pushOut()
         }
         "animation/start" -> {
           val ref = inp("animation") ?: readCfg(node, "animation") ?: readCfg(node, "clipName")
@@ -3129,6 +3166,14 @@ class XRLiveRuntimeSession(gltfJson: String) {
         }
         else -> pushOut()
       }
+      } catch (e: EvalAbort) {
+        pending.clear()
+        evalAborts++
+      }
+      // Bounded push: pending work never exceeds the remaining step budget.
+      for (i in pending.size - 1 downTo 0) {
+        if (stack.size + budget[0] < MAX_STEPS_PER_INVOCATION) stack.add(pending[i])
+      }
     }
   }
 
@@ -3139,8 +3184,16 @@ class XRLiveRuntimeSession(gltfJson: String) {
       val node = gnodes[i]
       if (node.op !in ops) continue
       evalCount = 0
+      memo.clear()
       val tNode =
-        readCfg(node, "nodeIndex") ?: readCfg(node, "node") ?: readIn(i, "nodeIndex", null)
+        readCfg(node, "nodeIndex")
+          ?: readCfg(node, "node")
+          ?: try {
+            readIn(i, "nodeIndex", null)
+          } catch (e: EvalAbort) {
+            evalAborts++
+            continue
+          }
       val tMesh = readCfg(node, "meshName")
       val matches =
         if (tMesh is String && tMesh.isNotEmpty()) {
@@ -3214,11 +3267,16 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   private fun tickVm(dt: Double) {
     if (!dt.isFinite() || dt < 0) return
+    // Only the per-tick delta (integration, tweens, delays) is clamped; elapsed time tracks the
+    // real clock (THREE.Clock parity, no drift after hitches).
     val d = Math.min(dt, 0.25)
-    elapsed += d
+    elapsed += dt
     for (i in gnodes.indices) {
       val node = gnodes[i]
       if (node.op == "event/onTick") {
+        // Spec sockets plus legacy aliases.
+        setOut(i, "timeSinceLastTick", d)
+        setOut(i, "timeSinceStart", elapsed)
         setOut(i, "timeDelta", d)
         setOut(i, "deltaTime", d)
         setOut(i, "dt", d)
@@ -4067,8 +4125,14 @@ class XRLiveRuntimeSession(gltfJson: String) {
     /** Maximum concurrent scheduled delays. */
     const val MAX_ACTIVE_DELAYS = 64
 
-    /** Maximum value-socket evaluations per top-level invocation (bounds diamond DAGs). */
+    /**
+     * Maximum value-socket evaluations (memo misses) per top-level invocation. Shared with Web
+     * `MAX_EVALS_PER_INVOCATION`, Rust `sim.rs` and iOS.
+     */
     const val MAX_EVALS_PER_INVOCATION = 10_000
+
+    /** Maximum nested value-node evaluation depth. Shared with Web, Rust `sim.rs` and iOS. */
+    const val MAX_EVAL_DEPTH = 128
 
     /** Maximum glTF nodes accepted by a session. */
     const val MAX_NODES = 65_536

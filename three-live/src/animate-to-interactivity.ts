@@ -858,8 +858,8 @@ class GraphBuilder {
   emitQuatFromAxisAngle(axis: [number, number, number], angle: GraphVal): GraphVal {
     const idx = this.addNode('math/quatFromAxisAngle', {
       values: {
-        a: {value: axis},
-        b: this.valInput(angle),
+        axis: {value: axis},
+        angle: this.valInput(angle),
       },
     });
     return {kind: 'node', node: idx, socket: 'value', valType: 'vec4'};
@@ -1206,13 +1206,13 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
   const elapsedRaw: GraphVal = {
     kind: 'node',
     node: gb.onTickNode,
-    socket: 'elapsedTime',
+    socket: 'timeSinceStart',
     valType: 'float',
   };
   const dtRaw: GraphVal = {
     kind: 'node',
     node: gb.onTickNode,
-    socket: 'deltaTime',
+    socket: 'timeSinceLastTick',
     valType: 'float',
   };
   const elapsedVal = ctx.isMs ? gb.emitBinary('math/mul', elapsedRaw, gb.numConst(1000)) : elapsedRaw;

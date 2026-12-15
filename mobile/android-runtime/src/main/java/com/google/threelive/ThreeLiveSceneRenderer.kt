@@ -485,6 +485,12 @@ interface ThreeLiveRendererListener {
   fun onLongPress(pick: ThreeLivePick, pressed: Boolean) {}
 
   /**
+   * A hovering (mouse / stylus) pointer is over [pick], or over empty space / left the view
+   * (`null`). Drives KHR_interactivity `pointer/onHoverIn|Out`.
+   */
+  fun onHover(pick: ThreeLivePick?) {}
+
+  /**
    * A pointer went down. Return `true` to capture it: the renderer then skips camera orbiting and
    * delivers [onPointerMove] / [onPointerUp] for this pointer (used by handles and paint).
    */
