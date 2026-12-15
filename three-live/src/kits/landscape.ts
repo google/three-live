@@ -154,6 +154,8 @@ export interface TreeOptions {
   gnarl?: number;
   /** Basal root flare multiplier (`1..2.5`). */
   rootFlare?: number;
+  /** Target world-meter size per seamless bark UV tile (`0.15..6.0`, default `0.9`). */
+  barkUvScale?: number;
   /** Optional named-object primary limbs replacing default scaffold branches. */
   limbs?: readonly TreeLimbSpec[];
   /** Crown clearance and bounding-box pruning controls. */
@@ -347,15 +349,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     return {Landscape: reg.authorNamespace.Landscape};
   }
 
-  const BufferGeometry = threeNs.BufferGeometry;
-  const BufferAttribute = threeNs.BufferAttribute;
-  const Group = threeNs.Group;
-  const Mesh = threeNs.Mesh;
-  const InstancedMesh = threeNs.InstancedMesh;
-  const MeshStandardMaterial = threeNs.MeshStandardMaterial;
-  const Matrix4 = threeNs.Matrix4;
-  const Quaternion = threeNs.Quaternion;
-  const Vector3 = threeNs.Vector3;
+  const {BufferGeometry, BufferAttribute, Group, Mesh, InstancedMesh, MeshStandardMaterial, Matrix4, Quaternion, Vector3} = threeNs;
 
   const TAU = Math.PI * 2;
   const DEG2RAD = Math.PI / 180;
@@ -374,7 +368,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
   const FENCE_POST_SIDE_ENUM = 'center back front';
   const FENCE_GRADE_ENUM = 'stepped raked';
 
-  const TREE_KEYS = 'habit height spread trunkDiameter forkHeight lean gnarl rootFlare limbs crown foliage seed detail maxTriangles';
+  const TREE_KEYS = 'habit height spread trunkDiameter forkHeight lean gnarl rootFlare barkUvScale limbs crown foliage seed detail maxTriangles';
   const PLANT_KEYS = 'kind height spread seed detail maxTriangles';
   const PATCH_KEYS = 'kind height spread seed detail maxTriangles radius polygon count density minSpacing scaleRange elevationFn';
   const TERRAIN_KEYS = 'width depth segmentsX segmentsZ heights gradePoints elevationFn skirtDepth uvScale detail maxTriangles';
@@ -386,6 +380,8 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     const n = v == null ? NaN : Number(v);
     return Number.isFinite(n) ? n : fb;
   };
+  const optNum = (v: unknown): number | undefined =>
+    typeof v === 'number' && Number.isFinite(v) ? v : undefined;
   const clamp = (v: number, lo: number, hi: number): number => {
     const h = hi < lo ? lo : hi;
     return v < lo ? lo : v > h ? h : v;
@@ -484,6 +480,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     norm: number[];
     uv: number[];
     idx: number[];
+    col?: number[];
   }
   interface MeshBuilder {
     buckets: MeshBucket[];
@@ -507,11 +504,15 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       while (buckets.length <= m) buckets.push({pos: [], norm: [], uv: [], idx: []});
       return buckets[m];
     };
+    const padC = (b: MeshBucket, n: number) => {
+      if (b.col) for (let k = 0; k < n; k++) b.col.push(1);
+    };
     const pushVert = (b: MeshBucket, p: V3, n: V3, u: number, v: number): number => {
       const i = b.pos.length / 3;
       b.pos.push(p[0], p[1], p[2]);
       b.norm.push(n[0], n[1], n[2]);
       b.uv.push(u, v);
+      padC(b, 3);
       return i;
     };
     const addTri = (
@@ -524,23 +525,12 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       uvC: [number, number] = [0.5, 1],
     ) => {
       const bk = getBucket(matIdx);
-      const ax = a[0], ay = a[1], az = a[2];
-      const ux = b[0] - ax, uy = b[1] - ay, uz = b[2] - az;
-      const vx = c[0] - ax, vy = c[1] - ay, vz = c[2] - az;
-      let nx = uy * vz - uz * vy;
-      let ny = uz * vx - ux * vz;
-      let nz = ux * vy - uy * vx;
-      const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
-      if (l > 1e-8) {
-        const inv = 1 / l;
-        nx *= inv; ny *= inv; nz *= inv;
-      } else {
-        nx = 0; ny = 1; nz = 0;
-      }
+      const [nx, ny, nz] = v3Norm(v3Cross(v3Sub(b, a), v3Sub(c, a)));
       const i0 = bk.pos.length / 3;
-      bk.pos.push(ax, ay, az, b[0], b[1], b[2], c[0], c[1], c[2]);
+      bk.pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
       bk.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
       bk.uv.push(uvA[0], uvA[1], uvB[0], uvB[1], uvC[0], uvC[1]);
+      padC(bk, 9);
       bk.idx.push(i0, i0 + 1, i0 + 2);
     };
     const addQuad = (
@@ -555,31 +545,15 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       uvD: [number, number] = [0, 1],
     ) => {
       const bk = getBucket(matIdx);
-      const ax = a[0], ay = a[1], az = a[2];
-      let ux = b[0] - ax, uy = b[1] - ay, uz = b[2] - az;
-      let vx = c[0] - ax, vy = c[1] - ay, vz = c[2] - az;
-      let nx = uy * vz - uz * vy;
-      let ny = uz * vx - ux * vz;
-      let nz = ux * vy - uy * vx;
-      let l = Math.sqrt(nx * nx + ny * ny + nz * nz);
-      if (l < 1e-10) {
-        ux = vx; uy = vy; uz = vz;
-        vx = d[0] - ax; vy = d[1] - ay; vz = d[2] - az;
-        nx = uy * vz - uz * vy;
-        ny = uz * vx - ux * vz;
-        nz = ux * vy - uy * vx;
-        l = Math.sqrt(nx * nx + ny * ny + nz * nz);
-      }
-      if (l > 1e-8) {
-        const inv = 1 / l;
-        nx *= inv; ny *= inv; nz *= inv;
-      } else {
-        nx = 0; ny = 1; nz = 0;
-      }
+      const ac = v3Sub(c, a);
+      let cr = v3Cross(v3Sub(b, a), ac);
+      if (v3Len(cr) < 1e-10) cr = v3Cross(ac, v3Sub(d, a));
+      const [nx, ny, nz] = v3Norm(cr);
       const i0 = bk.pos.length / 3;
-      bk.pos.push(ax, ay, az, b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]);
+      bk.pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]);
       bk.norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
       bk.uv.push(uvA[0], uvA[1], uvB[0], uvB[1], uvC[0], uvC[1], uvD[0], uvD[1]);
+      padC(bk, 12);
       bk.idx.push(i0, i0 + 1, i0 + 2, i0, i0 + 2, i0 + 3);
     };
     const addDoubleQuad = (
@@ -666,6 +640,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       let singleM = -1;
       let totalVerts = 0;
       let totalIdx = 0;
+      let hasCol = false;
       for (let m = 0; m < buckets.length; m++) {
         const bk = buckets[m];
         if (bk.idx.length === 0) continue;
@@ -673,6 +648,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         singleM = m;
         totalVerts += bk.pos.length / 3;
         totalIdx += bk.idx.length;
+        if (bk.col) hasCol = true;
       }
       const gObj = globalThis as Record<string, unknown>;
       const nativeF32 = gObj['__three_live_native_f32_array__'] as
@@ -683,6 +659,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         | undefined;
       const useU32 = totalVerts > 65535;
       let fPos: number[], fNorm: number[], fUv: number[], fIdx: number[];
+      let fCol: number[] | null = null;
       let minX = Infinity, minY = Infinity, minZ = Infinity;
       let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
       const scanBounds = (bp: number[]) => {
@@ -699,28 +676,38 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         scanBounds(bk.pos);
         geom.addGroup(0, bk.idx.length, singleM);
         fPos = bk.pos; fNorm = bk.norm; fUv = bk.uv; fIdx = bk.idx;
+        if (bk.col) fCol = bk.col;
       } else {
         fPos = new Array<number>(totalVerts * 3);
         fNorm = new Array<number>(totalVerts * 3);
         fUv = new Array<number>(totalVerts * 2);
         fIdx = new Array<number>(totalIdx);
+        if (hasCol) fCol = new Array<number>(totalVerts * 3);
         let pOff = 0, uOff = 0, iOff = 0;
         for (let m = 0; m < buckets.length; m++) {
           const bk = buckets[m];
           const biLen = bk.idx.length;
           if (biLen === 0) continue;
           const vOff = pOff / 3;
-          const bp = bk.pos, bn = bk.norm, bu = bk.uv, bi = bk.idx;
+          const bp = bk.pos, bn = bk.norm, bu = bk.uv, bi = bk.idx, bc = bk.col;
           scanBounds(bp);
-          for (let i = 0; i < bp.length; i++) { fPos[pOff] = bp[i]; fNorm[pOff] = bn[i]; pOff++; }
+          for (let i = 0; i < bp.length; i++) {
+            fPos[pOff] = bp[i];
+            fNorm[pOff] = bn[i];
+            if (fCol) fCol[pOff] = bc ? bc[i] : 1;
+            pOff++;
+          }
           for (let i = 0; i < bu.length; i++) fUv[uOff++] = bu[i];
           for (let i = 0; i < biLen; i++) fIdx[iOff++] = bi[i] + vOff;
           geom.addGroup(iOff - biLen, biLen, m);
         }
       }
-      geom.setAttribute('position', new BufferAttribute(nativeF32 ? nativeF32(fPos) : new Float32Array(fPos), 3));
-      geom.setAttribute('normal', new BufferAttribute(nativeF32 ? nativeF32(fNorm) : new Float32Array(fNorm), 3));
-      geom.setAttribute('uv', new BufferAttribute(nativeF32 ? nativeF32(fUv) : new Float32Array(fUv), 2));
+      const mkA = (a: number[], n: number) =>
+        new BufferAttribute(nativeF32 ? nativeF32(a) : new Float32Array(a), n);
+      geom.setAttribute('position', mkA(fPos, 3));
+      geom.setAttribute('normal', mkA(fNorm, 3));
+      geom.setAttribute('uv', mkA(fUv, 2));
+      if (fCol) geom.setAttribute('color', mkA(fCol, 3));
       geom.setIndex(
         new BufferAttribute(
           nativeIdx ? nativeIdx(fIdx, useU32) : useU32 ? new Uint32Array(fIdx) : new Uint16Array(fIdx),
@@ -777,8 +764,10 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     ];
   };
 
-  // Tapered spline tube with parallel-transport (Bishop) frames, optional root
-  // flare flutes or palm trunk rings, and watertight end caps.
+  // Tapered spline tube with parallel-transport (Bishop) frames, optional C1 root
+  // flare with multi-harmonic flutes, habit-scaled meso-ridges or palm rings,
+  // metric integer-tiled UVs, seam-welded smooth vertex normals, neutral grayscale
+  // vertex-color AO, and watertight end caps.
   const addSplineTube = (
     builder: MeshBuilder,
     matIdx: number,
@@ -794,83 +783,62 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       ringFreq?: number;
       ringAmp?: number;
       groundBottom?: boolean;
+      uvS?: number;
+      rgA?: number;
+      ao?: 1 | 2;
     },
   ): {tipPos: V3; tipDir: V3} => {
     const segs = Math.max(3, Math.floor(radialSegs));
     const steps = Math.max(2, Math.floor(lengthSteps));
-    const nSamples = steps + 1;
-    const sx = new Float64Array(nSamples);
-    const sy = new Float64Array(nSamples);
-    const sz = new Float64Array(nSamples);
-    for (let i = 0; i <= steps; i++) {
-      const p = evalCatmullRom(pts, i / steps);
-      sx[i] = p[0]; sy[i] = p[1]; sz[i] = p[2];
-    }
-
-    const tx = new Float64Array(nSamples);
-    const ty = new Float64Array(nSamples);
-    const tz = new Float64Array(nSamples);
-    for (let i = 0; i <= steps; i++) {
-      const ia = i > 0 ? i - 1 : 0;
-      const ib = i < steps ? i + 1 : steps;
-      const dx = sx[ib] - sx[ia];
-      const dy = sy[ib] - sy[ia];
-      const dz = sz[ib] - sz[ia];
-      const l = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      if (l > 1e-8) {
-        const inv = 1 / l;
-        tx[i] = dx * inv; ty[i] = dy * inv; tz[i] = dz * inv;
-      } else {
-        tx[i] = 0; ty[i] = 1; tz[i] = 0;
-      }
-    }
-
-    // Parallel-transport (Bishop) frames computed in scalar locals (zero allocations).
-    const bk = builder.getBucket(matIdx);
-    const bkPos = bk.pos;
-    const bkNorm = bk.norm;
-    const bkUv = bk.uv;
-    const bkIdx = bk.idx;
     const flare = opts?.rootFlare ?? 1;
-    const flutes = opts?.flutes ?? 5;
-    const flutePhase = opts?.flutePhase ?? 0;
+    const flutes = Math.max(3, Math.floor(opts?.flutes ?? 5));
+    const fp = opts?.flutePhase ?? 0;
     const ringFreq = opts?.ringFreq ?? 0;
     const ringAmp = opts?.ringAmp ?? 0;
-    const groundY = opts?.groundBottom ? pts[0][1] : null;
-    const avgR = Math.max(0.01, (r0 + r1) * 0.5);
-    const invCircum = 1 / (TAU * avgR);
-
-    const cosAng = new Float64Array(segs + 1);
-    const sinAng = new Float64Array(segs + 1);
-    const uTab = new Float64Array(segs + 1);
     const hasFlare = flare > 1.05;
-    const fluteCos = hasFlare ? new Float64Array(segs + 1) : null;
-    for (let j = 0; j <= segs; j++) {
-      const u = j / segs;
-      const ang = u * TAU;
-      uTab[j] = u;
-      cosAng[j] = Math.cos(ang);
-      sinAng[j] = Math.sin(ang);
-      if (fluteCos) fluteCos[j] = Math.cos(flutes * ang + flutePhase);
+    const multiH = hasFlare && ringFreq === 0;
+    const rgA = ringFreq === 0 && segs >= 8 ? (opts?.rgA ?? 0) : 0;
+    const aoM = opts?.ao ?? 0;
+    const groundY = opts?.groundBottom ? pts[0][1] : null;
+    const sm01 = (x: number) => x * x * (3 - 2 * x);
+    const nSamples = steps + 1;
+    const f64 = (n: number) => new Float64Array(n);
+    const sx = f64(nSamples), sy = f64(nSamples), sz = f64(nSamples);
+    const tx = f64(nSamples), ty = f64(nSamples), tz = f64(nSamples);
+    for (let i = 0; i <= steps; i++) {
+      const s = i / steps;
+      const p = evalCatmullRom(pts, multiH ? s * (0.65 + 0.35 * s) : s);
+      sx[i] = p[0]; sy[i] = p[1]; sz[i] = p[2];
+    }
+    for (let i = 0; i <= steps; i++) {
+      const ia = i > 0 ? i - 1 : 0, ib = i < steps ? i + 1 : steps;
+      const dx = sx[ib] - sx[ia], dy = sy[ib] - sy[ia], dz = sz[ib] - sz[ia];
+      const l = Math.hypot(dx, dy, dz);
+      if (l > 1e-8) { tx[i] = dx / l; ty[i] = dy / l; tz[i] = dz / l; } else ty[i] = 1;
     }
 
-    // Initial orthonormal frame (fn, fb) around t0.
-    let t0x = tx[0], t0y = ty[0], t0z = tz[0];
-    let fn0: number, fn1: number, fn2: number;
-    if (Math.abs(t0y) < 0.9) {
-      // cross(t0, [0,1,0]) = (-t0z, 0, t0x)
-      fn0 = -t0z; fn1 = 0; fn2 = t0x;
-    } else {
-      // cross(t0, [1,0,0]) = (0, t0z, -t0y)
-      fn0 = 0; fn1 = t0z; fn2 = -t0y;
+    const bk = builder.getBucket(matIdx);
+    const {pos: bkPos, norm: bkNorm, uv: bkUv, idx: bkIdx} = bk;
+    if (aoM && !bk.col) bk.col = new Array<number>(bkPos.length).fill(1);
+    const bkCol = bk.col;
+    const circum = TAU * Math.max(0.01, (r0 + r1) * 0.5);
+    const uvS = opts?.uvS;
+    const uReps = uvS && uvS > 0 ? Math.max(1, Math.round(circum / uvS)) : 1;
+    const invV = uReps / circum;
+    const cosAng = f64(segs + 1), sinAng = f64(segs + 1);
+    for (let j = 0; j <= segs; j++) {
+      const a = j < segs ? (j / segs) * TAU : 0;
+      cosAng[j] = Math.cos(a); sinAng[j] = Math.sin(a);
     }
-    let fl = Math.sqrt(fn0 * fn0 + fn1 * fn1 + fn2 * fn2);
-    if (fl > 1e-8) { fn0 /= fl; fn1 /= fl; fn2 /= fl; } else { fn0 = 1; fn1 = 0; fn2 = 0; }
-    let fb0 = t0y * fn2 - t0z * fn1;
-    let fb1 = t0z * fn0 - t0x * fn2;
-    let fb2 = t0x * fn1 - t0y * fn0;
-    fl = Math.sqrt(fb0 * fb0 + fb1 * fb1 + fb2 * fb2);
-    if (fl > 1e-8) { fb0 /= fl; fb1 /= fl; fb2 /= fl; } else { fb0 = 0; fb1 = 0; fb2 = 1; }
+    const f1 = Math.min(flutes, Math.floor((segs - 1) / 2));
+    const p1 = fp * 1.73 + 1.1;
+    const rH1 = segs >= 16 ? 5 : 3;
+    const rH2 = segs >= 20 ? 8 : segs >= 16 ? 7 : segs >= 12 ? 5 : 0;
+    const baseY0 = pts[0][1];
+    const basalSpan = clamp(Math.abs(pts[pts.length - 1][1] - baseY0) * 0.28, 0.25, 0.9);
+    const t0: V3 = [tx[0], ty[0], tz[0]];
+    let [fn0, fn1, fn2] = v3Norm(Math.abs(t0[1]) < 0.9 ? [-t0[2], 0, t0[0]] : [0, t0[2], -t0[1]], [1, 0, 0]);
+    let [fb0, fb1, fb2] = v3Norm(v3Cross(t0, [fn0, fn1, fn2]), [0, 0, 1]);
 
     const firstRingStart = bkPos.length / 3;
     const stride = segs + 1;
@@ -878,101 +846,124 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
 
     for (let i = 0; i <= steps; i++) {
       if (i > 0) {
-        const dx = sx[i] - sx[i - 1];
-        const dy = sy[i] - sy[i - 1];
-        const dz = sz[i] - sz[i - 1];
-        arcLen += Math.sqrt(dx * dx + dy * dy + dz * dz);
-
-        // Rodrigues parallel transport from prevT -> curT
+        arcLen += Math.hypot(sx[i] - sx[i - 1], sy[i] - sy[i - 1], sz[i] - sz[i - 1]);
         const ptx = tx[i - 1], pty = ty[i - 1], ptz = tz[i - 1];
         const ctx = tx[i], cty = ty[i], ctz = tz[i];
-        const ax = pty * ctz - ptz * cty;
-        const ay = ptz * ctx - ptx * ctz;
-        const az = ptx * cty - pty * ctx;
+        const ax = pty * ctz - ptz * cty, ay = ptz * ctx - ptx * ctz, az = ptx * cty - pty * ctx;
         const aLen = Math.sqrt(ax * ax + ay * ay + az * az);
         if (aLen > 1e-6) {
-          const invA = 1 / aLen;
-          const kx = ax * invA, ky = ay * invA, kz = az * invA;
-          const dotT = clamp(ptx * ctx + pty * cty + ptz * ctz, -1, 1);
+          const kx = ax / aLen, ky = ay / aLen, kz = az / aLen;
+          const cosA = clamp(ptx * ctx + pty * cty + ptz * ctz, -1, 1);
           const sinA = aLen > 1 ? 1 : aLen;
-          const cosA = dotT;
-          const kDotN = kx * fn0 + ky * fn1 + kz * fn2;
-          const ckx = ky * fn2 - kz * fn1;
-          const cky = kz * fn0 - kx * fn2;
-          const ckz = kx * fn1 - ky * fn0;
-          const omc = 1 - cosA;
-          fn0 = fn0 * cosA + ckx * sinA + kx * kDotN * omc;
-          fn1 = fn1 * cosA + cky * sinA + ky * kDotN * omc;
-          fn2 = fn2 * cosA + ckz * sinA + kz * kDotN * omc;
+          const kdn = (kx * fn0 + ky * fn1 + kz * fn2) * (1 - cosA);
+          const n0 = fn0 * cosA + (ky * fn2 - kz * fn1) * sinA + kx * kdn;
+          const n1 = fn1 * cosA + (kz * fn0 - kx * fn2) * sinA + ky * kdn;
+          fn2 = fn2 * cosA + (kx * fn1 - ky * fn0) * sinA + kz * kdn;
+          fn0 = n0; fn1 = n1;
         }
-        // Re-orthogonalize against curT
         const dN = fn0 * ctx + fn1 * cty + fn2 * ctz;
         fn0 -= ctx * dN; fn1 -= cty * dN; fn2 -= ctz * dN;
         const nl = Math.sqrt(fn0 * fn0 + fn1 * fn1 + fn2 * fn2);
-        if (nl > 1e-8) { const inv = 1 / nl; fn0 *= inv; fn1 *= inv; fn2 *= inv; }
-        fb0 = cty * fn2 - ctz * fn1;
-        fb1 = ctz * fn0 - ctx * fn2;
-        fb2 = ctx * fn1 - cty * fn0;
+        if (nl > 1e-8) { fn0 /= nl; fn1 /= nl; fn2 /= nl; }
+        fb0 = cty * fn2 - ctz * fn1; fb1 = ctz * fn0 - ctx * fn2; fb2 = ctx * fn1 - cty * fn0;
       }
 
-      const t = i / steps;
-      const baseR = r0 + (r1 - r0) * t;
-      const fZone = t < 0.22 ? 1 - t / 0.22 : 0;
-      const fz2 = fZone * fZone;
-      const flareScale = 1 + (flare - 1) * fz2;
-      const ringScale = ringFreq > 0 ? 1 + ringAmp * Math.sin(t * ringFreq * TAU) : 1;
-      const baseScaleR = baseR * flareScale * ringScale;
-      const useFlute = fluteCos !== null && fZone > 0;
-      const fluteAmp = 0.14 * fz2;
-      const c0 = sx[i], c1 = sy[i], c2 = sz[i];
-      const vCoord = arcLen * invCircum;
-      const clampGround = i === 0 && groundY !== null;
+      const s = i / steps;
+      const t = multiH ? s * (0.65 + 0.35 * s) : s;
+      const fSm = hasFlare && t < 0.3 ? sm01(1 - t / 0.3) : 0;
+      const fC = fSm * fSm;
+      const baseScaleR = (r0 + (r1 - r0) * t) * (1 + (flare - 1) * fC) * (ringFreq > 0 ? 1 + ringAmp * Math.sin(t * ringFreq * TAU) : 1);
+      const twist = 0.16 * arcLen;
+      const swellEnv = rgA > 0 ? 0.024 * Math.sin(t * Math.PI) * Math.sin(t * TAU + fp) : 0;
+      const vCoord = arcLen * invV;
+      const forkAo = aoM === 1 && t > 0.75 ? 1 - 1.6 * (t - 0.75) * (t - 0.75) : 1;
+      const brAo = aoM === 2 && t < 0.25 ? 1 - 2.56 * (0.25 - t) * (0.25 - t) : 1;
 
       for (let j = 0; j <= segs; j++) {
-        const ca = cosAng[j];
-        const sa = sinAng[j];
-        const r = Math.max(
-          0.003,
-          useFlute ? baseScaleR * (1 + fluteAmp * fluteCos![j]) : baseScaleR,
-        );
-        const nx = fn0 * ca + fb0 * sa;
-        const ny = fn1 * ca + fb1 * sa;
-        const nz = fn2 * ca + fb2 * sa;
-        bkPos.push(c0 + nx * r, clampGround ? groundY! : c1 + ny * r, c2 + nz * r);
+        const u = j / segs;
+        const ang = j < segs ? u * TAU : 0;
+        const rAng = ang + twist;
+        let fv = 0, rv = 0, rMul = 1;
+        if (fC > 0 && f1 >= 2) {
+          fv = multiH
+            ? 0.55 * Math.cos(f1 * rAng + fp) + (f1 >= 3 ? 0.3 * Math.cos((f1 - 2) * rAng + p1) : 0) + (segs > (f1 + 2) * 2 ? 0.15 * Math.cos((f1 + 2) * rAng + fp * 2.41 + 2.5) : 0)
+            : Math.cos(f1 * ang + fp);
+          rMul += (multiH ? 0.17 : 0.12) * fC * fv;
+        }
+        if (rgA > 0) {
+          rv = 0.6 * Math.sin(rH1 * rAng + fp) + (rH2 ? 0.4 * Math.sin(rH2 * rAng - fp * 1.3 + t * 5) : 0);
+          rMul += 0.04 * Math.cos(2 * rAng + p1) + rgA * rv + swellEnv * Math.sin(ang + fp * 0.7);
+        }
+        const r = Math.max(0.003, baseScaleR * rMul);
+        const nx = fn0 * cosAng[j] + fb0 * sinAng[j];
+        const ny = fn1 * cosAng[j] + fb1 * sinAng[j];
+        const nz = fn2 * cosAng[j] + fb2 * sinAng[j];
+        // Damp vertical frame offset near groundY so dense flare rings on gnarled/leaning
+        // trunks never dip below ring 0 and invert smooth vertex normals.
+        const py = groundY !== null
+          ? Math.max(groundY, sy[i] + ny * r * clamp((sy[i] - groundY) / (r * 1.5), 0, 1))
+          : sy[i] + ny * r;
+        bkPos.push(sx[i] + nx * r, py, sz[i] + nz * r);
         bkNorm.push(nx, ny, nz);
-        bkUv.push(uTab[j], vCoord);
+        bkUv.push(u * uReps, vCoord);
+        if (bkCol) {
+          const ao =
+            aoM === 1
+              ? clamp((0.58 + 0.42 * sm01(clamp((py - baseY0) / basalSpan, 0, 1))) * (1 + (fv < 0 ? 0.16 * fC * fv : 0) + (rv < 0 ? 0.06 * rv : 0)) * forkAo, 0.48, 1)
+              : brAo;
+          bkCol.push(ao, ao, ao);
+        }
       }
     }
 
+    const idxStart = bkIdx.length;
     for (let i = 0; i < steps; i++) {
-      const a0 = firstRingStart + i * stride;
-      const b0 = a0 + stride;
-      for (let j = 0; j < segs; j++) {
-        bkIdx.push(a0 + j, a0 + j + 1, b0 + j + 1, a0 + j, b0 + j + 1, b0 + j);
+      const a0 = firstRingStart + i * stride, b0 = a0 + stride;
+      for (let j = 0; j < segs; j++) bkIdx.push(a0 + j, a0 + j + 1, b0 + j + 1, a0 + j, b0 + j + 1, b0 + j);
+    }
+    // Area-weighted smooth normals welded across the UV wrap seam (j=0 and j=segs).
+    const nRV = nSamples * stride;
+    const acc = f64(nRV * 3);
+    for (let k = idxStart; k < bkIdx.length; k += 3) {
+      const pa = bkIdx[k] * 3, pb = bkIdx[k + 1] * 3, pc = bkIdx[k + 2] * 3;
+      const e1x = bkPos[pb] - bkPos[pa], e1y = bkPos[pb + 1] - bkPos[pa + 1], e1z = bkPos[pb + 2] - bkPos[pa + 2];
+      const e2x = bkPos[pc] - bkPos[pa], e2y = bkPos[pc + 1] - bkPos[pa + 1], e2z = bkPos[pc + 2] - bkPos[pa + 2];
+      const cx = e1y * e2z - e1z * e2y, cy = e1z * e2x - e1x * e2z, cz = e1x * e2y - e1y * e2x;
+      for (let m = 0; m < 3; m++) {
+        const o = (bkIdx[k + m] - firstRingStart) * 3;
+        acc[o] += cx; acc[o + 1] += cy; acc[o + 2] += cz;
+      }
+    }
+    for (let i = 0; i <= steps; i++) {
+      const o0 = i * stride * 3, oS = o0 + segs * 3;
+      for (let c = 0; c < 3; c++) acc[o0 + c] = acc[oS + c] = acc[o0 + c] + acc[oS + c];
+    }
+    for (let k = 0; k < nRV; k++) {
+      const ok = k * 3, l = Math.hypot(acc[ok], acc[ok + 1], acc[ok + 2]);
+      if (l > 1e-10) {
+        const d = (firstRingStart + k) * 3;
+        bkNorm[d] = acc[ok] / l; bkNorm[d + 1] = acc[ok + 1] / l; bkNorm[d + 2] = acc[ok + 2] / l;
       }
     }
 
-    const addCap = (cx: number, cy: number, cz: number, ringBase: number, cnx: number, cny: number, cnz: number, flip: boolean) => {
+    const addCap = (cx: number, cy: number, cz: number, ringBase: number, cnx: number, cny: number, cnz: number, flip: boolean, capAo: number) => {
       const ci = bkPos.length / 3;
-      bkPos.push(cx, cy, cz);
-      bkNorm.push(cnx, cny, cnz);
-      bkUv.push(0.5, 0.5);
-      const r0 = ci + 1;
+      bkPos.push(cx, cy, cz); bkNorm.push(cnx, cny, cnz); bkUv.push(0.5, 0.5);
+      if (bkCol) bkCol.push(capAo, capAo, capAo);
       for (let j = 0; j < segs; j++) {
-        const idx0 = (ringBase + j) * 3;
-        bkPos.push(bkPos[idx0], bkPos[idx0 + 1], bkPos[idx0 + 2]);
+        const q = (ringBase + j) * 3;
+        bkPos.push(bkPos[q], bkPos[q + 1], bkPos[q + 2]);
         bkNorm.push(cnx, cny, cnz);
         bkUv.push(0.5 + 0.5 * cosAng[j], 0.5 + 0.5 * sinAng[j]);
+        if (bkCol) bkCol.push(bkCol[q], bkCol[q + 1], bkCol[q + 2]);
       }
       for (let j = 0; j < segs; j++) {
-        const a = r0 + j;
-        const b = r0 + ((j + 1) % segs);
-        if (flip) bkIdx.push(ci, b, a);
-        else bkIdx.push(ci, a, b);
+        const a = ci + 1 + j, b = ci + 1 + ((j + 1) % segs);
+        bkIdx.push(ci, flip ? b : a, flip ? a : b);
       }
     };
-    addCap(sx[0], groundY !== null ? groundY : sy[0], sz[0], firstRingStart, -tx[0], -ty[0], -tz[0], true);
-    addCap(sx[steps], sy[steps], sz[steps], firstRingStart + steps * stride, tx[steps], ty[steps], tz[steps], false);
+    addCap(sx[0], groundY ?? sy[0], sz[0], firstRingStart, groundY !== null ? 0 : -tx[0], groundY !== null ? -1 : -ty[0], groundY !== null ? 0 : -tz[0], true, aoM === 1 ? 0.58 : aoM === 2 ? 0.84 : 1);
+    addCap(sx[steps], sy[steps], sz[steps], firstRingStart + steps * stride, tx[steps], ty[steps], tz[steps], false, aoM === 1 ? 0.9 : 1);
 
     return {tipPos: [sx[steps], sy[steps], sz[steps]], tipDir: [tx[steps], ty[steps], tz[steps]]};
   };
@@ -1034,6 +1025,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
           bk.norm.push(nx * side, ny * side, nz * side);
         }
         bk.uv.push(LEAF_UV[i * 2], LEAF_UV[i * 2 + 1]);
+        if (bk.col) bk.col.push(1, 1, 1);
       }
     }
     bk.idx.push(
@@ -1185,13 +1177,18 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     minKeepHeight: number;
   }
 
-  const inClearZoneXZ = (p: V3, z: NormalizedClearZone): boolean => {
-    if (z.minX !== undefined && p[0] < z.minX) return false;
-    if (z.maxX !== undefined && p[0] > z.maxX) return false;
-    if (z.minZ !== undefined && p[2] < z.minZ) return false;
-    if (z.maxZ !== undefined && p[2] > z.maxZ) return false;
-    return true;
-  };
+  const inClearZoneXZ = (p: V3, z: TreePruneBounds): boolean =>
+    !(
+      (z.minX !== undefined && p[0] < z.minX) ||
+      (z.maxX !== undefined && p[0] > z.maxX) ||
+      (z.minZ !== undefined && p[2] < z.minZ) ||
+      (z.maxZ !== undefined && p[2] > z.maxZ)
+    );
+
+  const inPruneBox = (p: V3, b: TreePruneBounds): boolean =>
+    inClearZoneXZ(p, b) &&
+    !(b.minY !== undefined && p[1] < b.minY) &&
+    !(b.maxY !== undefined && p[1] > b.maxY);
 
   const prunePoint = (
     p: V3,
@@ -1201,22 +1198,11 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     rng?: () => number,
   ): boolean => {
     if (clearHeight !== null && p[1] < clearHeight) return false;
-    if (prune) {
-      if (prune.minX !== undefined && p[0] < prune.minX) return false;
-      if (prune.maxX !== undefined && p[0] > prune.maxX) return false;
-      if (prune.minY !== undefined && p[1] < prune.minY) return false;
-      if (prune.maxY !== undefined && p[1] > prune.maxY) return false;
-      if (prune.minZ !== undefined && p[2] < prune.minZ) return false;
-      if (prune.maxZ !== undefined && p[2] > prune.maxZ) return false;
-    }
-    if (clearZones && clearZones.length > 0) {
-      for (let i = 0; i < clearZones.length; i++) {
-        const z = clearZones[i];
-        if (!inClearZoneXZ(p, z)) continue;
-        if (p[1] < z.clearHeight) {
-          if (z.keepFraction > 0 && p[1] >= z.minKeepHeight && rng && rng() < z.keepFraction) {
-            continue;
-          }
+    if (prune && !inPruneBox(p, prune)) return false;
+    if (clearZones) {
+      for (const z of clearZones) {
+        if (inClearZoneXZ(p, z) && p[1] < z.clearHeight) {
+          if (z.keepFraction > 0 && p[1] >= z.minKeepHeight && rng && rng() < z.keepFraction) continue;
           return false;
         }
       }
@@ -1232,17 +1218,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     prune: TreePruneBounds | null,
   ): V3 | null => {
     if (!prune) return target;
-    // Check if `start` itself is already outside the prune box.
-    if (
-      (prune.minX !== undefined && start[0] < prune.minX) ||
-      (prune.maxX !== undefined && start[0] > prune.maxX) ||
-      (prune.minY !== undefined && start[1] < prune.minY) ||
-      (prune.maxY !== undefined && start[1] > prune.maxY) ||
-      (prune.minZ !== undefined && start[2] < prune.minZ) ||
-      (prune.maxZ !== undefined && start[2] > prune.maxZ)
-    ) {
-      return null;
-    }
+    if (!inPruneBox(start, prune)) return null;
     const dx = target[0] - start[0];
     const dy = target[1] - start[1];
     const dz = target[2] - start[2];
@@ -1277,41 +1253,18 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     const rng = createRng(seed);
     const foliage = opts.foliage !== false;
 
-    const defaultHeights: Record<TreeHabit, number> = {
-      spreading: 8.0,
-      oval: 7.0,
-      columnar: 9.0,
-      conifer: 10.0,
-      'multi-stem': 5.0,
-      palm: 7.0,
+    // [height, spreadRatio, forkHeight, gnarl] per habit
+    const habitDefs: Record<TreeHabit, [number, number, number, number]> = {
+      spreading: [8, 0.95, 0.32, 0.38],
+      oval: [7, 0.65, 0.36, 0.24],
+      columnar: [9, 0.26, 0.24, 0.1],
+      conifer: [10, 0.42, 0.18, 0.1],
+      'multi-stem': [5, 0.86, 0.1, 0.34],
+      palm: [7, 0.56, 0.86, 0.22],
     };
-    const defaultSpreadRatio: Record<TreeHabit, number> = {
-      spreading: 0.95,
-      oval: 0.65,
-      columnar: 0.26,
-      conifer: 0.42,
-      'multi-stem': 0.86,
-      palm: 0.56,
-    };
-    const defaultFork: Record<TreeHabit, number> = {
-      spreading: 0.32,
-      oval: 0.36,
-      columnar: 0.24,
-      conifer: 0.18,
-      'multi-stem': 0.1,
-      palm: 0.86,
-    };
-    const defaultGnarl: Record<TreeHabit, number> = {
-      spreading: 0.38,
-      oval: 0.24,
-      columnar: 0.1,
-      conifer: 0.1,
-      'multi-stem': 0.34,
-      palm: 0.22,
-    };
-
-    const height = clamp(num(opts.height, defaultHeights[habit]), 0.8, 40);
-    const spread = clamp(num(opts.spread, height * defaultSpreadRatio[habit]), 0.3, 40);
+    const hDef = habitDefs[habit];
+    const height = clamp(num(opts.height, hDef[0]), 0.8, 40);
+    const spread = clamp(num(opts.spread, height * hDef[1]), 0.3, 40);
     const defaultDiam =
       habit === 'palm'
         ? clamp(height * 0.052, 0.22, 0.55)
@@ -1320,45 +1273,33 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
           : clamp(height * 0.055, 0.12, 1.4);
     const trunkDiameter = clamp(num(opts.trunkDiameter, defaultDiam), 0.03, 3.0);
     const trunkR = trunkDiameter * 0.5;
-    const hasExplicitFork =
-      opts.forkHeight !== undefined &&
-      opts.forkHeight !== null &&
-      Number.isFinite(Number(opts.forkHeight));
-    const forkHeight = clamp(num(opts.forkHeight, defaultFork[habit]), 0.08, 0.9);
-    const gnarl = clamp(num(opts.gnarl, defaultGnarl[habit]), 0, 1);
+    const hasExplicitFork = opts.forkHeight != null && Number.isFinite(Number(opts.forkHeight));
+    const forkHeight = clamp(num(opts.forkHeight, hDef[2]), 0.08, 0.9);
+    const gnarl = clamp(num(opts.gnarl, hDef[3]), 0, 1);
     const rootFlare = clamp(num(opts.rootFlare, habit === 'palm' ? 1.35 : 1.65), 1, 2.5);
+    const barkUvScale = clamp(num(opts.barkUvScale, 0.9), 0.15, 6.0);
 
-    let leanX = 0;
-    let leanZ = 0;
+    let leanX = 0, leanZ = 0;
     if (Array.isArray(opts.lean) && opts.lean.length >= 2) {
       leanX = clamp(num(opts.lean[0], 0), -height * 0.6, height * 0.6);
       leanZ = clamp(num(opts.lean[1], 0), -height * 0.6, height * 0.6);
-    } else if (typeof opts.lean === 'number' && Number.isFinite(opts.lean)) {
-      leanX = clamp(opts.lean, -height * 0.6, height * 0.6);
+    } else if (optNum(opts.lean) !== undefined) {
+      leanX = clamp(opts.lean as number, -height * 0.6, height * 0.6);
     }
 
-    const clearHeight =
-      opts.crown && typeof opts.crown.clearHeight === 'number' && Number.isFinite(opts.crown.clearHeight)
-        ? clamp(opts.crown.clearHeight, 0, height * 0.92)
-        : null;
-    const prune: TreePruneBounds | null =
-      opts.crown && opts.crown.prune && typeof opts.crown.prune === 'object'
-        ? opts.crown.prune
-        : null;
+    const cr = opts.crown;
+    const chRaw = optNum(cr?.clearHeight);
+    const clearHeight = chRaw !== undefined ? clamp(chRaw, 0, height * 0.92) : null;
+    const prune: TreePruneBounds | null = cr?.prune && typeof cr.prune === 'object' ? cr.prune : null;
     const clearZones: NormalizedClearZone[] | null =
-      opts.crown && Array.isArray(opts.crown.clearZones) && opts.crown.clearZones.length > 0
-        ? opts.crown.clearZones
-            .filter(
-              (z): z is TreeClearZone =>
-                Boolean(z && typeof z === 'object' && typeof z.clearHeight === 'number' && Number.isFinite(z.clearHeight)),
-            )
+      cr && Array.isArray(cr.clearZones) && cr.clearZones.length > 0
+        ? cr.clearZones
+            .filter((z): z is TreeClearZone => Boolean(z && typeof z === 'object' && optNum(z.clearHeight) !== undefined))
             .map((z) => {
               const ch = clamp(z.clearHeight, 0, height * 0.95);
               return {
-                minX: typeof z.minX === 'number' && Number.isFinite(z.minX) ? z.minX : undefined,
-                maxX: typeof z.maxX === 'number' && Number.isFinite(z.maxX) ? z.maxX : undefined,
-                minZ: typeof z.minZ === 'number' && Number.isFinite(z.minZ) ? z.minZ : undefined,
-                maxZ: typeof z.maxZ === 'number' && Number.isFinite(z.maxZ) ? z.maxZ : undefined,
+                minX: optNum(z.minX), maxX: optNum(z.maxX),
+                minZ: optNum(z.minZ), maxZ: optNum(z.maxZ),
                 clearHeight: ch,
                 keepFraction: clamp(num(z.keepFraction, 0), 0, 1),
                 minKeepHeight: clamp(num(z.minKeepHeight, 0), 0, ch),
@@ -1368,36 +1309,24 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     const zoneClearAt = (p: V3): number | null => {
       if (!clearZones) return null;
       let maxH: number | null = null;
-      for (let i = 0; i < clearZones.length; i++) {
-        const z = clearZones[i];
-        if (inClearZoneXZ(p, z) && z.keepFraction === 0) {
-          if (maxH === null || z.clearHeight > maxH) maxH = z.clearHeight;
-        }
+      for (const z of clearZones) {
+        if (inClearZoneXZ(p, z) && z.keepFraction === 0 && (maxH === null || z.clearHeight > maxH)) maxH = z.clearHeight;
       }
       return maxH;
     };
     const defaultLeafSize = clamp(Math.min(0.18, spread * 0.14), 0.04, 0.18);
-    const leafSize =
-      opts.crown && typeof opts.crown.leafSize === 'number' && Number.isFinite(opts.crown.leafSize)
-        ? clamp(opts.crown.leafSize, 0.04, 0.55)
-        : defaultLeafSize;
-    const crownDensity =
-      opts.crown && typeof opts.crown.density === 'number' && Number.isFinite(opts.crown.density)
-        ? clamp(opts.crown.density, 0.2, 2.5)
-        : 1.0;
-    // Keep broadleaf sprig instances at a realistic bounded physical scale (~0.30..1.15 m)
-    // so large mature trees scale canopy volume by sprig COUNT, not giant leaves.
+    const lsRaw = optNum(cr?.leafSize);
+    const leafSize = lsRaw !== undefined ? clamp(lsRaw, 0.04, 0.55) : defaultLeafSize;
+    const cdRaw = optNum(cr?.density);
+    const crownDensity = cdRaw !== undefined ? clamp(cdRaw, 0.2, 2.5) : 1.0;
     const sprigNominalScale =
       habit === 'columnar'
         ? clamp(spread * 0.32, 0.30, 0.92)
         : clamp(0.45 + spread * 0.06, 0.45, 1.15);
     const localLeafLen = clamp(leafSize / sprigNominalScale, 0.06, 0.38);
     const crownCloudFactor = clamp(spread / 5.5, 0.55, 2.6);
-
-    const maxTriangles =
-      typeof opts.maxTriangles === 'number' && Number.isFinite(opts.maxTriangles)
-        ? clamp(Math.floor(opts.maxTriangles), 120, MAX_TRIS)
-        : null;
+    const mtRaw = optNum(opts.maxTriangles);
+    const maxTriangles = mtRaw !== undefined ? clamp(Math.floor(mtRaw), 120, MAX_TRIS) : null;
 
     // Effective detail parameters scaled down if maxTriangles is tight.
     let barkDetail = detail;
@@ -1416,19 +1345,29 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       clampedByBudget = true;
     }
 
-    const trunkSegs = barkDetail === 'low' ? 5 : barkDetail === 'high' ? 9 : 7;
-    const limbSegs = barkDetail === 'low' ? 4 : barkDetail === 'high' ? 7 : 5;
-    const twigSegs = barkDetail === 'low' ? 3 : barkDetail === 'high' ? 5 : 4;
-    const trunkSteps = barkDetail === 'low' ? 5 : barkDetail === 'high' ? 10 : 7;
-    const limbSteps = barkDetail === 'low' ? 4 : barkDetail === 'high' ? 7 : 5;
-    const twigSteps = barkDetail === 'low' ? 3 : barkDetail === 'high' ? 5 : 4;
+    const isMulti = habit === 'multi-stem';
+    const stemCount = isMulti ? (barkDetail === 'low' ? 3 : 4) : 1;
+    const tight = maxTriangles !== null && maxTriangles < (isMulti ? 1800 : 1200);
+    const dTier = barkDetail === 'low' ? 0 : barkDetail === 'high' ? 2 : 1;
+    const dScale = (b: number, k: number, lo: number, hi: number) => clamp(Math.round(b + trunkDiameter * k), lo, hi);
+    const trunkSegs = tight ? 6 : dTier === 0 ? dScale(7, 3, 8, 11) : dTier === 2 ? dScale(14, 11, 16, 28) : dScale(10, 8, 12, 20);
+    const limbSegs = dTier === 0 ? 4 : dTier === 2 ? dScale(6, 2.5, 7, 10) : dScale(5, 2, 5, 8);
+    const twigSegs = 3 + dTier;
+    const trunkSteps = tight ? 6 : dTier === 0 ? 8 : dTier === 2 ? dScale(14, 6, 15, 22) : dScale(10, 4, 11, 16);
+    const limbSteps = dTier === 0 ? 4 : dTier === 2 ? 7 : 5;
+    const twigSteps = 3 + dTier;
+    const trunkRgA = dTier === 0 || habit === 'palm' ? 0 : habit === 'spreading' || habit === 'conifer' ? 0.018 : habit === 'oval' ? 0.013 : 0.008;
 
     const barkBuilder = createBuilder(1);
     const instances: FoliageInstance[] = [];
     let branchCount = 0;
+    const estTrunkTris = trunkSegs * (trunkSteps + 1) * stemCount * 2;
+    const trunkOpts = (rf: number, extra?: {flutes?: number; ringFreq?: number; ringAmp?: number}) => ({
+      rootFlare: rf, flutePhase: rng() * TAU, groundBottom: true, uvS: barkUvScale, rgA: trunkRgA, ao: 1 as const, ...extra,
+    });
     const budgetBranches =
       maxTriangles !== null
-        ? Math.max(2, Math.floor((maxTriangles * 0.55) / Math.max(24, limbSegs * limbSteps * 2 + limbSegs * 2)))
+        ? Math.max(2, Math.floor(Math.max(0, maxTriangles * 0.55 - estTrunkTris) / Math.max(24, limbSegs * (limbSteps + 1) * 2)))
         : MAX_BRANCHES;
     const maxBranches = Math.min(MAX_BRANCHES, budgetBranches, Math.max(6, Math.floor(80 * branchScale)));
 
@@ -1516,7 +1455,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       const pts: V3[] = [start, p1, p2, p3];
       // Taper clipped leaders smoothly into slender tips instead of terminating as blunt stubs.
       const effREnd = wasClipped ? Math.min(rEnd, Math.max(0.008, rStart * 0.22)) : rEnd;
-      const res = addSplineTube(barkBuilder, 0, pts, rStart, effREnd, segs, steps);
+      const res = addSplineTube(barkBuilder, 0, pts, rStart, effREnd, segs, steps, {uvS: barkUvScale, ao: 2});
       branchCount++;
       return {pts, tip: res.tipPos, tipDir: res.tipDir, pruned: false, tipRadius: effREnd};
     };
@@ -1542,8 +1481,12 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         trunkR,
         trunkR * 0.62,
         trunkSegs,
-        Math.max(trunkSteps, 8),
-        {rootFlare, flutes: 4, flutePhase: rng() * TAU, ringFreq: Math.max(8, Math.round(stipeH * 2.5)), ringAmp: 0.045, groundBottom: true},
+        Math.max(trunkSteps, 10),
+        trunkOpts(rootFlare, {
+          flutes: 4,
+          ringFreq: Math.max(8, Math.round(stipeH * 2.5)),
+          ringAmp: 0.045,
+        }),
       );
       trunkTopPos = res.tipPos;
       // Crownshaft collar
@@ -1555,6 +1498,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         trunkR * 0.55,
         trunkSegs,
         2,
+        {uvS: barkUvScale, ao: 2},
       );
       const crownBase = v3Add(trunkTopPos, [0, height * 0.045, 0]);
       if (foliage) {
@@ -1598,12 +1542,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         [leanX * 0.68 + (rng() - 0.5) * gnarl * 0.2, height * 0.68, leanZ * 0.68 + (rng() - 0.5) * gnarl * 0.2],
         [leanX, height * 0.96, leanZ],
       ];
-      addSplineTube(barkBuilder, 0, leaderPts, trunkR, Math.max(0.015, trunkR * 0.12), trunkSegs, trunkSteps, {
-        rootFlare,
-        flutes: 5,
-        flutePhase: rng() * TAU,
-        groundBottom: true,
-      });
+      addSplineTube(barkBuilder, 0, leaderPts, trunkR, Math.max(0.015, trunkR * 0.12), trunkSegs, trunkSteps, trunkOpts(rootFlare));
       trunkTopPos = evalCatmullRom(leaderPts, forkHeight);
 
       const minStartY = clearHeight !== null ? Math.max(height * forkHeight, clearHeight) : height * forkHeight;
@@ -1640,8 +1579,6 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       addFoliageCluster([leanX, height * 0.95, leanZ], clamp(spread * 0.24, 0.4, 1.4), [0, 1, 0], 2);
     } else {
       // Broadleaf habits: spreading, oval, columnar, multi-stem.
-      const isMulti = habit === 'multi-stem';
-      const stemCount = isMulti ? (detail === 'low' ? 3 : 4) : 1;
       const baseForkY = height * forkHeight;
 
       const growBranchRecursive = (
@@ -1795,8 +1732,10 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
               : baseForkY;
         const topSpread = isMulti ? spread * 0.16 : 0;
         const wiggleScale = Math.min(height, stemTopH * 2.5) * 0.1;
-        const midWiggleX = (rng() - 0.5) * gnarl * wiggleScale;
-        const midWiggleZ = (rng() - 0.5) * gnarl * wiggleScale;
+        const w1x = (rng() - 0.5) * gnarl * wiggleScale * 0.75;
+        const w1z = (rng() - 0.5) * gnarl * wiggleScale * 0.75;
+        const w2x = (rng() - 0.5) * gnarl * wiggleScale;
+        const w2z = (rng() - 0.5) * gnarl * wiggleScale;
         // Apply `lean` directly at the crown fork (`stemTopH`) for spreading/oval/multi-stem
         // broadleaf trunks (clamped against stemTopH so low forks stay physically plausible);
         // columnar trunks reach ~82% of height so scale proportionally along the leader.
@@ -1816,18 +1755,13 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
         ];
         const pts: V3[] = [
           startPt,
-          [lerp(startPt[0], topPt[0], 0.35) + midWiggleX, stemTopH * 0.35, lerp(startPt[2], topPt[2], 0.35) + midWiggleZ],
-          [lerp(startPt[0], topPt[0], 0.7) - midWiggleX * 0.6, stemTopH * 0.7, lerp(startPt[2], topPt[2], 0.7) - midWiggleZ * 0.6],
+          [lerp(startPt[0], topPt[0], 0.32) + w1x, stemTopH * 0.32, lerp(startPt[2], topPt[2], 0.32) + w1z],
+          [lerp(startPt[0], topPt[0], 0.68) + w2x, stemTopH * 0.68, lerp(startPt[2], topPt[2], 0.68) + w2z],
           topPt,
         ];
         const stemR0 = isMulti ? trunkR * (0.78 + 0.25 * rng()) : trunkR;
         const stemR1 = stemR0 * (habit === 'columnar' ? 0.25 : 0.62);
-        const res = addSplineTube(barkBuilder, 0, pts, stemR0, stemR1, trunkSegs, trunkSteps, {
-          rootFlare: isMulti ? Math.min(rootFlare, 1.35) : rootFlare,
-          flutes: 5,
-          flutePhase: rng() * TAU,
-          groundBottom: true,
-        });
+        const res = addSplineTube(barkBuilder, 0, pts, stemR0, stemR1, trunkSegs, trunkSteps, trunkOpts(isMulti ? Math.min(rootFlare, 1.35) : rootFlare));
         trunkCurves.push(pts);
         if (s === 0) trunkTopPos = res.tipPos;
       }
@@ -2028,6 +1962,9 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     const db = dst.getBucket(dstMatIdx);
     const vOff = db.pos.length / 3;
     const vCount = src.pos.length / 3;
+    if (src.col && !db.col) db.col = new Array<number>(db.pos.length).fill(1);
+    const sc = src.col;
+    const dc = db.col;
     for (let i = 0; i < vCount; i++) {
       const i3 = i * 3;
       const i2 = i * 2;
@@ -2038,6 +1975,10 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       db.pos.push(wp[0], wp[1], wp[2]);
       db.norm.push(wn[0], wn[1], wn[2]);
       db.uv.push(src.uv[i2], src.uv[i2 + 1]);
+      if (dc) {
+        if (sc) dc.push(sc[i3], sc[i3 + 1], sc[i3 + 2]);
+        else dc.push(1, 1, 1);
+      }
     }
     for (let i = 0; i < src.idx.length; i++) {
       db.idx.push(src.idx[i] + vOff);
@@ -2112,7 +2053,7 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
       barkGeom.userData = {frames: data.frames};
       const barkMat =
         materials?.bark ??
-        new MeshStandardMaterial({color: pal.bark, roughness: 0.92, metalness: 0.0});
+        new MeshStandardMaterial({color: pal.bark, roughness: 0.92, metalness: 0.0, vertexColors: true});
       const trunkMesh = new Mesh(barkGeom, barkMat);
       trunkMesh.name = 'Trunk';
 
@@ -3745,114 +3686,59 @@ export function installLandscapeKit(threeNs: any, reg?: any): any {
     }
   }
 
+  const SLOT_COL: Record<string, number> = {
+    bark: 0x6c5846, foliage: 0x5c8a45, surface: 0x6a8348, skirt: 0x2c2c2c,
+    wall: 0x8d887e, coping: 0xb8b2a6, curb: 0xb8b2a6, boards: 0x8e6b48,
+    posts: 0x4a423a, backing: 0x26221e,
+  };
   // Resolve slot-keyed materials matching `geo.userData.materialSlots` (mirrors THREE.Furniture.materials).
   // tslint:disable-next-line:no-any
   const materials = (geo: any, spec?: Record<string, unknown> | any): any => {
     const slots: string[] = Array.isArray(geo?.userData?.materialSlots) ? geo.userData.materialSlots : [];
-    const fallback = (slot: string) => {
-      const col =
-        slot === 'bark' ? 0x6c5846 :
-        slot === 'foliage' ? 0x5c8a45 :
-        slot === 'surface' ? 0x6a8348 :
-        slot === 'skirt' ? 0x2c2c2c :
-        slot === 'wall' ? 0x8d887e :
-        slot === 'coping' || slot === 'curb' ? 0xb8b2a6 :
-        slot === 'boards' ? 0x8e6b48 :
-        slot === 'posts' ? 0x4a423a :
-        slot === 'backing' ? 0x26221e : 0x888888;
-      return new MeshStandardMaterial({color: col, roughness: 0.86, metalness: 0.0});
-    };
+    const hasOwn = Object.prototype.hasOwnProperty;
+    const hasCol = Boolean(geo?.attributes?.color);
+    const mkM = (o: Record<string, unknown>, slot: string) =>
+      new MeshStandardMaterial({roughness: 0.86, metalness: 0, ...(slot === 'bark' && hasCol ? {vertexColors: true} : null), ...o});
+    const fallback = (slot: string) =>
+      mkM({color: hasOwn.call(SLOT_COL, slot) ? SLOT_COL[slot] : 0x888888, ...(slot === 'bark' && hasCol ? {roughness: 0.92} : null)}, slot);
     // tslint:disable-next-line:no-any
     const lookupFinishPreset = (name: string): any => {
       for (const nsKey of ['Interior', 'Furniture']) {
         // tslint:disable-next-line:no-any
         let ns: any = reg?.authorNamespace?.[nsKey];
-        if (!ns) {
-          try {
-            if (nsKey in threeNs) ns = threeNs[nsKey];
-          } catch {
-            ns = undefined;
-          }
-        }
-        const presets = ns && ns.FINISH_PRESETS;
-        if (presets && Object.prototype.hasOwnProperty.call(presets, name)) {
-          return presets[name];
-        }
+        if (!ns) { try { if (nsKey in threeNs) ns = threeNs[nsKey]; } catch {} }
+        const presets = ns?.FINISH_PRESETS;
+        if (presets && hasOwn.call(presets, name)) return presets[name];
       }
       return undefined;
     };
     // tslint:disable-next-line:no-any
     const coerceMat = (v: any, slot: string): any => {
-      if (v === undefined || v === null) return fallback(slot);
+      if (v == null) return fallback(slot);
       if (typeof v === 'object' && v.isMaterial) return v;
-      if (typeof v === 'number') {
-        return new MeshStandardMaterial({color: v, roughness: 0.86, metalness: 0.0});
-      }
+      if (typeof v === 'number') return mkM({color: v}, slot);
       if (typeof v === 'string') {
         const p = lookupFinishPreset(v);
-        if (p) {
-          return new MeshStandardMaterial({
-            color: p.color,
-            roughness: p.roughness ?? 0.86,
-            metalness: p.metalness ?? 0.0,
-          });
-        }
-        return new MeshStandardMaterial({color: v, roughness: 0.86, metalness: 0.0});
+        return mkM(p ? {color: p.color, roughness: p.roughness ?? 0.86, metalness: p.metalness ?? 0} : {color: v}, slot);
       }
-      if (typeof v === 'object' && !Array.isArray(v)) {
-        return new MeshStandardMaterial({roughness: 0.86, metalness: 0.0, ...v});
-      }
-      return fallback(slot);
+      return typeof v === 'object' && !Array.isArray(v) ? mkM(v, slot) : fallback(slot);
     };
-    const MAT_OPT_KEYS = ['color', 'map', 'roughness', 'metalness', 'side', 'opacity', 'transparent', 'emissive', 'normalMap', 'roughnessMap'];
-    // tslint:disable-next-line:no-any
+    const MAT_OPT_KEYS = 'color map roughness metalness side opacity transparent emissive normalMap roughnessMap'.split(' ');
     const isSingleMatOpts = (obj: any): boolean =>
-      obj &&
-      typeof obj === 'object' &&
-      !Array.isArray(obj) &&
-      !obj.isMaterial &&
-      slots.every((s) => !Object.prototype.hasOwnProperty.call(obj, s)) &&
-      MAT_OPT_KEYS.some((k) => Object.prototype.hasOwnProperty.call(obj, k));
-
-    if (slots.length === 0) {
-      if (Array.isArray(spec)) return spec.length > 0 ? coerceMat(spec[0], 'surface') : fallback('surface');
-      return spec !== undefined && spec !== null ? coerceMat(spec, 'surface') : fallback('surface');
-    }
+      obj && typeof obj === 'object' && !Array.isArray(obj) && !obj.isMaterial &&
+      slots.every((s) => !hasOwn.call(obj, s)) && MAT_OPT_KEYS.some((k) => hasOwn.call(obj, k));
+    const oneOr = (out: any[]) => (out.length === 1 ? out[0] : out);
+    if (slots.length === 0) return Array.isArray(spec) ? (spec.length ? coerceMat(spec[0], 'surface') : fallback('surface')) : coerceMat(spec, 'surface');
     if (Array.isArray(spec)) {
-      if (spec.length === 0) {
-        const out = slots.map((s) => fallback(s));
-        return out.length === 1 ? out[0] : out;
-      }
-      const postsIdx = slots.indexOf('posts');
-      const out = slots.map((s, i) => {
-        const raw =
-          spec[i] !== undefined
-            ? spec[i]
-            : s === 'backing' && postsIdx >= 0 && spec[postsIdx] !== undefined
-              ? spec[postsIdx]
-              : spec[spec.length - 1];
-        return coerceMat(raw, s);
-      });
-      return out.length === 1 ? out[0] : out;
+      if (!spec.length) return oneOr(slots.map(fallback));
+      const pi = slots.indexOf('posts');
+      return oneOr(slots.map((s, i) => coerceMat(spec[i] !== undefined ? spec[i] : s === 'backing' && pi >= 0 && spec[pi] !== undefined ? spec[pi] : spec[spec.length - 1], s)));
     }
     if (spec && typeof spec === 'object' && !spec.isMaterial && !isSingleMatOpts(spec)) {
-      const hasOwn = Object.prototype.hasOwnProperty;
-      const out = slots.map((s) => {
-        const raw = hasOwn.call(spec, s)
-          ? spec[s]
-          : s === 'backing' && hasOwn.call(spec, 'posts')
-            ? spec.posts
-            : undefined;
-        return coerceMat(raw, s);
-      });
-      return out.length === 1 ? out[0] : out;
+      return oneOr(slots.map((s) => coerceMat(hasOwn.call(spec, s) ? spec[s] : s === 'backing' && hasOwn.call(spec, 'posts') ? spec.posts : undefined, s)));
     }
-    if (spec !== undefined && spec !== null) {
-      const m = coerceMat(spec, slots[0]);
-      return slots.length === 1 ? m : slots.map(() => m);
-    }
-    const out = slots.map((s) => fallback(s));
-    return out.length === 1 ? out[0] : out;
+    if (spec != null) { const m = coerceMat(spec, slots[0]); return oneOr(slots.map(() => m)); }
+    return oneOr(slots.map(fallback));
   };
 
   const Landscape = {

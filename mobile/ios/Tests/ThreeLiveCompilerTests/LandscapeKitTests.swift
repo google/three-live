@@ -88,6 +88,8 @@ final class LandscapeKitTests: XCTestCase {
       habit: 'spreading',
       height: 7.0,
       spread: 6.5,
+      trunkDiameter: 0.7,
+      barkUvScale: 0.9,
       crown: { leafSize: 0.14, clearZones: [{ minX: 1.0, maxX: 5.0, clearHeight: 5.0 }] },
       seed: 11,
       detail: 'low',
@@ -131,6 +133,24 @@ final class LandscapeKitTests: XCTestCase {
       XCTAssertEqual(prims.count, 4, "Vertical shiplap fence with skirtHeight should emit 4 primitives (boards, posts, skirt, backing)")
     } else {
       XCTFail("Unable to inspect LandFence primitives in compiled GLB")
+    }
+
+    // Verify LandOak Trunk emits neutral vertex-color AO (COLOR_0) with barkUvScale enabled
+    if let jsonLen = glb.count >= 20 ? Int(glb.subdata(in: 12..<16).withUnsafeBytes { $0.load(as: UInt32.self) }) : nil,
+       glb.count >= 20 + jsonLen,
+       let gltf = try JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jsonLen))) as? [String: Any],
+       let nodes = gltf["nodes"] as? [[String: Any]],
+       let meshes = gltf["meshes"] as? [[String: Any]],
+       let oakNode = nodes.first(where: { ($0["name"] as? String) == "LandOak" }),
+       let childIdxs = oakNode["children"] as? [Int],
+       let trunkNode = childIdxs.compactMap({ $0 < nodes.count ? nodes[$0] : nil }).first(where: { ($0["name"] as? String) == "Trunk" }),
+       let tMeshIdx = trunkNode["mesh"] as? Int,
+       tMeshIdx < meshes.count,
+       let tPrims = meshes[tMeshIdx]["primitives"] as? [[String: Any]],
+       let attrs = tPrims.first?["attributes"] as? [String: Any] {
+      XCTAssertNotNil(attrs["COLOR_0"], "createTree Trunk should emit vertex-color AO (COLOR_0)")
+    } else {
+      XCTFail("Unable to inspect LandOak Trunk primitive in compiled GLB")
     }
   }
 

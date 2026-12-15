@@ -10858,13 +10858,43 @@ fn test_kit_landscape_and_furniture_polish_e2e() {
         if (!g1 || g1 !== g2) {
             throw new Error('Expected cached sprig BufferGeometry reuse across createTree calls');
         }
-        scene.add(oak1, oak2);
+        // 4. General trunk realism: diameter-aware segs, metric integer barkUvScale, upward flare normals, neutral COLOR_0 AO
+        const hero = THREE.Landscape.createTree({
+            habit: 'spreading',
+            height: 12,
+            trunkDiameter: 1.2,
+            rootFlare: 1.85,
+            barkUvScale: 0.9,
+            foliage: false,
+            seed: 12,
+            detail: 'medium',
+        });
+        hero.name = 'HeroTrunkTree';
+        const hTrunk = hero.children.find(c => c.name === 'Trunk');
+        const hGeo = hTrunk.geometry;
+        const hUv = hGeo.attributes.uv.array;
+        const hN = hGeo.attributes.normal.array;
+        const hC = hGeo.attributes.color?.array;
+        let hSegs = 0;
+        for (let j = 1; j < 40; j++) { if (Math.abs(hUv[j * 2 + 1]) > 1e-6) { hSegs = j - 1; break; } }
+        if (hSegs < 16) throw new Error('Expected diameter-aware trunkSegs >= 16, got ' + hSegs);
+        const hUMax = hUv[hSegs * 2];
+        if (hUMax < 3 || Math.abs(hUMax - Math.round(hUMax)) > 1e-5) {
+            throw new Error('Expected seamless integer metric uReps >= 3, got ' + hUMax);
+        }
+        let nySum = 0;
+        for (let j = 0; j < hSegs; j++) nySum += hN[j * 3 + 1];
+        if (nySum / hSegs <= 0.08) throw new Error('Expected upward-tilted flare normals');
+        if (!hC || !hTrunk.material.vertexColors || hC[0] >= 0.7 || Math.abs(hC[0] - hC[1]) > 1e-6 || Math.abs(hC[1] - hC[2]) > 1e-6) {
+            throw new Error('Expected neutral grayscale basal vertex-color AO');
+        }
+        scene.add(oak1, oak2, hero);
     "#;
 
     let validated = validate_three_script(script).expect("validate_three_script kit polish");
     assert!(
-        !validated.diagnostics.iter().any(|d| d.severity == "error"),
-        "Unexpected errors: {:?}",
+        !validated.diagnostics.iter().any(|d| d.severity == "error" || d.code == "TL211"),
+        "Unexpected errors or unknown-key warnings: {:?}",
         validated.diagnostics
     );
     let glb = transcode_three_to_glb(script).expect("transcode_three_to_glb kit polish");
@@ -10889,6 +10919,17 @@ fn test_kit_landscape_and_furniture_polish_e2e() {
     assert_ne!(
         fence_prims[1]["material"], fence_prims[3]["material"],
         "ShiplapFence backing primitive must have its own darker material distinct from posts"
+    );
+    // Verify HeroTrunkTree's Trunk primitive exports COLOR_0 neutral basal AO into GLB
+    let hero_node = nodes
+        .iter()
+        .find(|n| n["name"].as_str() == Some("HeroTrunkTree"))
+        .expect("HeroTrunkTree node");
+    let hero_child_idx = hero_node["children"][0].as_u64().expect("Trunk child") as usize;
+    let hero_mesh_idx = nodes[hero_child_idx]["mesh"].as_u64().expect("Trunk mesh") as usize;
+    assert!(
+        meshes[hero_mesh_idx]["primitives"][0]["attributes"]["COLOR_0"].is_number(),
+        "HeroTrunkTree Trunk must export COLOR_0 vertex AO in GLB"
     );
     let usdz = transcode_three_to_usdz(script).expect("transcode_three_to_usdz kit polish");
     assert!(usdz.len() > 4096, "Expected non-trivial USDZ output");
