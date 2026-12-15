@@ -495,7 +495,10 @@ export interface SharedThreeLiveRegistry {
    * fall back cleanly to standard PMREM environment reflections.
    */
   // tslint:disable-next-line:no-any
-  createPlanarMirrorController?: (threeDeps?: Record<string, any>) => PlanarMirrorControllerLike;
+  createPlanarMirrorController?: (
+    threeDeps?: Record<string, any>,
+    config?: {readonly maxVramBytes?: number; readonly maxInactiveFrames?: number},
+  ) => PlanarMirrorControllerLike;
   /**
    * Optional synthetic-mesh synchronization host installed by `three-xr` and
    * `xr/plugins/common` for dynamically generated XR/plugin geometry (reticle,
@@ -724,7 +727,11 @@ export interface PlanarMirrorControllerLike {
   readonly isDormant?: boolean;
   readonly lastActiveCount?: number;
   readonly lastRenderedCount?: number;
+  readonly vramUsageBytes?: number;
+  readonly maxVramBytes?: number;
+  readonly evictionCount?: number;
   readonly mirrors?: readonly unknown[];
+  releaseInactiveTargets?(): number;
   invalidate(): void;
   collectFromScene(root: unknown, gltf?: unknown): void;
   render(

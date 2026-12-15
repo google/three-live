@@ -27,12 +27,19 @@ import {getSharedRegistry} from '../src/plugin';
 import {ThreeJsView} from '../src/three-js-view';
 
 import {
+  MAX_PLANAR_MIRROR_VRAM_BYTES,
   PlanarMirrorController,
   applyObliqueClipPlane,
   buildPlanarReflectionMatrix,
+  computeDepth2ReflectedCameraTransform,
+  computeDepth2SiblingKooimaCamera,
   computeKooimaMirrorCamera,
+  computeMirrorRenderTargetSize,
   computeReflectedCameraTransform,
+  estimateMirrorRenderTargetBytes,
   evaluatePlanarMirrorGate,
+  halveMirrorRenderTargetSize,
+  isQuadVisibleInMirrorFrustum,
 } from '../src/planar-mirror';
 import {
   normalizeXRTraits,
@@ -579,6 +586,9 @@ function runTests() {
       visB: boolean;
       isOrigA: boolean;
       isOrigB: boolean;
+      camPos: [number, number, number];
+      boundTexA: any;
+      boundTexB: any;
     }
     const passLogs: PassLog[] = [];
     let currentRt: any = null;
@@ -592,13 +602,16 @@ function runTests() {
         currentRt = rt;
       },
       clear: () => {},
-      render: () => {
+      render: (_s: any, c: any) => {
         passLogs.push({
           rt: currentRt,
           visA: mirrorA.visible,
           visB: mirrorB.visible,
           isOrigA: mirrorA.material === matA,
           isOrigB: mirrorB.material === matB,
+          camPos: [c.position.x, c.position.y, c.position.z],
+          boundTexA: (mirrorA.material as any)?.uniforms?.tDiffuse?.value ?? null,
+          boundTexB: (mirrorB.material as any)?.uniforms?.tDiffuse?.value ?? null,
         });
       },
     } as any;
@@ -607,31 +620,51 @@ function runTests() {
     assert.equal(ctrl2.collectFromScene(room), 2);
     assert.equal(ctrl2.render(gl2Mock, room, cam), 2);
     assert.equal(ctrl2.lastActiveCount, 2);
-    assert.equal(ctrl2.lastRenderedCount, 4, 'Pass 1 (2) + Pass 2 (2) = 4 offscreen renders');
+    assert.equal(ctrl2.lastRenderedCount, 4, '2 mirrors x (1 depth-2 sibling + 1 primary) = 4 offscreen renders');
     assert.equal(passLogs.length, 4);
 
-    // Mipmaps + anisotropy verified on allocated WebGL2 render target
-    const rtA1 = passLogs[0]!.rt;
-    assert.equal(rtA1.texture.generateMipmaps, true);
-    assert.equal(rtA1.texture.minFilter, THREE.LinearMipmapLinearFilter);
-    assert.equal(rtA1.texture.anisotropy, 4, 'Anisotropy clamped to maxAnisotropy=4');
+    // Aspect-matched RT (1.5 x 2.0 @ 256 -> 192 x 256) + mipmaps + anisotropy on WebGL2
+    const rtScratch = passLogs[0]!.rt;
+    const rtA = passLogs[1]!.rt;
+    const rtScratchReuse = passLogs[2]!.rt;
+    const rtB = passLogs[3]!.rt;
+    assert.equal(rtA.width, 192, '1.5x2.0 mirror @ 256 must size width to 192');
+    assert.equal(rtA.height, 256);
+    assert.equal(rtA.texture.generateMipmaps, true);
+    assert.equal(rtA.texture.minFilter, THREE.LinearMipmapLinearFilter);
+    assert.equal(rtA.texture.anisotropy, 4, 'Anisotropy clamped to maxAnisotropy=4');
+    assert.equal(rtScratchReuse, rtScratch, 'Pooled depth-2 scratch RT must be reused across mirrors');
+    assert.notEqual(rtScratch, rtA);
+    assert.notEqual(rtScratch, rtB);
+    assert.notEqual(rtA, rtB);
 
-    // Pass 1: self hidden, sibling VISIBLE with original PMREM fallback material (never hidden!)
-    assert.equal(passLogs[0]!.visA, false);
-    assert.equal(passLogs[0]!.visB, true, 'Sibling B must stay visible during Pass 1');
-    assert.equal(passLogs[0]!.isOrigB, true, 'Sibling B must use PMREM originalMaterial during Pass 1');
-    assert.equal(passLogs[1]!.visB, false);
-    assert.equal(passLogs[1]!.visA, true, 'Sibling A must stay visible during Pass 1');
-    assert.equal(passLogs[1]!.isOrigA, true, 'Sibling A must use PMREM originalMaterial during Pass 1');
+    // Pass 0: Sibling B rendered from reflect(E, A)=(0,1,-4) -> virtual eye reflect((0,1,-4), z=2)=(0,1,+8)
+    // with A visible as PMREM fallback (never hidden!).
+    assert.equal(passLogs[0]!.visB, false);
+    assert.equal(passLogs[0]!.visA, true, 'Depth-3 mirror A must stay visible with PMREM fallback');
+    assert.equal(passLogs[0]!.isOrigA, true);
+    assert.ok(Math.abs(passLogs[0]!.camPos[2] - 8.0) < 1e-5, `Depth-2 B virtual eye z=${passLogs[0]!.camPos[2]}`);
 
-    // Pass 2: renders into distinct bounceTargets with sibling VISIBLE showing Pass-1 mirror material
-    assert.notEqual(passLogs[2]!.rt, passLogs[0]!.rt, 'Pass 2 must render into distinct bounceTarget');
+    // Pass 1: Primary A rendered from reflect(E, A)=(0,1,-4) directly into rtA, with B showing scratch (zero feedback).
+    assert.equal(passLogs[1]!.visA, false);
+    assert.equal(passLogs[1]!.visB, true);
+    assert.equal(passLogs[1]!.isOrigB, false, 'Sibling B displays depth-2 reflected-eye texture during A pass');
+    assert.equal(passLogs[1]!.boundTexB, rtScratch.texture);
+    assert.notEqual(passLogs[1]!.boundTexB, rtA.texture);
+    assert.ok(Math.abs(passLogs[1]!.camPos[2] - -4.0) < 1e-5);
+
+    // Pass 2: Sibling A rendered from reflect(E, B)=(0,1,+4) -> virtual eye (0,1,-8), B visible as PMREM fallback.
     assert.equal(passLogs[2]!.visA, false);
     assert.equal(passLogs[2]!.visB, true);
-    assert.equal(passLogs[2]!.isOrigB, false, 'Sibling B displays Pass-1 reflection during Pass 2');
+    assert.equal(passLogs[2]!.isOrigB, true);
+    assert.ok(Math.abs(passLogs[2]!.camPos[2] - -8.0) < 1e-5, `Depth-2 A virtual eye z=${passLogs[2]!.camPos[2]}`);
+
+    // Pass 3: Primary B rendered from reflect(E, B)=(0,1,+4) directly into rtB, with A showing scratch.
     assert.equal(passLogs[3]!.visB, false);
     assert.equal(passLogs[3]!.visA, true);
-    assert.equal(passLogs[3]!.isOrigA, false, 'Sibling A displays Pass-1 reflection during Pass 2');
+    assert.equal(passLogs[3]!.isOrigA, false);
+    assert.equal(passLogs[3]!.boundTexA, rtScratch.texture);
+    assert.ok(Math.abs(passLogs[3]!.camPos[2] - 4.0) < 1e-5);
 
     // Frame 2: rotate camera in place (zero eye translation) -> dirty cache HIT (0 renders!)
     cam.lookAt(0.5, 1.2, -2);
@@ -657,15 +690,16 @@ function runTests() {
     assert.equal(ctrl2.render(gl2Mock, room, cam), 2);
     assert.equal(ctrl2.lastRenderedCount, 4);
 
-    // Audit regression: sibling visibility toggle invalidates Pass 1 & bounceReady
+    // Audit regression: sibling visibility toggle invalidates remaining mirror
     mirrorB.visible = false;
     assert.equal(ctrl2.render(gl2Mock, room, cam), 1);
-    assert.equal(ctrl2.lastRenderedCount, 1, 'Hiding sibling must invalidate remaining mirror Pass 1');
+    assert.equal(ctrl2.lastRenderedCount, 1, 'Hiding sibling must invalidate remaining mirror');
     mirrorB.visible = true;
     assert.equal(ctrl2.render(gl2Mock, room, cam), 2);
-    assert.equal(ctrl2.lastRenderedCount, 4, 'Re-showing sibling must refresh Pass 1 + Pass 2');
+    assert.equal(ctrl2.lastRenderedCount, 4, 'Re-showing sibling must refresh depth-2 + primary passes');
 
-    // Audit regression: differing dirtyThresholds (A hits cache, B redraws Pass 1 -> A keeps cached textureMatrix!)
+    // Audit regression: differing dirtyThresholds (A hits cache, B redraws -> A does NOT need redraw
+    // because A's depth-2 reflection depends on E_A and B's quad, not B's real-eye Pass-1!)
     const matA2 = new THREE.MeshStandardMaterial({metalness: 1, roughness: 0.03});
     const matB2 = new THREE.MeshStandardMaterial({metalness: 1, roughness: 0.03});
     const mA2 = new THREE.Mesh(new THREE.BoxGeometry(1.5, 2.0, 0.04), matA2); // thin slab -> front face at z=+0.02
@@ -690,17 +724,17 @@ function runTests() {
     const ctrlMix = new PlanarMirrorController();
     assert.equal(ctrlMix.collectFromScene(room2), 2);
     assert.equal(ctrlMix.render(gl2Mock, room2, camMix), 2);
-    // mA2 has maxBounces: 2, mB2 has maxBounces: 1 -> 2 Pass-1 + 1 Pass-2 = 3 renders
+    // mA2 has maxBounces: 2 (depth-2 B + primary A = 2), mB2 has maxBounces: 1 (primary B = 1) -> 3 renders
     assert.equal(ctrlMix.lastRenderedCount, 3);
     const savedTexMatA = new Float32Array((mA2.material as THREE.ShaderMaterial).uniforms.uTextureMatrix.value.elements);
     // Translate 0.1 m (< mA2 dirtyThreshold 0.25, >= mB2 dirtyThreshold 0.002)
     camMix.position.set(0.1, 1, 0);
     camMix.updateMatrixWorld(true);
     assert.equal(ctrlMix.render(gl2Mock, room2, camMix), 2);
-    assert.equal(ctrlMix.lastRenderedCount, 2, 'mB2 Pass-1 + mA2 Pass-2 = 2 renders');
+    assert.equal(ctrlMix.lastRenderedCount, 1, 'Only dirty mB2 redraws; cached mA2 depth-2 stays valid');
     const afterTexMatA = (mA2.material as THREE.ShaderMaterial).uniforms.uTextureMatrix.value.elements;
     for (let i = 0; i < 16; i++) {
-      assert.ok(Math.abs(afterTexMatA[i]! - savedTexMatA[i]!) < 1e-6, 'Pass-2 must preserve cached Pass-1 textureMatrix on cache hit');
+      assert.ok(Math.abs(afterTexMatA[i]! - savedTexMatA[i]!) < 1e-6, 'Cached mA2 must preserve textureMatrix');
     }
 
     // Audit regression: dirtyThreshold: 0 always redraws, and throw mid-render restores visibility/target cleanly
@@ -826,6 +860,355 @@ function runTests() {
         reg.createPlanarMirrorController = prevFactory;
       }
     }
+  }
+
+  // 9. Aspect-matched RTs, multi-bathroom LRU eviction & pooling, proactive idle eviction,
+  //    true depth-2 reflected-eye Pass 2 for 90-deg perpendicular mirrors, frustum culling,
+  //    in-range back-facing sibling, sibling motion invalidation, and room-neutral fallbackColor.
+  {
+    // 9a. Aspect-matched sizing & VRAM savings
+    assert.deepEqual(computeMirrorRenderTargetSize(512, 1.8, 0.9), [512, 256]);
+    assert.deepEqual(computeMirrorRenderTargetSize(512, 0.6, 1.1), [280, 512]);
+    assert.deepEqual(computeMirrorRenderTargetSize(512, 1.0, 1.0), [512, 512]);
+    assert.deepEqual(computeMirrorRenderTargetSize(512, 0, 0), [512, 512]);
+    assert.deepEqual(computeMirrorRenderTargetSize(512, 4.0, 0.1), [512, 64]);
+    assert.deepEqual(halveMirrorRenderTargetSize(280, 512), [140, 256]);
+    assert.deepEqual(halveMirrorRenderTargetSize(64, 64), [64, 64]);
+    const sqBytes = estimateMirrorRenderTargetBytes(512, 512, 4, true, true);
+    const cabBytes = estimateMirrorRenderTargetBytes(280, 512, 4, true, true);
+    assert.ok(cabBytes < sqBytes * 0.56, `Cabinet aspect RT should save >=44% VRAM (${cabBytes} vs ${sqBytes})`);
+
+    // 9b. Multi-bathroom tour (8 square 512x512 4x MSAA maxBounces:2 mirrors across 4 rooms = 117 MiB raw)
+    //     under the default 64 MiB ceiling -> LRU evicts earlier rooms; ADU Bath renders full res/MSAA!
+    const house = new THREE.Scene();
+    const roomMirrors: THREE.Mesh[][] = [];
+    for (let r = 0; r < 4; r++) {
+      const rx = r * 20;
+      const m1 = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 1.0), new THREE.MeshStandardMaterial());
+      m1.name = `Bath${r}_M1`;
+      m1.position.set(rx, 1.2, -1.5);
+      m1.userData.xr = {planarMirror: {resolution: 512, samples: 4, maxDistance: 5.0, maxBounces: 2}};
+      const m2 = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 1.0), new THREE.MeshStandardMaterial());
+      m2.name = `Bath${r}_M2`;
+      m2.position.set(rx, 1.2, 1.5);
+      m2.rotation.y = Math.PI;
+      m2.userData.xr = {planarMirror: {resolution: 512, samples: 4, maxDistance: 5.0, maxBounces: 2}};
+      house.add(m1, m2);
+      roomMirrors.push([m1, m2]);
+    }
+    house.updateMatrixWorld(true);
+
+    let tourCurRt: any = null;
+    const tourRts: any[] = [];
+    const seenRts = new Set<any>();
+    let disposedCount = 0;
+    const tourGl = {
+      capabilities: {isWebGL2: true, maxRenderbufferSize: 4096, getMaxAnisotropy: () => 8},
+      extensions: {has: () => true},
+      xr: {enabled: false},
+      shadowMap: {autoUpdate: true},
+      getRenderTarget: () => tourCurRt,
+      setRenderTarget: (rt: any) => {
+        tourCurRt = rt;
+        if (rt && !seenRts.has(rt)) {
+          seenRts.add(rt);
+          const origDispose = rt.dispose.bind(rt);
+          rt.dispose = () => {
+            disposedCount++;
+            origDispose();
+          };
+        }
+      },
+      clear: () => {},
+      render: () => {
+        tourRts.push(tourCurRt);
+      },
+    } as any;
+
+    const tourCam = new THREE.PerspectiveCamera(55, 1, 0.1, 100);
+    const tourCtrl = new PlanarMirrorController();
+    assert.equal(tourCtrl.maxVramBytes, MAX_PLANAR_MIRROR_VRAM_BYTES);
+    assert.equal(tourCtrl.collectFromScene(house), 8);
+
+    // Walk Bath 0 -> Bath 1 -> Bath 2 -> Bath 3 (ADU Bath) -> back to Bath 0
+    for (const r of [0, 1, 2, 3, 0]) {
+      tourRts.length = 0;
+      tourCam.position.set(r * 20, 1.2, 0);
+      tourCam.lookAt(r * 20, 1.2, -1.5);
+      tourCam.updateMatrixWorld(true);
+      assert.equal(tourCtrl.render(tourGl, house, tourCam), 2, `Bath ${r} must keep both mirrors active`);
+      assert.equal(tourCtrl.lastRenderedCount, 4, `Bath ${r} must render depth-2 for both mirrors`);
+      assert.ok(tourCtrl.vramUsageBytes <= tourCtrl.maxVramBytes, `VRAM exceeded: ${tourCtrl.vramUsageBytes}`);
+      for (const rt of tourRts) {
+        assert.equal(rt.width, 512, `Bath ${r} RT must not be downgraded`);
+        assert.equal(rt.height, 512);
+        assert.equal(rt.samples, 4, `Bath ${r} MSAA must not be downgraded`);
+      }
+    }
+    assert.ok(tourCtrl.evictionCount >= 6, `Expected LRU evictions across 4-bath tour, got ${tourCtrl.evictionCount}`);
+    assert.ok(disposedCount >= 6, `Expected evicted RTs to call .dispose(), got ${disposedCount}`);
+
+    // Explicit releaseInactiveTargets() drops all inactive + idle scratch RTs
+    tourCam.position.set(0, 1.2, 100); // all rooms out of range
+    tourCam.updateMatrixWorld(true);
+    assert.equal(tourCtrl.render(tourGl, house, tourCam), 0);
+    const released = tourCtrl.releaseInactiveTargets();
+    assert.ok(released >= 3, `Expected >=3 RTs released (2 primary + 1 scratch), got ${released}`);
+    assert.equal(tourCtrl.vramUsageBytes, 0);
+    tourCtrl.dispose();
+
+    // 9c. Proactive maxInactiveFrames eviction + degraded mirror auto-upgrade once peer leaves range
+    const upScene = new THREE.Scene();
+    const uA = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial());
+    uA.position.set(0, 1, 0);
+    uA.userData.xr = {planarMirror: {resolution: 256, samples: 4, maxDistance: 10}};
+    const uB = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial());
+    uB.position.set(3, 1, 0);
+    uB.userData.xr = {planarMirror: {resolution: 256, samples: 4, maxDistance: 4.5}};
+    upScene.add(uA, uB);
+    upScene.updateMatrixWorld(true);
+    const one256Msaa = estimateMirrorRenderTargetBytes(256, 256, 4, true, true);
+    const one256NoMsaa = estimateMirrorRenderTargetBytes(256, 256, 0, true, true);
+    // Enough for 1 full 4x MSAA + 1 degraded 0x MSAA, NOT 2 full 4x MSAA
+    const upCtrl = new PlanarMirrorController({
+      maxVramBytes: one256Msaa + one256NoMsaa + 4096,
+      maxInactiveFrames: 3,
+    });
+    upCtrl.collectFromScene(upScene);
+    const upCam = new THREE.PerspectiveCamera(50, 1, 0.1, 50);
+    // Closer to uB (dist=1) than uA (dist=3.16) -> uB gets 4x MSAA, uA degrades to 0x MSAA
+    tourRts.length = 0;
+    upCam.position.set(3, 1, 1);
+    upCam.updateMatrixWorld(true);
+    assert.equal(upCtrl.render(tourGl, upScene, upCam), 2);
+    assert.equal(tourRts[0].samples, 0, 'Further mirror uA must degrade to 0x MSAA while both active');
+    assert.equal(tourRts[1].samples, 4, 'Nearer mirror uB gets full 4x MSAA');
+    // Move so uB is out of range (>4.5 m) while uA stays active -> uA evicts uB and auto-upgrades to 4x MSAA!
+    tourRts.length = 0;
+    upCam.position.set(-2, 1, 1);
+    upCam.updateMatrixWorld(true);
+    assert.equal(upCtrl.render(tourGl, upScene, upCam), 1);
+    assert.equal(tourRts[0].samples, 4, 'uA must auto-upgrade back to 4x MSAA after evicting inactive uB');
+    // Move away from both for 3 frames -> proactive maxInactiveFrames eviction drops VRAM to 0
+    upCam.position.set(0, 1, 30);
+    upCam.updateMatrixWorld(true);
+    upCtrl.render(tourGl, upScene, upCam);
+    upCtrl.render(tourGl, upScene, upCam);
+    assert.ok(upCtrl.vramUsageBytes > 0);
+    upCtrl.render(tourGl, upScene, upCam);
+    assert.equal(upCtrl.vramUsageBytes, 0, 'Proactive eviction must reclaim idle RT at maxInactiveFrames');
+    upCtrl.dispose();
+
+    // 9d. 90-degree perpendicular vanity (z=0, N=+Z) + medicine cabinet (x=0, N=+X):
+    //     verify virtual camera = reflect(reflect(E, M1), M2) = (-1.0, 1.25, -1.2),
+    //     sibling uTextureMatrix matches depth-2 Kooima (NOT real-eye!), restored after pass,
+    //     AND room-neutral fallbackColor is parsed, validated, and bound on depth-3 mirrors!
+    const fbParsed = parsePlanarMirror({fallbackColor: '#D8D3CA', maxBounces: 2})!;
+    assert.equal(fbParsed.fallbackColor, '#d8d3ca');
+    assert.equal(parsePlanarMirror({resolution: 256})!.fallbackColor, undefined);
+    const badFb = validateXRTraits({planarMirror: {fallbackColor: 'taupe'}});
+    assert.ok(badFb.some((i) => i.code === 'TL202' && i.message.includes('fallbackColor')));
+
+    const perpScene = new THREE.Scene();
+    const vanityOrig = new THREE.MeshStandardMaterial({metalness: 1, roughness: 0.03});
+    const cabOrig = new THREE.MeshStandardMaterial({metalness: 1, roughness: 0.03});
+    // Vanity: 1.8 x 0.9 on z=0, x in [0, 1.8], y in [0.8, 1.7], N=+Z -> 512 x 256
+    const vanity = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.9), vanityOrig);
+    vanity.name = 'Vanity';
+    vanity.position.set(0.9, 1.25, 0);
+    vanity.userData.xr = {
+      planarMirror: {resolution: 512, maxDistance: 10, maxBounces: 2, fallbackColor: '#d8d3ca'},
+    };
+    // Cabinet: 0.6 x 1.1 on x=0, z in [0.1, 0.7], y in [0.7, 1.8], N=+X -> 280 x 512
+    const cabinet = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 1.1), cabOrig);
+    cabinet.name = 'Cabinet';
+    cabinet.position.set(0, 1.25, 0.4);
+    cabinet.rotation.y = Math.PI / 2;
+    cabinet.userData.xr = {
+      planarMirror: {resolution: 512, maxDistance: 10, maxBounces: 2},
+    };
+    perpScene.add(vanity, cabinet);
+    perpScene.updateMatrixWorld(true);
+
+    const perpCam = new THREE.PerspectiveCamera(50, 1, 0.1, 50);
+    perpCam.position.set(1.0, 1.25, 1.2);
+    perpCam.lookAt(0.4, 1.25, 0.0);
+    perpCam.updateMatrixWorld(true);
+
+    const perpLogs: Array<{
+      rt: any;
+      camPos: [number, number, number];
+      visV: boolean;
+      visC: boolean;
+      matV: any;
+      matC: any;
+      texMatC: Float32Array | null;
+      fbColV: string | null;
+    }> = [];
+    let pCurRt: any = null;
+    const perpGl = {
+      capabilities: {isWebGL2: true, maxRenderbufferSize: 4096, getMaxAnisotropy: () => 4},
+      extensions: {has: () => true},
+      xr: {enabled: false},
+      shadowMap: {autoUpdate: true},
+      getRenderTarget: () => pCurRt,
+      setRenderTarget: (rt: any) => {
+        pCurRt = rt;
+      },
+      clear: () => {},
+      render: (_s: any, c: any) => {
+        const vm = vanity.material as any;
+        const cm = cabinet.material as any;
+        perpLogs.push({
+          rt: pCurRt,
+          camPos: [c.position.x, c.position.y, c.position.z],
+          visV: vanity.visible,
+          visC: cabinet.visible,
+          matV: vm,
+          matC: cm,
+          texMatC: cm?.uniforms?.uTextureMatrix ? new Float32Array(cm.uniforms.uTextureMatrix.value.elements) : null,
+          fbColV: vm?.uniforms?.uColor ? '#' + vm.uniforms.uColor.value.getHexString() : null,
+        });
+      },
+    } as any;
+
+    const perpCtrl = new PlanarMirrorController();
+    assert.equal(perpCtrl.collectFromScene(perpScene), 2);
+    assert.equal(perpCtrl.render(perpGl, perpScene, perpCam), 2);
+    assert.equal(perpCtrl.lastRenderedCount, 4);
+    // Pass 0: Cabinet rendered from E1 = reflect((1, 1.25, 1.2), z=0) = (1, 1.25, -1.2)
+    //      -> virtual eye = reflect(E1, x=0) = (-1.0, 1.25, -1.2)!
+    const p0 = perpLogs[0]!;
+    assert.equal(p0.visC, false);
+    assert.equal(p0.visV, true, 'Depth-3 vanity must remain visible with neutral fallbackColor');
+    assert.equal(p0.fbColV, '#d8d3ca', 'Depth-3 vanity must bind room-neutral fallbackColor');
+    assert.equal(p0.rt.width, 280);
+    assert.equal(p0.rt.height, 512);
+    assert.ok(
+      Math.hypot(p0.camPos[0] - -1.0, p0.camPos[1] - 1.25, p0.camPos[2] - -1.2) < 1e-5,
+      `Expected reflect(reflect(E,M1),M2)=(-1,1.25,-1.2), got ${p0.camPos}`,
+    );
+
+    // Pass 1: Vanity rendered into 512x256 RT; Cabinet displays exact depth-2 Kooima textureMatrix
+    const p1 = perpLogs[1]!;
+    assert.equal(p1.visV, false);
+    assert.equal(p1.visC, true);
+    assert.equal(p1.rt.width, 512);
+    assert.equal(p1.rt.height, 256);
+    const qV = {pa: [0, 0.8, 0] as [number, number, number], pb: [1.8, 0.8, 0] as [number, number, number], pc: [0, 1.7, 0] as [number, number, number]};
+    const qC = {pa: [0, 0.7, 0.7] as [number, number, number], pb: [0, 0.7, 0.1] as [number, number, number], pc: [0, 1.8, 0.7] as [number, number, number]};
+    const kV = computeKooimaMirrorCamera([1.0, 1.25, 1.2], qV.pa, qV.pb, qV.pc, 0.003, 50, false)!;
+    const kVC = computeDepth2SiblingKooimaCamera(kV, qV, qC, 0.003, 50, false)!;
+    const kCReal = computeKooimaMirrorCamera([1.0, 1.25, 1.2], qC.pa, qC.pb, qC.pc, 0.003, 50, false)!;
+    assert.ok(p1.texMatC !== null);
+    for (let i = 0; i < 16; i++) {
+      assert.ok(Math.abs(p1.texMatC![i]! - kVC.textureMatrix[i]!) < 1e-5, `Cabinet depth-2 textureMatrix[${i}] mismatch`);
+    }
+    // Verify depth-2 matrix actually differs from real-eye matrix!
+    let maxDiff = 0;
+    for (let i = 0; i < 16; i++) maxDiff = Math.max(maxDiff, Math.abs(kVC.textureMatrix[i]! - kCReal.textureMatrix[i]!));
+    assert.ok(maxDiff > 0.1, 'Depth-2 textureMatrix must differ from real-eye Pass-1 textureMatrix');
+
+    // After render(), Cabinet's final uTextureMatrix & tDiffuse must be restored to its real-eye reflection
+    const finalCabMat = cabinet.material as THREE.ShaderMaterial;
+    for (let i = 0; i < 16; i++) {
+      assert.ok(
+        Math.abs(finalCabMat.uniforms.uTextureMatrix.value.elements[i]! - kCReal.textureMatrix[i]!) < 1e-5,
+        'Cabinet real-eye uTextureMatrix must be restored after render()',
+      );
+    }
+    assert.equal(finalCabMat.uniforms.tDiffuse.value, perpLogs[3]!.rt.texture);
+
+    // Non-quad depth-2 reflected pose helper check
+    const pose1 = computeReflectedCameraTransform([1, 1.25, 1.2], [0, 0, -1], [0, 1, 0], [0, 0, 0], [0, 0, 1]);
+    const pose12 = computeDepth2ReflectedCameraTransform(pose1, [0, 0, 0], [1, 0, 0]);
+    assert.ok(Math.hypot(pose12.position[0] - -1, pose12.position[1] - 1.25, pose12.position[2] - -1.2) < 1e-6);
+
+    // Hinged medicine cabinet rotates while eye is stationary -> peerSig invalidates Vanity!
+    cabinet.rotation.y = Math.PI / 2 - 0.2;
+    perpScene.updateMatrixWorld(true);
+    assert.equal(perpCtrl.render(perpGl, perpScene, perpCam), 2);
+    assert.ok(perpCtrl.lastRenderedCount >= 3, 'Rotating sibling cabinet must invalidate stationary vanity');
+
+    // Throw mid-depth-2 render -> cleanly restores materials, visibility, uTextureMatrix, and scratch pool!
+    let depth2Calls = 0;
+    let depth2Threw = false;
+    const midThrowGl = {
+      ...perpGl,
+      render: () => {
+        depth2Calls++;
+        if (depth2Calls === 2) throw new Error('boom during primary pass with bound depth-2 sib');
+      },
+    } as any;
+    perpCtrl.invalidate();
+    try {
+      perpCtrl.render(midThrowGl, perpScene, perpCam);
+    } catch {
+      depth2Threw = true;
+    }
+    assert.equal(depth2Threw, true);
+    assert.equal(vanity.visible, true);
+    assert.equal(cabinet.visible, true);
+    assert.equal(vanity.material, vanityOrig, 'Cleared primary RT must fall back to originalMaterial after throw');
+    assert.equal((cabinet.material as THREE.ShaderMaterial).uniforms.tDiffuse.value, perpLogs[3]!.rt.texture);
+    perpCtrl.dispose();
+
+    // 9e. Coplanar side-by-side mirrors are frustum-culled -> 0 depth-2 scratch passes!
+    const copScene = new THREE.Scene();
+    const c1 = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial());
+    c1.position.set(-1.5, 1, 0);
+    c1.userData.xr = {planarMirror: {resolution: 128, maxDistance: 10, maxBounces: 2}};
+    const c2 = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial());
+    c2.position.set(1.5, 1, 0);
+    c2.userData.xr = {planarMirror: {resolution: 128, maxDistance: 10, maxBounces: 2}};
+    copScene.add(c1, c2);
+    copScene.updateMatrixWorld(true);
+    const copCtrl = new PlanarMirrorController();
+    copCtrl.collectFromScene(copScene);
+    const copCam = new THREE.PerspectiveCamera(50, 1, 0.1, 50);
+    copCam.position.set(0, 1, 2);
+    copCam.updateMatrixWorld(true);
+    assert.equal(copCtrl.render(tourGl, copScene, copCam), 2);
+    assert.equal(copCtrl.lastRenderedCount, 2, 'Coplanar mirrors must cull depth-2 sibling passes');
+    assert.equal(
+      isQuadVisibleInMirrorFrustum(
+        {pa: [-2, 0.5, 0], pb: [-1, 0.5, 0], pc: [-2, 1.5, 0]},
+        computeKooimaMirrorCamera([0, 1, 2], [-2, 0.5, 0], [-1, 0.5, 0], [-2, 1.5, 0], 0.003, 50, false)!,
+        {pa: [1, 0.5, 0], pb: [2, 0.5, 0], pc: [1, 1.5, 0]},
+        false,
+      ),
+      false,
+    );
+    copCtrl.dispose();
+
+    // 9f. In-range mirror that is back-facing to the real eye E=(0,1,2) but front-facing to
+    //     E1=(0,1,-2) still renders its depth-2 reflection inside M1, then restores originalMaterial!
+    const bfScene = new THREE.Scene();
+    const bfFront = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshStandardMaterial());
+    bfFront.position.set(0, 1, 0); // N=+Z
+    bfFront.userData.xr = {planarMirror: {resolution: 128, maxDistance: 10, maxBounces: 2}};
+    const bfBackOrig = new THREE.MeshStandardMaterial({color: 0x334455});
+    const bfBack = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.8), bfBackOrig);
+    bfBack.position.set(0, 1, 1);
+    bfBack.rotation.y = Math.PI; // N=-Z -> back-facing to E=(0,1,2), front-facing to E1=(0,1,-2)!
+    bfBack.userData.xr = {planarMirror: {resolution: 128, maxDistance: 10, maxBounces: 1}};
+    bfScene.add(bfFront, bfBack);
+    bfScene.updateMatrixWorld(true);
+    const bfEyes: number[] = [];
+    const bfGl = {
+      ...tourGl,
+      render: (_s: any, c: any) => {
+        bfEyes.push(c.position.z);
+      },
+    } as any;
+    const bfCtrl = new PlanarMirrorController();
+    bfCtrl.collectFromScene(bfScene);
+    assert.equal(bfCtrl.render(bfGl, bfScene, copCam), 1, 'Only front-facing mirror active for real eye');
+    assert.equal(bfCtrl.lastRenderedCount, 2, 'Back-facing sibling visible from E1 renders depth-2 pass');
+    assert.ok(Math.abs(bfEyes[0]! - 4.0) < 1e-5, `Expected depth-2 eye z=4, got ${bfEyes[0]}`);
+    assert.ok(Math.abs(bfEyes[1]! - -2.0) < 1e-5);
+    assert.equal(bfBack.material, bfBackOrig, 'Back-facing sibling must restore originalMaterial after render');
+    bfCtrl.dispose();
   }
 
   console.log('planar_mirror_test: ALL PASSED');

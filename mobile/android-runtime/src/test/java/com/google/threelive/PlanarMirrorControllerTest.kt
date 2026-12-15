@@ -408,15 +408,18 @@ class PlanarMirrorControllerTest {
         cameraUp = doubleArrayOf(0.0, 1.0, 0.0),
         projection = proj01,
       )
-    assertEquals(4, frame1.size)
+    assertEquals(2, frame1.size)
     assertEquals(2, ctrl.lastActiveCount)
     assertEquals(4, ctrl.lastRenderedCount)
-    assertEquals(1, frame1[0].passIndex)
-    assertEquals(PlanarMirrorSiblingMode.PMREM_FALLBACK, frame1[0].siblingMode)
+    assertEquals(2, frame1[0].passIndex)
+    assertEquals(PlanarMirrorSiblingMode.DEPTH2_REFLECTED, frame1[0].siblingMode)
     assertTrue(frame1[0].shouldRedraw)
-    assertEquals(2, frame1[2].passIndex)
-    assertEquals(PlanarMirrorSiblingMode.PASS1_REFLECTION, frame1[2].siblingMode)
-    assertTrue(frame1[2].shouldRedraw)
+    assertEquals(1, frame1[0].depth2SiblingPasses.size)
+    assertEquals("MirrorB", frame1[0].depth2SiblingPasses[0].siblingId)
+    assertEquals(8.0, frame1[0].depth2SiblingPasses[0].kooimaCamera!!.eye[2], 1e-5)
+    assertEquals(2, frame1[1].passIndex)
+    assertEquals(PlanarMirrorSiblingMode.DEPTH2_REFLECTED, frame1[1].siblingMode)
+    assertEquals(-8.0, frame1[1].depth2SiblingPasses[0].kooimaCamera!!.eye[2], 1e-5)
 
     // Rotation only -> dirty cache hit (0 redraws)
     val frame2 =
@@ -477,5 +480,160 @@ class PlanarMirrorControllerTest {
     assertEquals(1, ctrlZero.lastRenderedCount)
     ctrlZero.evaluateFrame(doubleArrayOf(0.0, 1.0, 0.0), doubleArrayOf(0.0, 0.0, -1.0), doubleArrayOf(0.0, 1.0, 0.0), proj01)
     assertEquals(1, ctrlZero.lastRenderedCount)
+  }
+
+  @Test
+  fun testAspectSizingLruEvictionPerpendicularDepth2AndFallbackColor() {
+    // Aspect-matched sizing (~45% VRAM savings on 0.6x1.1 medicine cabinet)
+    val vanitySz = PlanarMirrorController.computeRenderTargetSize(512, 1.8, 0.9)
+    assertEquals(512, vanitySz[0])
+    assertEquals(256, vanitySz[1])
+    val cabSz = PlanarMirrorController.computeRenderTargetSize(512, 0.6, 1.1)
+    assertEquals(280, cabSz[0])
+    assertEquals(512, cabSz[1])
+    val stripSz = PlanarMirrorController.computeRenderTargetSize(512, 4.0, 0.1)
+    assertEquals(64, stripSz[1])
+    val halfCab = PlanarMirrorController.halveRenderTargetSize(280, 512)
+    assertEquals(140, halfCab[0])
+    assertEquals(256, halfCab[1])
+    val sqBytes = PlanarMirrorController.estimateRenderTargetBytes(512, 512, 4)
+    val cabBytes = PlanarMirrorController.estimateRenderTargetBytes(280, 512, 4)
+    assertTrue(cabBytes < sqBytes * 0.56)
+
+    // 4-bathroom multi-room LRU tour under 64 MiB -> ADU Bath never starves or degrades
+    val f = 1.0 / tan(PI / 6.0)
+    val proj01 =
+      doubleArrayOf(
+        f, 0.0, 0.0, 0.0,
+        0.0, f, 0.0, 0.0,
+        0.0, 0.0, -100.0 / 99.9, -1.0,
+        0.0, 0.0, -10.0 / 99.9, 0.0,
+      )
+    val roomOpts =
+      XRPlanarMirrorTrait(resolution = 512, roughness = 0.03, maxDistance = 5.0, samples = 4, maxBounces = 2)
+    val houseSurfaces = ArrayList<PlanarMirrorSurface>()
+    for (r in 0 until 4) {
+      val rx = (r * 20).toDouble()
+      houseSurfaces.add(
+        PlanarMirrorSurface(
+          id = "Bath${r}_A",
+          options = roomOpts,
+          worldCenter = doubleArrayOf(rx, 1.2, -1.5),
+          worldNormal = doubleArrayOf(0.0, 0.0, 1.0),
+          quad =
+            PlanarMirrorQuad(
+              pa = doubleArrayOf(rx - 0.5, 0.7, -1.5),
+              pb = doubleArrayOf(rx + 0.5, 0.7, -1.5),
+              pc = doubleArrayOf(rx - 0.5, 1.7, -1.5),
+            ),
+        )
+      )
+      houseSurfaces.add(
+        PlanarMirrorSurface(
+          id = "Bath${r}_B",
+          options = roomOpts,
+          worldCenter = doubleArrayOf(rx, 1.2, 1.5),
+          worldNormal = doubleArrayOf(0.0, 0.0, -1.0),
+          quad =
+            PlanarMirrorQuad(
+              pa = doubleArrayOf(rx + 0.5, 0.7, 1.5),
+              pb = doubleArrayOf(rx - 0.5, 0.7, 1.5),
+              pc = doubleArrayOf(rx + 0.5, 1.7, 1.5),
+            ),
+        )
+      )
+    }
+    val tourCtrl = PlanarMirrorController()
+    tourCtrl.register(houseSurfaces)
+    for (r in listOf(0, 1, 2, 3, 0)) {
+      val rx = (r * 20).toDouble()
+      val states =
+        tourCtrl.evaluateFrame(
+          cameraPosition = doubleArrayOf(rx, 1.2, 0.0),
+          cameraForward = doubleArrayOf(0.0, 0.0, -1.0),
+          cameraUp = doubleArrayOf(0.0, 1.0, 0.0),
+          projection = proj01,
+        )
+      assertEquals(2, tourCtrl.lastActiveCount)
+      assertEquals(4, tourCtrl.lastRenderedCount)
+      assertTrue(tourCtrl.vramUsageBytes <= tourCtrl.maxVramBytes)
+      val active = states.filter { it.gate.active }
+      assertEquals(2, active.size)
+      for (st in active) {
+        assertEquals(512, st.targetSize?.width)
+        assertEquals(512, st.targetSize?.height)
+        assertEquals(4, st.targetSize?.samples)
+        assertEquals(false, st.targetSize?.degraded)
+      }
+    }
+    assertTrue(tourCtrl.evictionCount >= 6)
+    tourCtrl.evaluateFrame(
+      cameraPosition = doubleArrayOf(0.0, 1.2, 100.0),
+      cameraForward = doubleArrayOf(0.0, 0.0, -1.0),
+      cameraUp = doubleArrayOf(0.0, 1.0, 0.0),
+      projection = proj01,
+    )
+    // 4 RTs fit in 64 MiB (3 primaries + 1 shared scratch), so 3 primary mirror IDs are released.
+    assertEquals(3, tourCtrl.releaseInactiveTargets().size)
+    assertEquals(0, tourCtrl.vramUsageBytes)
+
+    // 90-degree perpendicular vanity + medicine cabinet + coplanar culling + fallbackColor
+    val qVanity =
+      PlanarMirrorQuad(doubleArrayOf(0.0, 0.8, 0.0), doubleArrayOf(1.8, 0.8, 0.0), doubleArrayOf(0.0, 1.7, 0.0))
+    val qCabinet =
+      PlanarMirrorQuad(doubleArrayOf(0.0, 0.7, 0.7), doubleArrayOf(0.0, 0.7, 0.1), doubleArrayOf(0.0, 1.8, 0.7))
+    val qCoplanar =
+      PlanarMirrorQuad(doubleArrayOf(2.5, 0.8, 0.0), doubleArrayOf(3.5, 0.8, 0.0), doubleArrayOf(2.5, 1.7, 0.0))
+    val perpCtrl = PlanarMirrorController()
+    perpCtrl.register(
+      listOf(
+        PlanarMirrorSurface(
+          id = "Vanity",
+          options = XRPlanarMirrorTrait(resolution = 512, maxDistance = 10.0, maxBounces = 2, fallbackColor = "#d8d3ca"),
+          worldCenter = doubleArrayOf(0.9, 1.25, 0.0),
+          worldNormal = doubleArrayOf(0.0, 0.0, 1.0),
+          quad = qVanity,
+        ),
+        PlanarMirrorSurface(
+          id = "Cabinet",
+          options = XRPlanarMirrorTrait(resolution = 512, maxDistance = 10.0, maxBounces = 2),
+          worldCenter = doubleArrayOf(0.0, 1.25, 0.4),
+          worldNormal = doubleArrayOf(1.0, 0.0, 0.0),
+          quad = qCabinet,
+        ),
+        PlanarMirrorSurface(
+          id = "Coplanar",
+          options = XRPlanarMirrorTrait(resolution = 256, maxDistance = 10.0, maxBounces = 2),
+          worldCenter = doubleArrayOf(3.0, 1.25, 0.0),
+          worldNormal = doubleArrayOf(0.0, 0.0, 1.0),
+          quad = qCoplanar,
+        ),
+      )
+    )
+    val pStates =
+      perpCtrl.evaluateFrame(
+        cameraPosition = doubleArrayOf(1.0, 1.25, 1.2),
+        cameraForward = doubleArrayOf(-0.5, 0.0, -0.86),
+        cameraUp = doubleArrayOf(0.0, 1.0, 0.0),
+        projection = proj01,
+      )
+    assertEquals(512, pStates[0].targetSize?.width)
+    assertEquals(256, pStates[0].targetSize?.height)
+    assertEquals(280, pStates[1].targetSize?.width)
+    assertEquals(512, pStates[1].targetSize?.height)
+    assertEquals(1, pStates[0].depth2SiblingPasses.size)
+    val d2 = pStates[0].depth2SiblingPasses[0]
+    assertEquals("Cabinet", d2.siblingId)
+    assertEquals(PlanarMirrorSiblingMode.NEUTRAL_COLOR, d2.fallbackMode)
+    assertEquals("#d8d3ca", d2.fallbackColor)
+    assertEquals(-1.0, d2.kooimaCamera!!.eye[0], 1e-6)
+    assertEquals(1.25, d2.kooimaCamera!!.eye[1], 1e-6)
+    assertEquals(-1.2, d2.kooimaCamera!!.eye[2], 1e-6)
+
+    // fallbackColor parsing
+    val parsedFb = XRLiveSceneCoreHelper.parsePlanarMirror(mapOf("fallbackColor" to "#D8D3CA"))
+    assertEquals("#d8d3ca", parsedFb?.fallbackColor)
+    val parsedBad = XRLiveSceneCoreHelper.parsePlanarMirror(mapOf("fallbackColor" to "not-hex"))
+    assertNull(parsedBad?.fallbackColor)
   }
 }

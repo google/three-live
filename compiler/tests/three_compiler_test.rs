@@ -11616,3 +11616,125 @@ fn test_quantized_glb_dequantized_bounds_and_fence_backing() {
         }
     }
 }
+
+#[test]
+fn test_planar_mirror_v3_aspect_lru_depth2_and_fallback_color() {
+    use std::collections::BTreeSet;
+    use three_live_compiler::planar_mirror::{
+        compute_depth2_reflected_pose, compute_depth2_sibling_kooima_camera,
+        compute_kooima_mirror_camera, compute_render_target_size, estimate_render_target_bytes,
+        halve_render_target_size, is_quad_visible_in_mirror_frustum, MirrorQuad,
+        PlanarMirrorVramBudget, ReflectedCameraPose, MAX_PLANAR_MIRROR_VRAM_BYTES,
+        MIN_PLANAR_MIRROR_RT_DIM,
+    };
+
+    // 1. Authoring round-trip: fallbackColor propagates cleanly into glTF extras.xr.planarMirror.
+    let script = r#"
+        const m = new THREE.Mesh(
+            new THREE.PlaneGeometry(1.8, 0.9),
+            new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 1.0, roughness: 0.03 }),
+        );
+        m.name = 'PrimaryVanity';
+        m.userData.xr = {
+            planarMirror: {
+                resolution: 512,
+                maxBounces: 2,
+                fallbackColor: '#D8D3CA',
+            },
+        };
+        scene.add(m);
+    "#;
+    let glb = transcode_three_to_glb(script).expect("compile planar mirror scene");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("parse glTF JSON");
+    let mirror_node = gltf["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|n| n["name"] == "PrimaryVanity")
+        .expect("PrimaryVanity node");
+    let pm = &mirror_node["extras"]["xr"]["planarMirror"];
+    assert_eq!(pm["maxBounces"], 2);
+    assert_eq!(pm["fallbackColor"], "#d8d3ca");
+
+    // 2. Aspect-matched RT sizing (~45% VRAM savings on 0.6x1.1 medicine cabinet).
+    assert_eq!(
+        compute_render_target_size(512, 1.8, 0.9, None, MIN_PLANAR_MIRROR_RT_DIM),
+        (512, 256)
+    );
+    assert_eq!(
+        compute_render_target_size(512, 0.6, 1.1, None, MIN_PLANAR_MIRROR_RT_DIM),
+        (280, 512)
+    );
+    assert_eq!(
+        compute_render_target_size(512, 4.0, 0.1, None, MIN_PLANAR_MIRROR_RT_DIM),
+        (512, 64)
+    );
+    assert_eq!(halve_render_target_size(280, 512, MIN_PLANAR_MIRROR_RT_DIM), (140, 256));
+    let sq = estimate_render_target_bytes(512, 512, 4, true, true);
+    let cab = estimate_render_target_bytes(280, 512, 4, true, true);
+    assert!((cab as f64) < (sq as f64) * 0.56);
+
+    // 3. 4-bathroom multi-room LRU tour under 64 MiB: Bath 0 evicted first; ADU Bath un-degraded!
+    let mut budget = PlanarMirrorVramBudget::new(MAX_PLANAR_MIRROR_VRAM_BYTES, 3);
+    let mut all_evicted = Vec::new();
+    for room in 0..4 {
+        let a = format!("bath{room}_a");
+        let b = format!("bath{room}_b");
+        let active: BTreeSet<String> = [a.clone(), b.clone(), "scratch".to_string()].into();
+        all_evicted.extend(budget.begin_frame(&active));
+        for id in [&a, &b, &"scratch".to_string()] {
+            let (alloc, ev) = budget.ensure_allocation(id, 512, 512, 4, true, true, &active);
+            all_evicted.extend(ev);
+            let alloc = alloc.expect("active mirror must allocate without starving");
+            assert_eq!((alloc.width, alloc.height, alloc.samples), (512, 512, 4));
+            assert!(!alloc.degraded, "room {room} mirror {id} must not be degraded");
+            assert!(budget.allocated_bytes() <= budget.max_vram_bytes());
+        }
+    }
+    // 4 RTs fit in 64 MiB (14.68 MiB each); 4 rooms x 2 primaries + 1 shared scratch = 9 allocs -> 5 evictions.
+    assert_eq!(budget.eviction_count(), 5);
+    assert!(
+        all_evicted[0].starts_with("bath0_"),
+        "LRU must evict bath0 first, got {all_evicted:?}"
+    );
+    assert!(budget.allocation("bath3_a").is_some());
+    assert!(budget.allocation("bath3_b").is_some());
+
+    // Proactive idle eviction after max_inactive_frames = 3 (1 surviving bath2 RT at +2, 3 bath3/scratch RTs at +3).
+    let empty = BTreeSet::new();
+    let mut idle_evicted = Vec::new();
+    idle_evicted.extend(budget.begin_frame(&empty));
+    idle_evicted.extend(budget.begin_frame(&empty));
+    idle_evicted.extend(budget.begin_frame(&empty));
+    assert_eq!(idle_evicted.len(), 4);
+    assert_eq!(budget.allocated_bytes(), 0);
+
+    // 4. 90-deg perpendicular vanity (z=0, N=+Z) + cabinet (x=0, N=+X) depth-2 Kooima eye
+    let eye = [1.0, 1.25, 1.2];
+    let q_vanity = MirrorQuad { pa: [0.0, 0.8, 0.0], pb: [1.8, 0.8, 0.0], pc: [0.0, 1.7, 0.0] };
+    let q_cabinet = MirrorQuad { pa: [0.0, 0.7, 0.7], pb: [0.0, 0.7, 0.1], pc: [0.0, 1.8, 0.7] };
+    let k1 = compute_kooima_mirror_camera(eye, &q_vanity, 0.003, 50.0, true).expect("k1");
+    let k12 = compute_depth2_sibling_kooima_camera(&k1, &q_vanity, &q_cabinet, 0.003, 50.0, true)
+        .expect("perpendicular cabinet must be visible through vanity");
+    assert!((k12.eye[0] - -1.0).abs() < 1e-6);
+    assert!((k12.eye[1] - 1.25).abs() < 1e-6);
+    assert!((k12.eye[2] - -1.2).abs() < 1e-6);
+
+    // Legacy non-quad pose reflection parity
+    let p1 = ReflectedCameraPose {
+        position: [1.0, 1.25, -1.2],
+        target: [1.0, 1.25, -0.2],
+        up: [0.0, 1.0, 0.0],
+    };
+    let p12 = compute_depth2_reflected_pose(&p1, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    assert!((p12.position[0] - -1.0).abs() < 1e-6);
+    assert!((p12.position[2] - -1.2).abs() < 1e-6);
+
+    // Coplanar side-by-side mirrors are frustum-culled
+    let q_coplanar = MirrorQuad { pa: [2.5, 0.8, 0.0], pb: [3.5, 0.8, 0.0], pc: [2.5, 1.7, 0.0] };
+    assert!(!is_quad_visible_in_mirror_frustum(&q_vanity, &k1, &q_coplanar, true));
+    assert!(compute_depth2_sibling_kooima_camera(&k1, &q_vanity, &q_coplanar, 0.003, 50.0, true)
+        .is_none());
+}

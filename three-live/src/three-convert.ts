@@ -201,6 +201,7 @@ export interface XRMeshTraits {
         maxBounces?: 1 | 2;
         dirtyThreshold?: number;
         anisotropy?: number;
+        fallbackColor?: string;
       };
   /**
    * Collision proxy mode for walkthrough, ray queries, and mobile physics:

@@ -1413,6 +1413,8 @@ export interface PlanarMirrorOptions {
   readonly dirtyThreshold: number;
   /** Anisotropic filtering level for mipmapped reflection targets (`1..16`, default `4`). */
   readonly anisotropy: number;
+  /** Optional room-neutral hex color used for depth-terminated sibling bounces & fade fallback (defaults to PMREM). */
+  readonly fallbackColor?: string;
 }
 
 /** Parses `userData.xr.planarMirror` (`true` or `{ resolution, roughness, maxDistance, ... }`). */
@@ -1442,7 +1444,8 @@ export function parsePlanarMirror(raw: unknown): PlanarMirrorOptions | null {
       normal = [nx / len, ny / len, nz / len];
     }
   }
-  return {
+  const fallbackColor = safeHexColor(r['fallbackColor'], '');
+  const out: PlanarMirrorOptions = {
     resolution: Math.round(clampNum(r['resolution'], 64, 2048, 512)),
     roughness: clampNum(r['roughness'], 0, 1, 0.04),
     maxDistance: clampNum(r['maxDistance'], 0.5, 100, 8.0),
@@ -1453,7 +1456,9 @@ export function parsePlanarMirror(raw: unknown): PlanarMirrorOptions | null {
     maxBounces: Math.round(clampNum(r['maxBounces'], 1, 2, 1)) === 2 ? 2 : 1,
     dirtyThreshold: clampNum(r['dirtyThreshold'], 0, 0.5, 0.002),
     anisotropy: Math.round(clampNum(r['anisotropy'], 1, 16, 4)),
+    ...(fallbackColor ? {fallbackColor} : {}),
   };
+  return out;
 }
 
 /** Canonical `userData.xr.lighting.role` / `lightRole` / `emissiveRole` values. */
@@ -3071,19 +3076,23 @@ export function validateXRTraits(
         );
       }
     }
-    if (mirrorObj['tint'] !== undefined) {
-      const rawTint =
-        typeof mirrorObj['tint'] === 'string' ? mirrorObj['tint'].trim() : '';
-      if (
-        rawTint.length === 0 ||
-        rawTint.length > 16 ||
-        !/^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawTint)
-      ) {
-        pushDiag(
-          'TL202',
-          `userData.xr.planarMirror.tint on node '${nodeName}' must be a #rgb or #rrggbb hex color string.`,
-          'Use a hex color such as "#ffffff" or "#e8f0ff".',
-        );
+    for (const colorKey of ['tint', 'fallbackColor'] as const) {
+      if (mirrorObj[colorKey] !== undefined) {
+        const rawCol =
+          typeof mirrorObj[colorKey] === 'string'
+            ? (mirrorObj[colorKey] as string).trim()
+            : '';
+        if (
+          rawCol.length === 0 ||
+          rawCol.length > 16 ||
+          !/^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawCol)
+        ) {
+          pushDiag(
+            'TL202',
+            `userData.xr.planarMirror.${colorKey} on node '${nodeName}' must be a #rgb or #rrggbb hex color string.`,
+            'Use a hex color such as "#ffffff" or "#d8d3ca".',
+          );
+        }
       }
     }
   }

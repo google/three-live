@@ -17,8 +17,10 @@
 package com.google.threelive
 
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /** Why a planar mirror fell back from live off-axis rendering to PMREM IBL. */
@@ -28,17 +30,44 @@ enum class PlanarMirrorFallbackReason {
   BACK_FACING,
   OUT_OF_RANGE,
   DEGENERATE,
+  VRAM_BUDGET,
 }
 
 /**
  * How sibling mirrors should be rendered while capturing a planar mirror pass. Sibling mirrors are
- * NEVER hidden to a hole: Pass 1 swaps siblings to their PMREM fallback material, and optional
- * Pass 2 (`maxBounces: 2`) keeps siblings displaying their Pass-1 reflection textures.
+ * NEVER hidden to a hole: depth-terminated passes use either PMREM or a room-neutral
+ * `fallbackColor`, and `maxBounces: 2` passes bind perspective-exact depth-2 reflections rendered
+ * from `reflect(eye, M1)`.
  */
 enum class PlanarMirrorSiblingMode {
   PMREM_FALLBACK,
+  NEUTRAL_COLOR,
   PASS1_REFLECTION,
+  DEPTH2_REFLECTED,
 }
+
+/** Aspect-matched offscreen render-target allocation for a mirror or pooled depth-2 scratch pass. */
+data class PlanarMirrorRenderTargetSize(
+  val width: Int,
+  val height: Int,
+  val samples: Int,
+  val vramBytes: Int,
+  val degraded: Boolean = false,
+)
+
+/**
+ * Depth-2 sibling sub-pass rendered from the parent mirror's reflected virtual eye
+ * (`eye = reflect(reflect(realEye, parent), sibling)`), bound on the sibling while capturing the
+ * parent mirror.
+ */
+data class PlanarMirrorDepth2SiblingPass(
+  val siblingId: String,
+  val kooimaCamera: PlanarMirrorKooimaCamera? = null,
+  val reflectedPose: PlanarMirrorReflectedPose? = null,
+  val targetSize: PlanarMirrorRenderTargetSize,
+  val fallbackMode: PlanarMirrorSiblingMode = PlanarMirrorSiblingMode.PMREM_FALLBACK,
+  val fallbackColor: String? = null,
+)
 
 /** Result of evaluating whether a planar mirror should render live or use PMREM fallback. */
 data class PlanarMirrorGateResult(
@@ -167,6 +196,9 @@ data class PlanarMirrorPassState(
   val shouldRedraw: Boolean = false,
   val siblingMode: PlanarMirrorSiblingMode = PlanarMirrorSiblingMode.PMREM_FALLBACK,
   val passIndex: Int = 1,
+  val targetSize: PlanarMirrorRenderTargetSize? = null,
+  val depth2SiblingPasses: List<PlanarMirrorDepth2SiblingPass> = emptyList(),
+  val fallbackColor: String? = null,
 ) {
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -184,7 +216,10 @@ data class PlanarMirrorPassState(
       kooimaCamera == other.kooimaCamera &&
       shouldRedraw == other.shouldRedraw &&
       siblingMode == other.siblingMode &&
-      passIndex == other.passIndex
+      passIndex == other.passIndex &&
+      targetSize == other.targetSize &&
+      depth2SiblingPasses == other.depth2SiblingPasses &&
+      fallbackColor == other.fallbackColor
   }
 
   override fun hashCode(): Int {
@@ -197,40 +232,77 @@ data class PlanarMirrorPassState(
     result = 31 * result + shouldRedraw.hashCode()
     result = 31 * result + siblingMode.hashCode()
     result = 31 * result + passIndex
+    result = 31 * result + (targetSize?.hashCode() ?: 0)
+    result = 31 * result + depth2SiblingPasses.hashCode()
+    result = 31 * result + (fallbackColor?.hashCode() ?: 0)
     return result
   }
 }
 
 /**
- * Pure-Kotlin port of `PlanarMirrorController` (`three-live/src/planar-mirror.ts`) for Android /
- * Filament & Jetpack SceneCore hosts.
+ * Pure-Kotlin port of `PlanarMirrorController` (`three-live/src/planar-mirror-core.ts`) for Android
+ * / Filament & Jetpack SceneCore hosts.
  *
  * - Zero per-frame cost when no planar mirrors are registered ([isDormant] == `true`).
- * - Caps registered mirrors per scene at [MAX_MIRRORS_PER_SCENE] (`8`) to bound GPU memory.
- * - Provides Kooima mirror-quad off-axis projection (supporting both Filament/Vulkan `[0, 1]` and
- *   OpenGL `[-1, 1]` NDC Z), Householder reflection matrices, Eric Lengyel oblique near-plane
- *   fallback, eye-translation dirty caching (`dirtyThreshold` + [invalidate]), sibling PMREM
- *   fallback handling, and optional depth-separated `maxBounces: 2` pass scheduling.
+ * - Aspect-matched RT sizing + LRU eviction of inactive mirror RTs under [maxVramBytes] (64 MiB).
+ * - Kooima mirror-quad off-axis projection with Eric Lengyel oblique fallback.
+ * - Eye-translation dirty cache (`dirtyThreshold` + [invalidate]) + sibling quad invalidation.
+ * - True depth-2 reflected-eye sibling sub-passes (`reflect(reflect(eye, M1), M2)`) when
+ *   `maxBounces: 2`, with optional room-neutral `fallbackColor` (never hiding siblings).
  */
-class PlanarMirrorController {
+class PlanarMirrorController
+@JvmOverloads
+constructor(
+  maxVramBytes: Int = DEFAULT_MAX_VRAM_BYTES,
+  maxInactiveFrames: Int = DEFAULT_MAX_INACTIVE_FRAMES,
+) {
+  val maxVramBytes: Int = max(1, maxVramBytes)
+  val maxInactiveFrames: Int = max(0, maxInactiveFrames)
+
   private class MirrorCacheEntry {
     var hasRendered: Boolean = false
-    var bounceReady: Boolean = false
     var lastEyeX: Double = Double.NaN
     var lastEyeY: Double = Double.NaN
     var lastEyeZ: Double = Double.NaN
     var lastQuad: PlanarMirrorQuad? = null
     var lastFar: Double = Double.NaN
     var lastSceneRevision: Int = 0
-    var lastPeerMask: Int = 0
+    var lastPeerSig: String = ""
+    var depth2SkippedAvail: Int = -1
     var lastKooima: PlanarMirrorKooimaCamera? = null
+    var lastDepth2Passes: List<PlanarMirrorDepth2SiblingPass> = emptyList()
+    var allocation: PlanarMirrorRenderTargetSize? = null
+    var requestedWidth: Int = 0
+    var requestedHeight: Int = 0
+    var lastUsedFrame: Int = -1
+    var activeThisFrame: Boolean = false
   }
+
+  private class ScratchPoolEntry(
+    val size: PlanarMirrorRenderTargetSize,
+    val hasMipmaps: Boolean,
+    val hasHalfFloat: Boolean,
+    var lastUsedFrame: Int,
+    var inUse: Boolean,
+  )
+
+  private class SiblingCandidate(
+    val idx: Int,
+    val surface: PlanarMirrorSurface,
+    val kooima: PlanarMirrorKooimaCamera?,
+    val pose: PlanarMirrorReflectedPose?,
+  )
 
   private val surfaces = mutableListOf<PlanarMirrorSurface>()
   private val cache = mutableListOf<MirrorCacheEntry>()
+  private val scratchPool = mutableListOf<ScratchPoolEntry>()
   private var lastPassStates: List<PlanarMirrorPassState> = emptyList()
+  private var lastEvictedIds: List<String> = emptyList()
+  private var frameSeq: Int = 0
   private var sceneRevision: Int = 1
   private var lastVisibilityMask: Int = -1
+  private var allocatedVramBytes: Int = 0
+  private var _evictionCount: Int = 0
   private var _lastActiveCount: Int = 0
   private var _lastRenderedCount: Int = 0
 
@@ -243,11 +315,48 @@ class PlanarMirrorController {
   val passStates: List<PlanarMirrorPassState>
     get() = lastPassStates
 
+  /** Mirror IDs whose render targets were evicted during the most recent [evaluateFrame]. */
+  val evictedIds: List<String>
+    get() = lastEvictedIds
+
+  /** Current aggregate estimated VRAM (bytes) across all allocated mirror & pooled scratch RTs. */
+  val vramUsageBytes: Int
+    get() = allocatedVramBytes
+
+  /** Cumulative number of mirror / pooled scratch RTs evicted since init/clear/register. */
+  val evictionCount: Int
+    get() = _evictionCount
+
+  /** Returns the currently allocated aspect-matched RT metadata for mirror [id], if resident. */
+  fun allocatedTarget(id: String): PlanarMirrorRenderTargetSize? {
+    val idx = surfaces.indexOfFirst { it.id == id }
+    return if (idx >= 0) cache[idx].allocation else null
+  }
+
+  /** Immediately releases all inactive mirror render targets and idle scratch pool entries. */
+  fun releaseInactiveTargets(): List<String> {
+    val released = ArrayList<String>()
+    for (i in surfaces.indices) {
+      if (!cache[i].activeThisFrame && cache[i].allocation != null) {
+        releaseAllocation(i, countAsEviction = true)
+        released.add(surfaces[i].id)
+      }
+    }
+    for (i in scratchPool.lastIndex downTo 0) {
+      if (!scratchPool[i].inUse) {
+        allocatedVramBytes = max(0, allocatedVramBytes - scratchPool[i].size.vramBytes)
+        scratchPool.removeAt(i)
+        _evictionCount++
+      }
+    }
+    return released
+  }
+
   /** Number of unique mirrors displaying live reflections on the last evaluated frame. */
   val lastActiveCount: Int
     get() = _lastActiveCount
 
-  /** Number of passes with `shouldRedraw == true` on the last evaluated frame. */
+  /** Number of render passes (including depth-2 sibling sub-passes) scheduled with redraw on the last frame. */
   val lastRenderedCount: Int
     get() = _lastRenderedCount
 
@@ -261,8 +370,13 @@ class PlanarMirrorController {
     surfaces.addAll(newSurfaces.take(MAX_MIRRORS_PER_SCENE))
     cache.clear()
     repeat(surfaces.size) { cache.add(MirrorCacheEntry()) }
+    scratchPool.clear()
     lastPassStates = emptyList()
+    lastEvictedIds = emptyList()
+    frameSeq = 0
     lastVisibilityMask = -1
+    allocatedVramBytes = 0
+    _evictionCount = 0
     _lastActiveCount = 0
     _lastRenderedCount = 0
   }
@@ -270,16 +384,198 @@ class PlanarMirrorController {
   fun clear() {
     surfaces.clear()
     cache.clear()
+    scratchPool.clear()
     lastPassStates = emptyList()
+    lastEvictedIds = emptyList()
+    frameSeq = 0
     lastVisibilityMask = -1
+    allocatedVramBytes = 0
+    _evictionCount = 0
     _lastActiveCount = 0
     _lastRenderedCount = 0
   }
 
+  private fun releaseAllocation(idx: Int, countAsEviction: Boolean) {
+    val old = cache[idx].allocation
+    if (old != null) {
+      allocatedVramBytes = max(0, allocatedVramBytes - old.vramBytes)
+      cache[idx].allocation = null
+      if (countAsEviction) _evictionCount++
+    }
+    cache[idx].requestedWidth = 0
+    cache[idx].requestedHeight = 0
+    cache[idx].hasRendered = false
+    cache[idx].lastPeerSig = ""
+    cache[idx].depth2SkippedAvail = -1
+    cache[idx].lastKooima = null
+    cache[idx].lastDepth2Passes = emptyList()
+  }
+
+  private fun computeAvailableBytes(excludeIdx: Int = -1): Int {
+    var freeable = if (excludeIdx >= 0) (cache[excludeIdx].allocation?.vramBytes ?: 0).toLong() else 0L
+    for (i in cache.indices) {
+      if (i != excludeIdx && !cache[i].activeThisFrame) {
+        freeable += (cache[i].allocation?.vramBytes ?: 0).toLong()
+      }
+    }
+    for (e in scratchPool) {
+      if (!e.inUse) freeable += e.size.vramBytes.toLong()
+    }
+    val pinned = max(0L, allocatedVramBytes.toLong() - freeable)
+    return max(0L, maxVramBytes.toLong() - pinned).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+  }
+
+  private fun evictLru(neededBytes: Int, excludeIdx: Int, evictedOut: MutableList<String>) {
+    while (allocatedVramBytes.toLong() + neededBytes.toLong() > maxVramBytes.toLong()) {
+      var bestMirror = -1
+      var bestPool = -1
+      var bestFrame = Int.MAX_VALUE
+      var bestBytes = -1
+      for (i in cache.indices) {
+        if (i == excludeIdx || cache[i].activeThisFrame) continue
+        val alloc = cache[i].allocation ?: continue
+        if (cache[i].lastUsedFrame < bestFrame ||
+          (cache[i].lastUsedFrame == bestFrame && alloc.vramBytes > bestBytes)
+        ) {
+          bestFrame = cache[i].lastUsedFrame
+          bestBytes = alloc.vramBytes
+          bestMirror = i
+          bestPool = -1
+        }
+      }
+      for (i in scratchPool.indices) {
+        val e = scratchPool[i]
+        if (e.inUse) continue
+        if (e.lastUsedFrame < bestFrame ||
+          (e.lastUsedFrame == bestFrame && e.size.vramBytes > bestBytes)
+        ) {
+          bestFrame = e.lastUsedFrame
+          bestBytes = e.size.vramBytes
+          bestMirror = -1
+          bestPool = i
+        }
+      }
+      if (bestMirror >= 0) {
+        releaseAllocation(bestMirror, countAsEviction = true)
+        evictedOut.add(surfaces[bestMirror].id)
+      } else if (bestPool >= 0) {
+        allocatedVramBytes = max(0, allocatedVramBytes - scratchPool[bestPool].size.vramBytes)
+        scratchPool.removeAt(bestPool)
+        _evictionCount++
+      } else {
+        break
+      }
+    }
+  }
+
+  private fun ensurePrimaryAllocation(
+    idx: Int,
+    hasMipmaps: Boolean,
+    hasHalfFloat: Boolean,
+    maxRenderbufferSize: Int,
+    evictedOut: MutableList<String>,
+  ): PlanarMirrorRenderTargetSize? {
+    val s = surfaces[idx]
+    val ww = s.quad?.let { edgeLen(it.pa, it.pb) } ?: 0.0
+    val wh = s.quad?.let { edgeLen(it.pa, it.pc) } ?: 0.0
+    val req = computeRenderTargetSize(s.options.resolution, ww, wh, maxRenderbufferSize)
+    val reqW = req[0]
+    val reqH = req[1]
+    var desiredSamples = max(0, min(8, s.options.samples))
+    if (max(reqW, reqH) > 1024 && desiredSamples > 4) desiredSamples = 4
+
+    val best =
+      computeBestFit(reqW, reqH, desiredSamples, hasMipmaps, hasHalfFloat, computeAvailableBytes(idx))
+
+    val existing = cache[idx].allocation
+    if (existing != null) {
+      val aspectChanged =
+        abs(reqW - cache[idx].requestedWidth) > 4 || abs(reqH - cache[idx].requestedHeight) > 4
+      val canUpgrade =
+        existing.degraded &&
+          best != null &&
+          (best.width > existing.width || best.height > existing.height || best.samples > existing.samples)
+      if (!aspectChanged && !canUpgrade) {
+        cache[idx].lastUsedFrame = frameSeq
+        return existing
+      }
+      releaseAllocation(idx, countAsEviction = false)
+    }
+    val alloc = best ?: return null
+    evictLru(alloc.vramBytes, idx, evictedOut)
+    if (allocatedVramBytes.toLong() + alloc.vramBytes.toLong() > maxVramBytes.toLong()) return null
+    cache[idx].allocation = alloc
+    cache[idx].requestedWidth = reqW
+    cache[idx].requestedHeight = reqH
+    cache[idx].lastUsedFrame = frameSeq
+    allocatedVramBytes += alloc.vramBytes
+    return alloc
+  }
+
+  private fun acquireScratchAllocation(
+    parentIdx: Int,
+    sibIdx: Int,
+    hasMipmaps: Boolean,
+    hasHalfFloat: Boolean,
+    maxRenderbufferSize: Int,
+    evictedOut: MutableList<String>,
+  ): ScratchPoolEntry? {
+    val parent = surfaces[parentIdx]
+    val sib = surfaces[sibIdx]
+    val ww = sib.quad?.let { edgeLen(it.pa, it.pb) } ?: 0.0
+    val wh = sib.quad?.let { edgeLen(it.pa, it.pc) } ?: 0.0
+    val req =
+      computeRenderTargetSize(
+        min(parent.options.resolution, sib.options.resolution),
+        ww,
+        wh,
+        maxRenderbufferSize,
+      )
+    val reqW = req[0]
+    val reqH = req[1]
+    var desiredSamples = max(0, min(8, min(parent.options.samples, sib.options.samples)))
+    if (max(reqW, reqH) > 1024 && desiredSamples > 4) desiredSamples = 4
+
+    val best =
+      computeBestFit(reqW, reqH, desiredSamples, hasMipmaps, hasHalfFloat, computeAvailableBytes())
+        ?: return null
+
+    for (e in scratchPool) {
+      if (!e.inUse && e.size.width == best.width && e.size.height == best.height &&
+        e.size.samples == best.samples && e.hasMipmaps == hasMipmaps &&
+        e.hasHalfFloat == hasHalfFloat
+      ) {
+        e.inUse = true
+        e.lastUsedFrame = frameSeq
+        return e
+      }
+    }
+    evictLru(best.vramBytes, -1, evictedOut)
+    if (allocatedVramBytes.toLong() + best.vramBytes.toLong() > maxVramBytes.toLong()) return null
+    val entry = ScratchPoolEntry(best, hasMipmaps, hasHalfFloat, frameSeq, inUse = true)
+    allocatedVramBytes += best.vramBytes
+    scratchPool.add(entry)
+    return entry
+  }
+
+  private fun evictStaleScratch() {
+    if (maxInactiveFrames <= 0) return
+    for (i in scratchPool.lastIndex downTo 0) {
+      val e = scratchPool[i]
+      if (!e.inUse && frameSeq - e.lastUsedFrame >= maxInactiveFrames) {
+        allocatedVramBytes = max(0, allocatedVramBytes - e.size.vramBytes)
+        scratchPool.removeAt(i)
+        _evictionCount++
+      }
+    }
+  }
+
   /**
-   * Evaluates all registered planar mirrors for the current camera frame. Returns an empty list
-   * with zero matrix work when [isDormant] is `true`.
+   * Evaluates all registered planar mirrors for the current camera frame, performing aspect-matched
+   * RT allocation, LRU eviction of inactive mirror RTs, and true depth-2 reflected-eye sibling pass
+   * planning (`reflect(reflect(eye, M1), M2)`). Returns an empty list in O(1) when dormant.
    */
+  @JvmOverloads
   fun evaluateFrame(
     cameraPosition: DoubleArray,
     cameraForward: DoubleArray,
@@ -288,9 +584,13 @@ class PlanarMirrorController {
     isStereoXR: Boolean = false,
     depthZeroToOne: Boolean = true,
     farPlane: Double = 100.0,
+    hasMipmaps: Boolean = true,
+    hasHalfFloat: Boolean = true,
+    maxRenderbufferSize: Int = 2048,
   ): List<PlanarMirrorPassState> {
     if (surfaces.isEmpty()) {
       lastPassStates = emptyList()
+      lastEvictedIds = emptyList()
       _lastActiveCount = 0
       _lastRenderedCount = 0
       return emptyList()
@@ -300,6 +600,8 @@ class PlanarMirrorController {
     require(cameraUp.size >= 3) { "cameraUp must have >= 3 elements" }
     require(projection.size >= 16) { "projection must have >= 16 elements" }
 
+    frameSeq++
+    val evicted = ArrayList<String>()
     var visibilityMask = 0
     for (i in surfaces.indices) {
       if (surfaces[i].visible) visibilityMask = visibilityMask or (1 shl i)
@@ -309,13 +611,9 @@ class PlanarMirrorController {
     }
     lastVisibilityMask = visibilityMask
 
-    val out = ArrayList<PlanarMirrorPassState>(surfaces.size * 2)
-    val activeIndices = ArrayList<Int>(surfaces.size)
-    var activeMask = 0
-    var anyPass1Redrew = false
-    var renderedCount = 0
-
-    // Pass 1: Evaluate all surfaces with sibling PMREM fallback mode.
+    // Phase 0a: Gate all surfaces before allocation so inactive mirrors are LRU-evictable.
+    val gates = ArrayList<PlanarMirrorGateResult>(surfaces.size)
+    val gatedIndices = ArrayList<Int>(surfaces.size)
     for (i in surfaces.indices) {
       val surface = surfaces[i]
       val gate =
@@ -327,12 +625,66 @@ class PlanarMirrorController {
           visible = surface.visible,
           isStereoXR = isStereoXR,
         )
-      if (!gate.active) {
-        cache[i].bounceReady = false
-        cache[i].lastPeerMask = 0
-        out.add(PlanarMirrorPassState(surface.id, surface.options, gate))
+      gates.add(gate)
+      cache[i].activeThisFrame = gate.active
+      if (gate.active) {
+        gatedIndices.add(i)
+      } else {
+        cache[i].lastPeerSig = ""
+        cache[i].depth2SkippedAvail = -1
+        if (maxInactiveFrames > 0 && cache[i].allocation != null && cache[i].lastUsedFrame >= 0 &&
+          frameSeq - cache[i].lastUsedFrame >= maxInactiveFrames
+        ) {
+          releaseAllocation(i, countAsEviction = true)
+          evicted.add(surface.id)
+        }
+      }
+    }
+
+    // Phase 0b: Allocate aspect-matched primary RTs nearest-first, evicting LRU inactive first.
+    val allocOrder =
+      gatedIndices.sortedWith(compareBy<Int> { gates[it].distance }.thenBy { it })
+    val allocs = arrayOfNulls<PlanarMirrorRenderTargetSize>(surfaces.size)
+    for (idx in allocOrder) {
+      val a = ensurePrimaryAllocation(idx, hasMipmaps, hasHalfFloat, maxRenderbufferSize, evicted)
+      if (a != null) {
+        allocs[idx] = a
+      } else {
+        cache[idx].activeThisFrame = false
+        cache[idx].lastPeerSig = ""
+        cache[idx].depth2SkippedAvail = -1
+        val g = gates[idx]
+        gates[idx] =
+          PlanarMirrorGateResult(
+            active = false,
+            distance = g.distance,
+            signedDistance = g.signedDistance,
+            reflectionWeight = 0.0,
+            fallbackReason = PlanarMirrorFallbackReason.VRAM_BUDGET,
+          )
+      }
+    }
+
+    val out = ArrayList<PlanarMirrorPassState>(surfaces.size)
+    var activeCount = 0
+    var renderedCount = 0
+
+    for (i in surfaces.indices) {
+      val surface = surfaces[i]
+      val gate = gates[i]
+      val targetSize = allocs[i]
+      if (!gate.active || targetSize == null) {
+        out.add(
+          PlanarMirrorPassState(
+            id = surface.id,
+            options = surface.options,
+            gate = gate,
+            fallbackColor = surface.options.fallbackColor,
+          )
+        )
         continue
       }
+      activeCount++
 
       val kooima =
         surface.quad?.let { q ->
@@ -346,7 +698,6 @@ class PlanarMirrorController {
             depthZeroToOne = depthZeroToOne,
           )
         }
-
       val pose =
         computeReflectedCameraTransform(
           cameraPosition = cameraPosition,
@@ -366,6 +717,73 @@ class PlanarMirrorController {
           depthZeroToOne = depthZeroToOne,
         )
 
+      // Identify visible depth-2 sibling candidates before allocating scratch (no churn on cache hit).
+      val candidates = ArrayList<SiblingCandidate>()
+      if (surface.options.maxBounces >= 2) {
+        for (j in surfaces.indices) {
+          if (j == i || !surfaces[j].visible) continue
+          val sg = gates[j]
+          val sib = surfaces[j]
+          val eligible =
+            sg.active ||
+              (sg.fallbackReason == PlanarMirrorFallbackReason.BACK_FACING &&
+                sg.distance <= sib.options.maxDistance)
+          if (!eligible) continue
+
+          val pq = surface.quad
+          val sq = sib.quad
+          if (kooima != null && pq != null && sq != null) {
+            val k12 =
+              computeDepth2SiblingKooimaCamera(
+                parentKooima = kooima,
+                parentQuad = pq,
+                siblingQuad = sq,
+                siblingClipBias = sib.options.clipBias,
+                far = farPlane,
+                depthZeroToOne = depthZeroToOne,
+              ) ?: continue
+            candidates.add(SiblingCandidate(j, sib, k12, null))
+          } else {
+            val pn = surface.worldNormal
+            val pnLen = sqrt(pn[0] * pn[0] + pn[1] * pn[1] + pn[2] * pn[2])
+            val pnx = if (pnLen.isFinite() && pnLen > 1e-8) pn[0] / pnLen else 0.0
+            val pny = if (pnLen.isFinite() && pnLen > 1e-8) pn[1] / pnLen else 0.0
+            val pnz = if (pnLen.isFinite() && pnLen > 1e-8) pn[2] / pnLen else 1.0
+            val inFront =
+              (sib.worldCenter[0] - surface.worldCenter[0]) * pnx +
+                (sib.worldCenter[1] - surface.worldCenter[1]) * pny +
+                (sib.worldCenter[2] - surface.worldCenter[2]) * pnz
+            val sn = sib.worldNormal
+            val snLen = sqrt(sn[0] * sn[0] + sn[1] * sn[1] + sn[2] * sn[2])
+            val nx = if (snLen.isFinite() && snLen > 1e-8) sn[0] / snLen else 0.0
+            val ny = if (snLen.isFinite() && snLen > 1e-8) sn[1] / snLen else 0.0
+            val nz = if (snLen.isFinite() && snLen > 1e-8) sn[2] / snLen else 1.0
+            val dEye =
+              (pose.position[0] - sib.worldCenter[0]) * nx +
+                (pose.position[1] - sib.worldCenter[1]) * ny +
+                (pose.position[2] - sib.worldCenter[2]) * nz
+            if (!inFront.isFinite() || inFront <= 1e-4 || !dEye.isFinite() || dEye <= 1e-4) continue
+            if (sq != null) {
+              val k12 =
+                computeKooimaMirrorCamera(
+                  eyePosition = pose.position,
+                  pa = sq.pa,
+                  pb = sq.pb,
+                  pc = sq.pc,
+                  clipBias = sib.options.clipBias,
+                  far = farPlane,
+                  depthZeroToOne = depthZeroToOne,
+                ) ?: continue
+              candidates.add(SiblingCandidate(j, sib, k12, null))
+            } else {
+              val p12 = computeDepth2ReflectedCameraTransform(pose, sib.worldCenter, sib.worldNormal)
+              candidates.add(SiblingCandidate(j, sib, null, p12))
+            }
+          }
+        }
+      }
+      val peerSig = candidates.joinToString(";") { "${it.idx}:${surfaceSignature(it.surface)}" }
+
       val entry = cache[i]
       val eyeDelta =
         if (entry.hasRendered) {
@@ -376,6 +794,10 @@ class PlanarMirrorController {
         } else {
           Double.POSITIVE_INFINITY
         }
+      val retryDepth2 =
+        entry.depth2SkippedAvail >= 0 &&
+          candidates.isNotEmpty() &&
+          computeAvailableBytes() > entry.depth2SkippedAvail
       val isDirty =
         !entry.hasRendered ||
           kooima == null ||
@@ -383,12 +805,45 @@ class PlanarMirrorController {
           eyeDelta >= surface.options.dirtyThreshold ||
           entry.lastSceneRevision != sceneRevision ||
           entry.lastQuad != surface.quad ||
-          abs(farPlane - entry.lastFar) > 1e-3
+          abs(farPlane - entry.lastFar) > 1e-3 ||
+          (surface.options.maxBounces >= 2 && (entry.lastPeerSig != peerSig || retryDepth2))
+
+      var skippedAvail = -1
+      val sibPasses: List<PlanarMirrorDepth2SiblingPass> =
+        if (isDirty) {
+          val baseAvail = computeAvailableBytes()
+          val built = ArrayList<PlanarMirrorDepth2SiblingPass>(candidates.size)
+          for (cand in candidates) {
+            val scratch =
+              acquireScratchAllocation(
+                i, cand.idx, hasMipmaps, hasHalfFloat, maxRenderbufferSize, evicted)
+            if (scratch == null) {
+              skippedAvail = baseAvail
+              continue
+            }
+            val fbCol = cand.surface.options.fallbackColor ?: surface.options.fallbackColor
+            built.add(
+              PlanarMirrorDepth2SiblingPass(
+                siblingId = cand.surface.id,
+                kooimaCamera = cand.kooima,
+                reflectedPose = cand.pose,
+                targetSize = scratch.size,
+                fallbackMode =
+                  if (fbCol != null) PlanarMirrorSiblingMode.NEUTRAL_COLOR
+                  else PlanarMirrorSiblingMode.PMREM_FALLBACK,
+                fallbackColor = fbCol,
+              )
+            )
+          }
+          for (e in scratchPool) e.inUse = false
+          built
+        } else {
+          entry.lastDepth2Passes
+        }
 
       val effectiveKooima = if (isDirty) kooima else (entry.lastKooima ?: kooima)
       if (isDirty) {
         entry.hasRendered = true
-        entry.bounceReady = false
         entry.lastEyeX = cameraPosition[0]
         entry.lastEyeY = cameraPosition[1]
         entry.lastEyeZ = cameraPosition[2]
@@ -398,11 +853,17 @@ class PlanarMirrorController {
           }
         entry.lastFar = farPlane
         entry.lastSceneRevision = sceneRevision
+        entry.lastPeerSig = peerSig
+        entry.depth2SkippedAvail = skippedAvail
         entry.lastKooima = kooima
-        anyPass1Redrew = true
-        renderedCount++
+        entry.lastDepth2Passes = sibPasses
+        renderedCount += 1 + sibPasses.size
       }
 
+      val hasDepth2 = sibPasses.isNotEmpty()
+      val baseMode =
+        if (surface.options.fallbackColor != null) PlanarMirrorSiblingMode.NEUTRAL_COLOR
+        else PlanarMirrorSiblingMode.PMREM_FALLBACK
       out.add(
         PlanarMirrorPassState(
           id = surface.id,
@@ -412,52 +873,19 @@ class PlanarMirrorController {
           obliqueProjection = oblique,
           kooimaCamera = effectiveKooima,
           shouldRedraw = isDirty,
-          siblingMode = PlanarMirrorSiblingMode.PMREM_FALLBACK,
-          passIndex = 1,
+          siblingMode = if (hasDepth2) PlanarMirrorSiblingMode.DEPTH2_REFLECTED else baseMode,
+          passIndex = if (hasDepth2) 2 else 1,
+          targetSize = targetSize,
+          depth2SiblingPasses = sibPasses,
+          fallbackColor = surface.options.fallbackColor,
         )
       )
-      activeIndices.add(i)
-      activeMask = activeMask or (1 shl i)
     }
 
-    // Pass 2: Optional depth-separated maxBounces: 2 passes when >= 2 mirrors are active.
-    if (activeIndices.size >= 2) {
-      for (idx in activeIndices) {
-        val surface = surfaces[idx]
-        if (surface.options.maxBounces < 2) continue
-        val pass1 = out[idx]
-        val entry = cache[idx]
-        val peerChanged = entry.lastPeerMask != activeMask
-        val needsPass2 =
-          anyPass1Redrew || !entry.bounceReady || peerChanged || pass1.kooimaCamera == null
-        if (needsPass2) {
-          entry.bounceReady = true
-          entry.lastPeerMask = activeMask
-          renderedCount++
-        }
-        out.add(
-          PlanarMirrorPassState(
-            id = surface.id,
-            options = surface.options,
-            gate = pass1.gate,
-            reflectedPose = pass1.reflectedPose,
-            obliqueProjection = pass1.obliqueProjection,
-            kooimaCamera = pass1.kooimaCamera,
-            shouldRedraw = needsPass2,
-            siblingMode = PlanarMirrorSiblingMode.PASS1_REFLECTION,
-            passIndex = 2,
-          )
-        )
-      }
-    } else {
-      for (idx in activeIndices) {
-        cache[idx].lastPeerMask = activeMask
-        cache[idx].bounceReady = false
-      }
-    }
-
-    _lastActiveCount = activeIndices.size
+    evictStaleScratch()
+    _lastActiveCount = activeCount
     _lastRenderedCount = renderedCount
+    lastEvictedIds = evicted
     lastPassStates = out
     return out
   }
@@ -465,6 +893,239 @@ class PlanarMirrorController {
   companion object {
     /** Maximum planar mirrors tracked per scene to bound GPU render-target memory. */
     const val MAX_MIRRORS_PER_SCENE = 8
+    /** Default aggregate VRAM ceiling across all offscreen mirror render targets (64 MiB). */
+    const val DEFAULT_MAX_VRAM_BYTES = 64 * 1024 * 1024
+    /** Default inactive-frame age before proactive RT eviction (`0` = LRU only). */
+    const val DEFAULT_MAX_INACTIVE_FRAMES = 180
+    /** Minimum render-target edge length in pixels. */
+    const val MIN_RENDER_TARGET_DIM = 64
+
+    private fun edgeLen(a: DoubleArray, b: DoubleArray): Double {
+      val dx = b[0] - a[0]
+      val dy = b[1] - a[1]
+      val dz = b[2] - a[2]
+      return sqrt(dx * dx + dy * dy + dz * dz)
+    }
+
+    private fun fmtCoord(v: Double): String =
+      if (!v.isFinite()) "nan"
+      else if (abs(v) < 1e14) Math.round(v * 1e4).toString()
+      else v.toString()
+
+    private fun surfaceSignature(s: PlanarMirrorSurface): String {
+      val q = s.quad
+      if (q != null) {
+        return "${fmtCoord(q.pa[0])},${fmtCoord(q.pa[1])},${fmtCoord(q.pa[2])}|${fmtCoord(q.pb[0])},${fmtCoord(q.pb[1])},${fmtCoord(q.pb[2])}|${fmtCoord(q.pc[0])},${fmtCoord(q.pc[1])},${fmtCoord(q.pc[2])}"
+      }
+      return "nq:${fmtCoord(s.worldCenter[0])},${fmtCoord(s.worldCenter[1])},${fmtCoord(s.worldCenter[2])}|${fmtCoord(s.worldNormal[0])},${fmtCoord(s.worldNormal[1])},${fmtCoord(s.worldNormal[2])}"
+    }
+
+    private fun round4Clamped(v: Double, lo: Int, hi: Int): Int {
+      if (!v.isFinite()) return hi
+      val clamped = (Math.floor(v / 4.0 + 0.5) * 4.0).coerceIn(lo.toDouble(), hi.toDouble())
+      return max(lo, min(hi, clamped.roundToInt()))
+    }
+
+    /** Computes aspect-matched `[width, height]` RT dimensions aligned to 4-pixel boundaries. */
+    @JvmStatic
+    @JvmOverloads
+    fun computeRenderTargetSize(
+      resolution: Int,
+      worldWidth: Double,
+      worldHeight: Double,
+      maxRenderbufferSize: Int = 2048,
+      minDim: Int = MIN_RENDER_TARGET_DIM,
+    ): IntArray {
+      val cap = if (maxRenderbufferSize >= 64) min(2048, maxRenderbufferSize) else 2048
+      val base = max(64, min(cap, resolution))
+      val floorDim = max(16, min(base, minDim))
+      if (worldWidth.isFinite() && worldHeight.isFinite() && worldWidth > 1e-5 && worldHeight > 1e-5) {
+        val aspect = worldWidth / worldHeight
+        return if (aspect >= 1.0) {
+          intArrayOf(base, round4Clamped(base.toDouble() / aspect, floorDim, base))
+        } else {
+          intArrayOf(round4Clamped(base.toDouble() * aspect, floorDim, base), base)
+        }
+      }
+      return intArrayOf(base, base)
+    }
+
+    /** Proportionally halves `[width, height]` on 4-pixel boundaries without dropping below [minDim]. */
+    @JvmStatic
+    @JvmOverloads
+    fun halveRenderTargetSize(
+      width: Int,
+      height: Int,
+      minDim: Int = MIN_RENDER_TARGET_DIM,
+    ): IntArray {
+      val fw = min(minDim, width)
+      val fh = min(minDim, height)
+      return intArrayOf(
+        round4Clamped(width * 0.5, fw, width),
+        round4Clamped(height * 0.5, fh, height),
+      )
+    }
+
+    /** Estimates GPU VRAM bytes for a mirror render target (matches Web, Rust & iOS). */
+    @JvmStatic
+    @JvmOverloads
+    fun estimateRenderTargetBytes(
+      width: Int,
+      height: Int,
+      samples: Int,
+      hasMipmaps: Boolean = true,
+      hasHalfFloat: Boolean = true,
+    ): Int {
+      val bpp = if (hasHalfFloat) 8.0 else 4.0
+      val mipMult = if (hasMipmaps) 1.34 else 1.0
+      val sc = max(1, samples).toDouble()
+      val pixels = max(0, width).toDouble() * max(0, height).toDouble()
+      val raw = ceil(pixels * (bpp * mipMult + sc * (bpp + 4.0)))
+      if (!raw.isFinite() || raw <= 0.0) return 0
+      return raw.coerceAtMost(Int.MAX_VALUE.toDouble()).toInt()
+    }
+
+    private fun computeBestFit(
+      reqW: Int,
+      reqH: Int,
+      desiredSamples: Int,
+      hasMipmaps: Boolean,
+      hasHalfFloat: Boolean,
+      availBytes: Int,
+    ): PlanarMirrorRenderTargetSize? {
+      var w = reqW
+      var h = reqH
+      var s = desiredSamples
+      var est = estimateRenderTargetBytes(w, h, s, hasMipmaps, hasHalfFloat)
+      while (est > availBytes) {
+        if (s > 0) {
+          s = 0
+        } else {
+          val next = halveRenderTargetSize(w, h, MIN_RENDER_TARGET_DIM)
+          if (next[0] == w && next[1] == h) break
+          w = next[0]
+          h = next[1]
+        }
+        est = estimateRenderTargetBytes(w, h, s, hasMipmaps, hasHalfFloat)
+      }
+      if (est > availBytes) return null
+      return PlanarMirrorRenderTargetSize(
+        width = w,
+        height = h,
+        samples = s,
+        vramBytes = est,
+        degraded = w < reqW || h < reqH || s < desiredSamples,
+      )
+    }
+
+    private fun quadUnitNormal(q: PlanarMirrorQuad): DoubleArray? {
+      val ux = q.pb[0] - q.pa[0]; val uy = q.pb[1] - q.pa[1]; val uz = q.pb[2] - q.pa[2]
+      val vx = q.pc[0] - q.pa[0]; val vy = q.pc[1] - q.pa[1]; val vz = q.pc[2] - q.pa[2]
+      val nx = uy * vz - uz * vy
+      val ny = uz * vx - ux * vz
+      val nz = ux * vy - uy * vx
+      val len = sqrt(nx * nx + ny * ny + nz * nz)
+      return if (len.isFinite() && len >= 1e-8) doubleArrayOf(nx / len, ny / len, nz / len) else null
+    }
+
+    /** Conservative homogeneous clip-space check for [siblingQuad] inside [parentKooima]'s frustum. */
+    @JvmStatic
+    @JvmOverloads
+    fun isQuadVisibleInMirrorFrustum(
+      parentQuad: PlanarMirrorQuad,
+      parentKooima: PlanarMirrorKooimaCamera,
+      siblingQuad: PlanarMirrorQuad,
+      depthZeroToOne: Boolean = true,
+    ): Boolean {
+      val pn = quadUnitNormal(parentQuad) ?: return false
+      val sn = quadUnitNormal(siblingQuad) ?: return false
+      val e = parentKooima.eye
+      val dEye =
+        (e[0] - siblingQuad.pa[0]) * sn[0] +
+          (e[1] - siblingQuad.pa[1]) * sn[1] +
+          (e[2] - siblingQuad.pa[2]) * sn[2]
+      if (!dEye.isFinite() || dEye <= 1e-4) return false
+
+      val pd =
+        doubleArrayOf(
+          siblingQuad.pb[0] + siblingQuad.pc[0] - siblingQuad.pa[0],
+          siblingQuad.pb[1] + siblingQuad.pc[1] - siblingQuad.pa[1],
+          siblingQuad.pb[2] + siblingQuad.pc[2] - siblingQuad.pa[2],
+        )
+      val corners = arrayOf(siblingQuad.pa, siblingQuad.pb, siblingQuad.pc, pd)
+      val anyInFront =
+        corners.any { c ->
+          (c[0] - parentQuad.pa[0]) * pn[0] +
+            (c[1] - parentQuad.pa[1]) * pn[1] +
+            (c[2] - parentQuad.pa[2]) * pn[2] > 1e-4
+        }
+      if (!anyInFront) return false
+
+      val vp = mulMat4ColMajor(parentKooima.projectionMatrix, parentKooima.viewMatrix)
+      var outL = 0; var outR = 0; var outB = 0; var outT = 0; var outN = 0; var outF = 0
+      for (c in corners) {
+        val x = vp[0] * c[0] + vp[4] * c[1] + vp[8] * c[2] + vp[12]
+        val y = vp[1] * c[0] + vp[5] * c[1] + vp[9] * c[2] + vp[13]
+        val z = vp[2] * c[0] + vp[6] * c[1] + vp[10] * c[2] + vp[14]
+        val w = vp[3] * c[0] + vp[7] * c[1] + vp[11] * c[2] + vp[15]
+        if (!x.isFinite() || !y.isFinite() || !z.isFinite() || !w.isFinite()) return false
+        if (x + w < 0.0) outL++
+        if (w - x < 0.0) outR++
+        if (y + w < 0.0) outB++
+        if (w - y < 0.0) outT++
+        if ((if (depthZeroToOne) z else (z + w)) < 0.0) outN++
+        if (w - z < 0.0) outF++
+      }
+      return outL < 4 && outR < 4 && outB < 4 && outT < 4 && outN < 4 && outF < 4
+    }
+
+    /**
+     * Computes the exact depth-2 Kooima camera for [siblingQuad] viewed from [parentKooima].eye
+     * (`eye = reflect(reflect(realEye, parent), sibling)`), or `null` when culled/back-facing.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun computeDepth2SiblingKooimaCamera(
+      parentKooima: PlanarMirrorKooimaCamera,
+      parentQuad: PlanarMirrorQuad,
+      siblingQuad: PlanarMirrorQuad,
+      siblingClipBias: Double = 0.003,
+      far: Double = 100.0,
+      depthZeroToOne: Boolean = true,
+    ): PlanarMirrorKooimaCamera? {
+      if (!isQuadVisibleInMirrorFrustum(parentQuad, parentKooima, siblingQuad, depthZeroToOne)) {
+        return null
+      }
+      return computeKooimaMirrorCamera(
+        eyePosition = parentKooima.eye,
+        pa = siblingQuad.pa,
+        pb = siblingQuad.pb,
+        pc = siblingQuad.pc,
+        clipBias = siblingClipBias,
+        far = far,
+        depthZeroToOne = depthZeroToOne,
+      )
+    }
+
+    /** Reflects an already-reflected parent camera pose across a sibling mirror plane. */
+    @JvmStatic
+    fun computeDepth2ReflectedCameraTransform(
+      parentPose: PlanarMirrorReflectedPose,
+      siblingCenter: DoubleArray,
+      siblingNormal: DoubleArray,
+    ): PlanarMirrorReflectedPose =
+      computeReflectedCameraTransform(
+        cameraPosition = parentPose.position,
+        cameraForward =
+          doubleArrayOf(
+            parentPose.target[0] - parentPose.position[0],
+            parentPose.target[1] - parentPose.position[1],
+            parentPose.target[2] - parentPose.position[2],
+          ),
+        cameraUp = parentPose.up,
+        planePoint = siblingCenter,
+        planeNormal = siblingNormal,
+      )
 
     private val BIAS_MATRIX =
       doubleArrayOf(

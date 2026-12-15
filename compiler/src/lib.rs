@@ -48,6 +48,7 @@ pub mod mcp;
 pub mod meshopt;
 #[cfg(all(feature = "boa", not(target_arch = "wasm32")))]
 pub mod node_engine;
+pub mod planar_mirror;
 #[cfg(feature = "boa")]
 pub mod reference;
 #[cfg(feature = "boa")]
