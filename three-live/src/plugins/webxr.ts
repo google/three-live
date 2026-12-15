@@ -22,6 +22,9 @@
  */
 
 import type {ThreeLivePlugin} from '../plugin';
+import {installXRViewHost} from '../view-xr-hosts';
+
+installXRViewHost();
 
 interface XRPluginState {
   lp: any | null;

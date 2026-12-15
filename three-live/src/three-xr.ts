@@ -48,6 +48,9 @@ import {
 } from './three-convert';
 import type {GLBData} from './glb-utils';
 import type {ThreeJsView as ThreeView} from './three-js-view';
+import {installViewXRHosts} from './view-xr-hosts';
+
+installViewXRHosts();
 
 export {
   buildUSDZZip,

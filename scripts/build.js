@@ -1112,6 +1112,25 @@ async function buildThreeLive() {
     });
   }
 
+  // 10g3. three-live-mirrors (ESM, CJS, IIFE min): opt-in real-time planar
+  // reflection mirrors (bundled in three-live/full/webgpu; opt-in for viewer)
+  for (const [format, ext, globalName] of [
+    ['esm', 'js', undefined],
+    ['cjs', 'cjs', undefined],
+    ['iife', 'min.js', 'ThreeLiveMirrors'],
+  ]) {
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, 'src/mirrors.ts')],
+      bundle: true,
+      format,
+      globalName,
+      minify: true,
+      target: 'es2020',
+      define: {'IS_DEV': 'false'},
+      outfile: path.join(tlDist, `three-live-mirrors.${ext}`),
+    });
+  }
+
   // 10h. three-live-pathtracer (ESM, CJS, IIFE min): a la carte Web path tracer
   // wrapper over upstream `three-gpu-pathtracer` on `ThreeJsView`
   for (const [format, ext, globalName] of [
@@ -2027,6 +2046,135 @@ async function buildThreeLive() {
       '',
     ].join('\n'),
   );
+  fs.writeFileSync(
+      path.join(tlDist, 'three-live-mirrors.d.ts'),
+      [
+        '// Copyright 2026 Google LLC',
+        '// SPDX-License-Identifier: Apache-2.0',
+        '',
+        'export type PlanarMirrorFallbackReason =',
+        '  | \'hidden\'',
+        '  | \'xr-stereo\'',
+        '  | \'back-facing\'',
+        '  | \'out-of-range\'',
+        '  | \'degenerate\';',
+        '',
+        'export interface PlanarMirrorGateResult {',
+        '  readonly active: boolean;',
+        '  readonly distance: number;',
+        '  readonly signedDistance: number;',
+        '  readonly reflectionWeight: number;',
+        '  readonly fallbackReason?: PlanarMirrorFallbackReason;',
+        '}',
+        '',
+        'export interface ReflectedCameraPose {',
+        '  readonly position: [number, number, number];',
+        '  readonly target: [number, number, number];',
+        '  readonly up: [number, number, number];',
+        '}',
+        '',
+        'export interface KooimaMirrorQuad {',
+        '  readonly pa: [number, number, number];',
+        '  readonly pb: [number, number, number];',
+        '  readonly pc: [number, number, number];',
+        '}',
+        '',
+        'export interface KooimaMirrorCameraResult {',
+        '  readonly eye: [number, number, number];',
+        '  readonly viewMatrix: Float32Array;',
+        '  readonly projectionMatrix: Float32Array;',
+        '  readonly textureMatrix: Float32Array;',
+        '  readonly near: number;',
+        '  readonly far: number;',
+        '  readonly distanceToPlane: number;',
+        '}',
+        '',
+        'export interface PlanarMirrorOptions {',
+        '  readonly resolution: number;',
+        '  readonly roughness: number;',
+        '  readonly maxDistance: number;',
+        '  readonly normal: [number, number, number];',
+        '  readonly tint: string;',
+        '  readonly samples: number;',
+        '  readonly clipBias: number;',
+        '  readonly maxBounces: 1 | 2;',
+        '  readonly dirtyThreshold: number;',
+        '  readonly anisotropy: number;',
+        '}',
+        '',
+        'export interface PlanarMirrorThreeDeps {',
+        '  readonly Color: new (...args: any[]) => any;',
+        '  readonly FrontSide: number;',
+        '  readonly HalfFloatType: number;',
+        '  readonly LinearFilter: number;',
+        '  readonly LinearMipmapLinearFilter: number;',
+        '  readonly Matrix4: new (...args: any[]) => any;',
+        '  readonly PerspectiveCamera: new (...args: any[]) => any;',
+        '  readonly ShaderMaterial: new (...args: any[]) => any;',
+        '  readonly UnsignedByteType: number;',
+        '  readonly Vector3: new (...args: any[]) => any;',
+        '  readonly WebGLRenderTarget: new (...args: any[]) => any;',
+        '}',
+        '',
+        'export declare const MAX_PLANAR_MIRRORS_PER_SCENE: number;',
+        'export declare function installPlanarMirrors(): void;',
+        'export declare function computeKooimaMirrorCamera(',
+        '  eyePos: readonly [number, number, number],',
+        '  pa: readonly [number, number, number],',
+        '  pb: readonly [number, number, number],',
+        '  pc: readonly [number, number, number],',
+        '  clipBias?: number,',
+        '  far?: number,',
+        '  depthZeroToOne?: boolean,',
+        '): KooimaMirrorCameraResult | null;',
+        'export declare function buildPlanarReflectionMatrix(',
+        '  planePoint: readonly [number, number, number],',
+        '  planeNormal: readonly [number, number, number],',
+        '): Float32Array;',
+        'export declare function computeReflectedCameraTransform(',
+        '  cameraPos: readonly [number, number, number],',
+        '  cameraForward: readonly [number, number, number],',
+        '  cameraUp: readonly [number, number, number],',
+        '  planePoint: readonly [number, number, number],',
+        '  planeNormal: readonly [number, number, number],',
+        '): ReflectedCameraPose;',
+        'export declare function applyObliqueClipPlane(',
+        '  projElements: ArrayLike<number>,',
+        '  viewElements: ArrayLike<number>,',
+        '  planePoint: readonly [number, number, number],',
+        '  planeNormal: readonly [number, number, number],',
+        '  clipBias?: number,',
+        '  depthZeroToOne?: boolean,',
+        '): Float32Array;',
+        'export declare function evaluatePlanarMirrorGate(',
+        '  cameraPos: readonly [number, number, number],',
+        '  mirrorCenter: readonly [number, number, number],',
+        '  mirrorNormal: readonly [number, number, number],',
+        '  options: PlanarMirrorOptions,',
+        '  visible: boolean,',
+        '  isStereoXR: boolean,',
+        '): PlanarMirrorGateResult;',
+        '',
+        'export declare class PlanarMirrorControllerCore {',
+        '  readonly count: number;',
+        '  readonly isDormant: boolean;',
+        '  readonly lastActiveCount: number;',
+        '  readonly lastRenderedCount: number;',
+        '  constructor(threeDeps: PlanarMirrorThreeDeps);',
+        '  invalidate(): void;',
+        '  collectFromScene(root: any, gltf?: any): number;',
+        '  render(',
+        '    renderer: any,',
+        '    scene: any,',
+        '    camera: any,',
+        '    isStereoOrXR?: boolean,',
+        '    isWebGPU?: boolean,',
+        '  ): number;',
+        '  dispose(): void;',
+        '}',
+        '',
+      ].join('\n'),
+  );
   fs.writeFileSync(path.join(tlDist, 'three-live-pathtracer.d.ts'), rootDts);
   // The backend bundles only register themselves; declare their real exports.
   fs.writeFileSync(
@@ -2159,6 +2307,9 @@ async function buildThreeLive() {
       path.join(tlDist, 'three-live-meshopt.min.js'),
       path.join(DIST_DIR, 'three-live-meshopt.min.js'));
   fs.copyFileSync(
+      path.join(tlDist, 'three-live-mirrors.min.js'),
+      path.join(DIST_DIR, 'three-live-mirrors.min.js'));
+  fs.copyFileSync(
       path.join(tlDist, 'three-live-pathtracer.min.js'),
       path.join(DIST_DIR, 'three-live-pathtracer.min.js'));
   for (const name of ['three-live-pathtracer-webgpu.min.js', 'three-live-pathtracer-webgl.min.js']) {
@@ -2266,9 +2417,9 @@ function reportSizes() {
   console.log('Asset                                      Raw Size     Gzip Size     Budget');
   console.log('------------------------------------------------------------------------------');
   const files = [
-    {name: 'three-live-viewer.min.js', budgetKb: '289', noTerserBudgetKb: '299'},
-    {name: 'three-live-webgpu.min.js', budgetKb: '378', noTerserBudgetKb: '391'},
-    {name: 'three-live.min.js', budgetKb: '377', noTerserBudgetKb: '390'},
+    {name: 'three-live-viewer.min.js', budgetKb: '277', noTerserBudgetKb: '286'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '374', noTerserBudgetKb: '386'},
+    {name: 'three-live.min.js', budgetKb: '376', noTerserBudgetKb: '389'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -2288,11 +2439,12 @@ function reportSizes() {
     {name: 'three-live-r3f.min.js', budgetKb: '30'},
     {name: 'three-live-sandbox-edits.min.js', budgetKb: '12'},
     {name: 'three-live-sandbox-ai.min.js', budgetKb: '8'},
-    {name: 'three-live-sandbox-engine.min.js', budgetKb: '152'},
+    {name: 'three-live-sandbox-engine.min.js', budgetKb: '152', noTerserBudgetKb: '155'},
     {name: 'three-live-walkthrough.min.js', budgetKb: '17'},
     {name: 'three-live-lighting.min.js', budgetKb: '18'},
     {name: 'three-live-meshopt.min.js', budgetKb: '12'},
-    {name: 'three-live-pathtracer.min.js', budgetKb: '21'},
+    {name: 'three-live-mirrors.min.js', budgetKb: '10'},
+    {name: 'three-live-pathtracer.min.js', budgetKb: '21', noTerserBudgetKb: '22'},
     {name: 'three-live-pathtracer-webgpu.min.js', budgetKb: '460'},
     {name: 'three-live-pathtracer-webgl.min.js', budgetKb: '185'},
     {name: 'three-live-layers.min.js', budgetKb: '4'},
@@ -2302,11 +2454,11 @@ function reportSizes() {
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
     {name: 'three-live-full.min.js', budgetKb: '491', noTerserBudgetKb: '512'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '290'},
-    {name: 'three-live-xr.min.js', budgetKb: '33'},
+    {name: 'three-live-xr.min.js', budgetKb: '36', noTerserBudgetKb: '38'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
-    {name: 'three-live-spatial.min.js', budgetKb: '70'},
-    {name: 'three-live-sim.min.js', budgetKb: '30'},
-    {name: 'three-live-splat-webgpu.min.js', budgetKb: '13'},
+    {name: 'three-live-spatial.min.js', budgetKb: '71', noTerserBudgetKb: '73'},
+    {name: 'three-live-sim.min.js', budgetKb: '32', noTerserBudgetKb: '33'},
+    {name: 'three-live-splat-webgpu.min.js', budgetKb: '14', noTerserBudgetKb: '15'},
   ];
   const failures = [];
   if (!postMinify.terserApplied) {
@@ -2362,6 +2514,24 @@ function reportSizes() {
     if (fs.existsSync(filePath) &&
         fs.readFileSync(filePath, 'utf8').includes('uShadowMap')) {
       failures.push(`dist/${name} unexpectedly bundles shadowMapsPlugin`);
+    }
+  }
+  // Lean three-live-viewer must not bundle planar mirrors or XR/script-host code
+  // moved behind getSharedRegistry() hooks.
+  {
+    const viewerPath = path.join(DIST_DIR, 'three-live-viewer.min.js');
+    if (fs.existsSync(viewerPath)) {
+      const vText = fs.readFileSync(viewerPath, 'utf8');
+      for (const [sentinel, label] of [
+        ['uDistFade', 'planar mirrors (three-live-mirrors)'],
+        ['__three_live_world_space__', 'XR synthetic mesh host'],
+        ['xrEstimateDirLight', 'WebXR light probe host'],
+        ['CLIENT_SCRIPTS_DISABLED', 'script-host error strings'],
+      ]) {
+        if (vText.includes(sentinel)) {
+          failures.push(`dist/three-live-viewer.min.js unexpectedly bundles ${label} (${sentinel})`);
+        }
+      }
     }
   }
   // Core & WebGL bundles must never accidentally pull in three/webgpu

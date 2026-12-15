@@ -17,6 +17,7 @@ import {
   HOST_BLOOM_DEFAULT_THRESHOLD,
 } from '../src/constants';
 import {hotspotPlugin} from '../src/plugins/hotspots';
+import {installScriptHost} from '../src/script-host';
 import {authorScriptRunner} from '../src/three-author';
 import {ThreeJsView} from '../src/three-js-view';
 import {
@@ -25,6 +26,11 @@ import {
   ThreeLiveElement,
 } from '../src/three-live-element';
 
+// Note: `three-live/package.json` marks only `dist/*` in `sideEffects`, so
+// source-level test imports of re-exported `authorScriptRunner` shortcut past
+// `src/three-author.ts`'s top-level `installScriptHost()`. Built `dist/three-author.*`
+// executes `installScriptHost()` automatically on import.
+installScriptHost();
 ThreeJsView.registerPlugin(hotspotPlugin);
 ThreeLiveElement.registerRenderer(
   'auto',

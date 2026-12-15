@@ -18,8 +18,11 @@ import {
   type ScriptExecutionOptions,
   type ScriptRunner,
 } from '../src/plugin';
+import {installScriptHost} from '../src/script-host';
 import {resolveSandboxLimits} from '../src/security-limits';
 import {ThreeLiveElement} from '../src/three-live-element';
+
+installScriptHost();
 
 const WEB_LIMITS = resolveSandboxLimits('web');
 const STUDIO_LIMITS = resolveSandboxLimits('studio');
@@ -170,6 +173,56 @@ async function main() {
       el.connectedCallback();
       assert.strictEqual(Object.prototype.hasOwnProperty.call(el, 'sandboxLimits'), false);
       assert.strictEqual(el.sandboxLimits?.maxVertices, WEB_LIMITS.maxVertices);
+    });
+
+    await test('pre-load sandboxLimits (before scriptHost registers) resolve & validate fail-closed once scriptHost loads', async () => {
+      const savedHost = reg.scriptHost;
+      const seenLimits: Array<Readonly<{maxMeshes: number; maxVertices: number; maxTextures: number}>> = [];
+      try {
+        delete reg.scriptHost;
+        ThreeLiveElement.sandboxLimits = 'studio';
+        const elStr = makeStubElement();
+        elStr.sandboxLimits = 'studio';
+        const elPartial = makeStubElement();
+        elPartial.sandboxLimits = {maxMeshes: 5000};
+        const elBad = makeStubElement();
+        // Caller-frozen invalid object must NOT bypass validation via Object.isFrozen.
+        elBad.sandboxLimits = Object.freeze({maxMeshes: -1}) as unknown as typeof STUDIO_LIMITS;
+
+        // Now late-load scriptHost (simulating three-live-viewer -> three-live/full)
+        installScriptHost();
+        reg.scriptRunner = {
+          async execute(_s, _m, cbs, opts) {
+            if (opts?.limits) {
+              seenLimits.push(opts.limits as unknown as {maxMeshes: number; maxVertices: number; maxTextures: number});
+            }
+            cbs.onModelReady?.({gltf: {asset: {version: '2.0'}}, bin: new ArrayBuffer(0)});
+          },
+        } as ScriptRunner;
+
+        // Static & instance getters resolve raw pre-load values into full frozen SandboxLimits
+        assert.strictEqual(ThreeLiveElement.sandboxLimits?.maxVertices, STUDIO_LIMITS.maxVertices);
+        assert.strictEqual(elStr.sandboxLimits?.maxMeshes, STUDIO_LIMITS.maxMeshes);
+        assert.strictEqual(elPartial.sandboxLimits?.maxMeshes, 5000);
+        assert.strictEqual(typeof elPartial.sandboxLimits?.maxVertices, 'number');
+        assert.strictEqual(typeof elPartial.sandboxLimits?.maxTextures, 'number');
+
+        await elStr.executeScript('scene.add(new THREE.Mesh());');
+        await elPartial.executeScript('scene.add(new THREE.Mesh());');
+        assert.strictEqual(seenLimits.length, 2);
+        assert.strictEqual(seenLimits[0].maxVertices, STUDIO_LIMITS.maxVertices);
+        assert.strictEqual(seenLimits[1].maxMeshes, 5000);
+        assert.ok(seenLimits[1].maxVertices > 0 && seenLimits[1].maxTextures > 0);
+
+        // Pre-load invalid frozen limits must throw on getter AND reject executeScript
+        assert.throws(() => elBad.sandboxLimits, /SecurityError|positive|finite|maxMeshes/i);
+        await assert.rejects(
+          () => elBad.executeScript('scene.add(new THREE.Mesh());'),
+          /SecurityError|positive|finite|maxMeshes/i,
+        );
+      } finally {
+        reg.scriptHost = savedHost;
+      }
     });
   } finally {
     reg.scriptRunner = prevRunner;

@@ -19,6 +19,9 @@ import {strict as assert} from 'node:assert';
 import {mat4Create, mat4Multiply} from '../src/math';
 import {registerPlugin, registeredPlugins} from '../src/plugin';
 import {ThreeJsView} from '../src/three-js-view';
+import {installViewXRHosts} from '../src/view-xr-hosts';
+
+installViewXRHosts();
 import {
   getSplatLoader,
   computeSplatViewColors,

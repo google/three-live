@@ -35,6 +35,9 @@ import {
   resolveSplatUrl,
   type SplatData,
 } from '../plugins/splat-loader';
+import {installWebGPUPassContext} from '../../webgpu-pass-context';
+
+installWebGPUPassContext();
 import {
   CLOUD_INDIRECT_OFFSET_BYTES,
   CLOUD_META_BYTES,

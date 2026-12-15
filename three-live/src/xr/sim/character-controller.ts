@@ -38,7 +38,10 @@ import type {
   CharacterOptions,
 } from '../../xr-sim-schema';
 import {clampNum} from '../../xr-trait-schema';
+import {installFollowHost} from '../../view-xr-hosts';
 import type {Vec3} from '../plugins/common';
+
+installFollowHost();
 import {
   bodyAABB,
   pushCircleOutOfAABB,

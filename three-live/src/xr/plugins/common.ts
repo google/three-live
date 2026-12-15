@@ -29,6 +29,7 @@ import {
   rayIntersectsTriangle,
 } from '../../math';
 import {clampNum, isFiniteVec3} from '../../xr-trait-schema';
+import {installSyntheticMeshHost} from '../../view-xr-hosts';
 import {
   extractPosition,
   extractQuaternion,
@@ -539,6 +540,7 @@ export function createDynamicMesh(
   options: DynamicMeshOptions,
   // tslint:disable-next-line:no-any Mesh records are heterogeneous GPU structs.
 ): any {
+  installSyntheticMeshHost();
   const gl = viewer.gl;
   const uploaded =
     gl && typeof gl.createVertexArray === 'function'

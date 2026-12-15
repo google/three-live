@@ -19,7 +19,10 @@
  */
 
 import {installWebGLScreenSpaceAO} from './gtao';
+import {installPlanarMirrors} from './mirrors';
 import {getSharedRegistry} from './plugin';
+import {installScriptHost} from './script-host';
+import {installFollowHost} from './view-xr-hosts';
 import {authorScriptRunner, THREE} from './three-author';
 import {sceneToGLB} from './three-convert';
 import {ThreeJsView} from './three-js-view';
@@ -37,6 +40,8 @@ import {
 
 // Real-time GTAO for `ambient-occlusion="gtao" | "auto"` (WebGL GTAOPass).
 installWebGLScreenSpaceAO();
+// Real-time off-axis planar reflection mirrors (`userData.xr.planarMirror`).
+installPlanarMirrors();
 
 // Register upstream Three.js renderer (WebGPURenderer with auto WebGL2 fallback on r171+)
 const createThreeJsRenderer = (
@@ -52,6 +57,8 @@ ThreeLiveElement.registerRenderer('webgl2', createThreeJsRenderer);
 // Automatically register AR provider, XR scene converter, and Three.js script runner for the default bundle
 ThreeLiveElement.registerAR({activateAR, createUSDZBlob});
 getSharedRegistry().xrSceneConverter = {createUSDZBlob, sceneToGLB};
+installScriptHost();
+installFollowHost();
 ThreeLiveElement.registerScriptRunner(authorScriptRunner);
 
 export {

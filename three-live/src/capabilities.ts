@@ -553,6 +553,7 @@ export function ensureCapabilityChecker(): void {
   reg.checkCapability = checkHostCapability;
   reg.hasCapability = (host, capability, url) =>
     hasCapabilityInPolicy(resolveHostCapabilities(host), capability, url);
+  reg.sanitizeDiagnosticUrl = sanitizeDiagnosticUrl;
 }
 
 ensureCapabilityChecker();

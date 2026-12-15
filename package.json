@@ -236,6 +236,11 @@
       "import": "./three-live/dist/three-live-meshopt.js",
       "require": "./three-live/dist/three-live-meshopt.cjs"
     },
+    "./mirrors": {
+      "types": "./three-live/dist/three-live-mirrors.d.ts",
+      "import": "./three-live/dist/three-live-mirrors.js",
+      "require": "./three-live/dist/three-live-mirrors.cjs"
+    },
     "./pathtracer": {
       "types": "./three-live/dist/three-live-pathtracer.d.ts",
       "import": "./three-live/dist/three-live-pathtracer.js",

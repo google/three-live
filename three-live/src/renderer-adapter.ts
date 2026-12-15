@@ -170,7 +170,7 @@ export interface WebSceneRenderer {
   // tslint:disable-next-line:no-any
   getModel?(): any;
   // tslint:disable-next-line:no-any
-  updateMeshTransforms(transforms: any): void;
+  updateMeshTransforms?(transforms: any): void;
 
   // Appearance & lighting
   setExposure(exposure: number | 'auto'): void;
