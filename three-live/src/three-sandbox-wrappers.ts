@@ -38,6 +38,7 @@ import {
   DiagnosticRawShaderMaterial,
   DiagnosticShaderMaterial,
   recordAuthorDiagnostic,
+  replaceAuthorDiagnostic,
   ThreeLiveUnsupportedAPIError,
   wrapThreeNamespaceWithDiagnostics,
 } from './three-diagnostics';
@@ -1651,11 +1652,12 @@ function throwOrWarnUnsupported(
   }
 }
 
-/** Three.js r161 defaults of OrbitControls options without an exact lowering. */
+/** Three.js defaults of OrbitControls options without an exact lowering. */
 const ORBIT_FEEL_DEFAULTS: Record<string, unknown> = {
   enableDamping: false,
   dampingFactor: 0.05,
   rotateSpeed: 1,
+  keyRotateSpeed: 1,
   zoomSpeed: 1,
   panSpeed: 1,
   keyPanSpeed: 7,
@@ -1663,10 +1665,32 @@ const ORBIT_FEEL_DEFAULTS: Record<string, unknown> = {
   zoomToCursor: false,
   minZoom: 0,
   maxZoom: Infinity,
-  mouseButtons: undefined,
-  touches: undefined,
-  keys: undefined,
+  // Applied exactly by update() (static pose); interactive pan limits are TL114.
+  minTargetRadius: 0,
+  maxTargetRadius: Infinity,
+  mouseButtons: {LEFT: 0, MIDDLE: 1, RIGHT: 2},
+  touches: {ONE: 0, TWO: 2},
+  keys: {LEFT: 'ArrowLeft', UP: 'ArrowUp', RIGHT: 'ArrowRight', BOTTOM: 'ArrowDown'},
 };
+
+const ORBIT_LOSSLESS_DIAG = {
+  code: 'TL115',
+  severity: 'warning',
+  symbol: 'OrbitControls',
+  message: 'THREE.OrbitControls lowered losslessly to scenes[0].extras.threeLive.cameraOptions.',
+  hint: 'Host viewers apply these defaults automatically; you can also configure <three-live camera-target min-camera-orbit max-camera-orbit auto-rotate rotation-per-second camera-controls disable-pan disable-zoom> directly.',
+} as const;
+
+/** Shallow value equality (binding maps such as `mouseButtons` compare by entries). */
+function sameOption(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const ka = Object.keys(a);
+  return (
+    ka.length === Object.keys(b).length &&
+    ka.every((k) => Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+  );
+}
 
 /**
  * Lossless headless lowering wrapper for `THREE.OrbitControls`.
@@ -1690,6 +1714,9 @@ export class SafeOrbitControls implements TrackedOrbitControls {
   declare enableDamping: boolean;
   declare dampingFactor: number;
   declare rotateSpeed: number;
+  declare keyRotateSpeed: number;
+  declare minTargetRadius: number;
+  declare maxTargetRadius: number;
   declare zoomSpeed: number;
   declare panSpeed: number;
   declare keyPanSpeed: number;
@@ -1710,6 +1737,8 @@ export class SafeOrbitControls implements TrackedOrbitControls {
   private _enabled = true;
   private _enablePan = true;
   private _enableZoom = true;
+  /** Focus point of the `minTargetRadius`/`maxTargetRadius` limits (as in Three.js). */
+  public readonly cursor = new RawThree.Vector3();
   private readonly _touched = {
     minPolarAngle: false,
     maxPolarAngle: false,
@@ -1728,15 +1757,56 @@ export class SafeOrbitControls implements TrackedOrbitControls {
     this._strict = strict;
     this.createdSeq = nextCompilerSeq();
     this._target = this._wrapTargetVector(new RawThree.Vector3(0, 0, 0));
-    recordAuthorDiagnostic({
-      code: 'TL115',
-      severity: 'warning',
-      symbol: 'OrbitControls',
-      message:
-        'THREE.OrbitControls lowered losslessly to scenes[0].extras.threeLive.cameraOptions.',
-      hint: 'Host viewers apply these defaults automatically; you can also configure <three-live camera-target min-camera-orbit max-camera-orbit auto-rotate rotation-per-second camera-controls disable-pan disable-zoom> directly.',
+    // Binding maps are live objects (as in Three.js) whose edits emit TL114.
+    for (const key of ['mouseButtons', 'touches', 'keys']) {
+      const map = {...(ORBIT_FEEL_DEFAULTS[key] as object)};
+      this._feel[key] = new Proxy(map, {
+        set: (t, k, v) => {
+          if (typeof k === 'string' && !Object.is((t as Record<string, unknown>)[k], v)) {
+            this._approx(`${key}.${k}`);
+          }
+          return Reflect.set(t, k, v);
+        },
+      });
+    }
+    recordAuthorDiagnostic(ORBIT_LOSSLESS_DIAG);
+    // Diagnosing proxy: assignments to options this lowering does not know
+    // about are reported instead of being silently accepted (INTERACT-9).
+    const proxy = new Proxy(this, {
+      set: (t, k, v) => {
+        if (typeof k === 'string' && !(k in t)) {
+          recordAuthorDiagnostic({
+            code: 'TL114',
+            severity: 'warning',
+            symbol: `OrbitControls.${k}`,
+            message: `OrbitControls.${k} is not a recognised OrbitControls option and is ignored by the export.`,
+          });
+        }
+        return Reflect.set(t, k, v);
+      },
     });
-    recordOrbitControls(this);
+    recordOrbitControls(proxy);
+    return proxy;
+  }
+
+  /** Retracts the "lowered losslessly" TL115 claim once any lossy diagnostic fires. */
+  private _lossy(): void {
+    replaceAuthorDiagnostic(ORBIT_LOSSLESS_DIAG, {
+      ...ORBIT_LOSSLESS_DIAG,
+      message:
+        'THREE.OrbitControls lowered to scenes[0].extras.threeLive.cameraOptions with approximations (see the TL114/TL111 diagnostics).',
+    });
+  }
+
+  /** TL114 for an interaction option the viewer only approximates. */
+  private _approx(key: string, message?: string): void {
+    this._lossy();
+    recordAuthorDiagnostic({
+      code: 'TL114',
+      severity: 'warning',
+      symbol: `OrbitControls.${key}`,
+      message: message ?? `OrbitControls.${key} is approximated by the viewer's own gesture handling.`,
+    });
   }
 
   private _wrapTargetVector(vec: RawThree.Vector3): RawThree.Vector3 {
@@ -1890,6 +1960,7 @@ export class SafeOrbitControls implements TrackedOrbitControls {
   public set enableRotate(v: boolean) {
     this._enableRotate = Boolean(v);
     if (!this._enableRotate && !this._spherical()) {
+      this._lossy();
       throwOrWarnUnsupported(
         this._strict,
         'OrbitControls.enableRotate',
@@ -1908,10 +1979,11 @@ export class SafeOrbitControls implements TrackedOrbitControls {
   public _setFeel(key: string, v: unknown): void {
     const prev = this._feel[key];
     this._feel[key] = v;
-    if (Object.is(prev, v)) return;
+    if (sameOption(prev, v)) return;
     if (key === 'minZoom' || key === 'maxZoom') {
       const cam = this.object;
       if (cam?.isOrthographicCamera || cam?.type === 'OrthographicCamera') {
+        this._lossy();
         throwOrWarnUnsupported(
           this._strict,
           `OrbitControls.${key}`,
@@ -1921,12 +1993,7 @@ export class SafeOrbitControls implements TrackedOrbitControls {
       }
       return;
     }
-    recordAuthorDiagnostic({
-      code: 'TL114',
-      severity: 'warning',
-      symbol: `OrbitControls.${key}`,
-      message: `OrbitControls.${key} is approximated by the viewer's own gesture handling.`,
-    });
+    this._approx(key);
   }
 
   /** Camera offset from target as a Y-up `Spherical` (+ the up-space quaternion). */
@@ -1967,7 +2034,22 @@ export class SafeOrbitControls implements TrackedOrbitControls {
     const r = this._spherical();
     const pos = this.object?.position;
     if (r && typeof pos?.set === 'function') {
-      const {sph, quat, t} = r;
+      const {sph, quat} = r;
+      // Limit the target's distance from `cursor` (Three.js clampLength).
+      const c = this.cursor;
+      const tv = new RawThree.Vector3(...r.t).sub(c);
+      const len = tv.length();
+      const maxTR = Number(this._feel['maxTargetRadius']);
+      const clampedLen = Math.max(
+        Number(this._feel['minTargetRadius']) || 0,
+        Math.min(Number.isNaN(maxTR) ? Infinity : maxTR, len),
+      );
+      const targetMoved = clampedLen !== len;
+      if (targetMoved) {
+        tv.divideScalar(len || 1).multiplyScalar(clampedLen).add(c);
+        this._target.set(tv.x, tv.y, tv.z);
+      }
+      const t = this.getTargetTuple();
       const [th0, ph0, r0] = [sph.theta, sph.phi, sph.radius];
       const PI = Math.PI;
       let min = this._minAzimuthAngle;
@@ -1991,7 +2073,7 @@ export class SafeOrbitControls implements TrackedOrbitControls {
         Number.isFinite(this._minDistance) ? this._minDistance : 0,
         Math.min(Number.isNaN(this._maxDistance) ? Infinity : this._maxDistance, sph.radius),
       );
-      if (sph.theta !== th0 || sph.phi !== ph0 || sph.radius !== r0) {
+      if (targetMoved || sph.theta !== th0 || sph.phi !== ph0 || sph.radius !== r0) {
         const off = new RawThree.Vector3().setFromSpherical(sph).applyQuaternion(quat.invert());
         pos.set(t[0]! + off.x, t[1]! + off.y, t[2]! + off.z);
       }
@@ -2073,12 +2155,23 @@ export class SafeOrbitControls implements TrackedOrbitControls {
     }
     if (!this._enableRotate) {
       // Lock the orbit to the current azimuth/polar angle (distance limits kept).
+      // Three.js still auto-rotates with enableRotate=false, so with autoRotate
+      // only the polar angle is locked and the authored azimuth limits are kept.
       const sph = this._spherical()?.sph;
       if (sph) {
-        const ang = `${fmtCameraNum(sph.theta)}rad ${fmtCameraNum(sph.phi)}rad`;
-        out.minCameraOrbit = `${ang} ${out.minCameraOrbit?.split(' ')[2] ?? 'auto'}`;
-        out.maxCameraOrbit = `${ang} ${out.maxCameraOrbit?.split(' ')[2] ?? 'auto'}`;
-        if (out.autoRotate) this._setFeel('enableRotate+autoRotate', true);
+        const pol = `${fmtCameraNum(sph.phi)}rad`;
+        const lock = (orbit: string | undefined) => {
+          const [az = 'auto', , dist = 'auto'] = orbit?.split(' ') ?? [];
+          return `${out.autoRotate ? az : `${fmtCameraNum(sph.theta)}rad`} ${pol} ${dist}`;
+        };
+        out.minCameraOrbit = lock(out.minCameraOrbit);
+        out.maxCameraOrbit = lock(out.maxCameraOrbit);
+        if (out.autoRotate) {
+          this._approx(
+            'enableRotate',
+            'OrbitControls.enableRotate=false with autoRotate: the polar angle is locked, but the azimuth stays free so auto-rotation works, which also lets users drag horizontally.',
+          );
+        }
       }
     }
     return out;
@@ -2173,6 +2266,15 @@ export class SafeRenderPass {
   public dispose(): void {}
 }
 
+const BLOOM_LOSSLESS_DIAG = {
+  code: 'TL115',
+  severity: 'warning',
+  symbol: 'UnrealBloomPass',
+  message:
+    'THREE.UnrealBloomPass lowered losslessly to scene.userData.xr.bloom (scenes[0].extras.xr.bloom).',
+  hint: 'You can also configure scene.userData.xr = { bloom: { strength, threshold, radius } } or <three-live bloom="..."> directly.',
+} as const;
+
 /**
  * Lossless headless lowering wrapper for `THREE.UnrealBloomPass`.
  * Maps `(strength, radius, threshold)` 1:1 onto `scene.userData.xr.bloom`
@@ -2201,14 +2303,7 @@ export class SafeUnrealBloomPass {
     this.radius = Number.isFinite(Number(radius)) ? Number(radius) : 0.0;
     this.threshold = Number.isFinite(Number(threshold)) ? Number(threshold) : 0.0;
     BLOOM_PASS_INSTANCES.add(this);
-    recordAuthorDiagnostic({
-      code: 'TL115',
-      severity: 'warning',
-      symbol: 'UnrealBloomPass',
-      message:
-        'THREE.UnrealBloomPass lowered losslessly to scene.userData.xr.bloom (scenes[0].extras.xr.bloom).',
-      hint: 'You can also configure scene.userData.xr = { bloom: { strength, threshold, radius } } or <three-live bloom="..."> directly.',
-    });
+    recordAuthorDiagnostic(BLOOM_LOSSLESS_DIAG);
   }
 
   public toBloomExtra(): {
@@ -2407,6 +2502,12 @@ export class SafeEffectComposer implements TrackedEffectComposer {
         ...(Number(bp.strength) > 0 ? bp.clampedFields() : []),
       ];
       if (bad.length > 0) {
+        // The "lowered losslessly" TL115 no longer applies (COMPILER-R-6).
+        replaceAuthorDiagnostic(BLOOM_LOSSLESS_DIAG, {
+          ...BLOOM_LOSSLESS_DIAG,
+          message:
+            'THREE.UnrealBloomPass lowered to scene.userData.xr.bloom (scenes[0].extras.xr.bloom) with clamping (see the TL111 diagnostic).',
+        });
         throwOrWarnUnsupported(
           this._strict,
           'UnrealBloomPass',

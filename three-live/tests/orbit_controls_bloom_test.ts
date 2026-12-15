@@ -487,5 +487,116 @@ function decodeGlb(glb: Uint8Array): any {
   assert(sL.userData?.xr?.bloom?.strength === 5, 'Non-strict bloom is still exported (clamped)');
 }
 
+// 7. Audit-2 review (COMPILER-R-4/5/6): newer Three.js options, live binding
+//    maps, diagnosing proxy, enableRotate+autoRotate, honest TL115 claims.
+{
+  const HL = createHeadlessThreeNamespace({strict: false});
+  resetCompilerState();
+  clearAuthorDiagnostics();
+  const losslessOrbit = () =>
+    getAuthorDiagnostics().some(
+      (d) => d.code === 'TL115' && d.symbol === 'OrbitControls' && /losslessly/.test(d.message),
+    );
+  const cam = new HL.PerspectiveCamera(45, 1, 0.1, 100);
+  cam.position.set(0, 0, 5);
+  const oc = new HL.OrbitControls(cam, {});
+  assert(losslessOrbit(), 'R-6: default OrbitControls keeps the lossless TL115');
+  // Binding maps exist and edits are diagnosed instead of throwing.
+  let threw = false;
+  try {
+    oc.mouseButtons.RIGHT = null;
+    oc.touches.ONE = HL.TOUCH.PAN;
+  } catch {
+    threw = true;
+  }
+  assert(!threw, 'R-4: mouseButtons/touches edits do not throw');
+  const d1 = getAuthorDiagnostics();
+  assert(
+    d1.some((d) => d.code === 'TL114' && d.symbol === 'OrbitControls.mouseButtons.RIGHT'),
+    'R-4: mouseButtons.RIGHT edit emits TL114',
+  );
+  assert(
+    d1.some((d) => d.code === 'TL114' && d.symbol === 'OrbitControls.touches.ONE'),
+    'R-4: touches.ONE edit emits TL114',
+  );
+  assert(!losslessOrbit(), 'R-6: lossless TL115 retracted once a TL114 fires');
+  assert(
+    d1.some((d) => d.code === 'TL115' && d.symbol === 'OrbitControls' && /approximations/.test(d.message)),
+    'R-6: honest TL115 replaces the lossless claim',
+  );
+  clearAuthorDiagnostics();
+  oc.keyRotateSpeed = 3;
+  oc.notAnOption = 1;
+  const d2 = getAuthorDiagnostics();
+  assert(
+    d2.some((d) => d.code === 'TL114' && d.symbol === 'OrbitControls.keyRotateSpeed'),
+    'R-4: keyRotateSpeed emits TL114',
+  );
+  assert(
+    d2.some((d) => d.code === 'TL114' && d.symbol === 'OrbitControls.notAnOption'),
+    'R-4: unknown option assignment is diagnosed (proxy)',
+  );
+  assert(oc.notAnOption === 1, 'R-4: unknown option still readable');
+  // Same-valued binding map assignment is not diagnosed.
+  clearAuthorDiagnostics();
+  oc.keys = {LEFT: 'ArrowLeft', UP: 'ArrowUp', RIGHT: 'ArrowRight', BOTTOM: 'ArrowDown'};
+  assert(getAuthorDiagnostics().length === 0, 'R-4: default-valued keys assignment is silent');
+
+  // maxTargetRadius/cursor: update() clamps the target like Three.js.
+  const cam2 = new HL.PerspectiveCamera(45, 1, 0.1, 100);
+  cam2.position.set(10, 0, 5);
+  const oc2 = new HL.OrbitControls(cam2, {});
+  oc2.target.set(10, 0, 0);
+  oc2.cursor.set(0, 0, 0);
+  oc2.maxTargetRadius = 2;
+  oc2.update();
+  const tt = oc2.getTargetTuple();
+  assert(Math.abs(tt[0] - 2) < 1e-9 && tt[1] === 0 && tt[2] === 0, `R-4: target clamped to maxTargetRadius (got ${tt})`);
+  assert(
+    Math.abs(cam2.position.x - 2) < 1e-9 && Math.abs(cam2.position.z - 5) < 1e-9,
+    `R-4: camera keeps its offset from the clamped target (got ${cam2.position.toArray()})`,
+  );
+
+  // enableRotate=false + autoRotate: azimuth stays free so auto-rotation works.
+  resetCompilerState();
+  clearAuthorDiagnostics();
+  const scene = new THREE.Scene();
+  scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+  const cam3 = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+  cam3.position.set(0, 3, 4);
+  const oc3 = new (THREE as any).OrbitControls(cam3, {});
+  oc3.autoRotate = true;
+  oc3.enableRotate = false;
+  const camOpts = decodeGlb(sceneToGLB(scene as any))?.scenes?.[0]?.extras?.threeLive?.cameraOptions;
+  const [minAz, minPol] = String(camOpts?.minCameraOrbit).split(' ');
+  const [maxAz, maxPol] = String(camOpts?.maxCameraOrbit).split(' ');
+  assert(minAz === 'auto' && maxAz === 'auto', `R-5: azimuth not locked with autoRotate (got ${minAz}/${maxAz})`);
+  assert(minPol === maxPol && minPol !== 'auto', `R-5: polar angle locked (got ${minPol}/${maxPol})`);
+  assert(camOpts?.autoRotate === true, 'R-5: autoRotate exported');
+  assert(
+    getAuthorDiagnostics().some(
+      (d) => d.code === 'TL114' && d.symbol === 'OrbitControls.enableRotate' && /azimuth stays free/.test(d.message),
+    ),
+    'R-5: accurate TL114 for enableRotate=false + autoRotate',
+  );
+
+  // Bloom: non-strict clamping retracts the lossless TL115.
+  clearAuthorDiagnostics();
+  const sL = new HL.Scene();
+  const compL = new HL.EffectComposer(new HL.WebGLRenderer());
+  compL.addPass(new HL.RenderPass(sL, new HL.PerspectiveCamera()));
+  compL.addPass(new HL.UnrealBloomPass(new HL.Vector2(256, 256), 8, 0.5, 0.5));
+  compL.render();
+  const d3 = getAuthorDiagnostics();
+  assert(
+    !d3.some((d) => d.code === 'TL115' && d.symbol === 'UnrealBloomPass' && /losslessly/.test(d.message)),
+    'R-6: clamped bloom no longer claims lossless',
+  );
+  assert(
+    d3.some((d) => d.code === 'TL115' && d.symbol === 'UnrealBloomPass' && /clamping/.test(d.message)),
+    'R-6: honest bloom TL115',
+  );
+}
+
 console.log(`orbit_controls_bloom_test: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

@@ -760,6 +760,23 @@ function ivMul(a: Interval, b: Interval): Interval {
   return [Math.min(...c), Math.max(...c)];
 }
 
+const ivFinite = (iv: Interval): boolean => Number.isFinite(iv[0]) && Number.isFinite(iv[1]);
+
+/**
+ * Elapsed-time horizon (seconds, ~31.7 years) used to bound `event/onTick`
+ * time sockets so that overflow to `±Infinity` (which runtimes sanitize to
+ * defaults, unlike JS) can be proven impossible (COMPILER-R-2).
+ */
+const TIME_HORIZON_S = 1e9;
+
+/** Interval of `x ** y` (or `null` when it may be NaN); `x ** y` is monotone per argument on each sign branch. */
+function ivPow(ra: Interval, rb: Interval, expInt: number | null): Interval | null {
+  const c = [ra[0] ** rb[0], ra[0] ** rb[1], ra[1] ** rb[0], ra[1] ** rb[1]];
+  if (c.some((x) => Number.isNaN(x))) return null;
+  if (expInt !== null && expInt > 0 && expInt % 2 === 0 && ra[0] < 0 && ra[1] > 0) c.push(0);
+  return [Math.min(...c), Math.max(...c)];
+}
+
 class GraphBuilder {
   readonly declarations: Array<{op: string}> = [];
   private readonly declMap = new Map<string, number>();
@@ -785,6 +802,12 @@ class GraphBuilder {
     if (v.kind === 'constNum') return [v.value, v.value];
     if (v.kind === 'constBool') return UNBOUNDED;
     return this.ranges.get(`${v.node}:${v.socket}`) ?? UNBOUNDED;
+  }
+
+  /** Records `out` as the range of a float output; flags overflow when finite inputs can yield `±Infinity`. */
+  private setOut(idx: number, out: Interval, ...inputs: Interval[]): void {
+    if (!ivFinite(out) && inputs.every(ivFinite)) this.unsafe = true;
+    this.setRange(idx, 'value', out);
   }
 
   private static excludesZeroBand(iv: Interval): boolean {
@@ -867,10 +890,12 @@ class GraphBuilder {
               ? [-r[1], -r[0]]
               : [0, Math.max(-r[0], r[1])];
       } else if (op === 'math/sin' || op === 'math/cos') out = [-1, 1];
+      // |tan(x)| < 1.7e16 for every double x (pi/2 is not representable).
+      else if (op === 'math/tan') out = [-1.7e16, 1.7e16];
       else if (op === 'math/floor') out = ivNorm(Math.floor(r[0]), Math.floor(r[1]));
       else if (op === 'math/ceil') out = ivNorm(Math.ceil(r[0]), Math.ceil(r[1]));
       else if (op === 'math/sqrt') out = [Math.sqrt(Math.max(0, r[0])), Math.sqrt(Math.max(0, r[1]))];
-      this.setRange(idx, 'value', out);
+      this.setOut(idx, out, r);
     }
     return {kind: 'node', node: idx, socket: 'value', valType: outType};
   }
@@ -888,9 +913,9 @@ class GraphBuilder {
       // runtimes give 0. Reject so the caller falls back to the exact bake.
       this.unsafe = true;
     }
+    const expConstInt =
+      op === 'math/pow' && b.kind === 'constNum' && Number.isInteger(b.value) ? b.value : null;
     if (op === 'math/pow') {
-      const expConstInt =
-        b.kind === 'constNum' && Number.isInteger(b.value) ? b.value : null;
       const baseSafe =
         ra[0] > 0 ||
         (ra[0] >= 0 && b.kind === 'constNum' && b.value > 0) ||
@@ -943,16 +968,18 @@ class GraphBuilder {
       let out: Interval = UNBOUNDED;
       if (op === 'math/add') out = ivNorm(ra[0] + rb[0], ra[1] + rb[1]);
       else if (op === 'math/sub') out = ivNorm(ra[0] - rb[1], ra[1] - rb[0]);
-      else if (op === 'math/mul') out = ivMul(ra, rb);
-      else if (op === 'math/div' && GraphBuilder.excludesZeroBand(rb)) {
+      else if (op === 'math/mul') {
+        // `x * x` is a square (COMPILER-R-3): never negative.
+        out = sameVal(a, b) ? ivPow(ra, [2, 2], 2)! : ivMul(ra, rb);
+      } else if (op === 'math/div' && GraphBuilder.excludesZeroBand(rb)) {
         out = ivMul(ra, ivNorm(1 / rb[0], 1 / rb[1]));
       } else if (op === 'math/rem') {
         const m = Math.max(Math.abs(rb[0]), Math.abs(rb[1]));
         out = ra[0] >= 0 ? [0, m] : ra[1] <= 0 ? [-m, 0] : [-m, m];
       } else if (op === 'math/min') out = [Math.min(ra[0], rb[0]), Math.min(ra[1], rb[1])];
       else if (op === 'math/max') out = [Math.max(ra[0], rb[0]), Math.max(ra[1], rb[1])];
-      else if (op === 'math/pow' && ra[0] >= 0) out = [0, Infinity];
-      this.setRange(idx, 'value', out);
+      else if (op === 'math/pow') out = ivPow(ra, rb, expConstInt) ?? UNBOUNDED;
+      this.setOut(idx, out, ra, rb);
     }
     return {kind: 'node', node: idx, socket: 'value', valType: outType};
   }
@@ -973,7 +1000,7 @@ class GraphBuilder {
     if (outType === 'float') {
       const ra = this.rangeOf(a);
       const rb = this.rangeOf(b);
-      this.setRange(idx, 'value', [Math.min(ra[0], rb[0]), Math.max(ra[1], rb[1])]);
+      this.setOut(idx, [Math.min(ra[0], rb[0]), Math.max(ra[1], rb[1])], ra, rb);
     }
     return {kind: 'node', node: idx, socket: 'value', valType: outType};
   }
@@ -1005,6 +1032,10 @@ interface StateSlot {
   valType: 'float' | 'bool';
   initial: number | boolean;
   readNode: GraphVal;
+}
+
+function sameVal(a: GraphVal, b: GraphVal): boolean {
+  return a.kind === 'node' && b.kind === 'node' && a.node === b.node && a.socket === b.socket;
 }
 
 function getValType(v: GraphVal): 'float' | 'bool' {
@@ -1363,11 +1394,11 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
   };
   const elapsedVal = ctx.isMs ? gb.emitBinary('math/mul', elapsedRaw, gb.numConst(1000)) : elapsedRaw;
 
-  // Elapsed time and tick delta are non-negative on every runtime.
-  gb.setRange(elapsedRaw.node, elapsedRaw.socket, [0, Infinity]);
-  gb.setRange(dtRaw.node, dtRaw.socket, [0, Infinity]);
+  // Elapsed time and tick delta are non-negative and bounded by the horizon.
+  gb.setRange(elapsedRaw.node, elapsedRaw.socket, [0, TIME_HORIZON_S]);
+  gb.setRange(dtRaw.node, dtRaw.socket, [0, TIME_HORIZON_S]);
   if (elapsedVal.kind === 'node' && elapsedVal !== elapsedRaw) {
-    gb.setRange(elapsedVal.node, elapsedVal.socket, [0, Infinity]);
+    gb.setRange(elapsedVal.node, elapsedVal.socket, [0, TIME_HORIZON_S * 1000]);
   }
   const locals = new Map<string, LocalVar>();
   if (parsed.params.length === 1) {
@@ -2235,6 +2266,7 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
   }
 
   if (flowActions.length === 0 || gb.overflowed || gb.unsafe) return null;
+  if (hasGeometricStateGrowth(gb, dirtySlots)) return null;
 
   // Rewire read-only channels (INTERACT-18) to live `pointer/get` reads.
   for (const {getIdx, key} of liveReads) {
@@ -2325,7 +2357,7 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
   // closure by probing `animateFn` and diffing the scene. The observed write set
   // must be covered by the compiled write set, and every inferred target must be
   // observed changing; otherwise the closure refers to different objects.
-  if (!probeAnimateWriteSet(ctx, writtenKeys, inferredNodes, inferredMats)) {
+  if (!probeAnimateWriteSet(ctx, writtenKeys, inferredNodes, inferredMats, gb, flowActions)) {
     return null;
   }
 
@@ -2358,6 +2390,180 @@ export const compileAnimateToOnTick = Object.freeze(function compileAnimateToOnT
   };
 });
 
+/** Ops whose output stays within a linear bound of their inputs. */
+const LINEAR_OPS = /^math\/(add|sub|neg|abs|min|max|floor|ceil|sqrt|select|combine\d|extract\d)$/;
+/** Ops with a bounded (or boolean) output: growth cannot propagate through them. */
+const BOUNDED_OPS = /^math\/(sin|cos|tan|rem|clamp|lt|le|gt|ge|eq|ne|and|or|not|quat)/;
+
+/**
+ * True when persistent state could grow geometrically (e.g. `s *= 1.01`,
+ * `s = s * v`): a dependency cycle between state slots through a
+ * multiplicative edge. Such state overflows to `±Infinity` after finite time,
+ * where JS and the runtimes (which sanitize non-finite values) diverge
+ * (COMPILER-R-2). Additive accumulators (`s += dt`) are fine.
+ */
+function hasGeometricStateGrowth(
+  gb: GraphBuilder,
+  slots: ReadonlyArray<{slot: StateSlot; nextVal: GraphVal}>,
+): boolean {
+  const readIdx = slots.map(({slot}) => (slot.readNode.kind === 'node' ? slot.readNode.node : -1));
+  const memo = new Map<number, Map<number, boolean>>();
+  // Slot reads reachable from `idx`, each flagged if reached through a multiplicative op.
+  const deps = (idx: number): Map<number, boolean> => {
+    let m = memo.get(idx);
+    if (m) return m;
+    m = new Map();
+    memo.set(idx, m);
+    const si = readIdx.indexOf(idx);
+    if (si >= 0) return m.set(si, false);
+    const n = gb.nodes[idx];
+    const op = gb.declarations[n?.declaration]?.op ?? '';
+    if (BOUNDED_OPS.test(op)) return m;
+    const vals = n?.values ?? {};
+    for (const k of Object.keys(vals)) {
+      const v = vals[k];
+      if (!v || typeof v.node !== 'number' || (op === 'math/select' && k === 'condition')) continue;
+      let growth = !LINEAR_OPS.test(op);
+      const other = op === 'math/mul' ? vals[k === 'a' ? 'b' : 'a'] : op === 'math/div' && k === 'a' ? vals['b'] : null;
+      if (other && typeof other.value === 'number') {
+        growth = op === 'math/mul' ? Math.abs(other.value) > 1 : Math.abs(other.value) < 1;
+      }
+      for (const [s, g] of deps(v.node)) m.set(s, m.get(s) || g || growth);
+    }
+    return m;
+  };
+  // edges[t] = slots feeding slot t's next value (flagged when multiplicative).
+  const edges = slots.map(({nextVal}) =>
+    nextVal.kind === 'node' ? deps(nextVal.node) : new Map<number, boolean>(),
+  );
+  const reaches = (from: number, to: number): boolean => {
+    const seen = new Set<number>();
+    const stack = [from];
+    while (stack.length) {
+      const cur = stack.pop()!;
+      if (cur === to) return true;
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      edges.forEach((e, t) => {
+        if (e.has(cur)) stack.push(t);
+      });
+    }
+    return false;
+  };
+  return edges.some((e, t) => [...e].some(([src, g]) => g && reaches(t, src)));
+}
+
+/**
+ * Executes the emitted onTick flow chain headlessly with the Web runtime's
+ * value semantics. `state` maps glTF pointers to values; `vars` holds graph
+ * variables. Throws on any op outside the C8b emission set.
+ */
+function runOnTickGraph(
+  gb: GraphBuilder,
+  flowActions: readonly number[],
+  state: Map<string, unknown>,
+  vars: unknown[],
+  elapsed: number,
+  dt: number,
+): void {
+  type V = unknown;
+  const bad = (): never => {
+    throw new Error('c8b');
+  };
+  const num = (v: V): number => (typeof v === 'number' ? v : typeof v === 'boolean' ? Number(v) : NaN);
+  const arr = (v: V): number[] => {
+    return Array.isArray(v) ? (v as number[]) : bad();
+  };
+  const evalNode = (idx: number, sock: string): V => {
+    if (idx === gb.onTickNode) {
+      return /elapsed|Start/i.test(sock) ? elapsed : dt;
+    }
+    const n = gb.nodes[idx];
+    const op: string = gb.declarations[n?.declaration]?.op ?? '';
+    const inp = (k: string): V => {
+      const b = n.values?.[k];
+      if (!b) bad();
+      return typeof b.node === 'number' ? evalNode(b.node, b.socket ?? 'value') : b.value;
+    };
+    if (op === 'variable/get') return vars[n.configuration.variable];
+    if (op === 'pointer/get') {
+      if (!state.has(n.configuration.pointer)) bad();
+      return state.get(n.configuration.pointer);
+    }
+    const m = op.slice(5);
+    if (m.startsWith('extract')) return arr(inp('a'))[Number(sock)];
+    if (m.startsWith('combine')) return ['a', 'b', 'c', 'd'].slice(0, Number(m[7])).map((k) => num(inp(k)));
+    if (m === 'select') return inp('condition') ? inp('a') : inp('b');
+    if (m === 'not') return !inp('a');
+    if (m === 'clamp') return Math.min(Math.max(num(inp('a')), num(inp('b'))), num(inp('c')));
+    if (m === 'quatFromAxisAngle') {
+      const [x, y, z] = arr(inp('a'));
+      const l = Math.hypot(x!, y!, z!);
+      const h = num(inp('b')) * 0.5;
+      const sn = Math.sin(h) / l;
+      return [x! * sn, y! * sn, z! * sn, Math.cos(h)];
+    }
+    if (m === 'quatMul') {
+      const [ax, ay, az, aw] = arr(inp('a')) as [number, number, number, number];
+      const [bx, by, bz, bw] = arr(inp('b')) as [number, number, number, number];
+      const q = [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+      ];
+      const l = Math.hypot(...q);
+      return q.map((c) => c / l);
+    }
+    const un: Record<string, (x: number) => number> = {
+      neg: (x) => -x,
+      abs: Math.abs,
+      floor: Math.floor,
+      ceil: Math.ceil,
+      sqrt: (x) => Math.sqrt(Math.max(0, x)),
+      sin: Math.sin,
+      cos: Math.cos,
+      tan: Math.tan,
+    };
+    if (un[m] && !n.values?.b) return un[m]!(num(inp('a')));
+    const a = inp('a');
+    const b = inp('b');
+    const x = num(a);
+    const y = num(b);
+    switch (m) {
+      case 'add': return x + y;
+      case 'sub': return x - y;
+      case 'mul': return x * y;
+      case 'div': return Math.abs(y) < 1e-12 ? 0 : x / y;
+      case 'rem': return Math.abs(y) < 1e-12 ? 0 : x % y;
+      case 'min': return Math.min(x, y);
+      case 'max': return Math.max(x, y);
+      case 'pow': return Math.pow(x, y);
+      case 'lt': return x < y;
+      case 'le': return x <= y;
+      case 'gt': return x > y;
+      case 'ge': return x >= y;
+      case 'eq': return a === b;
+      case 'ne': return a !== b;
+      case 'and': return Boolean(a) && Boolean(b);
+      case 'or': return Boolean(a) || Boolean(b);
+      default: return bad();
+    }
+  };
+  for (const fa of flowActions) {
+    const n = gb.nodes[fa];
+    const op = gb.declarations[n.declaration]?.op;
+    const b = n.values.value;
+    const v = typeof b.node === 'number' ? evalNode(b.node, b.socket ?? 'value') : b.value;
+    if (op === 'pointer/set') state.set(n.configuration.pointer, v);
+    else if (op === 'variable/set') vars[n.configuration.variable] = v;
+    else bad();
+  }
+}
+
+const closeTo = (a: unknown, b: number): boolean =>
+  typeof a === 'number' && Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b));
+
 /** Deterministic probe times (seconds); irregular to avoid coincidental equality. */
 const PROBE_TIMES = [0.7313, 1.9177, 3.4109, 7.7731, 13.0517];
 
@@ -2378,6 +2584,8 @@ function probeAnimateWriteSet(
   writtenKeys: ReadonlySet<string>,
   inferredNodes: ReadonlySet<number>,
   inferredMats: ReadonlySet<number>,
+  gb: GraphBuilder,
+  flowActions: readonly number[],
 ): boolean {
   const snap = (): Map<string, number | boolean> => {
     const m = new Map<string, number | boolean>();
@@ -2402,6 +2610,61 @@ function probeAnimateWriteSet(
   const before = snap();
   const changed = new Set<string>();
   let ok = true;
+  // COMPILER-R-1: the emitted graph is run headlessly alongside `animateFn`
+  // and must reproduce every written channel's value at every probe time
+  // (catches swapped / mis-inferred bindings that touch the same write set).
+  const ptrState = new Map<string, unknown>();
+  const nodePtr = (i: number, p: string) => `/nodes/${i}/${p}`;
+  const visPtr = (i: number) => nodePtr(i, 'extensions/KHR_node_visibility/visible');
+  const emPtr = (i: number) => `/materials/${i}/extensions/KHR_materials_emissive_strength/emissiveStrength`;
+  const bcfPtr = (i: number) => `/materials/${i}/pbrMetallicRoughness/baseColorFactor`;
+  const quatOf = (o: {quaternion?: {x: number; y: number; z: number; w: number}}): number[] => {
+    const q = o.quaternion;
+    return q ? [q.x, q.y, q.z, q.w].map(Number) : [0, 0, 0, 1];
+  };
+  for (let i = 0; i < ctx.nodeObjects.length; i++) {
+    const o = ctx.nodeObjects[i];
+    if (!o || typeof o !== 'object') continue;
+    const g = (p: string) => AXES.map((ax) => before.get(`${p}_${i}_${ax}`) as number);
+    ptrState.set(nodePtr(i, 'translation'), g('pos'));
+    ptrState.set(nodePtr(i, 'scale'), g('scl'));
+    ptrState.set(nodePtr(i, 'rotation'), quatOf(o));
+    ptrState.set(visPtr(i), before.get(`vis_${i}`));
+  }
+  for (let i = 0; i < ctx.materialObjects.length; i++) {
+    const mo = ctx.materialObjects[i];
+    if (!mo || typeof mo !== 'object') continue;
+    ptrState.set(emPtr(i), before.get(`emInt_${i}`));
+    ptrState.set(bcfPtr(i), [1, 1, 1, before.get(`opac_${i}`)]);
+  }
+  const graphVars = gb.variables.map((v) => v.value);
+  const valueMismatch = (): boolean => {
+    for (const k of writtenKeys) {
+      const [kind, si, ax] = k.split('_');
+      const i = Number(si);
+      const axi = ax === 'x' ? 0 : ax === 'y' ? 1 : 2;
+      const o = ctx.nodeObjects[i];
+      const mo = ctx.materialObjects[i];
+      if (kind === 'pos' || kind === 'scl') {
+        const js = Number((kind === 'pos' ? o.position : o.scale)[ax!]);
+        const gv = ptrState.get(nodePtr(i, kind === 'pos' ? 'translation' : 'scale')) as number[];
+        if (!closeTo(gv?.[axi], js)) return true;
+      } else if (kind === 'rot') {
+        const q = quatOf(o);
+        const gq = ptrState.get(nodePtr(i, 'rotation')) as number[];
+        const dot = q.reduce((sum, c, j) => sum + c * Number(gq?.[j]), 0);
+        if (!(Math.abs(dot) >= 1 - 1e-6)) return true;
+      } else if (kind === 'vis') {
+        if (Boolean(ptrState.get(visPtr(i))) !== (o.visible !== false)) return true;
+      } else if (kind === 'emInt') {
+        if (!closeTo(ptrState.get(emPtr(i)), Math.max(0, Number(mo.emissiveIntensity)))) return true;
+      } else if (kind === 'opac' && mo?.transparent === true) {
+        const gv = (ptrState.get(bcfPtr(i)) as number[])?.[3];
+        if (!closeTo(gv, Math.min(1, Math.max(0, Number(mo.opacity))))) return true;
+      }
+    }
+    return false;
+  };
   try {
     let prevT = 0;
     for (const t of PROBE_TIMES) {
@@ -2417,6 +2680,8 @@ function probeAnimateWriteSet(
         const b = before.get(k);
         if (b === undefined || !sameChannel(b, v)) changed.add(k);
       }
+      runOnTickGraph(gb, flowActions, ptrState, graphVars, t, dt);
+      if (valueMismatch()) ok = false;
     }
   } catch {
     ok = false;

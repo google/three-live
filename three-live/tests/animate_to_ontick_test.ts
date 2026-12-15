@@ -839,6 +839,66 @@ function extractUsdaFromUsdz(usdz: Uint8Array): string {
       '9j: superseded fallback clip retained in three-live mode with other interactivity',
     );
   }
+
+  // 9k. COMPILER-R-1: closures swapped by name touch the same write set, but the
+  //     headless graph run must reproduce the observed values.
+  {
+    const scene = new THREE.Scene();
+    const na = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    na.name = 'a';
+    const nb = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    nb.name = 'b';
+    scene.add(na, nb);
+    const body = 'a.position.x = t; b.position.x = 2 * t;';
+    const swapped = parseGLB(
+      sceneToGLB(scene, {animateFn: fnOver(['a', 'b'], [nb, na], body)}),
+    ).gltf;
+    assert(!gltfHasOnTickInteractivity(swapped), '9k: swapped name bindings are rejected');
+    assertClose(na.position.x, 0, 1e-12, '9k: probe restores a');
+    assertClose(nb.position.x, 0, 1e-12, '9k: probe restores b');
+    const straight = parseGLB(
+      sceneToGLB(scene, {animateFn: fnOver(['a', 'b'], [na, nb], body)}),
+    ).gltf;
+    assert(gltfHasOnTickInteractivity(straight), '9k: correct name bindings still compile');
+    // Rotation + state + opacity/emissive paths are value-verified without false rejections.
+    const {scene: s2, box} = boxScene();
+    (box.material as any).transparent = true;
+    const rich = parseGLB(
+      sceneToGLB(s2, {
+        animateFn: fnOver(
+          ['box'],
+          [box],
+          'box.rotation.x = t; box.rotation.y += 0.5 * t; box.scale.x = 1 + Math.sin(t) * 0.5; ' +
+            'box.material.opacity = 0.5 + 0.25 * Math.cos(t); box.material.emissiveIntensity = t; ' +
+            'box.visible = Math.sin(t) > 0;',
+        ),
+      }),
+    ).gltf;
+    assert(gltfHasOnTickInteractivity(rich), '9k: rotation/state/material/visibility graph passes value check');
+  }
+
+  // 9l. COMPILER-R-2 / R-3: overflow to Infinity and geometric state growth are
+  //     rejected; squares are known non-negative.
+  {
+    const cases: Array<[string, boolean]> = [
+      ['box.position.x = Math.min(Math.pow(2, t), 5);', false],
+      ['box.position.x = Math.pow(t, 2) * 0.01;', true],
+      ['box.scale.x *= 1.01;', false],
+      ['box.scale.x = box.scale.x * 2 + t;', false],
+      ['box.scale.x *= 0.99;', true],
+      ['box.position.x += 0.1;', true],
+      ['const s = Math.sin(t) - 0.5; box.position.x = Math.sqrt(s * s);', true],
+      ['box.position.x = Math.tan(t) * 0 + t;', true],
+    ];
+    for (const [body, ok] of cases) {
+      const {scene, box} = boxScene();
+      const gltf = parseGLB(sceneToGLB(scene, {animateFn: fnOver(['box'], [box], body)})).gltf;
+      assert(
+        gltfHasOnTickInteractivity(gltf) === ok,
+        `9l: '${body}' ${ok ? 'compiles' : 'falls back to the bake'}`,
+      );
+    }
+  }
 }
 
 console.log(`Animate-to-onTick tests: ${passed} passed, ${failed} failed`);
