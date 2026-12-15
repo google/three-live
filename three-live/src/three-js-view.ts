@@ -58,7 +58,6 @@ import {
   Object3D as _T_Object3D,
   OrthographicCamera as _T_OrthographicCamera,
   PCFShadowMap as _T_PCFShadowMap,
-  PCFSoftShadowMap as _T_PCFSoftShadowMap,
   PMREMGenerator as _T_PMREMGenerator,
   PerspectiveCamera as _T_PerspectiveCamera,
   PointLight as _T_PointLight,
@@ -75,7 +74,6 @@ import {
   SphereGeometry as _T_SphereGeometry,
   Texture as _T_Texture,
   TextureLoader as _T_TextureLoader,
-  VSMShadowMap as _T_VSMShadowMap,
   Vector2 as _T_Vector2,
   Vector3 as _T_Vector3,
   VideoTexture as _T_VideoTexture,
@@ -117,7 +115,6 @@ const THREE = {
   Object3D: _T_Object3D,
   OrthographicCamera: _T_OrthographicCamera,
   PCFShadowMap: _T_PCFShadowMap,
-  PCFSoftShadowMap: _T_PCFSoftShadowMap,
   PMREMGenerator: _T_PMREMGenerator,
   PerspectiveCamera: _T_PerspectiveCamera,
   PointLight: _T_PointLight,
@@ -134,7 +131,6 @@ const THREE = {
   SphereGeometry: _T_SphereGeometry,
   Texture: _T_Texture,
   TextureLoader: _T_TextureLoader,
-  VSMShadowMap: _T_VSMShadowMap,
   Vector2: _T_Vector2,
   Vector3: _T_Vector3,
   VideoTexture: _T_VideoTexture,
@@ -274,6 +270,63 @@ function materialsOf(
 }
 
 export {packGLBDataToArrayBuffer};
+
+/** Minimum automatic directional shadow normal bias (meters). */
+export const MIN_AUTO_SHADOW_NORMAL_BIAS = 0.001;
+/**
+ * Maximum automatic directional shadow normal bias (meters). Capped at 20 mm so
+ * large architectural/outdoor lots (e.g. r = 28 m) stay well below standard
+ * 44 mm exterior doors and avoid sunlight leaking through closed walls/doors.
+ */
+export const MAX_AUTO_SHADOW_NORMAL_BIAS = 0.02;
+/** Maximum explicit authored `extras.shadow.normalBias` (meters). */
+export const MAX_EXPLICIT_SHADOW_NORMAL_BIAS = 0.2;
+
+/**
+ * Computes a texel-scaled, bounded directional shadow `normalBias` in meters.
+ * Explicit authored `extras.shadow.normalBias` values are honored and clamped
+ * to `[0, 0.2]`; automatic bias scales with shadow-map texel size (`0.85 *
+ * texelSize`) and is clamped to `[0.001, 0.02]`.
+ */
+export function computeDirectionalShadowNormalBias(
+  frustumHalfExtent: number,
+  mapSize: number,
+  explicitNormalBias?: number | null,
+): number {
+  if (typeof explicitNormalBias === 'number' && Number.isFinite(explicitNormalBias)) {
+    return Math.max(0, Math.min(MAX_EXPLICIT_SHADOW_NORMAL_BIAS, explicitNormalBias));
+  }
+  const half =
+    Number.isFinite(frustumHalfExtent) && frustumHalfExtent > 0
+      ? frustumHalfExtent
+      : 1;
+  const size =
+    Number.isFinite(mapSize) && mapSize > 0
+      ? Math.max(256, Math.min(4096, Math.round(mapSize)))
+      : 1024;
+  const texelSize = (2 * half) / size;
+  return Math.max(
+    MIN_AUTO_SHADOW_NORMAL_BIAS,
+    Math.min(MAX_AUTO_SHADOW_NORMAL_BIAS, texelSize * 0.85),
+  );
+}
+
+/**
+ * Resolves bleed-free PCF shadow filter parameters for a `shadow-maps` mode.
+ * Never selects `VSMShadowMap` so distant overhead occluders (e.g. tall tree
+ * canopies) cannot cause Chebyshev light bleeding through closed doors/walls.
+ */
+export function resolveShadowFilterConfig(mode: string): {
+  radius: number;
+  blurSamples: number;
+  useVsm: false;
+} {
+  const m = typeof mode === 'string' ? mode.trim().toLowerCase() : 'auto';
+  if (m === 'off') return {radius: 0, blurSamples: 8, useVsm: false};
+  if (m === 'pcf') return {radius: 1, blurSamples: 8, useVsm: false};
+  if (m === 'pcss') return {radius: 3.5, blurSamples: 12, useVsm: false};
+  return {radius: 2, blurSamples: 8, useVsm: false};
+}
 
 const DEFAULT_FOV_DEG = 30;
 /** `<model-viewer>` grounded skybox radius, in model bounding radii. */
@@ -1239,14 +1292,10 @@ export class ThreeJsView implements WebSceneRenderer {
         (this.shadowMapsMode === 'pcf' ||
           this.shadowMapsMode === 'pcss' ||
           this.shadowIntensity > 0);
-      this.renderer.shadowMap.type =
-        this.shadowMapsMode === 'pcf'
-          ? THREE.PCFShadowMap
-          : this.shadowMapsMode === 'pcss'
-            ? THREE.VSMShadowMap
-            : this.isWebGPURenderer
-              ? THREE.PCFShadowMap
-              : THREE.PCFSoftShadowMap;
+      // Use bleed-free depth PCF (Vogel-disk + IGN in r187+) across all modes,
+      // scaling `shadow.radius` by mode instead of VSM (which bleeds distant
+      // canopy shadows through closed doors/walls) or deprecated PCFSoftShadowMap.
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
       this.renderer.shadowMap.autoUpdate = false;
       this.renderer.shadowMap.needsUpdate = true;
       this.renderer.localClippingEnabled = true;
@@ -1310,13 +1359,12 @@ export class ThreeJsView implements WebSceneRenderer {
     this.studioKeyLight = new THREE.DirectionalLight(0xffffff, 1.8);
     this.studioKeyLight.position.set(4, 8, 6);
     this.studioKeyLight.castShadow = this.renderer.shadowMap.enabled;
+    const initShadowFilter = resolveShadowFilterConfig(this.shadowMapsMode);
     this.studioKeyLight.shadow.mapSize.set(1024, 1024);
     this.studioKeyLight.shadow.bias = -0.0005;
     this.studioKeyLight.shadow.normalBias = 0.015;
-    this.studioKeyLight.shadow.radius =
-      this.shadowMapsMode === 'pcss' ? 4 : this.shadowMapsMode === 'pcf' ? 1 : 2;
-    this.studioKeyLight.shadow.blurSamples =
-      this.shadowMapsMode === 'pcss' ? 12 : 8;
+    this.studioKeyLight.shadow.radius = initShadowFilter.radius;
+    this.studioKeyLight.shadow.blurSamples = initShadowFilter.blurSamples;
     this.studioFillLight = new THREE.DirectionalLight(0xdbeafe, 0.6);
     this.studioFillLight.position.set(-5, 3, -4);
     this.studioLights.add(
@@ -1336,6 +1384,9 @@ export class ThreeJsView implements WebSceneRenderer {
     this.daylightSun.castShadow = this.renderer.shadowMap.enabled;
     this.daylightSun.shadow.mapSize.set(1024, 1024);
     this.daylightSun.shadow.bias = -0.0005;
+    this.daylightSun.shadow.normalBias = 0.015;
+    this.daylightSun.shadow.radius = initShadowFilter.radius;
+    this.daylightSun.shadow.blurSamples = initShadowFilter.blurSamples;
     this.daylightGroup.add(
       this.daylightHemi,
       this.daylightSun,
@@ -6809,6 +6860,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private applyDaylight(): void {
     this.planarMirrors?.invalidate();
     if (this.timeOfDay === null) {
+      const wasDaylight = this.daylightGroup.visible;
       this.dlEnvScale = null;
       this.dlGlassAtten = 1;
       this.activeMoodExposure = null;
@@ -6868,6 +6920,11 @@ export class ThreeJsView implements WebSceneRenderer {
       for (const [mat, orig] of this.originalEmissiveIntensities) {
         (mat as THREE.MeshStandardMaterial).emissiveIntensity = orig;
       }
+      if (wasDaylight) {
+        // Re-sync studio/scene directional shadow mapSize & normalBias in case
+        // setShadowMapSize() or bounds changed while daylight was active.
+        this.fitShadowCastingLight();
+      }
       return;
     }
 
@@ -6900,8 +6957,17 @@ export class ThreeJsView implements WebSceneRenderer {
     );
     this.daylightSun.intensity = state.sunIntensity;
     this.daylightSun.castShadow = this.renderer.shadowMap.enabled;
+    const sunMapSize = this.resolveShadowMapSize(1024);
+    this.applyShadowMapSize(this.daylightSun, sunMapSize);
     const shadowCam = this.daylightSun.shadow.camera;
     const span = Math.max(5, r * 1.6);
+    const sunFilter = resolveShadowFilterConfig(this.shadowMapsMode);
+    this.daylightSun.shadow.normalBias = computeDirectionalShadowNormalBias(
+      span,
+      sunMapSize,
+    );
+    this.daylightSun.shadow.radius = sunFilter.radius;
+    this.daylightSun.shadow.blurSamples = sunFilter.blurSamples;
     shadowCam.left = -span;
     shadowCam.right = span;
     shadowCam.top = span;
@@ -7162,8 +7228,16 @@ export class ThreeJsView implements WebSceneRenderer {
         : null;
     if (next === this.shadowMapSizeOverride) return;
     this.shadowMapSizeOverride = next;
-    this.applyShadowMapSize(this.studioKeyLight, this.resolveShadowMapSize(1024));
-    this.applyShadowMapSize(this.daylightSun, this.resolveShadowMapSize(1024));
+    const studioSize = this.resolveShadowMapSize(1024);
+    this.applyShadowMapSize(this.studioKeyLight, studioSize);
+    this.applyShadowMapSize(this.daylightSun, studioSize);
+    if (this.timeOfDay !== null) {
+      const sunSpan = Math.max(5, Math.max(this.bounds.radius, 1) * 1.6);
+      this.daylightSun.shadow.normalBias = computeDirectionalShadowNormalBias(
+        sunSpan,
+        studioSize,
+      );
+    }
     this.fitShadowCastingLight();
     this.invalidateShadowMap();
     this.requestRender();
@@ -7197,8 +7271,9 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   private fitStudioKeyShadowBounds(): void {
-    this.applyShadowMapSize(this.studioKeyLight, this.resolveShadowMapSize(1024));
-    this.applyShadowMapSize(this.daylightSun, this.resolveShadowMapSize(1024));
+    const studioMapSize = this.resolveShadowMapSize(1024);
+    this.applyShadowMapSize(this.studioKeyLight, studioMapSize);
+    this.applyShadowMapSize(this.daylightSun, studioMapSize);
     const [bx, cy, bz] = this.bounds.center;
     // Cover the whole turntable sweep about an off-center pivot.
     const sw = this.turntableSwing(bx, bz);
@@ -7206,6 +7281,10 @@ export class ThreeJsView implements WebSceneRenderer {
     const cx = sw.x;
     const cz = sw.z;
     const r = Math.max(0.5, (this.bounds.radius + sw.pad) * 1.45);
+    this.studioKeyLight.shadow.normalBias = computeDirectionalShadowNormalBias(
+      r,
+      studioMapSize,
+    );
     // Key light direction (4, 8, 6) normalized = (0.3714, 0.7428, 0.5571)
     const dist = r * 2.6;
     this.studioKeyLight.position.set(
@@ -7242,11 +7321,25 @@ export class ThreeJsView implements WebSceneRenderer {
       return;
     }
     const explicitShadowNames = new Set<string>();
+    const explicitNormalBiasByName = new Map<string, number>();
     const rawKhr = this.gltf?.extensions?.KHR_lights_punctual?.lights;
     if (Array.isArray(rawKhr)) {
       for (const kl of rawKhr) {
-        if (kl?.type === 'directional' && kl?.extras?.shadow?.cast === true && typeof kl.name === 'string') {
+        if (
+          kl?.type === 'directional' &&
+          kl?.extras?.shadow?.cast === true &&
+          typeof kl.name === 'string' &&
+          kl.name.length > 0
+        ) {
           explicitShadowNames.add(kl.name);
+          // Three.js `LightShadow` defaults `normalBias` to 0, which older
+          // exporters serialize unconditionally; treat only `> 0` as explicit
+          // so auto texel-scaled biasing remains active by default.
+          const rawNb =
+            kl.extras.shadow.normalBias ?? kl.extras.shadow.normal_bias;
+          if (typeof rawNb === 'number' && Number.isFinite(rawNb) && rawNb > 0) {
+            explicitNormalBiasByName.set(kl.name, rawNb);
+          }
         }
       }
     }
@@ -7320,12 +7413,40 @@ export class ThreeJsView implements WebSceneRenderer {
       key.updateMatrixWorld?.(true);
       key.castShadow = true;
       if (key.shadow) {
-        this.applyShadowMapSize(key, this.resolveShadowMapSize(2048));
+        const mapSize = this.resolveShadowMapSize(2048);
+        this.applyShadowMapSize(key, mapSize);
+        const udShadow = (
+          key.userData as
+            | {shadow?: {normalBias?: unknown; normal_bias?: unknown}}
+            | undefined
+        )?.shadow;
+        let explicitNormalBias: number | undefined;
+        if (udShadow !== undefined) {
+          const rawUdNb = udShadow?.normalBias ?? udShadow?.normal_bias;
+          if (
+            typeof rawUdNb === 'number' &&
+            Number.isFinite(rawUdNb) &&
+            rawUdNb > 0
+          ) {
+            explicitNormalBias = rawUdNb;
+          }
+        } else if (key.name && explicitNormalBiasByName.has(key.name)) {
+          explicitNormalBias = explicitNormalBiasByName.get(key.name);
+        } else if (
+          key.parent?.name &&
+          explicitNormalBiasByName.has(key.parent.name)
+        ) {
+          explicitNormalBias = explicitNormalBiasByName.get(key.parent.name);
+        }
+        const filter = resolveShadowFilterConfig(this.shadowMapsMode);
         key.shadow.bias = -0.0002;
-        key.shadow.normalBias = Math.max(0.001, r * 0.002);
-        key.shadow.radius =
-          this.shadowMapsMode === 'pcss' ? 4 : this.shadowMapsMode === 'pcf' ? 1 : 2;
-        key.shadow.blurSamples = this.shadowMapsMode === 'pcss' ? 12 : 8;
+        key.shadow.normalBias = computeDirectionalShadowNormalBias(
+          half,
+          mapSize,
+          explicitNormalBias,
+        );
+        key.shadow.radius = filter.radius;
+        key.shadow.blurSamples = filter.blurSamples;
         const sc = key.shadow.camera;
         if (sc) {
           sc.left = -half;
@@ -7351,19 +7472,10 @@ export class ThreeJsView implements WebSceneRenderer {
       (this.shadowMapsMode === 'pcf' ||
         this.shadowMapsMode === 'pcss' ||
         this.shadowIntensity > 0);
-    const targetType =
-      this.shadowMapsMode === 'pcf'
-        ? THREE.PCFShadowMap
-        : this.shadowMapsMode === 'pcss'
-          ? THREE.VSMShadowMap
-          : THREE.PCFSoftShadowMap;
-    const radius =
-      this.shadowMapsMode === 'pcss'
-        ? 4
-        : this.shadowMapsMode === 'pcf'
-          ? 1
-          : 2;
-    const blurSamples = this.shadowMapsMode === 'pcss' ? 12 : 8;
+    // Always use bleed-free depth PCF; soften penumbra via `shadow.radius`
+    // rather than VSM (prevents distant-occluder Chebyshev light bleeding).
+    const targetType = THREE.PCFShadowMap;
+    const {radius, blurSamples} = resolveShadowFilterConfig(this.shadowMapsMode);
 
     const prevEnabled = this.renderer.shadowMap.enabled;
     const prevType = this.renderer.shadowMap.type;

@@ -1656,7 +1656,13 @@ impl ThreeEngine {
                                                 .and_then(|v| v.as_number())
                                         })
                                         .filter(|v| v.is_finite())
-                                        .map(|v| v.clamp(0.0, 0.5) as f32)
+                                        .map(|v| {
+                                            v.clamp(
+                                                0.0,
+                                                crate::scene::MAX_EXPLICIT_SHADOW_NORMAL_BIAS
+                                                    as f64,
+                                            ) as f32
+                                        })
                                         .unwrap_or(0.015);
                                     let radius = sh_obj
                                         .get(js_string!("radius"), &mut self.context)

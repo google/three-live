@@ -94,6 +94,8 @@ export interface WalkthroughHostElement extends HTMLElement {
   walkthroughController?: WalkthroughController;
   setNavigationMode?: (mode: WalkthroughNavigationMode) => void;
   getNavigationMode?: () => WalkthroughNavigationMode;
+  setWalkFov?: (fov: number | null) => void;
+  getWalkFov?: () => number | null;
   setFlightMode?: (enabled: boolean) => void;
   setCrouching?: (enabled: boolean) => void;
   jump?: () => boolean;
@@ -1264,6 +1266,9 @@ export class WalkthroughController {
   } | null = null;
 
   private observer: MutationObserver | null = null;
+  private lastNavAttr: string | null = null;
+  private lastCameraStartAttr: string | null = null;
+  private lastWalkFovAttr: string | null = null;
   private pointerTarget: EventTarget | null = null;
   private listenersAttached = false;
   private disposed = false;
@@ -1271,7 +1276,15 @@ export class WalkthroughController {
   constructor(private readonly host: WalkthroughHostElement) {
     this.syncFromAttributes(false);
     if (typeof MutationObserver !== 'undefined' && host instanceof Node) {
-      this.observer = new MutationObserver(() => this.syncFromAttributes(true));
+      this.observer = new MutationObserver((records) => {
+        const changed = new Set<string>();
+        if (Array.isArray(records)) {
+          for (const rec of records) {
+            if (rec.attributeName) changed.add(rec.attributeName.toLowerCase());
+          }
+        }
+        this.syncFromAttributes(true, changed.size > 0 ? changed : undefined);
+      });
       this.observer.observe(host, {
         attributes: true,
         attributeFilter: OBSERVED_ATTRS,
@@ -1281,6 +1294,25 @@ export class WalkthroughController {
 
   public getMode(): WalkthroughNavigationMode {
     return this.mode;
+  }
+
+  public getWalkFov(): number | null {
+    return this.walkFov;
+  }
+
+  /**
+   * Updates the vertical walk/fly field of view (`null` inherits/restores the
+   * orbit FOV) live without leaving Walk/Fly mode or resetting the pose.
+   */
+  public setWalkFov(fov: number | null): void {
+    if (fov === null) {
+      this.walkFov = null;
+    } else if (typeof fov === 'number' && Number.isFinite(fov) && fov > 0) {
+      this.walkFov = Math.max(25, Math.min(MAX_WALK_FOV, fov));
+    } else {
+      this.walkFov = DEFAULT_WALK_FOV;
+    }
+    this.applyWalkFovToViewer(this.host.viewer);
   }
 
   public getCollisionMode(): WalkthroughCollisionMode {
@@ -2740,107 +2772,238 @@ export class WalkthroughController {
     this.bookmarksEl = null;
   }
 
-  private syncFromAttributes(applyNow: boolean): void {
+  private applyWalkFovToViewer(v: any): void {
+    if (!v || this.mode === 'orbit' || typeof v.setFieldOfView !== 'function') {
+      return;
+    }
+    if (this.walkFov !== null) {
+      if (this.savedFov === null && typeof v.getFieldOfView === 'function') {
+        this.savedFov = v.getFieldOfView();
+      }
+      v.setFieldOfView(this.walkFov);
+    } else if (this.savedFov !== null) {
+      v.setFieldOfView(this.savedFov);
+      this.savedFov = null;
+    }
+  }
+
+  private syncFromAttributes(
+    applyNow: boolean,
+    changedAttrs?: ReadonlySet<string>,
+  ): void {
     const getA = (k: string) => this.host.getAttribute?.(k);
-    this.standEyeHeight = parseLengthMeters(getA('eye-height'), 1.65, 0.4, 4.0);
-    this.crouchEyeHeight = parseLengthMeters(
-      getA('crouch-height'),
-      Math.min(1.05, Math.max(0.4, this.standEyeHeight * 0.64)),
-      0.35,
-      Math.max(0.4, this.standEyeHeight - 0.1),
-    );
-    if (!this.crouching) this.currentEyeHeight = this.standEyeHeight;
-    this.walkSpeed = parseSpeedMps(getA('walk-speed'), DEFAULT_WALK_SPEED);
-    const maxGlideRaw = getA('max-glide-distance')?.trim();
-    const maxGlide = maxGlideRaw ? parseLengthMeters(maxGlideRaw, 0) : 0;
-    this.maxGlideDistance = Number.isFinite(maxGlide) && maxGlide > 0 ? maxGlide : null;
-    const fovRaw = getA('walk-fov')?.trim().toLowerCase();
-    if (fovRaw === 'inherit' || fovRaw === 'none' || fovRaw === 'off') {
-      this.walkFov = null;
-    } else if (fovRaw) {
-      const fn = Number(fovRaw.replace(/deg$/i, ''));
-      this.walkFov =
-        Number.isFinite(fn) && fn > 0
-          ? Math.max(25, Math.min(MAX_WALK_FOV, fn))
-          : DEFAULT_WALK_FOV;
-    } else {
-      // Respect an explicit host `field-of-view` if no explicit `walk-fov` was requested.
-      this.walkFov = this.host.hasAttribute?.('field-of-view')
-        ? null
-        : DEFAULT_WALK_FOV;
-    }
-    if (this.host.hasAttribute?.('bookmarks-ui')) {
-      const rawBmUi = getA('bookmarks-ui')?.trim().toLowerCase() ?? '';
-      this.showBookmarksUi = rawBmUi !== 'false' && rawBmUi !== 'off' && rawBmUi !== '0';
-    } else {
-      this.showBookmarksUi = false;
-    }
-    const jumpRaw = getA('jump-speed');
-    if (jumpRaw !== null && jumpRaw !== undefined && jumpRaw !== '') {
-      const jn = Number(jumpRaw);
-      if (Number.isFinite(jn)) this.jumpSpeed = Math.max(0, Math.min(15, jn));
-    }
-    const gravRaw = getA('gravity');
-    if (gravRaw !== null && gravRaw !== undefined && gravRaw !== '') {
-      const gn = Number(gravRaw);
-      if (Number.isFinite(gn)) this.gravity = Math.max(0, Math.min(30, gn));
-    }
-    this.interactDistance = parseLengthMeters(
-      getA('interact-distance'),
-      2.8,
-      0.5,
-      12,
-    );
-    if (this.host.hasAttribute?.('auto-open-doors')) {
-      const rawAuto = getA('auto-open-doors')?.trim().toLowerCase() ?? '';
-      this.autoOpenRadius =
-        rawAuto === 'false' || rawAuto === 'off' || rawAuto === '0'
-          ? 0
-          : parseLengthMeters(rawAuto, 1.6, 0.5, 6);
-    } else {
-      this.autoOpenRadius = 0;
-    }
-    if (this.host.hasAttribute?.('auto-crouch')) {
-      const rawAc = getA('auto-crouch')?.trim().toLowerCase() ?? '';
-      this.autoCrouch = rawAc !== 'false' && rawAc !== 'off' && rawAc !== '0';
-    } else {
-      this.autoCrouch = true;
-    }
-    if (!this.autoCrouch && this.autoCrouched) {
-      this.autoCrouched = false;
-      this.autoDuckHold = 0;
-      if (!this.crouchToggle && this.canStandUp(this.host.viewer)) {
-        this.crouching = false;
+    const has = (k: string) => !applyNow || !changedAttrs || changedAttrs.has(k);
+    let poseDirty = false;
+    let fovDirty = false;
+    let bookmarksDirty = false;
+
+    if (has('eye-height') || has('crouch-height')) {
+      const prevEye = this.currentEyeHeight;
+      const prevCrouch = this.crouchEyeHeight;
+      this.standEyeHeight = parseLengthMeters(getA('eye-height'), 1.65, 0.4, 4.0);
+      this.crouchEyeHeight = parseLengthMeters(
+        getA('crouch-height'),
+        Math.min(1.05, Math.max(0.4, this.standEyeHeight * 0.64)),
+        0.35,
+        Math.max(0.4, this.standEyeHeight - 0.1),
+      );
+      if (!this.crouching) {
+        this.currentEyeHeight = this.standEyeHeight;
+      } else if (this.crouchEyeHeight !== prevCrouch) {
+        this.currentEyeHeight = this.crouchEyeHeight;
       }
-    }
-    this.collision =
-      getA('collision')?.trim().toLowerCase() === 'none' ? 'none' : 'auto';
-    const start = parseCameraStart(getA('camera-start'));
-    if (start) {
-      this.footPos = [...start.position];
-      if (start.yawDeg !== undefined) this.yawDeg = start.yawDeg;
-      if (start.pitchDeg !== undefined) this.pitchDeg = start.pitchDeg;
-      this.initializedPose = true;
-    }
-    const navAttr = getA('navigation')?.trim().toLowerCase();
-    const wantMode: WalkthroughNavigationMode =
-      navAttr === 'fly'
-        ? 'fly'
-        : navAttr === 'walkthrough'
-          ? 'walkthrough'
-          : 'orbit';
-    if (applyNow) {
-      this.setNavigationMode(wantMode);
-      if (this.mode !== 'orbit' && this.host.viewer) {
-        if (this.walkFov !== null) {
-          this.host.viewer.setFieldOfView?.(this.walkFov);
-        } else if (this.savedFov !== null) {
-          this.host.viewer.setFieldOfView?.(this.savedFov);
-          this.savedFov = null;
+      if (
+        !this.flying &&
+        this.collision !== 'none' &&
+        this.autoCrouch &&
+        this.host.viewer
+      ) {
+        const headroom = this.measureHeadroom(this.host.viewer);
+        if (headroom < this.standEyeHeight + HEAD_CLEARANCE) {
+          this.currentEyeHeight = Math.min(
+            this.currentEyeHeight,
+            Math.max(0.45, headroom - HEAD_CLEARANCE),
+          );
         }
-        this.applyPoseToViewer(this.host.viewer);
       }
-      this.renderBookmarksUi();
+      if (this.currentEyeHeight !== prevEye) poseDirty = true;
+    }
+    if (has('walk-speed')) {
+      this.walkSpeed = parseSpeedMps(getA('walk-speed'), DEFAULT_WALK_SPEED);
+    }
+    if (has('max-glide-distance')) {
+      const maxGlideRaw = getA('max-glide-distance')?.trim();
+      const maxGlide = maxGlideRaw ? parseLengthMeters(maxGlideRaw, 0) : 0;
+      this.maxGlideDistance = Number.isFinite(maxGlide) && maxGlide > 0 ? maxGlide : null;
+    }
+    if (has('walk-fov')) {
+      const rawFovAttr = getA('walk-fov')?.trim().toLowerCase() ?? null;
+      const walkFovAttrChanged =
+        !applyNow ||
+        Boolean(changedAttrs?.has('walk-fov')) ||
+        rawFovAttr !== this.lastWalkFovAttr;
+      this.lastWalkFovAttr = rawFovAttr;
+      if (walkFovAttrChanged) {
+        const prevFov = this.walkFov;
+        if (
+          rawFovAttr === 'inherit' ||
+          rawFovAttr === 'none' ||
+          rawFovAttr === 'off'
+        ) {
+          this.walkFov = null;
+        } else if (rawFovAttr) {
+          const fn = Number(rawFovAttr.replace(/deg$/i, ''));
+          this.walkFov =
+            Number.isFinite(fn) && fn > 0
+              ? Math.max(25, Math.min(MAX_WALK_FOV, fn))
+              : DEFAULT_WALK_FOV;
+        } else {
+          // Respect an explicit host `field-of-view` if no explicit `walk-fov` was requested.
+          this.walkFov = this.host.hasAttribute?.('field-of-view')
+            ? null
+            : DEFAULT_WALK_FOV;
+        }
+        if (changedAttrs?.has('walk-fov') || this.walkFov !== prevFov) {
+          fovDirty = true;
+        }
+      }
+    }
+    if (has('bookmarks-ui')) {
+      const prevBm = this.showBookmarksUi;
+      if (this.host.hasAttribute?.('bookmarks-ui')) {
+        const rawBmUi = getA('bookmarks-ui')?.trim().toLowerCase() ?? '';
+        this.showBookmarksUi = rawBmUi !== 'false' && rawBmUi !== 'off' && rawBmUi !== '0';
+      } else {
+        this.showBookmarksUi = false;
+      }
+      if (changedAttrs?.has('bookmarks-ui') || this.showBookmarksUi !== prevBm) {
+        bookmarksDirty = true;
+      }
+    }
+    if (has('jump-speed')) {
+      const jumpRaw = getA('jump-speed')?.trim();
+      if (jumpRaw) {
+        const jn = Number(jumpRaw);
+        if (Number.isFinite(jn)) this.jumpSpeed = Math.max(0, Math.min(15, jn));
+      } else {
+        this.jumpSpeed = 4.6;
+      }
+    }
+    if (has('gravity')) {
+      const gravRaw = getA('gravity')?.trim();
+      if (gravRaw) {
+        const gn = Number(gravRaw);
+        if (Number.isFinite(gn)) this.gravity = Math.max(0, Math.min(30, gn));
+      } else {
+        this.gravity = 9.81;
+      }
+    }
+    if (has('interact-distance')) {
+      this.interactDistance = parseLengthMeters(
+        getA('interact-distance'),
+        2.8,
+        0.5,
+        12,
+      );
+    }
+    if (has('auto-open-doors')) {
+      if (this.host.hasAttribute?.('auto-open-doors')) {
+        const rawAuto = getA('auto-open-doors')?.trim().toLowerCase() ?? '';
+        this.autoOpenRadius =
+          rawAuto === 'false' || rawAuto === 'off' || rawAuto === '0'
+            ? 0
+            : parseLengthMeters(rawAuto, 1.6, 0.5, 6);
+      } else {
+        this.autoOpenRadius = 0;
+      }
+    }
+    if (has('auto-crouch')) {
+      if (this.host.hasAttribute?.('auto-crouch')) {
+        const rawAc = getA('auto-crouch')?.trim().toLowerCase() ?? '';
+        this.autoCrouch = rawAc !== 'false' && rawAc !== 'off' && rawAc !== '0';
+      } else {
+        this.autoCrouch = true;
+      }
+      if (!this.autoCrouch && this.autoCrouched) {
+        this.autoCrouched = false;
+        this.autoDuckHold = 0;
+        const holdCrouch =
+          this.collision !== 'none' &&
+          (this.keys.has('ControlLeft') || this.keys.has('ControlRight'));
+        if (!this.crouchToggle && !holdCrouch && this.canStandUp(this.host.viewer)) {
+          this.crouching = false;
+          this.currentEyeHeight = this.standEyeHeight;
+          poseDirty = true;
+        }
+      }
+    }
+    if (has('collision')) {
+      this.collision =
+        getA('collision')?.trim().toLowerCase() === 'none' ? 'none' : 'auto';
+    }
+
+    if (has('camera-start')) {
+      const rawStart = getA('camera-start')?.trim() ?? null;
+      const cameraStartChanged =
+        !applyNow ||
+        Boolean(changedAttrs?.has('camera-start')) ||
+        rawStart !== this.lastCameraStartAttr;
+      this.lastCameraStartAttr = rawStart;
+      if (cameraStartChanged) {
+        const start = parseCameraStart(rawStart);
+        if (start) {
+          this.footPos = [...start.position];
+          if (start.yawDeg !== undefined) this.yawDeg = start.yawDeg;
+          if (start.pitchDeg !== undefined) this.pitchDeg = start.pitchDeg;
+          this.glide = null;
+          this.glideRing = null;
+          this.removeGlideRing();
+          this.bookmarkTransition = null;
+          this.velX = this.velY = this.velZ = 0;
+          this.vy = 0;
+          this.lastGroundY = null;
+          this.standingMesh = null;
+          this.standingLocalFoot = null;
+          this.initializedPose = true;
+          if (applyNow) {
+            if (this.host.viewer) this.refreshStandingPlatform(this.host.viewer);
+            poseDirty = true;
+          }
+        }
+      }
+    }
+
+    let navChanged = false;
+    let wantMode: WalkthroughNavigationMode = this.mode;
+    if (has('navigation')) {
+      const rawNav = getA('navigation')?.trim().toLowerCase() ?? null;
+      navChanged =
+        applyNow &&
+        (Boolean(changedAttrs?.has('navigation')) || rawNav !== this.lastNavAttr);
+      this.lastNavAttr = rawNav;
+      wantMode =
+        rawNav === 'fly'
+          ? 'fly'
+          : rawNav === 'walkthrough'
+            ? 'walkthrough'
+            : 'orbit';
+    }
+
+    if (applyNow) {
+      if (navChanged) {
+        this.setNavigationMode(wantMode);
+      }
+      if (this.mode !== 'orbit' && this.host.viewer) {
+        if (fovDirty) {
+          this.applyWalkFovToViewer(this.host.viewer);
+        }
+        if (poseDirty) {
+          this.applyPoseToViewer(this.host.viewer);
+        }
+      }
+      if (bookmarksDirty || navChanged) {
+        this.renderBookmarksUi();
+      }
     } else if (wantMode !== 'orbit') {
       this.mode = wantMode;
       this.flying = wantMode === 'fly';
@@ -2902,12 +3065,7 @@ export class WalkthroughController {
       }
       v.setAutoRotate?.(false);
       v.resetTurntableRotation?.(0);
-      if (this.walkFov !== null && typeof v.setFieldOfView === 'function') {
-        if (this.savedFov === null && typeof v.getFieldOfView === 'function') {
-          this.savedFov = v.getFieldOfView();
-        }
-        v.setFieldOfView(this.walkFov);
-      }
+      this.applyWalkFovToViewer(v);
       this.initStartPose(v, false);
       this.applyPoseToViewer(v);
     }
@@ -3348,6 +3506,9 @@ export const walkthroughPlugin: ThreeLivePlugin = {
     el.setNavigationMode = (mode: WalkthroughNavigationMode) =>
       ensureController(el).setNavigationMode(mode);
     el.getNavigationMode = () => ensureController(el).getMode();
+    el.setWalkFov = (fov: number | null) =>
+      ensureController(el).setWalkFov(fov);
+    el.getWalkFov = () => ensureController(el).getWalkFov();
     el.setFlightMode = (enabled: boolean) =>
       ensureController(el).setFlightMode(enabled);
     el.setCrouching = (enabled: boolean) =>

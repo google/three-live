@@ -246,12 +246,218 @@ public final class WalkthroughController {
     return true
   }
 
+  /// Invoked when `walkFov` changes while in `.walkthrough` or `.fly` mode (`nil` = inherit orbit FOV).
+  public var onWalkFovChanged: ((Double?) -> Void)?
+  /// `true` when `walk-fov` is configured to inherit the host orbit FOV (`"inherit"`/`"none"`/`"off"`).
+  public private(set) var inheritsOrbitFov: Bool = false
+
   public var walkFov: Double {
     get { config.walkFov }
-    set { config.walkFov = max(35.0, min(110.0, newValue.isFinite ? newValue : 75.0)) }
+    set {
+      inheritsOrbitFov = false
+      let clamped = max(35.0, min(110.0, (newValue.isFinite && newValue > 0) ? newValue : 75.0))
+      config.walkFov = clamped
+      if mode != .orbit {
+        onWalkFovChanged?(clamped)
+      }
+    }
+  }
+
+  /// Updates walk/fly vertical FOV live (`nil` inherits/restores orbit FOV) without altering
+  /// navigation mode or resetting the walker pose.
+  public func setWalkFov(_ fov: Double?) {
+    if let value = fov {
+      self.walkFov = value
+    } else {
+      inheritsOrbitFov = true
+      if mode != .orbit {
+        onWalkFovChanged?(nil)
+      }
+    }
+  }
+
+  /// Applies a partial map of changed walkthrough attributes (`"walk-fov"`, `"walk-speed"`,
+  /// `"eye-height"`, `"crouch-height"`, `"auto-crouch"`, `"collision"`, `"jump-speed"`,
+  /// `"gravity"`, `"interact-distance"`, `"auto-open-doors"`, `"camera-start"`, `"navigation"`).
+  /// Only keys present in `attrs` are updated: changing non-mode attributes such as `"walk-fov"`
+  /// never resets `mode` to `.orbit` or resets `pose` to `camera-start` (parity with Web).
+  public func applyAttributes(_ attrs: [String: String?]) {
+    var normalized: [String: String?] = [:]
+    normalized.reserveCapacity(attrs.count)
+    for (k, v) in attrs {
+      normalized.updateValue(v, forKey: k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    var fovDirty = false
+
+    let hasEye = normalized.keys.contains("eye-height")
+    let hasCrouch = normalized.keys.contains("crouch-height")
+    if hasEye || hasCrouch {
+      let prevCrouch = config.crouchHeight
+      if let rawEye = normalized["eye-height"] {
+        config.eyeHeight = Self.parseLengthMeters(rawEye, fallback: 1.68, minVal: 0.4, maxVal: 4.0)
+        config.crouchHeight = max(0.35, min(max(0.4, config.eyeHeight - 0.1), config.crouchHeight))
+      }
+      if let rawCrouch = normalized["crouch-height"] {
+        let defCrouch = min(1.05, max(0.4, config.eyeHeight * 0.64))
+        config.crouchHeight = Self.parseLengthMeters(
+          rawCrouch, fallback: defCrouch, minVal: 0.35, maxVal: max(0.4, config.eyeHeight - 0.1))
+      }
+      if !pose.crouching {
+        pose.eyeHeight = config.eyeHeight
+      } else if config.crouchHeight != prevCrouch {
+        pose.eyeHeight = config.crouchHeight
+      }
+      if !pose.flying && config.collisionMode == .auto && config.autoCrouch {
+        let headroom = measureHeadroom(x: pose.position.x, y: pose.position.y, z: pose.position.z)
+        if headroom < config.eyeHeight + 0.12 {
+          pose.eyeHeight = min(pose.eyeHeight, max(0.45, headroom - 0.12))
+        }
+      }
+    }
+    if let rawSpeed = normalized["walk-speed"] {
+      config.walkSpeed = Self.parseSpeedMps(rawSpeed, fallback: 1.4)
+    }
+    if let rawFov = normalized["walk-fov"] {
+      let s = rawFov?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+      if s == "inherit" || s == "none" || s == "off" {
+        inheritsOrbitFov = true
+      } else if !s.isEmpty {
+        inheritsOrbitFov = false
+        let numStr = (s.hasSuffix("deg") ? String(s.dropLast(3)) : s)
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let fn = Double(numStr), fn.isFinite, fn > 0 {
+          config.walkFov = max(35.0, min(110.0, fn))
+        } else {
+          config.walkFov = 75.0
+        }
+      } else {
+        inheritsOrbitFov = false
+        config.walkFov = 75.0
+      }
+      fovDirty = true
+    }
+    if let rawJump = normalized["jump-speed"] {
+      let s = rawJump?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if s.isEmpty {
+        config.jumpVelocity = 4.2
+      } else if let jn = Double(s), jn.isFinite {
+        config.jumpVelocity = max(0.0, min(15.0, jn))
+      }
+    }
+    if let rawGrav = normalized["gravity"] {
+      let s = rawGrav?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if s.isEmpty {
+        config.gravity = 9.81
+      } else if let gn = Double(s), gn.isFinite {
+        config.gravity = max(0.0, min(30.0, gn))
+      }
+    }
+    if let rawInteract = normalized["interact-distance"] {
+      config.interactRange = Self.parseLengthMeters(
+        rawInteract, fallback: 2.5, minVal: 0.5, maxVal: 12.0)
+    }
+    if let rawAutoOpen = normalized["auto-open-doors"] {
+      if let s = rawAutoOpen?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        if s == "false" || s == "off" || s == "0" {
+          config.autoOpenDoors = false
+        } else {
+          config.autoOpenDoors = true
+          config.doorOpenRadius = Self.parseLengthMeters(s, fallback: 1.6, minVal: 0.5, maxVal: 6.0)
+        }
+      } else {
+        config.autoOpenDoors = false
+      }
+    }
+    if let rawAutoCrouch = normalized["auto-crouch"] {
+      if let s = rawAutoCrouch?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        config.autoCrouch = (s != "false" && s != "off" && s != "0")
+      } else {
+        config.autoCrouch = true
+      }
+      if !config.autoCrouch && autoCrouched {
+        autoCrouched = false
+        let holdCrouch = keysDown.contains("control") || keysDown.contains("ctrl")
+        if !crouchToggle && !holdCrouch && hasStandingHeadroom() {
+          pose.crouching = false
+          pose.eyeHeight = config.eyeHeight
+        }
+      }
+    }
+    if let rawCollision = normalized["collision"] {
+      let s = rawCollision?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      config.collisionMode = (s == "none") ? WalkthroughCollisionMode.none : WalkthroughCollisionMode.auto
+    }
+    if let rawStart = normalized["camera-start"], let startStr = rawStart {
+      applyCameraStart(startStr)
+    }
+    let wasOrbit = (mode == .orbit)
+    if let rawNav = normalized["navigation"] {
+      let s = rawNav?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let next: WalkthroughNavigationMode =
+        (s == "fly") ? .fly : (s == "walkthrough") ? .walkthrough : .orbit
+      setNavigationMode(next)
+    }
+    // Emit live FOV after navigation settles so Orbit -> Walk emits the new FOV once
+    // and Walk -> Orbit does not emit a stale live walk FOV right before exiting.
+    let enteredWalkFromOrbit = wasOrbit && mode != .orbit
+    if fovDirty && mode != .orbit && !enteredWalkFromOrbit {
+      onWalkFovChanged?(inheritsOrbitFov ? nil : config.walkFov)
+    }
+  }
+
+  private static func stripUnitSuffix(_ token: Substring) -> String {
+    let str = String(token)
+    let lower = str.lowercased()
+    for suffix in ["deg", "rad", "mm", "cm", "m"] {
+      if lower.hasSuffix(suffix) {
+        return String(str.dropLast(suffix.count))
+      }
+    }
+    return str
+  }
+
+  private static func parseLengthMeters(
+    _ raw: String?, fallback: Double, minVal: Double, maxVal: Double
+  ) -> Double {
+    guard let raw = raw else { return fallback }
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !s.isEmpty else { return fallback }
+    let units: [(String, Double)] = [
+      ("mm", 0.001), ("cm", 0.01), ("ft", 0.3048), ("in", 0.0254), ("m", 1.0),
+    ]
+    var numStr = s
+    var scale = 1.0
+    for (u, factor) in units where s.hasSuffix(u) {
+      numStr = String(s.dropLast(u.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+      scale = factor
+      break
+    }
+    guard let val = Double(numStr), val.isFinite else { return fallback }
+    return max(minVal, min(maxVal, val * scale))
+  }
+
+  private static func parseSpeedMps(_ raw: String?, fallback: Double) -> Double {
+    guard let raw = raw else { return fallback }
+    let s = raw.filter { !$0.isWhitespace }.lowercased()
+    guard !s.isEmpty else { return fallback }
+    let units: [(String, Double)] = [
+      ("m/s", 1.0), ("mps", 1.0), ("ft/s", 0.3048), ("fps", 0.3048),
+      ("km/h", 1.0 / 3.6), ("kph", 1.0 / 3.6),
+    ]
+    var numStr = s
+    var scale = 1.0
+    for (u, factor) in units where s.hasSuffix(u) {
+      numStr = String(s.dropLast(u.count))
+      scale = factor
+      break
+    }
+    guard let val = Double(numStr), val.isFinite, val > 0 else { return fallback }
+    return max(0.2, min(20.0, val * scale))
   }
 
   public func setNavigationMode(_ newMode: WalkthroughNavigationMode) {
+    let wasOrbit = (mode == .orbit)
     mode = newMode
     pose.flying = (newMode == .fly)
     if pose.flying {
@@ -261,11 +467,17 @@ public final class WalkthroughController {
       crouchToggle = false
       autoCrouched = false
     }
+    if wasOrbit && mode != .orbit {
+      onWalkFovChanged?(inheritsOrbitFov ? nil : config.walkFov)
+    } else if !wasOrbit && mode == .orbit {
+      onWalkFovChanged?(nil)
+    }
   }
 
   public func getNavigationMode() -> WalkthroughNavigationMode { mode }
 
   public func setFlightMode(_ enabled: Bool) {
+    let wasOrbit = (mode == .orbit)
     pose.flying = enabled
     if enabled {
       mode = .fly
@@ -274,6 +486,9 @@ public final class WalkthroughController {
       pose.crouching = false
       crouchToggle = false
       autoCrouched = false
+      if wasOrbit {
+        onWalkFovChanged?(inheritsOrbitFov ? nil : config.walkFov)
+      }
     } else if mode == .fly {
       mode = .walkthrough
     }
@@ -323,7 +538,7 @@ public final class WalkthroughController {
     let tokens = raw
       .replacingOccurrences(of: ",", with: " ")
       .split(whereSeparator: { $0.isWhitespace })
-      .compactMap { Double($0) }
+      .compactMap { Double(Self.stripUnitSuffix($0)) }
       .filter { $0.isFinite }
     guard tokens.count >= 3 else { return false }
     teleportTo(

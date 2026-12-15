@@ -324,4 +324,76 @@ final class WalkthroughControllerTests: XCTestCase {
     XCTAssertGreaterThan(wt.pose.position.z, -2.0 + wt.config.capsuleRadius - 0.05)
     XCTAssertFalse(wt.pose.crouching)
   }
+
+  func testPartialAttributeUpdatesAndLiveWalkFovPreserveModeAndPose() {
+    let wt = WalkthroughController()
+    var fovEvents: [Double?] = []
+    wt.onWalkFovChanged = { fovEvents.append($0) }
+
+    // Enter walk mode and move away from initial camera-start.
+    wt.setNavigationMode(.walkthrough)
+    wt.teleportTo(x: 5.0, y: 0.2, z: 8.0, yawDeg: 135.0, pitchDeg: -10.0)
+
+    // Updating non-mode attributes (including spaced units) must NOT drop mode or pose.
+    wt.applyAttributes(["walk-fov": "62 deg", "walk-speed": "2.4m/s", "eye-height": "1.75 m"])
+    XCTAssertEqual(wt.mode, .walkthrough)
+    XCTAssertEqual(wt.pose.position.x, 5.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.pose.position.y, 0.2, accuracy: 1e-6)
+    XCTAssertEqual(wt.pose.position.z, 8.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.pose.yawDeg, 135.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.pose.pitchDeg, -10.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.pose.eyeHeight, 1.75, accuracy: 1e-6)
+    XCTAssertEqual(wt.walkFov, 62.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.config.walkSpeed, 2.4, accuracy: 1e-6)
+    XCTAssertFalse(wt.inheritsOrbitFov)
+    XCTAssertEqual(fovEvents.last ?? nil, 62.0)
+
+    // Fly mode + live setWalkFov + inherit + removal (nil) preserve mode and pose.
+    wt.setNavigationMode(.fly)
+    wt.setWalkFov(58.0)
+    XCTAssertEqual(wt.mode, .fly)
+    XCTAssertEqual(wt.walkFov, 58.0, accuracy: 1e-6)
+    wt.applyAttributes(["walk-fov": "inherit"])
+    XCTAssertEqual(wt.mode, .fly)
+    XCTAssertTrue(wt.inheritsOrbitFov)
+    XCTAssertEqual(fovEvents.count, 3)
+    XCTAssertNil(fovEvents[2])
+    wt.applyAttributes(["walk-fov": nil])
+    XCTAssertFalse(wt.inheritsOrbitFov)
+    XCTAssertEqual(wt.walkFov, 75.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.pose.position.x, 5.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.pose.position.z, 8.0, accuracy: 1e-6)
+
+    // Explicit camera-start updates pose; explicit navigation switches mode.
+    wt.applyAttributes(["camera-start": "1m 0m 2m 45deg -5deg"])
+    XCTAssertEqual(wt.mode, .fly)
+    XCTAssertEqual(wt.pose.position.x, 1.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.pose.position.z, 2.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.pose.yawDeg, 45.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.pose.pitchDeg, -5.0, accuracy: 1e-6)
+
+    // Exiting to orbit with a new walk-fov stores it without emitting a spurious walk FOV event.
+    fovEvents.removeAll()
+    wt.applyAttributes(["walk-fov": "52", "navigation": "orbit"])
+    XCTAssertEqual(wt.mode, .orbit)
+    XCTAssertEqual(wt.walkFov, 52.0, accuracy: 1e-6)
+    XCTAssertEqual(fovEvents.count, 1)
+    XCTAssertNil(fovEvents[0])
+
+    // Updating walkFov in orbit does not emit a live callback; non-positive falls back to 75.
+    wt.setWalkFov(0.0)
+    XCTAssertEqual(wt.walkFov, 75.0, accuracy: 1e-6)
+    wt.setWalkFov(66.0)
+    XCTAssertEqual(wt.mode, .orbit)
+    XCTAssertEqual(wt.walkFov, 66.0, accuracy: 1e-6)
+    XCTAssertEqual(fovEvents.count, 1)
+
+    // Entering walkthrough from orbit with walk-fov in the same batch emits 60 once.
+    fovEvents.removeAll()
+    wt.applyAttributes(["walk-fov": "60", "navigation": "walkthrough"])
+    XCTAssertEqual(wt.mode, .walkthrough)
+    XCTAssertEqual(wt.walkFov, 60.0, accuracy: 1e-6)
+    XCTAssertEqual(fovEvents.count, 1)
+    XCTAssertEqual(fovEvents[0], 60.0)
+  }
 }

@@ -147,6 +147,20 @@ public enum XRShadowMapsMode: String, Sendable, Equatable {
     default: self = .auto
     }
   }
+
+  /// Always `false`: depth PCF/PCSS is used instead of VSM to prevent Chebyshev light
+  /// bleeding from distant overhead occluders through closed doors and interior walls.
+  public var usesVarianceShadowMap: Bool { false }
+
+  /// Soft PCF filter radius in texels (parity with Web `resolveShadowFilterConfig`).
+  public var pcfRadius: Float {
+    switch self {
+    case .off: return 0.0
+    case .pcf: return 1.0
+    case .pcss: return 3.5
+    case .auto: return 2.0
+    }
+  }
 }
 
 /// Host ambient occlusion mode (`"off"`, `"gtao"`, `"bake"`, or `"auto"`).
@@ -249,6 +263,9 @@ public struct XRShadowSpec: Sendable, Equatable {
   public var mapSize: Int
   public var bias: Float
   public var normalBias: Float
+  /// Non-nil only when `extras.shadow.normalBias` was explicitly authored (> 0); `nil` enables
+  /// texel-scaled bounded auto bias so omitted or untouched Three.js default `0` values scale safely.
+  public var explicitNormalBias: Float?
   public var radius: Float
   public var lightSize: Float
 
@@ -257,6 +274,7 @@ public struct XRShadowSpec: Sendable, Equatable {
     mapSize: Int = 1024,
     bias: Float = -0.0005,
     normalBias: Float = 0.015,
+    explicitNormalBias: Float? = nil,
     radius: Float = 1.5,
     lightSize: Float = 0.15
   ) {
@@ -264,6 +282,7 @@ public struct XRShadowSpec: Sendable, Equatable {
     self.mapSize = mapSize
     self.bias = bias
     self.normalBias = normalBias
+    self.explicitNormalBias = explicitNormalBias
     self.radius = radius
     self.lightSize = lightSize
   }
@@ -1553,15 +1572,20 @@ public final class XRLiveRuntimeSession {
       mapSize = 2048
     }
     let bias = Float(min(0.05, max(-0.05, XRJSON.number(shObj["bias"]) ?? -0.0005)))
-    let normalBias = Float(
-      min(0.2, max(0, XRJSON.number(shObj["normalBias"] ?? shObj["normal_bias"]) ?? 0.015)))
+    let rawNb: Float? = XRJSON.number(shObj["normalBias"] ?? shObj["normal_bias"]).flatMap {
+      $0.isFinite ? Float($0) : nil
+    }
+    let maxNb = RenderScalePolicy.maxExplicitShadowNormalBias
+    // Three.js `LightShadow` defaults `normalBias` to 0; treat only finite `> 0` as explicit.
+    let explicitNormalBias: Float? = rawNb.flatMap { $0 > 0 ? min(maxNb, $0) : nil }
+    let normalBias = min(maxNb, max(0, rawNb ?? 0.015))
     let radius = Float(min(8, max(0, XRJSON.number(shObj["radius"]) ?? 1.5)))
     let rawLightSize = XRJSON.number(shObj["lightSize"] ?? shObj["light_size"])
     let lightSize = Float(
       min(5.0, max(0.01, (rawLightSize?.isFinite == true ? rawLightSize! : 0.15))))
     return XRShadowSpec(
-      cast: true, mapSize: mapSize, bias: bias, normalBias: normalBias, radius: radius,
-      lightSize: lightSize)
+      cast: true, mapSize: mapSize, bias: bias, normalBias: normalBias,
+      explicitNormalBias: explicitNormalBias, radius: radius, lightSize: lightSize)
   }
 
   /// Material index per primitive of node `index`'s mesh (`-1` for the default material).

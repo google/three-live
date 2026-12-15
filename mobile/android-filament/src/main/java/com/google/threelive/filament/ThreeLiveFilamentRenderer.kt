@@ -366,6 +366,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       val radius = Math.sqrt((h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).toDouble())
       orbit.setBounds(doubleArrayOf(c[0].toDouble(), c[1].toDouble(), c[2].toDouble()), radius)
     }
+    // Re-apply directional shadow sizing & bounded normalBias using the loaded scene bounds.
+    applyShadowLightState()
     val idealAspect =
       index.computeIdealAspect(
         target = if (orbit.hasCustomTarget) orbit.turntablePivot else null,
@@ -1537,13 +1539,25 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
           hasExplicitShadowCasters = shadowLights.isNotEmpty(),
         )
       lm.setShadowCaster(sunInstance, sunCasts)
+      val sceneRadius =
+        orbit.framingRadius.takeIf { it.isFinite() && it > 0.0 }?.toFloat() ?: 1f
       if (sunCasts) {
+        val sunMapSize = if (sceneRadius > 8f) 2048 else 1024
+        val sunHalfExtent =
+          if (timeOfDayActive) kotlin.math.max(5f, kotlin.math.max(1f, sceneRadius) * 1.6f)
+          else kotlin.math.max(0.5f, sceneRadius * 1.45f)
+        val sunNormalBiasTexels =
+          RenderScalePolicy.computeFilamentTexelNormalBias(
+            frustumHalfExtent = sunHalfExtent,
+            mapSize = sunMapSize,
+            explicitNormalBias = null,
+          )
         applyLightShadowOptions(
           lm = lm,
           lightInstance = sunInstance,
-          mapSize = 1024,
+          mapSize = sunMapSize,
           constantBias = 0.001f,
-          normalBias = 1.0f,
+          normalBias = sunNormalBiasTexels,
           lightSize = 0.15f,
         )
       }
@@ -1571,12 +1585,26 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         !shadowsDisabled && sh?.cast == true && shadowLights.any { it.nodeIndex == pl.nodeIndex }
       lm.setShadowCaster(li, isCaster)
       if (isCaster && sh != null) {
+        val clampedMapSize = sh.mapSize.coerceIn(256, 2048)
+        val normalBiasTexels =
+          if (pl.type == "directional") {
+            val sceneRadius =
+              orbit.framingRadius.takeIf { it.isFinite() && it > 0.0 }?.toFloat() ?: 1f
+            val dirHalfExtent = kotlin.math.max(0.25f, sceneRadius) * 1.4f
+            RenderScalePolicy.computeFilamentTexelNormalBias(
+              frustumHalfExtent = dirHalfExtent,
+              mapSize = clampedMapSize,
+              explicitNormalBias = sh.explicitNormalBias,
+            )
+          } else {
+            sh.normalBias.coerceIn(0f, 1.0f)
+          }
         applyLightShadowOptions(
           lm = lm,
           lightInstance = li,
-          mapSize = sh.mapSize,
+          mapSize = clampedMapSize,
           constantBias = sh.bias,
-          normalBias = sh.normalBias,
+          normalBias = normalBiasTexels,
           lightSize = sh.lightSize,
         )
       }

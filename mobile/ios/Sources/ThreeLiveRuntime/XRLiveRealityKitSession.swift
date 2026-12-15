@@ -538,7 +538,15 @@
           blue: Self.srgbComponent(state.sunColor.z),
           alpha: 1.0)
         if shadowMapsMode != .off {
-          sun.shadow = DirectionalLightComponent.Shadow()
+          let sceneRadius = self.sceneBoundingRadius()
+          let span = max(5.0, max(1.0, sceneRadius) * 1.6)
+          let mapSize = sceneRadius > 8.0 ? 2048 : 1024
+          let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
+            frustumHalfExtent: span, mapSize: mapSize)
+          var shadow = DirectionalLightComponent.Shadow()
+          shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
+            normalBiasMeters: normalBias, isExplicit: false)
+          sun.shadow = shadow
         }
         let sunPos = state.lightDirection * 6.0
         sun.look(at: [0, 0, 0], from: sunPos, relativeTo: container)
@@ -699,6 +707,14 @@
       }
     #endif
 
+    #if !os(visionOS)
+      private func sceneBoundingRadius() -> Float {
+        let vb = root.visualBounds(recursive: true, relativeTo: root)
+        let r = simd_length(vb.extents) * 0.5
+        return (r.isFinite && r > 0) ? r : 1.0
+      }
+    #endif
+
     /// Installs the calibrated studio lighting rig matching Web (`three-view.ts`) and Android
     /// (`ThreeLiveFilamentRenderer.kt`): a predominantly top-down key light plus a cool
     /// front-left fill light so top faces render at their true sRGB color while vertical faces
@@ -718,7 +734,15 @@
           keyLight.light.intensity = 1500 * scale
           keyLight.light.color = XRPlatformColor(red: 1.0, green: 0.99, blue: 0.97, alpha: 1.0)
           if !shadowsDisabled && promoteShadows {
-            keyLight.shadow = DirectionalLightComponent.Shadow()
+            let sceneRadius = self.sceneBoundingRadius()
+            let halfExtent = max(0.5, sceneRadius * 1.45)
+            let mapSize = sceneRadius > 8.0 ? 2048 : 1024
+            let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
+              frustumHalfExtent: halfExtent, mapSize: mapSize)
+            var shadow = DirectionalLightComponent.Shadow()
+            shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
+              normalBiasMeters: normalBias, isExplicit: false)
+            keyLight.shadow = shadow
           }
           keyLight.look(at: [0, 0, 0], from: [1.8, 4.5, 2.2], relativeTo: container)
           container.addChild(keyLight)
@@ -736,6 +760,7 @@
             (session.punctualLights.filter { $0.shadow?.cast == true }
               + session.punctualLights.filter { $0.shadow?.cast != true }).prefix(8))
           var shadowBudget = shadowsDisabled ? 0 : 4
+          let sceneRadius = shadowBudget > 0 ? self.sceneBoundingRadius() : 1.0
           for lightDef in orderedLights {
             let wantsShadow = shadowBudget > 0 && lightDef.shadow?.cast == true
             let color = XRPlatformColor(
@@ -750,9 +775,16 @@
               dirLight.light.color = color
               if wantsShadow {
                 var shadow = DirectionalLightComponent.Shadow()
-                if let spec = lightDef.shadow {
-                  shadow.depthBias = max(0.05, min(10.0, spec.normalBias * 60.0))
-                }
+                let halfExtent = max(0.25, sceneRadius) * 1.4
+                let mapSize = lightDef.shadow?.mapSize ?? (sceneRadius > 8.0 ? 2048 : 1024)
+                let explicitBias = lightDef.shadow?.explicitNormalBias
+                let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
+                  frustumHalfExtent: halfExtent,
+                  mapSize: mapSize,
+                  explicitNormalBias: explicitBias)
+                shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
+                  normalBiasMeters: normalBias,
+                  isExplicit: explicitBias != nil)
                 dirLight.shadow = shadow
                 shadowBudget -= 1
               }

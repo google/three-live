@@ -320,4 +320,82 @@ class WalkthroughControllerTest {
     assertTrue(wt.pose.z > -2.0 + wt.config.capsuleRadius - 0.05)
     assertFalse(wt.pose.crouching)
   }
+
+  @Test
+  fun partialAttributeUpdatesAndLiveWalkFovPreserveModeAndPose() {
+    val wt = WalkthroughController()
+    val fovEvents = ArrayList<Double?>()
+    wt.onWalkFovChanged = { fovEvents.add(it) }
+
+    wt.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH)
+    wt.teleportTo(5.0, 0.2, 8.0, yawDeg = 135.0, pitchDeg = -10.0)
+
+    // Updating non-mode attributes must NOT drop Walk -> Orbit or reset pose.
+    wt.applyAttributes(
+      mapOf(
+        "walk-fov" to "62deg",
+        "walk-speed" to "2.4m/s",
+        "eye-height" to "1.75m",
+      )
+    )
+    assertEquals(WalkthroughNavigationMode.WALKTHROUGH, wt.mode)
+    assertEquals(5.0, wt.pose.x, 1e-6)
+    assertEquals(0.2, wt.pose.y, 1e-6)
+    assertEquals(8.0, wt.pose.z, 1e-6)
+    assertEquals(135.0, wt.pose.yawDeg, 1e-6)
+    assertEquals(-10.0, wt.pose.pitchDeg, 1e-6)
+    assertEquals(1.75, wt.pose.eyeHeight, 1e-6)
+    assertEquals(62.0, wt.walkFov, 1e-6)
+    assertEquals(2.4, wt.config.walkSpeed, 1e-6)
+    assertFalse(wt.inheritsOrbitFov)
+    assertEquals(62.0, fovEvents.last()!!, 1e-6)
+
+    // Fly mode + live applyWalkFov + inherit + removal (null) preserve mode and pose.
+    wt.setNavigationMode(WalkthroughNavigationMode.FLY)
+    wt.applyWalkFov(58.0)
+    assertEquals(WalkthroughNavigationMode.FLY, wt.mode)
+    assertEquals(58.0, wt.walkFov, 1e-6)
+    wt.applyAttributes(mapOf("walk-fov" to "inherit"))
+    assertEquals(WalkthroughNavigationMode.FLY, wt.mode)
+    assertTrue(wt.inheritsOrbitFov)
+    assertEquals(3, fovEvents.size)
+    assertEquals(null, fovEvents[2])
+    wt.applyAttributes(mapOf("walk-fov" to null))
+    assertFalse(wt.inheritsOrbitFov)
+    assertEquals(75.0, wt.walkFov, 1e-6)
+    assertEquals(5.0, wt.pose.x, 1e-6)
+    assertEquals(8.0, wt.pose.z, 1e-6)
+
+    // Explicit camera-start updates pose; explicit navigation switches mode.
+    wt.applyAttributes(mapOf("camera-start" to "1m 0m 2m 45deg -5deg"))
+    assertEquals(WalkthroughNavigationMode.FLY, wt.mode)
+    assertEquals(1.0, wt.pose.x, 1e-6)
+    assertEquals(2.0, wt.pose.z, 1e-6)
+    assertEquals(45.0, wt.pose.yawDeg, 1e-6)
+    assertEquals(-5.0, wt.pose.pitchDeg, 1e-6)
+
+    // Exiting to orbit with a new walk-fov stores it without emitting a spurious walk FOV event.
+    fovEvents.clear()
+    wt.applyAttributes(mapOf("walk-fov" to "52", "navigation" to "orbit"))
+    assertEquals(WalkthroughNavigationMode.ORBIT, wt.mode)
+    assertEquals(52.0, wt.walkFov, 1e-6)
+    assertEquals(1, fovEvents.size)
+    assertEquals(null, fovEvents[0])
+
+    // Updating walkFov in orbit does not emit a live callback; non-positive falls back to 75.
+    wt.applyWalkFov(0.0)
+    assertEquals(75.0, wt.walkFov, 1e-6)
+    wt.applyWalkFov(66.0)
+    assertEquals(WalkthroughNavigationMode.ORBIT, wt.mode)
+    assertEquals(66.0, wt.walkFov, 1e-6)
+    assertEquals(1, fovEvents.size)
+
+    // Entering walkthrough from orbit with walk-fov in the same batch emits 60 once.
+    fovEvents.clear()
+    wt.applyAttributes(mapOf("walk-fov" to "60", "navigation" to "walkthrough"))
+    assertEquals(WalkthroughNavigationMode.WALKTHROUGH, wt.mode)
+    assertEquals(60.0, wt.walkFov, 1e-6)
+    assertEquals(1, fovEvents.size)
+    assertEquals(60.0, fovEvents[0]!!, 1e-6)
+  }
 }

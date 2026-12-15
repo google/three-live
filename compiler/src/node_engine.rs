@@ -1790,7 +1790,9 @@ fn decode_packed_scene_graph(
                     .get("normal_bias")
                     .and_then(Value::as_f64)
                     .filter(|v| v.is_finite())
-                    .map(|v| v.clamp(0.0, 0.5) as f32)
+                    .map(|v| {
+                        v.clamp(0.0, crate::scene::MAX_EXPLICIT_SHADOW_NORMAL_BIAS as f64) as f32
+                    })
                     .unwrap_or(0.015);
                 let radius = sh
                     .get("radius")

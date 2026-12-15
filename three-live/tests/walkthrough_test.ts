@@ -1613,4 +1613,129 @@ check(
   walkthroughPlugin.onElementDisconnected!(host);
 }
 
+// ── Per-attribute syncFromAttributes(true) & live walk-fov parity ──────────
+{
+  console.log('\n[walkthrough_test] per-attribute sync preserves Walk/Fly mode & pose');
+  const floor = makeGpuMesh('Floor', new THREE.BoxGeometry(40, 0.2, 40), {ty: -0.1});
+  // navigation="orbit" stays on the element while user enters Walk programmatically,
+  // and camera-start is at origin.
+  const {host, viewer, events} = makeMockHost(
+    {navigation: 'orbit', 'camera-start': '0 0 0 0 0', 'walk-fov': 'inherit'},
+    [floor],
+  );
+  walkthroughPlugin.onElementConnected!(host);
+  const ctrl = host.walkthroughController!;
+  check(ctrl.getMode() === 'orbit', 'starts in orbit per navigation="orbit"');
+  check(viewer.getFieldOfView() === 45, 'orbit starts at host FOV 45');
+
+  // Enter Walk programmatically (leaving navigation="orbit" attribute untouched) and move away.
+  host.setNavigationMode!('walkthrough');
+  host.teleportTo!(5, 0, 8, 135, -10);
+  check(ctrl.getMode() === 'walkthrough', 'entered walkthrough programmatically');
+  check(viewer.getFieldOfView() === 45, 'walk-fov="inherit" keeps orbit FOV 45 on entry');
+  const navEventsBefore = events.filter((e) => e.type === 'navigation-change').length;
+
+  // 1. Per-attribute MutationObserver update of walk-fov saves orbit FOV & applies live
+  // without dropping Walk -> Orbit or resetting pose to camera-start.
+  host.setAttribute!('walk-fov', '60');
+  (ctrl as any).syncFromAttributes(true, new Set(['walk-fov']));
+  let pose = ctrl.getPose();
+  check(
+    ctrl.getMode() === 'walkthrough' &&
+      events.filter((e) => e.type === 'navigation-change').length === navEventsBefore,
+    'updating walk-fov via changedAttrs keeps walkthrough mode without navigation-change',
+  );
+  check(
+    Math.abs(pose.position[0] - 5) < 1e-6 &&
+      Math.abs(pose.position[2] - 8) < 1e-6 &&
+      Math.abs(pose.yawDeg - 135) < 1e-6 &&
+      Math.abs(pose.pitchDeg - -10) < 1e-6,
+    `updating walk-fov preserves pose (got ${pose.position.join(',')} yaw=${pose.yawDeg} pitch=${pose.pitchDeg})`,
+  );
+  check(viewer.getFieldOfView() === 60, 'walk-fov="60" applied live to viewer');
+
+  // 2. Legacy 1-arg syncFromAttributes(true) (no changedAttrs) also preserves mode & pose
+  // when navigation and camera-start attributes did not change.
+  host.setAttribute!('walk-fov', '55deg');
+  host.setAttribute!('walk-speed', '2.5m/s');
+  host.setAttribute!('eye-height', '1.8m');
+  (ctrl as any).syncFromAttributes(true);
+  pose = ctrl.getPose();
+  check(
+    ctrl.getMode() === 'walkthrough' &&
+      Math.abs(pose.position[0] - 5) < 1e-6 &&
+      Math.abs(pose.position[2] - 8) < 1e-6 &&
+      Math.abs(pose.yawDeg - 135) < 1e-6 &&
+      Math.abs(pose.eyeHeight - 1.8) < 1e-6 &&
+      viewer.getFieldOfView() === 55,
+    '1-arg syncFromAttributes(true) applies walk-fov/eye-height live without resetting mode or pose',
+  );
+
+  // 3. Switching back to walk-fov="inherit" restores saved orbit FOV (45) without leaving Fly mode.
+  host.setNavigationMode!('fly');
+  host.setAttribute!('walk-fov', 'inherit');
+  (ctrl as any).syncFromAttributes(true, new Set(['walk-fov']));
+  pose = ctrl.getPose();
+  check(
+    ctrl.getMode() === 'fly' &&
+      viewer.getFieldOfView() === 45 &&
+      Math.abs(pose.position[0] - 5) < 1e-6 &&
+      Math.abs(pose.position[2] - 8) < 1e-6,
+    'walk-fov="inherit" restores saved orbit FOV (45) while keeping fly mode and pose',
+  );
+
+  // 4. Imperative host.setWalkFov / getWalkFov updates live without touching mode/pose,
+  // and a subsequent 1-arg syncFromAttributes(true) for another attribute preserves it.
+  host.setWalkFov!(68);
+  host.setAttribute!('walk-speed', '1.9');
+  host.setAttribute!('jump-speed', '   ');
+  (ctrl as any).syncFromAttributes(true);
+  check(
+    host.getWalkFov!() === 68 &&
+      viewer.getFieldOfView() === 68 &&
+      ctrl.getMode() === 'fly' &&
+      (ctrl as any).jumpSpeed === 4.6 &&
+      Math.abs(ctrl.getPose().position[0] - 5) < 1e-6,
+    'setWalkFov(68) survives 1-arg syncFromAttributes(true) and whitespace jump-speed restores default',
+  );
+  host.setWalkFov!(null);
+  check(
+    host.getWalkFov!() === null && viewer.getFieldOfView() === 45 && ctrl.getMode() === 'fly',
+    'setWalkFov(null) restores saved orbit FOV cleanly',
+  );
+
+  // 5. Explicit camera-start change DOES reset pose and clears stale platform/glide state.
+  (ctrl as any).standingMesh = floor;
+  (ctrl as any).standingLocalFoot = [5, 0, 8];
+  (ctrl as any).lastGroundY = 0;
+  host.setAttribute!('camera-start', '1 50 2 45 -5');
+  (ctrl as any).syncFromAttributes(true, new Set(['camera-start']));
+  pose = ctrl.getPose();
+  check(
+    ctrl.getMode() === 'fly' &&
+      Math.abs(pose.position[0] - 1) < 1e-6 &&
+      Math.abs(pose.position[1] - 50) < 1e-6 &&
+      Math.abs(pose.position[2] - 2) < 1e-6 &&
+      Math.abs(pose.yawDeg - 45) < 1e-6 &&
+      Math.abs(pose.pitchDeg - -5) < 1e-6 &&
+      (ctrl as any).standingMesh === null &&
+      (ctrl as any).lastGroundY === null,
+    'explicit camera-start updates pose & clears stale standingMesh/lastGroundY while preserving fly mode',
+  );
+
+  // 6. Explicit navigation attribute mutation DOES switch mode back to orbit.
+  host.setAttribute!('navigation', 'orbit');
+  (ctrl as any).syncFromAttributes(true, new Set(['navigation']));
+  check(ctrl.getMode() === 'orbit', 'explicit navigation="orbit" mutation switches mode to orbit');
+
+  // 7. setWalkFov in orbit stores value for next Walk entry without overwriting orbit FOV.
+  host.setWalkFov!(64);
+  check(
+    viewer.getFieldOfView() === 45 && host.getWalkFov!() === 64,
+    'setWalkFov in orbit stores walk FOV without overwriting orbit FOV',
+  );
+
+  walkthroughPlugin.onElementDisconnected!(host);
+}
+
 console.log(`\n🏆 walkthrough_test: ${passed} assertions passed.`);

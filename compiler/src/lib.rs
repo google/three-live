@@ -111,7 +111,11 @@ mod boa_api {
         ReferenceMetrics,
     };
     pub use crate::render::*;
-    pub use crate::scene::{CameraConfig, Diagnostic, MeshMaterialGroup, SceneGraph};
+    pub use crate::scene::{
+        compute_directional_shadow_normal_bias, shadow_mode_pcf_radius, shadow_mode_uses_vsm,
+        CameraConfig, Diagnostic, MeshMaterialGroup, SceneGraph, MAX_AUTO_SHADOW_NORMAL_BIAS,
+        MAX_EXPLICIT_SHADOW_NORMAL_BIAS, MIN_AUTO_SHADOW_NORMAL_BIAS,
+    };
     pub use crate::sim::*;
     pub use crate::spatial_lint::*;
     pub use crate::tsl::*;
