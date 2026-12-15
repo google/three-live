@@ -122,8 +122,9 @@ class OrbitControlsBloomTest {
     assertEquals(pivotBefore[2], cam.turntablePivot[2], 1e-6)
 
     // autoRotateSpeed = 12deg/s advances turntable after delay
+    val rotBefore = cam.turntableRad
     cam.step(0.25, nowMs = 10_000L)
-    assertEquals(Math.toRadians(12.0) * 0.25, cam.turntableRad, 1e-4)
+    assertEquals(Math.toRadians(12.0) * 0.25, cam.turntableRad - rotBefore, 1e-4)
   }
 
   @Test

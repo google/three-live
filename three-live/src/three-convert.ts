@@ -4493,6 +4493,236 @@ function serializeScene(
       clampUsd(l?.color?.b, 0, 1, 1),
     ]);
 
+    // Phase C8a: Track fixed-topology meshes for procedural vertex deformation baking
+    const MAX_DELTAS_PER_MESH = 65_536;
+    const maxSceneDeltas =
+      securityLimits.maxBakedMorphDeltasPerScene > 0
+        ? securityLimits.maxBakedMorphDeltasPerScene
+        : 131_072;
+    const MAX_VERTEX_CAPTURE_SLOTS = 32;
+    const maxTotalCaptureFloats = Math.min(maxSceneDeltas * 6, 1_500_000);
+    let totalCaptureFloatsUsed = 0;
+    const captureStepSet = new Set<number>();
+    const captureStepList: number[] = [];
+    if (numSteps <= MAX_VERTEX_CAPTURE_SLOTS) {
+      for (let s = 0; s < numSteps; s++) {
+        captureStepSet.add(s);
+        captureStepList.push(s);
+      }
+    } else {
+      for (let slot = 0; slot < MAX_VERTEX_CAPTURE_SLOTS; slot++) {
+        const s =
+          slot === MAX_VERTEX_CAPTURE_SLOTS - 1
+            ? numSteps - 1
+            : Math.round((slot / (MAX_VERTEX_CAPTURE_SLOTS - 1)) * (numSteps - 1));
+        if (!captureStepSet.has(s)) {
+          captureStepSet.add(s);
+          captureStepList.push(s);
+        }
+      }
+    }
+    interface DeformTrackEntry {
+      // tslint:disable-next-line:no-any Dynamic BufferGeometry / attributes
+      readonly geo: any;
+      readonly name: string;
+      readonly nodeIndices: number[];
+      readonly meshIndices: number[];
+      readonly vertexCount: number;
+      // tslint:disable-next-line:no-any Original BufferAttribute refs for lossless restoration
+      readonly initPosAttr: any;
+      // tslint:disable-next-line:no-any Original normal BufferAttribute ref
+      readonly initNormAttr: any;
+      // tslint:disable-next-line:no-any Original index BufferAttribute ref
+      readonly initIndexAttr: any;
+      readonly initDrawStart: number;
+      readonly initDrawCount: number;
+      // tslint:disable-next-line:no-any Native TypedArray.slice() snapshot (zero JS loop iterations)
+      readonly rawPos0: any;
+      pos0: Float32Array | null;
+      // tslint:disable-next-line:no-any Native TypedArray.slice() snapshot
+      readonly rawNorm0: any;
+      norm0: Float32Array | null;
+      readonly initPosVersion: number;
+      readonly initNormVersion: number;
+      readonly initIndexCount: number;
+      readonly initIndexVersion: number;
+      readonly hasBaseNormals: boolean;
+      readonly probeIndices: number[];
+      readonly probeVals0: number[];
+      readonly normProbeVals0: number[] | null;
+      deformed: boolean;
+      normalsChanged: boolean;
+      topologyChanged: boolean;
+      budgetExhausted: boolean;
+      readonly capturedPos: Map<number, Float32Array>;
+      readonly capturedNorm: Map<number, Float32Array>;
+    }
+    const deformByGeo = new Map<unknown, DeformTrackEntry>();
+    const deformEntries: DeformTrackEntry[] = [];
+    const pushBakeDiag = (d: LoweringDiagnostic): void => {
+      loweringDiags.push(d);
+      lastConversionDiagnostics = loweringDiags;
+      if (options?.diagnosticsOut) options.diagnosticsOut.push(d);
+    };
+    const copyBufNative = (arr: any, len: number): any => {
+      if (typeof arr.slice === 'function') return arr.slice(0, len);
+      const out = new Float32Array(len);
+      for (let k = 0; k < len; k++) out[k] = Number(arr[k] ?? 0);
+      return out;
+    };
+    const sanitizeCopyF32 = (arr: any, len: number): Float32Array => {
+      const out =
+        arr instanceof Float32Array && arr.length === len
+          ? arr.slice()
+          : arr instanceof Float32Array
+            ? arr.slice(0, len)
+            : new Float32Array(len);
+      if (!(arr instanceof Float32Array)) {
+        for (let k = 0; k < len; k++) {
+          const v = Number(arr[k] ?? 0);
+          out[k] = Number.isFinite(v) ? v : 0;
+        }
+      } else {
+        for (let k = 0; k < len; k++) {
+          if (!Number.isFinite(out[k]!)) out[k] = 0;
+        }
+      }
+      return out;
+    };
+    const maxSingleMeshVerts = Math.min(
+      MAX_DELTAS_PER_MESH,
+      maxSceneDeltas,
+      Math.max(0, securityLimits.maxVertices - totalVertices),
+    );
+    for (let i = 0; i < nodeObjects.length; i++) {
+      const o = nodeObjects[i] as any;
+      const meshIdx = nodes[i]?.mesh;
+      const oType = String(o?.type ?? '');
+      if (
+        typeof meshIdx !== 'number' ||
+        o?.isInstancedMesh ||
+        o?.isPoints ||
+        o?.isLine ||
+        o?.isLineSegments ||
+        o?.isLineLoop ||
+        o?.isSprite ||
+        oType === 'InstancedMesh' ||
+        oType === 'Points' ||
+        oType === 'Line' ||
+        oType === 'LineSegments' ||
+        oType === 'LineLoop' ||
+        (nodeMorphCounts[i] ?? 0) > 0
+      ) {
+        continue;
+      }
+      const gltfMesh = meshes[meshIdx];
+      if (!gltfMesh || !Array.isArray(gltfMesh.primitives) || gltfMesh.primitives.length === 0) {
+        continue;
+      }
+      if (gltfMesh.primitives.some((p: any) => Array.isArray(p?.targets) && p.targets.length > 0)) {
+        continue;
+      }
+      const geo = o.geometry;
+      const posAttr = geo?.attributes?.position;
+      if (
+        !geo ||
+        !posAttr ||
+        posAttr.isInterleavedBufferAttribute ||
+        (posAttr.itemSize !== undefined && posAttr.itemSize !== 3) ||
+        !posAttr.array ||
+        typeof posAttr.count !== 'number'
+      ) {
+        continue;
+      }
+      const vCount = Math.floor(posAttr.count);
+      if (
+        vCount <= 0 ||
+        vCount > maxSingleMeshVerts ||
+        posAttr.array.length < vCount * 3
+      ) {
+        continue;
+      }
+      if (
+        !gltfMesh.primitives.every(
+          (p: any) =>
+            typeof p?.attributes?.POSITION === 'number' &&
+            accessors[p.attributes.POSITION]?.count === vCount,
+        )
+      ) {
+        continue;
+      }
+      const existing = deformByGeo.get(geo);
+      if (existing) {
+        existing.nodeIndices.push(i);
+        if (!existing.meshIndices.includes(meshIdx)) existing.meshIndices.push(meshIdx);
+        continue;
+      }
+      const len3 = vCount * 3;
+      const rawPos0 = copyBufNative(posAttr.array, len3);
+      const normAttr = geo.attributes?.normal;
+      const validNormAttr =
+        normAttr &&
+        !normAttr.isInterleavedBufferAttribute &&
+        (normAttr.itemSize === undefined || normAttr.itemSize === 3) &&
+        normAttr.array &&
+        normAttr.array.length >= len3;
+      const rawNorm0 = validNormAttr ? copyBufNative(normAttr.array, len3) : null;
+      const probeCount = Math.min(16, len3);
+      const probeIndices: number[] = [];
+      const probeVals0: number[] = [];
+      const normProbeVals0: number[] | null = validNormAttr ? [] : null;
+      for (let p = 0; p < probeCount; p++) {
+        const idx =
+          probeCount === 1 ? 0 : Math.floor((p / (probeCount - 1)) * (len3 - 1));
+        probeIndices.push(idx);
+        const pv = Number(posAttr.array[idx] ?? 0);
+        probeVals0.push(Number.isFinite(pv) ? pv : 0);
+        if (normProbeVals0) {
+          const nv = Number(normAttr.array[idx] ?? 0);
+          normProbeVals0.push(Number.isFinite(nv) ? nv : 0);
+        }
+      }
+      const hasBaseNormals =
+        Boolean(validNormAttr) &&
+        gltfMesh.primitives.every(
+          (p: any) =>
+            typeof p?.attributes?.NORMAL === 'number' &&
+            accessors[p.attributes.NORMAL]?.count === vCount,
+        );
+      const entry: DeformTrackEntry = {
+        geo,
+        name: o.name || gltfMesh.name || `Mesh_${meshIdx}`,
+        nodeIndices: [i],
+        meshIndices: [meshIdx],
+        vertexCount: vCount,
+        initPosAttr: posAttr,
+        initNormAttr: normAttr ?? null,
+        initIndexAttr: geo.index ?? null,
+        initDrawStart: Number(geo.drawRange?.start ?? 0),
+        initDrawCount: Number(geo.drawRange?.count ?? Infinity),
+        rawPos0,
+        pos0: null,
+        rawNorm0,
+        norm0: null,
+        initPosVersion: Number(posAttr.version ?? 0),
+        initNormVersion: Number(normAttr?.version ?? 0),
+        initIndexCount: geo.index ? Number(geo.index.count ?? geo.index.array?.length ?? -1) : -1,
+        initIndexVersion: Number(geo.index?.version ?? 0),
+        hasBaseNormals,
+        probeIndices,
+        probeVals0,
+        normProbeVals0,
+        deformed: false,
+        normalsChanged: false,
+        topologyChanged: false,
+        budgetExhausted: false,
+        capturedPos: new Map(),
+        capturedNorm: new Map(),
+      };
+      deformByGeo.set(geo, entry);
+      deformEntries.push(entry);
+    }
+
     // Lazily allocate per-node/material/light tracks only when values diverge from rest pose.
     const posTracks: Array<Float32Array | null> = new Array(nodeObjects.length).fill(null);
     const rotTracks: Array<Float32Array | null> = new Array(nodeObjects.length).fill(null);
@@ -4824,12 +5054,188 @@ function serializeScene(
             lct[step * 3 + 2] = lb;
           }
         }
+
+        // Phase C8a: Detect and capture deforming fixed-topology vertex buffers
+        if (deformEntries.length > 0) {
+          const isCaptureStep = captureStepSet.has(step);
+          for (let di = 0; di < deformEntries.length; di++) {
+            const de = deformEntries[di]!;
+            if (de.topologyChanged) continue;
+            const curPos = de.geo.attributes?.position;
+            const curIdxCount = de.geo.index
+              ? Number(de.geo.index.count ?? de.geo.index.array?.length ?? -1)
+              : -1;
+            const curIdxVer = Number(de.geo.index?.version ?? 0);
+            const curDrawStart = Number(de.geo.drawRange?.start ?? 0);
+            const curDrawCount = Number(de.geo.drawRange?.count ?? Infinity);
+            if (
+              !curPos ||
+              curPos.isInterleavedBufferAttribute ||
+              !curPos.array ||
+              Math.floor(Number(curPos.count ?? 0)) !== de.vertexCount ||
+              curPos.array.length < de.vertexCount * 3 ||
+              curIdxCount !== de.initIndexCount ||
+              curIdxVer !== de.initIndexVersion ||
+              de.geo.index !== de.initIndexAttr ||
+              curDrawStart !== de.initDrawStart ||
+              curDrawCount !== de.initDrawCount
+            ) {
+              de.topologyChanged = true;
+              de.capturedPos.clear();
+              de.capturedNorm.clear();
+              pushBakeDiag({
+                code: 'TL114',
+                severity: 'warning',
+                symbol: 'BufferGeometry.position',
+                nodeName: de.name,
+                message: `Mesh '${de.name}' changed vertex/index topology during animation; vertex-animation morph baking skipped.`,
+                hint: 'Keep vertex count, index buffer, and drawRange constant during animate(t) to bake vertex deformations as glTF morph targets.',
+              });
+              continue;
+            }
+            const arr = curPos.array as ArrayLike<number>;
+            if (!de.deformed) {
+              let changed =
+                curPos !== de.initPosAttr ||
+                Number(curPos.version ?? 0) !== de.initPosVersion;
+              if (!changed && isCaptureStep) {
+                for (let pi = 0; pi < de.probeIndices.length; pi++) {
+                  const idx = de.probeIndices[pi]!;
+                  const v = Number(arr[idx] ?? 0);
+                  if (Math.abs((Number.isFinite(v) ? v : 0) - de.probeVals0[pi]!) > 1e-5) {
+                    changed = true;
+                    break;
+                  }
+                }
+              }
+              if (changed) {
+                de.deformed = true;
+                const len3 = de.vertexCount * 3;
+                de.pos0 = sanitizeCopyF32(de.rawPos0, len3);
+                if (de.rawNorm0) de.norm0 = sanitizeCopyF32(de.rawNorm0, len3);
+                for (const prevStep of captureStepList) {
+                  if (prevStep >= step) break;
+                  de.capturedPos.set(prevStep, de.pos0);
+                  if (de.norm0) de.capturedNorm.set(prevStep, de.norm0);
+                }
+              }
+            }
+            if (de.deformed && isCaptureStep && !de.budgetExhausted) {
+              const len3 = de.vertexCount * 3;
+              if (totalCaptureFloatsUsed + len3 > maxTotalCaptureFloats) {
+                de.budgetExhausted = true;
+                continue;
+              }
+              de.capturedPos.set(step, sanitizeCopyF32(arr, len3));
+              totalCaptureFloatsUsed += len3;
+              const curNorm = de.geo.attributes?.normal;
+              if (
+                de.norm0 &&
+                curNorm &&
+                !curNorm.isInterleavedBufferAttribute &&
+                curNorm.array &&
+                curNorm.array.length >= len3
+              ) {
+                const nArr = curNorm.array as ArrayLike<number>;
+                if (!de.normalsChanged) {
+                  if (
+                    curNorm !== de.initNormAttr ||
+                    Number(curNorm.version ?? 0) !== de.initNormVersion
+                  ) {
+                    de.normalsChanged = true;
+                  } else if (de.normProbeVals0) {
+                    for (let pi = 0; pi < de.probeIndices.length; pi++) {
+                      const idx = de.probeIndices[pi]!;
+                      const v = Number(nArr[idx] ?? 0);
+                      if (Math.abs((Number.isFinite(v) ? v : 0) - de.normProbeVals0[pi]!) > 1e-4) {
+                        de.normalsChanged = true;
+                        break;
+                      }
+                    }
+                  }
+                }
+                if (de.normalsChanged && totalCaptureFloatsUsed + len3 <= maxTotalCaptureFloats) {
+                  de.capturedNorm.set(step, sanitizeCopyF32(nArr, len3));
+                  totalCaptureFloatsUsed += len3;
+                }
+              }
+            }
+          }
+        }
       }
     } finally {
       setSimTimeMs(savedSimTime);
       setInStep(savedInStep);
       setProbedAtZero(false);
-      // Restore all snapshotted node, morph, material, and light state
+      // Restore all snapshotted node, morph, material, light, and vertex-buffer state
+      for (let di = 0; di < deformEntries.length; di++) {
+        const de = deformEntries[di]!;
+        let restoredAny = false;
+        if (de.geo.attributes?.position !== de.initPosAttr) {
+          de.geo.setAttribute?.('position', de.initPosAttr);
+          restoredAny = true;
+        }
+        if (de.geo.index !== de.initIndexAttr) {
+          de.geo.setIndex?.(de.initIndexAttr);
+          restoredAny = true;
+        }
+        if (
+          de.geo.drawRange &&
+          (de.geo.drawRange.start !== de.initDrawStart ||
+            de.geo.drawRange.count !== de.initDrawCount)
+        ) {
+          de.geo.setDrawRange?.(de.initDrawStart, de.initDrawCount);
+          restoredAny = true;
+        }
+        const posArr = de.initPosAttr?.array;
+        if (
+          posArr &&
+          posArr.length >= de.rawPos0.length &&
+          (de.deformed ||
+            de.topologyChanged ||
+            Number(de.initPosAttr.version ?? 0) !== de.initPosVersion)
+        ) {
+          if (typeof posArr.set === 'function') {
+            posArr.set(de.rawPos0);
+          } else {
+            for (let k = 0; k < de.rawPos0.length; k++) posArr[k] = de.rawPos0[k];
+          }
+          if (typeof de.initPosAttr.version === 'number') {
+            de.initPosAttr.version = de.initPosVersion;
+          }
+          restoredAny = true;
+        }
+        if (de.initNormAttr) {
+          if (de.geo.attributes?.normal !== de.initNormAttr) {
+            de.geo.setAttribute?.('normal', de.initNormAttr);
+            restoredAny = true;
+          }
+          const nArr = de.initNormAttr.array;
+          if (
+            de.rawNorm0 &&
+            nArr &&
+            nArr.length >= de.rawNorm0.length &&
+            (de.normalsChanged ||
+              de.deformed ||
+              de.topologyChanged ||
+              Number(de.initNormAttr.version ?? 0) !== de.initNormVersion)
+          ) {
+            if (typeof nArr.set === 'function') {
+              nArr.set(de.rawNorm0);
+            } else {
+              for (let k = 0; k < de.rawNorm0.length; k++) nArr[k] = de.rawNorm0[k];
+            }
+            if (typeof de.initNormAttr.version === 'number') {
+              de.initNormAttr.version = de.initNormVersion;
+            }
+            restoredAny = true;
+          }
+        }
+        if (restoredAny) {
+          if (de.geo.boundingBox) de.geo.computeBoundingBox?.();
+          if (de.geo.boundingSphere) de.geo.computeBoundingSphere?.();
+        }
+      }
       for (let i = 0; i < nodeObjects.length; i++) {
         const o = nodeObjects[i];
         const s = saved[i];
@@ -5034,6 +5440,244 @@ function serializeScene(
             }) - 1,
           target: {node: i, path: 'weights'},
         });
+      }
+    }
+
+    // Phase C8a: Emit standard core glTF 2.0 morph targets + hat-weighted `weights` animation for deforming meshes
+    if (deformEntries.length > 0) {
+      let sceneBakedDeltas = 0;
+      const rmsDiff = (a: Float32Array, b: Float32Array): number => {
+        let sumSq = 0;
+        const n = Math.min(a.length, b.length);
+        for (let k = 0; k < n; k++) {
+          const d = a[k]! - b[k]!;
+          sumSq += d * d;
+        }
+        return n > 0 ? Math.sqrt(sumSq / n) : 0;
+      };
+      const pickEvenIndices = (pool: readonly number[], count: number, includeFirst: boolean, includeLast: boolean): number[] => {
+        if (pool.length <= count) return pool.slice();
+        if (count <= 1) return [includeLast ? pool[pool.length - 1]! : pool[0]!];
+        const out: number[] = [];
+        for (let k = 0; k < count; k++) {
+          let idx: number;
+          if (includeFirst && includeLast) {
+            idx = Math.round((k / (count - 1)) * (pool.length - 1));
+          } else if (includeFirst && !includeLast) {
+            idx = Math.floor((k / count) * pool.length);
+          } else if (!includeFirst && includeLast) {
+            idx = Math.round(((k + 1) / count) * (pool.length - 1));
+          } else {
+            idx = Math.round(((k + 1) / (count + 1)) * (pool.length - 1));
+          }
+          idx = Math.max(0, Math.min(pool.length - 1, idx));
+          if (out.length === 0 || out[out.length - 1] !== pool[idx]) {
+            out.push(pool[idx]!);
+          }
+        }
+        return out;
+      };
+
+      for (let di = 0; di < deformEntries.length; di++) {
+        const de = deformEntries[di]!;
+        if (!de.deformed || de.topologyChanged || !de.pos0 || de.capturedPos.size === 0) continue;
+        const basePos0 = de.pos0;
+        // Verify genuine non-zero vertex deformation
+        let maxRms = 0;
+        for (const snap of de.capturedPos.values()) {
+          const r = rmsDiff(snap, basePos0);
+          if (r > maxRms) maxRms = r;
+        }
+        if (maxRms < 1e-4) continue;
+
+        const stepsSorted = captureStepList.filter((s) => de.capturedPos.has(s));
+        if (stepsSorted.length < 2) continue;
+        const firstStep = stepsSorted[0]!;
+        const lastStep = stepsSorted[stepsSorted.length - 1]!;
+        const pFirst = de.capturedPos.get(firstStep)!;
+        const pLast = de.capturedPos.get(lastStep)!;
+        const startsAtRest = rmsDiff(pFirst, basePos0) < 1e-4;
+        const endsAtRest = rmsDiff(pLast, basePos0) < 1e-4;
+        const cyclicFromStart = !startsAtRest && rmsDiff(pLast, pFirst) < 1e-4;
+
+        let candidateSteps: number[];
+        let includeFirst = false;
+        let includeLast = false;
+        if (startsAtRest && endsAtRest) {
+          candidateSteps = stepsSorted.slice(1, -1);
+          if (candidateSteps.length === 0) continue;
+        } else if (startsAtRest && !endsAtRest) {
+          candidateSteps = stepsSorted.slice(1);
+          includeLast = true;
+        } else if (cyclicFromStart) {
+          candidateSteps = stepsSorted.slice(0, -1);
+          includeFirst = true;
+        } else {
+          candidateSteps = stepsSorted.slice();
+          includeFirst = true;
+          includeLast = true;
+        }
+
+        const desiredK = Math.min(MAX_MORPH_TARGETS_PER_MESH, candidateSteps.length);
+        const maxKMesh = Math.min(
+          MAX_MORPH_TARGETS_PER_MESH,
+          Math.floor(MAX_DELTAS_PER_MESH / de.vertexCount),
+        );
+        const maxKScene = Math.min(
+          Math.floor(Math.max(0, maxSceneDeltas - sceneBakedDeltas) / de.vertexCount),
+          Math.floor(
+            Math.max(0, securityLimits.maxVertices - totalVertices) / de.vertexCount,
+          ),
+        );
+        const allowedK = Math.min(desiredK, maxKMesh, maxKScene);
+        if (allowedK <= 0) {
+          pushBakeDiag({
+            code: 'TL114',
+            severity: 'warning',
+            symbol: 'BufferGeometry.position',
+            nodeName: de.name,
+            message: `Deforming mesh '${de.name}' (${de.vertexCount} vertices) exceeds baked morph target delta budget (${MAX_DELTAS_PER_MESH}/mesh, ${maxSceneDeltas}/scene, ${securityLimits.maxVertices} maxVertices); vertex animation baking skipped.`,
+            hint: 'Reduce mesh subdivision count or use skeletal/transform animation.',
+          });
+          continue;
+        }
+        if (allowedK < desiredK) {
+          pushBakeDiag({
+            code: 'TL114',
+            severity: 'warning',
+            symbol: 'BufferGeometry.position',
+            nodeName: de.name,
+            message: `Deforming mesh '${de.name}' (${de.vertexCount} vertices) reduced from ${desiredK} to ${allowedK} baked morph poses to stay within vertex delta budget.`,
+            hint: 'Reduce mesh vertex count for smoother baked morph pose density.',
+          });
+        }
+
+        const chosenSteps = pickEvenIndices(candidateSteps, allowedK, includeFirst, includeLast);
+        const K = chosenSteps.length;
+        if (K === 0) continue;
+        sceneBakedDeltas += de.vertexCount * K;
+        totalVertices += de.vertexCount * K;
+
+        const len3 = de.vertexCount * 3;
+        const builtTargets: Array<Record<string, number>> = [];
+        for (let k = 0; k < K; k++) {
+          const s = chosenSteps[k]!;
+          const pSnap = de.capturedPos.get(s)!;
+          const deltaPos = new Float32Array(len3);
+          let tMinX = Infinity, tMinY = Infinity, tMinZ = Infinity;
+          let tMaxX = -Infinity, tMaxY = -Infinity, tMaxZ = -Infinity;
+          for (let vi = 0; vi < len3; vi += 3) {
+            const dx = pSnap[vi]! - basePos0[vi]!;
+            const dy = pSnap[vi + 1]! - basePos0[vi + 1]!;
+            const dz = pSnap[vi + 2]! - basePos0[vi + 2]!;
+            deltaPos[vi] = dx;
+            deltaPos[vi + 1] = dy;
+            deltaPos[vi + 2] = dz;
+            if (dx < tMinX) tMinX = dx;
+            if (dx > tMaxX) tMaxX = dx;
+            if (dy < tMinY) tMinY = dy;
+            if (dy > tMaxY) tMaxY = dy;
+            if (dz < tMinZ) tMinZ = dz;
+            if (dz > tMaxZ) tMaxZ = dz;
+          }
+          const tRec: Record<string, number> = {
+            POSITION: addAccessor(
+              deltaPos,
+              'VEC3',
+              34962,
+              5126,
+              de.vertexCount,
+              [
+                Number.isFinite(tMinX) ? tMinX : 0,
+                Number.isFinite(tMinY) ? tMinY : 0,
+                Number.isFinite(tMinZ) ? tMinZ : 0,
+              ],
+              [
+                Number.isFinite(tMaxX) ? tMaxX : 0,
+                Number.isFinite(tMaxY) ? tMaxY : 0,
+                Number.isFinite(tMaxZ) ? tMaxZ : 0,
+              ],
+            ),
+          };
+          if (de.hasBaseNormals && de.normalsChanged && de.norm0) {
+            const nSnap = de.capturedNorm.get(s) ?? de.norm0;
+            const deltaNorm = new Float32Array(len3);
+            for (let vi = 0; vi < len3; vi++) {
+              deltaNorm[vi] = nSnap[vi]! - de.norm0[vi]!;
+            }
+            tRec.NORMAL = addAccessor(deltaNorm, 'VEC3', 34962, 5126, de.vertexCount);
+          }
+          builtTargets.push(tRec);
+        }
+
+        // Attach morph targets to every mesh referencing this BufferGeometry
+        const targetNames = chosenSteps.map((_, k) => `pose_${k}`);
+        for (const mIdx of de.meshIndices) {
+          const gm = meshes[mIdx];
+          if (!gm) continue;
+          for (const prim of gm.primitives) {
+            prim.targets = builtTargets;
+          }
+          gm.weights = new Array(K).fill(0);
+          gm.extras = {...(gm.extras || {}), targetNames};
+        }
+
+        // Build piecewise-linear hat keyframes for smooth pose cross-fading (strictly increasing times)
+        const kfTimes: number[] = [];
+        const kfWeights: number[] = [];
+        const pushFrame = (tSec: number, activeIdx: number): void => {
+          if (kfTimes.length > 0 && tSec <= kfTimes[kfTimes.length - 1]! + 1e-6) {
+            return;
+          }
+          kfTimes.push(tSec);
+          for (let k = 0; k < K; k++) {
+            kfWeights.push(k === activeIdx ? 1 : 0);
+          }
+        };
+        if (startsAtRest && endsAtRest) {
+          pushFrame(0, -1);
+          for (let k = 0; k < K; k++) pushFrame(times[chosenSteps[k]!]!, k);
+          pushFrame(duration, -1);
+        } else if (startsAtRest && !endsAtRest) {
+          pushFrame(0, -1);
+          for (let k = 0; k < K; k++) pushFrame(times[chosenSteps[k]!]!, k);
+          if (kfTimes[kfTimes.length - 1]! < duration - 1e-5) {
+            pushFrame(duration, K - 1);
+          }
+        } else if (cyclicFromStart) {
+          for (let k = 0; k < K; k++) pushFrame(times[chosenSteps[k]!]!, k);
+          pushFrame(duration, 0);
+        } else {
+          for (let k = 0; k < K; k++) pushFrame(times[chosenSteps[k]!]!, k);
+          if (kfTimes[0]! > 1e-5) {
+            kfTimes.unshift(0);
+            const firstW = new Array(K).fill(0);
+            firstW[0] = 1;
+            kfWeights.unshift(...firstW);
+          }
+          if (kfTimes[kfTimes.length - 1]! < duration - 1e-5) {
+            pushFrame(duration, K - 1);
+          }
+        }
+
+        const tArr = new Float32Array(kfTimes);
+        const wArr = new Float32Array(kfWeights);
+        const timeAcc = addDecimatedTimeAccessor(tArr);
+        const weightAcc = addAccessor(wArr, 'SCALAR', 0, 5126, wArr.length);
+        const sampIdx =
+          samplers.push({
+            input: timeAcc,
+            interpolation: 'LINEAR',
+            output: weightAcc,
+          }) - 1;
+        for (const nIdx of de.nodeIndices) {
+          nodeMorphCounts[nIdx] = K;
+          bakedChannelKeys.add(`${nIdx}:weights`);
+          channels.push({
+            sampler: sampIdx,
+            target: {node: nIdx, path: 'weights'},
+          });
+        }
       }
     }
 

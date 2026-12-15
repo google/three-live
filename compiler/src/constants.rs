@@ -98,6 +98,9 @@ pub const SECURITY_3D_MAX_GLSL_UNROLL: usize = 8;
 /// Maximum baked fallback PBR shader textures per scene (Phase C7).
 pub const SECURITY_3D_MAX_BAKED_SHADER_TEXTURES: usize = 8;
 
+/// Maximum baked vertex-animation morph target deltas across a scene (Phase C8a).
+pub const SECURITY_3D_MAX_BAKED_MORPH_DELTAS_PER_SCENE: usize = 131_072;
+
 /// Maximum sub-meshes allowed in a single 3D scene.
 pub const SECURITY_3D_MAX_MESHES: usize = 1_000;
 

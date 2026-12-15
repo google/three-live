@@ -4464,6 +4464,25 @@
       }
     },
     {
+      "id": "compiler:vertex-anim-bake",
+      "category": "runtime",
+      "name": "Deforming-mesh procedural vertex animation baking into standard core glTF 2.0 POSITION/NORMAL morph targets (K <= 16 hat-weighted keyframes, 65k/mesh & 131k/scene delta caps) and USDZ BlendShape animations",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/vertex_anim_bake_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/VertexAnimMorphBakeParityTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/VertexAnimMorphBakeParityTest.kt"
+        }
+      }
+    },
+    {
       "id": "feature:kit-frames-rigs-g4",
       "category": "kits",
       "name": "Industrial valve rig & flow arrows, Interior corner/filler/scribe runs & closet slots, and complete kit userData.frames",

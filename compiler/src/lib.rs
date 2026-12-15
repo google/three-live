@@ -2399,6 +2399,61 @@ mod html_lint {
             assert!(usdz_text.contains("def NodeGraph \"TSLGraph\""));
             assert!(usdz_text.contains("outputs:displacement"));
         }
+
+        #[test]
+        fn test_c8a_deforming_mesh_vertex_anim_morph_bake() {
+            let script = r#"
+                const geo = new THREE.PlaneGeometry(2, 2, 4, 4);
+                const pos = geo.attributes.position;
+                const baseZ = new Float32Array(pos.count);
+                for (let i = 0; i < pos.count; i++) baseZ[i] = pos.getZ(i);
+                const flag = new THREE.Mesh(
+                    geo,
+                    new THREE.MeshStandardMaterial({ color: 0x3b82f6 })
+                );
+                flag.name = 'WaveFlag';
+                scene.add(flag);
+
+                scene.userData.animationDuration = 2.0;
+                scene.userData.animationFps = 12;
+                function animate(t) {
+                    const env = Math.sin((t / 2.0) * Math.PI * 2);
+                    for (let i = 0; i < pos.count; i++) {
+                        pos.setZ(i, baseZ[i] + Math.sin(pos.getX(i) * Math.PI) * 0.35 * env);
+                    }
+                    pos.needsUpdate = true;
+                    geo.computeVertexNormals();
+                }
+            "#;
+
+            let glb = transcode_three_to_glb(script).expect("C8a wave flag compiles to GLB");
+            let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+            let gltf: serde_json::Value =
+                serde_json::from_slice(&glb[20..20 + json_len]).expect("valid GLB JSON");
+            let targets = gltf["meshes"][0]["primitives"][0]["targets"]
+                .as_array()
+                .expect("C8a emits glTF 2.0 morph targets");
+            assert!(
+                targets.len() >= 4 && targets.len() <= 16,
+                "expected 4..16 morph targets, got {}",
+                targets.len()
+            );
+            assert!(targets[0]["POSITION"].is_u64() && targets[0]["NORMAL"].is_u64());
+            let channels =
+                gltf["animations"][0]["channels"].as_array().expect("animations[0].channels");
+            assert!(
+                channels.iter().any(|c| c["target"]["path"] == "weights"),
+                "C8a emits standard glTF 2.0 weights animation channel"
+            );
+
+            let usdz = transcode_three_to_usdz(script).expect("C8a wave flag compiles to USDZ");
+            let usdz_text = String::from_utf8_lossy(&usdz);
+            assert!(
+                usdz_text.contains("def BlendShape")
+                    && usdz_text.contains("blendShapeWeights.timeSamples"),
+                "C8a USDZ emits BlendShape + blendShapeWeights.timeSamples"
+            );
+        }
     }
 }
 
