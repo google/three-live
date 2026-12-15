@@ -99,6 +99,9 @@ class GltfSceneIndex(gltfJson: String) {
   /** Animation names (`null` when absent). */
   val animationNames: List<String?>
 
+  /** Per-animation flag set when `extras.supersededByInteractivity == true` and `KHR_interactivity` has `event/onTick`. */
+  val animationSupersededByInteractivity: List<Boolean>
+
   /** Material `baseColorFactor` RGBA values (defaults to `[1, 1, 1, 1]`). */
   val materialBaseColors: List<FloatArray>
 
@@ -353,9 +356,39 @@ class GltfSceneIndex(gltfJson: String) {
       }
     val rawSceneBloom = MiniJson.asMap(activeSceneExtras?.get("xr"))?.get("bloom")
     sceneBloom = parseSceneBloom(rawSceneBloom)
+    val rawAnimsList = MiniJson.asList(root["animations"]) ?: emptyList()
     animationNames =
-      (MiniJson.asList(root["animations"]) ?: emptyList()).map {
+      rawAnimsList.map {
         MiniJson.asString(MiniJson.asMap(it)?.get("name"))
+      }
+    val hasOnTickInteractivity = run {
+      val inter = MiniJson.asMap(MiniJson.asMap(root["extensions"])?.get("KHR_interactivity"))
+      val graphs = MiniJson.asList(inter?.get("graphs"))
+      val graph =
+        if (graphs != null) {
+          val gi = (inter?.get("graph") as? Number)?.toInt() ?: 0
+          MiniJson.asMap(graphs.getOrNull(gi))
+        } else {
+          inter
+        }
+      val gNodes = MiniJson.asList(graph?.get("nodes")) ?: emptyList()
+      val gDecls = MiniJson.asList(graph?.get("declarations")) ?: emptyList()
+      gNodes.any { rawGn ->
+        val gn = MiniJson.asMap(rawGn)
+        val directOp = MiniJson.asString(gn?.get("op"))
+        val op =
+          directOp
+            ?: (gn?.get("declaration") as? Number)?.toInt()?.let { di ->
+              MiniJson.asString(MiniJson.asMap(gDecls.getOrNull(di))?.get("op"))
+            }
+        op == "event/onTick"
+      }
+    }
+    animationSupersededByInteractivity =
+      rawAnimsList.map {
+        hasOnTickInteractivity &&
+          MiniJson.asMap(MiniJson.asMap(it)?.get("extras"))?.get("supersededByInteractivity") ==
+            true
       }
     val baseColors = ArrayList<FloatArray>(materials.size)
     val emissives = ArrayList<FloatArray>(materials.size)

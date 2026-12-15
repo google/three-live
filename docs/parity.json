@@ -4483,6 +4483,25 @@
       }
     },
     {
+      "id": "compiler:animate-to-ontick",
+      "category": "runtime",
+      "name": "Restricted JS AST lowering of continuous procedural animate(t)/animate(dt) loops to KHR_interactivity event/onTick (with cross-platform math/quatFromAxisAngle, math/quatMul, KHR_materials_emissive_strength pointers, dual-mode supersededByInteractivity portability, and USDZ .timeSamples)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/animate_to_ontick_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/AnimateToOnTickParityTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/AnimateToOnTickParityTest.kt"
+        }
+      }
+    },
+    {
       "id": "feature:kit-frames-rigs-g4",
       "category": "kits",
       "name": "Industrial valve rig & flow arrows, Interior corner/filler/scribe runs & closet slots, and complete kit userData.frames",

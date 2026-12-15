@@ -618,6 +618,19 @@ export interface SharedThreeLiveRegistry {
   // tslint:disable-next-line:no-any
   traceInteractivityCallbacks?: (ctx: any) => void;
   /**
+   * Optional restricted JS AST -> `KHR_interactivity` `event/onTick` compiler
+   * (`animate-to-interactivity.ts`, Phase C8b) lowering continuous procedural
+   * `animate(t)` / `animate(dt)` loops into seamless infinite behavior graphs.
+   */
+  // tslint:disable-next-line:no-any
+  compileAnimateToOnTick?: (ctx: any) => any;
+  /**
+   * Merges an emitted `event/onTick` `KHR_interactivity` graph into an
+   * existing compiled `KHR_interactivity` payload.
+   */
+  // tslint:disable-next-line:no-any
+  mergeInteractivityGraphs?: (existing: any, addition: any) => any;
+  /**
    * Bound render-waker callbacks registered by live `ThreeJsView` instances so
    * late-loaded visual plugins (`lighting`, `postprocessing`, `mirrors`) wake
    * idle viewers immediately without waiting for user input.

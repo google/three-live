@@ -228,6 +228,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val firstNodeByName = HashMap<String, Int>()
   private val animationNames: Array<String?>
   private val animationClipDurations: DoubleArray
+  private val animationSupersededFlags: BooleanArray
   var animationDuration: Double = 0.0
     private set
   val clampedAnimations: MutableMap<String, ClampedAnimationState> = LinkedHashMap()
@@ -424,6 +425,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   private val baseColor: DoubleArray
   private val emissive: DoubleArray
+  private val emissiveBase: DoubleArray
+  private val emissiveStrength: DoubleArray
   private val metallic: DoubleArray
   private val roughness: DoubleArray
   private val alphaCutoff: DoubleArray
@@ -690,6 +693,11 @@ class XRLiveRuntimeSession(gltfJson: String) {
     val rawAnims = MiniJson.asList(root["animations"]) ?: emptyList()
     animationNames =
       rawAnims.map { MiniJson.asMap(it)?.get("name") as? String }.toTypedArray()
+    animationSupersededFlags =
+      BooleanArray(rawAnims.size) { ai ->
+        MiniJson.asMap(MiniJson.asMap(rawAnims[ai])?.get("extras"))?.get("supersededByInteractivity") ==
+          true
+      }
     animationClipDurations =
       DoubleArray(rawAnims.size) { ai ->
         val animObj = MiniJson.asMap(rawAnims[ai])
@@ -724,6 +732,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
     sceneMoods = if (rawMoods != null) DaylightController.parseMoodCatalog(rawMoods) else emptyMap()
     baseColor = DoubleArray(m * 4) { 1.0 }
     emissive = DoubleArray(m * 3)
+    emissiveBase = DoubleArray(m * 3)
+    emissiveStrength = DoubleArray(m) { 1.0 }
     metallic = DoubleArray(m) { 1.0 }
     roughness = DoubleArray(m) { 1.0 }
     alphaCutoff = DoubleArray(m) { 0.5 }
@@ -750,7 +760,17 @@ class XRLiveRuntimeSession(gltfJson: String) {
       metallic[i] = numOr(pbr?.get("metallicFactor"), 1.0)
       roughness[i] = numOr(pbr?.get("roughnessFactor"), 1.0)
       val ef = MiniJson.asList(mat["emissiveFactor"])
-      if (ef != null) for (k in 0 until 3) emissive[i * 3 + k] = numOr(ef.getOrNull(k), 0.0)
+      if (ef != null) {
+        for (k in 0 until 3) {
+          val ev = numOr(ef.getOrNull(k), 0.0)
+          emissive[i * 3 + k] = ev
+          emissiveBase[i * 3 + k] = ev
+        }
+      }
+      val emStrExt =
+        MiniJson.asMap(MiniJson.asMap(mat["extensions"])?.get("KHR_materials_emissive_strength"))
+      val rawEmStr = numOr(emStrExt?.get("emissiveStrength"), 1.0)
+      emissiveStrength[i] = Math.max(0.0, rawEmStr)
       alphaCutoff[i] = numOr(mat["alphaCutoff"], 0.5)
       materialAlphaBlend[i] = MiniJson.asString(mat["alphaMode"]) == "BLEND"
       materialClearcoat[i] = materialExtensions[i].clearcoatFactor
@@ -1003,6 +1023,10 @@ class XRLiveRuntimeSession(gltfJson: String) {
     }
     outputs = arrayOfNulls(gnodes.size)
     visited = BooleanArray(gnodes.size)
+    if (hasOnTickInteractivity && animationClipDurations.isNotEmpty()) {
+      val idx = defaultAutoplayAnimationIndex
+      animationDuration = if (idx != null) animationClipDurations[idx] else 0.0
+    }
   }
 
   // =============================================================================================
@@ -1954,28 +1978,23 @@ class XRLiveRuntimeSession(gltfJson: String) {
         markMaterial(materialIndex)
       }
 
-      private val emissiveBaseByMat = HashMap<Int, DoubleArray>()
-      private val emissiveStrengthByMat = HashMap<Int, Double>()
-
       override fun setMaterialEmissive(materialIndex: Int, rgb: FloatArray) {
         if (materialIndex !in 0 until materialCount || rgb.size < 3) return
-        val base = DoubleArray(3) { Math.max(0.0, rgb[it].toDouble()) }
-        emissiveBaseByMat[materialIndex] = base
-        val s = emissiveStrengthByMat[materialIndex] ?: 1.0
-        for (k in 0 until 3) emissive[materialIndex * 3 + k] = base[k] * s
+        val s = emissiveStrength[materialIndex]
+        for (k in 0 until 3) {
+          val b = Math.max(0.0, rgb[k].toDouble())
+          emissiveBase[materialIndex * 3 + k] = b
+          emissive[materialIndex * 3 + k] = b * s
+        }
         markMaterial(materialIndex)
       }
 
       override fun setMaterialEmissiveStrength(materialIndex: Int, strength: Float) {
         if (materialIndex !in 0 until materialCount) return
         val s = Math.max(0.0, strength.toDouble())
-        emissiveStrengthByMat[materialIndex] = s
+        emissiveStrength[materialIndex] = s
         val baseIdx = materialIndex * 3
-        val base =
-          emissiveBaseByMat.getOrPut(materialIndex) {
-            doubleArrayOf(emissive[baseIdx], emissive[baseIdx + 1], emissive[baseIdx + 2])
-          }
-        for (k in 0 until 3) emissive[baseIdx + k] = base[k] * s
+        for (k in 0 until 3) emissive[baseIdx + k] = emissiveBase[baseIdx + k] * s
         markMaterial(materialIndex)
       }
 
@@ -2012,6 +2031,23 @@ class XRLiveRuntimeSession(gltfJson: String) {
   /** Duration in seconds of glTF animation clip [index] (from sampler input accessor `max[0]`). */
   fun animationDurationAt(index: Int): Double =
     if (index in animationClipDurations.indices) animationClipDurations[index] else 0.0
+
+  /** Returns `true` when the loaded `KHR_interactivity` graph contains an `event/onTick` node. */
+  val hasOnTickInteractivity: Boolean
+    get() = gnodes.any { it.op == "event/onTick" }
+
+  /**
+   * Returns `true` when glTF animation clip [index] is marked `extras.supersededByInteractivity`
+   * and an active `KHR_interactivity` `event/onTick` graph supersedes it.
+   */
+  fun isAnimationSupersededByInteractivity(index: Int): Boolean =
+    hasOnTickInteractivity &&
+      index in animationSupersededFlags.indices &&
+      animationSupersededFlags[index]
+
+  /** First non-superseded animation clip index for default autoplay, or `null` if none. */
+  val defaultAutoplayAnimationIndex: Int?
+    get() = animationNames.indices.firstOrNull { !isAnimationSupersededByInteractivity(it) }
 
   /** Switches between perspective and orthographic camera projection. */
   fun setCameraProjection(projection: CameraProjection) {
@@ -2403,6 +2439,10 @@ class XRLiveRuntimeSession(gltfJson: String) {
           s.size == 4 && s[2] == "pbrMetallicRoughness" && s[3] == "metallicFactor" -> K_MET
           s.size == 4 && s[2] == "pbrMetallicRoughness" && s[3] == "roughnessFactor" -> K_ROUGH
           s.size == 3 && s[2] == "emissiveFactor" -> K_EMIS
+          s.size == 5 &&
+            s[2] == "extensions" &&
+            s[3] == "KHR_materials_emissive_strength" &&
+            s[4] == "emissiveStrength" -> K_EMIS_STR
           s.size == 3 && s[2] == "alphaCutoff" -> K_ALPHA
           else -> return null
         }
@@ -2421,7 +2461,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
       K_BASE -> DoubleArray(4) { baseColor[i * 4 + it] }
       K_MET -> metallic[i]
       K_ROUGH -> roughness[i]
-      K_EMIS -> DoubleArray(3) { emissive[i * 3 + it] }
+      K_EMIS -> DoubleArray(3) { emissiveBase[i * 3 + it] }
+      K_EMIS_STR -> emissiveStrength[i]
       K_ALPHA -> alphaCutoff[i]
       else -> null
     }
@@ -2474,7 +2515,19 @@ class XRLiveRuntimeSession(gltfJson: String) {
       }
       K_EMIS -> {
         if (value !is DoubleArray || value.size < 3) return false
-        for (k in 0 until 3) emissive[i * 3 + k] = Math.max(0.0, numD(value[k]))
+        val s = emissiveStrength[i]
+        for (k in 0 until 3) {
+          val b = Math.max(0.0, numD(value[k]))
+          emissiveBase[i * 3 + k] = b
+          emissive[i * 3 + k] = b * s
+        }
+        markMaterial(i)
+        return true
+      }
+      K_EMIS_STR -> {
+        val s = Math.max(0.0, num(value, 1.0))
+        emissiveStrength[i] = s
+        for (k in 0 until 3) emissive[i * 3 + k] = emissiveBase[i * 3 + k] * s
         markMaterial(i)
         return true
       }
@@ -2619,6 +2672,40 @@ class XRLiveRuntimeSession(gltfJson: String) {
             val l = hypot(a, null)
             if (l > 1e-8) DoubleArray(a.size) { a[it] / l } else DoubleArray(a.size)
           }
+        }
+        "quatFromAxisAngle" -> {
+          val axRaw = inp("a", inp("axis", doubleArrayOf(0.0, 1.0, 0.0)))
+          val angle = num(inp("b", inp("angle", 0.0)), 0.0)
+          val ax = if (axRaw is DoubleArray && axRaw.size >= 3) numD(axRaw[0], 0.0) else 0.0
+          val ay = if (axRaw is DoubleArray && axRaw.size >= 3) numD(axRaw[1], 1.0) else 1.0
+          val az = if (axRaw is DoubleArray && axRaw.size >= 3) numD(axRaw[2], 0.0) else 0.0
+          val l = Math.sqrt(ax * ax + ay * ay + az * az)
+          if (l <= 1e-8) {
+            doubleArrayOf(0.0, 0.0, 0.0, 1.0)
+          } else {
+            val half = angle * 0.5
+            val s = Math.sin(half) / l
+            doubleArrayOf(ax * s, ay * s, az * s, Math.cos(half))
+          }
+        }
+        "quatMul" -> {
+          val a = inp("a", doubleArrayOf(0.0, 0.0, 0.0, 1.0))
+          val b = inp("b", doubleArrayOf(0.0, 0.0, 0.0, 1.0))
+          val ax = if (a is DoubleArray && a.size >= 4) numD(a[0], 0.0) else 0.0
+          val ay = if (a is DoubleArray && a.size >= 4) numD(a[1], 0.0) else 0.0
+          val az = if (a is DoubleArray && a.size >= 4) numD(a[2], 0.0) else 0.0
+          val aw = if (a is DoubleArray && a.size >= 4) numD(a[3], 1.0) else 1.0
+          val bx = if (b is DoubleArray && b.size >= 4) numD(b[0], 0.0) else 0.0
+          val by = if (b is DoubleArray && b.size >= 4) numD(b[1], 0.0) else 0.0
+          val bz = if (b is DoubleArray && b.size >= 4) numD(b[2], 0.0) else 0.0
+          val bw = if (b is DoubleArray && b.size >= 4) numD(b[3], 1.0) else 1.0
+          val qx = aw * bx + ax * bw + ay * bz - az * by
+          val qy = aw * by - ax * bz + ay * bw + az * bx
+          val qz = aw * bz + ax * by - ay * bx + az * bw
+          val qw = aw * bw - ax * bx - ay * by - az * bz
+          val l = Math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+          if (l > 1e-8) doubleArrayOf(qx / l, qy / l, qz / l, qw / l)
+          else doubleArrayOf(0.0, 0.0, 0.0, 1.0)
         }
         "combine2",
         "combine3",
@@ -3133,8 +3220,10 @@ class XRLiveRuntimeSession(gltfJson: String) {
       val node = gnodes[i]
       if (node.op == "event/onTick") {
         setOut(i, "timeDelta", d)
+        setOut(i, "deltaTime", d)
         setOut(i, "dt", d)
         setOut(i, "timeElapsed", elapsed)
+        setOut(i, "elapsedTime", elapsed)
         evalCount = 0
         followFlow(node.flows["out"])
       }
@@ -4012,6 +4101,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
     private const val K_ROUGH = 6
     private const val K_EMIS = 7
     private const val K_ALPHA = 8
+    private const val K_EMIS_STR = 9
 
     private val EMPTY_NODE =
       GNode(

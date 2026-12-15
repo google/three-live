@@ -78,6 +78,15 @@ let interactivityFired = false;
 let callbackTraceDepth = 0;
 let callbackRandomUsed = false;
 const callbackMixerCalls: TrackedMixerCall[] = [];
+let capturedAnimateSource: string | null = null;
+
+export function setCapturedAnimateSource(src: string | null): void {
+  capturedAnimateSource = typeof src === 'string' && src.length > 0 ? src : null;
+}
+
+export function getCapturedAnimateSource(): string | null {
+  return capturedAnimateSource;
+}
 // tslint:disable-next-line:no-any
 let capturedScene: any = null;
 // tslint:disable-next-line:no-any
@@ -415,4 +424,5 @@ export function resetCompilerState(): void {
   callbackTraceDepth = 0;
   callbackRandomUsed = false;
   callbackMixerCalls.length = 0;
+  capturedAnimateSource = null;
 }

@@ -26,8 +26,10 @@ import {
   markCallbackRandomUsed,
   resetCompilerState,
   resolveActiveScene,
+  setCapturedAnimateSource,
   setSimTimeMs,
 } from './compiler-state';
+import {extractAnimateSourceFromScript} from './animate-to-interactivity';
 import {
   getInternalHost,
   installCompilerPolyfills,
@@ -560,6 +562,7 @@ export function wrapIsolatedScript(script: string): string {
   getHost()?.charge?.(byteLen);
   validateStandaloneScriptSyntax(src);
   setSimTimeMs(0);
+  setCapturedAnimateSource(extractAnimateSourceFromScript(src));
   return (
     '(function(){\n' +
     src +

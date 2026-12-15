@@ -2454,6 +2454,120 @@ mod html_lint {
                 "C8a USDZ emits BlendShape + blendShapeWeights.timeSamples"
             );
         }
+
+        #[test]
+        fn test_c8b_animate_to_ontick_graph_and_sim_parity() {
+            let script = r#"
+                const wheel = new THREE.Mesh(
+                    new THREE.BoxGeometry(1, 0.2, 1),
+                    new THREE.MeshStandardMaterial({ color: 0x336699 })
+                );
+                wheel.name = 'wheel';
+                scene.add(wheel);
+
+                const bob = new THREE.Mesh(
+                    new THREE.SphereGeometry(0.3, 8, 8),
+                    new THREE.MeshStandardMaterial({
+                        color: 0xff8800,
+                        emissive: 0x00ffaa,
+                        emissiveIntensity: 0.0,
+                    })
+                );
+                bob.name = 'bob';
+                bob.position.set(1.5, 1.0, -2.0);
+                scene.add(bob);
+
+                function animate(t, dt) {
+                    wheel.rotation.y += 2.0 * dt;
+                    bob.position.y = 1.0 + Math.sin(t * 2.0) * 0.25;
+                    bob.material.emissiveIntensity = 1.5 + Math.sin(t * 3.0) * 0.5;
+                }
+            "#;
+
+            let glb = transcode_three_to_glb(script).expect("C8b script compiles to GLB");
+            let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+            let gltf: serde_json::Value =
+                serde_json::from_slice(&glb[20..20 + json_len]).expect("valid GLB JSON");
+            let decls = gltf["extensions"]["KHR_interactivity"]["graphs"][0]["declarations"]
+                .as_array()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "C8b emits KHR_interactivity graph; got extensions={:?} animations={:?} nodes={:?}",
+                        gltf["extensions"], gltf["animations"], gltf["nodes"]
+                    )
+                });
+            let ops: Vec<&str> = decls.iter().filter_map(|d| d["op"].as_str()).collect();
+            assert!(ops.contains(&"event/onTick"), "expected event/onTick in {:?}", ops);
+            assert!(
+                ops.contains(&"math/quatFromAxisAngle"),
+                "expected math/quatFromAxisAngle in {:?}",
+                ops
+            );
+            assert_eq!(
+                gltf["animations"][0]["extras"]["supersededByInteractivity"].as_bool(),
+                Some(true),
+                "portable mode marks fallback ProceduralLoop clip as supersededByInteractivity"
+            );
+
+            // Simulate the compiled .glb in Rust sim.rs and verify event/onTick advances wheel & bob
+            let (report, keyframes) =
+                crate::sim::simulate_scenario_from_source(&glb, true, 1.0, &[], &[0, 60])
+                    .expect("C8b GLB simulates via event/onTick");
+            assert!(
+                report.triggered_events.iter().any(|e| e.starts_with("khr:event/onTick:")),
+                "expected khr:event/onTick events, got {:?}",
+                report.triggered_events
+            );
+            let final_scene = &keyframes.last().expect("final keyframe").1;
+            let wheel_node = final_scene
+                .nodes
+                .iter()
+                .find(|n| n.name == "wheel")
+                .expect("wheel node in final keyframe");
+            let expected_half = 0.5f32 * 2.0 * 1.0;
+            let dot = (wheel_node.rotation[1] * expected_half.sin()
+                + wheel_node.rotation[3] * expected_half.cos())
+            .abs();
+            assert!(
+                dot > 0.999,
+                "expected wheel rotation around Y ~ 2.0 rad, got {:?}",
+                wheel_node.rotation
+            );
+            let bob_node = final_scene
+                .nodes
+                .iter()
+                .find(|n| n.name == "bob")
+                .expect("bob node in final keyframe");
+            let expected_y = 1.0f32 + (2.0f32).sin() * 0.25;
+            assert!(
+                (bob_node.translation[1] - expected_y).abs() < 1e-3,
+                "expected bob y ~ {}, got {}",
+                expected_y,
+                bob_node.translation[1]
+            );
+            assert!((bob_node.translation[0] - 1.5).abs() < 1e-4);
+            assert!((bob_node.translation[2] - (-2.0)).abs() < 1e-4);
+
+            // Verify bob's emissiveStrength animated cleanly from initial emissiveIntensity = 0.0 (no blackout)
+            let bob_mat = &final_scene.materials[1];
+            let expected_em_strength = 1.5f32 + (3.0f32).sin() * 0.5;
+            assert!(
+                (bob_mat.emissive_factor[1] - expected_em_strength).abs() < 2e-2,
+                "expected bob green emissive ~ {}, got {:?}",
+                expected_em_strength,
+                bob_mat.emissive_factor
+            );
+
+            // USDZ always emits baked .timeSamples (including wheel's 2-param dt rotation)
+            let usdz = transcode_three_to_usdz(script).expect("C8b script compiles to USDZ");
+            let usdz_text = String::from_utf8_lossy(&usdz);
+            assert!(
+                usdz_text.contains("timeSamples")
+                    && (usdz_text.contains("orient.timeSamples")
+                        || usdz_text.contains("rotateXYZ.timeSamples")),
+                "C8b USDZ must emit baked rotation .timeSamples for 2-param animate(t, dt)"
+            );
+        }
     }
 }
 

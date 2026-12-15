@@ -586,6 +586,7 @@ public final class XRLiveRuntimeSession {
   private var meshNames: [String?] = []
   private var animationNames: [String?] = []
   private var animationClipDurations: [Double] = []
+  private var animationSupersededFlags: [Bool] = []
   private var skinJointCounts: [Int] = []
   private var parsedKtx2TextureCount = 0
   private var nodeIndexByName: [String: Int] = [:]
@@ -662,6 +663,16 @@ public final class XRLiveRuntimeSession {
   public init(gltf root: [String: Any]) {
     loadScene(root)
     loadGraph(root)
+    if let idx = defaultAutoplayAnimationIndex {
+      let name = (idx < animationNames.count ? animationNames[idx] : nil) ?? "animation_\(idx)"
+      animationBlend.setPrimaryAnimation(name)
+      if hasOnTickInteractivity && idx < animationClipDurations.count {
+        animationDuration = animationClipDurations[idx]
+      }
+    } else if hasOnTickInteractivity && !animationNames.isEmpty {
+      animationBlend.setPrimaryAnimation(nil)
+      animationDuration = 0.0
+    }
   }
 
   /// Creates a session from a binary `.glb` container, or `nil` when the GLB is malformed.
@@ -1193,6 +1204,9 @@ public final class XRLiveRuntimeSession {
     for raw in (XRJSON.array(root["animations"]) ?? []).prefix(Self.maxSceneElements) {
       let animObj = XRJSON.object(raw)
       animationNames.append(XRJSON.string(animObj?["name"]))
+      let superseded =
+        XRJSON.bool(XRJSON.object(animObj?["extras"])?["supersededByInteractivity"]) == true
+      animationSupersededFlags.append(superseded)
       var clipDur = 0.0
       for sampler in XRJSON.array(animObj?["samplers"]) ?? [] {
         if let sObj = XRJSON.object(sampler),
@@ -1633,6 +1647,26 @@ public final class XRLiveRuntimeSession {
   /// Duration in seconds of glTF animation clip `index` (from sampler input accessor `max[0]`).
   public func animationDuration(at index: Int) -> Double {
     (index >= 0 && index < animationClipDurations.count) ? animationClipDurations[index] : 0.0
+  }
+
+  /// Returns `true` when the loaded `KHR_interactivity` graph contains an `event/onTick` node.
+  public var hasOnTickInteractivity: Bool {
+    !(opIndex["event/onTick"] ?? []).isEmpty
+  }
+
+  /// Returns `true` when glTF animation clip `index` is marked `extras.supersededByInteractivity`
+  /// and an active `KHR_interactivity` `event/onTick` graph supersedes it.
+  public func isAnimationSupersededByInteractivity(_ index: Int) -> Bool {
+    hasOnTickInteractivity && index >= 0 && index < animationSupersededFlags.count
+      && animationSupersededFlags[index]
+  }
+
+  /// First non-superseded animation clip index for default autoplay, or `nil` if none.
+  public var defaultAutoplayAnimationIndex: Int? {
+    for i in animationNames.indices {
+      if !isAnimationSupersededByInteractivity(i) { return i }
+    }
+    return nil
   }
 
   /// Switches between perspective and orthographic camera projection.
@@ -2764,7 +2798,13 @@ public final class XRLiveRuntimeSession {
         }
       }
       if s[2] == "emissiveFactor" && s.count == 3 {
-        return .vector([m.emissive.x, m.emissive.y, m.emissive.z])
+        let base = pointerEmissiveBaseByMat[idx] ?? m.emissive
+        return .vector([base.x, base.y, base.z])
+      }
+      if s[2] == "extensions" && s.count == 5
+        && s[3] == "KHR_materials_emissive_strength" && s[4] == "emissiveStrength"
+      {
+        return .number(Double(m.extensions.emissiveStrength))
       }
       if s[2] == "alphaCutoff" && s.count == 3 { return .number(m.alphaCutoff) }
     }
@@ -2827,8 +2867,28 @@ public final class XRLiveRuntimeSession {
       }
       if s[2] == "emissiveFactor" && s.count == 3 {
         guard case .vector(let v) = value, v.count >= 3 else { return false }
-        materials[idx].emissive = SIMD3<Double>(
+        let base = SIMD3<Double>(
           max(0, Self.fin(v[0], 0)), max(0, Self.fin(v[1], 0)), max(0, Self.fin(v[2], 0)))
+        pointerEmissiveBaseByMat[idx] = base
+        let sVal =
+          pointerEmissiveStrengthByMat[idx] ?? Double(materials[idx].extensions.emissiveStrength)
+        materials[idx].emissive = base * sVal
+        dirtyMaterials.insert(idx)
+        return true
+      }
+      if s[2] == "extensions" && s.count == 5
+        && s[3] == "KHR_materials_emissive_strength" && s[4] == "emissiveStrength"
+      {
+        let sVal = max(0.0, Self.num(value, 1.0))
+        pointerEmissiveStrengthByMat[idx] = sVal
+        let base =
+          pointerEmissiveBaseByMat[idx] ?? {
+            let b = materials[idx].emissive
+            pointerEmissiveBaseByMat[idx] = b
+            return b
+          }()
+        materials[idx].emissive = base * sVal
+        materials[idx].extensions.emissiveStrength = Float(sVal)
         dirtyMaterials.insert(idx)
         return true
       }
@@ -3268,6 +3328,49 @@ public final class XRLiveRuntimeSession {
       guard case .vector(let x)? = a else { return .number(Self.num(a) >= 0 ? 1 : -1) }
       let l = x.reduce(0) { $0 + $1 * $1 }.squareRoot()
       return .vector(l > 1e-8 ? x.map { $0 / l } : x.map { _ in 0.0 })
+    case "quatFromAxisAngle":
+      let axRaw = inp("a", inp("axis", .vector([0, 1, 0])))
+      let angle = Self.num(inp("b", inp("angle", .number(0))), 0)
+      let ax: Double
+      let ay: Double
+      let az: Double
+      if case .vector(let v)? = axRaw, v.count >= 3 {
+        ax = Self.fin(v[0], 0)
+        ay = Self.fin(v[1], 1)
+        az = Self.fin(v[2], 0)
+      } else {
+        ax = 0
+        ay = 1
+        az = 0
+      }
+      let l = (ax * ax + ay * ay + az * az).squareRoot()
+      if l <= 1e-8 { return .vector([0, 0, 0, 1]) }
+      let half = angle * 0.5
+      let s = sin(half) / l
+      return .vector([ax * s, ay * s, az * s, cos(half)])
+    case "quatMul":
+      let a = inp("a", .vector([0, 0, 0, 1]))
+      let b = inp("b", .vector([0, 0, 0, 1]))
+      var ax = 0.0, ay = 0.0, az = 0.0, aw = 1.0
+      var bx = 0.0, by = 0.0, bz = 0.0, bw = 1.0
+      if case .vector(let v)? = a, v.count >= 4 {
+        ax = Self.fin(v[0], 0)
+        ay = Self.fin(v[1], 0)
+        az = Self.fin(v[2], 0)
+        aw = Self.fin(v[3], 1)
+      }
+      if case .vector(let v)? = b, v.count >= 4 {
+        bx = Self.fin(v[0], 0)
+        by = Self.fin(v[1], 0)
+        bz = Self.fin(v[2], 0)
+        bw = Self.fin(v[3], 1)
+      }
+      let qx = aw * bx + ax * bw + ay * bz - az * by
+      let qy = aw * by - ax * bz + ay * bw + az * bx
+      let qz = aw * bz + ax * by - ay * bx + az * bw
+      let qw = aw * bw - ax * bx - ay * by - az * bz
+      let l = (qx * qx + qy * qy + qz * qz + qw * qw).squareRoot()
+      return .vector(l > 1e-8 ? [qx / l, qy / l, qz / l, qw / l] : [0, 0, 0, 1])
     case "eq": return .bool(Self.valEq(inp("a", .number(0)), inp("b", .number(0))))
     case "ne": return .bool(!Self.valEq(inp("a", .number(0)), inp("b", .number(0))))
     case "lt": return .bool(Self.num(inp("a", .number(0))) < Self.num(inp("b", .number(0))))
@@ -3727,8 +3830,11 @@ public final class XRLiveRuntimeSession {
     elapsed += d
     for i in opIndex["event/onTick"] ?? [] {
       setOut(i, "timeDelta", .number(d))
+      setOut(i, "deltaTime", .number(d))
       setOut(i, "dt", .number(d))
       setOut(i, "timeElapsed", .number(elapsed))
+      setOut(i, "elapsedTime", .number(elapsed))
+      evalCount = 0
       var budget = 0
       followFlow(graph[i].flows["out"], budget: &budget)
     }

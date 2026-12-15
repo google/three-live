@@ -488,6 +488,8 @@ struct SimLoopState {
     scenario_state: String,
     snapshots: Vec<(f64, SceneGraph)>,
     khr_vars: HashMap<usize, Value>,
+    khr_emissive_base: HashMap<usize, [f32; 3]>,
+    khr_emissive_strength: HashMap<usize, f32>,
     /// Last simulated tick.
     tick: usize,
 }
@@ -597,19 +599,37 @@ fn init_sim_loop(
     let mut khr_vars: HashMap<usize, Value> = working_scene
         .interactivity
         .as_ref()
-        .and_then(|k| k.get("graphs"))
-        .and_then(|g| g.as_array())
-        .and_then(|a| a.first())
+        .and_then(khr_active_graph)
         .and_then(|g0| g0.get("variables"))
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
                 .enumerate()
-                .map(|(i, v)| (i, v.get("value").cloned().unwrap_or(Value::Bool(false))))
+                .map(|(i, v)| {
+                    let val = v.get("value").cloned().unwrap_or_else(|| {
+                        match v.get("type").and_then(|t| t.as_str()) {
+                            Some("float" | "int" | "number") => serde_json::Number::from_f64(0.0)
+                                .map(Value::Number)
+                                .unwrap_or_else(|| Value::Number(0.into())),
+                            Some("float3") => khr_vec_val(&[0.0, 0.0, 0.0]),
+                            Some("float4") => khr_vec_val(&[0.0, 0.0, 0.0, 1.0]),
+                            _ => Value::Bool(false),
+                        }
+                    });
+                    (i, val)
+                })
                 .collect()
         })
         .unwrap_or_default();
 
+    let mut khr_emissive_base: HashMap<usize, [f32; 3]> = working_scene
+        .materials
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (i, m.emissive_base_factor.unwrap_or(m.emissive_factor)))
+        .collect();
+    let mut khr_emissive_strength: HashMap<usize, f32> =
+        working_scene.materials.iter().enumerate().map(|(i, m)| (i, m.emissive_strength)).collect();
     let mut clip_anims: Vec<ActiveClipAnim> = Vec::new();
     // Also check root glTF `KHR_interactivity` graph for `.glb` scenes without raw node
     // interactivity.
@@ -618,6 +638,7 @@ fn init_sim_loop(
             dispatch_gltf_khr_interactivity(
                 &root_inter,
                 "event/onStart",
+                None,
                 None,
                 &working_scene.animations,
                 &mut states,
@@ -628,6 +649,8 @@ fn init_sim_loop(
                 &mut clip_anims,
                 &mut triggered_events,
                 &mut khr_vars,
+                &mut khr_emissive_base,
+                &mut khr_emissive_strength,
             );
         }
     }
@@ -651,6 +674,8 @@ fn init_sim_loop(
         scenario_state,
         snapshots,
         khr_vars,
+        khr_emissive_base,
+        khr_emissive_strength,
         tick: 0,
     }
 }
@@ -678,6 +703,8 @@ fn advance_sim_loop(
     let mut scenario_state = std::mem::take(&mut st.scenario_state);
     let mut snapshots = std::mem::take(&mut st.snapshots);
     let mut khr_vars = std::mem::take(&mut st.khr_vars);
+    let mut khr_emissive_base = std::mem::take(&mut st.khr_emissive_base);
+    let mut khr_emissive_strength = std::mem::take(&mut st.khr_emissive_strength);
 
     for tick in (start_tick + 1)..=to_tick {
         let t_prev = ((tick - 1) as f64) / 60.0;
@@ -833,6 +860,7 @@ fn advance_sim_loop(
                                 &root_inter,
                                 "pointer/onSelect",
                                 Some(idx),
+                                None,
                                 &working_scene.animations,
                                 &mut states,
                                 &mut working_scene.materials,
@@ -842,6 +870,8 @@ fn advance_sim_loop(
                                 &mut clip_anims,
                                 &mut triggered_events,
                                 &mut khr_vars,
+                                &mut khr_emissive_base,
+                                &mut khr_emissive_strength,
                             );
                         }
                     }
@@ -983,6 +1013,29 @@ fn advance_sim_loop(
                 &mut working_scene.lights,
                 &mut working_scene.meshes,
             );
+        }
+
+        // 3c. Step `KHR_interactivity` `event/onTick` behavior graphs (compiled infinite procedural motion).
+        if js_time_series.is_empty() {
+            if let Some(root_inter) = working_scene.interactivity.clone() {
+                dispatch_gltf_khr_interactivity(
+                    &root_inter,
+                    "event/onTick",
+                    None,
+                    Some((SIM_DT_SEC, t_curr)),
+                    &working_scene.animations,
+                    &mut states,
+                    &mut working_scene.materials,
+                    &mut working_scene.lights,
+                    &mut working_scene.meshes,
+                    &mut tweens,
+                    &mut clip_anims,
+                    &mut triggered_events,
+                    &mut khr_vars,
+                    &mut khr_emissive_base,
+                    &mut khr_emissive_strength,
+                );
+            }
         }
 
         // 4. Step `userData.xr.orbit` trajectories.
@@ -1475,6 +1528,8 @@ fn advance_sim_loop(
     st.scenario_state = scenario_state;
     st.snapshots = snapshots;
     st.khr_vars = khr_vars;
+    st.khr_emissive_base = khr_emissive_base;
+    st.khr_emissive_strength = khr_emissive_strength;
     st.tick = st.tick.max(to_tick);
 }
 
@@ -2470,50 +2525,443 @@ fn khr_resolve_var_idx(gnode: &Value, vars_meta: &[Value]) -> Option<usize> {
     })
 }
 
+const KHR_MAX_EVALS_PER_INVOCATION: usize = 10_000;
+
+fn khr_active_graph(khr: &Value) -> Option<&Value> {
+    if let Some(graphs) = khr.get("graphs").and_then(|g| g.as_array()) {
+        let gi = khr.get("graph").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        return graphs.get(gi);
+    }
+    if khr.get("nodes").and_then(|n| n.as_array()).is_some() {
+        return Some(khr);
+    }
+    None
+}
+
+fn khr_val_eq(a: &Value, b: &Value) -> bool {
+    if let (Some(fa), Some(fb)) = (khr_unwrap_f64(a), khr_unwrap_f64(b)) {
+        if (a.is_number() || a.as_array().is_some_and(|x| x.len() == 1 && x[0].is_number()))
+            && (b.is_number() || b.as_array().is_some_and(|x| x.len() == 1 && x[0].is_number()))
+        {
+            return fa == fb;
+        }
+    }
+    match (a, b) {
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::String(x), Value::String(y)) => x == y,
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(xi, yi)| khr_val_eq(xi, yi))
+        }
+        _ => a == b,
+    }
+}
+
+struct KhrEvalCtx<'a> {
+    nodes: &'a [Value],
+    decls: &'a [Value],
+    vars_meta: &'a [Value],
+    khr_vars: &'a HashMap<usize, Value>,
+    states: &'a [NodeSimState],
+    materials: &'a [crate::scene::Material3D],
+    khr_emissive_base: &'a HashMap<usize, [f32; 3]>,
+    khr_emissive_strength: &'a HashMap<usize, f32>,
+    tick_info: Option<(f64, f64)>,
+    eval_count: usize,
+    memo: HashMap<(usize, String), Option<Value>>,
+}
+
+fn khr_num_val(v: f64) -> Option<Value> {
+    let finite = if v.is_finite() { v } else { 0.0 };
+    serde_json::Number::from_f64(finite).map(Value::Number)
+}
+
+fn khr_vec_val(vals: &[f64]) -> Value {
+    Value::Array(
+        vals.iter()
+            .map(|&x| {
+                serde_json::Number::from_f64(if x.is_finite() { x } else { 0.0 })
+                    .map(Value::Number)
+                    .unwrap_or_else(|| Value::Number(0.into()))
+            })
+            .collect(),
+    )
+}
+
+fn khr_unwrap_vec(v: &Value, len: usize, defaults: &[f64]) -> Vec<f64> {
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        let def = defaults.get(i).copied().unwrap_or(0.0);
+        let x = v
+            .as_array()
+            .and_then(|a| a.get(i))
+            .and_then(|e| e.as_f64())
+            .filter(|n| n.is_finite())
+            .unwrap_or(def);
+        out.push(x);
+    }
+    out
+}
+
+fn khr_read_pointer(
+    ptr: &str,
+    states: &[NodeSimState],
+    materials: &[crate::scene::Material3D],
+    khr_emissive_base: &HashMap<usize, [f32; 3]>,
+    khr_emissive_strength: &HashMap<usize, f32>,
+) -> Option<Value> {
+    let parts: Vec<&str> = ptr.split('/').collect();
+    if parts.len() >= 4 && parts[1] == "nodes" {
+        let idx = parts[2].parse::<usize>().ok()?;
+        let st = states.get(idx)?;
+        return match parts[3] {
+            "translation" => Some(khr_vec_val(&[
+                st.translation[0] as f64,
+                st.translation[1] as f64,
+                st.translation[2] as f64,
+            ])),
+            "rotation" => Some(khr_vec_val(&[
+                st.rotation[0] as f64,
+                st.rotation[1] as f64,
+                st.rotation[2] as f64,
+                st.rotation[3] as f64,
+            ])),
+            "scale" => {
+                Some(khr_vec_val(&[st.scale[0] as f64, st.scale[1] as f64, st.scale[2] as f64]))
+            }
+            "visible" => Some(Value::Bool(st.visible)),
+            "extensions"
+                if parts.get(4) == Some(&"KHR_node_visibility")
+                    && parts.get(5) == Some(&"visible") =>
+            {
+                Some(Value::Bool(st.visible))
+            }
+            _ => None,
+        };
+    }
+    if parts.len() >= 4 && parts[1] == "materials" {
+        let idx = parts[2].parse::<usize>().ok()?;
+        let mat = materials.get(idx)?;
+        if parts.len() >= 5 && parts[3] == "pbrMetallicRoughness" {
+            return match parts[4] {
+                "baseColorFactor" => Some(khr_vec_val(&[
+                    mat.base_color[0] as f64,
+                    mat.base_color[1] as f64,
+                    mat.base_color[2] as f64,
+                    mat.base_color[3] as f64,
+                ])),
+                "metallicFactor" => khr_num_val(mat.metallic as f64),
+                "roughnessFactor" => khr_num_val(mat.roughness as f64),
+                _ => None,
+            };
+        }
+        if parts[3] == "emissiveFactor" {
+            let base = khr_emissive_base
+                .get(&idx)
+                .copied()
+                .or(mat.emissive_base_factor)
+                .unwrap_or(mat.emissive_factor);
+            return Some(khr_vec_val(&[base[0] as f64, base[1] as f64, base[2] as f64]));
+        }
+        if parts[3] == "extensions"
+            && parts.get(4) == Some(&"KHR_materials_emissive_strength")
+            && parts.get(5) == Some(&"emissiveStrength")
+        {
+            let s = khr_emissive_strength.get(&idx).copied().unwrap_or(mat.emissive_strength);
+            return khr_num_val(s as f64);
+        }
+    }
+    None
+}
+
 fn khr_eval_value(
     gnode: &Value,
     sock: &str,
-    nodes: &[Value],
-    decls: &[Value],
-    vars_meta: &[Value],
-    khr_vars: &HashMap<usize, Value>,
+    ctx: &mut KhrEvalCtx<'_>,
     depth: usize,
 ) -> Option<Value> {
-    if depth > 16 {
+    if depth > 48 || ctx.eval_count >= KHR_MAX_EVALS_PER_INVOCATION {
         return None;
     }
+    ctx.eval_count += 1;
     let binding = gnode.get("values").and_then(|v| v.get(sock))?;
     if let Some(src_idx) = binding.get("node").and_then(|v| v.as_u64()).map(|v| v as usize) {
-        let src = nodes.get(src_idx)?;
-        let src_op = khr_node_op(src, decls);
-        if src_op == "variable/get" {
-            let var_idx = khr_resolve_var_idx(src, vars_meta)?;
-            return khr_vars.get(&var_idx).cloned();
+        let out_sock = binding.get("socket").and_then(|v| v.as_str()).unwrap_or("value");
+        let cache_key = (src_idx, out_sock.to_string());
+        if let Some(cached) = ctx.memo.get(&cache_key) {
+            return cached.clone();
         }
-        if src_op == "math/not" {
-            let a = khr_eval_value(src, "a", nodes, decls, vars_meta, khr_vars, depth + 1)?;
-            return Some(Value::Bool(!khr_unwrap_bool(&a)));
-        }
-        if src_op == "math/add" {
-            let a = khr_eval_value(src, "a", nodes, decls, vars_meta, khr_vars, depth + 1)
-                .and_then(|v| khr_unwrap_f64(&v))?;
-            let b = khr_eval_value(src, "b", nodes, decls, vars_meta, khr_vars, depth + 1)
-                .and_then(|v| khr_unwrap_f64(&v))?;
-            return serde_json::Number::from_f64(a + b).map(Value::Number);
-        }
-        if src_op == "math/rem" {
-            let a = khr_eval_value(src, "a", nodes, decls, vars_meta, khr_vars, depth + 1)
-                .and_then(|v| khr_unwrap_f64(&v))?;
-            let b = khr_eval_value(src, "b", nodes, decls, vars_meta, khr_vars, depth + 1)
-                .and_then(|v| khr_unwrap_f64(&v))?;
-            if b.abs() <= 1e-12 {
-                return serde_json::Number::from_f64(0.0).map(Value::Number);
-            }
-            return serde_json::Number::from_f64(a % b).map(Value::Number);
-        }
-        return None;
+        let result = khr_eval_node_output(src_idx, out_sock, ctx, depth + 1);
+        ctx.memo.insert(cache_key, result.clone());
+        return result;
     }
     binding.get("value").cloned().or_else(|| Some(binding.clone()))
+}
+
+fn khr_eval_node_output(
+    src_idx: usize,
+    out_sock: &str,
+    ctx: &mut KhrEvalCtx<'_>,
+    depth: usize,
+) -> Option<Value> {
+    let src = ctx.nodes.get(src_idx)?;
+    let src_op = khr_node_op(src, ctx.decls);
+    if src_op == "event/onTick" {
+        let (dt, elapsed) = ctx.tick_info?;
+        return match out_sock {
+            "timeDelta" | "deltaTime" | "dt" => khr_num_val(dt),
+            "timeElapsed" | "elapsedTime" => khr_num_val(elapsed),
+            _ => None,
+        };
+    }
+    if src_op == "variable/get" {
+        let var_idx = khr_resolve_var_idx(src, ctx.vars_meta)?;
+        return ctx.khr_vars.get(&var_idx).cloned();
+    }
+    if src_op == "pointer/get" {
+        let ptr = khr_read_cfg_str(src, "pointer")?;
+        return khr_read_pointer(
+            ptr,
+            ctx.states,
+            ctx.materials,
+            ctx.khr_emissive_base,
+            ctx.khr_emissive_strength,
+        );
+    }
+    if let Some(m) = src_op.strip_prefix("math/") {
+        let inp_f = |c: &mut KhrEvalCtx<'_>, name: &str, def: f64| -> f64 {
+            khr_eval_value(src, name, c, depth)
+                .and_then(|v| khr_unwrap_f64(&v))
+                .filter(|n| n.is_finite())
+                .unwrap_or(def)
+        };
+        return match m {
+            "pi" => khr_num_val(std::f64::consts::PI),
+            "e" => khr_num_val(std::f64::consts::E),
+            "neg" => khr_num_val(-inp_f(ctx, "a", 0.0)),
+            "abs" => khr_num_val(inp_f(ctx, "a", 0.0).abs()),
+            "sin" => khr_num_val(inp_f(ctx, "a", 0.0).sin()),
+            "cos" => khr_num_val(inp_f(ctx, "a", 0.0).cos()),
+            "tan" => khr_num_val(inp_f(ctx, "a", 0.0).tan()),
+            "floor" => khr_num_val(inp_f(ctx, "a", 0.0).floor()),
+            "ceil" => khr_num_val(inp_f(ctx, "a", 0.0).ceil()),
+            "sqrt" => khr_num_val(inp_f(ctx, "a", 0.0).max(0.0).sqrt()),
+            "add" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let b = inp_f(ctx, "b", 0.0);
+                khr_num_val(a + b)
+            }
+            "sub" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let b = inp_f(ctx, "b", 0.0);
+                khr_num_val(a - b)
+            }
+            "mul" => {
+                let a = inp_f(ctx, "a", 1.0);
+                let b = inp_f(ctx, "b", 1.0);
+                khr_num_val(a * b)
+            }
+            "div" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let b = inp_f(ctx, "b", 1.0);
+                khr_num_val(if b.abs() <= 1e-12 { 0.0 } else { a / b })
+            }
+            "rem" | "mod" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let b = inp_f(ctx, "b", 1.0);
+                khr_num_val(if b.abs() <= 1e-12 { 0.0 } else { a % b })
+            }
+            "min" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let b = inp_f(ctx, "b", 0.0);
+                khr_num_val(a.min(b))
+            }
+            "max" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let b = inp_f(ctx, "b", 0.0);
+                khr_num_val(a.max(b))
+            }
+            "pow" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let b = inp_f(ctx, "b", 1.0);
+                khr_num_val(a.powf(b))
+            }
+            "clamp" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let lo = khr_eval_value(src, "b", ctx, depth)
+                    .or_else(|| khr_eval_value(src, "min", ctx, depth))
+                    .and_then(|v| khr_unwrap_f64(&v))
+                    .unwrap_or(0.0);
+                let hi = khr_eval_value(src, "c", ctx, depth)
+                    .or_else(|| khr_eval_value(src, "max", ctx, depth))
+                    .and_then(|v| khr_unwrap_f64(&v))
+                    .unwrap_or(1.0);
+                khr_num_val(a.max(lo).min(hi))
+            }
+            "combine2" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let b = inp_f(ctx, "b", 0.0);
+                Some(khr_vec_val(&[a, b]))
+            }
+            "combine3" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let b = inp_f(ctx, "b", 0.0);
+                let c = inp_f(ctx, "c", 0.0);
+                Some(khr_vec_val(&[a, b, c]))
+            }
+            "combine4" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let b = inp_f(ctx, "b", 0.0);
+                let c = inp_f(ctx, "c", 0.0);
+                let d = inp_f(ctx, "d", 0.0);
+                Some(khr_vec_val(&[a, b, c, d]))
+            }
+            "extract2" | "extract3" | "extract4" => {
+                let v = khr_eval_value(src, "a", ctx, depth)?;
+                let idx = match out_sock {
+                    "0" | "x" => 0,
+                    "1" | "y" => 1,
+                    "2" | "z" => 2,
+                    _ => 3,
+                };
+                let val =
+                    v.as_array().and_then(|a| a.get(idx)).and_then(|e| e.as_f64()).unwrap_or(0.0);
+                khr_num_val(val)
+            }
+            "quatFromAxisAngle" => {
+                let ax_v = khr_eval_value(src, "a", ctx, depth)
+                    .or_else(|| khr_eval_value(src, "axis", ctx, depth))
+                    .unwrap_or_else(|| khr_vec_val(&[0.0, 1.0, 0.0]));
+                let ax = khr_unwrap_vec(&ax_v, 3, &[0.0, 1.0, 0.0]);
+                let angle = khr_eval_value(src, "b", ctx, depth)
+                    .or_else(|| khr_eval_value(src, "angle", ctx, depth))
+                    .and_then(|v| khr_unwrap_f64(&v))
+                    .unwrap_or(0.0);
+                let len = (ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]).sqrt();
+                if len <= 1e-8 {
+                    Some(khr_vec_val(&[0.0, 0.0, 0.0, 1.0]))
+                } else {
+                    let half = angle * 0.5;
+                    let s = half.sin() / len;
+                    Some(khr_vec_val(&[ax[0] * s, ax[1] * s, ax[2] * s, half.cos()]))
+                }
+            }
+            "quatMul" => {
+                let av = khr_eval_value(src, "a", ctx, depth)
+                    .unwrap_or_else(|| khr_vec_val(&[0.0, 0.0, 0.0, 1.0]));
+                let bv = khr_eval_value(src, "b", ctx, depth)
+                    .unwrap_or_else(|| khr_vec_val(&[0.0, 0.0, 0.0, 1.0]));
+                let a = khr_unwrap_vec(&av, 4, &[0.0, 0.0, 0.0, 1.0]);
+                let b = khr_unwrap_vec(&bv, 4, &[0.0, 0.0, 0.0, 1.0]);
+                let qx = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+                let qy = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+                let qz = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+                let qw = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+                let len = (qx * qx + qy * qy + qz * qz + qw * qw).sqrt();
+                if len > 1e-8 {
+                    Some(khr_vec_val(&[qx / len, qy / len, qz / len, qw / len]))
+                } else {
+                    Some(khr_vec_val(&[0.0, 0.0, 0.0, 1.0]))
+                }
+            }
+            "eq" => {
+                let a = khr_eval_value(src, "a", ctx, depth);
+                let b = khr_eval_value(src, "b", ctx, depth);
+                Some(Value::Bool(match (a, b) {
+                    (Some(va), Some(vb)) => khr_val_eq(&va, &vb),
+                    _ => false,
+                }))
+            }
+            "ne" => {
+                let a = khr_eval_value(src, "a", ctx, depth);
+                let b = khr_eval_value(src, "b", ctx, depth);
+                Some(Value::Bool(match (a, b) {
+                    (Some(va), Some(vb)) => !khr_val_eq(&va, &vb),
+                    _ => true,
+                }))
+            }
+            "lt" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let b = inp_f(ctx, "b", 0.0);
+                Some(Value::Bool(a < b))
+            }
+            "le" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let b = inp_f(ctx, "b", 0.0);
+                Some(Value::Bool(a <= b))
+            }
+            "gt" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let b = inp_f(ctx, "b", 0.0);
+                Some(Value::Bool(a > b))
+            }
+            "ge" => {
+                let a = inp_f(ctx, "a", 0.0);
+                let b = inp_f(ctx, "b", 0.0);
+                Some(Value::Bool(a >= b))
+            }
+            "and" => {
+                let a = khr_eval_value(src, "a", ctx, depth)
+                    .map(|v| khr_unwrap_bool(&v))
+                    .unwrap_or(false);
+                let b = khr_eval_value(src, "b", ctx, depth)
+                    .map(|v| khr_unwrap_bool(&v))
+                    .unwrap_or(false);
+                Some(Value::Bool(a && b))
+            }
+            "or" => {
+                let a = khr_eval_value(src, "a", ctx, depth)
+                    .map(|v| khr_unwrap_bool(&v))
+                    .unwrap_or(false);
+                let b = khr_eval_value(src, "b", ctx, depth)
+                    .map(|v| khr_unwrap_bool(&v))
+                    .unwrap_or(false);
+                Some(Value::Bool(a || b))
+            }
+            "xor" => {
+                let a = khr_eval_value(src, "a", ctx, depth)
+                    .map(|v| khr_unwrap_bool(&v))
+                    .unwrap_or(false);
+                let b = khr_eval_value(src, "b", ctx, depth)
+                    .map(|v| khr_unwrap_bool(&v))
+                    .unwrap_or(false);
+                Some(Value::Bool(a ^ b))
+            }
+            "not" => {
+                let a = khr_eval_value(src, "a", ctx, depth)
+                    .map(|v| khr_unwrap_bool(&v))
+                    .unwrap_or(false);
+                Some(Value::Bool(!a))
+            }
+            "select" => {
+                let cond = khr_eval_value(src, "condition", ctx, depth)
+                    .map(|v| khr_unwrap_bool(&v))
+                    .unwrap_or(false);
+                if cond {
+                    khr_eval_value(src, "a", ctx, depth)
+                } else {
+                    khr_eval_value(src, "b", ctx, depth)
+                }
+            }
+            _ => None,
+        };
+    }
+    let inp_f = |c: &mut KhrEvalCtx<'_>, name: &str, def: f64| -> f64 {
+        khr_eval_value(src, name, c, depth)
+            .and_then(|v| khr_unwrap_f64(&v))
+            .filter(|n| n.is_finite())
+            .unwrap_or(def)
+    };
+    match src_op {
+        "type/boolToInt" | "type/boolToFloat" => {
+            let a =
+                khr_eval_value(src, "a", ctx, depth).map(|v| khr_unwrap_bool(&v)).unwrap_or(false);
+            khr_num_val(if a { 1.0 } else { 0.0 })
+        }
+        "type/intToBool" | "type/floatToBool" => Some(Value::Bool(inp_f(ctx, "a", 0.0) != 0.0)),
+        "type/intToFloat" => khr_num_val(inp_f(ctx, "a", 0.0)),
+        "type/floatToInt" => khr_num_val(inp_f(ctx, "a", 0.0).trunc()),
+        _ => None,
+    }
 }
 
 fn khr_unwrap_bool(v: &Value) -> bool {
@@ -2745,6 +3193,7 @@ fn dispatch_gltf_khr_interactivity(
     khr: &Value,
     event_op: &str,
     selected_node: Option<usize>,
+    tick_info: Option<(f64, f64)>,
     animations: &[crate::scene::AnimationClip3D],
     states: &mut [NodeSimState],
     materials: &mut [crate::scene::Material3D],
@@ -2754,8 +3203,10 @@ fn dispatch_gltf_khr_interactivity(
     clip_anims: &mut Vec<ActiveClipAnim>,
     triggered_events: &mut Vec<String>,
     khr_vars: &mut HashMap<usize, Value>,
+    khr_emissive_base: &mut HashMap<usize, [f32; 3]>,
+    khr_emissive_strength: &mut HashMap<usize, f32>,
 ) {
-    let Some(g0) = khr.get("graphs").and_then(|g| g.as_array()).and_then(|a| a.first()) else {
+    let Some(g0) = khr_active_graph(khr) else {
         return;
     };
     let Some(nodes) = g0.get("nodes").and_then(|n| n.as_array()) else {
@@ -2766,6 +3217,12 @@ fn dispatch_gltf_khr_interactivity(
     let vars_meta =
         g0.get("variables").and_then(|v| v.as_array()).map(|v| v.as_slice()).unwrap_or(&[]);
     let want_select = khr_is_select_op(event_op);
+    let is_tick = event_op == "event/onTick";
+    let push_khr_event = |events: &mut Vec<String>, msg: String| {
+        if !is_tick || !events.contains(&msg) {
+            events.push(msg);
+        }
+    };
 
     for gnode in nodes {
         let op = khr_node_op(gnode, decls);
@@ -2795,7 +3252,7 @@ fn dispatch_gltf_khr_interactivity(
         let mut stack: Vec<usize> = vec![start_next];
         let mut steps = 0usize;
         while let Some(cur_idx) = stack.pop() {
-            if steps >= 64 {
+            if steps >= 256 {
                 break;
             }
             steps += 1;
@@ -2814,13 +3271,40 @@ fn dispatch_gltf_khr_interactivity(
                     stk.push(next);
                 }
             };
+            let eval_val = |sock: &str,
+                            st_ref: &[NodeSimState],
+                            mat_ref: &[crate::scene::Material3D],
+                            vars_ref: &HashMap<usize, Value>,
+                            em_base_ref: &HashMap<usize, [f32; 3]>,
+                            em_str_ref: &HashMap<usize, f32>| {
+                let mut ctx = KhrEvalCtx {
+                    nodes,
+                    decls,
+                    vars_meta,
+                    khr_vars: vars_ref,
+                    states: st_ref,
+                    materials: mat_ref,
+                    khr_emissive_base: em_base_ref,
+                    khr_emissive_strength: em_str_ref,
+                    tick_info,
+                    eval_count: 0,
+                    memo: HashMap::new(),
+                };
+                khr_eval_value(act_node, sock, &mut ctx, 0)
+            };
 
             match act_op {
                 "flow/branch" => {
-                    let cond =
-                        khr_eval_value(act_node, "condition", nodes, decls, vars_meta, khr_vars, 0)
-                            .map(|v| khr_unwrap_bool(&v))
-                            .unwrap_or(false);
+                    let cond = eval_val(
+                        "condition",
+                        states,
+                        materials,
+                        khr_vars,
+                        khr_emissive_base,
+                        khr_emissive_strength,
+                    )
+                    .map(|v| khr_unwrap_bool(&v))
+                    .unwrap_or(false);
                     push_flow(act_node, if cond { "true" } else { "false" }, &mut stack);
                 }
                 "flow/sequence" => {
@@ -2835,13 +3319,24 @@ fn dispatch_gltf_khr_interactivity(
                     }
                 }
                 "flow/switch" => {
-                    let sel_val =
-                        khr_eval_value(act_node, "selection", nodes, decls, vars_meta, khr_vars, 0)
-                            .or_else(|| {
-                                khr_eval_value(
-                                    act_node, "value", nodes, decls, vars_meta, khr_vars, 0,
-                                )
-                            });
+                    let sel_val = eval_val(
+                        "selection",
+                        states,
+                        materials,
+                        khr_vars,
+                        khr_emissive_base,
+                        khr_emissive_strength,
+                    )
+                    .or_else(|| {
+                        eval_val(
+                            "value",
+                            states,
+                            materials,
+                            khr_vars,
+                            khr_emissive_base,
+                            khr_emissive_strength,
+                        )
+                    });
                     let key_opt: Option<String> = match sel_val.as_ref() {
                         Some(Value::String(s)) => Some(s.clone()),
                         Some(v) => khr_unwrap_f64(v)
@@ -2861,24 +3356,35 @@ fn dispatch_gltf_khr_interactivity(
                 }
                 "variable/set" => {
                     if let Some(var_idx) = khr_resolve_var_idx(act_node, vars_meta) {
-                        if let Some(val) =
-                            khr_eval_value(act_node, "value", nodes, decls, vars_meta, khr_vars, 0)
-                        {
+                        if let Some(val) = eval_val(
+                            "value",
+                            states,
+                            materials,
+                            khr_vars,
+                            khr_emissive_base,
+                            khr_emissive_strength,
+                        ) {
                             khr_vars.insert(var_idx, val);
                         }
                     }
                     push_flow(act_node, "out", &mut stack);
                 }
                 "animation/start" => {
-                    let anim_ref =
-                        khr_eval_value(act_node, "animation", nodes, decls, vars_meta, khr_vars, 0)
-                            .or_else(|| {
-                                act_node
-                                    .get("configuration")
-                                    .and_then(|c| c.get("animation").or_else(|| c.get("clipName")))
-                                    .and_then(|v| v.get("value").or(Some(v)))
-                                    .cloned()
-                            });
+                    let anim_ref = eval_val(
+                        "animation",
+                        states,
+                        materials,
+                        khr_vars,
+                        khr_emissive_base,
+                        khr_emissive_strength,
+                    )
+                    .or_else(|| {
+                        act_node
+                            .get("configuration")
+                            .and_then(|c| c.get("animation").or_else(|| c.get("clipName")))
+                            .and_then(|v| v.get("value").or(Some(v)))
+                            .cloned()
+                    });
                     let clip_idx = match anim_ref {
                         Some(Value::Number(ref n)) => n
                             .as_u64()
@@ -2895,25 +3401,36 @@ fn dispatch_gltf_khr_interactivity(
                         _ => (!animations.is_empty()).then_some(0),
                     };
                     if let Some(ci) = clip_idx {
-                        let speed =
-                            khr_eval_value(act_node, "speed", nodes, decls, vars_meta, khr_vars, 0)
-                                .and_then(|v| khr_unwrap_f64(&v))
-                                .or_else(|| {
-                                    act_node
-                                        .get("configuration")
-                                        .and_then(|c| c.get("speed"))
-                                        .and_then(|v| v.get("value").or(Some(v)))
-                                        .and_then(khr_unwrap_f64)
-                                })
-                                .unwrap_or(1.0);
+                        let speed = eval_val(
+                            "speed",
+                            states,
+                            materials,
+                            khr_vars,
+                            khr_emissive_base,
+                            khr_emissive_strength,
+                        )
+                        .and_then(|v| khr_unwrap_f64(&v))
+                        .or_else(|| {
+                            act_node
+                                .get("configuration")
+                                .and_then(|c| c.get("speed"))
+                                .and_then(|v| v.get("value").or(Some(v)))
+                                .and_then(khr_unwrap_f64)
+                        })
+                        .unwrap_or(1.0);
                         let clamp = act_node
                             .get("configuration")
                             .and_then(|c| c.get("clamp"))
                             .and_then(|v| v.get("value").or(Some(v)))
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
-                        let dur_opt = khr_eval_value(
-                            act_node, "duration", nodes, decls, vars_meta, khr_vars, 0,
+                        let dur_opt = eval_val(
+                            "duration",
+                            states,
+                            materials,
+                            khr_vars,
+                            khr_emissive_base,
+                            khr_emissive_strength,
                         )
                         .and_then(|v| khr_unwrap_f64(&v))
                         .or_else(|| {
@@ -2935,12 +3452,15 @@ fn dispatch_gltf_khr_interactivity(
                         };
                         let duration_sec = dur_opt.unwrap_or(clip_dur / speed_mag).max(1e-4);
                         let target_u = if dir > 0.0 { 1.0 } else { 0.0 };
-                        triggered_events.push(format!(
-                            "khr:{}:animation/{}:{}",
-                            op,
-                            if dir > 0.0 { "forward" } else { "reverse" },
-                            animations[ci].name
-                        ));
+                        push_khr_event(
+                            triggered_events,
+                            format!(
+                                "khr:{}:animation/{}:{}",
+                                op,
+                                if dir > 0.0 { "forward" } else { "reverse" },
+                                animations[ci].name
+                            ),
+                        );
                         if let Some(existing) = clip_anims.iter_mut().find(|a| a.clip_idx == ci) {
                             existing.target_u = target_u;
                             existing.duration_sec = duration_sec;
@@ -2963,9 +3483,16 @@ fn dispatch_gltf_khr_interactivity(
                 }
                 "animation/stop" | "animation/resetAt" => {
                     let reset_t = if act_op == "animation/resetAt" {
-                        khr_eval_value(act_node, "time", nodes, decls, vars_meta, khr_vars, 0)
-                            .and_then(|v| khr_unwrap_f64(&v))
-                            .unwrap_or(0.0) as f32
+                        eval_val(
+                            "time",
+                            states,
+                            materials,
+                            khr_vars,
+                            khr_emissive_base,
+                            khr_emissive_strength,
+                        )
+                        .and_then(|v| khr_unwrap_f64(&v))
+                        .unwrap_or(0.0) as f32
                     } else {
                         -1.0
                     };
@@ -2997,26 +3524,44 @@ fn dispatch_gltf_khr_interactivity(
                                 let dur = if act_op == "pointer/set" {
                                     0.0
                                 } else {
-                                    khr_eval_value(
-                                        act_node, "duration", nodes, decls, vars_meta, khr_vars, 0,
+                                    eval_val(
+                                        "duration",
+                                        states,
+                                        materials,
+                                        khr_vars,
+                                        khr_emissive_base,
+                                        khr_emissive_strength,
                                     )
                                     .and_then(|v| khr_unwrap_f64(&v))
                                     .unwrap_or(0.5)
                                 };
-                                let raw_val = khr_eval_value(
-                                    act_node, "value", nodes, decls, vars_meta, khr_vars, 0,
+                                let raw_val = eval_val(
+                                    "value",
+                                    states,
+                                    materials,
+                                    khr_vars,
+                                    khr_emissive_base,
+                                    khr_emissive_strength,
                                 )
                                 .or_else(|| {
-                                    khr_eval_value(
-                                        act_node, "b", nodes, decls, vars_meta, khr_vars, 0,
+                                    eval_val(
+                                        "b",
+                                        states,
+                                        materials,
+                                        khr_vars,
+                                        khr_emissive_base,
+                                        khr_emissive_strength,
                                     )
                                 });
                                 if let Some(val_v) = raw_val {
                                     let log_prop = if is_vis_ptr { "visible" } else { prop_name };
-                                    triggered_events.push(format!(
-                                        "khr:{}:{}:{}",
-                                        op, log_prop, states[target_idx].name
-                                    ));
+                                    push_khr_event(
+                                        triggered_events,
+                                        format!(
+                                            "khr:{}:{}:{}",
+                                            op, log_prop, states[target_idx].name
+                                        ),
+                                    );
                                     if prop_name == "translation" {
                                         let to = parse_vec3(&val_v, states[target_idx].translation);
                                         schedule_vec3_tween(
@@ -3066,84 +3611,136 @@ fn dispatch_gltf_khr_interactivity(
                         }
                     } else if parts.len() >= 4 && parts[1] == "materials" {
                         if let Ok(mat_idx) = parts[2].parse::<usize>() {
-                            if let Some(mat) = materials.get_mut(mat_idx) {
-                                let raw_val = khr_eval_value(
-                                    act_node, "value", nodes, decls, vars_meta, khr_vars, 0,
+                            let raw_val = eval_val(
+                                "value",
+                                states,
+                                materials,
+                                khr_vars,
+                                khr_emissive_base,
+                                khr_emissive_strength,
+                            )
+                            .or_else(|| {
+                                eval_val(
+                                    "b",
+                                    states,
+                                    materials,
+                                    khr_vars,
+                                    khr_emissive_base,
+                                    khr_emissive_strength,
                                 )
-                                .or_else(|| {
-                                    khr_eval_value(
-                                        act_node, "b", nodes, decls, vars_meta, khr_vars, 0,
-                                    )
-                                });
-                                if let Some(val_v) = raw_val {
-                                    if parts.len() >= 5 && parts[3] == "pbrMetallicRoughness" {
-                                        match parts[4] {
-                                            "baseColorFactor" => {
-                                                if let Some(arr) = val_v.as_array() {
-                                                    if arr.len() >= 3 {
-                                                        for ci in 0..3 {
-                                                            if let Some(v) = arr[ci].as_f64() {
-                                                                if v.is_finite() {
-                                                                    mat.base_color[ci] =
-                                                                        v.clamp(0.0, 1.0) as f32;
-                                                                }
+                            });
+                            if let (Some(mat), Some(val_v)) = (materials.get_mut(mat_idx), raw_val)
+                            {
+                                if parts.len() >= 5 && parts[3] == "pbrMetallicRoughness" {
+                                    match parts[4] {
+                                        "baseColorFactor" => {
+                                            if let Some(arr) = val_v.as_array() {
+                                                if arr.len() >= 3 {
+                                                    for ci in 0..3 {
+                                                        if let Some(v) = arr[ci].as_f64() {
+                                                            if v.is_finite() {
+                                                                mat.base_color[ci] =
+                                                                    v.clamp(0.0, 1.0) as f32;
                                                             }
                                                         }
-                                                        if let Some(a) =
-                                                            arr.get(3).and_then(|v| v.as_f64())
-                                                        {
-                                                            if a.is_finite() {
-                                                                mat.base_color[3] =
-                                                                    a.clamp(0.0, 1.0) as f32;
+                                                    }
+                                                    if let Some(a) =
+                                                        arr.get(3).and_then(|v| v.as_f64())
+                                                    {
+                                                        if a.is_finite() {
+                                                            mat.base_color[3] =
+                                                                a.clamp(0.0, 1.0) as f32;
+                                                            if mat.base_color[3] < 0.999 {
+                                                                mat.alpha_blend = true;
                                                             }
                                                         }
-                                                        triggered_events.push(format!(
+                                                    }
+                                                    push_khr_event(
+                                                        triggered_events,
+                                                        format!(
                                                             "khr:{}:baseColorFactor:material_{}",
                                                             op, mat_idx
-                                                        ));
-                                                    }
+                                                        ),
+                                                    );
                                                 }
                                             }
-                                            "roughnessFactor" => {
-                                                if let Some(v) = khr_unwrap_f64(&val_v) {
-                                                    if v.is_finite() {
-                                                        mat.roughness = v.clamp(0.0, 1.0) as f32;
-                                                        triggered_events.push(format!(
+                                        }
+                                        "roughnessFactor" => {
+                                            if let Some(v) = khr_unwrap_f64(&val_v) {
+                                                if v.is_finite() {
+                                                    mat.roughness = v.clamp(0.0, 1.0) as f32;
+                                                    push_khr_event(
+                                                        triggered_events,
+                                                        format!(
                                                             "khr:{}:roughnessFactor:material_{}",
                                                             op, mat_idx
-                                                        ));
-                                                    }
+                                                        ),
+                                                    );
                                                 }
                                             }
-                                            "metallicFactor" => {
-                                                if let Some(v) = khr_unwrap_f64(&val_v) {
-                                                    if v.is_finite() {
-                                                        mat.metallic = v.clamp(0.0, 1.0) as f32;
-                                                        triggered_events.push(format!(
+                                        }
+                                        "metallicFactor" => {
+                                            if let Some(v) = khr_unwrap_f64(&val_v) {
+                                                if v.is_finite() {
+                                                    mat.metallic = v.clamp(0.0, 1.0) as f32;
+                                                    push_khr_event(
+                                                        triggered_events,
+                                                        format!(
                                                             "khr:{}:metallicFactor:material_{}",
                                                             op, mat_idx
-                                                        ));
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                } else if parts[3] == "emissiveFactor" {
+                                    if let Some(arr) = val_v.as_array() {
+                                        if arr.len() >= 3 {
+                                            let mut base = mat.emissive_factor;
+                                            for ci in 0..3 {
+                                                if let Some(v) = arr[ci].as_f64() {
+                                                    if v.is_finite() {
+                                                        base[ci] = v.max(0.0) as f32;
                                                     }
                                                 }
                                             }
-                                            _ => {}
-                                        }
-                                    } else if parts[3] == "emissiveFactor" {
-                                        if let Some(arr) = val_v.as_array() {
-                                            if arr.len() >= 3 {
-                                                for ci in 0..3 {
-                                                    if let Some(v) = arr[ci].as_f64() {
-                                                        if v.is_finite() {
-                                                            mat.emissive_factor[ci] =
-                                                                v.max(0.0) as f32;
-                                                        }
-                                                    }
-                                                }
-                                                triggered_events.push(format!(
+                                            khr_emissive_base.insert(mat_idx, base);
+                                            let s = *khr_emissive_strength
+                                                .get(&mat_idx)
+                                                .unwrap_or(&1.0);
+                                            mat.emissive_factor =
+                                                [base[0] * s, base[1] * s, base[2] * s];
+                                            push_khr_event(
+                                                triggered_events,
+                                                format!(
                                                     "khr:{}:emissiveFactor:material_{}",
                                                     op, mat_idx
-                                                ));
-                                            }
+                                                ),
+                                            );
+                                        }
+                                    }
+                                } else if parts[3] == "extensions"
+                                    && parts.get(4) == Some(&"KHR_materials_emissive_strength")
+                                    && parts.get(5) == Some(&"emissiveStrength")
+                                {
+                                    if let Some(v) = khr_unwrap_f64(&val_v) {
+                                        if v.is_finite() {
+                                            let s = v.max(0.0) as f32;
+                                            khr_emissive_strength.insert(mat_idx, s);
+                                            let base = *khr_emissive_base
+                                                .entry(mat_idx)
+                                                .or_insert(mat.emissive_factor);
+                                            mat.emissive_factor =
+                                                [base[0] * s, base[1] * s, base[2] * s];
+                                            push_khr_event(
+                                                triggered_events,
+                                                format!(
+                                                    "khr:{}:emissiveStrength:material_{}",
+                                                    op, mat_idx
+                                                ),
+                                            );
                                         }
                                     }
                                 }

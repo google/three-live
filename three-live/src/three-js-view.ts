@@ -23,6 +23,8 @@
 
 import type * as THREE from 'three';
 import {
+  gltfHasOnTickInteractivity,
+  isAnimationSupersededByInteractivity,
   KhrAnimationPointerPlayer,
   parseKhrAnimationPointerClips,
 } from './khr-animation-pointer';
@@ -1750,6 +1752,16 @@ export class ThreeJsView implements WebSceneRenderer {
               const uvAttr = m.geometry?.getAttribute?.('uv');
               const indexAttr = m.geometry?.getIndex?.();
 
+              const matAssoc = !Array.isArray(m.material)
+                ? associations?.get(m.material)
+                : undefined;
+              const gltfMatIndex =
+                typeof matAssoc?.materials === 'number'
+                  ? matAssoc.materials
+                  : (this.gltf?.meshes?.[m.userData.__tlGltfMesh]?.primitives?.[
+                      m.userData.__tlGltfPrim
+                    ]?.material ?? 0);
+
               this.meshObjects.push(m);
               this.meshes.push({
                 name: m.name || gltfNode?.name || `mesh_${meshIdx}`,
@@ -1762,6 +1774,7 @@ export class ThreeJsView implements WebSceneRenderer {
                 userData: m.userData,
                 primitives: [
                   {
+                    materialIndex: gltfMatIndex,
                     positions: decodeBufferAttributeToFloat32(posAttr),
                     normals: decodeBufferAttributeToFloat32(normAttr),
                     uvs: decodeBufferAttributeToFloat32(uvAttr),
@@ -1831,6 +1844,7 @@ export class ThreeJsView implements WebSceneRenderer {
             const ptrClips = parseKhrAnimationPointerClips(
               this.gltf,
               glbData.bin,
+              {skipSuperseded: this.hasActiveInteractivityPlugin()},
             );
             if (ptrClips.length > 0) {
               // tslint:disable-next-line:no-any
@@ -2546,6 +2560,55 @@ export class ThreeJsView implements WebSceneRenderer {
       if (obj.visible !== prevVis || obj.castShadow !== prevCast) {
         anyVisibilityChanged = true;
       }
+
+      // Mirror interactivity material pointer mutations back onto live Three.js materials.
+      const prim0 = entry.primitives?.[0] as
+        | {
+            _matDirty?: boolean;
+            baseColor?: number[];
+            metallic?: number;
+            roughness?: number;
+            emissiveFactor?: number[];
+            emissiveIntensity?: number;
+          }
+        | undefined;
+      if (prim0?._matDirty) {
+        prim0._matDirty = false;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const rawMat of mats) {
+          // tslint:disable-next-line:no-any
+          const std = rawMat as any;
+          if (!std) continue;
+          if (Array.isArray(prim0.baseColor) && prim0.baseColor.length >= 3) {
+            std.color?.setRGB?.(prim0.baseColor[0], prim0.baseColor[1], prim0.baseColor[2]);
+            if (typeof prim0.baseColor[3] === 'number') {
+              const a = prim0.baseColor[3];
+              const nextTrans = a < 0.999;
+              if (Boolean(std.transparent) !== nextTrans) {
+                std.transparent = nextTrans;
+                std.needsUpdate = true;
+              }
+              std.opacity = a;
+            }
+          }
+          if (typeof prim0.metallic === 'number' && 'metalness' in std) {
+            std.metalness = prim0.metallic;
+          }
+          if (typeof prim0.roughness === 'number' && 'roughness' in std) {
+            std.roughness = prim0.roughness;
+          }
+          if (Array.isArray(prim0.emissiveFactor) && prim0.emissiveFactor.length >= 3) {
+            std.emissive?.setRGB?.(
+              prim0.emissiveFactor[0],
+              prim0.emissiveFactor[1],
+              prim0.emissiveFactor[2],
+            );
+          }
+          if (typeof prim0.emissiveIntensity === 'number' && 'emissiveIntensity' in std) {
+            std.emissiveIntensity = prim0.emissiveIntensity;
+          }
+        }
+      }
     }
 
     if (synthHost?.prune(this, seenSynthetic)) {
@@ -2583,11 +2646,36 @@ export class ThreeJsView implements WebSceneRenderer {
     );
   }
 
+  private hasActiveInteractivityPlugin(): boolean {
+    for (const plugin of getRegisteredPlugins()) {
+      if (plugin.name === 'khr-interactivity') return true;
+    }
+    return false;
+  }
+
   private hydrateLateInteractivity(): void {
     if (this.destroyed || !this.gltf || !this.gltfRoot || !this.modelReady) return;
     for (const plugin of getRegisteredPlugins()) {
       if (plugin.name !== 'khr-interactivity' || this.loadedModelPlugins.has(plugin)) continue;
       this.loadedModelPlugins.add(plugin);
+      if (gltfHasOnTickInteractivity(this.gltf)) {
+        // Stop any portable fallback clip superseded by late-loaded `event/onTick`.
+        if (this.activeAction && !this.animationName) {
+          const activeIdx = this.threeClips.indexOf(this.activeAction.getClip());
+          if (activeIdx >= 0 && isAnimationSupersededByInteractivity(this.gltf, activeIdx)) {
+            this.activeAction.stop();
+            this.activeAction = null;
+          }
+        }
+        if (this.pointerAnimPlayer && !this.animationName) {
+          const hasUnsuperseded = (this.gltf.animations ?? []).some(
+            (_: unknown, ci: number) => !isAnimationSupersededByInteractivity(this.gltf, ci),
+          );
+          if (!hasUnsuperseded) {
+            this.pointerAnimPlayer = null;
+          }
+        }
+      }
       this.syncAllPosedClipsToGltf();
       plugin.onLoadModel?.(this, this.gltf);
       if (this.destroyed) return;
@@ -5087,7 +5175,17 @@ export class ThreeJsView implements WebSceneRenderer {
       isPrimary: boolean,
     ): THREE.AnimationAction | null => {
       if (!mixer || !clips.length) return prev;
-      const clip = pickAnimClip(clips, clipName)!;
+      let clip: THREE.AnimationClip | undefined;
+      if (isPrimary && !clipName && this.hasActiveInteractivityPlugin()) {
+        const idx = clips.findIndex(
+          (_, ci) => !isAnimationSupersededByInteractivity(this.gltf, ci),
+        );
+        if (idx < 0) return prev;
+        clip = clips[idx];
+      } else {
+        clip = pickAnimClip(clips, clipName);
+      }
+      if (!clip) return prev;
       if (isPrimary && this.clampedAnims) {
         const cIdx = clips.indexOf(clip);
         this.clampedAnims.delete(clip.name || `#${Math.max(0, cIdx)}`);

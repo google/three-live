@@ -532,6 +532,13 @@ export class InteractivityVM {
           const e = m.emissiveFactor || [0, 0, 0];
           return [num(e[0]), num(e[1]), num(e[2])];
         }
+        if (
+          s[2] === 'extensions' &&
+          s[3] === 'KHR_materials_emissive_strength' &&
+          s[4] === 'emissiveStrength'
+        ) {
+          return num(m.extensions?.KHR_materials_emissive_strength?.emissiveStrength, 1);
+        }
         if (s[2] === 'alphaCutoff') return num(m.alphaCutoff, 0.5);
       }
       return undefined;
@@ -620,21 +627,53 @@ export class InteractivityVM {
               value[3] !== undefined ? clamp01(num(value[3], 1)) : (pbr.baseColorFactor?.[3] ?? 1),
             ];
             pbr.baseColorFactor = rgba;
-            syncPrims((p) => (p.baseColor = [...rgba]));
+            syncPrims((p) => {
+              p.baseColor = [...rgba];
+              p._matDirty = true;
+            });
             return (renderDirty = true);
           }
           if (s[3] === 'metallicFactor' || s[3] === 'roughnessFactor') {
             const isM = s[3] === 'metallicFactor';
             const v = clamp01(num(value, isM ? 0 : 0.5));
             pbr[s[3]] = v;
-            syncPrims((p) => (p[isM ? 'metallic' : 'roughness'] = v));
+            syncPrims((p) => {
+              p[isM ? 'metallic' : 'roughness'] = v;
+              p._matDirty = true;
+            });
             return (renderDirty = true);
           }
         }
         if (s[2] === 'emissiveFactor' && Array.isArray(value) && value.length >= 3) {
           const em = [0, 1, 2].map((i) => Math.max(0, num(value[i])));
           m.emissiveFactor = em;
-          syncPrims((p) => (p.emissive = [...em]));
+          const es = Math.max(
+            0,
+            num(m.extensions?.KHR_materials_emissive_strength?.emissiveStrength, 1),
+          );
+          syncPrims((p) => {
+            p.emissive = [em[0]! * es, em[1]! * es, em[2]! * es];
+            p.emissiveFactor = [...em];
+            p.emissiveIntensity = es;
+            p._matDirty = true;
+          });
+          return (renderDirty = true);
+        }
+        if (
+          s[2] === 'extensions' &&
+          s[3] === 'KHR_materials_emissive_strength' &&
+          s[4] === 'emissiveStrength'
+        ) {
+          const v = Math.max(0, num(value, 1));
+          if (!m.extensions || typeof m.extensions !== 'object') m.extensions = {};
+          m.extensions.KHR_materials_emissive_strength = {emissiveStrength: v};
+          const ef = m.emissiveFactor || [0, 0, 0];
+          syncPrims((p) => {
+            p.emissiveIntensity = v;
+            p.emissiveFactor = [num(ef[0]), num(ef[1]), num(ef[2])];
+            p.emissive = [num(ef[0]) * v, num(ef[1]) * v, num(ef[2]) * v];
+            p._matDirty = true;
+          });
           return (renderDirty = true);
         }
         if (s[2] === 'alphaCutoff') {
@@ -778,6 +817,36 @@ export class InteractivityVM {
             if (!Array.isArray(a)) return num(a) >= 0 ? 1 : -1;
             const l = Math.hypot(...a);
             return l > 1e-8 ? a.map((x) => x / l) : a.map(() => 0);
+          }
+          if (m === 'quatFromAxisAngle') {
+            const axRaw = inp('a', inp('axis', [0, 1, 0]));
+            const angle = num(inp('b', inp('angle', 0)), 0);
+            const ax = Array.isArray(axRaw) ? num(axRaw[0], 0) : 0;
+            const ay = Array.isArray(axRaw) ? num(axRaw[1], 1) : 1;
+            const az = Array.isArray(axRaw) ? num(axRaw[2], 0) : 0;
+            const l = Math.hypot(ax, ay, az);
+            if (l <= 1e-8) return [0, 0, 0, 1];
+            const half = angle * 0.5;
+            const s = Math.sin(half) / l;
+            return [ax * s, ay * s, az * s, Math.cos(half)];
+          }
+          if (m === 'quatMul') {
+            const a = inp('a', [0, 0, 0, 1]);
+            const b = inp('b', [0, 0, 0, 1]);
+            const ax = Array.isArray(a) ? num(a[0], 0) : 0;
+            const ay = Array.isArray(a) ? num(a[1], 0) : 0;
+            const az = Array.isArray(a) ? num(a[2], 0) : 0;
+            const aw = Array.isArray(a) ? num(a[3], 1) : 1;
+            const bx = Array.isArray(b) ? num(b[0], 0) : 0;
+            const by = Array.isArray(b) ? num(b[1], 0) : 0;
+            const bz = Array.isArray(b) ? num(b[2], 0) : 0;
+            const bw = Array.isArray(b) ? num(b[3], 1) : 1;
+            const qx = aw * bx + ax * bw + ay * bz - az * by;
+            const qy = aw * by - ax * bz + ay * bw + az * bx;
+            const qz = aw * bz + ax * by - ay * bx + az * bw;
+            const qw = aw * bw - ax * bx - ay * by - az * bz;
+            const l = Math.hypot(qx, qy, qz, qw);
+            return l > 1e-8 ? [qx / l, qy / l, qz / l, qw / l] : [0, 0, 0, 1];
           }
           if (m.startsWith('combine')) {
             return ['a', 'b', 'c', 'd'].slice(0, Number(m[7]) || 2).map((k) => num(inp(k)));
@@ -1407,8 +1476,10 @@ export class InteractivityVM {
       nodes.forEach((n, i) => {
         if (getOp(n) === 'event/onTick') {
           setOut(i, 'timeDelta', d);
+          setOut(i, 'deltaTime', d);
           setOut(i, 'dt', d);
           setOut(i, 'timeElapsed', elapsed);
+          setOut(i, 'elapsedTime', elapsed);
           followFlow(n.flows?.['out']);
         }
       });

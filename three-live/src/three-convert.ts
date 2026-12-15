@@ -25,6 +25,7 @@ import {
 } from './accessor';
 import {
   bumpSimClockEpoch,
+  getCapturedAnimateSource,
   getMixerActions,
   getRafCallback,
   getRafIsMs,
@@ -674,6 +675,15 @@ export interface ConvertAnimOptions {
    */
   traceCallbacks?: boolean;
   /**
+   * When `true` (default), compiles simple continuous procedural `animate(t)` /
+   * `animate(dt)` functions into ratified `KHR_interactivity` `event/onTick`
+   * behavior graphs (`animate-to-interactivity.ts`). Under `portability: 'portable'`
+   * (default), a fallback baked `ProceduralLoop` clip marked with
+   * `extras.supersededByInteractivity: true` is also emitted for external glTF
+   * viewers; under `portability: 'three-live'`, the redundant clip is omitted.
+   */
+  compileAnimateToGraph?: boolean;
+  /**
    * Output portability preset (default `'portable'`). Under `'portable'`,
    * external glTF 2.0 viewers receive standard fallbacks (such as scale-0
    * visibility animation tracks and static UV shader textures) alongside
@@ -772,10 +782,18 @@ const TEXTURE_SLOTS = [
  * instead of elapsed seconds (`t`), by inspecting its first parameter name.
  */
 // tslint:disable-next-line:ban-types
-export function detectAnimateTakesDt(fn: Function): boolean {
+const origFnToStringConvert = Function.prototype.toString;
+
+export function detectAnimateTakesDt(
+  fn: Function,
+  fallbackSource?: string | null,
+): boolean {
   try {
-    const src = Function.prototype.toString
-      .call(fn)
+    let raw = origFnToStringConvert.call(fn);
+    if ((!raw || raw.includes('[native code]')) && typeof fallbackSource === 'string') {
+      raw = fallbackSource;
+    }
+    const src = raw
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/\/\/[^\n]*/g, '')
       .trim();
@@ -4417,7 +4435,66 @@ function serializeScene(
   const bakedChannelKeys = new Set<string>();
 
   const gltfAnimations: any[] = [];
-  if (resolvedAnim && nodeObjects.length > 0) {
+  // Phase C8b: Attempt lossless AST lowering of simple continuous `animate()`
+  // functions into `KHR_interactivity` `event/onTick` BEFORE sampling mutates scene state.
+  // tslint:disable-next-line:no-any
+  let onTickCompiled: any = null;
+  let skipProceduralBake = false;
+  if (
+    resolvedAnim &&
+    nodeObjects.length > 0 &&
+    options?.compileAnimateToGraph !== false
+  ) {
+    const onTickCompiler = getSharedRegistry().compileAnimateToOnTick;
+    if (typeof onTickCompiler === 'function') {
+      const sceneUdPre = (scene as any).userData ?? {};
+      const gObjPre = globalThis as Record<string, unknown>;
+      const explicitTakesDtPre =
+        options?.animateTakesDt ??
+        (typeof sceneUdPre.animateTakesDt === 'boolean'
+          ? sceneUdPre.animateTakesDt
+          : undefined);
+      const fallbackSrcPre =
+        resolvedAnim.isGlobalAnimate ||
+        (resolvedAnim.isRaf && resolvedAnim.fn?.name === 'animate')
+          ? getCapturedAnimateSource()
+          : null;
+      const takesDtPre = resolvedAnim.isMs
+        ? false
+        : explicitTakesDtPre !== undefined
+          ? Boolean(explicitTakesDtPre)
+          : (resolvedAnim.isGlobalAnimate &&
+              Boolean(gObjPre['__three_live_animate_takes_dt__'])) ||
+            detectAnimateTakesDt(resolvedAnim.fn, fallbackSrcPre);
+      onTickCompiled = onTickCompiler({
+        animateFn: resolvedAnim.fn,
+        fallbackSource: fallbackSrcPre,
+        takesDt: takesDtPre,
+        isMs: Boolean(resolvedAnim.isMs),
+        scene,
+        nodeObjects,
+        gltfNodes: nodes,
+        materialObjects,
+        gltfMaterials: materials,
+      });
+      if (onTickCompiled) {
+        const isThreeLiveOnly = options?.portability === 'three-live';
+        if (isThreeLiveOnly) {
+          skipProceduralBake = true;
+        }
+        const diag: LoweringDiagnostic = {
+          code: 'TL115',
+          severity: 'warning',
+          message: `Procedural animate() losslessly lowered to KHR_interactivity event/onTick (${onTickCompiled.nodeCount} graph nodes)${isThreeLiveOnly ? '' : ' with portable baked fallback clip'}.`,
+          hint: 'Author declarative node.userData.interactivity or set portability: "three-live" to omit the baked fallback clip.',
+        };
+        lastConversionDiagnostics.push(diag);
+        options?.diagnosticsOut?.push(diag);
+      }
+    }
+  }
+
+  if (resolvedAnim && nodeObjects.length > 0 && !skipProceduralBake) {
     const animateFn = resolvedAnim.fn;
     // Explicit options win; otherwise honor per-scene `scene.userData.animationDuration`
     // (seconds) and `scene.userData.animationFps` authored next to `animate(t)`.
@@ -4749,7 +4826,10 @@ function serializeScene(
         ? Boolean(explicitTakesDt)
         : (resolvedAnim.isGlobalAnimate &&
             Boolean(gObj['__three_live_animate_takes_dt__'])) ||
-          detectAnimateTakesDt(animateFn);
+          detectAnimateTakesDt(
+            animateFn,
+            resolvedAnim.isGlobalAnimate ? getCapturedAnimateSource() : null,
+          );
     const savedSimTime = getSimTimeMs();
     const savedInStep = isInStep();
     const skipStepZero = resolvedAnim.isRaf && wasProbedAtZero();
@@ -4767,7 +4847,9 @@ function serializeScene(
         setSimTimeMs(t * 1000);
         if (consecutiveErrors < 3 && !(step === 0 && skipStepZero)) {
           try {
-            animateFn(resolvedAnim.isMs ? t * 1000 : takesDt ? dt : t);
+            const arg0 = resolvedAnim.isMs ? t * 1000 : takesDt ? dt : t;
+            const arg1 = takesDt ? t : dt;
+            (animateFn as (a: number, b: number) => unknown)(arg0, arg1);
             consecutiveErrors = 0;
           } catch (_) {
             consecutiveErrors++;
@@ -5792,6 +5874,9 @@ function serializeScene(
         name: 'ProceduralLoop',
         samplers,
         channels,
+        ...(onTickCompiled
+          ? {extras: {supersededByInteractivity: true}}
+          : {}),
       });
     }
   }
@@ -6450,11 +6535,89 @@ function serializeScene(
     }
   }
 
-  const interactivityExt = compileInteractivityGraph(
+  let interactivityExt = compileInteractivityGraph(
     nodes,
     meshes,
     scene.userData,
   );
+  if (onTickCompiled?.interactivityExt) {
+    const mergeGraphs = getSharedRegistry().mergeInteractivityGraphs;
+    const mergedExt =
+      typeof mergeGraphs === 'function'
+        ? mergeGraphs(interactivityExt, onTickCompiled.interactivityExt)
+        : (interactivityExt ?? onTickCompiled.interactivityExt);
+    if (!mergedExt) {
+      // Combined graph would exceed runtime MAX_GRAPH_NODES / MAX_VARIABLES cap:
+      // keep existing interactivity intact and un-suppress the baked fallback clip.
+      for (const a of gltfAnimations) {
+        if (a?.extras?.supersededByInteractivity === true) {
+          delete a.extras.supersededByInteractivity;
+          if (Object.keys(a.extras).length === 0) delete a.extras;
+        }
+      }
+    } else {
+      interactivityExt = mergedExt;
+      if (Array.isArray(onTickCompiled.extensionsUsed)) {
+        for (const extName of onTickCompiled.extensionsUsed) {
+          if (typeof extName === 'string') nodeExtensionsUsed.add(extName);
+        }
+      }
+      if (Array.isArray(onTickCompiled.visibilityNodeIndices)) {
+        for (const ni of onTickCompiled.visibilityNodeIndices) {
+          if (nodes[ni]) {
+            nodes[ni].extensions = {
+              ...(nodes[ni].extensions || {}),
+              KHR_node_visibility: {
+                visible: nodeObjects[ni]?.visible !== false,
+              },
+            };
+          }
+        }
+      }
+      if (Array.isArray(onTickCompiled.emissiveStrengthMaterialIndices)) {
+        for (const mi of onTickCompiled.emissiveStrengthMaterialIndices) {
+          if (materials[mi]) {
+            const matObj = materialObjects[mi];
+            const em = matObj?.emissive;
+            const er = finUsd(em?.r, 0);
+            const eg = finUsd(em?.g, 0);
+            const eb = finUsd(em?.b, 0);
+            if (er > 0 || eg > 0 || eb > 0) {
+              materials[mi].emissiveFactor = [
+                Math.min(1, Math.max(0, er)),
+                Math.min(1, Math.max(0, eg)),
+                Math.min(1, Math.max(0, eb)),
+              ];
+            } else if (materials[mi].emissiveTexture) {
+              materials[mi].emissiveFactor = [1, 1, 1];
+            }
+            materials[mi].extensions = {
+              ...(materials[mi].extensions || {}),
+              KHR_materials_emissive_strength: {
+                emissiveStrength: Math.max(
+                  0,
+                  finUsd(matObj?.emissiveIntensity, 1),
+                ),
+              },
+            };
+          }
+        }
+      }
+      if (Array.isArray(onTickCompiled.opacityMaterialIndices)) {
+        for (const mi of onTickCompiled.opacityMaterialIndices) {
+          if (materials[mi]) {
+            materials[mi].alphaMode = 'BLEND';
+            if (!materials[mi].pbrMetallicRoughness) {
+              materials[mi].pbrMetallicRoughness = {};
+            }
+            if (!Array.isArray(materials[mi].pbrMetallicRoughness.baseColorFactor)) {
+              materials[mi].pbrMetallicRoughness.baseColorFactor = [1, 1, 1, 1];
+            }
+          }
+        }
+      }
+    }
+  }
   if (
     interactivityExt &&
     JSON.stringify(interactivityExt).includes('KHR_node_visibility')
@@ -6838,6 +7001,7 @@ export function extractMeshesFromScene(
   const [glb, rawNodes] = serializeScene(scene, {
     visibilityScaleFallback: false,
     ...options,
+    compileAnimateToGraph: false,
   });
   return extractMeshesFromGLB(glb, rawNodes);
 }

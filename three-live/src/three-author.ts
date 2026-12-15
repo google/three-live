@@ -48,6 +48,7 @@ import {
   syncEffectComposersForScene,
   wasInteractivityFired,
 } from './compiler-state';
+import {installAnimateToInteractivity} from './animate-to-interactivity';
 import {installCallbackTracer} from './callback-tracer';
 import {compileInteractivityGraph} from './interactivity-compiler';
 import {
@@ -1654,6 +1655,7 @@ if (!getSharedRegistry().tslNonPbrLowerer) {
   getSharedRegistry().tslNonPbrLowerer = lowerNonPbrMaterialToTsl;
 }
 installCallbackTracer(getSharedRegistry());
+installAnimateToInteractivity(getSharedRegistry());
 
 if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
   getSharedRegistry().validateXRTraits = validateXRTraits;
