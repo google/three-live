@@ -37,8 +37,10 @@ import {
   PlanarMirrorControllerCore,
   type PlanarMirrorFallbackReason,
   type PlanarMirrorGateResult,
+  type PlanarMirrorRendererCaps,
   type PlanarMirrorThreeDeps,
   type ReflectedCameraPose,
+  resolvePlanarMirrorRendererCaps,
 } from './planar-mirror-core';
 import {getSharedRegistry, wakeLiveViewers} from './plugin';
 
@@ -81,6 +83,8 @@ export {
   PlanarMirrorControllerCore,
   type PlanarMirrorFallbackReason,
   type PlanarMirrorGateResult,
+  type PlanarMirrorRendererCaps,
   type PlanarMirrorThreeDeps,
   type ReflectedCameraPose,
+  resolvePlanarMirrorRendererCaps,
 };

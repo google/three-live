@@ -40,6 +40,7 @@ import {
   evaluatePlanarMirrorGate,
   halveMirrorRenderTargetSize,
   isQuadVisibleInMirrorFrustum,
+  resolvePlanarMirrorRendererCaps,
 } from '../src/planar-mirror';
 import {
   normalizeXRTraits,
@@ -1130,21 +1131,21 @@ function runTests() {
     assert.equal(perpCtrl.render(perpGl, perpScene, perpCam), 2);
     assert.ok(perpCtrl.lastRenderedCount >= 3, 'Rotating sibling cabinet must invalidate stationary vanity');
 
-    // Throw mid-depth-2 render -> cleanly restores materials, visibility, uTextureMatrix, and scratch pool!
+    // Throw mid-depth-2 render on the SAME renderer -> cleanly restores materials, visibility, uTextureMatrix, and scratch pool!
     let depth2Calls = 0;
     let depth2Threw = false;
-    const midThrowGl = {
-      ...perpGl,
-      render: () => {
-        depth2Calls++;
-        if (depth2Calls === 2) throw new Error('boom during primary pass with bound depth-2 sib');
-      },
-    } as any;
+    const origPerpRender = perpGl.render;
+    perpGl.render = () => {
+      depth2Calls++;
+      if (depth2Calls === 2) throw new Error('boom during primary pass with bound depth-2 sib');
+    };
     perpCtrl.invalidate();
     try {
-      perpCtrl.render(midThrowGl, perpScene, perpCam);
+      perpCtrl.render(perpGl, perpScene, perpCam);
     } catch {
       depth2Threw = true;
+    } finally {
+      perpGl.render = origPerpRender;
     }
     assert.equal(depth2Threw, true);
     assert.equal(vanity.visible, true);
@@ -1209,6 +1210,366 @@ function runTests() {
     assert.ok(Math.abs(bfEyes[1]! - -2.0) < 1e-5);
     assert.equal(bfBack.material, bfBackOrig, 'Back-facing sibling must restore originalMaterial after render');
     bfCtrl.dispose();
+  }
+
+  // 10. Native WebGPURenderer support: capability detection (WebGPUBackend vs WebGLBackend),
+  //     TSL NodeMaterial provider (zero raw GLSL ShaderMaterial), coordinateSystem & MRT preservation,
+  //     depthZeroToOne auto-selection, WebGPU 1x/4x MSAA normalization, and isolated depth-2 handles.
+  {
+    // 10a. resolvePlanarMirrorRendererCaps across WebGPUBackend, WebGLBackend, WebGL2, WebGL1
+    const nativeWgCaps = resolvePlanarMirrorRendererCaps({
+      isWebGPURenderer: true,
+      backend: {isWebGPUBackend: true, device: {limits: {maxTextureDimension2D: 8192}}},
+      getMaxAnisotropy: () => 16,
+    });
+    assert.deepEqual(nativeWgCaps, {
+      isWebGPU: true,
+      isWebGPUBackend: true,
+      supportsMipmapsAndMsaa: true,
+      hasHalfFloat: true,
+      maxRenderbufferSize: 2048,
+      maxAnisotropy: 16,
+      maxSamples: 4,
+      needsPostResolveMipmaps: false,
+    });
+
+    const cappedWgCaps = resolvePlanarMirrorRendererCaps({
+      isWebGPURenderer: true,
+      backend: {isWebGPUBackend: true, device: {limits: {maxTextureDimension2D: 1024}}},
+    });
+    assert.equal(cappedWgCaps.maxRenderbufferSize, 1024);
+    assert.equal(cappedWgCaps.hasHalfFloat, true);
+    assert.equal(cappedWgCaps.maxAnisotropy, 16);
+    assert.equal(cappedWgCaps.maxSamples, 4);
+
+    const wglFallbackNoHf = resolvePlanarMirrorRendererCaps({
+      isWebGPURenderer: true,
+      backend: {
+        isWebGPUBackend: false,
+        isWebGLBackend: true,
+        extensions: {has: () => false},
+        gl: {getParameter: (p: number) => (p === 0x8d57 ? 4 : 1024), getExtension: () => null},
+        capabilities: {getMaxAnisotropy: () => 8},
+        generateMipmaps: () => {},
+      },
+    });
+    assert.equal(wglFallbackNoHf.isWebGPU, true);
+    assert.equal(wglFallbackNoHf.isWebGPUBackend, false);
+    assert.equal(wglFallbackNoHf.supportsMipmapsAndMsaa, true);
+    assert.equal(wglFallbackNoHf.hasHalfFloat, false);
+    assert.equal(wglFallbackNoHf.maxRenderbufferSize, 1024);
+    assert.equal(wglFallbackNoHf.maxAnisotropy, 8);
+    assert.equal(wglFallbackNoHf.maxSamples, 4);
+    assert.equal(wglFallbackNoHf.needsPostResolveMipmaps, true);
+
+    // WebGLBackend without generateMipmaps disables MSAA to avoid r187 unresolved-mip bug
+    const wglNoGenMip = resolvePlanarMirrorRendererCaps({
+      isWebGPURenderer: true,
+      backend: {
+        isWebGPUBackend: false,
+        isWebGLBackend: true,
+        extensions: {has: (ext: string) => ext === 'EXT_color_buffer_float'},
+      },
+      getMaxAnisotropy: () => 4,
+    });
+    assert.equal(wglNoGenMip.hasHalfFloat, true);
+    assert.equal(wglNoGenMip.maxAnisotropy, 4);
+    assert.equal(wglNoGenMip.maxSamples, 0);
+    assert.equal(wglNoGenMip.needsPostResolveMipmaps, false);
+
+    // EXT_color_buffer_half_float alone (no EXT_color_buffer_float, no internalformat MSAA) caps maxSamples=0
+    const wglHalfFloatOnly = resolvePlanarMirrorRendererCaps({
+      isWebGPURenderer: true,
+      backend: {
+        isWebGLBackend: true,
+        extensions: {has: (ext: string) => ext === 'EXT_color_buffer_half_float'},
+        gl: {getParameter: (p: number) => (p === 0x8d57 ? 4 : 2048)},
+        generateMipmaps: () => {},
+      },
+    });
+    assert.equal(wglHalfFloatOnly.hasHalfFloat, true);
+    assert.equal(wglHalfFloatOnly.maxSamples, 0);
+
+    // Throwing extensions probe & missing backend with coordSys=2000 must degrade conservatively without throwing
+    const wglThrowing = resolvePlanarMirrorRendererCaps({
+      isWebGPURenderer: true,
+      coordinateSystem: 2000,
+      backend: {
+        extensions: {has: () => { throw new Error('context lost'); }},
+        gl: {getParameter: () => { throw new Error('context lost'); }},
+      },
+    });
+    assert.equal(wglThrowing.isWebGPUBackend, false);
+    assert.equal(wglThrowing.hasHalfFloat, false);
+    assert.equal(wglThrowing.maxSamples, 0);
+    assert.equal(resolvePlanarMirrorRendererCaps({isWebGPURenderer: true}).isWebGPUBackend, false);
+
+    // 10b. End-to-end WebGPURenderer render (2 perpendicular maxBounces:2 mirrors + fallbackColor)
+    //      via injected TSL provider: verify ZERO ShaderMaterial instantiated, HalfFloatType RT,
+    //      samples 8->4 & 2->0 normalization, mipmaps + anisotropy, coordinateSystem=2001 preserved,
+    //      depthZeroToOne=[0,1] Kooima projection, MRT + autoClear restored, isolated scratch handle!
+    const createdMirrorHandles: Array<{mat: any; lastParams: any[]; disposed: boolean}> = [];
+    const createdFbHandles: Array<{mat: any; lastColor: any; disposed: boolean}> = [];
+    const fakeProvider = {
+      createContactShadowMaterials: () => {
+        throw new Error('unused');
+      },
+      createOutlineMaterial: () => {
+        throw new Error('unused');
+      },
+      createBloomMaterials: () => {
+        throw new Error('unused');
+      },
+      createPlanarMirrorMaterial: (_tex: unknown, side: number) => {
+        const rec = {mat: {isNodeMaterial: true, side, dispose() {}}, lastParams: [] as any[], disposed: false};
+        createdMirrorHandles.push(rec);
+        return {
+          material: rec.mat,
+          setParams: (...args: any[]) => {
+            rec.lastParams = args;
+            rec.mat.side = args[9];
+          },
+          dispose: () => {
+            rec.disposed = true;
+          },
+        };
+      },
+      createPlanarMirrorFallbackMaterial: (c: any, side: number) => {
+        const rec = {mat: {isNodeMaterial: true, isFallback: true, side, dispose() {}}, lastColor: {...c}, disposed: false};
+        createdFbHandles.push(rec);
+        return {
+          material: rec.mat,
+          setColor: (nc: any, ns: number) => {
+            rec.lastColor = {...nc};
+            rec.mat.side = ns;
+          },
+          dispose: () => {
+            rec.disposed = true;
+          },
+        };
+      },
+    };
+
+    const reg = getSharedRegistry();
+    installPlanarMirrors();
+    let glslShaderCalls = 0;
+    const wgCtrl = reg.createPlanarMirrorController!(
+      {
+        Color: THREE.Color,
+        FrontSide: THREE.FrontSide,
+        HalfFloatType: THREE.HalfFloatType,
+        LinearFilter: THREE.LinearFilter,
+        LinearMipmapLinearFilter: THREE.LinearMipmapLinearFilter,
+        Matrix4: THREE.Matrix4,
+        PerspectiveCamera: THREE.PerspectiveCamera,
+        ShaderMaterial: function FailingShaderMaterial() {
+          glslShaderCalls++;
+          throw new Error('WebGPU path must never instantiate raw GLSL ShaderMaterial');
+        },
+        UnsignedByteType: THREE.UnsignedByteType,
+        Vector3: THREE.Vector3,
+        WebGLRenderTarget: THREE.WebGLRenderTarget,
+      },
+      {webgpuShaderProvider: fakeProvider} as any,
+    );
+
+    const wgScene = new THREE.Scene();
+    const vOrig = new THREE.MeshStandardMaterial({metalness: 1, roughness: 0.04});
+    const cOrig = new THREE.MeshStandardMaterial({metalness: 1, roughness: 0.04});
+    const wgVanity = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.9), vOrig);
+    wgVanity.position.set(0.9, 1.25, 0);
+    wgVanity.userData.xr = {
+      planarMirror: {resolution: 512, samples: 8, anisotropy: 16, maxDistance: 10, maxBounces: 2, fallbackColor: '#d8d3ca'},
+    };
+    const wgCab = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 1.1), cOrig);
+    wgCab.position.set(0, 1.25, 0.4);
+    wgCab.rotation.y = Math.PI / 2;
+    wgCab.userData.xr = {
+      planarMirror: {resolution: 512, samples: 2, anisotropy: 8, maxDistance: 10, maxBounces: 2},
+    };
+    wgScene.add(wgVanity, wgCab);
+    wgScene.updateMatrixWorld(true);
+
+    const wgCam = new THREE.PerspectiveCamera(50, 1, 0.1, 50);
+    wgCam.position.set(1.0, 1.25, 1.2);
+    wgCam.lookAt(0.4, 1.25, 0);
+    wgCam.updateMatrixWorld(true);
+
+    const initialMrt = {tag: 'gtao-mrt'};
+    let curMrt: any = initialMrt;
+    let wgCurRt: any = {tag: 'prev-cube-rt'};
+    let wgRestoredFace: number | undefined;
+    let wgRestoredMip: number | undefined;
+    let wgClearCalls = 0;
+    const wgShadowMap: Record<string, unknown> = {};
+    const wgPasses: Array<{rt: any; coordSys: any; m10: number; m14: number; mrtDuring: any; autoClearDuring: boolean; matV: any; matC: any}> = [];
+    const wgRenderer = {
+      isWebGPURenderer: true,
+      initialized: true,
+      _initialized: true,
+      coordinateSystem: 2001,
+      autoClear: false,
+      autoClearColor: false,
+      autoClearDepth: false,
+      autoClearStencil: false,
+      shadowMap: wgShadowMap,
+      backend: {isWebGPUBackend: true, device: {limits: {maxTextureDimension2D: 4096}}},
+      getMaxAnisotropy: () => 12,
+      getMRT: () => curMrt,
+      setMRT: (m: any) => {
+        curMrt = m;
+      },
+      getRenderTarget: () => wgCurRt,
+      getActiveCubeFace: () => 2,
+      getActiveMipmapLevel: () => 1,
+      setRenderTarget: (rt: any, face?: number, mip?: number) => {
+        wgCurRt = rt;
+        wgRestoredFace = face;
+        wgRestoredMip = mip;
+      },
+      clear: () => {
+        wgClearCalls++;
+      },
+      render: (_s: any, c: any) => {
+        wgPasses.push({
+          rt: wgCurRt,
+          coordSys: c.coordinateSystem,
+          m10: c.projectionMatrix.elements[10]!,
+          m14: c.projectionMatrix.elements[14]!,
+          mrtDuring: curMrt,
+          autoClearDuring: wgRenderer.autoClear && wgRenderer.autoClearColor && wgRenderer.autoClearDepth && wgRenderer.autoClearStencil,
+          matV: wgVanity.material,
+          matC: wgCab.material,
+        });
+      },
+    } as any;
+
+    assert.equal(wgCtrl.collectFromScene(wgScene), 2);
+    // Deliberately omit depthZeroToOne (default false) -> must auto-enable [0,1] on WebGPUBackend!
+    assert.equal(wgCtrl.render(wgRenderer, wgScene, wgCam, false, false), 2);
+    assert.equal(glslShaderCalls, 0, 'WebGPU mirror render must instantiate zero raw GLSL ShaderMaterials');
+    assert.equal(wgCtrl.lastRenderedCount, 4);
+    assert.equal(wgClearCalls, 0, 'WebGPU path relies on autoClear=true instead of extra empty clear pass');
+    assert.equal(curMrt, initialMrt, 'MRT must be restored after WebGPU mirror passes');
+    assert.equal(wgRenderer.autoClear, false, 'autoClear must be restored after WebGPU mirror passes');
+    assert.equal(wgRenderer.autoClearColor, false);
+    assert.equal(wgRenderer.autoClearDepth, false);
+    assert.equal(wgRenderer.autoClearStencil, false);
+    assert.equal('autoUpdate' in wgShadowMap, false, 'Must not pollute WebGPURenderer.shadowMap with autoUpdate');
+    assert.equal(wgCurRt?.tag, 'prev-cube-rt');
+    assert.equal(wgRestoredFace, 2);
+    assert.equal(wgRestoredMip, 1);
+
+    // Verify primary Vanity RT (pass 1): HalfFloatType, 512x256, samples clamped 8->4, mipmaps + anisotropy 12
+    const vanityRt = wgPasses[1]!.rt;
+    assert.equal(vanityRt.width, 512);
+    assert.equal(vanityRt.height, 256);
+    assert.equal(vanityRt.texture.type, THREE.HalfFloatType);
+    assert.equal(vanityRt.samples, 4, 'WebGPU normalizes samples=8 -> 4');
+    assert.equal(vanityRt.texture.generateMipmaps, true);
+    assert.equal(vanityRt.texture.anisotropy, 12);
+    // Verify primary Cabinet RT (pass 3): 280x512, samples clamped 2->0 (1x)
+    const cabRt = wgPasses[3]!.rt;
+    assert.equal(cabRt.width, 280);
+    assert.equal(cabRt.height, 512);
+    assert.equal(cabRt.samples, 0, 'WebGPU normalizes samples=2 -> 0 (1x)');
+    // Verify coordinateSystem=2001, MRT=null, autoClear=true, and [0,1] NDC Z projection on every pass
+    const kVanity01 = computeKooimaMirrorCamera([1.0, 1.25, 1.2], [0, 0.8, 0], [1.8, 0.8, 0], [0, 1.7, 0], 0.003, 50, true)!;
+    assert.ok(Math.abs(wgPasses[1]!.m10 - kVanity01.projectionMatrix[10]!) < 1e-5, 'Must use [0,1] depth on WebGPUBackend');
+    assert.ok(Math.abs(wgPasses[1]!.m14 - kVanity01.projectionMatrix[14]!) < 1e-5);
+    for (const p of wgPasses) {
+      assert.equal(p.coordSys, 2001, 'virtualCamera.coordinateSystem must match WebGPURenderer');
+      assert.equal(p.mrtDuring, null, 'MRT must be disabled during mirror render passes');
+      assert.equal(p.autoClearDuring, true);
+    }
+    // Depth-3 vanity used TSL fallback NodeMaterial; depth-2 cabinet used a DISTINCT scratch NodeMaterial!
+    assert.equal(wgPasses[0]!.matV.isFallback, true);
+    assert.equal(wgPasses[1]!.matC.isNodeMaterial, true);
+    assert.notEqual(wgPasses[1]!.matC, wgCab.material, 'Depth-2 scratch pass must use dedicated NodeMaterial handle');
+    assert.equal((wgVanity.material as any).isNodeMaterial, true);
+    assert.equal((wgCab.material as any).isNodeMaterial, true);
+
+    // Uninitialized, device-lost, or reversedDepthBuffer WebGPURenderer falls back cleanly to PMREM
+    wgRenderer._initialized = false;
+    assert.equal(wgCtrl.render(wgRenderer, wgScene, wgCam), 0);
+    assert.equal(wgVanity.material, vOrig);
+    wgRenderer._initialized = true;
+    wgRenderer.initialized = false;
+    assert.equal(wgCtrl.render(wgRenderer, wgScene, wgCam), 0);
+    wgRenderer.initialized = true;
+    wgRenderer._isDeviceLost = true;
+    assert.equal(wgCtrl.render(wgRenderer, wgScene, wgCam), 0);
+    wgRenderer._isDeviceLost = false;
+    wgRenderer.reversedDepthBuffer = true;
+    assert.equal(wgCtrl.render(wgRenderer, wgScene, wgCam), 0);
+    assert.equal(wgVanity.material, vOrig);
+
+    // 10c. Switching to WebGPURenderer + WebGLBackend fallback disposes prior RTs/handles (0 VRAM leak),
+    //      clamps samples 8->4 (GL_MAX_SAMPLES), disables pre-resolve mipmapsAutoUpdate and invokes
+    //      backend.generateMipmaps(tex) AFTER render(), and uses [-1,1] NDC Z even if caller passes true!
+    const priorHandles = createdMirrorHandles.slice();
+    const priorVram = wgCtrl.vramUsageBytes;
+    const events: string[] = [];
+    let fbCurRt: any = null;
+    const fbPasses: Array<{rt: any; m10: number; m14: number; coordSys: any}> = [];
+    const wglBeRenderer = {
+      isWebGPURenderer: true,
+      initialized: true,
+      coordinateSystem: 2000,
+      autoClear: true,
+      backend: {
+        isWebGLBackend: true,
+        isWebGPUBackend: false,
+        extensions: {has: (e: string) => e === 'EXT_color_buffer_float'},
+        gl: {getParameter: (p: number) => (p === 0x8d57 ? 4 : 4096)},
+        generateMipmaps: (tex: any) => {
+          events.push(`genMip:${tex === fbCurRt?.texture}`);
+        },
+      },
+      getMaxAnisotropy: () => 8,
+      getMRT: () => null,
+      setMRT: () => {},
+      getRenderTarget: () => fbCurRt,
+      setRenderTarget: (rt: any) => {
+        fbCurRt = rt;
+      },
+      render: (_s: any, c: any) => {
+        events.push(`render:${fbCurRt.samples}`);
+        fbPasses.push({
+          rt: fbCurRt,
+          m10: c.projectionMatrix.elements[10]!,
+          m14: c.projectionMatrix.elements[14]!,
+          coordSys: c.coordinateSystem,
+        });
+      },
+    } as any;
+    assert.equal(wgCtrl.render(wglBeRenderer, wgScene, wgCam, false, true), 2);
+    assert.ok(priorHandles.every((h) => h.disposed), 'Renderer switch must dispose all previous TSL handles');
+    assert.ok(wgCtrl.vramUsageBytes <= priorVram * 2 && wgCtrl.vramUsageBytes > 0);
+    const fbVanityRt = fbPasses[1]!.rt;
+    assert.equal(fbVanityRt.samples, 4, 'WebGLBackend must clamp samples=8 to GL_MAX_SAMPLES=4');
+    assert.equal(fbVanityRt.texture.generateMipmaps, true);
+    assert.equal(fbVanityRt.texture.mipmapsAutoUpdate, false, 'WebGLBackend MSAA RT must defer mipmaps post-resolve');
+    assert.ok(events.includes('render:4') && events.includes('genMip:true'));
+    assert.equal(events[events.indexOf('render:4') + 1], 'genMip:true', 'generateMipmaps must run immediately after render()');
+    const kVanityGl = computeKooimaMirrorCamera([1.0, 1.25, 1.2], [0, 0.8, 0], [1.8, 0.8, 0], [0, 1.7, 0], 0.003, 50, false)!;
+    assert.equal(fbPasses[1]!.coordSys, 2000);
+    assert.ok(
+      Math.abs(fbPasses[1]!.m10 - kVanityGl.projectionMatrix[10]!) < 1e-5,
+      'WebGLBackend (coordSys=2000) must use [-1,1] NDC Z even when caller passes depthZeroToOne=true',
+    );
+    // Switching backend format in-place (HalfFloat true -> false) reallocates RT cleanly without leak
+    wglBeRenderer.backend.extensions.has = () => false;
+    wgCtrl.invalidate();
+    assert.equal(wgCtrl.render(wglBeRenderer, wgScene, wgCam, false, false), 2);
+    assert.equal(fbPasses[fbPasses.length - 1]!.rt.texture.type, THREE.UnsignedByteType);
+
+    wgCtrl.dispose();
+    assert.equal(wgCtrl.vramUsageBytes, 0);
+    assert.ok(createdMirrorHandles.length >= 8 && createdMirrorHandles.every((h) => h.disposed), 'All TSL mirror handles disposed');
+    assert.ok(createdFbHandles.length >= 2 && createdFbHandles.every((h) => h.disposed), 'All TSL fallback handles disposed');
+    assert.equal(wgVanity.material, vOrig);
+    assert.equal(wgCab.material, cOrig);
   }
 
   console.log('planar_mirror_test: ALL PASSED');
