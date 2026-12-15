@@ -30,7 +30,7 @@ import {
 import {GTAOPass} from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import {FullScreenQuad} from 'three/examples/jsm/postprocessing/Pass.js';
 import {GTAOBlendShader} from 'three/examples/jsm/shaders/GTAOShader.js';
-import {resolveScreenSpaceAOConfig} from './ao-config';
+import {isExcludedFromScreenSpaceAO, resolveScreenSpaceAOConfig} from './ao-config';
 import {installScreenSpaceAOProvider, screenSpaceAOPlugin} from './gtao-plugin';
 import type {ScreenSpaceAOProvider} from './plugin';
 
@@ -52,23 +52,7 @@ interface ViewerAOState {
 const states = new WeakMap<object, ViewerAOState>();
 
 function excludeFromAO(object: THREE.Object3D): boolean {
-  const o = object as THREE.Object3D & {
-    isPoints?: boolean;
-    isLine?: boolean;
-    isLine2?: boolean;
-    isSprite?: boolean;
-    material?: THREE.Material | THREE.Material[];
-  };
-  if (o.isPoints || o.isLine || o.isLine2 || o.isSprite) return true;
-  if (o.userData?.['noAO'] === true || o.userData?.['__tlNoAO'] === true) return true;
-  const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
-  return mats.some((m) => {
-    const mm = m as THREE.Material & {transmission?: number};
-    return (
-      (mm.transparent && mm.opacity < 0.99) ||
-      (typeof mm.transmission === 'number' && mm.transmission > 0.01)
-    );
-  });
+  return isExcludedFromScreenSpaceAO(object as THREE.Object3D & {isPoints?: boolean});
 }
 
 function createState(

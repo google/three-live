@@ -88,6 +88,8 @@ final class LandscapeKitTests: XCTestCase {
       habit: 'spreading',
       height: 7.0,
       spread: 6.5,
+      trunkDiameter: 0.7,
+      barkUvScale: 0.9,
       crown: { leafSize: 0.14, clearZones: [{ minX: 1.0, maxX: 5.0, clearHeight: 5.0 }] },
       seed: 11,
       detail: 'low',
@@ -132,6 +134,72 @@ final class LandscapeKitTests: XCTestCase {
     } else {
       XCTFail("Unable to inspect LandFence primitives in compiled GLB")
     }
+
+    // Verify LandOak Trunk emits neutral vertex-color AO (COLOR_0) with barkUvScale enabled
+    if let jsonLen = glb.count >= 20 ? Int(glb.subdata(in: 12..<16).withUnsafeBytes { $0.load(as: UInt32.self) }) : nil,
+       glb.count >= 20 + jsonLen,
+       let gltf = try JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jsonLen))) as? [String: Any],
+       let nodes = gltf["nodes"] as? [[String: Any]],
+       let meshes = gltf["meshes"] as? [[String: Any]],
+       let oakNode = nodes.first(where: { ($0["name"] as? String) == "LandOak" }),
+       let childIdxs = oakNode["children"] as? [Int],
+       let trunkNode = childIdxs.compactMap({ $0 < nodes.count ? nodes[$0] : nil }).first(where: { ($0["name"] as? String) == "Trunk" }),
+       let tMeshIdx = trunkNode["mesh"] as? Int,
+       tMeshIdx < meshes.count,
+       let tPrims = meshes[tMeshIdx]["primitives"] as? [[String: Any]],
+       let attrs = tPrims.first?["attributes"] as? [String: Any] {
+      XCTAssertNotNil(attrs["COLOR_0"], "createTree Trunk should emit vertex-color AO (COLOR_0)")
+    } else {
+      XCTFail("Unable to inspect LandOak Trunk primitive in compiled GLB")
+    }
+  }
+
+  private static let texturedBarkScript = """
+    const bark = new THREE.MeshStandardMaterial({
+      ...THREE.ProceduralTexture.wood({ color: 0x6b4a32, scale: 6, seed: 3, normalStrength: 0 }),
+      roughness: 0.9,
+    });
+    const tree = THREE.Landscape.createTree(
+      { habit: 'oval', height: 6, foliage: false, seed: 21, detail: 'low' },
+      { bark }
+    );
+    tree.name = 'TexturedOak';
+    scene.add(tree);
+    """
+
+  /// Custom textured bark keeps neutral COLOR_0 vertex AO (glTF COLOR_0 × baseColorTexture),
+  /// texture images are stored as GLB BIN bufferViews, and USDZ wires the AO into
+  /// UsdPreviewSurface `occlusion` via `primvars:displayOcclusion`.
+  func testTexturedBarkKeepsVertexAOAndBufferViewImages() async throws {
+    let glb = try await ThreeCompiler.compile(Self.texturedBarkScript)
+    let jsonLen = Int(glb.subdata(in: 12..<16).withUnsafeBytes { $0.load(as: UInt32.self) })
+    let gltf = try XCTUnwrap(
+      try JSONSerialization.jsonObject(with: glb.subdata(in: 20..<(20 + jsonLen))) as? [String: Any])
+    let nodes = try XCTUnwrap(gltf["nodes"] as? [[String: Any]])
+    let meshes = try XCTUnwrap(gltf["meshes"] as? [[String: Any]])
+    let materials = try XCTUnwrap(gltf["materials"] as? [[String: Any]])
+    let trunk = try XCTUnwrap(nodes.first { ($0["name"] as? String) == "Trunk" && $0["mesh"] != nil })
+    let prim = try XCTUnwrap((meshes[try XCTUnwrap(trunk["mesh"] as? Int)]["primitives"] as? [[String: Any]])?.first)
+    let attrs = try XCTUnwrap(prim["attributes"] as? [String: Any])
+    XCTAssertNotNil(attrs["COLOR_0"], "Textured custom bark must keep COLOR_0 vertex AO")
+    let mat = materials[try XCTUnwrap(prim["material"] as? Int)]
+    let pbr = try XCTUnwrap(mat["pbrMetallicRoughness"] as? [String: Any])
+    XCTAssertNotNil(pbr["baseColorTexture"], "Textured bark keeps its baseColorTexture")
+
+    let images = try XCTUnwrap(gltf["images"] as? [[String: Any]])
+    XCTAssertFalse(images.isEmpty)
+    for img in images {
+      XCTAssertNil(img["uri"], "GLB images must not use data: URIs")
+      XCTAssertNotNil(img["bufferView"] as? Int)
+      XCTAssertEqual(img["mimeType"] as? String, "image/png")
+    }
+    let jsonText = String(decoding: glb.subdata(in: 20..<(20 + jsonLen)), as: UTF8.self)
+    XCTAssertFalse(jsonText.contains("data:image/"))
+
+    let usdz = try await ThreeCompiler.compileUSDZ(Self.texturedBarkScript)
+    let usda = String(decoding: usdz, as: UTF8.self)
+    XCTAssertTrue(usda.contains("primvars:displayOcclusion"), "USDZ must carry bark vertex AO")
+    XCTAssertTrue(usda.contains("VertexOcclusionReader.outputs:result"), "USDZ must wire AO into occlusion")
   }
 
   func testLandscapeSemanticPackRegistersAndCompiles() async throws {
