@@ -23,6 +23,7 @@ import {
 } from './ai-protocol';
 import {
   getSimTimeMs,
+  markCallbackRandomUsed,
   resetCompilerState,
   resolveActiveScene,
   setSimTimeMs,
@@ -1450,6 +1451,14 @@ export function installSandboxHardening(
   // functions are frozen before freezing built-ins.
   const origDateNow = Date.now.bind(Date);
   const VIRTUAL_EPOCH_MS = 1700000000000;
+  try {
+    const origMathRandom = Math.random.bind(Math);
+    const wrappedMathRandom = Object.freeze(() => {
+      markCallbackRandomUsed();
+      return origMathRandom();
+    });
+    Math.random = wrappedMathRandom;
+  } catch {}
   try {
     const frozenDateNow = Object.freeze(() => {
       const simMs = getSimTimeMs();

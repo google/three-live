@@ -22,6 +22,7 @@
 import {
   isInStep,
   nextCompilerSeq,
+  recordCallbackMixerCall,
   recordConstructedScene,
   recordEffectComposer,
   recordMixerAction,
@@ -1451,6 +1452,8 @@ export class SafeTextureLoader {
  * `dispose`) while throwing `TL111` on genuinely unsupported low-level WebGL
  * methods (`setRenderTarget`, `readRenderTargetPixels`, `compile`, `getContext`).
  */
+const WRAPPED_MIXER_ACTIONS = new WeakSet<object>();
+
 export class TrackedAnimationMixer extends RawThree.AnimationMixer {
   public override clipAction(
     clip: RawThree.AnimationClip,
@@ -1470,6 +1473,22 @@ export class TrackedAnimationMixer extends RawThree.AnimationMixer {
           clip: resolvedClip,
           root: optionalRoot ?? this.getRoot(),
         });
+        if (!WRAPPED_MIXER_ACTIONS.has(action)) {
+          WRAPPED_MIXER_ACTIONS.add(action);
+          for (const method of ['play', 'stop'] as const) {
+            const orig = (action as unknown as Record<string, unknown>)[method];
+            if (typeof orig === 'function') {
+              Object.defineProperty(action, method, {
+                configurable: true,
+                writable: true,
+                value(...args: unknown[]) {
+                  recordCallbackMixerCall(method, resolvedClip, action);
+                  return (orig as (...a: unknown[]) => unknown).apply(action, args);
+                },
+              });
+            }
+          }
+        }
       }
     }
     return action;

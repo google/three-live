@@ -384,7 +384,13 @@ export function compileInteractivityGraph(
           act.colors.length > 0
         ) {
           const cDur = typeof act.duration === 'number' ? act.duration : 0.25;
-          const ptr = `/materials/${Math.max(0, matIdx)}/pbrMetallicRoughness/baseColorFactor`;
+          const tMatIdx =
+            typeof act.materialIndex === 'number' &&
+            Number.isInteger(act.materialIndex) &&
+            act.materialIndex >= 0
+              ? act.materialIndex
+              : matOf(targetOf(act, nodeIdx));
+          const ptr = `/materials/${Math.max(0, tMatIdx)}/pbrMetallicRoughness/baseColorFactor`;
           const varIdx = addVar(`__color_idx_${nodeIdx}_${aIdx}`, 'int', 0);
           const getIdx = addNode('variable/get', {configuration: {variable: varIdx}});
           const addIdx = addNode('math/add', {
@@ -426,6 +432,78 @@ export function compileInteractivityGraph(
             },
           };
           entries.push(setIdx);
+        } else if (
+          kind === 'cycleStates' &&
+          Array.isArray(act.states) &&
+          act.states.length >= 2
+        ) {
+          const sDur = typeof act.duration === 'number' ? act.duration : 0.35;
+          const varIdx = addVar(`__state_idx_${nodeIdx}_${aIdx}`, 'int', 0);
+          const getIdx = addNode('variable/get', {configuration: {variable: varIdx}});
+          const addIdx = addNode('math/add', {
+            values: {a: link(getIdx), b: {value: 1}},
+          });
+          const remIdx = addNode('math/rem', {
+            values: {a: link(addIdx), b: {value: act.states.length}},
+          });
+          const setIdx = addNode('variable/set', {
+            configuration: {variable: varIdx},
+            values: {value: link(remIdx)},
+          });
+          const flows: Record<string, {node: number}> = {};
+          for (let sIdx = 0; sIdx < act.states.length; sIdx++) {
+            const ops = Array.isArray(act.states[sIdx]) ? act.states[sIdx] : [];
+            const opNodes: number[] = [];
+            for (const op of ops) {
+              if (!op || typeof op !== 'object') continue;
+              const ptr =
+                typeof op.pointer === 'string' && op.pointer
+                  ? op.pointer
+                  : resolvePtr(
+                      targetOf(op, nodeIdx),
+                      matOf(targetOf(op, nodeIdx)),
+                      op.property,
+                    );
+              if (op.value === undefined) continue;
+              const opDur =
+                typeof op.duration === 'number' ? op.duration : sDur;
+              const useInterp =
+                op.interpolate !== false &&
+                typeof op.value !== 'boolean' &&
+                opDur > 0;
+              opNodes.push(
+                useInterp
+                  ? addNode('pointer/interpolate', {
+                      configuration: {pointer: ptr},
+                      values: {value: {value: op.value}, duration: {value: opDur}},
+                    })
+                  : addNode('pointer/set', {
+                      configuration: {pointer: ptr},
+                      values: {value: {value: op.value}},
+                    }),
+              );
+            }
+            if (opNodes.length === 1) {
+              flows[String(sIdx)] = {node: opNodes[0]!};
+            } else if (opNodes.length > 1) {
+              const seqFlows: Record<string, {node: number}> = {};
+              opNodes.forEach((n, i) => {
+                seqFlows[String(i)] = {node: n};
+              });
+              flows[String(sIdx)] = {node: addNode('flow/sequence', {flows: seqFlows})};
+            }
+          }
+          if (Object.keys(flows).length > 0) {
+            graphNodes[setIdx].flows = {
+              out: {
+                node: addNode('flow/switch', {
+                  values: {selection: link(getIdx)},
+                  flows,
+                }),
+              },
+            };
+            entries.push(setIdx);
+          }
         } else if (kind === 'playAnimation') {
           const playCfg: Record<string, unknown> = {
             animation: act.animation ?? act.clip ?? act.clipName ?? 0,
@@ -488,13 +566,15 @@ export function compileInteractivityGraph(
           });
           const notIdx = addNode('math/not', {values: {a: link(getIdx)}});
           const fwdIdx = addNode('animation/start', {
-            configuration: {...baseCfg},
+            configuration: act.stopOnToggle ? {animation: animRef} : {...baseCfg},
             values: {speed: {value: speedMag}},
           });
-          const revIdx = addNode('animation/start', {
-            configuration: {...baseCfg},
-            values: {speed: {value: -speedMag}},
-          });
+          const revIdx = act.stopOnToggle
+            ? addNode('animation/stop')
+            : addNode('animation/start', {
+                configuration: {...baseCfg},
+                values: {speed: {value: -speedMag}},
+              });
           const setIdx = addNode('variable/set', {
             configuration: {variable: varIdx},
             values: {value: link(notIdx)},

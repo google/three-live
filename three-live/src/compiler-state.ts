@@ -51,7 +51,18 @@ export interface TrackedEffectComposer {
   syncBloomForScene(scene: any): void;
 }
 
+export interface TrackedMixerCall {
+  readonly op: 'play' | 'stop';
+  readonly clipName: string;
+  // tslint:disable-next-line:no-any
+  readonly clip: any;
+  // tslint:disable-next-line:no-any
+  readonly action: any;
+}
+
+const realDateNow = Date.now.bind(Date);
 const MAX_TRACKED_MIXER_ACTIONS = 64;
+const MAX_TRACKED_MIXER_CALLS = 64;
 const MAX_TRACKED_SCENES = 16;
 const MAX_TRACKED_CONTROLS = 16;
 const MAX_TRACKED_COMPOSERS = 16;
@@ -64,6 +75,9 @@ let rafIsMs = true;
 let inStep = false;
 let probedAtZero = false;
 let interactivityFired = false;
+let callbackTraceDepth = 0;
+let callbackRandomUsed = false;
+const callbackMixerCalls: TrackedMixerCall[] = [];
 // tslint:disable-next-line:no-any
 let capturedScene: any = null;
 // tslint:disable-next-line:no-any
@@ -109,6 +123,8 @@ export function setRafCallback(
   cb: ((timeMs: number) => unknown) | null,
   isMs = true,
 ): void {
+  // Never let a traced callback or animation step overwrite/clear the scene's rAF loop.
+  if (inStep) return;
   if (typeof cb === 'function') {
     rafCb = cb;
     rafIsMs = isMs;
@@ -118,6 +134,11 @@ export function setRafCallback(
     rafIsMs = true;
     probedAtZero = false;
   }
+}
+
+/** Real wall-clock milliseconds, immune to virtual-clock `Date.now` patching in hardened VMs. */
+export function getRealNowMs(): number {
+  return realDateNow();
 }
 
 export function isInStep(): boolean {
@@ -282,6 +303,51 @@ export function getMixerActions(): readonly TrackedMixerAction[] {
   return mixerActions;
 }
 
+export function isTracingCallbacks(): boolean {
+  return callbackTraceDepth > 0;
+}
+
+export function beginCallbackMixerTrace(): void {
+  callbackTraceDepth++;
+  callbackRandomUsed = false;
+  callbackMixerCalls.length = 0;
+}
+
+export function markCallbackRandomUsed(): void {
+  if (callbackTraceDepth > 0) {
+    callbackRandomUsed = true;
+  }
+}
+
+export function resetCallbackRandomUsed(): void {
+  callbackRandomUsed = false;
+}
+
+export function wasCallbackRandomUsed(): boolean {
+  return callbackRandomUsed;
+}
+
+export function takeCallbackMixerCalls(): TrackedMixerCall[] {
+  const out = callbackMixerCalls.slice();
+  callbackMixerCalls.length = 0;
+  return out;
+}
+
+export function endCallbackMixerTrace(): void {
+  if (callbackTraceDepth > 0) callbackTraceDepth--;
+  callbackRandomUsed = false;
+  callbackMixerCalls.length = 0;
+}
+
+// tslint:disable-next-line:no-any
+export function recordCallbackMixerCall(op: 'play' | 'stop', clip: any, action?: any): void {
+  if (callbackTraceDepth <= 0) return;
+  if (callbackMixerCalls.length >= MAX_TRACKED_MIXER_CALLS) return;
+  const clipName =
+    typeof clip?.name === 'string' && clip.name.trim() ? clip.name.trim() : '';
+  callbackMixerCalls.push({op, clipName, clip, action});
+}
+
 // tslint:disable-next-line:no-any
 function hasSceneChildren(s: any): boolean {
   return Boolean(s && typeof s === 'object' && Array.isArray(s.children) && s.children.length > 0);
@@ -346,4 +412,7 @@ export function resetCompilerState(): void {
   mixerActions.length = 0;
   trackedOrbitControls.length = 0;
   trackedEffectComposers.length = 0;
+  callbackTraceDepth = 0;
+  callbackRandomUsed = false;
+  callbackMixerCalls.length = 0;
 }

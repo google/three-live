@@ -48,6 +48,7 @@ import {
   syncEffectComposersForScene,
   wasInteractivityFired,
 } from './compiler-state';
+import {installCallbackTracer} from './callback-tracer';
 import {compileInteractivityGraph} from './interactivity-compiler';
 import {
   configureSecurityLimits,
@@ -1650,6 +1651,7 @@ if (typeof window !== 'undefined') {
 if (!getSharedRegistry().tslNonPbrLowerer) {
   getSharedRegistry().tslNonPbrLowerer = lowerNonPbrMaterialToTsl;
 }
+installCallbackTracer(getSharedRegistry());
 
 if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
   getSharedRegistry().validateXRTraits = validateXRTraits;
@@ -2023,6 +2025,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
      * the web exporter.
      */
     const rawNodes: any[] = [];
+    const rawNodeObjects: any[] = [];
     const variantNames: string[] = [];
     /** Per-node `userData.interactivity`, kept off `rawNodes` (read by Rust). */
     const nodeInteractivity: unknown[] = [];
@@ -2365,7 +2368,12 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
             : null,
         interactivity_events_json:
           interEvents.length > 0 ? JSON.stringify(interEvents) : null,
-        interactivity_raw_json: inter ? JSON.stringify(inter) : null,
+        interactivity_raw_json:
+          inter &&
+          typeof inter === 'object' &&
+          Object.keys(inter as Record<string, unknown>).length > 0
+            ? JSON.stringify(inter)
+            : null,
         ...(node.userData?.__tlAOTarget === 1 ? {ao_target: true} : {}),
         ...(hasXR ? serializeXRForCompiler(safeXR) : {}),
         ...(isInstanced
@@ -2382,6 +2390,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
             }
           : {}),
       });
+      rawNodeObjects.push(node);
       nodeInteractivity.push(inter);
       if (inter) anyNodeInteractivity = true;
       // One past the Rust cap is enough for it to reject the scene; stop
@@ -2742,6 +2751,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           'setProperty',
           'toggleVisibility',
           'cycleMaterialColor',
+          'cycleStates',
           'playAnimation',
           'stopAnimation',
           'toggleAnimation',
@@ -2791,8 +2801,31 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           }
         };
         const interObj = inter as Record<string, unknown>;
+        const liveInter = rawNodeObjects[i]?.userData?.interactivity as
+          | Record<string, unknown>
+          | undefined;
+        const CALLBACK_TRIGGERS = new Set([
+          'onSelect',
+          'onClick',
+          'toggle',
+          'onActivate',
+          'onHoverIn',
+          'onHoverOut',
+          'update',
+        ]);
+        const hasLiveCallback = Boolean(
+          liveInter &&
+            typeof liveInter === 'object' &&
+            !Array.isArray(liveInter) &&
+            Array.from(CALLBACK_TRIGGERS).some(
+              (ck) => typeof liveInter[ck] === 'function',
+            ),
+        );
         for (const key of Object.keys(interObj)) {
           if (!VALID_TRIGGERS.has(key)) {
+            if (hasLiveCallback) {
+              continue;
+            }
             const lowerK = key.toLowerCase();
             const suggested =
               lowerK === 'onclick' ||
@@ -2851,21 +2884,50 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     // building per-node stubs (a measurable cost for large hierarchies).
     let interactivityExt: Record<string, unknown> | null = null;
     if (anyNodeInteractivity || hasSceneGraph) {
+      const nodeStubs = rawNodes.map((n, i) => ({
+        name: n.name,
+        ...(n.mesh >= 0 ? {mesh: n.mesh} : {}),
+        ...(isDefault(n.translation, [0, 0, 0])
+          ? {}
+          : {translation: n.translation}),
+        ...(isDefault(n.rotation, [0, 0, 0, 1])
+          ? {}
+          : {rotation: n.rotation}),
+        ...(isDefault(n.scale, [1, 1, 1]) ? {} : {scale: n.scale}),
+        ...(n.visible === false
+          ? {extensions: {KHR_node_visibility: {visible: false}}}
+          : {}),
+        extras: nodeInteractivity[i]
+          ? {interactivity: nodeInteractivity[i]}
+          : undefined,
+      }));
+      const cbTracer = getSharedRegistry().traceInteractivityCallbacks;
+      if (typeof cbTracer === 'function') {
+        cbTracer({
+          scene: activeScene,
+          nodeObjects: rawNodeObjects,
+          gltfNodes: nodeStubs,
+          materialObjects: materialRefs,
+          gltfMaterials: materials,
+          gltfAnimations: Array.isArray(activeScene.animations)
+            ? activeScene.animations
+            : [],
+          budgetMs: Math.min(
+            500,
+            Math.max(50, Math.floor(securityLimits.maxExecTimeMs / 4)),
+          ),
+          recordDiagnostic: (d: {
+            code: string;
+            message: string;
+            hint?: string;
+            nodeName?: string;
+          }) => {
+            pushDiag(d.code, d.message, d.hint || '', d.nodeName);
+          },
+        });
+      }
       interactivityExt = compileInteractivityGraph(
-        rawNodes.map((n, i) => ({
-          name: n.name,
-          ...(n.mesh >= 0 ? {mesh: n.mesh} : {}),
-          ...(isDefault(n.translation, [0, 0, 0])
-            ? {}
-            : {translation: n.translation}),
-          ...(isDefault(n.rotation, [0, 0, 0, 1])
-            ? {}
-            : {rotation: n.rotation}),
-          ...(isDefault(n.scale, [1, 1, 1]) ? {} : {scale: n.scale}),
-          extras: nodeInteractivity[i]
-            ? {interactivity: nodeInteractivity[i]}
-            : undefined,
-        })),
+        nodeStubs,
         rawMeshes.map((m) => ({
           primitives: m.raw_groups
             ? Array.from({length: m.raw_groups.length / 4}, (_, k) => ({
