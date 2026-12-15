@@ -572,10 +572,19 @@ export function decimateTrack(
             // Force split across near-180deg rotations to avoid ambiguous SLERP path
             err = Math.PI;
           } else {
-            let ix = q0x + (q1x - q0x) * u;
-            let iy = q0y + (q1y - q0y) * u;
-            let iz = q0z + (q1z - q0z) * u;
-            let iw = q0w + (q1w - q0w) * u;
+            // glTF LINEAR rotation samplers use slerp, so measure against slerp.
+            const theta = Math.acos(Math.min(1, endDot));
+            const sinT = Math.sin(theta);
+            let w0 = 1 - u;
+            let w1 = u;
+            if (sinT > 1e-6) {
+              w0 = Math.sin((1 - u) * theta) / sinT;
+              w1 = Math.sin(u * theta) / sinT;
+            }
+            let ix = q0x * w0 + q1x * w1;
+            let iy = q0y * w0 + q1y * w1;
+            let iz = q0z * w0 + q1z * w1;
+            let iw = q0w * w0 + q1w * w1;
             const il = Math.hypot(ix, iy, iz, iw) || 1;
             ix /= il;
             iy /= il;
@@ -630,6 +639,217 @@ export function decimateTrack(
     dst++;
   }
   return {times: outTimes, values: outValues};
+}
+
+/** Smallest key-time step that stays strictly increasing after float32 rounding. */
+function keyTimeEps(t: number): number {
+  return Math.max(1e-4, Math.abs(t) * 2e-6);
+}
+
+/**
+ * Makes `KeyframeTrack` times valid glTF sampler input (strictly increasing,
+ * non-negative, float32-distinct) while preserving Three.js playback:
+ * keys before t=0 are replaced by a key interpolated at t=0, duplicate
+ * (discontinuity) keys are nudged by a tiny epsilon, and out-of-order or
+ * non-finite keys are dropped (counted in `dropped`).
+ */
+export function sanitizeKeyframeTimes(
+  times: ArrayLike<number>,
+  values: ArrayLike<number | boolean>,
+  discrete: boolean,
+): {times: Float32Array; values: Array<number | boolean>; dropped: number} {
+  const n = Math.floor(times.length);
+  const stride = n > 0 ? Math.max(1, Math.floor(values.length / n)) : 1;
+  let dropped = 0;
+  const keyT: number[] = [];
+  const keyI: number[] = [];
+  for (let k = 0; k < n; k++) {
+    const t = Number(times[k]);
+    if (!Number.isFinite(t)) {
+      dropped++;
+      continue;
+    }
+    keyT.push(t);
+    keyI.push(k);
+  }
+  const outT: number[] = [];
+  const outV: Array<number | boolean> = [];
+  const pushKey = (t: number, src: number, src2 = -1, u = 0): void => {
+    outT.push(t);
+    for (let c = 0; c < stride; c++) {
+      const a = values[src * stride + c]!;
+      if (src2 < 0 || discrete || typeof a !== 'number') {
+        outV.push(a);
+      } else {
+        const b = Number(values[src2 * stride + c]);
+        outV.push(a + (b - a) * u);
+      }
+    }
+  };
+  let first = 0;
+  while (first < keyT.length && keyT[first]! < 0) first++;
+  if (first > 0) {
+    if (first === keyT.length) {
+      pushKey(0, keyI[keyT.length - 1]!);
+    } else if (keyT[first]! > 0) {
+      const t0 = keyT[first - 1]!;
+      const t1 = keyT[first]!;
+      pushKey(0, keyI[first - 1]!, keyI[first]!, (0 - t0) / (t1 - t0));
+    }
+  }
+  for (let k = first; k < keyT.length; k++) {
+    let t = keyT[k]!;
+    const last = outT.length > 0 ? outT[outT.length - 1]! : -Infinity;
+    if (Math.fround(t) <= Math.fround(last)) {
+      if (t < last) {
+        dropped++;
+        continue;
+      }
+      // Equal times encode a discontinuity: keep it as a near-instant jump.
+      const next = k + 1 < keyT.length ? keyT[k + 1]! : Infinity;
+      t = last + keyTimeEps(last);
+      if (Math.fround(t) >= Math.fround(next)) {
+        const prev2 = outT.length > 1 ? outT[outT.length - 2]! : -Infinity;
+        const back = last - keyTimeEps(last);
+        if (outT.length > 1 && back >= 0 && Math.fround(back) > Math.fround(prev2)) {
+          outT[outT.length - 1] = back;
+          t = last;
+        } else {
+          dropped++;
+          continue;
+        }
+      }
+    }
+    pushKey(t, keyI[k]!);
+  }
+  return {times: new Float32Array(outT), values: outV, dropped};
+}
+
+/** Sorted key times with float32-equal duplicates removed (glTF input). */
+function sortedUniqueF32Times(set: Iterable<number>): Float32Array {
+  const sorted = Array.from(set).sort((a, b) => a - b);
+  const out: number[] = [];
+  for (const t of sorted) {
+    if (out.length === 0 || Math.fround(t) > Math.fround(out[out.length - 1]!)) out.push(t);
+  }
+  return new Float32Array(out);
+}
+
+/**
+ * Per-segment Three.js `CubicInterpolant` neighbors and weights for the
+ * segment starting at key `k` (endings: 2400 ZeroCurvature, 2401 ZeroSlope,
+ * 2402 WrapAround), mirroring `CubicInterpolant.intervalChanged_`.
+ */
+function threeCubicSegment(
+  times: ArrayLike<number>,
+  k: number,
+  endStart: number,
+  endEnd: number,
+): {iPrev: number; iNext: number; wP: number; wN: number} {
+  const n = times.length;
+  const i1 = k + 1;
+  const t0 = times[k]!;
+  const t1 = times[i1]!;
+  let iPrev = k - 1;
+  let tPrev = k >= 1 ? times[k - 1]! : NaN;
+  if (k < 1) {
+    if (endStart === 2401) {
+      iPrev = i1;
+      tPrev = 2 * t0 - t1;
+    } else if (endStart === 2402) {
+      iPrev = n - 2;
+      tPrev = t0 + times[n - 2]! - times[n - 1]!;
+    } else {
+      iPrev = i1;
+      tPrev = t1;
+    }
+  }
+  let iNext = k + 2;
+  let tNext = k + 2 < n ? times[k + 2]! : NaN;
+  if (k + 2 >= n) {
+    if (endEnd === 2401) {
+      iNext = i1;
+      tNext = 2 * t1 - t0;
+    } else if (endEnd === 2402) {
+      iNext = 1;
+      tNext = t1 + times[1]! - times[0]!;
+    } else {
+      iNext = i1 - 1;
+      tNext = t0;
+    }
+  }
+  const halfDt = (t1 - t0) * 0.5;
+  const wP = halfDt / (t0 - tPrev);
+  const wN = halfDt / (tNext - t1);
+  return {
+    iPrev,
+    iNext,
+    wP: Number.isFinite(wP) ? wP : 0,
+    wN: Number.isFinite(wN) ? wN : 0,
+  };
+}
+
+/**
+ * Value and one-sided time derivative of a Three.js keyframe track at `t`
+ * (`side` -1 = left limit, 1 = right limit) for STEP / LINEAR / SMOOTH
+ * (`CubicInterpolant`) interpolation; holds the end keys outside the range.
+ */
+export function evalThreeTrackVD(
+  times: Float32Array,
+  vals: ArrayLike<number>,
+  comps: number,
+  mode: 'STEP' | 'LINEAR' | 'SMOOTH',
+  endStart: number,
+  endEnd: number,
+  t: number,
+  side: 1 | -1,
+): {v: number[]; d: number[]} {
+  const n = times.length;
+  const hold = (k: number) => ({
+    v: Array.from({length: comps}, (_, c) => Number(vals[k * comps + c] ?? 0)),
+    d: new Array<number>(comps).fill(0),
+  });
+  if (n === 0) return {v: new Array(comps).fill(0), d: new Array(comps).fill(0)};
+  if (n === 1 || t < times[0]! || (t === times[0]! && side < 0)) return hold(0);
+  if (t > times[n - 1]! || (t === times[n - 1]! && side > 0)) return hold(n - 1);
+  let k = 0;
+  while (k < n - 2 && (side > 0 ? times[k + 1]! <= t : times[k + 1]! < t)) k++;
+  const t0 = times[k]!;
+  const t1 = times[k + 1]!;
+  const dt = t1 - t0;
+  if (mode === 'STEP' || !(dt > 0)) return hold(t >= t1 && side > 0 ? k + 1 : k);
+  const p = (t - t0) / dt;
+  const v: number[] = new Array(comps);
+  const d: number[] = new Array(comps);
+  if (mode === 'LINEAR') {
+    for (let c = 0; c < comps; c++) {
+      const a = vals[k * comps + c]!;
+      const b = vals[(k + 1) * comps + c]!;
+      v[c] = a + (b - a) * p;
+      d[c] = (b - a) / dt;
+    }
+    return {v, d};
+  }
+  const {iPrev, iNext, wP, wN} = threeCubicSegment(times, k, endStart, endEnd);
+  const pp = p * p;
+  const ppp = pp * p;
+  const sP = -wP * ppp + 2 * wP * pp - wP * p;
+  const s0 = (1 + wP) * ppp + (-1.5 - 2 * wP) * pp + (-0.5 + wP) * p + 1;
+  const s1 = (-1 - wN) * ppp + (1.5 + wN) * pp + 0.5 * p;
+  const sN = wN * ppp - wN * pp;
+  const dP = -3 * wP * pp + 4 * wP * p - wP;
+  const d0 = 3 * (1 + wP) * pp + 2 * (-1.5 - 2 * wP) * p + (-0.5 + wP);
+  const d1 = 3 * (-1 - wN) * pp + 2 * (1.5 + wN) * p + 0.5;
+  const dN = 3 * wN * pp - 2 * wN * p;
+  for (let c = 0; c < comps; c++) {
+    const xP = vals[iPrev * comps + c]!;
+    const x0 = vals[k * comps + c]!;
+    const x1 = vals[(k + 1) * comps + c]!;
+    const xN = vals[iNext * comps + c]!;
+    v[c] = sP * xP + s0 * x0 + s1 * x1 + sN * xN;
+    d[c] = (dP * xP + d0 * x0 + d1 * x1 + dN * xN) / dt;
+  }
+  return {v, d};
 }
 
 /** Options controlling animation baking during GLB / USDZ serialization. */
@@ -986,6 +1206,46 @@ export function auditSceneForLowering(
           hint: 'Bind a THREE.Skeleton via mesh.bind(skeleton) and provide full-length skinIndex + skinWeight BufferAttributes.',
         });
       } else {
+        {
+          // Three.js applies skinWeight as authored (no renormalization) and
+          // collapses zero-weight vertices to the bind-space origin; glTF
+          // requires normalized weights, so the export cannot match those.
+          const swArr = swAttr.array as ArrayLike<number>;
+          const siArr = siAttr.array as ArrayLike<number>;
+          let zeroW = 0;
+          let unnormW = 0;
+          for (let vi = 0; vi < vCnt; vi++) {
+            let sum = 0;
+            for (let k = 0; k < 4; k++) {
+              const w = Number(swArr[vi * 4 + k]);
+              const j = Math.floor(Number(siArr[vi * 4 + k]));
+              if (Number.isFinite(w) && w > 0 && j >= 0 && j < bones.length) sum += w;
+            }
+            if (sum <= 1e-8) zeroW++;
+            else if (Math.abs(sum - 1) > 1e-3) unnormW++;
+          }
+          if (zeroW > 0 || unnormW > 0) {
+            push({
+              code: 'TL114',
+              severity: 'warning',
+              symbol: 'SkinnedMesh.skinWeight',
+              nodeName,
+              message: `SkinnedMesh '${nodeName ?? ''}': ${zeroW} zero-weight and ${unnormW} unnormalized skin vertices are normalized on export (Three.js uses raw weights).`,
+              hint: 'geometry.normalizeSkinWeights()',
+            });
+          }
+          const si1 = geo?.attributes?.skinIndex1;
+          const sw1 = geo?.attributes?.skinWeight1;
+          if (si1?.array || sw1?.array) {
+            push({
+              code: 'TL114',
+              severity: 'warning',
+              symbol: 'SkinnedMesh.skinIndex1',
+              nodeName,
+              message: `SkinnedMesh '${nodeName ?? ''}': skinIndex1/skinWeight1 are ignored by Three.js and not exported.`,
+            });
+          }
+        }
         if (bones.length > MAX_BONES_PER_SKIN) {
           push({
             code: 'TL114',
@@ -1041,6 +1301,26 @@ export function auditSceneForLowering(
             });
           }
         }
+      }
+    }
+
+    {
+      const mPos = obj.geometry?.morphAttributes?.position;
+      if (Array.isArray(mPos) && mPos.length > MAX_MORPH_TARGETS_PER_MESH) {
+        const inf = Array.isArray(obj.morphTargetInfluences)
+          ? obj.morphTargetInfluences
+          : [];
+        let droppedActive = 0;
+        for (let k = MAX_MORPH_TARGETS_PER_MESH; k < inf.length; k++) {
+          if (Math.abs(Number(inf[k]) || 0) > 1e-6) droppedActive++;
+        }
+        push({
+          code: 'TL114',
+          severity: 'warning',
+          symbol: 'BufferGeometry.morphAttributes',
+          nodeName,
+          message: `Mesh '${nodeName ?? ''}': ${mPos.length} morph targets, only the first ${MAX_MORPH_TARGETS_PER_MESH} export${droppedActive > 0 ? ` (${droppedActive} dropped targets are active)` : ''}.`,
+        });
       }
     }
 
@@ -3460,7 +3740,7 @@ function serializeScene(
           addFloatAttr(geo.attributes.normal, 'NORMAL', 3);
           addFloatAttr(geo.attributes.uv, 'TEXCOORD_0', 2);
 
-          // Core glTF 2.0 skinning attributes (`JOINTS_0`/`WEIGHTS_0`, optional `JOINTS_1`/`WEIGHTS_1`)
+          // Core glTF 2.0 skinning attributes (`JOINTS_0`/`WEIGHTS_0`)
           const skinObj = obj as any;
           if (
             (skinObj.isSkinnedMesh || skinObj.type === 'SkinnedMesh') &&
@@ -3486,16 +3766,8 @@ function serializeScene(
             const boneCount = rawSkelBones.length;
             const si0 = geo.attributes.skinIndex;
             const sw0 = geo.attributes.skinWeight;
-            const si1 = geo.attributes.skinIndex1;
-            const sw1 = geo.attributes.skinWeight1;
-            const hasSet1 = Boolean(
-              si1?.array !== undefined &&
-                sw1?.array !== undefined &&
-                (si1.count ?? 0) >= vertexCount &&
-                (sw1.count ?? 0) >= vertexCount &&
-                (si1.array as ArrayLike<number>).length >= vertexCount * 4 &&
-                (sw1.array as ArrayLike<number>).length >= vertexCount * 4,
-            );
+            // skinIndex1/skinWeight1 are ignored by Three.js rendering, so only
+            // the 4-influence set is exported (see the TL114 audit note).
             if (
               (si0.count ?? 0) >= vertexCount &&
               (sw0.count ?? 0) >= vertexCount &&
@@ -3504,12 +3776,8 @@ function serializeScene(
             ) {
               const j0 = new Uint8Array(vertexCount * 4);
               const w0 = new Float32Array(vertexCount * 4);
-              const j1 = hasSet1 ? new Uint8Array(vertexCount * 4) : null;
-              const w1 = hasSet1 ? new Float32Array(vertexCount * 4) : null;
               const srcJ0 = si0.array as ArrayLike<number>;
               const srcW0 = sw0.array as ArrayLike<number>;
-              const srcJ1 = hasSet1 ? (si1!.array as ArrayLike<number>) : null;
-              const srcW1 = hasSet1 ? (sw1!.array as ArrayLike<number>) : null;
               for (let vi = 0; vi < vertexCount; vi++) {
                 const base = vi * 4;
                 let sum = 0;
@@ -3524,23 +3792,9 @@ function serializeScene(
                   w0[base + k] = cleanW;
                   sum += cleanW;
                 }
-                if (hasSet1 && j1 && w1 && srcJ1 && srcW1) {
-                  for (let k = 0; k < 4; k++) {
-                    const rawJ = Math.floor(Number(srcJ1[base + k]));
-                    const rawW = Number(srcW1[base + k]);
-                    const validJ =
-                      Number.isFinite(rawJ) && rawJ >= 0 && rawJ < boneCount;
-                    const cleanW =
-                      validJ && Number.isFinite(rawW) && rawW > 0 ? rawW : 0;
-                    j1[base + k] = validJ ? origBoneToUnique[rawJ]! : 0;
-                    w1[base + k] = cleanW;
-                    sum += cleanW;
-                  }
-                }
                 if (sum > 1e-8) {
                   const inv = 1 / sum;
                   for (let k = 0; k < 4; k++) w0[base + k] *= inv;
-                  if (w1) for (let k = 0; k < 4; k++) w1[base + k] *= inv;
                 } else {
                   j0[base] = 0;
                   w0[base] = 1;
@@ -3560,22 +3814,6 @@ function serializeScene(
                 5126,
                 vertexCount,
               );
-              if (hasSet1 && j1 && w1) {
-                baseAttributes!.JOINTS_1 = addAccessor(
-                  j1,
-                  'VEC4',
-                  34962,
-                  5121,
-                  vertexCount,
-                );
-                baseAttributes!.WEIGHTS_1 = addAccessor(
-                  w1,
-                  'VEC4',
-                  34962,
-                  5126,
-                  vertexCount,
-                );
-              }
             }
           }
           return baseAttributes;
@@ -3861,9 +4099,27 @@ function serializeScene(
               ? sanitizeF32(geo.attributes.normal.array, vertexCount, 3)
               : null;
           const builtTargets: Array<Record<string, number>> = [];
+          let zeroDeltaAcc = -1;
+          const zeroDelta = (): number =>
+            zeroDeltaAcc >= 0
+              ? zeroDeltaAcc
+              : (zeroDeltaAcc = addAccessor(
+                  new Float32Array(vertexCount * 3),
+                  'VEC3',
+                  34962,
+                  5126,
+                  vertexCount,
+                  [0, 0, 0],
+                  [0, 0, 0],
+                ));
           for (let ti = 0; ti < numMorphs; ti++) {
             const mp = rawMorphPos[ti];
-            if (!mp || mp.array === undefined) continue;
+            if (!mp || mp.array === undefined) {
+              // Keep a zero-delta placeholder so `weights[k]` and
+              // `morphTargetInfluences[k]` tracks stay index-aligned.
+              builtTargets.push({POSITION: zeroDelta()});
+              continue;
+            }
             assertFloatAttr(mp.array);
             const rawArr = sanitizeF32(mp.array, vertexCount, 3);
             const deltaPos = new Float32Array(vertexCount * 3);
@@ -3911,14 +4167,14 @@ function serializeScene(
               ),
             };
             const mn = rawMorphNorm?.[ti];
-            if (mn && mn.array !== undefined && baseNormArr) {
+            if (mn && mn.array !== undefined && (isRelative || baseNormArr)) {
               assertFloatAttr(mn.array);
               const rawNArr = sanitizeF32(mn.array, vertexCount, 3);
               const deltaNorm = new Float32Array(vertexCount * 3);
               for (let vi = 0, len = vertexCount * 3; vi < len; vi++) {
                 deltaNorm[vi] = isRelative
                   ? rawNArr[vi]!
-                  : rawNArr[vi]! - baseNormArr[vi]!;
+                  : rawNArr[vi]! - baseNormArr![vi]!;
               }
               tRec.NORMAL = addAccessor(
                 deltaNorm,
@@ -3929,6 +4185,11 @@ function serializeScene(
               );
             }
             builtTargets.push(tRec);
+          }
+          if (builtTargets.some((tg) => tg.NORMAL !== undefined)) {
+            for (const tg of builtTargets) {
+              if (tg.NORMAL === undefined) tg.NORMAL = zeroDelta();
+            }
           }
           if (builtTargets.length > 0) {
             meshMorphTargets = builtTargets;
@@ -4563,6 +4824,13 @@ function serializeScene(
       ];
     };
     const savedMats = materialObjects.map(readMatSnap);
+    // Static map repeat/rotation/center: animated UV offsets are folded with
+    // them; animating them is not baked (reported as TL114).
+    const savedUvXf = materialObjects.map((mm: any) => {
+      const f = mm?.map ? textureTransformOf(mm.map) : null;
+      return [f?.offset?.[0] ?? 0, f?.offset?.[1] ?? 0, f?.rotation ?? 0, f?.scale?.[0] ?? 1, f?.scale?.[1] ?? 1];
+    });
+    const uvXfAnimated = new Set<number>();
     const savedLights = khrLightObjects.map((l) => [
       Math.max(0, finUsd(l?.intensity, 1)),
       clampUsd(l?.color?.r, 0, 1, 1),
@@ -4598,6 +4866,14 @@ function serializeScene(
         }
       }
     }
+    const captureSlotOf = new Map<number, number>();
+    for (let k = 0; k < captureStepList.length; k++) captureSlotOf.set(captureStepList[k]!, k);
+    // Streaming capture decimation: when the capture budget runs out, every
+    // deforming mesh drops every other captured slot (stride doubling) so the
+    // remaining poses still cover the full timeline instead of truncating it.
+    let captureStride = 1;
+    const MAX_PROBE_TRACK_FLOATS = 2_000_000;
+    let probeTrackFloatsUsed = 0;
     interface DeformTrackEntry {
       // tslint:disable-next-line:no-any Dynamic BufferGeometry / attributes
       readonly geo: any;
@@ -4631,6 +4907,10 @@ function serializeScene(
       normalsChanged: boolean;
       topologyChanged: boolean;
       budgetExhausted: boolean;
+      /** Bake time (s) at which capture stopped for lack of budget, or -1. */
+      truncatedAt: number;
+      /** Per-step probe samples (numSteps x probeIndices) for accuracy checks. */
+      probeTrack: Float32Array | null;
       readonly capturedPos: Map<number, Float32Array>;
       readonly capturedNorm: Map<number, Float32Array>;
     }
@@ -4744,7 +5024,7 @@ function serializeScene(
         normAttr.array &&
         normAttr.array.length >= len3;
       const rawNorm0 = validNormAttr ? copyBufNative(normAttr.array, len3) : null;
-      const probeCount = Math.min(16, len3);
+      const probeCount = Math.min(64, len3);
       const probeIndices: number[] = [];
       const probeVals0: number[] = [];
       const normProbeVals0: number[] | null = validNormAttr ? [] : null;
@@ -4793,6 +5073,8 @@ function serializeScene(
         normalsChanged: false,
         topologyChanged: false,
         budgetExhausted: false,
+        truncatedAt: -1,
+        probeTrack: null,
         capturedPos: new Map(),
         capturedNorm: new Map(),
       };
@@ -4836,6 +5118,9 @@ function serializeScene(
     bumpSimClockEpoch();
     setInStep(true);
 
+    let animateFirstError: {message: string; t: number} | null = null;
+    let animateErrorCount = 0;
+    let animateFrozenAt = -1;
     try {
       let prevT = 0;
       let consecutiveErrors = 0;
@@ -4851,8 +5136,16 @@ function serializeScene(
             const arg1 = takesDt ? t : dt;
             (animateFn as (a: number, b: number) => unknown)(arg0, arg1);
             consecutiveErrors = 0;
-          } catch (_) {
+          } catch (e) {
             consecutiveErrors++;
+            animateErrorCount++;
+            if (animateFirstError === null) {
+              animateFirstError = {
+                message: e instanceof Error ? e.message : String(e),
+                t,
+              };
+            }
+            if (consecutiveErrors >= 3 && animateFrozenAt < 0) animateFrozenAt = t;
           }
         }
         for (let i = 0; i < nodeObjects.length; i++) {
@@ -5078,23 +5371,31 @@ function serializeScene(
           if (est) est[step] = emStr;
 
           if (ms[12] === 1 && mo.map?.offset) {
-            const ox = finUsd(mo.map.offset.x, 0),
-              oy = finUsd(mo.map.offset.y, 0);
-            let uvt = matUvOffTracks[m];
+            // glTF KHR_texture_transform offset folds Three.js `center`,
+            // `repeat`, and `rotation` (same lowering as the static path).
+            const f = textureTransformOf(mo.map);
+            const xf0 = savedUvXf[m]!;
+            const fx = f?.offset?.[0] ?? 0;
+            const fy = f?.offset?.[1] ?? 0;
             if (
-              !uvt &&
-              (Math.abs(ox - ms[10]!) > 1e-4 || Math.abs(oy - ms[11]!) > 1e-4)
+              Math.abs((f?.rotation ?? 0) - xf0[2]!) > 1e-6 ||
+              Math.abs((f?.scale?.[0] ?? 1) - xf0[3]!) > 1e-6 ||
+              Math.abs((f?.scale?.[1] ?? 1) - xf0[4]!) > 1e-6
             ) {
+              uvXfAnimated.add(m);
+            }
+            let uvt = matUvOffTracks[m];
+            if (!uvt && (Math.abs(fx - xf0[0]!) > 1e-4 || Math.abs(fy - xf0[1]!) > 1e-4)) {
               uvt = new Float32Array(numSteps * 2);
               for (let k = 0; k < step; k++) {
-                uvt[k * 2] = ms[10]!;
-                uvt[k * 2 + 1] = ms[11]!;
+                uvt[k * 2] = xf0[0]!;
+                uvt[k * 2 + 1] = xf0[1]!;
               }
               matUvOffTracks[m] = uvt;
             }
             if (uvt) {
-              uvt[step * 2] = ox;
-              uvt[step * 2 + 1] = oy;
+              uvt[step * 2] = fx;
+              uvt[step * 2 + 1] = fy;
             }
           }
         }
@@ -5143,6 +5444,30 @@ function serializeScene(
           for (let di = 0; di < deformEntries.length; di++) {
             const de = deformEntries[di]!;
             if (de.topologyChanged) continue;
+            const freeCaptures = (): void => {
+              for (const snap of de.capturedPos.values()) {
+                if (snap !== de.pos0) totalCaptureFloatsUsed -= snap.length;
+              }
+              for (const snap of de.capturedNorm.values()) {
+                if (snap !== de.norm0) totalCaptureFloatsUsed -= snap.length;
+              }
+              de.capturedPos.clear();
+              de.capturedNorm.clear();
+            };
+            if (de.nodeIndices.some((ni) => (nodeObjects[ni] as any)?.geometry !== de.geo)) {
+              // `mesh.geometry = otherGeometry` per frame cannot be observed by
+              // buffer probing; flag it instead of exporting a static mesh.
+              de.topologyChanged = true;
+              freeCaptures();
+              pushBakeDiag({
+                code: 'TL114',
+                severity: 'warning',
+                symbol: 'Mesh.geometry',
+                nodeName: de.name,
+                message: `Mesh '${de.name}': mesh.geometry replaced during animate() is not baked.`,
+              });
+              continue;
+            }
             const curPos = de.geo.attributes?.position;
             const curIdxCount = de.geo.index
               ? Number(de.geo.index.count ?? de.geo.index.array?.length ?? -1)
@@ -5163,8 +5488,7 @@ function serializeScene(
               curDrawCount !== de.initDrawCount
             ) {
               de.topologyChanged = true;
-              de.capturedPos.clear();
-              de.capturedNorm.clear();
+              freeCaptures();
               pushBakeDiag({
                 code: 'TL114',
                 severity: 'warning',
@@ -5197,49 +5521,104 @@ function serializeScene(
                 if (de.rawNorm0) de.norm0 = sanitizeCopyF32(de.rawNorm0, len3);
                 for (const prevStep of captureStepList) {
                   if (prevStep >= step) break;
+                  if ((captureSlotOf.get(prevStep)! % captureStride) !== 0) continue;
                   de.capturedPos.set(prevStep, de.pos0);
                   if (de.norm0) de.capturedNorm.set(prevStep, de.norm0);
                 }
               }
             }
-            if (de.deformed && isCaptureStep && !de.budgetExhausted) {
-              const len3 = de.vertexCount * 3;
-              if (totalCaptureFloatsUsed + len3 > maxTotalCaptureFloats) {
-                de.budgetExhausted = true;
-                continue;
-              }
-              de.capturedPos.set(step, sanitizeCopyF32(arr, len3));
-              totalCaptureFloatsUsed += len3;
-              const curNorm = de.geo.attributes?.normal;
+            if (de.deformed) {
+              // Dense per-step probe samples let the exporter measure the
+              // reconstruction error between captured poses (temporal aliasing).
+              const nP = de.probeIndices.length;
               if (
-                de.norm0 &&
-                curNorm &&
-                !curNorm.isInterleavedBufferAttribute &&
-                curNorm.array &&
-                curNorm.array.length >= len3
+                !de.probeTrack &&
+                probeTrackFloatsUsed + numSteps * nP <= MAX_PROBE_TRACK_FLOATS
               ) {
+                de.probeTrack = new Float32Array(numSteps * nP);
+                probeTrackFloatsUsed += numSteps * nP;
+                for (let k = 0; k < step; k++) {
+                  for (let pi = 0; pi < nP; pi++) de.probeTrack[k * nP + pi] = de.probeVals0[pi]!;
+                }
+              }
+              if (de.probeTrack) {
+                for (let pi = 0; pi < nP; pi++) {
+                  const v = Number(arr[de.probeIndices[pi]!] ?? 0);
+                  de.probeTrack[step * nP + pi] = Number.isFinite(v) ? v : 0;
+                }
+              }
+            }
+            const slot = isCaptureStep ? captureSlotOf.get(step)! : -1;
+            const isLastSlot = slot === captureStepList.length - 1;
+            if (
+              de.deformed &&
+              isCaptureStep &&
+              !de.budgetExhausted &&
+              (slot % captureStride === 0 || isLastSlot)
+            ) {
+              const len3 = de.vertexCount * 3;
+              const curNorm = de.geo.attributes?.normal;
+              const normOk = Boolean(
+                de.norm0 &&
+                  curNorm &&
+                  !curNorm.isInterleavedBufferAttribute &&
+                  curNorm.array &&
+                  curNorm.array.length >= len3,
+              );
+              if (normOk && !de.normalsChanged) {
                 const nArr = curNorm.array as ArrayLike<number>;
-                if (!de.normalsChanged) {
-                  if (
-                    curNorm !== de.initNormAttr ||
-                    Number(curNorm.version ?? 0) !== de.initNormVersion
-                  ) {
-                    de.normalsChanged = true;
-                  } else if (de.normProbeVals0) {
-                    for (let pi = 0; pi < de.probeIndices.length; pi++) {
-                      const idx = de.probeIndices[pi]!;
-                      const v = Number(nArr[idx] ?? 0);
-                      if (Math.abs((Number.isFinite(v) ? v : 0) - de.normProbeVals0[pi]!) > 1e-4) {
-                        de.normalsChanged = true;
-                        break;
-                      }
+                if (
+                  curNorm !== de.initNormAttr ||
+                  Number(curNorm.version ?? 0) !== de.initNormVersion
+                ) {
+                  de.normalsChanged = true;
+                } else if (de.normProbeVals0) {
+                  for (let pi = 0; pi < de.probeIndices.length; pi++) {
+                    const idx = de.probeIndices[pi]!;
+                    const v = Number(nArr[idx] ?? 0);
+                    if (Math.abs((Number.isFinite(v) ? v : 0) - de.normProbeVals0[pi]!) > 1e-4) {
+                      de.normalsChanged = true;
+                      break;
                     }
                   }
                 }
-                if (de.normalsChanged && totalCaptureFloatsUsed + len3 <= maxTotalCaptureFloats) {
-                  de.capturedNorm.set(step, sanitizeCopyF32(nArr, len3));
-                  totalCaptureFloatsUsed += len3;
+              }
+              const captureNorm = normOk && de.normalsChanged;
+              const need = captureNorm ? len3 * 2 : len3;
+              // Thin every deforming mesh's captures (stride doubling) until
+              // this pose fits, so poses keep covering the whole timeline.
+              let guard = 0;
+              while (
+                totalCaptureFloatsUsed + need > maxTotalCaptureFloats &&
+                captureStride < captureStepList.length &&
+                guard++ < 16
+              ) {
+                captureStride *= 2;
+                for (const other of deformEntries) {
+                  for (const [cs, snap] of [...other.capturedPos]) {
+                    const csSlot = captureSlotOf.get(cs)!;
+                    if (csSlot % captureStride === 0 || csSlot === captureStepList.length - 1) continue;
+                    other.capturedPos.delete(cs);
+                    if (snap !== other.pos0) totalCaptureFloatsUsed -= snap.length;
+                    const nSnap = other.capturedNorm.get(cs);
+                    if (nSnap) {
+                      other.capturedNorm.delete(cs);
+                      if (nSnap !== other.norm0) totalCaptureFloatsUsed -= nSnap.length;
+                    }
+                  }
                 }
+              }
+              if (totalCaptureFloatsUsed + need > maxTotalCaptureFloats) {
+                de.budgetExhausted = true;
+                de.truncatedAt = times[step]!;
+                continue;
+              }
+              if (slot % captureStride !== 0 && !isLastSlot) continue;
+              de.capturedPos.set(step, sanitizeCopyF32(arr, len3));
+              totalCaptureFloatsUsed += len3;
+              if (captureNorm) {
+                de.capturedNorm.set(step, sanitizeCopyF32(curNorm.array, len3));
+                totalCaptureFloatsUsed += len3;
               }
             }
           }
@@ -5250,6 +5629,13 @@ function serializeScene(
       setInStep(savedInStep);
       setProbedAtZero(false);
       // Restore all snapshotted node, morph, material, light, and vertex-buffer state
+      for (let di = 0; di < deformEntries.length; di++) {
+        const de = deformEntries[di]!;
+        for (const ni of de.nodeIndices) {
+          const no = nodeObjects[ni] as any;
+          if (no && no.geometry !== de.geo) no.geometry = de.geo;
+        }
+      }
       for (let di = 0; di < deformEntries.length; di++) {
         const de = deformEntries[di]!;
         let restoredAny = false;
@@ -5356,6 +5742,24 @@ function serializeScene(
       }
       scene.updateMatrixWorld(true);
     }
+    for (const m of uvXfAnimated) {
+      pushBakeDiag({
+        code: 'TL114',
+        severity: 'warning',
+        symbol: 'Texture.repeat',
+        nodeName: String((materialObjects[m] as any)?.name || '') || undefined,
+        message: `Material ${m}: animated map repeat/rotation is not baked (offset only).`,
+      });
+    }
+    if (animateFirstError) {
+      const fe = animateFirstError as {message: string; t: number};
+      pushBakeDiag({
+        code: 'TL114',
+        severity: 'warning',
+        symbol: 'animate',
+        message: `animate() threw ${animateErrorCount}x (first at t=${fe.t.toFixed(2)}s: ${fe.message.slice(0, 120)})${animateFrozenAt >= 0 ? `; not called after t=${animateFrozenAt.toFixed(2)}s` : ''}; those frames hold the previous pose.`,
+      });
+    }
 
     const timeAccCache = new Map<string, number>();
     const addDecimatedTimeAccessor = (tArr: Float32Array): number => {
@@ -5437,6 +5841,8 @@ function serializeScene(
     for (let i = 0; i < nodeObjects.length; i++) {
       // Portable visibility fallback: zero out baked scale on invisible frames
       let sclStepOnly = false;
+      // LINEAR scale track with visibility edges densified into instant jumps.
+      let sclEdgeTrack: {times: Float32Array; values: Float32Array} | null = null;
       const vt = visTracks[i];
       if (vt) {
         nodeExtensionsUsed.add('KHR_node_visibility');
@@ -5467,6 +5873,30 @@ function serializeScene(
             sclTracks[i] = st;
             sclStepOnly = true;
           }
+          if (!sclStepOnly) {
+            // The node's scale is also animated (LINEAR): insert a key just
+            // before each visibility edge so the scale pops to/from 0 at the
+            // same instant the STEP visibility track toggles, instead of
+            // shrinking/growing over a whole bake step.
+            const tOut: number[] = [];
+            const vOut: number[] = [];
+            const val = (k: number, visible: boolean, c: number): number =>
+              visible ? st![k * 3 + c]! : 0;
+            for (let k = 0; k < numSteps; k++) {
+              const vis = vt[k]! >= 0.5;
+              if (k > 0) {
+                const prevVis = vt[k - 1]! >= 0.5;
+                if (prevVis !== vis) {
+                  const eps = Math.min(1e-4, (times[k]! - times[k - 1]!) * 0.01);
+                  tOut.push(times[k]! - eps);
+                  for (let c = 0; c < 3; c++) vOut.push(val(k, prevVis, c));
+                }
+              }
+              tOut.push(times[k]!);
+              for (let c = 0; c < 3; c++) vOut.push(val(k, vis, c));
+            }
+            sclEdgeTrack = {times: new Float32Array(tOut), values: new Float32Array(vOut)};
+          }
           for (let k = 0; k < numSteps; k++) {
             if (vt[k]! < 0.5) {
               st[k * 3] = 0;
@@ -5484,9 +5914,10 @@ function serializeScene(
         path: string,
         isQuat: boolean,
         isStep = false,
+        customTimes?: Float32Array,
       ) => {
         if (!arr) return;
-        const dec = decimateTrack(times, arr, comps, isQuat, 1e-4, isStep);
+        const dec = decimateTrack(customTimes ?? times, arr, comps, isQuat, 1e-4, isStep);
         bakedChannelKeys.add(`${i}:${path}`);
         channels.push({
           sampler:
@@ -5500,7 +5931,11 @@ function serializeScene(
       };
       pushNodeTrack(posTracks[i], 3, 'VEC3', 'translation', false);
       pushNodeTrack(rotTracks[i], 4, 'VEC4', 'rotation', true);
-      pushNodeTrack(sclTracks[i], 3, 'VEC3', 'scale', false, sclStepOnly);
+      if (sclEdgeTrack) {
+        pushNodeTrack(sclEdgeTrack.values, 3, 'VEC3', 'scale', false, false, sclEdgeTrack.times);
+      } else {
+        pushNodeTrack(sclTracks[i], 3, 'VEC3', 'scale', false, sclStepOnly);
+      }
 
       const wt = weightTracks[i];
       const nc = nodeMorphCounts[i] ?? 0;
@@ -5537,27 +5972,46 @@ function serializeScene(
         }
         return n > 0 ? Math.sqrt(sumSq / n) : 0;
       };
-      const pickEvenIndices = (pool: readonly number[], count: number, includeFirst: boolean, includeLast: boolean): number[] => {
-        if (pool.length <= count) return pool.slice();
-        if (count <= 1) return [includeLast ? pool[pool.length - 1]! : pool[0]!];
-        const out: number[] = [];
-        for (let k = 0; k < count; k++) {
-          let idx: number;
-          if (includeFirst && includeLast) {
-            idx = Math.round((k / (count - 1)) * (pool.length - 1));
-          } else if (includeFirst && !includeLast) {
-            idx = Math.floor((k / count) * pool.length);
-          } else if (!includeFirst && includeLast) {
-            idx = Math.round(((k + 1) / count) * (pool.length - 1));
-          } else {
-            idx = Math.round(((k + 1) / (count + 1)) * (pool.length - 1));
-          }
-          idx = Math.max(0, Math.min(pool.length - 1, idx));
-          if (out.length === 0 || out[out.length - 1] !== pool[idx]) {
-            out.push(pool[idx]!);
-          }
+      interface PoseAnchor {
+        readonly t: number;
+        readonly snap: Float32Array;
+      }
+      // Piecewise-linear reconstruction of the hat-weighted morph track:
+      // holds the first/last anchor outside their range.
+      const bracket = (
+        anchors: readonly PoseAnchor[],
+        t: number,
+      ): [PoseAnchor, PoseAnchor, number] => {
+        const n = anchors.length;
+        if (t <= anchors[0]!.t) return [anchors[0]!, anchors[0]!, 0];
+        if (t >= anchors[n - 1]!.t) return [anchors[n - 1]!, anchors[n - 1]!, 0];
+        let lo = 0;
+        let hi = n - 1;
+        while (hi - lo > 1) {
+          const mid = (lo + hi) >> 1;
+          if (anchors[mid]!.t <= t) lo = mid;
+          else hi = mid;
         }
-        return out;
+        const a = anchors[lo]!;
+        const b = anchors[hi]!;
+        const span = b.t - a.t;
+        return [a, b, span > 1e-9 ? (t - a.t) / span : 0];
+      };
+      const reconErr = (
+        anchors: readonly PoseAnchor[],
+        t: number,
+        truth: Float32Array,
+      ): number => {
+        const [a, b, al] = bracket(anchors, t);
+        let e = 0;
+        const sa = a.snap;
+        const sb = b.snap;
+        const n = Math.min(truth.length, sa.length, sb.length);
+        for (let k = 0; k < n; k++) {
+          const d = Math.abs(sa[k]! + (sb[k]! - sa[k]!) * al - truth[k]!);
+          if (d > e) e = d;
+        }
+        return e;
       };
 
       for (let di = 0; di < deformEntries.length; di++) {
@@ -5634,9 +6088,113 @@ function serializeScene(
           });
         }
 
-        const chosenSteps = pickEvenIndices(candidateSteps, allowedK, includeFirst, includeLast);
+        // Error-driven pose selection (greedy RDP in pose space): repeatedly
+        // add the captured frame the current hat-weighted reconstruction
+        // represents worst, instead of picking evenly spaced frames.
+        const restAnchors: PoseAnchor[] = [];
+        if (startsAtRest) restAnchors.push({t: 0, snap: basePos0});
+        if (startsAtRest && endsAtRest) restAnchors.push({t: duration, snap: basePos0});
+        if (cyclicFromStart) restAnchors.push({t: duration, snap: pFirst});
+        let forced: number[] = [];
+        if (includeFirst) forced.push(candidateSteps[0]!);
+        if (includeLast && !forced.includes(candidateSteps[candidateSteps.length - 1]!)) {
+          forced.push(candidateSteps[candidateSteps.length - 1]!);
+        }
+        if (forced.length > allowedK) {
+          forced = [includeLast ? candidateSteps[candidateSteps.length - 1]! : candidateSteps[0]!];
+        }
+        const chosenSet = new Set<number>(forced);
+        const buildAnchors = (): PoseAnchor[] => {
+          const out: PoseAnchor[] = restAnchors.slice();
+          for (const st of chosenSet) out.push({t: times[st]!, snap: de.capturedPos.get(st)!});
+          out.sort((x, y) => x.t - y.t);
+          return out;
+        };
+        let anchors = buildAnchors();
+        while (chosenSet.size < allowedK) {
+          let best = -1;
+          let bestScore = -1;
+          for (const st of candidateSteps) {
+            if (chosenSet.has(st)) continue;
+            let gap = Infinity;
+            for (const an of anchors) gap = Math.min(gap, Math.abs(an.t - times[st]!));
+            // Max reconstruction error first; temporal gap breaks ties.
+            const e = anchors.length > 0 ? reconErr(anchors, times[st]!, de.capturedPos.get(st)!) : 0;
+            const score = Math.round(e * 1e6) * 1e3 + Math.min(gap, 999);
+            if (score > bestScore) {
+              best = st;
+              bestScore = score;
+            }
+          }
+          if (best < 0) break;
+          chosenSet.add(best);
+          anchors = buildAnchors();
+        }
+        const chosenSteps = [...chosenSet].sort((x, y) => x - y);
         const K = chosenSteps.length;
         if (K === 0) continue;
+
+        // Accuracy check against every bake step (dense probe samples) and
+        // every captured frame (all vertices): never drop motion silently.
+        {
+          anchors = buildAnchors();
+          let maxErr = 0;
+          let maxErrT = 0;
+          let amp = 0;
+          for (const st of stepsSorted) {
+            const snap = de.capturedPos.get(st)!;
+            const e = reconErr(anchors, times[st]!, snap);
+            if (e > maxErr) {
+              maxErr = e;
+              maxErrT = times[st]!;
+            }
+            for (let k = 0; k < snap.length; k++) {
+              const d = Math.abs(snap[k]! - basePos0[k]!);
+              if (d > amp) amp = d;
+            }
+          }
+          const pt = de.probeTrack;
+          const nP = de.probeIndices.length;
+          if (pt && nP > 0) {
+            const lastCapT = times[stepsSorted[stepsSorted.length - 1]!]!;
+            for (let k = 0; k < numSteps; k++) {
+              const tk = times[k]!;
+              // Steps after a budget truncation are reported separately.
+              if (de.truncatedAt >= 0 && tk > lastCapT) break;
+              const [a, b, al] = bracket(anchors, tk);
+              for (let pi = 0; pi < nP; pi++) {
+                const idx = de.probeIndices[pi]!;
+                const truth = pt[k * nP + pi]!;
+                const d = Math.abs(a.snap[idx]! + (b.snap[idx]! - a.snap[idx]!) * al - truth);
+                if (d > maxErr) {
+                  maxErr = d;
+                  maxErrT = tk;
+                }
+                const dr = Math.abs(truth - basePos0[idx]!);
+                if (dr > amp) amp = dr;
+              }
+            }
+          }
+          const tol = Math.max(1e-4, 0.05 * amp);
+          if (maxErr > tol) {
+            pushBakeDiag({
+              code: 'TL114',
+              severity: 'warning',
+              symbol: 'BufferGeometry.position',
+              nodeName: de.name,
+              message: `Mesh '${de.name}': baked vertex animation deviates by up to ${maxErr.toFixed(4)} (${Math.round((maxErr / Math.max(amp, 1e-12)) * 100)}% of motion) near t=${maxErrT.toFixed(2)}s with ${K} poses.`,
+            });
+          }
+        }
+        if (de.truncatedAt >= 0) {
+          pushBakeDiag({
+            code: 'TL114',
+            severity: 'warning',
+            symbol: 'BufferGeometry.position',
+            nodeName: de.name,
+            message: `Mesh '${de.name}': vertex capture budget exhausted; timeline truncated at t=${de.truncatedAt.toFixed(2)}s.`,
+          });
+        }
         sceneBakedDeltas += de.vertexCount * K;
         totalVertices += de.vertexCount * K;
 
@@ -5887,14 +6445,20 @@ function serializeScene(
     for (let i = 0; i < nodeObjects.length; i++) {
       nodeObjectToIndex.set(nodeObjects[i], i);
     }
-    const rawClips: Array<{clip: any; defaultRoot: unknown; fromMixer: boolean}> = [];
+    const rawClips: Array<{clip: any; defaultRoot: unknown; fromMixer: boolean; action: any; mixer: any}> = [];
     const seenClips = new Set<unknown>();
-    const collectClips = (list: unknown, defaultRoot: unknown = null, fromMixer = false) => {
+    const collectClips = (
+      list: unknown,
+      defaultRoot: unknown = null,
+      fromMixer = false,
+      action: any = null,
+      mixer: any = null,
+    ) => {
       if (!Array.isArray(list)) return;
       for (const c of list) {
         if (c && typeof c === 'object' && !seenClips.has(c)) {
           seenClips.add(c);
-          rawClips.push({clip: c, defaultRoot, fromMixer});
+          rawClips.push({clip: c, defaultRoot, fromMixer, action, mixer});
         }
       }
     };
@@ -5936,7 +6500,7 @@ function serializeScene(
       const rootInScene =
         entry.root === scene || nodeObjectToIndex.has(entry.root);
       if (!rootInScene) continue;
-      collectClips([entry.clip], entry.root, true);
+      collectClips([entry.clip], entry.root, true, entry.action, entry.mixer);
     }
     for (const obj of nodeObjects) {
       collectClips((obj as any)?.animations, obj);
@@ -5953,9 +6517,109 @@ function serializeScene(
       for (let li = 0; li < khrLightObjects.length; li++) {
         lightIndexByNodeObj.set(khrLightObjects[li], li);
       }
+      // Three.js `PropertyBinding.findNode(root, name)`: the root itself, the
+      // root's skeleton bones (by name), then a pre-order DFS of its children.
+      const findNodeCache = new Map<unknown, Map<string, number | null>>();
+      const findNodeIn = (root: any, name: string): number | undefined => {
+        if (!root || typeof root !== 'object') return undefined;
+        let cache = findNodeCache.get(root);
+        if (!cache) {
+          cache = new Map();
+          findNodeCache.set(root, cache);
+        }
+        if (cache.has(name)) return cache.get(name) ?? undefined;
+        let found: any = null;
+        if (root.name === name || root.uuid === name) found = root;
+        if (!found && Array.isArray(root.skeleton?.bones)) {
+          found = root.skeleton.bones.find((b: any) => b && b.name === name) ?? null;
+        }
+        if (!found) {
+          const stack: any[] = [];
+          const kids0 = Array.isArray(root.children) ? root.children : [];
+          for (let k = kids0.length - 1; k >= 0; k--) stack.push(kids0[k]);
+          const seen = new Set<unknown>();
+          while (stack.length > 0) {
+            const o = stack.pop();
+            if (!o || typeof o !== 'object' || seen.has(o)) continue;
+            seen.add(o);
+            if (o.name === name || o.uuid === name) {
+              found = o;
+              break;
+            }
+            const kids = Array.isArray(o.children) ? o.children : [];
+            for (let k = kids.length - 1; k >= 0; k--) stack.push(kids[k]);
+          }
+        }
+        const idx = found ? nodeObjectToIndex.get(found) : undefined;
+        cache.set(name, idx ?? null);
+        return idx;
+      };
+      const pushClipDiag = (message: string): void => {
+        const d: LoweringDiagnostic = {
+          code: 'TL114',
+          severity: 'warning',
+          symbol: 'AnimationClip',
+          message,
+        };
+        lastConversionDiagnostics.push(d);
+        options?.diagnosticsOut?.push(d);
+      };
       for (let ci = 0; ci < rawClips.length; ci++) {
-        const {clip, defaultRoot, fromMixer} = rawClips[ci];
+        const {clip, defaultRoot, fromMixer, action, mixer} = rawClips[ci];
         if (!Array.isArray(clip.tracks) || clip.tracks.length === 0) continue;
+        const clipLabel = typeof clip.name === 'string' && clip.name ? clip.name : `Clip_${ci}`;
+        // Three.js interpolant endings used by AnimationAction for the first
+        // loop iteration (ZeroCurvature=2400, ZeroSlope=2401, WrapAround=2402).
+        let endStart = 2401;
+        let endEnd = 2402;
+        let clipTimeScale = 1;
+        if (action && typeof action === 'object') {
+          const zsS = action.zeroSlopeAtStart !== false;
+          const zsE = action.zeroSlopeAtEnd !== false;
+          const loop = Number(action.loop ?? 2201);
+          if (loop === 2202) {
+            endStart = 2401;
+            endEnd = 2401;
+          } else if (loop === 2200) {
+            endStart = zsS ? 2401 : 2400;
+            endEnd = zsE ? 2401 : 2400;
+          } else {
+            endStart = zsS ? 2401 : 2400;
+            endEnd = action.repetitions === 0 ? (zsE ? 2401 : 2400) : 2402;
+          }
+          const ts = finUsd(action.timeScale, 1) * finUsd(mixer?.timeScale, 1);
+          const notes: string[] = [];
+          if (Number(action.blendMode) === 2501) {
+            pushClipDiag(`Clip '${clipLabel}': AdditiveAnimationBlendMode action skipped (not exportable as absolute animation).`);
+            continue;
+          }
+          if (ts > 0 && Math.abs(ts - 1) > 1e-6) {
+            clipTimeScale = ts;
+          } else if (ts <= 0) {
+            notes.push(`timeScale ${ts}`);
+          }
+          if (loop === 2200) notes.push('LoopOnce');
+          if (loop === 2202) notes.push('LoopPingPong');
+          if (loop === 2201 && Number.isFinite(action.repetitions)) {
+            notes.push(`repetitions=${action.repetitions}`);
+          }
+          if (action.clampWhenFinished) notes.push('clampWhenFinished');
+          if (Math.abs(finUsd(action.weight, 1) - 1) > 1e-6 || action._weightInterpolant) {
+            notes.push('weight/fade');
+          }
+          if (action._startTime !== null && action._startTime !== undefined) {
+            notes.push('startAt');
+          }
+          if (notes.length > 0) {
+            pushClipDiag(`Clip '${clipLabel}': action state not exported (${notes.join(', ')}).`);
+          }
+        }
+        const unsupportedTracks: string[] = [];
+        let droppedKeys = 0;
+        const noteUnsupported = (trName: string, why: string): void => {
+          if (unsupportedTracks.length < 8) unsupportedTracks.push(`${trName} (${why})`);
+          else if (unsupportedTracks.length === 8) unsupportedTracks.push('...');
+        };
         const samplers: any[] = [];
         const channels: any[] = [];
         const emittedTargets = new Set<string>();
@@ -6018,6 +6682,7 @@ function serializeScene(
           }
         >();
         const parsedTracks: Array<{
+          trName: string;
           nodeIdx: number;
           propPath: string;
           timesArr: Float32Array;
@@ -6046,35 +6711,59 @@ function serializeScene(
           if (!targetStr) {
             nodeIdx = nodeObjectToIndex.get(defaultRoot);
           } else {
-            const targetName = targetStr.includes('/')
-              ? targetStr.slice(targetStr.lastIndexOf('/') + 1)
-              : targetStr.startsWith('.')
-                ? targetStr.slice(1)
-                : targetStr;
-            nodeIdx = nodeByName.get(targetName);
+            const boneMatch = targetStr.match(/\.bones\[([^\]]+)\]$/);
+            const targetName = boneMatch
+              ? boneMatch[1]!
+              : targetStr.includes('/')
+                ? targetStr.slice(targetStr.lastIndexOf('/') + 1)
+                : targetStr.startsWith('.')
+                  ? targetStr.slice(1)
+                  : targetStr;
+            // Resolve like Three.js PropertyBinding: inside the mixer root /
+            // owning object's subtree first (cloned rigs share node names).
+            nodeIdx = findNodeIn(defaultRoot ?? scene, targetName);
+            if (nodeIdx === undefined && !fromMixer) nodeIdx = nodeByName.get(targetName);
           }
-          if (nodeIdx === undefined) continue;
+          if (nodeIdx === undefined) {
+            noteUnsupported(tr.name, 'no target node');
+            continue;
+          }
           const timesRaw = tr.times as ArrayLike<number> | undefined;
-          const valsRaw = tr.values as ArrayLike<number | boolean> | undefined;
-          const nKeys = timesRaw ? Math.floor(timesRaw.length) : 0;
-          if (nKeys < 2 || !valsRaw) continue;
-          const timesArr = new Float32Array(nKeys);
-          let tMin = Infinity;
-          let tMax = -Infinity;
-          for (let k = 0; k < nKeys; k++) {
-            const tv = Math.max(0, finUsd(timesRaw![k], 0));
-            timesArr[k] = tv;
-            if (tv < tMin) tMin = tv;
-            if (tv > tMax) tMax = tv;
+          const valsIn = tr.values as ArrayLike<number | boolean> | undefined;
+          const nKeysIn = timesRaw ? Math.floor(timesRaw.length) : 0;
+          if (nKeysIn < 2 || !valsIn) {
+            noteUnsupported(tr.name, '<2 keys');
+            continue;
           }
           const interpMode =
             typeof tr.getInterpolation === 'function'
               ? tr.getInterpolation()
               : tr.interpolation;
-          const isSmooth = interpMode === 2302;
-          const baseInterp: 'STEP' | 'LINEAR' = interpMode === 2300 ? 'STEP' : 'LINEAR';
+          // Quaternion tracks have no smooth interpolant in Three.js (they slerp).
+          const isSmooth = interpMode === 2302 && propPath !== 'quaternion';
+          const isDiscrete =
+            interpMode === 2300 || typeof valsIn[0] === 'boolean' || typeof valsIn[0] === 'string';
+          const baseInterp: 'STEP' | 'LINEAR' = isDiscrete ? 'STEP' : 'LINEAR';
+          // glTF requires strictly increasing sampler input times: trim
+          // negative times (interpolating a key at t=0), nudge duplicate
+          // (discontinuity) keys by a tiny epsilon, and drop out-of-order keys.
+          const san = sanitizeKeyframeTimes(timesRaw!, valsIn, isDiscrete);
+          droppedKeys += san.dropped;
+          const valsRaw = san.values;
+          const nKeys = san.times.length;
+          if (nKeys < 2) {
+            noteUnsupported(tr.name, '<2 keys');
+            continue;
+          }
+          const timesArr = san.times;
+          if (clipTimeScale !== 1) {
+            for (let k = 0; k < nKeys; k++) timesArr[k] = timesArr[k]! / clipTimeScale;
+          }
+          const tMin = timesArr[0]!;
+          const tMax = timesArr[nKeys - 1]!;
           if (propPath === 'scale') scaleNodesInClip.add(nodeIdx);
           parsedTracks.push({
+            trName: tr.name,
             nodeIdx,
             propPath,
             timesArr,
@@ -6086,7 +6775,32 @@ function serializeScene(
           });
         }
 
-        // Helper to synthesize glTF CUBICSPLINE [inTangent, value, outTangent] when InterpolateSmooth
+        // glTF CUBICSPLINE [inTangent, value, outTangent] reproducing Three.js
+        // CubicInterpolant exactly: each Three.js segment is a cubic with exact
+        // endpoint values, so its Hermite tangents are derived per segment
+        // (including the AnimationAction interpolant endings).
+        // CUBICSPLINE over a key set: values and one-sided derivatives come
+        // from the source curve(s), so the result is exact for LINEAR and
+        // Three.js-smooth sources (a Three.js cubic segment restricted to any
+        // sub-interval is still a cubic).
+        const packMergedCubic = (
+          mergedTimes: Float32Array,
+          comps: number,
+          evalVD: (t: number, side: 1 | -1) => {v: number[]; d: number[]},
+        ): Float32Array => {
+          const n = mergedTimes.length;
+          const out = new Float32Array(n * 3 * comps);
+          for (let k = 0; k < n; k++) {
+            const right = evalVD(mergedTimes[k]!, 1);
+            const left = evalVD(mergedTimes[k]!, -1);
+            for (let c = 0; c < comps; c++) {
+              out[k * 3 * comps + c] = k > 0 ? left.d[c]! : 0;
+              out[k * 3 * comps + comps + c] = right.v[c]!;
+              out[k * 3 * comps + 2 * comps + c] = k < n - 1 ? right.d[c]! : 0;
+            }
+          }
+          return out;
+        };
         const packMaybeCubic = (
           timesArr: Float32Array,
           linearVals: Float32Array,
@@ -6096,58 +6810,22 @@ function serializeScene(
           baseInterp: 'STEP' | 'LINEAR',
         ): {arr: Float32Array; interpolation: 'STEP' | 'LINEAR' | 'CUBICSPLINE'; count: number} => {
           const nKeys = timesArr.length;
-          if (!isSmooth || nKeys < 2) {
+          if (!isSmooth || isQuat || nKeys < 2) {
             return {arr: linearVals, interpolation: baseInterp, count: nKeys};
           }
-          // Hemisphere-align consecutive quaternions before finite-difference tangents
-          const src = isQuat && comps === 4 ? new Float32Array(linearVals) : linearVals;
-          if (isQuat && comps === 4) {
-            for (let k = 1; k < nKeys; k++) {
-              const p = (k - 1) * 4;
-              const c = k * 4;
-              if (
-                src[p]! * src[c]! +
-                  src[p + 1]! * src[c + 1]! +
-                  src[p + 2]! * src[c + 2]! +
-                  src[p + 3]! * src[c + 3]! <
-                0
-              ) {
-                src[c] = -src[c]!;
-                src[c + 1] = -src[c + 1]!;
-                src[c + 2] = -src[c + 2]!;
-                src[c + 3] = -src[c + 3]!;
-              }
-            }
-          }
-          const out = new Float32Array(nKeys * 3 * comps);
-          for (let k = 0; k < nKeys; k++) {
-            const dstBase = k * 3 * comps;
-            const vBase = k * comps;
-            for (let c = 0; c < comps; c++) {
-              out[dstBase + comps + c] = src[vBase + c]!;
-            }
-            if (k > 0 && k < nKeys - 1) {
-              const dtSpan = Math.max(1e-6, timesArr[k + 1]! - timesArr[k - 1]!);
-              for (let c = 0; c < comps; c++) {
-                const slope =
-                  (src[(k + 1) * comps + c]! - src[(k - 1) * comps + c]!) / dtSpan;
-                out[dstBase + c] = slope;
-                out[dstBase + 2 * comps + c] = slope;
-              }
-            }
-          }
-          if (isQuat && comps === 4) {
-            for (let k = 0; k < nKeys; k++) {
-              const b = (k * 3 + 1) * 4;
-              const l = Math.hypot(out[b]!, out[b + 1]!, out[b + 2]!, out[b + 3]!) || 1;
-              out[b]! /= l;
-              out[b + 1]! /= l;
-              out[b + 2]! /= l;
-              out[b + 3]! /= l;
-            }
-          }
-          return {arr: out, interpolation: 'CUBICSPLINE', count: nKeys * 3};
+          const arr = packMergedCubic(timesArr, comps, (t, side) =>
+            trackVD(timesArr, linearVals, comps, 'SMOOTH', t, side),
+          );
+          return {arr, interpolation: 'CUBICSPLINE', count: nKeys * 3};
         };
+        const trackVD = (
+          tArr: Float32Array,
+          vArr: Float32Array,
+          comps: number,
+          mode: 'STEP' | 'LINEAR' | 'SMOOTH',
+          t: number,
+          side: 1 | -1,
+        ) => evalThreeTrackVD(tArr, vArr, comps, mode, endStart, endEnd, t, side);
 
         for (const pt of parsedTracks) {
           const {nodeIdx, propPath, timesArr, tMin, tMax, valsRaw, isSmooth, baseInterp} = pt;
@@ -6203,14 +6881,35 @@ function serializeScene(
           }
 
           // 2. Morph target weights (`morphTargetInfluences` or `morphTargetInfluences[k]`) — merged per node below
-          const morphMatch = propPath.match(/^morphTargetInfluences(?:\[(\d+)\])?$/);
+          const morphMatch = propPath.match(/^morphTargetInfluences(?:\[([^\]]+)\])?$/);
           if (morphMatch) {
             const nc = nodeMorphCounts[nodeIdx] ?? 0;
-            if (nc <= 0) continue;
-            const singleIdx = morphMatch[1] !== undefined ? Number(morphMatch[1]) : -1;
-            if (singleIdx >= nc) continue;
+            if (nc <= 0) {
+              noteUnsupported(pt.trName, 'no morph targets');
+              continue;
+            }
+            let singleIdx = -1;
+            if (morphMatch[1] !== undefined) {
+              const key = morphMatch[1];
+              if (/^\d+$/.test(key)) {
+                singleIdx = Number(key);
+              } else {
+                // `CreateFromMorphTargetSequence` style: resolve by name.
+                const dict = (nodeObjects[nodeIdx] as any)?.morphTargetDictionary;
+                const di = dict && typeof dict === 'object' ? dict[key] : undefined;
+                singleIdx = typeof di === 'number' ? di : nc;
+              }
+            }
+            if (singleIdx >= nc) {
+              noteUnsupported(pt.trName, 'morph index out of range');
+              continue;
+            }
             if (singleIdx >= 0 && valsRaw.length < nKeys) continue;
-            if (singleIdx < 0 && valsRaw.length < nKeys * nc) continue;
+            if (singleIdx < 0 && valsRaw.length < nKeys * nc) {
+              // Whole-array track over more targets than exported (e.g. > 16).
+              noteUnsupported(pt.trName, 'morph count mismatch');
+              continue;
+            }
             let list = pendingMorphTracks.get(nodeIdx);
             if (!list) {
               list = [];
@@ -6279,7 +6978,10 @@ function serializeScene(
               typeof nodeMeshIdx === 'number'
                 ? meshes[nodeMeshIdx]?.primitives?.[0]?.material
                 : undefined;
-            if (typeof mIdx !== 'number' || !materials[mIdx]) continue;
+            if (typeof mIdx !== 'number' || !materials[mIdx]) {
+              noteUnsupported(pt.trName, 'no material');
+              continue;
+            }
             if (mProp === 'color' && valsRaw.length >= nKeys * 3) {
               const cVals = new Float32Array(nKeys * 3);
               for (let k = 0; k < nKeys * 3; k++) cVals[k] = finUsd(valsRaw[k], 1);
@@ -6338,6 +7040,9 @@ function serializeScene(
               valsArr = new Float32Array(nKeys);
               for (let k = 0; k < nKeys; k++) valsArr[k] = clampUsd(valsRaw[k], 0, 1, 0);
             }
+            if (!pointer || !valsArr) {
+              noteUnsupported(pt.trName, 'unsupported');
+            }
             if (pointer && valsArr) {
               const comps = outType === 'VEC4' ? 4 : outType === 'VEC3' ? 3 : 1;
               const packed = maybeCubic(valsArr, comps, false);
@@ -6356,7 +7061,10 @@ function serializeScene(
           // 5. Punctual light tracks (`intensity`, `color`)
           if (propPath === 'intensity' || propPath === 'color') {
             const lIdx = lightIndexByNodeObj.get(nodeObjects[nodeIdx]);
-            if (lIdx === undefined) continue;
+            if (lIdx === undefined) {
+              noteUnsupported(pt.trName, 'not a light');
+              continue;
+            }
             if (propPath === 'intensity' && valsRaw.length >= nKeys) {
               const valsArr = new Float32Array(nKeys);
               for (let k = 0; k < nKeys; k++) valsArr[k] = Math.max(0, finUsd(valsRaw[k], 1));
@@ -6384,7 +7092,9 @@ function serializeScene(
                 {path: 'pointer', extensions: {KHR_animation_pointer: {pointer: ptr}}},
               );
             }
+            continue;
           }
+          noteUnsupported(pt.trName, 'unsupported');
         }
 
         // Flush merged per-node morphTargetInfluences tracks (avoids ANIMATION_DUPLICATE_TARGETS)
@@ -6400,7 +7110,7 @@ function serializeScene(
             if (mt.isSmooth) anySmooth = true;
             if (!mt.isStep) allStep = false;
           }
-          const mergedTimes = new Float32Array(Array.from(timeSet).sort((a, b) => a - b));
+          const mergedTimes = sortedUniqueF32Times(timeSet);
           if (mergedTimes.length < 2) continue;
           const mergedVals = new Float32Array(mergedTimes.length * nc);
           for (let k = 0; k < mergedTimes.length; k++) {
@@ -6423,14 +7133,37 @@ function serializeScene(
               }
             }
           }
-          const packed = packMaybeCubic(
-            mergedTimes,
-            mergedVals,
-            nc,
-            false,
-            anySmooth,
-            allStep ? 'STEP' : 'LINEAR',
-          );
+          let packed: {arr: Float32Array; interpolation: string; count: number};
+          if (anySmooth) {
+            const srcs = tracks.map((mt) => {
+              const width = mt.singleIdx >= 0 ? 1 : nc;
+              const vals = new Float32Array(mt.timesArr.length * width);
+              for (let k = 0; k < vals.length; k++) vals[k] = finUsd(mt.valsRaw[k], 0);
+              const mode: 'STEP' | 'LINEAR' | 'SMOOTH' = mt.isSmooth ? 'SMOOTH' : mt.isStep ? 'STEP' : 'LINEAR';
+              return {mt, width, vals, mode};
+            });
+            const arr = packMergedCubic(mergedTimes, nc, (t, side) => {
+              const v = new Array<number>(nc);
+              const d = new Array<number>(nc).fill(0);
+              for (let w = 0; w < nc; w++) v[w] = finUsd(restW[w], 0);
+              for (const src of srcs) {
+                const r = trackVD(src.mt.timesArr, src.vals, src.width, src.mode, t, side);
+                if (src.mt.singleIdx >= 0) {
+                  v[src.mt.singleIdx] = r.v[0]!;
+                  d[src.mt.singleIdx] = r.d[0]!;
+                } else {
+                  for (let w = 0; w < nc; w++) {
+                    v[w] = r.v[w]!;
+                    d[w] = r.d[w]!;
+                  }
+                }
+              }
+              return {v, d};
+            });
+            packed = {arr, interpolation: 'CUBICSPLINE', count: mergedTimes.length * 3};
+          } else {
+            packed = packMaybeCubic(mergedTimes, mergedVals, nc, false, false, allStep ? 'STEP' : 'LINEAR');
+          }
           const input = addAccessor(
             mergedTimes,
             'SCALAR',
@@ -6457,7 +7190,7 @@ function serializeScene(
           const timeSet = new Set<number>();
           if (rec.color) for (let k = 0; k < rec.color.timesArr.length; k++) timeSet.add(rec.color.timesArr[k]!);
           if (rec.opacity) for (let k = 0; k < rec.opacity.timesArr.length; k++) timeSet.add(rec.opacity.timesArr[k]!);
-          const mergedTimes = new Float32Array(Array.from(timeSet).sort((a, b) => a - b));
+          const mergedTimes = sortedUniqueF32Times(timeSet);
           if (mergedTimes.length < 2) continue;
           const valsArr = new Float32Array(mergedTimes.length * 4);
           let minA = 1;
@@ -6479,14 +7212,26 @@ function serializeScene(
           const anySmooth = Boolean(rec.color?.isSmooth || rec.opacity?.isSmooth);
           const allStep =
             (!rec.color || rec.color.isStep) && (!rec.opacity || rec.opacity.isStep);
-          const packed = packMaybeCubic(
-            mergedTimes,
-            valsArr,
-            4,
-            false,
-            anySmooth,
-            allStep ? 'STEP' : 'LINEAR',
-          );
+          const modeOf = (r: {isSmooth: boolean; isStep: boolean}): 'STEP' | 'LINEAR' | 'SMOOTH' =>
+            r.isSmooth ? 'SMOOTH' : r.isStep ? 'STEP' : 'LINEAR';
+          const packed: {arr: Float32Array; interpolation: string; count: number} = anySmooth
+            ? {
+                arr: packMergedCubic(mergedTimes, 4, (t, side) => {
+                  const c = rec.color
+                    ? trackVD(rec.color.timesArr, rec.color.vals, 3, modeOf(rec.color), t, side)
+                    : {
+                        v: [finUsd(baseBcf[0], 1), finUsd(baseBcf[1], 1), finUsd(baseBcf[2], 1)],
+                        d: [0, 0, 0],
+                      };
+                  const o = rec.opacity
+                    ? trackVD(rec.opacity.timesArr, rec.opacity.vals, 1, modeOf(rec.opacity), t, side)
+                    : {v: [finUsd(baseBcf[3], 1)], d: [0]};
+                  return {v: [c.v[0]!, c.v[1]!, c.v[2]!, o.v[0]!], d: [c.d[0]!, c.d[1]!, c.d[2]!, o.d[0]!]};
+                }),
+                interpolation: 'CUBICSPLINE',
+                count: mergedTimes.length * 3,
+              }
+            : packMaybeCubic(mergedTimes, valsArr, 4, false, false, allStep ? 'STEP' : 'LINEAR');
           const input = addAccessor(
             mergedTimes,
             'SCALAR',
@@ -6505,9 +7250,15 @@ function serializeScene(
             {path: 'pointer', extensions: {KHR_animation_pointer: {pointer}}},
           );
         }
+        if (unsupportedTracks.length > 0) {
+          pushClipDiag(`Clip '${clipLabel}': dropped tracks: ${unsupportedTracks.join('; ')}.`);
+        }
+        if (droppedKeys > 0) {
+          pushClipDiag(`Clip '${clipLabel}': ${droppedKeys} out-of-order/non-finite keyframes dropped.`);
+        }
         if (channels.length > 0) {
           gltfAnimations.push({
-            name: typeof clip.name === 'string' && clip.name ? clip.name : `Clip_${ci}`,
+            name: clipLabel,
             samplers,
             channels,
           });
@@ -8112,11 +8863,15 @@ export function extractMeshesFromGLB(
       // Build unique slash-delimited UsdSkel joint paths matching topological order
       const jointPaths: string[] = new Array(topoOrig.length);
       const rootAncestorWorld: Array<Float32Array | null> = new Array(topoOrig.length).fill(null);
+      // Non-joint nodes folded into each joint (ancestors of root joints and
+      // helpers between joints); animated ones are re-sampled per frame.
+      const interNodesOf: number[][] = new Array(topoOrig.length);
       const usedSiblingsByParent = new Map<number, Set<string>>();
       for (let ti = 0; ti < topoOrig.length; ti++) {
         const origIdx = topoOrig[ti]!;
         const nIdx = origJointList[origIdx]!;
         const {pOrig, interNodes} = findNearestJointParent(nIdx);
+        interNodesOf[ti] = interNodes;
         const rawPTopo = pOrig >= 0 ? origToTopo[pOrig]! : -1;
         // Guard against cycles in malformed glTF hierarchies so parent path always precedes child
         const pTopo = rawPTopo >= 0 && rawPTopo < ti ? rawPTopo : -1;
@@ -8234,6 +8989,50 @@ export function extractMeshesFromGLB(
         if (sTimes) { for (let k = 0; k < sTimes.length; k++) skelTimeSet.add(sTimes[k]!); hasJointAnim = true; }
         return {a, tTimes, rTimes, sTimes, tBuf, rBuf, sBuf};
       });
+      // glTF skinning follows animated non-joint ancestors (e.g. a moving
+      // character Group); the USD Skeleton sits at /Root, so sample their
+      // transforms into the joint animation instead of folding the rest pose.
+      const animatedInter = interNodesOf.map((list) =>
+        (list ?? []).some((n) => {
+          const a = animByNode.get(n);
+          return Boolean(a && (a.tIn !== undefined || a.rIn !== undefined || a.sIn !== undefined));
+        }),
+      );
+      for (let ti = 0; ti < topoOrig.length; ti++) {
+        if (!animatedInter[ti]) continue;
+        for (const n of interNodesOf[ti]!) {
+          const a = animByNode.get(n);
+          if (!a) continue;
+          for (const inAcc of [a.tIn, a.rIn, a.sIn]) {
+            const tt = readVec(inAcc, 1);
+            if (tt) {
+              for (let k = 0; k < tt.length; k++) skelTimeSet.add(tt[k]!);
+              hasJointAnim = true;
+            }
+          }
+        }
+      }
+      const interLocalAt = (n: number, tm: number): Float32Array => {
+        const a = animByNode.get(n);
+        if (!a) return computeNodeLocalMat(n);
+        const rest = decomposeMat4ToTRS(computeNodeLocalMat(n), 0);
+        const et = evalVecTrack(readVec(a.tIn, 1), readVec(a.t, 3), 3, tm, rest.t, false, Boolean(a.tStep), Boolean(a.tCubic)) as [number, number, number];
+        const er = evalVecTrack(readVec(a.rIn, 1), readVec(a.r, 4), 4, tm, rest.r, true, Boolean(a.rStep), Boolean(a.rCubic)) as [number, number, number, number];
+        const es = evalVecTrack(readVec(a.sIn, 1), readVec(a.s, 3), 3, tm, rest.s, false, Boolean(a.sStep), Boolean(a.sCubic)) as [number, number, number];
+        const m = new Float32Array(16);
+        mat4FromRotationTranslationScale(m, er, et, es);
+        return m;
+      };
+      const interWorldAt = (ti: number, tm: number): Float32Array => {
+        let aw = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+        const list = interNodesOf[ti]!;
+        for (let ii = list.length - 1; ii >= 0; ii--) {
+          const next = new Float32Array(16);
+          mat4Multiply(next, aw, interLocalAt(list[ii]!, tm));
+          aw = next;
+        }
+        return aw;
+      };
       let skelAnim: USDASkinAnim | undefined;
       if (hasJointAnim && skelTimeSet.size > 0) {
         const skTimes = Array.from(skelTimeSet).sort((a, b) => a - b);
@@ -8251,8 +9050,17 @@ export function extractMeshesFromGLB(
             const rest = jointRestTrs[ti]!;
             const localRest = jointLocalRestTrs[ti]!;
             const jt = jointTracks[ti];
-            const aw = rootAncestorWorld[ti];
-            if (jt) {
+            const aw = animatedInter[ti] ? interWorldAt(ti, tm) : rootAncestorWorld[ti];
+            if (jt || animatedInter[ti]) {
+              if (!jt) {
+                mat4FromRotationTranslationScale(tmpLocal, localRest.r, localRest.t, localRest.s);
+                mat4Multiply(tmpWorld, aw!, tmpLocal);
+                const decA = decomposeMat4ToTRS(tmpWorld, 0);
+                frameT.push(decA.t);
+                frameR.push(decA.r);
+                frameS.push(decA.s);
+                continue;
+              }
               const et = evalVecTrack(jt.tTimes, jt.tBuf, 3, tm, localRest.t, false, Boolean(jt.a.tStep), Boolean(jt.a.tCubic)) as [number, number, number];
               const er = evalVecTrack(jt.rTimes, jt.rBuf, 4, tm, localRest.r, true, Boolean(jt.a.rStep), Boolean(jt.a.rCubic)) as [number, number, number, number];
               const es = evalVecTrack(jt.sTimes, jt.sBuf, 3, tm, localRest.s, false, Boolean(jt.a.sStep), Boolean(jt.a.sCubic)) as [number, number, number];
@@ -9027,14 +9835,19 @@ export function generateUSDAFromMeshes(
     return nm;
   });
   let skeletonDefs = '';
-  if (hasUnskinnedMorphTargets) {
-    skeletonDefs += `def Skeleton "MorphSkeleton"
-{
-uniform token[] joints = ["root"]
+  // UsdSkelBindingAPI `skel:animationSource` only binds to Skeleton prims at
+  // or beneath where it is authored, so each animated unskinned morph mesh
+  // gets its own Skeleton carrying `skel:animationSource` + its SkelAnimation
+  // (spliced into the header at MORPH_SKEL_PLACEHOLDER once meshes are emitted).
+  const MORPH_SKEL_PLACEHOLDER = '\u0000TL_MORPH_SKELETONS\u0000';
+  const morphSkelDefs: string[] = [];
+  const morphSkelNameByMesh = new Map<unknown, string>();
+  const identSkel = `uniform token[] joints = ["root"]
 uniform matrix4d[] bindTransforms = [ ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ) ]
 uniform matrix4d[] restTransforms = [ ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ) ]
-}
 `;
+  if (hasUnskinnedMorphTargets) {
+    skeletonDefs += `def Skeleton "MorphSkeleton"\n{\n${identSkel}}\n`;
   }
   const formatSkinAnimChannels = (sk: USDASkinData): string => {
     if (!sk.anim || sk.anim.times.length === 0) return '';
@@ -9166,7 +9979,7 @@ def ${rootPrimType} "Root" (
 kind = "component"
 ${rootCustomDataMeta})
 {
-${rootAnchorAttrs}${skeletonDefs}def Scope "Materials"
+${rootAnchorAttrs}${skeletonDefs}${MORPH_SKEL_PLACEHOLDER}def Scope "Materials"
 {
 `;
 
@@ -9547,11 +10360,6 @@ interpolation = "vertex"
       const shapeNames = mesh.morphTargets.map((mt, idx) =>
         sanitizeUsdIdentifier(mt.name, `Morph_${idx}`),
       );
-      if (!hasSkin) {
-        body += `rel skel:skeleton = </Root/MorphSkeleton>\n`;
-      }
-      body += `uniform token[] skel:blendShapes = [${shapeNames.map((s) => `"${s}"`).join(', ')}]\n`;
-      body += `rel skel:blendShapeTargets = [${shapeNames.map((s) => `<${s}>`).join(', ')}]\n`;
       const hasAnimWeights = Boolean(
         mesh.timeSamples?.weightTimes &&
           mesh.timeSamples.weights &&
@@ -9562,9 +10370,30 @@ interpolation = "vertex"
           mesh.morphWeights &&
           mesh.morphWeights.some((w) => Math.abs(w) > 1e-6),
       );
-      if (!hasSkin && (hasAnimWeights || hasStaticWeights)) {
-        body += `rel skel:animationSource = <MorphAnim>\n`;
+      const shapeTokens = shapeNames.map((s) => `"${s}"`).join(', ');
+      if (!hasSkin) {
+        let skelName = 'MorphSkeleton';
+        if (hasAnimWeights || hasStaticWeights) {
+          skelName = morphSkelNameByMesh.get(mesh) ?? '';
+          if (!skelName) {
+            const base = `${sanitizeUsdIdentifier(mesh.name, 'Mesh')}_MorphSkel`;
+            skelName = base;
+            for (let n = 1; usedSkinNames.has(skelName); n++) skelName = `${base}_${n}`;
+            usedSkinNames.add(skelName);
+            morphSkelNameByMesh.set(mesh, skelName);
+            const ts = mesh.timeSamples;
+            const weightsLine = hasAnimWeights
+              ? `float[] blendShapeWeights.timeSamples = { ${ts!.weightTimes!.map((t, k) => `${formatNum(t)}: [${(ts!.weights![k] || []).map(formatNum).join(', ')}]`).join(', ')} }`
+              : `float[] blendShapeWeights = [${mesh.morphWeights!.map(formatNum).join(', ')}]`;
+            morphSkelDefs.push(
+              `def Skeleton "${skelName}" (\nprepend apiSchemas = ["SkelBindingAPI"]\n)\n{\n${identSkel}rel skel:animationSource = <MorphAnim>\ndef SkelAnimation "MorphAnim"\n{\nuniform token[] blendShapes = [${shapeTokens}]\n${weightsLine}\n}\n}\n`,
+            );
+          }
+        }
+        body += `rel skel:skeleton = </Root/${skelName}>\n`;
       }
+      body += `uniform token[] skel:blendShapes = [${shapeTokens}]\n`;
+      body += `rel skel:blendShapeTargets = [${shapeNames.map((s) => `<${s}>`).join(', ')}]\n`;
       for (let ti = 0; ti < mesh.morphTargets.length; ti++) {
         const mt = mesh.morphTargets[ti]!;
         body += `def BlendShape "${shapeNames[ti]}"\n{\nuniform vector3f[] offsets = [${formatPointsArray(mt.offsets)}]\n`;
@@ -9572,20 +10401,6 @@ interpolation = "vertex"
           body += `uniform vector3f[] normalOffsets = [${formatPointsArray(mt.normalOffsets)}]\n`;
         }
         body += `}\n`;
-      }
-      if (!hasSkin && hasAnimWeights) {
-        const wt = mesh.timeSamples!.weightTimes!;
-        const wv = mesh.timeSamples!.weights!;
-        const wPairs = wt
-          .map(
-            (t, k) =>
-              `${formatNum(t)}: [${(wv[k] || []).map((v) => formatNum(v)).join(', ')}]`,
-          )
-          .join(', ');
-        body += `def SkelAnimation "MorphAnim"\n{\nuniform token[] blendShapes = [${shapeNames.map((s) => `"${s}"`).join(', ')}]\nfloat[] blendShapeWeights.timeSamples = { ${wPairs} }\n}\n`;
-      } else if (!hasSkin && hasStaticWeights) {
-        const sw = mesh.morphWeights!.map((v) => formatNum(v)).join(', ');
-        body += `def SkelAnimation "MorphAnim"\n{\nuniform token[] blendShapes = [${shapeNames.map((s) => `"${s}"`).join(', ')}]\nfloat[] blendShapeWeights = [${sw}]\n}\n`;
       }
     }
     return body;
@@ -9777,7 +10592,7 @@ interpolation = "vertex"
       }
     }
   }
-  usda = usdaChunks.join('');
+  usda = usdaChunks.join('').replace(MORPH_SKEL_PLACEHOLDER, () => morphSkelDefs.join(''));
 
   usda += `}
 `;

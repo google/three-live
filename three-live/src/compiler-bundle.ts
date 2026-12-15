@@ -146,6 +146,44 @@ g['__three_live_take_deferred_ao__'] = () => {
   return takeDeferredNativeAOImpl ? takeDeferredNativeAOImpl() : null;
 };
 
+const virtualDateCtors = new WeakSet<object>();
+
+/**
+ * Replaces the global `Date` constructor with a wrapper whose zero-argument
+ * construction (`new Date()`) and plain call (`Date()`) read the current
+ * `Date.now()` (the virtual sim clock while baking), so clock-driven scripts
+ * bake deterministically. Explicit-argument construction, `Date.parse`,
+ * `Date.UTC`, `instanceof Date`, and the shared prototype are unchanged.
+ */
+function installVirtualDateCtor(): void {
+  const cur = g['Date'] as DateConstructor | undefined;
+  if (typeof cur !== 'function' || virtualDateCtors.has(cur)) return;
+  const OrigDate = cur;
+  // tslint:disable-next-line:no-any Constructor shim mirroring DateConstructor.
+  const VirtualDate: any = function (this: unknown, ...args: unknown[]) {
+    if (new.target === undefined) {
+      return new OrigDate(VirtualDate.now()).toString();
+    }
+    const d =
+      args.length === 0
+        ? new OrigDate(VirtualDate.now())
+        : // tslint:disable-next-line:no-any Forward any Date constructor arity.
+          new (OrigDate as any)(...args);
+    if (new.target !== VirtualDate) Object.setPrototypeOf(d, new.target.prototype);
+    return d;
+  };
+  try {
+    Object.defineProperty(VirtualDate, 'prototype', {value: OrigDate.prototype});
+    Object.defineProperty(VirtualDate, 'name', {value: 'Date'});
+    Object.defineProperty(VirtualDate, 'length', {value: 7});
+    VirtualDate.now = OrigDate.now;
+    VirtualDate.parse = OrigDate.parse;
+    VirtualDate.UTC = OrigDate.UTC;
+    virtualDateCtors.add(VirtualDate);
+    g['Date'] = VirtualDate;
+  } catch {}
+}
+
 function ensureHostedAuthorGlobals(): void {
   if (typeof g['THREE'] === 'undefined') {
     g['THREE'] = THREE;
@@ -214,6 +252,7 @@ function ensureHostedAuthorGlobals(): void {
     const simMs = getSimTimeMs();
     return simMs !== null ? Math.floor(VIRTUAL_EPOCH_MS + simMs) : origDateNow();
   });
+  installVirtualDateCtor();
   try {
     Date.now = virtualDateNow;
   } catch {}
@@ -1466,6 +1505,7 @@ export function installSandboxHardening(
     });
     Math.random = wrappedMathRandom;
   } catch {}
+  installVirtualDateCtor();
   try {
     const frozenDateNow = Object.freeze(() => {
       const simMs = getSimTimeMs();
@@ -1504,6 +1544,8 @@ export function installSandboxHardening(
     Boolean,
     RegExp,
     Date,
+    // The wrapped `Date` shares its prototype with the original constructor.
+    Date.prototype.constructor,
     Error,
     TypeError,
     RangeError,

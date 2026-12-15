@@ -93,6 +93,9 @@ public final class KhrAnimationPointerPlayer {
 
   public let clips: [Clip]
   public let maxDuration: Double
+  /// Lossy-parse diagnostics (e.g. TL114 morph weight truncation beyond
+  /// `maxMorphWeights` targets) so hosts can surface them.
+  public let warnings: [String]
   private var scratch: [Float] = [Float](repeating: 0, count: 16)
 
   private static let glbMagic: UInt32 = 0x4654_6C67
@@ -100,12 +103,13 @@ public final class KhrAnimationPointerPlayer {
   private static let chunkBIN: UInt32 = 0x004E_4942
   private static let maxChannels = 512
   private static let maxKeyframes = 16384
-  private static let maxMorphWeights = 16
+  public static let maxMorphWeights = 16
   private static let maxRawMorphTargets = 256
 
-  public init(clips: [Clip]) {
+  public init(clips: [Clip], warnings: [String] = []) {
     self.clips = clips
     self.maxDuration = clips.map(\.duration).max() ?? 0.0
+    self.warnings = warnings
   }
 
   public func clip(named name: String? = nil, index: Int? = nil) -> Clip? {
@@ -313,6 +317,7 @@ public final class KhrAnimationPointerPlayer {
     let meshes = (root["meshes"] as? [Any]) ?? []
 
     var clips: [Clip] = []
+    var warnings: [String] = []
     var totalChannels = 0
     for (ai, rawAnim) in anims.enumerated() {
       guard let anim = rawAnim as? [String: Any],
@@ -368,6 +373,12 @@ public final class KhrAnimationPointerPlayer {
           else { continue }
           kind = .nodeMorphWeights
           targetIndex = nIdx
+          if targets.count > maxMorphWeights {
+            let msg =
+              "TL114: node \(nIdx) has \(targets.count) morph targets; only the first "
+              + "\(maxMorphWeights) animated weights are applied"
+            if !warnings.contains(msg) { warnings.append(msg) }
+          }
           comps = min(targets.count, maxMorphWeights)
           rawWeightsStride = targets.count
           expectedOutComps = 1
@@ -433,7 +444,7 @@ public final class KhrAnimationPointerPlayer {
         clips.append(Clip(name: name, duration: duration, channels: channels))
       }
     }
-    return clips.isEmpty ? nil : KhrAnimationPointerPlayer(clips: clips)
+    return clips.isEmpty ? nil : KhrAnimationPointerPlayer(clips: clips, warnings: warnings)
   }
 
   private static func isMonotonic(_ times: [Float]) -> Bool {

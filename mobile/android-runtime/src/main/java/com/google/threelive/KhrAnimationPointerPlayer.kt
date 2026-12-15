@@ -28,7 +28,12 @@ import java.nio.charset.StandardCharsets
  * Matches Web (`khr-animation-pointer.ts`), iOS (`KhrAnimationPointerPlayer.swift`), and Rust
  * (`glb.rs`/`sim.rs`) interpolation semantics (`STEP`, `LINEAR`, `CUBICSPLINE`).
  */
-class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
+/**
+ * [warnings] lists lossy-parse diagnostics (e.g. TL114 morph weight truncation
+ * beyond [MAX_MORPH_WEIGHTS] targets) so hosts can surface them.
+ */
+class KhrAnimationPointerPlayer
+internal constructor(val clips: List<Clip>, val warnings: List<String> = emptyList()) {
 
   enum class Interpolation {
     STEP,
@@ -192,7 +197,7 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
     private const val CHUNK_BIN = 0x004E4942
     private const val MAX_CHANNELS = 512
     private const val MAX_KEYFRAMES = 16384
-    private const val MAX_MORPH_WEIGHTS = 16
+    const val MAX_MORPH_WEIGHTS = 16
     private const val MAX_RAW_MORPH_TARGETS = 256
 
     private fun asInt(v: Any?): Int? {
@@ -329,6 +334,7 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
       val binBuf = ByteBuffer.wrap(bin).order(ByteOrder.LITTLE_ENDIAN)
 
       val clips = ArrayList<Clip>()
+      val warnings = ArrayList<String>()
       var totalChannels = 0
       for ((ai, rawAnim) in anims.withIndex()) {
         val anim = MiniJson.asMap(rawAnim) ?: continue
@@ -377,6 +383,12 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
             if (rawTargetCount <= 0 || rawTargetCount > MAX_RAW_MORPH_TARGETS) continue
             kind = ChannelKind.NODE_MORPH_WEIGHTS
             targetIndex = nIdx
+            if (rawTargetCount > MAX_MORPH_WEIGHTS) {
+              val msg =
+                "TL114: node $nIdx has $rawTargetCount morph targets; only the first " +
+                  "$MAX_MORPH_WEIGHTS animated weights are applied"
+              if (!warnings.contains(msg)) warnings.add(msg)
+            }
             comps = rawTargetCount.coerceAtMost(MAX_MORPH_WEIGHTS)
             rawWeightsStride = rawTargetCount
             expectedOutAccComps = 1
@@ -432,7 +444,7 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
           clips.add(Clip(name, duration, channels))
         }
       }
-      return if (clips.isEmpty()) null else KhrAnimationPointerPlayer(clips)
+      return if (clips.isEmpty()) null else KhrAnimationPointerPlayer(clips, warnings)
     }
 
     private fun isMonotonic(times: FloatArray): Boolean {

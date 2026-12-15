@@ -21,6 +21,7 @@ import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -135,5 +136,74 @@ class VertexAnimMorphBakeParityTest {
     assertEquals(0f, lastWeights!![0], 1e-3f)
     assertEquals(0f, lastWeights!![1], 1e-3f)
     assertEquals(0f, lastWeights!![2], 1e-3f)
+  }
+  /**
+   * End-to-end parity on a compiler-produced GLB (`c8a_vertex_anim_bake.glb`,
+   * emitted by `sceneToGLB` for a `PlaneGeometry(2, 2, 4, 1)` whose vertices
+   * follow `z = 0.35 * sin(x * PI / 2) * sin(PI * t)` over 2 s; regenerated and
+   * validated against Three.js by `three-live/tests/audit2_anim_test.ts`):
+   * the Android runtime's replayed weights must deform the mesh like Three.js.
+   */
+  @Test
+  fun compilerProducedVertexAnimGlbDeformsLikeThreeJs() {
+    val bytes =
+      requireNotNull(javaClass.classLoader?.getResourceAsStream("c8a_vertex_anim_bake.glb")) {
+          "Missing test resource c8a_vertex_anim_bake.glb"
+        }
+        .use { it.readBytes() }
+    val le = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    val jsonLen = le.getInt(12)
+    val root =
+      requireNotNull(
+        MiniJson.parseObjectOrNull(String(bytes, 20, jsonLen, StandardCharsets.UTF_8))
+      )
+    val binStart = 20 + jsonLen + 8
+    val accessors = MiniJson.asList(root["accessors"])!!
+    val bufferViews = MiniJson.asList(root["bufferViews"])!!
+    fun readFloats(accIdx: Int, comps: Int): FloatArray {
+      val acc = MiniJson.asMap(accessors[accIdx])!!
+      val bv = MiniJson.asMap(bufferViews[(acc["bufferView"] as Double).toInt()])!!
+      val off =
+        binStart + ((bv["byteOffset"] as? Double) ?: 0.0).toInt() +
+          ((acc["byteOffset"] as? Double) ?: 0.0).toInt()
+      val n = (acc["count"] as Double).toInt() * comps
+      return FloatArray(n) { le.getFloat(off + it * 4) }
+    }
+    val mesh = MiniJson.asMap(MiniJson.asList(root["meshes"])!![0])!!
+    val prim = MiniJson.asMap(MiniJson.asList(mesh["primitives"])!![0])!!
+    val base = readFloats((MiniJson.asMap(prim["attributes"])!!["POSITION"] as Double).toInt(), 3)
+    val targets =
+      MiniJson.asList(prim["targets"])!!.map {
+        readFloats((MiniJson.asMap(it)!!["POSITION"] as Double).toInt(), 3)
+      }
+    assertTrue("compiler GLB carries baked morph targets", targets.size >= 4)
+    // Vertex at x = +1 (sin(PI/2) = 1).
+    var probe = -1
+    for (v in 0 until base.size / 3) if (Math.abs(base[v * 3] - 1f) < 1e-4f) probe = v
+    assertTrue(probe >= 0)
+
+    val session =
+      XRLiveRuntimeSession.fromGlb(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN))
+    var latest: FloatArray? = null
+    session.listener =
+      object : XRLiveRuntimeSession.Listener {
+        override fun onMorphWeightsChanged(nodeIndex: Int, weights: FloatArray) {
+          if (nodeIndex == 0) latest = weights.copyOf()
+        }
+      }
+    session.start()
+    session.step(0.0, XRPose())
+    var t = 0.0
+    for ((target, expectedZ) in listOf(0.5 to 0.35, 1.0 to 0.0, 1.5 to -0.35)) {
+      while (t < target - 1e-9) {
+        session.step(0.125, XRPose())
+        t += 0.125
+      }
+      val w = latest
+      assertNotNull(w)
+      var z = base[probe * 3 + 2]
+      for (k in targets.indices) z += w!![k] * targets[k][probe * 3 + 2]
+      assertEquals("deformed z at t=$target", expectedZ.toFloat(), z, 0.02f)
+    }
   }
 }
