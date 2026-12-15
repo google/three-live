@@ -400,8 +400,17 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         AnimationClipDescriptor(clipName, dur)
       }
     animationBlend.setAvailableClips(clipDescriptors)
-    animationBlend.setPrimaryAnimation(clipDescriptors.firstOrNull()?.name)
-    playingAnimation = if (animCount > 0) -1 else null
+    val firstAutoplayIdx =
+      (0 until animCount).firstOrNull { i ->
+        !index.animationSupersededByInteractivity.getOrElse(i) { false }
+      }
+    animationBlend.setPrimaryAnimation(firstAutoplayIdx?.let { clipDescriptors.getOrNull(it)?.name })
+    playingAnimation =
+      if (firstAutoplayIdx != null) {
+        if (index.animationSupersededByInteractivity.any { it }) firstAutoplayIdx else -1
+      } else {
+        null
+      }
     animationTime = 0.0
     applyPostprocessingTraits(glb)
     if (arSurfacePreviewEnabled) {

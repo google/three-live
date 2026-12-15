@@ -1758,6 +1758,8 @@ fn decode_packed_scene_graph(
                     .filter(|v| v.is_finite())
                     .map(|v| (v as f32).max(0.0)),
                 tsl: parse_json_str(m, "tsl_json", MAX_INTERACTIVITY_JSON_BYTES),
+                emissive_base_factor: None,
+                emissive_strength: 1.0,
             });
         }
     }

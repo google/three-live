@@ -272,12 +272,43 @@ public final class KhrAnimationPointerPlayer {
     return fromGLTF(root: root, bin: bd)
   }
 
+  private static func hasOnTickInteractivity(root: [String: Any]) -> Bool {
+    guard let exts = root["extensions"] as? [String: Any],
+      let inter = exts["KHR_interactivity"] as? [String: Any]
+    else { return false }
+    let graph: [String: Any]?
+    if let graphs = inter["graphs"] as? [Any] {
+      let gi = intVal(inter["graph"]) ?? 0
+      graph = (gi >= 0 && gi < graphs.count) ? (graphs[gi] as? [String: Any]) : nil
+    } else {
+      graph = inter
+    }
+    guard let g = graph, let nodes = g["nodes"] as? [Any] else { return false }
+    let decls = (g["declarations"] as? [Any]) ?? []
+    for rawNode in nodes {
+      guard let n = rawNode as? [String: Any] else { continue }
+      let op: String?
+      if let direct = n["op"] as? String {
+        op = direct
+      } else if let di = intVal(n["declaration"]), di >= 0, di < decls.count,
+        let d = decls[di] as? [String: Any]
+      {
+        op = d["op"] as? String
+      } else {
+        op = nil
+      }
+      if op == "event/onTick" { return true }
+    }
+    return false
+  }
+
   /// Parses `KHR_animation_pointer` and morph `weights` channels from a parsed glTF JSON root + BIN data.
   public static func fromGLTF(root: [String: Any], bin: Data) -> KhrAnimationPointerPlayer? {
     guard let anims = root["animations"] as? [Any], !anims.isEmpty,
       let accessors = root["accessors"] as? [Any],
       let bufferViews = root["bufferViews"] as? [Any]
     else { return nil }
+    let hasOnTick = hasOnTickInteractivity(root: root)
     let nodes = (root["nodes"] as? [Any]) ?? []
     let meshes = (root["meshes"] as? [Any]) ?? []
 
@@ -288,6 +319,11 @@ public final class KhrAnimationPointerPlayer {
         let rawChannels = anim["channels"] as? [Any],
         let rawSamplers = anim["samplers"] as? [Any]
       else { continue }
+      if hasOnTick, let extras = anim["extras"] as? [String: Any],
+        XRJSON.bool(extras["supersededByInteractivity"]) == true
+      {
+        continue
+      }
       var channels: [Channel] = []
       var duration = 0.0
       for rawCh in rawChannels {

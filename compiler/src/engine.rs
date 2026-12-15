@@ -1537,6 +1537,8 @@ impl ThreeEngine {
                                 alpha_blend,
                                 env_map_intensity,
                                 tsl: raw_tsl,
+                                emissive_base_factor: None,
+                                emissive_strength: 1.0,
                             });
                         }
                     }

@@ -636,6 +636,8 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 normal_texture,
                 normal_scale,
                 emissive_factor,
+                emissive_base_factor: Some(raw_emissive_factor),
+                emissive_strength,
                 emissive_texture,
                 occlusion_texture,
                 occlusion_strength,

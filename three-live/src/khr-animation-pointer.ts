@@ -185,20 +185,62 @@ function isMonotonicTimes(times: Float32Array): boolean {
   return true;
 }
 
+/**
+ * Returns `true` when `gltf.extensions.KHR_interactivity` contains an active
+ * `event/onTick` node that supersedes baked fallback animation clips marked
+ * with `extras.supersededByInteractivity === true`.
+ */
+// tslint:disable-next-line:no-any
+export function gltfHasOnTickInteractivity(gltf: any): boolean {
+  const ext = gltf?.extensions?.KHR_interactivity;
+  if (!ext || typeof ext !== 'object') return false;
+  const graph = Array.isArray(ext.graphs) ? ext.graphs[ext.graph ?? 0] : ext;
+  if (!graph || !Array.isArray(graph.nodes)) return false;
+  const decls = Array.isArray(graph.declarations) ? graph.declarations : [];
+  for (const n of graph.nodes) {
+    if (!n || typeof n !== 'object') continue;
+    const op =
+      typeof n.op === 'string'
+        ? n.op
+        : typeof n.declaration === 'number'
+          ? decls[n.declaration]?.op
+          : undefined;
+    if (op === 'event/onTick') return true;
+  }
+  return false;
+}
+
+/**
+ * Returns `true` when animation clip `animIndex` is a portable baked fallback
+ * superseded by an active `KHR_interactivity` `event/onTick` graph.
+ */
+// tslint:disable-next-line:no-any
+export function isAnimationSupersededByInteractivity(gltf: any, animIndex: number): boolean {
+  if (!gltf || !Array.isArray(gltf.animations)) return false;
+  const anim = gltf.animations[animIndex];
+  return Boolean(anim?.extras?.supersededByInteractivity === true) && gltfHasOnTickInteractivity(gltf);
+}
+
 /** Parses all `KHR_animation_pointer` channels across `gltf.animations`. */
 export function parseKhrAnimationPointerClips(
   // tslint:disable-next-line:no-any
   gltf: any,
   binData: ArrayBuffer | Uint8Array | null | undefined,
+  options?: {skipSuperseded?: boolean},
 ): KhrPointerClip[] {
   if (!gltf || !Array.isArray(gltf.animations) || !binData) return [];
   const bin = binData instanceof Uint8Array ? binData : new Uint8Array(binData);
+  const skipSuperseded =
+    Boolean(options?.skipSuperseded) && gltfHasOnTickInteractivity(gltf);
   const clips: KhrPointerClip[] = [];
   let totalChannels = 0;
   for (let ai = 0; ai < gltf.animations.length; ai++) {
     if (totalChannels >= MAX_POINTER_CHANNELS) break;
     const anim = gltf.animations[ai];
     if (!anim || !Array.isArray(anim.channels) || !Array.isArray(anim.samplers)) {
+      continue;
+    }
+    if (skipSuperseded && anim.extras?.supersededByInteractivity === true) {
       continue;
     }
     const channels: KhrPointerChannel[] = [];

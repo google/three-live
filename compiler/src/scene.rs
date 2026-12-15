@@ -299,6 +299,12 @@ pub struct Material3D {
     pub normal_scale: f32,
     #[serde(default)]
     pub emissive_factor: [f32; 3],
+    /// Unscaled glTF `emissiveFactor` (before `KHR_materials_emissive_strength` scaling).
+    #[serde(skip)]
+    pub emissive_base_factor: Option<[f32; 3]>,
+    /// glTF `KHR_materials_emissive_strength.emissiveStrength` scalar (defaults to 1.0).
+    #[serde(default = "default_one")]
+    pub emissive_strength: f32,
     #[serde(default)]
     pub emissive_texture: Option<String>,
     #[serde(default)]
@@ -350,6 +356,8 @@ impl Default for Material3D {
             normal_texture: None,
             normal_scale: default_one(),
             emissive_factor: [0.0, 0.0, 0.0],
+            emissive_base_factor: None,
+            emissive_strength: default_one(),
             emissive_texture: None,
             occlusion_texture: None,
             occlusion_strength: default_one(),

@@ -49,6 +49,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../three-live/src/compiler-bundle.ts");
     println!("cargo:rerun-if-changed=../three-live/src/compiler-polyfills.ts");
     println!("cargo:rerun-if-changed=../three-live/src/compiler-state.ts");
+    println!("cargo:rerun-if-changed=../three-live/src/animate-to-interactivity.ts");
     println!("cargo:rerun-if-changed=../three-live/src/callback-tracer.ts");
     println!("cargo:rerun-if-changed=../three-live/src/interactivity-compiler.ts");
     println!("cargo:rerun-if-changed=../three-live/src/ai-protocol.ts");

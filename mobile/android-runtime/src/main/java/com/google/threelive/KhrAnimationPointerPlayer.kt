@@ -254,6 +254,32 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
       }
     }
 
+    private fun hasOnTickInteractivity(root: Map<String, Any?>): Boolean {
+      val exts = MiniJson.asMap(root["extensions"]) ?: return false
+      val inter = MiniJson.asMap(exts["KHR_interactivity"]) ?: return false
+      val graphs = MiniJson.asList(inter["graphs"])
+      val graph =
+        if (graphs != null) {
+          val gi = asInt(inter["graph"]) ?: 0
+          MiniJson.asMap(graphs.getOrNull(gi))
+        } else {
+          inter
+        } ?: return false
+      val nodes = MiniJson.asList(graph["nodes"]) ?: return false
+      val decls = MiniJson.asList(graph["declarations"]) ?: emptyList()
+      for (rawNode in nodes) {
+        val node = MiniJson.asMap(rawNode) ?: continue
+        val directOp = MiniJson.asString(node["op"])
+        val op =
+          directOp
+            ?: asInt(node["declaration"])?.let { di ->
+              MiniJson.asString(MiniJson.asMap(decls.getOrNull(di))?.get("op"))
+            }
+        if (op == "event/onTick") return true
+      }
+      return false
+    }
+
     /** Parses `KHR_animation_pointer` and morph `weights` channels from a binary `.glb` buffer. */
     @JvmStatic
     fun fromGlb(glb: ByteBuffer): KhrAnimationPointerPlayer? {
@@ -295,6 +321,7 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
       val root = MiniJson.parseObjectOrNull(gltfJson) ?: return null
       val anims = MiniJson.asList(root["animations"]) ?: return null
       if (anims.isEmpty()) return null
+      val hasOnTick = hasOnTickInteractivity(root)
       val accessors = MiniJson.asList(root["accessors"]) ?: return null
       val bufferViews = MiniJson.asList(root["bufferViews"]) ?: return null
       val nodes = MiniJson.asList(root["nodes"]) ?: emptyList()
@@ -305,6 +332,9 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
       var totalChannels = 0
       for ((ai, rawAnim) in anims.withIndex()) {
         val anim = MiniJson.asMap(rawAnim) ?: continue
+        if (hasOnTick && MiniJson.asMap(anim["extras"])?.get("supersededByInteractivity") == true) {
+          continue
+        }
         val rawChannels = MiniJson.asList(anim["channels"]) ?: continue
         val rawSamplers = MiniJson.asList(anim["samplers"]) ?: continue
         val channels = ArrayList<Channel>()
