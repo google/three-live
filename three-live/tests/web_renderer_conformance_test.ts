@@ -42,6 +42,9 @@ import {THREE} from '../src/three-author';
 import {sceneToGLB} from '../src/three-convert';
 import {ThreeJsView} from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
+import {installWebGPUPassContext} from '../src/webgpu-pass-context';
+
+installWebGPUPassContext();
 
 let passed = 0;
 let failed = 0;

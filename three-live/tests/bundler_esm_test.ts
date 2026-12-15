@@ -92,7 +92,7 @@ async function main(): Promise<void> {
   } catch {
     hasTerser = false;
   }
-  const bundlerBudgetKb = hasTerser ? 128 : 132;
+  const bundlerBudgetKb = hasTerser ? 116 : 120;
   assert(
     gzKb < bundlerBudgetKb,
     `three-live-viewer.bundler.mjs is ultra-lean (< ${bundlerBudgetKb} KB gz, got ${gzKb.toFixed(1)} KB gz)`,
@@ -354,6 +354,34 @@ async function main(): Promise<void> {
       } finally {
         fs.rmSync(tmpTs, {recursive: true, force: true});
       }
+    }
+  }
+
+  // 5. Built three-live/author bundle auto-registers scriptHost & meshTransformsHost
+  {
+    const authorCjs = path.join(root, 'three-live', 'dist', 'three-author.cjs');
+    const req = createRequire(path.join(root, 'package.json'));
+    const gAny = globalThis as Record<string, any>;
+    const prevReg = gAny.__THREE_LIVE_REGISTRY__;
+    const prevScriptHost = prevReg?.scriptHost;
+    const prevUpdateMesh = prevReg?.updateMeshTransforms;
+    if (prevReg) {
+      delete prevReg.scriptHost;
+      delete prevReg.updateMeshTransforms;
+    }
+    try {
+      delete req.cache[req.resolve(authorCjs)];
+      req(authorCjs);
+      const reg = (globalThis as Record<string, any>).__THREE_LIVE_REGISTRY__;
+      assert(
+        typeof reg?.scriptHost?.executeScript === 'function' &&
+          typeof reg?.updateMeshTransforms === 'function',
+        'three-live/author (dist/three-author.cjs) registers scriptHost and updateMeshTransforms on import',
+      );
+    } finally {
+      const reg = (globalThis as Record<string, any>).__THREE_LIVE_REGISTRY__;
+      if (reg && prevScriptHost) reg.scriptHost = prevScriptHost;
+      if (reg && prevUpdateMesh) reg.updateMeshTransforms = prevUpdateMesh;
     }
   }
 

@@ -56,10 +56,6 @@ import {
   HOST_BLOOM_DEFAULT_THRESHOLD,
   parseNumericAttr,
 } from './constants';
-import {
-  CLIENT_SCRIPTS_DISABLED_ERROR,
-  CLIENT_SCRIPTS_DISABLED_TOAST,
-} from './messages';
 import type {
   AssetAnchorMode,
   AssetBytesResolver,
@@ -72,18 +68,16 @@ import type {
   AssetResolveResult,
   AssetResolverLimits,
 } from './asset-resolver';
-import {
-  resolveSandboxLimits,
-  type SandboxLimits,
-  type SandboxLimitsInput,
-  type SandboxLimitsProfile,
+import type {
+  SandboxLimits,
+  SandboxLimitsInput,
+  SandboxLimitsProfile,
 } from './security-limits';
 import {
   getDecoder,
   normalizeToneMapping,
   packGLBDataToArrayBuffer,
   registerDecoder,
-  SANDBOX_HOST_SCENE_LIMITS,
   toGLBData,
   type CameraDetail,
   type DecoderType,
@@ -367,9 +361,10 @@ export type {
   SandboxLimitsProfile,
 };
 
-const resolvedAssetModels = new WeakSet<object>();
 // <model-viewer> rotation-per-second 'auto' (DEFAULT_ROTATION_SPEED), rad/s.
 const DEFAULT_ROTATION_SPEED = Math.PI / 32;
+const TOAST_CSS =
+  'position:absolute;bottom:70px;left:50%;transform:translateX(-50%) translateY(10px);z-index:10;padding:10px 16px;background:rgba(15,23,42,.94);color:#f8fafc;border:1px solid rgba(56,189,248,.45);border-radius:14px;font:500 13px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 10px 25px rgba(0,0,0,.45);backdrop-filter:blur(12px);pointer-events:none;opacity:0;transition:opacity .25s,transform .25s;max-width:88%;text-align:center;white-space:normal;word-break:break-word';
 
 function isJsonGltfBuffer(input: unknown): boolean {
   const bytes =
@@ -649,37 +644,6 @@ async function resolveGltfJsonToGLBData(
     delete gltf.buffers;
   }
   return {gltf, bin};
-}
-
-function hasAssetPlaceholders(data: GLBData): boolean {
-  const nodes = data?.gltf?.nodes;
-  if (!Array.isArray(nodes)) return false;
-  for (let i = 0; i < nodes.length; i++) {
-    const a = nodes[i]?.extras?.asset;
-    if (a && !Array.isArray(a) && typeof a.id === 'string' && a.id.trim()) return true;
-  }
-  return false;
-}
-
-// tslint:disable-next-line:no-any
-function countGltfSceneStats(gltf: any) {
-  const meshes = Array.isArray(gltf?.meshes) ? gltf.meshes : [];
-  const images = Array.isArray(gltf?.images) ? gltf.images.length : 0;
-  const accessors = Array.isArray(gltf?.accessors) ? gltf.accessors : [];
-  let verts = 0;
-  let indices = 0;
-  for (const m of meshes) {
-    for (const p of m?.primitives ?? []) {
-      const pi = p?.attributes?.POSITION;
-      if (typeof pi === 'number' && accessors[pi]) {
-        verts += Math.max(0, Number(accessors[pi].count) || 0);
-      }
-      if (typeof p?.indices === 'number' && accessors[p.indices]) {
-        indices += Math.max(0, Number(accessors[p.indices].count) || 0);
-      }
-    }
-  }
-  return {meshes: meshes.length, images, verts, indices};
 }
 
 export interface ScriptRunner {
@@ -1114,17 +1078,20 @@ export class ThreeLiveElement extends BaseElement {
    * untrusted markup cannot raise its own quotas.
    */
   get sandboxLimits(): Readonly<SandboxLimits> | null {
+    if (this._sandboxLimits === null) return null;
+    const resolve = getSharedRegistry().scriptHost?.resolveLimits;
+    if (resolve) this._sandboxLimits = resolve(this._sandboxLimits);
     return this._sandboxLimits;
   }
 
   set sandboxLimits(value: SandboxLimitsInput | null) {
+    const resolve = getSharedRegistry().scriptHost?.resolveLimits;
     this._sandboxLimits =
-      value === null ? null : resolveSandboxLimits(value);
-  }
-
-  /** Effective trusted-host sandbox limits: per-element override, else static page-wide default. */
-  private getEffectiveSandboxLimits(): Readonly<SandboxLimits> | null {
-    return this._sandboxLimits ?? ThreeLiveElement.sandboxLimits;
+      value === null
+        ? null
+        : resolve
+          ? resolve(value)
+          : (value as Readonly<SandboxLimits>);
   }
 
   /**
@@ -1134,12 +1101,23 @@ export class ThreeLiveElement extends BaseElement {
    * attribute so untrusted markup cannot raise its own quotas.
    */
   static get sandboxLimits(): Readonly<SandboxLimits> | null {
-    return getSharedRegistry().sandboxLimits ?? null;
+    const reg = getSharedRegistry();
+    const cur = reg.sandboxLimits ?? null;
+    if (cur === null) return null;
+    const resolve = reg.scriptHost?.resolveLimits;
+    if (resolve) return (reg.sandboxLimits = resolve(cur));
+    return cur;
   }
 
   static set sandboxLimits(value: SandboxLimitsInput | null) {
-    getSharedRegistry().sandboxLimits =
-      value === null ? null : resolveSandboxLimits(value);
+    const reg = getSharedRegistry();
+    const resolve = reg.scriptHost?.resolveLimits;
+    reg.sandboxLimits =
+      value === null
+        ? null
+        : resolve
+          ? resolve(value)
+          : (value as Readonly<SandboxLimits>);
   }
 
   /**
@@ -2767,32 +2745,6 @@ export class ThreeLiveElement extends BaseElement {
     this.setAttr('shadow-maps', val);
   }
 
-  /** Resolves once a lost WebGL context is restored and the model reloaded. */
-  private waitForContextRecovery(lost: unknown, timeoutMs: number): Promise<void> {
-    return new Promise((resolve) => {
-      if (this.viewer && this.viewer !== lost && (!this.currentModel || this.isModelLoaded)) {
-        resolve();
-        return;
-      }
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        this.removeEventListener('load', onLoad);
-        this.removeEventListener('three-context-restored', onRestored);
-        resolve();
-      };
-      const timer = setTimeout(finish, timeoutMs);
-      const onLoad = () => finish();
-      const onRestored = () => {
-        if (!this.currentModel || this.isModelLoaded) finish();
-      };
-      this.addEventListener('load', onLoad);
-      this.addEventListener('three-context-restored', onRestored);
-    });
-  }
-
   /**
    * Renders an on-demand studio photo using `three-live-pathtracer` when loaded,
    * falling back to a raster canvas snapshot unless `options.strict === true`.
@@ -2802,22 +2754,7 @@ export class ThreeLiveElement extends BaseElement {
   ): Promise<Blob> {
     const fn = getSharedRegistry().renderPhoto;
     if (typeof fn === 'function') {
-      const viewer = this.viewer;
-      try {
-        return await fn(viewer, options);
-      } catch (err) {
-        // A crashing WebGPU path tracer can take the GPU process (and this
-        // element's WebGL context) down; once the viewer is rebuilt, retry
-        // once on the WebGL backend.
-        // An explicit `backend: 'webgpu'` request is not silently downgraded.
-        if (!(err as {contextLost?: boolean})?.contextLost || options['backend'] === 'webgpu') throw err;
-        await this.waitForContextRecovery(viewer, 20000);
-        if (!this.viewer || this.viewer === viewer) throw err;
-        await (this.viewer as {whenTexturesReady?: (ms?: number) => Promise<void>}).whenTexturesReady?.(5000);
-        // Let the restored orbit/camera snapshot apply before the retry captures it.
-        await new Promise((r) => setTimeout(r, 100));
-        return fn(this.viewer, {...options, backend: 'webgl'});
-      }
+      return fn(this.viewer, options, this);
     }
     if (options['strict']) {
       throw new Error(
@@ -3857,71 +3794,35 @@ export class ThreeLiveElement extends BaseElement {
         resolved: readonly AssetResolutionRecord[];
         diagnostics: readonly AssetResolveDiagnostic[];
       } | null = null;
-      if (
-        resolver &&
-        !resolvedAssetModels.has(glbData) &&
-        hasAssetPlaceholders(glbData)
-      ) {
-        const resolveFn = reg.assetResolveGlb;
-        if (!resolveFn) {
+      if (resolver) {
+        const hook = reg.assetHook;
+        if (hook) {
+          const aLimits =
+            this._assetResolverLimits !== undefined
+              ? this._assetResolverLimits
+              : reg.assetResolverLimits;
+          const res = await hook.resolveForElement(
+            glbData,
+            resolver,
+            aLimits,
+            limits,
+            current.signal,
+          );
+          if (res) {
+            glbData = res.glbData;
+            effectiveLimits = res.effectiveLimits;
+            assetSummary = res.summary;
+          }
+        } else if (
+          Array.isArray(glbData?.gltf?.nodes) &&
+          glbData.gltf.nodes.some((n: {extras?: {asset?: {id?: unknown}}}) => {
+            const a = n?.extras?.asset;
+            return a && !Array.isArray(a) && typeof a.id === 'string' && a.id.trim();
+          })
+        ) {
           throw new Error(
             'AssetResolver runtime not loaded; import "three-live/assets".',
           );
-        }
-        const before = limits ? countGltfSceneStats(glbData.gltf) : null;
-        if (
-          before &&
-          limits &&
-          (before.meshes > limits.maxMeshes ||
-            before.images > limits.maxTextures ||
-            before.verts > limits.maxVertices ||
-            before.indices > limits.maxIndices)
-        ) {
-          throw new Error('Scene exceeds host sandbox limits before asset resolution.');
-        }
-        const aLimits =
-          this._assetResolverLimits !== undefined
-            ? this._assetResolverLimits
-            : reg.assetResolverLimits;
-        const lSig = aLimits?.signal;
-        const linkAc = lSig ? new AbortController() : null;
-        const fwdC = () => linkAc?.abort(current.signal.reason);
-        const fwdL = () => linkAc?.abort(lSig?.reason);
-        if (linkAc && lSig) {
-          if (current.signal.aborted) fwdC();
-          else current.signal.addEventListener('abort', fwdC, {once: true});
-          if (lSig.aborted) fwdL();
-          else lSig.addEventListener('abort', fwdL, {once: true});
-        }
-        let assetRes: AssetResolveResult;
-        try {
-          assetRes = await resolveFn(glbData, resolver, {
-            ...(aLimits ?? undefined),
-            skipPackGlb: true,
-            signal: linkAc?.signal ?? current.signal,
-          });
-        } finally {
-          if (linkAc && lSig) {
-            current.signal.removeEventListener('abort', fwdC);
-            lSig.removeEventListener('abort', fwdL);
-          }
-        }
-        current.signal.throwIfAborted();
-        glbData = assetRes.model;
-        resolvedAssetModels.add(glbData);
-        assetSummary = {
-          resolved: assetRes.resolved,
-          diagnostics: assetRes.diagnostics,
-        };
-        if (before && limits) {
-          const after = countGltfSceneStats(glbData.gltf);
-          const cap = (d: number, m: number) => Math.min(m, Math.max(0, d));
-          effectiveLimits = {
-            maxMeshes: limits.maxMeshes + cap(after.meshes - before.meshes, 4096),
-            maxTextures: limits.maxTextures + cap(after.images - before.images, 512),
-            maxVertices: limits.maxVertices + cap(after.verts - before.verts, 4_000_000),
-            maxIndices: limits.maxIndices + cap(after.indices - before.indices, 12_000_000),
-          };
         }
       }
       if (!this.viewer) return glbData;
@@ -3957,7 +3858,7 @@ export class ThreeLiveElement extends BaseElement {
       if (assetSummary) {
         this._lastAssetResolution = assetSummary;
         this.fireEvent('assets-resolved', assetSummary);
-      } else if (!resolvedAssetModels.has(glbData)) {
+      } else if (!reg.assetHook?.isResolved(glbData)) {
         this._lastAssetResolution = null;
       }
       current.signal.throwIfAborted();
@@ -4038,8 +3939,7 @@ export class ThreeLiveElement extends BaseElement {
       toast.className = `${BRAND_SLUG}-toast`;
       toast.setAttribute?.('part', 'toast');
       if (!this.shadowRoot && toast.style) {
-        toast.style.cssText =
-          'position:absolute;bottom:70px;left:50%;transform:translateX(-50%) translateY(10px);z-index:10;padding:10px 16px;background:rgba(15,23,42,.94);color:#f8fafc;border:1px solid rgba(56,189,248,.45);border-radius:14px;font:500 13px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 10px 25px rgba(0,0,0,.45);backdrop-filter:blur(12px);pointer-events:none;opacity:0;transition:opacity .25s,transform .25s;max-width:88%;text-align:center;white-space:normal;word-break:break-word';
+        toast.style.cssText = TOAST_CSS;
       }
       mount.appendChild(toast);
     }
@@ -4248,7 +4148,7 @@ export class ThreeLiveElement extends BaseElement {
       `.${p}-hotspot.hide:not(:focus-within) ::slotted(*){opacity:var(--min-hotspot-opacity,.25)}` +
       `.${p}-ui-root{position:absolute;inset:0;pointer-events:none;z-index:4;overflow:hidden}` +
       `.${p}-ui-root>*{pointer-events:auto}` +
-      `.${BRAND_SLUG}-toast{position:absolute;bottom:70px;left:50%;transform:translateX(-50%) translateY(10px);z-index:10;padding:10px 16px;background:rgba(15,23,42,.94);color:#f8fafc;border:1px solid rgba(56,189,248,.45);border-radius:14px;font:500 13px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 10px 25px rgba(0,0,0,.45);backdrop-filter:blur(12px);pointer-events:none;opacity:0;transition:opacity .25s,transform .25s;max-width:88%;text-align:center;white-space:normal;word-break:break-word}` +
+      `.${BRAND_SLUG}-toast{${TOAST_CSS}}` +
       'slot[hidden]{display:none!important}' +
       'slot[name=ar-button]{display:var(--ar-button-display,contents)}' +
       `.${p}-prompt{position:absolute;inset:0;display:var(--interaction-prompt-display,flex);align-items:center;justify-content:center;pointer-events:none;opacity:0;transition:opacity .3s;z-index:2}` +
@@ -5778,65 +5678,13 @@ export class ThreeLiveElement extends BaseElement {
     updateHotspotsForElement(this, this.viewer);
   }
 
-  private runWithScriptRunner(
-    invokeRunner: (
-      runner: ScriptRunner,
-      callbacks: ScriptExecutionCallbacks,
-    ) => Promise<ScriptExecutionHandle | void>,
-  ): Promise<ArrayBuffer | GLBData | void> {
-    const runner = getSharedRegistry().scriptRunner;
-    if (!runner) {
-      const error = new Error(
-        'Script execution requires "three-live/full" or registerScriptRunner().',
-      );
-      this.showToast(error.message);
-      this.emitError(error, 'script');
-      return Promise.reject(error);
-    }
-
-    const current = this.beginLoad();
-    const active = () => !current.signal.aborted;
-    return this.trackLoad(
-      new Promise<ArrayBuffer | GLBData | void>((resolve, reject) => {
-        const abort = () => reject(current.signal.reason);
-        current.signal.addEventListener('abort', abort, {once: true});
-        if (!active()) {
-          abort();
-          return;
-        }
-        const hostLimits =
-          this.getEffectiveSandboxLimits() ?? SANDBOX_HOST_SCENE_LIMITS;
-        const callbacks: ScriptExecutionCallbacks = {
-          onModelReady: (model) => {
-            this.loadModelWithLimits(model, hostLimits, current).then(
-              (loaded) => resolve(loaded ?? model),
-              reject,
-            );
-          },
-          onUpdateTransforms: (transforms) => {
-            if (active()) this.viewer?.updateMeshTransforms(transforms);
-          },
-          onError: (error) => {
-            if (!active()) return;
-            this.showToast(error.message);
-            this.emitError(error, 'script');
-            reject(error);
-          },
-          onToast: (message) => {
-            if (active()) this.showToast(message);
-          },
-        };
-        invokeRunner(runner, callbacks).then(
-          (handle) => {
-            if (active()) this.scriptHandle = handle || null;
-            else handle?.terminate();
-          },
-          (error) => {
-            if (active()) callbacks.onError?.(error);
-          },
-        );
-      }),
+  private rejectNoScriptRunner(): Promise<never> {
+    const error = new Error(
+      'Script execution requires "three-live/full" or registerScriptRunner().',
     );
+    this.showToast(error.message);
+    this.emitError(error, 'script');
+    return Promise.reject(error);
   }
 
   /**
@@ -5844,14 +5692,7 @@ export class ThreeLiveElement extends BaseElement {
    * e.g. `kits="architecture"` or `kits="all"`), lowercased and deduplicated.
    */
   get scriptKits(): string[] {
-    const raw = this.getAttr('kits');
-    if (!raw) return [];
-    const out: string[] = [];
-    for (const part of raw.split(/[\s,]+/)) {
-      const name = part.trim().toLowerCase();
-      if (name && out.indexOf(name) === -1) out.push(name);
-    }
-    return out;
+    return getSharedRegistry().scriptHost?.scriptKits(this) ?? [];
   }
 
   /**
@@ -5859,39 +5700,8 @@ export class ThreeLiveElement extends BaseElement {
    * inside the mandatory sandbox (Use Case 2).
    */
   loadScriptFromSrc(src: string): Promise<ArrayBuffer | GLBData | void> {
-    if (!this.checkCapability('scripts', 'scriptSrc')) {
-      const error = new Error(CLIENT_SCRIPTS_DISABLED_ERROR);
-      this.emitError(error, 'security');
-      return Promise.reject(error);
-    }
-    if (!this.checkCapability('remote_content', 'scriptSrc', {url: src})) {
-      const error = new Error(
-        `Capability 'remote_content' or 'network' denied for script-src "${sanitizeDiagnosticUrl(src)}".`,
-      );
-      this.emitError(error, 'security');
-      return Promise.reject(error);
-    }
-    return this.runWithScriptRunner((runner, callbacks) => {
-      if (typeof runner.executeUrl !== 'function') {
-        const error = new Error(
-          'Registered ScriptRunner does not support executeUrl() for server-generated scripts.',
-        );
-        callbacks.onError?.(error);
-        return Promise.reject(error);
-      }
-      const kits = this.scriptKits;
-      const limits = this.getEffectiveSandboxLimits();
-      return runner.executeUrl(
-        src,
-        this.sandbox,
-        callbacks,
-        {
-          ...(kits.length > 0 ? {kits} : {}),
-          ...(limits ? {limits} : {}),
-          transferMode: 'structured',
-        },
-      );
-    });
+    const host = getSharedRegistry().scriptHost;
+    return host ? host.loadScriptFromSrc(this, src) : this.rejectNoScriptRunner();
   }
 
   /**
@@ -5900,24 +5710,8 @@ export class ThreeLiveElement extends BaseElement {
    * `capabilities="scripts"` or `allow-client-scripts`.
    */
   executeScript(script: string): Promise<ArrayBuffer | GLBData | void> {
-    if (!getSharedRegistry().scriptRunner) {
-      return this.runWithScriptRunner(() => Promise.resolve());
-    }
-    if (!this.checkCapability('scripts', 'executeScript')) {
-      const error = new Error(CLIENT_SCRIPTS_DISABLED_ERROR);
-      this.showToast(CLIENT_SCRIPTS_DISABLED_TOAST);
-      this.emitError(error, 'security');
-      return Promise.reject(error);
-    }
-    const limits = this.getEffectiveSandboxLimits();
-    return this.runWithScriptRunner((runner, callbacks) =>
-      runner.execute(script, this.sandbox, callbacks, {
-        allowClientScripts: true,
-        kits: this.scriptKits,
-        ...(limits ? {limits} : {}),
-        transferMode: 'structured',
-      }),
-    );
+    const host = getSharedRegistry().scriptHost;
+    return host ? host.executeScript(this, script) : this.rejectNoScriptRunner();
   }
 }
 

@@ -670,5 +670,56 @@ export const pathTracerPlugin: ThreeLivePlugin = {
   },
 };
 
-// Expose `renderPhoto` on SharedThreeLiveRegistry so `<three-live>.renderPhoto()` delegates cleanly.
-getSharedRegistry().renderPhoto = renderPhoto;
+/** Resolves once a lost WebGL context is restored and the model reloaded. */
+// tslint:disable-next-line:no-any
+function waitForContextRecovery(el: any, lost: unknown, timeoutMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const hasModel = Boolean(el.getLoadedModel?.());
+    if (el.viewer && el.viewer !== lost && (!hasModel || el.loaded)) {
+      resolve();
+      return;
+    }
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      el.removeEventListener?.('load', onLoad);
+      el.removeEventListener?.('three-context-restored', onRestored);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    const onLoad = () => finish();
+    const onRestored = () => {
+      if (!el.getLoadedModel?.() || el.loaded) finish();
+    };
+    el.addEventListener?.('load', onLoad);
+    el.addEventListener?.('three-context-restored', onRestored);
+  });
+}
+
+// Expose `renderPhoto` on SharedThreeLiveRegistry so `<three-live>.renderPhoto()`
+// delegates cleanly, including one WebGL retry if a crashing WebGPU path tracer
+// takes the GPU process (and host WebGL context) down.
+getSharedRegistry().renderPhoto = async (viewer, options = {}, hostEl) => {
+  try {
+    return await renderPhoto(viewer, options);
+  } catch (err) {
+    // An explicit `backend: 'webgpu'` request is not silently downgraded.
+    if (
+      !hostEl ||
+      !(err as {contextLost?: boolean})?.contextLost ||
+      options['backend'] === 'webgpu'
+    ) {
+      throw err;
+    }
+    await waitForContextRecovery(hostEl, viewer, 20000);
+    if (!hostEl.viewer || hostEl.viewer === viewer) throw err;
+    await (
+      hostEl.viewer as {whenTexturesReady?: (ms?: number) => Promise<void>}
+    ).whenTexturesReady?.(5000);
+    // Let the restored orbit/camera snapshot apply before the retry captures it.
+    await new Promise((r) => setTimeout(r, 100));
+    return renderPhoto(hostEl.viewer, {...options, backend: 'webgl'});
+  }
+};

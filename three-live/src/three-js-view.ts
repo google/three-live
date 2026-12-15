@@ -42,7 +42,6 @@ import {
   HemisphereLight as _T_HemisphereLight,
   InstancedMesh as _T_InstancedMesh,
   Light as _T_Light,
-  LightProbe as _T_LightProbe,
   LinearFilter as _T_LinearFilter,
   LoopOnce as _T_LoopOnce,
   LoopPingPong as _T_LoopPingPong,
@@ -103,7 +102,6 @@ const THREE = {
   HemisphereLight: _T_HemisphereLight,
   InstancedMesh: _T_InstancedMesh,
   Light: _T_Light,
-  LightProbe: _T_LightProbe,
   LinearFilter: _T_LinearFilter,
   LoopOnce: _T_LoopOnce,
   LoopPingPong: _T_LoopPingPong,
@@ -180,7 +178,6 @@ import {
   type MoodPresetInput,
 } from './daylight';
 import {parseExtraVec3} from './extra-model';
-import {PlanarMirrorController} from './planar-mirror';
 import {
   doesCutawaySuppressShadow,
   getDecoder,
@@ -205,9 +202,7 @@ import {
 import {
   mat3NormalFromMat4,
   mat4Create,
-  mat4LookAt,
   mat4Multiply,
-  mat4Perspective,
   resolveNodeWorldMatrices,
 } from './math';
 import {
@@ -215,6 +210,7 @@ import {
   getSharedRegistry,
   getRegisteredPlugins,
   registerPlugin,
+  type PlanarMirrorControllerLike,
   type ThreeLivePlugin,
 } from './plugin';
 import {CompressionLoaderManager} from './compression-loaders';
@@ -233,21 +229,35 @@ import {
 import type {
   BloomTraitOptions,
   LightingTraitOptions,
-  MobilityMode,
 } from './xr-trait-schema';
 
-interface SyntheticMeshRecord {
-  obj: THREE.Mesh | THREE.InstancedMesh;
-  geo: THREE.BufferGeometry;
-  mat: THREE.MeshStandardMaterial;
-  tex: THREE.CanvasTexture | null;
-  isInstanced: boolean;
-  capacity: number;
-  lastPositions: ArrayLike<number> | null;
-  lastIndices: ArrayLike<number> | null;
-  lastTranslations: ArrayLike<number> | null;
-  lastCanvas: HTMLCanvasElement | null;
-}
+// Already-imported THREE constructors & helpers passed to opt-in registry hosts
+// so XR / spatial / sim / mirrors bundles never duplicate `three` or `glb-utils`.
+const HOST_THREE = {
+  Group: _T_Group,
+  BufferGeometry: _T_BufferGeometry,
+  BufferAttribute: _T_BufferAttribute,
+  MeshStandardMaterial: _T_MeshStandardMaterial,
+  Mesh: _T_Mesh,
+  InstancedMesh: _T_InstancedMesh,
+  CanvasTexture: _T_CanvasTexture,
+  DoubleSide: _T_DoubleSide,
+  FrontSide: _T_FrontSide,
+  SRGBColorSpace: _T_SRGBColorSpace,
+  LinearFilter: _T_LinearFilter,
+  LinearMipmapLinearFilter: 1008,
+  PerspectiveCamera: _T_PerspectiveCamera,
+  DirectionalLight: _T_DirectionalLight,
+  Light: _T_Light,
+  Vector3: _T_Vector3,
+  Color: _T_Color,
+  Matrix4: _T_Matrix4,
+  ShaderMaterial: _T_ShaderMaterial,
+  WebGLRenderTarget: _T_WebGLRenderTarget,
+  HalfFloatType: 1016,
+  UnsignedByteType: 1009,
+  isMeshCutAway,
+};
 
 function matsDiffer(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
   for (let i = 0; i < 16; i++) {
@@ -256,33 +266,11 @@ function matsDiffer(a: ArrayLike<number>, b: ArrayLike<number>): boolean {
   return false;
 }
 
-function inferRawNodeMobility(
-  // tslint:disable-next-line:no-any
-  rawXr: any,
-  hasAnimation: boolean,
-  hasSkin: boolean,
-): MobilityMode {
-  const explicit =
-    typeof rawXr?.mobility === 'string'
-      ? rawXr.mobility.trim().toLowerCase()
-      : '';
-  if (explicit === 'static' || explicit === 'dynamic') return explicit;
-  if (hasAnimation || hasSkin) return 'dynamic';
-  if (
-    rawXr &&
-    typeof rawXr === 'object' &&
-    (rawXr.grab ||
-      rawXr.follow ||
-      rawXr.orbit ||
-      rawXr.character ||
-      rawXr.agent ||
-      rawXr.physics === 'dynamic' ||
-      rawXr.rigidBody?.body === 'dynamic' ||
-      rawXr.rigidBody?.body === 'kinematic')
-  ) {
-    return 'dynamic';
-  }
-  return 'static';
+function materialsOf(
+  m: {material?: THREE.Material | THREE.Material[] | null} | null | undefined,
+): THREE.Material[] {
+  const mat = m?.material;
+  return !mat ? [] : Array.isArray(mat) ? mat : [mat];
 }
 
 export {packGLBDataToArrayBuffer};
@@ -703,8 +691,8 @@ const vPr5 = (v: object): ViewPr5State => {
 };
 
 const isGlassMesh = (m: THREE.Mesh): boolean => {
-  const mats = Array.isArray(m.material) ? m.material : [m.material];
-  return mats.length > 0 && mats.every((mt) => Boolean((mt as THREE.Material)?.transparent));
+  const mats = materialsOf(m);
+  return mats.length > 0 && mats.every((mt) => Boolean(mt?.transparent));
 };
 
 const pickAnimClip = (
@@ -829,10 +817,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private backendReady = true;
   public scene: THREE.Scene;
   public camera: THREE.PerspectiveCamera;
-  private xrCamera = new THREE.PerspectiveCamera();
   private modelRoot: THREE.Group;
-  private syntheticLocalRoot: THREE.Group;
-  private worldSpaceRoot: THREE.Group;
   private backdropRoot: THREE.Group;
   private loader: GLTFLoader;
   private pmremGenerator: THREE.PMREMGenerator | null = null;
@@ -852,7 +837,6 @@ export class ThreeJsView implements WebSceneRenderer {
   public xrSessionActive = false;
   public followTarget: [number, number, number] | null = null;
   private followActive = false;
-  private followNodeName: string | null = null;
   private distanceMode: 'auto' | 'relative' | 'absolute' = 'auto';
   public modelRootMatrix = new Float32Array([
     1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
@@ -898,9 +882,7 @@ export class ThreeJsView implements WebSceneRenderer {
     trait: LightingTraitOptions;
   }> = [];
   private originalEmissiveIntensities = new Map<THREE.Material, number>();
-  private planarMirrors = new PlanarMirrorController();
-  private xrEstimateDirLight: THREE.DirectionalLight;
-  private xrLightProbe: THREE.LightProbe;
+  private planarMirrors: PlanarMirrorControllerLike | null = null;
   private mixer: THREE.AnimationMixer | null = null;
   private mixerFinishedHandler: ((ev: any) => void) | null = null;
   private mixerLoopCb: ((ev: any) => void) | null = null;
@@ -1074,8 +1056,6 @@ export class ThreeJsView implements WebSceneRenderer {
   private readonly compressionLoaders = new CompressionLoaderManager();
   private readonly contactShadow = new StudioContactShadow();
   private readonly postProcessing = new ThreePostProcessingController();
-  /** Whether screen-space AO was applied in the most recent mono frame. */
-  private lastAOApplied = false;
   private overrideSectionPlane: {
     normal: readonly [number, number, number];
     constant: number;
@@ -1087,15 +1067,7 @@ export class ThreeJsView implements WebSceneRenderer {
     {kind: 'nonMesh'; nodeIdx: number} | {kind: 'mesh'; meshIdx: number}
   > = [];
   private lastNodeWorldMatrices: Array<Float32Array | null> = [];
-  private syntheticMeshMap = new Map<object, SyntheticMeshRecord>();
   private originalEmissives = new Map<THREE.Material, THREE.Color>();
-  private meshMobilities = new Map<THREE.Mesh, MobilityMode>();
-  public hasDynamicMeshes = false;
-  // Optional upstream `three-mesh-bvh` constructor supplied via `enableMeshBVH()`
-  // or auto-detected via `BufferGeometry.prototype.computeBoundsTree`.
-  // tslint:disable-next-line:no-any
-  private meshBVHConstructor: (new (geometry: THREE.BufferGeometry) => any) | null = null;
-  private bvhGeometries = new Set<THREE.BufferGeometry>();
 
   // Bound event listeners
   private onPointerDownBound: (e: PointerEvent) => void;
@@ -1323,20 +1295,11 @@ export class ThreeJsView implements WebSceneRenderer {
     this.modelRoot.matrixAutoUpdate = false;
     this.scene.add(this.modelRoot);
 
-    this.syntheticLocalRoot = new THREE.Group();
-    this.syntheticLocalRoot.name = '__three_live_synthetic_local__';
-    this.modelRoot.add(this.syntheticLocalRoot);
-
-    this.worldSpaceRoot = new THREE.Group();
-    this.worldSpaceRoot.name = '__three_live_world_space__';
-    this.scene.add(this.worldSpaceRoot);
-
     this.backdropRoot = new THREE.Group();
     this.backdropRoot.name = '__three_live_backdrop__';
     this.scene.add(this.backdropRoot);
 
     this.camera = new THREE.PerspectiveCamera(this.fovDeg, 1, 0.01, 1000);
-    this.xrCamera.matrixAutoUpdate = false;
 
     // Default studio lighting + PMREM neutral/legacy EnvironmentScene (matches
     // <model-viewer> PBR IBL). Once PMREM initializes, analytical fill lights
@@ -1382,14 +1345,6 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.timeOfDay !== null) {
       this.applyDaylight();
     }
-
-    // WebXR light-estimation directional light & SH probe (inactive until populated)
-    this.xrEstimateDirLight = new THREE.DirectionalLight(0xffffff, 1.0);
-    this.xrEstimateDirLight.visible = false;
-    this.scene.add(this.xrEstimateDirLight);
-    this.xrLightProbe = new THREE.LightProbe();
-    this.xrLightProbe.visible = false;
-    this.scene.add(this.xrLightProbe);
 
     if (this.backendReady) {
       this.initDefaultEnvironment();
@@ -1700,46 +1655,7 @@ export class ThreeJsView implements WebSceneRenderer {
           // Collect meshes & bounds
           this.meshObjects = [];
           this.meshes = [];
-          this.meshMobilities.clear();
-          this.hasDynamicMeshes = false;
-          const animatedNodeNames = new Set<string>();
-          for (const anim of this.gltf?.animations ?? []) {
-            for (const ch of anim?.channels ?? []) {
-              const idx = ch?.target?.node;
-              const nodeName =
-                typeof idx === 'number' ? this.gltf?.nodes?.[idx]?.name : undefined;
-              if (typeof nodeName === 'string' && nodeName.length > 0) {
-                animatedNodeNames.add(nodeName);
-              }
-            }
-          }
-          const box = new THREE.Box3();
-          const allBox = new THREE.Box3();
-          const isBoundsIgnored = (obj: THREE.Object3D): boolean => {
-            let cur: THREE.Object3D | null = obj;
-            while (cur && cur !== this.modelRoot) {
-              // tslint:disable-next-line:no-any
-              const ud = (cur.userData ?? {}) as any;
-              if (ud.boundsIgnore === true || ud.xr?.boundsIgnore === true) {
-                return true;
-              }
-              const a = associations?.get(cur);
-              if (typeof a?.nodes === 'number') {
-                const gn = this.gltf?.nodes?.[a.nodes];
-                if (
-                  gn?.extras?.boundsIgnore === true ||
-                  gn?.extras?.xr?.boundsIgnore === true
-                ) {
-                  return true;
-                }
-              }
-              cur = cur.parent;
-            }
-            return false;
-          };
           let meshIdx = 0;
-          let anyBoundsIgnored = false;
-          const scratchVert = new THREE.Vector3();
 
           root.traverse((obj) => {
             if ((obj as THREE.Mesh).isMesh) {
@@ -1764,14 +1680,6 @@ export class ThreeJsView implements WebSceneRenderer {
                 (m.userData && Object.keys(m.userData).length > 0
                   ? m.userData
                   : undefined);
-              const rawXr = extras?.xr ?? m.userData?.xr;
-              const mob = inferRawNodeMobility(
-                rawXr,
-                Boolean(m.name && animatedNodeNames.has(m.name)),
-                Boolean((m as unknown as {isSkinnedMesh?: boolean}).isSkinnedMesh),
-              );
-              this.meshMobilities.set(m, mob);
-              if (mob === 'dynamic') this.hasDynamicMeshes = true;
 
               const localToRoot = this.tmpMat4B
                 .copy(invRoot)
@@ -1790,7 +1698,6 @@ export class ThreeJsView implements WebSceneRenderer {
                 name: m.name || gltfNode?.name || `mesh_${meshIdx}`,
                 nodeIndex: gltfNodeIndex,
                 visible: m.visible,
-                mobility: mob,
                 object3d: m,
                 transform,
                 normalMatrix,
@@ -1806,25 +1713,6 @@ export class ThreeJsView implements WebSceneRenderer {
                 ],
                 _lastTransform: new Float32Array(transform),
               });
-              const ignoredForBounds = isBoundsIgnored(m);
-              if (ignoredForBounds) anyBoundsIgnored = true;
-              if (
-                !visitMeshWorldVertices(
-                  m,
-                  (v) => {
-                    allBox.expandByPoint(v);
-                    if (!ignoredForBounds) {
-                      box.expandByPoint(v);
-                    }
-                  },
-                  scratchVert,
-                )
-              ) {
-                allBox.expandByObject(m);
-                if (!ignoredForBounds) {
-                  box.expandByObject(m);
-                }
-              }
               meshIdx++;
             }
           });
@@ -1855,124 +1743,9 @@ export class ThreeJsView implements WebSceneRenderer {
             }
           });
           this.syncOrder = order;
-          this.buildMeshBVHs();
           this.invalidateShadowMap();
 
-          const useFilteredBounds = !box.isEmpty();
-          const effectiveBox = useFilteredBounds ? box : allBox;
-          const computeTightSphereRadius = (
-            center: THREE.Vector3,
-            onlyUnignored: boolean,
-            fallbackBox: THREE.Box3,
-          ): number => {
-            let maxDistSq = 0;
-            let visitedAny = false;
-            const fbBox = new THREE.Box3();
-            for (const m of this.meshObjects) {
-              if (onlyUnignored && isBoundsIgnored(m)) continue;
-              if (
-                visitMeshWorldVertices(
-                  m,
-                  (v) => {
-                    visitedAny = true;
-                    const dSq = center.distanceToSquared(v);
-                    if (dSq > maxDistSq) maxDistSq = dSq;
-                  },
-                  scratchVert,
-                )
-              ) {
-                continue;
-              }
-              fbBox.setFromObject(m);
-              if (!fbBox.isEmpty()) {
-                visitedAny = true;
-                for (let c = 0; c < 8; c++) {
-                  scratchVert.set(
-                    c & 1 ? fbBox.max.x : fbBox.min.x,
-                    c & 2 ? fbBox.max.y : fbBox.min.y,
-                    c & 4 ? fbBox.max.z : fbBox.min.z,
-                  );
-                  const dSq = center.distanceToSquared(scratchVert);
-                  if (dSq > maxDistSq) maxDistSq = dSq;
-                }
-              }
-            }
-            if (visitedAny) {
-              return Math.max(Math.sqrt(maxDistSq), 0.001);
-            }
-            const fallbackSphere = fallbackBox.getBoundingSphere(new THREE.Sphere());
-            return Math.max(fallbackSphere.radius, 0.001);
-          };
-
-          if (!allBox.isEmpty()) {
-            const allCenter = new THREE.Vector3();
-            allBox.getCenter(allCenter);
-            this.renderSphere = {
-              center: [allCenter.x, allCenter.y, allCenter.z],
-              radius: computeTightSphereRadius(allCenter, false, allBox),
-            };
-          } else {
-            this.renderSphere = null;
-          }
-          if (!effectiveBox.isEmpty()) {
-            const center = new THREE.Vector3();
-            effectiveBox.getCenter(center);
-            const reuseRenderRadius =
-              this.renderSphere !== null && (!anyBoundsIgnored || !useFilteredBounds);
-            this.bounds = {
-              min: [effectiveBox.min.x, effectiveBox.min.y, effectiveBox.min.z],
-              max: [effectiveBox.max.x, effectiveBox.max.y, effectiveBox.max.z],
-              center: [center.x, center.y, center.z],
-              radius: reuseRenderRadius
-                ? this.renderSphere!.radius
-                : computeTightSphereRadius(center, useFilteredBounds, effectiveBox),
-            };
-            // Like <model-viewer> ModelScene.updateFraming(), the framing
-            // sphere is centered on the camera target (bounds center unless
-            // `camera-target` is authored), so off-center targets don't clip.
-            const tgt = this.customTarget;
-            const framingCenter = tgt
-              ? new THREE.Vector3(tgt[0], tgt[1], tgt[2])
-              : center;
-            this.framingRadius = tgt
-              ? computeTightSphereRadius(framingCenter, useFilteredBounds, effectiveBox)
-              : null;
-            // Compute idealAspect matching <model-viewer> ModelScene.updateFraming()
-            // so wide horizontal models widen vertical FOV instead of clipping.
-            const framedHalfRad = (DEFAULT_FOV_DEG * Math.PI) / 360;
-            const idealDist =
-              (this.framingRadius ?? this.bounds.radius) /
-              Math.max(0.1, Math.sin(framedHalfRad));
-            let maxHorizTan = 0;
-            for (const m of this.meshObjects) {
-              if (useFilteredBounds && isBoundsIgnored(m)) continue;
-              visitMeshWorldVertices(
-                m,
-                (v) => {
-                  const dx = v.x - framingCenter.x;
-                  const dy = v.y - framingCenter.y;
-                  const dz = v.z - framingCenter.z;
-                  const denom = idealDist - Math.abs(dy);
-                  if (denom > 1e-4) {
-                    const t = Math.hypot(dx, dz) / denom;
-                    if (t > maxHorizTan) maxHorizTan = t;
-                  }
-                },
-                scratchVert,
-              );
-            }
-            this.idealAspect =
-              maxHorizTan > 0 ? maxHorizTan / Math.tan(framedHalfRad) : 1;
-          } else {
-            this.idealAspect = 1;
-            this.framingRadius = null;
-            this.bounds = {
-              min: [-0.5, -0.5, -0.5],
-              max: [0.5, 0.5, 0.5],
-              center: [0, 0, 0],
-              radius: 1,
-            };
-          }
+          this.computeSceneFraming(associations, true);
           this.modelRootMatrix.set(savedRoot);
           this.fitStudioKeyShadowBounds();
           this.updateGroundedSkybox();
@@ -2025,6 +1798,10 @@ export class ThreeJsView implements WebSceneRenderer {
             }
           }
           this.collectSceneLights(root);
+          if (!this.planarMirrors) {
+            this.planarMirrors =
+              getSharedRegistry().createPlanarMirrorController?.(HOST_THREE) ?? null;
+          }
           this.planarMirrors?.collectFromScene(root, this.gltf);
           this.applyDaylight();
           this.applyEffectiveExposure();
@@ -2178,13 +1955,6 @@ export class ThreeJsView implements WebSceneRenderer {
     });
   }
 
-  private disposeSyntheticRecord(rec: SyntheticMeshRecord): void {
-    rec.obj.parent?.remove(rec.obj);
-    rec.geo.dispose();
-    rec.mat.dispose();
-    rec.tex?.dispose();
-  }
-
   public clearScene(): void {
     // Cancels any in-flight model parse so it can't land after the clear.
     this.glbLoadGeneration++;
@@ -2254,9 +2024,6 @@ export class ThreeJsView implements WebSceneRenderer {
     this.worldMatrices = [];
     this.initialNodeTransforms = [];
     this.originalEmissives.clear();
-    this.meshMobilities.clear();
-    this.hasDynamicMeshes = false;
-    this.clearMeshBVHs();
     this.originalEmissiveIntensities.clear();
     this.sceneMoods = {};
     this.activeMoodPreset = null;
@@ -2270,15 +2037,12 @@ export class ThreeJsView implements WebSceneRenderer {
     this.contactShadow.invalidate();
     this.postProcessing.clearScene();
 
-    for (const rec of this.syntheticMeshMap.values()) {
-      this.disposeSyntheticRecord(rec);
-    }
-    this.syntheticMeshMap.clear();
+    getSharedRegistry().syntheticMeshHost?.clear(this);
 
     this.gltfRoot = null;
     for (let i = this.modelRoot.children.length - 1; i >= 0; i--) {
       const child = this.modelRoot.children[i];
-      if (child === this.syntheticLocalRoot) continue;
+      if (child.name === '__three_live_synthetic_local__') continue;
       this.modelRoot.remove(child);
       this.disposeObjectSubtree(child);
     }
@@ -2302,12 +2066,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public mapStereoPickX(canvasX: number, fullW: number): number {
-    if (!this.stereoSBS || this.xrSessionActive || fullW < 2) return canvasX;
-    const halfW = Math.floor(fullW * 0.5);
-    const inRight = canvasX >= halfW;
-    const localX = inRight ? canvasX - halfW : canvasX;
-    const eyeW = inRight ? fullW - halfW : halfW;
-    return fullW * 0.25 + (localX / Math.max(1, eyeW)) * (fullW * 0.5);
+    return getSharedRegistry().stereoViewHost?.mapPickX(this, canvasX, fullW) ?? canvasX;
   }
 
   public setStereoSBS(enabled: boolean): void {
@@ -2324,20 +2083,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public setEnvironmentSH(shCoeffs: ArrayLike<number> | null): void {
-    if (!shCoeffs || shCoeffs.length < 27) {
-      this.xrLightProbe.visible = false;
-      return;
-    }
-    const coeffs = this.xrLightProbe.sh.coefficients;
-    for (let i = 0; i < 9; i++) {
-      coeffs[i].set(
-        Number(shCoeffs[i * 3]) || 0,
-        Number(shCoeffs[i * 3 + 1]) || 0,
-        Number(shCoeffs[i * 3 + 2]) || 0,
-      );
-    }
-    this.xrLightProbe.intensity = 1.0;
-    this.xrLightProbe.visible = true;
+    getSharedRegistry().xrViewHost?.setEnvironmentSH(this, shCoeffs, HOST_THREE);
   }
 
   public resize(): void {
@@ -2521,265 +2267,6 @@ export class ThreeJsView implements WebSceneRenderer {
     this.emitCameraChangeIfMoved();
   }
 
-  private syncXRLights(): void {
-    const dirLight = this.lights.find(
-      (l) => l && l.type === 'directional' && l.worldSpace,
-    );
-    if (dirLight && Array.isArray(dirLight.direction)) {
-      this.xrEstimateDirLight.visible = true;
-      this.xrEstimateDirLight.position.set(
-        dirLight.direction[0] ?? 0.5,
-        dirLight.direction[1] ?? 1.0,
-        dirLight.direction[2] ?? 0.8,
-      );
-      if (Array.isArray(dirLight.color)) {
-        this.xrEstimateDirLight.color.setRGB(
-          dirLight.color[0] ?? 1,
-          dirLight.color[1] ?? 1,
-          dirLight.color[2] ?? 1,
-        );
-      }
-      this.xrEstimateDirLight.intensity = dirLight.intensity ?? 1.0;
-    } else {
-      this.xrEstimateDirLight.visible = false;
-    }
-  }
-
-  private syncSyntheticMesh(
-    // tslint:disable-next-line:no-any Heterogeneous dynamic/plugin mesh record.
-    entry: any,
-    seen: Set<object>,
-    eyePos: readonly [number, number, number],
-  ): void {
-    const prim = entry?.primitives?.[0];
-    if (!prim?.positions) return;
-    seen.add(entry);
-
-    const translations = prim.translations as Float32Array | undefined;
-    const instCount =
-      translations && typeof prim.instanceCount === 'number'
-        ? Math.max(0, Math.min(prim.instanceCount, Math.floor(translations.length / 3)))
-        : 0;
-    const wantInstanced = Boolean(translations && instCount > 0);
-
-    let rec = this.syntheticMeshMap.get(entry);
-    if (
-      rec &&
-      (rec.isInstanced !== wantInstanced ||
-        (wantInstanced && instCount > rec.capacity))
-    ) {
-      this.disposeSyntheticRecord(rec);
-      this.syntheticMeshMap.delete(entry);
-      rec = undefined;
-    }
-
-    if (!rec) {
-      const geo = new THREE.BufferGeometry();
-      const mat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        metalness: prim.metallic ?? 0,
-        roughness: prim.roughness ?? 0.6,
-        side: prim.doubleSided !== false ? THREE.DoubleSide : THREE.FrontSide,
-      });
-      const capacity = wantInstanced ? Math.max(instCount, 1) : 0;
-      const obj = wantInstanced
-        ? new THREE.InstancedMesh(geo, mat, capacity)
-        : new THREE.Mesh(geo, mat);
-      obj.name = entry.name || 'synthetic_mesh';
-      obj.matrixAutoUpdate = false;
-      obj.frustumCulled = false;
-      rec = {
-        obj,
-        geo,
-        mat,
-        tex: null,
-        isInstanced: wantInstanced,
-        capacity,
-        lastPositions: null,
-        lastIndices: null,
-        lastTranslations: null,
-        lastCanvas: null,
-      };
-      this.syntheticMeshMap.set(entry, rec);
-    }
-
-    const wantWorld =
-      entry.worldSpace === true || entry.name === '__xr_reticle__';
-    const targetParent = wantWorld ? this.worldSpaceRoot : this.syntheticLocalRoot;
-    if (rec.obj.parent !== targetParent) {
-      targetParent.add(rec.obj);
-    }
-
-    // Update geometry attributes when first created, buffer swapped, or marked dirty
-    const dirty = Boolean(prim._threeDirty);
-    const geoChanged =
-      dirty ||
-      rec.lastPositions !== prim.positions ||
-      rec.lastIndices !== prim.indices;
-    if (dirty || rec.lastPositions !== prim.positions) {
-      const posArr =
-        prim.positions instanceof Float32Array
-          ? prim.positions
-          : new Float32Array(prim.positions);
-      const existingPos = rec.geo.getAttribute('position') as
-        | THREE.BufferAttribute
-        | undefined;
-      if (existingPos && existingPos.array === posArr) {
-        existingPos.needsUpdate = true;
-      } else {
-        rec.geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
-      }
-      if (prim.normals) {
-        const normArr =
-          prim.normals instanceof Float32Array
-            ? prim.normals
-            : new Float32Array(prim.normals);
-        const existingNorm = rec.geo.getAttribute('normal') as
-          | THREE.BufferAttribute
-          | undefined;
-        if (existingNorm && existingNorm.array === normArr) {
-          existingNorm.needsUpdate = true;
-        } else {
-          rec.geo.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
-        }
-      }
-      if (prim.uvs) {
-        const uvArr =
-          prim.uvs instanceof Float32Array
-            ? prim.uvs
-            : new Float32Array(prim.uvs);
-        const existingUv = rec.geo.getAttribute('uv') as
-          | THREE.BufferAttribute
-          | undefined;
-        if (existingUv && existingUv.array === uvArr) {
-          existingUv.needsUpdate = true;
-        } else {
-          rec.geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
-        }
-      }
-      rec.lastPositions = prim.positions;
-    }
-
-    if (dirty || rec.lastIndices !== prim.indices) {
-      if (prim.indices) {
-        const idxArr =
-          prim.indices instanceof Uint16Array ||
-          prim.indices instanceof Uint32Array
-            ? prim.indices
-            : new Uint32Array(prim.indices);
-        rec.geo.setIndex(new THREE.BufferAttribute(idxArr, 1));
-      } else {
-        rec.geo.setIndex(null);
-      }
-      rec.lastIndices = prim.indices;
-    }
-
-    if (!prim.normals && (geoChanged || !rec.geo.getAttribute('normal'))) {
-      rec.geo.computeVertexNormals();
-    }
-
-    if (wantInstanced && translations) {
-      const inst = rec.obj as THREE.InstancedMesh;
-      inst.count = instCount;
-      if (dirty || rec.lastTranslations !== translations) {
-        const arr = inst.instanceMatrix.array as Float32Array;
-        for (let i = 0; i < instCount; i++) {
-          const b = i * 16;
-          const t = i * 3;
-          arr[b] = 1;
-          arr[b + 1] = 0;
-          arr[b + 2] = 0;
-          arr[b + 3] = 0;
-          arr[b + 4] = 0;
-          arr[b + 5] = 1;
-          arr[b + 6] = 0;
-          arr[b + 7] = 0;
-          arr[b + 8] = 0;
-          arr[b + 9] = 0;
-          arr[b + 10] = 1;
-          arr[b + 11] = 0;
-          arr[b + 12] = translations[t];
-          arr[b + 13] = translations[t + 1];
-          arr[b + 14] = translations[t + 2];
-          arr[b + 15] = 1;
-        }
-        inst.instanceMatrix.needsUpdate = true;
-        rec.lastTranslations = translations;
-      }
-    }
-    prim._threeDirty = false;
-
-    // Update material properties
-    const bc = prim.baseColor;
-    if (Array.isArray(bc) && bc.length >= 3) {
-      rec.mat.color.setRGB(bc[0], bc[1], bc[2]);
-      const alpha = bc.length >= 4 ? bc[3] : 1;
-      rec.mat.opacity = alpha;
-      const isBlend = prim.alphaMode === 'BLEND' || alpha < 0.999;
-      if (rec.mat.transparent !== isBlend) {
-        rec.mat.transparent = isBlend;
-        rec.mat.depthWrite = prim.alphaMode !== 'BLEND';
-        rec.mat.needsUpdate = true;
-      }
-    }
-    const ef = prim.emissiveFactor;
-    if (Array.isArray(ef) && ef.length >= 3) {
-      rec.mat.emissive.setRGB(ef[0], ef[1], ef[2]);
-    }
-    rec.mat.metalness = prim.metallic ?? 0;
-    rec.mat.roughness = prim.roughness ?? 0.6;
-
-    // Spatial UI `<div slot="spatial">` 2D canvas texture bridge
-    const spatialCanvas = entry.spatialCanvas as HTMLCanvasElement | undefined;
-    if (spatialCanvas) {
-      if (rec.lastCanvas !== spatialCanvas) {
-        rec.tex?.dispose();
-        rec.tex = new THREE.CanvasTexture(spatialCanvas);
-        rec.tex.colorSpace = THREE.SRGBColorSpace;
-        rec.tex.minFilter = THREE.LinearFilter;
-        rec.tex.magFilter = THREE.LinearFilter;
-        rec.mat.map = rec.tex;
-        rec.mat.emissiveMap = rec.tex;
-        rec.mat.needsUpdate = true;
-        rec.lastCanvas = spatialCanvas;
-      }
-      rec.mat.emissive.setRGB(
-        Math.max(ef?.[0] ?? 0, 0.45),
-        Math.max(ef?.[1] ?? 0, 0.45),
-        Math.max(ef?.[2] ?? 0, 0.45),
-      );
-      if (entry.spatialCanvasDirty && rec.tex) {
-        rec.tex.needsUpdate = true;
-        entry.spatialCanvasDirty = false;
-      }
-    }
-
-    if (entry.transform instanceof Float32Array && entry.transform.length === 16) {
-      rec.obj.matrix.fromArray(entry.transform);
-    } else {
-      rec.obj.matrix.identity();
-    }
-    rec.obj.matrixWorldNeedsUpdate = true;
-
-    let vis = entry.visible !== false;
-    if (vis && this.cutawayEnabled) {
-      const worldMat = wantWorld
-        ? entry.transform
-        : mat4Multiply(
-            this.tmpMat4C.elements,
-            this.modelRootMatrix,
-            entry.transform ?? this.modelRootMatrix,
-          );
-      if (
-        worldMat &&
-        isMeshCutAway(entry, worldMat, eyePos[0], eyePos[1], eyePos[2])
-      ) {
-        vis = false;
-      }
-    }
-    rec.obj.visible = vis;
-  }
-
   private syncMeshesToThree(
     eyePos: readonly [number, number, number],
     isXROverride: boolean,
@@ -2803,7 +2290,8 @@ export class ThreeJsView implements WebSceneRenderer {
     this.modelRoot.matrix.fromArray(this.modelRootMatrix);
     this.modelRoot.updateMatrixWorld(true);
 
-    const seenSynthetic = new Set<object>();
+    const synthHost = getSharedRegistry().syntheticMeshHost;
+    let seenSynthetic: Set<object> | null = null;
     let anyTransformChanged = false;
     let anyVisibilityChanged = false;
 
@@ -2904,7 +2392,10 @@ export class ThreeJsView implements WebSceneRenderer {
       const obj = entry.object3d as THREE.Mesh | undefined;
 
       if (!obj) {
-        this.syncSyntheticMesh(entry, seenSynthetic, eyePos);
+        if (synthHost) {
+          if (!seenSynthetic) seenSynthetic = new Set();
+          synthHost.sync(this, entry, seenSynthetic, eyePos, HOST_THREE);
+        }
         continue;
       }
 
@@ -2939,13 +2430,8 @@ export class ThreeJsView implements WebSceneRenderer {
       }
     }
 
-    // Dispose synthetic meshes removed from `this.meshes`.
-    for (const [entry, rec] of this.syntheticMeshMap.entries()) {
-      if (!seenSynthetic.has(entry)) {
-        this.disposeSyntheticRecord(rec);
-        this.syntheticMeshMap.delete(entry);
-        anyVisibilityChanged = true;
-      }
+    if (synthHost?.prune(this, seenSynthetic)) {
+      anyVisibilityChanged = true;
     }
 
     if (anyTransformChanged || anyVisibilityChanged) {
@@ -2963,32 +2449,20 @@ export class ThreeJsView implements WebSceneRenderer {
       eye?: string;
     },
     placementMatrix?: Float32Array | null,
-    _isPlaced?: boolean,
+    isPlaced?: boolean,
     viewport?: [number, number, number, number],
     isAR = true,
     viewIndex = 0,
   ): void {
-    if (this.onBeforeRenderXRView) {
-      this.onBeforeRenderXRView(xrView);
-    }
-    const viewMatrix = xrView?.transform?.inverse?.matrix || this.viewMatrix;
-    const projMatrix = xrView?.projectionMatrix || this.projMatrix;
-    const pos = xrView?.transform?.position;
-    const eyePos: [number, number, number] = pos
-      ? [pos.x, pos.y, pos.z]
-      : [0, 1.6, 0];
-    if (placementMatrix && this.modelRootMatrix) {
-      this.modelRootMatrix.set(placementMatrix);
-    }
-    this.render({
-      viewMatrix,
-      projMatrix,
-      eyePos,
+    getSharedRegistry().xrViewHost?.renderXRView(
+      this,
+      xrView,
+      placementMatrix,
+      isPlaced,
       viewport,
-      eye: (xrView?.eye as 'left' | 'right' | 'none') || 'none',
-      clear: viewIndex > 0 ? false : xrView?.eye !== 'right',
       isAR,
-    });
+      viewIndex,
+    );
   }
 
   public render(xrOverride?: {
@@ -3017,67 +2491,9 @@ export class ThreeJsView implements WebSceneRenderer {
       return;
     }
 
-    // Desktop Side-by-Side Stereo (two half-width passes)
+    // Desktop Side-by-Side Stereo (two half-width passes, installed by XR bundle)
     if (!xrOverride && this.stereoSBS) {
-      const fullW = Math.max(2, this.canvas?.width || 2);
-      const fullH = Math.max(1, this.canvas?.height || 1);
-      const halfW = Math.max(1, Math.floor(fullW * 0.5));
-      const rightW = Math.max(1, fullW - halfW);
-      const radius = this.bounds?.radius ?? 1;
-      const farPlane =
-        (this.backdropMeshes?.length ?? 0) > 0
-          ? Math.max(radius * 20, 120)
-          : Math.max(radius * 20, 10);
-      const c = this.followTarget ?? this.customTarget ?? this.bounds?.center ?? [0, 0, 0];
-      const theta = this.currTheta ?? 0;
-      const phi = this.currPhi ?? DEFAULT_PHI;
-      const dist = this.currDistance ?? 2.5;
-      const sinPhi = dist * Math.sin(phi);
-      const baseEyeX = c[0] + sinPhi * Math.sin(theta);
-      const baseEyeY = c[1] + dist * Math.cos(phi);
-      const baseEyeZ = c[2] + sinPhi * Math.cos(theta);
-      const rightVecX = Math.cos(theta);
-      const rightVecZ = -Math.sin(theta);
-      const halfIpd = 0.032;
-      const fovRad =
-        typeof this.fovDeg === 'number'
-          ? (this.fovDeg * Math.PI) / 180
-          : ((this as unknown as {fov?: number}).fov ?? Math.PI / 4);
-      for (const s of [-1, 1] as const) {
-        const eyeProj = mat4Create();
-        const eyeView = mat4Create();
-        const eyeW = s < 0 ? halfW : rightW;
-        const eyePos: [number, number, number] = [
-          baseEyeX + s * rightVecX * halfIpd,
-          baseEyeY,
-          baseEyeZ + s * rightVecZ * halfIpd,
-        ];
-        mat4Perspective(eyeProj, fovRad, eyeW / fullH, 0.1, farPlane);
-        mat4LookAt(
-          eyeView,
-          eyePos,
-          [
-            c[0] + s * rightVecX * halfIpd * 0.25,
-            c[1],
-            c[2] + s * rightVecZ * halfIpd * 0.25,
-          ],
-          [0, 1, 0],
-        );
-        this.render({
-          viewMatrix: eyeView,
-          projMatrix: eyeProj,
-          eyePos,
-          viewport: [s < 0 ? 0 : halfW, 0, eyeW, fullH],
-          eye: s < 0 ? 'left' : 'right',
-          clear: s < 0,
-          isAR: false,
-        });
-      }
-      const pr = this.renderer?.getPixelRatio?.() || 1;
-      this.renderer?.setScissorTest?.(false);
-      this.renderer?.setViewport?.(0, 0, fullW / pr, fullH / pr);
-      this.gl?.viewport?.(0, 0, fullW, fullH);
-      return;
+      if (getSharedRegistry().stereoViewHost?.renderStereo(this)) return;
     }
 
     if (!xrOverride && this.camera) {
@@ -3105,6 +2521,14 @@ export class ThreeJsView implements WebSceneRenderer {
         : [0, 0, this.currDistance ?? 2.5];
 
     const gl = this.gl;
+    const dbW =
+      (gl as WebGL2RenderingContext | null)?.drawingBufferWidth ||
+      this.canvas?.width ||
+      vpW;
+    const dbH =
+      (gl as WebGL2RenderingContext | null)?.drawingBufferHeight ||
+      this.canvas?.height ||
+      vpH;
     const toneMode = toneMappingShaderIndex(this.toneMappingMode ?? 'neutral');
     const plugins = getRegisteredPlugins();
     for (const plugin of plugins) {
@@ -3113,44 +2537,31 @@ export class ThreeJsView implements WebSceneRenderer {
     }
 
     if (this.renderer && this.scene && this.camera) {
+      const reg = getSharedRegistry();
+      const xrHost = reg.xrViewHost;
       this.backdropRoot.visible = !xrOverride?.isAR;
       this.applySectionPlaneFromElement();
-      this.syncXRLights();
+      xrHost?.syncXRLights(this, HOST_THREE);
       this.syncMeshesToThree(eyePos, Boolean(xrOverride));
 
       let renderCam: THREE.Camera =
         this.cameraProjection === 'orthographic' && this.orthoCamera
           ? this.orthoCamera
           : this.camera;
-      const prevAutoClear = this.renderer.autoClear;
-      const prevBg = this.scene.background;
-      const pr = this.renderer.getPixelRatio?.() || 1;
-
-      if (xrOverride) {
-        this.xrCamera.matrixWorldInverse.fromArray(activeView);
-        this.xrCamera.matrixWorld.copy(this.xrCamera.matrixWorldInverse).invert();
-        this.xrCamera.matrix.copy(this.xrCamera.matrixWorld);
-        this.xrCamera.projectionMatrix.fromArray(activeProj);
-        this.xrCamera.projectionMatrixInverse
-          .copy(this.xrCamera.projectionMatrix)
-          .invert();
-        renderCam = this.xrCamera;
-
-        const cssX = vpX / pr;
-        const cssY = vpY / pr;
-        const cssW = vpW / pr;
-        const cssH = vpH / pr;
-        this.renderer.setViewport?.(cssX, cssY, cssW, cssH);
-        this.renderer.setScissor?.(cssX, cssY, cssW, cssH);
-        this.renderer.setScissorTest?.(true);
-
-        if (xrOverride.clear === false) {
-          this.renderer.autoClear = false;
-        } else if (xrOverride.isAR) {
-          this.scene.background = null;
-          this.renderer.setClearColor?.(this.tmpColor.setRGB(0, 0, 0), 0);
-        }
-      }
+      const xrState = xrOverride
+        ? xrHost?.beginOverride(
+            this,
+            xrOverride,
+            activeView,
+            activeProj,
+            vpX,
+            vpY,
+            vpW,
+            vpH,
+            HOST_THREE,
+          )
+        : null;
+      if (xrState) renderCam = xrState.renderCam;
 
       try {
         // Ensure Three.js GL state cache is clean in case any plugin (e.g.
@@ -3159,6 +2570,10 @@ export class ThreeJsView implements WebSceneRenderer {
         this.renderer.resetState?.();
         if (this.daylightSkyDome?.visible) {
           this.daylightSkyDome.position.copy(renderCam.position);
+        }
+        if (!this.planarMirrors && this.gltfRoot && reg.createPlanarMirrorController) {
+          this.planarMirrors = reg.createPlanarMirrorController(HOST_THREE);
+          this.planarMirrors.collectFromScene(this.gltfRoot, this.gltf);
         }
         if (this.planarMirrors && this.planarMirrors.count > 0) {
           if (this.activeVideoCount > 0) this.planarMirrors.invalidate();
@@ -3200,27 +2615,14 @@ export class ThreeJsView implements WebSceneRenderer {
         // Screen-space AO (`ambient-occlusion`): multiplied into the scene
         // pass before contact shadows / outlines / bloom. Mono only.
         if (!xrOverride && !this.stereoSBS && !this.xrSessionActive) {
-          const ssao = getSharedRegistry().screenSpaceAO;
-          if (ssao) {
-            const dbW =
-              (this.gl as WebGL2RenderingContext | null)?.drawingBufferWidth ||
-              this.canvas?.width ||
-              vpW;
-            const dbH =
-              (this.gl as WebGL2RenderingContext | null)?.drawingBufferHeight ||
-              this.canvas?.height ||
-              vpH;
-            this.lastAOApplied = ssao.render({
-              viewer: this,
-              renderer: this.renderer,
-              scene: this.scene,
-              camera: renderCam,
-              width: dbW,
-              height: dbH,
-            });
-          } else {
-            this.lastAOApplied = false;
-          }
+          reg.screenSpaceAO?.render({
+            viewer: this,
+            renderer: this.renderer,
+            scene: this.scene,
+            camera: renderCam,
+            width: dbW,
+            height: dbH,
+          });
         }
         this.contactShadow.render(
           this.renderer,
@@ -3233,6 +2635,7 @@ export class ThreeJsView implements WebSceneRenderer {
           Boolean(this.hasAnyMixer() && this.playingAnimation),
         );
         if (!useComposer) {
+          const synthHost = reg.syntheticMeshHost;
           this.postProcessing.renderOutlines(
             this,
             this.renderer,
@@ -3241,26 +2644,12 @@ export class ThreeJsView implements WebSceneRenderer {
             vpH,
             (entry) =>
               (entry.object3d ??
-                this.syntheticMeshMap.get(entry)?.obj) as THREE.Mesh | undefined,
+                synthHost?.getObject(this, entry)) as THREE.Mesh | undefined,
             this.clippingActive ? [this.clippingPlane] : null,
           );
         }
       } finally {
-        if (xrOverride) {
-          this.renderer.autoClear = prevAutoClear;
-          this.scene.background = prevBg;
-          if (xrOverride.isAR) {
-            this.renderer.setClearColor?.(
-              this.tmpColor.setRGB(
-                this._clearColor[0],
-                this._clearColor[1],
-                this._clearColor[2],
-              ),
-              this._clearColor[3],
-            );
-          }
-          this.renderer.setScissorTest?.(false);
-        }
+        xrState?.restore();
       }
 
       // Reset Three.js cached GL state before raw WebGL2 plugins (Gaussian Splats)
@@ -3287,19 +2676,11 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.renderer && !( !xrOverride && !this.stereoSBS && pr5.ec )) {
       // Restore clean Three.js state after raw WebGL2 plugins finish.
       this.renderer.resetState?.();
-      const bloomW =
-        (this.gl as WebGL2RenderingContext | null)?.drawingBufferWidth ||
-        this.canvas?.width ||
-        vpW;
-      const bloomH =
-        (this.gl as WebGL2RenderingContext | null)?.drawingBufferHeight ||
-        this.canvas?.height ||
-        vpH;
       this.postProcessing.renderBloom(
         this,
         this.renderer,
-        bloomW,
-        bloomH,
+        dbW,
+        dbH,
         Boolean(xrOverride || this.xrSessionActive || this.stereoSBS),
       );
     }
@@ -3637,6 +3018,7 @@ export class ThreeJsView implements WebSceneRenderer {
     pr5.er = null;
     pr5.ec = null;
     this.clearScene();
+    this.planarMirrors = null;
     this.clearBackdrop();
     if (typeof this.canvas?.removeEventListener === 'function') {
       this.canvas.removeEventListener('pointerdown', this.onPointerDownBound);
@@ -3671,12 +3053,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.customEnvTarget = null;
     if (this.scene) this.scene.environment = null;
     this.environmentTexture = null;
-    if (this.groundedSkybox) {
-      this.scene?.remove(this.groundedSkybox);
-      this.groundedSkybox.geometry.dispose();
-      (this.groundedSkybox.material as THREE.Material).dispose();
-      this.groundedSkybox = null;
-    }
+    this.disposeGroundedSkybox();
     this.customSkyboxTexture?.dispose();
     this.customSkyboxTexture = null;
     this.disposeMeterPbos();
@@ -4177,6 +3554,154 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.idealAspect;
   }
 
+  private computeSceneFraming(
+    // tslint:disable-next-line:no-any GLTFLoader parser associations map.
+    associations?: Map<THREE.Object3D, any>,
+    resetWhenEmpty = false,
+  ): boolean {
+    const isBoundsIgnored = (obj: THREE.Object3D): boolean => {
+      for (let cur: THREE.Object3D | null = obj; cur && cur !== this.modelRoot; cur = cur.parent) {
+        // tslint:disable-next-line:no-any
+        const ud = cur.userData as any;
+        if (ud?.boundsIgnore === true || ud?.xr?.boundsIgnore === true) return true;
+        const a = associations?.get(cur);
+        if (typeof a?.nodes === 'number') {
+          const gn = this.gltf?.nodes?.[a.nodes];
+          if (gn?.extras?.boundsIgnore === true || gn?.extras?.xr?.boundsIgnore === true) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    const box = new THREE.Box3();
+    const allBox = new THREE.Box3();
+    const unignoredMeshes: THREE.Mesh[] = [];
+    const scratchVert = new THREE.Vector3();
+    let anyBoundsIgnored = false;
+
+    for (const m of this.meshObjects) {
+      const ignored = isBoundsIgnored(m);
+      if (ignored) anyBoundsIgnored = true;
+      else unignoredMeshes.push(m);
+      if (
+        !visitMeshWorldVertices(
+          m,
+          (v) => {
+            allBox.expandByPoint(v);
+            if (!ignored) box.expandByPoint(v);
+          },
+          scratchVert,
+        )
+      ) {
+        allBox.expandByObject(m);
+        if (!ignored) box.expandByObject(m);
+      }
+    }
+
+    const tightRadius = (
+      list: THREE.Mesh[],
+      center: THREE.Vector3,
+      fallbackBox: THREE.Box3,
+    ): number => {
+      let maxDistSq = 0;
+      let visitedAny = false;
+      const fbBox = new THREE.Box3();
+      for (const m of list) {
+        if (
+          visitMeshWorldVertices(
+            m,
+            (v) => {
+              visitedAny = true;
+              const dSq = center.distanceToSquared(v);
+              if (dSq > maxDistSq) maxDistSq = dSq;
+            },
+            scratchVert,
+          )
+        ) {
+          continue;
+        }
+        fbBox.setFromObject(m);
+        if (!fbBox.isEmpty()) {
+          visitedAny = true;
+          for (let c = 0; c < 8; c++) {
+            scratchVert.set(
+              c & 1 ? fbBox.max.x : fbBox.min.x,
+              c & 2 ? fbBox.max.y : fbBox.min.y,
+              c & 4 ? fbBox.max.z : fbBox.min.z,
+            );
+            const dSq = center.distanceToSquared(scratchVert);
+            if (dSq > maxDistSq) maxDistSq = dSq;
+          }
+        }
+      }
+      if (visitedAny) return Math.max(Math.sqrt(maxDistSq), 0.001);
+      return Math.max(fallbackBox.getBoundingSphere(new THREE.Sphere()).radius, 0.001);
+    };
+
+    if (!allBox.isEmpty()) {
+      const allCenter = allBox.getCenter(new THREE.Vector3());
+      this.renderSphere = {
+        center: [allCenter.x, allCenter.y, allCenter.z],
+        radius: tightRadius(this.meshObjects, allCenter, allBox),
+      };
+    } else {
+      this.renderSphere = null;
+    }
+
+    const useFiltered = !box.isEmpty();
+    const effectiveBox = useFiltered ? box : resetWhenEmpty ? allBox : box;
+    const effectiveMeshes = useFiltered ? unignoredMeshes : this.meshObjects;
+    if (effectiveBox.isEmpty()) {
+      if (resetWhenEmpty) {
+        this.idealAspect = 1;
+        this.framingRadius = null;
+        this.bounds = {
+          min: [-0.5, -0.5, -0.5],
+          max: [0.5, 0.5, 0.5],
+          center: [0, 0, 0],
+          radius: 1,
+        };
+      }
+      return false;
+    }
+
+    const center = effectiveBox.getCenter(new THREE.Vector3());
+    const reuseRenderRadius =
+      this.renderSphere !== null && (!anyBoundsIgnored || !useFiltered);
+    const radius = reuseRenderRadius
+      ? this.renderSphere!.radius
+      : tightRadius(effectiveMeshes, center, effectiveBox);
+    this.bounds = {
+      min: [effectiveBox.min.x, effectiveBox.min.y, effectiveBox.min.z],
+      max: [effectiveBox.max.x, effectiveBox.max.y, effectiveBox.max.z],
+      center: [center.x, center.y, center.z],
+      radius,
+    };
+    const tgt = this.customTarget;
+    const fc = tgt ? new THREE.Vector3(tgt[0], tgt[1], tgt[2]) : center;
+    this.framingRadius = tgt ? tightRadius(effectiveMeshes, fc, effectiveBox) : null;
+    const half = (DEFAULT_FOV_DEG * Math.PI) / 360;
+    const ideal = (this.framingRadius ?? radius) / Math.max(0.1, Math.sin(half));
+    let maxTan = 0;
+    for (const m of effectiveMeshes) {
+      visitMeshWorldVertices(
+        m,
+        (p) => {
+          const denom = ideal - Math.abs(p.y - fc.y);
+          if (denom > 1e-4) {
+            const t = Math.hypot(p.x - fc.x, p.z - fc.z) / denom;
+            if (t > maxTan) maxTan = t;
+          }
+        },
+        scratchVert,
+      );
+    }
+    this.idealAspect = maxTan > 0 ? maxTan / Math.tan(half) : 1;
+    return true;
+  }
+
   /**
    * `<model-viewer>` `updateFraming()`: recomputes the bounds, bounding
    * sphere and ideal aspect from the current (possibly transformed or edited)
@@ -4189,83 +3714,11 @@ export class ThreeJsView implements WebSceneRenderer {
     const savedRoot = new Float32Array(this.modelRootMatrix);
     this.modelRoot.matrix.identity();
     this.modelRoot.updateMatrixWorld(true);
-    const restoreRoot = () => {
-      this.modelRootMatrix.set(savedRoot);
-      this.modelRoot.matrix.fromArray(savedRoot);
-      this.modelRoot.updateMatrixWorld(true);
-    };
-    const ignored = (o: THREE.Object3D | null): boolean => {
-      for (; o && o !== this.modelRoot; o = o.parent) {
-        // tslint:disable-next-line:no-any
-        const ud = o.userData as any;
-        if (ud?.boundsIgnore === true || ud?.xr?.boundsIgnore === true) return true;
-      }
-      return false;
-    };
-    const allBox = new THREE.Box3();
-    for (const m of this.meshObjects) allBox.expandByObject(m);
-    const meshes = this.meshObjects.filter((m) => !ignored(m));
-    const anyIgnored = meshes.length < this.meshObjects.length;
-    const box = anyIgnored ? new THREE.Box3() : allBox;
-    if (anyIgnored) {
-      for (const m of meshes) box.expandByObject(m);
-    }
-    const v = new THREE.Vector3();
-    const tightRadius = (
-      list: THREE.Mesh[],
-      center: THREE.Vector3,
-      fb: THREE.Box3,
-    ): number => {
-      let maxSq = 0;
-      for (const m of list) {
-        visitMeshWorldVertices(m, (p) => {
-          maxSq = Math.max(maxSq, center.distanceToSquared(p));
-        }, v);
-      }
-      return Math.max(
-        maxSq > 0 ? Math.sqrt(maxSq) : fb.getBoundingSphere(new THREE.Sphere()).radius,
-        0.001,
-      );
-    };
-    if (!allBox.isEmpty()) {
-      const allCenter = allBox.getCenter(new THREE.Vector3());
-      this.renderSphere = {
-        center: [allCenter.x, allCenter.y, allCenter.z],
-        radius: tightRadius(this.meshObjects, allCenter, allBox),
-      };
-    } else {
-      this.renderSphere = null;
-    }
-    if (box.isEmpty()) {
-      restoreRoot();
-      return;
-    }
-    const c = box.getCenter(new THREE.Vector3());
-    const radius =
-      !anyIgnored && this.renderSphere
-        ? this.renderSphere.radius
-        : tightRadius(meshes, c, box);
-    // Like <model-viewer>, the framing sphere is centered on the camera target.
-    const tgt = this.customTarget;
-    const fc = tgt ? new THREE.Vector3(tgt[0], tgt[1], tgt[2]) : c;
-    this.bounds = {
-      min: [box.min.x, box.min.y, box.min.z],
-      max: [box.max.x, box.max.y, box.max.z],
-      center: [c.x, c.y, c.z],
-      radius,
-    };
-    this.framingRadius = tgt ? tightRadius(meshes, fc, box) : null;
-    const half = (DEFAULT_FOV_DEG * Math.PI) / 360;
-    const ideal = (this.framingRadius ?? radius) / Math.max(0.1, Math.sin(half));
-    let maxTan = 0;
-    for (const m of meshes) {
-      visitMeshWorldVertices(m, (p) => {
-        const denom = ideal - Math.abs(p.y - fc.y);
-        if (denom > 1e-4) maxTan = Math.max(maxTan, Math.hypot(p.x - fc.x, p.z - fc.z) / denom);
-      }, v);
-    }
-    this.idealAspect = maxTan > 0 ? maxTan / Math.tan(half) : 1;
-    restoreRoot();
+    const ok = this.computeSceneFraming(undefined, false);
+    this.modelRootMatrix.set(savedRoot);
+    this.modelRoot.matrix.fromArray(savedRoot);
+    this.modelRoot.updateMatrixWorld(true);
+    if (!ok) return;
     // The pivot may have moved with the bounds center: rebuild a non-zero yaw.
     if (this.turntableRotation !== 0) this.lastAppliedTurntable = Number.NaN;
     if (reframe && !this.userAdjustedDistance) {
@@ -4311,16 +3764,19 @@ export class ThreeJsView implements WebSceneRenderer {
     this.requestRender();
   }
 
+  private disposeGroundedSkybox(): void {
+    const old = this.groundedSkybox;
+    if (!old) return;
+    this.scene?.remove(old);
+    old.geometry.dispose();
+    (old.material as THREE.Material).dispose();
+    this.groundedSkybox = null;
+  }
+
   private updateGroundedSkybox(): void {
     const map = this.customSkyboxTexture;
     const h = this.skyboxHeight;
-    const old = this.groundedSkybox;
-    if (old) {
-      this.scene.remove(old);
-      old.geometry.dispose();
-      (old.material as THREE.Material).dispose();
-      this.groundedSkybox = null;
-    }
+    this.disposeGroundedSkybox();
     if (!map || !h) {
       if (map && this.scene.background === null) this.scene.background = map;
       return;
@@ -4344,8 +3800,9 @@ export class ThreeJsView implements WebSceneRenderer {
     const model = new THREE.Box3();
     for (const m of this.meshObjects) {
       box.setFromObject(m).getSize(size);
-      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      const mats = materialsOf(m);
       if (
+        mats.length > 0 &&
         mats.every((mt) => (mt as THREE.Material | undefined)?.transparent) &&
         Math.max(size.x, size.y, size.z) >= 100 * Math.min(size.x, size.y, size.z)
       ) {
@@ -4804,33 +4261,7 @@ export class ThreeJsView implements WebSceneRenderer {
   public follow(
     target: readonly [number, number, number] | string | null,
   ): void {
-    if (
-      Array.isArray(target) &&
-      target.length >= 3 &&
-      Number.isFinite(target[0] + target[1] + target[2])
-    ) {
-      this.followNodeName = null;
-      this.followTarget = [target[0], target[1], target[2]];
-      return;
-    }
-    if (typeof target === 'string' && target.length > 0) {
-      this.followNodeName = target;
-      const m = this.meshObjects.find((obj) => obj.name === target);
-      if (m) {
-        const pos = new THREE.Vector3();
-        m.getWorldPosition(pos);
-        this.followTarget = [pos.x, pos.y, pos.z];
-        this.updateCameraTransform();
-      }
-      return;
-    }
-    this.followNodeName = null;
-    this.followTarget = null;
-    if (this.followActive) {
-      this.followActive = false;
-      this.targetPhi = this.clampPhi(this.initialPhi);
-      this.targetDistance = this.clampDistance(this.initialDistance);
-    }
+    getSharedRegistry().followHost?.follow(this, target);
   }
 
   public frameFollow(
@@ -4838,53 +4269,25 @@ export class ThreeJsView implements WebSceneRenderer {
     distanceMeters?: number,
     thetaDeg?: number,
   ): void {
-    if (
-      polarDeg === undefined &&
-      distanceMeters === undefined &&
-      thetaDeg === undefined
-    ) {
-      if (!this.followNodeName) return;
-      const m = this.meshObjects.find((obj) => obj.name === this.followNodeName);
-      if (!m) return;
-      const pos = new THREE.Vector3();
-      m.getWorldPosition(pos);
-      this.followTarget = [pos.x, pos.y, pos.z];
-      this.updateCameraTransform();
-      return;
-    }
-    this.followActive = true;
-    this.autoRotate = false;
-    this.turntableRotation = 0;
-    this.updateTurntableMatrix();
-    const k = Math.PI / 180;
-    if (thetaDeg !== undefined && Number.isFinite(thetaDeg)) {
-      this.targetTheta = this.clampTheta(thetaDeg * k);
-    }
-    if (polarDeg !== undefined && Number.isFinite(polarDeg)) {
-      this.targetPhi = this.clampPhi(polarDeg * k);
-    }
-    if (distanceMeters !== undefined && Number.isFinite(distanceMeters)) {
-      this.targetDistance = Math.max(
-        0.01,
-        Math.min(this.maxDistanceLimit ?? 1e4, distanceMeters),
-      );
-    }
+    getSharedRegistry().followHost?.frameFollow(
+      this,
+      polarDeg,
+      distanceMeters,
+      thetaDeg,
+    );
   }
 
   public setXRSessionActive(active: boolean): void {
-    const wasActive = this.xrSessionActive;
-    this.xrSessionActive = Boolean(active);
-    if (wasActive && !this.xrSessionActive) {
-      this.updateTurntableMatrix();
-      try {
-        this.render();
-      } catch {
-        // Never throw when a post-session redraw fails (e.g. lost context).
-      }
-    }
+    const host = getSharedRegistry().xrViewHost;
+    if (host) host.setXRSessionActive(this, active);
+    else this.xrSessionActive = Boolean(active);
   }
 
   public stepXRUpdate(dtSec = 1 / 60): void {
+    getSharedRegistry().xrViewHost?.stepXRUpdate(this, dtSec);
+  }
+
+  private stepXRAnimations(dtSec: number): void {
     let moved = false;
     if (this.hasAnyMixer() && this.playingAnimation) {
       const preClips = this.mixer ? this.collectActiveMixerClips() : [];
@@ -4898,9 +4301,6 @@ export class ThreeJsView implements WebSceneRenderer {
       moved = true;
     }
     if (moved) this.syncWorldMatrices();
-    for (const plugin of getRegisteredPlugins()) {
-      plugin.onUpdate?.(this, dtSec);
-    }
   }
 
   public projectPointToScreen(
@@ -5228,16 +4628,6 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.modelRoot.getObjectByName(name) ?? null;
   }
 
-  /** Incrementally toggles visibility of a node by name or mesh index without model reload. */
-  public setNodeVisible(target: string | number, visible: boolean): boolean {
-    const node = this.resolveSceneNode(target);
-    if (!node) return false;
-    node.visible = Boolean(visible);
-    this.invalidateShadowMap();
-    this.render();
-    return true;
-  }
-
   /** Incrementally updates a node's local TRS transform without model reload. */
   public setNodeTransform(
     target: string | number,
@@ -5277,53 +4667,6 @@ export class ThreeJsView implements WebSceneRenderer {
     return true;
   }
 
-  /** Incrementally sets a node's world-space pose without model reload. */
-  public setNodeWorldPose(
-    target: string | number,
-    pose: {
-      position?: readonly number[];
-      rotation?: readonly number[];
-      scale?: readonly number[];
-    },
-  ): boolean {
-    const node = this.resolveSceneNode(target);
-    if (!node) return false;
-    if (node.parent) {
-      node.parent.updateMatrixWorld(true);
-      const invParent = node.parent.matrixWorld.clone().invert();
-      const pos = pose.position
-        ? new THREE.Vector3(
-            Number(pose.position[0]) || 0,
-            Number(pose.position[1]) || 0,
-            Number(pose.position[2]) || 0,
-          )
-        : node.getWorldPosition(new THREE.Vector3());
-      const quat = pose.rotation
-        ? new THREE.Quaternion(
-            Number(pose.rotation[0]) || 0,
-            Number(pose.rotation[1]) || 0,
-            Number(pose.rotation[2]) || 0,
-            Number(pose.rotation[3]) || 1,
-          )
-        : node.getWorldQuaternion(new THREE.Quaternion());
-      const scl = pose.scale
-        ? new THREE.Vector3(
-            Number(pose.scale[0]) || 1,
-            Number(pose.scale[1]) || 1,
-            Number(pose.scale[2]) || 1,
-          )
-        : node.getWorldScale(new THREE.Vector3());
-      const worldMat = new THREE.Matrix4().compose(pos, quat, scl);
-      const localMat = invParent.multiply(worldMat);
-      localMat.decompose(node.position, node.quaternion, node.scale);
-      node.updateMatrixWorld(true);
-      this.invalidateShadowMap();
-      this.render();
-      return true;
-    }
-    return this.setNodeTransform(target, pose);
-  }
-
   public setSelectedMesh(meshName: string): void {
     this.setSelectedMeshes(meshName ? [meshName] : []);
   }
@@ -5340,7 +4683,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
     for (const m of this.meshObjects) {
       if (!this.selectedMeshNames.has(m.name)) continue;
-      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      const mats = materialsOf(m);
       for (const mat of mats) {
         const std = mat as THREE.MeshStandardMaterial;
         if (std && std.emissive) {
@@ -5352,13 +4695,6 @@ export class ThreeJsView implements WebSceneRenderer {
     this.requestRender();
   }
 
-  /**
-   * Returns `WebGPURenderer`'s shared `GPUDevice`, canvas color/MSAA target,
-   * and scene depth buffer attachment so plugins (such as `xr-live-webgpu`
-   * Gaussian splatting) can draw directly into the active WebGPU framebuffer
-   * with hardware depth testing and zero CPU readback. Returns `null` when
-   * running on `WebGLRenderer` or `WebGLBackend` fallback.
-   */
   public getWebGPUScenePassContext(): {
     device: unknown;
     colorView: unknown;
@@ -5371,145 +4707,7 @@ export class ThreeJsView implements WebSceneRenderer {
     webgpuDepthNDC: boolean;
     onPresent?: () => void;
   } | null {
-    if (this.backendType !== 'webgpu' || !this.backendReady || this.destroyed) {
-      return null;
-    }
-    // tslint:disable-next-line:no-any Three.js WebGPUBackend internals
-    const anyR = this.renderer as any;
-    const backend = anyR?.backend;
-    if (!backend?.isWebGPUBackend || !backend.device || !backend.context) {
-      return null;
-    }
-    try {
-      const renderCam =
-        this.cameraProjection === 'orthographic' && this.orthoCamera
-          ? this.orthoCamera
-          : this.camera;
-      const webgpuDepthNDC =
-        // tslint:disable-next-line:no-any
-        (renderCam as any)?.coordinateSystem === 2001 ||
-        anyR.coordinateSystem === 2001;
-
-      // When Three.js uses an internal HDR/MSAA `frameBufferTarget` (e.g. when
-      // tone mapping is active), PBR meshes and their depth buffer live in
-      // `frameBufferTarget` rather than the 1x swapchain `canvasTarget`. Render
-      // splats directly into `frameBufferTarget` against its real depth buffer,
-      // then invoke `_renderOutput(frameBufferTarget)` to tone-map & present.
-      const fbt = anyR._getFrameBufferTarget?.() ?? null;
-      if (fbt?.texture) {
-        const texData = backend.get?.(fbt.texture);
-        const fbtDepthObj =
-          fbt.depthTexture ??
-          anyR._textures?.get?.(fbt)?.depthTexture ??
-          null;
-        const fbtDepthData = fbtDepthObj ? backend.get?.(fbtDepthObj) : null;
-        const fbtDepthTex =
-          fbtDepthData?.msaaTextures?.[0] ??
-          fbtDepthData?.msaaTexture ??
-          fbtDepthData?.texture ??
-          null;
-        if (texData?.texture) {
-          const msaaTex = texData.msaaTexture ?? null;
-          const sampleCount = msaaTex ? Number(msaaTex.sampleCount) || 4 : 1;
-          const colorView = msaaTex
-            ? msaaTex.createView()
-            : texData.texture.createView();
-          const resolveTarget = msaaTex
-            ? texData.texture.createView()
-            : undefined;
-          const colorFormat: string =
-            (msaaTex ? msaaTex.format : texData.texture.format) || 'rgba16float';
-          let depthView: unknown | null = null;
-          let depthFormat: string | null = null;
-          if (
-            fbtDepthTex &&
-            (Number(fbtDepthTex.sampleCount) || 1) === sampleCount
-          ) {
-            depthView = fbtDepthTex.createView();
-            depthFormat = fbtDepthTex.format || 'depth24plus';
-          } else {
-            // Fallback to cached descriptor's depth attachment view if present.
-            const descs = backend.get?.(fbt)?.descriptors;
-            if (descs && typeof descs === 'object') {
-              for (const k of Object.keys(descs)) {
-                const dView = descs[k]?.depthStencilAttachment?.view;
-                if (dView) {
-                  depthView = dView;
-                  depthFormat =
-                    fbtDepthTex?.format ||
-                    (fbt.stencilBuffer ? 'depth24plus-stencil8' : 'depth24plus');
-                  break;
-                }
-              }
-            }
-          }
-          return {
-            device: backend.device,
-            colorView,
-            resolveTarget,
-            colorFormat,
-            depthView,
-            depthFormat,
-            hasStencil: Boolean(depthFormat && depthFormat.includes('stencil')),
-            sampleCount,
-            webgpuDepthNDC,
-            onPresent:
-              typeof anyR._renderOutput === 'function'
-                ? () => {
-                    anyR.setRenderTarget?.(null);
-                    anyR._renderOutput(fbt);
-                  }
-                : undefined,
-          };
-        }
-      }
-
-      const currentTex = backend.context.getCurrentTexture();
-      if (!currentTex) return null;
-      // Direct-to-canvas path (e.g. NoToneMapping): read existing GPU textures
-      // from `canvasTarget` without triggering `textureUtils` recreation.
-      const canvasTarget = anyR.getCanvasTarget?.();
-      const msaaColorTex = canvasTarget?.colorTexture
-        ? backend.get?.(canvasTarget.colorTexture)?.texture
-        : null;
-      const depthTex = canvasTarget?.depthTexture
-        ? backend.get?.(canvasTarget.depthTexture)?.texture
-        : null;
-
-      let colorView: unknown;
-      let resolveTarget: unknown;
-      let colorFormat: string = currentTex.format || 'bgra8unorm';
-      let sampleCount = 1;
-
-      if (msaaColorTex && (Number(msaaColorTex.sampleCount) || 1) > 1) {
-        colorView = msaaColorTex.createView();
-        resolveTarget = currentTex.createView();
-        colorFormat = msaaColorTex.format || colorFormat;
-        sampleCount = Number(msaaColorTex.sampleCount) || 4;
-      } else {
-        colorView = currentTex.createView();
-      }
-
-      let depthView: unknown | null = null;
-      let depthFormat: string | null = null;
-      if (depthTex && (Number(depthTex.sampleCount) || 1) === sampleCount) {
-        depthView = depthTex.createView();
-        depthFormat = depthTex.format || 'depth24plus';
-      }
-      return {
-        device: backend.device,
-        colorView,
-        resolveTarget,
-        colorFormat,
-        depthView,
-        depthFormat,
-        hasStencil: Boolean(depthFormat && depthFormat.includes('stencil')),
-        sampleCount,
-        webgpuDepthNDC,
-      };
-    } catch {
-      return null;
-    }
+    return getSharedRegistry().getWebGPUScenePassContext?.(this) ?? null;
   }
 
   public getSelectedMesh(): string {
@@ -5522,11 +4720,6 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public getActiveOutlineCount(): number {
     return this.postProcessing.activeOutlineCount;
-  }
-
-  /** Whether screen-space AO (`ambient-occlusion`) ran in the last mono frame. */
-  public isAmbientOcclusionActive(): boolean {
-    return this.lastAOApplied;
   }
 
   public getActiveBloom(): BloomTraitOptions | null {
@@ -6884,7 +6077,6 @@ export class ThreeJsView implements WebSceneRenderer {
     this.extraUrls = specs.map((s) => s.url);
     if (!specs.length) {
       if (!clearPrimary && this.meshObjects.length) {
-        this.buildMeshBVHs();
         this.updateFraming(true);
       }
       if (this.studioLights && this.daylightGroup) this.applyDaylight();
@@ -6963,7 +6155,6 @@ export class ThreeJsView implements WebSceneRenderer {
       }
     }
 
-    this.buildMeshBVHs();
     this.boundsAndShadowDirty = false;
     if (this.studioLights && this.daylightGroup) this.applyDaylight();
     this.updateFraming(true);
@@ -7101,39 +6292,10 @@ export class ThreeJsView implements WebSceneRenderer {
 
   // tslint:disable-next-line:no-any
   public updateMeshTransforms(transforms: any): void {
-    if (!transforms) return;
-    const entries = Array.isArray(transforms)
-      ? transforms
-      : Object.entries(transforms).map(([k, v]) => ({
-          ...(v as Record<string, unknown>),
-          name: k,
-        }));
-    for (const item of entries) {
-      const mesh =
-        typeof item.meshIndex === 'number'
-          ? this.meshObjects[item.meshIndex]
-          : this.meshObjects.find((m) => m.name === item.name);
-      if (!mesh) continue;
-      if (Array.isArray(item.position) && item.position.length === 3) {
-        mesh.position.set(item.position[0], item.position[1], item.position[2]);
-      }
-      if (Array.isArray(item.rotation) && item.rotation.length === 3) {
-        mesh.rotation.set(item.rotation[0], item.rotation[1], item.rotation[2]);
-      }
-      if (Array.isArray(item.scale) && item.scale.length === 3) {
-        mesh.scale.set(item.scale[0], item.scale[1], item.scale[2]);
-      }
-      if (Array.isArray(item.matrix) && item.matrix.length === 16) {
-        mesh.matrixAutoUpdate = false;
-        mesh.matrix.fromArray(item.matrix);
-      }
-    }
-    this.syncWorldMatrices();
-    this.invalidateShadowMap();
-    this.opts?.onAnimationFrame?.();
+    getSharedRegistry().updateMeshTransforms?.(this, transforms);
   }
 
-  // ---- Mobility, Shadow-Map Caching & Optional three-mesh-bvh ----
+  // ---- Shadow-Map Caching ----
 
   /** Marks cached static shadow maps and studio contact shadows dirty so the next render refreshes them. */
   public invalidateShadowMap(): void {
@@ -7147,77 +6309,6 @@ export class ThreeJsView implements WebSceneRenderer {
   /** Number of baked studio contact shadow GPU passes performed so far. */
   public getContactShadowBakeCount(): number {
     return this.contactShadow.totalBakeCount;
-  }
-
-  /** Returns the resolved `'static' | 'dynamic'` mobility for a loaded mesh. */
-  public getNodeMobility(meshOrName: THREE.Mesh | string): MobilityMode {
-    const mesh =
-      typeof meshOrName === 'string'
-        ? this.meshObjects.find((m) => m.name === meshOrName)
-        : meshOrName;
-    if (!mesh) return 'static';
-    return this.meshMobilities.get(mesh) ?? 'static';
-  }
-
-  /**
-   * Wires an upstream `three-mesh-bvh` `MeshBVH` constructor onto this view so
-   * every unique loaded `BufferGeometry` builds a shared local-space `boundsTree`
-   * (automatically shared across `InstancedMesh` instances) and `raycaster.firstHitOnly`
-   * accelerates picking and walkthrough queries.
-   */
-  // tslint:disable-next-line:no-any
-  public enableMeshBVH(MeshBVHClass: new (geometry: THREE.BufferGeometry) => any): void {
-    this.meshBVHConstructor = MeshBVHClass;
-    (this.raycaster as unknown as {firstHitOnly?: boolean}).firstHitOnly = true;
-    this.buildMeshBVHs();
-  }
-
-  private buildMeshBVHs(): void {
-    const seen = new Set<THREE.BufferGeometry>();
-    for (const m of this.meshObjects) {
-      const geo = m.geometry;
-      if (!geo || seen.has(geo)) continue;
-      seen.add(geo);
-      // tslint:disable-next-line:no-any
-      const geoAny = geo as any;
-      if (geoAny.boundsTree) {
-        this.bvhGeometries.add(geo);
-        continue;
-      }
-      if (typeof geoAny.computeBoundsTree === 'function') {
-        try {
-          geoAny.computeBoundsTree();
-          this.bvhGeometries.add(geo);
-          (this.raycaster as unknown as {firstHitOnly?: boolean}).firstHitOnly = true;
-        } catch {
-          // Ignore malformed/empty geometries.
-        }
-      } else if (this.meshBVHConstructor) {
-        try {
-          geoAny.boundsTree = new this.meshBVHConstructor(geo);
-          this.bvhGeometries.add(geo);
-        } catch {
-          // Ignore malformed/empty geometries.
-        }
-      }
-    }
-  }
-
-  private clearMeshBVHs(): void {
-    for (const geo of this.bvhGeometries) {
-      // tslint:disable-next-line:no-any
-      const geoAny = geo as any;
-      if (typeof geoAny.disposeBoundsTree === 'function') {
-        try {
-          geoAny.disposeBoundsTree();
-        } catch {
-          // Ignore disposal errors.
-        }
-      } else if (geoAny.boundsTree) {
-        geoAny.boundsTree = null;
-      }
-    }
-    this.bvhGeometries.clear();
   }
 
   // ---- Appearance & Lighting ----
@@ -7703,6 +6794,18 @@ export class ThreeJsView implements WebSceneRenderer {
     }
   }
 
+  private setDaylightSkyDomeVisible(visible: boolean): void {
+    const dome = this.daylightSkyDome;
+    if (!dome) return;
+    if (visible) {
+      if (dome.parent !== this.daylightGroup) this.daylightGroup.add(dome);
+      dome.visible = true;
+    } else {
+      dome.visible = false;
+      this.daylightGroup.remove(dome);
+    }
+  }
+
   private applyDaylight(): void {
     this.planarMirrors?.invalidate();
     if (this.timeOfDay === null) {
@@ -7710,10 +6813,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.dlGlassAtten = 1;
       this.activeMoodExposure = null;
       this.daylightGroup.visible = false;
-      if (this.daylightSkyDome) {
-        this.daylightSkyDome.visible = false;
-        this.daylightGroup.remove(this.daylightSkyDome);
-      }
+      this.setDaylightSkyDomeVisible(false);
       this.studioLights.visible = !this.hasSceneLights;
       if (this.daylightPmremTimer !== null) {
         clearTimeout(this.daylightPmremTimer);
@@ -7858,21 +6958,15 @@ export class ThreeJsView implements WebSceneRenderer {
 
     if (!this.customSkyboxTexture) {
       // Render procedural sky dome gradient + sun disc, with blended color as fallback.
-      if (this.daylightSkyDome) {
-        if (this.daylightSkyDome.parent !== this.daylightGroup) {
-          this.daylightGroup.add(this.daylightSkyDome);
-        }
-        this.daylightSkyDome.visible = true;
-      }
+      this.setDaylightSkyDomeVisible(true);
       this.daylightBgColor.setRGB(
         state.skyZenithColor[0] * 0.45 + state.skyHorizonColor[0] * 0.55,
         state.skyZenithColor[1] * 0.45 + state.skyHorizonColor[1] * 0.55,
         state.skyZenithColor[2] * 0.45 + state.skyHorizonColor[2] * 0.55,
       );
       this.scene.background = this.daylightBgColor;
-    } else if (this.daylightSkyDome) {
-      this.daylightSkyDome.visible = false;
-      this.daylightGroup.remove(this.daylightSkyDome);
+    } else {
+      this.setDaylightSkyDomeVisible(false);
     }
     this.scheduleDaylightPmremBake();
     this.applyDefaultEnvBalance(
@@ -8290,7 +7384,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
 
     for (const m of this.meshObjects) {
-      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      const mats = materialsOf(m);
       const isGlassOnly =
         mats.length > 0 &&
         mats.every((mt) => Boolean(mt && (mt as THREE.Material).transparent));
@@ -8307,8 +7401,7 @@ export class ThreeJsView implements WebSceneRenderer {
       if (!obj) continue;
       obj.receiveShadow = enabled;
       if (shaderDirty) {
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const mat of mats) {
+        for (const mat of materialsOf(obj)) {
           if (mat) mat.needsUpdate = true;
         }
       }
@@ -8513,6 +7606,18 @@ export class ThreeJsView implements WebSceneRenderer {
     prevCustom?.dispose();
   }
 
+  private allowRemoteTexture(
+    src: string | HTMLImageElement | ImageBitmap,
+    feature: string,
+  ): boolean {
+    if (typeof src !== 'string') return true;
+    const low = src.trim().toLowerCase();
+    if (low.startsWith('data:') || low.startsWith('blob:')) return true;
+    return checkPluginCapability(this.container, 'remote_content', feature, {
+      url: src,
+    });
+  }
+
   public async setEnvironmentImage(
     src: string | HTMLImageElement | ImageBitmap | null,
   ): Promise<void> {
@@ -8522,19 +7627,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const builtInKeyword: 'neutral' | 'legacy' | null =
       lower === 'neutral' || lower === 'legacy' ? lower : null;
     const isEmpty = !src || (typeof src === 'string' && !trimmed);
-    if (
-      !isEmpty &&
-      !builtInKeyword &&
-      typeof src === 'string' &&
-      !lower.startsWith('data:') &&
-      !lower.startsWith('blob:') &&
-      !checkPluginCapability(
-        this.container,
-        'remote_content',
-        'environmentTexture',
-        {url: src},
-      )
-    ) {
+    if (!isEmpty && !builtInKeyword && !this.allowRemoteTexture(src, 'environmentTexture')) {
       return;
     }
     this.environmentSource = isEmpty ? null : builtInKeyword ?? src;
@@ -8572,15 +7665,9 @@ export class ThreeJsView implements WebSceneRenderer {
       this.customSkyboxTexture = null;
       if (this.timeOfDay !== null) {
         this.ensureDaylightSkyDome();
-        if (this.daylightSkyDome) {
-          if (this.daylightSkyDome.parent !== this.daylightGroup) {
-            this.daylightGroup.add(this.daylightSkyDome);
-          }
-          this.daylightSkyDome.visible = true;
-        }
-      } else if (this.daylightSkyDome) {
-        this.daylightSkyDome.visible = false;
-        this.daylightGroup.remove(this.daylightSkyDome);
+        this.setDaylightSkyDomeVisible(true);
+      } else {
+        this.setDaylightSkyDomeVisible(false);
       }
       this.scene.background =
         this.timeOfDay !== null ? this.daylightBgColor : null;
@@ -8593,17 +7680,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.render();
       return;
     }
-    if (
-      typeof src === 'string' &&
-      !src.trim().toLowerCase().startsWith('data:') &&
-      !src.trim().toLowerCase().startsWith('blob:') &&
-      !checkPluginCapability(
-        this.container,
-        'remote_content',
-        'skyboxTexture',
-        {url: src},
-      )
-    ) {
+    if (!this.allowRemoteTexture(src, 'skyboxTexture')) {
       return;
     }
     await this.backendReadyPromise;
@@ -8625,10 +7702,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     this.customSkyboxTexture?.dispose();
     this.customSkyboxTexture = tex;
-    if (this.daylightSkyDome) {
-      this.daylightSkyDome.visible = false;
-      this.daylightGroup.remove(this.daylightSkyDome);
-    }
+    this.setDaylightSkyDomeVisible(false);
     this.scene.background = tex;
     this.skyboxTexture = tex;
     if (this.environmentSource === null) {
@@ -8752,7 +7826,7 @@ export class ThreeJsView implements WebSceneRenderer {
       if (this.clippingActive) this.planarMirrors?.invalidate();
       this.clippingActive = false;
       for (const m of this.meshObjects) {
-        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        const mats = materialsOf(m);
         for (const mat of mats) {
           if (mat && mat.clippingPlanes && mat.clippingPlanes.length > 0) {
             mat.clippingPlanes = null;
@@ -8788,7 +7862,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     const planes = [this.clippingPlane];
     for (const m of this.meshObjects) {
-      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      const mats = materialsOf(m);
       for (const mat of mats) {
         if (mat) {
           mat.clippingPlanes = planes;

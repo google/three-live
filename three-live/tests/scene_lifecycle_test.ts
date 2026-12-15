@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {installScriptHost} from '../src/script-host';
 import {ThreeLiveElement} from '../src/three-live-element';
+
+installScriptHost();
 
 let passed = 0;
 function assert(value: unknown, message: string) {

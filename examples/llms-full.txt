@@ -2236,6 +2236,15 @@ focused hotspots stay at `--max-hotspot-opacity` via `:focus-within`).
         in both Boa and `ThreeLiveKernels` C-ABI v1 kernel #25) on Android,
         iOS/visionOS, and CLI.
 
+    -   **Planar Mirrors (`three-live/mirrors`):** Real-time off-axis planar
+        reflection mirrors (`userData.xr.planarMirror`) are bundled
+        automatically in `three-live`, `three-live-full`, and
+        `three-live-webgpu`. In the lean `three-live-viewer` bundle, authored
+        `planarMirror` meshes fall back cleanly to standard PMREM environment
+        reflections; load the opt-in `three-live-mirrors.min.js` add-on
+        (`import 'three-live/mirrors'`, ~5 KB gz) alongside
+        `three-live-viewer` to enable real-time off-axis planar reflections.
+
 ### Path-Traced Photos (`three-live/pathtracer`, Web-only)
 
 Load the orchestrator plus at least one backend; WebGPU is tried first and

@@ -22,6 +22,10 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 
+import {installPlanarMirrors} from '../src/mirrors';
+import {getSharedRegistry} from '../src/plugin';
+import {ThreeJsView} from '../src/three-js-view';
+
 import {
   PlanarMirrorController,
   applyObliqueClipPlane,
@@ -732,6 +736,96 @@ function runTests() {
     ctrl2.dispose();
     assert.equal(mirrorA.material, matA);
     assert.equal(mirrorB.material, matB);
+  }
+
+  // 8. Opt-in three-live/mirrors registry factory works with injected THREE deps
+  //    and late-loaded installPlanarMirrors() activates on next ThreeJsView.render()
+  {
+    const reg = getSharedRegistry();
+    delete reg.createPlanarMirrorController;
+    installPlanarMirrors();
+    assert.equal(typeof reg.createPlanarMirrorController, 'function');
+    const regCtrl = reg.createPlanarMirrorController!({
+      Color: THREE.Color,
+      FrontSide: THREE.FrontSide,
+      HalfFloatType: THREE.HalfFloatType,
+      LinearFilter: THREE.LinearFilter,
+      LinearMipmapLinearFilter: THREE.LinearMipmapLinearFilter,
+      Matrix4: THREE.Matrix4,
+      PerspectiveCamera: THREE.PerspectiveCamera,
+      ShaderMaterial: THREE.ShaderMaterial,
+      UnsignedByteType: THREE.UnsignedByteType,
+      Vector3: THREE.Vector3,
+      WebGLRenderTarget: THREE.WebGLRenderTarget,
+    });
+    assert.equal(regCtrl.count, 0);
+    regCtrl.dispose();
+
+    {
+      const prevFactory = reg.createPlanarMirrorController;
+      delete reg.createPlanarMirrorController;
+      const mockCanvas = {
+        width: 300,
+        height: 150,
+        clientWidth: 300,
+        clientHeight: 150,
+        style: {},
+        getContext: () => null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        getBoundingClientRect: () => ({left: 0, top: 0, width: 300, height: 150}),
+      } as any;
+      const view = new ThreeJsView(mockCanvas, mockCanvas, {autoStart: false});
+      let mirrorRtCalls = 0;
+      (view as any).renderer = {
+        capabilities: {isWebGL2: true},
+        extensions: {has: () => false},
+        getRenderTarget: () => null,
+        setRenderTarget: (rt: unknown) => {
+          if (rt !== null) mirrorRtCalls++;
+        },
+        resetState: () => {},
+        render: () => {},
+        clear: () => {},
+        dispose: () => {},
+        domElement: mockCanvas,
+      };
+      const lateRoot = new THREE.Group();
+      const lateMirror = new THREE.Mesh(
+        new THREE.PlaneGeometry(2, 2),
+        new THREE.MeshStandardMaterial({metalness: 1, roughness: 0.05}),
+      );
+      lateMirror.userData.xr = {planarMirror: {resolution: 128}};
+      lateRoot.add(lateMirror);
+      (view as any).scene.add(lateRoot);
+      (view as any).gltfRoot = lateRoot;
+      (view as any).camera.position.set(0, 0, 3);
+      (view as any).camera.lookAt(0, 0, 0);
+      try {
+        view.render();
+        assert.equal(
+          (view as any).planarMirrors,
+          null,
+          'Without mirrors plugin registered, planarMirrors remains null',
+        );
+        assert.equal(mirrorRtCalls, 0);
+
+        installPlanarMirrors();
+        view.render();
+        assert.ok(
+          (view as any).planarMirrors !== null &&
+            (view as any).planarMirrors.count === 1,
+          'Late-registered installPlanarMirrors() collects scene mirrors on next render()',
+        );
+        assert.ok(
+          mirrorRtCalls > 0,
+          'Late-registered mirrors render immediately on the same frame',
+        );
+      } finally {
+        view.dispose();
+        reg.createPlanarMirrorController = prevFactory;
+      }
+    }
   }
 
   console.log('planar_mirror_test: ALL PASSED');

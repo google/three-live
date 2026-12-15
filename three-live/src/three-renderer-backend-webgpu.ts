@@ -22,12 +22,19 @@
  * or Google3 `r161` builds.
  */
 
-// @ts-ignore `WebGPURenderer` is provided via `three-webgpu.ts` in `three-live-webgpu` builds.
-import {WebGPURenderer} from 'three';
+// @ts-ignore `WebGPURenderer` & `LightProbe` are provided via `three-webgpu.ts` in `three-live-webgpu` builds.
+import {LightProbe, WebGPURenderer} from 'three';
+import {getSharedRegistry} from './plugin';
 import {
   createHeadlessFallbackRenderer,
   type ThreeRendererBackendHandle,
 } from './three-renderer-backend';
+import {installWebGPUPassContext} from './webgpu-pass-context';
+
+installWebGPUPassContext();
+if (typeof LightProbe === 'function') {
+  getSharedRegistry().webgpuLightProbeCtor = LightProbe;
+}
 
 export function createWebGPURendererBackend(
   canvas: HTMLCanvasElement,

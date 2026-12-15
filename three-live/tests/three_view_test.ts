@@ -57,6 +57,9 @@ import {
 import THREE from '../src/three-author';
 import {MicroViewer, ThreeView} from '../src/three-js-view';
 import {createARReticleGpu} from '../src/three-xr';
+import {installFollowHost} from '../src/view-xr-hosts';
+
+installFollowHost();
 import {
   parseBloomTrait,
   parseIKTrait,
@@ -919,15 +922,62 @@ async function runThreeViewTests() {
     swinging.dispose();
   }
 
-  // Verify WebXR SH light probe updates cleanly on ThreeJsView
+  // Verify WebXR SH light probe updates cleanly on ThreeJsView (WebGL2 fallback & WebGPU LightProbe ctor)
   const shData = new Float32Array(27);
   shData[0] = 0.85;
   viewInstance.setEnvironmentSH(shData);
   assert(
     Math.abs((viewInstance as any).xrLightProbe.sh.coefficients[0].x - 0.85) <
       1e-5 && (viewInstance as any).xrLightProbe.visible === true,
-    'ThreeJsView.setEnvironmentSH updates THREE.LightProbe spherical harmonics',
+    'ThreeJsView.setEnvironmentSH updates WebGL2 duck-typed LightProbe spherical harmonics',
   );
+  {
+    const reg = getSharedRegistry();
+    const prevCtor = reg.webgpuLightProbeCtor;
+    class MockWebGPULightProbe {
+      public readonly isObject3D = true;
+      public readonly _lightNode = 'LightProbeNode';
+      public parent: any = null;
+      public visible = false;
+      public intensity = 1;
+      public sh = {
+        coefficients: Array.from({length: 9}, () => ({
+          x: 0,
+          y: 0,
+          z: 0,
+          set(x: number, y: number, z: number) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+          },
+        })),
+      };
+      public dispatchEvent() {}
+      public removeFromParent() {
+        if (this.parent && Array.isArray(this.parent.children)) {
+          const idx = this.parent.children.indexOf(this);
+          if (idx >= 0) this.parent.children.splice(idx, 1);
+        }
+        this.parent = null;
+      }
+    }
+    try {
+      reg.webgpuLightProbeCtor = MockWebGPULightProbe;
+      const wgpuView = new ThreeView(mockCanvas, mockCanvas, {autoStart: false});
+      wgpuView.setEnvironmentSH(shData);
+      const probe = (wgpuView as any).xrLightProbe;
+      assert(
+        probe instanceof MockWebGPULightProbe &&
+          (wgpuView as any).scene.children.includes(probe) &&
+          Math.abs(probe.sh.coefficients[0].x - 0.85) < 1e-5 &&
+          probe.visible === true,
+        'ThreeJsView.setEnvironmentSH uses registered webgpuLightProbeCtor when present',
+      );
+      wgpuView.dispose();
+    } finally {
+      reg.webgpuLightProbeCtor = prevCtor;
+    }
+  }
 
   // P1-1 (WEB-09): glTF images[].uri scheme allowlist
   assert(

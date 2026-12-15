@@ -19,11 +19,13 @@
  * plugin (including three-live-ai bring-your-own-LLM editing).
  */
 
+import {installScriptHost} from './script-host';
 import {authorScriptRunner} from './three-author';
 import {ThreeLiveElement} from './three-live-element';
 
 import * as ThreeLiveBundleExports from './full';
 
+installScriptHost();
 ThreeLiveElement.registerScriptRunner(authorScriptRunner);
 
 if (typeof window !== 'undefined') {

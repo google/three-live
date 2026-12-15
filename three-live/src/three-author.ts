@@ -43,6 +43,11 @@ import {installCadExtension} from './plugins/cad';
 import {installIKExtension} from './plugins/ik';
 import {installLodExtension} from './plugins/lod';
 import {installProceduralExtension} from './plugins/procedural';
+import {installScriptHost} from './script-host';
+import {installMeshTransformsHost} from './view-xr-hosts';
+
+installScriptHost();
+installMeshTransformsHost();
 import {makePngDeflater} from './png-deflate';
 import {encodeRgbaToPngDataUri} from './png-encode';
 import {

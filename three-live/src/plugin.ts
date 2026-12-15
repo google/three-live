@@ -258,7 +258,11 @@ export interface SharedThreeLiveRegistry {
    * `three-live-pathtracer` (`src/plugins/pathtracer.ts`).
    */
   // tslint:disable-next-line:no-any
-  renderPhoto?: (viewer: any, options?: Record<string, unknown>) => Promise<Blob>;
+  renderPhoto?: (
+    viewer: any,
+    options?: Record<string, unknown>,
+    hostElement?: any,
+  ) => Promise<Blob>;
   /**
    * Optional kit option validator (`three-diagnostics.ts`) shared with domain kit
    * installers so unknown option keys (`TL210`) and invalid enum values (`TL211`)
@@ -354,6 +358,8 @@ export interface SharedThreeLiveRegistry {
     capability: ThreeLiveCapabilityName,
     url?: string,
   ) => boolean;
+  /** Shared diagnostic URL sanitizer installed by `capabilities.ts`. */
+  sanitizeDiagnosticUrl?: (raw: string) => string;
   /**
    * `makePngDeflater` from `png-deflate.ts`, published by `three-author.ts` so
    * host-side plugins (AI texture packs) reuse it instead of bundling a copy.
@@ -482,6 +488,196 @@ export interface SharedThreeLiveRegistry {
    * hydrator installed by `three-live/webgpu`.
    */
   tslWebGPUHydrator?: TslWebGPUHydrator;
+  /**
+   * Optional planar mirror controller factory installed by `three-live/mirrors`
+   * (and bundled in `three-live`, `three-live-full`, and `three-live-webgpu`).
+   * Absent in the lean `three-live-viewer` bundle, where `planarMirror` meshes
+   * fall back cleanly to standard PMREM environment reflections.
+   */
+  // tslint:disable-next-line:no-any
+  createPlanarMirrorController?: (threeDeps?: Record<string, any>) => PlanarMirrorControllerLike;
+  /**
+   * Optional synthetic-mesh synchronization host installed by `three-xr` and
+   * `xr/plugins/common` for dynamically generated XR/plugin geometry (reticle,
+   * spatial UI slots, paint strokes, measure lines). Absent in `three-live-viewer`.
+   */
+  syntheticMeshHost?: SyntheticMeshHost;
+  /**
+   * Optional WebXR view/render host installed by `three-xr` and `plugins/webxr`
+   * (`renderXRView`, `setXRSessionActive`, `stepXRUpdate`, `syncXRLights`,
+   * `setEnvironmentSH`, and per-eye `xrOverride` camera/viewport setup).
+   */
+  xrViewHost?: XRViewHost;
+  /**
+   * Optional desktop Side-by-Side stereo render & pick host installed by
+   * `three-xr` / `three-live-xr`.
+   */
+  stereoViewHost?: StereoViewHost;
+  /**
+   * Optional follow-camera host (`follow`, `frameFollow`) installed by
+   * `three-live-sim` (`character-controller`) and `three-xr`.
+   */
+  followHost?: FollowCameraHost;
+  /**
+   * Optional WebGPU scene pass context extractor installed by
+   * `three-live/webgpu` and `three-live/splat-webgpu`.
+   */
+  // tslint:disable-next-line:no-any
+  getWebGPUScenePassContext?: (viewer: any) => any;
+  /**
+   * Optional real `THREE.LightProbe` constructor registered by `three-live/webgpu`
+   * so WebXR SH lighting creates a node-compatible `LightProbe` on `WebGPURenderer`
+   * while `three-live-viewer` keeps `LightProbe` tree-shaken out.
+   */
+  // tslint:disable-next-line:no-any
+  webgpuLightProbeCtor?: new () => any;
+  /**
+   * Optional incremental mesh-transform updater installed by `three-author` /
+   * `script-host` for procedural script animations.
+   */
+  // tslint:disable-next-line:no-any
+  updateMeshTransforms?: (viewer: any, transforms: any) => void;
+  /**
+   * Optional script execution & sandbox-limits host installed by `script-host.ts`
+   * (`three-live`, `three-live-full`, `three-author`). Absent in `three-live-viewer`.
+   */
+  scriptHost?: ScriptElementHost;
+  /**
+   * Optional element-level GLB asset-placeholder resolution hook installed by
+   * `three-live/assets`. Absent in `three-live-viewer`.
+   */
+  assetHook?: AssetElementHook;
+}
+
+/** Shared cross-bundle script & sandbox-limits host for `ThreeLiveElement`. */
+export interface ScriptElementHost {
+  // tslint:disable-next-line:no-any
+  resolveLimits(value: any): Readonly<import('./security-limits').SandboxLimits>;
+  // tslint:disable-next-line:no-any
+  scriptKits(el: any): string[];
+  // tslint:disable-next-line:no-any
+  loadScriptFromSrc(el: any, src: string): Promise<any>;
+  // tslint:disable-next-line:no-any
+  executeScript(el: any, script: string): Promise<any>;
+}
+
+/** Shared cross-bundle GLB asset-placeholder resolution hook for `ThreeLiveElement`. */
+export interface AssetElementHook {
+  // tslint:disable-next-line:no-any
+  resolveForElement(
+    glbData: any,
+    resolver: import('./asset-resolver').AssetBytesResolver,
+    resolverLimits: import('./asset-resolver').AssetResolverLimits | null | undefined,
+    sceneLimits: any,
+    signal: AbortSignal,
+  ): Promise<{
+    glbData: any;
+    effectiveLimits: any;
+    summary: {
+      resolved: readonly import('./asset-resolver').AssetResolutionRecord[];
+      diagnostics: readonly import('./asset-resolver').AssetResolveDiagnostic[];
+    };
+  } | null>;
+  isResolved(model: object): boolean;
+}
+
+/** Minimal runtime interface for `PlanarMirrorController` across bundles. */
+export interface PlanarMirrorControllerLike {
+  readonly count: number;
+  readonly isDormant?: boolean;
+  readonly lastActiveCount?: number;
+  readonly lastRenderedCount?: number;
+  readonly mirrors?: readonly unknown[];
+  invalidate(): void;
+  collectFromScene(root: unknown, gltf?: unknown): void;
+  render(
+    renderer: unknown,
+    scene: unknown,
+    camera: unknown,
+    isStereoOrXR: boolean,
+    isWebGPU: boolean,
+  ): number;
+  dispose(): void;
+}
+
+/** Shared cross-bundle host for dynamic XR/plugin synthetic meshes. */
+export interface SyntheticMeshHost {
+  // tslint:disable-next-line:no-any
+  sync(
+    viewer: any,
+    entry: any,
+    seen: Set<object>,
+    eyePos: readonly [number, number, number],
+    three: Record<string, any>,
+  ): void;
+  // tslint:disable-next-line:no-any
+  prune(viewer: any, seen: Set<object> | null): boolean;
+  // tslint:disable-next-line:no-any
+  clear(viewer: any): void;
+  // tslint:disable-next-line:no-any
+  getObject(viewer: any, entry: object): unknown;
+}
+
+/** Shared cross-bundle host for WebXR view rendering & lighting probes. */
+export interface XRViewHost {
+  // tslint:disable-next-line:no-any
+  renderXRView(
+    viewer: any,
+    xrView: any,
+    placementMatrix?: Float32Array | null,
+    isPlaced?: boolean,
+    viewport?: [number, number, number, number],
+    isAR?: boolean,
+    viewIndex?: number,
+  ): void;
+  // tslint:disable-next-line:no-any
+  setXRSessionActive(viewer: any, active: boolean): void;
+  // tslint:disable-next-line:no-any
+  stepXRUpdate(viewer: any, dtSec?: number): void;
+  // tslint:disable-next-line:no-any
+  syncXRLights(viewer: any, three: Record<string, any>): void;
+  // tslint:disable-next-line:no-any
+  setEnvironmentSH(
+    viewer: any,
+    shCoeffs: ArrayLike<number> | null,
+    three: Record<string, any>,
+  ): void;
+  // tslint:disable-next-line:no-any
+  beginOverride(
+    viewer: any,
+    xrOverride: any,
+    activeView: Float32Array,
+    activeProj: Float32Array,
+    vpX: number,
+    vpY: number,
+    vpW: number,
+    vpH: number,
+    three: Record<string, any>,
+  ): {renderCam: any; restore: () => void};
+}
+
+/** Shared cross-bundle host for desktop Side-by-Side stereo rendering & picking. */
+export interface StereoViewHost {
+  // tslint:disable-next-line:no-any
+  mapPickX(viewer: any, canvasX: number, fullW: number): number;
+  // tslint:disable-next-line:no-any
+  renderStereo(viewer: any): boolean;
+}
+
+/** Shared cross-bundle host for character follow camera (`follow` / `frameFollow`). */
+export interface FollowCameraHost {
+  // tslint:disable-next-line:no-any
+  follow(
+    viewer: any,
+    target: readonly [number, number, number] | string | null,
+  ): void;
+  // tslint:disable-next-line:no-any
+  frameFollow(
+    viewer: any,
+    polarDeg?: number,
+    distanceMeters?: number,
+    thetaDeg?: number,
+  ): void;
 }
 
 /** WebGPURenderer TSL `NodeMaterial` bundle for `StudioContactShadow`. */
