@@ -813,6 +813,8 @@ public struct XRLivePlanarMirror: Codable, Equatable, Sendable {
   public let dirtyThreshold: Double
   /// Anisotropic filtering level for mipmapped reflection targets (`1...16`, default `4`).
   public let anisotropy: Int
+  /// Optional room-neutral hex color for depth-terminated sibling bounces & fade fallback (`nil` = PMREM).
+  public let fallbackColor: String?
 
   public init(
     resolution: Int = 512,
@@ -824,7 +826,8 @@ public struct XRLivePlanarMirror: Codable, Equatable, Sendable {
     clipBias: Double = 0.003,
     maxBounces: Int = 1,
     dirtyThreshold: Double = 0.002,
-    anisotropy: Int = 4
+    anisotropy: Int = 4,
+    fallbackColor: String? = nil
   ) {
     let nLen = simd_length(normal)
     self.resolution = Int(XRJSON.clampNum(Double(resolution), 64, 2048, 512).rounded())
@@ -837,11 +840,13 @@ public struct XRLivePlanarMirror: Codable, Equatable, Sendable {
     self.maxBounces = Int(XRJSON.clampNum(Double(maxBounces), 1, 2, 1).rounded())
     self.dirtyThreshold = XRJSON.clampNum(dirtyThreshold, 0.0, 0.5, 0.002)
     self.anisotropy = Int(XRJSON.clampNum(Double(anisotropy), 1, 16, 4).rounded())
+    let fb = fallbackColor.map { XRJSON.safeHexColor($0, fallback: "") } ?? ""
+    self.fallbackColor = fb.isEmpty ? nil : fb
   }
 
   private enum CodingKeys: String, CodingKey {
     case resolution, roughness, maxDistance, normal, tint, samples, clipBias
-    case maxBounces, dirtyThreshold, anisotropy
+    case maxBounces, dirtyThreshold, anisotropy, fallbackColor
   }
 
   public init(from decoder: Decoder) throws {
@@ -856,7 +861,8 @@ public struct XRLivePlanarMirror: Codable, Equatable, Sendable {
       clipBias: try c.decodeIfPresent(Double.self, forKey: .clipBias) ?? 0.003,
       maxBounces: try c.decodeIfPresent(Int.self, forKey: .maxBounces) ?? 1,
       dirtyThreshold: try c.decodeIfPresent(Double.self, forKey: .dirtyThreshold) ?? 0.002,
-      anisotropy: try c.decodeIfPresent(Int.self, forKey: .anisotropy) ?? 4
+      anisotropy: try c.decodeIfPresent(Int.self, forKey: .anisotropy) ?? 4,
+      fallbackColor: try c.decodeIfPresent(String.self, forKey: .fallbackColor)
     )
   }
 }
@@ -1071,7 +1077,11 @@ public enum XRLiveTraitParser {
       clipBias: XRJSON.clampNum(r["clipBias"], 0.0, 0.1, 0.003),
       maxBounces: Int(XRJSON.clampNum(r["maxBounces"], 1, 2, 1).rounded()),
       dirtyThreshold: XRJSON.clampNum(r["dirtyThreshold"], 0.0, 0.5, 0.002),
-      anisotropy: Int(XRJSON.clampNum(r["anisotropy"], 1, 16, 4).rounded())
+      anisotropy: Int(XRJSON.clampNum(r["anisotropy"], 1, 16, 4).rounded()),
+      fallbackColor: {
+        let fb = XRJSON.safeHexColor(r["fallbackColor"], fallback: "")
+        return fb.isEmpty ? nil : fb
+      }()
     )
   }
 

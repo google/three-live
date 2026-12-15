@@ -251,6 +251,7 @@ data class XRPlanarMirrorTrait(
   val maxBounces: Int = 1,
   val dirtyThreshold: Double = 0.002,
   val anisotropy: Int = 4,
+  val fallbackColor: String? = null,
 )
 
 /**
@@ -1791,6 +1792,7 @@ object XRLiveSceneCoreHelper {
       maxBounces = Math.round(clampNum(r["maxBounces"], 1.0, 2.0, 1.0)).toInt(),
       dirtyThreshold = clampNum(r["dirtyThreshold"], 0.0, 0.5, 0.002),
       anisotropy = Math.round(clampNum(r["anisotropy"], 1.0, 16.0, 4.0)).toInt(),
+      fallbackColor = safeHexColor(r["fallbackColor"], "").ifEmpty { null },
     )
   }
 

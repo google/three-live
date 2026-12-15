@@ -37,12 +37,21 @@ import {
 import {
   applyObliqueClipPlane,
   buildPlanarReflectionMatrix,
+  computeDepth2ReflectedCameraTransform,
+  computeDepth2SiblingKooimaCamera,
   computeKooimaMirrorCamera,
+  computeMirrorRenderTargetSize,
   computeReflectedCameraTransform,
+  DEFAULT_MAX_INACTIVE_MIRROR_FRAMES,
+  estimateMirrorRenderTargetBytes,
   evaluatePlanarMirrorGate,
+  halveMirrorRenderTargetSize,
+  isQuadVisibleInMirrorFrustum,
   type KooimaMirrorCameraResult,
   type KooimaMirrorQuad,
   MAX_PLANAR_MIRRORS_PER_SCENE,
+  MAX_PLANAR_MIRROR_VRAM_BYTES,
+  type PlanarMirrorControllerConfig,
   PlanarMirrorControllerCore,
   type PlanarMirrorFallbackReason,
   type PlanarMirrorGateResult,
@@ -67,12 +76,21 @@ const THREE_DEPS: PlanarMirrorThreeDeps = {
 export {
   applyObliqueClipPlane,
   buildPlanarReflectionMatrix,
+  computeDepth2ReflectedCameraTransform,
+  computeDepth2SiblingKooimaCamera,
   computeKooimaMirrorCamera,
+  computeMirrorRenderTargetSize,
   computeReflectedCameraTransform,
+  DEFAULT_MAX_INACTIVE_MIRROR_FRAMES,
+  estimateMirrorRenderTargetBytes,
   evaluatePlanarMirrorGate,
+  halveMirrorRenderTargetSize,
+  isQuadVisibleInMirrorFrustum,
   type KooimaMirrorCameraResult,
   type KooimaMirrorQuad,
   MAX_PLANAR_MIRRORS_PER_SCENE,
+  MAX_PLANAR_MIRROR_VRAM_BYTES,
+  type PlanarMirrorControllerConfig,
   PlanarMirrorControllerCore,
   type PlanarMirrorFallbackReason,
   type PlanarMirrorGateResult,
@@ -86,7 +104,7 @@ export {
  * loaded mesh carries `userData.xr.planarMirror`.
  */
 export class PlanarMirrorController extends PlanarMirrorControllerCore {
-  constructor() {
-    super(THREE_DEPS);
+  constructor(config?: PlanarMirrorControllerConfig) {
+    super(THREE_DEPS, config);
   }
 }

@@ -19,12 +19,21 @@
 import {
   applyObliqueClipPlane,
   buildPlanarReflectionMatrix,
+  computeDepth2ReflectedCameraTransform,
+  computeDepth2SiblingKooimaCamera,
   computeKooimaMirrorCamera,
+  computeMirrorRenderTargetSize,
   computeReflectedCameraTransform,
+  DEFAULT_MAX_INACTIVE_MIRROR_FRAMES,
+  estimateMirrorRenderTargetBytes,
   evaluatePlanarMirrorGate,
+  halveMirrorRenderTargetSize,
+  isQuadVisibleInMirrorFrustum,
   type KooimaMirrorCameraResult,
   type KooimaMirrorQuad,
   MAX_PLANAR_MIRRORS_PER_SCENE,
+  MAX_PLANAR_MIRROR_VRAM_BYTES,
+  type PlanarMirrorControllerConfig,
   PlanarMirrorControllerCore,
   type PlanarMirrorFallbackReason,
   type PlanarMirrorGateResult,
@@ -40,8 +49,11 @@ import {getSharedRegistry, wakeLiveViewers} from './plugin';
 export function installPlanarMirrors(): void {
   const reg = getSharedRegistry();
   if (!reg.createPlanarMirrorController) {
-    reg.createPlanarMirrorController = (threeDeps) =>
-      new PlanarMirrorControllerCore(threeDeps as PlanarMirrorThreeDeps);
+    reg.createPlanarMirrorController = (threeDeps, config) =>
+      new PlanarMirrorControllerCore(
+        threeDeps as PlanarMirrorThreeDeps,
+        config as PlanarMirrorControllerConfig | undefined,
+      );
     wakeLiveViewers();
   }
 }
@@ -51,12 +63,21 @@ installPlanarMirrors();
 export {
   applyObliqueClipPlane,
   buildPlanarReflectionMatrix,
+  computeDepth2ReflectedCameraTransform,
+  computeDepth2SiblingKooimaCamera,
   computeKooimaMirrorCamera,
+  computeMirrorRenderTargetSize,
   computeReflectedCameraTransform,
+  DEFAULT_MAX_INACTIVE_MIRROR_FRAMES,
+  estimateMirrorRenderTargetBytes,
   evaluatePlanarMirrorGate,
+  halveMirrorRenderTargetSize,
+  isQuadVisibleInMirrorFrustum,
   type KooimaMirrorCameraResult,
   type KooimaMirrorQuad,
   MAX_PLANAR_MIRRORS_PER_SCENE,
+  MAX_PLANAR_MIRROR_VRAM_BYTES,
+  type PlanarMirrorControllerConfig,
   PlanarMirrorControllerCore,
   type PlanarMirrorFallbackReason,
   type PlanarMirrorGateResult,

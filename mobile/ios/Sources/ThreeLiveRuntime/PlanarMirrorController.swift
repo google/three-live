@@ -31,15 +31,63 @@ public enum PlanarMirrorFallbackReason: String, Codable, Equatable, Sendable {
   case backFacing = "back-facing"
   case outOfRange = "out-of-range"
   case degenerate
+  case vramBudget = "vram-budget"
 }
 
 /// How sibling mirrors should be rendered while capturing a planar mirror pass.
-/// Sibling mirrors are NEVER hidden to a hole: Pass 1 swaps siblings to their PMREM
-/// fallback material, and optional Pass 2 (`maxBounces: 2`) keeps siblings showing
-/// their Pass-1 reflection textures.
+/// Sibling mirrors are NEVER hidden to a hole: depth-terminated passes use either
+/// the sibling's PMREM material or a room-neutral `fallbackColor`, and `maxBounces: 2`
+/// passes bind perspective-exact depth-2 reflections rendered from `reflect(eye, M1)`.
 public enum PlanarMirrorSiblingMode: String, Codable, Equatable, Sendable {
   case pmremFallback = "pmrem-fallback"
+  case neutralColor = "neutral-color"
   case pass1Reflection = "pass1-reflection"
+  case depth2Reflected = "depth2-reflected"
+}
+
+/// Aspect-matched offscreen render-target allocation for a mirror or pooled depth-2 scratch pass.
+public struct PlanarMirrorRenderTargetSize: Equatable, Sendable {
+  public let width: Int
+  public let height: Int
+  public let samples: Int
+  public let vramBytes: Int
+  public let degraded: Bool
+
+  public init(width: Int, height: Int, samples: Int, vramBytes: Int, degraded: Bool = false) {
+    self.width = width
+    self.height = height
+    self.samples = samples
+    self.vramBytes = vramBytes
+    self.degraded = degraded
+  }
+}
+
+/// Depth-2 sibling sub-pass rendered from the parent mirror's reflected virtual eye
+/// (`eye = reflect(reflect(realEye, parent), sibling)`), to be bound on the sibling while
+/// rendering the parent mirror.
+public struct PlanarMirrorDepth2SiblingPass: Equatable, Sendable {
+  public let siblingId: String
+  public let kooimaCamera: PlanarMirrorKooimaCamera?
+  public let reflectedPose: PlanarMirrorReflectedPose?
+  public let targetSize: PlanarMirrorRenderTargetSize
+  public let fallbackMode: PlanarMirrorSiblingMode
+  public let fallbackColor: String?
+
+  public init(
+    siblingId: String,
+    kooimaCamera: PlanarMirrorKooimaCamera? = nil,
+    reflectedPose: PlanarMirrorReflectedPose? = nil,
+    targetSize: PlanarMirrorRenderTargetSize,
+    fallbackMode: PlanarMirrorSiblingMode = .pmremFallback,
+    fallbackColor: String? = nil
+  ) {
+    self.siblingId = siblingId
+    self.kooimaCamera = kooimaCamera
+    self.reflectedPose = reflectedPose
+    self.targetSize = targetSize
+    self.fallbackMode = fallbackMode
+    self.fallbackColor = fallbackColor
+  }
 }
 
 /// Result of evaluating whether a planar mirror should execute a live offscreen reflection pass.
@@ -157,6 +205,9 @@ public struct PlanarMirrorPassState: Equatable, Sendable {
   public let shouldRedraw: Bool
   public let siblingMode: PlanarMirrorSiblingMode
   public let passIndex: Int
+  public let targetSize: PlanarMirrorRenderTargetSize?
+  public let depth2SiblingPasses: [PlanarMirrorDepth2SiblingPass]
+  public let fallbackColor: String?
 
   public init(
     id: String,
@@ -167,7 +218,10 @@ public struct PlanarMirrorPassState: Equatable, Sendable {
     kooimaCamera: PlanarMirrorKooimaCamera? = nil,
     shouldRedraw: Bool = false,
     siblingMode: PlanarMirrorSiblingMode = .pmremFallback,
-    passIndex: Int = 1
+    passIndex: Int = 1,
+    targetSize: PlanarMirrorRenderTargetSize? = nil,
+    depth2SiblingPasses: [PlanarMirrorDepth2SiblingPass] = [],
+    fallbackColor: String? = nil
   ) {
     self.id = id
     self.options = options
@@ -178,21 +232,30 @@ public struct PlanarMirrorPassState: Equatable, Sendable {
     self.shouldRedraw = shouldRedraw
     self.siblingMode = siblingMode
     self.passIndex = passIndex
+    self.targetSize = targetSize
+    self.depth2SiblingPasses = depth2SiblingPasses
+    self.fallbackColor = fallbackColor
   }
 }
 
 /// Pure math + state-machine controller for opt-in real-time planar mirrors on iOS / visionOS.
 ///
-/// Mirrors the TypeScript `PlanarMirrorController` in `three-live/src/planar-mirror.ts`:
+/// Mirrors the TypeScript `PlanarMirrorController` in `three-live/src/planar-mirror-core.ts`:
 /// - Zero work / zero allocations when no mirrors are registered (`isDormant == true`).
-/// - Kooima mirror-quad off-axis frustum projection when `surface.quad` is provided,
-///   with automatic fallback to reflected camera + Eric Lengyel oblique clipping.
-/// - Eye-translation dirty cache (`dirtyThreshold`) + explicit `invalidate()` hook.
-/// - Sibling PMREM fallback swap during Pass 1 (never hiding sibling mirrors) and optional
-///   depth-separated Pass 2 (`maxBounces: 2`) when >= 2 mirrors are active.
+/// - Aspect-matched RT sizing + LRU eviction of inactive mirrors under the 64 MiB VRAM budget.
+/// - Kooima mirror-quad off-axis frustum projection with Eric Lengyel oblique fallback.
+/// - Eye-translation dirty cache (`dirtyThreshold`) + sibling quad signature invalidation.
+/// - True depth-2 reflected-eye sibling sub-passes (`reflect(reflect(eye, M1), M2)`) when
+///   `maxBounces: 2`, with optional room-neutral `fallbackColor` (never hiding siblings).
 public final class PlanarMirrorController {
   /// Maximum planar mirrors tracked per scene to bound GPU render-target memory.
   public static let maxMirrorsPerScene = 8
+  /// Default aggregate VRAM ceiling across all offscreen mirror render targets (64 MiB).
+  public static let defaultMaxVramBytes = 64 * 1024 * 1024
+  /// Default inactive-frame age before proactive RT eviction (`0` = LRU only).
+  public static let defaultMaxInactiveFrames = 180
+  /// Minimum render-target edge length in pixels.
+  public static let minRenderTargetDim = 64
 
   private static let biasMatrix = simd_double4x4(
     columns: (
@@ -204,24 +267,58 @@ public final class PlanarMirrorController {
 
   private struct MirrorCacheEntry {
     var hasRendered: Bool = false
-    var bounceReady: Bool = false
     var lastEye: SIMD3<Double> = SIMD3<Double>(.nan, .nan, .nan)
     var lastQuad: PlanarMirrorQuad? = nil
     var lastFar: Double = .nan
     var lastSceneRevision: Int = 0
-    var lastPeerMask: Int = 0
+    var lastPeerSig: String = ""
+    var depth2SkippedAvail: Int = -1
     var lastKooima: PlanarMirrorKooimaCamera? = nil
+    var lastDepth2Passes: [PlanarMirrorDepth2SiblingPass] = []
+    var allocation: PlanarMirrorRenderTargetSize? = nil
+    var requestedWidth: Int = 0
+    var requestedHeight: Int = 0
+    var lastUsedFrame: Int = -1
+    var activeThisFrame: Bool = false
   }
 
+  private struct SiblingCandidate {
+    let idx: Int
+    let surface: PlanarMirrorSurface
+    let kooima: PlanarMirrorKooimaCamera?
+    let pose: PlanarMirrorReflectedPose?
+  }
+
+  private struct ScratchPoolEntry {
+    var size: PlanarMirrorRenderTargetSize
+    var hasMipmaps: Bool
+    var hasHalfFloat: Bool
+    var lastUsedFrame: Int
+    var inUse: Bool
+  }
+
+  public let maxVramBytes: Int
+  public let maxInactiveFrames: Int
   private var surfaces: [PlanarMirrorSurface] = []
   private var cache: [MirrorCacheEntry] = []
+  private var scratchPool: [ScratchPoolEntry] = []
   private var lastPassStates: [PlanarMirrorPassState] = []
+  private var lastEvictedIds: [String] = []
+  private var frameSeq: Int = 0
   private var sceneRevision: Int = 1
   private var lastVisibilityMask: Int = -1
+  private var allocatedVramBytes: Int = 0
+  private var _evictionCount: Int = 0
   private var _lastActiveCount: Int = 0
   private var _lastRenderedCount: Int = 0
 
-  public init() {}
+  public init(
+    maxVramBytes: Int = PlanarMirrorController.defaultMaxVramBytes,
+    maxInactiveFrames: Int = PlanarMirrorController.defaultMaxInactiveFrames
+  ) {
+    self.maxVramBytes = Swift.max(1, maxVramBytes)
+    self.maxInactiveFrames = Swift.max(0, maxInactiveFrames)
+  }
 
   /// Number of registered planar mirrors.
   public var mirrorCount: Int { surfaces.count }
@@ -232,10 +329,43 @@ public final class PlanarMirrorController {
   /// Most recent pass evaluations from `evaluateFrame(...)`.
   public var passStates: [PlanarMirrorPassState] { lastPassStates }
 
+  /// Mirror IDs whose render targets were evicted during the most recent `evaluateFrame(...)`.
+  public var evictedIds: [String] { lastEvictedIds }
+
+  /// Current aggregate estimated VRAM (bytes) across all allocated mirror & pooled scratch RTs.
+  public var vramUsageBytes: Int { allocatedVramBytes }
+
+  /// Cumulative number of mirror / pooled scratch render targets evicted since init/clear/register.
+  public var evictionCount: Int { _evictionCount }
+
+  /// Returns the currently allocated aspect-matched RT metadata for mirror `id`, if resident.
+  public func allocatedTarget(forId id: String) -> PlanarMirrorRenderTargetSize? {
+    guard let idx = surfaces.firstIndex(where: { $0.id == id }) else { return nil }
+    return cache[idx].allocation
+  }
+
+  /// Immediately evicts all inactive mirror render targets and idle scratch pool entries.
+  @discardableResult
+  public func releaseInactiveTargets() -> [String] {
+    var released: [String] = []
+    for i in 0..<surfaces.count {
+      if !cache[i].activeThisFrame, cache[i].allocation != nil {
+        releaseAllocation(at: i, countAsEviction: true)
+        released.append(surfaces[i].id)
+      }
+    }
+    for i in stride(from: scratchPool.count - 1, through: 0, by: -1) where !scratchPool[i].inUse {
+      allocatedVramBytes = Swift.max(0, allocatedVramBytes - scratchPool[i].size.vramBytes)
+      scratchPool.remove(at: i)
+      _evictionCount += 1
+    }
+    return released
+  }
+
   /// Number of unique mirrors displaying live reflections on the last evaluated frame.
   public var lastActiveCount: Int { _lastActiveCount }
 
-  /// Number of passes with `shouldRedraw == true` on the last evaluated frame.
+  /// Number of render passes (including depth-2 sibling sub-passes) scheduled with redraw on the last frame.
   public var lastRenderedCount: Int { _lastRenderedCount }
 
   /// Marks all cached mirror reflections dirty so the next `evaluateFrame` schedules redraws.
@@ -247,8 +377,13 @@ public final class PlanarMirrorController {
   public func register(surfaces: [PlanarMirrorSurface]) {
     self.surfaces = Array(surfaces.prefix(Self.maxMirrorsPerScene))
     self.cache = Array(repeating: MirrorCacheEntry(), count: self.surfaces.count)
+    self.scratchPool.removeAll()
     self.lastPassStates = []
+    self.lastEvictedIds = []
+    self.frameSeq = 0
     self.lastVisibilityMask = -1
+    self.allocatedVramBytes = 0
+    self._evictionCount = 0
     self._lastActiveCount = 0
     self._lastRenderedCount = 0
   }
@@ -257,10 +392,195 @@ public final class PlanarMirrorController {
   public func clear() {
     surfaces.removeAll()
     cache.removeAll()
+    scratchPool.removeAll()
     lastPassStates.removeAll()
+    lastEvictedIds.removeAll()
+    frameSeq = 0
     lastVisibilityMask = -1
+    allocatedVramBytes = 0
+    _evictionCount = 0
     _lastActiveCount = 0
     _lastRenderedCount = 0
+  }
+
+  private static func round4Clamped(_ value: Double, lo: Int, hi: Int) -> Int {
+    guard value.isFinite else { return hi }
+    let clamped = Swift.max(Double(lo), Swift.min(Double(hi), (value / 4.0).rounded() * 4.0))
+    return Swift.max(lo, Swift.min(hi, Int(clamped)))
+  }
+
+  /// Computes aspect-matched `(width, height)` render-target dimensions whose longest edge equals
+  /// clamped `resolution` (aligned to 4-pixel boundaries, floored at `minDim`).
+  public static func computeRenderTargetSize(
+    resolution: Int,
+    worldWidth: Double,
+    worldHeight: Double,
+    maxRenderbufferSize: Int = 2048,
+    minDim: Int = minRenderTargetDim
+  ) -> (width: Int, height: Int) {
+    let cap = maxRenderbufferSize >= 64 ? Swift.min(2048, maxRenderbufferSize) : 2048
+    let base = Swift.max(64, Swift.min(cap, resolution))
+    let floorDim = Swift.max(16, Swift.min(base, minDim))
+    if worldWidth.isFinite && worldHeight.isFinite && worldWidth > 1e-5 && worldHeight > 1e-5 {
+      let aspect = worldWidth / worldHeight
+      if aspect >= 1.0 {
+        return (base, round4Clamped(Double(base) / aspect, lo: floorDim, hi: base))
+      } else {
+        return (round4Clamped(Double(base) * aspect, lo: floorDim, hi: base), base)
+      }
+    }
+    return (base, base)
+  }
+
+  /// Proportionally halves `(width, height)` on 4-pixel boundaries without dropping below `minDim`.
+  public static func halveRenderTargetSize(
+    width: Int,
+    height: Int,
+    minDim: Int = minRenderTargetDim
+  ) -> (width: Int, height: Int) {
+    let fw = Swift.min(minDim, width)
+    let fh = Swift.min(minDim, height)
+    return (
+      round4Clamped(Double(width) * 0.5, lo: fw, hi: width),
+      round4Clamped(Double(height) * 0.5, lo: fh, hi: height)
+    )
+  }
+
+  /// Estimates GPU VRAM bytes for a mirror render target (matches Web & Android formulas).
+  public static func estimateRenderTargetBytes(
+    width: Int,
+    height: Int,
+    samples: Int,
+    hasMipmaps: Bool = true,
+    hasHalfFloat: Bool = true
+  ) -> Int {
+    let bpp = hasHalfFloat ? 8.0 : 4.0
+    let mipMult = hasMipmaps ? 1.34 : 1.0
+    let sc = Double(Swift.max(1, samples))
+    let pixels = Double(Swift.max(0, width)) * Double(Swift.max(0, height))
+    let raw = ceil(pixels * (bpp * mipMult + sc * (bpp + 4.0)))
+    let cap = Double(Int.max / 2)
+    guard raw.isFinite, raw > 0 else { return 0 }
+    return Int(Swift.min(raw, cap))
+  }
+
+  private static func computeBestFit(
+    reqW: Int,
+    reqH: Int,
+    desiredSamples: Int,
+    hasMipmaps: Bool,
+    hasHalfFloat: Bool,
+    availBytes: Int
+  ) -> PlanarMirrorRenderTargetSize? {
+    var w = reqW
+    var h = reqH
+    var s = desiredSamples
+    var est = estimateRenderTargetBytes(
+      width: w, height: h, samples: s, hasMipmaps: hasMipmaps, hasHalfFloat: hasHalfFloat)
+    while est > availBytes {
+      if s > 0 {
+        s = 0
+      } else {
+        let next = halveRenderTargetSize(width: w, height: h, minDim: minRenderTargetDim)
+        if next.width == w && next.height == h { break }
+        w = next.width
+        h = next.height
+      }
+      est = estimateRenderTargetBytes(
+        width: w, height: h, samples: s, hasMipmaps: hasMipmaps, hasHalfFloat: hasHalfFloat)
+    }
+    guard est <= availBytes else { return nil }
+    return PlanarMirrorRenderTargetSize(
+      width: w,
+      height: h,
+      samples: s,
+      vramBytes: est,
+      degraded: w < reqW || h < reqH || s < desiredSamples
+    )
+  }
+
+  /// Conservative homogeneous clip-space visibility test for `siblingQuad` viewed through
+  /// `parentQuad` from `parentKooima.eye` (`reflect(eye, parent)`).
+  public static func isQuadVisibleInMirrorFrustum(
+    parentQuad: PlanarMirrorQuad,
+    parentKooima: PlanarMirrorKooimaCamera,
+    siblingQuad: PlanarMirrorQuad,
+    depthZeroToOne: Bool = true
+  ) -> Bool {
+    let pnRaw = simd_cross(parentQuad.pb - parentQuad.pa, parentQuad.pc - parentQuad.pa)
+    let pnLen = simd_length(pnRaw)
+    guard pnLen.isFinite, pnLen >= 1e-8 else { return false }
+    let pn = pnRaw / pnLen
+
+    let snRaw = simd_cross(siblingQuad.pb - siblingQuad.pa, siblingQuad.pc - siblingQuad.pa)
+    let snLen = simd_length(snRaw)
+    guard snLen.isFinite, snLen >= 1e-8 else { return false }
+    let sn = snRaw / snLen
+
+    let dEye = simd_dot(parentKooima.eye - siblingQuad.pa, sn)
+    guard dEye.isFinite, dEye > 1e-4 else { return false }
+
+    let sd = siblingQuad.pb + siblingQuad.pc - siblingQuad.pa
+    let corners = [siblingQuad.pa, siblingQuad.pb, siblingQuad.pc, sd]
+    guard corners.contains(where: { simd_dot($0 - parentQuad.pa, pn) > 1e-4 }) else { return false }
+
+    let vp = parentKooima.projectionMatrix * parentKooima.viewMatrix
+    var outL = 0, outR = 0, outB = 0, outT = 0, outN = 0, outF = 0
+    for c in corners {
+      let clip = vp * SIMD4<Double>(c.x, c.y, c.z, 1.0)
+      guard clip.x.isFinite, clip.y.isFinite, clip.z.isFinite, clip.w.isFinite else { return false }
+      if clip.x + clip.w < 0 { outL += 1 }
+      if clip.w - clip.x < 0 { outR += 1 }
+      if clip.y + clip.w < 0 { outB += 1 }
+      if clip.w - clip.y < 0 { outT += 1 }
+      if (depthZeroToOne ? clip.z : (clip.z + clip.w)) < 0 { outN += 1 }
+      if clip.w - clip.z < 0 { outF += 1 }
+    }
+    return outL < 4 && outR < 4 && outB < 4 && outT < 4 && outN < 4 && outF < 4
+  }
+
+  /// Computes the exact depth-2 Kooima camera for `siblingQuad` viewed from `parentKooima.eye`
+  /// (`eye = reflect(reflect(realEye, parent), sibling)`), or `nil` when culled/back-facing.
+  public static func computeDepth2SiblingKooimaCamera(
+    parentKooima: PlanarMirrorKooimaCamera,
+    parentQuad: PlanarMirrorQuad,
+    siblingQuad: PlanarMirrorQuad,
+    siblingClipBias: Double = 0.003,
+    far: Double = 100.0,
+    depthZeroToOne: Bool = true
+  ) -> PlanarMirrorKooimaCamera? {
+    guard
+      isQuadVisibleInMirrorFrustum(
+        parentQuad: parentQuad,
+        parentKooima: parentKooima,
+        siblingQuad: siblingQuad,
+        depthZeroToOne: depthZeroToOne
+      )
+    else { return nil }
+    return computeKooimaMirrorCamera(
+      eyePosition: parentKooima.eye,
+      pa: siblingQuad.pa,
+      pb: siblingQuad.pb,
+      pc: siblingQuad.pc,
+      clipBias: siblingClipBias,
+      far: far,
+      depthZeroToOne: depthZeroToOne
+    )
+  }
+
+  /// Reflects an already-reflected parent camera pose across a sibling mirror plane (non-quad fallback).
+  public static func computeDepth2ReflectedCameraTransform(
+    parentPose: PlanarMirrorReflectedPose,
+    siblingCenter: SIMD3<Double>,
+    siblingNormal: SIMD3<Double>
+  ) -> PlanarMirrorReflectedPose {
+    computeReflectedCameraTransform(
+      cameraPosition: parentPose.position,
+      cameraForward: parentPose.target - parentPose.position,
+      cameraUp: parentPose.up,
+      planePoint: siblingCenter,
+      planeNormal: siblingNormal
+    )
   }
 
   /// Computes a Kooima generalized off-axis perspective camera for a mirror quad `(pa, pb, pc)`
@@ -545,8 +865,212 @@ public final class PlanarMirrorController {
       fallbackReason: nil)
   }
 
-  /// Evaluates all registered planar mirrors for the current camera frame.
-  /// Returns an empty array with zero matrix work when `isDormant == true`.
+  private func releaseAllocation(at idx: Int, countAsEviction: Bool) {
+    if let old = cache[idx].allocation {
+      allocatedVramBytes = Swift.max(0, allocatedVramBytes - old.vramBytes)
+      cache[idx].allocation = nil
+      if countAsEviction { _evictionCount += 1 }
+    }
+    cache[idx].requestedWidth = 0
+    cache[idx].requestedHeight = 0
+    cache[idx].hasRendered = false
+    cache[idx].lastPeerSig = ""
+    cache[idx].depth2SkippedAvail = -1
+    cache[idx].lastKooima = nil
+    cache[idx].lastDepth2Passes = []
+  }
+
+  private func computeAvailableBytes(excluding excludeIdx: Int = -1) -> Int {
+    var freeable: Int64 = (excludeIdx >= 0) ? Int64(cache[excludeIdx].allocation?.vramBytes ?? 0) : 0
+    for i in 0..<cache.count {
+      if i != excludeIdx && !cache[i].activeThisFrame {
+        freeable += Int64(cache[i].allocation?.vramBytes ?? 0)
+      }
+    }
+    for e in scratchPool where !e.inUse {
+      freeable += Int64(e.size.vramBytes)
+    }
+    let pinned = Swift.max(Int64(0), Int64(allocatedVramBytes) - freeable)
+    return Int(Swift.max(Int64(0), Int64(maxVramBytes) - pinned))
+  }
+
+  private func evictLru(neededBytes: Int, excluding excludeIdx: Int, evictedOut: inout [String]) {
+    while Int64(allocatedVramBytes) + Int64(neededBytes) > Int64(maxVramBytes) {
+      var bestMirror = -1
+      var bestPool = -1
+      var bestFrame = Int.max
+      var bestBytes = -1
+      for i in 0..<cache.count {
+        if i == excludeIdx || cache[i].activeThisFrame { continue }
+        guard let alloc = cache[i].allocation else { continue }
+        if cache[i].lastUsedFrame < bestFrame
+          || (cache[i].lastUsedFrame == bestFrame && alloc.vramBytes > bestBytes)
+        {
+          bestFrame = cache[i].lastUsedFrame
+          bestBytes = alloc.vramBytes
+          bestMirror = i
+          bestPool = -1
+        }
+      }
+      for i in 0..<scratchPool.count {
+        let e = scratchPool[i]
+        if e.inUse { continue }
+        if e.lastUsedFrame < bestFrame
+          || (e.lastUsedFrame == bestFrame && e.size.vramBytes > bestBytes)
+        {
+          bestFrame = e.lastUsedFrame
+          bestBytes = e.size.vramBytes
+          bestMirror = -1
+          bestPool = i
+        }
+      }
+      if bestMirror >= 0 {
+        releaseAllocation(at: bestMirror, countAsEviction: true)
+        evictedOut.append(surfaces[bestMirror].id)
+      } else if bestPool >= 0 {
+        allocatedVramBytes = Swift.max(0, allocatedVramBytes - scratchPool[bestPool].size.vramBytes)
+        scratchPool.remove(at: bestPool)
+        _evictionCount += 1
+      } else {
+        break
+      }
+    }
+  }
+
+  private func ensurePrimaryAllocation(
+    at idx: Int,
+    hasMipmaps: Bool,
+    hasHalfFloat: Bool,
+    maxRenderbufferSize: Int,
+    evictedOut: inout [String]
+  ) -> PlanarMirrorRenderTargetSize? {
+    let s = surfaces[idx]
+    let ww = s.quad.map { simd_length($0.pb - $0.pa) } ?? 0.0
+    let wh = s.quad.map { simd_length($0.pc - $0.pa) } ?? 0.0
+    let req = Self.computeRenderTargetSize(
+      resolution: s.options.resolution,
+      worldWidth: ww,
+      worldHeight: wh,
+      maxRenderbufferSize: maxRenderbufferSize
+    )
+    var desiredSamples = Swift.max(0, Swift.min(8, s.options.samples))
+    if Swift.max(req.width, req.height) > 1024 && desiredSamples > 4 { desiredSamples = 4 }
+
+    let avail = computeAvailableBytes(excluding: idx)
+    let best = Self.computeBestFit(
+      reqW: req.width, reqH: req.height, desiredSamples: desiredSamples, hasMipmaps: hasMipmaps,
+      hasHalfFloat: hasHalfFloat, availBytes: avail)
+
+    if let existing = cache[idx].allocation {
+      let aspectChanged =
+        abs(req.width - cache[idx].requestedWidth) > 4
+        || abs(req.height - cache[idx].requestedHeight) > 4
+      let canUpgrade =
+        existing.degraded
+        && (best.map {
+          $0.width > existing.width || $0.height > existing.height || $0.samples > existing.samples
+        } ?? false)
+      if !aspectChanged && !canUpgrade {
+        cache[idx].lastUsedFrame = frameSeq
+        return existing
+      }
+      releaseAllocation(at: idx, countAsEviction: false)
+    }
+    guard let alloc = best else { return nil }
+    evictLru(neededBytes: alloc.vramBytes, excluding: idx, evictedOut: &evictedOut)
+    guard Int64(allocatedVramBytes) + Int64(alloc.vramBytes) <= Int64(maxVramBytes) else {
+      return nil
+    }
+    cache[idx].allocation = alloc
+    cache[idx].requestedWidth = req.width
+    cache[idx].requestedHeight = req.height
+    cache[idx].lastUsedFrame = frameSeq
+    allocatedVramBytes += alloc.vramBytes
+    return alloc
+  }
+
+  private func acquireScratchAllocation(
+    parentIdx: Int,
+    sibIdx: Int,
+    hasMipmaps: Bool,
+    hasHalfFloat: Bool,
+    maxRenderbufferSize: Int,
+    evictedOut: inout [String]
+  ) -> PlanarMirrorRenderTargetSize? {
+    let parent = surfaces[parentIdx]
+    let sib = surfaces[sibIdx]
+    let ww = sib.quad.map { simd_length($0.pb - $0.pa) } ?? 0.0
+    let wh = sib.quad.map { simd_length($0.pc - $0.pa) } ?? 0.0
+    let req = Self.computeRenderTargetSize(
+      resolution: Swift.min(parent.options.resolution, sib.options.resolution),
+      worldWidth: ww,
+      worldHeight: wh,
+      maxRenderbufferSize: maxRenderbufferSize
+    )
+    var desiredSamples = Swift.max(0, Swift.min(8, Swift.min(parent.options.samples, sib.options.samples)))
+    if Swift.max(req.width, req.height) > 1024 && desiredSamples > 4 { desiredSamples = 4 }
+
+    guard
+      let best = Self.computeBestFit(
+        reqW: req.width, reqH: req.height, desiredSamples: desiredSamples, hasMipmaps: hasMipmaps,
+        hasHalfFloat: hasHalfFloat, availBytes: computeAvailableBytes())
+    else { return nil }
+
+    for k in 0..<scratchPool.count {
+      let e = scratchPool[k]
+      if !e.inUse && e.size.width == best.width && e.size.height == best.height
+        && e.size.samples == best.samples && e.hasMipmaps == hasMipmaps
+        && e.hasHalfFloat == hasHalfFloat
+      {
+        scratchPool[k].inUse = true
+        scratchPool[k].lastUsedFrame = frameSeq
+        return e.size
+      }
+    }
+    evictLru(neededBytes: best.vramBytes, excluding: -1, evictedOut: &evictedOut)
+    guard Int64(allocatedVramBytes) + Int64(best.vramBytes) <= Int64(maxVramBytes) else {
+      return nil
+    }
+    allocatedVramBytes += best.vramBytes
+    scratchPool.append(
+      ScratchPoolEntry(
+        size: best, hasMipmaps: hasMipmaps, hasHalfFloat: hasHalfFloat, lastUsedFrame: frameSeq,
+        inUse: true))
+    return best
+  }
+
+  private func evictStaleScratch() {
+    guard maxInactiveFrames > 0 else { return }
+    for k in stride(from: scratchPool.count - 1, through: 0, by: -1) {
+      let e = scratchPool[k]
+      if !e.inUse && frameSeq - e.lastUsedFrame >= maxInactiveFrames {
+        allocatedVramBytes = Swift.max(0, allocatedVramBytes - e.size.vramBytes)
+        scratchPool.remove(at: k)
+        _evictionCount += 1
+      }
+    }
+  }
+
+  private static func fmtCoord(_ v: Double) -> String {
+    guard v.isFinite else { return "nan" }
+    return abs(v) < 1e14 ? String(Int64((v * 10000.0).rounded())) : String(v)
+  }
+
+  private static func surfaceSignature(_ s: PlanarMirrorSurface) -> String {
+    if let q = s.quad {
+      return [
+        q.pa.x, q.pa.y, q.pa.z, q.pb.x, q.pb.y, q.pb.z, q.pc.x, q.pc.y, q.pc.z,
+      ].map(fmtCoord).joined(separator: ",")
+    }
+    return "nq:" + [
+      s.worldCenter.x, s.worldCenter.y, s.worldCenter.z,
+      s.worldNormal.x, s.worldNormal.y, s.worldNormal.z,
+    ].map(fmtCoord).joined(separator: ",")
+  }
+
+  /// Evaluates all registered planar mirrors for the current camera frame, performing aspect-matched
+  /// RT allocation, LRU eviction of inactive mirror RTs, and true depth-2 reflected-eye sibling pass
+  /// planning (`reflect(reflect(eye, M1), M2)`). Returns an empty array with zero work when dormant.
   @discardableResult
   public func evaluateFrame(
     cameraPosition: SIMD3<Double>,
@@ -555,15 +1079,21 @@ public final class PlanarMirrorController {
     projection: simd_double4x4,
     isStereoXR: Bool = false,
     depthZeroToOne: Bool = true,
-    farPlane: Double = 100.0
+    farPlane: Double = 100.0,
+    hasMipmaps: Bool = true,
+    hasHalfFloat: Bool = true,
+    maxRenderbufferSize: Int = 2048
   ) -> [PlanarMirrorPassState] {
     if surfaces.isEmpty {
       lastPassStates = []
+      lastEvictedIds = []
       _lastActiveCount = 0
       _lastRenderedCount = 0
       return []
     }
 
+    frameSeq += 1
+    var evicted: [String] = []
     var visibilityMask = 0
     for i in 0..<surfaces.count {
       if surfaces[i].visible { visibilityMask |= (1 << i) }
@@ -573,14 +1103,11 @@ public final class PlanarMirrorController {
     }
     lastVisibilityMask = visibilityMask
 
-    var out: [PlanarMirrorPassState] = []
-    out.reserveCapacity(surfaces.count * 2)
-    var activeIndices: [Int] = []
-    var activeMask = 0
-    var anyPass1Redrew = false
-    var renderedCount = 0
-
-    // Pass 1: Evaluate all surfaces with sibling PMREM fallback mode.
+    // Phase 0a: Gate all surfaces before allocation so inactive mirrors are LRU-evictable.
+    var gates: [PlanarMirrorGateResult] = []
+    gates.reserveCapacity(surfaces.count)
+    var gatedIndices: [Int] = []
+    gatedIndices.reserveCapacity(surfaces.count)
     for i in 0..<surfaces.count {
       let surface = surfaces[i]
       let gate = Self.evaluateGate(
@@ -591,12 +1118,68 @@ public final class PlanarMirrorController {
         visible: surface.visible,
         isStereoXR: isStereoXR
       )
-      if !gate.active {
-        cache[i].bounceReady = false
-        cache[i].lastPeerMask = 0
-        out.append(PlanarMirrorPassState(id: surface.id, options: surface.options, gate: gate))
+      gates.append(gate)
+      cache[i].activeThisFrame = gate.active
+      if gate.active {
+        gatedIndices.append(i)
+      } else {
+        cache[i].lastPeerSig = ""
+        cache[i].depth2SkippedAvail = -1
+        if maxInactiveFrames > 0, cache[i].allocation != nil, cache[i].lastUsedFrame >= 0,
+          frameSeq - cache[i].lastUsedFrame >= maxInactiveFrames
+        {
+          releaseAllocation(at: i, countAsEviction: true)
+          evicted.append(surface.id)
+        }
+      }
+    }
+
+    // Phase 0b: Allocate aspect-matched primary RTs nearest-first, evicting LRU inactive first.
+    let allocOrder = gatedIndices.sorted { a, b in
+      if gates[a].distance != gates[b].distance { return gates[a].distance < gates[b].distance }
+      return a < b
+    }
+    var allocs: [PlanarMirrorRenderTargetSize?] = Array(repeating: nil, count: surfaces.count)
+    for idx in allocOrder {
+      if let a = ensurePrimaryAllocation(
+        at: idx, hasMipmaps: hasMipmaps, hasHalfFloat: hasHalfFloat,
+        maxRenderbufferSize: maxRenderbufferSize, evictedOut: &evicted)
+      {
+        allocs[idx] = a
+      } else {
+        cache[idx].activeThisFrame = false
+        cache[idx].lastPeerSig = ""
+        cache[idx].depth2SkippedAvail = -1
+        let g = gates[idx]
+        gates[idx] = PlanarMirrorGateResult(
+          active: false,
+          distance: g.distance,
+          signedDistance: g.signedDistance,
+          reflectionWeight: 0,
+          fallbackReason: .vramBudget
+        )
+      }
+    }
+
+    var out: [PlanarMirrorPassState] = []
+    out.reserveCapacity(surfaces.count)
+    var activeCount = 0
+    var renderedCount = 0
+
+    for i in 0..<surfaces.count {
+      let surface = surfaces[i]
+      let gate = gates[i]
+      guard gate.active, let targetSize = allocs[i] else {
+        out.append(
+          PlanarMirrorPassState(
+            id: surface.id,
+            options: surface.options,
+            gate: gate,
+            fallbackColor: surface.options.fallbackColor
+          ))
         continue
       }
+      activeCount += 1
 
       let kooima: PlanarMirrorKooimaCamera?
       if let q = surface.quad {
@@ -630,31 +1213,126 @@ public final class PlanarMirrorController {
         depthZeroToOne: depthZeroToOne
       )
 
-      var entry = cache[i]
-      let eyeDelta = entry.hasRendered ? simd_length(cameraPosition - entry.lastEye) : Double.infinity
+      // Identify visible depth-2 sibling candidates before allocating scratch (no churn on cache hit).
+      var candidates: [SiblingCandidate] = []
+      if surface.options.maxBounces >= 2 {
+        for j in 0..<surfaces.count {
+          if j == i || !surfaces[j].visible { continue }
+          let sg = gates[j]
+          let sib = surfaces[j]
+          let eligible =
+            sg.active
+            || (sg.fallbackReason == .backFacing && sg.distance <= sib.options.maxDistance)
+          if !eligible { continue }
+
+          if let k = kooima, let pq = surface.quad, let sq = sib.quad {
+            guard
+              let k12 = Self.computeDepth2SiblingKooimaCamera(
+                parentKooima: k,
+                parentQuad: pq,
+                siblingQuad: sq,
+                siblingClipBias: sib.options.clipBias,
+                far: farPlane,
+                depthZeroToOne: depthZeroToOne
+              )
+            else { continue }
+            candidates.append(SiblingCandidate(idx: j, surface: sib, kooima: k12, pose: nil))
+          } else {
+            let pnLen = simd_length(surface.worldNormal)
+            let pn = (pnLen.isFinite && pnLen > 1e-8) ? (surface.worldNormal / pnLen) : SIMD3<Double>(0, 0, 1)
+            let inFront = simd_dot(sib.worldCenter - surface.worldCenter, pn)
+            let snLen = simd_length(sib.worldNormal)
+            let sn = (snLen.isFinite && snLen > 1e-8) ? (sib.worldNormal / snLen) : SIMD3<Double>(0, 0, 1)
+            let dEye = simd_dot(pose.position - sib.worldCenter, sn)
+            guard inFront.isFinite, inFront > 1e-4, dEye.isFinite, dEye > 1e-4 else { continue }
+            if let sq = sib.quad {
+              guard
+                let k12 = Self.computeKooimaMirrorCamera(
+                  eyePosition: pose.position,
+                  pa: sq.pa,
+                  pb: sq.pb,
+                  pc: sq.pc,
+                  clipBias: sib.options.clipBias,
+                  far: farPlane,
+                  depthZeroToOne: depthZeroToOne
+                )
+              else { continue }
+              candidates.append(SiblingCandidate(idx: j, surface: sib, kooima: k12, pose: nil))
+            } else {
+              let p12 = Self.computeDepth2ReflectedCameraTransform(
+                parentPose: pose, siblingCenter: sib.worldCenter, siblingNormal: sib.worldNormal)
+              candidates.append(SiblingCandidate(idx: j, surface: sib, kooima: nil, pose: p12))
+            }
+          }
+        }
+      }
+      let peerSig = candidates.map { "\($0.idx):\(Self.surfaceSignature($0.surface))" }.joined(
+        separator: ";")
+
+      let prev = cache[i]
+      let eyeDelta = prev.hasRendered ? simd_length(cameraPosition - prev.lastEye) : Double.infinity
+      let retryDepth2 =
+        prev.depth2SkippedAvail >= 0 && !candidates.isEmpty
+        && computeAvailableBytes() > prev.depth2SkippedAvail
       let isDirty =
-        !entry.hasRendered
+        !prev.hasRendered
         || kooima == nil
         || surface.options.dirtyThreshold <= 0.0
         || eyeDelta >= surface.options.dirtyThreshold
-        || entry.lastSceneRevision != sceneRevision
-        || entry.lastQuad != surface.quad
-        || abs(farPlane - entry.lastFar) > 1e-3
+        || prev.lastSceneRevision != sceneRevision
+        || prev.lastQuad != surface.quad
+        || abs(farPlane - prev.lastFar) > 1e-3
+        || (surface.options.maxBounces >= 2 && (prev.lastPeerSig != peerSig || retryDepth2))
 
-      let effectiveKooima = isDirty ? kooima : (entry.lastKooima ?? kooima)
+      let sibPasses: [PlanarMirrorDepth2SiblingPass]
+      var skippedAvail = -1
       if isDirty {
-        entry.hasRendered = true
-        entry.bounceReady = false
-        entry.lastEye = cameraPosition
-        entry.lastQuad = surface.quad
-        entry.lastFar = farPlane
-        entry.lastSceneRevision = sceneRevision
-        entry.lastKooima = kooima
-        cache[i] = entry
-        anyPass1Redrew = true
-        renderedCount += 1
+        let baseAvail = computeAvailableBytes()
+        var built: [PlanarMirrorDepth2SiblingPass] = []
+        built.reserveCapacity(candidates.count)
+        for cand in candidates {
+          guard
+            let scratchSize = acquireScratchAllocation(
+              parentIdx: i, sibIdx: cand.idx, hasMipmaps: hasMipmaps, hasHalfFloat: hasHalfFloat,
+              maxRenderbufferSize: maxRenderbufferSize, evictedOut: &evicted)
+          else {
+            skippedAvail = baseAvail
+            continue
+          }
+          let fbCol = cand.surface.options.fallbackColor ?? surface.options.fallbackColor
+          built.append(
+            PlanarMirrorDepth2SiblingPass(
+              siblingId: cand.surface.id,
+              kooimaCamera: cand.kooima,
+              reflectedPose: cand.pose,
+              targetSize: scratchSize,
+              fallbackMode: fbCol != nil ? .neutralColor : .pmremFallback,
+              fallbackColor: fbCol
+            ))
+        }
+        for k in 0..<scratchPool.count { scratchPool[k].inUse = false }
+        sibPasses = built
+      } else {
+        sibPasses = prev.lastDepth2Passes
       }
 
+      let effectiveKooima = isDirty ? kooima : (prev.lastKooima ?? kooima)
+      if isDirty {
+        cache[i].hasRendered = true
+        cache[i].lastEye = cameraPosition
+        cache[i].lastQuad = surface.quad
+        cache[i].lastFar = farPlane
+        cache[i].lastSceneRevision = sceneRevision
+        cache[i].lastPeerSig = peerSig
+        cache[i].depth2SkippedAvail = skippedAvail
+        cache[i].lastKooima = kooima
+        cache[i].lastDepth2Passes = sibPasses
+        renderedCount += 1 + sibPasses.count
+      }
+
+      let hasDepth2 = !sibPasses.isEmpty
+      let baseMode: PlanarMirrorSiblingMode =
+        surface.options.fallbackColor != nil ? .neutralColor : .pmremFallback
       out.append(
         PlanarMirrorPassState(
           id: surface.id,
@@ -664,51 +1342,18 @@ public final class PlanarMirrorController {
           obliqueProjection: oblique,
           kooimaCamera: effectiveKooima,
           shouldRedraw: isDirty,
-          siblingMode: .pmremFallback,
-          passIndex: 1
+          siblingMode: hasDepth2 ? .depth2Reflected : baseMode,
+          passIndex: hasDepth2 ? 2 : 1,
+          targetSize: targetSize,
+          depth2SiblingPasses: sibPasses,
+          fallbackColor: surface.options.fallbackColor
         ))
-      activeIndices.append(i)
-      activeMask |= (1 << i)
     }
 
-    // Pass 2: Optional depth-separated maxBounces: 2 passes when >= 2 mirrors are active.
-    if activeIndices.count >= 2 {
-      for idx in activeIndices {
-        let surface = surfaces[idx]
-        guard surface.options.maxBounces >= 2 else { continue }
-        let pass1 = out[idx]
-        var entry = cache[idx]
-        let peerChanged = entry.lastPeerMask != activeMask
-        let needsPass2 =
-          anyPass1Redrew || !entry.bounceReady || peerChanged || pass1.kooimaCamera == nil
-        if needsPass2 {
-          entry.bounceReady = true
-          entry.lastPeerMask = activeMask
-          cache[idx] = entry
-          renderedCount += 1
-        }
-        out.append(
-          PlanarMirrorPassState(
-            id: surface.id,
-            options: surface.options,
-            gate: pass1.gate,
-            reflectedPose: pass1.reflectedPose,
-            obliqueProjection: pass1.obliqueProjection,
-            kooimaCamera: pass1.kooimaCamera,
-            shouldRedraw: needsPass2,
-            siblingMode: .pass1Reflection,
-            passIndex: 2
-          ))
-      }
-    } else {
-      for idx in activeIndices {
-        cache[idx].lastPeerMask = activeMask
-        cache[idx].bounceReady = false
-      }
-    }
-
-    _lastActiveCount = activeIndices.count
+    evictStaleScratch()
+    _lastActiveCount = activeCount
     _lastRenderedCount = renderedCount
+    lastEvictedIds = evicted
     lastPassStates = out
     return out
   }

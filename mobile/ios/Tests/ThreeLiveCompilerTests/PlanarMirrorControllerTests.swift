@@ -337,15 +337,18 @@ final class PlanarMirrorControllerTests: XCTestCase {
       cameraUp: SIMD3<Double>(0, 1, 0),
       projection: proj01
     )
-    XCTAssertEqual(frame1.count, 4, "2 Pass-1 + 2 Pass-2 states")
+    XCTAssertEqual(frame1.count, 2, "1 state per registered mirror with nested depth-2 sibling passes")
     XCTAssertEqual(ctrl.lastActiveCount, 2)
-    XCTAssertEqual(ctrl.lastRenderedCount, 4)
-    XCTAssertEqual(frame1[0].passIndex, 1)
-    XCTAssertEqual(frame1[0].siblingMode, .pmremFallback)
+    XCTAssertEqual(ctrl.lastRenderedCount, 4, "2 mirrors x (1 depth-2 sibling + 1 primary)")
+    XCTAssertEqual(frame1[0].passIndex, 2)
+    XCTAssertEqual(frame1[0].siblingMode, .depth2Reflected)
     XCTAssertTrue(frame1[0].shouldRedraw)
-    XCTAssertEqual(frame1[2].passIndex, 2)
-    XCTAssertEqual(frame1[2].siblingMode, .pass1Reflection)
-    XCTAssertTrue(frame1[2].shouldRedraw)
+    XCTAssertEqual(frame1[0].depth2SiblingPasses.count, 1)
+    XCTAssertEqual(frame1[0].depth2SiblingPasses[0].siblingId, "MirrorB")
+    XCTAssertEqual(frame1[0].depth2SiblingPasses[0].kooimaCamera?.eye.z ?? 0, 8.0, accuracy: 1e-5)
+    XCTAssertEqual(frame1[1].passIndex, 2)
+    XCTAssertEqual(frame1[1].siblingMode, .depth2Reflected)
+    XCTAssertEqual(frame1[1].depth2SiblingPasses[0].kooimaCamera?.eye.z ?? 0, -8.0, accuracy: 1e-5)
 
     // Rotation only -> eye-translation dirty cache hit (0 redraws!)
     let frame2 = ctrl.evaluateFrame(
@@ -386,5 +389,165 @@ final class PlanarMirrorControllerTests: XCTestCase {
     XCTAssertEqual(usdV2?.planarMirror?.maxBounces, 2)
     XCTAssertEqual(usdV2?.planarMirror?.dirtyThreshold ?? 0, 0.05, accuracy: 1e-6)
     XCTAssertEqual(usdV2?.planarMirror?.anisotropy, 8)
+  }
+
+  func testAspectSizingLruEvictionPerpendicularDepth2AndFallbackColor() {
+    // Aspect-matched sizing (~45% savings on 0.6x1.1 cabinet)
+    let vanitySz = PlanarMirrorController.computeRenderTargetSize(
+      resolution: 512, worldWidth: 1.8, worldHeight: 0.9)
+    XCTAssertEqual(vanitySz.width, 512)
+    XCTAssertEqual(vanitySz.height, 256)
+    let cabSz = PlanarMirrorController.computeRenderTargetSize(
+      resolution: 512, worldWidth: 0.6, worldHeight: 1.1)
+    XCTAssertEqual(cabSz.width, 280)
+    XCTAssertEqual(cabSz.height, 512)
+    let stripSz = PlanarMirrorController.computeRenderTargetSize(
+      resolution: 512, worldWidth: 4.0, worldHeight: 0.1)
+    XCTAssertEqual(stripSz.height, 64)
+    let halfCab = PlanarMirrorController.halveRenderTargetSize(width: 280, height: 512)
+    XCTAssertEqual(halfCab.width, 140)
+    XCTAssertEqual(halfCab.height, 256)
+    let sqBytes = PlanarMirrorController.estimateRenderTargetBytes(width: 512, height: 512, samples: 4)
+    let cabBytes = PlanarMirrorController.estimateRenderTargetBytes(width: 280, height: 512, samples: 4)
+    XCTAssertLessThan(Double(cabBytes), Double(sqBytes) * 0.56)
+
+    // 4-bathroom multi-room LRU tour under 64 MiB -> ADU Bath never starves or degrades
+    let f = 1.0 / tan(Double.pi / 6.0)
+    let proj01 = simd_double4x4(columns: (
+      SIMD4<Double>(f, 0, 0, 0),
+      SIMD4<Double>(0, f, 0, 0),
+      SIMD4<Double>(0, 0, -100.0 / 99.9, -1),
+      SIMD4<Double>(0, 0, -10.0 / 99.9, 0)
+    ))
+    let roomOpts = XRLivePlanarMirror(
+      resolution: 512, roughness: 0.03, maxDistance: 5.0, samples: 4, maxBounces: 2)
+    var houseSurfaces: [PlanarMirrorSurface] = []
+    for r in 0..<4 {
+      let rx = Double(r * 20)
+      houseSurfaces.append(
+        PlanarMirrorSurface(
+          id: "Bath\(r)_A",
+          options: roomOpts,
+          worldCenter: SIMD3<Double>(rx, 1.2, -1.5),
+          worldNormal: SIMD3<Double>(0, 0, 1),
+          quad: PlanarMirrorQuad(
+            pa: SIMD3<Double>(rx - 0.5, 0.7, -1.5),
+            pb: SIMD3<Double>(rx + 0.5, 0.7, -1.5),
+            pc: SIMD3<Double>(rx - 0.5, 1.7, -1.5)
+          )
+        ))
+      houseSurfaces.append(
+        PlanarMirrorSurface(
+          id: "Bath\(r)_B",
+          options: roomOpts,
+          worldCenter: SIMD3<Double>(rx, 1.2, 1.5),
+          worldNormal: SIMD3<Double>(0, 0, -1),
+          quad: PlanarMirrorQuad(
+            pa: SIMD3<Double>(rx + 0.5, 0.7, 1.5),
+            pb: SIMD3<Double>(rx - 0.5, 0.7, 1.5),
+            pc: SIMD3<Double>(rx + 0.5, 1.7, 1.5)
+          )
+        ))
+    }
+    let tourCtrl = PlanarMirrorController()
+    tourCtrl.register(surfaces: houseSurfaces)
+    for r in [0, 1, 2, 3, 0] {
+      let rx = Double(r * 20)
+      let states = tourCtrl.evaluateFrame(
+        cameraPosition: SIMD3<Double>(rx, 1.2, 0),
+        cameraForward: SIMD3<Double>(0, 0, -1),
+        cameraUp: SIMD3<Double>(0, 1, 0),
+        projection: proj01
+      )
+      XCTAssertEqual(tourCtrl.lastActiveCount, 2)
+      XCTAssertEqual(tourCtrl.lastRenderedCount, 4)
+      XCTAssertLessThanOrEqual(tourCtrl.vramUsageBytes, tourCtrl.maxVramBytes)
+      let activeStates = states.filter { $0.gate.active }
+      XCTAssertEqual(activeStates.count, 2)
+      for st in activeStates {
+        XCTAssertEqual(st.targetSize?.width, 512)
+        XCTAssertEqual(st.targetSize?.height, 512)
+        XCTAssertEqual(st.targetSize?.samples, 4)
+        XCTAssertEqual(st.targetSize?.degraded, false)
+      }
+    }
+    XCTAssertGreaterThanOrEqual(tourCtrl.evictionCount, 6)
+    _ = tourCtrl.evaluateFrame(
+      cameraPosition: SIMD3<Double>(0, 1.2, 100),
+      cameraForward: SIMD3<Double>(0, 0, -1),
+      cameraUp: SIMD3<Double>(0, 1, 0),
+      projection: proj01
+    )
+    let released = tourCtrl.releaseInactiveTargets()
+    // 4 RTs fit in 64 MiB (3 primaries + 1 shared scratch), so 3 primary mirror IDs are released.
+    XCTAssertEqual(released.count, 3)
+    XCTAssertEqual(tourCtrl.vramUsageBytes, 0)
+
+    // 90-degree perpendicular vanity + medicine cabinet: reflect(reflect(E, M1), M2) = (-1, 1.25, -1.2)
+    let qVanity = PlanarMirrorQuad(
+      pa: SIMD3<Double>(0, 0.8, 0), pb: SIMD3<Double>(1.8, 0.8, 0), pc: SIMD3<Double>(0, 1.7, 0))
+    let qCabinet = PlanarMirrorQuad(
+      pa: SIMD3<Double>(0, 0.7, 0.7), pb: SIMD3<Double>(0, 0.7, 0.1), pc: SIMD3<Double>(0, 1.8, 0.7))
+    let qCoplanar = PlanarMirrorQuad(
+      pa: SIMD3<Double>(2.5, 0.8, 0), pb: SIMD3<Double>(3.5, 0.8, 0), pc: SIMD3<Double>(2.5, 1.7, 0))
+    let perpCtrl = PlanarMirrorController()
+    perpCtrl.register(surfaces: [
+      PlanarMirrorSurface(
+        id: "Vanity",
+        options: XRLivePlanarMirror(
+          resolution: 512, maxDistance: 10, maxBounces: 2, fallbackColor: "#D8D3CA"),
+        worldCenter: SIMD3<Double>(0.9, 1.25, 0),
+        worldNormal: SIMD3<Double>(0, 0, 1),
+        quad: qVanity
+      ),
+      PlanarMirrorSurface(
+        id: "Cabinet",
+        options: XRLivePlanarMirror(resolution: 512, maxDistance: 10, maxBounces: 2),
+        worldCenter: SIMD3<Double>(0, 1.25, 0.4),
+        worldNormal: SIMD3<Double>(1, 0, 0),
+        quad: qCabinet
+      ),
+      PlanarMirrorSurface(
+        id: "Coplanar",
+        options: XRLivePlanarMirror(resolution: 256, maxDistance: 10, maxBounces: 2),
+        worldCenter: SIMD3<Double>(3.0, 1.25, 0),
+        worldNormal: SIMD3<Double>(0, 0, 1),
+        quad: qCoplanar
+      ),
+    ])
+    let pStates = perpCtrl.evaluateFrame(
+      cameraPosition: SIMD3<Double>(1.0, 1.25, 1.2),
+      cameraForward: SIMD3<Double>(-0.5, 0, -0.86),
+      cameraUp: SIMD3<Double>(0, 1, 0),
+      projection: proj01
+    )
+    XCTAssertEqual(pStates[0].targetSize?.width, 512)
+    XCTAssertEqual(pStates[0].targetSize?.height, 256)
+    XCTAssertEqual(pStates[1].targetSize?.width, 280)
+    XCTAssertEqual(pStates[1].targetSize?.height, 512)
+    XCTAssertEqual(pStates[0].depth2SiblingPasses.count, 1, "Coplanar must be culled")
+    let d2 = pStates[0].depth2SiblingPasses[0]
+    XCTAssertEqual(d2.siblingId, "Cabinet")
+    XCTAssertEqual(d2.fallbackMode, .neutralColor)
+    XCTAssertEqual(d2.fallbackColor, "#d8d3ca")
+    XCTAssertEqual(d2.kooimaCamera?.eye.x ?? 0, -1.0, accuracy: 1e-6)
+    XCTAssertEqual(d2.kooimaCamera?.eye.y ?? 0, 1.25, accuracy: 1e-6)
+    XCTAssertEqual(d2.kooimaCamera?.eye.z ?? 0, -1.2, accuracy: 1e-6)
+
+    // fallbackColor parsing, Codable round-trip, and USD customData
+    let parsedFb = XRLiveTraitParser.parsePlanarMirror(["fallbackColor": "#D8D3CA"] as [String: Any])
+    XCTAssertEqual(parsedFb?.fallbackColor, "#d8d3ca")
+    if let enc = parsedFb.flatMap({ try? JSONEncoder().encode($0) }),
+      let dec = try? JSONDecoder().decode(XRLivePlanarMirror.self, from: enc)
+    {
+      XCTAssertEqual(dec.fallbackColor, "#d8d3ca")
+    } else {
+      XCTFail("Expected XRLivePlanarMirror Codable round-trip with fallbackColor")
+    }
+    let usdFb = XRLiveTraitParser.normalize(usdCustomData: [
+      "planarMirrorResolution": 512,
+      "planarMirrorFallbackColor": "#C4BEB5",
+    ] as [String: Any])
+    XCTAssertEqual(usdFb?.planarMirror?.fallbackColor, "#c4beb5")
   }
 }
