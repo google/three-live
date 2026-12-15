@@ -382,9 +382,10 @@ fn repack_glb_images(gltf: &mut Value, bin: &[u8]) -> Option<Vec<u8>> {
                 assigned.push((ii, prev));
                 continue;
             }
-            let Some(mut bytes) =
-                crate::kernels::decode_base64_str(b64, crate::constants::active_limits().max_heap_bytes)
-            else {
+            let Some(mut bytes) = crate::kernels::decode_base64_str(
+                b64,
+                crate::constants::active_limits().max_heap_bytes,
+            ) else {
                 continue;
             };
             if mime == "image/png" {
@@ -1631,7 +1632,8 @@ mod tests {
     use super::*;
 
     fn stored_png(seed: u8) -> Vec<u8> {
-        let rgba: Vec<u8> = (0..16 * 16 * 4).map(|i| ((i as u32 * 7 + seed as u32) % 251) as u8).collect();
+        let rgba: Vec<u8> =
+            (0..16 * 16 * 4).map(|i| ((i as u32 * 7 + seed as u32) % 251) as u8).collect();
         crate::render::encode_png_rgba(16, 16, &rgba).unwrap()
     }
 
@@ -1649,7 +1651,7 @@ mod tests {
         let uri_a = format!("data:image/png;base64,{}", crate::kernels::encode_base64(&png_a));
         let mut bin = geom.clone();
         let png_b_off = push_aligned(&mut bin, &png_b);
-        while bin.len() % 4 != 0 {
+        while !bin.len().is_multiple_of(4) {
             bin.push(0);
         }
         let gltf = json!({
@@ -1667,7 +1669,12 @@ mod tests {
         });
         let glb = assemble_glb(&gltf, &bin).unwrap();
         let out = recompress_glb_png_uris(glb.clone());
-        assert!(out.len() < glb.len(), "repacked GLB should shrink ({} >= {})", out.len(), glb.len());
+        assert!(
+            out.len() < glb.len(),
+            "repacked GLB should shrink ({} >= {})",
+            out.len(),
+            glb.len()
+        );
         let (g2, b2) = parse_glb_chunks(&out).unwrap();
         assert_eq!(view_bytes(&g2, &b2, 0), &geom[..], "geometry bytes preserved");
         let imgs = g2["images"].as_array().unwrap();

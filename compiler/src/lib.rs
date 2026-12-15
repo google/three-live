@@ -2312,7 +2312,10 @@ mod html_lint {
                 .find(|n| n["name"] == "Trunk" && n["mesh"].is_u64())
                 .expect("Trunk node");
             let prim = &gltf["meshes"][trunk["mesh"].as_u64().unwrap() as usize]["primitives"][0];
-            assert!(prim["attributes"]["COLOR_0"].is_u64(), "textured bark keeps COLOR_0 vertex AO");
+            assert!(
+                prim["attributes"]["COLOR_0"].is_u64(),
+                "textured bark keeps COLOR_0 vertex AO"
+            );
             let mat = &gltf["materials"][prim["material"].as_u64().unwrap() as usize];
             assert!(mat["pbrMetallicRoughness"]["baseColorTexture"].is_object());
 

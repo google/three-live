@@ -576,7 +576,8 @@ fn glb_image_bytes(glb: &[u8], gltf: &serde_json::Value, idx: usize) -> (String,
     assert!(img.get("uri").is_none(), "images[{idx}] should be a bufferView image: {img}");
     let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
     let bin = &glb[28 + json_len..];
-    let bv = &gltf["bufferViews"][img["bufferView"].as_u64().expect("images[].bufferView") as usize];
+    let bv =
+        &gltf["bufferViews"][img["bufferView"].as_u64().expect("images[].bufferView") as usize];
     let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize;
     let len = bv["byteLength"].as_u64().expect("byteLength") as usize;
     (img["mimeType"].as_str().unwrap_or_default().to_string(), bin[off..off + len].to_vec())

@@ -541,7 +541,8 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 if bv["buffer"].as_u64().unwrap_or(0) != 0 {
                     return None;
                 }
-                let off = bv["byteOffset"].as_u64().and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
+                let off =
+                    bv["byteOffset"].as_u64().and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
                 let len = bv["byteLength"].as_u64().and_then(|v| usize::try_from(v).ok())?;
                 let end = off.checked_add(len).filter(|&e| e <= bin_slice.len())?;
                 Some(format!(
