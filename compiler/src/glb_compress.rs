@@ -313,31 +313,142 @@ fn has_meshopt_buffer_views(gltf: &Value) -> bool {
     })
 }
 
-/// Recompresses any stored (uncompressed) PNG `data:image/png;base64,...` URIs inside a GLB's
-/// JSON `images` array using the shared Rust DEFLATE encoder (`crate::kernels::compress_png_data_uri`).
-/// Returns the input bytes untouched if no PNG URI shrinks or if the input is not a valid GLB.
+/// Recompresses stored (uncompressed) PNGs with the shared Rust DEFLATE encoder
+/// (`crate::kernels::recompress_stored_png`) and moves every base64 `data:image/*` URI image into
+/// the BIN chunk as a `bufferView` image (~25% smaller than base64), matching the layout
+/// `sceneToGLB` emits on every platform. Handles both `images[*].uri` and `bufferView` PNGs.
+/// Returns the input bytes untouched when nothing changes or the GLB layout can't be repacked
+/// safely (multi-buffer, meshopt, or overlapping bufferViews).
 pub fn recompress_glb_png_uris(glb: Vec<u8>) -> Vec<u8> {
     let Ok((mut gltf, bin)) = parse_glb_chunks(&glb) else {
         return glb;
     };
-    let mut changed = false;
-    if let Some(images) = gltf.get_mut("images").and_then(Value::as_array_mut) {
-        for img in images.iter_mut() {
-            if let Some(uri) = img.get("uri").and_then(Value::as_str) {
-                if uri.starts_with("data:image/png;base64,") {
-                    let packed = crate::kernels::compress_png_data_uri(uri);
-                    if packed.len() < uri.len() {
-                        img["uri"] = Value::String(packed.to_string());
-                        changed = true;
-                    }
+    match repack_glb_images(&mut gltf, &bin) {
+        Some(new_bin) => assemble_glb(&gltf, &new_bin).unwrap_or(glb),
+        None => glb,
+    }
+}
+
+/// Rewrites `gltf` / `bin` in place: recompresses stored PNG bufferViews and URIs and appends URI
+/// images as new bufferViews. Returns the new BIN, or `None` when unchanged or not repackable.
+fn repack_glb_images(gltf: &mut Value, bin: &[u8]) -> Option<Vec<u8>> {
+    let images = gltf.get("images").and_then(Value::as_array)?.clone();
+    if images.is_empty() {
+        return None;
+    }
+    if let Some(bufs) = gltf.get("buffers").and_then(Value::as_array) {
+        if bufs.len() > 1 || bufs.first().is_some_and(|b| b.get("uri").is_some()) {
+            return None;
+        }
+    }
+    let views = gltf.get("bufferViews").and_then(Value::as_array).cloned().unwrap_or_default();
+    // Every existing view must live disjointly inside buffer 0 to be safely repacked.
+    let mut order: Vec<usize> = (0..views.len()).collect();
+    let off_of = |v: &Value| v.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let len_of = |v: &Value| v.get("byteLength").and_then(Value::as_u64).map(|n| n as usize);
+    order.sort_by_key(|&i| off_of(&views[i]));
+    let mut end = 0usize;
+    for &i in &order {
+        let v = &views[i];
+        let len = len_of(v)?;
+        let off = off_of(v);
+        if v.get("buffer").and_then(Value::as_u64).unwrap_or(0) != 0
+            || v.get("extensions").is_some()
+            || off < end
+            || off.checked_add(len)? > bin.len()
+        {
+            return None;
+        }
+        end = off + len;
+    }
+
+    let mut replaced: HashMap<usize, Vec<u8>> = HashMap::new();
+    // Unique URI payloads (mime, bytes) and (image index, payload index) assignments.
+    let mut payloads: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut assigned: Vec<(usize, usize)> = Vec::new();
+    let mut uri_cache: HashMap<String, usize> = HashMap::new();
+    for (ii, img) in images.iter().enumerate() {
+        if let Some(uri) = img.get("uri").and_then(Value::as_str) {
+            let Some(rest) = uri.strip_prefix("data:") else { continue };
+            let Some((mime, b64)) = rest.split_once(";base64,") else { continue };
+            let mime = match mime.to_ascii_lowercase().as_str() {
+                "image/png" => "image/png",
+                "image/jpeg" | "image/jpg" => "image/jpeg",
+                "image/webp" => "image/webp",
+                "image/ktx2" => "image/ktx2",
+                _ => continue,
+            };
+            if let Some(&prev) = uri_cache.get(uri) {
+                assigned.push((ii, prev));
+                continue;
+            }
+            let Some(mut bytes) = crate::kernels::decode_base64_str(
+                b64,
+                crate::constants::active_limits().max_heap_bytes,
+            ) else {
+                continue;
+            };
+            if mime == "image/png" {
+                if let Some(packed) = crate::kernels::recompress_stored_png(&bytes) {
+                    bytes = packed;
                 }
+            }
+            uri_cache.insert(uri.to_string(), payloads.len());
+            assigned.push((ii, payloads.len()));
+            payloads.push((mime.to_string(), bytes));
+        } else if img.get("mimeType").and_then(Value::as_str) == Some("image/png") {
+            let Some(bvi) = img.get("bufferView").and_then(Value::as_u64).map(|n| n as usize)
+            else {
+                continue;
+            };
+            if replaced.contains_key(&bvi) {
+                continue;
+            }
+            let Some(v) = views.get(bvi) else { continue };
+            let (off, len) = (off_of(v), len_of(v)?);
+            if let Some(packed) = crate::kernels::recompress_stored_png(&bin[off..off + len]) {
+                replaced.insert(bvi, packed);
             }
         }
     }
-    if !changed {
-        return glb;
+    if replaced.is_empty() && assigned.is_empty() {
+        return None;
     }
-    assemble_glb(&gltf, &bin).unwrap_or(glb)
+
+    let mut new_views = views.clone();
+    let mut new_bin: Vec<u8> = Vec::with_capacity(bin.len());
+    for &i in &order {
+        let v = &views[i];
+        let (off, len) = (off_of(v), len_of(v)?);
+        let data: &[u8] = replaced.get(&i).map(Vec::as_slice).unwrap_or(&bin[off..off + len]);
+        let new_off = push_aligned(&mut new_bin, data);
+        if let Some(obj) = new_views[i].as_object_mut() {
+            obj.insert("byteOffset".to_string(), json!(new_off));
+            obj.insert("byteLength".to_string(), json!(data.len()));
+        }
+    }
+    let mut payload_bv = Vec::with_capacity(payloads.len());
+    for (_, bytes) in &payloads {
+        let new_off = push_aligned(&mut new_bin, bytes);
+        new_views.push(json!({"buffer": 0, "byteOffset": new_off, "byteLength": bytes.len()}));
+        payload_bv.push(new_views.len() - 1);
+    }
+    let mut out_images = images;
+    for &(ii, pi) in &assigned {
+        if let Some(obj) = out_images[ii].as_object_mut() {
+            obj.remove("uri");
+            obj.insert("bufferView".to_string(), json!(payload_bv[pi]));
+            obj.insert("mimeType".to_string(), json!(payloads[pi].0));
+        }
+    }
+    while !new_bin.len().is_multiple_of(4) {
+        new_bin.push(0);
+    }
+    let obj = gltf.as_object_mut()?;
+    obj.insert("images".to_string(), Value::Array(out_images));
+    obj.insert("bufferViews".to_string(), Value::Array(new_views));
+    obj.insert("buffers".to_string(), json!([{ "byteLength": new_bin.len() }]));
+    Some(new_bin)
 }
 
 /// Decompresses all `EXT_meshopt_compression` / `KHR_meshopt_compression` bufferViews in a GLB
@@ -1514,4 +1625,104 @@ pub fn compress_glb(glb: &[u8], mode: GlbCompression) -> Result<Vec<u8>, String>
     }
 
     assemble_glb(&gltf, &new_bin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stored_png(seed: u8) -> Vec<u8> {
+        let rgba: Vec<u8> =
+            (0..16 * 16 * 4).map(|i| ((i as u32 * 7 + seed as u32) % 251) as u8).collect();
+        crate::render::encode_png_rgba(16, 16, &rgba).unwrap()
+    }
+
+    fn view_bytes<'a>(gltf: &Value, bin: &'a [u8], bv: u64) -> &'a [u8] {
+        let v = &gltf["bufferViews"][bv as usize];
+        let off = v["byteOffset"].as_u64().unwrap_or(0) as usize;
+        &bin[off..off + v["byteLength"].as_u64().unwrap() as usize]
+    }
+
+    #[test]
+    fn recompress_moves_uri_images_into_bin_and_packs_bufferview_pngs() {
+        let geom: Vec<u8> = (0u8..12).collect();
+        let png_a = stored_png(1);
+        let png_b = stored_png(2);
+        let uri_a = format!("data:image/png;base64,{}", crate::kernels::encode_base64(&png_a));
+        let mut bin = geom.clone();
+        let png_b_off = push_aligned(&mut bin, &png_b);
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let gltf = json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 12},
+                {"buffer": 0, "byteOffset": png_b_off, "byteLength": png_b.len()}
+            ],
+            "images": [
+                {"uri": uri_a.clone(), "name": "A"},
+                {"bufferView": 1, "mimeType": "image/png"},
+                {"uri": uri_a}
+            ]
+        });
+        let glb = assemble_glb(&gltf, &bin).unwrap();
+        let out = recompress_glb_png_uris(glb.clone());
+        assert!(
+            out.len() < glb.len(),
+            "repacked GLB should shrink ({} >= {})",
+            out.len(),
+            glb.len()
+        );
+        let (g2, b2) = parse_glb_chunks(&out).unwrap();
+        assert_eq!(view_bytes(&g2, &b2, 0), &geom[..], "geometry bytes preserved");
+        let imgs = g2["images"].as_array().unwrap();
+        assert!(imgs.iter().all(|i| i.get("uri").is_none() && i["mimeType"] == "image/png"));
+        assert_eq!(imgs[0]["name"], "A");
+        assert_eq!(imgs[0]["bufferView"], imgs[2]["bufferView"], "identical URIs deduped");
+        assert_eq!(g2["buffers"][0]["byteLength"].as_u64().unwrap() as usize, b2.len());
+        for (img, src) in [(&imgs[0], &png_a), (&imgs[1], &png_b)] {
+            let bytes = view_bytes(&g2, &b2, img["bufferView"].as_u64().unwrap());
+            assert!(bytes.len() < src.len(), "stored PNG recompressed");
+            let off = g2["bufferViews"][img["bufferView"].as_u64().unwrap() as usize]["byteOffset"]
+                .as_u64()
+                .unwrap();
+            assert_eq!(off % 4, 0);
+            assert_eq!(
+                crate::kernels::decode_png_rgba(bytes).unwrap(),
+                crate::kernels::decode_png_rgba(src).unwrap(),
+                "pixels round-trip"
+            );
+        }
+        // Idempotent: a second pass leaves the layout unchanged.
+        assert_eq!(recompress_glb_png_uris(out.clone()), out);
+    }
+
+    #[test]
+    fn recompress_leaves_unrepackable_layouts_untouched() {
+        let png = stored_png(3);
+        let uri = format!("data:image/png;base64,{}", crate::kernels::encode_base64(&png));
+        let bin = vec![0u8; 8];
+        let multi = json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 8}, {"uri": "extra.bin", "byteLength": 4}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 8}],
+            "images": [{"uri": uri.clone()}]
+        });
+        let glb = assemble_glb(&multi, &bin).unwrap();
+        assert_eq!(recompress_glb_png_uris(glb.clone()), glb);
+        let overlap = json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 8}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 8},
+                {"buffer": 0, "byteOffset": 4, "byteLength": 4}
+            ],
+            "images": [{"uri": uri}]
+        });
+        let glb = assemble_glb(&overlap, &bin).unwrap();
+        assert_eq!(recompress_glb_png_uris(glb.clone()), glb);
+        assert_eq!(recompress_glb_png_uris(vec![1, 2, 3]), vec![1, 2, 3]);
+    }
 }

@@ -7,7 +7,8 @@
 /**
  * @fileoverview Screen-space ambient occlusion (`ambient-occlusion`) wiring:
  * attribute parsing, plugin-owned attribute registration, provider dispatch by
- * renderer type, and WebGL provider enable/disable behavior. Pixel-level GTAO
+ * renderer type, WebGL provider enable/disable behavior, and the shared
+ * AO-prepass exclusion predicate. Pixel-level GTAO
  * output is verified in headless Chrome (WebGL, WebGPU, and WebGPU's WebGL2
  * backend).
  */
@@ -16,6 +17,7 @@ import * as assert from 'assert';
 import {
   AMBIENT_OCCLUSION_ATTRIBUTES,
   autoAmbientOcclusionRadius,
+  isExcludedFromScreenSpaceAO,
   parseAmbientOcclusionMode,
   resolveScreenSpaceAOConfig,
 } from '../src/ao-config';
@@ -132,6 +134,28 @@ check(parseAmbientOcclusionMode('nonsense') === 'off', 'unknown mode -> off');
       height: 8,
     }) === false,
     'WebGL GTAOPass provider never runs on WebGPURenderer',
+  );
+}
+
+// 6. Shared AO-prepass exclusion (WebGL + WebGPU parity)
+{
+  check(
+    isExcludedFromScreenSpaceAO({isPoints: true}) &&
+      isExcludedFromScreenSpaceAO({isLine: true}) &&
+      isExcludedFromScreenSpaceAO({isSprite: true}) &&
+      isExcludedFromScreenSpaceAO({userData: {noAO: true}}),
+    'points, lines, sprites, and userData.noAO are excluded from the AO prepass',
+  );
+  check(
+    isExcludedFromScreenSpaceAO({material: {transparent: true, opacity: 0.2}}) &&
+      isExcludedFromScreenSpaceAO({material: [{}, {transmission: 1}]}),
+    'see-through glass (transparent opacity < 0.99 or transmission) is excluded',
+  );
+  check(
+    !isExcludedFromScreenSpaceAO({material: {transparent: true, opacity: 1, alphaTest: 0.5}}) &&
+      !isExcludedFromScreenSpaceAO({material: {}}) &&
+      !isExcludedFromScreenSpaceAO({}),
+    'opaque and alpha-tested (opacity 1) foliage still occludes',
   );
 }
 

@@ -43,6 +43,36 @@ interface AttributeHost {
   getAttribute?(name: string): string | null;
 }
 
+/** Structural Object3D subset used by {@link isExcludedFromScreenSpaceAO}. */
+export interface AOExclusionCandidate {
+  isPoints?: boolean;
+  isLine?: boolean;
+  isLine2?: boolean;
+  isSprite?: boolean;
+  userData?: Record<string, unknown>;
+  material?: unknown;
+}
+
+/**
+ * Whether `object` must stay out of the screen-space AO depth/normal prepass
+ * (shared by the WebGL `GTAOPass` and WebGPU `ao()` providers): points, lines,
+ * sprites, `userData.noAO`, and visibly transparent or transmissive
+ * materials, so glass never casts phantom occlusion onto what's behind it.
+ */
+export function isExcludedFromScreenSpaceAO(object: AOExclusionCandidate): boolean {
+  if (object.isPoints || object.isLine || object.isLine2 || object.isSprite) return true;
+  if (object.userData?.['noAO'] === true || object.userData?.['__tlNoAO'] === true) return true;
+  const m = object.material;
+  const mats = Array.isArray(m) ? m : m ? [m] : [];
+  return mats.some((mat) => {
+    const mm = mat as {transparent?: boolean; opacity?: number; transmission?: number};
+    return (
+      (mm.transparent === true && (mm.opacity ?? 1) < 0.99) ||
+      (typeof mm.transmission === 'number' && mm.transmission > 0.01)
+    );
+  });
+}
+
 /** Parses `ambient-occlusion` (missing/unknown → `'off'`). */
 export function parseAmbientOcclusionMode(
   raw: string | null | undefined,

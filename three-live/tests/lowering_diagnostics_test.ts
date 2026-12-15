@@ -76,8 +76,8 @@ function decodeGlbJson(glb: Uint8Array): any {
   assert(diags.length === 0, `Clean PBR + DataTexture scene produces 0 lowering diagnostics (got ${diags.length})`);
   assert((gltf.images?.length ?? 0) === 2, `DataTexture RGBA8 + Float32 encoded as 2 glTF images (got ${gltf.images?.length})`);
   assert(
-    gltf.images.every((img: any) => typeof img.uri === 'string' && img.uri.startsWith('data:image/png;base64,')),
-    'DataTexture glTF images are embedded PNG data URIs',
+    gltf.images.every((img: any) => img.uri === undefined && typeof img.bufferView === 'number' && img.mimeType === 'image/png'),
+    'DataTexture glTF images are embedded PNG bufferViews',
   );
 
   const usdz = sceneToUSDZ(scene as any);

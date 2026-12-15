@@ -25,7 +25,7 @@ use boa_engine::object::builtins::JsArray;
 use boa_engine::{js_string, Context, JsResult, JsValue, NativeFunction};
 
 /// Preset names in kernel-index order (shared with the JS side).
-pub const MATERIAL_PRESETS: [&str; 20] = [
+pub const MATERIAL_PRESETS: [&str; 21] = [
     "checkerboard",
     "grid",
     "wood",
@@ -46,6 +46,7 @@ pub const MATERIAL_PRESETS: [&str; 20] = [
     "herringbone",
     "hexTile",
     "terrazzo",
+    "bark",
 ];
 
 /// Canonicalized kernel parameters (validated and clamped by the JS caller).
@@ -62,7 +63,7 @@ pub struct PresetParams {
 }
 
 /// RGBA8 outputs: base color (sRGB), tangent-space normal (glTF / OpenGL convention), and
-/// packed occlusion-roughness-metalness (R = 1, G = roughness, B = metalness).
+/// packed occlusion-roughness-metalness (R = cavity AO or 1, G = roughness, B = metalness).
 pub struct PresetMaps {
     pub albedo: Vec<u8>,
     pub normal: Vec<u8>,
@@ -681,6 +682,7 @@ fn shade(
                 0.0,
             ]
         }
+        20 => shade_bark(p, u, v).0,
         // rust
         _ => {
             let n = fbm(u, v, s, s, 5, seed);
@@ -697,6 +699,94 @@ fn shade(
                 1.0 - patch,
             ]
         }
+    }
+}
+
+/// Species-neutral braided furrowed bark kernel (`kind == 20`): returns
+/// `([r, g, b, h, rough, metal], ao)`. Albedo is derived strictly from `color`
+/// and `color2` with luminance variation only. Matches
+/// `three-live/src/plugins/procedural.ts` `kind === 20` operation-for-operation.
+fn shade_bark(p: &PresetParams, u: f64, v: f64) -> ([f64; 6], f64) {
+    let sb = |o: u32| p.seed.wrapping_add(o);
+    let px = p.scale;
+    let py = ((p.scale + 3) / 4).max(1);
+    let w_px = ((px + 2) / 3).max(1);
+    let pxf = px as f64;
+    let pyf = py as f64;
+    let c = p.color;
+    let c2 = p.color2;
+    let rough = p.roughness;
+    let w_slow = fbm(u, v, w_px, py, 2, sb(1)) - 0.5;
+    let w_pinch = fbm(u, v, px, py * 2, 2, sb(5)) - 0.5;
+    let w_jag = fbm(u, v, px * 3, py * 6, 2, sb(9)) - 0.5;
+    let sh = w_slow * 1.15 + w_jag * 0.34;
+    let ph_a = u * pxf + sh + w_pinch * 0.68;
+    let ph_b = u * pxf + 0.5 + sh - w_pinch * 0.62;
+    let wu = u + (sh + w_pinch * 0.28) / pxf;
+    let d_a = 0.42 + 0.58 * smooth(0.28, 0.68, fbm(u, v, px, py, 2, sb(13)));
+    let d_b = 0.28 + 0.72 * smooth(0.32, 0.7, fbm(u + 0.5 / pxf, v + 0.37, px, py, 2, sb(17)));
+    let t_a = tri(ph_a);
+    let t_b = tri(ph_b);
+    let ridge = (1.0 - (1.0 - smooth(0.0, 0.36, t_a)) * d_a)
+        * (1.0 - (1.0 - smooth(0.0, 0.32, t_b)) * d_b * 0.9);
+    let dome = mix(1.0, 0.74 + 0.26 * smooth(0.0, 0.85, t_a.min(mix(1.0, t_b, d_b))), ridge);
+    let sp_mod = smooth(0.38, 0.72, fbm(wu, v, px * 2, py * 3, 2, sb(21)));
+    let split =
+        (1.0 - smooth(0.0, 0.24, tri(wu * (px * 2) as f64 + w_jag * 0.6))) * sp_mod * 0.46 * ridge;
+    let f_py = py * 5;
+    let f_pyf = f_py as f64;
+    let flk_v = v * f_pyf + value_noise(ph_a, v * pyf, px, py, sb(25)) * 2.9;
+    let flk_gate = smooth(0.52, 0.84, value_noise(ph_a, v * f_pyf, px, f_py, sb(29))) * ridge;
+    let flake = (1.0 - smooth(0.0, 0.13, tri(flk_v))) * flk_gate * 0.26;
+    let flk_step = (value_noise(ph_a, flk_v, px, f_py, sb(31)) - 0.5) * flk_gate;
+    let fiber = fbm(wu, v, px * 5, py * 6, 3, sb(35));
+    let grit = fbm(u, v, px * 9, px * 5, 2, sb(41));
+    let mottle = fbm(u, v, (px / 4).max(1), ((py + 1) / 2).max(1), 2, sb(47));
+    let p_tone = value_noise(ph_a, v * (py * 2) as f64, px, py * 2, sb(53));
+    let surf = (ridge - split - flake).max(0.0);
+    let col_t = smooth(0.08, 0.8, surf);
+    let p_lum = 0.8
+        + 0.34 * (p_tone - 0.5)
+        + 0.26 * (mottle - 0.5)
+        + 0.36 * (fiber - 0.5)
+        + 0.2 * (grit - 0.5)
+        + 0.18 * dome
+        + 0.18 * flk_step;
+    let f_lum = 0.72 + 0.42 * fiber + 0.16 * (grit - 0.5);
+    let h = 0.26
+        + 0.18 * (surf * dome)
+        + 0.04 * flk_step
+        + 0.03 * (p_tone - 0.5) * ridge
+        + 0.042 * (fiber - 0.5) * (0.35 + 0.65 * ridge)
+        + 0.02 * (grit - 0.5);
+    let ro = mix((rough + 0.06).min(0.99), (rough - 0.08).max(0.05), surf * (0.65 + 0.35 * fiber));
+    (
+        [
+            mix(c2[0] * f_lum, c[0] * p_lum, col_t),
+            mix(c2[1] * f_lum, c[1] * p_lum, col_t),
+            mix(c2[2] * f_lum, c[2] * p_lum, col_t),
+            h,
+            ro,
+            0.0,
+        ],
+        0.28 + 0.72 * smooth(0.0, 0.96, surf),
+    )
+}
+
+#[inline]
+fn shade_with_ao(
+    p: &PresetParams,
+    u: f64,
+    v: f64,
+    xi: i64,
+    yi: i64,
+    butt_joints: i64,
+    board_aspect: f64,
+) -> ([f64; 6], f64) {
+    if p.kind == 20 {
+        shade_bark(p, u, v)
+    } else {
+        (shade(p, u, v, xi, yi, butt_joints, board_aspect), 1.0)
     }
 }
 
@@ -727,13 +817,13 @@ pub fn generate_material_preset_with_options(
         let v = (y as f64 + 0.5) / nf;
         for x in 0..n {
             let u = (x as f64 + 0.5) / nf;
-            let t = shade(p, u, v, x as i64, y as i64, bj, aspect);
+            let (t, ao) = shade_with_ao(p, u, v, x as i64, y as i64, bj, aspect);
             let o = (y * n + x) * 4;
             albedo[o] = to_byte(t[0]);
             albedo[o + 1] = to_byte(t[1]);
             albedo[o + 2] = to_byte(t[2]);
             albedo[o + 3] = 255;
-            orm[o] = 255;
+            orm[o] = to_byte(ao);
             orm[o + 1] = to_byte(t[4]);
             orm[o + 2] = to_byte(t[5]);
             orm[o + 3] = 255;
@@ -920,15 +1010,28 @@ mod tests {
                 MATERIAL_PRESETS[kind as usize]
             );
             assert!(a.albedo.chunks_exact(4).all(|p| p[3] == 255));
-            assert!(a.orm.chunks_exact(4).all(|p| p[0] == 255 && p[3] == 255));
+            if kind == 20 {
+                // bark packs genuine cavity AO into orm.R.
+                assert!(a.orm.chunks_exact(4).all(|p| p[3] == 255));
+                let min_ao = a.orm.chunks_exact(4).map(|p| p[0]).min().unwrap();
+                let max_ao = a.orm.chunks_exact(4).map(|p| p[0]).max().unwrap();
+                assert!(
+                    min_ao < 140 && max_ao > 235,
+                    "bark orm.R cavity range too narrow: {}..{}",
+                    min_ao,
+                    max_ao
+                );
+            } else {
+                assert!(a.orm.chunks_exact(4).all(|p| p[0] == 255 && p[3] == 255));
+            }
             // Normals point outward (blue >= 128) everywhere.
             assert!(a.normal.chunks_exact(4).all(|p| p[2] >= 128));
-            // Seamless: shading is exactly periodic with period 1 in u and v.
+            // Seamless: shading (including cavity AO) is exactly periodic with period 1 in u and v.
             let p = params(kind, 32, scale);
             for (u, v) in [(0.013, 0.37), (0.37, 0.81), (0.81, 0.013), (0.5, 0.5)] {
-                let base = shade(&p, u, v, 3, 5, 2, 1.0);
-                let du = shade(&p, u + 1.0, v, 3, 5, 2, 1.0);
-                let dv = shade(&p, u, v + 1.0, 3, 5, 2, 1.0);
+                let (base, ao0) = shade_with_ao(&p, u, v, 3, 5, 2, 1.0);
+                let (du, aou) = shade_with_ao(&p, u + 1.0, v, 3, 5, 2, 1.0);
+                let (dv, aov) = shade_with_ao(&p, u, v + 1.0, 3, 5, 2, 1.0);
                 for c in 0..6 {
                     assert!(
                         (base[c] - du[c]).abs() < 1e-6 && (base[c] - dv[c]).abs() < 1e-6,
@@ -939,6 +1042,13 @@ mod tests {
                         v
                     );
                 }
+                assert!(
+                    (ao0 - aou).abs() < 1e-6 && (ao0 - aov).abs() < 1e-6,
+                    "{} AO not periodic at ({}, {})",
+                    MATERIAL_PRESETS[kind as usize],
+                    u,
+                    v
+                );
             }
             // Seeds change the result (checkerboard, grid, and carbonFiber are seed-free).
             let mut q = params(kind, 32, scale);
@@ -957,6 +1067,47 @@ mod tests {
         let r = generate_material_preset(&params(10, 64, 4));
         let metal: Vec<u8> = r.orm.chunks_exact(4).map(|p| p[2]).collect();
         assert!(metal.iter().any(|&b| b > 200) && metal.iter().any(|&b| b < 50));
+    }
+
+    #[test]
+    fn bark_is_species_neutral_has_cavity_ao_and_safe_normals() {
+        // Grayscale inputs must yield strictly neutral grayscale albedo (no hardcoded hue tint).
+        let mut gs = params(20, 64, 12);
+        gs.color = [0.5, 0.5, 0.5];
+        gs.color2 = [0.18, 0.18, 0.18];
+        gs.roughness = 0.92;
+        gs.normal_strength = 1.0;
+        let gm = generate_material_preset(&gs);
+        assert!(
+            gm.albedo.chunks_exact(4).all(|px| px[0] == px[1] && px[1] == px[2]),
+            "bark albedo must be strictly neutral for grayscale inputs"
+        );
+        // Packed cavity AO in orm.R has genuine furrow-to-ridge range; non-metallic; safe outward normals.
+        let ao_min = gm.orm.chunks_exact(4).map(|px| px[0]).min().unwrap();
+        let ao_max = gm.orm.chunks_exact(4).map(|px| px[0]).max().unwrap();
+        let nz_min = gm.normal.chunks_exact(4).map(|px| px[2]).min().unwrap();
+        assert!(
+            ao_min < 120 && ao_max > 240,
+            "expected bark cavity AO range, got {ao_min}..{ao_max}"
+        );
+        assert!(gm.orm.chunks_exact(4).all(|px| px[2] == 0), "bark must be non-metallic");
+        assert!(nz_min > 140, "bark normal.z must stay safely outward, got min {nz_min}");
+        // Edge-case scales (1, odd 3/7, max 256), u32::MAX seed, and rough 0/1 bounds stay periodic.
+        for &(sc, ro) in &[(1, 0.0), (3, 0.92), (7, 1.0), (256, 0.5)] {
+            let mut ep = params(20, 16, sc);
+            ep.seed = u32::MAX;
+            ep.roughness = ro;
+            let (a, ao_a) = shade_with_ao(&ep, 0.17, 0.43, 0, 0, 2, 1.0);
+            let (b, ao_b) = shade_with_ao(&ep, 1.17, 1.43, 0, 0, 2, 1.0);
+            assert!((0.05..=0.99).contains(&a[4]), "bark roughness out of range: {}", a[4]);
+            for c in 0..6 {
+                assert!((a[c] - b[c]).abs() < 1e-6);
+            }
+            assert!((ao_a - ao_b).abs() < 1e-6);
+        }
+        let mut s1 = params(20, 32, 1);
+        s1.seed = u32::MAX;
+        assert_eq!(generate_material_preset(&s1).albedo.len(), 32 * 32 * 4);
     }
 
     #[test]
@@ -992,7 +1143,7 @@ mod tests {
 /// `three-live/tests/three_procedural_test.ts` assert the same constants, proving the Web
 /// worker and Boa outputs are byte-identical.
 #[cfg(test)]
-pub(crate) const PARITY_HASHES: [[u32; 3]; 20] = [
+pub(crate) const PARITY_HASHES: [[u32; 3]; 21] = [
     [1790197189, 3455663557, 2500509125],
     [1478526405, 1444740549, 2500509125],
     [1668455545, 1884747166, 1856858318],
@@ -1013,6 +1164,7 @@ pub(crate) const PARITY_HASHES: [[u32; 3]; 20] = [
     [1148535115, 1932108236, 2503758469],
     [3795243846, 562294213, 26565061],
     [3285246919, 2819087971, 4232698287],
+    [867345037, 558541436, 3920655910],
 ];
 
 #[cfg(test)]
@@ -1035,7 +1187,7 @@ pub(crate) fn parity_params(kind: u32) -> PresetParams {
     PresetParams {
         kind,
         size: 64,
-        scale: [8, 8, 10, 3, 1, 8, 4, 8, 32, 12, 4, 8, 8, 4, 8, 8, 8, 8, 8, 6][kind as usize],
+        scale: [8, 8, 10, 3, 1, 8, 4, 8, 32, 12, 4, 8, 8, 4, 8, 8, 8, 8, 8, 6, 12][kind as usize],
         seed: 7,
         color: [153.0 / 255.0, 102.0 / 255.0, 51.0 / 255.0],
         color2: [217.0 / 255.0, 217.0 / 255.0, 204.0 / 255.0],
