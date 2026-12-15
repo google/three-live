@@ -5,7 +5,7 @@
  */
 
 /**
- * @fileoverview Structured compiler & lowering diagnostics (`TL110`–`TL114`)
+ * @fileoverview Structured compiler & lowering diagnostics (`TL110`–`TL115`)
  * for Three-Live's headless Three.js r161 authoring runtime.
  *
  * Replaces the legacy silent `noopProxy` with explicit, actionable errors and
@@ -21,6 +21,7 @@ export type AuthorDiagnosticCode =
   | 'TL112'
   | 'TL113'
   | 'TL114'
+  | 'TL115'
   | 'TL201'
   | 'TL202'
   | 'TL210'
@@ -279,80 +280,83 @@ export function suggestClosestSymbol(
  * Browser/DOM/renderer-only Three.js APIs that cannot execute in the
  * cross-platform headless compiler (`TL111`), paired with concrete fix hints.
  */
-export const UNSUPPORTED_BROWSER_APIS: Readonly<Record<string, string>> = {
-  // Post-processing & controls
-  EffectComposer:
-    'Post-processing passes are managed by host viewers; configure <three-live> attributes (tone-mapping, ambient-occlusion, shadow-maps) instead of EffectComposer.',
-  RenderPass:
-    'Post-processing passes are managed by host viewers; return the THREE.Scene directly.',
-  UnrealBloomPass:
-    'Use material.emissive / emissiveIntensity and userData.xr.bloom instead of UnrealBloomPass.',
-  OrbitControls:
-    'Camera orbit controls are built into <three-live> and native mobile viewers automatically; remove OrbitControls from the scene script.',
-  TrackballControls:
-    'Camera controls are built into <three-live> and native mobile viewers automatically; remove TrackballControls from the scene script.',
-  FlyControls:
-    'Use the three-live-walkthrough plugin (<three-live navigation-mode="walk">) instead of FlyControls.',
-  FirstPersonControls:
-    'Use the three-live-walkthrough plugin (<three-live navigation-mode="walk">) instead of FirstPersonControls.',
-  TransformControls:
-    'Use declarative userData.xr.grab / handles traits for cross-platform manipulation instead of TransformControls.',
-  // Web Audio
-  AudioListener:
-    'Web Audio is browser-only; use declarative userData.xr.audio / audioEmitter traits for cross-platform spatial audio.',
-  Audio:
-    'Web Audio is browser-only; use declarative userData.xr.audio / audioEmitter traits for cross-platform spatial audio.',
-  PositionalAudio:
-    'Web Audio is browser-only; use declarative userData.xr.audioEmitter traits for cross-platform spatial audio.',
-  AudioAnalyser:
-    'Web Audio is browser-only and unavailable in the headless scene compiler.',
-  AudioContext:
-    'Web Audio is browser-only and unavailable in the headless scene compiler.',
-  AudioLoader:
-    'Network audio loading is blocked in the offline sandbox; use declarative userData.xr.audioEmitter traits.',
-  // Network / file loaders
-  GLTFLoader:
-    'External network/file loaders are blocked in the offline sandbox; place a placeholder mesh with node.userData.asset = { id: "catalog/item", fit: "contain", anchor: "bottom" } and resolve approved GLBs on the host via three-live/assets (ThreeLiveElement.assetResolver / ThreeLiveSandbox({ assetResolver })) or three-live-cli --asset-dir, load a single GLB via <three-live src="...">, or build geometry procedurally.',
-  FBXLoader:
-    'FBXLoader is unavailable in the offline sandbox; convert assets to .glb and reference them via node.userData.asset = { id } (resolved by host AssetResolver / --asset-dir) or author procedurally.',
-  OBJLoader:
-    'OBJLoader is unavailable in the offline sandbox; convert assets to .glb and reference them via node.userData.asset = { id } (resolved by host AssetResolver / --asset-dir) or author procedurally.',
-  RGBELoader:
-    'HDRI loading is configured via <three-live environment-image="...">, not inside scene scripts.',
-  EXRLoader:
-    'HDRI loading is configured via <three-live environment-image="...">, not inside scene scripts.',
-  ImageLoader:
-    'External image loading is blocked in the offline sandbox; use THREE.ProceduralTextures, THREE.DataTexture, THREE.CanvasTexture, or inline data:image/png;base64,... URIs.',
-  ImageBitmapLoader:
-    'External image loading is blocked in the offline sandbox; use THREE.ProceduralTextures or THREE.DataTexture.',
-  FileLoader:
-    'Network/file fetches are blocked in the offline sandbox; inline data or construct geometry procedurally.',
-  // DOM / GPU-only textures & render targets
-  VideoTexture:
-    'VideoTexture requires a browser <video> element and cannot compile to .glb/.usdz.',
-  PMREMGenerator:
-    'IBL environment prefiltering is handled automatically by <three-live>, Filament, and RealityKit; remove PMREMGenerator.',
-  WebGL1Renderer:
-    'WebGL1Renderer is unsupported; return the THREE.Scene directly (or use standard THREE.WebGLRenderer boilerplate).',
-  WebGLRenderTarget:
-    'Offscreen WebGLRenderTarget rendering is browser-only and cannot compile to .glb/.usdz.',
-  WebGLMultipleRenderTargets:
-    'Offscreen WebGLMultipleRenderTargets rendering is browser-only and cannot compile to .glb/.usdz.',
-  WebGLCubeRenderTarget:
-    'Offscreen WebGLCubeRenderTarget rendering is browser-only and cannot compile to .glb/.usdz.',
-  WebGLArrayRenderTarget:
-    'Offscreen WebGLArrayRenderTarget rendering is browser-only and cannot compile to .glb/.usdz.',
-  WebGL3DRenderTarget:
-    'Offscreen WebGL3DRenderTarget rendering is browser-only and cannot compile to .glb/.usdz.',
-  ShaderLib:
-    'Internal WebGL ShaderLib chunks are browser-only; use THREE.TSL for cross-platform shaders.',
-  ShaderChunk:
-    'Internal WebGL ShaderChunk GLSL snippets are browser-only; use THREE.TSL for cross-platform shaders.',
-  UniformsLib:
-    'Internal WebGL UniformsLib is browser-only; use THREE.TSL uniforms for cross-platform shaders.',
-  UniformsUtils:
-    'Internal WebGL UniformsUtils is browser-only; use THREE.TSL uniforms for cross-platform shaders.',
-};
+export const UNSUPPORTED_BROWSER_APIS: Readonly<Record<string, string>> =
+  Object.freeze(
+    Object.assign(Object.create(null), {
+      // Post-processing passes & controls without 1:1 cross-platform schema
+      ShaderPass:
+        'Arbitrary post-processing ShaderPass shaders are browser-only; use THREE.TSL material shaders or UnrealBloomPass / userData.xr.bloom instead.',
+      SSAOPass:
+        'Ambient occlusion is managed automatically by host viewers; configure <three-live ambient-occlusion> instead of SSAOPass.',
+      BokehPass:
+        'Custom post-processing BokehPass is browser-only and unavailable in the headless scene compiler.',
+      OutlinePass:
+        'Use <three-live outline-selected> or mesh.userData.xr.outline instead of OutlinePass.',
+      TrackballControls:
+        'Camera controls are built into <three-live> and native mobile viewers automatically; remove TrackballControls from the scene script.',
+      FlyControls:
+        'Use the three-live-walkthrough plugin (<three-live navigation-mode="walk">) instead of FlyControls.',
+      FirstPersonControls:
+        'Use the three-live-walkthrough plugin (<three-live navigation-mode="walk">) instead of FirstPersonControls.',
+      TransformControls:
+        'Use declarative userData.xr.grab / handles traits for cross-platform manipulation instead of TransformControls.',
+      // Web Audio
+      AudioListener:
+        'Web Audio is browser-only; use declarative userData.xr.audio / audioEmitter traits for cross-platform spatial audio.',
+      Audio:
+        'Web Audio is browser-only; use declarative userData.xr.audio / audioEmitter traits for cross-platform spatial audio.',
+      PositionalAudio:
+        'Web Audio is browser-only; use declarative userData.xr.audioEmitter traits for cross-platform spatial audio.',
+      AudioAnalyser:
+        'Web Audio is browser-only and unavailable in the headless scene compiler.',
+      AudioContext:
+        'Web Audio is browser-only and unavailable in the headless scene compiler.',
+      AudioLoader:
+        'Network audio loading is blocked in the offline sandbox; use declarative userData.xr.audioEmitter traits.',
+      // Network / file loaders
+      GLTFLoader:
+        'External network/file loaders are blocked in the offline sandbox; place a placeholder mesh with node.userData.asset = { id: "catalog/item", fit: "contain", anchor: "bottom" } and resolve approved GLBs on the host via three-live/assets (ThreeLiveElement.assetResolver / ThreeLiveSandbox({ assetResolver })) or three-live-cli --asset-dir, load a single GLB via <three-live src="...">, or build geometry procedurally.',
+      FBXLoader:
+        'FBXLoader is unavailable in the offline sandbox; convert assets to .glb and reference them via node.userData.asset = { id } (resolved by host AssetResolver / --asset-dir) or author procedurally.',
+      OBJLoader:
+        'OBJLoader is unavailable in the offline sandbox; convert assets to .glb and reference them via node.userData.asset = { id } (resolved by host AssetResolver / --asset-dir) or author procedurally.',
+      RGBELoader:
+        'HDRI loading is configured via <three-live environment-image="...">, not inside scene scripts.',
+      EXRLoader:
+        'HDRI loading is configured via <three-live environment-image="...">, not inside scene scripts.',
+      ImageLoader:
+        'External image loading is blocked in the offline sandbox; use THREE.ProceduralTextures, THREE.DataTexture, THREE.CanvasTexture, or inline data:image/png;base64,... URIs.',
+      ImageBitmapLoader:
+        'External image loading is blocked in the offline sandbox; use THREE.ProceduralTextures or THREE.DataTexture.',
+      FileLoader:
+        'Network/file fetches are blocked in the offline sandbox; inline data or construct geometry procedurally.',
+      // DOM / GPU-only textures & render targets
+      VideoTexture:
+        'VideoTexture requires a browser <video> element and cannot compile to .glb/.usdz.',
+      PMREMGenerator:
+        'IBL environment prefiltering is handled automatically by <three-live>, Filament, and RealityKit; remove PMREMGenerator.',
+      WebGL1Renderer:
+        'WebGL1Renderer is unsupported; return the THREE.Scene directly (or use standard THREE.WebGLRenderer boilerplate).',
+      WebGLRenderTarget:
+        'Offscreen WebGLRenderTarget rendering is browser-only and cannot compile to .glb/.usdz.',
+      WebGLMultipleRenderTargets:
+        'Offscreen WebGLMultipleRenderTargets rendering is browser-only and cannot compile to .glb/.usdz.',
+      WebGLCubeRenderTarget:
+        'Offscreen WebGLCubeRenderTarget rendering is browser-only and cannot compile to .glb/.usdz.',
+      WebGLArrayRenderTarget:
+        'Offscreen WebGLArrayRenderTarget rendering is browser-only and cannot compile to .glb/.usdz.',
+      WebGL3DRenderTarget:
+        'Offscreen WebGL3DRenderTarget rendering is browser-only and cannot compile to .glb/.usdz.',
+      ShaderLib:
+        'Internal WebGL ShaderLib chunks are browser-only; use THREE.TSL for cross-platform shaders.',
+      ShaderChunk:
+        'Internal WebGL ShaderChunk GLSL snippets are browser-only; use THREE.TSL for cross-platform shaders.',
+      UniformsLib:
+        'Internal WebGL UniformsLib is browser-only; use THREE.TSL uniforms for cross-platform shaders.',
+      UniformsUtils:
+        'Internal WebGL UniformsUtils is browser-only; use THREE.TSL uniforms for cross-platform shaders.',
+    }),
+  );
 
 /**
  * Cross-platform diagnostic replacement for `THREE.ShaderMaterial` and
@@ -500,15 +504,17 @@ export function wrapThreeNamespaceWithDiagnostics<
       if (typeof prop === 'symbol') {
         return Reflect.get(obj, prop, receiver);
       }
+      if (REFLECTION_PROPS.has(prop)) {
+        return prop in obj ? Reflect.get(obj, prop, receiver) : undefined;
+      }
+      if (Object.prototype.hasOwnProperty.call(UNSUPPORTED_BROWSER_APIS, prop)) {
+        return makeUnsupportedStub(prop, UNSUPPORTED_BROWSER_APIS[prop]!);
+      }
       if (prop in obj) {
         return Reflect.get(obj, prop, receiver);
       }
-      if (REFLECTION_PROPS.has(prop) || OPTIONAL_PLUGIN_NAMESPACES.has(prop)) {
+      if (OPTIONAL_PLUGIN_NAMESPACES.has(prop)) {
         return undefined;
-      }
-      const browserHint = UNSUPPORTED_BROWSER_APIS[prop];
-      if (browserHint) {
-        return makeUnsupportedStub(prop, browserHint);
       }
       const suggestion = suggestClosestSymbol(prop, Object.keys(obj));
       const hint = suggestion

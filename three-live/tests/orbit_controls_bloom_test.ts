@@ -1,0 +1,411 @@
+/**
+ * @license
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {resetCompilerState} from '../src/compiler-state';
+import {parseGLB} from '../src/glb-utils';
+import {resolveViewerBloom} from '../src/postprocessing-core';
+import THREE, {
+  clearAuthorDiagnostics,
+  getAuthorDiagnostics,
+  sceneToGLB,
+  sceneToUSDZ,
+  ThreeLiveUnsupportedAPIError,
+} from '../src/three-author';
+import {createHeadlessThreeNamespace} from '../src/three-sandbox-wrappers';
+
+let passed = 0;
+let failed = 0;
+
+function assert(cond: boolean, name: string): void {
+  if (cond) {
+    passed++;
+  } else {
+    failed++;
+    console.error(`FAIL: ${name}`);
+  }
+}
+
+function assertThrowsCode(fn: () => unknown, code: string, name: string): void {
+  try {
+    fn();
+    failed++;
+    console.error(`FAIL: ${name} (expected [${code}], did not throw)`);
+  } catch (err) {
+    const ok =
+      err instanceof ThreeLiveUnsupportedAPIError &&
+      err.code === code &&
+      String(err.message).includes(`[${code}]`);
+    assert(ok, `${name} (got: ${String(err)})`);
+  }
+}
+
+function decodeGlb(glb: Uint8Array): any {
+  return parseGLB(glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength)).gltf;
+}
+
+// 1. OrbitControls lossless lowering (three-author namespace) -> cameraOptions + glTF camera + USDZ customData
+{
+  resetCompilerState();
+  clearAuthorDiagnostics();
+
+  const scene = new THREE.Scene();
+  scene.add(
+    new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({color: 0x3b82f6}),
+    ),
+  );
+  const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.2, 200);
+  camera.name = 'MainCamera';
+  camera.position.set(0, 2, 5);
+
+  const controls = new (THREE as any).OrbitControls(camera, {});
+  controls.target.set(0, 1, 0);
+  controls.minAzimuthAngle = -1.25;
+  controls.maxAzimuthAngle = 1.25;
+  controls.minPolarAngle = 0.25;
+  controls.maxPolarAngle = 1.5;
+  controls.minDistance = 2;
+  controls.maxDistance = 10;
+  controls.autoRotate = true;
+  controls.autoRotateSpeed = 2.0; // Three.js 2.0 => 12deg/s
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.enablePan = false;
+  controls.enableZoom = false;
+  controls.enabled = true;
+  controls.update();
+
+  const diags = getAuthorDiagnostics();
+  assert(
+    diags.some((d) => d.code === 'TL115' && d.severity === 'warning' && d.symbol === 'OrbitControls'),
+    'OrbitControls emits TL115 warning diagnostic',
+  );
+
+  const glb = sceneToGLB(scene as any);
+  const gltf = decodeGlb(glb);
+  const camOpts = gltf?.scenes?.[0]?.extras?.threeLive?.cameraOptions;
+  assert(Boolean(camOpts), 'GLB writes scenes[0].extras.threeLive.cameraOptions');
+  assert(camOpts.cameraTarget === '0m 1m 0m', `cameraTarget exact (got ${camOpts?.cameraTarget})`);
+  assert(
+    camOpts.minCameraOrbit === '-1.25rad 0.25rad 2m',
+    `minCameraOrbit exact (got ${camOpts?.minCameraOrbit})`,
+  );
+  assert(
+    camOpts.maxCameraOrbit === '1.25rad 1.5rad 10m',
+    `maxCameraOrbit exact (got ${camOpts?.maxCameraOrbit})`,
+  );
+  assert(camOpts.autoRotate === true, 'autoRotate lowered to true');
+  assert(
+    camOpts.rotationPerSecond === '12deg',
+    `autoRotateSpeed=2.0 lowers to 12deg (got ${camOpts?.rotationPerSecond})`,
+  );
+  assert(camOpts.cameraControls === true, 'enabled=true lowers to cameraControls=true');
+  assert(camOpts.disablePan === true, 'enablePan=false lowers to disablePan=true');
+  assert(camOpts.disableZoom === true, 'enableZoom=false lowers to disableZoom=true');
+
+  // Oriented glTF camera node for external glTF viewers
+  assert(
+    Array.isArray(gltf.cameras) && gltf.cameras.length === 1 && gltf.cameras[0].type === 'perspective',
+    'GLB emits gltf.cameras[0] perspective camera from OrbitControls',
+  );
+  const camNode = (gltf.nodes || []).find((n: any) => n.camera === 0);
+  assert(Boolean(camNode), 'GLB attaches camera node to scenes[0].nodes');
+  assert(
+    Array.isArray(camNode?.translation) &&
+      camNode.translation[0] === 0 &&
+      camNode.translation[1] === 2 &&
+      camNode.translation[2] === 5,
+    'glTF camera node preserves camera.position',
+  );
+  assert(
+    Array.isArray(camNode?.rotation) && Math.abs(camNode.rotation[0]) > 0.05,
+    `glTF camera node oriented downward toward (0,1,0) via lookAt (got ${JSON.stringify(camNode?.rotation)})`,
+  );
+
+  // USDZ mirrors cameraOptions in root customData
+  const usdz = sceneToUSDZ(scene as any);
+  const usda = new TextDecoder().decode(usdz);
+  assert(usda.includes('dictionary threeLive'), 'USDZ root customData includes threeLive dictionary');
+  assert(
+    usda.includes('string cameraTarget = "0m 1m 0m"'),
+    'USDZ root customData mirrors cameraTarget',
+  );
+  assert(
+    usda.includes('string rotationPerSecond = "12deg"'),
+    'USDZ root customData mirrors rotationPerSecond',
+  );
+  assert(usda.includes('bool disablePan = 1'), 'USDZ root customData mirrors disablePan');
+  assert(usda.includes('bool disableZoom = 1'), 'USDZ root customData mirrors disableZoom');
+
+  controls.dispose();
+}
+
+// 2. Partial OrbitControls limits use `auto` for unset components + no cross-scene leak
+{
+  resetCompilerState();
+  const scene = new THREE.Scene();
+  scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+  camera.position.set(0, 0, 4);
+  const controls = new (THREE as any).OrbitControls(camera);
+  controls.minDistance = 1.5;
+  controls.maxPolarAngle = 1.4;
+  controls.enabled = false;
+
+  const gltf = decodeGlb(sceneToGLB(scene as any));
+  const camOpts = gltf?.scenes?.[0]?.extras?.threeLive?.cameraOptions;
+  assert(
+    camOpts?.minCameraOrbit === 'auto auto 1.5m',
+    `Partial minCameraOrbit uses auto for unset angles (got ${camOpts?.minCameraOrbit})`,
+  );
+  assert(
+    camOpts?.maxCameraOrbit === 'auto 1.4rad auto',
+    `Partial maxCameraOrbit uses auto for unset azimuth/distance (got ${camOpts?.maxCameraOrbit})`,
+  );
+  assert(camOpts?.cameraControls === false, 'enabled=false lowers to cameraControls=false');
+  assert(camOpts?.cameraTarget === undefined, 'Untouched default target (0,0,0) omits cameraTarget');
+
+  // Unrelated scene constructed afterwards does not inherit previous OrbitControls
+  const scene2 = new THREE.Scene();
+  scene2.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+  const gltf2 = decodeGlb(sceneToGLB(scene2 as any));
+  assert(
+    gltf2?.scenes?.[0]?.extras?.threeLive?.cameraOptions === undefined,
+    'Subsequent scene without OrbitControls does not leak prior cameraOptions',
+  );
+}
+
+// 3. EffectComposer + RenderPass + UnrealBloomPass lossless lowering -> scenes[0].extras.xr.bloom + Web resolveViewerBloom
+{
+  resetCompilerState();
+  clearAuthorDiagnostics();
+
+  const scene = new THREE.Scene();
+  scene.add(
+    new THREE.Mesh(
+      new THREE.SphereGeometry(0.5, 12, 12),
+      new THREE.MeshStandardMaterial({
+        color: 0x111111,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 2.0,
+      }),
+    ),
+  );
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+  const renderer = new THREE.WebGLRenderer();
+  const composer = new (THREE as any).EffectComposer(renderer);
+  composer.setSize(1024, 768);
+  composer.setPixelRatio(2);
+  composer.addPass(new (THREE as any).RenderPass(scene, camera));
+  const bloomPass = new (THREE as any).UnrealBloomPass(
+    new THREE.Vector2(1024, 768),
+    0.8,
+    0.4,
+    0.9,
+  );
+  // Mutating bloom pass fields before render()
+  bloomPass.strength = 1.35;
+  bloomPass.radius = 0.65;
+  bloomPass.threshold = 0.72;
+  composer.addPass(bloomPass);
+  composer.render();
+
+  const diags = getAuthorDiagnostics();
+  assert(
+    diags.some((d) => d.code === 'TL115' && d.symbol === 'EffectComposer'),
+    'EffectComposer emits TL115 warning diagnostic',
+  );
+  assert(
+    diags.some((d) => d.code === 'TL115' && d.symbol === 'UnrealBloomPass'),
+    'UnrealBloomPass emits TL115 warning diagnostic',
+  );
+
+  const glb = sceneToGLB(scene as any);
+  const gltf = decodeGlb(glb);
+  const bloom = gltf?.scenes?.[0]?.extras?.xr?.bloom;
+  assert(Boolean(bloom), 'GLB writes scenes[0].extras.xr.bloom');
+  assert(bloom.enabled === true, 'Scene bloom enabled=true');
+  assert(Math.abs(bloom.strength - 1.35) < 1e-6, `Bloom strength=1.35 (got ${bloom.strength})`);
+  assert(Math.abs(bloom.radius - 0.65) < 1e-6, `Bloom radius=0.65 (got ${bloom.radius})`);
+  assert(Math.abs(bloom.threshold - 0.72) < 1e-6, `Bloom threshold=0.72 (got ${bloom.threshold})`);
+
+  // Web postprocessing resolver picks up scenes[0].extras.xr.bloom when host attr is absent
+  const resolvedDefault = resolveViewerBloom({
+    container: {getAttribute: () => null} as unknown as HTMLElement,
+    meshes: [],
+    gltf,
+  });
+  assert(
+    Boolean(resolvedDefault) &&
+      Math.abs((resolvedDefault?.strength ?? 0) - 1.35) < 1e-6 &&
+      Math.abs((resolvedDefault?.threshold ?? 0) - 0.72) < 1e-6 &&
+      Math.abs((resolvedDefault?.radius ?? 0) - 0.65) < 1e-6,
+    'Web resolveViewerBloom consumes scenes[0].extras.xr.bloom',
+  );
+
+  // Explicit host bloom="false" overrides scene bloom
+  const resolvedDisabled = resolveViewerBloom({
+    container: {
+      getAttribute: (k: string) => (k === 'bloom' ? 'false' : null),
+    } as unknown as HTMLElement,
+    meshes: [],
+    gltf,
+  });
+  assert(resolvedDisabled === null, 'Explicit host bloom="false" overrides scene bloom');
+
+  // Explicit host bloom="0.5" overrides scene bloom
+  const resolvedHost = resolveViewerBloom({
+    container: {
+      getAttribute: (k: string) => (k === 'bloom' ? '0.5' : null),
+    } as unknown as HTMLElement,
+    meshes: [],
+    gltf,
+  });
+  assert(
+    Math.abs((resolvedHost?.strength ?? 0) - 0.5) < 1e-6,
+    'Explicit host bloom="0.5" overrides scene bloom strength',
+  );
+
+  // USDZ root customData mirrors scene bloom
+  const usdz = sceneToUSDZ(scene as any);
+  const usda = new TextDecoder().decode(usdz);
+  assert(usda.includes('dictionary bloom'), 'USDZ root customData mirrors scene bloom');
+
+  composer.dispose();
+}
+
+// 4. Hard TL111 rejections on runtime handlers, unknown passes, and genuinely lossy APIs
+{
+  const HT = createHeadlessThreeNamespace({strict: true});
+  const cam = new HT.PerspectiveCamera(45, 1, 0.1, 100);
+  const controls = new HT.OrbitControls(cam, {});
+  assertThrowsCode(
+    () => controls.addEventListener('change', () => {}),
+    'TL111',
+    'OrbitControls.addEventListener throws TL111',
+  );
+  assertThrowsCode(
+    () => controls.listenToKeyEvents({}),
+    'TL111',
+    'OrbitControls.listenToKeyEvents throws TL111',
+  );
+  assertThrowsCode(
+    () => controls.saveState(),
+    'TL111',
+    'OrbitControls.saveState throws TL111',
+  );
+
+  const composer = new HT.EffectComposer(new HT.WebGLRenderer());
+  assertThrowsCode(
+    () => composer.addPass({isCustomShaderPass: true}),
+    'TL111',
+    'EffectComposer.addPass(unknownPass) throws TL111',
+  );
+  assertThrowsCode(
+    () => composer.renderTarget1,
+    'TL111',
+    'EffectComposer.renderTarget1 throws TL111',
+  );
+  assertThrowsCode(
+    () => new HT.EffectComposer(new HT.WebGLRenderer(), {isRenderTarget: true}),
+    'TL111',
+    'EffectComposer(renderer, renderTarget) throws TL111',
+  );
+  assertThrowsCode(() => new HT.ShaderPass(), 'TL111', 'THREE.ShaderPass throws TL111');
+  assertThrowsCode(() => new HT.GLTFLoader(), 'TL111', 'THREE.GLTFLoader throws TL111');
+  assertThrowsCode(() => new HT.PMREMGenerator(), 'TL111', 'THREE.PMREMGenerator throws TL111');
+  assertThrowsCode(
+    () => new HT.TrackballControls(),
+    'TL111',
+    'THREE.TrackballControls throws TL111',
+  );
+
+  // Object.prototype reflection properties must NOT trigger TL111 on either namespace
+  assert(typeof String(HT) === 'string', 'String(headless THREE) succeeds without TL111');
+  assert(
+    Object.prototype.toString.call(THREE) === '[object Object]',
+    'Object.prototype.toString.call(author THREE) succeeds without TL111',
+  );
+  assert(
+    typeof (HT as any).hasOwnProperty === 'function',
+    'headless THREE.hasOwnProperty does not trigger TL111',
+  );
+  assert(
+    (THREE as any).toString === undefined && (THREE as any).valueOf === undefined,
+    'author THREE reflection props return undefined instead of TL111',
+  );
+
+  // Author THREE blocks PMREMGenerator / WebGLRenderTarget and resists 3rd-arg strict bypass
+  assertThrowsCode(
+    () => new (THREE as any).PMREMGenerator(),
+    'TL111',
+    'author THREE.PMREMGenerator throws TL111',
+  );
+  assertThrowsCode(
+    () => new (THREE as any).WebGLRenderTarget(64, 64),
+    'TL111',
+    'author THREE.WebGLRenderTarget throws TL111',
+  );
+  assertThrowsCode(
+    () => {
+      const c = new (THREE as any).OrbitControls(cam, {}, false);
+      c.addEventListener('change', () => {});
+    },
+    'TL111',
+    'author THREE.OrbitControls ignores untrusted 3rd-arg strict=false bypass',
+  );
+  assertThrowsCode(
+    () => {
+      const c = new (THREE as any).EffectComposer(new THREE.WebGLRenderer(), null, false);
+      c.addPass({fake: true});
+    },
+    'TL111',
+    'author THREE.EffectComposer ignores untrusted 3rd-arg strict=false bypass',
+  );
+}
+
+// 5. Disabling/removing UnrealBloomPass after composer.render() clears stale bloom + direct target.x=0 + multi-scene isolation
+{
+  resetCompilerState();
+  const s1 = new THREE.Scene();
+  s1.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+  s1.userData.xr = Object.freeze({moods: {dawn: {timeOfDay: 7}}});
+  const cam1 = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+  const c1 = new (THREE as any).OrbitControls(cam1);
+  c1.target.x = 0; // direct property write to 0 locks cameraTarget to origin
+
+  const s2 = new THREE.Scene();
+  s2.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+  const cam2 = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+  const c2 = new (THREE as any).OrbitControls(cam2);
+  c2.target.set(5, 6, 7);
+
+  const g1 = decodeGlb(sceneToGLB(s1 as any));
+  assert(
+    g1?.scenes?.[0]?.extras?.threeLive?.cameraOptions?.cameraTarget === '0m 0m 0m',
+    `Direct controls.target.x = 0 emits cameraTarget="0m 0m 0m" without picking up s2's controls (got ${g1?.scenes?.[0]?.extras?.threeLive?.cameraOptions?.cameraTarget})`,
+  );
+
+  // Composer writes bloom on frozen scene.userData.xr, then disabling bloom removes it on serialize
+  const comp = new (THREE as any).EffectComposer(new THREE.WebGLRenderer());
+  comp.addPass(new (THREE as any).RenderPass(s1, cam1));
+  const bp = new (THREE as any).UnrealBloomPass(new THREE.Vector2(256, 256), 1.2, 0.5, 0.8);
+  comp.addPass(bp);
+  comp.render();
+  assert(
+    decodeGlb(sceneToGLB(s1 as any))?.scenes?.[0]?.extras?.xr?.bloom?.strength === 1.2,
+    'Frozen scene.userData.xr still receives EffectComposer bloom while preserving moods',
+  );
+  bp.enabled = false;
+  assert(
+    decodeGlb(sceneToGLB(s1 as any))?.scenes?.[0]?.extras?.xr?.bloom === undefined,
+    'Disabling UnrealBloomPass after composer.render() clears stale scenes[0].extras.xr.bloom',
+  );
+}
+
+console.log(`orbit_controls_bloom_test: ${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);

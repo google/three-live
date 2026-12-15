@@ -547,6 +547,21 @@ public final class XRLiveRuntimeSession {
   /// Named camera bookmarks parsed from `scenes[scene].extras.bookmarks`.
   public private(set) var cameraBookmarks: [CameraBookmark] = []
 
+  /// Scene-authored camera option defaults parsed from `scenes[scene].extras.threeLive.cameraOptions`.
+  public private(set) var sceneCameraOptions: XRSceneCameraOptions?
+
+  /// Scene-authored bloom options parsed from `scenes[scene].extras.xr.bloom`.
+  public private(set) var sceneBloom: XRLiveBloom?
+
+  /// Resolves effective camera options by applying `sceneCameraOptions` underneath optional `host`
+  /// overrides (explicit host options win).
+  public func resolvedCameraOptions(host: XRCameraOptions? = nil) -> XRCameraOptions? {
+    if let defaults = sceneCameraOptions {
+      return defaults.applyAsDefaults(to: host)
+    }
+    return host
+  }
+
   struct VariantMapping {
     var material: Int
     var variants: [Int]
@@ -950,29 +965,75 @@ public final class XRLiveRuntimeSession {
     if let rawScenes = XRJSON.array(root["scenes"]), !rawScenes.isEmpty {
       let sceneIdx = max(0, min(rawScenes.count - 1, Int(XRJSON.number(root["scene"]) ?? 0)))
       if let sceneObj = XRJSON.object(rawScenes[sceneIdx]),
-        let sceneExtras = XRJSON.object(sceneObj["extras"]),
-        let rawBookmarks = XRJSON.array(sceneExtras["bookmarks"])
+        let sceneExtras = XRJSON.object(sceneObj["extras"])
       {
-        for raw in rawBookmarks.prefix(64) {
-          guard let bm = XRJSON.object(raw),
-            let name = XRJSON.string(bm["name"])?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !name.isEmpty,
-            let posArr = XRJSON.array(bm["position"]), posArr.count >= 3,
-            let px = XRJSON.number(posArr[0]), px.isFinite,
-            let py = XRJSON.number(posArr[1]), py.isFinite,
-            let pz = XRJSON.number(posArr[2]), pz.isFinite
-          else { continue }
-          let rawYaw = XRJSON.number(bm["yawDeg"]) ?? XRJSON.number(bm["yaw"])
-          let rawPitch = XRJSON.number(bm["pitchDeg"]) ?? XRJSON.number(bm["pitch"])
-          let yaw = (rawYaw != nil && rawYaw!.isFinite) ? rawYaw : nil
-          let pitch = (rawPitch != nil && rawPitch!.isFinite) ? max(-85.0, min(85.0, rawPitch!)) : nil
-          cameraBookmarks.append(
-            CameraBookmark(
-              name: name,
-              position: SIMD3<Double>(px, py, pz),
-              yawDeg: yaw,
-              pitchDeg: pitch
-            ))
+        if let rawBookmarks = XRJSON.array(sceneExtras["bookmarks"]) {
+          for raw in rawBookmarks.prefix(64) {
+            guard let bm = XRJSON.object(raw),
+              let name = XRJSON.string(bm["name"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty,
+              let posArr = XRJSON.array(bm["position"]), posArr.count >= 3,
+              let px = XRJSON.number(posArr[0]), px.isFinite,
+              let py = XRJSON.number(posArr[1]), py.isFinite,
+              let pz = XRJSON.number(posArr[2]), pz.isFinite
+            else { continue }
+            let rawYaw = XRJSON.number(bm["yawDeg"]) ?? XRJSON.number(bm["yaw"])
+            let rawPitch = XRJSON.number(bm["pitchDeg"]) ?? XRJSON.number(bm["pitch"])
+            let yaw = (rawYaw != nil && rawYaw!.isFinite) ? rawYaw : nil
+            let pitch = (rawPitch != nil && rawPitch!.isFinite) ? max(-85.0, min(85.0, rawPitch!)) : nil
+            cameraBookmarks.append(
+              CameraBookmark(
+                name: name,
+                position: SIMD3<Double>(px, py, pz),
+                yawDeg: yaw,
+                pitchDeg: pitch
+              ))
+          }
+        }
+        if let tlObj = XRJSON.object(sceneExtras["threeLive"]),
+          let rawCamOpts = XRJSON.object(tlObj["cameraOptions"])
+        {
+          let trimNonEmpty: (Any?) -> String? = { val in
+            guard let s = XRJSON.string(val)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !s.isEmpty
+            else { return nil }
+            return s
+          }
+          let parsed = XRSceneCameraOptions(
+            cameraTarget: trimNonEmpty(rawCamOpts["cameraTarget"]),
+            minCameraOrbit: trimNonEmpty(rawCamOpts["minCameraOrbit"]),
+            maxCameraOrbit: trimNonEmpty(rawCamOpts["maxCameraOrbit"]),
+            autoRotate: XRJSON.bool(rawCamOpts["autoRotate"]),
+            rotationPerSecond: trimNonEmpty(rawCamOpts["rotationPerSecond"]),
+            cameraControls: XRJSON.bool(rawCamOpts["cameraControls"]),
+            disablePan: XRJSON.bool(rawCamOpts["disablePan"]),
+            disableZoom: XRJSON.bool(rawCamOpts["disableZoom"])
+          )
+          if parsed != XRSceneCameraOptions() {
+            sceneCameraOptions = parsed
+          }
+        }
+        if let xrObj = XRJSON.object(sceneExtras["xr"]),
+          let rawBloom = xrObj["bloom"]
+        {
+          if let bBool = XRJSON.bool(rawBloom), bBool {
+            sceneBloom = XRLiveBloom(enabled: true, strength: 0.35, threshold: 0.85, radius: 0.4)
+          } else if let bNum = XRJSON.number(rawBloom), bNum.isFinite, bNum > 0 {
+            sceneBloom = XRLiveBloom(
+              enabled: true, strength: Float(min(5, bNum)), threshold: 0.85, radius: 0.4)
+          } else if let bObj = XRJSON.object(rawBloom), XRJSON.bool(bObj["enabled"]) != false {
+            let s = XRJSON.number(bObj["strength"]) ?? XRJSON.number(bObj["intensity"]) ?? 0.35
+            if s.isFinite && s > 0 {
+              let th = XRJSON.number(bObj["threshold"]) ?? 0.85
+              let rad = XRJSON.number(bObj["radius"]) ?? 0.4
+              sceneBloom = XRLiveBloom(
+                enabled: true,
+                strength: Float(s),
+                threshold: Float(th.isFinite ? th : 0.85),
+                radius: Float(rad.isFinite ? rad : 0.4)
+              )
+            }
+          }
         }
       }
     }

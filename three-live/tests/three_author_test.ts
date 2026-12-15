@@ -255,17 +255,22 @@ function runThreeAuthorTests() {
     'Renderer triggers updateMeshTransforms on frame 2',
   );
 
-  // 7. Strict Diagnostics (TL110/TL111/TL112/TL114) & Real Three.js Classes
+  // 7. Strict Diagnostics (TL110/TL111/TL112/TL114/TL115) & Real Three.js Classes
   THREE.clearAuthorWarnings();
   let orbitErr = '';
   try {
-    new (THREE as any).OrbitControls(camera, null);
+    const oc = new (THREE as any).OrbitControls(camera, null);
+    oc.addEventListener('change', () => {});
   } catch (e: any) {
     orbitErr = String(e?.message || e);
   }
   assert(
     orbitErr.includes('[TL111]') && orbitErr.includes('OrbitControls'),
-    'THREE.OrbitControls throws actionable [TL111] diagnostic instead of silent no-op',
+    'THREE.OrbitControls.addEventListener throws actionable [TL111] diagnostic instead of silent no-op',
+  );
+  assert(
+    THREE.getAuthorDiagnostics().some((d: any) => d.code === 'TL115' && d.symbol === 'OrbitControls'),
+    'THREE.OrbitControls records TL115 lowering diagnostic',
   );
 
   const axes = new (THREE as any).AxesHelper(5);

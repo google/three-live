@@ -36,8 +36,12 @@ public struct XRCameraOptions: Sendable, Equatable {
   public var maxFieldOfView: String?
   /// `zoom-sensitivity` multiplier for pinch and `zoom(steps:)` (`nil` keeps the current value, 1).
   public var zoomSensitivity: Double?
-  public var cameraControls: Bool
-  public var autoRotate: Bool
+  public var cameraControls: Bool {
+    didSet { explicitCameraControls = cameraControls }
+  }
+  public var autoRotate: Bool {
+    didSet { explicitAutoRotate = autoRotate }
+  }
   public var autoRotateDelay: TimeInterval
   public var rotationPerSecond: String?
   /// `"auto"` / `"relative"` (default distance `1.05 × boundsRadius / sin(fov / 2)`, like
@@ -47,27 +51,38 @@ public struct XRCameraOptions: Sendable, Equatable {
   /// the model like `<model-viewer>` (scale, then a YXZ Euler rotation). `nil` keeps identity.
   public var orientation: String?
   public var scale: String?
-  /// `pan-sensitivity` (`nil` keeps the current value, 1) and `disable-pan`.
+  /// `pan-sensitivity` (`nil` keeps the current value, 1), `disable-pan`, and `disable-zoom`.
   public var panSensitivity: Double?
-  public var disablePan: Bool
+  public var disablePan: Bool {
+    didSet { explicitDisablePan = disablePan }
+  }
+  public var disableZoom: Bool {
+    didSet { explicitDisableZoom = disableZoom }
+  }
   /// `skybox-height` (`"1.5m"`; `nil` / `0` = no grounded skybox), see `XRGroundedSkybox`.
   public var skyboxHeight: String?
 
+  internal var explicitCameraControls: Bool?
+  internal var explicitAutoRotate: Bool?
+  internal var explicitDisablePan: Bool?
+  internal var explicitDisableZoom: Bool?
+
   public init(
     cameraOrbit: String? = nil, cameraTarget: String? = nil, minCameraOrbit: String? = nil,
-    maxCameraOrbit: String? = nil, fieldOfView: String? = nil, cameraControls: Bool = true,
-    autoRotate: Bool = false, autoRotateDelay: TimeInterval = 3, rotationPerSecond: String? = nil,
+    maxCameraOrbit: String? = nil, fieldOfView: String? = nil, cameraControls: Bool? = nil,
+    autoRotate: Bool? = nil, autoRotateDelay: TimeInterval = 3, rotationPerSecond: String? = nil,
     distanceMode: String? = nil, minFieldOfView: String? = nil, maxFieldOfView: String? = nil,
     zoomSensitivity: Double? = nil, orientation: String? = nil, scale: String? = nil,
-    panSensitivity: Double? = nil, disablePan: Bool = false, skyboxHeight: String? = nil
+    panSensitivity: Double? = nil, disablePan: Bool? = nil, disableZoom: Bool? = nil,
+    skyboxHeight: String? = nil
   ) {
     self.cameraOrbit = cameraOrbit
     self.cameraTarget = cameraTarget
     self.minCameraOrbit = minCameraOrbit
     self.maxCameraOrbit = maxCameraOrbit
     self.fieldOfView = fieldOfView
-    self.cameraControls = cameraControls
-    self.autoRotate = autoRotate
+    self.cameraControls = cameraControls ?? true
+    self.autoRotate = autoRotate ?? false
     self.autoRotateDelay = autoRotateDelay
     self.rotationPerSecond = rotationPerSecond
     self.distanceMode = distanceMode
@@ -77,8 +92,107 @@ public struct XRCameraOptions: Sendable, Equatable {
     self.orientation = orientation
     self.scale = scale
     self.panSensitivity = panSensitivity
-    self.disablePan = disablePan
+    self.disablePan = disablePan ?? false
+    self.disableZoom = disableZoom ?? false
     self.skyboxHeight = skyboxHeight
+    self.explicitCameraControls = cameraControls
+    self.explicitAutoRotate = autoRotate
+    self.explicitDisablePan = disablePan
+    self.explicitDisableZoom = disableZoom
+  }
+
+  public static func == (lhs: XRCameraOptions, rhs: XRCameraOptions) -> Bool {
+    lhs.cameraOrbit == rhs.cameraOrbit
+      && lhs.cameraTarget == rhs.cameraTarget
+      && lhs.minCameraOrbit == rhs.minCameraOrbit
+      && lhs.maxCameraOrbit == rhs.maxCameraOrbit
+      && lhs.fieldOfView == rhs.fieldOfView
+      && lhs.minFieldOfView == rhs.minFieldOfView
+      && lhs.maxFieldOfView == rhs.maxFieldOfView
+      && lhs.zoomSensitivity == rhs.zoomSensitivity
+      && lhs.cameraControls == rhs.cameraControls
+      && lhs.autoRotate == rhs.autoRotate
+      && lhs.autoRotateDelay == rhs.autoRotateDelay
+      && lhs.rotationPerSecond == rhs.rotationPerSecond
+      && lhs.distanceMode == rhs.distanceMode
+      && lhs.orientation == rhs.orientation
+      && lhs.scale == rhs.scale
+      && lhs.panSensitivity == rhs.panSensitivity
+      && lhs.disablePan == rhs.disablePan
+      && lhs.disableZoom == rhs.disableZoom
+      && lhs.skyboxHeight == rhs.skyboxHeight
+  }
+}
+
+/// Scene-authored camera option defaults parsed from glTF
+/// `scenes[scene].extras.threeLive.cameraOptions` (e.g. lowered from `THREE.OrbitControls`).
+/// Explicit host `XRCameraOptions` take precedence over these defaults.
+public struct XRSceneCameraOptions: Sendable, Equatable {
+  public var cameraTarget: String?
+  public var minCameraOrbit: String?
+  public var maxCameraOrbit: String?
+  public var autoRotate: Bool?
+  public var rotationPerSecond: String?
+  public var cameraControls: Bool?
+  public var disablePan: Bool?
+  public var disableZoom: Bool?
+
+  public init(
+    cameraTarget: String? = nil,
+    minCameraOrbit: String? = nil,
+    maxCameraOrbit: String? = nil,
+    autoRotate: Bool? = nil,
+    rotationPerSecond: String? = nil,
+    cameraControls: Bool? = nil,
+    disablePan: Bool? = nil,
+    disableZoom: Bool? = nil
+  ) {
+    self.cameraTarget = cameraTarget
+    self.minCameraOrbit = minCameraOrbit
+    self.maxCameraOrbit = maxCameraOrbit
+    self.autoRotate = autoRotate
+    self.rotationPerSecond = rotationPerSecond
+    self.cameraControls = cameraControls
+    self.disablePan = disablePan
+    self.disableZoom = disableZoom
+  }
+
+  /// Converts scene defaults into standalone `XRCameraOptions`.
+  public func toCameraOptions() -> XRCameraOptions {
+    XRCameraOptions(
+      cameraTarget: cameraTarget,
+      minCameraOrbit: minCameraOrbit,
+      maxCameraOrbit: maxCameraOrbit,
+      cameraControls: cameraControls ?? true,
+      autoRotate: autoRotate ?? false,
+      rotationPerSecond: rotationPerSecond,
+      disablePan: disablePan ?? false,
+      disableZoom: disableZoom ?? false
+    )
+  }
+
+  /// Applies these scene defaults underneath optional `host` options: when `host` is `nil`,
+  /// every scene default applies; when `host` is provided, only explicitly set host fields
+  /// override scene defaults, while unset string and boolean fields inherit scene defaults.
+  public func applyAsDefaults(to host: XRCameraOptions?) -> XRCameraOptions {
+    guard var resolved = host else { return toCameraOptions() }
+    if resolved.cameraTarget == nil { resolved.cameraTarget = cameraTarget }
+    if resolved.minCameraOrbit == nil { resolved.minCameraOrbit = minCameraOrbit }
+    if resolved.maxCameraOrbit == nil { resolved.maxCameraOrbit = maxCameraOrbit }
+    if resolved.rotationPerSecond == nil { resolved.rotationPerSecond = rotationPerSecond }
+    if resolved.explicitCameraControls == nil, let v = cameraControls {
+      resolved.cameraControls = v
+    }
+    if resolved.explicitAutoRotate == nil, let v = autoRotate {
+      resolved.autoRotate = v
+    }
+    if resolved.explicitDisablePan == nil, let v = disablePan {
+      resolved.disablePan = v
+    }
+    if resolved.explicitDisableZoom == nil, let v = disableZoom {
+      resolved.disableZoom = v
+    }
+    return resolved
   }
 }
 
@@ -132,9 +246,10 @@ public struct XROrbitCameraState: Sendable {
   /// `orientation` as (roll, pitch, yaw) radians and `scale` per axis.
   public private(set) var modelOrientation = SIMD3<Double>(0, 0, 0)
   public private(set) var modelScale = SIMD3<Double>(1, 1, 1)
-  /// `pan-sensitivity` (default 1) and `disable-pan`.
+  /// `pan-sensitivity` (default 1), `disable-pan`, and `disable-zoom`.
   public private(set) var panSensitivity: Double = 1
   public private(set) var disablePan = false
+  public private(set) var disableZoom = false
   /// `skybox-height` in meters (0 = no grounded skybox).
   public private(set) var skyboxHeight: Double = 0
   /// Untransformed model bounds from `setBounds`; `boundsCenter` / `boundsRadius` include the
@@ -196,6 +311,7 @@ public struct XROrbitCameraState: Sendable {
     if let z = o.zoomSensitivity, z.isFinite, z >= 0 { zoomSensitivity = z }
     if let p = o.panSensitivity, p.isFinite, p >= 0 { panSensitivity = p }
     disablePan = o.disablePan
+    disableZoom = o.disableZoom
     skyboxHeight = o.skyboxHeight.flatMap { Self.parseMeters($0.trimmingCharacters(in: .whitespaces)) }
       .map { max(0, $0) } ?? 0
     modelOrientation = Self.parseOrientation(o.orientation)
@@ -410,16 +526,16 @@ public struct XROrbitCameraState: Sendable {
     targetPhi = clampPhi(targetPhi + dy * 0.008)
   }
 
-  /// Pinch zoom: `scale > 1` (fingers apart) moves closer.
+  /// Pinch zoom: `scale > 1` (fingers apart) moves closer. No-op with `disableZoom`.
   public mutating func pinch(scale: Double, now: TimeInterval) {
-    guard interactive, scale.isFinite, scale > 0 else { return }
+    guard interactive, !disableZoom, scale.isFinite, scale > 0 else { return }
     lastInteraction = now
     targetDistance = clampDistance(targetDistance / pow(scale, zoomSensitivity))
   }
 
   /// `<model-viewer>` `zoom(keyPresses)`: each step moves 10% closer (negative zooms out).
   public mutating func zoom(steps: Double, now: TimeInterval) {
-    guard interactive, steps.isFinite, steps != 0 else { return }
+    guard interactive, !disableZoom, steps.isFinite, steps != 0 else { return }
     lastInteraction = now
     targetDistance = clampDistance(
       targetDistance * pow(steps > 0 ? 0.9 : 1.1, abs(steps) * zoomSensitivity))

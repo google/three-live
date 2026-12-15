@@ -39,11 +39,13 @@ import {
   recordConstructedScene,
   resetCompilerState,
   resolveActiveScene,
+  resolveOrbitControlsForScene,
   setCapturedScene,
   setInStep,
   setInteractivityFired,
   setRafCallback,
   setSimTimeMs,
+  syncEffectComposersForScene,
   wasInteractivityFired,
 } from './compiler-state';
 import {compileInteractivityGraph} from './interactivity-compiler';
@@ -103,6 +105,7 @@ import {
   SafeCylinderGeometry,
   SafeDataTexture,
   SafeDodecahedronGeometry,
+  SafeEffectComposer,
   SafeExtrudeGeometry,
   SafeFloat32BufferAttribute,
   SafeIcosahedronGeometry,
@@ -111,10 +114,12 @@ import {
   SafeMeshPhysicalMaterial,
   SafeMeshStandardMaterial,
   SafeOctahedronGeometry,
+  SafeOrbitControls,
   SafePerspectiveCamera,
   SafePlaneGeometry,
   SafePolyhedronGeometry,
   SafeRawShaderMaterial,
+  SafeRenderPass,
   SafeRingGeometry,
   SafeShaderMaterial,
   SafeSphereGeometry,
@@ -126,6 +131,7 @@ import {
   SafeTubeGeometry,
   SafeUint16BufferAttribute,
   SafeUint32BufferAttribute,
+  SafeUnrealBloomPass,
   TrackedAnimationMixer,
 } from './three-sandbox-wrappers';
 import {type GLBData} from './glb-utils';
@@ -324,6 +330,10 @@ export {
   SafeMeshStandardMaterial as MeshStandardMaterial,
   SafeMeshPhysicalMaterial as MeshPhysicalMaterial,
   SafePerspectiveCamera as PerspectiveCamera,
+  SafeOrbitControls as OrbitControls,
+  SafeEffectComposer as EffectComposer,
+  SafeRenderPass as RenderPass,
+  SafeUnrealBloomPass as UnrealBloomPass,
   SafeTexture as Texture,
   SafeDataTexture as DataTexture,
   SafeTextureLoader as TextureLoader,
@@ -1265,6 +1275,20 @@ for (const curveCtor of [
   } catch {}
 }
 
+class StrictOrbitControls extends SafeOrbitControls {
+  // tslint:disable-next-line:no-any
+  constructor(camera?: any, domElement?: any) {
+    super(camera, domElement, true);
+  }
+}
+
+class StrictEffectComposer extends SafeEffectComposer {
+  // tslint:disable-next-line:no-any
+  constructor(renderer?: any, renderTarget?: any) {
+    super(renderer, renderTarget, true);
+  }
+}
+
 const allThreeExports: Record<string, any> = {
   ...RawThree,
   MathUtils,
@@ -1306,6 +1330,10 @@ const allThreeExports: Record<string, any> = {
   Points,
   RectAreaLight,
   PerspectiveCamera: SafePerspectiveCamera,
+  OrbitControls: StrictOrbitControls,
+  EffectComposer: StrictEffectComposer,
+  RenderPass: SafeRenderPass,
+  UnrealBloomPass: SafeUnrealBloomPass,
   Scene,
   WebGLRenderer,
   Clock,
@@ -1339,6 +1367,11 @@ const allThreeExports: Record<string, any> = {
 const threeExports: Record<string, any> = Object.create(null);
 const overridableDefaults: Record<string, any> = Object.create(null);
 for (const key of Object.keys(allThreeExports)) {
+  // Never copy browser-only APIs from unaliased `RawThree` onto the frozen
+  // export table so they always route through `UNSUPPORTED_BROWSER_APIS` -> TL111.
+  if (Object.prototype.hasOwnProperty.call(UNSUPPORTED_BROWSER_APIS, key)) {
+    continue;
+  }
   if (PLUGIN_OVERRIDE_KEYS.has(key)) {
     overridableDefaults[key] = allThreeExports[key];
   } else {
@@ -1409,9 +1442,8 @@ export const THREE: any = new Proxy(threeExports, {
     if (OPTIONAL_PLUGIN_NAMESPACES.has(prop)) {
       return undefined;
     }
-    const browserHint = UNSUPPORTED_BROWSER_APIS[prop];
-    if (browserHint) {
-      return getUnsupportedApiStub(prop, browserHint);
+    if (Object.prototype.hasOwnProperty.call(UNSUPPORTED_BROWSER_APIS, prop)) {
+      return getUnsupportedApiStub(prop, UNSUPPORTED_BROWSER_APIS[prop]!);
     }
     const allKeys = ext
       ? [
@@ -2848,10 +2880,21 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
       );
     }
 
+    const activeControls = resolveOrbitControlsForScene(activeScene);
+    if (activeControls) {
+      activeControls.applyLookAt();
+    }
+    syncEffectComposersForScene(activeScene);
     const activeCam =
+      activeControls?.camera ||
       getCapturedCamera() ||
       globalRoot.camera ||
       defaultCamera;
+    const camTarget = activeControls
+      ? activeControls.getTargetTuple()
+      : activeCam.target
+        ? [activeCam.target.x, activeCam.target.y, activeCam.target.z]
+        : [0, 0, 0];
     return {
       meshes: rawMeshes,
       nodes: rawNodes,
@@ -2877,9 +2920,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         position: activeCam.position
           ? [activeCam.position.x, activeCam.position.y, activeCam.position.z]
           : [0, 2, 5],
-        target: activeCam.target
-          ? [activeCam.target.x, activeCam.target.y, activeCam.target.z]
-          : [0, 0, 0],
+        target: camTarget,
       },
     };
   };

@@ -21,9 +21,16 @@
 
 import {
   isInStep,
+  nextCompilerSeq,
+  recordConstructedScene,
+  recordEffectComposer,
   recordMixerAction,
+  recordOrbitControls,
+  type SceneCameraOptionsExtra,
   setCapturedScene,
   setRafCallback,
+  type TrackedEffectComposer,
+  type TrackedOrbitControls,
 } from './compiler-state';
 import {encodeRgbaToPngDataUri} from './png-encode';
 import {
@@ -1576,6 +1583,667 @@ export class BoilerplateWebGLRenderer {
   }
 }
 
+function fmtCameraNum(v: number): string {
+  const rounded = Math.abs(v) < 1e-9 ? 0 : Number(v.toFixed(6));
+  return String(Object.is(rounded, -0) ? 0 : rounded);
+}
+
+function clampFinite(v: number, min: number, max: number, fallback: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+  return Math.max(min, Math.min(max, v));
+}
+
+function throwOrWarnUnsupported(
+  strict: boolean,
+  symbol: string,
+  message: string,
+  hint: string,
+): void {
+  recordAuthorDiagnostic({
+    code: 'TL111',
+    severity: strict ? 'error' : 'warning',
+    symbol,
+    message,
+    hint,
+  });
+  if (strict) {
+    throw new ThreeLiveUnsupportedAPIError('TL111', message, hint, symbol);
+  }
+}
+
+/**
+ * Lossless headless lowering wrapper for `THREE.OrbitControls`.
+ *
+ * Maps static orbit constraints & interaction toggles 1:1 onto
+ * `scenes[0].extras.threeLive.cameraOptions` (and USDZ root `customData`) while
+ * applying `camera.lookAt(target)` on the glTF camera node and emitting `TL115`.
+ * Runtime event handlers (`addEventListener`, `listenToKeyEvents`, `saveState`)
+ * throw `TL111` immediately.
+ */
+export class SafeOrbitControls implements TrackedOrbitControls {
+  // tslint:disable-next-line:no-any
+  public readonly object: any;
+  // tslint:disable-next-line:no-any
+  public readonly domElement: any;
+  public readonly createdSeq: number;
+  public enableDamping = false;
+  public dampingFactor = 0.05;
+  private readonly _strict: boolean;
+  private _target: RawThree.Vector3;
+  private _targetTouched = false;
+  private _minAzimuthAngle = -Infinity;
+  private _maxAzimuthAngle = Infinity;
+  private _minPolarAngle = 0;
+  private _maxPolarAngle = Math.PI;
+  private _minDistance = 0;
+  private _maxDistance = Infinity;
+  private _autoRotate = false;
+  private _autoRotateSpeed = 2.0;
+  private _enabled = true;
+  private _enablePan = true;
+  private _enableZoom = true;
+  private readonly _touched = {
+    minPolarAngle: false,
+    maxPolarAngle: false,
+    minDistance: false,
+    autoRotate: false,
+    autoRotateSpeed: false,
+    enabled: false,
+    enablePan: false,
+    enableZoom: false,
+  };
+
+  // tslint:disable-next-line:no-any
+  constructor(camera?: any, domElement?: any, strict = true) {
+    this.object = camera ?? null;
+    this.domElement = domElement ?? null;
+    this._strict = strict;
+    this.createdSeq = nextCompilerSeq();
+    this._target = this._wrapTargetVector(new RawThree.Vector3(0, 0, 0));
+    recordAuthorDiagnostic({
+      code: 'TL115',
+      severity: 'warning',
+      symbol: 'OrbitControls',
+      message:
+        'THREE.OrbitControls lowered losslessly to scenes[0].extras.threeLive.cameraOptions.',
+      hint: 'Host viewers apply these defaults automatically; you can also configure <three-live camera-target min-camera-orbit max-camera-orbit auto-rotate rotation-per-second camera-controls disable-pan disable-zoom> directly.',
+    });
+    recordOrbitControls(this);
+  }
+
+  private _wrapTargetVector(vec: RawThree.Vector3): RawThree.Vector3 {
+    const self = this;
+    let vx = vec.x;
+    let vy = vec.y;
+    let vz = vec.z;
+    Object.defineProperties(vec, {
+      x: {
+        configurable: true,
+        enumerable: true,
+        get: () => vx,
+        set: (v: number) => {
+          self._targetTouched = true;
+          vx = v;
+        },
+      },
+      y: {
+        configurable: true,
+        enumerable: true,
+        get: () => vy,
+        set: (v: number) => {
+          self._targetTouched = true;
+          vy = v;
+        },
+      },
+      z: {
+        configurable: true,
+        enumerable: true,
+        get: () => vz,
+        set: (v: number) => {
+          self._targetTouched = true;
+          vz = v;
+        },
+      },
+    });
+    return vec;
+  }
+
+  // tslint:disable-next-line:no-any
+  public get camera(): any {
+    return this.object;
+  }
+
+  public get target(): RawThree.Vector3 {
+    return this._target;
+  }
+  public set target(v: RawThree.Vector3) {
+    this._targetTouched = true;
+    if (v && typeof v === 'object') {
+      this._target.set(
+        Number((v as {x?: unknown}).x) || 0,
+        Number((v as {y?: unknown}).y) || 0,
+        Number((v as {z?: unknown}).z) || 0,
+      );
+    }
+  }
+
+  public get minAzimuthAngle(): number {
+    return this._minAzimuthAngle;
+  }
+  public set minAzimuthAngle(v: number) {
+    this._minAzimuthAngle = Number(v);
+  }
+
+  public get maxAzimuthAngle(): number {
+    return this._maxAzimuthAngle;
+  }
+  public set maxAzimuthAngle(v: number) {
+    this._maxAzimuthAngle = Number(v);
+  }
+
+  public get minPolarAngle(): number {
+    return this._minPolarAngle;
+  }
+  public set minPolarAngle(v: number) {
+    this._touched.minPolarAngle = true;
+    this._minPolarAngle = Number(v);
+  }
+
+  public get maxPolarAngle(): number {
+    return this._maxPolarAngle;
+  }
+  public set maxPolarAngle(v: number) {
+    this._touched.maxPolarAngle = true;
+    this._maxPolarAngle = Number(v);
+  }
+
+  public get minDistance(): number {
+    return this._minDistance;
+  }
+  public set minDistance(v: number) {
+    this._touched.minDistance = true;
+    this._minDistance = Number(v);
+  }
+
+  public get maxDistance(): number {
+    return this._maxDistance;
+  }
+  public set maxDistance(v: number) {
+    this._maxDistance = Number(v);
+  }
+
+  public get autoRotate(): boolean {
+    return this._autoRotate;
+  }
+  public set autoRotate(v: boolean) {
+    this._touched.autoRotate = true;
+    this._autoRotate = Boolean(v);
+  }
+
+  public get autoRotateSpeed(): number {
+    return this._autoRotateSpeed;
+  }
+  public set autoRotateSpeed(v: number) {
+    this._touched.autoRotateSpeed = true;
+    this._autoRotateSpeed = Number(v);
+  }
+
+  public get enabled(): boolean {
+    return this._enabled;
+  }
+  public set enabled(v: boolean) {
+    this._touched.enabled = true;
+    this._enabled = Boolean(v);
+  }
+
+  public get enablePan(): boolean {
+    return this._enablePan;
+  }
+  public set enablePan(v: boolean) {
+    this._touched.enablePan = true;
+    this._enablePan = Boolean(v);
+  }
+
+  public get enableZoom(): boolean {
+    return this._enableZoom;
+  }
+  public set enableZoom(v: boolean) {
+    this._touched.enableZoom = true;
+    this._enableZoom = Boolean(v);
+  }
+
+  public applyLookAt(): void {
+    const cam = this.object;
+    if (cam && typeof cam.lookAt === 'function') {
+      const tx = Number.isFinite(this._target.x) ? this._target.x : 0;
+      const ty = Number.isFinite(this._target.y) ? this._target.y : 0;
+      const tz = Number.isFinite(this._target.z) ? this._target.z : 0;
+      cam.lookAt(tx, ty, tz);
+    }
+  }
+
+  public update(): boolean {
+    this.applyLookAt();
+    return true;
+  }
+
+  public dispose(): void {}
+
+  public getTargetTuple(): [number, number, number] {
+    return [
+      Number.isFinite(this._target.x) ? this._target.x : 0,
+      Number.isFinite(this._target.y) ? this._target.y : 0,
+      Number.isFinite(this._target.z) ? this._target.z : 0,
+    ];
+  }
+
+  public toCameraOptionsExtra(): SceneCameraOptionsExtra {
+    const out: SceneCameraOptionsExtra = {};
+    const tx = Number.isFinite(this._target.x) ? this._target.x : 0;
+    const ty = Number.isFinite(this._target.y) ? this._target.y : 0;
+    const tz = Number.isFinite(this._target.z) ? this._target.z : 0;
+    if (this._targetTouched || tx !== 0 || ty !== 0 || tz !== 0) {
+      out.cameraTarget = `${fmtCameraNum(tx)}m ${fmtCameraNum(ty)}m ${fmtCameraNum(tz)}m`;
+    }
+
+    const hasMinAz = Number.isFinite(this._minAzimuthAngle);
+    const hasMinPol =
+      (this._touched.minPolarAngle || this._minPolarAngle !== 0) &&
+      Number.isFinite(this._minPolarAngle);
+    const hasMinDist =
+      Number.isFinite(this._minDistance) &&
+      (this._minDistance > 0 || this._touched.minDistance);
+    if (hasMinAz || hasMinPol || hasMinDist) {
+      const az = hasMinAz ? `${fmtCameraNum(this._minAzimuthAngle)}rad` : 'auto';
+      const pol = hasMinPol
+        ? `${fmtCameraNum(clampFinite(this._minPolarAngle, 0, Math.PI, 0))}rad`
+        : 'auto';
+      const dist = hasMinDist
+        ? `${fmtCameraNum(Math.max(0, this._minDistance))}m`
+        : 'auto';
+      out.minCameraOrbit = `${az} ${pol} ${dist}`;
+    }
+
+    const hasMaxAz = Number.isFinite(this._maxAzimuthAngle);
+    const hasMaxPol =
+      (this._touched.maxPolarAngle || this._maxPolarAngle !== Math.PI) &&
+      Number.isFinite(this._maxPolarAngle);
+    const hasMaxDist = Number.isFinite(this._maxDistance);
+    if (hasMaxAz || hasMaxPol || hasMaxDist) {
+      const az = hasMaxAz ? `${fmtCameraNum(this._maxAzimuthAngle)}rad` : 'auto';
+      const pol = hasMaxPol
+        ? `${fmtCameraNum(clampFinite(this._maxPolarAngle, 0, Math.PI, Math.PI))}rad`
+        : 'auto';
+      const dist = hasMaxDist
+        ? `${fmtCameraNum(Math.max(0, this._maxDistance))}m`
+        : 'auto';
+      out.maxCameraOrbit = `${az} ${pol} ${dist}`;
+    }
+
+    if (this._touched.autoRotate || this._autoRotate) {
+      out.autoRotate = Boolean(this._autoRotate);
+    }
+    if (this._touched.autoRotateSpeed || out.autoRotate === true) {
+      const speed = Number.isFinite(this._autoRotateSpeed)
+        ? this._autoRotateSpeed
+        : 2.0;
+      out.rotationPerSecond = `${fmtCameraNum(speed * 6)}deg`;
+    }
+    if (this._touched.enabled || !this._enabled) {
+      out.cameraControls = Boolean(this._enabled);
+    }
+    if (this._touched.enablePan || !this._enablePan) {
+      out.disablePan = !this._enablePan;
+    }
+    if (this._touched.enableZoom || !this._enableZoom) {
+      out.disableZoom = !this._enableZoom;
+    }
+    return out;
+  }
+
+  private _unsupported(method: string, hint: string): void {
+    throwOrWarnUnsupported(
+      this._strict,
+      `OrbitControls.${method}`,
+      `THREE.OrbitControls.${method}() cannot execute in the headless compiler because live JS listeners/state cannot run in GLB/USDZ.`,
+      hint,
+    );
+  }
+
+  public addEventListener(): void {
+    this._unsupported(
+      'addEventListener',
+      'Listen to <three-live> "camera-change" events on the host element instead of OrbitControls.addEventListener().',
+    );
+  }
+  public listenToKeyEvents(): void {
+    this._unsupported(
+      'listenToKeyEvents',
+      'Keyboard camera navigation is built into <three-live> automatically; remove listenToKeyEvents().',
+    );
+  }
+  public stopListenToKeyEvents(): void {
+    this._unsupported(
+      'stopListenToKeyEvents',
+      'Keyboard camera navigation is managed by <three-live>; remove stopListenToKeyEvents().',
+    );
+  }
+  public saveState(): void {
+    this._unsupported(
+      'saveState',
+      'Camera reset state is managed automatically by <three-live> from camera-orbit/camera-target.',
+    );
+  }
+  public reset(): void {
+    this._unsupported(
+      'reset',
+      'Call resetCamera() on the <three-live> host element instead of OrbitControls.reset().',
+    );
+  }
+}
+
+const RENDER_PASS_INSTANCES = new WeakSet<SafeRenderPass>();
+const BLOOM_PASS_INSTANCES = new WeakSet<SafeUnrealBloomPass>();
+
+/**
+ * Lossless headless lowering wrapper for `THREE.RenderPass`.
+ * Registers `(scene, camera)` for capture when `composer.render()` executes.
+ */
+export class SafeRenderPass {
+  // tslint:disable-next-line:no-any
+  public scene: any;
+  // tslint:disable-next-line:no-any
+  public camera: any;
+  public enabled = true;
+  public clear = true;
+  public clearDepth = false;
+  public needsSwap = false;
+
+  // tslint:disable-next-line:no-any
+  constructor(scene?: any, camera?: any) {
+    this.scene = scene ?? null;
+    this.camera = camera ?? null;
+    RENDER_PASS_INSTANCES.add(this);
+    recordAuthorDiagnostic({
+      code: 'TL115',
+      severity: 'warning',
+      symbol: 'RenderPass',
+      message:
+        'THREE.RenderPass lowered losslessly for scene/camera capture inside EffectComposer.',
+      hint: 'You can also return the THREE.Scene directly without EffectComposer boilerplate.',
+    });
+  }
+
+  public setSize(_w?: number, _h?: number): void {}
+  public dispose(): void {}
+}
+
+/**
+ * Lossless headless lowering wrapper for `THREE.UnrealBloomPass`.
+ * Maps `(strength, radius, threshold)` 1:1 onto `scene.userData.xr.bloom`
+ * (`BloomTraitOptions`), serialized to `scenes[0].extras.xr.bloom`.
+ */
+export class SafeUnrealBloomPass {
+  // tslint:disable-next-line:no-any
+  public resolution: any;
+  public strength: number;
+  public radius: number;
+  public threshold: number;
+  public enabled = true;
+  public needsSwap = false;
+
+  constructor(
+    // tslint:disable-next-line:no-any
+    resolution?: any,
+    strength = 1.0,
+    radius = 0.0,
+    threshold = 0.0,
+  ) {
+    this.resolution = resolution ?? new RawThree.Vector2(256, 256);
+    this.strength = clampFinite(Number(strength), 0, 5, 1.0);
+    this.radius = clampFinite(Number(radius), 0, 2, 0.0);
+    this.threshold = clampFinite(Number(threshold), 0, 4, 0.0);
+    BLOOM_PASS_INSTANCES.add(this);
+    recordAuthorDiagnostic({
+      code: 'TL115',
+      severity: 'warning',
+      symbol: 'UnrealBloomPass',
+      message:
+        'THREE.UnrealBloomPass lowered losslessly to scene.userData.xr.bloom (scenes[0].extras.xr.bloom).',
+      hint: 'You can also configure scene.userData.xr = { bloom: { strength, threshold, radius } } or <three-live bloom="..."> directly.',
+    });
+  }
+
+  public toBloomExtra(): {
+    enabled: true;
+    strength: number;
+    threshold: number;
+    radius: number;
+  } | null {
+    if (!this.enabled) return null;
+    const strength = clampFinite(Number(this.strength), 0, 5, 0);
+    if (strength <= 0) return null;
+    return {
+      enabled: true,
+      strength,
+      threshold: clampFinite(Number(this.threshold), 0, 4, 0),
+      radius: clampFinite(Number(this.radius), 0, 2, 0),
+    };
+  }
+
+  public setSize(_w?: number, _h?: number): void {}
+  public dispose(): void {}
+}
+
+/**
+ * Lossless headless lowering wrapper for `THREE.EffectComposer`.
+ * Accepts `RenderPass` and `UnrealBloomPass` only; any other pass or offscreen
+ * render-target API throws `TL111`.
+ */
+export class SafeEffectComposer implements TrackedEffectComposer {
+  public readonly passes: Array<SafeRenderPass | SafeUnrealBloomPass> = [];
+  public readonly createdSeq: number;
+  // tslint:disable-next-line:no-any
+  private readonly _renderer: any;
+  private readonly _strict: boolean;
+  private readonly _writtenBloomByScene = new WeakMap<object, object>();
+
+  // tslint:disable-next-line:no-any
+  constructor(renderer?: any, renderTarget?: any, strict = true) {
+    this._renderer = renderer ?? null;
+    this._strict = strict;
+    this.createdSeq = nextCompilerSeq();
+    if (renderTarget != null) {
+      this._unsupported(
+        'constructor',
+        'Custom WebGLRenderTarget buffers in EffectComposer are browser-only and cannot compile to GLB/USDZ.',
+      );
+    }
+    recordAuthorDiagnostic({
+      code: 'TL115',
+      severity: 'warning',
+      symbol: 'EffectComposer',
+      message:
+        'THREE.EffectComposer lowered losslessly (RenderPass + UnrealBloomPass -> scene.userData.xr.bloom).',
+      hint: 'Use scene.userData.xr.bloom or <three-live bloom="..."> directly for declarative bloom.',
+    });
+    recordEffectComposer(this);
+  }
+
+  private _unsupported(member: string, hint: string): void {
+    throwOrWarnUnsupported(
+      this._strict,
+      `EffectComposer.${member}`,
+      `THREE.EffectComposer.${member} is unsupported in the headless compiler.`,
+      hint,
+    );
+  }
+
+  private _validatePass(pass: unknown, method: string): pass is SafeRenderPass | SafeUnrealBloomPass {
+    if (
+      pass &&
+      typeof pass === 'object' &&
+      (RENDER_PASS_INSTANCES.has(pass as SafeRenderPass) ||
+        BLOOM_PASS_INSTANCES.has(pass as SafeUnrealBloomPass))
+    ) {
+      return true;
+    }
+    const ctorName =
+      pass && typeof pass === 'object' && typeof (pass as {constructor?: {name?: unknown}}).constructor?.name === 'string'
+        ? (pass as {constructor: {name: string}}).constructor.name
+        : String(pass);
+    this._unsupported(
+      method,
+      `EffectComposer.${method}() only supports RenderPass and UnrealBloomPass; unsupported pass '${ctorName}' cannot lower losslessly to GLB/USDZ.`,
+    );
+    return false;
+  }
+
+  public addPass(pass: unknown): void {
+    if (this._validatePass(pass, 'addPass')) {
+      this.passes.push(pass);
+    }
+  }
+
+  public insertPass(pass: unknown, index: number): void {
+    if (this._validatePass(pass, 'insertPass')) {
+      const idx = Math.max(0, Math.min(this.passes.length, Math.floor(Number(index) || 0)));
+      this.passes.splice(idx, 0, pass);
+    }
+  }
+
+  public removePass(pass: unknown): void {
+    const idx = this.passes.indexOf(pass as SafeRenderPass | SafeUnrealBloomPass);
+    if (idx !== -1) this.passes.splice(idx, 1);
+  }
+
+  public setSize(_w?: number, _h?: number): void {}
+  public setPixelRatio(_dpr?: number): void {}
+  public dispose(): void {}
+
+  public get renderTarget1(): never {
+    this._unsupported(
+      'renderTarget1',
+      'Offscreen EffectComposer render targets are browser-only and unavailable in the headless compiler.',
+    );
+    return undefined as never;
+  }
+  public get renderTarget2(): never {
+    this._unsupported(
+      'renderTarget2',
+      'Offscreen EffectComposer render targets are browser-only and unavailable in the headless compiler.',
+    );
+    return undefined as never;
+  }
+  public get readBuffer(): never {
+    this._unsupported(
+      'readBuffer',
+      'Offscreen EffectComposer buffers are browser-only and unavailable in the headless compiler.',
+    );
+    return undefined as never;
+  }
+  public get writeBuffer(): never {
+    this._unsupported(
+      'writeBuffer',
+      'Offscreen EffectComposer buffers are browser-only and unavailable in the headless compiler.',
+    );
+    return undefined as never;
+  }
+  public swapBuffers(): void {
+    this._unsupported(
+      'swapBuffers',
+      'Offscreen EffectComposer buffer swapping is browser-only and unavailable in the headless compiler.',
+    );
+  }
+  public reset(): void {
+    this._unsupported(
+      'reset',
+      'Offscreen EffectComposer render-target resets are browser-only and unavailable in the headless compiler.',
+    );
+  }
+
+  private _activeRenderPass(): SafeRenderPass | null {
+    for (let i = this.passes.length - 1; i >= 0; i--) {
+      const p = this.passes[i]!;
+      if (RENDER_PASS_INSTANCES.has(p as SafeRenderPass) && p.enabled !== false && (p as SafeRenderPass).scene) {
+        return p as SafeRenderPass;
+      }
+    }
+    return null;
+  }
+
+  private _activeBloomPass(): SafeUnrealBloomPass | null {
+    for (let i = this.passes.length - 1; i >= 0; i--) {
+      const p = this.passes[i]!;
+      if (BLOOM_PASS_INSTANCES.has(p as SafeUnrealBloomPass) && p.enabled !== false) {
+        return p as SafeUnrealBloomPass;
+      }
+    }
+    return null;
+  }
+
+  // tslint:disable-next-line:no-any
+  public syncBloomForScene(scene: any): void {
+    if (!scene || typeof scene !== 'object') return;
+    const rp = this._activeRenderPass();
+    const bp = rp && rp.scene === scene ? this._activeBloomPass() : null;
+    const bloom = bp ? bp.toBloomExtra() : null;
+    const prevWritten = this._writtenBloomByScene.get(scene);
+    if (!bloom) {
+      if (prevWritten && scene.userData?.xr?.bloom === prevWritten) {
+        if (Object.isExtensible(scene.userData.xr)) {
+          delete scene.userData.xr.bloom;
+        } else if (Object.isExtensible(scene.userData)) {
+          const nextXr = {...scene.userData.xr};
+          delete nextXr.bloom;
+          scene.userData.xr = nextXr;
+        }
+        this._writtenBloomByScene.delete(scene);
+      }
+      return;
+    }
+    const ud =
+      scene.userData && typeof scene.userData === 'object'
+        ? scene.userData
+        : (scene.userData = {});
+    const rawXr =
+      ud.xr && typeof ud.xr === 'object' && !Array.isArray(ud.xr)
+        ? ud.xr
+        : {};
+    const xr = Object.isExtensible(rawXr) ? rawXr : {...rawXr};
+    xr.bloom = bloom;
+    if (ud.xr !== xr) {
+      if (Object.isExtensible(ud)) {
+        ud.xr = xr;
+      } else {
+        scene.userData = {...ud, xr};
+      }
+    }
+    this._writtenBloomByScene.set(scene, bloom);
+  }
+
+  public render(_deltaTime?: number): void {
+    const rp = this._activeRenderPass();
+    if (!rp || !rp.scene) return;
+    setCapturedScene(rp.scene, rp.camera);
+    this.syncBloomForScene(rp.scene);
+    if (
+      !isInStep() &&
+      this._renderer &&
+      typeof this._renderer.render === 'function'
+    ) {
+      this._renderer.render(rp.scene, rp.camera);
+    }
+  }
+}
+
+export class TrackedHeadlessScene extends RawThree.Scene {
+  constructor() {
+    super();
+    recordConstructedScene(this);
+  }
+}
+
 export interface CreateHeadlessThreeOptions {
   /** Strict `TL110`/`TL111` error mode (default `true`). */
   strict?: boolean;
@@ -1612,8 +2280,23 @@ export function createHeadlessThreeNamespace(
     }
   }
 
+  class ConfiguredOrbitControls extends SafeOrbitControls {
+    // tslint:disable-next-line:no-any
+    constructor(camera?: any, domElement?: any) {
+      super(camera, domElement, strict);
+    }
+  }
+
+  class ConfiguredEffectComposer extends SafeEffectComposer {
+    // tslint:disable-next-line:no-any
+    constructor(renderer?: any, renderTarget?: any) {
+      super(renderer, renderTarget, strict);
+    }
+  }
+
   const ns: Record<string, any> = {
     ...RawThree,
+    Scene: TrackedHeadlessScene,
     BufferAttribute: SafeBufferAttribute,
     Float32BufferAttribute: SafeFloat32BufferAttribute,
     Uint16BufferAttribute: SafeUint16BufferAttribute,
@@ -1646,6 +2329,10 @@ export function createHeadlessThreeNamespace(
     RawShaderMaterial: SafeRawShaderMaterial,
     TextureLoader: ConfiguredTextureLoader,
     WebGLRenderer: ConfiguredWebGLRenderer,
+    OrbitControls: ConfiguredOrbitControls,
+    EffectComposer: ConfiguredEffectComposer,
+    RenderPass: SafeRenderPass,
+    UnrealBloomPass: SafeUnrealBloomPass,
     AnimationMixer: TrackedAnimationMixer,
   };
 

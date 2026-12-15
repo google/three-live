@@ -30,9 +30,12 @@ import {
   getRafIsMs,
   getSimTimeMs,
   isInStep,
+  resolveOrbitControlsForScene,
+  type SceneCameraOptionsExtra,
   setInStep,
   setProbedAtZero,
   setSimTimeMs,
+  syncEffectComposersForScene,
   wasProbedAtZero,
 } from './compiler-state';
 import {parseMoodCatalog} from './daylight';
@@ -634,6 +637,7 @@ export interface LoweringDiagnostic {
     | 'TL112'
     | 'TL113'
     | 'TL114'
+    | 'TL115'
     | 'TL201'
     | 'TL202'
     | 'TL210'
@@ -2615,7 +2619,73 @@ function serializeScene(
     }
   };
 
+  const activeOrbitControls = resolveOrbitControlsForScene(scene);
+  if (activeOrbitControls) {
+    activeOrbitControls.applyLookAt();
+  }
+  syncEffectComposersForScene(scene);
+
   const rootNodeIndices: number[] = [];
+  const cameras: Array<Record<string, unknown>> = [];
+  // tslint:disable-next-line:no-any
+  const pushGltfCamera = (camObj: any): number => {
+    if (!camObj || typeof camObj !== 'object') return -1;
+    const isPersp =
+      Boolean(camObj.isPerspectiveCamera) || camObj.type === 'PerspectiveCamera';
+    const isOrtho =
+      Boolean(camObj.isOrthographicCamera) ||
+      camObj.type === 'OrthographicCamera';
+    if (!isPersp && !isOrtho) return -1;
+    const camName =
+      typeof camObj.name === 'string' && camObj.name.trim()
+        ? camObj.name
+        : undefined;
+    if (isPersp) {
+      const rawFov = Number(camObj.fov);
+      const fovDeg =
+        Number.isFinite(rawFov) && rawFov > 0 && rawFov < 180 ? rawFov : 50;
+      const yfov = Math.max(1e-4, +((fovDeg * Math.PI) / 180).toFixed(6));
+      const rawNear = Number(camObj.near);
+      const znear =
+        Number.isFinite(rawNear) && rawNear > 0 ? Math.max(1e-4, rawNear) : 0.1;
+      const rawFar = Number(camObj.far);
+      const zfar =
+        Number.isFinite(rawFar) && rawFar > znear ? rawFar : undefined;
+      const rawAspect = Number(camObj.aspect);
+      const aspectRatio =
+        Number.isFinite(rawAspect) && rawAspect > 0 ? rawAspect : undefined;
+      return (
+        cameras.push({
+          ...(camName ? {name: camName} : {}),
+          type: 'perspective',
+          perspective: {
+            yfov,
+            znear,
+            ...(zfar !== undefined ? {zfar} : {}),
+            ...(aspectRatio !== undefined ? {aspectRatio} : {}),
+          },
+        }) - 1
+      );
+    }
+    const left = finUsd(camObj.left, -1);
+    const right = finUsd(camObj.right, 1);
+    const top = finUsd(camObj.top, 1);
+    const bottom = finUsd(camObj.bottom, -1);
+    const xmag = Math.max(1e-4, Math.abs((right - left) / 2));
+    const ymag = Math.max(1e-4, Math.abs((top - bottom) / 2));
+    const rawNear = Number(camObj.near);
+    const znear = Number.isFinite(rawNear) && rawNear >= 0 ? rawNear : 0.1;
+    const rawFar = Number(camObj.far);
+    const zfar =
+      Number.isFinite(rawFar) && rawFar > znear ? rawFar : znear + 1000;
+    return (
+      cameras.push({
+        ...(camName ? {name: camName} : {}),
+        type: 'orthographic',
+        orthographic: {xmag, ymag, znear, zfar},
+      }) - 1
+    );
+  };
   const skins: Array<{
     name?: string;
     joints: number[];
@@ -3787,6 +3857,15 @@ function serializeScene(
           node.mesh = meshIdx;
         }
       }
+    }
+
+    if (
+      (obj as any).isCamera ||
+      obj.type === 'PerspectiveCamera' ||
+      obj.type === 'OrthographicCamera'
+    ) {
+      const camIdx = pushGltfCamera(obj);
+      if (camIdx >= 0) node.camera = camIdx;
     }
 
     const nodeIdx = nodes.length;
@@ -5555,6 +5634,59 @@ function serializeScene(
     nodeExtensionsUsed.add('KHR_audio_emitter');
   }
 
+  // If OrbitControls referenced a camera not attached as a child of `scene`,
+  // emit an oriented glTF camera node so external glTF viewers honor its framing.
+  if (
+    activeOrbitControls?.camera &&
+    typeof activeOrbitControls.camera === 'object' &&
+    !seenObjs.has(activeOrbitControls.camera)
+  ) {
+    const camObj = activeOrbitControls.camera;
+    const camIdx = pushGltfCamera(camObj);
+    if (camIdx >= 0) {
+      const camNode: Record<string, unknown> = {
+        name:
+          typeof camObj.name === 'string' && camObj.name.trim()
+            ? camObj.name
+            : 'Camera',
+        camera: camIdx,
+      };
+      const cpx = finUsd(camObj.position?.x, 0);
+      const cpy = finUsd(camObj.position?.y, 0);
+      const cpz = finUsd(camObj.position?.z, 0);
+      if (cpx !== 0 || cpy !== 0 || cpz !== 0) {
+        camNode.translation = [cpx, cpy, cpz];
+      }
+      let qx = Number(camObj.quaternion?.x ?? 0);
+      let qy = Number(camObj.quaternion?.y ?? 0);
+      let qz = Number(camObj.quaternion?.z ?? 0);
+      let qw = Number(camObj.quaternion?.w ?? 1);
+      const qLen = Math.hypot(qx, qy, qz, qw);
+      if (Number.isFinite(qLen) && qLen > 1e-8) {
+        qx /= qLen;
+        qy /= qLen;
+        qz /= qLen;
+        qw /= qLen;
+      } else {
+        qx = 0;
+        qy = 0;
+        qz = 0;
+        qw = 1;
+      }
+      if (
+        Math.abs(qx) > 1e-6 ||
+        Math.abs(qy) > 1e-6 ||
+        Math.abs(qz) > 1e-6 ||
+        Math.abs(qw - 1) > 1e-6
+      ) {
+        camNode.rotation = [qx, qy, qz, qw];
+      }
+      const camNodeIdx = nodes.length;
+      nodes.push(camNode);
+      rootNodeIndices.push(camNodeIdx);
+    }
+  }
+
   const envIntensity = finUsd(scene.environmentIntensity, 1);
   const aoBaked = Boolean(
     (scene as {userData?: {__tlAOBaked?: boolean}}).userData?.__tlAOBaked,
@@ -5562,6 +5694,95 @@ function serializeScene(
   const rawSceneMoods = (scene as {userData?: {xr?: {moods?: unknown}}}).userData?.xr?.moods;
   const parsedMoods = parseMoodCatalog(rawSceneMoods);
   const hasSceneMoods = Object.keys(parsedMoods).length > 0;
+
+  // Harvest lossless scene-level cameraOptions (OrbitControls + explicit userData)
+  // and scene-level bloom (EffectComposer/UnrealBloomPass + explicit userData.xr.bloom).
+  const sceneExtras: Record<string, unknown> = {};
+  if (Array.isArray((scene as {userData?: {bookmarks?: unknown[]}}).userData?.bookmarks)) {
+    sceneExtras.bookmarks = (scene as {userData?: {bookmarks?: unknown[]}}).userData!.bookmarks;
+  }
+  const explicitCamOpts = (
+    scene as {userData?: {threeLive?: {cameraOptions?: Record<string, unknown>}}}
+  ).userData?.threeLive?.cameraOptions;
+  const harvestedCamOpts = activeOrbitControls
+    ? activeOrbitControls.toCameraOptionsExtra()
+    : undefined;
+  const mergedCamOpts: SceneCameraOptionsExtra = {};
+  const applyCamOptObj = (src: Record<string, unknown> | undefined) => {
+    if (!src || typeof src !== 'object' || Array.isArray(src)) return;
+    if (typeof src.cameraTarget === 'string' && src.cameraTarget.trim()) {
+      mergedCamOpts.cameraTarget = src.cameraTarget.trim();
+    }
+    if (typeof src.minCameraOrbit === 'string' && src.minCameraOrbit.trim()) {
+      mergedCamOpts.minCameraOrbit = src.minCameraOrbit.trim();
+    }
+    if (typeof src.maxCameraOrbit === 'string' && src.maxCameraOrbit.trim()) {
+      mergedCamOpts.maxCameraOrbit = src.maxCameraOrbit.trim();
+    }
+    if (typeof src.autoRotate === 'boolean') {
+      mergedCamOpts.autoRotate = src.autoRotate;
+    }
+    if (typeof src.rotationPerSecond === 'string' && src.rotationPerSecond.trim()) {
+      mergedCamOpts.rotationPerSecond = src.rotationPerSecond.trim();
+    }
+    if (typeof src.cameraControls === 'boolean') {
+      mergedCamOpts.cameraControls = src.cameraControls;
+    }
+    if (typeof src.disablePan === 'boolean') {
+      mergedCamOpts.disablePan = src.disablePan;
+    }
+    if (typeof src.disableZoom === 'boolean') {
+      mergedCamOpts.disableZoom = src.disableZoom;
+    }
+  };
+  applyCamOptObj(harvestedCamOpts as Record<string, unknown> | undefined);
+  applyCamOptObj(explicitCamOpts);
+  if (Object.keys(mergedCamOpts).length > 0) {
+    sceneExtras.threeLive = {cameraOptions: mergedCamOpts};
+  }
+
+  const rawSceneBloom = (
+    scene as {userData?: {xr?: {bloom?: unknown}}}
+  ).userData?.xr?.bloom;
+  let normalizedSceneBloom: {
+    enabled: true;
+    strength: number;
+    threshold: number;
+    radius: number;
+  } | null = null;
+  if (rawSceneBloom === true) {
+    normalizedSceneBloom = {enabled: true, strength: 0.35, threshold: 0.85, radius: 0.4};
+  } else if (typeof rawSceneBloom === 'number' && Number.isFinite(rawSceneBloom) && rawSceneBloom > 0) {
+    normalizedSceneBloom = {
+      enabled: true,
+      strength: Math.min(5, rawSceneBloom),
+      threshold: 0.85,
+      radius: 0.4,
+    };
+  } else if (
+    rawSceneBloom &&
+    typeof rawSceneBloom === 'object' &&
+    !Array.isArray(rawSceneBloom)
+  ) {
+    const br = rawSceneBloom as Record<string, unknown>;
+    if (br.enabled !== false) {
+      const s = Number(br.strength ?? br.intensity ?? 0.35);
+      if (Number.isFinite(s) && s > 0) {
+        const th = Number(br.threshold ?? 0.85);
+        const rad = Number(br.radius ?? 0.4);
+        normalizedSceneBloom = {
+          enabled: true,
+          strength: Math.max(0, Math.min(5, s)),
+          threshold: Number.isFinite(th) ? Math.max(0, Math.min(4, th)) : 0.85,
+          radius: Number.isFinite(rad) ? Math.max(0, Math.min(2, rad)) : 0.4,
+        };
+      }
+    }
+  }
+  if (normalizedSceneBloom) {
+    sceneExtras.xr = {bloom: normalizedSceneBloom};
+  }
+
   const gltf: any = {
     asset: {
       version: '2.0',
@@ -5577,17 +5798,12 @@ function serializeScene(
       {
         name: 'Scene',
         ...(rootNodeIndices.length > 0 ? {nodes: rootNodeIndices} : {}),
-        ...(Array.isArray((scene as {userData?: {bookmarks?: unknown[]}}).userData?.bookmarks)
-          ? {
-              extras: {
-                bookmarks: (scene as {userData?: {bookmarks?: unknown[]}}).userData!.bookmarks,
-              },
-            }
-          : {}),
+        ...(Object.keys(sceneExtras).length > 0 ? {extras: sceneExtras} : {}),
       },
     ],
     scene: 0,
     ...(nodes.length > 0 ? {nodes} : {}),
+    ...(cameras.length > 0 ? {cameras} : {}),
     ...(skins.length > 0 ? {skins} : {}),
     ...(meshes.length > 0 ? {meshes} : {}),
     ...(materials.length > 0 ? {materials} : {}),
@@ -7450,6 +7666,48 @@ export function extractMeshesFromGLB(
     (result as {__usdaShadowLights?: USDALightData[]}).__usdaShadowLights =
       shadowLights;
   }
+  const activeSceneIdx =
+    typeof gltf?.scene === 'number' &&
+    Array.isArray(gltf?.scenes) &&
+    gltf.scene >= 0 &&
+    gltf.scene < gltf.scenes.length
+      ? gltf.scene
+      : 0;
+  const activeSceneExtras = gltf?.scenes?.[activeSceneIdx]?.extras;
+  const rawUsdCamOpts = activeSceneExtras?.threeLive?.cameraOptions;
+  if (
+    rawUsdCamOpts &&
+    typeof rawUsdCamOpts === 'object' &&
+    !Array.isArray(rawUsdCamOpts) &&
+    Object.keys(rawUsdCamOpts).length > 0
+  ) {
+    (result as {__usdaCameraOptions?: SceneCameraOptionsExtra}).__usdaCameraOptions =
+      rawUsdCamOpts as SceneCameraOptionsExtra;
+  }
+  const rawUsdBloom = activeSceneExtras?.xr?.bloom;
+  if (
+    rawUsdBloom &&
+    typeof rawUsdBloom === 'object' &&
+    !Array.isArray(rawUsdBloom) &&
+    rawUsdBloom.enabled !== false &&
+    Number(rawUsdBloom.strength) > 0
+  ) {
+    (
+      result as {
+        __usdaSceneBloom?: {
+          enabled: boolean;
+          strength: number;
+          threshold: number;
+          radius: number;
+        };
+      }
+    ).__usdaSceneBloom = {
+      enabled: true,
+      strength: finUsd(rawUsdBloom.strength, 0.35),
+      threshold: finUsd(rawUsdBloom.threshold, 0.85),
+      radius: finUsd(rawUsdBloom.radius, 0.4),
+    };
+  }
 
   return result;
 }
@@ -7783,6 +8041,69 @@ uniform matrix4d[] restTransforms = [ ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0)
     skeletonDefs += `def Skeleton "${skName}" (\nprepend apiSchemas = ["SkelBindingAPI"]\n)\n{\nuniform token[] joints = [${jointsList}]\nuniform matrix4d[] bindTransforms = [${bindList}]\nuniform matrix4d[] restTransforms = [${restList}]\n${skAnimRel}${skAnimDef}}\n`;
   }
 
+  const rootCustomDataBlocks: string[] = [];
+  const usdCamOpts = (meshes as {__usdaCameraOptions?: SceneCameraOptionsExtra})
+    .__usdaCameraOptions;
+  if (usdCamOpts && typeof usdCamOpts === 'object') {
+    const camLines: string[] = [];
+    if (typeof usdCamOpts.cameraTarget === 'string' && usdCamOpts.cameraTarget.trim()) {
+      camLines.push(
+        `string cameraTarget = "${sanitizeUsdStringLiteral(usdCamOpts.cameraTarget)}"`,
+      );
+    }
+    if (typeof usdCamOpts.minCameraOrbit === 'string' && usdCamOpts.minCameraOrbit.trim()) {
+      camLines.push(
+        `string minCameraOrbit = "${sanitizeUsdStringLiteral(usdCamOpts.minCameraOrbit)}"`,
+      );
+    }
+    if (typeof usdCamOpts.maxCameraOrbit === 'string' && usdCamOpts.maxCameraOrbit.trim()) {
+      camLines.push(
+        `string maxCameraOrbit = "${sanitizeUsdStringLiteral(usdCamOpts.maxCameraOrbit)}"`,
+      );
+    }
+    if (typeof usdCamOpts.autoRotate === 'boolean') {
+      camLines.push(`bool autoRotate = ${usdCamOpts.autoRotate ? 1 : 0}`);
+    }
+    if (typeof usdCamOpts.rotationPerSecond === 'string' && usdCamOpts.rotationPerSecond.trim()) {
+      camLines.push(
+        `string rotationPerSecond = "${sanitizeUsdStringLiteral(usdCamOpts.rotationPerSecond)}"`,
+      );
+    }
+    if (typeof usdCamOpts.cameraControls === 'boolean') {
+      camLines.push(`bool cameraControls = ${usdCamOpts.cameraControls ? 1 : 0}`);
+    }
+    if (typeof usdCamOpts.disablePan === 'boolean') {
+      camLines.push(`bool disablePan = ${usdCamOpts.disablePan ? 1 : 0}`);
+    }
+    if (typeof usdCamOpts.disableZoom === 'boolean') {
+      camLines.push(`bool disableZoom = ${usdCamOpts.disableZoom ? 1 : 0}`);
+    }
+    if (camLines.length > 0) {
+      rootCustomDataBlocks.push(
+        `  dictionary threeLive = {\n    dictionary cameraOptions = {\n      ${camLines.join('\n      ')}\n    }\n  }`,
+      );
+    }
+  }
+  const usdSceneBloom = (
+    meshes as {
+      __usdaSceneBloom?: {
+        enabled: boolean;
+        strength: number;
+        threshold: number;
+        radius: number;
+      };
+    }
+  ).__usdaSceneBloom;
+  if (usdSceneBloom && usdSceneBloom.enabled && usdSceneBloom.strength > 0) {
+    rootCustomDataBlocks.push(
+      `  dictionary xr = {\n    dictionary bloom = {\n      bool enabled = 1\n      double strength = ${formatNum(usdSceneBloom.strength)}\n      double threshold = ${formatNum(usdSceneBloom.threshold)}\n      double radius = ${formatNum(usdSceneBloom.radius)}\n    }\n  }`,
+    );
+  }
+  const rootCustomDataMeta =
+    rootCustomDataBlocks.length > 0
+      ? `customData = {\n${rootCustomDataBlocks.join('\n')}\n}\n`
+      : '';
+
   let usda = `#usda 1.0
 (
 defaultPrim = "Root"
@@ -7792,7 +8113,7 @@ ${stageTiming})
 
 def ${rootPrimType} "Root" (
 kind = "component"
-)
+${rootCustomDataMeta})
 {
 ${rootAnchorAttrs}${skeletonDefs}def Scope "Materials"
 {

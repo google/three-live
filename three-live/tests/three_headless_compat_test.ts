@@ -297,15 +297,22 @@ const THREE = createHeadlessThreeNamespace({strict: true});
     'TL110 error is ThreeLiveUnsupportedAPIError',
   );
 
+  const ctrl = new (THREE as any).OrbitControls(new THREE.PerspectiveCamera(50, 1, 0.1, 100));
   assertThrows(
-    () => new (THREE as any).OrbitControls(),
-    /\[TL111\].*OrbitControls/,
-    'TL111 rejects OrbitControls with actionable hint',
+    () => ctrl.addEventListener('change', () => {}),
+    /\[TL111\].*OrbitControls\.addEventListener/,
+    'TL111 rejects OrbitControls.addEventListener with actionable hint',
+  );
+  const comp = new (THREE as any).EffectComposer(new (THREE as any).WebGLRenderer());
+  assertThrows(
+    () => comp.addPass({customPass: true}),
+    /\[TL111\].*EffectComposer\.addPass/,
+    'TL111 rejects unsupported EffectComposer passes with actionable hint',
   );
   assertThrows(
-    () => new (THREE as any).EffectComposer(),
-    /\[TL111\].*EffectComposer/,
-    'TL111 rejects EffectComposer with actionable hint',
+    () => new (THREE as any).TrackballControls(),
+    /\[TL111\].*TrackballControls/,
+    'TL111 rejects TrackballControls with actionable hint',
   );
   assertThrows(
     () => new (THREE as any).AudioListener(),

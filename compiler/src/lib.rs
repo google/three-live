@@ -1429,11 +1429,90 @@ mod html_lint {
                 .expect_err("unknown THREE symbol should fail with TL110");
             assert!(err_unknown.contains("[TL110]"), "expected TL110, got: {}", err_unknown);
 
-            let err_orbit = transcode_three_to_glb(
-                "new THREE.OrbitControls(camera, document.createElement('canvas'));",
+            // Static OrbitControls lowers cleanly to scenes[0].extras.threeLive.cameraOptions
+            let orbit_glb = transcode_three_to_glb(
+                r#"
+                const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x3b82f6 }));
+                scene.add(box);
+                camera.position.set(0, 2, 5);
+                const controls = new THREE.OrbitControls(camera, document.createElement('canvas'));
+                controls.target.set(0, 1, 0);
+                controls.minDistance = 2;
+                controls.maxDistance = 10;
+                controls.minPolarAngle = 0.2;
+                controls.maxPolarAngle = 1.5;
+                controls.autoRotate = true;
+                controls.autoRotateSpeed = 2.0;
+                controls.enablePan = false;
+                controls.enableZoom = false;
+                controls.update();
+                "#,
             )
-            .expect_err("OrbitControls should fail with TL111");
-            assert!(err_orbit.contains("[TL111]"), "expected TL111, got: {}", err_orbit);
+            .expect("static OrbitControls should lower cleanly to GLB");
+            let orbit_json_len =
+                u32::from_le_bytes([orbit_glb[12], orbit_glb[13], orbit_glb[14], orbit_glb[15]])
+                    as usize;
+            let orbit_json = std::str::from_utf8(&orbit_glb[20..20 + orbit_json_len]).unwrap();
+            assert!(
+                orbit_json.contains("\"cameraOptions\"")
+                    && orbit_json.contains("\"cameraTarget\":\"0m 1m 0m\"")
+                    && orbit_json.contains("\"rotationPerSecond\":\"12deg\"")
+                    && orbit_json.contains("\"disablePan\":true")
+                    && orbit_json.contains("\"disableZoom\":true")
+                    && orbit_json.contains("\"cameras\""),
+                "OrbitControls GLB must serialize cameraOptions and oriented glTF camera, got: {}",
+                orbit_json
+            );
+
+            // Runtime event handlers on OrbitControls still fail with TL111
+            let err_orbit_evt = transcode_three_to_glb(
+                "const c = new THREE.OrbitControls(camera, document.createElement('canvas')); c.addEventListener('change', () => {});",
+            )
+            .expect_err("OrbitControls.addEventListener should fail with TL111");
+            assert!(err_orbit_evt.contains("[TL111]"), "expected TL111, got: {}", err_orbit_evt);
+
+            // EffectComposer + RenderPass + UnrealBloomPass lowers cleanly to scenes[0].extras.xr.bloom
+            let bloom_glb = transcode_three_to_glb(
+                r#"
+                const renderer = new THREE.WebGLRenderer();
+                const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x38bdf8, emissiveIntensity: 2 }));
+                scene.add(box);
+                const composer = new THREE.EffectComposer(renderer);
+                composer.addPass(new THREE.RenderPass(scene, camera));
+                const bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(512, 512), 1.25, 0.55, 0.7);
+                composer.addPass(bloomPass);
+                composer.render();
+                "#,
+            )
+            .expect("EffectComposer + RenderPass + UnrealBloomPass should lower cleanly to GLB");
+            let bloom_json_len =
+                u32::from_le_bytes([bloom_glb[12], bloom_glb[13], bloom_glb[14], bloom_glb[15]])
+                    as usize;
+            let bloom_json = std::str::from_utf8(&bloom_glb[20..20 + bloom_json_len]).unwrap();
+            assert!(
+                bloom_json.contains("\"bloom\"")
+                    && bloom_json.contains("\"strength\":1.25")
+                    && bloom_json.contains("\"threshold\":0.7")
+                    && bloom_json.contains("\"radius\":0.55"),
+                "EffectComposer GLB must serialize scenes[0].extras.xr.bloom, got: {}",
+                bloom_json
+            );
+
+            // Unsupported composer passes and loaders still fail with TL111
+            let err_pass = transcode_three_to_glb(
+                "const composer = new THREE.EffectComposer(new THREE.WebGLRenderer()); composer.addPass({ custom: true });",
+            )
+            .expect_err("unknown EffectComposer pass should fail with TL111");
+            assert!(err_pass.contains("[TL111]"), "expected TL111, got: {}", err_pass);
+
+            let err_gltf = transcode_three_to_glb("new THREE.GLTFLoader();")
+                .expect_err("GLTFLoader should fail with TL111");
+            assert!(err_gltf.contains("[TL111]"), "expected TL111, got: {}", err_gltf);
+
+            let err_pmrem =
+                transcode_three_to_glb("new THREE.PMREMGenerator(new THREE.WebGLRenderer());")
+                    .expect_err("PMREMGenerator should fail with TL111");
+            assert!(err_pmrem.contains("[TL111]"), "expected TL111, got: {}", err_pmrem);
         }
 
         #[test]
