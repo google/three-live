@@ -2012,11 +2012,21 @@ function serializeScene(
             Math.round(finUsd(sh?.mapSize?.x ?? sh?.mapSize?.width, 1024)),
           ),
         );
+        // Only serialize `normalBias` when > 0 so untouched Three.js `LightShadow`
+        // defaults (`normalBias = 0`) let viewers apply texel-scaled auto biasing.
+        const authoredNormalBias =
+          typeof sh?.normalBias === 'number' &&
+          Number.isFinite(sh.normalBias) &&
+          sh.normalBias > 0
+            ? clampUsd(sh.normalBias, 0, 0.2, 0.015)
+            : undefined;
         shadowSpec = {
           cast: true,
           mapSize: ms <= 384 ? 256 : ms <= 768 ? 512 : ms <= 1536 ? 1024 : 2048,
           bias: clampUsd(sh?.bias, -0.05, 0.05, -0.0005),
-          normalBias: clampUsd(sh?.normalBias, 0, 0.2, 0.015),
+          ...(authoredNormalBias !== undefined
+            ? {normalBias: authoredNormalBias}
+            : {}),
           radius: clampUsd(sh?.radius, 0, 8, 1.5),
           lightSize: clampUsd(sh?.lightSize, 0.01, 5, 0.15),
         };

@@ -29,7 +29,14 @@ import {
   reconstructUltraHDR,
 } from '../src/rgbe-env';
 import {sceneToGLB} from '../src/three-convert';
-import {ThreeJsView} from '../src/three-js-view';
+import {
+  computeDirectionalShadowNormalBias,
+  MAX_AUTO_SHADOW_NORMAL_BIAS,
+  MAX_EXPLICIT_SHADOW_NORMAL_BIAS,
+  MIN_AUTO_SHADOW_NORMAL_BIAS,
+  resolveShadowFilterConfig,
+  ThreeJsView,
+} from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
 import {activateViewerAR, createGLBUSDZBlob} from '../src/viewer-ar';
 
@@ -271,20 +278,147 @@ async function run(): Promise<void> {
         'shadowMaps="off" disables WebGL shadow maps and key light castShadow',
       );
       view.shadowMaps = 'pcf';
+      const pcfRadius = (view as any).studioKeyLight.shadow.radius;
       assert(
         view.shadowMaps === 'pcf' &&
           (view as any).renderer.shadowMap.enabled === true &&
+          (view as any).renderer.shadowMap.type === THREE.PCFShadowMap &&
           (view as any).studioKeyLight.castShadow === true,
         'shadowMaps="pcf" enables crisp PCF shadow maps on studioKeyLight',
       );
-      const pcfType = (view as any).renderer.shadowMap.type;
       view.shadowMaps = 'pcss';
+      const pcssRadius = (view as any).studioKeyLight.shadow.radius;
       assert(
         view.shadowMaps === 'pcss' &&
           (view as any).renderer.shadowMap.enabled === true &&
-          (view as any).renderer.shadowMap.type !== pcfType,
-        'shadowMaps="pcss" switches shadow map filter mode for soft penumbras',
+          (view as any).renderer.shadowMap.type === THREE.PCFShadowMap &&
+          (view as any).renderer.shadowMap.type !== THREE.VSMShadowMap &&
+          pcssRadius > pcfRadius,
+        'shadowMaps="pcss" uses bleed-free PCFShadowMap (not VSM) with wider soft penumbra radius',
       );
+
+      // Directional shadow normalBias: texel-scaled & capped at 20 mm (< 44 mm exterior door)
+      // on large architectural/outdoor lots (r = 28 m, half = 39.2 m).
+      assert(
+        MIN_AUTO_SHADOW_NORMAL_BIAS === 0.001 &&
+          MAX_AUTO_SHADOW_NORMAL_BIAS === 0.02 &&
+          MAX_EXPLICIT_SHADOW_NORMAL_BIAS === 0.2,
+        'shadow normalBias bounds match cross-platform contract',
+      );
+      const bias4k = computeDirectionalShadowNormalBias(39.2, 4096);
+      assert(
+        Math.abs(bias4k - ((2 * 39.2) / 4096) * 0.85) < 1e-6 && bias4k <= 0.02,
+        `r=28m @ 4096^2 auto normalBias is ~16.3mm <= 20mm (got ${bias4k.toFixed(5)})`,
+      );
+      assert(
+        computeDirectionalShadowNormalBias(39.2, 2048) === 0.02,
+        'r=28m @ 2048^2 auto normalBias caps at 20mm (no 56mm door light leak)',
+      );
+      assert(
+        computeDirectionalShadowNormalBias(0.35, 2048) === 0.001,
+        'tiny scene auto normalBias floors at 1mm',
+      );
+      assert(
+        computeDirectionalShadowNormalBias(39.2, 2048, 0.035) === 0.035 &&
+          computeDirectionalShadowNormalBias(39.2, 2048, 0.9) === 0.2 &&
+          computeDirectionalShadowNormalBias(39.2, 2048, 0) === 0 &&
+          computeDirectionalShadowNormalBias(39.2, 2048, -0.1) === 0,
+        'explicit authored extras.shadow.normalBias is honored and clamped to [0, 0.2]',
+      );
+      assert(
+        resolveShadowFilterConfig('pcss').useVsm === false &&
+          resolveShadowFilterConfig('pcss').radius > resolveShadowFilterConfig('pcf').radius &&
+          resolveShadowFilterConfig('auto').radius > resolveShadowFilterConfig('pcf').radius,
+        'resolveShadowFilterConfig disables VSM and widens PCF radius for auto/pcss',
+      );
+
+      // End-to-end ThreeJsView fitShadowCastingLight / fitStudioKeyShadowBounds / applyDaylight on r = 28 m
+      (view as any).bounds = {
+        center: [0, 3, 0],
+        min: [-20, 0, -18],
+        max: [20, 10, 18],
+        radius: 28,
+      };
+      const sceneDir = new THREE.DirectionalLight(0xffffff, 3.0);
+      sceneDir.name = 'SunKey';
+      sceneDir.position.set(10, 20, 10);
+      (view as any).scene.add(sceneDir, sceneDir.target);
+      (view as any).hasSceneLights = true;
+      (view as any).sceneLightEntries = [{light: sceneDir, originalIntensity: 3.0}];
+      (view as any).gltf = {
+        extensions: {
+          KHR_lights_punctual: {
+            lights: [{name: 'SunKey', type: 'directional', extras: {shadow: {cast: true}}}],
+          },
+        },
+      };
+      view.setShadowMapSize(2048);
+      assert(
+        sceneDir.shadow.normalBias === 0.02 &&
+          sceneDir.shadow.radius === resolveShadowFilterConfig('pcss').radius,
+        `fitShadowCastingLight caps normalBias at 0.02m at r=28m/2048^2 (got ${sceneDir.shadow.normalBias})`,
+      );
+      view.setShadowMapSize(4096);
+      assert(
+        Math.abs(sceneDir.shadow.normalBias - bias4k) < 1e-6 &&
+          sceneDir.shadow.normalBias <= 0.02,
+        `fitShadowCastingLight scales normalBias to ~0.0163m at r=28m/4096^2 (got ${sceneDir.shadow.normalBias})`,
+      );
+      // Untouched Three.js default normalBias=0 serialized in extras.shadow falls back to
+      // texel-scaled auto bias (prevents disabling normalBias on compiled GLBs).
+      (view as any).gltf.extensions.KHR_lights_punctual.lights[0].extras.shadow.normalBias = 0;
+      (view as any).fitShadowCastingLight();
+      assert(
+        Math.abs(sceneDir.shadow.normalBias - bias4k) < 1e-6,
+        `extras.shadow.normalBias=0 falls back to auto texel-scaled bias (got ${sceneDir.shadow.normalBias})`,
+      );
+      // Explicit authored normalBias > 0 is honored and clamped to 0.2; userData.shadow takes
+      // precedence without falling through to a same-named sibling in rawKhr.
+      (view as any).gltf.extensions.KHR_lights_punctual.lights[0].extras.shadow.normalBias = 0.035;
+      (view as any).fitShadowCastingLight();
+      assert(
+        sceneDir.shadow.normalBias === 0.035,
+        'explicit extras.shadow.normalBias=0.035 is preserved in fitShadowCastingLight',
+      );
+      (view as any).gltf.extensions.KHR_lights_punctual.lights[0].extras.shadow.normalBias = 0.75;
+      (view as any).fitShadowCastingLight();
+      assert(
+        sceneDir.shadow.normalBias === 0.2,
+        'explicit extras.shadow.normalBias=0.75 clamps to 0.2 in fitShadowCastingLight',
+      );
+      // userData.shadow with normalBias: 0 (no explicit override) does NOT fall through to name map
+      sceneDir.userData = {shadow: {cast: true, normalBias: 0}};
+      (view as any).fitShadowCastingLight();
+      assert(
+        Math.abs(sceneDir.shadow.normalBias - bias4k) < 1e-6,
+        'userData.shadow without explicit >0 normalBias uses auto bias instead of sibling name map',
+      );
+      // Daylight sun & studio key receive bounded normalBias on r = 28 m, and exiting daylight
+      // re-fits sceneDir/studioKeyLight after setShadowMapSize() changed during daylight.
+      (view as any).timeOfDay = 14;
+      (view as any).applyDaylight();
+      const dayBias4k = (view as any).daylightSun.shadow.normalBias;
+      view.setShadowMapSize(2048);
+      const dayBias2k = (view as any).daylightSun.shadow.normalBias;
+      assert(
+        dayBias4k > 0.001 && dayBias4k <= 0.02 && dayBias2k === 0.02,
+        `daylightSun normalBias is bounded and updates on setShadowMapSize (4k=${dayBias4k}, 2k=${dayBias2k})`,
+      );
+      // Exiting daylight must re-fit sceneDir to the new 2048 mapSize (0.02 m capped bias).
+      (view as any).timeOfDay = null;
+      (view as any).applyDaylight();
+      assert(
+        sceneDir.shadow.mapSize.x === 2048 && sceneDir.shadow.normalBias === 0.02,
+        `exiting daylight re-fits sceneDir mapSize & normalBias (size=${sceneDir.shadow.mapSize.x}, nb=${sceneDir.shadow.normalBias})`,
+      );
+      (view as any).hasSceneLights = false;
+      (view as any).fitStudioKeyShadowBounds();
+      assert(
+        (view as any).studioKeyLight.shadow.normalBias <= 0.02 &&
+          (view as any).studioKeyLight.shadow.normalBias >= 0.001,
+        `fitStudioKeyShadowBounds caps normalBias <= 0.02m (got ${(view as any).studioKeyLight.shadow.normalBias})`,
+      );
+      (view as any).scene.remove(sceneDir, sceneDir.target);
 
       view.dispose();
     } finally {

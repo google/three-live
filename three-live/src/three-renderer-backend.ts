@@ -25,14 +25,14 @@ import type * as THREE from 'three';
 import {
   Color as _T_Color,
   NoToneMapping as _T_NoToneMapping,
-  PCFSoftShadowMap as _T_PCFSoftShadowMap,
+  PCFShadowMap as _T_PCFShadowMap,
   SRGBColorSpace as _T_SRGBColorSpace,
   WebGLRenderer as _T_WebGLRenderer,
 } from 'three';
 const THREE = {
   Color: _T_Color,
   NoToneMapping: _T_NoToneMapping,
-  PCFSoftShadowMap: _T_PCFSoftShadowMap,
+  PCFShadowMap: _T_PCFShadowMap,
   SRGBColorSpace: _T_SRGBColorSpace,
   WebGLRenderer: _T_WebGLRenderer,
 };
@@ -78,7 +78,7 @@ export function createHeadlessFallbackRenderer(
     autoClear: true,
     shadowMap: {
       enabled: false,
-      type: THREE.PCFSoftShadowMap,
+      type: THREE.PCFShadowMap,
       autoUpdate: false,
       needsUpdate: false,
     },

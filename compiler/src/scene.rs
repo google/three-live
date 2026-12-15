@@ -321,6 +321,54 @@ impl Default for Material3D {
     }
 }
 
+/// Minimum automatic directional shadow normal bias (meters).
+pub const MIN_AUTO_SHADOW_NORMAL_BIAS: f32 = 0.001;
+/// Maximum automatic directional shadow normal bias (meters). Capped at 20 mm so
+/// large architectural/outdoor lots (e.g. r = 28 m) stay below standard 44 mm
+/// exterior doors and avoid sunlight leaking through closed doors and walls.
+pub const MAX_AUTO_SHADOW_NORMAL_BIAS: f32 = 0.02;
+/// Maximum explicit authored `extras.shadow.normalBias` (meters).
+pub const MAX_EXPLICIT_SHADOW_NORMAL_BIAS: f32 = 0.2;
+
+/// Computes a texel-scaled, bounded directional shadow `normalBias` in meters
+/// (parity with Web `computeDirectionalShadowNormalBias`, iOS `RenderScalePolicy`,
+/// and Android `RenderScalePolicy`).
+pub fn compute_directional_shadow_normal_bias(
+    frustum_half_extent: f32,
+    map_size: u32,
+    explicit_normal_bias: Option<f32>,
+) -> f32 {
+    if let Some(explicit) = explicit_normal_bias {
+        if explicit.is_finite() {
+            return explicit.clamp(0.0, MAX_EXPLICIT_SHADOW_NORMAL_BIAS);
+        }
+    }
+    let half = if frustum_half_extent.is_finite() && frustum_half_extent > 0.0 {
+        frustum_half_extent
+    } else {
+        1.0
+    };
+    let size = if map_size > 0 { map_size.clamp(256, 4096) as f32 } else { 1024.0 };
+    let texel_size = (2.0 * half) / size;
+    (texel_size * 0.85).clamp(MIN_AUTO_SHADOW_NORMAL_BIAS, MAX_AUTO_SHADOW_NORMAL_BIAS)
+}
+
+/// Returns `false` for all modes: depth PCF/PCSS is always used instead of VSM
+/// to avoid Chebyshev light bleeding from distant occluders (e.g. tree canopies).
+pub fn shadow_mode_uses_vsm(_mode: &str) -> bool {
+    false
+}
+
+/// Returns the soft PCF filter radius in texels for a `shadow-maps` mode.
+pub fn shadow_mode_pcf_radius(mode: &str) -> f32 {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "off" => 0.0,
+        "pcf" => 1.0,
+        "pcss" => 3.5,
+        _ => 2.0,
+    }
+}
+
 /// Punctual light shadow-map parameters (`extras.shadow`).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct LightShadowConfig {

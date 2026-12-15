@@ -26,6 +26,11 @@ data class GltfShadowSpec(
   val normalBias: Float,
   val radius: Float,
   val lightSize: Float = 0.15f,
+  /**
+   * Non-null only when `extras.shadow.normalBias` was explicitly authored (`> 0`); `null` enables
+   * texel-scaled bounded auto biasing (ignoring omitted or untouched Three.js default `0`).
+   */
+  val explicitNormalBias: Float? = null,
 )
 
 /** Punctual light parsed from `KHR_lights_punctual` (or `asset.extras.lights`). */
@@ -745,8 +750,14 @@ class GltfSceneIndex(gltfJson: String) {
           else -> 2048
         }
       val bias = finiteFloat(shObj["bias"], -0.0005f).coerceIn(-0.05f, 0.05f)
-      val normalBias =
-        finiteFloat(shObj["normalBias"] ?: shObj["normal_bias"], 0.015f).coerceIn(0f, 0.2f)
+      val rawNb = (shObj["normalBias"] ?: shObj["normal_bias"])
+        .let { it as? Number }
+        ?.toFloat()
+        ?.takeIf { it.isFinite() }
+      val maxNb = RenderScalePolicy.MAX_EXPLICIT_SHADOW_NORMAL_BIAS
+      // Three.js `LightShadow` defaults `normalBias` to 0; treat only finite `> 0` as explicit.
+      val explicitNormalBias = rawNb?.takeIf { it > 0f }?.coerceIn(0f, maxNb)
+      val normalBias = (rawNb ?: 0.015f).coerceIn(0f, maxNb)
       val radius = finiteFloat(shObj["radius"], 1.5f).coerceIn(0f, 8f)
       val lightSize =
         finiteFloat(shObj["lightSize"] ?: shObj["light_size"], 0.15f).coerceIn(0.01f, 5f)
@@ -757,6 +768,7 @@ class GltfSceneIndex(gltfJson: String) {
         normalBias = normalBias,
         radius = radius,
         lightSize = lightSize,
+        explicitNormalBias = explicitNormalBias,
       )
     }
   }

@@ -11355,3 +11355,93 @@ fn test_declarative_mood_presets_parity() {
     let (w, h, rgba) = render_scene_rgba_filtered(&graph, &opts, &RenderSliceFilter::default());
     assert_eq!((w, h, rgba.len()), (128, 128, 128 * 128 * 4));
 }
+
+#[test]
+fn test_directional_shadow_normal_bias_and_no_vsm_parity() {
+    use three_live_compiler::{
+        compute_directional_shadow_normal_bias, shadow_mode_pcf_radius, shadow_mode_uses_vsm,
+        MAX_AUTO_SHADOW_NORMAL_BIAS, MAX_EXPLICIT_SHADOW_NORMAL_BIAS, MIN_AUTO_SHADOW_NORMAL_BIAS,
+    };
+
+    assert!((MIN_AUTO_SHADOW_NORMAL_BIAS - 0.001).abs() < 1e-6);
+    assert!((MAX_AUTO_SHADOW_NORMAL_BIAS - 0.02).abs() < 1e-6);
+    assert!((MAX_EXPLICIT_SHADOW_NORMAL_BIAS - 0.2).abs() < 1e-6);
+
+    // No mode uses VSM (prevents Chebyshev canopy bleed through closed doors/walls).
+    assert!(!shadow_mode_uses_vsm("pcss"));
+    assert!(!shadow_mode_uses_vsm("auto"));
+    assert!(!shadow_mode_uses_vsm("pcf"));
+    assert!(shadow_mode_pcf_radius("pcss") > shadow_mode_pcf_radius("auto"));
+    assert!(shadow_mode_pcf_radius("auto") > shadow_mode_pcf_radius("pcf"));
+    assert_eq!(shadow_mode_pcf_radius("off"), 0.0);
+
+    // Large architectural lot (r = 28 m, half = 39.2 m): stays <= 20 mm (< 44 mm door).
+    let bias_4k = compute_directional_shadow_normal_bias(39.2, 4096, None);
+    let expected_4k = (2.0 * 39.2 / 4096.0) * 0.85;
+    assert!((bias_4k - expected_4k).abs() < 1e-5 && bias_4k <= 0.02);
+
+    let bias_2k = compute_directional_shadow_normal_bias(39.2, 2048, None);
+    assert!((bias_2k - 0.02).abs() < 1e-6);
+
+    let bias_small = compute_directional_shadow_normal_bias(0.35, 2048, None);
+    assert!((bias_small - 0.001).abs() < 1e-6);
+
+    // Explicit authored normalBias honored and clamped to [0, 0.2] (including in compiler output).
+    assert!((compute_directional_shadow_normal_bias(39.2, 2048, Some(0.035)) - 0.035).abs() < 1e-6);
+    assert!((compute_directional_shadow_normal_bias(39.2, 2048, Some(0.9)) - 0.2).abs() < 1e-6);
+    assert!((compute_directional_shadow_normal_bias(39.2, 2048, Some(-0.5)) - 0.0).abs() < 1e-6);
+    assert!(
+        (compute_directional_shadow_normal_bias(39.2, 2048, Some(f32::NAN)) - 0.02).abs() < 1e-6
+    );
+
+    // Verify compiler engine clamps authored shadow.normalBias to 0.2 (parity with TS/iOS/Android).
+    let script = r#"
+        const sun = new THREE.DirectionalLight(0xffffff, 2.0);
+        sun.name = 'Sun';
+        sun.position.set(10, 20, 10);
+        sun.castShadow = true;
+        sun.shadow.normalBias = 0.45;
+        scene.add(sun);
+        scene.add(new THREE.Mesh(
+            new THREE.BoxGeometry(1, 1, 1),
+            new THREE.MeshStandardMaterial({ color: 0xcccccc }),
+        ));
+    "#;
+    let glb = transcode_three_to_glb(script).expect("compile directional light");
+    let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+    let gltf: serde_json::Value =
+        serde_json::from_slice(&glb[20..20 + json_len]).expect("parse glTF JSON");
+    let lights = gltf["extensions"]["KHR_lights_punctual"]["lights"]
+        .as_array()
+        .expect("KHR_lights_punctual lights");
+    let nb = lights[0]["extras"]["shadow"]["normalBias"].as_f64().expect("shadow.normalBias");
+    assert!(
+        (nb - 0.2).abs() < 1e-5,
+        "compiler must clamp authored shadow.normalBias to 0.2, got {nb}"
+    );
+
+    // Verify read_glb also clamps an out-of-range normalBias (0.9 -> 0.2) from external GLBs.
+    let mut unclamped_gltf = gltf.clone();
+    unclamped_gltf["extensions"]["KHR_lights_punctual"]["lights"][0]["extras"]["shadow"]
+        ["normalBias"] = serde_json::json!(0.9);
+    let mut json_bytes = serde_json::to_vec(&unclamped_gltf).expect("serialize glTF JSON");
+    while json_bytes.len() % 4 != 0 {
+        json_bytes.push(b' ');
+    }
+    let bin_tail = &glb[20 + json_len..];
+    let total_len = (12 + 8 + json_bytes.len() + bin_tail.len()) as u32;
+    let mut patched_glb = Vec::with_capacity(total_len as usize);
+    patched_glb.extend_from_slice(&0x46546C67u32.to_le_bytes());
+    patched_glb.extend_from_slice(&2u32.to_le_bytes());
+    patched_glb.extend_from_slice(&total_len.to_le_bytes());
+    patched_glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    patched_glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+    patched_glb.extend_from_slice(&json_bytes);
+    patched_glb.extend_from_slice(bin_tail);
+    let parsed = three_live_compiler::read_glb(&patched_glb).expect("read patched GLB");
+    let parsed_nb = parsed.lights[0].shadow.as_ref().expect("parsed shadow").normal_bias;
+    assert!(
+        (parsed_nb - 0.2).abs() < 1e-5,
+        "read_glb must clamp normalBias to 0.2, got {parsed_nb}"
+    );
+}

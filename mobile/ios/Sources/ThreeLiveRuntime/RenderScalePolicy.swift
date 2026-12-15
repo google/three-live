@@ -40,4 +40,43 @@ public enum RenderScalePolicy {
     let ratio = effectiveDpr(deviceDpr: native, maxDpr: maxDpr) / native
     return max(0.25, min(1.0, ratio))
   }
+
+  /// Minimum automatic directional shadow normal bias (meters).
+  public static let minAutoShadowNormalBias: Float = 0.001
+  /// Maximum automatic directional shadow normal bias (meters). Capped at 20 mm so
+  /// large architectural/outdoor lots stay below standard 44 mm exterior doors.
+  public static let maxAutoShadowNormalBias: Float = 0.02
+  /// Maximum explicit authored `extras.shadow.normalBias` (meters).
+  public static let maxExplicitShadowNormalBias: Float = 0.2
+
+  /// Computes a texel-scaled, bounded directional shadow `normalBias` in meters
+  /// (parity with Web `computeDirectionalShadowNormalBias`, Rust, and Android).
+  public static func computeDirectionalShadowNormalBias(
+    frustumHalfExtent: Float,
+    mapSize: Int,
+    explicitNormalBias: Float? = nil
+  ) -> Float {
+    if let explicit = explicitNormalBias, explicit.isFinite {
+      return max(0.0, min(maxExplicitShadowNormalBias, explicit))
+    }
+    let half: Float =
+      (frustumHalfExtent.isFinite && frustumHalfExtent > 0) ? frustumHalfExtent : 1.0
+    let size = Float(mapSize > 0 ? max(256, min(4096, mapSize)) : 1024)
+    let texelSize = (2.0 * half) / size
+    return max(minAutoShadowNormalBias, min(maxAutoShadowNormalBias, texelSize * 0.85))
+  }
+
+  /// Converts a world-space shadow normal bias (meters) to RealityKit `depthBias`,
+  /// capped at `1.5` for automatic directional lights and `10.0` for explicit authored overrides.
+  public static func computeRealityKitDepthBias(
+    normalBiasMeters: Float,
+    isExplicit: Bool = false
+  ) -> Float {
+    let bias: Float =
+      normalBiasMeters.isFinite
+      ? max(0.0, min(isExplicit ? maxExplicitShadowNormalBias : maxAutoShadowNormalBias, normalBiasMeters))
+      : 0.015
+    let upper: Float = isExplicit ? 10.0 : 1.5
+    return max(0.05, min(upper, bias * 60.0))
+  }
 }

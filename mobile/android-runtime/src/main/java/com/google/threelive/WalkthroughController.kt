@@ -108,6 +108,9 @@ constructor(
   var autoCrouch: Boolean = true,
 )
 
+private val CAMERA_START_UNIT_REGEX =
+  Regex("(?:deg|rad|mm|cm|m)$", RegexOption.IGNORE_CASE)
+
 /**
  * Native first-person walkthrough controller for Android (cross-platform parity with
  * `three-live/walkthrough`, excluding desktop-only Pointer Lock).
@@ -213,13 +216,210 @@ constructor(
     return true
   }
 
+  /** Invoked when [walkFov] changes while in WALKTHROUGH or FLY mode (`null` = inherit orbit FOV). */
+  var onWalkFovChanged: ((Double?) -> Unit)? = null
+
+  /** `true` when `walk-fov` is configured to inherit the host orbit FOV (`"inherit"`/`"none"`/`"off"`). */
+  var inheritsOrbitFov: Boolean = false
+    private set
+
   var walkFov: Double
     get() = config.walkFov
     set(value) {
-      config.walkFov = max(35.0, min(110.0, if (value.isFinite()) value else 75.0))
+      inheritsOrbitFov = false
+      val clamped = max(35.0, min(110.0, if (value.isFinite() && value > 0.0) value else 75.0))
+      config.walkFov = clamped
+      if (mode != WalkthroughNavigationMode.ORBIT) {
+        onWalkFovChanged?.invoke(clamped)
+      }
     }
 
+  /**
+   * Updates walk/fly vertical FOV live (`null` inherits/restores orbit FOV) without altering
+   * navigation mode or resetting the walker pose.
+   */
+  fun applyWalkFov(fov: Double?) {
+    if (fov != null) {
+      walkFov = fov
+    } else {
+      inheritsOrbitFov = true
+      if (mode != WalkthroughNavigationMode.ORBIT) {
+        onWalkFovChanged?.invoke(null)
+      }
+    }
+  }
+
+  /**
+   * Applies a partial map of changed walkthrough attributes (`"walk-fov"`, `"walk-speed"`,
+   * `"eye-height"`, `"crouch-height"`, `"auto-crouch"`, `"collision"`, `"jump-speed"`,
+   * `"gravity"`, `"interact-distance"`, `"auto-open-doors"`, `"camera-start"`, `"navigation"`).
+   * Only keys present in [attrs] are updated: changing non-mode attributes such as `"walk-fov"`
+   * never resets [mode] to `ORBIT` or resets [pose] to `camera-start` (parity with Web & iOS).
+   */
+  fun applyAttributes(attrs: Map<String, String?>) {
+    val normalized = HashMap<String, String?>(attrs.size)
+    for ((k, v) in attrs) {
+      normalized[k.trim().lowercase(Locale.US)] = v
+    }
+
+    var fovDirty = false
+
+    val hasEye = normalized.containsKey("eye-height")
+    val hasCrouch = normalized.containsKey("crouch-height")
+    if (hasEye || hasCrouch) {
+      val prevCrouch = config.crouchHeight
+      if (hasEye) {
+        config.eyeHeight = parseLengthMeters(normalized["eye-height"], 1.68, 0.4, 4.0)
+        config.crouchHeight = max(0.35, min(max(0.4, config.eyeHeight - 0.1), config.crouchHeight))
+      }
+      if (hasCrouch) {
+        val defCrouch = min(1.05, max(0.4, config.eyeHeight * 0.64))
+        config.crouchHeight =
+          parseLengthMeters(normalized["crouch-height"], defCrouch, 0.35, max(0.4, config.eyeHeight - 0.1))
+      }
+      if (!pose.crouching) {
+        pose.eyeHeight = config.eyeHeight
+      } else if (config.crouchHeight != prevCrouch) {
+        pose.eyeHeight = config.crouchHeight
+      }
+      if (!pose.flying && config.collisionMode == WalkthroughCollisionMode.AUTO && config.autoCrouch) {
+        val headroom = measureHeadroom(pose.x, pose.y, pose.z)
+        if (headroom < config.eyeHeight + 0.12) {
+          pose.eyeHeight = min(pose.eyeHeight, max(0.45, headroom - 0.12))
+        }
+      }
+    }
+    if (normalized.containsKey("walk-speed")) {
+      config.walkSpeed = parseSpeedMps(normalized["walk-speed"], 1.4)
+    }
+    if (normalized.containsKey("walk-fov")) {
+      val s = normalized["walk-fov"]?.trim()?.lowercase(Locale.US) ?: ""
+      if (s == "inherit" || s == "none" || s == "off") {
+        inheritsOrbitFov = true
+      } else if (s.isNotEmpty()) {
+        inheritsOrbitFov = false
+        val numStr = (if (s.endsWith("deg")) s.dropLast(3) else s).trim()
+        val fn = numStr.toDoubleOrNull()
+        config.walkFov =
+          if (fn != null && fn.isFinite() && fn > 0.0) max(35.0, min(110.0, fn)) else 75.0
+      } else {
+        inheritsOrbitFov = false
+        config.walkFov = 75.0
+      }
+      fovDirty = true
+    }
+    if (normalized.containsKey("jump-speed")) {
+      val s = normalized["jump-speed"]?.trim() ?: ""
+      if (s.isEmpty()) {
+        config.jumpVelocity = 4.2
+      } else {
+        val jn = s.toDoubleOrNull()
+        if (jn != null && jn.isFinite()) config.jumpVelocity = max(0.0, min(15.0, jn))
+      }
+    }
+    if (normalized.containsKey("gravity")) {
+      val s = normalized["gravity"]?.trim() ?: ""
+      if (s.isEmpty()) {
+        config.gravity = 9.81
+      } else {
+        val gn = s.toDoubleOrNull()
+        if (gn != null && gn.isFinite()) config.gravity = max(0.0, min(30.0, gn))
+      }
+    }
+    if (normalized.containsKey("interact-distance")) {
+      config.interactRange = parseLengthMeters(normalized["interact-distance"], 2.5, 0.5, 12.0)
+    }
+    if (normalized.containsKey("auto-open-doors")) {
+      val raw = normalized["auto-open-doors"]?.trim()?.lowercase(Locale.US)
+      if (raw == null || raw == "false" || raw == "off" || raw == "0") {
+        config.autoOpenDoors = false
+      } else {
+        config.autoOpenDoors = true
+        config.doorOpenRadius = parseLengthMeters(raw, 1.6, 0.5, 6.0)
+      }
+    }
+    if (normalized.containsKey("auto-crouch")) {
+      val raw = normalized["auto-crouch"]?.trim()?.lowercase(Locale.US)
+      config.autoCrouch = raw == null || (raw != "false" && raw != "off" && raw != "0")
+      if (!config.autoCrouch && autoCrouched) {
+        autoCrouched = false
+        val holdCrouch = keysDown.contains("control") || keysDown.contains("ctrl")
+        if (!crouchToggle && !holdCrouch && hasStandingHeadroom()) {
+          pose.crouching = false
+          pose.eyeHeight = config.eyeHeight
+        }
+      }
+    }
+    if (normalized.containsKey("collision")) {
+      val raw = normalized["collision"]?.trim()?.lowercase(Locale.US)
+      config.collisionMode =
+        if (raw == "none") WalkthroughCollisionMode.NONE else WalkthroughCollisionMode.AUTO
+    }
+    if (normalized.containsKey("camera-start")) {
+      val rawStart = normalized["camera-start"]
+      if (rawStart != null) applyCameraStart(rawStart)
+    }
+    val wasOrbit = (mode == WalkthroughNavigationMode.ORBIT)
+    if (normalized.containsKey("navigation")) {
+      val rawNav = normalized["navigation"]?.trim()?.lowercase(Locale.US)
+      val next =
+        when (rawNav) {
+          "fly" -> WalkthroughNavigationMode.FLY
+          "walkthrough" -> WalkthroughNavigationMode.WALKTHROUGH
+          else -> WalkthroughNavigationMode.ORBIT
+        }
+      setNavigationMode(next)
+    }
+    // Emit live FOV after navigation settles so ORBIT -> WALK emits the new FOV once
+    // and WALK -> ORBIT does not emit a stale live walk FOV right before exiting.
+    val enteredWalkFromOrbit = wasOrbit && mode != WalkthroughNavigationMode.ORBIT
+    if (fovDirty && mode != WalkthroughNavigationMode.ORBIT && !enteredWalkFromOrbit) {
+      onWalkFovChanged?.invoke(if (inheritsOrbitFov) null else config.walkFov)
+    }
+  }
+
+  private fun parseLengthMeters(
+    raw: String?,
+    fallback: Double,
+    minVal: Double,
+    maxVal: Double,
+  ): Double {
+    val s = raw?.trim()?.lowercase(Locale.US) ?: return fallback
+    if (s.isEmpty()) return fallback
+    val (numStr, scale) =
+      when {
+        s.endsWith("mm") -> s.dropLast(2) to 0.001
+        s.endsWith("cm") -> s.dropLast(2) to 0.01
+        s.endsWith("ft") -> s.dropLast(2) to 0.3048
+        s.endsWith("in") -> s.dropLast(2) to 0.0254
+        s.endsWith("m") -> s.dropLast(1) to 1.0
+        else -> s to 1.0
+      }
+    val v = numStr.toDoubleOrNull() ?: return fallback
+    if (!v.isFinite()) return fallback
+    return max(minVal, min(maxVal, v * scale))
+  }
+
+  private fun parseSpeedMps(raw: String?, fallback: Double): Double {
+    val s = raw?.filter { !it.isWhitespace() }?.lowercase(Locale.US) ?: return fallback
+    if (s.isEmpty()) return fallback
+    val (numStr, scale) =
+      when {
+        s.endsWith("m/s") -> s.dropLast(3) to 1.0
+        s.endsWith("mps") -> s.dropLast(3) to 1.0
+        s.endsWith("ft/s") -> s.dropLast(4) to 0.3048
+        s.endsWith("fps") -> s.dropLast(3) to 0.3048
+        s.endsWith("km/h") -> s.dropLast(4) to (1.0 / 3.6)
+        s.endsWith("kph") -> s.dropLast(3) to (1.0 / 3.6)
+        else -> s to 1.0
+      }
+    val v = numStr.toDoubleOrNull() ?: return fallback
+    if (!v.isFinite() || v <= 0.0) return fallback
+    return max(0.2, min(20.0, v * scale))
+  }
+
   fun setNavigationMode(newMode: WalkthroughNavigationMode) {
+    val wasOrbit = (mode == WalkthroughNavigationMode.ORBIT)
     mode = newMode
     pose.flying = (newMode == WalkthroughNavigationMode.FLY)
     if (pose.flying) {
@@ -229,11 +429,17 @@ constructor(
       crouchToggle = false
       autoCrouched = false
     }
+    if (wasOrbit && mode != WalkthroughNavigationMode.ORBIT) {
+      onWalkFovChanged?.invoke(if (inheritsOrbitFov) null else config.walkFov)
+    } else if (!wasOrbit && mode == WalkthroughNavigationMode.ORBIT) {
+      onWalkFovChanged?.invoke(null)
+    }
   }
 
   fun getNavigationMode(): WalkthroughNavigationMode = mode
 
   fun setFlightMode(enabled: Boolean) {
+    val wasOrbit = (mode == WalkthroughNavigationMode.ORBIT)
     pose.flying = enabled
     if (enabled) {
       mode = WalkthroughNavigationMode.FLY
@@ -242,6 +448,9 @@ constructor(
       pose.crouching = false
       crouchToggle = false
       autoCrouched = false
+      if (wasOrbit) {
+        onWalkFovChanged?.invoke(if (inheritsOrbitFov) null else config.walkFov)
+      }
     } else if (mode == WalkthroughNavigationMode.FLY) {
       mode = WalkthroughNavigationMode.WALKTHROUGH
     }
@@ -301,7 +510,7 @@ constructor(
         .replace(',', ' ')
         .trim()
         .split(Regex("\\s+"))
-        .mapNotNull { it.toDoubleOrNull() }
+        .mapNotNull { it.replace(CAMERA_START_UNIT_REGEX, "").toDoubleOrNull() }
         .filter { it.isFinite() }
     if (tokens.size < 3) return false
     teleportTo(

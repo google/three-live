@@ -49,6 +49,32 @@ final class RenderQualityParityTests: XCTestCase {
     XCTAssertEqual(XRShadowMapsMode(rawValue: "pcf"), .pcf)
     XCTAssertEqual(XRShadowMapsMode(rawValue: "auto"), .auto)
     XCTAssertEqual(XRShadowMapsMode(rawValue: "off"), .off)
+    XCTAssertFalse(XRShadowMapsMode.pcss.usesVarianceShadowMap)
+    XCTAssertFalse(XRShadowMapsMode.auto.usesVarianceShadowMap)
+    XCTAssertGreaterThan(XRShadowMapsMode.pcss.pcfRadius, XRShadowMapsMode.pcf.pcfRadius)
+
+    // Large architectural lot (r = 28 m, half = 39.2 m): normalBias stays <= 20 mm (< 44 mm door).
+    let bias4k = RenderScalePolicy.computeDirectionalShadowNormalBias(
+      frustumHalfExtent: 39.2, mapSize: 4096)
+    XCTAssertEqual(bias4k, (2.0 * 39.2 / 4096.0) * 0.85, accuracy: 1e-5)
+    XCTAssertLessThanOrEqual(bias4k, 0.02)
+    let bias2k = RenderScalePolicy.computeDirectionalShadowNormalBias(
+      frustumHalfExtent: 39.2, mapSize: 2048)
+    XCTAssertEqual(bias2k, 0.02, accuracy: 1e-6)
+    let biasSmall = RenderScalePolicy.computeDirectionalShadowNormalBias(
+      frustumHalfExtent: 0.35, mapSize: 2048)
+    XCTAssertEqual(biasSmall, 0.001, accuracy: 1e-6)
+    XCTAssertEqual(
+      RenderScalePolicy.computeDirectionalShadowNormalBias(
+        frustumHalfExtent: 39.2, mapSize: 2048, explicitNormalBias: 0.035),
+      0.035, accuracy: 1e-6)
+    XCTAssertEqual(
+      RenderScalePolicy.computeDirectionalShadowNormalBias(
+        frustumHalfExtent: 39.2, mapSize: 2048, explicitNormalBias: 0.9),
+      0.2, accuracy: 1e-6)
+    XCTAssertLessThanOrEqual(
+      RenderScalePolicy.computeRealityKitDepthBias(normalBiasMeters: bias2k, isExplicit: false),
+      1.5)
 
     // Verify native USDZ compilation with GTAO/auto baked AO produces a valid archive.
     let script = """

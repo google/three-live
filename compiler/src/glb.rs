@@ -963,6 +963,14 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                         kl["extras"]["shadow"].clone(),
                     )
                     .ok()
+                    .map(|mut s| {
+                        s.normal_bias = if s.normal_bias.is_finite() {
+                            s.normal_bias.clamp(0.0, crate::scene::MAX_EXPLICIT_SHADOW_NORMAL_BIAS)
+                        } else {
+                            0.015
+                        };
+                        s
+                    })
                 });
                 let node_index = gltf["nodes"].as_array().and_then(|gn_arr| {
                     gn_arr.iter().position(|gn| {

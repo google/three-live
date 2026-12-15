@@ -16,6 +16,7 @@
 
 package com.google.threelive
 
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
@@ -48,4 +49,74 @@ object RenderScalePolicy {
     val ratio = effectiveDpr(native, maxDpr) / native
     return max(0.25, min(1.0, ratio))
   }
+
+  /** Minimum automatic directional shadow normal bias (meters). */
+  const val MIN_AUTO_SHADOW_NORMAL_BIAS: Float = 0.001f
+
+  /**
+   * Maximum automatic directional shadow normal bias (meters). Capped at 20 mm so large
+   * architectural/outdoor lots stay well below standard 44 mm exterior doors.
+   */
+  const val MAX_AUTO_SHADOW_NORMAL_BIAS: Float = 0.02f
+
+  /** Maximum explicit authored `extras.shadow.normalBias` (meters). */
+  const val MAX_EXPLICIT_SHADOW_NORMAL_BIAS: Float = 0.2f
+
+  /**
+   * Computes a texel-scaled, bounded directional shadow `normalBias` in meters (parity with Web
+   * `computeDirectionalShadowNormalBias`, Rust, and iOS).
+   */
+  @JvmStatic
+  @JvmOverloads
+  fun computeDirectionalShadowNormalBias(
+    frustumHalfExtent: Float,
+    mapSize: Int,
+    explicitNormalBias: Float? = null,
+  ): Float {
+    if (explicitNormalBias != null && explicitNormalBias.isFinite()) {
+      return explicitNormalBias.coerceIn(0f, MAX_EXPLICIT_SHADOW_NORMAL_BIAS)
+    }
+    val half = if (frustumHalfExtent.isFinite() && frustumHalfExtent > 0f) frustumHalfExtent else 1f
+    val size = (if (mapSize > 0) mapSize.coerceIn(256, 4096) else 1024).toFloat()
+    val texelSize = (2f * half) / size
+    return (texelSize * 0.85f).coerceIn(MIN_AUTO_SHADOW_NORMAL_BIAS, MAX_AUTO_SHADOW_NORMAL_BIAS)
+  }
+
+  /**
+   * Converts the bounded world-space directional shadow normal bias (meters) into Filament's
+   * texel-space `LightManager.ShadowOptions.normalBias` so large outdoor lots cannot leak sunlight
+   * through thin doors/walls via a hardcoded 1-texel offset.
+   */
+  @JvmStatic
+  @JvmOverloads
+  fun computeFilamentTexelNormalBias(
+    frustumHalfExtent: Float,
+    mapSize: Int,
+    explicitNormalBias: Float? = null,
+  ): Float {
+    val half = if (frustumHalfExtent.isFinite() && frustumHalfExtent > 0f) frustumHalfExtent else 1f
+    val clampedSize = if (mapSize > 0) mapSize.coerceIn(256, 4096) else 1024
+    val texelSize = (2f * half) / clampedSize.toFloat()
+    val hasExplicit = explicitNormalBias != null && explicitNormalBias.isFinite()
+    val worldBias = computeDirectionalShadowNormalBias(half, clampedSize, explicitNormalBias)
+    val maxTexels = if (hasExplicit) 2.0f else 1.0f
+    return (worldBias / texelSize).coerceIn(0f, maxTexels)
+  }
+
+  /**
+   * Always `false`: Filament uses `ShadowType.PCF` or `ShadowType.PCSS` (never VSM) to avoid
+   * Chebyshev light bleeding from distant occluders through closed doors and interior walls.
+   */
+  @JvmStatic
+  fun shadowModeUsesVsm(mode: String?): Boolean = false
+
+  /** Soft PCF filter radius in texels (parity with Web `resolveShadowFilterConfig`). */
+  @JvmStatic
+  fun shadowModePcfRadius(mode: String?): Float =
+    when (mode?.trim()?.lowercase(Locale.US)) {
+      "off" -> 0f
+      "pcf" -> 1f
+      "pcss" -> 3.5f
+      else -> 2f
+    }
 }
