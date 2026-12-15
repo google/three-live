@@ -498,6 +498,9 @@ export interface SharedThreeLiveRegistry {
     readonly maxUnroll?: number;
     readonly defines?: Readonly<Record<string, unknown>>;
     readonly timeUniformNames?: readonly string[];
+    readonly measuredTimeUniformNames?: readonly string[];
+    readonly rawShader?: boolean;
+    readonly glslVersion?: string | null;
   }) => any;
   /**
    * Optional portable static PBR texture baker / 16x16 mean-color prober for

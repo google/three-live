@@ -75,8 +75,10 @@ export interface GlslToTslInput {
   readonly maxUnroll?: number;
   /**
    * `material.defines` (Three.js prepends `#define NAME VALUE` for each entry
-   * whose value is not `false`). `GL_ES` and `__VERSION__` (300, Three.js
-   * always compiles GLSL ES 3.00 on WebGL2) are always predefined.
+   * whose value is not `false`). `GL_ES` and `__VERSION__` are always
+   * predefined: 300 for ShaderMaterial (Three.js prepends `#version 300 es`),
+   * and for RawShaderMaterial the stage's own `#version` / `glslVersion`
+   * (100 when neither is given, i.e. GLSL ES 1.00).
    */
   readonly defines?: Readonly<Record<string, unknown>>;
   /**
@@ -87,6 +89,16 @@ export interface GlslToTslInput {
    * so every uniform keeps its static value.
    */
   readonly timeUniformNames?: readonly string[];
+  /**
+   * Uniform names measured (by sampling the scene's animate loop) to hold
+   * elapsed seconds every frame. Mapped to the `time` builtin in addition to
+   * `timeUniformNames` / the conventional names, without the assumption note.
+   */
+  readonly measuredTimeUniformNames?: readonly string[];
+  /** RawShaderMaterial: no Three.js prefix, so `#version` decides `__VERSION__`. */
+  readonly rawShader?: boolean;
+  /** `material.glslVersion` (THREE.GLSL1 = '100', THREE.GLSL3 = '300 es'). */
+  readonly glslVersion?: string | null;
 }
 
 export interface GlslToTslSuccess {
@@ -97,6 +109,8 @@ export interface GlslToTslSuccess {
   readonly hasEmissive: boolean;
   readonly hasPosition: boolean;
   readonly usesTime: boolean;
+  /** Float uniform names that were mapped to the `time` builtin. */
+  readonly timeUniforms: readonly string[];
   readonly unlit: boolean;
   /**
    * Lossy-but-accepted lowering notes (surface as TL115): time-uniform
@@ -2064,7 +2078,7 @@ function cloneEnv(env: LowerEnv): LowerEnv {
 }
 
 /** Symbolic varyings that stay exact when interpolated and normalized per fragment. */
-const PASSABLE_VARYING_SYMS = new Set(['worldNormalDir', 'viewDirUnnorm']);
+const PASSABLE_VARYING_SYMS = new Set(['worldNormalDir', 'viewDirUnnorm', 'viewDirUnnormNeg']);
 
 const SNOISE_NAMES = new Set(['snoise', 'simplexNoise', 'simplexNoise2D', 'simplexNoise3D']);
 
@@ -2125,6 +2139,8 @@ function describeSym(sym: string, poison?: ReadonlyMap<string, string>): string 
       return 'an unnormalized world normal (mat3(modelMatrix) * normal: only normalize() of it is supported)';
     case 'viewDirUnnorm':
       return 'an unnormalized view vector (cameraPosition - worldPosition: only normalize() of it is supported)';
+    case 'viewDirUnnormNeg':
+      return 'an unnormalized camera-to-surface vector (worldPosition - cameraPosition: only normalize() of it is supported)';
     case 'gl_Position':
       return "'gl_Position'";
     default:
@@ -2140,6 +2156,10 @@ interface StageLowererOptions {
   readonly timeUniformNames: ReadonlySet<string>;
   /** True when time uniforms were inferred from naming conventions (TL115 note). */
   readonly timeAssumed: boolean;
+  /** Uniforms measured to hold elapsed seconds (mapped without a note). */
+  readonly measuredTimeUniformNames?: ReadonlySet<string>;
+  /** Collects the uniform names mapped to the `time` builtin. */
+  readonly timeUniformsOut?: Set<string>;
   /** Probe mode: evaluate a helper on constant inputs (no builtin substitution). */
   readonly probe?: boolean;
 }
@@ -2275,9 +2295,15 @@ class StageLowerer {
           rootEnv.vars.set(g.name, symVal('cameraPosition', 'vec3'));
           continue;
         }
-        if (tslTy === 'float' && !g.isInt && this.opts.timeUniformNames.has(g.name)) {
+        const measuredTime = this.opts.measuredTimeUniformNames?.has(g.name) === true;
+        if (
+          tslTy === 'float' &&
+          !g.isInt &&
+          (measuredTime || this.opts.timeUniformNames.has(g.name))
+        ) {
           rootEnv.vars.set(g.name, this.ssa.builtin('time', g.line, this.stage));
-          if (this.opts.timeAssumed) {
+          this.opts.timeUniformsOut?.add(g.name);
+          if (this.opts.timeAssumed && !measuredTime) {
             this.note(
               `uniform '${g.name}' is assumed to hold elapsed seconds and is mapped to the TSL time builtin; a different clock scale or offset animates differently.`,
             );
@@ -2749,11 +2775,17 @@ class StageLowerer {
                 `Conditional assignment of ${describeSym(tv.sym ?? ev.sym ?? '?', this.opts.poisonedVaryings)} to '${name}' at line ${stmt.line} is unsupported.`,
               );
             }
+            // SHADE-R-5: both branches assigned the same value.
+            if (tv !== origVal) envSetExisting(env, name, tv);
             continue;
           }
           if (tv.id !== ev.id) {
             const merged = this.ssa.mix(ev, tv, cond, stmt.line, this.stage);
             envSetExisting(env, name, {...merged, isInt: Boolean(tv.isInt && ev.isInt)});
+          } else if (tv.id !== origVal.id || tv !== origVal) {
+            // SHADE-R-5: both branches assigned the same (CSE'd) value, which
+            // differs from the value before the `if`.
+            envSetExisting(env, name, {...tv, isInt: Boolean(tv.isInt && ev.isInt)});
           }
         }
         return undefined;
@@ -3257,6 +3289,16 @@ class StageLowerer {
         `'cameraPosition - X' at line ${line} is only supported as normalize(cameraPosition - worldPosition) (there is no camera-position / distance builtin in extras.tsl).`,
       );
     }
+    // SHADE-R-10: normalize(worldPosition - cameraPosition) == -viewDirection.
+    if (expr.op === '-' && r.sym === 'cameraPosition') {
+      const pw = this.ssa.builtin('positionWorld', line, this.stage);
+      if (!l.sym && l.id === pw.id) return {id: -1, type: 'vec3', sym: 'viewDirUnnormNeg'};
+      this.fail(
+        line,
+        'cameraPosition',
+        `'X - cameraPosition' at line ${line} is only supported as normalize(worldPosition - cameraPosition) (there is no camera-position / distance builtin in extras.tsl).`,
+      );
+    }
     const desc = (v: SsaVal) => (v.sym ? describeSym(v.sym, this.opts.poisonedVaryings) : v.type);
     return this.fail(
       line,
@@ -3300,6 +3342,9 @@ class StageLowerer {
       const s = rawArgs[0].sym;
       if (s === 'worldNormalDir') return this.ssa.builtin('normalWorld', expr.line, this.stage);
       if (s === 'viewDirUnnorm') return this.ssa.builtin('viewDirection', expr.line, this.stage);
+      if (s === 'viewDirUnnormNeg') {
+        return this.ssa.unary('neg', this.ssa.builtin('viewDirection', expr.line, this.stage), expr.line, this.stage);
+      }
       if (s === 'viewNormalDir') return rawArgs[0];
     }
     const args = rawArgs.map((a) => this.requireValue(a, expr.line, `${name}()`));
@@ -3700,21 +3745,47 @@ export function compileGlslToTsl(input: GlslToTslInput): GlslToTslResult {
   const timeUniformNames = new Set<string>(
     timeAssumed ? TIME_UNIFORM_NAMES : input.timeUniformNames,
   );
+  const measuredTimeUniformNames = new Set<string>(
+    (input.measuredTimeUniformNames ?? []).filter((n) => typeof n === 'string'),
+  );
+  const timeUniformsOut = new Set<string>();
+  // SHADE-R-6: __VERSION__ per stage (see GlslToTslInput.defines).
+  // Also honor an explicit `#version` on direct calls where `rawShader` is omitted;
+  // explicit `ShaderMaterial` (`rawShader: false`) always gets 300 (Three.js WebGL2).
+  const definesFor = (src: string): Map<string, string> => {
+    const gv = String(input.glslVersion ?? '').trim();
+    const m = /^[ \t]*#[ \t]*version[ \t]+(\d+)/m.exec(
+      stripCommentsPreserveLines(src),
+    );
+    if (!input.rawShader && !(input.rawShader === undefined && m)) {
+      return initialDefines;
+    }
+    const ver = gv ? (gv.startsWith('300') ? '300' : '100') : m ? (m[1] === '300' ? '300' : '100') : '100';
+    if (ver === '300') return initialDefines;
+    const d = new Map(initialDefines);
+    d.set('__VERSION__', ver);
+    return d;
+  };
 
   try {
-    const ssa = new TslSsaBuilder();
+    // Allow bounded dead pre-compaction nodes (e.g. unreferenced constants or
+    // inlined single-call legacy snoise); validateTslGraph enforces MAX_TSL_NODES
+    // strictly on the compacted live graph below.
+    const ssa = new TslSsaBuilder(MAX_TSL_NODES * 4);
     let varyings: Map<string, SsaVal> = new Map();
     let poisonedVaryings: Map<string, string> = new Map();
     let displacedPosition: SsaVal | null = null;
 
     if (rawVs.trim().length > 0) {
-      const ppV = preprocessGlsl(rawVs, 'vertex', maxChars, initialDefines);
+      const ppV = preprocessGlsl(rawVs, 'vertex', maxChars, definesFor(rawVs));
       const toksV = tokenizeGlsl(ppV.code, 'vertex');
       const parsedV = new GlslParser(toksV, 'vertex').parse();
       const lowererV = new StageLowerer('vertex', parsedV, ssa, input.uniforms, {
         maxUnroll,
         timeUniformNames,
         timeAssumed,
+        measuredTimeUniformNames,
+        timeUniformsOut,
       });
       const loweredV = lowererV.lower();
       varyings = loweredV.varyings;
@@ -3725,7 +3796,7 @@ export function compileGlslToTsl(input: GlslToTslInput): GlslToTslResult {
 
     let fragColor: SsaVal | null = null;
     if (rawFs.trim().length > 0) {
-      const ppF = preprocessGlsl(rawFs, 'fragment', maxChars, initialDefines);
+      const ppF = preprocessGlsl(rawFs, 'fragment', maxChars, definesFor(rawFs));
       const toksF = tokenizeGlsl(ppF.code, 'fragment');
       const parsedF = new GlslParser(toksF, 'fragment').parse();
       const lowererF = new StageLowerer('fragment', parsedF, ssa, input.uniforms, {
@@ -3734,6 +3805,8 @@ export function compileGlslToTsl(input: GlslToTslInput): GlslToTslResult {
         maxUnroll,
         timeUniformNames,
         timeAssumed,
+        measuredTimeUniformNames,
+        timeUniformsOut,
       });
       fragColor = lowererF.lower().fragColor;
       addNotes(lowererF.notes);
@@ -3835,6 +3908,7 @@ export function compileGlslToTsl(input: GlslToTslInput): GlslToTslResult {
       hasEmissive,
       hasPosition,
       usesTime: validated.graph.usesTime,
+      timeUniforms: [...timeUniformsOut],
       unlit: !input.additive && fragColor !== null,
       notes,
     };
@@ -3866,6 +3940,16 @@ export function compileGlslToTsl(input: GlslToTslInput): GlslToTslResult {
  */
 function srgbDecodeClamped(ssa: TslSsaBuilder, rgb: SsaVal): SsaVal {
   const st = 'fragment' as const;
+  if (rgb.constVal) {
+    return ssa.constVec(
+      rgb.constVal.map((v) => {
+        const x = Math.min(1, Math.max(0, v));
+        return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+      }),
+      1,
+      st,
+    );
+  }
   const c = ssa.op('clamp', rgb.type, [rgb, ssa.constScalar(0, 1, st), ssa.constScalar(1, 1, st)], 1, st);
   const lo = ssa.binary('div', c, ssa.constScalar(12.92, 1, st), 1, st);
   const hiBase = ssa.binary(

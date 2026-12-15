@@ -2162,11 +2162,18 @@ mod html_lint {
                 .expect("RectAreaLight spot light parsed");
             assert_eq!(rect_light.rect_width, Some(4.0));
             assert_eq!(rect_light.rect_height, Some(2.0));
+            // Flux-matched spot intensity I = L * w * h (2 * 4 * 2 = 16).
+            assert!(
+                (rect_light.intensity - 16.0).abs() < 1e-3,
+                "expected RectAreaLight spot intensity 16.0, got {}",
+                rect_light.intensity
+            );
 
-            // USDZ emits native OpenUSD def RectLight
+            // USDZ emits native OpenUSD def RectLight with original luminance.
             let usdz = transcode_three_to_usdz(script).expect("C4 script compiles to USDZ");
             let usdz_text = String::from_utf8_lossy(&usdz);
             assert!(usdz_text.contains("def RectLight \"StudioSoftbox\""));
+            assert!(usdz_text.contains("float inputs:intensity = 2.0"));
             assert!(usdz_text.contains("float inputs:width = 4.0"));
             assert!(usdz_text.contains("float inputs:height = 2.0"));
         }

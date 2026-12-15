@@ -965,7 +965,7 @@ const buildExportGLB = async (el: any, maxTex?: number, includeBg = true): Promi
   if (hasPrimary && el.currentModel) {
     const raw = el.currentModel;
     const glbData: GLBData = raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)
-      ? toGLBData(raw)
+      ? toGLBData(raw, {skipRequiredDecoderCheck: true})
       : typeof raw === 'object' && 'gltf' in raw
         ? (raw as GLBData)
         : (() => { throw new Error('Current model cannot be exported as glTF/GLB.'); })();
@@ -3191,7 +3191,8 @@ export class ThreeLiveElement extends BaseElement {
       return new Blob([packedBuf], {type: 'model/gltf-binary'});
     }
     // Materialize into self-contained glTF JSON with base64-embedded buffer URI.
-    const materialized = toGLBData(packedBuf);
+    // Re-encoding only (never decodes payloads): skip the decoder gate.
+    const materialized = toGLBData(packedBuf, {skipRequiredDecoderCheck: true});
     let jsonGltf = materialized.gltf;
     if (
       materialized.bin &&

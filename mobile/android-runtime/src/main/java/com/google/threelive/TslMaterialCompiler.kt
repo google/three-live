@@ -637,6 +637,18 @@ object TslMaterialCompiler {
     val anyReach =
       BooleanArray(graph.nodes.size) { graph.fragmentReachable[it] || graph.vertexReachable[it] }
     val helpers = emitGlslHelpers(graph.nodes, anyReach, graph.usesTime)
+    // SHADE-R-4: fragment positionLocal / normalLocal are object-space values
+    // interpolated from the vertex stage (custom Filament variables), not the
+    // world position / normal.
+    fun fragmentUsesBuiltin(b: String): Boolean =
+      graph.nodes.indices.any {
+        graph.fragmentReachable[it] && graph.nodes[it].op == "builtin" && graph.nodes[it].builtin == b
+      }
+    val fragPL = fragmentUsesBuiltin("positionLocal")
+    val fragNL = fragmentUsesBuiltin("normalLocal")
+    val variableNames = ArrayList<String>()
+    if (fragPL) variableNames.add("tslPosLocal")
+    if (fragNL) variableNames.add("tslNrmLocal")
 
     val sb = StringBuilder(4096)
     sb.append("material {\n")
@@ -646,6 +658,9 @@ object TslMaterialCompiler {
     sb.append("    culling : ").append(culling).append(",\n")
     if (doubleSided) sb.append("    doubleSided : true,\n")
     sb.append("    requires : [ uv0, color ],\n")
+    if (variableNames.isNotEmpty()) {
+      sb.append("    variables : [ ").append(variableNames.joinToString(", ")).append(" ],\n")
+    }
     sb.append("    parameters : [\n")
     sb.append(paramDecls.joinToString(",\n")).append("\n")
     sb.append("    ]\n")
@@ -673,6 +688,21 @@ object TslMaterialCompiler {
         .append("        material.worldPosition.xyz = (_m * vec4(_t")
         .append(pOut)
         .append(", 1.0)).xyz;\n")
+      if (fragPL) sb.append("        material.tslPosLocal = vec4(_t").append(pOut).append(", 0.0);\n")
+      if (fragNL) sb.append("        material.tslNrmLocal = vec4(_tslNL, 0.0);\n")
+      sb.append("    }\n")
+      sb.append("}\n\n")
+    } else if (variableNames.isNotEmpty()) {
+      sb.append("vertex {\n")
+      sb.append("    void materialVertex(inout MaterialVertexInputs material) {\n")
+      if (fragPL) sb.append("        material.tslPosLocal = vec4(getPosition().xyz, 0.0);\n")
+      if (fragNL) {
+        sb.append("        mat4 _m = getWorldFromModelMatrix();\n")
+        sb.append("        vec3 _tslNW = length(material.worldNormal) > 1e-5 ? normalize(material.worldNormal) : vec3(0.0, 1.0, 0.0);\n")
+        sb.append("        vec3 _tslRawNL = transpose(mat3(_m)) * _tslNW;\n")
+        sb.append("        vec3 _tslNL = length(_tslRawNL) > 1e-5 ? normalize(_tslRawNL) : vec3(0.0, 1.0, 0.0);\n")
+        sb.append("        material.tslNrmLocal = vec4(_tslNL, 0.0);\n")
+      }
       sb.append("    }\n")
       sb.append("}\n\n")
     }
@@ -683,9 +713,13 @@ object TslMaterialCompiler {
     sb.append("        prepareMaterial(material);\n")
     if (graph.fragmentReachable.any { it }) {
       sb.append("        vec3 _tslPW = getWorldPosition();\n")
-      sb.append("        vec3 _tslPL = _tslPW;\n")
+      sb.append(if (fragPL) "        vec3 _tslPL = variable_tslPosLocal.xyz;\n" else "        vec3 _tslPL = _tslPW;\n")
       sb.append("        vec3 _tslNW = shading_normal;\n")
-      sb.append("        vec3 _tslNL = _tslNW;\n")
+      sb.append(
+        if (fragNL)
+          "        vec3 _tslNL = length(variable_tslNrmLocal.xyz) > 1e-5 ? normalize(variable_tslNrmLocal.xyz) : vec3(0.0, 1.0, 0.0);\n"
+        else "        vec3 _tslNL = _tslNW;\n"
+      )
       sb.append("        vec3 _tslVD = shading_view;\n")
       sb.append("        vec2 _tslUV = getUV0();\n")
       sb.append("        vec4 _tslVC = getColor();\n")
@@ -827,7 +861,7 @@ object TslMaterialCompiler {
     }
     if (needNoise3) {
       out.add(
-        "    float _tslSNoise3(vec3 v){const float c0=0.16666667,c1=0.33333334,ns=0.14285715;float s=(v.x+v.y+v.z)*c1,i0=floor(v.x+s),i1=floor(v.y+s),i2=floor(v.z+s),t=(i0+i1+i2)*c0;vec3 p0=v-vec3(i0,i1,i2)+t,g=step(p0.yzx,p0.xyz),l=1.0-g.zxy,a1=min(g,l),a2=max(g,l),p1=p0-a1+c0,p2=p0-a2+c1,p3=p0-0.5;i0=_tslM289(i0);i1=_tslM289(i1);i2=_tslM289(i2);vec4 hs=vec4(_tslPerm(_tslPerm(_tslPerm(i2)+i1)+i0),_tslPerm(_tslPerm(_tslPerm(i2+a1.z)+i1+a1.y)+i0+a1.x),_tslPerm(_tslPerm(_tslPerm(i2+a2.z)+i1+a2.y)+i0+a2.x),_tslPerm(_tslPerm(_tslPerm(i2+1.0)+i1+1.0)+i0+1.0));float sum=0.0;for(int k=0;k<4;k++){float pk=hs[k],j=pk-49.0*floor(pk*ns*ns),x_=floor(j*ns),y_=floor(j-7.0*x_),gx=x_*(2.0/7.0)+(1.0/7.0)-1.0,gy=y_*(2.0/7.0)+(1.0/7.0)-1.0,gz=1.0-abs(gx)-abs(gy),sz=gz<0.0?1.0:0.0;gx-=sz*(gx>=0.0?1.0:-1.0);gy-=sz*(gy>=0.0?1.0:-1.0);float inv=1.7928429-0.85373473*(gx*gx+gy*gy+gz*gz);vec3 q=k==0?p0:(k==1?p1:(k==2?p2:p3));float m=max(0.6-dot(q,q),0.0);m=m*m;m=m*m;sum+=m*inv*(gx*q.x+gy*q.y+gz*q.z);}return clamp(0.5+21.0*sum,0.0,1.0);}"
+        "    float _tslSNoise3(vec3 v){const float c0=0.16666667,c1=0.33333334,ns=0.14285715;float s=(v.x+v.y+v.z)*c1,i0=floor(v.x+s),i1=floor(v.y+s),i2=floor(v.z+s),t=(i0+i1+i2)*c0;vec3 p0=v-vec3(i0,i1,i2)+t,g=step(p0.yzx,p0.xyz),l=1.0-g.zxy,a1=min(g,l),a2=max(g,l),p1=p0-a1+c0,p2=p0-a2+c1,p3=p0-0.5;i0=_tslM289(i0);i1=_tslM289(i1);i2=_tslM289(i2);vec4 hs=vec4(_tslPerm(_tslPerm(_tslPerm(i2)+i1)+i0),_tslPerm(_tslPerm(_tslPerm(i2+a1.z)+i1+a1.y)+i0+a1.x),_tslPerm(_tslPerm(_tslPerm(i2+a2.z)+i1+a2.y)+i0+a2.x),_tslPerm(_tslPerm(_tslPerm(i2+1.0)+i1+1.0)+i0+1.0));float sum=0.0;for(int k=0;k<4;k++){float pk=hs[k],j=pk-49.0*floor(pk*ns*ns),x_=floor(j*ns),y_=floor(j-7.0*x_),gx=x_*(2.0/7.0)+(1.0/14.0-1.0),gy=y_*(2.0/7.0)+(1.0/14.0-1.0),gz=1.0-abs(gx)-abs(gy),sz=gz<=0.0?1.0:0.0;gx-=sz*(gx>=0.0?1.0:-1.0);gy-=sz*(gy>=0.0?1.0:-1.0);float inv=1.7928429-0.85373473*(gx*gx+gy*gy+gz*gz);vec3 q=k==0?p0:(k==1?p1:(k==2?p2:p3));float m=max(0.6-dot(q,q),0.0);m=m*m;m=m*m;sum+=m*inv*(gx*q.x+gy*q.y+gz*q.z);}return clamp(0.5+21.0*sum,0.0,1.0);}"
       )
     }
     if (needVoronoi) {

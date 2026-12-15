@@ -868,6 +868,148 @@ export function detectAnimateTakesDt(
   }
 }
 
+/** glslToTsl input for a ShaderMaterial / RawShaderMaterial in sceneToGLB. */
+function glslToTslInputFor(
+  // tslint:disable-next-line:no-any THREE ShaderMaterial
+  m: any,
+  sceneHasProceduralAnimate: boolean,
+  measuredTimeUniformNames?: readonly string[],
+) {
+  return {
+    vertexShader: m.vertexShader,
+    fragmentShader: m.fragmentShader,
+    uniforms: m.uniforms,
+    transparent: Boolean(m.transparent),
+    additive: m.blending === 2,
+    materialLabel: m.name || m.type || 'ShaderMaterial',
+    maxSourceChars: securityLimits.maxGlslSourceChars,
+    maxUnroll: securityLimits.maxGlslUnroll,
+    defines: m.defines,
+    rawShader: Boolean(m.isRawShaderMaterial || m.type === 'RawShaderMaterial'),
+    glslVersion: m.glslVersion ?? null,
+    ...(sceneHasProceduralAnimate ? {} : {timeUniformNames: []}),
+    ...(measuredTimeUniformNames && measuredTimeUniformNames.length > 0
+      ? {measuredTimeUniformNames}
+      : {}),
+  };
+}
+
+/**
+ * SHADE-R-2: GLSL uniforms that animate() rewrites every frame. extras.tsl was
+ * built from their static values, so either (a) the sampled float equals the
+ * elapsed seconds at every baked step -> re-transpile with the uniform mapped
+ * to the TSL `time` builtin (exact), or (b) emit a TL115 warning naming the
+ * uniform that is exported frozen.
+ */
+function reportAnimatedShaderUniforms(
+  probes: ReadonlyArray<{
+    readonly mi: number;
+    readonly name: string;
+    readonly initialFlat: readonly number[];
+    readonly samples: ReadonlyArray<readonly number[] | null>;
+  }>,
+  times: Float32Array,
+  animateRanAt: readonly boolean[],
+  // tslint:disable-next-line:no-any THREE materials
+  materialObjects: readonly any[],
+  // tslint:disable-next-line:no-any glTF material defs
+  materials: readonly any[],
+  timeUniformsByMat: ReadonlyMap<number, readonly string[]>,
+  push: (d: LoweringDiagnostic) => void,
+): void {
+  const timeByMat = new Map<number, string[]>();
+  const frozenByMat = new Map<number, string[]>();
+  for (const p of probes) {
+    let changed = false;
+    let tracksTime = p.initialFlat.length === 1;
+    let ranAny = false;
+    for (let s = 0; s < p.samples.length; s++) {
+      const v = p.samples[s];
+      if (!v) continue;
+      if (v.length !== p.initialFlat.length) {
+        changed = true;
+        tracksTime = false;
+        continue;
+      }
+      for (let k = 0; k < v.length; k++) {
+        if (Math.abs(v[k]! - p.initialFlat[k]!) > 1e-6) changed = true;
+      }
+      if (animateRanAt[s]) {
+        ranAny = true;
+        if (v.length !== 1 || Math.abs(v[0]! - times[s]!) > 1e-3 * Math.max(1, times[s]!)) {
+          tracksTime = false;
+        }
+      }
+    }
+    if (!changed) continue;
+    const alreadyTime = (timeUniformsByMat.get(p.mi) ?? []).includes(p.name);
+    if (alreadyTime) {
+      if (!(tracksTime && ranAny)) {
+        const m = materialObjects[p.mi];
+        const label = m?.name || m?.type || 'ShaderMaterial';
+        push({
+          code: 'TL115',
+          severity: 'warning',
+          symbol: `${m?.type || 'ShaderMaterial'}.timeScale.${p.name}`,
+          nodeName: label,
+          message: `GLSL uniform '${p.name}' on '${label}' is mapped to the TSL time builtin (elapsed seconds), but animate() writes a different value (scaled/offset clock), so it animates at a different rate.`,
+          hint: 'Set the uniform to the elapsed seconds, or author a THREE.TSL node material.',
+        });
+      }
+      continue;
+    }
+    const bucket = tracksTime && ranAny ? timeByMat : frozenByMat;
+    const list = bucket.get(p.mi) ?? [];
+    list.push(p.name);
+    bucket.set(p.mi, list);
+  }
+  const glslFn = getSharedRegistry().glslToTsl;
+  for (const [mi, names] of timeByMat) {
+    const m = materialObjects[mi];
+    const extras = materials[mi]?.extras;
+    const pending = names;
+    const res = glslFn ? glslFn(glslToTslInputFor(m, true, pending)) : null;
+    const label = m?.name || m?.type || 'ShaderMaterial';
+    if (res?.ok && res.graph && extras) {
+      const timeSet = new Set(Array.isArray(res.timeUniforms) ? res.timeUniforms : []);
+      const mapped = pending.filter((n) => timeSet.has(n));
+      const unmapped = pending.filter((n) => !timeSet.has(n));
+      if (mapped.length > 0) {
+        extras.tsl = res.graph;
+        push({
+          code: 'TL115',
+          severity: 'warning',
+          symbol: `${m?.type || 'ShaderMaterial'}.measuredTime`,
+          nodeName: label,
+          message: `GLSL uniform(s) ${mapped.map((n) => `'${n}'`).join(', ')} on '${label}' are set to the elapsed seconds by animate() every frame and are mapped to the TSL time builtin; the portable glTF fallback texture/factor stays frozen.`,
+          hint: 'Name per-frame clock uniforms uTime (or author THREE.TSL) to make the intent explicit.',
+        });
+      }
+      if (unmapped.length > 0) {
+        const list = frozenByMat.get(mi) ?? [];
+        list.push(...unmapped);
+        frozenByMat.set(mi, list);
+      }
+    } else {
+      const list = frozenByMat.get(mi) ?? [];
+      list.push(...pending);
+      frozenByMat.set(mi, list);
+    }
+  }
+  for (const [mi, names] of frozenByMat) {
+    const m = materialObjects[mi];
+    const label = m?.name || m?.type || 'ShaderMaterial';
+    push({
+      code: 'TL115',
+      severity: 'warning',
+      symbol: `${m?.type || 'ShaderMaterial'}.frozenUniforms`,
+      nodeName: label,
+      message: `GLSL uniform(s) ${names.map((n) => `'${n}'`).join(', ')} on '${label}' change every frame in animate() but extras.tsl exports their static values, so the shader renders frozen.`,
+      hint: 'Drive the value from a uniform set to elapsed seconds (mapped to TSL time) or author a THREE.TSL node material.',
+    });
+  }
+}
+
 interface ResolvedAnimateFn {
   // tslint:disable-next-line:no-any
   readonly fn: (arg: number) => any;
@@ -1154,6 +1296,8 @@ export function auditSceneForLowering(
             maxSourceChars: securityLimits.maxGlslSourceChars,
             maxUnroll: securityLimits.maxGlslUnroll,
             defines: m.defines,
+            rawShader: sym === 'RawShaderMaterial',
+            glslVersion: m.glslVersion ?? null,
             ...(sceneHasProceduralAnimate ? {} : {timeUniformNames: []}),
           });
           if (res?.ok) {
@@ -1181,6 +1325,36 @@ export function auditSceneForLowering(
             const portableFallbacks =
               (options?.portability ?? 'portable') === 'portable' &&
               options?.bakeStaticShadersToTexture !== false;
+            // SHADE-R-8: normalize(mat3(modelMatrix) * normal) is mapped to
+            // normalWorld (inverse-transpose); they agree only without
+            // non-uniform scale on the mesh or its ancestors.
+            if (
+              Array.isArray(res.graph?.nodes) &&
+              res.graph.nodes.some(
+                (n: any) => n?.op === 'builtin' && n?.name === 'normalWorld',
+              )
+            ) {
+              let nonUniform = false;
+              for (let a = obj, d = 0; a && d < 256 && !nonUniform; a = a.parent, d++) {
+                const s = a.scale;
+                if (!s) continue;
+                const sx = Math.abs(Number(s.x ?? 1));
+                const sy = Math.abs(Number(s.y ?? 1));
+                const sz = Math.abs(Number(s.z ?? 1));
+                const mx = Math.max(sx, sy, sz);
+                if (mx > 0 && Math.min(sx, sy, sz) / mx < 1 - 1e-4) nonUniform = true;
+              }
+              if (nonUniform) {
+                push({
+                  code: 'TL115',
+                  severity: 'warning',
+                  symbol: `${sym}.nonUniformNormal`,
+                  nodeName,
+                  message: `GLSL ${sym}${nodeName ? ` on '${nodeName}'` : ''} transforms normals with mat3(modelMatrix), which is exported as the world normal (inverse-transpose); with this mesh's non-uniform scale the shading normals differ from Three.js.`,
+                  hint: 'Use a uniform scale, bake the scale into the geometry, or author a THREE.TSL node material.',
+                });
+              }
+            }
             if (res.hasPosition) {
               push({
                 code: 'TL115',
@@ -1285,12 +1459,26 @@ export function auditSceneForLowering(
         // SHADE-14: the toon ramp modulates the albedo of a lit material, so
         // the renderer's own Lambert term still applies: always approximate.
         const gmLinear = Number(m.gradientMap?.magFilter ?? 1003) !== 1003;
+        // SHADE-R-9: mirror readToonGradientTexels -- without CPU pixel data
+        // the default two-tone ramp is exported instead of the gradientMap.
+        const gmReadable = Boolean(
+          m.gradientMap &&
+            gmData &&
+            typeof gmData.length === 'number' &&
+            gmW > 0 &&
+            gmData.length >= gmW * gmCh,
+        );
+        const toonRamp = gmReadable
+          ? 'gradientMap .r texels, nearest-sampled'
+          : m.gradientMap
+            ? 'two tones 0.7 / 1.0 with the edge at N.L = 0.4, because the gradientMap has no CPU-readable pixel data and is not exported'
+            : 'two tones 0.7 / 1.0 with the edge at N.L = 0.4';
         push({
           code: 'TL113',
           severity: 'warning',
           symbol: 'MeshToonMaterial',
           nodeName,
-          message: `MeshToonMaterial${nodeName ? ` on '${nodeName}'` : ''} is approximated: the Three.js gradient ramp (${m.gradientMap ? 'gradientMap .r texels, nearest-sampled' : 'two tones 0.7 / 1.0 with the edge at N.L = 0.4'}) of a single key light modulates the albedo of a lit PBR material${hasMultiColorGrad ? '; multi-color gradientMap channels other than red are ignored' : ''}${sceneLightCount > 1 ? '; additional lights do not use the ramp' : ''}${gmLinear ? '; linear gradientMap filtering is sampled as nearest' : ''}.`,
+          message: `MeshToonMaterial${nodeName ? ` on '${nodeName}'` : ''} is approximated: the Three.js gradient ramp (${toonRamp}) of a single key light modulates the albedo of a lit PBR material${gmReadable && hasMultiColorGrad ? '; multi-color gradientMap channels other than red are ignored' : ''}${sceneLightCount > 1 ? '; additional lights do not use the ramp' : ''}${gmReadable && gmLinear ? '; linear gradientMap filtering is sampled as nearest' : ''}.`,
           hint: 'Use THREE.TSL for exact cel shading.',
         });
       } else if (m.isMeshNormalMaterial || mType === 'MeshNormalMaterial') {
@@ -1763,6 +1951,8 @@ function serializeScene(
   const materials: any[] = [];
   const materialObjects: Array<Material | null> = [];
   const matMap = new Map<Material, number>();
+  // SHADE-R-2: GLSL uniforms already mapped to the TSL time builtin per material.
+  const glslTimeUniformsByMat = new Map<number, readonly string[]>();
   let defaultMatIdx: number | null = null;
   const images: Array<Record<string, unknown>> = [];
   const rawImagesOut: Array<{width: number; height: number; data: Uint8Array} | undefined> = [];
@@ -2635,20 +2825,14 @@ function serializeScene(
             ))) ||
         (cleanVs.length > 0 && /\bgl_Position\b/.test(cleanVs));
       if (glslFn && hasCustomBody) {
-        const res = glslFn({
-          vertexShader: (m as any).vertexShader,
-          fragmentShader: (m as any).fragmentShader,
-          uniforms: (m as any).uniforms,
-          transparent: Boolean(m.transparent),
-          additive: (m as any).blending === 2,
-          materialLabel: m.name || m.type || 'ShaderMaterial',
-          maxSourceChars: securityLimits.maxGlslSourceChars,
-          maxUnroll: securityLimits.maxGlslUnroll,
-          defines: (m as any).defines,
-          ...(sceneHasProceduralAnimate ? {} : {timeUniformNames: []}),
-        });
+        const res = glslFn(
+          glslToTslInputFor(m, sceneHasProceduralAnimate),
+        );
         if (res?.ok && res.graph) {
           matExtras.tsl = res.graph;
+          if (Array.isArray(res.timeUniforms)) {
+            glslTimeUniformsByMat.set(matIdx, res.timeUniforms);
+          }
           if (res.unlit) nonPbrUnlit = true;
           if (res.hasOpacity) shaderHasOpacity = true;
           validatedTslForBake = res.validated ?? null;
@@ -5038,6 +5222,70 @@ function serializeScene(
             animateFn,
             resolvedAnim.isGlobalAnimate ? getCapturedAnimateSource() : null,
           );
+    // SHADE-R-2: GLSL uniforms written by animate() each frame. extras.tsl
+    // captured their static values, so sample them alongside the bake.
+    interface ShaderUniformProbe {
+      readonly mi: number;
+      readonly name: string;
+      // tslint:disable-next-line:no-any THREE uniform holder
+      readonly holder: any;
+      readonly initial: unknown;
+      readonly initialFlat: number[];
+      readonly samples: Array<number[] | null>;
+    }
+    const flattenUniform = (v: unknown): number[] | null => {
+      if (typeof v === 'number') return [v];
+      if (typeof v === 'boolean') return [v ? 1 : 0];
+      if (Array.isArray(v) && v.length <= 16) {
+        return v.every((x) => typeof x === 'number') ? (v as number[]).slice() : null;
+      }
+      if (v && typeof v === 'object') {
+        const o = v as Record<string, unknown>;
+        if (Array.isArray(o.elements) && o.elements.length <= 16) {
+          return (o.elements as unknown[]).map((x) => Number(x));
+        }
+        const keys = typeof o.r === 'number' ? ['r', 'g', 'b'] : ['x', 'y', 'z', 'w'];
+        const out: number[] = [];
+        for (const k of keys) if (typeof o[k] === 'number') out.push(o[k] as number);
+        return out.length > 0 ? out : null;
+      }
+      return null;
+    };
+    const cloneUniform = (v: unknown): unknown =>
+      v && typeof v === 'object' && typeof (v as {clone?: unknown}).clone === 'function'
+        ? (v as {clone: () => unknown}).clone()
+        : Array.isArray(v)
+          ? v.slice()
+          : v;
+    const uniformProbes: ShaderUniformProbe[] = [];
+    for (let mi = 0; mi < materialObjects.length && uniformProbes.length < 256; mi++) {
+      const mo = materialObjects[mi] as any;
+      const mdef = materials[mi] as any;
+      if (!mo || !mdef?.extras?.tsl) continue;
+      if (!(mo.isShaderMaterial || mo.isRawShaderMaterial)) continue;
+      const us = mo.uniforms;
+      if (!us || typeof us !== 'object') continue;
+      const liveUniforms = new Set<string>([
+        ...Object.keys(mdef.extras.tsl.uniforms ?? {}),
+        ...(glslTimeUniformsByMat.get(mi) ?? []),
+      ]);
+      for (const name of Object.keys(us)) {
+        if (!liveUniforms.has(name)) continue;
+        const holder = us[name];
+        if (!holder || typeof holder !== 'object' || !('value' in holder)) continue;
+        const flat = flattenUniform(holder.value);
+        if (!flat) continue;
+        uniformProbes.push({
+          mi,
+          name,
+          holder,
+          initial: cloneUniform(holder.value),
+          initialFlat: flat,
+          samples: new Array(numSteps).fill(null),
+        });
+      }
+    }
+    const animateRanAt: boolean[] = new Array(numSteps).fill(false);
     const savedSimTime = getSimTimeMs();
     const savedInStep = isInStep();
     const skipStepZero = resolvedAnim.isRaf && wasProbedAtZero();
@@ -5059,9 +5307,13 @@ function serializeScene(
             const arg1 = takesDt ? t : dt;
             (animateFn as (a: number, b: number) => unknown)(arg0, arg1);
             consecutiveErrors = 0;
+            animateRanAt[step] = true;
           } catch (_) {
             consecutiveErrors++;
           }
+        }
+        for (const up of uniformProbes) {
+          up.samples[step] = flattenUniform(up.holder.value);
         }
         for (let i = 0; i < nodeObjects.length; i++) {
           const o = nodeObjects[i];
@@ -5462,6 +5714,33 @@ function serializeScene(
       setSimTimeMs(savedSimTime);
       setInStep(savedInStep);
       setProbedAtZero(false);
+      // SHADE-R-2: restore sampled uniforms and report the animated ones.
+      for (const up of uniformProbes) {
+        const cur = up.holder.value;
+        if (
+          cur &&
+          typeof cur === 'object' &&
+          typeof cur.copy === 'function' &&
+          up.initial &&
+          typeof up.initial === 'object'
+        ) {
+          cur.copy(up.initial);
+        } else if (Array.isArray(cur) && Array.isArray(up.initial)) {
+          cur.length = 0;
+          cur.push(...up.initial);
+        } else {
+          up.holder.value = up.initial;
+        }
+      }
+      reportAnimatedShaderUniforms(
+        uniformProbes,
+        times,
+        animateRanAt,
+        materialObjects,
+        materials,
+        glslTimeUniformsByMat,
+        pushBakeDiag,
+      );
       // Restore all snapshotted node, morph, material, light, and vertex-buffer state
       for (let di = 0; di < deformEntries.length; di++) {
         const de = deformEntries[di]!;

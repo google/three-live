@@ -1433,10 +1433,13 @@ pub fn tsl_simplex_noise_3d(vx: f32, vy: f32, vz: f32) -> f32 {
         let j = pk - 49.0 * (pk * ns * ns).floor();
         let x_ = (j * ns).floor();
         let y_ = (j - 7.0 * x_).floor();
-        let mut gx_k = x_ * (2.0 / 7.0) + (1.0 / 7.0) - 1.0;
-        let mut gy_k = y_ * (2.0 / 7.0) + (1.0 / 7.0) - 1.0;
+        // webgl-noise: ns = (2/7, 1/14 - 1, 1/7); sh = -step(h, 0) (h <= 0).
+        // Parenthesize (1/14 - 1) to match ns.y = n_ * 0.5 - 1.0 in f32 on the
+        // 7 equatorial lattice points where exact h == 0.
+        let mut gx_k = x_ * (2.0 / 7.0) + (1.0 / 14.0 - 1.0);
+        let mut gy_k = y_ * (2.0 / 7.0) + (1.0 / 14.0 - 1.0);
         let gz_k = 1.0 - gx_k.abs() - gy_k.abs();
-        let sz = if gz_k < 0.0 { 1.0 } else { 0.0 };
+        let sz = if gz_k <= 0.0 { 1.0 } else { 0.0 };
         gx_k -= sz * if gx_k >= 0.0 { 1.0 } else { -1.0 };
         gy_k -= sz * if gy_k >= 0.0 { 1.0 } else { -1.0 };
         let inv = taylor_inv_sqrt(gx_k * gx_k + gy_k * gy_k + gz_k * gz_k);
@@ -2041,4 +2044,81 @@ pub fn register_native_tsl_callables(
         NativeFunction::from_fn_ptr(native_bake_tsl_pbr),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Literal f32 port of canonical webgl-noise `snoise(vec3)` (`+10.0` permute).
+    fn webgl_noise_3d_ref(vx: f32, vy: f32, vz: f32) -> f32 {
+        let s = (vx + vy + vz) / 3.0;
+        let i = [(vx + s).floor(), (vy + s).floor(), (vz + s).floor()];
+        let t = (i[0] + i[1] + i[2]) / 6.0;
+        let x0 = [vx - i[0] + t, vy - i[1] + t, vz - i[2] + t];
+        let g: [f32; 3] = [
+            if x0[0] >= x0[1] { 1.0 } else { 0.0 },
+            if x0[1] >= x0[2] { 1.0 } else { 0.0 },
+            if x0[2] >= x0[0] { 1.0 } else { 0.0 },
+        ];
+        let l = [1.0 - g[0], 1.0 - g[1], 1.0 - g[2]];
+        let i1 = [g[0].min(l[2]), g[1].min(l[0]), g[2].min(l[1])];
+        let i2 = [g[0].max(l[2]), g[1].max(l[0]), g[2].max(l[1])];
+        let xs = [
+            x0,
+            [x0[0] - i1[0] + 1.0 / 6.0, x0[1] - i1[1] + 1.0 / 6.0, x0[2] - i1[2] + 1.0 / 6.0],
+            [x0[0] - i2[0] + 1.0 / 3.0, x0[1] - i2[1] + 1.0 / 3.0, x0[2] - i2[2] + 1.0 / 3.0],
+            [x0[0] - 0.5, x0[1] - 0.5, x0[2] - 0.5],
+        ];
+        let im = [mod289(i[0]), mod289(i[1]), mod289(i[2])];
+        let off = [[0.0, 0.0, 0.0], i1, i2, [1.0, 1.0, 1.0]];
+        // Exact f32 rounding of webgl-noise's `0.142857142857` (== 1.0_f32 / 7.0).
+        let n_: f32 = 0.142_857_15;
+        let nsx = n_ * 2.0;
+        let nsy = n_ * 0.5 - 1.0;
+        let mut sum = 0.0f32;
+        for k in 0..4 {
+            let o = off[k];
+            let p = permute(permute(permute(im[2] + o[2]) + im[1] + o[1]) + im[0] + o[0]);
+            let j = p - 49.0 * (p * n_ * n_).floor();
+            let x_ = (j * n_).floor();
+            let y_ = (j - 7.0 * x_).floor();
+            let x = x_ * nsx + nsy;
+            let y = y_ * nsx + nsy;
+            let h = 1.0 - x.abs() - y.abs();
+            let sh = if h <= 0.0 { -1.0 } else { 0.0 };
+            let gx = x + (x.floor() * 2.0 + 1.0) * sh;
+            let gy = y + (y.floor() * 2.0 + 1.0) * sh;
+            let nrm = taylor_inv_sqrt(gx * gx + gy * gy + h * h);
+            let q = xs[k];
+            let m = (0.6 - (q[0] * q[0] + q[1] * q[1] + q[2] * q[2])).max(0.0);
+            let m = m * m;
+            sum += m * m * nrm * (gx * q[0] + gy * q[1] + h * q[2]);
+        }
+        (42.0 * sum).clamp(-1.0, 1.0)
+    }
+
+    #[test]
+    fn simplex_noise_3d_matches_webgl_noise_f32() {
+        // (0.3, 0.7, 0.1) hits the (4, 6) equatorial lattice point (exact h == 0).
+        let eq = 2.0 * tsl_simplex_noise_3d(0.3, 0.7, 0.1) - 1.0;
+        assert!(
+            (eq - 0.193_032_15).abs() < 1e-4,
+            "equatorial lattice point (0.3, 0.7, 0.1): got {eq}"
+        );
+        let mut seed: u32 = 12345;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345) & 0x7fff_ffff;
+            (seed as f32 / 2_147_483_648.0) * 40.0 - 20.0
+        };
+        for _ in 0..400 {
+            let (x, y, z) = (next(), next(), next());
+            let got = 2.0 * tsl_simplex_noise_3d(x, y, z) - 1.0;
+            let want = webgl_noise_3d_ref(x, y, z);
+            assert!(
+                (got - want).abs() < 1e-4,
+                "mismatch at ({x}, {y}, {z}): got {got}, want {want}"
+            );
+        }
+    }
 }

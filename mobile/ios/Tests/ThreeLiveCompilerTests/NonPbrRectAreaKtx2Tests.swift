@@ -94,6 +94,7 @@ final class NonPbrRectAreaKtx2Tests: XCTestCase {
     let usdz = try await ThreeCompiler.compileUSDZ(Self.c4Script)
     let usdzText = String(decoding: usdz, as: UTF8.self)
     XCTAssertTrue(usdzText.contains("def RectLight \"StudioSoftbox\""))
+    XCTAssertTrue(usdzText.contains("float inputs:intensity = 2.0"))
     XCTAssertTrue(usdzText.contains("float inputs:width = 4.0"))
     XCTAssertTrue(usdzText.contains("float inputs:height = 2.0"))
   }

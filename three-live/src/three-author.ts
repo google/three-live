@@ -1881,6 +1881,26 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
 
     const materialRefs: RawThree.Material[] = [];
     let rawBakedShaderTexCount = 0;
+    // SHADE-10 / SHADE-R-7: same rule as sceneToGLB -- when nothing can step
+    // the scene (no rAF / animate() / interactivity.update), no uniform can
+    // advance, so conventional time-uniform names keep their static values.
+    let rawSceneAnimates =
+      typeof getRafCallback() === 'function' ||
+      typeof globalRoot.animate === 'function';
+    if (!rawSceneAnimates) {
+      const activeForTime = resolveActiveScene(
+        globalRoot.scene,
+        () => defaultScene,
+      );
+      if (typeof activeForTime?.userData?.animate === 'function') {
+        rawSceneAnimates = true;
+      }
+      activeForTime?.traverse?.((n: any) => {
+        if (typeof n?.userData?.interactivity?.update === 'function') {
+          rawSceneAnimates = true;
+        }
+      });
+    }
     const maxRawBakedShaderTex =
       securityLimits.maxBakedShaderTextures > 0
         ? securityLimits.maxBakedShaderTextures
@@ -1989,6 +2009,9 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
               maxSourceChars: securityLimits.maxGlslSourceChars,
               maxUnroll: securityLimits.maxGlslUnroll,
               defines: m.defines,
+              rawShader: sym === 'RawShaderMaterial',
+              glslVersion: m.glslVersion ?? null,
+              ...(rawSceneAnimates ? {} : {timeUniformNames: []}),
             });
             if (res.ok) {
               tslGraph = res.graph as unknown as Record<string, unknown>;
