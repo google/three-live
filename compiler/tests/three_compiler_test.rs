@@ -7204,10 +7204,13 @@ fn test_interior_pr5_appliances_lighting_millwork_and_tiles_compile_export() {
         closet.position.set(0, 0, -2.5);
         scene.add(closet);
 
-        // Verify all 5 new interior tile & terrazzo procedural presets run in Boa
-        for (const p of ['subwayTile', 'stackedTile', 'herringbone', 'hexTile', 'terrazzo']) {
+        // Verify interior tile, terrazzo, and bark procedural presets run in Boa
+        for (const p of ['subwayTile', 'stackedTile', 'herringbone', 'hexTile', 'terrazzo', 'bark']) {
             const set = THREE.ProceduralTexture[p]({ size: 32 });
             if (!set || !set.map) throw new Error('missing preset ' + p);
+            if (p === 'bark' && set.aoMap !== set.roughnessMap) {
+                throw new Error('bark must share orm as aoMap');
+            }
         }
     "#;
     let glb =
@@ -7216,6 +7219,51 @@ fn test_interior_pr5_appliances_lighting_millwork_and_tiles_compile_export() {
     let usdz = three_live_compiler::transcode_three_to_usdz(script)
         .expect("Interior PR5 modern home scene USDZ should succeed");
     assert!(usdz.len() > 10000 && &usdz[0..2] == b"PK");
+
+    // Verify bark exports shared occlusionTexture == metallicRoughnessTexture (zero extra PNG),
+    // carries KHR_texture_transform on repeat, and encodes real non-255 cavity AO in orm.R.
+    let bark_script = r#"
+        const maps = THREE.ProceduralTexture.bark({ size: 32, seed: 3, repeat: [3, 2] });
+        if (maps.aoMap !== maps.roughnessMap || maps.aoMap !== maps.metalnessMap) {
+            throw new Error('bark aoMap must alias ORM texture');
+        }
+        const orm = maps.aoMap.image._data;
+        let lo = 255, hi = 0;
+        for (let i = 0; i < orm.length; i += 4) { if (orm[i] < lo) lo = orm[i]; if (orm[i] > hi) hi = orm[i]; }
+        if (!(lo < 140 && hi > 235)) throw new Error('expected bark cavity AO range, got ' + lo + '..' + hi);
+        const mat = new THREE.MeshStandardMaterial(maps);
+        mat.name = 'BarkPresetMat';
+        scene.add(new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.2, 0.4), mat));
+        const decl = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), new THREE.MeshStandardMaterial({ color: 0xffffff }));
+        decl.material.name = 'BarkDeclMat';
+        decl.userData.xr = { material: { preset: 'bark', size: 32, seed: 3, repeat: [3, 2] } };
+        scene.add(decl);
+    "#;
+    let bark_glb = transcode_three_to_glb(bark_script).expect("bark GLB should succeed");
+    let json_len = u32::from_le_bytes(bark_glb[12..16].try_into().unwrap()) as usize;
+    let gltf: serde_json::Value = serde_json::from_slice(&bark_glb[20..20 + json_len]).unwrap();
+    for mname in ["BarkPresetMat", "BarkDeclMat"] {
+        let bark_mat = gltf["materials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == mname)
+            .unwrap_or_else(|| panic!("{mname} must be exported"));
+        let occ_idx = bark_mat["occlusionTexture"]["index"].as_u64();
+        let mr_idx = bark_mat["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"].as_u64();
+        assert!(
+            occ_idx.is_some() && occ_idx == mr_idx,
+            "{mname} occlusionTexture ({occ_idx:?}) must share metallicRoughnessTexture ({mr_idx:?})"
+        );
+        assert_eq!(
+            bark_mat["occlusionTexture"]["extensions"]["KHR_texture_transform"]["scale"],
+            serde_json::json!([3, 2])
+        );
+    }
+    assert_eq!(gltf["images"].as_array().unwrap().len(), 3, "bark must emit exactly 3 images");
+    let bark_usdz = three_live_compiler::transcode_three_to_usdz(bark_script)
+        .expect("bark USDZ should succeed");
+    assert!(bark_usdz.len() > 200 && &bark_usdz[0..2] == b"PK");
 }
 
 #[test]
