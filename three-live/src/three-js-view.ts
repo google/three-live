@@ -151,6 +151,7 @@ import {type GLTF, GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
   Material as SceneGraphMaterial,
   Model as SceneGraphModel,
+  type ModelEditState,
   Texture as SceneGraphTexture,
 } from './scene-graph';
 import {GroundedSkybox} from 'three/examples/jsm/objects/GroundedSkybox.js';
@@ -458,6 +459,12 @@ export interface AnimationActionState {
 }
 
 /** Mixer playback for the primary model and each extra model. */
+export interface MaterialEditSnapshot {
+  primary?: {state: ModelEditState | null; model: SceneGraphModel};
+  extras?: Array<{state: ModelEditState | null; model: SceneGraphModel} | null>;
+  owned?: Array<{tex: THREE.Texture; video?: HTMLVideoElement; facade?: SceneGraphTexture}>;
+}
+
 export interface AnimationPlaybackState {
   primary: AnimationActionState | null;
   extras: Array<AnimationActionState | null>;
@@ -918,6 +925,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private activeVideoCount = 0;
   private createdVideos = new Set<HTMLVideoElement>();
   private createdTextures = new Set<THREE.Texture>();
+  private createdTextureFacades = new Map<THREE.Texture, SceneGraphTexture>();
   private manualKtx2Loader: unknown = null;
   private playingAnimation = false;
   private animationName: string | null = null;
@@ -2202,6 +2210,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.gltf = null;
     this.gltfParser = null;
     this.sceneModel?.dispose();
+    this.sceneModel?.detachHeavyRefs();
     this.sceneModel = null;
     this.sceneModelMeshArr = null;
     this.activeVideoCount = 0;
@@ -2225,8 +2234,13 @@ export class ThreeJsView implements WebSceneRenderer {
       }
     }
     this.createdTextures.clear();
+    this.createdTextureFacades?.clear();
     this.meshObjects = [];
     const pr5 = vPr5(this);
+    for (const em of pr5.em) {
+      em.m?.dispose();
+      em.m?.detachHeavyRefs();
+    }
     pr5.pm = [];
     pr5.lg++;
     clearExtraEntries(this, (o) => this.disposeObjectSubtree(o));
@@ -6109,7 +6123,7 @@ export class ThreeJsView implements WebSceneRenderer {
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     this.createdTextures.add(tex);
-    return new SceneGraphTexture(
+    const wrapped = new SceneGraphTexture(
       () => {
         if (!this.destroyed) {
           this.render();
@@ -6125,6 +6139,8 @@ export class ThreeJsView implements WebSceneRenderer {
         },
       },
     );
+    (this.createdTextureFacades ??= new Map()).set(tex, wrapped);
+    return wrapped;
   }
 
   /** Loads an image or KTX2 texture into a scene-graph `Texture` facade. */
@@ -6634,6 +6650,19 @@ export class ThreeJsView implements WebSceneRenderer {
         (this.opts as {onVariantChange?: (n: string | null) => void}).onVariantChange?.(name);
       },
       rasterizeTexture: (t, w, h) => this.rasterizeTextureToCanvas(t, w, h),
+      onEmissiveChange: (m, kind) => {
+        const std = m as THREE.MeshStandardMaterial;
+        if (kind === 'color' && this.originalEmissives.has(m) && std.emissive) {
+          this.originalEmissives.set(m, std.emissive.clone());
+        } else if (
+          kind === 'intensity' &&
+          this.originalEmissiveIntensities.has(m) &&
+          typeof std.emissiveIntensity === 'number'
+        ) {
+          this.originalEmissiveIntensities.set(m, std.emissiveIntensity);
+          if (this.timeOfDay !== null) this.applyDaylight();
+        }
+      },
       upgradeMaterial: (m) => {
         const phys = new _T_MeshPhysicalMaterial();
         _T_MeshStandardMaterial.prototype.copy.call(phys, m);
@@ -6654,13 +6683,156 @@ export class ThreeJsView implements WebSceneRenderer {
     });
   }
 
-  public getModel(): SceneGraphModel {
+  /**
+   * Captures scene-graph material edits (primary + `<extra-model>`) for a
+   * viewer rebuild (context restore / pool rehydrate). Returns `null` when
+   * the model API was never exposed or mutated so unedited models incur zero
+   * snapshot or memory overhead.
+   */
+  public captureMaterialEdits(): MaterialEditSnapshot | null {
+    const authored = {
+      emissive: (m: THREE.Material) => this.originalEmissives.get(m),
+      emissiveIntensity: (m: THREE.Material) => this.originalEmissiveIntensities.get(m),
+    };
+    const p = this.sceneModel;
+    const primary =
+      p && (p._exposed || p._dirty)
+        ? {state: p._dirty ? p.captureEdits(authored) : null, model: p}
+        : undefined;
+    const ems = vPr5(this).em;
+    const hasExtras = ems.some((e) => e.m && (e.m._exposed || e.m._dirty));
+    const extras = hasExtras
+      ? ems.map((e) =>
+          e.m && (e.m._exposed || e.m._dirty)
+            ? {state: e.m._dirty ? e.m.captureEdits(authored) : null, model: e.m}
+            : null,
+        )
+      : undefined;
+    if (!primary && !extras) return null;
+    return {primary, extras};
+  }
+
+  /**
+   * Transfers ownership of user-created textures/videos referenced by `snap`
+   * out of this viewer before `destroy()` so `clearScene()` does not dispose
+   * or stop them, and detaches heavy scene/parser refs from saved `Model`s.
+   */
+  public detachMaterialEditResources(snap: MaterialEditSnapshot | null | undefined): void {
+    if (!snap) return;
+    const states: Array<ModelEditState | null | undefined> = [
+      snap.primary?.state,
+      ...(snap.extras?.map((e) => e?.state) ?? []),
+    ];
+    const owned: NonNullable<MaterialEditSnapshot['owned']> = snap.owned ?? [];
+    const seen = new Set(owned.map((o) => o.tex));
+    for (const st of states) {
+      for (const m of st?.materials ?? []) {
+        if (!m) continue;
+        for (const sl of Object.values(m.slots)) {
+          const tex = sl.wrapped?._t ?? sl.tex;
+          if (!tex || seen.has(tex) || !this.createdTextures.has(tex)) continue;
+          seen.add(tex);
+          this.createdTextures.delete(tex);
+          const facade = this.createdTextureFacades?.get(tex);
+          this.createdTextureFacades?.delete(tex);
+          // tslint:disable-next-line:no-any
+          const img = (tex as any).isVideoTexture ? ((tex.image as HTMLVideoElement | undefined)) : undefined;
+          let video: HTMLVideoElement | undefined;
+          if (img && this.createdVideos.has(img)) {
+            this.createdVideos.delete(img);
+            video = img;
+          }
+          owned.push({tex, video, facade});
+        }
+      }
+    }
+    if (owned.length) snap.owned = owned;
+    // Restore authored emissives on the outgoing materials so any edits made
+    // through held facades while evicted don't re-capture highlight/dim values.
+    for (const [m, c] of this.originalEmissives) (m as THREE.MeshStandardMaterial).emissive?.copy(c);
+    for (const [m, i] of this.originalEmissiveIntensities) (m as THREE.MeshStandardMaterial).emissiveIntensity = i;
+    snap.primary?.model?.detachHeavyRefs();
+    for (const e of snap.extras ?? []) e?.model?.detachHeavyRefs();
+  }
+
+  /** Re-applies {@link captureMaterialEdits} output, adopts user textures, and rebinds stale facades. */
+  public restoreMaterialEdits(snap: MaterialEditSnapshot | null | undefined): void {
+    if (!snap) return;
+    if (snap.owned?.length) {
+      const onUpdate = () => {
+        if (!this.destroyed) {
+          this.render();
+          this.requestRender();
+        }
+      };
+      const rasterize = (t: THREE.Texture, w: number, h: number) =>
+        this.rasterizeTextureToCanvas(t, w, h);
+      for (const o of snap.owned) {
+        this.createdTextures.add(o.tex);
+        if (o.video) this.createdVideos.add(o.video);
+        if (o.facade) {
+          (this.createdTextureFacades ??= new Map()).set(o.tex, o.facade);
+          o.facade._rebind(onUpdate, rasterize);
+        }
+      }
+      snap.owned = undefined;
+    }
+    // Temporarily restore authored emissives & emissiveIntensities BEFORE
+    // applyEdits so unedited materials keep their true baselines (not selection
+    // highlights or daytime dimming=0) and edited ones cleanly overwrite them.
+    const hadSelected = this.selectedMeshNames.size > 0;
+    for (const [m, c] of this.originalEmissives) {
+      (m as THREE.MeshStandardMaterial).emissive?.copy(c);
+    }
+    this.originalEmissives.clear();
+    for (const [m, i] of this.originalEmissiveIntensities) {
+      (m as THREE.MeshStandardMaterial).emissiveIntensity = i;
+    }
+
+    const applyModel = (
+      target: SceneGraphModel,
+      entry: {state: ModelEditState | null; model: SceneGraphModel},
+    ) => {
+      const state = entry.model._evictedDirty ? entry.model.captureEdits() : entry.state;
+      if (state) {
+        if (target.applyEdits(state)) target.rebindStaleFacades(entry.model);
+      } else {
+        target.rebindStaleFacades(entry.model);
+      }
+    };
+    if (snap.primary) {
+      applyModel(this.getModel(false), snap.primary);
+    }
+    if (snap.extras?.length) {
+      const ems = vPr5(this).em;
+      snap.extras.forEach((entry, i) => {
+        const em = ems[i];
+        if (!entry || !em) return;
+        const target = (em.m ??= this.createSceneGraphModelFor(em.g, em.ms, em.p, false));
+        applyModel(target, entry);
+      });
+    }
+    // Refresh daylight dimming baselines from the now-authored emissiveIntensities
+    // and re-apply daylight dimming & any active selection highlight.
+    for (const mat of this.originalEmissiveIntensities.keys()) {
+      const std = mat as THREE.MeshStandardMaterial;
+      if (typeof std.emissiveIntensity === 'number') {
+        this.originalEmissiveIntensities.set(mat, std.emissiveIntensity);
+      }
+    }
+    if (this.timeOfDay !== null) this.applyDaylight();
+    if (hadSelected) this.setSelectedMeshes([...this.selectedMeshNames]);
+  }
+
+  public getModel(expose = true): SceneGraphModel {
     const pm = vPr5(this).pm;
     const primaryMeshes = pm.length ? pm : this.meshObjects;
-    if (!this.sceneModel || this.sceneModelMeshArr !== primaryMeshes) {
-      return this.rebuildSceneModel();
-    }
-    return this.sceneModel;
+    const m =
+      !this.sceneModel || this.sceneModelMeshArr !== primaryMeshes
+        ? this.rebuildSceneModel()
+        : this.sceneModel;
+    if (expose) m._exposed = true;
+    return m;
   }
 
   // ---- Multi-Model (<extra-model>) & Extensibility Hooks ----
@@ -6674,14 +6846,16 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.gltfRoot ? [this.gltfRoot, ...extras] : extras;
   }
 
-  public getExtraModels(): SceneGraphModel[] {
-    return vPr5(this).em.map(
-      (em) => (em.m ??= this.createSceneGraphModelFor(em.g, em.ms, em.p, false)),
-    );
+  public getExtraModels(expose = true): SceneGraphModel[] {
+    return vPr5(this).em.map((em) => {
+      const m = (em.m ??= this.createSceneGraphModelFor(em.g, em.ms, em.p, false));
+      if (expose) m._exposed = true;
+      return m;
+    });
   }
 
   public getExtraModelExportEntries(includeBg = true) {
-    const models = this.getExtraModels();
+    const models = this.getExtraModels(false);
     return vPr5(this).em
       .map((em, i) => ({
         glb: em.gb,
@@ -6899,7 +7073,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public getAvailableVariants(): string[] {
-    return this.getModel().getAvailableVariants();
+    return this.getModel(false).getAvailableVariants();
   }
 
   public getVariantName(): string | null {
@@ -6911,7 +7085,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public selectVariant(name: string | null): boolean {
-    const model = this.getModel();
+    const model = this.getModel(false);
     if (name !== null && !model.hasVariant(name)) {
       return false;
     }

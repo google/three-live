@@ -299,6 +299,8 @@ interface ViewerSnapshot {
   fieldOfView?: number;
   /** `field-of-view` / min / max attributes at capture time; if changed, attributes win. */
   fovAttrs?: string;
+  /** Scene-graph material edits (`ThreeJsView.captureMaterialEdits()`), textures by reference. */
+  materials?: unknown;
   /** Mixer playback (`ThreeJsView.captureAnimationState()`). */
   animation?: unknown;
   /** `animation-name` / `autoplay` at capture time; if they changed, attributes win. */
@@ -1854,7 +1856,7 @@ export class ThreeLiveElement extends BaseElement {
     this.isRevealed = false;
     this.posterForcedVisible = false;
     this.evictedByPool = false;
-    this.pendingRestoreSnapshot = null;
+    this.clearRestoreSnapshots();
     getWebGLContextBudgetManager().release(this.getPoolClient());
     this.unbindInteractionReveal();
     if (this.onKeyDownBound && typeof this.removeEventListener === 'function') {
@@ -1921,6 +1923,7 @@ export class ThreeLiveElement extends BaseElement {
         if (newVal && (this.isRevealed || !this.isConnectedEl || this.reveal === 'auto')) {
           this.loadModel(newVal).catch(() => {});
         } else if (!newVal) {
+          this.clearRestoreSnapshots();
           this.beginLoad().abort();
           const pr5 = getElPr5(this);
           pr5.ab?.abort();
@@ -3768,6 +3771,9 @@ export class ThreeLiveElement extends BaseElement {
       return undefined;
     }
     if (!this.viewer) {
+      if (model !== this.currentModel) {
+        this.clearRestoreSnapshots();
+      }
       this.currentModel = model;
       this.currentModelLimits = limits;
       return undefined;
@@ -3988,8 +3994,11 @@ export class ThreeLiveElement extends BaseElement {
         const snap = this.pendingRestoreSnapshot;
         this.pendingRestoreSnapshot = null;
         if (!snap.forLoad || snap.forLoad === current) {
-          this.applyViewerSnapshot(snap);
+          await this.applyViewerSnapshot(snap);
+          if (current.signal.aborted || !this.viewer) return glbData;
           this.viewer.render?.();
+        } else {
+          this.disposeSnapshot(snap);
         }
       }
 
@@ -4005,6 +4014,10 @@ export class ThreeLiveElement extends BaseElement {
       return glbData;
     } catch (err: any) {
       pr5.lp = false;
+      if (this.pendingRestoreSnapshot?.forLoad === current) {
+        this.disposeSnapshot(this.pendingRestoreSnapshot);
+        this.pendingRestoreSnapshot = null;
+      }
       if (!current.signal.aborted) {
         this._lastAssetResolution = null;
         this.emitError(err, 'load');
@@ -4573,6 +4586,7 @@ export class ThreeLiveElement extends BaseElement {
     if (!v) return null;
     const orbit = v.getCameraOrbit?.();
     const av = v as {
+      captureMaterialEdits?: () => unknown;
       captureAnimationState?: () => unknown;
       getFieldOfView?: () => number;
       getTimeScale?: () => number;
@@ -4590,6 +4604,7 @@ export class ThreeLiveElement extends BaseElement {
     return {
       plugins,
       timeScale: av.getTimeScale?.(),
+      materials: av.captureMaterialEdits?.() ?? undefined,
       animation: av.captureAnimationState?.() ?? undefined,
       animationAttr: this.getAttr('animation-name'),
       autoplay: this.hasAttribute('autoplay'),
@@ -4606,9 +4621,48 @@ export class ThreeLiveElement extends BaseElement {
     };
   }
 
-  private applyViewerSnapshot(saved: ViewerSnapshot | null): void {
+  private disposeSnapshot(snap: ViewerSnapshot | null | undefined): void {
+    const owned = (snap?.materials as {
+      owned?: Array<{
+        tex?: {dispose?: () => void; animation?: {destroy?: () => void}};
+        video?: {pause?: () => void; removeAttribute?: (k: string) => void; load?: () => void};
+      }>;
+    } | undefined)?.owned;
+    if (!owned?.length) return;
+    for (const o of owned) {
+      if (o.video) {
+        try {
+          o.video.pause?.();
+          o.video.removeAttribute?.('src');
+          o.video.load?.();
+        } catch {
+          // Ignore mock video elements.
+        }
+      }
+      try {
+        o.tex?.animation?.destroy?.();
+        o.tex?.dispose?.();
+      } catch {
+        // Ignore mock texture cleanup errors.
+      }
+    }
+    owned.length = 0;
+  }
+
+  private clearRestoreSnapshots(): void {
+    this.disposeSnapshot(this.pendingRestoreSnapshot);
+    this.pendingRestoreSnapshot = null;
+    this.disposeSnapshot(this.contextLostSnapshot);
+    this.contextLostSnapshot = null;
+  }
+
+  private async applyViewerSnapshot(saved: ViewerSnapshot | null): Promise<void> {
     const v = this.viewer;
     if (!v || !saved) return;
+    if (saved.forLoad?.signal.aborted) {
+      this.disposeSnapshot(saved);
+      return;
+    }
     if (saved.target) {
       v.setTarget(saved.target);
     }
@@ -4622,6 +4676,16 @@ export class ThreeLiveElement extends BaseElement {
     }
     if (saved.variantName) {
       v.selectVariant?.(saved.variantName);
+      await (v as {whenVariantReady?: () => Promise<void>}).whenVariantReady?.();
+      if (this.viewer !== v || saved.forLoad?.signal.aborted) {
+        this.disposeSnapshot(saved);
+        return;
+      }
+    }
+    // Restore runtime material edits AFTER variant materials finish loading and
+    // BEFORE setSelectedMeshes so highlights sit on top of edited emissives.
+    if (saved.materials) {
+      (v as {restoreMaterialEdits?: (s: unknown) => void}).restoreMaterialEdits?.(saved.materials);
     }
     if (saved.selectedMeshes && saved.selectedMeshes.length > 0) {
       v.setSelectedMeshes?.(saved.selectedMeshes);
@@ -4746,6 +4810,7 @@ export class ThreeLiveElement extends BaseElement {
   private evictFromContextPool(): void {
     if (!this.viewer || this.evictedByPool) return;
     const saved = this.captureViewerSnapshot();
+    this.disposeSnapshot(this.pendingRestoreSnapshot);
     this.pendingRestoreSnapshot = saved;
     this.evictedByPool = true;
 
@@ -4759,6 +4824,10 @@ export class ThreeLiveElement extends BaseElement {
       // Ignore canvas readback failures (e.g. tainted canvas or headless mock).
     }
 
+    if (saved?.materials) {
+      (this.viewer as {detachMaterialEditResources?: (s: unknown) => void})
+        .detachMaterialEditResources?.(saved.materials);
+    }
     const gl =
       this.viewer.getGLContext?.() ??
       (this.viewer as unknown as {gl?: WebGL2RenderingContext | null}).gl ??
@@ -4783,6 +4852,7 @@ export class ThreeLiveElement extends BaseElement {
     try {
       this.initViewer();
     } catch {
+      this.clearRestoreSnapshots();
       return;
     }
     // Only the rehydrate load may consume the snapshot, not a later src swap.
@@ -4792,8 +4862,7 @@ export class ThreeLiveElement extends BaseElement {
     if (!this.currentModel && this.pendingRestoreSnapshot) {
       const snap = this.pendingRestoreSnapshot;
       this.pendingRestoreSnapshot = null;
-      this.applyViewerSnapshot(snap);
-      this.viewer?.render?.();
+      void this.applyViewerSnapshot(snap).then(() => this.viewer?.render?.());
     }
     this.fireEvent('three-context-rehydrated');
   }
@@ -4927,10 +4996,17 @@ export class ThreeLiveElement extends BaseElement {
     // The old viewer's JS state survives GL loss: re-capture so API changes
     // made while the context was lost (play/pause/seek/camera) aren't undone.
     const saved = this.captureViewerSnapshot() ?? this.contextLostSnapshot;
+    if (this.contextLostSnapshot && this.contextLostSnapshot !== saved) {
+      this.disposeSnapshot(this.contextLostSnapshot);
+    }
     this.contextLostSnapshot = null;
     const model = this.currentModel;
     const limits = this.currentModelLimits;
 
+    if (saved?.materials) {
+      (this.viewer as {detachMaterialEditResources?: (s: unknown) => void} | null)
+        ?.detachMaterialEditResources?.(saved.materials);
+    }
     this.viewer?.destroy?.();
     this.viewer = null;
     try {
@@ -4939,6 +5015,7 @@ export class ThreeLiveElement extends BaseElement {
       this.initViewer({skipModelLoad: true});
     } catch {
       // No renderer registered (e.g., isolated unit test without renderer).
+      this.disposeSnapshot(saved);
       this.fireEvent('three-context-restored', {originalEvent});
       return;
     }
@@ -4947,14 +5024,14 @@ export class ThreeLiveElement extends BaseElement {
     }
 
     const applySavedState = () => {
-      this.applyViewerSnapshot(saved);
-      this.viewer?.render();
+      void this.applyViewerSnapshot(saved).then(() => this.viewer?.render());
     };
 
     if (model) {
       const load = this.beginLoad();
       // Applied inside loadModelInto() once the model is loaded and before
       // 'load' fires, so page 'load' handlers still get the final word.
+      this.disposeSnapshot(this.pendingRestoreSnapshot);
       this.pendingRestoreSnapshot = saved ? {...saved, forLoad: load} : null;
       // Tracked so whenReady() / updateComplete callers wait for the reload.
       this.trackLoad(this.loadModelInto(model, limits, load))

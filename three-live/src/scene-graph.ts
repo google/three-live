@@ -87,6 +87,70 @@ const COLORS: ReadonlyArray<readonly [string, number, number, number?]> = [
   ['specularColorFactor', 1, 6],
 ];
 const threeKey = (p: string, ov?: string) => ov ?? p.replace('Factor', '');
+
+/** Scalar / color three.js properties the scene-graph API can edit (carried across viewer rebuilds). */
+const EDIT_SCALARS = [
+  'opacity', 'metalness', 'roughness', 'emissiveIntensity', 'alphaTest', 'side', 'clearcoat', 'clearcoatRoughness',
+  'ior', 'sheen', 'sheenRoughness', 'transmission', 'thickness', 'attenuationDistance', 'specularIntensity',
+  'iridescence', 'iridescenceIOR', 'anisotropy', 'anisotropyRotation',
+] as const;
+const EDIT_COLORS = ['color', 'emissive', 'sheenColor', 'attenuationColor', 'specularColor'] as const;
+
+/** Plain transform/sampler snapshot for a glTF texture (avoids pinning old bitmaps). */
+export interface TextureSlotEditState {
+  /** User-created texture wrapper (only set when `gltfIndex === undefined`). */
+  wrapped?: Texture | null;
+  /** Raw user-created texture fallback (only set when `gltfIndex === undefined`). */
+  tex: THREE.Texture | null;
+  gltfIndex?: number;
+  dirty: boolean;
+  samplerDirty: boolean;
+  texName?: string;
+  imgName?: string;
+  offset?: [number, number];
+  repeat?: [number, number];
+  center?: [number, number];
+  rotation?: number;
+  wrapS?: number;
+  wrapT?: number;
+  minFilter?: number;
+  magFilter?: number;
+  generateMipmaps?: boolean;
+  matrixAutoUpdate?: boolean;
+  matrix?: number[];
+}
+
+/** One glTF material's editable state (user textures kept by reference; glTF textures by index). */
+export interface MaterialEditState {
+  physical: boolean;
+  name: string;
+  transparent: boolean;
+  depthWrite: boolean;
+  ed: number;
+  scalars: Record<string, number>;
+  colors: Record<string, [number, number, number]>;
+  clearcoatNormalScale?: [number, number];
+  iridescenceThicknessRange?: [number, number];
+  /** Scene-graph texture slot -> slot state. */
+  slots: Record<string, TextureSlotEditState>;
+}
+
+/** Snapshot of all scene-graph materials (`Model.captureEdits`). */
+export interface ModelEditState {
+  /** Initial base glTF material count + authored names, so edits never land on a different model. */
+  key: string;
+  materials: Array<MaterialEditState | null>;
+}
+
+const ALL_SLOTS: readonly TextureSlot[] = [
+  'baseColor', 'metallicRoughness', ...MAT_TEX.map(([s]) => s),
+];
+
+const texIndexOf = (assoc: unknown, tex: THREE.Texture | null | undefined): number | undefined => {
+  // tslint:disable-next-line:no-any
+  const a = tex ? (assoc as any)?.get?.(tex) : undefined;
+  return typeof a?.textures === 'number' ? a.textures : undefined;
+};
 const setterKey = (p: string) => `set${p[0].toUpperCase()}${p.slice(1)}`;
 const validRgb = (v: unknown): v is RGB | number[] | string =>
   typeof v === 'string' ? !!v : Array.isArray(v) && v.length > 2 && (+v[0] * 0 + +v[1] * 0 + +v[2] * 0) === 0;
@@ -139,11 +203,12 @@ export interface ImageMetadata {
 export class Sampler {
   /** @internal */ _t: THREE.Texture;
   /** @internal */ _d = false;
-  private _u: () => void;
+  /** @internal */ _u: () => void;
+  /** @internal */ _onM?: () => void;
   private _n: string;
 
-  constructor(u: () => void, t: THREE.Texture, n = '') {
-    this._u = u; this._t = t; this._n = n || t.name || '';
+  constructor(u: () => void, t: THREE.Texture, n = '', onM?: () => void) {
+    this._u = u; this._t = t; this._n = n || t.name || ''; this._onM = onM;
   }
 
   get name(): string { return this._n || this._t.name || ''; }
@@ -155,7 +220,7 @@ export class Sampler {
   get scale(): Vector2D { return v2(this._t.repeat.x, this._t.repeat.y); }
   get offset(): Vector2D { return v2(this._t.offset.x, this._t.offset.y); }
 
-  private _dirty(): void { this._d = true; this._t.needsUpdate = true; this._u(); }
+  private _dirty(): void { this._d = true; this._t.needsUpdate = true; this._onM?.(); this._u(); }
   private _tx(): void { this._t.matrixAutoUpdate = true; this._t.updateMatrix?.(); this._dirty(); }
 
   setMinFilter(f: MinFilter): void {
@@ -180,14 +245,15 @@ export class Sampler {
 
 export class Image {
   /** @internal */ _t: THREE.Texture;
-  private _u: () => void;
+  /** @internal */ _u: () => void;
+  /** @internal */ _onM?: () => void;
   private _n: string;
   private _uri?: string;
   private _bv?: number;
-  private _r?: TextureRasterizer;
+  /** @internal */ _r?: TextureRasterizer;
 
-  constructor(u: () => void, t: THREE.Texture, meta: ImageMetadata = {}) {
-    this._u = u; this._t = t; this._bv = meta.bufferView; this._r = meta.rasterizeTexture;
+  constructor(u: () => void, t: THREE.Texture, meta: ImageMetadata = {}, onM?: () => void) {
+    this._u = u; this._t = t; this._bv = meta.bufferView; this._r = meta.rasterizeTexture; this._onM = onM;
     // tslint:disable-next-line:no-any
     const img = t.image as any;
     this._uri = meta.uri ?? (meta.bufferView == null
@@ -198,7 +264,7 @@ export class Image {
   }
 
   get name(): string { return this._n; }
-  set name(v: string) { this._n = String(v ?? ''); }
+  set name(v: string) { this._n = String(v ?? ''); this._onM?.(); }
   get type(): 'embedded' | 'external' { return this._uri != null && this._bv == null ? 'external' : 'embedded'; }
   get uri(): string | undefined { return this._uri; }
   get bufferView(): number | undefined { return this._bv; }
@@ -230,41 +296,55 @@ export class Image {
 export class Texture {
   /** @internal */ _t: THREE.Texture;
   /** @internal */ _gi?: number;
+  /** @internal */ _onM?: () => void;
   readonly sampler: Sampler;
   readonly source: Image;
 
   constructor(
     u: () => void,
     t: THREE.Texture,
-    opts: {name?: string; samplerName?: string; imageMeta?: ImageMetadata; gltfTextureIndex?: number} = {},
+    opts: {name?: string; samplerName?: string; imageMeta?: ImageMetadata; gltfTextureIndex?: number; onMutate?: () => void} = {},
   ) {
     this._t = t;
     this._gi = opts.gltfTextureIndex;
+    this._onM = opts.onMutate;
     if (opts.name && !t.name) t.name = opts.name;
-    this.sampler = new Sampler(u, t, opts.samplerName);
-    this.source = new Image(u, t, opts.imageMeta);
+    this.sampler = new Sampler(u, t, opts.samplerName, opts.onMutate);
+    this.source = new Image(u, t, opts.imageMeta, opts.onMutate);
   }
 
   get name(): string { return this._t.name || ''; }
-  set name(v: string) { this._t.name = String(v ?? ''); }
+  set name(v: string) { this._t.name = String(v ?? ''); this._onM?.(); }
+
+  /** @internal */
+  _rebind(u: () => void, r?: TextureRasterizer, onM?: () => void): void {
+    this.sampler._u = u;
+    this.source._u = u;
+    if (r) this.source._r = r;
+    if (onM) { this._onM = onM; this.sampler._onM = onM; this.source._onM = onM; }
+  }
 }
 
 export interface TextureInfoContext {
   onUpdate: () => void;
   onVideoActiveChange?: (delta: number) => void;
+  onMutate?: () => void;
+  onEmissiveChange?: (m: THREE.Material, kind: 'color' | 'intensity') => void;
 }
 
 export class TextureInfo {
   /** @internal */ _tx: Texture | null = null;
   /** @internal */ _d = false;
+  /** @internal */ _fwd?: TextureInfo;
   private _s: TextureSlot;
-  private _m: Set<THREE.MeshStandardMaterial>;
-  private _c: TextureInfoContext;
-  private _up?: () => void;
+  /** @internal */ _m: Set<THREE.MeshStandardMaterial>;
+  /** @internal */ _c: TextureInfoContext;
+  /** @internal */ _up?: () => void;
   private _tf?: [number, number, number, number, number];
   private _vg = 0;
   private _vl = false;
   private _la: {removeEventListener?: (e: string, cb: () => void) => void} | null = null;
+  private _lcb?: () => void;
 
   constructor(c: TextureInfoContext, s: TextureSlot, init: Texture | null, m: Set<THREE.MeshStandardMaterial>, up?: () => void) {
     this._c = c; this._s = s; this._m = m; this._tx = init; this._up = up;
@@ -276,9 +356,26 @@ export class TextureInfo {
     }
   }
 
-  get texture(): Texture | null { return this._tx; }
+  get texture(): Texture | null { return this._fwd ? this._fwd.texture : this._tx; }
+
+  /** @internal */
+  _rebindTo(cur: TextureInfo): void {
+    this._stop();
+    this._fwd = cur;
+    this._m = cur._m;
+    this._c = cur._c;
+    this._up = cur._up;
+    this._tx = cur._tx;
+    this._d = cur._d;
+  }
 
   setTexture(tx: Texture | null): void {
+    if (this._fwd) { this._fwd.setTexture(tx); this._tx = this._fwd._tx; this._d = this._fwd._d; return; }
+    this._applyTex(tx, false);
+  }
+
+  /** @internal */
+  _applyTex(tx: Texture | null, preserveTf: boolean): void {
     const fl = SLOT_FL[this._s] || 0;
     if ((fl & 4) && !isStdMat(this._m.values().next().value)) return;
     this._stop();
@@ -288,7 +385,7 @@ export class TextureInfo {
     if (t) {
       if (fl & 4) this._up?.();
       t.colorSpace = (fl & 1 ? 'srgb' : '') as THREE.ColorSpace;
-      if (this._tf && !t.rotation && t.repeat.x === 1 && t.repeat.y === 1 && !t.offset.x && !t.offset.y) {
+      if (!preserveTf && this._tf && !t.rotation && t.repeat.x === 1 && t.repeat.y === 1 && !t.offset.x && !t.offset.y) {
         t.rotation = this._tf[0];
         t.repeat.set(this._tf[1], this._tf[2]);
         t.offset.set(this._tf[3], this._tf[4]);
@@ -308,9 +405,11 @@ export class TextureInfo {
         }
       } else if (tx?.source.animation?.addEventListener) {
         this._la = tx.source.animation;
-        tx.source.animation.addEventListener('enterFrame', this._c.onUpdate);
+        this._lcb = this._c.onUpdate;
+        tx.source.animation.addEventListener('enterFrame', this._lcb);
       }
     }
+    this._c.onMutate?.();
     applyAll(this._m, (mat) => {
       // tslint:disable-next-line:no-any
       const a = mat as any;
@@ -329,21 +428,32 @@ export class TextureInfo {
   private _stop(): void {
     this._vg++;
     if (this._vl) { this._vl = false; this._c.onVideoActiveChange?.(-1); }
-    this._la?.removeEventListener?.('enterFrame', this._c.onUpdate);
+    if (this._lcb) {
+      this._la?.removeEventListener?.('enterFrame', this._lcb);
+      this._lcb = undefined;
+    }
     this._la = null;
   }
 }
 
 export class PBRMetallicRoughness {
-  private _m: Set<THREE.MeshStandardMaterial>;
-  private _u: () => void;
+  /** @internal */ _m: Set<THREE.MeshStandardMaterial>;
+  /** @internal */ _c: TextureInfoContext;
   readonly baseColorTexture: TextureInfo;
   readonly metallicRoughnessTexture: TextureInfo;
 
   constructor(c: TextureInfoContext, m: Set<THREE.MeshStandardMaterial>, base: Texture | null, mr: Texture | null) {
-    this._u = c.onUpdate; this._m = m;
+    this._c = c; this._m = m;
     this.baseColorTexture = new TextureInfo(c, 'baseColor', base, m);
     this.metallicRoughnessTexture = new TextureInfo(c, 'metallicRoughness', mr, m);
+  }
+
+  /** @internal */
+  _rebindTo(cur: PBRMetallicRoughness): void {
+    this._c = cur._c;
+    this._m = cur._m;
+    this.baseColorTexture._rebindTo(cur.baseColorTexture);
+    this.metallicRoughnessTexture._rebindTo(cur.metallicRoughnessTexture);
   }
 
   private get _p(): THREE.MeshStandardMaterial | undefined { return this._m.values().next().value; }
@@ -358,13 +468,14 @@ export class PBRMetallicRoughness {
   setBaseColorFactor(rgba: RGBA | number[] | string): void {
     const arr = Array.isArray(rgba);
     if ((arr && rgba.length < 3) || (!arr && typeof rgba !== 'string')) return;
+    this._c.onMutate?.();
     applyAll(this._m, (m) => {
       if (m.color) arr ? m.color.setRGB(rgba[0], rgba[1], rgba[2]) : m.color.set(rgba);
       if (arr && rgba.length >= 4) m.opacity = rgba[3];
-    }, this._u);
+    }, this._c.onUpdate);
   }
-  setMetallicFactor(v: number): void { const n = Math.max(0, Math.min(1, Number(v) || 0)); applyAll(this._m, (m) => { m.metalness = n; }, this._u); }
-  setRoughnessFactor(v: number): void { const n = Math.max(0, Math.min(1, Number(v) || 0)); applyAll(this._m, (m) => { m.roughness = n; }, this._u); }
+  setMetallicFactor(v: number): void { const n = Math.max(0, Math.min(1, Number(v) || 0)); this._c.onMutate?.(); applyAll(this._m, (m) => { m.metalness = n; }, this._c.onUpdate); }
+  setRoughnessFactor(v: number): void { const n = Math.max(0, Math.min(1, Number(v) || 0)); this._c.onMutate?.(); applyAll(this._m, (m) => { m.roughness = n; }, this._c.onUpdate); }
   /** @internal */ dispose(): void { this.baseColorTexture.dispose(); this.metallicRoughnessTexture.dispose(); }
 }
 
@@ -437,15 +548,18 @@ export class Material {
   /** @internal */ _si?: number;
   /** @internal */ _ed = 0;
   /** @internal */ _xt: Partial<Record<TextureSlot, TextureInfo>> = {};
-  private _c: TextureInfoContext;
-  private _mv: Map<string, VariantData>;
+  /** @internal */ _fwd?: Material;
+  /** @internal */ _peers?: Array<WeakRef<Material> | Material>;
+  /** @internal */ _pe?: {st: MaterialEditState; apply: (mat: Material, st: MaterialEditState) => void};
+  /** @internal */ _c: TextureInfoContext;
+  /** @internal */ _mv: Map<string, VariantData>;
   private _i: number;
-  private _n: string;
-  private _l?: () => Promise<THREE.Material>;
-  private _lp?: Promise<void>;
-  private _w: TexWrapFn;
-  private _up?: UpgradeSetFn;
-  private _pbr!: PBRMetallicRoughness;
+  /** @internal */ _n: string;
+  /** @internal */ _l?: () => Promise<THREE.Material>;
+  /** @internal */ _lp?: Promise<void>;
+  /** @internal */ _w: TexWrapFn;
+  /** @internal */ _up?: UpgradeSetFn;
+  /** @internal */ _pbr!: PBRMetallicRoughness;
 
   constructor(
     c: TextureInfoContext, i: number, a: boolean, mv: Map<string, VariantData>,
@@ -467,18 +581,75 @@ export class Material {
     }
   }
 
+  /** @internal */
+  _rebindTo(cur: Material): void {
+    if (this === cur) return;
+    const targets: Material[] = [this];
+    if (this._peers) {
+      for (const ref of this._peers) {
+        const peer = typeof (ref as WeakRef<Material>)?.deref === 'function'
+          ? (ref as WeakRef<Material>).deref()
+          : (ref as Material);
+        if (peer && peer !== cur) targets.push(peer);
+      }
+      this._peers = undefined;
+    }
+    const nextPeers = (cur._peers ??= []);
+    const seen = new Set<Material>();
+    for (const ref of nextPeers) {
+      const peer = typeof (ref as WeakRef<Material>)?.deref === 'function'
+        ? (ref as WeakRef<Material>).deref()
+        : (ref as Material);
+      if (peer) seen.add(peer);
+    }
+    for (const t of targets) {
+      t._fwd = cur;
+      t._m = cur._m;
+      t._c = cur._c;
+      t._up = cur._up;
+      t._w = cur._w;
+      t._mv = cur._mv;
+      t._l = cur._l;
+      t._lp = cur._lp;
+      t._n = cur._n;
+      t._ed = cur._ed;
+      t._a = cur._a;
+      if (t._pbr && cur._pbr) {
+        t._pbr._rebindTo(cur._pbr);
+        for (const [slot] of MAT_TEX) {
+          if (t._xt[slot] && cur._xt[slot]) t._xt[slot]!._rebindTo(cur._xt[slot]!);
+        }
+      }
+      if (!seen.has(t)) {
+        seen.add(t);
+        nextPeers.push(typeof WeakRef === 'function' ? new WeakRef(t) : t);
+      }
+    }
+  }
+
   /** @internal */ get _p(): THREE.MeshStandardMaterial | undefined { return this._m.values().next().value; }
-  /** @internal */ _ok(): void { if (this._l) throw new Error(`Material "${this._n}" unloaded; call ensureLoaded().`); }
-  /** @internal */ _phys(): void { this._up?.(this._m); }
-  /** @internal */ _set(fn: (m: THREE.MeshStandardMaterial) => void): void { this._ok(); applyAll(this._m, fn, this._c.onUpdate); }
+  /** @internal */ _ok(): void { if (this._fwd ? !this._fwd.isLoaded : this._l) throw new Error(`Material "${this.name}" unloaded; call ensureLoaded().`); }
+  /** @internal */ _phys(): void { if (this._fwd) { this._fwd._phys(); return; } this._up?.(this._m); }
+  /** @internal */ _set(fn: (m: THREE.MeshStandardMaterial) => void): void {
+    if (this._fwd) { this._fwd._set(fn); return; }
+    this._ok();
+    this._c.onMutate?.();
+    applyAll(this._m, fn, this._c.onUpdate);
+  }
 
   get index(): number { return this._i; }
-  get name(): string { return this._n; }
-  set name(v: string) { this._n = String(v ?? ''); for (const m of this._m) m.name = this._n; }
-  get isLoaded(): boolean { return !this._l; }
-  get isActive(): boolean { return this._a; }
+  get name(): string { return this._fwd ? this._fwd.name : this._n; }
+  set name(v: string) {
+    if (this._fwd) { this._fwd.name = v; return; }
+    this._n = String(v ?? '');
+    this._c.onMutate?.();
+    for (const m of this._m) m.name = this._n;
+  }
+  get isLoaded(): boolean { return this._fwd ? this._fwd.isLoaded : !this._l; }
+  get isActive(): boolean { return this._fwd ? this._fwd.isActive : this._a; }
 
   ensureLoaded(): Promise<void> {
+    if (this._fwd) return this._fwd.ensureLoaded();
     if (!this._l) return Promise.resolve();
     if (!this._lp) {
       const load = this._l;
@@ -487,6 +658,29 @@ export class Material {
         this._l = undefined;
         this._lp = undefined;
         this._init();
+        if (this._pe) {
+          const pe = this._pe;
+          this._pe = undefined;
+          pe.apply(this, pe.st);
+        }
+        // Sync any previously rebound unloaded peers now that _pbr/_xt exist.
+        if (this._peers) {
+          for (const ref of this._peers) {
+            const peer = typeof (ref as WeakRef<Material>)?.deref === 'function'
+              ? (ref as WeakRef<Material>).deref()
+              : (ref as Material);
+            if (peer) {
+              peer._l = undefined;
+              peer._lp = undefined;
+              if (peer._pbr) {
+                peer._pbr._rebindTo(this._pbr);
+                for (const [slot] of MAT_TEX) {
+                  if (peer._xt[slot] && this._xt[slot]) peer._xt[slot]!._rebindTo(this._xt[slot]!);
+                }
+              }
+            }
+          }
+        }
       }, (err) => {
         this._lp = undefined;
         throw err;
@@ -496,14 +690,19 @@ export class Material {
   }
 
   hasVariant(name: string): boolean {
+    if (this._fwd) return this._fwd.hasVariant(name);
     const vd = this._mv.get(name);
     return vd != null && this._vi.has(vd.index);
   }
 
-  get pbrMetallicRoughness(): PBRMetallicRoughness { this._ok(); return this._pbr; }
-  get baseColorFactor(): RGBA | undefined { this._ok(); return this._p?.color ? this._pbr.baseColorFactor : undefined; }
-  get metallicFactor(): number { this._ok(); return this._pbr.metallicFactor; }
-  get roughnessFactor(): number { this._ok(); return this._pbr.roughnessFactor; }
+  get pbrMetallicRoughness(): PBRMetallicRoughness {
+    this._ok();
+    if (this._fwd && !this._pbr) return this._fwd.pbrMetallicRoughness;
+    return this._pbr;
+  }
+  get baseColorFactor(): RGBA | undefined { this._ok(); return this._p?.color ? this.pbrMetallicRoughness.baseColorFactor : undefined; }
+  get metallicFactor(): number { this._ok(); return this.pbrMetallicRoughness.metallicFactor; }
+  get roughnessFactor(): number { this._ok(); return this.pbrMetallicRoughness.roughnessFactor; }
 
   getAlphaMode(): AlphaMode {
     this._ok();
@@ -512,23 +711,28 @@ export class Material {
   }
   get alphaMode(): AlphaMode { return this.getAlphaMode(); }
   setAlphaMode(mode: AlphaMode): void {
+    if (this._fwd) { this._fwd.setAlphaMode(mode); return; }
     const b = mode === 'BLEND';
     this._set((m) => { m.transparent = b; m.depthWrite = !b; m.alphaTest = mode === 'MASK' ? (m.alphaTest > 0 ? m.alphaTest : 0.5) : 0; });
   }
   getAlphaCutoff(): number { this._ok(); return this._p?.alphaTest ?? 0; }
   get alphaCutoff(): number { return this.getAlphaCutoff(); }
   setAlphaCutoff(cutoff: number): void {
+    if (this._fwd) { this._fwd.setAlphaCutoff(cutoff); return; }
     this._ok();
     const v = this.getAlphaMode() === 'MASK' ? Math.max(0, Number(cutoff) || 0) : 0;
     this._set((m) => { m.alphaTest = v; });
   }
   getDoubleSided(): boolean { this._ok(); return this._p?.side === 2; }
   get doubleSided(): boolean { return this.getDoubleSided(); }
-  setDoubleSided(ds: boolean): void { this._set((m) => { m.side = (ds ? 2 : 0) as THREE.Side; }); }
+  setDoubleSided(ds: boolean): void {
+    if (this._fwd) { this._fwd.setDoubleSided(ds); return; }
+    this._set((m) => { m.side = (ds ? 2 : 0) as THREE.Side; });
+  }
 
   /** @internal */
   dispose(): void {
-    if (!this._l) {
+    if (!this._l && !this._fwd) {
       this._pbr?.dispose();
       for (const k in this._xt) this._xt[k as TextureSlot]?.dispose();
     }
@@ -540,10 +744,18 @@ const mp: any = Material.prototype;
 const defG = (k: string, get: (this: Material) => unknown) =>
   Object.defineProperty(mp, k, {configurable: true, enumerable: true, get});
 
-for (const [slot] of MAT_TEX) defG(`${slot}Texture`, function() { this._ok(); return this._xt[slot]!; });
+for (const [slot] of MAT_TEX) {
+  defG(`${slot}Texture`, function() {
+    this._ok();
+    // tslint:disable-next-line:no-any
+    if (this._fwd && !this._xt[slot]) return (this._fwd as any)[`${slot}Texture`];
+    return this._xt[slot]!;
+  });
+}
 
 for (const [prop, def, mode, ei, ov] of SCALARS) {
   const tp = threeKey(prop, ov);
+  const sk = setterKey(prop);
   defG(prop, function() {
     this._ok();
     // tslint:disable-next-line:no-any
@@ -554,7 +766,9 @@ for (const [prop, def, mode, ei, ov] of SCALARS) {
       : mode === 5 ? (m.sheen > 0 ? (m[tp] ?? def) : def)
       : (m[tp] ?? def);
   });
-  mp[setterKey(prop)] = function(this: Material, v: number): void {
+  mp[sk] = function(this: Material, v: number): void {
+    // tslint:disable-next-line:no-any
+    if (this._fwd) { (this._fwd as any)[sk](v); return; }
     this._ok();
     const n = +v;
     if (mode === 4 ? !(n > 0) : !Number.isFinite(n) || ((mode === 1 || mode === 2 || mode > 6) && n < 0)) return;
@@ -569,12 +783,14 @@ for (const [prop, def, mode, ei, ov] of SCALARS) {
       if (mode === 6) a.clearcoatNormalScale?.set ? a.clearcoatNormalScale.set(val, val) : (a.clearcoatNormalScale = {x: val, y: val});
       else if (mode > 6 && !(tp in a) && a.iridescenceThicknessRange) a.iridescenceThicknessRange[mode - 7] = val;
       else { a[tp] = val; if (mode === 5) a.sheen = 1; }
+      if (mode === 1) this._c.onEmissiveChange?.(mat, 'intensity');
     });
   };
 }
 
 for (const [prop, d, ei, setsSheen] of COLORS) {
   const tp = threeKey(prop);
+  const sk = setterKey(prop);
   defG(prop, function() {
     this._ok();
     // tslint:disable-next-line:no-any
@@ -582,7 +798,9 @@ for (const [prop, d, ei, setsSheen] of COLORS) {
     const c = isStdMat(m) ? m[tp] : null;
     return c ? [c.r, c.g, c.b] : [d, d, d];
   });
-  mp[setterKey(prop)] = function(this: Material, rgb: RGB | number[] | string): void {
+  mp[sk] = function(this: Material, rgb: RGB | number[] | string): void {
+    // tslint:disable-next-line:no-any
+    if (this._fwd) { (this._fwd as any)[sk](rgb); return; }
     this._ok();
     if (!validRgb(rgb) || !isStdMat(this._p)) return;
     if (ei >= 0) this._phys();
@@ -597,6 +815,7 @@ for (const [prop, d, ei, setsSheen] of COLORS) {
         if (!(a.sheen > 0)) a.sheenRoughness = 0;
         a.sheen = 1;
       }
+      if (ei < 0) this._c.onEmissiveChange?.(mat, 'color');
     });
   };
 }
@@ -612,10 +831,27 @@ export interface ModelBuildContext {
   onUpdate: () => void; onVideoActiveChange?: (d: number) => void;
   onVariantStateChange?: (n: string | null) => void; rasterizeTexture?: TextureRasterizer;
   upgradeMaterial?: (m: THREE.MeshStandardMaterial) => THREE.MeshPhysicalMaterial;
+  onEmissiveChange?: (m: THREE.Material, kind: 'color' | 'intensity') => void;
 }
+
+const slotInfoOf = (mat: Material, slot: TextureSlot): TextureInfo | undefined =>
+  slot === 'baseColor'
+    ? mat._pbr?.baseColorTexture
+    : slot === 'metallicRoughness'
+      ? mat._pbr?.metallicRoughnessTexture
+      : mat._xt[slot];
 
 export class Model {
   readonly materials: Material[] = [];
+  /** @internal Frozen initial key (base material count + authored names). */
+  readonly _key: string;
+  /** @internal Set when exposed to page code (`el.model`, `materialFromPoint`, etc.). */
+  _exposed = false;
+  /** @internal Set on any scene-graph mutation. */
+  _dirty = false;
+  /** @internal Set if mutated after heavy refs were detached (while evicted). */
+  _evictedDirty = false;
+  private _detached = false;
   private _v = new Map<string, VariantData>();
   private _p: PrimRec[] = [];
   private _nv = 0;
@@ -629,6 +865,7 @@ export class Model {
   private _vp: Promise<void> = Promise.resolve();
   private _r?: TextureRasterizer;
   private _um?: (m: THREE.MeshStandardMaterial) => THREE.MeshPhysicalMaterial;
+  private _tc?: Map<THREE.Texture, Texture>;
 
   private _upMat: UpgradeSetFn = (set) => {
     if (!this._um) return;
@@ -654,13 +891,13 @@ export class Model {
     }
   };
 
-  constructor(b?: ModelBuildContext) {
-    if (!b) { this._c = {onUpdate: () => {}}; this._w = () => null; return; }
-    this._c = {onUpdate: b.onUpdate, onVideoActiveChange: b.onVideoActiveChange};
-    this._pa = b.parser; this._vc = b.onVariantStateChange; this._r = b.rasterizeTexture; this._um = b.upgradeMaterial;
-    const gltf = b.gltf, assoc = b.parser?.associations, gMats = b.gltfMaterials ?? [], tCache = new Map<THREE.Texture, Texture>();
-
-    this._w = (tex) => {
+  private _makeWrap(
+    // tslint:disable-next-line:no-any
+    gltf: any, assoc: any, onUp: () => void, rast: TextureRasterizer, onMutate: () => void,
+  ): TexWrapFn {
+    const tCache = new Map<THREE.Texture, Texture>();
+    this._tc = tCache;
+    return (tex) => {
       if (!tex) return null;
       let w = tCache.get(tex);
       if (w) return w;
@@ -668,13 +905,32 @@ export class Model {
       const gt = ti != null ? gltf?.textures?.[ti] : null;
       const gs = typeof gt?.sampler === 'number' ? gltf?.samplers?.[gt.sampler] : null;
       const gi = typeof gt?.source === 'number' ? gltf?.images?.[gt.source] : null;
-      w = new Texture(b.onUpdate, tex, {
-        name: gt?.name || tex.name || '', samplerName: gs?.name || '', gltfTextureIndex: ti,
-        imageMeta: {name: gi?.name, uri: gi?.uri, bufferView: typeof gi?.bufferView === 'number' ? gi.bufferView : undefined, mimeType: gi?.mimeType, rasterizeTexture: b.rasterizeTexture},
+      w = new Texture(onUp, tex, {
+        name: gt?.name || tex.name || '', samplerName: gs?.name || '', gltfTextureIndex: ti, onMutate,
+        imageMeta: {name: gi?.name, uri: gi?.uri, bufferView: typeof gi?.bufferView === 'number' ? gi.bufferView : undefined, mimeType: gi?.mimeType, rasterizeTexture: rast},
       });
       tCache.set(tex, w);
       return w;
     };
+  }
+
+  constructor(b?: ModelBuildContext) {
+    const onMutate = () => {
+      this._dirty = true;
+      if (this._detached) this._evictedDirty = true;
+    };
+    if (!b) { this._c = {onUpdate: () => {}, onMutate}; this._w = () => null; this._key = '0:'; return; }
+    this._c = {
+      onUpdate: b.onUpdate,
+      onVideoActiveChange: b.onVideoActiveChange,
+      onMutate,
+      onEmissiveChange: b.onEmissiveChange,
+    };
+    this._pa = b.parser; this._vc = b.onVariantStateChange; this._r = b.rasterizeTexture; this._um = b.upgradeMaterial;
+    const gltf = b.gltf, assoc = b.parser?.associations, gMats = b.gltfMaterials ?? [];
+    const onUp = () => this._c.onUpdate();
+    const rast: TextureRasterizer = (t, w, h) => this._r?.(t, w, h) ?? null;
+    this._w = this._makeWrap(gltf, assoc, onUp, rast, onMutate);
 
     const rawVars = gltf?.extensions?.KHR_materials_variants?.variants;
     if (Array.isArray(rawVars)) {
@@ -710,7 +966,7 @@ export class Model {
       this.materials.push(new Material(
         this._c, i, active.has(i), this._v, s,
         rawMats[i]?.name ?? s.values().next().value?.name ?? '', this._w,
-        s.size === 0 && typeof b.parser?.getDependency === 'function' ? () => b.parser.getDependency('material', i) : undefined,
+        s.size === 0 && typeof b.parser?.getDependency === 'function' ? () => this._pa?.getDependency('material', i) : undefined,
         this._upMat,
       ));
     }
@@ -721,6 +977,7 @@ export class Model {
         this.materials.push(new Material(this._c, this.materials.length, true, this._v, new Set([tm as THREE.MeshStandardMaterial]), tm.name || 'Default', this._w, undefined, this._upMat));
       }
     }
+    this._key = `${this.materials.length}:${this.materials.map((m) => m.name).join('\u0001')}`;
 
     for (const mesh of b.meshes) {
       const gm = typeof mesh.userData?.__tlGltfMesh === 'number' ? mesh.userData.__tlGltfMesh : -1;
@@ -743,6 +1000,253 @@ export class Model {
   }
 
   getMaterialByName(name: string): Material | null { return this.materials.find((m) => m.name === name) ?? null; }
+
+  /**
+   * Drops references to the old viewer, scene meshes, and `GLTFParser` so
+   * holding this `Model` in a restore snapshot during pool eviction never pins
+   * GPU or parser memory.
+   * @internal
+   */
+  detachHeavyRefs(): void {
+    // Stop video/Lottie listeners BEFORE mutating this._c.onUpdate so the
+    // exact registered listener callbacks are removed cleanly.
+    this.dispose();
+    this._detached = true;
+    this._pa = undefined;
+    this._p = [];
+    this._um = undefined;
+    this._r = undefined;
+    this._vc = undefined;
+    this._tc?.clear();
+    this._tc = undefined;
+    const emptyWrap: TexWrapFn = () => null;
+    this._w = emptyWrap;
+    const onMutate = this._c.onMutate;
+    this._c.onUpdate = () => {};
+    this._c.onVideoActiveChange = undefined;
+    this._c.onEmissiveChange = undefined;
+    this._c.onMutate = onMutate;
+    for (const mat of this.materials) {
+      mat._l = undefined;
+      mat._lp = undefined;
+      mat._w = emptyWrap;
+    }
+  }
+
+  /**
+   * Captures every loaded material's editable state (factors, alpha mode,
+   * sidedness, physical extensions, assigned textures + their transforms) so
+   * a rebuilt viewer of the same model can re-apply runtime edits. `authored`
+   * resolves values the viewer itself adjusts at runtime (e.g. night-time
+   * emissive dimming) back to their authored values.
+   * @internal
+   */
+  captureEdits(authored?: {
+    emissive?: (m: THREE.Material) => THREE.Color | undefined;
+    emissiveIntensity?: (m: THREE.Material) => number | undefined;
+  }): ModelEditState {
+    const assoc = this._pa?.associations;
+    const materials = this.materials.map((mat): MaterialEditState | null => {
+      if (!mat.isLoaded) return mat._pe ? mat._pe.st : null;
+      // tslint:disable-next-line:no-any
+      const tm = mat._p as any;
+      if (!tm) return null;
+      const scalars: Record<string, number> = {};
+      for (const k of EDIT_SCALARS) if (typeof tm[k] === 'number') scalars[k] = tm[k];
+      const ei = authored?.emissiveIntensity?.(tm);
+      if (typeof ei === 'number') scalars['emissiveIntensity'] = ei;
+      const colors: Record<string, [number, number, number]> = {};
+      for (const k of EDIT_COLORS) {
+        const c = k === 'emissive' ? authored?.emissive?.(tm) ?? tm[k] : tm[k];
+        if (c?.isColor) colors[k] = [c.r, c.g, c.b];
+      }
+      const slots: Record<string, TextureSlotEditState> = {};
+      for (const slot of ALL_SLOTS) {
+        const prop = SLOT_PROPS[slot][0];
+        const ti = slotInfoOf(mat, slot);
+        const tx = ti?.texture ?? null;
+        const tex = tx?._t ?? ((prop in tm ? tm[prop] : null) as THREE.Texture | null) ?? null;
+        if (!tex && !ti?._d) continue;
+        const gltfIndex = tx?._gi ?? texIndexOf(assoc, tex);
+        const isGltf = gltfIndex !== undefined;
+        const rec: TextureSlotEditState = {
+          // Keep user-created textures by reference; omit glTF textures so old
+          // bitmaps are never pinned during pool eviction.
+          wrapped: isGltf ? undefined : tx,
+          tex: isGltf ? null : tex,
+          gltfIndex,
+          dirty: Boolean(ti?._d),
+          samplerDirty: Boolean(tx?.sampler._d),
+          texName: tx ? tx.name : tex?.name,
+          imgName: tx ? tx.source.name : undefined,
+        };
+        if (tex) {
+          if (tex.offset) rec.offset = [tex.offset.x, tex.offset.y];
+          if (tex.repeat) rec.repeat = [tex.repeat.x, tex.repeat.y];
+          if (tex.center) rec.center = [tex.center.x, tex.center.y];
+          if (typeof tex.rotation === 'number') rec.rotation = tex.rotation;
+          if (typeof tex.wrapS === 'number') rec.wrapS = tex.wrapS;
+          if (typeof tex.wrapT === 'number') rec.wrapT = tex.wrapT;
+          if (typeof tex.minFilter === 'number') rec.minFilter = tex.minFilter;
+          if (typeof tex.magFilter === 'number') rec.magFilter = tex.magFilter;
+          rec.generateMipmaps = tex.generateMipmaps;
+          rec.matrixAutoUpdate = tex.matrixAutoUpdate;
+          if (tex.matrix?.elements) rec.matrix = Array.from(tex.matrix.elements);
+        }
+        slots[slot] = rec;
+      }
+      const hasPhysSlot = Object.entries(slots).some(
+        ([s, sl]) => Boolean(SLOT_FL[s] & 4) && Boolean(sl.tex || sl.wrapped || sl.gltfIndex !== undefined),
+      );
+      const iridRange: [number, number] | undefined = Array.isArray(tm.iridescenceThicknessRange)
+        ? [tm.iridescenceThicknessRange[0], tm.iridescenceThicknessRange[1]]
+        : typeof tm.iridescenceThicknessMinimum === 'number' || typeof tm.iridescenceThicknessMaximum === 'number'
+          ? [tm.iridescenceThicknessMinimum ?? 100, tm.iridescenceThicknessMaximum ?? 400]
+          : undefined;
+      return {
+        physical: Boolean(tm.isMeshPhysicalMaterial || (mat._ed & ~3) || hasPhysSlot),
+        name: mat.name,
+        transparent: Boolean(tm.transparent),
+        depthWrite: tm.depthWrite !== false,
+        ed: mat._ed,
+        scalars,
+        colors,
+        clearcoatNormalScale:
+          typeof tm.clearcoatNormalScale?.x === 'number' && typeof tm.clearcoatNormalScale?.y === 'number'
+            ? [tm.clearcoatNormalScale.x, tm.clearcoatNormalScale.y]
+            : undefined,
+        iridescenceThicknessRange: iridRange,
+        slots,
+      };
+    });
+    return {key: this._key, materials};
+  }
+
+  /** @internal Applies one material's saved edits (used both synchronously and when lazy materials load). */
+  private _applyOne(mat: Material, st: MaterialEditState, gltfTexByIdx: Map<number, THREE.Texture>): void {
+    if (st.physical) mat._phys();
+    mat._n = st.name;
+    mat._ed = st.ed;
+    const assoc = this._pa?.associations;
+    for (const m of mat._m) {
+      // tslint:disable-next-line:no-any
+      const tm = m as any;
+      tm.name = st.name;
+      for (const [k, v] of Object.entries(st.scalars)) if (typeof tm[k] === 'number') tm[k] = v;
+      for (const [k, v] of Object.entries(st.colors)) if (tm[k]?.isColor) tm[k].setRGB(v[0], v[1], v[2]);
+      tm.transparent = st.transparent;
+      tm.depthWrite = st.depthWrite;
+      if (st.clearcoatNormalScale && tm.clearcoatNormalScale?.isVector2) tm.clearcoatNormalScale.set(...st.clearcoatNormalScale);
+      if (st.iridescenceThicknessRange && Array.isArray(tm.iridescenceThicknessRange)) {
+        tm.iridescenceThicknessRange = [...st.iridescenceThicknessRange];
+      }
+      tm.needsUpdate = true;
+    }
+    for (const slot of ALL_SLOTS) {
+      const t = st.slots[slot];
+      const ti = slotInfoOf(mat, slot);
+      if (!ti) continue;
+      if (!t) {
+        // Slot had no texture and wasn't dirty; leave freshly loaded default unless
+        // a default glTF texture wasn't captured (cannot happen if non-null).
+        continue;
+      }
+      if (t.gltfIndex !== undefined) {
+        const curTex = ti.texture?._t ?? null;
+        const curIdx = ti.texture?._gi ?? texIndexOf(assoc, curTex);
+        const target = curIdx === t.gltfIndex && curTex ? curTex : gltfTexByIdx.get(t.gltfIndex) ?? null;
+        if (target) {
+          if (ti.texture?._t !== target) {
+            ti._applyTex(this._w(target), true);
+          }
+          if (t.offset) target.offset?.set(t.offset[0], t.offset[1]);
+          if (t.repeat) target.repeat?.set(t.repeat[0], t.repeat[1]);
+          if (t.center) target.center?.set(t.center[0], t.center[1]);
+          if (typeof t.rotation === 'number') target.rotation = t.rotation;
+          if (typeof t.wrapS === 'number') target.wrapS = t.wrapS as THREE.Wrapping;
+          if (typeof t.wrapT === 'number') target.wrapT = t.wrapT as THREE.Wrapping;
+          if (typeof t.minFilter === 'number') target.minFilter = t.minFilter as THREE.MinificationTextureFilter;
+          if (typeof t.magFilter === 'number') target.magFilter = t.magFilter as THREE.MagnificationTextureFilter;
+          if (typeof t.generateMipmaps === 'boolean') target.generateMipmaps = t.generateMipmaps;
+          if (typeof t.matrixAutoUpdate === 'boolean') target.matrixAutoUpdate = t.matrixAutoUpdate;
+          if (target.matrixAutoUpdate) target.updateMatrix?.();
+          else if (t.matrix && target.matrix?.fromArray) target.matrix.fromArray(t.matrix);
+          target.needsUpdate = true;
+          ti._d = t.dirty;
+          if (ti.texture) {
+            ti.texture.sampler._d = t.samplerDirty;
+            if (t.texName !== undefined) ti.texture._t.name = t.texName;
+            if (t.imgName !== undefined) ti.texture.source.name = t.imgName;
+          }
+        }
+      } else if (t.wrapped || t.tex) {
+        const wrap = t.wrapped ?? this._w(t.tex);
+        if (wrap) {
+          ti._applyTex(wrap, true);
+          ti._d = t.dirty;
+          wrap.sampler._d = t.samplerDirty;
+        }
+      } else if (ti.texture !== null || t.dirty) {
+        ti._applyTex(null, true);
+        ti._d = t.dirty;
+      }
+    }
+    for (const m of mat._m) m.needsUpdate = true;
+  }
+
+  /**
+   * Re-applies {@link captureEdits} output from a previous viewer of the same
+   * model. glTF textures are resolved by index on the new viewer (carrying
+   * transforms, sampler, mipmap, matrix, and name state); user-created textures
+   * (`createTexture`, canvas/video/Lottie, `null`) are re-assigned via
+   * `TextureInfo` so getters, video/Lottie hooks, and `exportToGltf` stay in sync.
+   * @internal
+   */
+  applyEdits(state: ModelEditState | null | undefined): boolean {
+    if (!state || state.key !== this._key) return false;
+    const gltfTexByIdx = new Map<number, THREE.Texture>();
+    const assoc = this._pa?.associations;
+    if (assoc && typeof assoc.forEach === 'function') {
+      // tslint:disable-next-line:no-any
+      assoc.forEach((v: any, k: any) => {
+        if (typeof v?.textures === 'number' && k?.isTexture && !gltfTexByIdx.has(v.textures)) {
+          gltfTexByIdx.set(v.textures, k as THREE.Texture);
+        }
+      });
+    }
+    const applyFn = (mat: Material, st: MaterialEditState) => {
+      this._applyOne(mat, st, gltfTexByIdx);
+      this._dirty = true;
+    };
+    state.materials.forEach((st, i) => {
+      const mat = this.materials[i];
+      if (!st || !mat) return;
+      if (!mat.isLoaded) {
+        // Apply as soon as the lazy variant material finishes loading.
+        mat._pe = {st, apply: applyFn};
+        return;
+      }
+      applyFn(mat, st);
+    });
+    this._dirty = true;
+    this._c.onUpdate();
+    return true;
+  }
+
+  /**
+   * After a viewer rebuild, rebinds the previous model's material facades (and
+   * any earlier chained rebuild facades) to this model's live materials,
+   * callbacks, and upgrade handler so page-held references keep working.
+   * @internal
+   */
+  rebindStaleFacades(stale: Model | null | undefined): void {
+    if (!stale || stale === this || stale._key !== this._key) return;
+    this._exposed = true;
+    stale.materials.forEach((old, i) => {
+      const cur = this.materials[i];
+      if (cur) old._rebindTo(cur);
+    });
+  }
   /** @internal */ findMaterialForThreeMaterial(mat: THREE.Material): Material | null {
     return this.materials.find((m) => m._m.has(mat as THREE.MeshStandardMaterial)) ?? null;
   }
