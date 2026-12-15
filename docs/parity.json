@@ -4331,6 +4331,25 @@
       }
     },
     {
+      "id": "runtime:compiler-skinned-mesh",
+      "category": "runtime",
+      "name": "SkinnedMesh & Skeleton glTF 2.0 skinning (skins[], JOINTS_0/1, WEIGHTS_0/1), OpenUSD UsdSkel export, and Rust/mobile skin playback",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/skinned_mesh_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/SkinnedMeshTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/SkinnedMeshTest.kt"
+        }
+      }
+    },
+    {
       "id": "feature:kit-frames-rigs-g4",
       "category": "kits",
       "name": "Industrial valve rig & flow arrows, Interior corner/filler/scribe runs & closet slots, and complete kit userData.frames",

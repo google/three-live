@@ -180,6 +180,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private val flashed = HashMap<Int, Array<MaterialInstance>>()
 
   private var playingAnimation: Int? = null
+  private var boneMatricesDirty = false
   private var animationTime = 0.0
   /** `animation-crossfade-duration` in milliseconds (default 300). */
   var animationCrossfadeDurationMs: Long = AnimationCrossfade.DEFAULT_MS
@@ -353,6 +354,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     scene.addEntities(loaded.entities)
     asset = loaded
     sceneIndex = index
+    boneMatricesDirty = index.skinCount > 0
     mapNodes(loaded, index)
     if (!instancedAsset) loaded.releaseSourceData()
 
@@ -553,6 +555,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val ti = tm.getInstance(entity)
     if (ti == 0) return
     tm.setTransform(ti, composeTrs(translation, rotation, scale, scratch16))
+    if ((sceneIndex?.skinCount ?: 0) > 0) boneMatricesDirty = true
   }
 
   override fun setNodeVisible(nodeIndex: Int, visible: Boolean) {
@@ -775,6 +778,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
     animator.applyAnimation(animationIndex, t.toFloat())
     animator.updateBoneMatrices()
+    boneMatricesDirty = false
   }
 
   /** Names of currently appended (blended) animation clips (`<model-viewer>` parity). */
@@ -1279,6 +1283,10 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     }
     listener?.onFrame(dt, cameraWorld)
+    if (boneMatricesDirty) {
+      asset?.instance?.animator?.updateBoneMatrices()
+      boneMatricesDirty = false
+    }
 
     val sc = swapChain ?: return
     if (renderer.beginFrame(sc, frameTimeNanos)) {
@@ -1337,7 +1345,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private fun advanceAnimation(dt: Double) {
     val index = playingAnimation
     val hasBlends = animationBlend.layers.isNotEmpty()
-    if (index == null && !hasBlends && clampedAnimationTimes.isEmpty()) return
+    if (index == null && !hasBlends && clampedAnimationTimes.isEmpty() && !boneMatricesDirty) return
     val animator = asset?.instance?.animator ?: return
     val count = animator.animationCount
     val blendedIndices =
@@ -1401,6 +1409,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     }
     animator.updateBoneMatrices()
+    boneMatricesDirty = false
   }
 
   private fun applyLooped(animator: com.google.android.filament.gltfio.Animator, i: Int) {
@@ -2061,6 +2070,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
     asset = null
     sceneIndex = null
+    boneMatricesDirty = false
     nodeEntities = IntArray(0)
     entityToNode.clear()
     hiddenEntities.clear()

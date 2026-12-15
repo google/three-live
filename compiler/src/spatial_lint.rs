@@ -415,8 +415,63 @@ pub fn compute_node_world_aabbs(
             }
             let mut aabb = WorldAABB::empty();
             let base_world = &world_matrices[i];
+            let joint_world_mats: Vec<Option<[f32; 16]>> = if !scene.skins.is_empty()
+                && mesh.joint_indices.len() == mesh.positions.len()
+                && mesh.joint_weights.len() == mesh.positions.len()
+            {
+                node.skin
+                    .and_then(|si| scene.skins.get(si))
+                    .map(|sk| {
+                        sk.joints
+                            .iter()
+                            .enumerate()
+                            .map(|(ji, &j_node)| {
+                                let jw = world_matrices.get(j_node)?;
+                                let ibm = sk.inverse_bind_matrices.get(ji).copied().unwrap_or([
+                                    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                                    0.0, 0.0, 0.0, 1.0,
+                                ]);
+                                Some(mat4_mul(jw, &ibm))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let is_skinned = joint_world_mats.iter().any(|m| m.is_some());
             let inst_count = node.instance_matrices.len() / 16;
-            if inst_count > 0 {
+            if is_skinned {
+                for (vi, &p) in mesh.positions.iter().enumerate() {
+                    let ji = mesh.joint_indices[vi];
+                    let jw = mesh.joint_weights[vi];
+                    let mut m = [0.0f32; 16];
+                    let mut wsum = 0.0f32;
+                    for k in 0..4 {
+                        let w = jw[k];
+                        if w > 1e-6 {
+                            if let Some(Some(jm)) = joint_world_mats.get(ji[k] as usize) {
+                                for c in 0..16 {
+                                    m[c] += jm[c] * w;
+                                }
+                                wsum += w;
+                            }
+                        }
+                    }
+                    let wp = if wsum <= 1e-6 {
+                        mat4_transform_point(base_world, p)
+                    } else {
+                        if (wsum - 1.0).abs() > 1e-5 {
+                            let inv = 1.0 / wsum;
+                            for c in &mut m {
+                                *c *= inv;
+                            }
+                        }
+                        mat4_transform_point(&m, p)
+                    };
+                    aabb.include_point(wp);
+                }
+            } else if inst_count > 0 {
                 for inst in 0..inst_count {
                     let slice = &node.instance_matrices[inst * 16..(inst + 1) * 16];
                     let mut im = [0.0f32; 16];

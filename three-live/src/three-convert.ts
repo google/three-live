@@ -37,7 +37,12 @@ import {
 } from './compiler-state';
 import {parseMoodCatalog} from './daylight';
 import {compileInteractivityGraph} from './interactivity-compiler';
-import {mat4DecomposeTRS as decomposeMat4ToTRS} from './math';
+import {
+  mat4DecomposeTRS as decomposeMat4ToTRS,
+  mat4FromRotationTranslationScale,
+  mat4Invert,
+  mat4Multiply,
+} from './math';
 import {getSharedRegistry} from './plugin';
 import {encodeRgbaToPngDataUri} from './png-encode';
 import type {
@@ -55,7 +60,9 @@ import {
   toGLBData,
 } from './glb-utils';
 import {
+  MAX_BONES_PER_SKIN,
   MAX_MORPH_TARGETS_PER_MESH,
+  MAX_SKINS_PER_SCENE,
   securityLimits,
 } from './security-limits';
 
@@ -309,6 +316,21 @@ export interface USDAMorphTarget {
   normalOffsets?: Float32Array;
 }
 
+export interface USDASkinAnim {
+  times: number[];
+  translations: Array<Array<[number, number, number]>>;
+  rotations: Array<Array<[number, number, number, number]>>;
+  scales: Array<Array<[number, number, number]>>;
+}
+
+export interface USDASkinData {
+  name: string;
+  joints: string[];
+  bindTransforms: Float32Array[];
+  restTransforms: Float32Array[];
+  anim?: USDASkinAnim;
+}
+
 export interface USDAMaterialTimeSamples {
   baseColor?: {times: number[]; values: Array<[number, number, number]>};
   opacity?: {times: number[]; values: number[]};
@@ -347,6 +369,10 @@ export interface USDAMeshData {
   timeSamples?: USDAMeshTimeSamples;
   morphTargets?: USDAMorphTarget[];
   morphWeights?: number[];
+  skinIndex?: number;
+  jointIndices?: Uint16Array;
+  jointWeights?: Float32Array;
+  skins?: USDASkinData[];
   materialAnim?: USDAMaterialTimeSamples;
   translation?: [number, number, number];
   rotation?: [number, number, number, number];
@@ -798,6 +824,7 @@ export function auditSceneForLowering(
   };
 
   const visited = new Set<object>();
+  const seenAuditSkins = new Set<unknown>();
   const stack: any[] = [scene];
   while (stack.length > 0) {
     const obj = stack.pop();
@@ -816,14 +843,104 @@ export function auditSceneForLowering(
       });
     }
     if (obj.isSkinnedMesh || obj.type === 'SkinnedMesh') {
-      push({
-        code: 'TL114',
-        severity: 'warning',
-        symbol: 'SkinnedMesh',
-        nodeName,
-        message: `SkinnedMesh${nodeName ? ` '${nodeName}'` : ''} vertex skin weights are lowered as rigid geometry.`,
-        hint: 'Animate hierarchical child meshes/groups with AnimationClip or animate(t) for cross-platform articulation.',
-      });
+      const skel = obj.skeleton;
+      const bones = Array.isArray(skel?.bones) ? skel.bones : [];
+      const geo = obj.geometry;
+      const vCnt = Math.floor(geo?.attributes?.position?.count ?? 0);
+      const siAttr = geo?.attributes?.skinIndex;
+      const swAttr = geo?.attributes?.skinWeight;
+      const hasSkinAttrs = Boolean(
+        siAttr?.array &&
+          swAttr?.array &&
+          (siAttr.count ?? 0) >= vCnt &&
+          (swAttr.count ?? 0) >= vCnt &&
+          siAttr.array.length >= vCnt * 4 &&
+          swAttr.array.length >= vCnt * 4,
+      );
+      let detachedBone = false;
+      for (let bi = 0; bi < Math.min(bones.length, MAX_BONES_PER_SKIN); bi++) {
+        let cur: any = bones[bi];
+        let inScene = false;
+        let depth = 0;
+        while (cur && depth < 128) {
+          if (cur === scene) {
+            inScene = true;
+            break;
+          }
+          cur = cur.parent;
+          depth++;
+        }
+        if (!inScene) {
+          detachedBone = true;
+          break;
+        }
+      }
+      if (bones.length === 0 || !hasSkinAttrs) {
+        push({
+          code: 'TL114',
+          severity: 'warning',
+          symbol: 'SkinnedMesh',
+          nodeName,
+          message: `SkinnedMesh${nodeName ? ` '${nodeName}'` : ''} is missing skeleton bones or complete skinIndex/skinWeight attributes and will export as rigid geometry.`,
+          hint: 'Bind a THREE.Skeleton via mesh.bind(skeleton) and provide full-length skinIndex + skinWeight BufferAttributes.',
+        });
+      } else {
+        if (bones.length > MAX_BONES_PER_SKIN) {
+          push({
+            code: 'TL114',
+            severity: 'warning',
+            symbol: 'SkinnedMesh',
+            nodeName,
+            message: `SkinnedMesh${nodeName ? ` '${nodeName}'` : ''} has ${bones.length} bones, exceeding MAX_BONES_PER_SKIN (${MAX_BONES_PER_SKIN}); extra bones are clamped.`,
+            hint: `Keep skeletons within ${MAX_BONES_PER_SKIN} joints for cross-platform mobile GPU UBO portability.`,
+          });
+        }
+        if (detachedBone) {
+          push({
+            code: 'TL114',
+            severity: 'warning',
+            symbol: 'SkinnedMesh',
+            nodeName,
+            message: `SkinnedMesh${nodeName ? ` '${nodeName}'` : ''} references bones not attached to the scene graph and will export as rigid geometry.`,
+            hint: 'Add the root Bone to the SkinnedMesh or Scene (e.g., mesh.add(rootBone) or scene.add(rootBone)).',
+          });
+        } else {
+          seenAuditSkins.add(skel);
+          if (seenAuditSkins.size > MAX_SKINS_PER_SCENE) {
+            push({
+              code: 'TL114',
+              severity: 'warning',
+              symbol: 'SkinnedMesh',
+              nodeName,
+              message: `Scene exceeds MAX_SKINS_PER_SCENE (${MAX_SKINS_PER_SCENE}); extra SkinnedMesh${nodeName ? ` '${nodeName}'` : ''} will export as rigid geometry.`,
+              hint: `Share skeletons or keep total unique skins <= ${MAX_SKINS_PER_SCENE}.`,
+            });
+          }
+        }
+        if (
+          obj.bindMode === 'detached' &&
+          obj.bindMatrix?.elements?.length === 16 &&
+          obj.matrixWorld?.elements?.length === 16
+        ) {
+          let differs = false;
+          for (let k = 0; k < 16; k++) {
+            if (Math.abs(obj.bindMatrix.elements[k] - obj.matrixWorld.elements[k]) > 1e-4) {
+              differs = true;
+              break;
+            }
+          }
+          if (differs) {
+            push({
+              code: 'TL114',
+              severity: 'warning',
+              symbol: 'SkinnedMesh',
+              nodeName,
+              message: `SkinnedMesh${nodeName ? ` '${nodeName}'` : ''} uses bindMode='detached' with a bindMatrix differing from matrixWorld; glTF 2.0 ignores skinned node transforms.`,
+              hint: 'Use default bindMode="attached" or move the root Bone instead of transforming the SkinnedMesh node.',
+            });
+          }
+        }
+      }
     }
 
     const mats: any[] = Array.isArray(obj.material)
@@ -2019,7 +2136,7 @@ function serializeScene(
       buffer: 0,
       byteOffset,
       byteLength: bytes.byteLength,
-      target,
+      ...(target ? {target} : {}),
     });
     byteOffset = nextOffset;
     return bvIndex;
@@ -2109,6 +2226,17 @@ function serializeScene(
   };
 
   const rootNodeIndices: number[] = [];
+  const skins: Array<{
+    name?: string;
+    joints: number[];
+    inverseBindMatrices?: number;
+    skeleton?: number;
+  }> = [];
+  const pendingSkins: Array<{
+    nodeIdx: number;
+    obj: any;
+    skeleton: any;
+  }> = [];
   const seenObjs = new Set<Object3D>([scene]);
   const nodeStack: Array<{obj: Object3D; parentKids: number[]}> = [];
   if (Array.isArray(scene.children)) {
@@ -2550,6 +2678,125 @@ function serializeScene(
           };
           addFloatAttr(geo.attributes.normal, 'NORMAL', 3);
           addFloatAttr(geo.attributes.uv, 'TEXCOORD_0', 2);
+
+          // Core glTF 2.0 skinning attributes (`JOINTS_0`/`WEIGHTS_0`, optional `JOINTS_1`/`WEIGHTS_1`)
+          const skinObj = obj as any;
+          if (
+            (skinObj.isSkinnedMesh || skinObj.type === 'SkinnedMesh') &&
+            Array.isArray(skinObj.skeleton?.bones) &&
+            skinObj.skeleton.bones.length > 0 &&
+            geo.attributes.skinIndex?.array !== undefined &&
+            geo.attributes.skinWeight?.array !== undefined
+          ) {
+            const rawSkelBones: any[] = skinObj.skeleton.bones.slice(0, MAX_BONES_PER_SKIN);
+            // Deduplicate repeated bones in Skeleton.bones so glTF skins[].joints satisfies uniqueItems
+            const boneToUnique = new Map<unknown, number>();
+            const origBoneToUnique: number[] = new Array(rawSkelBones.length);
+            let uniqueCount = 0;
+            for (let bi = 0; bi < rawSkelBones.length; bi++) {
+              const b = rawSkelBones[bi];
+              let u = boneToUnique.get(b);
+              if (u === undefined) {
+                u = uniqueCount++;
+                boneToUnique.set(b, u);
+              }
+              origBoneToUnique[bi] = u;
+            }
+            const boneCount = rawSkelBones.length;
+            const si0 = geo.attributes.skinIndex;
+            const sw0 = geo.attributes.skinWeight;
+            const si1 = geo.attributes.skinIndex1;
+            const sw1 = geo.attributes.skinWeight1;
+            const hasSet1 = Boolean(
+              si1?.array !== undefined &&
+                sw1?.array !== undefined &&
+                (si1.count ?? 0) >= vertexCount &&
+                (sw1.count ?? 0) >= vertexCount &&
+                (si1.array as ArrayLike<number>).length >= vertexCount * 4 &&
+                (sw1.array as ArrayLike<number>).length >= vertexCount * 4,
+            );
+            if (
+              (si0.count ?? 0) >= vertexCount &&
+              (sw0.count ?? 0) >= vertexCount &&
+              (si0.array as ArrayLike<number>).length >= vertexCount * 4 &&
+              (sw0.array as ArrayLike<number>).length >= vertexCount * 4
+            ) {
+              const j0 = new Uint8Array(vertexCount * 4);
+              const w0 = new Float32Array(vertexCount * 4);
+              const j1 = hasSet1 ? new Uint8Array(vertexCount * 4) : null;
+              const w1 = hasSet1 ? new Float32Array(vertexCount * 4) : null;
+              const srcJ0 = si0.array as ArrayLike<number>;
+              const srcW0 = sw0.array as ArrayLike<number>;
+              const srcJ1 = hasSet1 ? (si1!.array as ArrayLike<number>) : null;
+              const srcW1 = hasSet1 ? (sw1!.array as ArrayLike<number>) : null;
+              for (let vi = 0; vi < vertexCount; vi++) {
+                const base = vi * 4;
+                let sum = 0;
+                for (let k = 0; k < 4; k++) {
+                  const rawJ = Math.floor(Number(srcJ0[base + k]));
+                  const rawW = Number(srcW0[base + k]);
+                  const validJ =
+                    Number.isFinite(rawJ) && rawJ >= 0 && rawJ < boneCount;
+                  const cleanW =
+                    validJ && Number.isFinite(rawW) && rawW > 0 ? rawW : 0;
+                  j0[base + k] = validJ ? origBoneToUnique[rawJ]! : 0;
+                  w0[base + k] = cleanW;
+                  sum += cleanW;
+                }
+                if (hasSet1 && j1 && w1 && srcJ1 && srcW1) {
+                  for (let k = 0; k < 4; k++) {
+                    const rawJ = Math.floor(Number(srcJ1[base + k]));
+                    const rawW = Number(srcW1[base + k]);
+                    const validJ =
+                      Number.isFinite(rawJ) && rawJ >= 0 && rawJ < boneCount;
+                    const cleanW =
+                      validJ && Number.isFinite(rawW) && rawW > 0 ? rawW : 0;
+                    j1[base + k] = validJ ? origBoneToUnique[rawJ]! : 0;
+                    w1[base + k] = cleanW;
+                    sum += cleanW;
+                  }
+                }
+                if (sum > 1e-8) {
+                  const inv = 1 / sum;
+                  for (let k = 0; k < 4; k++) w0[base + k] *= inv;
+                  if (w1) for (let k = 0; k < 4; k++) w1[base + k] *= inv;
+                } else {
+                  j0[base] = 0;
+                  w0[base] = 1;
+                }
+              }
+              baseAttributes!.JOINTS_0 = addAccessor(
+                j0,
+                'VEC4',
+                34962,
+                5121,
+                vertexCount,
+              );
+              baseAttributes!.WEIGHTS_0 = addAccessor(
+                w0,
+                'VEC4',
+                34962,
+                5126,
+                vertexCount,
+              );
+              if (hasSet1 && j1 && w1) {
+                baseAttributes!.JOINTS_1 = addAccessor(
+                  j1,
+                  'VEC4',
+                  34962,
+                  5121,
+                  vertexCount,
+                );
+                baseAttributes!.WEIGHTS_1 = addAccessor(
+                  w1,
+                  'VEC4',
+                  34962,
+                  5126,
+                  vertexCount,
+                );
+              }
+            }
+          }
           return baseAttributes;
         };
 
@@ -3037,6 +3284,19 @@ function serializeScene(
     const nodeIdx = nodes.length;
     nodes.push(node);
     nodeObjects.push(obj);
+    if (
+      typeof node.mesh === 'number' &&
+      ((obj as any).isSkinnedMesh || (obj as any).type === 'SkinnedMesh') &&
+      Array.isArray((obj as any).skeleton?.bones) &&
+      (obj as any).skeleton.bones.length > 0 &&
+      meshes[node.mesh]?.primitives?.[0]?.attributes?.JOINTS_0 !== undefined
+    ) {
+      pendingSkins.push({
+        nodeIdx,
+        obj,
+        skeleton: (obj as any).skeleton,
+      });
+    }
     nodeMorphCounts.push(
       typeof node.mesh === 'number' && Array.isArray(meshes[node.mesh]?.weights)
         ? meshes[node.mesh].weights.length
@@ -3169,6 +3429,175 @@ function serializeScene(
         MSFT_lod: {ids: [...n.children]},
       };
       nodeExtensionsUsed.add('MSFT_lod');
+    }
+  }
+
+  if (pendingSkins.length > 0) {
+    const objToNodeIdx = new Map<unknown, number>();
+    for (let ni = 0; ni < nodeObjects.length; ni++) {
+      objToNodeIdx.set(nodeObjects[ni], ni);
+    }
+    const parentOfNode = new Int32Array(nodes.length).fill(-1);
+    for (let ni = 0; ni < nodes.length; ni++) {
+      const ch = nodes[ni]?.children;
+      if (Array.isArray(ch)) {
+        for (const ci of ch) {
+          if (typeof ci === 'number' && ci >= 0 && ci < nodes.length) {
+            parentOfNode[ci] = ni;
+          }
+        }
+      }
+    }
+    const stripSkinAttrs = (nIdx: number) => {
+      const mIdx = nodes[nIdx]?.mesh;
+      if (typeof mIdx !== 'number' || !meshes[mIdx]?.primitives) return;
+      for (const p of meshes[mIdx].primitives) {
+        if (p?.attributes) {
+          delete p.attributes.JOINTS_0;
+          delete p.attributes.WEIGHTS_0;
+          delete p.attributes.JOINTS_1;
+          delete p.attributes.WEIGHTS_1;
+        }
+      }
+    };
+    const skinDedup = new Map<unknown, Map<string, number>>();
+    let matricesUpdatedForSkins = false;
+    for (const ps of pendingSkins) {
+      const skel = ps.skeleton;
+      const rawBones: any[] = Array.isArray(skel?.bones)
+        ? skel.bones.slice(0, MAX_BONES_PER_SKIN)
+        : [];
+      if (rawBones.length === 0) {
+        stripSkinAttrs(ps.nodeIdx);
+        continue;
+      }
+      const jointIndices: number[] = [];
+      const uniqueOrigIndices: number[] = [];
+      const seenJointNode = new Set<number>();
+      let allAttached = true;
+      for (let bi = 0; bi < rawBones.length; bi++) {
+        const jIdx = objToNodeIdx.get(rawBones[bi]);
+        if (jIdx === undefined) {
+          allAttached = false;
+          break;
+        }
+        if (!seenJointNode.has(jIdx)) {
+          seenJointNode.add(jIdx);
+          jointIndices.push(jIdx);
+          uniqueOrigIndices.push(bi);
+        }
+      }
+      if (!allAttached || jointIndices.length === 0) {
+        stripSkinAttrs(ps.nodeIdx);
+        continue;
+      }
+
+      // Per Three.js GLTFExporter, always compose IBM = boneInverse * bindMatrix when bindMatrix is present.
+      const bmElems: ArrayLike<number> | undefined =
+        ps.obj.bindMatrix?.elements?.length === 16
+          ? ps.obj.bindMatrix.elements
+          : undefined;
+      let isBindIdentity = true;
+      const bindMat = new Float32Array(16);
+      if (bmElems) {
+        for (let k = 0; k < 16; k++) {
+          const v = finUsd(bmElems[k], k % 5 === 0 ? 1 : 0);
+          bindMat[k] = v;
+          if (Math.abs(v - (k % 5 === 0 ? 1 : 0)) > 1e-6) isBindIdentity = false;
+        }
+      }
+      const bindKey = isBindIdentity
+        ? 'I'
+        : Array.from(bindMat, (v) => v.toFixed(5)).join(',');
+      let byBind = skinDedup.get(skel);
+      if (byBind && byBind.has(bindKey)) {
+        nodes[ps.nodeIdx].skin = byBind.get(bindKey)!;
+        continue;
+      }
+      if (skins.length >= MAX_SKINS_PER_SCENE) {
+        stripSkinAttrs(ps.nodeIdx);
+        continue;
+      }
+
+      if (
+        (!Array.isArray(skel.boneInverses) ||
+          skel.boneInverses.length < rawBones.length) &&
+        typeof skel.calculateInverses === 'function'
+      ) {
+        scene.updateMatrixWorld(true);
+        matricesUpdatedForSkins = true;
+        skel.calculateInverses();
+      }
+      const ibmData = new Float32Array(jointIndices.length * 16);
+      const tmpInv = new Float32Array(16);
+      const tmpOut = new Float32Array(16);
+      for (let uj = 0; uj < jointIndices.length; uj++) {
+        const bi = uniqueOrigIndices[uj]!;
+        const invMat = skel.boneInverses?.[bi]?.elements as
+          | ArrayLike<number>
+          | undefined;
+        let validInv = false;
+        if (invMat && invMat.length === 16) {
+          for (let k = 0; k < 16; k++) {
+            tmpInv[k] = finUsd(invMat[k], k % 5 === 0 ? 1 : 0);
+          }
+          // Reject zeroed/singular Matrix4.invert() results (e.g. zero-scale bone)
+          if (Math.abs(tmpInv[15]!) > 1e-6) validInv = true;
+        }
+        if (!validInv) {
+          if (!matricesUpdatedForSkins) {
+            scene.updateMatrixWorld(true);
+            matricesUpdatedForSkins = true;
+          }
+          const bWorld = rawBones[bi]?.matrixWorld?.elements as
+            | ArrayLike<number>
+            | undefined;
+          if (bWorld && bWorld.length === 16) {
+            const bw = new Float32Array(16);
+            for (let k = 0; k < 16; k++) {
+              bw[k] = finUsd(bWorld[k], k % 5 === 0 ? 1 : 0);
+            }
+            if (!mat4Invert(tmpInv, bw) || Math.abs(tmpInv[15]!) <= 1e-6) {
+              tmpInv.fill(0);
+              tmpInv[0] = tmpInv[5] = tmpInv[10] = tmpInv[15] = 1;
+            }
+          } else {
+            tmpInv.fill(0);
+            tmpInv[0] = tmpInv[5] = tmpInv[10] = tmpInv[15] = 1;
+          }
+        }
+        if (!isBindIdentity) {
+          mat4Multiply(tmpOut, tmpInv, bindMat);
+          ibmData.set(tmpOut, uj * 16);
+        } else {
+          ibmData.set(tmpInv, uj * 16);
+        }
+      }
+
+      const jointSet = new Set<number>(jointIndices);
+      const rootJoints = jointIndices.filter(
+        (ji) => !jointSet.has(parentOfNode[ji]!),
+      );
+      const ibmAcc = addAccessor(
+        ibmData,
+        'MAT4',
+        0,
+        5126,
+        jointIndices.length,
+      );
+      const skinIdx = skins.length;
+      skins.push({
+        ...(ps.obj.name ? {name: `${ps.obj.name}_Skin`} : {}),
+        joints: jointIndices,
+        inverseBindMatrices: ibmAcc,
+        ...(rootJoints.length === 1 ? {skeleton: rootJoints[0]} : {}),
+      });
+      if (!byBind) {
+        byBind = new Map<string, number>();
+        skinDedup.set(skel, byBind);
+      }
+      byBind.set(bindKey, skinIdx);
+      nodes[ps.nodeIdx].skin = skinIdx;
     }
   }
 
@@ -4641,6 +5070,7 @@ function serializeScene(
     ],
     scene: 0,
     ...(nodes.length > 0 ? {nodes} : {}),
+    ...(skins.length > 0 ? {skins} : {}),
     ...(meshes.length > 0 ? {meshes} : {}),
     ...(materials.length > 0 ? {materials} : {}),
     ...(images.length > 0 ? {images} : {}),
@@ -5379,6 +5809,107 @@ export function extractMeshesFromGLB(
         }
       }
 
+      let jointIndices: Uint16Array | undefined;
+      let jointWeights: Float32Array | undefined;
+      if (
+        prim.attributes?.JOINTS_0 !== undefined &&
+        prim.attributes?.WEIGHTS_0 !== undefined
+      ) {
+        const readJointWeightSet = (jIdxAttr: number, wIdxAttr: number) => {
+          const jAcc = accessors[jIdxAttr];
+          const wAcc = accessors[wIdxAttr];
+          if (
+            !jAcc ||
+            !wAcc ||
+            jAcc.type !== 'VEC4' ||
+            wAcc.type !== 'VEC4' ||
+            (jAcc.componentType !== 5121 && jAcc.componentType !== 5123) ||
+            (wAcc.componentType !== 5121 &&
+              wAcc.componentType !== 5123 &&
+              wAcc.componentType !== 5126)
+          ) {
+            return null;
+          }
+          const {buffer: jBuf} = getBufferSlice(jIdxAttr);
+          const {buffer: wBuf} = getBufferSlice(wIdxAttr);
+          const vCnt = Math.min(posAcc.count, Number(jAcc.count ?? 0), Number(wAcc.count ?? 0));
+          const jElemBytes = jAcc.componentType === 5123 ? 8 : 4;
+          const wElemBytes =
+            wAcc.componentType === 5121 ? 4 : wAcc.componentType === 5123 ? 8 : 16;
+          if (vCnt <= 0 || jBuf.byteLength < vCnt * jElemBytes || wBuf.byteLength < vCnt * wElemBytes) {
+            return null;
+          }
+          const jRaw =
+            jAcc.componentType === 5123
+              ? new Uint16Array(jBuf, 0, vCnt * 4)
+              : new Uint8Array(jBuf, 0, vCnt * 4);
+          const wRaw =
+            wAcc.componentType === 5121
+              ? new Uint8Array(wBuf, 0, vCnt * 4)
+              : wAcc.componentType === 5123
+                ? new Uint16Array(wBuf, 0, vCnt * 4)
+                : new Float32Array(wBuf, 0, vCnt * 4);
+          const wScale =
+            wAcc.componentType === 5121
+              ? 1 / 255
+              : wAcc.componentType === 5123
+                ? 1 / 65535
+                : 1;
+          return {vCnt, jRaw, wRaw, wScale};
+        };
+        const set0 = readJointWeightSet(prim.attributes.JOINTS_0, prim.attributes.WEIGHTS_0);
+        if (set0) {
+          const set1 =
+            prim.attributes.JOINTS_1 !== undefined && prim.attributes.WEIGHTS_1 !== undefined
+              ? readJointWeightSet(prim.attributes.JOINTS_1, prim.attributes.WEIGHTS_1)
+              : null;
+          const vCount = set0.vCnt;
+          const jOut = new Uint16Array(vCount * 4);
+          const wOut = new Float32Array(vCount * 4);
+          const candJ = new Uint16Array(8);
+          const candW = new Float32Array(8);
+          for (let vi = 0; vi < vCount; vi++) {
+            const base = vi * 4;
+            if (set1 && vi < set1.vCnt) {
+              // Pick top-4 influences across JOINTS_0/WEIGHTS_0 + JOINTS_1/WEIGHTS_1 and renormalize
+              for (let k = 0; k < 4; k++) {
+                candJ[k] = set0.jRaw[base + k]!;
+                candW[k] = Math.max(0, finUsd(set0.wRaw[base + k]! * set0.wScale, 0));
+                candJ[4 + k] = set1.jRaw[base + k]!;
+                candW[4 + k] = Math.max(0, finUsd(set1.wRaw[base + k]! * set1.wScale, 0));
+              }
+              for (let k = 0; k < 4; k++) {
+                let best = k;
+                for (let m = k + 1; m < 8; m++) {
+                  if (candW[m]! > candW[best]!) best = m;
+                }
+                if (best !== k) {
+                  const tj = candJ[k]!; candJ[k] = candJ[best]!; candJ[best] = tj;
+                  const tw = candW[k]!; candW[k] = candW[best]!; candW[best] = tw;
+                }
+                jOut[base + k] = candJ[k]!;
+                wOut[base + k] = candW[k]!;
+              }
+            } else {
+              for (let k = 0; k < 4; k++) {
+                jOut[base + k] = set0.jRaw[base + k]!;
+                wOut[base + k] = Math.max(0, finUsd(set0.wRaw[base + k]! * set0.wScale, 0));
+              }
+            }
+            const sum = wOut[base]! + wOut[base + 1]! + wOut[base + 2]! + wOut[base + 3]!;
+            if (sum > 1e-8) {
+              const inv = 1 / sum;
+              for (let k = 0; k < 4; k++) wOut[base + k] *= inv;
+            } else {
+              jOut[base] = 0;
+              wOut[base] = 1;
+            }
+          }
+          jointIndices = jOut;
+          jointWeights = wOut;
+        }
+      }
+
       const matAnimForPrim =
         prim.material !== undefined ? matAnimByIndex.get(prim.material) : undefined;
 
@@ -5401,6 +5932,7 @@ export function extractMeshesFromGLB(
         ...(textures ? {textures} : {}),
         ...(tslGraph ? {tslGraph} : {}),
         ...(morphTargets ? {morphTargets, morphWeights} : {}),
+        ...(jointIndices && jointWeights ? {jointIndices, jointWeights} : {}),
         ...(matAnimForPrim ? {materialAnim: matAnimForPrim} : {}),
         xrTraits: nodeXr || mesh.extras?.xr,
         ...(invisible ? {invisible: true} : {}),
@@ -5674,6 +6206,288 @@ export function extractMeshesFromGLB(
       }
     }
 
+    // Parse glTF skins[] into topologically ordered OpenUSD UsdSkel Skeleton + SkelAnimation data
+    const usdaSkins: USDASkinData[] = [];
+    const skinOrigToTopo: Int32Array[] = [];
+    const rawSkins = Array.isArray(gltf.skins) ? gltf.skins : [];
+    const skinCap = Math.min(rawSkins.length, MAX_SKINS_PER_SCENE);
+    const gltfSkinToUsdaSkin = new Int32Array(skinCap).fill(-1);
+    const parentOfGltfNode = new Int32Array(nodes.length).fill(-1);
+    for (let ni = 0; ni < nodes.length; ni++) {
+      const ch = nodes[ni]?.children;
+      if (Array.isArray(ch)) {
+        for (const ci of ch) {
+          if (typeof ci === 'number' && ci >= 0 && ci < nodes.length) {
+            parentOfGltfNode[ci] = ni;
+          }
+        }
+      }
+    }
+    const computeNodeLocalMat = (nIdx: number): Float32Array => {
+      const nd = nodes[nIdx] || {};
+      const m = new Float32Array(16);
+      if (Array.isArray(nd.matrix) && nd.matrix.length === 16) {
+        for (let k = 0; k < 16; k++) m[k] = finUsd(nd.matrix[k], k % 5 === 0 ? 1 : 0);
+        return m;
+      }
+      const lt = v3(nd.translation, 0);
+      const lr: [number, number, number, number] =
+        Array.isArray(nd.rotation) && nd.rotation.length >= 4
+          ? [
+              finUsd(nd.rotation[0], 0),
+              finUsd(nd.rotation[1], 0),
+              finUsd(nd.rotation[2], 0),
+              finUsd(nd.rotation[3], 1),
+            ]
+          : [0, 0, 0, 1];
+      const ls = v3(nd.scale, 1);
+      mat4FromRotationTranslationScale(m, lr, lt, ls);
+      return m;
+    };
+    const isIdentityMat4 = (m: Float32Array): boolean => {
+      for (let k = 0; k < 16; k++) {
+        if (Math.abs(m[k]! - (k % 5 === 0 ? 1 : 0)) > 1e-6) return false;
+      }
+      return true;
+    };
+    for (let si = 0; si < skinCap; si++) {
+      const sk = rawSkins[si];
+      const origJointList: number[] = Array.isArray(sk?.joints)
+        ? sk.joints
+            .slice(0, MAX_BONES_PER_SKIN)
+            .map((j: unknown) =>
+              typeof j === 'number' && Number.isInteger(j) && j >= 0 && j < nodes.length
+                ? j
+                : -1,
+            )
+        : [];
+      const validOrigIndices: number[] = [];
+      const jointNodeToOrig = new Map<number, number>();
+      for (let ji = 0; ji < origJointList.length; ji++) {
+        const nIdx = origJointList[ji]!;
+        if (nIdx >= 0) {
+          validOrigIndices.push(ji);
+          if (!jointNodeToOrig.has(nIdx)) jointNodeToOrig.set(nIdx, ji);
+        }
+      }
+      if (validOrigIndices.length === 0) {
+        continue;
+      }
+      // Walk up parentOfGltfNode past non-joint helper nodes to locate nearest joint ancestor
+      const findNearestJointParent = (nIdx: number): {pOrig: number; interNodes: number[]} => {
+        const interNodes: number[] = [];
+        const seenW = new Set<number>([nIdx]);
+        let cur = parentOfGltfNode[nIdx]!;
+        while (cur >= 0 && cur < nodes.length && !seenW.has(cur) && interNodes.length < 128) {
+          seenW.add(cur);
+          const po = jointNodeToOrig.get(cur);
+          if (po !== undefined) return {pOrig: po, interNodes};
+          interNodes.push(cur);
+          cur = parentOfGltfNode[cur]!;
+        }
+        return {pOrig: -1, interNodes};
+      };
+      // Compute parent-before-child topological ordering of skin joints while preserving original indices
+      const visitedJ = new Uint8Array(origJointList.length);
+      const topoOrig: number[] = [];
+      const visitJoint = (origIdx: number, depth: number) => {
+        if (visitedJ[origIdx] || depth > MAX_BONES_PER_SKIN) return;
+        const nIdx = origJointList[origIdx]!;
+        if (nIdx < 0) return;
+        visitedJ[origIdx] = 1;
+        const {pOrig} = findNearestJointParent(nIdx);
+        if (pOrig >= 0 && !visitedJ[pOrig]) {
+          visitJoint(pOrig, depth + 1);
+        }
+        topoOrig.push(origIdx);
+      };
+      for (const ji of validOrigIndices) visitJoint(ji, 0);
+      const origToTopo = new Int32Array(origJointList.length).fill(-1);
+      for (let ti = 0; ti < topoOrig.length; ti++) origToTopo[topoOrig[ti]!] = ti;
+      const usdaSkinIdx = usdaSkins.length;
+      gltfSkinToUsdaSkin[si] = usdaSkinIdx;
+      skinOrigToTopo.push(origToTopo);
+
+      // Build unique slash-delimited UsdSkel joint paths matching topological order
+      const jointPaths: string[] = new Array(topoOrig.length);
+      const rootAncestorWorld: Array<Float32Array | null> = new Array(topoOrig.length).fill(null);
+      const usedSiblingsByParent = new Map<number, Set<string>>();
+      for (let ti = 0; ti < topoOrig.length; ti++) {
+        const origIdx = topoOrig[ti]!;
+        const nIdx = origJointList[origIdx]!;
+        const {pOrig, interNodes} = findNearestJointParent(nIdx);
+        const rawPTopo = pOrig >= 0 ? origToTopo[pOrig]! : -1;
+        // Guard against cycles in malformed glTF hierarchies so parent path always precedes child
+        const pTopo = rawPTopo >= 0 && rawPTopo < ti ? rawPTopo : -1;
+        if (interNodes.length > 0) {
+          let aw = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+          for (let ii = interNodes.length - 1; ii >= 0; ii--) {
+            const next = new Float32Array(16);
+            mat4Multiply(next, aw, computeNodeLocalMat(interNodes[ii]!));
+            aw = next;
+          }
+          if (!isIdentityMat4(aw)) rootAncestorWorld[ti] = aw;
+        }
+        let sibs = usedSiblingsByParent.get(pTopo);
+        if (!sibs) {
+          sibs = new Set<string>();
+          usedSiblingsByParent.set(pTopo, sibs);
+        }
+        const baseTok = sanitizeUsdIdentifier(nodes[nIdx]?.name, `Joint_${ti}`);
+        let tok = baseTok;
+        let suffix = 1;
+        while (sibs.has(tok)) tok = `${baseTok}_${suffix++}`;
+        sibs.add(tok);
+        jointPaths[ti] = pTopo >= 0 ? `${jointPaths[pTopo]}/${tok}` : tok;
+      }
+
+      const ibmAccObj =
+        typeof sk.inverseBindMatrices === 'number'
+          ? accessors[sk.inverseBindMatrices]
+          : undefined;
+      const rawIbms =
+        ibmAccObj && ibmAccObj.type === 'MAT4' && ibmAccObj.componentType === 5126
+          ? readVec(sk.inverseBindMatrices, 16)
+          : null;
+      const bindTransforms: Float32Array[] = [];
+      const restTransforms: Float32Array[] = [];
+      const jointRestTrs: Array<{
+        t: [number, number, number];
+        r: [number, number, number, number];
+        s: [number, number, number];
+      }> = [];
+      const jointLocalRestTrs: Array<{
+        t: [number, number, number];
+        r: [number, number, number, number];
+        s: [number, number, number];
+      }> = [];
+      for (let ti = 0; ti < topoOrig.length; ti++) {
+        const origIdx = topoOrig[ti]!;
+        const nIdx = origJointList[origIdx]!;
+        const jNode = nodes[nIdx] || {};
+        // Bind transform = inverse(IBM)
+        const bt = new Float32Array(16);
+        bt[0] = bt[5] = bt[10] = bt[15] = 1;
+        if (rawIbms && rawIbms.length >= (origIdx + 1) * 16) {
+          const ibm = rawIbms.subarray(origIdx * 16, (origIdx + 1) * 16);
+          if (!mat4Invert(bt, ibm)) {
+            bt.fill(0);
+            bt[0] = bt[5] = bt[10] = bt[15] = 1;
+          }
+        }
+        bindTransforms.push(bt);
+
+        // Local rest transform from node TRS/matrix; fold non-joint ancestor world transform for root joints
+        let jt: [number, number, number] = [0, 0, 0];
+        let jr: [number, number, number, number] = [0, 0, 0, 1];
+        let js: [number, number, number] = [1, 1, 1];
+        if (Array.isArray(jNode.matrix) && jNode.matrix.length === 16) {
+          const dec = decomposeMat4ToTRS(jNode.matrix, 0);
+          jt = dec.t;
+          jr = dec.r;
+          js = dec.s;
+        } else {
+          jt = v3(jNode.translation, 0);
+          if (Array.isArray(jNode.rotation) && jNode.rotation.length >= 4) {
+            jr = [
+              finUsd(jNode.rotation[0], 0),
+              finUsd(jNode.rotation[1], 0),
+              finUsd(jNode.rotation[2], 0),
+              finUsd(jNode.rotation[3], 1),
+            ];
+          }
+          js = v3(jNode.scale, 1);
+        }
+        jointLocalRestTrs.push({t: jt, r: jr, s: js});
+        const rtLocal = new Float32Array(16);
+        mat4FromRotationTranslationScale(rtLocal, jr, jt, js);
+        const aw = rootAncestorWorld[ti];
+        let rt = rtLocal;
+        if (aw) {
+          rt = new Float32Array(16);
+          mat4Multiply(rt, aw, rtLocal);
+          const decW = decomposeMat4ToTRS(rt, 0);
+          jt = decW.t;
+          jr = decW.r;
+          js = decW.s;
+        }
+        jointRestTrs.push({t: jt, r: jr, s: js});
+        restTransforms.push(rt);
+      }
+
+      // Collect joint TRS animation channels onto a merged timeline for UsdSkel SkelAnimation
+      const skelTimeSet = new Set<number>();
+      let hasJointAnim = false;
+      const jointTracks = topoOrig.map((origIdx) => {
+        const nIdx = origJointList[origIdx]!;
+        const a = animByNode.get(nIdx);
+        if (!a) return null;
+        const tTimes = readVec(a.tIn, 1);
+        const rTimes = readVec(a.rIn, 1);
+        const sTimes = readVec(a.sIn, 1);
+        const tBuf = readVec(a.t, 3);
+        const rBuf = readVec(a.r, 4);
+        const sBuf = readVec(a.s, 3);
+        if (tTimes) { for (let k = 0; k < tTimes.length; k++) skelTimeSet.add(tTimes[k]!); hasJointAnim = true; }
+        if (rTimes) { for (let k = 0; k < rTimes.length; k++) skelTimeSet.add(rTimes[k]!); hasJointAnim = true; }
+        if (sTimes) { for (let k = 0; k < sTimes.length; k++) skelTimeSet.add(sTimes[k]!); hasJointAnim = true; }
+        return {a, tTimes, rTimes, sTimes, tBuf, rBuf, sBuf};
+      });
+      let skelAnim: USDASkinAnim | undefined;
+      if (hasJointAnim && skelTimeSet.size > 0) {
+        const skTimes = Array.from(skelTimeSet).sort((a, b) => a - b);
+        const translations: Array<Array<[number, number, number]>> = [];
+        const rotations: Array<Array<[number, number, number, number]>> = [];
+        const scales: Array<Array<[number, number, number]>> = [];
+        const tmpLocal = new Float32Array(16);
+        const tmpWorld = new Float32Array(16);
+        for (let k = 0; k < skTimes.length; k++) {
+          const tm = skTimes[k]!;
+          const frameT: Array<[number, number, number]> = [];
+          const frameR: Array<[number, number, number, number]> = [];
+          const frameS: Array<[number, number, number]> = [];
+          for (let ti = 0; ti < topoOrig.length; ti++) {
+            const rest = jointRestTrs[ti]!;
+            const localRest = jointLocalRestTrs[ti]!;
+            const jt = jointTracks[ti];
+            const aw = rootAncestorWorld[ti];
+            if (jt) {
+              const et = evalVecTrack(jt.tTimes, jt.tBuf, 3, tm, localRest.t, false, Boolean(jt.a.tStep), Boolean(jt.a.tCubic)) as [number, number, number];
+              const er = evalVecTrack(jt.rTimes, jt.rBuf, 4, tm, localRest.r, true, Boolean(jt.a.rStep), Boolean(jt.a.rCubic)) as [number, number, number, number];
+              const es = evalVecTrack(jt.sTimes, jt.sBuf, 3, tm, localRest.s, false, Boolean(jt.a.sStep), Boolean(jt.a.sCubic)) as [number, number, number];
+              if (aw) {
+                mat4FromRotationTranslationScale(tmpLocal, er, et, es);
+                mat4Multiply(tmpWorld, aw, tmpLocal);
+                const decW = decomposeMat4ToTRS(tmpWorld, 0);
+                frameT.push(decW.t);
+                frameR.push(decW.r);
+                frameS.push(decW.s);
+              } else {
+                frameT.push(et);
+                frameR.push(er);
+                frameS.push(es);
+              }
+            } else {
+              frameT.push(rest.t);
+              frameR.push(rest.r);
+              frameS.push(rest.s);
+            }
+          }
+          translations.push(frameT);
+          rotations.push(frameR);
+          scales.push(frameS);
+        }
+        skelAnim = {times: skTimes, translations, rotations, scales};
+      }
+      usdaSkins.push({
+        name: sanitizeUsdIdentifier(sk.name, `Skin_${si}`),
+        joints: jointPaths,
+        bindTransforms,
+        restTransforms,
+        ...(skelAnim ? {anim: skelAnim} : {}),
+      });
+    }
+
     let rootIndices: number[] = gltf.scenes?.[gltf.scene ?? 0]?.nodes ?? [];
     if (!Array.isArray(rootIndices) || rootIndices.length === 0) {
       const childSet = new Set<number>();
@@ -5900,6 +6714,51 @@ export function extractMeshesFromGLB(
         if (nodeShadowCast !== undefined) {
           for (const pm of primMeshes) pm.castShadow = nodeShadowCast;
         }
+        const mappedSkinIdx =
+          typeof node.skin === 'number' &&
+          Number.isInteger(node.skin) &&
+          node.skin >= 0 &&
+          node.skin < gltfSkinToUsdaSkin.length
+            ? gltfSkinToUsdaSkin[node.skin]!
+            : -1;
+        if (mappedSkinIdx >= 0 && mappedSkinIdx < usdaSkins.length) {
+          const remap = skinOrigToTopo[mappedSkinIdx];
+          for (const pm of primMeshes) {
+            if (pm.jointIndices && pm.jointWeights) {
+              pm.skinIndex = mappedSkinIdx;
+              if (remap && remap.length > 0) {
+                const remappedJ = new Uint16Array(pm.jointIndices.length);
+                const remappedW = new Float32Array(pm.jointWeights.length);
+                const vCnt = Math.floor(pm.jointIndices.length / 4);
+                for (let vi = 0; vi < vCnt; vi++) {
+                  const base = vi * 4;
+                  let sum = 0;
+                  for (let k = 0; k < 4; k++) {
+                    const orig = pm.jointIndices[base + k]!;
+                    const mapped = orig < remap.length ? remap[orig]! : -1;
+                    if (mapped >= 0) {
+                      remappedJ[base + k] = mapped;
+                      remappedW[base + k] = pm.jointWeights[base + k]!;
+                      sum += remappedW[base + k]!;
+                    } else {
+                      remappedJ[base + k] = 0;
+                      remappedW[base + k] = 0;
+                    }
+                  }
+                  if (sum > 1e-8) {
+                    const inv = 1 / sum;
+                    for (let k = 0; k < 4; k++) remappedW[base + k] *= inv;
+                  } else {
+                    remappedJ[base] = 0;
+                    remappedW[base] = 1;
+                  }
+                }
+                pm.jointIndices = remappedJ;
+                pm.jointWeights = remappedW;
+              }
+            }
+          }
+        }
         const instExt = node.extensions?.EXT_mesh_gpu_instancing?.attributes;
         if (instExt && typeof instExt === 'object' && primMeshes.length > 0) {
           const tData = readVec(instExt.TRANSLATION, 3);
@@ -5995,6 +6854,9 @@ export function extractMeshesFromGLB(
         pushNodeIndices(rawKids, children, nextIgnored);
         out.push(mkXform(node.name || `Group_${nIdx}`, children, isInvisible));
       }
+    }
+    if (usdaSkins.length > 0 && result.length > 0) {
+      result[0]!.skins = usdaSkins;
     }
   } else {
     for (let mIdx = 0; mIdx < meshes.length; mIdx++) {
@@ -6168,10 +7030,50 @@ export function generateUSDAFromMeshes(
   };
   let rootAnchorPlane: string | null = null;
   let hasAnyMorphTargets = false;
+  let hasUnskinnedMorphTargets = false;
+  let allSkins: USDASkinData[] = [];
+  const skinBlendAnimByIdx = new Map<
+    number,
+    {
+      shapeNames: string[];
+      weightTimes?: number[];
+      weights?: number[][];
+      staticWeights?: number[];
+    }
+  >();
   const scanStack: USDAMeshData[] = [...meshes];
   while (scanStack.length > 0) {
     const m = scanStack.pop()!;
-    if (m.morphTargets && m.morphTargets.length > 0) hasAnyMorphTargets = true;
+    if (m.morphTargets && m.morphTargets.length > 0) {
+      hasAnyMorphTargets = true;
+      if (m.skinIndex === undefined) {
+        hasUnskinnedMorphTargets = true;
+      } else if (!skinBlendAnimByIdx.has(m.skinIndex)) {
+        const shapeNames = m.morphTargets.map((mt, idx) =>
+          sanitizeUsdIdentifier(mt.name, `Morph_${idx}`),
+        );
+        const hasAnimW = Boolean(
+          m.timeSamples?.weightTimes &&
+            m.timeSamples.weights &&
+            m.timeSamples.weightTimes.length > 0,
+        );
+        const hasStaticW = Boolean(
+          !hasAnimW && m.morphWeights && m.morphWeights.some((w) => Math.abs(w) > 1e-6),
+        );
+        if (hasAnimW || hasStaticW) {
+          skinBlendAnimByIdx.set(m.skinIndex, {
+            shapeNames,
+            ...(hasAnimW
+              ? {weightTimes: m.timeSamples!.weightTimes, weights: m.timeSamples!.weights}
+              : {staticWeights: m.morphWeights}),
+          });
+        }
+      }
+    }
+    if (m.skins && m.skins.length > 0 && allSkins.length === 0) {
+      allSkins = m.skins;
+      for (const sk of allSkins) bumpTime(sk.anim?.times);
+    }
     const hasMeshGeo = !m.isXform && m.positions && m.positions.length > 0;
     if (hasMeshGeo) {
       const matName = sanitizeUsdIdentifier(m.materialName, 'DefaultMaterial');
@@ -6247,16 +7149,87 @@ export function generateUSDAFromMeshes(
     rootAnchorAttrs = `uniform token preliminary:anchoring:type = "plane"\nuniform token preliminary:planeAnchoring:alignment = "${anchorPlane}"\n`;
   }
 
-  const rootPrimType = hasAnyMorphTargets ? 'SkelRoot' : 'Xform';
-  const morphSkeletonDef = hasAnyMorphTargets
-    ? `def Skeleton "MorphSkeleton"
+  const formatMat4Usd = (m: Float32Array): string => {
+    const r = (i: number) =>
+      `(${formatNum(m[i]!)}, ${formatNum(m[i + 1]!)}, ${formatNum(m[i + 2]!)}, ${formatNum(m[i + 3]!)})`;
+    return `( ${r(0)}, ${r(4)}, ${r(8)}, ${r(12)} )`;
+  };
+  const hasAnySkel = hasAnyMorphTargets || allSkins.length > 0;
+  const rootPrimType = hasAnySkel ? 'SkelRoot' : 'Xform';
+  const usedSkinNames = new Set<string>(['MorphSkeleton', 'Materials', 'Meshes', 'Lights', '_Prototypes']);
+  const skinPrimNames = allSkins.map((sk, idx) => {
+    const base = sanitizeUsdIdentifier(sk.name, `Skin_${idx}`);
+    let nm = base;
+    let s = 1;
+    while (usedSkinNames.has(nm)) nm = `${base}_${s++}`;
+    usedSkinNames.add(nm);
+    return nm;
+  });
+  let skeletonDefs = '';
+  if (hasUnskinnedMorphTargets) {
+    skeletonDefs += `def Skeleton "MorphSkeleton"
 {
 uniform token[] joints = ["root"]
 uniform matrix4d[] bindTransforms = [ ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ) ]
 uniform matrix4d[] restTransforms = [ ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ) ]
 }
-`
-    : '';
+`;
+  }
+  const formatSkinAnimChannels = (sk: USDASkinData): string => {
+    if (!sk.anim || sk.anim.times.length === 0) return '';
+    const jointsList = sk.joints.map((j) => `"${j}"`).join(', ');
+    const tSamples = sk.anim.times
+      .map(
+        (t, k) =>
+          `${formatNum(t)}: [${sk.anim!.translations[k]!.map((v) => `(${formatNum(v[0])}, ${formatNum(v[1])}, ${formatNum(v[2])})`).join(', ')}]`,
+      )
+      .join(', ');
+    // OpenUSD quatf is (w, x, y, z) whereas glTF quaternion is (x, y, z, w)
+    const rSamples = sk.anim.times
+      .map(
+        (t, k) =>
+          `${formatNum(t)}: [${sk.anim!.rotations[k]!.map((q) => `(${formatNum(q[3])}, ${formatNum(q[0])}, ${formatNum(q[1])}, ${formatNum(q[2])})`).join(', ')}]`,
+      )
+      .join(', ');
+    const sSamples = sk.anim.times
+      .map(
+        (t, k) =>
+          `${formatNum(t)}: [${sk.anim!.scales[k]!.map((v) => `(${formatNum(v[0])}, ${formatNum(v[1])}, ${formatNum(v[2])})`).join(', ')}]`,
+      )
+      .join(', ');
+    return `uniform token[] joints = [${jointsList}]\nfloat3[] translations.timeSamples = { ${tSamples} }\nquatf[] rotations.timeSamples = { ${rSamples} }\nhalf3[] scales.timeSamples = { ${sSamples} }\n`;
+  };
+  for (let si = 0; si < allSkins.length; si++) {
+    const sk = allSkins[si]!;
+    const skName = skinPrimNames[si]!;
+    const jointsList = sk.joints.map((j) => `"${j}"`).join(', ');
+    const bindList = sk.bindTransforms.map(formatMat4Usd).join(', ');
+    const restList = sk.restTransforms.map(formatMat4Usd).join(', ');
+    let skAnimDef = '';
+    let skAnimRel = '';
+    let animChannels = formatSkinAnimChannels(sk);
+    const blendAnim = skinBlendAnimByIdx.get(si);
+    if (blendAnim) {
+      animChannels += `uniform token[] blendShapes = [${blendAnim.shapeNames.map((s) => `"${s}"`).join(', ')}]\n`;
+      if (blendAnim.weightTimes && blendAnim.weights) {
+        const wPairs = blendAnim.weightTimes
+          .map(
+            (t, k) =>
+              `${formatNum(t)}: [${(blendAnim.weights![k] || []).map((v) => formatNum(v)).join(', ')}]`,
+          )
+          .join(', ');
+        animChannels += `float[] blendShapeWeights.timeSamples = { ${wPairs} }\n`;
+      } else if (blendAnim.staticWeights) {
+        animChannels += `float[] blendShapeWeights = [${blendAnim.staticWeights.map((v) => formatNum(v)).join(', ')}]\n`;
+      }
+    }
+    if (animChannels) {
+      const animName = `${skName}_Anim`;
+      skAnimRel = `rel skel:animationSource = <${animName}>\n`;
+      skAnimDef = `def SkelAnimation "${animName}"\n{\n${animChannels}}\n`;
+    }
+    skeletonDefs += `def Skeleton "${skName}" (\nprepend apiSchemas = ["SkelBindingAPI"]\n)\n{\nuniform token[] joints = [${jointsList}]\nuniform matrix4d[] bindTransforms = [${bindList}]\nuniform matrix4d[] restTransforms = [${restList}]\n${skAnimRel}${skAnimDef}}\n`;
+  }
 
   let usda = `#usda 1.0
 (
@@ -6269,7 +7242,7 @@ def ${rootPrimType} "Root" (
 kind = "component"
 )
 {
-${rootAnchorAttrs}${morphSkeletonDef}def Scope "Materials"
+${rootAnchorAttrs}${skeletonDefs}def Scope "Materials"
 {
 `;
 
@@ -6634,11 +7607,25 @@ interpolation = "vertex"
     if (mesh.castShadow === false && activeShadowLights.length > 0) {
       body += `bool primvars:doNotCastShadows = 1\n`;
     }
+    const hasSkin =
+      typeof mesh.skinIndex === 'number' &&
+      mesh.skinIndex >= 0 &&
+      mesh.skinIndex < skinPrimNames.length &&
+      Boolean(mesh.jointIndices && mesh.jointWeights);
+    if (hasSkin) {
+      const skName = skinPrimNames[mesh.skinIndex!]!;
+      body += `rel skel:skeleton = </Root/${skName}>\n`;
+      body += `matrix4d primvars:skel:geomBindTransform = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )\n`;
+      body += `int[] primvars:skel:jointIndices = [${Array.from(mesh.jointIndices!).join(', ')}] (\nelementSize = 4\ninterpolation = "vertex"\n)\n`;
+      body += `float[] primvars:skel:jointWeights = [${Array.from(mesh.jointWeights!, (w) => formatNum(w)).join(', ')}] (\nelementSize = 4\ninterpolation = "vertex"\n)\n`;
+    }
     if (mesh.morphTargets && mesh.morphTargets.length > 0) {
       const shapeNames = mesh.morphTargets.map((mt, idx) =>
         sanitizeUsdIdentifier(mt.name, `Morph_${idx}`),
       );
-      body += `rel skel:skeleton = </Root/MorphSkeleton>\n`;
+      if (!hasSkin) {
+        body += `rel skel:skeleton = </Root/MorphSkeleton>\n`;
+      }
       body += `uniform token[] skel:blendShapes = [${shapeNames.map((s) => `"${s}"`).join(', ')}]\n`;
       body += `rel skel:blendShapeTargets = [${shapeNames.map((s) => `<${s}>`).join(', ')}]\n`;
       const hasAnimWeights = Boolean(
@@ -6651,7 +7638,7 @@ interpolation = "vertex"
           mesh.morphWeights &&
           mesh.morphWeights.some((w) => Math.abs(w) > 1e-6),
       );
-      if (hasAnimWeights || hasStaticWeights) {
+      if (!hasSkin && (hasAnimWeights || hasStaticWeights)) {
         body += `rel skel:animationSource = <MorphAnim>\n`;
       }
       for (let ti = 0; ti < mesh.morphTargets.length; ti++) {
@@ -6662,7 +7649,7 @@ interpolation = "vertex"
         }
         body += `}\n`;
       }
-      if (hasAnimWeights) {
+      if (!hasSkin && hasAnimWeights) {
         const wt = mesh.timeSamples!.weightTimes!;
         const wv = mesh.timeSamples!.weights!;
         const wPairs = wt
@@ -6672,7 +7659,7 @@ interpolation = "vertex"
           )
           .join(', ');
         body += `def SkelAnimation "MorphAnim"\n{\nuniform token[] blendShapes = [${shapeNames.map((s) => `"${s}"`).join(', ')}]\nfloat[] blendShapeWeights.timeSamples = { ${wPairs} }\n}\n`;
-      } else if (hasStaticWeights) {
+      } else if (!hasSkin && hasStaticWeights) {
         const sw = mesh.morphWeights!.map((v) => formatNum(v)).join(', ');
         body += `def SkelAnimation "MorphAnim"\n{\nuniform token[] blendShapes = [${shapeNames.map((s) => `"${s}"`).join(', ')}]\nfloat[] blendShapeWeights = [${sw}]\n}\n`;
       }
@@ -6697,6 +7684,7 @@ interpolation = "vertex"
     n.positions.length > 0 &&
     !(n.children && n.children.length > 0) &&
     !(n.morphTargets && n.morphTargets.length > 0) &&
+    n.skinIndex === undefined &&
     !n.xrTraits &&
     !n.timeSamples;
   const findOrInsertProto = (n: USDAMeshData, create: boolean): ProtoBucket | undefined => {
@@ -6822,12 +7810,16 @@ interpolation = "vertex"
         node.timeSamples,
       );
       const meshChildName = `${safeName}_mesh`;
-      const hasMorphs = Boolean(node.morphTargets && node.morphTargets.length > 0);
-      const meshSchemas = hasMorphs
+      const hasSkelBind = Boolean(
+        (node.morphTargets && node.morphTargets.length > 0) ||
+          node.skinIndex !== undefined,
+      );
+      const meshSchemas = hasSkelBind
         ? '["MaterialBindingAPI", "SkelBindingAPI"]'
         : '["MaterialBindingAPI"]';
+      const xformOpsStr = formatXformOps(node);
       usdaChunks.push(
-        `def Xform "${safeName}"${xformMeta.header}\n{\n${xformMeta.body}${formatXformOps(node)}${xformMeta.tail}`,
+        `def Xform "${safeName}"${xformMeta.header}\n{\n${xformMeta.body}${xformOpsStr}${xformMeta.tail}`,
         `def Mesh "${meshChildName}" (\nprepend apiSchemas = ${meshSchemas}\n)\n{\n${formatMeshBody(node)}}\n`,
       );
       emitStack.push({close: true});
@@ -6843,16 +7835,20 @@ interpolation = "vertex"
           `def Xform "${safeName}" (\ninstanceable = true\nprepend references = </Root/_Prototypes/${pb.protoName}>\n)\n{\n${visLine}${formatXformOps(node)}}\n`,
         );
       } else {
-        const hasMorphs = Boolean(node.morphTargets && node.morphTargets.length > 0);
+        const hasSkelBind = Boolean(
+          (node.morphTargets && node.morphTargets.length > 0) ||
+            node.skinIndex !== undefined,
+        );
         const meta = formatPrimMeta(
           node.xrTraits,
           true,
           node.invisible,
-          hasMorphs,
+          hasSkelBind,
           node.timeSamples,
         );
+        const xformOpsStr = node.skinIndex !== undefined ? '' : formatXformOps(node);
         usdaChunks.push(
-          `def Mesh "${safeName}"${meta.header}\n{\n${meta.body}${formatXformOps(node)}${formatMeshBody(node)}${meta.tail}}\n`,
+          `def Mesh "${safeName}"${meta.header}\n{\n${meta.body}${xformOpsStr}${formatMeshBody(node)}${meta.tail}}\n`,
         );
       }
     }

@@ -1494,6 +1494,38 @@ fn render_viewport_impl(
         let tri_count: usize =
             active_groups.iter().map(|g| g.count.min(draw_limit.saturating_sub(g.start)) / 3).sum();
 
+        // Linear Blend Skinning (LBS): precompute joint_world * IBM matrices for skinned nodes.
+        let joint_world_mats: Vec<Option<[f32; 16]>> = if !scene.nodes.is_empty()
+            && !scene.skins.is_empty()
+            && !mesh.joint_indices.is_empty()
+            && mesh.joint_indices.len() == mesh.positions.len()
+            && mesh.joint_weights.len() == mesh.positions.len()
+        {
+            scene
+                .nodes
+                .get(node_idx)
+                .and_then(|n| n.skin)
+                .and_then(|si| scene.skins.get(si))
+                .map(|sk| {
+                    sk.joints
+                        .iter()
+                        .enumerate()
+                        .map(|(ji, &j_node)| {
+                            let jw = world_matrices.get(j_node)?;
+                            let ibm = sk.inverse_bind_matrices.get(ji).copied().unwrap_or([
+                                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                                0.0, 0.0, 1.0,
+                            ]);
+                            Some(mat4_mul(jw, &ibm))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let is_skinned = joint_world_mats.iter().any(|m| m.is_some());
+
         let inst_count = (inst_matrices.len() / 16).max(1);
         let has_inst = inst_matrices.len() >= 16;
 
@@ -1642,18 +1674,74 @@ fn render_viewport_impl(
                 let lp1 = eval_vtx_pos(i1, uv1, ln1_raw, vc1);
                 let lp2 = eval_vtx_pos(i2, uv2, ln2_raw, vc2);
 
-                let wp0 = mat4_transform_point(&model_mat, lp0);
-                let wp1 = mat4_transform_point(&model_mat, lp1);
-                let wp2 = mat4_transform_point(&model_mat, lp2);
+                let skin_blend_mat = |vi: usize| -> [f32; 16] {
+                    let ji = mesh.joint_indices[vi];
+                    let jw = mesh.joint_weights[vi];
+                    let mut m = [0.0f32; 16];
+                    let mut wsum = 0.0f32;
+                    for k in 0..4 {
+                        let w = jw[k];
+                        if w > 1e-6 {
+                            if let Some(Some(jm)) = joint_world_mats.get(ji[k] as usize) {
+                                for c in 0..16 {
+                                    m[c] += jm[c] * w;
+                                }
+                                wsum += w;
+                            }
+                        }
+                    }
+                    if wsum <= 1e-6 {
+                        model_mat
+                    } else {
+                        if (wsum - 1.0).abs() > 1e-5 {
+                            let inv = 1.0 / wsum;
+                            for c in &mut m {
+                                *c *= inv;
+                            }
+                        }
+                        m
+                    }
+                };
+                let skin_xf_norm = |m: &[f32; 16], n: [f32; 3]| -> [f32; 3] {
+                    let (cof, _) = mat4_normal_cofactor_and_det(m);
+                    mat3_transform_normal(&cof, n)
+                };
+
+                let (wp0, wp1, wp2, sm0, sm1, sm2) = if is_skinned {
+                    let m0 = skin_blend_mat(i0);
+                    let m1 = skin_blend_mat(i1);
+                    let m2 = skin_blend_mat(i2);
+                    (
+                        mat4_transform_point(&m0, lp0),
+                        mat4_transform_point(&m1, lp1),
+                        mat4_transform_point(&m2, lp2),
+                        Some(m0),
+                        Some(m1),
+                        Some(m2),
+                    )
+                } else {
+                    (
+                        mat4_transform_point(&model_mat, lp0),
+                        mat4_transform_point(&model_mat, lp1),
+                        mat4_transform_point(&model_mat, lp2),
+                        None,
+                        None,
+                        None,
+                    )
+                };
 
                 let raw_face = cross3(
                     [wp1[0] - wp0[0], wp1[1] - wp0[1], wp1[2] - wp0[2]],
                     [wp2[0] - wp0[0], wp2[1] - wp0[1], wp2[2] - wp0[2]],
                 );
+                let tri_det_sign = match sm0 {
+                    Some(ref m) => mat4_normal_cofactor_and_det(m).1,
+                    None => det_sign,
+                };
                 let face_n = normalize3([
-                    raw_face[0] * det_sign,
-                    raw_face[1] * det_sign,
-                    raw_face[2] * det_sign,
+                    raw_face[0] * tri_det_sign,
+                    raw_face[1] * tri_det_sign,
+                    raw_face[2] * tri_det_sign,
                 ]);
                 let displaced_vtx = tsl_opt.is_some_and(|g| g.uses_vertex_position);
                 let wn0 = if displaced_vtx {
@@ -1664,7 +1752,10 @@ fn render_viewport_impl(
                     > 1e-4
                     && !mesh.normals.is_empty()
                 {
-                    mat3_transform_normal(&normal_mat, ln0_raw)
+                    match sm0 {
+                        Some(ref m) => skin_xf_norm(m, ln0_raw),
+                        None => mat3_transform_normal(&normal_mat, ln0_raw),
+                    }
                 } else {
                     face_n
                 };
@@ -1676,7 +1767,10 @@ fn render_viewport_impl(
                     > 1e-4
                     && !mesh.normals.is_empty()
                 {
-                    mat3_transform_normal(&normal_mat, ln1_raw)
+                    match sm1 {
+                        Some(ref m) => skin_xf_norm(m, ln1_raw),
+                        None => mat3_transform_normal(&normal_mat, ln1_raw),
+                    }
                 } else {
                     face_n
                 };
@@ -1688,7 +1782,10 @@ fn render_viewport_impl(
                     > 1e-4
                     && !mesh.normals.is_empty()
                 {
-                    mat3_transform_normal(&normal_mat, ln2_raw)
+                    match sm2 {
+                        Some(ref m) => skin_xf_norm(m, ln2_raw),
+                        None => mat3_transform_normal(&normal_mat, ln2_raw),
+                    }
                 } else {
                     face_n
                 };
@@ -2870,6 +2967,8 @@ mod slice_filter_tests {
             groups: Vec::new(),
             morph_targets: Vec::new(),
             morph_weights: Vec::new(),
+            joint_indices: Vec::new(),
+            joint_weights: Vec::new(),
             variant_mappings: None,
             xr_traits: None,
             xr_normalized: None,

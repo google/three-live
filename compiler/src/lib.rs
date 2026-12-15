@@ -1827,6 +1827,159 @@ mod html_lint {
             let usdz = transcode_three_to_usdz(script).expect("C2 script should compile to USDZ");
             assert!(usdz.len() > 200 && &usdz[0..2] == b"PK");
         }
+
+        #[test]
+        fn test_c3_skinned_mesh_glb_usdz_and_lbs_render() {
+            let script = r#"
+                const geo = new THREE.BoxGeometry(0.4, 2.0, 0.4, 1, 8, 1);
+                geo.translate(0, 1.0, 0);
+                const pos = geo.attributes.position;
+                const skinIndices = new Uint16Array(pos.count * 4);
+                const skinWeights = new Float32Array(pos.count * 4);
+                for (let i = 0; i < pos.count; i++) {
+                    const y = pos.getY(i);
+                    const w1 = Math.max(0, Math.min(1, y / 2.0));
+                    const w0 = 1.0 - w1;
+                    skinIndices[i * 4] = 0;
+                    skinIndices[i * 4 + 1] = 1;
+                    skinWeights[i * 4] = w0;
+                    skinWeights[i * 4 + 1] = w1;
+                }
+                geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+                geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+
+                const mat = new THREE.MeshStandardMaterial({ color: 0x33aaee, roughness: 0.4 });
+                const rootBone = new THREE.Bone();
+                rootBone.name = 'RootBone';
+                const upperBone = new THREE.Bone();
+                upperBone.name = 'UpperBone';
+                upperBone.position.y = 1.0;
+                rootBone.add(upperBone);
+
+                const skinned = new THREE.SkinnedMesh(geo, mat);
+                skinned.name = 'ArmMesh';
+                skinned.add(rootBone);
+                skinned.bind(new THREE.Skeleton([rootBone, upperBone]));
+                scene.add(skinned);
+
+                scene.userData.animationDuration = 1.0;
+                scene.userData.animationFps = 10;
+                function animate(t) {
+                    upperBone.rotation.z = t * Math.PI * 0.5;
+                }
+            "#;
+
+            let glb = transcode_three_to_glb(script).expect("C3 skinned mesh compiles to GLB");
+            let jlen = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+            let gltf: serde_json::Value =
+                serde_json::from_slice(&glb[20..20 + jlen]).expect("valid glTF JSON");
+
+            // Core glTF 2.0 skins[] + JOINTS_0 + WEIGHTS_0 + node.skin
+            let skins = gltf["skins"].as_array().expect("skins array present");
+            assert_eq!(skins.len(), 1);
+            assert_eq!(skins[0]["joints"].as_array().map(|j| j.len()), Some(2));
+            assert!(skins[0]["inverseBindMatrices"].is_u64());
+            let attrs = &gltf["meshes"][0]["primitives"][0]["attributes"];
+            assert!(attrs["JOINTS_0"].is_u64(), "JOINTS_0 attribute present");
+            assert!(attrs["WEIGHTS_0"].is_u64(), "WEIGHTS_0 attribute present");
+            assert!(
+                gltf["nodes"].as_array().unwrap().iter().any(|n| n["skin"].as_u64() == Some(0)),
+                "mesh node references skin 0"
+            );
+
+            // Rust GLB parser + LBS renderer deforms mesh when UpperBone rotates at t=1.0
+            let sg = crate::glb::read_glb(&glb).expect("glb parse succeeds");
+            assert_eq!(sg.skins.len(), 1);
+            assert_eq!(sg.skins[0].joints.len(), 2);
+            assert_eq!(sg.skins[0].inverse_bind_matrices.len(), 2);
+            assert!(!sg.meshes[0].joint_indices.is_empty());
+            assert!(!sg.meshes[0].joint_weights.is_empty());
+            assert_eq!(sg.animations.len(), 1);
+
+            let img0 = crate::render::render_viewport_rgba(
+                &sg,
+                64,
+                64,
+                crate::render::RenderViewMode::Front,
+                false,
+                false,
+                None,
+            );
+            // Apply the compiled bone rotation keyframe at end of clip to verify LBS vertex deformation
+            let mut sg_bent = sg.clone();
+            let rot_ch = sg_bent.animations[0]
+                .channels
+                .iter()
+                .find(|c| c.path == crate::scene::AnimationPath::Rotation)
+                .expect("upperBone rotation channel");
+            let last_q = &rot_ch.values[rot_ch.values.len() - 4..];
+            sg_bent.nodes[rot_ch.target_node].rotation =
+                [last_q[0], last_q[1], last_q[2], last_q[3]];
+            let img1 = crate::render::render_viewport_rgba(
+                &sg_bent,
+                64,
+                64,
+                crate::render::RenderViewMode::Front,
+                false,
+                false,
+                None,
+            );
+            let diff_pixels = img0
+                .chunks_exact(4)
+                .zip(img1.chunks_exact(4))
+                .filter(|(a, b)| {
+                    (a[0] as i32 - b[0] as i32).abs() > 8
+                        || (a[1] as i32 - b[1] as i32).abs() > 8
+                        || (a[2] as i32 - b[2] as i32).abs() > 8
+                })
+                .count();
+            assert!(
+                diff_pixels > 20,
+                "LBS skinning must visibly bend arm between t=0 and t=1s (diff_pixels={})",
+                diff_pixels
+            );
+
+            // USDZ emits OpenUSD UsdSkel (SkelRoot, Skeleton, SkelBindingAPI, SkelAnimation)
+            let usdz = transcode_three_to_usdz(script).expect("C3 skinned mesh compiles to USDZ");
+            assert!(usdz.len() > 200 && &usdz[0..2] == b"PK");
+            let usdz_text = String::from_utf8_lossy(&usdz);
+            assert!(usdz_text.contains("def SkelRoot \"Root\""));
+            assert!(usdz_text.contains("def Skeleton \"ArmMesh_Skin\""));
+            assert!(usdz_text.contains("def SkelAnimation \"ArmMesh_Skin_Anim\""));
+            assert!(usdz_text.contains("primvars:skel:jointIndices"));
+            assert!(usdz_text.contains("primvars:skel:jointWeights"));
+
+            // Verify spatial_lint LBS AABB accounts for sibling-skeleton offset (not mesh node origin)
+            let sibling_script = r#"
+                const geo = new THREE.BoxGeometry(0.5, 0.5, 0.5);
+                const pos = geo.attributes.position;
+                const si = new Uint16Array(pos.count * 4);
+                const sw = new Float32Array(pos.count * 4);
+                for (let i = 0; i < pos.count; i++) { si[i * 4] = 0; sw[i * 4] = 1.0; }
+                geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4));
+                geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+                const rootBone = new THREE.Bone();
+                rootBone.position.set(5, 0, 0);
+                scene.add(rootBone);
+                scene.updateMatrixWorld(true);
+                const mesh = new THREE.SkinnedMesh(geo, new THREE.MeshStandardMaterial());
+                mesh.bind(new THREE.Skeleton([rootBone]));
+                // Move bone after bind so LBS translates mesh by +5 in X
+                rootBone.position.set(10, 0, 0);
+                scene.add(mesh);
+            "#;
+            let sib_glb = transcode_three_to_glb(sibling_script).expect("sibling rig compiles");
+            let sib_sg = crate::glb::read_glb(&sib_glb).expect("sibling rig parses");
+            let worlds = crate::spatial_lint::compute_node_world_matrices(&sib_sg);
+            let aabbs = crate::spatial_lint::compute_node_world_aabbs(&sib_sg, &worlds);
+            let mesh_aabb = aabbs.into_iter().flatten().next().expect("skinned mesh AABB");
+            assert!(
+                mesh_aabb.min[0] > 4.0 && mesh_aabb.max[0] < 6.0,
+                "LBS AABB should reflect bone delta (+5 in X), got [{}, {}]",
+                mesh_aabb.min[0],
+                mesh_aabb.max[0]
+            );
+        }
     }
 }
 
