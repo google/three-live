@@ -515,8 +515,8 @@ export interface SharedThreeLiveRegistry {
   tslPbrBaker?: (rawGraph: any, validated?: any, opts?: any) => any;
   /**
    * Optional `three/tsl` `NodeMaterial` shader provider installed by
-   * `three-live/webgpu` for WebGPURenderer-native contact shadows, outlines,
-   * and transparent-safe Dual-Kawase bloom.
+   * `three-live/webgpu` for WebGPURenderer-native contact shadows, planar
+   * reflection mirrors, outlines, and transparent-safe Dual-Kawase bloom.
    */
   webgpuNodeShaderProvider?: WebGPUNodeShaderProvider;
   /**
@@ -533,7 +533,11 @@ export interface SharedThreeLiveRegistry {
   // tslint:disable-next-line:no-any
   createPlanarMirrorController?: (
     threeDeps?: Record<string, any>,
-    config?: {readonly maxVramBytes?: number; readonly maxInactiveFrames?: number},
+    config?: {
+      readonly maxVramBytes?: number;
+      readonly maxInactiveFrames?: number;
+      readonly webgpuShaderProvider?: WebGPUNodeShaderProvider;
+    },
   ) => PlanarMirrorControllerLike;
   /**
    * Optional synthetic-mesh synchronization host installed by `three-xr` and
@@ -782,7 +786,7 @@ export interface PlanarMirrorControllerLike {
     scene: unknown,
     camera: unknown,
     isStereoOrXR: boolean,
-    isWebGPU: boolean,
+    depthZeroToOne: boolean,
   ): number;
   dispose(): void;
 }
@@ -906,6 +910,34 @@ export interface WebGPUBloomMaterials {
   dispose(): void;
 }
 
+/** Native `three/tsl` `NodeMaterial` handle for planar mirror reflections on `WebGPURenderer`. */
+export interface WebGPUPlanarMirrorMaterialHandle {
+  material: unknown;
+  setParams(
+    texture: unknown,
+    textureMatrixElements: ArrayLike<number>,
+    tint: {readonly r: number; readonly g: number; readonly b: number},
+    fallbackColor: {readonly r: number; readonly g: number; readonly b: number},
+    worldNormal: {readonly x: number; readonly y: number; readonly z: number},
+    roughness: number,
+    distFade: number,
+    texelSizeX: number,
+    texelSizeY: number,
+    side: number,
+  ): void;
+  dispose(): void;
+}
+
+/** Native `three/tsl` flat room-neutral depth-termination fallback material for WebGPU mirrors. */
+export interface WebGPUPlanarMirrorFallbackHandle {
+  material: unknown;
+  setColor(
+    color: {readonly r: number; readonly g: number; readonly b: number},
+    side: number,
+  ): void;
+  dispose(): void;
+}
+
 /** Provider installed by `three-live/webgpu` supplying TSL `NodeMaterial`s. */
 export interface WebGPUNodeShaderProvider {
   createContactShadowMaterials(
@@ -924,6 +956,14 @@ export interface WebGPUNodeShaderProvider {
     width: number,
     height: number,
   ): WebGPUBloomMaterials;
+  createPlanarMirrorMaterial?(
+    initialTexture: unknown,
+    side: number,
+  ): WebGPUPlanarMirrorMaterialHandle;
+  createPlanarMirrorFallbackMaterial?(
+    initialColor: {readonly r: number; readonly g: number; readonly b: number},
+    side: number,
+  ): WebGPUPlanarMirrorFallbackHandle;
 }
 
 /** Hydrated native `three/tsl` `MeshStandardNodeMaterial` with live uniforms. */

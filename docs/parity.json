@@ -6244,7 +6244,7 @@
     {
       "id": "feature:planar-mirror",
       "category": "feature",
-      "name": "Opt-in real-time off-axis planar reflection mirrors (userData.xr.planarMirror) with oblique near-plane clip & automatic PMREM fallback",
+      "name": "Opt-in real-time off-axis planar reflection mirrors (userData.xr.planarMirror) on WebGL2 & WebGPU (TSL NodeMaterial) with Kooima/oblique clip, aspect-matched LRU RTs, depth-2 reflected-eye Pass 2 & automatic PMREM/fallbackColor",
       "platforms": {
         "web": {
           "status": "supported",
