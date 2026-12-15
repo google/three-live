@@ -661,8 +661,9 @@ object TslMaterialCompiler {
       sb.append("        mat4 _m = getWorldFromModelMatrix();\n")
       sb.append("        vec3 _tslPL = getPosition().xyz;\n")
       sb.append("        vec3 _tslPW = (_m * vec4(_tslPL, 1.0)).xyz;\n")
-      sb.append("        vec3 _tslNL = vec3(0.0, 1.0, 0.0);\n")
-      sb.append("        vec3 _tslNW = vec3(0.0, 1.0, 0.0);\n")
+      sb.append("        vec3 _tslNW = length(material.worldNormal) > 1e-5 ? normalize(material.worldNormal) : vec3(0.0, 1.0, 0.0);\n")
+      sb.append("        vec3 _tslRawNL = transpose(mat3(_m)) * _tslNW;\n")
+      sb.append("        vec3 _tslNL = length(_tslRawNL) > 1e-5 ? normalize(_tslRawNL) : vec3(0.0, 1.0, 0.0);\n")
       sb.append("        vec3 _tslVD = vec3(0.0, 0.0, 1.0);\n")
       sb.append("        vec2 _tslUV = material.uv0;\n")
       sb.append("        vec4 _tslVC = material.color;\n")
@@ -1235,5 +1236,209 @@ object TslMaterialCompiler {
     val rgh = graph.outputs["roughness"]?.let { o -> regs[o][0].coerceIn(0.04f, 1f) }
     val met = graph.outputs["metalness"]?.let { o -> regs[o][0].coerceIn(0f, 1f) }
     return TslEvaluatedFactors(col, op, em, rgh, met)
+  }
+
+  /** Evaluates vertex-stage `outputs.position` on CPU for cross-platform displacement parity. */
+  fun evaluateVertexPosition(
+    graph: TslValidatedGraph,
+    buf68: FloatArray,
+    posX: Float,
+    posY: Float,
+    posZ: Float,
+    normX: Float = 0f,
+    normY: Float = 1f,
+    normZ: Float = 0f,
+    uvX: Float = 0f,
+    uvY: Float = 0f,
+  ): FloatArray? {
+    val posOut = graph.outputs["position"] ?: return null
+    val regs = Array(graph.nodes.size) { FloatArray(4) }
+    val timeWrapped = safeMod(buf68.getOrElse(64) { 0f }, TIME_PERIOD_SEC)
+    fun comp(idx: Int, c: Int, srcTy: String): Float =
+      if (srcTy == "float") regs[idx][0] else regs[idx][c]
+
+    for (i in graph.nodes.indices) {
+      if (!graph.vertexReachable[i]) continue
+      val n = graph.nodes[i]
+      val dst = regs[i]
+      val ar = typeArity(n.type)
+      val a0 = n.args.getOrElse(0) { 0 }
+      val a1 = n.args.getOrElse(1) { 0 }
+      val a2 = n.args.getOrElse(2) { 0 }
+      val t0 = if (n.args.isNotEmpty()) graph.nodes[a0].type else "float"
+      val t1 = if (n.args.size > 1) graph.nodes[a1].type else "float"
+      val t2 = if (n.args.size > 2) graph.nodes[a2].type else "float"
+
+      when (n.op) {
+        "const" -> n.value?.copyInto(dst, 0, 0, min(n.value.size, 4))
+        "builtin" ->
+          when (n.builtin) {
+            "positionLocal",
+            "positionWorld" -> {
+              dst[0] = posX
+              dst[1] = posY
+              dst[2] = posZ
+            }
+            "normalLocal",
+            "normalWorld" -> {
+              dst[0] = normX
+              dst[1] = normY
+              dst[2] = normZ
+            }
+            "uv" -> {
+              dst[0] = uvX
+              dst[1] = uvY
+            }
+            "vertexColor" -> {
+              dst[0] = 1f
+              dst[1] = 1f
+              dst[2] = 1f
+              dst[3] = 1f
+            }
+            "time" -> dst[0] = timeWrapped
+            else -> {}
+          }
+        "uniform" -> {
+          val b = n.uniformSlot * 4
+          if (b + 3 < buf68.size) {
+            for (c in 0 until ar) dst[c] = buf68[b + c]
+          }
+        }
+        "swizzle" -> {
+          val mask = n.mask ?: "x"
+          for (c in mask.indices) {
+            val sc = "xyzw".indexOf(mask[c]).coerceAtLeast(0)
+            dst[c] = if (t0 == "float") regs[a0][0] else regs[a0][sc]
+          }
+        }
+        "construct" -> {
+          if (n.args.size == 1 && t0 == "float") {
+            for (c in 0 until ar) dst[c] = regs[a0][0]
+          } else {
+            var k = 0
+            for (ai in n.args) {
+              val aAr = typeArity(graph.nodes[ai].type)
+              for (c in 0 until aAr) if (k < ar) dst[k++] = regs[ai][c]
+            }
+          }
+        }
+        "neg" -> for (c in 0 until ar) dst[c] = -regs[a0][c]
+        "abs" -> for (c in 0 until ar) dst[c] = abs(regs[a0][c])
+        "sign" ->
+          for (c in 0 until ar) dst[c] =
+            if (regs[a0][c] > 0f) 1f else if (regs[a0][c] < 0f) -1f else 0f
+        "floor" -> for (c in 0 until ar) dst[c] = floor(regs[a0][c])
+        "ceil" -> for (c in 0 until ar) dst[c] = ceil(regs[a0][c])
+        "fract" -> for (c in 0 until ar) dst[c] = regs[a0][c] - floor(regs[a0][c])
+        "sqrt" -> for (c in 0 until ar) dst[c] = sqrt(max(regs[a0][c], 0f))
+        "exp" -> for (c in 0 until ar) dst[c] = exp(regs[a0][c].coerceIn(-80f, 80f))
+        "log" -> for (c in 0 until ar) dst[c] = ln(max(regs[a0][c], 1e-8f))
+        "sin" -> for (c in 0 until ar) dst[c] = sin(regs[a0][c])
+        "cos" -> for (c in 0 until ar) dst[c] = cos(regs[a0][c])
+        "normalize" -> {
+          var l2 = 0f
+          for (c in 0 until ar) l2 += regs[a0][c] * regs[a0][c]
+          val l = sqrt(l2)
+          if (l > 1e-6f) for (c in 0 until ar) dst[c] = regs[a0][c] / l
+        }
+        "add" -> for (c in 0 until ar) dst[c] = comp(a0, c, t0) + comp(a1, c, t1)
+        "sub" -> for (c in 0 until ar) dst[c] = comp(a0, c, t0) - comp(a1, c, t1)
+        "mul" -> for (c in 0 until ar) dst[c] = comp(a0, c, t0) * comp(a1, c, t1)
+        "div" ->
+          for (c in 0 until ar) {
+            val den = comp(a1, c, t1)
+            val sd = if (abs(den) < 1e-6f) (if (den < 0f) -1e-6f else 1e-6f) else den
+            dst[c] = comp(a0, c, t0) / sd
+          }
+        "mod" -> for (c in 0 until ar) dst[c] = safeMod(comp(a0, c, t0), comp(a1, c, t1))
+        "pow" ->
+          for (c in 0 until ar) {
+            val b = comp(a0, c, t0)
+            val e = comp(a1, c, t1).coerceIn(-64f, 64f)
+            dst[c] = if (abs(e) < 1e-8f) 1f else if (b <= 0f) 0f else max(b, 1e-8f).pow(e)
+          }
+        "atan2" ->
+          for (c in 0 until ar) {
+            val y = comp(a0, c, t0)
+            val x = comp(a1, c, t1)
+            dst[c] = if (abs(y) < 1e-8f && abs(x) < 1e-8f) 0f else atan2(y, x)
+          }
+        "min" -> for (c in 0 until ar) dst[c] = min(comp(a0, c, t0), comp(a1, c, t1))
+        "max" -> for (c in 0 until ar) dst[c] = max(comp(a0, c, t0), comp(a1, c, t1))
+        "step" -> for (c in 0 until ar) dst[c] = if (comp(a1, c, t1) < comp(a0, c, t0)) 0f else 1f
+        "clamp" ->
+          for (c in 0 until ar) {
+            val lo = min(comp(a1, c, t1), comp(a2, c, t2))
+            val hi = max(comp(a1, c, t1), comp(a2, c, t2))
+            dst[c] = comp(a0, c, t0).coerceIn(lo, hi)
+          }
+        "mix" ->
+          for (c in 0 until ar) {
+            dst[c] = regs[a0][c] + (regs[a1][c] - regs[a0][c]) * comp(a2, c, t2)
+          }
+        "smoothstep" ->
+          for (c in 0 until ar) {
+            val e0 = comp(a0, c, t0)
+            val e1 = comp(a1, c, t1)
+            val x = comp(a2, c, t2)
+            val d = e1 - e0
+            val sd = if (abs(d) < 1e-6f) (if (d < 0f) -1e-6f else 1e-6f) else d
+            val t = ((x - e0) / sd).coerceIn(0f, 1f)
+            dst[c] = t * t * (3f - 2f * t)
+          }
+        "dot" -> {
+          val sAr = typeArity(t0)
+          var s = 0f
+          for (c in 0 until sAr) s += regs[a0][c] * regs[a1][c]
+          dst[0] = s
+        }
+        "length" -> {
+          val sAr = typeArity(t0)
+          var s = 0f
+          for (c in 0 until sAr) s += regs[a0][c] * regs[a0][c]
+          dst[0] = sqrt(s)
+        }
+        "distance" -> {
+          val sAr = typeArity(t0)
+          var s = 0f
+          for (c in 0 until sAr) {
+            val d = regs[a0][c] - regs[a1][c]
+            s += d * d
+          }
+          dst[0] = sqrt(s)
+        }
+        "cross" -> {
+          dst[0] = regs[a0][1] * regs[a1][2] - regs[a0][2] * regs[a1][1]
+          dst[1] = regs[a0][2] * regs[a1][0] - regs[a0][0] * regs[a1][2]
+          dst[2] = regs[a0][0] * regs[a1][1] - regs[a0][1] * regs[a1][0]
+        }
+        "reflect" -> {
+          var dp = 0f
+          for (c in 0 until ar) dp += regs[a1][c] * regs[a0][c]
+          for (c in 0 until ar) dst[c] = regs[a0][c] - 2f * dp * regs[a1][c]
+        }
+        "simplexNoise2D",
+        "voronoi2D" -> dst[0] = simplexNoise2D(regs[a0][0], regs[a0][1])
+        "simplexNoise3D",
+        "triplanar" -> dst[0] = simplexNoise2D(regs[a0][0] + regs[a0][2] * 0.37f, regs[a0][1])
+        "checker" ->
+          dst[0] = if (safeMod(floor(regs[a0][0]) + floor(regs[a0][1]), 2f) >= 1f) 1f else 0f
+        "hueShift" -> {
+          val ang = regs[a1][0]
+          val ca = cos(ang)
+          val sa = sin(ang)
+          val k = 0.57735026f
+          val rx = regs[a0][0]
+          val ry = regs[a0][1]
+          val rz = regs[a0][2]
+          val d = k * (rx + ry + rz) * (1f - ca)
+          dst[0] = rx * ca + k * (rz - ry) * sa + d
+          dst[1] = ry * ca + k * (rx - rz) * sa + d
+          dst[2] = rz * ca + k * (ry - rx) * sa + d
+        }
+        else -> {}
+      }
+    }
+    return floatArrayOf(regs[posOut][0], regs[posOut][1], regs[posOut][2])
   }
 }

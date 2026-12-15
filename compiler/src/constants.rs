@@ -89,6 +89,15 @@ pub const SECURITY_3D_MAX_HEAP_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum vertex count per 3D scene (prevents GPU/memory exhaustion).
 pub const SECURITY_3D_MAX_VERTICES: usize = 100_000;
 
+/// Maximum GLSL shader source length accepted by the GLSL-to-TSL transpiler (Phase C7).
+pub const SECURITY_3D_MAX_GLSL_SOURCE_CHARS: usize = 16_384;
+
+/// Maximum static `for` loop unroll count in GLSL-to-TSL transpilation (Phase C7).
+pub const SECURITY_3D_MAX_GLSL_UNROLL: usize = 8;
+
+/// Maximum baked fallback PBR shader textures per scene (Phase C7).
+pub const SECURITY_3D_MAX_BAKED_SHADER_TEXTURES: usize = 8;
+
 /// Maximum sub-meshes allowed in a single 3D scene.
 pub const SECURITY_3D_MAX_MESHES: usize = 1_000;
 

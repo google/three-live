@@ -1977,3 +1977,68 @@ pub fn bake_tsl_pbr_maps(
         emissive_png_uri: to_uri(&emissive)?,
     })
 }
+
+/// Native Boa host hook `__three_live_native_bake_tsl_pbr__(graphJson, r, g, b, a, rough, met, size)`
+/// returning JSON `{"albedoUri":...,"ormUri":...,"emissiveUri":...}` for fast UV texture baking.
+#[cfg(feature = "boa")]
+fn native_bake_tsl_pbr(
+    _this: &boa_engine::JsValue,
+    args: &[boa_engine::JsValue],
+    context: &mut boa_engine::Context,
+) -> boa_engine::JsResult<boa_engine::JsValue> {
+    use boa_engine::{JsArgs, JsString, JsValue};
+    let graph_str = match args.get_or_undefined(0).to_string(context) {
+        Ok(s) => s.to_std_string_escaped(),
+        Err(_) => return Ok(JsValue::null()),
+    };
+    if graph_str.len() > 65_536 {
+        return Ok(JsValue::null());
+    }
+    let raw_val: serde_json::Value = match serde_json::from_str(&graph_str) {
+        Ok(v) => v,
+        Err(_) => return Ok(JsValue::null()),
+    };
+    let validated = match validate_tsl_graph(&raw_val, "ShaderMaterial") {
+        Ok(g) => g,
+        Err(_) => return Ok(JsValue::null()),
+    };
+    let num_at = |idx: usize, def: f32, ctx: &mut boa_engine::Context| -> f32 {
+        args.get_or_undefined(idx)
+            .to_number(ctx)
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v as f32)
+            .unwrap_or(def)
+    };
+    let r = num_at(1, 1.0, context);
+    let g = num_at(2, 1.0, context);
+    let b = num_at(3, 1.0, context);
+    let a = num_at(4, 1.0, context);
+    let rough = num_at(5, 0.5, context);
+    let met = num_at(6, 0.0, context);
+    let size = (num_at(7, 256.0, context).round() as u32).clamp(16, 512);
+    let baked = match bake_tsl_pbr_maps(&validated, [r, g, b, a], rough, met, size) {
+        Ok(b) => b,
+        Err(_) => return Ok(JsValue::null()),
+    };
+    let payload = serde_json::json!({
+        "albedoUri": baked.base_color_png_uri,
+        "ormUri": baked.orm_png_uri,
+        "emissiveUri": baked.emissive_png_uri,
+    });
+    Ok(JsValue::from(JsString::from(payload.to_string())))
+}
+
+/// Registers `__three_live_native_bake_tsl_pbr__` on the Boa global object.
+#[cfg(feature = "boa")]
+pub fn register_native_tsl_callables(
+    context: &mut boa_engine::Context,
+) -> boa_engine::JsResult<()> {
+    use boa_engine::{js_string, NativeFunction};
+    context.register_global_builtin_callable(
+        js_string!("__three_live_native_bake_tsl_pbr__"),
+        8,
+        NativeFunction::from_fn_ptr(native_bake_tsl_pbr),
+    )?;
+    Ok(())
+}

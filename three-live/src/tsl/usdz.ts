@@ -102,7 +102,8 @@ export function serializeTslToUsda(
   }
 
   const hasFrag = graph.fragmentReachable.some((r) => r === 1);
-  if (!hasFrag) return null;
+  const hasVert = graph.usesVertexPosition && graph.outputs.position !== undefined;
+  if (!hasFrag && !hasVert) return null;
 
   const cleanMatId =
     (matSafeId || 'Material')
@@ -247,7 +248,7 @@ export function serializeTslToUsda(
   const nodeRefs: string[] = new Array(graph.nodes.length).fill('');
 
   for (let i = 0; i < graph.nodes.length; i++) {
-    if (!graph.fragmentReachable[i]) continue;
+    if (!graph.fragmentReachable[i] && !graph.vertexReachable[i]) continue;
     const n = graph.nodes[i];
     const ty = n.type;
     const uTy = usdType(ty);
@@ -742,6 +743,31 @@ export function serializeTslToUsda(
     );
     surfaceConnections['normal'] = `${ngPath}.outputs:normal`;
   }
+  if (graph.outputs.position !== undefined) {
+    const posOutRef = nodeRefs[graph.outputs.position];
+    const basePosRef = getBuiltinRef('positionLocal');
+    const baseNormRef = getBuiltinRef('normalLocal');
+    const deltaRef = emitShader(
+      'OUT_posDelta',
+      'ND_subtract_vector3',
+      'float3',
+      [
+        `float3 inputs:in1.connect = <${posOutRef}>`,
+        `float3 inputs:in2.connect = <${basePosRef}>`,
+      ],
+    );
+    const dispRef = emitShader(
+      'OUT_disp',
+      'ND_dotproduct_vector3',
+      'float',
+      [
+        `float3 inputs:in1.connect = <${deltaRef}>`,
+        `float3 inputs:in2.connect = <${baseNormRef}>`,
+      ],
+    );
+    ngOutputs.push(`float outputs:displacement.connect = <${dispRef}>`);
+    surfaceConnections['displacement'] = `${ngPath}.outputs:displacement`;
+  }
 
   if (ngOutputs.length === 0) return null;
 
@@ -752,6 +778,7 @@ export function serializeTslToUsda(
     ['opacity', 'float'],
     ['emissiveColor', 'color3f'],
     ['normal', 'normal3f'],
+    ['displacement', 'float'],
   ];
   let surfaceInputsUsda = basePbrInputsUsda;
   for (const [k, uType] of pbrSpecs) {
