@@ -83,16 +83,36 @@ async function main(): Promise<void> {
     `   ℹ️  three-live-viewer.bundler.mjs: ${(code.length / 1024).toFixed(1)} KB raw, ${gzKb.toFixed(1)} KB gz`,
   );
 
-  // scripts/build.js re-minifies with terser when it is installed (skipped
+  // scripts/build.js applies AST-verified private mangling (when typescript +
+  // three are present) and re-minifies with terser when installed (skipped
   // with a warning otherwise, e.g. in mirrors without devDependencies).
+  const reqRoot = createRequire(path.join(root, 'package.json'));
   let hasTerser = false;
   try {
-    createRequire(path.join(root, 'package.json')).resolve('terser');
+    reqRoot.resolve('terser');
     hasTerser = process.env.THREE_LIVE_NO_TERSER !== '1';
   } catch {
     hasTerser = false;
   }
-  const bundlerBudgetKb = hasTerser ? 116 : 120;
+  let hasPrivMangle = false;
+  try {
+    reqRoot.resolve('typescript');
+    const {hasThreeJsFiles} = reqRoot(
+      path.join(root, 'scripts', 'mangle-privates.js'),
+    );
+    hasPrivMangle =
+      process.env.THREE_LIVE_NO_MANGLE_PRIVATES !== '1' &&
+      hasThreeJsFiles(root);
+  } catch {
+    hasPrivMangle = false;
+  }
+  const bundlerBudgetKb = hasTerser
+    ? hasPrivMangle
+      ? 113
+      : 116
+    : hasPrivMangle
+      ? 117
+      : 120;
   assert(
     gzKb < bundlerBudgetKb,
     `three-live-viewer.bundler.mjs is ultra-lean (< ${bundlerBudgetKb} KB gz, got ${gzKb.toFixed(1)} KB gz)`,
