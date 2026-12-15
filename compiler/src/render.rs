@@ -403,6 +403,7 @@ fn shade_pbr_ext(
     emissive_add: [f32; 3],
     instance_tint: Option<[f32; 3]>,
     lights: &[Light3D],
+    exposure: f32,
 ) -> [u8; 4] {
     let mut base = [mat.base_color[0], mat.base_color[1], mat.base_color[2]];
     let mut base_alpha = mat.base_color[3];
@@ -444,7 +445,7 @@ fn shade_pbr_ext(
     let hemi_t = (0.5 * (n[1] + 1.0)).clamp(0.0, 1.0);
     let hemi_light = lights.iter().find(|l| l.light_type == "hemisphere");
     let (sky_amb, gnd_amb, amb_scale, headlight) = if let Some(hl) = hemi_light {
-        let hi = hl.intensity.clamp(0.0, 2.0);
+        let hi = hl.intensity.clamp(0.0, 5.0);
         let gnd = hl.ground_color.unwrap_or([0.08, 0.08, 0.10]);
         (
             [hl.color[0] * 0.42 * hi, hl.color[1] * 0.42 * hi, hl.color[2] * 0.42 * hi],
@@ -460,12 +461,15 @@ fn shade_pbr_ext(
             0.28 * n_dot_v,
         )
     };
+    let env_map_scale = mat.env_map_intensity.unwrap_or(1.0).clamp(0.0, 5.0);
     let mut lo = [0.0f32; 3];
     for c in 0..3 {
         let env = gnd_amb[c] + hemi_t * (sky_amb[c] - gnd_amb[c]) + headlight;
-        // Metallic environment reflection approximation so metals aren't black
-        let spec_env =
-            f0[c] * (1.0 - 0.5 * roughness) * (0.45 + 0.55 * hemi_t + 0.35 * n_dot_v.powi(4));
+        // Metallic & glass environment reflection approximation modulated by envMapIntensity
+        let spec_env = f0[c]
+            * (1.0 - 0.5 * roughness)
+            * (0.45 + 0.55 * hemi_t + 0.35 * n_dot_v.powi(4))
+            * env_map_scale;
         lo[c] = (diffuse_albedo[c] * env * ao + spec_env * (0.5 + 0.5 * ao)) * amb_scale;
     }
 
@@ -482,6 +486,7 @@ fn shade_pbr_ext(
             outer_cone_angle: 0.0,
             node_index: None,
             shadow: None,
+            decay: None,
         },
         Light3D {
             light_type: "directional".to_string(),
@@ -495,6 +500,7 @@ fn shade_pbr_ext(
             outer_cone_angle: 0.0,
             node_index: None,
             shadow: None,
+            decay: None,
         },
     ];
     let active_lights: &[Light3D] = if lights.is_empty() { &default_lights } else { lights };
@@ -530,14 +536,22 @@ fn shade_pbr_ext(
             let dy = light.position[1] - world_pos[1];
             let dz = light.position[2] - world_pos[2];
             let d2 = (dx * dx + dy * dy + dz * dz).max(0.05);
-            (normalize3([dx, dy, dz]), 1.0 / (1.0 + 0.08 * d2))
+            let falloff = match light.decay {
+                Some(dec) if dec.is_finite() => d2.sqrt().powf(dec.clamp(0.0, 4.0)),
+                _ => d2,
+            };
+            (normalize3([dx, dy, dz]), 1.0 / (1.0 + 0.08 * falloff))
         } else if lt == "spot" {
             let dx = light.position[0] - world_pos[0];
             let dy = light.position[1] - world_pos[1];
             let dz = light.position[2] - world_pos[2];
             let d2 = (dx * dx + dy * dy + dz * dz).max(0.05);
             let l_dir = normalize3([dx, dy, dz]);
-            let mut dist_atten = 1.0 / (1.0 + 0.08 * d2);
+            let falloff = match light.decay {
+                Some(dec) if dec.is_finite() => d2.sqrt().powf(dec.clamp(0.0, 4.0)),
+                _ => d2,
+            };
+            let mut dist_atten = 1.0 / (1.0 + 0.08 * falloff);
             if light.range > 0.0 {
                 let d = d2.sqrt();
                 let r_ratio = (d / light.range).clamp(0.0, 1.0);
@@ -597,9 +611,10 @@ fn shade_pbr_ext(
     }
 
     // ACES / Neutral tone map + gamma 2.2
+    let exp_mult = if exposure.is_finite() { exposure.clamp(0.1, 4.0) } else { 1.0 };
     let mut rgb = [0u8; 3];
     for c in 0..3 {
-        let x = lo[c].max(0.0);
+        let x = (lo[c] * exp_mult).max(0.0);
         let mapped = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
         let srgb = mapped.clamp(0.0, 1.0).powf(1.0 / 2.2);
         rgb[c] = (srgb * 255.0).round() as u8;
@@ -615,6 +630,7 @@ fn shade_pbr(
     mat: &Material3D,
     instance_tint: Option<[f32; 3]>,
     lights: &[Light3D],
+    exposure: f32,
 ) -> [u8; 4] {
     shade_pbr_ext(
         world_pos,
@@ -628,6 +644,7 @@ fn shade_pbr(
         mat.emissive_factor,
         instance_tint,
         lights,
+        exposure,
     )
 }
 
@@ -1792,6 +1809,7 @@ fn render_viewport_impl(
                     };
 
                     // Per-vertex shading (fast Gouraud path when no per-pixel PBR maps are present)
+                    let scene_exposure = scene.exposure.unwrap_or(1.0);
                     let (c0, c1, c2) = if !has_pbr_maps {
                         (
                             shade_pbr(
@@ -1801,6 +1819,7 @@ fn render_viewport_impl(
                                 mat,
                                 Some(ctri[0].color),
                                 &scene.lights,
+                                scene_exposure,
                             ),
                             shade_pbr(
                                 ctri[1].world_pos,
@@ -1809,6 +1828,7 @@ fn render_viewport_impl(
                                 mat,
                                 Some(ctri[1].color),
                                 &scene.lights,
+                                scene_exposure,
                             ),
                             shade_pbr(
                                 ctri[2].world_pos,
@@ -1817,6 +1837,7 @@ fn render_viewport_impl(
                                 mat,
                                 Some(ctri[2].color),
                                 &scene.lights,
+                                scene_exposure,
                             ),
                         )
                     } else {
@@ -2019,6 +2040,7 @@ fn render_viewport_impl(
                                             emissive_add,
                                             Some(vc_interp),
                                             &scene.lights,
+                                            scene_exposure,
                                         )
                                     } else {
                                         let mut out = [

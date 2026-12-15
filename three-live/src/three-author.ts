@@ -2796,6 +2796,12 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
         variantNames.length > 0
           ? JSON.stringify({variants: variantNames.map((name) => ({name}))})
           : null,
+      moods_json:
+        activeScene?.userData?.xr?.moods &&
+        typeof activeScene.userData.xr.moods === 'object' &&
+        !Array.isArray(activeScene.userData.xr.moods)
+          ? JSON.stringify(toSafeJson(activeScene.userData.xr.moods))
+          : null,
       diagnostics_json:
         diagnostics.length > 0 ? JSON.stringify(diagnostics) : null,
       camera: {

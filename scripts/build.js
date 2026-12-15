@@ -2091,9 +2091,9 @@ function reportSizes() {
   console.log('Asset                                      Raw Size     Gzip Size     Budget');
   console.log('------------------------------------------------------------------------------');
   const files = [
-    {name: 'three-live-viewer.min.js', budgetKb: '289'},
-    {name: 'three-live-webgpu.min.js', budgetKb: '380'},
-    {name: 'three-live.min.js', budgetKb: '380'},
+    {name: 'three-live-viewer.min.js', budgetKb: '292'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '384'},
+    {name: 'three-live.min.js', budgetKb: '384'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -2113,7 +2113,7 @@ function reportSizes() {
     {name: 'three-live-r3f.min.js', budgetKb: '30'},
     {name: 'three-live-sandbox-edits.min.js', budgetKb: '12'},
     {name: 'three-live-sandbox-ai.min.js', budgetKb: '8'},
-    {name: 'three-live-sandbox-engine.min.js', budgetKb: '150'},
+    {name: 'three-live-sandbox-engine.min.js', budgetKb: '152'},
     {name: 'three-live-walkthrough.min.js', budgetKb: '17'},
     {name: 'three-live-lighting.min.js', budgetKb: '18'},
     {name: 'three-live-meshopt.min.js', budgetKb: '12'},
@@ -2125,7 +2125,7 @@ function reportSizes() {
     {name: 'three-live-explode.min.js', budgetKb: '12'},
     {name: 'three-live-measure.min.js', budgetKb: '15'},
     {name: 'three-live-tsl.min.js', budgetKb: '19'},
-    {name: 'three-live-full.min.js', budgetKb: '503'},
+    {name: 'three-live-full.min.js', budgetKb: '506'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '290'},
     {name: 'three-live-xr.min.js', budgetKb: '33'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},

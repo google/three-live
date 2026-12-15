@@ -296,6 +296,7 @@ function packScenes(rawScenes) {
       camera,
       interactivity_json: typeof raw.interactivity_json === 'string' ? raw.interactivity_json : null,
       variants_json: typeof raw.variants_json === 'string' ? raw.variants_json : null,
+      moods_json: typeof raw.moods_json === 'string' ? raw.moods_json : null,
       diagnostics_json: typeof raw.diagnostics_json === 'string' ? raw.diagnostics_json : null,
       nodes,
     };
@@ -1833,6 +1834,7 @@ fn decode_packed_scene_graph(
                     as f32,
                 node_index: read_opt_index(l, "node_index").ok().flatten(),
                 shadow,
+                decay: None,
             });
         }
     }
@@ -1847,6 +1849,8 @@ fn decode_packed_scene_graph(
         .filter(Value::is_object);
     let variants =
         parse_json_str(raw, "variants_json", MAX_INTERACTIVITY_JSON_BYTES).filter(Value::is_object);
+    let moods =
+        parse_json_str(raw, "moods_json", MAX_INTERACTIVITY_JSON_BYTES).filter(Value::is_object);
     let mut diagnostics: Vec<Diagnostic> = raw
         .get("diagnostics_json")
         .and_then(Value::as_str)
@@ -1946,5 +1950,7 @@ fn decode_packed_scene_graph(
         nodes,
         diagnostics,
         animations: Vec::new(),
+        moods,
+        exposure: None,
     })
 }

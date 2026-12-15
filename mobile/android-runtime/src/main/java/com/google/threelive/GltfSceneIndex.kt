@@ -111,6 +111,8 @@ class GltfSceneIndex(gltfJson: String) {
 
   /** Explicit non-default `asset.extras.environmentIntensity`, or `null`. */
   val sceneEnvironmentIntensity: Float?
+  /** Scene-authored declarative mood catalog (`asset.extras.xr.moods`). */
+  val sceneMoods: Map<String, MoodPreset>
 
   /** True when `asset.generator == "ThreeLiveConvert"` (retains balanced diffuse IBL). */
   val isAuthoredAsset: Boolean
@@ -264,6 +266,9 @@ class GltfSceneIndex(gltfJson: String) {
       } else {
         null
       }
+    val rootAssetXr = MiniJson.asMap(rootAssetExtras?.get("xr"))
+    val rawMoods = MiniJson.asMap(rootAssetXr?.get("moods"))
+    sceneMoods = if (rawMoods != null) DaylightController.parseMoodCatalog(rawMoods) else emptyMap()
     for (mIdx in materials.indices) {
       val m = MiniJson.asMap(materials[mIdx])
       val matName = MiniJson.asString(m?.get("name")) ?: ""

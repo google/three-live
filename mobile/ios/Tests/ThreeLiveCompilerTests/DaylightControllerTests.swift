@@ -216,4 +216,63 @@ final class DaylightControllerTests: XCTestCase {
       DaylightController.evaluateLampFactor(elevationDeg: -10.0, mode: .auto, trait: task?.lighting),
       1.0, accuracy: 1e-4)
   }
+
+  func testDeclarativeMoodPresetsParity() {
+    let gltf: [String: Any] = [
+      "asset": [
+        "version": "2.0",
+        "extras": [
+          "xr": [
+            "moods": [
+              "dusk": [
+                "timeOfDay": 18.4,
+                "skyHorizonColor": "#c46438",
+                "bounceOff": true,
+                "lightDecay": 1.5,
+                "lampIntensityScale": 1.8,
+                "emissiveScale": 1.5,
+                "glassEnvAttenuation": 0.25,
+                "exposure": 1.15,
+              ] as [String: Any],
+            ] as [String: Any],
+          ] as [String: Any],
+        ] as [String: Any],
+      ] as [String: Any],
+    ]
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    XCTAssertNotNil(session.sceneMoods["dusk"])
+
+    let ctrl = DaylightController()
+    ctrl.setSceneMoods(session.sceneMoods)
+    ctrl.setMood("dusk")
+    let state = ctrl.evaluate()!
+    XCTAssertEqual(state.hour, 18.4, accuracy: 1e-6)
+    XCTAssertTrue(state.bounceOff)
+    XCTAssertEqual(state.hemisphereIntensity, 0.0, accuracy: 1e-6)
+    XCTAssertEqual(state.groundColor, SIMD3<Float>(0, 0, 0))
+    XCTAssertEqual(state.lightDecay ?? -1, 1.5, accuracy: 1e-5)
+    XCTAssertEqual(state.lampIntensityScale, 1.8, accuracy: 1e-5)
+    XCTAssertEqual(state.emissiveScale, 1.5, accuracy: 1e-5)
+    XCTAssertEqual(state.glassEnvAttenuation, 0.25, accuracy: 1e-5)
+    XCTAssertEqual(state.exposure ?? -1, 1.15, accuracy: 1e-5)
+    XCTAssertGreaterThan(state.skyHorizonColor.x, 0.5)
+
+    let fullGlass = DaylightController.evaluateMaterialEnvIntensity(
+      transparent: true, metallic: 0, roughness: 0.03, clearcoat: 1.0,
+      explicitEnvMapIntensity: 1.45, daylightAmbientIntensity: 0.6, glassEnvAttenuation: 1.0)!
+    let attenGlass = DaylightController.evaluateMaterialEnvIntensity(
+      transparent: true, metallic: 0, roughness: 0.03, clearcoat: 1.0,
+      explicitEnvMapIntensity: 1.45, daylightAmbientIntensity: 0.6, glassEnvAttenuation: 0.25)!
+    XCTAssertEqual(attenGlass, fullGlass * 0.25, accuracy: 1e-5)
+
+    // Inline JSON mood override & built-in "day" alias & "off"
+    ctrl.setMood("{\"timeOfDay\":\"day\",\"bounceOff\":true,\"glassEnvAttenuation\":0.4}")
+    let jsonState = ctrl.evaluate()!
+    XCTAssertEqual(jsonState.hour, 12.0, accuracy: 1e-6)
+    XCTAssertTrue(jsonState.bounceOff)
+    XCTAssertEqual(jsonState.glassEnvAttenuation, 0.4, accuracy: 1e-5)
+
+    ctrl.setMood("off")
+    XCTAssertNil(ctrl.evaluate())
+  }
 }

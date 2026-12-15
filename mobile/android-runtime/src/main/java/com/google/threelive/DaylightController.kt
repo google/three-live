@@ -33,7 +33,83 @@ enum class DaylightLampsMode {
   OFF,
 }
 
-/** Evaluated physical solar & sky lighting state for a given hour + azimuth. */
+/**
+ * Declarative lighting mood preset overriding physical time-of-day defaults (custom dusk/twilight
+ * sky & sun colors, punctual light decay, ground bounce toggle, glass reflection attenuation,
+ * lamp/emissive scaling, and exposure).
+ */
+data class MoodPreset(
+  val name: String? = null,
+  val timeOfDay: Double? = null,
+  val sunAzimuth: Double? = null,
+  val daylightLamps: DaylightLampsMode? = null,
+  val sunColor: FloatArray? = null,
+  val skyZenithColor: FloatArray? = null,
+  val skyHorizonColor: FloatArray? = null,
+  val groundColor: FloatArray? = null,
+  val sunIntensity: Float? = null,
+  val sunIntensityScale: Float? = null,
+  val ambientIntensity: Float? = null,
+  val ambientScale: Float? = null,
+  val hemisphereIntensity: Float? = null,
+  val bounceOff: Boolean? = null,
+  val lightDecay: Float? = null,
+  val lampIntensityScale: Float? = null,
+  val emissiveScale: Float? = null,
+  val glassEnvAttenuation: Float? = null,
+  val exposure: Float? = null,
+) {
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is MoodPreset) return false
+    fun arrEq(a: FloatArray?, b: FloatArray?) =
+      (a == null && b == null) || (a != null && b != null && a.contentEquals(b))
+    return name == other.name &&
+      timeOfDay == other.timeOfDay &&
+      sunAzimuth == other.sunAzimuth &&
+      daylightLamps == other.daylightLamps &&
+      arrEq(sunColor, other.sunColor) &&
+      arrEq(skyZenithColor, other.skyZenithColor) &&
+      arrEq(skyHorizonColor, other.skyHorizonColor) &&
+      arrEq(groundColor, other.groundColor) &&
+      sunIntensity == other.sunIntensity &&
+      sunIntensityScale == other.sunIntensityScale &&
+      ambientIntensity == other.ambientIntensity &&
+      ambientScale == other.ambientScale &&
+      hemisphereIntensity == other.hemisphereIntensity &&
+      bounceOff == other.bounceOff &&
+      lightDecay == other.lightDecay &&
+      lampIntensityScale == other.lampIntensityScale &&
+      emissiveScale == other.emissiveScale &&
+      glassEnvAttenuation == other.glassEnvAttenuation &&
+      exposure == other.exposure
+  }
+
+  override fun hashCode(): Int {
+    var result = name?.hashCode() ?: 0
+    result = 31 * result + (timeOfDay?.hashCode() ?: 0)
+    result = 31 * result + (sunAzimuth?.hashCode() ?: 0)
+    result = 31 * result + (daylightLamps?.hashCode() ?: 0)
+    result = 31 * result + (sunColor?.contentHashCode() ?: 0)
+    result = 31 * result + (skyZenithColor?.contentHashCode() ?: 0)
+    result = 31 * result + (skyHorizonColor?.contentHashCode() ?: 0)
+    result = 31 * result + (groundColor?.contentHashCode() ?: 0)
+    result = 31 * result + (sunIntensity?.hashCode() ?: 0)
+    result = 31 * result + (sunIntensityScale?.hashCode() ?: 0)
+    result = 31 * result + (ambientIntensity?.hashCode() ?: 0)
+    result = 31 * result + (ambientScale?.hashCode() ?: 0)
+    result = 31 * result + (hemisphereIntensity?.hashCode() ?: 0)
+    result = 31 * result + (bounceOff?.hashCode() ?: 0)
+    result = 31 * result + (lightDecay?.hashCode() ?: 0)
+    result = 31 * result + (lampIntensityScale?.hashCode() ?: 0)
+    result = 31 * result + (emissiveScale?.hashCode() ?: 0)
+    result = 31 * result + (glassEnvAttenuation?.hashCode() ?: 0)
+    result = 31 * result + (exposure?.hashCode() ?: 0)
+    return result
+  }
+}
+
+/** Evaluated physical solar & sky lighting state for a given hour + azimuth + optional mood preset. */
 data class DaylightState(
   val hour: Double,
   val sunAzimuthDeg: Double,
@@ -46,6 +122,13 @@ data class DaylightState(
   val skyHorizonColor: FloatArray,
   val groundColor: FloatArray,
   val ambientIntensity: Float,
+  val hemisphereIntensity: Float = 0.9f * ambientIntensity,
+  val bounceOff: Boolean = false,
+  val lightDecay: Float? = null,
+  val lampIntensityScale: Float = 1.0f,
+  val emissiveScale: Float = 1.0f,
+  val glassEnvAttenuation: Float = 1.0f,
+  val exposure: Float? = null,
 )
 
 /**
@@ -60,40 +143,132 @@ class DaylightController {
     private set
   var daylightLamps: DaylightLampsMode = DaylightLampsMode.AUTO
     private set
+  var sceneMoods: Map<String, MoodPreset> = emptyMap()
+    private set
+  var activeMood: MoodPreset? = null
+    private set
+  private var activeMoodRaw: String? = null
 
   fun setTimeOfDay(value: String?) {
     timeOfDay = parseTimeOfDay(value)
+    if (timeOfDay == null) {
+      activeMood = null
+      activeMoodRaw = null
+    } else {
+      activeMood = activeMood?.copy(timeOfDay = null)
+    }
   }
 
   fun setTimeOfDay(hour: Double?) {
     timeOfDay = if (hour == null || !hour.isFinite()) null else ((hour % 24.0) + 24.0) % 24.0
+    if (timeOfDay == null) {
+      activeMood = null
+      activeMoodRaw = null
+    } else {
+      activeMood = activeMood?.copy(timeOfDay = null)
+    }
   }
+
+  fun setSceneMoods(moods: Map<String, MoodPreset>) {
+    val out = LinkedHashMap<String, MoodPreset>()
+    for ((k, v) in moods) {
+      if (out.size >= 32) break
+      val key = normalizeMoodKey(k)
+      if (key.isNotEmpty() && key != "off" && key != "none" && key != "false") {
+        out[key] = v
+      }
+    }
+    sceneMoods = out
+    activeMoodRaw?.let { setMood(it) }
+  }
+
+  fun loadSceneMoodsFromGltfJson(gltfJson: String) {
+    val root = MiniJson.asMap(MiniJson.parse(gltfJson))
+    val asset = MiniJson.asMap(root?.get("asset"))
+    val extras = MiniJson.asMap(asset?.get("extras"))
+    val xr = MiniJson.asMap(extras?.get("xr"))
+    val moodsRaw = MiniJson.asMap(xr?.get("moods"))
+    if (moodsRaw != null) {
+      setSceneMoods(parseMoodCatalog(moodsRaw))
+    } else {
+      setSceneMoods(emptyMap())
+    }
+  }
+
+  fun setMood(value: String?) {
+    activeMoodRaw = value
+    if (value == null) {
+      activeMood = null
+      timeOfDay = null
+      return
+    }
+    val lower = value.trim().lowercase()
+    if (lower.isEmpty() || lower == "off" || lower == "none" || lower == "false") {
+      activeMood = null
+      timeOfDay = null
+      return
+    }
+    val preset = parseMoodPreset(value, sceneMoods)
+    activeMood = preset
+    if (preset == null) {
+      timeOfDay = null
+    } else if (preset.timeOfDay != null) {
+      timeOfDay = preset.timeOfDay
+    } else if (timeOfDay == null) {
+      timeOfDay = 12.0
+    }
+  }
+
+  fun setMood(preset: MoodPreset?) {
+    activeMoodRaw = null
+    activeMood = preset
+    if (preset == null) {
+      timeOfDay = null
+    } else if (preset.timeOfDay != null) {
+      timeOfDay = preset.timeOfDay
+    } else if (timeOfDay == null) {
+      timeOfDay = 12.0
+    }
+  }
+
+  val availableMoods: List<String>
+    get() {
+      val out = ArrayList<String>(listOf("dawn", "morning", "day", "noon", "golden-hour", "dusk", "night"))
+      for (k in sceneMoods.keys.sorted()) {
+        if (!out.contains(k)) out.add(k)
+      }
+      return out
+    }
 
   fun setSunAzimuth(deg: Double) {
     sunAzimuthDeg = parseSunAzimuth(deg, 145.0)
+    activeMood = activeMood?.copy(sunAzimuth = null)
   }
 
   fun setDaylightLamps(mode: DaylightLampsMode) {
     daylightLamps = mode
+    activeMood = activeMood?.copy(daylightLamps = null)
   }
 
   fun setDaylightLamps(mode: String?) {
-    daylightLamps = parseDaylightLampsMode(mode)
+    setDaylightLamps(parseDaylightLampsMode(mode))
   }
 
   /** Evaluates the current solar/sky state, or `null` when `timeOfDay` is off. */
   fun evaluate(): DaylightState? {
     val h = timeOfDay ?: return null
-    return evaluateDaylightState(h, sunAzimuthDeg)
+    return evaluateDaylightState(h, sunAzimuthDeg, activeMood)
   }
 
   /**
-   * Computes the lamp intensity multiplier (`0..1`) for a punctual light node
-   * given the current `timeOfDay` and `daylightLamps` mode.
+   * Computes the lamp intensity multiplier (`0..10`) for a punctual light node
+   * given the current `timeOfDay`, `daylightLamps` mode, and active mood overrides.
    */
   fun lampFactorFor(trait: XRLightingTrait?): Float {
     val state = evaluate() ?: return 1.0f
-    return evaluateLampFactor(state.elevationDeg, daylightLamps, trait)
+    val mode = activeMood?.daylightLamps ?: daylightLamps
+    val factor = evaluateLampFactor(state.elevationDeg, mode, trait)
+    return if (trait?.role == "sun") factor else factor * state.lampIntensityScale
   }
 
   /**
@@ -104,11 +279,12 @@ class DaylightController {
     fixtures: Collection<Pair<String, XRLightingTrait>>,
   ): Map<String, Float> {
     val state = evaluate() ?: return emptyMap()
+    val mode = activeMood?.daylightLamps ?: daylightLamps
     val out = LinkedHashMap<String, Float>()
     for ((nodeName, trait) in fixtures) {
       if (trait.role == "sun") continue
-      val factor = evaluateLampFactor(state.elevationDeg, daylightLamps, trait)
-      val emissive = (factor * trait.emissivePeak).toFloat()
+      val factor = evaluateLampFactor(state.elevationDeg, mode, trait)
+      val emissive = (factor * trait.emissivePeak * state.emissiveScale).toFloat()
       val target = trait.targetMesh ?: nodeName
       val prev = out[target] ?: 0f
       if (emissive > prev) {
@@ -123,6 +299,7 @@ class DaylightController {
       mapOf(
         "dawn" to 6.0,
         "morning" to 9.0,
+        "day" to 12.0,
         "noon" to 12.0,
         "golden-hour" to 17.5,
         "golden_hour" to 17.5,
@@ -155,9 +332,166 @@ class DaylightController {
       }
     }
 
-    fun evaluateDaylightState(rawHour: Double, rawAzimuthDeg: Double = 145.0): DaylightState {
-      val hour = if (rawHour.isFinite()) ((rawHour % 24.0) + 24.0) % 24.0 else 12.0
-      val sunAzimuthDeg = parseSunAzimuth(rawAzimuthDeg)
+    private fun srgbToLinear(c: Double): Float {
+      val x = clamp01(c)
+      val lin = if (x <= 0.04045) x / 12.92 else ((x + 0.055) / 1.055).pow(2.4)
+      return lin.toFloat()
+    }
+
+    private fun normalizeMoodKey(raw: String): String {
+      val sb = StringBuilder()
+      var prevDash = false
+      for (ch in raw.trim().lowercase()) {
+        if (ch.isWhitespace() || ch == '_' || ch == '-') {
+          if (!prevDash && sb.isNotEmpty()) {
+            sb.append('-')
+            prevDash = true
+          }
+        } else {
+          sb.append(ch)
+          prevDash = false
+        }
+      }
+      if (sb.endsWith('-')) sb.deleteCharAt(sb.length - 1)
+      return sb.toString()
+    }
+
+    /** Parses `#rgb` / `#rrggbb` hex (sRGB -> linear) or 3-element linear RGB list. */
+    fun parseMoodColor(raw: Any?): FloatArray? {
+      if (raw is String) {
+        val hex = raw.trim().removePrefix("#")
+        if (hex.any { ch -> !(ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F') }) return null
+        if (hex.length == 3) {
+          val r = hex.substring(0, 1).repeat(2).toIntOrNull(16) ?: return null
+          val g = hex.substring(1, 2).repeat(2).toIntOrNull(16) ?: return null
+          val b = hex.substring(2, 3).repeat(2).toIntOrNull(16) ?: return null
+          return floatArrayOf(
+            srgbToLinear(r / 255.0),
+            srgbToLinear(g / 255.0),
+            srgbToLinear(b / 255.0),
+          )
+        }
+        if (hex.length == 6) {
+          val r = hex.substring(0, 2).toIntOrNull(16) ?: return null
+          val g = hex.substring(2, 4).toIntOrNull(16) ?: return null
+          val b = hex.substring(4, 6).toIntOrNull(16) ?: return null
+          return floatArrayOf(
+            srgbToLinear(r / 255.0),
+            srgbToLinear(g / 255.0),
+            srgbToLinear(b / 255.0),
+          )
+        }
+        return null
+      }
+      val list = MiniJson.asList(raw) ?: return null
+      if (list.size < 3) return null
+      val r = (list[0] as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: return null
+      val g = (list[1] as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: return null
+      val b = (list[2] as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: return null
+      return floatArrayOf(
+        max(0.0, min(10.0, r)).toFloat(),
+        max(0.0, min(10.0, g)).toFloat(),
+        max(0.0, min(10.0, b)).toFloat(),
+      )
+    }
+
+    private fun parseMoodMap(map: Map<String, Any?>, fallbackName: String? = null): MoodPreset {
+      fun num(a: String, b: String): Double? {
+        val v = map[a] ?: map[b]
+        return (v as? Number)?.toDouble()?.takeIf { it.isFinite() }
+      }
+      fun clampF(a: String, b: String, lo: Double, hi: Double): Float? =
+        num(a, b)?.let { max(lo, min(hi, it)).toFloat() }
+
+      val name =
+        (map["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+          ?: fallbackName?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+      val hasTodKey = map.containsKey("timeOfDay") || map.containsKey("time_of_day")
+      val todRaw = if (map.containsKey("timeOfDay")) map["timeOfDay"] else map["time_of_day"]
+      val timeOfDay: Double? =
+        if (hasTodKey) {
+          when (todRaw) {
+            is String -> parseTimeOfDay(todRaw)
+            is Number ->
+              todRaw.toDouble().takeIf { it.isFinite() }?.let { ((it % 24.0) + 24.0) % 24.0 }
+            else -> null
+          }
+        } else {
+          name?.let { PRESETS[normalizeMoodKey(it)] }
+        }
+      val lamps =
+        ((map["daylightLamps"] ?: map["daylight_lamps"]) as? String)?.let {
+          parseDaylightLampsMode(it)
+        }
+      val bounceOff = (map["bounceOff"] ?: map["bounce_off"]) as? Boolean
+      return MoodPreset(
+        name = name,
+        timeOfDay = timeOfDay,
+        sunAzimuth = num("sunAzimuth", "sun_azimuth")?.let { parseSunAzimuth(it) },
+        daylightLamps = lamps,
+        sunColor = parseMoodColor(map["sunColor"] ?: map["sun_color"]),
+        skyZenithColor = parseMoodColor(map["skyZenithColor"] ?: map["sky_zenith_color"]),
+        skyHorizonColor = parseMoodColor(map["skyHorizonColor"] ?: map["sky_horizon_color"]),
+        groundColor = parseMoodColor(map["groundColor"] ?: map["ground_color"]),
+        sunIntensity = clampF("sunIntensity", "sun_intensity", 0.0, 20.0),
+        sunIntensityScale = clampF("sunIntensityScale", "sun_intensity_scale", 0.0, 5.0),
+        ambientIntensity = clampF("ambientIntensity", "ambient_intensity", 0.0, 5.0),
+        ambientScale = clampF("ambientScale", "ambient_scale", 0.0, 5.0),
+        hemisphereIntensity = clampF("hemisphereIntensity", "hemisphere_intensity", 0.0, 5.0),
+        bounceOff = bounceOff,
+        lightDecay = clampF("lightDecay", "light_decay", 0.0, 4.0),
+        lampIntensityScale = clampF("lampIntensityScale", "lamp_intensity_scale", 0.0, 10.0),
+        emissiveScale = clampF("emissiveScale", "emissive_scale", 0.0, 10.0),
+        glassEnvAttenuation = clampF("glassEnvAttenuation", "glass_env_attenuation", 0.0, 2.0),
+        exposure = clampF("exposure", "exposure", 0.1, 4.0),
+      )
+    }
+
+    fun parseMoodCatalog(raw: Map<String, Any?>): Map<String, MoodPreset> {
+      val out = LinkedHashMap<String, MoodPreset>()
+      for ((k, v) in raw) {
+        if (out.size >= 32) break
+        val key = normalizeMoodKey(k)
+        if (key.isEmpty() || key == "off" || key == "none" || key == "false") continue
+        val m = MiniJson.asMap(v) ?: continue
+        out[key] = parseMoodMap(m, k)
+      }
+      return out
+    }
+
+    fun parseMoodPreset(raw: String?, catalog: Map<String, MoodPreset>? = null): MoodPreset? {
+      if (raw == null) return null
+      val trimmed = raw.trim()
+      if (trimmed.isEmpty()) return null
+      val lower = trimmed.lowercase()
+      if (lower == "off" || lower == "none" || lower == "false") return null
+      if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+        val m = try {
+          MiniJson.asMap(MiniJson.parse(trimmed))
+        } catch (_: Throwable) {
+          null
+        } ?: return null
+        val todStr = (m["timeOfDay"] ?: m["time_of_day"]) as? String
+        if (todStr != null) {
+          val t = todStr.trim().lowercase()
+          if (t == "off" || t == "none" || t == "false") return null
+        }
+        return parseMoodMap(m)
+      }
+      val key = normalizeMoodKey(trimmed)
+      catalog?.get(key)?.let { return it }
+      val hour = parseTimeOfDay(trimmed) ?: return null
+      return MoodPreset(name = key, timeOfDay = hour)
+    }
+
+    fun evaluateDaylightState(
+      rawHour: Double,
+      rawAzimuthDeg: Double = 145.0,
+      preset: MoodPreset? = null,
+    ): DaylightState {
+      val effectiveHour = preset?.timeOfDay ?: rawHour
+      val hour = if (effectiveHour.isFinite()) ((effectiveHour % 24.0) + 24.0) % 24.0 else 12.0
+      val sunAzimuthDeg = parseSunAzimuth(preset?.sunAzimuth ?: rawAzimuthDeg)
       val elevationDeg = 75.0 * sin(((hour - 6.0) / 12.0) * PI)
       val elRad = elevationDeg * PI / 180.0
       val azRad = sunAzimuthDeg * PI / 180.0
@@ -189,13 +523,13 @@ class DaylightController {
       val goldenSun = floatArrayOf(1.0f, 0.62f, 0.30f)
       val moonColor = floatArrayOf(0.55f, 0.68f, 0.92f)
       val daySunColor = lerpRgb(noonSun, goldenSun, horizonWarmth)
-      val sunColor = lerpRgb(moonColor, daySunColor, smoothstep(-6.0, -1.0, elevationDeg))
-      val sunIntensity = (if (dayT > 0.0) 0.12 + 2.68 * dayT.pow(0.85) else 0.12).toFloat()
+      val baseSunColor = lerpRgb(moonColor, daySunColor, smoothstep(-6.0, -1.0, elevationDeg))
+      val baseSunIntensity = (if (dayT > 0.0) 0.12 + 2.68 * dayT.pow(0.85) else 0.12).toFloat()
 
       val nightZenith = floatArrayOf(0.04f, 0.06f, 0.14f)
       val twilightZenith = floatArrayOf(0.22f, 0.30f, 0.52f)
       val dayZenith = floatArrayOf(0.32f, 0.58f, 0.92f)
-      val skyZenithColor =
+      val baseSkyZenith =
         lerpRgb(
           lerpRgb(nightZenith, dayZenith, smoothstep(-8.0, 22.0, elevationDeg)),
           twilightZenith,
@@ -205,7 +539,7 @@ class DaylightController {
       val nightHorizon = floatArrayOf(0.07f, 0.09f, 0.16f)
       val twilightHorizon = floatArrayOf(0.92f, 0.52f, 0.32f)
       val dayHorizon = floatArrayOf(0.76f, 0.86f, 0.96f)
-      val skyHorizonColor =
+      val baseSkyHorizon =
         lerpRgb(
           lerpRgb(nightHorizon, dayHorizon, smoothstep(-8.0, 22.0, elevationDeg)),
           twilightHorizon,
@@ -214,9 +548,24 @@ class DaylightController {
 
       val nightGround = floatArrayOf(0.05f, 0.05f, 0.07f)
       val dayGround = floatArrayOf(0.32f, 0.30f, 0.28f)
-      val groundColor = lerpRgb(nightGround, dayGround, smoothstep(-8.0, 20.0, elevationDeg))
+      val baseGround = lerpRgb(nightGround, dayGround, smoothstep(-8.0, 20.0, elevationDeg))
+      val baseAmbient = (0.12 + 0.88 * smoothstep(-10.0, 20.0, elevationDeg)).toFloat()
 
-      val ambientIntensity = (0.12 + 0.88 * smoothstep(-10.0, 20.0, elevationDeg)).toFloat()
+      val bounceOff = preset?.bounceOff ?: false
+      val sunColor = preset?.sunColor?.copyOf() ?: baseSunColor
+      val sunIntensity = (preset?.sunIntensity ?: baseSunIntensity) * (preset?.sunIntensityScale ?: 1.0f)
+      val skyZenithColor = preset?.skyZenithColor?.copyOf() ?: baseSkyZenith
+      val skyHorizonColor = preset?.skyHorizonColor?.copyOf() ?: baseSkyHorizon
+      val groundColor =
+        preset?.groundColor?.copyOf() ?: if (bounceOff) floatArrayOf(0f, 0f, 0f) else baseGround
+      val ambientIntensity = (preset?.ambientIntensity ?: baseAmbient) * (preset?.ambientScale ?: 1.0f)
+      val hemisphereIntensity =
+        preset?.hemisphereIntensity ?: if (bounceOff) 0f else 0.9f * ambientIntensity
+      val lightDecay = preset?.lightDecay
+      val lampIntensityScale = preset?.lampIntensityScale ?: 1.0f
+      val emissiveScale = preset?.emissiveScale ?: 1.0f
+      val glassEnvAttenuation = preset?.glassEnvAttenuation ?: 1.0f
+      val exposure = preset?.exposure
 
       return DaylightState(
         hour = hour,
@@ -230,6 +579,13 @@ class DaylightController {
         skyHorizonColor = skyHorizonColor,
         groundColor = groundColor,
         ambientIntensity = ambientIntensity,
+        hemisphereIntensity = hemisphereIntensity,
+        bounceOff = bounceOff,
+        lightDecay = lightDecay,
+        lampIntensityScale = lampIntensityScale,
+        emissiveScale = emissiveScale,
+        glassEnvAttenuation = glassEnvAttenuation,
+        exposure = exposure,
       )
     }
 
@@ -324,18 +680,27 @@ class DaylightController {
       explicitEnvMapIntensity: Float? = null,
       dielecEnv: Float? = null,
       daylightAmbientIntensity: Float? = null,
+      glassEnvAttenuation: Float = 1.0f,
     ): Float? {
       val dlScale: Float? =
-        daylightAmbientIntensity?.takeIf { it.isFinite() }?.let { clamp01(it.toDouble()).toFloat() }
+        daylightAmbientIntensity
+          ?.takeIf { it.isFinite() }
+          ?.let { max(0.0, min(5.0, it.toDouble())).toFloat() }
+      val glassAtten: Float =
+        if (glassEnvAttenuation.isFinite()) {
+          max(0.0, min(2.0, glassEnvAttenuation.toDouble())).toFloat()
+        } else {
+          1.0f
+        }
       if (explicitEnvMapIntensity != null && explicitEnvMapIntensity.isFinite()) {
         val base = max(0f, explicitEnvMapIntensity)
-        return if (dlScale != null) base * dlScale else base
+        return if (dlScale != null) base * dlScale * glassAtten else base
       }
       val orig = if (origEnvMapIntensity.isFinite()) max(0f, origEnvMapIntensity) else 1.0f
       val cc = if (clearcoat.isFinite()) clamp01(clearcoat.toDouble()).toFloat() else 0f
       val isGlass = isReflectiveClearcoatGlass(transparent, cc, roughness)
       if (dlScale != null) {
-        return if (isGlass) orig * (1.0f + 0.35f * cc) * dlScale else null
+        return if (isGlass) orig * (1.0f + 0.35f * cc) * dlScale * glassAtten else null
       }
       if (dielecEnv != null && dielecEnv.isFinite()) {
         val metal = if (metallic.isFinite()) clamp01(metallic.toDouble()).toFloat() else 0f
@@ -366,7 +731,9 @@ class DaylightController {
       val target = if (targetEnvIntensity.isFinite()) max(0f, targetEnvIntensity) else 0f
       val sceneEnv = if (sceneEnvIntensity.isFinite()) max(0.20f, sceneEnvIntensity) else 0.56f
       val dlScale =
-        daylightAmbientIntensity?.takeIf { it.isFinite() }?.let { clamp01(it.toDouble()).toFloat() }
+        daylightAmbientIntensity
+          ?.takeIf { it.isFinite() }
+          ?.let { max(0.0, min(5.0, it.toDouble())).toFloat() }
           ?: 1.0f
       val effClearcoat = clamp01((cc * min(1.0f, target)).toDouble()).toFloat()
       val ratio = min(2.0f, target / sceneEnv)

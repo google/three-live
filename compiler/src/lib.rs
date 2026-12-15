@@ -90,9 +90,10 @@ mod boa_api {
     use std::cell::RefCell;
 
     pub use crate::daylight::{
-        apply_daylight_to_scene, evaluate_daylight_state, evaluate_lamp_factor,
-        normalize_lighting_role, parse_lighting_from_xr, parse_time_of_day, DaylightLampsMode,
-        DaylightState, LightingTraitOptions,
+        apply_daylight_to_scene, evaluate_daylight_state, evaluate_daylight_state_with_mood,
+        evaluate_lamp_factor, evaluate_material_env_intensity, normalize_lighting_role,
+        parse_lighting_from_xr, parse_mood_catalog, parse_mood_color, parse_mood_preset,
+        parse_time_of_day, DaylightLampsMode, DaylightState, LightingTraitOptions, MoodPreset,
     };
     pub use crate::engine::{
         classify_script_error, clear_compiler_extensions, default_kits_enabled,

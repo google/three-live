@@ -1032,7 +1032,7 @@ const $mvRenderer = Symbol('renderer');
 
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-mesh ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
       ' ',
     );
 
@@ -2117,6 +2117,11 @@ export class ThreeLiveElement extends BaseElement {
         v?.render();
         break;
 
+      case 'mood':
+        v?.setMood?.(newVal);
+        v?.render();
+        break;
+
       case 'sun-azimuth':
         v?.setSunAzimuth?.(this.sunAzimuth);
         v?.render();
@@ -2672,6 +2677,44 @@ export class ThreeLiveElement extends BaseElement {
     } else {
       this.setAttr('time-of-day', String(val));
     }
+  }
+
+  get mood(): string {
+    return this.getAttr('mood')?.trim() || 'off';
+  }
+  set mood(val: string | number | Record<string, unknown> | null) {
+    if (val === null || val === undefined) {
+      if (this.hasAttribute('mood')) {
+        this.removeAttribute('mood');
+      } else {
+        this.viewer?.setMood?.(null);
+      }
+      return;
+    }
+    const nextAttr = typeof val === 'object' ? JSON.stringify(val) : String(val);
+    if (this.getAttr('mood') === nextAttr) {
+      this.viewer?.setMood?.(typeof val === 'object' ? val : nextAttr);
+    } else {
+      this.setAttr('mood', nextAttr);
+    }
+  }
+
+  setMood(val: string | number | Record<string, unknown> | null): void {
+    this.mood = val;
+  }
+
+  get availableMoods(): string[] {
+    return (
+      this.viewer?.getAvailableMoods?.() ?? [
+        'dawn',
+        'morning',
+        'day',
+        'noon',
+        'golden-hour',
+        'dusk',
+        'night',
+      ]
+    );
   }
 
   get sunAzimuth(): number {
@@ -4946,6 +4989,7 @@ export class ThreeLiveElement extends BaseElement {
         : undefined,
       toneMapping: this.toneMapping,
       timeOfDay: this.hasAttribute('time-of-day') ? this.timeOfDay : undefined,
+      mood: this.hasAttribute('mood') ? this.mood : undefined,
       sunAzimuth: this.sunAzimuth,
       daylightLamps: this.daylightLamps,
       environmentImage: this.environmentImage,

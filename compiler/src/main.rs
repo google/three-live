@@ -1556,7 +1556,7 @@ fn run(command: Commands) {
                         scene = lit_scene;
                     } else {
                         eprintln!(
-                            "Error: unrecognized --mood value {:?} (expected dawn, morning, noon, golden-hour, dusk, night, off, or hour 0..24)",
+                            "Error: unrecognized --mood value {:?} (expected dawn, morning, day, noon, golden-hour, dusk, night, off, hour 0..24, scene mood name, or JSON preset)",
                             m
                         );
                         std::process::exit(1);

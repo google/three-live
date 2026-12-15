@@ -705,6 +705,44 @@
       }
     },
     {
+      "id": "attr:mood",
+      "category": "attribute",
+      "name": "<three-live mood> (declarative mood presets with custom color/decay/bounce-off/glass-attenuation overrides)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/declarative_mood_presets_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+        }
+      }
+    },
+    {
+      "id": "method:setMood",
+      "category": "method",
+      "name": "ThreeLiveElement.setMood()",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/declarative_mood_presets_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/DaylightControllerTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/DaylightControllerTest.kt"
+        }
+      }
+    },
+    {
       "id": "attr:sun-azimuth",
       "category": "attribute",
       "name": "<three-live sun-azimuth>",
