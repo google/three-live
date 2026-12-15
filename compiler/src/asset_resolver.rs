@@ -1468,8 +1468,11 @@ fn compute_gltf_mesh_bounds(gltf: &Value, bin: &[u8], mesh_idx: usize) -> Option
                 mx[2].as_f64(),
             ) {
                 if [x0, y0, z0, x1, y1, z1].iter().all(|v| v.is_finite()) {
-                    Aabb::expand_opt(&mut box_opt, [x0, y0, z0]);
-                    Aabb::expand_opt(&mut box_opt, [x1, y1, z1]);
+                    let ct = acc.get("componentType").and_then(Value::as_u64).unwrap_or(5126);
+                    let norm = acc.get("normalized").and_then(Value::as_bool).unwrap_or(false);
+                    let d = |v| crate::glb::denormalize_accessor_value(v, ct, norm);
+                    Aabb::expand_opt(&mut box_opt, [d(x0), d(y0), d(z0)]);
+                    Aabb::expand_opt(&mut box_opt, [d(x1), d(y1), d(z1)]);
                     continue;
                 }
             }

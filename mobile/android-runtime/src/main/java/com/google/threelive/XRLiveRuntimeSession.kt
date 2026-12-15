@@ -823,15 +823,25 @@ class XRLiveRuntimeSession(gltfJson: String) {
           val attrs = MiniJson.asMap(MiniJson.asMap(p)?.get("attributes")) ?: continue
           val posAccIdx = intIndex(attrs["POSITION"])
           val acc = MiniJson.asMap(rawAccessors.getOrNull(posAccIdx)) ?: continue
+          val compType =
+            MiniJson.asFiniteDouble(acc["componentType"])?.takeIf { it == Math.floor(it) }?.toInt()
+              ?: 5126
+          val isNorm = acc["normalized"] == true
           val mn = MiniJson.asList(acc["min"])
           val mx = MiniJson.asList(acc["max"])
           if (mn != null && mx != null && mn.size >= 3 && mx.size >= 3) {
-            minX = Math.min(minX, numOr(mn[0], 0.0))
-            minY = Math.min(minY, numOr(mn[1], 0.0))
-            minZ = Math.min(minZ, numOr(mn[2], 0.0))
-            maxX = Math.max(maxX, numOr(mx[0], 0.0))
-            maxY = Math.max(maxY, numOr(mx[1], 0.0))
-            maxZ = Math.max(maxZ, numOr(mx[2], 0.0))
+            val x0 = GltfSceneIndex.denormalizeAccessorValue(numOr(mn[0], 0.0), compType, isNorm)
+            val y0 = GltfSceneIndex.denormalizeAccessorValue(numOr(mn[1], 0.0), compType, isNorm)
+            val z0 = GltfSceneIndex.denormalizeAccessorValue(numOr(mn[2], 0.0), compType, isNorm)
+            val x1 = GltfSceneIndex.denormalizeAccessorValue(numOr(mx[0], 0.0), compType, isNorm)
+            val y1 = GltfSceneIndex.denormalizeAccessorValue(numOr(mx[1], 0.0), compType, isNorm)
+            val z1 = GltfSceneIndex.denormalizeAccessorValue(numOr(mx[2], 0.0), compType, isNorm)
+            minX = Math.min(minX, Math.min(x0, x1))
+            minY = Math.min(minY, Math.min(y0, y1))
+            minZ = Math.min(minZ, Math.min(z0, z1))
+            maxX = Math.max(maxX, Math.max(x0, x1))
+            maxY = Math.max(maxY, Math.max(y0, y1))
+            maxZ = Math.max(maxZ, Math.max(z0, z1))
           }
         }
         if (minX <= maxX && minY <= maxY && minZ <= maxZ) {

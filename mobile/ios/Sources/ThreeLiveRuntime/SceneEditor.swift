@@ -384,16 +384,25 @@ public final class SceneEditor {
     for p in prims {
       guard let attrs = p["attributes"] as? [String: Any],
         let posIdx = (attrs["POSITION"] as? NSNumber)?.intValue,
-        posIdx < accessors.count,
+        posIdx >= 0, posIdx < accessors.count,
         let mn = accessors[posIdx]["min"] as? [NSNumber], mn.count >= 3,
         let mx = accessors[posIdx]["max"] as? [NSNumber], mx.count >= 3
       else { continue }
-      minV.0 = min(minV.0, mn[0].doubleValue)
-      minV.1 = min(minV.1, mn[1].doubleValue)
-      minV.2 = min(minV.2, mn[2].doubleValue)
-      maxV.0 = max(maxV.0, mx[0].doubleValue)
-      maxV.1 = max(maxV.1, mx[1].doubleValue)
-      maxV.2 = max(maxV.2, mx[2].doubleValue)
+      let acc = accessors[posIdx]
+      let compType = XRJSON.number(acc["componentType"]).flatMap { Int(exactly: $0) }
+      let isNorm = XRJSON.bool(acc["normalized"]) == true
+      let x0 = XRLiveRuntimeSession.denormalizeAccessorValue(mn[0].doubleValue, componentType: compType, normalized: isNorm)
+      let y0 = XRLiveRuntimeSession.denormalizeAccessorValue(mn[1].doubleValue, componentType: compType, normalized: isNorm)
+      let z0 = XRLiveRuntimeSession.denormalizeAccessorValue(mn[2].doubleValue, componentType: compType, normalized: isNorm)
+      let x1 = XRLiveRuntimeSession.denormalizeAccessorValue(mx[0].doubleValue, componentType: compType, normalized: isNorm)
+      let y1 = XRLiveRuntimeSession.denormalizeAccessorValue(mx[1].doubleValue, componentType: compType, normalized: isNorm)
+      let z1 = XRLiveRuntimeSession.denormalizeAccessorValue(mx[2].doubleValue, componentType: compType, normalized: isNorm)
+      minV.0 = min(minV.0, min(x0, x1))
+      minV.1 = min(minV.1, min(y0, y1))
+      minV.2 = min(minV.2, min(z0, z1))
+      maxV.0 = max(maxV.0, max(x0, x1))
+      maxV.1 = max(maxV.1, max(y0, y1))
+      maxV.2 = max(maxV.2, max(z0, z1))
       found = true
     }
     return found ? (maxV.0 - minV.0, maxV.1 - minV.1, maxV.2 - minV.2) : nil

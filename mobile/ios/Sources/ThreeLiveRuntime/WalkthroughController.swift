@@ -567,6 +567,56 @@ public final class WalkthroughController {
     colliders.removeAll()
   }
 
+  /// Populates world-scaled box colliders from every visible (or `collider: "only"`) mesh node in
+  /// `session`, using de-normalized glTF `POSITION` accessor bounds (`KHR_mesh_quantization` safe)
+  /// transformed by each node's full scene matrix (hierarchy, rotation, scale, and dequantization
+  /// center/scale). Nodes with `xr.collider == "false"` are skipped.
+  @discardableResult
+  public func addColliders(from session: XRLiveRuntimeSession) -> Int {
+    var added = 0
+    for i in 0..<session.nodeCount {
+      let name = session.nodeName(at: i) ?? "node_\(i)"
+      if name.hasPrefix("__") { continue }
+      let t = session.traits(at: i)
+      if t?.collider == "false" { continue }
+      guard (session.isEffectivelyVisible(i) || t?.collider == "only"),
+        let local = session.localBounds(forNode: i)
+      else { continue }
+      let m = session.sceneMatrix(of: i)
+      var wMin = SIMD3<Double>(Double(m.columns.3.x), Double(m.columns.3.y), Double(m.columns.3.z))
+      var wMax = wMin
+      let lMin = [Double(local.min.x), Double(local.min.y), Double(local.min.z)]
+      let lMax = [Double(local.max.x), Double(local.max.y), Double(local.max.z)]
+      let cols = [m.columns.0, m.columns.1, m.columns.2]
+      for j in 0..<3 {
+        let col = SIMD3<Double>(Double(cols[j].x), Double(cols[j].y), Double(cols[j].z))
+        let a = col * lMin[j]
+        let b = col * lMax[j]
+        wMin = SIMD3<Double>(wMin.x + min(a.x, b.x), wMin.y + min(a.y, b.y), wMin.z + min(a.z, b.z))
+        wMax = SIMD3<Double>(wMax.x + max(a.x, b.x), wMax.y + max(a.y, b.y), wMax.z + max(a.z, b.z))
+      }
+      guard wMin.x.isFinite && wMin.y.isFinite && wMin.z.isFinite
+        && wMax.x.isFinite && wMax.y.isFinite && wMax.z.isFinite
+      else { continue }
+      let tr0 = (self.session === session) ? nodeWorldTranslation(i) : nil
+      let cMin = tr0.map { wMin - $0 } ?? wMin
+      let cMax = tr0.map { wMax - $0 } ?? wMax
+      addBoxCollider(
+        WalkthroughBoxCollider(
+          name: name,
+          nodeIndex: tr0 != nil ? i : -1,
+          min: cMin,
+          max: cMax,
+          walkable: t?.navigable != "blocked",
+          interactive: t?.interact != nil,
+          isDoor: t?.interact == "door"
+        )
+      )
+      added += 1
+    }
+    return added
+  }
+
   /// Sets continuous joystick / touch movement input (`[-1..1]`).
   public func setMoveInput(forward: Double, right: Double, up: Double = 0, sprint: Bool = false) {
     moveForward = max(-1.0, min(1.0, forward.isFinite ? forward : 0))
@@ -822,8 +872,9 @@ public final class WalkthroughController {
   }
 
   private func nodeWorldTranslation(_ nodeIndex: Int) -> SIMD3<Double>? {
-    guard let s = session, nodeIndex >= 0, let tr = s.nodeTransform(at: nodeIndex) else { return nil }
-    return SIMD3<Double>(Double(tr.translation.x), Double(tr.translation.y), Double(tr.translation.z))
+    guard let s = session, nodeIndex >= 0, nodeIndex < s.nodeCount else { return nil }
+    let c3 = s.sceneMatrix(of: nodeIndex).columns.3
+    return SIMD3<Double>(Double(c3.x), Double(c3.y), Double(c3.z))
   }
 
   private func worldBounds(of c: WalkthroughBoxCollider) -> (SIMD3<Double>, SIMD3<Double>) {

@@ -538,6 +538,49 @@ constructor(
     colliders.clear()
   }
 
+  /**
+   * Populates world-scaled box colliders from every visible (or `collider: "only"`) mesh node in
+   * [index], using de-normalized glTF `POSITION` accessor bounds (`KHR_mesh_quantization` safe)
+   * transformed by each node's full ancestor matrix chain (hierarchy, rotation, scale, and
+   * dequantization center/scale). Nodes with `xr.collider == false` are skipped.
+   */
+  @JvmOverloads
+  fun addCollidersFromSceneIndex(
+    index: GltfSceneIndex,
+    bindToSession: Boolean = session != null && index.nodeCount == session.nodeCount,
+  ): Int {
+    var added = 0
+    for (i in 0 until index.nodeCount) {
+      val name = index.nodeNames.getOrNull(i) ?: "node_$i"
+      if (name.startsWith("__")) continue
+      if (!index.isNodeColliderEnabled(i)) continue
+      val colliderOnly = index.isNodeColliderOnly(i)
+      val wb = index.computeNodeWorldBounds(i, includeHidden = colliderOnly) ?: continue
+      if (wb.any { !it.isFinite() }) continue
+      val tr0 = if (bindToSession) nodeWorldTranslation(i) else null
+      val ox = tr0?.get(0) ?: 0.0
+      val oy = tr0?.get(1) ?: 0.0
+      val oz = tr0?.get(2) ?: 0.0
+      addBoxCollider(
+        WalkthroughBoxCollider(
+          name = name,
+          nodeIndex = if (tr0 != null) i else -1,
+          minX = wb[0] - ox,
+          minY = wb[1] - oy,
+          minZ = wb[2] - oz,
+          maxX = wb[3] - ox,
+          maxY = wb[4] - oy,
+          maxZ = wb[5] - oz,
+          walkable = index.isNodeWalkable(i),
+          interactive = index.isNodeInteractive(i),
+          isDoor = index.isNodeDoor(i),
+        )
+      )
+      added++
+    }
+    return added
+  }
+
   /** Sets continuous joystick / touch movement input (`[-1..1]`). */
   @JvmOverloads
   fun setMoveInput(forward: Double, right: Double, up: Double = 0.0, sprint: Boolean = false) {

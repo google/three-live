@@ -36,6 +36,7 @@
  *   byte/triangle/ref caps, leaving placeholders intact with structured diagnostics.
  */
 
+import {denormalizeAccessorValue} from './accessor';
 import {
   packGLBDataToArrayBuffer,
   type GLBData,
@@ -1116,8 +1117,20 @@ function computeMeshBounds(gltf: any, bin: Uint8Array, meshIdx: number): Aabb | 
       acc.min.slice(0, 3).every((v: unknown) => typeof v === 'number' && Number.isFinite(v)) &&
       acc.max.slice(0, 3).every((v: unknown) => typeof v === 'number' && Number.isFinite(v))
     ) {
-      box = expandAabb(box, acc.min[0], acc.min[1], acc.min[2]);
-      box = expandAabb(box, acc.max[0], acc.max[1], acc.max[2]);
+      const ct = typeof acc.componentType === 'number' ? acc.componentType : undefined;
+      const norm = acc.normalized === true;
+      box = expandAabb(
+        box,
+        denormalizeAccessorValue(acc.min[0], ct, norm),
+        denormalizeAccessorValue(acc.min[1], ct, norm),
+        denormalizeAccessorValue(acc.min[2], ct, norm),
+      );
+      box = expandAabb(
+        box,
+        denormalizeAccessorValue(acc.max[0], ct, norm),
+        denormalizeAccessorValue(acc.max[1], ct, norm),
+        denormalizeAccessorValue(acc.max[2], ct, norm),
+      );
       continue;
     }
     // Fallback: scan uncompressed FLOAT VEC3 POSITION bytes when min/max omitted.

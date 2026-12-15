@@ -139,6 +139,9 @@ class GltfSceneIndex(gltfJson: String) {
 
   private val nodeOwnVisible: BooleanArray
   private val nodeLocalMatrices: List<DoubleArray>
+  private val nodeColliderMode: Array<String?>
+  private val nodeNavigableMode: Array<String?>
+  private val nodeInteractKind: Array<String?>
 
   /** Punctual lights declared via `KHR_lights_punctual` (or `asset.extras.lights`). */
   val punctualLights: List<GltfPunctualLight>
@@ -169,6 +172,30 @@ class GltfSceneIndex(gltfJson: String) {
         val node = MiniJson.asMap(nodes[i])
         val khrVis = MiniJson.asMap(MiniJson.asMap(node?.get("extensions"))?.get("KHR_node_visibility"))
         node?.get("visible") != false && khrVis?.get("visible") != false
+      }
+    nodeColliderMode =
+      Array(n) { i ->
+        val node = MiniJson.asMap(nodes[i])
+        val extras = MiniJson.asMap(node?.get("extras"))
+        val xr = MiniJson.asMap(extras?.get("xr"))
+        val sc = MiniJson.asMap(MiniJson.asMap(node?.get("extensions"))?.get("ANDROID_xr_scenecore"))
+        XRLiveSceneCoreHelper.parseCollider(xr?.get("collider") ?: sc?.get("collider") ?: extras?.get("collider"))
+      }
+    nodeNavigableMode =
+      Array(n) { i ->
+        val node = MiniJson.asMap(nodes[i])
+        val extras = MiniJson.asMap(node?.get("extras"))
+        val xr = MiniJson.asMap(extras?.get("xr"))
+        val sc = MiniJson.asMap(MiniJson.asMap(node?.get("extensions"))?.get("ANDROID_xr_scenecore"))
+        XRLiveSceneCoreHelper.parseNavigable(xr?.get("navigable") ?: sc?.get("navigable") ?: extras?.get("navigable"))
+      }
+    nodeInteractKind =
+      Array(n) { i ->
+        val node = MiniJson.asMap(nodes[i])
+        val extras = MiniJson.asMap(node?.get("extras"))
+        val xr = MiniJson.asMap(extras?.get("xr"))
+        val sc = MiniJson.asMap(MiniJson.asMap(node?.get("extensions"))?.get("ANDROID_xr_scenecore"))
+        XRLiveSceneCoreHelper.parseInteract(xr?.get("interact") ?: sc?.get("interact"))
       }
     nodeLocalMatrices =
       List(n) { i ->
@@ -226,13 +253,25 @@ class GltfSceneIndex(gltfJson: String) {
         val attrs = MiniJson.asMap(MiniJson.asMap(prim)?.get("attributes")) ?: continue
         val acc =
           MiniJson.asMap(accessors.getOrNull(index(attrs["POSITION"], accessors.size))) ?: continue
+        val compType =
+          MiniJson.asFiniteDouble(acc["componentType"])?.takeIf { it == Math.floor(it) }?.toInt()
+            ?: 5126
+        val isNorm = acc["normalized"] == true
         val lo = MiniJson.asList(acc["min"])?.mapNotNull { MiniJson.asFiniteDouble(it) } ?: continue
         val hi = MiniJson.asList(acc["max"])?.mapNotNull { MiniJson.asFiniteDouble(it) } ?: continue
         if (lo.size < 3 || hi.size < 3) continue
-        val b = out ?: doubleArrayOf(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]).also { out = it }
+        val x0 = denormalizeAccessorValue(lo[0], compType, isNorm)
+        val y0 = denormalizeAccessorValue(lo[1], compType, isNorm)
+        val z0 = denormalizeAccessorValue(lo[2], compType, isNorm)
+        val x1 = denormalizeAccessorValue(hi[0], compType, isNorm)
+        val y1 = denormalizeAccessorValue(hi[1], compType, isNorm)
+        val z1 = denormalizeAccessorValue(hi[2], compType, isNorm)
+        val dLo = doubleArrayOf(minOf(x0, x1), minOf(y0, y1), minOf(z0, z1))
+        val dHi = doubleArrayOf(maxOf(x0, x1), maxOf(y0, y1), maxOf(z0, z1))
+        val b = out ?: doubleArrayOf(dLo[0], dLo[1], dLo[2], dHi[0], dHi[1], dHi[2]).also { out = it }
         for (k in 0 until 3) {
-          b[k] = minOf(b[k], lo[k])
-          b[3 + k] = maxOf(b[3 + k], hi[k])
+          b[k] = minOf(b[k], dLo[k])
+          b[3 + k] = maxOf(b[3 + k], dHi[k])
         }
       }
       out
@@ -517,6 +556,53 @@ class GltfSceneIndex(gltfJson: String) {
     return false
   }
 
+  /** Returns `true` when node [nodeIndex] has not opted out of collision (`xr.collider != "false"`). */
+  fun isNodeColliderEnabled(nodeIndex: Int): Boolean =
+    nodeIndex in nodeColliderMode.indices && nodeColliderMode[nodeIndex] != "false"
+
+  /** Returns `true` when node [nodeIndex] declares `xr.collider` as `"only"` / `"proxy"` / `"invisible"`. */
+  fun isNodeColliderOnly(nodeIndex: Int): Boolean =
+    nodeIndex in nodeColliderMode.indices && nodeColliderMode[nodeIndex] == "only"
+
+  /** Returns `true` when node [nodeIndex] is not marked `navigable: false | "blocked"`. */
+  fun isNodeWalkable(nodeIndex: Int): Boolean =
+    nodeIndex in nodeNavigableMode.indices && nodeNavigableMode[nodeIndex] != "blocked"
+
+  /** Returns `true` when node [nodeIndex] declares a canonical `xr.interact` kind. */
+  fun isNodeInteractive(nodeIndex: Int): Boolean =
+    nodeIndex in nodeInteractKind.indices && nodeInteractKind[nodeIndex] != null
+
+  /** Returns `true` when node [nodeIndex] declares `xr.interact == "door"`. */
+  fun isNodeDoor(nodeIndex: Int): Boolean =
+    nodeIndex in nodeInteractKind.indices && nodeInteractKind[nodeIndex] == "door"
+
+  /**
+   * Computes the world-space AABB `[minX, minY, minZ, maxX, maxY, maxZ]` of [nodeIndex] by
+   * transforming its de-normalized [meshBounds] through the full ancestor local-matrix chain
+   * (applying any `KHR_mesh_quantization` center/scale transform). Returns `null` when the node
+   * has no mesh bounds or is hidden (unless [includeHidden] is `true`).
+   */
+  @JvmOverloads
+  fun computeNodeWorldBounds(nodeIndex: Int, includeHidden: Boolean = false): DoubleArray? {
+    if (nodeIndex !in 0 until nodeCount) return null
+    val mb = meshBounds.getOrNull(nodeMesh[nodeIndex]) ?: return null
+    val chain = IntArray(64)
+    var cur = nodeIndex
+    var depth = 0
+    while (cur >= 0 && depth < chain.size) {
+      if (!includeHidden && !nodeOwnVisible[cur]) return null
+      chain[depth++] = cur
+      cur = parents[cur]
+    }
+    var world =
+      doubleArrayOf(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    for (k in depth - 1 downTo 0) {
+      world = XRSpatialMath.mat4Multiply(world, nodeLocalMatrices[chain[k]], DoubleArray(16))
+    }
+    val wb = SpatialMeasure.computeWorldBounds(mb.copyOfRange(0, 3), mb.copyOfRange(3, 6), world)
+    return doubleArrayOf(wb.min[0], wb.min[1], wb.min[2], wb.max[0], wb.max[1], wb.max[2])
+  }
+
   /**
    * Computes world-space `(center, radius)` of visible mesh nodes, excluding `boundsIgnore` nodes
    * (with fallback to all visible mesh nodes if every mesh sets `boundsIgnore`), matching Web
@@ -722,6 +808,23 @@ class GltfSceneIndex(gltfJson: String) {
   companion object {
     /** Upper bound on indexed nodes / meshes (matches the native compiler's node cap order). */
     const val MAX_NODES: Int = 65_536
+
+    /**
+     * De-normalizes a glTF 2.0 (§3.7.2.1) integer accessor value (e.g. `KHR_mesh_quantization`
+     * `accessor.min`/`max` when `normalized == true`).
+     */
+    @JvmStatic
+    fun denormalizeAccessorValue(value: Double, componentType: Int, normalized: Boolean): Double {
+      if (!normalized) return value
+      return when (componentType) {
+        5120 -> maxOf(value / 127.0, -1.0)    // BYTE (Int8)
+        5121 -> value / 255.0                  // UNSIGNED_BYTE (Uint8)
+        5122 -> maxOf(value / 32767.0, -1.0)   // SHORT (Int16)
+        5123 -> value / 65535.0                // UNSIGNED_SHORT (Uint16)
+        5125 -> value / 4_294_967_295.0        // UNSIGNED_INT (Uint32)
+        else -> value
+      }
+    }
 
     /** Builds an index from a binary glTF, or `null` when [glb] is not a valid `.glb`. */
     @JvmStatic

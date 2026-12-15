@@ -397,12 +397,20 @@ constructor(
         val mn = acc["min"] as? List<*> ?: continue
         val mx = acc["max"] as? List<*> ?: continue
         if (mn.size < 3 || mx.size < 3) continue
-        minX = min(minX, (mn[0] as Number).toDouble())
-        minY = min(minY, (mn[1] as Number).toDouble())
-        minZ = min(minZ, (mn[2] as Number).toDouble())
-        maxX = max(maxX, (mx[0] as Number).toDouble())
-        maxY = max(maxY, (mx[1] as Number).toDouble())
-        maxZ = max(maxZ, (mx[2] as Number).toDouble())
+        val compType = asInt(acc["componentType"]) ?: 5126
+        val isNorm = acc["normalized"] == true
+        val x0 = GltfSceneIndex.denormalizeAccessorValue((mn[0] as Number).toDouble(), compType, isNorm)
+        val y0 = GltfSceneIndex.denormalizeAccessorValue((mn[1] as Number).toDouble(), compType, isNorm)
+        val z0 = GltfSceneIndex.denormalizeAccessorValue((mn[2] as Number).toDouble(), compType, isNorm)
+        val x1 = GltfSceneIndex.denormalizeAccessorValue((mx[0] as Number).toDouble(), compType, isNorm)
+        val y1 = GltfSceneIndex.denormalizeAccessorValue((mx[1] as Number).toDouble(), compType, isNorm)
+        val z1 = GltfSceneIndex.denormalizeAccessorValue((mx[2] as Number).toDouble(), compType, isNorm)
+        minX = min(minX, min(x0, x1))
+        minY = min(minY, min(y0, y1))
+        minZ = min(minZ, min(z0, z1))
+        maxX = max(maxX, max(x0, x1))
+        maxY = max(maxY, max(y0, y1))
+        maxZ = max(maxZ, max(z0, z1))
         found = true
       }
       return if (found) doubleArrayOf(maxX - minX, maxY - minY, maxZ - minZ) else null

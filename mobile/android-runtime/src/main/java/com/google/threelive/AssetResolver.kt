@@ -1023,8 +1023,22 @@ object AssetResolver {
         val mx1 = finiteDouble(mx[1])
         val mx2 = finiteDouble(mx[2])
         if (mn0 != null && mn1 != null && mn2 != null && mx0 != null && mx1 != null && mx2 != null) {
-          box = expandAabb(box, mn0, mn1, mn2)
-          box = expandAabb(box, mx0, mx1, mx2)
+          val compType = intVal(acc["componentType"]) ?: 5126
+          val isNorm = acc["normalized"] == true
+          box =
+            expandAabb(
+              box,
+              GltfSceneIndex.denormalizeAccessorValue(mn0, compType, isNorm),
+              GltfSceneIndex.denormalizeAccessorValue(mn1, compType, isNorm),
+              GltfSceneIndex.denormalizeAccessorValue(mn2, compType, isNorm),
+            )
+          box =
+            expandAabb(
+              box,
+              GltfSceneIndex.denormalizeAccessorValue(mx0, compType, isNorm),
+              GltfSceneIndex.denormalizeAccessorValue(mx1, compType, isNorm),
+              GltfSceneIndex.denormalizeAccessorValue(mx2, compType, isNorm),
+            )
           continue
         }
       }

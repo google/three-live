@@ -1781,55 +1781,144 @@ mod deferred_ao {
         bin: &[u8],
         acc_idx: usize,
         max_elems: usize,
-        allow_quantized_byte: bool,
+        allow_quantized: bool,
     ) -> Option<Vec<[f32; 3]>> {
         let acc = gltf.get("accessors")?.as_array()?.get(acc_idx)?;
         if acc.get("type")?.as_str()? != "VEC3" {
             return None;
         }
         let comp = acc.get("componentType")?.as_u64()?;
+        let normalized = acc.get("normalized").and_then(Value::as_bool).unwrap_or(false);
         let elem_bytes = match comp {
             5126 => 12usize,
-            5120 if allow_quantized_byte => 3usize,
+            5120 | 5121 if allow_quantized => 3usize,
+            5122 | 5123 if allow_quantized => 6usize,
+            5125 if allow_quantized => 12usize,
             _ => return None,
         };
-        let count = acc.get("count")?.as_u64()? as usize;
+        let count = usize::try_from(acc.get("count")?.as_u64()?).ok()?;
         if count > max_elems {
             return None;
         }
         if count == 0 {
             return Some(Vec::new());
         }
-        let bv_idx = acc.get("bufferView")?.as_u64()? as usize;
+        let bv_idx = usize::try_from(acc.get("bufferView")?.as_u64()?).ok()?;
         let bv = gltf.get("bufferViews")?.as_array()?.get(bv_idx)?;
-        let bv_off = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let acc_off = acc.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let default_stride = if comp == 5120 { 4usize } else { 12usize };
-        let stride =
-            bv.get("byteStride").and_then(Value::as_u64).unwrap_or(default_stride as u64) as usize;
+        if bv.get("extensions").is_some_and(|e| {
+            e.get("EXT_meshopt_compression").is_some() || e.get("KHR_meshopt_compression").is_some()
+        }) {
+            return None;
+        }
+        let bv_off =
+            usize::try_from(bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0)).ok()?;
+        let bv_len = usize::try_from(bv.get("byteLength")?.as_u64()?).ok()?;
+        if bv_off.checked_add(bv_len)? > bin.len() {
+            return None;
+        }
+        let acc_off =
+            usize::try_from(acc.get("byteOffset").and_then(Value::as_u64).unwrap_or(0)).ok()?;
+        let stride = usize::try_from(
+            bv.get("byteStride").and_then(Value::as_u64).unwrap_or(elem_bytes as u64),
+        )
+        .ok()?;
         if stride < elem_bytes {
             return None;
         }
-        let start = bv_off.checked_add(acc_off)?;
-        let last_end =
-            start.checked_add((count - 1).checked_mul(stride)?)?.checked_add(elem_bytes)?;
-        if last_end > bin.len() {
+        let rel_end =
+            acc_off.checked_add((count - 1).checked_mul(stride)?)?.checked_add(elem_bytes)?;
+        if rel_end > bv_len {
             return None;
         }
+        let start = bv_off.checked_add(acc_off)?;
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
             let off = start + i * stride;
-            if comp == 5126 {
-                let x = f32::from_le_bytes(bin[off..off + 4].try_into().ok()?);
-                let y = f32::from_le_bytes(bin[off + 4..off + 8].try_into().ok()?);
-                let z = f32::from_le_bytes(bin[off + 8..off + 12].try_into().ok()?);
-                out.push([x, y, z]);
-            } else {
-                let x = ((bin[off] as i8) as f32 / 127.0).clamp(-1.0, 1.0);
-                let y = ((bin[off + 1] as i8) as f32 / 127.0).clamp(-1.0, 1.0);
-                let z = ((bin[off + 2] as i8) as f32 / 127.0).clamp(-1.0, 1.0);
-                out.push([x, y, z]);
-            }
+            let xyz = match comp {
+                5126 => [
+                    f32::from_le_bytes(bin[off..off + 4].try_into().ok()?),
+                    f32::from_le_bytes(bin[off + 4..off + 8].try_into().ok()?),
+                    f32::from_le_bytes(bin[off + 8..off + 12].try_into().ok()?),
+                ],
+                5125 => [
+                    crate::glb::denormalize_accessor_value(
+                        u32::from_le_bytes(bin[off..off + 4].try_into().ok()?) as f64,
+                        5125,
+                        normalized,
+                    ) as f32,
+                    crate::glb::denormalize_accessor_value(
+                        u32::from_le_bytes(bin[off + 4..off + 8].try_into().ok()?) as f64,
+                        5125,
+                        normalized,
+                    ) as f32,
+                    crate::glb::denormalize_accessor_value(
+                        u32::from_le_bytes(bin[off + 8..off + 12].try_into().ok()?) as f64,
+                        5125,
+                        normalized,
+                    ) as f32,
+                ],
+                5120 => [
+                    crate::glb::denormalize_accessor_value(
+                        (bin[off] as i8) as f64,
+                        5120,
+                        normalized,
+                    ) as f32,
+                    crate::glb::denormalize_accessor_value(
+                        (bin[off + 1] as i8) as f64,
+                        5120,
+                        normalized,
+                    ) as f32,
+                    crate::glb::denormalize_accessor_value(
+                        (bin[off + 2] as i8) as f64,
+                        5120,
+                        normalized,
+                    ) as f32,
+                ],
+                5121 => [
+                    crate::glb::denormalize_accessor_value(bin[off] as f64, 5121, normalized)
+                        as f32,
+                    crate::glb::denormalize_accessor_value(bin[off + 1] as f64, 5121, normalized)
+                        as f32,
+                    crate::glb::denormalize_accessor_value(bin[off + 2] as f64, 5121, normalized)
+                        as f32,
+                ],
+                5122 => [
+                    crate::glb::denormalize_accessor_value(
+                        i16::from_le_bytes([bin[off], bin[off + 1]]) as f64,
+                        5122,
+                        normalized,
+                    ) as f32,
+                    crate::glb::denormalize_accessor_value(
+                        i16::from_le_bytes([bin[off + 2], bin[off + 3]]) as f64,
+                        5122,
+                        normalized,
+                    ) as f32,
+                    crate::glb::denormalize_accessor_value(
+                        i16::from_le_bytes([bin[off + 4], bin[off + 5]]) as f64,
+                        5122,
+                        normalized,
+                    ) as f32,
+                ],
+                5123 => [
+                    crate::glb::denormalize_accessor_value(
+                        u16::from_le_bytes([bin[off], bin[off + 1]]) as f64,
+                        5123,
+                        normalized,
+                    ) as f32,
+                    crate::glb::denormalize_accessor_value(
+                        u16::from_le_bytes([bin[off + 2], bin[off + 3]]) as f64,
+                        5123,
+                        normalized,
+                    ) as f32,
+                    crate::glb::denormalize_accessor_value(
+                        u16::from_le_bytes([bin[off + 4], bin[off + 5]]) as f64,
+                        5123,
+                        normalized,
+                    ) as f32,
+                ],
+                _ => return None,
+            };
+            out.push(xyz);
         }
         Some(out)
     }
@@ -2092,7 +2181,7 @@ mod deferred_ao {
                 let col_acc = attrs.get("COLOR_0").and_then(Value::as_u64).map(|v| v as usize);
 
                 let Some(positions) =
-                    read_gltf_accessor_f32_vec3(&gltf, &bin, pos_acc, max_verts, false)
+                    read_gltf_accessor_f32_vec3(&gltf, &bin, pos_acc, max_verts, true)
                 else {
                     continue;
                 };

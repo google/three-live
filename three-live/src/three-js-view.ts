@@ -175,6 +175,10 @@ import {
 } from './daylight';
 import {parseExtraVec3} from './extra-model';
 import {
+  decodeBufferAttributeToFloat32,
+  decodeIndexAttribute,
+} from './accessor';
+import {
   doesCutawaySuppressShadow,
   getDecoder,
   isMeshCutAway,
@@ -1756,10 +1760,10 @@ export class ThreeJsView implements WebSceneRenderer {
                 userData: m.userData,
                 primitives: [
                   {
-                    positions: posAttr?.array ?? null,
-                    normals: normAttr?.array ?? null,
-                    uvs: uvAttr?.array ?? null,
-                    indices: indexAttr?.array ?? null,
+                    positions: decodeBufferAttributeToFloat32(posAttr),
+                    normals: decodeBufferAttributeToFloat32(normAttr),
+                    uvs: decodeBufferAttributeToFloat32(uvAttr),
+                    indices: decodeIndexAttribute(indexAttr),
                   },
                 ],
                 _lastTransform: new Float32Array(transform),

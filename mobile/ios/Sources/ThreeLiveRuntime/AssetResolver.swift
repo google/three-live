@@ -1194,8 +1194,20 @@ public enum AssetResolver {
         let mn0 = finiteDouble(mn[0]), let mn1 = finiteDouble(mn[1]), let mn2 = finiteDouble(mn[2]),
         let mx0 = finiteDouble(mx[0]), let mx1 = finiteDouble(mx[1]), let mx2 = finiteDouble(mx[2])
       {
-        expandAabb(&box, mn0, mn1, mn2)
-        expandAabb(&box, mx0, mx1, mx2)
+        let compType = intValue(acc["componentType"])
+        let isNorm = XRJSON.bool(acc["normalized"]) == true
+        expandAabb(
+          &box,
+          XRLiveRuntimeSession.denormalizeAccessorValue(mn0, componentType: compType, normalized: isNorm),
+          XRLiveRuntimeSession.denormalizeAccessorValue(mn1, componentType: compType, normalized: isNorm),
+          XRLiveRuntimeSession.denormalizeAccessorValue(mn2, componentType: compType, normalized: isNorm)
+        )
+        expandAabb(
+          &box,
+          XRLiveRuntimeSession.denormalizeAccessorValue(mx0, componentType: compType, normalized: isNorm),
+          XRLiveRuntimeSession.denormalizeAccessorValue(mx1, componentType: compType, normalized: isNorm),
+          XRLiveRuntimeSession.denormalizeAccessorValue(mx2, componentType: compType, normalized: isNorm)
+        )
         continue
       }
 

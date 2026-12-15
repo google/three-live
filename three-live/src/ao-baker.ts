@@ -661,6 +661,141 @@ export function installAOBakerExtension(
     return {ao: out, usedNative: false};
   }
 
+  /** De-normalizes and de-interleaves a BufferAttribute (glTF 2.0 §3.7.2.1). */
+  // tslint:disable-next-line:no-any Dynamic BufferAttribute across realms.
+  function decodeAttrToF32(attr: any, expectedItemSize?: number): Float32Array | null {
+    if (!attr || typeof attr !== 'object') return null;
+    const raw: ArrayLike<number> | undefined = attr.array ?? attr.data?.array;
+    const isInterleaved = attr.isInterleavedBufferAttribute === true;
+    const normalized = attr.normalized === true;
+    const isFloat16 = attr.isFloat16BufferAttribute === true;
+    const itemSize = Number(attr.itemSize ?? expectedItemSize ?? 0);
+    const count = Number(attr.count ?? 0);
+    if (!Number.isInteger(itemSize) || itemSize <= 0 || !Number.isInteger(count) || count <= 0) {
+      return null;
+    }
+    const total = count * itemSize;
+    const isF32 =
+      raw instanceof Float32Array ||
+      (raw as {constructor?: {name?: string}} | undefined)?.constructor?.name === 'Float32Array';
+    if (!normalized && !isInterleaved && !isFloat16 && isF32) {
+      const f32 = raw as Float32Array;
+      return f32.length === total ? f32 : f32.length > total ? f32.subarray(0, total) : null;
+    }
+    const out = new Float32Array(total);
+    if (
+      typeof attr.getX === 'function' &&
+      (itemSize === 1 ||
+        (itemSize === 2 && typeof attr.getY === 'function') ||
+        (itemSize === 3 && typeof attr.getY === 'function' && typeof attr.getZ === 'function') ||
+        (itemSize === 4 &&
+          typeof attr.getY === 'function' &&
+          typeof attr.getZ === 'function' &&
+          typeof attr.getW === 'function'))
+    ) {
+      for (let i = 0; i < count; i++) {
+        const o = i * itemSize;
+        out[o] = attr.getX(i);
+        if (itemSize > 1) out[o + 1] = attr.getY(i);
+        if (itemSize > 2) out[o + 2] = attr.getZ(i);
+        if (itemSize > 3) out[o + 3] = attr.getW(i);
+      }
+      return out;
+    }
+    if (!raw || isFloat16) return null;
+    const stride = isInterleaved ? Number(attr.data?.stride ?? itemSize) : itemSize;
+    const offset = isInterleaved ? Number(attr.offset ?? 0) : 0;
+    if (
+      !Number.isInteger(stride) ||
+      stride < itemSize ||
+      !Number.isInteger(offset) ||
+      offset < 0 ||
+      offset + (count - 1) * stride + itemSize > raw.length
+    ) {
+      return null;
+    }
+    const tName = (raw as {constructor?: {name?: string}}).constructor?.name;
+    for (let i = 0; i < count; i++) {
+      const s = offset + i * stride;
+      const d = i * itemSize;
+      for (let c = 0; c < itemSize; c++) {
+        let v = raw[s + c];
+        if (normalized) {
+          if (tName === 'Int8Array') v = Math.max(v / 127, -1);
+          else if (tName === 'Uint8Array' || tName === 'Uint8ClampedArray') v /= 255;
+          else if (tName === 'Int16Array') v = Math.max(v / 32767, -1);
+          else if (tName === 'Uint16Array') v /= 65535;
+          else if (tName === 'Int32Array') v = Math.max(v / 2147483647, -1);
+          else if (tName === 'Uint32Array') v /= 4294967295;
+        }
+        out[d + c] = v;
+      }
+    }
+    return out;
+  }
+
+  // tslint:disable-next-line:no-any Dynamic BufferAttribute index across realms.
+  function decodeIndexToU32(idxAttr: any, fallbackVertCount: number): Uint32Array {
+    if (idxAttr && typeof idxAttr === 'object') {
+      const raw: ArrayLike<number> | undefined = idxAttr.array ?? idxAttr.data?.array;
+      const count = Number(idxAttr.count ?? raw?.length ?? 0);
+      if (Number.isInteger(count) && count >= 0) {
+        if (count === 0) return new Uint32Array(0);
+        if (idxAttr.isInterleavedBufferAttribute === true || !raw) {
+          const out = new Uint32Array(count);
+          if (typeof idxAttr.getX === 'function') {
+            for (let i = 0; i < count; i++) out[i] = idxAttr.getX(i);
+            return out;
+          }
+          if (raw) {
+            const stride = Number(idxAttr.data?.stride ?? 1);
+            const offset = Number(idxAttr.offset ?? 0);
+            if (stride >= 1 && offset >= 0 && offset + (count - 1) * stride < raw.length) {
+              for (let i = 0; i < count; i++) out[i] = raw[offset + i * stride];
+              return out;
+            }
+          }
+        } else if (raw.length >= count) {
+          const out = new Uint32Array(count);
+          for (let i = 0; i < count; i++) out[i] = raw[i];
+          return out;
+        }
+      }
+    }
+    const out = new Uint32Array(fallbackVertCount);
+    for (let i = 0; i < fallbackVertCount; i++) out[i] = i;
+    return out;
+  }
+
+  /** Resolves the base BufferAttribute constructor (avoiding Interleaved and typed subclasses). */
+  // tslint:disable-next-line:no-any Dynamic BufferAttribute across realms.
+  function resolveBACtor(geo: any): any {
+    if (typeof threeNs?.BufferAttribute === 'function') return threeNs.BufferAttribute;
+    const candidates = [
+      geo?.getAttribute?.('position'),
+      geo?.getAttribute?.('normal'),
+      geo?.getAttribute?.('uv'),
+      geo?.getAttribute?.('color'),
+      geo?.index ?? geo?.getIndex?.(),
+    ];
+    for (const attr of candidates) {
+      if (!attr || attr.isInterleavedBufferAttribute) continue;
+      let base = attr.constructor;
+      if (typeof base !== 'function' || base === Object) continue;
+      let sup = Object.getPrototypeOf(base);
+      while (
+        typeof sup === 'function' &&
+        sup !== Function.prototype &&
+        typeof sup.prototype?.getX === 'function'
+      ) {
+        base = sup;
+        sup = Object.getPrototypeOf(base);
+      }
+      return base;
+    }
+    return null;
+  }
+
   /**
    * Adaptive watertight edge-midpoint subdivision on a `BufferGeometry` so
    * large low-poly faces (walls, floors, tabletops) have enough vertex density
@@ -676,7 +811,10 @@ export function installAOBakerExtension(
   ): boolean {
     if (maxEdgeLength <= 0 || maxLevels <= 0 || vertexBudget <= 0) return false;
     const posAttr = geo?.getAttribute?.('position');
-    if (!posAttr || !posAttr.array || posAttr.count < 3) return false;
+    if (!posAttr || posAttr.count < 3) return false;
+    const vCount = posAttr.count as number;
+    const decodedPos = decodeAttrToF32(posAttr, 3);
+    if (!decodedPos || decodedPos.length < vCount * 3) return false;
 
     const maxEdgeSq = maxEdgeLength * maxEdgeLength;
     const m = worldElements;
@@ -684,21 +822,27 @@ export function installAOBakerExtension(
     const uvAttr = geo.getAttribute?.('uv');
     const colAttr = geo.getAttribute?.('color');
 
-    let pos = Array.from(posAttr.array as ArrayLike<number>);
-    let norm = normAttr?.array
-      ? Array.from(normAttr.array as ArrayLike<number>)
-      : null;
-    let uv = uvAttr?.array
-      ? Array.from(uvAttr.array as ArrayLike<number>)
-      : null;
+    const decodedNorm =
+      normAttr && normAttr.count >= vCount && (normAttr.itemSize === undefined || normAttr.itemSize === 3)
+        ? decodeAttrToF32(normAttr, 3)
+        : null;
+    const decodedUv =
+      uvAttr && uvAttr.count >= vCount && (uvAttr.itemSize === undefined || uvAttr.itemSize === 2)
+        ? decodeAttrToF32(uvAttr, 2)
+        : null;
     const colItemSize = colAttr?.itemSize === 4 ? 4 : 3;
-    let col = colAttr?.array
-      ? Array.from(colAttr.array as ArrayLike<number>)
-      : null;
+    const decodedCol =
+      colAttr &&
+      colAttr.count >= vCount &&
+      (colAttr.itemSize === undefined || colAttr.itemSize === 3 || colAttr.itemSize === 4)
+        ? decodeAttrToF32(colAttr, colItemSize)
+        : null;
+    let pos = Array.from(decodedPos);
+    let norm = decodedNorm && decodedNorm.length >= vCount * 3 ? Array.from(decodedNorm) : null;
+    let uv = decodedUv && decodedUv.length >= vCount * 2 ? Array.from(decodedUv) : null;
+    let col = decodedCol && decodedCol.length >= vCount * colItemSize ? Array.from(decodedCol) : null;
     const idxAttr = geo.index ?? geo.getIndex?.();
-    let idx: number[] = idxAttr?.array
-      ? Array.from(idxAttr.array as ArrayLike<number>)
-      : Array.from({length: posAttr.count}, (_, k) => k);
+    let idx: number[] = Array.from(decodeIndexToU32(idxAttr, vCount));
 
     const hasGroups = Array.isArray(geo.groups) && geo.groups.length > 0;
     let groups: Array<{start: number; count: number; materialIndex: number}> =
@@ -840,7 +984,7 @@ export function installAOBakerExtension(
 
     if (!didSubdivide) return false;
 
-    const BA = threeNs?.BufferAttribute ?? posAttr.constructor;
+    const BA = resolveBACtor(geo);
     const makeAttr = (arr: Float32Array, itemSize: number) =>
       typeof BA === 'function' && BA !== Object
         ? new BA(arr, itemSize)
@@ -856,7 +1000,7 @@ export function installAOBakerExtension(
     const maxV = Math.floor(pos.length / 3);
     const idxArr = maxV > 65535 ? new Uint32Array(idx) : new Uint16Array(idx);
     if (typeof geo.setIndex === 'function') {
-      geo.setIndex(idxArr);
+      geo.setIndex(typeof BA === 'function' && BA !== Object ? new BA(idxArr, 1) : idxArr);
     } else {
       geo.index = {array: idxArr, itemSize: 1, count: idxArr.length};
     }
@@ -876,17 +1020,12 @@ export function installAOBakerExtension(
   // tslint:disable-next-line:no-any Dynamic BufferGeometry across realms.
   function extractWorldMeshData(geo: any, m: ArrayLike<number>) {
     const posAttr = geo.getAttribute?.('position');
-    if (!posAttr || !posAttr.array || posAttr.count < 3) return null;
+    if (!posAttr || posAttr.count < 3) return null;
     const vCount = posAttr.count as number;
-    const srcPos = posAttr.array as ArrayLike<number>;
+    const srcPos = decodeAttrToF32(posAttr, 3);
+    if (!srcPos || srcPos.length < vCount * 3) return null;
     const idxAttr = geo.index ?? geo.getIndex?.();
-    const rawIdx = idxAttr?.array as ArrayLike<number> | undefined;
-    const idx = new Uint32Array(rawIdx ? rawIdx.length : vCount);
-    if (rawIdx) {
-      for (let i = 0; i < rawIdx.length; i++) idx[i] = rawIdx[i];
-    } else {
-      for (let i = 0; i < vCount; i++) idx[i] = i;
-    }
+    const idx = decodeIndexToU32(idxAttr, vCount);
 
     const wPos = new Float32Array(vCount * 3);
     for (let i = 0; i < vCount; i++) {
@@ -901,7 +1040,9 @@ export function installAOBakerExtension(
 
     const wNorm = new Float32Array(vCount * 3);
     const normAttr = geo.getAttribute?.('normal');
-    if (normAttr && normAttr.array && normAttr.count >= vCount) {
+    const srcN =
+      normAttr && normAttr.count >= vCount ? decodeAttrToF32(normAttr, 3) : null;
+    if (srcN && srcN.length >= vCount * 3) {
       // Inverse-transpose upper 3x3 of m for non-uniform scale correctness.
       const a00 = m[0], a01 = m[4], a02 = m[8];
       const a10 = m[1], a11 = m[5], a12 = m[9];
@@ -921,7 +1062,6 @@ export function installAOBakerExtension(
       const n20 = useInv ? (a01 * a12 - a02 * a11) * invD : a20;
       const n21 = useInv ? (a02 * a10 - a00 * a12) * invD : a21;
       const n22 = useInv ? (a00 * a11 - a01 * a10) * invD : a22;
-      const srcN = normAttr.array as ArrayLike<number>;
       for (let i = 0; i < vCount; i++) {
         const i3 = i * 3;
         const x = srcN[i3];
@@ -1688,17 +1828,20 @@ export function installAOBakerExtension(
           const vc = e.vCount;
           const existingCol = geo.getAttribute?.('color');
           let baseCol: Float32Array;
+          const existingColStride = existingCol?.itemSize === 4 ? 4 : 3;
+          const decodedExistingCol =
+            existingCol && existingCol.count >= vc
+              ? decodeAttrToF32(existingCol, existingColStride)
+              : null;
           if (geo._aoBaseColor instanceof Float32Array && geo._aoBaseColor.length >= vc * 3) {
             baseCol = new Float32Array(vc * 3);
             baseCol.set(geo._aoBaseColor.subarray(0, vc * 3));
-          } else if (existingCol && existingCol.array && existingCol.count >= vc) {
-            const stride = existingCol.itemSize === 4 ? 4 : 3;
+          } else if (decodedExistingCol && decodedExistingCol.length >= vc * existingColStride) {
             baseCol = new Float32Array(vc * 3);
-            const src = existingCol.array as ArrayLike<number>;
             for (let i = 0; i < vc; i++) {
-              baseCol[i * 3] = src[i * stride];
-              baseCol[i * 3 + 1] = src[i * stride + 1];
-              baseCol[i * 3 + 2] = src[i * stride + 2];
+              baseCol[i * 3] = decodedExistingCol[i * existingColStride];
+              baseCol[i * 3 + 1] = decodedExistingCol[i * existingColStride + 1];
+              baseCol[i * 3 + 2] = decodedExistingCol[i * existingColStride + 2];
             }
             geo._aoBaseColor = baseCol.slice();
           } else {
@@ -1706,8 +1849,7 @@ export function installAOBakerExtension(
             baseCol.fill(1);
             geo._aoBaseColor = null;
           }
-          const BA =
-            threeNs?.BufferAttribute ?? geo.getAttribute?.('position')?.constructor;
+          const BA = resolveBACtor(geo);
           geo.setAttribute(
             'color',
             typeof BA === 'function' && BA !== Object
@@ -1871,16 +2013,19 @@ export function installAOBakerExtension(
       const vc = e.vCount;
       const existingCol = geo.getAttribute?.('color');
       let baseCol: Float32Array | null;
+      const existingColStride = existingCol?.itemSize === 4 ? 4 : 3;
+      const decodedExistingCol =
+        geo._aoBaseColor === undefined && existingCol && existingCol.count >= vc
+          ? decodeAttrToF32(existingCol, existingColStride)
+          : null;
       if (geo._aoBaseColor !== undefined) {
         baseCol = geo._aoBaseColor;
-      } else if (existingCol && existingCol.array && existingCol.count >= vc) {
-        const stride = existingCol.itemSize === 4 ? 4 : 3;
+      } else if (decodedExistingCol && decodedExistingCol.length >= vc * existingColStride) {
         baseCol = new Float32Array(vc * 3);
-        const src = existingCol.array as ArrayLike<number>;
         for (let i = 0; i < vc; i++) {
-          baseCol[i * 3] = src[i * stride];
-          baseCol[i * 3 + 1] = src[i * stride + 1];
-          baseCol[i * 3 + 2] = src[i * stride + 2];
+          baseCol[i * 3] = decodedExistingCol[i * existingColStride];
+          baseCol[i * 3 + 1] = decodedExistingCol[i * existingColStride + 1];
+          baseCol[i * 3 + 2] = decodedExistingCol[i * existingColStride + 2];
         }
         geo._aoBaseColor = baseCol;
       } else {
@@ -1924,8 +2069,7 @@ export function installAOBakerExtension(
           baked[i * 3 + 2] = f;
         }
       }
-      const BA =
-        threeNs?.BufferAttribute ?? geo.getAttribute?.('position')?.constructor;
+      const BA = resolveBACtor(geo);
       geo.setAttribute(
         'color',
         typeof BA === 'function' && BA !== Object
@@ -2090,8 +2234,8 @@ function wrapUsdaGeo(mesh: any) {
         ? {array: mesh.indices, itemSize: 1, count: mesh.indices.length}
         : undefined;
     },
-    setIndex(arr: Uint16Array | Uint32Array) {
-      mesh.indices = arr;
+    setIndex(arr: Uint16Array | Uint32Array | {array?: Uint16Array | Uint32Array}) {
+      mesh.indices = (arr as {array?: Uint16Array | Uint32Array})?.array ?? arr;
     },
     getAttribute(name: string) {
       if (name === 'position') return mk(mesh.positions, 3);

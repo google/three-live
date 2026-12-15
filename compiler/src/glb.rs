@@ -32,6 +32,24 @@ fn sanitize_finite(val: f32, fallback: f32) -> f32 {
     }
 }
 
+/// De-normalizes a glTF 2.0 (§3.7.2.1) integer accessor value (e.g.
+/// `KHR_mesh_quantization` vertex components or `accessor.min`/`max` when
+/// `normalized == true`).
+#[inline]
+pub fn denormalize_accessor_value(value: f64, component_type: u64, normalized: bool) -> f64 {
+    if !normalized {
+        return value;
+    }
+    match component_type {
+        5120 => (value / 127.0).max(-1.0),   // BYTE (Int8)
+        5121 => value / 255.0,               // UNSIGNED_BYTE (Uint8)
+        5122 => (value / 32767.0).max(-1.0), // SHORT (Int16)
+        5123 => value / 65535.0,             // UNSIGNED_SHORT (Uint16)
+        5125 => value / 4_294_967_295.0,     // UNSIGNED_INT (Uint32)
+        _ => value,
+    }
+}
+
 /// Composes a column-major 4x4 matrix from `(translation, rotation_quat, scale)`.
 fn compose_mat4(t: [f32; 3], q: [f32; 4], s: [f32; 3]) -> [f32; 16] {
     let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
@@ -421,7 +439,9 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                         }
                     }
                     5125 => {
-                        u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]) as f32
+                        let x = u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]])
+                            as f64;
+                        denormalize_accessor_value(x, 5125, normalized) as f32
                     }
                     _ => f32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]),
                 };

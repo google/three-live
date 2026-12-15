@@ -25,6 +25,10 @@
  */
 
 import {getRegisteredPlugins, type ThreeLivePlugin} from '../plugin';
+import {
+  decodeBufferAttributeToFloat32,
+  decodeIndexAttribute,
+} from '../accessor';
 
 // tslint:disable:no-any Viewer/DOM interop types.
 
@@ -346,6 +350,49 @@ export function computeCameraPoseFromEye(
 }
 
 const localBoxCache = new WeakMap<object, number[]>();
+
+function resolvePrimitivePositions(mesh: any, prim: any): ArrayLike<number> | null {
+  const pos = prim?.positions;
+  const geom = mesh?.object3d?.geometry;
+  const posAttr = geom?.getAttribute?.('position') ?? geom?.attributes?.position;
+  if (posAttr) {
+    const raw = posAttr.array ?? posAttr.data?.array;
+    const isSinglePrim = !Array.isArray(mesh?.primitives) || mesh.primitives.length === 1;
+    const matchesAttr = pos ? pos === raw : isSinglePrim;
+    const expectedLen = Number(posAttr.count ?? 0) * Number(posAttr.itemSize ?? 3);
+    const isF32 = raw instanceof Float32Array;
+    if (
+      matchesAttr &&
+      (posAttr.normalized ||
+        posAttr.isInterleavedBufferAttribute ||
+        posAttr.isFloat16BufferAttribute ||
+        !isF32 ||
+        (expectedLen > 0 && raw.length !== expectedLen))
+    ) {
+      return decodeBufferAttributeToFloat32(posAttr);
+    }
+  }
+  return pos ?? null;
+}
+
+function resolvePrimitiveIndices(mesh: any, prim: any): ArrayLike<number> | null {
+  const idx = prim?.indices;
+  const geom = mesh?.object3d?.geometry;
+  const idxAttr = geom?.getIndex?.() ?? geom?.index;
+  if (idxAttr) {
+    const raw = idxAttr.array ?? idxAttr.data?.array;
+    const isSinglePrim = !Array.isArray(mesh?.primitives) || mesh.primitives.length === 1;
+    const matchesAttr = idx ? idx === raw : isSinglePrim;
+    const count = Number(idxAttr.count ?? raw?.length ?? 0);
+    if (
+      matchesAttr &&
+      (idxAttr.isInterleavedBufferAttribute || !raw || raw.length !== count)
+    ) {
+      return decodeIndexAttribute(idxAttr);
+    }
+  }
+  return idx ?? null;
+}
 
 function getLocalBox(pos: ArrayLike<number> & object): number[] {
   let b = localBoxCache.get(pos);
@@ -889,13 +936,13 @@ export function raycastWalkthroughScene(
       : nodeWm;
     curInstanceId = instMats ? inst : undefined;
     for (const prim of prims) {
-      const pos: ArrayLike<number> | undefined = prim?.positions;
+      const pos = resolvePrimitivePositions(mesh, prim);
       if (!pos || pos.length < 9) continue;
-      const localBox = getLocalBox(pos);
+      const localBox = getLocalBox(pos as ArrayLike<number> & object);
       if (!rayHitsWorldAabb(ox, oy, oz, dx, dy, dz, bestT, localBox, wm)) {
         continue;
       }
-      const idx: ArrayLike<number> | null = prim.indices ?? null;
+      const idx = resolvePrimitiveIndices(mesh, prim);
       const triCount = idx ? (idx.length / 3) | 0 : (pos.length / 9) | 0;
       const useBoxProxy =
         collider === 'box' || (collider === undefined && triCount > maxMeshTris);
@@ -2486,8 +2533,9 @@ export class WalkthroughController {
       const mesh = meshes[mIdx];
       if (!mesh || mesh.visible === false || mesh.isPluginMesh) continue;
       const prims = mesh.primitives;
-      if (!Array.isArray(prims) || !prims[0]?.positions?.length) continue;
-      const b = getLocalBox(prims[0].positions);
+      const pos0 = Array.isArray(prims) && prims[0] ? resolvePrimitivePositions(mesh, prims[0]) : null;
+      if (!pos0 || !pos0.length) continue;
+      const b = getLocalBox(pos0 as ArrayLike<number> & object);
       const cx = (b[0] + b[3]) * 0.5;
       const cy = (b[1] + b[4]) * 0.5;
       const cz = (b[2] + b[5]) * 0.5;
