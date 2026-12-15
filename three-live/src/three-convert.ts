@@ -639,6 +639,7 @@ export interface LoweringDiagnostic {
     | 'TL114'
     | 'TL115'
     | 'TL116'
+    | 'TL117'
     | 'TL201'
     | 'TL202'
     | 'TL210'
@@ -660,7 +661,7 @@ export interface ConvertAnimOptions {
   bakeAnimations?: boolean;
   /** Optional declarative `THREE.AnimationClip[]` to export alongside `scene.animations`. */
   animations?: ReadonlyArray<unknown>;
-  /** Optional sink populated with `TL112`–`TL114` lowering diagnostics from the scene audit. */
+  /** Optional sink populated with `TL112`–`TL117` lowering diagnostics from the scene audit. */
   diagnosticsOut?: LoweringDiagnostic[];
   /** Optional GLB attribute quantization mode (`'none'` default, or `'quantize'` for `KHR_mesh_quantization`). */
   compress?: 'none' | 'quantize';
@@ -675,7 +676,8 @@ export interface ConvertAnimOptions {
   /**
    * Output portability preset (default `'portable'`). Under `'portable'`,
    * external glTF 2.0 viewers receive standard fallbacks (such as scale-0
-   * visibility animation tracks) alongside `three-live` / Khronos extensions.
+   * visibility animation tracks and static UV shader textures) alongside
+   * `three-live` / Khronos extensions.
    */
   portability?: 'portable' | 'three-live';
   /**
@@ -684,6 +686,19 @@ export interface ConvertAnimOptions {
    * viewers without `KHR_animation_pointer` / `KHR_node_visibility` hide the node.
    */
   visibilityScaleFallback?: boolean;
+  /**
+   * When true (default under `portability: 'portable'`), transpiled GLSL
+   * `ShaderMaterial` graphs bake a portable static PNG `baseColorTexture`
+   * (or representative 16x16 mean-color `baseColorFactor` probe) alongside `extras.tsl`.
+   */
+  bakeStaticShadersToTexture?: boolean;
+  /**
+   * When true (default `false`), also bake static fallback PBR PNG textures for
+   * directly-authored `THREE.TSL` node materials alongside `extras.tsl`.
+   */
+  bakeTslFallbackTextures?: boolean;
+  /** Resolution in pixels (default 256, max 512) for baked shader PBR textures. */
+  shaderTextureBakeSize?: number;
   /**
    * When true, emit raw RGBA8 pixel buffers in `GLBData.rawImages` for
    * procedural `DataTexture` / virtual `CanvasTexture` images instead of
@@ -1028,14 +1043,63 @@ export function auditSceneForLowering(
         const sym = m.isRawShaderMaterial || mType === 'RawShaderMaterial'
           ? 'RawShaderMaterial'
           : 'ShaderMaterial';
-        push({
-          code: 'TL112',
-          severity: 'warning',
-          symbol: sym,
-          nodeName,
-          message: `${sym}${nodeName ? ` on '${nodeName}'` : ''} cannot compile custom GLSL to Filament or RealityKit (degraded to PBR).`,
-          hint: 'Use THREE.TSL loop-free node materials for cross-platform procedural shaders.',
-        });
+        const glslFn = getSharedRegistry().glslToTsl;
+        const cleanFs = String(m.fragmentShader ?? '')
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .replace(/\/\/[^\n]*/g, '')
+          .trim();
+        const cleanVs = String(m.vertexShader ?? '')
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .replace(/\/\/[^\n]*/g, '')
+          .trim();
+        const hasCustomBody =
+          (cleanFs.length > 0 &&
+            (/\bgl_FragColor\b/.test(cleanFs) ||
+              /\bout\s+(?:(?:highp|mediump|lowp)\s+)?vec4\b/.test(cleanFs) ||
+              /\bdiscard\b|\btexture2D\b|\btexture\b|\bdFdx\b|\bdFdy\b|\bwhile\b/.test(
+                cleanFs,
+              ))) ||
+          (cleanVs.length > 0 && /\bgl_Position\b/.test(cleanVs));
+        if (glslFn && hasCustomBody) {
+          const res = glslFn({
+            vertexShader: m.vertexShader,
+            fragmentShader: m.fragmentShader,
+            uniforms: m.uniforms,
+            transparent: Boolean(m.transparent),
+            additive: m.blending === 2,
+            materialLabel: m.name || nodeName || sym,
+            maxSourceChars: securityLimits.maxGlslSourceChars,
+            maxUnroll: securityLimits.maxGlslUnroll,
+          });
+          if (res?.ok) {
+            push({
+              code: 'TL115',
+              severity: 'warning',
+              symbol: sym,
+              nodeName,
+              message: `Transpiled GLSL ${sym}${nodeName ? ` on '${nodeName}'` : ''} to cross-platform THREE.TSL.`,
+              hint: 'Author THREE.TSL node materials directly for full live uniform control.',
+            });
+          } else {
+            push({
+              code: 'TL117',
+              severity: 'warning',
+              symbol: sym,
+              nodeName,
+              message: `${sym}${nodeName ? ` on '${nodeName}'` : ''} GLSL could not be transpiled (${res?.stage || 'fragment'} line ${res?.line || 1}, '${res?.construct || 'unknown'}'): ${res?.reason || 'unsupported construct'}. Retained PBR fallback.`,
+              hint: 'Use loop-free GLSL (no samplers/dFdx/discard/dynamic loops) or author THREE.TSL directly.',
+            });
+          }
+        } else {
+          push({
+            code: 'TL112',
+            severity: 'warning',
+            symbol: sym,
+            nodeName,
+            message: `${sym}${nodeName ? ` on '${nodeName}'` : ''} cannot compile custom GLSL to Filament or RealityKit (degraded to PBR).`,
+            hint: 'Use THREE.TSL loop-free node materials for cross-platform procedural shaders.',
+          });
+        }
       } else if (
         Object.prototype.hasOwnProperty.call(m, 'onBeforeCompile') &&
         typeof m.onBeforeCompile === 'function'
@@ -1552,6 +1616,16 @@ function serializeScene(
   const imageLookup = new Map<string, number>();
   const samplerLookup = new Map<string, number>();
   const textureLookup = new Map<string, number>();
+  let bakedShaderTextureCount = 0;
+  const maxBakedShaderTextures =
+    securityLimits.maxBakedShaderTextures > 0
+      ? securityLimits.maxBakedShaderTextures
+      : 8;
+  const portabilityMode = options?.portability ?? 'portable';
+  const bakeStaticShaders =
+    options?.bakeStaticShadersToTexture ?? (portabilityMode === 'portable');
+  const bakeAuthoredTsl = options?.bakeTslFallbackTextures === true;
+  const shaderBakeSize = options?.shaderTextureBakeSize;
   const variantNames: string[] = [];
   const lights: LightGpu[] = [];
   const khrLights: Array<Record<string, unknown>> = [];
@@ -2345,8 +2419,54 @@ function serializeScene(
       m as {_serializeTslGraph?: () => Record<string, unknown> | null}
     )._serializeTslGraph?.();
     let nonPbrUnlit = false;
+    let shaderHasOpacity = false;
+    let shouldBakeTslFallback = false;
+    let validatedTslForBake: unknown = null;
     if (tslGraph) {
       matExtras.tsl = tslGraph;
+      shouldBakeTslFallback = bakeAuthoredTsl;
+    } else if (
+      (m as any).isShaderMaterial ||
+      (m as any).isRawShaderMaterial ||
+      m.type === 'ShaderMaterial' ||
+      m.type === 'RawShaderMaterial'
+    ) {
+      const glslFn = getSharedRegistry().glslToTsl;
+      const cleanFs = String((m as any).fragmentShader ?? '')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/[^\n]*/g, '')
+        .trim();
+      const cleanVs = String((m as any).vertexShader ?? '')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/[^\n]*/g, '')
+        .trim();
+      const hasCustomBody =
+        (cleanFs.length > 0 &&
+          (/\bgl_FragColor\b/.test(cleanFs) ||
+            /\bout\s+(?:(?:highp|mediump|lowp)\s+)?vec4\b/.test(cleanFs) ||
+            /\bdiscard\b|\btexture2D\b|\btexture\b|\bdFdx\b|\bdFdy\b|\bwhile\b/.test(
+              cleanFs,
+            ))) ||
+        (cleanVs.length > 0 && /\bgl_Position\b/.test(cleanVs));
+      if (glslFn && hasCustomBody) {
+        const res = glslFn({
+          vertexShader: (m as any).vertexShader,
+          fragmentShader: (m as any).fragmentShader,
+          uniforms: (m as any).uniforms,
+          transparent: Boolean(m.transparent),
+          additive: (m as any).blending === 2,
+          materialLabel: m.name || m.type || 'ShaderMaterial',
+          maxSourceChars: securityLimits.maxGlslSourceChars,
+          maxUnroll: securityLimits.maxGlslUnroll,
+        });
+        if (res?.ok && res.graph) {
+          matExtras.tsl = res.graph;
+          if (res.unlit) nonPbrUnlit = true;
+          if (res.hasOpacity) shaderHasOpacity = true;
+          validatedTslForBake = res.validated ?? null;
+          shouldBakeTslFallback = bakeStaticShaders;
+        }
+      }
     } else {
       const loweredNonPbr = getSharedRegistry().tslNonPbrLowerer?.(
         m,
@@ -2364,6 +2484,81 @@ function serializeScene(
         }
       }
     }
+    let bakedEmTex: Record<string, unknown> | undefined;
+    let bakedEmFactor: [number, number, number] | undefined;
+    if (shouldBakeTslFallback && matExtras.tsl) {
+      const baker = getSharedRegistry().tslPbrBaker;
+      if (baker) {
+        const baked = baker(matExtras.tsl, validatedTslForBake, {
+          size: shaderBakeSize,
+          baseColor: [r, g, b, opacity],
+          baseRoughness:
+            typeof pbr.roughnessFactor === 'number' ? pbr.roughnessFactor : 0.5,
+          baseMetallic:
+            typeof pbr.metallicFactor === 'number' ? pbr.metallicFactor : 0,
+          allowTextures: bakedShaderTextureCount < maxBakedShaderTextures,
+        });
+        if (baked) {
+          if (
+            baked.baseColorUri &&
+            !pbr.baseColorTexture &&
+            bakedShaderTextureCount < maxBakedShaderTextures
+          ) {
+            const bt = addTex(baked.baseColorUri);
+            if (bt) {
+              pbr.baseColorTexture = bt;
+              pbr.baseColorFactor = [1, 1, 1, 1];
+              bakedShaderTextureCount++;
+            }
+          } else if (
+            Array.isArray(baked.baseColorFactor) &&
+            !pbr.baseColorTexture
+          ) {
+            pbr.baseColorFactor = baked.baseColorFactor;
+          }
+          if (
+            baked.metallicRoughnessUri &&
+            !pbr.metallicRoughnessTexture &&
+            bakedShaderTextureCount < maxBakedShaderTextures
+          ) {
+            const mt = addTex(baked.metallicRoughnessUri);
+            if (mt) {
+              pbr.metallicRoughnessTexture = mt;
+              pbr.roughnessFactor = 1;
+              pbr.metallicFactor = 1;
+              bakedShaderTextureCount++;
+            }
+          } else {
+            if (
+              typeof baked.roughnessFactor === 'number' &&
+              !pbr.metallicRoughnessTexture
+            ) {
+              pbr.roughnessFactor = baked.roughnessFactor;
+            }
+            if (
+              typeof baked.metalnessFactor === 'number' &&
+              !pbr.metallicRoughnessTexture
+            ) {
+              pbr.metallicFactor = baked.metalnessFactor;
+            }
+          }
+          if (
+            baked.emissiveUri &&
+            !emTex &&
+            bakedShaderTextureCount < maxBakedShaderTextures
+          ) {
+            const et = addTex(baked.emissiveUri);
+            if (et) {
+              bakedEmTex = et;
+              bakedEmFactor = [1, 1, 1];
+              bakedShaderTextureCount++;
+            }
+          } else if (Array.isArray(baked.emissiveFactor)) {
+            bakedEmFactor = baked.emissiveFactor;
+          }
+        }
+      }
+    }
     const rawEnvInt = (m as {envMapIntensity?: unknown}).envMapIntensity;
     if (
       typeof rawEnvInt === 'number' &&
@@ -2372,16 +2567,20 @@ function serializeScene(
     ) {
       matExtras.envMapIntensity = Math.max(0, rawEnvInt);
     }
+    const finalEmTex = emTex ?? bakedEmTex;
     const matDef: Record<string, unknown> = {
       name: m.name || '',
       pbrMetallicRoughness: pbr,
       doubleSided:
         m.side !== undefined ? m.side === 2 : Boolean(m.doubleSided ?? true),
-      ...(opacity < 1 || m.transparent || Boolean((m as any).opacityNode)
+      ...(opacity < 1 ||
+      m.transparent ||
+      shaderHasOpacity ||
+      Boolean((m as any).opacityNode)
         ? {alphaMode: 'BLEND'}
         : {}),
       ...(normTex ? {normalTexture: normTex} : {}),
-      ...(emTex ? {emissiveTexture: emTex} : {}),
+      ...(finalEmTex ? {emissiveTexture: finalEmTex} : {}),
       ...(aoTex ? {occlusionTexture: aoTex} : {}),
       ...(Object.keys(matExtras).length > 0 ? {extras: matExtras} : {}),
     };
@@ -2394,6 +2593,8 @@ function serializeScene(
       matDef.emissiveFactor = hasEm
         ? [emRgb[0] * ei, emRgb[1] * ei, emRgb[2] * ei]
         : [ei, ei, ei];
+    } else if (bakedEmFactor) {
+      matDef.emissiveFactor = bakedEmFactor;
     }
     const ext: Record<string, unknown> = {};
     if (nonPbrUnlit) {

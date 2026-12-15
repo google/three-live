@@ -1046,13 +1046,34 @@ export class SafeShaderMaterial extends SafeMeshStandardMaterial {
     this.uniforms = u;
     this.vertexShader = String(params.vertexShader ?? '');
     this.fragmentShader = String(params.fragmentShader ?? '');
-    recordAuthorDiagnostic({
-      code: 'TL112',
-      severity: 'warning',
-      symbol,
-      message: `THREE.${symbol} uses custom GLSL shaders that cannot compile to Android Filament or Apple RealityKit (degraded to MeshStandardMaterial PBR fallback).`,
-      hint: 'Use THREE.TSL (loop-free node materials) for cross-platform procedural shaders.',
-    });
+    if (params.blending !== undefined) {
+      this.blending = params.blending;
+    }
+    const cleanFs = this.fragmentShader
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '')
+      .trim();
+    const cleanVs = this.vertexShader
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '')
+      .trim();
+    const hasCustomBody =
+      (cleanFs.length > 0 &&
+        (/\bgl_FragColor\b/.test(cleanFs) ||
+          /\bout\s+(?:(?:highp|mediump|lowp)\s+)?vec4\b/.test(cleanFs) ||
+          /\bdiscard\b|\btexture2D\b|\btexture\b|\bdFdx\b|\bdFdy\b|\bwhile\b/.test(
+            cleanFs,
+          ))) ||
+      (cleanVs.length > 0 && /\bgl_Position\b/.test(cleanVs));
+    if (!hasCustomBody) {
+      recordAuthorDiagnostic({
+        code: 'TL112',
+        severity: 'warning',
+        symbol,
+        message: `THREE.${symbol} uses custom GLSL shaders that cannot compile to Android Filament or Apple RealityKit (degraded to MeshStandardMaterial PBR fallback).`,
+        hint: 'Use THREE.TSL (loop-free node materials) for cross-platform procedural shaders.',
+      });
+    }
   }
 }
 

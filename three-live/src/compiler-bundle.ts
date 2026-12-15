@@ -72,6 +72,8 @@ import {
   type RuntimeSecurityLimits,
 } from './security-limits';
 import {installTslExtension} from './tsl/author';
+import {bakeTslFallbackPbr} from './tsl/bake';
+import {compileGlslToTsl} from './tsl/from-glsl';
 import {serializeTslToUsda} from './tsl/usdz';
 import {registerSimTraitSchema} from './xr-sim-schema';
 import {registerXRTraitSerializer} from './xr-trait-schema';
@@ -175,6 +177,8 @@ function ensureHostedAuthorGlobals(): void {
     installProceduralExtension(THREE, sharedReg);
     installTslExtension(THREE, sharedReg);
     sharedReg.tslUsdzSerializer = serializeTslToUsda;
+    sharedReg.glslToTsl = compileGlslToTsl;
+    sharedReg.tslPbrBaker = bakeTslFallbackPbr;
     // Domain kits (Layer 4) are NOT statically bundled here; replay any kit or
     // custom extension registered before `ensureHostedAuthorGlobals()`.
     rawApplyPendingCompilerExtensions();
@@ -1743,6 +1747,15 @@ export function installSandboxHardening(
     '__three_live_extract_scene_raw__',
     '__three_live_worker_hooks__',
   ];
+  // Hide host-only internal native hooks captured at module init (`bake.ts`)
+  // so untrusted user scripts can neither invoke nor spoof them.
+  try {
+    Object.defineProperty(g, '__three_live_native_bake_tsl_pbr__', {
+      value: undefined,
+      writable: false,
+      configurable: false,
+    });
+  } catch {}
   for (const hookName of nativeHooks) {
     const fn = typeof g[hookName] === 'function' ? g[hookName] : undefined;
     try {

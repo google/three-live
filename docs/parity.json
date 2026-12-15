@@ -4445,6 +4445,25 @@
       }
     },
     {
+      "id": "compiler:glsl-to-tsl",
+      "category": "runtime",
+      "name": "Pure-TS loop-free GLSL (ShaderMaterial / RawShaderMaterial) to extras.tsl transpilation (bounded unroll, pure helper inlining, vertex displacement outputs.position, TL115/TL117) and portable static PBR PNG texture baking",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/glsl_to_tsl_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/GlslToTslParityTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/GlslToTslParityTest.kt"
+        }
+      }
+    },
+    {
       "id": "feature:kit-frames-rigs-g4",
       "category": "kits",
       "name": "Industrial valve rig & flow arrows, Interior corner/filler/scribe runs & closet slots, and complete kit userData.frames",

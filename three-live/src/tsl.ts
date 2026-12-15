@@ -32,6 +32,8 @@ import {
   type TslWebGPUHydrator,
 } from './plugin';
 import {installTslExtension, type TSLNodeLike} from './tsl/author';
+import {bakeTslFallbackPbr} from './tsl/bake';
+import {compileGlslToTsl} from './tsl/from-glsl';
 import {patchThreeMaterialShaderWithTsl} from './tsl/glsl';
 import {
   MAX_TSL_UNIFORMS,
@@ -153,6 +155,8 @@ export const tslPlugin: ThreeLivePlugin & {
     registerWorkerExtensionInstaller(installTslExtension);
     const reg = getSharedRegistry();
     reg.tslUsdzSerializer = serializeTslToUsda;
+    if (!reg.glslToTsl) reg.glslToTsl = compileGlslToTsl;
+    if (!reg.tslPbrBaker) reg.tslPbrBaker = bakeTslFallbackPbr;
     const threeNs =
       reg.threeNamespace ??
       (typeof globalThis !== 'undefined'

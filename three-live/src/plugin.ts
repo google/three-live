@@ -493,6 +493,27 @@ export interface SharedThreeLiveRegistry {
     readonly metalness?: number;
   } | null;
   /**
+   * Optional pure-TS loop-free GLSL (`ShaderMaterial`/`RawShaderMaterial`) ->
+   * `extras.tsl` v1 transpiler (`C7`). Absent in lean viewer bundles (`0 B`).
+   */
+  // tslint:disable-next-line:no-any Dynamic ShaderMaterial inputs across realms.
+  glslToTsl?: (input: {
+    readonly vertexShader?: string;
+    readonly fragmentShader?: string;
+    readonly uniforms?: Record<string, any>;
+    readonly transparent?: boolean;
+    readonly additive?: boolean;
+    readonly materialLabel?: string;
+    readonly maxSourceChars?: number;
+    readonly maxUnroll?: number;
+  }) => any;
+  /**
+   * Optional portable static PBR texture baker / 16x16 mean-color prober for
+   * `extras.tsl` v1 graphs (`C7`). Absent in lean viewer bundles (`0 B`).
+   */
+  // tslint:disable-next-line:no-any Dynamic TSL graph & bake options across realms.
+  tslPbrBaker?: (rawGraph: any, validated?: any, opts?: any) => any;
+  /**
    * Optional `three/tsl` `NodeMaterial` shader provider installed by
    * `three-live/webgpu` for WebGPURenderer-native contact shadows, outlines,
    * and transparent-safe Dual-Kawase bloom.

@@ -43,6 +43,9 @@ export interface RuntimeSecurityLimits {
   maxTextures: number;
   maxTextureDimension: number;
   maxKtx2TextureBytes: number;
+  maxGlslSourceChars: number;
+  maxGlslUnroll: number;
+  maxBakedShaderTextures: number;
   maxScriptBytes: number;
 }
 
@@ -97,6 +100,9 @@ const DEFAULT_LIMITS: Readonly<RuntimeSecurityLimits> = Object.freeze({
       ? SECURITY_3D_MAX_TEXTURE_DIMENSION
       : 2_048,
   maxKtx2TextureBytes: 8 * 1024 * 1024,
+  maxGlslSourceChars: 16_384,
+  maxGlslUnroll: 8,
+  maxBakedShaderTextures: 8,
   maxScriptBytes:
     typeof SECURITY_3D_MAX_SCRIPT_BYTES !== 'undefined'
       ? SECURITY_3D_MAX_SCRIPT_BYTES
@@ -148,6 +154,18 @@ export function configureSecurityLimits(
     overrides.maxKtx2TextureBytes,
     DEFAULT_LIMITS.maxKtx2TextureBytes,
   );
+  securityLimits.maxGlslSourceChars = posInt(
+    overrides.maxGlslSourceChars,
+    DEFAULT_LIMITS.maxGlslSourceChars,
+  );
+  securityLimits.maxGlslUnroll = posInt(
+    overrides.maxGlslUnroll,
+    DEFAULT_LIMITS.maxGlslUnroll,
+  );
+  securityLimits.maxBakedShaderTextures = posInt(
+    overrides.maxBakedShaderTextures,
+    DEFAULT_LIMITS.maxBakedShaderTextures,
+  );
   securityLimits.maxScriptBytes = posInt(
     overrides.maxScriptBytes,
     DEFAULT_LIMITS.maxScriptBytes,
@@ -184,6 +202,9 @@ const mkPreset = (
     maxTextures,
     maxTextureDimension,
     maxKtx2TextureBytes: DEFAULT_LIMITS.maxKtx2TextureBytes,
+    maxGlslSourceChars: DEFAULT_LIMITS.maxGlslSourceChars,
+    maxGlslUnroll: DEFAULT_LIMITS.maxGlslUnroll,
+    maxBakedShaderTextures: DEFAULT_LIMITS.maxBakedShaderTextures,
     maxScriptBytes,
     timeoutMs,
     maxConcurrentTasks: DEFAULT_CONCURRENT_TASKS,

@@ -76,6 +76,22 @@ public struct XRTslValidatedGraph: Sendable {
   ) {
     XRTslMaterialValidator.evaluateCpu(graph: self, buf68: buf68)
   }
+
+  /// Evaluates vertex-stage `outputs.position` on CPU for cross-platform displacement parity.
+  public func evaluateVertexPosition(
+    buf68: [Float],
+    positionLocal: SIMD3<Float>,
+    normalLocal: SIMD3<Float> = SIMD3<Float>(0, 1, 0),
+    uv: SIMD2<Float> = SIMD2<Float>(0, 0)
+  ) -> SIMD3<Float>? {
+    XRTslMaterialValidator.evaluateVertexPositionCpu(
+      graph: self,
+      buf68: buf68,
+      positionLocal: positionLocal,
+      normalLocal: normalLocal,
+      uv: uv
+    )
+  }
 }
 
 /// Pure-Swift `extras.tsl` v1 validator & deterministic CPU evaluator.
@@ -779,6 +795,197 @@ public enum XRTslMaterialValidator {
     let rgh = graph.outputs["roughness"].map { o in min(max(regs[o].x, 0.04), 1) }
     let met = graph.outputs["metalness"].map { o in min(max(regs[o].x, 0), 1) }
     return (col, op, em, rgh, met)
+  }
+
+  public static func evaluateVertexPositionCpu(
+    graph: XRTslValidatedGraph,
+    buf68: [Float],
+    positionLocal: SIMD3<Float>,
+    normalLocal: SIMD3<Float> = SIMD3<Float>(0, 1, 0),
+    uv: SIMD2<Float> = SIMD2<Float>(0, 0)
+  ) -> SIMD3<Float>? {
+    guard let posOut = graph.outputs["position"] else { return nil }
+    var regs = [SIMD4<Float>](repeating: .zero, count: graph.nodes.count)
+    let timeWrapped = safeMod(buf68.count > 64 ? buf68[64] : 0, timePeriodSec)
+
+    func comp(_ idx: Int, _ c: Int, _ srcTy: String) -> Float {
+      srcTy == "float" ? regs[idx].x : regs[idx][c]
+    }
+
+    for (i, n) in graph.nodes.enumerated() {
+      if !graph.vertexReachable[i] { continue }
+      var dst = SIMD4<Float>.zero
+      let ar = typeArity(n.type)
+      let a0 = n.args.count > 0 ? n.args[0] : 0
+      let a1 = n.args.count > 1 ? n.args[1] : 0
+      let a2 = n.args.count > 2 ? n.args[2] : 0
+      let t0 = n.args.count > 0 ? graph.nodes[a0].type : "float"
+      let t1 = n.args.count > 1 ? graph.nodes[a1].type : "float"
+      let t2 = n.args.count > 2 ? graph.nodes[a2].type : "float"
+
+      switch n.op {
+      case "const":
+        if let v = n.value {
+          for c in 0..<min(v.count, 4) { dst[c] = v[c] }
+        }
+      case "builtin":
+        switch n.builtin {
+        case "positionLocal", "positionWorld":
+          dst = SIMD4<Float>(positionLocal.x, positionLocal.y, positionLocal.z, 0)
+        case "normalLocal", "normalWorld":
+          dst = SIMD4<Float>(normalLocal.x, normalLocal.y, normalLocal.z, 0)
+        case "uv":
+          dst = SIMD4<Float>(uv.x, uv.y, 0, 0)
+        case "vertexColor":
+          dst = SIMD4<Float>(1, 1, 1, 1)
+        case "time":
+          dst.x = timeWrapped
+        default: break
+        }
+      case "uniform":
+        let b = n.uniformSlot * 4
+        if b + 3 < buf68.count {
+          for c in 0..<ar { dst[c] = buf68[b + c] }
+        }
+      case "swizzle":
+        let mask = n.mask ?? "x"
+        let comps = Array("xyzw")
+        for (c, ch) in mask.enumerated() {
+          let sc = comps.firstIndex(of: ch) ?? 0
+          dst[c] = t0 == "float" ? regs[a0].x : regs[a0][sc]
+        }
+      case "construct":
+        if n.args.count == 1 && t0 == "float" {
+          for c in 0..<ar { dst[c] = regs[a0].x }
+        } else {
+          var k = 0
+          for ai in n.args {
+            let aAr = typeArity(graph.nodes[ai].type)
+            for c in 0..<aAr where k < ar {
+              dst[k] = regs[ai][c]
+              k += 1
+            }
+          }
+        }
+      case "neg": for c in 0..<ar { dst[c] = -regs[a0][c] }
+      case "abs": for c in 0..<ar { dst[c] = abs(regs[a0][c]) }
+      case "sign":
+        for c in 0..<ar {
+          let v = regs[a0][c]
+          dst[c] = v > 0 ? 1 : (v < 0 ? -1 : 0)
+        }
+      case "floor": for c in 0..<ar { dst[c] = floor(regs[a0][c]) }
+      case "ceil": for c in 0..<ar { dst[c] = ceil(regs[a0][c]) }
+      case "fract": for c in 0..<ar { dst[c] = regs[a0][c] - floor(regs[a0][c]) }
+      case "sqrt": for c in 0..<ar { dst[c] = sqrt(max(regs[a0][c], 0)) }
+      case "exp": for c in 0..<ar { dst[c] = exp(min(max(regs[a0][c], -80), 80)) }
+      case "log": for c in 0..<ar { dst[c] = log(max(regs[a0][c], 1e-8)) }
+      case "sin": for c in 0..<ar { dst[c] = sin(regs[a0][c]) }
+      case "cos": for c in 0..<ar { dst[c] = cos(regs[a0][c]) }
+      case "normalize":
+        var l2: Float = 0
+        for c in 0..<ar { l2 += regs[a0][c] * regs[a0][c] }
+        let l = sqrt(l2)
+        if l > 1e-6 { for c in 0..<ar { dst[c] = regs[a0][c] / l } }
+      case "add": for c in 0..<ar { dst[c] = comp(a0, c, t0) + comp(a1, c, t1) }
+      case "sub": for c in 0..<ar { dst[c] = comp(a0, c, t0) - comp(a1, c, t1) }
+      case "mul": for c in 0..<ar { dst[c] = comp(a0, c, t0) * comp(a1, c, t1) }
+      case "div":
+        for c in 0..<ar {
+          let den = comp(a1, c, t1)
+          let sd: Float = abs(den) < 1e-6 ? (den < 0 ? -1e-6 : 1e-6) : den
+          dst[c] = comp(a0, c, t0) / sd
+        }
+      case "mod": for c in 0..<ar { dst[c] = safeMod(comp(a0, c, t0), comp(a1, c, t1)) }
+      case "pow":
+        for c in 0..<ar {
+          let b = comp(a0, c, t0)
+          let e = min(max(comp(a1, c, t1), -64), 64)
+          dst[c] = abs(e) < 1e-8 ? 1 : (b <= 0 ? 0 : pow(max(b, 1e-8), e))
+        }
+      case "atan2":
+        for c in 0..<ar {
+          let y = comp(a0, c, t0)
+          let x = comp(a1, c, t1)
+          dst[c] = (abs(y) < 1e-8 && abs(x) < 1e-8) ? 0 : atan2(y, x)
+        }
+      case "min": for c in 0..<ar { dst[c] = min(comp(a0, c, t0), comp(a1, c, t1)) }
+      case "max": for c in 0..<ar { dst[c] = max(comp(a0, c, t0), comp(a1, c, t1)) }
+      case "step": for c in 0..<ar { dst[c] = comp(a1, c, t1) < comp(a0, c, t0) ? 0 : 1 }
+      case "clamp":
+        for c in 0..<ar {
+          let lo = min(comp(a1, c, t1), comp(a2, c, t2))
+          let hi = max(comp(a1, c, t1), comp(a2, c, t2))
+          dst[c] = min(max(comp(a0, c, t0), lo), hi)
+        }
+      case "mix":
+        for c in 0..<ar {
+          dst[c] = regs[a0][c] + (regs[a1][c] - regs[a0][c]) * comp(a2, c, t2)
+        }
+      case "smoothstep":
+        for c in 0..<ar {
+          let e0 = comp(a0, c, t0)
+          let e1 = comp(a1, c, t1)
+          let x = comp(a2, c, t2)
+          let d = e1 - e0
+          let sd: Float = abs(d) < 1e-6 ? (d < 0 ? -1e-6 : 1e-6) : d
+          let t = min(max((x - e0) / sd, 0), 1)
+          dst[c] = t * t * (3 - 2 * t)
+        }
+      case "dot":
+        let sAr = typeArity(t0)
+        var s: Float = 0
+        for c in 0..<sAr { s += regs[a0][c] * regs[a1][c] }
+        dst.x = s
+      case "length":
+        let sAr = typeArity(t0)
+        var s: Float = 0
+        for c in 0..<sAr { s += regs[a0][c] * regs[a0][c] }
+        dst.x = sqrt(s)
+      case "distance":
+        let sAr = typeArity(t0)
+        var s: Float = 0
+        for c in 0..<sAr {
+          let d = regs[a0][c] - regs[a1][c]
+          s += d * d
+        }
+        dst.x = sqrt(s)
+      case "cross":
+        dst = SIMD4<Float>(
+          regs[a0].y * regs[a1].z - regs[a0].z * regs[a1].y,
+          regs[a0].z * regs[a1].x - regs[a0].x * regs[a1].z,
+          regs[a0].x * regs[a1].y - regs[a0].y * regs[a1].x,
+          0
+        )
+      case "reflect":
+        var dp: Float = 0
+        for c in 0..<ar { dp += regs[a1][c] * regs[a0][c] }
+        for c in 0..<ar { dst[c] = regs[a0][c] - 2 * dp * regs[a1][c] }
+      case "simplexNoise2D", "voronoi2D": dst.x = simplexNoise2D(regs[a0].x, regs[a0].y)
+      case "simplexNoise3D", "triplanar":
+        dst.x = simplexNoise2D(regs[a0].x + regs[a0].z * 0.37, regs[a0].y)
+      case "checker":
+        dst.x = safeMod(floor(regs[a0].x) + floor(regs[a0].y), 2.0) >= 1.0 ? 1.0 : 0.0
+      case "hueShift":
+        let ang = regs[a1].x
+        let ca = cos(ang)
+        let sa = sin(ang)
+        let k: Float = 0.57735026
+        let rx = regs[a0].x
+        let ry = regs[a0].y
+        let rz = regs[a0].z
+        let d = k * (rx + ry + rz) * (1 - ca)
+        dst = SIMD4<Float>(
+          rx * ca + k * (rz - ry) * sa + d,
+          ry * ca + k * (rx - rz) * sa + d,
+          rz * ca + k * (ry - rx) * sa + d,
+          0
+        )
+      default: break
+      }
+      regs[i] = dst
+    }
+    return SIMD3<Float>(regs[posOut].x, regs[posOut].y, regs[posOut].z)
   }
 
   private static func m289(_ x: Float) -> Float { x - floor(x * (1.0 / 289.0)) * 289.0 }

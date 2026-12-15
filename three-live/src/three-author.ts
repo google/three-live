@@ -137,6 +137,8 @@ import {
 } from './three-sandbox-wrappers';
 import {type GLBData} from './glb-utils';
 import {installTslExtension} from './tsl/author';
+import {bakeTslFallbackPbr} from './tsl/bake';
+import {compileGlslToTsl, hasTranspilableGlslSource} from './tsl/from-glsl';
 import {lowerNonPbrMaterialToTsl} from './tsl/presets';
 import {serializeTslToUsda} from './tsl/usdz';
 import {registerSimTraitSchema} from './xr-sim-schema';
@@ -1667,6 +1669,8 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
   installTslExtension(THREE, getSharedRegistry());
   applyPendingCompilerExtensions();
   getSharedRegistry().tslUsdzSerializer = serializeTslToUsda;
+  getSharedRegistry().glslToTsl = compileGlslToTsl;
+  getSharedRegistry().tslPbrBaker = bakeTslFallbackPbr;
   // Only the server-extract engine needs a default scene; web builds skip it.
   let defaultScene = new Scene();
   let defaultCamera = new PerspectiveCamera(45, 1, 0.1, 1000);
@@ -1874,6 +1878,11 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
     const lights: any[] = [];
 
     const materialRefs: RawThree.Material[] = [];
+    let rawBakedShaderTexCount = 0;
+    const maxRawBakedShaderTex =
+      securityLimits.maxBakedShaderTextures > 0
+        ? securityLimits.maxBakedShaderTextures
+        : 8;
     function getMaterialIndex(mat: RawThree.Material | null): number | null {
       if (!mat) return null;
       let idx = materialRefs.indexOf(mat);
@@ -1939,30 +1948,129 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           : emUri && !m._em
             ? [ei, ei, ei]
             : [0, 0, 0];
-        const tslGraph = (
+        let tslGraph: Record<string, unknown> | null | undefined = (
           mat as {_serializeTslGraph?: () => Record<string, unknown> | null}
         )._serializeTslGraph?.();
+        let matBaseColor: [number, number, number, number] = [
+          m.color?.r ?? 1,
+          m.color?.g ?? 1,
+          m.color?.b ?? 1,
+          m.opacity !== undefined ? m.opacity : 1.0,
+        ];
+        let matMetallic = m.metalness !== undefined ? m.metalness : 0.0;
+        let matRoughness = m.roughness !== undefined ? m.roughness : 0.5;
+        let matAlphaBlend = Boolean(m.transparent || (m.opacity ?? 1) < 1);
+        let matBaseTex: string | null = mapUrl || null;
+        let matMrTex: string | null = mrUri || null;
+        let matEmFactor: [number, number, number] = emFactor;
+        let matEmTex: string | null = emUri || null;
+
+        if (
+          !tslGraph &&
+          (m.isShaderMaterial ||
+            m.isRawShaderMaterial ||
+            mat.type === 'ShaderMaterial' ||
+            mat.type === 'RawShaderMaterial')
+        ) {
+          const sym =
+            m.isRawShaderMaterial || mat.type === 'RawShaderMaterial'
+              ? 'RawShaderMaterial'
+              : 'ShaderMaterial';
+          if (hasTranspilableGlslSource(m.vertexShader, m.fragmentShader)) {
+            const res = compileGlslToTsl({
+              vertexShader: m.vertexShader,
+              fragmentShader: m.fragmentShader,
+              uniforms: m.uniforms,
+              transparent: Boolean(m.transparent),
+              additive: m.blending === 2,
+              materialLabel: mat.name || sym,
+              maxSourceChars: securityLimits.maxGlslSourceChars,
+              maxUnroll: securityLimits.maxGlslUnroll,
+            });
+            if (res.ok) {
+              tslGraph = res.graph as unknown as Record<string, unknown>;
+              if (res.hasOpacity) matAlphaBlend = true;
+              recordAuthorDiagnostic({
+                code: 'TL115',
+                severity: 'warning',
+                symbol: sym,
+                message: `Transpiled GLSL ${sym} '${mat.name || sym}' to cross-platform THREE.TSL.`,
+                hint: 'Author THREE.TSL node materials directly for full live uniform control.',
+              });
+              const baked = bakeTslFallbackPbr(res.graph, res.validated, {
+                baseColor: matBaseColor,
+                baseRoughness: matRoughness,
+                baseMetallic: matMetallic,
+                allowTextures: rawBakedShaderTexCount < maxRawBakedShaderTex,
+              });
+              if (baked) {
+                if (
+                  baked.baseColorUri &&
+                  !matBaseTex &&
+                  rawBakedShaderTexCount < maxRawBakedShaderTex
+                ) {
+                  matBaseTex = baked.baseColorUri;
+                  matBaseColor = [1, 1, 1, 1];
+                  rawBakedShaderTexCount++;
+                } else if (baked.baseColorFactor && !matBaseTex) {
+                  matBaseColor = baked.baseColorFactor;
+                }
+                if (
+                  baked.metallicRoughnessUri &&
+                  !matMrTex &&
+                  rawBakedShaderTexCount < maxRawBakedShaderTex
+                ) {
+                  matMrTex = baked.metallicRoughnessUri;
+                  matRoughness = 1;
+                  matMetallic = 1;
+                  rawBakedShaderTexCount++;
+                } else {
+                  if (typeof baked.roughnessFactor === 'number') {
+                    matRoughness = baked.roughnessFactor;
+                  }
+                  if (typeof baked.metalnessFactor === 'number') {
+                    matMetallic = baked.metalnessFactor;
+                  }
+                }
+                if (
+                  baked.emissiveUri &&
+                  !matEmTex &&
+                  rawBakedShaderTexCount < maxRawBakedShaderTex
+                ) {
+                  matEmTex = baked.emissiveUri;
+                  matEmFactor = [1, 1, 1];
+                  rawBakedShaderTexCount++;
+                } else if (baked.emissiveFactor) {
+                  matEmFactor = baked.emissiveFactor;
+                }
+              }
+            } else {
+              recordAuthorDiagnostic({
+                code: 'TL117',
+                severity: 'warning',
+                symbol: sym,
+                message: `${sym} GLSL could not be transpiled (${res.stage} line ${res.line}, '${res.construct}'): ${res.reason}. Retained PBR fallback.`,
+                hint: 'Use loop-free GLSL (no samplers/dFdx/discard/dynamic loops) or author THREE.TSL directly.',
+              });
+            }
+          }
+        }
         materials.push({
           name: mat.name || `Material_${materials.length}`,
-          base_color: [
-            m.color?.r ?? 1,
-            m.color?.g ?? 1,
-            m.color?.b ?? 1,
-            m.opacity !== undefined ? m.opacity : 1.0,
-          ],
-          metallic: m.metalness !== undefined ? m.metalness : 0.0,
-          roughness: m.roughness !== undefined ? m.roughness : 0.5,
+          base_color: matBaseColor,
+          metallic: matMetallic,
+          roughness: matRoughness,
           double_sided:
             m.side !== undefined
               ? m.side === 2
               : Boolean(m.doubleSided ?? true),
-          alpha_blend: Boolean(m.transparent || (m.opacity ?? 1) < 1),
-          base_color_texture: mapUrl || null,
-          metallic_roughness_texture: mrUri || null,
+          alpha_blend: matAlphaBlend,
+          base_color_texture: matBaseTex,
+          metallic_roughness_texture: matMrTex,
           normal_texture: normUri || null,
           normal_scale: normScale,
-          emissive_factor: emFactor,
-          emissive_texture: emUri || null,
+          emissive_factor: matEmFactor,
+          emissive_texture: matEmTex,
           occlusion_texture: aoUri || null,
           occlusion_strength: aoStrength,
           clearcoat: m.clearcoat || 0.0,

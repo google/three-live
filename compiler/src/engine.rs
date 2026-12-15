@@ -459,6 +459,10 @@ impl ThreeEngine {
         crate::ao_bake::register_native_ao_callables(&mut context)
             .map_err(|e| format!("Failed to register native AO callables: {}", e))?;
 
+        // 2.1e. Register native TSL static PBR texture baker (`__three_live_native_bake_tsl_pbr__`)
+        crate::tsl::register_native_tsl_callables(&mut context)
+            .map_err(|e| format!("Failed to register native TSL callables: {}", e))?;
+
         // 3. Pre-warm context with Three.js shim + hosted compiler bundle (`ThreeEngine`)
         context
             .eval(Source::from_bytes(EMBEDDED_THREE_AUTHOR_ENGINE_JS.as_bytes()))

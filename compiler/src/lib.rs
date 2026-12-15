@@ -2272,6 +2272,133 @@ mod html_lint {
                 "Rejected Math.random() callback must emit zero partial KHR_interactivity"
             );
         }
+
+        #[test]
+        fn test_c7_glsl_shader_material_to_tsl_and_texture_bake() {
+            let script = r#"
+                const stripeMat = new THREE.ShaderMaterial({
+                    vertexShader: `
+                        varying vec2 vUv;
+                        void main() {
+                            vUv = uv;
+                            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                        }
+                    `,
+                    fragmentShader: `
+                        varying vec2 vUv;
+                        void main() {
+                            float s = step(0.5, fract(vUv.x * 4.0));
+                            gl_FragColor = vec4(mix(vec3(0.1, 0.2, 0.4), vec3(0.95, 0.5, 0.1), s), 1.0);
+                        }
+                    `,
+                });
+                stripeMat.name = 'StripeMat';
+                const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), stripeMat);
+                box.name = 'StripeBox';
+                scene.add(box);
+
+                const waveMat = new THREE.ShaderMaterial({
+                    uniforms: { uTime: { value: 0 }, uAmp: { value: 0.2 } },
+                    vertexShader: `
+                        uniform float uTime;
+                        uniform float uAmp;
+                        varying vec2 vUv;
+                        void main() {
+                            vUv = uv;
+                            vec3 pos = position;
+                            pos.y += sin(pos.x * 4.0 + uTime) * uAmp;
+                            gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+                        }
+                    `,
+                    fragmentShader: `
+                        varying vec2 vUv;
+                        void main() {
+                            gl_FragColor = vec4(vUv.x, vUv.y, 0.8, 1.0);
+                        }
+                    `,
+                });
+                waveMat.name = 'WaveMat';
+                const waveMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2, 4, 4), waveMat);
+                waveMesh.name = 'WavePlane';
+                waveMesh.position.x = 2.5;
+                scene.add(waveMesh);
+
+                const badMat = new THREE.ShaderMaterial({
+                    uniforms: { uColor: { value: new THREE.Color(0x2288ff) } },
+                    fragmentShader: `
+                        uniform sampler2D uTex;
+                        varying vec2 vUv;
+                        void main() {
+                            gl_FragColor = texture2D(uTex, vUv);
+                        }
+                    `,
+                });
+                badMat.name = 'BadShader';
+                const fallbackMesh = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), badMat);
+                fallbackMesh.name = 'FallbackBox';
+                fallbackMesh.position.x = -2.5;
+                scene.add(fallbackMesh);
+            "#;
+
+            let (sg_opt, diags) = validate_scene_source(script, "c7_glsl.js");
+            let sg = sg_opt.expect("C7 scene should validate");
+            assert!(
+                diags.iter().any(|d| d.code == "TL115"),
+                "Transpiled GLSL ShaderMaterial must emit TL115, got: {:?}",
+                diags
+            );
+            assert!(
+                diags.iter().any(|d| d.code == "TL117" && d.message.contains("sampler2D")),
+                "Unsupported sampler2D GLSL must emit TL117, got: {:?}",
+                diags
+            );
+            let stripe_raw =
+                sg.materials.iter().find(|m| m.name == "StripeMat").expect("StripeMat extracted");
+            assert!(stripe_raw.tsl.is_some(), "StripeMat carries validated extras.tsl");
+            assert!(
+                stripe_raw
+                    .base_color_texture
+                    .as_deref()
+                    .is_some_and(|u| u.starts_with("data:image/png;base64,")),
+                "StripeMat baked static PNG baseColorTexture via native Rust baker"
+            );
+
+            // Compile to GLB and verify extras.tsl + baked baseColorTexture + vertex position output
+            let glb = transcode_three_to_glb(script).expect("C7 compiles to GLB");
+            let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+            let gltf: serde_json::Value =
+                serde_json::from_slice(&glb[20..20 + json_len]).expect("valid GLB JSON");
+            let mats = gltf["materials"].as_array().expect("materials array");
+            let glb_stripe = mats.iter().find(|m| m["name"] == "StripeMat").unwrap();
+            let glb_wave = mats.iter().find(|m| m["name"] == "WaveMat").unwrap();
+            let glb_bad = mats.iter().find(|m| m["name"] == "BadShader").unwrap();
+            assert!(glb_stripe["extras"]["tsl"]["nodes"].is_array());
+            assert!(glb_stripe["pbrMetallicRoughness"]["baseColorTexture"]["index"].is_u64());
+            assert!(glb_wave["extras"]["tsl"]["outputs"]["position"].is_u64());
+            assert!(glb_bad["extras"]["tsl"].is_null());
+
+            // Validate GLB extras.tsl via Rust validator and render displaced mesh
+            let wave_validated =
+                crate::tsl::validate_tsl_graph(&glb_wave["extras"]["tsl"], "WaveMat")
+                    .expect("Rust tsl.rs validates transpiled WaveMat");
+            assert!(wave_validated.uses_vertex_position && wave_validated.uses_time);
+            let ev = crate::tsl::evaluate_tsl_graph(
+                &wave_validated,
+                &crate::tsl::TslEvalContext {
+                    position_local: [std::f32::consts::FRAC_PI_8, 1.0, 0.0],
+                    ..Default::default()
+                },
+                true,
+            );
+            let displaced = ev.position.expect("WaveMat evaluates displaced position");
+            assert!((displaced[1] - 1.2).abs() < 1e-3, "expected y=1.2, got {}", displaced[1]);
+
+            // Compile to USDZ and verify MaterialX TSLGraph + outputs:displacement
+            let usdz = transcode_three_to_usdz(script).expect("C7 compiles to USDZ");
+            let usdz_text = String::from_utf8_lossy(&usdz);
+            assert!(usdz_text.contains("def NodeGraph \"TSLGraph\""));
+            assert!(usdz_text.contains("outputs:displacement"));
+        }
     }
 }
 
