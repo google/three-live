@@ -337,6 +337,7 @@ export class InteractivityVM {
   public readonly fireOnStart: () => void;
   // tslint:disable-next-line:no-any
   public readonly fireOnSelect: (hit: any) => void;
+  public readonly fireOnHover: (nodeIndex: number, hovered: boolean) => void;
   public readonly receiveCustomEvent: (
     eventIdOrIndex: string | number,
     payload?: Record<string, InteractivityValue>,
@@ -631,7 +632,9 @@ export class InteractivityVM {
           }
         }
         if (s[2] === 'emissiveFactor' && Array.isArray(value) && value.length >= 3) {
-          m.emissiveFactor = [0, 1, 2].map((i) => Math.max(0, num(value[i])));
+          const em = [0, 1, 2].map((i) => Math.max(0, num(value[i])));
+          m.emissiveFactor = em;
+          syncPrims((p) => (p.emissive = [...em]));
           return (renderDirty = true);
         }
         if (s[2] === 'alphaCutoff') {
@@ -1347,6 +1350,27 @@ export class InteractivityVM {
       flushSync();
     };
 
+    this.fireOnHover = (nodeIndex: number, hovered: boolean) => {
+      const hoverRe = hovered
+        ? /^(pointer|event|scene)\/onHoverIn$/
+        : /^(pointer|event|scene)\/onHoverOut$/;
+      nodes.forEach((node, i) => {
+        if (!hoverRe.test(getOp(node))) return;
+        const tNode =
+          readCfg(node, 'nodeIndex') ??
+          readCfg(node, 'node') ??
+          readIn(i, 'nodeIndex', undefined, new Set());
+        const matches =
+          tNode === undefined || tNode === null || Number(tNode) < 0 || Number.isNaN(Number(tNode))
+            ? true
+            : isAncestor(nodeIndex, Math.trunc(Number(tNode)));
+        if (!matches) return;
+        setOut(i, 'nodeIndex', nodeIndex);
+        followFlow(node.flows?.['out']);
+      });
+      flushSync();
+    };
+
     this.receiveCustomEvent = (
       eventIdOrIndex: string | number,
       payload: Record<string, InteractivityValue> = {},
@@ -1798,6 +1822,11 @@ export const interactivityPlugin: ThreeLivePlugin & {
   // tslint:disable-next-line:no-any
   onMeshSelect(viewer: any, hit: any): void {
     viewerVMs.get(viewer)?.fireOnSelect(hit);
+  },
+
+  // tslint:disable-next-line:no-any
+  onMeshHover(viewer: any, nodeIndex: number, hovered: boolean): void {
+    viewerVMs.get(viewer)?.fireOnHover(nodeIndex, hovered);
   },
 
   // tslint:disable-next-line:no-any

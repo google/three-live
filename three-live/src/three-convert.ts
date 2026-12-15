@@ -638,6 +638,7 @@ export interface LoweringDiagnostic {
     | 'TL113'
     | 'TL114'
     | 'TL115'
+    | 'TL116'
     | 'TL201'
     | 'TL202'
     | 'TL210'
@@ -665,6 +666,12 @@ export interface ConvertAnimOptions {
   compress?: 'none' | 'quantize';
   /** When `true`, also emits an unlit emissive quad panel for each `THREE.RectAreaLight`. */
   rectAreaEmitPanel?: boolean;
+  /**
+   * When `true` (default), traces deterministic `userData.interactivity`
+   * function callbacks into ratified `KHR_interactivity` actions before
+   * compiling the interactivity graph (`callback-tracer.ts`).
+   */
+  traceCallbacks?: boolean;
   /**
    * Output portability preset (default `'portable'`). Under `'portable'`,
    * external glTF 2.0 viewers receive standard fallbacks (such as scale-0
@@ -4963,15 +4970,31 @@ function serializeScene(
     };
     collectClips((scene as any).animations);
     collectClips(options?.animations);
+    const hasAnyCallbackInteractivity =
+      options?.traceCallbacks !== false &&
+      nodeObjects.some((o) => {
+        const inter = (o as any)?.userData?.interactivity;
+        return (
+          inter &&
+          typeof inter === 'object' &&
+          !Array.isArray(inter) &&
+          (typeof inter.onSelect === 'function' ||
+            typeof inter.onClick === 'function' ||
+            typeof inter.toggle === 'function' ||
+            typeof inter.onActivate === 'function' ||
+            typeof inter.onHoverIn === 'function' ||
+            typeof inter.onHoverOut === 'function')
+        );
+      });
     // Export clips played on THREE.AnimationMixer whose root belongs to `scene`
     // and whose mixer was not already advanced during procedural baking.
+    // Also export stopped scene-rooted mixer clips when callback interactivity
+    // exists so `action.play()`/`stop()` handlers resolve to real glTF clips.
     for (let mi = 0; mi < trackedMixerActions.length; mi++) {
       const entry = trackedMixerActions[mi];
-      if (
-        !entry.clip ||
-        typeof entry.action?.isRunning !== 'function' ||
-        !entry.action.isRunning()
-      ) {
+      const isRunning =
+        typeof entry.action?.isRunning === 'function' && entry.action.isRunning();
+      if (!entry.clip || (!isRunning && !hasAnyCallbackInteractivity)) {
         continue;
       }
       const afterTime = Number.isFinite(Number(entry.mixer?.time))
@@ -5560,6 +5583,25 @@ function serializeScene(
           });
         }
       }
+    }
+  }
+
+  if (options?.traceCallbacks !== false) {
+    const tracer = getSharedRegistry().traceInteractivityCallbacks;
+    if (typeof tracer === 'function') {
+      tracer({
+        scene,
+        nodeObjects,
+        gltfNodes: nodes,
+        materialObjects,
+        gltfMaterials: materials,
+        gltfAnimations,
+        budgetMs: Math.min(500, Math.max(50, Math.floor(securityLimits.maxExecTimeMs / 4))),
+        recordDiagnostic: (d: LoweringDiagnostic) => {
+          lastConversionDiagnostics.push(d);
+          options?.diagnosticsOut?.push(d);
+        },
+      });
     }
   }
 

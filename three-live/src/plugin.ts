@@ -590,6 +590,13 @@ export interface SharedThreeLiveRegistry {
   // tslint:disable-next-line:no-any
   createPostProcessingController?: (threeDeps?: Record<string, any>) => PostProcessingControllerLike;
   /**
+   * Optional state-diff callback tracer (`callback-tracer.ts`) translating
+   * deterministic `userData.interactivity` JS function handlers into
+   * declarative `KHR_interactivity` actions before graph compilation.
+   */
+  // tslint:disable-next-line:no-any
+  traceInteractivityCallbacks?: (ctx: any) => void;
+  /**
    * Bound render-waker callbacks registered by live `ThreeJsView` instances so
    * late-loaded visual plugins (`lighting`, `postprocessing`, `mirrors`) wake
    * idle viewers immediately without waiting for user input.

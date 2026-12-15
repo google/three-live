@@ -2161,6 +2161,117 @@ mod html_lint {
             assert!(usdz_text.contains("float inputs:width = 4.0"));
             assert!(usdz_text.contains("float inputs:height = 2.0"));
         }
+
+        #[test]
+        fn test_c6_callback_state_diff_tracer_and_sim_switch() {
+            let script = r#"
+                const lampMat = new THREE.MeshStandardMaterial({ color: 0xff0000 });
+                const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.4, 8, 8), lampMat);
+                lamp.name = 'Lamp';
+                scene.add(lamp);
+
+                let idx = 0;
+                const colors = [0xff0000, 0x00ff00, 0x0000ff];
+                const btn = new THREE.Mesh(
+                    new THREE.BoxGeometry(0.3, 0.3, 0.1),
+                    new THREE.MeshStandardMaterial({ color: 0x333333 })
+                );
+                btn.name = 'ColorBtn';
+                btn.position.x = 1.5;
+                btn.userData.interactivity = {
+                    onClick: () => {
+                        idx = (idx + 1) % colors.length;
+                        lampMat.color.setHex(colors[idx]);
+                    },
+                };
+                scene.add(btn);
+
+                const door = new THREE.Mesh(
+                    new THREE.BoxGeometry(1, 2, 0.1),
+                    new THREE.MeshStandardMaterial({ color: 0x8b5a2b })
+                );
+                door.name = 'Door';
+                door.position.x = -1.5;
+                let open = false;
+                door.userData.interactivity = {
+                    onSelect: () => {
+                        open = !open;
+                        door.rotation.y = open ? Math.PI / 2 : 0;
+                    },
+                };
+                scene.add(door);
+            "#;
+
+            let glb = transcode_three_to_glb(script).expect("C6 callback script compiles to GLB");
+            let jlen = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
+            let json_str = std::str::from_utf8(&glb[20..20 + jlen]).unwrap();
+            assert!(
+                json_str.contains("KHR_interactivity") && json_str.contains("flow/switch"),
+                "C6 GLB must emit KHR_interactivity with flow/switch, got: {}",
+                json_str
+            );
+
+            // Simulate clicking ColorBtn and Door on the compiled GLB through Rust sim.rs (flow/switch + material pointer!)
+            let (_sg_opt, diags) = validate_scene_source(script, "c6_callbacks.js");
+            assert!(
+                !diags.iter().any(|d| d.code == "TL116"),
+                "Clean callbacks should emit no TL116, got: {:?}",
+                diags
+            );
+            let sim_actions: Vec<crate::sim::SimAction> = serde_json::from_str(
+                r#"[
+                    {"at": 0.1, "type": "select", "target": "ColorBtn"},
+                    {"at": 0.5, "type": "select", "target": "Door"}
+                ]"#,
+            )
+            .expect("valid SimAction JSON");
+            let (sim_report, _frames) =
+                crate::sim::simulate_scenario_from_source(&glb, true, 1.2, &sim_actions, &[])
+                    .expect("C6 GLB simulation succeeds");
+            assert!(
+                sim_report
+                    .triggered_events
+                    .iter()
+                    .any(|e| e.contains("baseColorFactor:material_0")),
+                "sim.rs flow/switch must update Lamp material_0 baseColorFactor, got: {:?}",
+                sim_report.triggered_events
+            );
+            assert!(
+                sim_report.triggered_events.iter().any(|e| e.contains("rotation:Door")),
+                "sim.rs must execute Door toggleTransform, got: {:?}",
+                sim_report.triggered_events
+            );
+
+            // Non-deterministic Math.random() callback is rejected cleanly with TL116 and zero partial graph
+            let rand_script = r#"
+                const dice = new THREE.Mesh(
+                    new THREE.BoxGeometry(1, 1, 1),
+                    new THREE.MeshStandardMaterial({ color: 0xffffff })
+                );
+                dice.name = 'Dice';
+                dice.userData.interactivity = {
+                    onSelect: () => {
+                        dice.rotation.y = Math.random() * Math.PI;
+                    },
+                };
+                scene.add(dice);
+            "#;
+            let (_rand_sg, rand_diags) = validate_scene_source(rand_script, "c6_rand.js");
+            assert!(
+                rand_diags.iter().any(|d| d.code == "TL116"),
+                "Math.random() callback must emit TL116 in hardened Boa VM, got: {:?}",
+                rand_diags
+            );
+            let rand_glb = transcode_three_to_glb(rand_script)
+                .expect("rejected callback still exports rest pose");
+            let rlen = u32::from_le_bytes([rand_glb[12], rand_glb[13], rand_glb[14], rand_glb[15]])
+                as usize;
+            let rjson = std::str::from_utf8(&rand_glb[20..20 + rlen]).unwrap();
+            assert!(
+                !rjson.contains("KHR_interactivity"),
+                "Rejected Math.random() callback must emit zero partial KHR_interactivity"
+            );
+        }
     }
 }
 

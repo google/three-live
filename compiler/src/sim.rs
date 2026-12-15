@@ -2834,6 +2834,31 @@ fn dispatch_gltf_khr_interactivity(
                         }
                     }
                 }
+                "flow/switch" => {
+                    let sel_val =
+                        khr_eval_value(act_node, "selection", nodes, decls, vars_meta, khr_vars, 0)
+                            .or_else(|| {
+                                khr_eval_value(
+                                    act_node, "value", nodes, decls, vars_meta, khr_vars, 0,
+                                )
+                            });
+                    let key_opt: Option<String> = match sel_val.as_ref() {
+                        Some(Value::String(s)) => Some(s.clone()),
+                        Some(v) => khr_unwrap_f64(v)
+                            .filter(|n| n.is_finite())
+                            .map(|n| (n.trunc() as i64).to_string()),
+                        None => None,
+                    };
+                    if let Some(ref key) = key_opt {
+                        if act_node.get("flows").and_then(|f| f.get(key)).is_some() {
+                            push_flow(act_node, key, &mut stack);
+                        } else {
+                            push_flow(act_node, "default", &mut stack);
+                        }
+                    } else {
+                        push_flow(act_node, "default", &mut stack);
+                    }
+                }
                 "variable/set" => {
                     if let Some(var_idx) = khr_resolve_var_idx(act_node, vars_meta) {
                         if let Some(val) =
@@ -3035,6 +3060,91 @@ fn dispatch_gltf_khr_interactivity(
                                         }
                                     } else if is_vis_ptr {
                                         states[target_idx].visible = khr_unwrap_bool(&val_v);
+                                    }
+                                }
+                            }
+                        }
+                    } else if parts.len() >= 4 && parts[1] == "materials" {
+                        if let Ok(mat_idx) = parts[2].parse::<usize>() {
+                            if let Some(mat) = materials.get_mut(mat_idx) {
+                                let raw_val = khr_eval_value(
+                                    act_node, "value", nodes, decls, vars_meta, khr_vars, 0,
+                                )
+                                .or_else(|| {
+                                    khr_eval_value(
+                                        act_node, "b", nodes, decls, vars_meta, khr_vars, 0,
+                                    )
+                                });
+                                if let Some(val_v) = raw_val {
+                                    if parts.len() >= 5 && parts[3] == "pbrMetallicRoughness" {
+                                        match parts[4] {
+                                            "baseColorFactor" => {
+                                                if let Some(arr) = val_v.as_array() {
+                                                    if arr.len() >= 3 {
+                                                        for ci in 0..3 {
+                                                            if let Some(v) = arr[ci].as_f64() {
+                                                                if v.is_finite() {
+                                                                    mat.base_color[ci] =
+                                                                        v.clamp(0.0, 1.0) as f32;
+                                                                }
+                                                            }
+                                                        }
+                                                        if let Some(a) =
+                                                            arr.get(3).and_then(|v| v.as_f64())
+                                                        {
+                                                            if a.is_finite() {
+                                                                mat.base_color[3] =
+                                                                    a.clamp(0.0, 1.0) as f32;
+                                                            }
+                                                        }
+                                                        triggered_events.push(format!(
+                                                            "khr:{}:baseColorFactor:material_{}",
+                                                            op, mat_idx
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                            "roughnessFactor" => {
+                                                if let Some(v) = khr_unwrap_f64(&val_v) {
+                                                    if v.is_finite() {
+                                                        mat.roughness = v.clamp(0.0, 1.0) as f32;
+                                                        triggered_events.push(format!(
+                                                            "khr:{}:roughnessFactor:material_{}",
+                                                            op, mat_idx
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                            "metallicFactor" => {
+                                                if let Some(v) = khr_unwrap_f64(&val_v) {
+                                                    if v.is_finite() {
+                                                        mat.metallic = v.clamp(0.0, 1.0) as f32;
+                                                        triggered_events.push(format!(
+                                                            "khr:{}:metallicFactor:material_{}",
+                                                            op, mat_idx
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    } else if parts[3] == "emissiveFactor" {
+                                        if let Some(arr) = val_v.as_array() {
+                                            if arr.len() >= 3 {
+                                                for ci in 0..3 {
+                                                    if let Some(v) = arr[ci].as_f64() {
+                                                        if v.is_finite() {
+                                                            mat.emissive_factor[ci] =
+                                                                v.max(0.0) as f32;
+                                                        }
+                                                    }
+                                                }
+                                                triggered_events.push(format!(
+                                                    "khr:{}:emissiveFactor:material_{}",
+                                                    op, mat_idx
+                                                ));
+                                            }
+                                        }
                                     }
                                 }
                             }

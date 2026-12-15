@@ -22,6 +22,7 @@ export type AuthorDiagnosticCode =
   | 'TL113'
   | 'TL114'
   | 'TL115'
+  | 'TL116'
   | 'TL201'
   | 'TL202'
   | 'TL210'
