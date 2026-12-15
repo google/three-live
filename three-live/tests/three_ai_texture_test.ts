@@ -542,6 +542,8 @@ function decodeRgbaPng(png: Uint8Array): {
   const b = Buffer.from(png);
   const w = b.readUInt32BE(16);
   const h = b.readUInt32BE(20);
+  const ct = b[25];
+  const bpp = ct === 0 ? 1 : ct === 2 ? 3 : 4;
   const idat: Buffer[] = [];
   for (let p = 8; p + 8 <= b.length; ) {
     const len = b.readUInt32BE(p);
@@ -551,15 +553,15 @@ function decodeRgbaPng(png: Uint8Array): {
     p += 12 + len;
   }
   const raw = zlib.inflateSync(Buffer.concat(idat));
-  const rb = w * 4;
-  const rgba = new Uint8Array(w * h * 4);
+  const rb = w * bpp;
+  const pix = new Uint8Array(w * h * bpp);
   for (let y = 0; y < h; y++) {
     const ft = raw[y * (rb + 1)];
     for (let i = 0; i < rb; i++) {
       const x = raw[y * (rb + 1) + 1 + i];
-      const a = i >= 4 ? rgba[y * rb + i - 4] : 0;
-      const up = y > 0 ? rgba[(y - 1) * rb + i] : 0;
-      const c = i >= 4 && y > 0 ? rgba[(y - 1) * rb + i - 4] : 0;
+      const a = i >= bpp ? pix[y * rb + i - bpp] : 0;
+      const up = y > 0 ? pix[(y - 1) * rb + i] : 0;
+      const c = i >= bpp && y > 0 ? pix[(y - 1) * rb + i - bpp] : 0;
       let pred = 0;
       if (ft === 1) pred = a;
       else if (ft === 2) pred = up;
@@ -571,8 +573,20 @@ function decodeRgbaPng(png: Uint8Array): {
         const pc = Math.abs(pp - c);
         pred = pa <= pb && pa <= pc ? a : pb <= pc ? up : c;
       }
-      rgba[y * rb + i] = (x + pred) & 255;
+      pix[y * rb + i] = (x + pred) & 255;
     }
+  }
+  if (bpp === 4) return {w, h, rgba: pix};
+  const rgba = new Uint8Array(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    if (bpp === 3) {
+      rgba[i * 4] = pix[i * 3];
+      rgba[i * 4 + 1] = pix[i * 3 + 1];
+      rgba[i * 4 + 2] = pix[i * 3 + 2];
+    } else {
+      rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = pix[i];
+    }
+    rgba[i * 4 + 3] = 255;
   }
   return {w, h, rgba};
 }
@@ -598,10 +612,30 @@ async function deflaterTests(workerSrc: string): Promise<void> {
   const back = decodeRgbaPng(packed);
   assert(
     packed.length < stored.length / 4 &&
+      packed[25] === 2 &&
       back.w === n &&
       back.h === n &&
       Buffer.compare(Buffer.from(back.rgba), Buffer.from(rgba)) === 0,
-    'Stored PNGs are re-encoded with filters + DEFLATE, pixel-exact',
+    'Stored opaque RGB PNGs strip to colorType=2 with filters + DEFLATE, pixel-exact',
+  );
+  // Grayscale opaque -> colorType=0; semi-transparent -> stays colorType=6.
+  const grayRgba = new Uint8Array(32 * 32 * 4);
+  for (let i = 0; i < 32 * 32; i++) {
+    const v = (i * 19 + 7) & 255;
+    grayRgba.set([v, v, v, 255], i * 4);
+  }
+  const grayUri = reg.encodeRgbaPngDataUri(grayRgba, 32, 32) as string;
+  const grayPacked = await d.png(new Uint8Array(Buffer.from(grayUri.split(',')[1], 'base64')));
+  const alphaRgba = new Uint8Array(grayRgba);
+  alphaRgba[3] = 100;
+  const alphaUri = reg.encodeRgbaPngDataUri(alphaRgba, 32, 32) as string;
+  const alphaPacked = await d.png(new Uint8Array(Buffer.from(alphaUri.split(',')[1], 'base64')));
+  assert(
+    grayPacked[25] === 0 &&
+      Buffer.compare(Buffer.from(decodeRgbaPng(grayPacked).rgba), Buffer.from(grayRgba)) === 0 &&
+      alphaPacked[25] === 6 &&
+      Buffer.compare(Buffer.from(decodeRgbaPng(alphaPacked).rgba), Buffer.from(alphaRgba)) === 0,
+    'makePngDeflater strips opaque grayscale to colorType=0 and preserves alpha as colorType=6',
   );
   assert(
     (await d.png(packed)) === packed &&

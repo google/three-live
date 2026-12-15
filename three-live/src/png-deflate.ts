@@ -150,11 +150,38 @@ export function makePngDeflater(
     return {w, h, raw};
   };
 
-  // Per-row adaptive filter (None / Sub / Up / Paeth, minimum sum of |signed|).
-  const filterRows = (raw: Uint8Array, w: number, h: number): Uint8Array => {
-    const rb = w * 4;
+  const png = (bytes: Uint8Array): Promise<Uint8Array> => {
+    let parsed: {w: number; h: number; raw: Uint8Array} | null = null;
+    try {
+      parsed = storedScanlines(bytes);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed) return Promise.resolve(bytes);
+    const {w, h, raw} = parsed;
+    // Strip opaque RGBA scanlines in-place to Gray8 (ct=0) or RGB8 (ct=2).
+    const rw = w * 4;
+    const s4 = rw + 1;
+    let bpp = 1;
+    for (let y = 0; y < h && bpp < 4; y++) {
+      for (let o = y * s4 + 1, e = o + rw; o < e; o += 4) {
+        if (raw[o + 3] !== 255) {
+          bpp = 4;
+          break;
+        }
+        if (raw[o] !== raw[o + 1] || raw[o] !== raw[o + 2]) bpp = 3;
+      }
+    }
+    const rb = w * bpp;
     const stride = rb + 1;
-    const out = new Uint8Array(raw.length);
+    if (bpp < 4) {
+      for (let y = 0; y < h; y++) {
+        for (let si = y * s4 + 1, di = y * stride + 1, e = si + rw; si < e; si += 4) {
+          for (let k = 0; k < bpp; k++) raw[di++] = raw[si + k];
+        }
+      }
+    }
+    const data = new Uint8Array(stride * h);
     const cand = new Uint8Array(rb);
     const best = new Uint8Array(rb);
     for (let y = 0; y < h; y++) {
@@ -163,21 +190,20 @@ export function makePngDeflater(
       let bestFt = 0;
       let bestScore = Infinity;
       for (let ft = 0; ft < 5; ft++) {
-        if (ft === 3 || ((ft === 2 || ft === 4) && y === 0)) continue;
         let score = 0;
         for (let i = 0; i < rb; i++) {
-          const a = i >= 4 ? raw[cur + i - 4] : 0;
-          const b = y > 0 ? raw[prev + i] : 0;
+          const a = i >= bpp ? raw[cur + i - bpp] : 0;
+          const b = y ? raw[prev + i] : 0;
           let p = 0;
           if (ft === 1) p = a;
           else if (ft === 2) p = b;
-          else if (ft === 4) {
-            const c = i >= 4 && y > 0 ? raw[prev + i - 4] : 0;
+          else if (ft === 3) p = (a + b) >> 1;
+          else if (ft) {
+            const c = i >= bpp && y ? raw[prev + i - bpp] : 0;
             const pp = a + b - c;
             const pa = Math.abs(pp - a);
             const pb = Math.abs(pp - b);
-            const pc = Math.abs(pp - c);
-            p = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+            p = pa <= pb && pa <= Math.abs(pp - c) ? a : pb <= Math.abs(pp - c) ? b : c;
           }
           const v = (raw[cur + i] - p) & 255;
           cand[i] = v;
@@ -189,33 +215,22 @@ export function makePngDeflater(
           best.set(cand);
         }
       }
-      out[y * stride] = bestFt;
-      out.set(best, cur);
+      data[cur - 1] = bestFt;
+      data.set(best, cur);
     }
-    return out;
-  };
-
-  const png = (bytes: Uint8Array): Promise<Uint8Array> => {
-    let parsed: {w: number; h: number; raw: Uint8Array} | null = null;
-    try {
-      parsed = storedScanlines(bytes);
-    } catch {
-      parsed = null;
-    }
-    if (!parsed) return Promise.resolve(bytes);
-    const {w, h, raw} = parsed;
-    return deflate(filterRows(raw, w, h)).then(
+    return deflate(data).then(
       (z) => {
-        const outLen = 33 + 12 + z.length + 12;
+        const outLen = 57 + z.length;
         if (outLen >= bytes.length) return bytes;
         const out = new Uint8Array(outLen);
         out.set(bytes.subarray(0, 33), 0); // signature + IHDR
+        out[25] = bpp < 4 ? bpp - 1 : 6;
+        put32(out, 29, crc32(out, 12, 29));
         put32(out, 33, z.length);
         put32(out, 37, 0x49444154);
         out.set(z, 41);
         put32(out, 41 + z.length, crc32(out, 37, 41 + z.length));
         const e = 45 + z.length;
-        put32(out, e, 0);
         put32(out, e + 4, 0x49454e44);
         put32(out, e + 8, 0xae426082);
         return out;

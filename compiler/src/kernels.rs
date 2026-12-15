@@ -393,7 +393,9 @@ fn convert_png_pixel(
     }
 }
 
-/// Encodes RGBA8 pixels into a compressed PNG at an explicit `miniz_oxide` level (`1..=9`).
+/// Encodes RGBA8 pixels into a compressed PNG at an explicit `miniz_oxide` level (`1..=9`),
+/// automatically stripping opaque images to RGB8 (`colorType = 2`) or Gray8 (`colorType = 0`)
+/// with 5-filter adaptive per-row prediction (lossless on decoded RGBA).
 pub fn encode_png_rgba_level(
     width: u32,
     height: u32,
@@ -405,8 +407,8 @@ pub fn encode_png_rgba_level(
     }
     let w = width as usize;
     let h = height as usize;
-    let row_bytes = w.checked_mul(4).ok_or("PNG width overflow")?;
-    let needed = row_bytes.checked_mul(h).ok_or("PNG size overflow")?;
+    let rgba_row = w.checked_mul(4).ok_or("PNG width overflow")?;
+    let needed = rgba_row.checked_mul(h).ok_or("PNG size overflow")?;
     if rgba.len() < needed {
         return Err(format!(
             "RGBA buffer too small for {}x{} PNG ({} < {})",
@@ -416,23 +418,63 @@ pub fn encode_png_rgba_level(
             needed
         ));
     }
+    let src_rgba = &rgba[..needed];
+    let mut all_opaque = true;
+    let mut all_gray = true;
+    for px in src_rgba.chunks_exact(4) {
+        if px[3] != 255 {
+            all_opaque = false;
+            all_gray = false;
+            break;
+        }
+        if all_gray && (px[0] != px[1] || px[1] != px[2]) {
+            all_gray = false;
+        }
+    }
+    let (color_type, bpp): (u8, usize) = if all_gray {
+        (0, 1)
+    } else if all_opaque {
+        (2, 3)
+    } else {
+        (6, 4)
+    };
+    let row_bytes = w * bpp;
+    let packed_buf: Vec<u8>;
+    let pixels: &[u8] = if bpp == 4 {
+        src_rgba
+    } else if bpp == 3 {
+        let mut buf = Vec::with_capacity(row_bytes * h);
+        for px in src_rgba.chunks_exact(4) {
+            buf.extend_from_slice(&px[0..3]);
+        }
+        packed_buf = buf;
+        &packed_buf
+    } else {
+        let mut buf = Vec::with_capacity(row_bytes * h);
+        for px in src_rgba.chunks_exact(4) {
+            buf.push(px[0]);
+        }
+        packed_buf = buf;
+        &packed_buf
+    };
     let mut raw = Vec::with_capacity(h * (1 + row_bytes));
     let mut cand = vec![0u8; row_bytes];
     let mut best = vec![0u8; row_bytes];
     for y in 0..h {
-        let cur = &rgba[y * row_bytes..(y + 1) * row_bytes];
-        let prev = if y > 0 { Some(&rgba[(y - 1) * row_bytes..y * row_bytes]) } else { None };
+        let cur = &pixels[y * row_bytes..(y + 1) * row_bytes];
+        let prev = if y > 0 { Some(&pixels[(y - 1) * row_bytes..y * row_bytes]) } else { None };
         let mut best_ft = 0u8;
         let mut best_score = u64::MAX;
         for ft in 0u8..5 {
-            if ft >= 2 && prev.is_none() && ft != 4 {
+            // On row 0, Up == None and Paeth == Sub; Avg (a / 2) remains distinct.
+            if prev.is_none() && (ft == 2 || ft == 4) {
                 continue;
             }
             let mut score = 0u64;
             for i in 0..row_bytes {
-                let a = if i >= 4 { cur[i - 4] as i16 } else { 0 };
+                let a = if i >= bpp { cur[i - bpp] as i16 } else { 0 };
                 let b = prev.map(|p| p[i] as i16).unwrap_or(0);
-                let c = if i >= 4 { prev.map(|p| p[i - 4] as i16).unwrap_or(0) } else { 0 };
+                let c = if i >= bpp { prev.map(|p| p[i - bpp] as i16).unwrap_or(0) } else { 0 };
                 let pred = match ft {
                     0 => 0,
                     1 => a,
@@ -479,40 +521,86 @@ pub fn encode_png_rgba_level(
     ihdr[0..4].copy_from_slice(&width.to_be_bytes());
     ihdr[4..8].copy_from_slice(&height.to_be_bytes());
     ihdr[8] = 8;
-    ihdr[9] = 6;
+    ihdr[9] = color_type;
     write_chunk(&mut png, b"IHDR", &ihdr);
     write_chunk(&mut png, b"IDAT", &zlib);
     write_chunk(&mut png, b"IEND", &[]);
     Ok(png)
 }
 
-/// Re-encodes an 8-bit RGBA PNG whose zlib stream starts with a stored (uncompressed) DEFLATE
-/// block with adaptive filtering and DEFLATE. Returns `None` when already compressed, not 8-bit
-/// RGBA, or when re-encoding would not shrink it.
-pub fn recompress_stored_png(png: &[u8]) -> Option<Vec<u8>> {
+/// Inspects PNG IHDR + chunks: returns `(color_type, is_stored_deflate, has_icc_profile)` for
+/// 8-bit non-interlaced PNGs (color types 0, 2, 6).
+fn inspect_png8(png: &[u8]) -> Option<(u8, bool, bool)> {
     if png.len() < 33 || &png[0..8] != b"\x89PNG\r\n\x1a\n" || &png[12..16] != b"IHDR" {
         return None;
     }
-    if png[24] != 8 || png[25] != 6 || png[28] != 0 {
+    let ct = png[25];
+    if png[24] != 8 || !matches!(ct, 0 | 2 | 6) || png[28] != 0 {
         return None;
     }
     let mut pos = 8usize;
-    let mut first_block = None;
+    let mut z3 = [0u8; 3];
+    let mut z3_len = 0usize;
+    let mut has_icc = false;
     while pos + 12 <= png.len() {
         let len = u32::from_be_bytes([png[pos], png[pos + 1], png[pos + 2], png[pos + 3]]) as usize;
-        if &png[pos + 4..pos + 8] == b"IDAT" {
-            if len >= 3 && pos + 8 + 3 <= png.len() {
-                first_block = Some(png[pos + 10]);
-            }
+        let ctype = &png[pos + 4..pos + 8];
+        let next = pos.checked_add(12)?.checked_add(len)?;
+        if next > png.len() {
+            return None;
+        }
+        if ctype == b"iCCP" || ctype == b"cHRM" || ctype == b"gAMA" {
+            has_icc = true;
+        } else if ctype == b"IDAT" && z3_len < 3 && len > 0 {
+            let take = (3 - z3_len).min(len);
+            z3[z3_len..z3_len + take].copy_from_slice(&png[pos + 8..pos + 8 + take]);
+            z3_len += take;
+        } else if ctype == b"IEND" {
             break;
         }
-        pos = pos.checked_add(12 + len)?;
+        pos = next;
     }
-    if (first_block? >> 1) & 3 != 0 {
+    if z3_len < 3 {
+        return None;
+    }
+    Some((ct, (z3[2] >> 1) & 3 == 0, has_icc))
+}
+
+/// Re-encodes an 8-bit RGBA PNG whose zlib stream starts with a stored (uncompressed) DEFLATE
+/// block with opaque RGB8/Gray8 stripping, adaptive filtering, and DEFLATE. Returns `None` when
+/// already compressed, not 8-bit RGBA, or when re-encoding would not shrink it.
+pub fn recompress_stored_png(png: &[u8]) -> Option<Vec<u8>> {
+    let (ct, is_stored, has_icc) = inspect_png8(png)?;
+    if ct != 6 || !is_stored || has_icc {
         return None;
     }
     let (w, h, rgba) = decode_png_rgba(png).ok()?;
     let out = encode_png_rgba_level(w, h, &rgba, TEXTURE_PNG_LEVEL).ok()?;
+    (out.len() < png.len()).then_some(out)
+}
+
+/// Losslessly optimizes an 8-bit non-interlaced PNG for GLB/USDZ embedding: recompresses stored
+/// DEFLATE streams, strips opaque RGBA (`colorType = 6`) to RGB8 (`2`) or Gray8 (`0`), strips
+/// grayscale RGB8 (`2`) to Gray8 (`0`), and re-deflates at `level` (e.g. `9` under `--compress`).
+/// Preserves PNGs with explicit color-profile chunks (`iCCP`/`cHRM`/`gAMA`) and returns `None`
+/// unless the re-encoded PNG is strictly smaller.
+pub fn optimize_png_level(png: &[u8], level: u8) -> Option<Vec<u8>> {
+    let (ct, is_stored, has_icc) = inspect_png8(png)?;
+    if has_icc {
+        return None;
+    }
+    let level = level.clamp(1, 9);
+    // Fast-path skip already-compressed Gray8 unless caller asked for max compression.
+    if !is_stored && ct == 0 && level < 9 {
+        return None;
+    }
+    let (w, h, rgba) = decode_png_rgba(png).ok()?;
+    let can_strip = (ct == 6 && rgba.chunks_exact(4).all(|p| p[3] == 255))
+        || (ct == 2 && rgba.chunks_exact(4).all(|p| p[0] == p[1] && p[1] == p[2]));
+    if !is_stored && !can_strip && level < 9 {
+        return None;
+    }
+    let out = encode_png_rgba_level(w, h, &rgba, level).ok()?;
     (out.len() < png.len()).then_some(out)
 }
 
@@ -533,7 +621,7 @@ pub fn compress_png_data_uri(uri: &str) -> Arc<str> {
         return hit;
     }
     let out: Arc<str> = decode_base64_str(b64, 17 * 1024 * 1024)
-        .and_then(|png| recompress_stored_png(&png))
+        .and_then(|png| optimize_png_level(&png, TEXTURE_PNG_LEVEL))
         .map(|png| Arc::from(format!("data:image/png;base64,{}", encode_base64(&png))))
         .unwrap_or_else(|| Arc::from(uri));
     PNG_URI_CACHE.with(|c| {
@@ -2294,5 +2382,106 @@ mod tests {
             (a0, a1)
         };
         assert!(ao_out.0 < 0.75 && ao_out.1 > 0.95 && ao_out.0 < ao_out.1, "got {:?}", ao_out);
+    }
+
+    #[test]
+    fn encode_png_strips_opaque_rgb8_and_gray8_losslessly() {
+        // Helper to build a baseline compressed RGBA (colorType = 6) PNG for comparison.
+        fn encode_rgba6(w: u32, h: u32, rgba: &[u8], level: u8) -> Vec<u8> {
+            let rb = w as usize * 4;
+            let mut raw = Vec::with_capacity(h as usize * (1 + rb));
+            for y in 0..h as usize {
+                raw.push(1); // Sub filter
+                let row = &rgba[y * rb..(y + 1) * rb];
+                for i in 0..rb {
+                    let a = if i >= 4 { row[i - 4] } else { 0 };
+                    raw.push(row[i].wrapping_sub(a));
+                }
+            }
+            let z = miniz_oxide::deflate::compress_to_vec_zlib(&raw, level);
+            let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+            let mut chunk = |t: &[u8; 4], d: &[u8]| {
+                out.extend_from_slice(&(d.len() as u32).to_be_bytes());
+                let s = out.len();
+                out.extend_from_slice(t);
+                out.extend_from_slice(d);
+                out.extend_from_slice(&calculate_crc32(&out[s..]).to_be_bytes());
+            };
+            let mut ihdr = [0u8; 13];
+            ihdr[0..4].copy_from_slice(&w.to_be_bytes());
+            ihdr[4..8].copy_from_slice(&h.to_be_bytes());
+            ihdr[8] = 8;
+            ihdr[9] = 6;
+            chunk(b"IHDR", &ihdr);
+            chunk(b"IDAT", &z);
+            chunk(b"IEND", &[]);
+            out
+        }
+
+        // 1. Opaque RGB -> colorType 2, lossless decode, and >= 10% smaller on 256x256 bark normal.
+        let bark = generate_material_preset(&PresetParams {
+            kind: 20,
+            size: 256,
+            scale: 12,
+            seed: 1,
+            color: [0.45, 0.41, 0.37],
+            color2: [0.18, 0.15, 0.13],
+            roughness: 0.92,
+            normal_strength: 1.0,
+        });
+        let rgb_png = encode_png_rgba_level(256, 256, &bark.normal, 9).unwrap();
+        let rgba6_png = encode_rgba6(256, 256, &bark.normal, 9);
+        assert_eq!(rgb_png[25], 2, "opaque color PNG must use colorType = 2 (RGB8)");
+        assert!(
+            rgb_png.len() * 100 <= rgba6_png.len() * 90,
+            "RGB8 bark normal ({}) should be >=10% smaller than RGBA8 ({})",
+            rgb_png.len(),
+            rgba6_png.len()
+        );
+        let (dw, dh, dec) = decode_png_rgba(&rgb_png).unwrap();
+        assert_eq!((dw, dh, dec), (256, 256, bark.normal.clone()));
+
+        // Already-compressed opaque RGBA8: recompress_stored_png returns None, optimize_png_level strips to RGB8.
+        assert!(recompress_stored_png(&rgba6_png).is_none());
+        let opt = optimize_png_level(&rgba6_png, 9).expect("should strip compressed opaque RGBA");
+        assert_eq!(opt[25], 2);
+        assert!(opt.len() < rgba6_png.len());
+        assert_eq!(decode_png_rgba(&opt).unwrap().2, bark.normal);
+
+        // 2. Opaque grayscale -> colorType 0 (Gray8), lossless decode.
+        let mut gray = Vec::with_capacity(32 * 32 * 4);
+        for i in 0..(32 * 32) {
+            let v = ((i * 37 + 13) & 255) as u8;
+            gray.extend_from_slice(&[v, v, v, 255]);
+        }
+        let gray_png = encode_png_rgba_level(32, 32, &gray, 6).unwrap();
+        assert_eq!(gray_png[25], 0, "opaque grayscale PNG must use colorType = 0 (Gray8)");
+        assert_eq!(decode_png_rgba(&gray_png).unwrap().2, gray);
+
+        // 3. Semi-transparent image stays colorType 6 (RGBA8), lossless decode.
+        let mut alpha = gray.clone();
+        alpha[3] = 128;
+        let alpha_png = encode_png_rgba_level(32, 32, &alpha, 6).unwrap();
+        assert_eq!(alpha_png[25], 6, "transparent PNG must stay colorType = 6 (RGBA8)");
+        assert_eq!(decode_png_rgba(&alpha_png).unwrap().2, alpha);
+
+        // 4. 1x1 edge cases for Gray8, RGB8, RGBA8.
+        for (px, exp_ct) in [([90u8, 90, 90, 255], 0), ([10, 20, 30, 255], 2), ([10, 20, 30, 0], 6)]
+        {
+            let p = encode_png_rgba_level(1, 1, &px, 6).unwrap();
+            assert_eq!(p[25], exp_ct);
+            assert_eq!(decode_png_rgba(&p).unwrap().2, px);
+        }
+
+        // 5. PNG with iCCP chunk is left untouched by optimize_png_level.
+        let mut with_icc = rgba6_png[..33].to_vec();
+        let icc_data = b"p\0\0\x78\x01\x03\x00\x00\x00\x00\x01";
+        with_icc.extend_from_slice(&(icc_data.len() as u32).to_be_bytes());
+        let s = with_icc.len();
+        with_icc.extend_from_slice(b"iCCP");
+        with_icc.extend_from_slice(icc_data);
+        with_icc.extend_from_slice(&calculate_crc32(&with_icc[s..]).to_be_bytes());
+        with_icc.extend_from_slice(&rgba6_png[33..]);
+        assert!(optimize_png_level(&with_icc, 9).is_none());
     }
 }
