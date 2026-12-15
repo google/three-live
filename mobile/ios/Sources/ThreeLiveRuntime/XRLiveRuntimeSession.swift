@@ -1252,7 +1252,12 @@ public final class XRLiveRuntimeSession {
     guard let ext = XRLiveGLB.interactivityExtension(fromGLTF: root) else { return }
     var rawGraph: [String: Any]? = ext
     if let graphs = XRJSON.array(ext["graphs"]) {
-      let gi = XRJSON.number(ext["graph"]).flatMap { Int(exactly: $0) } ?? 0
+      // Absent/null `graph` selects 0; any other value must be a valid index, else no graph
+      // (Web `graphs[ext.graph ?? 0]` / Android parity).
+      let rawGi = ext["graph"]
+      let gi =
+        (rawGi == nil || rawGi is NSNull)
+        ? 0 : (XRJSON.number(rawGi).flatMap { Int(exactly: $0) } ?? -1)
       rawGraph = (gi >= 0 && gi < graphs.count) ? XRJSON.object(graphs[gi]) : nil
     }
     guard let g = rawGraph, let rawNodes = XRJSON.array(g["nodes"]) else { return }
@@ -1418,8 +1423,9 @@ public final class XRLiveRuntimeSession {
   public private(set) var animationTimeScale: Double = 1.0
   /// Optional `KHR_animation_pointer` & morph `weights` player attached by `init(glbData:)`.
   public internal(set) var pointerAnimPlayer: KhrAnimationPointerPlayer? = nil
+  /// Raw (un-premultiplied) `emissiveFactor` per material; `materials[i].emissive` is always
+  /// `base * extensions.emissiveStrength` (the single strength store).
   private var pointerEmissiveBaseByMat: [Int: SIMD3<Double>] = [:]
-  private var pointerEmissiveStrengthByMat: [Int: Double] = [:]
   private lazy var pointerAnimSink: KhrAnimationPointerPlayer.Sink = {
     var sink = KhrAnimationPointerPlayer.Sink()
     sink.setNodeVisibility = { [weak self] nodeIdx, vis in
@@ -1449,21 +1455,15 @@ public final class XRLiveRuntimeSession {
       guard let self = self, matIdx >= 0, matIdx < self.materials.count, rgb.count >= 3 else { return }
       let base = SIMD3<Double>(max(0, Double(rgb[0])), max(0, Double(rgb[1])), max(0, Double(rgb[2])))
       self.pointerEmissiveBaseByMat[matIdx] = base
-      let s =
-        self.pointerEmissiveStrengthByMat[matIdx]
-        ?? Double(self.materials[matIdx].extensions.emissiveStrength)
+      let s = Double(self.materials[matIdx].extensions.emissiveStrength)
       self.materials[matIdx].emissive = base * s
       self.dirtyMaterials.insert(matIdx)
     }
     sink.setMaterialEmissiveStrength = { [weak self] matIdx, s in
       guard let self = self, matIdx >= 0, matIdx < self.materials.count else { return }
       let strength = max(0.0, Double(s))
-      self.pointerEmissiveStrengthByMat[matIdx] = strength
-      let base = self.pointerEmissiveBaseByMat[matIdx] ?? {
-        let b = self.materials[matIdx].emissive
-        self.pointerEmissiveBaseByMat[matIdx] = b
-        return b
-      }()
+      let base = self.emissiveBase(matIdx)
+      self.pointerEmissiveBaseByMat[matIdx] = base
       self.materials[matIdx].emissive = base * strength
       self.materials[matIdx].extensions.emissiveStrength = Float(strength)
       self.dirtyMaterials.insert(matIdx)
@@ -2116,7 +2116,9 @@ public final class XRLiveRuntimeSession {
         } else {
           var cloned = materials[originalMaterialIndex]
           cloned.name = newMaterialName
+          let clonedBase = emissiveBase(originalMaterialIndex)
           materials.append(cloned)
+          pointerEmissiveBaseByMat[materials.count - 1] = clonedBase
           let clonedSlots =
             originalMaterialIndex < materialSlots.count
             ? materialSlots[originalMaterialIndex]
@@ -2196,6 +2198,11 @@ public final class XRLiveRuntimeSession {
     materialSlots[materialIndex].setTexture(tex, for: slot)
   }
 
+  /// Raw `emissiveFactor` of `materialIndex` (before `emissiveStrength`).
+  private func emissiveBase(_ materialIndex: Int) -> SIMD3<Double> {
+    pointerEmissiveBaseByMat[materialIndex] ?? materials[materialIndex].emissive
+  }
+
   /// Returns the effective emissive RGB of `materialIndex` (`emissiveFactor` premultiplied by
   /// `KHR_materials_emissive_strength`), or `nil` if out of range.
   public func materialEmissiveFactor(_ materialIndex: Int) -> SIMD3<Float>? {
@@ -2211,9 +2218,7 @@ public final class XRLiveRuntimeSession {
       rgb.x.isFinite, rgb.y.isFinite, rgb.z.isFinite
     else { return }
     let base = SIMD3<Double>(Double(rgb.x), Double(rgb.y), Double(rgb.z))
-    let s =
-      pointerEmissiveStrengthByMat[materialIndex]
-      ?? Double(materials[materialIndex].extensions.emissiveStrength)
+    let s = Double(materials[materialIndex].extensions.emissiveStrength)
     let next = base * s
     guard next != materials[materialIndex].emissive || pointerEmissiveBaseByMat[materialIndex] != base
     else { return }
@@ -2236,8 +2241,15 @@ public final class XRLiveRuntimeSession {
   ) {
     guard materialIndex >= 0, materialIndex < materials.count else { return }
     let prev = materials[materialIndex].extensions
+    let base = emissiveBase(materialIndex)
     update(&materials[materialIndex].extensions)
     guard materials[materialIndex].extensions != prev else { return }
+    if materials[materialIndex].extensions.emissiveStrength != prev.emissiveStrength {
+      // Keep the effective emission in sync with the single strength store.
+      pointerEmissiveBaseByMat[materialIndex] = base
+      materials[materialIndex].emissive =
+        base * Double(materials[materialIndex].extensions.emissiveStrength)
+    }
     materials[materialIndex].clearcoat = Double(materials[materialIndex].extensions.clearcoatFactor)
     materials[materialIndex].clearcoatRoughness = Double(
       materials[materialIndex].extensions.clearcoatRoughnessFactor
@@ -2821,7 +2833,7 @@ public final class XRLiveRuntimeSession {
         }
       }
       if s[2] == "emissiveFactor" && s.count == 3 {
-        let base = pointerEmissiveBaseByMat[idx] ?? m.emissive
+        let base = emissiveBase(idx)
         return .vector([base.x, base.y, base.z])
       }
       if s[2] == "extensions" && s.count == 5
@@ -2893,8 +2905,7 @@ public final class XRLiveRuntimeSession {
         let base = SIMD3<Double>(
           max(0, Self.fin(v[0], 0)), max(0, Self.fin(v[1], 0)), max(0, Self.fin(v[2], 0)))
         pointerEmissiveBaseByMat[idx] = base
-        let sVal =
-          pointerEmissiveStrengthByMat[idx] ?? Double(materials[idx].extensions.emissiveStrength)
+        let sVal = Double(materials[idx].extensions.emissiveStrength)
         materials[idx].emissive = base * sVal
         dirtyMaterials.insert(idx)
         return true
@@ -2903,13 +2914,8 @@ public final class XRLiveRuntimeSession {
         && s[3] == "KHR_materials_emissive_strength" && s[4] == "emissiveStrength"
       {
         let sVal = max(0.0, Self.num(value, 1.0))
-        pointerEmissiveStrengthByMat[idx] = sVal
-        let base =
-          pointerEmissiveBaseByMat[idx] ?? {
-            let b = materials[idx].emissive
-            pointerEmissiveBaseByMat[idx] = b
-            return b
-          }()
+        let base = emissiveBase(idx)
+        pointerEmissiveBaseByMat[idx] = base
         materials[idx].emissive = base * sVal
         materials[idx].extensions.emissiveStrength = Float(sVal)
         dirtyMaterials.insert(idx)

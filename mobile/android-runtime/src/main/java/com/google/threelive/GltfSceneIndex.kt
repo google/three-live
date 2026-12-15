@@ -376,7 +376,15 @@ class GltfSceneIndex(gltfJson: String) {
       val graphs = MiniJson.asList(inter?.get("graphs"))
       val graph =
         if (graphs != null) {
-          val gi = (inter?.get("graph") as? Number)?.toInt() ?: 0
+          // Same selection rule as XRLiveRuntimeSession: absent -> 0, invalid -> no graph.
+          val rawGi = inter?.get("graph")
+          val gd = (rawGi as? Number)?.toDouble()
+          val gi =
+            when {
+              rawGi == null -> 0
+              gd != null && gd == Math.rint(gd) && gd >= 0 && gd < Int.MAX_VALUE -> gd.toInt()
+              else -> -1
+            }
           MiniJson.asMap(graphs.getOrNull(gi))
         } else {
           inter

@@ -165,4 +165,91 @@ final class Audit2MaterialTests: XCTestCase {
     session.setMaterialEmissiveFactor(SIMD3<Float>(0.1, 0, 0), materialIndex: 0)
     XCTAssertEqual(session.materialEmissiveFactor(0)?.x ?? -1, 0.5, accuracy: 1e-5)
   }
+
+  func testHostEmissiveStrengthSetterUsesTheSingleStrengthStore() throws {
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "nodes": [["name": "N", "mesh": 0]],
+      "meshes": [["primitives": [["attributes": [String: Any](), "material": 0]]]],
+      "materials": [
+        [
+          "name": "M",
+          "emissiveFactor": [0.5, 0.0, 0.0],
+          "extensions": ["KHR_materials_emissive_strength": ["emissiveStrength": 3.5]],
+        ]
+      ],
+    ]
+    // Strength first, then factor.
+    let a = XRLiveRuntimeSession(gltf: gltf)
+    a.setMaterialEmissiveStrength(5.0, materialIndex: 0)
+    XCTAssertEqual(
+      a.materialEmissiveFactor(0)?.x ?? -1, 2.5, accuracy: 1e-5, "strength setter recomputes emission")
+    a.setMaterialEmissiveFactor(SIMD3<Float>(1, 0, 0), materialIndex: 0)
+    XCTAssertEqual(a.materialEmissiveFactor(0)?.x ?? -1, 5.0, accuracy: 1e-5)
+    // Factor first, then strength: same result (matches Android).
+    let b = XRLiveRuntimeSession(gltf: gltf)
+    b.setMaterialEmissiveFactor(SIMD3<Float>(1, 0, 0), materialIndex: 0)
+    XCTAssertEqual(b.materialEmissiveFactor(0)?.x ?? -1, 3.5, accuracy: 1e-5)
+    b.setMaterialEmissiveStrength(5.0, materialIndex: 0)
+    XCTAssertEqual(b.materialEmissiveFactor(0)?.x ?? -1, 5.0, accuracy: 1e-5)
+    XCTAssertEqual(b.materialExtensions(for: 0)?.emissiveStrength ?? -1, 5.0, accuracy: 1e-5)
+
+    // Clones keep base x strength separately (R-5).
+    let clone = try XCTUnwrap(
+      b.createMaterialInstanceForVariant(
+        originalMaterialIndex: 0, newMaterialName: "Clone", variantName: "Alt",
+        activateVariant: false))
+    XCTAssertEqual(b.materialEmissiveFactor(clone)?.x ?? -1, 5.0, accuracy: 1e-5)
+    b.setMaterialEmissiveFactor(SIMD3<Float>(0.2, 0, 0), materialIndex: clone)
+    XCTAssertEqual(b.materialEmissiveFactor(clone)?.x ?? -1, 1.0, accuracy: 1e-5)
+    b.setMaterialEmissiveStrength(2.0, materialIndex: clone)
+    XCTAssertEqual(b.materialEmissiveFactor(clone)?.x ?? -1, 0.4, accuracy: 1e-5)
+    XCTAssertEqual(b.materialEmissiveFactor(0)?.x ?? -1, 5.0, accuracy: 1e-5, "original untouched")
+  }
+
+  func testInvalidGraphIndexSelectsNoGraph() {
+    func session(graph: Any?) -> XRLiveRuntimeSession {
+      var ext: [String: Any] = [
+        "graphs": [["declarations": [["op": "event/onTick"]], "nodes": [["declaration": 0]]]]
+      ]
+      if let graph = graph { ext["graph"] = graph }
+      return XRLiveRuntimeSession(gltf: [
+        "asset": ["version": "2.0"],
+        "nodes": [["name": "N"]],
+        "extensions": ["KHR_interactivity": ext],
+      ])
+    }
+    XCTAssertTrue(session(graph: nil).hasOnTickInteractivity, "absent graph selects 0")
+    XCTAssertTrue(session(graph: 0).hasOnTickInteractivity)
+    XCTAssertFalse(session(graph: -1).hasOnTickInteractivity, "-1 selects no graph")
+    XCTAssertFalse(session(graph: 0.5).hasOnTickInteractivity, "fractional index selects no graph")
+    XCTAssertFalse(session(graph: 1).hasOnTickInteractivity)
+  }
+
+  func testRejectedGraphDoesNotSupersedeFallbackClip() {
+    func session(nodeCount: Int) -> XRLiveRuntimeSession {
+      XRLiveRuntimeSession(gltf: [
+        "asset": ["version": "2.0"],
+        "nodes": [["name": "N"]],
+        "animations": [
+          ["name": "Fallback", "extras": ["supersededByInteractivity": true], "samplers": [Any](), "channels": [Any]()]
+        ],
+        "extensions": [
+          "KHR_interactivity": [
+            "graph": 0,
+            "graphs": [
+              [
+                "declarations": [["op": "event/onTick"]],
+                "nodes": Array(repeating: ["declaration": 0], count: nodeCount),
+              ]
+            ],
+          ]
+        ],
+      ])
+    }
+    XCTAssertTrue(session(nodeCount: 2).isAnimationSupersededByInteractivity(0))
+    XCTAssertFalse(
+      session(nodeCount: XRLiveRuntimeSession.maxGraphNodes + 1).isAnimationSupersededByInteractivity(0),
+      "a graph over maxGraphNodes never runs, so it supersedes nothing (PARITY-9)")
+  }
 }

@@ -308,7 +308,8 @@ public final class KhrAnimationPointerPlayer {
     else { return false }
     let graph: [String: Any]?
     if let graphs = inter["graphs"] as? [Any] {
-      let gi = intVal(inter["graph"]) ?? 0
+      let rawGi = inter["graph"]
+      let gi = (rawGi == nil || rawGi is NSNull) ? 0 : (intVal(rawGi) ?? -1)
       graph = (gi >= 0 && gi < graphs.count) ? (graphs[gi] as? [String: Any]) : nil
     } else {
       graph = inter

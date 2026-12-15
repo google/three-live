@@ -297,7 +297,8 @@ class KhrAnimationPointerPlayer internal constructor(val clips: List<Clip>) {
       val graphs = MiniJson.asList(inter["graphs"])
       val graph =
         if (graphs != null) {
-          val gi = asInt(inter["graph"]) ?: 0
+          // Absent -> graph 0; an invalid index (e.g. -1, 1.5) selects no graph (session parity).
+          val gi = inter["graph"]?.let { asInt(it) ?: -1 } ?: 0
           MiniJson.asMap(graphs.getOrNull(gi))
         } else {
           inter

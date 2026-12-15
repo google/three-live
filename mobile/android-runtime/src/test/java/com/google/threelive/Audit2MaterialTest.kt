@@ -192,14 +192,51 @@ class Audit2MaterialTest {
     assertEquals("host factor is scaled by strength", 0.4f, session.materialEmissive(0)!![0], 1e-5f)
   }
 
-  private fun onTickGraphJson(nodes: Int): String {
+  @Test
+  fun hostEmissiveStrengthSetterUsesTheSingleStrengthStore() {
+    val json =
+      """
+      {
+        "asset": {"version": "2.0"},
+        "nodes": [{"name": "N", "mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {}, "material": 0}]}],
+        "materials": [{"name": "M", "emissiveFactor": [0.5, 0, 0],
+          "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 3.5}}}]
+      }
+      """
+        .trimIndent()
+    // Strength first, then factor.
+    val a = XRLiveRuntimeSession(json)
+    a.setMaterialEmissiveStrength(0, 5f)
+    assertEquals("strength setter recomputes emission", 2.5f, a.materialEmissive(0)!![0], 1e-5f)
+    a.setMaterialEmissiveFactor(0, 1f, 0f, 0f)
+    assertEquals(5f, a.materialEmissive(0)!![0], 1e-5f)
+    // Factor first, then strength: same result (matches iOS).
+    val b = XRLiveRuntimeSession(json)
+    b.setMaterialEmissiveFactor(0, 1f, 0f, 0f)
+    assertEquals(3.5f, b.materialEmissive(0)!![0], 1e-5f)
+    b.setMaterialEmissiveStrength(0, 5f)
+    assertEquals(5f, b.materialEmissive(0)!![0], 1e-5f)
+    assertEquals(5f, b.materialExtensions(0)!!.emissiveStrength, 1e-5f)
+
+    // Clones keep base x strength separately (R-5).
+    val clone = b.createMaterialInstanceForVariant(0, "Clone", "Alt", activateVariant = false)!!
+    assertEquals("clone copies effective emission", 5f, b.materialEmissive(clone)!![0], 1e-5f)
+    b.setMaterialEmissiveFactor(clone, 0.2f, 0f, 0f)
+    assertEquals("clone factor scaled by strength", 1f, b.materialEmissive(clone)!![0], 1e-5f)
+    b.setMaterialEmissiveStrength(clone, 2f)
+    assertEquals("clone strength recomputes", 0.4f, b.materialEmissive(clone)!![0], 1e-5f)
+    assertEquals("original untouched", 5f, b.materialEmissive(0)!![0], 1e-5f)
+  }
+
+  private fun onTickGraphJson(nodes: Int, graph: String = "0"): String {
     val nodeList = (0 until nodes).joinToString(",") { """{"declaration": 0}""" }
     return """
       {
         "asset": {"version": "2.0"},
         "nodes": [{"name": "N"}],
         "animations": [{"name": "Fallback", "extras": {"supersededByInteractivity": true}, "samplers": [], "channels": []}],
-        "extensions": {"KHR_interactivity": {"graph": 0, "graphs": [
+        "extensions": {"KHR_interactivity": {"graph": $graph, "graphs": [
           {"declarations": [{"op": "event/onTick"}], "nodes": [$nodeList]}
         ]}}
       }
@@ -215,6 +252,21 @@ class Audit2MaterialTest {
       GltfSceneIndex(onTickGraphJson(XRLiveRuntimeSession.MAX_GRAPH_NODES + 1))
         .animationSupersededByInteractivity,
     )
+  }
+
+  @Test
+  fun invalidGraphIndexSelectsNoGraphInSessionAndSceneIndex() {
+    for (bad in listOf("-1", "0.5", "1")) {
+      val json = onTickGraphJson(2, graph = bad)
+      assertFalse(
+        "session runs no graph for index $bad",
+        XRLiveRuntimeSession(json).hasOnTickInteractivity,
+      )
+      assertEquals(listOf(false), GltfSceneIndex(json).animationSupersededByInteractivity)
+    }
+    val integral = onTickGraphJson(2, graph = "0.0")
+    assertTrue(XRLiveRuntimeSession(integral).hasOnTickInteractivity)
+    assertEquals(listOf(true), GltfSceneIndex(integral).animationSupersededByInteractivity)
   }
 
   @Test

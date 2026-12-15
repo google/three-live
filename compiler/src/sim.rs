@@ -2531,8 +2531,17 @@ const KHR_MAX_EVALS_PER_INVOCATION: usize = 10_000;
 
 fn khr_active_graph(khr: &Value) -> Option<&Value> {
     if let Some(graphs) = khr.get("graphs").and_then(|g| g.as_array()) {
-        let gi = khr.get("graph").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-        return graphs.get(gi);
+        // Absent/null `graph` selects 0; any other value must be an exact non-negative integer,
+        // otherwise no graph runs (Web `graphs[ext.graph ?? 0]`, Android, iOS agree).
+        let gi = match khr.get("graph") {
+            None | Some(Value::Null) => Some(0usize),
+            Some(v) => v.as_u64().map(|u| u as usize).or_else(|| {
+                v.as_f64()
+                    .filter(|f| *f >= 0.0 && f.fract() == 0.0 && *f < 4_294_967_296.0)
+                    .map(|f| f as usize)
+            }),
+        };
+        return gi.and_then(|i| graphs.get(i));
     }
     if khr.get("nodes").and_then(|n| n.as_array()).is_some() {
         return Some(khr);
@@ -4818,5 +4827,23 @@ mod audit2_material_tests {
         );
         assert!((mats[0].base_color[3] - 0.5).abs() < 1e-5);
         assert!(!mats[0].alpha_blend, "OPAQUE glTF material must stay opaque");
+    }
+
+    #[test]
+    fn khr_active_graph_rejects_invalid_graph_index() {
+        let g = |graph: Value| {
+            let mut khr = serde_json::json!({"graphs": [{"nodes": []}]});
+            if !graph.is_null() {
+                khr["graph"] = graph;
+            }
+            khr_active_graph(&khr).is_some()
+        };
+        assert!(g(Value::Null), "absent graph selects 0");
+        assert!(g(serde_json::json!(0)));
+        assert!(g(serde_json::json!(0.0)), "integral float index is accepted (Web parity)");
+        assert!(!g(serde_json::json!(-1)), "-1 selects no graph (Web/iOS/Android parity)");
+        assert!(!g(serde_json::json!(0.5)));
+        assert!(!g(serde_json::json!(1)));
+        assert!(!g(serde_json::json!("0")));
     }
 }

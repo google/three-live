@@ -24,6 +24,7 @@ import {
   parseKhrAnimationPointerClips,
 } from '../src/khr-animation-pointer';
 import {MAX_GRAPH_NODES, MAX_VARIABLES} from '../src/plugins/interactivity';
+import {ThreeInteractivityRuntime} from '../src/three-interactivity';
 
 let passed = 0;
 let failed = 0;
@@ -213,6 +214,37 @@ const gltf = {
   const neg = withGraph(2);
   neg.extensions.KHR_interactivity.graph = -1;
   assert(!isAnimationSupersededByInteractivity(neg, 0), 'invalid graph index supersedes nothing');
+}
+
+// PARITY-7 (review R-3): the ThreeInteractivityRuntime material mirror (hydrate/sandbox)
+// mirrors opacity only; it never flips an OPAQUE material to transparent.
+{
+  const mkMat = (transparent: boolean) => ({
+    opacity: 1,
+    transparent,
+    needsUpdate: false,
+    color: {setRGB() {}},
+  });
+  const opaque = mkMat(false);
+  const blend = mkMat(true);
+  const gltf = {
+    nodes: [],
+    materials: [
+      {alphaMode: 'OPAQUE', pbrMetallicRoughness: {baseColorFactor: [1, 1, 1, 1]}},
+      {alphaMode: 'BLEND', pbrMetallicRoughness: {baseColorFactor: [1, 1, 1, 1]}},
+    ],
+  };
+  const rt = new ThreeInteractivityRuntime(
+    {gltf, nodes: [], materials: [opaque, blend], root: null},
+    {declarations: [], nodes: [], variables: [], events: [], types: []} as never,
+  );
+  gltf.materials[0].pbrMetallicRoughness.baseColorFactor[3] = 0.25;
+  gltf.materials[1].pbrMetallicRoughness.baseColorFactor[3] = 0.25;
+  rt.syncToThree();
+  assert(opaque.opacity === 0.25, 'interactivity mirror copies opacity');
+  assert(!opaque.transparent && !opaque.needsUpdate, 'OPAQUE material is not forced transparent');
+  assert(blend.transparent && blend.opacity === 0.25, 'BLEND material fades via opacity');
+  rt.dispose?.();
 }
 
 console.log(`\nAudit-2 material pointer tests: ${passed} passed, ${failed} failed.`);

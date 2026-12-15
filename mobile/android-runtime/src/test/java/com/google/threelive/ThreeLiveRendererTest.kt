@@ -1220,9 +1220,10 @@ class ThreeLiveRendererTest {
     val session = XRLiveRuntimeSession.fromGlb(glbOf(json))
     val em = session.materialEmissive(0)
     assertNotNull(em)
-    assertEquals(0.2f, em!![0], 1e-5f)
-    assertEquals(0.4f, em[1], 1e-5f)
-    assertEquals(0.6f, em[2], 1e-5f)
+    // Effective emission: emissiveFactor x KHR_materials_emissive_strength (3.5).
+    assertEquals(0.7f, em!![0], 1e-5f)
+    assertEquals(1.4f, em[1], 1e-5f)
+    assertEquals(2.1f, em[2], 1e-5f)
 
     val ext = session.materialExtensions(0)!!
     assertEquals(3.5f, ext.emissiveStrength, 1e-5f)
@@ -1311,7 +1312,9 @@ class ThreeLiveRendererTest {
     session.setMaterialAttenuationDistance(0, -2f)
     assertEquals(countBeforeInvalid, notifyCount)
 
-    assertEquals(1f, lastEmissive!![0], 1e-5f)
+    // Raw factor 1.0 x host-set strength 5.0.
+    assertEquals(5f, lastEmissive!![0], 1e-5f)
+    assertEquals(2.5f, lastEmissive!![1], 1e-5f)
     assertEquals(0.4f, session.materialClearcoat(0), 1e-5f)
     val updated = session.materialExtensions(0)!!
     assertEquals(5f, updated.emissiveStrength, 1e-5f)
@@ -1331,7 +1334,8 @@ class ThreeLiveRendererTest {
     assertEquals(clonedIdx, lastNotifiedIdx)
     session.setMaterialEmissiveFactor(clonedIdx, 0.2f, 0.3f, 0.4f)
     assertEquals(countBeforeCloneEdit + 2, notifyCount)
-    assertEquals(0.2f, lastEmissive!![0], 1e-5f)
+    // Raw factor 0.2 x the clone's inherited strength 5.0.
+    assertEquals(1f, lastEmissive!![0], 1e-5f)
   }
 
   @Test
